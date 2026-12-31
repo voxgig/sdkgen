@@ -373,7 +373,7 @@ describe('readme files', () => {
 
     const out = await render(model, () => ReadmeRefFiles({ target, entity: entity(model, 'clip'), lang: LINKING }))
     const flat = out.replace(/\s+/g, ' ')
-    for (const row of ['| `audio` | `load` (action `audio_link`), by a link |', '| `cover` | `load`, by a link |',
+    for (const row of ['| `audio` | `load` (action `audio`), by a link |', '| `cover` | `load`, by a link |',
       '| `export` | `update` (action `export_link`), by a link |', '| `preview` | `create`, by a link |']) {
       ok(out.includes(row), row + '\n' + out)
     }
@@ -403,7 +403,7 @@ describe('readme files', () => {
 
     const clip = await files('clip')
     const flat = clip.replace(/\s+/g, ' ')
-    for (const row of ['(action `audio_link`), by a link | `create` (action `audio_upload_link`), by a link |',
+    for (const row of ['(action `audio`), by a link | `create` (action `audio_upload_link`), by a link |',
       '| `cover` | `load`, by a link | `load`, by a link |', '(action `export_link`), by a link |  |',
       '| `preview` | `create`, by a link | `create`, by a link |']) {
       ok(clip.includes(row), row + '\n' + clip)

@@ -905,8 +905,8 @@ main: kit: entity: clip: {
         }
         {
           ${CLIP_ID}
-          m: "GET", o: "/clip/{id}/audio-link", s: [{ lit: "clip" }, { var: "id" }, { lit: "audio-link" }]
-          q: { "$action": "audio_link", exist: ["id"] }
+          m: "GET", o: "/clip/{id}/audio", s: [{ lit: "clip" }, { var: "id" }, { lit: "audio" }]
+          q: { "$action": "audio", exist: ["id"] }
           t: { req: "\`reqdata\`", res: "\`body\`" }
           bn: { link: [ {
             url: "link.href", slot: "audio", dir: "read", expires: "link.until", method: "link.method"

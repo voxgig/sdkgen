@@ -897,16 +897,18 @@ describe('binary: indirect', {
 
   if (featured('rbac')) {
     add('the rules of the slot\'s own operation hold the call, and those of the link\'s', async () => {
-      const both = { [filed()]: 'file.read', [linking()]: 'link.read' }
-      for (const [rules, permissions, missing] of [
-        [both, ['file.read', 'link.read'], undefined],
-        [both, ['link.read'], 'file.read'],
-        [both, ['file.read'], 'link.read'],
-        [{ [filed()]: 'file.read' }, ['file.read'], undefined],
-        [{ [filed()]: 'file.read' }, [], 'file.read'],
-        [{ [linking()]: 'link.read' }, ['link.read'], undefined],
-        [{ [linking()]: 'link.read' }, [], 'link.read'],
+      const [slotted, linked] = [filed(), linking()]
+      const both = { [slotted]: 'file.read', [linked]: 'link.read' }
+      for (const [rules, permissions] of [
+        [both, ['file.read', 'link.read']],
+        [both, ['link.read']],
+        [both, ['file.read']],
+        [{ [slotted]: 'file.read' }, ['file.read']],
+        [{ [slotted]: 'file.read' }, []],
+        [{ [linked]: 'link.read' }, ['link.read']],
+        [{ [linked]: 'link.read' }, []],
       ]) {
+        const missing = [rules[slotted], rules[linked]].find((need) => null != need && !permissions.includes(need))
         // What a record comes from is the operation itself, which its own rule holds.
         if ('record' === current.kind && 'link.read' === missing) continue
         const { h } = await holding(client(base, {}, {}, turnedOn({ rbac: { rules, permissions, deny: false } })))
@@ -1748,9 +1750,8 @@ describe('binary: indirect', {
     put('the rules of the slot\'s own operation hold the call, and those of the link\'s', async () => {
       const [slotted, linked] = [keyOf(writing(), current.slot), keyOf(current.op, current.point.select?.$action)]
       const rules = { [slotted]: 'file.write', [linked]: 'link.write' }
-      for (const [permissions, missing] of [
-        [['file.write', 'link.write'], undefined], [['link.write'], 'file.write'], [['file.write'], 'link.write'],
-      ]) {
+      for (const permissions of [['file.write', 'link.write'], ['link.write'], ['file.write']]) {
+        const missing = [rules[slotted], rules[linked]].find((need) => !permissions.includes(need))
         // What a record comes from is the operation itself, which its own rule holds.
         if ('record' === current.kind && 'link.write' === missing) continue
         const { h } = await holding(client(base, {}, {}, turnedOn({ rbac: { rules, permissions, deny: false } })))
@@ -2128,11 +2129,11 @@ describe('binary: indirect', {
   }
 
   // A call by a link is let through where both of its operations are named:
-  // `asset.load` names `asset.load:preview` too.
+  // `asset.load` names `asset.load:preview` too, and one key can be both of them.
   async function policed(both, sdk, code,
     move) {
     let refusals = 0
-    for (const keys of [[both[0]], [both[1]], both]) {
+    for (const keys of [['other.load'], [both[0]], [both[1]], both]) {
       // What a record comes from is the link's operation itself.
       if ('record' === current.kind && !keys.includes(both[1])) continue
       const { h } = await holding(sdk(keys))
@@ -2146,7 +2147,7 @@ describe('binary: indirect', {
       strictEqual(asked.length + gets.length, 0)
       refusals++
     }
-    ok(0 < refusals || 'record' === current.kind)
+    ok((both[0] === both[1] ? 0 : 1) < refusals || 'record' === current.kind)
   }
 
 
