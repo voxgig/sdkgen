@@ -12623,13 +12623,13 @@ const CLEAN_RESPONSE_LINE = /clean: response swept (\d+) surface\(s\), (\d+) lea
 const CLEAN_ANSWER_LINE = /clean: answer swept (\d+) surface\(s\), (\d+) leak\(s\)/
 
 // The targets that mask it.
-const ANSWER_TARGETS = ['csharp', 'java', 'js', 'kotlin', 'scala', 'swift', 'ts']
+const ANSWER_TARGETS = ['clojure', 'csharp', 'java', 'js', 'kotlin', 'scala', 'swift', 'ts']
 
 // An answer that hands out a signed link to a file.
 const CLEAN_LINK_LINE = /clean: link swept (\d+) surface\(s\), (\d+) leak\(s\)/
 
 // The targets that mask it.
-const LINK_TARGETS = ['csharp', 'java', 'js', 'kotlin', 'scala', 'swift', 'ts']
+const LINK_TARGETS = ['clojure', 'csharp', 'java', 'js', 'kotlin', 'scala', 'swift', 'ts']
 
 // The fourth: a capability URL, the Location of a redirect to another origin.
 // A sweep whose transport cannot run where it is follows no redirect and
@@ -12645,7 +12645,7 @@ const CLEAN_CAPABILITY_LEFT_LINE =
   /clean: capability left (\d+) value\(s\) with the client, hid plain words in (\d+) call\(s\)/
 
 // The targets whose client keeps nothing of a capability URL.
-const CAPABILITY_CALL_TARGETS = ['csharp', 'java', 'js', 'kotlin', 'scala', 'swift', 'ts']
+const CAPABILITY_CALL_TARGETS = ['clojure', 'csharp', 'java', 'js', 'kotlin', 'scala', 'swift', 'ts']
 
 // The targets whose transport is a library a machine may lack: only their
 // sweep may say that it had no redirect to follow.
@@ -14247,7 +14247,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     every: true,
     extra: PLACED_AUTH_MODEL,
     ran: [
-      /^concurrency: 16 check\(s\), 0 failed$/m,
+      /^concurrency: 17 check\(s\), 0 failed$/m,
       /^features: ran ([1-9]\d*) of \1$/m,
       ...REFRESH_LINES,
       /^waiting: 1 of 1 requests needing no refresh answered while one ran$/m,

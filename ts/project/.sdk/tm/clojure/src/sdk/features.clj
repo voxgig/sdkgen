@@ -898,6 +898,7 @@
         own-headers (mine headers)
         own (atom (assoc fields
                          :out (atom (mine @out))
+                         :links (core/call-links ctx)
                          :ctrl (when ctrl (atom (assoc @ctrl :explain (mine (:explain @ctrl)))))
                          :spec (when spec
                                  (atom (if (and own-headers (identical? headers (:headers @spec)))
@@ -1147,9 +1148,15 @@
                               (drop! key))))))
         through (fn [ctx url fetchdef inner]
                   (let [method (core/upper (str (or (and (vs/ismap fetchdef) (vs/getprop fetchdef "method")) "GET")))
-                        methods (or (opt fa "methods") (vs/jt "GET"))]
+                        methods (or (opt fa "methods") (vs/jt "GET"))
+                        cached? (some #(= % method) (vec methods))]
                     (cond
-                      (some #(= % method) (vec methods))
+                      ;; A link to a file is good for a while, and may be good once: a stored
+                      ;; one would answer the call that asks for a fresh one.
+                      (and cached? (some? (mget (core/oget ctx :point) "links")))
+                      (do (track! "bypass") (inner ctx url fetchdef))
+
+                      cached?
                       (let [key (str method " " url " "
                                      (cache-digest (:secret @fa) ctx (when (vs/ismap fetchdef) (vs/getprop fetchdef "headers"))))
                             now (now-ms fa)

@@ -232,6 +232,8 @@
 
 (defn- state! [ent m] (core/oupd! (:_entctx ent) :binary-session (fnil merge {}) m))
 
+(declare capability!)
+
 ;; A create of a session entity says where the session is.
 (defn done [ctx]
   (let [ent (core/oget ctx :entity)
@@ -242,9 +244,12 @@
                (instance? clojure.lang.IDeref spec))
       (try
         (let [url (URI/create (str (core/oget spec :url)))
-              location (core/header (core/oget result :headers) "location")]
-          (state! ent (cond-> {:origin (origin url)}
-                        (not= "" location) (assoc :location (str (core/resolve-location url location))))))
+              location (core/header (core/oget result :headers) "location")
+              at (when (not= "" location) (core/resolve-location url location))]
+          (state! ent (cond-> {:origin (origin url)} at (assoc :location (str at))))
+          ;; The session keeps this URL, so its mask outlives the call that met it.
+          (when (and at (not= (origin at) (origin url)))
+            (capability! ctx {"url" (str at)})))
         (catch Throwable _ nil)))))
 
 ;; The record a session transfer's answer leaves for the driver: its headers,
@@ -260,8 +265,8 @@
 
 (defn- capability! [ctx token]
   (let [add (fn [v] (when (string? v) (core/ucall ctx :clean-add v)))]
-    (add (get token "url"))
-    (doseq [v (vals (get token "match"))] (add v))))
+    (when-let [url (get token "url")] (run! add (core/capability-forms ctx (str url))))
+    (run! add (vals (get token "match")))))
 
 (defn- entity-name [ent] ((:get-name ent)))
 
