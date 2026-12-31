@@ -1044,8 +1044,10 @@ class ProjectNameBinaryStoreTest < Minitest::Test
           y << "part"
         end
         made = Timeout.timeout(20) { write.call(copied) }
-        store = sdk.features.find { |f| f.get_name == "test" }.slots
-        t.assert_equal 10, store[slot["entity"]][made.data_get["id"]][field]["size"]
+        kept = sdk.features.find { |f| f.get_name == "test" }.slots[slot["entity"]]
+        # An answer that is text names no record: its file is found by its size.
+        records = slot.dig("point", "response", "kind") == "raw" ? kept.values : [kept[made.data_get["id"]]]
+        t.assert records.any? { |record| (record[field] || {})["size"] == 10 }, kept.inspect
       end)
     end
     out
