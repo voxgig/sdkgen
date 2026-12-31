@@ -2540,7 +2540,7 @@ tm/swift/Tests/ProjectNameSDKTests/ExistsTest.swift 1358a4214686
 tm/swift/Tests/ProjectNameSDKTests/NetsimTest.swift 7444e05fecf2
 tm/swift/Tests/ProjectNameSDKTests/OmniResolver.swift 2f94c20b966e
 tm/swift/Tests/ProjectNameSDKTests/OmniSmokeTest.swift 17f74831eca6
-tm/swift/Tests/ProjectNameSDKTests/OriginTest.swift 131a0c3c9e00
+tm/swift/Tests/ProjectNameSDKTests/OriginTest.swift 1c2f05606e4b
 tm/swift/Tests/ProjectNameSDKTests/PipelineTest.swift 3419c4b337e6
 tm/swift/Tests/ProjectNameSDKTests/PrimaryUtilityTest.swift 9860aeefedf7
 tm/swift/Tests/ProjectNameSDKTests/Runner.swift e67726978ccd
