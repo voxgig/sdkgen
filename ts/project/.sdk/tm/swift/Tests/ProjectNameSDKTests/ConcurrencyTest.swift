@@ -462,7 +462,10 @@ final class ConcurrencyTest: XCTestCase {
     let sent = Latch()
     let released = Latch()
     private let ended = Latch()
-    private var call: Context?
+    // What the call does first, and what the attempt does last.
+    var start: (Context) -> Void = { _ in }
+    var late: (Context) -> Void = { _ in }
+    private(set) var call: Context?
 
     init(early: Bool) {
       self.early = early
@@ -472,7 +475,7 @@ final class ConcurrencyTest: XCTestCase {
 
     override func initFeature(_ ctx: Context, _ options: VMap) {
       let inner = ctx.utility!.fetcher!
-      ctx.utility!.fetcher = { [early, released, ended] own, url, fetchdef in
+      ctx.utility!.fetcher = { [early, late, released, ended] own, url, fetchdef in
         if early {
           released.wait()
         }
@@ -480,11 +483,14 @@ final class ConcurrencyTest: XCTestCase {
           own.out[HeldFeature.mark] = "1"
           own.ctrl.explain?.entries[HeldFeature.mark] = .string("1")
           fetchdef.entries["headers"]?.asMap?.entries[HeldFeature.mark] = .string("1")
+          late(own)
           ended.open()
         }
         return try inner(own, url, fetchdef)
       }
     }
+
+    override func prePoint(_ ctx: Context) { start(ctx) }
 
     // The caller comes here with its own call once it has an answer or has
     // given up, and goes on once the attempt is sent, unless that is held.
@@ -572,6 +578,50 @@ final class ConcurrencyTest: XCTestCase {
     held.released.open()
     _ = try ConcurrencyTest.heldList(held, make, 60000)
     XCTAssertEqual(held.marks(), 3, "of the 3 writes of an attempt taken in time")
+  }
+
+  // Has a call's entity hand out a link to a file as its url, as a model says it.
+  private static func linked(_ ctx: Context) {
+    let name = ctx.entity!.getName()
+    let config = VMap(ctx.config!.entries)
+    let entities = VMap(gp(config, "entity").asMap!.entries)
+    let entity = VMap(gp(entities, name).asMap!.entries)
+    entity.entries["links"] = .list(VList([.string("url")]))
+    entities.entries[name] = .map(entity)
+    config.entries["entity"] = .map(entities)
+    ctx.config = config
+  }
+
+  // An attempt the deadline gave up on masks the links its call held when it
+  // started, whatever the caller does with its entity since. What the attempt
+  // is told for itself stays with it.
+  func testConcurrentAbandonedAttemptKeepsItsSecretsToItself() throws {
+    let make = try ConcurrencyTest.heldLister("feature.timeout.ms")
+    for round in 0..<ConcurrencyTest.abandonedRounds {
+      let link = "https://files.example.test/e1?sig=" + ConcurrencyTest.addedSecret(round, 0, 0)
+      let known = ConcurrencyTest.addedSecret(round, 1, 0)
+      let told = ConcurrencyTest.addedSecret(round, 2, 0)
+      var entity: Entity?
+      var shown: Value = .noval
+      let held = HeldFeature(early: 1 == round % 2)
+      held.start = { ctx in
+        ConcurrencyTest.linked(ctx)
+        entity = ctx.entity
+        entity?.data(.map(vm(("url", .string(link)))))
+        ctx.utility!.cleanAddCall(ctx, .string(known))
+      }
+      held.late = { ctx in
+        ctx.utility!.cleanAddCall(ctx, .string(told))
+        shown = ctx.utility!.clean(ctx, .string("\(known) \(told) \(link)"))
+      }
+      _ = try ConcurrencyTest.heldList(held, make, 5)
+      let call = held.call!
+      entity?.data(.map(vm(("id", .string("e2")))))
+      held.land()
+      XCTAssertEqual(shown.asString, "[redacted] [redacted] [redacted]", "the attempt shows")
+      XCTAssertFalse(call.utility!.cleanSecret(call, "x-note", .string(told)),
+        "the caller masks what the attempt was told")
+    }
   }
 
   // The attempts the client's cost feature charged, at a price of 1 each:

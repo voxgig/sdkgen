@@ -78,13 +78,19 @@ extension BinaryFeature {
     }
 
     // A create's answer: the session's origin, and its Location resolved.
-    static func located(_ entity: ProjectNameEntityBase, _ url: String, _ location: String) {
+    static func located(
+      _ ctx: Context, _ entity: ProjectNameEntityBase, _ url: String, _ location: String
+    ) {
       let state = entity.binarySessionState
       if let at = origin(url) {
         state.entries["origin"] = .string(at)
       }
       if !location.isEmpty, let resolved = resolveLocation(url, location) {
         state.entries["location"] = .string(resolved)
+        // The session keeps this URL, so its mask outlives the call that met it.
+        if origin(resolved) != origin(url) {
+          capability(ctx, vm(("url", .string(resolved))))
+        }
       }
     }
 
@@ -157,7 +163,7 @@ extension BinaryFeature {
       if let digest = state.entries["sha256"]?.asString, SessionRun.whole(state.entries["offset"]) != nil {
         token.entries["sha256"] = .string(digest)
       }
-      capability(token)
+      SessionRun.capability(ctx, token)
       return token
     }
 
@@ -220,7 +226,7 @@ extension BinaryFeature {
         }
         url = text
       }
-      capability(token)
+      SessionRun.capability(ctx, token)
 
       guard let next = entity.make() as? ProjectNameEntityBase else {
         throw invalid("names an entity this SDK cannot make")
@@ -279,12 +285,12 @@ extension BinaryFeature {
       }
     }
 
-    private func capability(_ token: VMap) {
+    private static func capability(_ ctx: Context, _ token: VMap) {
       guard let add = ctx.utility?.cleanAdd else {
         return
       }
       if let url = token.entries["url"]?.asString {
-        add(ctx, .string(url))
+        capabilityForms(ctx, url).forEach { add(ctx, .string($0)) }
       }
       for value in token.entries["match"]?.asMap?.entries.values.map({ $0 }) ?? [] {
         if let text = value.asString {

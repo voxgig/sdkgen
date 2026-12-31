@@ -90,6 +90,13 @@ public final class CacheFeature: BaseFeature {
       return try inner(ctx, url, fetchdef)
     }
 
+    // A link to a file is good for a while, and may be good once: a stored one
+    // would answer the call that asks for a fresh one.
+    if !isNil(gp(ctx.point, "links")) {
+      bypassed()
+      return try inner(ctx, url, fetchdef)
+    }
+
     let key = method + " " + url + " " + digest(ctx, fetchdef.entries["headers"])
     let now = foptNow(options)()
 

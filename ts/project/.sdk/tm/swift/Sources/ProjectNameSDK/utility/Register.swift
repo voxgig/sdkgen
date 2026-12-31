@@ -6,6 +6,7 @@ import Foundation
 func registerAll(_ u: Utility) {
   u.clean = cleanUtil
   u.cleanAdd = cleanAddUtil
+  u.cleanAddCall = cleanAddCallUtil
   u.cleanSecret = cleanSecretUtil
   u.done = doneUtil
   u.makeError = makeErrorUtil

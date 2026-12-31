@@ -86,6 +86,7 @@ public final class TimeoutFeature: BaseFeature {
     init(_ live: Context, _ fetchdef: VMap) {
       self.live = live
       ctx = Context(copying: live)
+      ctx.links = cleanCallLinks(live)
       self.fetchdef = VMap(fetchdef.entries)
       ctx.ctrl = Control(copying: live.ctrl)
       ctx.ctrl.explain = live.ctrl.explain.map(mine)

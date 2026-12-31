@@ -619,7 +619,7 @@ private let schemeToken = try! NSRegularExpression(pattern: "^[A-Za-z][A-Za-z0-9
 
 // The whole value, and the token after a scheme word.
 private func stated(_ ctx: Context, _ value: String) {
-  guard let add = ctx.utility?.cleanAdd else {
+  guard let add = ctx.utility?.cleanAddCall else {
     return
   }
   add(ctx, .string(value))

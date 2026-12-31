@@ -1147,6 +1147,7 @@ final class CodecTest: XCTestCase {
     // Where this SDK carries it, retry is on: it repeats no refusal.
     let retrying = gp(SdkConfig.sharedConfig(), "feature").asMap?.entries["retry"] != nil
     var last: ProjectNameSDK? = nil
+    var call: Context? = nil
     func entity(_ make: (ProjectNameSDK) -> ProjectNameEntityBase, _ point: VMap, _ want: String,
       _ hosts: [String]? = nil) -> ProjectNameEntityBase
     {
@@ -1165,6 +1166,12 @@ final class CodecTest: XCTestCase {
       options.entries["feature"] = .map(feature)
       let client = try! ProjectNameSDK(SdkRunner.atPath(SdkRunner.signed(options)))
       last = client
+      let utility = client.getRootCtx().utility!
+      let sent = utility.fetcher!
+      utility.fetcher = { ctx, url, fetchdef in
+        call = ctx
+        return try sent(ctx, url, fetchdef)
+      }
       let ent = make(client)
       _ = ent.data(.map(CodecTest.needs(point)))
       _ = ent.matchv(.map(CodecTest.needs(point)))
@@ -1205,11 +1212,9 @@ final class CodecTest: XCTestCase {
           try CodecTest.check(CodecTest.latin1(got) == "FAR-BYTES", "the far bytes differ")
           try CodecTest.check(api.arrivals().count == 1 && other.arrivals().count == 1, "arrivals")
           try bare()
-          if let client = last {
-            let quoted = client.getUtility().clean(client.getRootCtx(),
-              .string("redirected to " + farBase + "/far?sig=" + CodecTest.capability + "&x=1"))
-            try CodecTest.check(!(quoted.asString ?? "").contains(CodecTest.capability), "the capability was not masked")
-          }
+          let quoted = last!.getUtility().clean(call!,
+            .string("redirected to " + farBase + "/far?sig=" + CodecTest.capability + "&x=1"))
+          try CodecTest.check(!(quoted.asString ?? "").contains(CodecTest.capability), "the call did not mask the link")
           followed += 1
 
           api.clear()

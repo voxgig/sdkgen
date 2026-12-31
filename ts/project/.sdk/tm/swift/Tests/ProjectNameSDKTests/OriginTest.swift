@@ -17,6 +17,15 @@ private let OPT = "OPTION-canary-o5h3j7"
 private let COOKIE = "COOKIE-canary-c2m8l6"
 private let STATED = "STATED-canary-l1k5m3"
 private let SECRET = "SECRET-canary-s9p4v1"
+private let CAPSIG = "CAPSIG-p9o8i7u6y5"
+private let CAPKEY = "CAPKEY-q1w2e3/20261230/eu-west-1/s3/request"
+private let CAPTOKEN = "captok-7"
+// As a store signs a download, plain values beside the secret ones.
+private let SIGNED = "/file?X-Amz-Algorithm=HMAC-SHA256&X-Amz-Credential="
+  + CAPKEY.replacingOccurrences(of: "/", with: "%2F")
+  + "&X-Amz-Expires=3600&X-Amz-SignedHeaders=host&X-Amz-Security-Token=" + CAPTOKEN
+  + "&X-Amz-Signature=" + CAPSIG + "&response-content-type=application%2Foctet-stream"
+  + "&response-content-disposition=attachment%3B%20filename%3Dtalk.wav"
 // Under a name no scheme places its credential in.
 private let CRUMB = "origin-probe=" + COOKIE
 
@@ -245,6 +254,9 @@ final class OriginTest: XCTestCase {
       if "/up-other" == arrival.path || "elsewhere" == route {
         return (307, OriginTest.otherhost + "/landed")
       }
+      if ["/signed", "/created"].contains(arrival.path) {
+        return ("/signed" == arrival.path ? 307 : 201, OriginTest.otherhost + SIGNED)
+      }
       return ("/denied" == arrival.path ? 403 : 200, nil)
     }
     apibase = "http://127.0.0.1:\(home.port)"
@@ -299,6 +311,11 @@ final class OriginTest: XCTestCase {
       ctxmap["point"] = point
     }
     return client.getUtility().makeContext(ctxmap, client.getRootCtx())
+  }
+
+  // What the client masks in every call.
+  private func kept(_ client: ProjectNameSDK) -> [String] {
+    client.getRootCtx().cleancfg!.values
   }
 
   private func status(_ res: Value) -> Int {
@@ -446,6 +463,19 @@ final class OriginTest: XCTestCase {
     XCTAssertTrue(ctx.utility!.cleanSecret(ctx, "x-note", .string("Token " + STATED)))
     XCTAssertFalse(stringify(ctx.utility!.clean(ctx, .map(vm(("note", .string("the token is " + STATED))))))
       .contains(STATED))
+  }
+
+  func testACredentialTheLinkStatesEndsWithItsCall() throws {
+    let client = try self.client([authOff()])
+    let kept = self.kept(client)
+    let ctx = contextOf(client)
+    XCTAssertEqual(200, status(try bareRequest(ctx, OriginTest.declared + "/landed", vm(
+      ("method", .string("GET")),
+      ("headers", .map(vm(("authorization", .string("Token " + STATED)))))))))
+    XCTAssertTrue(ctx.utility!.cleanSecret(ctx, "x-note", .string("Token " + STATED)))
+    XCTAssertFalse(ctx.utility!.cleanSecret(contextOf(client), "x-note", .string("Token " + STATED)),
+      "a later call masks it")
+    XCTAssertEqual(kept, self.kept(client), "the client keeps it")
   }
 
   func testARedirectedBareRequestKeepsItsCredentialOnItsOwnOrigin() throws {
@@ -649,6 +679,34 @@ final class OriginTest: XCTestCase {
       }
       XCTAssertEqual(OPT, landed.first?.headers["x-opt"], path)
     }
+  }
+
+  func testWhatARedirectNamesIsMaskedForItsCallAndTheClientKeepsNone() throws {
+    let client = try self.client()
+    let kept = self.kept(client)
+    let seen = ["CAPSIG", CAPSIG, CAPKEY, CAPTOKEN, OriginTest.otherhost + SIGNED].joined(separator: " ")
+    let plain = "host 3600 application/octet-stream attachment; filename=talk.wav"
+
+    let download = contextOf(client)
+    XCTAssertEqual(200, status(try download.utility!.fetcher(download, OriginTest.apibase + "/signed",
+      vm(("method", .string("GET")), ("headers", .map(apiHeaders())),
+        ("transfer", .map(vm(("slot", .string("file")), ("direction", .string("read")))))))))
+    XCTAssertEqual(1, OriginTest.other.seen.count)
+
+    // An answer that names a resource there, as the create of an upload session does.
+    let create = contextOf(client, VMap())
+    create.spec = Spec(vm(("base", .string(OriginTest.apibase)), ("path", .string("created")),
+      ("method", .string("POST"))))
+    XCTAssertEqual(201, try create.utility!.makeRequest(create).status)
+
+    for call in [download, create] {
+      XCTAssertEqual("CAPSIG" + String(repeating: " [redacted]", count: 4),
+        call.utility!.clean(call, .string(seen)).asString)
+      XCTAssertEqual(plain, call.utility!.clean(call, .string(plain)).asString)
+    }
+    let later = contextOf(client)
+    XCTAssertEqual(seen, later.utility!.clean(later, .string(seen)).asString, "a later call masks it")
+    XCTAssertEqual(kept, self.kept(client), "the client keeps it")
   }
 
   func testTheAnswerNamesTheUrlItCameFrom() throws {
