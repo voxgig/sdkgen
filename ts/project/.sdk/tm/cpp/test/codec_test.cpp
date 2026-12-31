@@ -8,6 +8,7 @@
 #include <iostream>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -183,8 +184,9 @@ bool partsMatch(const std::vector<Part>& got, const std::vector<Part>& expect,
 }
 
 int RAN = 0;
-int LEFT = 0;
 int FAILED = 0;
+// The endpoints a case ran for, and those left out.
+std::set<std::string> REACHED;
 std::shared_ptr<ProjectNameSDK> CLIENT;
 
 void report(bool ok, const std::string& label, const std::string& why = "") {
@@ -236,6 +238,18 @@ std::optional<std::string> actionOf(const Value& point) {
   Value a = getp(getp(point, "select"), "$action");
   if (a.is_string()) return a.as_string();
   return std::nullopt;
+}
+
+std::string labelOf(const std::string& ename, const std::string& op, const Value& point) {
+  auto action = actionOf(point);
+  return ename + "." + op + (action ? ":" + *action : "");
+}
+
+bool isWrite(const std::string& op) { return "create" == op || "update" == op || "patch" == op; }
+
+bool isCoded(const Value& side) {
+  std::string kind = as_str(getp(side, "kind"));
+  return "form" == kind || "multipart" == kind || "raw" == kind;
 }
 
 // The transfer header a call must give to reach an endpoint. The suite has no value for
@@ -319,7 +333,7 @@ void encodedCase(const std::string& ename, const std::string& op, const Value& p
         p.value = content(name);
         if (!form) {
           p.file = true;
-          p.filename = name + ".bin";
+          p.filename = name.substr(name.find_last_of("/\\") + 1) + ".bin";
           p.typed = true;
           p.type = *type;
         }
@@ -922,6 +936,37 @@ std::vector<std::string> sortedKeys(const Value& m) {
   return out;
 }
 
+// Whether a case ran for every endpoint the suite can drive. Of those whose body or answer
+// is no JSON it sends the body of a write and reads the answer of a load; an SDK with none
+// of these says so.
+bool drivesEveryPoint(const Value& entities) {
+  std::string coded, missed;
+  bool driven = false;
+  for (const auto& ename : sortedKeys(entities)) {
+    Value ops = getp(getp(entities, ename), "op");
+    for (const auto& op : sortedKeys(ops)) {
+      Value points = getp(getp(ops, op), "points");
+      for (const auto& point : points.is_list() ? *points.as_list() : std::vector<Value>{}) {
+        bool sends = isCoded(getp(point, "body"));
+        bool answers = isCoded(getp(point, "response"));
+        if (!sends && !answers) continue;
+        std::string label = labelOf(ename, op, point);
+        coded += (coded.empty() ? "" : ", ") + label;
+        if (!(sends && isWrite(op)) && !(answers && "load" == op)) continue;
+        driven = true;
+        if (0 == REACHED.count(label)) missed += (missed.empty() ? "" : ", ") + label;
+      }
+    }
+  }
+  if (coded.empty()) std::cerr << "codec: no form, multipart or raw point was found\n";
+  if (!missed.empty()) std::cerr << "codec: no case drives " << missed << "\n";
+  if (!coded.empty() && !driven) {
+    std::cout << "codec: skipped, the suite sends what a write sends and reads what a load reads, "
+      "so it drives none of " << coded << "\n";
+  }
+  return !coded.empty() && missed.empty();
+}
+
 }  // namespace
 
 int main() {
@@ -936,22 +981,21 @@ int main() {
     bool session = nullptr != binarySessionOf(probe.get());
     Value ops = getp(getp(entities, ename), "op");
     for (const auto& op : sortedKeys(ops)) {
-      bool writes = "create" == op || "update" == op || "patch" == op;
+      bool writes = isWrite(op);
       Value points = getp(getp(ops, op), "points");
       if (!points.is_list()) continue;
       for (const auto& point : *points.as_list()) {
-        auto action = actionOf(point);
-        std::string label = ename + "." + op + (action ? ":" + *action : "");
+        std::string label = labelOf(ename, op, point);
         std::string rbk = as_str(getp(getp(point, "body"), "kind"));
         std::string header = transferHeader(*points.as_list(), point);
         if (!header.empty()) {
-          if ("form" == rbk || "multipart" == rbk || "raw" == rbk ||
-              "raw" == as_str(getp(getp(point, "response"), "kind"))) {
-            LEFT++;
+          if (isCoded(getp(point, "body")) || isCoded(getp(point, "response"))) {
+            REACHED.insert(label);
             std::cout << "codec: " << label << " left out, its endpoint requires " << header << "\n";
           }
           continue;
         }
+        int before = RAN;
         try {
           if (writes && ("form" == rbk || "multipart" == rbk)) encodedCase(ename, op, point, label);
           if (writes && "raw" == rbk) {
@@ -967,6 +1011,7 @@ int main() {
             rawReadCase(ename, point, label);
             if (isSlot(ename, op, point)) coreCases(ename, point, label);
           }
+          if (before < RAN) REACHED.insert(label);
           originCases(ename, op, point, label);
         } catch (const SdkErrorPtr& err) {
           report(false, label, err->code + ": " + err->msg);
@@ -991,6 +1036,5 @@ int main() {
   limitCases();
 
   std::cout << "codec: ran " << RAN << " case(s), " << FAILED << " failed\n";
-  if (0 == RAN + LEFT) std::cerr << "codec: this SDK has no point to drive\n";
-  return 0 < RAN + LEFT && 0 == FAILED ? 0 : 1;
+  return drivesEveryPoint(entities) && 0 == FAILED ? 0 : 1;
 }

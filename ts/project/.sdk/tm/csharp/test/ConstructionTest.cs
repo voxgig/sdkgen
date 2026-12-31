@@ -193,6 +193,16 @@ public class ConstructionTest
         Where(one) == Where(two) && SentAs(one).Equals(SentAs(two),
             "header" == Where(one) ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
+    // Where among the schemes of a set those are whose credential goes out: of
+    // those alike, the last.
+    private static List<int> Sending(List<Dictionary<string, object?>> schemes) =>
+        Enumerable.Range(0, schemes.Count)
+            .Where(i => !schemes.Skip(i + 1).Any(other => Alike(schemes[i], other))).ToList();
+
+    // The schemes of a set that no other scheme of it is alike to.
+    private static List<Dictionary<string, object?>> Unshared(List<Dictionary<string, object?>> schemes) =>
+        schemes.Where(scheme => !schemes.Any(other => !ReferenceEquals(scheme, other) && Alike(scheme, other))).ToList();
+
     // A value that went out as a credential is one the cleaned copies mask.
     private static bool Registered(ProjectNameSDK client, string value) =>
         !(Convert.ToString(client.GetUtility().Clean(client.GetRootCtx(), "sent " + value), System.Globalization.CultureInfo.InvariantCulture) ?? "").Contains(value);
@@ -316,6 +326,18 @@ public class ConstructionTest
         Console.WriteLine("keyless: sent 1 request, no credential");
     }
 
+    // What an unauthorized answer says where the first set lacks these options, and
+    // the feature that would place a credential for one of its schemes.
+    private static string Unset(List<string> names)
+    {
+        var last = names.Count - 1;
+        var listed = 0 < last ? string.Join(", ", names.Take(last)) + " and " + names[last] : names[0];
+        var feature = SchemesOf(First).Where(scheme => TestRunner.SlotIds(scheme).Any(id => names.Contains(IdPath(id))))
+            .Select(scheme => scheme.GetValueOrDefault("feature") as string).FirstOrDefault(name => null != name);
+        return ": the " + listed + (0 < last ? " options are" : " option is") + " not set" +
+            (null == feature ? "" : (0 < last ? ", and" : " and") + " the " + feature + " feature is not active");
+    }
+
     // The keyless client's request answered 401, through the steps an operation
     // takes from its point to its response: the error names the options the
     // scheme takes that the client has not set, and only those. With auth
@@ -347,8 +369,6 @@ public class ConstructionTest
 
         var bare = "request: 401: Unauthorized";
         var named = string.Join(" and ", needs);
-        string Unset(List<string> names) => ": the " + string.Join(" and ", names) +
-            (1 < names.Count ? " options are" : " option is") + " not set";
         if (0 == credential.Count)
         {
             Assert.Equal(0 == needs.Count ? bare : bare + Unset(needs), Answer(new Dictionary<string, object?>()));
@@ -1486,7 +1506,7 @@ public class ConstructionTest
 
     // With no feature placing it, each scheme of a set of several sends its own
     // options where the API declares it, whether the set is named or chosen by
-    // its values.
+    // its values. Of schemes that share a place the last one's credential is there.
     [Fact]
     public void ASetOfSeveralSchemesPlacesEachCredentialWhereItsSchemeDeclaresIt()
     {
@@ -1517,7 +1537,7 @@ public class ConstructionTest
             foreach (var options in ways)
             {
                 var wire = Directly(Quietly(options)).Wire;
-                for (var i = 0; i < schemes.Count; i++)
+                foreach (var i in Sending(schemes))
                 {
                     var value = "basic" == KindOf(schemes[i])
                         ? Convert.ToBase64String(Encoding.UTF8.GetBytes(own[i][0] + ":" + own[i][1])) : own[i][0];
@@ -1664,7 +1684,7 @@ public class ConstructionTest
         Console.WriteLine("call: what a call passed went out " + sent + " time(s)");
     }
 
-    // In a set of several, what the caller sets stands in for the scheme it names
+    // In a set of several, what the caller sets stands in for the one scheme it names
     // and goes out beside the credentials of the others. Under the first set's
     // name it gives way to another set, and goes out where that one sends nothing.
     [Fact]
@@ -1673,7 +1693,7 @@ public class ConstructionTest
         var firsts = Placers(First);
         var placing = Sets.Where(set => 0 == Strings(set.GetValueOrDefault("credential")).Count &&
             SchemesOf(set).All(scheme => TestRunner.Placing.Contains(KindOf(scheme)))).ToList();
-        var several = placing.Where(set => 1 < SchemesOf(set).Count).ToList();
+        var several = placing.Where(set => 1 < SchemesOf(set).Count && 0 < Unshared(SchemesOf(set)).Count).ToList();
         var others = placing.Where(set => !ReferenceEquals(First, set) && 0 < firsts.Count &&
             !SchemesOf(set).Any(scheme => firsts.Any(one => Alike(one, scheme)))).ToList();
         if (0 == several.Count + others.Count)
@@ -1690,7 +1710,7 @@ public class ConstructionTest
         foreach (var set in several)
         {
             var schemes = SchemesOf(set);
-            foreach (var scheme in schemes)
+            foreach (var scheme in Unshared(schemes))
             {
                 var rest = schemes.Where(other => !ReferenceEquals(scheme, other)).ToList();
                 var keys = new Dictionary<string, object?>();

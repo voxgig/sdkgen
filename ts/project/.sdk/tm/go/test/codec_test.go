@@ -170,7 +170,39 @@ func codecParams(point map[string]any) map[string]any {
 }
 
 // The endpoints the cases leave out, each named by one line.
-var codecLeft int
+var codecLeft []string
+
+var codecWrites = []string{"create", "update", "patch"}
+
+func codecLabel(ename string, opname string, point map[string]any) string {
+	if action := codecAction(point); "" != action {
+		return ename + "." + opname + ":" + action
+	}
+	return ename + "." + opname
+}
+
+// Every endpoint whose body or answer is no JSON, and those of them the suite drives: it
+// sends the body of a write and reads the answer of a load.
+func codecCoded(entities map[string]any) (coded []string, driven []string) {
+	for ename, entcfg := range entities {
+		ops, _ := vsPath(entcfg, "op").(map[string]any)
+		for opname := range ops {
+			for _, point := range codecPoints(entcfg, opname) {
+				sends := slices.Contains([]any{"form", "multipart", "raw"}, vsPath(point, "body", "kind"))
+				answers := "raw" == vsPath(point, "response", "kind")
+				if sends || answers {
+					coded = append(coded, codecLabel(ename, opname, point))
+				}
+				if (sends && slices.Contains(codecWrites, opname)) || (answers && "load" == opname) {
+					driven = append(driven, codecLabel(ename, opname, point))
+				}
+			}
+		}
+	}
+	sort.Strings(coded)
+	sort.Strings(driven)
+	return
+}
 
 // The transfer header a call must give to reach an endpoint. The suite has no value for
 // one, so it leaves the endpoint out and says so. A call reaches its operation's only
@@ -248,10 +280,11 @@ func codecEntitySlots(entcfg any) (reads map[string]map[string]any, writes map[s
 }
 
 // The load a created record is read back by: no action, and a record
-// rather than bytes.
+// rather than bytes or text.
 func codecPlainLoad(entcfg any) map[string]any {
 	for _, point := range codecPoints(entcfg, "load") {
-		if "" == codecAction(point) && !codecRawBinary(point["response"]) &&
+		rs, _ := point["response"].(map[string]any)
+		if "" == codecAction(point) && "raw" != rs["kind"] &&
 			"" == codecTransferHeader(entcfg, "load", point) {
 			return point
 		}
@@ -280,6 +313,11 @@ func codecContent(name string) []byte {
 	return []byte("file:" + name + "\x00\xff\r\n--")
 }
 
+// A local path never leaves: only what stands after its last separator.
+func codecBase(name string) string {
+	return name[strings.LastIndexAny(name, "/\\")+1:]
+}
+
 // The data a form or multipart point is sent, and the parts it must arrive as.
 func codecPlan(client *sdk.ProjectNameSDK, body map[string]any) (map[string]any, []codecPart) {
 	data := map[string]any{}
@@ -306,7 +344,7 @@ func codecPlan(client *sdk.ProjectNameSDK, body map[string]any) (map[string]any,
 				expect = append(expect, codecPart{name: name, value: string(codecContent(name))})
 			} else {
 				expect = append(expect, codecPart{name: name, value: string(codecContent(name)),
-					file: true, filename: name + ".bin", mtype: mtype})
+					file: true, filename: codecBase(name) + ".bin", mtype: mtype})
 			}
 		} else if "deepObject" == field["style"] {
 			if true == field["list"] {
@@ -435,17 +473,14 @@ func codecCases(client *sdk.ProjectNameSDK) []codecCase {
 			points, _ := opcfg["points"].([]any)
 			for _, p := range points {
 				point, _ := p.(map[string]any)
-				label := ename + "." + opname
-				if action := codecAction(point); "" != action {
-					label += ":" + action
-				}
+				label := codecLabel(ename, opname, point)
 				rb, _ := point["body"].(map[string]any)
 				rs, _ := point["response"].(map[string]any)
-				writes := "create" == opname || "update" == opname || "patch" == opname
+				writes := slices.Contains(codecWrites, opname)
 
 				if header := codecTransferHeader(entcfg, opname, point); "" != header {
 					if slices.Contains([]any{"form", "multipart", "raw"}, rb["kind"]) || "raw" == rs["kind"] {
-						codecLeft++
+						codecLeft = append(codecLeft, label)
 						fmt.Println("codec: " + label + " left out, its endpoint requires " + header)
 					}
 					continue
@@ -683,8 +718,22 @@ func TestCodec(t *testing.T) {
 	}()
 
 	t.Run("this SDK has a point to drive", func(t *testing.T) {
-		if 0 == len(cases)+codecLeft {
+		entities, _ := probe.GetRootCtx().Config["entity"].(map[string]any)
+		coded, driven := codecCoded(entities)
+		if 0 == len(coded) {
 			t.Fatal("no form, multipart or raw point was found")
+		}
+		missed := slices.DeleteFunc(slices.Clone(driven), func(label string) bool {
+			return slices.Contains(codecLeft, label) || slices.ContainsFunc(cases, func(kase codecCase) bool {
+				return strings.HasPrefix(kase.name, label+" ")
+			})
+		})
+		if 0 < len(missed) {
+			t.Fatalf("no case drives %s", strings.Join(missed, ", "))
+		}
+		if 0 == len(driven) {
+			t.Skip("the suite sends what a write sends and reads what a load reads, so it drives none of " +
+				strings.Join(coded, ", "))
 		}
 	})
 

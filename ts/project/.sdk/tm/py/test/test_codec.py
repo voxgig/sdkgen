@@ -60,6 +60,28 @@ TRANSFER_HEADERS = ("accept-encoding", "content-length", "if-match", "if-none-ma
 
 LEFT = []
 
+WRITES = ("create", "update", "patch")
+
+
+def _label(ename, opname, point):
+    return ename + "." + opname + ("" if _action(point) is None else ":" + _action(point))
+
+
+# Every endpoint whose body or answer is no JSON, and whether the suite drives it: it
+# sends the body of a write and reads the answer of a load.
+def _coded():
+    out = []
+    for ename, entcfg in sorted((CONFIG.get("entity") or {}).items()):
+        ops = entcfg.get("op") or {}
+        for opname in sorted(ops):
+            for point in ops[opname].get("points") or []:
+                sends = (point.get("body") or {}).get("kind") in ("form", "multipart", "raw")
+                answers = "raw" == (point.get("response") or {}).get("kind")
+                if sends or answers:
+                    out.append((_label(ename, opname, point),
+                                (sends and opname in WRITES) or (answers and "load" == opname)))
+    return out
+
 
 # The transfer header a call must give to reach an endpoint. The suite has no value for
 # one, so it leaves the endpoint out and says so. A call reaches its operation's only
@@ -126,10 +148,10 @@ def _entity_slots(ops):
 
 
 # The load a created record is read back by: no action, and a record rather
-# than bytes.
+# than bytes or text.
 def _plain_load(ops):
     for point in _points(ops, "load"):
-        if _action(point) is None and not _raw_binary(point.get("response")) and \
+        if _action(point) is None and "raw" != (point.get("response") or {}).get("kind") and \
                 not _left_out(ops, "load", point):
             return point
     return None
@@ -173,8 +195,8 @@ def _plan(client, body):
             data[name] = client.binary.bytes(_content(name),
                                              {"name": "/local/dir/" + name + ".bin", "type": mtype})
             expect.append({"name": name, "value": _content(name)} if form else
-                          {"name": name, "file": _content(name), "filename": name + ".bin",
-                           "type": mtype})
+                          {"name": name, "file": _content(name),
+                           "filename": re.split(r"[\\/]", name)[-1] + ".bin", "type": mtype})
         elif "deepObject" == field.get("style"):
             listed = field.get("list") is True
             data[name] = ["a", "b c"] if listed else {"a": "b c", "d": [{"e": ["f"]}]}
@@ -247,11 +269,10 @@ def _cases():
         _reads, slot_writes = _entity_slots(ops)
         for opname in sorted(ops):
             for point in ops[opname].get("points") or []:
-                label = ename + "." + opname + ("" if _action(point) is None else
-                                                ":" + _action(point))
+                label = _label(ename, opname, point)
                 rb = point.get("body") or {}
                 rs = point.get("response") or {}
-                writes = opname in ("create", "update", "patch")
+                writes = opname in WRITES
 
                 header = _transfer_header(_points(ops, opname), point)
                 if header is not None:
@@ -627,7 +648,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
-@pytest.fixture(scope="module")
+# For every test: the tally is printed where the suite drives no case too.
+@pytest.fixture(scope="module", autouse=True)
 def base():
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -639,7 +661,14 @@ def base():
 
 
 def test_this_sdk_has_a_point_to_drive():
-    assert 0 < len(CASES + LEFT), "no form, multipart or raw point was found"
+    coded = _coded()
+    assert 0 < len(coded), "no form, multipart or raw point was found"
+    missed = [label for label, driven in coded if driven and label not in LEFT and
+              not any(name.startswith(label + " ") for name, _run in CASES)]
+    assert [] == missed, "no case drives these"
+    if not any(driven for _name, driven in coded):
+        pytest.skip("the suite sends what a write sends and reads what a load reads, so it drives none of " +
+                    ", ".join(label for label, _driven in coded))
 
 
 @pytest.mark.parametrize("name,run", CASES, ids=[c[0] for c in CASES])

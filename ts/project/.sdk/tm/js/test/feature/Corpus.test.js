@@ -213,15 +213,17 @@ function candidates(client) {
 }
 
 
-// The method of the request an operation sends against a plain 200 with no
-// feature active; undefined where the call does not complete.
-async function methodSent(cand, args = {}) {
+// The method and the path of the request an operation sends against a plain
+// 200 with no feature active; undefined where the call does not complete.
+async function requestSent(cand, args = {}) {
+  const sent = []
   const got = []
   try {
-    await makeClient({}, [], [], got)[cand.accessor]()[cand.op](args, {})
+    await makeClient({}, sent, [], got)[cand.accessor]()[cand.op](args, {})
   }
   catch (e) { return undefined }
-  return got[0]?.method
+  return 0 === got.length ? undefined :
+    { method: got[0].method, path: String(sent[0]).split(/[?#]/)[0].replace(/\/+$/, '') }
 }
 
 
@@ -229,15 +231,16 @@ async function methodSent(cand, args = {}) {
 // not all callable with no arguments (a required path parameter, a body), and
 // a case that failed for that reason would look like a feature defect. So
 // would one driving an op that a feature of the case does not act on.
-async function usableOps(want, acts) {
+async function usableOps(want, acts, fits = () => true) {
   const picked = []
   const probe = makeClient({})
   for (const cand of candidates(probe)) {
     if (!acts.ops.every((ops) => ops.includes(cand.op))) { continue }
     if (acts.numbered && !pagesByNumber(probe, cand)) { continue }
     if (acts.whole && !answersWhole(probe, cand)) { continue }
-    const method = await methodSent(cand)
-    if (null == method || !acts.methods.every((methods) => methods.includes(method))) { continue }
+    const req = await requestSent(cand)
+    if (null == req || !acts.methods.every((methods) => methods.includes(req.method))) { continue }
+    if (!fits(cand, req.path)) { continue }
     picked.push(cand)
     if (want <= picked.length) { break }
   }
@@ -289,21 +292,29 @@ const READ_OPS = ['list', 'load']
 const WRITE_OPS = ['create', 'update', 'patch', 'remove']
 
 
+// Whether a write to one path drops what a cache holds of another: the same
+// path, one below it, or its parent.
+function drops(write, path) {
+  return path === write || path.startsWith(write + '/') ||
+    path === write.slice(0, Math.max(0, write.lastIndexOf('/')))
+}
+
+
 // A read and a write of one entity (#READ, #WRITE), a read being sent as a
 // GET and a write as anything else; #ITEM is a write of the same entity
-// driven with ITEM_ARGS.
-async function usablePair() {
-  const found = {}
+// driven with ITEM_ARGS. In a case with a cache, each write drops the read.
+async function usablePair(cached) {
+  const reads = []
   for (const cand of candidates(makeClient({}))) {
-    const role = READ_OPS.includes(cand.op) ? 'read' : WRITE_OPS.includes(cand.op) ? 'write' : ''
-    const seen = found[cand.entity] = found[cand.entity] || {}
-    if ('' === role || null != seen[role]) { continue }
-    const method = await methodSent(cand)
-    if (null == method || ('read' === role) !== ('GET' === method)) { continue }
-    seen[role] = cand
-    if (null != seen.read && null != seen.write) {
-      return { read: seen.read, write: seen.write, item: await usableItem(cand.entity) }
-    }
+    const reading = READ_OPS.includes(cand.op)
+    const own = reads.filter((r) => r.entity === cand.entity)
+    if (!reading && (0 === own.length || !WRITE_OPS.includes(cand.op))) { continue }
+    const req = await requestSent(cand)
+    if (null == req || reading !== ('GET' === req.method)) { continue }
+    const op = { ...cand, path: req.path }
+    if (reading) { reads.push(op); continue }
+    const read = own.find((r) => !cached || drops(op.path, r.path))
+    if (null != read) { return { read, write: op, item: await usableItem(read, cached) } }
   }
   return undefined
 }
@@ -311,12 +322,22 @@ async function usablePair() {
 
 const ITEM_ARGS = { id: 'corpus-item' }
 
-async function usableItem(entity) {
+async function usableItem(read, cached) {
   for (const cand of candidates(makeClient({}))) {
-    if (entity !== cand.entity || !['update', 'patch', 'remove'].includes(cand.op)) { continue }
-    if (!['GET', undefined].includes(await methodSent(cand, { ...ITEM_ARGS }))) { return cand }
+    if (read.entity !== cand.entity || !['update', 'patch', 'remove'].includes(cand.op)) { continue }
+    const req = await requestSent(cand, { ...ITEM_ARGS })
+    if (null != req && 'GET' !== req.method && (!cached || drops(req.path, read.path))) { return cand }
   }
   return undefined
+}
+
+
+// #OTHER: an operation of another entity, one that every feature of the case
+// acts on. In a case with a cache, the write of the pair drops nothing of it.
+async function usableOther(pair, acts, cached) {
+  const [other] = await usableOps(1, acts, (cand, path) =>
+    cand.entity !== pair.read.entity && !(cached && drops(pair.write.path, path)))
+  return other
 }
 
 
@@ -1009,7 +1030,7 @@ describe('FeatureCorpus', () => {
   let corpus
   let ops = []
   let byKey = {}
-  let pair
+  let pairs
   let action
   let alt
   let found = {}
@@ -1025,15 +1046,25 @@ describe('FeatureCorpus', () => {
   }
 
 
+  async function actingPair(cached) {
+    if (!pairs.has(cached)) { pairs.set(cached, await usablePair(cached)) }
+    const pair = pairs.get(cached)
+    for (const o of [pair?.read, pair?.write, pair?.item]) {
+      if (null != o) { byKey[o.key] = o }
+    }
+    return pair
+  }
+
+
   before(async () => {
     corpus = JSON.parse(readFileSync(join(__dirname, '..', TEST_JSON_FILE), 'utf8'))
     byKey = {}
     found = {}
+    pairs = new Map()
     ops = await actingOps([])
-    pair = await usablePair()
     action = usableAction()
     alt = await usableAlt()
-    for (const o of [pair?.read, pair?.write, pair?.item, action?.op, alt?.op]) {
+    for (const o of [action?.op, alt?.op]) {
       if (null != o) { byKey[o.key] = o }
     }
   })
@@ -1139,20 +1170,25 @@ describe('FeatureCorpus', () => {
           continue
         }
         const need = tokensUsed(raw)
-        const acting = await actingOps([name, ...featuresOf(raw)])
+        const features = [name, ...featuresOf(raw)]
+        const acting = await actingOps(features)
         if (acting.length < need) {
           t.diagnostic(`skip "${raw.name}": needs ${need} operation(s) its features act on, ` +
             `this SDK offers ${acting.length}`)
           continue
         }
 
-        const paired = /#(READ|WRITE|ITEM|OTHER)\b/.test(JSON.stringify(raw))
-        if (paired && null == pair) {
-          t.diagnostic(`skip "${raw.name}": needs a read and a write of one entity, this SDK offers none`)
+        const cached = features.includes('cache')
+        const roles = JSON.stringify(raw).match(/#(READ|WRITE|ITEM|OTHER)\b/g) || []
+        const pair = 0 === roles.length ? undefined : await actingPair(cached)
+        if (0 < roles.length && null == pair) {
+          t.diagnostic(`skip "${raw.name}": needs a read and a write of one entity` +
+            `${cached ? ' that drops it from a cache' : ''}, this SDK offers none`)
           continue
         }
-        const other = null == pair ? undefined :
-          acting.find((o) => o.entity !== pair.read.entity)
+        const other = null != pair && roles.includes('#OTHER') ?
+          await usableOther(pair, actsOn(probe, features), cached) : undefined
+        if (null != other) { byKey[other.key] = other }
         const schemes = schemeTokens(probe, raw.format)
         const lacking = [['#ITEM', pair?.item], ['#OTHER', other],
           ['#ACTION', action?.op], ['#ACTNAME', action?.op], ['#ALT', alt?.op], ['#ACCEPT', alt?.op],
@@ -1183,7 +1219,7 @@ describe('FeatureCorpus', () => {
 
         const tokens = {}
         for (let i = 0; i < need; i++) { tokens['#OP' + (i + 1)] = acting[i].key }
-        if (paired && null != pair) {
+        if (null != pair) {
           tokens['#READ'] = pair.read.key
           tokens['#WRITE'] = pair.write.key
           if (null != pair.item) { tokens['#ITEM'] = pair.item.key }

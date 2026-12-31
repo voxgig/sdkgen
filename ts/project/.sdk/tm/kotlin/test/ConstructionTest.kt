@@ -123,6 +123,14 @@ class ConstructionTest {
   private fun alike(one: Map<String, Any?>, two: Map<String, Any?>): Boolean =
     whereOf(one) == whereOf(two) && sentAs(one).equals(sentAs(two), ignoreCase = "header" == whereOf(one))
 
+  // The schemes of a set whose credential goes out: of those alike, the last.
+  private fun sending(schemes: List<Map<String, Any?>>): List<Map<String, Any?>> =
+    schemes.filterIndexed { i, scheme -> schemes.drop(i + 1).none { alike(scheme, it) } }
+
+  // The schemes of a set that no other scheme of it is alike to.
+  private fun unshared(schemes: List<Map<String, Any?>>): List<Map<String, Any?>> =
+    schemes.filter { scheme -> schemes.none { it !== scheme && alike(scheme, it) } }
+
   // A value that went out as a credential is one the cleaned copies mask.
   private fun registered(client: ProjectNameSDK, value: String): Boolean =
     value !in client.getUtility().clean(client.getRootCtx(), linkedMapOf<String, Any?>("probe" to value)).toString()
@@ -223,6 +231,18 @@ class ConstructionTest {
     println("keyless: sent 1 request, no credential")
   }
 
+  // What an unauthorized answer says where the first set lacks these options, and
+  // the feature that would place a credential for one of its schemes.
+  private fun unset(names: List<String>): String {
+    val many = 1 < names.size
+    val listed = if (many) names.dropLast(1).joinToString(", ") + " and " + names.last() else names[0]
+    val feature = schemesOf(first).firstOrNull { scheme ->
+      null != scheme["feature"] && RunnerSupport.slotIds(scheme).any { idPath(it) in names }
+    }?.get("feature")
+    return ": the $listed " + (if (many) "options are" else "option is") + " not set" +
+      (if (null == feature) "" else (if (many) ", and" else " and") + " the $feature feature is not active")
+  }
+
   // The keyless client's request answered 401, through the steps an operation
   // takes from its point to its response: the error names the options the
   // scheme takes that the client has not set, and only those. With auth
@@ -242,9 +262,6 @@ class ConstructionTest {
 
     val bare = "request: 401: Unauthorized"
     val named = needs.joinToString(" and ")
-    val unset = { names: List<String> ->
-      ": the " + names.joinToString(" and ") + (if (1 < names.size) " options are" else " option is") + " not set"
-    }
     if (credential.isEmpty()) {
       assertEquals(if (needs.isEmpty()) bare else bare + unset(needs), answer(mapOf()))
       println("keyless: 401 names " + (if (needs.isEmpty()) "no option" else named))
@@ -970,7 +987,7 @@ class ConstructionTest {
 
   // With no feature placing it, each scheme of a set of several sends its own
   // options where the API declares it, whether the set is named or chosen by
-  // its values.
+  // its values. Of schemes that share a place the last one's credential is there.
   @Test
   fun aSetOfSeveralSchemesPlacesEachCredentialWhereItsSchemeDeclaresIt() {
     val several = sets.filter { set ->
@@ -988,10 +1005,10 @@ class ConstructionTest {
       if (nameOf(set) == chosenSet(keys)) ways.add(keys)
       for (options in ways) {
         val wire = sentWith(quietly(options))
-        schemesOf(set).forEachIndexed { i, scheme ->
+        for (scheme in sending(schemesOf(set))) {
+          val (key, pass) = own[schemesOf(set).indexOf(scheme)]
           val value = if ("basic" == kindOf(scheme))
-            Base64.getEncoder().encodeToString((own[i][0] + ":" + own[i][1]).toByteArray(Charsets.UTF_8))
-          else own[i][0]
+            Base64.getEncoder().encodeToString("$key:$pass".toByteArray(Charsets.UTF_8)) else key
           assertEquals(formed(scheme, value), carried(wire, scheme), "${nameOf(set)}: ${nameOf(scheme)}: $wire")
           count++
         }
@@ -1111,7 +1128,7 @@ class ConstructionTest {
     println("call: what a call passed went out $sent time(s)")
   }
 
-  // In a set of several, what the caller sets stands in for the scheme it names
+  // In a set of several, what the caller sets stands in for the one scheme it names
   // and goes out beside the credentials of the others. Under the first set's
   // name it gives way to another set, and goes out where that one sends nothing.
   @Test
@@ -1120,7 +1137,7 @@ class ConstructionTest {
     val placing = sets.filter { set ->
       strings(set["credential"]).isEmpty() && schemesOf(set).all { kindOf(it) in listOf("apikey", "bearer", "basic") }
     }
-    val several = placing.filter { 1 < schemesOf(it).size }
+    val several = placing.filter { 1 < schemesOf(it).size && unshared(schemesOf(it)).isNotEmpty() }
     val others = placing.filter { set ->
       set !== first && firsts.isNotEmpty() && schemesOf(set).none { scheme -> firsts.any { alike(it, scheme) } }
     }
@@ -1129,7 +1146,7 @@ class ConstructionTest {
 
     var beside = 0
     for (set in several) {
-      for (scheme in schemesOf(set)) {
+      for (scheme in unshared(schemesOf(set))) {
         val rest = schemesOf(set).filter { it !== scheme }
         val keys = linkedMapOf<String, Any?>()
         rest.forEach { keys.putAll(RunnerSupport.credential("SETKEY01", null, it)) }

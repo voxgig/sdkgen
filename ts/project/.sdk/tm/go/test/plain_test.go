@@ -654,7 +654,7 @@ func pnLoaded(t *testing.T) string {
 	client, _ := plClient(t, nil)
 	for _, ent := range plEntities(client) {
 		points, _ := vs.GetPath(client.GetRootCtx().Config, []any{"entity", ent.GetName(), "op", "load", "points"}).([]any)
-		if 1 != len(points) || nil != vs.GetPath(points[0], "args.query") || true == vs.GetPath(points[0], "response.binary") {
+		if 1 != len(points) || nil != vs.GetPath(points[0], "args.query") || "raw" == vs.GetPath(points[0], "response.kind") {
 			continue
 		}
 		if params, _ := vs.GetPath(points[0], "args.params").([]any); 1 == len(params) && "id" == vs.GetPath(params[0], "name") {

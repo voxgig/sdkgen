@@ -3134,7 +3134,7 @@ public class PipelineTest
             var points = StructUtils.GetPath(plain.GetRootCtx().Config,
                 StructUtils.Jt("entity", name, "op", "load", "points")) as List<object?>;
             if (points is not { Count: 1 } || StructUtils.GetPath(points[0], "args.query") != null
-                || StructUtils.GetPath(points[0], "response.binary") is true
+                || "raw".Equals(StructUtils.GetPath(points[0], "response.kind"))
                 || StructUtils.GetPath(points[0], "args.params") is not List<object?> { Count: 1 } ids
                 || !"id".Equals(StructUtils.GetProp(ids[0], "name")))
             {

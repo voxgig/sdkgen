@@ -105,6 +105,32 @@ class ProjectNameCodecTest < Minitest::Test
 
   LEFT = []
 
+  WRITES = %w[create update patch].freeze
+
+  def self.label(ename, opname, point)
+    action = (point["select"] || {})["$action"]
+    "#{ename}.#{opname}#{action.nil? ? '' : ':' + action}"
+  end
+
+  # Every endpoint whose body or answer is no JSON, and whether the suite drives it: it
+  # sends the body of a write and reads the answer of a load.
+  def self.coded
+    out = []
+    CONFIG["entity"].keys.sort.each do |ename|
+      ops = CONFIG["entity"][ename]["op"] || {}
+      ops.keys.sort.each do |opname|
+        (ops[opname]["points"] || []).each do |point|
+          sends = %w[form multipart raw].include?((point["body"] || {})["kind"])
+          answers = "raw" == (point["response"] || {})["kind"]
+          next unless sends || answers
+          out << [label(ename, opname, point),
+            (sends && WRITES.include?(opname)) || (answers && "load" == opname)]
+        end
+      end
+    end
+    out
+  end
+
   # The transfer header a call must give to reach an endpoint. The suite has no value for
   # one, so it leaves the endpoint out and says so. A call reaches its operation's only
   # endpoint, and the only one without an action, whatever it lacks.
@@ -179,7 +205,8 @@ class ProjectNameCodecTest < Minitest::Test
         type = body["kind"] == "form" ? nil : (field["media"] || "application/octet-stream")
         data[name] = client.binary.bytes(content(name), { "name" => "/local/dir/#{name}.bin", "type" => type })
         expect << (body["kind"] == "form" ? { "name" => name, "value" => content(name) } :
-          { "name" => name, "file" => content(name), "filename" => "#{name}.bin", "type" => type })
+          { "name" => name, "file" => content(name),
+            "filename" => name.split(%r{[\\/]}, -1).last.to_s + ".bin", "type" => type })
       elsif "deepObject" == field["style"]
         listed = true == field["list"]
         data[name] = listed ? ["a", "b c"] : { "a" => "b c", "d" => [{ "e" => ["f"] }] }
@@ -236,10 +263,10 @@ class ProjectNameCodecTest < Minitest::Test
       ops.keys.sort.each do |opname|
         (ops[opname]["points"] || []).each do |point|
           action = (point["select"] || {})["$action"]
-          label = "#{ename}.#{opname}#{action.nil? ? '' : ':' + action}"
+          label = label(ename, opname, point)
           rb = point["body"] || {}
           rs = point["response"] || {}
-          writes = %w[create update patch].include?(opname)
+          writes = WRITES.include?(opname)
 
           header = transfer_header(ops, opname, point)
           unless header.nil?
@@ -470,7 +497,15 @@ class ProjectNameCodecTest < Minitest::Test
   end
 
   def test_this_sdk_has_a_point_to_drive
-    refute_empty CASES + LEFT, "no form, multipart or raw point was found"
+    coded = self.class.coded
+    refute_empty coded, "no form, multipart or raw point was found"
+    missed = coded.select do |label, driven|
+      driven && !LEFT.include?(label) && CASES.none? { |name, _| name.start_with?(label + " ") }
+    end
+    assert_empty missed.map(&:first), "no case drives these"
+    return if coded.any? { |_, driven| driven }
+    skip("the suite sends what a write sends and reads what a load reads, so it drives none of " +
+      coded.map(&:first).join(", "))
   end
 
   CASES.each_with_index do |(name, run), i|

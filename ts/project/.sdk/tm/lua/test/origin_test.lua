@@ -58,8 +58,9 @@ local FILES_SERVER = {
 
 
 -- Both listeners in a second interpreter, Lua having no threads. Each request
--- is printed as a line of JSON before it is answered. A request of the
--- test's own to /reset or /move sets the API's state, unrecorded.
+-- is printed as a line of JSON before it is answered. The test's own requests
+-- go below /~test/, where no API has a route: reset and move set the API's
+-- state, unrecorded.
 local SERVER = [==[
 local socket = require("socket")
 local json = require("dkjson")
@@ -139,12 +140,12 @@ local function route(where, full, headers)
 end
 
 local function control(full)
-  if full == "/reset" then
+  if full == "/~test/reset" then
     state.guarded = 0
     state.move = ""
     return true
   end
-  local to = string.match(full, "^/move%?to=(.*)$")
+  local to = string.match(full, "^/~test/move%?to=(.*)$")
   if to ~= nil then
     state.move = to
     return true
@@ -182,8 +183,8 @@ while true do
       io.stdout:write(json.encode({ where = where, origin = "http://" .. (headers.host or ""),
         method = method, url = full, headers = headers, body = body }), "\n")
       io.stdout:flush()
-      stop = full == "/stop"
-      if full ~= "/sync" and not stop then
+      stop = full == "/~test/stop"
+      if full ~= "/~test/sync" and not stop then
         status, out, text = route(where, full, headers)
       end
     end
@@ -244,11 +245,11 @@ end
 
 -- Every request the listeners have printed, up to a request of the test's own.
 local function sync()
-  knock("/sync")
+  knock("/~test/sync")
   while true do
     local line = assert(listeners().child:read("*l"), "the listeners stopped")
     local arrival = json.decode(line)
-    if arrival.url == "/sync" then
+    if arrival.url == "/~test/sync" then
       return
     end
     if arrival.where == "api" and arrival.headers["x-hmac"] ~= nil then
@@ -298,7 +299,7 @@ end
 
 -- Where the API sends any request no route of its own answers.
 local function move(url)
-  knock("/move?to=" .. url)
+  knock("/~test/move?to=" .. url)
 end
 
 -- Wherever the config places the credential: a header, the query or the cookie.
@@ -644,12 +645,6 @@ local function baseless(variable)
   return next(own) == nil and {} or variables(own)
 end
 
--- An operation with no route of its own, as a GraphQL one has none, arrives at
--- "/", and at a server's own path without that slash.
-local function own_route(arrival)
-  return arrival.url == "/" and "" or arrival.url
-end
-
 
 -- The first entity, by name, whose load the config declares at one point with
 -- no path parameter, and that point; nil where none. A plain load takes no
@@ -758,6 +753,22 @@ local function sent()
   return out
 end
 
+-- The method a load goes out by, and the path it adds to its server's own:
+-- none for a GraphQL one. Third, why where this SDK has no such load.
+local function own_route()
+  local _, control, why = entity({ base = bases().api .. "/control" })
+  if why ~= nil then
+    return nil, nil, why
+  end
+  local err = control()
+  assert.is_nil(err, message(err))
+  local arrival = at("api")[1]
+  local route = string.match(arrival.url, "^/control(.*)$")
+  assert.is_not_nil(route, "sent to " .. arrival.url)
+  reset()
+  return arrival.method, route
+end
+
 local function required(err, name)
   assert.is_true(type(err) == "table" and err.is_sdk_error == true, "not refused for " .. name)
   assert.are.equal("server_var_required", err.code, message(err))
@@ -769,13 +780,13 @@ end
 describe("origin", function()
 
   before_each(function()
-    knock("/reset")
+    knock("/~test/reset")
     reset()
   end)
 
   teardown(function()
     if LISTENING ~= nil then
-      pcall(knock, "/stop")
+      pcall(knock, "/~test/stop")
       for _ in LISTENING.child:lines() do end
       LISTENING.child:close()
       os.remove(LISTENING.script)
@@ -1443,18 +1454,14 @@ describe("origin", function()
     end)
 
     it("fills a declared server's variable from the option, and refuses a call without it", function()
-      local _, control, why = entity({ base = bases().api })
+      local method, route, why = own_route()
       if skipped(why) then return end
-      local err = control()
-      assert.is_nil(err, message(err))
-      local arrival = at("api")[1]
-      reset()
 
       local servers = { { url = bases().declared .. "/{ver}", variables = { ver = "" } } }
       local _, load = entity(baseless({ ver = "v9" }), servers)
-      err = load()
+      local err = load()
       assert.is_nil(err, message(err))
-      assert.are.same({ arrival.method .. " " .. bases().declared .. "/v9" .. own_route(arrival) }, sent())
+      assert.are.same({ method .. " " .. bases().declared .. "/v9" .. route }, sent())
 
       reset()
       _, load = entity(baseless(), servers)
@@ -1468,25 +1475,18 @@ describe("origin", function()
         or nil) then return end
       if skipped(next(own_variables()) ~= nil and
         "this API's own base names a server variable, so a client that sets none is refused" or nil) then return end
-      local prior, none = entry.default, nil
+      local method, route, why = own_route()
+      if skipped(why) then return end
+      local prior = entry.default
       entry.default = { zone = "z1" }
       local passed, failure = pcall(function()
-        local _, control, why = entity({ base = bases().api })
-        if why ~= nil then
-          none = why
-          return
-        end
-        local err = control()
-        assert.is_nil(err, message(err))
-        local arrival = at("api")[1]
         local function at_zone(zone)
-          return { arrival.method .. " " .. bases().declared .. "/" .. zone .. own_route(arrival) }
+          return { method .. " " .. bases().declared .. "/" .. zone .. route }
         end
         local servers = { { url = bases().declared .. "/{zone}", variables = { zone = "" } } }
 
-        reset()
         local _, load = entity({}, servers)
-        err = load()
+        local err = load()
         assert.is_nil(err, message(err))
         assert.are.same(at_zone("z1"), sent())
 
@@ -1505,7 +1505,6 @@ describe("origin", function()
       if not passed then
         error(failure, 0)
       end
-      skipped(none)
     end)
 
     it("checks a bare request in front of every transport the client installs", function()

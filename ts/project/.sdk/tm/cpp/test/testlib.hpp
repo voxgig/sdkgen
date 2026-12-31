@@ -667,10 +667,10 @@ inline std::string renamedText(const std::string& text) {
 inline const std::vector<std::string> PLACING = {"apikey", "bearer", "basic"};
 inline const std::vector<std::string> RAW = {"apikey", "bearer"};
 
-// Why a test of where the credential goes skips: no scheme places one where
-// the client signs, or each that does encodes the key a raw case sends as given.
+// Why a test of where the credential goes skips: no scheme places one alone where
+// the client signs or sends several, or each encodes the key a raw case sends as given.
 inline const char* const UNKEYED =
-  "a client of these options signs, and this SDK declares no scheme placing a credential where its primary does";
+  "a client of these options signs or sends several credentials, and this SDK declares no scheme placing one alone where its primary does";
 inline const char* const UNRAW = "this SDK declares no scheme sending a key as given where its primary places one";
 
 inline bool kinded(const sdk::Value& scheme, const std::vector<std::string>& kinds) {
@@ -728,6 +728,15 @@ inline bool sharesName(const std::vector<sdk::Value>& one, const std::vector<sdk
     return std::any_of(other.begin(), other.end(),
                        [&scheme](const sdk::Value& theirs) { return sentAt(scheme) == sentAt(theirs); });
   });
+}
+
+// Whether the scheme at an index of a set sends under one name with another of
+// it, from an index on.
+inline bool placeShared(const std::vector<sdk::Value>& held, size_t at, size_t from) {
+  for (size_t i = from; i < held.size(); i++) {
+    if (i != at && sentAt(held[at]) == sentAt(held[i])) return true;
+  }
+  return false;
 }
 
 // A request's headers, each name in lower case, so every spelling of one is an entry.

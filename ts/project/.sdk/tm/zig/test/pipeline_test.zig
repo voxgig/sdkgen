@@ -1934,6 +1934,26 @@ fn expectRegistered(client: *sdk.SDK, value: []const u8) !void {
     try testing.expect(null == std.mem.indexOf(u8, cleaned, value));
 }
 
+// What an unauthorized answer says where the first set lacks these options, and
+// the feature that would place a credential for one of its schemes.
+fn unsetText(lacks: []const []const u8) ![]const u8 {
+    const last = lacks.len - 1;
+    const many = 0 < last;
+    const listed: []const u8 = if (many)
+        try std.fmt.allocPrint(h.A(), "{s} and {s}", .{ try std.mem.join(h.A(), ", ", lacks[0..last]), lacks[last] })
+    else
+        lacks[0];
+    const said = try std.fmt.allocPrint(h.A(), ": the {s} {s} not set", .{ listed, if (many) "options are" else "option is" });
+    for (fh.schemes_of(firstSet())) |scheme| {
+        const feature = h.get_str(scheme, "feature") orelse continue;
+        for (fh.slot_ids(scheme)) |id| {
+            if (!among(sdk.option.path(id), lacks)) continue;
+            return std.fmt.allocPrint(h.A(), "{s}{s} the {s} feature is not active", .{ said, if (many) ", and" else " and", feature });
+        }
+    }
+    return said;
+}
+
 // The keyless client's request answered 401, through the steps an operation
 // takes from its point to its response: the error names the options the
 // scheme takes that the client has not set, and only those. With auth
@@ -1956,14 +1976,14 @@ test "construction keyless 401" {
     const joined = try std.mem.join(h.A(), " and ", needs);
     const bare = "request: 401: Unauthorized";
     if (required.len == 0) {
-        const want: []const u8 = if (needs.len == 0) bare else try std.fmt.allocPrint(h.A(), "{s}: the {s} {s} not set", .{ bare, joined, if (needs.len > 1) "options are" else "option is" });
+        const want: []const u8 = if (needs.len == 0) bare else try std.fmt.allocPrint(h.A(), "{s}{s}", .{ bare, try unsetText(needs) });
         try testing.expectEqualStrings(want, try keylessAnswer(h.omap()));
         std.debug.print("keyless: 401 names {s}\n", .{if (needs.len == 0) "no option" else joined});
         if (needs.len > 1) {
             // Only the options the client has not set are named.
             const only = h.omap();
             for (needs[1..]) |name| sdk.option.place(only, fh.home_of(name), h.vstr("k1"));
-            const one = try std.fmt.allocPrint(h.A(), "{s}: the {s} option is not set", .{ bare, needs[0] });
+            const one = try std.fmt.allocPrint(h.A(), "{s}{s}", .{ bare, try unsetText(needs[0..1]) });
             try testing.expectEqualStrings(one, try keylessAnswer(only));
             std.debug.print("keyless: 401 with {s} set names {s}\n", .{ try std.mem.join(h.A(), " and ", needs[1..]), needs[0] });
         }
@@ -2397,9 +2417,15 @@ fn placesEach(set: Value) bool {
     return true;
 }
 
+// Whether another scheme of a set sends under the name of the one at this index.
+fn sharesPlace(schemes: []const Value, at: usize) bool {
+    const one = schemes[at .. at + 1];
+    return fh.shares_name(one, schemes[0..at]) or fh.shares_name(one, schemes[at + 1 ..]);
+}
+
 // With no feature placing it, each scheme of a set of several sends its own
 // options where the API declares it, whether the set is named or chosen by
-// its values.
+// its values. Of schemes that share a place the last one's credential is there.
 test "construction sets: a set of several schemes places each credential where its scheme declares it" {
     const gpa = testing.allocator;
     var several: std.ArrayList(Value) = .empty;
@@ -2426,7 +2452,8 @@ test "construction sets: a set of several schemes places each credential where i
         if (std.mem.eql(u8, setName(set), try chose(keys))) try ways.append(gpa, keys);
         for (ways.items) |options| {
             const wire = (try directly(quietly(options), &.{})).wire;
-            for (schemes, own) |scheme, pair| {
+            for (schemes, own, 0..) |scheme, pair, i| {
+                if (fh.shares_name(schemes[i .. i + 1], schemes[i + 1 ..])) continue;
                 var joined: [64]u8 = undefined;
                 var encoded: [128]u8 = undefined;
                 const value = if (std.mem.eql(u8, fh.kind_of(scheme), "basic"))
@@ -2450,7 +2477,7 @@ fn callerBeside(set: Value, scheme: Value, way: h.Pair, keys: Value) !Asked {
     return answer401(over(withScheme(keys, setName(set)), &.{way}), scheme, h.omap());
 }
 
-// In a set of several, what the caller sets stands in for the scheme it names
+// In a set of several, what the caller sets stands in for the one scheme it names
 // and goes out beside the credentials of the others. Under the first set's
 // name it gives way to another set, and goes out where that one sends nothing.
 test "construction sets: what a caller sets beside a set" {
@@ -2459,7 +2486,13 @@ test "construction sets: what a caller sets beside a set" {
     var others: std.ArrayList(Value) = .empty;
     for (fh.sets()) |set| {
         if (0 < setCredential(set).len or !placesEach(set)) continue;
-        if (1 < fh.schemes_of(set).len) try several.append(h.A(), set);
+        const schemes = fh.schemes_of(set);
+        for (0..schemes.len) |i| {
+            if (1 < schemes.len and !sharesPlace(schemes, i)) {
+                try several.append(h.A(), set);
+                break;
+            }
+        }
         if (0 < first.len and !fh.shares_name(first, fh.schemes_of(set))) try others.append(h.A(), set);
     }
     if (0 == several.items.len + others.items.len) return setSkip("no set of this SDK leaves a name for the caller to set");
@@ -2470,6 +2503,7 @@ test "construction sets: what a caller sets beside a set" {
     for (several.items) |set| {
         const schemes = fh.schemes_of(set);
         for (schemes, 0..) |scheme, i| {
+            if (sharesPlace(schemes, i)) continue;
             const keys = h.omap();
             for (schemes, 0..) |other, j| {
                 if (i == j) continue;

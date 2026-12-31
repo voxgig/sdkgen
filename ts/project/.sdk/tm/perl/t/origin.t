@@ -141,12 +141,13 @@ sub route {
   return (200, { %json, 'x-cost' => '5' }, '{"id":"landed","title":"Landed"}');
 }
 
-# A request of the test's own steers the API's listener and is not recorded.
+# A request of the test's own, on a path no API has, steers the API's listener
+# and is not recorded.
 sub control {
   my ($full) = @_;
-  return 0 unless $full =~ m{\A/(?:sync|stop|control/)};
-  %STATE = (guarded => 0, move => '') if '/control/reset' eq $full;
-  $STATE{move} = unescaped($1) if $full =~ m{\A/control/move\?to=(.*)\z};
+  return 0 unless $full =~ m{\A/~test/};
+  %STATE = (guarded => 0, move => '') if '/~test/reset' eq $full;
+  $STATE{move} = unescaped($1) if $full =~ m{\A/~test/move\?to=(.*)\z};
   return 1;
 }
 
@@ -162,7 +163,7 @@ sub serve {
       my $where = $srv == $api ? 'api' : 'other';
       my ($method, $full, $headers, $body) = request_of($sock);
       my $steered = 'api' eq $where && control($full);
-      if ($steered && '/stop' eq $full) {
+      if ($steered && '/~test/stop' eq $full) {
         close $sock;
         last SERVE;
       }
@@ -220,7 +221,7 @@ sub knock {
 # Every request the listeners have recorded, up to a request of the test's own.
 sub sync {
   listeners();
-  knock('/sync');
+  knock('/~test/sync');
   open my $in, '<', $LOGPATH or die "no record: $!";
   seek $in, $READ, 0;
   while (defined(my $line = <$in>)) {
@@ -237,7 +238,7 @@ sub sync {
 sub setup {
   sync();
   @ARRIVALS = ();
-  knock('/control/reset');
+  knock('/~test/reset');
   return;
 }
 
@@ -245,7 +246,7 @@ sub setup {
 sub move {
   my ($url) = @_;
   (my $to = $url) =~ s/([^A-Za-z0-9._~-])/sprintf('%%%02X', ord $1)/ge;
-  knock("/control/move?to=$to");
+  knock("/~test/move?to=$to");
   return;
 }
 
@@ -1269,11 +1270,17 @@ sub baseless {
   return %$own ? variables($own) : {};
 }
 
-# An operation with no route of its own, as a GraphQL one has none, arrives at
-# '/', and at a server's own path without that slash.
+# The method a load goes out by, and the path it adds to its server's own:
+# none for a GraphQL one.
 sub own_route {
-  my ($arrival) = @_;
-  return '/' eq $arrival->{url} ? '' : $arrival->{url};
+  my (undef, $control) = entity({ base => bases()->{api} . '/control' });
+  my $err = $control->();
+  ok(!defined $err, 'the control loaded') or diag(failed($err));
+  my ($arrival) = at('api');
+  my ($route) = ($arrival->{url} // '') =~ m{\A/control(.*)\z}s;
+  ok(defined $route, 'the control went below its own base') or diag($arrival->{url} // 'nowhere');
+  reset_arrivals();
+  return ($arrival->{method} // '', $route // '');
 }
 
 sub sent {
@@ -1290,17 +1297,13 @@ sub required {
 }
 
 case('a server variable takes the server option, and a call fails where it has no value', sub {
-  my (undef, $control) = entity({ base => bases()->{api} });
-  my $err = $control->();
-  ok(!defined $err, 'the control loaded') or diag(failed($err));
-  my ($arrival) = at('api');
-  reset_arrivals();
+  my ($method, $route) = own_route();
 
   my $servers = [{ url => bases()->{declared} . '/{ver}', variables => { ver => '' } }];
   my (undef, $load) = entity(baseless(ver => 'v9'), $servers);
-  $err = $load->();
+  my $err = $load->();
   ok(!defined $err, 'loaded') or diag(failed($err));
-  is_deeply([sent()], ["$arrival->{method} " . bases()->{declared} . '/v9' . own_route($arrival)]);
+  is_deeply([sent()], ["$method " . bases()->{declared} . "/v9$route"]);
 
   reset_arrivals();
   (undef, $load) = entity(baseless(), $servers);
@@ -1317,16 +1320,12 @@ case('the server variable option\'s own default fills a server, unless the calle
   my $prior = $entry->{default};
   $entry->{default} = { zone => 'z1' };
   my $ok = eval {
-    my (undef, $control) = entity({ base => bases()->{api} });
-    my $err = $control->();
-    ok(!defined $err, 'the control loaded') or diag(failed($err));
-    my ($arrival) = at('api');
-    my $at_zone = sub { ["$arrival->{method} " . bases()->{declared} . "/$_[0]" . own_route($arrival)] };
+    my ($method, $route) = own_route();
+    my $at_zone = sub { ["$method " . bases()->{declared} . "/$_[0]$route"] };
     my $servers = [{ url => bases()->{declared} . '/{zone}', variables => { zone => '' } }];
 
-    reset_arrivals();
     my (undef, $load) = entity({}, $servers);
-    $err = $load->();
+    my $err = $load->();
     ok(!defined $err, 'loaded at the default') or diag(failed($err));
     is_deeply([sent()], $at_zone->('z1'));
 
@@ -1406,7 +1405,7 @@ for my $from (['from a declared server', 1], ['from the base', 0]) {
 
 sub stop {
   return unless defined $CHILD && $$ == $PARENT;
-  eval { knock('/stop'); 1 };
+  eval { knock('/~test/stop'); 1 };
   waitpid($CHILD, 0);
   undef $CHILD;
   unlink $LOGPATH;

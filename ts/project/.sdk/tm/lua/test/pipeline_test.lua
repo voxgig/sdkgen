@@ -63,15 +63,15 @@ end
 -- The first entity the client makes that has an operation, whatever this API
 -- names it.
 local function an_entity(client, op)
+  local accessors = runner.accessors(client)
   local names = {}
-  for name in pairs(client:get_root_ctx().config.entity or {}) do
+  for name in pairs(accessors) do
     table.insert(names, name)
   end
   table.sort(names, ascii.less)
   for _, name in ipairs(names) do
-    local accessor = name:gsub("_(%l)", ascii.upper):gsub("^%l", ascii.upper)
-    local ok, ent = pcall(function() return client[accessor](client) end)
-    if ok and type(ent) == "table" and type(ent[op or "make"]) == "function" then
+    local ent = client[accessors[name]](client)
+    if type(ent[op or "make"]) == "function" then
       return ent
     end
   end

@@ -13,9 +13,9 @@ import {
   entitySlots, modelCodecs, codecExcludes, codecSuite, fileContentDigest, activeArgs, opParams, routeDirectPath,
   opTypeShape, opTypeParams, entityOpSpec, canonToSpec, invalidRequest, listMatchArg, matchExampleItems,
   entityMatchItems, applyFacts, seededList, fileCallItems, slotMatchItems, sessionMatchItems, slotMedia,
-  fileExampleText, entityPath, routeParams,
+  fileExampleText, entityPath, routeParams, routeCall, cleanSkips,
 } from '../dist/sdkgen.js'
-import { fillFileSteps, warnUntaggedWrites } from '../dist/helpers/flowGuard.js'
+import { fillFileSteps, leftWrites, warnLeftWrites } from '../dist/helpers/flowGuard.js'
 import { actionUses, carriedUses, exampleReach, handlePoints, ownRoute, slotPoints } from '../dist/helpers/opShape.js'
 import { targetOrigins, resolvesBundled, resolveSource, BUNDLED } from '../dist/action/resolve.js'
 
@@ -1381,10 +1381,10 @@ describe('fillFileSteps — a file step gives what its endpoint requires', () =>
   const get = (seed: number) => ({ via: 'slot', action: 'art', dir: 'get', content: 'bytes', size: 8, seed })
   const { size: _size, seed: _seed, ...UNCOMPARED } = get(0)
 
-  const untagged = (kit: any) => {
+  const untagged = (kit: any, mark = 'untagged') => {
     const said: any[] = []
-    const left = warnUntaggedWrites({ main: { kit } }, { warn: (entry: any) => said.push(entry) })
-    deepStrictEqual(said.map((entry) => [entry.point, entry.steps]), 0 < left.length ? [['flow-step-untagged', left]] : [])
+    const left = warnLeftWrites({ main: { kit } }, { warn: (entry: any) => said.push(entry) })
+    deepStrictEqual(said.map((entry) => [entry.point, entry.steps]), 0 < left.length ? [['flow-step-' + mark, left]] : [])
     return left
   }
 
@@ -1436,6 +1436,96 @@ describe('fillFileSteps — a file step gives what its endpoint requires', () =>
     const steps = filled(at(undefined, tag), [{ o: 'create' }, own('update', field), own('load', get(1))])
     deepStrictEqual(steps[1], { ...own('update', field), m: { id: 'moon01', if_match: '*' } })
     deepStrictEqual(steps[2].f, [get(1)])
+  })
+
+  const query = (n: string) => ({ k: 'query', n, r: true, t: '`$STRING`' })
+  const whole = (path: string, exist: string[], ...args: any[]) => ({
+    ...pt(path), g: { query: args.filter((it) => 'query' === it.k), header: args.filter((it) => 'header' === it.k) },
+    q: { exist },
+  })
+  const flowOf = (op: any, step: any[], fields: string[] = []) => {
+    const kit = {
+      entity: { moon: { name: 'moon', op, fields: Object.fromEntries(fields.map((n) => [n, { n }])) } },
+      flow: { FileMoonFlow: { entity: 'moon', kind: 'file', active: true, step } },
+    }
+    fillFileSteps(kit)
+    const once = JSON.stringify(kit)
+    fillFileSteps(kit)
+    strictEqual(JSON.stringify(kit), once, 'a second pass')
+    return kit
+  }
+  const body = (seed: number) => put(seed, { via: 'body', action: '' })
+
+  test('the create and the remove give what their endpoints require too', () => {
+    const key = header('api_key', 'X-Api-Key')
+    const kit = flowOf({
+      create: { points: [whole('/moon', ['api_key', 'part', 'kind'], key, query('part'), query('kind')),
+        { ...whole('/moon/import', ['size'], query('size')), q: { $action: 'import', exist: ['size'] } }] },
+      update: { points: [whole('/moon', ['part', 'kind'], query('part'), query('kind'))] },
+      remove: { points: [whole('/moon', ['api_key', 'id'], key, query('id'))] },
+    }, [
+      { o: 'create', f: [body(1)] },
+      { o: 'create', m: {}, f: [put(2, { via: 'field', action: 'import', field: 'art' })] },
+      { o: 'create', m: { part: 'mine01' }, f: [body(3)] },
+      { o: 'update', f: [body(4)] }, { o: 'remove', m: {} },
+    ], ['kind'])
+    deepStrictEqual(kit.flow.FileMoonFlow.step.map((step) => [step.o, step.a, step.m]), [
+      ['create', undefined, { api_key: 'api_key01', part: 'part01' }],
+      ['create', undefined, { size: 'size01' }],
+      ['create', undefined, { api_key: 'api_key01', part: 'mine01' }],
+      ['update', undefined, { part: 'mine01' }],
+      ['remove', undefined, { api_key: 'api_key01', id: 'moon01' }],
+    ])
+    deepStrictEqual(untagged(kit), [])
+  })
+
+  test('a write that finds its record by what no step stored is left out by name', () => {
+    const op = {
+      create: { points: [whole('/moon', [])] },
+      update: { points: [whole('/moon', ['part', 'kind'], query('part'), query('kind'))] },
+    }
+    const kit = flowOf(op, [{ o: 'create', f: [body(1)] }, { o: 'update', f: [body(2)] }], ['kind'])
+    deepStrictEqual(kit.flow.FileMoonFlow.step.map((step) => step.a), [undefined, false])
+    strictEqual(kit.flow.FileMoonFlow.active, true)
+    deepStrictEqual(untagged(kit, 'unheld'), ['FileMoonFlow#1 (update)'])
+    deepStrictEqual(leftWrites(kit.flow.FileMoonFlow),
+      ['update left out: its endpoint finds the record by part, which no step before stores'])
+
+    const text = flowOf(op, [{ o: 'create', f: [body(1)] }, { o: 'update', f: [{ ...body(2), content: 'text' }] }])
+    deepStrictEqual(leftWrites(text.flow.FileMoonFlow), [])
+  })
+
+  test('a field that a write asks for is in the record the flow made', () => {
+    const op = {
+      create: { points: [whole('/moon', []),
+        { ...whole('/moon/import', ['size', 'title'], query('size'), query('title')),
+          q: { $action: 'import', exist: ['size', 'title'] } }] },
+      update: { points: [whole('/moon', ['kind'], query('kind'))] },
+    }
+    const file = put(1, { via: 'field', action: 'import', field: 'art' })
+    const made = flowOf(op, [{ o: 'create', f: [file] }, { o: 'update', f: [body(2)] }], ['id', 'kind', 'title'])
+    deepStrictEqual((made.flow.FileMoonFlow as any).asked, { title: 'title01', kind: 'kind01' })
+    deepStrictEqual(made.flow.FileMoonFlow.step.map((step) => [step.a, step.m]),
+      [[undefined, { size: 'size01' }], [undefined, undefined]])
+
+    // No step made the record, so it has the fixture's value and not the call's.
+    const found = flowOf(op, [{ o: 'update', f: [body(1)] }, { o: 'load', f: [get(0)] }], ['id', 'kind', 'title'])
+    strictEqual((found.flow.FileMoonFlow as any).asked, undefined)
+    deepStrictEqual(untagged(found, 'unheld'), ['FileMoonFlow#0 (update)'])
+    deepStrictEqual(found.flow.FileMoonFlow.step[0].m, { kind: 'kind01' })
+  })
+
+  test('a read whose path names no record compares nothing', () => {
+    const read = { via: 'slot', action: 'art', dir: 'get', content: 'bytes', size: 8, seed: 1 }
+    const steps = (path: string) => flowOf({
+      create: { points: [whole('/moon', [])] },
+      load: { points: [{ ...whole(path, []), q: { $action: 'art', exist: [] } }] },
+    }, [{ o: 'create', f: [put(1, { via: 'field', action: '', field: 'art' })] },
+      { o: 'load', m: { id: 'moon01', planet: 'planet01' }, f: [read] }]).flow.FileMoonFlow.step
+    deepStrictEqual(steps('/moon/art')[1].f, [{ via: 'slot', action: 'art', dir: 'get', content: 'bytes', first: true }])
+    for (const path of ['/moon/{id}/art', '/planet/{planet}/art']) {
+      deepStrictEqual(steps(path)[1].f, [read], path)
+    }
   })
 })
 
@@ -2033,6 +2123,69 @@ describe('routeDirectPath: a route a direct() call fills from the params option'
     deepStrictEqual(routeParams(op(rest)).map((p) => [p.name, p.value]), [['name', 'route101']])
     deepStrictEqual(routeParams(op(field)), [])
     strictEqual(routeDirectPath(model(field), op(field)), '')
+  })
+})
+
+
+describe('routeCall: what a call gives beside a route\'s own parameters to reach it', () => {
+  const point = (vars: string[], exist: string[], more: any = {}) => ({
+    o: '/' + vars.map((v) => 'x/{' + v + '}').join('/'), m: 'POST', s: vars.flatMap((v) => [{ lit: 'x' }, { var: v }]),
+    g: { params: vars.map((n) => ({ n, or: n, r: true, t: '`$STRING`' })), ...(more.g ?? {}) },
+    q: { exist, ...(more.q ?? {}) },
+  })
+  const call = (...points: any[]) => routeCall({ name: 'create', points })
+
+  test('nothing where the operation has the one route', () => {
+    deepStrictEqual(call(point(['a_id'], ['a_id', 'title'])), { rest: [], rivals: [] })
+    deepStrictEqual(call(point(['a_id'], ['a_id', 'title']), point([], [], { q: { $action: 'scan' } })),
+      { rest: [], rivals: [] })
+    deepStrictEqual(routeCall(undefined), { rest: [], rivals: [] })
+  })
+
+  test('the other names its selector asks for, each with a value of its type', () => {
+    const header = { header: [{ n: 'X-Customer', t: '`$STRING`' }, { n: 'depth', t: '`$INTEGER`' }] }
+    deepStrictEqual(call(point(['a_id'], ['X-Customer', 'a_id', 'depth'], { g: header }), point([], [])),
+      { rest: [{ name: 'X-Customer', value: 'x01' }, { name: 'depth', value: 1 }], rivals: [] })
+  })
+
+  test('and which of them name a parameter of another route', () => {
+    deepStrictEqual(call(point(['project_id'], ['project_id', 'user_id']), point(['user_id'], ['user_id'])),
+      { rest: [{ name: 'user_id', value: 'x01' }], rivals: ['user_id'] })
+  })
+})
+
+
+describe('cleanSkips: what a clean suite leaves out, and why', () => {
+  const FILE = { kind: 'raw', media: 'application/zip', binary: true }
+  const PAGE = { kind: 'raw', media: 'text/html' }
+  const model = (entity: Record<string, Record<string, any>>) => ({ main: { kit: { entity:
+    Object.fromEntries(Object.entries(entity).map(([name, op]) => [name, { name, active: true, op:
+      Object.fromEntries(Object.entries(op).map(([opname, points]) =>
+        [opname, { name: opname, points: [points].flat() }])) }])) } } })
+  const NONE = 'no operation of this SDK that answers JSON completes against a plain 200'
+
+  test('nothing is left out where a write sends bytes and each operation answers JSON', () => {
+    deepStrictEqual(cleanSkips(model({ asset: { load: {}, update: { rb: FILE } } })),
+      { body: '', raw: [], answer: NONE + '; nothing to sweep' })
+  })
+
+  test('a body of bytes beside a read is named, and is no write\'s', () => {
+    strictEqual(cleanSkips(model({ asset: { load: {} } })).body,
+      'no operation of this SDK sends a binary body; nothing to sweep')
+    strictEqual(cleanSkips(model({ asset: { load: { rb: FILE } } })).body,
+      'no write of this SDK sends a binary body, which asset.load declares; nothing to sweep')
+    strictEqual(cleanSkips(model({ asset: { create: { rb: PAGE }, load: { rb: FILE }, remove: { rb: FILE } } })).body,
+      'no write of this SDK sends a binary body, which asset.load and asset.remove declare; nothing to sweep')
+  })
+
+  test('an operation is named where a plain call of it is answered by text or bytes', () => {
+    const action = { q: { $action: 'scan' } }
+    const out = cleanSkips(model({
+      asset: { create: { ...action, rs: PAGE }, load: [{}, { rs: FILE }], remove: { a: false, rs: PAGE } },
+      note: { list: { rs: { kind: 'json' } }, load: { rs: PAGE } },
+    }))
+    deepStrictEqual(out.raw, ['asset.load', 'note.load'])
+    strictEqual(out.answer, NONE + ', and asset.load and note.load answer text or bytes; nothing to sweep')
   })
 })
 

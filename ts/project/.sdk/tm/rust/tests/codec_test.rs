@@ -219,6 +219,57 @@ fn action(point: &Value) -> Option<String> {
     get_str(&getp(point, "select"), "$action")
 }
 
+const WRITES: [&str; 3] = ["create", "update", "patch"];
+
+fn label_of(ename: &str, opname: &str, point: &Value) -> String {
+    format!("{}.{}{}", ename, opname, action(point).map(|a| format!(":{}", a)).unwrap_or_default())
+}
+
+fn is_coded(side: &Value) -> bool {
+    get_str(side, "kind").is_some_and(|kind| ["form", "multipart", "raw"].contains(&kind.as_str()))
+}
+
+// Every endpoint whose body or answer is no JSON, and whether the suite drives it: it
+// sends the body of a write and reads the answer of a load.
+fn coded() -> Vec<(String, bool)> {
+    let entities = getp(&make_config(), "entity");
+    let mut out = Vec::new();
+    for ename in keys(&entities) {
+        let ops = getp(&getp(&entities, &ename), "op");
+        for opname in keys(&ops) {
+            for point in strs(&getp(&getp(&ops, &opname), "points")) {
+                let sends = is_coded(&getp(&point, "body"));
+                let answers = is_coded(&getp(&point, "response"));
+                if sends || answers {
+                    let driven = (sends && WRITES.contains(&opname.as_str())) || (answers && "load" == opname);
+                    out.push((label_of(&ename, &opname, &point), driven));
+                }
+            }
+        }
+    }
+    out
+}
+
+// Fails where no case drives a point the suite can drive, and says so where there is none.
+fn drives_every_point(cases: &[Case], left: &[(String, String)]) {
+    let points = coded();
+    assert!(!points.is_empty(), "no form, multipart or raw point was found");
+    let missed: Vec<&str> = points.iter()
+        .filter(|(label, driven)| {
+            let start = format!("{} ", label);
+            *driven && !left.iter().any(|(out, _)| out == label)
+                && !cases.iter().any(|case| case.name.starts_with(&start))
+        })
+        .map(|(label, _)| label.as_str())
+        .collect();
+    assert!(missed.is_empty(), "no case drives {}", missed.join(", "));
+    if !points.iter().any(|(_, driven)| *driven) {
+        let labels: Vec<&str> = points.iter().map(|(label, _)| label.as_str()).collect();
+        println!("codec: skipped, the suite sends what a write sends and reads what a load reads, so it drives none of {}",
+            labels.join(", "));
+    }
+}
+
 fn args(point: &Value) -> Value {
     let out = params(point);
     if let Some(a) = action(point) {
@@ -264,7 +315,8 @@ fn plan(body: &Value) -> (Value, OpWith, Vec<Part>) {
             expect.push(if "form" == kind {
                 Part::Text(name.clone(), content(&name))
             } else {
-                Part::File(name.clone(), content(&name), Some(format!("{}.bin", name)), ty)
+                let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
+                Part::File(name.clone(), content(&name), Some(format!("{}.bin", base)), ty)
             });
         } else if get_str(&field, "style").as_deref() == Some("deepObject") {
             let list = getp(&field, "list") == Value::Bool(true);
@@ -441,31 +493,26 @@ fn session_entity(ename: &str) -> bool {
     entity(&new_client(jo(vec![("base", Value::str("http://api.test")), ("auth", jo(vec![("active", Value::Bool(false))]))])), ename).map_or(false, |e| e.session.is_some())
 }
 
-// The cases, and a line for each endpoint left out.
-fn cases() -> (Vec<Case>, Vec<String>) {
+// The cases, and the label of each endpoint left out with a line that names it.
+fn cases() -> (Vec<Case>, Vec<(String, String)>) {
     let config = make_config();
     let mut out: Vec<Case> = Vec::new();
-    let mut left: Vec<String> = Vec::new();
+    let mut left: Vec<(String, String)> = Vec::new();
 
     for ename in keys(&getp(&config, "entity")) {
         let ops = getp(&getp(&getp(&config, "entity"), &ename), "op");
         for opname in keys(&ops) {
             for point in strs(&getp(&getp(&ops, &opname), "points")) {
-                let label = format!(
-                    "{}.{}{}",
-                    ename,
-                    opname,
-                    action(&point).map(|a| format!(":{}", a)).unwrap_or_default()
-                );
+                let label = label_of(&ename, &opname, &point);
                 let rb = getp(&point, "body");
                 let rs = getp(&point, "response");
                 let rbkind = get_str(&rb, "kind").unwrap_or_default();
-                let writes = ["create", "update", "patch"].contains(&opname.as_str());
+                let writes = WRITES.contains(&opname.as_str());
 
                 if let Some(header) = transfer_header(&ops, &opname, &point) {
-                    if ["form", "multipart", "raw"].contains(&rbkind.as_str())
-                        || Some("raw".to_string()) == get_str(&rs, "kind") {
-                        left.push(format!("codec: {} left out, its endpoint requires {}", label, header));
+                    if is_coded(&rb) || is_coded(&rs) {
+                        let line = format!("codec: {} left out, its endpoint requires {}", label, header);
+                        left.push((label, line));
                     }
                     continue;
                 }
@@ -680,10 +727,10 @@ fn cases() -> (Vec<Case>, Vec<String>) {
 #[test]
 fn codec_points_round_trip() {
     let (cases, left) = cases();
-    for line in &left {
+    for (_, line) in &left {
         println!("{}", line);
     }
-    assert!(!cases.is_empty() || !left.is_empty(), "no form, multipart or raw point was found");
+    drives_every_point(&cases, &left);
 
     let (base, net) = listen();
     let mut ran = 0;
