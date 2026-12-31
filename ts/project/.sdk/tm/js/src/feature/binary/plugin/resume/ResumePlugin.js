@@ -290,7 +290,8 @@ async function receive(feature, env, ctx, response,
     headers['if-range'] = etag
     def.headers = headers
     try {
-      return await ctx.utility.fetcher(ctx, def.url, def)
+      return await feature._ready(ctx, transfer, def.method,
+        () => ctx.utility.fetcher(ctx, def.url, def))
     }
     catch (err) {
       return err

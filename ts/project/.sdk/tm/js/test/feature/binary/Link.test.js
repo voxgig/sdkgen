@@ -5,7 +5,7 @@ const { createHash } = require('node:crypto')
 const Fs = require('node:fs')
 const Path = require('node:path')
 const { BaseFeature, ProjectNameSDK } = require('../../..')
-const { atHome, atPath, credential, keyed, place: setAt } = require('../../utility/index')
+const { atHome, atPath, credential, finishes, keyed, place: setAt } = require('../../utility/index')
 const {
   accessors, client, CONFIG, featured, handle, has, lacking, needs, partials, PROBE, refused, tmpdir,
 } = require('./BinarySupport')
@@ -109,12 +109,13 @@ const probing = (note) => Object.assign(new BaseFeature(), {
     'PreUnexpected'].map((step) => [step, () => { note(step) }])),
 })
 
-// A feature that adds a header to every request, below the rule of a bare one.
-const adding = () => Object.assign(new BaseFeature(), { name: 'adding', active: true, init(ctx) {
-  const inner = ctx.utility.fetcher
-  ctx.utility.fetcher = (c, url, def) =>
-    inner(c, url, { ...def, headers: { ...def.headers, 'x-added': CANARY } })
-} })
+// The client, its transport wrapped to add a header to every request.
+const adding = (sdk) => {
+  const inner = sdk._utility.fetcher
+  sdk._utility.fetcher = (ctx, url, def) =>
+    inner(ctx, url, { ...def, headers: { ...def.headers, 'x-added': CANARY } })
+  return sdk
+}
 
 
 // A request sent on by a proxy that is reached over plain http.
@@ -297,6 +298,8 @@ const BEYOND = 1767139200000000000
 
 const asks = () => 'record' === current.kind ? 0 : 1
 
+const UNREADY = { status: 202, headers: { 'retry-after': '0' } }
+
 
 // The credential the client's scheme sends, as the scheme places it.
 const AUTH = null != atHome(CONFIG.options)?.auth
@@ -434,6 +437,41 @@ describe('binary: indirect', {
     strictEqual(asked.length, 2)
     ok(String(ent.data().link.href).endsWith(signature(2)))
   }, { kinds: ['load'] })
+
+  add('a file that is not ready at its link is asked for there again', async () => {
+    plan = { far: (_req, n) => n <= 2 ? UNREADY : undefined }
+    const { h } = await holding(client(base))
+    ok(FILE.equals(Buffer.from(await h.bytes())))
+    deepStrictEqual([asked.length, gets.length], [asks(), 3])
+    strictEqual(new Set(gets.map((req) => req.url)).size, 1)
+    strictEqual(h.info().status, 200)
+  })
+
+  add('a link that is not ready is asked for again, by a GET alone', async () => {
+    for (const call of ['bytes', 'link']) {
+      asked.length = gets.length = 0
+      plan = { api: (_req, n) => 1 === n ? UNREADY : undefined }
+      const { h } = await holding(client(base))
+      const got = 'link' === call ? h.link('read') : h.bytes()
+      if ('GET' !== current.point.method) {
+        const err = await refused(got)
+        deepStrictEqual([err.code, asked.length], ['binary_link_missing', 1], err.message)
+        continue
+      }
+      const answered = await got
+      ok('link' === call ? answered.url.startsWith(far) : FILE.equals(Buffer.from(answered)))
+      deepStrictEqual([asked.length, gets.length], [2, 'link' === call ? 0 : 1])
+    }
+  }, { kinds: ASKING })
+
+  add('the waits of one call are fewer than attempts, wherever they are', async () => {
+    const got = 'GET' === current.point.method && 'record' !== current.kind
+    plan = { api: (_req, n) => got && 1 === n ? UNREADY : undefined, far: () => UNREADY }
+    const { h } = await holding(client(base, { attempts: 3 }))
+    const err = await refused(h.bytes())
+    deepStrictEqual([err.code, err.status], ['binary_link_failed', 202], err.message)
+    deepStrictEqual([asked.length, gets.length], [got ? 2 : asks(), got ? 2 : 3])
+  })
 
   add('an action is asked at each call', async () => {
     const { h } = await holding(client(base))
@@ -753,6 +791,36 @@ describe('binary: indirect', {
     strictEqual(own[0].headers.range, 'bytes=0-' + (SIZE - 1))
   })
 
+  add('a link relative to the path of its answer is read there, each time', async () => {
+    let answered = ''
+    const taken = []
+    plan = { link: () => ({ url: 'take.bin' }), api: (req) => {
+      const { pathname } = new URL(req.url, base)
+      if (!pathname.endsWith('/take.bin')) {
+        answered = pathname
+        return undefined
+      }
+      taken.push([pathname, new URL('take.bin', base + answered).pathname])
+      return file(req)
+    } }
+    const { ent, h } = await holding(client(base))
+    const routed = current.point.parts.some((part) => String(part).startsWith('{'))
+    if ('record' === current.kind && routed) {
+      // What the operation answered says nothing of the route it was asked at.
+      const err = await refused(h.bytes())
+      strictEqual(err.code, 'binary_link_refused', err.message)
+      strictEqual(asked.length, 0)
+      ent.data({ ...ent.data(), ...needs(current.point).match })
+    }
+    if ('load' === current.kind) await ent.load(ent.match())
+    ok(FILE.equals(Buffer.from(await h.bytes())))
+    ok(FILE.equals(Buffer.from(await h.bytes())))
+    strictEqual(taken.length, 2)
+    taken.forEach(([at, expected]) => strictEqual(at, expected))
+    // A record may come from a list, which has another URL: each read asks for its own link.
+    strictEqual(asked.length - taken.length, { action: 2, load: 3, record: 0 }[current.kind])
+  })
+
   add('a redirect back to the API from another origin gains nothing', async () => {
     plan = { far: (_req, n) => 1 === n ? { status: 302, headers: { location: base + '/files/back' } } : undefined }
     const { h } = await holding(client(base, {}, { headers: { 'x-canary': CANARY } }))
@@ -765,13 +833,7 @@ describe('binary: indirect', {
   })
 
   add('a wrapper that adds a header to every request makes each leg fail', async () => {
-    const adding = new BaseFeature()
-    Object.assign(adding, { name: 'adding', active: true, init(ctx) {
-      const inner = ctx.utility.fetcher
-      ctx.utility.fetcher = (c, url, def) =>
-        inner(c, url, { ...def, headers: { ...def.headers, 'x-added': CANARY } })
-    } })
-    const { h } = await holding(client(base, {}, { extend: [adding] }, { adding: { active: true } }))
+    const { h } = await holding(adding(client(base)))
     strictEqual((await refused(h.bytes())).code, 'binary_link_refused')
     strictEqual(gets.length, 0)
   })
@@ -890,6 +952,37 @@ describe('binary: indirect', {
       }
       gets.forEach((req) => deepStrictEqual([strange(req), carries(req)], [[], []]))
     })
+
+    add('a link\'s own credential is sent as it states it, and its refusal buys no token', async () => {
+      const token = { headers: { 'content-type': 'application/json' },
+        body: '{"access_token":"' + SECRETS[2] + '"}' }
+      const sdk = client(base, {}, keyed(held({ refresh: 'cred-w8Vz4Cs6' })), turnedOn({ secrets: {
+        exchange: { active: true, url: base + '/token', statuses: [401, 403] },
+      } }))
+      // Where the client's own credential goes, a link's may as well.
+      plan = { api: () => ({ headers: { 'content-type': 'application/json' }, body: '{}' }) }
+      await sdk.direct({ path: '/take' })
+      const [sent] = asked
+      const theirs = (text) =>
+        [basic, SECRETS[0], SECRETS[1]].reduce((at, secret) => at.replaceAll(secret, 'cred-x9Kd2Lm5'), text)
+      const headers = Object.fromEntries(Object.entries(sent.headers)
+        .map(([name, value]) => [name, String(value), theirs(String(value))])
+        .filter(([, value, stated]) => value !== stated).map(([name, , stated]) => [name, stated]))
+      ok(theirs(sent.url) !== sent.url || 0 < Object.keys(headers).length)
+      const taken = () => asked.filter((req) => req.url.startsWith('/take'))
+      plan = { link: () => ({ url: base + theirs(sent.url), headers }), api: (req) => '/token' === req.url ? token :
+        req.url.startsWith('/take') ? { status: 401 } : undefined }
+      const { h } = await holding(sdk)
+      asked.length = 0
+      strictEqual((await refused(h.bytes())).code, 'binary_link_expired')
+      deepStrictEqual([asked.filter((req) => '/token' === req.url).length, taken().length],
+        [0, 'record' === current.kind ? 1 : 2])
+      for (const req of taken()) {
+        strictEqual(req.url, theirs(sent.url))
+        Object.keys(headers).forEach((name) => strictEqual(req.headers[name], headers[name]))
+        deepStrictEqual(carries(req).filter((secret) => CANARY !== secret), [])
+      }
+    })
   }
 
   if (featured('retry')) {
@@ -900,12 +993,7 @@ describe('binary: indirect', {
       const { h } = await holding(client(base, {}, {}, turnedOn({ retry: quick })))
       ok(FILE.equals(Buffer.from(await h.bytes())))
       deepStrictEqual([asked.length, gets.length], [asks(), 2])
-      const adding = Object.assign(new BaseFeature(), { name: 'adding', active: true, init(ctx) {
-        const inner = ctx.utility.fetcher
-        ctx.utility.fetcher = (c, url, def) =>
-          inner(c, url, { ...def, headers: { ...def.headers, 'x-added': CANARY } })
-      } })
-      const sdk = client(base, {}, { extend: [adding] }, { ...turnedOn({ retry: quick }), adding: { active: true } })
+      const sdk = adding(client(base, {}, {}, turnedOn({ retry: quick })))
       strictEqual((await refused((await holding(sdk)).h.bytes())).code, 'binary_link_refused')
       strictEqual(sdk._retry?.attempts ?? 0, 0)
     })
@@ -1436,8 +1524,8 @@ describe('binary: indirect', {
     put('a source that fails as it is sent fails the call with its own error', async () => {
       // A transport may say only that it failed.
       const vague = (url, def) => fetch(url, def).catch(() => { throw new TypeError('fetch failed') })
-      for (const system of [{}, { fetch: vague }]) {
-        const sdk = client(base, {}, { system }, unretried())
+      for (const seam of [{}, { system: { fetch: vague } }]) {
+        const sdk = client(base, {}, seam, unretried())
         const { h } = await holding(sdk)
         const failing = new ReadableStream({ start: (c) => { c.enqueue(new Uint8Array(9)) },
           pull: (c) => { c.error(new Error('the tape broke')) } })
@@ -1645,7 +1733,7 @@ describe('binary: indirect', {
   })
 
   put('a wrapper that adds a header to every request makes each file\'s request fail', async () => {
-    const { h } = await holding(client(base, {}, { extend: [adding()] }, { adding: { active: true } }))
+    const { h } = await holding(adding(client(base)))
     strictEqual((await refused(h.put(FILE))).code, 'binary_link_refused')
     strictEqual(gets.length, 0)
   })
@@ -1703,6 +1791,27 @@ describe('binary: indirect', {
     const { h } = await holding(sdk)
     strictEqual((await refused(h.put(sdk.binary.stream(tape), undefined, { signal: end.signal }))).code,
       'request_aborted')
+  })
+
+  put('a stream given as it is ends with the call, however long it stalls', async () => {
+    const seen = { pulls: 0, cancelled: 0 }
+    const stop = new AbortController()
+    const stalls = () => new ReadableStream({
+      pull: () => {
+        seen.pulls += 1
+        setImmediate(() => stop.abort(new Error('enough')))
+        return new Promise(() => undefined)
+      },
+      cancel: () => { seen.cancelled += 1 },
+    }, { highWaterMark: 0 })
+    const { h } = await holding(client(base))
+    // The second is given up on before a byte of it is read.
+    for (const pulls of [1, 1]) {
+      const err = await refused(finishes(h.put(stalls(), undefined, { signal: stop.signal })))
+      deepStrictEqual([err.code, err.cause?.message], ['request_aborted', 'enough'])
+      deepStrictEqual(seen, { pulls, cancelled: 1 })
+    }
+    strictEqual(asked.length + gets.length, 0)
   })
 
 

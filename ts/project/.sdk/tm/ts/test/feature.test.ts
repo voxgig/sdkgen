@@ -755,6 +755,18 @@ describe('feature', () => {
       strictEqual(h.client._cache.bypass, 2)
     })
 
+    test('does not cache an answer that says to ask again', async () => {
+      const rec = recordingServer((n) =>
+        makeResponse(202, { n }, 2 === n ? {} : { 'Retry-After': '1' }))
+      const h = makeClient({ features: [{ name: 'cache' }], server: rec.server })
+      const seen: number[] = []
+      for (let i = 0; i < 3; i++) {
+        seen.push((await h.op({ op: 'load', path: '/w' })).data.n)
+      }
+      deepStrictEqual(seen, [1, 2, 2])
+      deepStrictEqual(h.client._cache, { hit: 1, miss: 1, bypass: 1 })
+    })
+
     test('re-fetches after the ttl', async () => {
       const clock = makeClock()
       const rec = recordingServer()

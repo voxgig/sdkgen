@@ -23891,7 +23891,8 @@ const tryit = async (fn) => {
 
 
 // What a link's leg carries is each feature's to keep out, so the suites run
-// beside all of them: with a credential that is bought, and with one that signs.
+// beside all of them: with a credential that is bought, with one that signs, and
+// in an SDK that moves or retires the options its suites set.
 describe('a file moves by its link beside every other feature', () => {
 
   let tmp = ''
@@ -23906,7 +23907,9 @@ describe('a file moves by its link beside every other feature', () => {
 
   for (const lane of BINARY_LANES.filter((l) => INDIRECT_TARGETS.includes(l.target))) {
     for (const [scheme, dir, auth] of [['a bought credential', 'bought', () => SECRETS_MODEL],
-      ['a scheme that signs', 'signing', () => SIGNING_ASIDE]] as [string, string, () => string][]) {
+      ['a scheme that signs', 'signing', () => SIGNING_ASIDE],
+      ['options that moved', 'moved', () => SECRETS_MODEL + MOVED_OPTIONS + MOVED_AUDIT + MOVED_REQUIRED],
+    ] as [string, string, () => string][]) {
       test(lane.target + ': binary lane with every feature and ' + scheme, async (t) => {
         const cmd = lane.command()
         if (null == cmd) {

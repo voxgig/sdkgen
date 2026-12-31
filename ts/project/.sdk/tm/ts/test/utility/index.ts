@@ -494,6 +494,17 @@ function calls(client: any): { entity: string, op: string, run: () => Promise<an
 }
 
 
+// As the call, but an error where it does not end: a suite that hangs names no case.
+async function finishes(call: Promise<any>): Promise<any> {
+  let timer: any
+  const late = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error('the call did not end')), 10000)
+  })
+  try { return await Promise.race([call, late]) }
+  finally { clearTimeout(timer) }
+}
+
+
 export {
   SDK,
   TEST_JSON_FILE,
@@ -505,6 +516,7 @@ export {
   define,
   extendedClient,
   filled,
+  finishes,
   homeOf,
   keyed,
   pathOf,

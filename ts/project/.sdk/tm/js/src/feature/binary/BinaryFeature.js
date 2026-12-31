@@ -4,11 +4,13 @@ const { BaseFeature } = require('../base/BaseFeature')
 const {
   BinarySourceBase, cutUtf8, isBlob, isBytes, isSource, toBytes,
 } = require('../../utility/BinaryUtility')
-const { RAW_BODY, headerInteger, headerValue, isStream } = require('../../utility/MediaUtility')
+const {
+  RAW_BODY, headerInteger, headerValue, isStream, retryAfterMs,
+} = require('../../utility/MediaUtility')
 const { OPTION, featurePath, option } = require('../../utility/OptionUtility')
 const {
   answeredFile, bodyFailure, cancelBody, contentCoding, contentRange, lengthFailure,
-  numericOption, rangeAnswered,
+  numericOption, rangeAnswered, transferLimits,
 } = require('../../utility/TransferUtility')
 const { BinarySessions, sessionAnswer } = require('./BinarySession')
 
@@ -22,6 +24,11 @@ const DIGEST_VALUE = /^:(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]
 const MAX_BUFFER = 16777216
 
 const MAX_BYTES = 1073741824
+
+const ATTEMPTS = 5
+
+// A timer set for longer than this rings at once.
+const MAX_TIMER = 2147483647
 
 
 // Controls (C0, C1), line and paragraph separators, format characters (the
@@ -559,6 +566,9 @@ class BinaryFeature extends BaseFeature {
         transfer[key] = opts[key]
       }
     }
+    if ('read' === call.direction) {
+      transfer.ready = (ctx, method, ask) => this._ready(ctx, transfer, method, ask)
+    }
     let last = 0
     const progress = ctrl?.progress
     transfer.tick = (final) => {
@@ -582,6 +592,30 @@ class BinaryFeature extends BaseFeature {
     this._mine.add(transfer)
     return transfer
   }
+
+  // The API answers for a file that is still to be made with status 202 and a time
+  // to wait. A GET is then sent again, after `idle` at the latest, and in one call
+  // fewer times than `attempts`.
+  async _ready(ctx, transfer, method, ask) {
+    const { idle } = transferLimits(ctx)
+    const attempts = numericOption(this._options.attempts, ATTEMPTS, 1)
+    for (; ;) {
+      const response = await ask()
+      const wait = 202 !== response?.status || 'GET' !== String(method).toUpperCase() ? null :
+        retryAfterMs(headerValue(response.headers, 'retry-after'), Date.now())
+      const waits = 1 + (transfer.waits || 0)
+      if (null == wait || attempts <= waits) {
+        return response
+      }
+      transfer.waits = waits
+      await cancelBody(response)
+      let timer
+      await this._untilAbort(new Promise((resolve) => {
+        timer = setTimeout(resolve, Math.min(wait, 0 < idle ? idle : MAX_TIMER, MAX_TIMER))
+      }), ctx.ctrl?.signal, () => clearTimeout(timer))
+    }
+  }
+
 
   async _read(call, opts, ctrl, sink,
     mode) {
