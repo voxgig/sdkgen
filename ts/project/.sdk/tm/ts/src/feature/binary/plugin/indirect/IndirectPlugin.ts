@@ -613,7 +613,7 @@ class LinkCall {
     }
     catch (err) {
       // A source that failed as it was read says why; the transport names itself.
-      throw null != plan?.failure && true !== signal?.aborted ? plan.failure : err
+      throw plan?.failure ?? err
     }
     finally {
       plan?.release().catch(() => undefined)
