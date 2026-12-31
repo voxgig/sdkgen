@@ -188,6 +188,12 @@ const Plan = struct {
     expect: []const Part,
 };
 
+// The part of a file's name that is sent, after its last separator.
+fn baseName(name: []const u8) []const u8 {
+    const at = std.mem.lastIndexOfAny(u8, name, "/\\") orelse return name;
+    return name[at + 1 ..];
+}
+
 // The data a form or multipart point is sent, the sources beside it, and the
 // parts it must arrive as.
 fn plan(body: Value) Plan {
@@ -205,9 +211,19 @@ fn plan(body: Value) Plan {
                 .name = name,
                 .value = content(name),
                 .file = true,
-                .filename = std.fmt.allocPrint(A(), "{s}.bin", .{name}) catch "",
+                .filename = std.fmt.allocPrint(A(), "{s}.bin", .{baseName(name)}) catch "",
                 .ty = ty,
             }) catch {};
+        } else if (eql(h.get_str(field, "style") orelse "", "deepObject")) {
+            const many = h.getp(field, "list") == .bool and h.getp(field, "list").bool;
+            const inner = h.ja(&.{h.jo(&.{.{ "e", h.ja(&.{h.vstr("f")}) }})});
+            const texts: [2][]const u8 = if (many) .{ "a", "b c" } else .{ "b c", "f" };
+            const ends: [2][]const u8 = if (many) .{ "[]", "[]" } else .{ "[a]", "[d][0][e][]" };
+            h.setp(data, name, if (many) h.ja(&.{ h.vstr("a"), h.vstr("b c") }) else h.jo(&.{ .{ "a", h.vstr("b c") }, .{ "d", inner } }));
+            for (texts, ends) |text, end| {
+                const at = std.fmt.allocPrint(A(), "{s}{s}", .{ name, end }) catch "";
+                expect.append(A(), .{ .name = at, .value = text }) catch {};
+            }
         } else if (h.getp(field, "list") == .bool and h.getp(field, "list").bool) {
             h.setp(data, name, h.ja(&.{ h.vstr("a"), h.vstr("b c") }));
             expect.append(A(), .{ .name = name, .value = "a" }) catch {};
@@ -425,8 +441,8 @@ fn runStore(c: Case) !void {
     }
 }
 
-// A raw binary body that is no slot is the operation's own: in test mode the
-// operation answers its record, and no bytes are kept.
+// A raw binary body that is no slot is the operation's own: in test mode it
+// answers as declared, a record or text, and no bytes are kept.
 fn runPlain(c: Case) !void {
     const cl = storeClient(c.entity, c.point, h.vnull());
     const e = ents.entity(cl, c.entity) orelse return error.NoEntity;
@@ -441,7 +457,8 @@ fn runPlain(c: Case) !void {
         },
         .ok => |d| d,
     };
-    if (h.get_str(made, "id") == null) return error.NoRecord;
+    const text = eql(h.get_str(h.getp(c.point, "response"), "kind") orelse "", "raw");
+    if (!text and h.get_str(made, "id") == null) return error.NoRecord;
     if (std.mem.indexOf(u8, h.jsonify_compact(made), "file:") != null) return error.ContentInRecord;
     const view = h.call_vfn(h.getp(cl.get_utility().custom, "testSlots"), h.vnull());
     const kept = h.getp(view, c.entity);
@@ -596,8 +613,56 @@ fn slotted(ename: []const u8, opname: []const u8, point: Value) bool {
         (if (load) s.read else eql(s.writer, opname));
 }
 
-// The cases, and in left a line for each endpoint left out.
-fn cases(left: *std.ArrayList([]const u8)) []const Case {
+fn labelOf(ename: []const u8, opname: []const u8, point: Value) []const u8 {
+    if (action(point)) |a| return std.fmt.allocPrint(A(), "{s}.{s}:{s}", .{ ename, opname, a }) catch "";
+    return std.fmt.allocPrint(A(), "{s}.{s}", .{ ename, opname }) catch "";
+}
+
+fn isWrite(opname: []const u8) bool {
+    return eql(opname, "create") or eql(opname, "update") or eql(opname, "patch");
+}
+
+fn isCoded(side: Value) bool {
+    const kind = h.get_str(side, "kind") orelse "";
+    return eql(kind, "form") or eql(kind, "multipart") or eql(kind, "raw");
+}
+
+const Coded = struct { label: []const u8, driven: bool };
+
+// Every endpoint whose body or answer is no JSON, and whether the suite drives it: it
+// sends the body of a write and reads the answer of a load.
+fn codedPoints() []const Coded {
+    var out: std.ArrayList(Coded) = .empty;
+    const entmap = h.getp(sdk.make_config(), "entity");
+    for (keys(entmap)) |ename| {
+        const ops = h.getp(h.getp(entmap, ename), "op");
+        for (keys(ops)) |opname| {
+            for (items(h.getp(h.getp(ops, opname), "points"))) |point| {
+                const sends = isCoded(h.getp(point, "body"));
+                const reads = isCoded(h.getp(point, "response"));
+                if (!sends and !reads) continue;
+                const driven = (sends and isWrite(opname)) or (reads and eql(opname, "load"));
+                out.append(A(), .{ .label = labelOf(ename, opname, point), .driven = driven }) catch {};
+            }
+        }
+    }
+    return out.items;
+}
+
+const LeftOut = struct { label: []const u8, line: []const u8 };
+
+fn reached(label: []const u8, all: []const Case, left: []const LeftOut) bool {
+    for (left) |one| {
+        if (eql(one.label, label)) return true;
+    }
+    for (all) |c| {
+        if (eql(c.name, label)) return true;
+    }
+    return false;
+}
+
+// The cases, and in left the label of each endpoint left out with a line that names it.
+fn cases(left: *std.ArrayList(LeftOut)) []const Case {
     const config = sdk.make_config();
     var out: std.ArrayList(Case) = .empty;
     const entmap = h.getp(config, "entity");
@@ -605,16 +670,14 @@ fn cases(left: *std.ArrayList([]const u8)) []const Case {
         const ops = h.getp(h.getp(entmap, ename), "op");
         for (keys(ops)) |opname| {
             for (items(h.getp(h.getp(ops, opname), "points"))) |point| {
-                const label = if (action(point)) |a|
-                    std.fmt.allocPrint(A(), "{s}.{s}:{s}", .{ ename, opname, a }) catch ""
-                else
-                    std.fmt.allocPrint(A(), "{s}.{s}", .{ ename, opname }) catch "";
+                const label = labelOf(ename, opname, point);
                 const rbkind = h.get_str(h.getp(point, "body"), "kind") orelse "";
                 const rskind = h.get_str(h.getp(point, "response"), "kind") orelse "";
-                const writes = eql(opname, "create") or eql(opname, "update") or eql(opname, "patch");
+                const writes = isWrite(opname);
                 if (transferHeader(ops, opname, point)) |wire| {
-                    if (eql(rbkind, "form") or eql(rbkind, "multipart") or eql(rbkind, "raw") or eql(rskind, "raw")) {
-                        left.append(A(), std.fmt.allocPrint(A(), "codec: {s} left out, its endpoint requires {s}", .{ label, wire }) catch "") catch {};
+                    if (isCoded(h.getp(point, "body")) or isCoded(h.getp(point, "response"))) {
+                        const line = std.fmt.allocPrint(A(), "codec: {s} left out, its endpoint requires {s}", .{ label, wire }) catch "";
+                        left.append(A(), .{ .label = label, .line = line }) catch {};
                     }
                     continue;
                 }
@@ -693,9 +756,19 @@ fn storeCases(out: *std.ArrayList(Case), ename: []const u8, ops: Value) void {
 }
 
 test "codec: every body point round-trips through system.fetch" {
-    var left: std.ArrayList([]const u8) = .empty;
+    var left: std.ArrayList(LeftOut) = .empty;
     const all = cases(&left);
-    try std.testing.expect(0 < all.len + left.items.len);
+    const points = codedPoints();
+    try std.testing.expect(0 < points.len);
+    var driven: usize = 0;
+    var missed: usize = 0;
+    for (points) |p| {
+        if (!p.driven) continue;
+        driven += 1;
+        if (reached(p.label, all, left.items)) continue;
+        missed += 1;
+        std.debug.print("codec: no case drives {s}\n", .{p.label});
+    }
 
     var ran: usize = 0;
     var failed: usize = 0;
@@ -710,9 +783,16 @@ test "codec: every body point round-trips through system.fetch" {
         };
         std.debug.print("codec: ok {s} {s}\n", .{ c.name, @tagName(c.kind) });
     }
-    for (left.items) |line| std.debug.print("{s}\n", .{line});
+    for (left.items) |one| std.debug.print("{s}\n", .{one.line});
     std.debug.print("codec: ran {d} case(s), {d} failed\n", .{ ran, failed });
     try std.testing.expectEqual(@as(usize, 0), failed);
+    try std.testing.expectEqual(@as(usize, 0), missed);
+    if (0 == driven) {
+        std.debug.print("codec: skipped, the suite sends what a write sends and reads what a load reads, so it drives none of", .{});
+        for (points, 0..) |p, i| std.debug.print("{s} {s}", .{ if (0 == i) "" else ",", p.label });
+        std.debug.print("\n", .{});
+        return error.SkipZigTest;
+    }
 }
 
 // A file read in core holds the type, identity and length rules, by the

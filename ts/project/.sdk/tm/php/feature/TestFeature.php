@@ -42,6 +42,26 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
         return $out;
     }
 
+    // Merges what a call gives into a stored record. A list takes the stored one's
+    // place, where struct's merge joins the two item by item.
+    private static function takeOver(mixed $held, mixed $given): mixed
+    {
+        return \Voxgig\Struct\Struct::merge([self::clearLists($held, $given), $given]);
+    }
+
+    private static function clearLists(mixed $held, mixed $given): mixed
+    {
+        foreach (\Voxgig\Struct\Struct::items($given) as [$key, $val]) {
+            $had = \Voxgig\Struct\Struct::getprop($held, $key);
+            if (\Voxgig\Struct\Struct::islist($val) && \Voxgig\Struct\Struct::islist($had)) {
+                \Voxgig\Struct\Struct::setprop($held, $key, []);
+            } elseif (\Voxgig\Struct\Struct::ismap($val) && \Voxgig\Struct\Struct::ismap($had)) {
+                \Voxgig\Struct\Struct::setprop($held, $key, self::clearLists($had, $val));
+            }
+        }
+        return $held;
+    }
+
     // What the call or its entity gives a parameter, as the server gets it.
     private static function sent(ProjectNameContext $ctx, mixed $point, string $name): mixed
     {
@@ -265,7 +285,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                     return $respond(404, null, ['statusText' => 'Not found']);
                 }
                 if (is_array($fctx->reqdata)) {
-                    $ent = \Voxgig\Struct\Struct::merge([$ent, self::record($fctx)]);
+                    $ent = self::takeOver($ent, self::record($fctx));
                 }
                 $id = is_array($ent) ? ($ent['id'] ?? null) : null;
                 if ($id !== null) {
@@ -302,7 +322,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                 $ent = self::record($fctx);
                 $held = null === self::actionOf($fctx->point) ? null : ($entmap[$id] ?? null);
                 if (is_array($held)) {
-                    $ent = \Voxgig\Struct\Struct::merge([$held, $ent]);
+                    $ent = self::takeOver($held, $ent);
                 }
                 $ent['id'] = $id;
                 foreach (self::ownIdFields($fctx->config, $entname) as $idField) {

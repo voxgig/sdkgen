@@ -13,8 +13,8 @@ import SCALAPACKAGE.utility.struct.Struct
 // `next`/`cursor`/`nextCursor`/`hasMore` fields in the body (snake_case
 // forms too) — and records them on `ctx.result.paging` and `ctrl.paging`. A per-call cursor/page from ctrl takes
 // priority (used by auto-iteration). Parameter names (`pageParam`,
-// `limitParam`, `cursorParam`), the page size (`limit`) and the start page
-// (`startPage`, default 1) are configurable.
+// `limitParam`, `cursorParam`) and the start page (`startPage`) are the
+// model's where no option sets them.
 class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
 
   private var client: SdkClient = null
@@ -45,10 +45,6 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
       spec.query = new LinkedHashMap[String, Object]()
     }
 
-    val pageParam = FeatureOptions.foptStr(this.options, "pageParam", "page")
-    val limitParam = FeatureOptions.foptStr(this.options, "limitParam", "limit")
-    val cursorParam = FeatureOptions.foptStr(this.options, "cursorParam", "cursor")
-
     // A per-call cursor/page from ctrl takes priority (auto-iteration).
     var paging: JMap[String, Object] = if (ctx.ctrl == null) null else ctx.ctrl.paging
     if (paging == null) {
@@ -70,7 +66,8 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
     val part = order(ctx.point).find(one => (if (one == "next") linked else paging.get(one)) != null).orNull
 
     if (part == "cursor") {
-      PagingFeature.place(ctx, cursorParam).put(cursorParam, paging.get("cursor"))
+      val name = paramOf(ctx.point, part)
+      PagingFeature.place(ctx, name).put(name, paging.get("cursor"))
     } else if (part == "next") {
       val followed = new LinkedHashMap[String, Object]()
       followed.put("origin", Origin.originOf(if (spec.base == null) "" else spec.base))
@@ -79,16 +76,15 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
     } else {
       // A record written back by preResult holds the page just fetched as
       // "page" and the one to fetch as "nextPage", so nextPage wins.
+      val pageParam = paramOf(ctx.point, "nextPage")
       var page = paging.get("nextPage")
       if (page == null) page = paging.get("page")
-      if (page == null && !PagingFeature.byCursor(ctx.point, cursorParam, pageParam)) {
-        page = java.lang.Integer.valueOf(FeatureOptions.foptInt(this.options, "startPage", 1))
-      }
+      if (page == null) page = first(ctx.point)
       PagingFeature.fill(ctx, pageParam, page)
     }
 
     if (this.options.get("limit") != null) {
-      PagingFeature.fill(ctx, limitParam,
+      PagingFeature.fill(ctx, paramOf(ctx.point, "limit"),
         java.lang.Integer.valueOf(FeatureOptions.foptInt(this.options, "limit", 0)))
     }
   }
@@ -334,11 +330,29 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
     if (PagingFeature.graphql(point)) declared.filter(one => one == "cursor") else declared ++ loose
   }
 
-  // The name a cursor or a page number travels under.
+  // What a route calls a part: an option's name for it, else the model's.
   private def paramOf(point: Object, part: String): String =
-    if (part == "nextPage") FeatureOptions.foptStr(this.options, "pageParam", "page")
-    else if (PagingFeature.graphql(point)) FeatureOptions.foptStr(this.options, "afterVar", "after")
-    else FeatureOptions.foptStr(this.options, "cursorParam", "cursor")
+    if (part == "cursor" && PagingFeature.graphql(point)) {
+      FeatureOptions.foptStr(this.options, "afterVar", "after")
+    } else {
+      val kind = if (part == "nextPage") "page" else part
+      val param = FeatureOptions.foptMap(PagingFeature.form(point), "param")
+      FeatureOptions.foptStr(this.options, kind + "Param", FeatureOptions.foptStr(param, kind, kind))
+    }
+
+  private def start(point: Object): Int =
+    FeatureOptions.foptInt(this.options, "startPage",
+      FeatureOptions.foptInt(PagingFeature.form(point), "start", 1))
+
+  // The number that asks for the first page, where the route declares one or an
+  // option does. Else none, as a server may refuse what it does not declare.
+  private def first(point: Object): java.lang.Integer = {
+    val cursor = PagingFeature.form(point).get("cursor") != null ||
+      PagingFeature.declares(point, paramOf(point, "cursor"))
+    val set = this.options.get("pageParam") != null || this.options.get("startPage") != null
+    val asks = PagingFeature.declares(point, paramOf(point, "nextPage")) || (set && !cursor)
+    if (asks) java.lang.Integer.valueOf(start(point)) else null
+  }
 
   // Whether a part holds what the request just answered was asked for with.
   private def same(ctx: Context, part: String, value: Object): Boolean = value match {
@@ -397,7 +411,7 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
         || FeatureOptions.fheaderHas(headers, "link") || FeatureOptions.fheaderHas(headers, "x-next-page")) {
       return false
     }
-    val sent = after.longValue - FeatureOptions.foptInt(this.options, "startPage", 1)
+    val sent = after.longValue - start(ctx.point)
     val pages = count(ctx, "pages", PagingFeature.Pages)
     if (pages != null) return sent < pages.longValue
     val size = count(ctx, "size", PagingFeature.Sizes)
@@ -443,17 +457,18 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
   private def repeats(ctx: Context, link: String): Boolean =
     ctx.spec != null && ctx.spec.url != null && ctx.spec.url.nonEmpty && {
       val origin = if (home(ctx).isEmpty) Origin.originOf(ctx.spec.url) else home(ctx)
-      own(ctx.spec, link, origin) == own(ctx.spec, ctx.spec.url, origin)
+      own(ctx, link, origin) == own(ctx, ctx.spec.url, origin)
     }
 
-  private def own(spec: Spec, text: String, home: String): Seq[String] = {
+  private def own(ctx: Context, text: String, home: String): Seq[String] = {
+    val auth = ctx.spec.authquery
     val origin = Origin.originOf(text)
     val (path, pairs) = PagingFeature.split(text)
-    val limitParam = FeatureOptions.foptStr(this.options, "limitParam", "limit")
+    val limitParam = paramOf(ctx.point, "limit")
     val sized = this.options.get("limit") != null && !pairs.exists(pair => pair._1 == limitParam)
     val limit = Seq((limitParam, "" + FeatureOptions.foptInt(this.options, "limit", 0)))
     (if (sized) pairs ++ limit else pairs)
-      .filterNot(pair => spec.authquery != null && spec.authquery.contains(pair._1))
+      .filterNot(pair => auth != null && auth.contains(pair._1))
       .map(pair => pair._1 + "=" + pair._2).sorted :+ path.dropWhile(c => c == '/') :+ (if (origin.isEmpty) home else origin)
   }
 
@@ -515,13 +530,21 @@ object PagingFeature {
       case _ => java.util.Map.of()
     }
 
-  // What the answer holds at a path the model writes between backticks.
+  // What the answer holds at a path the model writes between backticks. The last
+  // name can hold dots, as `@odata.nextLink` does.
   def at(result: Result, path: Object): Object = path match {
     case s: String =>
       val answer = new LinkedHashMap[String, Object]()
       answer.put("headers", result.headers)
       answer.put("body", result.body)
-      held(answer, s.replace("`", ""))
+      var one: Object = answer
+      var rest = s.replace("`", "")
+      while (Struct.getprop(one, rest, null) == null && rest.contains(".")) {
+        val dot = rest.indexOf('.')
+        one = Struct.getprop(one, rest.substring(0, dot), null)
+        rest = rest.substring(dot + 1)
+      }
+      Struct.getprop(one, rest, null)
     case _ => null
   }
 
@@ -612,12 +635,6 @@ object PagingFeature {
       case _ => false
     })
 
-  // A route that takes or answers a cursor and declares no page number starts
-  // without one, since its server may refuse a parameter it does not declare.
-  def byCursor(point: Object, cursorParam: String, pageParam: String): Boolean =
-    !declares(point, pageParam) &&
-      (form(point).get("cursor") != null || declares(point, cursorParam))
-
   private val OriginPrefix = Pattern.compile("^[a-z][a-z0-9+.-]*://[^/?#]*", Pattern.CASE_INSENSITIVE)
 
   private def originOf(text: String): String = {
@@ -693,12 +710,17 @@ object PagingFeature {
   }
 
   // The request goes to the link's path and query, on its base's origin
-  // unless the link names another of the API's.
+  // unless the link names another of the API's. A name that the link repeats
+  // holds a list.
   def follow(spec: Spec, next: String): Unit = {
     val (path, pairs) = split(next)
 
+    val named = new LinkedHashMap[String, JList[Object]]()
+    pairs.foreach { case (key, value) =>
+      named.computeIfAbsent(key, _ => new java.util.ArrayList[Object]()).add(value)
+    }
     val query = new LinkedHashMap[String, Object]()
-    pairs.foreach { case (key, value) => query.put(key, value) }
+    named.forEach((key, vals) => query.put(key, if (vals.size == 1) vals.get(0) else vals))
     if (spec.authquery != null) {
       spec.authquery.forEach(key => query.put(key, spec.query.get(key)))
     }

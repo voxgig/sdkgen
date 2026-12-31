@@ -2237,15 +2237,13 @@ object SecretsTestMain {
   }
 
   private def testSetNameRefused(): Unit = {
+    // The constructor refuses it for a feature of the SDK's own config alone.
+    if (!secretsInConfig()) return println("SKIP secrets: this SDK's config declares no secrets feature")
     val set = SdkTestSupport.sets().find(s => 1 < OptionUtility.setSchemes(s).length).orNull
     if (null == set) return println("SKIP secrets: every set of this SDK holds one scheme")
     val err = try {
-      withSecrets { extend =>
-        val opts = jmap("auth" -> jmap("scheme" -> set.get("name")),
-          "feature" -> secretsOpts(memory(), "name" -> "zzname"))
-        if (extend) opts.put("extend", jlist(new SecretsFeature()))
-        SdkTestSupport.extendedClient(opts, o => ProjectNameSDK.testSDK(null, o))
-      }
+      ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(jmap("auth" -> jmap("scheme" -> set.get("name")),
+        "feature" -> secretsOpts(memory(), "name" -> "zzname"))))
       null
     } catch { case e: SdkError => e }
     check("sets.name", err != null, "a name for a set of several schemes was not refused")

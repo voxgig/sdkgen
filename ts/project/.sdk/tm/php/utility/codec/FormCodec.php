@@ -39,7 +39,7 @@ class ProjectNameFormCodec
     {
         $content = $value instanceof ProjectNameBinarySource ? $value->data : $value;
         if (ProjectNamePlain::readOnce($content) || ProjectNameBinaryUtility::isSource($content)) {
-            return $ctx->make_error('binary_source_refused', "The form field \"{$name}\" holds a Blob or a " .
+            return $ctx->make_error('binary_source_refused', "The form field \"{$name}\" holds a file or a " .
                 'stream, which a form body cannot carry: pass its bytes.');
         }
         return ProjectNameBinaryUtility::toBytes($content);

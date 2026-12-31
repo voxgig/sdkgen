@@ -2309,22 +2309,30 @@
   (when-let [sent (seq (plain/simple-items v))]
     (str/join "," (map #(vs/escurl (plain/wire-text %)) sent))))
 
-;; A whole . or .. is a dot segment, which moves the request to another
-;; route: the first such [key value], or nil.
-(defn- dot-param [params]
+;; A whole . or .. in the route is a dot segment, which moves the request to
+;; another one: the first such [key value], or nil.
+(defn- dot-param [url params]
   (some (fn [item]
           (let [k (vs/getprop item 0) s (param-text (vs/getprop item 1))]
-            (when (and (string? k) (contains? #{"." ".."} s)) [k s])))
+            (when (and (string? k) (contains? #{"." ".."} s) (str/includes? url (str "{" k "}"))) [k s])))
         (or (vs/items params) [])))
 
 (def ^:private query-delimiter
   {"spaceDelimited" "%20" "pipeDelimited" "%7C" "tabDelimited" "%09"})
 
+;; What a name of a deepObject's map holds: a list of plain values is one text,
+;; with commas, and a nil an empty one.
+(defn- deep-held [v]
+  (cond
+    (nil? v) ""
+    (plain/flat? v) (when-let [sent (seq (plain/simple-items v))] (str/join "," (map plain/wire-text sent)))
+    :else v))
+
 ;; A query value as its parameter's style and explode send it, where OpenAPI's
-;; default is form and exploded. An empty list or map sends nothing. A list in a
-;; deepObject's map goes out as its items, unless one of them is a list or a map.
+;; default is form and exploded. An empty list or map sends nothing.
 (defn- query-pairs [point k v]
-  (let [esc (fn [x] (if (nil? x) "" (vs/escurl (plain/wire-text x))))]
+  (let [esc (fn [x] (if (nil? x) "" (vs/escurl (plain/wire-text x))))
+        bracketed (fn [at held] (for [[at item] (binary/deep-pairs at held)] (str (vs/escurl at) "=" (esc item))))]
     (if-not (or (vs/islist v) (vs/ismap v))
       [(str (vs/escurl k) "=" (esc v))]
       (let [arg (query-arg point k)
@@ -2332,11 +2340,8 @@
             explode (let [e (vs/getprop arg "explode")] (if (boolean? e) e (= "form" style)))
             entries (map (fn [item] [(vs/getprop item 0) (vs/getprop item 1)]) (or (vs/items v) []))]
         (cond
-          (and (vs/ismap v) (= "deepObject" style))
-          (vec (for [[ik iv] entries
-                     :let [held (if (plain/flat? iv) (plain/simple-items iv) [iv])]
-                     :when (seq held)]
-                 (str (vs/escurl (str k "[" ik "]")) "=" (str/join "%2C" (map esc held)))))
+          (and (vs/islist v) (= "deepObject" style)) (vec (bracketed k v))
+          (= "deepObject" style) (vec (mapcat (fn [[ik iv]] (bracketed (str k "[" ik "]") (deep-held iv))) entries))
           explode
           (vec (for [[ik iv] entries] (str (vs/escurl (if (vs/islist v) k ik)) "=" (esc iv))))
           :else
@@ -2376,7 +2381,8 @@
             ;; Sent with the request, never recorded as the entity's match.
             authquery (set (oget spec :authquery []))
             point (oget ctx :point)
-            orig (when (and point (not (oget spec :followed))) (vs/getprop point "orig"))]
+            orig (when (and point (not (oget spec :followed))) (vs/getprop point "orig"))
+            dotted (atom nil)]
         ;; A route ending in a slash keeps it, as defined or as passed to direct(), for
         ;; Django, and a host with no path takes /, or luasocket reads a query as the host.
         ;; A followed link keeps its own ending, whatever the route's.
@@ -2388,6 +2394,7 @@
         (let [authority (str/index-of @url "://")]
           (when (and authority (pos? authority) (not (re-find #"[/?#]" (subs @url (+ authority 3)))))
             (swap! url str "/")))
+        (reset! dotted (dot-param @url (oget spec :params)))
         (doseq [item (or (vs/items (oget spec :params)) [])]
           (let [k (vs/getprop item 0) v (vs/getprop item 1) encoded (param-text v)]
             (when (and (some? encoded) (string? k))
@@ -2398,7 +2405,7 @@
         ;; A placeholder left in the route would send the request to the wrong
         ;; route. The base's own placeholders are server variables, resolved
         ;; with the options.
-        (if-let [[dk dv] (dot-param (oget spec :params))]
+        (if-let [[dk dv] @dotted]
           ["" (ctx-error ctx "url_param_invalid" (str "URL path parameter " dk " cannot be \"" dv "\"."))]
           (if-let [unfilled (let [base (str/replace (str (or (oget spec :base) "")) #"/+$" "")]
                               (seq (re-seq #"\{[^{}/]+\}"
@@ -2413,7 +2420,8 @@
                 (doseq [item (or (vs/items (oget spec :query)) [])]
                   (let [k (vs/getprop item 0) v (vs/getprop item 1)]
                     (when (and (some? v) (string? k))
-                      (doseq [pair (query-pairs point k v)]
+                      ;; A name that a followed link repeats goes out as the link has it.
+                      (doseq [pair (query-pairs (when-not (oget spec :followed) point) k v)]
                         (reset! url (str @url @qsep pair))
                         (reset! qsep "&"))
                       (when-not (or handled (contains? authquery k))

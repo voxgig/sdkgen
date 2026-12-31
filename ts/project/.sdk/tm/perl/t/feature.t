@@ -2230,25 +2230,25 @@ my $PAGING_CASES = <<'JSON';
     "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
   {"name": "a total", "page": {"total": "body.meta.count"},
     "res": {"meta": {"count": 240}},
-    "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+    "urls": ["/w"], "paging": {"totalCount": 240, "hasMore": false}},
   {"name": "a total the header states", "page": {"total": "body.meta.count"},
     "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
-    "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+    "urls": ["/w"], "paging": {"totalCount": 5, "hasMore": false}},
   {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
     "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
-    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+    "urls": ["/w", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
   {"name": "a route that takes a cursor", "query": ["cursor"],
     "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
   {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
     "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}},
   {"name": "a blank cursor",
     "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": " "}}],
-    "urls": ["/w?page=1", "/w?cursor=c2"],
+    "urls": ["/w", "/w?cursor=c2"],
     "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
   {"name": "a blank header",
     "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
       {"res": {}, "headers": {"x-next-page": "", "x-total-count": ""}}],
-    "urls": ["/w?page=1", "/w?page=2"],
+    "urls": ["/w", "/w?page=2"],
     "paging": {"nextPage": null, "totalCount": null, "hasMore": false}},
   {"name": "a cursor of 0", "query": ["cursor"],
     "answers": [{"res": {"next_cursor": 7}}, {"res": {"next_cursor": 0}}],
@@ -2256,10 +2256,10 @@ my $PAGING_CASES = <<'JSON';
   {"name": "a next page of 0",
     "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
       {"res": {}, "headers": {"x-next-page": "0"}}],
-    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+    "urls": ["/w", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
   {"name": "a next page of false",
     "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": false}}],
-    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+    "urls": ["/w", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
   {"name": "more pages by their number", "query": ["page"],
     "answers": [{"res": {"has_more": true}}, {"res": {"has_more": true}},
       {"res": {"has_more": false}}],
@@ -2271,19 +2271,19 @@ my $PAGING_CASES = <<'JSON';
     "bodies": [{"page": 1}, {"page": 2}]},
   {"name": "more pages and nothing to ask with",
     "answers": [{"res": {"has_more": true}}],
-    "urls": ["/w?page=1"],
+    "urls": ["/w"],
     "paging": {"nextPage": null, "hasMore": false, "unreachable": true}},
-  {"name": "a link to the page just asked for", "options": {"limit": 5},
+  {"name": "a link to the page just asked for", "query": ["page"], "options": {"limit": 5},
     "answers": [{"res": {"next": "/w?page=1"}}],
     "urls": ["/w?limit=5&page=1"],
     "paging": {"next": "/w?page=1", "hasMore": false, "unreachable": true}},
-  {"name": "the page number just asked for",
+  {"name": "the page number just asked for", "query": ["page"],
     "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": 2}}],
     "urls": ["/w?page=1", "/w?page=2"],
     "paging": {"nextPage": 2, "hasMore": false, "unreachable": true}},
   {"name": "a cursor that comes back",
     "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": "c2"}}],
-    "urls": ["/w?page=1", "/w?cursor=c2"],
+    "urls": ["/w", "/w?cursor=c2"],
     "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}},
   {"name": "a scroll until a page is empty", "query": ["cursor"],
     "page": {"cursor": "headers.x-cursor"},
@@ -2306,21 +2306,21 @@ my $PAGING_CASES = <<'JSON';
     "urls": ["/w?page=1", "/w?page=2"], "paging": {"hasMore": false}},
   {"name": "a cursor beside an empty next cursor",
     "answers": [{"res": {"cursor": "c1", "next_cursor": null}}],
-    "urls": ["/w?page=1"], "paging": {"cursor": null, "hasMore": false}},
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
   {"name": "a link to another origin",
     "answers": [{"res": {"next": "https://other.test/w?page=2"}}],
-    "urls": ["/w?page=1"],
+    "urls": ["/w"],
     "paging": {"next": null, "foreign": "https://other.test/w?page=2",
       "hasMore": false, "unreachable": true}},
   {"name": "a URL for the next page",
     "answers": [{"res": {"next_page": "http://api.test/w?page=2"}}, {"res": {"next_page": null}}],
-    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+    "urls": ["/w", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
   {"name": "a path for the next page",
     "answers": [{"res": {"nextPage": "/w?after=2"}}, {"res": {"nextPage": ""}}],
-    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+    "urls": ["/w", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
   {"name": "a page number where a next is a link", "options": {"next": "url"},
     "answers": [{"res": {"next_page": "2"}}, {"res": {}}],
-    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
+    "urls": ["/w", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
   {"name": "a next that is a page number", "query": ["page"],
     "answers": [{"res": {"next": 2}}, {"res": {"next": "3"}}, {"res": {"next": null}}],
     "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
@@ -2337,11 +2337,11 @@ my $PAGING_CASES = <<'JSON';
   {"name": "a link inside a next",
     "answers": [{"res": {"next": {"href": "?after=2"}}}, {"res": {"next": {"url": "/w?after=3"}}},
       {"res": {"next": {"page": 4}}}],
-    "urls": ["/w?page=1", "/w?after=2", "/w?after=3"],
+    "urls": ["/w", "/w?after=2", "/w?after=3"],
     "paging": {"next": null, "cursor": null, "hasMore": false}},
   {"name": "a link inside an object at another path", "page": {"next": "body._links.next"},
     "answers": [{"res": {"_links": {"next": {"href": "?page=2"}}}}, {"res": {"_links": {}}}],
-    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
+    "urls": ["/w", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
   {"name": "a next that is a flag", "query": ["page"],
     "answers": [{"res": {"next": true}}, {"res": {"next": false}}],
     "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
@@ -2408,7 +2408,7 @@ my $PAGING_CASES = <<'JSON';
     "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
   {"name": "a page count on a route that takes no page",
     "answers": [{"res": {"totalPages": 3}}],
-    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+    "urls": ["/w"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
   {"name": "a page count from page 0", "page": {"pages": "headers.x-pages"}, "query": ["page"],
     "options": {"startPage": 0}, "answers": [{"res": [1, 2], "headers": {"x-pages": "3"}},
       {"res": [3, 4], "headers": {"x-pages": "3"}}, {"res": [5], "headers": {"x-pages": "3"}}],
@@ -2418,6 +2418,33 @@ my $PAGING_CASES = <<'JSON';
     "answers": [{"res": [1, 2], "headers": {"x-next-page": "1"}},
       {"res": [3, 4], "headers": {"x-next-page": "2"}}, {"res": [5], "headers": {"x-next-page": ""}}],
     "urls": ["/w?page=0", "/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "a cursor under the name the model records", "query": ["marker"],
+    "page": {"cursor": "body.next_marker", "param": {"cursor": "marker"}},
+    "answers": [{"res": {"next_marker": "m2"}}, {"res": {"next_marker": ""}}],
+    "urls": ["/w", "/w?marker=m2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a page number and a size under the names the model records", "options": {"limit": 2},
+    "query": ["pageNumber", "perPage"], "page": {"param": {"page": "pageNumber", "limit": "perPage"}, "start": 0},
+    "answers": [{"res": {"totalPages": 2}}, {"res": {"totalPages": 2}}],
+    "urls": ["/w?pageNumber=0&perPage=2", "/w?pageNumber=1&perPage=2"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a name an option sets over the one the model records", "query": ["after", "marker"],
+    "options": {"cursorParam": "after"}, "page": {"cursor": "body.next_marker", "param": {"cursor": "marker"}},
+    "answers": [{"res": {"next_marker": "m2"}}, {"res": {"next_marker": null}}],
+    "urls": ["/w", "/w?after=m2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a first page an option sets over the one the model records", "query": ["page"],
+    "options": {"startPage": 1}, "page": {"start": 0}, "answers": [{"res": {"totalPages": 1}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a place whose name holds a dot", "page": {"next": "body.@odata.nextLink"},
+    "answers": [{"res": {"@odata.nextLink": "http://api.test/w?skip=2"}}, {"res": {}}],
+    "urls": ["/w", "/w?skip=2"], "paging": {"next": null, "hasMore": false}},
+  {"name": "a place inside another whose name holds a dot", "page": {"cursor": "body.meta.next.id"},
+    "query": ["cursor"], "answers": [{"res": {"meta": {"next.id": "c2"}}}, {"res": {"meta": {}}}],
+    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a first page an option sets on a route that declares no page", "options": {"startPage": 1},
+    "answers": [{"res": {"next_page": 2}}, {"res": {}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "a first page an option sets on a route that takes a cursor", "options": {"startPage": 1},
+    "query": ["cursor"], "answers": [{"res": {}}], "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
   {"name": "GraphQL cursors", "vars": ["after"], "body": {"query": "q"},
     "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}},
       {"res": {"data": {"w": {"pageInfo": {"endCursor": "c3", "hasNextPage": false}}}}}],
@@ -2439,13 +2466,16 @@ sub paging_point {
     'vars' => [ map { +{ 'name' => $_ } } @{ $case->{vars} } ],
     'page' => { 'connpath' => 'data.w', 'cursor' => 'pageInfo.endCursor', 'more' => 'pageInfo.hasNextPage' },
   } } if $case->{vars};
-  my $page = $case->{page};
+  my $page = { %{ $case->{page} || {} } };
+  for my $held (values %$page) {
+    $held = "`$held`" if Voxgig::Struct::T_string() & Voxgig::Struct::typify($held);
+  }
   my $point = {
     'kind' => 'http', 'method' => 'GET',
     'args' => { 'query' => [ map { +{ 'name' => $_, 'orig' => $_, 'kind' => 'query' } } @{ $case->{query} || [] } ] },
     'transform' => {
       'res' => '`body.items`',
-      $page ? ('page' => { map { $_ => "`$page->{$_}`" } keys %$page }) : (),
+      %$page ? ('page' => $page) : (),
     },
   };
   return $case->{fields} ? { %$point, 'method' => 'POST', 'fields' => $case->{fields} } : $point;
@@ -2486,7 +2516,7 @@ if (has_feature('paging')) {
       }), undef);
     });
     my $h = harness([fspec('paging', 'limit' => 2)], server => $server);
-    my $res = $h->op('opname' => 'list', 'path' => '/w');
+    my $res = $h->op('opname' => 'list', 'path' => '/w', 'point' => paging_point({ 'query' => ['page'] }));
     like($calls->[0]{url}, qr/[?&]page=1(&|$)/, 'paging stamps page');
     like($calls->[0]{url}, qr/[?&]limit=2(&|$)/, 'paging stamps limit');
     my $paging = $res->{result}{paging};
@@ -2511,7 +2541,7 @@ if (has_feature('paging')) {
   {
     my ($server, $calls) = recording_server();
     my $h = harness([fspec('paging')], server => $server);
-    my $res = $h->op('path' => '/w/1');
+    my $res = $h->op('path' => '/w/1', 'point' => paging_point({ 'query' => ['page'] }));
     unlike($calls->[0]{url}, qr/[?&]page=/, 'paging non-list op not paged (url)');
     ok(!defined $res->{result}{paging}, 'paging non-list op not paged (result)');
   }
@@ -2529,7 +2559,7 @@ if (has_feature('paging')) {
     ok(!defined $pg->{foreign}, 'the link is not foreign');
     ok($pg->{hasMore}, 'more after the first page');
     $h->op('opname' => 'list', 'path' => '/widget', 'ctrl' => { 'paging' => $pg }, 'point' => $point);
-    is_deeply([map { $_->{url} } @$calls], ['http://api.test/widget?page=1', $link],
+    is_deeply([map { $_->{url} } @$calls], ['http://api.test/widget', $link],
       'the second page is asked of the declared server');
     ok(!$pg->{hasMore}, 'no more after the second page');
 
@@ -2556,7 +2586,7 @@ if (has_feature('paging')) {
     $h->op('opname' => 'list', 'path' => '/widget', 'ctrl' => { 'paging' => $pg }, 'point' => $point);
     is($pg->{next}, 'https://files.api.test/v1/widget?after=c4', 'the relative link stays on the server');
     $h->op('opname' => 'list', 'path' => '/widget', 'ctrl' => { 'paging' => $pg }, 'point' => $point);
-    is_deeply([map { $_->{url} } @$calls], ['http://api.test/widget?page=1',
+    is_deeply([map { $_->{url} } @$calls], ['http://api.test/widget',
       'https://files.api.test/v1/widget?after=b3', 'https://files.api.test/v1/widget?after=c4'],
       'every page after the first is asked of the server');
     ok(!$pg->{hasMore}, 'no more after the third page');

@@ -110,13 +110,18 @@ defmodule ProjectName.MakeFetchDef do
           do: {Param.given_name(ctx, name, Param.param_alias(point, name)), val}
 
     query =
-      for {wire, val} <- H.entries(S.getprop(spec, "query")),
-          do: {Param.given_name(ctx, H.str_or(S.getprop(Param.query_arg(point, wire), "name"), wire), wire), val}
+      for {wire, val} <- H.entries(S.getprop(spec, "query")), arg <- [Param.query_arg(point, wire)] do
+        name = Param.given_name(ctx, H.str_or(S.getprop(arg, "name"), wire), wire)
+        {name, val, S.getprop(arg, "style") == "deepObject"}
+      end
 
     args = for kind <- ["header", "cookie"], {name, _wire, val} <- P.carried_args(ctx, kind), do: {name, val}
     headers = for held <- [S.getpath(ctx, "ctrl.headers"), S.getprop(spec, "headers")], do: H.entries(Plain.named(held))
 
-    Enum.find_value(params ++ query ++ args ++ Enum.concat(headers), fn {name, val} -> Plain.textless(val, name) end)
+    Enum.find_value(params ++ query ++ args ++ Enum.concat(headers), fn
+      {name, val} -> Plain.textless(val, name)
+      {name, val, deep} -> Plain.textless(val, name, deep)
+    end)
   end
 
   defp json_text(ctx, body, fetchdef) do

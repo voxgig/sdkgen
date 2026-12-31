@@ -317,30 +317,45 @@ class FeatureCorpusTest extends TestCase
     }
 
     /**
-     * The method of the request an operation sends against a plain 200 with no
-     * feature active; null where the call does not complete.
+     * The method and the path of the request an operation sends against a plain
+     * 200 with no feature active; null for both where the call does not complete.
      */
-    private static function methodSent(array $cand, array $args = []): ?string
+    private static function requestSent(array $cand, array $args = []): array
     {
         $sent = $at = $got = [];
         try {
             self::invoke(self::buildClient([], $sent, $at, $got), $cand, [], $args);
         } catch (\Throwable $e) {
-            return null;
+            return [null, null];
         }
-        return $got[0]['method'] ?? null;
+        return [$got[0]['method'] ?? null, rtrim(preg_split('/[?#]/', (string) ($sent[0] ?? ''))[0], '/')];
+    }
+
+    /**
+     * Whether a write to one path drops what a cache holds of another: the same
+     * path, one below it, or its parent.
+     */
+    private static function drops(string $write, string $path): bool
+    {
+        return $path === $write || str_starts_with($path, $write . '/')
+            || $path === substr($write, 0, (int) strrpos($write, '/'));
     }
 
     private const ITEM_ARGS = ['id' => 'corpus-item'];
 
-    /** A write of one entity (#ITEM) that completes when driven with ITEM_ARGS. */
-    private static function usableItem(string $accessor): ?array
+    /**
+     * A write of the read's entity (#ITEM) that completes when driven with
+     * ITEM_ARGS. In a case with a cache, it drops the read.
+     */
+    private static function usableItem(array $read, bool $cached): ?array
     {
         foreach (self::candidates(self::buildClient([])) as $cand) {
-            if ($cand['accessor'] !== $accessor || !in_array($cand['op'], ['update', 'patch', 'remove'], true)) {
+            if ($cand['accessor'] !== $read['accessor']
+                || !in_array($cand['op'], ['update', 'patch', 'remove'], true)) {
                 continue;
             }
-            if (!in_array(self::methodSent($cand, self::ITEM_ARGS), [null, 'GET'], true)) {
+            [$method, $path] = self::requestSent($cand, self::ITEM_ARGS);
+            if (!in_array($method, [null, 'GET'], true) && (!$cached || self::drops($path, $read['path']))) {
                 return $cand;
             }
         }
@@ -353,7 +368,7 @@ class FeatureCorpusTest extends TestCase
      * feature defect. So would one driving an op that a feature of the case
      * does not act on.
      */
-    private static function usableOps(int $want, array $acts): array
+    private static function usableOps(int $want, array $acts, ?callable $fits = null): array
     {
         $picked = [];
         $probe = self::buildClient([]);
@@ -367,8 +382,11 @@ class FeatureCorpusTest extends TestCase
             if ($acts['whole'] && !self::answersWhole($probe, $cand)) {
                 continue;
             }
-            $method = self::methodSent($cand);
+            [$method, $path] = self::requestSent($cand);
             if (null === $method || !self::inEach($method, $acts['methods'])) {
+                continue;
+            }
+            if (null !== $fits && !$fits($cand, $path)) {
                 continue;
             }
             $picked[] = $cand;
@@ -394,27 +412,45 @@ class FeatureCorpusTest extends TestCase
 
     /**
      * A read and a write of one entity (#READ, #WRITE), a read being sent as a
-     * GET and a write as anything else.
+     * GET and a write as anything else. In a case with a cache, the write drops
+     * the read.
      */
-    private static function usablePair(): ?array
+    private static function usablePair(bool $cached): ?array
     {
-        $found = [];
+        $reads = [];
         foreach (self::candidates(self::buildClient([])) as $cand) {
-            $role = in_array($cand['op'], self::READ_OPS, true) ? 'read'
-                : (in_array($cand['op'], self::WRITE_OPS, true) ? 'write' : null);
-            if (null === $role || isset($found[$cand['accessor']][$role])) {
+            $reading = in_array($cand['op'], self::READ_OPS, true);
+            $own = array_filter($reads, fn ($r) => $r['accessor'] === $cand['accessor']);
+            if (!$reading && ([] === $own || !in_array($cand['op'], self::WRITE_OPS, true))) {
                 continue;
             }
-            $method = self::methodSent($cand);
-            if (null === $method || ('read' === $role) !== ('GET' === $method)) {
+            [$method, $path] = self::requestSent($cand);
+            if (null === $method || $reading !== ('GET' === $method)) {
                 continue;
             }
-            $found[$cand['accessor']][$role] = $cand;
-            if (isset($found[$cand['accessor']]['read'], $found[$cand['accessor']]['write'])) {
-                return $found[$cand['accessor']];
+            $op = $cand + ['path' => $path];
+            if ($reading) {
+                $reads[] = $op;
+                continue;
+            }
+            foreach ($own as $read) {
+                if (!$cached || self::drops($path, $read['path'])) {
+                    return ['read' => $read, 'write' => $op, 'item' => self::usableItem($read, $cached)];
+                }
             }
         }
         return null;
+    }
+
+    /**
+     * #OTHER: an operation of another entity, one that every feature of the case
+     * acts on. In a case with a cache, the write of the pair drops nothing of it.
+     */
+    private static function usableOther(array $pair, array $acts, bool $cached): ?array
+    {
+        $fits = fn ($cand, $path) => $cand['accessor'] !== $pair['read']['accessor']
+            && !($cached && self::drops($pair['write']['path'], $path));
+        return self::usableOps(1, $acts, $fits)[0] ?? null;
     }
 
     /** An operation's endpoints, read from the client's config. */
@@ -512,6 +548,17 @@ class FeatureCorpusTest extends TestCase
             return $out;
         }
         return $node;
+    }
+
+    /**
+     * The cases of `paging` name the page and the cursor in their usual way and
+     * start at page 1. A model or a project can name them otherwise.
+     */
+    private static function fromPageOne($features)
+    {
+        $usual = ['start' => 1, 'param' => ['page' => 'page', 'cursor' => 'cursor']];
+        return !is_array($features) ? $features : array_map(
+            fn($item) => 'paging' === ($item['name'] ?? null) ? $item + $usual : $item, $features);
     }
 
     /** A `refused` case builds no client: construction fails, naming the text. */
@@ -1058,9 +1105,6 @@ class FeatureCorpusTest extends TestCase
      */
     private static function pagesByNumber($client, array $op): bool
     {
-        $param = ProjectNameConfig::shared_config()['feature']['paging']['options']['param'] ?? [];
-        $page = $param['page'] ?? 'page';
-        $cursor = $param['cursor'] ?? 'cursor';
         foreach (self::pointsOf($client, $op) as $point) {
             $form = $point['transform']['page'] ?? [];
             $at = static fn($part) => str_replace('`', '', (string) ($form[$part] ?? ''));
@@ -1072,8 +1116,8 @@ class FeatureCorpusTest extends TestCase
             $numbered = 'graphql' !== ($point['kind'] ?? null) && '' === $at('cursor')
                 && in_array($at('next'), ['', 'body.next'], true)
                 && in_array($at('more'), ['', 'body.has_more'], true)
-                && !in_array($page, $body, true) && !in_array($cursor, $body, true)
-                && (in_array($page, $query, true) || !in_array($cursor, $query, true));
+                && !in_array('page', $body, true) && !in_array('cursor', $body, true)
+                && (in_array('page', $query, true) || !in_array('cursor', $query, true));
             if (!$numbered) {
                 return false;
             }
@@ -1447,7 +1491,7 @@ class FeatureCorpusTest extends TestCase
         $sunk = [];
         $xsent = [];
         $xgot = [];
-        $kase['feature'] = self::sinks($kase['feature'] ?? null, $sunk);
+        $kase['feature'] = self::fromPageOne(self::sinks($kase['feature'] ?? null, $sunk));
         if (isset($kase['exchange'])) {
             $kase['options'] = is_array($kase['options'] ?? null) ? $kase['options'] : [];
             self::place($kase['options'], self::pathOf('system.fetch'),
@@ -1634,15 +1678,7 @@ class FeatureCorpusTest extends TestCase
                 continue;
             }
 
-            $byKey = [];
-            $pair = self::usablePair();
-            foreach ($pair ?? [] as $o) {
-                $byKey[$o['key']] = $o;
-            }
-            $item = null === $pair ? null : self::usableItem($pair['read']['accessor']);
-            if (null !== $item) {
-                $byKey[$item['key']] = $item;
-            }
+            $byKey = $pairs = [];
             $action = self::usableAction();
             $alt = self::usableAlt();
             foreach ([$action, $alt] as $found) {
@@ -1672,27 +1708,39 @@ class FeatureCorpusTest extends TestCase
                     continue;
                 }
                 $need = self::tokensUsed($raw);
-                $ops = self::actingOps([$name, ...self::featuresOf($raw)]);
+                $features = [$name, ...self::featuresOf($raw)];
+                $ops = self::actingOps($features);
                 if ($need > count($ops)) {
                     fwrite(STDERR, sprintf(
                         "skip \"%s\": needs %d operation(s) its features act on, this SDK offers %d\n",
                         $raw['name'] ?? '', $need, count($ops)));
                     continue;
                 }
-                $other = null;
                 foreach ($ops as $o) {
                     $byKey[$o['key']] = $o;
-                    if (null === $other && null !== $pair && $o['accessor'] !== $pair['read']['accessor']) {
-                        $other = $o;
-                    }
                 }
 
-                $paired = 1 === preg_match('/#(READ|WRITE|ITEM|OTHER)\b/', json_encode($raw));
-                if ($paired && null === $pair) {
-                    fwrite(STDERR, sprintf(
-                        "skip \"%s\": needs a read and a write of one entity, this SDK offers none\n",
-                        $raw['name'] ?? ''));
-                    continue;
+                $cached = in_array('cache', $features, true);
+                $pair = $item = $other = null;
+                preg_match_all('/#(?:READ|WRITE|ITEM|OTHER)\b/', json_encode($raw), $roles);
+                if ([] !== $roles[0]) {
+                    if (!array_key_exists((int) $cached, $pairs)) {
+                        $pairs[(int) $cached] = self::usablePair($cached);
+                    }
+                    $pair = $pairs[(int) $cached];
+                    if (null === $pair) {
+                        fwrite(STDERR, sprintf(
+                            "skip \"%s\": needs a read and a write of one entity%s, this SDK offers none\n",
+                            $raw['name'] ?? '', $cached ? ' that drops it from a cache' : ''));
+                        continue;
+                    }
+                    $item = $pair['item'];
+                    if (in_array('#OTHER', $roles[0], true)) {
+                        $other = self::usableOther($pair, self::actsOn($features), $cached);
+                    }
+                    foreach (array_filter([...array_values($pair), $other]) as $o) {
+                        $byKey[$o['key']] = $o;
+                    }
                 }
 
                 $lacking = null;
@@ -1739,7 +1787,7 @@ class FeatureCorpusTest extends TestCase
                 for ($i = 0; $i < $need; $i++) {
                     $tokens['#OP' . ($i + 1)] = $ops[$i]['key'];
                 }
-                if ($paired) {
+                if (null !== $pair) {
                     $tokens['#READ'] = $pair['read']['key'];
                     $tokens['#WRITE'] = $pair['write']['key'];
                     if (null !== $item) {

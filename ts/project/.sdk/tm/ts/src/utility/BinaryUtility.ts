@@ -1,6 +1,6 @@
 import { Context, Point } from '../types'
 
-import { RAW_BODY, isStream } from './MediaUtility'
+import { RAW_BODY, isRawValue, isStream } from './MediaUtility'
 
 
 const MAXDEPTH = 32
@@ -458,6 +458,38 @@ function itemText(value: any): string {
 }
 
 
+// Whether a value is a list or a map, and not bytes, a file or a stream.
+function holdsItems(value: any): boolean {
+  return null != value && 'object' === typeof value && !isRawValue(value) && !isSource(value)
+}
+
+
+// A value as the pairs that brackets send: a map's under each name, a list's
+// under [] where every item is plain, else under its position. A null sends
+// nothing, nor does a function, which a body leaves out.
+function deepPairs(name: string, value: any): [string, any][] {
+  if (null == value || 'function' === typeof value || 'symbol' === typeof value) {
+    return []
+  }
+  if (!holdsItems(value)) {
+    return [[name, value]]
+  }
+  if (Array.isArray(value)) {
+    const nested = value.some(holdsItems)
+    return value.flatMap((item: any, at: number) => deepPairs(name + '[' + (nested ? at : '') + ']', item))
+  }
+  return Object.keys(value).flatMap((key) => deepPairs(name + '[' + key + ']', value[key]))
+}
+
+
+// The names of the body's fields that send a list or a map in brackets.
+function deepNames(point: Point | undefined): string[] {
+  const fields = point?.body?.fields
+  return (Array.isArray(fields) ? fields : [])
+    .filter((field: any) => 'deepObject' === field?.style).map((field: any) => field.name)
+}
+
+
 // The values a form or multipart body carries, in wire order: the fields the
 // model declares, in its order, then any other key of the data, in code point
 // order. An array repeats its field per item, or is one value joined by the
@@ -479,10 +511,13 @@ function bodyItems(body: Record<string, any> | undefined, data: any, lifted: Rec
     const field = fields.find((f: any) => name === f.name) || { name }
     const value = has(lifted, name) ? lifted[name] : plain[name]
     const file = true === field.binary
-    if (null == value) {
+    if ('deepObject' === field.style) {
+      deepPairs(name, value).forEach(([key, item]) => items.push({ name: key, field, value: item, binary: file }))
+    }
+    else if (null == value) {
       continue
     }
-    if (Array.isArray(value)) {
+    else if (Array.isArray(value)) {
       const present = value.filter((item: any) => null != item)
       if (!file && 'string' === typeof field.join) {
         items.push({ name, field, value: present.map(itemText).join(field.join), binary: file })
@@ -508,6 +543,8 @@ export {
   inMemory,
   makeBinary,
   bodyItems,
+  deepNames,
+  deepPairs,
   itemText,
   binary,
   bytesRefused,

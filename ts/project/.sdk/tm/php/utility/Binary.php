@@ -678,6 +678,49 @@ class ProjectNameBinaryUtility
         return (string)json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     }
 
+    // The names of the body's fields that go out in brackets.
+    /**
+     * @param array<string, mixed>|null $point
+     * @return list<string>
+     */
+    public static function deepNames(mixed $point): array
+    {
+        $fields = \Voxgig\Struct\Struct::getprop(\Voxgig\Struct\Struct::getprop($point, 'body'), 'fields');
+        return array_column(array_filter(is_array($fields) ? $fields : [],
+            static fn (mixed $field): bool => 'deepObject' === \Voxgig\Struct\Struct::getprop($field, 'style')), 'name');
+    }
+
+    // Whether a value is a list or a map, and no content for a file slot.
+    private static function holdsItems(mixed $value): bool
+    {
+        return ProjectNamePlain::isNode($value) && !self::isSource($value) && !ProjectNamePlain::readOnce($value);
+    }
+
+    // A value as the pairs that brackets send: a map's under each name, a
+    // list's under [] where every item is plain, else under its position. A
+    // null sends nothing.
+    /**
+     * @param string $name
+     * @param mixed $value
+     * @return list<array{0: string, 1: mixed}>
+     */
+    public static function deepPairs(string $name, mixed $value): array
+    {
+        if (null === $value) {
+            return [];
+        }
+        if (!self::holdsItems($value)) {
+            return [[$name, $value]];
+        }
+        $held = is_array($value) ? $value : get_object_vars($value);
+        $bare = is_array($value) && array_is_list($value) && [] === array_filter($value, [self::class, 'holdsItems']);
+        $pairs = [];
+        foreach ($held as $key => $item) {
+            array_push($pairs, ...self::deepPairs($name . '[' . ($bare ? '' : $key) . ']', $item));
+        }
+        return $pairs;
+    }
+
     // The values a form or multipart body carries, in wire order: the fields
     // the model declares, in its order, then any other key of the data, in
     // code point order. A list repeats its field per item, or is one value
@@ -718,6 +761,12 @@ class ProjectNameBinaryUtility
             $field = $fields[$name] ?? ['name' => $name];
             $value = array_key_exists($name, $lifted) ? $lifted[$name] : $plain[$name];
             $file = true === ($field['binary'] ?? null);
+            if ('deepObject' === ($field['style'] ?? null)) {
+                foreach (self::deepPairs($name, $value) as [$at, $item]) {
+                    $items[] = ['name' => $at, 'field' => $field, 'value' => $item, 'binary' => $file];
+                }
+                continue;
+            }
             if (null === $value) {
                 continue;
             }

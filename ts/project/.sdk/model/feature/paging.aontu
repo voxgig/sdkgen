@@ -12,11 +12,6 @@ main: kit: feature: paging: {
   config: {
     options: {
       active: *false | boolean
-      pageParam: *'page' | string
-      limitParam: *'limit' | string
-      cursorParam: *'cursor' | string
-      startPage: *1 | number
-
       # which operations paginate
       ops: *['list'] | [&: string]
 
@@ -43,18 +38,25 @@ main: kit: feature: paging: {
 main: kit: feature: paging: config: optspec: {
   # page size to request
   limit: '`$NUMBER`'
+
+  # what a list's endpoint calls these, where the model records it
+  pageParam: '`$STRING`'
+  limitParam: '`$STRING`'
+  cursorParam: '`$STRING`'
+  startPage: '`$NUMBER`'
+
   ops: '`$LIST`'
 }
 
 
 main: kit: feature: paging: option: {
   afterVar: { name: 'variable.after', desc: 'The GraphQL variable that carries the cursor.' }
-  cursorParam: { name: 'param.cursor', desc: 'The query parameter or body field that carries a cursor.' }
+  cursorParam: { name: 'param.cursor', desc: 'The query parameter or body field that carries a cursor. Unset, the name that the endpoint declares, else `cursor`.' }
   firstVar: { name: 'variable.first', desc: 'The GraphQL variable that carries the page size.' }
-  limitParam: { name: 'param.limit', desc: 'The query parameter or body field that carries the page size.' }
+  limitParam: { name: 'param.limit', desc: 'The query parameter or body field that carries the page size. Unset, the name that the endpoint declares, else `limit`.' }
   next: desc: 'How a body\'s `next` is read: `auto`, `cursor` or `url`.'
-  pageParam: { name: 'param.page', desc: 'The query parameter or body field that carries the page number.' }
-  startPage: { name: 'start', desc: 'The first page number.' }
+  pageParam: { name: 'param.page', desc: 'The query parameter or body field that carries the page number. Unset, the name that the endpoint declares, else `page`.' }
+  startPage: { name: 'start', desc: 'The first page number. Unset, 0 where the endpoint counts from zero, else 1.' }
   limit: desc: 'The page size to send. Unset sends none.'
   ops: desc: 'The operations treated as list operations.'
 }

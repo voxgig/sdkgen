@@ -7,6 +7,7 @@ import {
   getModelPath
 } from '../types'
 
+import { fact } from '../helpers/facts'
 import { entityOps } from '../helpers/opShape'
 import { hasDirect } from './ReadmeAgentSetup'
 
@@ -26,6 +27,12 @@ const ReadmeRefValues = cmp(function ReadmeRefValues(props: any) {
     return
   }
 
+  const deep = fact(model.main[KIT], 'deepObject')
+  const declared = [
+    ...(deep.query ? ['a query parameter'] : []),
+    ...(deep.field ? ['a field of a form or a multipart body'] : []),
+  ].join(' or ')
+
   Content(`
 ### Values a call takes
 
@@ -39,9 +46,15 @@ ${forms.map(([type, form]: [string, string]) => `| ${type} | ${form} |`).join('\
 In a path or a header, a list goes out as its items with commas between them,
 and ${map} as its names and values in turn. A list or ${map} inside another
 goes out as its JSON text, such as \`{"a":1}\`, in a query and a cookie too.
-Where the API declares a query parameter as a \`deepObject\`, a list of plain
-values under one of its names goes out as its items.
-
+${'' === declared ? '' : `
+Where the API declares
+${declared} as a \`deepObject\`,
+its value goes out in brackets instead: ${map} as \`name[key]=value\`, at any
+depth, and a list as \`name[]=value\` for each of its items, or as
+\`name[0]=value\`, by their positions, where one of them is a list or ${map}.${!deep.query ? '' : `
+In a query, a list of plain values directly under one of the names goes out as
+one value, with commas: \`name[key]=a,b\`.`}
+`}
 A body that holds a value without a JSON form is not sent, for example
 ${formless}. The call fails with the code
 \`request_body_encode\`, and the error names the place of the value. A value

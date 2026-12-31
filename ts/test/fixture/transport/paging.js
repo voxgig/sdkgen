@@ -4,7 +4,7 @@ const { DemoSDK } = require(process.argv[2] + '/DemoSDK')
 async function main() {
   const seen = []
   const sdk = new DemoSDK({
-    feature: { paging: { active: true } },
+    feature: { paging: { active: true, start: 1 } },
     utility: {
       fetcher: async (ctx, url) => {
         seen.push({ query: { ...ctx.spec.query }, ctrl: ctx.ctrl, url })

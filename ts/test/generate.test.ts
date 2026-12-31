@@ -2772,28 +2772,31 @@ main: kit: entity: artwork: op: create: {
       }
     }
 
-    const seeded: Record<string, string> = {
-      ts: 'existing.scroll ?? {}), record.id]',
-      js: 'existing.scroll ?? {}), record.id]',
-      go: '"existing.scroll")), fmt.Sprint(record["id"]))',
-      py: '"existing.scroll")), record["id"]]',
-      php: '"existing.scroll")) ?? []), $record["id"]]',
-      rb: '"existing.scroll")) + [record["id"]]',
-      perl: "$existing : {} }, $record->{id});",
-      lua: 'table.insert(ids, record.id)',
-      java: 'record.get("id"), "export");',
-      kotlin: 'record["id"], "export")',
-      scala: '"existing.scroll")).toArray.toSeq :+ record.get("id")',
-      csharp: '"existing.scroll")), StructUtils.GetProp(record, "id")]',
-      clojure: '[(vs/getprop record "id")]))]',
-      elixir: 'S.keysof(existing) ++ [S.getprop(record, "id")]',
-      rust: 'last = getp(record, "id");',
-      c: 'ff_match(1, "id", getp(record, "id")), "export")',
-      cpp: 'vmap({{"id", getp(record, "id")}}), "export")',
-      ocaml: '~default:(getp !record "id")',
+    // How each flow keeps the id of a record it made, and what a read without an id is given.
+    const seeded: Record<string, [string, string]> = {
+      ts: ['own.push(record.id)', 'existing.scroll ?? {}), ...own]'],
+      js: ['own.push(record.id)', 'existing.scroll ?? {}), ...own]'],
+      go: ['own = append(own, fmt.Sprint(record["id"]))', '"existing.scroll")), own...)'],
+      py: ['own.append(record.get("id"))', '"existing.scroll")), *own]'],
+      php: ['$own[] = $record["id"] ?? null;', '"existing.scroll")) ?? []), ...$own]'],
+      rb: ['own << record["id"]', '"existing.scroll")) + own'],
+      perl: ['push @own, $record->{id};', '$existing : {} }, @own);'],
+      lua: ['own[#own + 1] = record.id', 'for _, id in ipairs(own) do ids[#ids + 1] = id end'],
+      java: ['own.add(record.get("id"));', '"scroll", null, own, "export");'],
+      kotlin: ['own.add(record["id"])', '"scroll", null, own, "export")'],
+      scala: ['own = own :+ record.get("id")', '"existing.scroll")).toArray.toSeq ++ own'],
+      csharp: ['own.Add(StructUtils.GetProp(record, "id"));', '"existing.scroll")), .. own]'],
+      clojure: ['(swap! own conj (vs/getprop record "id"))', '"existing.scroll")) @own)'],
+      elixir: ['S.setprop(own, S.size(own), S.getprop(record, "id"))', 'S.keysof(existing) ++ H.elements(own)'],
+      rust: ['own.push(getp(&record, "id"));', 'held.extend(own.iter()'],
+      c: ['voxgig_list_push(voxgig_as_list(own), getp(record, "id"));', 'ff_seed("scroll", v_map(), own, "export")'],
+      cpp: ['own.as_list()->push_back(getp(record, "id"));', 'ff::seed("scroll", vmap(), own, "export")'],
+      ocaml: ['own := getp !record "id" :: !own;', '| None -> !own in'],
     }
-    deepStrictEqual(targets.filter((t) => !written(t, 'FileScrollFlow').includes(seeded[t])).sort(),
-      ['swift', 'zig'])
+    deepStrictEqual(targets.filter((t) => {
+      const flow = written(t, 'FileScrollFlow')
+      return !seeded[t]?.every((text) => flow.includes(text))
+    }).sort(), ['swift', 'zig'])
   })
 
 

@@ -36,7 +36,7 @@ import {
   searchOnly, listOnly, retypedList, seedableList, soleOp, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, NEW_PREFIX_ENTITY, CLIENT_NAME_ENTITY, CRUD_MODEL, CREATE_FIRST, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, REQUIRED_OPTIONS, nestedEntity, quotedRoute,
-  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, actionEntities, argumentEntities, largeModel, wideModel, WIDE_WIDTHS, entityOnly, graphqlOnly, GRAPHQL_ENTITY, GRAPHQL_RECORD, KEYED_RECORD, TS_CONFIG_LITERAL,
+  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, actionEntities, argumentEntities, largeModel, wideModel, casedModel, WIDE_WIDTHS, entityOnly, graphqlOnly, GRAPHQL_ENTITY, GRAPHQL_RECORD, KEYED_RECORD, DECLARED_SHAPES, TS_CONFIG_LITERAL,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
 import {
@@ -85,7 +85,7 @@ import {
 } from './optionprobes'
 import { LOAD_LIVE, LOAD_PROBES, loadOutcomes } from './loadprobes'
 import {
-  APP_SESSION_MODEL, CODEC_MODEL, FILE_ALONE_MODEL, INDIRECT_MODEL, KEPT_MODEL, LEDGER_MODEL, SESSION_MODEL,
+  APP_SESSION_MODEL, CODEC_MODEL, DEEP_MODEL, FILE_ALONE_MODEL, INDIRECT_MODEL, KEPT_MODEL, LEDGER_MODEL, SESSION_MODEL,
 } from './codeccases'
 import {
   OBSERVE_EXPECT, OBSERVE_MODEL, OBSERVE_PROBES, observeOutcomes, w3cFailures,
@@ -6249,12 +6249,58 @@ main: kit: config: auth: {
 }
 `
 
+// Tokens sent together in one header, so a request carries the last one's alone.
+const SET_ALIKE = `
+main: kit: info: scheme: {
+  person: { type: 'http', http: 'bearer', in: 'header', name: 'Authorization', prefix: 'Bearer' }
+  partner: { type: 'http', http: 'bearer', in: 'header', name: 'Authorization', prefix: 'Bearer' }
+}
+main: kit: info: requirement: [ [ 'person', 'partner' ] ]
+main: kit: config: auth: active: true
+`
+
+// Keys sent together, some of them under one name in the query.
+const SET_THREE = `
+main: kit: info: scheme: {
+  header_key: { type: 'apiKey', in: 'header', name: 'X-Api-Key', prefix: '' }
+  query_key: { type: 'apiKey', in: 'query', name: 'api_key', prefix: '' }
+  page_key: { type: 'apiKey', in: 'query', name: 'api_key', prefix: '' }
+}
+main: kit: info: requirement: [ [ 'header_key', 'query_key', 'page_key' ] ]
+main: kit: config: auth: active: true
+`
+
+// An OAuth scheme alone, which buys its token with the client's credentials.
+const SET_GRANT = `
+main: kit: info: scheme: oauth: {
+  type: 'oauth2', in: 'header', name: 'Authorization', prefix: 'Bearer'
+  exchange: {
+    grant: 'client_credentials', method: 'POST', response: 'access_token', scope: 'widgets:read'
+    url: 'https://vault.example.com/oauth/token'
+  }
+}
+main: kit: info: requirement: [ [ 'oauth' ] ]
+main: kit: config: auth: active: true
+`
+
+// A login, a key in a header of its own, and both together: a client given the key
+// alone sends another set than the first.
+const SET_LOGIN = `
+main: kit: info: scheme: {
+  login: { type: 'http', http: 'basic', in: 'header', name: 'Authorization', prefix: 'Basic' }
+  token: { type: 'apiKey', in: 'header', name: 'X-Token', prefix: '' }
+}
+main: kit: info: requirement: [ [ 'login' ], [ 'token' ], [ 'login', 'token' ] ]
+main: kit: config: auth: active: true
+`
+
 // Each model, and the lines its construction suite and, where it runs, its
 // secrets suite print once every case of the sets has run.
 const SET_MODELS: {
   name: string, dir: string, extra: string, features: string[], construction: RegExp[], secrets?: RegExp[],
-  // No set sends a key as given where the primary places one, so the corpus case skips.
-  unraw?: true,
+  // No set sends a key as given where the primary places one, or none sends one alone,
+  // so the corpus case skips.
+  unraw?: true, unkeyed?: true,
   // The origin suite runs too: this API's credential meets what the suite sends of its own.
   origin?: true,
 }[] = [
@@ -6379,6 +6425,58 @@ const SET_MODELS: {
       /secrets: 2 value\(s\) given in code reached their own scheme, 2 token request\(s\) carried their scheme's scope, and 2 set\(s\) resolved in part were asked again/,
     ],
   },
+  {
+    name: 'two tokens that share a header',
+    dir: 'alike',
+    extra: SET_ALIKE,
+    features: ['test'],
+    unkeyed: true,
+    construction: [
+      /sets: placed 2 credential\(s\) of 1 set\(s\) of several schemes, each where its scheme declares it/,
+      /keyless: sent 1 request, no credential/,
+      /keyless: 401 names person and partner$/m,
+      /keyless: 401 with partner set names person$/m,
+    ],
+  },
+  {
+    name: 'three keys, two of them under one name',
+    dir: 'three',
+    extra: SET_THREE,
+    features: ['test'],
+    unkeyed: true,
+    construction: [
+      /sets: placed 4 credential\(s\) of 1 set\(s\) of several schemes, each where its scheme declares it/,
+      /sets: the caller's credential went out beside 2 credential\(s\), gave way to 0 other set\(s\), and went out for 0 that sent none/,
+      /keyless: 401 names headerkey and querykey and pagekey$/m,
+      /keyless: 401 with querykey and pagekey set names headerkey$/m,
+    ],
+  },
+  {
+    name: 'a login beside a key',
+    dir: 'login',
+    extra: SET_LOGIN,
+    features: ['test'],
+    construction: [
+      /sets: named 3 set\(s\), 2 by kind, refused 1 name\(s\)/,
+      /sets: chose 2 of 3 set\(s\) by their values, 0 by the server/,
+      /sets: placed 2 credential\(s\) of 1 set\(s\) of several schemes, each where its scheme declares it/,
+      /sets: the caller's credential went out beside 4 credential\(s\), gave way to 2 other set\(s\), and went out for 2 that sent none/,
+      /keyless: 401 names username and password$/m,
+      /keyless: 401 with password set names username$/m,
+    ],
+    secrets: [],
+  },
+  {
+    name: 'a client credentials scheme alone',
+    dir: 'grant',
+    extra: SET_GRANT,
+    features: ['test'],
+    construction: [
+      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused, the caller's credential sent for one on 2 request\(s\)/,
+      /keyless: sent 1 request, no credential/,
+      /keyless: 401 names token$/m,
+    ],
+  },
 ]
 
 // Why a set test of a secrets suite skips: this SDK has no such set.
@@ -6467,11 +6565,11 @@ describe('a client chooses, refuses and marks by the set of schemes it sends', (
             failureExcerpt(ran.out))
           const seen = ran.out + (null == step.report ? '' : '\n' + step.report(sdkroot))
           if (step.corpus) {
-            ok(model.unraw ? seen.includes(UNRAW_REASON) : step.passed?.test(seen),
-              target + ': ' + step.name + (model.unraw
-                ? ' did not skip saying no scheme sends a key as given, '
-                : ' did not pass: its client sent a set that holds none of the case\'s credential, ') +
-              model.name + ':\n' + tail(seen))
+            const why = model.unkeyed ? step.unkeyed ?? UNKEYED_REASON : model.unraw ? UNRAW_REASON : undefined
+            ok(null == why ? step.passed?.test(seen) : 'string' === typeof why ? seen.includes(why) : why.test(seen),
+              target + ': ' + step.name + (null == why
+                ? ' did not pass: its client sent a set that holds none of the case\'s credential, '
+                : ' did not skip as ' + why + ', ') + model.name + ':\n' + tail(seen))
           }
           ok(!origin.includes(step) || step.ran.test(seen),
             target + ': ' + step.name + ' did not print ' + step.ran + ', ' + model.name + ':\n' + tail(seen))
@@ -6482,11 +6580,13 @@ describe('a client chooses, refuses and marks by the set of schemes it sends', (
             tail(out))
         }
 
-        if (null != model.secrets) {
+        // scala and clojure build every feature's suite, whatever the model holds.
+        const carried = model.features.includes('secrets')
+        if (null != model.secrets && (carried || ['scala', 'clojure'].includes(target))) {
           const sout = secretsSuiteOut(t, secrets, sdkroot, model.name)
           if (null == sout) return
           const skipped = otherSkips(target, sout, sdkroot)
-          if (null != skipped) {
+          if (carried && null != skipped) {
             deepStrictEqual(skipped, [], target + ': secrets cases skipped with auth on, ' + model.name +
               ':\n' + tail(sout))
           }
@@ -7038,7 +7138,7 @@ function routedEntity(name: string, routes: Record<string, string>): string {
   const op = Object.entries(routes).map(([opname, sent]) => {
     const [method, target, field] = sent.split(' ')
     const [path, query] = target.split('?')
-    const parts = path.split('/').slice(1)
+    const parts = path.split('/').filter((part) => '' !== part)
     const args = [
       !parts.includes('{id}') ? [] :
         'params: [{ k: "param", n: "id", or: "id", r: true, t: "`$STRING`", ex: "s01" }]',
@@ -7170,17 +7270,29 @@ const MIXED_MODEL = routedEntity('atlas', { list: 'POST /atlas/search cursor' })
   routedEntity('comet', { list: 'GET /comet', create: 'POST /comet', update: 'PUT /comet/{id}' }) +
   routedEntity('dune', { list: 'GET /dune' })
 
+// A write drops from a cache what is at its path, below it, and at its parent.
+// The write to /atlas/new keeps what it read at the root, and the one to /comet
+// drops both reads that come first, at the root and at /comet/beacon.
+const APART_MODEL = routedEntity('atlas', { list: 'GET /', create: 'POST /atlas/new' }) +
+  routedEntity('dune', { list: 'GET /dune' })
+const MEETING_MODEL = APART_MODEL + routedEntity('beacon', { list: 'GET /comet/beacon' }) +
+  routedEntity('comet', {
+    list: 'GET /comet', create: 'POST /comet', patch: 'PATCH /comet/{id}/state', update: 'PUT /comet/{id}',
+  })
+
 describe('the feature corpus drives operations the features of a case act on', () => {
 
   let tmp = ''
   const composes = (kase: any, name: string) => kase.feature.some((f: any) => name === f.name)
   const undriven = (kase: any) => /#(ACTION|ALT)\b/.test(JSON.stringify(kase))
+  const paired = (kase: any) => /#(READ|WRITE|ITEM|OTHER)\b/.test(JSON.stringify(kase))
 
   before(() => {
     tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-actson-'))
-    const feature = Object.fromEntries(['cache', 'cost', 'paging']
-      .map((name) => [name, CORPUS_FIXTURE.feature[name]]))
-    for (const model of ['writes', 'mixed']) {
+    const acting = ['cache', 'cost', 'paging'], pairing = ['cache', 'idempotency']
+    for (const [model, names] of Object.entries(
+      { writes: acting, mixed: acting, apart: pairing, meeting: pairing })) {
+      const feature = Object.fromEntries(names.map((name) => [name, CORPUS_FIXTURE.feature[name]]))
       const testdir = Path.join(tmp, model, '.sdk', 'test')
       Fs.mkdirSync(testdir, { recursive: true })
       Fs.writeFileSync(Path.join(testdir, 'test.json'), JSON.stringify({ feature }, null, 2))
@@ -7226,6 +7338,32 @@ describe('the feature corpus drives operations the features of a case act on', (
           ranOf(t, lane.target, out, name,
             CORPUS_FIXTURE.feature[name].basic.set.filter((c: any) => !undriven(c)))
         }
+      })
+
+    test(lane.target + ': a cache case drives a read and a write whose paths meet as the case says',
+      async (t) => {
+        const out = await corpusOutput(t, lane, Path.join(tmp, 'meeting', lane.target), MEETING_MODEL)
+        if (null == out) return
+
+        for (const name of ['cache', 'idempotency']) {
+          ranOf(t, lane.target, out, name, CORPUS_FIXTURE.feature[name].basic.set)
+        }
+      })
+
+    test(lane.target + ': where no write drops a read of its entity, a cache case that needs one skips',
+      async (t) => {
+        const out = await corpusOutput(t, lane, Path.join(tmp, 'apart', lane.target), APART_MODEL)
+        if (null == out) return
+
+        const cases = CORPUS_FIXTURE.feature.cache.basic.set
+        ok(cases.some(paired), 'no cache case of the corpus drives a read and a write')
+        ranOf(t, lane.target, out, 'cache', cases.filter((c: any) => !paired(c)))
+        for (const kase of cases.filter(paired)) {
+          ok(out.replaceAll('\\"', '"').includes('skip "' + kase.name + '": needs a read and a write ' +
+            'of one entity that drops it from a cache, this SDK offers none'),
+            lane.target + ': the runner did not skip "' + kase.name + '":\n' + tail(out))
+        }
+        ranOf(t, lane.target, out, 'idempotency', CORPUS_FIXTURE.feature.idempotency.basic.set)
       })
   }
 })
@@ -7426,8 +7564,8 @@ const SIGNING_ONLY = PAYCONEX_SECURITY.replace(/\n *alternatives: .*\n/, '\n') +
 
 // What a suite prints, skipping, where a client of its options would sign
 // and no declared scheme places a key where the primary does.
-const UNKEYED_REASON = 'a client of these options signs, and this SDK declares no scheme ' +
-  'placing a credential where its primary does'
+const UNKEYED_REASON = 'a client of these options signs or sends several credentials, and this SDK declares no scheme ' +
+  'placing one alone where its primary does'
 // And where each scheme placing one there encodes or signs the key a raw case sends as given.
 const UNRAW_REASON = 'this SDK declares no scheme sending a key as given where its primary places one'
 
@@ -20387,9 +20525,8 @@ describe('probes driven through a generated SDK', () => {
         name + ' probe output:\n' + tail(ran.out))
     })
 
-    // The corpus asks this of the targets it runs in.
-    if (null == lane.label && !CORPUS_LANES.some((l) => lane.target === l.target)) {
-      test(name + ': a followed next URL keeps its own ending where the route ends in a slash', async (t) => {
+    if (null == lane.label) {
+      test(name + ': a followed next URL goes out as the server wrote it', async (t) => {
         const missing = lane.ready()
         if (null != missing) return t.skip(missing)
 
@@ -21634,7 +21771,7 @@ describe('the body codecs run from a generated SDK', () => {
       const sdkroot = Path.join(tmp, lane.target)
       // A session entity's raw append is not a slot: the suite must pass beside one.
       const sessions = SESSION_TARGETS.includes(lane.target)
-      const files = await generateTo(lane.target, sdkroot, CODEC_MODEL + '\n' + KEPT_MODEL +
+      const files = await generateTo(lane.target, sdkroot, CODEC_MODEL + '\n' + KEPT_MODEL + '\n' + DEEP_MODEL +
         (sessions ? '\n' + SESSION_MODEL : '') + mixed(lane.target) + '\n' + SHAPE_BADGE)
 
       ok(null != files[lane.runner], 'the codec suite was not generated into the SDK: expected ' +
@@ -25905,6 +26042,26 @@ describe('each generated SDK\'s whole suite passes where records are keyed by an
 })
 
 
+describe('each generated SDK\'s whole suite passes for shapes that real definitions declare', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-wholeshapes-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const lane of WHOLE_SUITE_LANES) {
+    test(lane.target + ': make test passes for shapes that real definitions declare', async (t) => {
+      await wholeSuite(t, { ...lane, twice: false }, tmp, '', entityOnly(DECLARED_SHAPES))
+    })
+  }
+})
+
+
 // An npm SDK installed alone: no peer, and nothing else beside it.
 const ALONE_TARGETS = ['js', 'ts']
 
@@ -26626,6 +26783,35 @@ const SHAPE_BADGE = shapeEntity('badge', `
     }`)
 
 
+// Coded points of which a codec suite drives none: it sends the body of a write, and reads
+// the answer of a load.
+const SHAPE_QUOTE = shapeEntity('quote', `
+    load: {
+      name: "load"
+      points: [ {
+        g: { params: [ ${shapeId('q01')} ] }
+        m: "GET", o: "/quote/{id}", s: [{ lit: "quote" }, { var: "id" }]
+        rb: { kind: "raw", media: "text/plain", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+    create: {
+      name: "create"
+      points: [
+        {
+          g: {}, m: "POST", o: "/quote", s: [{ lit: "quote" }]
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+        {
+          g: {}, m: "POST", o: "/quote/verify", s: [{ lit: "quote" }, { lit: "verify" }]
+          q: { "$action": "verify" }
+          rs: { kind: "raw", media: "text/plain" }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+      ]
+    }`)
+
+
 // A model apidef built from one of its own definitions (the file says
 // which), as model text. `rename` takes only the entities it names, each
 // under another name, with its flows.
@@ -26675,6 +26861,8 @@ const SHAPES: Shape[] = [
     codec: true, slot: true, nightly: [] },
   { key: 'plain', holds: 'plain raw bodies and no slot', model: () => SHAPE_MEMO + SHAPE_DROP,
     codec: true, slot: false, nightly: [] },
+  { key: 'undriven', holds: 'only coded points its codec suite drives none of', model: () => SHAPE_QUOTE,
+    codec: true, slot: false, nightly: ['codec'] },
   // An append is a raw request body, but its session driver's, so no codec
   // suite is generated for it.
   { key: 'sessions', holds: 'upload sessions and no slot', model: () => SESSION_MODEL,
@@ -28009,7 +28197,8 @@ describe('a type past what a JVM method takes compiles', () => {
     }
 
     const sdkroot = Path.join(tmp, 'kotlin')
-    const files = await generateTo('kotlin', sdkroot, wideModel(WIDE_TYPES.kotlin.widths))
+    const files = await generateTo('kotlin', sdkroot,
+      wideModel(WIDE_TYPES.kotlin.widths) + casedModel([0, WIDE_TYPES.kotlin.widths[1]]))
 
     const built = run(gradle, ['--console=plain', 'compileKotlin'], sdkroot, undefined, LARGE_TIMEOUT_MS)
     if (built.timedOut) return t.skip('kotlin: ' + tail(built.out, 3))

@@ -6,8 +6,8 @@
 # header, X-Page/X-Next-Page/X-Total-Count headers, or next/cursor/
 # nextCursor/hasMore fields in the body (snake_case forms too) - and records
 # them on result.paging and the caller's ctrl paging. A per-call ctrl paging value (page or cursor) takes
-# priority. Parameter names ("pageParam", "limitParam", "cursorParam"),
-# "startPage" (default 1) and page size ("limit") are configurable.
+# priority. Parameter names ("pageParam", "limitParam", "cursorParam") and the
+# first page ("startPage") are the model's where no option sets them.
 
 use strict;
 use warnings;
@@ -67,10 +67,6 @@ sub PreRequest {
   return unless $spec;
   $spec->{query} = {} unless defined $spec->{query};
 
-  my $page_param = defined $self->{options}{pageParam} ? $self->{options}{pageParam} : 'page';
-  my $limit_param = defined $self->{options}{limitParam} ? $self->{options}{limitParam} : 'limit';
-  my $cursor_param = defined $self->{options}{cursorParam} ? $self->{options}{cursorParam} : 'cursor';
-
   # A per-call cursor/page from ctrl takes priority (used by auto-iteration).
   my $paging = {};
   if ($ctx->{ctrl} && Voxgig::Struct::ismap($ctx->{ctrl}{paging})) {
@@ -91,7 +87,8 @@ sub PreRequest {
   $part //= '';
 
   if ('cursor' eq $part) {
-    _place($ctx, $cursor_param)->{$cursor_param} = $paging->{cursor};
+    my $name = $self->_name($ctx->{point}, $part);
+    _place($ctx, $name)->{$name} = $paging->{cursor};
   }
   elsif ('next' eq $part) {
     $ctx->{out}{paging} = { 'origin' => _origin($spec->{base}) };
@@ -100,13 +97,11 @@ sub PreRequest {
   else {
     # A record written back by PreResult holds the page just fetched as
     # "page" and the one to fetch as "nextPage", so nextPage wins.
-    my $page = $paging->{nextPage} // $paging->{page};
-    $page //= $self->{options}{startPage} // 1
-      unless _by_cursor($ctx->{point}, $cursor_param, $page_param);
-    _fill($ctx, $page_param, $page);
+    my $page_param = $self->_name($ctx->{point}, 'nextPage');
+    _fill($ctx, $page_param, $paging->{nextPage} // $paging->{page} // $self->_first($ctx->{point}));
   }
 
-  _fill($ctx, $limit_param, $self->{options}{limit});
+  _fill($ctx, $self->_name($ctx->{point}, 'limit'), $self->{options}{limit});
   return;
 }
 
@@ -315,13 +310,18 @@ sub _form {
   return Voxgig::Struct::ismap($form) ? $form : {};
 }
 
-# What the answer holds at a path the model writes between backticks.
+# What the answer holds at a path the model writes between backticks. The last
+# name can hold dots, as `@odata.nextLink` does.
 sub _at {
   my ($result, $path) = @_;
   return undef unless defined $path && !ref $path;
   $path =~ tr/`//d;
-  return ProjectNameHelpers::gpath(
-    { 'headers' => $result->{headers}, 'body' => $result->{body} }, $path);
+  my $held = { 'headers' => $result->{headers}, 'body' => $result->{body} };
+  while (!defined ProjectNameHelpers::gp($held, $path) && $path =~ /\./) {
+    (my $name, $path) = split /\./, $path, 2;
+    $held = ProjectNameHelpers::gp($held, $name);
+  }
+  return ProjectNameHelpers::gp($held, $path);
 }
 
 # A last page often holds blank text where the others hold a cursor.
@@ -414,12 +414,27 @@ sub _order {
   return _graphql($point) ? grep { 'cursor' eq $_ } @firm : (@firm, @loose);
 }
 
-# The name a cursor or a page number travels under.
+# What a route calls a part: an option's name for it, else the model's.
 sub _name {
   my ($self, $point, $part) = @_;
-  my ($option, $default) = 'nextPage' eq $part ? ('pageParam', 'page')
-    : _graphql($point) ? ('afterVar', 'after') : ('cursorParam', 'cursor');
-  return $self->{options}{$option} // $default;
+  return $self->{options}{afterVar} // 'after' if 'cursor' eq $part && _graphql($point);
+  my $kind = 'nextPage' eq $part ? 'page' : $part;
+  return $self->{options}{"${kind}Param"} // (_form($point)->{param} || {})->{$kind} // $kind;
+}
+
+sub _start {
+  my ($self, $point) = @_;
+  return $self->{options}{startPage} // _form($point)->{start} // 1;
+}
+
+# The number that asks for the first page, where the route declares one or an
+# option does. Else none, as a server may refuse what it does not declare.
+sub _first {
+  my ($self, $point) = @_;
+  my $cursor = defined _form($point)->{cursor} || _declares($point, $self->_name($point, 'cursor'));
+  my $set = defined $self->{options}{pageParam} || defined $self->{options}{startPage};
+  return _declares($point, $self->_name($point, 'nextPage')) || ($set && !$cursor)
+    ? $self->_start($point) : undef;
 }
 
 sub _graphql {
@@ -474,7 +489,7 @@ sub _counts {
     my ($whole) = grep { defined } map { _whole($_) } @vals;
     return $whole;
   };
-  my $asked = $after - ($self->{options}{startPage} // 1);
+  my $asked = $after - $self->_start($ctx->{point});
   my $pages = $count->('pages', @PAGES);
   return $asked < $pages ? 1 : 0 if defined $pages;
   my $size = $count->('size', @SIZES) // 0;
@@ -487,7 +502,7 @@ sub _repeats {
   my ($self, $ctx, $link) = @_;
   my $url = $ctx->{spec} ? $ctx->{spec}{url} : undef;
   return 0 unless defined $url && !ref $url && '' ne $url;
-  my $limit_param = $self->{options}{limitParam} // 'limit';
+  my $limit_param = $self->_name($ctx->{point}, 'limit');
   my $limit = $self->{options}{limit};
   my %auth = map { $_ => 1 } @{ $ctx->{spec}{authquery} || [] };
   my $followed = Voxgig::Struct::ismap($ctx->{out}{paging}) ? $ctx->{out}{paging}{origin} : undef;
@@ -535,14 +550,6 @@ sub _declares {
     }
   }
   return _in_body($point, $name);
-}
-
-# A route that takes or answers a cursor and declares no page number starts
-# without one, since its server may refuse a parameter it does not declare.
-sub _by_cursor {
-  my ($point, $cursor_param, $page_param) = @_;
-  return !_declares($point, $page_param)
-    && (defined _form($point)->{cursor} || _declares($point, $cursor_param));
 }
 
 my $ORIGIN = qr{\A[a-z][a-z0-9+.-]*://[^/?#]*}i;
@@ -641,11 +648,13 @@ sub _split {
 }
 
 # The request goes to the link's path and query, on its base's origin unless
-# the link names another of the API's.
+# the link names another of the API's. A name that the link repeats holds a list.
 sub _follow {
   my ($spec, $next) = @_;
   my ($path, $pairs) = _split($next);
-  my %query = map { $_->[0] => $_->[1] } @$pairs;
+  my %named;
+  push @{ $named{$_->[0]} }, $_->[1] for @$pairs;
+  my %query = map { my $vals = $named{$_}; ($_ => 1 == @$vals ? $vals->[0] : $vals) } keys %named;
   for my $key (@{ $spec->{authquery} || [] }) {
     $query{$key} = $spec->{query}{$key};
   }

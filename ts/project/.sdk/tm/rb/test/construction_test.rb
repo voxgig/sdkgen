@@ -314,6 +314,17 @@ class ConstructionTest < Minitest::Test
     puts "keyless: sent 1 request, no credential"
   end
 
+  # What an unauthorized answer says where the first set lacks these options, and
+  # the feature that would place a credential for one of its schemes.
+  def unset(names)
+    several = 1 < names.length
+    listed = several ? "#{names[0...-1].join(", ")} and #{names.last}" : names.first
+    feature = ((FIRST || {})["scheme"] || []).reject { |x| x["feature"].nil? }
+      .find { |x| RUNNER.slot_ids(x).any? { |id| names.include?(self.class.id_path(id)) } }&.fetch("feature")
+    said = ": the #{listed} #{several ? "options are" : "option is"} not set"
+    feature.nil? ? said : "#{said}#{several ? ", and" : " and"} the #{feature} feature is not active"
+  end
+
   # The keyless client's request answered 401, through the steps an operation
   # takes from its point to its response: the error names the options the
   # scheme takes that the client has not set, and only those. With auth
@@ -331,12 +342,11 @@ class ConstructionTest < Minitest::Test
 
     bare = "request: 401: Unauthorized"
     named = needs.join(" and ")
-    unset = ->(names) { ": the #{names.join(" and ")} #{1 < names.length ? "options are" : "option is"} not set" }
     if credential.empty?
-      assert_equal(needs.empty? ? bare : bare + unset.call(needs), answer.call({}))
+      assert_equal(needs.empty? ? bare : bare + unset(needs), answer.call({}))
       puts "keyless: 401 names #{needs.empty? ? "no option" : named}"
       if 1 < needs.length
-        assert_equal(bare + unset.call(needs.take(1)), answer.call(holding(needs.drop(1), "k1")))
+        assert_equal(bare + unset(needs.take(1)), answer.call(holding(needs.drop(1), "k1")))
         puts "keyless: 401 with #{needs.drop(1).join(" and ")} set names #{needs.first}"
       end
     end
@@ -982,9 +992,28 @@ class ConstructionTest < Minitest::Test
     prefix.empty? ? value : "#{prefix} #{value}"
   end
 
+  # Whether both schemes send under one name in one place.
+  def alike(one, two)
+    at = lambda do |scheme|
+      where, name = where_of(scheme), name_of(scheme)
+      [where, "header" == where ? name.downcase : name]
+    end
+    at.call(one) == at.call(two)
+  end
+
+  # The schemes of a set whose credential goes out: of those alike, the last.
+  def sending(set)
+    set["scheme"].reject.with_index { |x, i| set["scheme"].drop(i + 1).any? { |y| alike(x, y) } }
+  end
+
+  # The schemes of a set that no other scheme of it is alike to.
+  def unshared(set)
+    set["scheme"].reject { |x| set["scheme"].any? { |y| !x.equal?(y) && alike(x, y) } }
+  end
+
   # With no feature placing it, each scheme of a set of several sends its own
   # options where the API declares it, whether the set is named or chosen by
-  # its values.
+  # its values. Of schemes that share a place the last one's credential is there.
   def test_construction_a_set_of_several_schemes_places_each_credential_where_its_scheme_declares_it
     several = SETS.select do |s|
       s["scheme"].length > 1 && s["scheme"].all? { |x| %w[apikey bearer basic].include?(x["kind"]) }
@@ -1000,8 +1029,9 @@ class ConstructionTest < Minitest::Test
       ways << keys if set["name"] == chosen(keys)
       ways.each do |options|
         wire = JSON.parse(sent(quietly(options)))
-        set["scheme"].each_with_index do |scheme, i|
-          value = "basic" == scheme["kind"] ? ["#{own[i][0]}:#{own[i][1]}"].pack("m0") : own[i][0]
+        sending(set).each do |scheme|
+          key, pass = own[set["scheme"].index { |x| x.equal?(scheme) }]
+          value = "basic" == scheme["kind"] ? ["#{key}:#{pass}"].pack("m0") : key
           assert_equal formed(scheme, value), carried(wire, scheme),
             "#{set["name"]}: #{scheme["name"]}: #{JSON.generate(wire)}"
           count += 1
@@ -1029,15 +1059,6 @@ class ConstructionTest < Minitest::Test
   # The schemes of a set that place a credential, where a signer signs.
   def placers(set)
     ((set || {})["scheme"] || []).reject { |scheme| "hmac" == scheme["kind"] }
-  end
-
-  # Whether both schemes send under one name in one place.
-  def alike(one, two)
-    at = lambda do |scheme|
-      where, name = where_of(scheme), name_of(scheme)
-      [where, "header" == where ? name.downcase : name]
-    end
-    at.call(one) == at.call(two)
   end
 
   # Whether a value that went out as a credential is one the cleaned copies mask.
@@ -1124,14 +1145,14 @@ class ConstructionTest < Minitest::Test
     puts "call: what a call passed went out #{sent} time(s)"
   end
 
-  # In a set of several, what the caller sets stands in for the scheme it names
+  # In a set of several, what the caller sets stands in for the one scheme it names
   # and goes out beside the credentials of the others. Under the first set's
   # name it gives way to another set, and goes out where that one sends nothing.
   def test_construction_what_a_caller_sets_beside_a_set
     raw = SETS.select do |s|
       (s["credential"] || []).empty? && s["scheme"].all? { |x| %w[apikey bearer basic].include?(x["kind"]) }
     end
-    several = raw.select { |s| 1 < s["scheme"].length }
+    several = raw.select { |s| 1 < s["scheme"].length && unshared(s).any? }
     first = placers(FIRST)
     others = first.empty? ? [] : raw.reject do |s|
       s.equal?(FIRST) || s["scheme"].any? { |x| first.any? { |one| alike(one, x) } }
@@ -1144,7 +1165,7 @@ class ConstructionTest < Minitest::Test
     end
     beside = dropped = kept = 0
     several.each do |set|
-      set["scheme"].each do |scheme|
+      unshared(set).each do |scheme|
         rest = set["scheme"].reject { |x| x.equal?(scheme) }
         keys = rest.map { |x| RUNNER.credential("SETKEY01", nil, x) }.reduce({}, :merge)
         ways(scheme, "CALLER01").each do |way|

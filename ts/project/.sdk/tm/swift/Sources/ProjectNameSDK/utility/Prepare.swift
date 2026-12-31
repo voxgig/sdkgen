@@ -479,9 +479,13 @@ private func encodeBody(_ ctx: Context, _ kind: String, _ data: Value) throws ->
   }
 
   let files = ctx.sources ?? VMap()
+  let deep = (gpath(ctx.point, "body", "fields").asList?.items ?? [])
+    .filter { gp($0, "style").asString == "deepObject" }.map { gp($0, "name").asString }
   for (name, file) in files.entries {
     for (i, item) in (file.asList?.items ?? [file]).enumerated() {
-      try refuseFormless(ctx, item, file.isList ? name + "." + String(i) : name)
+      let place = file.isList ? name + "." + String(i) : name
+      try refuseFormless(ctx, item, place)
+      if deep.contains(name) { try refuseInner(ctx, item, place) }
     }
   }
 

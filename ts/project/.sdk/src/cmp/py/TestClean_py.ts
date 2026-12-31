@@ -2,6 +2,7 @@ import {
   cmp,
   File,
   Content,
+  cleanSkips,
   fact,
 } from '@voxgig/sdkgen'
 
@@ -28,13 +29,13 @@ const TestClean = cmp(function TestClean(props: any) {
     basic: authFact.basic,
   }
 
-  File({ name: 'test_clean.' + target.ext }, () => Content(render(model.const.Name, auth)))
+  File({ name: 'test_clean.' + target.ext }, () => Content(render(model.const.Name, auth, cleanSkips(model))))
 })
 
 
 function render(Name: string, auth: {
   suppressed: boolean, where: string, name: string, basic: boolean
-}): string {
+}, skips: { body: string, raw: string[], answer: string }): string {
   const pkg = Name.toLowerCase() + '_sdk'
 
   return `# ${Name} SDK clean test
@@ -80,7 +81,13 @@ MASK = "[redacted]"
 
 NO_OP = "no operation of this SDK completes against a plain 200; nothing to sweep"
 
-NO_BINARY = "no operation of this SDK sends a binary body; nothing to sweep"
+# Generated: why no body of bytes is swept, "" where a write sends one, and why
+# no answer is.
+NO_BODY = ${JSON.stringify(skips.body)}
+NO_ANSWER = ${JSON.stringify(skips.answer)}
+
+# Generated: the operations that answer a plain call with text or bytes.
+RAW_ANSWERS = ${JSON.stringify(skips.raw)}
 
 NO_LINK = "no answer of this SDK hands out a link to a file; nothing to sweep"
 
@@ -451,7 +458,8 @@ def _accessors(client):
 
 # The first operation that completes against a plain 200: with no
 # arguments, else with every path parameter its points declare filled in.
-def _usable_op():
+# With data asked for, the first whose answer the SDK reads.
+def _usable_op(data=False):
     def plain():
         return _construct({
             **credential(CANARY["credential"]),
@@ -470,6 +478,8 @@ def _usable_op():
         ops.sort(key=lambda o: safe.get(o, 2))
         opdefs = (entities.get(name) or {}).get("op") or {}
         for op in ops:
+            if data and name + "." + op in RAW_ANSWERS:
+                continue
             filled = {}
             for point in (opdefs.get(op) or {}).get("points") or []:
                 for p in ((point or {}).get("args") or {}).get("params") or []:
@@ -497,7 +507,7 @@ def _point_op(wanted):
             if not callable(getattr(ent, op, None)):
                 continue
             for point in (opdefs.get(op) or {}).get("points") or []:
-                if not wanted(point or {}):
+                if not wanted(point or {}, op):
                     continue
                 match = _call_args(point)
                 action = ((point or {}).get("select") or {}).get("$action")
@@ -507,12 +517,12 @@ def _point_op(wanted):
     return None
 
 
-# One that sends a raw body the model marks binary; and the media type the
+# A write that sends a raw body the model marks binary; and the media type the
 # point declares.
 def _binary_op():
-    def sends(point):
+    def sends(point, op):
         body = point.get("body") or {}
-        return "raw" == body.get("kind") and body.get("binary") is True
+        return op in ["create", "patch", "update"] and "raw" == body.get("kind") and body.get("binary") is True
 
     found = _point_op(sends)
     return None if found is None else (found[0], found[1]["body"].get("media"))
@@ -520,7 +530,13 @@ def _binary_op():
 
 # One whose answer hands out a link to a file.
 def _link_op():
-    return _point_op(lambda point: isinstance(point.get("links"), list))
+    return _point_op(lambda point, _op: isinstance(point.get("links"), list))
+
+
+# Skips a sweep of a body of bytes, where no write sends one.
+def _skip_body():
+    assert "" != NO_BODY, "a write of this SDK sends a binary body, and no accessor reaches it"
+    pytest.skip(NO_BODY)
 
 
 def _with_body(target, body):
@@ -1088,14 +1104,16 @@ class TestClean:
 
         if not AUTH["suppressed"] and not SIGNS:
             text = json.dumps(_plain(err.spec), default=str)
-            assert CANARY["credential"] in text or any(v in text for _id, v in RECORDS) or \\
-                _b64(CANARY["credential"] + ":" + CANARY["secret"]) in text, \\
+            # Of two schemes that share a name, only the later one's value goes out.
+            given = [CANARY["credential"], CANARY["secret"], *[v for _id, v in RECORDS],
+                     _b64(CANARY["credential"] + ":" + CANARY["secret"])]
+            assert any(v in text for v in given), \\
                 "the raw spec should carry the credential when clean is off"
 
     def test_no_body_of_bytes_leaves_the_sdk_in_any_form(self):
         found = _binary_op()
         if found is None:
-            pytest.skip(NO_BINARY)
+            _skip_body()
         target, media = found
 
         sinks = []
@@ -1197,7 +1215,7 @@ class TestClean:
     def test_the_sweep_can_see_a_body_with_clean_switched_off(self):
         found = _binary_op()
         if found is None:
-            pytest.skip(NO_BINARY)
+            _skip_body()
         target = found[0]
 
         for carrier, make in CARRIERS.items():
@@ -1213,9 +1231,9 @@ class TestClean:
                 carrier + ": with clean off, nothing showed the bytes: the sweep is blind"
 
     def test_no_response_of_bytes_leaves_the_sdk_in_any_form(self):
-        target = _usable_op()
+        target = _usable_op(True)
         if target is None:
-            pytest.skip(NO_OP)
+            pytest.skip(NO_ANSWER)
 
         sinks = []
         errors = {}
@@ -1246,9 +1264,9 @@ class TestClean:
         assert "audio/wav" in str(failed), "the error does not name the type: " + str(failed)
 
     def test_the_sweep_can_see_a_response(self):
-        target = _usable_op()
+        target = _usable_op(True)
         if target is None:
-            pytest.skip(NO_OP)
+            pytest.skip(NO_ANSWER)
 
         # Clean off leaves the response an object, printed as its address, so
         # the sight is proved by a response of text, which clean leaves as it is.
@@ -1260,9 +1278,9 @@ class TestClean:
         assert 0 < len(leaked), "a response of text showed nowhere: the sweep is blind"
 
     def test_no_field_of_an_answer_leaves_the_sdk_in_its_text(self):
-        target = _usable_op()
+        target = _usable_op(True)
         if target is None:
-            pytest.skip(NO_OP)
+            pytest.skip(NO_ANSWER)
 
         sinks = []
         texts = {}
@@ -1293,9 +1311,9 @@ class TestClean:
             assert texts["json/" + str(status)] == ANSWERS["json"][1].replace(FIELD, MASK)
 
     def test_the_sweep_can_see_a_field_with_clean_switched_off(self):
-        target = _usable_op()
+        target = _usable_op(True)
         if target is None:
-            pytest.skip(NO_OP)
+            pytest.skip(NO_ANSWER)
 
         for name, answer in ANSWERS.items():
             sinks = []
