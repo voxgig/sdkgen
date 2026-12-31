@@ -139,12 +139,14 @@ class CacheFeature extends BaseFeature {
   }
 
 
+  // An answer that says when to ask again is none for the request that does.
   _cacheable(res) {
     if (null == res || res instanceof Error) {
       return false
     }
     const status = res.status
-    return 'number' === typeof status && status >= 200 && status < 300
+    return 'number' === typeof status && status >= 200 && status < 300 &&
+      (202 !== status || '' === headerValue(res.headers, 'retry-after'))
   }
 
 

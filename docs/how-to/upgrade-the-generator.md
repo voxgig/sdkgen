@@ -8592,6 +8592,23 @@ certificate that the platform doesn't trust, such as a self-signed one, is
 refused there from now on: name the certificate in `tls.fingerprint` or its
 authority in `tls.ca`.
 
+### Expect a `ts` or `js` download to wait for a file that is not ready
+
+A download that the API answers with `202` and a `Retry-After` header used to
+fail at once, with the code `request_status`. With the `binary` feature on, a
+`ts` or `js` SDK now waits as long as the header says, 30 seconds at most, and
+asks again, up to five requests in one call. A call whose file never gets
+ready can take two minutes longer to fail. A program that asks again by itself
+still works. The feature's `attempts` option bounds these waits, together with
+the resumes of a `save()`.
+
+The `cache` feature of a `ts` or `js` SDK no longer stores such an answer, to
+a download or to any other request. It used to give each request that asked
+again the stored `202`, for five seconds or its `ttl`.
+
+[A file that is not ready](../reference/features.md#a-file-that-is-not-ready)
+has the full rule.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests

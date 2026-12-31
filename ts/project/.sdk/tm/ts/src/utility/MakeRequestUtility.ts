@@ -56,7 +56,9 @@ async function makeRequest(ctx: Context): Promise<Response | Error> {
 
     spec.step = 'prerequest'
 
-    const fetched = await fetcher(ctx, fetchdef.url, fetchdef)
+    const ask = () => fetcher(ctx, fetchdef.url, fetchdef)
+    const ready = ctx.ctrl?.transfer?.ready
+    const fetched = await ('function' === typeof ready ? ready(ctx, fetchdef.method, ask) : ask())
 
     if (null == fetched) {
       response = new Response({ err: ctx.error('request_no_response', 'response: undefined') })

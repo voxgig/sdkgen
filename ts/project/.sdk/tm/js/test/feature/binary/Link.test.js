@@ -297,6 +297,8 @@ const BEYOND = 1767139200000000000
 
 const asks = () => 'record' === current.kind ? 0 : 1
 
+const UNREADY = { status: 202, headers: { 'retry-after': '0' } }
+
 
 // The credential the client's scheme sends, as the scheme places it.
 const AUTH = null != atHome(CONFIG.options)?.auth
@@ -434,6 +436,41 @@ describe('binary: indirect', {
     strictEqual(asked.length, 2)
     ok(String(ent.data().link.href).endsWith(signature(2)))
   }, { kinds: ['load'] })
+
+  add('a file that is not ready at its link is asked for there again', async () => {
+    plan = { far: (_req, n) => n <= 2 ? UNREADY : undefined }
+    const { h } = await holding(client(base))
+    ok(FILE.equals(Buffer.from(await h.bytes())))
+    deepStrictEqual([asked.length, gets.length], [asks(), 3])
+    strictEqual(new Set(gets.map((req) => req.url)).size, 1)
+    strictEqual(h.info().status, 200)
+  })
+
+  add('a link that is not ready is asked for again, by a GET alone', async () => {
+    for (const call of ['bytes', 'link']) {
+      asked.length = gets.length = 0
+      plan = { api: (_req, n) => 1 === n ? UNREADY : undefined }
+      const { h } = await holding(client(base))
+      const got = 'link' === call ? h.link('read') : h.bytes()
+      if ('GET' !== current.point.method) {
+        const err = await refused(got)
+        deepStrictEqual([err.code, asked.length], ['binary_link_missing', 1], err.message)
+        continue
+      }
+      const answered = await got
+      ok('link' === call ? answered.url.startsWith(far) : FILE.equals(Buffer.from(answered)))
+      deepStrictEqual([asked.length, gets.length], [2, 'link' === call ? 0 : 1])
+    }
+  }, { kinds: ASKING })
+
+  add('the waits of one call are fewer than attempts, wherever they are', async () => {
+    const got = 'GET' === current.point.method && 'record' !== current.kind
+    plan = { api: (_req, n) => got && 1 === n ? UNREADY : undefined, far: () => UNREADY }
+    const { h } = await holding(client(base, { attempts: 3 }))
+    const err = await refused(h.bytes())
+    deepStrictEqual([err.code, err.status], ['binary_link_failed', 202], err.message)
+    deepStrictEqual([asked.length, gets.length], [got ? 2 : asks(), got ? 2 : 3])
+  })
 
   add('an action is asked at each call', async () => {
     const { h } = await holding(client(base))

@@ -884,8 +884,9 @@ the cache, or gives the text of an event stream.
 In `ts` and `js`, an operation whose answer hands out a link to a file, as
 [`bn.link`](./model.md#files-what-a-project-declares-and-reads) in the model
 says, goes to the API each time and counts as a `bypass`. Such a link is good
-for a while, and perhaps for one use, so a stored one would answer the call that
-asks for a new one.
+for a while, and perhaps for one use, so a stored one would answer the call
+that asks for a new one. The same goes for a `202` whose `Retry-After` header
+says when to ask again: it is not stored, and counts as a `bypass`.
 
 The store is bounded twice, by its number of entries (`max`) and by the
 text of the bodies it holds (`size.max`). An answer that would pass either
@@ -2594,8 +2595,8 @@ completes. A file behind a link moves inside that step as well.
 | `identity` | `true` | Ask for `accept-encoding: identity`, and refuse a compressed answer. |
 | `hosts` | `[]` | Hosts a file transfer may reach on another origin. When it names any, a download follows a redirect only to those, an upload may follow one to them, and a [link](#files-behind-a-link) may name no other. See [A file transfer and other origins](#a-file-transfer-and-other-origins). |
 | `connect` | `10000` | Milliseconds from the start of a file transfer to its first byte moved, in either direction. `0` is no limit. |
-| `idle` | `30000` | Milliseconds a file transfer may move no byte. `0` is no limit. Both limits replace a deadline on the whole exchange: see [`timeout`](#timeout). |
-| `attempts` | `5` | Attempts of one `save()` with the `resume` plugin, the first included. Also bounds the [links](#files-behind-a-link) of one call. |
+| `idle` | `30000` | Milliseconds a file transfer may move no byte. `0` is no limit. Both limits replace a deadline on the whole exchange: see [`timeout`](#timeout). Also the longest wait for [a file that is not ready](#a-file-that-is-not-ready). |
+| `attempts` | `5` | Attempts of one `save()` with the `resume` plugin, the first included. Also bounds the [links](#files-behind-a-link) of one call, and its waits for [a file that is not ready](#a-file-that-is-not-ready). |
 | `restart` | `true` | A file that changed between attempts restarts from zero; `false` fails with `binary_changed` instead. |
 | `session.chunk` | `8388608` | Bytes an upload session sends per append. A server's declared maximum lowers it. |
 | `session.attempts` | `5` | Appends of an upload session that may fail in a row before `send()` gives up, and times the server may move its offset back in one `send()`. |
@@ -2937,6 +2938,29 @@ system fails with the SDK's code, `binary_path_refused` for the destination
 and `binary_source_refused` for a path source, naming the failure's kind
 and never a path; so does a caller's stream source that fails while it is
 sent, whose own message is not repeated.
+
+### A file that is not ready
+
+An API that has still to make a file can answer `202` with a `Retry-After`
+header, which says when to ask again. In `ts` and `js`, a download then waits
+that long and sends the same request again. This holds for the request for the
+file, for a `GET` that asks for a [link](#files-behind-a-link) to it, for the
+request at the link's URL, and for each request of a
+[resumed](#resuming-a-download) `save()`.
+
+The header is read as [`retry`](#retry) reads it. One wait lasts at most
+`idle`, or as long as the header says where `idle` is `0`. The waits of one
+call are fewer than `attempts`, wherever in the call they come: four by
+default, and none where `attempts` is `1`. The call's `signal` ends a wait
+with `request_aborted`. The hooks fire once for the call, and see only the
+last answer.
+
+A file that is still not ready then fails the call: with `request_status` and
+an `err.status` of `202`, with `binary_link_missing` where a link was asked
+for, and with `binary_link_failed` at the link's URL. A `202` without a time
+to wait fails at once, and so does one to a method other than `GET`, since a
+second `POST` could start the work a second time. An upload answered `202` is
+complete.
 
 ### Resuming a download
 

@@ -557,8 +557,9 @@ class LinkCall {
       else {
         transfer.attempt = this.#legs
       }
-      response = apiOrigin(ctx, url.href, fact) ? await this.#own(ctx, url, sent) :
-        await bareRequest(ctx, url.href, sent)
+      response = await this.#feature._ready(ctx, transfer, method, () =>
+        apiOrigin(ctx, url.href, fact) ? this.#own(ctx, url, sent) :
+          bareRequest(ctx, url.href, sent))
       if (null == response) {
         throw ctx.error('request_no_response', 'response: undefined')
       }

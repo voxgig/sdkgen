@@ -377,6 +377,22 @@ with `binary_resume_invalid`, and the partial is left as it was. See
 [Resuming a download](../reference/features.md#resuming-a-download) for
 every check.
 
+## Wait for a file that is not ready
+
+An API that makes a file on request, such as a thumbnail, can answer `202`
+with a `Retry-After` header until the file is there. With the `binary` feature
+on, a `ts` or `js` handle waits as long as the header says and asks again, for
+each way to read a slot. After five requests it gives up, with the code
+`request_status` and an `err.status` of `202`. To let it wait longer, raise
+`attempts`, and `idle`, the longest single wait:
+
+```ts
+const client = new MyapiSDK({ feature: { binary: { active: true, attempts: 10, idle: 60000 } } })
+```
+
+[A file that is not ready](../reference/features.md#a-file-that-is-not-ready)
+has the full rule.
+
 ## Send a large file in an upload session
 
 An API that takes a large file in pieces has an entity for the upload
