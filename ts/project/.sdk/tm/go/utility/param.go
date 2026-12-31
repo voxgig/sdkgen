@@ -229,6 +229,11 @@ func ThroughHandle(ctx *core.Context) bool {
 	return nil != ctx.Ctrl && nil != ctx.Ctrl.Transfer
 }
 
+// SendsMatch says whether a handle's read sends the entity's match as its data: any but a load.
+func SendsMatch(ctx *core.Context) bool {
+	return ThroughHandle(ctx) && "read" == ctx.Ctrl.Transfer.Direction && "load" != ctx.Op.Name
+}
+
 // What the entity's match holds for an argument of a call through a handle, by
 // its name or the name it is sent by, unless that is another argument's name.
 func heldArg(ctx *core.Context, point map[string]any, arg any) any {

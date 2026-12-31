@@ -228,7 +228,11 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 			entity[op.Entity] = entmap
 		}
 
-		slotkind := slotKind(ctx.Config, op.Entity, ctx.Point, op.Name)
+		slotway := ""
+		if nil != ctx.Transfer {
+			slotway = ctx.Transfer.Direction
+		}
+		slotkind := slotKind(ctx.Config, op.Entity, ctx.Point, op.Name, slotway)
 		if "read" == slotkind || "write" == slotkind {
 			return self.slotAnswer(ctx, op, entmap, fetchdef, slotkind, respond, body)
 		}
@@ -657,12 +661,13 @@ type storedSlot struct {
 // What a point moves: bytes out of a slot, bytes into one, or a multipart
 // body whose binary fields each fill a slot. An unnamed raw binary body is a
 // slot's only where the entity also reads an unnamed slot; elsewhere it is
-// the operation's own body, and the operation answers as any other.
-func slotKind(config map[string]any, entity string, point map[string]any, opname string) string {
+// the operation's own body, and the operation answers as any other. A point
+// that takes and answers bytes moves them the way its handle asks.
+func slotKind(config map[string]any, entity string, point map[string]any, opname string, way string) string {
 	writes := "create" == opname || "update" == opname || "patch" == opname
 	response, _ := point["response"].(map[string]any)
 	body, _ := point["body"].(map[string]any)
-	if "load" == opname && "raw" == response["kind"] && true == response["binary"] {
+	if "write" != way && "raw" == response["kind"] && true == response["binary"] {
 		return "read"
 	}
 	if writes && "raw" == body["kind"] && true == body["binary"] {

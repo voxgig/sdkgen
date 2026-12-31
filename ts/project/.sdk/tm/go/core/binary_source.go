@@ -242,6 +242,8 @@ func RunBinaryOp(entity ProjectNameEntityBase, opname string, args map[string]an
 		return entity.Update(args, ctrl)
 	case "patch":
 		return entity.Patch(args, ctrl)
+	case "remove":
+		return entity.Remove(args, ctrl)
 	}
 	return UnsupportedOp(opname, entity.GetName())
 }
@@ -374,6 +376,10 @@ func (p *BodyPlan) MarshalJSON() ([]byte, error) {
 // transfer, and a source's failure is kept for the transport to report.
 func (p *BodyPlan) Open(ctx *Context) io.ReadCloser {
 	transfer := ctx.Transfer
+	// A read counts the file that comes, never the body it sends.
+	if nil != transfer && "read" == transfer.Direction {
+		transfer = nil
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.attempt++

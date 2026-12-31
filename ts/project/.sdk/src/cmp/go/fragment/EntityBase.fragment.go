@@ -60,6 +60,7 @@ func (e *entityBase) construct(entity core.Entity, name string, typeName string,
 	if cloned := core.ToMapAny(vs.Clone(core.MatchForm(match))); cloned != nil {
 		e.match = cloned
 	}
+	// #KeptMatch
 
 	e.entctx = e.utility.MakeContext(map[string]any{
 		"entity":  entity,

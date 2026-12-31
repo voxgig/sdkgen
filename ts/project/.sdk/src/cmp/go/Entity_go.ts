@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, each, camelify, names,
   File, Content, Folder, Fragment, Line, FeatureHook, Slot,
-  entityClassName, entityCollection, entitySlots, entitySession,
+  entityClassName, entityCollection, entitySlots, entitySession, sendsData,
 } from '@voxgig/sdkgen'
 
 import {
@@ -15,6 +15,7 @@ import {
 import { EntityOperation } from './EntityOperation_go'
 
 import { goConstructorName, goMatchTypeName, goModule } from './Language_go'
+import { goEntries } from './utility_go'
 
 
 const OPS = ['load', 'list', 'create', 'update', 'patch', 'remove']
@@ -54,12 +55,20 @@ const Entity = cmp(function Entity(props: any) {
   const slots = entitySlots(entity)
   const named = slots.map((slot: any) => slot.name).filter((name: string) => '' !== name)
   const slotsVar = 'binarySlots' + cls
-  const slotTable = slots.map((slot: any) =>
-    `\t${JSON.stringify(slot.name)}: {Action: ${JSON.stringify(slot.action)}` +
+  const sends = slots.some(sendsData)
+  const slotRows = slots.map((slot: any): [string, string] => [JSON.stringify(slot.name),
+    `{Action: ${JSON.stringify(slot.action)}` +
     (null == slot.read ? '' : `, Read: ${JSON.stringify(slot.read)}`) +
-    (null == slot.write ? '' : `, Write: ${JSON.stringify(slot.write)}`) + '},').join('\n')
-  const slotConsts = named.map((name: string) =>
-    `\t${cls}Binary${camelify(name)} = ${JSON.stringify(name)}`).join('\n')
+    (null == slot.write ? '' : `, Write: ${JSON.stringify(slot.write)}`) +
+    (null == slot.omit ? '' : `, Omit: []string{${slot.omit.map((name: string) => JSON.stringify(name)).join(', ')}}`) +
+    '}'])
+  // Only an entity with a slot that sends data has its slots in columns.
+  const slotTable = sends ? goEntries(slotRows, '\t') :
+    slotRows.map(([name, value]) => `\t${name}: ${value},\n`).join('')
+  const constNames = named.map((name: string) => `${cls}Binary${camelify(name)}`)
+  const constWidth = sends ? Math.max(...constNames.map((name) => name.length)) : 0
+  const slotConsts = named.map((name: string, i: number) =>
+    `\t${constNames[i].padEnd(constWidth)} = ${JSON.stringify(name)}`).join('\n')
   const slotParam = 0 === named.length ? '' : named.length < slots.length ? 'slot ...string' :
     'slot string'
   const slotArg = 0 === named.length ? '""' : named.length < slots.length ?
@@ -119,8 +128,7 @@ const Entity = cmp(function Entity(props: any) {
 
           '#BinarySlot': ({ indent }: any) => 0 === slots.length ? undefined :
             Content({ indent }, `var ${slotsVar} = map[string]codec.BinarySlot{
-${slotTable}
-}
+${slotTable}}
 ${0 === named.length ? '' : `
 const (
 ${slotConsts}
@@ -130,7 +138,24 @@ ${slotConsts}
 func (e *${cls}) Binary(${slotParam}) *codec.BinaryHandle {
 	return codec.NewBinaryHandle(e, e.client, e.entctx, ${slotsVar}, ${slotArg})
 }
+${!sends ? '' : `
+// Match sets and answers the entity's match, which a read through Binary sends:
+// it holds each value as it was given, and shows what a file in it is.
+func (e *${cls}) Match(args ...any) any {
+	if len(args) > 0 && args[0] != nil {
+		e.match = core.KeptMatch(args[0])
+		e.utility.FeatureHook(e.entctx, "SetMatch")
+	}
 
+	e.utility.FeatureHook(e.entctx, "GetMatch")
+	return core.ShownMatch(e.match)
+}
+
+// BinaryMatch is the match with its files, as a read through Binary sends it.
+func (e *${cls}) BinaryMatch() map[string]any {
+	return e.match
+}
+`}
 `),
 
           '#StructImport': () => !reads('vs') ? undefined :

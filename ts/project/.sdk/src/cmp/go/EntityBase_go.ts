@@ -1,9 +1,14 @@
 import * as Path from 'node:path'
 
 import {
-  cmp,
-  Content, File, Folder, Fragment,
+  cmp, each,
+  Content, File, Folder, Fragment, entitySlots, sendsData,
 } from '@voxgig/sdkgen'
+
+import {
+  KIT,
+  getModelPath
+} from '@voxgig/apidef'
 
 import { goModule } from './Language_go'
 
@@ -15,6 +20,8 @@ const EntityBase = cmp(function EntityBase(props: any) {
   const { model, stdrep } = props.ctx$
 
   const gomodule = goModule(model, target.name)
+  const sends = each(getModelPath(model, `main.${KIT}.entity`))
+    .some((ent: any) => entitySlots(ent).some(sendsData))
 
   Folder({ name: 'entity' }, () => {
 
@@ -30,6 +37,12 @@ const EntityBase = cmp(function EntityBase(props: any) {
 
           '#Entity-Hook': ({ name, indent }: any) =>
             Content({ indent }, `utility.FeatureHook(ctx, "${name}")`),
+
+          '#KeptMatch': ({ indent }: any) => !sends ? undefined :
+            Content({ indent }, `if _, sends := entity.(interface{ BinaryMatch() map[string]any }); sends {
+	e.match = core.KeptMatch(match)
+}
+`),
         }
       })
     })

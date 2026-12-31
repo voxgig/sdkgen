@@ -569,11 +569,13 @@ func cleanOptions(scenario cleanScenario, sinks *[]cleanSink, cleanopts map[stri
 }
 
 // One operation this SDK can perform: the client method returning the
-// entity, the op method on it, and the match it completes with.
+// entity, the op method on it, and the match it completes with. One that
+// answers a file is called by its slot, with the entity's match for its data.
 type cleanOp struct {
 	accessor string
 	method   string
 	match    map[string]any
+	slot     bool
 }
 
 func cleanEntity(client *sdk.${Name}SDK, accessor string) reflect.Value {
@@ -585,6 +587,17 @@ func cleanInvoke(entity reflect.Value, op cleanOp, ctrl map[string]any) (any, er
 	match := map[string]any{}
 	for k, v := range op.match {
 		match[k] = v
+	}
+	if op.slot {
+		slot, _ := match["$action"].(string)
+		delete(match, "$action")
+		entity = reflect.ValueOf(entity.Interface())
+		entity.MethodByName("Match").Call([]reflect.Value{reflect.ValueOf(match)})
+		got, err := cleanBinary(entity, slot).Bytes(context.Background(), nil, ctrl)
+		if nil == got {
+			return nil, err
+		}
+		return got, err
 	}
 	rets := entity.MethodByName(op.method).Call([]reflect.Value{
 		reflect.ValueOf(match),
@@ -679,6 +692,11 @@ func cleanUsableOp(data bool) (cleanOp, bool) {
 	return cleanOp{}, false
 }
 
+func cleanRawBinary(side any) bool {
+	m := core.ToMapAny(side)
+	return "raw" == m["kind"] && true == m["binary"]
+}
+
 // The first write with a point that sends a raw body the model marks binary,
 // with all that a call on that point needs filled in and its action named; and
 // the media type the point declares.
@@ -702,16 +720,16 @@ func cleanBinaryOp() (cleanOp, string, bool) {
 			points, _ := core.ToMapAny(opdefs[opname])["points"].([]any)
 			for _, p := range points {
 				point := core.ToMapAny(p)
-				body := core.ToMapAny(point["body"])
-				if "raw" != body["kind"] || true != body["binary"] {
+				if !cleanRawBinary(point["body"]) {
 					continue
 				}
 				match := cleanCallArgs(point)
 				if action := core.ToMapAny(point["select"])["$action"]; action != nil {
 					match["$action"] = action
 				}
-				media, _ := body["media"].(string)
-				return cleanOp{accessor: accessor, method: method, match: match}, media, true
+				media, _ := core.ToMapAny(point["body"])["media"].(string)
+				return cleanOp{accessor: accessor, method: method, match: match,
+					slot: cleanRawBinary(point["response"])}, media, true
 			}
 		}
 	}
@@ -723,7 +741,7 @@ func cleanWithBody(op cleanOp, body any) cleanOp {
 	for k, v := range op.match {
 		match[k] = v
 	}
-	return cleanOp{accessor: op.accessor, method: op.method, match: match}
+	return cleanOp{accessor: op.accessor, method: op.method, match: match, slot: op.slot}
 }
 
 func cleanDrive(client *sdk.${Name}SDK, op cleanOp, ctrl map[string]any, sinks *[]cleanSink) error {
@@ -1485,12 +1503,14 @@ func cleanCapLeaks(text string) []string {
 }
 
 // Every transfer this SDK can make: a slot's read and a slot's write, a slot
-// as the generator defines it. An unnamed upload beside no unnamed load is no
-// slot: it is a session's append, or a plain operation's body.
+// as the generator defines it, with the status that sends it to another
+// origin. An unnamed upload beside no unnamed read is no slot: it is a
+// session's append, or a plain operation's body.
 type cleanSlot struct {
 	accessor string
 	slot     string
 	way      string
+	hop      int
 	match    map[string]any
 	media    string
 }
@@ -1516,27 +1536,26 @@ func cleanSlots() []cleanSlot {
 			}
 			return out
 		}
-		rawBinary := func(side any) bool {
-			m := core.ToMapAny(side)
-			return "raw" == m["kind"] && true == m["binary"]
-		}
-		read, written := map[string]bool{}, map[string]bool{}
-		for _, opname := range []string{"load", "update", "patch", "create"} {
+		taken := map[string]map[string]bool{"read": {}, "write": {}}
+		for _, one := range [][2]string{{"read", "load"}, {"read", "create"}, {"read", "update"},
+			{"read", "patch"}, {"read", "remove"}, {"write", "update"}, {"write", "patch"}, {"write", "create"}} {
+			way, opname := one[0], one[1]
+			part, hop := "response", 303
+			if "write" == way {
+				part, hop = "body", 307
+			} else if "load" == opname {
+				hop = 302
+			}
 			for _, point := range pointsOf(opname) {
 				slot, _ := core.ToMapAny(point["select"])["$action"].(string)
-				way, media := "", core.ToMapAny(point["body"])["media"]
-				if "load" == opname && rawBinary(point["response"]) && !read[slot] {
-					read[slot] = true
-					way, media = "read", core.ToMapAny(point["response"])["media"]
-				} else if "load" != opname && rawBinary(point["body"]) && !written[slot] && ("" != slot || read[""]) {
-					written[slot] = true
-					way = "write"
-				}
-				if "" == way {
+				if !cleanRawBinary(point[part]) || taken[way][slot] ||
+					("write" == way && "" == slot && !taken["read"][""]) {
 					continue
 				}
-				mtype, _ := media.(string)
-				out = append(out, cleanSlot{accessor: accessor, slot: slot, way: way, match: cleanCallArgs(point), media: mtype})
+				taken[way][slot] = true
+				media, _ := core.ToMapAny(point[part])["media"].(string)
+				out = append(out, cleanSlot{accessor: accessor, slot: slot, way: way, hop: hop,
+					match: cleanCallArgs(point), media: media})
 			}
 		}
 	}
@@ -1635,11 +1654,7 @@ func (rt *cleanCapTransport) RoundTrip(req *http.Request) (*http.Response, error
 		req.Body.Close()
 	}
 	if !strings.HasPrefix(href, "https://"+cleanCapHost+"/") {
-		status := 307
-		if "GET" == req.Method {
-			status = 302
-		}
-		res := cleanFarResponse(req, status, nil, "text/plain")
+		res := cleanFarResponse(req, rt.slot.hop, nil, "text/plain")
 		res.Header = http.Header{"Location": {cleanCapability}}
 		return res, nil
 	}

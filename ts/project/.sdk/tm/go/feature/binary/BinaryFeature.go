@@ -426,9 +426,11 @@ func copyInfo(info map[string]any) map[string]any {
 // A plain operation that moves bytes is held to the switches too; a
 // transfer of this feature's also gets its headers.
 func (f *BinaryFeature) PreRequest(ctx *core.Context) {
-	if way := f.moves(ctx); "" != way && !optBool(f.options, way, true) {
-		ctx.Out["request"] = f.denied(ctx, way)
-		return
+	for _, way := range f.moves(ctx) {
+		if !optBool(f.options, way, true) {
+			ctx.Out["request"] = f.denied(ctx, way)
+			return
+		}
 	}
 
 	transfer := ctx.Transfer
@@ -722,17 +724,20 @@ func sent(transfer *core.Transfer) {
 	}
 }
 
-func (f *BinaryFeature) moves(ctx *core.Context) string {
-	point := ctx.Point
-	response, _ := point["response"].(map[string]any)
-	if "raw" == response["kind"] && true == response["binary"] && nil != ctx.Transfer {
-		return "read"
+// The ways a call moves bytes: a read may send a file too.
+func (f *BinaryFeature) moves(ctx *core.Context) []string {
+	bytes := func(side any) bool {
+		moved, _ := side.(map[string]any)
+		return "raw" == moved["kind"] && true == moved["binary"]
 	}
-	body, _ := point["body"].(map[string]any)
-	if ("raw" == body["kind"] && true == body["binary"]) || 0 < len(ctx.Sources) {
-		return "write"
+	ways := []string{}
+	if bytes(ctx.Point["response"]) && nil != ctx.Transfer && "read" == ctx.Transfer.Direction {
+		ways = append(ways, "read")
 	}
-	return ""
+	if bytes(ctx.Point["body"]) || 0 < len(ctx.Sources) {
+		ways = append(ways, "write")
+	}
+	return ways
 }
 
 func (f *BinaryFeature) denied(ctx *core.Context, way string) error {
@@ -902,8 +907,9 @@ func (f *BinaryFeature) receive(gctx context.Context, ctx *core.Context, call *c
 		return err
 	}
 
-	// A sink that can be kept is resumed through, where the plugin is.
-	if plugin, ok := f.plugins["resume"].(resumePlugin); ok {
+	// A sink that can be kept is resumed through, where the plugin is. The
+	// rest of a file is asked for by a load alone.
+	if plugin, ok := f.plugins["resume"].(resumePlugin); ok && "load" == call.Op {
 		if file, ok := out.(*fsSink); ok && file.keepable() {
 			return core.BinaryError(ctx, plugin.Receive(&resumeJob{f: f, gctx: gctx, ctx: ctx, call: call,
 				transfer: transfer, first: response, expect: expect, out: file}))

@@ -34,7 +34,7 @@ func TestTransferHopRule(t *testing.T) {
 	} {
 		from, _ := url.Parse(row.from)
 		to, _ := url.Parse(row.to)
-		why := hopRefusal(row.ctx, row.transfer, map[string]any{}, from, to)
+		why := hopRefusal(row.ctx, row.transfer, nil, from, to)
 		if row.refused == ("" == why) {
 			t.Errorf("%s %s -> %s: refused %v, expected %v (%s)",
 				row.transfer.Direction, row.from, row.to, "" != why, row.refused, why)

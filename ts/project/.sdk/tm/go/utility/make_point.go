@@ -141,6 +141,25 @@ func absentFields(ctx *core.Context, reqselector, selector map[string]any, point
 	return missing
 }
 
+// A handle's call chooses only among the points that move its file.
+func eligible(ctx *core.Context) []map[string]any {
+	transfer := ctx.Transfer
+	if nil == transfer || "" == transfer.Direction || nil != transfer.Session {
+		return ctx.Op.Points
+	}
+	side := "body"
+	if "read" == transfer.Direction {
+		side = "response"
+	}
+	points := []map[string]any{}
+	for _, point := range ctx.Op.Points {
+		if "raw" == vs.GetProp(point[side], "kind") && true == vs.GetProp(point[side], "binary") {
+			points = append(points, point)
+		}
+	}
+	return points
+}
+
 // Once the point is known, a body of bytes it answers is refused and the
 // sources its binary fields carry are lifted out of the data.
 func makePointUtil(ctx *core.Context) (map[string]any, error) {
@@ -197,6 +216,8 @@ func selectPoint(ctx *core.Context) (map[string]any, error) {
 			"Operation \""+op.Name+"\" has no endpoint definitions.")
 	}
 
+	points := eligible(ctx)
+
 	var reqselector map[string]any
 	var selector map[string]any
 
@@ -219,8 +240,7 @@ func selectPoint(ctx *core.Context) (map[string]any, error) {
 		// closely; the first of equals.
 		var point map[string]any
 		best := -1
-		for i := 0; i < len(op.Points); i++ {
-			cand := op.Points[i]
+		for _, cand := range points {
 			selectDef := core.ToMapAny(vs.GetProp(cand, "select"))
 			found := true
 
@@ -262,7 +282,7 @@ func selectPoint(ctx *core.Context) (map[string]any, error) {
 			if reqselector != nil && vs.GetProp(reqselector, "$action") != nil {
 				action := vs.GetProp(reqselector, "$action")
 				acting := []map[string]any{}
-				for _, cand := range op.Points {
+				for _, cand := range points {
 					if action == vs.GetProp(vs.GetProp(cand, "select"), "$action") {
 						acting = append(acting, cand)
 					}
@@ -282,7 +302,7 @@ func selectPoint(ctx *core.Context) (map[string]any, error) {
 			// A call without an action falls back to a point without one, as
 			// generation does, and only to a route the call can fill.
 			plain := []map[string]any{}
-			for _, cand := range op.Points {
+			for _, cand := range points {
 				if nil == vs.GetProp(vs.GetProp(cand, "select"), "$action") {
 					plain = append(plain, cand)
 				}

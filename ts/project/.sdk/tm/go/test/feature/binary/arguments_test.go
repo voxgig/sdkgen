@@ -273,9 +273,12 @@ func argCallOf(t *testing.T, s slot, args []slotArg, match map[string]any, o arg
 func argumentCases(s slot) []kase {
 	args := slotArgs(s.point)
 	points := opPoints(s.entity, s.op)
-	serving := 0
+	side, serving := "body", 0
+	if "load" == s.op {
+		side = "response"
+	}
 	for _, point := range points {
-		if s.slot == action(point) {
+		if moved, _ := point[side].(map[string]any); s.slot == action(point) && rawBinary(moved) {
 			serving++
 		}
 	}
@@ -389,6 +392,25 @@ func argumentCases(s slot) []kase {
 			delete(match, needed[len(needed)-1].name)
 			call := argCallOf(t, s, args, match, argOptions{})
 			refused(t, call.send(nil), "point_no_match")
+			call.carried(t)
+		})
+	}
+
+	route := ""
+	parts, _ := s.point["parts"].([]any)
+	for _, part := range parts {
+		if m := paramRe.FindStringSubmatch(fmt.Sprint(part)); nil != m {
+			route = m[1]
+		}
+	}
+	if "" != route && 1 < len(points) {
+		add("a path argument the match lacks is named before a request", func(t *testing.T) {
+			match := matching(args)
+			delete(match, route)
+			call := argCallOf(t, s, args, match, argOptions{})
+			if err := refused(t, call.send(nil), "point_no_match"); !strings.Contains(err.Error(), route) {
+				t.Fatal(err)
+			}
 			call.carried(t)
 		})
 	}

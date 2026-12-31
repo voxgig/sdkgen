@@ -2,16 +2,25 @@ package codec
 
 import (
 	"context"
+	"maps"
+	"reflect"
 
 	"GOMODULE/core"
 )
 
 // What an entity's slot moves: the action whose points carry its bytes, empty
-// for the entity's own, and the operations that read and write them.
+// for the entity's own, and the operations that read and write them. A read
+// that is no load sends the entity's match as its data, less the names in Omit.
 type BinarySlot struct {
 	Action string
 	Read   string
 	Write  string
+	Omit   []string
+}
+
+// An entity whose match a slot's read sends.
+type matchHolder interface {
+	BinaryMatch() map[string]any
 }
 
 // An entity's named bytes. Each call is one run of the entity's own
@@ -43,7 +52,7 @@ func (h *BinaryHandle) Name() string {
 // The whole body, or one range of it, within maxBuffer.
 func (h *BinaryHandle) Bytes(gctx context.Context, opts map[string]any,
 	ctrl map[string]any) ([]byte, error) {
-	call, err := h.call("read")
+	call, err := h.call("read", opts)
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +75,7 @@ func (h *BinaryHandle) Bytes(gctx context.Context, opts map[string]any,
 // Sends a source as the slot's body; answers the entity.
 func (h *BinaryHandle) Put(gctx context.Context, source any, opts map[string]any,
 	ctrl map[string]any) (core.ProjectNameEntityBase, error) {
-	call, err := h.call("write")
+	call, err := h.call("write", opts)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +100,7 @@ func (h *BinaryHandle) Put(gctx context.Context, source any, opts map[string]any
 // The body as it arrives, at constant memory.
 func (h *BinaryHandle) Stream(gctx context.Context, opts map[string]any,
 	ctrl map[string]any) (core.BinaryReader, error) {
-	call, seam, err := h.feature("read", "stream")
+	call, seam, err := h.feature("stream", opts)
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +110,7 @@ func (h *BinaryHandle) Stream(gctx context.Context, opts map[string]any,
 // As Stream: an io.ReadCloser of the body, which the caller closes.
 func (h *BinaryHandle) Open(gctx context.Context, opts map[string]any,
 	ctrl map[string]any) (core.BinaryReader, error) {
-	call, seam, err := h.feature("read", "open")
+	call, seam, err := h.feature("open", opts)
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +120,7 @@ func (h *BinaryHandle) Open(gctx context.Context, opts map[string]any,
 // The body copied into an io.Writer or a func([]byte) error; answers the entity.
 func (h *BinaryHandle) Pipe(gctx context.Context, sink any, opts map[string]any,
 	ctrl map[string]any) (core.ProjectNameEntityBase, error) {
-	call, seam, err := h.feature("read", "pipe")
+	call, seam, err := h.feature("pipe", opts)
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +133,7 @@ func (h *BinaryHandle) Pipe(gctx context.Context, sink any, opts map[string]any,
 // The body written to the caller's path; answers the entity.
 func (h *BinaryHandle) Save(gctx context.Context, path string, opts map[string]any,
 	ctrl map[string]any) (core.ProjectNameEntityBase, error) {
-	call, seam, err := h.feature("read", "save")
+	call, seam, err := h.feature("save", opts)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +146,7 @@ func (h *BinaryHandle) Save(gctx context.Context, path string, opts map[string]a
 // Under the server's name, once made safe; answers the entity.
 func (h *BinaryHandle) SaveInto(gctx context.Context, dir string, opts map[string]any,
 	ctrl map[string]any) (core.ProjectNameEntityBase, error) {
-	call, seam, err := h.feature("read", "saveInto")
+	call, seam, err := h.feature("saveInto", opts)
 	if err != nil {
 		return nil, err
 	}
@@ -190,8 +199,8 @@ func (h *BinaryHandle) seam() core.BinarySeam {
 	return h.client.BinarySeam()
 }
 
-func (h *BinaryHandle) feature(way string, what string) (*core.BinaryCall, core.BinarySeam, error) {
-	call, err := h.call(way)
+func (h *BinaryHandle) feature(what string, opts map[string]any) (*core.BinaryCall, core.BinarySeam, error) {
+	call, err := h.call("read", opts)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -202,7 +211,7 @@ func (h *BinaryHandle) feature(way string, what string) (*core.BinaryCall, core.
 	return call, seam, nil
 }
 
-func (h *BinaryHandle) call(way string) (*core.BinaryCall, error) {
+func (h *BinaryHandle) call(way string, opts map[string]any) (*core.BinaryCall, error) {
 	def, err := h.direction(way)
 	if err != nil {
 		return nil, err
@@ -211,14 +220,67 @@ func (h *BinaryHandle) call(way string) (*core.BinaryCall, error) {
 	if "write" == way {
 		op = def.Write
 	}
+	data := map[string]any{}
+	if "read" == way && "load" != op {
+		if err := h.whole(op, opts); err != nil {
+			return nil, err
+		}
+		if data, err = h.data(op, def.Omit, opts["args"]); err != nil {
+			return nil, err
+		}
+	}
+	if "" != def.Action {
+		data["$action"] = def.Action
+	}
 	return &core.BinaryCall{
 		Entity:    h.entity,
 		Ctx:       h.entctx,
 		Slot:      h.slot,
 		Op:        op,
 		Direction: way,
-		Select:    h.selector(def),
+		Select:    data,
 	}, nil
+}
+
+// The data of a read that sends some: the entity's match as it holds it, its
+// files among them, and over it what this one call adds.
+func (h *BinaryHandle) data(op string, omit []string, args any) (map[string]any, error) {
+	data := map[string]any{}
+	if holder, ok := h.entity.(matchHolder); ok {
+		maps.Copy(data, holder.BinaryMatch())
+	}
+	for _, name := range omit {
+		delete(data, name)
+	}
+	if nil != core.Plain(args) {
+		added := core.NameMap(args)
+		if nil == added || reflect.Map != reflect.TypeOf(args).Kind() {
+			return nil, h.error("request_args_invalid", "The args option holds names with their "+
+				"values: the fields that the operation \""+op+"\" takes.")
+		}
+		maps.Copy(data, added)
+	}
+	delete(data, "$action")
+	return data, nil
+}
+
+// Only a GET answers part of a file: any other read is asked for all of it.
+func (h *BinaryHandle) whole(op string, opts map[string]any) error {
+	for _, asked := range []struct {
+		code  string
+		what  string
+		given bool
+	}{
+		{"binary_range_invalid", "range", nil != opts["range"]},
+		{"binary_resume_invalid", "resume token", nil != opts["resume"]},
+		{"binary_resume_invalid", "keepPartial", true == opts["keepPartial"]},
+	} {
+		if asked.given {
+			return h.error(asked.code, "The binary slot \""+h.slot+"\" of entity \""+h.entity.GetName()+
+				"\" takes no "+asked.what+": its operation \""+op+"\" reads the file in one piece.")
+		}
+	}
+	return nil
 }
 
 func (h *BinaryHandle) run(gctx context.Context, opname string, args map[string]any,
@@ -232,13 +294,6 @@ func (h *BinaryHandle) run(gctx context.Context, opname string, args map[string]
 		withTransfer["signal"] = gctx
 	}
 	return core.RunBinaryOp(h.entity, opname, args, withTransfer)
-}
-
-func (h *BinaryHandle) selector(def *BinarySlot) map[string]any {
-	if "" == def.Action {
-		return map[string]any{}
-	}
-	return map[string]any{"$action": def.Action}
 }
 
 func (h *BinaryHandle) direction(way string) (*BinarySlot, error) {

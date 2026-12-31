@@ -8,7 +8,7 @@ import {
 
 import {
   canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions, deriveEntityNames,
-  entityClassName, entityCollection, entityMatchItems, omittedMembers,
+  entityClassName, entityCollection, entityMatchItems, entityMatchOpen, omittedMembers,
 } from '@voxgig/sdkgen'
 import type { OmittedMembers } from '@voxgig/sdkgen'
 
@@ -177,7 +177,8 @@ type ${Name} struct {
         Content(`// ${matchName} is what ${matchOf} holds: a field of the record, a path
 // parameter of a route, or another argument of a route that a binary handle
 // calls. A name given more than one type is any.
-type ${matchName} struct {
+${!entityMatchOpen(ent) ? '' : `// The API's definition names no field of a body that a handle sends: Match takes a map with any.
+`}type ${matchName} struct {
 `)
         const matchItems = entityMatchItems(ent).filter(
           (it: any) => skipUntaggable(it, matchName, omitted))

@@ -167,6 +167,69 @@ func MatchForm(match any) any {
 	return match
 }
 
+// KeptMatch is a match that goes out as a call's data: each value in it as it
+// was given, a file among them.
+func KeptMatch(match any) map[string]any {
+	if form := newWalk(textForm).read(match); plainCircular == form.kind {
+		match = form.val
+	}
+	out := ToMapAny(vs.Clone(match))
+	if nil == out {
+		return map[string]any{}
+	}
+	return out
+}
+
+// ShownMatch is what a reader gets of such a match: MatchForm's copy, and what
+// a file or a whole body is, never its content.
+func ShownMatch(match map[string]any) map[string]any {
+	out := ToMapAny(vs.Clone(MatchForm(match)))
+	for name, val := range out {
+		out[name], _ = shownFiles(val)
+	}
+	if body, ok := out["$body"].(string); ok {
+		out["$body"] = describeBytes(len(body))
+	}
+	return out
+}
+
+// A value with each file in it as what it is, and whether it holds one.
+func shownFiles(val any) (any, bool) {
+	if src, ok := AsAnySource(val); ok {
+		return DescribeSource(src), true
+	}
+	if IsStream(val) {
+		return map[string]any{"binary$": "stream"}, true
+	}
+	switch v := Plain(val).(type) {
+	case []byte:
+		return describeBytes(len(v)), true
+	case map[string]any:
+		out, holds := make(map[string]any, len(v)), false
+		for name, item := range v {
+			shown, file := shownFiles(item)
+			out[name], holds = shown, holds || file
+		}
+		if holds {
+			return out, true
+		}
+	case []any:
+		out, holds := make([]any, len(v)), false
+		for i, item := range v {
+			shown, file := shownFiles(item)
+			out[i], holds = shown, holds || file
+		}
+		if holds {
+			return out, true
+		}
+	}
+	return val, false
+}
+
+func describeBytes(size int) map[string]any {
+	return map[string]any{"binary$": "bytes", "size": size}
+}
+
 func keptForm(own any) plainForm {
 	return plainForm{own, plainSame}
 }

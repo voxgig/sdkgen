@@ -49,8 +49,8 @@ func transferHosts(ctx *core.Context) []string {
 	return out
 }
 
-func isUpload(transfer *core.Transfer, fetchdef map[string]any) bool {
-	return (nil != transfer && "write" == transfer.Direction) || nil != fetchdef["body"]
+func isUpload(transfer *core.Transfer, body any) bool {
+	return (nil != transfer && "write" == transfer.Direction) || nil != body
 }
 
 // A capability URL on another origin is a secret from the moment it is
@@ -115,8 +115,8 @@ func isLoopback(u *url.URL) bool {
 	return false
 }
 
-// Why a file transfer may not take a redirect hop, or "".
-func hopRefusal(ctx *core.Context, transfer *core.Transfer, fetchdef map[string]any,
+// Why a file transfer may not take a redirect hop, which sends that body on, or "".
+func hopRefusal(ctx *core.Context, transfer *core.Transfer, body any,
 	from *url.URL, to *url.URL) string {
 	if "http" != to.Scheme && "https" != to.Scheme {
 		return "it leaves http and https"
@@ -132,7 +132,7 @@ func hopRefusal(ctx *core.Context, transfer *core.Transfer, fetchdef map[string]
 	for _, h := range hosts {
 		listed = listed || h == strings.ToLower(to.Hostname()) || h == strings.ToLower(to.Host)
 	}
-	if isUpload(transfer, fetchdef) && !listed {
+	if isUpload(transfer, body) && !listed {
 		return "an upload never follows a redirect to another origin"
 	}
 	if 0 < len(hosts) && !listed {

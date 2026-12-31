@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -64,8 +65,18 @@ type slot struct {
 type arrival struct {
 	method  string
 	url     string
+	to      string
 	headers http.Header
 	body    []byte
+}
+
+// The definition that a transport would have been handed for the request.
+func (a arrival) def() map[string]any {
+	headers := map[string]any{}
+	for name, values := range a.headers {
+		headers[name] = strings.Join(values, ", ")
+	}
+	return map[string]any{"headers": headers}
 }
 
 type listener struct {
@@ -76,6 +87,7 @@ type listener struct {
 	arrivals []arrival
 	files    map[string][]byte
 	points   map[string]map[string]any
+	made     map[string]map[string]any
 }
 
 func (n *listener) setFault(fault string, name string) {
@@ -270,11 +282,19 @@ func action(point map[string]any) string {
 	return a
 }
 
-// The slots, as the generator defines them: an action's (or the entity's
-// own) raw binary load, and its raw binary upload by update, patch or create.
-// An unnamed upload beside no unnamed load is no slot: it is a session's
-// append, or a plain operation's body.
-func slots() (reads []slot, writes []slot, multiparts []slot) {
+type slotSet struct {
+	read      []slot
+	made      []slot
+	write     []slot
+	multipart []slot
+}
+
+// The slots, as the generator defines them: an action's (or the entity's own)
+// raw binary load, and where no load answers it, the first other operation that
+// does makes it; and its raw binary upload by update, patch or create. An
+// unnamed upload beside no unnamed read is no slot: it is a session's append,
+// or a plain operation's body.
+func allSlots() slotSet {
 	probe, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": "http://127.0.0.1:1", "auth": map[string]any{"active": false}}))
 	if nil != err {
 		panic(err)
@@ -286,47 +306,61 @@ func slots() (reads []slot, writes []slot, multiparts []slot) {
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	side := func(point map[string]any, name string) map[string]any {
+		out, _ := point[name].(map[string]any)
+		return out
+	}
+	found := slotSet{}
 	for _, ename := range names {
 		accessor, ok := acc[ename]
 		if !ok {
 			continue
 		}
-		pointsOf := func(opname string) []map[string]any { return opPoints(ename, opname) }
-		read := map[string]bool{}
-		for _, point := range pointsOf("load") {
-			if rs, _ := point["response"].(map[string]any); rawBinary(rs) {
-				reads = append(reads, slot{entity: ename, accessor: accessor, slot: action(point), op: "load", point: point})
-				read[action(point)] = true
+		one := func(opname string, point map[string]any) slot {
+			return slot{entity: ename, accessor: accessor, slot: action(point), op: opname, point: point}
+		}
+		readers := map[string]string{}
+		for _, opname := range []string{"load", "create", "update", "patch", "remove"} {
+			for _, point := range opPoints(ename, opname) {
+				if !rawBinary(side(point, "response")) {
+					continue
+				}
+				if _, taken := readers[action(point)]; !taken {
+					readers[action(point)] = opname
+				}
+				if "load" == opname {
+					found.read = append(found.read, one(opname, point))
+				} else if opname == readers[action(point)] {
+					found.made = append(found.made, one(opname, point))
+				}
 			}
 		}
 		written := map[string]bool{}
 		for _, opname := range []string{"update", "patch", "create"} {
-			for _, point := range pointsOf(opname) {
-				rb, _ := point["body"].(map[string]any)
+			for _, point := range opPoints(ename, opname) {
 				name := action(point)
-				if rawBinary(rb) && !written[name] && ("" != name || read[""]) {
+				if rawBinary(side(point, "body")) && !rawBinary(side(point, "response")) && !written[name] &&
+					("" != name || "" != readers[""]) {
 					written[name] = true
-					writes = append(writes, slot{entity: ename, accessor: accessor, slot: name, op: opname, point: point})
+					found.write = append(found.write, one(opname, point))
 				}
 			}
 		}
 		for _, opname := range []string{"create", "patch", "update"} {
-			for _, point := range pointsOf(opname) {
-				rb, _ := point["body"].(map[string]any)
-				if "multipart" != rb["kind"] {
-					continue
-				}
-				fields, _ := rb["fields"].([]any)
-				for _, f := range fields {
-					if fm, _ := f.(map[string]any); true == fm["binary"] {
-						multiparts = append(multiparts, slot{entity: ename, accessor: accessor, slot: action(point), op: opname, point: point})
-						break
-					}
+			for _, point := range opPoints(ename, opname) {
+				if "multipart" == side(point, "body")["kind"] && !rawBinary(side(point, "response")) &&
+					"" != binaryField(one(opname, point)) {
+					found.multipart = append(found.multipart, one(opname, point))
 				}
 			}
 		}
 	}
-	return reached(reads), reached(writes), reached(multiparts)
+	return slotSet{reached(found.read), reached(found.made), reached(found.write), reached(found.multipart)}
+}
+
+func slots() (reads []slot, writes []slot, multiparts []slot) {
+	found := allSlots()
+	return found.read, found.write, found.multipart
 }
 
 // The endpoints left out so far, each named by one line.
@@ -364,8 +398,8 @@ var noSlot sync.Once
 // An SDK that declares no binary slot and no upload session has nothing to
 // drive: every block skips, and one line says why.
 func skipWithoutSlot(t *testing.T) {
-	reads, writes, multiparts := slots()
-	if 0 < len(reads)+len(writes)+len(multiparts) || 0 < len(sessions()) {
+	found := allSlots()
+	if 0 < len(found.read)+len(found.made)+len(found.write)+len(found.multipart) || 0 < len(sessions()) {
 		return
 	}
 	noSlot.Do(func() {
@@ -394,17 +428,26 @@ func lacking(t *testing.T, block string, why string) {
 }
 
 func noRead() string {
-	if reads, _, _ := slots(); 0 == len(reads) {
-		return "this SDK declares no binary slot to read"
+	found := allSlots()
+	if 0 < len(found.read) {
+		return ""
 	}
-	return ""
+	if 0 < len(found.made) {
+		return "this SDK declares no binary slot that a load reads"
+	}
+	return "this SDK declares no binary slot to read"
 }
 
+// What the cases lack that need a load, an upload or a form with a file.
 func noSlotButSessions() string {
-	if reads, writes, multiparts := slots(); 0 == len(reads)+len(writes)+len(multiparts) {
-		return "this SDK declares no binary slot, only upload sessions"
+	found := allSlots()
+	if 0 < len(found.read)+len(found.write)+len(found.multipart) {
+		return ""
 	}
-	return ""
+	if 0 < len(found.made) {
+		return noRead()
+	}
+	return "this SDK declares no binary slot, only upload sessions"
 }
 
 // An upload session entity, by the driver's Resume, which no other has.
@@ -505,7 +548,11 @@ func entries(t *testing.T, dir string) []string {
 func shortFetch() func(string, map[string]any) (map[string]any, error) {
 	return func(fullurl string, def map[string]any) (map[string]any, error) {
 		method, _ := def["method"].(string)
-		req, err := http.NewRequest(method, fullurl, nil)
+		body, err := requestBody(def)
+		if nil != err {
+			return nil, err
+		}
+		req, err := http.NewRequest(method, fullurl, bytes.NewReader(body))
 		if nil != err {
 			return nil, err
 		}
@@ -1223,6 +1270,289 @@ func binaryField(s slot) string {
 	return ""
 }
 
+const mark = "MADE-BODY-q7w8"
+
+// What a read that sends data is given for its body: a value for its file or its
+// first part, its bytes or text, or a name of JSON, each holding the mark. Nothing
+// where the suite has no value.
+func marked(t *testing.T, client *sdk.ProjectNameSDK, s slot) map[string]any {
+	t.Helper()
+	return carrying(t, client, s, mark)
+}
+
+func carrying(t *testing.T, client *sdk.ProjectNameSDK, s slot, content string) map[string]any {
+	t.Helper()
+	body, _ := s.point["body"].(map[string]any)
+	switch body["kind"] {
+	case "multipart", "form":
+		fields, _ := body["fields"].([]any)
+		if 0 == len(fields) {
+			return map[string]any{}
+		}
+		field, _ := fields[max(0, slices.IndexFunc(fields, func(one any) bool {
+			return true == vsGet(one, "binary")
+		}))].(map[string]any)
+		var value any = content
+		if true == field["binary"] {
+			value = client.Binary.Bytes([]byte(content), map[string]any{"name": "part.bin"})
+			if has["fs"] {
+				file := filepath.Join(tmpdir(t), "part.bin")
+				os.WriteFile(file, []byte(content), 0o600)
+				src, err := client.Binary.Path(file, nil)
+				if nil != err {
+					t.Fatal(err)
+				}
+				value = src
+			}
+		}
+		if true == field["list"] {
+			value = []any{value}
+		}
+		return map[string]any{fmt.Sprint(field["name"]): value}
+	case "raw":
+		if rawBinary(body) {
+			return map[string]any{"$body": client.Binary.Bytes([]byte(content), nil)}
+		}
+		return map[string]any{"$body": content}
+	case "none":
+		return map[string]any{}
+	}
+	if "remove" == s.op || "`reqdata`" != vsGet(s.point, "transform", "req") {
+		return map[string]any{}
+	}
+	return map[string]any{"binary_note": content}
+}
+
+// A slot that no load reads: the call sends what the entity's match holds, and its
+// file comes back in one piece.
+func madeCases(s slot) []kase {
+	u := pointURL(s.point)
+	body, _ := s.point["body"].(map[string]any)
+	out := []kase{}
+	add := func(name string, run func(t *testing.T, net *listener)) {
+		out = append(out, kase{label(s) + ": " + name, run})
+	}
+	shown := func(ent sdk.ProjectNameEntityBase) string {
+		text, _ := json.Marshal([]any{ent.Data(), ent.Match()})
+		return string(text)
+	}
+
+	add("Bytes() sends what the match holds, and leaves the entity as it was", func(t *testing.T, net *listener) {
+		client := newClient(t, net.base, nil, nil)
+		ent, h := handleOf(t, client, s)
+		args, given := slotArgs(s.point), marked(t, client, s)
+		ent.Match(merged(heldBy(s), namedArgs(args), given))
+		before := shown(ent)
+		for sent := 0; sent < 2; sent++ {
+			got, err := h.Bytes(bg(), nil, nil)
+			if nil != err || !bytes.Equal(got, net.file(u)) {
+				t.Fatalf("%d bytes, %v", len(got), err)
+			}
+			at := net.arrived()[sent]
+			if s.point["method"] != any(at.method) || u != at.url || "" != at.headers.Get("Range") {
+				t.Fatalf("asked %s %s with range %q", at.method, at.url, at.headers.Get("Range"))
+			}
+			if carried := carried(at.to, at.def(), args); !slices.Equal(expected(args), carried) {
+				t.Fatalf("the request carried %v, not %v", carried, expected(args))
+			}
+			if bytes.Contains(at.body, []byte(mark)) != (0 < len(given)) {
+				t.Fatalf("body %q", at.body)
+			}
+			if "multipart" == body["kind"] && "" != binaryField(s) &&
+				(!bytes.Contains(at.body, []byte(`filename="part.bin"`)) || strings.Contains(before, mark)) {
+				t.Fatalf("body %q, the entity shows %s", at.body, before)
+			}
+		}
+		if before != shown(ent) {
+			t.Fatalf("the entity was %s, and is %s", before, shown(ent))
+		}
+		info := infoOf(t, h)
+		digest, _ := info["digest"].(map[string]any)
+		if float64(size) != info["size"] || `"v2"` != info["etag"] || "take.bin" != info["name"] ||
+			has["digest"] != digest["verified"] {
+			t.Fatalf("info %v", info)
+		}
+
+		if rawBinary(body) {
+			back, err := h.Put(bg(), client.Binary.Bytes([]byte(mark), nil), nil, nil)
+			if nil != err || back != ent || mark != string(net.arrived()[2].body) {
+				t.Fatalf("Put() sent %q, %v", net.arrived()[2].body, err)
+			}
+		}
+	})
+
+	add("args go out with one call, over what the match holds", func(t *testing.T, net *listener) {
+		client := newClient(t, net.base, nil, nil)
+		ent, h := handleOf(t, client, s)
+		args, match := marked(t, client, s), heldBy(s)
+		for name := range args {
+			match[name] = "held-u3"
+		}
+		ent.Match(match)
+		for i, opts := range []map[string]any{{"args": args}, nil} {
+			if _, err := h.Bytes(bg(), opts, nil); nil != err {
+				t.Fatal(err)
+			}
+			if sent := net.arrived()[i].body; bytes.Contains(sent, []byte(mark)) != (nil != opts && 0 < len(args)) {
+				t.Fatalf("with %v it sent %q", opts, sent)
+			}
+		}
+		ent.Match(map[string]any{})
+		if _, err := h.Bytes(bg(), map[string]any{"args": heldBy(s)}, nil); nil != err {
+			t.Fatal(err)
+		}
+		if kept, _ := ent.Match().(map[string]any); 0 != len(kept) {
+			t.Fatalf("the match took %v", kept)
+		}
+		for _, bad := range []any{"held-u3", []any{1}, 7} {
+			_, err := h.Bytes(bg(), map[string]any{"args": bad}, nil)
+			refused(t, err, "request_args_invalid")
+		}
+		if 3 != len(net.arrived()) {
+			t.Fatalf("%d requests were sent", len(net.arrived()))
+		}
+	})
+
+	add("what it sends goes to the server its operation declares", func(t *testing.T, net *listener) {
+		servers, had := s.point["servers"]
+		s.point["servers"] = []any{map[string]any{"url": net.base}}
+		defer func() {
+			delete(s.point, "servers")
+			if had {
+				s.point["servers"] = servers
+			}
+		}()
+		client := newClient(t, "", nil, nil)
+		ent, h := handleOf(t, client, s)
+		ent.Match(merged(heldBy(s), marked(t, client, s)))
+		got, err := h.Bytes(bg(), nil, nil)
+		if nil != err || !bytes.Equal(got, net.file(u)) || 1 != len(net.arrived()) {
+			t.Fatalf("%d bytes by %d request(s), %v", len(got), len(net.arrived()), err)
+		}
+	})
+
+	add("a range, a resume token and a partial file to keep are refused before any request", func(t *testing.T, net *listener) {
+		_, h := handleOf(t, newClient(t, net.base, nil, nil), s)
+		for _, one := range []struct {
+			opts map[string]any
+			code string
+		}{
+			{map[string]any{"range": map[string]any{"start": 0, "length": 4}}, "binary_range_invalid"},
+			{map[string]any{"resume": map[string]any{}}, "binary_resume_invalid"},
+			{map[string]any{"keepPartial": true}, "binary_resume_invalid"},
+		} {
+			_, err := h.Bytes(bg(), one.opts, nil)
+			refused(t, err, one.code)
+			if !strings.Contains(err.Error(), `"`+s.op+`" reads the file in one piece`) {
+				t.Fatal(err)
+			}
+		}
+		if 0 != len(net.arrived()) {
+			t.Fatal("a request was sent")
+		}
+	})
+
+	add("a download that breaks is asked for once, and leaves nothing", func(t *testing.T, net *listener) {
+		dir := tmpdir(t)
+		_, h := handleOf(t, newClient(t, net.base, nil, map[string]any{
+			"system": map[string]any{"fetch": shortFetch()}}), s)
+		var err error
+		if has["fs"] {
+			_, err = h.Save(bg(), filepath.Join(dir, "x.bin"), nil, nil)
+		} else {
+			_, err = h.Bytes(bg(), nil, nil)
+		}
+		refused(t, err, "binary_truncated")
+		if token := err.(*sdk.ProjectNameError).Resume; nil != token || 1 != len(net.arrived()) || 0 != len(entries(t, dir)) {
+			t.Fatalf("token %v, %d request(s), left %v", token, len(net.arrived()), entries(t, dir))
+		}
+	})
+
+	add("ifMatch and ifNoneMatch go out as headers", func(t *testing.T, net *listener) {
+		_, h := handleOf(t, newClient(t, net.base, nil, nil), s)
+		for _, opts := range []map[string]any{{"ifMatch": `"other"`}, {"ifNoneMatch": "*"}} {
+			_, err := h.Bytes(bg(), opts, nil)
+			if perr, ok := err.(*sdk.ProjectNameError); !ok || 412 != perr.Status {
+				t.Fatalf("expected a 412, got %v", err)
+			}
+		}
+		if _, err := h.Bytes(bg(), map[string]any{"ifMatch": etag}, nil); nil != err {
+			t.Fatal(err)
+		}
+		if etag != net.arrived()[2].headers.Get("If-Match") {
+			t.Fatal("no if-match")
+		}
+	})
+
+	if "multipart" == body["kind"] || "raw" == body["kind"] {
+		add("an answer that starts before its request has ended cuts neither", func(t *testing.T, _ *listener) {
+			content := strings.Repeat(mark, 500000)
+			var got atomic.Int64
+			early := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				wire := http.NewResponseController(w)
+				wire.EnableFullDuplex()
+				w.Header().Set("Content-Type", mediaOf(s))
+				io.WriteString(w, "first ")
+				wire.Flush()
+				n, _ := io.Copy(io.Discard, r.Body)
+				got.Store(n)
+				io.WriteString(w, "last")
+			}))
+			defer early.Close()
+			client := newClient(t, early.URL, nil, nil)
+			ent, h := handleOf(t, client, s)
+			ent.Match(merged(heldBy(s), carrying(t, client, s, content)))
+			read, err := h.Bytes(bg(), nil, nil)
+			if nil != err || "first last" != string(read) || got.Load() < int64(len(content)) {
+				t.Fatalf("%q, %v, and %d bytes came", read, err, got.Load())
+			}
+		})
+	}
+
+	add("read: false refuses before any request", func(t *testing.T, net *listener) {
+		_, h := handleOf(t, newClient(t, net.base, map[string]any{"read": false}, nil), s)
+		_, err := h.Bytes(bg(), nil, nil)
+		refused(t, err, "binary_denied")
+		if 0 != len(net.arrived()) {
+			t.Fatal("a request was sent")
+		}
+	})
+
+	if has["stream"] || has["fs"] {
+		add("every other way to read gives the same file", func(t *testing.T, net *listener) {
+			ent, h := handleOf(t, newClient(t, net.base, nil, nil), s)
+			same := func(got []byte, back sdk.ProjectNameEntityBase, err error) {
+				t.Helper()
+				if nil != err || back != ent || !bytes.Equal(got, net.file(u)) {
+					t.Fatalf("%d bytes, %v", len(got), err)
+				}
+			}
+			if has["stream"] {
+				reader, err := h.Stream(bg(), nil, nil)
+				if nil != err {
+					t.Fatal(err)
+				}
+				got, err := io.ReadAll(reader)
+				same(got, ent, err)
+				var into bytes.Buffer
+				back, err := h.Pipe(bg(), &into, nil, nil)
+				same(into.Bytes(), back, err)
+			}
+			if has["fs"] {
+				dir := tmpdir(t)
+				back, err := h.Save(bg(), filepath.Join(dir, "x.bin"), nil, nil)
+				saved, _ := os.ReadFile(filepath.Join(dir, "x.bin"))
+				same(saved, back, err)
+				back, err = h.SaveInto(bg(), dir, nil, nil)
+				saved, _ = os.ReadFile(filepath.Join(dir, "take.bin"))
+				same(saved, back, err)
+			}
+		})
+	}
+
+	return out
+}
+
 func multipartCases(s slot) []kase {
 	field := binaryField(s)
 	content := []byte("part\x00\xff" + label(s))
@@ -1264,9 +1594,11 @@ func (n *listener) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	u := strings.SplitN(r.URL.String(), "?", 2)[0]
 	n.mu.Lock()
-	n.arrivals = append(n.arrivals, arrival{method: r.Method, url: u, headers: r.Header.Clone(), body: body})
+	n.arrivals = append(n.arrivals, arrival{method: r.Method, url: u, to: n.base + r.URL.String(),
+		headers: r.Header.Clone(), body: body})
 	fault, name := n.fault, n.name
-	point := n.points[u]
+	point, version := n.points[u], etag
+	made := n.made[r.Method+" "+u]
 	n.mu.Unlock()
 
 	if "GET" != r.Method {
@@ -1276,11 +1608,14 @@ func (n *listener) serve(w http.ResponseWriter, r *http.Request) {
 			w.Write([]byte(`{"error":"precondition"}`))
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Etag", `"v2"`)
-		w.WriteHeader(200)
-		w.Write([]byte(`{"id":"p1"}`))
-		return
+		if nil == made {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Etag", `"v2"`)
+			w.WriteHeader(200)
+			w.Write([]byte(`{"id":"p1"}`))
+			return
+		}
+		point, version = made, `"v2"`
 	}
 
 	file := n.file(u)
@@ -1294,7 +1629,7 @@ func (n *listener) serve(w http.ResponseWriter, r *http.Request) {
 	if "wrongtype" == fault {
 		h.Set("Content-Type", "text/html")
 	}
-	h.Set("Etag", etag)
+	h.Set("Etag", version)
 	h.Set("Accept-Ranges", "bytes")
 	if regexp.MustCompile(`^[\x20-\x7e]*$`).MatchString(name) {
 		h.Set("Content-Disposition", `attachment; filename="`+
@@ -1368,11 +1703,17 @@ func (n *listener) serve(w http.ResponseWriter, r *http.Request) {
 
 func TestBinary(t *testing.T) {
 	skipWithoutSlot(t)
-	lacking(t, "", noSlotButSessions())
 	reads, writes, multiparts := slots()
+	made := allSlots().made
+	if 0 == len(made) {
+		lacking(t, "", noSlotButSessions())
+	}
 	cases := []kase{}
 	for _, s := range reads {
 		cases = append(cases, readCases(s)...)
+	}
+	for _, s := range made {
+		cases = append(cases, madeCases(s)...)
 	}
 	for _, s := range writes {
 		cases = append(cases, writeCases(s)...)
@@ -1381,7 +1722,11 @@ func TestBinary(t *testing.T) {
 		cases = append(cases, multipartCases(s)...)
 	}
 
-	net := &listener{files: map[string][]byte{}, points: map[string]map[string]any{}, name: "take.bin"}
+	net := &listener{files: map[string][]byte{}, points: map[string]map[string]any{},
+		made: map[string]map[string]any{}, name: "take.bin"}
+	for _, s := range made {
+		net.made[fmt.Sprint(s.point["method"])+" "+pointURL(s.point)] = s.point
+	}
 	for _, s := range append(append([]slot{}, reads...), writes...) {
 		if _, seen := net.points[pointURL(s.point)]; !seen {
 			net.points[pointURL(s.point)] = s.point
@@ -1507,6 +1852,16 @@ func storeClient(s slot, extra map[string]any) *sdk.ProjectNameSDK {
 	}, atPath(map[string]any{"feature": map[string]any{"binary": map[string]any{"active": true}}}))
 }
 
+// The records and seeds that the test feature holds, as text: no method answers them.
+func recordsOf(client *sdk.ProjectNameSDK) string {
+	for _, f := range client.Features {
+		if "test" == f.GetName() {
+			return fmt.Sprint(reflect.ValueOf(f).Elem().FieldByName("options"))
+		}
+	}
+	return ""
+}
+
 // A source that asks for its content as it is first read.
 type askedSource struct {
 	ask  func() ([]byte, error)
@@ -1544,8 +1899,12 @@ func inTime(t *testing.T, call func() error) {
 // listener, every slot seeded or written through the feature itself.
 func TestBinaryStore(t *testing.T) {
 	skipWithoutSlot(t)
-	lacking(t, "store", noRead())
 	reads, writes, parts := slots()
+	made := allSlots().made
+	if 0 == len(made) {
+		lacking(t, "store", noRead())
+	}
+	reads = append(reads, made...)
 	type storeCase struct {
 		name string
 		run  func(t *testing.T)
@@ -1562,10 +1921,15 @@ func TestBinaryStore(t *testing.T) {
 	for _, s := range reads {
 		s := s
 		add(s, "Bytes() reads the seeded slot, verified where it can be", func(t *testing.T) {
-			_, h := handleOf(t, storeClient(s, nil), s)
+			client := storeClient(s, nil)
+			_, h := handleOf(t, client, s)
+			before := recordsOf(client)
 			got, err := h.Bytes(bg(), nil, nil)
 			if nil != err || !bytes.Equal(got, storeSeed(s)) {
 				t.Fatalf("%d %v", len(got), err)
+			}
+			if "" == before || before != recordsOf(client) {
+				t.Fatal("the read changed the records")
 			}
 			info := infoOf(t, h)
 			digest, _ := info["digest"].(map[string]any)
@@ -1575,21 +1939,23 @@ func TestBinaryStore(t *testing.T) {
 			}
 		})
 
-		add(s, "Bytes() reads a range of each form", func(t *testing.T) {
-			_, h := handleOf(t, storeClient(s, nil), s)
-			got, err := h.Bytes(bg(), map[string]any{"range": map[string]any{"start": 10, "length": 5}}, nil)
-			if nil != err || !bytes.Equal(got, storeSeed(s)[10:15]) {
-				t.Fatalf("%v %v", got, err)
-			}
-			rng, _ := infoOf(t, h)["range"].(map[string]any)
-			if float64(10) != rng["start"] || float64(14) != rng["end"] || float64(storeSize) != rng["total"] {
-				t.Fatalf("range %v", rng)
-			}
-			got, err = h.Bytes(bg(), map[string]any{"range": map[string]any{"last": 4}}, nil)
-			if nil != err || !bytes.Equal(got, storeSeed(s)[storeSize-4:]) {
-				t.Fatalf("%v %v", got, err)
-			}
-		})
+		if "load" == s.op {
+			add(s, "Bytes() reads a range of each form", func(t *testing.T) {
+				_, h := handleOf(t, storeClient(s, nil), s)
+				got, err := h.Bytes(bg(), map[string]any{"range": map[string]any{"start": 10, "length": 5}}, nil)
+				if nil != err || !bytes.Equal(got, storeSeed(s)[10:15]) {
+					t.Fatalf("%v %v", got, err)
+				}
+				rng, _ := infoOf(t, h)["range"].(map[string]any)
+				if float64(10) != rng["start"] || float64(14) != rng["end"] || float64(storeSize) != rng["total"] {
+					t.Fatalf("range %v", rng)
+				}
+				got, err = h.Bytes(bg(), map[string]any{"range": map[string]any{"last": 4}}, nil)
+				if nil != err || !bytes.Equal(got, storeSeed(s)[storeSize-4:]) {
+					t.Fatalf("%v %v", got, err)
+				}
+			})
+		}
 
 		add(s, "ifMatch reads the version named, and refuses another", func(t *testing.T) {
 			_, h := handleOf(t, storeClient(s, nil), s)

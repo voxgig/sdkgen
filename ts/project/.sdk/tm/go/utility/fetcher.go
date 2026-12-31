@@ -397,7 +397,7 @@ func followRedirects(ctx *core.Context, fetch func(string, map[string]any) (any,
 			if nil != body {
 				body, spent = resendBody(def)
 			}
-			why := hopRefusal(ctx, transfer, def, from, next)
+			why := hopRefusal(ctx, transfer, body, from, next)
 			if "" == why && spent {
 				why = "its body, a stream, cannot be sent again"
 			}

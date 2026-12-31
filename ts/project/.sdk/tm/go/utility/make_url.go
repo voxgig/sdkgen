@@ -107,7 +107,10 @@ func makeUrlUtil(ctx *core.Context) (string, error) {
 		}
 	}
 
-	result.Resmatch = resmatch
+	// A read that sends the match leaves it as it was.
+	if !SendsMatch(ctx) {
+		result.Resmatch = resmatch
+	}
 
 	return url + fragment, nil
 }

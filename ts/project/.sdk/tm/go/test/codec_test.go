@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -58,6 +60,12 @@ func (n *codecNet) arrived(t *testing.T) codecArrival {
 		t.Fatal("nothing arrived")
 	}
 	return n.arrivals[len(n.arrivals)-1]
+}
+
+func (n *codecNet) count() int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return len(n.arrivals)
 }
 
 type codecPart struct {
@@ -174,6 +182,15 @@ var codecLeft []string
 
 var codecWrites = []string{"create", "update", "patch"}
 
+// The operations that may read a slot, in the order the generator asks them.
+var codecReaders = []string{"load", "create", "update", "patch", "remove"}
+
+// An operation and the endpoint of it that moves a slot's file.
+type codecMove struct {
+	opname string
+	point  map[string]any
+}
+
 func codecLabel(ename string, opname string, point map[string]any) string {
 	if action := codecAction(point); "" != action {
 		return ename + "." + opname + ":" + action
@@ -181,8 +198,13 @@ func codecLabel(ename string, opname string, point map[string]any) string {
 	return ename + "." + opname
 }
 
+// An endpoint that answers bytes is read through its slot: its plain call is refused.
+func codecReadsSlot(entcfg any, opname string, point map[string]any) bool {
+	return codecRawBinary(point["response"]) && opname == codecReadBy(entcfg)[codecAction(point)]
+}
+
 // Every endpoint whose body or answer is no JSON, and those of them the suite drives: it
-// sends the body of a write and reads the answer of a load.
+// sends the body of a write, and reads the answer of a load or a slot.
 func codecCoded(entities map[string]any) (coded []string, driven []string) {
 	for ename, entcfg := range entities {
 		ops, _ := vsPath(entcfg, "op").(map[string]any)
@@ -193,7 +215,11 @@ func codecCoded(entities map[string]any) (coded []string, driven []string) {
 				if sends || answers {
 					coded = append(coded, codecLabel(ename, opname, point))
 				}
-				if (sends && slices.Contains(codecWrites, opname)) || (answers && "load" == opname) {
+				drives := (sends && slices.Contains(codecWrites, opname)) || (answers && "load" == opname)
+				if codecRawBinary(point["response"]) {
+					drives = codecReadsSlot(entcfg, opname, point)
+				}
+				if drives {
 					driven = append(driven, codecLabel(ename, opname, point))
 				}
 			}
@@ -245,15 +271,32 @@ func codecPoints(entcfg any, opname string) []map[string]any {
 	return out
 }
 
+// The operation that reads each slot, by the slot's action: the first that may.
+func codecReadBy(entcfg any) map[string]string {
+	out := map[string]string{}
+	for _, opname := range codecReaders {
+		for _, point := range codecPoints(entcfg, opname) {
+			if _, seen := out[codecAction(point)]; !seen && codecRawBinary(point["response"]) {
+				out[codecAction(point)] = opname
+			}
+		}
+	}
+	return out
+}
+
 // An entity's slots as the generator defines them: by action, the raw binary
-// load that reads it and the raw binary upload that writes it. An unnamed
-// upload beside no unnamed load is no slot: it is a session's append, or a
+// answer that reads it and the raw binary upload that writes it. An unnamed
+// upload beside no unnamed read is no slot: it is a session's append, or a
 // plain operation's body.
-func codecEntitySlots(entcfg any) (reads map[string]map[string]any, writes map[string]map[string]any) {
-	reads, writes = map[string]map[string]any{}, map[string]map[string]any{}
-	for _, point := range codecPoints(entcfg, "load") {
-		if _, seen := reads[codecAction(point)]; !seen && codecRawBinary(point["response"]) {
-			reads[codecAction(point)] = point
+func codecEntitySlots(entcfg any) (reads map[string]codecMove, writes map[string]codecMove) {
+	reads, writes = map[string]codecMove{}, map[string]codecMove{}
+	readers := codecReadBy(entcfg)
+	for action, opname := range readers {
+		for _, point := range codecPoints(entcfg, opname) {
+			if nil == reads[action].point && action == codecAction(point) &&
+				codecRawBinary(point["response"]) && "" == codecTransferHeader(entcfg, opname, point) {
+				reads[action] = codecMove{opname, point}
+			}
 		}
 	}
 	for _, opname := range []string{"update", "patch", "create"} {
@@ -262,21 +305,46 @@ func codecEntitySlots(entcfg any) (reads map[string]map[string]any, writes map[s
 			if _, seen := writes[action]; seen || !codecRawBinary(point["body"]) {
 				continue
 			}
-			if _, unnamed := reads[""]; "" != action || unnamed {
-				writes[action] = point
+			if _, unnamed := readers[""]; "" != action || unnamed {
+				writes[action] = codecMove{opname, point}
 				// One left out keeps its slot's place: Put sends to no other.
 				if "" != codecTransferHeader(entcfg, opname, point) {
-					writes[action] = nil
+					writes[action] = codecMove{}
 				}
 			}
 		}
 	}
-	for action, point := range reads {
-		if "" != codecTransferHeader(entcfg, "load", point) {
-			delete(reads, action)
+	return
+}
+
+func codecIsSlot(table map[string]codecMove, point map[string]any) bool {
+	held := table[codecAction(point)].point
+	return nil != held && reflect.ValueOf(held).Pointer() == reflect.ValueOf(point).Pointer()
+}
+
+// The last path argument that every endpoint of a slot asks for, where its operation has
+// others: a call without it reaches none of them.
+func codecLackedArg(points []map[string]any, point map[string]any, side string) string {
+	names := func(one map[string]any) []string {
+		out := []string{}
+		parts, _ := one["parts"].([]any)
+		for _, part := range parts {
+			if m := codecParamRe.FindStringSubmatch(fmt.Sprint(part)); nil != m {
+				out = append(out, m[1])
+			}
+		}
+		return out
+	}
+	shared := names(point)
+	for _, one := range points {
+		if codecRawBinary(one[side]) && codecAction(one) == codecAction(point) {
+			shared = slices.DeleteFunc(shared, func(name string) bool { return !slices.Contains(names(one), name) })
 		}
 	}
-	return
+	if len(points) < 2 || 0 == len(shared) {
+		return ""
+	}
+	return shared[len(shared)-1]
 }
 
 // The load a created record is read back by: no action, and a record
@@ -443,6 +511,65 @@ func codecSent(got []codecPart, expect []codecPart) []codecPart {
 	return out
 }
 
+func codecArrivedAs(t *testing.T, body map[string]any, arrived codecArrival, expect []codecPart) {
+	got := []codecPart{}
+	if "form" == body["kind"] {
+		if arrived.headers.Get("Content-Type") != body["media"] {
+			t.Fatalf("content type %q, declared %v", arrived.headers.Get("Content-Type"), body["media"])
+		}
+		got = codecForm(t, arrived.body)
+	} else {
+		got = codecMultipart(t, arrived)
+	}
+	if sent := codecSent(got, expect); !reflect.DeepEqual(sent, expect) {
+		t.Fatalf("arrived %#v, sent %#v", sent, expect)
+	}
+}
+
+// What a slot's read is given for its body beside its path, and the check of what arrives: a
+// value for each part it declares, its bytes or text, or one name of JSON.
+func codecFilled(client *sdk.ProjectNameSDK, opname string, point map[string]any,
+	label string) (map[string]any, func(t *testing.T, arrived codecArrival)) {
+	body, _ := point["body"].(map[string]any)
+	kind, _ := body["kind"].(string)
+	switch {
+	case "form" == kind || "multipart" == kind:
+		data, expect := codecPlan(client, body)
+		return data, func(t *testing.T, arrived codecArrival) { codecArrivedAs(t, body, arrived, expect) }
+	case "raw" == kind:
+		text := "text \"" + label + "\"\n"
+		given := any(text)
+		if true == body["binary"] {
+			text = string(codecContent(label))
+			given = client.Binary.Bytes(codecContent(label), map[string]any{"type": body["media"]})
+		}
+		return map[string]any{"$body": given}, func(t *testing.T, arrived codecArrival) {
+			if text != string(arrived.body) || arrived.headers.Get("Content-Type") != body["media"] {
+				t.Fatalf("arrived %q as %q", arrived.body, arrived.headers.Get("Content-Type"))
+			}
+		}
+	case "none" == kind || !slices.Contains(codecWrites, opname) || "`reqdata`" != vsPath(point, "transform", "req"):
+		return map[string]any{}, func(t *testing.T, arrived codecArrival) {
+			if "none" == kind && 0 < len(arrived.body) {
+				t.Fatalf("arrived %q", arrived.body)
+			}
+		}
+	}
+	return map[string]any{"codec_note": "v\"" + label}, func(t *testing.T, arrived codecArrival) {
+		sent := map[string]any{}
+		if err := json.Unmarshal(arrived.body, &sent); err != nil || "v\""+label != sent["codec_note"] {
+			t.Fatalf("arrived %q", arrived.body)
+		}
+	}
+}
+
+func codecCode(err error) string {
+	if perr, ok := err.(*sdk.ProjectNameError); ok {
+		return perr.Code
+	}
+	return ""
+}
+
 func codecCases(client *sdk.ProjectNameSDK) []codecCase {
 	out := []codecCase{}
 	acc := codecAccessors(client)
@@ -486,7 +613,39 @@ func codecCases(client *sdk.ProjectNameSDK) []codecCase {
 					continue
 				}
 
-				if kind, _ := rb["kind"].(string); writes && ("form" == kind || "multipart" == kind) {
+				made := "load" != opname && codecRawBinary(rs)
+				if made && !codecReadsSlot(entcfg, opname, point) {
+					continue
+				}
+				slot := codecIsSlot(slotWrites, point)
+
+				if made {
+					point, opname := point, opname
+					out = append(out, codecCase{
+						name: label + " sends what the match holds, and reads its answer through a slot",
+						run: func(t *testing.T, client *sdk.ProjectNameSDK, net *codecNet) {
+							data, check := codecFilled(client, opname, point, label)
+							ent := codecEntity(client, accessor)
+							match := codecParams(point)
+							maps.Copy(match, data)
+							ent.Match(match)
+							mtype, _ := rs["media"].(string)
+							net.answerWith(mtype, codecContent(label))
+							got, err := codecBinary(t, ent, codecAction(point)).Bytes(context.Background(), nil, nil)
+							if err != nil || string(codecContent(label)) != string(got) {
+								t.Fatalf("read %q %v", got, err)
+							}
+							check(t, net.arrived(t))
+							again, _ := codecFilled(client, opname, point, label)
+							_, err = codecOp(ent, opname, codecArgs(point, again))
+							if "binary_sink_required" != codecCode(err) || 1 != net.count() {
+								t.Fatalf("the plain operation was not refused: %v", err)
+							}
+						},
+					})
+				}
+
+				if kind, _ := rb["kind"].(string); !made && writes && ("form" == kind || "multipart" == kind) {
 					point, opname := point, opname
 					out = append(out, codecCase{
 						name: label + " sends a " + kind + " body",
@@ -497,20 +656,7 @@ func codecCases(client *sdk.ProjectNameSDK) []codecCase {
 								codecArgs(point, data)); err != nil {
 								t.Fatal(err)
 							}
-							arrived := net.arrived(t)
-							var got []codecPart
-							if "form" == kind {
-								if arrived.headers.Get("Content-Type") != rb["media"] {
-									t.Fatalf("content type %q, declared %v",
-										arrived.headers.Get("Content-Type"), rb["media"])
-								}
-								got = codecForm(t, arrived.body)
-							} else {
-								got = codecMultipart(t, arrived)
-							}
-							if sent := codecSent(got, expect); !reflect.DeepEqual(sent, expect) {
-								t.Fatalf("arrived %#v, sent %#v", sent, expect)
-							}
+							codecArrivedAs(t, rb, net.arrived(t), expect)
 						},
 					})
 				}
@@ -528,8 +674,20 @@ func codecCases(client *sdk.ProjectNameSDK) []codecCase {
 							pulled := &countingReader{chunk: 512, chunks: 64}
 							ent := codecEntity(small, accessor)
 							ent.Data(codecParams(point))
-							ent.Match(codecParams(point))
-							_, err = codecOp(ent, opname, codecArgs(point, map[string]any{"$body": pulled}))
+							send := func(stream io.Reader) error {
+								match := codecParams(point)
+								if made {
+									match["$body"] = stream
+								}
+								ent.Match(match)
+								if made {
+									_, err := codecBinary(t, ent, codecAction(point)).Bytes(context.Background(), nil, nil)
+									return err
+								}
+								_, err := codecOp(ent, opname, codecArgs(point, map[string]any{"$body": stream}))
+								return err
+							}
+							err = send(pulled)
 							perr, _ := err.(*sdk.ProjectNameError)
 							if nil == perr || "binary_too_large" != perr.Code ||
 								!strings.Contains(perr.Msg, "client.Binary.Stream(") {
@@ -538,15 +696,15 @@ func codecCases(client *sdk.ProjectNameSDK) []codecCase {
 							if 4 < pulled.pulled {
 								t.Fatalf("the stream was read on to chunk %d", pulled.pulled)
 							}
-							net.mu.Lock()
-							arrivedAny := 0 < len(net.arrivals)
-							net.mu.Unlock()
-							if arrivedAny {
+							if 0 < net.count() {
 								t.Fatal("the body was sent")
 							}
 							net.answerWith("application/json", []byte(`{"id":"p1"}`))
-							whole := &countingReader{chunk: 1024, chunks: 1}
-							if _, err := codecOp(ent, opname, codecArgs(point, map[string]any{"$body": whole})); err != nil {
+							if made {
+								mtype, _ := rs["media"].(string)
+								net.answerWith(mtype, []byte("MADE"))
+							}
+							if err := send(&countingReader{chunk: 1024, chunks: 1}); err != nil {
 								t.Fatal(err)
 							}
 							if 1024 != len(net.arrived(t).body) {
@@ -557,11 +715,9 @@ func codecCases(client *sdk.ProjectNameSDK) []codecCase {
 				}
 
 				// An upload session's append is its driver's, not a slot.
-				if "raw" == rb["kind"] && writes && !codecSession(client, accessor) {
+				if "raw" == rb["kind"] && writes && (slot || !made) && !codecSession(client, accessor) {
 					point, opname := point, opname
 					binary := true == rb["binary"]
-					slot := binary && nil != slotWrites[codecAction(point)] &&
-						reflect.ValueOf(slotWrites[codecAction(point)]).Pointer() == reflect.ValueOf(point).Pointer()
 					kind := "text"
 					if binary {
 						kind = "binary"
@@ -608,6 +764,41 @@ func codecCases(client *sdk.ProjectNameSDK) []codecCase {
 							if net.arrived(t).headers.Get("Content-Type") != rb["media"] {
 								t.Fatalf("content type %q, declared %v",
 									net.arrived(t).headers.Get("Content-Type"), rb["media"])
+							}
+						},
+					})
+				}
+
+				points := codecPoints(entcfg, opname)
+				lacks := map[string]string{}
+				if codecRawBinary(rs) {
+					lacks["read"] = codecLackedArg(points, point, "response")
+				}
+				if slot && !codecSession(client, accessor) {
+					lacks["write"] = codecLackedArg(points, point, "body")
+				}
+				for _, way := range []string{"read", "write"} {
+					if "" == lacks[way] {
+						continue
+					}
+					point, way, name := point, way, lacks[way]
+					out = append(out, codecCase{
+						name: label + " names the path argument that a " + way + " of its slot lacks, and asks for nothing",
+						run: func(t *testing.T, client *sdk.ProjectNameSDK, net *codecNet) {
+							ent := codecEntity(client, accessor)
+							match := codecParams(point)
+							delete(match, name)
+							ent.Match(match)
+							handle := codecBinary(t, ent, codecAction(point))
+							var err error
+							if "read" == way {
+								_, err = handle.Bytes(context.Background(), nil, nil)
+							} else {
+								_, err = handle.Put(context.Background(), client.Binary.Bytes(codecContent(label),
+									map[string]any{"type": rb["media"]}), nil, nil)
+							}
+							if "point_no_match" != codecCode(err) || !strings.Contains(err.Error(), name) || 0 < net.count() {
+								t.Fatalf("the missing %s was not named, or %d request(s) sent: %v", name, net.count(), err)
 							}
 						},
 					})
@@ -678,6 +869,8 @@ func codecOp(ent sdk.ProjectNameEntityBase, opname string, args map[string]any) 
 		return ent.Update(args, nil)
 	case "patch":
 		return ent.Patch(args, nil)
+	case "remove":
+		return ent.Remove(args, nil)
 	}
 	return ent.Load(args, nil)
 }
@@ -732,7 +925,7 @@ func TestCodec(t *testing.T) {
 			t.Fatalf("no case drives %s", strings.Join(missed, ", "))
 		}
 		if 0 == len(driven) {
-			t.Skip("the suite sends what a write sends and reads what a load reads, so it drives none of " +
+			t.Skip("the suite sends what a write sends and reads what a load or a slot reads, so it drives none of " +
 				strings.Join(coded, ", "))
 		}
 	})
@@ -848,7 +1041,7 @@ func codecStoreCases(probe *sdk.ProjectNameSDK, acc map[string]string, entities 
 		}
 		sort.Strings(slots)
 		for _, slot := range slots {
-			point, slot := reads[slot], slot
+			point, slot := reads[slot].point, slot
 			out = append(out, codecCase{
 				name: ename + ": slot \"" + slot + "\" never written answers 404, and a seeded one its bytes",
 				run: func(t *testing.T, _ *sdk.ProjectNameSDK, _ *codecNet) {
@@ -873,8 +1066,8 @@ func codecStoreCases(probe *sdk.ProjectNameSDK, acc map[string]string, entities 
 		}
 
 		for _, slot := range slots {
-			readpoint, writepoint, slot := reads[slot], writes[slot], slot
-			if nil == writepoint {
+			readpoint, writepoint, slot := reads[slot].point, writes[slot].point, slot
+			if nil == writepoint || "load" != reads[slot].opname {
 				continue
 			}
 			out = append(out, codecCase{
@@ -895,14 +1088,13 @@ func codecStoreCases(probe *sdk.ProjectNameSDK, acc map[string]string, entities 
 				}
 				rb, _ := point["body"].(map[string]any)
 				slot := codecAction(point)
-				if nil != reads[slot] && nil != writes[slot] &&
-					reflect.ValueOf(writes[slot]).Pointer() == reflect.ValueOf(point).Pointer() {
+				if nil != reads[slot].point && codecIsSlot(writes, point) {
 					point, slot, opname := point, slot, opname
 					out = append(out, codecCase{
 						name: ename + "." + opname + ": slot \"" + slot + "\" round-trips offline, outside the record",
 						run: func(t *testing.T, _ *sdk.ProjectNameSDK, _ *codecNet) {
 							client, ent := offline(point, nil)
-							match := codecParams(reads[slot])
+							match := codecParams(reads[slot].point)
 							for name, value := range codecParams(point) {
 								match[name] = value
 							}
@@ -965,7 +1157,7 @@ func codecStoreCases(probe *sdk.ProjectNameSDK, acc map[string]string, entities 
 						},
 					})
 				}
-				if "multipart" == rb["kind"] && "create" == opname {
+				if "multipart" == rb["kind"] && "create" == opname && !codecRawBinary(point["response"]) {
 					point := point
 					out = append(out, codecCase{
 						name: ename + ".create: a source in a field that is not binary is refused before validate",
@@ -1003,10 +1195,10 @@ func codecStoreCases(probe *sdk.ProjectNameSDK, acc map[string]string, entities 
 					for _, f := range fields {
 						field, _ := f.(map[string]any)
 						name, _ := field["name"].(string)
-						if true != field["binary"] || nil == reads[name] {
+						if true != field["binary"] || nil == reads[name].point {
 							continue
 						}
-						point, name, readpoint := point, name, reads[name]
+						point, name, readpoint := point, name, reads[name].point
 						out = append(out, codecCase{
 							name: ename + ".create: multipart field \"" + name + "\" fills its slot offline",
 							run: func(t *testing.T, _ *sdk.ProjectNameSDK, _ *codecNet) {
@@ -1234,6 +1426,7 @@ type originArrival struct {
 	method  string
 	uri     string
 	headers http.Header
+	body    string
 }
 
 var originBasic = regexp.MustCompile(`(?i)^basic\s+(\S+)`)
@@ -1273,10 +1466,10 @@ func codecOrigins(t *testing.T) {
 	otherbase := ""
 	listener := func(where string) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			io.Copy(io.Discard, r.Body)
+			body, _ := io.ReadAll(r.Body)
 			mu.Lock()
 			arrived = append(arrived, originArrival{where: where, method: r.Method, uri: r.RequestURI,
-				headers: r.Header.Clone()})
+				headers: r.Header.Clone(), body: string(body)})
 			mu.Unlock()
 			w.Header().Set("Connection", "close")
 			if "other" == where {
@@ -1294,11 +1487,11 @@ func codecOrigins(t *testing.T) {
 				return
 			}
 			w.Header().Set("Location", otherbase+"/far?sig="+originCapability)
-			if "GET" == r.Method {
-				w.WriteHeader(302)
-			} else {
-				w.WriteHeader(307)
+			hop, err := strconv.Atoi(r.Header.Get("X-Hop"))
+			if err != nil {
+				hop = 302
 			}
+			w.WriteHeader(hop)
 		}
 	}
 	api := httptest.NewServer(listener("api"))
@@ -1313,11 +1506,13 @@ func codecOrigins(t *testing.T) {
 	}
 	acc := codecAccessors(probe)
 	entities, _ := probe.GetRootCtx().Config["entity"].(map[string]any)
+	// A read that sends data is tried by a 303, which drops its body, and by a 307, which keeps it.
 	type originSlot struct {
+		codecMove
 		accessor string
 		slot     string
-		point    map[string]any
 		way      string
+		hop      int
 	}
 	slots := []originSlot{}
 	enames := []string{}
@@ -1331,20 +1526,19 @@ func codecOrigins(t *testing.T) {
 			continue
 		}
 		reads, writes := codecEntitySlots(entities[ename])
-		same := func(table map[string]map[string]any, point map[string]any) bool {
-			return nil != table[codecAction(point)] &&
-				reflect.ValueOf(table[codecAction(point)]).Pointer() == reflect.ValueOf(point).Pointer()
-		}
-		for _, opname := range []string{"load", "update", "patch", "create"} {
+		for _, opname := range []string{"load", "update", "patch", "create", "remove"} {
 			for _, point := range codecPoints(entities[ename], opname) {
-				read := "load" == opname && same(reads, point)
-				write := "load" != opname && same(writes, point)
-				if read || write {
-					way := "write"
-					if read {
-						way = "read"
+				move, slot := codecMove{opname, point}, codecAction(point)
+				if codecIsSlot(reads, point) && "load" == opname {
+					slots = append(slots, originSlot{move, accessor, slot, "read", 302})
+				} else if codecIsSlot(reads, point) {
+					slots = append(slots, originSlot{move, accessor, slot, "read", 303})
+					if data, _ := codecFilled(probe, opname, point, "origin"); 0 < len(data) {
+						slots = append(slots, originSlot{move, accessor, slot, "send", 307})
 					}
-					slots = append(slots, originSlot{accessor, codecAction(point), point, way})
+				}
+				if "load" != opname && codecIsSlot(writes, point) {
+					slots = append(slots, originSlot{move, accessor, slot, "write", 307})
 				}
 			}
 		}
@@ -1376,25 +1570,37 @@ func codecOrigins(t *testing.T) {
 
 	for _, one := range slots {
 		one := one
-		t.Run(one.accessor+" slot \""+one.slot+"\" "+one.way, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s slot \"%s\" %s", one.accessor, one.slot, one.way), func(t *testing.T) {
 			mu.Lock()
 			arrived = nil
 			mu.Unlock()
 			want := "application/json"
-			if "read" == one.way {
-				want, _ = one.point["response"].(map[string]any)["media"].(string)
+			if "write" != one.way {
+				want, _ = vsPath(one.point, "response", "media").(string)
 			}
 			options := credential(originSecret, originSecret)
 			options["base"] = api.URL
 			options["clean"] = map[string]any{"values": []any{originSecret}}
-			options["headers"] = map[string]any{"authorization": "Bearer " + originSecret, "x-want": want}
-			client, err := sdk.NewProjectNameSDK(atPath(signed(options)))
+			options["headers"] = map[string]any{"authorization": "Bearer " + originSecret, "x-want": want,
+				"x-hop": fmt.Sprint(one.hop)}
+			// A signer refuses a form it cannot hash, so there the header is the credential.
+			if "multipart" == vsPath(one.point, "body", "kind") && signs(options) {
+				options["auth"] = map[string]any{"active": false}
+			} else {
+				options = signed(options)
+			}
+			client, err := sdk.NewProjectNameSDK(atPath(options))
 			if err != nil {
 				t.Fatal(err)
 			}
 			ent := codecEntity(client, one.accessor)
 			ent.Data(codecParams(one.point))
-			ent.Match(codecParams(one.point))
+			match := codecParams(one.point)
+			if "write" != one.way && "load" != one.opname {
+				data, _ := codecFilled(client, one.opname, one.point, "origin")
+				maps.Copy(match, data)
+			}
+			ent.Match(match)
 			handle := codecBinary(t, ent, one.slot)
 			explain := map[string]any{}
 			wheres := func() []string {
@@ -1423,6 +1629,9 @@ func codecOrigins(t *testing.T) {
 					if "other" == a.where && originCarries(a.uri, a.headers) {
 						leaked++
 					}
+					if "other" == a.where && ("GET" != a.method || "" != a.body) {
+						t.Errorf("the other origin was sent %s %q", a.method, a.body)
+					}
 				}
 				mu.Unlock()
 				if !sent || 0 != leaked {
@@ -1431,9 +1640,13 @@ func codecOrigins(t *testing.T) {
 				followed++
 				return
 			}
-			mtype, _ := one.point["body"].(map[string]any)["media"].(string)
-			_, err = handle.Put(context.Background(), client.Binary.Bytes("UP", map[string]any{"type": mtype}),
-				nil, map[string]any{"explain": explain})
+			if "send" == one.way {
+				_, err = handle.Bytes(context.Background(), nil, map[string]any{"explain": explain})
+			} else {
+				mtype, _ := vsPath(one.point, "body", "media").(string)
+				_, err = handle.Put(context.Background(), client.Binary.Bytes("UP", map[string]any{"type": mtype}),
+					nil, map[string]any{"explain": explain})
+			}
 			perr, _ := err.(*sdk.ProjectNameError)
 			if nil == perr || "binary_redirect_refused" != perr.Code {
 				t.Fatalf("the upload was not refused: %v", err)
@@ -1829,7 +2042,7 @@ func (codecEndless) Read(buf []byte) (int, error) {
 }
 
 // Without the binary feature, a slot's Bytes() holds the same type, identity
-// and length rules as the feature, through the same functions.
+// and length rules as the feature, through the same functions. A load's comes first.
 func codecCoreRead(t *testing.T) {
 	probe, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": "http://127.0.0.1:1", "auth": map[string]any{"active": false}}))
 	if err != nil {
@@ -1844,13 +2057,16 @@ func codecCoreRead(t *testing.T) {
 	sort.Strings(names)
 	var accessor string
 	var point map[string]any
-	for _, ename := range names {
-		if _, ok := acc[ename]; !ok || nil != point || codecSession(probe, acc[ename]) {
-			continue
-		}
-		for _, pm := range codecPoints(entities[ename], "load") {
-			if codecRawBinary(pm["response"]) && nil == point && "" == codecTransferHeader(entities[ename], "load", pm) {
-				accessor, point = acc[ename], pm
+	for _, loads := range []bool{true, false} {
+		for _, ename := range names {
+			if _, ok := acc[ename]; !ok || nil != point || codecSession(probe, acc[ename]) {
+				continue
+			}
+			reads, _ := codecEntitySlots(entities[ename])
+			for _, move := range reads {
+				if nil == point && loads == ("load" == move.opname) {
+					accessor, point = acc[ename], move.point
+				}
 			}
 		}
 	}
@@ -1889,13 +2105,6 @@ func codecCoreRead(t *testing.T) {
 		}
 		return out
 	}
-	coded := func(err error) string {
-		if perr, ok := err.(*sdk.ProjectNameError); ok {
-			return perr.Code
-		}
-		return ""
-	}
-
 	t.Run("H31: the core read refuses a coded answer, another type and a short body", func(t *testing.T) {
 		got, sent, err := core(200, typed(map[string]string{"content-encoding": "identity, IDENTITY"}),
 			strings.NewReader(string(file)))
@@ -1913,23 +2122,23 @@ func codecCoreRead(t *testing.T) {
 		}
 
 		_, _, err = core(200, typed(map[string]string{"content-encoding": "gzip"}), strings.NewReader(string(file)))
-		if "binary_type_unexpected" != coded(err) || !strings.Contains(err.Error(), "content-encoding gzip") {
+		if "binary_type_unexpected" != codecCode(err) || !strings.Contains(err.Error(), "content-encoding gzip") {
 			t.Fatalf("coded: %v", err)
 		}
 
 		_, _, err = core(200, map[string]string{"content-type": "text/html"}, strings.NewReader("<b>x"))
-		if "binary_type_unexpected" != coded(err) {
+		if "binary_type_unexpected" != codecCode(err) {
 			t.Fatalf("type: %v", err)
 		}
 
 		_, _, err = core(200, typed(map[string]string{"content-length": "200"}), strings.NewReader(string(file)))
-		if "binary_truncated" != coded(err) || !strings.Contains(err.Error(), "100 of the 200 bytes") {
+		if "binary_truncated" != codecCode(err) || !strings.Contains(err.Error(), "100 of the 200 bytes") {
 			t.Fatalf("short: %v", err)
 		}
 
 		broken := io.MultiReader(strings.NewReader(string(file[:40])), codecBroken{})
 		_, _, err = core(200, typed(nil), broken)
-		if "binary_truncated" != coded(err) || strings.Contains(err.Error(), "socket hang up") {
+		if "binary_truncated" != codecCode(err) || strings.Contains(err.Error(), "socket hang up") {
 			t.Fatalf("broken: %v", err)
 		}
 	})
