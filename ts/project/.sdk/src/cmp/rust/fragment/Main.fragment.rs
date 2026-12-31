@@ -14,6 +14,7 @@ use crate::utility::option::{allow_text, allows, entry, feature_option, feature_
 use crate::utility::origin::bare_guard;
 use crate::utility::param::{direct_args, direct_params};
 use crate::utility::prepare_headers::{copied, direct_ctrl};
+use crate::utility::ring::ring_copy;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -448,12 +449,12 @@ impl std::fmt::Display for ProjectNameSDK {
 
 pub fn test_sdk(testopts: Value, sdkopts: Value) -> Rc<ProjectNameSDK> {
     let sdkopts = match sdkopts {
-        Value::Map(_) => vs::clone(&sdkopts),
+        Value::Map(_) => ring_copy(&sdkopts),
         _ => Value::empty_map(),
     };
 
     let testopts = match testopts {
-        Value::Map(_) => vs::clone(&testopts),
+        Value::Map(_) => ring_copy(&testopts),
         _ => Value::empty_map(),
     };
     setp(&testopts, "active", Value::Bool(true));
@@ -466,7 +467,7 @@ pub fn test_sdk(testopts: Value, sdkopts: Value) -> Rc<ProjectNameSDK> {
         }
     }
 
-    // Test mode fills every server variable, so construction cannot refuse.
+    // Nothing here answers an error, so what construction refuses panics.
     let sdk = ProjectNameSDK::new(sdkopts).expect("a test-mode client");
     *sdk.mode.borrow_mut() = "test".to_string();
 

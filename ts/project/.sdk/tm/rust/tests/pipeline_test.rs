@@ -12,11 +12,12 @@ use std::time::{Duration, Instant};
 use common::*;
 
 use RUSTCRATE::core::helpers::{getp, ja, jo, setp, vfn};
+use RUSTCRATE::core::schema::OPTION;
 use RUSTCRATE::utility::binary::{item_text, BodyPlan, PlanPart};
 use RUSTCRATE::utility::clean::{clean_add_sensitive, clean_util};
 use RUSTCRATE::utility::graphql::graphql_error_code;
 use RUSTCRATE::utility::media::{body_bytes, is_unread_text};
-use RUSTCRATE::utility::option::{feature_option, option, DERIVED};
+use RUSTCRATE::utility::option::{feature_option, feature_path, option, path, DERIVED};
 use RUSTCRATE::utility::voxgigstruct as vs;
 use RUSTCRATE::{
     test_sdk, BaseFeature, Context, CtxSpec, Entity, FeatureRef, FetcherFn, Operation,
@@ -1721,6 +1722,80 @@ fn pipeline_one_path_a_body_is_a_copy_of_the_callers_data() {
     assert_eq!(pl_record(), body);
     pl_change(&body);
     assert_eq!(pl_record(), data, "a change to the body reached the data of the caller");
+}
+
+// --- a value that holds itself ---
+
+#[test]
+fn pipeline_a_value_that_holds_itself_a_raw_request_that_would_send_it_is_refused_by_name() {
+    let sent = Rc::new(RefCell::new(0));
+    let seen = sent.clone();
+    let fetch = vfn(move |_| {
+        *seen.borrow_mut() += 1;
+        fh_response(200, Value::Noval, Value::Noval)
+    });
+    let client = live(vec![("system", jo(vec![("fetch", fetch)]))]);
+    let told = |res: Result<Value, ProjectNameError>| {
+        let err = getp(&res.unwrap_or_else(|err| panic!("no envelope: {}", err.msg)), "err");
+        err.as_str().map(String::from).unwrap_or_else(|| panic!("no error: {:?}", err))
+    };
+    let refused = |more: Vec<(&str, Value)>, code: &str, said: String| {
+        let args = || {
+            let args = jo(vec![("path", Value::str("x"))]);
+            more.iter().for_each(|(key, val)| setp(&args, key, val.clone()));
+            args
+        };
+        let err = client.prepare(args()).err().unwrap_or_else(|| panic!("no error: {}", said));
+        assert_eq!((code, &said), (err.code.as_str(), &err.msg), "prepare");
+        assert_eq!(said, told(client.direct(args())), "direct");
+    };
+    let held = || jo(vec![("h", ring_value())]);
+    let arg = "request_param_encode";
+    refused(vec![("method", Value::str("POST")), ("body", ring_value())], "request_body_encode", no_form("self"));
+    refused(vec![("query", held())], arg, no_text("h.self"));
+    refused(vec![("path", Value::str("x/{h}")), ("params", held())], arg, no_text("h.self"));
+    refused(vec![("headers", held())], arg, no_text("h.self"));
+    refused(vec![("ctrl", jo(vec![("headers", held())]))], arg, no_text("h.self"));
+
+    let vars = jo(vec![("v", ring_value())]);
+    assert_eq!(no_form("variables.v.self"), told(client.graphql("query($v: V) { a(v: $v) }", vars, Value::Noval)));
+    assert_eq!(0, *sent.borrow(), "a refused request went out");
+}
+
+#[test]
+fn pipeline_a_value_that_holds_itself_an_option_is_refused_by_name() {
+    let refused = |at: &str, held: Value, within: &str| {
+        let given = Value::empty_map();
+        place(&given, at, held, false);
+        let err = ProjectNameSDK::new(given).err().unwrap_or_else(|| panic!("{}: no error", at));
+        let said = format!(": the {}{}.self option is a circular reference", at, within);
+        assert!("options_invalid" == err.code && err.msg.ends_with(&said), "{}: {} {}", at, err.code, err.msg);
+    };
+    for entry in OPTION {
+        refused(entry.path, ring_value(), "");
+    }
+    let feature = path("feature");
+    let mine = jo(vec![("held", ring_value())]);
+    refused(&feature, jo(vec![("mine", mine)]), ".mine.held");
+    let listed = jo(vec![("name", Value::str("mine")), ("held", ring_value())]);
+    refused(&feature, ja(vec![listed]), ".0.held");
+}
+
+// Nothing there answers an error, so the refusal is a panic's text.
+#[test]
+fn pipeline_a_value_that_holds_itself_a_seed_is_refused_by_name() {
+    let seed = jo(vec![("entity", jo(vec![("thing", jo(vec![("a", ring_value())]))]))]);
+    let refused = |testopts: Value, sdkopts: Value, at: String| {
+        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| test_sdk(testopts, sdkopts)));
+        let panic = made.err().unwrap_or_else(|| panic!("{}: no error", at));
+        let text = panic.downcast_ref::<String>().cloned().unwrap_or_default();
+        let said = format!(": the {} option is a circular reference", at);
+        assert!(text.contains("options_invalid") && text.contains(&said), "{}: {}", at, text);
+    };
+    refused(seed, Value::Noval, feature_path("test", "entity") + ".thing.a.self");
+    let given = Value::empty_map();
+    place(&given, &path("base"), ring_value(), false);
+    refused(Value::Noval, given, path("base") + ".self");
 }
 
 // The cache then needs no reading of its own for a miss.

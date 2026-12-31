@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use RUSTCRATE::core::helpers::{
-    get_bool, get_str, getp, jo, json_thunk, now_ms, setp, to_int, to_map,
+    get_bool, get_str, getp, ja, jo, json_thunk, now_ms, setp, to_int, to_map,
 };
 use RUSTCRATE::core::schema::OPTION;
 use RUSTCRATE::utility::media::set_text;
@@ -1725,6 +1725,23 @@ pub fn _touch() {
     let _ = get_bool(&Value::Noval, "x");
     let _ = now_ms();
     let _ = entity_list_to_data(&Value::Noval);
+}
+
+// ---- a value that holds itself --------------------------------------------
+
+/// A map that holds itself. Nothing frees it, as its references go round.
+pub fn ring_value() -> Value {
+    let out = jo(vec![("list", ja(vec![Value::Num(1.0)]))]);
+    setp(&out, "self", out.clone());
+    out
+}
+
+pub fn no_form(at: &str) -> String {
+    format!("request body: the value of \"{at}\" has no JSON form (a circular reference)")
+}
+
+pub fn no_text(at: &str) -> String {
+    format!("the value of \"{at}\" has no text (a circular reference)")
 }
 
 // ---- file content ---------------------------------------------------------

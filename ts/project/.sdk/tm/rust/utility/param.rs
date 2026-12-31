@@ -3,11 +3,13 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use crate::core::context::Context;
+use crate::core::error::ProjectNameError;
 use crate::core::helpers::{get_str, getp, setp, to_map};
 use crate::core::types::ParamDef;
 use crate::utility::make_url::{part_url, placeholders};
 use crate::utility::option::{entry, kind_of, option};
 use crate::utility::prepare_headers::copied;
+use crate::utility::ring::{ring_at, ring_cut};
 use crate::utility::voxgigstruct::value::VMap;
 use crate::utility::voxgigstruct::Value;
 
@@ -179,7 +181,7 @@ pub fn direct_args(given: &Value) -> Result<Value, String> {
     if !matches!(given, Value::Noval | Value::Null | Value::Map(_)) {
         return Err(format!("raw request: takes a map of arguments, got {}", kind_of(given)));
     }
-    let args = copied(given);
+    let args = copied(&ring_cut(given));
     if let Value::Str(text) = getp(&args, "query") {
         let path = with_query(&get_str(&args, "path").unwrap_or_default(), &text);
         setp(&args, "path", Value::str(path));
@@ -309,4 +311,64 @@ pub fn handle_arg(ctx: &Rc<Context>, point: &Value, kind: &str, arg: &Value) -> 
         return param_default(ctx, &text("name"), &text("orig"));
     }
     held
+}
+
+// The name a call gives an argument: the model's, unless only the other is given.
+fn given_name(ctx: &Context, name: &str, other: &str) -> String {
+    let given = |key: &&str| {
+        !key.is_empty()
+            && [&ctx.reqmatch, &ctx.reqdata, &ctx.mtch, &ctx.data]
+                .iter()
+                .any(|held| !getp(&held.borrow(), key).is_nullish())
+    };
+    [name, other].into_iter().find(given).unwrap_or(name).to_string()
+}
+
+// The model's name for the query argument that travels under this one.
+fn query_name(point: &Value, wire: &str) -> String {
+    declared_args(point, "query")
+        .iter()
+        .filter_map(|arg| arg_text(arg, "name").map(|name| (arg_text(arg, "orig").unwrap_or_else(|| name.clone()), name)))
+        .find_map(|(sent, name)| (wire == sent).then_some(name))
+        .unwrap_or_else(|| wire.to_string())
+}
+
+/// An argument of the call that holds itself has no text: it is refused by name.
+pub fn circular_arg(ctx: &Rc<Context>) -> Result<(), ProjectNameError> {
+    let refuse = |name: &str, at: &str| {
+        let dot = if at.is_empty() { "" } else { "." };
+        Err(ctx.make_error(
+            "request_param_encode",
+            &format!("the value of \"{name}{dot}{at}\" has no text (a circular reference)"),
+        ))
+    };
+    let first = |held: &Value| match held {
+        Value::Map(map) => map.borrow().iter().find_map(|(key, val)| ring_at(val).map(|at| (key.clone(), at))),
+        _ => None,
+    };
+    let point = ctx.point.borrow().clone();
+    let spec = ctx.spec.borrow().clone();
+
+    if let Some(spec) = spec.as_ref().filter(|_| Value::str("graphql") != getp(&point, "kind")) {
+        if let Some((key, at)) = first(&spec.borrow().params) {
+            return refuse(&given_name(ctx, &key, &param_alias(&point, &key)), &at);
+        }
+        if let Some((key, at)) = first(&spec.borrow().query) {
+            return refuse(&given_name(ctx, &query_name(&point, &key), &key), &at);
+        }
+    }
+    for kind in ["header", "cookie"].iter().filter(|_| ctx.circular) {
+        for arg in call_args(ctx, kind) {
+            if let Some(at) = ring_at(&arg.val) {
+                return refuse(&arg.name, &at);
+            }
+        }
+    }
+    let sent = spec.map_or(Value::Noval, |spec| spec.borrow().headers.clone());
+    for held in [&ctx.ctrl.borrow().borrow().headers, &sent] {
+        if let Some((key, at)) = first(held) {
+            return refuse(&key, &at);
+        }
+    }
+    Ok(())
 }

@@ -6,9 +6,9 @@ use crate::core::context::Context;
 use crate::core::control::{tick, BinaryCtrl, Transfer, TransferInfo};
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{get_str, getp, jo, setp};
-use crate::utility::clean::node_ptr;
 use crate::utility::media::{body_bytes, RAW_BODY};
 use crate::utility::option::{entry, option, path, walk};
+use crate::utility::ring::ring_at;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -666,28 +666,10 @@ pub fn wire_text(value: &Value) -> String {
     match value {
         Value::Num(n) if n.is_finite() => number_text(*n),
         // The text stringify gives for one, which it reaches by going too deep.
-        Value::List(_) | Value::Map(_) if is_endless(value, &mut Vec::new()) => "__STRINGIFY_FAILED__".to_string(),
+        Value::List(_) | Value::Map(_) if ring_at(value).is_some() => "__STRINGIFY_FAILED__".to_string(),
         Value::List(_) | Value::Map(_) => item_text(value),
         other => vs::stringify(other, None, false),
     }
-}
-
-// Whether a value holds itself, which the JSON writer would never end.
-fn is_endless(value: &Value, within: &mut Vec<usize>) -> bool {
-    let Some(ptr) = node_ptr(value) else {
-        return false;
-    };
-    if within.contains(&ptr) {
-        return true;
-    }
-    within.push(ptr);
-    let endless = match value {
-        Value::List(list) => list.borrow().iter().any(|item| is_endless(item, within)),
-        Value::Map(map) => map.borrow().values().any(|item| is_endless(item, within)),
-        _ => false,
-    };
-    within.pop();
-    endless
 }
 
 // A plain value as the text of a form pair or a multipart part.
@@ -734,7 +716,7 @@ pub(crate) fn deep_pairs(name: &str, value: &Value) -> Vec<(String, Value)> {
     if value.is_nullish() || matches!(value, Value::Func(_)) {
         return Vec::new();
     }
-    if !vs::is_node(value) || is_endless(value, &mut Vec::new()) {
+    if !vs::is_node(value) || ring_at(value).is_some() {
         return vec![(name.to_string(), value.clone())];
     }
     let flat = is_flat(value);

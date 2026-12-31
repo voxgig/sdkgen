@@ -40,5 +40,6 @@ pub mod prepare_query;
 pub mod result_basic;
 pub mod result_body;
 pub mod result_headers;
+pub mod ring;
 pub mod transform_request;
 pub mod transform_response;

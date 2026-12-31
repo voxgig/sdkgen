@@ -67,13 +67,18 @@ fn exists_test_mode() {
 })
 
 
-// What an entity holds of an answer. A template cannot name an entity in rust,
-// which dispatches statically, so the first with each operation is named here.
+// What an entity holds of an answer, and of a value that holds itself. A
+// template cannot name an entity in rust, which dispatches statically, so the
+// first with each operation is named here.
 const AnswerTest = cmp(function AnswerTest(props: any) {
   const { target, entity, rustcrate, Name, stems } = props
   const calls = ['load', 'create', 'update', 'patch', 'remove'].flatMap((opname: string) => {
     const e: any = entity.find((e: any) => each(e.op?.[opname]?.points || []).some((pt: any) => false !== pt?.a))
-    return null == e ? [] : [`        "${opname}" => client.${rustMethodName(e.name)}(Value::Noval).${opname}(arg, ctrl).map(|e| e as Rc<dyn Entity>),`]
+    return null == e ? [] : [`        "${opname}" => {
+            let ent = client.${rustMethodName(e.name)}(Value::Noval);
+            before(&*ent);
+            ent.${opname}(arg, ctrl).map(|e| e as Rc<dyn Entity>)
+        }`]
   })
   if (0 === calls.length) {
     return
@@ -82,20 +87,30 @@ const AnswerTest = cmp(function AnswerTest(props: any) {
   stems.push('answer_test')
   File({ name: 'answer_test.' + target.ext }, () => {
     Content(`// Generated: what an entity holds of an answer, and what a request holds of the
-// caller's data, where a transform is one path.
+// caller's data, where a transform is one path; and what each does with a value
+// that holds itself.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::common::at_path;
+use crate::common::{at_path, no_form, no_text, ring_value};
 use ${rustcrate}::core::helpers::{getp, ja, jo, setp, vfn};
-use ${rustcrate}::{Context, Entity, Feature, OutVal, ${Name}EntityBase, ${Name}Error, ${Name}SDK, Value};
+use ${rustcrate}::{test_sdk, Context, Entity, Feature, OutVal, ${Name}EntityBase, ${Name}Error, ${Name}SDK, Value};
 
-fn operate(client: &Rc<${Name}SDK>, op: &str, arg: Value, ctrl: Value) -> Option<Result<Rc<dyn Entity>, ${Name}Error>> {
+type Done = Result<Rc<dyn Entity>, ${Name}Error>;
+
+// None where no entity has the operation. \`before\` sees the entity first.
+fn operate(client: &Rc<${Name}SDK>, op: &str, before: &dyn Fn(&dyn Entity), arg: Value, ctrl: Value) -> Option<Done> {
     Some(match op {
 ${calls.join('\n')}
         _ => return None,
     })
+}
+
+fn entities(client: &Rc<${Name}SDK>, arg: &Value) -> Vec<Rc<dyn Entity>> {
+    vec![
+${entity.map((e: any) => `        client.${rustMethodName(e.name)}(arg.clone()),`).join('\n')}
+    ]
 }
 
 const SINGLE: [&str; 5] = ["load", "create", "update", "patch", "remove"];
@@ -104,6 +119,7 @@ const SINGLE: [&str; 5] = ["load", "create", "update", "patch", "remove"];
 struct Driver {
     ctx: Rc<RefCell<Option<Rc<Context>>>>,
     write: Rc<RefCell<bool>>,
+    by_id: bool,
 }
 
 impl Feature for Driver {
@@ -115,11 +131,20 @@ impl Feature for Driver {
     }
     fn pre_point(&mut self, ctx: &Rc<Context>) {
         let transform = jo(vec![("req", Value::str("\`reqdata\`")), ("res", Value::str("\`body.items\`"))]);
+        let named = |name: &str, orig: &str| ja(vec![jo(vec![("name", Value::str(name)), ("orig", Value::str(orig))])]);
+        // Its id in the path, and an argument in each other place.
+        let (parts, args) = if self.by_id {
+            let places = [("params", "id", "id"), ("query", "page", "Page"), ("header", "trace", "X-Trace"), ("cookie", "seen", "Seen")];
+            let args = places.iter().map(|(kind, name, orig)| (*kind, named(name, orig))).collect();
+            (vec![Value::str("a"), Value::str("{id}")], jo(args))
+        } else {
+            (vec![Value::str("a")], Value::empty_map())
+        };
         let point = jo(vec![
             ("method", Value::str(if "load" == ctx.op.borrow().name { "GET" } else { "POST" })),
-            ("parts", ja(vec![Value::str("a")])),
+            ("parts", ja(parts)),
             ("params", Value::empty_list()),
-            ("args", Value::empty_map()),
+            ("args", args),
             ("transform", transform),
         ]);
         ctx.out_set("point", OutVal::Val(point));
@@ -155,8 +180,12 @@ struct Driven {
     sent: Rc<RefCell<Vec<Value>>>,
 }
 
-// Its hooks are the test's alone, so that no feature of the project takes a part.
 fn driven(clean: bool) -> Driven {
+    driven_at(clean, false)
+}
+
+// Its hooks are the test's alone, so that no feature of the project takes a part.
+fn driven_at(clean: bool, by_id: bool) -> Driven {
     let sent = Rc::new(RefCell::new(Vec::new()));
     let seen = sent.clone();
     let fetch = vfn(move |args| {
@@ -180,7 +209,7 @@ fn driven(clean: bool) -> Driven {
     ]);
     let client = ${Name}SDK::new(at_path(&opts)).unwrap_or_else(|err| panic!("no client: {}", err.msg));
     let (ctx, write) = (Rc::new(RefCell::new(None)), Rc::new(RefCell::new(false)));
-    let driver = Driver { ctx: ctx.clone(), write: write.clone() };
+    let driver = Driver { ctx: ctx.clone(), write: write.clone(), by_id };
     *client.features.borrow_mut() = vec![Rc::new(RefCell::new(driver))];
     Driven { client, ctx, write, sent }
 }
@@ -189,7 +218,7 @@ impl Driven {
     // None where no entity has the operation.
     fn run(&self, op: &str, arg: Value, ctrl: Value) -> Option<(Rc<dyn Entity>, Rc<Context>)> {
         self.ctx.replace(None);
-        let done = operate(&self.client, op, arg, ctrl)?;
+        let done = operate(&self.client, op, &|_| {}, arg, ctrl)?;
         let ent = done.unwrap_or_else(|err| panic!("{}: {}", op, err.msg));
         let ctx = self.ctx.borrow().clone().expect("a hook of the operation");
         Some((ent, ctx))
@@ -241,6 +270,137 @@ fn an_explain_record_holds_data_of_its_own_with_clean_off_too() {
             change(&data);
         }
         assert_eq!(record(), ent.data(None), "clean {}: a change to the record reached the entity", clean);
+    }
+}
+
+// The entity's copy has a mark where the value meets itself.
+fn ends_there(val: &Value) -> bool {
+    matches!(getp(val, "self"), Value::Sentinel(mark) if "circular" == mark.tag)
+}
+
+// Maps that all hold one another, along more ways than a walk could take.
+fn linked(count: usize) -> Value {
+    let maps: Vec<Value> = (0..count).map(|_| Value::empty_map()).collect();
+    for map in &maps {
+        setp(map, "all", ja(maps.clone()));
+    }
+    maps[0].clone()
+}
+
+fn levels_of(val: &Value) -> usize {
+    match val {
+        Value::Map(_) => 1 + levels_of(&getp(val, "in")),
+        _ => 0,
+    }
+}
+
+#[test]
+fn a_value_that_holds_itself_an_entity_keeps_it() {
+    for ent in entities(&driven(true).client, &ring_value()) {
+        let name = ent.get_name();
+        assert!(ends_there(&ent.matchv(None)), "{}: the match an accessor starts", name);
+        for data in [true, false] {
+            let given = ring_value();
+            let held = |val: Option<&Value>| if data { ent.data(val) } else { ent.matchv(val) };
+            let handed = held(Some(&given));
+            assert!(ends_there(&handed), "{}, data {}: {:?}", name, data, handed);
+            setp(&handed, "mine", Value::Bool(true));
+            setp(&given, "late", Value::Bool(true));
+            let again = held(None);
+            assert!(ends_there(&again), "{}, data {}: {:?}", name, data, again);
+            for key in ["mine", "late"] {
+                assert!(getp(&again, key).is_noval(), "{}, data {}: a later change reached the entity", name, data);
+            }
+            match (&given, getp(&given, "self")) {
+                (Value::Map(map), Value::Map(held)) => assert!(Rc::ptr_eq(map, &held), "the given value was changed"),
+                _ => panic!("the given value was changed"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_value_that_holds_itself_a_call_that_would_send_it_is_refused_by_name() {
+    const ARG: &str = "request_param_encode";
+    let none = || Value::Noval;
+    let id = || ("id", Value::str("i1"));
+    let ring_id = || jo(vec![("id", ring_value())]);
+    for op in SINGLE {
+        let run = driven_at(true, true);
+        let refused = |what: &str, data: Value, mtch: Value, arg: Value, ctrl: Value, code: &str, said: String| {
+            let before = |ent: &dyn Entity| {
+                ent.data(Some(&data));
+                ent.matchv(Some(&mtch));
+            };
+            if let Some(done) = operate(&run.client, op, &before, arg, ctrl) {
+                let err = done.err().unwrap_or_else(|| panic!("{}, {}: no error", op, what));
+                assert!(code == err.code && err.msg.contains(&said), "{}, {}: {} {}", op, what, err.code, err.msg);
+            }
+        };
+        let (code, said) = match op {
+            "load" | "remove" => (ARG, no_text("more.self")),
+            _ => ("request_body_encode", no_form("more.self")),
+        };
+        refused("the call", none(), none(), jo(vec![id(), ("more", ring_value())]), none(), code, said);
+        refused("the path", none(), none(), ring_id(), none(), ARG, no_text("id.self"));
+        for name in ["page", "trace", "seen"] {
+            let arg = jo(vec![id(), (name, ring_value())]);
+            refused(name, none(), none(), arg, none(), ARG, no_text(&format!("{}.self", name)));
+        }
+        refused("the entity's data", ring_id(), none(), jo(vec![]), none(), ARG, no_text("id.self"));
+        refused("the entity's match", none(), ring_id(), jo(vec![]), none(), ARG, no_text("id.self"));
+        let ctrl = jo(vec![("headers", jo(vec![("x-a", ring_value())]))]);
+        refused("ctrl", none(), none(), jo(vec![id()]), ctrl, ARG, no_text("x-a.self"));
+        assert!(run.sent.borrow().is_empty(), "{}: a refused call went out", op);
+    }
+}
+
+#[test]
+fn a_value_that_holds_itself_a_call_that_does_not_send_it_succeeds() {
+    for op in SINGLE {
+        let run = driven_at(true, true);
+        let before = |ent: &dyn Entity| {
+            ent.data(Some(&ring_value()));
+            ent.matchv(Some(&ring_value()));
+        };
+        if let Some(done) = operate(&run.client, op, &before, jo(vec![("id", Value::str("i1"))]), Value::Noval) {
+            assert_eq!(None, done.err().map(|err| err.msg), "{}", op);
+            assert_eq!(1, run.sent.borrow().len(), "{}", op);
+        }
+    }
+}
+
+#[test]
+fn a_value_that_holds_itself_what_is_written_of_it_ends() {
+    for op in SINGLE {
+        let run = driven_at(true, true);
+        let explain = jo(vec![("mine", ring_value())]);
+        let arg = jo(vec![("id", Value::str("i1")), ("more", linked(40))]);
+        let ctrl = jo(vec![("explain", explain.clone())]);
+        if let Some(done) = operate(&run.client, op, &|_| {}, arg, ctrl) {
+            let err = done.err().unwrap_or_else(|| panic!("{}: no error", op));
+            let ctx = run.ctx.borrow().clone().expect("a hook of the operation");
+            for text in [format!("{:?}", err), format!("{:?}", explain), format!("{:?}", ctx)] {
+                assert!(text.contains("circular"), "{}: {}", op, text);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_value_that_holds_itself_200_levels_work_everywhere() {
+    let nested = (0..200).fold(Value::str("end"), |held, _| jo(vec![("in", held)]));
+    let deep = jo(vec![("id", Value::str("i1")), ("deep", nested)]);
+    let seed = jo(vec![("entity", jo(vec![("thing", jo(vec![("a", deep.clone())]))]))]);
+    for ent in entities(&test_sdk(seed, at_path(&Value::Noval)), &deep) {
+        for held in [ent.matchv(None), ent.matchv(Some(&deep)), ent.data(Some(&deep))] {
+            assert_eq!(200, levels_of(&getp(&held, "deep")), "{}", ent.get_name());
+        }
+    }
+    let run = driven(true);
+    if run.run("create", deep, Value::Noval).is_some() {
+        let body = getp(&ja(run.sent.borrow().clone()), "0").as_str().map(String::from).unwrap_or_default();
+        assert_eq!(200, body.matches("{\\"in\\":").count(), "the body");
     }
 }
 `)

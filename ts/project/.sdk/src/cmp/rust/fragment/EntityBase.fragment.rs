@@ -9,11 +9,11 @@ use std::rc::Rc;
 
 use crate::core::context::{Context, CtxSpec};
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::{get_bool, getp, setp, to_map};
+use crate::core::helpers::{get_bool, getp, jo, setp, to_map};
 use crate::core::sdk::ProjectNameSDK;
 use crate::core::types::{Entity, OutVal};
 use crate::core::utility_type::Utility;
-use crate::utility::voxgigstruct as vs;
+use crate::utility::ring::ring_copy;
 use crate::utility::voxgigstruct::Value;
 
 pub struct EntityBase {
@@ -33,26 +33,19 @@ impl EntityBase {
     // `active` is the one entity option; any other member of the accessor's
     // argument starts the match, so `client.Moon(planet_id_map)` names the parent.
     pub(crate) fn new(name: &str, client: &Rc<ProjectNameSDK>, entarg: Value) -> EntityBase {
-        let entopts = Value::empty_map();
-        let start = Value::empty_map();
-        if let Value::Map(m) = &entarg {
-            for (k, v) in m.borrow().iter() {
-                setp(if k.as_str() == "active" { &entopts } else { &start }, k, v.clone());
-            }
-        }
-        if get_bool(&entopts, "active").is_none() {
-            setp(&entopts, "active", Value::Bool(true));
-        } else if get_bool(&entopts, "active") != Some(false) {
-            setp(&entopts, "active", Value::Bool(true));
+        let mtch = own_map(&entarg);
+        let active = Some(false) != get_bool(&mtch, "active");
+        if let Value::Map(m) = &mtch {
+            m.borrow_mut().shift_remove("active");
         }
 
         EntityBase {
             name: name.to_string(),
             client: client.clone(),
             utility: client.get_utility(),
-            entopts,
+            entopts: jo(vec![("active", Value::Bool(active))]),
             data: RefCell::new(Value::empty_map()),
-            mtch: RefCell::new(vs::clone(&start)),
+            mtch: RefCell::new(mtch),
             entctx: RefCell::new(None),
             deleted: RefCell::new(false),
             binary_info: Default::default(),
@@ -88,29 +81,25 @@ impl EntityBase {
     pub(crate) fn data(&self, args: Option<&Value>) -> Value {
         if let Some(arg) = args {
             if !arg.is_noval() && !arg.is_null() {
-                *self.data.borrow_mut() = vs::clone(arg);
+                *self.data.borrow_mut() = ring_copy(arg);
                 self.utility.feature_hook(&self.ent_ctx(), "SetData");
             }
         }
 
         self.utility.feature_hook(&self.ent_ctx(), "GetData");
-        vs::clone(&self.data.borrow())
+        ring_copy(&self.data.borrow())
     }
 
     pub(crate) fn matchv(&self, args: Option<&Value>) -> Value {
         if let Some(arg) = args {
             if !arg.is_noval() && !arg.is_null() {
-                let cloned = to_map(&vs::clone(arg));
-                *self.mtch.borrow_mut() = match cloned {
-                    Value::Map(m) => Value::Map(m),
-                    _ => Value::empty_map(),
-                };
+                *self.mtch.borrow_mut() = own_map(arg);
                 self.utility.feature_hook(&self.ent_ctx(), "SetMatch");
             }
         }
 
         self.utility.feature_hook(&self.ent_ctx(), "GetMatch");
-        vs::clone(&self.mtch.borrow())
+        ring_copy(&self.mtch.borrow())
     }
 
     pub(crate) fn ent_ctx(&self) -> Rc<Context> {
@@ -312,6 +301,13 @@ impl EntityBase {
         }
 
         self.utility.done(&ctx).map(stream_items)
+    }
+}
+
+fn own_map(given: &Value) -> Value {
+    match given {
+        Value::Map(_) => ring_copy(given),
+        _ => Value::empty_map(),
     }
 }
 

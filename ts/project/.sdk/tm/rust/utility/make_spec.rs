@@ -8,7 +8,7 @@ use crate::core::spec::Spec;
 use crate::core::types::OutVal;
 use crate::utility::option::{allow_text, allows, entry, option, path, DERIVED};
 use crate::utility::origin::server_url;
-use crate::utility::param::list_items;
+use crate::utility::param::{circular_arg, list_items};
 use crate::utility::prepare_headers::{config_sets, credential_names, placed};
 use crate::utility::voxgigstruct::Value;
 
@@ -55,6 +55,7 @@ pub fn make_spec_util(ctx: &Rc<Context>) -> Result<Rc<RefCell<Spec>>, ProjectNam
     spec.borrow_mut().params = params;
     let query = crate::utility::prepare_query::prepare_query_util(ctx);
     spec.borrow_mut().query = query;
+    circular_arg(ctx)?;
     let headers = crate::utility::prepare_headers::prepare_headers_util(ctx);
 
     // A call's accept names one declared response type, and wins over the client's.

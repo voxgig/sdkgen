@@ -9,6 +9,7 @@ use crate::core::spec::Spec;
 use crate::utility::binary::{wire_text, Lifted};
 use crate::utility::media::{is_raw_request, RAW_BODY};
 use crate::utility::option::{entry, path, walk};
+use crate::utility::ring::{ring_cut, ring_mark};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -408,6 +409,7 @@ fn snapshot(
             }
         }
         Value::Func(_) => Value::Noval,
+        Value::Sentinel(_) if ring_mark(val) => Value::str(CIRCULAR),
         Value::Bool(_) | Value::Num(_) | Value::Sentinel(_) => {
             if sensitive_key(cfg, key) {
                 Value::str(cfg.mask.clone())
@@ -479,7 +481,7 @@ fn clean_with(cfg: &CleanConfig, bin: Option<&BinaryBody>, val: &Value) -> Value
     }
     match val {
         Value::Str(s) => Value::str(clean_string(cfg, s)),
-        _ => snapshot(cfg, bin, val, None, 0, &mut Vec::new()),
+        _ => snapshot(cfg, bin, &ring_cut(val), None, 0, &mut Vec::new()),
     }
 }
 

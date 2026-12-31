@@ -12,6 +12,7 @@ use crate::utility::option::{
     OptionDerived,
 };
 use crate::utility::prepare_headers::drop_headers;
+use crate::utility::ring::ring_at;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -26,8 +27,6 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
         _ => Value::empty_map(),
     };
 
-    let mut opts = vs::clone(&options);
-
     let config = ctx.config.borrow().clone();
     let cfgopts = match to_map(&getp(&config, "options")) {
         Value::Map(m) => Value::Map(m),
@@ -37,6 +36,12 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
         Value::Str(s) if !s.is_empty() => s,
         _ => "SDK".to_string(),
     };
+
+    if let Some(at) = ring_at(&options) {
+        return Err(ctx.make_error("options_invalid",
+            &format!("{}: the {} option is a circular reference", sdkname, at)));
+    }
+    let mut opts = vs::clone(&options);
 
     let optspec = crate::core::schema::optspec();
 

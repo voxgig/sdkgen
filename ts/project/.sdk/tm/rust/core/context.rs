@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use crate::core::control::{Control, Transfer};
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::{get_bool, get_str, getp, getpath, jo, rand_int, to_map};
+use crate::core::helpers::{get_bool, get_str, getp, getpath, jo, rand_int};
 use crate::core::operation::Operation;
 use crate::core::response::Response;
 use crate::core::result::SdkResult;
@@ -14,6 +14,7 @@ use crate::core::spec::Spec;
 use crate::core::types::{Entity, OutVal};
 use crate::core::utility_type::Utility;
 use crate::utility::binary::{BodyPlan, Lifted, Sources};
+use crate::utility::ring::{ring_at, ring_copy, ring_cut};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -109,6 +110,8 @@ pub struct Context {
     pub reqdata: RefCell<Value>,
     pub mtch: RefCell<Value>,
     pub reqmatch: RefCell<Value>,
+    // One of these maps held itself, and is a cut copy.
+    pub(crate) circular: bool,
     pub entity: RefCell<Option<Weak<dyn Entity>>>,
     pub shared: RefCell<Value>,
     // The sources the call passed, until the lift takes them.
@@ -153,7 +156,7 @@ impl Context {
                 c.actor = a;
             }
             if let Value::Map(_) = getp(cm, "paging") {
-                c.paging = getp(cm, "paging");
+                c.paging = ring_cut(&getp(cm, "paging"));
             }
             let transfer = getp(cm, "transfer");
             if let Value::Map(_) = transfer {
@@ -169,7 +172,7 @@ impl Context {
                 c.accept = Some(a);
             }
             if let Value::Map(_) = getp(cm, "headers") {
-                c.headers = getp(cm, "headers");
+                c.headers = ring_cut(&getp(cm, "headers"));
             }
             Rc::new(RefCell::new(c))
         } else if let Some(co) = ctxspec.ctrl_obj {
@@ -206,6 +209,7 @@ impl Context {
             .unwrap_or(Value::Noval);
         let options = ctxspec
             .options
+            .map(|given| ring_cut(&given))
             .or_else(|| basectx.map(|b| b.options.borrow().clone()))
             .unwrap_or(Value::Noval);
         let optable = basectx.and_then(|b| b.optable.borrow().clone());
@@ -238,22 +242,19 @@ impl Context {
             .unwrap_or_else(|| Rc::new(RefCell::new(HashMap::new())));
 
         // Data maps (never inherited).
-        let data = match ctxspec.data.map(|d| to_map(&d)) {
-            Some(Value::Map(m)) => Value::Map(m),
+        let mut circular = false;
+        let mut cut = |given: Option<Value>| match given {
+            Some(map @ Value::Map(_)) if ring_at(&map).is_some() => {
+                circular = true;
+                ring_copy(&map)
+            }
+            Some(map @ Value::Map(_)) => map,
             _ => Value::empty_map(),
         };
-        let reqdata = match ctxspec.reqdata.map(|d| to_map(&d)) {
-            Some(Value::Map(m)) => Value::Map(m),
-            _ => Value::empty_map(),
-        };
-        let mtch = match ctxspec.mtch.map(|d| to_map(&d)) {
-            Some(Value::Map(m)) => Value::Map(m),
-            _ => Value::empty_map(),
-        };
-        let reqmatch = match ctxspec.reqmatch.map(|d| to_map(&d)) {
-            Some(Value::Map(m)) => Value::Map(m),
-            _ => Value::empty_map(),
-        };
+        let data = cut(ctxspec.data);
+        let reqdata = cut(ctxspec.reqdata);
+        let mtch = cut(ctxspec.mtch);
+        let reqmatch = cut(ctxspec.reqmatch);
 
         // Point / Spec / Result / Response: fall back to base.
         let point = ctxspec
@@ -301,6 +302,7 @@ impl Context {
             reqdata: RefCell::new(reqdata),
             mtch: RefCell::new(mtch),
             reqmatch: RefCell::new(reqmatch),
+            circular,
             entity: RefCell::new(entity),
             shared: RefCell::new(shared),
             passed: RefCell::new(ctxspec.sources.unwrap_or_default()),

@@ -6,6 +6,8 @@ use crate::core::error::ProjectNameError;
 use crate::core::helpers::{jo, setp};
 use crate::core::result::SdkResult;
 use crate::core::spec::Spec;
+use crate::utility::param::circular_arg;
+use crate::utility::prepare_body::circular_body;
 use crate::utility::prepare_headers::{drop_headers, own_names, placed};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
@@ -21,6 +23,8 @@ pub fn make_fetch_def_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError>
     }
 
     spec.borrow_mut().step = "prepare".to_string();
+    circular_arg(ctx)?;
+    circular_body(ctx, &spec.borrow().body)?;
 
     let url = crate::utility::make_url::make_url_util(ctx)?;
 
