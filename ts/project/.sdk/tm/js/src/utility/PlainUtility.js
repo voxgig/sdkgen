@@ -1,6 +1,7 @@
 
 const { isSource } = require('./BinaryUtility')
 const { isForm, isRawValue } = require('./MediaUtility')
+const { LOOP, ringAt } = require('./RingUtility')
 const { islist, ismap, isnode, items: itemsOf } = require('./StructUtility')
 
 
@@ -10,15 +11,11 @@ const BYTES = ['Uint8Array', 'Uint8ClampedArray', 'DataView']
 // What a promise, a fetch response and an open file give their content by.
 const OPAQUE = ['then', 'arrayBuffer', 'readFile']
 
-// Stands where a value holds itself, so that no later walk runs on and on.
-class Loop { }
-const LOOP = new Loop()
-
 // The forms of one value by the name it stands under, which a toJSON is given.
 class Named extends Map { }
 
 
-/** @typedef {{ forms: Map<any, any>, loops: number, own: boolean, text: ((val: any) => any) | undefined, root: any }} Walk */
+/** @typedef {{ forms: Map<any, any>, loops: number, own: boolean, text: ((val: any) => any) | undefined, root: any, mark: any }} Walk */
 /** @typedef {{ path: string[], kind: string }} Formless */
 
 
@@ -132,6 +129,16 @@ function bodyForm(val) {
 }
 
 
+// What is written of a value for a reader: one that holds itself ends there.
+/**
+ * @param {any} val
+ * @returns {any}
+ */
+function endedForm(val) {
+  return null == ringAt(val, isnode) ? val : plainIn(val, { ...newWalk(), mark: '[circular]' })
+}
+
+
 // The forms hold what a walk has reached: the loop until a form is known, and
 // from then on where that form holds a loop, so what the walk gives never
 // outgrows what it was given. It is JSON's own until the walk leaves a value
@@ -142,7 +149,7 @@ function bodyForm(val) {
  * @returns {Walk}
  */
 function newWalk(text, root) {
-  return { forms: new Map([[LOOP, LOOP]]), loops: 0, own: true, text, root }
+  return { forms: new Map([[LOOP, LOOP]]), loops: 0, own: true, text, root, mark: LOOP }
 }
 
 
@@ -168,6 +175,7 @@ function plainIn(val, walk, name = '') {
   if (LOOP === met) {
     walk.loops++
     walk.own = false
+    return walk.mark
   }
   if (undefined !== met && !(met instanceof Named)) {
     return met
@@ -270,12 +278,16 @@ function isEntity(val) {
 
 
 /**
- * An entity's own JSON names the entity too, which no API declares.
+ * An entity's own JSON names the entity too, which no API declares, and ends
+ * where its data holds itself, which a request has to refuse.
  * @param {any} val
  * @param {string} name
  * @returns {any}
  */
 function jsonOf(val, name) {
+  if (isEntity(val) && null != ringAt(val._data, isnode)) {
+    return val._data
+  }
   const json = val.toJSON(name)
   if (null == json?.['voxgig$entity']) {
     return json
@@ -683,6 +695,7 @@ function formless(val, path, strict = false) {
 module.exports = {
   bodyForm,
   directArgs,
+  endedForm,
   formData,
   hasText,
   headerMap,

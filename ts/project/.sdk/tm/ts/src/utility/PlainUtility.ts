@@ -1,6 +1,7 @@
 
 import { isSource } from './BinaryUtility'
 import { isForm, isRawValue } from './MediaUtility'
+import { LOOP, ringAt } from './RingUtility'
 import { islist, ismap, isnode, items as itemsOf } from './StructUtility'
 
 
@@ -10,16 +11,12 @@ const BYTES = ['Uint8Array', 'Uint8ClampedArray', 'DataView']
 // What a promise, a fetch response and an open file give their content by.
 const OPAQUE = ['then', 'arrayBuffer', 'readFile']
 
-// Stands where a value holds itself, so that no later walk runs on and on.
-class Loop { }
-const LOOP = new Loop()
-
 // The forms of one value by the name it stands under, which a toJSON is given.
 class Named extends Map<string, any> { }
 
 
 type OwnText = (val: any) => any
-type Walk = { forms: Map<any, any>, loops: number, own: boolean, text?: OwnText, root?: any }
+type Walk = { forms: Map<any, any>, loops: number, own: boolean, text?: OwnText, root?: any, mark: any }
 type Formless = { path: string[], kind: string }
 
 
@@ -93,12 +90,18 @@ function bodyForm(val: any): any {
 }
 
 
+// What is written of a value for a reader: one that holds itself ends there.
+function endedForm(val: any): any {
+  return null == ringAt(val, isnode) ? val : plainIn(val, { ...newWalk(), mark: '[circular]' })
+}
+
+
 // The forms hold what a walk has reached: the loop until a form is known, and
 // from then on where that form holds a loop, so what the walk gives never
 // outgrows what it was given. It is JSON's own until the walk leaves a value
 // that JSON.stringify would not write as jsonBody does.
 function newWalk(text?: OwnText, root?: any): Walk {
-  return { forms: new Map([[LOOP, LOOP]]), loops: 0, own: true, text, root }
+  return { forms: new Map([[LOOP, LOOP]]), loops: 0, own: true, text, root, mark: LOOP }
 }
 
 
@@ -118,6 +121,7 @@ function plainIn(val: any, walk: Walk, name: string = ''): any {
   if (LOOP === met) {
     walk.loops++
     walk.own = false
+    return walk.mark
   }
   if (undefined !== met && !(met instanceof Named)) {
     return met
@@ -199,8 +203,12 @@ function isEntity(val: any): boolean {
 }
 
 
-// An entity's own JSON names the entity too, which no API declares.
+// An entity's own JSON names the entity too, which no API declares, and ends
+// where its data holds itself, which a request has to refuse.
 function jsonOf(val: any, name: string): any {
+  if (isEntity(val) && null != ringAt(val._data, isnode)) {
+    return val._data
+  }
   const json = val.toJSON(name)
   if (null == json?.['voxgig$entity']) {
     return json
@@ -495,6 +503,7 @@ function formless(val: any, path: string[], strict = false): Formless | undefine
 export {
   bodyForm,
   directArgs,
+  endedForm,
   formData,
   hasText,
   headerMap,

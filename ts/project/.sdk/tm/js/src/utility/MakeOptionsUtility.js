@@ -9,6 +9,7 @@ const {
 } = require('./OptionUtility')
 const { nameMap, sentForm } = require('./PlainUtility')
 const { dropHeaders } = require('./PrepareHeadersUtility')
+const { ringAt } = require('./RingUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 /** @typedef {InstanceType<typeof import('./StructUtility').StructUtility>} StructUtility */
@@ -45,7 +46,12 @@ function makeOptions(ctx) {
   const setprop = struct.setprop
   const validate = struct.validate
 
+  let config = ctx.config || {}
+  let cfgopts = config.options || {}
+  const sdkname = config?.main?.name || 'SDK'
+
   const given = options || {}
+  refuseCircular(ctx, sdkname, given)
   let opts = struct.clone(given)
   for (const id of NAMED) {
     const map = sentForm(nameMap(read(given, id)))
@@ -53,10 +59,7 @@ function makeOptions(ctx) {
       place(opts, OPTION[id]?.path ?? id, map)
     }
   }
-
-  let config = ctx.config || {}
-  let cfgopts = config.options || {}
-  const sdkname = config?.main?.name || 'SDK'
+  refuseCircular(ctx, sdkname, opts)
 
   // Registered BEFORE validation, so refusing a mistyped credential is clean too.
   /** @type {Record<string, any>} */
@@ -309,6 +312,19 @@ function makeOptions(ctx) {
   })
 
   return opts
+}
+
+
+/**
+ * @param {Context} ctx
+ * @param {string} sdkname
+ * @param {any} opts
+ */
+function refuseCircular(ctx, sdkname, opts) {
+  const at = ringAt(opts)
+  if (null != at) {
+    throw ctx.error('options_invalid', sdkname + ': the ' + at + ' option is a circular reference')
+  }
 }
 
 

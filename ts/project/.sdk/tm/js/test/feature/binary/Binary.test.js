@@ -1439,6 +1439,24 @@ describe('binary: resume', { skip: SKIP || lacking('resume', READ) }, () => {
       deepStrictEqual(partials(dir), [])
     })
 
+    add('a token leaves out what of the match holds itself', async () => {
+      plan.cuts = [5000]
+      const ring = {}
+      ring.self = ring
+      const ringed = (opts) => {
+        const { ent, h } = handle(client(base, opts), read)
+        ent.match({ ...ent.match(), ring })
+        return h
+      }
+      const file = Path.join(tmpdir(), 'r.bin')
+      const first = ringed({ attempts: 1 })
+      await refused(first.save(file, { keepPartial: true }))
+      const token = first.token()
+      ok(!Object.hasOwn(token.match, 'ring'))
+      await ringed().save(file, { resume: token })
+      deepStrictEqual(Fs.readFileSync(file), version(1))
+    })
+
     if (has('stream')) {
       add('stream() is not resumed: a cut stream fails once', async () => {
         plan.cuts = [1000]

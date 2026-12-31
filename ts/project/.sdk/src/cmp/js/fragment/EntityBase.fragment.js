@@ -1,12 +1,20 @@
 
 const { inspect } = require('node:util')
 const { sourceIn } = require('./utility/BinaryUtility')
-const { sentForm } = require('./utility/PlainUtility')
+const { endedForm, hasText, sentForm } = require('./utility/PlainUtility')
+const { isBare, ownCopy, ringAt, ringCopy } = require('./utility/RingUtility')
 
 
-// A copy describes a file source, which a call has to refuse.
-function matchCopy(struct, match) {
-  return null == sourceIn(match) ? struct.clone(match) : match
+// A copy describes a file source, which a call has to refuse. The form that is
+// sent ends where a value holds itself, which the match keeps.
+function matchCopy(match, clone) {
+  const sent = sentForm(match, match)
+  if (null != sourceIn(sent)) {
+    return sent
+  }
+  const bare = (val) => match === val ||
+    (isBare(val) && 'function' !== typeof val.toJSON && !hasText(val))
+  return null == ringAt(match) ? ownCopy(sent, clone) : ringCopy(match, (val) => bare(val) ? val : sentForm(val))
 }
 
 
@@ -27,17 +35,9 @@ class ProjectNameEntityBase {
   // `active` is the one entity option; any other member of the accessor's
   // argument starts the match, so `client.Moon({ planet_id })` names the parent.
   constructor(client, entarg) {
-    const entopts = {}
-    const match = {}
-    for (const [key, val] of Object.entries(entarg || {})) {
-      if ('active' === key) {
-        entopts[key] = val
-      }
-      else {
-        match[key] = val
-      }
-    }
-    entopts.active = false !== entopts.active
+    const match = matchCopy(null == ringAt(entarg) ? { ...entarg } : entarg, client._rootctx.utility.struct.clone)
+    const entopts = { active: false !== match.active }
+    delete match.active
 
     this._client = client
     this._entopts = entopts
@@ -45,7 +45,7 @@ class ProjectNameEntityBase {
     this._utility = client._rootctx.utility
     this._data = {}
     this._deleted = false
-    this._match = matchCopy(this._utility.struct, sentForm(match))
+    this._match = match
 
     const makeContext = this._utility.makeContext
 
@@ -84,14 +84,13 @@ class ProjectNameEntityBase {
 
   data(data) {
     this._absorb(data)
-    return this._utility.struct.clone(this._data)
+    return ownCopy(this._data, this._utility.struct.clone)
   }
 
 
   // data() without the copy it hands back, for a listed record: makeResult
   // keeps the entity, not the copy.
   _absorb(data) {
-    const struct = this._utility.struct
     const featureHook = this._utility.featureHook
 
     if (null != data) {
@@ -102,7 +101,7 @@ class ProjectNameEntityBase {
           'data() in "' + stray + '": a record never holds one. Send it with the operation ' +
           'that declares the field, or with entity.binary(slot).put().')
       }
-      this._data = struct.clone(data)
+      this._data = ownCopy(data, this._utility.struct.clone)
       featureHook(this._entctx, 'SetData')
     }
 
@@ -111,18 +110,16 @@ class ProjectNameEntityBase {
 
 
   match(match) {
-    const struct = this._utility.struct
+    const clone = this._utility.struct.clone
     const featureHook = this._utility.featureHook
 
     if (null != match) {
-      this._match = matchCopy(struct, sentForm(match, match))
+      this._match = matchCopy(match, clone)
       featureHook(this._entctx, 'SetMatch')
     }
 
     featureHook(this._entctx, 'GetMatch')
-    let out = struct.clone(this._match)
-
-    return out
+    return ownCopy(this._match, clone)
   }
 
 
@@ -260,12 +257,12 @@ class ProjectNameEntityBase {
   // `entity$` on its own entities to hold the canon, so an SDK record fed
   // into `entize` silently overwrote it and produced entities claiming a
   // canon that does not exist: no error, just wrong entities.
-    return struct.merge([{}, struct.getdef(this._data, {}), { 'voxgig$entity': this.Name }])
+    return struct.merge([{}, endedForm(struct.getdef(this._data, {})), { 'voxgig$entity': this.Name }])
   }
 
 
   toString() {
-    return this.Name + ' ' + this._utility.struct.jsonify(this._data)
+    return this.Name + ' ' + this._utility.struct.jsonify(endedForm(this._data))
   }
 
 
@@ -275,10 +272,7 @@ class ProjectNameEntityBase {
 
 
   _unexpected(ctx, err) {
-    const clean = this._utility.clean
-    const struct = this._utility.struct
-
-    const clone = struct.clone
+    const { clean, struct } = this._utility
     const merge = struct.merge
 
     const ctrl = ctx.ctrl
@@ -290,7 +284,7 @@ class ProjectNameEntityBase {
 
       if (null != ctx.result && null != ctx.result.err) {
         ctrl.explain.err = clean(ctx, merge([
-          clone({ err: ctx.result.err }).err,
+          ownCopy({ err: ctx.result.err }, struct.clone).err,
           {
             message: ctx.result.err.message,
             stack: ctx.result.err.stack,
@@ -298,7 +292,7 @@ class ProjectNameEntityBase {
       }
 
       const cleanerr = clean(ctx, merge([
-        clone({ err }).err,
+        ownCopy({ err }, struct.clone).err,
         {
           message: err.message,
           stack: err.stack,

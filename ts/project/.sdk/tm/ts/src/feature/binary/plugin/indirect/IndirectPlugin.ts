@@ -18,6 +18,7 @@ import { nameMap } from '../../../../utility/PlainUtility'
 import { dropHeaders } from '../../../../utility/PrepareHeadersUtility'
 import { randomHex } from '../../../../utility/RandomUtility'
 import { answerDetail } from '../../../../utility/ResultBodyUtility'
+import { ownCopy } from '../../../../utility/RingUtility'
 import {
   cancelBody, linkRefusal, numericOption, registerCapability, registerLocation, registerStated,
 } from '../../../../utility/TransferUtility'
@@ -256,10 +257,9 @@ class LinkCall {
     }
     const { op, action } = link.fact.complete
     const ctx = entity._entctx
-    const { clone } = entity._utility.struct
     const told = entity.make()
-    told._data = clone(entity._data)
-    told._match = clone(entity._match)
+    told._data = ownCopy(entity._data)
+    told._match = ownCopy(entity._match)
 
     const { accept: _accept, explain: _explain, progress: _progress, ...passed } = ctrl || {}
     if (null != passed.headers) {

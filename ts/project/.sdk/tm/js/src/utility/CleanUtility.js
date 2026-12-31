@@ -2,6 +2,7 @@
 const { OPTION, OPTSPEC } = require('../Schema')
 
 const { RAW_BODY, headerValue, isBinaryResponse, isStream } = require('./MediaUtility')
+const { LOOP } = require('./RingUtility')
 const { getpath } = require('./StructUtility')
 
 /** @typedef {{ live: any[], type?: string, sized: boolean }} BinaryBody */
@@ -11,6 +12,9 @@ const { getpath } = require('./StructUtility')
 /** @typedef {{ urls: string[], inner: number[], alone: Set<string> }} Links */
 /** @typedef {{ active: boolean, keys: string[], values: string[], mask: string, hint: number, min: number, links?: Links }} CleanConfig */
 /** @typedef {{ from: number, to: number, clear: string }} Span */
+// What a copy does not enter: the values it is within, and each it cut short, as
+// the ways through many that all hold one another are countless.
+/** @typedef {{ held: Set<any>, cuts: number }} Seen */
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 
 
@@ -689,7 +693,7 @@ function describeBinary(val, bins) {
  * @param {any} val
  * @param {any} key
  * @param {number} depth
- * @param {any[]} seen
+ * @param {Seen} seen
  * @returns {any}
  */
 function snapshot(cfg, bin, val, key, depth, seen) {
@@ -714,7 +718,11 @@ function snapshot(cfg, bin, val, key, depth, seen) {
     return sensitiveKey(cfg, key) ? cfg.mask : val
   }
 
-  if (MAXDEPTH <= depth || seen.includes(val)) {
+  if (MAXDEPTH <= depth || LOOP === val) {
+    return CIRCULAR
+  }
+  if (seen.held.has(val)) {
+    seen.cuts++
     return CIRCULAR
   }
 
@@ -727,7 +735,8 @@ function snapshot(cfg, bin, val, key, depth, seen) {
     return desc
   }
 
-  seen.push(val)
+  const { cuts } = seen
+  seen.held.add(val)
   try {
     if (Array.isArray(val)) {
       const out = []
@@ -759,7 +768,9 @@ function snapshot(cfg, bin, val, key, depth, seen) {
     return plain(cfg, bin, val, depth, seen)
   }
   finally {
-    seen.pop()
+    if (cuts === seen.cuts) {
+      seen.held.delete(val)
+    }
   }
 }
 
@@ -769,7 +780,7 @@ function snapshot(cfg, bin, val, key, depth, seen) {
  * @param {BinaryBody[]} bin
  * @param {any} val
  * @param {number} depth
- * @param {any[]} seen
+ * @param {Seen} seen
  * @returns {any}
  */
 function plain(cfg, bin, val, depth, seen) {
@@ -834,7 +845,7 @@ function clean(ctx, val) {
         v = sensitiveKey(cfg, k) ? maskValue(cfg, v) : cleanString(cfg, v)
       }
       else if (null != v && 'object' === typeof v) {
-        v = snapshot(cfg, bin, v, k, 1, [])
+        v = snapshot(cfg, bin, v, k, 1, { held: new Set(), cuts: 0 })
       }
       const name = cleanString(cfg, k)
       if (name !== k) {
@@ -845,7 +856,7 @@ function clean(ctx, val) {
     return val
   }
 
-  return snapshot(cfg, bin, val, undefined, 0, [])
+  return snapshot(cfg, bin, val, undefined, 0, { held: new Set(), cuts: 0 })
 }
 
 

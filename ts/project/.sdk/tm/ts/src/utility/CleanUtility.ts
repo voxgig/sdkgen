@@ -3,6 +3,7 @@ import { Context } from '../types'
 import { OPTION, OPTSPEC } from '../Schema'
 
 import { RAW_BODY, headerValue, isBinaryResponse, isStream } from './MediaUtility'
+import { LOOP } from './RingUtility'
 import { getpath } from './StructUtility'
 
 
@@ -535,10 +536,15 @@ function describeBinary(val: any, bins: BinaryBody[]): any {
 }
 
 
+// What a copy does not enter: the values it is within, and each it cut short, as
+// the ways through many that all hold one another are countless.
+type Seen = { held: Set<any>, cuts: number }
+
+
 // A masked plain-data copy: toJSON honoured, functions dropped, cycles cut,
 // and nothing shared with the live value, whose spec must stay raw.
 function snapshot(
-  cfg: CleanConfig, bin: BinaryBody[], val: any, key: any, depth: number, seen: any[]
+  cfg: CleanConfig, bin: BinaryBody[], val: any, key: any, depth: number, seen: Seen
 ): any {
   if (null == val) {
     return val
@@ -561,7 +567,11 @@ function snapshot(
     return sensitiveKey(cfg, key) ? cfg.mask : val
   }
 
-  if (MAXDEPTH <= depth || seen.includes(val)) {
+  if (MAXDEPTH <= depth || LOOP === val) {
+    return CIRCULAR
+  }
+  if (seen.held.has(val)) {
+    seen.cuts++
     return CIRCULAR
   }
 
@@ -574,7 +584,8 @@ function snapshot(
     return desc
   }
 
-  seen.push(val)
+  const { cuts } = seen
+  seen.held.add(val)
   try {
     if (Array.isArray(val)) {
       const out: any[] = []
@@ -605,13 +616,15 @@ function snapshot(
     return plain(cfg, bin, val, depth, seen)
   }
   finally {
-    seen.pop()
+    if (cuts === seen.cuts) {
+      seen.held.delete(val)
+    }
   }
 }
 
 
 function plain(
-  cfg: CleanConfig, bin: BinaryBody[], val: any, depth: number, seen: any[]
+  cfg: CleanConfig, bin: BinaryBody[], val: any, depth: number, seen: Seen
 ): any {
   const out: any = {}
   for (const k of Object.keys(val)) {
@@ -660,7 +673,7 @@ function clean(ctx: Partial<Context>, val: any): any {
         v = sensitiveKey(cfg, k) ? maskValue(cfg, v) : cleanString(cfg, v)
       }
       else if (null != v && 'object' === typeof v) {
-        v = snapshot(cfg, bin, v, k, 1, [])
+        v = snapshot(cfg, bin, v, k, 1, { held: new Set(), cuts: 0 })
       }
       const name = cleanString(cfg, k)
       if (name !== k) {
@@ -671,7 +684,7 @@ function clean(ctx: Partial<Context>, val: any): any {
     return val
   }
 
-  return snapshot(cfg, bin, val, undefined, 0, [])
+  return snapshot(cfg, bin, val, undefined, 0, { held: new Set(), cuts: 0 })
 }
 
 

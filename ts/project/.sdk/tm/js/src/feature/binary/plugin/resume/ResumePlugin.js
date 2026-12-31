@@ -2,6 +2,7 @@ const {
   answeredFile, bodyFailure, capabilityForms, contentCoding, contentRange, numericOption,
 } = require('../../../../utility/TransferUtility')
 const { featurePath } = require('../../../../utility/OptionUtility')
+const { ringAt } = require('../../../../utility/RingUtility')
 
 
 const ATTEMPTS = 5
@@ -39,6 +40,12 @@ function sorted(value) {
 }
 
 
+// A match as a token holds it, without what holds itself, which no call sends.
+function sendable(match) {
+  return Object.fromEntries(Object.entries(match || {}).filter(([, val]) => null == ringAt(val)))
+}
+
+
 function invalid(ctx, why) {
   return ctx.error('binary_resume_invalid', 'The resume token does not fit this download: ' + why + '.')
 }
@@ -72,7 +79,8 @@ function check(ctx, token, call) {
     throw invalid(ctx, 'it is for another entity or slot')
   }
   // The token an error carries is a cleaned copy, its match too.
-  const matches = [call.match || {}, ctx.utility.clean(ctx, call.match || {})].map(sorted)
+  const match = sendable(call.match)
+  const matches = [match, ctx.utility.clean(ctx, match)].map(sorted)
   if (!matches.includes(sorted(token.match || {}))) {
     throw invalid(ctx, 'it is for another record')
   }
@@ -131,7 +139,7 @@ async function receive(feature, env, ctx, response,
     if (keep) {
       await out.keep()
       const token = {
-        binary$: 'resume', entity: owner?.name, match: JSON.parse(JSON.stringify(ctx.match || {})),
+        binary$: 'resume', entity: owner?.name, match: JSON.parse(JSON.stringify(sendable(ctx.match))),
         slot: transfer.slot, part: out.part, offset, size: total, etag, sha256: out.sha256(),
         ...(null == owner?._url ? {} : { url: owner._url }),
       }

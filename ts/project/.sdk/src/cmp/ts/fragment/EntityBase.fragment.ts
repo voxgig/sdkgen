@@ -10,16 +10,24 @@ import {
 } from './utility/Utility'
 
 import { sourceIn } from './utility/BinaryUtility'
-import { sentForm } from './utility/PlainUtility'
+import { endedForm, hasText, sentForm } from './utility/PlainUtility'
+import { isBare, ownCopy, ringAt, ringCopy } from './utility/RingUtility'
 
 import type {
   Context,
 } from './types'
 
 
-// A copy describes a file source, which a call has to refuse.
-function matchCopy(struct: any, match: any): any {
-  return null == sourceIn(match) ? struct.clone(match) : match
+// A copy describes a file source, which a call has to refuse. The form that is
+// sent ends where a value holds itself, which the match keeps.
+function matchCopy(match: any, clone: (val: any) => any): any {
+  const sent = sentForm(match, match)
+  if (null != sourceIn(sent)) {
+    return sent
+  }
+  const bare = (val: any) => match === val ||
+    (isBare(val) && 'function' !== typeof val.toJSON && !hasText(val))
+  return null == ringAt(match) ? ownCopy(sent, clone) : ringCopy(match, (val) => bare(val) ? val : sentForm(val))
 }
 
 
@@ -44,24 +52,16 @@ class ProjectNameEntityBase<D = any, M = Partial<D>> {
   // `active` is the one entity option; any other member of the accessor's
   // argument starts the match, so `client.Moon({ planet_id })` names the parent.
   constructor(client: ProjectNameSDK, entarg: any) {
-    const entopts: any = {}
-    const match: any = {}
-    for (const [key, val] of Object.entries(entarg || {})) {
-      if ('active' === key) {
-        entopts[key] = val
-      }
-      else {
-        match[key] = val
-      }
-    }
-    entopts.active = false !== entopts.active
+    const match = matchCopy(null == ringAt(entarg) ? { ...entarg } : entarg, client._rootctx.utility.struct.clone)
+    const entopts: any = { active: false !== match.active }
+    delete match.active
 
     this._client = client
     this._entopts = entopts
     // The client's own utility, as every context of the client holds it.
     this._utility = client._rootctx.utility
     this._data = {}
-    this._match = matchCopy(this._utility.struct, sentForm(match))
+    this._match = match
     this._deleted = false
 
     const makeContext = this._utility.makeContext
@@ -99,14 +99,13 @@ class ProjectNameEntityBase<D = any, M = Partial<D>> {
 
   data(this: any, data?: Partial<D>): D {
     this._absorb(data)
-    return this._utility.struct.clone(this._data)
+    return ownCopy(this._data, this._utility.struct.clone)
   }
 
 
   // data() without the copy it hands back, for a listed record: makeResult
   // keeps the entity, not the copy.
   _absorb(this: any, data?: Partial<D>): void {
-    const struct = this._utility.struct
     const featureHook = this._utility.featureHook
 
     if (null != data) {
@@ -117,7 +116,7 @@ class ProjectNameEntityBase<D = any, M = Partial<D>> {
           'data() in "' + stray + '": a record never holds one. Send it with the operation ' +
           'that declares the field, or with entity.binary(slot).put().')
       }
-      this._data = struct.clone(data)
+      this._data = ownCopy(data, this._utility.struct.clone)
       featureHook(this._entctx, 'SetData')
     }
 
@@ -126,18 +125,16 @@ class ProjectNameEntityBase<D = any, M = Partial<D>> {
 
 
   match(this: any, match?: M): M {
-    const struct = this._utility.struct
+    const clone = this._utility.struct.clone
     const featureHook = this._utility.featureHook
 
     if (null != match) {
-      this._match = matchCopy(struct, sentForm(match, match))
+      this._match = matchCopy(match, clone)
       featureHook(this._entctx, 'SetMatch')
     }
 
     featureHook(this._entctx, 'GetMatch')
-    let out = struct.clone(this._match)
-
-    return out
+    return ownCopy(this._match, clone)
   }
 
 
@@ -261,12 +258,12 @@ class ProjectNameEntityBase<D = any, M = Partial<D>> {
 
   toJSON() {
     const struct = this._utility.struct
-    return struct.merge([{}, struct.getdef(this._data, {}), { 'voxgig$entity': this.Name }])
+    return struct.merge([{}, endedForm(struct.getdef(this._data, {})), { 'voxgig$entity': this.Name }])
   }
 
 
   toString() {
-    return this.Name + ' ' + this._utility.struct.jsonify(this._data)
+    return this.Name + ' ' + this._utility.struct.jsonify(endedForm(this._data))
   }
 
 
@@ -276,10 +273,7 @@ class ProjectNameEntityBase<D = any, M = Partial<D>> {
 
 
   _unexpected(this: any, ctx: Context, err: any) {
-    const clean = this._utility.clean
-    const struct = this._utility.struct
-
-    const clone = struct.clone
+    const { clean, struct } = this._utility
     const merge = struct.merge
 
     const ctrl = ctx.ctrl
@@ -291,7 +285,7 @@ class ProjectNameEntityBase<D = any, M = Partial<D>> {
 
       if (null != ctx.result && null != ctx.result.err) {
         ctrl.explain.err = clean(ctx, merge([
-          clone({ err: ctx.result.err }).err,
+          ownCopy({ err: ctx.result.err }, struct.clone).err,
           {
             message: ctx.result.err.message,
             stack: ctx.result.err.stack,
@@ -299,7 +293,7 @@ class ProjectNameEntityBase<D = any, M = Partial<D>> {
       }
 
       const cleanerr = clean(ctx, merge([
-        clone({ err }).err,
+        ownCopy({ err }, struct.clone).err,
         {
           message: err.message,
           stack: err.stack,

@@ -17,6 +17,7 @@ import { directArgs } from './utility/PlainUtility'
 import { directCtrl } from './utility/PrepareHeadersUtility'
 import { BinarySource, binary, makeBinary } from './utility/BinaryUtility'
 import { bareGuard } from './utility/OriginUtility'
+import { ownCopy } from './utility/RingUtility'
 import type { BinarySources } from './utility/BinaryUtility'
 
 
@@ -370,12 +371,11 @@ class ProjectNameSDK {
     const struct = stdutil.struct
     const setpath = struct.setpath
     const getdef = struct.getdef
-    const clone = struct.clone
     const setprop = struct.setprop
     const isnode = struct.isnode
 
-    const sdkopts = getdef(clone(sdkoptsarg), {})
-    const testopts = getdef(clone(testoptsarg), {})
+    const sdkopts = getdef(ownCopy(sdkoptsarg), {})
+    const testopts = getdef(ownCopy(testoptsarg), {})
     setprop(testopts, 'active', true)
     setpath(sdkopts, OPTION.feature.path + '.test', isnode(testopts) ? {} : testopts)
     for (const key of isnode(testopts) ? Object.keys(testopts) : []) {

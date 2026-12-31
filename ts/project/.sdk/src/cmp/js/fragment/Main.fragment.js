@@ -14,6 +14,7 @@ const { directArgs } = require('./utility/PlainUtility')
 const { directCtrl } = require('./utility/PrepareHeadersUtility')
 const { BinarySource, binary, makeBinary } = require('./utility/BinaryUtility')
 const { bareGuard } = require('./utility/OriginUtility')
+const { ownCopy } = require('./utility/RingUtility')
 const { ProjectNameEntityBase } = require('./ProjectNameEntityBase')
 
 
@@ -377,12 +378,11 @@ class ProjectNameSDK {
     const struct = stdutil.struct
     const setpath = struct.setpath
     const getdef = struct.getdef
-    const clone = struct.clone
     const setprop = struct.setprop
     const isnode = struct.isnode
 
-    const sdkopts = getdef(clone(sdkoptsarg), {})
-    const testopts = getdef(clone(testoptsarg), {})
+    const sdkopts = getdef(ownCopy(sdkoptsarg), {})
+    const testopts = getdef(ownCopy(testoptsarg), {})
     setprop(testopts, 'active', true)
     setpath(sdkopts, OPTION.feature.path + '.test', isnode(testopts) ? {} : testopts)
     for (const key of isnode(testopts) ? Object.keys(testopts) : []) {

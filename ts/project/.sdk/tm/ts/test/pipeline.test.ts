@@ -5,7 +5,7 @@ import { strictEqual, ok, deepStrictEqual, rejects } from 'node:assert'
 import { createServer } from 'node:net'
 
 import { ProjectNameSDK, config, stdutil } from '..'
-import { DERIVED, OPTION, featureOption, option } from '../dist/utility/OptionUtility'
+import { DERIVED, OPTION, featureOption, featurePath, option } from '../dist/utility/OptionUtility'
 import { binary, itemText } from '../dist/utility/BinaryUtility'
 import { plain } from '../dist/utility/PlainUtility'
 import { hasFeature } from './feature/harness'
@@ -1249,6 +1249,18 @@ describe('pipeline:the method of a direct request', () => {
 })
 
 
+// The code of a refused call, and what it says of the value.
+const refusal = (err: any): [any, string] =>
+  [err?.code, String(err?.message).replace(/^.*(?=the value of )/s, '')]
+
+// Values that all hold one another, along more ways than a walk could take.
+const linked = (): any => {
+  const all = Array.from({ length: 40 }, (): any => ({}))
+  all.forEach((one) => { one.near = all.slice() })
+  return all[0]
+}
+
+
 // A call's arguments may come in the types JavaScript has beyond JSON's own.
 describe('pipeline:what a call passes', () => {
 
@@ -1330,11 +1342,6 @@ describe('pipeline:what a call passes', () => {
   })
 
   test('each of many objects that hold each other is read once', async () => {
-    const linked = (): any => {
-      const all: any[] = Array.from({ length: 40 }, () => ({}))
-      all.forEach((one: any) => { one.near = all.slice() })
-      return all[0]
-    }
     const want = 'the value of "near.0" has no JSON form (a circular reference)'
     const start = Date.now()
     ok(sent(linked()).message.includes(want))
@@ -1356,11 +1363,6 @@ describe('pipeline:what a call passes', () => {
   test('what a hook sets is read as what a call passes', async (t) => {
     const at = new Date(DAY)
     const text = encodeURIComponent(DAY)
-    const linked = (): any => {
-      const all = Array.from({ length: 40 }, (): any => ({}))
-      all.forEach((one) => { one.near = all.slice() })
-      return all[0]
-    }
     const places: [string, string, (ctx: any, val: any) => void, string][] = [
       ['create', 'PreSpec', (ctx, val) => { ctx.reqdata = val }, `{"v":"${DAY}","w":[1,2]}`],
       ['load', 'PreSpec', (ctx, val) => { ctx.reqmatch = val }, `?v=${text}&w=1&w=2`],
@@ -1568,9 +1570,6 @@ describe('pipeline:what a call passes', () => {
       [Promise.resolve(1), '', 'Promise'], [{ a: [new globalThis.Response('hi')] }, '.a.0', 'Response'],
     ]
   }
-
-  const refusal = (err: any): [any, string] =>
-    [err?.code, String(err?.message).replace(/^.*(?=the value of )/s, '')]
 
   test('a raw request refuses a value that has no text, and names its place', async () => {
     let calls = 0
@@ -1824,6 +1823,170 @@ describe('pipeline:what a call passes', () => {
     deepStrictEqual(await asked({ path: 'x/{id}' },
       { headers: new Headers({ 'x-a': 'one' }), params: new Map([['id', 7]]) }), wanted)
     deepStrictEqual(await asked({ path: 'x/{id}' }, { headers: [['x-a', 'one']], params: [['id', 7]] }), wanted)
+  })
+})
+
+
+describe('pipeline:a value that holds itself', () => {
+
+  const NONE = 'this SDK has no such operation'
+  const POINT = {
+    parts: ['a', '{id}'], args: { params: [{ name: 'id', orig: 'id' }] }, transform: { req: '`reqdata`' },
+  }
+
+  const ring = () => {
+    const one: any = { list: [1] }
+    one.self = one
+    return one
+  }
+
+  // A value a number of levels deep, and how deep one is.
+  const nested = (levels: number): any =>
+    Array.from({ length: levels }).reduce((held) => ({ in: held }), 'end')
+  const levels = (val: any): number => 'object' === typeof val ? 1 + levels(val.in) : 0
+
+  const noText = (at: string) =>
+    ['request_param_encode', `the value of "${at}.self" has no text (a circular reference)`]
+  const noForm = (at: string) =>
+    ['request_body_encode', `the value of "${at}" has no JSON form (a circular reference)`]
+
+  // What a client says of an option it refuses.
+  const refusedOption = (make: () => any) => {
+    try { make() }
+    catch (err: any) { return [err.code, err.message] }
+  }
+  const circular = (path: string) =>
+    ['options_invalid', config.main.name + ': the ' + path + '.self option is a circular reference']
+  const seeded = (record: any) => refusedOption(() => ProjectNameSDK.test({ entity: { thing: { a: record } } }))
+
+  // Every entity the client makes of one argument.
+  const entities = (client: any, arg: any) => Object.getOwnPropertyNames(Object.getPrototypeOf(client))
+    .filter((name) => /^[A-Z]/.test(name)).map((name) => client[name](arg))
+
+  test('an entity keeps it', (t) => {
+    const client: any = ProjectNameSDK.test()
+    const ent = anEntity(client)
+    if (null == ent) { return t.skip('this SDK has no entity') }
+    const given = ring()
+    for (const name of ['data', 'match']) {
+      const handed = ent[name](given)
+      given.late = handed.mine = true
+      const again = ent[name]()
+      delete given.late
+      deepStrictEqual([handed.self === handed, again.self === again, Object.keys(again)],
+        [true, true, ['list', 'self']], name)
+    }
+    for (const made of entities(client, given)) {
+      const held = made.match()
+      strictEqual(held.self, held, made.name)
+    }
+  })
+
+  test('a call that would send it is refused by name', async (t) => {
+    const sdk = driven('{}', POINT)
+    if (0 === sdk.ops.length) { return t.skip(NONE) }
+    for (const op of sdk.ops) {
+      const given = ['create', 'update', 'patch'].includes(op) ? noForm('more.self') : noText('more')
+      const cases: [string, string[], any[], ((ent: any) => any)?][] = [
+        ['the call', given, [{ id: 'i1', more: ring() }]],
+        ['the path', noText('id'), [{ id: ring() }]],
+        ['ctrl', noText('x-a'), [{ id: 'i1' }, { headers: { 'x-a': ring() } }]],
+        ["the entity's data", noText('id'), [{}], (ent) => ent.data({ id: ring() })],
+        ["the entity's match", noText('id'), [{}], (ent) => ent.match({ id: ring() })],
+      ]
+      for (const [name, want, args, set] of cases) {
+        const ent = anEntity(sdk.client, op)
+        set?.(ent)
+        await rejects(ent[op](...args), (err) => {
+          deepStrictEqual(refusal(err), want, op + ': ' + name)
+          return true
+        })
+      }
+    }
+    deepStrictEqual(sdk.sent, [])
+  })
+
+  test('a call that does not send it succeeds', async (t) => {
+    const sdk = driven('{}', POINT)
+    if (0 === sdk.ops.length) { return t.skip(NONE) }
+    for (const op of sdk.ops) {
+      const ent = anEntity(sdk.client, op)
+      ent.data(ring())
+      ent.match(ring())
+      await ent[op]({ id: 'i1' })
+    }
+    strictEqual(sdk.sent.length, sdk.ops.length)
+  })
+
+  // An instance is kept as it is, and JSON writes what it holds.
+  class Own { self = this }
+
+  test('what is written of it ends', async (t) => {
+    const sdk = driven('{}', POINT)
+    if (0 === sdk.ops.length) { return t.skip(NONE) }
+    let ctx: any
+    sdk.hooks.PreSpec = (at: any) => { ctx = at }
+    for (const op of sdk.ops) {
+      const ent = anEntity(sdk.client, op)
+      const explain = { mine: ring(), all: linked() }
+      const failed = await ent[op]({ id: 'i1', more: linked() }, { explain }).catch((err: any) => err)
+      for (const [name, written] of Object.entries({ failed, explain, ctx })) {
+        ok(JSON.stringify(written).includes('circular'), op + ': ' + name)
+      }
+      for (const held of [ring(), { own: new Own() }]) {
+        ent.data(held)
+        ok(JSON.stringify(ent).includes('[circular]'), JSON.stringify(ent))
+        ok(String(ent).includes('[circular]'), String(ent))
+      }
+    }
+  })
+
+  test('a raw request that would send it is refused by name', async () => {
+    const { client, sent } = driven('{}', POINT)
+    const cases: [string[], any][] = [
+      [noForm('self'), { method: 'POST', body: ring() }],
+      [noText('q'), { query: { q: ring() } }],
+      [noText('v'), { path: 'x/{v}', params: { v: ring() } }],
+      [noText('h'), { headers: { h: ring() } }],
+      [noText('h'), { ctrl: { headers: { h: ring() } } }],
+    ]
+    for (const [want, args] of cases) {
+      deepStrictEqual(refusal((await client.direct({ path: 'x', ...args })).err), want)
+      deepStrictEqual(refusal(await client.prepare({ path: 'x', ...args })), want)
+    }
+    const { err: refused } = await client.graphql('query($v: V) { a(v: $v) }', { v: ring() })
+    deepStrictEqual(refusal(refused), noForm('variables.v.self'))
+    deepStrictEqual(sent, [])
+  })
+
+  test('an option is refused by name', () => {
+    const feature = OPTION.feature.path
+    for (const [at, path, val] of [
+      ...Object.values(OPTION).map((entry) => [entry.path, entry.path, ring()]),
+      [feature + '.mine.held', feature, { mine: { held: ring() } }],
+      [feature + '.0.held', feature, [{ name: 'mine', held: ring() }]],
+    ]) {
+      const opts = {}
+      place(opts, path, val)
+      deepStrictEqual(refusedOption(() => new ProjectNameSDK(opts)), circular(at))
+    }
+  })
+
+  test('a seed is refused by name', () => {
+    deepStrictEqual(seeded(ring()), circular(featurePath('test', 'entity') + '.thing.a'))
+  })
+
+  test('200 levels work everywhere', async (t) => {
+    const given = { id: 'i1', deep: nested(200) }
+    strictEqual(seeded(given), undefined)
+    const sdk = driven('{}', { transform: { req: '`reqdata`' } })
+    for (const ent of entities(sdk.client, given)) {
+      deepStrictEqual([ent.match(), ent.match(given), ent.data(given)].map((held) => levels(held.deep)),
+        [200, 200, 200], ent.name)
+    }
+    if (!sdk.ops.includes('create')) { return t.skip(NONE) }
+    await sdk.run('create', given)
+    strictEqual(sdk.sent[0].split('{"in":').length, 201)
   })
 })
 

@@ -12,6 +12,7 @@ import {
 } from './OptionUtility'
 import { nameMap, sentForm } from './PlainUtility'
 import { dropHeaders } from './PrepareHeadersUtility'
+import { ringAt } from './RingUtility'
 
 
 // The auth options a scheme sets, by the key after `auth.` in each option's id.
@@ -41,7 +42,12 @@ function makeOptions(ctx: Context): Record<string, any> {
   const setprop = struct.setprop
   const validate = struct.validate
 
+  let config = ctx.config || {}
+  let cfgopts = config.options || {}
+  const sdkname = config?.main?.name || 'SDK'
+
   const given = options || {}
+  refuseCircular(ctx, sdkname, given)
   let opts = struct.clone(given)
   for (const id of NAMED) {
     const map = sentForm(nameMap(read(given, id)))
@@ -49,10 +55,7 @@ function makeOptions(ctx: Context): Record<string, any> {
       place(opts, OPTION[id]?.path ?? id, map)
     }
   }
-
-  let config = ctx.config || {}
-  let cfgopts = config.options || {}
-  const sdkname = config?.main?.name || 'SDK'
+  refuseCircular(ctx, sdkname, opts)
 
   // Registered BEFORE validation, so refusing a mistyped credential is clean too.
   const cleanopts: Record<string, any> = { ...CLEAN_DEFAULTS }
@@ -296,6 +299,14 @@ function makeOptions(ctx: Context): Record<string, any> {
   })
 
   return opts
+}
+
+
+function refuseCircular(ctx: Context, sdkname: string, opts: any): void {
+  const at = ringAt(opts)
+  if (null != at) {
+    throw ctx.error('options_invalid', sdkname + ': the ' + at + ' option is a circular reference')
+  }
 }
 
 
