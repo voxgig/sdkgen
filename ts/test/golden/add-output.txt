@@ -812,7 +812,7 @@ tm/go/test/omniresolver_test.go fc716e3b1001
 tm/go/test/omnismoke_test.go 5e50937ee9ef
 tm/go/test/origin_test.go a6b80a6144a1
 tm/go/test/pipeline_test.go ca64cf60b20f
-tm/go/test/plain_test.go 62e6a0f6b7b0
+tm/go/test/plain_test.go 3407ea4d99a8
 tm/go/test/primary_utility_test.go b0fd7521f168
 tm/go/test/sdk-test-control.json acadc87764f6
 tm/go/test/server_variable_test.go c02f95a88427
