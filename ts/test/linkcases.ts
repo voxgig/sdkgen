@@ -220,6 +220,24 @@ const HELD_READS: Case[] = [
     step('read', [ask(), get(file({ 'content-type': 'image/x-test' }))]),
   ], { fact: { media: 'image/*' } }),
 
+  read('at an origin that the model declares a file is asked for by the type of its link', [
+    step('read', [ask(), get(file({ 'content-type': 'audio/wav' }), { bare: false, headers: { accept: 'audio/wav' } })]),
+  ], { fact: { media: 'audio/wav', origins: ['#FAR'] } }),
+
+  read('at an origin that the model declares a file of no declared type is asked for as any', [
+    step('read', [ask(), get(file(), { bare: false, headers: { accept: '*/*' } })]),
+  ], { fact: { origins: ['#FAR'] } }),
+
+  ...[['that says its size', file()], ['that does not', file({ 'content-length': null })]].map(([name, res]) =>
+    read('a file over what a call may hold is refused, one ' + name, [
+      failing('read', [ask(), get(res)], { code: 'binary_too_large' }),
+    ], { options: { 'limit.buffer': 1000 } })),
+
+  read('a redirect to another origin is followed over https, and is as bare there', [
+    step('read', [ask(), get({ status: 302, headers: { location: '#OTHER/take' } }),
+      get(file(), { to: 'other', url: '#OTHER/take' })]),
+  ]),
+
   ...['text/html', null].map((type) =>
     read('where the link declares no type, a file with ' + (type ?? 'none') + ' is read', [
       step('read', [ask(), get(file({ 'content-type': type }))], { out: { bytes: {}, info: { type: type ?? '' } } }),
@@ -249,7 +267,7 @@ const FINAL = [413, 416, 429, 500]
 // The features that add to a request, or that keep something of a call.
 const WATCHING: any[] = [
   { name: 'audit' }, { name: 'cache' }, { name: 'clienttrack' }, { name: 'cost', unit: 1 }, { name: 'debug' },
-  { name: 'idempotency' }, { name: 'metrics' }, { name: 'ratelimit' }, { name: 'retry' }, { name: 'telemetry' },
+  { name: 'hmac' }, { name: 'idempotency' }, { name: 'metrics' }, { name: 'ratelimit' }, { name: 'retry' }, { name: 'telemetry' },
   { name: 'timeout' },
 ].map((one) => ({ ...one, active: true }))
 
@@ -272,6 +290,8 @@ const shared = (way: Way): Case[] => {
   const fail = (wire: any[], err: any, over?: any) => failing(way, wire, err, over)
   const at_ = (res?: any, req?: any) => leg(way, res, req)
   const again = (status = 403) => at_(refusal(status, 'not today'))
+  const moved_ = (n: number) => ({ status: 307, headers: { location: '/files/' + n } })
+  const elsewhere = { status: 307, headers: { location: '#OTHER/take' } }
   return [
 
     one('a condition goes with the request for the link, and not to the file', [
@@ -432,13 +452,22 @@ const shared = (way: Way): Case[] => {
         at_(undefined, { url: '#FAR/files/next' })]),
     ]),
 
+    one('a sixth redirect in a row is the answer', [
+      fail([ask(), at_(moved_(1)), ...[2, 3, 4, 5, 6].map((n) => at_(moved_(n), { url: '#FAR/files/' + (n - 1) }))],
+        { code: 'binary_link_failed', status: 307 }),
+    ]),
+
+    one('a redirect to another origin that hosts names is followed, and is as bare there', [
+      go([ask(), at_(elsewhere), at_(undefined, { to: 'other', url: '#OTHER/take' })]),
+    ], { feature: [binary({ hosts: ['#FARHOST', '#OTHERHOST'] })] }),
+
     one('a redirect to the API gains nothing of the API\'s', [
       go([ask(), at_({ status: 307, headers: { location: '#API/files/back' } }),
         at_(undefined, { to: 'api', url: '#API/files/back', bare: true })]),
     ], { feature: [binary({ hosts: ['#FARHOST', '#APIHOST'] })] }),
 
     one('a redirect to a host that hosts does not name is refused', [
-      fail([ask(), at_({ status: 307, headers: { location: '#OTHER/take' } })], { code: 'binary_redirect_refused' }),
+      fail([ask(), at_(elsewhere)], { code: 'binary_redirect_refused' }),
     ], { feature: [binary({ hosts: ['#FARHOST'] })] }),
 
     one('a redirect to plain http is refused', [
@@ -467,6 +496,10 @@ const shared = (way: Way): Case[] => {
       go([ask(), at_()]),
       go([ask(), at_()]),
     ], { slot: { kind: 'action' }, feature: [binary(), feature] })),
+
+    one('a call that is told not to throw ends without an error, and has no file', [
+      go([ask(), at_(refusal(500))], { ctrl: { throw: false }, out: { info: null } }),
+    ]),
 
     one('a request at a link that fails is sent again', [
       go([ask(), at_(refusal(503)), at_()]),
@@ -625,6 +658,11 @@ const OWN_WRITES: Case[] = [
     failing('write', [ask(), send({ status, headers: { location: '/files/next' } }, { method: 'POST' })],
       { code: 'binary_redirect_refused' }),
   ], { fact: { send: { method: 'POST' } } })),
+
+  write('a redirect to another origin does not take the file there', [
+    failing('write', [ask(), send({ status: 307, headers: { location: '#OTHER/take' } })],
+      { code: 'binary_redirect_refused' }),
+  ]),
 
   write('a redirect of 303 comes once the file is there, and is followed without it', [
     step('write', [ask(), send({ status: 303, headers: { location: '/files/next' } }),
