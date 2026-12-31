@@ -309,10 +309,8 @@ public class ValidateFeature : BaseFeature
                 return items.Contains(null) ? null : items.Cast<object?>().ToList();
             case BinarySourceBase source:
                 return source.Describe();
-            case byte[] bytes:
-                return new Dictionary<string, object?> { ["binary$"] = "bytes", ["size"] = bytes.LongLength };
-            case ReadOnlyMemory<byte> memory:
-                return new Dictionary<string, object?> { ["binary$"] = "bytes", ["size"] = (long)memory.Length };
+            case var _ when SdkUtility.IsBytes(value):
+                return new Dictionary<string, object?> { ["binary$"] = "bytes", ["size"] = SdkUtility.ByteCount(value) };
             case string text:
                 return new Dictionary<string, object?>
                 {

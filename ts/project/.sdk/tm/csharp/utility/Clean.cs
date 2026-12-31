@@ -297,21 +297,9 @@ public static partial class SdkUtility
         object val, List<CleanBinaryBody> bins)
     {
         var text = val as string;
-        long size = -1;
+        var size = ByteCount(val);
 
-        if (val is byte[] bytes)
-        {
-            size = bytes.LongLength;
-        }
-        else if (val is ReadOnlyMemory<byte> shared)
-        {
-            size = shared.Length;
-        }
-        else if (val is Memory<byte> owned)
-        {
-            size = owned.Length;
-        }
-        else if (text == null && val is not Stream)
+        if (size < 0 && text == null && val is not Stream)
         {
             return null;
         }

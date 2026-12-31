@@ -375,9 +375,7 @@ public static partial class SdkUtility
             bytes = body switch
             {
                 string text => System.Text.Encoding.UTF8.GetByteCount(text),
-                byte[] data => data.LongLength,
-                ReadOnlyMemory<byte> data => data.Length,
-                _ => 0,
+                _ => Math.Max(0, ByteCount(body)),
             };
         }
         return (transfer.GetValueOrDefault("slot") as string ?? "", direction, bytes, false);

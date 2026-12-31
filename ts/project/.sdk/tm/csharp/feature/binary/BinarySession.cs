@@ -302,8 +302,7 @@ internal sealed class BinarySessions
         var src = source switch
         {
             BinarySourceBase given => given,
-            byte[] bytes => BinarySource.Bytes(bytes),
-            ReadOnlyMemory<byte> memory => BinarySource.Bytes(memory),
+            _ when SdkUtility.IsBytes(source) => BinarySource.Bytes(SdkUtility.ToBytes(source)),
             string text => BinarySource.Bytes(text),
             _ => null,
         };

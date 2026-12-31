@@ -442,7 +442,7 @@ public class TestFeature : BaseFeature
         {
             string text => System.Text.Encoding.UTF8.GetBytes(text),
             byte[] bytes => (byte[])bytes.Clone(),
-            ReadOnlyMemory<byte> memory => memory.ToArray(),
+            _ when SdkUtility.IsBytes(value) => SdkUtility.ToBytes(value),
             System.Collections.IList list => list.Cast<object?>()
                 .Select(b => Convert.ToByte(b, System.Globalization.CultureInfo.InvariantCulture)).ToArray(),
             _ => Array.Empty<byte>(),
@@ -458,8 +458,8 @@ public class TestFeature : BaseFeature
             stream.CopyTo(buffer);
             return buffer.ToArray();
         }
-        return body == null ? Array.Empty<byte>() : SeedBytes(body is string or byte[] or
-            ReadOnlyMemory<byte> ? body : Convert.ToString(body, System.Globalization.CultureInfo.InvariantCulture));
+        return body == null ? Array.Empty<byte>() : SeedBytes(body is string || SdkUtility.IsBytes(body)
+            ? body : Convert.ToString(body, System.Globalization.CultureInfo.InvariantCulture));
     }
 
     private static string Header(object? headers, string name)

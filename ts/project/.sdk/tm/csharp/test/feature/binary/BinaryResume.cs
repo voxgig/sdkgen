@@ -454,11 +454,20 @@ public partial class BinaryTest
             var media = MediaOf(read);
             // The seed is handed over as memory, never as a list the options
             // merge would walk byte by byte.
-            ProjectNameSDK Stored(Dictionary<string, object?> net) => ProjectNameSDK.TestSDK(Map(
+            ProjectNameSDK Stored(Dictionary<string, object?> net, object? data = null) => ProjectNameSDK.TestSDK(Map(
                 ("entity", Map((read.Entity, Map(("p1", Params(read.Point)))))),
                 ("binary", Map((read.Entity, Map(("p1", Map(("" == read.Name ? "$body" : read.Name,
-                    Map(("data", new ReadOnlyMemory<byte>(seed)), ("type", media))))))))),
+                    Map(("data", data ?? new ReadOnlyMemory<byte>(seed)), ("type", media))))))))),
                 ("net", net)), TestRunner.AtPath(Map(("feature", Map(("binary", Map(("active", true))))))));
+
+            Add("offline: a seed is read back whatever type holds its bytes", _ =>
+            {
+                foreach (var data in new object[] { new Memory<byte>(seed), new ArraySegment<byte>(seed) })
+                {
+                    var (_, h) = HandleOf(Stored(Map(), data), read);
+                    Check(h.Bytes().SequenceEqual(seed), data.GetType().Name);
+                }
+            });
 
             Add("offline: a cut in the store's answer is resumed to the whole file", _ =>
             {

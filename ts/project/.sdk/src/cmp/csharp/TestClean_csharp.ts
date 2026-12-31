@@ -1690,12 +1690,17 @@ ${candidateLines}
         {
             ["held"] = new List<object?> { new Dictionary<string, object?> { ["deep"] = live } },
             ["memory"] = new ReadOnlyMemory<byte>(live),
+            ["owned"] = new Memory<byte>(live),
+            ["segment"] = new ArraySegment<byte>(live),
             ["upload"] = new UnreadableStream(),
             ["x-upload-token"] = ContentBytes.ToArray(),
             ["note"] = Content,
         });
         AssertSame(bytes, StructUtils.GetPath(cleaned, StructUtils.Jt("held", "0", "deep")), "bytes in a list");
-        AssertSame(bytes, StructUtils.GetProp(cleaned, "memory"), "a memory of bytes");
+        foreach (var held in new[] { "memory", "owned", "segment" })
+        {
+            AssertSame(bytes, StructUtils.GetProp(cleaned, held), "bytes as " + held);
+        }
         AssertSame(Described("stream", null, null), StructUtils.GetProp(cleaned, "upload"), "a stream");
         Assert.Equal(Mask, StructUtils.GetProp(cleaned, "x-upload-token"));
         Assert.Equal(Content, StructUtils.GetProp(cleaned, "note"));

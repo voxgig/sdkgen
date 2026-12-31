@@ -3057,6 +3057,7 @@ public class PipelineTest
         {
             ("hi", new[] { "hi" }), (new System.Text.StringBuilder("hi"), new[] { "hi" }), (text, new[] { "hi" }),
             (new ReadOnlyMemory<byte>(text), new[] { "hi" }), (BinarySource.Bytes(text), new[] { "hi" }),
+            (new Memory<byte>(text), new[] { "hi" }), (new ArraySegment<byte>(text), new[] { "hi" }),
             (new List<byte[]> { text, text }, new[] { "hi", "hi" }), (7, new[] { "7" }), (2.5, new[] { "2.5" }),
             (true, new[] { "true" }), (new { a = new[] { 1 } }, new[] { "{\"a\":[1]}" }),
             (new OwnKey { Low = 2 }, new[] { "{\"Low\":2}" }), (Day, new[] { "2026-01-02T03:04:05Z" }),

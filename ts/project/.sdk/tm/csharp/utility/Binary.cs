@@ -28,6 +28,19 @@ public static partial class SdkUtility
         return value is byte[] or ReadOnlyMemory<byte> or Memory<byte> or ArraySegment<byte>;
     }
 
+    // The size of a value that is bytes, -1 for any other.
+    internal static long ByteCount(object? value)
+    {
+        return value switch
+        {
+            byte[] bytes => bytes.LongLength,
+            ReadOnlyMemory<byte> shared => shared.Length,
+            Memory<byte> owned => owned.Length,
+            ArraySegment<byte> segment => segment.Count,
+            _ => -1,
+        };
+    }
+
     // Content read piece by piece. A list of byte arrays is several values.
     internal static bool IsRead(object? value)
     {
