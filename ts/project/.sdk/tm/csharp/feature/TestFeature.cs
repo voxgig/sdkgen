@@ -77,8 +77,7 @@ public class TestFeature : BaseFeature
             return val;
         });
 
-        // Answers null where it needs the request's body and was not given it.
-        Dictionary<string, object?>? Answer(Context ctx2, Dictionary<string, object?> _fetchdef, byte[]? body)
+        FetcherFunc testFetcher = (ctx2, _fullurl, _fetchdef) =>
         {
             // THE MOCK HAS TO AGREE WITH THE MODEL. A point carrying
             // `transform.res: `body.item`` describes an API that answers
@@ -155,7 +154,7 @@ public class TestFeature : BaseFeature
             var slotkind = SlotKind(ctx2.Config, op.Entity, ctx2.Point, op.Name);
             if ("read" == slotkind || "write" == slotkind)
             {
-                return SlotAnswer(ctx2, op, entmap, _fetchdef, slotkind, Respond, body);
+                return SlotAnswer(ctx2, op, entmap, _fetchdef, slotkind, Respond);
             }
 
             if (op.Name == "load")
@@ -202,19 +201,15 @@ public class TestFeature : BaseFeature
                         ["statusText"] = "Not found",
                     });
                 }
-                if ("parts" == slotkind && body == null)
-                {
-                    return null;
-                }
                 if (ent is Dictionary<string, object?> && ctx2.Reqdata != null)
                 {
-                    TakeOver(ent, Record(ctx2));
+                    StructUtils.Merge(new List<object?> { ent, Record(ctx2) });
                 }
                 StructUtils.DelProp(ent, "$KEY");
                 var outval = StructUtils.Clone(ent);
                 return "parts" == slotkind
                     ? PartsAnswer(ctx2, op.Entity, StructUtils.GetProp(ent, "id"), _fetchdef,
-                        () => Respond(200, outval, null), body!)
+                        () => Respond(200, outval, null))
                     : Respond(200, outval, null);
             }
             else if (op.Name == "remove")
@@ -233,10 +228,6 @@ public class TestFeature : BaseFeature
             }
             else if (op.Name == "create")
             {
-                if ("parts" == slotkind && body == null)
-                {
-                    return null;
-                }
                 _ = BuildArgs(ctx2, op, ctx2.Reqdata);
                 var id = SdkUtility.SentForm(SdkUtility.ParamValue(ctx2, ctx2.Point, "id"));
                 id ??= string.Format("{0:x4}{1:x4}{2:x4}{3:x4}",
@@ -247,7 +238,7 @@ public class TestFeature : BaseFeature
                 if (ActionOf(ctx2.Point) != null &&
                     StructUtils.GetProp(entmap, id) is Dictionary<string, object?> stored)
                 {
-                    ent = TakeOver(stored, ent);
+                    ent = StructUtils.Merge(new List<object?> { stored, ent });
                 }
                 if (ent is Dictionary<string, object?> entm)
                 {
@@ -263,7 +254,7 @@ public class TestFeature : BaseFeature
                     StructUtils.DelProp(entm, "$KEY");
                     var outval = StructUtils.Clone(entm);
                     return "parts" == slotkind
-                        ? PartsAnswer(ctx2, op.Entity, id, _fetchdef, () => Respond(200, outval, null), body!)
+                        ? PartsAnswer(ctx2, op.Entity, id, _fetchdef, () => Respond(200, outval, null))
                         : Respond(200, outval, null);
                 }
                 return Respond(200, ent, null);
@@ -273,25 +264,12 @@ public class TestFeature : BaseFeature
             {
                 ["statusText"] = "Unknown operation",
             });
-        }
-        FetcherFunc shared = (ctx2, _fullurl, fetchdef) =>
+        };
+        FetcherFunc shared = (ctx2, fullurl, fetchdef) =>
         {
-            Dictionary<string, object?>? answered;
             lock (_lock)
             {
-                answered = Answer(ctx2, fetchdef, null);
-            }
-            if (answered != null)
-            {
-                return answered;
-            }
-            // A body is read only for a record that is there, and outside the
-            // lock, as its source can make a request of its own; the answer
-            // then looks the record up again.
-            var body = BodyBytes(fetchdef.GetValueOrDefault("body"));
-            lock (_lock)
-            {
-                return Answer(ctx2, fetchdef, body);
+                return testFetcher(ctx2, fullurl, fetchdef);
             }
         };
 
@@ -675,9 +653,9 @@ public class TestFeature : BaseFeature
         return ent;
     }
 
-    private Dictionary<string, object?>? SlotAnswer(Context ctx, Operation op,
+    private Dictionary<string, object?> SlotAnswer(Context ctx, Operation op,
         Dictionary<string, object?> entmap, Dictionary<string, object?> fetchdef, string way,
-        Func<int, object?, Dictionary<string, object?>?, Dictionary<string, object?>> respond, byte[]? data)
+        Func<int, object?, Dictionary<string, object?>?, Dictionary<string, object?>> respond)
     {
         var notFound = new Dictionary<string, object?> { ["statusText"] = "Not found" };
         var ent = SlotRecord(ctx, op, entmap);
@@ -702,10 +680,7 @@ public class TestFeature : BaseFeature
 
         if ("write" == way)
         {
-            if (data == null)
-            {
-                return null;
-            }
+            var data = BodyBytes(fetchdef.GetValueOrDefault("body"));
             if (Precondition(stored, headers, false) != null)
             {
                 return respond(412, null, new Dictionary<string, object?> { ["statusText"] = "Precondition Failed" });
@@ -821,14 +796,15 @@ public class TestFeature : BaseFeature
 
     // A multipart write fills a slot per binary field, named for the field.
     private Dictionary<string, object?> PartsAnswer(Context ctx, string entity, object? id,
-        Dictionary<string, object?> fetchdef, Func<Dictionary<string, object?>> answer, byte[] body)
+        Dictionary<string, object?> fetchdef, Func<Dictionary<string, object?>> answer)
     {
         var binary = (StructUtils.GetPath(ctx.Point, StructUtils.Jt("body", "fields")) as List<object?> ??
             new List<object?>())
             .Where(field => true.Equals(StructUtils.GetProp(field, "binary")))
             .Select(field => StructUtils.GetProp(field, "name") as string)
             .ToList();
-        var parts = MultipartParts(body, Header(fetchdef.GetValueOrDefault("headers"), "content-type"));
+        var parts = MultipartParts(BodyBytes(fetchdef.GetValueOrDefault("body")),
+            Header(fetchdef.GetValueOrDefault("headers"), "content-type"));
         if (parts == null)
         {
             return new Dictionary<string, object?>
@@ -946,34 +922,6 @@ public class TestFeature : BaseFeature
             .Select(arg => StructUtils.GetProp(arg, "name") as string).ToHashSet();
         return ctx.Reqdata.Where(kv => "$body" != kv.Key && "$action" != kv.Key).ToDictionary(kv => kv.Key,
             kv => named.Contains(kv.Key) ? SdkUtility.SentForm(kv.Value) : SdkUtility.BodyForm(kv.Value));
-    }
-
-    // Merges what a call gives into a stored record. A list takes the stored one's
-    // place, where struct's merge joins the two item by item.
-    private static object? TakeOver(object? held, object? given)
-    {
-        ClearLists(held, given);
-        return StructUtils.Merge(new List<object?> { held, given });
-    }
-
-    private static void ClearLists(object? held, object? given)
-    {
-        if (given is not Dictionary<string, object?> sent)
-        {
-            return;
-        }
-        foreach (var (key, val) in sent)
-        {
-            var old = StructUtils.GetProp(held, key);
-            if (StructUtils.IsList(val) && StructUtils.IsList(old))
-            {
-                StructUtils.SetProp(held, key, new List<object?>());
-            }
-            else if (StructUtils.IsMap(old))
-            {
-                ClearLists(old, val);
-            }
-        }
     }
 
     // The key a list's response transform

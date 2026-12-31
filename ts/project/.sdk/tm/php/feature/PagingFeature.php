@@ -4,7 +4,7 @@ declare(strict_types=1);
 // ProjectName SDK paging feature
 
 require_once __DIR__ . '/BaseFeature.php';
-require_once __DIR__ . '/../utility/Origin.php';
+require_once __DIR__ . '/../utility/Option.php';
 require_once __DIR__ . '/../utility/Plain.php';
 
 // Pagination support for list operations. On the way out (PreRequest) it
@@ -14,7 +14,7 @@ require_once __DIR__ . '/../utility/Plain.php';
 // `next`/`cursor`/`nextCursor`/`hasMore` fields in the body (snake_case
 // forms too) — and records them on `$ctx->result->paging` and `ctrl->paging`. A per-call `ctrl->paging` (page or
 // cursor) takes priority over the stamped defaults; parameter names and
-// `startPage` are the model's where no option sets them. Mirrors
+// page size are configurable; `startPage` defaults to 1. Mirrors
 // ts/src/feature/paging/PagingFeature.ts.
 class ProjectNamePagingFeature extends ProjectNameBaseFeature
 {
@@ -62,6 +62,10 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
             return;
         }
 
+        $page_param = $this->options['pageParam'] ?? 'page';
+        $limit_param = $this->options['limitParam'] ?? 'limit';
+        $cursor_param = $this->options['cursorParam'] ?? 'cursor';
+
         // A per-call cursor/page from ctrl takes priority (used by
         // auto-iteration). ctrl->paging is an optional extension property.
         $paging = $ctx->ctrl->paging ?? null;
@@ -78,25 +82,23 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
             return;
         }
 
-        $linked = is_string($paging['next'] ?? null) && !self::_foreign($ctx, $paging['next']);
+        $linked = is_string($paging['next'] ?? null) && !self::_foreign($paging['next'], $spec->base);
         $held = array_filter($this->_order($ctx->point), fn($part) =>
             'next' === $part ? $linked : ($paging[$part] ?? null) !== null);
         $part = [...$held][0] ?? null;
 
         if ('cursor' === $part) {
-            self::_put($ctx, $this->_name($ctx->point, $part), $paging['cursor']);
+            self::_put($ctx, $cursor_param, $paging['cursor']);
         } elseif ('next' === $part) {
-            $ctx->out['paging'] = ['origin' => ProjectNameOrigin::originOf($spec->base)];
             self::_follow($spec, $paging['next']);
         } else {
             // A record written back by PreResult holds the page just fetched
             // as "page" and the one to fetch as "nextPage", so nextPage wins.
-            $page_param = $this->_name($ctx->point, 'nextPage');
-            self::_fill($ctx, $page_param,
-                $paging['nextPage'] ?? $paging['page'] ?? $this->_first($ctx->point));
+            self::_fill($ctx, $page_param, $paging['nextPage'] ?? $paging['page'] ??
+                (self::_by_cursor($ctx->point, $cursor_param, $page_param) ? null : $this->_start_page()));
         }
 
-        self::_fill($ctx, $this->_name($ctx->point, 'limit'), $this->options['limit'] ?? null);
+        self::_fill($ctx, $limit_param, $this->options['limit'] ?? null);
     }
 
     // Relay pagination: the cursor is the `after` variable (or whatever the
@@ -269,13 +271,13 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
             }
         }
 
-        // A link to an origin that is not the API's is recorded, never followed,
-        // and ends the walk.
+        // A link to another origin is recorded, never followed, and ends the walk.
+        $base = $ctx->spec !== null ? $ctx->spec->base
+            : (ProjectNameOption::option($ctx, ProjectNameOption::entry('base')) ?? '');
         if (is_string($paging['next']) && $ctx->spec !== null) {
-            $paging['next'] = self::_resolve($paging['next'], $ctx->spec->url ?? '',
-                $ctx->out['paging']['origin'] ?? null);
+            $paging['next'] = self::_resolve($paging['next'], $ctx->spec->url ?? '');
         }
-        if ($paging['next'] !== null && self::_foreign($ctx, $paging['next'])) {
+        if ($paging['next'] !== null && self::_foreign($paging['next'], $base)) {
             $paging['foreign'] = $paging['next'];
             $paging['next'] = null;
         }
@@ -314,20 +316,13 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
         return is_array($form) ? $form : [];
     }
 
-    // What the answer holds at a path the model writes between backticks. The
-    // last name can hold dots, as `@odata.nextLink` does.
+    // What the answer holds at a path the model writes between backticks.
     private static function _at(ProjectNameResult $result, mixed $path): mixed
     {
-        if (!is_string($path)) {
-            return null;
-        }
-        $held = ['headers' => $result->headers, 'body' => $result->body];
-        $rest = str_replace('`', '', $path);
-        while (\Voxgig\Struct\Struct::getprop($held, $rest) === null && str_contains($rest, '.')) {
-            [$name, $rest] = explode('.', $rest, 2);
-            $held = \Voxgig\Struct\Struct::getprop($held, $name);
-        }
-        return \Voxgig\Struct\Struct::getprop($held, $rest);
+        return !is_string($path) ? null : \Voxgig\Struct\Struct::getpath(
+            ['headers' => $result->headers, 'body' => $result->body],
+            str_replace('`', '', $path)
+        );
     }
 
     // A last page often holds blank text where the others hold a cursor.
@@ -384,6 +379,12 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
         return $held ? $val : self::_next($val);
     }
 
+    private function _start_page(): mixed
+    {
+        $start = $this->options['startPage'] ?? null;
+        return is_numeric($start) ? $start : 1;
+    }
+
     // The walk goes on with the first part that asks for something new, else
     // with the cursor of a scroll. A part that comes before it leaves the
     // record.
@@ -422,31 +423,14 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
         return 'graphql' === \Voxgig\Struct\Struct::getprop($point, 'kind');
     }
 
-    // What a route calls a part: an option's name for it, else the model's.
+    // The name a cursor or a page number travels under.
     private function _name(mixed $point, string $part): string
     {
-        if ('cursor' === $part && self::_graphql($point)) {
-            return $this->options['afterVar'] ?? 'after';
+        if ('nextPage' === $part) {
+            return $this->options['pageParam'] ?? 'page';
         }
-        $kind = 'nextPage' === $part ? 'page' : $part;
-        return $this->options[$kind . 'Param'] ?? self::_form($point)['param'][$kind] ?? $kind;
-    }
-
-    private function _start(mixed $point): mixed
-    {
-        $start = $this->options['startPage'] ?? self::_form($point)['start'] ?? null;
-        return is_numeric($start) ? $start : 1;
-    }
-
-    // The number that asks for the first page, where the route declares one or
-    // an option does. Else none, as a server may refuse what it does not
-    // declare.
-    private function _first(mixed $point): mixed
-    {
-        $declares = fn($part) => self::_declares($point, $this->_name($point, $part));
-        $cursor = isset(self::_form($point)['cursor']) || $declares('cursor');
-        $set = isset($this->options['pageParam']) || isset($this->options['startPage']);
-        return $declares('nextPage') || ($set && !$cursor) ? $this->_start($point) : null;
+        return self::_graphql($point)
+            ? ($this->options['afterVar'] ?? 'after') : ($this->options['cursorParam'] ?? 'cursor');
     }
 
     // Whether a part holds what the request just answered was asked for with.
@@ -511,7 +495,7 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
             $vals = array_filter(array_map(fn($val) => self::_whole($val), $vals), fn($val) => $val !== null);
             return [...$vals][0] ?? null;
         };
-        $asked = $after - $this->_start($ctx->point);
+        $asked = $after - $this->_start_page();
         $pages = $count('pages', self::PAGES);
         $size = $count('size', self::SIZES) ?? 0;
         return $pages === null ? 0 < $size && $asked * $size < ($paging['totalCount'] ?? 0) : $asked < $pages;
@@ -525,11 +509,9 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
         if ($url === '') {
             return false;
         }
-        $limit_param = $this->_name($ctx->point, 'limit');
+        $limit_param = $this->options['limitParam'] ?? 'limit';
         $limit = $this->options['limit'] ?? null;
-        $home = $ctx->out['paging']['origin'] ?? '';
-        $home = '' !== $home ? $home : ProjectNameOrigin::originOf($url);
-        $own = function (string $text) use ($ctx, $limit_param, $limit, $home): array {
+        $own = function (string $text) use ($ctx, $limit_param, $limit): array {
             [$path, $query] = self::_split($text);
             if ($limit !== null && !in_array($limit_param, array_column($query, 0), true)) {
                 $query[] = [$limit_param, ProjectNamePlain::wireText($limit)];
@@ -537,8 +519,7 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
             $pairs = array_filter($query, fn($pair) => !in_array($pair[0], $ctx->spec->authquery, true));
             $pairs = array_map(fn($pair) => $pair[0] . '=' . $pair[1], $pairs);
             sort($pairs, SORT_STRING);
-            $origin = ProjectNameOrigin::originOf($text);
-            return ['' !== $origin ? $origin : $home, ltrim($path, '/'), ...$pairs];
+            return [ltrim($path, '/'), ...$pairs];
         };
         return $own($link) === $own($url);
     }
@@ -588,6 +569,15 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
         return self::_in_body($point, $name);
     }
 
+    // A route that takes or answers a cursor and declares no page number
+    // starts without one, since its server may refuse a parameter it does not
+    // declare.
+    private static function _by_cursor(mixed $point, string $cursor_param, string $page_param): bool
+    {
+        return !self::_declares($point, $page_param)
+            && (isset(self::_form($point)['cursor']) || self::_declares($point, $cursor_param));
+    }
+
     private const ORIGIN = '~^[a-z][a-z0-9+.-]*://[^/?#]*~i';
 
     // Under the `next` option's default, a URL or an absolute path is a link
@@ -606,17 +596,17 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
         return is_string($text) && preg_match(self::ORIGIN, $text, $m) === 1 ? strtolower($m[0]) : '';
     }
 
-    private static function _foreign(ProjectNameContext $ctx, mixed $link): bool
+    private static function _foreign(mixed $link, mixed $base): bool
     {
-        return self::_origin($link) !== '' && !ProjectNameOrigin::apiOrigin($ctx, $link);
+        $origin = self::_origin($link);
+        return $origin !== '' && $origin !== self::_origin($base);
     }
 
     // RFC 3986 reference resolution against the URL of the request that
-    // returned the link, by hand: PHP has no resolver. A link on the
-    // operation's own origin, which a followed request passes as own, comes
-    // back as its path and query, any other whole; an absolute link is left
-    // as the server wrote it.
-    private static function _resolve(string $link, mixed $url, ?string $own = null): string
+    // returned the link, by hand: PHP has no resolver. A link on that URL's
+    // origin comes back as its path and query; an absolute link is left as
+    // the server wrote it.
+    private static function _resolve(string $link, mixed $url): string
     {
         if (!is_string($url) || $url === '' || preg_match('~^[a-z][a-z0-9+.-]*:~i', $link) === 1) {
             return $link;
@@ -644,9 +634,7 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
         if (!str_starts_with($path, '/')) {
             $path = '/' . $path;
         }
-        $rel = $path . ($query === null ? '' : '?' . $query);
-        return $origin !== '' && null !== $own && '' !== $own &&
-            ProjectNameOrigin::originOf($origin . $rel) !== $own ? $origin . $rel : $rel;
+        return $path . ($query === null ? '' : '?' . $query);
     }
 
     // RFC 3986 section 5.2.4.
@@ -688,24 +676,19 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
         return [$parts[0], $query];
     }
 
-    // The request goes to the link's path and query, on its base's origin
-    // unless the link names another of the API's. A name that the link repeats
-    // holds a list.
+    // The request goes to the link's path and query, on the SDK's own origin.
     private static function _follow(ProjectNameSpec $spec, string $next): void
     {
         [$path, $pairs] = self::_split($next);
-        $named = [];
+        $query = [];
         foreach ($pairs as [$key, $val]) {
-            $named[$key][] = $val;
+            $query[$key] = $val;
         }
-        $query = array_map(static fn (array $vals) => 1 === count($vals) ? $vals[0] : $vals, $named);
         foreach ($spec->authquery as $key) {
             $query[$key] = $spec->query[$key] ?? null;
         }
 
-        $other = ProjectNameOrigin::originOf($next);
-        $spec->base = '' !== $other && $other !== ProjectNameOrigin::originOf($spec->base) ? $other :
-            (preg_match(self::ORIGIN, $spec->base, $m) === 1 ? $m[0] : '');
+        $spec->base = preg_match(self::ORIGIN, $spec->base, $m) === 1 ? $m[0] : '';
         $spec->prefix = '';
         $spec->path = $path;
         $spec->suffix = '';

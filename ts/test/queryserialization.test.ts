@@ -71,19 +71,3 @@ describe('the config carries how a query argument sends a list or a map', () => 
     ])
   })
 })
-
-
-test('the config carries the style of a body\'s field', () => {
-  const fields = [{ name: 'items', style: 'deepObject', required: true }, { name: 'note' }]
-  const model = {
-    const: { Name: 'Styled' },
-    main: { kit: { config: { headers: {} }, info: { servers: [{ url: 'https://api.test' }] }, entity: { thing: {
-      name: 'thing', fields: { id: { n: 'id' } }, op: { create: { name: 'create', points: ['form', 'multipart'].map((kind) => ({
-        m: 'POST', o: '/things', s: [{ lit: 'things' }], g: {}, rb: { kind, fields }, t: { req: '`reqdata`', res: '`body`' },
-      })) } },
-    } } } },
-  }
-  const points = configDefinition(model as any).def.entity.thing.op.create.points
-  deepStrictEqual(points.map((point: any) => [point.body.kind, point.body.fields]),
-    ['form', 'multipart'].map((kind) => [kind, [{ name: 'items', style: 'deepObject' }, { name: 'note' }]]))
-})

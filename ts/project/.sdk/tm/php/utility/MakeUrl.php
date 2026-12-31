@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 // ProjectName SDK utility: make_url
 
-require_once __DIR__ . '/Binary.php';
 require_once __DIR__ . '/Param.php';
 require_once __DIR__ . '/Plain.php';
 
@@ -58,8 +57,8 @@ class ProjectNameMakeUrl
             if ([] !== $sent) {
                 $placeholder = '{' . $key . '}';
                 $val_str = implode(',', $sent);
-                // A whole . or .. in the route is a dot segment, which moves the request to another one.
-                if (str_contains($url, $placeholder) && ('.' === $val_str || '..' === $val_str)) {
+                // A whole . or .. is a dot segment, which moves the request to another route.
+                if ('.' === $val_str || '..' === $val_str) {
                     return ['', $ctx->make_error('url_param_invalid',
                         'URL path parameter ' . $key . ' cannot be "' . $val_str . '".')];
                 }
@@ -124,6 +123,8 @@ class ProjectNameMakeUrl
     /**
      * A query value as its parameter's style and explode send it, where
      * OpenAPI's default is form and exploded. An empty list or map sends nothing.
+     * A list in a deepObject's map goes out as its items, unless one of them is
+     * a list or a map.
      *
      * @return list<string>
      */
@@ -133,23 +134,20 @@ class ProjectNameMakeUrl
             return [self::esc($key) . '=' . self::esc($val)];
         }
         $islist = \Voxgig\Struct\Struct::islist($val);
-        // A name that a followed link repeats goes out as the link has it.
-        $arg = ($ctx->spec->followed ?? false) ? null : ProjectNameParam::queryArg($ctx->point, $key);
+        $arg = ProjectNameParam::queryArg($ctx->point, $key);
         $style = \Voxgig\Struct\Struct::getprop($arg, 'style');
         $style = is_string($style) ? $style : 'form';
         $explode = \Voxgig\Struct\Struct::getprop($arg, 'explode');
         $explode = is_bool($explode) ? $explode : 'form' === $style;
-        if ('deepObject' === $style) {
-            $pairs = $islist ? ProjectNameBinaryUtility::deepPairs($key, $val) : [];
-            foreach ($islist ? [] : \Voxgig\Struct\Struct::items($val) as [$k, $v]) {
-                array_push($pairs, ...ProjectNameBinaryUtility::deepPairs("{$key}[{$k}]", self::deepHeld($v)));
-            }
-            return array_map(static fn (array $pair): string => self::esc($pair[0]) . '=' . self::esc($pair[1]), $pairs);
-        }
         $pairs = [];
         $parts = [];
         foreach (\Voxgig\Struct\Struct::items($val) as [$k, $v]) {
-            if ($explode) {
+            if (!$islist && 'deepObject' === $style) {
+                $held = array_map([self::class, 'esc'], ProjectNamePlain::isFlat($v) ? ProjectNamePlain::simpleItems($v) : [$v]);
+                if ([] !== $held) {
+                    $pairs[] = self::esc($key . '[' . $k . ']') . '=' . implode('%2C', $held);
+                }
+            } elseif ($explode) {
                 $pairs[] = self::esc($islist ? $key : $k) . '=' . self::esc($v);
             } elseif ($islist) {
                 $parts[] = self::esc($v);
@@ -162,15 +160,5 @@ class ProjectNameMakeUrl
             $pairs[] = self::esc($key) . '=' . implode(self::QUERY_DELIMITER[$style] ?? ',', $parts);
         }
         return $pairs;
-    }
-
-    // What a name of a deepObject's map holds: a list of plain values is one text, with commas.
-    private static function deepHeld(mixed $val): mixed
-    {
-        if (!ProjectNamePlain::isFlat($val)) {
-            return $val ?? '';
-        }
-        $sent = array_map([ProjectNamePlain::class, 'wireText'], ProjectNamePlain::simpleItems($val));
-        return [] === $sent ? null : implode(',', $sent);
     }
 }

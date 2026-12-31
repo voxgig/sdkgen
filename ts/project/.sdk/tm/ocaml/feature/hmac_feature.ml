@@ -172,7 +172,6 @@ let make () : feature =
     let why = match clean_util ctx (Str why) with Str s -> s | _ -> why in
     Error (ctx_make_error ctx code why) in
   let sign format ctx url fetchdef =
-    if Sdk_origin.bare_of ctx url fetchdef <> None then Ok fetchdef else
     let testmode = Sdk_option.option ctx Sdk_option.derived_testmode = Bool true in
     let bound = signing_scheme ctx in
     (* The option a slot of the scheme binds; the slot's name where none does. *)

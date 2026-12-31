@@ -39,7 +39,7 @@ class CodecTest extends TestCase
     private const ORIGIN_SECRET = 'ORIGIN-SECRET-w2e3r4t5';
     private const CAPABILITY = 'CAPSIG-q1w2e3r4t5';
     private const NOSLOT = 'this SDK declares no binary slot';
-    private const NONE = 'this SDK has no endpoint the suite can drive';
+    private const ALL_LEFT = 'this SDK has no endpoint the suite can reach';
 
     // The API redirects every request to the other origin, which records what
     // reaches it and answers 200; each prints what it received.
@@ -217,36 +217,8 @@ class CodecTest extends TestCase
     private const TRANSFER_HEADERS = ['accept-encoding', 'content-length', 'if-match', 'if-none-match',
         'if-range', 'range'];
 
-    // The endpoints left out, by the line that names each.
+    // The endpoints left out, each named by one line.
     private static array $left = [];
-
-    private const WRITES = ['create', 'update', 'patch'];
-
-    private static function label(string $ename, string $opname, array $point): string
-    {
-        $action = $point['select']['$action'] ?? null;
-        return "{$ename}.{$opname}" . (null === $action ? '' : ":{$action}");
-    }
-
-    // Every endpoint whose body or answer is no JSON, and whether the suite drives it: it
-    // sends the body of a write and reads the answer of a load.
-    private static function coded(): array
-    {
-        $out = [];
-        foreach (ProjectNameConfig::shared_config()['entity'] ?? [] as $ename => $entcfg) {
-            foreach ($entcfg['op'] ?? [] as $opname => $op) {
-                foreach ($op['points'] ?? [] as $point) {
-                    $sends = in_array($point['body']['kind'] ?? null, ['form', 'multipart', 'raw'], true);
-                    $answers = 'raw' === ($point['response']['kind'] ?? null);
-                    if ($sends || $answers) {
-                        $out[] = [self::label($ename, $opname, $point),
-                            ($sends && in_array($opname, self::WRITES, true)) || ($answers && 'load' === $opname)];
-                    }
-                }
-            }
-        }
-        return $out;
-    }
 
     // The transfer header a call must give to reach an endpoint. The suite has no value
     // for one, so it leaves the endpoint out and says so. A call reaches its operation's
@@ -290,19 +262,15 @@ class CodecTest extends TestCase
     // generator's one definition of a slot) names its read and write.
     private static function isSlot(object $ent, string $opname, array $point): bool
     {
-        $slot = self::slots($ent)[(string)($point['select']['$action'] ?? '')] ?? [];
+        $class = new \ReflectionClass($ent);
+        $table = $class->hasConstant('BINARY_SLOTS') ? (array)$class->getConstant('BINARY_SLOTS') : [];
+        $slot = $table[(string)($point['select']['$action'] ?? '')] ?? [];
         if ('load' === $opname) {
             return 'load' === ($slot['read'] ?? null) && 'raw' === ($point['response']['kind'] ?? null) &&
                 true === ($point['response']['binary'] ?? null);
         }
         return $opname === ($slot['write'] ?? null) && 'raw' === ($point['body']['kind'] ?? null) &&
             true === ($point['body']['binary'] ?? null);
-    }
-
-    private static function slots(object $ent): array
-    {
-        $class = new \ReflectionClass($ent);
-        return $class->hasConstant('BINARY_SLOTS') ? (array)$class->getConstant('BINARY_SLOTS') : [];
     }
 
     private static function select(array $point): array
@@ -354,14 +322,7 @@ class CodecTest extends TestCase
                 $data[$name] = $client->binary()->bytes(self::content($name),
                     ['name' => "/local/dir/{$name}.bin", 'type' => $type]);
                 $expect[] = 'form' === $body['kind'] ? ['name' => $name, 'value' => self::content($name)] :
-                    ['name' => $name, 'file' => self::content($name),
-                        'filename' => preg_replace('~^.*[\\\\/]~s', '', $name) . '.bin', 'type' => $type];
-            } elseif ('deepObject' === ($field['style'] ?? null)) {
-                $listed = true === ($field['list'] ?? null);
-                $data[$name] = $listed ? ['a', 'b c'] : ['a' => 'b c', 'd' => [['e' => ['f']]]];
-                foreach ($listed ? [['[]', 'a'], ['[]', 'b c']] : [['[a]', 'b c'], ['[d][0][e][]', 'f']] as [$at, $value]) {
-                    $expect[] = ['name' => $name . $at, 'value' => $value];
-                }
+                    ['name' => $name, 'file' => self::content($name), 'filename' => "{$name}.bin", 'type' => $type];
             } elseif (true === ($field['list'] ?? null)) {
                 $data[$name] = ['a', 'b c'];
                 $expect[] = ['name' => $name, 'value' => 'a'];
@@ -418,34 +379,35 @@ class CodecTest extends TestCase
             sort($opnames);
             foreach ($opnames as $opname) {
                 foreach ($ops[$opname]['points'] ?? [] as $point) {
-                    $label = self::label($ename, $opname, $point);
+                    $action = $point['select']['$action'] ?? null;
+                    $label = "{$ename}.{$opname}" . (null === $action ? '' : ":{$action}");
                     $rb = $point['body'] ?? [];
                     $rs = $point['response'] ?? [];
-                    $writes = in_array($opname, self::WRITES, true);
+                    $writes = in_array($opname, ['create', 'update', 'patch'], true);
                     $header = self::transferHeader($ops[$opname]['points'], $point);
                     if (null !== $header) {
                         if (in_array($rb['kind'] ?? null, ['form', 'multipart', 'raw'], true) ||
                             'raw' === ($rs['kind'] ?? null)) {
-                            self::$left["codec: {$label} left out, its endpoint requires {$header}"] = $label;
+                            self::$left["codec: {$label} left out, its endpoint requires {$header}"] = true;
                         }
                         continue;
                     }
                     if (in_array($rb['kind'] ?? null, ['form', 'multipart'], true) && $writes) {
-                        $out[ProjectNameTestRunner::rowName($out, "{$label} sends a {$rb['kind']} body")] = ['send', $accessor, $opname, $point];
+                        $out["{$label} sends a {$rb['kind']} body"] = ['send', $accessor, $opname, $point];
                     }
                     if ('raw' === ($rb['kind'] ?? null) && $writes) {
                         $binary = true === ($rb['binary'] ?? null);
                         $slot = $binary && self::isSlot($probe->$accessor(), $opname, $point);
                         // Beside no slot, an upload session's append is its driver's.
                         if ($slot || !$binary || !method_exists($probe->$accessor(), 'send')) {
-                            $out[ProjectNameTestRunner::rowName($out, "{$label} sends a raw " . ($binary ? 'binary' : 'text') . ' body')] =
+                            $out["{$label} sends a raw " . ($binary ? 'binary' : 'text') . ' body'] =
                                 [$slot ? 'raw' : 'plain', $accessor, $opname, $point];
                         }
-                        $out[ProjectNameTestRunner::rowName($out, "{$label} refuses a bare stream past limit.buffer, read no further")] =
+                        $out["{$label} refuses a bare stream past limit.buffer, read no further"] =
                             ['bare', $accessor, $opname, $point];
                     }
                     if ('raw' === ($rs['kind'] ?? null) && 'load' === $opname) {
-                        $out[ProjectNameTestRunner::rowName($out, "{$label} reads a raw " . (true === ($rs['binary'] ?? null) ? 'binary' : 'text') . ' body')] =
+                        $out["{$label} reads a raw " . (true === ($rs['binary'] ?? null) ? 'binary' : 'text') . ' body'] =
                             ['read', $accessor, $opname, $point];
                     }
                 }
@@ -453,7 +415,7 @@ class CodecTest extends TestCase
             $out += self::storeCases($probe, $ename, $accessor, $ops);
         }
         // A provider gives one row to skip, as an empty one is an error.
-        return [] === $out ? [self::NONE => ['none', '', '', []]] : $out;
+        return [] === $out && [] !== self::$left ? [self::ALL_LEFT => ['none', '', '', []]] : $out;
     }
 
     // The slots of an entity that answer bytes, by name, and the write points
@@ -484,15 +446,15 @@ class CodecTest extends TestCase
                 $rb = $point['body'] ?? [];
                 $slot = (string)($point['select']['$action'] ?? '');
                 if ('raw' === ($rb['kind'] ?? null) && true === ($rb['binary'] ?? null) && isset($reads[$slot])) {
-                    $out[ProjectNameTestRunner::rowName($out, "{$ename}.{$opname}: slot \"{$slot}\" round-trips offline, outside the record")] =
+                    $out["{$ename}.{$opname}: slot \"{$slot}\" round-trips offline, outside the record"] =
                         ['offline', $accessor, $ename, ['slot' => $slot, 'point' => $point,
                             'read' => $reads[$slot]]];
                 }
-                // A raw binary body that is no slot is the operation's own: in test
-                // mode it answers as declared, a record or text, and no bytes are kept.
+                // A raw binary body that is no slot is the operation's own: in
+                // test mode the operation answers its record, and no bytes are kept.
                 if ('raw' === ($rb['kind'] ?? null) && true === ($rb['binary'] ?? null) &&
-                    !isset(self::slots($probe->$accessor())[$slot]) && !method_exists($probe->$accessor(), 'send')) {
-                    $out[ProjectNameTestRunner::rowName($out, "{$ename}.{$opname}: a plain raw binary body answers a record offline")] =
+                    !self::isSlot($probe->$accessor(), $opname, $point) && !method_exists($probe->$accessor(), 'send')) {
+                    $out["{$ename}.{$opname}: a plain raw binary body answers a record offline"] =
                         ['record', $accessor, $ename, ['op' => $opname, 'point' => $point]];
                 }
                 if ('multipart' !== ($rb['kind'] ?? null) || 'create' !== $opname) {
@@ -500,7 +462,7 @@ class CodecTest extends TestCase
                 }
                 foreach ($rb['fields'] ?? [] as $field) {
                     if (true === ($field['binary'] ?? null) && isset($reads[$field['name']])) {
-                        $out[ProjectNameTestRunner::rowName($out, "{$ename}.create: multipart field \"{$field['name']}\" fills its slot offline")] =
+                        $out["{$ename}.create: multipart field \"{$field['name']}\" fills its slot offline"] =
                             ['parts', $accessor, $ename, ['field' => $field, 'point' => $point,
                                 'read' => $reads[$field['name']]]];
                     }
@@ -578,9 +540,7 @@ class CodecTest extends TestCase
                     ['type' => $point['body']['media'] ?? null])]));
             $this->assertSame($ent, $got);
             $record = $ent->data_get();
-            if ('raw' !== ($point['response']['kind'] ?? null)) {
-                $this->assertNotNull($record['id'] ?? null, 'the record has no id: ' . json_encode($record));
-            }
+            $this->assertNotNull($record['id'] ?? null, 'the record has no id: ' . json_encode($record));
             $this->assertStringNotContainsString('plain ', (string)json_encode($record), 'the bytes reached the record');
             $this->assertSame([], self::store($client)->slots()[$ename] ?? [], 'the bytes were kept');
             return;
@@ -748,16 +708,7 @@ class CodecTest extends TestCase
 
     public function test_this_sdk_has_a_point_to_drive(): void
     {
-        $coded = self::coded();
-        $this->assertNotEmpty($coded, 'no form, multipart or raw point was found');
-        $names = array_keys(self::cases());
-        $missed = array_filter($coded, fn ($it) => $it[1] && !in_array($it[0], self::$left, true) &&
-            [] === array_filter($names, fn ($name) => str_starts_with($name, $it[0] . ' ')));
-        $this->assertSame([], array_column($missed, 0), 'no case drives these');
-        if (!in_array(true, array_column($coded, 1), true)) {
-            $this->markTestSkipped('the suite sends what a write sends and reads what a load reads, so it drives ' .
-                'none of ' . implode(', ', array_column($coded, 0)));
-        }
+        $this->assertNotEmpty(self::cases(), 'no form, multipart or raw point was found');
     }
 
     // Both spellings: PHPUnit 8 and 9 read the annotation, later ones the
@@ -767,7 +718,7 @@ class CodecTest extends TestCase
     public function test_codec(string $kind, string $accessor, string $opname, array $point): void
     {
         if ('none' === $kind) {
-            $this->markTestSkipped(self::NONE);
+            $this->markTestSkipped(self::ALL_LEFT);
         }
         self::$ran++;
         self::$seq++;

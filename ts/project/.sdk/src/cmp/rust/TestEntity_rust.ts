@@ -1,4 +1,4 @@
-import { flowSteps, leftWrites, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, fileContentDigest, hasLiveScenarios, entitySlots, routeCall, routeParams, routeDirectPath } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, fileContentDigest, hasLiveScenarios, entitySlots, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 import { flowOwnIdParams, flowRemoveChecked } from '@voxgig/sdkgen'
 
 import {
@@ -822,8 +822,7 @@ ${parentMatch(step, matchvar, entity, srcdatavar)}`)
 // The entity's file flow: each step moves content the model describes by
 // size and seed, through the slot's handle, a binary field, or the raw body,
 // and a read compares with what the flow wrote. A source is a typed argument
-// beside the data, so a field or body put passes it in the call's sources. A write
-// that is switched off is named.
+// beside the data, so a field or body put passes it in the call's sources.
 function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any, method: string,
   evar: string, rustcrate: string): string {
   const steps: any[] = (flowSteps(flow) as any[]).filter((step: any) => false !== step.a)
@@ -878,7 +877,6 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any, method: s
         .expect("create")
         .data(None);
     assert!(!getp(&record, ${rid(entity)}).is_noval(), "expected the created record's identity");
-    own.push(getp(&record, "id"));
     moved += ${files.length};`)
       return
     }
@@ -910,7 +908,7 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any, method: s
       else if ('slot' === file.via) {
         if (null == file.size) {
           lines.push(`    if !setup.live {
-        seed(&own, ${true === file.first ? '&Value::empty_map()' : '&' + match}, ${JSON.stringify(file.action ?? '')});
+        seed(&${match}, ${JSON.stringify(file.action ?? '')});
     }`)
         }
         lines.push(`    let got${sfx} = at(&record, &${match}).${handle(file)}.bytes(Value::Noval, Value::Noval).expect("bytes");`)
@@ -959,7 +957,6 @@ ${writes ? `    if setup.live && std::env::var(${JSON.stringify(LIVE_GETONLY_ENV
     }
 ` : ''}    let client = setup.client.clone();
 ${created ? '    #[allow(unused_assignments)]\n' : ''}    let mut record = Value::empty_map();
-    let mut own: Vec<Value> = Vec::new();
     let mut moved = 0;
     let mut offline = 0;
 
@@ -974,25 +971,21 @@ ${created ? '    #[allow(unused_assignments)]\n' : ''}    let mut record = Value
     let first = |a: Value, b: Value| if a.is_noval() { b } else { a };
 
     // Offline, a read of content the flow did not write reads what the mock is
-    // seeded with, under the record it names, or with no id under each there is.
-    let seed = |own: &[Value], m: &Value, slot: &str| {
-        let ids = match getp(m, "id") {
-            Value::Noval | Value::Null => {
-                let mut held = vs::keysof_vec(&getpath(&["existing", "${entity.name}"], &setup.data));
-                held.extend(own.iter().map(|id| vs::stringify(id, None, false)));
-                held
-            }
-            id => vec![vs::stringify(&id, None, false)],
+    // seeded with, under the record it names, or with no id the first by key.
+    let seed = |m: &Value, slot: &str| {
+        let id = match getp(m, "id") {
+            Value::Noval | Value::Null => vs::keysof_vec(&getpath(&["existing", "${entity.name}"], &setup.data))
+                .into_iter().next().unwrap_or_default(),
+            mid => vs::stringify(&mid, None, false),
         };
         let key = if slot.is_empty() { "$body" } else { slot };
         let content = Value::list(file_content_bytes(64, 0).into_iter().map(|b| Value::Num(b as f64)).collect());
-        let held = ids.iter().map(|id| (id.as_str(), jo(vec![(key, content.clone())]))).collect();
-        let seeds = jo(vec![("${entity.name}", jo(held))]);
+        let seeds = jo(vec![("${entity.name}", jo(vec![(id.as_str(), jo(vec![(key, content)]))]))]);
         ${rustcrate}::core::helpers::call_vfn(&getp(&client.get_utility().custom.borrow(), "testSeedSlots"), &seeds);
     };
 ${lines.join('\n')}
 
-${leftWrites(flow).map((text) => `    println!("{}", ${JSON.stringify('file: ' + flow.name + ' ' + text)});\n`).join('')}    println!("file: ${flow.name} moved {} transfer(s), {} left to a live run", moved, offline);
+    println!("file: ${flow.name} moved {} transfer(s), {} left to a live run", moved, offline);
 }
 `
 }
@@ -1296,32 +1289,24 @@ ${0 < freed.params.length ? '' : `    assert!(!items.is_empty(), "list made no e
 }
 
 
-// A create's path parameters are given on the entity, in the data or by the client's
-// params option; in the data alone where the rest of the call names another route's. A
-// parameter may have a secret's name, so the URL is read with cleaning off.
+// A create's path parameters are given on the entity, in the data, or by the
+// client's params option.
 function routeTest(entity: ModelEntity, evar: string, method: string): string {
   const params = routeParams((entity.op as any)?.create)
   if (0 === params.length) {
     return ''
   }
-  const { rest, rivals } = routeCall((entity.op as any)?.create)
-  const literal = (args: { name: string, value: string | number }[]) =>
-    'jo(vec![' + args.map((p) => '(' + JSON.stringify(p.name) + ', ' +
-      ('number' === typeof p.value ? 'Value::Num(' + p.value + '.0)' : 'Value::str(' + JSON.stringify(p.value) + ')') +
-      ')').join(', ') + '])'
+  const given = 'jo(vec![' + params.map((p) => '(' + JSON.stringify(p.name) + ', ' +
+    ('number' === typeof p.value ? 'Value::Num(' + p.value + '.0)' : 'Value::str(' + JSON.stringify(p.value) + ')') +
+    ')').join(', ') + '])'
   const shown = params.map((p) => JSON.stringify(String(p.value))).join(', ')
-  const open = 0 === rivals.length
   return `
 #[test]
 fn ${evar}_entity_create_route() {
-    let clean = || jo(vec![("active", Value::Bool(false))]);
-    let client = test_sdk(Value::Noval, at_path(&jo(vec![("clean", clean())])));
-${open ? `    let dflt = test_sdk(Value::Noval, at_path(&jo(vec![("clean", clean()), ("params", ${literal(params)})])));` :
-      `    println!("create-route: ${entity.name}.create takes its route parameters from the data alone, as another route takes ${rivals.join(' and ')}");`}
-    for (ent, data) in [
-        (client.${method}(Value::Noval), ${literal([...params, ...rest])}),
-${open ? `        (client.${method}(${literal(params)}), ${literal(rest)}),
-        (dflt.${method}(Value::Noval), ${literal(rest)}),\n` : ''}    ] {
+    let client = test_sdk(Value::Noval, Value::Noval);
+    let dflt = test_sdk(Value::Noval, at_path(&jo(vec![("params", ${given})])));
+    for (ent, data) in [(client.${method}(${given}), jo(vec![])), (client.${method}(Value::Noval), ${given}),
+        (dflt.${method}(Value::Noval), jo(vec![]))] {
         let explain = jo(vec![]);
         let out = ent.create(data, jo(vec![("explain", explain.clone())])).expect("create should reach its route");
         assert!(Rc::ptr_eq(&out, &ent));

@@ -19,7 +19,6 @@ struct OptionDerived {
   Value set = Value::undef();
   Value allowmethod = Value::undef();
   Value allowop = Value::undef();
-  Value server = Value::undef();
 };
 
 // The refusal of an option set in a former form or path, retired or unused:

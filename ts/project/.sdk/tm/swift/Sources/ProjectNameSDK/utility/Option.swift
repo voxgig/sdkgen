@@ -26,10 +26,6 @@ public struct OptionDerived {
   public let allowop = OptionSlot(slot: OPTION_SIZE + 4, derive: { options in
     allowSet(optionGiven(options, OPTION["allow.op"]))
   })
-  // A base the caller gave wins over a point's servers; its variables fill theirs.
-  public let server = OptionSlot(slot: OPTION_SIZE + 5, derive: { options in
-    .map(vm(("base", .bool(true)), ("variable", optionGiven(options, OPTION["server.variable"]))))
-  })
 }
 
 public let DERIVED = OptionDerived()
@@ -189,8 +185,8 @@ private func optionWithin(_ map: Value, _ keys: [String], _ val: Value) -> VMap 
 
 // Each option read once at its path, or its default where it is off, then the derived values.
 func makeOptionTable(_ opts: VMap, _ featureorder: [Value], _ testmode: Bool, _ set: VMap?,
-                     _ allowmethod: Value, _ allowop: Value, _ server: VMap) -> [Value] {
-  var table = [Value](repeating: .noval, count: OPTION_SIZE + 6)
+                     _ allowmethod: Value, _ allowop: Value) -> [Value] {
+  var table = [Value](repeating: .noval, count: OPTION_SIZE + 5)
   for entry in OPTION_ENTRIES {
     table[entry.slot] = entry.active ? optionWalk(.map(opts), entry.path) : clone(entry.dflt)
   }
@@ -201,7 +197,6 @@ func makeOptionTable(_ opts: VMap, _ featureorder: [Value], _ testmode: Bool, _ 
   }
   table[DERIVED.allowmethod.slot] = allowmethod
   table[DERIVED.allowop.slot] = allowop
-  table[DERIVED.server.slot] = .map(server)
   return table
 }
 

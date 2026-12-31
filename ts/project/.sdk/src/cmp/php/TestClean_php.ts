@@ -2,7 +2,6 @@ import {
   cmp,
   File,
   Content,
-  cleanSkips,
   fact,
 } from '@voxgig/sdkgen'
 
@@ -29,8 +28,7 @@ const TestClean = cmp(function TestClean(props: any) {
     basic: authFact.basic,
   }
 
-  File({ name: 'CleanTest.' + target.ext }, () =>
-    Content(render(model.const.Name, auth, cleanSkips(model))))
+  File({ name: 'CleanTest.' + target.ext }, () => Content(render(model.const.Name, auth)))
 })
 
 
@@ -41,7 +39,7 @@ function phpstr(s: string): string {
 
 function render(Name: string, auth: {
   suppressed: boolean, where: string, name: string, basic: boolean
-}, skips: { body: string, raw: string[], answer: string }): string {
+}): string {
   const lower = Name.toLowerCase()
 
   return `<?php
@@ -70,14 +68,6 @@ class CleanTest extends TestCase
         'name' => ${phpstr(auth.name)},
         'basic' => ${auth.basic ? 'true' : 'false'},
     ];
-
-    // Generated: why no body of bytes is swept, '' where a write sends one,
-    // and why no answer is.
-    private const NO_BODY = ${phpstr(skips.body)};
-    private const NO_ANSWER = ${phpstr(skips.answer)};
-
-    // Generated: the operations that answer a plain call with text or bytes.
-    private const RAW_ANSWERS = [${skips.raw.map(phpstr).join(', ')}];
 
     private const CANARY = [
         'credential' => 'CANARY-APIKEY-k9x2m7q4p1',
@@ -663,8 +653,8 @@ class CleanTest extends TestCase
 
     // The first operation that completes against a plain 200: with no
     // arguments, else with every path parameter its points declare filled
-    // in. With data asked for, the first whose answer the SDK reads.
-    private static function usable_op(bool $data = false): ?array
+    // in.
+    private static function usable_op(): ?array
     {
         $plain = self::construct(self::credential(self::CANARY['credential']) + [
             'utility' => [
@@ -688,9 +678,6 @@ class CleanTest extends TestCase
                 return ($rank[$a] ?? 2) <=> ($rank[$b] ?? 2);
             });
             foreach ($ops as $op) {
-                if ($data && in_array($entname . '.' . $op, self::RAW_ANSWERS, true)) {
-                    continue;
-                }
                 $filled = [];
                 foreach ((array)($entities[$entname]['op'][$op]['points'] ?? []) as $point) {
                     foreach ((array)($point['args']['params'] ?? []) as $p) {
@@ -712,16 +699,17 @@ class CleanTest extends TestCase
         return null;
     }
 
-    // The first write with a point that sends a raw body the model marks
+    // The first operation with a point that sends a raw body the model marks
     // binary, with every path parameter of that point filled in.
     private static function binary_op(): ?array
     {
         $plain = self::construct(self::credential(self::CANARY['credential']));
         $entities = ${Name}Config::shared_config()['entity'] ?? [];
         foreach (self::accessors($plain) as $entname => $accessor) {
-            foreach (['create', 'patch', 'update'] as $op) {
-                $opdef = $entities[$entname]['op'][$op] ?? null;
-                if (null === $opdef || !method_exists($plain->$accessor(), $op)) {
+            $ops = (array)($entities[$entname]['op'] ?? []);
+            ksort($ops);
+            foreach ($ops as $op => $opdef) {
+                if (!method_exists($plain->$accessor(), (string)$op)) {
                     continue;
                 }
                 foreach ((array)($opdef['points'] ?? []) as $point) {
@@ -734,20 +722,12 @@ class CleanTest extends TestCase
                     if (null !== ($point['select']['$action'] ?? null)) {
                         $match['$action'] = $point['select']['$action'];
                     }
-                    return ['accessor' => $accessor, 'op' => $op, 'match' => $match,
+                    return ['accessor' => $accessor, 'op' => (string)$op, 'match' => $match,
                         'media' => $body['media'] ?? null];
                 }
             }
         }
         return null;
-    }
-
-    // Skips a sweep of a body of bytes, where no write sends one.
-    private function skip_body(): void
-    {
-        $this->assertNotSame('', self::NO_BODY,
-            'a write of this SDK sends a binary body, and no accessor reaches it');
-        $this->markTestSkipped(self::NO_BODY);
     }
 
     // Every value this SDK accepts as a raw body. A stream is read once, so
@@ -1298,11 +1278,10 @@ class CleanTest extends TestCase
 
         if (!self::AUTH['suppressed'] && !self::signs()) {
             $text = (string)json_encode($err instanceof ${Name}Error ? $err->spec : null);
-            // Of two schemes that share a name, only the later one's value
-            // goes out.
-            $given = [self::CANARY['credential'], self::CANARY['secret'], ...array_values(self::records()),
-                base64_encode(self::CANARY['credential'] . ':' . self::CANARY['secret'])];
-            $this->assertNotSame([], array_filter($given, fn ($v) => str_contains($text, $v)),
+            $this->assertTrue(
+                str_contains($text, self::CANARY['credential'])
+                || [] !== array_filter(self::records(), fn ($v) => str_contains($text, $v))
+                || str_contains($text, base64_encode(self::CANARY['credential'] . ':' . self::CANARY['secret'])),
                 'the raw spec should carry the credential when clean is off');
         }
     }
@@ -1330,7 +1309,7 @@ class CleanTest extends TestCase
     {
         $target = self::binary_op();
         if (null === $target) {
-            $this->skip_body();
+            $this->markTestSkipped('no operation of this SDK sends a binary body; nothing to sweep');
         }
 
         $sinks = new \\ArrayObject();
@@ -1442,7 +1421,7 @@ class CleanTest extends TestCase
     {
         $target = self::binary_op();
         if (null === $target) {
-            $this->skip_body();
+            $this->markTestSkipped('no operation of this SDK sends a binary body; nothing to sweep');
         }
 
         $path = (string)tempnam(sys_get_temp_dir(), 'clean');
@@ -1479,9 +1458,9 @@ class CleanTest extends TestCase
 
     private function response_sweep(): void
     {
-        $target = self::usable_op(true);
+        $target = self::usable_op();
         if (null === $target) {
-            $this->markTestSkipped(self::NO_ANSWER);
+            $this->markTestSkipped('no operation of this SDK completes against a plain 200; nothing to sweep');
         }
 
         $sinks = new \\ArrayObject();
@@ -1531,9 +1510,9 @@ class CleanTest extends TestCase
 
     private function response_control(): void
     {
-        $target = self::usable_op(true);
+        $target = self::usable_op();
         if (null === $target) {
-            $this->markTestSkipped(self::NO_ANSWER);
+            $this->markTestSkipped('no operation of this SDK completes against a plain 200; nothing to sweep');
         }
 
         $sinks = new \\ArrayObject();

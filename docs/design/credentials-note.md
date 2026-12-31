@@ -160,7 +160,7 @@ main: kit: info: {
     http?: string           # An http type's scheme word, lower case.
     in?: string, name?: string, prefix?: string
     hmac?: top              # As %security-scheme declares it today.
-    exchange?: {            # How a client refreshes a token for this scheme.
+    exchange?: {            # How a client buys a token for this scheme.
       grant?: string, method: string, response: string, request?: string
       scope?: string, path?: string, url?: string
     }
@@ -239,7 +239,7 @@ main: kit: info: {
   records carry their flags from P6: from then a Basic user name is
   `username`, which no word of `clean.keys` matches (C3.3), and only its
   flag keeps it registered. Every value the chain resolves or the
-  exchange refreshes is registered, as `_register` does in
+  exchange buys is registered, as `_register` does in
   `tm/ts/src/feature/secrets/SecretsFeature.ts`.
 - **C3.2** Every slot of every kind is secret but `client.scope` (R31).
   The Basic pair `PrepareAuth` composes stays registered, as today, and a
@@ -281,7 +281,7 @@ main: kit: info: {
   `client.scope`, the chain's names today for the first two, and
   `client.scope` defaults to the scopes its exchange publishes. A `client`
   or `refresh` scheme is also met by `token`, a token the caller holds,
-  which the feature spends before refreshing it, as `_hold` spends `apikey`
+  which the feature spends before buying one, as `_hold` spends `apikey`
   today, and which needs no feature. The chosen scheme's `exchange` sits
   beneath the caller's `feature.secrets.exchange` at construction, as
   `makeOptions` sets the chosen scheme's `auth` beneath the caller's

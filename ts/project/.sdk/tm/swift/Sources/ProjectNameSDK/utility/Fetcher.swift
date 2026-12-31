@@ -14,16 +14,11 @@ import Security
 // process-wide cookie storage, so one call's Set-Cookie would come back on
 // the next, under a different credential. Pooling is per configuration and
 // is unaffected.
-func cookielessConfiguration(bare: Bool = false) -> URLSessionConfiguration {
+private func cookielessConfiguration() -> URLSessionConfiguration {
   let cfg = URLSessionConfiguration.default
   cfg.httpCookieStorage = nil
   cfg.httpShouldSetCookies = false
   cfg.httpCookieAcceptPolicy = .never
-  // The shared store would answer another origin's challenge with a credential
-  // kept on the machine.
-  if bare {
-    cfg.urlCredentialStorage = nil
-  }
   return cfg
 }
 
@@ -269,8 +264,7 @@ private func withoutCredentials(_ ctx: Context?, _ fetchdef: VMap) -> VMap {
 func defaultHttpFetch(_ fullurl: String, _ fetchdef: VMap, _ ctx: Context? = nil) throws -> Value {
   let trust = try tlsTrust(ctx)
   return try followRedirects(ctx, fullurl, fetchdef, true) { url, def in
-    let held = nil != trust && url.lowercased().hasPrefix("https:") && trustHolds(ctx, url, fullurl, def)
-    return try sendOnce(url, def, held ? trust : nil, ctx)
+    try sendOnce(url, def, url.lowercased().hasPrefix("https:") ? trust : nil, ctx)
   }
 }
 
@@ -311,9 +305,8 @@ func followRedirects(
       throw refused
     }
     // A signature covers one request, so a hop is signed afresh while the
-    // chain stays on the API's origins; once it has left them, no hop is
-    // signed, and a bare request never is.
-    if resign, !isBare(def), let ctx = ctx, let signer = ctx.client?.signer {
+    // chain is on its first origin; once it has left, no hop is signed.
+    if resign, let ctx = ctx, let signer = ctx.client?.signer {
       def = try signer(ctx, url, def)
     }
     let res = try send(url, def)
@@ -352,9 +345,7 @@ func followRedirects(
       return res
     }
     let cross = redirectOrigin(next) != redirectOrigin(url)
-    // A credential crosses origins only between two of the API's own.
-    let leaves = cross && !(apiOrigin(ctx, url) && apiOrigin(ctx, next))
-    left = left || leaves
+    left = left || cross
     resign = !left
 
     // As a platform would: a 303, or a 301 or 302 to a POST, becomes a GET
@@ -387,7 +378,7 @@ func followRedirects(
     }
 
     releaseBody(res)
-    let nextdef = leaves ? withoutCredentials(ctx, def) : VMap(def.entries)
+    let nextdef = cross ? withoutCredentials(ctx, def) : VMap(def.entries)
     if toget, let headers = gp(nextdef, "headers").asMap {
       let kept = VMap(headers.entries)
       for key in headers.entries.keys where key.lowercased().hasPrefix("content-") {
@@ -427,16 +418,18 @@ private func sendOnce(
 
   let body = gp(fetchdef, "body")
   var streamedBody: (() throws -> Data?)? = nil
-  if let data = sentBytes(body) {
-    if body.asNative != nil {
+  if let text = body.asString, text != "" {
+    req.httpBody = text.data(using: .utf8)
+    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+  } else if case .native(let ref) = body {
+    if let data = ref.value as? Data {
       req.httpBody = data
-    } else if !data.isEmpty {
-      req.httpBody = data
-      req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    } else if let bytes = ref.value as? [UInt8] {
+      req.httpBody = Data(bytes)
+    } else if let reader = ref.value as? (() throws -> Data?) {
+      // Read as the connection takes it, by the exchange below.
+      streamedBody = reader
     }
-  } else if let reader = body.asNative as? (() throws -> Data?) {
-    // Read as the connection takes it, by the exchange below.
-    streamedBody = reader
   }
 
   var hasUA = false
@@ -446,9 +439,8 @@ private func sendOnce(
       req.setValue(headerText(k, v), forHTTPHeaderField: k)
     }
   }
-  // The default User-Agent is recorded with the headers the request sent; a
-  // bare request is sent none.
-  if !hasUA && !isBare(fetchdef) {
+  // The default User-Agent is recorded with the headers the request sent.
+  if !hasUA {
     let agent = "PROJECTUSERAGENT"
     req.setValue(agent, forHTTPHeaderField: "User-Agent")
     if let sent = gp(fetchdef, "headers").asMap {
@@ -472,12 +464,10 @@ private func sendOnce(
   }
 
   // A file transfer is read under its connect and idle limits, which replace
-  // any deadline on the whole exchange, in a session of its own. So is a bare
-  // request, whose session is configured apart.
+  // any deadline on the whole exchange, in a session of its own.
   let exchange = Response.Exchange(watch, trust)
-  let bare = isBare(fetchdef)
   let http = try exchange.start(req, signal, aborted, streamedBody,
-    shared: !bare && !raw && transfer == nil && streamedBody == nil, bare: bare)
+    shared: !raw && transfer == nil && streamedBody == nil)
   let status = http?.statusCode ?? 0
 
   let resheaders = VMap()
@@ -501,7 +491,6 @@ private func sendOnce(
     m.entries["headers"] = .map(resheaders)
     m.entries["stream"] = .nat(reader)
     m.entries["cancel"] = .nat(release)
-    m.entries["url"] = .string(fullurl)
     return .map(m)
   }
 
@@ -524,8 +513,6 @@ private func sendOnce(
   m.entries["headers"] = .map(resheaders)
   Response.TextJson.set(m, bodyText, jsonBody)
   m.entries["unreadable"] = .bool(unreadable)
-  // Where the answer came from, which the cost feature checks before it reads a price.
-  m.entries["url"] = .string(fullurl)
   return .map(m)
 }
 
@@ -549,8 +536,6 @@ func fetcherUtil(_ ctx: Context, _ fullurl: String, _ fetchdef: VMap) throws -> 
   }
   // The steps below read the client from the context again.
   defer { withExtendedLifetime(client) {} }
-
-  let fetchdef = try bareChecked(ctx, fullurl, fetchdef)
 
   if client.mode != "live" {
     throw ctx.makeError("fetch_mode_block",
@@ -581,55 +566,6 @@ func fetcherUtil(_ ctx: Context, _ fullurl: String, _ fetchdef: VMap) throws -> 
   }
 
   throw ctx.makeError("fetch_invalid", optionPath("system.fetch") + " is not a valid function")
-}
-
-// The one way to send a request to another origin: bare, with the headers
-// given and nothing of the client's. A credential among them is the link's
-// own, sent as stated and masked from then on.
-func bareRequest(_ ctx: Context, _ url: String, _ spec: VMap? = nil) throws -> Value {
-  let headers = VMap()
-  for (name, value) in gp(spec, "headers").asMap?.entries ?? [:] {
-    let text = isNil(value) ? "null" : headerText(name, value)
-    headers.entries[name.lowercased()] = .string(text)
-    if isCredential(ctx, name, .string(text)) {
-      stated(ctx, text)
-    }
-  }
-  let method = gp(spec, "method").asString ?? ""
-  let fetchdef = vm(("method", .string(method.isEmpty ? "GET" : method.uppercased())),
-    ("headers", .map(headers)))
-  for key in ["body", "signal", "transfer"] where !isNil(gp(spec, key)) {
-    fetchdef.entries[key] = gp(spec, key)
-  }
-  let record = bareOf(nil, url, markBare(url, fetchdef))!
-  ctx.out["bare"] = bareCalls(ctx) + [record]
-  defer {
-    ctx.out["bare"] = bareCalls(ctx).filter { $0 !== record }
-  }
-  return try ctx.utility!.fetcher(ctx, url, fetchdef)
-}
-
-private func bareCalls(_ ctx: Context) -> [BareRecord] {
-  guard let held = ctx.out["bare"], let calls = held as? [BareRecord] else {
-    return []
-  }
-  return calls
-}
-
-private let schemeToken = try! NSRegularExpression(pattern: "^[A-Za-z][A-Za-z0-9_.+-]*\\s+(\\S+)$")
-
-// The whole value, and the token after a scheme word.
-private func stated(_ ctx: Context, _ value: String) {
-  guard let add = ctx.utility?.cleanAdd else {
-    return
-  }
-  add(ctx, .string(value))
-  let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-  if let found = schemeToken.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
-    let token = Range(found.range(at: 1), in: trimmed)
-  {
-    add(ctx, .string(String(trimmed[token])))
-  }
 }
 
 
@@ -804,7 +740,7 @@ extension Response {
     // keeps its connections for the next request.
     func start(
       _ req: URLRequest, _ signal: (() -> Bool)?, _ aborted: () -> Error,
-      _ body: (() throws -> Data?)? = nil, shared: Bool = false, bare: Bool = false
+      _ body: (() throws -> Data?)? = nil, shared: Bool = false
     ) throws -> HTTPURLResponse? {
       // Refuses a trust this platform cannot honour before anything is sent.
       let common = try sessionFor(trust)
@@ -826,7 +762,7 @@ extension Response {
         #endif
       }
       let own = shared ? nil : URLSession(
-        configuration: cookielessConfiguration(bare: bare), delegate: self, delegateQueue: nil)
+        configuration: cookielessConfiguration(), delegate: self, delegateQueue: nil)
       let started = own?.dataTask(with: request)
         ?? (common.delegate as! SharedDelegate).begin(common, request, self)
       lock.lock()

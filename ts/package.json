@@ -1,6 +1,6 @@
 {
   "name": "@voxgig/sdkgen",
-  "version": "5.14.0",
+  "version": "5.10.0",
   "main": "dist/sdkgen.js",
   "type": "commonjs",
   "engines": {
@@ -44,7 +44,7 @@
   },
   "scripts": {
     "test": "node build/pr-shards.js all",
-    "test-whole": "node ../tools/comment-gate.cjs && node ../tools/dep-gate.cjs && node --test ../tools/dep-gate.test.cjs && node --test ../tools/auth-shapes.test.cjs && node --test ../tools/transfer-shapes.test.cjs && node --enable-source-maps --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./build/failed-now.js --test-reporter-destination=stderr dist-test/**/*.test.js",
+    "test-whole": "node ../tools/comment-gate.cjs && node ../tools/dep-gate.cjs && node --test ../tools/dep-gate.test.cjs && node --test ../tools/auth-shapes.test.cjs && node --enable-source-maps --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./build/failed-now.js --test-reporter-destination=stderr dist-test/**/*.test.js",
     "test-some": "node --enable-source-maps --test-concurrency=${SDKGEN_TEST_JOBS:-1} --test-name-pattern=\"$npm_config_pattern\" --test dist-test/**/*.test.js",
     "lanes": "node build/lanes.js run",
     "targetneutral-update": "SDKGEN_TARGETNEUTRAL_UPDATE=1 node --test dist-test/targetneutral.test.js",

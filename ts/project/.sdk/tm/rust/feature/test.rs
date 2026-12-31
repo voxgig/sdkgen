@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::{getp, getpath, jo, json_thunk, rand_int, setp, to_map};
+use crate::core::helpers::{getp, getpath, ja, jo, json_thunk, rand_int, setp, to_map};
 use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::*;
 use crate::utility::binary::wire_text;
@@ -207,24 +207,6 @@ fn record(ctx: &Rc<Context>) -> Value {
         vs::del_prop(out.clone(), &Value::str(name));
     }
     out
-}
-
-// Merges what a call gives into a stored record. A list takes the stored one's
-// place, where struct's merge joins the two item by item.
-fn take_over(held: &Value, given: &Value) -> Value {
-    clear_lists(held, given);
-    vs::merge(&Value::list(vec![held.clone(), given.clone()]), None)
-}
-
-fn clear_lists(held: &Value, given: &Value) {
-    let Value::Map(sent) = given else { return };
-    for (key, val) in sent.borrow().iter() {
-        match (getp(held, key), val) {
-            (Value::List(_), Value::List(_)) => setp(held, key, Value::empty_list()),
-            (old @ Value::Map(_), Value::Map(_)) => clear_lists(&old, val),
-            _ => {}
-        }
-    }
 }
 
 // The stored records a call means. The route it took may ask for more than
@@ -488,7 +470,7 @@ fn test_fetch(
                 ));
             }
             if let (Value::Map(_), Value::Map(_)) = (&ent, &rec) {
-                take_over(&ent, &rec);
+                vs::merge(&Value::list(vec![ent.clone(), rec]), None);
             }
             vs::del_prop(ent.clone(), &Value::str("$KEY"));
             let id = getp(&ent, "id");
@@ -527,7 +509,7 @@ fn test_fetch(
                 _ => vs::get_prop(&entmap, &id, Value::Noval),
             };
             if let (Value::Map(_), Value::Map(_)) = (&stored, &ent) {
-                ent = take_over(&stored, &ent);
+                ent = vs::merge(&Value::list(vec![stored.clone(), ent.clone()]), None);
             }
             if let Value::Map(_) = &ent {
                 setp(&ent, "id", id.clone());

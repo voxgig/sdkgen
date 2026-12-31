@@ -1,5 +1,4 @@
 import {
-  cleanSkips,
   cmp,
   each,
   entityCollection,
@@ -48,8 +47,7 @@ const TestClean = cmp(function TestClean(props: any) {
     }))
     .filter((c: any) => 0 < c.ops.length)
 
-  File({ name: 'CleanTest.' + target.ext }, () =>
-    Content(render(model.const.Name, auth, candidates, cost, cleanSkips(model))))
+  File({ name: 'CleanTest.' + target.ext }, () => Content(render(model.const.Name, auth, candidates, cost)))
 })
 
 
@@ -58,7 +56,6 @@ function render(
   auth: { suppressed: boolean, where: string, name: string, basic: boolean },
   candidates: { name: string, Name: string, ops: string[] }[],
   cost: boolean,
-  skips: { body: string, raw: string[], answer: string },
 ): string {
   const candidateLines = candidates.map((c) =>
     `        new Candidate("${c.name}", sdk => sdk.${csharpAccessor(c.Name)}(null), new[] { ${c.ops.map((o) => `"${o}"`).join(', ')} }),`)
@@ -659,8 +656,7 @@ ${candidateLines}
 
     // The first operation that completes against a plain 200: with no
     // arguments, else with every path parameter its points declare filled in.
-    // With data asked for, the first whose answer the SDK reads.
-    private static Target? UsableOp(bool data = false)
+    private static Target? UsableOp()
     {
         var fetcher = (Context _ctx, string _url, Dictionary<string, object?> _def) =>
             (object?)Response(200, new Dictionary<string, object?> { ["id"] = "i1" });
@@ -671,10 +667,6 @@ ${candidateLines}
         {
             foreach (var op in candidate.Ops)
             {
-                if (data && RawAnswers.Contains(candidate.Name + "." + op))
-                {
-                    continue;
-                }
                 foreach (var match in new[] { new Dictionary<string, object?>(), Filled(plain, candidate.Name, op) })
                 {
                     try
@@ -694,14 +686,14 @@ ${candidateLines}
 
     private const string NoOp = "no operation of this SDK completes against a plain 200; nothing to sweep";
 
-    // The first write with a point that sends a raw body the model marks
+    // The first operation with a point that sends a raw body the model marks
     // binary, with all that a call on that point needs filled in.
     private static BinaryTarget? BinaryOp()
     {
         var plain = Construct(TestRunner.Credential(CanaryCredential));
         foreach (var candidate in Candidates)
         {
-            foreach (var op in new[] { "create", "patch", "update" }.Where(o => candidate.Ops.Contains(o)))
+            foreach (var op in candidate.Ops.OrderBy(o => o, StringComparer.Ordinal))
             {
                 var points = StructUtils.GetPath(plain.GetRootCtx().Config,
                     StructUtils.Jt("entity", candidate.Name, "op", op, "points")) as List<object?>;
@@ -727,21 +719,7 @@ ${candidateLines}
         return null;
     }
 
-    // Generated: why no body of bytes is swept, "" where a write sends one, and
-    // why no answer is.
-    private static readonly string NoBody = ${JSON.stringify(skips.body)};
-    private static readonly string NoAnswer = ${JSON.stringify(skips.answer)};
-
-    // Generated: the operations that answer a plain call with text or bytes.
-    private static readonly HashSet<string> RawAnswers =
-        new HashSet<string> { ${skips.raw.map((name) => JSON.stringify(name)).join(', ')} };
-
-    // Reports that no body of bytes is swept, where no write sends one.
-    private void SkipBody()
-    {
-        Assert.False("" == NoBody, "a write of this SDK sends a binary body, and no accessor reaches it");
-        _out.WriteLine("skipped: " + NoBody);
-    }
+    private const string NoBinaryOp = "no operation of this SDK sends a binary body; nothing to sweep";
 
     private static Target WithBody(Target target, object body)
     {
@@ -1043,9 +1021,7 @@ ${candidateLines}
         if (!AuthSuppressed && !Signs.Value)
         {
             var text = Render((err as ${Name}Error)?.SpecVal);
-            // Of two schemes that share a name, only the later one's value goes out.
-            Assert.True(text.Contains(CanaryCredential) || text.Contains(CanarySecret) ||
-                Records.Any(r => text.Contains(r.Value)) ||
+            Assert.True(text.Contains(CanaryCredential) || Records.Any(r => text.Contains(r.Value)) ||
                 text.Contains(Convert.ToBase64String(Encoding.UTF8.GetBytes(CanaryCredential + ":" + CanarySecret))),
                 "the raw spec should carry the credential when clean is off");
         }
@@ -1183,7 +1159,7 @@ ${candidateLines}
         var upload = BinaryOp();
         if (null == upload)
         {
-            SkipBody();
+            _out.WriteLine("skipped: " + NoBinaryOp);
             return;
         }
 
@@ -1264,7 +1240,7 @@ ${candidateLines}
         var upload = BinaryOp();
         if (null == upload)
         {
-            SkipBody();
+            _out.WriteLine("skipped: " + NoBinaryOp);
             return;
         }
 
@@ -1284,10 +1260,10 @@ ${candidateLines}
     [Fact]
     public void NoResponseOfBytesLeavesTheSdkInAnyForm()
     {
-        var target = UsableOp(true);
+        var target = UsableOp();
         if (null == target)
         {
-            _out.WriteLine("skipped: " + NoAnswer);
+            _out.WriteLine("skipped: " + NoOp);
             return;
         }
 
@@ -1327,10 +1303,10 @@ ${candidateLines}
     [Fact]
     public void TheSweepCanSeeAResponseCleanSwitchedOffShowsTheBytes()
     {
-        var target = UsableOp(true);
+        var target = UsableOp();
         if (null == target)
         {
-            _out.WriteLine("skipped: " + NoAnswer);
+            _out.WriteLine("skipped: " + NoOp);
             return;
         }
 

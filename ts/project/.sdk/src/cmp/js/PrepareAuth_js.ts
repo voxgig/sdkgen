@@ -251,7 +251,7 @@ function prepareAuth(ctx) {
     const cred = credential(ctx, scheme)
     if (null == cred || '' === cred) {
       lacking.push(scheme)
-      // A token is refreshed by the secrets feature where the caller holds none.
+      // A token is bought by the secrets feature where the caller holds none.
       feature = feature ?? ('secrets' === scheme.feature ? 'secrets' : undefined)
     }
     else {

@@ -99,20 +99,6 @@ bool media_is_json_request(voxgig_value* point) {
   return v_str_eq(getp(getp(point, "body"), "kind"), "json");
 }
 
-// A value that is no text is its JSON, which only a hook puts there.
-const char* media_sent_bytes(voxgig_value* body, size_t* len, char** made) {
-  *made = NULL;
-  *len = 0;
-  if (voxgig_is_string(body)) {
-    *len = voxgig_string_len(body);
-    return voxgig_as_string(body);
-  }
-  if (v_is_noval(body) || v_is_null(body)) return NULL;
-  *made = voxgig_jsonify(body, cmap(1, "indent", v_int(0)));
-  *len = NULL == *made ? 0 : strlen(*made);
-  return NULL == *made ? "" : *made;
-}
-
 static bool has_header(voxgig_value* headers, const char* name) {
   voxgig_map* hm = voxgig_as_map(headers);
   for (size_t j = 0; j < hm->len; j++) {

@@ -37,16 +37,6 @@ let point_has (ctx : ctx) (reqselector : value) (selector : value)
              (declared_args point kind))
          ["query"; "header"; "cookie"]
 
-(* Whether the call gives what another point asks for beyond all this one does. *)
-let point_outdone (ctx : ctx) (reqselector : value) (point : value) : bool =
-  match getp (to_map (getp point "select")) "unless" with
-  | List others ->
-    List.exists (function
-        | List names ->
-          List.for_all (fun name -> point_has ctx reqselector Noval point (vstring name)) !names
-        | _ -> false) !others
-  | _ -> false
-
 (* How many of a point's path parameters the call's own argument names, under
    the parameter's name or the point's alias for it. *)
 let point_named (reqselector : value) (point : value) : int =
@@ -120,7 +110,7 @@ and select_point (ctx : ctx) : (value * sdk_error option) =
             let select_action = getp select_def "$action" in
             if req_action <> select_action then found := false
           end;
-          if !found && not (point_outdone ctx reqselector point) then begin
+          if !found then begin
             let score = point_named reqselector point in
             if !best < score then begin chosen := point; best := score end
           end) points;

@@ -302,7 +302,7 @@ typedef struct {
   int64_t last;
   int moved;
   const char* lapsed; // "connect" or "idle" once a limit expired
-  int64_t bound;      // the limit the definition sets in ms, else 0
+  int64_t bound;      // the timeout feature's deadline in ms, else 0
   int expired;        // a record request outlived its deadline
   // The call whose signal a blocked transfer read or write listens for.
   Context* ctx;
@@ -1230,13 +1230,16 @@ static const char* build_request(HttpBuf* req, const char* method, const HttpUrl
       buf_str(req, "\r\n");
     }
   }
-  if (!agent && !is_bare(fetchdef)) {
+  if (!agent) {
     buf_str(req, "User-Agent: " HTTP_USER_AGENT "\r\n");
     if (voxgig_is_map(headers)) setp(headers, "user-agent", v_str(HTTP_USER_AGENT));
   }
   if (NULL != proxy && !u->tls) proxy_credentials(req, proxy);
 
   voxgig_value* body = getp(fetchdef, "body");
+  char* encoded = NULL;
+  const char* bytes = NULL;
+  size_t blen = 0;
   // A body read from its sources as it is sent: sized where the plan is,
   // else chunked.
   if (voxgig_is_func(body)) {
@@ -1251,9 +1254,15 @@ static const char* build_request(HttpBuf* req, const char* method, const HttpUrl
     buf_str(req, "Connection: close\r\n\r\n");
     return NULL;
   }
-  char* made = NULL;
-  size_t blen = 0;
-  const char* bytes = media_sent_bytes(body, &blen, &made);
+  if (voxgig_is_string(body)) {
+    bytes = voxgig_as_string(body);
+    blen = voxgig_string_len(body);
+  } else if (!v_is_noval(body) && !v_is_null(body)) {
+    voxgig_value* flags = cmap(1, "indent", v_int(0));
+    encoded = voxgig_jsonify(body, flags);
+    bytes = NULL == encoded ? "" : encoded;
+    blen = strlen(bytes);
+  }
   if (NULL != bytes || ieq(method, "POST") || ieq(method, "PUT") || ieq(method, "PATCH")) {
     char len[48];
     snprintf(len, sizeof(len), "Content-Length: %lu\r\n", (unsigned long)blen);
@@ -1261,7 +1270,7 @@ static const char* build_request(HttpBuf* req, const char* method, const HttpUrl
   }
   buf_str(req, "Connection: close\r\n\r\n");
   if (NULL != bytes) buf_add(req, bytes, blen);
-  free(made);
+  free(encoded);
   return NULL;
 }
 
@@ -1467,14 +1476,8 @@ static voxgig_value* stream_next(void* ud, voxgig_value* arg) {
 }
 
 voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, PNError** err) {
-  return http_fetch_hop(ctx, url, url, fetchdef, err);
-}
-
-voxgig_value* http_fetch_hop(Context* ctx, const char* first, const char* url,
-                             voxgig_value* fetchdef, PNError** err) {
   *err = NULL;
   if (NULL == url) url = "";
-  if (NULL == first) first = url;
 
   HttpUrl u;
   const char* bad = parse_url(url, &u, 0);
@@ -1516,13 +1519,6 @@ voxgig_value* http_fetch_hop(Context* ctx, const char* first, const char* url,
       ? why : "PROJECTENV_TLS_PIN is not a SHA-256 fingerprint (64 hex digits, colons allowed)");
     return NULL;
   }
-  // Where the trust does not hold, the system's store answers, with the
-  // operator's roots beside it.
-  if (u.tls && (pinned || NULL != ca) && !trust_holds(ctx, url, first, fetchdef)) {
-    pinned = 0;
-    ca = NULL;
-    bundle = getenv("PROJECTENV_CA_BUNDLE");
-  }
   if (u.tls) {
     if (!http_tls_available()) {
       char what[256];
@@ -1560,8 +1556,7 @@ voxgig_value* http_fetch_hop(Context* ctx, const char* first, const char* url,
   c.transfer = transfer_view(ctx, fetchdef, &view);
   c.connect_ms = c.transfer ? transfer_limit(ctx, "connect") : 0;
   c.idle_ms = c.transfer ? transfer_limit(ctx, "idle") : 0;
-  // The definition's limit, the timeout feature's or a token refresh's, bounds a
-  // record request.
+  // The timeout feature's deadline, where it set one, bounds a record request.
   int64_t deadline = HTTP_TIMEOUT_MS;
   voxgig_value* bounded = getp(fetchdef, "timeout");
   if (voxgig_is_number(bounded) && 0 < to_int(bounded) && to_int(bounded) <= deadline) {
@@ -1609,8 +1604,7 @@ voxgig_value* http_fetch_hop(Context* ctx, const char* first, const char* url,
     st->mode = r.stream_mode;
     st->left = r.stream_left;
     free(r.raw.data);
-    return cmap(6,
-      "url", v_str(url),
+    return cmap(5,
       "status", v_num((double)r.status),
       "statusText", v_str(r.reason),
       "headers", r.headers,
@@ -1642,8 +1636,7 @@ voxgig_value* http_fetch_hop(Context* ctx, const char* first, const char* url,
   voxgig_value* parsed = valid ? voxgig_parse_json(text + bom, len - bom) : voxgig_new_undef();
 
   voxgig_value* body = voxgig_new_string_n(text, len);
-  voxgig_value* out = cmap(8,
-    "url", v_str(url),
+  voxgig_value* out = cmap(7,
     "status", v_num((double)r.status),
     "statusText", v_str(r.reason),
     "headers", r.headers,

@@ -47,7 +47,6 @@ public class CacheFeature : BaseFeature
         public string StatusText = "";
         public Dictionary<string, object?> Headers = new();
         public string? Text;
-        public string? Url;
         public bool Empty;
         // Whether the body is these values rather than the text.
         public bool Valued;
@@ -79,9 +78,7 @@ public class CacheFeature : BaseFeature
 
         var inner = ctx.Utility!.Fetcher;
 
-        // A request to another origin is not the API's to keep.
-        ctx.Utility.Fetcher = (ctx2, url, fetchdef) => null != SdkUtility.BareOf(ctx2, url, fetchdef)
-            ? inner(ctx2, url, fetchdef) : Through(ctx2, url, fetchdef, inner);
+        ctx.Utility.Fetcher = (ctx2, url, fetchdef) => Through(ctx2, url, fetchdef, inner);
     }
 
     private object? Through(Context ctx, string url, Dictionary<string, object?> fetchdef,
@@ -348,7 +345,6 @@ public class CacheFeature : BaseFeature
             Status = FresStatus(res).status,
             StatusText = res.GetValueOrDefault("statusText") as string ?? "",
             Text = res.GetValueOrDefault("body") as string,
-            Url = res.GetValueOrDefault("url") as string,
             Empty = !Response.HasBody(res),
         };
         if (snap.Text == null && (snap.Empty || res.GetValueOrDefault("json") is not Func<object?>))
@@ -440,7 +436,7 @@ public class CacheFeature : BaseFeature
     private static Dictionary<string, object?> Replay(CacheSnapshot snap, object? data)
     {
         var headers = new Dictionary<string, object?>(snap.Headers);
-        var replayed = new Dictionary<string, object?>
+        return new Dictionary<string, object?>
         {
             ["status"] = snap.Status,
             ["statusText"] = snap.StatusText,
@@ -448,11 +444,5 @@ public class CacheFeature : BaseFeature
             ["json"] = (Func<object?>)(() => data),
             ["headers"] = headers,
         };
-        // Where the answer came from, which the cost feature checks before it reads a price.
-        if (null != snap.Url)
-        {
-            replayed["url"] = snap.Url;
-        }
-        return replayed;
     }
 }

@@ -21,10 +21,6 @@ class Point(pointmap: Map<String, Any?>?) {
   var transform: MutableMap<String, Any?> = linkedMapOf()
   // The fields a list, load or remove sends in a request body.
   var fields: MutableList<Any?>? = null
-  // The operation's declared servers, which the request goes to the first of
-  // unless the caller gave a base: origins of the API for this point alone.
-  // Each is a map of url, template and variables.
-  var servers: MutableList<Any?>? = null
 
   init {
     var v = Struct.getprop(pointmap, "args")
@@ -91,11 +87,6 @@ class Point(pointmap: Map<String, Any?>?) {
     v = Struct.getprop(pointmap, "fields")
     if (v is MutableList<*>) {
       this.fields = v as MutableList<Any?>
-    }
-
-    v = Struct.getprop(pointmap, "servers")
-    if (v is MutableList<*>) {
-      this.servers = v as MutableList<Any?>
     }
   }
 }

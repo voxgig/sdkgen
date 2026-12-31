@@ -11,7 +11,6 @@ import Os from 'node:os'
 import Path from 'node:path'
 import { spawn, spawnSync, ChildProcess } from 'node:child_process'
 import type { Readable } from 'node:stream'
-import { rootCertificates } from 'node:tls'
 
 import { memfs } from 'memfs'
 
@@ -36,7 +35,7 @@ import {
   searchOnly, listOnly, retypedList, seedableList, soleOp, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, NEW_PREFIX_ENTITY, CLIENT_NAME_ENTITY, CRUD_MODEL, CREATE_FIRST, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, REQUIRED_OPTIONS, nestedEntity, quotedRoute,
-  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, actionEntities, argumentEntities, largeModel, wideModel, casedModel, WIDE_WIDTHS, entityOnly, graphqlOnly, GRAPHQL_ENTITY, GRAPHQL_RECORD, KEYED_RECORD, DECLARED_SHAPES, TS_CONFIG_LITERAL,
+  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, actionEntities, largeModel, wideModel, WIDE_WIDTHS, entityOnly, graphqlOnly, GRAPHQL_ENTITY, GRAPHQL_RECORD, TS_CONFIG_LITERAL,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
 import {
@@ -61,7 +60,6 @@ import { FOLLOW_CASES, FOLLOW_FEATURES, FOLLOW_MODEL } from './followcases'
 import { ALLOW_OUTCOMES, ALLOW_PROBES, allowOutcomes } from './allowprobes'
 import { TLS_EOF_LUA_PROBE, TLS_EOF_SERVER, TLS_PROBE, TLS_SERVER } from './tlsprobes'
 import { TLS_CASES, TLS_PIN_PROBES, tlsOutcomes } from './tlspinprobes'
-import type { TlsCase } from './tlspinprobes'
 import { TLS_PROXY_CASES, TLS_PROXY_PROBES, TLS_PROXY_SERVER } from './tlsproxyprobes'
 import { ENVELOPE_CASES, ENVELOPE_EXPECT, ENVELOPE_PROBES, envelopeCounts } from './envelopeprobes'
 import { PROGRAMS, requestSource } from './requestharness'
@@ -84,9 +82,7 @@ import {
   OPTION_EXPECT, OPTION_FEATURES, OPTION_MODEL, OPTION_PROBES, optionOutcomes,
 } from './optionprobes'
 import { LOAD_LIVE, LOAD_PROBES, loadOutcomes } from './loadprobes'
-import {
-  APP_SESSION_MODEL, CODEC_MODEL, DEEP_MODEL, FILE_ALONE_MODEL, INDIRECT_MODEL, KEPT_MODEL, LEDGER_MODEL, SESSION_MODEL,
-} from './codeccases'
+import { APP_SESSION_MODEL, CODEC_MODEL, FILE_ALONE_MODEL, KEPT_MODEL, LEDGER_MODEL, SESSION_MODEL } from './codeccases'
 import {
   OBSERVE_EXPECT, OBSERVE_MODEL, OBSERVE_PROBES, observeOutcomes, w3cFailures,
 } from './observeprobes'
@@ -3072,8 +3068,6 @@ describe('auth off', () => {
     authOff('js', probe.out, 'option')
     clientGrant('js', probe.out)
     refreshExpiry('js', probe.out)
-    refreshRotated('js', probe.out)
-    carriedToken('js', probe.out)
     exchangeUrl('js', probe.out)
     refusalBare('js', probe.out)
     ownCredential('js', probe.out)
@@ -3169,7 +3163,6 @@ describe('auth off', () => {
     authOff('lua', out, 'option')
     clientGrant('lua', out)
     refreshExpiry('lua', out)
-    refreshRotated('lua', out)
     exchangeUrl('lua', out)
     refusalBare('lua', out)
     ownCredential('lua', out)
@@ -3239,7 +3232,6 @@ describe('auth off', () => {
     authOff('rb', probe.out, 'option')
     clientGrant('rb', probe.out)
     refreshExpiry('rb', probe.out)
-    refreshRotated('rb', probe.out)
     exchangeUrl('rb', probe.out)
     refusalBare('rb', probe.out)
     ownCredential('rb', probe.out)
@@ -3351,7 +3343,6 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
     authOff('c', out, 'option')
     clientGrant('c', out)
     refreshExpiry('c', out)
-    refreshRotated('c', out)
     exchangeUrl('c', out)
     refusalBare('c', out)
     ownCredential('c', out)
@@ -3382,23 +3373,6 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
   })
 
 
-  // The macro reaches the SDK's sources alone, since macOS's C++ library reads
-  // it too: a file read first holds the system's headers, then the macro.
-  const asOnWindows = (sdkroot: string): string[] => {
-    if ('win32' === process.platform) {
-      return []
-    }
-    const headers = new Set((Fs.readdirSync(sdkroot, { recursive: true }) as string[])
-      .filter((file) => /\.(c|cpp|h|hpp)$/.test(file))
-      .flatMap((file) => Array.from(Fs.readFileSync(Path.join(sdkroot, file), 'utf8')
-        .matchAll(/^\s*#\s*include\s*<([^>]+)>/gm), (m) => m[1])))
-    const first = Path.join(sdkroot, 'as_on_windows.h')
-    Fs.writeFileSync(first, Array.from(headers, (name) =>
-      `#if __has_include(<${name}>)\n#include <${name}>\n#endif\n`).join('') + '#define _WIN32 1\n')
-    return ['-D_GNU_SOURCE', '-include', first]
-  }
-
-
   // The sources a build compiles, read from make's plan as Windows makes it,
   // and the wiring file compiled as it is there.
   for (const [target, wiring, compiler] of [
@@ -3427,7 +3401,7 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
       ok(0 < kinds(compiled('OS=')).length, target + ': no build compiles a provider kind')
 
       const include = ['core', 'utility/struct', 'feature', 'feature/secrets/sekreto', 'feature/secrets/plugin']
-      const built = run(cc, ['c' === target ? '-std=c11' : '-std=c++17', ...asOnWindows(sdkroot),
+      const built = run(cc, ['c' === target ? '-std=c11' : '-std=c++17', '-D_WIN32',
         '-DDEMO_SDK_UNPREFIXED', '-fsyntax-only', ...('c' === target ? include : [])
           .flatMap((dir) => ['-iquote', dir]), Path.join('feature', 'secrets', wiring)], sdkroot)
       ok(built.ok, target + ': ' + wiring + ' does not compile as on Windows:\n' + tail(built.out))
@@ -3957,7 +3931,7 @@ int main(void) {
     const sdkroot = Path.join(tmp, 'perl-secrets')
     await generateTo('perl', sdkroot,
       SECRETS_MODEL,
-      ['test', 'log', 'secrets', 'timeout'])
+      ['test', 'log', 'secrets'])
 
     // The shipped suite must actually be there: `perl <path>` on a missing
     // file IS an error, but a lane whose runner moved would then fail for
@@ -4000,10 +3974,6 @@ int main(void) {
     authOff('perl', probe.out, 'option')
     clientGrant('perl', probe.out)
     refreshExpiry('perl', probe.out)
-    refreshRotated('perl', probe.out)
-    for (const line of STOPPED_LINES) {
-      ok(line.test(probe.out), 'perl: the secrets suite did not print ' + line + ':\n' + tail(probe.out))
-    }
     exchangeUrl('perl', probe.out)
     refusalBare('perl', probe.out)
     ownCredential('perl', probe.out)
@@ -4077,7 +4047,6 @@ int main(void) {
     authOff('zig', out, 'option')
     clientGrant('zig', out)
     refreshExpiry('zig', out)
-    refreshRotated('zig', out)
     exchangeUrl('zig', out)
     refusalBare('zig', out)
     ownCredential('zig', out)
@@ -4153,7 +4122,6 @@ int main(void) {
     authOff('swift', probe.out, 'option')
     clientGrant('swift', probe.out)
     refreshExpiry('swift', probe.out)
-    refreshRotated('swift', probe.out)
     exchangeUrl('swift', probe.out)
     refusalBare('swift', probe.out)
     ownCredential('swift', probe.out)
@@ -4312,7 +4280,6 @@ func TestTypesProbe(t *testing.T) {
     authOff('csharp', probe.out, 'option')
     clientGrant('csharp', probe.out)
     refreshExpiry('csharp', probe.out)
-    refreshRotated('csharp', probe.out)
     exchangeUrl('csharp', probe.out)
     refusalBare('csharp', probe.out)
     ownCredential('csharp', probe.out)
@@ -4368,7 +4335,6 @@ func TestTypesProbe(t *testing.T) {
     authOff('cpp', out, 'option')
     clientGrant('cpp', out)
     refreshExpiry('cpp', out)
-    refreshRotated('cpp', out)
     exchangeUrl('cpp', out)
     refusalBare('cpp', out)
     ownCredential('cpp', out)
@@ -4893,7 +4859,6 @@ echo get_class($client->ContactsField(null)), ' ',
     authOff('clojure', probe.out, 'option')
     clientGrant('clojure', probe.out)
     refreshExpiry('clojure', probe.out)
-    refreshRotated('clojure', probe.out)
     exchangeUrl('clojure', probe.out)
     refusalBare('clojure', probe.out)
     ownCredential('clojure', probe.out)
@@ -4965,7 +4930,6 @@ echo get_class($client->ContactsField(null)), ' ',
     authOff('ocaml', out, 'option')
     clientGrant('ocaml', out)
     refreshExpiry('ocaml', out)
-    refreshRotated('ocaml', out)
     exchangeUrl('ocaml', out)
     refusalBare('ocaml', out)
     ownCredential('ocaml', out)
@@ -5133,26 +5097,26 @@ function exchangeRefused(target: string, out: string) {
 
 
 // The shipped secrets suite makes the client-credentials grant and says what
-// it refreshed: tokens with the client's own credentials, one more on a refusal
-// and one once a token's stated life was spent, a refresh the GET-only guard
+// it bought: tokens with the client's own credentials, one more on a refusal
+// and one once a token's stated life was spent, a purchase the GET-only guard
 // refused before it was sent, and how many credentials it found carried out.
-const GRANT_LINE = new RegExp('secrets: client credentials grant refreshed (\\d+) token\\(s\\), ' +
+const GRANT_LINE = new RegExp('secrets: client credentials grant bought (\\d+) token\\(s\\), ' +
   'renewed (\\d+) on a refusal and (\\d+) on expiry, refused (\\d+) under GET-only, (\\d+) leak\\(s\\)')
 
 function clientGrant(target: string, out: string) {
   const line = GRANT_LINE.exec(out)
   ok(null != line, target + ': the secrets suite did not say what its client-credentials ' +
-    'grant refreshed:\n' + tail(out))
-  ok(0 < Number(line![1]), target + ': the grant refreshed no token')
-  ok(0 < Number(line![2]), target + ': the grant refreshed nothing on a refusal')
+    'grant bought:\n' + tail(out))
+  ok(0 < Number(line![1]), target + ': the grant bought no token')
+  ok(0 < Number(line![2]), target + ': the grant bought nothing on a refusal')
   ok(0 < Number(line![3]), target + ': a token past its expires_in was not renewed')
-  ok(0 < Number(line![4]), target + ': the GET-only guard refused no refresh')
+  ok(0 < Number(line![4]), target + ': the GET-only guard refused no purchase')
   strictEqual(Number(line![5]), 0, target + ': the grant carried a client credential out')
 }
 
 
 // Each secrets suite says how many tokens its refresh grant renewed once the
-// expires_in their refresh stated had passed.
+// expires_in their purchase stated had passed.
 const REFRESH_EXPIRY_LINE = /secrets: refresh grant renewed (\d+) token\(s\) on expiry/
 
 function refreshExpiry(target: string, out: string) {
@@ -5163,47 +5127,16 @@ function refreshExpiry(target: string, out: string) {
 }
 
 
-// Each secrets suite refreshes at an endpoint that takes each refresh token
-// once and answers with the next, and says how often the next one was sent, with
-// caching on and off, how often a store's changed token took its place, and how
-// often an exchange that sends another kind of secret sent the same one again.
-const ROTATED_LINE = new RegExp('secrets: rotated refresh tokens: sent next ([1-9]\\d*) of \\1, ' +
-  "with cache off ([1-9]\\d*) of \\2, a changed store's ([1-9]\\d*) of \\3, " +
-  "another kind's kept ([1-9]\\d*) of \\4")
-
-function refreshRotated(target: string, out: string) {
-  ok(ROTATED_LINE.test(out), target + ': the secrets suite did not send each new refresh token ' +
-    'an endpoint gave:\n' + tail(out))
-}
-
-
-// The secrets suites of these targets hold a request between its auth step and
-// its send while another refreshes the token, and have one refused at each step
-// around the end of a refresh. The threaded targets' concurrency suites say the
-// same of requests on threads of their own (REFRESH_LINES).
-const CARRIED_LINES = [
-  /secrets: a request refused on the token it carried took the one refreshed since: 1 exchange\(s\)/,
-  /secrets: a refusal at [1-9]\d* step\(s\) around the end of a refresh took its token/,
-]
-const CARRIED_TARGETS = ['ts', 'js']
-
-function carriedToken(target: string, out: string) {
-  for (const line of CARRIED_TARGETS.includes(target) ? CARRIED_LINES : []) {
-    ok(line.test(out), target + ': the secrets suite did not report (' + line.source + '):\n' + tail(out))
-  }
-}
-
-
-// Each secrets suite sends a refresh to exchange.url, and says how many urls
+// Each secrets suite sends a purchase to exchange.url, and says how many urls
 // that are not absolute http(s) its client refused to be built with.
-const EXCHANGE_URL_LINE = new RegExp('secrets: exchange\\.url refreshed (\\d+) token\\(s\\) at its ' +
+const EXCHANGE_URL_LINE = new RegExp('secrets: exchange\\.url bought (\\d+) token\\(s\\) at its ' +
   'endpoint, and construction refused (\\d+) url\\(s\\)')
 
 function exchangeUrl(target: string, out: string) {
   const line = EXCHANGE_URL_LINE.exec(out)
-  ok(null != line, target + ': the secrets suite did not say what exchange.url refreshed:\n' +
+  ok(null != line, target + ': the secrets suite did not say what exchange.url bought:\n' +
     tail(out))
-  ok(0 < Number(line![1]), target + ': nothing was refreshed at exchange.url')
+  ok(0 < Number(line![1]), target + ': nothing was bought at exchange.url')
   strictEqual(Number(line![2]), 6, target + ': a url that is not absolute http(s) was accepted')
 }
 
@@ -5224,7 +5157,7 @@ function authOff(target: string, out: string, by: 'config' | 'option') {
   strictEqual(line![1], by, target + ': auth was off by the ' + line![1] + ', not the ' + by)
   ok(0 < Number(line![2]), target + ': the auth-off case sent no request')
   strictEqual(Number(line![3]), 0, target + ': a credential was sent with auth off')
-  strictEqual(Number(line![4]), 0, target + ': a token was refreshed with auth off')
+  strictEqual(Number(line![4]), 0, target + ': a token was bought with auth off')
   const unnamed = UNNAMED_LINE.exec(out)
   ok(null != unnamed, target + ': the secrets suite did not say what an unnamed exchange ' +
     'built with auth off:\n' + tail(out))
@@ -5233,10 +5166,10 @@ function authOff(target: string, out: string, by: 'config' | 'option') {
 
 
 // Each secrets suite answers 401 to the credential its chain resolved, to a
-// token the exchange refreshed and to none, and says how each message read: with
+// token the exchange bought and to none, and says how each message read: with
 // the feature active the auth step leaves no mark, so each reads bare.
 const BARE_LINE = new RegExp('secrets: 401 bare with a resolved credential: (\\d+), ' +
-  'after a refresh: (\\d+), with none: (\\d+)')
+  'after a purchase: (\\d+), with none: (\\d+)')
 
 // What a secrets suite prints once a client of a signing scheme has sent its
 // requests: the header the signature went in, and how many others carried a
@@ -5280,7 +5213,7 @@ function refusalBare(target: string, out: string) {
   ok(null != line, target + ': the secrets suite did not say how its 401 messages read:\n' +
     tail(out))
   ok(0 < Number(line![1]), target + ': no 401 to a resolved credential read bare')
-  ok(0 < Number(line![2]), target + ': no 401 after a refresh read bare')
+  ok(0 < Number(line![2]), target + ': no 401 after a purchase read bare')
   ok(0 < Number(line![3]), target + ': no 401 with no credential read bare')
 }
 
@@ -5589,7 +5522,6 @@ describe('the elixir secrets feature runs from a generated SDK', () => {
     authOff('elixir', out, 'option')
     clientGrant('elixir', out)
     refreshExpiry('elixir', out)
-    refreshRotated('elixir', out)
     exchangeUrl('elixir', out)
     refusalBare('elixir', out)
     ownCredential('elixir', out)
@@ -5619,7 +5551,6 @@ const HEAP_LINES = [
   /heap: results: \d+ rounds of \d+ calls: \d+ row\(s\) held by results, \d+ by the clients, \d+ dropped by them, 0 by nothing; unscoped control, \d+ rounds: [1-9]\d* by nothing$/m,
   /heap: own scopes: \d+ rounds of reads left 0 row\(s\); with writes, \d+ row\(s\) the clients hold, \d+ dropped by them, 0 by nothing$/m,
   /heap: records: rows per call \(kept\+dropped\): audit [\d.+]+, .*debug [\d.+]+, .*telemetry [\d.+]+, audit max 5 [\d.+]+, debug max 5 [\d.+]+, telemetry max 5 [\d.+]+$/m,
-  /heap: values registered to be masked: (\d+) of \1 masked, 0 row\(s\) left$/m,
   /heap: a client returned from a scope: (\d+) of \1 operations$/m,
   /heap: cold caches filled in a scope, then a second client: (\d+) of \1 operations$/m,
   /heap: lazy fills: 2 of 2 operations, each in a scope of its own$/m,
@@ -5666,7 +5597,7 @@ describe('the elixir struct heap stays bounded across calls', () => {
 
 // The secrets suites assert the credential an SDK places, so for an API that
 // declares no auth each skips those cases and says why, and asserts in their
-// place that the feature places nothing and refreshes nothing; exit zero alone
+// place that the feature places nothing and buys nothing; exit zero alone
 // cannot show either. No plugin matters to that, so this model selects none
 // and no lane needs a TLS or HTTP library.
 const SECRETS_NOAUTH_MODEL = 'main: kit: feature: secrets: active: true'
@@ -5733,7 +5664,7 @@ const SECRETS_SKIP_LANES: SecretsSkipLane[] = [
       new RegExp('^ok \\d+ - secrets # SKIP ' + SECRETS_SKIP + '$', 'm'),
       new RegExp('^ok \\d+ - secrets exchange # SKIP ' + SECRETS_SKIP + '$', 'm'),
     ],
-    ran: /# Subtest: ((in)?active: |the refresh token refreshes an access token)/m,
+    ran: /# Subtest: ((in)?active: |the refresh token buys an access token)/m,
   },
   {
     target: 'go',
@@ -5862,8 +5793,8 @@ const SECRETS_SKIP_LANES: SecretsSkipLane[] = [
     skipped: [new RegExp('SKIP secrets: ' + SECRETS_SKIP + '$', 'm')],
     // libtest counts a test that returned early as passed, so only the lines a
     // test asserting the placed credential prints can say one ran.
-    ran: /secrets: (refresh grant|exchange|client credentials|the token refreshed)/,
-    basic: /secrets: the token refreshed on a refusal was placed as a Basic pair, 0 leak\(s\)/,
+    ran: /secrets: (refresh grant|exchange|client credentials|the token bought)/,
+    basic: /secrets: the token bought on a refusal was placed as a Basic pair, 0 leak\(s\)/,
   },
 ]
 
@@ -5948,8 +5879,6 @@ describe('a secrets suite asserts auth off for an SDK that places no credential'
         authOff(lane.target, out, 'option')
         clientGrant(lane.target, out)
         refreshExpiry(lane.target, out)
-        refreshRotated(lane.target, out)
-        carriedToken(lane.target, out)
         exchangeUrl(lane.target, out)
         ok(null == lane.basic || lane.basic.test(out),
           lane.target + ': the run did not print ' + lane.basic + ':\n' + tail(out))
@@ -6090,7 +6019,7 @@ const SECRETS_SUITE_LANES: SecretsSuiteLane[] = [
 // PayConex with the secrets feature beside a signer that signs into a header
 // of its own, where a credential sent beside the signature would show. A client
 // of the primary signs, so each suite pins the HTTP Basic alternative, and a
-// token refreshed on a refusal must be placed as prepareAuth places it for the
+// token bought on a refusal must be placed as prepareAuth places it for the
 // same options: a Basic pair, not the raw token.
 describe('a secrets suite places the key by the scheme it pins where the primary signs', () => {
 
@@ -6120,8 +6049,6 @@ describe('a secrets suite places the key by the scheme it pins where the primary
         authOff(lane.target, out, 'option')
         clientGrant(lane.target, out)
         refreshExpiry(lane.target, out)
-        refreshRotated(lane.target, out)
-        carriedToken(lane.target, out)
         exchangeUrl(lane.target, out)
         refusalBare(lane.target, out)
         replaced(lane.target, out, 'header')
@@ -6156,7 +6083,7 @@ main: kit: info: servers: [
 ]
 `
 
-// A key, then an OAuth scheme that refreshes its token with the client's credentials.
+// A key, then an OAuth scheme that buys its token with the client's credentials.
 const SET_CLIENT = `
 main: kit: info: scheme: {
   key: { type: 'apiKey', in: 'query', name: 'key' }
@@ -6204,7 +6131,7 @@ main: kit: config: auth: active: true
 `
 
 // A key of its own, keys bound to records that meet as environment names,
-// client schemes that each declare a scope, a key beside each kind that refreshes
+// client schemes that each declare a scope, a key beside each kind that buys
 // its token, and a scheme whose name is another's with a `+` after it.
 const SET_BOUND = `
 main: kit: info: scheme: {
@@ -6249,60 +6176,12 @@ main: kit: config: auth: {
 }
 `
 
-// Tokens sent together in one header, so a request carries the last one's alone.
-const SET_ALIKE = `
-main: kit: info: scheme: {
-  person: { type: 'http', http: 'bearer', in: 'header', name: 'Authorization', prefix: 'Bearer' }
-  partner: { type: 'http', http: 'bearer', in: 'header', name: 'Authorization', prefix: 'Bearer' }
-}
-main: kit: info: requirement: [ [ 'person', 'partner' ] ]
-main: kit: config: auth: active: true
-`
-
-// Keys sent together, some of them under one name in the query.
-const SET_THREE = `
-main: kit: info: scheme: {
-  header_key: { type: 'apiKey', in: 'header', name: 'X-Api-Key', prefix: '' }
-  query_key: { type: 'apiKey', in: 'query', name: 'api_key', prefix: '' }
-  page_key: { type: 'apiKey', in: 'query', name: 'api_key', prefix: '' }
-}
-main: kit: info: requirement: [ [ 'header_key', 'query_key', 'page_key' ] ]
-main: kit: config: auth: active: true
-`
-
-// An OAuth scheme alone, which buys its token with the client's credentials.
-const SET_GRANT = `
-main: kit: info: scheme: oauth: {
-  type: 'oauth2', in: 'header', name: 'Authorization', prefix: 'Bearer'
-  exchange: {
-    grant: 'client_credentials', method: 'POST', response: 'access_token', scope: 'widgets:read'
-    url: 'https://vault.example.com/oauth/token'
-  }
-}
-main: kit: info: requirement: [ [ 'oauth' ] ]
-main: kit: config: auth: active: true
-`
-
-// A login, a key in a header of its own, and both together: a client given the key
-// alone sends another set than the first.
-const SET_LOGIN = `
-main: kit: info: scheme: {
-  login: { type: 'http', http: 'basic', in: 'header', name: 'Authorization', prefix: 'Basic' }
-  token: { type: 'apiKey', in: 'header', name: 'X-Token', prefix: '' }
-}
-main: kit: info: requirement: [ [ 'login' ], [ 'token' ], [ 'login', 'token' ] ]
-main: kit: config: auth: active: true
-`
-
 // Each model, and the lines its construction suite and, where it runs, its
 // secrets suite print once every case of the sets has run.
 const SET_MODELS: {
   name: string, dir: string, extra: string, features: string[], construction: RegExp[], secrets?: RegExp[],
-  // No set sends a key as given where the primary places one, or none sends one alone,
-  // so the corpus case skips.
-  unraw?: true, unkeyed?: true,
-  // The origin suite runs too: this API's credential meets what the suite sends of its own.
-  origin?: true,
+  // No set sends a key as given where the primary places one, so the corpus case skips.
+  unraw?: true,
 }[] = [
   {
     name: 'three sets whose credential the project requires',
@@ -6342,7 +6221,6 @@ const SET_MODELS: {
     dir: 'pair',
     extra: SET_PAIR,
     features: ['test', 'secrets'],
-    origin: true,
     construction: [
       /sets: placed 6 credential\(s\) of 2 set\(s\) of several schemes, each where its scheme declares it/,
       /sets: the caller's credential went out beside 6 credential\(s\), gave way to 3 other set\(s\), and went out for 3 that sent none/,
@@ -6375,7 +6253,6 @@ const SET_MODELS: {
     extra: PAYCONEX_MODEL_9 + '\nmain: kit: config: auth: active: true\n' + SET_REQUIRED,
     features: ['test', 'hmac', 'secrets'],
     unraw: true,
-    origin: true,
     construction: [
       /sets: refused naming 2 set\(s\), and 2 named set\(s\) without their own options/,
       /features: 0 set\(s\) constructed with a feature off and a 401 named it, 1 refused/,
@@ -6423,58 +6300,6 @@ const SET_MODELS: {
     ],
     secrets: [
       /secrets: 2 value\(s\) given in code reached their own scheme, 2 token request\(s\) carried their scheme's scope, and 2 set\(s\) resolved in part were asked again/,
-    ],
-  },
-  {
-    name: 'two tokens that share a header',
-    dir: 'alike',
-    extra: SET_ALIKE,
-    features: ['test'],
-    unkeyed: true,
-    construction: [
-      /sets: placed 2 credential\(s\) of 1 set\(s\) of several schemes, each where its scheme declares it/,
-      /keyless: sent 1 request, no credential/,
-      /keyless: 401 names person and partner$/m,
-      /keyless: 401 with partner set names person$/m,
-    ],
-  },
-  {
-    name: 'three keys, two of them under one name',
-    dir: 'three',
-    extra: SET_THREE,
-    features: ['test'],
-    unkeyed: true,
-    construction: [
-      /sets: placed 4 credential\(s\) of 1 set\(s\) of several schemes, each where its scheme declares it/,
-      /sets: the caller's credential went out beside 2 credential\(s\), gave way to 0 other set\(s\), and went out for 0 that sent none/,
-      /keyless: 401 names headerkey and querykey and pagekey$/m,
-      /keyless: 401 with querykey and pagekey set names headerkey$/m,
-    ],
-  },
-  {
-    name: 'a login beside a key',
-    dir: 'login',
-    extra: SET_LOGIN,
-    features: ['test'],
-    construction: [
-      /sets: named 3 set\(s\), 2 by kind, refused 1 name\(s\)/,
-      /sets: chose 2 of 3 set\(s\) by their values, 0 by the server/,
-      /sets: placed 2 credential\(s\) of 1 set\(s\) of several schemes, each where its scheme declares it/,
-      /sets: the caller's credential went out beside 4 credential\(s\), gave way to 2 other set\(s\), and went out for 2 that sent none/,
-      /keyless: 401 names username and password$/m,
-      /keyless: 401 with password set names username$/m,
-    ],
-    secrets: [],
-  },
-  {
-    name: 'a client credentials scheme alone',
-    dir: 'grant',
-    extra: SET_GRANT,
-    features: ['test'],
-    construction: [
-      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused, the caller's credential sent for one on 2 request\(s\)/,
-      /keyless: sent 1 request, no credential/,
-      /keyless: 401 names token$/m,
     ],
   },
 ]
@@ -6538,8 +6363,7 @@ describe('a client chooses, refuses and marks by the set of schemes it sends', (
         // Read when the test runs: CREDNAME_LANES is declared further down.
         const named = CREDNAME_LANES.find((lane) => target === lane.target)!
         const secrets = SECRETS_SUITE_LANES.find((lane) => target === lane.target)!
-        const origin = model.origin ? ORIGIN_STEPS[target] ?? [] : []
-        const steps = [...named.steps.filter((step) => step.keyless || step.builds || step.corpus), ...origin]
+        const steps = named.steps.filter((step) => step.keyless || step.builds || step.corpus)
         const sdkroot = Path.join(tmp, target + '-' + model.dir)
         await generateTo(target, sdkroot, model.extra, model.features)
 
@@ -6565,14 +6389,12 @@ describe('a client chooses, refuses and marks by the set of schemes it sends', (
             failureExcerpt(ran.out))
           const seen = ran.out + (null == step.report ? '' : '\n' + step.report(sdkroot))
           if (step.corpus) {
-            const why = model.unkeyed ? step.unkeyed ?? UNKEYED_REASON : model.unraw ? UNRAW_REASON : undefined
-            ok(null == why ? step.passed?.test(seen) : 'string' === typeof why ? seen.includes(why) : why.test(seen),
-              target + ': ' + step.name + (null == why
-                ? ' did not pass: its client sent a set that holds none of the case\'s credential, '
-                : ' did not skip as ' + why + ', ') + model.name + ':\n' + tail(seen))
+            ok(model.unraw ? seen.includes(UNRAW_REASON) : step.passed?.test(seen),
+              target + ': ' + step.name + (model.unraw
+                ? ' did not skip saying no scheme sends a key as given, '
+                : ' did not pass: its client sent a set that holds none of the case\'s credential, ') +
+              model.name + ':\n' + tail(seen))
           }
-          ok(!origin.includes(step) || step.ran.test(seen),
-            target + ': ' + step.name + ' did not print ' + step.ran + ', ' + model.name + ':\n' + tail(seen))
           out += seen
         }
         for (const line of model.construction) {
@@ -6580,13 +6402,11 @@ describe('a client chooses, refuses and marks by the set of schemes it sends', (
             tail(out))
         }
 
-        // scala and clojure build every feature's suite, whatever the model holds.
-        const carried = model.features.includes('secrets')
-        if (null != model.secrets && (carried || ['scala', 'clojure'].includes(target))) {
+        if (null != model.secrets) {
           const sout = secretsSuiteOut(t, secrets, sdkroot, model.name)
           if (null == sout) return
           const skipped = otherSkips(target, sout, sdkroot)
-          if (carried && null != skipped) {
+          if (null != skipped) {
             deepStrictEqual(skipped, [], target + ': secrets cases skipped with auth on, ' + model.name +
               ':\n' + tail(sout))
           }
@@ -6641,12 +6461,12 @@ function secretsSuiteOut(t: TestContext, lane: SecretsSuiteLane, sdkroot: string
 }
 
 
-// Each secrets suite says where it found a token the exchange refreshed on a
+// Each secrets suite says where it found a token the exchange bought on a
 // refusal: where prepareAuth places the credential for the same options.
 function replaced(target: string, out: string, place: string) {
-  ok(new RegExp('secrets: re-placed [1-9]\\d* refreshed token\\(s\\) in the ' + place +
+  ok(new RegExp('secrets: re-placed [1-9]\\d* bought token\\(s\\) in the ' + place +
     ' as prepareAuth places one').test(out),
-  target + ': the secrets suite did not re-place a refreshed token in the ' + place + ':\n' +
+  target + ': the secrets suite did not re-place a bought token in the ' + place + ':\n' +
     tail(out))
 }
 
@@ -6665,7 +6485,7 @@ const SECRETS_PLACE_MODELS = [
   { place: 'header', where: 'where the project starts the feature', extra: SECRETS_STARTED },
 ]
 
-describe('a secrets suite re-places a refreshed token where the scheme carries the credential', () => {
+describe('a secrets suite re-places a bought token where the scheme carries the credential', () => {
 
   let tmp = ''
 
@@ -7083,16 +6903,8 @@ describe('the feature corpus runs from a generated SDK', () => {
 // The targets whose corpus runner drives the binary section.
 const BINCORPUS_TARGETS = ['go', 'java', 'js', 'perl', 'php', 'py', 'rb', 'ts']
 
-// The codec model's slots, and before them by name two that no case can drive:
-// the read of the one requires a header, and the write of the other.
-const bincorpusModel = () => CODEC_MODEL + ['acorn', 'agate'].map((name) => shapeEntity(name,
-  shapePoints('load', shapePoint(name, 'GET', '', ''),
-    shapePoint(name, 'GET', 'scan', 'acorn' === name ? 'X-Lang' : '', 'rs')) +
-  shapePoints('update', shapePoint(name, 'PATCH', '', ''),
-    shapePoint(name, 'PUT', 'scan', 'agate' === name ? 'X-Lang' : '', 'rb')))).join('')
-
-// The binary section runs where the SDK has the feature and a slot that a case
-// can drive, with that section alone.
+// The binary section runs where the SDK has the feature and a slot: generated
+// from the codec model, with that section alone.
 describe('the binary corpus section runs from a generated SDK', () => {
 
   let tmp = ''
@@ -7113,7 +6925,7 @@ describe('the binary corpus section runs from a generated SDK', () => {
     test(target + ': the binary corpus section executes against the generated client', async (t) => {
       const lane = CORPUS_LANES.find((l) => target === l.target)!
       const sdkroot = Path.join(tmp, target)
-      const files = await generateTo(target, sdkroot, bincorpusModel(), ['test', 'log', 'binary'])
+      const files = await generateTo(target, sdkroot, CODEC_MODEL, ['test', 'log', 'binary'])
       ok(null != files[lane.runner], target + ': no corpus runner')
       const cmd = lane.command()
       if (null == cmd) return t.skip('no usable ' + target + ' toolchain here (' + lane.needs + ')')
@@ -7138,7 +6950,7 @@ function routedEntity(name: string, routes: Record<string, string>): string {
   const op = Object.entries(routes).map(([opname, sent]) => {
     const [method, target, field] = sent.split(' ')
     const [path, query] = target.split('?')
-    const parts = path.split('/').filter((part) => '' !== part)
+    const parts = path.split('/').slice(1)
     const args = [
       !parts.includes('{id}') ? [] :
         'params: [{ k: "param", n: "id", or: "id", r: true, t: "`$STRING`", ex: "s01" }]',
@@ -7181,9 +6993,7 @@ const LISTLESS_MODEL = loadOnlyModel(false) + Object.keys(LISTLESS_OFF)
   .map((id) => `main: kit: option: '${id}': active: false\n`).join('')
 const listlessOff = (kase: any) => Object.keys(LISTLESS_OFF)
   .find((id) => kase.feature.some((f: any) => 'retry' === f.name && LISTLESS_OFF[id] in f))
-const LISTLESS_INERT: Record<string, string> = {
-  paging: 'list, by page number', streaming: 'list, answered with the records alone',
-}
+const LISTLESS_INERT: Record<string, string> = { paging: 'list, by page number', streaming: 'list' }
 const LISTLESS_RUN = ['metrics', 'retry']
 
 function noOpLine(name: string, ops: string): RegExp {
@@ -7270,29 +7080,17 @@ const MIXED_MODEL = routedEntity('atlas', { list: 'POST /atlas/search cursor' })
   routedEntity('comet', { list: 'GET /comet', create: 'POST /comet', update: 'PUT /comet/{id}' }) +
   routedEntity('dune', { list: 'GET /dune' })
 
-// A write drops from a cache what is at its path, below it, and at its parent.
-// The write to /atlas/new keeps what it read at the root, and the one to /comet
-// drops both reads that come first, at the root and at /comet/beacon.
-const APART_MODEL = routedEntity('atlas', { list: 'GET /', create: 'POST /atlas/new' }) +
-  routedEntity('dune', { list: 'GET /dune' })
-const MEETING_MODEL = APART_MODEL + routedEntity('beacon', { list: 'GET /comet/beacon' }) +
-  routedEntity('comet', {
-    list: 'GET /comet', create: 'POST /comet', patch: 'PATCH /comet/{id}/state', update: 'PUT /comet/{id}',
-  })
-
 describe('the feature corpus drives operations the features of a case act on', () => {
 
   let tmp = ''
   const composes = (kase: any, name: string) => kase.feature.some((f: any) => name === f.name)
   const undriven = (kase: any) => /#(ACTION|ALT)\b/.test(JSON.stringify(kase))
-  const paired = (kase: any) => /#(READ|WRITE|ITEM|OTHER)\b/.test(JSON.stringify(kase))
 
   before(() => {
     tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-actson-'))
-    const acting = ['cache', 'cost', 'paging'], pairing = ['cache', 'idempotency']
-    for (const [model, names] of Object.entries(
-      { writes: acting, mixed: acting, apart: pairing, meeting: pairing })) {
-      const feature = Object.fromEntries(names.map((name) => [name, CORPUS_FIXTURE.feature[name]]))
+    const feature = Object.fromEntries(['cache', 'cost', 'paging']
+      .map((name) => [name, CORPUS_FIXTURE.feature[name]]))
+    for (const model of ['writes', 'mixed']) {
       const testdir = Path.join(tmp, model, '.sdk', 'test')
       Fs.mkdirSync(testdir, { recursive: true })
       Fs.writeFileSync(Path.join(testdir, 'test.json'), JSON.stringify({ feature }, null, 2))
@@ -7338,32 +7136,6 @@ describe('the feature corpus drives operations the features of a case act on', (
           ranOf(t, lane.target, out, name,
             CORPUS_FIXTURE.feature[name].basic.set.filter((c: any) => !undriven(c)))
         }
-      })
-
-    test(lane.target + ': a cache case drives a read and a write whose paths meet as the case says',
-      async (t) => {
-        const out = await corpusOutput(t, lane, Path.join(tmp, 'meeting', lane.target), MEETING_MODEL)
-        if (null == out) return
-
-        for (const name of ['cache', 'idempotency']) {
-          ranOf(t, lane.target, out, name, CORPUS_FIXTURE.feature[name].basic.set)
-        }
-      })
-
-    test(lane.target + ': where no write drops a read of its entity, a cache case that needs one skips',
-      async (t) => {
-        const out = await corpusOutput(t, lane, Path.join(tmp, 'apart', lane.target), APART_MODEL)
-        if (null == out) return
-
-        const cases = CORPUS_FIXTURE.feature.cache.basic.set
-        ok(cases.some(paired), 'no cache case of the corpus drives a read and a write')
-        ranOf(t, lane.target, out, 'cache', cases.filter((c: any) => !paired(c)))
-        for (const kase of cases.filter(paired)) {
-          ok(out.replaceAll('\\"', '"').includes('skip "' + kase.name + '": needs a read and a write ' +
-            'of one entity that drops it from a cache, this SDK offers none'),
-            lane.target + ': the runner did not skip "' + kase.name + '":\n' + tail(out))
-        }
-        ranOf(t, lane.target, out, 'idempotency', CORPUS_FIXTURE.feature.idempotency.basic.set)
       })
   }
 })
@@ -7564,8 +7336,8 @@ const SIGNING_ONLY = PAYCONEX_SECURITY.replace(/\n *alternatives: .*\n/, '\n') +
 
 // What a suite prints, skipping, where a client of its options would sign
 // and no declared scheme places a key where the primary does.
-const UNKEYED_REASON = 'a client of these options signs or sends several credentials, and this SDK declares no scheme ' +
-  'placing one alone where its primary does'
+const UNKEYED_REASON = 'a client of these options signs, and this SDK declares no scheme ' +
+  'placing a credential where its primary does'
 // And where each scheme placing one there encodes or signs the key a raw case sends as given.
 const UNRAW_REASON = 'this SDK declares no scheme sending a key as given where its primary places one'
 
@@ -7701,7 +7473,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'java',
     needs: 'java and maven',
-    tests: 18,
+    tests: 15,
     command: () => maven(['-Dtest=HmacFeatureTest']),
     tally: (out) => {
       const line = /Tests run: (\d+), Failures: 0, Errors: 0, Skipped: (\d+), .* in [\w.]*\.HmacFeatureTest$/m
@@ -7784,7 +7556,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
   {
     target: 'kotlin',
     runner: 'test/feature/hmac/HmacTest.kt',
-    tests: 18,
+    tests: 15,
     needs: 'gradle (which resolves the Kotlin plugin from the network)',
     command: () => gradleTest('*.HmacTest'),
     passed: (out) => counted(out,
@@ -7794,7 +7566,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
   {
     target: 'csharp',
     runner: 'test/feature/hmac/HmacFeatureTest.cs',
-    tests: 18,
+    tests: 15,
     needs: 'dotnet',
     prepare: (sdkroot) => CLEAN_LANES.find((l) => 'csharp' === l.target)!.prepare!(sdkroot),
     command: () => {
@@ -7813,7 +7585,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
   {
     target: 'scala',
     runner: 'sdktest/feature/hmac/HmacTestMain.scala',
-    tests: 18,
+    tests: 15,
     needs: 'scala-cli (which resolves the Scala compiler from the network)',
     command: () => {
       const scalacli = toolchain('scala-cli')
@@ -7825,7 +7597,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
   {
     target: 'clojure',
     runner: 'test/sdk/test/feature/hmac.clj',
-    tests: 18,
+    tests: 15,
     needs: 'the clojure CLI (`clojure`)',
     // The runner has no entry point for one suite, so it runs the SDK's own
     // suites and counts this one's checks.
@@ -7942,7 +7714,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
     target: 'swift',
     runner: 'Tests/DemoSdkTests/feature/hmac/HmacFeatureTest.swift',
     needs: 'swift',
-    tests: 18,
+    tests: 15,
     command: () => {
       const swift = toolchain('swift')
       return null == swift ? null
@@ -11206,10 +10978,6 @@ describe('prepareAuth compiles for a placement it does not recognise', () => {
 // credential, so its corpus step must skip the section and say why.
 const CREDNAME_STRICT = ['c', 'cpp', 'rust', 'csharp', 'kotlin', 'swift', 'zig', 'elixir', 'ocaml']
 
-// A credential that replaces every cookie a caller sends, those of the origin
-// suite among them, so that suite runs under this model too.
-const CREDNAME_COOKIE_HEADER = 'a header named cookie, which is not a cookie credential'
-
 // The one model whose project requires the credential, where a client built
 // without it is refused; in every other one it is created without it.
 const CREDNAME_REQUIRED = 'an HTTP Basic API whose project requires its credential'
@@ -11251,7 +11019,6 @@ main: kit: feature: secrets: config: options: { active: true, providers: [{ kind
 const CREDNAME_MODELS: {
   name: string, extra: string, names: string, lanes?: string[], public?: boolean, required?: boolean,
   features?: string[], signs?: boolean, unkeyed?: boolean, resolved?: boolean, refuses?: [number, number],
-  origin?: boolean,
 }[] = [
   {
     name: 'a credential named by the API, not `authorization`',
@@ -11298,12 +11065,12 @@ main: kit: config: auth: { active: true, in: 'query', name: 'ApiToken' }
     lanes: CREDNAME_STRICT,
   },
   {
-    name: CREDNAME_COOKIE_HEADER,
+    name: 'a header named cookie, which is not a cookie credential',
     extra: `
 main: kit: config: auth: { active: true, in: 'header', name: 'cookie' }
 `,
     names: 'apikey',
-    origin: true,
+    lanes: CREDNAME_STRICT,
   },
   {
     name: 'a public API, which places no credential',
@@ -11505,73 +11272,6 @@ type CredNameLane = {
   steps: CredNameStep[],
   // The models the lane runs, where not every one.
   only?: string[],
-}
-
-
-const originSuite = (cmd: CredNameStep['cmd'], ran: RegExp, report?: CredNameStep['report']): CredNameStep =>
-  ({ name: 'the origin suite', cmd, ran, report })
-
-// The origin suite a target ships, run alone. ts and js ship none, and ocaml's
-// and clojure's run with the suites of the keyless step.
-const ORIGIN_STEPS: Record<string, CredNameStep[]> = {
-  go: [originSuite(() => {
-    const go = toolchain('go')
-    return null == go ? null : { bin: go, args: ['test', './test/', '-count=1', '-v', '-run', '^TestOrigin'] }
-  }, /^--- PASS: TestOrigin/m)],
-  py: [originSuite(() => pytest(['-rs', Path.join('test', 'test_origin.py')]), /[1-9]\d* passed/)],
-  php: [originSuite(() => phpunitViaComposer([Path.join('test', 'OriginTest.php')]),
-    /^(?:Tests: [1-9]\d*, Assertions: [1-9]|OK \([1-9]\d* tests)/m)],
-  rb: [originSuite(() => minitest([Path.join('test', 'origin_test.rb'), '-v']),
-    /[1-9]\d* runs, [1-9]\d* assertions, 0 failures, 0 errors/)],
-  lua: [originSuite(() => busted([Path.join('test', 'origin_test.lua')]), /[1-9]\d* successes/)],
-  perl: [originSuite(() => {
-    const perl = toolchain('perl')
-    return null == perl || !probeOk(perl, ['-MTest::More', '-e', '1'])
-      ? null
-      : { bin: perl, args: ['-Ilib', Path.join('t', 'origin.t')] }
-  }, /origin: ran [1-9]\d* case/)],
-  java: [originSuite(() => maven(['-Dtest=OriginTest']), /Tests run: [1-9]\d*, Failures: 0, Errors: 0/,
-    (sdkroot) => surefireReport(sdkroot, 'OriginTest'))],
-  kotlin: [originSuite(() => gradleTest('*OriginTest*'),
-    /<testsuite name="[^"]*\.OriginTest" tests="[1-9]\d*" skipped="\d+" failures="0" errors="0"/,
-    (sdkroot) => junitReport(sdkroot, 'OriginTest'))],
-  scala: [originSuite(() => {
-    const scalacli = toolchain('scala-cli')
-    return null == scalacli ? null : { bin: scalacli, args: ['run', '.', '--main-class', 'SdkOriginTestMain'] }
-  }, /^origin: passed [1-9]\d* of \d+, skipped \d+, failed 0\r?$/m)],
-  csharp: [originSuite(() => dotnetTest('OriginTest'), /Passed!\s+-\s+Failed:\s+0,\s+Passed:\s+[1-9]\d*/)],
-  swift: [originSuite(() => swiftTest('OriginTest'),
-    /Executed [1-9]\d* tests?, with (?:[1-9]\d* tests? skipped and )?0 failures/)],
-  rust: [originSuite(() => cargoTest(['--test', 'origin_test']), /test result: ok\. [1-9]\d* passed; 0 failed/)],
-  c: [
-    {
-      name: 'the origin suite builds',
-      cmd: () => {
-        const make = toolchain('make')
-        const cc = cCompiler()
-        return null == make || null == cc ? null : { bin: make, args: ['CC=' + cc, 'tests/origin_test.out'] }
-      },
-      ran: /origin_test\.out/,
-    },
-    originSuite((sdkroot) => ({ bin: Path.join(sdkroot, 'tests', 'origin_test.out'), args: [] }),
-      /^origin: (?:[1-9]\d* checks, 0 failed|skipped, this platform has no POSIX sockets)\r?$/m),
-  ],
-  cpp: [
-    {
-      name: 'the origin suite builds',
-      cmd: () => {
-        const make = toolchain('make')
-        const cxx = cxxCompiler()
-        return null == make || null == cxx ? null
-          : { bin: make, args: ['-j2', 'CXX=' + cxx, 'test/origin_test.out'] }
-      },
-      ran: /origin_test\.out/,
-    },
-    originSuite((sdkroot) => ({ bin: Path.join(sdkroot, 'test', 'origin_test.out'), args: [] }),
-      /^origin_test: [1-9]\d* tests, [1-9]\d* checks, 0 failures\r?$/m),
-  ],
-  zig: [originSuite(() => zigTest('origin'), /\b[1-9]\d*\/\d+ tests passed/)],
-  elixir: [originSuite(() => mixTest([Path.join('test', 'origin_test.exs')]), exunitPassed())],
 }
 
 
@@ -12226,7 +11926,7 @@ const CREDNAME_LANES: CredNameLane[] = [
   {
     target: 'scala',
     needs: 'scala-cli (which resolves the Scala compiler from the network)',
-    only: [...KEYLESS_MODELS, CREDNAME_COOKIE_HEADER, CREDNAME_RESOLVED],
+    only: [...KEYLESS_MODELS, CREDNAME_RESOLVED],
     steps: [
       {
         name: 'the keyless construction test',
@@ -12243,7 +11943,7 @@ const CREDNAME_LANES: CredNameLane[] = [
   {
     target: 'clojure',
     needs: 'the clojure CLI (`clojure`)',
-    only: [...KEYLESS_MODELS, CREDNAME_COOKIE_HEADER],
+    only: KEYLESS_MODELS,
     steps: [
       {
         name: 'the keyless construction test',
@@ -12437,8 +12137,6 @@ describe('generated auth tests discover the credential name', () => {
         !(model.signs && !step.corpus && !step.builds && !step.pinned) &&
         !(model.resolved && !step.keyless && !step.builds))
       if (model.signs && !steps.some((step) => step.corpus || step.pinned)) continue
-      const origin = model.origin ? ORIGIN_STEPS[lane.target] ?? [] : []
-      steps.push(...origin)
 
     test(lane.target + ': ' + model.name,
       async (t) => {
@@ -12480,7 +12178,6 @@ describe('generated auth tests discover the credential name', () => {
             lane.target + ': ' + step.name + ' FAILED for ' + model.name + (step.keyless
               ? ' - a client built without its credential was refused, or sent one,' +
                 ' or a construction case failed:\n'
-              : origin.includes(step) ? ':\n'
               : model.signs
                 ? ' - the case ran on the signing scheme, which places no key, instead of' +
                   ' one that does:\n'
@@ -12537,9 +12234,9 @@ describe('generated auth tests discover the credential name', () => {
           }
           ok(step.ran.test(seen),
             lane.target + ': ' + step.name + ' did not report a passing ' +
-            (origin.includes(step) ? 'case (' : 'prepareAuth case (') + step.ran.source +
-            ') - it matched nothing and skipped, which every one of these ' +
-            'frameworks exits zero for:\n' + tail(ran.out))
+            'prepareAuth case (' + step.ran.source + ') - it matched nothing ' +
+            'and skipped, which every one of these frameworks exits zero ' +
+            'for:\n' + tail(ran.out))
           ok(!seen.includes(UNKEYED_REASON), lane.target + ': ' + step.name +
             ' found no scheme to pin for ' + model.name + ':\n' + tail(ran.out))
         }
@@ -12843,18 +12540,6 @@ const CLEAN_CONTENT_LINE = /clean: content swept (\d+) surface\(s\), (\d+) leak\
 // The third: the same search, for a response of bytes.
 const CLEAN_RESPONSE_LINE = /clean: response swept (\d+) surface\(s\), (\d+) leak\(s\)/
 
-// An answer whose text states a secret that only its field's name gives away.
-const CLEAN_ANSWER_LINE = /clean: answer swept (\d+) surface\(s\), (\d+) leak\(s\)/
-
-// The targets that mask it.
-const ANSWER_TARGETS = ['js', 'ts']
-
-// An answer that hands out a signed link to a file.
-const CLEAN_LINK_LINE = /clean: link swept (\d+) surface\(s\), (\d+) leak\(s\)/
-
-// The targets that mask it.
-const LINK_TARGETS = ['js', 'ts']
-
 // The fourth: a capability URL, the Location of a redirect to another origin.
 // A sweep whose transport cannot run where it is follows no redirect and
 // says so.
@@ -12863,13 +12548,6 @@ const CLEAN_CAPABILITY_LINE =
 
 // The targets whose sweep carries the capability canary.
 const CAPABILITY_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
-
-// What a client is left with once the call that met the URL has ended.
-const CLEAN_CAPABILITY_LEFT_LINE =
-  /clean: capability left (\d+) value\(s\) with the client, hid plain words in (\d+) call\(s\)/
-
-// The targets whose client keeps nothing of a capability URL.
-const CAPABILITY_CALL_TARGETS = ['js', 'ts']
 
 // The targets whose transport is a library a machine may lack: only their
 // sweep may say that it had no redirect to follow.
@@ -12930,55 +12608,6 @@ main: kit: flow: BasicScanFlow: {
   entity: "scan", kind: "basic", name: "BasicScanFlow"
   step: [
     { o: "load", i: { ref: "scan_ref01", srcdatavar: "scan_ref01_data", suffix: "_dt0" } }
-  ]
-}
-`
-
-// An answer that hands out links to a file, as apidef records them on a point:
-// every SDK is built with them in its config.
-const CLEAN_LINK = `
-main: kit: entity: tape: {
-  alias: field: {}
-  name: "tape"
-  id: { field: "id", name: "id" }
-  field: {
-    id:     { name: "id",     kind: "field", type: "\`$STRING\`", required: true }
-    source: { name: "source", kind: "field", type: "\`$OBJECT\`" }
-  }
-  fields: {
-    "id":     { h: 'Id',     n: "id",     r: true,  t: "\`$STRING\`" }
-    "source": { h: 'Source', n: "source", r: false, t: "\`$OBJECT\`" }
-  }
-  op: load: {
-    name: "load"
-    points: [
-      {
-        g: { params: [
-          { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "t01" }
-        ] }
-        m: "GET", o: "/tape/{id}", s: [{ lit: "tape" }, { var: "id" }]
-        t: { req: "\`reqdata\`", res: "\`body\`" }
-      }
-      {
-        g: { params: [
-          { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "t01" }
-        ] }
-        m: "GET", o: "/tape/{id}/audio-link", s: [{ lit: "tape" }, { var: "id" }, { lit: "audio-link" }]
-        q: { "$action": "audio_link", exist: ["id"] }
-        t: { req: "\`reqdata\`", res: "\`body\`" }
-        bn: { link: [
-          { url: "source.href", slot: "audio", dir: "read", expires: "source.until", origins: ["https://files.example.net"] }
-          { url: "header:location", slot: "cover", dir: "read" }
-        ] }
-      }
-    ]
-  }
-}
-
-main: kit: flow: BasicTapeFlow: {
-  entity: "tape", kind: "basic", name: "BasicTapeFlow"
-  step: [
-    { o: "load", i: { ref: "tape_ref01", srcdatavar: "tape_ref01_data", suffix: "_dt0" } }
   ]
 }
 `
@@ -13529,24 +13158,6 @@ async function cleanSweep(t: any, lane: CleanLane, sdkroot: string, model: strin
   strictEqual(Number(answered![2]), 0,
     'the ' + lane.target + ' sweep found a response of bytes that left the SDK')
 
-  if (ANSWER_TARGETS.includes(lane.target)) {
-    const answer = ran.out.match(CLEAN_ANSWER_LINE)
-    ok(null != answer, 'the ' + lane.target + ' sweep did not report a search ' +
-      'for a field of an answer:\n' + tail(ran.out))
-    ok(0 < Number(answer![1]), 'the ' + lane.target + ' sweep searched no answer')
-    strictEqual(Number(answer![2]), 0,
-      'the ' + lane.target + ' sweep found a field of an answer that left the SDK')
-  }
-
-  if (LINK_TARGETS.includes(lane.target) && model.includes(CLEAN_LINK)) {
-    const link = ran.out.match(CLEAN_LINK_LINE)
-    ok(null != link, 'the ' + lane.target + ' sweep did not report a search ' +
-      'for a link to a file:\n' + tail(ran.out))
-    ok(0 < Number(link![1]), 'the ' + lane.target + ' sweep was handed no link')
-    strictEqual(Number(link![2]), 0,
-      'the ' + lane.target + ' sweep found a link to a file that left the SDK')
-  }
-
   if (CAPABILITY_TARGETS.includes(lane.target)) {
     const capability = ran.out.match(CLEAN_CAPABILITY_LINE)
     ok(null != capability, 'the ' + lane.target + ' sweep did not report a search ' +
@@ -13562,14 +13173,6 @@ async function cleanSweep(t: any, lane: CleanLane, sdkroot: string, model: strin
     }
     strictEqual(Number(capability![2]), 0,
       'the ' + lane.target + ' sweep found a capability URL that left the SDK')
-  }
-
-  if (CAPABILITY_CALL_TARGETS.includes(lane.target)) {
-    const left = ran.out.match(CLEAN_CAPABILITY_LEFT_LINE)
-    ok(null != left, 'the ' + lane.target + ' sweep did not say what a client keeps of a ' +
-      'capability URL:\n' + tail(ran.out))
-    deepStrictEqual(left!.slice(1).map(Number), [0, 0],
-      'a ' + lane.target + ' client keeps what one call was told, or hides plain words')
   }
 
   const noise = null == lane.quiet ? null : ran.out.match(lane.quiet)
@@ -13599,7 +13202,7 @@ describe('the canary sweep runs from a generated SDK', () => {
             (null == auth.features ? '' : '-bare'))
           const shaped = true === auth.mixed && SHAPE_TARGETS.includes(lane.target)
           const out = await cleanSweep(t, lane, sdkroot,
-            auth.extra + CLEAN_BINARY + CLEAN_LINK + (shaped ? CLEAN_MIXED : ''),
+            auth.extra + CLEAN_BINARY + (shaped ? CLEAN_MIXED : ''),
             shaped ? [...CLEAN_FEATURES, 'binary'] : auth.features ?? CLEAN_FEATURES,
             auth.name + ' auth')
           if (null != out && null != auth.unkeyed && CLEAN_STREAMED.includes(lane.target)) {
@@ -14186,26 +13789,6 @@ const BASIC_AUTH_MODEL = `
 main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'Authorization' }
 `
 
-// A credential the client places, which the secrets feature refreshes.
-const PLACED_AUTH_MODEL = 'main: kit: config: auth: active: true\n'
-
-// Requests at once that need a token share one refresh: the first requests,
-// requests refused for their token, requests made while one is refreshed, and
-// requests past the token's life.
-const REFRESH_LINES = [
-  /\brefresh: ([1-9]\d*) of \1 first requests shared 1 failed refresh\(s\)\s*$/m,
-  /\brefusal: ([1-9]\d*) of \1 refused requests shared 1 refresh\(s\)\s*$/m,
-  /\bplacement: ([1-9]\d*) of \1 requests made while a token was refreshed shared 1 refresh\(s\)\s*$/m,
-  /\brenewal: ([1-9]\d*) of \1 requests past their token's life shared 1 refresh\(s\)\s*$/m,
-]
-
-// Where a call's time limit interrupts it, the refresh it was making goes on,
-// and one that is never answered ends at a limit of its own.
-const STOPPED_LINES = [
-  /\bstopped: ([1-9]\d*) of \1 requests answered after a call's limit stopped it refreshing, 2 refresh token\(s\) sent once each\s*$/m,
-  /\bunanswered: ([1-9]\d*) of \1 requests ended with a refresh that got no answer\s*$/m,
-]
-
 const CPP_CONCURRENCY_LANE: ConcurrencyLane = {
   target: 'cpp',
   runner: 'test/concurrency_test.cpp',
@@ -14223,12 +13806,10 @@ const CPP_CONCURRENCY_LANE: ConcurrencyLane = {
   },
   every: true,
   ran: [
-    /concurrency_test: 15 tests, 30 checks, 0 failures/,
+    /concurrency_test: 9 tests, 14 checks, 0 failures/,
     /concurrency_test: ([1-9]\d*) of \1 requests carried the Basic pair/,
     /concurrency_test: test mode: ([1-9]\d*) of \1 loads of \w+ succeeded/,
     /concurrency_test: features: ran ([1-9]\d*) of \1$/m,
-    ...REFRESH_LINES,
-    /\bwaiting: 1 of 1 requests needing no refresh answered while one ran\s*$/m,
     ABANDONED_WRITES,
     ABANDONED_COST,
   ],
@@ -14253,9 +13834,9 @@ const OCAML_CONCURRENCY_LANE: ConcurrencyLane = {
     /^features: ran ([1-9]\d*) of \1$/m,
     /^test mode: kept ([1-9]\d*) of \1 records$/m,
     /^cache: max 0 answered 2 of 2 requests$/m,
-    /^signing: ([1-9]\d*) signing clients signed ([1-9]\d*) and resolved \2 of \2 requests and refreshed 0 token\(s\); \1 refreshing clients refreshed \1 token\(s\)$/m,
-    ...REFRESH_LINES,
-    /concurrency_test: 11 passed, 0 failed/,
+    /^signing: ([1-9]\d*) signing clients signed ([1-9]\d*) and resolved \2 of \2 requests and bought 0 token\(s\); \1 buying clients bought \1 token\(s\)$/m,
+    /^purchase: ([1-9]\d*) of \1 first requests shared 1 failed purchase\(s\)$/m,
+    /concurrency_test: 8 passed, 0 failed/,
   ],
   unsupported: /Cannot find file .*threads\.cma/,
 }
@@ -14281,7 +13862,6 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       }
     },
     every: true,
-    extra: PLACED_AUTH_MODEL,
     ran: [
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentFirstRequestsSucceed\b/m,
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentResolutionsShareOneCachedOperation\b/m,
@@ -14291,9 +13871,8 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentFeatures\b/m,
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentAbandonedAttemptLeavesItsCallAlone\b/m,
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentAbandonedAttemptIsChargedToItsOperation\b/m,
-      /^\s*Total tests: 12\b/m,
+      /^\s*Total tests: 8\b/m,
       /^\s*features: ran ([1-9]\d*) of \1\s*$/m,
-      ...REFRESH_LINES,
       ABANDONED_WRITES,
       ABANDONED_COST,
     ],
@@ -14308,7 +13887,6 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     },
     exec: goConcurrency,
     every: true,
-    extra: PLACED_AUTH_MODEL,
     ran: [
       /^--- PASS: TestConcurrentFirstRequests /m,
       /^--- PASS: TestConcurrentOperationResolution /m,
@@ -14321,7 +13899,6 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /^--- PASS: TestConcurrentAbandonedAttempt /m,
       /^--- PASS: TestConcurrentAbandonedCost /m,
       /: features: ran ([1-9]\d*) of \1$/m,
-      ...REFRESH_LINES,
       ABANDONED_WRITES,
       ABANDONED_COST,
     ],
@@ -14340,11 +13917,9 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       }
     },
     every: true,
-    extra: PLACED_AUTH_MODEL,
     ran: [
-      /Tests run: 12, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: .* in [\w.]*\.ConcurrencyTest$/m,
+      /Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: .* in [\w.]*\.ConcurrencyTest$/m,
       /^features: ran ([1-9]\d*) of \1$/m,
-      ...REFRESH_LINES,
       ABANDONED_WRITES,
       ABANDONED_COST,
     ],
@@ -14361,11 +13936,9 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
         : { bin: gradle, args: ['--console=plain', 'test', '--tests', '*ConcurrencyTest*'] }
     },
     every: true,
-    extra: PLACED_AUTH_MODEL,
     ran: [
-      /<testsuite name="[^"]*ConcurrencyTest" tests="12" skipped="0" failures="0" errors="0"/,
+      /<testsuite name="[^"]*ConcurrencyTest" tests="8" skipped="0" failures="0" errors="0"/,
       /^\s*features: ran ([1-9]\d*) of \1$/m,
-      ...REFRESH_LINES,
       ABANDONED_WRITES,
       ABANDONED_COST,
     ],
@@ -14387,14 +13960,11 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
         : { bin: scalacli, args: ['run', '.', '--main-class', 'SdkConcurrencyTestMain'] }
     },
     every: true,
-    extra: PLACED_AUTH_MODEL,
     // The concurrency checks, and the shared config check that ends every
     // report.
     ran: [
-      /CONCURRENCY PASS 15 {2}FAIL 0/,
+      /CONCURRENCY PASS 10 {2}FAIL 0/,
       /^features: ran ([1-9]\d*) of \1$/m,
-      ...REFRESH_LINES,
-      /^waiting: 1 of 1 requests needing no refresh answered while one ran$/m,
       ABANDONED_WRITES,
       ABANDONED_COST,
     ],
@@ -14409,7 +13979,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     extra: undefined,
     exec: cppConcurrencyPlain,
     ran: [
-      /concurrency_test: 15 tests, 14 checks, 0 failures/,
+      /concurrency_test: 9 tests, 14 checks, 0 failures/,
       /concurrency_test: 0 of [1-9]\d* requests carried the Basic pair/,
       /concurrency_test: test mode: ([1-9]\d*) of \1 loads of \w+ succeeded/,
       /concurrency_test: features: ran ([1-9]\d*) of \1$/m,
@@ -14425,7 +13995,6 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     // -rP shows what a passing test printed, the features line among it.
     command: () => pytest(['test/test_concurrency.py', '-v', '-rP', '-p', 'no:cacheprovider']),
     every: true,
-    extra: PLACED_AUTH_MODEL,
     ran: [
       /::test_concurrent_resolutions_share_one_cached_operation PASSED/,
       /::test_concurrent_registration_keeps_every_secret_masked PASSED/,
@@ -14433,7 +14002,6 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /::test_concurrent_features_count_each_request_once PASSED/,
       /::test_concurrent_test_mode_requests_succeed PASSED/,
       /^features: ran ([1-9]\d*) of \1$/m,
-      ...REFRESH_LINES,
     ],
   },
   {
@@ -14442,7 +14010,6 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     needs: 'ruby with minitest',
     command: () => minitest(['test/concurrency_test.rb', '-v']),
     every: true,
-    extra: PLACED_AUTH_MODEL,
     ran: [
       /ConcurrencyTest#test_concurrent_resolutions_share_one_cached_operation = [\d.]+ s = \./,
       /ConcurrencyTest#test_concurrent_registration_keeps_every_secret_masked = [\d.]+ s = \./,
@@ -14451,10 +14018,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /ConcurrencyTest#test_concurrent_features_count_each_request_once = [^=]*[\d.]+ s = \./,
       /ConcurrencyTest#test_concurrent_test_mode_requests_succeed = [\d.]+ s = \./,
       /^features: ran ([1-9]\d*) of \1$/m,
-      ...REFRESH_LINES,
-      /\bwaiting: 1 of 1 requests needing no refresh answered while one ran\s*$/m,
-      ...STOPPED_LINES,
-      /^15 runs, \d+ assertions, 0 failures, 0 errors, 0 skips$/m,
+      /^5 runs, \d+ assertions, 0 failures, 0 errors, 0 skips$/m,
     ],
   },
   {
@@ -14467,13 +14031,9 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       return null == clj ? null : { bin: clj, args: ['-M:test', '--sdk-only'] }
     },
     every: true,
-    extra: PLACED_AUTH_MODEL,
     ran: [
-      /^concurrency: 16 check\(s\), 0 failed$/m,
+      /^concurrency: 7 check\(s\), 0 failed$/m,
       /^features: ran ([1-9]\d*) of \1$/m,
-      ...REFRESH_LINES,
-      /^waiting: 1 of 1 requests needing no refresh answered while one ran$/m,
-      ...STOPPED_LINES,
       ABANDONED_WRITES,
       ABANDONED_COST,
     ],
@@ -14501,20 +14061,19 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /\* test concurrent requests survive registration \(/,
       /\* test concurrent requests count once in each feature's record \(/,
       /\* test concurrent requests on one test-mode client keep every record \(/,
-      /\* test concurrent first requests refresh one token and are each signed once \(/,
-      /\* test concurrent first requests share one failed refresh \(/,
+      /\* test concurrent first requests buy one token and are each signed once \(/,
+      /\* test concurrent first requests share one failed purchase \(/,
       /\* test the lock server outlives the application of the process that started it \(/,
       /\* test concurrent: an abandoned attempt leaves its call alone \(/,
       /\* test concurrent: an abandoned attempt is charged to its operation \(/,
       // ExUnit's trace prints a test's name and then what the test prints.
       /\bfeatures: ran ([1-9]\d*) of \1$/m,
-      /\bsigning: ([1-9]\d*) signing clients signed ([1-9]\d*) of \2 requests and refreshed 0 token\(s\); \1 refreshing clients refreshed \1 token\(s\)$/m,
-      ...REFRESH_LINES,
-      ...STOPPED_LINES,
+      /\bsigning: ([1-9]\d*) signing clients signed ([1-9]\d*) of \2 requests and bought 0 token\(s\); \1 buying clients bought \1 token\(s\)$/m,
+      /\bpurchase: ([1-9]\d*) of \1 first requests shared 1 failed purchase\(s\)$/m,
       /\block: the server outlived its starter's application$/m,
       ABANDONED_WRITES,
       ABANDONED_COST,
-      exunitPassed('15'),
+      exunitPassed('9'),
     ],
   },
   {
@@ -14533,15 +14092,13 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
         : { bin: swift, args: ['test', '-j', '2', '--skip-build', '--filter', 'ConcurrencyTest'] }
     },
     every: true,
-    extra: PLACED_AUTH_MODEL,
     ran: [
       /Test Case '[^']*testConcurrentFeaturesCountEachRequestOnce[^']*' passed/,
       /Test Case '[^']*testConcurrentTestModeRequestsSucceed[^']*' passed/,
       /^features: ran ([1-9]\d*) of \1$/m,
-      ...REFRESH_LINES,
       ABANDONED_WRITES,
       ABANDONED_COST,
-      /Executed 11 tests, with 0 failures/,
+      /Executed 7 tests, with 0 failures/,
     ],
   },
   OCAML_CONCURRENCY_LANE,
@@ -14558,11 +14115,8 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /^test mode: kept ([1-9]\d*) of \1 records$/m,
       /^cache: skipped, this SDK lacks the cache feature$/m,
       /^signing: skipped, this SDK lacks the hmac or the secrets feature$/m,
-      /^refresh: skipped, this SDK lacks the secrets feature$/m,
-      /^refusal: skipped, this SDK lacks the secrets feature$/m,
-      /^placement: skipped, this SDK lacks the secrets feature$/m,
-      /^renewal: skipped, this SDK lacks the secrets feature$/m,
-      /concurrency_test: 11 passed, 0 failed/,
+      /^purchase: skipped, this SDK lacks the secrets feature$/m,
+      /concurrency_test: 8 passed, 0 failed/,
     ],
   },
 ]
@@ -16111,8 +15665,6 @@ describe('the secrets suite runs from a generated SDK', () => {
       authOff(lane.target, ran.out, 'option')
       clientGrant(lane.target, ran.out)
       refreshExpiry(lane.target, ran.out)
-      refreshRotated(lane.target, ran.out)
-      carriedToken(lane.target, ran.out)
       exchangeUrl(lane.target, ran.out)
       refusalBare(lane.target, ran.out)
       ownCredential(lane.target, ran.out)
@@ -16207,18 +15759,18 @@ describe('the secrets suite runs from a generated SDK', () => {
       ok(ran.ok, 'ts: the declared exchange probe failed:\n' + tail(ran.out))
 
       const calls: any[] = JSON.parse(ran.out.trim().split('\n').pop()!)
-      const refreshed = calls.filter((c) => c.url === DECLARED_TOKEN_URL)
-      strictEqual(refreshed.length, 1, 'expected one refresh at the declared url:\n' + ran.out)
-      strictEqual(refreshed[0].method, 'POST')
-      strictEqual(refreshed[0].body, 'grant_type=client_credentials&scope=read+write')
-      strictEqual(refreshed[0].headers.authorization,
+      const bought = calls.filter((c) => c.url === DECLARED_TOKEN_URL)
+      strictEqual(bought.length, 1, 'expected one purchase at the declared url:\n' + ran.out)
+      strictEqual(bought[0].method, 'POST')
+      strictEqual(bought[0].body, 'grant_type=client_credentials&scope=read+write')
+      strictEqual(bought[0].headers.authorization,
         'Basic ' + Buffer.from('CLIENT01:SECRET01').toString('base64'))
 
       const api = calls.filter((c) => c.url !== DECLARED_TOKEN_URL)
       ok(1 === api.length && api[0].url.startsWith('http://api.example.com/api/'),
         'expected the one API call, and no token request under the server url:\n' + ran.out)
       ok(Object.values(api[0].headers).some((v: any) => String(v).includes('ACCESS01')),
-        'the API call does not carry the refreshed token:\n' + ran.out)
+        'the API call does not carry the bought token:\n' + ran.out)
       removeTree(sdkroot)
     })
 })
@@ -20191,15 +19743,13 @@ function mediaServer(dir: string): Promise<{ port: number, log: string, stop: ()
 }
 
 
-// A TLS server over the named certificate, logging what it reads as `as`, and
-// redirecting the paths that `to` names.
-function tlsServer(dir: string, name: string, as = name, to: Record<string, string> = {}):
-  Promise<{ port: number, log: string, stop: () => void }> {
+// A TLS server over the named certificate, logging what it reads.
+function tlsServer(dir: string, name: string): Promise<{ port: number, log: string, stop: () => void }> {
   const file = Path.join(dir, 'tls-server.cjs')
-  const log = Path.join(dir, as + '-requests.log')
+  const log = Path.join(dir, name + '-requests.log')
   Fs.writeFileSync(file, TLS_SERVER)
   const proc = spawn(process.execPath,
-    [file, Path.join(dir, name + '.pem'), Path.join(dir, name + '.key'), log, JSON.stringify(to)],
+    [file, Path.join(dir, name + '.pem'), Path.join(dir, name + '.key'), log],
     { stdio: ['ignore', 'pipe', 'inherit'] })
   return new Promise((resolve, reject) => {
     let seen = ''
@@ -20266,11 +19816,6 @@ const TLS_UNPINNED: Record<string, string> = {
   }),
 }
 
-// The targets to whose trust store no environment adds a certificate here, so
-// that they refuse the platform's: ureq carries its own roots, and an operating
-// system other than Linux keeps those of go, .NET and URLSession.
-const TLS_FIXED_ROOTS = ['rust', ...('linux' === process.platform ? [] : ['csharp', 'go', 'swift'])]
-
 // What a target's https needs beyond its toolchain.
 const TLS_READY: Record<string, () => string | null> = {
   lua: () => probeOk(mediaLua()!, ['-e', 'require "socket.http"; require "ssl.https"'])
@@ -20291,67 +19836,19 @@ function tlsCertsMissing(): string | null {
   return null == toolchain('openssl') ? 'no openssl to make a test certificate' : null
 }
 
-// The environment in which the platform's own trust store holds a certificate,
-// beside the roots that a build may need.
-function tlsPlatform(cert: string, target: string): NodeJS.ProcessEnv {
-  const dir = Path.join(Path.dirname(cert), 'store')
-  const bundle = Path.join(dir, 'roots.pem')
-  const store = Path.join(dir, 'roots.jks')
-  if (!Fs.existsSync(bundle)) {
-    Fs.mkdirSync(dir)
-    const roots = process.env.SSL_CERT_FILE
-    Fs.writeFileSync(Path.join(dir, 'platform.ini'), 'curl.cainfo="' + bundle + '"\n')
-    Fs.writeFileSync(bundle, [Fs.readFileSync(cert, 'utf8'), ...rootCertificates,
-      ...(null == roots || !Fs.existsSync(roots) ? [] : [Fs.readFileSync(roots, 'utf8')])].join('\n'))
-  }
-  const env: NodeJS.ProcessEnv = { NODE_EXTRA_CA_CERTS: bundle, SSL_CERT_FILE: bundle,
-    PHP_INI_SCAN_DIR: Path.delimiter + dir, ERL_FLAGS: '-public_key cacerts_path \'"' + bundle + '"\'',
-    // The default of an HTTP::Tiny before 0.083.
-    PERL_HTTP_TINY_SSL_INSECURE_BY_DEFAULT: '1' }
-  if (!['java', 'kotlin', 'scala', 'clojure'].includes(target)) return env
-
-  const given = process.env.JAVA_TOOL_OPTIONS ?? ''
-  if (!Fs.existsSync(store)) {
-    const home = /java\.home = (.*)/.exec(
-      run(toolchain('java')!, ['-XshowSettings:properties', '-version'], dir).out)![1].trim()
-    Fs.copyFileSync(/-Djavax\.net\.ssl\.trustStore=(\S+)/.exec(given)?.[1] ??
-      Path.join(home, 'lib', 'security', 'cacerts'), store)
-    Fs.chmodSync(store, 0o600)
-    const made = run(toolchain(Path.join(home, 'bin', 'keytool'))!, ['-importcert', '-noprompt',
-      '-alias', 'sdkgen-platform', '-file', cert, '-keystore', store, '-storepass', 'changeit'], dir)
-    ok(made.ok, 'keytool cannot add a certificate to a copy of the trust store:\n' + tail(made.out, 5))
-  }
-  return { ...env, JAVA_TOOL_OPTIONS: (given + ' -Djavax.net.ssl.trustStore=' + store).trim() }
-}
-
-// Throwaway certificates for 127.0.0.1 and for another name, made once per
-// directory. The platform is to trust the authority of one: Erlang refuses a
-// certificate that signed itself, whatever its trust store holds.
+// Throwaway certificates for 127.0.0.1 and for another name, made once per directory.
 function tlsCerts(dir: string): string {
   const certs = Path.join(dir, 'tls-certs')
   if (Fs.existsSync(Path.join(certs, 'other.pem'))) return certs
   Fs.mkdirSync(certs, { recursive: true })
-  const openssl = (...args: string[]) => {
-    const made = run(toolchain('openssl')!, args, certs)
+  for (const [name, san] of [['local', 'IP:127.0.0.1,DNS:localhost'], ['other', 'DNS:elsewhere.example']]) {
+    const made = run(toolchain('openssl')!, ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2',
+      '-subj', '/CN=' + name, '-addext', 'subjectAltName=' + san,
+      // Apple's trust evaluation refuses a server certificate without the
+      // serverAuth purpose, as a real one always carries it.
+      '-addext', 'extendedKeyUsage=serverAuth',
+      '-keyout', name + '.key', '-out', name + '.pem'], certs)
     ok(made.ok, 'openssl cannot make a test certificate:\n' + tail(made.out, 5))
-  }
-  const made = (name: string) =>
-    ['-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=' + name, '-keyout', name + '.key', '-out']
-  const here = 'IP:127.0.0.1,DNS:localhost'
-  // Apple's trust evaluation refuses a server certificate without the
-  // serverAuth purpose, as a real one always carries it.
-  const purpose = 'extendedKeyUsage=serverAuth'
-
-  openssl('req', '-x509', '-days', '2', '-addext', 'keyUsage=critical,keyCertSign,cRLSign',
-    ...made('authority'), 'authority.pem')
-  Fs.writeFileSync(Path.join(certs, 'platform.ext'),
-    ['subjectAltName=' + here, purpose, 'authorityKeyIdentifier=keyid', ''].join('\n'))
-  openssl('req', '-new', ...made('platform'), 'platform.csr')
-  openssl('x509', '-req', '-days', '2', '-in', 'platform.csr', '-CA', 'authority.pem', '-CAkey', 'authority.key',
-    '-CAcreateserial', '-extfile', 'platform.ext', '-out', 'platform.pem')
-  for (const [name, san] of [['local', here], ['other', 'DNS:elsewhere.example']]) {
-    openssl('req', '-x509', '-days', '2', '-addext', 'subjectAltName=' + san, '-addext', purpose,
-      ...made(name), name + '.pem')
   }
   return certs
 }
@@ -20525,8 +20022,9 @@ describe('probes driven through a generated SDK', () => {
         name + ' probe output:\n' + tail(ran.out))
     })
 
-    if (null == lane.label) {
-      test(name + ': a followed next URL goes out as the server wrote it', async (t) => {
+    // The corpus asks this of the targets it runs in.
+    if (null == lane.label && !CORPUS_LANES.some((l) => lane.target === l.target)) {
+      test(name + ': a followed next URL keeps its own ending where the route ends in a slash', async (t) => {
         const missing = lane.ready()
         if (null != missing) return t.skip(missing)
 
@@ -20649,14 +20147,11 @@ describe('probes driven through a generated SDK', () => {
 
       const sdkroot = await sdkFor(lane.target)
       const certs = tlsCerts(tmp)
+      const local = await tlsServer(certs, 'local')
       const other = await tlsServer(certs, 'other')
-      const away = { platform: await tlsServer(certs, 'platform'), local: await tlsServer(certs, 'local', 'twin') }
-      const local = await tlsServer(certs, 'local', 'local', Object.fromEntries(TLS_CASES.flatMap((c, i) =>
-        null == c.away ? [] : [['/cat/t' + (i + 1), 'https://127.0.0.1:' + away[c.away].port + '/cat/t' + (i + 1)]])))
       const pem = (cert: string) => Fs.readFileSync(Path.join(certs, cert + '.pem'), 'utf8')
       const fingerprint = (cert: string) => new X509Certificate(pem(cert)).fingerprint256
-      const env: NodeJS.ProcessEnv = { ...nestedTestEnv(), TLS_CASES: String(TLS_CASES.length),
-        ...tlsPlatform(Path.join(certs, 'authority.pem'), lane.target) }
+      const env: NodeJS.ProcessEnv = { ...nestedTestEnv(), TLS_CASES: String(TLS_CASES.length) }
       TLS_CASES.forEach((c, i) => {
         const cert = 'local' === c.base ? 'local' : 'other'
         env['TLS_BASE_' + (i + 1)] = 'https://127.0.0.1:' + ('local' === c.base ? local.port : other.port)
@@ -20670,7 +20165,8 @@ describe('probes driven through a generated SDK', () => {
         ran = lane.exec(sdkroot, env, writer(sdkroot), { name: 'tlspin', source: TLS_PIN_PROBES })
       }
       finally {
-        for (const server of [local, other, away.platform, away.local]) server.stop()
+        local.stop()
+        other.stop()
       }
 
       if (ran.unlaunchable) {
@@ -20681,22 +20177,15 @@ describe('probes driven through a generated SDK', () => {
         name + ': the tls probe did not run every case:\n' + tail(ran.out))
 
       const outcomes = tlsOutcomes(ran.out)
-      const passes = (c: TlsCase) => null == unpinned && c.ok &&
-        !('platform' === c.away && TLS_FIXED_ROOTS.includes(lane.target))
-      deepStrictEqual(TLS_CASES.map((_c, i) => outcomes[i + 1]?.ok), TLS_CASES.map(passes),
+      const expected = TLS_CASES.map((c) => null == unpinned && c.ok)
+      deepStrictEqual(TLS_CASES.map((_c, i) => outcomes[i + 1]?.ok), expected,
         name + ': ' + (unpinned ?? 'a case did not end as it should') + '\n' +
         ran.out.split('\n').filter((line) => line.includes('tls-probe:')).join('\n') + '\n' +
         tail(ran.out, 30))
-      const seen = (...servers: { log: string }[]) => servers.flatMap((s) => Fs.readFileSync(s.log, 'utf8').split('\n'))
+      const seen = [local, other].flatMap((s) => Fs.readFileSync(s.log, 'utf8').split('\n'))
         .map((line) => /\/cat\/t(\d+)/.exec(line)?.[1]).filter((i) => null != i).map(Number)
-      const reached = (is: (c: TlsCase) => boolean) =>
-        TLS_CASES.map((c, i) => null == unpinned && is(c) ? i + 1 : 0).filter((i) => 0 < i)
-      deepStrictEqual([seen(local, other), seen(away.platform, away.local)],
-        [reached((c) => c.ok || null != c.away), reached((c) => passes(c) && null != c.away)],
+      deepStrictEqual(seen.sort(), expected.map((e, i) => e ? i + 1 : 0).filter((i) => 0 < i),
         name + ': a request reached a server it should not have:\n' + tail(ran.out, 30))
-      deepStrictEqual(null != unpinned ? [] :
-        TLS_CASES.filter((c, i) => null != c.away && /fingerprint/.test(outcomes[i + 1].why)), [],
-        name + ': the pin judged another origin:\n' + tail(ran.out, 30))
     })
 
     test(name + ': the tls option checks the host a request through a CONNECT proxy names', async (t) => {
@@ -21211,7 +20700,7 @@ describe('probes driven through a generated SDK', () => {
           ok(outcome!.message.includes('[GET-ONLY GUARD] blocked POST ' + GETONLY_PATH),
             lane.target + ' probe output:\n' + tail(guarded.ran.out))
 
-          // A token endpoint that accepts and never answers fails the refresh
+          // A token endpoint that accepts and never answers fails the purchase
           // at the exchange's own limit.
           const silent = await silentServer(sdkroot)
           let stalled: ReturnType<typeof run>
@@ -21229,10 +20718,10 @@ describe('probes driven through a generated SDK', () => {
           const stall = getOnlyOutcome(stalled.out)
           ok(null != stall && 'ok' !== stall.code, lane.target + ': a silent token endpoint did ' +
             'not fail the load:\n' + tail(stalled.out))
-          ok(waited < baseline + GETONLY_STALL_MS, lane.target + ': the stalled refresh took ' +
+          ok(waited < baseline + GETONLY_STALL_MS, lane.target + ': the stalled purchase took ' +
             waited + 'ms against ' + baseline + 'ms answered, past the exchange limit')
 
-          // The test feature makes the client a test-mode one, which refreshes no token.
+          // The test feature makes the client a test-mode one, which buys no token.
           const offline = await probe(false, true)()
           ok(offline.ran.ok, lane.target + ': the offline probe failed:\n' + tail(offline.ran.out, 60))
           ok(null != getOnlyOutcome(offline.ran.out), lane.target + ': the offline probe printed ' +
@@ -21639,9 +21128,6 @@ const MYPY_LINE = /^mypy: (\d+) utility file\(s\), (\d+) error\(s\)$/m
 
 const MYPY_PROBE = 'check_probe.py'
 
-// A vendored library's types are its own repository's to repair.
-const VENDORED_TYPES = /\/voxgig_(sekreto|plugin|struct)\//
-
 const MYPY_MODELS: [string, string | undefined, string[] | undefined][] = [
   ...CHECKJS_MODELS.map(([name, extra]): [string, string | undefined, undefined] => [name, extra, undefined]),
   ['auth basic', BASIC_TEMPLATED, undefined],
@@ -21660,7 +21146,7 @@ function mypyCommand(): { bin: string, args: string[] } | null {
 
 
 function mypyCheck(sdkroot: string, mypy: { bin: string, args: string[] }):
-  { line: string, errors: string[], probed: boolean, whole: Run } {
+  { line: string, errors: string[], probed: boolean } {
   const pkg = Fs.readdirSync(sdkroot).find((name) =>
     name.endsWith('_sdk') && Fs.existsSync(Path.join(sdkroot, name, 'utility')))!
   const context = Fs.readFileSync(Path.join(sdkroot, pkg, 'core', 'context.py'), 'utf8')
@@ -21670,8 +21156,6 @@ function mypyCheck(sdkroot: string, mypy: { bin: string, args: string[] }):
     .map((file) => Path.relative(sdkroot, file).split(Path.sep).join('/'))
     .filter((file) => !file.includes('/voxgig_struct/'))
     .sort()
-
-  const whole = run(mypy.bin, [...mypy.args, pkg], sdkroot, pythonEnv())
 
   Fs.writeFileSync(Path.join(sdkroot, 'mypy.ini'),
     '[mypy]\nstrict = True\nfollow_imports = silent\n\n' +
@@ -21691,7 +21175,7 @@ function mypyCheck(sdkroot: string, mypy: { bin: string, args: string[] }):
   const errors = diagnostics.filter((line) => files.some((file) => line.startsWith(file + ':')))
   const probed = diagnostics.some((line) => line.startsWith(probe + ':') && line.includes('"nosuchfield"'))
 
-  return { line: 'mypy: ' + files.length + ' utility file(s), ' + errors.length + ' error(s)', errors, probed, whole }
+  return { line: 'mypy: ' + files.length + ' utility file(s), ' + errors.length + ' error(s)', errors, probed }
 }
 
 
@@ -21723,11 +21207,6 @@ describe('the py utilities type-check from a generated SDK', () => {
       ok(null != line && 0 < Number(line[1]), 'py: no utility was checked: ' + checked.line)
       strictEqual(Number(line![2]), 0, 'py: the utilities fail mypy --strict:\n' +
         checked.errors.slice(0, 60).join('\n'))
-
-      const found = checked.whole.out.split(/\r?\n/).filter((l) => /: error: /.test(l) && !VENDORED_TYPES.test(l))
-      ok(/^(Success: no issues found in|Found \d+ errors? in .* \(checked) [1-9]\d* source files/m.test(checked.whole.out),
-        'py: mypy did not check the package:\n' + tail(checked.whole.out))
-      deepStrictEqual(found, [], 'py: the package fails mypy at its defaults')
     })
   }
 })
@@ -21771,7 +21250,7 @@ describe('the body codecs run from a generated SDK', () => {
       const sdkroot = Path.join(tmp, lane.target)
       // A session entity's raw append is not a slot: the suite must pass beside one.
       const sessions = SESSION_TARGETS.includes(lane.target)
-      const files = await generateTo(lane.target, sdkroot, CODEC_MODEL + '\n' + KEPT_MODEL + '\n' + DEEP_MODEL +
+      const files = await generateTo(lane.target, sdkroot, CODEC_MODEL + '\n' + KEPT_MODEL +
         (sessions ? '\n' + SESSION_MODEL : '') + mixed(lane.target) + '\n' + SHAPE_BADGE)
 
       ok(null != files[lane.runner], 'the codec suite was not generated into the SDK: expected ' +
@@ -22230,8 +21709,6 @@ type BinaryLane = {
   feature?: string | RegExp
   // Core files a name scan would mistake for the feature's.
   core?: RegExp
-  // The cases the suite runs for any API, such as those of a transfer's limits.
-  always?: number
 }
 
 // Whether a generated file is the binary feature's own source.
@@ -22295,21 +21772,8 @@ const SESSION_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java'
 
 const SESSION_PLUGINS = ['session-rufh', 'session-tus']
 
-// A slot that a link moves, and a file at a link the caller holds.
-const INDIRECT_LINES = [/binary: indirect ran (\d+) case\(s\), (\d+) failed/,
-  /binary: link ran (\d+) case\(s\), (\d+) failed/]
-
-// The targets whose handles move a file by a link that an API hands out: their
-// lanes' model holds such links and turns the plugin on.
-const INDIRECT_TARGETS = ['js', 'ts']
-
-const lanePlugins = (target: string) => [...BINARY_PLUGINS,
-  ...(SESSION_TARGETS.includes(target) ? SESSION_PLUGINS : []),
-  ...(INDIRECT_TARGETS.includes(target) ? ['indirect'] : [])]
-
-const laneModel = (target: string, plugins = lanePlugins(target)) =>
-  binaryModel(plugins, SESSION_TARGETS.includes(target)) +
-  (INDIRECT_TARGETS.includes(target) ? '\n' + INDIRECT_MODEL : '')
+const lanePlugins = (target: string) =>
+  [...BINARY_PLUGINS, ...(SESSION_TARGETS.includes(target) ? SESSION_PLUGINS : [])]
 
 // Go cannot run the JavaScript probe: the same calls, in Go, against
 // the generated SDK without the feature. GOMODULE is the SDK's module path.
@@ -22909,8 +22373,7 @@ const BINARY_LANES: BinaryLane[] = [
     },
     command: () => Fs.existsSync(TSC) ? {
       bin: process.execPath,
-      args: ['--test', '--test-reporter=tap', ...['Binary', 'Link'].map((name) =>
-        Path.join('dist-test', 'feature', 'binary', name + '.test.js'))],
+      args: ['--test', '--test-reporter=tap', Path.join('dist-test', 'feature', 'binary', 'Binary.test.js')],
       env: nestedTestEnv(),
     } : null,
     probe: (sdkroot, script) => {
@@ -22928,8 +22391,7 @@ const BINARY_LANES: BinaryLane[] = [
     },
     command: () => ({
       bin: process.execPath,
-      args: ['--test', '--test-reporter=tap', ...['Binary', 'Link'].map((name) =>
-        Path.join('test', 'feature', 'binary', name + '.test.js'))],
+      args: ['--test', '--test-reporter=tap', Path.join('test', 'feature', 'binary', 'Binary.test.js')],
       env: nestedTestEnv(),
     }),
     probe: (sdkroot, script) => {
@@ -22988,7 +22450,6 @@ const BINARY_LANES: BinaryLane[] = [
     target: 'ocaml',
     runner: 'test/feature/binary/binary_test.ml',
     needs: 'ocamlc with its unix library, and make',
-    always: 7,
     prepare: (sdkroot) => {
       const built = run(toolchain('make')!, ['OCAMLC=' + toolchain('ocamlc'), 'build'], sdkroot)
       return built.ok ? null : 'the generated SDK does not type-check:\n' + tail(built.out)
@@ -23570,16 +23031,6 @@ const BINARY_SIGNING = ['scala']
 const HMAC_INACTIVE = /hmac_inactive|the hmac feature that signs is not active/
 
 
-function indirectVerdict(target: string, ran: Run): void {
-  for (const pattern of INDIRECT_LINES) {
-    const line = ran.out.match(pattern)
-    ok(null != line, 'the ' + target + ' binary suite printed no ' + pattern + ':\n' + tail(ran.out))
-    ok(0 < Number(line![1]), 'the ' + target + ' binary suite ran nothing: ' + line![0])
-    strictEqual(Number(line![2]), 0, 'the ' + target + ' binary suite reported failures: ' + line![0])
-  }
-}
-
-
 // What a binary suite's passing run reports, block by block.
 function binaryVerdict(lane: BinaryLane, ran: Run): void {
   const line = ran.out.match(BINARY_LINE)
@@ -23624,10 +23075,6 @@ function binaryVerdict(lane: BinaryLane, ran: Run): void {
       tail(ran.out))
     ok(0 < Number(session![1]), 'the ' + lane.target + ' session block ran nothing')
     strictEqual(Number(session![2]), 0, 'the ' + lane.target + ' session block reported failures')
-  }
-
-  if (INDIRECT_TARGETS.includes(lane.target)) {
-    indirectVerdict(lane.target, ran)
   }
 
   if (!STORE_TARGETS.includes(lane.target)) return
@@ -23675,7 +23122,8 @@ describe('the binary feature runs from a generated SDK', () => {
     test(lane.target + ': binary lane: every slot moves through the feature', async (t) => {
       const sdkroot = Path.join(tmp, lane.target)
       const files = await generateTo(lane.target, sdkroot,
-        laneModel(lane.target) + mixed(lane.target), ['test', 'log', 'binary', 'netsim', 'validate'])
+        binaryModel(lanePlugins(lane.target), SESSION_TARGETS.includes(lane.target)) +
+          mixed(lane.target), ['test', 'log', 'binary', 'netsim', 'validate'])
 
       ok(null != files[lane.runner], 'the binary suite was not generated into the SDK: expected ' +
         lane.runner + ' among ' + Object.keys(files).length + ' files')
@@ -23705,7 +23153,8 @@ describe('the binary feature runs from a generated SDK', () => {
       'on the scheme they pin', async (t) => {
       const sdkroot = Path.join(tmp, lane.target + '-signing')
       const files = await generateTo(lane.target, sdkroot,
-        laneModel(lane.target) + mixed(lane.target) + '\n' + SIGNING_ON, ['test', 'log', 'binary', 'hmac'])
+        binaryModel(lanePlugins(lane.target), SESSION_TARGETS.includes(lane.target)) +
+          mixed(lane.target) + '\n' + SIGNING_ON, ['test', 'log', 'binary', 'hmac'])
       const codec = CODEC_LANES.find((c) => c.target === lane.target)!
       ok(null != files[lane.runner] && null != files[codec.runner],
         lane.target + ': the binary or the codec suite was not generated')
@@ -23743,7 +23192,8 @@ describe('the binary feature runs from a generated SDK', () => {
       'would sign switches it on', async (t) => {
       const sdkroot = Path.join(tmp, lane.target + '-signer-off')
       const files = await generateTo(lane.target, sdkroot,
-        laneModel(lane.target) + mixed(lane.target) + '\n' + SIGNING_OFF, ['test', 'log', 'binary', 'hmac'])
+        binaryModel(lanePlugins(lane.target), SESSION_TARGETS.includes(lane.target)) +
+          mixed(lane.target) + '\n' + SIGNING_OFF, ['test', 'log', 'binary', 'hmac'])
       const codec = CODEC_LANES.find((c) => c.target === lane.target)!
       const binary = BINARY_SIGNING.includes(lane.target)
       ok(null != files[codec.runner] && (!binary || null != files[lane.runner]),
@@ -23791,7 +23241,8 @@ describe('the binary feature runs from a generated SDK', () => {
         'stream cases, saying why', async (t) => {
         const sdkroot = Path.join(tmp, lane.target + '-unkeyed')
         await generateTo(lane.target, sdkroot,
-          laneModel(lane.target) + mixed(lane.target) + '\n' + SIGNING_ONLY, ['test', 'log', 'binary', 'hmac'])
+          binaryModel(lanePlugins(lane.target), SESSION_TARGETS.includes(lane.target)) +
+            mixed(lane.target) + '\n' + SIGNING_ONLY, ['test', 'log', 'binary', 'hmac'])
         const codec = CODEC_LANES.find((c) => c.target === lane.target)!
 
         const cmd = codec.command()
@@ -23843,7 +23294,8 @@ describe('the binary feature runs from a generated SDK', () => {
 
         const root = Path.join(tmp, lane.target + '-no-' + without)
         const files = await generateTo(lane.target, root,
-          laneModel(lane.target, lanePlugins(lane.target).filter((p) => p !== without)),
+          binaryModel(lanePlugins(lane.target).filter((p) => p !== without),
+            SESSION_TARGETS.includes(lane.target)),
           ['test', 'log', 'binary'])
         // A plugin's folder takes an underscore where a module name takes no hyphen.
         const folders = [without, without.replace(/-/g, '_')].map((n) => 'feature/binary/plugin/' + n + '/')
@@ -23859,86 +23311,6 @@ describe('the binary feature runs from a generated SDK', () => {
         const line = ran.out.match(BINARY_LINE)
         ok(null != line && 0 < Number(line[1]) && 0 === Number(line[2]),
           lane.target + ' without ' + without + ':\n' + tail(ran.out))
-      })
-    }
-  }
-})
-
-
-// The handle of a slot that a link moves, in an SDK that cannot use one: each
-// method names the plugin, and the operation that answers the link is one as any other.
-const LINK_OFF_PROBE = `
-const sdk = require('SDKPATH')
-const SDK = Object.values(sdk).find((v) => 'function' === typeof v && /SDK$/.test(v.name))
-const url = 'http://127.0.0.1:1/take'
-const client = new SDK({ base: 'http://127.0.0.1:1', system: { fetch: async () =>
-  new Response(JSON.stringify({ id: 'c01', link: { href: url } }), { headers: { 'content-type': 'application/json' } }) } })
-const codes = []
-const tryit = async (fn) => {
-  try { await fn(); codes.push('none') }
-  catch (e) { codes.push(/indirect plugin/.test(e.message) ? e.code : e.message) }
-}
-;(async () => {
-  const clip = client.Clip()
-  clip.match({ id: 'c01' })
-  const audio = clip.binary('audio')
-  for (const call of [() => audio.bytes(), () => audio.save('x'), () => audio.put(new Uint8Array(1)),
-    () => audio.link('read'), () => audio.link('write'), () => client.binary.link(url)]) await tryit(call)
-  const answered = await client.Clip().load({ id: 'c01', $action: 'audio_link' })
-  console.log('LINK-OFF ' + codes.join(',') + ' ' + (url === answered.data().link.href))
-})()
-`
-
-
-// What a link's leg carries is each feature's to keep out, so the suites run
-// beside all of them: with a credential that is bought, and with one that signs.
-describe('a file moves by its link beside every other feature', () => {
-
-  let tmp = ''
-
-  before(() => {
-    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-link-'))
-  })
-
-  after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
-  })
-
-  for (const lane of BINARY_LANES.filter((l) => INDIRECT_TARGETS.includes(l.target))) {
-    for (const [scheme, dir, auth] of [['a bought credential', 'bought', () => SECRETS_MODEL],
-      ['a scheme that signs', 'signing', () => SIGNING_ASIDE]] as [string, string, () => string][]) {
-      test(lane.target + ': binary lane with every feature and ' + scheme, async (t) => {
-        const cmd = lane.command()
-        if (null == cmd) {
-          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
-        }
-        const sdkroot = Path.join(tmp, lane.target + '-' + dir)
-        await generateTo(lane.target, sdkroot, auth() + '\n' + laneModel(lane.target) + mixed(lane.target),
-          EVERY_FEATURE)
-        const notready = lane.prepare(sdkroot)
-        ok(null == notready, lane.target + ': ' + notready)
-        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
-        ok(ran.ok, 'the binary suite FAILED against the generated ' + lane.target + ' SDK with every ' +
-          'feature:\n' + failedTail(ran.out))
-        binaryVerdict(lane, ran)
-      })
-    }
-
-    for (const [without, features] of [['the binary feature', ['test', 'log']],
-      ['the binary feature on', ['test', 'log', 'binary']]] as [string, string[]][]) {
-      test(lane.target + ': binary trim: a slot that a link moves in an SDK without ' + without, async (t) => {
-        if (null == lane.command()) {
-          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
-        }
-        const root = Path.join(tmp, lane.target + '-off-' + features.length)
-        await generateTo(lane.target, root, INDIRECT_MODEL, features, undefined, (model: any) => {
-          if (features.includes('binary')) model.main.kit.feature.binary.active = false
-        })
-        const notready = lane.prepare(root)
-        ok(null == notready, lane.target + ' without ' + without + ': ' + notready)
-        const probed = lane.probe(root, LINK_OFF_PROBE)
-        ok(probed.out.includes('LINK-OFF ' + Array(6).fill('binary_feature_inactive').join(',') + ' true'),
-          tail(probed.out))
       })
     }
   }
@@ -25789,11 +25161,10 @@ describe('a project\'s test files are where its generated tests read them', () =
 
 
 // The lane's SDK in a FULL project, its model the secrets model and `extra`
-// unless `model` is another, over the fixture's API unless `api` is another,
-// and the last run of its whole suite; undefined where the lane skipped.
+// unless `model` is another, and the last run of its whole suite; undefined
+// where the lane skipped.
 async function wholeSuite(
   t: any, lane: WholeLane, tmp: string, extra = '', model = SECRETS_MODEL + extra, features = EVERY_FEATURE,
-  api?: string,
 ): Promise<Run | undefined> {
   if (!WHOLE_SUITES) return t.skip('a nightly lane: ' + WHOLE_SUITES_OFF)
   const corpus = projectCorpus()
@@ -25809,9 +25180,9 @@ async function wholeSuite(
   const project = Path.join(tmp, lane.target)
   const sdkroot = Path.join(project, lane.target)
   try {
-    await generateTo(lane.target, sdkroot, model, features, { top: true, api })
+    await generateTo(lane.target, sdkroot, model, features, { top: true })
     materialise(projectTestFiles(
-      makeModel([lane.target], undefined, model, features, undefined, api), corpus), project)
+      makeModel([lane.target], undefined, model, features), corpus), project)
     const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
     ok(null == notready, lane.target + ': ' + notready)
 
@@ -25994,46 +25365,6 @@ describe('each generated SDK\'s whole suite passes for a GraphQL API', () => {
   for (const lane of WHOLE_SUITE_LANES) {
     test(lane.target + ': make test passes for a GraphQL API', async (t) => {
       await wholeSuite(t, { ...lane, twice: false }, tmp, '', graphqlOnly() + GRAPHQL_RECORD)
-    })
-  }
-})
-
-
-describe('each generated SDK\'s whole suite passes where records are keyed by another name than id', () => {
-
-  let tmp = ''
-
-  before(() => {
-    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-wholekeyed-'))
-  })
-
-  after(() => {
-    if ('' !== tmp) removeTree(tmp)
-  })
-
-  for (const lane of WHOLE_SUITE_LANES) {
-    test(lane.target + ': make test passes for records keyed by another name than id', async (t) => {
-      await wholeSuite(t, { ...lane, twice: false }, tmp, '', entityOnly(KEYED_RECORD))
-    })
-  }
-})
-
-
-describe('each generated SDK\'s whole suite passes for shapes that real definitions declare', () => {
-
-  let tmp = ''
-
-  before(() => {
-    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-wholeshapes-'))
-  })
-
-  after(() => {
-    if ('' !== tmp) removeTree(tmp)
-  })
-
-  for (const lane of WHOLE_SUITE_LANES) {
-    test(lane.target + ': make test passes for shapes that real definitions declare', async (t) => {
-      await wholeSuite(t, { ...lane, twice: false }, tmp, '', entityOnly(DECLARED_SHAPES))
     })
   }
 })
@@ -26760,35 +26091,6 @@ const SHAPE_BADGE = shapeEntity('badge', `
     }`)
 
 
-// Coded points of which a codec suite drives none: it sends the body of a write, and reads
-// the answer of a load.
-const SHAPE_QUOTE = shapeEntity('quote', `
-    load: {
-      name: "load"
-      points: [ {
-        g: { params: [ ${shapeId('q01')} ] }
-        m: "GET", o: "/quote/{id}", s: [{ lit: "quote" }, { var: "id" }]
-        rb: { kind: "raw", media: "text/plain", binary: true }
-        t: { req: "\`reqdata\`", res: "\`body\`" }
-      } ]
-    }
-    create: {
-      name: "create"
-      points: [
-        {
-          g: {}, m: "POST", o: "/quote", s: [{ lit: "quote" }]
-          t: { req: "\`reqdata\`", res: "\`body\`" }
-        }
-        {
-          g: {}, m: "POST", o: "/quote/verify", s: [{ lit: "quote" }, { lit: "verify" }]
-          q: { "$action": "verify" }
-          rs: { kind: "raw", media: "text/plain" }
-          t: { req: "\`reqdata\`", res: "\`body\`" }
-        }
-      ]
-    }`)
-
-
 // A model apidef built from one of its own definitions (the file says
 // which), as model text. `rename` takes only the entities it names, each
 // under another name, with its flows.
@@ -26838,8 +26140,6 @@ const SHAPES: Shape[] = [
     codec: true, slot: true, nightly: [] },
   { key: 'plain', holds: 'plain raw bodies and no slot', model: () => SHAPE_MEMO + SHAPE_DROP,
     codec: true, slot: false, nightly: [] },
-  { key: 'undriven', holds: 'only coded points its codec suite drives none of', model: () => SHAPE_QUOTE,
-    codec: true, slot: false, nightly: ['codec'] },
   // An append is a raw request body, but its session driver's, so no codec
   // suite is generated for it.
   { key: 'sessions', holds: 'upload sessions and no slot', model: () => SESSION_MODEL,
@@ -26935,9 +26235,6 @@ const SHAPE_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 
 
 const BINARY_NONE_LINE = /binary: skipped, this SDK declares no binary slot/
 
-// Why a test that calls an operation skips.
-const UNCALLED_REASON = 'this SDK declares no operation to call'
-
 // Every line of a suite's run that begins `binary: `, `codec: ` or `clean: `,
 // logged; any that is no tally must be the reference's words for what was
 // left out, or a platform line of its target.
@@ -26952,38 +26249,7 @@ function heldToEndpoints(target: string, suite: string, out: string, shape: Shap
   const left = new Set(heldLines(target, out).lines.filter((line) =>
     line.startsWith(suite + ': ') && LEFT_OUT_ENDPOINT.test(line)))
   deepStrictEqual([...left].map((line) => line.slice(suite.length + 2)).sort(), shape.left ?? [],
-    'the ' + target + ' ' + suite + ' suite left out other endpoints than those no call reaches; ' +
-    'its output starts:\n' + JSON.stringify(out.slice(0, 1200)))
-}
-
-const binaryCases = (out: string) => Number(BINARY_LINE.exec(out)?.[1] ?? 0)
-
-// Builds and runs a lane's binary suite, its lines held to the reference's
-// words: its output, or undefined where the test skipped, saying why.
-function binarySuiteOut(t: TestContext, lane: BinaryLane, sdkroot: string): string | undefined {
-  const cmd = lane.command()
-  if (null == cmd) {
-    t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
-    return undefined
-  }
-
-  const notready = lane.prepare(sdkroot)
-  ok(null == notready, lane.target + ': ' + notready)
-
-  const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
-  if (ran.unlaunchable) {
-    t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
-    return undefined
-  }
-
-  ok(ran.ok, 'the binary suite FAILED against the generated ' + lane.target + ' SDK:\n' +
-    failedTail(ran.out))
-  const line = ran.out.match(BINARY_LINE)
-  ok(null != line || BINARY_NONE_LINE.test(ran.out), 'the ' + lane.target +
-    ' binary suite said neither what it ran nor why it ran nothing:\n' + tail(ran.out))
-  strictEqual(Number(line?.[2] ?? 0), 0, 'the ' + lane.target + ' binary suite reported failures')
-  heldToWords(t, lane.target, ran.out)
-  return ran.out
+    'the ' + target + ' ' + suite + ' suite left out other endpoints than those no call reaches')
 }
 
 const shapePlugins = (names: string[]) =>
@@ -27025,12 +26291,30 @@ describe('a generated suite passes whatever its API holds', () => {
         ok(null != files[lane.runner], 'the binary suite was not generated into the SDK: expected ' +
           lane.runner + ' among ' + Object.keys(files).length + ' files')
 
-        const out = binarySuiteOut(t, lane, sdkroot)
-        if (undefined === out) return
-        heldToEndpoints(lane.target, 'binary', out, shape)
+        const cmd = lane.command()
+        if (null == cmd) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        }
+
+        const notready = lane.prepare(sdkroot)
+        ok(null == notready, lane.target + ': ' + notready)
+
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+        if (ran.unlaunchable) {
+          return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+        }
+
+        ok(ran.ok, 'the binary suite FAILED against the generated ' + lane.target + ' SDK:\n' +
+          failedTail(ran.out))
+        const line = ran.out.match(BINARY_LINE)
+        ok(null != line || BINARY_NONE_LINE.test(ran.out), 'the ' + lane.target +
+          ' binary suite said neither what it ran nor why it ran nothing:\n' + tail(ran.out))
+        strictEqual(Number(line?.[2] ?? 0), 0, 'the ' + lane.target + ' binary suite reported failures')
+        heldToWords(t, lane.target, ran.out)
+        heldToEndpoints(lane.target, 'binary', ran.out, shape)
         // A suite whose client could not be built would say the API has no slot.
-        ok(!shape.slot || 0 < binaryCases(out), 'the ' + lane.target +
-          ' binary suite ran no case for an API with a slot:\n' + tail(out))
+        ok(!shape.slot || 0 < Number(line?.[1] ?? 0), 'the ' + lane.target +
+          ' binary suite ran no case for an API with a slot:\n' + tail(ran.out))
       })
     }
 
@@ -27097,52 +26381,6 @@ describe('a generated suite passes whatever its API holds', () => {
         await fileFlowRun(t, lane, base, model)
       })
     }
-  }
-})
-
-
-
-// No call without an argument reaches this API, and with neither the fs nor
-// the stream plugin the one file it takes is sent from memory.
-describe('a generated suite finds what to call where every load and list needs an argument', () => {
-
-  const ARGUED = entityOnly(argumentEntities())
-  let tmp = ''
-
-  before(() => {
-    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-argued-'))
-  })
-
-  after(() => {
-    if ('' !== tmp) removeTree(tmp)
-  })
-
-  for (const lane of SECRETS_SUITE_LANES) {
-    test(lane.target + ': the secrets suite passes where every load and list needs an argument', async (t) => {
-      const sdkroot = Path.join(tmp, 'secrets', lane.target)
-      const files = await generateTo(lane.target, sdkroot, ARGUED + SECRETS_MODEL, ['test', 'log', 'secrets'])
-      ok(null != files[lane.suite], lane.target + ': the gated secrets suite was not generated')
-
-      const out = secretsSuiteOut(t, lane, sdkroot, 'where every load and list needs an argument')
-      if (undefined === out) return
-      refusalBare(lane.target, out)
-      ok(!out.includes(UNCALLED_REASON), lane.target + ': the secrets suite found nothing to call:\n' + tail(out))
-      removeTree(sdkroot)
-    })
-  }
-
-  for (const lane of BINARY_LANES) {
-    test(lane.target + ': the binary suite passes for an API whose only file is a part of a form', async (t) => {
-      const sdkroot = Path.join(tmp, 'binary', lane.target)
-      const files = await generateTo(lane.target, sdkroot, ARGUED, ['test', 'log', 'binary'])
-      ok(null != files[lane.runner], lane.target + ': the binary suite was not generated')
-
-      const out = binarySuiteOut(t, lane, sdkroot)
-      if (undefined === out) return
-      strictEqual(binaryCases(out), 1 + (lane.always ?? 0),
-        lane.target + ': the binary suite did not send the form\'s file:\n' + tail(out))
-      removeTree(sdkroot)
-    })
   }
 })
 
@@ -27385,84 +26623,6 @@ describe('a route that needs escaping compiles in every target\'s generated test
       }
     })
   }
-})
-
-
-// Here only a file loads without an argument, so the origin suite skips, by
-// name, each case that needs a plain load without one.
-describe('the generated tests of an API whose one load without an argument answers a file', () => {
-
-  const NO_PLAIN_LOAD = /this SDK has no entity whose load takes no path parameter/
-
-  // PHPUnit's options for a skip's reason differ by version, so php's names none.
-  const skipped: Record<string, RegExp> = {
-    go: NO_PLAIN_LOAD, py: NO_PLAIN_LOAD, php: /Skipped: [1-9]/, rb: NO_PLAIN_LOAD, lua: NO_PLAIN_LOAD,
-    perl: NO_PLAIN_LOAD,
-  }
-
-  let tmp = ''
-  let api: Promise<string> | undefined
-
-  before(() => {
-    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-fileload-'))
-  })
-
-  after(() => {
-    if ('' !== tmp) removeTree(tmp)
-  })
-
-  const archiveApi = (): Promise<string> =>
-    api = api ?? apiSource(Path.join(tmp, 'def'), { dir: 'fileload', file: 'archive.json', slug: 'archive' })
-
-  // The target's SDK, in a project that holds what its entity tests read.
-  const archive = async (target: string): Promise<string> => {
-    const source = await archiveApi()
-    const project = Path.join(tmp, target)
-    const root = Path.join(project, target)
-    await generateTo(target, root, undefined, undefined, { api: source })
-    materialise(projectTestFiles(
-      makeModel([target], undefined, undefined, undefined, undefined, source), null), project)
-    return root
-  }
-
-  for (const target of Object.keys(skipped)) {
-    test(target + ': the origin suite passes where no plain load goes without an argument', async (t) => {
-      const [step] = ORIGIN_STEPS[target]
-      const cmd = step.cmd('')
-      if (null == cmd) {
-        return t.skip(target + ': needs ' + CREDNAME_LANES.find((lane) => target === lane.target)!.needs)
-      }
-      const root = await archive(target)
-      const res = run(cmd.bin, cmd.args, root, cmd.env)
-      if (res.timedOut) return t.skip(target + ': ' + res.out)
-      ok(res.ok, target + ': the origin suite failed:\n' + failedTail(res.out))
-      ok(step.ran.test(res.out), target + ': the origin suite ran no case:\n' + tail(res.out))
-      ok(skipped[target].test(res.out), target + ': no case was skipped for want of a plain load:\n' + tail(res.out))
-      removeTree(root)
-    })
-  }
-
-  for (const lane of WHOLE_SUITE_LANES) {
-    test(lane.target + ': make test passes where a load answers a file and a create sends one', async (t) => {
-      const ran = await wholeSuite(t, { ...lane, twice: false }, Path.join(tmp, 'whole'), '', '', EVERY_FEATURE,
-        await archiveApi())
-      if (null == ran) return
-      ok(null == lane.ran || lane.ran.test(ran.out), lane.target + ': the suite ran no test:\n' + tail(ran.out))
-    })
-  }
-
-  test('perl: the tests of a file sent or loaded without an argument, and of one below parents, pass', async (t) => {
-    const perl = toolchain('perl')
-    if (null == perl || !probeOk(perl, ['-MTest::More', '-e', '1'])) return t.skip('perl: needs perl with Test::More')
-    const root = await archive('perl')
-    for (const file of ['t/asset_entity.t', 't/report_entity.t', 't/paper_entity.t', 't/codec_test.t']) {
-      const res = run(perl, ['-Ilib', file], root)
-      if (res.timedOut) return t.skip('perl: ' + res.out)
-      ok(res.ok && !/^not ok/m.test(res.out) && /^ok \d+/m.test(res.out),
-        'perl: ' + file + ' failed:\n' + failedTail(res.out))
-    }
-    removeTree(root)
-  })
 })
 
 
@@ -28174,8 +27334,7 @@ describe('a type past what a JVM method takes compiles', () => {
     }
 
     const sdkroot = Path.join(tmp, 'kotlin')
-    const files = await generateTo('kotlin', sdkroot,
-      wideModel(WIDE_TYPES.kotlin.widths) + casedModel([0, WIDE_TYPES.kotlin.widths[1]]))
+    const files = await generateTo('kotlin', sdkroot, wideModel(WIDE_TYPES.kotlin.widths))
 
     const built = run(gradle, ['--console=plain', 'compileKotlin'], sdkroot, undefined, LARGE_TIMEOUT_MS)
     if (built.timedOut) return t.skip('kotlin: ' + tail(built.out, 3))

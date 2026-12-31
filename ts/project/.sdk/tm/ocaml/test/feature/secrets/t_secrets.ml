@@ -81,13 +81,6 @@ let test (name : string) (f : unit -> unit) : unit =
     end
   end
 
-(* A test that calls an operation. The harness has no skip of its own, so
- * where this SDK declares none it prints why. *)
-let calling (name : string) (f : unit -> unit) : unit =
-  match askable () with
-  | [] when places_credential && not keyless -> Printf.printf "SKIP secrets.%s: %s\n" name uncalled
-  | _ -> test name f
-
 let envprefix = "PROJECTENV_TEST_SECRETS_"
 
 (* The DEFAULT client's options, where the generator sets them. *)
@@ -273,28 +266,54 @@ let contains (hay : string) (needle : string) : bool =
   let rec go i = i + ln <= lh && (String.sub hay i ln = needle || go (i + 1)) in
   ln = 0 || go 0
 
-(* THE ENTITY PIPELINE, through the operations this SDK declares. This file
- * is a template and knows no project's entity names, so the calls are read
- * from the generated config. They are run until one reaches the recorder or
- * the chain refuses one; a call may fail BEFORE the transport, which is why
- * several may need driving. *)
+(* THE ENTITY PIPELINE, through the entities this SDK generated. This file
+ * is a template and knows no project's entity names, so they are read from
+ * the generated config and reached through Sdk_client.entity (the by-name
+ * accessor). Real ops are driven until one reaches the recorder or the
+ * chain refuses one; an op the API does not define fails BEFORE the
+ * transport, which is why several may need driving. *)
+let entity_names () : string list =
+  match getp (Sdk_config.make_config ()) "entity" with
+  | Map _ as m -> keysof m
+  | _ -> []
+
+(* Drive ops until one request reached the recorder. *)
 let drive_entity (client : sdk_client) (r : recorder) : (unit, string) Stdlib.result =
   let before = List.length (api_calls r) in
-  let rec go last = function
-    | [] -> failwith ("no entity operation reached the transport - nothing to assert on: " ^ last)
-    | call :: rest ->
-      (match call () with
-       | () -> if before < List.length (api_calls r) then Ok () else go last rest
-       | exception Sdk_error_exc e ->
-         (* A route the call cannot fill fails before the chain is consulted:
-          * keep going. Anything else is the answer. *)
-         if List.mem e.err_code
-              ["unsupported_op"; "url_param_missing"; "point_no_match"; "point_action_required"]
-         then go e.err_msg rest
-         else Error e.err_msg
-       | exception e -> Error (Printexc.to_string e))
+  let out = ref (Error "") in
+  (* A refused op raises before the recorder sees anything; a working one
+   * reaches it. Either way the first op that consulted the chain settles
+   * it, so ops are driven until the recorder grew or an op reported. *)
+  let rec go names =
+    match names with
+    | [] -> ()
+    | name :: rest ->
+      (match Sdk_client.entity client name Noval with
+       | None -> go rest
+       | Some ent ->
+         let rec ops = function
+           | [] -> go rest
+           | opname :: more ->
+             (match (match opname with
+                  | "list" -> ignore (ent.e_list (empty_map ()) Noval)
+                  | _ -> ignore (ent.e_load (jo [("id", Str "id01")]) Noval)) with
+              | () ->
+                out := Ok ();
+                if before < List.length (api_calls r) then () else ops more
+              | exception Sdk_error_exc e ->
+                (* An op the entity does not define, or a route the call
+                 * cannot fill, fails before the chain is consulted: keep
+                 * going. Anything else is the answer. *)
+                if List.mem e.err_code
+                     ["unsupported_op"; "url_param_missing"; "point_no_match"; "point_action_required"]
+                then ops more
+                else (out := Error e.err_msg)
+              | exception e -> out := Error (Printexc.to_string e))
+         in
+         ops ["list"; "load"])
   in
-  go "" (Testutil.calls client)
+  go (entity_names ());
+  !out
 
 (* Custom (Func) providers: asked a record's name, answer a string, a miss
  * (Null) or raise. They answer the credential's own record and miss every
@@ -443,7 +462,7 @@ let () =
       check_int "control: graphql reached the wire once" (List.length (api_calls r2)) 1;
       check "control: graphql carried the credential" (credential_is (auth_of r2 0) "CUSTOM01"));
 
-  calling "error.entity_op_is_refused_with_the_providers_message" (fun () ->
+  test "error.entity_op_is_refused_with_the_providers_message" (fun () ->
       let (r, fetch) = recorder () in
       let client = live fetch [("providers", ja [broken "vault unreachable"])] in
       (match drive_entity client r with
@@ -594,7 +613,7 @@ let () =
       check "ok" (res_ok (direct client));
       check "nothing placed" (absent (auth_of r 0)));
 
-  calling "auth.off_suppresses_on_the_entity_path" (fun () ->
+  test "auth.off_suppresses_on_the_entity_path" (fun () ->
       let (r, fetch) = recorder () in
       let client = live ~sdkopts:[("auth", auth_off ())] fetch [("providers", ja [working "CUSTOM01"])] in
       (match drive_entity client r with
@@ -603,7 +622,7 @@ let () =
       check_int "reached the transport once" (List.length (api_calls r)) 1;
       check "nothing placed" (absent (auth_of r 0)));
 
-  calling "entity.carries_the_chain_resolved_credential" (fun () ->
+  test "entity.carries_the_chain_resolved_credential" (fun () ->
       let (r, fetch) = recorder () in
       let client = live fetch [("providers", ja [jo [("kind", Str "env"); ("prefix", Str envprefix)]])] in
       (match drive_entity client r with
@@ -654,7 +673,7 @@ let () =
   let refresh_chain (v : string) : (string * value) =
     ("providers", ja [memory ~name:"refresh" [("REFRESH_TOKEN", Str v)]]) in
 
-  (* A token endpoint answering ACCESS<k> to the k-th refresh; the API
+  (* A token endpoint answering ACCESS<k> to the k-th purchase; the API
    * answers `api` (status by the token it was handed). *)
   let token_server (r : recorder) (api : string -> int) : unit =
     r.reply <- Some (fun _n url fd ->
@@ -669,14 +688,14 @@ let () =
     | Str s -> (try Sdk_json.json_read s with _ -> Noval)
     | b -> b in
 
-  test "exchange.refreshes_an_access_token_with_the_resolved_refresh_token" (fun () ->
+  test "exchange.buys_an_access_token_with_the_resolved_refresh_token" (fun () ->
       let (r, fetch) = recorder () in
       token_server r (fun _ -> 200);
       let client = live fetch [refresh_chain "R1"; ("name", Str "refresh_token"); xchg []] in
       check "ok" (res_ok (direct client));
-      check_int "one refresh" (List.length (token_calls r)) 1;
+      check_int "one purchase" (List.length (token_calls r)) 1;
       check_int "one API call" (List.length (api_calls r)) 1;
-      check "the API call carries the refreshed token" (credential_is (auth_of r 0) "ACCESS1");
+      check "the API call carries the bought token" (credential_is (auth_of r 0) "ACCESS1");
       let tc = List.hd (token_calls r) in
       check "POSTed to base + exchange.path"
         ((match getp tc "url" with Str u -> u | _ -> "") = "http://secrets.test/api/auth/token");
@@ -685,9 +704,7 @@ let () =
       check "the body has no indentation"
         (getp (getp tc "fetchdef") "body" = Str "{\"refresh_token\":\"R1\"}");
       check "the exchange follows no redirect"
-        (getp (getp tc "fetchdef") "redirect" = Str "manual");
-      check "the exchange states its own limit, in seconds"
-        (getp (getp tc "fetchdef") "timeout" = Num 30.));
+        (getp (getp tc "fetchdef") "redirect" = Str "manual"));
 
   test "exchange.an_answer_of_its_text_alone_is_read_past_a_byte_order_mark" (fun () ->
       let (r, fetch) = recorder () in
@@ -708,16 +725,16 @@ let () =
       check "a refresh token carrying a quote and a backslash survives"
         (getp (body_of (List.hd (token_calls r))) "refresh_token" = Str quoted));
 
-  test "exchange.a_spent_token_is_refreshed_and_retried_once" (fun () ->
+  test "exchange.a_spent_token_is_repurchased_and_retried_once" (fun () ->
       let (r, fetch) = recorder () in
       token_server r (fun token -> if credential_is (Str token) "ACCESS1" then 401 else 200);
       let client = live fetch [refresh_chain "R1"; ("name", Str "refresh_token"); xchg []] in
       check "ok" (res_ok (direct client));
-      check_int "two refreshes" (List.length (token_calls r)) 2;
+      check_int "two purchases" (List.length (token_calls r)) 2;
       check_int "two API calls: the refusal and the retry" (List.length (api_calls r)) 2;
       check "the retry carries the fresh token" (credential_is (auth_of r 1) "ACCESS2"));
 
-  test "exchange.a_token_refreshed_on_a_refusal_is_placed_as_prepare_auth_places_it" (fun () ->
+  test "exchange.a_token_bought_on_a_refusal_is_placed_as_prepare_auth_places_it" (fun () ->
       let (r, fetch) = recorder () in
       (* Read as each request left: the retry rewrites the fetchdef it shares. *)
       let sent = ref [] in
@@ -736,7 +753,7 @@ let () =
 
   (* Whichever scheme the client chose, Basic or not, the re-placed token is
    * what prepare_auth places with it as the credential. *)
-  test "exchange.a_token_refreshed_on_a_refusal_is_re_placed_as_prepare_auth_places_it" (fun () ->
+  test "exchange.a_token_bought_on_a_refusal_is_re_placed_as_prepare_auth_places_it" (fun () ->
       let name_of s = match getpath_s s "auth.name" with Str n -> n | _ -> "" in
       let schemes = match getp (Sdk_config.make_config ()) "schemes" with List r -> !r | _ -> [] in
       let alike = List.filter (fun s ->
@@ -762,7 +779,7 @@ let () =
           check ("scheme " ^ what ^ ": the re-placed token differs from prepare_auth's")
             (veq (match List.nth_opt !sent 1 with Some v -> v | None -> Noval) expected))
         alike;
-      Printf.printf "secrets: re-placed %d refreshed token(s) in the %s as prepareAuth places one\n"
+      Printf.printf "secrets: re-placed %d bought token(s) in the %s as prepareAuth places one\n"
         (List.length alike) credin);
 
   (* The refresh grant renews a token past its expires_in before it is sent,
@@ -779,7 +796,7 @@ let () =
       let client = live fetch [refresh_chain "R1"; ("name", Str "refresh_token"); xchg []] in
       ignore (direct client);
       ignore (direct ~path:"/next" client);
-      check_int "a token still in its life is not refreshed" (List.length (token_calls r)) 1;
+      check_int "a token still in its life is not rebought" (List.length (token_calls r)) 1;
       let (r, fetch) = recorder () in
       expiring r 1.;
       let client = live fetch [refresh_chain "R1"; ("name", Str "refresh_token"); xchg []] in
@@ -790,74 +807,12 @@ let () =
       let renewed = List.length (token_calls r) - before in
       check "an expired token went out instead of a new one" (renewed > 0);
       List.iter (fun tc ->
-          check "the renewal sends the refresh token"
+          check "the renewal is bought with the refresh token"
             (getp (body_of tc) "refresh_token" = Str "R1")) (token_calls r);
       check_int "the renewal waited for no refusal" (List.length (api_calls r)) 2;
       check "the renewed token is sent"
         (credential_is (auth_of r 1) ("ACCESS" ^ string_of_int (List.length (token_calls r))));
       Printf.printf "secrets: refresh grant renewed %d token(s) on expiry\n" renewed);
-
-  test "exchange.a_new_refresh_token_is_the_one_sent_next_until_the_store_changes_its_own" (fun () ->
-      let first = "REFRESH01" in
-      let held = ref 0 and uncached = ref 0 and changed = ref 0 and kept = ref 0 in
-      let access r = ("access_token", Str ("ACCESS0" ^ string_of_int (List.length (token_calls r)))) in
-      (* The API refuses each request once. *)
-      let api r = status_res (if 1 = List.length (api_calls r) mod 2 then 401 else 200)
-          (jo [("id", Str "r01")]) in
-      let sent r request tokens =
-        let bodies = ja (List.map body_of (token_calls r)) in
-        check (request ^ " sent " ^ stringify bodies)
-          (veq bodies (ja (List.map (fun token -> jo [(request, Str token)]) tokens))) in
-
-      List.iter (fun cache ->
-          let store = ref first and takes = ref first in
-          let (r, fetch) = recorder () in
-          (* An endpoint that takes each refresh token once, and answers with the next. *)
-          r.reply <- Some (fun _n url fd ->
-              if not (is_token url) then api r
-              else if getp (body_of (jo [("fetchdef", fd)])) "refresh_token" <> Str !takes
-              then status_res 400 (empty_map ())
-              else begin
-                takes := "ROTATED0" ^ string_of_int (List.length (token_calls r));
-                ok200 (jo [access r; ("refresh_token", Str !takes)])
-              end);
-          let provider = vfunc1 (fun name -> if name = Str "refresh_token" then Str !store else Null) in
-          let client = live fetch [("providers", ja [provider]); ("name", Str "refresh_token");
-                                   ("cache", Bool cache); xchg []] in
-          List.iter (fun path ->
-              check (path ^ " was refused") (res_ok (direct ~path client));
-              incr (if cache then held else uncached)) ["/one"; "/two"];
-          sent r "refresh_token" [first; "ROTATED01"; "ROTATED02"];
-
-          let rootctx = match client.cl_rootctx with Some c -> c | None -> failwith "no root context" in
-          let said = stringify ((cu rootctx).u_clean rootctx (Str "sent ROTATED01, then ROTATED02")) in
-          check ("the diagnostics leaked a refresh token: " ^ said) (not (contains said "ROTATED0"));
-
-          if not cache then begin
-            store := "REFRESH02";
-            takes := !store;
-            check "a changed store: the request was refused" (res_ok (direct ~path:"/three" client));
-            sent r "refresh_token" [first; "ROTATED01"; "ROTATED02"; "REFRESH02"];
-            incr changed
-          end) [true; false];
-
-      (* What each kind of request sends next, by what the answer holds. *)
-      List.iter (fun (request, answer, next) ->
-          let (r, fetch) = recorder () in
-          r.reply <- Some (fun _n url _fd ->
-              if is_token url then ok200 (jo (access r :: List.map (fun (k, v) -> (k, Str v)) answer))
-              else api r);
-          ignore (direct (live fetch [refresh_chain first; ("name", Str "refresh_token");
-                                      xchg [("request", Str request)]]));
-          sent r request [first; next];
-          if next = first then incr kept)
-        [ ("refresh", [("refresh", "NEXT01")], "NEXT01");
-          ("refreshToken", [("refreshToken", "NEXT01"); ("refresh_token", "OTHER01")], "NEXT01");
-          ("refreshToken", [("refresh_token", "NEXT01")], "NEXT01");
-          ("refresh_token", [("refresh_token", "")], first);
-          ("api_key", [("api_key", "OTHER01"); ("refresh_token", "OTHER01")], first) ];
-      Printf.printf "secrets: rotated refresh tokens: sent next %d of 2, with cache off %d of 2, \
-                     a changed store's %d of 1, another kind's kept %d of 2\n" !held !uncached !changed !kept);
 
   (* exchange.url is the token endpoint and path is not read, and a client
    * cannot be built with a url that is not absolute http(s). *)
@@ -868,7 +823,7 @@ let () =
       let client = live fetch [refresh_chain "R1"; ("name", Str "refresh_token");
                                xchg [("url", Str url); ("path", Str "not/here")]] in
       check "ok" (res_ok (direct client));
-      check "the refresh went to exchange.url"
+      check "the purchase went to exchange.url"
         (List.map (fun c -> getp c "url") (token_calls r) = [Str url]);
       check_int "one API call" (List.length (api_calls r)) 1;
       let base = "http://secrets.test/api/" in
@@ -877,7 +832,7 @@ let () =
          | Str u -> String.length u >= String.length base
                     && String.sub u 0 (String.length base) = base
          | _ -> false);
-      check "the token refreshed there is sent" (credential_is (auth_of r 0) "ACCESS1");
+      check "the token bought there is sent" (credential_is (auth_of r 0) "ACCESS1");
       let bad = ["auth/token"; "/auth/token"; "ftp://auth.example.com/token"; "https://";
                  "auth.example.com/token"; "http://?x"] in
       let (_, spare) = recorder () in
@@ -890,7 +845,7 @@ let () =
           check ("exchange.url " ^ b ^ " was not refused at construction: " ^ message)
             (starts_with message "options_invalid: " && contains message "feature.secrets"
              && contains message ("url:" ^ b))) bad;
-      Printf.printf "secrets: exchange.url refreshed %d token(s) at its endpoint, and construction refused %d url(s)\n"
+      Printf.printf "secrets: exchange.url bought %d token(s) at its endpoint, and construction refused %d url(s)\n"
         (List.length (token_calls r)) (List.length bad));
 
   test "exchange.a_second_refusal_surfaces_rather_than_spinning" (fun () ->
@@ -901,20 +856,20 @@ let () =
       check "the refusal surfaces" (not (res_ok res));
       check_vnum "with the API's status" (getp res "status") 401.;
       check_int "exactly two API calls" (List.length (api_calls r)) 2;
-      check_int "exactly two refreshes" (List.length (token_calls r)) 2);
+      check_int "exactly two purchases" (List.length (token_calls r)) 2);
 
-  test "exchange.retries_zero_never_refreshes" (fun () ->
+  test "exchange.retries_zero_never_repurchases" (fun () ->
       let (r, fetch) = recorder () in
       token_server r (fun _ -> 401);
       let client = live fetch [refresh_chain "R1"; ("name", Str "refresh_token"); xchg [("retries", Num 0.)]] in
       check "refused" (not (res_ok (direct client)));
       check_int "one API call" (List.length (api_calls r)) 1;
-      check_int "one refresh" (List.length (token_calls r)) 1);
+      check_int "one purchase" (List.length (token_calls r)) 1);
 
   test "exchange.refresh_option_seats_first_as_the_explicit_credential" (fun () ->
       let (r, fetch) = recorder () in
       token_server r (fun _ -> 200);
-      (* Pinned, since a scheme holding `refresh` is exchanged where its definition says. *)
+      (* Pinned, since a scheme holding `refresh` buys where its definition says. *)
       let client = live ~sdkopts:[("refresh", Str "R1")] fetch
           [refresh_chain "R2"; ("name", Str "refresh_token");
            xchg [("url", Str "http://secrets.test/api/auth/token")]] in
@@ -922,13 +877,13 @@ let () =
       check "the explicit refresh token was spent, not the chain's"
         (getp (body_of (List.hd (token_calls r))) "refresh_token" = Str "R1"));
 
-  test "exchange.a_held_credential_is_spent_before_anything_is_refreshed" (fun () ->
+  test "exchange.a_held_credential_is_spent_before_anything_is_bought" (fun () ->
       let (r, fetch) = recorder () in
       token_server r (fun _ -> 200);
       let client = live ~sdkopts:(with_cred ~key:"HELD01" []) fetch
           [refresh_chain "R1"; ("name", Str "refresh_token"); xchg []] in
       check "ok" (res_ok (direct client));
-      check_int "nothing refreshed" (List.length (token_calls r)) 0;
+      check_int "nothing bought" (List.length (token_calls r)) 0;
       check "the held access token went out" (credential_is (auth_of r 0) "HELD01"));
 
   test "exchange.no_refresh_token_anywhere_is_a_refusal_with_the_features_message" (fun () ->
@@ -939,11 +894,11 @@ let () =
       check "refused" (not (res_ok res));
       check ("the feature's message: " ^ res_err res) (contains (res_err res) "secrets: no refresh token");
       check_int "nothing reached the wire" (List.length (api_calls r)) 0;
-      check_int "nothing refreshed" (List.length (token_calls r)) 0);
+      check_int "nothing bought" (List.length (token_calls r)) 0);
 
   test "exchange.without_a_transport_is_a_named_refusal" (fun () ->
       (* This SDK's core bundles no HTTP client. With no options.system.fetch
-       * the refresh either has the vendored sekreto client (a plugin
+       * the purchase either has the vendored sekreto client (a plugin
        * group needing one is active: it dials the loopback port nothing
        * listens on and says so) or nothing at all (and says so). Never a
        * silent unauthenticated send. *)
@@ -1040,7 +995,7 @@ let () =
           let client = Sdk_client.make (at_path (keyed_or (jo [
               ("base", Str base);
               ("refresh", Str "REFRESH01");
-              (* Pinned, since a scheme holding `refresh` is exchanged where its definition says. *)
+              (* Pinned, since a scheme holding `refresh` buys where its definition says. *)
               ("feature", jo [("secrets", jo [("active", Bool true); ("name", Str "refresh_token");
                                               xchg [("url", Str (base ^ "/auth/token"))]])])]))) in
           let message = res_err (direct client) in
@@ -1072,7 +1027,7 @@ let () =
                 ("headers", jo [("location", Str location)]); ("body", Str "");
                 ("json", json_thunk Noval)]);
         let base = "http://secrets.test/api" in
-        (* Pinned, since a scheme holding `refresh` is exchanged where its definition says. *)
+        (* Pinned, since a scheme holding `refresh` buys where its definition says. *)
         let client = live ~sdkopts:[("refresh", Str "REFRESH01")] ~base fetch
             [("name", Str "refresh_token"); xchg [("url", Str (base ^ "/auth/token"))]] in
         let message = res_err (direct client) in
@@ -1126,7 +1081,7 @@ let () =
               else if api url then ok200 (jo [("id", Str "r01")])
               else if on_origin url then ok200 (jo [("access_token", Str "MOVED01")])
               else ok200 (jo [("access_token", Str "ELSEWHERE01")]));
-          (* Pinned, since a scheme holding `refresh` is exchanged where its definition says. *)
+          (* Pinned, since a scheme holding `refresh` buys where its definition says. *)
           let client = live ~sdkopts:[("refresh", Str "REFRESH01")] ~base fetch
               [("name", Str "refresh_token");
                xchg [("redirect", Str "same-origin"); ("url", Str (base ^ "/auth/token"))]] in
@@ -1222,9 +1177,9 @@ let () =
       check_str "let go" (Printf.sprintf "a reader %d, data %d, read by its json %d" reader data json)
         "a reader 1, data 1, read by its json 0");
 
-  calling "exchange.test_mode_refreshes_nothing" (fun () ->
+  test "exchange.test_mode_buys_nothing" (fun () ->
       (* A non-live client: the credential becomes the deterministic
-       * `test-<response>` and no refresh is attempted. Observed through
+       * `test-<response>` and no purchase is attempted. Observed through
        * ctrl.explain, which records the live fetchdef whose headers map
        * the wrapper rewrites in place. The explain record is cleaned, so
        * clean is off for the header to read raw. *)
@@ -1233,10 +1188,19 @@ let () =
           ("feature", jo [("secrets", jo [("active", Bool true); refresh_chain "R1";
                                           ("name", Str "refresh_token"); xchg []])])]))) in
       let explain = empty_map () in
-      let seen () = match getpath_s explain "fetchdef.headers" with Map _ -> true | _ -> false in
-      List.iter (fun call -> if not (seen ()) then (try call () with _ -> ()))
-        (Testutil.calls ~ctrl:(jo [("explain", explain)]) client);
-      check "an entity op recorded its fetchdef" (seen ());
+      let seen = ref false in
+      List.iter (fun name ->
+          if not !seen then
+            match Sdk_client.entity client name Noval with
+            | None -> ()
+            | Some ent ->
+              (try ignore (ent.e_list (empty_map ()) (jo [("explain", explain)])) with _ -> ());
+              (match getpath_s explain "fetchdef.headers" with
+               | Map _ -> seen := true
+               | _ -> (try ignore (ent.e_load (jo [("id", Str "id01")]) (jo [("explain", explain)])) with _ -> ());
+                 (match getpath_s explain "fetchdef.headers" with Map _ -> seen := true | _ -> ())))
+        (entity_names ());
+      check "an entity op recorded its fetchdef" !seen;
       (* The record keeps a copy of the URL, not the one the wrapper sends,
        * so a credential in the query is read from the feature itself. *)
       let carried =
@@ -1248,7 +1212,7 @@ let () =
             (getpath_s explain "fetchdef.headers") in
       check ("carries the deterministic test token: " ^ stringify carried)
         (credential_is carried "test-access_token");
-      check_vnum "one (fake) refresh, tracked" (getp (track_get client "secrets") "refreshes") 1.);
+      check_vnum "one (fake) purchase, tracked" (getp (track_get client "secrets") "buys") 1.);
 
   (* The client-credentials grant: a form body, the client's own Basic
    * credentials, and the token renewed on a refusal or once its life is
@@ -1260,7 +1224,7 @@ let () =
       let clientsecret = "S3CR:ET/01 x" in
       let pair = "CLIENT01:S3CR%3AET%2F01+x" in
       let grant = "grant_type=client_credentials" in
-      let refreshed = ref 0 and refusal = ref 0 and expiry = ref 0 and getonly = ref 0 in
+      let bought = ref 0 and refusal = ref 0 and expiry = ref 0 and getonly = ref 0 in
       (* A store of its own, so the options the caller set do not carry the pair. *)
       let store = vfunc1 (fun name -> match name with
           | Str "client.id" -> Str clientid
@@ -1268,8 +1232,8 @@ let () =
           | _ -> Null) in
       let grant_opts () =
         [("providers", ja [store]); xchg [("grant", Str "client_credentials")]] in
-      (* The token endpoint answers ACCESS0<k> to the k-th refresh, stating
-       * `expires` when set and answering 500 from refresh `fail`; the API
+      (* The token endpoint answers ACCESS0<k> to the k-th purchase, stating
+       * `expires` when set and answering 500 from purchase `fail`; the API
        * answers `api` of its call number. *)
       let serve ?(expires = 0.) ?(fail = 0) (r : recorder) (api : int -> int) : unit =
         r.reply <- Some (fun _ url _ ->
@@ -1280,7 +1244,7 @@ let () =
                               @ (if expires > 0. then [("expires_in", Num expires)] else [])))
             end
             else status_res (api (List.length (api_calls r))) (jo [("id", Str "r01")])) in
-      (* Every refresh was the grant: this form body, and the client's own
+      (* Every purchase was the grant: this form body, and the client's own
        * Basic credentials. *)
       let granted (r : recorder) (body : string) (basic : string) (what : string) : unit =
         List.iter (fun c ->
@@ -1291,17 +1255,16 @@ let () =
             check (what ^ ": the client's Basic credentials")
               (getp h "authorization" = Str ("Basic " ^ base64_encode basic));
             check (what ^ ": the form body") (getp fd "body" = Str body);
-            check (what ^ ": no redirect followed") (getp fd "redirect" = Str "manual");
-            check (what ^ ": its own limit, in seconds") (getp fd "timeout" = Num 30.))
+            check (what ^ ": no redirect followed") (getp fd "redirect" = Str "manual"))
           (token_calls r);
-        refreshed := !refreshed + List.length (token_calls r) in
+        bought := !bought + List.length (token_calls r) in
 
       let (r, fetch) = recorder () in
       serve r (fun _ -> 200);
       check "grant: ok"
         (res_ok (direct (live ~sdkopts:[("client", jo [("scope", Str "payments:read accounts")])]
                            fetch (grant_opts ()))));
-      check_int "grant: one refresh" (List.length (token_calls r)) 1;
+      check_int "grant: one purchase" (List.length (token_calls r)) 1;
       granted r (grant ^ "&scope=payments%3Aread+accounts") pair "grant: with a scope";
       check_int "grant: one API call" (List.length (api_calls r)) 1;
       check "grant: the request carries the token" (credential_is (auth_of r 0) "ACCESS01");
@@ -1311,19 +1274,19 @@ let () =
       let client = live fetch (grant_opts ()) in
       ignore (direct client);
       ignore (direct ~path:"/next" client);
-      check_int "grant: a token still in its life is not refreshed" (List.length (token_calls r)) 1;
+      check_int "grant: a token still in its life is not rebought" (List.length (token_calls r)) 1;
       granted r grant pair "grant: without a scope";
       check "grant: the token serves the next request" (credential_is (auth_of r 1) "ACCESS01");
 
       let explicit = [("client", jo [("id", Str "EXPLICITID01"); ("secret", Str "EXPLICITSECRET01")])] in
-      (* The pair can meet a set whose scheme declares its own exchange: the refresh goes there. *)
+      (* The pair can meet a set whose scheme declares its own exchange: the purchase goes there. *)
       let exchange = declared_exchange explicit in
       let (r, fetch) = recorder () in
       r.tokenpath <- exchange_path exchange;
       serve r (fun _ -> 200);
       check "grant: explicit client credentials: ok"
         (res_ok (direct (live ~sdkopts:explicit fetch (grant_opts ()))));
-      check_int "grant: explicit client credentials: one refresh" (List.length (token_calls r)) 1;
+      check_int "grant: explicit client credentials: one purchase" (List.length (token_calls r)) 1;
       (match getp exchange "url", token_calls r with
        | Str url, c :: _ -> check "grant: explicit client credentials: the declared exchange" (getp c "url" = Str url)
        | _ -> ());
@@ -1333,8 +1296,8 @@ let () =
       let (r, fetch) = recorder () in
       serve r (fun n -> if 1 = n then 401 else 200);
       check "grant 401: the retried request succeeds" (res_ok (direct (live fetch (grant_opts ()))));
-      check_int "grant 401: a second refresh" (List.length (token_calls r)) 2;
-      granted r grant pair "grant 401: the refreshes";
+      check_int "grant 401: a second purchase" (List.length (token_calls r)) 2;
+      granted r grant pair "grant 401: the purchases";
       check_int "grant 401: the request was retried" (List.length (api_calls r)) 2;
       check "grant 401: the retry carries the new token" (credential_is (auth_of r 1) "ACCESS02");
       incr refusal;
@@ -1348,7 +1311,7 @@ let () =
       ignore (direct client);
       let after = List.length (token_calls r) in
       check "grant expiry: an expired token went out instead of a new one" (after > before);
-      granted r grant pair "grant expiry: the refreshes";
+      granted r grant pair "grant expiry: the purchases";
       check_int "grant expiry: the renewal waited for no refusal" (List.length (api_calls r)) 2;
       check "grant expiry: the renewed token is sent"
         (credential_is (auth_of r 1) ("ACCESS0" ^ string_of_int after));
@@ -1365,7 +1328,7 @@ let () =
       check_int "grant: nothing went out" (List.length !(r.calls)) 0;
 
       (* No system.fetch: a supplied one is the caller's, and is not guarded.
-       * Nothing listens on port 9, so a refresh the guard let through
+       * Nothing listens on port 9, so a purchase the guard let through
        * fails there. *)
       let prior = Option.value (Sys.getenv_opt "VOXGIG_GETONLY_GUARD") ~default:"" in
       Unix.putenv "VOXGIG_GETONLY_GUARD" "TRUE";
@@ -1373,23 +1336,23 @@ let () =
           ("base", Str "http://127.0.0.1:9/api");
           ("feature", jo [("secrets", jo (("active", Bool true) :: grant_opts ()))])])))) in
       Unix.putenv "VOXGIG_GETONLY_GUARD" prior;
-      check ("grant: a GET-only run refuses the refresh before anything is sent: " ^ res_err res)
+      check ("grant: a GET-only run refuses the purchase before anything is sent: " ^ res_err res)
         (not (res_ok res)
          && contains (res_err res) "[GET-ONLY GUARD] blocked POST /api/auth/token");
       incr getonly;
 
-      (* Refreshed, refused, and the second refresh fails: the refusal is the
-       * answer. Then the first refresh fails. *)
+      (* Bought, refused, and the second purchase fails: the refusal is the
+       * answer. Then the first purchase fails. *)
       let (r, fetch) = recorder () in
       serve ~fail:2 r (fun _ -> 401);
       let client = live fetch (grant_opts ()) in
       let failed = direct client in
-      check_int "grant: refreshed, then the second refresh failed" (List.length (token_calls r)) 2;
+      check_int "grant: bought, then the second purchase failed" (List.length (token_calls r)) 2;
       check "grant: the refusal is the answer" (not (res_ok failed));
       let (rb, brokenfetch) = recorder () in
       serve ~fail:1 rb (fun _ -> 200);
       let broken = direct (live brokenfetch (grant_opts ())) in
-      check "grant: a failed first refresh is the error"
+      check "grant: a failed first purchase is the error"
         (not (res_ok broken) && contains (res_err broken) "token exchange failed: 500");
 
       let basic = base64_encode pair in
@@ -1402,9 +1365,9 @@ let () =
           List.exists (contains s) [clientid; clientsecret; basic]) surfaces) in
       check_int "grant: no client credential is carried out" leaks 0;
 
-      Printf.printf "secrets: client credentials grant refreshed %d token(s), renewed %d on a \
+      Printf.printf "secrets: client credentials grant bought %d token(s), renewed %d on a \
                      refusal and %d on expiry, refused %d under GET-only, %d leak(s)\n"
-        !refreshed !refusal !expiry !getonly leaks);
+        !bought !refusal !expiry !getonly leaks);
 
   ()
 
@@ -1435,7 +1398,7 @@ let shown_call (call : value) : string =
 let states = ["option"; "empty"; "key"; "token"]
 
 (* A client: the key as its option with the feature off, or the feature on with
- * a chain that resolves nothing, the key, or a refresh token that gets one. *)
+ * a chain that resolves nothing, the key, or a refresh token that buys one. *)
 let client_in (fetch : value) (state : string) (sdkopts : (string * value) list) : sdk_client =
   match state with
   | "option" -> inactive ~sdkopts:(with_cred ~key:"HELDKEY01" ~pass:"PASS01" sdkopts) fetch
@@ -1470,7 +1433,7 @@ let operate ?(given : (string * value) list = []) (client : sdk_client) (scheme 
   step (u.u_make_request ctx)
 
 let () =
-  test "caller.what_a_call_passes_itself_goes_out_as_passed_and_its_refusal_refreshes_nothing" (fun () ->
+  test "caller.what_a_call_passes_itself_goes_out_as_passed_and_its_refusal_buys_nothing" (fun () ->
       let own = ref 0 and kept = ref 0 in
       List.iter (fun state ->
           List.iter (fun ((at, v) as way) ->
@@ -1487,7 +1450,7 @@ let () =
               let argued = "query" <> credin in
               if argued then operate ~given:[(credname, Str "OWN01")] client owned;
 
-              check_int (state ^ ": no token refreshed") (List.length (token_calls r)) 0;
+              check_int (state ^ ": no token bought") (List.length (token_calls r)) 0;
               check_int (state ^ ": no refusal retried") (List.length (api_calls r)) (if argued then 3 else 2);
               List.iter (fun call ->
                   incr own;
@@ -1510,13 +1473,13 @@ let () =
 
                   let which = Printf.sprintf "auth %s, %s: %s" (if on then "on" else "off") state
                       (String.concat ", " (List.map shown_way set)) in
-                  let refreshed = on && "token" = state in
+                  let bought = on && "token" = state in
                   let held = on && "empty" <> state in
-                  check_int (which ^ ": tokens") (List.length (token_calls r)) (if refreshed then 2 else 0);
-                  check_int (which ^ ": requests") (List.length (api_calls r)) (if refreshed then 2 else 1);
+                  check_int (which ^ ": tokens") (List.length (token_calls r)) (if bought then 2 else 0);
+                  check_int (which ^ ": requests") (List.length (api_calls r)) (if bought then 2 else 1);
                   List.iteri (fun i call ->
                       let secret = if "option" = state then "PASS01" else "" in
-                      let key = if refreshed then "ACCESS0" ^ string_of_int (1 + i) else "HELDKEY01" in
+                      let key = if bought then "ACCESS0" ^ string_of_int (1 + i) else "HELDKEY01" in
                       check (which ^ ": " ^ shown_call call)
                         (if held then credential_is ~secret (carried call owned) key
                          else veq (carried call owned) (Str "OWN01"));
@@ -1529,7 +1492,7 @@ let () =
  * credential is placed later, at the transport: a refusal reads as the server
  * sent it. *)
 let () =
-  calling "active.a_refusal_reads_bare" (fun () ->
+  test "active.a_refusal_reads_bare" (fun () ->
       let bare (msg : string) : bool =
         let at = "request: 401: " in
         let la = String.length at and lm = String.length msg in
@@ -1552,25 +1515,25 @@ let () =
 
       let (r, ok) = refused [("providers", ja [memory ~name:"refresh" [("REFRESH_TOKEN", Str "BAREREFRESH01")]]);
                              ("name", Str "refresh_token"); ("exchange", jo [("active", Bool true)])] in
-      check_int "refreshed: the first refresh and one on the refusal" (List.length (token_calls r)) 2;
-      check_int "refreshed: retried once" (List.length (api_calls r)) 2;
-      check "refreshed: the retry's token" (credential_is (auth_of r 1) "ACCESS02");
+      check_int "purchased: the first purchase and one on the refusal" (List.length (token_calls r)) 2;
+      check_int "purchased: retried once" (List.length (api_calls r)) 2;
+      check "purchased: the retry's token" (credential_is (auth_of r 1) "ACCESS02");
       if ok then seen.(1) <- seen.(1) + 1;
 
       let (r, ok) = refused [("providers", ja [memory [("OTHER", Str "x")]])] in
       check "none: nothing resolved, yet a credential went out" (absent (auth_of r 0));
       if ok then seen.(2) <- seen.(2) + 1;
 
-      Printf.printf "secrets: 401 bare with a resolved credential: %d, after a refresh: %d, with none: %d\n"
+      Printf.printf "secrets: 401 bare with a resolved credential: %d, after a purchase: %d, with none: %d\n"
         seen.(0) seen.(1) seen.(2))
 
 (* Off by the config where it declares no auth, else by `auth.active: false`:
- * either way the feature places no credential, refreshes no token and retries
+ * either way the feature places no credential, buys no token and retries
  * nothing. An unnamed exchange names its secret as with auth on, by the
  * scheme's credential option, or not at all where the API declares no
  * scheme. *)
 let () =
-  Testutil.test "secrets.auth_off.places_no_credential_and_refreshes_no_token" (fun () ->
+  Testutil.test "secrets.auth_off.places_no_credential_and_buys_no_token" (fun () ->
       let off = if places_credential then [("auth", auth_off ())] else [] in
       let secrets = ["OFFKEY01"; "OFFKEY02"; "OFFREFRESH01"; "ACCESS01"] in
       (* The credential prepare_auth places, or a header or the URL holding a secret. *)
@@ -1583,7 +1546,7 @@ let () =
                        | _ -> []) in
         not (absent (getp c "auth"))
         || List.exists (fun v -> List.exists (contains v) secrets) held in
-      let sent = ref [] and refreshed = ref 0 and unnamed = ref 0 in
+      let sent = ref [] and bought = ref 0 and unnamed = ref 0 in
       let refresh = ("providers", ja [memory ~name:"refresh" [("REFRESH_TOKEN", Str "OFFREFRESH01")]]) in
       List.iter (fun (what, sdkopts, fopts, status) ->
           let (r, fetch) = recorder () in
@@ -1593,10 +1556,10 @@ let () =
           let client = live ~sdkopts:(sdkopts @ off) fetch fopts in
           ignore (direct client);
           check_int (what ^ ": one request, not retried") (List.length (api_calls r)) 1;
-          check_int (what ^ ": no token refreshed") (List.length (token_calls r)) 0;
+          check_int (what ^ ": no token bought") (List.length (token_calls r)) 0;
           check (what ^ ": no credential sent") (not (List.exists carries (api_calls r)));
           sent := !sent @ api_calls r;
-          refreshed := !refreshed + List.length (token_calls r);
+          bought := !bought + List.length (token_calls r);
           if String.starts_with ~prefix:"an unnamed" what then incr unnamed)
         [ ("a key the chain resolves", [], [("providers", ja [working "OFFKEY01"])], 200);
           ("an explicit credential", with_cred ~key:"OFFKEY02" [], [], 200);
@@ -1609,7 +1572,7 @@ let () =
            [("exchange", jo [("active", Bool true); ("grant", Str "client_credentials")])], 401) ];
       Printf.printf "secrets: auth off by %s: %d request(s), %d credential(s), %d token(s)\n"
         (if places_credential then "option" else "config")
-        (List.length !sent) (List.length (List.filter carries !sent)) !refreshed;
+        (List.length !sent) (List.length (List.filter carries !sent)) !bought;
       Printf.printf "secrets: auth off with an unnamed exchange: %d client(s) built\n" !unnamed)
 
 (* ---------------------------------------------------------------------- *)
@@ -1634,7 +1597,7 @@ let exchanging (set : value) (kind : string) : bool =
   alone set kind && (match getp (List.hd (schemes_of set)) "exchange" with Map _ -> true | _ -> false)
 
 let raw_kinds = [Str "apikey"; Str "bearer"]
-let refreshing_kinds = [Str "client"; Str "refresh"]
+let buying_kinds = [Str "client"; Str "refresh"]
 
 let several_keys (set : value) : bool =
   let members = schemes_of set in
@@ -1682,13 +1645,13 @@ let set_client (fetch : value) (base : string) (opts : value) : sdk_client =
  * endpoint, at this path, sells ACCESS01 under the response field. *)
 let grant_recorder (api : int list) (path : string) (field : string) : recorder * value * (value -> bool) =
   let (r, fetch) = recorder () in
-  let refreshes c = String.ends_with ~suffix:path (url_path (match getp c "url" with Str u -> u | _ -> "")) in
+  let buys c = String.ends_with ~suffix:path (url_path (match getp c "url" with Str u -> u | _ -> "")) in
   r.reply <- Some (fun _ url _ ->
       if String.ends_with ~suffix:path (url_path url) then ok200 (jo [(field, Str "ACCESS01")])
       else
-        let n = List.length (List.filter (fun c -> not (refreshes c)) !(r.calls)) in
+        let n = List.length (List.filter (fun c -> not (buys c)) !(r.calls)) in
         status_res (List.nth api (min n (List.length api) - 1)) (jo [("id", Str "r01")]));
-  (r, fetch, refreshes)
+  (r, fetch, buys)
 
 let exchange_field (exchange : value) : string =
   match getp exchange "response" with Str f when f <> "" -> f | _ -> "access_token"
@@ -1797,8 +1760,8 @@ let () =
            setp withchain "feature" (secrets_on [("providers", ja [memory [
                (env_key id, Str "SIGNID01"); (env_key secret, Str "SIGNSECRET01")]])]);
            let chained = signed withchain in
-           (* With the exchange on, the set has no scheme to place a refreshed
-            * token: it refreshes none, and its request goes out signed as before. *)
+           (* With the exchange on, the set has no scheme to place a bought
+            * token: it buys none, and its request goes out signed as before. *)
            let exchanging = named_set set [(id, "SIGNID01"); (secret, "SIGNSECRET01")] in
            setp exchanging "refresh" (Str "REFRESH01");
            setp exchanging "feature" (secrets_on [("exchange", jo [("active", Bool true)])]);
@@ -1825,33 +1788,33 @@ let () =
          | _ -> failwith "signer: the scheme binds no id and secret")
       | _ -> set_skip "no set of this SDK signs alone with the hmac feature generated");
 
-  test "sets.a_client_scheme_spends_the_callers_token_first_then_refreshes_with_its_declared_exchange" (fun () ->
+  test "sets.a_client_scheme_spends_the_callers_token_first_then_buys_with_its_declared_exchange" (fun () ->
       match List.find_opt (fun set -> exchanging set "client") (sets ()) with
       | None -> set_skip "no set of this SDK sends a client credentials scheme with a declared exchange"
       | Some set ->
         let scheme = List.hd (schemes_of set) in
         let exchange = getp scheme "exchange" in
-        let (r, fetch, refreshes) = grant_recorder [401; 200] (exchange_path exchange) (exchange_field exchange) in
+        let (r, fetch, buys) = grant_recorder [401; 200] (exchange_path exchange) (exchange_field exchange) in
         let opts = named_set set [(text_at scheme "slot.token", "CALLER01"); (text_at scheme "slot.id", "CLIENT01");
                                   (text_at scheme "slot.secret", "SECRET01")] in
         setp opts "feature" (secrets_on [("providers", ja []); ("exchange", jo [("active", Bool true)])]);
         let res = direct (set_client fetch "http://grant.test/api" opts) in
         check ("ok: " ^ res_err res) (res_ok res);
-        let api = List.filter (fun c -> not (refreshes c)) !(r.calls) in
-        let refreshed = List.filter refreshes !(r.calls) in
+        let api = List.filter (fun c -> not (buys c)) !(r.calls) in
+        let bought = List.filter buys !(r.calls) in
         check_int "client: the refused request and its retry" (List.length api) 2;
-        check_int "client: one refresh, on the refusal" (List.length refreshed) 1;
-        (match api, refreshed with
-         | [first; second], [sent] ->
+        check_int "client: one purchase, on the refusal" (List.length bought) 1;
+        (match api, bought with
+         | [first; second], [buy] ->
            check "client: the caller's token went first" (veq (carried first scheme) (formed scheme "CALLER01"));
-           check "client: the refreshed token went on the retry" (veq (carried second scheme) (formed scheme "ACCESS01"));
+           check "client: the bought token went on the retry" (veq (carried second scheme) (formed scheme "ACCESS01"));
            (match getp exchange "url" with
-            | Str url -> check ("client: refreshed at " ^ url) (getp sent "url" = Str url)
+            | Str url -> check ("client: bought at " ^ url) (getp buy "url" = Str url)
             | _ -> ());
-           check "client: the grant" (match getp (getp sent "fetchdef") "body" with
+           check "client: the grant" (match getp (getp buy "fetchdef") "body" with
                | Str b -> String.starts_with ~prefix:"grant_type=client_credentials" b | _ -> false);
            check "client: the client's own Basic credentials"
-             (Sdk_features.header_ci (headers_of sent) "authorization"
+             (Sdk_features.header_ci (headers_of buy) "authorization"
               = Str ("Basic " ^ base64_encode "CLIENT01:SECRET01"))
          | _ -> ());
         saw 4 1);
@@ -1865,30 +1828,30 @@ let () =
         let exchange = getp scheme "exchange" in
         let tok = text_at scheme "slot.token" and refresh = text_at scheme "slot.refresh" in
         let field = match getp exchange "request" with Str f when f <> "" -> f | _ -> "refresh_token" in
-        let refreshed held =
-          let (r, fetch, refreshes) = grant_recorder [401; 200] (exchange_path exchange) (exchange_field exchange) in
+        let bought held =
+          let (r, fetch, buys) = grant_recorder [401; 200] (exchange_path exchange) (exchange_field exchange) in
           let opts = named_set set [(tok, "CALLER01")] in
           setp opts "feature" (secrets_on [("providers", ja [memory held]); ("exchange", jo [("active", Bool true)])]);
           let res = direct (set_client fetch "http://grant.test/api" opts) in
           check ("ok: " ^ res_err res) (res_ok res);
-          let api = List.filter (fun c -> not (refreshes c)) !(r.calls) in
+          let api = List.filter (fun c -> not (buys c)) !(r.calls) in
           check_int "refresh: the refused request and its retry" (List.length api) 2;
           (match api with
            | [first; second] ->
              check "refresh: the caller's token went first" (veq (carried first scheme) (formed scheme "CALLER01"));
-             check "refresh: the refreshed token went on the retry" (veq (carried second scheme) (formed scheme "ACCESS01"))
+             check "refresh: the bought token went on the retry" (veq (carried second scheme) (formed scheme "ACCESS01"))
            | _ -> ());
-          match List.filter refreshes !(r.calls) with
-          | [sent] -> (match getp (getp sent "fetchdef") "body" with
+          match List.filter buys !(r.calls) with
+          | [buy] -> (match getp (getp buy "fetchdef") "body" with
               | Str b -> (try getp (Sdk_json.json_read b) field with _ -> Noval)
               | _ -> Noval)
-          | other -> failwith ("refresh: expected one refresh, on the refusal, saw " ^ string_of_int (List.length other)) in
+          | other -> failwith ("refresh: expected one purchase, on the refusal, saw " ^ string_of_int (List.length other)) in
         check "refresh: asked by its own id"
-          (refreshed [(env_key refresh, Str "CHAINREFRESH01"); (env_key tok, Str "WRONGREFRESH01")] = Str "CHAINREFRESH01");
+          (bought [(env_key refresh, Str "CHAINREFRESH01"); (env_key tok, Str "WRONGREFRESH01")] = Str "CHAINREFRESH01");
         saw 5 1;
         (* Where the chain holds it under the credential's name alone, as 5.1.0
          * asked for it, the exchange still finds it. *)
-        check "refresh: else by the credential's name" (refreshed [(env_key tok, Str "OLDREFRESH01")] = Str "OLDREFRESH01");
+        check "refresh: else by the credential's name" (bought [(env_key tok, Str "OLDREFRESH01")] = Str "OLDREFRESH01");
         saw 6 1);
 
   (* The feature places what it resolved at the transport, so the wire is read. *)
@@ -1920,43 +1883,43 @@ let () =
         List.iter (fun set ->
             let scheme = List.hd (schemes_of set) in
             let exchange = getp scheme "exchange" in
-            let (r, fetch, refreshes) = grant_recorder [200] (exchange_path exchange) (exchange_field exchange) in
+            let (r, fetch, buys) = grant_recorder [200] (exchange_path exchange) (exchange_field exchange) in
             let opts = named_set set [(text_at scheme "slot.id", "CLIENT01"); (text_at scheme "slot.secret", "SECRET01")] in
             setp opts "feature" (secrets_on [("providers", ja []); ("exchange", jo [("active", Bool true)])]);
             let res = direct (set_client fetch "http://grant.test/api" opts) in
             check ("ok: " ^ res_err res) (res_ok res);
-            (match List.filter refreshes !(r.calls) with
-             | [sent] ->
-               let body = match getp (getp sent "fetchdef") "body" with Str b -> b | _ -> "" in
+            (match List.filter buys !(r.calls) with
+             | [buy] ->
+               let body = match getp (getp buy "fetchdef") "body" with Str b -> b | _ -> "" in
                check_str ("scope: " ^ text_at set "name" ^ ": " ^ body)
                  (Option.value (form_field body "scope") ~default:"") (text_at exchange "scope")
-             | other -> failwith ("scope: expected one refresh, saw " ^ string_of_int (List.length other)));
+             | other -> failwith ("scope: expected one purchase, saw " ^ string_of_int (List.length other)));
             saw 8 1) found);
 
   test "sets.a_set_the_chain_resolves_in_part_is_asked_again_on_the_next_request" (fun () ->
       match List.filter (fun set ->
           let members = schemes_of set in
           List.length members = 2
-          && List.exists (fun m -> List.mem (getp m "kind") refreshing_kinds
+          && List.exists (fun m -> List.mem (getp m "kind") buying_kinds
                                    && (match getp m "exchange" with Map _ -> true | _ -> false)) members
           && List.exists (fun m -> List.mem (getp m "kind") raw_kinds) members) (sets ()) with
-      | [] -> set_skip "no set of this SDK sends a key beside a scheme that refreshes its token"
+      | [] -> set_skip "no set of this SDK sends a key beside a scheme that buys its token"
       | found ->
         List.iter (fun set ->
             let members = schemes_of set in
-            let refresher = List.find (fun m -> List.mem (getp m "kind") refreshing_kinds) members in
+            let buyer = List.find (fun m -> List.mem (getp m "kind") buying_kinds) members in
             let key = List.find (fun m -> List.mem (getp m "kind") raw_kinds) members in
-            let exchange = getp refresher "exchange" in
+            let exchange = getp buyer "exchange" in
             let name = text_at set "name" in
-            let given = if getp refresher "kind" = Str "client"
-              then [(text_at refresher "slot.id", "CLIENT01"); (text_at refresher "slot.secret", "SECRET01")]
-              else [(text_at refresher "slot.refresh", "REFRESH01")] in
+            let given = if getp buyer "kind" = Str "client"
+              then [(text_at buyer "slot.id", "CLIENT01"); (text_at buyer "slot.secret", "SECRET01")]
+              else [(text_at buyer "slot.refresh", "REFRESH01")] in
             (* OCaml cannot unset an environment variable, so the chain's value
              * changes between the requests in a provider of the case's own. *)
             let late = ref Null in
             let keyid = List.hd (slot_ids key) in
             let provider = vfunc1 (fun asked -> if asked = Str keyid then !late else Null) in
-            let (r, fetch, refreshes) = grant_recorder [200] (exchange_path exchange) (exchange_field exchange) in
+            let (r, fetch, buys) = grant_recorder [200] (exchange_path exchange) (exchange_field exchange) in
             let opts = named_set set given in
             setp opts "feature" (secrets_on [("providers", ja [provider]); ("exchange", jo [("active", Bool true)])]);
             let client = set_client fetch "http://grant.test/api" opts in
@@ -1965,14 +1928,14 @@ let () =
             let second = Sdk_client.direct client (jo [("path", Str "/two"); ("method", Str "GET")]) in
             check (name ^ ": ok: " ^ res_err first) (res_ok first);
             check (name ^ ": ok: " ^ res_err second) (res_ok second);
-            (match List.filter (fun c -> not (refreshes c)) !(r.calls) with
+            (match List.filter (fun c -> not (buys c)) !(r.calls) with
              | [one; two] ->
                check (name ^ ": the first request carried no key: " ^ stringify (carried one key))
                  (is_nullish (carried one key));
                check (name ^ ": the second request: " ^ stringify (carried two key))
                  (veq (carried two key) (formed key "LATEKEY01"));
-               check (name ^ ": the refreshed token: " ^ stringify (carried two refresher))
-                 (veq (carried two refresher) (formed refresher "ACCESS01"))
+               check (name ^ ": the bought token: " ^ stringify (carried two buyer))
+                 (veq (carried two buyer) (formed buyer "ACCESS01"))
              | other -> failwith (name ^ ": expected two requests, saw " ^ string_of_int (List.length other)));
             saw 9 1) found);
 

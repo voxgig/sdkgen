@@ -556,23 +556,23 @@ let () =
   let one_point kind more =
     jo [("args", jo [(kind, ja [jo ([("name", Str "q"); ("orig", Str "q")] @ more)])])] in
 
-  (* The path and the query of a request that sends a value in both, or a path of its own. *)
-  let asked_with ?id v point =
+  (* The path and the query of a request that sends a value in both. *)
+  let asked_with v point =
     let cl = client () in
     let ctx = mk_ctx cl "load" in
     ctx.c_point <- point;
     ctx.c_spec <- Some (new_spec (jo [("base", Str "http://h"); ("path", Str "/x/{id}");
-                                      ("params", jo [("id", Option.value id ~default:v)]); ("query", jo [("q", v)])]));
+                                      ("params", jo [("id", v)]); ("query", jo [("q", v)])]));
     ctx.c_result <- Some (new_result (empty_map ()));
     match cl.cl_utility.u_make_url ctx with
     | (url, None) -> url
     | (_, Some e) -> e.err_code in
 
   let asked_query v style explode =
-    let url = asked_with ~id:(Str "1") v (one_point "query" [("style", Str style); ("explode", explode)]) in
+    let url = asked_with v (one_point "query" [("style", Str style); ("explode", explode)]) in
     match String.index_opt url '?' with
     | Some at -> String.sub url (at + 1) (String.length url - at - 1)
-    | None -> if url = "http://h/x/1" then "" else url in
+    | None -> url in
 
   test "make_url.a_list_or_a_map_inside_another_goes_out_as_its_json_text" (fun () ->
       let one = {|{"t":"a\"b, c","n":null,"d":[1,2.5]}|} in
@@ -615,84 +615,8 @@ let () =
       let sent text = asked_query (Sdk_json.json_read ({|{"a":|} ^ text ^ {|,"z":1}|})) "deepObject" Noval in
       List.iter (fun (text, want) -> check_str text (sent text) ("q%5Ba%5D=" ^ escurl_s want ^ "&q%5Bz%5D=1"))
         [("[500,1000]", "500,1000"); ({|["Brand","a, b"]|}, "Brand,a, b"); ("[1,null,true]", "1,true");
-         ("null", "")];
+         ({|{"b":1}|}, {|{"b":1}|}); ({|[5,{"b":1}]|}, {|[5,{"b":1}]|}); ("[[1],2]", "[[1],2]"); ("null", "")];
       List.iter (fun text -> check_str text (sent text) "q%5Bz%5D=1") ["[]"; "[null]"]);
-
-  (* The body of a create whose one field, q, is declared so, or the error's code. *)
-  let bracket_body ?(files = []) kind field v =
-    let cl = client () in
-    cl.cl_utility.u_multipart_boundary <- Some (fun _ -> "edge");
-    let ctx = mk_ctx cl "create" in
-    let declared = jo (("name", Str "q") :: ("style", Str "deepObject") :: field) in
-    ctx.c_op <- new_operation (jo [("name", Str "create"); ("input", Str "data")]);
-    ctx.c_point <- jo [("transform", jo [("req", Str "`reqdata`")]);
-                       ("body", jo [("kind", Str kind); ("fields", ja [declared])])];
-    ctx.c_reqdata <- jo [("q", v)];
-    ctx.c_given <- files;
-    ctx.c_spec <- Some (full_spec ());
-    match cl.cl_utility.u_prepare_body ctx with
-    | Str body -> body
-    | _ -> "none"
-    | exception Body_error e -> e.err_code in
-
-  (* The pairs of a row as a query, a form or a multipart body writes them. *)
-  let bracket_text kind pairs =
-    let sides pair = match String.index_opt pair '=' with
-      | Some at -> (String.sub pair 0 at, String.sub pair (at + 1) (String.length pair - at - 1))
-      | None -> (pair, "") in
-    let rows = if pairs = "" then [] else List.map sides (String.split_on_char '&' pairs) in
-    let escaped = String.concat "&" (List.map (fun (name, v) -> escurl_s name ^ "=" ^ escurl_s v) rows) in
-    match kind with
-    | "form" -> str_replace_all escaped "%20" "+"
-    | "multipart" ->
-      let part (name, v) =
-        "--edge\r\nContent-Disposition: form-data; name=\"" ^ name ^ "\"\r\n\r\n" ^ v ^ "\r\n" in
-      String.concat "" (List.map part rows) ^ "--edge--\r\n"
-    | _ -> escaped in
-
-  test "make_url.under_deep_object_a_list_or_a_map_goes_out_in_brackets" (fun () ->
-      List.iter (fun (text, sent, asked) ->
-          let v = Sdk_json.json_read text in
-          List.iter (fun explode ->
-              check_str text (asked_query v "deepObject" explode)
-                (bracket_text "query" (Option.value asked ~default:sent))) [Noval; Bool false];
-          List.iter (fun kind ->
-              match bracket_body kind [] v with
-              | "body_codec_missing" -> ()
-              | body -> check_str (kind ^ " " ^ text) body (bracket_text kind sent)) ["form"; "multipart"])
-        (* A value, the pairs of a form and of a multipart body, and a query's where they differ. *)
-        [({|"x y"|}, "q=x y", None);
-         ({|{"b":1,"c d":"x y"}|}, "q[b]=1&q[c d]=x y", None);
-         ({|{"b":{"d":{"e":true},"c":2}}|}, "q[b][d][e]=true&q[b][c]=2", None);
-         ({|["x y",2,false]|}, "q[]=x y&q[]=2&q[]=false", None);
-         ({|[{"b":"p","c":2},{"b":"r"}]|}, "q[0][b]=p&q[0][c]=2&q[1][b]=r", None);
-         ({|[1,{"b":2},"c"]|}, "q[0]=1&q[1][b]=2&q[2]=c", None);
-         ("[[1,2],[3]]", "q[0][]=1&q[0][]=2&q[1][]=3", None);
-         ({|{"b":[1,"x y"]}|}, "q[b][]=1&q[b][]=x y", Some "q[b]=1,x y");
-         ({|{"b":{"c":[1,2]}}|}, "q[b][c][]=1&q[b][c][]=2", None);
-         ({|{"b":[{"c":1,"d":[2,3]},4]}|}, "q[b][0][c]=1&q[b][0][d][]=2&q[b][0][d][]=3&q[b][1]=4", None);
-         ({|{"b":[[1],2]}|}, "q[b][0][]=1&q[b][1]=2", None);
-         ("[null,1]", "q[]=1", None);
-         ({|[null,{"b":1,"c":null}]|}, "q[1][b]=1", None);
-         ({|{"b":null,"c":{"d":null},"e":[null]}|}, "", Some "q[b]=");
-         ("{}", "", None); ("[]", "", None);
-         ({|{"b":{},"c":[],"d":[{}]}|}, "", None);
-         ({|{"b":"","c":[""]}|}, "q[b]=&q[c][]=", Some "q[b]=&q[c]=");
-         ({|{"b":2.50,"c":[{"d":9007199254740993}]}|}, "q[b]=2.5&q[c][0][d]=9007199254740992", None)]);
-
-  test "prepare_body.under_deep_object_the_files_of_a_list_are_named_in_brackets" (fun () ->
-      let one = ("q", Sdk_binary.bytes "hi") in
-      List.iter (fun kind ->
-          let name at = if kind = "form" then escurl_s at ^ "=" else "name=\"" ^ at ^ "\"" in
-          let times body at =
-            let part = name at in
-            (String.length body - String.length (str_replace_all body part "")) / String.length part in
-          let sent files list = bracket_body ~files kind [("binary", Bool true); ("list", Bool list)] Noval in
-          if sent [one] false <> "body_codec_missing" then begin
-            check_int kind (times (sent [one] false) "q") 1;
-            check_int kind (times (sent [one; one] false) "q[]") 2;
-            check_int kind (times (sent [one] true) "q[]") 1
-          end) ["form"; "multipart"]);
 
   test "prepare_headers.a_header_goes_out_as_text_whatever_the_call_gives" (fun () ->
       let cl = client () in

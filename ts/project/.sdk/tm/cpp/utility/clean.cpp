@@ -437,16 +437,5 @@ bool cleanKey(CtxPtr ctx, const Value& key) {
   return sensitiveKey(cleanConfig(ctx), key);
 }
 
-// Whether a named value is a secret: by its name, or by a registered value it
-// holds. Answered with clean off too: a redirect asks, not a diagnostic.
-bool cleanSecret(CtxPtr ctx, const Value& key, const std::string& value) {
-  const Value cfg = cleanConfig(ctx);
-  if (sensitiveKey(cfg, key)) return true;
-  const std::vector<std::string> known = cleanStrings(cleanValues(cfg));
-  return std::any_of(known.begin(), known.end(), [&value](const std::string& form) {
-    return !form.empty() && std::string::npos != value.find(form);
-  });
-}
-
 }  // namespace util
 }  // namespace sdk

@@ -20,7 +20,6 @@ require(Cwd::abs_path("$__dir/base_feature.pm"));
 require(Cwd::abs_path("$__dir/../utility/media.pm"));
 require(Cwd::abs_path("$__dir/../utility/plain.pm"));
 require(Cwd::abs_path("$__dir/../utility/transfer.pm"));
-require(Cwd::abs_path("$__dir/../utility/origin.pm"));
 
 package ProjectNameCacheFeature;
 
@@ -61,11 +60,8 @@ sub init {
   my $utility = $ctx->{utility};
   my $inner = $utility->{fetcher};
 
-  # A request to another origin is not the API's to keep.
   $utility->{fetcher} = sub {
     my ($fctx, $fullurl, $fetchdef) = @_;
-    return $inner->($fctx, $fullurl, $fetchdef)
-      if defined ProjectNameUtilities::bare_of($fctx, $fullurl, $fetchdef);
     return $feature->through($fctx, $fullurl, $fetchdef, $inner);
   };
   return;
@@ -306,7 +302,6 @@ sub _snapshot {
     'statusText' => $res->{statusText},
     'headers' => Voxgig::Struct::ismap($res->{headers}) ? { %{ $res->{headers} } } : {},
     'text' => defined $body && !ref $body ? $body : undef,
-    'url' => $res->{url},
     'empty' => !ProjectNameUtilities::has_body($res),
     'valued' => 0,
     'data' => undef,
@@ -355,8 +350,6 @@ sub _replay {
     'body' => $body,
     'json' => sub { $data },
     'headers' => { %{ $snapshot->{headers} } },
-    # Where the answer came from, which the cost feature checks before it reads a price.
-    defined $snapshot->{url} && !ref $snapshot->{url} ? ('url' => $snapshot->{url}) : (),
   };
 }
 

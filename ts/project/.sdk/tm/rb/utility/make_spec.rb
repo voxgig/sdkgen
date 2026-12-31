@@ -5,7 +5,6 @@ require_relative 'prepare_method'
 require_relative 'media'
 require_relative 'option'
 require_relative 'prepare_headers'
-require_relative 'origin'
 require_relative '../core/spec'
 module ProjectNameUtilities
   # @param ctx [ProjectNameContext]
@@ -22,8 +21,7 @@ module ProjectNameUtilities
     point = ctx.point
     utility = ctx.utility
 
-    base, err = ProjectNameUtilities.spec_base(ctx)
-    return nil, err unless err.nil?
+    base = ProjectNameUtilities.option(ctx, OPTION["base"]) || ""
     prefix = ProjectNameUtilities.option(ctx, OPTION["path.prefix"]) || ""
     suffix = ProjectNameUtilities.option(ctx, OPTION["path.suffix"]) || ""
 
@@ -99,25 +97,4 @@ module ProjectNameUtilities
     ctx.spec = spec
     return spec, nil
   }
-
-  # An operation that declares servers goes to the first, unless the caller
-  # gave a base; any other goes to the client's base.
-  # @param ctx [ProjectNameContext]
-  # @return [Array(Object, nil), Array(nil, ProjectNameError)]
-  def self.spec_base(ctx)
-    servers = ProjectNameStruct.getprop(ctx.point, "servers")
-    server = servers.is_a?(Array) ? servers[0] : nil
-    derived = option(ctx, DERIVED["server"])
-    if server.nil? || (derived.is_a?(Hash) ? derived["base"] : nil) != false
-      return option(ctx, OPTION["base"]) || "", nil
-    end
-    filled = server_url(ctx, server)
-    unless filled["missing"].empty?
-      declared = server["template"].is_a?(String) && !server["template"].empty? ? server["template"] : server["url"]
-      return nil, ctx.make_error("server_var_required", "The server variable '#{filled["missing"][0]}' " \
-        "is required: operation \"#{ctx.op.name}\" is sent to #{declared}, which has no default for it. " \
-        "Pass it in the SDK option #{(OPTION["server.variable"] || {})["path"] || "server.variable"}.")
-    end
-    [filled["url"], nil]
-  end
 end

@@ -30,7 +30,7 @@ jsSchema()
 const KEY = 'APIKEY-canary-k4f8w2'
 const BEARER = 'BEARER-canary-b7d2x5'
 const REFRESH = 'REFRESH-canary-r3n6y8'
-const REFRESHED = 'REFRESHED-canary-t9q1z4'
+const BOUGHT = 'BOUGHT-canary-t9q1z4'
 const OPT = 'OPTION-canary-o5h3j7'
 const COOKIE = 'COOKIE-canary-c2m8l6'
 const HSECRET = 'HMAC-secret-s6v4p9'
@@ -38,7 +38,7 @@ const STATED = 'STATED-canary-l1k5m3'
 
 const HMAC_SCHEME = { ...PAYCONEX_SCHEME, hmac: { ...PAYCONEX_FORMAT, header: 'x-hmac' } }
 
-// The scheme a refreshed token goes to, beside the one that signs.
+// The scheme a bought token goes to, beside the one that signs.
 const BEARER_TOKEN = {
   name: 'bearer', kind: 'bearer', slot: { token: 'token' }, credential: ['token'],
   auth: { in: 'header', name: 'Authorization', prefix: 'Bearer' },
@@ -145,8 +145,7 @@ function stack(lang: Lang, spec: {
   // The constructor's check of a bare request sits in front of the transport.
   const utility: any = {
     struct, fetcher: mods.bareGuard(spec.base || mods.fetcher),
-    clean: cleanmod.clean, cleanAdd: cleanmod.cleanAdd, cleanAddCall: cleanmod.cleanAddCall,
-    cleanSecret: cleanmod.cleanSecret,
+    clean: cleanmod.clean, cleanAdd: cleanmod.cleanAdd, cleanSecret: cleanmod.cleanSecret,
   }
   const cleancfg = cleanmod.makeCleanConfig({ ...CLEAN_DEFAULTS })
   const client: any = {
@@ -202,7 +201,7 @@ function at(where: string): Arrival[] {
 
 // Every canary a request to another origin must not carry, wherever it hides.
 function canaries(): string[] {
-  return [KEY, BEARER, REFRESH, REFRESHED, OPT, COOKIE, HSECRET, ...signatures]
+  return [KEY, BEARER, REFRESH, BOUGHT, OPT, COOKIE, HSECRET, ...signatures]
 }
 
 function leaked(arrival: Arrival): string[] {
@@ -218,10 +217,10 @@ function route(where: string, full: string, headers: any): [number, Record<strin
   if ('api' === where) {
     if ('/token' === url) {
       tokens++
-      return [200, json, JSON.stringify({ access_token: REFRESHED })]
+      return [200, json, JSON.stringify({ access_token: BOUGHT })]
     }
     if ('/guarded' === url) {
-      return 'Bearer ' + REFRESHED === headers.authorization ? [200, json, '{"ok":true}'] : [403, json, '{}']
+      return 'Bearer ' + BOUGHT === headers.authorization ? [200, json, '{"ok":true}'] : [403, json, '{}']
     }
     if ('/up' === url) {
       return [307, { location: declared + '/landed' }, '']
@@ -231,9 +230,6 @@ function route(where: string, full: string, headers: any): [number, Record<strin
     }
     if ('/away-back' === url) {
       return [307, { location: otherhost + '/back' }, '']
-    }
-    if ('/planet/denied' === url) {
-      return [403, json, '{"title":"Denied"}']
     }
     if ('/planet/declared' === url) {
       return [307, { location: declared + '/planet/landed' }, '']
@@ -354,37 +350,6 @@ describe('otherorigin: a point carries the servers it declares into the config',
 })
 
 
-// apidef records the links to a file that an answer hands out in a point's `bn`.
-describe('otherorigin: a point carries the links its answer hands out into the config', () => {
-  const audio = { url: 'url', slot: 'audio', dir: 'read', expires: 'expires_at', origins: ['https://files.example.test'] }
-  const upload = { url: 'upload.url', slot: 'audio', dir: 'write', fields: 'upload.fields', digest: 'upload.sha256' }
-
-  const linkModel = (...links: any[]): any => {
-    const model = serverModel()
-    const file = model.main.kit.entity.file
-    const [point] = file.op.create.points
-    file.op.create.points = links.map((link) => ({ ...point, ...(undefined === link ? {} : { bn: { max: 9, link } }) }))
-    file.op.load = { name: 'load', points: [{ ...point, m: 'GET', a: false, bn: { link: [{ ...audio, url: 'off' }] } }] }
-    return model
-  }
-
-  test('each link, as the model states it, and the entity names where its answers hold one', () => {
-    const def = configDefinition(linkModel([audio, upload], [{ ...audio, url: 'header:location' }, audio])).def.entity.file
-    assert.deepEqual(def.op.create.points.map((point: any) => point.links),
-      [[audio, upload], [{ ...audio, url: 'header:location' }, audio]])
-    assert.deepEqual(def.links, ['header:location', 'upload.url', 'url'])
-  })
-
-  test('a point and an entity without a link hold no links key', () => {
-    for (const link of [undefined, [], [{ slot: 'audio', dir: 'read' }], 'url']) {
-      const def = configDefinition(linkModel(link)).def.entity.file
-      assert.equal('links' in def.op.create.points[0], false, JSON.stringify(link))
-      assert.equal('links' in def, false, JSON.stringify(link))
-    }
-  })
-})
-
-
 describe('otherorigin: apiOrigin', () => {
   for (const lang of LANGS) {
     test(lang + ': the client\'s base origin, by scheme, host and port exactly', () => {
@@ -439,24 +404,6 @@ describe('otherorigin: apiOrigin', () => {
       bctx.out.direct = { path: otherhost + '/direct', query: {} }
       assert.equal(based.core.apiOrigin(bctx, otherhost + '/elsewhere'), false)
     })
-
-    test(lang + ': the tls trust holds at the API\'s origins, and where a request that is not bare began', () => {
-      const s = stack(lang, { options: { base: 'https://api.example.test' } })
-      const [api, files, moved] = ['https://api.example.test/x', 'https://files.example.test/f',
-        'https://eu.example.test/x']
-      const bare = s.core.markBare(files, { headers: {} })
-      const link = { transfer: { link: { origins: ['https://files.example.test'] } } }
-      const holds = (url: string, first: string, def: any = {}, point?: any) =>
-        s.core.trustHolds(s.ctx(point), url, first, def)
-      assert.deepEqual([
-        holds(api, api), holds(files, api), holds('http://api.example.test/x', api),
-        // A chain that comes back, and a server that the operation declares.
-        holds(api, files), holds(files, api, {}, { servers: [{ url: 'https://files.example.test' }] }),
-        // A request that a feature sent elsewhere, credentials and all.
-        holds(moved, moved), holds(files, moved),
-        holds(files, files, bare), holds(api, files, bare), holds(files, files, { ...bare, ...link }),
-      ], [true, false, false, true, true, true, false, false, true, true])
-    })
   }
 })
 
@@ -496,10 +443,6 @@ describe('otherorigin: a server a point declares, as the client reaches it', () 
       const s = stack(lang, { options: { base: 'https://api.example.test/v2/' } })
       assert.equal(s.core.serverUrl(s.ctx(), { url: '/upload' }).url, 'https://api.example.test/upload')
       assert.equal(s.core.serverUrl(s.ctx(), { url: 'upload' }).url, 'https://api.example.test/v2/upload')
-      assert.equal(s.core.serverUrl(s.ctx(), { url: '/open?next=https://files.example.test/a' }).url,
-        'https://api.example.test/open?next=https://files.example.test/a')
-      const bare = stack(lang, { options: { base: 'https://api.example.test/v2' } })
-      assert.equal(bare.core.serverUrl(bare.ctx(), { url: '?version=2' }).url, 'https://api.example.test/v2?version=2')
     })
 
     test(lang + ': a variable that opens the URL is its origin, given https:// where its value names no scheme', () => {
@@ -557,10 +500,10 @@ describe('otherorigin: a bare request', () => {
       })
     }
 
-    test(lang + ': the API itself is sent every credential, and a 403 there refreshes a token', async () => {
+    test(lang + ': the API itself is sent every credential, and a 403 there buys a token', async () => {
       arrivals.length = 0
       const s = signed()
-      // The chain refreshes the scheme's first token as it resolves.
+      // The chain buys the scheme's first token as it resolves.
       await s.feature('secrets').resolve()
       tokens = 0
       const res = await s.utility.fetcher(s.ctx(), apibase + '/guarded', { method: 'GET', headers: apiHeaders() })
@@ -568,14 +511,14 @@ describe('otherorigin: a bare request', () => {
       assert.equal(tokens, 1)
       const guarded = at('api').filter((a) => '/guarded' === a.url)
       assert.equal(guarded.length, 2)
-      assert.equal(guarded[1].headers.authorization, 'Bearer ' + REFRESHED)
+      assert.equal(guarded[1].headers.authorization, 'Bearer ' + BOUGHT)
       for (const a of guarded) {
         assert.ok(null != a.headers['x-hmac'], 'the API was not sent a signature')
         assert.equal(a.headers['x-opt'], OPT)
       }
     })
 
-    test(lang + ': another origin is sent no credential, and its 403 refreshes nothing', async () => {
+    test(lang + ': another origin is sent no credential, and its 403 buys nothing', async () => {
       arrivals.length = 0
       const s = signed()
       await s.feature('secrets').resolve()
@@ -592,7 +535,7 @@ describe('otherorigin: a bare request', () => {
           { method, headers: STATED_HEADERS(), ...('PUT' === method ? { body: 'BYTES' } : {}) })
         assert.equal(res.status, status, method + ' ' + path)
       }
-      assert.equal(tokens, 0, 'a refusal from another origin refreshed a token')
+      assert.equal(tokens, 0, 'a refusal from another origin bought a token')
       assert.equal(s.client._hmac.signed, count, 'a request to another origin was signed')
       assert.equal(at('api').length, 0)
       assert.equal(at('other').length, 4)
@@ -604,7 +547,7 @@ describe('otherorigin: a bare request', () => {
       }
     })
 
-    test(lang + ': a credential the link states is sent as stated, and masked for its call alone', async () => {
+    test(lang + ': a credential the link states is sent as stated, and masked from then on', async () => {
       arrivals.length = 0
       const s = stack(lang, { features: [{ name: 'hmac' }] })
       const ctx = s.ctx()
@@ -618,8 +561,6 @@ describe('otherorigin: a bare request', () => {
       assert.equal(at('other')[0].headers['x-hmac'], undefined)
       assert.equal(s.clean.cleanSecret(ctx, 'x-note', 'Token ' + STATED), true)
       assert.ok(!JSON.stringify(s.clean.clean(ctx, { note: 'the token is ' + STATED })).includes(STATED))
-      assert.equal(s.clean.cleanSecret(s.ctx(), 'x-note', 'Token ' + STATED), false)
-      assert.deepEqual(ctx.cleancfg.values.filter((v: string) => v.includes(STATED)), [])
     })
 
     test(lang + ': a bare request that is redirected is never signed, and its credential stays on its origin',
@@ -709,7 +650,7 @@ describe('otherorigin: a bare request', () => {
         { method: 'GET', headers: { range: 'bytes=0-9' } })
       assert.equal(res.status, 401)
       assert.equal(s.client._hmac.signed, 0, 'a request to another origin was signed')
-      assert.equal(tokens, 0, 'a refusal from another origin refreshed a token')
+      assert.equal(tokens, 0, 'a refusal from another origin bought a token')
       assert.equal(at('other').length, 1)
       assert.deepEqual(leaked(at('other')[0]), [])
       assert.equal(at('other')[0].headers.range, 'bytes=0-9')
@@ -722,46 +663,6 @@ describe('otherorigin: a bare request', () => {
       assert.equal(refused.code, 'binary_link_refused')
       assert.ok(refused.message.includes('authorization') && !refused.message.includes(BEARER), refused.message)
       assert.equal(arrivals.length, 0, 'a refused request was sent')
-    })
-
-    test(lang + ': a wrapper that rebuilds a bare request and moves it fails it', async () => {
-      const moves: [string, (url: string) => string][] = [
-        ['adds a query', (url) => url + '?added=1'],
-        ['another host', () => otherhost + '/moved'],
-      ]
-      const features = [
-        { name: 'hmac' },
-        { name: 'secrets', options: { exchange: { active: true, url: apibase + '/token', statuses: [401, 403] } } },
-      ]
-      for (const [label, move] of moves) {
-        for (const added of [{}, { authorization: 'Bearer ' + BEARER }] as Record<string, string>[]) {
-          arrivals.length = 0
-          tokens = 0
-          const wrap = (inner: any) => async (ctx: any, url: string, def: any) =>
-            inner(ctx, move(url), { method: def.method, headers: { ...def.headers, ...added } })
-          const s = stack(lang, { features, wrap, set: credentialSet(HMAC_SCHEME, BEARER_TOKEN) })
-          const res: any = await s.core.bareRequest(s.ctx(), declared + '/landed', { method: 'GET' })
-          assert.equal(res instanceof Error, true, label + ': not refused')
-          assert.equal(res.code, 'binary_link_refused', label)
-          assert.ok(res.message.includes('URL') && !res.message.includes(BEARER), res.message)
-          assert.equal(s.client._hmac.signed, 0, label + ': a request to another origin was signed')
-          assert.equal(arrivals.length, 0, label + ': a refused request was sent')
-        }
-      }
-    })
-
-    test(lang + ': a request to the API beside a bare one of the same call is the API\'s', async () => {
-      arrivals.length = 0
-      const wrap = (inner: any) => async (ctx: any, url: string, def: any) => {
-        const own = await inner(ctx, apibase + '/ok', { method: 'GET', headers: {} })
-        assert.equal(own.status, 200, own?.message)
-        return inner(ctx, url, def)
-      }
-      const s = stack(lang, { features: [{ name: 'hmac' }], wrap })
-      const res: any = await s.core.bareRequest(s.ctx(), declared + '/landed', { method: 'GET' })
-      assert.equal(res.status, 200, res?.message)
-      assert.deepEqual(arrivals.map((a) => a.origin + a.url + (null == a.headers['x-hmac'] ? '' : ' signed')),
-        [apibase + '/ok signed', declared + '/landed'])
     })
 
     test(lang + ': cost, ratelimit and cache leave a bare request out of what they count', async () => {
@@ -999,152 +900,6 @@ describe('otherorigin: the redirect loop asks apiOrigin', () => {
 })
 
 
-// A handle call by a link sends the request that asks for the link and, within
-// the same call, the request at the link's URL, the leg.
-describe('otherorigin: the requests of a call by a link', () => {
-  const DAY = 86400000
-
-  for (const lang of LANGS) {
-    const linked = (s: Stack, link: any, over: any = {}): any => {
-      const ctx = s.ctx()
-      ctx.ctrl.transfer = { via: 'link', leg: true, direction: 'read', link, ...over }
-      return ctx
-    }
-
-    test(lang + ': an attempt the timeout gave up on is still bare when a wrapper rebuilds it late', async () => {
-      arrivals.length = 0
-      const s = stack(lang, { features: [{ name: 'hmac' }] })
-      const signer = s.utility.fetcher
-      const late: Promise<any>[] = []
-      s.utility.fetcher = (ctx: any, url: string, def: any) => {
-        const sent = new Promise((resolve) => setTimeout(resolve, 60))
-          .then(() => signer(ctx, url, { method: def.method, headers: { ...def.headers } }))
-        late.push(sent)
-        return sent
-      }
-      const timeout = new (featureClass(lang, 'timeout'))()
-      timeout.init(s.rootctx, { active: true, ms: 5 })
-      const ctx = s.ctx()
-      const res: any = await s.core.bareRequest(ctx, declared + '/landed', { method: 'GET', headers: { range: 'bytes=0-9' } })
-      assert.equal(res.code, 'timeout')
-      assert.deepEqual(ctx.out.bare, [])
-      assert.equal(at('other').length, 0)
-      await Promise.all(late)
-      assert.equal(at('other').length, 1)
-      assert.deepEqual(leaked(at('other')[0]), [])
-      assert.equal(s.client._hmac.signed, 0, 'a request to another origin was signed')
-      assert.equal(at('other')[0].headers.range, 'bytes=0-9')
-    })
-
-    test(lang + ': a rebuilt request is held to the latest bare one for its URL', async () => {
-      const wrap = (inner: any) => async (ctx: any, url: string, def: any) =>
-        inner(ctx, url, { method: def.method, headers: { ...def.headers } })
-      arrivals.length = 0
-      const s = stack(lang, { wrap })
-      const ctx = s.ctx()
-      for (const headers of [{}, { range: 'bytes=4-', 'if-range': '"v1"' }]) {
-        const res: any = await s.core.bareRequest(ctx, declared + '/landed', { method: 'GET', headers })
-        assert.equal(res.status, 200, res?.message)
-      }
-      assert.deepEqual(at('other').map((a) => a.headers.range), [undefined, 'bytes=4-'])
-    })
-
-    test(lang + ': after a bare leg, one to an origin only the link declares is the API\'s', async () => {
-      const send = async (s: Stack, ctx: any): Promise<any> =>
-        s.utility.fetcher(ctx, declared + '/landed', { method: 'GET', headers: apiHeaders(), transfer: ctx.ctrl.transfer })
-      arrivals.length = 0
-      const s = stack(lang, { features: [{ name: 'hmac' }] })
-      const ctx = linked(s, { origins: [declared] })
-      const first: any = await s.core.bareRequest(ctx, otherhost + '/denied', { method: 'GET' })
-      assert.equal(first.status, 403)
-      const second = await send(s, ctx)
-      assert.equal(second.status, 200, second?.message)
-      assert.deepEqual(at('other').map((a) => a.origin + ' ' + (null == a.headers['x-hmac'] ? '-' : 'signed')),
-        [otherhost + ' -', declared + ' signed'])
-
-      arrivals.length = 0
-      const t = stack(lang, { features: [{ name: 'hmac' }] })
-      const undeclared = linked(t, {})
-      await t.core.bareRequest(undeclared, otherhost + '/denied', { method: 'GET' })
-      const refused = await send(t, undeclared)
-      assert.equal(refused.code, 'binary_link_refused')
-      assert.deepEqual(at('other').map((a) => a.origin), [otherhost])
-    })
-
-    test(lang + ': a redirect of a leg keeps the credential between the API\'s origins and the link\'s', async () => {
-      const cases: [any, string | undefined][] = [
-        [{ origins: [declared] }, 'Bearer ' + BEARER], [{ origins: [otherhost] }, undefined], [{}, undefined]]
-      for (const [link, sent] of cases) {
-        arrivals.length = 0
-        const s = stack(lang)
-        const ctx = linked(s, link)
-        const res: any = await s.core.fetcher(ctx, declared + '/back',
-          { method: 'GET', headers: apiHeaders(), transfer: ctx.ctrl.transfer })
-        assert.equal(res.status, 200, res?.message)
-        assert.deepEqual(at('api').map((a) => a.url), ['/home'])
-        assert.equal(at('api')[0].headers.authorization, sent, JSON.stringify(link))
-      }
-    })
-
-    test(lang + ': the request for a link is no file transfer, also once a wrapper has rebuilt it', async () => {
-      const { transferOf, transferMoved } = utilityModule(lang, 'TransferUtility')
-      const s = stack(lang)
-      const asking = linked(s, undefined, { leg: false, slot: 'audio', count: 4 })
-      assert.equal(transferOf(asking), undefined)
-      assert.equal(transferOf(asking, { method: 'POST' }), undefined)
-      assert.deepEqual(transferMoved(asking), { slot: 'audio', direction: 'read', via: 'link', bytes: 4 })
-      const leg = linked(s, {}, { slot: 'audio' })
-      assert.equal(transferOf(leg, { method: 'GET' }), leg.ctrl.transfer)
-      const direct = s.ctx()
-      direct.ctrl.transfer = { direction: 'read', slot: 'audio', count: 4 }
-      assert.equal(transferOf(direct), direct.ctrl.transfer)
-      assert.deepEqual(transferMoved(direct), { slot: 'audio', direction: 'read', bytes: 4 })
-
-      // Without a transfer the deadline of the timeout feature holds the request.
-      const slow = async () => new Promise((resolve) => setTimeout(() => resolve(new Response('{}')), DAY).unref())
-      const t = stack(lang, { base: slow, features: [{ name: 'timeout', options: { ms: 10 } }] })
-      const res: any = await t.utility.fetcher(linked(t, undefined, { leg: false }), apibase + '/ok', { method: 'GET' })
-      assert.equal(res.code, 'timeout')
-    })
-
-    test(lang + ': where a link may lead a file transfer', () => {
-      const { linkRefusal } = utilityModule(lang, 'TransferUtility')
-      const why = (hosts: string[], from: string | undefined, to: string): string | undefined =>
-        linkRefusal(stack(lang, { options: { feature: { binary: { hosts } } } }).ctx(),
-          null == from ? undefined : new URL(from), new URL(to))
-      const API = 'https://api.example.test/v1/link'
-      const LOCAL = 'http://127.0.0.1:8080/link'
-      const passes: [string[], string | undefined, string][] = [
-        [[], API, 'https://api.example.test/file'], [[], API, 'https://files.example.test/f?sig=1'],
-        [[], LOCAL, 'http://127.0.0.1:8080/file'], [[], LOCAL, 'http://localhost:9000/file'],
-        [[], undefined, 'https://files.example.test/f'], [['files.example.test'], API, 'https://files.example.test/f'],
-        [['files.example.test'], API, 'https://api.example.test/file'],
-        [['minio.example.test'], 'http://api.example.test/link', 'http://minio.example.test/f'],
-        [['minio.example.test:9000'], 'http://api.example.test/link', 'http://minio.example.test:9000/f'],
-      ]
-      for (const [hosts, from, to] of passes) {
-        assert.equal(why(hosts, from, to), undefined, from + ' -> ' + to + ' ' + hosts)
-      }
-      const refused: [string[], string | undefined, string, RegExp][] = [
-        [[], API, 'ftp://files.example.test/f', /leaves http and https/],
-        [[], API, 'file:///etc/passwd', /leaves http and https/],
-        [[], API, 'http://api.example.test/file', /leaves https for http/],
-        [['files.example.test'], API, 'http://files.example.test/f', /leaves https for http/],
-        [[], 'http://api.example.test/link', 'http://files.example.test/f', /only over https/],
-        [[], LOCAL, 'http://files.example.test/f', /only over https/],
-        [[], undefined, 'http://127.0.0.1/f', /only over https/],
-        [[], API, 'https://user@files.example.test/f', /user name or a password/],
-        [[], API, 'https://user:pw@api.example.test/f', /user name or a password/],
-        [['files.example.test'], API, 'https://other.example.test/f', /hosts option/],
-      ]
-      for (const [hosts, from, to, reason] of refused) {
-        assert.match(String(why(hosts, from, to)), reason, from + ' -> ' + to + ' ' + hosts)
-      }
-    })
-  }
-})
-
-
 // The existing paths to another origin, through a client generated and
 // loaded as a consumer's is: an absolute URL given to direct(), and a
 // redirect an operation is answered with.
@@ -1195,27 +950,6 @@ describe('otherorigin: what a generated client sends to another origin', () => {
       assert.equal(at('other').length, 0)
       assert.deepEqual(at('api').map((a) => a.url), ['/' + otherhost.replace('//', '/') + '/direct'])
     })
-
-    test(lang + ': a call goes on from its answer where its transfer says how, and fails with what that reports',
-      async () => {
-        const client = new SDK[lang]({ token: BEARER, base: apibase, headers: headers() })
-        const seen: any[] = []
-        const load = (id: string, then: (ctx: any) => any) => client.Planet().load({ id }, { transfer: {
-          via: 'link', answered: async (ctx: any) => {
-            await new Promise((resolve) => setTimeout(resolve, 5))
-            seen.push([id, ctx.result.status, ctx.result.ok, ctx.result.body])
-            await then(ctx)
-          } } })
-        const planet = await load('plain', () => undefined)
-        assert.equal(planet.data().ok, true)
-        assert.deepEqual(seen, [['plain', 200, false, { ok: true }]])
-        await assert.rejects(load('reported', (ctx) => {
-          ctx.result.err = ctx.error('leg_failed', 'the leg failed')
-        }), (err: any) => 'leg_failed' === err.code)
-        await assert.rejects(load('thrown', () => { throw new Error('the leg threw') }), /the leg threw/)
-        await assert.rejects(load('denied', () => undefined), (err: any) => 403 === err.status)
-        assert.deepEqual(seen.map(([id]) => id), ['plain', 'reported', 'thrown'])
-      })
 
     test(lang + ': an operation redirected to its point\'s declared server carries the credential', async () => {
       arrivals.length = 0

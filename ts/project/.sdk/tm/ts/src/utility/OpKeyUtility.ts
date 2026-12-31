@@ -11,41 +11,24 @@ function opAction(ctx: Context): string | undefined {
 }
 
 
-type Filed = { op: string, action?: string }
-
-
-function opCalled(ctx: Context): Filed {
-  return { op: ctx?.op?.name || '_', action: opAction(ctx) }
-}
-
-
-// A file that a link moves is filed as its slot's own operation.
-function opFiled(ctx: Context): Filed {
-  const filed = ctx?.transfer?.filed
-  return null == filed?.op ? opCalled(ctx) : { op: filed.op, action: filed.action || undefined }
-}
-
-
-function opsHeld(ctx: Context): Filed[] {
-  return [opCalled(ctx), opFiled(ctx)]
-}
-
-
 // The keys an operation is looked up and filed by, most specific first:
 // `<entity>.<op>:<action>`, `<entity>.<op>`, `<op>`, `*`.
-function opKeys(ctx: Context, { op, action }: Filed = opCalled(ctx)): string[] {
-  const base = (ctx?.op?.entity || ctx?.entity?.name || '_') + '.' + op
-  return null == action ? [base, op, '*'] : [base + ':' + action, base, op, '*']
+function opKeys(ctx: Context): string[] {
+  const op = ctx?.op || {}
+  const name = op.name || '_'
+  const base = (op.entity || ctx?.entity?.name || '_') + '.' + name
+  const action = opAction(ctx)
+  return null == action ? [base, name, '*'] : [base + ':' + action, base, name, '*']
 }
+
 
 
 // The name a call is filed under for a consumer to read: its first key, with
 // the caller's action cleaned as the field `action` of a record, so a key name
 // masks it as well as a registered value.
 function opFileKey(ctx: Context): string {
-  const filed = opFiled(ctx)
-  const { action } = filed
-  const keys = opKeys(ctx, filed)
+  const action = opAction(ctx)
+  const keys = opKeys(ctx)
   if (null == action) {
     return keys[0]
   }
@@ -56,8 +39,6 @@ function opFileKey(ctx: Context): string {
 
 export {
   opAction,
-  opFiled,
   opFileKey,
   opKeys,
-  opsHeld,
 }

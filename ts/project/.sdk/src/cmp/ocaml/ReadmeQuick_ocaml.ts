@@ -18,7 +18,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
 
-  const exampleEntity = entity[fact(model.main[KIT], 'quick').readme.entity]
+  const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
 
   // Find a nested entity if available: one with a parent chain, an active load
   // op, and a required non-id load param to demonstrate (the parent key).

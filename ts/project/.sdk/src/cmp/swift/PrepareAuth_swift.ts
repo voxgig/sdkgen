@@ -226,7 +226,7 @@ func prepareAuthUtil(_ ctx: Context) throws -> Spec {
     let placed = placement(ctx, scheme, lone)
     guard !signs, let cred = schemeCredential(ctx, scheme), !cred.isEmpty else {
       lacking.append(scheme)
-      // A token is refreshed by the secrets feature where the caller holds none.
+      // A token is bought by the secrets feature where the caller holds none.
       if nil == feature && (signs || "secrets" == gp(scheme, "feature").asString) {
         feature = signs ? "hmac" : "secrets"
       }

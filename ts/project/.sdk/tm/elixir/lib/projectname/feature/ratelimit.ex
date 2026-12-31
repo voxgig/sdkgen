@@ -10,7 +10,6 @@
 defmodule ProjectName.Feature.Ratelimit do
   alias Voxgig.Struct, as: S
   alias ProjectName.Feature, as: F
-  alias ProjectName.Origin
 
   def new do
     f = F.base("ratelimit")
@@ -31,11 +30,8 @@ defmodule ProjectName.Feature.Ratelimit do
       utility = S.getprop(ctx, "utility")
       inner = S.getprop(utility, "fetcher")
 
-      # A request to another origin is not the API's to pace.
       S.setprop(utility, "fetcher", fn fctx, url, fd ->
-        if Origin.bare_of(fctx, url, fd) == nil and acquire(f, fd),
-          do: F.aborted(fctx),
-          else: inner.(fctx, url, fd)
+        if acquire(f, fd), do: F.aborted(fctx), else: inner.(fctx, url, fd)
       end)
     end
 

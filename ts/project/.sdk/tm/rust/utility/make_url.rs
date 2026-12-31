@@ -3,7 +3,7 @@ use std::rc::Rc;
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{getp, setp};
-use crate::utility::binary::{deep_pairs, entries, is_flat, wire_text};
+use crate::utility::binary::wire_text;
 use crate::utility::prepare_headers::copied;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
@@ -107,9 +107,9 @@ pub fn make_url_util(ctx: &Rc<Context>) -> Result<String, ProjectNameError> {
         for (key, val) in entries {
             let sent = simple_items(&val);
             if !sent.is_empty() {
-                // A whole . or .. in the route is a dot segment, which moves the request to another one.
+                // A whole . or .. is a dot segment, which moves the request to another route.
                 let text = sent.join(",");
-                if url.contains(&format!("{{{}}}", key)) && (text == "." || text == "..") {
+                if text == "." || text == ".." {
                     return Err(ctx.make_error(
                         "url_param_invalid",
                         &format!("URL path parameter {} cannot be \"{}\".", key, text),
@@ -154,9 +154,7 @@ pub fn make_url_util(ctx: &Rc<Context>) -> Result<String, ProjectNameError> {
             .collect();
         for (key, val) in entries {
             if !val.is_noval() && !val.is_null() {
-                // A name that a followed link repeats goes out as the link has it.
-                let declared = if followed { &Value::Noval } else { &point };
-                for pair in query_pairs(declared, &key, &val) {
+                for pair in query_pairs(&point, &key, &val) {
                     url.push_str(qsep);
                     url.push_str(&pair);
                     qsep = "&";
@@ -212,21 +210,14 @@ fn esc_val(val: &Value) -> String {
     vs::esc_url(&Value::Str(wire_text(val)))
 }
 
-// What a name of a deepObject's map holds: a list of plain values is one text,
-// with commas, and a null an empty one.
-fn deep_held(val: &Value) -> Value {
-    if val.is_nullish() {
-        return Value::str("");
-    }
-    if !is_flat(val) {
-        return val.clone();
-    }
-    let texts = simple_items(val);
-    if texts.is_empty() { Value::Noval } else { Value::str(texts.join(",")) }
+// Whether a value is a list that holds no list or map.
+fn is_flat(val: &Value) -> bool {
+    matches!(val, Value::List(list) if !list.borrow().iter().any(vs::is_node))
 }
 
 // A query value as its parameter's style and explode send it, where OpenAPI's
-// default is form and exploded. An empty list or map sends nothing.
+// default is form and exploded. An empty list or map sends nothing. A list in a
+// deepObject's map goes out as its items, unless one of them is a list or a map.
 fn query_pairs(point: &Value, key: &str, val: &Value) -> Vec<String> {
     let is_list = vs::is_list(val);
     let is_map = vs::is_map(val);
@@ -251,21 +242,33 @@ fn query_pairs(point: &Value, key: &str, val: &Value) -> Vec<String> {
         Value::Bool(explode) => explode,
         _ => "form" == style,
     };
-    let mut held = entries(val);
-    if is_map {
-        held.sort_by(|a, b| a.0.cmp(&b.0));
-    }
-    if "deepObject" == style {
-        let sent: Vec<(String, Value)> = match is_list {
-            true => deep_pairs(key, val),
-            false => held.iter().flat_map(|(k, v)| deep_pairs(&format!("{key}[{k}]"), &deep_held(v))).collect(),
-        };
-        return sent.iter().map(|(name, v)| format!("{}={}", esc_key(name), esc_val(v))).collect();
-    }
+    let entries: Vec<Value> = match vs::items(val) {
+        Value::List(list) => list.borrow().clone(),
+        _ => Vec::new(),
+    };
     let mut pairs = Vec::new();
     let mut parts = Vec::new();
-    for (k, v) in held {
-        if explode {
+    for entry in entries {
+        let (k, v) = match &entry {
+            Value::List(pair) => {
+                let pair = pair.borrow();
+                let k = match pair.first() {
+                    Some(Value::Str(k)) => k.clone(),
+                    _ => String::new(),
+                };
+                (k, pair.get(1).cloned().unwrap_or(Value::Noval))
+            }
+            _ => continue,
+        };
+        if is_map && "deepObject" == style {
+            let texts: Vec<String> = match is_flat(&v) {
+                true => simple_items(&v).iter().map(|text| esc_key(text)).collect(),
+                false => vec![esc_val(&v)],
+            };
+            if !texts.is_empty() {
+                pairs.push(format!("{}={}", esc_key(&format!("{}[{}]", key, k)), texts.join("%2C")));
+            }
+        } else if explode {
             pairs.push(format!("{}={}", esc_key(if is_list { key } else { &k }), esc_val(&v)));
         } else if is_list {
             parts.push(esc_val(&v));

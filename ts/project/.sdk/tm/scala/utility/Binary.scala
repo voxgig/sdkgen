@@ -136,18 +136,6 @@ object Binary {
       "read them with entity." + call + ".bytes().")
   }
 
-  // A value as the pairs that brackets send: a map's under each name, a list's
-  // under [] where every item is plain, else under its position. A null sends nothing.
-  def deepPairs(name: String, value: Object): Seq[(String, Object)] = value match {
-    case null => Seq.empty
-    case _: JMap[_, _] | _: JList[_] =>
-      val flat = Plain.isFlat(value)
-      Plain.namedItems(value).flatMap { case (at, item) =>
-        deepPairs(name + "[" + (if (flat) "" else at) + "]", item)
-      }
-    case _ => Seq(name -> value)
-  }
-
   // The values a form or multipart body carries, in wire order: the fields the
   // model declares, in its order, then any other key of the data, in code point
   // order. A list repeats its field per item, or is one value joined by the
@@ -175,8 +163,6 @@ object Binary {
       val file = java.lang.Boolean.TRUE == field.get("binary")
       value match {
         case null =>
-        case _ if "deepObject" == field.get("style") =>
-          deepPairs(name, value).foreach { case (at, item) => items.add(new BodyItem(at, field, item, file)) }
         case l: JList[_] =>
           val present = l.toArray.toSeq.filter(_ != null)
           field.get("join") match {

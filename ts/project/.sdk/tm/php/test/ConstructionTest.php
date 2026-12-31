@@ -496,22 +496,6 @@ class ConstructionTest extends TestCase
         fwrite(STDERR, "keyless: sent 1 request, no credential\n");
     }
 
-    // What an unauthorized answer says where the first set lacks these options, and
-    // the feature that would place a credential for one of its schemes.
-    private static function unset(array $names): string
-    {
-        $several = 1 < count($names);
-        $listed = $several ? implode(', ', array_slice($names, 0, -1)) . ' and ' . end($names) : $names[0];
-        $said = ': the ' . $listed . ($several ? ' options are' : ' option is') . ' not set';
-        foreach (self::firstSet()['scheme'] ?? [] as $scheme) {
-            if (isset($scheme['feature'])
-                && [] !== array_intersect($names, array_map([self::class, 'idPath'], Runner::slotIds($scheme)))) {
-                return $said . ($several ? ', and' : ' and') . ' the ' . $scheme['feature'] . ' feature is not active';
-            }
-        }
-        return $said;
-    }
-
     // The keyless client's request answered 401, through the steps an operation
     // takes from its point to its response: the error names the options the
     // scheme takes that the client has not set, and only those. With auth
@@ -534,12 +518,14 @@ class ConstructionTest extends TestCase
 
         $bare = 'request: 401: Unauthorized';
         $named = implode(' and ', $needs);
+        $unset = fn (array $names) => ': the ' . implode(' and ', $names)
+            . (1 < count($names) ? ' options are' : ' option is') . ' not set';
         if (0 === count($credential)) {
-            $this->assertSame(0 === count($needs) ? $bare : $bare . self::unset($needs), $answer([]));
+            $this->assertSame(0 === count($needs) ? $bare : $bare . $unset($needs), $answer([]));
             fwrite(STDERR, 'keyless: 401 names ' . (0 === count($needs) ? 'no option' : $named) . "\n");
             if (1 < count($needs)) {
                 $set = array_slice($needs, 1);
-                $this->assertSame($bare . self::unset(array_slice($needs, 0, 1)), $answer(self::holding($set, 'k1')));
+                $this->assertSame($bare . $unset(array_slice($needs, 0, 1)), $answer(self::holding($set, 'k1')));
                 fwrite(STDERR, 'keyless: 401 with ' . implode(' and ', $set) . ' set names ' . $needs[0] . "\n");
             }
         }
@@ -1473,32 +1459,9 @@ class ConstructionTest extends TestCase
         return '' === $prefix ? $value : $prefix . ' ' . $value;
     }
 
-    // Whether both schemes send under one name in one place.
-    private static function alike(array $one, array $two): bool
-    {
-        $at = fn (array $s): string => self::whereOf($s) . ':'
-            . ('header' === self::whereOf($s) ? strtolower(self::nameOf($s)) : self::nameOf($s));
-        return $at($one) === $at($two);
-    }
-
-    // The schemes of a set whose credential goes out: of those alike, the last.
-    private static function sending(array $set): array
-    {
-        return array_filter($set['scheme'], fn (array $x, int $i): bool =>
-            [] === array_filter(array_slice($set['scheme'], $i + 1), fn (array $y): bool => self::alike($x, $y)),
-            ARRAY_FILTER_USE_BOTH);
-    }
-
-    // The schemes of a set that no other scheme of it is alike to.
-    private static function unshared(array $set): array
-    {
-        return array_filter($set['scheme'], fn (array $x): bool =>
-            [] === array_filter($set['scheme'], fn (array $y): bool => $x !== $y && self::alike($x, $y)));
-    }
-
     // With no feature placing it, each scheme of a set of several sends its own
     // options where the API declares it, whether the set is named or chosen by
-    // its values. Of schemes that share a place the last one's credential is there.
+    // its values.
     public function test_construction_a_set_of_several_schemes_places_each_credential_where_its_scheme_declares_it(): void
     {
         $several = array_values(array_filter(self::sets(), fn ($s) => 1 < count($s['scheme'] ?? [])
@@ -1520,7 +1483,7 @@ class ConstructionTest extends TestCase
             }
             foreach ($ways as $options) {
                 $wire = json_decode($this->sent(self::quietly($options)), true);
-                foreach (self::sending($set) as $i => $scheme) {
+                foreach ($set['scheme'] as $i => $scheme) {
                     $value = 'basic' === $scheme['kind']
                         ? base64_encode($own[$i][0] . ':' . $own[$i][1]) : $own[$i][0];
                     $this->assertSame(self::formed($scheme, $value), self::carried($wire, $scheme),
@@ -1555,6 +1518,14 @@ class ConstructionTest extends TestCase
     private static function placers(?array $set): array
     {
         return array_values(array_filter($set['scheme'] ?? [], fn (array $s): bool => 'hmac' !== ($s['kind'] ?? null)));
+    }
+
+    // Whether both schemes send under one name in one place.
+    private static function alike(array $one, array $two): bool
+    {
+        $at = fn (array $s): string => self::whereOf($s) . ':'
+            . ('header' === self::whereOf($s) ? strtolower(self::nameOf($s)) : self::nameOf($s));
+        return $at($one) === $at($two);
     }
 
     // Whether a value that went out as a credential is one the cleaned copies mask.
@@ -1663,14 +1634,14 @@ class ConstructionTest extends TestCase
         fwrite(STDERR, 'call: what a call passed went out ' . $sent . " time(s)\n");
     }
 
-    // In a set of several, what the caller sets stands in for the one scheme it names
+    // In a set of several, what the caller sets stands in for the scheme it names
     // and goes out beside the credentials of the others. Under the first set's
     // name it gives way to another set, and goes out where that one sends nothing.
     public function test_construction_what_a_caller_sets_beside_a_set(): void
     {
         $raw = array_filter(self::sets(), fn ($s) => [] === ($s['credential'] ?? [])
             && [] === array_diff(array_column($s['scheme'] ?? [], 'kind'), ['apikey', 'bearer', 'basic']));
-        $several = array_filter($raw, fn ($s) => 1 < count($s['scheme']) && [] !== self::unshared($s));
+        $several = array_filter($raw, fn ($s) => 1 < count($s['scheme']));
         $first = self::placers(self::firstSet());
         $named = fn (array $x): bool => [] !== array_filter($first, fn ($one) => self::alike($one, $x));
         $others = [] === $first ? [] : array_filter($raw,
@@ -1685,7 +1656,7 @@ class ConstructionTest extends TestCase
         };
         $beside = $dropped = $kept = 0;
         foreach ($several as $set) {
-            foreach (self::unshared($set) as $scheme) {
+            foreach ($set['scheme'] as $scheme) {
                 $rest = array_filter($set['scheme'], fn ($x) => $x !== $scheme);
                 $keys = array_merge(...array_map(fn ($x) => Runner::credential('SETKEY01', null, $x), array_values($rest)));
                 foreach (self::ways($scheme, 'CALLER01') as $way) {
@@ -1717,7 +1688,7 @@ class ConstructionTest extends TestCase
     }
 
     // A set whose scheme needs a feature that is off, the signer or the secrets
-    // feature that refreshes a token the caller does not hold, constructs where the
+    // feature that buys a token the caller does not hold, constructs where the
     // project does not require its credential, and an unauthorized answer names it.
     // What the caller sets under the scheme's name goes out in its place.
     public function test_construction_a_401_names_the_feature_a_set_needs_that_is_off(): void

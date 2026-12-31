@@ -3,20 +3,15 @@
 
 
 // One line per request it reads, so a handshake the client refused leaves
-// none at all. `to` maps a path to the URL it is redirected to.
+// none at all.
 const TLS_SERVER = `
 const https = require('node:https')
 const fs = require('node:fs')
-const [cert, key, log, to] = process.argv.slice(2)
-const away = JSON.parse(to || '{}')
+const [cert, key, log] = process.argv.slice(2)
 fs.writeFileSync(log, '')
 const server = https.createServer({ cert: fs.readFileSync(cert), key: fs.readFileSync(key) },
   (req, res) => {
     fs.appendFileSync(log, req.method + ' ' + req.url + '\\n')
-    if (null != away[req.url]) {
-      res.writeHead(302, { location: away[req.url] })
-      return res.end()
-    }
     res.setHeader('content-type', 'application/json')
     res.end('{"over":"tls"}')
   })

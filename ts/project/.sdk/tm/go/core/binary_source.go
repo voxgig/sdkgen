@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"reflect"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -632,35 +631,6 @@ func isNil(value any) bool {
 	return false
 }
 
-// DeepPair is a name in brackets with its value.
-type DeepPair struct {
-	Name  string
-	Value any
-}
-
-// DeepPairs is a value as the pairs that brackets send: a map's under each name,
-// a list's under [] where every item is plain, else under its position. A nil
-// sends nothing, and a value with a text of its own stays one.
-func DeepPairs(name string, value any) []DeepPair {
-	if isNil(value) {
-		return nil
-	}
-	if !holdsItems(value) {
-		return []DeepPair{{name, value}}
-	}
-	items := vs.Items(value)
-	nested := vs.IsMap(value) || slices.ContainsFunc(items, func(item [2]any) bool { return holdsItems(item[1]) })
-	pairs := []DeepPair{}
-	for _, item := range items {
-		at := ""
-		if nested {
-			at, _ = item[0].(string)
-		}
-		pairs = append(pairs, DeepPairs(name+"["+at+"]", item[1])...)
-	}
-	return pairs
-}
-
 // The values a form or multipart body carries, in wire order: the fields the
 // model declares, in its order, then any other key of the data, in code point
 // order. A list repeats its field per item, or is one value joined by the
@@ -720,11 +690,7 @@ func BodyItems(body any, data any, lifted map[string]any) []BodyItem {
 		if isNil(value) {
 			continue
 		}
-		if "deepObject" == field["style"] {
-			for _, pair := range DeepPairs(name, value) {
-				items = append(items, BodyItem{pair.Name, field, pair.Value, file})
-			}
-		} else if list, ok := listItems(value); ok {
+		if list, ok := listItems(value); ok {
 			join, joined := field["join"].(string)
 			if !file && joined {
 				texts := []string{}

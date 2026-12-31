@@ -3,15 +3,10 @@
 // `tls: { fingerprint, ca }`, and prints `tls-probe: <i> ok` or
 // `tls-probe: <i> failed <reason>`, then `tls-probe: ran <n>`.
 
-// Where `away` is set, the API redirects to another origin, whose certificate is
-// one that only the platform's trust store holds, or the API's own.
-type TlsCase = {
-  base: 'local' | 'other', pin?: 'colon' | 'bare' | 'wrong' | 'malformed', ca?: boolean,
-  away?: 'platform' | 'local', ok: boolean
-}
+type TlsCase = { base: 'local' | 'other', pin?: 'colon' | 'bare' | 'wrong' | 'malformed', ca?: boolean, ok: boolean }
 
-// Right pins in both spellings, a wrong one, the authority, no trust at all, a
-// pinned certificate for another name, a pin that is not hex, and other origins.
+// Right pins in both spellings, a wrong one, the authority, no trust at all,
+// a pinned certificate for another name, and a pin that is not hex.
 const TLS_CASES: TlsCase[] = [
   { base: 'local', pin: 'colon', ok: true },
   { base: 'local', pin: 'bare', ok: true },
@@ -20,10 +15,6 @@ const TLS_CASES: TlsCase[] = [
   { base: 'local', ok: false },
   { base: 'other', pin: 'colon', ok: false },
   { base: 'local', pin: 'malformed', ok: false },
-  { base: 'local', pin: 'colon', away: 'platform', ok: true },
-  { base: 'local', ca: true, away: 'platform', ok: true },
-  { base: 'local', pin: 'colon', away: 'local', ok: false },
-  { base: 'local', ca: true, away: 'local', ok: false },
 ]
 
 type TlsOutcome = { ok: boolean, why: string }

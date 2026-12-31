@@ -291,7 +291,7 @@ pub fn prepare_auth_util(ctx: &Rc<Context>) -> Result<Rc<RefCell<Spec>>, ${spec.
         match credential(ctx, scheme) {
             None => {
                 lacking.push(scheme.clone());
-                // A token is refreshed by the secrets feature where the caller holds none.
+                // A token is bought by the secrets feature where the caller holds none.
                 feature = feature.or(if "secrets" == text(scheme, "feature") { Some("secrets") } else { None });
             }
             Some(cred) => {

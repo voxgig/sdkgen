@@ -56,17 +56,8 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
     val entities: JMap[String, Object] =
       if (entity == null) new LinkedHashMap[String, Object]() else Helpers.toMapAny(Struct.clone(entity))
 
-    val testFetcher: FetcherFn = (fctx, fullurl, fetchdef) => {
-      val out = lock.synchronized(serve(fctx, entities, fetchdef, null))
-      if (out != null) out
-      else {
-        // A body is read only for a record that is there, and outside the lock,
-        // as its source can make a request of its own; the answer then looks
-        // the record up again.
-        val body = TestFeature.bodyBytes(if (fetchdef == null) null else fetchdef.get("body"))
-        lock.synchronized(serve(fctx, entities, fetchdef, body))
-      }
-    }
+    val testFetcher: FetcherFn = (fctx, fullurl, fetchdef) =>
+      lock.synchronized(serve(fctx, entities, fetchdef))
 
     val net = Helpers.toMapAny(Struct.getprop(options, "net"))
     if (net == null) ctx.utility.fetcher = testFetcher
@@ -104,22 +95,6 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
     out.remove("$action")
     out
   }
-
-  // Merges what a call gives into a stored record. A list takes the stored one's
-  // place, where struct's merge joins the two item by item.
-  private def takeOver(held: Object, made: Object): Object = {
-    clearLists(held, made)
-    Struct.merge(Struct.jt(held, made))
-  }
-
-  private def clearLists(held: Object, made: Object): Unit =
-    made.asInstanceOf[JMap[String, Object]].forEach { (key, value) =>
-      (value, Struct.getprop(held, key, null)) match {
-        case (_: JList[_], _: JList[_]) => Struct.setprop(held, key, new java.util.ArrayList[Object]())
-        case (_: JMap[_, _], old: JMap[_, _]) => clearLists(old, value)
-        case _ =>
-      }
-    }
 
   // The key a list's response transform
   // ["`$EACH`", "body", {"`$MERGE`": "`.<key>`"}] reads each item's record under.
@@ -190,9 +165,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
     v != null && !("__UNDEFINED__" == v)
   }
 
-  // Answers null where it needs the request's body and was not given it.
-  private def serve(ctx: Context, entity: JMap[String, Object], fetchdef: JMap[String, Object],
-      body: Array[Byte]): Object = {
+  private def serve(ctx: Context, entity: JMap[String, Object], fetchdef: JMap[String, Object]): Object = {
     val op = ctx.op
     // A record created for an entity nothing seeded is kept for the next call.
     var entmap = Helpers.toMapAny(Struct.getprop(entity, op.entity))
@@ -202,7 +175,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
     }
 
     val slotkind = TestFeature.slotKind(ctx.config, op.entity, ctx.point, op.name)
-    if ("read" == slotkind || "write" == slotkind) return slotAnswer(ctx, op, entmap, fetchdef, slotkind, body)
+    if ("read" == slotkind || "write" == slotkind) return slotAnswer(ctx, op, entmap, fetchdef, slotkind)
 
     if ("load" == op.name) {
       val found = matching(ctx, op, entmap, ctx.reqmatch)
@@ -223,11 +196,10 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
       val ent = Struct.getelem(found, java.lang.Integer.valueOf(0), null)
       // update miss: 404, never another record
       if (ent == null) return respond(ctx, 404, null, extra("statusText", "Not found"))
-      if ("parts" == slotkind && body == null) return null
-      ent match { case _: JMap[_, _] if ctx.reqdata != null => takeOver(ent, record(ctx)); case _ => }
+      ent match { case _: JMap[_, _] if ctx.reqdata != null => Struct.merge(Struct.jt(ent, record(ctx))); case _ => }
       Struct.delprop(ent, "$KEY")
       val out = Struct.clone(ent)
-      if ("parts" == slotkind) partsAnswer(ctx, op.entity, Struct.getprop(ent, "id"), fetchdef, respond(ctx, 200, out, null), body)
+      if ("parts" == slotkind) partsAnswer(ctx, op.entity, Struct.getprop(ent, "id"), fetchdef, respond(ctx, 200, out, null))
       else respond(ctx, 200, out, null)
     } else if ("remove" == op.name) {
       val found = matching(ctx, op, entmap, ctx.reqmatch)
@@ -241,7 +213,6 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
       }
       respond(ctx, 200, null, null)
     } else if ("create" == op.name) {
-      if ("parts" == slotkind && body == null) return null
       buildArgs(ctx, op, ctx.reqdata)
       var id = Plain.sentForm(Param.paramValue(ctx, ctx.point, "id"))
       if (id == null) {
@@ -254,7 +225,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
       val stored = if (TestFeature.named(ctx.point)) Struct.getprop(entmap, id, null) else null
       val made = Struct.clone(record(ctx))
       val ent = stored match {
-        case held: JMap[_, _] if made != null => takeOver(held, made)
+        case held: JMap[_, _] => Struct.merge(Struct.jt(held, made))
         case _ => made
       }
       ent match {
@@ -267,7 +238,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
           Struct.setprop(entmap, id, entm)
           Struct.delprop(entm, "$KEY")
           val out = Struct.clone(entm)
-          if ("parts" == slotkind) partsAnswer(ctx, op.entity, id, fetchdef, respond(ctx, 200, out, null), body)
+          if ("parts" == slotkind) partsAnswer(ctx, op.entity, id, fetchdef, respond(ctx, 200, out, null))
           else respond(ctx, 200, out, null)
         case _ => respond(ctx, 200, ent, null)
       }
@@ -333,7 +304,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
   }
 
   private def slotAnswer(ctx: Context, op: Operation, entmap: JMap[String, Object],
-      fetchdef: JMap[String, Object], way: String, data: Array[Byte]): Object = {
+      fetchdef: JMap[String, Object], way: String): Object = {
     val ent = slotRecord(ctx, op, entmap)
     if (ent == null) return respond(ctx, 404, null, extra("statusText", "Not found"))
 
@@ -346,7 +317,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
     var stored = store.synchronized(store.get(key))
 
     if ("write" == way) {
-      if (data == null) return null
+      val data = TestFeature.bodyBytes(if (fetchdef == null) null else fetchdef.get("body"))
       if (0 != TestFeature.precondition(stored, headers, false)) {
         return respond(ctx, 412, null, extra("statusText", "Precondition Failed"))
       }
@@ -397,7 +368,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
 
   // A multipart write fills a slot per binary field, named for the field.
   private def partsAnswer(ctx: Context, entity: String, id: Object, fetchdef: JMap[String, Object],
-      answer: => Object, body: Array[Byte]): Object = {
+      answer: => Object): Object = {
     val binary = Struct.getpath(ctx.point, java.util.List.of("body", "fields")) match {
       case l: JList[_] => l.toArray.toSeq.collect {
         case f: JMap[_, _] if java.lang.Boolean.TRUE == f.get("binary") => String.valueOf(f.get("name"))
@@ -405,7 +376,9 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
       case _ => Nil
     }
     val headers = if (fetchdef == null) null else fetchdef.get("headers")
-    val parts = TestFeature.multipartParts(body, TestFeature.header(headers, "content-type"))
+    val parts = TestFeature.multipartParts(
+      TestFeature.bodyBytes(if (fetchdef == null) null else fetchdef.get("body")),
+      TestFeature.header(headers, "content-type"))
     if (parts == null) return respond(ctx, 400, null, extra("statusText", "Bad Request"))
     for ((name, ptype, data) <- parts if binary.contains(name)) {
       store.synchronized(store.put((entity, String.valueOf(id), name),

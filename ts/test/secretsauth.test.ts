@@ -84,9 +84,9 @@ const SUITES: Record<string, Suite> = {
   },
   php: {
     file: 'php/test/feature/secrets/SecretsTest.php',
-    gate: /protected function setUp\(\): void\s*\{\s*\$test = method_exists\(\$this, 'name'\) \? \$this->name\(\) : \$this->getName\(\);\s*if \('testAuthOffPlacesNoCredentialAndRefreshesNoToken' === \$test\) \{\s*return;\s*\}\s*if \(!array_key_exists\('auth',\s*ProjectNameTestRunner::atHome\(ProjectNameConfig::shared_config\(\)\['options'\] \?\? \[\]\)\)\) \{\s*\$this->markTestSkipped\(/,
+    gate: /protected function setUp\(\): void\s*\{\s*\$test = method_exists\(\$this, 'name'\) \? \$this->name\(\) : \$this->getName\(\);\s*if \('testAuthOffPlacesNoCredentialAndBuysNoToken' === \$test\) \{\s*return;\s*\}\s*if \(!array_key_exists\('auth',\s*ProjectNameTestRunner::atHome\(ProjectNameConfig::shared_config\(\)\['options'\] \?\? \[\]\)\)\) \{\s*\$this->markTestSkipped\(/,
     whole: (src) => 1 !== count(src, /extends TestCase$/gm) ? 'not one test class'
-      : 1 === count(src, /public function testAuthOffPlacesNoCredentialAndRefreshesNoToken\(\): void/g)
+      : 1 === count(src, /public function testAuthOffPlacesNoCredentialAndBuysNoToken\(\): void/g)
         ? null : 'not one auth-off test',
   },
   perl: {
@@ -129,8 +129,8 @@ const SUITES: Record<string, Suite> = {
     file: 'csharp/test/feature/secrets/SecretsFeatureTest.cs',
     gate: /if \(DeclaresAuth\(\)\)\s*\{\s*return false;\s*\}\s*Console\.WriteLine\("SKIP " \+ test \+ ": [^"]+"\);\s*return true;\s*\}\s*private static bool DeclaresAuth\(\) =>\s*SdkConfig\.SharedConfig\(\)\["options"\] is Dictionary<string, object\?> options &&\s*TestRunner\.AtHome\(options\)\.ContainsKey\("auth"\);/,
     each: {
-      test: /^ {4}\[(Fact|CallingFact|Theory)\b[^\n]*\n {4}public void (?!AuthOff)/gm,
-      guarded: /^ {4}\[(Calling)?Fact\]\n {4}public void \w+\(\)\n {4}\{\n {8}if \(SkippedWithoutAuth\(\)\) return;\n/gm,
+      test: /^ {4}\[(Fact|Theory)\b[^\n]*\n {4}public void (?!AuthOff)/gm,
+      guarded: /^ {4}\[Fact\]\n {4}public void \w+\(\)\n {4}\{\n {8}if \(SkippedWithoutAuth\(\)\) return;\n/gm,
     },
   },
   rust: {

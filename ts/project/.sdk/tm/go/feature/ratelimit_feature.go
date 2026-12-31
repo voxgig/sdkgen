@@ -6,7 +6,6 @@ import (
 	"sync"
 
 	"GOMODULE/core"
-	"GOMODULE/utility"
 )
 
 type RatelimitFeature struct {
@@ -48,12 +47,9 @@ func (f *RatelimitFeature) Init(ctx *core.Context, options map[string]any) {
 
 	inner := ctx.Utility.Fetcher
 
-	// A request to another origin is not the API's to pace.
 	ctx.Utility.Fetcher = func(ctx2 *core.Context, url string, fetchdef map[string]any) (any, error) {
-		if nil == utility.BareOf(ctx2, url, fetchdef) {
-			if err := f.acquire(fsignal(fetchdef)); err != nil {
-				return nil, err
-			}
+		if err := f.acquire(fsignal(fetchdef)); err != nil {
+			return nil, err
 		}
 		return inner(ctx2, url, fetchdef)
 	}

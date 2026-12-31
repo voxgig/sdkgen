@@ -132,8 +132,7 @@ public final class CostFeature: BaseFeature {
     let inner = ctx.utility!.fetcher!
 
     ctx.utility!.fetcher = { ctx2, url, fetchdef in
-      try nil != bareOf(ctx2, url, fetchdef) ? inner(ctx2, url, fetchdef)
-        : self.charge(ctx2, url, fetchdef, inner)
+      try self.charge(ctx2, url, fetchdef, inner)
     }
   }
 
@@ -211,7 +210,7 @@ public final class CostFeature: BaseFeature {
     lock.lock()
     if !pending.closed {
       pending.open -= 1
-      tally(ctx, pending, res, url)
+      tally(ctx, pending, res)
     }
     lock.unlock()
 
@@ -228,8 +227,8 @@ public final class CostFeature: BaseFeature {
 
   // Adds one attempt, priced by its answer where one was read; runs under
   // the lock.
-  private func tally(_ ctx: Context, _ pending: CostPending, _ res: Value, _ url: String?) {
-    let (amount, source) = price(ctx, res, url)
+  private func tally(_ ctx: Context, _ pending: CostPending, _ res: Value) {
+    let (amount, source) = price(ctx, res)
 
     pending.attempts += 1
 
@@ -287,7 +286,7 @@ public final class CostFeature: BaseFeature {
     let source = pending.source
     while 0 < pending.open {
       pending.open -= 1
-      tally(ctx, pending, .noval, nil)
+      tally(ctx, pending, .noval)
     }
     if "none" != source {
       pending.source = source
@@ -391,16 +390,11 @@ public final class CostFeature: BaseFeature {
     }
   }
 
-  // Price one attempt: a header figure the API reported, else the rate table,
-  // else the flat unit. A redirect can leave the answer with another origin;
-  // one with no origin, which a transport given relative URLs reports, is the
-  // API's.
-  private func price(_ ctx: Context, _ res: Value, _ url: String?) -> (Double, String) {
+  // Price one attempt: a reported header figure, else the rate table, else
+  // the flat unit.
+  private func price(_ ctx: Context, _ res: Value) -> (Double, String) {
     let header = foptStr(options, "header", "")
-    let landed = gp(res, "url").asString ?? ""
-    let answered = landed.isEmpty ? url : landed
-    let foreign = nil != answered && !originOf(answered!).isEmpty && !apiOrigin(ctx, answered)
-    if header != "", !foreign, let v = headerNum(res, header) {
+    if header != "", let v = headerNum(res, header) {
       return (v * perUnit(), "header")
     }
 

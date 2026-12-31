@@ -44,8 +44,8 @@ module ProjectNameUtilities
         if !sent.empty? && key.is_a?(String)
           placeholder = "{#{key}}"
           val_str = sent.join(",")
-          # A whole . or .. in the route is a dot segment, which moves the request to another one.
-          if [".", ".."].include?(val_str) && url.include?(placeholder)
+          # A whole . or .. is a dot segment, which moves the request to another route.
+          if [".", ".."].include?(val_str)
             return "", ctx.make_error("url_param_invalid", "URL path parameter #{key} cannot be \"#{val_str}\".")
           end
           encoded = sent.map { |text| ProjectNameStruct.escurl(text) }.join(",")
@@ -108,30 +108,23 @@ module ProjectNameUtilities
 
   # A query value as its parameter's style and explode send it, where OpenAPI's
   # default is form and exploded. An empty list or map sends nothing, and a nil
-  # no text.
+  # no text. A list in a deepObject's map goes out as its items, unless one of
+  # them is a list or a map.
   MakeUrlQueryPairs = ->(ctx, key, val) {
     esc = ->(v) { v.nil? ? "" : ProjectNameStruct.escurl(ProjectNameUtilities.utf8(ProjectNameUtilities.wire_text(v))) }
     islist = ProjectNameStruct.islist(val)
     ismap = ProjectNameStruct.ismap(val)
     return [esc.(key) + "=" + esc.(val)] unless islist || ismap
-    # A name that a followed link repeats goes out as the link has it.
-    followed = ctx.spec.respond_to?(:followed) && ctx.spec.followed
-    arg = followed ? nil : ProjectNameUtilities.query_arg(ctx.point, key)
+    arg = ProjectNameUtilities.query_arg(ctx.point, key)
     style = ProjectNameStruct.getprop(arg, "style")
     style = "form" unless style.is_a?(String)
     explode = ProjectNameStruct.getprop(arg, "explode")
     explode = "form" == style unless [true, false].include?(explode)
     entries = ProjectNameStruct.items(val)
-    if "deepObject" == style
-      brackets = ->(name, v) { ProjectNameUtilities.deep_pairs(name, v).map { |at, item| esc.(at) + "=" + esc.(item) } }
-      return brackets.(key, val) if islist
-      # A list of plain values under a name of the map is one text, with commas.
-      return entries.flat_map do |k, v|
-        name = key + "[" + k + "]"
-        next brackets.(name, v.nil? ? "" : v) unless ProjectNameUtilities.flat?(v)
-        sent = ProjectNameUtilities.simple_items(v)
-        sent.empty? ? [] : [esc.(name) + "=" + sent.map(&esc).join("%2C")]
-      end
+    if ismap && "deepObject" == style
+      held = entries.to_h { |k, v| [k, ProjectNameUtilities.flat?(v) ? ProjectNameUtilities.simple_items(v) : [v]] }
+      return held.reject { |_, items| items.empty? }
+        .map { |k, items| esc.(key + "[" + k + "]") + "=" + items.map(&esc).join("%2C") }
     end
     return entries.map { |k, v| esc.(islist ? key : k) + "=" + esc.(v) } if explode
     parts = entries.flat_map { |k, v| islist ? [esc.(v)] : [esc.(k), esc.(v)] }

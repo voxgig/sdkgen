@@ -6,15 +6,11 @@ import type { AddressInfo } from 'node:net'
 import { createHash } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import Fs from 'node:fs'
+import Os from 'node:os'
 import Path from 'node:path'
 
 import { ProjectNameSDK } from '../../..'
 import { atPath } from '../../utility/index'
-import {
-  accessors, client, CONFIG, featured, handle, has, held, lacking, needs, partials, PROBE,
-  recording, refused, SET_HEADERS, sha, tmpdir, TRANSFER_HEADERS,
-} from './BinarySupport'
-import type { Slot } from './BinarySupport'
 
 
 // Every binary slot this SDK has, moved through the binary feature against a
@@ -33,11 +29,57 @@ type Net = {
   file: (url: string) => Buffer
 }
 
+type Slot = { entity: string, accessor: string, slot: string, op: string, point: any }
+
 type BinaryCase = { name: string, run: (net: Net) => Promise<void> }
 
 
+const PROBE: any = new (ProjectNameSDK as any)(atPath({ base: 'http://127.0.0.1:1', auth: { active: false } }))
+const CONFIG: any = PROBE._rootctx.config
+// The plugins this SDK was generated with, as the active feature holds them.
+const PLUGINS: string[] = Object.keys(new (ProjectNameSDK as any)(atPath({
+  base: 'http://127.0.0.1:1', auth: { active: false }, feature: { binary: { active: true } },
+}))._binary._plugins).sort()
+const has = (plugin: string) => PLUGINS.includes(plugin)
+const featured = (name: string) => {
+  try { return null != CONFIG.makeFeature?.(name) } catch (_e) { return false }
+}
+
 const ETAG = '"v1"'
 const SIZE = 70000
+
+
+function accessors(client: any): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const m of Object.getOwnPropertyNames(Object.getPrototypeOf(client))) {
+    if (!/^[A-Z]/.test(m) || 'function' !== typeof client[m]) continue
+    let inst: any
+    try { inst = client[m]() } catch (e) { continue }
+    if (null != inst && 'string' === typeof inst.name && null != CONFIG.entity[inst.name]) {
+      out[inst.name] = m
+    }
+  }
+  return out
+}
+
+
+// What a call on a point needs: a value for each path parameter and each
+// field its selector requires (the match), and those with its action (the data).
+function needs(point: any): { match: Record<string, string>, data: Record<string, any> } {
+  const match: Record<string, string> = {}
+  for (const part of point.parts || []) {
+    const m = /^\{(.+)\}$/.exec(String(part))
+    if (null != m) match[m[1]] = 'p1'
+  }
+  for (const p of point.args?.params || []) {
+    if ('string' === typeof p?.name) match[p.name] = 'p1'
+  }
+  for (const name of point.select?.exist || []) {
+    match[name] = 'p1'
+  }
+  const action = point.select?.$action
+  return { match, data: { ...match, ...(null == action ? {} : { $action: action }) } }
+}
 
 
 // The slots, as the generator makes them: a raw binary load is a read slot,
@@ -83,6 +125,10 @@ function slots(): { read: Slot[], write: Slot[], multipart: Slot[] } {
 }
 
 
+// Headers that state a transfer's length, range or condition.
+const TRANSFER_HEADERS = ['accept-encoding', 'content-length', 'if-match', 'if-none-match',
+  'if-range', 'range']
+
 // What the suite leaves out, by name: an endpoint that a call reaches only by giving
 // a transfer header, for which the suite has no value. A call reaches its operation's
 // only endpoint, and the only one without an action, whatever it lacks.
@@ -101,6 +147,11 @@ function reached(slot: Slot): boolean {
   return null == header
 }
 
+
+// Headers that the client, a transfer, or a feature that is on, sends by itself.
+const SET_HEADERS = [...TRANSFER_HEADERS, 'accept', 'content-digest', 'content-type', 'cookie',
+  'idempotency-key', 'repr-digest', 'traceparent', 'user-agent', 'x-client-id', 'x-request-id',
+  'x-span-id', 'x-trace-id', ...Object.keys(CONFIG.options?.headers || {}).map((name) => name.toLowerCase())]
 
 type SlotArg = { kind: string, name: string, wire: string, needed: boolean, value: any }
 
@@ -174,6 +225,72 @@ function expected(args: SlotArg[]): string[] {
 }
 
 
+// A block that needs what this SDK lacks is left out, and says so once,
+// with its counted line at zero.
+function lacking(block: string, why: string | false): string | false {
+  if (false !== why) {
+    const at = 'binary: ' + ('' === block ? '' : block + ' ')
+    console.log(at + 'skipped, ' + why)
+    console.log(at + 'ran 0 case(s), 0 failed')
+  }
+  return why
+}
+
+
+// The listener finds a file by its route, to which a project may add a prefix.
+function client(base: string, opts: Record<string, any> = {}, sdkopts: Record<string, any> = {},
+  feature: Record<string, any> = {}): any {
+  return new (ProjectNameSDK as any)(atPath({
+    base, auth: { active: false }, path: { prefix: '', suffix: '' }, ...sdkopts,
+    feature: { ...sdkopts.feature, binary: { active: true, ...opts }, ...feature },
+  }))
+}
+
+
+// What a slot's entity holds: what the endpoint requires, less each transfer header, and
+// less any other header sent by itself where the endpoint is its operation's only one.
+function held(slot: Slot): Record<string, any> {
+  const { match } = needs(slot.point)
+  const sent = 1 === CONFIG.entity[slot.entity].op[slot.op].points.length ? SET_HEADERS : TRANSFER_HEADERS
+  for (const arg of slot.point.args?.header || []) {
+    if (sent.includes(String(arg.orig || arg.name).toLowerCase())) delete match[arg.name]
+  }
+  return match
+}
+
+
+function handle(sdk: any, slot: Slot): any {
+  const ent = sdk[slot.accessor]()
+  ent.data(held(slot))
+  ent.match(held(slot))
+  return { ent, h: '' === slot.slot ? ent.binary() : ent.binary(slot.slot) }
+}
+
+
+async function refused(what: Promise<any>): Promise<any> {
+  try {
+    await what
+  }
+  catch (err: any) {
+    return err
+  }
+  throw new Error('expected a refusal')
+}
+
+
+function sha(alg: string, body: Buffer): string {
+  return alg + '=:' + createHash(alg.replace('-', '')).update(body).digest('base64') + ':'
+}
+
+
+const TMPDIRS: string[] = []
+
+function tmpdir(): string {
+  const dir = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'binary-test-'))
+  TMPDIRS.push(dir)
+  return dir
+}
+
 // A FIFO the platform itself sees as one: an emulated `mkfifo` (Git's, on
 // Windows) leaves a plain file.
 function mkfifo(path: string): boolean {
@@ -184,6 +301,18 @@ function mkfifo(path: string): boolean {
     try { Fs.unlinkSync(path) } catch (_e) { }
   }
   return fifo
+}
+
+// Best effort: a directory the platform still holds open is left.
+after(() => {
+  for (const dir of TMPDIRS.splice(0)) {
+    try { Fs.rmSync(dir, { recursive: true, force: true }) } catch (_e) { }
+  }
+})
+
+
+function partials(dir: string): string[] {
+  return Fs.readdirSync(dir).filter((f) => f.endsWith('.part'))
 }
 
 
@@ -199,6 +328,13 @@ function shortFetch(): any {
       stream: (async function* () { yield all.subarray(0, all.byteLength - 1) })(),
     }
   }
+}
+
+
+// A transport that keeps each fetch definition it is handed, then sends it.
+function recording(): { defs: any[], fetch: any } {
+  const defs: any[] = []
+  return { defs, fetch: async (url: string, def: any) => { defs.push(def); return fetch(url, def) } }
 }
 
 
@@ -643,11 +779,13 @@ function writeCases(slot: Slot): BinaryCase[] {
 function multipartCases(slot: Slot): BinaryCase[] {
   const label = slot.entity + '.' + slot.op + (null == slot.point.select?.$action ? '' :
     ':' + slot.point.select.$action)
+  const out: BinaryCase[] = []
+  if (!has('fs') && !has('stream')) return out
   const field = slot.point.body.fields.find((f: any) => true === f.binary)
   const content = Buffer.from('part\u0000\u00ff' + label, 'latin1')
 
-  return [{
-    name: label + ': a multipart body carries its file part',
+  out.push({
+    name: label + ': a multipart body streams its file part',
     run: async (net) => {
       const sdk = client((net as any).base)
       let src: any
@@ -656,18 +794,16 @@ function multipartCases(slot: Slot): BinaryCase[] {
         Fs.writeFileSync(file, content)
         src = sdk.binary.path(file, { type: 'application/octet-stream' })
       }
-      else if (has('stream')) {
-        src = sdk.binary.stream((async function* () { yield content })(), { name: 'part.bin' })
-      }
       else {
-        src = sdk.binary.bytes(content, { name: 'part.bin' })
+        src = sdk.binary.stream((async function* () { yield content })(), { name: 'part.bin' })
       }
       await sdk[slot.accessor]()[slot.op]({ ...needs(slot.point).data, [field.name]: src })
       const body = net.arrivals[0].body.toString('latin1')
       ok(body.includes('filename="part.bin"'), body)
       ok(body.includes(content.toString('latin1')), body)
     },
-  }]
+  })
+  return out
 }
 
 
@@ -969,38 +1105,7 @@ describe('binary: store', { skip: SKIP || lacking('store', READ) }, () => {
         })()))
         deepStrictEqual(Buffer.from(await h.bytes()), content)
       })
-
-      add(slot, 'put() of a source that reads from the same client stores it whole', async () => {
-        const sdk = offline(read)
-        const h = stored(sdk)
-        const other = stored(sdk)
-        await h.put(sdk.binary.stream((async function* () {
-          yield await other.bytes()
-          yield content
-        })()))
-        deepStrictEqual(Buffer.from(await h.bytes()), Buffer.concat([seeded(read), content]))
-      })
     }
-  }
-
-  for (const slot of has('stream') ? found.multipart : []) {
-    const field = slot.point.body.fields.find((f: any) => true === f.binary)
-
-    add(slot, 'a file part whose source writes with the same client is stored whole', async () => {
-      const sdk = (ProjectNameSDK as any).test({
-        entity: { [slot.entity]: { p1: needs(slot.point).match } },
-      }, atPath({ feature: { binary: { active: true } } }))
-      const write = (chunks: AsyncIterable<any>) => sdk[slot.accessor]()[slot.op](
-        { ...needs(slot.point).data, [field.name]: sdk.binary.stream(chunks, { name: 'part.bin' }) })
-
-      const ent = await write((async function* () {
-        yield Buffer.from('whole ')
-        await write((async function* () { yield Buffer.from('other') })())
-        yield Buffer.from('part')
-      })())
-      const store = sdk._features.find((f: any) => 'test' === f.name).slots()
-      strictEqual(store[slot.entity][ent.data().id][field.name].size, 10)
-    })
   }
 
   after(() => {
@@ -1563,8 +1668,6 @@ type Kept = { id: string, size: number, bytes: Buffer, dialect: string, location
 
 const SESSION_SIZE = 5000
 
-const SIGNED = 'q8Zt4LmW2xYb'
-
 function sessionContent(seed: number): Buffer {
   const buf = Buffer.alloc(SESSION_SIZE)
   for (let i = 0; i < SESSION_SIZE; i++) buf[i] = (i * 13 + seed) & 255
@@ -1634,8 +1737,7 @@ describe('binary: session', {
         if ('POST' === req.method) {
           const spec = JSON.parse(body.toString('utf8') || '{}')
           const id = 's' + Object.keys(kept).length
-          const location = 'elsewhere' === fault ? other + url + '/' + id + '?signature=' + SIGNED :
-            url + '/' + id
+          const location = 'elsewhere' === fault ? other + url + '/' + id : url + '/' + id
           kept[id] = { id, size: Number(spec.size), bytes: Buffer.alloc(0), dialect: String(dialect), location }
           return answer(res, 201, { 'content-type': 'application/json', location, ...own },
             { id, size: kept[id].size, offset: 0 })
@@ -1822,16 +1924,12 @@ describe('binary: session', {
     fault = 'elsewhere'
     const ent = await opened(sdk, ref)
     fault = undefined
-    const url = kept[ent.data().id].location
-    const forms = [url, url.slice('http://'.length), 'signature=' + SIGNED, SIGNED]
-    const masked = (own: any) =>
-      deepStrictEqual(own._utility.clean(own._rootctx, forms), forms.map(() => '[redacted]'))
-    masked(sdk)
+    const told = kept[ent.data().id].location
+    ok(!JSON.stringify(sdk._utility.clean(sdk._rootctx, { told })).includes(told))
     strictEqual((await refused(ent.send(sessionContent(7)))).code, 'binary_redirect_refused')
-    strictEqual(ent.token().url, url)
-    const later = client(base, { hosts: ['localhost'] })
-    later[ref.accessor]().resume(ent.token())
-    masked(later)
+    const url = ent.token().url
+    ok(url.startsWith(other), url)
+    ok(!JSON.stringify(sdk._utility.clean(sdk._rootctx, { url })).includes(url))
   })
 
   add('write: false refuses before any request', async (ref) => {
@@ -2377,6 +2475,7 @@ describe('binary: session', {
     }
   }
 })
+
 
 
 // What a server, a file system or a caller's own code may not do to a

@@ -11,28 +11,15 @@ import {
   File,
   buildIdNames,
   cmp,
-  each,
   entityCollection,
   entityRecordIdField,
-  entitySlots,
   fileContentDigest,
   flowSteps,
   invalidRequest,
-  leftWrites,
   opReachable,
-  opReadsRecord,
 } from '@voxgig/sdkgen'
 
 import { elixirAccessor } from './Language_elixir'
-
-
-// Whether a plain create sends the entity's own file, for which test mode asks
-// that the record be there.
-function createsFile(entity: any): boolean {
-  return entitySlots(entity).some((slot: any) => '' === slot.name) &&
-    each(entity.op?.create?.points || [])
-      .some((pt: any) => null == pt.q?.['$action'] && true === pt.rb?.binary)
-}
 
 
 // Emit a per-entity ExUnit test that drives the real op pipeline against the
@@ -53,7 +40,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const ops: any = entity.op || {}
   const hasLoad = opReachable(ops.load, ['id'])
   const hasList = opReachable(ops.list, [])
-  const hasCreate = opReadsRecord(ops.create, ['name']) && !createsFile(entity)
+  const hasCreate = opReachable(ops.create, ['name'])
 
   const fixture = `${props.ctx$.stdrep.SDKREL}/.sdk/test/entity/${ename}/${EName}TestData.json`
   const bad = invalidRequest(entity)
@@ -128,8 +115,8 @@ ${0 < head.length ? '\n' + head.join('\n') + '\n' : ''}
       ent = ${Name}.${accessor}(sdk)
       loaded = ${Name}.Entity.${EName}.load(ent, S.jm(["id", id]))
       rec = ${Name}.EntityBase.data_get(loaded)
-      assert S.ismap(rec)${opReadsRecord(ops.load, ['id']) ? `
-      assert S.getprop(rec, "id") == id` : ''}
+      assert S.ismap(rec)
+      assert S.getprop(rec, "id") == id
     end
   end
 `)
@@ -280,8 +267,7 @@ ${0 < head.length ? '\n' + head.join('\n') + '\n' : ''}
 // The entity's file flow, as one test named `file` among the entity's tests:
 // this target's entity tests are a test per behaviour against the mock, not
 // a test per flow with a live switch, so the flow runs offline only and each
-// text step, which the mock does not keep, is left to a live run. A write that
-// is switched off is named.
+// text step, which the mock does not keep, is left to a live run.
 function fileFlowTest(Name: string, EName: string, accessor: string, entity: any, flow: any): string {
   const steps: any[] = (flowSteps(flow) as any[]).filter((step: any) => false !== step.a)
   const created = steps.some((step: any) => 'create' === step.o)
@@ -293,9 +279,6 @@ function fileFlowTest(Name: string, EName: string, accessor: string, entity: any
   const source = (file: any) => 'bytes' === file.content ? `Binary.bytes(${content(file)})` : content(file)
   const handle = (file: any, ent: string) => '' === (file.action ?? '') ?
     `${Name}.Entity.${EName}.binary(${ent})` : `${Name}.Entity.${EName}.binary(${ent}, ${ex(file.action)})`
-
-  const unsized = steps.some((step: any) => (step.f || []).some((file: any) =>
-    'get' === file.dir && 'slot' === file.via && 'text' !== file.content && null == file.size))
 
   const lines: string[] = []
   steps.forEach((step: any, index: number) => {
@@ -325,8 +308,7 @@ function fileFlowTest(Name: string, EName: string, accessor: string, entity: any
       }
       lines.push(`    made = ${Name}.EntityBase.data_get(${Name}.Entity.${EName}.create(at.([]), data))
     Enum.each(H.entries(made), fn {k, v} -> S.setprop(record, k, v) end)
-    assert S.getprop(record, ${idfield}) != nil${unsized ? `
-    S.setprop(own, S.size(own), S.getprop(record, "id"))` : ''}
+    assert S.getprop(record, ${idfield}) != nil
     moved = moved + ${files.length}`)
       bind()
       return
@@ -352,7 +334,7 @@ function fileFlowTest(Name: string, EName: string, accessor: string, entity: any
         lines.push(`    ${Name}.Entity.${EName}.${step.o}(at.(${m}), S.jm(Enum.flat_map(${m}, &Tuple.to_list/1) ++ [${ex(key)}, ${source(file)}${select}]))`)
       }
       else if ('slot' === file.via) {
-        if (null == file.size) lines.push(`    seed.(${true === file.first ? '[]' : m}, ${ex(file.action ?? '')})`)
+        if (null == file.size) lines.push(`    seed.(${m}, ${ex(file.action ?? '')})`)
         lines.push(`    got = BinaryHandle.bytes(${handle(file, 'at.(' + m + ')')})`)
         lines.push(null == file.size ? '    assert byte_size(got) > 0' :
           `    assert got == ${content(file)}
@@ -394,23 +376,19 @@ function fileFlowTest(Name: string, EName: string, accessor: string, entity: any
 ${uses('sha256.(') ? `
     # The model's digest of what a read must return, independent of FileContent.
     sha256 = fn data -> Base.encode16(:crypto.hash(:sha256, data), case: :lower) end
-` : ''}${unsized ? `
+` : ''}${uses('seed.(') ? `
     # A read of content the flow did not write reads what the mock is seeded
-    # with, under the record it names, or with no id under each there is.
-    own = S.jt([])
-
+    # with, under the record it names, or with no id the first by key.
     seed = fn pairs, slot ->
       test = Enum.find(S.getprop(sdk, "features"), &(S.getprop(&1, "name") == "test"))
-      id = Enum.find_value(pairs, fn {k, v} -> if k == "id", do: v end)
-      existing = H.or_(S.getpath(fixture(), ${ex('existing.' + entity.name)}), S.jm([]))
-      ids = if id, do: [id], else: S.keysof(existing) ++ H.elements(own)
+      id = Enum.find_value(pairs, fn {k, v} -> if k == "id", do: v end) ||
+        List.first(S.keysof(H.or_(S.getpath(fixture(), ${ex('existing.' + entity.name)}), S.jm([])))) || ""
       key = if slot == "", do: "$body", else: slot
-      seeds = Map.new(ids, &{&1, %{key => FileContent.content("bytes", 64, 0)}})
-      S.getprop(test, "seed_slots").(H.deep(%{${ex(entity.name)} => seeds}))
+      S.getprop(test, "seed_slots").(H.deep(%{${ex(entity.name)} => %{id => %{key => FileContent.content("bytes", 64, 0)}}}))
     end
 ` : ''}${body}
 
-${leftWrites(flow).map((text) => `    IO.puts(${ex('file: ' + flow.name + ' ' + text)})\n`).join('')}    IO.puts("file: ${flow.name} moved #{moved} transfer(s), #{offline} left to a live run")
+    IO.puts("file: ${flow.name} moved #{moved} transfer(s), #{offline} left to a live run")
   end
 `
 }

@@ -510,9 +510,6 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 		derivedSet = vs.Clone(set)
 	}
 
-	givenbase, _ := readOption(given, "base").(string)
-	variable, _ := vs.Clone(ownVariables(given)).(map[string]any)
-
 	// Last, once the options are final: each is read here, once, by its path.
 	ctx.Optable = core.MakeOptionTable(opts, core.OptionDerived{
 		FeatureOrder: featureorder,
@@ -520,20 +517,9 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 		Set:          derivedSet,
 		AllowMethod:  core.AllowSet(readOption(opts, "allow.method")),
 		AllowOp:      core.AllowSet(readOption(opts, "allow.op")),
-		Server:       map[string]any{"base": "" != givenbase, "variable": variable},
 	})
 
 	return opts, nil
-}
-
-// The variables a point's servers take: the caller's, else the option's own
-// default; never the base URL's.
-func ownVariables(given map[string]any) any {
-	own, set := core.OptionLookup(given, core.OptionPath("server.variable"))
-	if entry := core.OPTION["server.variable"]; !set && nil != entry && entry.Active {
-		return entry.Default
-	}
-	return own
 }
 
 // The over values on base, which it changes: maps merge at every depth, and
@@ -695,7 +681,7 @@ func authSet(ctx *core.Context, cleanctx *core.Context, config map[string]any, g
 }
 
 // A scheme has what it sends with: every slot's credential, or for a kind
-// that refreshes its token, the token or what refreshes it.
+// that buys its token, the token or what buys one.
 func schemeMet(scheme map[string]any, value func(id string) bool) bool {
 	slot := core.ToMapAny(scheme["slot"])
 	id := func(key string) string {

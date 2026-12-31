@@ -21,7 +21,6 @@ use crate::utility::option::{
     config_option, declared_set, entry, feature_option, feature_path, held_option, option, path,
     slot_id,
 };
-use crate::utility::origin::bare_of;
 use crate::utility::prepare_headers::{
     drop_caller, drop_headers, own_names, register_query, scheme_names, sent_cookies, set_cookies,
 };
@@ -78,7 +77,7 @@ const CLIENT_SECRET: &str = "client.secret";
 pub struct SecretsState {
     sek: Option<Sekreto>,
 
-    /// The scheme a refreshed token goes to, by its index in the set.
+    /// The scheme a bought token goes to, by its index in the set.
     target: Option<usize>,
     schemes: Vec<Value>,
     lone: bool,
@@ -106,14 +105,11 @@ pub struct SecretsState {
     declared: bool,
 
     cred: String,
-    /// The refresh token the chain last gave, and the one held: an answer can
-    /// give another in its place.
-    stored: String,
     refresh: String,
     clientid: String,
     clientsecret: String,
 
-    /// When a token that stated its life is refreshed again; None when it
+    /// When a token that stated its life is bought again; None when it
     /// stated none.
     renewat: Option<Instant>,
 
@@ -151,7 +147,6 @@ impl SecretsState {
             rootctx: Weak::new(),
             declared: false,
             cred: String::new(),
-            stored: String::new(),
             refresh: String::new(),
             clientid: String::new(),
             clientsecret: String::new(),
@@ -298,8 +293,8 @@ impl Feature for SecretsFeature {
 
         // What prepare_auth places: the config declares auth only where it places
         // a credential, and the client's set gives each scheme's kind and
-        // placement, with auth on or off. A refreshed token goes to the scheme that
-        // refreshes its token, else to the set's first that sends a credential.
+        // placement, with auth on or off. A bought token goes to the scheme that
+        // buys one, else to the set's first that sends a credential.
         let schemes = list(&declared_set(ctx), "scheme");
         let target = schemes
             .iter()
@@ -340,7 +335,7 @@ impl Feature for SecretsFeature {
         };
         state.cache = fopt_bool(options, "cache", true);
 
-        // A set with no scheme to place a refreshed token refreshes none.
+        // A set with no scheme to place a bought token buys none.
         let xopts = fopt_map(options, "exchange");
         if target.is_some() && fopt_bool(&xopts, "active", false) {
             let mut statuses: Vec<i64> = Vec::new();
@@ -394,8 +389,8 @@ impl Feature for SecretsFeature {
             None => Value::Noval,
         };
 
-        // A scheme that refreshes its token is asked for that token alone, and with
-        // the exchange on, the chain holds what refreshes it instead.
+        // A scheme that buys its token is asked for that token alone, and with
+        // the exchange on, the chain holds what buys it instead.
         for (i, scheme) in schemes.iter().enumerate() {
             if state.exchange.is_some() && Some(i) == target {
                 continue;
@@ -421,7 +416,7 @@ impl Feature for SecretsFeature {
             }
         }
 
-        // The exchange reads the records of the scheme it refreshes for, where the
+        // The exchange reads the records of the scheme it buys for, where the
         // set has one, else the feature's own options.
         let slot = if self.name == text(&tscheme, "feature") { getp(&tscheme, "slot") } else { Value::Noval };
         let client = state.exchange.as_ref().map(|x| GRANT_CLIENT == x.grant);
@@ -688,17 +683,11 @@ fn resolve_once(state: &Rc<RefCell<SecretsState>>) -> Result<bool, ProjectNameEr
         found = secret(state, &secretname)?;
     }
 
-    // Exchanging: the chain resolves the REFRESH token. A miss is not fatal:
-    // the credential the caller set may be a usable access token. A chain that
-    // answers as before leaves the token an exchange gave in place of it.
-    let found = found.unwrap_or_default();
-    {
-        let mut s = state.borrow_mut();
-        if found != s.stored {
-            s.stored = found.clone();
-            s.refresh = found;
-        }
-    }
+    // Exchanging: what the chain resolved is the REFRESH token, kept for every
+    // later purchase. A miss is not fatal here - the credential the caller set
+    // may already be a usable access token, and the API is what gets to say
+    // whether it does.
+    state.borrow_mut().refresh = found.unwrap_or_default();
 
     Ok(hold(state)? && hit)
 }
@@ -745,21 +734,21 @@ fn hold(state: &Rc<RefCell<SecretsState>>) -> Result<bool, ProjectNameError> {
         if !s.cred.is_empty() {
             // A starting access token was supplied. Spend it: if it is
             // stale the API answers with an expiry status and the wrapper
-            // refreshes it, which is the same path expiry takes anyway.
+            // buys another, which is the same path expiry takes anyway.
             return Ok(true);
         }
     }
 
-    refresh_now(state).map(|_| true)
+    buy(state).map(|_| true)
 }
 
-// A token past the life its refresh stated is replaced before it is sent.
-// A failed refresh leaves it held for the API to judge, as a failed
-// refresh on a refusal does.
+// A token past the life its purchase stated is replaced before it is sent.
+// A failed purchase leaves it held for the API to judge, as a failed
+// purchase on a refusal does.
 fn renew(state: &Rc<RefCell<SecretsState>>) {
     let due = state.borrow().renewat.map_or(false, |at| Instant::now() >= at);
     if due {
-        let _ = refresh_now(state);
+        let _ = buy(state);
     }
 }
 
@@ -771,9 +760,6 @@ fn transport(
     fetchdef: &Value,
     inner: &FetcherFn,
 ) -> Result<Value, ProjectNameError> {
-    if bare_of(ctx, url, fetchdef).is_some() {
-        return inner(ctx, url, fetchdef);
-    }
     let own = own_names(ctx);
     let (owned, alone, exchanging) = {
         let s = state.borrow();
@@ -786,7 +772,7 @@ fn transport(
         }
     };
     // A call that passes the client's one credential itself needs nothing
-    // resolved or refreshed for it.
+    // resolved or bought for it.
     if alone {
         register(url);
         return inner(ctx, url, fetchdef);
@@ -911,17 +897,17 @@ fn with_refresh(
             return out;
         }
 
-        // Another request may have refreshed a token while this one was in
-        // flight: spend what is current rather than refresh again, which a
+        // Another request may have bought a token while this one was in
+        // flight: spend what is current rather than buy a second, which a
         // provider invalidating on issuance would break this retry with.
         let current = state.borrow().cred.clone();
 
         let token = if !current.is_empty() && current != used {
             current
         } else {
-            match refresh_now(state) {
+            match buy(state) {
                 Ok(token) => token,
-                // The refresh failed: answer with the API's own refusal,
+                // The purchase failed: answer with the API's own refusal,
                 // the more useful of the two.
                 Err(_) => return out,
             }
@@ -1067,7 +1053,7 @@ fn pair(rootctx: &Weak<Context>, cleancfg: &Value, scheme: &Value, token: &str) 
 }
 
 
-fn refresh_now(state: &Rc<RefCell<SecretsState>>) -> Result<String, ProjectNameError> {
+fn buy(state: &Rc<RefCell<SecretsState>>) -> Result<String, ProjectNameError> {
     let (testmode, response) = {
         let s = state.borrow();
         (
@@ -1085,20 +1071,20 @@ fn refresh_now(state: &Rc<RefCell<SecretsState>>) -> Result<String, ProjectNameE
         return Ok(token);
     }
 
-    let token = refresh_once(state)?;
+    let token = buy_once(state)?;
     state.borrow_mut().cred = token.clone();
     register(&state.borrow().cleancfg, &token);
 
     Ok(token)
 }
 
-// A resolved or refreshed value arrives under no option key the intake
+// A resolved or bought value arrives under no option key the intake
 // registration saw; the registry is the client's own, Rc-shared.
 fn register(cleancfg: &Value, value: &str) {
     crate::utility::clean::clean_add_cfg(cleancfg, value);
 }
 
-fn refresh_once(state: &Rc<RefCell<SecretsState>>) -> Result<String, ProjectNameError> {
+fn buy_once(state: &Rc<RefCell<SecretsState>>) -> Result<String, ProjectNameError> {
     let (refresh, exchange, secretname, refreshname, clientnames, rootctx, clientid, clientsecret, cleancfg, slot) = {
         let s = state.borrow();
         let target = s.target.map_or(Value::Noval, |i| s.schemes[i].clone());
@@ -1189,7 +1175,7 @@ fn refresh_once(state: &Rc<RefCell<SecretsState>>) -> Result<String, ProjectName
         (
             jo(vec![("content-type", Value::str("application/json"))]),
             vs::jsonify(
-                &jo(vec![(x.request.as_str(), Value::str(refresh.as_str()))]),
+                &jo(vec![(x.request.as_str(), Value::str(refresh))]),
                 Some(&JsonFlags {
                     indent: 0,
                     offset: 0,
@@ -1252,36 +1238,13 @@ fn refresh_once(state: &Rc<RefCell<SecretsState>>) -> Result<String, ProjectName
         )));
     }
 
-    // The endpoint may refuse the token sent from now on, or revoke both.
-    let next = if client { None } else { reissued(&x, &body) };
-    if let Some(next) = next {
-        register(&cleancfg, &next);
-        let mut s = state.borrow_mut();
-        if refresh == s.refresh {
-            s.refresh = next;
-        }
-    }
     state.borrow_mut().renewat = expiry(&getp(&body, "expires_in"));
 
     Ok(token)
 }
 
-// The refresh token an answer gives in place of the one sent, by the name that
-// one had, else `refresh_token`. An exchange can also send a key or a password,
-// which it is asked with again whatever the answer holds.
-fn reissued(x: &SecretsExchange, body: &Value) -> Option<String> {
-    if !x.request.to_ascii_lowercase().contains("refresh") {
-        return None;
-    }
-    [x.request.as_str(), "refresh_token"]
-        .into_iter()
-        .filter(|name| x.response != *name)
-        .filter_map(|name| get_str(body, name))
-        .find(|value| !value.is_empty())
-}
-
 // Renewed a minute early, as sekreto renews its own tokens, and never within
-// a second of the refresh. No expires_in sets no expiry.
+// a second of the purchase. No expires_in sets no expiry.
 fn expiry(expires: &Value) -> Option<Instant> {
     let seconds = match expires {
         Value::Num(n) => *n,

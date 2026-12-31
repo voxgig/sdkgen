@@ -23,53 +23,26 @@ declare function entityActions(entity: any): {
     action: string;
     path: string;
 }[];
-type SlotWay = 'read' | 'write';
-type SlotLink = {
-    op: string;
-    action: string;
-};
 type BinarySlot = {
     name: string;
     action: string;
     read?: string;
     write?: string;
-    max?: number;
-    link?: Partial<Record<SlotWay, SlotLink>>;
 };
-type SlotOptions = {
-    links?: readonly SlotWay[];
-};
-declare function slotLinks(pt: any): {
-    url: string;
-    slot: string;
-    dir: SlotWay;
-    [fact: string]: any;
-}[];
-declare function entitySlots(entity: any, opts?: SlotOptions): BinarySlot[];
-declare function slotPoints(entity: any, slot: BinarySlot, way: SlotWay): any[];
-declare function linkFact(entity: any, slot: BinarySlot, way: SlotWay): any;
-declare function slotCall(entity: any, slot: BinarySlot, way: SlotWay): {
-    op?: string;
-    points: any[];
-};
+declare function entitySlots(entity: any): BinarySlot[];
+declare function slotPoints(entity: any, slot: BinarySlot, way: 'read' | 'write'): any[];
 declare function slotMedia(entity: any, slot: BinarySlot): {
     read?: string;
     write?: string;
     max?: number;
 };
-declare function modelCodecs(model: any, opts?: SlotOptions): {
+declare function modelCodecs(model: any): {
     form: boolean;
     multipart: boolean;
     raw: boolean;
     slots: boolean;
 };
 declare function modelRawBody(model: any): boolean;
-declare function cleanSkips(model: any): {
-    body: string;
-    raw: string[];
-    answer: string;
-};
-declare function ownRoute(op: any, opname: string): any;
 declare function entityPath(entity: any): string;
 type DirectRoute = {
     path: string;
@@ -79,21 +52,13 @@ type DirectRoute = {
 declare function directRoute(model: any): DirectRoute;
 declare function ownPoint(points: any[], creates?: boolean): any;
 declare function opReachable(op: any, given: string[]): boolean;
-declare function filePointAt(op: any, given: string[], file: any): any;
+declare function opPointAt(op: any, given: string[], action: string): any;
 declare function opReachableAt(op: any, given: string[], action: string): boolean;
-declare function opReadsRecord(op: any, given: string[]): boolean;
 declare function routeParams(op: any): {
     name: string;
     type: any;
     value: string | number;
 }[];
-declare function routeCall(op: any): {
-    rest: {
-        name: string;
-        value: string | number;
-    }[];
-    rivals: string[];
-};
 declare function routeDirectPath(model: any, op: any): string;
 declare function answersBytes(pt: any): boolean;
 declare function opNeedsHandle(op: any): boolean;
@@ -123,7 +88,6 @@ type ActionUse = {
     file?: 'whole' | 'part';
 };
 declare function actionUses(ent: any): ActionUse[];
-declare function namedActions(ent: any): ActionUse[];
 declare function opParams(op: any): any[];
 declare function opTypeParams(op: any): any[];
 declare function bodyFieldNames(pt: any, fields: any[]): string[];
@@ -144,7 +108,6 @@ declare function opTypeShape(ent: any, opname: string): {
     fromParams: boolean;
     actions: ActionShape[];
     open: boolean;
-    closed: boolean;
 };
 declare function withMore(items: OpShapeItem[], more: OpShapeItem[]): OpShapeItem[];
 declare function pointRequestShape(ent: any, opname: string, pt: any): {
@@ -157,8 +120,8 @@ declare function exampleReach(ent: any, opname: string): {
     pt: any;
 };
 declare function entityIdField(ent: any): string | null;
-declare function handlePoints(ent: any, opts?: SlotOptions): any[];
-declare function entityMatchItems(ent: any, opts?: SlotOptions): {
+declare function handlePoints(ent: any): any[];
+declare function entityMatchItems(ent: any): {
     name: string;
     types: any[];
 }[];
@@ -189,5 +152,5 @@ declare function pickExampleEntity(entity: any): {
 };
 declare function entityDataIdField(ent: any): string | null;
 declare function entityRecordIdField(ent: any): string;
-export { CANON_OP_ORDER, OP_SUFFIX, answersBytes, bodyFieldNames, bodyIfGiven, matchBodyFields, withMore, carriedItems, carriedUses, actionUses, deriveEntityNames, entityCollection, opTypeName, opParams, opTypeParams, selectablePoints, pointRequires, activeArgs, entitySession, opReachable, filePointAt, opReachableAt, opReadsRecord, routeParams, routeCall, routeDirectPath, opNeedsHandle, opNeedsAction, namedActions, ownPoint, ownRoute, opActions, entityActions, entitySlots, linkFact, slotCall, slotLinks, slotPoints, handlePoints, slotMedia, modelCodecs, modelRawBody, cleanSkips, entityPath, directRoute, opRequestShape, opTakes, opTypeShape, pointRequestShape, exampleReach, exampleRequired, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, generatedOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityClassNames, entityMatchItems, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, };
-export type { ActionUse, BinarySlot, DirectRoute, OpShapeItem, SlotOptions, SlotWay, UngeneratedOp, };
+export { CANON_OP_ORDER, OP_SUFFIX, answersBytes, bodyFieldNames, bodyIfGiven, matchBodyFields, withMore, carriedItems, carriedUses, actionUses, deriveEntityNames, entityCollection, opTypeName, opParams, opTypeParams, selectablePoints, pointRequires, activeArgs, entitySession, opReachable, opPointAt, opReachableAt, routeParams, routeDirectPath, opNeedsHandle, opNeedsAction, ownPoint, opActions, entityActions, entitySlots, slotPoints, handlePoints, slotMedia, modelCodecs, modelRawBody, entityPath, directRoute, opRequestShape, opTakes, opTypeShape, pointRequestShape, exampleReach, exampleRequired, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, generatedOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityClassNames, entityMatchItems, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, };
+export type { ActionUse, BinarySlot, DirectRoute, OpShapeItem, UngeneratedOp, };

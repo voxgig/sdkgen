@@ -118,34 +118,8 @@ class CodecTest {
   private fun rawBinary(part: Any?): Boolean =
     "raw" == (part as? Map<String, Any?>)?.get("kind") && true == (part as? Map<String, Any?>)?.get("binary")
 
-  // The label of each endpoint left out, by the line that names it.
-  private val left = sortedMapOf<String, String>()
-
-  private fun labelOf(ename: String, opname: String, point: Map<String, Any?>): String =
-    "$ename.$opname" + (action(point)?.let { ":$it" } ?: "")
-
-  private fun isCoded(side: Any?): Boolean =
-    (side as? Map<String, Any?>)?.get("kind") in listOf("form", "multipart", "raw")
-
-  // Every endpoint whose body or answer is no JSON, and whether the suite drives it: it
-  // sends the body of a write and reads the answer of a load.
-  private fun coded(): List<Pair<String, Boolean>> {
-    val out = mutableListOf<Pair<String, Boolean>>()
-    for ((ename, entity) in (config()["entity"] as? Map<String, Any?> ?: mapOf()).toSortedMap()) {
-      val ops = (entity as Map<String, Any?>)["op"] as? Map<String, Any?> ?: mapOf()
-      for ((opname, op) in ops.toSortedMap()) {
-        for (point in (op as Map<String, Any?>)["points"] as? List<Map<String, Any?>> ?: listOf()) {
-          val sends = isCoded(point["body"])
-          val answers = isCoded(point["response"])
-          if (sends || answers) {
-            out.add(labelOf(ename, opname, point) to
-              ((sends && writes.contains(opname)) || (answers && "load" == opname)))
-          }
-        }
-      }
-    }
-    return out
-  }
+  // The endpoints left out, each named by one line.
+  private val left = sortedSetOf<String>()
 
   // An operation's endpoints that a call reaches without a transfer header, for which the
   // suite has no value: another one is left out, by name. A call reaches its operation's
@@ -155,9 +129,10 @@ class CodecTest {
     return points.filter { point ->
       val rivals = points.count { action(point) != null || action(it) == null }
       val header = if (1 < rivals) transferHeader(point) else null
-      if (header != null && (isCoded(point["body"]) || isCoded(point["response"]))) {
-        val label = labelOf(ename, opname, point)
-        left["codec: $label left out, its endpoint requires $header"] = label
+      val kinds = listOf("body", "response").map { (point[it] as? Map<String, Any?>)?.get("kind") }
+      if (header != null && (kinds[0] in listOf("form", "multipart", "raw") || "raw" == kinds[1])) {
+        left.add("codec: $ename.$opname" + (action(point)?.let { ":$it" } ?: "") +
+          " left out, its endpoint requires $header")
       }
       header == null
     }
@@ -235,14 +210,7 @@ class CodecTest {
         val type = if (form) null else field["media"] as? String ?: "application/octet-stream"
         data[name] = client.binary.bytes(content(name), "/local/dir/$name.bin", type)
         expect.add(if (form) Expect(name, value = latin1(content(name)))
-        else Expect(name, file = latin1(content(name)),
-          filename = name.substring(name.lastIndexOfAny(charArrayOf('/', '\\')) + 1) + ".bin", type = type))
-      } else if ("deepObject" == field["style"]) {
-        val list = true == field["list"]
-        data[name] = if (list) listOf("a", "b c")
-          else linkedMapOf("a" to "b c", "d" to listOf(linkedMapOf("e" to listOf("f"))))
-        expect.add(Expect(name + (if (list) "[]" else "[a]"), value = if (list) "a" else "b c"))
-        expect.add(Expect(name + (if (list) "[]" else "[d][0][e][]"), value = if (list) "b c" else "f"))
+        else Expect(name, file = latin1(content(name)), filename = "$name.bin", type = type))
       } else if (true == field["list"]) {
         data[name] = listOf("a", "b c")
         expect.add(Expect(name, value = "a"))
@@ -330,7 +298,7 @@ class CodecTest {
         .toSortedMap()
       for (opname in ops.keys) {
         for (point in reachable(ename, ops, opname)) {
-          val label = labelOf(ename, opname, point)
+          val label = ename + "." + opname + (action(point)?.let { ":$it" } ?: "")
           val rb = point["body"] as? Map<String, Any?> ?: mapOf()
           val rs = point["response"] as? Map<String, Any?> ?: mapOf()
           val rbkind = rb["kind"]
@@ -562,8 +530,8 @@ class CodecTest {
             })
           }
           // A raw binary body that is no slot is the operation's own: in test
-          // mode it answers as declared, a record or text, and no bytes are kept.
-          if (rawBinary(rb) && slot !in slots(ops) && !session(accessor)) {
+          // mode the operation answers its record, and no bytes are kept.
+          if (rawBinary(rb) && !writesSlot(ops, opname, point) && !session(accessor)) {
             out.add(Case("$ename.$opname: a plain raw binary body answers a record offline") { _ ->
               val sdk = offline(nest(ename, nest("p1", params(point))), null)
               val ent = entity(sdk)
@@ -578,9 +546,7 @@ class CodecTest {
                 data, null))
               val record = ent.data() as? Map<String, Any?>
               assertNotNull(record, "no record was answered")
-              if ("raw" != (point["response"] as? Map<*, *>)?.get("kind")) {
-                assertNotNull(record!!["id"], "the record has no id: $record")
-              }
+              assertNotNull(record!!["id"], "the record has no id: $record")
               assertFalse(record.toString().contains("plain "), "the bytes reached the record")
               val kept = store(sdk)[ename] as? Map<*, *>
               assertTrue(kept == null || kept.isEmpty(), "bytes were kept: $kept")
@@ -637,7 +603,7 @@ class CodecTest {
 
   @AfterAll
   fun report() {
-    left.keys.forEach { println(it) }
+    left.forEach { println(it) }
     println("codec: ran $ran case(s), $failed failed")
     if (originsRan) {
       val lack = listOfNotNull(if (originRead) null else "no read slot to follow",
@@ -821,15 +787,7 @@ class CodecTest {
 
   @Test
   fun thisSdkHasAPointToDrive() {
-    val cases = cases()
-    val coded = coded()
-    assertFalse(coded.isEmpty(), "no form, multipart or raw point was found")
-    val missed = coded.filter { (label, driven) ->
-      driven && !left.containsValue(label) && cases.none { it.name.startsWith("$label ") }
-    }
-    assertEquals(listOf<String>(), missed.map { it.first }, "no case drives these")
-    Assumptions.assumeTrue(coded.any { it.second }, "the suite sends what a write sends and reads " +
-      "what a load reads, so it drives none of " + coded.joinToString(", ") { it.first })
+    assertFalse(cases().isEmpty() && left.isEmpty(), "no form, multipart or raw point was found")
   }
 
   @TestFactory

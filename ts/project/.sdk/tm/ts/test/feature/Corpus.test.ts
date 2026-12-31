@@ -190,19 +190,15 @@ function candidates(client: any): OpRef[] {
 }
 
 
-// The method and the path of the request an operation sends against a plain
-// 200 with no feature active; undefined where the call does not complete.
-async function requestSent(
-  cand: OpRef, args: any = {},
-): Promise<{ method: string, path: string } | undefined> {
-  const sent: string[] = []
+// The method of the request an operation sends against a plain 200 with no
+// feature active; undefined where the call does not complete.
+async function methodSent(cand: OpRef, args: any = {}): Promise<string | undefined> {
   const got: any[] = []
   try {
-    await makeClient({}, sent, [], got)[cand.accessor]()[cand.op](args, {})
+    await makeClient({}, [], [], got)[cand.accessor]()[cand.op](args, {})
   }
   catch (e) { return undefined }
-  return 0 === got.length ? undefined :
-    { method: got[0].method, path: String(sent[0]).split(/[?#]/)[0].replace(/\/+$/, '') }
+  return got[0]?.method
 }
 
 
@@ -210,18 +206,15 @@ async function requestSent(
 // not all callable with no arguments (a required path parameter, a body), and
 // a case that failed for that reason would look like a feature defect. So
 // would one driving an op that a feature of the case does not act on.
-async function usableOps(
-  want: number, acts: Acts, fits: (cand: OpRef, path: string) => boolean = () => true,
-): Promise<OpRef[]> {
+async function usableOps(want: number, acts: Acts): Promise<OpRef[]> {
   const picked: OpRef[] = []
   const probe = makeClient({})
   for (const cand of candidates(probe)) {
     if (!acts.ops.every((ops) => ops.includes(cand.op))) { continue }
     if (acts.numbered && !pagesByNumber(probe, cand)) { continue }
     if (acts.whole && !answersWhole(probe, cand)) { continue }
-    const req = await requestSent(cand)
-    if (null == req || !acts.methods.every((methods) => methods.includes(req.method))) { continue }
-    if (!fits(cand, req.path)) { continue }
+    const method = await methodSent(cand)
+    if (null == method || !acts.methods.every((methods) => methods.includes(method))) { continue }
     picked.push(cand)
     if (want <= picked.length) { break }
   }
@@ -250,6 +243,9 @@ function actsOn(client: any, features: string[]): Acts {
 // Whether every endpoint of an operation is asked for by page number and
 // keeps the parts of a page where the cases of `paging` script them.
 function pagesByNumber(client: any, ref: OpRef): boolean {
+  const param = client._rootctx.config.feature.paging.options?.param || {}
+  const page = param.page || 'page'
+  const cursor = param.cursor || 'cursor'
   return pointsOf(client, ref).every((pt: any) => {
     const form = pt?.transform?.page || {}
     const at = (part: string) => String(form[part] ?? '').replace(/`/g, '')
@@ -257,8 +253,8 @@ function pagesByNumber(client: any, ref: OpRef): boolean {
     const body = pt?.fields || []
     return 'graphql' !== pt?.kind && '' === at('cursor') &&
       ['', 'body.next'].includes(at('next')) && ['', 'body.has_more'].includes(at('more')) &&
-      !body.includes('page') && !body.includes('cursor') &&
-      (query.includes('page') || !query.includes('cursor'))
+      !body.includes(page) && !body.includes(cursor) &&
+      (query.includes(page) || !query.includes(cursor))
   })
 }
 
@@ -275,33 +271,21 @@ const READ_OPS = ['list', 'load']
 const WRITE_OPS = ['create', 'update', 'patch', 'remove']
 
 
-type SentRef = OpRef & { path: string }
-type Pair = { read: SentRef, write: SentRef, item?: OpRef }
-
-
-// Whether a write to one path drops what a cache holds of another: the same
-// path, one below it, or its parent.
-function drops(write: string, path: string): boolean {
-  return path === write || path.startsWith(write + '/') ||
-    path === write.slice(0, Math.max(0, write.lastIndexOf('/')))
-}
-
-
 // A read and a write of one entity (#READ, #WRITE), a read being sent as a
 // GET and a write as anything else; #ITEM is a write of the same entity
-// driven with ITEM_ARGS. In a case with a cache, each write drops the read.
-async function usablePair(cached: boolean): Promise<Pair | undefined> {
-  const reads: SentRef[] = []
+// driven with ITEM_ARGS.
+async function usablePair(): Promise<{ read: OpRef, write: OpRef, item?: OpRef } | undefined> {
+  const found: Record<string, { read?: OpRef, write?: OpRef }> = {}
   for (const cand of candidates(makeClient({}))) {
-    const reading = READ_OPS.includes(cand.op)
-    const own = reads.filter((r) => r.entity === cand.entity)
-    if (!reading && (0 === own.length || !WRITE_OPS.includes(cand.op))) { continue }
-    const req = await requestSent(cand)
-    if (null == req || reading !== ('GET' === req.method)) { continue }
-    const op = { ...cand, path: req.path }
-    if (reading) { reads.push(op); continue }
-    const read = own.find((r) => !cached || drops(op.path, r.path))
-    if (null != read) { return { read, write: op, item: await usableItem(read, cached) } }
+    const role: 'read' | 'write' | '' = READ_OPS.includes(cand.op) ? 'read' : WRITE_OPS.includes(cand.op) ? 'write' : ''
+    const seen = found[cand.entity] = found[cand.entity] || {}
+    if ('' === role || null != seen[role]) { continue }
+    const method = await methodSent(cand)
+    if (null == method || ('read' === role) !== ('GET' === method)) { continue }
+    seen[role] = cand
+    if (null != seen.read && null != seen.write) {
+      return { read: seen.read, write: seen.write, item: await usableItem(cand.entity) }
+    }
   }
   return undefined
 }
@@ -309,22 +293,12 @@ async function usablePair(cached: boolean): Promise<Pair | undefined> {
 
 const ITEM_ARGS = { id: 'corpus-item' }
 
-async function usableItem(read: SentRef, cached: boolean): Promise<OpRef | undefined> {
+async function usableItem(entity: string): Promise<OpRef | undefined> {
   for (const cand of candidates(makeClient({}))) {
-    if (read.entity !== cand.entity || !['update', 'patch', 'remove'].includes(cand.op)) { continue }
-    const req = await requestSent(cand, { ...ITEM_ARGS })
-    if (null != req && 'GET' !== req.method && (!cached || drops(req.path, read.path))) { return cand }
+    if (entity !== cand.entity || !['update', 'patch', 'remove'].includes(cand.op)) { continue }
+    if (!['GET', undefined].includes(await methodSent(cand, { ...ITEM_ARGS }))) { return cand }
   }
   return undefined
-}
-
-
-// #OTHER: an operation of another entity, one that every feature of the case
-// acts on. In a case with a cache, the write of the pair drops nothing of it.
-async function usableOther(pair: Pair, acts: Acts, cached: boolean): Promise<OpRef | undefined> {
-  const [other] = await usableOps(1, acts, (cand, path) =>
-    cand.entity !== pair.read.entity && !(cached && drops(pair.write.path, path)))
-  return other
 }
 
 
@@ -333,13 +307,12 @@ function pointsOf(client: any, ref: OpRef): any[] {
 }
 
 
-// #ACTION and #ACTNAME: an operation with an action every endpoint carrying it
-// needs a field for. An operation's only endpoint is taken without that check.
+// #ACTION and #ACTNAME: an operation with an action every endpoint carrying
+// it needs a field for, read from the config rather than driven.
 function usableAction(): { op: OpRef, name: string } | undefined {
   const probe = makeClient({})
   for (const cand of candidates(probe)) {
     const points = pointsOf(probe, cand)
-    if (2 > points.length) { continue }
     const name = points.map((pt: any) => pt?.select?.$action).find((act: any) =>
       'string' === typeof act && '' !== act && points.every((pt: any) =>
         act !== pt?.select?.$action || 0 < (pt?.select?.exist?.length || 0)))
@@ -379,7 +352,7 @@ function signingScheme(client: any, format: any): any {
 
 
 // The other scheme tokens: the first declared scheme of the kind that a set
-// sends alone, read from the sets, where a scheme that refreshes its token has its
+// sends alone, read from the sets, where a scheme that buys its token has its
 // own kind.
 const KIND_TOKENS: Record<string, string> = {
   '#APIKEY': 'apikey', '#BEARER': 'bearer', '#BASIC': 'basic', '#CLIENT': 'client', '#REFRESH': 'refresh',
@@ -532,15 +505,6 @@ function sinks(node: any, sunk: any[]): any {
     return out
   }
   return node
-}
-
-
-// The cases of `paging` name the page and the cursor in their usual way and start
-// at page 1. A model or a project can name them otherwise, so the options do.
-function fromPageOne(features: any): any {
-  return !Array.isArray(features) ? features :
-    features.map((item: any) => 'paging' === item?.name ?
-      { start: 1, param: { page: 'page', cursor: 'cursor' }, ...item } : item)
 }
 
 
@@ -757,9 +721,9 @@ function inert(t: any, section: string) {
 }
 
 
-// The slot the corpus drives: the first read slot, by entity then slot name,
-// that its entity can also write, neither way needing an argument outside its
-// path. `#SLOT1` names it, and `#MEDIA` is the media type its read declares.
+// A binary slot the corpus can drive: the first read slot, by entity then
+// slot name, whose entity can also write one. `#SLOT1` names it, and `#MEDIA`
+// is the media type its read declares.
 type SlotRef = {
   accessor: string
   slot: string
@@ -779,28 +743,19 @@ function slotFor(client: any): SlotRef | undefined {
     const points = (name: string) => (ops[name]?.points || []) as any[]
     const reads = points('load').filter((pt) => 'raw' === pt.response?.kind && true === pt.response.binary)
     const writes = ['update', 'patch', 'create'].flatMap(points)
-      .filter((pt) => 'raw' === pt.body?.kind && true === pt.body.binary)
-    for (const slot of [...new Set(reads.map(slotOf))].sort()) {
-      const [read, write] = [reads, writes].map((pts) => pts.filter((pt) => slot === slotOf(pt)))
-      const params = pathParams([...read, ...write])
-      if (0 === write.length || null == params) { continue }
-      return { accessor: accessor[entity], slot, media: String(read[0].response.media), params }
+      .filter((pt) => 'raw' === pt.body?.kind && true === pt.body.binary).map(slotOf)
+    const read = reads.sort((a, b) => slotOf(a).localeCompare(slotOf(b)))
+      .find((pt) => writes.includes(slotOf(pt)))
+    if (null != read) {
+      const params: Record<string, string> = {}
+      for (const part of read.parts || []) {
+        const m = /^\{(.+)\}$/.exec(String(part))
+        if (null != m) { params[m[1]] = 'p1' }
+      }
+      return { accessor: accessor[entity], slot: slotOf(read), media: String(read.response.media), params }
     }
   }
   return undefined
-}
-
-
-// A value for each parameter in the paths of some endpoints; undefined where
-// one of them needs an argument besides, which no case gives.
-function pathParams(points: any[]): Record<string, string> | undefined {
-  const params: Record<string, string> = {}
-  for (const point of points) {
-    const names = (point.parts || []).flatMap((part: any) => /^\{(.+)\}$/.exec(String(part))?.[1] ?? [])
-    if (!(point.select?.exist || []).every((name: any) => names.includes(name))) { return undefined }
-    for (const name of names) { params[name] = 'p1' }
-  }
-  return params
 }
 
 
@@ -950,7 +905,7 @@ async function runCase(kase: any, byKey: Record<string, OpRef>, feature?: string
   if (null != kase.exchange) {
     place(options, pathOf('system.fetch'), exchangeFetch(kase.exchange.res, xsent, xgot))
   }
-  const client = makeClient({ res: kase.res, feature: fromPageOne(sinks(kase.feature, sunk)), options },
+  const client = makeClient({ res: kase.res, feature: sinks(kase.feature, sunk), options },
     sent, at, got)
   const schemes = declaredSchemes(client)
 
@@ -1026,7 +981,7 @@ describe('FeatureCorpus', () => {
   let corpus: any
   let ops: OpRef[] = []
   let byKey: Record<string, OpRef> = {}
-  let pairs: Map<boolean, Pair | undefined>
+  let pair: { read: OpRef, write: OpRef, item?: OpRef } | undefined
   let action: { op: OpRef, name: string } | undefined
   let alt: { op: OpRef, accept: string } | undefined
   let found: Record<string, OpRef[]> = {}
@@ -1042,25 +997,15 @@ describe('FeatureCorpus', () => {
   }
 
 
-  async function actingPair(cached: boolean): Promise<Pair | undefined> {
-    if (!pairs.has(cached)) { pairs.set(cached, await usablePair(cached)) }
-    const pair = pairs.get(cached)
-    for (const o of [pair?.read, pair?.write, pair?.item]) {
-      if (null != o) { byKey[o.key] = o }
-    }
-    return pair
-  }
-
-
   before(async () => {
     corpus = JSON.parse(readFileSync(join(__dirname, '..', TEST_JSON_FILE), 'utf8'))
     byKey = {}
     found = {}
-    pairs = new Map()
     ops = await actingOps([])
+    pair = await usablePair()
     action = usableAction()
     alt = await usableAlt()
-    for (const o of [action?.op, alt?.op]) {
+    for (const o of [pair?.read, pair?.write, pair?.item, action?.op, alt?.op]) {
       if (null != o) { byKey[o.key] = o }
     }
   })
@@ -1153,25 +1098,20 @@ describe('FeatureCorpus', () => {
           continue
         }
         const need = tokensUsed(raw)
-        const features = [name, ...featuresOf(raw)]
-        const acting = await actingOps(features)
+        const acting = await actingOps([name, ...featuresOf(raw)])
         if (acting.length < need) {
           t.diagnostic(`skip "${raw.name}": needs ${need} operation(s) its features act on, ` +
             `this SDK offers ${acting.length}`)
           continue
         }
 
-        const cached = features.includes('cache')
-        const roles: string[] = JSON.stringify(raw).match(/#(READ|WRITE|ITEM|OTHER)\b/g) || []
-        const pair = 0 === roles.length ? undefined : await actingPair(cached)
-        if (0 < roles.length && null == pair) {
-          t.diagnostic(`skip "${raw.name}": needs a read and a write of one entity` +
-            `${cached ? ' that drops it from a cache' : ''}, this SDK offers none`)
+        const paired = /#(READ|WRITE|ITEM|OTHER)\b/.test(JSON.stringify(raw))
+        if (paired && null == pair) {
+          t.diagnostic(`skip "${raw.name}": needs a read and a write of one entity, this SDK offers none`)
           continue
         }
-        const other = null != pair && roles.includes('#OTHER') ?
-          await usableOther(pair, actsOn(probe, features), cached) : undefined
-        if (null != other) { byKey[other.key] = other }
+        const other = null == pair ? undefined :
+          acting.find((o) => o.entity !== pair!.read.entity)
         const schemes = schemeTokens(probe, raw.format)
         const needed: [string, any][] = [['#ITEM', pair?.item], ['#OTHER', other],
           ['#ACTION', action?.op], ['#ACTNAME', action?.op], ['#ALT', alt?.op], ['#ACCEPT', alt?.op],
@@ -1203,7 +1143,7 @@ describe('FeatureCorpus', () => {
 
         const tokens: Record<string, string> = {}
         for (let i = 0; i < need; i++) { tokens['#OP' + (i + 1)] = acting[i].key }
-        if (null != pair) {
+        if (paired && null != pair) {
           tokens['#READ'] = pair.read.key
           tokens['#WRITE'] = pair.write.key
           if (null != pair.item) { tokens['#ITEM'] = pair.item.key }
@@ -1242,9 +1182,11 @@ describe('FeatureCorpus', () => {
       }
       if (0 === ran) { return inert(t, 'feature.' + name) }
 
-      // Say how many ran: a partial run is legitimate, as an SDK with one
-      // operation skips the cases that need two, and sdkgen's lanes read this
-      // line, in the same wording, from every language's runner.
+      // Say how many ran. A partial run is legitimate (an SDK with one
+      // operation skips the cases needing two) but it should be visible
+      // rather than inferred from a green tick - and it is the one line
+      // sdkgen's end-to-end lane reads, in the same wording, from every
+      // language's runner.
       t.diagnostic(`feature.${name}: ran ${ran} of ${cases.length} ` +
         `case(s) against ${usable.length} operation(s)`)
       deepStrictEqual(failed, [], `feature.${name}: ${failed.length} case(s) failed`)

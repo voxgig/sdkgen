@@ -106,25 +106,6 @@ public class TestFeature extends BaseFeature {
     return names;
   }
 
-  // Merges what a call gives into a stored record. A list takes the stored one's
-  // place, where struct's merge joins the two item by item.
-  private static Object takeOver(Object held, Object given) {
-    clearLists(held, given);
-    return Struct.merge(Struct.jt(held, given));
-  }
-
-  private static void clearLists(Object held, Object given) {
-    for (Map.Entry<String, Object> item : ((Map<String, Object>) given).entrySet()) {
-      Object old = Struct.getprop(held, item.getKey(), null);
-      if (item.getValue() instanceof List && old instanceof List) {
-        Struct.setprop(held, item.getKey(), new ArrayList<>());
-      }
-      else if (item.getValue() instanceof Map && old instanceof Map) {
-        clearLists(old, item.getValue());
-      }
-    }
-  }
-
   private static Object actionOf(Object point) {
     return Struct.getprop(Struct.getprop(point, "select", null), "$action", null);
   }
@@ -256,19 +237,8 @@ public class TestFeature extends BaseFeature {
     }
 
     Utility.FetcherFn testFetcher = (fctx, fullurl, fetchdef) -> {
-      Object out;
       synchronized (this.lock) {
-        out = this.serve(fctx, entities, fetchdef, null);
-      }
-      if (out != null) {
-        return out;
-      }
-      // A body is read only for a record that is there, and outside the lock,
-      // as its source can make a request of its own; the answer then looks the
-      // record up again.
-      byte[] body = bodyBytes(fetchdef == null ? null : fetchdef.get("body"));
-      synchronized (this.lock) {
-        return this.serve(fctx, entities, fetchdef, body);
+        return this.serve(fctx, entities, fetchdef);
       }
     };
 
@@ -353,9 +323,7 @@ public class TestFeature extends BaseFeature {
     return out;
   }
 
-  // Answers null where it needs the request's body and was not given it.
-  private Object serve(Context ctx, Map<String, Object> entity, Map<String, Object> fetchdef,
-      byte[] body) {
+  private Object serve(Context ctx, Map<String, Object> entity, Map<String, Object> fetchdef) {
     Operation op = ctx.op;
     // A record created for an entity nothing seeded is kept for the next call.
     Map<String, Object> entmap = Helpers.toMapAny(Struct.getprop(entity, op.entity));
@@ -366,7 +334,7 @@ public class TestFeature extends BaseFeature {
 
     String slotkind = slotKind(ctx.config, op.entity, ctx.point, op.name);
     if ("read".equals(slotkind) || "write".equals(slotkind)) {
-      return slotAnswer(ctx, op, entmap, fetchdef, slotkind, body);
+      return slotAnswer(ctx, op, entmap, fetchdef, slotkind);
     }
 
     if ("load".equals(op.name)) {
@@ -397,17 +365,14 @@ public class TestFeature extends BaseFeature {
         // update miss: 404, never another record
         return respond(ctx, 404, null, extra("statusText", "Not found"));
       }
-      if ("parts".equals(slotkind) && body == null) {
-        return null;
-      }
       if (ent instanceof Map && ctx.reqdata != null) {
-        takeOver(ent, record(ctx));
+        Struct.merge(Struct.jt(ent, record(ctx)));
       }
       Struct.delprop(ent, "$KEY");
       Object out = Struct.clone(ent);
       if ("parts".equals(slotkind)) {
         return partsAnswer(ctx, op.entity, Struct.getprop(ent, "id", null), fetchdef,
-            respond(ctx, 200, out, null), body);
+            respond(ctx, 200, out, null));
       }
       return respond(ctx, 200, out, null);
     }
@@ -424,9 +389,6 @@ public class TestFeature extends BaseFeature {
       return respond(ctx, 200, null, null);
     }
     else if ("create".equals(op.name)) {
-      if ("parts".equals(slotkind) && body == null) {
-        return null;
-      }
       buildArgs(ctx, op, ctx.reqdata);
       Object id = Plain.sentForm(Param.paramValue(ctx, ctx.point, "id"));
       if (id == null) {
@@ -438,8 +400,8 @@ public class TestFeature extends BaseFeature {
 
       Object ent = Struct.clone(record(ctx));
       Object held = null == actionOf(ctx.point) ? null : Struct.getprop(entmap, id, null);
-      if (held instanceof Map && ent != null) {
-        ent = takeOver(held, ent);
+      if (held instanceof Map) {
+        ent = Struct.merge(Struct.jt(held, ent));
       }
       if (ent instanceof Map) {
         Map<String, Object> entm = (Map<String, Object>) ent;
@@ -453,7 +415,7 @@ public class TestFeature extends BaseFeature {
         Struct.delprop(entm, "$KEY");
         Object out = Struct.clone(entm);
         if ("parts".equals(slotkind)) {
-          return partsAnswer(ctx, op.entity, id, fetchdef, respond(ctx, 200, out, null), body);
+          return partsAnswer(ctx, op.entity, id, fetchdef, respond(ctx, 200, out, null));
         }
         return respond(ctx, 200, out, null);
       }
@@ -722,7 +684,7 @@ public class TestFeature extends BaseFeature {
   }
 
   private Object slotAnswer(Context ctx, Operation op, Map<String, Object> entmap,
-      Map<String, Object> fetchdef, String way, byte[] data) {
+      Map<String, Object> fetchdef, String way) {
     Object ent = slotRecord(ctx, op, entmap);
     if (ent == null) {
       return respond(ctx, 404, null, extra("statusText", "Not found"));
@@ -736,9 +698,7 @@ public class TestFeature extends BaseFeature {
     }
 
     if ("write".equals(way)) {
-      if (data == null) {
-        return null;
-      }
+      byte[] data = bodyBytes(fetchdef == null ? null : fetchdef.get("body"));
       if (0 != precondition(stored, fetchdef, false)) {
         return respond(ctx, 412, null, extra("statusText", "Precondition Failed"));
       }
@@ -797,7 +757,7 @@ public class TestFeature extends BaseFeature {
 
   // A multipart write fills a slot per binary field, named for the field.
   private Object partsAnswer(Context ctx, Object entity, Object id, Map<String, Object> fetchdef,
-      Object answer, byte[] body) {
+      Object answer) {
     List<String> binary = new ArrayList<>();
     Object fields = Struct.getpath(ctx.point, List.of("body", "fields"));
     for (Object f : fields instanceof List ? (List<Object>) fields : List.of()) {
@@ -805,6 +765,7 @@ public class TestFeature extends BaseFeature {
         binary.add(String.valueOf(Struct.getprop(f, "name", null)));
       }
     }
+    byte[] body = bodyBytes(fetchdef == null ? null : fetchdef.get("body"));
     java.util.regex.Matcher b = java.util.regex.Pattern.compile("boundary=(?:\"([^\"]+)\"|([^;\\s]+))",
         java.util.regex.Pattern.CASE_INSENSITIVE).matcher(header(fetchdef, "content-type"));
     if (!b.find()) {

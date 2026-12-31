@@ -343,14 +343,6 @@ class ProjectNameHmacTest extends TestCase
         $this->assertTrue($res['ok'], (string)($res['err'] ?? ''));
         $this->assertSame(self::POSTED['body'], $sent[0]['body']);
         $this->assertSame(self::POSTED['header'], $sent[0]['headers']['authorization']);
-
-        foreach ([42, 2.5, true, false] as $body) {
-            [$sdk, $sent] = self::client();
-            $res = $sdk->direct(['method' => 'POST', 'path' => self::VENDOR['path'], 'body' => $body]);
-            $this->assertTrue($res['ok'], (string)($res['err'] ?? ''));
-            $this->assertSame(json_encode($body), $sent[0]['body']);
-            $this->verify($sent[0]);
-        }
     }
 
     public function testAnUntypedBodyIsSignedWithTheTypeItIsSentWith(): void

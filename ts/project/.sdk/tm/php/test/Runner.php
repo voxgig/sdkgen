@@ -338,16 +338,6 @@ class ProjectNameTestRunner
         return $out;
     }
 
-    // A name that a provider's rows do not hold yet: they are keyed by name, and two
-    // endpoints of one operation give one.
-    public static function rowName(array $rows, string $name): string
-    {
-        for ($n = 2, $free = $name; isset($rows[$free]); $n++) {
-            $free = "{$name} ({$n})";
-        }
-        return $free;
-    }
-
     /**
      * Options a test writes at the generator's paths, at this SDK's model
      * paths, with each one this SDK requires that the test leaves out.
@@ -947,7 +937,7 @@ class ProjectNameTestRunner
         return false;
     }
 
-    /** A set's options, scheme by scheme; of a scheme that refreshes its token, the token. */
+    /** A set's options, scheme by scheme; of a scheme that buys its token, the token. */
     public static function setIds(?array $set): array
     {
         $ids = [];
@@ -1036,10 +1026,10 @@ class ProjectNameTestRunner
     }
 
     // Why a test of where the credential goes skips: no scheme places one
-    // alone where the client signs or sends several, or each encodes the key
-    // a raw case sends as given.
-    public const UNKEYED = 'a client of these options signs or sends several credentials, and this SDK declares no scheme '
-        . 'placing one alone where its primary does';
+    // where the client signs, or each that does encodes the key a raw case
+    // sends as given.
+    public const UNKEYED = 'a client of these options signs, and this SDK declares no scheme '
+        . 'placing a credential where its primary does';
     public const UNRAW = 'this SDK declares no scheme sending a key as given where its primary '
         . 'places one';
 
@@ -1060,82 +1050,6 @@ class ProjectNameTestRunner
         $feature['hmac'] = array_merge($hmac, ['active' => true]);
         $opts['feature'] = $feature;
         return $opts;
-    }
-
-    /** Every endpoint of these operations, entity by entity. */
-    private static function endpoints(array $opnames): array
-    {
-        $entities = (array)(ProjectNameConfig::shared_config()['entity'] ?? []);
-        ksort($entities);
-        $out = [];
-        foreach ($entities as $entity => $def) {
-            foreach ($opnames as $op) {
-                foreach ($def['op'][$op]['points'] ?? [] as $point) {
-                    $out[] = [(string)$entity, $op, $point];
-                }
-            }
-        }
-        return $out;
-    }
-
-    /**
-     * What this SDK can be asked: its lists and loads, or its writes where it
-     * declares neither.
-     */
-    public static function askable(): array
-    {
-        return self::endpoints(['list', 'load']) ?: self::endpoints(['remove', 'update', 'patch', 'create']);
-    }
-
-    // Why a test that calls an operation skips.
-    public const UNCALLED = 'this SDK declares no operation to call';
-
-    private const SAMPLE = ['INTEGER' => 1, 'NUMBER' => 1, 'BOOLEAN' => true];
-
-    /**
-     * What a call has to give an endpoint: each argument it requires, by its
-     * type, any other name that chooses the endpoint but one the client
-     * sends, and its action.
-     */
-    public static function neededArgs(array $point): array
-    {
-        $declared = $point['args'] ?? [];
-        $routed = array_merge($declared['query'] ?? [], $declared['header'] ?? [], $declared['cookie'] ?? []);
-        $args = array_fill_keys(
-            array_diff($point['select']['exist'] ?? [], array_column($routed, 'name')), 'x01');
-        foreach (array_merge($declared['params'] ?? [], $routed) as $arg) {
-            if (true === ($arg['reqd'] ?? null)) {
-                $type = is_string($arg['type'] ?? null) ? preg_replace('/[^A-Z]/', '', $arg['type']) : '';
-                $args[$arg['name']] = self::SAMPLE[$type] ?? 'x01';
-            }
-        }
-        $action = $point['select']['$action'] ?? null;
-        return null === $action ? $args : array_merge($args, ['$action' => $action]);
-    }
-
-    /**
-     * The calls of a client that can reach the API, each to be run with what
-     * its endpoint needs. An operation the config declares and no accessor
-     * answers is an error.
-     */
-    public static function calls(ProjectNameSDK $client): array
-    {
-        $found = [];
-        foreach (preg_grep('/^[A-Z]/', get_class_methods($client)) as $accessor) {
-            try {
-                $found[$client->$accessor()->get_name()] = $accessor;
-            } catch (\Throwable $e) {
-                continue;
-            }
-        }
-        return array_map(function (array $one) use ($client, $found): callable {
-            [$entity, $op, $point] = $one;
-            $accessor = $found[$entity] ?? null;
-            if (null === $accessor || !method_exists($client->$accessor(), $op)) {
-                throw new \LogicException("no accessor of this client answers {$entity}.{$op}");
-            }
-            return fn () => $client->$accessor()->$op(self::neededArgs($point));
-        }, self::askable());
     }
 }
 

@@ -379,19 +379,6 @@ sub item_text {
   return is_plain_node($value) ? (json_body($value))[0] : ProjectNameHelpers::wire_text($value);
 }
 
-# A plain value as the pairs that brackets send: a map's under each name, a list's
-# under [] where every item is plain, else under its position. An undef sends nothing.
-# (Str $name, Any $value) -> list of [Str, Any]
-sub deep_pairs {
-  my ($name, $value) = @_;
-  my $type = ref $value;
-  return ProjectNameHelpers::given($value) ? [$name, $value] : () unless 'HASH' eq $type || 'ARRAY' eq $type;
-  return map { deep_pairs($name . '[' . $_ . ']', $value->{$_}) } tied %$value ? keys %$value : sort keys %$value
-    if 'HASH' eq $type;
-  my $nested = grep { 'HASH' eq ref $_ || 'ARRAY' eq ref $_ } @$value;
-  return map { deep_pairs($name . '[' . ($nested ? $_ : '') . ']', $value->[$_]) } 0 .. $#$value;
-}
-
 # The values a form or multipart body carries, in wire order: the fields the
 # model declares, in its order, then any other key of the data, in code point
 # order. An array repeats its field per item, or is one value joined by the
@@ -424,12 +411,6 @@ sub body_items {
     my $field = $declared{$name} || { name => $name };
     my $value = exists $lifted->{$name} ? $lifted->{$name} : $plain->{$name};
     my $file = ProjectNameHelpers::is_true(ProjectNameHelpers::gp($field, 'binary')) ? 1 : 0;
-    if ('deepObject' eq (ProjectNameHelpers::gp($field, 'style') // '')) {
-      my $held = sub { return $file && read_once($_[0]) ? $_[0] : plain($_[0], 1) };
-      push @items, map { { name => $_->[0], field => $field, binary => $file, value => $_->[1] } }
-        deep_pairs($name, Voxgig::Struct::islist($value) ? [map { $held->($_) } @$value] : $held->($value));
-      next;
-    }
     next if $absent->($value);
     if (Voxgig::Struct::islist($value)) {
       my @present = grep { !$absent->($_) } @$value;

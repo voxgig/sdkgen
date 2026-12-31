@@ -27,7 +27,6 @@
 
 require_relative 'base_feature'
 require_relative '../utility/op_key'
-require_relative '../utility/origin'
 
 class ProjectNameCostFeature < ProjectNameBaseFeature
   def initialize
@@ -77,7 +76,6 @@ class ProjectNameCostFeature < ProjectNameBaseFeature
     inner = utility.fetcher
 
     utility.fetcher = ->(fctx, fullurl, fetchdef) {
-      next inner.call(fctx, fullurl, fetchdef) unless ProjectNameUtilities.bare_of(fctx, fullurl, fetchdef).nil?
       feature.charge(fctx, fullurl, fetchdef, inner)
     }
   end
@@ -133,7 +131,7 @@ class ProjectNameCostFeature < ProjectNameBaseFeature
       ended = true
       raise
     ensure
-      _tally(ctx, res, ended, url)
+      _tally(ctx, res, ended)
     end
 
     return res, err
@@ -141,8 +139,8 @@ class ProjectNameCostFeature < ProjectNameBaseFeature
 
   # Prices one attempt and files it. `res` is nil for one that got no answer.
   # One cut off before it ended names the source only where no other did.
-  def _tally(ctx, res, ended, url = nil)
-    amount, source = _price(ctx, res, url)
+  def _tally(ctx, res, ended)
+    amount, source = _price(ctx, res)
 
     entry = @pending[ctx]
     if entry.nil?
@@ -283,12 +281,9 @@ class ProjectNameCostFeature < ProjectNameBaseFeature
 
   # Price one attempt: a reported header figure, else the rate table, else
   # the flat unit.
-  def _price(ctx, res, url = nil)
+  def _price(ctx, res)
     header = @options["header"]
-    answered = res.is_a?(Hash) && res["url"].is_a?(String) && !res["url"].empty? ? res["url"] : url
-    foreign = !answered.nil? && !ProjectNameUtilities.origin_of(answered).empty? &&
-      !ProjectNameUtilities.api_origin?(ctx, answered)
-    if header.is_a?(String) && !header.empty? && !foreign
+    if header.is_a?(String) && !header.empty?
       val = _header(res, header)
       return [val * _per_unit, "header"] unless val.nil?
     end

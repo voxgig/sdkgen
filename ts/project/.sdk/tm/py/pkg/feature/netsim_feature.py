@@ -148,7 +148,6 @@ class ProjectNameNetsimFeature(ProjectNameBaseFeature):
     def _track(self, ctx, applied):
         client = self.client
         explain = getattr(ctx.ctrl, "explain", None) if ctx.ctrl is not None else None
-        seen = None
         with self._lock:
             track = getattr(client, "_netsim", None)
             if track is None:
@@ -160,9 +159,8 @@ class ProjectNameNetsimFeature(ProjectNameBaseFeature):
             mx = 1000 if self.options.get("max") is None else self.options.get("max")
             while records and mx < len(records):
                 records.pop(0)
-            if isinstance(explain, dict):
-                seen = {"calls": track["calls"], "applied": list(records)}
-        if seen is not None:
+            seen = {"calls": track["calls"], "applied": list(records)}
+        if isinstance(explain, dict):
             explain["netsim"] = seen
 
     # Build a transport-shaped response (matching the test feature's mock)

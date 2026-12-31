@@ -6,8 +6,8 @@
 # header, X-Page/X-Next-Page/X-Total-Count headers, or next/cursor/
 # nextCursor/hasMore fields in the body (snake_case forms too) - and records
 # them on result.paging and the caller's ctrl paging. A per-call ctrl paging value (page or cursor) takes
-# priority. Parameter names ("pageParam", "limitParam", "cursorParam") and the
-# first page ("startPage") are the model's where no option sets them.
+# priority. Parameter names ("pageParam", "limitParam", "cursorParam"),
+# "startPage" (default 1) and page size ("limit") are configurable.
 
 use strict;
 use warnings;
@@ -21,7 +21,7 @@ BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
-require(Cwd::abs_path("$__dir/../utility/origin.pm"));
+require(Cwd::abs_path("$__dir/../utility/option.pm"));
 
 package ProjectNamePagingFeature;
 
@@ -67,6 +67,10 @@ sub PreRequest {
   return unless $spec;
   $spec->{query} = {} unless defined $spec->{query};
 
+  my $page_param = defined $self->{options}{pageParam} ? $self->{options}{pageParam} : 'page';
+  my $limit_param = defined $self->{options}{limitParam} ? $self->{options}{limitParam} : 'limit';
+  my $cursor_param = defined $self->{options}{cursorParam} ? $self->{options}{cursorParam} : 'cursor';
+
   # A per-call cursor/page from ctrl takes priority (used by auto-iteration).
   my $paging = {};
   if ($ctx->{ctrl} && Voxgig::Struct::ismap($ctx->{ctrl}{paging})) {
@@ -82,26 +86,26 @@ sub PreRequest {
   }
 
   my $linked = defined $paging->{next} && !ref $paging->{next}
-    && !_foreign($ctx, $paging->{next});
+    && !_foreign($paging->{next}, $spec->{base});
   my ($part) = grep { 'next' eq $_ ? $linked : defined $paging->{$_} } $self->_order($ctx->{point});
   $part //= '';
 
   if ('cursor' eq $part) {
-    my $name = $self->_name($ctx->{point}, $part);
-    _place($ctx, $name)->{$name} = $paging->{cursor};
+    _place($ctx, $cursor_param)->{$cursor_param} = $paging->{cursor};
   }
   elsif ('next' eq $part) {
-    $ctx->{out}{paging} = { 'origin' => _origin($spec->{base}) };
     _follow($spec, $paging->{next});
   }
   else {
     # A record written back by PreResult holds the page just fetched as
     # "page" and the one to fetch as "nextPage", so nextPage wins.
-    my $page_param = $self->_name($ctx->{point}, 'nextPage');
-    _fill($ctx, $page_param, $paging->{nextPage} // $paging->{page} // $self->_first($ctx->{point}));
+    my $page = $paging->{nextPage} // $paging->{page};
+    $page //= $self->{options}{startPage} // 1
+      unless _by_cursor($ctx->{point}, $cursor_param, $page_param);
+    _fill($ctx, $page_param, $page);
   }
 
-  _fill($ctx, $self->_name($ctx->{point}, 'limit'), $self->{options}{limit});
+  _fill($ctx, $limit_param, $self->{options}{limit});
   return;
 }
 
@@ -261,13 +265,13 @@ sub _read {
     $flag->($keyed->{$_}) for qw(has_more hasMore);
   }
 
-  # A link to an origin that is not the API's is recorded, never followed,
-  # and ends the walk.
+  # A link to another origin is recorded, never followed, and ends the walk.
+  my $base = $ctx->{spec} ? $ctx->{spec}{base}
+    : ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{base});
   if (defined $paging->{next} && !ref $paging->{next} && $ctx->{spec}) {
-    my $followed = Voxgig::Struct::ismap($ctx->{out}{paging}) ? $ctx->{out}{paging}{origin} : undef;
-    $paging->{next} = _resolve($paging->{next}, $ctx->{spec}{url}, $followed);
+    $paging->{next} = _resolve($paging->{next}, $ctx->{spec}{url});
   }
-  if (defined $paging->{next} && _foreign($ctx, $paging->{next})) {
+  if (defined $paging->{next} && _foreign($paging->{next}, $base)) {
     $paging->{foreign} = $paging->{next};
     $paging->{next} = undef;
   }
@@ -310,18 +314,13 @@ sub _form {
   return Voxgig::Struct::ismap($form) ? $form : {};
 }
 
-# What the answer holds at a path the model writes between backticks. The last
-# name can hold dots, as `@odata.nextLink` does.
+# What the answer holds at a path the model writes between backticks.
 sub _at {
   my ($result, $path) = @_;
   return undef unless defined $path && !ref $path;
   $path =~ tr/`//d;
-  my $held = { 'headers' => $result->{headers}, 'body' => $result->{body} };
-  while (!defined ProjectNameHelpers::gp($held, $path) && $path =~ /\./) {
-    (my $name, $path) = split /\./, $path, 2;
-    $held = ProjectNameHelpers::gp($held, $name);
-  }
-  return ProjectNameHelpers::gp($held, $path);
+  return ProjectNameHelpers::gpath(
+    { 'headers' => $result->{headers}, 'body' => $result->{body} }, $path);
 }
 
 # A last page often holds blank text where the others hold a cursor.
@@ -414,27 +413,12 @@ sub _order {
   return _graphql($point) ? grep { 'cursor' eq $_ } @firm : (@firm, @loose);
 }
 
-# What a route calls a part: an option's name for it, else the model's.
+# The name a cursor or a page number travels under.
 sub _name {
   my ($self, $point, $part) = @_;
-  return $self->{options}{afterVar} // 'after' if 'cursor' eq $part && _graphql($point);
-  my $kind = 'nextPage' eq $part ? 'page' : $part;
-  return $self->{options}{"${kind}Param"} // (_form($point)->{param} || {})->{$kind} // $kind;
-}
-
-sub _start {
-  my ($self, $point) = @_;
-  return $self->{options}{startPage} // _form($point)->{start} // 1;
-}
-
-# The number that asks for the first page, where the route declares one or an
-# option does. Else none, as a server may refuse what it does not declare.
-sub _first {
-  my ($self, $point) = @_;
-  my $cursor = defined _form($point)->{cursor} || _declares($point, $self->_name($point, 'cursor'));
-  my $set = defined $self->{options}{pageParam} || defined $self->{options}{startPage};
-  return _declares($point, $self->_name($point, 'nextPage')) || ($set && !$cursor)
-    ? $self->_start($point) : undef;
+  my ($option, $default) = 'nextPage' eq $part ? ('pageParam', 'page')
+    : _graphql($point) ? ('afterVar', 'after') : ('cursorParam', 'cursor');
+  return $self->{options}{$option} // $default;
 }
 
 sub _graphql {
@@ -489,7 +473,7 @@ sub _counts {
     my ($whole) = grep { defined } map { _whole($_) } @vals;
     return $whole;
   };
-  my $asked = $after - $self->_start($ctx->{point});
+  my $asked = $after - ($self->{options}{startPage} // 1);
   my $pages = $count->('pages', @PAGES);
   return $asked < $pages ? 1 : 0 if defined $pages;
   my $size = $count->('size', @SIZES) // 0;
@@ -502,18 +486,16 @@ sub _repeats {
   my ($self, $ctx, $link) = @_;
   my $url = $ctx->{spec} ? $ctx->{spec}{url} : undef;
   return 0 unless defined $url && !ref $url && '' ne $url;
-  my $limit_param = $self->_name($ctx->{point}, 'limit');
+  my $limit_param = $self->{options}{limitParam} // 'limit';
   my $limit = $self->{options}{limit};
   my %auth = map { $_ => 1 } @{ $ctx->{spec}{authquery} || [] };
-  my $followed = Voxgig::Struct::ismap($ctx->{out}{paging}) ? $ctx->{out}{paging}{origin} : undef;
-  my $home = ProjectNameUtilities::url_origin($followed) // ProjectNameUtilities::url_origin($url) // '';
   my ($next, $sent) = map {
     my ($path, $query) = _split($_);
     push @$query, [$limit_param, $limit]
       if defined $limit && !grep { $limit_param eq $_->[0] } @$query;
     $path =~ s{\A/+}{};
     my @pairs = sort map { "$_->[0]=$_->[1]" } grep { !$auth{ $_->[0] } } @$query;
-    join("\n", ProjectNameUtilities::url_origin($_) // $home, $path, @pairs);
+    join("\n", $path, @pairs);
   } $link, $url;
   return $next eq $sent ? 1 : 0;
 }
@@ -552,6 +534,14 @@ sub _declares {
   return _in_body($point, $name);
 }
 
+# A route that takes or answers a cursor and declares no page number starts
+# without one, since its server may refuse a parameter it does not declare.
+sub _by_cursor {
+  my ($point, $cursor_param, $page_param) = @_;
+  return !_declares($point, $page_param)
+    && (defined _form($point)->{cursor} || _declares($point, $cursor_param));
+}
+
 my $ORIGIN = qr{\A[a-z][a-z0-9+.-]*://[^/?#]*}i;
 
 # Under the `next` option's default, a URL or an absolute path is a link and
@@ -572,16 +562,17 @@ sub _origin {
 }
 
 sub _foreign {
-  my ($ctx, $link) = @_;
-  return '' ne _origin($link) && !ProjectNameUtilities::api_origin($ctx, $link);
+  my ($link, $base) = @_;
+  my $origin = _origin($link);
+  return '' ne $origin && $origin ne _origin($base);
 }
 
 # RFC 3986 reference resolution against the URL of the request that returned
-# the link, by hand: URI is not a core module. A link on the operation's own
-# origin, which a followed request passes as own, comes back as its path and
-# query, any other whole; an absolute link is left as the server wrote it.
+# the link, by hand: URI is not a core module. A link on that URL's origin
+# comes back as its path and query; an absolute link is left as the server
+# wrote it.
 sub _resolve {
-  my ($link, $url, $own) = @_;
+  my ($link, $url) = @_;
   return $link if !defined $url || ref $url || $url eq '' || $link =~ /\A[a-z][a-z0-9+.-]*:/i;
   $link =~ s/#.*\z//s;
   my ($origin) = $url =~ /($ORIGIN)/;
@@ -608,8 +599,7 @@ sub _resolve {
     $path = _remove_dots($rpath);
   }
   $path = '/' . $path if $path !~ m{\A/};
-  my $out = $path . (defined $query ? '?' . $query : '');
-  return defined $own && '' ne $own && '' ne $origin && lc($origin) ne $own ? $origin . $out : $out;
+  return $path . (defined $query ? '?' . $query : '');
 }
 
 # RFC 3986 section 5.2.4.
@@ -647,21 +637,17 @@ sub _split {
   return ($path // '', \@query);
 }
 
-# The request goes to the link's path and query, on its base's origin unless
-# the link names another of the API's. A name that the link repeats holds a list.
+# The request goes to the link's path and query, on the SDK's own origin.
 sub _follow {
   my ($spec, $next) = @_;
   my ($path, $pairs) = _split($next);
-  my %named;
-  push @{ $named{$_->[0]} }, $_->[1] for @$pairs;
-  my %query = map { my $vals = $named{$_}; ($_ => 1 == @$vals ? $vals->[0] : $vals) } keys %named;
+  my %query = map { $_->[0] => $_->[1] } @$pairs;
   for my $key (@{ $spec->{authquery} || [] }) {
     $query{$key} = $spec->{query}{$key};
   }
 
   my ($origin) = ($spec->{base} // '') =~ /($ORIGIN)/;
-  my ($other) = $next =~ /($ORIGIN)/;
-  $spec->{base} = defined $other && lc($other) ne lc($origin // '') ? $other : $origin // '';
+  $spec->{base} = $origin // '';
   $spec->{prefix} = '';
   $spec->{path} = $path;
   $spec->{suffix} = '';

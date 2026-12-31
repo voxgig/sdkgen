@@ -16,7 +16,6 @@
 #include <vector>
 
 #include "harness.hpp"
-#include "origin.hpp"
 
 // The enterprise feature classes exercised below. Every feature header is
 // shipped with the runtime; blocks whose feature is absent from this SDK's
@@ -1807,25 +1806,25 @@ static const char* PAGING_CASES = R"json(
     "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
   {"name": "a total", "page": {"total": "body.meta.count"},
     "res": {"meta": {"count": 240}},
-    "urls": ["/w"], "paging": {"totalCount": 240, "hasMore": false}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
   {"name": "a total the header states", "page": {"total": "body.meta.count"},
     "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
-    "urls": ["/w"], "paging": {"totalCount": 5, "hasMore": false}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
   {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
     "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
-    "urls": ["/w", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
   {"name": "a route that takes a cursor", "query": ["cursor"],
     "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
   {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
     "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}},
   {"name": "a blank cursor",
     "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": " "}}],
-    "urls": ["/w", "/w?cursor=c2"],
+    "urls": ["/w?page=1", "/w?cursor=c2"],
     "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
   {"name": "a blank header",
     "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
       {"res": {}, "headers": {"x-next-page": "", "x-total-count": ""}}],
-    "urls": ["/w", "/w?page=2"],
+    "urls": ["/w?page=1", "/w?page=2"],
     "paging": {"nextPage": null, "totalCount": null, "hasMore": false}},
   {"name": "a cursor of 0", "query": ["cursor"],
     "answers": [{"res": {"next_cursor": 7}}, {"res": {"next_cursor": 0}}],
@@ -1833,10 +1832,10 @@ static const char* PAGING_CASES = R"json(
   {"name": "a next page of 0",
     "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
       {"res": {}, "headers": {"x-next-page": "0"}}],
-    "urls": ["/w", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
   {"name": "a next page of false",
     "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": false}}],
-    "urls": ["/w", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
   {"name": "more pages by their number", "query": ["page"],
     "answers": [{"res": {"has_more": true}}, {"res": {"has_more": true}},
       {"res": {"has_more": false}}],
@@ -1848,19 +1847,19 @@ static const char* PAGING_CASES = R"json(
     "bodies": [{"page": 1}, {"page": 2}]},
   {"name": "more pages and nothing to ask with",
     "answers": [{"res": {"has_more": true}}],
-    "urls": ["/w"],
+    "urls": ["/w?page=1"],
     "paging": {"nextPage": null, "hasMore": false, "unreachable": true}},
-  {"name": "a link to the page just asked for", "query": ["page"], "options": {"limit": 5},
+  {"name": "a link to the page just asked for", "options": {"limit": 5},
     "answers": [{"res": {"next": "/w?page=1"}}],
     "urls": ["/w?limit=5&page=1"],
     "paging": {"next": "/w?page=1", "hasMore": false, "unreachable": true}},
-  {"name": "the page number just asked for", "query": ["page"],
+  {"name": "the page number just asked for",
     "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": 2}}],
     "urls": ["/w?page=1", "/w?page=2"],
     "paging": {"nextPage": 2, "hasMore": false, "unreachable": true}},
   {"name": "a cursor that comes back",
     "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": "c2"}}],
-    "urls": ["/w", "/w?cursor=c2"],
+    "urls": ["/w?page=1", "/w?cursor=c2"],
     "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}},
   {"name": "a scroll until a page is empty", "query": ["cursor"],
     "page": {"cursor": "headers.x-cursor"},
@@ -1883,21 +1882,21 @@ static const char* PAGING_CASES = R"json(
     "urls": ["/w?page=1", "/w?page=2"], "paging": {"hasMore": false}},
   {"name": "a cursor beside an empty next cursor",
     "answers": [{"res": {"cursor": "c1", "next_cursor": null}}],
-    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+    "urls": ["/w?page=1"], "paging": {"cursor": null, "hasMore": false}},
   {"name": "a link to another origin",
     "answers": [{"res": {"next": "https://other.test/w?page=2"}}],
-    "urls": ["/w"],
+    "urls": ["/w?page=1"],
     "paging": {"next": null, "foreign": "https://other.test/w?page=2",
       "hasMore": false, "unreachable": true}},
   {"name": "a URL for the next page",
     "answers": [{"res": {"next_page": "http://api.test/w?page=2"}}, {"res": {"next_page": null}}],
-    "urls": ["/w", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
   {"name": "a path for the next page",
     "answers": [{"res": {"nextPage": "/w?after=2"}}, {"res": {"nextPage": ""}}],
-    "urls": ["/w", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
   {"name": "a page number where a next is a link", "options": {"next": "url"},
     "answers": [{"res": {"next_page": "2"}}, {"res": {}}],
-    "urls": ["/w", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
   {"name": "a next that is a page number", "query": ["page"],
     "answers": [{"res": {"next": 2}}, {"res": {"next": "3"}}, {"res": {"next": null}}],
     "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
@@ -1914,11 +1913,11 @@ static const char* PAGING_CASES = R"json(
   {"name": "a link inside a next",
     "answers": [{"res": {"next": {"href": "?after=2"}}}, {"res": {"next": {"url": "/w?after=3"}}},
       {"res": {"next": {"page": 4}}}],
-    "urls": ["/w", "/w?after=2", "/w?after=3"],
+    "urls": ["/w?page=1", "/w?after=2", "/w?after=3"],
     "paging": {"next": null, "cursor": null, "hasMore": false}},
   {"name": "a link inside an object at another path", "page": {"next": "body._links.next"},
     "answers": [{"res": {"_links": {"next": {"href": "?page=2"}}}}, {"res": {"_links": {}}}],
-    "urls": ["/w", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
   {"name": "a next that is a flag", "query": ["page"],
     "answers": [{"res": {"next": true}}, {"res": {"next": false}}],
     "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
@@ -1985,7 +1984,7 @@ static const char* PAGING_CASES = R"json(
     "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
   {"name": "a page count on a route that takes no page",
     "answers": [{"res": {"totalPages": 3}}],
-    "urls": ["/w"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
   {"name": "a page count from page 0", "page": {"pages": "headers.x-pages"}, "query": ["page"],
     "options": {"startPage": 0}, "answers": [{"res": [1, 2], "headers": {"x-pages": "3"}},
       {"res": [3, 4], "headers": {"x-pages": "3"}}, {"res": [5], "headers": {"x-pages": "3"}}],
@@ -1995,33 +1994,6 @@ static const char* PAGING_CASES = R"json(
     "answers": [{"res": [1, 2], "headers": {"x-next-page": "1"}},
       {"res": [3, 4], "headers": {"x-next-page": "2"}}, {"res": [5], "headers": {"x-next-page": ""}}],
     "urls": ["/w?page=0", "/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
-  {"name": "a cursor under the name the model records", "query": ["marker"],
-    "page": {"cursor": "body.next_marker", "param": {"cursor": "marker"}},
-    "answers": [{"res": {"next_marker": "m2"}}, {"res": {"next_marker": ""}}],
-    "urls": ["/w", "/w?marker=m2"], "paging": {"cursor": null, "hasMore": false}},
-  {"name": "a page number and a size under the names the model records", "options": {"limit": 2},
-    "query": ["pageNumber", "perPage"], "page": {"param": {"page": "pageNumber", "limit": "perPage"}, "start": 0},
-    "answers": [{"res": {"totalPages": 2}}, {"res": {"totalPages": 2}}],
-    "urls": ["/w?pageNumber=0&perPage=2", "/w?pageNumber=1&perPage=2"],
-    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
-  {"name": "a name an option sets over the one the model records", "query": ["after", "marker"],
-    "options": {"cursorParam": "after"}, "page": {"cursor": "body.next_marker", "param": {"cursor": "marker"}},
-    "answers": [{"res": {"next_marker": "m2"}}, {"res": {"next_marker": null}}],
-    "urls": ["/w", "/w?after=m2"], "paging": {"cursor": null, "hasMore": false}},
-  {"name": "a first page an option sets over the one the model records", "query": ["page"],
-    "options": {"startPage": 1}, "page": {"start": 0}, "answers": [{"res": {"totalPages": 1}}],
-    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
-  {"name": "a place whose name holds a dot", "page": {"next": "body.@odata.nextLink"},
-    "answers": [{"res": {"@odata.nextLink": "http://api.test/w?skip=2"}}, {"res": {}}],
-    "urls": ["/w", "/w?skip=2"], "paging": {"next": null, "hasMore": false}},
-  {"name": "a place inside another whose name holds a dot", "page": {"cursor": "body.meta.next.id"},
-    "query": ["cursor"], "answers": [{"res": {"meta": {"next.id": "c2"}}}, {"res": {"meta": {}}}],
-    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": null, "hasMore": false}},
-  {"name": "a first page an option sets on a route that declares no page", "options": {"startPage": 1},
-    "answers": [{"res": {"next_page": 2}}, {"res": {}}],
-    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
-  {"name": "a first page an option sets on a route that takes a cursor", "options": {"startPage": 1},
-    "query": ["cursor"], "answers": [{"res": {}}], "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
   {"name": "GraphQL cursors", "vars": ["after"], "body": {"query": "q"},
     "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}},
       {"res": {"data": {"w": {"pageInfo": {"endCursor": "c3", "hasNextPage": false}}}}}],
@@ -2052,8 +2024,7 @@ static Value pagingPoint(const Value& c) {
   if (page.is_map()) {
     Value parts = vmap();
     for (const auto& kv : *page.as_map()) {
-      const Value& held = kv.second;
-      map_put(parts, kv.first, held.is_string() ? Value("`" + held.as_string() + "`") : held);
+      map_put(parts, kv.first, Value("`" + kv.second.as_string() + "`"));
     }
     map_put(transform, "page", parts);
   }
@@ -2071,8 +2042,6 @@ static Value pagingPoint(const Value& c) {
   }
   return point;
 }
-
-static Value numbered() { return pagingPoint(fhMap({{"query", vlist({Value("page")})}})); }
 
 static void paging_followsWhatTheConfigSays() {
   if (!have({"paging"})) return;
@@ -2124,7 +2093,7 @@ static void paging_stampsPageLimitAndReadsHeaders() {
   FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
   auto f = std::make_shared<PagingFeature>();
   auto h = fhMake(server, {FF(f, fhMap({{"limit", Value(2)}}))});
-  FhOpResult res = h->op(fhOp("list").setPath("/w").setPoint(numbered()));
+  FhOpResult res = h->op(fhOp("list").setPath("/w"));
   ASSERT_TRUE(rec->url(0).find("page=1") != std::string::npos, "expected page=1 stamped");
   ASSERT_TRUE(rec->url(0).find("limit=2") != std::string::npos, "expected limit=2 stamped");
   Value paging = res.result->paging;
@@ -2145,22 +2114,18 @@ static void paging_bodyCursorAndExplicitCursor() {
   ASSERT_EQ_VAL(getp(res.result->paging, "hasMore"), Value(true), "expected hasMore");
 }
 
-// The documented hasMore loop, one request per page, of an operation that takes
-// a page number and declares the servers of the point given.
+// The documented hasMore loop, one request per page.
 static std::vector<std::string> pagingWalk(std::function<Value(int)> reply, Value& paging,
-                                           Value options = Value::undef(),
-                                           Value point = Value::undef()) {
+                                           Value options = Value::undef()) {
   auto rec = std::make_shared<FhRecorder>();
   rec->reply = [reply](int n, const Value&) { return reply(n); };
   FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
   auto h = fhMake(server, {FF(std::make_shared<PagingFeature>(), options)});
   paging = vmap();
   Value ctrl = fhMap({{"paging", paging}});
-  const Value asked = numbered();
-  if (!is_nullish(point)) map_put(asked, "servers", getp(point, "servers"));
-  h->op(fhOp("list").setPath("/w").setPoint(asked).setCtrl(ctrl));
+  h->op(fhOp("list").setPath("/w").setCtrl(ctrl));
   while (getp(paging, "hasMore").is_bool() && getp(paging, "hasMore").as_bool() && rec->calls.size() < 4) {
-    h->op(fhOp("list").setPath("/w").setPoint(asked).setCtrl(ctrl));
+    h->op(fhOp("list").setPath("/w").setCtrl(ctrl));
   }
   std::vector<std::string> urls;
   for (size_t i = 0; i < rec->calls.size(); i++) urls.push_back(rec->url((int)i));
@@ -2243,46 +2208,6 @@ static void paging_foreignLinkEndsTheWalk() {
   ASSERT_EQ_VAL(getp(paging, "foreign"), Value("https://elsewhere.test/w?after=b3"), "expected the foreign link");
 }
 
-// A page that links to each of these in turn, then to nothing.
-static std::function<Value(int)> linking(const std::vector<std::string>& links) {
-  return [links](int n) {
-    const size_t at = static_cast<size_t>(n - 1);
-    return fhResponse(200, vlist(), links.size() <= at ? Value::undef()
-      : fhMap({{"link", Value("<" + links[at] + ">; rel=\"next\"")}}));
-  };
-}
-
-static void paging_aLinkToAServerTheOperationDeclaresIsFollowedThere() {
-  if (!have({"paging"})) return;
-  const std::string next = "https://files.api.test/v1/w?after=b3";
-  Value paging;
-  auto urls = pagingWalk(linking({next}), paging, Value::undef(), declaring("https://files.api.test/v1"));
-  checkWalk(urls, paging, {"http://api.test/w?page=1", next}, __func__);
-  ASSERT_TRUE(is_nullish(getp(paging, "foreign")), "expected no foreign link");
-  urls = pagingWalk(linking({next}), paging);
-  checkWalk(urls, paging, {"http://api.test/w?page=1"}, __func__);
-  ASSERT_EQ_VAL(getp(paging, "foreign"), Value(next), "expected the foreign link");
-}
-
-static void paging_onePathOnTwoOfTheServersIsTwoRequests() {
-  if (!have({"paging"})) return;
-  const std::string again = "https://files.api.test/w?page=1";
-  Value paging;
-  auto urls = pagingWalk(linking({again, again, again}), paging, Value::undef(),
-                         declaring("https://files.api.test"));
-  checkWalk(urls, paging, {"http://api.test/w?page=1", again}, __func__);
-  ASSERT_EQ_VAL(getp(paging, "unreachable"), Value(true), "expected unreachable");
-}
-
-static void paging_aPathInALinkFromADeclaredServerItFollowedStaysOnThatServer() {
-  if (!have({"paging"})) return;
-  Value paging;
-  auto urls = pagingWalk(linking({"https://files.api.test/v1/w?after=b3", "/v1/w?after=c4"}), paging,
-                         Value::undef(), declaring("https://files.api.test/v1"));
-  checkWalk(urls, paging, {"http://api.test/w?page=1", "https://files.api.test/v1/w?after=b3",
-    "https://files.api.test/v1/w?after=c4"}, __func__);
-}
-
 static void paging_cursorModeSendsASlashCursor() {
   if (!have({"paging"})) return;
   Value paging;
@@ -2297,7 +2222,7 @@ static void paging_nonListNotPaged() {
   auto rec = std::make_shared<FhRecorder>();
   FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
   auto h = fhMake(server, {FF(std::make_shared<PagingFeature>(), Value::undef())});
-  h->op(fhOp("load").setPath("/w/1").setPoint(numbered()));
+  h->op(fhOp("load").setPath("/w/1"));
   ASSERT_TRUE(rec->url(0).find("page=") == std::string::npos, "expected no page param");
 }
 
@@ -2306,7 +2231,7 @@ static void paging_inactiveStampsNothing() {
   auto rec = std::make_shared<FhRecorder>();
   FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
   auto h = fhMake(server, {FF(std::make_shared<PagingFeature>(), fhMap({{"active", Value(false)}}))});
-  h->op(fhOp("list").setPath("/w").setPoint(numbered()));
+  h->op(fhOp("list").setPath("/w"));
   ASSERT_TRUE(rec->url(0).find("page=") == std::string::npos, "inactive paging must not stamp");
 }
 
@@ -2869,103 +2794,6 @@ static void letGo_cache() {
             "let go: the answer a replay stands in for, its body unread, once");
 }
 
-// ============================ the origins of the API ====================
-
-static void origin_costRatelimitAndCacheLeaveABareRequestOutOfWhatTheyCount() {
-  if (!have({"cost", "ratelimit", "cache"})) return;
-  auto cost = std::make_shared<CostFeature>();
-  auto rate = std::make_shared<RatelimitFeature>();
-  auto cache = std::make_shared<CacheFeature>();
-  std::string sent;
-  World world;
-  Case how;
-  how.features = {FF(cost, fhMap({{"header", Value("x-cost")}})),
-    FF(rate, fhMap({{"rate", Value(100)}, {"burst", Value(3)}})),
-    FF(cache, fhMap({{"ttl", Value(10000)}}))};
-  // A transport that prices itself, and marks each call as bare or the API's.
-  how.transport = [&sent](CtxPtr, const std::string&, const Value& def) -> Value {
-    sent += util::isBare(def) ? " bare" : " api";
-    return pricedReply();
-  };
-  const Stack stack(world, how);
-  for (int i = 0; i < 2; i++) {
-    const Value given = fhMap({{"method", Value("GET")}});
-    ASSERT_EQ(stack.bare(stack.ctx(), DECLARED + "/file", given).status(), 200, "a bare request");
-  }
-  ASSERT_EQ(sent, " bare bare", "what was sent");
-  ASSERT_EQ(cost->total.attempts, 0, "attempts priced");
-  ASSERT_TRUE(is_nullish(cost->last), "no price recorded");
-  ASSERT_EQ(rate->tokens, 3.0, "tokens");
-  ASSERT_EQ(cache->hit + cache->miss, 0, "requests the cache saw");
-  for (int i = 0; i < 2; i++) {
-    ASSERT_EQ(stack.get(stack.ctx(), API + "/ok").status(), 200, "an API request");
-  }
-  ASSERT_EQ(sent, " bare bare api", "what was sent");
-  ASSERT_EQ(cost->total.attempts, 1, "attempts priced");
-  ASSERT_EQ_VAL(getp(cost->last, "source"), Value("header"), "the price's source");
-  ASSERT_TRUE(rate->tokens < 3, "expected a token spent");
-  ASSERT_EQ(cache->miss, 1, "answers stored");
-  ASSERT_EQ(cache->hit, 1, "answers replayed");
-}
-
-// The source of the price a request gets, by a stack of these features.
-static std::string pricedBy(const Stack& stack, const CtxPtr& ctx, const std::string& url,
-                            const CostFeature& cost) {
-  ASSERT_EQ(stack.get(ctx, url).status(), 200, url);
-  return as_str(getp(cost.last, "source"));
-}
-
-static FhFeature pricing(const std::shared_ptr<CostFeature>& cost) {
-  return FF(cost, fhMap({{"header", Value("x-cost")}, {"unit", Value(1)}}));
-}
-
-static void origin_costReadsAPriceOnlyFromAnAnswerOnTheApisOrigins() {
-  if (!have({"cost"})) return;
-  struct Hop { std::string url; Value point; std::string source; };
-  for (const Hop& hop : {Hop{API + "/up", declaring(DECLARED), "header"},
-                         Hop{API + "/up-other", declaring(DECLARED), "unit"},
-                         Hop{API + "/up", vmap(), "unit"}}) {
-    auto cost = std::make_shared<CostFeature>();
-    World world;
-    Case how;
-    how.features = {pricing(cost)};
-    const Stack stack(world, how);
-    ASSERT_EQ(pricedBy(stack, stack.filed(hop.point), hop.url, *cost), hop.source, hop.url);
-  }
-}
-
-static void origin_costReadsAPriceFromAnAnswerThatNamesNoOrigin() {
-  if (!have({"cost"})) return;
-  for (const std::string& base : {std::string(), API}) {
-    auto cost = std::make_shared<CostFeature>();
-    World world;
-    Case how;
-    how.features = {pricing(cost)};
-    how.transport = [](CtxPtr, const std::string&, const Value&) { return pricedReply(); };
-    how.options = fhMap({{"base", Value(base)}});
-    const Stack stack(world, how);
-    ASSERT_EQ(pricedBy(stack, stack.ctx(), "/planet/p01", *cost), "header", "with the base '" + base + "'");
-  }
-}
-
-static void origin_costBehindTheCacheReadsNoPriceFromAnotherOriginsAnswer() {
-  if (!have({"cache", "cost"})) return;
-  auto cost = std::make_shared<CostFeature>();
-  auto cache = std::make_shared<CacheFeature>();
-  World world;
-  Case how;
-  how.features = {FF(cache, fhMap({{"ttl", Value(10000)}})), pricing(cost)};
-  const Stack stack(world, how);
-  for (const std::string& round : {std::string("stored"), std::string("replayed")}) {
-    const Answer answer = stack.get(stack.filed(declaring(DECLARED)), API + "/up-other");
-    ASSERT_EQ(answer.status(), 200, round);
-    ASSERT_EQ(as_str(getp(answer.value, "url")), OTHERHOST + "/landed", round);
-    ASSERT_EQ(as_str(getp(cost->last, "source")), "unit", round);
-  }
-  ASSERT_EQ(cache->miss, 1, "answers stored");
-  ASSERT_EQ(cache->hit, 1, "answers replayed");
-}
-
 int main() {
   T_RUN(transfer_retryStreamReopened);
   T_RUN(transfer_retryStreamSpent);
@@ -3120,9 +2948,6 @@ int main() {
   T_RUN(paging_queryOnlyLinkKeepsThePath);
   T_RUN(paging_pathRelativeLinkResolvesAgainstTheRequest);
   T_RUN(paging_foreignLinkEndsTheWalk);
-  T_RUN(paging_aLinkToAServerTheOperationDeclaresIsFollowedThere);
-  T_RUN(paging_onePathOnTwoOfTheServersIsTwoRequests);
-  T_RUN(paging_aPathInALinkFromADeclaredServerItFollowedStaysOnThatServer);
   T_RUN(paging_cursorModeSendsASlashCursor);
 
   T_RUN(streaming_streamsListItems);
@@ -3141,11 +2966,6 @@ int main() {
   T_RUN(proxy_inactiveDoesNotWrap);
 
   T_RUN(composition_cacheHitSkipsSimulatedFailure);
-
-  T_RUN(origin_costRatelimitAndCacheLeaveABareRequestOutOfWhatTheyCount);
-  T_RUN(origin_costReadsAPriceOnlyFromAnAnswerOnTheApisOrigins);
-  T_RUN(origin_costReadsAPriceFromAnAnswerThatNamesNoOrigin);
-  T_RUN(origin_costBehindTheCacheReadsNoPriceFromAnotherOriginsAnswer);
 
   return sdktest::summary("feature_test");
 }

@@ -264,8 +264,8 @@ sub is_flat {
 }
 
 # Where the first value in an argument that has no text is, and what it is: an item
-# goes out by its own, what is deeper as JSON, and in brackets by its own too. A
-# number object may have a text and no JSON form.
+# goes out by its own, what is deeper as JSON. In a deepObject's map, so does an
+# item of a flat list. A number object may have a text and no JSON form.
 # (Any $val, ArrayRef[Str] $path, Bool $item, Bool $deep) -> (ArrayRef[Str] $place, Str $kind)|()
 sub textless {
   my ($val, $path, $item, $deep) = @_;
@@ -278,7 +278,7 @@ sub textless {
   my $islist = Voxgig::Struct::islist($val);
   for my $name ($islist ? 0 .. $#$val : @{ Voxgig::Struct::keysof($val) }) {
     my $held = $islist ? $val->[$name] : $val->{$name};
-    my @found = textless($held, [@$path, $name], !$deep, $deep);
+    my @found = textless($held, [@$path, $name], !($deep && !$islist && is_flat($held)));
     return @found if @found;
   }
   return;

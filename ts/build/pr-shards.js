@@ -36,7 +36,6 @@ const GATES = [
   ['../tools/dep-gate.cjs'],
   ['--test', '../tools/dep-gate.test.cjs'],
   ['--test', '../tools/auth-shapes.test.cjs'],
-  ['--test', '../tools/transfer-shapes.test.cjs'],
 ]
 
 

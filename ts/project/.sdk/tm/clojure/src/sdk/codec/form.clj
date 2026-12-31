@@ -35,6 +35,6 @@
           (if (or (binary/stream? content) (binary/source? content))
             (core/ctx-error ctx "binary_source_refused"
                             (str "The form field \"" name
-                                 "\" holds a file or a stream, which a form body cannot carry: pass its bytes."))
+                                 "\" holds a Blob or a stream, which a form body cannot carry: pass its bytes."))
             (recur (rest items)
                    (conj pairs (str (escape (binary/to-bytes name)) "=" (escape (binary/to-bytes content)))))))))))

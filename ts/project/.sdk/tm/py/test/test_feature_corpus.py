@@ -256,40 +256,31 @@ def _invoke(client, op, ctrl, args=None):
     return getattr(ent, op["op"])(dict(args or {}), ctrl)
 
 
-def _request_sent(cand, args=None):
-    """The method and the path of the request an operation sends against a
-    plain 200 with no feature active; None for both where the call does not
-    complete."""
-    sent, got = [], []
+def _method_sent(cand, args=None):
+    """The method of the request an operation sends against a plain 200 with no
+    feature active; None where the call does not complete."""
+    got = []
     try:
-        _invoke(_client({}, sent, None, got), cand, {}, args)
+        _invoke(_client({}, None, None, got), cand, {}, args)
     except Exception:
-        return None, None
-    return (got[0]["method"], re.split(r"[?#]", sent[0])[0].rstrip("/")) if got else (None, None)
-
-
-def _drops(write, path):
-    """Whether a write to one path drops what a cache holds of another: the
-    same path, one below it, or its parent."""
-    return path == write or path.startswith(write + "/") or path == write.rpartition("/")[0]
+        return None
+    return got[0]["method"] if got else None
 
 
 ITEM_ARGS = {"id": "corpus-item"}
 
 
-def _usable_item(read, cached):
-    """A write of the read's entity (#ITEM) that completes when driven with
-    ITEM_ARGS. In a case with a cache, it drops the read."""
+def _usable_item(accessor):
+    """A write of one entity (#ITEM) that completes when driven with ITEM_ARGS."""
     for cand in _candidates(_client({})):
-        if cand["accessor"] != read["accessor"] or cand["op"] not in ("update", "patch", "remove"):
+        if cand["accessor"] != accessor or cand["op"] not in ("update", "patch", "remove"):
             continue
-        method, path = _request_sent(cand, ITEM_ARGS)
-        if method not in (None, "GET") and (not cached or _drops(path, read["path"])):
+        if _method_sent(cand, ITEM_ARGS) not in (None, "GET"):
             return cand
     return None
 
 
-def _usable_ops(want, acts, fits=None):
+def _usable_ops(want, acts):
     """Pick operations by DRIVING them.
 
     Declared operations are not all callable with no arguments (a required
@@ -307,10 +298,8 @@ def _usable_ops(want, acts, fits=None):
             continue
         if whole and not _answers_whole(probe, cand):
             continue
-        method, path = _request_sent(cand)
+        method = _method_sent(cand)
         if method is None or not all(method in named for named in methods):
-            continue
-        if fits is not None and not fits(cand, path):
             continue
         picked.append(cand)
         if len(picked) >= want:
@@ -322,36 +311,22 @@ READ_OPS = ("list", "load")
 WRITE_OPS = ("create", "update", "patch", "remove")
 
 
-def _usable_pair(cached):
+def _usable_pair():
     """A read and a write of one entity (#READ, #WRITE), a read being sent as
-    a GET and a write as anything else. In a case with a cache, the write
-    drops the read."""
-    reads = []
+    a GET and a write as anything else."""
+    found = {}
     for cand in _candidates(_client({})):
-        reading = cand["op"] in READ_OPS
-        own = [r for r in reads if r["accessor"] == cand["accessor"]]
-        if not reading and (not own or cand["op"] not in WRITE_OPS):
+        role = "read" if cand["op"] in READ_OPS else "write" if cand["op"] in WRITE_OPS else None
+        seen = found.setdefault(cand["accessor"], {})
+        if role is None or role in seen:
             continue
-        method, path = _request_sent(cand)
-        if method is None or reading != (method == "GET"):
+        method = _method_sent(cand)
+        if method is None or (role == "read") != (method == "GET"):
             continue
-        op = dict(cand, path=path)
-        if reading:
-            reads.append(op)
-            continue
-        read = next((r for r in own if not cached or _drops(path, r["path"])), None)
-        if read is not None:
-            return {"read": read, "write": op, "item": _usable_item(read, cached)}
+        seen[role] = cand
+        if "read" in seen and "write" in seen:
+            return seen
     return None
-
-
-def _usable_other(pair, acts, cached):
-    """#OTHER: an operation of another entity, one that every feature of the
-    case acts on. In a case with a cache, the write of the pair drops nothing
-    of it."""
-    found = _usable_ops(1, acts, lambda cand, path: cand["accessor"] != pair["read"]["accessor"]
-                        and not (cached and _drops(pair["write"]["path"], path)))
-    return found[0] if found else None
 
 
 def _points(client, op):
@@ -370,13 +345,10 @@ def _action(point):
 
 def _usable_action():
     """#ACTION and #ACTNAME: an operation with an action every endpoint
-    carrying it needs a field for. An operation's only endpoint is taken
-    without that check."""
+    carrying it needs a field for, read from the config rather than driven."""
     probe = _client({})
     for cand in _candidates(probe):
         points = _points(probe, cand)
-        if len(points) < 2:
-            continue
         for point in points:
             name = _action(point)[0]
             if isinstance(name, str) and name != "" and all(
@@ -419,16 +391,6 @@ def _sinks(node, sunk):
     return node
 
 
-def _from_page_one(features):
-    """The cases of `paging` name the page and the cursor in their usual way and
-    start at page 1. A model or a project can name them otherwise."""
-    if not isinstance(features, list):
-        return features
-    usual = {"start": 1, "param": {"page": "page", "cursor": "cursor"}}
-    return [{**usual, **item} if isinstance(item, dict) and "paging" == item.get("name") else item
-            for item in features]
-
-
 def _refusal(kase, label):
     """A `refused` case builds no client: construction fails, naming the text."""
     try:
@@ -461,7 +423,7 @@ def _signing_scheme(client, fmt):
 
 
 # The other scheme tokens: the first declared scheme of the kind that a set
-# sends alone, read from the sets, where a scheme that refreshes its token has its
+# sends alone, read from the sets, where a scheme that buys its token has its
 # own kind.
 _KIND_TOKENS = {"#APIKEY": "apikey", "#BEARER": "bearer", "#BASIC": "basic",
                 "#CLIENT": "client", "#REFRESH": "refresh"}
@@ -800,6 +762,10 @@ def _acts_on(features):
 def _pages_by_number(client, op):
     """Whether every endpoint of an operation is asked for by page number and
     keeps the parts of a page where the cases of `paging` script them."""
+    param = (shared_config()["feature"]["paging"].get("options") or {}).get("param") or {}
+    page = param.get("page") or "page"
+    cursor = param.get("cursor") or "cursor"
+
     def numbered(point):
         form = (point.get("transform") or {}).get("page") or {}
         at = {part: str(form.get(part) or "").replace("`", "") for part in ("cursor", "next", "more")}
@@ -808,8 +774,8 @@ def _pages_by_number(client, op):
         body = point.get("fields") or []
         return (point.get("kind") != "graphql" and at["cursor"] == ""
                 and at["next"] in ("", "body.next") and at["more"] in ("", "body.has_more")
-                and "page" not in body and "cursor" not in body
-                and ("page" in query or "cursor" not in query))
+                and page not in body and cursor not in body
+                and (page in query or cursor not in query))
 
     return all(numbered(point) for point in _points(client, op))
 
@@ -894,6 +860,9 @@ def _inert(section):
     pytest.skip("this SDK can drive no {} case".format(section))
 
 
+# A binary slot the corpus can drive: the first read slot, by entity then
+# slot name, whose entity can also write one. `#SLOT1` names it, and `#MEDIA`
+# is the media type its read declares.
 def _slot_of(point):
     action = (point.get("select") or {}).get("$action")
     return "" if action is None else str(action)
@@ -903,22 +872,6 @@ def _raw_binary(part):
     return isinstance(part, dict) and "raw" == part.get("kind") and part.get("binary") is True
 
 
-# A value for each parameter in the paths of some endpoints; None where one of
-# them needs an argument besides, which no case gives.
-def _path_params(points):
-    params = {}
-    for point in points:
-        found = [re.match(r"^\{(.+)\}$", str(part)) for part in point.get("parts") or []]
-        names = [m.group(1) for m in found if m is not None]
-        if any(name not in names for name in (point.get("select") or {}).get("exist") or []):
-            return None
-        params.update((name, "p1") for name in names)
-    return params
-
-
-# The slot the corpus drives: the first read slot, by entity then slot name,
-# that its entity can also write, neither way needing an argument outside its
-# path. `#SLOT1` names it, and `#MEDIA` is the media type its read declares.
 def _slot_for(client):
     entities = shared_config().get("entity") or {}
     accessor = {}
@@ -933,16 +886,20 @@ def _slot_for(client):
             return [pt for pt in ((ops.get(opname) or {}).get("points") or [])
                     if isinstance(pt, dict)]
 
-        reads = [pt for pt in points("load") if _raw_binary(pt.get("response"))]
-        writes = [pt for opname in ("update", "patch", "create")
+        writes = [_slot_of(pt) for opname in ("update", "patch", "create")
                   for pt in points(opname) if _raw_binary(pt.get("body"))]
-        for slot in sorted({_slot_of(pt) for pt in reads}):
-            read, write = [[pt for pt in pts if slot == _slot_of(pt)] for pts in (reads, writes)]
-            params = _path_params(read + write)
-            if not write or params is None:
+        reads = sorted([pt for pt in points("load") if _raw_binary(pt.get("response"))],
+                       key=_slot_of)
+        for read in reads:
+            if _slot_of(read) not in writes:
                 continue
-            return {"accessor": accessor[name], "slot": slot,
-                    "media": str(read[0]["response"].get("media")), "params": params}
+            params = {}
+            for part in read.get("parts") or []:
+                found = re.match(r"^\{(.+)\}$", str(part))
+                if found is not None:
+                    params[found.group(1)] = "p1"
+            return {"accessor": accessor[name], "slot": _slot_of(read),
+                    "media": str(read["response"].get("media")), "params": params}
     return None
 
 
@@ -1123,8 +1080,7 @@ def _run_case(kase, by_key, feature=None):
     options = dict(kase.get("options") or {})
     if kase.get("exchange") is not None:
         place(options, path_of("system.fetch"), _exchange_fetch(kase["exchange"].get("res"), xsent, xgot))
-    features = _from_page_one(_sinks(kase.get("feature"), sunk))
-    client = _client(dict(kase, feature=features, options=options), sent, at, got)
+    client = _client(dict(kase, feature=_sinks(kase.get("feature"), sunk), options=options), sent, at, got)
     schemes = _declared_schemes(client)
 
     # A case-level ctrl is one control object every step shares.
@@ -1245,7 +1201,13 @@ class TestFeatureCorpus:
             return
 
         by_key = {}
-        pairs = {}
+        pair = _usable_pair()
+        if pair is not None:
+            by_key[pair["read"]["key"]] = pair["read"]
+            by_key[pair["write"]["key"]] = pair["write"]
+            pair["item"] = _usable_item(pair["read"]["accessor"])
+            if pair["item"] is not None:
+                by_key[pair["item"]["key"]] = pair["item"]
         action = _usable_action()
         alt = _usable_alt()
         for found in (action, alt):
@@ -1271,26 +1233,21 @@ class TestFeatureCorpus:
                 print('skip "{}": needs {}, which this SDK does not have'.format(raw.get("name"), unmet))
                 continue
             need = _tokens_used(raw)
-            features = [name, *_features_of(raw)]
-            ops = _acting_ops(*features)
+            ops = _acting_ops(name, *_features_of(raw))
             by_key.update((o["key"], o) for o in ops)
             if need > len(ops):
                 print('skip "{}": needs {} operation(s) its features act on, this SDK offers {}'.format(
                     raw.get("name"), need, len(ops)))
                 continue
 
-            cached, pair = "cache" in features, None
-            roles = re.findall(r"#(?:READ|WRITE|ITEM|OTHER)\b", json.dumps(raw))
-            if roles:
-                if cached not in pairs:
-                    pairs[cached] = _usable_pair(cached)
-                if pairs[cached] is None:
-                    print('skip "{}": needs a read and a write of one entity{}, this SDK offers none'.format(
-                        raw.get("name"), " that drops it from a cache" if cached else ""))
-                    continue
-                pair = dict(pairs[cached], other=_usable_other(
-                    pairs[cached], _acts_on(features), cached) if "#OTHER" in roles else None)
-                by_key.update((o["key"], o) for o in pair.values() if o is not None)
+            paired = re.search(r"#(READ|WRITE|ITEM|OTHER)\b", json.dumps(raw)) is not None
+            if paired and pair is None:
+                print('skip "{}": needs a read and a write of one entity, this SDK offers none'.format(
+                    raw.get("name")))
+                continue
+            if pair is not None:
+                pair["other"] = next(
+                    (o for o in ops if o["accessor"] != pair["read"]["accessor"]), None)
             schemes = _scheme_tokens(probe, raw.get("format"))
             lacking = next((tok for tok, found in (
                 ("#ITEM", pair and pair["item"]), ("#OTHER", pair and pair["other"]),
@@ -1320,7 +1277,7 @@ class TestFeatureCorpus:
             tokens = {}
             for i in range(need):
                 tokens["#OP{}".format(i + 1)] = ops[i]["key"]
-            if pair is not None:
+            if paired:
                 tokens["#READ"] = pair["read"]["key"]
                 tokens["#WRITE"] = pair["write"]["key"]
                 for tok, role in (("#ITEM", "item"), ("#OTHER", "other")):

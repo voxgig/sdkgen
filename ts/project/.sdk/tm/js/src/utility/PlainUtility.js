@@ -7,9 +7,6 @@ const { islist, ismap, isnode, items: itemsOf } = require('./StructUtility')
 const BOXED = ['String', 'Number', 'Boolean', 'BigInt']
 const BYTES = ['Uint8Array', 'Uint8ClampedArray', 'DataView']
 
-// What a promise, a fetch response and an open file give their content by.
-const OPAQUE = ['then', 'arrayBuffer', 'readFile']
-
 // Stands where a value holds itself, so that no later walk runs on and on.
 class Loop { }
 const LOOP = new Loop()
@@ -63,7 +60,7 @@ function queryForm(val, point) {
 }
 
 
-// An item goes out by its own text, in brackets at any depth. The method that gives one is no item.
+// An item goes out by its own text. The method that gives one is no item.
 /**
  * @param {any} val
  * @param {boolean} deep whether its parameter's style is deepObject
@@ -72,20 +69,19 @@ function queryForm(val, point) {
 function queryValue(val, deep) {
   const own = hasText(val)
   const held = own ? plainRecord(val) : val
-  if (!isnode(held) || LOOP === held || isSource(held) || isOpaque(held)) {
+  if (!isnode(held) || LOOP === held || isSource(held)) {
     return own ? String(val) : held
   }
   /** @type {any} */
   const out = islist(held) ? [] : {}
-  const text = (/** @type {any} */ item) =>
-    hasText(item) ? String(item) : deep ? sentForm(item) : bodyForm(item)
+  const text = (/** @type {any} */ item) => hasText(item) ? String(item) : bodyForm(item)
   for (const key of Object.keys(held)) {
     const item = held[key]
     if (!own || val.toString !== item) {
       put(out, key, deep && ismap(held) && isFlat(item) ? item.map(text) : text(item))
     }
   }
-  return own && 0 === Object.keys(out).length ? String(val) || out : out
+  return out
 }
 
 
@@ -160,7 +156,7 @@ function plainIn(val, walk, name = '') {
     Number.isSafeInteger(Number(val))) {
     return Number(val)
   }
-  if ('object' !== typeof val || isRawValue(val) || isSource(val) || isOpaque(val)) {
+  if ('object' !== typeof val || isRawValue(val) || isSource(val)) {
     walk.own = false
     return val
   }
@@ -296,41 +292,6 @@ function kindOf(val) {
 
 /**
  * @param {any} val
- * @returns {string}
- */
-function classOf(val) {
-  const kind = kindOf(val)
-  return 'Object' === kind ? val.constructor?.name || kind : kind
-}
-
-
-// Whether an object shows nothing of what it holds, so that JSON.stringify would write {} for it.
-/**
- * @param {any} val
- * @returns {boolean}
- */
-function isOpaque(val) {
-  return null != val && 'object' === typeof val && 'function' !== typeof val.toJSON &&
-    ((isRawValue(val) && !ArrayBuffer.isView(val)) || OPAQUE.some((name) => 'function' === typeof val[name]))
-}
-
-
-// Whether an object of a class shows no field, so that a file given as this holds nothing.
-/**
- * @param {any} val
- * @returns {boolean}
- */
-function isFieldless(val) {
-  if (!ismap(val) || 'function' === typeof val.toJSON || BOXED.includes(kindOf(val)) || iterates(val)) {
-    return false
-  }
-  const proto = Object.getPrototypeOf(val)
-  return null != proto && null != Object.getPrototypeOf(proto) && 0 === Object.keys(val).length
-}
-
-
-/**
- * @param {any} val
  * @returns {boolean}
  */
 function iterates(val) {
@@ -387,7 +348,7 @@ function put(map, key, val) {
  * @returns {Record<string, any> | undefined}
  */
 function nameMap(val) {
-  if (null == val || 'object' !== typeof val || isRawValue(val) || isOpaque(val)) {
+  if (null == val || 'object' !== typeof val || isRawValue(val)) {
     return undefined
   }
   const list = Array.isArray(val) ? val : iterates(val) ? [...val] : undefined
@@ -463,7 +424,7 @@ function textless(val, path, whole = true) {
   if ('bigint' === typeof val || hasText(val)) {
     return undefined
   }
-  if (!whole || !isnode(val) || LOOP === val || isSource(val) || isOpaque(val)) {
+  if (!whole || !isnode(val) || LOOP === val || isSource(val)) {
     return formless(bodyForm(val), path, true)
   }
   for (const key of Object.keys(val)) {
@@ -514,7 +475,7 @@ function directArgs(given) {
     return given
   }
   const args = null == given ? {} : holdsNames(given) ? mapOf([...given]) : given
-  if ('object' !== typeof args || Array.isArray(args) || isOpaque(args)) {
+  if ('object' !== typeof args || Array.isArray(args)) {
     return new Error('raw request: takes a map of arguments, got ' + kindOf(args))
   }
 
@@ -561,14 +522,12 @@ function withQuery(path, text) {
 /**
  * @param {any} body
  * @param {string[]} path
- * @param {boolean} file whether it is a file's content
  * @returns {string | Error}
  */
-function jsonBody(body, path = [], file = false) {
+function jsonBody(body, path = []) {
   const walk = newWalk()
   const val = plainIn(body, walk)
-  let at = unwritten(val) ? { path, kind: kindOf(val) } :
-    file && isFieldless(body) ? { path, kind: classOf(body) } : undefined
+  let at = unwritten(val) ? { path, kind: kindOf(val) } : undefined
   try {
     if (null == at) {
       return (walk.own ? JSON.stringify(val) : JSON.stringify(val, jsonForm)) ?? 'null'
@@ -594,7 +553,7 @@ function jsonBody(body, path = [], file = false) {
  * @returns {any}
  */
 function jsonForm(key, val) {
-  if (LOOP === val || isSource(this[key]) || isOpaque(this[key])) {
+  if (LOOP === val || isSource(this[key])) {
     throw new TypeError(kindOf(this[key]))
   }
   if (ArrayBuffer.isView(val) && !BYTES.includes(kindOf(val))) {
@@ -613,30 +572,23 @@ function writesDigits() {
 }
 
 
-// A form's fields, with a list's items by their own text and any other list or map as JSON,
-// but as it is in a field of `deep`. An Error names the first value JSON has no form for:
-// a function is one in place of a file, and in any other field is left out.
+// A form's fields, with a list's items by their own text and any other list or
+// map as JSON. An Error names the first value JSON has no form for: a function
+// is one in place of a file, and in any other field is left out.
 /**
  * @param {any} data
- * @param {string[]} deep
  * @param {boolean} files
  * @returns {any}
  */
-function formData(data, deep, files = false) {
+function formData(data, files = false) {
   const out = {}
   for (const name of ismap(data) ? Object.keys(data) : []) {
     const listed = islist(data[name])
     /** @type {any[]} */
-    const items = (listed ? data[name] : [data[name]]).map((/** @type {any} */ item, /** @type {number} */ at) => {
-      if (unwritten(item) && !files) {
-        return undefined
-      }
-      if (!(isnode(item) || unwritten(item)) || isRawValue(item) || isSource(item)) {
-        return item
-      }
-      const text = jsonBody(item, listed ? [name, String(at)] : [name], files)
-      return deep.includes(name) && 'string' === typeof text ? bodyForm(item) : text
-    })
+    const items = (listed ? data[name] : [data[name]]).map((/** @type {any} */ item, /** @type {number} */ at) =>
+      unwritten(item) && !files ? undefined :
+        !(isnode(item) || unwritten(item)) || isRawValue(item) || isSource(item) ? item :
+          jsonBody(item, listed ? [name, String(at)] : [name]))
     const refused = items.find((item) => item instanceof Error)
     if (null != refused) {
       return refused
@@ -665,8 +617,7 @@ function formless(val, path, strict = false) {
   const kind = LOOP === val ? 'a circular reference' :
     isSource(val) ? kindOf(val).replace('Object', 'BinarySource') :
       'bigint' === typeof val && !writesDigits() ? 'BigInt' :
-        isOpaque(val) ? classOf(val) :
-          strict && unwritten(val) ? kindOf(val) : undefined
+        strict && unwritten(val) ? kindOf(val) : undefined
   if (null != kind) {
     return { path, kind }
   }
@@ -688,7 +639,6 @@ module.exports = {
   headerMap,
   headerText,
   isFlat,
-  isOpaque,
   jsonBody,
   nameMap,
   partUrl,

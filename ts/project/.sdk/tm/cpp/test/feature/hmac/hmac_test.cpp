@@ -254,11 +254,11 @@ static std::string hexMac(const std::string& key, const std::string& data) {
   return hmaccrypto::hex(hmaccrypto::tobytes(HmacFeature::hmac(key, data)));
 }
 
-// Whether the vendor's format, keyed by the secret given, signs a request of
-// that body as the value says.
+// Whether the vendor's format, keyed by the secret given, signs a bodiless
+// request as the value says.
 static bool verify(const std::string& method, const std::string& path, const std::string& value,
-                   const std::string& secret, const std::string& body = "") {
-  std::string bodyhash = hmaccrypto::hex(hmaccrypto::sha256(hmaccrypto::tobytes(body)));
+                   const std::string& secret) {
+  std::string bodyhash = hmaccrypto::hex(hmaccrypto::sha256(hmaccrypto::tobytes("")));
   std::string signing = method + " " + path + "\n" + fieldOf(value, "nonce") + "\n" +
     fieldOf(value, "timestamp") + "\n\n" + bodyhash;
   return !fieldOf(value, "nonce").empty() && fieldOf(value, "response") == hexMac(secret, signing);
@@ -289,18 +289,6 @@ static void t_post_hashes_body() {
   ASSERT_TRUE(okOf(direct(sdk, "POST", POSTED_BODY)), "post: the request completes");
   ASSERT_EQ(as_str(getp(w->sent[0], "body")), POSTED_BODY, "post: the body as sent");
   ASSERT_EQ(w->sentHeader(0, "authorization"), POSTED_HEADER, "post: the body's signature");
-
-  const std::pair<Value, std::string> bodies[] = {
-    {Value(int64_t(42)), "42"}, {Value(2.5), "2.5"}, {Value(true), "true"}, {Value(false), "false"}};
-  for (const auto& [body, text] : bodies) {
-    auto wire = std::make_shared<Wire>();
-    ASSERT_TRUE(okOf(client(Over(), wire)->direct(vmap({
-      {"method", Value(std::string("POST"))}, {"path", Value(PATH)}, {"body", body}}))),
-      "post: " + text + " completes");
-    ASSERT_EQ(as_str(getp(wire->sent[0], "body")), text, "post: " + text + " as sent");
-    ASSERT_TRUE(verify("POST", PATH, wire->sentHeader(0, "authorization"), SECRET, text),
-      "post: the signature of " + text);
-  }
 }
 
 static void t_untyped_body_signed_as_sent() {

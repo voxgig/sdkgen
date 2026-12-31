@@ -383,34 +383,6 @@ describe('makePoint', () => {
     })
 
 
-    // One that asks for all another does and for more, not in its path, is meant by a
-    // call that gives the rest.
-    test(lang + ': a point steps aside for one that asks for more of what the call gives', () => {
-      const own = {
-        parts: ['payments', '{id}'], args: { params: [{ name: 'id' }] },
-        select: { exist: ['id'], unless: [['kind', 'page'], ['type']] },
-      }
-      const typed = {
-        parts: ['reconcile'], args: { params: [], query: [{ name: 'type' }, { name: 'id' }] },
-        select: { exist: ['id', 'type'] },
-      }
-      const paged = {
-        parts: ['pages'], args: { params: [], query: [{ name: 'kind' }, { name: 'page' }, { name: 'id' }] },
-        select: { exist: ['id', 'kind', 'page'] },
-      }
-      for (const points of [[own, typed, paged], [paged, typed, own]]) {
-        strictEqual(makePoint(makeCtx(points, { id: 'p' })), own)
-        strictEqual(makePoint(makeCtx(points, { id: 'p', type: 'invoice' })), typed)
-        strictEqual(makePoint(makeCtx(points, { id: 'p', kind: 'k' })), own, 'half of what the other asks')
-        strictEqual(makePoint(makeCtx(points, { id: 'p', kind: 'k', page: 2 })), paged)
-
-        const ctx: any = makeCtx(points, { id: 'p' })
-        ctx.match = { id: 'p', type: 'invoice' }
-        strictEqual(makePoint(ctx), own, 'held type set the point aside')
-      }
-    })
-
-
     // What the entity holds satisfies a point but does not draw the call to it.
     test(lang + ': entity state does not outrank the call', () => {
       const all = { parts: ['planet'], args: { params: [] }, select: { exist: ['x'] } }

@@ -57,10 +57,7 @@
    "allowmethod" {:slot (+ OPTION-SIZE 3)
                   :derive (fn [options] (allow-set (given options (OPTION "allow.method"))))}
    "allowop" {:slot (+ OPTION-SIZE 4)
-              :derive (fn [options] (allow-set (given options (OPTION "allow.op"))))}
-   ;; A base the caller gave wins over a point's servers; its variables fill theirs.
-   "server" {:slot (+ OPTION-SIZE 5)
-             :derive (fn [options] {"base" true "variable" (given options (OPTION "server.variable"))})}})
+              :derive (fn [options] (allow-set (given options (OPTION "allow.op"))))}})
 
 ;; The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
 (def ^:private CREDENTIAL-SLOT {"apikey" "key" "bearer" "token" "basic" "user" "hmac" "id"
@@ -187,7 +184,7 @@
   [opts derived]
   (into (mapv (fn [e] (if (:active e) (walk opts (:path e)) (vs/clone (:default e))))
               OPTION-ENTRIES)
-        (map #(get derived %) ["featureorder" "testmode" "set" "allowmethod" "allowop" "server"])))
+        (map #(get derived %) ["featureorder" "testmode" "set" "allowmethod" "allowop"])))
 
 ;; Set at a path, even to nil.
 (defn- present? [node path]

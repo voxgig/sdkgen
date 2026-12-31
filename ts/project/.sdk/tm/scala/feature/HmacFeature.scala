@@ -11,7 +11,7 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 import SCALAPACKAGE.core.{Context, FetcherFn, SdkClient, SdkError}
-import SCALAPACKAGE.utility.{CleanConfig, OptionUtility, Origin}
+import SCALAPACKAGE.utility.{CleanConfig, OptionUtility}
 import SCALAPACKAGE.utility.OptionUtility.{DERIVED, OPTION, option}
 import SCALAPACKAGE.utility.struct.Struct
 
@@ -53,7 +53,6 @@ class HmacFeature extends BaseFeature("hmac", "0.0.1", true) {
   }
 
   private def sign(ctx: Context, url: String, fetchdef: JMap[String, Object]): JMap[String, Object] = {
-    if (Origin.bareOf(ctx, url, fetchdef) != null) return fetchdef
     import HmacFeature._
     val fmt = this.format
     val testmode = java.lang.Boolean.TRUE == option(ctx, DERIVED.testmode)

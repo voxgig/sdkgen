@@ -37,7 +37,7 @@ def _form_value(ctx: ProjectNameContext, name: str, value: Any) -> tuple[bytes |
     content = value.data if in_memory(value) else value
     if read_once(content) or is_source(content):
         return None, ctx.make_error("binary_source_refused", 'The form field "' + name +
-                                    '" holds a file or a stream, which a form body cannot carry: ' +
+                                    '" holds a Blob or a stream, which a form body cannot carry: ' +
                                     "pass its bytes.")
     return (to_bytes(content) if is_bytes(content) else to_bytes(item_text(content))), None
 

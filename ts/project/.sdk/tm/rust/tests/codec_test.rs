@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use codec_entities::{entity, new_client, CodecEntity};
-use RUSTCRATE::core::helpers::{get_str, getp, ja, jo, setp};
+use RUSTCRATE::core::helpers::{get_str, getp, jo, setp};
 use RUSTCRATE::{bytes_value, make_config, BinarySource, OpWith, Value};
 
 #[derive(Clone, Default)]
@@ -177,23 +177,17 @@ fn slots_of(ename: &str) -> Vec<(&'static str, bool, bool)> {
     entity(&new_client(jo(vec![("base", Value::str("http://api.test")), ("auth", jo(vec![("active", Value::Bool(false))]))])), ename).map(|e| e.slots).unwrap_or_default()
 }
 
-// The operation and the point a slot moves through, by way: of several
-// operations that send its file, the handle sends by the first.
-fn slot_way(ops: &Value, slot: &str, read: bool) -> Option<(&'static str, Value)> {
+// The point a slot moves through, by way, unless it is left out.
+fn slot_point(ops: &Value, slot: &str, read: bool) -> Option<Value> {
     let side = if read { "response" } else { "body" };
-    let opnames: &[&'static str] = if read { &["load"] } else { &["update", "patch", "create"] };
-    opnames.iter().find_map(|opname| {
+    let opnames: &[&str] = if read { &["load"] } else { &["update", "patch", "create"] };
+    let (opname, point) = opnames.iter().find_map(|opname| {
         strs(&getp(&getp(ops, opname), "points")).into_iter().find(|p| {
             let part = getp(p, side);
             Some("raw".to_string()) == get_str(&part, "kind") && getp(&part, "binary") == Value::Bool(true)
                 && action(p).unwrap_or_default() == slot
-        }).map(|p| (*opname, p))
-    })
-}
-
-// The point a slot moves through, by way, unless it is left out.
-fn slot_point(ops: &Value, slot: &str, read: bool) -> Option<Value> {
-    let (opname, point) = slot_way(ops, slot, read)?;
+        }).map(|p| (opname, p))
+    })?;
     if transfer_header(ops, opname, &point).is_some() { None } else { Some(point) }
 }
 
@@ -217,57 +211,6 @@ fn reachable(ops: &Value, opname: &str) -> Vec<Value> {
 
 fn action(point: &Value) -> Option<String> {
     get_str(&getp(point, "select"), "$action")
-}
-
-const WRITES: [&str; 3] = ["create", "update", "patch"];
-
-fn label_of(ename: &str, opname: &str, point: &Value) -> String {
-    format!("{}.{}{}", ename, opname, action(point).map(|a| format!(":{}", a)).unwrap_or_default())
-}
-
-fn is_coded(side: &Value) -> bool {
-    get_str(side, "kind").is_some_and(|kind| ["form", "multipart", "raw"].contains(&kind.as_str()))
-}
-
-// Every endpoint whose body or answer is no JSON, and whether the suite drives it: it
-// sends the body of a write and reads the answer of a load.
-fn coded() -> Vec<(String, bool)> {
-    let entities = getp(&make_config(), "entity");
-    let mut out = Vec::new();
-    for ename in keys(&entities) {
-        let ops = getp(&getp(&entities, &ename), "op");
-        for opname in keys(&ops) {
-            for point in strs(&getp(&getp(&ops, &opname), "points")) {
-                let sends = is_coded(&getp(&point, "body"));
-                let answers = is_coded(&getp(&point, "response"));
-                if sends || answers {
-                    let driven = (sends && WRITES.contains(&opname.as_str())) || (answers && "load" == opname);
-                    out.push((label_of(&ename, &opname, &point), driven));
-                }
-            }
-        }
-    }
-    out
-}
-
-// Fails where no case drives a point the suite can drive, and says so where there is none.
-fn drives_every_point(cases: &[Case], left: &[(String, String)]) {
-    let points = coded();
-    assert!(!points.is_empty(), "no form, multipart or raw point was found");
-    let missed: Vec<&str> = points.iter()
-        .filter(|(label, driven)| {
-            let start = format!("{} ", label);
-            *driven && !left.iter().any(|(out, _)| out == label)
-                && !cases.iter().any(|case| case.name.starts_with(&start))
-        })
-        .map(|(label, _)| label.as_str())
-        .collect();
-    assert!(missed.is_empty(), "no case drives {}", missed.join(", "));
-    if !points.iter().any(|(_, driven)| *driven) {
-        let labels: Vec<&str> = points.iter().map(|(label, _)| label.as_str()).collect();
-        println!("codec: skipped, the suite sends what a write sends and reads what a load reads, so it drives none of {}",
-            labels.join(", "));
-    }
 }
 
 fn args(point: &Value) -> Value {
@@ -315,20 +258,8 @@ fn plan(body: &Value) -> (Value, OpWith, Vec<Part>) {
             expect.push(if "form" == kind {
                 Part::Text(name.clone(), content(&name))
             } else {
-                let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
-                Part::File(name.clone(), content(&name), Some(format!("{}.bin", base)), ty)
+                Part::File(name.clone(), content(&name), Some(format!("{}.bin", name)), ty)
             });
-        } else if get_str(&field, "style").as_deref() == Some("deepObject") {
-            let list = getp(&field, "list") == Value::Bool(true);
-            setp(&data, &name, match list {
-                true => ja(vec![Value::str("a"), Value::str("b c")]),
-                false => jo(vec![
-                    ("a", Value::str("b c")),
-                    ("d", ja(vec![jo(vec![("e", ja(vec![Value::str("f")]))])])),
-                ]),
-            });
-            let pairs = if list { [("[]", "a"), ("[]", "b c")] } else { [("[a]", "b c"), ("[d][0][e][]", "f")] };
-            expect.extend(pairs.map(|(at, text)| Part::Text(format!("{name}{at}"), text.as_bytes().to_vec())));
         } else if getp(&field, "list") == Value::Bool(true) {
             setp(&data, &name, Value::list(vec![Value::str("a"), Value::str("b c")]));
             expect.push(Part::Text(name.clone(), b"a".to_vec()));
@@ -493,26 +424,31 @@ fn session_entity(ename: &str) -> bool {
     entity(&new_client(jo(vec![("base", Value::str("http://api.test")), ("auth", jo(vec![("active", Value::Bool(false))]))])), ename).map_or(false, |e| e.session.is_some())
 }
 
-// The cases, and the label of each endpoint left out with a line that names it.
-fn cases() -> (Vec<Case>, Vec<(String, String)>) {
+// The cases, and a line for each endpoint left out.
+fn cases() -> (Vec<Case>, Vec<String>) {
     let config = make_config();
     let mut out: Vec<Case> = Vec::new();
-    let mut left: Vec<(String, String)> = Vec::new();
+    let mut left: Vec<String> = Vec::new();
 
     for ename in keys(&getp(&config, "entity")) {
         let ops = getp(&getp(&getp(&config, "entity"), &ename), "op");
         for opname in keys(&ops) {
             for point in strs(&getp(&getp(&ops, &opname), "points")) {
-                let label = label_of(&ename, &opname, &point);
+                let label = format!(
+                    "{}.{}{}",
+                    ename,
+                    opname,
+                    action(&point).map(|a| format!(":{}", a)).unwrap_or_default()
+                );
                 let rb = getp(&point, "body");
                 let rs = getp(&point, "response");
                 let rbkind = get_str(&rb, "kind").unwrap_or_default();
-                let writes = WRITES.contains(&opname.as_str());
+                let writes = ["create", "update", "patch"].contains(&opname.as_str());
 
                 if let Some(header) = transfer_header(&ops, &opname, &point) {
-                    if is_coded(&rb) || is_coded(&rs) {
-                        let line = format!("codec: {} left out, its endpoint requires {}", label, header);
-                        left.push((label, line));
+                    if ["form", "multipart", "raw"].contains(&rbkind.as_str())
+                        || Some("raw".to_string()) == get_str(&rs, "kind") {
+                        left.push(format!("codec: {} left out, its endpoint requires {}", label, header));
                     }
                     continue;
                 }
@@ -585,8 +521,7 @@ fn cases() -> (Vec<Case>, Vec<(String, String)>) {
 
                 let binary = "raw" == rbkind && getp(&rb, "binary") == Value::Bool(true);
                 let slot = action(&point).unwrap_or_default();
-                let slotted = binary && slots_of(&ename).iter().any(|(s, _, w)| *w && *s == slot)
-                    && slot_way(&ops, &slot, false).is_some_and(|(by, _)| by == opname);
+                let slotted = binary && slots_of(&ename).iter().any(|(s, _, w)| *w && *s == slot);
                 // The reference's bare-stream case past limit.buffer has no counterpart:
                 // bytes reach an operation only as a BinarySource, never a bare stream.
                 // A session's append is sent through its operation here, as
@@ -727,10 +662,10 @@ fn cases() -> (Vec<Case>, Vec<(String, String)>) {
 #[test]
 fn codec_points_round_trip() {
     let (cases, left) = cases();
-    for (_, line) in &left {
+    for line in &left {
         println!("{}", line);
     }
-    drives_every_point(&cases, &left);
+    assert!(!cases.is_empty() || !left.is_empty(), "no form, multipart or raw point was found");
 
     let (base, net) = listen();
     let mut ran = 0;
@@ -790,10 +725,9 @@ fn store_cases(ename: &str, ops: &Value) -> Vec<Case> {
                     let src = BinarySource::bytes(content("plain"), None, media.as_deref());
                     let data = (e.op)(&opname, args(&point), Value::Noval,
                         OpWith::sources(vec![("$body".to_string(), src)])).expect("the operation");
-                    let text = Some("raw".to_string()) == get_str(&getp(&point, "response"), "kind");
-                    if !text && "create" == opname {
+                    if "create" == opname {
                         assert!(!getp(&data, "id").is_noval(), "create answered no record");
-                    } else if !text {
+                    } else {
                         for k in keys(&id) {
                             assert_eq!(getp(&data, &k), getp(&id, &k), "the record {} names", k);
                         }

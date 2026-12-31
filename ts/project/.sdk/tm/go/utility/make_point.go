@@ -87,23 +87,6 @@ func present(ctx *core.Context, reqselector, selector map[string]any, point map[
 	return false
 }
 
-// Whether the call gives what another point asks for beyond all this one does.
-func outdone(ctx *core.Context, reqselector, point map[string]any) bool {
-	others, _ := vs.GetProp(vs.GetProp(point, "select"), "unless").([]any)
-	for _, other := range others {
-		names, _ := other.([]any)
-		given := 0 < len(names)
-		for _, name := range names {
-			key, _ := name.(string)
-			given = given && present(ctx, reqselector, nil, point, key)
-		}
-		if given {
-			return true
-		}
-	}
-	return false
-}
-
 // How many of a point's path parameters the call's own argument names, under
 // the parameter's name or the point's alias for it.
 func named(reqselector map[string]any, point map[string]any) int {
@@ -246,7 +229,7 @@ func selectPoint(ctx *core.Context) (map[string]any, error) {
 				}
 			}
 
-			if found && !outdone(ctx, reqselector, cand) {
+			if found {
 				if score := named(reqselector, cand); best < score {
 					point = cand
 					best = score

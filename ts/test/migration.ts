@@ -82,7 +82,7 @@ type Migration = { moved: Moved[], retyped: Retyped[], retired: Retired[] }
 type MigrationCase = { name: string, opts: any, code?: string, at?: string, text?: string }
 
 
-// The static kinds alone: an exchange kind reads its records where secrets refreshes a token.
+// The static kinds alone: an exchange kind reads its records where secrets buys a token.
 const ROLE_KIND = new Map<string, string>(STATIC_KINDS
   .flatMap((kind) => KIND_SLOTS[kind].map(([, id]) => [id, kind] as [string, string])))
 

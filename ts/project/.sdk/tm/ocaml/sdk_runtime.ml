@@ -32,7 +32,6 @@ include Sdk_result_basic
 include Sdk_result_body
 include Sdk_result_headers
 include Sdk_make_point
-include Sdk_origin
 include Sdk_make_spec
 include Sdk_make_url
 include Sdk_make_fetch_def
@@ -77,7 +76,7 @@ let err_to_value = err_to_value
  * `u_prepare_auth` to this name, make_spec_util calls it through the utility
  * record, and test/primary_utility_test.ml reaches `prepare_auth_util` by
  * `open Sdk_runtime` to drive the shared corpus section. All of that is
- * unchanged. The secrets feature does not call it: it re-places a refreshed
+ * unchanged. The secrets feature does not call it: it re-places a bought
  * token by the same gate. *)
 let prepare_auth_util = Sdk_prepare_auth.prepare_auth_util
 

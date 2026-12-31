@@ -105,21 +105,14 @@ func isJsonRequest(_ point: VMap?) -> Bool {
   gpath(point, "body", "kind").asString == "json"
 }
 
-// Bytes or a stream go as given, and so does a text unless the point declares a
-// JSON body. Any other value is JSON, a number's own text.
+// Bytes or a stream go as given. A map or a list is JSON, and so is a scalar
+// on a point that declares a JSON body.
 func requestBody(_ point: VMap?, _ body: Value) -> Value {
   if case .native = body, nil == numberText(body) { return body }
-  if body.asString != nil && !isJsonRequest(point) { return body }
-  return .string(jsonText(body))
-}
-
-// What the transport sends for a definition's body: its bytes, or the JSON of a
-// value that has none, which only a hook puts there. nil for a stream.
-func sentBytes(_ body: Value) -> Data? {
-  if case .native(let ref) = body {
-    return (ref.value as? Data) ?? (ref.value as? [UInt8]).map { Data($0) }
+  if body.isNode || isJsonRequest(point) {
+    return .string(jsonText(body))
   }
-  return isNil(body) ? Data() : Data((body.asString ?? jsonify(body, indent: 0)).utf8)
+  return body
 }
 
 private func hasMediaHeader(_ headers: VMap, _ name: String) -> Bool {

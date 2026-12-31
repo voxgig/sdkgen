@@ -7,7 +7,6 @@ from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.utility.op_key import op_action, op_file_key, op_keys
-from projectname_sdk.utility.origin import api_origin, bare_of, origin_of
 
 
 # Cost tracking and spend budget. Uses BOTH seams, which is the point of the
@@ -84,10 +83,7 @@ class ProjectNameCostFeature(ProjectNameBaseFeature):
         utility = ctx.utility
         inner = utility.fetcher
 
-        # A request to another origin is not the API's to charge.
         def cost_fetcher(fctx, fullurl, fetchdef):
-            if bare_of(fctx, fullurl, fetchdef) is not None:
-                return inner(fctx, fullurl, fetchdef)
             return self._charge(fctx, fullurl, fetchdef, inner)
 
         utility.fetcher = cost_fetcher
@@ -141,7 +137,7 @@ class ProjectNameCostFeature(ProjectNameBaseFeature):
             threw = ex
             res, err = None, ex
 
-        amount, source = self._price(ctx, res, url)
+        amount, source = self._price(ctx, res)
 
         pending = getattr(ctx, "_cost_pending", None)
         if pending is None:
@@ -286,15 +282,10 @@ class ProjectNameCostFeature(ProjectNameBaseFeature):
                 pass
 
     # Price one attempt: a reported header figure, else the rate table, else
-    # the flat unit. A redirect can leave the answer with another origin; one
-    # with no origin, which a transport given relative URLs reports, is the API's.
-    def _price(self, ctx, res, url=None):
+    # the flat unit.
+    def _price(self, ctx, res):
         header = self.options.get("header")
-        answered = res.get("url") if isinstance(res, dict) else None
-        answered = answered if isinstance(answered, str) and "" != answered else url
-        foreign = answered is not None and "" != origin_of(answered) and \
-            not api_origin(ctx, answered)
-        if isinstance(header, str) and header != "" and not foreign:
+        if isinstance(header, str) and header != "":
             val = self._header(res, header)
             if val is not None:
                 return val * self._per_unit(), "header"

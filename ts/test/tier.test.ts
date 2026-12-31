@@ -147,20 +147,6 @@ function sessionLaneTargets(): string[] {
 }
 
 
-// Which targets move a file by a link that an API hands out, as data: a `def`
-// for the plugin in its model, its declared paths in the templates, and a row
-// in the compile suite's INDIRECT_TARGETS, whose lane requires the suite's
-// `binary: indirect ran N case(s), 0 failed` line. The reference goes first.
-const INDIRECT_PLUGIN = 'indirect'
-
-function indirectLaneTargets(): string[] {
-  const src = readFileSync(Path.resolve(__dirname, '..', 'test', 'generatedcompile.test.ts'), 'utf8')
-  const m = /const INDIRECT_TARGETS = \[([^\]]*)\]/.exec(src)
-  ok(null != m, 'the compile suite has no INDIRECT_TARGETS')
-  return [...m![1].matchAll(/'([\w-]+)'/g)].map((x) => x[1]).sort()
-}
-
-
 const MULTIPART_OP = {
   points: [{ rb: { kind: 'multipart', media: 'multipart/form-data',
     fields: [{ name: 'file', binary: true }] } }],
@@ -251,23 +237,6 @@ describe('codec tier', () => {
         ok(lane, t + ': ships session dialects with no row in SESSION_TARGETS')
         ok(atTier(TARGETS[t], 'streamed'), t + ': sessions below the streamed tier')
       }
-    })
-  }
-
-  test('the targets that move a file by a link', () => {
-    deepStrictEqual(Object.keys(BINARY_FEATURE.plugin[INDIRECT_PLUGIN].def).sort(), ['js', 'ts'])
-  })
-
-  for (const t of SDK_TARGETS) {
-    test(t + ': moves a file by a link exactly where the model names its plugin', () => {
-      const named = null != BINARY_FEATURE.plugin[INDIRECT_PLUGIN].def[t]
-      const files = walk(Path.join(TM, t))
-      const suites = files.filter((f) => f.split('/').includes('binary') && /link[._-]?test/i.test(f))
-      deepStrictEqual({
-        source: shippedPlugins(files, [INDIRECT_PLUGIN]).length, suites: suites.length,
-        lane: indirectLaneTargets().includes(t),
-      }, named ? { source: 1, suites: 1, lane: true } : { source: 0, suites: 0, lane: false })
-      ok(!named || atTier(TARGETS[t], 'resumable'), t + ': links below the resumable tier')
     })
   }
 

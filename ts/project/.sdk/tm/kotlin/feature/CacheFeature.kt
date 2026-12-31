@@ -11,7 +11,6 @@ import KOTLINPACKAGE.core.Response
 import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.utility.Json
 import KOTLINPACKAGE.utility.Media
-import KOTLINPACKAGE.utility.bareOf
 import KOTLINPACKAGE.utility.headerText
 import KOTLINPACKAGE.utility.release
 import KOTLINPACKAGE.utility.struct.Struct
@@ -46,7 +45,6 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
     var statusText: String = ""
     var headers: MutableMap<String, Any?> = linkedMapOf()
     var text: String? = null
-    var url: String? = null
     var empty: Boolean = false
     // Whether the body is these values rather than the text.
     var valued: Boolean = false
@@ -70,11 +68,7 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
 
     val inner: FetcherFn = ctx.utility!!.fetcher
 
-    // A request to another origin is not the API's to keep.
-    ctx.utility!!.fetcher = { ctx2, url, fetchdef ->
-      if (null != bareOf(ctx2, url, fetchdef)) inner(ctx2, url, fetchdef)
-      else through(ctx2, url, fetchdef, inner)
-    }
+    ctx.utility!!.fetcher = { ctx2, url, fetchdef -> through(ctx2, url, fetchdef, inner) }
   }
 
   private fun through(ctx: Context, url: String, fetchdef: MutableMap<String, Any?>, inner: FetcherFn): Any? {
@@ -229,7 +223,6 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
     snap.status = FeatureOptions.fresStatus(res)
     snap.statusText = res["statusText"] as? String ?: ""
     snap.text = res["body"] as? String
-    snap.url = res["url"] as? String
     snap.empty = !Response.hasBody(res)
     if (snap.text == null && (snap.empty || res["json"] !is Supplier<*>)) {
       release(res)
@@ -250,8 +243,6 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
     val out = linkedMapOf<String, Any?>()
     out["status"] = snap.status
     out["statusText"] = snap.statusText
-    // Where the answer came from, which the cost feature checks before it reads a price.
-    snap.url?.let { out["url"] = it }
     out["body"] = if (snap.empty) null else snap.text ?: "not-used".toByteArray()
     out["json"] = Supplier<Any?> { data }
     out["headers"] = LinkedHashMap(snap.headers)

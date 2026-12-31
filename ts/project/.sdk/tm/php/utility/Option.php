@@ -14,8 +14,6 @@ class ProjectNameOption
         'set' => [],
         'allowmethod' => ['derive' => 'allow.method'],
         'allowop' => ['derive' => 'allow.op'],
-        // A base the caller gave wins over a point's servers; its variables fill theirs.
-        'server' => ['variable' => 'server.variable'],
     ];
 
     // The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
@@ -96,9 +94,6 @@ class ProjectNameOption
         }
         if (isset($entry['derive'])) {
             return self::allowSet(self::given($options, self::entry($entry['derive'])));
-        }
-        if (isset($entry['variable'])) {
-            return ['base' => true, 'variable' => self::given($options, self::entry($entry['variable']))];
         }
         if (false === ($entry['active'] ?? null)) {
             return $entry['default'] ?? null;

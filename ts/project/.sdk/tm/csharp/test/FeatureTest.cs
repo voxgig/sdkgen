@@ -2916,25 +2916,25 @@ public class FeaturePagingTest
             "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
           {"name": "a total", "page": {"total": "body.meta.count"},
             "res": {"meta": {"count": 240}},
-            "urls": ["/w"], "paging": {"totalCount": 240, "hasMore": false}},
+            "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
           {"name": "a total the header states", "page": {"total": "body.meta.count"},
             "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
-            "urls": ["/w"], "paging": {"totalCount": 5, "hasMore": false}},
+            "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
           {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
             "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
-            "urls": ["/w", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+            "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
           {"name": "a route that takes a cursor", "query": ["cursor"],
             "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
           {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
             "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}},
           {"name": "a blank cursor",
             "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": " "}}],
-            "urls": ["/w", "/w?cursor=c2"],
+            "urls": ["/w?page=1", "/w?cursor=c2"],
             "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
           {"name": "a blank header",
             "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
               {"res": {}, "headers": {"x-next-page": "", "x-total-count": ""}}],
-            "urls": ["/w", "/w?page=2"],
+            "urls": ["/w?page=1", "/w?page=2"],
             "paging": {"nextPage": null, "totalCount": null, "hasMore": false}},
           {"name": "a cursor of 0", "query": ["cursor"],
             "answers": [{"res": {"next_cursor": 7}}, {"res": {"next_cursor": 0}}],
@@ -2942,10 +2942,10 @@ public class FeaturePagingTest
           {"name": "a next page of 0",
             "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
               {"res": {}, "headers": {"x-next-page": "0"}}],
-            "urls": ["/w", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+            "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
           {"name": "a next page of false",
             "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": false}}],
-            "urls": ["/w", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+            "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
           {"name": "more pages by their number", "query": ["page"],
             "answers": [{"res": {"has_more": true}}, {"res": {"has_more": true}},
               {"res": {"has_more": false}}],
@@ -2957,19 +2957,19 @@ public class FeaturePagingTest
             "bodies": [{"page": 1}, {"page": 2}]},
           {"name": "more pages and nothing to ask with",
             "answers": [{"res": {"has_more": true}}],
-            "urls": ["/w"],
+            "urls": ["/w?page=1"],
             "paging": {"nextPage": null, "hasMore": false, "unreachable": true}},
-          {"name": "a link to the page just asked for", "query": ["page"], "options": {"limit": 5},
+          {"name": "a link to the page just asked for", "options": {"limit": 5},
             "answers": [{"res": {"next": "/w?page=1"}}],
             "urls": ["/w?limit=5&page=1"],
             "paging": {"next": "/w?page=1", "hasMore": false, "unreachable": true}},
-          {"name": "the page number just asked for", "query": ["page"],
+          {"name": "the page number just asked for",
             "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": 2}}],
             "urls": ["/w?page=1", "/w?page=2"],
             "paging": {"nextPage": 2, "hasMore": false, "unreachable": true}},
           {"name": "a cursor that comes back",
             "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": "c2"}}],
-            "urls": ["/w", "/w?cursor=c2"],
+            "urls": ["/w?page=1", "/w?cursor=c2"],
             "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}},
           {"name": "a scroll until a page is empty", "query": ["cursor"],
             "page": {"cursor": "headers.x-cursor"},
@@ -2992,21 +2992,21 @@ public class FeaturePagingTest
             "urls": ["/w?page=1", "/w?page=2"], "paging": {"hasMore": false}},
           {"name": "a cursor beside an empty next cursor",
             "answers": [{"res": {"cursor": "c1", "next_cursor": null}}],
-            "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+            "urls": ["/w?page=1"], "paging": {"cursor": null, "hasMore": false}},
           {"name": "a link to another origin",
             "answers": [{"res": {"next": "https://other.test/w?page=2"}}],
-            "urls": ["/w"],
+            "urls": ["/w?page=1"],
             "paging": {"next": null, "foreign": "https://other.test/w?page=2",
               "hasMore": false, "unreachable": true}},
           {"name": "a URL for the next page",
             "answers": [{"res": {"next_page": "http://api.test/w?page=2"}}, {"res": {"next_page": null}}],
-            "urls": ["/w", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+            "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
           {"name": "a path for the next page",
             "answers": [{"res": {"nextPage": "/w?after=2"}}, {"res": {"nextPage": ""}}],
-            "urls": ["/w", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+            "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
           {"name": "a page number where a next is a link", "options": {"next": "url"},
             "answers": [{"res": {"next_page": "2"}}, {"res": {}}],
-            "urls": ["/w", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
+            "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
           {"name": "a next that is a page number", "query": ["page"],
             "answers": [{"res": {"next": 2}}, {"res": {"next": "3"}}, {"res": {"next": null}}],
             "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
@@ -3023,11 +3023,11 @@ public class FeaturePagingTest
           {"name": "a link inside a next",
             "answers": [{"res": {"next": {"href": "?after=2"}}}, {"res": {"next": {"url": "/w?after=3"}}},
               {"res": {"next": {"page": 4}}}],
-            "urls": ["/w", "/w?after=2", "/w?after=3"],
+            "urls": ["/w?page=1", "/w?after=2", "/w?after=3"],
             "paging": {"next": null, "cursor": null, "hasMore": false}},
           {"name": "a link inside an object at another path", "page": {"next": "body._links.next"},
             "answers": [{"res": {"_links": {"next": {"href": "?page=2"}}}}, {"res": {"_links": {}}}],
-            "urls": ["/w", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
+            "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
           {"name": "a next that is a flag", "query": ["page"],
             "answers": [{"res": {"next": true}}, {"res": {"next": false}}],
             "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
@@ -3094,7 +3094,7 @@ public class FeaturePagingTest
             "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
           {"name": "a page count on a route that takes no page",
             "answers": [{"res": {"totalPages": 3}}],
-            "urls": ["/w"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+            "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
           {"name": "a page count from page 0", "page": {"pages": "headers.x-pages"}, "query": ["page"],
             "options": {"startPage": 0}, "answers": [{"res": [1, 2], "headers": {"x-pages": "3"}},
               {"res": [3, 4], "headers": {"x-pages": "3"}}, {"res": [5], "headers": {"x-pages": "3"}}],
@@ -3104,33 +3104,6 @@ public class FeaturePagingTest
             "answers": [{"res": [1, 2], "headers": {"x-next-page": "1"}},
               {"res": [3, 4], "headers": {"x-next-page": "2"}}, {"res": [5], "headers": {"x-next-page": ""}}],
             "urls": ["/w?page=0", "/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
-          {"name": "a cursor under the name the model records", "query": ["marker"],
-            "page": {"cursor": "body.next_marker", "param": {"cursor": "marker"}},
-            "answers": [{"res": {"next_marker": "m2"}}, {"res": {"next_marker": ""}}],
-            "urls": ["/w", "/w?marker=m2"], "paging": {"cursor": null, "hasMore": false}},
-          {"name": "a page number and a size under the names the model records", "options": {"limit": 2},
-            "query": ["pageNumber", "perPage"], "page": {"param": {"page": "pageNumber", "limit": "perPage"}, "start": 0},
-            "answers": [{"res": {"totalPages": 2}}, {"res": {"totalPages": 2}}],
-            "urls": ["/w?pageNumber=0&perPage=2", "/w?pageNumber=1&perPage=2"],
-            "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
-          {"name": "a name an option sets over the one the model records", "query": ["after", "marker"],
-            "options": {"cursorParam": "after"}, "page": {"cursor": "body.next_marker", "param": {"cursor": "marker"}},
-            "answers": [{"res": {"next_marker": "m2"}}, {"res": {"next_marker": null}}],
-            "urls": ["/w", "/w?after=m2"], "paging": {"cursor": null, "hasMore": false}},
-          {"name": "a first page an option sets over the one the model records", "query": ["page"],
-            "options": {"startPage": 1}, "page": {"start": 0}, "answers": [{"res": {"totalPages": 1}}],
-            "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
-          {"name": "a place whose name holds a dot", "page": {"next": "body.@odata.nextLink"},
-            "answers": [{"res": {"@odata.nextLink": "http://api.test/w?skip=2"}}, {"res": {}}],
-            "urls": ["/w", "/w?skip=2"], "paging": {"next": null, "hasMore": false}},
-          {"name": "a place inside another whose name holds a dot", "page": {"cursor": "body.meta.next.id"},
-            "query": ["cursor"], "answers": [{"res": {"meta": {"next.id": "c2"}}}, {"res": {"meta": {}}}],
-            "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": null, "hasMore": false}},
-          {"name": "a first page an option sets on a route that declares no page", "options": {"startPage": 1},
-            "answers": [{"res": {"next_page": 2}}, {"res": {}}],
-            "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
-          {"name": "a first page an option sets on a route that takes a cursor", "options": {"startPage": 1},
-            "query": ["cursor"], "answers": [{"res": {}}], "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
           {"name": "GraphQL cursors", "vars": ["after"], "body": {"query": "q"},
             "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}},
               {"res": {"data": {"w": {"pageInfo": {"endCursor": "c3", "hasNextPage": false}}}}}],
@@ -3175,8 +3148,7 @@ public class FeaturePagingTest
         var transform = new Dictionary<string, object?> { ["res"] = "`body.items`" };
         if (c.GetValueOrDefault("page") is Dictionary<string, object?> page)
         {
-            transform["page"] = page.ToDictionary(part => part.Key,
-                part => part.Value is string path ? $"`{path}`" : part.Value);
+            transform["page"] = page.ToDictionary(part => part.Key, part => (object?)$"`{part.Value}`");
         }
         var names = c.GetValueOrDefault("query") as List<object?> ?? new List<object?>();
         var point = new Dictionary<string, object?>
@@ -3199,9 +3171,6 @@ public class FeaturePagingTest
         }
         return point;
     }
-
-    private static Dictionary<string, object?> Numbered() =>
-        PagingPoint(new Dictionary<string, object?> { ["query"] = new List<object?> { "page" } });
 
     [Fact]
     public void FollowsWhatTheConfigSays()
@@ -3279,7 +3248,7 @@ public class FeaturePagingTest
         };
         var f = new PagingFeature();
         var h = Fh.Make(rec.Fetch, (f, new Dictionary<string, object?> { ["limit"] = 2 }));
-        var res = h.Op(new FhOpSpec { Op = "list", Path = "/w", Point = Numbered() });
+        var res = h.Op(new FhOpSpec { Op = "list", Path = "/w" });
         Assert.Contains("page=1", rec.Url(0));
         Assert.Contains("limit=2", rec.Url(0));
         var paging = res.Result!.Paging!;
@@ -3323,10 +3292,10 @@ public class FeaturePagingTest
         var h = Fh.Make(rec.Fetch, (new PagingFeature(), options));
         paging = new Dictionary<string, object?>();
         var ctrl = new Dictionary<string, object?> { ["paging"] = paging };
-        h.Op(new FhOpSpec { Op = "list", Path = "/w", Point = Numbered(), Ctrl = ctrl });
+        h.Op(new FhOpSpec { Op = "list", Path = "/w", Ctrl = ctrl });
         while (true.Equals(paging["hasMore"]) && rec.Calls.Count < 4)
         {
-            h.Op(new FhOpSpec { Op = "list", Path = "/w", Point = Numbered(), Ctrl = ctrl });
+            h.Op(new FhOpSpec { Op = "list", Path = "/w", Ctrl = ctrl });
         }
         return Enumerable.Range(0, rec.Calls.Count).Select(rec.Url).ToList();
     }
@@ -3451,7 +3420,7 @@ public class FeaturePagingTest
         if (Fh.SkipWithout("paging")) return;
         var rec = new FhRecorder();
         var h = Fh.Make(rec.Fetch, (new PagingFeature(), null));
-        h.Op(new FhOpSpec { Op = "load", Path = "/w/1", Point = Numbered() });
+        h.Op(new FhOpSpec { Op = "load", Path = "/w/1" });
         Assert.DoesNotContain("page=", rec.Url(0));
     }
 
@@ -3462,276 +3431,8 @@ public class FeaturePagingTest
         var rec = new FhRecorder();
         var h = Fh.Make(rec.Fetch,
             (new PagingFeature(), new Dictionary<string, object?> { ["active"] = false }));
-        h.Op(new FhOpSpec { Op = "list", Path = "/w", Point = Numbered() });
+        h.Op(new FhOpSpec { Op = "list", Path = "/w" });
         Assert.DoesNotContain("page=", rec.Url(0));
-    }
-
-    private static Dictionary<string, object?> Declaring(string url) => new()
-    {
-        ["servers"] = new List<object?> { new Dictionary<string, object?> { ["url"] = url } },
-    };
-
-    private static Dictionary<string, object?> Linked(string link) => new() { ["link"] = link };
-
-    [Fact]
-    public void ALinkToAServerTheOperationDeclaresIsFollowedThere()
-    {
-        if (Fh.SkipWithout("paging")) return;
-        var point = Declaring("https://files.api.test/v1");
-        var rec = new FhRecorder
-        {
-            Reply = (n, _) => 1 == n
-                ? Fh.Response(200, new List<object?> { 1 },
-                    Linked("<https://files.api.test/v1/widget?after=b3>; rel=\"next\""))
-                : Fh.Response(200, new List<object?> { 2 }, null),
-        };
-        var h = Fh.Make(rec.Fetch, (new PagingFeature(), null));
-        var pg = new Dictionary<string, object?>();
-        var ctrl = new Dictionary<string, object?> { ["paging"] = pg };
-        h.Op(new FhOpSpec { Op = "list", Path = "/widget", Ctrl = ctrl, Point = point });
-        Assert.Null(pg.GetValueOrDefault("foreign"));
-        Assert.Equal(true, pg["hasMore"]);
-        h.Op(new FhOpSpec { Op = "list", Path = "/widget", Ctrl = ctrl, Point = point });
-        Assert.Equal(new List<string> { "http://api.test/widget", "https://files.api.test/v1/widget?after=b3" },
-            new List<string> { rec.Url(0), rec.Url(1) });
-        Assert.Equal(false, pg["hasMore"]);
-
-        var other = new FhRecorder
-        {
-            Reply = (n, _) => Fh.Response(200, new List<object?> { 1 },
-                Linked("<https://files.api.test/v1/widget?after=b3>; rel=\"next\"")),
-        };
-        var without = Fh.Make(other.Fetch, (new PagingFeature(), null));
-        var alone = new Dictionary<string, object?>();
-        without.Op(new FhOpSpec { Op = "list", Path = "/widget", Ctrl = new Dictionary<string, object?> { ["paging"] = alone } });
-        Assert.Equal("https://files.api.test/v1/widget?after=b3", alone["foreign"]);
-        Assert.Equal(false, alone["hasMore"]);
-    }
-
-    [Fact]
-    public void APathInALinkFromADeclaredServerItFollowedStaysOnThatServer()
-    {
-        if (Fh.SkipWithout("paging")) return;
-        var point = Declaring("https://files.api.test/v1");
-        var links = new[] { "<https://files.api.test/v1/widget?after=b3>; rel=\"next\"", "</v1/widget?after=c4>; rel=\"next\"" };
-        var rec = new FhRecorder
-        {
-            Reply = (n, _) => Fh.Response(200, new List<object?> { n }, n <= links.Length ? Linked(links[n - 1]) : null),
-        };
-        var h = Fh.Make(rec.Fetch, (new PagingFeature(), null));
-        var pg = new Dictionary<string, object?>();
-        var ctrl = new Dictionary<string, object?> { ["paging"] = pg };
-        h.Op(new FhOpSpec { Op = "list", Path = "/widget", Ctrl = ctrl, Point = point });
-        h.Op(new FhOpSpec { Op = "list", Path = "/widget", Ctrl = ctrl, Point = point });
-        Assert.Equal("https://files.api.test/v1/widget?after=c4", pg["next"]);
-        h.Op(new FhOpSpec { Op = "list", Path = "/widget", Ctrl = ctrl, Point = point });
-        Assert.Equal(new List<string>
-        {
-            "http://api.test/widget", "https://files.api.test/v1/widget?after=b3",
-            "https://files.api.test/v1/widget?after=c4",
-        }, new List<string> { rec.Url(0), rec.Url(1), rec.Url(2) });
-        Assert.Equal(false, pg["hasMore"]);
-    }
-}
-
-// --- requests to other origins --------------------------------------------------
-
-public class FeatureOriginTest
-{
-    private static Context Call(FhHarness h, Dictionary<string, object?>? point)
-    {
-        var ctx = h.Utility.MakeContext(new Dictionary<string, object?> { ["opname"] = "load" }, h.Rootctx);
-        ctx.Point = point;
-        return ctx;
-    }
-
-    // As a transport that followed a redirect reports the answer: with the URL
-    // it came from.
-    private static Dictionary<string, object?> Landed(string? url, int cost)
-    {
-        var res = Fh.Response(200, new Dictionary<string, object?> { ["ok"] = true },
-            new Dictionary<string, object?> { ["x-cost"] = cost.ToString(System.Globalization.CultureInfo.InvariantCulture) });
-        if (null != url)
-        {
-            res["url"] = url;
-        }
-        return res;
-    }
-
-    private static Dictionary<string, object?> Get() => new()
-    {
-        ["method"] = "GET", ["headers"] = new Dictionary<string, object?>(),
-    };
-
-    private static Dictionary<string, object?> Elsewhere() => new() { ["method"] = "GET" };
-
-    private static Dictionary<string, object?> Paced(FhClock clock) => new()
-    {
-        ["rate"] = 1, ["burst"] = 3, ["now"] = (Func<long>)clock.Now, ["sleep"] = (Action<int>)clock.Sleep,
-    };
-
-    private static Dictionary<string, object?> Priced() => new() { ["header"] = "x-cost", ["unit"] = 1 };
-
-    private static string Text(object? headers) =>
-        headers is IDictionary<string, object?> held
-            ? string.Join(",", held.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => kv.Key + "=" + kv.Value))
-            : "";
-
-    [Fact]
-    public void CostRatelimitAndCacheLeaveABareRequestOutOfWhatTheyCount()
-    {
-        if (Fh.SkipWithout("cost", "ratelimit", "cache")) return;
-        var sent = new List<string>();
-        var clock = new FhClock();
-        var cost = new CostFeature();
-        var ratelimit = new RatelimitFeature();
-        var cache = new CacheFeature();
-        var h = Fh.Make((ctx, url, fetchdef) =>
-        {
-            lock (sent)
-            {
-                sent.Add((Util.SdkUtility.IsBare(fetchdef) ? "bare " : "api ") + url);
-            }
-            return Landed(null, 5);
-        },
-            (cost, new Dictionary<string, object?> { ["header"] = "x-cost" }),
-            (ratelimit, Paced(clock)),
-            (cache, new Dictionary<string, object?> { ["ttl"] = 10000 }));
-
-        for (var i = 0; i < 4; i++)
-        {
-            var res = Util.SdkUtility.BareRequest(Call(h, null), "http://files.elsewhere.test/file", Elsewhere());
-            Assert.Equal(200, StructUtils.GetProp(res, "status"));
-        }
-        Assert.Equal(Enumerable.Repeat("bare http://files.elsewhere.test/file", 4).ToList(), sent);
-        Assert.Equal(0, cost.Total.Attempts);
-        Assert.Null(cost.Last);
-        Assert.Equal(0, ratelimit.Throttled);
-        Assert.Equal(0, cache.Hit + cache.Miss);
-
-        for (var i = 0; i < 4; i++)
-        {
-            h.Utility.Fetcher(Call(h, null), "http://api.test/ok", Get());
-        }
-        Assert.Equal(new List<string> { "api http://api.test/ok" }, sent.Skip(4).ToList());
-        Assert.Equal(1, cost.Total.Attempts);
-        Assert.Equal("header", cost.Last!.Source);
-        Assert.Equal(3, cache.Hit);
-        Assert.Equal(1, cache.Miss);
-    }
-
-    [Fact]
-    public void RatelimitPacesTheApisRequestsAlone()
-    {
-        if (Fh.SkipWithout("ratelimit")) return;
-        var clock = new FhClock();
-        var ratelimit = new RatelimitFeature();
-        var h = Fh.Make((ctx, url, fetchdef) => Landed(null, 0), (ratelimit, Paced(clock)));
-        for (var i = 0; i < 4; i++)
-        {
-            Util.SdkUtility.BareRequest(Call(h, null), "http://files.elsewhere.test/file", Elsewhere());
-        }
-        Assert.Equal(0, ratelimit.Throttled);
-        for (var i = 0; i < 4; i++)
-        {
-            h.Utility.Fetcher(Call(h, null), "http://api.test/ok", Get());
-        }
-        Assert.Equal(1, ratelimit.Throttled);
-    }
-
-    [Fact]
-    public void EveryFeatureThatWrapsTheTransportPassesABareRequestOnUntouched()
-    {
-        var features = new List<(string, Func<(BaseFeature, Dictionary<string, object?>?)>)>
-        {
-            ("cache", () => (new CacheFeature(), null)),
-            ("cost", () => (new CostFeature(), new Dictionary<string, object?> { ["header"] = "x-cost" })),
-            ("netsim", () => (new NetsimFeature(), null)),
-            ("proxy", () => (new ProxyFeature(), new Dictionary<string, object?> { ["url"] = "http://proxy.example.test:3128" })),
-            ("ratelimit", () => (new RatelimitFeature(), new Dictionary<string, object?> { ["rate"] = 100 })),
-            ("retry", () => (new RetryFeature(), null)),
-            ("timeout", () => (new TimeoutFeature(), new Dictionary<string, object?> { ["ms"] = 5000 })),
-        };
-        foreach (var (name, make) in features)
-        {
-            if (Fh.SkipWithout(name)) return;
-            var sent = new List<Dictionary<string, object?>>();
-            var h = Fh.Make((ctx, url, fetchdef) =>
-            {
-                lock (sent)
-                {
-                    sent.Add(fetchdef);
-                }
-                return Fh.Response(403, new Dictionary<string, object?>(), null);
-            }, make());
-            var stated = new Dictionary<string, object?>
-            {
-                ["content-type"] = "application/octet-stream", ["range"] = "bytes=0-9",
-            };
-            var res = Util.SdkUtility.BareRequest(Call(h, null), "http://files.elsewhere.test/denied",
-                new Dictionary<string, object?> { ["method"] = "GET", ["headers"] = new Dictionary<string, object?>(stated) });
-            Assert.True(Equals(403, StructUtils.GetProp(res, "status")), name);
-            Assert.True(1 == sent.Count, name + ": sent " + sent.Count + " times");
-            Assert.True(Text(stated) == Text(sent[0].GetValueOrDefault("headers")), name);
-            Assert.True(Util.SdkUtility.IsBare(sent[0]), name);
-        }
-    }
-
-    [Fact]
-    public void CostReadsAPriceOnlyFromAnAnswerOnTheApisOrigins()
-    {
-        if (Fh.SkipWithout("cost")) return;
-        var point = new Dictionary<string, object?>
-        {
-            ["servers"] = new List<object?> { new Dictionary<string, object?> { ["url"] = "https://files.api.test/v1" } },
-        };
-        var cases = new (string, Dictionary<string, object?>, string)[]
-        {
-            ("http://api.test/landed", point, "header"),
-            ("https://files.api.test/landed", point, "header"),
-            ("https://elsewhere.test/landed", point, "unit"),
-            ("https://files.api.test/landed", new Dictionary<string, object?>(), "unit"),
-        };
-        foreach (var (landed, at, source) in cases)
-        {
-            var cost = new CostFeature();
-            var h = Fh.Make((ctx, url, fetchdef) => Landed(landed, 5), (cost, Priced()));
-            h.Utility.Fetcher(Call(h, at), "http://api.test/up", Get());
-            Assert.True(source == cost.Last!.Source, landed + " " + at.Count + ": " + cost.Last.Source);
-        }
-    }
-
-    [Fact]
-    public void CostReadsAPriceFromAnAnswerThatNamesNoOrigin()
-    {
-        if (Fh.SkipWithout("cost")) return;
-        foreach (var baseUrl in new[] { "", "http://api.test" })
-        {
-            var cost = new CostFeature();
-            var h = Fh.MakeWith(new Dictionary<string, object?> { ["base"] = baseUrl },
-                (ctx, url, fetchdef) => Landed(null, 5), (cost, Priced()));
-            h.Utility.Fetcher(Call(h, null), "/widget/w1", Get());
-            Assert.True("header" == cost.Last!.Source, baseUrl + ": " + cost.Last.Source);
-        }
-    }
-
-    [Fact]
-    public void BehindTheCacheCostStillReadsNoPriceFromAnAnswerAnotherOriginGave()
-    {
-        if (Fh.SkipWithout("cost", "cache")) return;
-        var cost = new CostFeature();
-        var cache = new CacheFeature();
-        var h = Fh.Make((ctx, url, fetchdef) => Landed("https://elsewhere.test/landed", 5),
-            (cache, new Dictionary<string, object?> { ["ttl"] = 10000 }),
-            (cost, Priced()));
-        foreach (var round in new[] { "stored", "replayed" })
-        {
-            var res = h.Utility.Fetcher(Call(h, null), "http://api.test/up-other", Get());
-            Assert.True(Equals(200, StructUtils.GetProp(res, "status")), round);
-            Assert.True(Equals("https://elsewhere.test/landed", StructUtils.GetProp(res, "url")), round);
-            Assert.True("unit" == cost.Last!.Source, round + ": " + cost.Last.Source);
-        }
-        Assert.Equal(1, cache.Hit);
     }
 }
 

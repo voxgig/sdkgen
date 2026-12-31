@@ -256,8 +256,7 @@ public static partial class SdkUtility
                 throw refused;
             }
 
-            var own = trust != null && TrustHolds(ctx, url, fullurl, def);
-            var res = SendOnce(url, method, def, own ? trust : null, ctx);
+            var res = SendOnce(url, method, def, trust, ctx);
             if (manual || RedirectMax <= hops || res["status"] is not int status ||
                 !RedirectStatus.Contains(status) ||
                 StructUtils.GetProp(res["headers"], "location") is not string location ||
@@ -273,8 +272,6 @@ public static partial class SdkUtility
             var toget = 303 == status ? "HEAD" != method && "GET" != method
                 : "POST" == method && 307 != status && 308 != status;
             var cross = !SameOrigin(here, next);
-            // A credential crosses origins only between two of the API's own.
-            var leaves = cross && !(ApiOrigin(ctx, url) && ApiOrigin(ctx, next.AbsoluteUri));
             var body = toget ? null : def.GetValueOrDefault("body");
 
             // As HttpClient refused to: from https to any other scheme.
@@ -297,7 +294,7 @@ public static partial class SdkUtility
                 {
                     var dropped =
                         (toget && kv.Key.StartsWith("content-", StringComparison.OrdinalIgnoreCase)) ||
-                        (leaves && IsCredential(ctx, kv.Key, kv.Value));
+                        (cross && IsCredential(ctx, kv.Key, kv.Value));
                     if (!dropped)
                     {
                         headers[kv.Key] = kv.Value;
@@ -320,11 +317,10 @@ public static partial class SdkUtility
             }
 
             // A signature covers one request, so a hop is signed afresh while the
-            // chain stays on the API's origins; once it has left them, no hop is
-            // signed, and a bare request never is. A hop the GET-only guard refuses
-            // is refused unsigned, as it is sent.
-            left = left || leaves;
-            var signer = IsBare(def) ? null : ctx?.Client?.Signer;
+            // chain is on its first origin; once it has left, no hop is signed.
+            // A hop the GET-only guard refuses is refused unsigned, as it is sent.
+            left = left || cross;
+            var signer = ctx?.Client?.Signer;
             if (!left && null != signer && null == GetOnlyRefusal(next.AbsoluteUri, (string)def["method"]!))
             {
                 def = signer(ctx!, next.AbsoluteUri, def);
@@ -383,6 +379,12 @@ public static partial class SdkUtility
     private static bool CarriesFile(Context? ctx)
     {
         return 0 < (ctx?.Sources?.Count ?? 0);
+    }
+
+    private static string? OriginOf(string text)
+    {
+        return Uri.TryCreate(text, UriKind.Absolute, out var url)
+            ? url.Scheme + "://" + url.Host.ToLowerInvariant() + ":" + url.Port : null;
     }
 
     // Followed here, whatever fetch sends the request, for a transfer or a
@@ -444,8 +446,6 @@ public static partial class SdkUtility
             var toget = 303 == status ? "HEAD" != method && "GET" != method
                 : "POST" == method && 307 != status && 308 != status;
             var cross = !SameOrigin(here, next);
-            // A credential crosses origins only between two of the API's own.
-            var leaves = cross && !(ApiOrigin(ctx, current) && ApiOrigin(ctx, next.AbsoluteUri));
             var body = toget ? null : def.GetValueOrDefault("body");
 
             if (toget && 303 != status && CarriesFile(ctx))
@@ -485,7 +485,7 @@ public static partial class SdkUtility
                 {
                     var dropped =
                         (toget && kv.Key.StartsWith("content-", StringComparison.OrdinalIgnoreCase)) ||
-                        (leaves && IsCredential(ctx, kv.Key, kv.Value));
+                        (cross && IsCredential(ctx, kv.Key, kv.Value));
                     if (!dropped)
                     {
                         headers[kv.Key] = kv.Value;
@@ -515,10 +515,9 @@ public static partial class SdkUtility
                 throw refused;
             }
 
-            // As in DefaultHttpFetch: a hop is signed afresh while the chain stays
-            // on the API's origins, and a bare request never is.
-            left = left || leaves;
-            var signer = IsBare(def) ? null : ctx?.Client?.Signer;
+            // As in DefaultHttpFetch: a hop is signed afresh while the chain is on its first origin.
+            left = left || cross;
+            var signer = ctx?.Client?.Signer;
             if (!left && null != signer)
             {
                 nextdef = signer(ctx!, next.AbsoluteUri, nextdef);
@@ -588,9 +587,9 @@ public static partial class SdkUtility
         }
         // Default User-Agent - some CDNs block requests without one. Use the
         // project's agent (main.kit.http.useragent, browser-shaped by default)
-        // unless the caller already set one or the request is bare, and record
-        // it with the headers the request sent.
-        if (!hasUA && !IsBare(fetchdef))
+        // unless the caller already set one, and record it with the headers
+        // the request sent.
+        if (!hasUA)
         {
             var agent = "PROJECTUSERAGENT";
             req.Headers.TryAddWithoutValidation("User-Agent", agent);
@@ -646,7 +645,6 @@ public static partial class SdkUtility
                 ["statusText"] = resp.ReasonPhrase ?? "",
                 ["headers"] = resheaders,
                 ["body"] = (events ?? resp.Content).ReadAsStream(),
-                ["url"] = fullurl,
             };
         }
 
@@ -676,8 +674,6 @@ public static partial class SdkUtility
             ["json"] = TextJson.Of(bodyText, jsonBody),
             ["body"] = bodyText,
             ["unreadable"] = unreadable,
-            // Where the answer came from, which the cost feature checks before it reads a price.
-            ["url"] = fullurl,
         };
     }
 
@@ -724,8 +720,6 @@ public static partial class SdkUtility
     internal static object? FetcherUtil(Context ctx, string fullurl,
         Dictionary<string, object?> fetchdef)
     {
-        fetchdef = BareChecked(ctx, fullurl, fetchdef);
-
         if (ctx.Client!.Mode != "live")
         {
             throw ctx.MakeError("fetch_mode_block",
@@ -768,76 +762,5 @@ public static partial class SdkUtility
             follows ? FollowRedirects(ctx, fetch, fullurl, def) : fetch(fullurl, def);
 
         return TransferOf(ctx, fetchdef) == null ? send(fetchdef) : TimedTransfer(ctx, fetchdef, send);
-    }
-
-    // The one way to send a request to another origin: bare, with the headers
-    // given and nothing of the client's. A credential among them is the link's
-    // own, sent as stated and masked from then on.
-    public static object? BareRequest(Context ctx, string url, Dictionary<string, object?>? spec)
-    {
-        var given = spec ?? new Dictionary<string, object?>();
-        var headers = new Dictionary<string, object?>();
-        if (given.GetValueOrDefault("headers") is System.Collections.IDictionary held)
-        {
-            foreach (System.Collections.DictionaryEntry kv in held)
-            {
-                var name = kv.Key.ToString()!;
-                var value = kv.Value == null ? "null" : HeaderText(name, kv.Value);
-                headers[name.ToLowerInvariant()] = value;
-                if (IsCredential(ctx, name, value))
-                {
-                    Stated(ctx, value);
-                }
-            }
-        }
-        var fetchdef = new Dictionary<string, object?>
-        {
-            ["method"] = (given.GetValueOrDefault("method") as string is { Length: > 0 } m ? m : "GET")
-                .ToUpperInvariant(),
-            ["headers"] = headers,
-        };
-        foreach (var key in new[] { "body", "signal", "transfer" })
-        {
-            if (null != given.GetValueOrDefault(key))
-            {
-                fetchdef[key] = given[key];
-            }
-        }
-        var record = MarkBare(url, fetchdef)["bare"];
-        var calls = ctx.Out.GetValueOrDefault("bare") as List<object?> ?? new List<object?>();
-        ctx.Out["bare"] = calls;
-        lock (calls)
-        {
-            calls.Add(record);
-        }
-        try
-        {
-            return ctx.Utility!.Fetcher(ctx, url, fetchdef);
-        }
-        finally
-        {
-            lock (calls)
-            {
-                calls.RemoveAll(one => ReferenceEquals(one, record));
-            }
-        }
-    }
-
-    private static readonly System.Text.RegularExpressions.Regex SchemeToken =
-        new(@"^[A-Za-z][\w.+-]*\s+(\S+)$", System.Text.RegularExpressions.RegexOptions.ECMAScript);
-
-    // The whole value, and the token after a scheme word.
-    private static void Stated(Context ctx, string value)
-    {
-        if (ctx.Utility?.CleanAdd is not { } add)
-        {
-            return;
-        }
-        add(ctx, value);
-        var token = SchemeToken.Match(value.Trim());
-        if (token.Success)
-        {
-            add(ctx, token.Groups[1].Value);
-        }
     }
 }

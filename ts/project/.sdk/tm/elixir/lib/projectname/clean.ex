@@ -63,8 +63,7 @@ defmodule ProjectName.Clean do
 
   # The clean registry: a struct node held on the context as `cleancfg`, whose
   # `values` stays MUTABLE after make_options - features register
-  # what they resolve later. It is a plain list in the registry's own row: a
-  # node of its own would stay on the heap each time a value is added.
+  # what they resolve later.
   @spec make_clean_config(term()) :: map()
   def make_clean_config(cleanopts) do
     o = fn k -> if S.ismap(cleanopts), do: S.getprop(cleanopts, k), else: nil end
@@ -73,7 +72,7 @@ defmodule ProjectName.Clean do
     S.jm([
       "active", o.("active") != false,
       "keys", S.jt(splitkeys(o.("keys"))),
-      "values", [],
+      "values", S.jt([]),
       "mask", if(is_binary(mask), do: mask, else: "[redacted]"),
       "hint", count_opt(o.("hint"), 0),
       "min", max(1, count_opt(o.("min"), 4))
@@ -85,11 +84,6 @@ defmodule ProjectName.Clean do
   defp clean_config(ctx) do
     cfg = if S.ismap(ctx), do: S.getprop(ctx, "cleancfg"), else: nil
     if S.ismap(cfg), do: cfg, else: make_clean_config(clean_defaults())
-  end
-
-  defp held(cfg) do
-    values = S.getprop(cfg, "values")
-    if is_list(values), do: values, else: []
   end
 
   # The encoded forms a value travels in.
@@ -106,12 +100,12 @@ defmodule ProjectName.Clean do
     cfg = clean_config(ctx)
     minlen = numof(S.getprop(cfg, "min"), 4)
 
-    if is_binary(value) and String.length(value) >= minlen and is_list(S.getprop(cfg, "values")) do
+    if is_binary(value) and String.length(value) >= minlen and S.islist(S.getprop(cfg, "values")) do
       forms = Enum.filter(clean_forms(value), &(String.length(&1) >= minlen))
 
       # A registration reads the registry and writes a new one, so a request
       # in another process registering at once would drop it; they take turns.
-      have = held(cfg)
+      have = H.elements(S.getprop(cfg, "values"))
 
       if Enum.any?(forms, &(&1 not in have)) do
         registering(fn -> publish(cfg, forms) end)
@@ -135,12 +129,12 @@ defmodule ProjectName.Clean do
   end
 
   defp publish(cfg, forms) do
-    have = held(cfg)
+    have = H.elements(S.getprop(cfg, "values"))
     add = Enum.reject(forms, &(&1 in have))
 
     # Longest first, so a value is never masked by a substring of itself.
     if add != [] do
-      S.setprop(cfg, "values", Enum.sort_by(have ++ add, &(-String.length(&1))))
+      S.setprop(cfg, "values", S.jt(Enum.sort_by(have ++ add, &(-String.length(&1)))))
     end
   end
 
@@ -156,7 +150,7 @@ defmodule ProjectName.Clean do
   end
 
   defp clean_string(cfg, text) do
-    Enum.reduce(held(cfg), text, fn value, out ->
+    Enum.reduce(H.elements(S.getprop(cfg, "values")), text, fn value, out ->
       if is_binary(value) and String.contains?(out, value) do
         String.replace(out, value, mask_value(cfg, value))
       else
@@ -521,6 +515,6 @@ defmodule ProjectName.Clean do
 
     sensitive_key?(cfg, key) or
       (is_binary(value) and
-         Enum.any?(held(cfg), &(is_binary(&1) and String.contains?(value, &1))))
+         Enum.any?(H.elements(S.getprop(cfg, "values")), &(is_binary(&1) and String.contains?(value, &1))))
   end
 end

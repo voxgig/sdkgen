@@ -198,15 +198,6 @@
   (.set (.getResponseHeaders ex) "location" location)
   (.sendResponseHeaders ex 307 -1))
 
-(defn- base-of [sdk] (core/option (core/client-root-ctx sdk) (core/OPTION "base")))
-
-;; A GET of a path on the API, by an operation that declares a server.
-(defn- pointed [sdk server path]
-  (let [ctx (core/make-context (vs/jm "opname" "load"
-                                      "point" (vs/jm "servers" (vs/jt (vs/jm "url" (str server "/api/2.0")))))
-                               (core/client-root-ctx sdk))]
-    ((core/uget ctx :fetcher) ctx (str (base-of sdk) path) (vs/jm "method" "GET" "headers" (vs/jm)))))
-
 (defn- answer-ok [^com.sun.net.httpserver.HttpExchange ex]
   (let [out (.getBytes "{\"id\":\"i1\"}" "UTF-8")]
     (.set (.getResponseHeaders ex) "content-type" "application/json")
@@ -260,12 +251,7 @@
       (let [[sdk sent] (make-client)]
         (ok! (direct sdk "POST" POSTED-BODY))
         (t/is-eq (:body (first @sent)) POSTED-BODY "the body as sent")
-        (t/is-eq (get (:headers (first @sent)) "authorization") POSTED-HEADER "the vendor's header"))
-      (doseq [body [42 2.5 true false]
-              :let [[sdk sent] (make-client)]]
-        (ok! (direct sdk "POST" body))
-        (t/is-eq (:body (first @sent)) (str body) "the body's text as sent")
-        (verify (first @sent))))]
+        (t/is-eq (get (:headers (first @sent)) "authorization") POSTED-HEADER "the vendor's header")))]
 
    ["the signing primitive meets RFC 4231 test case 2"
     (fn []
@@ -314,80 +300,6 @@
                 (t/is-false (contains? (:headers req) "authorization") (str how ": " (:url req) " was signed")))
               (t/is-eq (counts sdk) [1 0] (str how ": signed once")))
             (finally (.stop home-http 0) (.stop away-http 0))))))]
-
-   ;; A request to another origin goes bare: neither it nor a hop of it is
-   ;; signed, and the credential it states goes as stated.
-   ["a bare request is never signed, nor is a hop of it"
-    (fn []
-      (scheme!)
-      (let [away-seen (atom [])
-            [^com.sun.net.httpserver.HttpServer away-http away]
-            (listening away-seen (fn [^com.sun.net.httpserver.HttpExchange ex]
-                                   (if (= "/hop" (.getPath (.getRequestURI ex))) (redirect ex "/landed") (answer-ok ex))))]
-        (try
-          (serving answer-ok
-                   (fn [sdk seen]
-                     (let [ctx (core/make-context (vs/jm "opname" "load") (core/client-root-ctx sdk))
-                           [res err] (core/bare-request ctx (str away "/hop")
-                                                        (vs/jm "headers" (vs/jm "Authorization" "Token STATED")))]
-                       (t/is-nil err "error")
-                       (t/is-eq (vs/getprop res "status") 200 "status")
-                       (t/is-eq (mapv #(.getPath (java.net.URI. ^String (:url %))) @away-seen) ["/hop" "/landed"]
-                                "each path requested")
-                       (doseq [req @away-seen]
-                         (t/is-eq (get (:headers req) "authorization") "Token STATED" (str (:url req) " was signed")))
-                       (t/is-eq (counts sdk) [0 0] "neither signed nor refused")
-                       (ok! (client/direct sdk (vs/jm "method" "GET" "path" "/own")))
-                       (verify (first @seen))
-                       (t/is-eq (counts sdk) [1 0] "the API's own request is signed"))))
-          (finally (.stop away-http 0)))))]
-
-   ;; A hop to a server the request's point declares stays on the API's
-   ;; origins, so it is signed again.
-   ["a hop to a server the point declares is signed again"
-    (fn []
-      (scheme!)
-      (let [away-seen (atom [])
-            [^com.sun.net.httpserver.HttpServer away-http away] (listening away-seen answer-ok)]
-        (try
-          (serving (fn [ex] (redirect ex (str away "/landed")))
-                   (fn [sdk seen]
-                     (let [[res err] (pointed sdk away "/up")]
-                       (t/is-nil err "error")
-                       (t/is-eq (vs/getprop res "status") 200 "status")
-                       (t/is-eq (count @away-seen) 1 "one hop")
-                       (t/is-true (not= (verify (first @seen)) (verify (first @away-seen)))
-                                  "the hop to a declared server kept the first signature")
-                       (t/is-eq (counts sdk) [2 0] "signed twice"))))
-          (finally (.stop away-http 0)))))]
-
-   ;; Once a chain leaves the API's origins no later hop is signed, one back on
-   ;; the API included.
-   ["a hop after the chain left the API is never signed"
-    (fn []
-      (scheme!)
-      (let [home (atom nil)
-            away-seen (atom [])
-            [^com.sun.net.httpserver.HttpServer away-http away]
-            (listening away-seen (fn [ex] (redirect ex (str @home "/home"))))
-            shown (fn [where seen]
-                    (mapv #(str where " " (.getPath (java.net.URI. ^String (:url %)))
-                                (if (get (:headers %) "authorization") " signed" " -"))
-                          seen))]
-        (try
-          (serving (fn [^com.sun.net.httpserver.HttpExchange ex]
-                     (if (= "/away-back" (.getPath (.getRequestURI ex)))
-                       (redirect ex (str (str/replace away "127.0.0.1" "localhost") "/back"))
-                       (answer-ok ex)))
-                   (fn [sdk seen]
-                     (reset! home (base-of sdk))
-                     (let [[res err] (pointed sdk away "/away-back")]
-                       (t/is-nil err "error")
-                       (t/is-eq (vs/getprop res "status") 200 "status")
-                       (t/is-eq (counts sdk) [1 0] "signed once")
-                       (t/is-eq (into (shown "home" @seen) (shown "away" @away-seen))
-                                ["home /away-back signed" "home /home -" "away /back -"] "each hop"))))
-          (finally (.stop away-http 0)))))]
 
    ;; java.net.http adds no Content-Type of its own, so an untyped body is
    ;; signed and sent untyped.

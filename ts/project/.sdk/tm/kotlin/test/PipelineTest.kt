@@ -2042,7 +2042,9 @@ class PipelineTest {
   @Test
   fun passed_underDeepObjectAListOfPlainValuesInAMapIsItsItems() {
     for ((value, text) in listOf(intArrayOf(500, 1000) to "500,1000", setOf("Brand", "a, b") to "Brand,a, b",
-      listOf(1, null, true) to "1,true", listOf(Id("r 1"), day) to "r 1,2026-01-02T03:04:05Z", null to "")) {
+      listOf(1, null, true) to "1,true", listOf(Id("r 1"), day) to "r 1,2026-01-02T03:04:05Z",
+      fhMap("b", 1) to """{"b":1}""", listOf(Id("r"), fhMap("b", 1)) to """[{"value":"r"},{"b":1}]""",
+      listOf(listOf(1), 2) to "[[1],2]", null to "")) {
       assertEquals("q%5Ba%5D=" + Struct.escurl(text) + "&q%5Bz%5D=1", queryOf(fhMap("a", value, "z", 1), "deepObject"))
     }
     for (none in listOf(listOf<Any?>(), listOf(null))) {
@@ -2155,12 +2157,12 @@ class PipelineTest {
 
   // The record of a form or a multipart body that holds one field, or the
   // error's code and message. The definition declares the field named file binary.
-  private fun record(kind: String, name: String, value: Any?, style: String? = null): String {
+  private fun record(kind: String, name: String, value: Any?): String {
     val client = plClient(null)
     val ctx = plCtx(client, client.getUtility(), null)
     ctx.op = Operation(fhMap("name", "create", "input", "data"))
     ctx.point = fhMap("transform", fhMap("req", "`reqdata`"), "body", fhMap("kind", kind,
-      "fields", listOf(fhMap("name", name, "binary", "file" == name, "style", style))))
+      "fields", listOf(fhMap("name", "file", "binary", true), fhMap("name", "v"))))
     ctx.reqdata = fhMap(name, value)
     ctx.spec = Spec(fhMap("headers", fhMap()))
     return try {
@@ -2168,64 +2170,6 @@ class PipelineTest {
       if (body is ByteArray) String(body, Charsets.UTF_8) else body.toString()
     } catch (err: SdkError) {
       err.code + " " + err.message
-    }
-  }
-
-  // Pairs with each name and value escaped.
-  private fun escaped(pairs: String, escape: (String) -> String): String =
-    pairs.replace(Regex("[^=&]+")) { escape(it.value) }
-
-  @Test
-  fun passed_underDeepObjectAListOrAMapGoesOutInBrackets() {
-    val client = plClient(null)
-    val kinds = listOf("form", "multipart").filter { it in client.getUtility().codec }
-    // A value, the pairs that a form and a multipart body send for it, and a query's where they differ.
-    for ((value, sent, asked) in listOf(Triple("x y", "q=x y", null),
-      Triple(fhMap("b", 1, "c d", "x y"), "q[b]=1&q[c d]=x y", null),
-      Triple(fhMap("b", fhMap("d", fhMap("e", true), "c", 2)), "q[b][d][e]=true&q[b][c]=2", null),
-      Triple(listOf("x y", 2, false), "q[]=x y&q[]=2&q[]=false", null), Triple(1 to 2, "q[]=1&q[]=2", null),
-      Triple(listOf(fhMap("b", "p", "c", 2), fhMap("b", "r")), "q[0][b]=p&q[0][c]=2&q[1][b]=r", null),
-      Triple(listOf(1, fhMap("b", 2), "c"), "q[0]=1&q[1][b]=2&q[2]=c", null),
-      Triple(listOf(listOf(1, 2), listOf(3)), "q[0][]=1&q[0][]=2&q[1][]=3", null),
-      Triple(fhMap("b", listOf(1, "x y")), "q[b][]=1&q[b][]=x y", "q[b]=1,x y"),
-      Triple(fhMap("b", fhMap("c", listOf(1, 2))), "q[b][c][]=1&q[b][c][]=2", null),
-      Triple(fhMap("b", listOf(fhMap("c", 1, "d", listOf(2, 3)), 4)),
-        "q[b][0][c]=1&q[b][0][d][]=2&q[b][0][d][]=3&q[b][1]=4", null),
-      Triple(fhMap("b", listOf(listOf(1), 2)), "q[b][0][]=1&q[b][1]=2", null), Triple(listOf(null, 1), "q[]=1", null),
-      Triple(listOf(null, fhMap("b", 1, "c", null)), "q[1][b]=1", null),
-      Triple(fhMap("b", null, "c", fhMap("d", null), "e", listOf(null)), "", "q[b]="),
-      Triple(fhMap(), "", null), Triple(listOf<Any?>(), "", null),
-      Triple(fhMap("b", fhMap(), "c", listOf<Any?>(), "d", listOf(fhMap())), "", null),
-      Triple(fhMap("b", "", "c", listOf("")), "q[b]=&q[c][]=", "q[b]=&q[c]="),
-      Triple(fhMap("b", day, "c", listOf(fhMap("d", 9007199254740993L))), "q[b]=$day&q[c][0][d]=9007199254740993", null),
-      Triple(fhMap("b", Id("5"), "c", listOf(Id("6"), fhMap("d", Id("7")))),
-        "q[b][value]=5&q[c][0][value]=6&q[c][1][d][value]=7", "q[b]=5&q[c][0]=6&q[c][1][d]=7"))) {
-      for (explode in listOf(null, false)) {
-        val want = escaped(asked ?: sent) { Struct.escurl(it) }
-        assertEquals(want.ifEmpty { "http://h/a" }, queryOf(value, "deepObject", explode), "$value")
-      }
-      for (kind in kinds) {
-        val said = record(kind, "q", value, "deepObject")
-        val edge = said.substringBefore("\r\n").removeSuffix("--")
-        val want = if ("form" == kind) escaped(sent) { java.net.URLEncoder.encode(it, "UTF-8") }
-          else sent.split("&").filter { it.isNotEmpty() }.joinToString("") { pair ->
-            edge + "\r\nContent-Disposition: form-data; name=\"" + pair.substringBefore("=") + "\"\r\n\r\n" +
-              pair.substringAfter("=") + "\r\n"
-          } + edge + "--\r\n"
-        assertEquals(want, said, "$value")
-      }
-    }
-
-    val deep = listOf(fhMap("b", Any()))
-    assertEquals(noText("q.a.0.b", "java.lang.Object"), queryOf(fhMap("a", deep), "deepObject"))
-    val source = client.binary.bytes(byteArrayOf(1))
-    for (kind in kinds) {
-      for ((at, value, type) in listOf(Triple("q.0.b", deep, "java.lang.Object"),
-        Triple("file.b", fhMap("b", source), source.javaClass.typeName))) {
-        val said = record(kind, at.substringBefore("."), value, "deepObject")
-        assertTrue(said.startsWith("request_body_encode ") &&
-          said.endsWith("request body: the value of \"$at\" has no JSON form ($type)"), said)
-      }
     }
   }
 
@@ -2335,8 +2279,7 @@ class PipelineTest {
       val args = Struct.getprop(point, "args", null)
       1 == Struct.size(points) && 1 == Struct.size(Struct.getprop(args, "params", null)) &&
         "id" == Struct.getpath(args, "params.0.name") && null == Struct.getprop(args, "query", null) &&
-        null == Struct.getprop(Struct.getprop(point, "select", null), "\$action", null) &&
-        "raw" != Struct.getpath(point, "response.kind")
+        true != Struct.getpath(point, "response.binary")
     }
     Assumptions.assumeTrue(name != null, "this SDK has no record loaded by its id alone")
     val client = ProjectNameSDK.testSDK(

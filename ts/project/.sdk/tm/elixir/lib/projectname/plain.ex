@@ -266,26 +266,21 @@ defmodule ProjectName.Plain do
 
   # What of an argument a path, a query, a header or a cookie has no text for, in
   # the words of the call's refusal, or nil. at: the argument's name. A binary
-  # that is not UTF-8 goes out as its bytes, unless it is inside JSON text, as
-  # nothing is that goes out in brackets (deep).
-  @spec textless(term(), binary(), boolean()) :: binary() | nil
-  def textless(value, at, deep \\ false) do
+  # that is not UTF-8 goes out as its bytes, unless it is inside JSON text.
+  @spec textless(term(), binary()) :: binary() | nil
+  def textless(value, at) do
     form = plain(value)
+    refused = fn item, place, within -> not is_binary(item) && formless(item, place, within) end
 
-    if S.isnode(form) do
-      Enum.find_value(H.entries(form), fn {key, item} ->
-        place = at <> "." <> key
-        if deep, do: textless(item, place, true), else: textless_item(item, place, [form])
-      end)
-    else
-      textless_item(form, at, [])
+    found =
+      if S.isnode(form),
+        do: Enum.find_value(H.entries(form), fn {key, item} -> refused.(item, at <> "." <> key, [form]) end),
+        else: refused.(form, at, [])
+
+    case found do
+      {place, type} -> "the value of \"#{place}\" has no text (#{type})"
+      _ -> nil
     end
-  end
-
-  defp textless_item(item, _at, _within) when is_binary(item), do: nil
-
-  defp textless_item(item, at, within) do
-    with {place, type} <- formless(item, at, within), do: "the value of \"#{place}\" has no text (#{type})"
   end
 
   # A float as JavaScript writes it: an exponent only below 0.000001 and from

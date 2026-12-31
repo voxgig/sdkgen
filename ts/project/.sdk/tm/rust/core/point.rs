@@ -14,9 +14,6 @@ pub struct Point {
     pub relations: Value,
     pub alias: Value,
     pub transform: Value,
-    // The operation's declared servers, which the request goes to the first of
-    // unless the caller gave a base: origins of the API for this point alone.
-    pub servers: Value,
 }
 
 impl Point {
@@ -63,10 +60,6 @@ impl Point {
             relations: getp(altmap, "relations"),
             alias,
             transform,
-            servers: match getp(altmap, "servers") {
-                Value::List(l) => Value::List(l),
-                _ => Value::Noval,
-            },
         }
     }
 }

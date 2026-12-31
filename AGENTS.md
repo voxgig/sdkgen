@@ -552,12 +552,11 @@ Rules:
   client's default request headers for that call alone) and `wait`
   (milliseconds slept before it); a scripted response may carry `delay`
   (milliseconds before it answers, cut short by the signal where the target
-  cancels a request in flight). `#ACTION` is an operation of several endpoints
-  with an action whose endpoints each need a field, and `#ACTNAME` that
-  action's name; an operation's only endpoint is taken without a look at its
-  fields. `#ALT` is an operation whose one endpoint declares a response type
-  beside its first, and `#ACCEPT` that type. Both are read from the client's
-  config, and the two names are values, not operations. A callback option is written `#SINK`, or
+  cancels a request in flight). `#ACTION` is an operation with an action whose
+  endpoints each need a field, and `#ACTNAME` that action's name; `#ALT` is an
+  operation whose one endpoint declares a response type beside its first, and
+  `#ACCEPT` that type. Both are read from the client's config, and the two
+  names are values, not operations. A callback option is written `#SINK`, or
   `#FAILSINK` for one that fails on every call: the runner passes a function
   that keeps what it is called with, and the case's `sink` lists those values.
   A case with `refused` builds no client: construction must fail with an error
@@ -585,16 +584,7 @@ Rules:
   scripts the token endpoint a feature reaches through `system.fetch`, and
   an `extend` entry in a case's options becomes a feature of that name whose
   stages do nothing, so the `station` exemption is an option case. All
-  eight runners read these credential fields and tokens. A case of the
-  `binary` section makes one call on a file slot's handle, `slot: { call,
-  opts, source, ctrl }` with `call` as `bytes` or `put`. The slot is
-  `#SLOT1`: the first, by entity and then by name, that its entity both reads
-  and writes and whose endpoints need no argument outside their path, since no
-  case gives one. `#MEDIA` is the type its read declares. A `res` may state
-  its body as `{ repeat, times }`, and `out` names what was read (`bytes`),
-  what the handle records (`info`), the code or `status:N` it failed with
-  (`err`), and the last request or how many were sent (`sent`). The section
-  skips, by name, on an SDK with no such slot.
+  eight runners read these credential fields and tokens.
   A section that runs but defers part
   of its subject says so with `partial:`, not `basic: pending:`. `ts`, `js`,
   `go`, `py`, `rb`, `php`, `perl` and `java` have runners; the other targets
@@ -693,7 +683,7 @@ which is false where the model switches `secrets` or `station` on by default.
 the API's requirement in declared order, each with its `name` (the schemes'
 names joined by `+`), `scheme`, `option`, `credential` (empty unless the
 requirement is on) and `feature` (the features that stand in for a credential:
-`hmac` signs, `secrets` refreshes a token); the generated config carries them as
+`hmac` signs, `secrets` buys a token); the generated config carries them as
 `sets`. Each scheme's `kind`, `slot`, `primary`, `needs` and `credential`
 in `main.kit.fact.schemes`, `main.kit.fact.auth.needs` and `credential`, and
 the generated config's `schemes` (the primary and each scheme a set sends
@@ -767,7 +757,7 @@ for a signing scheme, since `hmac` writes the signature on each attempt,
 after the auth step, so that step places nothing and decides nothing; it
 marks a client with auth switched off before it reads the scheme. In
 every bundled SDK target it marks a signing scheme whose `hmac` feature is off, and a
-scheme that refreshes its token with neither the token nor `secrets`, as sent
+scheme that buys its token with neither the token nor `secrets`, as sent
 without, with `feature` naming the feature, and the message ends
 `: the hmac feature is not active`, after any unset options. The signing
 corpus SDKs of the lanes set the requirement (`SIGNER_REQUIRED` in
@@ -799,27 +789,27 @@ carries it (each target's mark helper).
 
 **A request carries the client's own credential where it holds one, else what
 the caller wrote**, in a header, a cookie or the query alike. Once a scheme of
-the set gets a credential of the client's, or a signature, every header, cookie
-and query parameter of the client's `headers` and `params` options named as a
-scheme's of that set or of the API's first set goes, but what is named as a
-scheme's that got none. A header's name has no case; a cookie's and a
-parameter's has one. With nothing to place, or auth off, the step touches none
-of them. What the call passes itself is never replaced or removed, and its
-refusal refreshes no token: a header or cookie argument its operation declares,
-its control's headers and cookies, and the headers, the `query` and the path's
-own query of a direct call. A query argument its operation declares is not
-among them, and does as the `params` option: up to 5.5.0 the types and the
-README asked for it on every call where the definition requires it, so programs
-pass a placeholder there, and the client's own credential takes its place where
-the client holds one. The `secrets` feature keeps the same rules where it
-places at the transport, through the helpers that sit beside each target's
+the set gets a credential of the client's, or a signature, every header,
+cookie and query parameter of the client's `headers` and `params` options
+named as a scheme's of that set or of the API's first set goes, but what is
+named as a scheme's that got none. A header's name has no case; a cookie's and
+a parameter's has one. With nothing to place, or auth off, the step touches
+none of them. What the call passes itself is never replaced or removed, and its
+refusal buys no token: a header or cookie argument its operation declares, its
+control's headers and cookies, and the headers, the `query` and the path's own
+query of a direct call. A query argument its operation declares is not among
+them, and does as the `params` option: up to 5.5.0 the types and the README
+asked for it on every call where the definition requires it, so programs pass a
+placeholder there, and the client's own credential takes its place where the
+client holds one. The `secrets` feature keeps the same rules where it places at
+the transport, through the helpers that sit beside each target's
 `prepare_headers` (ts's `ownNames`, `dropCaller` and `registerCaller`), so the
 two cannot part. Each names a credential by its place as well (`cookie:sid`),
 so one rule covers all three.
 
 Each bundled target's keyless construction test pins the words, each
 secrets suite prints `secrets: 401 bare with a resolved credential: N, after
-a refresh: N, with none: N`, and the lanes read both; the shared corpus
+a purchase: N, with none: N`, and the lanes read both; the shared corpus
 cases follow in voxgig/create-sdkgen#85.
 Where the project's own config starts `secrets` or `station`, the client
 those tests build has a credential, so they skip, printing `keyless: skipped,
@@ -996,13 +986,9 @@ test data under `.sdk/test/entity/` and the compiled corpus, without which
 the flow and corpus tests fail for the scratch project rather than the SDK.
 The last two need `SDKGEN_WHOLE_SUITES=1` (the nightly sets it), and the
 whole suites a corpus (`SDKGEN_CORPUS`, else a `create-sdkgen` sibling);
-without one they skip, by name. A whole suite runs on five APIs: the
-fixture's, the same with its options moved, a GraphQL one, one whose records
-are keyed by another name than `id`, and one where a load answers a file and
-a create sends one, which a generated test that drives any `load` or `create`
-it finds must pass by. A new SDK target needs a row in `WHOLE_SUITE_LANES`,
-and a new `fullset` declaration one in `FULLSET_LANES`: guard tests fail
-until it has.
+without one they skip, by name. A new SDK target needs a row in
+`WHOLE_SUITE_LANES`, and a new `fullset` declaration one in `FULLSET_LANES`:
+guard tests fail until it has.
 
 ### Pull-request CI runs the suite in shards
 
@@ -1116,11 +1102,10 @@ emitted broken source reached the fleet unchallenged.
 - **Does NOT cover:** whether the generated source COMPILES. That still needs
   a real toolchain, i.e. the fleet regeneration lane.
 - Entity NAMES and ordering in the fixture are load-bearing: each
-  `ReadmeQuick_<lang>` renders the entity the `quick.readme.entity` fact
-  names, the first by key with an operation, so the singleton is named to
-  sort first. Guards in the suite fail loudly if that stops holding. A
-  `ReadmeTopQuick_<lang>` renders the entity the `quick.top.entity` fact
-  names, the first with a list where one has one.
+  `ReadmeQuick_<lang>` renders the first active entity by key, so the
+  singleton is named to sort first. Guards in the suite fail loudly if that
+  stops holding. A `ReadmeTopQuick_<lang>` renders the entity the
+  `quick.top.entity` fact names, the first with a list where one has one.
 - Known-benign placeholder mentions are PINNED in `PLACEHOLDER_PINNED`, not
   ignored — a new leak still fails.
 - The CONSUMER targets are out of the two broad loops (standalone they throw,
@@ -1391,7 +1376,7 @@ emitted broken source reached the fleet unchallenged.
   input, BEFORE validate, so the constructor's own rejection is clean),
   `prepareAuth` (the Basic composite, and each value of the caller's that goes
   out under a declared scheme's name in a header, a cookie or the query), the
-  `secrets` feature (resolved values, refreshed tokens, and what of the caller's
+  `secrets` feature (resolved values, bought tokens, and what of the caller's
   query it leaves where it places at the transport) and `proxy` (URL
   userinfo). A query argument that gives way is not registered: it may be a
   placeholder such as `example`, which a mask would then hide everywhere. The
@@ -1404,24 +1389,7 @@ emitted broken source reached the fleet unchallenged.
   read the real header to add its own. Configuration is the `clean.*` option
   records, once; `active: false` is the only opt-out. The sweep
   every SDK ships proves its own sensitivity by switching clean off and
-  finding the canary — keep that negative control when porting. A secret of one
-  call alone goes through `cleanAddCall` instead, into `ctx.out.clean`, and ends
-  with the call: the URL that a redirect names, the secret values in its query,
-  and the credential that a link states for itself. A client that registered
-  those kept each one for good, and searched for them all whenever it cleaned
-  anything. ts and js do this; the other targets still register them with the
-  client. A string that holds JSON is masked by field name as well, by
-  `fieldSpans` in ts and js: the text of an answer is kept beside the body
-  parsed from it, and a field that is masked in the one must not show in the
-  other. The other targets still mask a text by registered values alone. A link
-  to a file that an answer hands out (`bn.link`; `links` in the generated config)
-  is a secret whose name need not say so. ts and js look the links up in the
-  call's own records whenever they clean (`callLinks`) and register none, since a
-  list holds many. A link that moves a file is registered for its call from that
-  request on, with the headers and form fields it states (`registerStated`).
-  What a text holds to mask is found in the text as it came, and
-  masked at once (`maskSpans`): masked one kind after another, the first mask
-  hides what the next looks for.
+  finding the canary — keep that negative control when porting.
 - **A body of bytes is DESCRIBED in a cleaned copy, never copied (ADR-006).**
   `clean` used to copy one like any other value, so a failed upload carried
   its file into the error, the explain record, the context a hook serialises
@@ -1466,23 +1434,11 @@ emitted broken source reached the fleet unchallenged.
   redirect(s), M followed` and, with the option on, `secrets: exchange
   opt-in followed N redirect(s) on its own origin, refused M, E elsewhere`.
   The secrets lanes require both lines. A new request of a feature's own
-  needs the same answer. The file that the `indirect` plugin moves is no such
-  request: it goes through the transport, where `retry` and `timeout` hold it,
-  as a bare request (`bareRequest`) at another origin and as `direct()` asks at
-  one of the API's.
-- **The client's own TLS trust follows its credentials.** `tls.fingerprint`
-  and `tls.ca` judge the certificate at the API's origins, and where a request
-  that is not bare was first sent (`trustHolds` in each target's origin
-  utility). The platform's trust store judges any other origin: a redirect hop
-  to storage, or a link. So a transport asks per hop, never once per call, and
-  a supplied `system.fetch` decides for itself. The "tls option" lanes in
-  `generatedcompile.test.ts` redirect to a server that only the platform
-  trusts, and to one with the API's own certificate.
+  needs the same answer.
 - **A file is not the cache's to read, and `stream()` sends no body.** The
   `cache` feature decides from the declared media type before it touches a
   body: one that declares a type other than JSON is passed on as the
-  transport returned it, the same value, unread and unstored. In ts and js it
-  asks each time where the answer hands out a link to a file, too. Each target's
+  transport returned it, the same value, unread and unstored. Each target's
   `stream()` once attached a caller's `body` to the request under `body$`
   with a marker, and documented an upload that nothing sent;
   `ts/test/streamclaim.test.ts` fails on any line that names either again.
@@ -1520,8 +1476,8 @@ emitted broken source reached the fleet unchallenged.
   the blocks as well. `generatedcompile.test.ts` compiles
   every block in those languages from the README, REFERENCE and root README
   against a generated SDK, under models that each lead with a different
-  entity, since a tutorial shows the one the `quick.readme.entity` fact names
-  and the root README's quick start that of `quick.top.entity`. A section's numbered steps
+  entity, since a tutorial shows the first and the root README's quick start
+  the one the `quick.top.entity` fact names. A section's numbered steps
   compile as one program, and a block that calls a method the SDK lacks must
   fail each lane naming the method, so a lane that compiled nothing cannot
   pass. The lanes run where the toolchain is: csharp's on the push runners,
@@ -1720,11 +1676,6 @@ tools/dep-gate.cjs     the dependency-source gate (allowlist: tools/dep-gate.jso
 tools/auth-shapes.cjs  the count of what a refusing default would stop, over the
                        public-API corpus (make auth-shapes; its rules are the
                        RULES table; snapshot: tools/auth-shapes.json)
-tools/transfer-shapes.cjs  the count of what apidef can recognise of a file
-                       that moves outside one request: links, upload
-                       sessions, parts (make transfer-shapes; its signals
-                       are the SIGNALS table; snapshot:
-                       tools/transfer-shapes.json)
 .vale.ini .vale/       the Vale half of the gate: rule levels, vocabulary, banned list
 ts/                    the self-contained npm package root (@voxgig/sdkgen)
   package.json         the npm manifest (main: dist/sdkgen.js)

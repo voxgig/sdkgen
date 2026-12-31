@@ -69,16 +69,6 @@
           nil]))
      sent]))
 
-;; What an unauthorized answer says where the first set lacks these options, and
-;; the feature that would place a credential for one of its schemes.
-(defn- unset [names]
-  (let [many (< 1 (count names))
-        named (if many (str (str/join ", " (butlast names)) " and " (last names)) (first names))
-        lacking (filterv (fn [x] (some (set names) (map id-path (t/slot-ids x)))) (schemes-of (first (sets))))
-        feature (some #(vs/getprop % "feature") lacking)]
-    (str ": the " named (if many " options are" " option is") " not set"
-         (when (string? feature) (str (if many ", and" " and") " the " feature " feature is not active")))))
-
 ;; The values a request carries under a header name, however it is spelled.
 (defn- values-of [wire name]
   (vec (for [[k v] (:headers wire) :when (= (core/lower k) (core/lower name))] v)))
@@ -272,7 +262,9 @@
 (defn- unauthorized [credential needs options]
   (let [answer (fn [given] (:said (answer-401 given)))
         bare "request: 401: Unauthorized"
-        named (str/join " and " needs)]
+        named (str/join " and " needs)
+        unset (fn [names] (str ": the " (str/join " and " names)
+                               (if (< 1 (count names)) " options are" " option is") " not set"))]
     (when (empty? credential)
       (t/is-eq (answer (vs/jm)) (if (empty? needs) bare (str bare (unset needs)))
                "the keyless client's 401")
@@ -374,15 +366,6 @@
 ;; Whether each scheme of a set places a credential.
 (defn- places-each? [s]
   (every? #(contains? #{"apikey" "bearer" "basic"} (vs/getprop % "kind")) (schemes-of s)))
-
-;; Where among the schemes of a set those are whose credential goes out: of
-;; those that send under one name in one place, the last.
-(defn- sending [schemes]
-  (filterv #(not (t/shares-name? [(nth schemes %)] (subvec schemes (inc %)))) (range (count schemes))))
-
-;; Whether another scheme of a set sends under this one's name in its place.
-(defn- shared? [schemes at]
-  (t/shares-name? [(nth schemes at)] (keep-indexed (fn [i x] (when (not= i at) x)) schemes)))
 
 (defn- formed [scheme value]
   (let [prefix (vs/getpath scheme "auth.prefix")]
@@ -951,7 +934,7 @@
 
   ;; With no feature placing it, each scheme of a set of several sends its own
   ;; options where the API declares it, whether the set is named or chosen by
-  ;; its values. Of schemes that share a place the last one's credential is there.
+  ;; its values.
   (t/run-check rec "construction-a-set-of-several-schemes-places-each-credential-where-its-scheme-declares-it"
     (fn []
       (let [several (filterv #(and (< 1 (count (schemes-of %))) (places-each? %)) (sets))]
@@ -975,8 +958,7 @@
                                  (= (set-name s) (chosen-name (chose keys))) (conj keys))]
                     options ways
                     :let [{wire :wire} (directly (quietly options))]
-                    i (sending schemes)
-                    :let [scheme (nth schemes i)]]
+                    [i scheme] (map-indexed vector schemes)]
               (let [value (if (= "basic" (vs/getprop scheme "kind"))
                             (.encodeToString (java.util.Base64/getEncoder)
                                              (.getBytes (str (first (own i)) ":" (second (own i))) "UTF-8"))
@@ -1060,16 +1042,14 @@
           (swap! sent + (if yields 1 2)))
         (println (str "call: what a call passed went out " @sent " time(s)")))))
 
-  ;; In a set of several, what the caller sets stands in for the one scheme it names
+  ;; In a set of several, what the caller sets stands in for the scheme it names
   ;; and goes out beside the credentials of the others. Under the first set's
   ;; name it gives way to another set, and goes out where that one sends nothing.
   (t/run-check rec "construction-what-a-caller-sets-beside-a-set"
     (fn []
       (let [ours (t/placers (first (sets)))
             raw (filterv #(and (empty? (strs (vs/getprop % "credential"))) (places-each? %)) (sets))
-            several (filterv (fn [s] (let [all (schemes-of s)]
-                                       (and (< 1 (count all)) (not-every? #(shared? all %) (range (count all))))))
-                             raw)
+            several (filterv #(< 1 (count (schemes-of %))) raw)
             others (filterv #(and (seq ours) (not (t/shares-name? ours (schemes-of %)))) raw)
             ask (fn [s scheme [at value] options]
                   (answer-401 (t/place (naming options (set-name s)) at value) scheme))
@@ -1084,7 +1064,6 @@
           (do
             (doseq [s several
                     [at scheme] (map-indexed vector (schemes-of s))
-                    :when (not (shared? (schemes-of s) at))
                     :let [partners (vec (keep-indexed (fn [i x] (when (not= i at) x)) (schemes-of s)))]
                     way (t/ways scheme "CALLER01")
                     :let [held (t/holding (map t/setting-path (mapcat t/slot-ids partners)) "SETKEY01")
@@ -1105,7 +1084,7 @@
                           @without " other set(s), and went out for " @without " that sent none")))))))
 
   ;; A set whose scheme needs a feature that is off, the signer or the secrets
-  ;; feature that refreshes a token the caller does not hold, constructs where the
+  ;; feature that buys a token the caller does not hold, constructs where the
   ;; project does not require its credential, and an unauthorized answer names it.
   ;; What the caller sets under the scheme's name goes out in its place.
   (t/run-check rec "construction-a-401-names-the-feature-a-set-needs-that-is-off"

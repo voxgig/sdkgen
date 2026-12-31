@@ -13,7 +13,6 @@
 #include <string>
 
 #include "../core/types.hpp"
-#include "../utility/origin.hpp"
 #include "base.hpp"
 #include "options.hpp"
 
@@ -46,8 +45,6 @@ public:
     auto inner = ctx->utility->fetcher;
     ctx->utility->fetcher = [this, inner](CtxPtr ctx2, const std::string& url,
                                           const Value& fetchdef) -> Value {
-      // A request to another origin is not the API's to pace.
-      if (util::bareOf(ctx2, url, fetchdef)) return inner(ctx2, url, fetchdef);
       if (fopt::fwait(options, fetchdef, reserve())) {
         throw ctx2->makeError("request_aborted", "request aborted");
       }

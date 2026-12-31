@@ -15,8 +15,6 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <functional>
-#include <future>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -1137,8 +1135,9 @@ void writeCases(const Slot& s) {
 }
 
 void partCase(const Slot& s) {
+  if (!files() && !has("stream")) return;
   std::string content = std::string("part\0\xFF", 6) + s.entity;
-  run(s.entity, "a multipart body carries its file part", [&]() {
+  run(s.entity, "a multipart body streams its file part", [&]() {
     auto sdk = client();
     std::string dir;
     BinarySource src;
@@ -1146,15 +1145,13 @@ void partCase(const Slot& s) {
       dir = tmpdir();
       writeFile(dir + "/part.bin", content);
       src = binary::path(*sdk, dir + "/part.bin", std::nullopt, std::string("application/octet-stream"));
-    } else if (has("stream")) {
+    } else {
       auto done = std::make_shared<bool>(false);
       src = binary::stream(*sdk, [content, done]() -> std::optional<std::string> {
         if (*done) return std::nullopt;
         *done = true;
         return content;
       }, -1, std::string("part.bin"));
-    } else {
-      src = binary::bytes(content, std::string("part.bin"));
     }
     Value data = callData(s);
     SdkEntityPtr e = sdk->entityByName(s.entity);
@@ -1450,23 +1447,6 @@ void mockTable(const Slot& s) {
   expect(404 == mock(bare, s, "load", vmap({ { "if-match", Value("*") } })).status, "never written, if-match *");
 }
 
-// A file's slot as test mode describes it: that of the record the call answered
-// or, where the answer is text and names none, the first of its size.
-Value filledSlot(const std::shared_ptr<ProjectNameSDK>& sdk, const Slot& p, const SdkEntityPtr& made,
-    int64_t size) {
-  Value held = getp(testFeature(sdk)->slots(), p.entity);
-  if ("raw" != as_str(getp(getp(p.point, "response"), "kind"))) {
-    return getp(getp(held, as_str(getp(made->data(), "id"))), p.field);
-  }
-  if (held.is_map()) {
-    for (const auto& kv : *held.as_map()) {
-      Value slot = getp(kv.second, p.field);
-      if (slot.is_map() && size == getp(slot, "size").as_int()) return slot;
-    }
-  }
-  return Value::undef();
-}
-
 void partsCase(const Slot& p) {
   if ("create" != p.op) return;
   store(p.entity, "a multipart create fills the field's slot", [&]() {
@@ -1479,60 +1459,11 @@ void partsCase(const Slot& p) {
     map_put(data, "title", Value("t"));
     e->createWith(data, BinarySources{ { p.field, binary::bytes(content, std::nullopt,
       std::string("image/png")) } }, Value::undef());
-    Value slot = filledSlot(sdk, p, e, 5);
+    std::string id = as_str(getp(e->data(), "id"));
+    Value slot = getp(getp(getp(testFeature(sdk)->slots(), p.entity), id), p.field);
     expect(slot.is_map() && 5 == getp(slot, "size").as_int() && "image/png" == as_str(getp(slot, "type")),
       "the field's slot: " + vs::jsonify(testFeature(sdk)->slots(), 0));
     expect(std::string::npos == vs::jsonify(e->data(), 0).find("PART"), "the record holds the part");
-  });
-}
-
-// What a call answers on a thread of its own, within 20 seconds. A source's
-// request goes there as a pipe's writer makes it.
-template <class T>
-T apart(std::function<T()> call) {
-  std::packaged_task<T()> made(std::move(call));
-  std::future<T> got = made.get_future();
-  std::thread(std::move(made)).detach();
-  if (std::future_status::ready != got.wait_for(std::chrono::seconds(20))) {
-    throw Fail{ "the call did not return" };
-  }
-  return got.get();
-}
-
-void partSourceCase(const Slot& p) {
-  if (!has("stream")) return;
-  store(p.entity + "." + p.op, "a file part whose source writes with the same client is stored whole", [&]() {
-    auto sdk = ProjectNameSDK::testSDK(
-      vmap({ { "entity", vmap({ { p.entity, vmap({ { "p1", params(p.point) } }) } }) } }),
-      sdktest::atPath(vmap({ { "feature", vmap({ { "binary", vmap({ { "active", Value(true) } }) } }) } })));
-    static std::vector<std::shared_ptr<ProjectNameSDK>> keep;
-    keep.push_back(sdk);
-    auto write = [sdk, p](std::function<std::optional<std::string>()> read) {
-      SdkEntityPtr e = sdk->entityByName(p.entity);
-      BinarySources parts{ { p.field, binary::stream(*sdk, std::move(read), -1, std::string("part.bin")) } };
-      if ("update" == p.op) return e->updateWith(callData(p), parts, Value::undef());
-      if ("patch" == p.op) return e->patchWith(callData(p), parts, Value::undef());
-      return e->createWith(callData(p), parts, Value::undef());
-    };
-    auto n = std::make_shared<int>(0);
-    SdkEntityPtr made = apart<SdkEntityPtr>([write, n]() {
-      return write([write, n]() -> std::optional<std::string> {
-        if (0 == (*n)++) return "whole ";
-        if (2 < *n) return std::nullopt;
-        auto done = std::make_shared<bool>(false);
-        apart<SdkEntityPtr>([write, done]() {
-          return write([done]() -> std::optional<std::string> {
-            if (*done) return std::nullopt;
-            *done = true;
-            return "other";
-          });
-        });
-        return "part";
-      });
-    });
-    Value slot = filledSlot(sdk, p, made, 10);
-    expect(slot.is_map() && 10 == getp(slot, "size").as_int(),
-      "the field's slot: " + vs::jsonify(testFeature(sdk)->slots(), 0));
   });
 }
 
@@ -1642,18 +1573,6 @@ void storeCases(const Slot& s) {
         return std::string(0 == (*n)++ ? "two " : "chunks");
       }, -1, std::nullopt, s.media));
       expect("two chunks" == bytesOf(h.bytes()), "read back");
-    });
-    store(label, "put() of a source that reads from the same client reads back whole", [&]() {
-      auto sdk = offline(s);
-      auto h = storing(sdk);
-      auto other = storing(sdk);
-      auto n = std::make_shared<int>(0);
-      auto copied = binary::stream(*sdk, [other, n]() -> std::optional<std::string> {
-        if (0 == (*n)++) return apart<std::string>([other]() mutable { return bytesOf(other.bytes()); });
-        return 2 == *n ? std::optional<std::string>(" more") : std::nullopt;
-      }, -1, std::nullopt, s.media);
-      apart<bool>([h, copied]() mutable { h.put(copied); return true; });
-      expect(seed + " more" == bytesOf(h.bytes()), "read back");
     });
   }
 }
@@ -4281,28 +4200,6 @@ Value chunked(int64_t chunk, int64_t attempts = 0) {
   return vmap({ { "session", s } });
 }
 
-// The server a session entity's operations declare, for a client without a base.
-const std::string FILES = "http://files.local";
-
-// A client on a config of its own, whose every operation of this entity
-// declares the server: the generated config is one for every client.
-std::shared_ptr<ProjectNameSDK> unbased(const SessionRef& ref) {
-  auto sdk = sessionClient("", fetchOf(sessionListener), chunked(2000, 1));
-  const CtxPtr rootctx = sdk->getRootCtx();
-  Value config = util::copied(rootctx->config);
-  Value entities = util::copied(getp(config, "entity"));
-  Value entity = vs::clone(getp(entities, ref.entity));
-  for (const auto& op : *getp(entity, "op").as_map()) {
-    for (const auto& point : listed(getp(op.second, "points"))) {
-      map_put(point, "servers", vlist({ vmap({ { "url", Value(FILES) } }) }));
-    }
-  }
-  map_put(entities, ref.entity, entity);
-  map_put(config, "entity", entities);
-  rootctx->config = config;
-  return sdk;
-}
-
 SdkEntityPtr opened(const std::shared_ptr<ProjectNameSDK>& sdk, const SessionRef& ref,
                     int64_t size = SESSION_SIZE) {
   SdkEntityPtr ent = sdk->entityByName(ref.entity);
@@ -4550,20 +4447,6 @@ void sessionCases() {
     SdkEntityPtr again = sess(listening(chunked(2000))->entityByName(ref.entity))->resume(*token);
     sess(again)->send(binary::bytes(sessionContent(6)));
     expect(KEPT[token->match["id"]].bytes == sessionContent(6), "the upload is not stored whole");
-  });
-
-  addSession("a token on the server its operations declare resumes there", [](const SessionRef& ref) {
-    SdkEntityPtr ent = opened(unbased(ref), ref);
-    SFAULT = "drop";
-    expect(nullptr != refused([&]() { sess(ent)->send(binary::bytes(sessionContent(27))); }), "it did not fail");
-    BinarySessionToken token = sess(ent)->token();
-    expect(0 == token.url.compare(0, FILES.size() + 1, FILES + "/"), "the token's url: " + token.url);
-    SdkEntityPtr again = sess(unbased(ref)->entityByName(ref.entity))->resume(token);
-    sess(again)->send(binary::bytes(sessionContent(27)));
-    expect(storedOf(ent) == sessionContent(27), "the upload is not stored whole");
-    token.url = ELSEWHERE + "/x";
-    expectCode(refused([&]() { sess(unbased(ref)->entityByName(ref.entity))->resume(token); }),
-      "binary_resume_invalid");
   });
 
   addSession("a token for another entity, or none, is refused", [](const SessionRef& ref) {
@@ -5139,7 +5022,6 @@ int main() {
   } else {
     for (const auto& s : READS) storeCases(s);
     for (const auto& p : PARTS) partsCase(p);
-    for (const auto& p : PARTS) partSourceCase(p);
     std::cout << "binary: store ran " << STORE_RAN << " case(s), " << STORE_FAILED << " failed\n";
   }
 

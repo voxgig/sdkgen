@@ -105,32 +105,6 @@ class ProjectNameCodecTest < Minitest::Test
 
   LEFT = []
 
-  WRITES = %w[create update patch].freeze
-
-  def self.label(ename, opname, point)
-    action = (point["select"] || {})["$action"]
-    "#{ename}.#{opname}#{action.nil? ? '' : ':' + action}"
-  end
-
-  # Every endpoint whose body or answer is no JSON, and whether the suite drives it: it
-  # sends the body of a write and reads the answer of a load.
-  def self.coded
-    out = []
-    CONFIG["entity"].keys.sort.each do |ename|
-      ops = CONFIG["entity"][ename]["op"] || {}
-      ops.keys.sort.each do |opname|
-        (ops[opname]["points"] || []).each do |point|
-          sends = %w[form multipart raw].include?((point["body"] || {})["kind"])
-          answers = "raw" == (point["response"] || {})["kind"]
-          next unless sends || answers
-          out << [label(ename, opname, point),
-            (sends && WRITES.include?(opname)) || (answers && "load" == opname)]
-        end
-      end
-    end
-    out
-  end
-
   # The transfer header a call must give to reach an endpoint. The suite has no value for
   # one, so it leaves the endpoint out and says so. A call reaches its operation's only
   # endpoint, and the only one without an action, whatever it lacks.
@@ -175,12 +149,6 @@ class ProjectNameCodecTest < Minitest::Test
     found.equal?(point)
   end
 
-  # Whether the entity has the point's slot: one by its action, or its own file's by a plain load.
-  def self.has_slot?(ops, point)
-    !(point["select"] || {})["$action"].nil? ||
-      points(ops, "load").any? { |load| (load["select"] || {})["$action"].nil? && raw_binary?(load["response"]) }
-  end
-
   def self.select(point)
     action = (point["select"] || {})["$action"]
     action.nil? ? {} : { "$action" => action }
@@ -205,14 +173,7 @@ class ProjectNameCodecTest < Minitest::Test
         type = body["kind"] == "form" ? nil : (field["media"] || "application/octet-stream")
         data[name] = client.binary.bytes(content(name), { "name" => "/local/dir/#{name}.bin", "type" => type })
         expect << (body["kind"] == "form" ? { "name" => name, "value" => content(name) } :
-          { "name" => name, "file" => content(name),
-            "filename" => name.split(%r{[\\/]}, -1).last.to_s + ".bin", "type" => type })
-      elsif "deepObject" == field["style"]
-        listed = true == field["list"]
-        data[name] = listed ? ["a", "b c"] : { "a" => "b c", "d" => [{ "e" => ["f"] }] }
-        (listed ? [["[]", "a"], ["[]", "b c"]] : [["[a]", "b c"], ["[d][0][e][]", "f"]]).each do |at, value|
-          expect << { "name" => name + at, "value" => value.b }
-        end
+          { "name" => name, "file" => content(name), "filename" => "#{name}.bin", "type" => type })
       elsif true == field["list"]
         data[name] = ["a", "b c"]
         expect << { "name" => name, "value" => "a".b } << { "name" => name, "value" => "b c".b }
@@ -263,10 +224,10 @@ class ProjectNameCodecTest < Minitest::Test
       ops.keys.sort.each do |opname|
         (ops[opname]["points"] || []).each do |point|
           action = (point["select"] || {})["$action"]
-          label = label(ename, opname, point)
+          label = "#{ename}.#{opname}#{action.nil? ? '' : ':' + action}"
           rb = point["body"] || {}
           rs = point["response"] || {}
-          writes = WRITES.include?(opname)
+          writes = %w[create update patch].include?(opname)
 
           header = transfer_header(ops, opname, point)
           unless header.nil?
@@ -286,8 +247,8 @@ class ProjectNameCodecTest < Minitest::Test
               names = expect.map { |e| e["name"] }
               if rb["kind"] == "form"
                 t.assert_equal rb["media"], arrived["headers"]["content-type"]
-                got = URI.decode_www_form(arrived["body"], Encoding::BINARY)
-                  .map { |n, v| { "name" => n.dup.force_encoding("UTF-8"), "value" => v } }
+                got = URI.decode_www_form(arrived["body"].dup.force_encoding("UTF-8"))
+                  .map { |n, v| { "name" => n, "value" => v.b } }
                 t.assert_equal expect, got.select { |g| names.include?(g["name"]) }
               else
                 t.assert_equal expect, multipart(arrived).select { |g| names.include?(g["name"]) }
@@ -426,10 +387,10 @@ class ProjectNameCodecTest < Minitest::Test
       end
 
       # A raw binary body that is no slot is the operation's own: in test mode
-      # it answers as declared, a record or text, and no bytes are kept.
+      # the operation answers its record, and no bytes are kept.
       %w[create update patch].each do |opname|
         points(ops, opname).each do |point|
-          next if !raw_binary?(point["body"]) || has_slot?(ops, point) || session?(accessor) ||
+          next if !raw_binary?(point["body"]) || slot?(writes, point) || session?(accessor) ||
             transfer_header(ops, opname, point)
           out << ["#{ename}.#{opname}: a plain raw binary body answers a record offline", lambda do |t, _client|
             client = ProjectNameSDK.test({ "entity" => { ename => { "p1" => params(point) } } })
@@ -443,7 +404,7 @@ class ProjectNameCodecTest < Minitest::Test
             t.assert_same ent, got
             record = ent.data_get
             t.assert_kind_of Hash, record
-            t.refute_nil record["id"], record.inspect unless "raw" == (point["response"] || {})["kind"]
+            t.refute_nil record["id"], record.inspect
             t.refute_includes JSON.generate(record), "plain "
             t.assert_equal({}, client.features.find { |f| f.get_name == "test" }.slots[ename] || {})
           end]
@@ -497,15 +458,7 @@ class ProjectNameCodecTest < Minitest::Test
   end
 
   def test_this_sdk_has_a_point_to_drive
-    coded = self.class.coded
-    refute_empty coded, "no form, multipart or raw point was found"
-    missed = coded.select do |label, driven|
-      driven && !LEFT.include?(label) && CASES.none? { |name, _| name.start_with?(label + " ") }
-    end
-    assert_empty missed.map(&:first), "no case drives these"
-    return if coded.any? { |_, driven| driven }
-    skip("the suite sends what a write sends and reads what a load reads, so it drives none of " +
-      coded.map(&:first).join(", "))
+    refute_empty CASES + LEFT, "no form, multipart or raw point was found"
   end
 
   CASES.each_with_index do |(name, run), i|

@@ -25,7 +25,6 @@ local media = require("utility.media")
 local transfer = require("utility.transfer")
 local optionmod = require("utility.option")
 local ascii = require("utility.ascii")
-local bare_guard = require("utility.origin").bare_guard
 local graphql = require("utility.graphql")
 local plainmod = require("utility.plain")
 
@@ -233,9 +232,8 @@ function ProjectNameSDK.new(options)
   rootctx.options = vs.clone(self._options)
   rootctx:fix_options()
 
-  -- Base features init first, then the check of a bare request wraps
-  -- their transport, then signers, wherever they sit in the order, then
-  -- the rest.
+  -- A signer wraps the base transport wherever it sits in the order: it
+  -- inits after the last base feature and before every wrapping one.
   local function role(f)
     return vs.getpath(config, "feature." .. f.name .. ".transport")
   end
@@ -248,15 +246,11 @@ function ProjectNameSDK.new(options)
       if role(f) == "base" then at = #rest end
     end
   end
-  for i = 1, at do
-    utility.feature_init(self._rootctx, rest[i])
+  for i, f in ipairs(signers) do
+    table.insert(rest, at + i, f)
   end
-  utility.fetcher = bare_guard(utility.fetcher)
-  for _, f in ipairs(signers) do
+  for _, f in ipairs(rest) do
     utility.feature_init(self._rootctx, f)
-  end
-  for i = at + 1, #rest do
-    utility.feature_init(self._rootctx, rest[i])
   end
 
   utility.feature_hook(self._rootctx, "PostConstruct")

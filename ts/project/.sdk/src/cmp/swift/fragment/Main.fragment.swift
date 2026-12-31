@@ -91,19 +91,15 @@ public final class ProjectNameSDK {
       utility.featureAdd(rootctx, feat)
     }
 
-    // Base features init first, then the check of a bare request wraps their
-    // transport, then signers, wherever they sit in the order, then the rest.
+    // A signer wraps the base transport wherever it sits in the order: it
+    // inits after the last base feature and before every wrapping one.
     func role(_ f: BaseFeature) -> String {
       gpath(config, "feature", f.getName(), "transport").asString ?? ""
     }
     let rest = features.filter { "sign" != role($0) }
     let at = (rest.lastIndex { "base" == role($0) } ?? -1) + 1
     let signers = features.filter { "sign" == role($0) }
-    for f in rest[..<at] {
-      utility.featureInit(rootctx, f)
-    }
-    utility.fetcher = bareGuard(utility.fetcher)
-    for f in signers + Swift.Array(rest[at...]) {
+    for f in Swift.Array(rest[..<at]) + signers + Swift.Array(rest[at...]) {
       utility.featureInit(rootctx, f)
     }
 

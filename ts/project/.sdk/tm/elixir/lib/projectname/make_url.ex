@@ -3,7 +3,7 @@
 defmodule ProjectName.MakeUrl do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Binary, Context, Param, Plain, Utility}
+  alias ProjectName.{Context, Param, Plain, Utility}
 
   @spec make_url_impl(Utility.vmap()) :: {binary() | nil, Utility.sdk_error() | nil}
   def make_url_impl(ctx) do
@@ -71,11 +71,11 @@ defmodule ProjectName.MakeUrl do
               texts = Enum.map(Plain.simple_items(val), &Plain.wire_text/1), texts != [],
               do: {key, val, texts}
 
-        # A whole . or .. in the route is a dot segment, which moves the request to another one.
+        # A whole . or .. is a dot segment, which moves the request to another route.
         dot =
           Enum.find_value(given, fn {key, _val, texts} ->
             text = Enum.join(texts, ",")
-            if text in [".", ".."] and String.contains?(url0, "{" <> key <> "}"), do: {key, text}
+            if text in [".", ".."], do: {key, text}
           end)
 
         {url1, tail} =
@@ -109,10 +109,7 @@ defmodule ProjectName.MakeUrl do
             if val != nil and is_binary(key) do
               if not handled and key not in authquery, do: S.setprop(resmatch, key, val)
 
-              # A name that a followed link repeats goes out as the link has it.
-              declared = if followed, do: nil, else: point
-
-              Enum.reduce(query_pairs(declared, key, val), {acc, qsep}, fn pair, {sofar, sep} ->
+              Enum.reduce(query_pairs(point, key, val), {acc, qsep}, fn pair, {sofar, sep} ->
                 {sofar <> sep <> pair, "&"}
               end)
             else
@@ -150,24 +147,9 @@ defmodule ProjectName.MakeUrl do
   defp esc(nil), do: ""
   defp esc(val), do: S.escurl(if is_binary(val), do: val, else: Plain.wire_text(val))
 
-  # What a name of a deepObject's map holds: a list of plain values is one text,
-  # with commas, and a nil an empty one.
-  defp deep_held(nil), do: ""
-
-  defp deep_held(val) do
-    texts = if Plain.flat?(val), do: Enum.map(Plain.simple_items(val), &Plain.wire_text/1)
-
-    case texts do
-      nil -> val
-      [] -> nil
-      _ -> Enum.join(texts, ",")
-    end
-  end
-
-  defp bracketed(name, val), do: for({at, item} <- Binary.deep_pairs(name, val), do: S.escurl(at) <> "=" <> esc(item))
-
   # A query value as its parameter's style and explode send it, where OpenAPI's
-  # default is form and exploded. An empty list or map sends nothing.
+  # default is form and exploded. An empty list or map sends nothing. A list in a
+  # deepObject's map goes out as its items, unless one of them is a list or a map.
   defp query_pairs(point, key, val) do
     list? = S.islist(val)
     map? = S.ismap(val)
@@ -183,11 +165,11 @@ defmodule ProjectName.MakeUrl do
       entries = H.entries(val)
 
       cond do
-        list? and style == "deepObject" ->
-          bracketed(key, val)
-
-        style == "deepObject" ->
-          Enum.flat_map(entries, fn {k, v} -> bracketed(key <> "[" <> k <> "]", deep_held(v)) end)
+        map? and style == "deepObject" ->
+          for {k, v} <- entries,
+              held = if(Plain.flat?(v), do: Plain.simple_items(v), else: [v]),
+              held != [],
+              do: S.escurl(key <> "[" <> k <> "]") <> "=" <> Enum.map_join(held, "%2C", &esc/1)
 
         explode ->
           Enum.map(entries, fn {k, v} -> S.escurl(if list?, do: key, else: k) <> "=" <> esc(v) end)

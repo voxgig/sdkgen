@@ -1,4 +1,4 @@
-import { stringLiteral, flowSteps, leftWrites, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, fileContentDigest, hasLiveScenarios, entityClassName, entityCollection, routeCall, routeParams, routeDirectPath } from '@voxgig/sdkgen'
+import { stringLiteral, flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, fileContentDigest, hasLiveScenarios, entityClassName, entityCollection, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 import { flowOwnIdParams, flowRemoveChecked, optionPath } from '@voxgig/sdkgen'
 
 import {
@@ -845,7 +845,7 @@ const GENERATE_OP: Record<string, OpGen> = {
 // The entity's file flow: each step moves content the model describes by
 // size and seed, through the slot's handle, a binary field, or the raw body,
 // and a read compares with what the flow wrote. Steps switched off are left
-// out, as in a basic flow, and a write among them is named.
+// out, as in a basic flow.
 function fileFlowTest(model: any, entity: any, flow: any, pkg: string, accessor: string,
   ENVVAR: any): string {
   const cls = pkg + '.entity.' + entityClassName(entity, entityCollection(model))
@@ -896,7 +896,6 @@ function fileFlowTest(model: any, entity: any, flow: any, pkg: string, accessor:
     record.putAll(Helpers.toMapAny((client.${accessor}(null).create(${create}, null) as SdkEntity).data())
       ?: linkedMapOf())
     assertNotNull(record[${lit(idfield)}], "expected the created record to have its identity")
-    own.add(record["id"])
     moved += ${files.length}`)
       continue
     }
@@ -923,7 +922,7 @@ function fileFlowTest(model: any, entity: any, flow: any, pkg: string, accessor:
       else if ('slot' === file.via) {
         if (null == file.size) {
           lines.push(`    if (!setup.live) {
-      fileSeed(client, setup.data, ${lit(entity.name)}, ${true === file.first ? 'null' : match + '["id"]'}, own, ${lit(file.action ?? '')})
+      fileSeed(client, setup.data, ${lit(entity.name)}, ${match}["id"], ${lit(file.action ?? '')})
     }`)
         }
         lines.push(`    val ${got} = at(${match}).${handle(file)}.bytes()`)
@@ -968,7 +967,6 @@ ${writes ? `    Assumptions.assumeFalse(setup.live && "TRUE" == System.getenv(${
 ` : ''}${hasLiveScenarios(model) ? `    Assumptions.assumeFalse(setup.live, "Covered by live operation scenarios")
 ` : ''}    val client = setup.client
     val record = linkedMapOf<String, Any?>()
-    val own = mutableListOf<Any?>()
     var moved = 0
     var offline = 0
 
@@ -985,22 +983,20 @@ ${writes ? `    Assumptions.assumeFalse(setup.live && "TRUE" == System.getenv(${
       java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(data))
 ${lines.join('\n')}
 
-${leftWrites(flow).map((text) => `    println(${lit('file: ' + flow.name + ' ' + text)})\n`).join('')}    println("file: ${flow.name} moved " + moved + " transfer(s), " + offline + " left to a live run")
+    println("file: ${flow.name} moved " + moved + " transfer(s), " + offline + " left to a live run")
   }
 
   // Offline, a read of content the flow did not write reads what the mock is
-  // seeded with, under the record it names, or with no id under each there is.
+  // seeded with, under the record it names, or with no id the first by key.
   private fun fileSeed(client: ${pkg}.core.${model.const.Name}SDK, data: Any?, entity: String, id: Any?,
-      own: List<Any?>, slot: String) {
-    val ids = if (null != id) listOf(id) else Struct.keysof(Struct.getpath(data, "existing." + entity)) + own
-    val seeds = ids.associate {
-      it.toString() to linkedMapOf<String, Any?>((if ("" == slot) "\\$body" else slot) to
-        RunnerSupport.fileContent("bytes", 64, 0))
-    }
+      slot: String) {
+    val sid = id?.toString() ?: (Struct.keysof(Struct.getpath(data, "existing." + entity)).firstOrNull() ?: "")
     for (feature in client.features) {
       if ("test" == feature.name) {
         feature.javaClass.getMethod("seedSlots", Any::class.java).invoke(feature,
-          linkedMapOf<String, Any?>(entity to seeds))
+          linkedMapOf<String, Any?>(entity to linkedMapOf<String, Any?>(sid to
+            linkedMapOf<String, Any?>((if ("" == slot) "\\$body" else slot) to
+              RunnerSupport.fileContent("bytes", 64, 0)))))
       }
     }
   }
@@ -1109,33 +1105,26 @@ function failureTests(SDK: string, entity: ModelEntity, accessor: string): strin
 }
 
 
-// A create's path parameters are given on the entity, in the data or by the client's
-// params option; in the data alone where the rest of the call names another route's. A
-// parameter may have a secret's name, so the URL is read with cleaning off.
+// A create's path parameters are given on the entity, in the data, or by the
+// client's params option.
 function routeTest(SDK: string, entity: ModelEntity, accessor: string): string {
   const params = routeParams((entity.op as any)?.create)
   if (0 === params.length) {
     return ''
   }
-  const { rest, rivals } = routeCall((entity.op as any)?.create)
-  const literal = (args: { name: string, value: string | number }[]) => 'linkedMapOf<String, Any?>(' +
-    args.map((p) => lit(p.name) + ' to ' + JSON.stringify(p.value)).join(', ') + ')'
-  const open = 0 === rivals.length
-  const alone = `create-route: ${entity.name}.create takes its route parameters from the data alone, ` +
-    `as another route takes ${rivals.join(' and ')}`
+  const given = 'linkedMapOf<String, Any?>(' +
+    params.map((p) => lit(p.name) + ' to ' + JSON.stringify(p.value)).join(', ') + ')'
   return `  @Test
   fun createRoute() {
-    val clean = linkedMapOf<String, Any?>("active" to false)
-    val client = ${SDK}.testSDK(null, RunnerSupport.atPath(linkedMapOf<String, Any?>("clean" to clean)))
-${open ? `    val byOption = ${SDK}.testSDK(null, RunnerSupport.atPath(linkedMapOf<String, Any?>("clean" to clean,
-      "params" to ${literal(params)}))).${accessor}(null)` :
-      `    println(${lit(alone)})`}
-    for ((ent, data) in listOf(client.${accessor}(null) to ${literal([...params, ...rest])}${open ? `,
-        client.${accessor}(${literal(params)}) to ${literal(rest)}, byOption to ${literal(rest)}` : ''})) {
+    val client = ${SDK}.testSDK(null, null)
+    val byOption = ${SDK}.testSDK(null, RunnerSupport.atPath(linkedMapOf<String, Any?>("params" to ${given})))
+      .${accessor}(null)
+    for ((ent, data) in listOf(client.${accessor}(${given}) to linkedMapOf<String, Any?>(),
+        client.${accessor}(null) to ${given}, byOption to linkedMapOf<String, Any?>())) {
       val explain = linkedMapOf<String, Any?>()
       assertTrue(ent === ent.create(data, linkedMapOf<String, Any?>("explain" to explain)))
       val url = ((explain["fetchdef"] as Map<*, *>)["url"]).toString()
-      for (v in ${literal(params)}.values) assertTrue(url.contains(v.toString()), url)
+      for (v in ${given}.values) assertTrue(url.contains(v.toString()), url)
     }
   }
 

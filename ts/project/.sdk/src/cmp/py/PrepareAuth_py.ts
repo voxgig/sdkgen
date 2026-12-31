@@ -225,7 +225,7 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
         cred = _credential(ctx, scheme)
         if cred is None or "" == cred:
             lacking.append(scheme)
-            # A token is refreshed by the secrets feature where the caller holds none.
+            # A token is bought by the secrets feature where the caller holds none.
             if feature is None and "secrets" == vs.getprop(scheme, "feature"):
                 feature = "secrets"
         else:

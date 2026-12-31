@@ -342,17 +342,6 @@ def test_construction_keyless():
     print("keyless: sent 1 request, no credential")
 
 
-def unset(names):
-    """What an unauthorized answer says where the first set lacks these options, and
-    the feature that would place a credential for one of its schemes."""
-    listed = ", ".join(names[:-1]) + " and " + names[-1] if 1 < len(names) else names[0]
-    feature = next((x["feature"] for x in (FIRST or {}).get("scheme") or []
-                    if x.get("feature") is not None and any(id_path(id) in names for id in slot_ids(x))), None)
-    said = ": the " + listed + (" options are" if 1 < len(names) else " option is") + " not set"
-    return said if feature is None else \
-        said + (", and" if 1 < len(names) else " and") + " the " + feature + " feature is not active"
-
-
 # The keyless client's request answered 401, through the steps an operation
 # takes from its point to its response: the error names the options the
 # scheme takes that the client has not set, and only those. With auth
@@ -374,6 +363,10 @@ def test_construction_keyless_401():
 
     bare = "request: 401: Unauthorized"
     named = " and ".join(needs)
+
+    def unset(names):
+        return ": the " + " and ".join(names) + (" options are" if 1 < len(names) else " option is") + " not set"
+
     if 0 == len(required):
         assert answer({}) == (bare if 0 == len(needs) else bare + unset(needs))
         print("keyless: 401 names " + ("no option" if 0 == len(needs) else named))
@@ -1004,28 +997,9 @@ def formed(scheme, value):
     return value if "" == prefix else prefix + " " + value
 
 
-def alike(one, two):
-    """Whether both schemes send under one name in one place."""
-    def at(scheme):
-        where, name = where_of(scheme), name_of(scheme)
-        return where, name.lower() if "header" == where else name
-    return at(one) == at(two)
-
-
-def sending(found):
-    """The schemes of a set whose credential goes out: of those alike, the last."""
-    schemes = found["scheme"]
-    return [x for i, x in enumerate(schemes) if not any(alike(x, y) for y in schemes[i + 1:])]
-
-
-def unshared(found):
-    """The schemes of a set that no other scheme of it is alike to."""
-    return [x for x in found["scheme"] if not any(x is not y and alike(x, y) for y in found["scheme"])]
-
-
 # With no feature placing it, each scheme of a set of several sends its own
 # options where the API declares it, whether the set is named or chosen by
-# its values. Of schemes that share a place the last one's credential is there.
+# its values.
 def test_construction_a_set_of_several_schemes_places_each_credential_where_its_scheme_declares_it():
     several = [s for s in SETS if 1 < len(s["scheme"]) and
                all(x.get("kind") in ("apikey", "bearer", "basic") for x in s["scheme"])]
@@ -1042,8 +1016,7 @@ def test_construction_a_set_of_several_schemes_places_each_credential_where_its_
             ways.append(keys)
         for options in ways:
             wire = json.loads(_sent(quietly(options)))
-            for scheme in sending(found):
-                i = found["scheme"].index(scheme)
+            for i, scheme in enumerate(found["scheme"]):
                 value = base64.b64encode((own[i][0] + ":" + own[i][1]).encode()).decode() \
                     if "basic" == scheme["kind"] else own[i][0]
                 assert formed(scheme, value) == carried(wire, scheme), \
@@ -1072,6 +1045,14 @@ def directly(options, args=None):
 def placers(found):
     """The schemes of a set that place a credential, where a signer signs."""
     return [s for s in (found or {}).get("scheme") or [] if "hmac" != s.get("kind")]
+
+
+def alike(one, two):
+    """Whether both schemes send under one name in one place."""
+    def at(scheme):
+        where, name = where_of(scheme), name_of(scheme)
+        return where, name.lower() if "header" == where else name
+    return at(one) == at(two)
 
 
 def registered(client, value):
@@ -1161,7 +1142,7 @@ def test_construction_what_a_call_passes_replaces_the_clients_whatever_a_headers
     print("call: what a call passed went out %d time(s)" % sent)
 
 
-# In a set of several, what the caller sets stands in for the one scheme it names
+# In a set of several, what the caller sets stands in for the scheme it names
 # and goes out beside the credentials of the others. Under the first set's
 # name it gives way to another set, and goes out where that one sends nothing.
 def test_construction_what_a_caller_sets_beside_a_set():
@@ -1169,7 +1150,7 @@ def test_construction_what_a_caller_sets_beside_a_set():
         return not found.get("credential") and \
             all(x.get("kind") in ("apikey", "bearer", "basic") for x in found["scheme"])
 
-    several = [s for s in SETS if 1 < len(s["scheme"]) and raw(s) and unshared(s)]
+    several = [s for s in SETS if 1 < len(s["scheme"]) and raw(s)]
     first = placers(FIRST)
     others = [s for s in SETS[1:] if raw(s) and first and
               not any(alike(one, x) for one in first for x in s["scheme"])]
@@ -1184,7 +1165,7 @@ def test_construction_what_a_caller_sets_beside_a_set():
 
     beside = dropped = kept = 0
     for found in several:
-        for scheme in unshared(found):
+        for scheme in found["scheme"]:
             rest = [x for x in found["scheme"] if x is not scheme]
             keys = {}
             for other in rest:
@@ -1211,7 +1192,7 @@ def test_construction_what_a_caller_sets_beside_a_set():
 
 
 # A set whose scheme needs a feature that is off, the signer or the secrets
-# feature that refreshes a token the caller does not hold, constructs where the
+# feature that buys a token the caller does not hold, constructs where the
 # project does not require its credential, and an unauthorized answer names it.
 # What the caller sets under the scheme's name goes out in its place.
 def test_construction_a_401_names_the_feature_a_set_needs_that_is_off():

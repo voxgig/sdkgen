@@ -185,27 +185,6 @@ public static partial class SdkUtility
             "entity." + call + ".Bytes().");
     }
 
-    // A value as the pairs that brackets send: a map's under each name, a list's
-    // under [] where every item is plain, else under its position. A null sends
-    // nothing.
-    internal static List<(string Name, object Held)> DeepPairs(string name, object? value)
-    {
-        var pairs = new List<(string Name, object Held)>();
-        if (value is Dictionary<string, object?> or List<object?>)
-        {
-            var flat = IsFlat(value);
-            foreach (var (at, item) in ItemsOf(value))
-            {
-                pairs.AddRange(DeepPairs(name + "[" + (flat ? "" : at) + "]", item));
-            }
-        }
-        else if (value != null)
-        {
-            pairs.Add((name, value));
-        }
-        return pairs;
-    }
-
     // The values a form or multipart body carries, in wire order: the fields the
     // model declares, in its order, then any other key of the data, in code unit
     // order. A list repeats its field per item, or is one value joined by the
@@ -235,12 +214,7 @@ public static partial class SdkUtility
             {
                 continue;
             }
-            if ("deepObject".Equals(field.GetValueOrDefault("style")))
-            {
-                var whole = value is IList many && !IsBytes(value) ? many.Cast<object?>().ToList() : value;
-                items.AddRange(DeepPairs(name, whole).Select(pair => new BodyItem(pair.Name, field, pair.Held, file)));
-            }
-            else if (value is IList list && !IsBytes(value))
+            if (value is IList list && !IsBytes(value))
             {
                 var present = list.Cast<object?>().OfType<object>().ToList();
                 if (!file && field.GetValueOrDefault("join") is string join)

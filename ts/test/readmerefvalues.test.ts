@@ -1,5 +1,5 @@
 import { before, describe, test } from 'node:test'
-import { deepStrictEqual, ok, strictEqual } from 'node:assert'
+import { deepStrictEqual, ok } from 'node:assert'
 
 import {
   bundledTargets, docsRoot, generateFiles, makeModel,
@@ -7,29 +7,6 @@ import {
 
 
 const KIT = 'kit'
-
-// An entity whose list takes a query argument, and whose create a form field, of these styles.
-const crateModel = (query: string, field: string) => `
-main: kit: entity: crate: {
-  alias: field: {}
-  name: "crate"
-  id: { field: "id", name: "id" }
-  field: { id: { name: "id", kind: "field", type: "\`$STRING\`", required: true } }
-  fields: { "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" } }
-  op: {
-    list: { name: "list", points: [ {
-      g: { query: [ { k: "query", n: "range", or: "range", r: false, t: "\`$MAP\`", style: "${query}" } ] }
-      m: "GET", o: "/crate", s: [{ lit: "crate" }], t: { req: "\`reqdata\`", res: "\`body\`" }
-    } ] }
-    create: { name: "create", points: [ {
-      g: {}, m: "POST", o: "/crate", s: [{ lit: "crate" }]
-      rb: { kind: "form", media: "application/x-www-form-urlencoded", fields: [ { name: "size", style: "${field}" } ] }
-      t: { req: "\`reqdata\`", res: "\`body\`" }
-    } ] }
-  }
-}
-main: kit: flow: BasicCrateFlow: { entity: "crate", kind: "basic", name: "BasicCrateFlow", step: [] }
-`
 
 // The targets whose options and records hold a closed set of value types.
 const CLOSED = ['c', 'cpp', 'ocaml', 'rust', 'swift', 'zig']
@@ -70,6 +47,7 @@ describe('the section of each REFERENCE on the values a call takes', () => {
         'takes its headers, its query and its path parameters from ', 'It takes the query as text too.',
         'In a path or a header, a list goes out as its items with commas between them, and ',
         ' inside another goes out as its JSON text, such as `{"a":1}`, in a query and a cookie too.',
+        'as a `deepObject`, a list of plain values under one of its names goes out as its items.',
         'fails a call with the code `request_param_encode`']) {
         ok(said.includes(words), target + ' does not say: ' + words + '\n' + text)
       }
@@ -79,24 +57,6 @@ describe('the section of each REFERENCE on the values a call takes', () => {
       const name = direct.replace(/\(\w*\)$|\/\d+$/, '')
       const headings = page.split('\n').filter((line) => line.startsWith('#### ')).join('\n')
       ok('' !== name && headings.includes(name), target + ' has no heading for ' + direct)
-    }
-  })
-
-
-  test('names the brackets of a deepObject only where the API declares one', async () => {
-    const [argument, field, commas] = ['a query parameter', 'a field of a form or a multipart body', '`name[key]=a,b`']
-    for (const [query, sent, declared] of [
-      ['form', 'form', null], ['deepObject', 'form', argument], ['form', 'deepObject', field],
-      ['deepObject', 'deepObject', argument + ' or ' + field],
-    ]) {
-      for (const [target, { text }] of Object.entries(await written(crateModel(query as string, sent as string)))) {
-        if (null == text) continue
-        const said = text.replace(/\s+/g, ' ')
-        strictEqual(said.match(/Where the API declares (.+?) as a `deepObject`/)?.[1] ?? null, declared, target)
-        strictEqual(said.includes('`name[]=value`'), null != declared, target)
-        strictEqual(said.includes(commas), 'deepObject' === query, target)
-        ok(!/\S\n\n\n|undefined/.test(text), target + '\n' + text)
-      }
     }
   })
 

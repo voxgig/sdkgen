@@ -271,10 +271,7 @@ enum Fh {
   // real clean utility with a registered secret.
   static func makeWith(_ sdkopts: VMap?, _ server: FetcherFunc?,
                        _ features: [(BaseFeature, VMap?)]) -> FhHarness {
-    // The client's base is the harness's own, the origin its requests go to.
-    let opts = vm(("base", .string("http://api.test")))
-    for (k, v) in sdkopts?.entries ?? [:] { opts.entries[k] = v }
-    let client = try! ProjectNameSDK.testSDK(nil, SdkRunner.atPath(opts))
+    let client = try! ProjectNameSDK.testSDK(nil, SdkRunner.atPath(sdkopts))
     client.features = []
 
     let utility = client.getUtility()
@@ -2268,25 +2265,25 @@ final class FeaturePagingTest: XCTestCase {
         "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
       {"name": "a total", "page": {"total": "body.meta.count"},
         "res": {"meta": {"count": 240}},
-        "urls": ["/w"], "paging": {"totalCount": 240, "hasMore": false}},
+        "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
       {"name": "a total the header states", "page": {"total": "body.meta.count"},
         "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
-        "urls": ["/w"], "paging": {"totalCount": 5, "hasMore": false}},
+        "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
       {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
         "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
-        "urls": ["/w", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+        "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
       {"name": "a route that takes a cursor", "query": ["cursor"],
         "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
       {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
         "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}},
       {"name": "a blank cursor",
         "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": " "}}],
-        "urls": ["/w", "/w?cursor=c2"],
+        "urls": ["/w?page=1", "/w?cursor=c2"],
         "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
       {"name": "a blank header",
         "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
           {"res": {}, "headers": {"x-next-page": "", "x-total-count": ""}}],
-        "urls": ["/w", "/w?page=2"],
+        "urls": ["/w?page=1", "/w?page=2"],
         "paging": {"nextPage": null, "totalCount": null, "hasMore": false}},
       {"name": "a cursor of 0", "query": ["cursor"],
         "answers": [{"res": {"next_cursor": 7}}, {"res": {"next_cursor": 0}}],
@@ -2294,10 +2291,10 @@ final class FeaturePagingTest: XCTestCase {
       {"name": "a next page of 0",
         "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
           {"res": {}, "headers": {"x-next-page": "0"}}],
-        "urls": ["/w", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+        "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
       {"name": "a next page of false",
         "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": false}}],
-        "urls": ["/w", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+        "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
       {"name": "more pages by their number", "query": ["page"],
         "answers": [{"res": {"has_more": true}}, {"res": {"has_more": true}},
           {"res": {"has_more": false}}],
@@ -2309,19 +2306,19 @@ final class FeaturePagingTest: XCTestCase {
         "bodies": [{"page": 1}, {"page": 2}]},
       {"name": "more pages and nothing to ask with",
         "answers": [{"res": {"has_more": true}}],
-        "urls": ["/w"],
+        "urls": ["/w?page=1"],
         "paging": {"nextPage": null, "hasMore": false, "unreachable": true}},
-      {"name": "a link to the page just asked for", "query": ["page"], "options": {"limit": 5},
+      {"name": "a link to the page just asked for", "options": {"limit": 5},
         "answers": [{"res": {"next": "/w?page=1"}}],
         "urls": ["/w?limit=5&page=1"],
         "paging": {"next": "/w?page=1", "hasMore": false, "unreachable": true}},
-      {"name": "the page number just asked for", "query": ["page"],
+      {"name": "the page number just asked for",
         "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": 2}}],
         "urls": ["/w?page=1", "/w?page=2"],
         "paging": {"nextPage": 2, "hasMore": false, "unreachable": true}},
       {"name": "a cursor that comes back",
         "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": "c2"}}],
-        "urls": ["/w", "/w?cursor=c2"],
+        "urls": ["/w?page=1", "/w?cursor=c2"],
         "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}},
       {"name": "a scroll until a page is empty", "query": ["cursor"],
         "page": {"cursor": "headers.x-cursor"},
@@ -2344,21 +2341,21 @@ final class FeaturePagingTest: XCTestCase {
         "urls": ["/w?page=1", "/w?page=2"], "paging": {"hasMore": false}},
       {"name": "a cursor beside an empty next cursor",
         "answers": [{"res": {"cursor": "c1", "next_cursor": null}}],
-        "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+        "urls": ["/w?page=1"], "paging": {"cursor": null, "hasMore": false}},
       {"name": "a link to another origin",
         "answers": [{"res": {"next": "https://other.test/w?page=2"}}],
-        "urls": ["/w"],
+        "urls": ["/w?page=1"],
         "paging": {"next": null, "foreign": "https://other.test/w?page=2",
           "hasMore": false, "unreachable": true}},
       {"name": "a URL for the next page",
         "answers": [{"res": {"next_page": "http://api.test/w?page=2"}}, {"res": {"next_page": null}}],
-        "urls": ["/w", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+        "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
       {"name": "a path for the next page",
         "answers": [{"res": {"nextPage": "/w?after=2"}}, {"res": {"nextPage": ""}}],
-        "urls": ["/w", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+        "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
       {"name": "a page number where a next is a link", "options": {"next": "url"},
         "answers": [{"res": {"next_page": "2"}}, {"res": {}}],
-        "urls": ["/w", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
+        "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
       {"name": "a next that is a page number", "query": ["page"],
         "answers": [{"res": {"next": 2}}, {"res": {"next": "3"}}, {"res": {"next": null}}],
         "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
@@ -2375,11 +2372,11 @@ final class FeaturePagingTest: XCTestCase {
       {"name": "a link inside a next",
         "answers": [{"res": {"next": {"href": "?after=2"}}}, {"res": {"next": {"url": "/w?after=3"}}},
           {"res": {"next": {"page": 4}}}],
-        "urls": ["/w", "/w?after=2", "/w?after=3"],
+        "urls": ["/w?page=1", "/w?after=2", "/w?after=3"],
         "paging": {"next": null, "cursor": null, "hasMore": false}},
       {"name": "a link inside an object at another path", "page": {"next": "body._links.next"},
         "answers": [{"res": {"_links": {"next": {"href": "?page=2"}}}}, {"res": {"_links": {}}}],
-        "urls": ["/w", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
+        "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
       {"name": "a next that is a flag", "query": ["page"],
         "answers": [{"res": {"next": true}}, {"res": {"next": false}}],
         "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
@@ -2446,7 +2443,7 @@ final class FeaturePagingTest: XCTestCase {
         "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
       {"name": "a page count on a route that takes no page",
         "answers": [{"res": {"totalPages": 3}}],
-        "urls": ["/w"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+        "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
       {"name": "a page count from page 0", "page": {"pages": "headers.x-pages"}, "query": ["page"],
         "options": {"startPage": 0}, "answers": [{"res": [1, 2], "headers": {"x-pages": "3"}},
           {"res": [3, 4], "headers": {"x-pages": "3"}}, {"res": [5], "headers": {"x-pages": "3"}}],
@@ -2456,33 +2453,6 @@ final class FeaturePagingTest: XCTestCase {
         "answers": [{"res": [1, 2], "headers": {"x-next-page": "1"}},
           {"res": [3, 4], "headers": {"x-next-page": "2"}}, {"res": [5], "headers": {"x-next-page": ""}}],
         "urls": ["/w?page=0", "/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
-      {"name": "a cursor under the name the model records", "query": ["marker"],
-        "page": {"cursor": "body.next_marker", "param": {"cursor": "marker"}},
-        "answers": [{"res": {"next_marker": "m2"}}, {"res": {"next_marker": ""}}],
-        "urls": ["/w", "/w?marker=m2"], "paging": {"cursor": null, "hasMore": false}},
-      {"name": "a page number and a size under the names the model records", "options": {"limit": 2},
-        "query": ["pageNumber", "perPage"], "page": {"param": {"page": "pageNumber", "limit": "perPage"}, "start": 0},
-        "answers": [{"res": {"totalPages": 2}}, {"res": {"totalPages": 2}}],
-        "urls": ["/w?pageNumber=0&perPage=2", "/w?pageNumber=1&perPage=2"],
-        "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
-      {"name": "a name an option sets over the one the model records", "query": ["after", "marker"],
-        "options": {"cursorParam": "after"}, "page": {"cursor": "body.next_marker", "param": {"cursor": "marker"}},
-        "answers": [{"res": {"next_marker": "m2"}}, {"res": {"next_marker": null}}],
-        "urls": ["/w", "/w?after=m2"], "paging": {"cursor": null, "hasMore": false}},
-      {"name": "a first page an option sets over the one the model records", "query": ["page"],
-        "options": {"startPage": 1}, "page": {"start": 0}, "answers": [{"res": {"totalPages": 1}}],
-        "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
-      {"name": "a place whose name holds a dot", "page": {"next": "body.@odata.nextLink"},
-        "answers": [{"res": {"@odata.nextLink": "http://api.test/w?skip=2"}}, {"res": {}}],
-        "urls": ["/w", "/w?skip=2"], "paging": {"next": null, "hasMore": false}},
-      {"name": "a place inside another whose name holds a dot", "page": {"cursor": "body.meta.next.id"},
-        "query": ["cursor"], "answers": [{"res": {"meta": {"next.id": "c2"}}}, {"res": {"meta": {}}}],
-        "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": null, "hasMore": false}},
-      {"name": "a first page an option sets on a route that declares no page", "options": {"startPage": 1},
-        "answers": [{"res": {"next_page": 2}}, {"res": {}}],
-        "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
-      {"name": "a first page an option sets on a route that takes a cursor", "options": {"startPage": 1},
-        "query": ["cursor"], "answers": [{"res": {}}], "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
       {"name": "GraphQL cursors", "vars": ["after"], "body": {"query": "q"},
         "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}},
           {"res": {"data": {"w": {"pageInfo": {"endCursor": "c3", "hasNextPage": false}}}}}],
@@ -2509,13 +2479,7 @@ final class FeaturePagingTest: XCTestCase {
     let transform = vm(("res", .string("`body.items`")))
     if let page = gp(c, "page").asMap {
       let parts = VMap()
-      for (part, held) in page.entries {
-        if let path = held.asString {
-          parts.entries[part] = .string("`\(path)`")
-        } else {
-          parts.entries[part] = held
-        }
-      }
+      for (part, path) in page.entries { parts.entries[part] = .string("`\(path.asString!)`") }
       transform.entries["page"] = .map(parts)
     }
     let query: [Value] = (gp(c, "query").asList?.items ?? []).map {
@@ -2530,8 +2494,6 @@ final class FeaturePagingTest: XCTestCase {
     }
     return point
   }
-
-  private func numbered() -> VMap { pagingPoint(mapv(("query", listv(.string("page"))))) }
 
   func testFollowsWhatTheConfigSays() throws {
     if Fh.skipWithout("paging") { return }
@@ -2575,7 +2537,7 @@ final class FeaturePagingTest: XCTestCase {
     }
     let f = PagingFeature()
     let h = Fh.make(rec.fetch, (f, vm(("limit", .int(2)))))
-    let res = h.op(FhOpSpec(op: "list", path: "/w", point: numbered()))
+    let res = h.op(FhOpSpec(op: "list", path: "/w"))
     XCTAssertTrue(rec.url(0).contains("page=1"))
     XCTAssertTrue(rec.url(0).contains("limit=2"))
     let paging = res.result!.paging!
@@ -2605,10 +2567,9 @@ final class FeaturePagingTest: XCTestCase {
     let h = Fh.make(rec.fetch, (PagingFeature(), options))
     let paging = VMap()
     let ctrl = vm(("paging", .map(paging)))
-    let page = FhOpSpec(op: "list", path: "/w", point: numbered(), ctrl: ctrl)
-    _ = h.op(page)
+    _ = h.op(FhOpSpec(op: "list", path: "/w", ctrl: ctrl))
     while paging.entries["hasMore"] == .bool(true) && rec.calls.count < 4 {
-      _ = h.op(page)
+      _ = h.op(FhOpSpec(op: "list", path: "/w", ctrl: ctrl))
     }
     return ((0..<rec.calls.count).map { rec.url($0) }, paging)
   }
@@ -2693,7 +2654,7 @@ final class FeaturePagingTest: XCTestCase {
     if Fh.skipWithout("paging") { return }
     let rec = FhRecorder()
     let h = Fh.make(rec.fetch, (PagingFeature(), nil))
-    _ = h.op(FhOpSpec(op: "load", path: "/w/1", point: numbered()))
+    _ = h.op(FhOpSpec(op: "load", path: "/w/1"))
     XCTAssertFalse(rec.url(0).contains("page="))
   }
 
@@ -2701,209 +2662,8 @@ final class FeaturePagingTest: XCTestCase {
     if Fh.skipWithout("paging") { return }
     let rec = FhRecorder()
     let h = Fh.make(rec.fetch, (PagingFeature(), vm(("active", .bool(false)))))
-    _ = h.op(FhOpSpec(op: "list", path: "/w", point: numbered()))
+    _ = h.op(FhOpSpec(op: "list", path: "/w"))
     XCTAssertFalse(rec.url(0).contains("page="))
-  }
-
-  func testALinkToAServerTheOperationDeclaresIsFollowedThere() {
-    if Fh.skipWithout("paging") { return }
-    let point = vm(("servers", .list([.map(vm(("url", .string("https://files.api.test/v1"))))])))
-    let link = vm(("link", .string("<https://files.api.test/v1/widget?after=b3>; rel=\"next\"")))
-    let rec = FhRecorder()
-    rec.reply = { n, _ in
-      1 == n ? Fh.response(200, .list([.int(1)]), link) : Fh.response(200, .list([.int(2)]), nil)
-    }
-    let h = Fh.make(rec.fetch, (PagingFeature(), nil))
-    let pg = VMap()
-    let ctrl = vm(("paging", .map(pg)))
-    _ = h.op(FhOpSpec(op: "list", path: "/widget", point: point, ctrl: ctrl))
-    XCTAssertNil(pg.entries["foreign"], "a declared server's link was not followed")
-    XCTAssertEqual(.bool(true), pg.entries["hasMore"])
-    _ = h.op(FhOpSpec(op: "list", path: "/widget", point: point, ctrl: ctrl))
-    XCTAssertEqual(["http://api.test/widget", "https://files.api.test/v1/widget?after=b3"],
-      [rec.url(0), rec.url(1)])
-    XCTAssertEqual(.bool(false), pg.entries["hasMore"])
-
-    let other = FhRecorder()
-    other.reply = { _, _ in Fh.response(200, .list([.int(1)]), link) }
-    let without = Fh.make(other.fetch, (PagingFeature(), nil))
-    let alone = VMap()
-    _ = without.op(FhOpSpec(op: "list", path: "/widget", ctrl: vm(("paging", .map(alone)))))
-    XCTAssertEqual(.string("https://files.api.test/v1/widget?after=b3"), alone.entries["foreign"])
-    XCTAssertEqual(.bool(false), alone.entries["hasMore"])
-  }
-
-  func testAPathInALinkFromADeclaredServerItFollowedStaysOnThatServer() {
-    if Fh.skipWithout("paging") { return }
-    let point = vm(("servers", .list([.map(vm(("url", .string("https://files.api.test/v1"))))])))
-    let links = ["<https://files.api.test/v1/widget?after=b3>; rel=\"next\"",
-                 "</v1/widget?after=c4>; rel=\"next\""]
-    let rec = FhRecorder()
-    rec.reply = { n, _ in
-      Fh.response(200, .list([.int(Int64(n))]), n <= links.count ? vm(("link", .string(links[n - 1]))) : nil)
-    }
-    let h = Fh.make(rec.fetch, (PagingFeature(), nil))
-    let pg = VMap()
-    let ctrl = vm(("paging", .map(pg)))
-    _ = h.op(FhOpSpec(op: "list", path: "/widget", point: point, ctrl: ctrl))
-    _ = h.op(FhOpSpec(op: "list", path: "/widget", point: point, ctrl: ctrl))
-    XCTAssertEqual(.string("https://files.api.test/v1/widget?after=c4"), pg.entries["next"])
-    _ = h.op(FhOpSpec(op: "list", path: "/widget", point: point, ctrl: ctrl))
-    XCTAssertEqual(["http://api.test/widget", "https://files.api.test/v1/widget?after=b3",
-                    "https://files.api.test/v1/widget?after=c4"], [rec.url(0), rec.url(1), rec.url(2)])
-    XCTAssertEqual(.bool(false), pg.entries["hasMore"])
-  }
-}
-
-// --- requests to other origins -----------------------------------------------
-
-final class FeatureOriginTest: XCTestCase {
-  private func call(_ h: FhHarness, _ point: VMap?) -> Context {
-    let ctx = h.utility.makeContext(["opname": "load"], h.rootctx)
-    ctx.point = point
-    return ctx
-  }
-
-  // As a transport that followed a redirect reports the answer: with the URL
-  // it came from.
-  private func landed(_ url: String?, _ cost: Int) -> Value {
-    let res = Fh.response(200, mapv(("ok", .bool(true))), vm(("x-cost", .string(String(cost)))))
-    if let url = url {
-      res.asMap!.entries["url"] = .string(url)
-    }
-    return res
-  }
-
-  private func get() -> VMap {
-    vm(("method", .string("GET")), ("headers", .map(VMap())))
-  }
-
-  private func sent(_ rec: FhRecorder) -> [String] {
-    rec.calls.indices.map { (isBare(rec.fetchdef($0)) ? "bare " : "api ") + rec.url($0) }
-  }
-
-  func testCostRatelimitAndCacheLeaveABareRequestOutOfWhatTheyCount() throws {
-    if Fh.skipWithout("cost", "ratelimit", "cache") { return }
-    let rec = FhRecorder()
-    rec.reply = { _, _ in self.landed(nil, 5) }
-    let clock = FhClock()
-    let cost = CostFeature()
-    let ratelimit = RatelimitFeature()
-    let cache = CacheFeature()
-    let h = Fh.make(rec.fetch,
-      (cost, vm(("header", .string("x-cost")))),
-      (ratelimit, vm(("rate", .int(1)), ("burst", .int(3)),
-        ("now", .nat(clock.now)), ("sleep", .nat(clock.sleep)))),
-      (cache, vm(("ttl", .int(10000)))))
-
-    for _ in 0..<4 {
-      let res = try bareRequest(call(h, nil), "http://files.elsewhere.test/file",
-        vm(("method", .string("GET"))))
-      XCTAssertEqual(200, gp(res, "status").asInt)
-    }
-    XCTAssertEqual(Array(repeating: "bare http://files.elsewhere.test/file", count: 4), sent(rec))
-    XCTAssertEqual(0, cost.total.attempts)
-    XCTAssertNil(cost.last)
-    XCTAssertEqual(0, ratelimit.throttled)
-    XCTAssertEqual(0, cache.hit + cache.miss)
-
-    for _ in 0..<4 {
-      _ = try h.utility.fetcher(call(h, nil), "http://api.test/ok", get())
-    }
-    XCTAssertEqual(["api http://api.test/ok"], Array(sent(rec).dropFirst(4)))
-    XCTAssertEqual(1, cost.total.attempts)
-    XCTAssertEqual("header", cost.last?.source)
-    XCTAssertEqual(3, cache.hit)
-    XCTAssertEqual(1, cache.miss)
-  }
-
-  func testRatelimitPacesTheApisRequestsAlone() throws {
-    if Fh.skipWithout("ratelimit") { return }
-    let clock = FhClock()
-    let ratelimit = RatelimitFeature()
-    let h = Fh.make({ _, _, _ in self.landed(nil, 0) },
-      (ratelimit, vm(("rate", .int(1)), ("burst", .int(3)),
-        ("now", .nat(clock.now)), ("sleep", .nat(clock.sleep)))))
-    for _ in 0..<4 {
-      _ = try bareRequest(call(h, nil), "http://files.elsewhere.test/file", vm(("method", .string("GET"))))
-    }
-    XCTAssertEqual(0, ratelimit.throttled)
-    for _ in 0..<4 {
-      _ = try h.utility.fetcher(call(h, nil), "http://api.test/ok", get())
-    }
-    XCTAssertEqual(1, ratelimit.throttled)
-  }
-
-  func testEveryFeatureThatWrapsTheTransportPassesABareRequestOnUntouched() throws {
-    let features: [(String, () -> (BaseFeature, VMap?))] = [
-      ("cache", { (CacheFeature(), nil) }),
-      ("cost", { (CostFeature(), vm(("header", .string("x-cost")))) }),
-      ("netsim", { (NetsimFeature(), nil) }),
-      ("proxy", { (ProxyFeature(), vm(("url", .string("http://proxy.example.test:3128")))) }),
-      ("ratelimit", { (RatelimitFeature(), vm(("rate", .int(100)))) }),
-      ("retry", { (RetryFeature(), nil) }),
-      ("timeout", { (TimeoutFeature(), vm(("ms", .int(5000)))) }),
-    ]
-    for (name, made) in features {
-      if Fh.skipWithout(name) { return }
-      let rec = FhRecorder()
-      rec.reply = { _, _ in Fh.response(403, mapv(), nil) }
-      let h = Fh.makeWith(nil, rec.fetch, [made()])
-      let stated = vm(("content-type", .string("application/octet-stream")), ("range", .string("bytes=0-9")))
-      let res = try bareRequest(call(h, nil), "http://files.elsewhere.test/denied",
-        vm(("method", .string("GET")), ("headers", .map(VMap(stated.entries)))))
-      XCTAssertEqual(403, gp(res, "status").asInt, name)
-      XCTAssertEqual(1, rec.calls.count, name + ": sent \(rec.calls.count) times")
-      if 1 == rec.calls.count {
-        XCTAssertTrue(SdkRunner.deepEqual(.map(stated), .map(rec.headers(0))), name)
-        XCTAssertTrue(isBare(rec.fetchdef(0)), name)
-      }
-    }
-  }
-
-  func testCostReadsAPriceOnlyFromAnAnswerOnTheApisOrigins() throws {
-    if Fh.skipWithout("cost") { return }
-    let point = vm(("servers", .list([.map(vm(("url", .string("https://files.api.test/v1"))))])))
-    let cases: [(String, VMap, String)] = [
-      ("http://api.test/landed", point, "header"),
-      ("https://files.api.test/landed", point, "header"),
-      ("https://elsewhere.test/landed", point, "unit"),
-      ("https://files.api.test/landed", VMap(), "unit"),
-    ]
-    for (answered, declares, source) in cases {
-      let cost = CostFeature()
-      let h = Fh.make({ _, _, _ in self.landed(answered, 5) },
-        (cost, vm(("header", .string("x-cost")), ("unit", .int(1)))))
-      _ = try h.utility.fetcher(call(h, declares), "http://api.test/up", get())
-      XCTAssertEqual(source, cost.last?.source, answered + " " + stringify(.map(declares)))
-    }
-  }
-
-  func testCostReadsAPriceFromAnAnswerThatNamesNoOrigin() throws {
-    if Fh.skipWithout("cost") { return }
-    for base in ["", "http://api.test"] {
-      let cost = CostFeature()
-      let h = Fh.makeWith(vm(("base", .string(base))), { _, _, _ in self.landed(nil, 5) },
-        [(cost, vm(("header", .string("x-cost")), ("unit", .int(1))))])
-      _ = try h.utility.fetcher(call(h, nil), "/widget/w1", get())
-      XCTAssertEqual("header", cost.last?.source, base)
-    }
-  }
-
-  func testBehindTheCacheCostStillReadsNoPriceFromAnAnswerAnotherOriginGave() throws {
-    if Fh.skipWithout("cost", "cache") { return }
-    let cost = CostFeature()
-    let cache = CacheFeature()
-    let h = Fh.make({ _, _, _ in self.landed("https://elsewhere.test/landed", 5) },
-      (cache, vm(("ttl", .int(10000)))),
-      (cost, vm(("header", .string("x-cost")), ("unit", .int(1)))))
-    for round in ["stored", "replayed"] {
-      let res = try h.utility.fetcher(call(h, nil), "http://api.test/up-other", get())
-      XCTAssertEqual(200, gp(res, "status").asInt, round)
-      XCTAssertEqual("https://elsewhere.test/landed", gp(res, "url").asString, round)
-      XCTAssertEqual("unit", cost.last?.source, round)
-    }
-    XCTAssertEqual(1, cache.hit)
   }
 }
 

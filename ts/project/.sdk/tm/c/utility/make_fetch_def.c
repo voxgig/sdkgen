@@ -123,12 +123,12 @@ voxgig_value* make_fetch_def_util(Context* ctx, PNError** err) {
     return fetchdef;
   }
 
-  // A text goes as given unless the point declares a JSON body, and a stream
-  // always does. Any other value is JSON, a number's own text.
+  // A map or a list is JSON, and so is a scalar on a point that declares a
+  // JSON body. Anything else goes as given.
   voxgig_value* body = spec->body;
   if (!v_is_noval(body)) {
-    bool encode = voxgig_is_node(body) || voxgig_is_number(body) || voxgig_is_bool(body) ||
-      (voxgig_is_string(body) && media_is_json_request(ctx->point));
+    bool scalar = voxgig_is_string(body) || voxgig_is_number(body) || voxgig_is_bool(body);
+    bool encode = voxgig_is_node(body) || (scalar && media_is_json_request(ctx->point));
     if (encode) {
       voxgig_value* flags = cmap(1, "indent", v_int(0));
       char* js = voxgig_jsonify(body, flags);

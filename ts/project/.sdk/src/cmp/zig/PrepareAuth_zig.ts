@@ -263,7 +263,7 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
         const cred: []const u8 = if (signs) "" else credential(ctx, scheme);
         if (0 == cred.len) {
             lacking.append(h.A(), scheme) catch {};
-            // A token is refreshed by the secrets feature where the caller holds none.
+            // A token is bought by the secrets feature where the caller holds none.
             const needs: []const u8 = if (signs) "hmac" else h.get_str(scheme, "feature") orelse "";
             if (null == feature and (signs or std.mem.eql(u8, needs, "secrets"))) feature = needs;
             continue;

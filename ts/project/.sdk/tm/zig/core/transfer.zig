@@ -9,7 +9,6 @@ const errmod = @import("error.zig");
 const ctxmod = @import("context.zig");
 const control = @import("control.zig");
 const option = @import("../utility/option.zig");
-const origin_mod = @import("../utility/origin.zig");
 
 const Value = h.Value;
 const Context = ctxmod.Context;
@@ -407,6 +406,10 @@ pub fn originOf(url: []const u8) ?Origin {
     return .{ .scheme = scheme, .hostname = hostname, .host = host };
 }
 
+pub fn sameOrigin(a: Origin, b: Origin) bool {
+    return std.mem.eql(u8, a.scheme, b.scheme) and std.mem.eql(u8, a.host, b.host);
+}
+
 fn loopback(o: Origin) bool {
     for (LOOPBACK) |l| {
         if (std.mem.eql(u8, o.hostname, l)) return true;
@@ -415,8 +418,9 @@ fn loopback(o: Origin) bool {
 }
 
 pub fn crossOrigin(from: []const u8, to: []const u8) bool {
-    const at = origin_mod.origin_of(from);
-    return 0 == at.len or !std.mem.eql(u8, at, origin_mod.origin_of(to));
+    const a = originOf(from) orelse return true;
+    const b = originOf(to) orelse return true;
+    return !sameOrigin(a, b);
 }
 
 pub fn transferHosts(ctx: *Context) []const []const u8 {
@@ -438,7 +442,7 @@ pub fn hopRefusal(from: []const u8, to: []const u8, upload: bool, hosts: []const
     const t = originOf(to) orelse return "it leaves http and https";
     if (!std.mem.eql(u8, t.scheme, "http") and !std.mem.eql(u8, t.scheme, "https")) return "it leaves http and https";
     if (std.mem.eql(u8, f.scheme, "https") and std.mem.eql(u8, t.scheme, "http")) return "it leaves https for http";
-    if (!crossOrigin(from, to)) return null;
+    if (sameOrigin(f, t)) return null;
     var listed = false;
     for (hosts) |name| {
         if (std.mem.eql(u8, name, t.hostname) or std.mem.eql(u8, name, t.host)) listed = true;
@@ -485,18 +489,13 @@ pub fn joinUrl(base: []const u8, location: []const u8) ?[]const u8 {
     for (location) |c| {
         if (c <= 0x20 or c == 0x7f) return null;
     }
-    if (0 < origin_mod.scheme_len(location)) return if (originOf(location) != null) location else null;
+    if (std.mem.indexOf(u8, location, "://") != null) return if (originOf(location) != null) location else null;
     const sep = std.mem.indexOf(u8, base, "://") orelse return null;
     if (std.mem.startsWith(u8, location, "//")) return std.fmt.allocPrint(h.A(), "{s}:{s}", .{ base[0..sep], location }) catch null;
     const rest = base[sep + 3 ..];
     const path_at = sep + 3 + (std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len);
     if (std.mem.startsWith(u8, location, "/")) return std.fmt.allocPrint(h.A(), "{s}{s}", .{ base[0..path_at], location }) catch null;
     const path = base[path_at..(path_at + (std.mem.indexOfAny(u8, base[path_at..], "?#") orelse base.len - path_at))];
-    // A query alone keeps the whole path, as RFC 3986 resolves it.
-    if (std.mem.startsWith(u8, location, "?")) {
-        const kept = if (0 < path.len) path else "/";
-        return std.fmt.allocPrint(h.A(), "{s}{s}{s}", .{ base[0..path_at], kept, location }) catch null;
-    }
     const dir = path[0..(std.mem.lastIndexOfScalar(u8, path, '/') orelse 0)];
     return std.fmt.allocPrint(h.A(), "{s}{s}/{s}", .{ base[0..path_at], dir, location }) catch null;
 }
@@ -513,12 +512,11 @@ pub fn governed(ctx: *Context) bool {
     return ctx.transfer() != null or carriesFile(ctx);
 }
 
-// What another origin is not sent: a secret, by its name or by its value.
-pub fn isCredential(ctx: *Context, name: []const u8, value: []const u8) bool {
+pub fn isCredential(ctx: *Context, name: []const u8) bool {
     for (CREDENTIAL_HEADERS) |c| {
         if (std.ascii.eqlIgnoreCase(c, name)) return true;
     }
-    return @import("utility.zig").clean_secret_util(ctx, name, value);
+    return @import("utility.zig").clean_key_util(ctx, name);
 }
 
 pub const HopAsk = struct {

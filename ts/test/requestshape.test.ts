@@ -255,24 +255,6 @@ exports.items = { box_id: 'b1', $top: 5, class: 'a', 'page[size]': 2, pageSize: 
 exports.item = { box_id: 'b1', files: ['a'], note: 'n' }
 /** @type {import('./RequestsTypes').TranscriptCreateData} */
 exports.script = { file: 'f', 'photo-file': 'p', 'granularities[]': ['word'], 'user.name': 'u' }
-/** @typedef {import('./RequestsTypes').JobCreateData|import('./RequestsTypes').JobCreateAction} JobCreate */
-/** @type {JobCreate[]} */
-exports.jobs = [
-  { box_id: 'b1', name: 'n' },
-  { box_id: 'b1', $action: 'launch' },
-  { box_id: 'b1', $action: 'schedule', 'Idempotency-Key': 'k1', when: 'noon', dry: true },
-]
-/** @type {JobCreate[]} */
-exports.wrong = [
-  // @ts-expect-error the plain create requires name
-  { box_id: 'b1' },
-  // @ts-expect-error so does one whose action the definition does not have
-  { box_id: 'b1', $action: 'lunch' },
-  // @ts-expect-error the action's own route requires box_id
-  { $action: 'launch' },
-  // @ts-expect-error and this one's the header
-  { box_id: 'b1', $action: 'schedule' },
-]
 /** @type {import('./RequestsTypes').TraceListMatch} */
 exports.traces = { cursor: 'c1', match: { kind: 'none' }, project_id: 'p1' }
 /** @type {import('./RequestsTypes').ThingCreateData} */

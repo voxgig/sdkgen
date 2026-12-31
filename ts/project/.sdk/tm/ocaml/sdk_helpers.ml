@@ -174,51 +174,6 @@ let part_url (url : string) : string * string * string =
   let mark = match String.index_opt url '?' with Some at when at < hash -> at | _ -> hash in
   (String.sub url 0 mark, String.sub url mark (hash - mark), String.sub url hash (ulen - hash))
 
-(* The length of the scheme a URL opens with, its colon included. *)
-let scheme_len (url : string) : int =
-  let rec from i =
-    if i = String.length url then 0
-    else match url.[i] with
-      | 'a'..'z' | 'A'..'Z' -> from (i + 1)
-      | '0'..'9' | '+' | '.' | '-' when i > 0 -> from (i + 1)
-      | ':' when i > 0 -> i + 1
-      | _ -> 0 in
-  from 0
-
-type url_parts = { u_scheme : string; u_host : string; u_hostname : string; u_rest : string }
-
-let parse_url (u : string) : url_parts option =
-  match String.index_opt u ':' with
-  | Some i when scheme_len u = i + 1 && i + 2 < String.length u && String.sub u (i + 1) 2 = "//" ->
-    let scheme = String.lowercase_ascii (String.sub u 0 i) in
-    let after = String.sub u (i + 3) (String.length u - i - 3) in
-    let stop = List.fold_left (fun acc c -> match String.index_opt after c with
-        | Some j -> min acc j | None -> acc) (String.length after) ['/'; '?'; '#'] in
-    let host = String.lowercase_ascii (String.sub after 0 stop) in
-    let hostname =
-      if String.length host > 0 && host.[0] = '[' then
-        (match String.index_opt host ']' with Some j -> String.sub host 0 (j + 1) | None -> host)
-      else (match String.index_opt host ':' with Some j -> String.sub host 0 j | None -> host) in
-    if host = "" then None
-    else Some { u_scheme = scheme; u_host = host; u_hostname = hostname;
-                u_rest = String.sub after stop (String.length after - stop) }
-  | _ -> None
-
-(* A URL's scheme and authority as written. *)
-let site_of (p : url_parts) : string = p.u_scheme ^ "://" ^ p.u_host
-
-(* A Location against the URL it answered. *)
-let resolve_url (base : url_parts) (loc : string) : string =
-  if scheme_len loc > 0 then loc
-  else if String.length loc >= 2 && String.sub loc 0 2 = "//" then base.u_scheme ^ ":" ^ loc
-  else if String.length loc >= 1 && loc.[0] = '/' then site_of base ^ loc
-  else
-    let (path, _, _) = part_url base.u_rest in
-    (* A query alone keeps the whole path, as RFC 3986 resolves it. *)
-    let kept = if String.starts_with ~prefix:"?" loc then String.length path
-      else match String.rindex_opt path '/' with Some i -> i + 1 | None -> 0 in
-    site_of base ^ (if kept = 0 then "/" else String.sub path 0 kept) ^ loc
-
 (* The shortest decimal that reads back as a positive double: its digits as a
  * whole number, and the power of ten that scales them. Where the nearest of p
  * digits misses a power of two, the decimal above it can still read back. *)

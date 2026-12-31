@@ -24,11 +24,11 @@ import {
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, REQUIRED_OPTIONS,
   offFeature, generateFiles, withoutGoColumns,
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
-  bundledLanguage, largeModel, wideModel, WIDE_WIDTHS, TS_CONFIG_LITERAL, AUTH_REQUIRED, featureOptionRows, apiSource,
+  bundledLanguage, largeModel, wideModel, WIDE_WIDTHS, TS_CONFIG_LITERAL, AUTH_REQUIRED, featureOptionRows,
 } from './generateharness'
 import { PAYCONEX_SECURITY } from './hmacvectors'
 import { supersededPaths } from '../dist/action/doctor.js'
-import { CODEC_MODEL, FILE_ALONE_MODEL, INDIRECT_MODEL, SESSION_MODEL } from './codeccases'
+import { CODEC_MODEL, FILE_ALONE_MODEL, SESSION_MODEL } from './codeccases'
 import { optionUtility } from './featureharness'
 import { test } from './testpart'
 
@@ -621,48 +621,6 @@ describe('generate', () => {
     const js = await generate(['js'], undefined, CODEC_MODEL)
     ok(js['js/src/entity/EpisodeEntity.js'].includes('@param {"audio"} slot'),
       'js: the episode entity has no audio slot')
-  })
-
-
-  // Anywhere else the operation that hands a link out is one as any other, and nothing
-  // is said of a file.
-  test('a link to a file makes a slot in a target that moves a file by one, and in no other', async () => {
-    const model = INDIRECT_MODEL + '\nmain: kit: feature: binary: plugin: indirect: active: true'
-    const features = ['test', 'log', 'binary']
-    const moving = Object.keys(makeModel(['ts'], undefined, model, features).main[KIT].feature.binary.plugin.indirect.def)
-    const leaks: string[] = []
-    for (const target of sdkTargets()) {
-      const files = filesFor(await generate([target], undefined, model, undefined, features), target)
-      leaks.push(...files.filter(([path, text]) => !PLACEHOLDER_PINNED.some((re) => re.test(path)) &&
-        /ProjectName|PROJECTNAME|projectname|PROJECTUSERAGENT|SDKREL|RELEASETAG/.test(text)).map(([path]) => path))
-      const said = files.filter(([path]) => path.endsWith('.md')).map(([, text]) => text).join('\n')
-      deepStrictEqual({
-        source: files.some(([path]) => path.includes('/indirect/')), slots: /, by a link \|/.test(said),
-        words: /`indirect`|link to a file|binary\.link/.test(said),
-      }, Object.fromEntries(['source', 'slots', 'words'].map((name) => [name, moving.includes(target)])), target)
-    }
-    deepStrictEqual(leaks, [], 'files generated over links leak a placeholder')
-
-    const { 'ts/src/entity/ClipEntity.ts': ts } = await generate(['ts'], undefined, INDIRECT_MODEL)
-    ok(ts.includes('binary(slot: "audio" | "cover" | "export" | "poster" | "preview")'), 'ts: the clip has other slots')
-    const { 'js/src/entity/ClipEntity.js': js } = await generate(['js'], undefined, INDIRECT_MODEL)
-    ok(js.includes('@param {"audio" | "cover" | "export" | "poster" | "preview"} slot'), 'js: the clip has other slots')
-  })
-
-
-  // The fixture has no operation that takes a form.
-  test('a link that takes its file in a form brings the encoder of one, where a target moves a file by a link', async () => {
-    const formless = INDIRECT_MODEL.replace(', fields: "upload.fields"', '').replace(', file: "content"', '')
-    const encodes = async (target: string, model: string) => {
-      const files = await generate([target], undefined, model)
-      const at = target + '/src/utility/codec/'
-      return [files[at + 'index.' + target].includes('multipart: encodeMultipart'), null != files[at + 'MultipartCodec.' + target]]
-    }
-    for (const target of ['ts', 'js']) {
-      deepStrictEqual([await encodes(target, INDIRECT_MODEL), await encodes(target, formless)],
-        [[true, true], [false, false]], target)
-    }
-    ok(!Object.keys(await generate(['py'], undefined, INDIRECT_MODEL)).some((path) => /multipart/i.test(path)))
   })
 
 
@@ -2718,85 +2676,6 @@ main: kit: feature: station: {
       }
     }
     deepStrictEqual(gaps, [])
-  })
-
-
-  // Test mode takes a file only for a record that is there, so a smoke create
-  // that sends the entity's own file would end in a 404.
-  test('clojure, elixir: no smoke create for an entity whose create sends its own file', async () => {
-    const out = await generate(['clojure', 'elixir'], undefined, CODEC_MODEL + `
-main: kit: entity: artwork: op: create: {
-  name: "create"
-  points: [ {
-    g: {}, m: "POST", o: "/artwork", s: [{ lit: "artwork" }]
-    rb: { kind: "raw", media: "image/png", binary: true }
-    t: { req: "\`reqdata\`", res: "\`body\`" }
-  } ]
-}
-`)
-    const smoked: Record<string, (entity: string) => boolean> = {
-      clojure: (entity) => out['clojure/test/sdk/gentest.clj'].includes('"gen-smoke-' + entity + '"'),
-      elixir: (entity) => out['elixir/test/' + entity + '_entity_test.exs'].includes('create then read back'),
-    }
-    for (const [target, has] of Object.entries(smoked)) {
-      deepStrictEqual(['episode', 'artwork'].map(has), [true, false], target)
-    }
-  })
-
-
-  // Test mode keeps a file under a record that is there, found by its parents
-  // too. A create that sends a file makes none, and a read that names none
-  // answers from the first by key, which can be the one the flow has just made.
-  test('a file flow finds the records its files are kept under, in every target that writes one', async () => {
-    const targets = allTargets().filter((t) => !NON_SDK_TARGETS.includes(t))
-    const tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-fileflow-'))
-    let source = ''
-    try {
-      source = await apiSource(tmp, { dir: 'fileload', file: 'archive.json', slug: 'archive' })
-    }
-    finally {
-      Fs.rmSync(tmp, { recursive: true, force: true })
-    }
-    const out = await generateFiles(
-      makeModel(targets, undefined, undefined, undefined, undefined, source), makeRoot())
-    const written = (target: string, flow: string) => filesFor(out, target)
-      .map(([, text]) => text).filter((text) => text.includes(flow)).join('\n')
-
-    const held: [string, RegExp][] = [
-      ['FileReportFlow', /"entity".*"report01"/],
-      ['FilePaperFlow', /"entity".*"paper01".*"box01".*"room01"/],
-    ]
-    for (const target of ['c', 'cpp', 'ocaml']) {
-      for (const [flow, record] of held) {
-        ok(record.test(written(target, flow)), target + ': ' + flow + ' has no record to keep its file under')
-      }
-    }
-
-    // How each flow keeps the id of a record it made, and what a read without an id is given.
-    const seeded: Record<string, [string, string]> = {
-      ts: ['own.push(record.id)', 'existing.scroll ?? {}), ...own]'],
-      js: ['own.push(record.id)', 'existing.scroll ?? {}), ...own]'],
-      go: ['own = append(own, fmt.Sprint(record["id"]))', '"existing.scroll")), own...)'],
-      py: ['own.append(record.get("id"))', '"existing.scroll")), *own]'],
-      php: ['$own[] = $record["id"] ?? null;', '"existing.scroll")) ?? []), ...$own]'],
-      rb: ['own << record["id"]', '"existing.scroll")) + own'],
-      perl: ['push @own, $record->{id};', '$existing : {} }, @own);'],
-      lua: ['own[#own + 1] = record.id', 'for _, id in ipairs(own) do ids[#ids + 1] = id end'],
-      java: ['own.add(record.get("id"));', '"scroll", null, own, "export");'],
-      kotlin: ['own.add(record["id"])', '"scroll", null, own, "export")'],
-      scala: ['own = own :+ record.get("id")', '"existing.scroll")).toArray.toSeq ++ own'],
-      csharp: ['own.Add(StructUtils.GetProp(record, "id"));', '"existing.scroll")), .. own]'],
-      clojure: ['(swap! own conj (vs/getprop record "id"))', '"existing.scroll")) @own)'],
-      elixir: ['S.setprop(own, S.size(own), S.getprop(record, "id"))', 'S.keysof(existing) ++ H.elements(own)'],
-      rust: ['own.push(getp(&record, "id"));', 'held.extend(own.iter()'],
-      c: ['voxgig_list_push(voxgig_as_list(own), getp(record, "id"));', 'ff_seed("scroll", v_map(), own, "export")'],
-      cpp: ['own.as_list()->push_back(getp(record, "id"));', 'ff::seed("scroll", vmap(), own, "export")'],
-      ocaml: ['own := getp !record "id" :: !own;', '| None -> !own in'],
-    }
-    deepStrictEqual(targets.filter((t) => {
-      const flow = written(t, 'FileScrollFlow')
-      return !seeded[t]?.every((text) => flow.includes(text))
-    }).sort(), ['swift', 'zig'])
   })
 
 
@@ -6298,7 +6177,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       'py: active vault group did not emit the hashicorp plugin import')
     ok(/"secrets": \[boru, hashicorp\],/.test(config!),
       'py: FEATURE_PLUGINS is missing the vault definitions:\n' +
-      (config!.match(/FEATURE_PLUGINS: dict\[str, list\] = \{[^}]*\}/) || ['(no FEATURE_PLUGINS)'])[0])
+      (config!.match(/FEATURE_PLUGINS = \{[^}]*\}/) || ['(no FEATURE_PLUGINS)'])[0])
 
     // The trim: an inactive group's vendored file is OUT, the active
     // group's and the group-less shared helper are IN.
@@ -6326,7 +6205,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     const plain = findFile(plainout, '_sdk/config.py')
     ok(!/voxgig_sekreto\.plugins/.test(plain!),
       'py: an inactive model still emitted plugin imports')
-    ok(/FEATURE_PLUGINS: dict\[str, list\] = \{\n\}/.test(plain!),
+    ok(/FEATURE_PLUGINS = \{\n\}/.test(plain!),
       'py: an inactive model must emit an EMPTY FEATURE_PLUGINS map')
   })
 

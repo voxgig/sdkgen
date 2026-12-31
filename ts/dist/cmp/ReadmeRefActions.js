@@ -9,7 +9,6 @@ const doctext_1 = require("../helpers/doctext");
 const media_1 = require("../helpers/media");
 const opShape_1 = require("../helpers/opShape");
 const targetLanguage_1 = require("../helpers/targetLanguage");
-const ReadmeFiles_1 = require("./ReadmeFiles");
 // An entity's actions, inside its REFERENCE entry, with a call of one. `call` writes that
 // call in the target's words, from its operation and its arguments: each has a name, a type
 // and the `text` that a value of a text type holds. `words`, where given, gives those of an
@@ -44,10 +43,10 @@ which ones are required.` : ''}
 `);
     }
     // Shown is the action that a call can give the most of: a file counts against it most, then
-    // needs left to the definition, then one of an unknown type.
+    // needs left to the definition, then one of an unknown type. A whole file is shown by its slot.
     const lacks = (use) => (null == use.file ? 0 : 4) + (null == use.body ? 0 : 2) +
         (use.needs.some((it) => 'ANY' === (0, canonType_1.canonScalarKey)(it.type)) ? 1 : 0);
-    const shown = (0, opShape_1.namedActions)(entity).sort((a, b) => lacks(a) - lacks(b))[0];
+    const shown = uses.filter((use) => 'whole' !== use.file).sort((a, b) => lacks(a) - lacks(b))[0];
     if (null != shown) {
         const args = shown.needs.map((it) => ({ name: it.name, type: it.type, text: 'example_' + it.name.replace(/^\$/, '') }));
         (0, jostraca_1.Content)(`
@@ -59,17 +58,11 @@ ${call(shown.op, [{ name: '$action', type: '`$STRING`', text: shown.action }, ..
 \`\`\`
 `);
     }
-    const files = (0, codec_1.atTier)(target, 'encoded');
-    const slots = !files ? [] :
-        (0, opShape_1.entitySlots)(entity).filter((slot) => '' !== slot.action).map((slot) => `\`${slot.action}\``);
-    const { links = [] } = (0, ReadmeFiles_1.fileMethods)(ctx$.model, target);
-    const linking = (!files ? [] : (0, opShape_1.entitySlots)(entity, { links })).flatMap((slot) => links.filter((way) => (0, ReadmeFiles_1.byLink)(slot, way) && '' !== slot.link[way].action)
-        .map((way) => ({ way, slot: slot.name, action: slot.link[way].action })));
+    const slots = (0, codec_1.atTier)(target, 'encoded') ?
+        (0, opShape_1.entitySlots)(entity).filter((slot) => '' !== slot.action).map((slot) => `\`${slot.action}\``) : [];
     (0, jostraca_1.Content)(`${0 === slots.length ? '' : `
 To move the file of ${slots.join(' or ')}, use the slot of its name: see Files below.
-`}${linking.map(({ way, slot, action }) => `
-${(0, doctext_1.codeCell)(action)} answers with a link to a file. To ${way} the file, use the entity's ${'' === slot ? 'unnamed slot' : `slot ${(0, doctext_1.codeCell)(slot)}`}: see Files below.
-`).join('')}
+`}
 ${notes.join('')}The API definition gives the type of each argument and says what else an action
 takes. An action's answer need not be a record of this entity.
 

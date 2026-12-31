@@ -700,33 +700,35 @@ let write_cases (s : slot) =
 
 let multipart_cases (s : slot) =
   let label = s.s_entity ^ "." ^ s.s_op ^ (match action s.s_point with "" -> "" | a -> ":" ^ a) in
-  let fieldname = match getp (getp s.s_point "body") "fields" with
-    | List r -> (match List.find_opt (fun f -> getp f "binary" = Bool true) !r with
-        | Some f -> get_str_d f "name" "" | None -> "")
-    | _ -> "" in
-  let content = "part\000\255" ^ label in
-  [(label ^ ": a multipart body carries its file part", fun () ->
-       let cl = client () in
-       let src =
-         if has "fs" then begin
-           let path = Filename.concat (tmpdir ()) "part.bin" in
-           write_file path content;
-           Sdk_binary.path cl ~type_:"application/octet-stream" path
-         end
-         else if has "stream" then
-           let q = ref [content] in
-           Sdk_binary.stream cl ~name:"part.bin" (fun () -> match !q with [] -> None | c :: r -> q := r; Some c)
-         else Sdk_binary.bytes ~name:"part.bin" content in
-       let ent = match Sdk_client.entity cl s.s_entity Noval with Some e -> e | None -> raise (Check "entity") in
-       let data = jo (params s.s_point @ select s.s_point) in
-       let sources = [(fieldname, src)] in
-       ignore (match s.s_op with
-           | "create" -> ent.e_create ~sources data Noval
-           | "patch" -> ent.e_patch ~sources data Noval
-           | _ -> ent.e_update ~sources data Noval);
-       let body = (first_arrival ()).a_body in
-       check "filename" (contains body "filename=\"part.bin\"");
-       check "content" (contains body content))]
+  if not (has "fs" || has "stream") then []
+  else begin
+    let fieldname = match getp (getp s.s_point "body") "fields" with
+      | List r -> (match List.find_opt (fun f -> getp f "binary" = Bool true) !r with
+          | Some f -> get_str_d f "name" "" | None -> "")
+      | _ -> "" in
+    let content = "part\000\255" ^ label in
+    [(label ^ ": a multipart body streams its file part", fun () ->
+         let cl = client () in
+         let src =
+           if has "fs" then begin
+             let path = Filename.concat (tmpdir ()) "part.bin" in
+             write_file path content;
+             Sdk_binary.path cl ~type_:"application/octet-stream" path
+           end
+           else
+             let q = ref [content] in
+             Sdk_binary.stream cl ~name:"part.bin" (fun () -> match !q with [] -> None | c :: r -> q := r; Some c) in
+         let ent = match Sdk_client.entity cl s.s_entity Noval with Some e -> e | None -> raise (Check "entity") in
+         let data = jo (params s.s_point @ select s.s_point) in
+         let sources = [(fieldname, src)] in
+         ignore (match s.s_op with
+             | "create" -> ent.e_create ~sources data Noval
+             | "patch" -> ent.e_patch ~sources data Noval
+             | _ -> ent.e_update ~sources data Noval);
+         let body = (first_arrival ()).a_body in
+         check "filename" (contains body "filename=\"part.bin\"");
+         check "content" (contains body content))]
+  end
 
 (* The digest plugin's hashes against the published FIPS 180 vectors. *)
 let vector_cases () =
@@ -917,50 +919,6 @@ let store_client (reads : slot list) =
   test_client (jo [("entity", records); ("binary", seeds)])
     (jo [("feature", jo [("binary", jo [("active", Bool true)])])])
 
-(* What a call answers on a thread of its own, within 20 seconds. A source's
- * request goes there as a pipe's writer makes it. *)
-let apart (call : unit -> 'a) : 'a =
-  let made = Atomic.make None in
-  ignore (Thread.create (fun () -> Atomic.set made (Some (try Ok (call ()) with e -> Error e))) ());
-  let until = Unix.gettimeofday () +. 20. in
-  let rec wait () = match Atomic.get made with
-    | Some (Ok answer) -> answer
-    | Some (Error e) -> raise e
-    | None ->
-      check "the call did not return" (Unix.gettimeofday () < until);
-      Thread.delay 0.005;
-      wait () in
-  wait ()
-
-(* A reader over chunks that are each made as they are asked for. *)
-let made_of (chunks : (unit -> string) list) : unit -> string option =
-  let left = ref chunks in
-  fun () -> match !left with [] -> None | c :: rest -> left := rest; Some (c ())
-
-let store_part_case (s : slot) =
-  let field = match getp (getp s.s_point "body") "fields" with
-    | List r -> (match List.find_opt (fun f -> getp f "binary" = Bool true) !r with
-        | Some f -> get_str_d f "name" "" | None -> "")
-    | _ -> "" in
-  ("store " ^ s.s_entity ^ "." ^ s.s_op ^ ": a file part whose source writes with the same client is stored whole",
-   fun () ->
-     let cl = test_client (jo [("entity", jo [(s.s_entity, jo [("p1", jo (params s.s_point))])])])
-         (jo [("feature", jo [("binary", jo [("active", Bool true)])])]) in
-     let write chunks =
-       let ent = match Sdk_client.entity cl s.s_entity Noval with Some e -> e | None -> raise (Check "entity") in
-       let data = jo (params s.s_point @ select s.s_point) in
-       let sources = [(field, Sdk_binary.stream cl ~name:"part.bin" (made_of chunks))] in
-       match s.s_op with
-       | "create" -> ent.e_create ~sources data Noval
-       | "patch" -> ent.e_patch ~sources data Noval
-       | _ -> ent.e_update ~sources data Noval in
-     let ent = apart (fun () -> write [(fun () -> "whole ");
-                                       (fun () -> ignore (apart (fun () -> write [(fun () -> "other")])); "part")]) in
-     let id = vstring (getp (ent.e_data_get ()) "id") in
-     let store = Sdk_features.test_slots cl in
-     check ("the part's size: " ^ jsonify store)
-       (getp (getp (getp (getp store s.s_entity) id) field) "size" = Num 10.))
-
 let store_cases (reads : slot list) (writes : slot list) =
   let out = ref [] in
   let add name run = out := !out @ [(name, run)] in
@@ -1044,14 +1002,7 @@ let store_cases (reads : slot list) (writes : slot list) =
               let (_, h) = handle cl w and (_, rh) = handle cl r in
               let q = ref ["two "; "chunks"] in
               ignore (h.bh_put (Sdk_binary.stream cl (fun () -> match !q with [] -> None | c :: t -> q := t; Some c)));
-              check_eq "read back" (rh.bh_bytes ()) "two chunks");
-        if has "stream" then
-          add (label ^ ": a put of a source that reads from the same client is read back whole") (fun () ->
-              let cl = store_client reads in
-              let (_, h) = handle cl w and (_, rh) = handle cl r in
-              let copied = made_of [(fun () -> apart (fun () -> rh.bh_bytes ())); (fun () -> " more")] in
-              ignore (apart (fun () -> h.bh_put (Sdk_binary.stream cl copied)));
-              check_eq "read back" (rh.bh_bytes ()) (seed_of r.s_slot ^ " more")))
+              check_eq "read back" (rh.bh_bytes ()) "two chunks"))
     writes;
   !out
 
@@ -1673,7 +1624,7 @@ let hardening_cases (r : slot option) (w : slot option) (m : slot option) =
 
   (match m with
    | None -> ()
-   | Some m ->
+   | Some m when has "fs" || has "stream" ->
      add "H21: a multipart create answered 302 is refused; a 303 is followed" (fun () ->
          let cl = sclient () in
          let ent = match Sdk_client.entity cl m.s_entity Noval with Some e -> e | None -> raise (Check "entity") in
@@ -1703,7 +1654,8 @@ let hardening_cases (r : slot option) (w : slot option) (m : slot option) =
                      if n = 1 then reply ~status:303 ~headers:[("location", "/moved")] "" [] else record_reply ());
          ignore (send ());
          check "followed" (!calls = 2);
-         check "as a GET" (get_str_d (snd (List.nth !defs 1)) "method" "" = "GET")));
+         check "as a GET" (get_str_d (snd (List.nth !defs 1)) "method" "" = "GET"))
+   | Some _ -> ());
   !out
 
 let transport_cases (r : slot option) (w : slot option) (m : slot option) =
@@ -2853,15 +2805,13 @@ let resume_transport_cases (r : slot) =
          check "whole" (Sdk_sha2.digest "sha-256" (read_file file) = Sdk_sha2.digest "sha-256" whole))]
 
 (* H38, through the test feature's net: this SDK's netsim is not a model
-   feature, so the store's simulated network stands for it. A plain load that
-   answers JSON carries no transfer. *)
+   feature, so the store's simulated network stands for it. A record load of
+   an entity whose load answers JSON carries no transfer. *)
 let fault_transport_cases (r : slot) =
   let entities = getp (Sdk_config.make_config ()) "entity" in
-  let answers_json p =
-    is_nullish (getp (getp p "select") "$action") && getp (getp p "response") "kind" <> Str "raw" in
   let record = List.find_map (fun en ->
       match getp (getp (getp (getp entities en) "op") "load") "points" with
-      | List { contents = p :: _ } when answers_json p -> Some (en, p)
+      | List { contents = p :: _ } when getp (getp p "response") "kind" <> Str "raw" -> Some (en, p)
       | _ -> None) (List.sort compare (keysof entities)) in
   [("H38: a simulated body fault touches a transfer and nothing else", fun () ->
        let key = if r.s_slot = "" then "$body" else r.s_slot in
@@ -3043,26 +2993,6 @@ let session_client ?(opts = []) ?(sdk = []) (fetch : value) : sdk_client =
                         ("feature", jo [("binary", jo (("active", Bool true) :: opts))])] @ sdk))
 
 let chunked n = [("session", jo [("chunk", vint_of n)])]
-
-(* The server a session entity's operations declare, for a client without a base. *)
-let s_files = "http://files.test"
-
-(* A client on a config of its own, whose every operation of this entity
-   declares the server: the generated config is one for every client. *)
-let unbased (r : sref) : sdk_client =
-  let cl = session_client ~opts:[("session", jo [("chunk", Num 2000.); ("attempts", Num 1.)])]
-      ~sdk:[("base", Str "")] listener in
-  let root = match cl.cl_rootctx with Some root -> root | None -> raise (Check "a client without a context") in
-  let entities = getp root.c_config "entity" in
-  let own = clone (getp entities r.r_entity) in
-  List.iter (fun (_, op) ->
-      match getp op "points" with
-      | List points -> List.iter (fun point -> setp point "servers" (ja [jo [("url", Str s_files)]])) !points
-      | _ -> ())
-    (items_pairs (getp own "op"));
-  let placed map key v = jo (items_pairs map @ [(key, v)]) in
-  root.c_config <- placed root.c_config "entity" (placed entities r.r_entity own);
-  cl
 
 let entity_of (cl : sdk_client) (r : sref) : entity_obj =
   match Sdk_client.entity cl r.r_entity Noval with
@@ -3258,21 +3188,6 @@ let session_cases (refs : sref list) (write : slot option) : (string * (unit -> 
       ignore (send again (bytes_of (session_content 6)));
       let id = Option.value (List.assoc_opt "id" token.sk_match) ~default:"" in
       check "stored" ((Hashtbl.find s_kept id).k_bytes = session_content 6));
-
-  add "a token on the server its operations declare resumes there" (fun r ->
-      let ent = opened (unbased r) r in
-      s_fault := "drop";
-      ignore (refused (fun () -> send ent (bytes_of (session_content 27))));
-      let token = Sdk_binary.session_token_of ent in
-      (match token.sk_url with
-       | Some url -> check ("the token's URL: " ^ url) (String.starts_with ~prefix:(s_files ^ "/") url)
-       | None -> raise (Check "the token has no URL"));
-      let again = entity_of (unbased r) r in
-      ignore (send (Sdk_binary.session_resume again token) (bytes_of (session_content 27)));
-      check "stored" (stored ent = session_content 27);
-      check_eq "a token on another origin"
-        (code (fun () -> Sdk_binary.session_resume again { token with sk_url = Some (s_other ^ "/x") }))
-        "binary_resume_invalid");
 
   add "a token for another entity, or none, is refused" (fun r ->
       let ent = entity_of (session_client listener) r in
@@ -3705,8 +3620,7 @@ let () =
             @ List.concat_map multipart_cases multipart @ vector_cases ()
             @ List.concat_map join_cases write @ limit_cases () in
   if all = [] then print_endline "FAIL this SDK has a binary slot to drive: none was found";
-  let stored = store_cases read write
-               @ (if read <> [] && has "stream" then List.map store_part_case multipart else []) in
+  let stored = store_cases read write in
   if read <> [] && stored = [] then print_endline "FAIL this SDK has a slot to store: none was found";
   let sfailed = if read = [] then (lacking "store" no_read; 0) else snd (run_block "binary: store ran" stored) in
   let argued = List.concat_map argument_cases (read @ write) in

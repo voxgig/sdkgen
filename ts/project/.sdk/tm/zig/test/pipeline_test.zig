@@ -721,8 +721,8 @@ fn onePoint(kind: []const u8, style: []const u8, explode: Value) Value {
     return h.jo(&.{.{ "args", h.jo(&.{.{ kind, args }}) }});
 }
 
-// The path and the query of a request that sends a value in each.
-fn askedWith(id: Value, val: Value, point: Value) []const u8 {
+// The path and the query of a request that sends a value in both.
+fn askedWith(val: Value, point: Value) []const u8 {
     const client = sdk.test_sdk(vnull(), vnull());
     const utility = client.get_utility();
     const ctx = plCtx(client, utility, null);
@@ -730,7 +730,7 @@ fn askedWith(id: Value, val: Value, point: Value) []const u8 {
     ctx.spec = sdk.Spec.make(h.jo(&.{
         .{ "base", h.vstr("http://h") },
         .{ "path", h.vstr("/x/{id}") },
-        .{ "params", h.jo(&.{.{ "id", id }}) },
+        .{ "params", h.jo(&.{.{ "id", val }}) },
         .{ "query", h.jo(&.{.{ "q", val }}) },
     }));
     ctx.result = sdk.SdkResult.make(h.omap());
@@ -740,8 +740,7 @@ fn askedWith(id: Value, val: Value, point: Value) []const u8 {
 }
 
 fn askedQuery(val: Value, style: []const u8, explode: Value) []const u8 {
-    const asked = askedWith(h.vnum(1), val, onePoint("query", style, explode));
-    if (std.mem.eql(u8, asked, "1")) return "";
+    const asked = askedWith(val, onePoint("query", style, explode));
     const at = std.mem.indexOfScalar(u8, asked, '?') orelse return asked;
     return asked[at + 1 ..];
 }
@@ -771,7 +770,7 @@ test "pipeline sent: a list or a map inside another goes out as its JSON text" {
             try std.mem.join(h.A(), ",", path.items),
             try std.mem.join(h.A(), "&", pairs.items),
         });
-        try testing.expectEqualStrings(want, askedWith(val, val, vnull()));
+        try testing.expectEqualStrings(want, askedWith(val, vnull()));
 
         const ctx = plCtx(client, utility, null);
         ctx.point = onePoint("cookie", "form", vnull());
@@ -808,6 +807,9 @@ test "pipeline sent: under deepObject, a list of plain values in a map is its it
         .{ .val = "[500,1000]", .want = "500,1000" },
         .{ .val = "[\"Brand\",\"a, b\"]", .want = "Brand,a, b" },
         .{ .val = "[1,null,true]", .want = "1,true" },
+        .{ .val = "{\"b\":1}", .want = "{\"b\":1}" },
+        .{ .val = "[5,{\"b\":1}]", .want = "[5,{\"b\":1}]" },
+        .{ .val = "[[1],2]", .want = "[[1],2]" },
         .{ .val = "null", .want = "" },
     };
     for (cases) |case| {
@@ -817,108 +819,6 @@ test "pipeline sent: under deepObject, a list of plain values in a map is its it
     }
     for ([_][]const u8{ "{\"a\":[],\"z\":1}", "{\"a\":[null],\"z\":1}" }) |text| {
         try testing.expectEqualStrings("q%5Bz%5D=1", askedQuery(try jsonValue(text), "deepObject", vnull()));
-    }
-}
-
-fn bracketEdge(_: *sdk.Context) []const u8 {
-    return "edge";
-}
-
-// The body of a create whose one field, q, is declared so, or the error's code.
-fn bracketBody(kind: []const u8, field: Value, val: Value, sources: []const sdk.SourceEntry) []const u8 {
-    const client = sdk.test_sdk(vnull(), vnull());
-    const utility = client.get_utility();
-    utility.multipart_boundary = bracketEdge;
-    const ctx = plCtx(client, utility, null);
-    ctx.op = sdk.Operation.make(h.jo(&.{ .{ "name", h.vstr("create") }, .{ "input", h.vstr("data") } }));
-    h.setp(field, "name", h.vstr("q"));
-    h.setp(field, "style", h.vstr("deepObject"));
-    ctx.point = h.jo(&.{
-        .{ "transform", h.jo(&.{.{ "req", h.vstr("`reqdata`") }}) },
-        .{ "body", h.jo(&.{ .{ "kind", h.vstr(kind) }, .{ "fields", h.ja(&.{field}) } }) },
-    });
-    ctx.reqdata = h.jo(&.{.{ "q", val }});
-    ctx.passed = sources;
-    ctx.spec = reqSpec();
-    const body = sdk.utilmod.prepare_body_util(ctx) catch return ctx.pending_err.?.code;
-    return if (body == .string) body.string else "none";
-}
-
-// The pairs of a row as a query, a form or a multipart body writes them.
-fn bracketText(kind: []const u8, pairs: []const u8) ![]const u8 {
-    const parted = std.mem.eql(u8, kind, "multipart");
-    var out: std.ArrayList([]const u8) = .empty;
-    var it = std.mem.splitScalar(u8, pairs, '&');
-    while (it.next()) |pair| {
-        const at = std.mem.indexOfScalar(u8, pair, '=') orelse continue;
-        const lead = "--edge\r\nContent-Disposition: form-data; name=\"";
-        if (parted) {
-            try out.append(h.A(), try std.mem.concat(h.A(), u8, &.{ lead, pair[0..at], "\"\r\n\r\n", pair[at + 1 ..], "\r\n" }));
-        } else {
-            const text = try std.fmt.allocPrint(h.A(), "{s}={s}", .{ h.esc_url(pair[0..at]), h.esc_url(pair[at + 1 ..]) });
-            const form = std.mem.eql(u8, kind, "form");
-            try out.append(h.A(), if (form) try std.mem.replaceOwned(u8, h.A(), text, "%20", "+") else text);
-        }
-    }
-    const joined = try std.mem.join(h.A(), if (parted) "" else "&", out.items);
-    return if (parted) try std.mem.concat(h.A(), u8, &.{ joined, "--edge--\r\n" }) else joined;
-}
-
-test "pipeline sent: under deepObject, a list or a map goes out in brackets" {
-    // A value, the pairs of a form and of a multipart body, and a query's where they differ.
-    const cases = [_]struct { val: []const u8, sent: []const u8, asked: ?[]const u8 = null }{
-        .{ .val = "\"x y\"", .sent = "q=x y" },
-        .{ .val = "{\"b\":1,\"c d\":\"x y\"}", .sent = "q[b]=1&q[c d]=x y" },
-        .{ .val = "{\"b\":{\"d\":{\"e\":true},\"c\":2}}", .sent = "q[b][d][e]=true&q[b][c]=2" },
-        .{ .val = "[\"x y\",2,false]", .sent = "q[]=x y&q[]=2&q[]=false" },
-        .{ .val = "[{\"b\":\"p\",\"c\":2},{\"b\":\"r\"}]", .sent = "q[0][b]=p&q[0][c]=2&q[1][b]=r" },
-        .{ .val = "[1,{\"b\":2},\"c\"]", .sent = "q[0]=1&q[1][b]=2&q[2]=c" },
-        .{ .val = "[[1,2],[3]]", .sent = "q[0][]=1&q[0][]=2&q[1][]=3" },
-        .{ .val = "{\"b\":[1,\"x y\"]}", .sent = "q[b][]=1&q[b][]=x y", .asked = "q[b]=1,x y" },
-        .{ .val = "{\"b\":{\"c\":[1,2]}}", .sent = "q[b][c][]=1&q[b][c][]=2" },
-        .{
-            .val = "{\"b\":[{\"c\":1,\"d\":[2,3]},4]}",
-            .sent = "q[b][0][c]=1&q[b][0][d][]=2&q[b][0][d][]=3&q[b][1]=4",
-        },
-        .{ .val = "{\"b\":[[1],2]}", .sent = "q[b][0][]=1&q[b][1]=2" },
-        .{ .val = "[null,1]", .sent = "q[]=1" },
-        .{ .val = "[null,{\"b\":1,\"c\":null}]", .sent = "q[1][b]=1" },
-        .{ .val = "{\"b\":null,\"c\":{\"d\":null},\"e\":[null]}", .sent = "", .asked = "q[b]=" },
-        .{ .val = "{}", .sent = "" },
-        .{ .val = "[]", .sent = "" },
-        .{ .val = "{\"b\":{},\"c\":[],\"d\":[{}]}", .sent = "" },
-        .{ .val = "{\"b\":\"\",\"c\":[\"\"]}", .sent = "q[b]=&q[c][]=", .asked = "q[b]=&q[c]=" },
-        .{ .val = "{\"b\":2.50,\"c\":[{\"d\":9007199254740993}]}", .sent = "q[b]=2.5&q[c][0][d]=9007199254740993" },
-    };
-    for (cases) |case| {
-        errdefer std.debug.print("value {s}\n", .{case.val});
-        const val = try jsonValue(case.val);
-        for ([_]Value{ vnull(), h.vbool(false) }) |explode| {
-            const want = try bracketText("query", case.asked orelse case.sent);
-            try testing.expectEqualStrings(want, askedQuery(val, "deepObject", explode));
-        }
-        for ([_][]const u8{ "form", "multipart" }) |kind| {
-            const got = bracketBody(kind, h.omap(), val, &.{});
-            if (std.mem.eql(u8, got, "body_codec_missing")) continue;
-            try testing.expectEqualStrings(try bracketText(kind, case.sent), got);
-        }
-    }
-}
-
-test "pipeline sent: under deepObject, the files of a list are named in brackets" {
-    const one = sdk.SourceEntry{ .name = "q", .source = sdk.BinarySource.bytes("hi", null, null) };
-    for ([_][]const u8{ "form", "multipart" }) |kind| {
-        const lead: []const u8 = if (std.mem.eql(u8, kind, "form")) "" else "name=\"";
-        const end: []const u8 = if (std.mem.eql(u8, kind, "form")) "=" else "\"";
-        const single = try std.mem.concat(h.A(), u8, &.{ lead, "q", end });
-        const listed = try std.mem.concat(h.A(), u8, &.{ lead, if (0 == lead.len) "q%5B%5D" else "q[]", end });
-        const field = h.jo(&.{.{ "binary", h.vbool(true) }});
-        const list = h.jo(&.{ .{ "binary", h.vbool(true) }, .{ "list", h.vbool(true) } });
-        const alone = bracketBody(kind, field, vnull(), &.{one});
-        if (std.mem.eql(u8, alone, "body_codec_missing")) continue;
-        try testing.expectEqual(1, std.mem.count(u8, alone, single));
-        try testing.expectEqual(2, std.mem.count(u8, bracketBody(kind, field, vnull(), &.{ one, one }), listed));
-        try testing.expectEqual(1, std.mem.count(u8, bracketBody(kind, list, vnull(), &.{one}), listed));
     }
 }
 
@@ -1934,26 +1834,6 @@ fn expectRegistered(client: *sdk.SDK, value: []const u8) !void {
     try testing.expect(null == std.mem.indexOf(u8, cleaned, value));
 }
 
-// What an unauthorized answer says where the first set lacks these options, and
-// the feature that would place a credential for one of its schemes.
-fn unsetText(lacks: []const []const u8) ![]const u8 {
-    const last = lacks.len - 1;
-    const many = 0 < last;
-    const listed: []const u8 = if (many)
-        try std.fmt.allocPrint(h.A(), "{s} and {s}", .{ try std.mem.join(h.A(), ", ", lacks[0..last]), lacks[last] })
-    else
-        lacks[0];
-    const said = try std.fmt.allocPrint(h.A(), ": the {s} {s} not set", .{ listed, if (many) "options are" else "option is" });
-    for (fh.schemes_of(firstSet())) |scheme| {
-        const feature = h.get_str(scheme, "feature") orelse continue;
-        for (fh.slot_ids(scheme)) |id| {
-            if (!among(sdk.option.path(id), lacks)) continue;
-            return std.fmt.allocPrint(h.A(), "{s}{s} the {s} feature is not active", .{ said, if (many) ", and" else " and", feature });
-        }
-    }
-    return said;
-}
-
 // The keyless client's request answered 401, through the steps an operation
 // takes from its point to its response: the error names the options the
 // scheme takes that the client has not set, and only those. With auth
@@ -1976,14 +1856,14 @@ test "construction keyless 401" {
     const joined = try std.mem.join(h.A(), " and ", needs);
     const bare = "request: 401: Unauthorized";
     if (required.len == 0) {
-        const want: []const u8 = if (needs.len == 0) bare else try std.fmt.allocPrint(h.A(), "{s}{s}", .{ bare, try unsetText(needs) });
+        const want: []const u8 = if (needs.len == 0) bare else try std.fmt.allocPrint(h.A(), "{s}: the {s} {s} not set", .{ bare, joined, if (needs.len > 1) "options are" else "option is" });
         try testing.expectEqualStrings(want, try keylessAnswer(h.omap()));
         std.debug.print("keyless: 401 names {s}\n", .{if (needs.len == 0) "no option" else joined});
         if (needs.len > 1) {
             // Only the options the client has not set are named.
             const only = h.omap();
             for (needs[1..]) |name| sdk.option.place(only, fh.home_of(name), h.vstr("k1"));
-            const one = try std.fmt.allocPrint(h.A(), "{s}{s}", .{ bare, try unsetText(needs[0..1]) });
+            const one = try std.fmt.allocPrint(h.A(), "{s}: the {s} option is not set", .{ bare, needs[0] });
             try testing.expectEqualStrings(one, try keylessAnswer(only));
             std.debug.print("keyless: 401 with {s} set names {s}\n", .{ try std.mem.join(h.A(), " and ", needs[1..]), needs[0] });
         }
@@ -2417,15 +2297,9 @@ fn placesEach(set: Value) bool {
     return true;
 }
 
-// Whether another scheme of a set sends under the name of the one at this index.
-fn sharesPlace(schemes: []const Value, at: usize) bool {
-    const one = schemes[at .. at + 1];
-    return fh.shares_name(one, schemes[0..at]) or fh.shares_name(one, schemes[at + 1 ..]);
-}
-
 // With no feature placing it, each scheme of a set of several sends its own
 // options where the API declares it, whether the set is named or chosen by
-// its values. Of schemes that share a place the last one's credential is there.
+// its values.
 test "construction sets: a set of several schemes places each credential where its scheme declares it" {
     const gpa = testing.allocator;
     var several: std.ArrayList(Value) = .empty;
@@ -2452,8 +2326,7 @@ test "construction sets: a set of several schemes places each credential where i
         if (std.mem.eql(u8, setName(set), try chose(keys))) try ways.append(gpa, keys);
         for (ways.items) |options| {
             const wire = (try directly(quietly(options), &.{})).wire;
-            for (schemes, own, 0..) |scheme, pair, i| {
-                if (fh.shares_name(schemes[i .. i + 1], schemes[i + 1 ..])) continue;
+            for (schemes, own) |scheme, pair| {
                 var joined: [64]u8 = undefined;
                 var encoded: [128]u8 = undefined;
                 const value = if (std.mem.eql(u8, fh.kind_of(scheme), "basic"))
@@ -2477,7 +2350,7 @@ fn callerBeside(set: Value, scheme: Value, way: h.Pair, keys: Value) !Asked {
     return answer401(over(withScheme(keys, setName(set)), &.{way}), scheme, h.omap());
 }
 
-// In a set of several, what the caller sets stands in for the one scheme it names
+// In a set of several, what the caller sets stands in for the scheme it names
 // and goes out beside the credentials of the others. Under the first set's
 // name it gives way to another set, and goes out where that one sends nothing.
 test "construction sets: what a caller sets beside a set" {
@@ -2486,13 +2359,7 @@ test "construction sets: what a caller sets beside a set" {
     var others: std.ArrayList(Value) = .empty;
     for (fh.sets()) |set| {
         if (0 < setCredential(set).len or !placesEach(set)) continue;
-        const schemes = fh.schemes_of(set);
-        for (0..schemes.len) |i| {
-            if (1 < schemes.len and !sharesPlace(schemes, i)) {
-                try several.append(h.A(), set);
-                break;
-            }
-        }
+        if (1 < fh.schemes_of(set).len) try several.append(h.A(), set);
         if (0 < first.len and !fh.shares_name(first, fh.schemes_of(set))) try others.append(h.A(), set);
     }
     if (0 == several.items.len + others.items.len) return setSkip("no set of this SDK leaves a name for the caller to set");
@@ -2503,7 +2370,6 @@ test "construction sets: what a caller sets beside a set" {
     for (several.items) |set| {
         const schemes = fh.schemes_of(set);
         for (schemes, 0..) |scheme, i| {
-            if (sharesPlace(schemes, i)) continue;
             const keys = h.omap();
             for (schemes, 0..) |other, j| {
                 if (i == j) continue;
@@ -2537,7 +2403,7 @@ test "construction sets: what a caller sets beside a set" {
 }
 
 // A set whose scheme needs a feature that is off, the signer or the secrets
-// feature that refreshes a token the caller does not hold, constructs where the
+// feature that buys a token the caller does not hold, constructs where the
 // project does not require its credential, and an unauthorized answer names it.
 // What the caller sets under the scheme's name goes out in its place.
 test "construction sets: a 401 names the feature a set needs that is off" {

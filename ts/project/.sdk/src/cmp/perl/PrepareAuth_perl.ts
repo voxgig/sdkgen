@@ -275,7 +275,7 @@ $REGISTRY{prepare_auth} = sub {
     my $cred = $credential->($ctx, $scheme);
     if (!$present->($cred)) {
       push @lacking, $scheme;
-      # A token is refreshed by the secrets feature where the caller holds none.
+      # A token is bought by the secrets feature where the caller holds none.
       $feature //= 'secrets' if 'secrets' eq ($scheme->{feature} // '');
       next;
     }

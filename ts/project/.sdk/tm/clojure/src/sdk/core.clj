@@ -230,9 +230,6 @@
 ;; Every option is read through the table make-options builds: see option.clj.
 (load "option")
 
-;; The API's origins, and the bare request sent to any other: see origin.clj.
-(load "origin")
-
 ;; ---------------------------------------------------------------------------
 ;; Utility object: an atom wrapping a map of pipeline functions plus :struct,
 ;; :custom and the swappable :fetcher. Sibling functions are always looked up
@@ -2010,13 +2007,6 @@
                                (declared-args point kind)))
                        ["query" "header" "cookie"])))))
 
-;; Whether the call gives what another point asks for beyond all this one does.
-(defn- point-outdone? [ctx reqselector point]
-  (let [others (vs/getprop (vs/getprop point "select") "unless")]
-    (boolean (and (vs/islist others)
-                  (some (fn [names] (every? #(point-has? ctx reqselector nil point (str %)) (vec names)))
-                        (vec others))))))
-
 ;; How many of a point's path parameters the call's own argument names, under
 ;; the parameter's name or the point's alias for it.
 (defn- point-named [reqselector point]
@@ -2100,7 +2090,7 @@
                       (let [ra (vs/getprop reqselector "$action")
                             sa (vs/getprop select-def "$action")]
                         (when (not= ra sa) (reset! found false))))
-                    (and @found (not (point-outdone? ctx reqselector p)))))
+                    @found))
                 ;; How many path segments a point has, and whether its path
                 ;; ends in a parameter. A record route ends in the record's
                 ;; identifier (/boards/{id}); a cross-reference that also
@@ -2197,25 +2187,6 @@
 
 (declare finish-spec)
 
-;; An operation that declares servers goes to the first, unless the caller
-;; gave a base; any other goes to the client's base. Returns [base err].
-(defn- spec-base [ctx]
-  (let [servers (vs/getprop (oget ctx :point) "servers")
-        server (when (vs/islist servers) (first servers))
-        given (vs/getprop (option ctx (DERIVED "server")) "base")]
-    (if (or (nil? server) (not (false? given)))
-      [(option ctx (OPTION "base")) nil]
-      (let [{:keys [url missing]} (server-url ctx server)
-            template (vs/getprop server "template")]
-        (if (empty? missing)
-          [url nil]
-          [nil (ctx-error ctx "server_var_required"
-                          (str "The server variable '" (first missing) "' is required: operation \""
-                               (if-let [op (oget ctx :op)] (op-name op) "_") "\" is sent to "
-                               (if (and (string? template) (not= "" template)) template (vs/getprop server "url"))
-                               ", which has no default for it. Pass it in the SDK option "
-                               (:path (OPTION "server.variable")) "."))])))))
-
 (defn u-make-spec
   "Builds the request spec. ctx: the context atom. Returns [spec err], spec
   a spec atom."
@@ -2230,24 +2201,19 @@
     (let [point (oget ctx :point)
           ;; A hook may have set these, as persistent maps too.
           _ (doseq [part [:reqdata :reqmatch]] (oset! ctx part (plain-map (oget ctx part))))
-          [base refused] (spec-base ctx)
-          base (or base "")
+          base (or (option ctx (OPTION "base")) "")
           prefix (or (option ctx (OPTION "path.prefix")) "")
           suffix (or (option ctx (OPTION "path.suffix")) "")
           parts (let [p (when point (vs/getprop point "parts"))] (if (vs/islist p) p (vs/jt)))
           spec (make-spec (vs/jm "base" base "prefix" prefix "parts" parts "suffix" suffix "step" "start"))]
-      (when-not refused
-        (oset! ctx :spec spec)
-        (oset! spec :method (ucall ctx :prepare-method)))
+      (oset! ctx :spec spec)
+      (oset! spec :method (ucall ctx :prepare-method))
       (let [allow-method (option ctx (OPTION "allow.method"))]
-        (cond
-          refused [nil refused]
-          (not (allows (option ctx (DERIVED "allowmethod")) (oget spec :method)))
+        (if (not (allows (option ctx (DERIVED "allowmethod")) (oget spec :method)))
           [nil (ctx-error ctx "spec_method_allow"
                           (str "Method \"" (oget spec :method) "\" not allowed by SDK option "
                                (:path (OPTION "allow.method")) " value: \""
                                (listed allow-method) "\""))]
-          :else
           (do
             (oset! spec :params (ucall ctx :prepare-params))
             (oset! spec :query (ucall ctx :prepare-query))
@@ -2309,30 +2275,22 @@
   (when-let [sent (seq (plain/simple-items v))]
     (str/join "," (map #(vs/escurl (plain/wire-text %)) sent))))
 
-;; A whole . or .. in the route is a dot segment, which moves the request to
-;; another one: the first such [key value], or nil.
-(defn- dot-param [url params]
+;; A whole . or .. is a dot segment, which moves the request to another
+;; route: the first such [key value], or nil.
+(defn- dot-param [params]
   (some (fn [item]
           (let [k (vs/getprop item 0) s (param-text (vs/getprop item 1))]
-            (when (and (string? k) (contains? #{"." ".."} s) (str/includes? url (str "{" k "}"))) [k s])))
+            (when (and (string? k) (contains? #{"." ".."} s)) [k s])))
         (or (vs/items params) [])))
 
 (def ^:private query-delimiter
   {"spaceDelimited" "%20" "pipeDelimited" "%7C" "tabDelimited" "%09"})
 
-;; What a name of a deepObject's map holds: a list of plain values is one text,
-;; with commas, and a nil an empty one.
-(defn- deep-held [v]
-  (cond
-    (nil? v) ""
-    (plain/flat? v) (when-let [sent (seq (plain/simple-items v))] (str/join "," (map plain/wire-text sent)))
-    :else v))
-
 ;; A query value as its parameter's style and explode send it, where OpenAPI's
-;; default is form and exploded. An empty list or map sends nothing.
+;; default is form and exploded. An empty list or map sends nothing. A list in a
+;; deepObject's map goes out as its items, unless one of them is a list or a map.
 (defn- query-pairs [point k v]
-  (let [esc (fn [x] (if (nil? x) "" (vs/escurl (plain/wire-text x))))
-        bracketed (fn [at held] (for [[at item] (binary/deep-pairs at held)] (str (vs/escurl at) "=" (esc item))))]
+  (let [esc (fn [x] (if (nil? x) "" (vs/escurl (plain/wire-text x))))]
     (if-not (or (vs/islist v) (vs/ismap v))
       [(str (vs/escurl k) "=" (esc v))]
       (let [arg (query-arg point k)
@@ -2340,8 +2298,11 @@
             explode (let [e (vs/getprop arg "explode")] (if (boolean? e) e (= "form" style)))
             entries (map (fn [item] [(vs/getprop item 0) (vs/getprop item 1)]) (or (vs/items v) []))]
         (cond
-          (and (vs/islist v) (= "deepObject" style)) (vec (bracketed k v))
-          (= "deepObject" style) (vec (mapcat (fn [[ik iv]] (bracketed (str k "[" ik "]") (deep-held iv))) entries))
+          (and (vs/ismap v) (= "deepObject" style))
+          (vec (for [[ik iv] entries
+                     :let [held (if (plain/flat? iv) (plain/simple-items iv) [iv])]
+                     :when (seq held)]
+                 (str (vs/escurl (str k "[" ik "]")) "=" (str/join "%2C" (map esc held)))))
           explode
           (vec (for [[ik iv] entries] (str (vs/escurl (if (vs/islist v) k ik)) "=" (esc iv))))
           :else
@@ -2371,18 +2332,13 @@
             url (atom (if (oget spec :followed)
                         (str (oget spec :base) "/"
                              (str/replace-first route (if (= "" (oget spec :base)) #"^/+" #"^/") ""))
-                        ;; join keeps the // of a scheme only in the first part, empty or not,
-                        ;; so an empty base goes last.
-                        (vs/join (apply vs/jt (sort-by empty? [(oget spec :base) (oget spec :prefix)
-                                                               route (oget spec :suffix)]))
-                                 "/" true)))
+                        (vs/join (vs/jt (oget spec :base) (oget spec :prefix) route (oget spec :suffix)) "/" true)))
             handled (through-handle? ctx)
             resmatch (java.util.LinkedHashMap. ^java.util.Map (if handled (oget ctx :match) {}))
             ;; Sent with the request, never recorded as the entity's match.
             authquery (set (oget spec :authquery []))
             point (oget ctx :point)
-            orig (when (and point (not (oget spec :followed))) (vs/getprop point "orig"))
-            dotted (atom nil)]
+            orig (when (and point (not (oget spec :followed))) (vs/getprop point "orig"))]
         ;; A route ending in a slash keeps it, as defined or as passed to direct(), for
         ;; Django, and a host with no path takes /, or luasocket reads a query as the host.
         ;; A followed link keeps its own ending, whatever the route's.
@@ -2394,7 +2350,6 @@
         (let [authority (str/index-of @url "://")]
           (when (and authority (pos? authority) (not (re-find #"[/?#]" (subs @url (+ authority 3)))))
             (swap! url str "/")))
-        (reset! dotted (dot-param @url (oget spec :params)))
         (doseq [item (or (vs/items (oget spec :params)) [])]
           (let [k (vs/getprop item 0) v (vs/getprop item 1) encoded (param-text v)]
             (when (and (some? encoded) (string? k))
@@ -2405,7 +2360,7 @@
         ;; A placeholder left in the route would send the request to the wrong
         ;; route. The base's own placeholders are server variables, resolved
         ;; with the options.
-        (if-let [[dk dv] @dotted]
+        (if-let [[dk dv] (dot-param (oget spec :params))]
           ["" (ctx-error ctx "url_param_invalid" (str "URL path parameter " dk " cannot be \"" dv "\"."))]
           (if-let [unfilled (let [base (str/replace (str (or (oget spec :base) "")) #"/+$" "")]
                               (seq (re-seq #"\{[^{}/]+\}"
@@ -2420,8 +2375,7 @@
                 (doseq [item (or (vs/items (oget spec :query)) [])]
                   (let [k (vs/getprop item 0) v (vs/getprop item 1)]
                     (when (and (some? v) (string? k))
-                      ;; A name that a followed link repeats goes out as the link has it.
-                      (doseq [pair (query-pairs (when-not (oget spec :followed) point) k v)]
+                      (doseq [pair (query-pairs point k v)]
                         (reset! url (str @url @qsep pair))
                         (reset! qsep "&"))
                       (when-not (or handled (contains? authquery k))
@@ -3332,7 +3286,7 @@
 ;; A Location an answer gives on another origin than the request's names a
 ;; resource there, such as an upload session: a capability from the moment
 ;; the answer arrives, before any hook sees it.
-(declare uri-origin resolve-location)
+(declare origin-of resolve-location)
 
 (defn transfer-register-location [ctx requested response]
   (let [location (header (vs/getprop response "headers") "location")]
@@ -3340,7 +3294,7 @@
       (try
         (let [from (URI/create (str requested))
               to (resolve-location from location)]
-          (when (not= (uri-origin to) (uri-origin from))
+          (when (not= (origin-of to) (origin-of from))
             (transfer-register-capability ctx (str to))))
         (catch Exception _ nil)))))
 
@@ -3685,8 +3639,7 @@
               (when (= (lower (str k)) "user-agent") (reset! has-ua true))
               (.setHeader builder (str k) (plain/header-text k v)))))
         ;; The default User-Agent is recorded with the headers the request sent.
-        ;; A bare request goes without it.
-        (when-not (or @has-ua (bare? fetchdef))
+        (when-not @has-ua
           (let [ua "PROJECTUSERAGENT"]
             (.setHeader builder "User-Agent" ua)
             (vs/setprop headers "user-agent" ua)))
@@ -3707,13 +3660,13 @@
           (cond
             (sdk-error? resp) [nil resp]
             (and reading (<= 200 (.statusCode ^java.net.http.HttpResponse resp) 299))
-            (streamed-answer fullurl (if clock
+            (streamed-answer (if clock
                                (transfer-idle-stream ctx (.body ^java.net.http.HttpResponse resp)
                                                      (:idle (:limits clock)) clock (vs/getprop fetchdef "signal"))
                                (.body ^java.net.http.HttpResponse resp))
                              resp)
             :else
-            (whole-answer fullurl resp (if reading (.readAllBytes ^java.io.InputStream (.body ^java.net.http.HttpResponse resp))
+            (whole-answer resp (if reading (.readAllBytes ^java.io.InputStream (.body ^java.net.http.HttpResponse resp))
                                    (.body ^java.net.http.HttpResponse resp))))))
       ;; A request that got no answer fails the operation.
       (catch Throwable e
@@ -3742,9 +3695,9 @@
 
 ;; A file's 2xx body as the caller takes it: the response's InputStream,
 ;; closed to release the connection unread.
-(defn- streamed-answer [url ^java.io.InputStream in resp]
+(defn- streamed-answer [^java.io.InputStream in resp]
   (do
-    [(vs/jm "url" url "status" (.statusCode ^java.net.http.HttpResponse resp) "statusText" ""
+    [(vs/jm "status" (.statusCode ^java.net.http.HttpResponse resp) "statusText" ""
             "headers" (answer-headers (.headers ^java.net.http.HttpResponse resp))
             "json" (fn [] nil) "stream" in "cancel" (fn [] (try (.close in) (catch Throwable _ nil)))) nil]))
 
@@ -3760,21 +3713,20 @@
         [text taken] (when (fn? jf) (::read (meta jf)))]
     (boolean (and taken (not @taken) (= text (vs/getprop res "body"))))))
 
-;; A text cut short is refused by its length, and never JSON. The cost feature
-;; reads a price only from the URL of an answer of the API's.
-(defn- whole-answer [url ^java.net.http.HttpResponse resp body]
+;; A text cut short is refused by its length, and never JSON.
+(defn- whole-answer [^java.net.http.HttpResponse resp body]
   (let [given (.headers resp)
         {:keys [start cut]} (if (map? body) body {:start (decode-body body (first-header given "content-encoding"))})
         text (String. ^bytes start "UTF-8")
         [json-body unreadable] (if cut [nil false] (try [(read-json text) false] (catch Exception _ [nil true])))]
-    [(vs/jm "url" url "status" (.statusCode resp) "statusText" "" "headers" (answer-headers given)
+    [(vs/jm "status" (.statusCode resp) "statusText" "" "headers" (answer-headers given)
             "json" (text-json text json-body) "body" text "bytes" (fn [] start) "unreadable" unreadable) nil]))
 
 (def ^:private REDIRECT-STATUS #{301 302 303 307 308})
 (def ^:private REDIRECT-MAX 5)
 (def ^:private CREDENTIAL-HEADERS #{"authorization" "cookie" "proxy-authorization"})
 
-(defn- uri-origin [^URI uri]
+(defn- origin-of [^URI uri]
   (let [scheme (.toLowerCase (str (.getScheme uri)) java.util.Locale/ROOT)
         port (.getPort uri)]
     [scheme
@@ -3788,12 +3740,6 @@
         secret (when (instance? clojure.lang.IDeref u) (:clean-secret (deref u)))]
     (boolean (or (contains? CREDENTIAL-HEADERS (.toLowerCase (str name) java.util.Locale/ROOT))
                  ((if (fn? secret) secret u-clean-secret) ctx name value)))))
-
-;; A hop leaves the API unless both its ends are origins of the API: a
-;; credential crosses origins only between two of them.
-(defn- leaves? [ctx ^URI from ^URI to]
-  (and (not= (uri-origin to) (uri-origin from))
-       (not (and (api-origin ctx (str from)) (api-origin ctx (str to))))))
 
 ;; Where a Location points from `from`, as RFC 3986 resolves it: URI.resolve
 ;; drops the last path segment for a Location of a query alone.
@@ -3817,8 +3763,7 @@
                           (.equalsIgnoreCase ^String scheme "https")))
       (let [method (.toUpperCase (str (or (vs/getprop fetchdef "method") "GET")) java.util.Locale/ROOT)
             toget (or (= 303 status) (and (= "POST" method) (contains? #{301 302} status)))
-            cross (not= (uri-origin to) (uri-origin from))
-            leaves (leaves? ctx from to)
+            cross (not= (origin-of to) (origin-of from))
             body (when-not toget (vs/getprop fetchdef "body"))
             reopen (vs/getprop fetchdef "reopen")
             ;; A streamed body is sent again only from its reopen, never read twice.
@@ -3831,7 +3776,7 @@
               (let [k (vs/getprop item 0) v (vs/getprop item 1)]
                 (when-not (or (and toget (str/starts-with? (.toLowerCase (str k) java.util.Locale/ROOT)
                                                            "content-"))
-                              (and leaves (credential? ctx k v)))
+                              (and cross (credential? ctx k v)))
                   (.put ^java.util.Map headers k v))))
             (.put hop "method" (if toget "GET" method))
             (.put hop "headers" headers)
@@ -3863,8 +3808,7 @@
       (>= hops REDIRECT-MAX) (when filed (refuse "it is past the redirect limit"))
       (and filed toget (not= 303 status)) (refuse "it would send the request again without its file")
       :else
-      (let [cross (not= (uri-origin to) (uri-origin from))
-            leaves (leaves? ctx from to)
+      (let [cross (not= (origin-of to) (origin-of from))
             _ (when cross (transfer-register-capability ctx (str to)))
             why (transfer-hop-refusal ctx transfer fetchdef (str from) (str to))
             body (when-not toget (vs/getprop fetchdef "body"))
@@ -3881,7 +3825,7 @@
             (doseq [item (or (vs/items (vs/getprop fetchdef "headers")) [])]
               (let [k (vs/getprop item 0) v (vs/getprop item 1)]
                 (when-not (or (and toget (str/starts-with? (.toLowerCase (str k) java.util.Locale/ROOT) "content-"))
-                              (and leaves (credential? ctx k v)))
+                              (and cross (credential? ctx k v)))
                   (.put ^java.util.Map headers k v))))
             (.put hop "method" (if toget "GET" method))
             (.put hop "headers" headers)
@@ -3894,17 +3838,17 @@
   (let [final (vs/getprop res "url")]
     (or (true? (vs/getprop res "redirected"))
         (and (string? final) (not= "" final)
-             (not= (uri-origin (URI/create final)) (uri-origin (URI/create url)))))))
+             (not= (origin-of (URI/create final)) (origin-of (URI/create url)))))))
 
 ;; java.net.http has no hook on a redirect, so the hops its NORMAL policy took
 ;; are taken here, around the platform's client or a supplied fetch. Each
 ;; passes the GET-only guard; past the last hop allowed, the 3xx is the
 ;; answer, unless the request moves a file. A signature covers one request,
-;; so a hop is signed afresh while the chain stays on the API's origins; once
-;; it has left them, no hop is signed, and a bare request never is.
+;; so a hop is signed afresh while the chain is on its first origin; once it
+;; has left, no hop is signed.
 (defn- follow-redirects [ctx fullurl fetchdef send governed follows]
   (let [^java.util.Map given (if (vs/ismap fetchdef) fetchdef {})
-        signer (when-not (bare? fetchdef) (some-> (oget ctx :client) :signer deref))]
+        signer (some-> (oget ctx :client) :signer deref)]
     (loop [url fullurl
            fdef (doto (java.util.LinkedHashMap. given) (.put "redirect" "manual"))
            hops 0
@@ -3923,7 +3867,7 @@
                       (= :refused next-url) next-def
                       hop (getonly-refusal ctx next-url (vs/getprop next-def "method")))
             left (or left (and hop (nil? refused)
-                               (leaves? ctx (URI/create url) (URI/create next-url))))
+                               (not= (origin-of (URI/create next-url)) (origin-of (URI/create url)))))
             signed (when (and hop (nil? refused) signer (not left))
                      (signer ctx next-url next-def))]
         (cond
@@ -3964,12 +3908,10 @@
   "Sends one request. ctx: the context atom; fullurl: a string; fetchdef: a
   java.util.Map. Returns [response err]."
   [ctx fullurl fetchdef]
-  (let [client (oget ctx :client)
-        [fetchdef refused] (bare-checked ctx fullurl fetchdef)]
-    (if (or refused (not= (client-mode client) "live"))
-      [nil (or refused
-               (ctx-error ctx "fetch_mode_block"
-                          (str "Request blocked by mode: \"" (client-mode client) "\" (URL was: \"" fullurl "\")")))]
+  (let [client (oget ctx :client)]
+    (if (not= (client-mode client) "live")
+      [nil (ctx-error ctx "fetch_mode_block"
+                      (str "Request blocked by mode: \"" (client-mode client) "\" (URL was: \"" fullurl "\")"))]
       (if (= true (feature-option ctx "test" "active"))
         [nil (ctx-error ctx "fetch_test_block"
                         (str "Request blocked as test feature is active (URL was: \"" fullurl "\")"))]
@@ -3987,55 +3929,12 @@
                                  refused [nil refused]
                                  (string? trust) [nil (ctx-error ctx "fetch_tls" trust)]
                                  :else (follow-redirects ctx fullurl fetchdef
-                                                         (fn [u d]
-                                                           (default-http-fetch
-                                                            u d (when (and trust (trust-holds? ctx u fullurl d)) trust) ctx))
-                                                         governed follows)))
+                                                         (fn [u d] (default-http-fetch u d trust ctx)) governed follows)))
             (vs/isfunc sys-fetch)
             (let [send (fn [u d] (timed-supplied ctx sys-fetch u d))]
               (if governed (follow-redirects ctx fullurl fetchdef send true follows) (send fullurl fetchdef)))
             :else [nil (ctx-error ctx "fetch_invalid"
                                   (str (:path (OPTION "system.fetch")) " is not a valid function"))]))))))
-
-(declare stated)
-
-;; The one way to send a request to another origin: bare, with the headers
-;; given and nothing of the client's. A credential among them is the link's
-;; own, sent as stated and masked from then on.
-(defn bare-request
-  "ctx: the context atom; url: a string; spec: a map of method, headers,
-  body, signal and transfer, each optional. Returns [response err]."
-  [ctx url spec]
-  (let [headers (vs/jm)]
-    (doseq [[k v] (vs/items (vs/getprop spec "headers"))]
-      (let [value (if (nil? v) "null" (plain/header-text k v))]
-        (.put ^java.util.Map headers (lower (str k)) value)
-        (when (credential? ctx k value)
-          (stated ctx value))))
-    (let [method (vs/getprop spec "method")
-          fetchdef (vs/jm "method" (upper (if (and (string? method) (not= "" method)) method "GET"))
-                          "headers" headers)]
-      (doseq [k ["body" "signal" "transfer"]]
-        (when (some? (vs/getprop spec k))
-          (.put ^java.util.Map fetchdef k (vs/getprop spec k))))
-      (let [record (.get ^java.util.Map (mark-bare url fetchdef) "bare")
-            ^java.util.List calls (or (out-get ctx "bare")
-                                      (doto (java.util.concurrent.CopyOnWriteArrayList.)
-                                        (->> (out-set! ctx "bare"))))]
-        (.add calls record)
-        (try ((uget ctx :fetcher) ctx url fetchdef)
-             (finally (.removeIf calls (reify java.util.function.Predicate
-                                         (test [_ one] (identical? one record))))))))))
-
-(def ^:private SCHEME-TOKEN #"^[A-Za-z][\w.+-]*\s+(\S+)$")
-
-;; The whole value, and the token after a scheme word.
-(defn- stated [ctx ^String value]
-  (let [add (uget ctx :clean-add)]
-    (when (fn? add)
-      (add ctx value)
-      (when-let [[_ token] (re-matches SCHEME-TOKEN (str/trim value))]
-        (add ctx token)))))
 
 ;; ---------------------------------------------------------------------------
 ;; The base utility map (keys mirror the reference utility members).

@@ -7,7 +7,7 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use crate::core::helpers::{call_vfn, getp, setp, vfn};
-use crate::utility::voxgigstruct::{self as vs, Value};
+use crate::utility::voxgigstruct::Value;
 
 // The data key holding a raw request body. Like `$action`, it can never be a
 // declared argument name.
@@ -199,16 +199,6 @@ pub fn body_bytes(body: &Value) -> Option<Vec<u8>> {
         Value::List(items) => items.borrow().iter().map(byte_of).collect(),
         _ => None,
     }
-}
-
-// What the transport sends for a definition's body, JSON for a value a hook left there.
-pub fn sent_bytes(body: &Value) -> Vec<u8> {
-    body_bytes(body).unwrap_or_else(|| match body {
-        Value::Map(_) | Value::List(_) | Value::Num(_) | Value::Bool(_) => {
-            vs::jsonify(body, Some(&vs::JsonFlags { indent: 0, offset: 0 })).into_bytes()
-        }
-        _ => Vec::new(),
-    })
 }
 
 // The first item of a list that is not a byte value, with its index.

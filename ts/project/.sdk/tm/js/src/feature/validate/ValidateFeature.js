@@ -78,8 +78,7 @@ class ValidateFeature extends BaseFeature {
   // set, so assigning the error here rejects the operation before the request
   // is built — the same seam rbac uses one stage earlier.
   PreSpec(ctx) {
-    // A link that the entity's record holds is used with no request of its own.
-    if (!this.active || !this._request || ctx.transfer?.held) {
+    if (!this.active || !this._request) {
       return
     }
 

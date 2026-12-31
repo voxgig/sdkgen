@@ -6,7 +6,6 @@ import { KIT } from '@voxgig/apidef'
 import { docTexts } from './doctext'
 import { factRulesFile } from './shipped'
 import { CANON_OP_ORDER } from './opShape'
-import { activePoints, opBodies } from './media'
 import { diagramHref, hasPackageName, mainPackage, packageName, registryState, repoInfo } from './packageMeta'
 import { legacyConsumer, legacyProjectPackages } from './targetLanguage'
 import { SdkGenError, isAuthActive } from '../utility'
@@ -28,7 +27,7 @@ import {
   primaryBasic, primaryBinding, refuseRequiredCredentials, setDrop, slotPaths,
 } from './credential'
 import type { Binding } from './credential'
-import { onlyActions, quickCalls, quickCounts, quickEntities } from './quickstart'
+import { quickCalls, quickCounts, quickEntities } from './quickstart'
 import type { QuickScope } from './quickstart'
 import { deriveSecurity, requiredSets } from './security'
 import { entityDiagram } from './diagram'
@@ -150,7 +149,6 @@ function applyFacts(model: any): any {
     [name, out.entity[name].fact.entid]))
   kit.fact.ops = entityOps(kit.entity)
   kit.fact.sharedOps = sharedOps(kit.entity, kit.fact.ops)
-  kit.fact.deepObject = deepObjects(kit.entity)
   kit.fact.diagram = entityDiagram(kit.entity, false !== kit.diagram?.active, diagramHref(model))
   kit.fact.package = legacyProjectPackages(model)
   kit.fact.option = Object.fromEntries(options.map((rec) => [rec.name, rec]))
@@ -166,8 +164,6 @@ function applyFacts(model: any): any {
   kit.fact.field = mapOr(kit.fact.field)
   kit.fact.quick = quickFacts(quick, out)
   kit.fact.quick.top.entity = lead.top
-  kit.fact.quick.readme.entity = lead.readme
-  kit.fact.quick.top.actions = kit.fact.quick.readme.actions = onlyActions(model)
   kit.fact.quick.data.entity = lead.data
   titleFacts(kit.target)
   kit.fact.external = externalTargets(model)
@@ -664,20 +660,6 @@ function entityOps(entity: any): Record<string, string[]> {
 function sharedOps(entity: any, ops: Record<string, string[]>): boolean {
   const active = Object.keys(ops).filter((name: string) => false !== entity[name].active)
   return 0 < active.length && active.every((name: string) => ops[name].join() === ops[active[0]].join())
-}
-
-
-// Where an active call declares the deepObject style: an argument of its query,
-// or a field of its form or multipart body.
-function deepObjects(entity: any): { query: boolean, field: boolean } {
-  const active = (map: any): any[] =>
-    Object.values(mapOr(map)).filter((one: any) => isMap(one) && false !== one.active)
-  const ops = active(entity).flatMap((ent: any) => active(ent.op))
-  const deep = (one: any) => 'deepObject' === one?.style && false !== one.a
-  return {
-    query: ops.flatMap(activePoints).some((pt: any) => Object.values(pt.g?.query ?? {}).some(deep)),
-    field: ops.flatMap(opBodies).some((body: any) => Object.values(body.fields ?? {}).some(deep)),
-  }
 }
 
 

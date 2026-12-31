@@ -94,22 +94,6 @@ bool present(CtxPtr ctx, const Value& reqselector, const Value& selector,
   return false;
 }
 
-// Whether the call gives what another point asks for beyond all this one does.
-bool outdone(CtxPtr ctx, const Value& reqselector, const Value& point) {
-  Value others = getp(getp(point, "select"), "unless");
-  if (!others.is_list()) return false;
-  for (const Value& names : *others.as_list()) {
-    bool given = names.is_list();
-    if (given) {
-      for (const Value& name : *names.as_list()) {
-        given = given && present(ctx, reqselector, Value(), point, as_str(name));
-      }
-    }
-    if (given) return true;
-  }
-  return false;
-}
-
 // How many of a point's path parameters the call's own argument names, under
 // the parameter's name or the point's alias for it.
 size_t named(const Value& reqselector, const Value& point) {
@@ -221,7 +205,7 @@ Value selectPoint(CtxPtr ctx) {
         if (reqAction != selectAction) found = false;
       }
 
-      if (found && !outdone(ctx, reqselector, cand)) {
+      if (found) {
         long score = static_cast<long>(named(reqselector, cand));
         if (best < score) {
           point = cand;

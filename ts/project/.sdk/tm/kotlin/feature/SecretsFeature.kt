@@ -22,7 +22,6 @@ import KOTLINPACKAGE.feature.secrets.sekreto.SekretoError
 import KOTLINPACKAGE.feature.secrets.sekreto.checkname
 import KOTLINPACKAGE.feature.secrets.sekreto.specof
 import KOTLINPACKAGE.feature.secrets.sekreto.Json as SekJson
-import KOTLINPACKAGE.utility.bareOf
 import KOTLINPACKAGE.utility.dropCaller
 import KOTLINPACKAGE.utility.dropHeaders
 import KOTLINPACKAGE.utility.fetcher
@@ -79,12 +78,12 @@ import KOTLINPACKAGE.utility.partUrl
 // A broken vault never degrades into an unauthenticated request.
 //
 // EXCHANGE: some APIs will not take a long-lived credential at all. What
-// the chain resolves is then a REFRESH token, which refreshes a short-lived
+// the chain resolves is then a REFRESH token, which buys a short-lived
 // ACCESS token from a token endpoint (`exchange.path`, relative to
 // options.base); the access token is what every request carries, and when a
 // response status in `exchange.statuses` (401) says it is spent the wrapper
-// refreshes it and retries the same request once. Concurrent refreshes
-// share the one in-flight exchange; test mode refreshes nothing and answers with
+// buys another and retries the same request once. Concurrent purchases
+// share the one in-flight exchange; test mode buys nothing and answers with
 // a deterministic fake token.
 private const val REDIRECT_MAX = 5
 
@@ -95,7 +94,7 @@ private const val CLIENT_ID = "client.id"
 private const val CLIENT_SECRET = "client.secret"
 
 // Renewed a minute early, as sekreto renews its own tokens, and never within
-// a second of the refresh. A response without expires_in sets no expiry.
+// a second of the purchase. A response without expires_in sets no expiry.
 private fun expiry(expires: Any?): Long? {
   val seconds = when (expires) {
     is Number -> expires.toDouble()
@@ -138,7 +137,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
   private var client: SdkClient? = null
   private var rootctx: Context? = null
 
-  // Every value this feature resolves or refreshes is a secret the SDK handles,
+  // Every value this feature resolves or buys is a secret the SDK handles,
   // and none arrives under an option key the intake registration saw.
   private fun register(value: Any?) {
     val ctx = this.client?.getRootCtx() ?: return
@@ -165,11 +164,10 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
   private var cache: Boolean = true
   private var sek: Sekreto? = null
 
-  // Exchange state: null config when off; the refresh token the chain gave
-  // last and the one to send, which an exchange can replace, or the client's
-  // own id and secret, each guarded by `lock`.
+  // Exchange state: null config when off; the refresh credential, or the
+  // client's own id and secret, the chain resolved; the single in-flight
+  // purchase.
   private var exchange: SecretsExchange? = null
-  private var stored: String = ""
   private var refresh: String = ""
   private var clientid: String = ""
   private var clientsecret: String = ""
@@ -183,17 +181,12 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
 
   private val lock = ReentrantLock()
   private val settled = lock.newCondition()
-  private val ended = lock.newCondition()
+  private val purchased = lock.newCondition()
   private var resolving: SecretsCall? = null
-  private var refreshing: SecretsRefresh? = null
-
-  // How many refreshes have ended, and the last of them: a request that found
-  // it needed a token before a refresh ended takes that refresh's result.
-  private var refreshed: Int = 0
-  private var last: SecretsRefresh? = null
+  private var buying: SecretsBuy? = null
 
   // The RESOLVED credential, injected into each request at the transport
-  // seam, and when a token refreshed is to be renewed. Guarded by `lock`; see
+  // seam, and when a token bought is to be renewed. Guarded by `lock`; see
   // the note at the head of this file.
   private var cred: String = ""
   private var renewat: Long? = null
@@ -220,15 +213,10 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     var err: RuntimeException? = null
   }
 
-  // One refresh: its result, and with a token its renewal time, the refresh
-  // token it sent and, where the endpoint gave one, the one to send next.
-  private class SecretsRefresh {
+  private class SecretsBuy {
     var done: Boolean = false
     var token: String = ""
     var err: RuntimeException? = null
-    var renewat: Long? = null
-    var sent: String = ""
-    var next: String? = null
   }
 
   // The LIVE Sekreto instance, for callers who want arbitrary secrets or
@@ -254,8 +242,8 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     this.fopts = options
     this.active = FeatureOptions.foptBool(options, "active", false)
 
-    // What prepareAuth places, with auth on or off. A refreshed token goes to
-    // the scheme that refreshes its token, else to the set's first that sends a credential.
+    // What prepareAuth places, with auth on or off. A bought token goes to
+    // the scheme that buys one, else to the set's first that sends a credential.
     val schemes = Option.setSchemes(Option.declaredSet(ctx))
     val target = schemes.firstOrNull { this.name == it["feature"] } ?: schemes.firstOrNull { "hmac" != it["kind"] }
     this.target = target
@@ -281,7 +269,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     this.refreshname = if (refreshid == null) this.secretname else if (this.lone && "" != named) named else refreshid
     this.cache = FeatureOptions.foptBool(options, "cache", true)
 
-    // A set with no scheme to place a refreshed token refreshes none.
+    // A set with no scheme to place a bought token buys none.
     val xopts = FeatureOptions.foptMap(options, "exchange")
     if (null != target && FeatureOptions.foptBool(xopts, "active", false)) {
       val statuses = mutableListOf<Int>()
@@ -310,8 +298,8 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
 
     // The explicit credentials, where set, are the first store in the chain.
     //
-    // A scheme that refreshes its token is asked for that token alone, and with
-    // the exchange on, the chain holds what refreshes it instead: a REFRESH token,
+    // A scheme that buys its token is asked for that token alone, and with
+    // the exchange on, the chain holds what buys it instead: a REFRESH token,
     // or the client's own id and secret. The credential option then means the
     // opposite thing - an access token the caller already holds - and is left
     // alone to serve as the starting access token (see hold).
@@ -353,7 +341,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
       }
     }
 
-    // The exchange reads the records of the scheme it refreshes for, where the
+    // The exchange reads the records of the scheme it buys for, where the
     // set has one, else the feature's own options.
     val slot = if (this.name == target?.get("feature")) target["slot"] as? Map<*, *> else null
     fun slotOf(key: String): String? = slot?.get(key) as? String
@@ -494,19 +482,15 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
       // paths only catch RuntimeException, so normalise it here rather than
       // letting it escape the operation uncaught.
       err = SekretoError("secrets: " + (e.message ?: e.toString()))
-    } catch (e: Throwable) {
-      // An Error ends the resolution too, or its waiters would wait forever.
-      err = SekretoError("secrets: the resolution ended without a result")
-      throw e
-    } finally {
-      this.lock.withLock {
-        call.err = err
-        call.done = true
-        if (null != err || !this.cache || !hit) {
-          this.resolving = null
-        }
-        this.settled.signalAll()
+    }
+
+    this.lock.withLock {
+      call.err = err
+      call.done = true
+      if (null != err || !this.cache || !hit) {
+        this.resolving = null
       }
+      this.settled.signalAll()
     }
 
     if (null != err) {
@@ -565,23 +549,16 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     }
 
     // Exchanging: what the chain resolved is the REFRESH token, kept for
-    // every later refresh, asked for by its record's id and then by the
+    // every later purchase, asked for by its record's id and then by the
     // credential's name. A miss is not fatal here - the credential the caller
     // set may already be a usable access token, and the API is what gets to
-    // say whether it does. A chain that answers as before leaves the token an
-    // exchange gave in place of this one.
+    // say whether it does.
     var refresh = s.tryget(this.refreshname)
     if (null == refresh && "" != this.secretname && this.secretname != this.refreshname) {
       refresh = s.tryget(this.secretname)
     }
     register(refresh)
-    val stored = refresh ?: ""
-    this.lock.withLock {
-      if (stored != this.stored) {
-        this.stored = stored
-        this.refresh = stored
-      }
-    }
+    this.refresh = refresh ?: ""
 
     return hold() && hit
   }
@@ -593,22 +570,23 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
   }
 
   private fun hold(): Boolean {
-    // A starting access token supplied as the OPTION.
-    val given = this.tokenid?.let { Option.option(this.rootctx, Option.OPTION[it]) }
-    val seen = this.lock.withLock {
-      if ("" == this.cred && given is String) {
-        this.cred = given
+    var apikey = getcred()
+    if ("" == apikey) {
+      // A starting access token supplied as the OPTION.
+      val given = this.tokenid?.let { Option.option(this.rootctx, Option.OPTION[it]) }
+      if (given is String) {
+        apikey = given
       }
-      if ("" != this.cred) {
-        // A token is held. Spend it: if it is stale the API answers with an
-        // expiry status and the transport wrapper refreshes it, which is the
-        // same path expiry takes anyway.
-        return true
-      }
-      this.refreshed
+      this.lock.withLock { this.cred = apikey }
+    }
+    if ("" != apikey) {
+      // A starting access token was supplied. Spend it: if it is stale the
+      // API answers with an expiry status and the transport wrapper buys
+      // another, which is the same path expiry takes anyway.
+      return true
     }
 
-    refreshNow(seen)
+    buy()
 
     return true
   }
@@ -620,12 +598,6 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     fetchdef: MutableMap<String, Any?>,
     inner: FetcherFn,
   ): Any? {
-    // A bare request carries nothing of the client's: no credential is
-    // resolved, placed or refreshed for it.
-    if (null != bareOf(ctx, url, fetchdef)) {
-      return inner(ctx, url, fetchdef)
-    }
-
     // Fail-closed, at the ONE seam every wire path crosses. Entity ops,
     // direct(), graphql() and the exchange retries all come through this
     // wrapper. resolve() is shared and cached: concurrent callers join the
@@ -639,7 +611,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     }
 
     // A call that passes the client's one credential itself needs nothing
-    // resolved or refreshed for it.
+    // resolved or bought for it.
     val own = ownNames(ctx)
     val owned = owns(own, this.target)
     if (this.lone && owned) {
@@ -654,8 +626,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     // state instead (see `cred`), so the wrapper writes it here - same
     // construction, same suppression rules - and the shared options map
     // stays untouched.
-    val token = getcred()
-    val sendurl = place(own, url, fetchdef, token)
+    val sendurl = place(own, url, fetchdef)
     registerQuery(this.rootctx!!, sendurl)
 
     // A refusal of the call's own credential is not one of an expired token.
@@ -663,38 +634,34 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
       return inner(ctx, sendurl, fetchdef)
     }
 
-    return withrefresh(ctx, sendurl, fetchdef, inner, token)
+    return withrefresh(ctx, sendurl, fetchdef, inner)
   }
 
-  // renew replaces a token past the life its refresh stated. A failed
-  // refresh leaves the token held for the API to judge, as a failed refresh
+  // renew replaces a token past the life its purchase stated. A failed
+  // purchase leaves the token held for the API to judge, as a failed purchase
   // on a refusal does.
   private fun renew() {
-    val (at, seen) = this.lock.withLock { this.renewat to this.refreshed }
-    if (null != at && System.currentTimeMillis() >= at) {
+    val at = this.lock.withLock { this.renewat } ?: return
+    if (System.currentTimeMillis() >= at) {
       try {
-        refreshNow(seen)
+        buy()
       } catch (_: RuntimeException) {
       }
     }
   }
 
-  // withrefresh refreshes the token and tries the request again when the API says
+  // withrefresh buys a token and tries the request again when the API says
   // the current one is spent.
   //
   // The retry rewrites the credential where the synchronous prepareAuth
   // placed it before this request left, holding the token that just failed:
   // a header or the cookie IN PLACE on the fetchdef, or the query of the URL
   // sent again.
-  //
-  // `placed` is the token the request carries, which is what tells a stale
-  // refusal apart from a fresh one.
   private fun withrefresh(
     ctx: Context,
     url: String,
     fetchdef: MutableMap<String, Any?>,
     inner: FetcherFn,
-    placed: String,
   ): Any? {
     // A refusal of an unauthenticated request is not an expired token, and
     // retrying would transmit the credential that auth off withholds.
@@ -705,30 +672,34 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     val x = this.exchange!!
     var attempt = 0
     var sendurl = url
-    var used = placed
 
     while (true) {
+      // The credential THIS attempt goes out with, captured before it
+      // leaves: it is what tells a stale refusal apart from a fresh one.
+      val used = getcred()
+
       val res = inner(ctx, sendurl, fetchdef)
 
       if (attempt >= x.retries || !spent(res)) {
         return res
       }
 
-      // Another request may have refreshed a token since this one's was placed:
-      // use what is current before refreshing. A second exchange for a token
-      // that is already fresh is wasted, and on a provider that invalidates
-      // the previous credential on issuance it breaks the first request's
-      // own retry.
-      val (current, seen) = this.lock.withLock { this.cred to this.refreshed }
+      // Another request may have bought a token while this one was in
+      // flight. Concurrent expiries share the in-flight purchase, but
+      // STAGGERED ones do not - so spend what is current before buying: a
+      // second exchange for a token that is already fresh is wasted, and on
+      // a provider that invalidates the previous credential on issuance it
+      // breaks the first request's own retry.
+      val current = getcred()
       val token: String
 
       if ("" != current && current != used) {
         token = current
       } else {
         try {
-          token = refreshNow(seen)
+          token = buy()
         } catch (err: RuntimeException) {
-          // The refresh failed: answer with the API's own refusal rather
+          // The purchase failed: answer with the API's own refusal rather
           // than this one. The caller asked for data, and the refusal is
           // the more useful of the two - the exchange error is a symptom.
           return res
@@ -737,7 +708,6 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
 
       release(res)
       sendurl = reauth(sendurl, fetchdef, this.target, token)
-      used = token
 
       attempt++
     }
@@ -755,12 +725,12 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     return this.lock.withLock { this.cred }
   }
 
-  // Puts what the chain resolved, and the exchange refreshed, where prepareAuth
+  // Puts what the chain resolved, and the exchange bought, where prepareAuth
   // placed each scheme's credential, over what the caller set under a scheme's
-  // name and beside what the call passes: `cred` for the scheme it goes to,
-  // each other scheme's record. The hmac feature reads a signing scheme's
-  // records itself, beneath this wrapper.
-  private fun place(own: List<String>, url: String, fetchdef: MutableMap<String, Any?>, cred: String): String {
+  // name and beside what the call passes: the token held for the scheme it
+  // goes to, each other scheme's record. The hmac feature reads a signing
+  // scheme's records itself, beneath this wrapper.
+  private fun place(own: List<String>, url: String, fetchdef: MutableMap<String, Any?>): String {
     val signing = true == Option.featureOption(this.rootctx, "hmac", "active")
     val tokens = mutableListOf<Pair<Map<String, Any?>, String>>()
     val lacking = mutableListOf<Map<String, Any?>>()
@@ -769,7 +739,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
       if ((signs && signing) || owns(own, scheme)) {
         continue
       }
-      val token = if (scheme["name"] == this.target?.get("name")) cred
+      val token = if (scheme["name"] == this.target?.get("name")) getcred()
         else if (signs) ""
         else Option.slotId(scheme)?.let { id -> this.lock.withLock { this.held[id] } } ?: ""
       if ("" == token) lacking.add(scheme) else tokens.add(scheme to token)
@@ -827,12 +797,11 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     return pair
   }
 
-  // refresh an access token with the refresh token, one refresh at a time. A
-  // request that needs a token while a refresh runs takes its token or its
-  // error, and so does one that found it needed a token (when `seen`
-  // refreshes had ended) before a refresh ended.
-  private fun refreshNow(seen: Int): String {
-    // TEST MODE REFRESHES NOTHING. The test feature replaces the transport so no
+  // buy an access token with the refresh token. Concurrent callers share the
+  // ONE in-flight purchase; the slot is cleared once settled, so the next
+  // expiry buys a fresh token rather than replaying this result.
+  private fun buy(): String {
+    // TEST MODE BUYS NOTHING. The test feature replaces the transport so no
     // request leaves the process; an exchange here would be the one HTTP
     // call it could not stop, and it would need a live token endpoint for a
     // suite whose whole point is not needing one. A deterministic,
@@ -845,18 +814,16 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
       return token
     }
 
-    var mine: SecretsRefresh? = null
-    var waited: SecretsRefresh? = null
+    var mine: SecretsBuy? = null
+    var waited: SecretsBuy? = null
 
     this.lock.withLock {
-      val cur = this.refreshing
+      val cur = this.buying
       if (null != cur) {
         waited = cur
-      } else if (this.refreshed != seen) {
-        waited = this.last
       } else {
-        val b = SecretsRefresh()
-        this.refreshing = b
+        val b = SecretsBuy()
+        this.buying = b
         mine = b
       }
     }
@@ -865,7 +832,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     if (null != join) {
       this.lock.withLock {
         while (!join.done) {
-          this.ended.await()
+          this.purchased.await()
         }
       }
       val jerr = join.err
@@ -876,41 +843,34 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     }
 
     val b = mine!!
+    var token = ""
     var err: RuntimeException? = null
     try {
-      refreshonce(b)
+      token = buyonce()
+      register(token)
     } catch (e: RuntimeException) {
       err = e
     } catch (e: Exception) {
       err = SekretoError("secrets: " + (e.message ?: e.toString()))
-    } catch (e: Throwable) {
-      // An Error ends the refresh too, or its waiters would wait forever.
-      err = SekretoError("secrets: the token refresh ended without a result")
-      throw e
-    } finally {
-      this.lock.withLock {
-        b.err = err
-        b.done = true
-        this.refreshing = null
-        this.last = b
-        this.refreshed++
-        if (null == err) {
-          this.cred = b.token
-          this.renewat = b.renewat
-          // Not in place of one the store gave since the exchange began.
-          val next = b.next
-          if (null != next && b.sent == this.refresh) {
-            this.refresh = next
-          }
-        }
-        this.ended.signalAll()
+    }
+
+    this.lock.withLock {
+      b.token = token
+      b.err = err
+      b.done = true
+      this.buying = null
+      if (null == err) {
+        // Publish HERE, before the waiters wake: one writer, under the lock
+        // - waiters consume the returned value.
+        this.cred = token
       }
+      this.purchased.signalAll()
     }
 
     if (null != err) {
       throw err
     }
-    return b.token
+    return token
   }
 
   // Where a 307 or 308 points, when that is on the exchange's own origin. Any
@@ -940,10 +900,9 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     return scheme + "://" + host + ":" + port
   }
 
-  private fun refreshonce(b: SecretsRefresh) {
+  private fun buyonce(): String {
     val x = this.exchange!!
-    val (refresh, clientid, clientsecret) =
-      this.lock.withLock { Triple(this.refresh, this.clientid, this.clientsecret) }
+    val (clientid, clientsecret) = this.lock.withLock { this.clientid to this.clientsecret }
 
     // Each named by the option the caller sets it with.
     val slot = if (this.name == this.target?.get("feature")) this.target?.get("slot") as? Map<*, *> else null
@@ -960,7 +919,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
               "', and " + at + " is unset")
         }
       }
-    } else if ("" == refresh) {
+    } else if ("" == this.refresh) {
       throw SekretoError(
         "secrets: no refresh token: the provider chain has no '" + this.refreshname +
           (if ("" != this.secretname && this.secretname != this.refreshname) "' or '" + this.secretname else "") +
@@ -979,7 +938,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     val body = if (x.client) {
       grantbody(x)
     } else {
-      SekJson.stringify(SekJson.obj(x.request to SekJson.str(refresh)))
+      SekJson.stringify(SekJson.obj(x.request to SekJson.str(this.refresh)))
     }
 
     val fetchdef = linkedMapOf<String, Any?>(
@@ -1042,23 +1001,11 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
         "secrets: token exchange returned no '" + x.response + "' field from " + url)
     }
 
-    register(token)
-    b.token = token
-    b.renewat = expiry(Struct.getprop(payload, "expires_in", null))
+    val renewal = expiry(Struct.getprop(payload, "expires_in", null))
+    this.lock.withLock { this.renewat = renewal }
 
-    // The endpoint may refuse the token sent from now on, or revoke both.
-    b.sent = refresh
-    b.next = if (x.client) null else reissued(x, payload)
-    register(b.next)
+    return token
   }
-
-  // The refresh token an answer gives in place of the one sent, by the name
-  // that one had, else `refresh_token`. An exchange can also send a key or a
-  // password, which it is asked with again whatever the answer holds.
-  private fun reissued(x: SecretsExchange, payload: Any?): String? =
-    if (!x.request.lowercase().contains("refresh")) null
-    else listOf(x.request, "refresh_token").filter { it != x.response }
-      .firstNotNullOfOrNull { (Struct.getprop(payload, it, null) as? String)?.ifEmpty { null } }
 
   // RFC 6749 §2.3.1: each half form-encoded before the pair is joined.
   private fun clientpair(clientid: String, clientsecret: String): String {

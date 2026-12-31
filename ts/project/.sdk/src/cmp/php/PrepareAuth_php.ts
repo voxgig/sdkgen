@@ -227,7 +227,7 @@ ${guard}
             $cred = self::credential($ctx, $scheme);
             if (null === $cred || '' === $cred) {
                 $lacking[] = $scheme;
-                // A token is refreshed by the secrets feature where the caller holds none.
+                // A token is bought by the secrets feature where the caller holds none.
                 $feature = $feature ?? ('secrets' === ($scheme['feature'] ?? null) ? 'secrets' : null);
             } else {
                 // A raw credential (empty prefix, e.g. an apiKey scheme) goes in as-is;

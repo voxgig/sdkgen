@@ -192,8 +192,7 @@ publish:
 	@echo
 	@echo "dispatched. watch with:  gh run list --workflow=publish.yml --limit 1"
 
-.PHONY: comments comments-test deps deps-test auth-shapes auth-shapes-test transfer-shapes \
-	transfer-shapes-test hooks
+.PHONY: comments comments-test deps deps-test auth-shapes auth-shapes-test hooks
 comments:
 	node tools/comment-gate.cjs
 
@@ -217,16 +216,6 @@ auth-shapes:
 
 auth-shapes-test:
 	node --test tools/auth-shapes.test.cjs
-
-# How many APIs hand out a link, open an upload session or take a file in
-# parts, from the committed snapshot (tools/transfer-shapes.json).
-# CORPUS=<dir> scans a corpus directory instead, FILES=<dir> a folder of
-# definitions.
-transfer-shapes:
-	node tools/transfer-shapes.cjs $(if $(CORPUS),--corpus "$(CORPUS)") $(if $(FILES),--files "$(FILES)")
-
-transfer-shapes-test:
-	node --test tools/transfer-shapes.test.cjs
 
 hooks:
 	git config core.hooksPath .githooks

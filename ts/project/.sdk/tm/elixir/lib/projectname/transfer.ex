@@ -5,7 +5,7 @@
 defmodule ProjectName.Transfer do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Context, Origin}
+  alias ProjectName.Context
   alias ProjectName.Option, as: O
 
   @connect 10000
@@ -315,8 +315,7 @@ defmodule ProjectName.Transfer do
       try do
         from = URI.parse(to_string(requested))
         to = URI.merge(from, location)
-        if is_binary(from.host) and not same_origin?(to_string(from), to_string(to)),
-          do: register_capability(ctx, to_string(to))
+        if is_binary(from.host) and origin(to) != origin(from), do: register_capability(ctx, to_string(to))
       rescue
         _ -> :ok
       end
@@ -331,8 +330,7 @@ defmodule ProjectName.Transfer do
 
   defp loopback?(uri), do: String.downcase(to_string(uri.host)) in @loopback
 
-  # One origin, where each names one.
-  def same_origin?(url, other), do: Origin.origin_of(url) == Origin.origin_of(other) and Origin.origin_of(url) != ""
+  defp origin(uri), do: {String.downcase(to_string(uri.scheme)), String.downcase(to_string(uri.host)), uri.port}
 
   # Why a file transfer may not take a redirect hop, or nil.
   def hop_refusal(ctx, transfer, fetchdef, from_url, to_url) do
@@ -345,7 +343,7 @@ defmodule ProjectName.Transfer do
     cond do
       to.scheme not in ["http", "https"] -> "it leaves http and https"
       from.scheme == "https" and to.scheme == "http" -> "it leaves https for http"
-      same_origin?(from_url, to_url) -> nil
+      origin(from) == origin(to) -> nil
       upload?(transfer, fetchdef) and not listed -> "an upload never follows a redirect to another origin"
       hosts != [] and not listed -> "its host is not one the binary feature's hosts option names"
       to.scheme == "http" and not listed and not (loopback?(from) and loopback?(to)) ->

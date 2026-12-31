@@ -32,9 +32,6 @@ our %DERIVED = (
   'set' => { 'slot' => $SIZE + 2 },
   'allowmethod' => { 'slot' => $SIZE + 3, 'derive' => derive_allow('allow.method') },
   'allowop' => { 'slot' => $SIZE + 4, 'derive' => derive_allow('allow.op') },
-  # A base the caller gave wins over a point's servers; its variables fill theirs.
-  'server' => { 'slot' => $SIZE + 5,
-    'derive' => sub { +{ 'base' => 1, 'variable' => given_value($_[0], $OPTION{'server.variable'}) } } },
 );
 
 # The slot of a scheme's kind that carries its credential. Basic's password
@@ -195,7 +192,7 @@ sub make_option_table {
     $_->{active} ? walk($opts, $_->{path})
       : Voxgig::Struct::is_jnull($_->{default}) ? undef : Voxgig::Struct::clone($_->{default})
   } @ENTRIES;
-  push @table, @{$derived}{qw(featureorder testmode set allowmethod allowop server)};
+  push @table, @{$derived}{qw(featureorder testmode set allowmethod allowop)};
   return \@table;
 }
 

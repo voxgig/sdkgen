@@ -41,11 +41,11 @@
 # `auth.active` switch. The shared options map is never written.
 #
 # EXCHANGE: some APIs will not take a long-lived credential at all. What
-# the chain resolves is then a REFRESH token, which refreshes a short-lived
+# the chain resolves is then a REFRESH token, which buys a short-lived
 # ACCESS token from a token endpoint (`exchange.path`, relative to
 # options.base); the access token is what every request carries, and when
 # a response status in `exchange.statuses` (401) says it is spent the
-# wrapper refreshes it and retries the same request once. Test mode refreshes
+# wrapper buys another and retries the same request once. Test mode buys
 # nothing and answers with a deterministic fake token.
 
 use strict;
@@ -80,7 +80,6 @@ require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
 require(Cwd::abs_path("$__dir/../utility/make_url.pm"));
 require(Cwd::abs_path("$__dir/../utility/option.pm"));
-require(Cwd::abs_path("$__dir/../utility/origin.pm"));
 require(Cwd::abs_path("$__dir/../utility/prepare_headers.pm"));
 require(Cwd::abs_path("$__dir/../utility/transfer.pm"));
 
@@ -93,9 +92,6 @@ our @ISA = ('ProjectNameBaseFeature');
 my %OPTION = %ProjectNameOption::OPTION;
 
 my $REDIRECT_MAX = 5;
-
-# The fewest seconds a refresh has while the limit of its call waits.
-our $REFRESH_LIMIT = 30;
 
 my $GRANT_CLIENT = 'client_credentials';
 
@@ -144,12 +140,11 @@ sub new {
   $self->{cred} = '';
   $self->{resolved} = 0;
 
-  # Exchange state: undef config when off, the refresh token the chain gave
-  # last, and the one the next refresh sends. The client grant holds the
-  # client's pair instead; `renewat` is when a token that stated its life is
-  # refreshed again, in epoch seconds.
+  # Exchange state: undef config when off, the refresh credential the
+  # chain resolved, and the access token bought with it. The client grant
+  # holds the client's pair instead; `renewat` is when a token that stated
+  # its life is bought again, in epoch seconds.
   $self->{exchange} = undef;
-  $self->{stored} = '';
   $self->{refresh} = '';
   $self->{clientid} = '';
   $self->{clientsecret} = '';
@@ -180,8 +175,8 @@ sub init {
 
   # What prepare_auth places: the config declares auth only where it places
   # a credential, and the client's set gives each scheme's kind and
-  # placement, with auth on or off. A refreshed token goes to the scheme that
-  # refreshes its token, else to the set's first that sends a credential.
+  # placement, with auth on or off. A bought token goes to the scheme that
+  # buys one, else to the set's first that sends a credential.
   my $set = ProjectNameOption::declared_set($ctx);
   my @schemes = grep { Voxgig::Struct::ismap($_) }
     @{ Voxgig::Struct::ismap($set) && Voxgig::Struct::islist($set->{scheme}) ? $set->{scheme} : [] };
@@ -265,7 +260,7 @@ sub _build {
 
   # Exchange config, normalised once. undef when off, so every later
   # decision is a defined check rather than a repeated `active` test. A
-  # set with no scheme to place a refreshed token refreshes none.
+  # set with no scheme to place a bought token buys none.
   my $xopts = ProjectNameHelpers::to_map($o->{exchange});
   if (defined $target && $xopts && ProjectNameHelpers::is_true($xopts->{active})) {
     my @statuses;
@@ -318,8 +313,8 @@ sub _build {
     return defined $id ? ProjectNameOption::option($ctx, $OPTION{$id}) : undef;
   };
 
-  # A scheme that refreshes its token is asked for that token alone, and with
-  # the exchange on, the chain holds what refreshes it instead.
+  # A scheme that buys its token is asked for that token alone, and with
+  # the exchange on, the chain holds what buys it instead.
   my %rank = map { ($SLOT_ORDER[$_] => $_) } 0 .. $#SLOT_ORDER;
   for my $scheme (@{ $self->{schemes} }) {
     next if defined $self->{exchange} && defined $target && $scheme == $target;
@@ -336,7 +331,7 @@ sub _build {
     }
   }
 
-  # The exchange reads the records of the scheme it refreshes for, where the
+  # The exchange reads the records of the scheme it buys for, where the
   # set has one, else the feature's own options.
   my $slot = defined $target && $self->{name} eq ($target->{feature} // '')
     && Voxgig::Struct::ismap($target->{slot}) ? $target->{slot} : {};
@@ -449,10 +444,9 @@ sub credential {
 # transport wraps whatever transport was current at init.
 sub transport {
   my ($self, $ctx, $url, $fetchdef, $inner) = @_;
-  return $inner->($ctx, $url, $fetchdef) if defined ProjectNameUtilities::bare_of($ctx, $url, $fetchdef);
 
   # A call that passes the client's one credential itself needs nothing
-  # resolved or refreshed for it.
+  # resolved or bought for it.
   my @own = ProjectNameUtilities::own_names($ctx);
   my $owned = defined $self->{target} && $self->_owns(\@own, $self->{target});
   if (!defined $self->{initerr} && $self->{lone} && $owned) {
@@ -601,11 +595,11 @@ sub _resolve_once {
     return ($err, 0) if defined $err;
   }
 
-  # Exchanging: the chain resolves the REFRESH token. A miss is not fatal:
-  # the credential the caller set may be a usable access token. A chain that
-  # answers as before leaves the token an exchange gave in place of it.
-  my $stored = defined $found ? "$found" : '';
-  $self->{stored} = $self->{refresh} = $stored if $stored ne $self->{stored};
+  # Exchanging: what the chain resolved is the REFRESH token, kept for
+  # every later purchase. A miss is not fatal here - the credential the
+  # caller set may already be a usable access token, and the API is what
+  # gets to say whether it does.
+  $self->{refresh} = defined $found ? "$found" : '';
 
   my ($holderr, $held) = $self->_hold();
   return ($holderr, $held && $hit);
@@ -640,27 +634,31 @@ sub _hold {
   }
 
   # A starting access token was supplied. Spend it: if it is stale the API
-  # answers with an expiry status and the wrapper refreshes it, which is
+  # answers with an expiry status and the wrapper buys another, which is
   # the same path expiry takes anyway.
   return (undef, 1) if '' ne $self->{cred};
 
-  my (undef, $err) = $self->_refresh_now();
-  return defined $err ? ($err, 0) : (undef, 1);
+  my ($token, $err) = $self->_buy();
+  return ($err, 0) if defined $err;
+
+  $self->{cred} = $token;
+  return (undef, 1);
 }
 
 
-# A token past the life its refresh stated is replaced before it is sent.
-# A failed refresh leaves it held for the API to judge, as a failed
-# refresh on a refusal does.
+# A token past the life its purchase stated is replaced before it is sent.
+# A failed purchase leaves it held for the API to judge, as a failed
+# purchase on a refusal does.
 sub _renew {
   my ($self) = @_;
   return if !defined $self->{renewat} || Time::HiRes::time() < $self->{renewat};
-  $self->_refresh_now();
+  my ($token, $err) = $self->_buy();
+  $self->{cred} = $token if !defined $err;
   return;
 }
 
 
-# _with_refresh refreshes the token and tries the request again when the API says
+# _with_refresh buys a token and tries the request again when the API says
 # the current one is spent.
 #
 # The retry places the credential again, because the synchronous
@@ -688,7 +686,7 @@ sub _with_refresh {
       if defined $err || $attempt >= $max || !$self->_spent($res);
 
     # Another request may have refreshed while this one was in flight.
-    # Use what is current before refreshing: a second exchange for a token
+    # Spend what is current before buying: a second exchange for a token
     # that is already fresh is wasted, and on a provider that invalidates
     # the previous credential on issuance it breaks the first request's
     # own retry.
@@ -699,14 +697,15 @@ sub _with_refresh {
       $token = $current;
     }
     else {
-      my ($refreshed, $berr) = $self->_refresh_now();
+      my ($bought, $berr) = $self->_buy();
       if (defined $berr) {
-        # The refresh failed: answer with the API's own refusal rather
+        # The purchase failed: answer with the API's own refusal rather
         # than this one. The caller asked for data, and the refusal is the
         # more useful of the two - the exchange error is a symptom.
         return ($res, undef);
       }
-      $token = $refreshed;
+      $token = $bought;
+      $self->{cred} = $token;
     }
 
     ProjectNameUtilities::cancel_body($res);
@@ -802,12 +801,12 @@ sub _pair {
 }
 
 
-# Refresh an access token by the exchange's grant, and hold it. Returns
-# (token, undef) or (undef, message).
-sub _refresh_now {
+# Buy an access token by the exchange's grant. Returns (token, undef) or
+# (undef, message).
+sub _buy {
   my ($self) = @_;
 
-  # TEST MODE REFRESHES NOTHING.
+  # TEST MODE BUYS NOTHING.
   #
   # The test feature replaces the transport so that no request leaves the
   # process; an exchange here would be the one HTTP call it could not
@@ -817,32 +816,15 @@ sub _refresh_now {
   # required server variable, for the same reason.
   my $mode = $self->{client}{mode};
   $mode = '' unless defined $mode;
-  return ($self->{cred} = 'test-' . $self->{exchange}{response}, undef) if 'live' ne $mode;
+  return ('test-' . $self->{exchange}{response}, undef) if 'live' ne $mode;
 
-  my ($token, $err);
-  my $refresh = sub {
-    ($token, $err) = $self->_refresh_once();
-    $self->_register($token);
-    $self->{cred} = $token if !defined $err;
-  };
-  my $limit = ProjectNameUtilities::running_limit() / 1000;
-  if (!$limit) {
-    $refresh->();
-    return ($token, $err);
-  }
-
-  # An endpoint that has taken a refresh token gives the next one only in the
-  # answer that a call's limit would leave unread, so that limit waits. Perl
-  # has one thread, so the call goes on until the refresh ends.
-  $limit = $REFRESH_LIMIT if $limit < $REFRESH_LIMIT;
-  my $own = { ring => sub { die "no answer\n" } };
-  ($token, $err) = (undef, "secrets: token exchange failed: no answer in $limit seconds")
-    unless ProjectNameUtilities::alarmed($limit * 1000, $own, $refresh, 1);
+  my ($token, $err) = $self->_buy_once();
+  $self->_register($token);
   return ($token, $err);
 }
 
 
-# Every value this feature resolves or refreshes is a secret the SDK handles,
+# Every value this feature resolves or buys is a secret the SDK handles,
 # and none arrives under an option key the intake registration saw.
 sub _register {
   my ($self, $value) = @_;
@@ -853,11 +835,10 @@ sub _register {
 }
 
 
-sub _refresh_once {
+sub _buy_once {
   my ($self) = @_;
   my $x = $self->{exchange};
   my $client = $GRANT_CLIENT eq $x->{grant};
-  my $refresh = $self->{refresh};
 
   # Each named by the option the caller sets it with.
   my $target = $self->{target};
@@ -876,7 +857,7 @@ sub _refresh_once {
         if '' eq $held->[0];
     }
   }
-  elsif ('' eq $refresh) {
+  elsif ('' eq $self->{refresh}) {
     return (undef,
       "secrets: no refresh token: the provider chain has no '" . $self->{refreshname}
         . ('' ne $self->{secretname} && $self->{secretname} ne $self->{refreshname}
@@ -904,7 +885,7 @@ sub _refresh_once {
   # configured request-field name) carrying a quote, backslash or newline
   # must arrive as that literal value, not as malformed JSON.
   my $body = $client ? $self->_grantbody()
-    : Voxgig::Struct::jsonify({ $x->{request} => $refresh }, { indent => 0 });
+    : Voxgig::Struct::jsonify({ $x->{request} => $self->{refresh} }, { indent => 0 });
 
   my $fetchdef = {
     'method' => $x->{method},
@@ -972,13 +953,6 @@ sub _refresh_once {
     "secrets: token exchange returned no '" . $x->{response} . "' field from $url")
     if !(defined $token && !ref $token && '' ne "$token");
 
-  # The endpoint may refuse the token sent from now on, or revoke both.
-  my $next = $client ? undef : _reissued($x, $data);
-  if (defined $next) {
-    $self->_register($next);
-    $self->{refresh} = $next if $refresh eq $self->{refresh};
-  }
-
   $self->{renewat} = _expiry($data->{expires_in});
 
   return ("$token", undef);
@@ -1003,7 +977,7 @@ sub _grantbody {
 
 
 # Renewed a minute early, as sekreto renews its own tokens, and never
-# within a second of the refresh. No expires_in sets no expiry.
+# within a second of the purchase. No expires_in sets no expiry.
 sub _expiry {
   my ($expires) = @_;
   return undef unless defined $expires && !ref $expires
@@ -1085,21 +1059,6 @@ sub _moved {
   my $here = $origin->($url);
   my $there = $origin->($next);
   return defined $here && defined $there && $here eq $there ? $next : undef;
-}
-
-
-# The refresh token an answer gives in place of the one sent, by the name that
-# one had, else `refresh_token`. An exchange can also send a key or a password,
-# which it is asked with again whatever the answer holds.
-sub _reissued {
-  my ($x, $data) = @_;
-  return undef if index(lc $x->{request}, 'refresh') < 0;
-  for my $name (grep { $x->{response} ne $_ } $x->{request}, 'refresh_token') {
-    my $value = $data->{$name};
-    return $value
-      if Voxgig::Struct::T_string() & Voxgig::Struct::typify($value) && '' ne $value;
-  }
-  return undef;
 }
 
 

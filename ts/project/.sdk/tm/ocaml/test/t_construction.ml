@@ -259,22 +259,6 @@ let refused_call ?(scheme = Noval) (call : ctxspec) (options : value) : answered
 let answer401 ?(scheme = Noval) ?(given : (string * value) list = []) (options : value) : answered =
   refused_call ~scheme { (Sdk_make_context.default_ctxspec ()) with cs_reqmatch = Some (jo given) } options
 
-(* What an unauthorized answer says where the first set lacks these options, and
- * the feature that would place a credential for one of its schemes. *)
-let unset (names : string list) : string =
-  let many = 1 < List.length names in
-  let named = match List.rev names with
-    | last :: (_ :: _ as others) -> String.concat ", " (List.rev others) ^ " and " ^ last
-    | _ -> String.concat "" names in
-  let lacks scheme = List.exists (fun id -> List.mem (Sdk_option.path id) names) (slot_ids scheme) in
-  let schemes = match first_set () with Some set -> List.filter lacks (schemes_of set) | None -> [] in
-  let feature = List.find_map (fun scheme ->
-      match getp scheme "feature" with Str name -> Some name | _ -> None) schemes in
-  ": the " ^ named ^ (if many then " options are" else " option is") ^ " not set"
-  ^ (match feature with
-      | Some name -> (if many then ", and" else " and") ^ " the " ^ name ^ " feature is not active"
-      | None -> "")
-
 (* The keyless client's request answered 401, through the steps an operation
  * takes from its point to its response: the error names the options the
  * scheme takes that the client has not set, and only those. With auth
@@ -295,6 +279,8 @@ let () =
         let answer extra = (answer401 (options_of extra)).said in
         let bare = "request: 401: Unauthorized" in
         let named = String.concat " and " needs in
+        let unset names = ": the " ^ String.concat " and " names
+                          ^ (if 1 < List.length names then " options are" else " option is") ^ " not set" in
         if credential = [] then begin
           check_str "keyless: the keyless client's error" (answer [])
             (if needs = [] then bare else bare ^ unset needs);
@@ -1067,22 +1053,9 @@ let formed (scheme : value) (value : string) : string =
 let places_each (set : value) : bool =
   List.for_all (fun scheme -> List.mem (kind_of_scheme scheme) placing) (schemes_of set)
 
-(* Where among the schemes of a set those are whose credential goes out: of
- * those that send under one name in one place, the last. *)
-let sending (schemes : value list) : int list =
-  let rec walk i = function
-    | [] -> []
-    | scheme :: rest -> (if shares_name [scheme] rest then [] else [i]) @ walk (i + 1) rest in
-  walk 0 schemes
-
-(* Where those are that share a place with no other scheme of the set. *)
-let unshared (schemes : value list) : int list =
-  List.concat (List.mapi (fun i scheme ->
-      if shares_name [scheme] (List.filteri (fun j _ -> i <> j) schemes) then [] else [i]) schemes)
-
 (* With no feature placing it, each scheme of a set of several sends its own
  * options where the API declares it, whether the set is named or chosen by
- * its values. Of schemes that share a place the last one's credential is there. *)
+ * its values. *)
 let () =
   test "construction.sets: a set of several schemes places each credential where its scheme declares it" (fun () ->
       match List.filter (fun set -> List.length (schemes_of set) > 1 && places_each set) (sets ()) with
@@ -1104,15 +1077,13 @@ let () =
             let ways = [with_scheme keys (set_name set)] @ (if chose keys = set_name set then [keys] else []) in
             List.iter (fun options ->
                 let wire = (directly (quietly options)).wire in
-                List.iter (fun i ->
-                    let scheme = List.nth (schemes_of set) i in
-                    let (key, pass) = List.nth own i in
+                List.iter2 (fun scheme (key, pass) ->
                     let value = if text (getp scheme "kind") = "basic" then base64_encode (key ^ ":" ^ pass) else key in
                     let label = "sets: " ^ set_name set ^ ": " ^ text (getp scheme "name") ^ ": " ^ shown wire in
                     (match carried wire scheme with
                      | Some got -> check_str label got (formed scheme value)
                      | None -> failwith (label ^ ": carried none"));
-                    incr count) (sending (schemes_of set))) ways) several;
+                    incr count) (schemes_of set) own) ways) several;
         Printf.printf "sets: placed %d credential(s) of %d set(s) of several schemes, each where its scheme declares it\n"
           !count (List.length several))
 
@@ -1207,15 +1178,14 @@ let () =
         ((scheme_at "header" "x-probe-a", off) :: cases);
       Printf.printf "call: what a call passed went out %d time(s)\n" !sent)
 
-(* In a set of several, what the caller sets stands in for the one scheme it names
+(* In a set of several, what the caller sets stands in for the scheme it names
  * and goes out beside the credentials of the others. Under the first set's
  * name it gives way to another set, and goes out where that one sends nothing. *)
 let () =
   test "construction.sets: what a caller sets beside a set" (fun () ->
       let first = match first_set () with Some set -> placers set | None -> [] in
       let raw = List.filter (fun set -> set_credential set = [] && places_each set) (sets ()) in
-      let several = List.filter (fun set ->
-          List.length (schemes_of set) > 1 && unshared (schemes_of set) <> []) raw in
+      let several = List.filter (fun set -> List.length (schemes_of set) > 1) raw in
       let others = List.filter (fun set -> first <> [] && not (shares_name first (schemes_of set))) raw in
       if List.length several + List.length others = 0 then
         set_skip "no set of this SDK leaves a name for the caller to set"
@@ -1228,8 +1198,7 @@ let () =
         let beside = ref 0 and dropped = ref 0 and kept = ref 0 in
         List.iter (fun set ->
             let held = schemes_of set in
-            List.iter (fun i ->
-                let scheme = List.nth held i in
+            List.iteri (fun i scheme ->
                 let rest = List.filteri (fun j _ -> i <> j) held in
                 let keys = options_of (List.map (fun id -> (id_home id, Str "SETKEY01"))
                                          (List.concat_map slot_ids rest)) in
@@ -1239,7 +1208,7 @@ let () =
                     check label (carried got.wire scheme = Some "CALLER01");
                     List.iter (fun other -> check label (carries_one got.wire other)) rest;
                     check_str label got.said "request: 401: Unauthorized";
-                    incr beside) (ways scheme "CALLER01")) (unshared held)) several;
+                    incr beside) (ways scheme "CALLER01")) held) several;
         List.iter (fun set ->
             List.iter (fun scheme ->
                 List.iter (fun way ->
@@ -1255,7 +1224,7 @@ let () =
       end)
 
 (* A set whose scheme needs a feature that is off, the signer or the secrets
- * feature that refreshes a token the caller does not hold, constructs where the
+ * feature that buys a token the caller does not hold, constructs where the
  * project does not require its credential, and an unauthorized answer names it.
  * What the caller sets under the scheme's name goes out in its place. *)
 let () =

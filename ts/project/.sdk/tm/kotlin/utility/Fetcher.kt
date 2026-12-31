@@ -19,7 +19,6 @@ import java.security.cert.CertificateException
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
 import java.util.function.BiFunction
 import java.util.zip.GZIPInputStream
@@ -207,9 +206,8 @@ internal fun followRedirects(
 ): MutableMap<String, Any?> {
   val trust = tlsTrust(ctx)
   @Suppress("UNCHECKED_CAST")
-  return followRedirects(ctx, fullurl, fetchdef) { url, def ->
-    fetchOnce(ctx, url, def, trust?.takeIf { trustHolds(ctx, url, fullurl, def) })
-  } as MutableMap<String, Any?>
+  return followRedirects(ctx, fullurl, fetchdef) { url, def -> fetchOnce(ctx, url, def, trust) }
+    as MutableMap<String, Any?>
 }
 
 private val FILE_REDIRECT = listOf(301, 302, 307, 308)
@@ -288,8 +286,6 @@ internal fun followRedirects(
     val method = if (given is String && "" != given) given.uppercase() else "GET"
     val toget = 303 == status || ("POST" == method && 307 != status && 308 != status)
     val cross = next.host == null || originOf(next) != originOf(from)
-    // A credential crosses origins only between two of the API's own.
-    val leaves = cross && !(apiOrigin(ctx, url) && apiOrigin(ctx, next.toString()))
     var body = if (toget) null else def["body"]
 
     if (toget && 303 != status && Transfer.carriesFile(ctx)) {
@@ -327,7 +323,7 @@ internal fun followRedirects(
       for ((k, v) in sent) {
         val name = k.toString()
         val dropped = (toget && name.lowercase().startsWith("content-")) ||
-          (leaves && isCredential(ctx, name, v))
+          (cross && isCredential(ctx, name, v))
         if (!dropped) {
           headers[name] = v
         }
@@ -346,11 +342,10 @@ internal fun followRedirects(
     release(res)
 
     // A signature covers one request, so a hop is signed afresh while the
-    // chain stays on the API's origins; once it has left them, no hop is
-    // signed, and a bare request never is. A hop the GET-only guard refuses
-    // is refused unsigned, as it is sent.
-    left = left || leaves
-    val signer = if (isBare(def)) null else ctx?.client?.signer
+    // chain is on its first origin; once it has left, no hop is signed.
+    // A hop the GET-only guard refuses is refused unsigned, as it is sent.
+    left = left || cross
+    val signer = ctx?.client?.signer
     val signed = if (ctx == null || left || signer == null ||
       getOnlyRefusal(next.toString(), nextdef["method"].toString()) != null) nextdef
       else signer(ctx, next.toString(), nextdef)
@@ -391,6 +386,8 @@ private fun close(body: Any?) {
   }
 }
 
+// For a caller with no operation context, as the secrets exchange is: a
+// redirect follows the same rules, a credential told by the clean defaults.
 // A reference of a query alone keeps the path, as RFC 3986 resolves it;
 // URI.resolve follows RFC 2396 there and drops the last segment.
 fun resolveLocation(from: URI, location: String): URI {
@@ -403,8 +400,6 @@ fun resolveLocation(from: URI, location: String): URI {
   return from.resolve(URI.create(loc))
 }
 
-// For a caller with no operation context, as the secrets exchange is: a
-// redirect follows the same rules, a credential told by the clean defaults.
 fun defaultHttpFetch(fullurl: String, fetchdef: MutableMap<String, Any?>): MutableMap<String, Any?> =
   followRedirects(null, fullurl, fetchdef)
 
@@ -464,9 +459,9 @@ private fun fetchOnce(
       }
     }
   }
-  // Default User-Agent — some CDNs block Java's default, unless the request is
-  // bare. It is recorded with the headers the request sent.
-  if (!hasUA && !isBare(fetchdef)) {
+  // Default User-Agent — some CDNs block Java's default. It is recorded with
+  // the headers the request sent.
+  if (!hasUA) {
     val agent = "PROJECTUSERAGENT"
     reqb.setHeader("User-Agent", agent)
     if (headersRaw is MutableMap<*, *>) {
@@ -511,7 +506,6 @@ private fun fetchOnce(
       out["statusText"] = statusText(resp.statusCode())
       out["headers"] = headers
       out["body"] = decodedStream(stream, encoding)
-      out["url"] = fullurl
       return out
     }
     // An error answer to a file point is read to a bound; the rest is let go.
@@ -542,8 +536,6 @@ private fun fetchOnce(
   out["json"] = Media.TextJson(bodyText, jsonBody)
   out["body"] = bodyText
   out["unreadable"] = unreadable
-  // Where the answer came from, which the cost feature checks before it reads a price.
-  out["url"] = fullurl
   return out
 }
 
@@ -660,8 +652,6 @@ fun statusText(status: Int): String {
 
 @Suppress("UNCHECKED_CAST")
 fun fetcher(ctx: Context, fullurl: String, fetchdef: MutableMap<String, Any?>): Any? {
-  val sent = bareChecked(ctx, fullurl, fetchdef)
-
   if ("live" != ctx.client!!.mode) {
     throw ctx.makeError(
       "fetch_mode_block",
@@ -685,10 +675,10 @@ fun fetcher(ctx: Context, fullurl: String, fetchdef: MutableMap<String, Any?>): 
   val system = sysFetch as BiFunction<String, MutableMap<String, Any?>, Any?>?
 
   // A file transfer is held to its connect and idle limits, whatever sends it.
-  if (Transfer.transferOf(ctx, sent) == null) {
-    return send(ctx, system, fullurl, sent)
+  if (Transfer.transferOf(ctx, fetchdef) == null) {
+    return send(ctx, system, fullurl, fetchdef)
   }
-  val res = Transfer.timed(ctx, sent) { def -> send(ctx, system, fullurl, def) }
+  val res = Transfer.timed(ctx, fetchdef) { def -> send(ctx, system, fullurl, def) }
   if (res is RuntimeException) {
     throw res
   }
@@ -702,46 +692,4 @@ private fun send(ctx: Context, system: BiFunction<String, MutableMap<String, Any
   system == null -> followRedirects(ctx, fullurl, fetchdef)
   !Transfer.governed(ctx, fetchdef) -> system.apply(fullurl, fetchdef)
   else -> followRedirects(ctx, fullurl, fetchdef) { url, def -> system.apply(url, def) }
-}
-
-// The one way to send a request to another origin: bare, with the headers
-// given and nothing of the client's. A credential among them is the link's
-// own, sent as stated and masked from then on.
-fun bareRequest(ctx: Context, url: String, spec: Map<String, Any?>?): Any? {
-  val given = spec ?: mapOf()
-  val headers = linkedMapOf<String, Any?>()
-  (given["headers"] as? Map<*, *>)?.forEach { (name, raw) ->
-    val value = raw?.let { headerText(name.toString(), it) } ?: "null"
-    headers[name.toString().lowercase()] = value
-    if (isCredential(ctx, name.toString(), value)) {
-      stated(ctx, value)
-    }
-  }
-  val method = given["method"]
-  val fetchdef = linkedMapOf<String, Any?>(
-    "method" to (if (method is String && "" != method) method else "GET").uppercase(),
-    "headers" to headers,
-  )
-  for (key in listOf("body", "signal", "transfer")) {
-    given[key]?.let { fetchdef[key] = it }
-  }
-  val record = markBare(url, fetchdef)["bare"]
-  @Suppress("UNCHECKED_CAST")
-  val calls = ctx.out["bare"] as? CopyOnWriteArrayList<Any?> ?: CopyOnWriteArrayList<Any?>()
-  ctx.out["bare"] = calls
-  calls.add(record)
-  try {
-    return ctx.utility!!.fetcher(ctx, url, fetchdef)
-  } finally {
-    calls.removeIf { it === record }
-  }
-}
-
-private val SCHEME_TOKEN = Regex("^[A-Za-z][\\w.+-]*\\s+(\\S+)$")
-
-// The whole value, and the token after a scheme word.
-private fun stated(ctx: Context, value: String) {
-  val utility = ctx.utility ?: return
-  utility.cleanAdd(ctx, value)
-  SCHEME_TOKEN.matchEntire(value.trim())?.let { utility.cleanAdd(ctx, it.groupValues[1]) }
 }

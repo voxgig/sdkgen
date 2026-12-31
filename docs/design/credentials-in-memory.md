@@ -10,7 +10,7 @@ Issue #274 proposes that a generated SDK hold every credential XOR-masked
 under a random key drawn per client instance, and unmask a value only at the
 moment it is placed on a request. A credential that escapes through a route
 `clean` does not cover would then escape masked. The question is what that
-refreshes, in each of the twenty bundled targets and the three packaged ones,
+buys, in each of the twenty bundled targets and the three packaged ones,
 beyond what `clean` (ADR-003) and the registry move of #491 already give, and
 at what cost.
 
@@ -69,18 +69,18 @@ immutable string in ts shares the string, so the clone adds no bytes.
 **The registry.** Each value plus up to three encoded forms, sorted longest
 first (`forms` and `cleanAdd` in ts, `forms` and `clean_add_cfg` in c). It
 is append-only: nothing ever removes an entry. With the secrets feature's
-exchange on, every access token the client has refreshed stays in the registry
+exchange on, every access token the client has bought stays in the registry
 for the life of the client, so a stale token stays masked if it turns up in
 later output.
 
-**The secrets feature.** Where the resolved or refreshed credential lives
+**The secrets feature.** Where the resolved or bought credential lives
 differs by target, which is a parity finding of its own:
 
 - ts, js and py write it into the live options map: ts and js assign
   `this._client._options.apikey` in `SecretsFeature`, and py assigns
   `self._client.options["apikey"]` in `secrets_feature.py`. Since ts's
   `options()` returns `struct.clone(this._options)`, a ts client with the
-  exchange on returns the refreshed access token from `client.options()`.
+  exchange on returns the bought access token from `client.options()`.
 - go, java, kotlin, scala, swift, csharp, php, rb, lua, perl, elixir, ocaml,
   rust, c, cpp, zig and clojure hold it in a field of the feature (`cred` or
   `_cred`; c's `SecretsFeature.cred` is commented "injected at the seam,
@@ -117,7 +117,7 @@ after one request:
   plus its base64, percent-encoded and JSON-escaped forms;
 - the header value built for that request, and the transport's copy of it;
 - with the exchange on, the refresh token in the feature and every access
-  token refreshed, in the registry.
+  token bought, in the registry.
 
 With masking as #274 describes it, the reader sees the key and the masked
 values beside it, plus everything in that list the SDK does not own. The
@@ -198,7 +198,7 @@ the key, which is the first route the issue lists.
 
 **Shorter-lived credentials.** The secrets feature already exchanges a
 refresh token for access tokens (`exchange` in
-`model/feature/secrets.aontu`), refreshes it on a 401, and in every target
+`model/feature/secrets.aontu`), buys another on a 401, and in every target
 sends its exchange request without following a redirect. A captured access
 token is then worth its lifetime. This exists, is ported everywhere, and is
 covered by each target's secrets suite. The refresh token is still held, in
@@ -240,11 +240,11 @@ and that is settled above without a prototype.
 What the note recommends instead, each its own small issue:
 
 1. **Parity: the secrets feature writes into the options in ts, js and py.**
-   Move the resolved and refreshed credential into a field of the feature, as
+   Move the resolved and bought credential into a field of the feature, as
    the other seventeen bundled targets hold it, so that `client.options()`
    returns what the caller set, as the secret-redaction explanation states.
    Pinned by a secrets-suite case that runs the exchange and finds the
-   refreshed token absent from a serialised `client.options()`.
+   bought token absent from a serialised `client.options()`.
 2. **State the threat model.** Add an edge to the secret-redaction
    explanation: `clean` governs what the SDK emits, and a reader of the
    process's memory is out of its scope. Point that reader at short-lived
@@ -253,6 +253,6 @@ What the note recommends instead, each its own small issue:
 3. **Upstream: a keychain provider for sekreto**, then a re-vendor at the
    next checkpoint, for credentials at rest.
 
-The registry's growth with every refreshed token is a decision to keep, not a
+The registry's growth with every bought token is a decision to keep, not a
 defect: a token that has expired can still appear in a later error, and the
 registry is what masks it there.

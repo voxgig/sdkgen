@@ -1,8 +1,6 @@
 #include "transfer.hpp"
 
 #include "option.hpp"
-#include "origin.hpp"
-#include "prepare_headers.hpp"
 #include "../core/sdk.hpp"
 
 namespace sdk {
@@ -114,6 +112,12 @@ Value timedReader(const TransferClockPtr& clock, const Value& source) {
   }));
 }
 
+bool sameOrigin(const std::string& a, const std::string& b) {
+  std::optional<Origin> x = originOf(a);
+  std::optional<Origin> y = originOf(b);
+  return x && y && x->scheme == y->scheme && x->host == y->host;
+}
+
 bool loopback(const Origin& o) {
   return "127.0.0.1" == o.hostname || "[::1]" == o.hostname || "localhost" == o.hostname;
 }
@@ -122,11 +126,11 @@ bool loopback(const Origin& o) {
 // else null.
 const char* hopRefusal(const std::string& from, const std::string& to, bool upload,
                        const std::vector<std::string>& hosts) {
-  std::optional<Origin> t = originParts(to);
-  std::optional<Origin> f = originParts(from);
+  std::optional<Origin> t = originOf(to);
+  std::optional<Origin> f = originOf(from);
   if (!t || !f || ("http" != t->scheme && "https" != t->scheme)) return "it leaves http and https";
   if ("https" == f->scheme && "http" == t->scheme) return "it leaves https for http";
-  if (sameOrigin(from, to)) return nullptr;
+  if (f->scheme == t->scheme && f->host == t->host) return nullptr;
   bool listed = false;
   for (const auto& name : hosts) {
     if (name == t->hostname || name == t->host) listed = true;
@@ -476,7 +480,7 @@ Value transferTimedFetch(const CtxPtr& ctx, const Value& fetchdef,
   return out;
 }
 
-std::optional<Origin> originParts(const std::string& url) {
+std::optional<Origin> originOf(const std::string& url) {
   std::size_t sep = url.find("://");
   if (std::string::npos == sep || 0 == sep) return std::nullopt;
   Origin o;
@@ -499,11 +503,6 @@ std::optional<Origin> originParts(const std::string& url) {
     ("https" == o.scheme && "443" == port);
   o.host = fallback ? o.hostname : auth;
   return o;
-}
-
-bool sameOrigin(const std::string& a, const std::string& b) {
-  const std::string origin = originOf(a);
-  return !origin.empty() && origin == originOf(b);
 }
 
 // The binary feature's hosts option, read whether or not the feature is on.
@@ -595,7 +594,7 @@ void registerLocation(const CtxPtr& ctx, const std::string& requested, const Val
   std::string location = headerValue(getp(res, "headers"), "location");
   if (location.empty()) return;
   std::string to = joinUrl(requested, location);
-  if (!to.empty() && originParts(to) && !sameOrigin(requested, to)) registerCapability(ctx, to);
+  if (!to.empty() && originOf(to) && !sameOrigin(requested, to)) registerCapability(ctx, to);
 }
 
 // A transfer, or a request that carries a file: held to the hop rule
@@ -604,11 +603,13 @@ bool governed(const CtxPtr& ctx, const Value& fetchdef) {
   return transferView(ctx, fetchdef).present || carriesFile(ctx);
 }
 
-// What another origin is not sent: a secret, by its name or by its value.
+// What another origin is not sent: the names every client drops, and
+// whatever the SDK holds as a secret, by its name or by its value.
 bool isCredential(const CtxPtr& ctx, const std::string& name, const Value& value) {
   std::string low = lowerOf(name);
   if ("authorization" == low || "cookie" == low || "proxy-authorization" == low) return true;
-  return cleanSecret(ctx, Value(name), headerText(name, value));
+  if (cleanKey(ctx, Value(name))) return true;
+  return value.is_string() && cleanString(cleanConfig(ctx), value.as_string()) != value.as_string();
 }
 
 // What a governed request does with an answer: takes it, refuses it, or asks

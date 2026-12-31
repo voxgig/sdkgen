@@ -13,7 +13,7 @@ use super::{denied, whole, BinaryCore, SessionAnswer, SessionPlugin, PROGRESS_IN
 use crate::core::context::Context;
 use crate::core::control::{BinaryCtrl, Progress, SessionRun, SessionState, SessionToken, Transfer};
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::{getp, getpath, jo};
+use crate::core::helpers::getp;
 use crate::core::response::header_value;
 use crate::core::types::OpWith;
 use crate::utility::binary::{
@@ -21,8 +21,7 @@ use crate::utility::binary::{
 };
 use crate::utility::clean::{base64_encode, clean_add};
 use crate::utility::media::RAW_BODY;
-use crate::utility::origin::{api_origin, server_url};
-use crate::utility::param::list_items;
+use crate::utility::option::{entry, option};
 use crate::utility::transfer::{join_url, numeric_option, transfer_hosts, url_parts, HeaderInt};
 use crate::utility::voxgigstruct::Value;
 
@@ -79,24 +78,21 @@ fn plugin_name(dialect: &str) -> Option<&'static str> {
     }
 }
 
-// The URL is on an origin the entity's operations go to: the client's base, or
-// a server that one of them declares.
-fn own_origin(ctx: &Rc<Context>, entity: &str, url: &str) -> bool {
-    let ops: Vec<Value> = match getpath(&["entity", entity, "op"], &ctx.config.borrow()) {
-        Value::Map(ops) => ops.borrow().iter().map(|(_, op)| op.clone()).collect(),
-        _ => Vec::new(),
-    };
-    let points = ops.iter().flat_map(|op| list_items(&getp(op, "points")));
-    let servers = points.flat_map(|point| list_items(&getp(&point, "servers")));
-    let origins = servers.map(|server| Value::Str(server_url(ctx, &server).url)).collect();
-    api_origin(ctx, url, &jo(vec![("origins", Value::list(origins))]))
+fn api_origin(ctx: &Rc<Context>) -> Option<String> {
+    let base = option(ctx, entry("base"));
+    url_parts(base.as_str()?).map(|u| u.origin())
 }
 
 // The API's own origin, or a host the hosts option names.
-fn reachable(ctx: &Rc<Context>, own: bool, url: &str) -> bool {
+fn reachable(ctx: &Rc<Context>, origin: Option<&str>, url: &str) -> bool {
+    let Some(parts) = url_parts(url) else {
+        return false;
+    };
+    if Some(parts.origin().as_str()) == origin {
+        return true;
+    }
     let hosts = transfer_hosts(ctx);
-    own || url_parts(url)
-        .map_or(false, |parts| hosts.contains(&parts.hostname) || hosts.contains(&parts.host))
+    hosts.contains(&parts.hostname) || hosts.contains(&parts.host)
 }
 
 fn cancelled(ctrl: &BinaryCtrl) -> bool {
@@ -401,8 +397,7 @@ pub(super) fn send(
     {
         let state = call.state.borrow();
         if let Some(location) = &state.location {
-            let own = url_parts(location).map_or(false, |parts| Some(parts.origin()) == state.origin);
-            if !reachable(&call.ctx, own, location) {
+            if !reachable(&call.ctx, state.origin.as_deref(), location) {
                 return Err(err(
                     "binary_redirect_refused",
                     "The upload session is on another origin, which no append reaches unless the binary \
@@ -685,7 +680,7 @@ pub(super) fn resume(call: &SessionCall, token: &SessionToken) -> Res<SessionSta
     if token.sha256.as_deref().map_or(false, |d| !digest_form(d)) {
         return Err(invalid("holds a digest that is not a SHA-256 value"));
     }
-    let (mut location, mut origin) = (None, None);
+    let mut location = None;
     if let Some(url) = &token.url {
         let parts = url_parts(url).filter(|p| "http" == p.scheme || "https" == p.scheme);
         let Some(parts) = parts else {
@@ -694,16 +689,15 @@ pub(super) fn resume(call: &SessionCall, token: &SessionToken) -> Res<SessionSta
         if parts.credentials {
             return Err(invalid("holds a session URL with credentials in it"));
         }
-        if !reachable(ctx, own_origin(ctx, &call.entity_name, url), url) {
+        if !reachable(ctx, api_origin(ctx).as_deref(), url) {
             return Err(invalid("holds a session URL on an origin this client does not reach"));
         }
-        origin = Some(parts.origin());
         location = Some(parts.href);
     }
     capability(ctx, token);
     Ok(SessionState {
         location,
-        origin,
+        origin: api_origin(ctx),
         size: token.size,
         offset: Some(token.offset),
         sha256: token.sha256.clone(),

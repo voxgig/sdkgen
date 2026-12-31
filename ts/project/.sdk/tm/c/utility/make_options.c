@@ -409,7 +409,7 @@ static bool mo_valued(voxgig_value* opts, voxgig_value* cfgopts, voxgig_value* i
 }
 
 // A scheme has what it sends with: every slot's credential, or for a kind
-// that refreshes its token, the token or what refreshes it.
+// that buys its token, the token or what buys one.
 static bool mo_scheme_met(voxgig_value* scheme, voxgig_value* opts, voxgig_value* cfgopts) {
   voxgig_value* slot = getp(scheme, "slot");
   const char* kind = mo_text(scheme, "kind");
@@ -922,15 +922,6 @@ static void mo_feature_order(voxgig_value* opts, voxgig_value* config, voxgig_va
   free(names);
 }
 
-// The caller's own variables, else the option's own default; never the base URL's.
-static voxgig_value* mo_own_variables(voxgig_value* given) {
-  voxgig_value* own = mo_read(given, "server.variable");
-  const OptionEntry* entry = option_entry("server.variable");
-  if (NULL != own) return voxgig_clone(own);
-  return NULL != entry && entry->active && NULL != entry->dflt ? json_parse(entry->dflt)
-    : voxgig_new_undef();
-}
-
 voxgig_value* make_options_util(Context* ctx, PNError** err) {
   voxgig_value* options = voxgig_is_map(ctx->options) ? ctx->options : voxgig_new_map();
   voxgig_value* given = options;
@@ -1213,8 +1204,6 @@ voxgig_value* make_options_util(Context* ctx, PNError** err) {
     .set = NULL == set || authoff ? NULL : voxgig_clone(set),
     .allowmethod = allow_set(mo_read(opts, "allow.method")),
     .allowop = allow_set(mo_read(opts, "allow.op")),
-    .server = cmap(2, "base", v_bool(mo_filled(mo_read(given, "base"))),
-      "variable", mo_own_variables(given)),
   });
 
   return opts;

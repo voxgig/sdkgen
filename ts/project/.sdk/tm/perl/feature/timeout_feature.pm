@@ -86,19 +86,27 @@ sub with_timeout {
 
   # Live path: interrupt a hanging synchronous transport.
   my ($res, $err);
+  my $timed_out = 0;
   my $start = Time::HiRes::time();
-  my $armed = $ProjectNameUtilities::ALARM;
+  local $SIG{ALRM} = sub { $timed_out = 1; die "ProjectNameTimeout\n" };
+  my $armed = eval { Time::HiRes::ualarm(int($ms * 1000)); 1 };
   $fetchdef = { %$fetchdef, 'timeout' => $ms, 'deadline' => $start + $ms / 1000 } unless $armed;
-  my $send = sub { ($res, $err) = $inner->($ctx, $url, $fetchdef); 1 };
-  my $own = { 'ring' => sub { die "ProjectNameTimeout\n" } };
-  my $timely = eval { $armed ? ProjectNameUtilities::alarmed($ms, $own, $send) : $send->() };
-  if (!defined $timely) {
-    my $e = $@;
-    ProjectNameUtilities::cancel_body($res);
+  my $ok = eval {
+    ($res, $err) = $inner->($ctx, $url, $fetchdef);
+    1;
+  };
+  my $e = $@;
+  eval { Time::HiRes::ualarm(0) } if $armed;
+  # HTTP::Tiny turns the alarm's die into a 599 answer, so the call returns.
+  if (!$ok || $timed_out) {
+    if ($timed_out) {
+      ProjectNameUtilities::cancel_body($res);
+      $self->_track($ctx, $ms);
+      return (undef, $ctx->make_error('timeout', "Request exceeded timeout of ${ms}ms"));
+    }
     die $e;
   }
-  # HTTP::Tiny turns the alarm's die into a 599 answer, so the call returns.
-  if (!$timely || (Time::HiRes::time() - $start) * 1000 > $ms) {
+  if ((Time::HiRes::time() - $start) * 1000 > $ms) {
     ProjectNameUtilities::cancel_body($res);
     $self->_track($ctx, $ms);
     return (undef, $ctx->make_error('timeout', "Request exceeded timeout of ${ms}ms"));

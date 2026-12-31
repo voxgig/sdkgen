@@ -11,7 +11,7 @@ require_once __DIR__ . '/../core/Helpers.php';
      * @return EntyClass The created EntityName entity, whose data_get() reads
      *   its record; throws ProjectNameError on failure.
      */
-    public function create(array|object|null $reqdata = null, $ctrl = null): mixed
+    public function create(?array $reqdata = null, $ctrl = null): mixed
     {
         $utility = $this->_utility;
         $ctx = ($utility->make_context)([

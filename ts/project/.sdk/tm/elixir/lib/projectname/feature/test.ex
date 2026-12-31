@@ -53,18 +53,9 @@ defmodule ProjectName.Feature.Test do
       Feature.locked(f, fn -> S.setprop(f, "_bytes", Map.merge(S.getprop(f, "_bytes"), more)) end)
     end)
 
-    # Requests at once read and write the records one at a time. A body is read
-    # only for a record that is there, and outside the lock, as its source can
-    # make a request of its own; the answer then looks the record up again.
+    # Requests at once read and write the records one at a time.
     test_fetcher = fn fctx, _url, fetchdef ->
-      case Feature.locked(f, fn -> respond_op(f, entity, fctx, fetchdef, nil) end) do
-        nil ->
-          body = body_bytes(S.getprop(fetchdef, "body"))
-          Feature.locked(f, fn -> respond_op(f, entity, fctx, fetchdef, body) end)
-
-        out ->
-          out
-      end
+      Feature.locked(f, fn -> respond_op(f, entity, fctx, fetchdef) end)
     end
 
     utility = S.getprop(ctx, "utility")
@@ -154,8 +145,7 @@ defmodule ProjectName.Feature.Test do
     v != nil and v != "__UNDEFINED__"
   end
 
-  # Answers nil where it needs the request's body and was not given it.
-  defp respond_op(f, entity, fctx, fetchdef, body) do
+  defp respond_op(f, entity, fctx, fetchdef) do
     op = S.getprop(fctx, "op")
     opname = S.getprop(op, "name")
     entmap = S.getprop(entity, S.getprop(op, "entity"))
@@ -172,20 +162,19 @@ defmodule ProjectName.Feature.Test do
 
     case slot_kind(S.getprop(fctx, "point"), opname, S.getprop(fctx, "config"), S.getprop(op, "entity")) do
       way when way in ["read", "write"] ->
-        slot_answer(f, fctx, op, entmap, fetchdef, way, body)
+        slot_answer(f, fctx, op, entmap, fetchdef, way)
 
       "parts" ->
-        with {res, err} <- respond_record(f, entity, entmap, fctx, op, opname, body == nil) do
-          status = S.getprop(res, "status")
-          rec = if S.ismap(res) and is_function(S.getprop(res, "json"), 0), do: S.getprop(res, "json").(), else: nil
-          id = record_id(rec)
-          if status == 200 and id != nil and store_parts(f, fctx, op, id, fetchdef, body) == :error,
-            do: bytes_answer(400, "Bad Request", [], nil),
-            else: {res, err}
-        end
+        {res, err} = respond_record(f, entity, entmap, fctx, op, opname)
+        status = S.getprop(res, "status")
+        rec = if S.ismap(res) and is_function(S.getprop(res, "json"), 0), do: S.getprop(res, "json").(), else: nil
+        id = record_id(rec)
+        if status == 200 and id != nil and store_parts(f, fctx, op, id, fetchdef) == :error,
+          do: bytes_answer(400, "Bad Request", [], nil),
+          else: {res, err}
 
       _ ->
-        respond_record(f, entity, entmap, fctx, op, opname, false)
+        respond_record(f, entity, entmap, fctx, op, opname)
     end
   end
 
@@ -199,7 +188,7 @@ defmodule ProjectName.Feature.Test do
     end
   end
 
-  defp respond_record(f, _entity, entmap, fctx, op, opname, unread) do
+  defp respond_record(f, _entity, entmap, fctx, op, opname) do
     case opname do
       "load" ->
         found = matching(f, fctx, op, entmap, S.getprop(fctx, "reqmatch"))
@@ -225,21 +214,16 @@ defmodule ProjectName.Feature.Test do
         found = matching(f, fctx, op, entmap, rec)
         ent = S.getelem(found, 0)
 
-        cond do
+        if ent == nil do
           # update miss: 404, never another record
-          ent == nil ->
-            respond(fctx, 404, nil, S.jm(["statusText", "Not found"]))
+          respond(fctx, 404, nil, S.jm(["statusText", "Not found"]))
+        else
+          if S.ismap(ent) and S.ismap(reqdata) do
+            S.merge(S.jt([ent, rec]))
+          end
 
-          unread ->
-            nil
-
-          true ->
-            if S.ismap(ent) and S.ismap(reqdata) do
-              take_over(ent, rec)
-            end
-
-            S.delprop(ent, "$KEY")
-            respond(fctx, 200, S.clone(ent))
+          S.delprop(ent, "$KEY")
+          respond(fctx, 200, S.clone(ent))
         end
 
       "remove" ->
@@ -253,16 +237,13 @@ defmodule ProjectName.Feature.Test do
 
         respond(fctx, 200, nil)
 
-      "create" when unread ->
-        nil
-
       "create" ->
         build_args(f, fctx, op, S.getprop(fctx, "reqdata"))
         eid = Utility.param_value(fctx, S.getprop(fctx, "point"), "id")
         eid = if eid == nil, do: gen_id(), else: eid
         made = kept_record(fctx)
         held = if action_of(S.getprop(fctx, "point")) != nil, do: S.getprop(entmap, S.stringify(eid))
-        ent = if S.ismap(held), do: take_over(held, made), else: made
+        ent = if S.ismap(held), do: S.merge(S.jt([held, made])), else: made
 
         if S.ismap(ent) do
           S.setprop(ent, "id", eid)
@@ -497,7 +478,7 @@ defmodule ProjectName.Feature.Test do
     end
   end
 
-  defp slot_answer(f, fctx, op, entmap, fetchdef, way, data) do
+  defp slot_answer(f, fctx, op, entmap, fetchdef, way) do
     ent = slot_record(f, fctx, op, entmap)
 
     if ent == nil do
@@ -510,10 +491,9 @@ defmodule ProjectName.Feature.Test do
       stored = if stored != nil, do: tagged(stored), else: nil
 
       if way == "write" do
-        cond do
-          data == nil ->
-            nil
+        data = body_bytes(S.getprop(fetchdef, "body"))
 
+        cond do
           precondition(stored, headers, false) != nil ->
             respond(fctx, 412, nil, S.jm(["statusText", "Precondition Failed"]))
 
@@ -572,7 +552,7 @@ defmodule ProjectName.Feature.Test do
 
   # A multipart write fills a slot per binary field, named for the field; a
   # list field keeps its last part.
-  defp store_parts(f, fctx, op, id, fetchdef, body) do
+  defp store_parts(f, fctx, op, id, fetchdef) do
     fields = S.getprop(S.getprop(S.getprop(fctx, "point"), "body"), "fields")
     binary = for {_, fd} <- H.entries(fields), S.getprop(fd, "binary") == true, do: S.getprop(fd, "name")
     ctype = header(S.getprop(fetchdef, "headers"), "content-type")
@@ -582,7 +562,7 @@ defmodule ProjectName.Feature.Test do
         b = Enum.find(groups, &(&1 != ""))
         delim = "--" <> b
 
-        body
+        body_bytes(S.getprop(fetchdef, "body"))
         |> :binary.split(delim, [:global])
         |> Enum.drop(1)
         |> Enum.each(fn part ->
@@ -653,25 +633,6 @@ defmodule ProjectName.Feature.Test do
     rec = S.clone(S.getprop(fctx, "reqdata"))
     if S.ismap(rec), do: Enum.each(["$body", "$action"], &S.delprop(rec, &1))
     rec
-  end
-
-  # Merges what a call gives into a stored record. A list takes the stored one's
-  # place, where struct's merge joins the two item by item.
-  defp take_over(held, given) do
-    clear_lists(held, given)
-    S.merge(S.jt([held, given]))
-  end
-
-  defp clear_lists(held, given) do
-    Enum.each(S.keysof(given), fn key ->
-      {old, val} = {S.getprop(held, key), S.getprop(given, key)}
-
-      cond do
-        S.islist(old) and S.islist(val) -> S.setprop(held, key, S.jt([]))
-        S.ismap(old) and S.ismap(val) -> clear_lists(old, val)
-        true -> nil
-      end
-    end)
   end
 
   # The entity's declared identity field (`entity.id.field`), where it names

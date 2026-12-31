@@ -1,4 +1,4 @@
-// A live load whose secrets feature first refreshes a token, a POST to the token
+// A live load whose secrets feature first buys a token, a POST to the token
 // endpoint, or with GETONLY_VAULT logs in to a vault provider, a POST of
 // sekreto's own. Each probe sends to GETONLY_BASE and prints the outcome.
 

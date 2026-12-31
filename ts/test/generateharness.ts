@@ -2305,203 +2305,6 @@ main: kit: flow: BasicTierFlow: {
 })()
 
 
-// A record that keeps its key under `_id`, where the paths have another name for it.
-const KEYED_RECORD = (() => {
-  const op = (name: string, m: string, item: boolean, body: boolean) => `
-    ${name}: { name: "${name}", points: [ {
-      cr: "unspecified"${body ? ', bf: ["_id", "label", "size"], br: ["label"]' : ''}
-      g: { params: [${item ? '{ k: "param", n: "id", or: "boxId", r: true, t: "\`$STRING\`" }' : ''}] }
-      m: "${m}", o: "/box${item ? '/{boxId}", q: { exist: ["id"] }, r: { param: { boxId: "id" } }' : '"'}
-      s: [ { lit: "box" }${item ? ', { var: "id" }' : ''} ]
-      t: { req: "\`reqdata\`", res: "\`body\`" }
-    } ] }`
-  const ref = 'ref: "box_ref01"'
-  const held = ref + ', srcdatavar: "box_ref01_data"'
-  const mark = '[ { apply: "TextFieldMark", def: { mark: "Mark01-box_ref01" } } ]'
-  return `
-main: kit: entity: box: {
-  alias: field: {}
-  name: "box"
-  id: { field: "_id", name: "id" }
-  fields: {
-    "_id": { h: "Id", n: "_id", r: false, t: "\`$STRING\`" }
-    "label": { h: "Label", n: "label", r: true, t: "\`$STRING\`" }
-    "size": { h: "Size", n: "size", r: false, t: "\`$INTEGER\`" }
-  }
-  op: {${op('create', 'POST', false, true)}${op('list', 'GET', false, false)}${op('load', 'GET', true, false)}${
-    op('remove', 'DELETE', true, false)}${op('update', 'PUT', true, true)}
-  }
-}
-
-main: kit: flow: BasicBoxFlow: {
-  entity: "box", kind: "basic", name: "BasicBoxFlow"
-  step: [
-    { o: "create", i: { ${ref} } }
-    { o: "list", v: [ { apply: "ItemExists", def: { ${ref} } } ] }
-    { o: "update", i: { ${held}, suffix: "_up0", textfield: "label" }, s: ${mark} }
-    { o: "load", i: { ${held}, suffix: "_dt0" }, m: { id: "box01" }, v: ${mark} }
-    { o: "remove", i: { ${ref}, suffix: "_rm0" }, m: { id: "box01" } }
-    { o: "list", i: { suffix: "_rt0" }, v: [ { apply: "ItemNotExists", def: { ${ref} } } ] }
-  ]
-}
-`
-})()
-
-
-// Shapes that real definitions declare, one to an entity: an action alone, a record made and then read as a
-// page, a create that only an action reaches, a text body beside a read, creates that a call's fields choose
-// between, one with a file in a form, a file read at a route of no record, or of more than its id, writes that
-// answer text, a raw body with such an answer or a record's, a path parameter named as a secret beside fields
-// that differ in case alone, a load at the API's root, and an upload that needs a header or a query argument.
-const DECLARED_SHAPES = (() => {
-  type More = { action?: string, asks?: string[], header?: string, query?: string, sides?: string }
-  const arg = (kind: string, name: string) =>
-    `{ k: "${kind}", n: "${name}", or: "${name}", r: true, t: "\`$STRING\`" }`
-  const point = (at: string, more: More = {}) => {
-    const [method, path] = at.split(' ')
-    const params = [...path.matchAll(/\{(\w+)\}/g)].map((m) => m[1])
-    const header = null == more.header ? [] : [more.header]
-    const query = null == more.query ? [] : [more.query]
-    return `{
-      g: { params: [ ${params.map((n) => arg('param', n)).join(' ')} ]
-        header: [ ${header.map((n) => arg('header', n)).join(' ')} ]
-        query: [ ${query.map((n) => arg('query', n)).join(' ')} ] }
-      m: "${method}", o: "${path}"
-      s: [ ${path.split('/').filter((part) => '' !== part).map((part) => part.startsWith('{') ?
-      `{ var: "${part.slice(1, -1)}" }` : `{ lit: "${part}" }`).join(' ')} ]
-      q: { ${null == more.action ? '' : `"$action": "${more.action}", `}exist: ${
-      JSON.stringify([...params, ...header, ...query, ...(more.asks ?? [])].sort())} }
-      t: { req: "\`reqdata\`", res: "\`body\`" }
-      ${more.sides ?? 'rs: { kind: "json", media: "application/json" }'}
-    }`
-  }
-  const cap = (name: string) => name.split('_').map((w) => w[0].toUpperCase() + w.slice(1)).join('')
-  const entity = (name: string, fields: Record<string, string>, op: Record<string, string[]>, file = '') => `
-main: kit: entity: ${name}: {
-  alias: field: {}
-  name: "${name}"
-  id: { field: "id", name: "id" }
-  fields: {
-${Object.entries({ id: 'STRING', title: 'STRING', ...fields }).map(([n, type]) =>
-    `    "${n}": { h: "${cap(n)}", n: "${n}", r: ${'id' === n}, t: "\`$${type}\`" }`).join('\n')}
-  }
-  op: {
-${Object.entries(op).map(([opname, points]) =>
-    `    ${opname}: { name: "${opname}", points: [ ${points.join(' ')} ] }`).join('\n')}
-  }
-}
-
-main: kit: flow: Basic${cap(name)}Flow: { entity: "${name}", kind: "basic", name: "Basic${cap(name)}Flow", step: [] }
-${'' === file ? '' : `
-main: kit: flow: File${cap(name)}Flow: { entity: "${name}", kind: "file", name: "File${cap(name)}Flow", step: [${file}] }
-`}`
-
-  const text = 'rb: { kind: "raw", media: "text/plain", binary: true }'
-  const bytes = (media: string) => `rs: { kind: "raw", media: "${media}", binary: true }`
-  const said = { sides: 'rs: { kind: "raw", media: "text/plain" }' }
-  const key = { header: 'apikey' }
-  const scan = '{ name: "scan", binary: true, media: "image/png" }'
-  const encoded = (kind: string, media: string) => (...fields: string[]) =>
-    `rb: { kind: "${kind}", media: "${media}", fields: [ { name: "title" } ${fields.join(' ')} ] }`
-  const form = encoded('multipart', 'multipart/form-data')
-  const post = encoded('form', 'application/x-www-form-urlencoded')
-  return entity('abode_history', {}, {
-    load: [point('GET /abode/{id}/history', { action: 'history' })],
-  }) + entity('about_page', {}, {
-    create: [
-      point('POST /about_page/import', { action: 'import', sides: form('{ name: "page", binary: true }') }),
-      point('POST /about_page'),
-    ],
-    load: [point('GET /about_page/{id}', { sides: 'rs: { kind: "raw", media: "text/html" }' })],
-  }, `
-  { o: "create", i: { ref: "about_page_ref01" } }
-  { o: "load", i: { ref: "about_page_ref01", suffix: "_tf0" }, m: { id: "about_page01" }
-    f: [ { via: "body", action: "", dir: "get", content: "text" } ] }
-`) + entity('absence', {}, {
-    create: [point('POST /absence/{id}/approve', { action: 'approve' })],
-    list: [point('GET /absence')],
-    load: [point('GET /absence/{id}')],
-    patch: [point('PATCH /absence/{id}')],
-    remove: [point('DELETE /absence/{id}')],
-  }) + entity('access_note', {}, {
-    create: [point('POST /access_note')],
-    list: [point('GET /access_note')],
-    load: [point('GET /access_note/{id}', { sides: text })],
-    remove: [point('DELETE /access_note/{id}', { sides: text })],
-  }) + entity('batch', { rows: 'ARRAY', template_id: 'STRING' }, {
-    create: [point('POST /template/{template_id}/batch', { asks: ['rows'] }), point('POST /batch')],
-  }) + entity('bridge', {}, {
-    create: [point('POST /bridge')],
-    load: [point('GET /bridge/download', { sides: bytes('application/zip') })],
-  }, `
-  { o: "create", i: { ref: "bridge_ref01" } }
-  { o: "create", i: { ref: "bridge_ref01", suffix: "_tf0" } }
-  { o: "load", i: { ref: "bridge_ref01", suffix: "_tf1" }
-    f: [ { via: "slot", action: "", dir: "get", content: "bytes" } ] }
-`) + entity('cipher', {}, {
-    create: [point('POST /cipher', said)],
-    load: [point('GET /cipher/key', said)],
-    update: [point('PUT /cipher/{id}', said)],
-    remove: [point('DELETE /cipher/{id}', said)],
-  }) + entity('deed', {}, {
-    create: [
-      point('POST /deed', said),
-      point('POST /deed/scan', { action: 'scan', sides: form(scan) + '\n' + said.sides }),
-    ],
-    load: [point('GET /deed/{id}')],
-  }) + entity('flag', { project_key: 'STRING', Label: 'STRING', label: 'STRING' }, {
-    create: [point('POST /project/{project_key}/flag')],
-    load: [point('GET /project/{project_key}/flag/{id}')],
-  }) + entity('health', {}, {
-    load: [point('GET /')],
-  }) + entity('letter', { sender_id: 'STRING' }, {
-    create: [
-      point('POST /sender/{sender_id}/letter', { sides: post() }),
-      point('POST /letter', { sides: post('{ name: "photo", binary: true }') }),
-    ],
-  }) + entity('member', { project_id: 'STRING', user_id: 'STRING' }, {
-    create: [point('POST /project/{project_id}/member', { asks: ['user_id'] }), point('POST /user/{user_id}/member')],
-  }) + entity('poster', {}, {
-    load: [
-      point('GET /poster/{id}/render/{format}', { sides: bytes('image/png') }),
-      point('GET /poster/{id}'),
-    ],
-  }, `
-  { o: "load", i: { ref: "poster_ref01", suffix: "_tf0" }, m: { id: "poster01" }
-    f: [ { via: "slot", action: "", dir: "get", content: "bytes" } ] }
-`) + entity('receipt', { folder: 'STRING' }, {
-    create: [
-      point('POST /receipt', {
-        ...key, query: 'part', sides: form(scan, '{ name: "Page/Plan file", binary: true }'),
-      }),
-      point('POST /receipt/check', { ...key, query: 'folder', action: 'check', sides: form(scan) }),
-    ],
-    load: [
-      point('GET /receipt/{id}/scan', { ...key, action: 'scan', sides: bytes('image/png') }),
-      point('GET /receipt/{id}', key),
-    ],
-    update: [point('PUT /receipt', { ...key, query: 'part', sides: form(scan) })],
-    remove: [point('DELETE /receipt/{id}', key)],
-  }, `
-  { o: "create", i: { ref: "receipt_ref01" }
-    f: [ { via: "field", action: "", field: "scan", dir: "put", content: "bytes", size: 512, seed: 1 } ] }
-  { o: "load", i: { ref: "receipt_ref01", suffix: "_tf0" }, m: { id: "receipt01" }
-    f: [ { via: "slot", action: "scan", dir: "get", content: "bytes", size: 512, seed: 1 } ] }
-  { o: "update", i: { ref: "receipt_ref01", suffix: "_tf1" }
-    f: [ { via: "field", action: "", field: "scan", dir: "put", content: "bytes", size: 512, seed: 2 } ] }
-  { o: "create", i: { ref: "receipt_ref01", suffix: "_tf2" }
-    f: [ { via: "field", action: "check", field: "scan", dir: "put", content: "bytes", size: 512, seed: 3 } ] }
-  { o: "remove", i: { ref: "receipt_ref01", suffix: "_rm0" }, m: { id: "receipt01" } }
-`) + entity('seal', { weight: 'INTEGER' }, {
-    create: [point('POST /vault/{vault_id}/seal', { sides: text + '\n' + said.sides })],
-  }) + entity('ticket', { expires: 'INTEGER' }, {
-    create: [point('POST /ticket', { query: 'callback', sides: `
-      rb: { kind: "raw", media: "application/jwt", binary: true }
-      rs: { kind: "json", media: "application/json" }` })],
-  })
-})()
-
-
 // The fixture's own entities made inactive, but those kept, beside the given source.
 function entityOnly(source: string, ...kept: string[]): string {
   return source + [...API_MODEL.matchAll(/^main: kit: entity: (\w+): \{$/gm)].map((m) => m[1])
@@ -3232,8 +3035,7 @@ function kitSource(slug: string, kit: any): string {
 }
 
 
-async function apiSource(
-  dir: string, shape: { file: string, slug: string, dir?: string }): Promise<string> {
+async function apiSource(dir: string, shape: { file: string, slug: string }): Promise<string> {
   return kitSource(shape.slug, await apiKit(dir, shape))
 }
 
@@ -3554,13 +3356,6 @@ function wideModel(widths: number[]): string {
 }
 
 
-// Records whose fields differ in the case of their first letter, one to a width.
-function casedModel(widths: number[]): string {
-  return widths.map((fields, i) => crudEntity('cased' + String.fromCharCode(97 + i),
-    ['Data', 'data', ...Array.from({ length: fields }, (_, f) => 'f' + f)])).join('')
-}
-
-
 // Each JVM target's widest type that keeps its shape, beside one a field wider.
 // Each width is the fields beside the id.
 const WIDE_WIDTHS: Record<string, number[]> = {
@@ -3751,98 +3546,65 @@ main: kit: flow: Basic${name.replace(/(^|_)(.)/g, (_m, _u, c) => c.toUpperCase()
     entity('vault', 'STRING', [['vault', 'id']], 'backup', '_id')
 }
 
-const neededArg = (k: string, n: string, type = 'STRING') => ({ k, n, or: n, r: true, t: '`$' + type + '`' })
-
-
-// An endpoint with the arguments it requires, an action where it is given one's name.
-function neededPoint(route: string, action: string, args: any[] = [], more: any = {}, exist: string[] = []): any {
-  const [m, o] = route.split(' ')
-  const placed = (k: string) => args.filter((a) => k === a.k)
-  return {
-    g: { params: placed('param'), query: placed('query'), header: placed('header') }, m, o,
-    s: o.slice(1).split('/').map((seg) => seg.startsWith('{') ? { var: seg.slice(1, -1) } : { lit: seg }),
-    q: { ...('' === action ? {} : { $action: action }), exist: [...args.map((a) => a.n), ...exist] },
-    t: { req: '`reqdata`', res: '`body`' },
-    ...more,
-  }
-}
-
-
-// Entities of these endpoints by operation, each with an id, a text where no type is named, and a title.
-function entitiesOf(entities: Record<string, Record<string, any[]>>, ids: Record<string, string> = {}): string {
-  const field = (n: string, type = 'STRING') => ({ h: n, n, r: false, t: '`$' + type + '`' })
-  return Object.entries(entities).map(([name, ops]) => {
-    const flow = 'Basic' + name.replace(/(^|_)(.)/g, (_m, _u, c) => c.toUpperCase()) + 'Flow'
-    return `
-main: kit: entity: ${name}: ${JSON.stringify({
-      alias: { field: {} }, name, id: { field: 'id', name: 'id' },
-      fields: { id: field('id', ids[name]), title: field('title') },
-      op: Object.fromEntries(Object.entries(ops).map(([op, points]) => [op, { name: op, points }])),
-    })}
-main: kit: flow: ${flow}: { entity: "${name}", kind: "basic", name: "${flow}", step: [] }
-`
-  }).join('')
-}
-
-
 // Entities whose endpoints are actions, each entity's first of another
 // operation. They take an argument of every type, names that are no
 // identifiers, a header, a body that is an array or a text, and a file, and
 // two of them share a name.
 function actionEntities(): string {
-  const id = neededArg('param', 'id')
-  return entitiesOf({
-    badge: {
-      update: [neededPoint('PUT /badge/{id}/name', 'rename', [id, neededArg('header', 'X-Reason')], { bf: ['title'] })],
-    },
+  const arg = (k: string, n: string, type = 'STRING') => ({ k, n, or: n, r: true, t: '`$' + type + '`' })
+  const id = arg('param', 'id')
+  const point = (route: string, action: string, args: any[] = [], more: any = {}, exist: string[] = []) => {
+    const [m, o] = route.split(' ')
+    const placed = (k: string) => args.filter((a) => k === a.k)
+    return {
+      g: { params: placed('param'), query: placed('query'), header: placed('header') }, m, o,
+      s: o.slice(1).split('/').map((seg) => seg.startsWith('{') ? { var: seg.slice(1, -1) } : { lit: seg }),
+      q: { ...('' === action ? {} : { $action: action }), exist: [...args.map((a) => a.n), ...exist] },
+      t: { req: '`reqdata`', res: '`body`' },
+      ...more,
+    }
+  }
+  const entities: Record<string, Record<string, any[]>> = {
+    badge: { update: [point('PUT /badge/{id}/name', 'rename', [id, arg('header', 'X-Reason')], { bf: ['title'] })] },
     crew: {
-      create: [neededPoint('POST /crew/createWithList', 'create_with_list', [],
+      create: [point('POST /crew/createWithList', 'create_with_list', [],
         { bf: ['members'], t: { req: '`reqdata.members`', res: '`body`' } }, ['members'])],
     },
-    depot: { load: [neededPoint('GET /depot/inventory', 'inventory')] },
-    lease: { remove: [neededPoint('DELETE /lease/{id}/hold', 'release', [id])] },
+    depot: { load: [point('GET /depot/inventory', 'inventory')] },
+    lease: { remove: [point('DELETE /lease/{id}/hold', 'release', [id])] },
     note: {
-      patch: [neededPoint('PATCH /note/{id}/text', 'append', [id], { rb: { kind: 'raw', media: 'text/plain' } })],
+      patch: [point('PATCH /note/{id}/text', 'append', [id], { rb: { kind: 'raw', media: 'text/plain' } })],
     },
     parcel: {
-      list: [neededPoint('GET /parcel/track', 'track', [
-        neededArg('query', 'codes', 'ARRAY'), neededArg('query', 'area', 'OBJECT'),
-        neededArg('query', 'limit', 'INTEGER'), neededArg('query', 'weight', 'NUMBER'),
-        neededArg('query', 'open', 'BOOLEAN'), neededArg('query', '$filter'),
-        neededArg('query', 'page[size]', 'ANY')])],
-      load: [neededPoint('GET /parcel/{id}', '', [id])],
+      list: [point('GET /parcel/track', 'track', [
+        arg('query', 'codes', 'ARRAY'), arg('query', 'area', 'OBJECT'), arg('query', 'limit', 'INTEGER'),
+        arg('query', 'weight', 'NUMBER'), arg('query', 'open', 'BOOLEAN'), arg('query', '$filter'),
+        arg('query', 'page[size]', 'ANY')])],
+      load: [point('GET /parcel/{id}', '', [id])],
     },
     roster: {
-      create: [neededPoint('POST /roster/{id}/clone', 'clone', [id]),
-        neededPoint('POST /league/{league_id}/roster/{id}/clone', 'clone', [neededArg('param', 'league_id'), id])],
+      create: [point('POST /roster/{id}/clone', 'clone', [id]),
+        point('POST /league/{league_id}/roster/{id}/clone', 'clone', [arg('param', 'league_id'), id])],
     },
     scan: {
-      load: [neededPoint('GET /scan/{id}/image', 'image', [id],
+      load: [point('GET /scan/{id}/image', 'image', [id],
         { rs: { kind: 'raw', media: 'image/png', binary: true } })],
-      create: [neededPoint('POST /scan/{id}/upload', 'upload', [id], { rb: { kind: 'multipart',
-        media: 'multipart/form-data', fields: [{ name: 'title' }, { name: 'file', binary: true }] } })],
+      create: [point('POST /scan/{id}/upload', 'upload', [id],
+        { rb: { kind: 'multipart', media: 'multipart/form-data', fields: [{ name: 'title' }, { name: 'file', binary: true }] } })],
     },
-  })
-}
-
-
-// An API shaped as Petstore's. Every list and load needs an argument, and none
-// an `id` alone: `pet` lists through an action and loads by a number beneath its
-// shop, and `pet_owner` loads by a `username`. Its one file is a part of a form.
-function argumentEntities(): string {
-  const id = neededArg('param', 'id', 'INTEGER')
-  return entitiesOf({
-    pet: {
-      create: [
-        neededPoint('POST /pet/{id}/uploadImage', 'upload_image', [id], { rb: { kind: 'multipart',
-          media: 'multipart/form-data', fields: [{ name: 'additionalMetadata' }, { name: 'file', binary: true }] } }),
-        neededPoint('POST /pet', ''),
-      ],
-      list: [neededPoint('GET /pet/findByStatus', 'find_by_status', [neededArg('query', 'status', 'ARRAY')])],
-      load: [neededPoint('GET /shop/{shop_id}/pet/{id}', '', [neededArg('param', 'shop_id'), id])],
-    },
-    pet_owner: { load: [neededPoint('GET /owner/{username}', '', [neededArg('param', 'username')])] },
-  }, { pet: 'INTEGER' })
+  }
+  const field = (n: string) => ({ h: n, n, r: false, t: '`$STRING`' })
+  return Object.entries(entities).map(([name, ops]) => {
+    const flow = 'Basic' + name.charAt(0).toUpperCase() + name.slice(1) + 'Flow'
+    return `
+main: kit: entity: ${name}: ${JSON.stringify({
+      alias: { field: {} }, name, id: { field: 'id', name: 'id' },
+      fields: { id: field('id'), title: field('title') },
+      op: Object.fromEntries(Object.entries(ops).map(([op, points]) => [op, { name: op, points }])),
+    })}
+main: kit: flow: ${flow}: { entity: "${name}", kind: "basic", name: "${flow}", step: [] }
+`
+  }).join('')
 }
 
 
@@ -3860,11 +3622,9 @@ export {
   withoutGoColumns,
   largeModel,
   wideModel,
-  casedModel,
   WIDE_WIDTHS,
   matchSlotModel,
   actionEntities,
-  argumentEntities,
   STAGE,
   SCAFFOLD,
   toolchain,
@@ -3922,8 +3682,6 @@ export {
   graphqlOnly,
   GRAPHQL_ENTITY,
   GRAPHQL_RECORD,
-  KEYED_RECORD,
-  DECLARED_SHAPES,
   entityOnly,
   entityTestData,
   FOLD_ENTITY,

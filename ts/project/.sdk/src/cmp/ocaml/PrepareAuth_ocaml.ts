@@ -178,9 +178,9 @@ let prepare_auth_util (ctx : ctx) : (spec option * sdk_error option) =
             let (where, name, prefix) = placement ctx scheme lone in
             match credential ctx scheme with
             | "" ->
-              (* A token is refreshed by the secrets feature where the caller holds none. *)
-              let refreshed = if getp scheme "feature" = Str "secrets" then Some "secrets" else None in
-              (true, signed, sends, lacking @ [scheme], first_feature feature refreshed)
+              (* A token is bought by the secrets feature where the caller holds none. *)
+              let bought = if getp scheme "feature" = Str "secrets" then Some "secrets" else None in
+              (true, signed, sends, lacking @ [scheme], first_feature feature bought)
             | cred ->
               (* A raw credential (empty prefix, e.g. an apiKey scheme) goes in
                * as-is; only a non-empty prefix (Bearer/Basic/OAuth) is space-joined. *)

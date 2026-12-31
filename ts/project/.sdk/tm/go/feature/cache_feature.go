@@ -50,7 +50,6 @@ type cacheSnapshot struct {
 	statusText string
 	headers    map[string]any
 	text       *string
-	url        string
 	empty      bool
 	valued     bool
 	data       any
@@ -85,11 +84,7 @@ func (f *CacheFeature) Init(ctx *core.Context, options map[string]any) {
 
 	inner := ctx.Utility.Fetcher
 
-	// A request to another origin is not the API's to keep.
 	ctx.Utility.Fetcher = func(ctx2 *core.Context, url string, fetchdef map[string]any) (any, error) {
-		if nil != utility.BareOf(ctx2, url, fetchdef) {
-			return inner(ctx2, url, fetchdef)
-		}
 		return f.through(ctx2, url, fetchdef, inner)
 	}
 }
@@ -329,7 +324,6 @@ func (f *CacheFeature) snapshot(res any) (*cacheSnapshot, any) {
 	if st, ok := rm["statusText"].(string); ok {
 		snap.statusText = st
 	}
-	snap.url, _ = rm["url"].(string)
 	if headers, ok := rm["headers"].(map[string]any); ok {
 		for k, v := range headers {
 			snap.headers[strings.ToLower(k)] = v
@@ -392,15 +386,11 @@ func (f *CacheFeature) replay(snap *cacheSnapshot, data any) map[string]any {
 	} else if snap.empty {
 		body = nil
 	}
-	out := map[string]any{
+	return map[string]any{
 		"status":     snap.status,
 		"statusText": snap.statusText,
 		"body":       body,
 		"json":       (func() any)(func() any { return data }),
 		"headers":    headers,
 	}
-	if "" != snap.url {
-		out["url"] = snap.url
-	}
-	return out
 }

@@ -28,7 +28,6 @@
 #include "media.hpp"
 #include "op_key.hpp"
 #include "option.hpp"
-#include "origin.hpp"
 #include "param.hpp"
 #include "prepare_auth.hpp"
 #include "prepare_body.hpp"

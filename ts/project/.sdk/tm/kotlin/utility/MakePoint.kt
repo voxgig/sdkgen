@@ -80,14 +80,6 @@ private fun present(
     }
 }
 
-// Whether the call gives what another point asks for beyond all this one does.
-private fun outdone(ctx: Context, reqselector: Map<String, Any?>?, point: Map<String, Any?>?): Boolean {
-  val others = Struct.getprop(Struct.getprop(point, "select", null), "unless", null)
-  return others is List<*> && others.any { names ->
-    (names as List<*>).all { present(ctx, reqselector, null, point, it as String) }
-  }
-}
-
 // How many of a point's path parameters the call's own argument names, under
 // the parameter's name or the point's alias for it.
 private fun named(reqselector: Map<String, Any?>?, point: Map<String, Any?>?): Int =
@@ -192,7 +184,7 @@ private fun selectPoint(ctx: Context): Map<String, Any?> {
         }
       }
 
-      if (found && !outdone(ctx, reqselector, cand)) {
+      if (found) {
         val score = named(reqselector, cand)
         if (best < score) {
           point = cand

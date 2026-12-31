@@ -99,9 +99,8 @@ class ProjectNameMakeFetchDef
         }
         foreach ($spec->query as $wire => $val) {
             $wire = (string)$wire;
-            $arg = ProjectNameParam::queryArg($ctx->point, $wire);
-            $given[] = [ProjectNameParam::givenName($ctx, \Voxgig\Struct\Struct::getprop($arg, 'name') ?? $wire, $wire),
-                $val, 'deepObject' === \Voxgig\Struct\Struct::getprop($arg, 'style')];
+            $name = \Voxgig\Struct\Struct::getprop(ProjectNameParam::queryArg($ctx->point, $wire), 'name') ?? $wire;
+            $given[] = [ProjectNameParam::givenName($ctx, $name, $wire), $val];
         }
         foreach (['header', 'cookie'] as $kind) {
             foreach (ProjectNamePrepareHeaders::carriedArgs($ctx, $kind) as [$name, , $val]) {
@@ -114,8 +113,8 @@ class ProjectNameMakeFetchDef
             }
         }
 
-        foreach ($given as $entry) {
-            $found = ProjectNamePlain::textless($entry[1], [$entry[0]], true, $entry[2] ?? false);
+        foreach ($given as [$name, $val]) {
+            $found = ProjectNamePlain::textless($val, [$name]);
             if (null !== $found) {
                 // The error holds a copy of the headers, which one that holds itself would never end.
                 $spec->headers = ProjectNamePlain::plain($spec->headers);

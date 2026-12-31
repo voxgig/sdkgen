@@ -70,32 +70,6 @@ function pastParameterLimit(usable: any[]): boolean {
 }
 
 
-// The JVM methods that read a property and, where it can be set, write it.
-function accessors(name: string, settable: boolean): string[] {
-  const upper = name.charAt(0).toUpperCase() + name.slice(1)
-  const is = /^is[^a-z]/.test(name)
-  return [is ? name : 'get' + upper].concat(settable ? 'set' + (is ? name.slice(2) : upper) : [])
-}
-
-
-// The names whose accessor a name before them has taken, as `Data` takes the getter of
-// `data`. Kotlin refuses the pair, unless the later property is a plain JVM field.
-function sharedAccessors(usable: any[], settable: boolean): Set<string> {
-  const taken = new Set<string>()
-  const shared = new Set<string>()
-  for (const { name } of usable) {
-    const own = accessors(name, settable)
-    if (own.some((accessor) => taken.has(accessor))) {
-      shared.add(name)
-    }
-    else {
-      own.forEach((accessor) => taken.add(accessor))
-    }
-  }
-  return shared
-}
-
-
 // The names left out below, which the wire still carries as they are written.
 function otherNames(items: any[]): string {
   const names = items.filter((it: any) => null != it?.name && !kotlinIdent(it.name))
@@ -116,13 +90,10 @@ function emitRecord(typeName: string, items: any[], omitted: OmittedMembers): vo
     return
   }
 
-  const past = pastParameterLimit(usable)
-  const shared = sharedAccessors(usable, past)
-  const prop = (it: any) => (shared.has(it.name) ? '@JvmField ' : '') + (past ? 'var' : 'val') +
-    ` ${kotlinProp(it.name)}: ${canonToType(it.type, LANG)}`
-
-  if (past) {
-    const props = usable.map((it: any) => `    ${prop(it)} = null\n`).join('')
+  if (pastParameterLimit(usable)) {
+    const props = usable
+      .map((it: any) => `    var ${kotlinProp(it.name)}: ${canonToType(it.type, LANG)} = null\n`)
+      .join('')
     Content(`  // More fields than a data class holds: its copy method would take more
   // parameters than a JVM method can.
   class ${typeName} {
@@ -132,7 +103,10 @@ ${props}  }
     return
   }
 
-  Content(`  data class ${typeName}(${usable.map(prop).join(', ')})
+  const params = usable
+    .map((it: any) => `val ${kotlinProp(it.name)}: ${canonToType(it.type, LANG)}`)
+    .join(', ')
+  Content(`  data class ${typeName}(${params})
 
 `)
 }

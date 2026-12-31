@@ -154,10 +154,6 @@ static Value placed(const std::string& url, const Value& headers) {
   return sdktest::foundAt(url, sdktest::headersOf(headers), {credIn(), credName()});
 }
 
-static bool contains(const std::string& hay, const std::string& needle) {
-  return std::string::npos != hay.find(needle);
-}
-
 // ---- the recording live transport ------------------------------------------
 
 struct Rec {
@@ -170,10 +166,8 @@ struct Rec {
   std::string tokenpath = "/auth/token";
   std::string tokenfield = "access_token";
   int expires = 0;            // expires_in on each token; 0 means none
-  int tokenfail = 0;          // refreshes from this one (1-based) answer 500; 0 means none
+  int tokenfail = 0;          // purchases from this one (1-based) answer 500; 0 means none
   bool marked = false;        // the endpoint answers by its text alone, after a byte-order mark
-  Value beside = Value::undef(); // fields each token answer holds beside the token
-  std::string takes;          // the one refresh token taken, each answer giving the next; "" takes any
 
   Value fetch(const std::string& url, const Value& fetchdef) {
     // SNAPSHOT the fetchdef: the exchange retry rewrites the credential
@@ -190,13 +184,6 @@ struct Rec {
       if (0 < tokenfail && tokenfail <= n) status = 500;
       Value body = vmap({{tokenfield, Value(tok)}});
       if (0 != expires) map_put(body, "expires_in", Value(int64_t(expires)));
-      if (beside.is_map()) for (const auto& kv : *beside.as_map()) map_put(body, kv.first, kv.second);
-      if (!takes.empty() && takes != sent("refresh_token").back()) {
-        status = 401;
-      } else if (!takes.empty()) {
-        takes = "ROTATED0" + std::to_string(n);
-        map_put(body, "refresh_token", Value(takes));
-      }
       if (marked) {
         return vmap({{"status", Value(status)}, {"body", Value("\xEF\xBB\xBF" + vs::jsonify(body, 0))}});
       }
@@ -226,15 +213,6 @@ struct Rec {
   std::string url(size_t i) const {
     if (i >= calls.size()) return "";
     return as_str(getp(calls[i], "url"));
-  }
-
-  // What each token request held under a name, "" for nothing.
-  std::vector<std::string> sent(const std::string& name) const {
-    std::vector<std::string> out;
-    for (size_t i = 0; i < calls.size(); i++) {
-      if (contains(url(i), tokenpath)) out.push_back(as_str(getp(vs::parse_json(body(i)), name)));
-    }
-    return out;
   }
 };
 
@@ -310,6 +288,9 @@ static Value direct(std::shared_ptr<ProjectNameSDK> client, const std::string& p
 
 static bool okOf(const Value& res) { return is_true(getp(res, "ok")); }
 static std::string errOf(const Value& res) { return as_str(getp(getp(res, "err"), "message")); }
+static bool contains(const std::string& hay, const std::string& needle) {
+  return std::string::npos != hay.find(needle);
+}
 
 // A custom provider Injector over a small script: answers `values[i]` on the
 // i-th ask for the credential ("" -> MISS, "!msg" -> ERROR msg), the last
@@ -534,17 +515,6 @@ static void t_recovers_after_transient_failure() {
   ASSERT_EQ(rec->auth(0), expectAuth(client.get(), "BACK"), "transient: with the recovered credential");
 }
 
-// A provider can fail without saying why, which is a failure all the same.
-static void t_error_without_a_message_fails() {
-  auto rec = std::make_shared<Rec>();
-  auto s = std::make_shared<Script>();
-  s->values = {"!"};
-  Value res = direct(liveClient(rec, secretsOpts(vlist({scripted(s)}))));
-  ASSERT_FALSE(okOf(res), "silent error: the request fails");
-  ASSERT_TRUE(contains(errOf(res), "without a message"), "silent error: and says so, got: " + errOf(res));
-  ASSERT_EQ(rec->api, 0, "silent error: nothing was sent");
-}
-
 // ---- caching ---------------------------------------------------------------------
 
 static void t_cache_false_asks_every_time() {
@@ -731,22 +701,20 @@ static Value exchangeOn(const Value& more = Value::undef()) {
   return x;
 }
 
-static void t_exchange_refreshes_and_carries() {
+static void t_exchange_buys_and_carries() {
   auto rec = std::make_shared<Rec>();
   auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
                                             vmap({{"exchange", exchangeOn()}})));
   Value res = direct(client);
   ASSERT_TRUE(okOf(res), "exchange: direct failed: " + errOf(res));
-  ASSERT_EQ(rec->token, 1, "exchange: one token refresh");
+  ASSERT_EQ(rec->token, 1, "exchange: one token purchase");
   ASSERT_EQ(rec->api, 1, "exchange: one API call");
   ASSERT_TRUE(contains(rec->url(0), "http://api.test/auth/token"), "exchange: endpoint relative to base: " + rec->url(0));
   ASSERT_TRUE(contains(rec->body(0), "\"refresh_token\":\"REFRESH1\""), "exchange: marshalled body: " + rec->body(0));
   ASSERT_EQ(rec->auth(1), expectAuth(client.get(), "ACCESS01"), "exchange: the ACCESS token is on the wire");
   ASSERT_FALSE(contains(rec->auth(1), "REFRESH1"), "exchange: the refresh token never is");
-  Value fetchdef = getp(rec->calls[0], "fetchdef");
-  ASSERT_EQ(as_str(getp(fetchdef, "redirect")), std::string("manual"),
-            "exchange: the refresh follows no redirect");
-  ASSERT_EQ_VAL(getp(fetchdef, "timeout"), Value(30000), "exchange: the refresh has a limit, in milliseconds");
+  ASSERT_EQ(as_str(getp(getp(rec->calls[0], "fetchdef"), "redirect")), std::string("manual"),
+            "exchange: the purchase follows no redirect");
 }
 
 static void t_exchange_reads_a_text_past_a_byte_order_mark() {
@@ -761,32 +729,32 @@ static void t_exchange_reads_a_text_past_a_byte_order_mark() {
 
 static void t_exchange_explicit_refresh_wins() {
   auto rec = std::make_shared<Rec>();
-  // Pinned, since a scheme holding `refresh` is exchanged where its definition says.
+  // Pinned, since a scheme holding `refresh` buys where its definition says.
   auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "CHAINREFRESH")}),
     vmap({{"exchange", exchangeOn(vmap({{"url", Value(std::string("http://api.test/auth/token"))}}))}})),
     vmap({{"refresh", Value(std::string("R2"))}}));
   direct(client);
-  ASSERT_EQ(rec->token, 1, "explicit refresh: one refresh");
+  ASSERT_EQ(rec->token, 1, "explicit refresh: one purchase");
   ASSERT_TRUE(contains(rec->body(0), "\"R2\""), "explicit refresh: the refresh option seats first: " + rec->body(0));
 }
 
-static void t_exchange_one_refresh_many_requests() {
+static void t_exchange_one_purchase_many_requests() {
   auto rec = std::make_shared<Rec>();
   auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
                                             vmap({{"exchange", exchangeOn()}})));
   direct(client); direct(client); direct(client);
-  ASSERT_EQ(rec->token, 1, "many: one refresh serves many requests");
+  ASSERT_EQ(rec->token, 1, "many: one purchase serves many requests");
   ASSERT_EQ(rec->api, 3, "many: three API calls");
 }
 
-static void t_exchange_401_refreshes_and_retries() {
+static void t_exchange_401_rebuys_and_retries() {
   auto rec = std::make_shared<Rec>();
   rec->script = {401, 200};
   auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
                                             vmap({{"exchange", exchangeOn()}})));
   Value res = direct(client);
   ASSERT_TRUE(okOf(res), "401: the retried request succeeded: " + errOf(res));
-  ASSERT_EQ(rec->token, 2, "401: refreshed again");
+  ASSERT_EQ(rec->token, 2, "401: bought again");
   ASSERT_EQ(rec->api, 2, "401: retried once");
   // calls: token, api(401), token, api(200)
   ASSERT_EQ(rec->auth(1), expectAuth(client.get(), "ACCESS01"), "401: first attempt with the first token");
@@ -804,74 +772,7 @@ static void t_exchange_retry_paired() {
   ASSERT_EQ(rec->auth(1), expectAuth(client.get(), "ACCESS01", "PASS01"),
             "paired 401: the first attempt kept the secret");
   ASSERT_EQ(rec->auth(3), expectAuth(client.get(), "ACCESS02", "PASS01"),
-            "paired 401: a token refreshed on a refusal is placed as prepareAuth places it");
-}
-
-// A new refresh token an answer gives is the one sent next, until the store
-// changes its own.
-static void t_exchange_sends_the_new_refresh_token() {
-  int held = 0, uncached = 0, changed = 0, kept = 0;
-  auto text = [](const char* value) { return Value(std::string(value)); };
-
-  for (bool cache : {true, false}) {
-    std::string what = std::string("rotated, cache ") + (cache ? "on" : "off");
-    auto rec = std::make_shared<Rec>();
-    rec->script = {401, 200, 401, 200, 401, 200};
-    rec->takes = "REFRESH01";
-    auto store = std::make_shared<Script>();
-    store->values = {"REFRESH01"};
-    auto client = liveClient(rec, secretsOpts(vlist({scripted(store)}),
-                                              vmap({{"cache", Value(cache)}, {"exchange", exchangeOn()}})));
-    Value one = direct(client, "/one");
-    Value two = direct(client, "/two");
-    ASSERT_TRUE(okOf(one) && okOf(two), what + ": a request failed: " + sdktest::vstr(okOf(one) ? two : one));
-
-    std::vector<std::string> sent = rec->sent("refresh_token");
-    ASSERT_EQ(sent.size(), (size_t) 3, what + ": refreshes");
-    sent.resize(3);
-    ASSERT_EQ(sent[0], std::string("REFRESH01"), what + ": the store's is sent first");
-    for (int n : {1, 2}) {
-      ASSERT_EQ(sent[n], "ROTATED0" + std::to_string(n), what + ": sent next");
-      (cache ? held : uncached) += sent[n] == "ROTATED0" + std::to_string(n) ? 1 : 0;
-    }
-
-    std::string said = as_str(util::clean(client->getRootCtx(), text("sent ROTATED01, then ROTATED02")));
-    ASSERT_FALSE(contains(said, "ROTATED0"), what + ": the clean registry lacks a new refresh token: " + said);
-
-    if (!cache) {
-      store->values = {"REFRESH02"};
-      rec->takes = "REFRESH02";
-      Value three = direct(client, "/three");
-      ASSERT_TRUE(okOf(three), "a changed store: the request failed: " + sdktest::vstr(three));
-      ASSERT_EQ(rec->sent("refresh_token").back(), std::string("REFRESH02"), "a changed store: sent next");
-      changed += "REFRESH02" == rec->sent("refresh_token").back() ? 1 : 0;
-    }
-  }
-
-  // What each kind of request sends next, by what the answer holds.
-  struct Kind { std::string request; Value beside; std::string next; };
-  const std::vector<Kind> kinds = {
-    {"refresh", vmap({{"refresh", text("NEXT01")}}), "NEXT01"},
-    {"refreshToken", vmap({{"refreshToken", text("NEXT01")}, {"refresh_token", text("OTHER01")}}), "NEXT01"},
-    {"refreshToken", vmap({{"refresh_token", text("NEXT01")}}), "NEXT01"},
-    {"refresh_token", vmap({{"refresh_token", text("")}}), "REFRESH01"},
-    {"api_key", vmap({{"api_key", text("OTHER01")}, {"refresh_token", text("OTHER01")}}), "REFRESH01"},
-  };
-  for (const Kind& kind : kinds) {
-    auto rec = std::make_shared<Rec>();
-    rec->script = {401, 200};
-    rec->beside = kind.beside;
-    direct(liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH01")}),
-      vmap({{"exchange", exchangeOn(vmap({{"request", Value(kind.request)}}))}}))));
-    std::vector<std::string> sent = rec->sent(kind.request);
-    bool right = sent == std::vector<std::string>{"REFRESH01", kind.next};
-    ASSERT_TRUE(right, "rotated: " + kind.request + " answered " + vs::jsonify(kind.beside, 0) + ", " +
-                std::to_string(sent.size()) + " refresh(es) sent, the last " + (sent.empty() ? "" : sent.back()));
-    kept += right && "REFRESH01" == kind.next ? 1 : 0;
-  }
-
-  std::printf("secrets: rotated refresh tokens: sent next %d of 2, with cache off %d of 2, "
-              "a changed store's %d of 1, another kind's kept %d of 2\n", held, uncached, changed, kept);
+            "paired 401: a token bought on a refusal is placed as prepareAuth places it");
 }
 
 // Whichever scheme the client chose, the re-placed token is what prepareAuth
@@ -913,7 +814,7 @@ static void t_exchange_retry_as_prepare_auth() {
     checked++;
   }
   if (fails == sdktest::fails()) {
-    std::printf("secrets: re-placed %d refreshed token(s) in the %s as prepareAuth places one\n",
+    std::printf("secrets: re-placed %d bought token(s) in the %s as prepareAuth places one\n",
                 checked, credIn().c_str());
   }
 }
@@ -927,7 +828,7 @@ static void t_exchange_renews_on_expiry() {
                                             vmap({{"exchange", exchangeOn()}})));
   direct(client);
   direct(client, "/next");
-  ASSERT_EQ(rec->token, 1, "expiry: a token still in its life is not refreshed");
+  ASSERT_EQ(rec->token, 1, "expiry: a token still in its life is not rebought");
 
   rec = std::make_shared<Rec>();
   rec->expires = 1;
@@ -942,7 +843,7 @@ static void t_exchange_renews_on_expiry() {
   for (size_t i = 0; i < rec->calls.size(); i++) {
     if (!contains(rec->url(i), rec->tokenpath)) continue;
     ASSERT_TRUE(contains(rec->body(i), "\"refresh_token\":\"REFRESH1\""),
-                "expiry: the renewal sends the refresh token: " + rec->body(i));
+                "expiry: the renewal is bought with the refresh token: " + rec->body(i));
   }
   ASSERT_EQ(rec->api, 2, "expiry: the renewal waited for no refusal");
   ASSERT_EQ(rec->auth(rec->calls.size() - 1),
@@ -960,13 +861,13 @@ static void t_exchange_url() {
     vmap({{"exchange", exchangeOn(vmap({{"url", Value(url)},
                                         {"path", Value(std::string("not/here"))}}))}})));
   direct(client);
-  ASSERT_EQ(rec->token, 1, "url: one token was refreshed");
+  ASSERT_EQ(rec->token, 1, "url: one token was bought");
   ASSERT_EQ(rec->api, 1, "url: one API call");
   // calls: token, api
-  ASSERT_EQ(rec->url(0), url, "url: the refresh went to exchange.url");
+  ASSERT_EQ(rec->url(0), url, "url: the purchase went to exchange.url");
   ASSERT_TRUE(0 == rec->url(1).rfind("http://api.test/", 0),
               "url: the API stays on the base: " + rec->url(1));
-  ASSERT_EQ(rec->auth(1), expectAuth(client.get(), "ACCESS01"), "url: the token refreshed there is sent");
+  ASSERT_EQ(rec->auth(1), expectAuth(client.get(), "ACCESS01"), "url: the token bought there is sent");
 
   int refused = 0;
   for (const std::string& bad : std::vector<std::string>{"auth/token", "/auth/token",
@@ -982,7 +883,7 @@ static void t_exchange_url() {
                 "url: exchange.url " + bad + " was not refused at construction: " + message);
     refused++;
   }
-  std::printf("secrets: exchange.url refreshed %d token(s) at its endpoint, and construction refused %d url(s)\n",
+  std::printf("secrets: exchange.url bought %d token(s) at its endpoint, and construction refused %d url(s)\n",
               rec->token, refused);
 }
 
@@ -994,7 +895,7 @@ static void t_exchange_retry_once_not_loop() {
   Value res = direct(client);
   ASSERT_FALSE(okOf(res), "loop: a second 401 is returned, not spun on");
   ASSERT_EQ(rec->api, 2, "loop: exactly one retry (retries: 1)");
-  ASSERT_EQ(rec->token, 2, "loop: exactly two refreshes");
+  ASSERT_EQ(rec->token, 2, "loop: exactly two purchases");
 }
 
 static void t_exchange_other_status_not_expiry() {
@@ -1004,7 +905,7 @@ static void t_exchange_other_status_not_expiry() {
                                             vmap({{"exchange", exchangeOn()}})));
   direct(client);
   ASSERT_EQ(rec->api, 1, "403: not an expiry, no retry");
-  ASSERT_EQ(rec->token, 1, "403: no second refresh");
+  ASSERT_EQ(rec->token, 1, "403: no second purchase");
 }
 
 static void t_exchange_statuses_configurable() {
@@ -1015,7 +916,7 @@ static void t_exchange_statuses_configurable() {
   Value res = direct(client);
   ASSERT_TRUE(okOf(res), "statuses: retried on the configured status: " + errOf(res));
   ASSERT_EQ(rec->api, 2, "statuses: one retry");
-  ASSERT_EQ(rec->token, 2, "statuses: two refreshes");
+  ASSERT_EQ(rec->token, 2, "statuses: two purchases");
 }
 
 static void t_exchange_fields_configurable() {
@@ -1040,7 +941,7 @@ static void t_exchange_explicit_credential_spent_first() {
                                             vmap({{"exchange", exchangeOn()}})), cred("OLDACCESS"));
   Value res = direct(client);
   ASSERT_TRUE(okOf(res), "spent first: direct failed: " + errOf(res));
-  ASSERT_EQ(rec->token, 0, "spent first: a held access token is spent before any refresh");
+  ASSERT_EQ(rec->token, 0, "spent first: a held access token is spent before any purchase");
   ASSERT_EQ(rec->auth(0), expectAuth(client.get(), "OLDACCESS"), "spent first: the option is the starting token");
 }
 
@@ -1051,9 +952,9 @@ static void t_exchange_expired_credential_falls_through() {
                                             vmap({{"exchange", exchangeOn()}})), cred("OLDACCESS"));
   Value res = direct(client);
   ASSERT_TRUE(okOf(res), "expired: the retry succeeded: " + errOf(res));
-  ASSERT_EQ(rec->token, 1, "expired: one refresh after the refusal");
+  ASSERT_EQ(rec->token, 1, "expired: one purchase after the refusal");
   ASSERT_EQ(rec->api, 2, "expired: one retry");
-  ASSERT_EQ(rec->auth(2), expectAuth(client.get(), "ACCESS01"), "expired: the retry carries the refreshed token");
+  ASSERT_EQ(rec->auth(2), expectAuth(client.get(), "ACCESS01"), "expired: the retry carries the bought token");
 }
 
 static void t_exchange_no_refresh_is_error() {
@@ -1064,7 +965,7 @@ static void t_exchange_no_refresh_is_error() {
   ASSERT_FALSE(okOf(res), "no refresh: refused");
   ASSERT_TRUE(contains(errOf(res), "secrets: no refresh token"), "no refresh: says so: " + errOf(res));
   ASSERT_EQ(rec->api, 0, "no refresh: nothing sent");
-  ASSERT_EQ(rec->token, 0, "no refresh: nothing refreshed");
+  ASSERT_EQ(rec->token, 0, "no refresh: nothing bought");
 }
 
 static void t_exchange_failing_endpoint_surfaces_refusal() {
@@ -1076,7 +977,7 @@ static void t_exchange_failing_endpoint_surfaces_refusal() {
   Value res = direct(client);
   ASSERT_FALSE(okOf(res), "failing endpoint: the API's refusal is answered");
   ASSERT_EQ(rec->api, 1, "failing endpoint: no retry without a token");
-  ASSERT_EQ(rec->token, 1, "failing endpoint: one attempted refresh");
+  ASSERT_EQ(rec->token, 1, "failing endpoint: one attempted purchase");
 }
 
 static void t_exchange_auth_off_suppresses() {
@@ -1088,12 +989,12 @@ static void t_exchange_auth_off_suppresses() {
   Value res = direct(client);
   ASSERT_FALSE(okOf(res), "auth off exchange: the 401 comes back");
   ASSERT_EQ(rec->api, 1, "auth off exchange: no retry for a deliberately unauthenticated request");
-  ASSERT_EQ(rec->token, 0, "auth off exchange: no token is refreshed");
+  ASSERT_EQ(rec->token, 0, "auth off exchange: no token is bought");
   ASSERT_FALSE(rec->hasAuth(rec->calls.size() - 1), "auth off exchange: no header");
 }
 
-// Test mode refreshes nothing: through the harness, whose client is testSDK().
-static void t_exchange_test_mode_refreshes_nothing() {
+// Test mode buys nothing: through the harness, whose client is testSDK().
+static void t_exchange_test_mode_buys_nothing() {
   auto rec = std::make_shared<FhRecorder>();
   auto server = [rec](CtxPtr ctx, const std::string& url, const Value& fd) {
     return rec->fetch(ctx, url, fd);
@@ -1135,7 +1036,7 @@ static const std::vector<Moved> MOVED = {{307, true}, {308, true}, {302, true}, 
 
 static Value redirectClient(const std::string& base, const Value& fetch,
                             const std::string& redirect = "") {
-  // Pinned, since a scheme holding `refresh` is exchanged where its definition says.
+  // Pinned, since a scheme holding `refresh` buys where its definition says.
   Value x = exchangeOn(vmap({{"url", Value(base + "/auth/token")}}));
   if (!redirect.empty()) map_put(x, "redirect", Value(redirect));
   Value opts = vmap({
@@ -1430,7 +1331,7 @@ static Value grantOpts(const Value& more = Value::undef()) {
   return secretsOpts(vlist({store}), vmap({{"exchange", x}}));
 }
 
-// The index in the recorder of the i-th API call, or of the first refresh.
+// The index in the recorder of the i-th API call, or of the first purchase.
 static size_t apiCall(const Rec& rec, size_t i) {
   for (size_t k = 0; k < rec.calls.size(); k++) {
     if (std::string::npos == rec.url(k).find(rec.tokenpath) && 0 == i--) return k;
@@ -1445,7 +1346,7 @@ static size_t tokenCall(const Rec& rec) {
   return rec.calls.size();
 }
 
-// Where a declared exchange refreshes, as the recorder marks a refresh: its URL's
+// Where a declared exchange buys, as the recorder marks a purchase: its URL's
 // path, else the default.
 static std::string tokenPath(const Value& exchange) {
   std::string url = as_str(getp(exchange, "url"));
@@ -1473,11 +1374,11 @@ static std::string formPart(const std::string& in) {
   return out;
 }
 
-// Every refresh was the grant: this form body, and the client's own Basic
-// credentials. Answers the refreshes counted.
+// Every purchase was the grant: this form body, and the client's own Basic
+// credentials. Answers the purchases counted.
 static int granted(const Rec& rec, const std::string& body, const std::string& pair,
                    const std::string& what) {
-  int refreshed = 0;
+  int bought = 0;
   for (size_t i = 0; i < rec.calls.size(); i++) {
     if (!contains(rec.url(i), rec.tokenpath)) continue;
     Value fd = getp(rec.calls[i], "fetchdef");
@@ -1486,15 +1387,14 @@ static int granted(const Rec& rec, const std::string& body, const std::string& p
     ASSERT_EQ(as_str(getp(headers, "authorization")), "Basic " + util::cleanBase64(pair), what);
     ASSERT_EQ(rec.body(i), body, what);
     ASSERT_EQ(as_str(getp(fd, "redirect")), std::string("manual"), what);
-    ASSERT_EQ_VAL(getp(fd, "timeout"), Value(30000), what);
-    refreshed++;
+    bought++;
   }
-  return refreshed;
+  return bought;
 }
 
 static void t_exchange_client_credentials() {
   const std::string pair = "CLIENT01:S3CR%3AET%2F01+x";
-  int refreshed = 0;
+  int bought = 0;
   int refusal = 0;
   int expiry = 0;
   int getonly = 0;
@@ -1507,8 +1407,8 @@ static void t_exchange_client_credentials() {
                            vmap({{"client", vmap({{"scope", Value(std::string("payments:read accounts"))}})}}));
   Value res = direct(client);
   ASSERT_TRUE(okOf(res), "grant: the request succeeds: " + errOf(res));
-  ASSERT_EQ(rec->token, 1, "grant: one refresh");
-  refreshed += granted(*rec, GRANT + "&scope=payments%3Aread+accounts", pair, "grant: with a scope");
+  ASSERT_EQ(rec->token, 1, "grant: one purchase");
+  bought += granted(*rec, GRANT + "&scope=payments%3Aread+accounts", pair, "grant: with a scope");
   ASSERT_EQ(rec->api, 1, "grant: one API call");
   ASSERT_EQ(rec->auth(1), expectAuth(client.get(), "ACCESS01"), "grant: the request carries the token");
 
@@ -1519,14 +1419,14 @@ static void t_exchange_client_credentials() {
   client = liveClient(rec, grantOpts());
   direct(client);
   direct(client, "/next");
-  ASSERT_EQ(rec->token, 1, "grant: a token still in its life is not refreshed");
-  refreshed += granted(*rec, GRANT, pair, "grant: without a scope");
+  ASSERT_EQ(rec->token, 1, "grant: a token still in its life is not rebought");
+  bought += granted(*rec, GRANT, pair, "grant: without a scope");
   ASSERT_EQ(rec->auth(2), expectAuth(client.get(), "ACCESS01"), "grant: the token serves the next request");
 
   // An explicit client.id and client.secret win over the chain.
   Value explicitPair = vmap({{"client", vmap({{"id", Value(std::string("EXPLICITID01"))},
                                               {"secret", Value(std::string("EXPLICITSECRET01"))}})}});
-  // The pair can meet a set whose scheme declares its own exchange: the refresh goes there.
+  // The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
   Value exchange = Value::undef();
   Value pairOpts = withCred(vmap({{"base", Value(std::string("http://api.test"))}}), explicitPair);
   for (const Value& scheme : sdktest::setSchemes(sdktest::setOf(sdktest::atPath(pairOpts)))) {
@@ -1537,14 +1437,14 @@ static void t_exchange_client_credentials() {
   client = liveClient(rec, grantOpts(), explicitPair);
   res = direct(client);
   ASSERT_TRUE(okOf(res), "grant: explicit client credentials, the request succeeds: " + errOf(res));
-  ASSERT_EQ(rec->token, 1, "grant: explicit client credentials, one refresh");
+  ASSERT_EQ(rec->token, 1, "grant: explicit client credentials, one purchase");
   std::string xurl = as_str(getp(exchange, "url"));
   if (!xurl.empty()) {
     ASSERT_EQ(rec->url(tokenCall(*rec)), xurl,
-              "grant: explicit client credentials, the refresh goes to the declared exchange");
+              "grant: explicit client credentials, the purchase goes to the declared exchange");
   }
   std::string xscope = as_str(getp(exchange, "scope"));
-  refreshed += granted(*rec, GRANT + (xscope.empty() ? "" : "&scope=" + formPart(xscope)),
+  bought += granted(*rec, GRANT + (xscope.empty() ? "" : "&scope=" + formPart(xscope)),
                     "EXPLICITID01:EXPLICITSECRET01", "grant: explicit client credentials");
   auto f = SecretsFeature::of(client.get());
   auto chain = nullptr == f ? nullptr : f->chain();
@@ -1554,14 +1454,14 @@ static void t_exchange_client_credentials() {
               "grant: the explicit client id is the options store's");
   }
 
-  // A 401 refreshes the token with the grant and retries the request.
+  // A 401 buys another token with the grant and retries the request.
   rec = std::make_shared<Rec>();
   rec->script = {401, 200};
   client = liveClient(rec, grantOpts());
   res = direct(client);
   ASSERT_TRUE(okOf(res), "grant 401: the retried request succeeds: " + errOf(res));
-  ASSERT_EQ(rec->token, 2, "grant 401: a second refresh");
-  refreshed += granted(*rec, GRANT, pair, "grant 401: the refreshes");
+  ASSERT_EQ(rec->token, 2, "grant 401: a second purchase");
+  bought += granted(*rec, GRANT, pair, "grant 401: the purchases");
   ASSERT_EQ(rec->api, 2, "grant 401: the request was retried");
   // calls: token, api(401), token, api(200)
   ASSERT_EQ(rec->auth(3), expectAuth(client.get(), "ACCESS02"), "grant 401: the retry carries the new token");
@@ -1576,7 +1476,7 @@ static void t_exchange_client_credentials() {
   std::this_thread::sleep_for(std::chrono::milliseconds(1100));
   direct(client);
   ASSERT_TRUE(rec->token > before, "grant expiry: an expired token went out instead of a new one");
-  refreshed += granted(*rec, GRANT, pair, "grant expiry: the refreshes");
+  bought += granted(*rec, GRANT, pair, "grant expiry: the purchases");
   ASSERT_EQ(rec->api, 2, "grant expiry: the renewal waited for no refusal");
   ASSERT_EQ(rec->auth(rec->calls.size() - 1),
             expectAuth(client.get(), "ACCESS0" + std::to_string(rec->token)),
@@ -1593,9 +1493,9 @@ static void t_exchange_client_credentials() {
               "grant: with the feature's own message: " + errOf(res));
   ASSERT_EQ((int)rec->calls.size(), 0, "grant: nothing went out without the client credentials");
 
-  // A GET-only run refuses the refresh before anything is sent. No
+  // A GET-only run refuses the purchase before anything is sent. No
   // system.fetch: a supplied one is the caller's, and is not guarded.
-  // Nothing listens on port 9, so a refresh the guard let through fails there.
+  // Nothing listens on port 9, so a purchase the guard let through fails there.
 #if defined(_WIN32)
   _putenv_s("VOXGIG_GETONLY_GUARD", "TRUE");
 #else
@@ -1612,24 +1512,24 @@ static void t_exchange_client_credentials() {
 #endif
   ASSERT_FALSE(okOf(res), "grant: a GET-only run fails the request");
   ASSERT_TRUE(contains(errOf(res), "[GET-ONLY GUARD] blocked POST /api/auth/token"),
-              "grant: a GET-only run refuses the refresh before anything is sent: " + errOf(res));
+              "grant: a GET-only run refuses the purchase before anything is sent: " + errOf(res));
   getonly++;
 
   // The client credentials stay in the feature: the options and an error
-  // hold none of them. Refreshed, refused, and the second refresh fails: the
-  // refusal is the answer. Then the first refresh fails.
+  // hold none of them. Bought, refused, and the second purchase fails: the
+  // refusal is the answer. Then the first purchase fails.
   rec = std::make_shared<Rec>();
   rec->script = {401, 401};
   rec->tokenfail = 2;
   client = liveClient(rec, grantOpts());
   Value failed = direct(client);
-  ASSERT_EQ(rec->token, 2, "grant: refreshed, then the second refresh failed");
+  ASSERT_EQ(rec->token, 2, "grant: bought, then the second purchase failed");
   ASSERT_FALSE(okOf(failed), "grant: the refusal is the answer");
 
   auto brokenrec = std::make_shared<Rec>();
   brokenrec->tokenfail = 1;
   Value broken = direct(liveClient(brokenrec, grantOpts()));
-  ASSERT_FALSE(okOf(broken), "grant: a failed first refresh fails the request");
+  ASSERT_FALSE(okOf(broken), "grant: a failed first purchase fails the request");
   ASSERT_TRUE(contains(errOf(broken), "token exchange failed: 500"), "grant: with the exchange's message");
 
   const std::string basic = util::cleanBase64(pair);
@@ -1648,15 +1548,15 @@ static void t_exchange_client_credentials() {
   }
   ASSERT_EQ(leaks, 0, "grant: no client credential is carried out");
 
-  std::printf("secrets: client credentials grant refreshed %d token(s), renewed %d on a refusal and %d "
+  std::printf("secrets: client credentials grant bought %d token(s), renewed %d on a refusal and %d "
               "on expiry, refused %d under GET-only, %d leak(s)\n",
-              refreshed, refusal, expiry, getonly, leaks);
+              bought, refusal, expiry, getonly, leaks);
 }
 
 // ---- auth off ----------------------------------------------------------------
 
 // Off by the config where it declares no auth, else by `auth: null`: either
-// way the feature places no credential, refreshes no token and retries nothing.
+// way the feature places no credential, buys no token and retries nothing.
 // The credential prepareAuth places, or a header or URL holding a secret.
 static bool carries(const Rec& rec, size_t i) {
   static const std::vector<std::string> SECRETS = {"OFFKEY01", "OFFKEY02", "OFFREFRESH01", "ACCESS01"};
@@ -1681,7 +1581,7 @@ static void t_auth_off() {
   bool declared = getp(sdktest::atHome(getp(sharedConfig(), Value("options"))), Value("auth")).is_map();
   int sent = 0;
   int credentials = 0;
-  int refreshed = 0;
+  int bought = 0;
   int unnamed = 0;
 
   for (int scenario = 0; scenario < 5; scenario++) {
@@ -1711,7 +1611,7 @@ static void t_auth_off() {
     direct(client);
 
     ASSERT_EQ(rec->api, 1, "auth off: one request, not retried");
-    ASSERT_EQ(rec->token, 0, "auth off: no token refreshed");
+    ASSERT_EQ(rec->token, 0, "auth off: no token bought");
     ASSERT_FALSE(carries(*rec, rec->calls.size() - 1), "auth off: no credential sent");
     auto f = SecretsFeature::of(client.get());
     ASSERT_TRUE(nullptr != f, "auth off: the feature is installed");
@@ -1721,12 +1621,12 @@ static void t_auth_off() {
       if (!contains(rec->url(i), rec->tokenpath) && carries(*rec, i)) credentials++;
     }
     sent += rec->api;
-    refreshed += rec->token;
+    bought += rec->token;
     if (3 <= scenario) unnamed++;
   }
 
   std::printf("secrets: auth off by %s: %d request(s), %d credential(s), %d token(s)\n",
-              declared ? "option" : "config", sent, credentials, refreshed);
+              declared ? "option" : "config", sent, credentials, bought);
   std::printf("secrets: auth off with an unnamed exchange: %d client(s) built\n", unnamed);
 }
 
@@ -1770,11 +1670,11 @@ static void t_refusal_reads_bare() {
   client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "BAREREFRESH01")}),
                                        vmap({{"exchange", exchangeOn()}})));
   msg = refusal(client);
-  ASSERT_TRUE(bare(msg), "bare: refreshed: expected a bare message, got: " + msg);
-  ASSERT_EQ(rec->token, 2, "bare: refreshed: the first refresh and one on the refusal");
-  ASSERT_EQ(rec->api, 2, "bare: refreshed: retried once");
+  ASSERT_TRUE(bare(msg), "bare: purchased: expected a bare message, got: " + msg);
+  ASSERT_EQ(rec->token, 2, "bare: purchased: the first purchase and one on the refusal");
+  ASSERT_EQ(rec->api, 2, "bare: purchased: retried once");
   // calls: token, api(401), token, api(401)
-  ASSERT_EQ(rec->auth(3), expectAuth(client.get(), "ACCESS02"), "bare: refreshed: the retry's token");
+  ASSERT_EQ(rec->auth(3), expectAuth(client.get(), "ACCESS02"), "bare: purchased: the retry's token");
   if (bare(msg)) seen[1]++;
 
   rec = std::make_shared<Rec>();
@@ -1785,7 +1685,7 @@ static void t_refusal_reads_bare() {
   ASSERT_FALSE(rec->hasAuth(0), "bare: none: nothing resolved, yet a credential went out");
   if (bare(msg)) seen[2]++;
 
-  std::printf("secrets: 401 bare with a resolved credential: %d, after a refresh: %d, with none: %d\n",
+  std::printf("secrets: 401 bare with a resolved credential: %d, after a purchase: %d, with none: %d\n",
               seen[0], seen[1], seen[2]);
 }
 
@@ -1851,7 +1751,7 @@ static void t_exchange_answers_let_go() {
                                    vmap({{"exchange", exchangeOn()}})), Value::undef());
   ASSERT_EQ(letGoLine(*retried),
             std::string("200 /auth/token: 0, 401 /thing: 1, 200 /auth/token: 0, 200 /thing: 0"),
-            "let go: the 401 a token is refreshed for, once");
+            "let go: the 401 a token is bought for, once");
 
   auto refused = std::make_shared<LetGo>();
   refused->status = {401, 500};
@@ -1919,7 +1819,7 @@ static void t_exchange_unread_answer_let_go() {
 static const std::vector<std::string> STATES = {"option", "empty", "key", "token"};
 
 // A client: the key as its option with the feature off, or the feature on with
-// a chain that resolves nothing, the key, or a refresh token that gets one. The
+// a chain that resolves nothing, the key, or a refresh token that buys one. The
 // API answers each request 401.
 static std::shared_ptr<ProjectNameSDK> clientIn(std::shared_ptr<Rec> rec, const std::string& state,
                                                 const Value& given) {
@@ -2011,12 +1911,12 @@ static void t_what_the_client_sets_gives_way_to_a_credential_alone() {
         auto client = clientIn(rec, state, given);
         operate(client, scheme, way.second);
 
-        bool refreshed = on && "token" == state;
+        bool bought = on && "token" == state;
         bool held = on && "empty" != state;
-        ASSERT_EQ(rec->token, refreshed ? 2 : 0, which);
-        ASSERT_EQ(rec->api, refreshed ? 2 : 1, which);
+        ASSERT_EQ(rec->token, bought ? 2 : 0, which);
+        ASSERT_EQ(rec->api, bought ? 2 : 1, which);
         for (int i = 0; i < rec->api; i++) {
-          std::string token = refreshed ? "ACCESS0" + std::to_string(i + 1) : std::string("HELDKEY01");
+          std::string token = bought ? "ACCESS0" + std::to_string(i + 1) : std::string("HELDKEY01");
           std::string want = held ? expectAuth(client.get(), token, "option" == state ? "PASS01" : "") : "OWN01";
           ASSERT_EQ(carried(*rec, apiCall(*rec, i), scheme), want, which);
           (held ? replaced : sent)++;
@@ -2049,8 +1949,8 @@ struct SetsSeen {
   int alone = 0;
 };
 
-// The kinds of scheme that refresh a token.
-static const std::vector<std::string> REFRESHING = {"client", "refresh"};
+// The kinds of scheme that buy a token.
+static const std::vector<std::string> BUYING = {"client", "refresh"};
 
 using Records = std::vector<std::pair<std::string, std::string>>;
 
@@ -2249,8 +2149,8 @@ static void setsSigning(SetsSeen& seen) {
   auto rec = std::make_shared<Rec>();
   std::string given = signedBy(rec, set, header, holding(records), vmap({{"active", Value(false)}}));
   std::string chain = signedBy(rec, set, header, vmap(), chained(records));
-  // With the exchange on, the set has no scheme to place a refreshed token: it
-  // refreshes none, and its request goes out signed as before.
+  // With the exchange on, the set has no scheme to place a bought token: it
+  // buys none, and its request goes out signed as before.
   Value keyed = holding(records);
   map_put(keyed, "refresh", Value(std::string("REFRESH01")));
   std::string exchanged = signedBy(rec, set, header, keyed,
@@ -2338,7 +2238,7 @@ static void setsBeside(SetsSeen& seen) {
   if (!leaves) std::cout << "  SKIP [secrets]: no set of this SDK leaves a name for the caller to set\n";
 }
 
-// A client scheme spends the caller's token first, then refreshes with its declared exchange.
+// A client scheme spends the caller's token first, then buys with its declared exchange.
 static void setsClient(SetsSeen& seen) {
   Value set = loneSet("client", [](const Value& scheme) { return getp(scheme, "exchange").is_map(); });
   if (!set.is_map()) {
@@ -2359,11 +2259,11 @@ static void setsClient(SetsSeen& seen) {
   if (!sentOk(client, "/thing")) return;
   ASSERT_EQ(rec->api, 2, "sets: the refused request and its retry");
   ASSERT_EQ(carried(*rec, apiCall(*rec, 0), scheme), formed(scheme, "CALLER01"), "sets: the caller's token went first");
-  ASSERT_EQ(carried(*rec, apiCall(*rec, 1), scheme), formed(scheme, "ACCESS01"), "sets: the retry carried the refreshed token");
-  ASSERT_EQ(rec->token, 1, "sets: one refresh, on the refusal");
+  ASSERT_EQ(carried(*rec, apiCall(*rec, 1), scheme), formed(scheme, "ACCESS01"), "sets: the retry carried the bought token");
+  ASSERT_EQ(rec->token, 1, "sets: one purchase, on the refusal");
   size_t at = tokenCall(*rec);
   if (getp(exchange, "url").is_string()) {
-    ASSERT_EQ(rec->url(at), as_str(getp(exchange, "url")), "sets: refreshed where the scheme declares");
+    ASSERT_EQ(rec->url(at), as_str(getp(exchange, "url")), "sets: bought where the scheme declares");
   }
   std::string body = rec->body(at);
   ASSERT_TRUE(0 == body.rfind("grant_type=client_credentials", 0), body);
@@ -2373,7 +2273,7 @@ static void setsClient(SetsSeen& seen) {
 }
 
 // The refresh token a refresh set's exchange sent, the chain holding these records.
-static std::string refreshedWith(const Value& set, const Records& records) {
+static std::string boughtWith(const Value& set, const Records& records) {
   Value scheme = sdktest::setSchemes(set)[0];
   Value exchange = getp(scheme, "exchange");
   auto rec = std::make_shared<Rec>();
@@ -2386,8 +2286,8 @@ static std::string refreshedWith(const Value& set, const Records& records) {
   if (!sentOk(client, "/thing")) return "";
   ASSERT_EQ(rec->api, 2, "sets: the refused request and its retry");
   ASSERT_EQ(carried(*rec, apiCall(*rec, 0), scheme), formed(scheme, "CALLER01"), "sets: the caller's token went first");
-  ASSERT_EQ(carried(*rec, apiCall(*rec, 1), scheme), formed(scheme, "ACCESS01"), "sets: the retry carried the refreshed token");
-  ASSERT_EQ(rec->token, 1, "sets: one refresh, on the refusal");
+  ASSERT_EQ(carried(*rec, apiCall(*rec, 1), scheme), formed(scheme, "ACCESS01"), "sets: the retry carried the bought token");
+  ASSERT_EQ(rec->token, 1, "sets: one purchase, on the refusal");
   std::string field = as_str(getp(exchange, "request"));
   return as_str(getp(vs::parse_json(rec->body(tokenCall(*rec))), field.empty() ? "refresh_token" : field));
 }
@@ -2406,10 +2306,10 @@ static void setsRefresh(SetsSeen& seen) {
   Value slot = getp(sdktest::setSchemes(set)[0], "slot");
   std::string token = as_str(getp(slot, "token"));
   std::string refresh = as_str(getp(slot, "refresh"));
-  ASSERT_EQ(refreshedWith(set, {{refresh, "CHAINREFRESH01"}, {token, "WRONGREFRESH01"}}), std::string("CHAINREFRESH01"),
+  ASSERT_EQ(boughtWith(set, {{refresh, "CHAINREFRESH01"}, {token, "WRONGREFRESH01"}}), std::string("CHAINREFRESH01"),
             "sets: the refresh token asked for by its own id");
   seen.refresh++;
-  ASSERT_EQ(refreshedWith(set, {{token, "OLDREFRESH01"}}), std::string("OLDREFRESH01"),
+  ASSERT_EQ(boughtWith(set, {{token, "OLDREFRESH01"}}), std::string("OLDREFRESH01"),
             "sets: the refresh token asked for by the credential's name");
   seen.credname++;
 }
@@ -2474,7 +2374,7 @@ static void setsScope(SetsSeen& seen) {
     auto client = setClient(rec, "http://grant.test/api", set,
       holding({{as_str(getp(slot, "id")), "CLIENT01"}, {as_str(getp(slot, "secret")), "SECRET01"}}), fopts);
     if (!sentOk(client, "/thing")) continue;
-    ASSERT_EQ(rec->token, 1, name + ": expected one refresh");
+    ASSERT_EQ(rec->token, 1, name + ": expected one purchase");
     std::string body = rec->body(tokenCall(*rec));
     ASSERT_EQ(formValue(body, "scope"), as_str(getp(exchange, "scope")), name + ": " + body);
     seen.scope++;
@@ -2486,28 +2386,28 @@ static void setsAgain(SetsSeen& seen) {
   std::vector<Value> sets;
   for (const Value& set : sdktest::sets()) {
     std::vector<Value> held = sdktest::setSchemes(set);
-    bool refreshes = false;
+    bool buys = false;
     bool keys = false;
     for (const Value& scheme : held) {
-      refreshes = refreshes || (sdktest::kinded(scheme, REFRESHING) && getp(scheme, "exchange").is_map());
+      buys = buys || (sdktest::kinded(scheme, BUYING) && getp(scheme, "exchange").is_map());
       keys = keys || sdktest::kinded(scheme, sdktest::RAW);
     }
-    if (2 == held.size() && refreshes && keys) sets.push_back(set);
+    if (2 == held.size() && buys && keys) sets.push_back(set);
   }
   if (sets.empty()) {
-    std::cout << "  SKIP [secrets]: no set of this SDK sends a key beside a scheme that refreshes its token\n";
+    std::cout << "  SKIP [secrets]: no set of this SDK sends a key beside a scheme that buys its token\n";
     return;
   }
   for (const Value& set : sets) {
     std::string name = as_str(getp(set, "name"));
-    Value refresher = Value::undef();
+    Value buyer = Value::undef();
     Value key = Value::undef();
     for (const Value& scheme : sdktest::setSchemes(set)) {
-      if (!refresher.is_map() && sdktest::kinded(scheme, REFRESHING)) refresher = scheme;
+      if (!buyer.is_map() && sdktest::kinded(scheme, BUYING)) buyer = scheme;
       if (!key.is_map() && sdktest::kinded(scheme, sdktest::RAW)) key = scheme;
     }
-    Value slot = getp(refresher, "slot");
-    Records given = "client" == as_str(getp(refresher, "kind")) ?
+    Value slot = getp(buyer, "slot");
+    Records given = "client" == as_str(getp(buyer, "kind")) ?
       Records{{as_str(getp(slot, "id")), "CLIENT01"}, {as_str(getp(slot, "secret")), "SECRET01"}} :
       Records{{as_str(getp(slot, "refresh")), "REFRESH01"}};
     // No environment here, as in the rest of this suite: a provider whose
@@ -2519,7 +2419,7 @@ static void setsAgain(SetsSeen& seen) {
       return Value(*late);
     };
     auto rec = std::make_shared<Rec>();
-    rec->tokenpath = tokenPath(getp(refresher, "exchange"));
+    rec->tokenpath = tokenPath(getp(buyer, "exchange"));
     Value fopts = vmap({
       {"active", Value(true)},
       {"providers", vlist({vmap({{"kind", Value(std::string("custom"))}, {"lookup", Value(lookup)}})})},
@@ -2531,7 +2431,7 @@ static void setsAgain(SetsSeen& seen) {
     ASSERT_EQ(rec->api, 2, name + ": expected two requests");
     ASSERT_EQ(carried(*rec, apiCall(*rec, 0), key), std::string(""), name);
     ASSERT_EQ(carried(*rec, apiCall(*rec, 1), key), formed(key, "LATEKEY01"), name + ": the second request");
-    ASSERT_EQ(carried(*rec, apiCall(*rec, 1), refresher), formed(refresher, "ACCESS01"), name);
+    ASSERT_EQ(carried(*rec, apiCall(*rec, 1), buyer), formed(buyer, "ACCESS01"), name);
     seen.again++;
   }
 }
@@ -2589,7 +2489,6 @@ int main() {
     RUN(t_provider_error_fails_graphql);
     RUN(t_provider_error_fails_entity_op);
     RUN(t_recovers_after_transient_failure);
-    RUN(t_error_without_a_message_fails);
     RUN(t_cache_false_asks_every_time);
     RUN(t_cache_false_miss_retracts);
     RUN(t_secret_name_configurable);
@@ -2599,17 +2498,16 @@ int main() {
     RUN(t_selected_kinds_in_vocabulary);
     RUN(t_raw_paths_get_chain_credential);
     RUN(t_entity_op_gets_chain_credential);
-    RUN(t_exchange_refreshes_and_carries);
+    RUN(t_exchange_buys_and_carries);
     RUN(t_exchange_reads_a_text_past_a_byte_order_mark);
     RUN(t_exchange_explicit_refresh_wins);
-    RUN(t_exchange_one_refresh_many_requests);
-    RUN(t_exchange_401_refreshes_and_retries);
+    RUN(t_exchange_one_purchase_many_requests);
+    RUN(t_exchange_401_rebuys_and_retries);
     RUN(t_refusal_reads_bare);
     RUN(t_what_a_call_passes_itself_goes_out_as_passed);
     RUN(t_what_the_client_sets_gives_way_to_a_credential_alone);
     RUN(t_exchange_retry_paired);
     RUN(t_exchange_retry_as_prepare_auth);
-    RUN(t_exchange_sends_the_new_refresh_token);
     RUN(t_exchange_renews_on_expiry);
     RUN(t_exchange_url);
     RUN(t_exchange_retry_once_not_loop);
@@ -2621,7 +2519,7 @@ int main() {
     RUN(t_exchange_no_refresh_is_error);
     RUN(t_exchange_failing_endpoint_surfaces_refusal);
     RUN(t_exchange_auth_off_suppresses);
-    RUN(t_exchange_test_mode_refreshes_nothing);
+    RUN(t_exchange_test_mode_buys_nothing);
     RUN(t_exchange_redirect_refused);
     RUN(t_exchange_redirect_same_origin);
     RUN(t_exchange_answers_let_go);

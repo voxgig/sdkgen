@@ -107,9 +107,7 @@ the result.
    - **A GraphQL call takes what its document sends** — the arguments of the
      operation, and the fields of the input object that is the whole request.
      A document without such an object sends its arguments alone, so the type
-     of any operation holds no field of the record there. In `ts` and `js` the
-     type of an operation without arguments refuses every name, where an empty
-     type would take any value.
+     of any operation holds no field of the record there.
    - **A match op takes the body it sends** — a list, load or remove whose point
      has a method that takes a body (POST, PUT, PATCH or DELETE) and records
      `bf` takes those names after its route and query params, each optional.
@@ -151,7 +149,7 @@ the result.
      returns `actions`, the shape of each action of such an op: the params,
      headers and cookies of that action's points as they require them, and the
      names of their body, each optional and of any type, with `requiredBy` for
-     one that an endpoint's body requires. `ts` and `js` write them as a
+     one that an endpoint's body requires. ts writes them as a
      union on `$action`, `<Name><Op>Action`, which the op's argument takes in
      place of the plain type. The plain type keeps its index signature and an
      optional `$action` of any string, so a call that types its action as a
@@ -239,11 +237,6 @@ since a name that is its own form keeps it.
 [`memberNames`](./api.md) decides this for `c`, `rust`, `swift`, `cpp` and
 `java`, and `go` numbers its fields in the order of the type.
 
-Kotlin gives each property a method that reads it, and `Data` and `data` would
-share one, `getData`. So the later of the pair has no such method: it is a
-field of the class, marked `@JvmField`. Kotlin code reads both by name, and
-Java code reads the later one as a field.
-
 ## File content
 
 What a request type gives a part that takes a file, and the `$body` of a body
@@ -284,7 +277,7 @@ per-language decision:
 | --- | --- | --- |
 | Enforced | ts, py | Types on real op signatures (`load(reqmatch?: <Name>LoadMatch): Promise<<Name>>`; TypedDict annotations), and on the match (`match()` in ts, `match_get`/`match_set` in py). ts also binds the generic base `<Sdk>EntityBase<D>`, and admits a call without a required header where it passes the control argument, whose `headers` can hold one. |
 | Additive wrappers | go | Untyped `Load(map[string]any)` kept (go-cli/go-mcp dispatch through it); typed `LoadTyped`/`DataTyped`/`MatchTyped` wrappers convert at the boundary. |
-| Annotations | js (JSDoc + shipped `jsconfig.json`), php (PHPDoc), rb (YARD), lua (LuaLS; the types module is `require`d by the main module), elixir (`@spec` on ops referencing the Types aliases) | Tooling-visible types; permissive native signatures. An op of php or rb takes an object of a typed class too, and leaves out its unset members. |
+| Annotations | js (JSDoc + shipped `jsconfig.json`), php (PHPDoc), rb (YARD), lua (LuaLS; the types module is `require`d by the main module), elixir (`@spec` on ops referencing the Types aliases) | Tooling-visible types; permissive native signatures. |
 | Documentary | csharp, java, kotlin, scala, swift, dart, rust, c, cpp | Compilable reference records/structs mirroring the shapes; ops stay on the loose runtime type. dart additionally generates `fromMap`/`toMap`. |
 | Dynamic (no typed model) | clojure, haskell, ocaml, perl, zig, lean, plus the consumer targets go-cli, go-mcp, py-data and the packaged seneca-provider | Single dynamic value type throughout; README type columns are documentary. A consumer target has no typed model of its own — it reaches types, where they exist, through the SDK it wraps. |
 

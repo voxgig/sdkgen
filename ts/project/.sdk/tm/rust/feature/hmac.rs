@@ -8,7 +8,6 @@ use crate::feature::support::*;
 use crate::utility::clean;
 use crate::utility::make_options::{digest_refusal, uncarried_digest};
 use crate::utility::option::{auth_set, entry, held_option, option, path, slot_id, DERIVED};
-use crate::utility::origin::bare_of;
 use crate::utility::voxgigstruct::Value;
 
 pub mod crypto;
@@ -126,9 +125,6 @@ fn sign(
     url: &str,
     fetchdef: &Value,
 ) -> Result<Value, ProjectNameError> {
-    if bare_of(ctx, url, fetchdef).is_some() {
-        return Ok(fetchdef.clone());
-    }
     let testmode = Value::Bool(true) == option(ctx, &DERIVED.testmode);
 
     let scheme = signing_scheme(ctx);
@@ -292,7 +288,8 @@ fn body_bytes(ctx: &Rc<Context>, fetchdef: &Value) -> Result<Vec<u8>, &'static s
     {
         return Err("multipart");
     }
-    Ok(crate::utility::media::sent_bytes(&body))
+    // A body the transport cannot read as bytes it sends as nothing.
+    Ok(crate::utility::media::body_bytes(&body).unwrap_or_default())
 }
 
 fn key_bytes(secret: &Value, decode: &str) -> Option<Vec<u8>> {

@@ -184,7 +184,7 @@ ${spec.basic ? `  ;; HTTP Basic joins the user and the password, base64-encoded.
                      (let [at (auth-placement ctx scheme lone)
                            cred (auth-credential ctx scheme)]
                        (if (or (nil? cred) (= "" cred))
-                         ;; A token is refreshed by the secrets feature where the caller holds none.
+                         ;; A token is bought by the secrets feature where the caller holds none.
                          (lack tally scheme (when (= "secrets" (vs/getprop scheme "feature")) "secrets"))
                          (let [value (if (string? cred) cred "")
                                ;; A raw credential (empty prefix, e.g. an apiKey scheme) goes in

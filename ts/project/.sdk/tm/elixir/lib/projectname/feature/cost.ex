@@ -28,7 +28,7 @@
 defmodule ProjectName.Feature.Cost do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Feature, Context, Origin}
+  alias ProjectName.{Feature, Context}
 
   # The per-operation accumulator; `open` counts the attempts sent and not yet
   # charged. It is one value on the ctx, replaced whole: an attempt the
@@ -69,13 +69,7 @@ defmodule ProjectName.Feature.Cost do
     if active do
       utility = S.getprop(ctx, "utility")
       inner = S.getprop(utility, "fetcher")
-
-      # A request to another origin is not the API's to charge.
-      S.setprop(utility, "fetcher", fn fctx, url, fd ->
-        if Origin.bare_of(fctx, url, fd) != nil,
-          do: inner.(fctx, url, fd),
-          else: charge(f, fctx, url, fd, inner)
-      end)
+      S.setprop(utility, "fetcher", fn fctx, url, fd -> charge(f, fctx, url, fd, inner) end)
     end
 
     nil
@@ -158,18 +152,18 @@ defmodule ProjectName.Feature.Cost do
       end
 
     if pending != nil do
-      put_pending(ctx, tally(f, ctx, pending, res, url))
+      put_pending(ctx, tally(f, ctx, pending, res))
     else
       call = %{key: "_.direct", entity: "_", op: "direct", action: nil}
-      commit(f, ctx, tally(f, ctx, @pending, res, url), call, Feature.opts(f))
+      commit(f, ctx, tally(f, ctx, @pending, res), call, Feature.opts(f))
     end
 
     if raised != nil, do: raise(raised), else: {res, err}
   end
 
   # The record with one attempt more, priced by its answer where one was read.
-  defp tally(f, ctx, pending, res, url) do
-    {amount, source} = price(f, ctx, res, url)
+  defp tally(f, ctx, pending, res) do
+    {amount, source} = price(f, ctx, res)
 
     cost = S.getprop(S.getprop(f, "client"), "_cost")
     total = S.getprop(cost, "total")
@@ -239,7 +233,7 @@ defmodule ProjectName.Feature.Cost do
   # its operation, as one that got no answer. It names the source only where no
   # other did.
   defp uncharged(f, ctx, %{open: open} = pending) when open > 0 do
-    charged = tally(f, ctx, pending, nil, "")
+    charged = tally(f, ctx, pending, nil)
     source = if pending.source == "none", do: charged.source, else: pending.source
     uncharged(f, ctx, %{charged | open: open - 1, source: source})
   end
@@ -312,18 +306,14 @@ defmodule ProjectName.Feature.Cost do
     nil
   end
 
-  # Price one attempt: a header figure the API reported, else the rate table,
-  # else the flat unit. A redirect can leave the answer with another origin;
-  # one with no origin, which a transport given relative URLs reports, is the
-  # API's.
-  defp price(f, ctx, res, url) do
+  # Price one attempt: a reported header figure, else the rate table, else the
+  # flat unit.
+  defp price(f, ctx, res) do
     opts = Feature.opts(f)
     header = S.getprop(opts, "header")
-    answered = H.str_or(H.get_ctx_prop(res, "url"), url)
-    foreign = Origin.origin_of(answered) != "" and not Origin.api_origin?(ctx, answered)
 
     hv =
-      if is_binary(header) and header != "" and not foreign do
+      if is_binary(header) and header != "" do
         header_num(res, header)
       else
         nil

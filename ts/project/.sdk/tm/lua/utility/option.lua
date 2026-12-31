@@ -112,9 +112,6 @@ local DERIVED = {
     derive = function(options) return allow_set(given(options, OPTION["allow.method"])) end },
   allowop = { slot = SIZE + 4,
     derive = function(options) return allow_set(given(options, OPTION["allow.op"])) end },
-  -- A base the caller gave wins over a point's servers; its variables fill theirs.
-  server = { slot = SIZE + 5,
-    derive = function(options) return { base = true, variable = given(options, OPTION["server.variable"]) } end },
 }
 
 -- The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
@@ -246,13 +243,12 @@ local function named_options(options)
   local seeds = feature_path("test", "entity")
   local held = walk(out, seeds)
   if type(held) == "table" then
-    out = replaced(out, seeds, plainmod.answered(plainmod.plain(held)))
+    out = replaced(out, seeds, plainmod.plain(held))
   end
   local list = walk(out, OPTION.feature.path)
   for i, block in ipairs(vs.islist(list) and list or {}) do
     if type(block) == "table" and block.name == "test" and type(block.entity) == "table" then
-      local seeded = replaced(block, "entity", plainmod.answered(plainmod.plain(block.entity)))
-      list = plainmod.copied(list, { [i] = seeded }, false)
+      list = plainmod.copied(list, { [i] = replaced(block, "entity", plainmod.plain(block.entity)) }, false)
       out = replaced(out, OPTION.feature.path, list)
     end
   end

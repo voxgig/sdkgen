@@ -17,9 +17,7 @@ defmodule ProjectName.Option do
     "testmode" => %{"slot" => @size + 1},
     "set" => %{"slot" => @size + 2},
     "allowmethod" => %{"slot" => @size + 3, "derive" => "allow.method"},
-    "allowop" => %{"slot" => @size + 4, "derive" => "allow.op"},
-    # A base the caller gave wins over a point's servers; its variables fill theirs.
-    "server" => %{"slot" => @size + 5, "derive" => "server.variable"}
+    "allowop" => %{"slot" => @size + 4, "derive" => "allow.op"}
   }
 
   # The slot of a scheme's kind that carries its credential. Basic's password
@@ -82,7 +80,6 @@ defmodule ProjectName.Option do
       options = if options == nil, do: prop(client, "_options"), else: options
 
       cond do
-        entry == derived("server") -> %{"base" => true, "variable" => texts(given(options, entry(entry["derive"])))}
         entry["derive"] != nil -> allow_set(given(options, entry(entry["derive"])))
         entry["active"] == false -> H.deep(entry["default"])
         true -> given(options, entry)
@@ -187,7 +184,7 @@ defmodule ProjectName.Option do
 
     List.to_tuple(
       values ++
-        Enum.map(["featureorder", "testmode", "set", "allowmethod", "allowop", "server"], &Map.get(derived, &1))
+        Enum.map(["featureorder", "testmode", "set", "allowmethod", "allowop"], &Map.get(derived, &1))
     )
   end
 
@@ -349,9 +346,6 @@ defmodule ProjectName.Option do
 
   def allows?(%MapSet{} = set, item) when is_binary(item), do: MapSet.member?(set, String.upcase(item))
   def allows?(_set, _item), do: false
-
-  # The names of a map that hold a text, outside the heap.
-  def texts(map), do: for({name, value} <- H.entries(map), is_binary(value), into: %{}, do: {name, value})
 
   # A list option as a message prints it: its items joined by commas.
   def listed(list) do

@@ -52,100 +52,6 @@ enum SdkRunner {
     moved(opts, TO_HOME)
   }
 
-  private struct Endpoint {
-    let entity: String
-    let op: String
-    let point: VMap
-  }
-
-  private static func maps(_ list: Value) -> [VMap] {
-    (list.asList?.items ?? []).compactMap { $0.asMap }
-  }
-
-  // Every endpoint of these operations, entity by entity.
-  private static func endpoints(_ ops: [String]) -> [Endpoint] {
-    var out: [Endpoint] = []
-    let entities = gp(SdkConfig.sharedConfig(), "entity").asMap ?? VMap()
-    for entity in entities.entries.keys.sorted() {
-      for op in ops {
-        for point in maps(gpath(entities, entity, "op", op, "points")) {
-          out.append(Endpoint(entity: entity, op: op, point: point))
-        }
-      }
-    }
-    return out
-  }
-
-  // What this SDK can be asked: its lists and loads, or its writes where it
-  // declares neither.
-  private static func askable() -> [Endpoint] {
-    let reads = endpoints(["list", "load"])
-    return reads.isEmpty ? endpoints(["remove", "update", "patch", "create"]) : reads
-  }
-
-  // Why a test that calls an operation skips.
-  static let UNCALLED = "this SDK declares no operation to call"
-
-  // What a call has to give an endpoint: each argument it requires, by its
-  // type, any other name that chooses the endpoint but one the client sends,
-  // and its action.
-  static func neededArgs(_ point: VMap) -> VMap {
-    var routed: [VMap] = []
-    for kind in ["query", "header", "cookie"] {
-      routed.append(contentsOf: maps(gpath(point, "args", kind)))
-    }
-    let out = VMap()
-    for field in gpath(point, "select", "exist").asList?.items ?? [] {
-      if let name = field.asString, !routed.contains(where: { name == gp($0, "name").asString }) {
-        out.entries[name] = .string("x01")
-      }
-    }
-    for arg in maps(gpath(point, "args", "params")) + routed where true == gp(arg, "reqd").asBool {
-      if let name = gp(arg, "name").asString {
-        out.entries[name] = sample(gp(arg, "type").asString ?? "")
-      }
-    }
-    let action = gpath(point, "select", "$action")
-    if !isNil(action) {
-      out.entries["$action"] = action
-    }
-    return out
-  }
-
-  private static func sample(_ type: String) -> Value {
-    switch type.filter({ "A" <= $0 && $0 <= "Z" }) {
-    case "INTEGER", "NUMBER": return .int(1)
-    case "BOOLEAN": return .bool(true)
-    default: return .string("x01")
-    }
-  }
-
-  // The calls of a client that can reach the API, each to be run with what its
-  // endpoint needs. An operation the config declares and no accessor answers
-  // is an error.
-  static func calls(_ client: ProjectNameSDK) throws -> [() throws -> Value] {
-    var out: [() throws -> Value] = []
-    for one in askable() {
-      guard let make = CodecEntities.entities[one.entity] else {
-        throw ProjectNameError(
-          "", "no accessor of this client answers " + one.entity + "." + one.op, nil)
-      }
-      out.append({ try run(make(client), one.op, neededArgs(one.point)) })
-    }
-    return out
-  }
-
-  private static func run(_ ent: ProjectNameEntityBase, _ op: String, _ args: VMap) throws -> Value {
-    switch op {
-    case "list": return try ent.list(args, nil)
-    case "load": return try ent.load(args, nil)
-    case "remove": return try ent.remove(args, nil)
-    case "update": return try ent.update(args, nil)
-    case "patch": return try ent.patch(args, nil)
-    default: return try ent.create(args, nil)
-    }
-  }
-
   private static func schemes() -> [Value] {
     gp(SdkConfig.sharedConfig(), "schemes").asList?.items ?? []
   }
@@ -173,7 +79,7 @@ enum SdkRunner {
     }.map { $0.element.id }
   }
 
-  // A set's options, scheme by scheme; of a scheme that refreshes its token, the token.
+  // A set's options, scheme by scheme; of a scheme that buys its token, the token.
   static func setIds(_ set: Value?) -> [String] {
     var ids: [String] = []
     for scheme in setSchemes(set?.asMap) {
@@ -615,10 +521,10 @@ enum SdkRunner {
   static let PLACING = ["apikey", "bearer", "basic"]
   static let RAW = ["apikey", "bearer"]
 
-  // Why a test of where the credential goes skips: no scheme places one alone where
-  // the client signs or sends several, or each encodes the key a raw case sends as given.
-  static let UNKEYED = "a client of these options signs or sends several credentials, and this SDK declares" +
-    " no scheme placing one alone where its primary does"
+  // Why a test of where the credential goes skips: no scheme places one where
+  // the client signs, or each that does encodes the key a raw case sends as given.
+  static let UNKEYED = "a client of these options signs, and this SDK declares" +
+    " no scheme placing a credential where its primary does"
   static let UNRAW = "this SDK declares no scheme sending a key as given where its primary" +
     " places one"
 

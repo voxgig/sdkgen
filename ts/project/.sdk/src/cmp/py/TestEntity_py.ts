@@ -1,4 +1,4 @@
-import { flowSteps, leftWrites, opReachable, validateSeeds, fact, fileContentDigest, hasLiveScenarios, routeCall, routeParams, routeDirectPath } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, validateSeeds, fact, fileContentDigest, hasLiveScenarios, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 import { flowOwnIdParams, flowRemoveChecked } from '@voxgig/sdkgen'
 
 import {
@@ -885,33 +885,23 @@ function validateTest(model: Model, entity: ModelEntity): string {
 }
 
 
-// A create's path parameters are given on the entity, in the data or by the client's
-// params option; in the data alone where the rest of the call names another route's. A
-// parameter may have a secret's name, so the URL is read with cleaning off.
+// A create's path parameters are given on the entity, in the data, or by the
+// client's params option.
 function routeTest(model: Model, entity: ModelEntity): string {
   const params = routeParams((entity.op as any)?.create)
   if (0 === params.length) {
     return ''
   }
-  const { rest, rivals } = routeCall((entity.op as any)?.create)
-  const literal = (args: { name: string, value: string | number }[]) =>
-    '{' + args.map((p) => JSON.stringify(p.name) + ': ' + pyLit(p.value)).join(', ') + '}'
-  const SDK = model.const.Name + 'SDK'
-  const E = pyAccessor(entity.Name)
-  const open = 0 === rivals.length
+  const given = '{' + params.map((p) => JSON.stringify(p.name) + ': ' + pyLit(p.value)).join(', ') + '}'
   return `
     def test_should_take_create_route_params(self):
-        clean = {"active": False}
-        given = ${literal(params)}
-        rest = ${literal(rest)}
-        client = ${SDK}.test(None, runner.at_path({"clean": clean}))
-${open ? `        dflt = ${SDK}.test(None, runner.at_path({"clean": clean, "params": given}))` :
-      `        print("create-route: ${entity.name}.create takes its route parameters from the data alone, as another route takes ${rivals.join(' and ')}")`}
-        for ent, data in [(client.${E}(None), {**given, **rest})${
-      open ? `, (client.${E}(given), rest),\n                          (dflt.${E}(None), rest)` : ''}]:
+        client = ${model.const.Name}SDK.test(None, None)
+        dflt = ${model.const.Name}SDK.test(None, runner.at_path({"params": ${given}}))
+        for ent, data in [(client.${pyAccessor(entity.Name)}(${given}), {}), (client.${pyAccessor(entity.Name)}(None), ${given}),
+                          (dflt.${entity.Name}(None), {})]:
             explain = {}
-            assert ent.create(dict(data), {"explain": explain}) is ent
-            for val in given.values():
+            assert ent.create(data, {"explain": explain}) is ent
+            for val in ${given}.values():
                 assert str(val) in explain["fetchdef"]["url"], explain["fetchdef"]["url"]
 ${directRouteTest(model, entity)}`
 }
@@ -969,8 +959,7 @@ function pyLit(v: any): string {
 // The entity's file flow: each step moves content the model describes by
 // size and seed, through the slot's handle, a binary field, or the raw body,
 // and a read compares with what the flow wrote and with the digest the
-// generator computed. Steps switched off are left out, as in a basic flow, and a
-// write among them is named.
+// generator computed. Steps switched off are left out, as in a basic flow.
 function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
   const Name = entity.Name
   const steps: any[] = (flowSteps(flow) as any[]).filter((step: any) => false !== step.a)
@@ -1018,8 +1007,7 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
         if ('' !== (file.action ?? '')) lines.push(`        ${create}["$action"] = ${JSON.stringify(file.action)}`)
       }
       lines.push(`        record = client.${pyAccessor(Name)}(None).create(${create}).data_get()
-        assert record.get(${rec}) is not None${unsized ? `
-        own.append(record.get("id"))` : ''}
+        assert record.get(${rec}) is not None
         moved += ${files.length}`)
       return
     }
@@ -1044,7 +1032,7 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
       else if ('slot' === file.via) {
         if (null == file.size) {
           lines.push(`        if not setup["live"]:
-            seed(${true === file.first ? '{}' : match}, ${JSON.stringify(file.action ?? '')})`)
+            seed(${match}, ${JSON.stringify(file.action ?? '')})`)
         }
         lines.push(`        ${got} = at(${match}).${handle(file)}.bytes()`)
         lines.push(null == file.size ? `        assert 0 < len(${got})` :
@@ -1099,19 +1087,17 @@ ${writes ? `        if live and os.environ.get(${JSON.stringify(LIVE_GETONLY_ENV
             return ent
 ${unsized ? `
         # Offline, a read of content the flow did not write reads what the mock is
-        # seeded with, under the record it names, or with no id under each there is.
-        own = []
-
+        # seeded with, under the record it names, or with no id the first by key.
         def seed(match, slot):
-            ids = [match["id"]] if match.get("id") is not None else [
-                *vs.keysof(vs.getpath(setup["data"], "existing.${entity.name}")), *own]
+            keys = vs.keysof(vs.getpath(setup["data"], "existing.${entity.name}"))
+            sid = str(match["id"]) if match.get("id") is not None else (keys[0] if keys else "")
             for feature in client.features:
                 if callable(getattr(feature, "seed_slots", None)):
-                    feature.seed_slots({${JSON.stringify(entity.name)}: {str(sid): {
-                        slot or "$body": runner.file_content("bytes", 64, 0)} for sid in ids}})
+                    feature.seed_slots({${JSON.stringify(entity.name)}: {sid: {
+                        slot or "$body": runner.file_content("bytes", 64, 0)}}})
 ` : ''}${lines.join('\n')}
 
-${leftWrites(flow).map((text) => `        print(${JSON.stringify('file: ' + flow.name + ' ' + text)})\n`).join('')}        print("file: ${flow.name} moved " + str(moved) + " transfer(s), " + str(offline) +
+        print("file: ${flow.name} moved " + str(moved) + " transfer(s), " + str(offline) +
               " left to a live run")
 `
 }

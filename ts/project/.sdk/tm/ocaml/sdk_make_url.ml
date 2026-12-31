@@ -18,17 +18,14 @@ let esc_items (delimiter : string) (v : value) : string option =
   | [] -> None
   | items -> Some (String.concat delimiter (List.map escurl_s items))
 
-(* What a name of a deepObject's map holds: a list of plain values is one text,
- * with commas, and a null an empty one. *)
-let deep_held (v : value) : value =
-  if is_nullish v then Str ""
-  else if not (Sdk_binary.is_flat v) then v
-  else match simple_items v with
-    | [] -> Noval
-    | texts -> Str (String.concat "," texts)
+(* Whether a value is a list that holds no list or map. *)
+let is_flat (v : value) : bool = match v with
+  | List items -> not (List.exists isnode !items)
+  | _ -> false
 
 (* A query value as its parameter's style and explode send it, where OpenAPI's
- * default is form and exploded. An empty list or map sends nothing. *)
+ * default is form and exploded. An empty list or map sends nothing. A list in a
+ * deepObject's map goes out as its items, unless one of them is a list or a map. *)
 let query_pairs (point : value) (key : string) (v : value) : string list =
   let esc x = escurl_s (if isnode x then wire_text x else vstring x) in
   let entries = match v with
@@ -46,13 +43,12 @@ let query_pairs (point : value) (key : string) (v : value) : string list =
       | None -> (match declared "name" with Some a -> a | None -> Noval) in
     let style = match getp arg "style" with Str s -> s | _ -> "form" in
     let explode = match getp arg "explode" with Bool b -> b | _ -> style = "form" in
+    let is_map = match v with Map _ -> true | _ -> false in
     let name k = match k with Some k -> k | None -> key in
-    if style = "deepObject" then
-      List.concat_map (fun (at, x) ->
-          List.map (fun (at, x) -> escurl_s at ^ "=" ^ esc x) (Sdk_binary.deep_pairs at x))
-        (match v with
-         | Map _ -> List.map (fun (k, x) -> (key ^ "[" ^ name k ^ "]", deep_held x)) entries
-         | _ -> [(key, v)])
+    if is_map && style = "deepObject" then
+      List.filter_map (fun (k, x) ->
+          let sent = if is_flat x then esc_items "%2C" x else Some (esc x) in
+          Option.map (fun text -> escurl_s (key ^ "[" ^ name k ^ "]") ^ "=" ^ text) sent) entries
     else if explode then
       List.map (fun (k, x) -> escurl_s (name k) ^ "=" ^ esc x) entries
     else
@@ -99,9 +95,6 @@ let make_url_util (ctx : ctx) : (string * sdk_error option) =
     if handled then List.iter (fun (key, v) -> setp resmatch key v) (items_pairs ctx.c_match);
     let sent = List.filter_map (fun (key, v) ->
         Option.map (fun text -> (key, text)) (esc_items "," v)) (items_pairs spec.sp_params) in
-    (* A whole . or .. in the route is a dot segment, which moves the request to another one. *)
-    let dotted = List.find_opt (fun (key, text) ->
-        List.mem text ["."; ".."] && substr_contains !url ("{" ^ key ^ "}")) sent in
     List.iter (fun (key, text) ->
         url := str_replace_all !url ("{" ^ key ^ "}") text;
         tail := str_replace_all !tail ("{" ^ key ^ "}") text;
@@ -115,7 +108,8 @@ let make_url_util (ctx : ctx) : (string * sdk_error option) =
     let filled =
       if String.length !url >= blen && String.sub !url 0 blen = base
       then String.sub !url blen (String.length !url - blen) else !url in
-    match dotted with
+    (* A whole . or .. is a dot segment, which moves the request to another route. *)
+    match List.find_opt (fun (_, text) -> List.mem text ["."; ".."]) sent with
     | Some (key, text) ->
       ("", Some (ctx_make_error ctx "url_param_invalid"
          ("URL path parameter " ^ key ^ " cannot be \"" ^ text ^ "\".")))
@@ -135,9 +129,7 @@ let make_url_util (ctx : ctx) : (string * sdk_error option) =
           if not (is_noval v) then begin
             List.iter (fun pair ->
                 url := !url ^ !qsep ^ pair;
-                qsep := "&")
-              (* A name that a followed link repeats goes out as the link has it. *)
-              (query_pairs (if spec.sp_followed then Noval else ctx.c_point) key v);
+                qsep := "&") (query_pairs ctx.c_point key v);
             (* Sent with the request, never recorded as the entity's match. *)
             if not handled && not (List.mem key spec.sp_authquery) then setp resmatch key v
           end) (keysof spec.sp_query);

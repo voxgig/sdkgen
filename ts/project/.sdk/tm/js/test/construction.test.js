@@ -336,18 +336,6 @@ test('construction: keyless', async (t) => {
 })
 
 
-// What an unauthorized answer says where the first set lacks these options, and
-// the feature that would place a credential for one of its schemes.
-function unset(names) {
-  const last = names.length - 1
-  const listed = 1 < last ? names.slice(0, last).join(', ') + ' and ' + names[last] : names.join(' and ')
-  const lacking = (FIRST?.scheme ?? [])
-    .filter((x) => slotIds(x).some((id) => names.includes(idPath(id))))
-  const feature = lacking.map((x) => x.feature).find((name) => null != name)
-  return ': the ' + listed + (1 < names.length ? ' options are' : ' option is') + ' not set' +
-    (null == feature ? '' : (1 < names.length ? ', and' : ' and') + ' the ' + feature + ' feature is not active')
-}
-
 // The keyless client's request answered 401, through the steps an operation
 // takes from its point to its response: the error names the options the
 // scheme takes that the client has not set, and only those. With auth
@@ -370,6 +358,8 @@ test('construction: keyless 401', async (t) => {
 
   const bare = 'request: 401: Unauthorized'
   const named = needs.join(' and ')
+  const unset = (names) =>
+    ': the ' + names.join(' and ') + (1 < names.length ? ' options are' : ' option is') + ' not set'
   if (0 === required.length) {
     strictEqual(await answer({}), 0 === needs.length ? bare : bare + unset(needs))
     console.log('keyless: 401 names ' + (0 === needs.length ? 'no option' : named))
@@ -1047,26 +1037,9 @@ function formed(scheme, value) {
   return '' === prefix ? value : prefix + ' ' + value
 }
 
-// Whether both schemes send under one name in one place.
-function alike(one, two) {
-  const fold = (scheme) => 'header' === whereOf(scheme) ? nameOf(scheme).toLowerCase() : nameOf(scheme)
-  return whereOf(one) === whereOf(two) && fold(one) === fold(two)
-}
-
-// The schemes of a set whose credential goes out: of those alike, the last.
-function sending(set) {
-  return set.scheme.filter((x, i) =>
-    !set.scheme.slice(1 + i).some((y) => alike(x, y)))
-}
-
-// The schemes of a set that no other scheme of it is alike to.
-function unshared(set) {
-  return set.scheme.filter((x) => !set.scheme.some((y) => x !== y && alike(x, y)))
-}
-
 // With no feature placing it, each scheme of a set of several sends its own
 // options where the API declares it, whether the set is named or chosen by
-// its values. Of schemes that share a place the last one's credential is there.
+// its values.
 test('construction: a set of several schemes places each credential where its scheme declares it', async (t) => {
   const several = SETS.filter((s) => 1 < s.scheme.length &&
     s.scheme.every((x) => ['apikey', 'bearer', 'basic'].includes(x.kind)))
@@ -1082,13 +1055,13 @@ test('construction: a set of several schemes places each credential where its sc
     if (set.name === chose(keys).auth?.scheme) ways.push(keys)
     for (const options of ways) {
       const wire = JSON.parse(await sentWith(quietly(options)))
-      for (const scheme of sending(set)) {
-        const [value, second] = own[set.scheme.indexOf(scheme)]
-        strictEqual(carried(wire, scheme), formed(scheme, 'basic' === scheme.kind ?
-          Buffer.from(value + ':' + second).toString('base64') : value),
+      set.scheme.forEach((scheme, i) => {
+        const value = 'basic' === scheme.kind ?
+          Buffer.from(own[i][0] + ':' + own[i][1]).toString('base64') : own[i][0]
+        strictEqual(carried(wire, scheme), formed(scheme, value),
           set.name + ': ' + scheme.name + ': ' + JSON.stringify(wire))
         count++
-      }
+      })
     }
   }
   console.log('sets: placed ' + count + ' credential(s) of ' + several.length +
@@ -1113,6 +1086,12 @@ async function directly(options, args = {}) {
 // The schemes of a set that place a credential, where a signer signs.
 function placers(set) {
   return (set?.scheme ?? []).filter((scheme) => 'hmac' !== scheme.kind)
+}
+
+// Whether both schemes send under one name in one place.
+function alike(one, two) {
+  const fold = (scheme) => 'header' === whereOf(scheme) ? nameOf(scheme).toLowerCase() : nameOf(scheme)
+  return whereOf(one) === whereOf(two) && fold(one) === fold(two)
 }
 
 // A value that went out as a credential is one the cleaned copies mask.
@@ -1213,13 +1192,13 @@ test('construction: what a call passes replaces the client\'s, whatever a header
 })
 
 
-// In a set of several, what the caller sets stands in for the one scheme it
-// names and goes out beside the credentials of the others. Under the first set's
+// In a set of several, what the caller sets stands in for the scheme it names
+// and goes out beside the credentials of the others. Under the first set's
 // name it gives way to another set, and goes out where that one sends nothing.
 test('construction: what a caller sets beside a set', async (t) => {
   const raw = (set) => 0 === set.credential.length &&
     set.scheme.every((x) => ['apikey', 'bearer', 'basic'].includes(x.kind))
-  const several = SETS.filter((s) => 1 < s.scheme.length && raw(s) && 0 < unshared(s).length)
+  const several = SETS.filter((s) => 1 < s.scheme.length && raw(s))
   const first = placers(FIRST)
   const others = SETS.slice(1).filter((s) => raw(s) && 0 < first.length &&
     !s.scheme.some((x) => first.some((y) => alike(x, y))))
@@ -1235,7 +1214,7 @@ test('construction: what a caller sets beside a set', async (t) => {
 
   let beside = 0
   for (const set of several) {
-    for (const scheme of unshared(set)) {
+    for (const scheme of set.scheme) {
       const rest = set.scheme.filter((x) => scheme !== x)
       const keys = Object.assign({}, ...rest.map((x) => credential('SETKEY01', undefined, x)))
       for (const way of ways(scheme, 'CALLER01')) {
@@ -1269,7 +1248,7 @@ test('construction: what a caller sets beside a set', async (t) => {
 
 
 // A set whose scheme needs a feature that is off, the signer or the secrets
-// feature that refreshes a token the caller does not hold, constructs where the
+// feature that buys a token the caller does not hold, constructs where the
 // project does not require its credential, and a 401 to it names the feature.
 // What the caller sets under the scheme's name goes out in its place.
 test('construction: a 401 names the feature a set needs that is off', async (t) => {

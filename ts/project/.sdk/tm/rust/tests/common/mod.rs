@@ -1,8 +1,6 @@
 
 #![allow(dead_code)]
 
-pub mod origin;
-
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -571,7 +569,7 @@ pub fn slot_ids(scheme: &Value) -> Vec<String> {
     ids.into_iter().map(|(_, id)| id).collect()
 }
 
-/// A set's options, scheme by scheme; of a scheme that refreshes its token, the token.
+/// A set's options, scheme by scheme; of a scheme that buys its token, the token.
 pub fn set_ids(set: &Value) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     if let Value::List(schemes) = getp(set, "scheme") {
@@ -1195,10 +1193,10 @@ pub fn keyed(opts: &Value, kinds: &[&str]) -> Option<Value> {
     Some(given)
 }
 
-// Why a test of where the credential goes skips: no scheme places one alone where
-// the client signs or sends several, or each encodes the key a raw case sends as given.
-pub const UNKEYED: &str = "a client of these options signs or sends several credentials, and this SDK declares no scheme \
-    placing one alone where its primary does";
+// Why a test of where the credential goes skips: no scheme places one where
+// the client signs, or each that does encodes the key a raw case sends as given.
+pub const UNKEYED: &str = "a client of these options signs, and this SDK declares no scheme \
+    placing a credential where its primary does";
 pub const UNRAW: &str = "this SDK declares no scheme sending a key as given where its primary \
     places one";
 
@@ -1359,8 +1357,7 @@ pub struct FhHarness {
 /// the mock server, and the requested features initialised against it.
 /// Fires PostConstruct once wiring is complete.
 pub fn fh_make(server: Option<FetcherFn>, features: Vec<(FeatureRef, Value)>) -> FhHarness {
-    // The client's base is the origin its requests go to, as ts's harness has it.
-    let client = test_sdk(Value::Noval, at_path(&jo(vec![("base", Value::str("http://api.test"))])));
+    let client = test_sdk(Value::Noval, Value::Noval);
     client.features.borrow_mut().clear();
 
     let utility = client.get_utility();

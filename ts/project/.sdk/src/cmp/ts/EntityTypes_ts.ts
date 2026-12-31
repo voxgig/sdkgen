@@ -90,7 +90,7 @@ ${entityList.some(namesSource) ? `import type { ${SOURCE} } from './utility/Bina
 // another argument of a route that a binary handle calls.
 export interface ${tsMatchTypeName(ent, entityCollection(model))} {
 `)
-      entityMatchItems(ent, { links: ['read', 'write'] }).forEach((it: any) => {
+      entityMatchItems(ent).forEach((it: any) => {
         const types = [...new Set(it.types.map((t: any) => canonToType(t, LANG)))]
         Content(`  ${propKey(it.name)}?: ${types.join(' | ')}
 `)
@@ -106,7 +106,7 @@ export interface ${tsMatchTypeName(ent, entityCollection(model))} {
         }
 
         const typeName = opTypeName(Name, opname)
-        const { items, actions: own, open, closed } = opTypeShape(ent, opname)
+        const { items, actions: own, open } = opTypeShape(ent, opname)
         const ownName = tsActionTypeName(ent, opname, entityCollection(model))
 
         Content(`export interface ${typeName} {
@@ -127,11 +127,6 @@ export interface ${tsMatchTypeName(ent, entityCollection(model))} {
         else if (open) {
           Content(`  // The API's definition names no field of the body.
   [name: string]: any
-`)
-        }
-        else if (closed) {
-          Content(`  // The operation takes no argument.
-  [name: string]: never
 `)
         }
 

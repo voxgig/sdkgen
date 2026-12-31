@@ -6,7 +6,7 @@ import Fs from 'node:fs'
 import Os from 'node:os'
 import Path from 'node:path'
 
-import { entityOnly, generateLoadable, graphqlOnly, makeModel } from './generateharness'
+import { entityOnly, generateLoadable, makeModel } from './generateharness'
 
 
 const TSC = Path.resolve(__dirname, '..', 'node_modules/typescript/bin/tsc')
@@ -15,9 +15,6 @@ const TRANSFORM = 't: { req: "\`reqdata\`", res: "\`body\`" }'
 const ROUTE = 'o: "/blob", s: [{ lit: "blob" }], g: {}'
 const BY_ID = `g: { params: [ { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`" } ] }
     o: "/blob/{id}", s: [{ lit: "blob" }, { var: "id" }]`
-
-const PREVIEW = `g: { query: [ { k: "query", n: "scale", or: "scale", r: true, t: "\`$INTEGER\`" } ] }
-    o: "/blob/preview", s: [{ lit: "blob" }, { lit: "preview" }]`
 
 // An entity with a global's name, a list field, and a patch and an update of different members.
 const BLOB = entityOnly(`
@@ -31,8 +28,7 @@ main: kit: entity: blob: {
     "tags": { h: 'Tags', n: "tags", r: false, t: "\`$ARRAY\`" }
   }
   op: {
-    load: { name: "load", points: [ { m: "GET", ${BY_ID}, ${TRANSFORM} }
-      { m: "GET", ${PREVIEW}, ${TRANSFORM}, q: { "$action": "preview", exist: ["scale"] } } ] }
+    load: { name: "load", points: [ { m: "GET", ${BY_ID}, ${TRANSFORM} } ] }
     list: { name: "list", points: [ { m: "GET", ${ROUTE}, ${TRANSFORM} } ] }
     create: { name: "create", points: [ { m: "POST", ${ROUTE}, ${TRANSFORM}, bf: ["tags"] } ] }
     update: { name: "update", points: [ { m: "PUT", ${BY_ID}, ${TRANSFORM}, bf: ["size"] } ] }
@@ -62,9 +58,6 @@ exports.own = new Blob(['a'])
 /** @param {InstanceType<typeof BlobEntity>} blob */
 exports.calls = async (blob) => {
   await blob.load({ id: 'b1' })
-  await blob.load({ scale: 2, $action: 'preview' })
-  await blob.load({ scale: 2, $action: 'preview', page: 1 })
-  await blob.load({ id: 'b1', $action: 'other' })
   await blob.list({ size: 1 })
   await blob.create({ tags: ['a'] })
   await blob.update({ id: 'b1', size: 1 })
@@ -72,12 +65,6 @@ exports.calls = async (blob) => {
   await blob.remove({ id: 'b1' })
   // @ts-expect-error a load takes the id
   await blob.load({ size: 1 })
-  // @ts-expect-error the action takes the scale
-  await blob.load({ $action: 'preview' })
-  // @ts-expect-error a scale is a number
-  await blob.load({ scale: 'a', $action: 'preview' })
-  // @ts-expect-error a list has no action
-  await blob.list({ $action: 'preview' })
   // @ts-expect-error a size is a number
   await blob.list({ size: 'a' })
   // @ts-expect-error a create takes the tags alone
@@ -98,54 +85,28 @@ exports.accessor = async (client) => {
 }
 `
 
-// The teams' list declares no argument.
-const calls = (param: string) => `
-${param}
-exports.calls = async (client) => {
-  await client.Issue().list({ after: 'c1' })
-  await client.Team().list()
-  await client.Team().list({})
-  await client.Team().list({}, { signal: undefined })
-  // @ts-expect-error the operation takes no argument
-  await client.Team().list({ id: 't1' })
-  // @ts-expect-error
-  await client.Team().list('t1')
-  // @ts-expect-error
-  await client.Team().list(1)
-}
-`
 
-
-describe('the types of a generated ts or js SDK', () => {
+describe('the JSDoc types of a generated js SDK', () => {
 
   let tmp = ''
+  let root = ''
 
-  before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-jstypes-')) })
+  before(async () => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-jstypes-'))
+    root = (await generateLoadable(makeModel(['js'], undefined, BLOB), tmp)).js
+  })
 
   after(() => {
     if (tmp) Fs.rmSync(tmp, { recursive: true, force: true })
   })
 
-  const check = (root: string, file: string, source: string, project: string) => {
-    Fs.writeFileSync(Path.join(root, 'src', file), source)
-    const checked = spawnSync(process.execPath, [TSC, '-p', project, '--noEmit'],
-      { cwd: root, encoding: 'utf8', timeout: 120000 })
-    deepStrictEqual({ status: checked.status, out: checked.stdout + checked.stderr }, { status: 0, out: '' })
-  }
-  const checkJs = (root: string, source: string) => {
+  test('js: a checked file reads the types, beside a global of the same name', () => {
     const types = Path.join(root, 'src', 'DemoTypes.js')
     Fs.writeFileSync(types, '// @ts-check\n' + Fs.readFileSync(types, 'utf8'))
-    check(root, 'use.js', source, 'jsconfig.json')
-  }
+    Fs.writeFileSync(Path.join(root, 'src', 'use.js'), USE)
 
-  test('js: a checked file reads the types, beside a global of the same name', async () => {
-    checkJs((await generateLoadable(makeModel(['js'], undefined, BLOB), Path.join(tmp, 'blob'))).js, USE)
-  })
-
-  test('ts, js: a GraphQL operation without arguments refuses one', async () => {
-    const roots = await generateLoadable(makeModel(['ts', 'js'], undefined, graphqlOnly()), Path.join(tmp, 'gql'))
-    checkJs(roots.js, '// @ts-check\n' + calls("/** @param {InstanceType<typeof import('./DemoSDK').DemoSDK>} client */"))
-    check(roots.ts, 'use.ts', "import type { DemoSDK } from './DemoSDK'\n" +
-      calls('').replace('exports.calls = async (client)', 'export const calls = async (client: DemoSDK)'), 'src')
+    const checked = spawnSync(process.execPath, [TSC, '-p', 'jsconfig.json', '--noEmit'],
+      { cwd: root, encoding: 'utf8', timeout: 120000 })
+    deepStrictEqual({ status: checked.status, out: checked.stdout + checked.stderr }, { status: 0, out: '' })
   })
 })

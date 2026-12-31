@@ -44,7 +44,7 @@ public final class FormCodec {
     Object content = value instanceof BinarySource ? ((BinarySource) value).data : value;
     if (Binary.isStream(content) || content instanceof BinarySourceBase) {
       throw ctx.makeError("binary_source_refused", "The form field \"" + name
-          + "\" holds a file or a stream, which a form body cannot carry: pass its bytes.");
+          + "\" holds a Blob or a stream, which a form body cannot carry: pass its bytes.");
     }
     return Binary.isBytes(content) ? Binary.toBytes(content)
         : Binary.itemText(content).getBytes(StandardCharsets.UTF_8);

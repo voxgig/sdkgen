@@ -380,7 +380,7 @@ function slotIds(scheme: any): string[] {
     .sort((a, b) => SLOTS.indexOf(a[0]) - SLOTS.indexOf(b[0])).map(([, id]) => id as string)
 }
 
-// A set's options, scheme by scheme; of a scheme that refreshes its token, the token.
+// A set's options, scheme by scheme; of a scheme that buys its token, the token.
 function setIds(set: any): string[] {
   const ids: string[] = []
   for (const scheme of set?.scheme || []) {
@@ -429,10 +429,10 @@ function keyed(opts: any = {}, kinds: string[] = PLACING): any {
   return out
 }
 
-// Why a test of where the credential goes skips: no scheme places one alone where
-// the client signs or sends several, or each encodes the key a raw case sends as given.
-const UNKEYED = 'a client of these options signs or sends several credentials, and this SDK declares no scheme ' +
-  'placing one alone where its primary does'
+// Why a test of where the credential goes skips: no scheme places one where
+// the client signs, or each that does encodes the key a raw case sends as given.
+const UNKEYED = 'a client of these options signs, and this SDK declares no scheme ' +
+  'placing a credential where its primary does'
 const UNRAW = 'this SDK declares no scheme sending a key as given where its primary ' +
   'places one'
 
@@ -446,61 +446,12 @@ function signed(opts: any = {}): any {
 }
 
 
-function endpoints(opnames: string[]): { entity: string, op: string, point: any }[] {
-  const entities: any = (config as any).entity ?? {}
-  return Object.keys(entities).sort().flatMap((entity) => opnames.flatMap((op) =>
-    (entities[entity].op?.[op]?.points ?? []).map((point: any) => ({ entity, op, point }))))
-}
-
-// What this SDK can be asked: its lists and loads, or its writes where it declares neither.
-const READS = endpoints(['list', 'load'])
-const ASKABLE = 0 < READS.length ? READS : endpoints(['remove', 'update', 'patch', 'create'])
-
-const UNCALLED = 0 === ASKABLE.length ? 'this SDK declares no operation to call' : false
-
-const SAMPLE: Record<string, any> = { INTEGER: 1, NUMBER: 1, BOOLEAN: true }
-
-// What a call has to give an endpoint: each argument it requires, by its type, any
-// other name that chooses the endpoint but one the client sends, and its action.
-function neededArgs(point: any): any {
-  const routed: any[] = ['query', 'header', 'cookie'].flatMap((kind) => point.args?.[kind] ?? [])
-  const args: any = {}
-  for (const name of point.select?.exist ?? []) {
-    if (!routed.some((arg) => name === arg.name)) { args[name] = 'x01' }
-  }
-  for (const arg of [...(point.args?.params ?? []), ...routed]) {
-    if (true === arg.reqd) { args[arg.name] = SAMPLE[String(arg.type).replace(/[^A-Z]/g, '')] ?? 'x01' }
-  }
-  const action = point.select?.$action
-  return null == action ? args : { ...args, $action: action }
-}
-
-// The calls of a client that can reach the API, each `run` with what its endpoint
-// needs. An operation the config declares and no accessor answers is an error.
-function calls(client: any): { entity: string, op: string, run: () => Promise<any> }[] {
-  const accessor: Record<string, string> = {}
-  for (const name of Object.getOwnPropertyNames(Object.getPrototypeOf(client))) {
-    if (!/^[A-Z]/.test(name)) { continue }
-    try { accessor[client[name]().name] = name }
-    catch (_err) { }
-  }
-  return ASKABLE.map(({ entity, op, point }) => {
-    const ent = null == accessor[entity] ? undefined : client[accessor[entity]]()
-    if ('function' !== typeof ent?.[op]) {
-      throw new Error('no accessor of this client answers ' + entity + '.' + op)
-    }
-    return { entity, op, run: () => client[accessor[entity]]()[op](neededArgs(point)) }
-  })
-}
-
-
 export {
   SDK,
   TEST_JSON_FILE,
   asGiven,
   atHome,
   atPath,
-  calls,
   credential,
   define,
   extendedClient,
@@ -519,7 +470,6 @@ export {
   slotIds,
   translated,
   turnedOn,
-  UNCALLED,
   UNKEYED,
   UNRAW,
   walk,

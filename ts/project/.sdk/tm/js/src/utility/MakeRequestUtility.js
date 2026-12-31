@@ -44,9 +44,18 @@ async function makeRequest(ctx) {
       throw fetchdef.signal.reason
     }
 
-    // A source's stream is never buffered.
+    // A caller's bare stream can be read once; read it now, within maxBuffer,
+    // so that a retry sends the same bytes. A source's stream is never buffered.
     if (isStream(fetchdef.body) && !(spec.body instanceof BodyPlan)) {
-      fetchdef.body = await streamBytes(ctx, fetchdef.body)
+      const max = maxBuffer(ctx)
+      const bytes = await readStreamWithin(fetchdef.body, max)
+      if (null == bytes) {
+        throw ctx.error('binary_too_large', 'A stream given as the body is read into memory ' +
+          'before it is sent, and this one is longer than ' + OPTION['limit.buffer'].path +
+          ' (' + max + ' bytes): send it as client.binary.stream(...), which the binary ' +
+          'feature streams.')
+      }
+      fetchdef.body = bytes
       delete fetchdef.duplex
     }
 
@@ -70,7 +79,6 @@ async function makeRequest(ctx) {
       response = new Response({ err: abortError(ctx, fetched) })
     }
     else {
-      ctx.out.answerUrl = fetched.url || fetchdef.url
       registerLocation(ctx, fetchdef.url, fetched)
       response = new Response(fetched)
     }
@@ -97,26 +105,6 @@ async function makeRequest(ctx) {
 
   return response
 }
-
-// A caller's bare stream can be read once; read into memory, within maxBuffer,
-// so that a retry sends the same bytes.
-/**
- * @param {Context} ctx
- * @param {any} stream
- * @returns {Promise<Uint8Array>}
- */
-async function streamBytes(ctx, stream) {
-  const max = maxBuffer(ctx)
-  const bytes = await readStreamWithin(stream, max)
-  if (null == bytes) {
-    throw ctx.error('binary_too_large', 'A stream given as the body is read into memory ' +
-      'before it is sent, and this one is longer than ' + OPTION['limit.buffer'].path +
-      ' (' + max + ' bytes): send it as client.binary.stream(...), which the binary ' +
-      'feature streams.')
-  }
-  return bytes
-}
-
 
 /**
  * @param {Context} ctx
@@ -146,6 +134,5 @@ function abortError(ctx, err) {
 
 module.exports = {
   abortError,
-  makeRequest,
-  streamBytes,
+  makeRequest
 }

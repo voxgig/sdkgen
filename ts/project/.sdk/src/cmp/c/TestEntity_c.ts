@@ -17,8 +17,6 @@ import {
   entityRecordIdField,
   fileContentDigest,
   flowSteps,
-  leftWrites,
-  routeCall,
   routeParams,
   routeDirectPath,
 } from '@voxgig/sdkgen'
@@ -190,25 +188,25 @@ function failureTests(ident: string, evar: string, entity: ModelEntity, hasList:
 // The entity's file flow as the case `file` of this one main: the steps in
 // order, offline through the test feature's byte store. C entity tests have
 // no live run or fixture, so a record the flow does not create is seeded
-// from the step's own binding, a text step, which the mock does not keep, is
-// counted as left to a live run, and a write that is switched off is named.
+// from the step's own binding, and a text step, which the mock does not
+// keep, is counted as left to a live run.
 function fileFlowCase(Name: string, ident: string, evar: string, entity: any, flow: any): string {
   const steps: any[] = (flowSteps(flow) as any[]).filter((step: any) => false !== step.a)
-  // Test mode keeps a file under a record that is there: a create that sends the entity's own makes none.
-  const created = steps.some((step: any) => 'create' === step.o &&
-    !(step.f || []).some((file: any) => 'slot' === file.via))
+  const created = steps.some((step: any) => 'create' === step.o)
   const idf = entityRecordIdField(entity)
   const q = (v: any) => JSON.stringify(String(v))
-  // No fixture fills the record here, so the create gives the fields that its writes require.
-  const binding = (step: any) => Object.entries({ ...('create' === step.o ? flow.asked : {}), ...step.m })
-    .filter(([k]) => !k.endsWith('$'))
+  const binding = (step: any) => Object.entries(step.m || {}).filter(([k]) => !k.endsWith('$'))
 
-  // A step that names no record addresses the entity's one record: the created one, or `lone`.
+  // A step bound to nothing addresses the entity's one record, seeded as `lone`.
   const lone = entity.name + '01'
+  const unbound = (step: any) => !created && 0 === binding(step).length
   const seeds: Record<string, Record<string, any>> = {}
-  for (const step of created ? [] : steps) {
-    const m: Record<string, any> = { id: lone, ...Object.fromEntries(binding(step)) }
-    seeds[String(m.id)] = { ...(seeds[String(m.id)] || {}), ...m, [idf]: m.id }
+  if (!created) {
+    for (const step of steps) {
+      const m = Object.fromEntries(binding(step))
+      if (null != m.id) seeds[String(m.id)] = { ...(seeds[String(m.id)] || {}), ...m }
+      if (unbound(step)) seeds[lone] = { ...(seeds[lone] || {}), id: lone }
+    }
   }
   const record = (m: Record<string, any>) => {
     const pairs = Object.entries(m)
@@ -248,7 +246,6 @@ function fileFlowCase(Name: string, ident: string, evar: string, entity: any, fl
       CHECK(NULL == err, "file: create");
       record = e->vt->data(e, NULL);
       CHECK(!v_is_noval(getp(record, ${q(idf)})), "file: the created record has its identity");
-      voxgig_list_push(voxgig_as_list(own), getp(record, "id"));
       moved += ${files.length};
 ${fields.map((_f, i) => `      free(c${i});`).join('\n')}
     }`)
@@ -300,7 +297,8 @@ ${'' === (file.action ?? '') ? '' : `      setp(data, "$action", v_str(${q(file.
         const sized = null != file.size
         lines.push(`    {
       voxgig_value* m = ${match};
-${sized ? '' : `      test_seed_slots(fsdk, ff_seed(${q(entity.name)}, ${true === file.first ? 'v_map()' : 'm'}, own, ${q(file.action ?? '')}));\n`}      PNError* err = NULL;
+${sized ? '' : `      test_seed_slots(fsdk, ff_seed(${q(entity.name)}, ${unbound(step) ?
+  `ff_match(1, "id", v_str(${q(lone)}))` : 'm'}, ${q(file.action ?? '')}));\n`}      PNError* err = NULL;
       BinaryHandle h = entity_binary(ff_at(fsdk, ${q(entity.name)}, record, m), ${slot(file)});
       size_t len = 0;
       uint8_t* got = binary_handle_bytes(&h, NULL, NULL, &len, &err);
@@ -327,55 +325,46 @@ ${sized ? `      uint8_t* want = ${content(file)};
     ${Name}SDK* fsdk = test_sdk(${testopts}, at_path(cmap(1, "feature",
       cmap(2, "rbac", cmap(1, "permissions", clist(1, v_str("*"))), "validate", cmap(1, "active", v_bool(false))))));
     voxgig_value* record = v_map();
-    voxgig_value* own = ${0 === seeded.length ? 'v_list()' :
-      `clist(${seeded.length}${seeded.map(([id]) => `, v_str(${q(id)})`).join('')})`};
     int moved = 0;
     int offline = 0;
 ${lines.join('\n')}
     (void)record;
-    (void)own;
-${leftWrites(flow).map((text) => `    printf("%s\\n", ${q('file: ' + flow.name + ' ' + text)});\n`).join('')}    printf("file: ${flow.name} moved %d transfer(s), %d left to a live run\\n", moved, offline);
-    CHECK(0 < moved + offline, "file: the flow holds a transfer");
+    printf("file: ${flow.name} moved %d transfer(s), %d left to a live run\\n", moved, offline);
+    CHECK(0 < moved, "file: the flow moved content");
   }
 `
 }
 
 
-// A create's path parameters are given on the entity, in the data or by the client's
-// params option; in the data alone where the rest of the call names another route's. A
-// parameter may have a secret's name, so the URL is read with cleaning off.
+// A create's path parameters are given on the entity, in the data, or by the
+// client's params option.
 function routeTest(Name: string, ident: string, evar: string, entity: ModelEntity): string {
   const params = routeParams((entity.op as any)?.create)
   if (0 === params.length) {
     return ''
   }
-  const { rest, rivals } = routeCall((entity.op as any)?.create)
-  const literal = (args: { name: string, value: string | number }[]) => 0 === args.length ? 'voxgig_new_map()' :
-    'cmap(' + args.length + ', ' + args.map((p) => JSON.stringify(p.name) + ', ' +
-      ('number' === typeof p.value ? 'v_num(' + p.value + ')' : 'v_str(' + JSON.stringify(p.value) + ')')).join(', ') + ')'
+  const given = 'cmap(' + params.length + ', ' + params.map((p) => JSON.stringify(p.name) + ', ' +
+    ('number' === typeof p.value ? 'v_num(' + p.value + ')' : 'v_str(' + JSON.stringify(p.value) + ')')).join(', ') + ')'
   const shown = params.map((p) => JSON.stringify(String(p.value))).join(', ')
-  const open = 0 === rivals.length
-  const clean = '"clean", cmap(1, "active", v_bool(false))'
   return `
   {
-    ${Name}SDK* rsdk = test_sdk(NULL, at_path(cmap(1, ${clean})));
-    voxgig_value* explains[] = { voxgig_new_map()${open ? ', voxgig_new_map(), voxgig_new_map()' : ''} };
+    ${Name}SDK* rsdk = test_sdk(NULL, NULL);
+    voxgig_value* explains[] = { voxgig_new_map(), voxgig_new_map(), voxgig_new_map() };
+    Entity* onent = ${ident}_${evar}(rsdk, ${given});
+    PNError* oerr = NULL;
+    CHECK(onent == onent->vt->create(onent, voxgig_new_map(), cmap(1, "explain", explains[0]), &oerr) &&
+      NULL == oerr, "create takes its route parameters from the entity");
     Entity* indata = ${ident}_${evar}(rsdk, NULL);
     PNError* derr = NULL;
-    CHECK(indata == indata->vt->create(indata, ${literal([...params, ...rest])}, cmap(1, "explain", explains[0]), &derr) &&
+    CHECK(indata == indata->vt->create(indata, ${given}, cmap(1, "explain", explains[1]), &derr) &&
       NULL == derr, "create takes its route parameters from the data");
-${open ? `    Entity* onent = ${ident}_${evar}(rsdk, ${literal(params)});
-    PNError* oerr = NULL;
-    CHECK(onent == onent->vt->create(onent, ${literal(rest)}, cmap(1, "explain", explains[1]), &oerr) &&
-      NULL == oerr, "create takes its route parameters from the entity");
-    ${Name}SDK* dsdk = test_sdk(NULL, at_path(cmap(2, ${clean}, "params", ${literal(params)})));
+    ${Name}SDK* dsdk = test_sdk(NULL, at_path(cmap(1, "params", ${given})));
     Entity* byopt = ${ident}_${evar}(dsdk, NULL);
     PNError* perr = NULL;
-    CHECK(byopt == byopt->vt->create(byopt, ${literal(rest)}, cmap(1, "explain", explains[2]), &perr) &&
-      NULL == perr, "create takes its route parameters from the params option");` :
-      `    printf("create-route: ${entity.name}.create takes its route parameters from the data alone, as another route takes ${rivals.join(' and ')}\\n");`}
+    CHECK(byopt == byopt->vt->create(byopt, voxgig_new_map(), cmap(1, "explain", explains[2]), &perr) &&
+      NULL == perr, "create takes its route parameters from the params option");
     const char* shown[] = { ${shown} };
-    for (size_t i = 0; i < sizeof(explains) / sizeof(explains[0]); i++) {
+    for (size_t i = 0; i < 3; i++) {
       voxgig_value* url = getpath2(explains[i], "fetchdef", "url");
       for (size_t j = 0; j < sizeof(shown) / sizeof(shown[0]); j++) {
         CHECK(voxgig_is_string(url) && NULL != strstr(voxgig_as_string(url), shown[j]),

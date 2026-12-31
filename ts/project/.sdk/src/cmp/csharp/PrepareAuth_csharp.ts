@@ -222,7 +222,7 @@ public static partial class SdkUtility
             if (string.IsNullOrEmpty(cred))
             {
                 lacking.Add(scheme);
-                // A token is refreshed by the secrets feature where the caller holds none.
+                // A token is bought by the secrets feature where the caller holds none.
                 feature ??= signs ? "hmac" : "secrets".Equals(StructUtils.GetProp(scheme, "feature")) ? "secrets" : null;
             }
             else

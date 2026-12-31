@@ -10,7 +10,6 @@ package JAVAPACKAGE.sdktest;
 // TestEntity/TestDirect call sites (RunnerSupport.skipReason,
 // RunnerSupport.envOverride, ...) need no churn.
 
-import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -35,7 +34,6 @@ import JAVAPACKAGE.core.OptionEntry;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.Response;
 import JAVAPACKAGE.core.Result;
-import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.core.Spec;
 import JAVAPACKAGE.core.Utility;
@@ -1177,11 +1175,8 @@ public final class RunnerSupport {
   }
 
   private static List<Map<String, Object>> configList(String key) {
-    return maps(Config.sharedConfig().get(key));
-  }
-
-  private static List<Map<String, Object>> maps(Object list) {
     List<Map<String, Object>> out = new ArrayList<>();
+    Object list = Config.sharedConfig().get(key);
     for (Object s : list instanceof List ? (List<?>) list : List.of()) {
       Map<String, Object> item = Helpers.toMapAny(s);
       if (null != item) {
@@ -1266,7 +1261,7 @@ public final class RunnerSupport {
     return ids;
   }
 
-  // A set's options, scheme by scheme; of a scheme that refreshes its token, the token.
+  // A set's options, scheme by scheme; of a scheme that buys its token, the token.
   public static List<String> setIds(Map<String, Object> set) {
     List<String> ids = new ArrayList<>();
     for (Map<String, Object> scheme : Option.setSchemes(set)) {
@@ -1362,10 +1357,10 @@ public final class RunnerSupport {
     return in instanceof String && !"".equals(in) ? in : "header";
   }
 
-  // Why a test of where the credential goes skips: no scheme places one alone where
-  // the client signs or sends several, or each encodes the key a raw case sends as given.
-  public static final String UNKEYED = "a client of these options signs or sends several credentials, and this SDK declares"
-      + " no scheme placing one alone where its primary does";
+  // Why a test of where the credential goes skips: no scheme places one where
+  // the client signs, or each that does encodes the key a raw case sends as given.
+  public static final String UNKEYED = "a client of these options signs, and this SDK declares"
+      + " no scheme placing a credential where its primary does";
   public static final String UNRAW = "this SDK declares no scheme sending a key as given where"
       + " its primary places one";
 
@@ -1380,110 +1375,5 @@ public final class RunnerSupport {
     Map<String, Object> out = (Map<String, Object>) copy(given);
     place(out, "feature.hmac.active", true);
     return out;
-  }
-
-  private record Endpoint(String entity, String op, Map<String, Object> point) {}
-
-  // Every endpoint of these operations, entity by entity.
-  private static List<Endpoint> endpoints(String... opnames) {
-    Map<String, Object> entities = Helpers.toMapAny(Config.sharedConfig().get("entity"));
-    List<Endpoint> out = new ArrayList<>();
-    for (Map.Entry<String, Object> entity : new TreeMap<>(null == entities ? Map.of() : entities).entrySet()) {
-      for (String op : opnames) {
-        for (Map<String, Object> point : maps(walk(entity.getValue(), "op." + op + ".points"))) {
-          out.add(new Endpoint(entity.getKey(), op, point));
-        }
-      }
-    }
-    return out;
-  }
-
-  // What this SDK can be asked: its lists and loads, or its writes where it
-  // declares neither.
-  private static List<Endpoint> askable() {
-    List<Endpoint> reads = endpoints("list", "load");
-    return reads.isEmpty() ? endpoints("remove", "update", "patch", "create") : reads;
-  }
-
-  // Why a test that calls an operation skips.
-  public static final String UNCALLED = "this SDK declares no operation to call";
-
-  // What a call has to give an endpoint: each argument it requires, by its
-  // type, any other name that chooses the endpoint but one the client sends,
-  // and its action.
-  public static Map<String, Object> neededArgs(Map<String, Object> point) {
-    List<Map<String, Object>> routed = new ArrayList<>();
-    for (String kind : List.of("query", "header", "cookie")) {
-      routed.addAll(maps(walk(point, "args." + kind)));
-    }
-    Map<String, Object> out = new LinkedHashMap<>();
-    for (Object name : walk(point, "select.exist") instanceof List<?> names ? names : List.of()) {
-      if (routed.stream().noneMatch((arg) -> name.equals(arg.get("name")))) {
-        out.put((String) name, "x01");
-      }
-    }
-    List<Map<String, Object>> args = maps(walk(point, "args.params"));
-    args.addAll(routed);
-    for (Map<String, Object> arg : args) {
-      if (Boolean.TRUE.equals(arg.get("reqd"))) {
-        out.put((String) arg.get("name"), sample(arg.get("type")));
-      }
-    }
-    Object action = walk(point, "select.$action");
-    if (null != action) {
-      out.put("$action", action);
-    }
-    return out;
-  }
-
-  private static Object sample(Object type) {
-    return switch (String.valueOf(type).replaceAll("[^A-Z]", "")) {
-      case "INTEGER", "NUMBER" -> 1;
-      case "BOOLEAN" -> true;
-      default -> "x01";
-    };
-  }
-
-  // The calls of a client that can reach the API, each to be run with what its
-  // endpoint needs. An operation the config declares and no accessor answers
-  // is an error.
-  public static List<Runnable> calls(ProjectNameSDK client) {
-    Map<String, Method> found = new TreeMap<>();
-    for (Method accessor : client.getClass().getMethods()) {
-      if (1 == accessor.getParameterCount() && Map.class.isAssignableFrom(accessor.getParameterTypes()[0])
-          && SdkEntity.class.isAssignableFrom(accessor.getReturnType())) {
-        found.put(open(client, accessor).getName(), accessor);
-      }
-    }
-    List<Runnable> out = new ArrayList<>();
-    for (Endpoint one : askable()) {
-      Method accessor = found.get(one.entity());
-      if (null == accessor) {
-        throw new IllegalStateException(
-            "no accessor of this client answers " + one.entity() + "." + one.op());
-      }
-      out.add(() -> run(open(client, accessor), one.op(), neededArgs(one.point())));
-    }
-    return out;
-  }
-
-  private static SdkEntity open(ProjectNameSDK client, Method accessor) {
-    try {
-      return (SdkEntity) accessor.invoke(client, (Object) null);
-    }
-    catch (ReflectiveOperationException e) {
-      throw new IllegalStateException(e);
-    }
-  }
-
-  private static Object run(SdkEntity ent, String op, Map<String, Object> args) {
-    return switch (op) {
-      case "list" -> ent.list(args, null);
-      case "load" -> ent.load(args, null);
-      case "remove" -> ent.remove(args, null);
-      case "update" -> ent.update(args, null);
-      case "patch" -> ent.patch(args, null);
-      default -> ent.create(args, null);
-    };
   }
 }

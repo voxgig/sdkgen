@@ -5,7 +5,6 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/BaseFeature.php';
 require_once __DIR__ . '/../utility/OpKey.php';
-require_once __DIR__ . '/../utility/Origin.php';
 
 // Cost tracking and spend budget. Uses BOTH seams, which is the point of
 // the feature: money is spent per HTTP ATTEMPT (a retried call is charged
@@ -86,8 +85,7 @@ class ProjectNameCostFeature extends ProjectNameBaseFeature
         $inner = $utility->fetcher;
 
         $utility->fetcher = function (ProjectNameContext $ctx2, string $url, array $fetchdef) use ($inner): array {
-            return null !== ProjectNameOrigin::bareOf($ctx2, $url, $fetchdef) ? $inner($ctx2, $url, $fetchdef) :
-                $this->_charge($ctx2, $url, $fetchdef, $inner);
+            return $this->_charge($ctx2, $url, $fetchdef, $inner);
         };
     }
 
@@ -148,7 +146,7 @@ class ProjectNameCostFeature extends ProjectNameBaseFeature
             $err = $ex;
         }
 
-        [$amount, $source] = $this->_price($ctx, $res, $url);
+        [$amount, $source] = $this->_price($ctx, $res);
 
         $entry = ($this->pending !== null && isset($this->pending[$ctx]))
             ? $this->pending[$ctx]
@@ -310,16 +308,12 @@ class ProjectNameCostFeature extends ProjectNameBaseFeature
         }
     }
 
-    // Price one attempt: a header figure the API reported, else the rate table,
-    // else the flat unit. A redirect can leave the answer with another origin;
-    // one with no origin, which a transport given relative URLs reports, is the API's.
-    private function _price(ProjectNameContext $ctx, mixed $res, ?string $url = null): array
+    // Price one attempt: a reported header figure, else the rate table, else
+    // the flat unit.
+    private function _price(ProjectNameContext $ctx, mixed $res): array
     {
         $header = $this->options['header'] ?? '';
-        $answered = is_array($res) && is_string($res['url'] ?? null) && '' !== $res['url'] ? $res['url'] : $url;
-        $foreign = null !== $answered && '' !== ProjectNameOrigin::originOf($answered) &&
-            !ProjectNameOrigin::apiOrigin($ctx, $answered);
-        if (is_string($header) && '' !== $header && !$foreign) {
+        if (is_string($header) && '' !== $header) {
             $val = $this->_header($res, $header);
             if ($val !== null) {
                 return [$val * $this->_perUnit(), 'header'];

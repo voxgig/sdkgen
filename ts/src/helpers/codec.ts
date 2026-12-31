@@ -1,6 +1,5 @@
 
 import { modelCodecs, modelRawBody } from './opShape'
-import type { SlotOptions } from './opShape'
 
 
 // A target's body codec sources live in a directory named `codec`, one file
@@ -31,8 +30,8 @@ function atTier(target: any, tier: CodecTier): boolean {
 }
 
 
-function codecsUsed(model: any, opts: SlotOptions = {}): Record<CodecName, boolean> {
-  const used = modelCodecs(model, opts)
+function codecsUsed(model: any): Record<CodecName, boolean> {
+  const used = modelCodecs(model)
   return { form: used.form, multipart: used.multipart, raw: used.raw, handle: used.slots }
 }
 
@@ -49,8 +48,8 @@ function codecSuite(model: any): boolean {
 
 
 // The codec sources a model does not use, and the suite where codecSuite says no.
-function codecExcludes(model: any, opts: SlotOptions = {}): RegExp[] {
-  const used = codecsUsed(model, opts)
+function codecExcludes(model: any): RegExp[] {
+  const used = codecsUsed(model)
   const out = CODECS.filter((name) => !used[name]).map((name) => new RegExp(
     '(^|/)' + CODEC_DIR + '/' + esc(name) + '([_-]?codec)?(\\.[^/.]+)+$', 'i'))
   if (!codecSuite(model)) {

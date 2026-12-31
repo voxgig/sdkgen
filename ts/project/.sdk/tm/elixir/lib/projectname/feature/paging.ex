@@ -6,15 +6,14 @@
 # header, `X-Page`/`X-Next-Page`/`X-Total-Count` headers, or
 # `next`/`cursor`/`nextCursor`/`hasMore` fields in the body (snake_case forms
 # too) — and records them on `ctx.result.paging` and the caller's ctrl paging. A per-call cursor/page supplied via ctrl paging
-# takes priority (used by auto-iteration). Parameter names (`pageParam`,
-# `limitParam`, `cursorParam`) and the start page (`startPage`) are the model's
-# where no option sets them.
+# takes priority (used by auto-iteration). Parameter names
+# (`pageParam`/`limitParam`/`cursorParam`), `startPage` and page size
+# (`limit`) are configurable.
 
 defmodule ProjectName.Feature.Paging do
   alias Voxgig.Struct, as: S
   alias ProjectName.Feature, as: F
   alias ProjectName.Helpers, as: H
-  alias ProjectName.Origin
   alias ProjectName.Plain
 
   @next_re ~r/<([^>]+)>\s*;\s*rel="?next"?/i
@@ -53,6 +52,11 @@ defmodule ProjectName.Feature.Paging do
       if spec != nil do
         if S.getprop(spec, "query") == nil, do: S.setprop(spec, "query", S.jm([]))
 
+        opts = F.opts(f)
+        page_param = por(S.getprop(opts, "pageParam"), "page")
+        limit_param = por(S.getprop(opts, "limitParam"), "limit")
+        cursor_param = por(S.getprop(opts, "cursorParam"), "cursor")
+
         # A per-call cursor/page from ctrl takes priority (auto-iteration).
         ctrl = S.getprop(ctx, "ctrl")
         paging = if ctrl != nil, do: S.getprop(ctrl, "paging"), else: nil
@@ -68,29 +72,30 @@ defmodule ProjectName.Feature.Paging do
           graphql_pre_request(f, ctx, paging)
         else
           next = S.getprop(paging, "next")
-          linked = is_binary(next) and not foreign?(ctx, next)
+          linked = is_binary(next) and not foreign?(next, S.getprop(spec, "base"))
 
           case Enum.find(order(f, point), &if(&1 == "next", do: linked, else: S.getprop(paging, &1) != nil)) do
             "cursor" ->
-              name = param(f, point, "cursor")
-              S.setprop(place(ctx, name), name, S.getprop(paging, "cursor"))
+              S.setprop(place(ctx, cursor_param), cursor_param, S.getprop(paging, "cursor"))
 
             "next" ->
-              origin = Origin.origin_of(S.getprop(spec, "base"))
-              S.setprop(S.getprop(ctx, "out"), "paging", S.jm(["origin", origin]))
               follow(spec, next)
 
             _ ->
               # A record written back by pre_result holds the page just fetched
               # as "page" and the one to fetch as "nextPage", so nextPage wins.
-              page_param = param(f, point, "nextPage")
               page = S.getprop(paging, "nextPage")
               page = if page == nil, do: S.getprop(paging, "page"), else: page
-              page = if page == nil, do: first(f, point), else: page
+
+              page =
+                if page == nil and not by_cursor?(point, cursor_param, page_param),
+                  do: start_page(f),
+                  else: page
+
               fill(ctx, page_param, page)
           end
 
-          fill(ctx, param(f, point, "limit"), S.getprop(F.opts(f), "limit"))
+          fill(ctx, limit_param, S.getprop(opts, "limit"))
         end
       end
     end
@@ -247,17 +252,17 @@ defmodule ProjectName.Feature.Paging do
             do: explicit_more,
             else: Enum.reduce(["has_more", "hasMore"], explicit_more, &flag(S.getprop(body, &1), &2))
 
-        # A link to an origin that is not the API's is recorded, never followed,
-        # and ends the walk.
+        # A link to another origin is recorded, never followed, and ends the walk.
         spec = S.getprop(ctx, "spec")
+        base = if spec != nil, do: S.getprop(spec, "base"), else: ProjectName.Option.option(ctx, ProjectName.Option.entry("base"))
 
         next_val =
           if is_binary(next_val) and spec != nil,
-            do: resolve(next_val, S.getprop(spec, "url"), followed_from(ctx)),
+            do: resolve(next_val, S.getprop(spec, "url")),
             else: next_val
 
         {next_val, foreign_val} =
-          if is_binary(next_val) and foreign?(ctx, next_val),
+          if is_binary(next_val) and foreign?(next_val, base),
             do: {nil, next_val},
             else: {next_val, nil}
 
@@ -304,19 +309,9 @@ defmodule ProjectName.Feature.Paging do
   # Where the model says a list on this point puts the parts of a page.
   defp form(point), do: S.getpath(point, "transform.page")
 
-  # What the answer holds at a path the model writes between backticks. The last
-  # name can hold dots, as `@odata.nextLink` does.
-  defp at(result, path) when is_binary(path) and path != "", do: beneath(result, String.replace(path, "`", ""))
+  # What the answer holds at a path the model writes between backticks.
+  defp at(result, path) when is_binary(path) and path != "", do: S.getpath(result, String.replace(path, "`", ""))
   defp at(_, _), do: nil
-
-  defp beneath(held, path) do
-    val = S.getprop(held, path)
-
-    case String.split(path, ".", parts: 2) do
-      [name, rest] when val == nil -> beneath(S.getprop(held, name), rest)
-      _ -> val
-    end
-  end
 
   # A link, a page number or a count is text or a number. A last page often holds
   # blank text where the others hold a cursor.
@@ -368,32 +363,20 @@ defmodule ProjectName.Feature.Paging do
       not declares?(point, param(f, point, "cursor"))
   end
 
-  # What a route calls a part: an option's name for it, else the model's.
+  # The name a cursor or a page number travels under.
   defp param(f, point, part) do
     opts = F.opts(f)
 
-    if part == "cursor" and graphql?(point) do
-      por(S.getprop(opts, "afterVar"), "after")
-    else
-      kind = if part == "nextPage", do: "page", else: part
-      named = S.getprop(S.getprop(form(point), "param"), kind)
-      por(S.getprop(opts, kind <> "Param"), por(named, kind))
+    cond do
+      part == "nextPage" -> por(S.getprop(opts, "pageParam"), "page")
+      graphql?(point) -> por(S.getprop(opts, "afterVar"), "after")
+      true -> por(S.getprop(opts, "cursorParam"), "cursor")
     end
   end
 
-  defp start_page(f, point) do
+  defp start_page(f) do
     start = S.getprop(F.opts(f), "startPage")
-    start = if start == nil, do: S.getprop(form(point), "start"), else: start
     if start == nil, do: 1, else: start
-  end
-
-  # The number that asks for the first page, where the route declares one or an
-  # option does. Else none, as a server may refuse what it does not declare.
-  defp first(f, point) do
-    declares = &declares?(point, param(f, point, &1))
-    cursor = S.getprop(form(point), "cursor") != nil or declares.("cursor")
-    set = Enum.any?(["pageParam", "startPage"], &(S.getprop(F.opts(f), &1) != nil))
-    if declares.("nextPage") or (set and not cursor), do: start_page(f, point), else: nil
   end
 
   # The parts a route can be asked with, best first. A link holds its own
@@ -461,8 +444,7 @@ defmodule ProjectName.Feature.Paging do
   defp counts?(f, ctx, total) do
     result = S.getprop(ctx, "result")
     body = S.getprop(result, "body")
-    point = S.getprop(ctx, "point")
-    parts = form(point)
+    parts = form(S.getprop(ctx, "point"))
     page = page_after(f, ctx)
 
     said =
@@ -479,37 +461,30 @@ defmodule ProjectName.Feature.Paging do
         Enum.find_value(vals, &whole/1)
       end
 
-      asked = page - start_page(f, point)
+      asked = page - start_page(f)
       pages = count.("pages", @pages)
       size = count.("size", @sizes) || 0
       if pages == nil, do: 0 < size and asked * size < (total || 0), else: asked < pages
     end
   end
 
-  # The origin of the operation's own base, on a request that followed a link.
-  defp followed_from(ctx), do: S.getpath(S.getprop(ctx, "out"), "paging.origin")
-
   # Whether following a link would send the request just answered once more.
-  # One that names no origin is on the base's own.
   defp repeats?(f, ctx, link) do
     spec = S.getprop(ctx, "spec")
-    point = S.getprop(ctx, "point")
     url = S.getprop(spec, "url")
-    home = H.str_or(followed_from(ctx), Origin.origin_of(url))
-    is_binary(url) and url != "" and own(f, spec, point, url, home) == own(f, spec, point, link, home)
+    is_binary(url) and url != "" and own(f, spec, url) == own(f, spec, link)
   end
 
-  # A URL's origin, else `home`, its path and the pairs of its query in order,
-  # without the credential and with the page size a followed link is given.
-  defp own(f, spec, point, text, home) do
+  # A URL's path and the pairs of its query in order, without the credential and
+  # with the page size a followed link is given.
+  defp own(f, spec, text) do
     {path, query} = split(text)
-    name = param(f, point, "limit")
+    name = por(S.getprop(F.opts(f), "limitParam"), "limit")
     limit = S.getprop(F.opts(f), "limit")
     sized = limit == nil or List.keymember?(query, name, 0)
     query = if sized, do: query, else: [{name, Plain.wire_text(limit)} | query]
     auth = opt_list(S.getprop(spec, "authquery"), [])
-    pairs = query |> Enum.reject(fn {key, _} -> key in auth end) |> Enum.sort()
-    {H.str_or(Origin.origin_of(text), home), String.trim_leading(path, "/"), pairs}
+    {String.trim_leading(path, "/"), query |> Enum.reject(fn {key, _} -> key in auth end) |> Enum.sort()}
   end
 
   # Where a name travels: in the body where the route's body declares it, else
@@ -543,6 +518,13 @@ defmodule ProjectName.Feature.Paging do
       end)
   end
 
+  # A route that takes or answers a cursor and declares no page number starts
+  # without one, since its server may refuse a parameter it does not declare.
+  defp by_cursor?(point, cursor_param, page_param) do
+    not declares?(point, page_param) and
+      (S.getprop(form(point), "cursor") != nil or declares?(point, cursor_param))
+  end
+
   # The Context shares the caller's paging map by reference, so refill it in
   # place; a fresh map on ctrl never reaches the caller.
   defp write_back(ctrl, paging) do
@@ -573,7 +555,10 @@ defmodule ProjectName.Feature.Paging do
 
   defp link?(_, _), do: false
 
-  defp foreign?(ctx, link), do: origin_of(link) != "" and not Origin.api_origin?(ctx, link)
+  defp foreign?(link, base) do
+    origin = String.downcase(origin_of(link))
+    origin != "" and origin != String.downcase(origin_of(base))
+  end
 
   defp origin_of(text) when is_binary(text) do
     case Regex.run(@origin_re, text) do
@@ -587,24 +572,17 @@ defmodule ProjectName.Feature.Paging do
   @holder "http://placeholder.invalid"
 
   # RFC 3986 reference resolution against the URL of the request that
-  # returned the link. A link on the operation's own origin, which a followed
-  # request passes as `home`, comes back as its path and query, any other
-  # whole; an absolute link is left as the server wrote it.
-  defp resolve(link, url, home) when is_binary(url) and url != "" do
+  # returned the link. A link on that URL's origin comes back as its path and
+  # query; an absolute link is left as the server wrote it.
+  defp resolve(link, url) when is_binary(url) and url != "" do
     if Regex.match?(~r/^[a-z][a-z0-9+.-]*:/i, link) do
       link
     else
-      bare = origin_of(url) == ""
-      from = if bare, do: @holder <> if(String.starts_with?(url, "/"), do: "", else: "/") <> url, else: url
+      from = if origin_of(url) == "", do: @holder <> if(String.starts_with?(url, "/"), do: "", else: "/") <> url, else: url
       base = URI.parse(from)
       out = %{URI.merge(base, link) | fragment: nil}
 
-      own =
-        if bare or home in [nil, ""],
-          do: {out.scheme, out.host, out.port} == {base.scheme, base.host, base.port},
-          else: Origin.origin_of(URI.to_string(out)) == home
-
-      if own,
+      if {out.scheme, out.host, out.port} == {base.scheme, base.host, base.port},
         do: (out.path || "/") <> if(out.query == nil, do: "", else: "?" <> out.query),
         else: URI.to_string(out)
     end
@@ -612,7 +590,7 @@ defmodule ProjectName.Feature.Paging do
     _ -> link
   end
 
-  defp resolve(link, _, _), do: link
+  defp resolve(link, _), do: link
 
   # A URL's path as it is written, and the pairs of its query decoded.
   defp split(url) do
@@ -628,26 +606,18 @@ defmodule ProjectName.Feature.Paging do
     {path, pairs}
   end
 
-  # The request goes to the link's path and query, on its base's origin unless
-  # the link names another of the API's. A name that the link repeats holds a
-  # list.
+  # The request goes to the link's path and query, on the SDK's own origin.
   defp follow(spec, next) do
     {path, pairs} = split(next)
     query = S.jm([])
-
-    for {key, named} <- Enum.group_by(pairs, &elem(&1, 0), &elem(&1, 1)) do
-      S.setprop(query, key, if(match?([_], named), do: hd(named), else: S.jt(named)))
-    end
-
+    for {key, val} <- pairs, do: S.setprop(query, key, val)
     old = S.getprop(spec, "query")
 
     for {_, key} <- H.entries(S.getprop(spec, "authquery")) do
       S.setprop(query, key, S.getprop(old, key))
     end
 
-    base = S.getprop(spec, "base")
-    other = Origin.origin_of(next)
-    S.setprop(spec, "base", if(other in ["", Origin.origin_of(base)], do: origin_of(base), else: other))
+    S.setprop(spec, "base", origin_of(S.getprop(spec, "base")))
     S.setprop(spec, "prefix", "")
     S.setprop(spec, "path", path)
     S.setprop(spec, "suffix", "")

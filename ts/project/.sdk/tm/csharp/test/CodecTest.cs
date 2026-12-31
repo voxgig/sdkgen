@@ -212,47 +212,6 @@ public class CodecTest
     private static string? ActionOf(Dictionary<string, object?> point) =>
         (point.GetValueOrDefault("select") as Dictionary<string, object?>)?.GetValueOrDefault("$action") as string;
 
-    private static readonly string[] Writes = { "create", "update", "patch" };
-
-    private static string LabelOf(string ename, string opname, Dictionary<string, object?> point)
-    {
-        var action = ActionOf(point);
-        return ename + "." + opname + (action == null ? "" : ":" + action);
-    }
-
-    private static bool IsCoded(Dictionary<string, object?> point, string side) =>
-        ((point.GetValueOrDefault(side) as Dictionary<string, object?>)?.GetValueOrDefault("kind") as string)
-            is "form" or "multipart" or "raw";
-
-    // Every endpoint whose body or answer is no JSON, and whether the suite drives it: it
-    // sends the body of a write and reads the answer of a load.
-    private static List<(string Label, bool Driven)> Coded()
-    {
-        var out_ = new List<(string Label, bool Driven)>();
-        var entities = Config().GetValueOrDefault("entity") as Dictionary<string, object?> ??
-            new Dictionary<string, object?>();
-        foreach (var ename in entities.Keys.OrderBy(k => k, StringComparer.Ordinal))
-        {
-            var ops = (entities[ename] as Dictionary<string, object?>)?.GetValueOrDefault("op")
-                as Dictionary<string, object?> ?? new Dictionary<string, object?>();
-            foreach (var opname in ops.Keys.OrderBy(k => k, StringComparer.Ordinal))
-            {
-                foreach (var point in ((ops[opname] as Dictionary<string, object?>)?.GetValueOrDefault("points")
-                    as List<object?> ?? new List<object?>()).OfType<Dictionary<string, object?>>())
-                {
-                    var sends = IsCoded(point, "body");
-                    var answers = IsCoded(point, "response");
-                    if (sends || answers)
-                    {
-                        out_.Add((LabelOf(ename, opname, point),
-                            (sends && Writes.Contains(opname)) || (answers && "load" == opname)));
-                    }
-                }
-            }
-        }
-        return out_;
-    }
-
     private static bool RawBinary(Dictionary<string, object?> point, string side) =>
         point.GetValueOrDefault(side) is Dictionary<string, object?> part &&
         "raw".Equals(part.GetValueOrDefault("kind")) && part.GetValueOrDefault("binary") is true;
@@ -390,17 +349,7 @@ public class CodecTest
                 var type = form ? null : field.GetValueOrDefault("media") as string ?? "application/octet-stream";
                 data[name] = BinarySource.Bytes(Content(name), "/local/dir/" + name + ".bin", type);
                 expect.Add(form ? new Expect(name, Text(Content(name)))
-                    : new Expect(name, Text(Content(name)),
-                        name.Substring(name.LastIndexOfAny(new[] { '/', '\\' }) + 1) + ".bin", type, true));
-            }
-            else if ("deepObject".Equals(field.GetValueOrDefault("style")))
-            {
-                var list = field.GetValueOrDefault("list") is true;
-                var inner = new List<object?> { new Dictionary<string, object?> { ["e"] = new List<object?> { "f" } } };
-                data[name] = list ? new List<object?> { "a", "b c" }
-                    : new Dictionary<string, object?> { ["a"] = "b c", ["d"] = inner };
-                expect.Add(new Expect(name + (list ? "[]" : "[a]"), list ? "a" : "b c"));
-                expect.Add(new Expect(name + (list ? "[]" : "[d][0][e][]"), list ? "b c" : "f"));
+                    : new Expect(name, Text(Content(name)), name + ".bin", type, true));
             }
             else if (field.GetValueOrDefault("list") is true)
             {
@@ -490,8 +439,8 @@ public class CodecTest
         return Text(bytes.ToArray());
     }
 
-    // The cases, and in left the label of each endpoint left out with a line that names it.
-    private static List<CodecCase> Cases(List<(string Label, string Line)> left)
+    // The cases, and in left a line for each endpoint left out.
+    private static List<CodecCase> Cases(List<string> left)
     {
         var cases = new List<CodecCase>();
         var probe = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1", ["auth"] = new Dictionary<string, object?> { ["active"] = false } }));
@@ -508,7 +457,7 @@ public class CodecTest
             var session = accessor.Invoke(probe, new object?[] { null }) is IBinarySession;
             var ops = (entities[ename] as Dictionary<string, object?>)?.GetValueOrDefault("op")
                 as Dictionary<string, object?> ?? new Dictionary<string, object?>();
-            var writers = EntitySlots(ops).Where(s => s.Write != null).ToDictionary(s => s.Name, s => s.WriteOp);
+            var written = EntitySlots(ops).Where(s => s.Write != null).Select(s => s.Name).ToHashSet();
 
             foreach (var opname in ops.Keys.OrderBy(k => k, StringComparer.Ordinal))
             {
@@ -517,20 +466,20 @@ public class CodecTest
                 foreach (var point in points.OfType<Dictionary<string, object?>>())
                 {
                     var action = ActionOf(point);
-                    var label = LabelOf(ename, opname, point);
+                    var label = ename + "." + opname + (action == null ? "" : ":" + action);
                     var rb = point.GetValueOrDefault("body") as Dictionary<string, object?>;
                     var rs = point.GetValueOrDefault("response") as Dictionary<string, object?>;
                     var rbkind = rb?.GetValueOrDefault("kind") as string;
-                    var writes = Writes.Contains(opname);
+                    var writes = new[] { "create", "update", "patch" }.Contains(opname);
                     ProjectNameEntityBase Entity(ProjectNameSDK client) =>
                         (ProjectNameEntityBase)accessor.Invoke(client, new object?[] { null })!;
 
                     var needs = TransferHeader(ops, opname, point);
                     if (needs != null)
                     {
-                        if (IsCoded(point, "body") || IsCoded(point, "response"))
+                        if (rbkind is "form" or "multipart" or "raw" || "raw".Equals(rs?.GetValueOrDefault("kind")))
                         {
-                            left.Add((label, "codec: " + label + " left out, its endpoint requires " + needs));
+                            left.Add("codec: " + label + " left out, its endpoint requires " + needs);
                         }
                         continue;
                     }
@@ -553,7 +502,7 @@ public class CodecTest
                     }
 
                     var rawBinary = "raw" == rbkind && rb!.GetValueOrDefault("binary") is true;
-                    var slotted = rawBinary && writers.GetValueOrDefault(action ?? "") == opname;
+                    var slotted = rawBinary && written.Contains(action ?? "");
 
                     // An upload session's append is its driver's, not a slot.
                     if ("raw" == rbkind && writes && !(session && rawBinary && !slotted))
@@ -724,11 +673,9 @@ public class CodecTest
                 (ProjectNameEntityBase)accessor.Invoke(client, new object?[] { null })!;
 
             var plainCreate = PointsOf(ops, "create").OfType<Dictionary<string, object?>>()
-                .FirstOrDefault(p => ActionOf(p) == null && p.GetValueOrDefault("body") == null &&
-                    "raw" != ((p.GetValueOrDefault("response") as Dictionary<string, object?>)?.GetValueOrDefault("kind") as string));
+                .FirstOrDefault(p => ActionOf(p) == null && p.GetValueOrDefault("body") == null);
             var plainLoad = PointsOf(ops, "load").FirstOrDefault(p => ActionOf(p) == null &&
-                "raw" != ((p.GetValueOrDefault("response") as Dictionary<string, object?>)?.GetValueOrDefault("kind") as string) &&
-                p.GetValueOrDefault("active") is not false &&
+                !RawBinary(p, "response") && p.GetValueOrDefault("active") is not false &&
                 TransferHeader(ops, "load", p) == null);
             if (plainCreate != null && plainLoad != null)
             {
@@ -754,8 +701,7 @@ public class CodecTest
             foreach (var opname in new[] { "create", "update", "patch" })
             {
                 foreach (var point in PointsOf(ops, opname).Where(p => RawBinary(p, "body") &&
-                    !slots.Any(s => s.Name == (ActionOf(p) ?? "")) && !plainSession &&
-                    TransferHeader(ops, opname, p) == null))
+                    !slots.Any(s => s.Write == p) && !plainSession && TransferHeader(ops, opname, p) == null))
                 {
                     cases.Add(new CodecCase(ename + "." + opname + ": a plain raw binary body is answered as the " +
                         "operation offline", net =>
@@ -777,13 +723,11 @@ public class CodecTest
                                     type: (point["body"] as Dictionary<string, object?>)!["media"] as string),
                             }))!;
                         var data = (Dictionary<string, object?>)got.Data()!;
-                        var response = point.GetValueOrDefault("response") as Dictionary<string, object?>;
-                        var text = "raw" == response?.GetValueOrDefault("kind") as string;
-                        if (!text && "create" == opname)
+                        if ("create" == opname)
                         {
                             Assert.NotNull(data.GetValueOrDefault("id"));
                         }
-                        else if (!text)
+                        else
                         {
                             Assert.All(id, kv => Assert.Equal(kv.Value, data.GetValueOrDefault(kv.Key)));
                         }
@@ -1077,9 +1021,8 @@ public class CodecTest
     [Fact]
     public void EveryBodyPointRoundTripsThroughAListener()
     {
-        var left = new List<(string Label, string Line)>();
+        var left = new List<string>();
         var cases = Cases(left);
-        var coded = Coded();
         var ran = 0;
         var failures = new List<string>();
 
@@ -1099,13 +1042,7 @@ public class CodecTest
             }
         }
 
-        var lines = left.Select(it => it.Line).ToList();
-        if (0 < coded.Count && !coded.Exists(it => it.Driven))
-        {
-            lines.Add("codec: skipped, the suite sends what a write sends and reads what a load reads, "
-                + "so it drives none of " + string.Join(", ", coded.Select(it => it.Label)));
-        }
-        foreach (var line in lines.Append("codec: ran " + ran + " case(s), " + failures.Count + " failed"))
+        foreach (var line in left.Append("codec: ran " + ran + " case(s), " + failures.Count + " failed"))
         {
             Console.WriteLine(line);
             _out.WriteLine(line);
@@ -1115,10 +1052,7 @@ public class CodecTest
             _out.WriteLine("FAILED " + failure);
         }
 
-        Assert.True(0 < coded.Count, "no form, multipart or raw point was found");
-        var missed = coded.Where(it => it.Driven && !left.Exists(gone => gone.Label == it.Label)
-            && !cases.Exists(kase => kase.Name.StartsWith(it.Label + " ", StringComparison.Ordinal)));
-        Assert.Equal("", string.Join(", ", missed.Select(it => it.Label)));
+        Assert.True(0 < cases.Count + left.Count, "no form, multipart or raw point was found");
         Assert.Empty(failures);
     }
     private const string OriginSecret = "ORIGIN-SECRET-w2e3r4t5";

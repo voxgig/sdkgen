@@ -40,27 +40,6 @@ function makeModel(ops = true, list = ops) {
   })
 }
 
-const point = (m: string, o: string, more: any = {}) => ({
-  m, o, s: o.split('/').slice(1).map((part) => part.startsWith('{') ? { var: part.slice(1, -1) } : { lit: part }),
-  g: { params: [] }, ...more,
-})
-const action = (name: string, pt: any) => ({ ...pt, q: { ...pt.q, $action: name } })
-const FILE = { kind: 'raw', media: 'image/png', binary: true }
-
-// An API of these entities, each given by the points of its operations.
-function shop(entities: Record<string, Record<string, any[]>>, more: any = {}): any {
-  const { main: { kit: { target } } } = makeModel() as any
-  for (const name of ['ts', 'go']) {
-    target[name] = { ...target[name], codec: { tier: 'resumable' } }
-  }
-  return applyFacts({
-    name: 'demo', Name: 'Demo', const: { Name: 'Demo' },
-    main: { kit: { target, feature: {}, ...more, entity: Object.fromEntries(Object.entries(entities).map(
-      ([name, op]) => [name, { active: true, name, Name: name[0].toUpperCase() + name.slice(1),
-        op: Object.fromEntries(Object.entries(op).map(([o, points]) => [o, { name: o, points }])) }])) } },
-  } as any)
-}
-
 const flat = (text: string) => text.replace(/\s+/g, ' ')
 
 async function skill(model: any, props: any): Promise<string> {
@@ -125,62 +104,6 @@ describe('Skill rules', () => {
     const text = await skill(makeModel(false), { targets: ['ts', 'go'] })
     ok(text.includes('No entity carries an operation'), text)
     ok(!text.includes('Every entity operation'), text)
-  })
-})
-
-
-describe('what the skill says of an entity', () => {
-  test('its table shows the route of a plain call, wherever the model lists it', async () => {
-    const text = await skill(shop({ pet: {
-      load: [point('GET', '/shelves/{shelfId}/pets/{petId}'), point('GET', '/pets/{petId}')],
-      create: [point('POST', '/pets/{petId}'), point('POST', '/pets')],
-    } }), { target: 'ts' })
-    ok(text.includes('| `load` | GET | `/pets/{petId}` | | `create` | POST | `/pets` |'), text)
-    ok(!/Actions|An action|binary|No operation|No entity/.test(text), text)
-  })
-
-  test('its actions stand beneath their operation, and a rule says how to call one', async () => {
-    const model = shop({
-      pet: {
-        list: [action('find_by_tag', point('GET', '/pets/findByTag')), action('find_by_status', point('GET', '/pets/findByStatus'))],
-        load: [point('GET', '/pets/{petId}')],
-        create: [point('POST', '/pets'), action('adopt', point('POST', '/pets/{petId}/adopt')), action('adopt', point('POST', '/adoptions'))],
-      },
-    })
-    const text = await skill(model, { target: 'ts' })
-    ok(text.includes('| `create` | POST | `/pets` | Actions, by operation: ' +
-      '- `list`: `find_by_status`, `find_by_tag` - `create`: `adopt` '), text)
-    ok(text.includes('An action is an endpoint that a call uses only when it asks for it by name: pass the name as `$action` to its operation'), text)
-    ok(text.includes('`list` returns one entity per record'), text)
-  })
-
-  // Once told that it had no operation, though a call by name reaches each endpoint.
-  test('an entity with actions alone is not said to have no operation', async () => {
-    const store = { store: { load: [action('inventory', point('GET', '/store/inventory'))] } }
-    for (const target of ['ts', 'lean']) {
-      const text = await skill(shop(store), { target })
-      ok(text.includes('### Store Actions, by operation: - `load`: `inventory` '), text)
-      ok(!/No operation|No entity carries|reaches no route/.test(text), text)
-    }
-    const text = await skill(shop(store), { target: 'ts' })
-    ok(text.includes("The client's direct method sends a request to a route no entity covers"), text)
-    ok(text.includes('Every entity operation returns the entity'), text)
-  })
-
-  test('a file is called through its slot, where an SDK moves files', async () => {
-    const model = () => shop({
-      photo: { load: [point('GET', '/photos/{id}/file', { rs: FILE })] },
-      video: {
-        load: [point('GET', '/videos/{id}'), action('poster', point('GET', '/videos/{id}/poster', { rs: FILE }))],
-        update: [action('poster', point('PUT', '/videos/{id}/poster', { rb: FILE })), action('trim', point('PUT', '/videos/{id}/trim'))],
-      },
-    })
-    const text = await skill(model(), { target: 'ts' })
-    ok(text.includes('### Photo Its binary handle moves its file. ### Video'), text)
-    ok(text.includes('Actions, by operation: - `update`: `trim` Slots of its binary handle: `poster`.'), text)
-    ok(text.includes("the entity's binary handle reads and writes it, as REFERENCE.md shows under Files"), text)
-    const lean = await skill(model(), { target: 'lean' })
-    ok(!/binary/.test(lean) && lean.includes('### Photo No operation'), lean)
   })
 })
 

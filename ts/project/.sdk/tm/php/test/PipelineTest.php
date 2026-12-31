@@ -888,62 +888,6 @@ class PipelineTest extends TestCase
     }
 
 
-    // The stream wrapper sends the request where PHP has no cURL.
-    public function test_a_header_whose_value_is_an_empty_text_is_sent(): void
-    {
-        if (!function_exists('proc_open')) {
-            $this->markTestSkipped('the server runs in a child process');
-        }
-        $server = <<<'SERVER'
-            $srv = stream_socket_server('tcp://127.0.0.1:0');
-            fwrite(STDOUT, explode(':', stream_socket_get_name($srv, false))[1] . "\n");
-            fflush(STDOUT);
-            for ($i = 0; $i < 3 && ($sock = @stream_socket_accept($srv, 20)); $i++) {
-                $got = [];
-                fgets($sock);
-                while (!in_array($line = fgets($sock), ["\r\n", "\n", false], true)) {
-                    [$name, $value] = explode(':', $line, 2);
-                    $got[strtolower($name)] = trim($value);
-                }
-                $body = json_encode($got);
-                fwrite($sock, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-                    . 'Content-Length: ' . strlen($body) . "\r\nConnection: close\r\n\r\n" . $body);
-                fclose($sock);
-            }
-            SERVER;
-        $proc = proc_open([PHP_BINARY, '-r', $server], [1 => ['pipe', 'w']], $pipes);
-        try {
-            $base = 'http://127.0.0.1:' . trim((string)fgets($pipes[1]));
-            $options = Runner::atPath(['base' => $base, 'auth' => ['active' => false],
-                'feature' => ['cache' => ['active' => false]]]);
-            $sent = ['x-empty' => '', 'x-blank' => ' ', 'x-text' => 'a'];
-            $got = fn (array $headers): array => array_map(fn ($name) => $headers[$name] ?? null, array_keys($sent));
-            $client = new ProjectNameSDK($options);
-            $utility = $client->get_utility();
-            $ctx = ($utility->make_context)(['opname' => 'load', 'client' => $client,
-                'utility' => $utility], null);
-            foreach (['a request' => [], 'a transfer' => ['transfer' => ['slot' => 'a', 'direction' => 'write']]]
-                as $form => $more) {
-                [$res, $err] = ($utility->fetcher)($ctx, $base . '/a', ['method' => 'GET', 'headers' => $sent] + $more);
-                $this->assertNull($err, $form);
-                $this->assertSame(['', '', 'a'], $got(($res['json'])()), $form);
-            }
-
-            $code = 'require ' . var_export(realpath(__DIR__ . '/../projectname_sdk.php'), true) . ';'
-                . ' $client = new ProjectNameSDK(' . var_export($options, true) . ');'
-                . ' $res = $client->direct(["path" => "a", "headers" => ' . var_export($sent, true) . ']);'
-                . ' echo json_encode([function_exists("curl_init"), $res["data"] ?? []]);';
-            $child = proc_open([PHP_BINARY, '-d', 'disable_functions=curl_init', '-r', $code], [1 => ['pipe', 'w']], $out);
-            [$curl, $headers] = json_decode((string)stream_get_contents($out[1]), true) ?? [null, []];
-            proc_close($child);
-            $this->assertSame([false, ['', '', 'a']], [$curl, $got($headers)]);
-        } finally {
-            proc_terminate($proc);
-            proc_close($proc);
-        }
-    }
-
-
     private const REDIRECT_SECRET = 'REDIRECT-SECRET-q7w3e9r1';
     private const REDIRECT_CREDENTIALS = ['authorization', 'cookie', 'x-api-key', 'private-token', 'x-acme-auth'];
 
@@ -1531,14 +1475,12 @@ class PipelineTest extends TestCase
     }
 
     // What an operation sends for a record: the body, or the code and the text of its error.
-    private static function passedRecord(
-        mixed $data, string $kind = 'json', mixed $req = '`reqdata`', array $field = []
-    ): mixed {
+    private static function passedRecord(mixed $data, string $kind = 'json', mixed $req = '`reqdata`'): mixed
+    {
         $ctx = self::ctx([
             'op' => new ProjectNameOperation(['name' => 'create', 'entity' => 'x', 'input' => 'data']),
             'point' => ['method' => 'POST', 'parts' => ['x'],
-                'body' => ['kind' => $kind, 'field' => [],
-                    'fields' => [['name' => 'file', 'binary' => true] + $field, ['name' => 'q'] + $field]],
+                'body' => ['kind' => $kind, 'field' => [], 'fields' => [['name' => 'file', 'binary' => true]]],
                 'transform' => ['req' => $req, 'res' => '`body`']],
             'reqdata' => ProjectNamePlain::record($data),
             'spec' => new ProjectNameSpec(['base' => 'http://h', 'path' => 'x', 'method' => 'POST']),
@@ -1632,10 +1574,7 @@ class PipelineTest extends TestCase
             $ctx->point = ['parts' => ['{id}'], 'args' => ['params' => [['name' => 'id', 'reqd' => true]]]];
             [$res, $err] = ($ctx->utility->fetcher)($ctx, '', []);
             $this->assertNull($err);
-            $record = ($res['json'])();
-            // The mock answers the key under the API's own name for it as well.
-            return null === $record ? null : array_filter((array)$record,
-                fn ($val, $field) => 'id' === $field || $val !== ((array)$record)['id'], ARRAY_FILTER_USE_BOTH);
+            return ($res['json'])();
         };
         $name = $this->an_entity(ProjectNameSDK::test())->get_name();
         $seed = ['e1' => ['at' => self::day(), 'home' => self::home(PlWord::Open), 'tags' => self::given([1])]];
@@ -1844,41 +1783,6 @@ class PipelineTest extends TestCase
         }
     }
 
-    // Two objects of a typed model, one with nothing set and one with one member,
-    // and what the second holds. Null where no model has a member it may leave out.
-    private static function typedModels(): ?array
-    {
-        foreach (glob(__DIR__ . '/../types/*.php') ?: [] as $file) {
-            require_once $file;
-        }
-        $values = ['string' => 't', 'int' => 1, 'float' => 1.5, 'bool' => true, 'array' => ['t'], 'mixed' => 't'];
-        foreach (get_declared_classes() as $cls) {
-            if (str_starts_with($cls, 'ProjectNameSDK\\') && [] === get_class_methods($cls) &&
-                [] !== ($unset = get_class_vars($cls))) {
-                $name = array_key_first($unset);
-                $kind = ltrim((string)(new \ReflectionProperty($cls, $name))->getType(), '?');
-                $model = new $cls();
-                $model->$name = $values[$kind];
-                return [new $cls(), $model, [$name => $values[$kind]]];
-            }
-        }
-        return null;
-    }
-
-    /** @dataProvider singles */
-    #[\PHPUnit\Framework\Attributes\DataProvider('singles')]
-    public function test_passed_an_operation_takes_a_typed_model_without_its_unset_members(string $op): void
-    {
-        [$bare, $model, $held] = self::typedModels() ??
-            $this->markTestSkipped('this SDK has no typed model with an optional member');
-        foreach ([[$bare, []], [$model, $held], [(object)$held, $held]] as [$given, $want]) {
-            $sdk = self::driven(['req' => '`reqdata`']);
-            $this->an_entity($sdk->client, $op)->$op($given);
-            $this->assertSame($want, $sdk->ctx->reqdata + $sdk->ctx->reqmatch);
-        }
-        $this->assertSame(json_encode(['held' => $held]), self::passedRecord(['held' => $model]));
-    }
-
     public function test_passed_a_cookie_argument_goes_out_as_text_whatever_the_call_or_a_hook_gives(): void
     {
         $utility = self::utility();
@@ -2039,7 +1943,7 @@ class PipelineTest extends TestCase
         $ctx = self::ctx(['spec' => new ProjectNameSpec(['base' => 'http://h', 'path' => 'a', 'query' => ['q' => $val]]),
             'point' => ['args' => ['query' => [['name' => 'q', 'orig' => 'q'] + $arg]]]]);
         [$fetchdef, $err] = ProjectNameMakeFetchDef::call($ctx);
-        return null === $err ? substr((string)strstr($fetchdef['url'], '?'), 1) : self::refusal($err)[1];
+        return null === $err ? substr(strstr($fetchdef['url'], '?'), 1) : self::refusal($err)[1];
     }
 
     public function test_passed_it_does_so_under_every_style_of_a_query(): void
@@ -2058,7 +1962,8 @@ class PipelineTest extends TestCase
     {
         $deep = ['style' => 'deepObject'];
         foreach ([[[500, 1000], '500,1000'], [self::given(['Brand', 'a, b']), 'Brand,a, b'], [[1, null, true], '1,true'],
-            [[self::id(5), self::day()], '5,' . self::DAY_TEXT], [null, '']] as [$val, $text]) {
+            [[self::id(5), self::day()], '5,' . self::DAY_TEXT], [['b' => 1], '{"b":1}'],
+            [[self::id(5), ['b' => 1]], '[{"low":5},{"b":1}]'], [[[1], 2], '[[1],2]'], [null, '']] as [$val, $text]) {
             $this->assertSame('q%5Ba%5D=' . \Voxgig\Struct\Struct::escurl($text) . '&q%5Bz%5D=1',
                 self::queryOf(['a' => $val, 'z' => 1], $deep));
         }
@@ -2066,64 +1971,6 @@ class PipelineTest extends TestCase
             $this->assertSame('q%5Bz%5D=1', self::queryOf(['a' => $none, 'z' => 1], $deep));
         }
         $this->assertSame('the value of "q.a.1" has no text (Closure)', self::queryOf(['a' => [1, fn (): int => 1]], $deep));
-    }
-
-    // A value, the pairs that a form and a multipart body send for it, and a query's where they differ.
-    private static function brackets(): array
-    {
-        $none = new \stdClass();
-        return [
-            ['x y', 'q=x y'], [['b' => 1, 'c d' => 'x y'], 'q[b]=1&q[c d]=x y'],
-            [['b' => ['d' => ['e' => true], 'c' => 2]], 'q[b][d][e]=true&q[b][c]=2'], [['x y', 2, true], 'q[]=x y&q[]=2&q[]=true'],
-            [[['b' => 'p', 'c' => 2], ['b' => 'r']], 'q[0][b]=p&q[0][c]=2&q[1][b]=r'],
-            [[1, ['b' => 2], 'c'], 'q[0]=1&q[1][b]=2&q[2]=c'], [[[1, 2], [3]], 'q[0][]=1&q[0][]=2&q[1][]=3'],
-            [['b' => [1, 'x y']], 'q[b][]=1&q[b][]=x y', 'q[b]=1,x y'],
-            [['b' => ['c' => [1, 2]]], 'q[b][c][]=1&q[b][c][]=2'],
-            [['b' => [['c' => 1, 'd' => [2, 3]], 4]], 'q[b][0][c]=1&q[b][0][d][]=2&q[b][0][d][]=3&q[b][1]=4'],
-            [['b' => [[1], 2]], 'q[b][0][]=1&q[b][1]=2'], [[null, 1], 'q[]=1'],
-            [[null, ['b' => 1, 'c' => null]], 'q[1][b]=1'],
-            [['b' => null, 'c' => ['d' => null], 'e' => [null]], '', 'q[b]='], [$none, ''], [[], ''],
-            [['b' => $none, 'c' => [], 'd' => [$none]], ''], [['b' => '', 'c' => ['']], 'q[b]=&q[c][]=', 'q[b]=&q[c]='],
-            [['b' => self::day(), 'c' => [['d' => 2 ** 53]]], 'q[b]=' . self::DAY_TEXT . '&q[c][0][d]=9007199254740992'],
-            [['b' => self::id(5), 'c' => [['d' => self::id(6)]]], 'q[b][low]=5&q[c][0][d][low]=6', 'q[b]=5&q[c][0][d]=6'],
-        ];
-    }
-
-    public function test_passed_under_deep_object_a_list_or_a_map_goes_out_in_brackets(): void
-    {
-        $deep = ['style' => 'deepObject'];
-        $text = static fn (callable $esc, string $pairs): string =>
-            preg_replace_callback('/[^=&]+/', static fn (array $part): string => $esc($part[0]), $pairs);
-        foreach (self::brackets() as $at => $case) {
-            [$val, $sent] = $case;
-            foreach ([$deep, $deep + ['explode' => false]] as $arg) {
-                $this->assertSame($text('rawurlencode', $case[2] ?? $sent), self::queryOf($val, $arg), "case {$at}");
-            }
-            if (isset(self::utility()->codec['form'])) {
-                $this->assertSame($text('urlencode', $sent), self::passedRecord(['q' => $val], 'form', '`reqdata`', $deep),
-                    "case {$at}");
-            }
-            if (isset(self::utility()->codec['multipart'])) {
-                $body = self::passedRecord(['q' => $val], 'multipart', '`reqdata`', $deep);
-                $edge = preg_replace('/--\z/', '', strstr($body, "\r\n", true));
-                $parts = array_map(static fn (string $pair): string => "{$edge}\r\nContent-Disposition: form-data; name=\"" .
-                    str_replace('=', "\"\r\n\r\n", $pair) . "\r\n", '' === $sent ? [] : explode('&', $sent));
-                $this->assertSame(implode('', $parts) . "{$edge}--\r\n", $body, "case {$at}");
-            }
-        }
-    }
-
-    public function test_passed_in_brackets_a_value_without_a_text_is_refused_with_its_place(): void
-    {
-        $deep = ['style' => 'deepObject'];
-        $this->assertSame('the value of "q.a.0.b" has no text (Closure)',
-            self::queryOf(['a' => [['b' => fn (): int => 1]]], $deep));
-        foreach (array_intersect(['form', 'multipart'], array_keys(self::utility()->codec)) as $kind) {
-            $this->assertUnsendable('of "q.0.b" has no JSON form (class@anonymous)',
-                self::passedRecord(['q' => [['b' => self::hidden()]]], $kind, '`reqdata`', $deep));
-            $this->assertUnsendable('of "file.b" has no JSON form (BinarySource)',
-                self::passedRecord(['file' => ['b' => ProjectNameBinary::bytes('x')]], $kind, '`reqdata`', $deep));
-        }
     }
 
     // What a hook left is still in the types it chose.

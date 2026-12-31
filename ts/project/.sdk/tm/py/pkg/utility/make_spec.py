@@ -7,7 +7,6 @@ from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.utility.graphql import GRAPHQL_CONTENT_TYPE
 from projectname_sdk.utility.option import DERIVED, OPTION, allows, listed, option
 from projectname_sdk.utility.media import chosen_media, declared_media
-from projectname_sdk.utility.origin import server_url
 from projectname_sdk.utility.prepare_headers import config_sets, credential_names, placed
 
 if TYPE_CHECKING:
@@ -26,9 +25,10 @@ def make_spec_util(ctx: ProjectNameContext) -> tuple[ProjectNameSpec | None, Any
     point = ctx.point
     utility = ctx.utility
 
-    base, err = _spec_base(ctx)
-    if err is not None:
-        return None, err
+    base = ""
+    b = option(ctx, OPTION["base"])
+    if isinstance(b, str):
+        base = b
 
     prefix = ""
     p = option(ctx, OPTION["path.prefix"])
@@ -114,23 +114,3 @@ def make_spec_util(ctx: ProjectNameContext) -> tuple[ProjectNameSpec | None, Any
 
     ctx.spec = spec
     return spec, None
-
-
-# An operation that declares servers goes to the first, unless the caller
-# gave a base; any other goes to the client's base.
-def _spec_base(ctx: ProjectNameContext) -> tuple[str, Any]:
-    servers = vs.getprop(ctx.point, "servers")
-    server = servers[0] if isinstance(servers, list) and 0 < len(servers) else None
-    given = vs.getprop(option(ctx, DERIVED["server"]), "base")
-    if server is None or given is not False:
-        base = option(ctx, OPTION["base"])
-        return base if isinstance(base, str) else "", None
-    filled = server_url(ctx, server)
-    if 0 < len(filled["missing"]):
-        declared = vs.getprop(server, "template") or vs.getprop(server, "url")
-        return "", ctx.make_error("server_var_required",
-            "The server variable '" + filled["missing"][0] + "' is required: operation \"" +
-            str(ctx.op.name) + "\" is sent to " + str(declared) +
-            ", which has no default for it. Pass it in the SDK option " +
-            OPTION["server.variable"]["path"] + ".")
-    return filled["url"], None

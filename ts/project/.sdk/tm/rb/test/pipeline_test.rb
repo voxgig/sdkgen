@@ -947,12 +947,11 @@ class PipelineTest < Minitest::Test
   end
 
   # What an operation sends for a record: the body, or the code and the text of its error.
-  def passed_record(data, kind = "json", field = {})
+  def passed_record(data, kind = "json")
     ctx = make_ctx(opname: "create")
     ctx.op = ProjectNameOperation.new({ "name" => "create", "entity" => "x", "input" => "data" })
     ctx.point = { "method" => "POST", "parts" => ["x"], "transform" => { "req" => "`reqdata`", "res" => "`body`" },
-                  "body" => { "kind" => kind, "field" => [], "fields" =>
-                    [{ "name" => "file", "binary" => true }.merge(field), { "name" => "q" }.merge(field)] } }
+                  "body" => { "kind" => kind, "field" => [], "fields" => [{ "name" => "file", "binary" => true }] } }
     ctx.reqdata = ProjectNameUtilities.record(data)
     ctx.spec = spec_of("method" => "POST", "base" => "http://h", "path" => "x")
     body = @utility.prepare_body.call(ctx)
@@ -1355,58 +1354,13 @@ class PipelineTest < Minitest::Test
     deep = { "style" => "deepObject" }
     [
       [[500, 1000], "500,1000"], [Set["Brand", "a, b"], "Brand,a, b"], [[1, nil, true], "1,true"],
-      [[Money.new, DAY], "5 EUR,#{DAY_TEXT}"], [nil, ""],
+      [[Money.new, DAY], "5 EUR,#{DAY_TEXT}"], [{ b: 1 }, '{"b":1}'], [[Money.new, { b: 1 }], '[{"amount":5},{"b":1}]'],
+      [[[1], 2], "[[1],2]"], [nil, ""],
     ].each do |val, text|
       assert_equal "q%5Ba%5D=#{ProjectNameStruct.escurl(text)}&q%5Bz%5D=1", query_of({ a: val, z: 1 }, deep)
     end
     [[], [nil]].each { |none| assert_equal "q%5Bz%5D=1", query_of({ a: none, z: 1 }, deep) }
     assert_equal 'the value of "q.a.1" has no text (Proc)', query_of({ a: [1, -> {}] }, deep)
-  end
-
-  # A value, the pairs that a form and a multipart body send for it, and a query's where they differ.
-  BRACKETS = [
-    ["x y", "q=x y"], [{ b: 1, "c d" => "x y" }, "q[b]=1&q[c d]=x y"], [{ b: { d: { e: true }, c: 2 } }, "q[b][d][e]=true&q[b][c]=2"],
-    [["x y", 2, true], "q[]=x y&q[]=2&q[]=true"], [[{ b: "p", c: 2 }, { b: "r" }], "q[0][b]=p&q[0][c]=2&q[1][b]=r"],
-    [[1, { b: 2 }, "c"], "q[0]=1&q[1][b]=2&q[2]=c"], [[[1, 2], Set[3]], "q[0][]=1&q[0][]=2&q[1][]=3"],
-    [{ b: [1, "x y"] }, "q[b][]=1&q[b][]=x y", "q[b]=1,x y"], [{ b: { c: [1, 2] } }, "q[b][c][]=1&q[b][c][]=2"],
-    [{ b: [{ c: 1, d: [2, 3] }, 4] }, "q[b][0][c]=1&q[b][0][d][]=2&q[b][0][d][]=3&q[b][1]=4"],
-    [{ b: [[1], 2] }, "q[b][0][]=1&q[b][1]=2"], [[nil, 1], "q[]=1"], [[nil, { b: 1, c: nil }], "q[1][b]=1"],
-    [{ b: nil, c: { d: nil }, e: [nil] }, "", "q[b]="], [{}, ""], [[], ""], [{ b: {}, c: [], d: [{}] }, ""],
-    [{ b: "", c: [""] }, "q[b]=&q[c][]=", "q[b]=&q[c]="],
-    [{ b: DAY, c: [{ d: 2**53 }] }, "q[b]=#{DAY_TEXT}&q[c][0][d]=9007199254740992"],
-    [{ b: Money.new, c: [{ d: Money.new }] }, "q[b][amount]=5&q[c][0][d][amount]=5", "q[b]=5 EUR&q[c][0][d]=5 EUR"]
-  ].freeze
-
-  def test_passed_under_deep_object_a_list_or_a_map_goes_out_in_brackets
-    deep = { "style" => "deepObject" }
-    codec = @utility.codec || {}
-    BRACKETS.each do |val, sent, query|
-      pairs = ->(text) { text.split("&").map { |pair| pair.split("=", -1) } }
-      [deep, deep.merge("explode" => false)].each do |arg|
-        assert_equal pairs.(query || sent).map { |pair| pair.map { |part| ProjectNameStruct.escurl(part) }.join("=") }.join("&"),
-          query_of(val, arg).to_s, val.inspect
-      end
-      unless codec["form"].nil?
-        assert_equal pairs.(sent).map { |pair| pair.map { |part| URI.encode_www_form_component(part) }.join("=") }.join("&"),
-          passed_record({ q: val }, "form", deep), val.inspect
-      end
-      next if codec["multipart"].nil?
-      body = passed_record({ q: val }, "multipart", deep)
-      edge = body[/\A--[^\r]*?(?=(--)?\r\n)/]
-      assert_equal pairs.(sent).map { |name, part|
-        "#{edge}\r\nContent-Disposition: form-data; name=\"#{name}\"\r\n\r\n#{part}\r\n"
-      }.join + "#{edge}--\r\n", body, val.inspect
-    end
-  end
-
-  def test_passed_in_brackets_a_value_without_a_text_is_refused_with_its_place
-    deep = { "style" => "deepObject" }
-    assert_equal 'the value of "q.a.0.b" has no text (Proc)', query_of({ a: [{ b: -> {} }] }, deep)
-    (%w[form multipart] & (@utility.codec || {}).keys).each do |kind|
-      assert_unsendable 'of "q.0.b" has no JSON form (Object)', passed_record({ q: [{ b: Object.new }] }, kind, deep)
-      assert_unsendable 'of "file.b" has no JSON form (BinarySource)',
-        passed_record({ file: { b: @client.binary.bytes("x") } }, kind, deep)
-    end
   end
 
   def test_passed_a_number_that_is_a_credential_is_a_secret_in_each_of_its_texts
@@ -1469,9 +1423,7 @@ class PipelineTest < Minitest::Test
     ctx.reqmatch = { "id" => Money.new }
     res, err = ctx.utility.fetcher.call(ctx, "", {})
     assert_nil err
-    # The mock answers the key under the API's own name for it as well.
-    record = res["json"].call.reject { |field, val| "id" != field && "5 EUR" == val }
-    assert_equal({ "id" => "5 EUR", "at" => DAY_TEXT }, record)
+    assert_equal({ "id" => "5 EUR", "at" => DAY_TEXT }, res["json"].call)
   end
 
 

@@ -5,8 +5,8 @@
 // `next`/`cursor`/`nextCursor`/`hasMore` fields in the body (snake_case
 // forms too) - and records them on `ctx.Result.Paging` and `Ctrl.Paging`. A per-call cursor/page from ctrl takes
 // priority (used by auto-iteration). Parameter names (`pageParam`,
-// `limitParam`, `cursorParam`) and the start page (`startPage`) are the
-// model's where no option sets them.
+// `limitParam`, `cursorParam`), the page size (`limit`) and the start page
+// (`startPage`, default 1) are configurable.
 
 using System.Text.RegularExpressions;
 
@@ -78,6 +78,10 @@ public class PagingFeature : BaseFeature
         }
         spec.Query ??= new Dictionary<string, object?>();
 
+        var pageParam = FoptStr(_options, "pageParam", "page");
+        var limitParam = FoptStr(_options, "limitParam", "limit");
+        var cursorParam = FoptStr(_options, "cursorParam", "cursor");
+
         // A per-call cursor/page from ctrl takes priority (auto-iteration).
         var paging = ctx.Ctrl?.Paging;
 
@@ -91,31 +95,32 @@ public class PagingFeature : BaseFeature
             return;
         }
 
-        var linked = Opt(paging, "next") is string link && !Foreign(ctx, link) ? link : null;
+        var linked = Opt(paging, "next") is string link && !Foreign(link, spec.Base) ? link : null;
         var part = Order(ctx.Point).Find(one => null != ("next" == one ? linked : Opt(paging, one)));
 
         if ("cursor" == part)
         {
-            var name = ParamOf(ctx.Point, "cursor");
-            Place(ctx, name)[name] = Opt(paging, "cursor");
+            Place(ctx, cursorParam)[cursorParam] = Opt(paging, "cursor");
         }
         else if ("next" == part)
         {
-            ctx.Out["paging"] = new Dictionary<string, object?> { ["origin"] = Util.SdkUtility.OriginOf(spec.Base ?? "") };
             Follow(spec, linked!);
         }
         else
         {
             // A record written back by PreResult holds the page just fetched
             // as "page" and the one to fetch as "nextPage", so nextPage wins.
-            var pageParam = ParamOf(ctx.Point, "nextPage");
-            var page = Opt(paging, "nextPage") ?? Opt(paging, "page") ?? First(ctx.Point);
+            var page = Opt(paging, "nextPage") ?? Opt(paging, "page");
+            if (page == null && !ByCursor(ctx.Point, cursorParam, pageParam))
+            {
+                page = FoptInt(_options, "startPage", 1);
+            }
             Fill(ctx, pageParam, page);
         }
 
         if (Opt(_options, "limit") != null)
         {
-            Fill(ctx, ParamOf(ctx.Point, "limit"), FoptInt(_options, "limit", 0));
+            Fill(ctx, limitParam, FoptInt(_options, "limit", 0));
         }
     }
 
@@ -301,13 +306,13 @@ public class PagingFeature : BaseFeature
             explicitMore = Flag(Opt(bm, "hasMore"), Flag(Opt(bm, "has_more"), explicitMore));
         }
 
-        // A link to an origin that is not the API's is recorded, never followed,
-        // and ends the walk.
+        // A link to another origin is recorded, never followed, and ends the walk.
+        var baseUrl = ctx.Spec?.Base ?? Util.SdkOption.Option(ctx, Util.SdkOption.OPTION["base"]) as string;
         if (paging.TryGetValue("next", out var rl) && rl is string rawNext && ctx.Spec != null)
         {
-            paging["next"] = Resolve(rawNext, ctx.Spec.Url, Home(ctx));
+            paging["next"] = Resolve(rawNext, ctx.Spec.Url);
         }
-        if (paging.TryGetValue("next", out var nl) && nl is string nextUrl && Foreign(ctx, nextUrl))
+        if (paging.TryGetValue("next", out var nl) && nl is string nextUrl && Foreign(nextUrl, baseUrl))
         {
             paging["foreign"] = nextUrl;
             paging.Remove("next");
@@ -390,27 +395,14 @@ public class PagingFeature : BaseFeature
             : declared.Concat(Parts.Except(declared)).ToList();
     }
 
-    // What a route calls a part: an option's name for it, else the model's.
+    // The name a cursor or a page number travels under.
     private string ParamOf(object? point, string part)
     {
-        if ("cursor" == part && Graphql(point))
+        if ("nextPage" == part)
         {
-            return FoptStr(_options, "afterVar", "after");
+            return FoptStr(_options, "pageParam", "page");
         }
-        var kind = "nextPage" == part ? "page" : part;
-        return FoptStr(_options, kind + "Param", FoptStr(FoptMap(Form(point), "param"), kind, kind));
-    }
-
-    private int Start(object? point) =>
-        FoptInt(_options, "startPage", FoptInt(Form(point), "start", 1));
-
-    // The number that asks for the first page, where the route declares one or an
-    // option does. Else none, as a server may refuse what it does not declare.
-    private int? First(object? point)
-    {
-        var cursor = Opt(Form(point), "cursor") != null || Declares(point, ParamOf(point, "cursor"));
-        var set = Opt(_options, "pageParam") != null || Opt(_options, "startPage") != null;
-        return Declares(point, ParamOf(point, "nextPage")) || (set && !cursor) ? (int?)Start(point) : null;
+        return Graphql(point) ? FoptStr(_options, "afterVar", "after") : FoptStr(_options, "cursorParam", "cursor");
     }
 
     // Whether a part holds what the request just answered was asked for with.
@@ -464,7 +456,7 @@ public class PagingFeature : BaseFeature
         {
             return false;
         }
-        var asked = (long)after - Start(ctx.Point);
+        var asked = (long)after - FoptInt(_options, "startPage", 1);
         var pages = Count(ctx, "pages", Pages);
         if (pages != null)
         {
@@ -497,37 +489,24 @@ public class PagingFeature : BaseFeature
         "cursor" != FoptStr(_options, "next", "auto") && Declares(point, ParamOf(point, "nextPage")) &&
         !Declares(point, ParamOf(point, "cursor"));
 
-    // The operation's own origin, on a request that followed a link.
-    private static string? Home(Context ctx) =>
-        StructUtils.GetProp(ctx.Out.GetValueOrDefault("paging"), "origin") is string origin && origin != "" ? origin : null;
-
     // Whether following a link would send the request just answered once more,
-    // with the credential and the page size a followed link is given. One that
-    // names no origin is on the base's own.
-    private bool Repeats(Context ctx, string link)
-    {
-        if (string.IsNullOrEmpty(ctx.Spec?.Url))
-        {
-            return false;
-        }
-        var home = Home(ctx) ?? Util.SdkUtility.OriginOf(ctx.Spec.Url);
-        return Own(ctx, link, home).SequenceEqual(Own(ctx, ctx.Spec.Url, home));
-    }
+    // with the credential and the page size a followed link is given.
+    private bool Repeats(Context ctx, string link) =>
+        ctx.Spec != null && !string.IsNullOrEmpty(ctx.Spec.Url) &&
+        Own(ctx.Spec, link).SequenceEqual(Own(ctx.Spec, ctx.Spec.Url));
 
-    private List<string> Own(Context ctx, string text, string home)
+    private List<string> Own(Spec spec, string text)
     {
         var (path, query) = Split(text);
-        var limitParam = ParamOf(ctx.Point, "limit");
+        var limitParam = FoptStr(_options, "limitParam", "limit");
         if (Opt(_options, "limit") != null && query.TrueForAll(pair => limitParam != pair.Key))
         {
             query.Add((limitParam, StructUtils.Stringify(FoptInt(_options, "limit", 0))));
         }
-        var own = query.Where(pair => !ctx.Spec!.AuthQuery.Contains(pair.Key))
+        var own = query.Where(pair => !spec.AuthQuery.Contains(pair.Key))
             .Select(pair => pair.Key + "=" + pair.Val).ToList();
         own.Sort(StringComparer.Ordinal);
         own.Add(path.TrimStart('/'));
-        var origin = Util.SdkUtility.OriginOf(text);
-        own.Add(origin == "" ? home : origin);
         return own;
     }
 
@@ -535,28 +514,13 @@ public class PagingFeature : BaseFeature
     internal static Dictionary<string, object?>? Form(object? point) =>
         StructUtils.GetPath(point, StructUtils.Jt("transform", "page")) as Dictionary<string, object?>;
 
-    // What the answer holds at a path the model writes between backticks. The last
-    // name can hold dots, as `@odata.nextLink` does.
-    internal static object? At(Result result, object? path)
-    {
-        if (path is not string text)
-        {
-            return null;
-        }
-        object? held = new Dictionary<string, object?>
+    // What the answer holds at a path the model writes between backticks.
+    internal static object? At(Result result, object? path) =>
+        path is not string text ? null : Held(new Dictionary<string, object?>
         {
             ["headers"] = result.Headers,
             ["body"] = result.Body,
-        };
-        var rest = text.Replace("`", "");
-        while (StructUtils.GetProp(held, rest) == null && rest.Contains('.'))
-        {
-            var dot = rest.IndexOf('.');
-            held = StructUtils.GetProp(held, rest.Substring(0, dot));
-            rest = rest.Substring(dot + 1);
-        }
-        return StructUtils.GetProp(held, rest);
-    }
+        }, text.Replace("`", ""));
 
     // What a value holds at a path.
     private static object? Held(object? val, object? path) =>
@@ -640,6 +604,12 @@ public class PagingFeature : BaseFeature
             args.Any(arg => name.Equals(StructUtils.GetProp(arg, "name")) ||
                 name.Equals(StructUtils.GetProp(arg, "orig"))));
 
+    // A route that takes or answers a cursor and declares no page number starts
+    // without one, since its server may refuse a parameter it does not declare.
+    internal static bool ByCursor(object? point, string cursorParam, string pageParam) =>
+        !Declares(point, pageParam) &&
+        (Opt(Form(point), "cursor") != null || Declares(point, cursorParam));
+
     private static readonly Regex Origin =
         new(@"^[a-z][a-z0-9+.-]*://[^/?#]*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
@@ -655,16 +625,18 @@ public class PagingFeature : BaseFeature
         return m.Success ? m.Value.ToLowerInvariant() : "";
     }
 
-    internal static bool Foreign(Context ctx, string link) =>
-        OriginOf(link) != "" && !Util.SdkUtility.ApiOrigin(ctx, link);
+    internal static bool Foreign(string link, string? baseUrl)
+    {
+        var origin = OriginOf(link);
+        return origin != "" && origin != OriginOf(baseUrl);
+    }
 
     private static readonly Regex Scheme = new Regex("^[a-z][a-z0-9+.-]*:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     // RFC 3986 reference resolution against the URL of the request that
-    // returned the link. A link on the operation's own origin, which a followed
-    // request passes as own, comes back as its path and query, any other whole;
-    // an absolute link is left as the server wrote it.
-    internal static string Resolve(string link, string? url, string? own = null)
+    // returned the link. A link on that URL's origin comes back as its path and
+    // query; an absolute link is left as the server wrote it.
+    internal static string Resolve(string link, string? url)
     {
         if (string.IsNullOrEmpty(url) || Scheme.IsMatch(link))
         {
@@ -677,10 +649,7 @@ public class PagingFeature : BaseFeature
         {
             return link;
         }
-        var mine = bare || string.IsNullOrEmpty(own)
-            ? to.GetLeftPart(System.UriPartial.Authority) == from.GetLeftPart(System.UriPartial.Authority)
-            : Util.SdkUtility.OriginOf(to.AbsoluteUri) == own;
-        if (!mine)
+        if (to.GetLeftPart(System.UriPartial.Authority) != from.GetLeftPart(System.UriPartial.Authority))
         {
             return to.GetComponents(System.UriComponents.HttpRequestUrl, System.UriFormat.UriEscaped);
         }
@@ -715,17 +684,14 @@ public class PagingFeature : BaseFeature
         return (path, query);
     }
 
-    // The request goes to the link's path and query, on its base's origin
-    // unless the link names another of the API's. A name that the link repeats
-    // holds a list.
+    // The request goes to the link's path and query, on the SDK's own origin.
     internal static void Follow(Spec spec, string next)
     {
         var (path, pairs) = Split(next);
         var query = new Dictionary<string, object?>();
-        foreach (var named in pairs.GroupBy(pair => pair.Key, pair => (object?)pair.Val))
+        foreach (var (key, val) in pairs)
         {
-            var vals = named.ToList();
-            query[named.Key] = 1 == vals.Count ? vals[0] : vals;
+            query[key] = val;
         }
         foreach (var key in spec.AuthQuery)
         {
@@ -733,9 +699,7 @@ public class PagingFeature : BaseFeature
         }
 
         var origin = Origin.Match(spec.Base ?? "");
-        var other = Util.SdkUtility.OriginOf(next);
-        spec.Base = other != "" && other != Util.SdkUtility.OriginOf(spec.Base ?? "") ? other
-            : origin.Success ? origin.Value : "";
+        spec.Base = origin.Success ? origin.Value : "";
         spec.Prefix = "";
         spec.Path = path;
         spec.Suffix = "";

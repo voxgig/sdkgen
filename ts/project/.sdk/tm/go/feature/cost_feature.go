@@ -104,11 +104,7 @@ func (f *CostFeature) Init(ctx *core.Context, options map[string]any) {
 
 	inner := ctx.Utility.Fetcher
 
-	// A request to another origin is not the API's to charge.
 	ctx.Utility.Fetcher = func(ctx2 *core.Context, url string, fetchdef map[string]any) (any, error) {
-		if nil != utility.BareOf(ctx2, url, fetchdef) {
-			return inner(ctx2, url, fetchdef)
-		}
 		return f.charge(ctx2, url, fetchdef, inner)
 	}
 }
@@ -168,7 +164,7 @@ func (f *CostFeature) charge(ctx *core.Context, url string, fetchdef map[string]
 
 	res, err := inner(ctx, url, fetchdef)
 
-	amount, source := f.price(ctx, res, url)
+	amount, source := f.price(ctx, res)
 
 	// An attempt still open when its operation ended was charged then.
 	f.mu.Lock()
@@ -231,7 +227,7 @@ func (f *CostFeature) finish(ctx *core.Context, done bool) {
 	// as one that got no answer. It names the source only where no other did.
 	answered := pending.source
 	for ; pending.open > 0; pending.open-- {
-		amount, source := f.price(ctx, nil, "")
+		amount, source := f.price(ctx, nil)
 		f.tally(pending, amount, source)
 	}
 	if "none" != answered {
@@ -328,18 +324,9 @@ func (f *CostFeature) commit(ctx *core.Context, pending *costPending, call costC
 }
 
 // price returns the cost of one attempt: a reported header figure, else the
-// rate table, else the flat unit. A redirect can leave the answer with another
-// origin; one with no origin, which a transport given relative URLs reports,
-// is the API's.
-func (f *CostFeature) price(ctx *core.Context, res any, url string) (float64, string) {
-	answered := url
-	if rm, ok := res.(map[string]any); ok {
-		if text, ok := rm["url"].(string); ok && "" != text {
-			answered = text
-		}
-	}
-	foreign := "" != utility.OriginOf(answered) && !utility.ApiOrigin(ctx, answered, nil)
-	if header := foptStr(f.options, "header", ""); header != "" && !foreign {
+// rate table, else the flat unit.
+func (f *CostFeature) price(ctx *core.Context, res any) (float64, string) {
+	if header := foptStr(f.options, "header", ""); header != "" {
 		if s, ok := fresHeader(res, header); ok {
 			if n, err := strconv.ParseFloat(strings.TrimSpace(s), 64); err == nil {
 				return n * f.perUnit(), "header"

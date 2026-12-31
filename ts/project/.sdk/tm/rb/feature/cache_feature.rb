@@ -11,7 +11,6 @@ require_relative 'base_feature'
 require_relative '../utility/media'
 require_relative '../utility/struct/voxgig_struct'
 require_relative '../utility/transfer'
-require_relative '../utility/origin'
 
 class ProjectNameCacheFeature < ProjectNameBaseFeature
   SAFE_METHODS = ["GET", "HEAD"].freeze
@@ -49,7 +48,6 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
     inner = utility.fetcher
 
     utility.fetcher = ->(fctx, fullurl, fetchdef) {
-      next inner.call(fctx, fullurl, fetchdef) unless ProjectNameUtilities.bare_of(fctx, fullurl, fetchdef).nil?
       feature.through(fctx, fullurl, fetchdef, inner)
     }
   end
@@ -223,7 +221,6 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
       "statusText" => res["statusText"],
       "headers" => res["headers"].is_a?(Hash) ? res["headers"].dup : {},
       "text" => res["body"].is_a?(String) ? res["body"].dup : nil,
-      "url" => res["url"],
       "empty" => !ProjectNameUtilities.body?(res),
       "valued" => false,
       "data" => nil,
@@ -254,10 +251,7 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
       "body" => snapshot["empty"] ? nil : snapshot["text"]&.dup || ["not-used"],
       "json" => -> { data },
       "headers" => snapshot["headers"].dup,
-    }.tap do |res|
-      # Where the answer came from, which the cost feature checks before it reads a price.
-      res["url"] = snapshot["url"] if snapshot["url"].is_a?(String)
-    end
+    }
   end
 
   # _put and _drop run under the lock.

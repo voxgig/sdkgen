@@ -22,7 +22,6 @@
 #include <vector>
 
 #include "../core/types.hpp"
-#include "../utility/origin.hpp"
 #include "../utility/pipeline.hpp"
 #include "../utility/prepare_headers.hpp"
 #include "base.hpp"
@@ -100,15 +99,12 @@ public:
     auto inner = ctx->utility->fetcher;
     ctx->utility->fetcher = [this, inner](CtxPtr ctx2, const std::string& url,
                                           const Value& fetchdef) -> Value {
-      // A request to another origin is not the API's to keep.
-      if (util::bareOf(ctx2, url, fetchdef)) return inner(ctx2, url, fetchdef);
       return through(ctx2, url, fetchdef, inner);
     };
   }
 
 private:
   struct CacheSnapshot {
-    std::string url;
     int status = 0;
     std::string statusText = "";
     Value headers = vmap();
@@ -377,7 +373,6 @@ private:
 
   static CacheSnapshot snapshot(const Value& res) {
     CacheSnapshot snap;
-    snap.url = as_str(getp(res, "url"));
     snap.status = fopt::fresStatus(res);
 
     Value st = getp(res, "statusText");
@@ -473,7 +468,6 @@ private:
       snap.text.is_string() ? snap.text : vlist({ Value("not-used") }));
     map_put(out, "json", json_thunk(data));
     map_put(out, "headers", Struct::clone(snap.headers));
-    if (!snap.url.empty()) map_put(out, "url", Value(snap.url));
     return out;
   }
 };

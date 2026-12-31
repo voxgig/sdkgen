@@ -1,8 +1,8 @@
 
 
 const { BaseFeature } = require('../base/BaseFeature')
-const { opFiled, opFileKey, opKeys } = require('../../utility/OpKeyUtility')
-const { apiOrigin, bareOf, linkOf, originOf } = require('../../utility/OriginUtility')
+const { opAction, opFileKey, opKeys } = require('../../utility/OpKeyUtility')
+const { apiOrigin, bareOf, originOf } = require('../../utility/OriginUtility')
 
 
 // Cost tracking and spend budget. Uses BOTH seams, which is the point of
@@ -244,7 +244,8 @@ class CostFeature extends BaseFeature {
     return {
       key: opFileKey(ctx),
       entity: (ctx.op && ctx.op.entity) || '_',
-      ...opFiled(ctx),
+      op: (ctx.op && ctx.op.name) || '_',
+      action: opAction(ctx),
     }
   }
 
@@ -315,8 +316,7 @@ class CostFeature extends BaseFeature {
   _price(ctx, res, url) {
     const header = this._options.header
     const answered = 'string' === typeof res?.url && '' !== res.url ? res.url : url
-    const foreign = null != answered && '' !== originOf(answered) &&
-      !apiOrigin(ctx, answered, linkOf(ctx))
+    const foreign = null != answered && '' !== originOf(answered) && !apiOrigin(ctx, answered)
     if ('string' === typeof header && '' !== header && !foreign) {
       const v = this._header(res, header)
       if (null != v) {

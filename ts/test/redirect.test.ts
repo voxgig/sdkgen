@@ -61,12 +61,12 @@ const TRANSPORTS: Record<string, Transport | { none: string, fetcher: string }> 
   rust: { fetcher: 'rust/utility/fetcher.rs', test: 'rust/tests/primary_utility_test.rs',
     follows: 'sdk', marks: [/redirects\(0\)/, /REDIRECT_MAX: usize = 5/] },
   c: { fetcher: 'c/utility/fetcher.c', test: 'c/tests/transport_test.c',
-    follows: 'sdk', marks: [/return http_fetch_hop\(ctx, \(const char\*\)user, url, fetchdef, err\)/] },
+    follows: 'sdk', marks: [/http_fetch\(ctx, url, fetchdef, err\)/] },
   swift: { fetcher: 'swift/Sources/ProjectNameSDK/utility/Fetcher.swift',
     test: 'swift/Tests/ProjectNameSDKTests/PrimaryUtilityTest.swift',
     follows: 'sdk', marks: [/completionHandler\(nil\)/] },
   clojure: { fetcher: 'clojure/src/sdk/core.clj', test: 'clojure/test/sdk/test/pipeline.clj',
-    follows: 'sdk', marks: [/Redirect\/NEVER/, /\(follow-redirects ctx fullurl fetchdef\s+\(fn \[u d\]\s+\(default-http-fetch\s/] },
+    follows: 'sdk', marks: [/Redirect\/NEVER/, /\(default-http-fetch u d trust ctx\)\) governed follows\)/] },
   elixir: { fetcher: 'elixir/lib/projectname/fetcher.ex', test: 'elixir/test/pipeline_test.exs',
     follows: 'sdk', marks: [/\[autoredirect: false\]/, /follow_redirects\(ctx, fullurl, fetchdef, 0, send, governed, follows, false\)/] },
   cpp: { none: 'fetch_no_transport', fetcher: 'cpp/utility/fetcher.cpp' },
@@ -426,13 +426,6 @@ describe('redirects', () => {
 describe('the ts and js transports: a file transfer and other origins', () => {
   const SECRET = 'TRANSFER-SECRET-k4j8h2'
   const CAPABILITY = 'CAPSIG-p9o8i7u6y5'
-  const KEYID = 'CAPKEY-q1w2e3/20261230/eu-west-1/s3/request'
-  const TOKEN = 'captok-7'
-  // As a store signs a download, plain values beside the secret ones.
-  const SIGNED = '/file?X-Amz-Algorithm=HMAC-SHA256&X-Amz-Credential=' + encodeURIComponent(KEYID) +
-    '&X-Amz-Expires=3600&X-Amz-SignedHeaders=host&X-Amz-Security-Token=' + TOKEN +
-    '&X-Amz-Signature=' + CAPABILITY + '&response-content-type=application%2Foctet-stream' +
-    '&response-content-disposition=attachment%3B%20filename%3Dtalk.wav'
   let api: Http.Server
   let other: Http.Server
   let apibase = ''
@@ -449,7 +442,6 @@ describe('the ts and js transports: a file transfer and other origins', () => {
         arrived.push({ where, method: String(req.method), url, headers: req.headers, body })
         const out: Record<string, [number, string]> = {
           '/dl-out': [302, otherbase + '/file?sig=' + CAPABILITY + '&x=1'],
-          '/dl-signed': [302, otherbase + SIGNED],
           '/dl-in': [302, '/file'],
           '/up-out': [307, otherbase + '/up'],
           '/up-in': [307, '/up-landed'],
@@ -508,14 +500,9 @@ describe('the ts and js transports: a file transfer and other origins', () => {
     }
   }
 
-  function loadUtility(target: string, name: string): any {
-    return 'ts' === target ? loadTemplate('ts/src/utility/' + name + '.ts') :
-      require(Path.join(TM, 'js', 'src', 'utility', name + '.js'))
-  }
-
   const FETCHERS: Record<string, () => any> = {
-    ts: () => loadUtility('ts', 'FetcherUtility').fetcher,
-    js: () => loadUtility('js', 'FetcherUtility').fetcher,
+    ts: () => loadTemplate('ts/src/utility/FetcherUtility.ts').fetcher,
+    js: () => require(Path.join(TM, 'js', 'src', 'utility', 'FetcherUtility.js')).fetcher,
   }
 
   const DOWNLOAD = { slot: 'audio', direction: 'read' }
@@ -541,30 +528,6 @@ describe('the ts and js transports: a file transfer and other origins', () => {
         message: 'went to ' + otherbase + '/file?sig=' + CAPABILITY + '&x=1', query: 'sig=' + CAPABILITY,
       }))
       assert.ok(!cleaned.includes(CAPABILITY), cleaned)
-    })
-
-    test(target + ': what a redirect names is masked for its call, and the client keeps none of it', async () => {
-      const ctx = { ...transferCtx(target), out: {} as any }
-      const kept = [...ctx.cleancfg.values]
-      const transfer = loadUtility(target, 'TransferUtility')
-      const later = { ...ctx, out: {} as any }
-      const seen = 'CAPSIG ' + [CAPABILITY, KEYID, TOKEN, otherbase + SIGNED].join(' ')
-
-      const res = await load()(ctx, apibase + '/dl-signed',
-        { method: 'GET', headers: creds(), transfer: DOWNLOAD })
-      assert.equal(await res.text(), 'BYTES')
-      assert.equal(ctx.utility.clean(ctx, seen), 'CAPSIG' + ' [redacted]'.repeat(4))
-      const plain = 'host 3600 application/octet-stream attachment; filename=talk.wav'
-      assert.equal(ctx.utility.clean(ctx, plain), plain)
-
-      // An answer that names a resource there, as the create of an upload session does.
-      const create = { ...ctx, out: {} as any }
-      transfer.registerLocation(create, apibase + '/up', { headers: { location: otherbase + SIGNED } })
-      assert.equal(ctx.utility.clean(create, seen), 'CAPSIG' + ' [redacted]'.repeat(4))
-      assert.equal(ctx.utility.clean(create, plain), plain)
-
-      assert.deepEqual(ctx.cleancfg.values, kept)
-      assert.equal(ctx.utility.clean(later, seen), seen)
     })
 
     test(target + ': a record request keeps today\'s rule, and registers nothing', async () => {
@@ -861,7 +824,7 @@ describe('the token exchange follows no redirect', () => {
 })
 
 
-// The client-credentials grant is a refresh the same exchange makes, so it
+// The client-credentials grant is a purchase the same exchange makes, so it
 // leaves by the same request, under the same redirect rule. Each target's
 // feature reads the grant, sends the client's credentials as Basic and the
 // grant form-encoded, renews a token once its stated life is spent, and its
@@ -878,7 +841,7 @@ describe('the token exchange makes a client-credentials grant', () => {
       for (const mark of GRANT_MARKS) {
         assert.ok(src.includes(mark), target + ': ' + spec.feature + ' lacks ' + mark)
       }
-      assert.ok(read(spec.test).includes('client credentials grant refreshed '),
+      assert.ok(read(spec.test).includes('client credentials grant bought '),
         target + ': ' + spec.test + ' never makes the grant')
     })
   }

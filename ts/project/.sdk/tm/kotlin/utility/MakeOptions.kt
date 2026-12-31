@@ -338,13 +338,9 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
   registerSensitive(cleancfg, settings(opts))
 
   // Last, once the options are final: each is read here, once, by its path.
-  val server = linkedMapOf<String, Any?>(
-    "base" to read(options, "base").let { it is String && it.isNotEmpty() },
-    "variable" to Struct.clone(ownVariables(options)))
   ctx.optable = Option.makeOptionTable(opts, featureorder, testmode,
     if (set == null || authoff) null else Struct.clone(set) as Map<String, Any?>,
-    Option.allowSet(read(opts, "allow.method")), Option.allowSet(read(opts, "allow.op")),
-    server)
+    Option.allowSet(read(opts, "allow.method")), Option.allowSet(read(opts, "allow.op")))
 
   return opts
 }
@@ -415,7 +411,7 @@ internal fun authSet(ctx: Context, cleancfg: CleanConfig, config: Map<String, An
 
 
 // A scheme has what it sends with: every slot's credential, or for a kind
-// that refreshes its token, the token or what refreshes it.
+// that buys its token, the token or what buys one.
 private fun schemeMet(scheme: Map<String, Any?>, value: (Any?) -> Boolean): Boolean {
   val slot = Helpers.toMapAny(scheme["slot"]) ?: linkedMapOf()
   return when (scheme["kind"]) {
@@ -526,13 +522,6 @@ private fun schemeAuth(cfgopts: Map<String, Any?>, auth: Map<String, Any?>): Mut
 
 // An option's value at its path in a map, by its id.
 private fun read(map: Any?, id: String): Any? = Option.walk(map, Option.path(id))
-
-// The caller's own variables, else the option's own default; never the base URL's.
-private fun ownVariables(given: Map<String, Any?>): Any? {
-  val own = read(given, "server.variable")
-  val entry = Option.OPTION["server.variable"]
-  return if (null == own && null != entry && entry.active) entry.default else own
-}
 
 private fun addSecrets(cleancfg: CleanConfig, opts: Map<String, Any?>) {
   for (entry in SECRETS) {

@@ -722,7 +722,7 @@ sub slot_ids {
   return map { $slot->{$_} } sort { ($rank{$a} // @SLOTS) <=> ($rank{$b} // @SLOTS) } keys %$slot;
 }
 
-# A set's options, scheme by scheme; of a scheme that refreshes its token, the token.
+# A set's options, scheme by scheme; of a scheme that buys its token, the token.
 sub set_ids {
   my ($set) = @_;
   my (@ids, %seen);
@@ -783,10 +783,10 @@ sub keyed {
   return $out;
 }
 
-# Why a test of where the credential goes skips: no scheme places one alone where
-# the client signs or sends several, or each encodes the key a raw case sends as given.
-use constant UNKEYED => 'a client of these options signs or sends several credentials, and this SDK declares no scheme '
-  . 'placing one alone where its primary does';
+# Why a test of where the credential goes skips: no scheme places one where
+# the client signs, or each that does encodes the key a raw case sends as given.
+use constant UNKEYED => 'a client of these options signs, and this SDK declares no scheme '
+  . 'placing a credential where its primary does';
 
 use constant UNRAW => 'this SDK declares no scheme sending a key as given where its primary '
   . 'places one';
@@ -802,78 +802,6 @@ sub signed {
   my %feature = ('HASH' eq ref $opts->{feature} ? %{ $opts->{feature} } : ());
   my %hmac = ('HASH' eq ref $feature{hmac} ? %{ $feature{hmac} } : (), 'active' => 1);
   return { %$opts, 'feature' => { %feature, 'hmac' => \%hmac } };
-}
-
-# Every endpoint of these operations, entity by entity.
-sub endpoints {
-  my (@opnames) = @_;
-  my $entities = ProjectNameConfig::shared_config()->{entity} // {};
-  my @out;
-  for my $entity (sort keys %$entities) {
-    for my $op (@opnames) {
-      my $def = ($entities->{$entity}{op} // {})->{$op} // {};
-      push @out, map { [$entity, $op, $_] } @{ $def->{points} // [] };
-    }
-  }
-  return @out;
-}
-
-# What this SDK can be asked: its lists and loads, or its writes where it
-# declares neither.
-sub askable {
-  my @reads = endpoints(qw(list load));
-  return @reads ? @reads : endpoints(qw(remove update patch create));
-}
-
-# Why a test that calls an operation skips.
-use constant UNCALLED => 'this SDK declares no operation to call';
-
-my %SAMPLE = ('INTEGER' => 1, 'NUMBER' => 1, 'BOOLEAN' => Voxgig::Struct::JTRUE());
-
-# What a call has to give an endpoint: each argument it requires, by its type,
-# any other name that chooses the endpoint but one the client sends, and its
-# action.
-sub needed_args {
-  my ($point) = @_;
-  my $declared = $point->{args} // {};
-  my $select = $point->{select} // {};
-  my @routed = map { @{ $declared->{$_} // [] } } qw(query header cookie);
-  my %routed = map { ($_->{name} => 1) } @routed;
-  my %args = map { ($_ => 'x01') } grep { !$routed{$_} } @{ $select->{exist} // [] };
-  for my $arg (grep { $_->{reqd} } @{ $declared->{params} // [] }, @routed) {
-    $args{ $arg->{name} } = $SAMPLE{ ($arg->{type} // '') =~ s/[^A-Z]//gr } // 'x01';
-  }
-  $args{'$action'} = $select->{'$action'} if defined $select->{'$action'};
-  return \%args;
-}
-
-# The client's accessor of each entity, by the entity's name.
-sub accessors {
-  my ($client) = @_;
-  my %found;
-  no strict 'refs';
-  for my $sym (sort keys %{ ref($client) . '::' }) {
-    next unless $sym =~ /^[A-Z]/ && defined &{ ref($client) . "::$sym" };
-    my $ent = eval { $client->$sym() };
-    next unless Scalar::Util::blessed($ent) && $ent->can('get_name');
-    $found{ $ent->get_name // '' } = $sym;
-  }
-  return \%found;
-}
-
-# The calls of a client that can reach the API, each to be run with what its
-# endpoint needs. An operation the config declares and no accessor answers is
-# an error.
-sub calls {
-  my ($client) = @_;
-  my $found = accessors($client);
-  return map {
-    my ($entity, $op, $point) = @$_;
-    my $accessor = $found->{$entity};
-    die "no accessor of this client answers $entity.$op\n"
-      unless defined $accessor && $client->$accessor()->can($op);
-    sub { return $client->$accessor()->$op(needed_args($point)) };
-  } askable();
 }
 
 # The content a file flow moves, by the rule apidef writes its steps with:

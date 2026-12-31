@@ -90,12 +90,6 @@ function apiOrigin(ctx: Context, url: string, link?: any): boolean {
 type BareRecord = { url: string, method: string, headers: Record<string, string> }
 
 
-// The link whose URL a transfer is at: its definition's, else its call's.
-function linkOf(ctx: any, fetchdef?: any): any {
-  return (fetchdef?.transfer ?? ctx?.transfer ?? ctx?.ctrl?.transfer)?.link
-}
-
-
 // A bare request's `bare` key holds its URL, method and headers as built,
 // and bareRequest records the same on its call, so a wrapper that rebuilds
 // the definition does not lose it. No wrapper signs it or adds to it, and it
@@ -115,29 +109,13 @@ function isBare(fetchdef: any): boolean {
 }
 
 
-// The client's own `tls` trust judges the API's origins, and where a request that is not bare began.
-function trustHolds(ctx: Context, url: string, first: string, fetchdef: any): boolean {
-  return (!isBare(fetchdef) && originOf(first) === originOf(url)) ||
-    apiOrigin(ctx, url, linkOf(ctx, fetchdef))
-}
-
-
-// The record of a bare request: its definition's, else its call's latest for
-// the URL, an ended one too: an attempt given up on can still come. One to
-// neither such a URL nor one of the API's origins is bare with its URL changed.
+// The record of a bare request: its definition's, else its call's for the URL.
 function bareOf(ctx: Context, url: string, fetchdef: any): BareRecord | undefined {
   if (isBare(fetchdef)) {
     return fetchdef.bare
   }
-  const { bare, bared } = (ctx as any)?.out ?? {}
-  const live: BareRecord[] = Array.isArray(bare) ? bare : []
-  const calls: BareRecord[] = [...(Array.isArray(bared) ? bared : []), ...live].reverse()
-  const same = calls.find((record: BareRecord) => url === record.url)
-  if (null != same || 0 === calls.length) {
-    return same
-  }
-  const ours = apiOrigin(ctx, url, linkOf(ctx, fetchdef)) || (0 === live.length && '' === originOf(url))
-  return ours ? undefined : calls[0]
+  const calls = (ctx as any)?.out?.bare
+  return Array.isArray(calls) ? calls.find((record: BareRecord) => url === record.url) : undefined
 }
 
 
@@ -187,7 +165,8 @@ function bareChecked(ctx: Context, url: string, fetchdef: Record<string, any>):
 }
 
 
-// The check in front of the transport the client installed: its own, the mock or a caller's fetcher.
+// The check in front of the transport the client installed: its own, the
+// test feature's mock or a caller's fetcher.
 function bareGuard(inner: (ctx: Context, url: string, fetchdef: any) => Promise<any>) {
   return async function (ctx: Context, url: string, fetchdef: any): Promise<any> {
     const checked = bareChecked(ctx, url, fetchdef)
@@ -205,10 +184,8 @@ export {
   bareOf,
   bareRefusal,
   isBare,
-  linkOf,
   linkOrigins,
   markBare,
   originOf,
   serverUrl,
-  trustHolds,
 }

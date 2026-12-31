@@ -134,8 +134,7 @@ const TYPED: Record<string, Typed> = {
     file: /^src\/\w+Types\.js$/,
     read: (text, type) => text.includes(`{Object} ${type}\n`) ?
       members(after(text, `{Object} ${type}\n`, '*/'), /\} \[?([\w$]+)/, /\} \[/) :
-      members(after(text, `@typedef ${type}\n * @type {{\n`, '}}'), /^ +(?:"(.+)"|([\w$]+))\??: /, /^ +\S+\?: /)
-        .filter((m) => '$action' !== m.name),
+      members(after(text, `@typedef ${type}\n * @type {{\n`, '}}'), /^ +(?:"(.+)"|([\w$]+))\??: /, /^ +\S+\?: /),
   },
   kotlin: {
     file: /^core\/\w+Types\.kt$/, unmarked: true,

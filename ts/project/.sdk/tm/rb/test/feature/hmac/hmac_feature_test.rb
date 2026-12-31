@@ -259,14 +259,6 @@ class HmacFeatureTest < Minitest::Test
     assert_equal true, res["ok"], res["err"].to_s
     assert_equal POSTED["body"], sent[0]["body"]
     assert_equal POSTED["header"], sent[0]["headers"]["authorization"]
-
-    [42, 2.5, true, false].each do |body|
-      sdk, sent = client
-      res = sdk.direct({ "method" => "POST", "path" => VENDOR["path"], "body" => body })
-      assert_equal true, res["ok"], res["err"].to_s
-      assert_equal body.to_s, sent[0]["body"]
-      verify(sent[0])
-    end
   end
 
   def test_an_untyped_body_is_signed_with_the_type_it_is_sent_with

@@ -277,38 +277,24 @@ sub invoke {
 }
 
 
-# The method and the path of the request an operation sends against a plain 200
-# with no feature active; neither where the call does not complete.
-sub request_sent {
+# The method of the request an operation sends against a plain 200 with no
+# feature active; undef where the call does not complete.
+sub method_sent {
   my ($cand, $args) = @_;
-  my (@sent, @got);
-  return () unless eval { invoke(build_client({}, \@sent, undef, \@got), $cand, {}, $args); 1 };
-  return () unless @got;
-  my ($path) = $sent[0] =~ m{\A([^?#]*?)/*(?:[?#]|\z)};
-  return ($got[0]{method}, $path);
-}
-
-
-# Whether a write to one path drops what a cache holds of another: the same
-# path, one below it, or its parent.
-sub drops {
-  my ($write, $path) = @_;
-  my ($parent) = $write =~ m{\A(.*)/};
-  return $path eq $write || 0 == index($path, "$write/") || $path eq ($parent // '');
+  my @got;
+  return undef unless eval { invoke(build_client({}, undef, undef, \@got), $cand, {}, $args); 1 };
+  return @got ? $got[0]{method} : undef;
 }
 
 
 my %ITEM_ARGS = (id => 'corpus-item');
 
-# A write of the read's entity (#ITEM) that completes when driven with
-# %ITEM_ARGS. In a case with a cache, it drops the read.
+# A write of one entity (#ITEM) that completes when driven with %ITEM_ARGS.
 sub usable_item {
-  my ($read, $cached) = @_;
+  my ($accessor) = @_;
   for my $cand (candidates(build_client({}))) {
-    next unless $cand->{accessor} eq $read->{accessor} && grep { $_ eq $cand->{op} } qw(update patch remove);
-    my ($method, $path) = request_sent($cand, \%ITEM_ARGS);
-    next unless defined $method && 'GET' ne $method;
-    return $cand if !$cached || drops($path, $read->{path});
+    next unless $cand->{accessor} eq $accessor && grep { $_ eq $cand->{op} } qw(update patch remove);
+    return $cand if 'GET' ne (method_sent($cand, \%ITEM_ARGS) // 'GET');
   }
   return undef;
 }
@@ -328,16 +314,15 @@ sub in_each {
 # feature defect. So would one driving an op that a feature of the case does
 # not act on.
 sub usable_ops {
-  my ($want, $acts, $fits) = @_;
+  my ($want, $acts) = @_;
   my @picked;
   my $probe = build_client({});
   for my $cand (candidates($probe)) {
     next unless in_each($cand->{op}, $acts->{ops});
     next if $acts->{numbered} && !pages_by_number($probe, $cand);
     next if $acts->{whole} && !answers_whole($probe, $cand);
-    my ($method, $path) = request_sent($cand);
+    my $method = method_sent($cand);
     next unless defined $method && in_each($method, $acts->{methods});
-    next if $fits && !$fits->($cand, $path);
     push @picked, $cand;
     last if scalar(@picked) >= $want;
   }
@@ -371,38 +356,21 @@ sub resolve {
 
 
 # A read and a write of one entity (#READ, #WRITE), a read being sent as a GET
-# and a write as anything else. In a case with a cache, the write drops the read.
+# and a write as anything else.
 sub usable_pair {
-  my ($cached) = @_;
-  my @reads;
+  my %found;
   for my $cand (candidates(build_client({}))) {
-    my $reading = (grep { $_ eq $cand->{op} } qw(list load)) ? 1 : 0;
-    my @own = grep { $_->{accessor} eq $cand->{accessor} } @reads;
-    next unless $reading || (@own && grep { $_ eq $cand->{op} } qw(create update patch remove));
-    my ($method, $path) = request_sent($cand);
-    next unless defined $method && $reading == ('GET' eq $method ? 1 : 0);
-    my $op = { %$cand, path => $path };
-    if ($reading) {
-      push @reads, $op;
-      next;
-    }
-    my ($read) = grep { !$cached || drops($path, $_->{path}) } @own;
-    return { read => $read, write => $op, item => usable_item($read, $cached) } if $read;
+    my $role = (grep { $_ eq $cand->{op} } qw(list load)) ? 'read'
+      : (grep { $_ eq $cand->{op} } qw(create update patch remove)) ? 'write' : undef;
+    next unless defined $role;
+    my $seen = $found{ $cand->{accessor} } ||= {};
+    next if $seen->{$role};
+    my $method = method_sent($cand);
+    next unless defined $method && ('read' eq $role) == ('GET' eq $method);
+    $seen->{$role} = $cand;
+    return $seen if $seen->{read} && $seen->{write};
   }
   return undef;
-}
-
-
-# #OTHER: an operation of another entity, one that every feature of the case
-# acts on. In a case with a cache, the write of the pair drops nothing of it.
-sub usable_other {
-  my ($pair, $acts, $cached) = @_;
-  my ($other) = usable_ops(1, $acts, sub {
-    my ($cand, $path) = @_;
-    return $cand->{accessor} ne $pair->{read}{accessor}
-      && !($cached && drops($pair->{write}{path}, $path));
-  });
-  return $other;
 }
 
 
@@ -425,12 +393,11 @@ sub action_of {
 
 
 # #ACTION and #ACTNAME: an operation with an action every endpoint carrying it
-# needs a field for. An operation's only endpoint is taken without that check.
+# needs a field for, read from the config rather than driven.
 sub usable_action {
   my $probe = build_client({});
   for my $cand (candidates($probe)) {
     my @points = points_of($probe, $cand);
-    next if 2 > @points;
     for my $point (@points) {
       my ($name) = action_of($point);
       next unless defined $name && !ref $name && length $name;
@@ -480,16 +447,6 @@ sub sinks {
 }
 
 
-# The cases of `paging` name the page and the cursor in their usual way and start
-# at page 1. A model or a project can name them otherwise, so the options do.
-sub from_page_one {
-  my ($features) = @_;
-  return $features unless ref $features eq 'ARRAY';
-  my %usual = (start => 1, param => { page => 'page', cursor => 'cursor' });
-  return [ map { ref $_ eq 'HASH' && 'paging' eq ($_->{name} // '') ? { %usual, %$_ } : $_ } @$features ];
-}
-
-
 # A `refused` case builds no client: construction fails, naming the text.
 sub refusal {
   my ($kase, $label) = @_;
@@ -535,7 +492,7 @@ sub signing_scheme {
 
 
 # The other scheme tokens: the first declared scheme of the kind that a set
-# sends alone, read from the sets, where a scheme that refreshes its token has its
+# sends alone, read from the sets, where a scheme that buys its token has its
 # own kind.
 my @KIND_TOKENS = (['#APIKEY', 'apikey'], ['#BEARER', 'bearer'], ['#BASIC', 'basic'],
   ['#CLIENT', 'client'], ['#REFRESH', 'refresh']);
@@ -961,8 +918,8 @@ sub run_case {
   my $options = { %{ $kase->{options} || {} } };
   place($options, path_of('system.fetch'), exchange_fetch($kase->{exchange}{res}, $xsent, $xgot))
     if Voxgig::Struct::ismap($kase->{exchange});
-  my $client = build_client({ %$kase, options => $options,
-    feature => from_page_one(sinks($kase->{feature}, $sunk)) }, $sent, \@at, $got);
+  my $client = build_client({ %$kase, options => $options, feature => sinks($kase->{feature}, $sunk) },
+    $sent, \@at, $got);
   my $schemes = declared_schemes($client);
 
   # A case-level ctrl is one control object every step shares.
@@ -1035,6 +992,10 @@ sub acts_on {
 # the parts of a page where the cases of `paging` script them.
 sub pages_by_number {
   my ($client, $op) = @_;
+  my $options = ProjectNameConfig::make_config()->{feature}{paging}{options} || {};
+  my $param = $options->{param} || {};
+  my $page = $param->{page} || 'page';
+  my $cursor = $param->{cursor} || 'cursor';
   for my $point (points_of($client, $op)) {
     my $form = ($point->{transform} || {})->{page} || {};
     my %at = map { my $at = $form->{$_} // ''; $at =~ s/`//g; ($_ => $at) } qw(cursor next more);
@@ -1042,7 +1003,7 @@ sub pages_by_number {
     my %body = map { $_ => 1 } @{ $point->{fields} || [] };
     return 0 unless 'graphql' ne ($point->{kind} // '') && '' eq $at{cursor}
       && $at{next} =~ /\A(?:body\.next)?\z/ && $at{more} =~ /\A(?:body\.has_more)?\z/
-      && !$body{page} && !$body{cursor} && ($query{page} || !$query{cursor});
+      && !$body{$page} && !$body{$cursor} && ($query{$page} || !$query{$cursor});
   }
   return 1;
 }
@@ -1133,9 +1094,9 @@ sub inert {
 }
 
 
-# The slot the corpus drives: the first read slot, by entity then slot name,
-# that its entity can also write, neither way needing an argument outside its
-# path. `#SLOT1` names it, and `#MEDIA` is the media type its read declares.
+# A binary slot the corpus can drive: the first read slot, by entity then
+# slot name, whose entity can also write one. `#SLOT1` names it, and `#MEDIA`
+# is the media type its read declares.
 sub slot_for {
   my ($client) = @_;
   my $entities = ProjectNameConfig::make_config()->{entity} || {};
@@ -1158,32 +1119,19 @@ sub slot_for {
     my $ops = $entities->{$entity}{op} || {};
     my $points = sub { my $op = $ops->{ $_[0] }; return @{ (ref $op eq 'HASH' ? $op->{points} : undef) || [] } };
     my @reads = grep { $binary->($_->{response}) } $points->('load');
-    my @writes = grep { $binary->($_->{body}) } map { $points->($_) } qw(update patch create);
-    my %slots = map { $slot_of->($_) => 1 } @reads;
-    for my $slot (sort keys %slots) {
-      my @read = grep { $slot eq $slot_of->($_) } @reads;
-      my @write = grep { $slot eq $slot_of->($_) } @writes;
-      my $params = path_params(@read, @write);
-      next unless @write && defined $params;
-      return { accessor => $accessor{$entity}, slot => $slot,
-        media => '' . ($read[0]{response}{media} // ''), params => $params };
+    my %writes = map { $slot_of->($_) => 1 }
+      grep { $binary->($_->{body}) } map { $points->($_) } qw(update patch create);
+    my ($read) = grep { $writes{ $slot_of->($_) } }
+      sort { $slot_of->($a) cmp $slot_of->($b) } @reads;
+    next unless defined $read;
+    my %params;
+    for my $part (@{ $read->{parts} || [] }) {
+      $params{$1} = 'p1' if defined $part && "$part" =~ /\A\{(.+)\}\z/;
     }
+    return { accessor => $accessor{$entity}, slot => $slot_of->($read),
+      media => '' . ($read->{response}{media} // ''), params => \%params };
   }
   return undef;
-}
-
-
-# A value for each parameter in the paths of some endpoints; undef where one of
-# them needs an argument besides, which no case gives.
-sub path_params {
-  my %params;
-  for my $pt (@_) {
-    my %names = map { defined $_ && "$_" =~ /\A\{(.+)\}\z/ ? ($1 => 'p1') : () } @{ $pt->{parts} || [] };
-    my $exist = ref $pt->{select} eq 'HASH' ? $pt->{select}{exist} : undef;
-    return undef if grep { !exists $names{$_} } @{ $exist || [] };
-    %params = (%params, %names);
-  }
-  return \%params;
 }
 
 
@@ -1345,7 +1293,8 @@ sub run_binary_section {
 }
 
 
-my %pairs;
+my $pair = usable_pair();
+my $item = $pair ? usable_item($pair->{read}{accessor}) : undef;
 my $action = usable_action();
 my $alt = usable_alt();
 
@@ -1389,7 +1338,8 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
     next;
   }
 
-  my %by_key = map { $_->{key} => $_ } map { $_ ? $_->[0] : () } $action, $alt;
+  my %by_key = map { $_->{key} => $_ } ($pair ? values %$pair : ()), ($item ? $item : ()),
+    map { $_ ? $_->[0] : () } $action, $alt;
 
   my $probe = build_client({});
   my $ran = 0;
@@ -1400,8 +1350,7 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
       next;
     }
     my $need = tokens_used($raw);
-    my @features = ($name, features_of($raw));
-    my @acting = acting_ops(@features);
+    my @acting = acting_ops($name, features_of($raw));
     $by_key{ $_->{key} } = $_ for @acting;
     if ($need > scalar(@acting)) {
       diag(sprintf('skip "%s": needs %d operation(s) its features act on, this SDK offers %d',
@@ -1409,21 +1358,13 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
       next;
     }
 
-    my $cached = (grep { 'cache' eq $_ } @features) ? 1 : 0;
-    my ($pair, $item, $other);
-    my @roles = Voxgig::Struct::stringify($raw) =~ /#(READ|WRITE|ITEM|OTHER)\b/g;
-    if (@roles) {
-      $pairs{$cached} = usable_pair($cached) unless exists $pairs{$cached};
-      $pair = $pairs{$cached};
-      unless ($pair) {
-        diag(sprintf('skip "%s": needs a read and a write of one entity%s, this SDK offers none',
-          $raw->{name} // '', $cached ? ' that drops it from a cache' : ''));
-        next;
-      }
-      $item = $pair->{item};
-      $other = usable_other($pair, acts_on(@features), $cached) if grep { 'OTHER' eq $_ } @roles;
-      $by_key{ $_->{key} } = $_ for grep { $_ } values %$pair, $other;
+    my $paired = Voxgig::Struct::stringify($raw) =~ /#(READ|WRITE|ITEM|OTHER)\b/;
+    if ($paired && !$pair) {
+      diag(sprintf('skip "%s": needs a read and a write of one entity, this SDK offers none',
+        $raw->{name} // ''));
+      next;
     }
+    my ($other) = $pair ? grep { $_->{accessor} ne $pair->{read}{accessor} } @acting : ();
     my $schemes = scheme_tokens($probe, $raw->{format});
     my ($lacking) = grep {
       my ($tok, $found) = @$_;
@@ -1457,7 +1398,7 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
     for my $i (0 .. $need - 1) {
       $tokens{ '#OP' . ($i + 1) } = $acting[$i]{key};
     }
-    if ($pair) {
+    if ($paired) {
       $tokens{'#READ'} = $pair->{read}{key};
       $tokens{'#WRITE'} = $pair->{write}{key};
       $tokens{'#ITEM'} = $item->{key} if $item;

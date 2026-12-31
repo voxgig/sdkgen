@@ -282,7 +282,7 @@ Spec* prepare_auth_util(Context* ctx, PNError** err) {
     char* cred = signs ? NULL : credential(ctx, scheme);
     if (NULL == cred) {
       lacking[nlacking++] = scheme;
-      // A token is refreshed by the secrets feature where the caller holds none.
+      // A token is bought by the secrets feature where the caller holds none.
       const char* needs = signs ? "hmac" : 0 == strcmp("secrets", text(scheme, "feature")) ? "secrets" : NULL;
       if (NULL == feature) feature = needs;
       continue;

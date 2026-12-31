@@ -486,7 +486,7 @@ function authSet(ctx, cleanctx, config, given, opts, cfgopts, sdkname) {
 
 
 // A scheme has what it sends with: every slot's credential, or for a kind
-// that refreshes its token, the token or what refreshes it.
+// that buys its token, the token or what buys one.
 /**
  * @param {any} scheme
  * @param {(id: string) => boolean} value

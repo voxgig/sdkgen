@@ -12,7 +12,6 @@ import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.utility.OpKey;
-import JAVAPACKAGE.utility.Origin;
 import JAVAPACKAGE.utility.struct.Struct;
 
 // Cost tracking and spend budget. Uses BOTH seams, which is the point of
@@ -135,8 +134,7 @@ public class CostFeature extends BaseFeature {
 
     final Utility.FetcherFn inner = ctx.utility.fetcher;
 
-    ctx.utility.fetcher = (ctx2, url, fetchdef) -> null != Origin.bareOf(ctx2, url, fetchdef)
-        ? inner.fetch(ctx2, url, fetchdef) : charge(ctx2, url, fetchdef, inner);
+    ctx.utility.fetcher = (ctx2, url, fetchdef) -> charge(ctx2, url, fetchdef, inner);
   }
 
   // The budget gate. Runs before endpoint resolution, so a refused call
@@ -216,7 +214,7 @@ public class CostFeature extends BaseFeature {
     synchronized (this.lock) {
       if (!pending.closed) {
         pending.open--;
-        tally(ctx, pending, res, url);
+        tally(ctx, pending, res);
       }
     }
 
@@ -233,9 +231,9 @@ public class CostFeature extends BaseFeature {
 
   // Adds one attempt, priced by its answer where one was read; runs under the
   // lock.
-  private void tally(Context ctx, CostPending pending, Object res, String url) {
+  private void tally(Context ctx, CostPending pending, Object res) {
     double[] priced = new double[1];
-    String source = price(ctx, res, url, priced);
+    String source = price(ctx, res, priced);
 
     pending.attempts++;
 
@@ -294,7 +292,7 @@ public class CostFeature extends BaseFeature {
       // other did.
       String source = pending.source;
       for (; 0 < pending.open; pending.open--) {
-        tally(ctx, pending, null, null);
+        tally(ctx, pending, null);
       }
       if (!"none".equals(source)) {
         pending.source = source;
@@ -400,17 +398,12 @@ public class CostFeature extends BaseFeature {
     }
   }
 
-  // Price one attempt: a header figure the API reported, else the rate table,
-  // else the flat unit. A redirect can leave the answer with another origin;
-  // one with no origin, which a transport given relative URLs reports, is the
-  // API's. The amount is returned through `out[0]`, the source by return value.
-  private String price(Context ctx, Object res, String url, double[] out) {
+  // Price one attempt: a reported header figure, else the rate table, else
+  // the flat unit. The amount is returned through `out[0]`, the source by
+  // return value.
+  private String price(Context ctx, Object res, double[] out) {
     String header = FeatureOptions.foptStr(this.options, "header", "");
-    Object landed = res instanceof Map ? ((Map<String, Object>) res).get("url") : null;
-    String answered = landed instanceof String && !"".equals(landed) ? (String) landed : url;
-    boolean foreign = null != answered && !"".equals(Origin.originOf(answered))
-        && !Origin.apiOrigin(ctx, answered);
-    if (!"".equals(header) && !foreign) {
+    if (!"".equals(header)) {
       String raw = FeatureOptions.fresHeader(res, header);
       Double n = num(raw);
       if (n != null) {

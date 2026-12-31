@@ -3,7 +3,7 @@
 from __future__ import annotations
 import json
 import math
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Iterable, Iterator
 from decimal import Decimal
 from numbers import Number, Rational, Real
 from typing import Any, TypeGuard
@@ -332,24 +332,6 @@ def item_text(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), ensure_ascii=False, default=str)
 
 
-# A value as the pairs that brackets send: a map's under each name, a list's
-# under [] where every item is plain, else under its position. A None sends
-# nothing, and a list or a map that whole names stays one value.
-def deep_pairs(name: str, value: Any, whole: Callable[[Any], bool] = lambda _value: False) -> list[tuple[str, Any]]:
-    def holds(item: Any) -> bool:
-        return isinstance(item, (dict, list)) and not whole(item)
-
-    if value is None:
-        return []
-    if not holds(value):
-        return [(name, value)]
-    if isinstance(value, dict):
-        return [pair for key, item in value.items() for pair in deep_pairs(name + "[" + str(key) + "]", item, whole)]
-    nested = any(map(holds, value))
-    return [pair for at, item in enumerate(value)
-            for pair in deep_pairs(name + "[" + (str(at) if nested else "") + "]", item, whole)]
-
-
 # The values a form or multipart body carries, in wire order: the fields the
 # model declares, in its order, then any other key of the data, in code point
 # order. A list repeats its field per item, or is one value joined by the
@@ -373,12 +355,9 @@ def body_items(body: Any, data: Any, lifted: Any) -> list[dict[str, Any]]:
         field = next((f for f in fields if f["name"] == name), {"name": name})
         value = lifted[name] if name in lifted else plain.get(name)
         file = field.get("binary") is True
-        if "deepObject" == field.get("style"):
-            items += [{"name": key, "field": field, "value": item, "binary": file}
-                      for key, item in deep_pairs(name, value)]
-        elif value is None:
+        if value is None:
             continue
-        elif isinstance(value, (list, tuple)):
+        if isinstance(value, (list, tuple)):
             present = [item for item in value if item is not None]
             if not file and isinstance(field.get("join"), str):
                 items.append({"name": name, "field": field, "binary": file,

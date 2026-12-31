@@ -426,20 +426,6 @@ function unreadableBody(ctx: Context, res: Unreadable): Error {
 }
 
 
-// What an answer that carries no file says of it: the start of a text body,
-// and none of any other.
-async function answerDetail(ctx: Context, response: any): Promise<string> {
-  const type = headerValue(response.headers, 'content-type')
-  const quoted = !isBinaryResponse(undefined, type)
-  const text = quoted ? await boundedText(response, ERROR_BODY_MAX) : ''
-  if (!quoted) {
-    await cancelBody(response)
-  }
-  return 'HTTP ' + response.status + ', content-type ' + (type || 'none') +
-    ('' === text.trim() ? '' : ', body: ' + preview(ctx, text))
-}
-
-
 // What reading a body raised, as a call reports it.
 function bodyError(ctx: Context, res: Unreadable, err: any): Error {
   if ('SyntaxError' === err?.name) {
@@ -468,7 +454,6 @@ function copyValue(val: any): any {
 
 
 export {
-  answerDetail,
   bodyError,
   cancel,
   copyValue,

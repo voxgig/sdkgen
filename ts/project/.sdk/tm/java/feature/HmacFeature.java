@@ -24,7 +24,6 @@ import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.utility.Option;
-import JAVAPACKAGE.utility.Origin;
 import JAVAPACKAGE.utility.struct.Struct;
 
 // Each attempt that reaches the base transport is signed afresh, with a new
@@ -78,9 +77,6 @@ public class HmacFeature extends BaseFeature {
   }
 
   private Map<String, Object> sign(Context ctx, String url, Map<String, Object> fetchdef) {
-    if (null != Origin.bareOf(ctx, url, fetchdef)) {
-      return fetchdef;
-    }
     Map<String, Object> fmt = this.format;
     boolean testmode = Boolean.TRUE.equals(Option.option(ctx, Option.DERIVED.testmode));
     Map<String, Object> scheme = signingScheme(ctx);

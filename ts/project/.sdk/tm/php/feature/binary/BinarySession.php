@@ -10,7 +10,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/../../utility/Binary.php';
 require_once __DIR__ . '/../../utility/Media.php';
 require_once __DIR__ . '/../../utility/Transfer.php';
-require_once __DIR__ . '/../../utility/Origin.php';
+require_once __DIR__ . '/../../utility/Option.php';
 require_once __DIR__ . '/../../utility/Fetcher.php';
 
 // An upload session's driver: send(), token() and resume() of a session
@@ -77,25 +77,19 @@ class ProjectNameBinarySessions
         return $entity->get_client()->get_root_ctx();
     }
 
-    // The URL is on an origin the entity's operations go to: the client's base, or
-    // a server one of them declares.
-    private static function ownOrigin(ProjectNameContext $ctx, string $entity, string $url): bool
+    private static function apiOrigin(ProjectNameContext $ctx): ?array
     {
-        $origins = [];
-        foreach ($ctx->config['entity'][$entity]['op'] ?? [] as $op) {
-            foreach ($op['points'] ?? [] as $point) {
-                foreach ($point['servers'] ?? [] as $server) {
-                    $origins[] = ProjectNameOrigin::serverUrl($ctx, $server)['url'];
-                }
-            }
+        $base = ProjectNameOption::option($ctx, ProjectNameOption::entry('base'));
+        if (!is_string($base) || '' === (string)parse_url($base, PHP_URL_HOST)) {
+            return null;
         }
-        return ProjectNameOrigin::apiOrigin($ctx, $url, ['origins' => $origins]);
+        return ProjectNameTransfer::origin($base);
     }
 
     // The API's own origin, or a host the hosts option names.
-    private static function reachable(ProjectNameContext $ctx, bool $own, string $url): bool
+    private static function reachable(ProjectNameContext $ctx, ?array $origin, string $url): bool
     {
-        if ($own) {
+        if (null !== $origin && ProjectNameTransfer::origin($url) === $origin) {
             return true;
         }
         $hosts = ProjectNameTransfer::hosts($ctx);
@@ -230,7 +224,7 @@ class ProjectNameBinarySessions
             if (isset($parts['user']) || isset($parts['pass'])) {
                 throw $invalid('holds a session URL with credentials in it');
             }
-            if (!self::reachable($ctx, self::ownOrigin($ctx, $entity->get_name(), $url), $url)) {
+            if (!self::reachable($ctx, self::apiOrigin($ctx), $url)) {
                 throw $invalid('holds a session URL on an origin this client does not reach');
             }
         }
@@ -244,7 +238,7 @@ class ProjectNameBinarySessions
         $state['size'] = $size;
         $state['sha256'] = $sha;
         $state['location'] = $url;
-        $state['origin'] = null === $url ? null : ProjectNameTransfer::origin($url);
+        $state['origin'] = self::apiOrigin($ctx);
         $state['resumed'] = true;
         return $fresh;
     }
@@ -486,8 +480,7 @@ class ProjectNameBinarySessions
     private function origins(ProjectNameContext $ctx, \ArrayObject $state): void
     {
         $location = $state['location'] ?? null;
-        if (null === $location || self::reachable($ctx,
-            ProjectNameTransfer::origin($location) === ($state['origin'] ?? null), $location)) {
+        if (null === $location || self::reachable($ctx, $state['origin'] ?? null, $location)) {
             return;
         }
         throw $ctx->make_error('binary_redirect_refused', 'The upload session is on another origin, which no ' .

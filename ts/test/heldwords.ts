@@ -13,29 +13,20 @@ const LEFT_OUT_LINES = [
   'binary: session skipped, this SDK declares no upload session',
   'binary: hardening skipped, this SDK declares no binary slot, only upload sessions',
   'binary: transport skipped, this SDK declares no binary slot, only upload sessions',
-  'binary: indirect skipped, this SDK declares no slot that a link moves',
-  'binary: indirect skipped, this SDK does not have the indirect plugin active',
-  'binary: link skipped, this SDK does not have the indirect plugin active',
   'binary: origins skipped, this SDK declares no binary slot',
   'binary: origins has no read slot to follow',
   'binary: origins has no write slot to refuse',
   'clean: capability skipped, this SDK declares no binary slot',
-  'clean: link skipped, no answer of this SDK hands out a link to a file',
 ]
 
 // The line for an endpoint that a call reaches only by giving a header of its transfer.
 const LEFT_OUT_ENDPOINT = new RegExp('^(binary|codec): \\w+\\.\\w+(:\\S+)? left out, its endpoint requires ' +
   '(accept-encoding|content-length|if-match|if-none-match|if-range|range)$', 'i')
 
-// The line for coded points of which the codec suite drives none.
-const LEFT_OUT_UNDRIVEN = new RegExp('^codec: skipped, the suite sends what a write sends and reads what a ' +
-  'load reads, so it drives none of \\w+\\.\\w+(:[^\\s,]+)?(, \\w+\\.\\w+(:[^\\s,]+)?)*$')
-
 // The lines a suite prints that say how much it ran, and one per case.
 const TALLY_LINES = [
   /^(binary|codec|clean): ([a-z]+ ){0,2}ran \d+ case\(s\), \d+ failed$/,
-  /^clean: ((content|response|answer|link|capability) )?swept \d+ surface\(s\), \d+ leak\(s\)(: no transport follows a redirect here)?$/,
-  /^clean: capability left \d+ value\(s\) with the client, hid plain words in \d+ call\(s\)$/,
+  /^clean: ((content|response|capability) )?swept \d+ surface\(s\), \d+ leak\(s\)(: no transport follows a redirect here)?$/,
   /^clean: \d+ other credential record\(s\) carried a canary(: \S.*)?$/,
   /^binary: origins refused \d+ redirect\(s\), followed \d+, leaked \d+ credential\(s\)$/,
   /^(binary|codec|clean): (ok|FAILED) \S.*$/,
@@ -143,8 +134,6 @@ const platformLine = (target: string, line: string) =>
     ('string' === typeof p.line ? p.line === line : p.line.test(line)))
 
 
-const TERMINAL_CODES = /\x1b(\[[0-9;]*m|\([0B])/g
-
 // The suite lines of a run, and those of them that are neither a tally, the
 // reference's words, nor a platform line of `target`.
 function heldLines(target: string, out: string): { lines: string[], strange: string[] } {
@@ -152,14 +141,14 @@ function heldLines(target: string, out: string): { lines: string[], strange: str
   const strange: string[] = []
   let pending = false
   for (const raw of out.split(/\r?\n/)) {
-    const line = raw.replace(TERMINAL_CODES, '').trim().replace(/^#\s*/, '')
+    const line = raw.trim().replace(/^#\s*/, '')
     // busted names a pending test on the line after its location.
     const named = pending
     pending = /^Pending (->|→) \S+ @ \d+$/.test(line)
     if (named || !/^(binary|codec|clean): /.test(line)) continue
     lines.push(line)
     if (TALLY_LINES.some((re) => re.test(line)) || LEFT_OUT_LINES.includes(line) ||
-      LEFT_OUT_ENDPOINT.test(line) || LEFT_OUT_UNDRIVEN.test(line) || platformLine(target, line)) continue
+      LEFT_OUT_ENDPOINT.test(line) || platformLine(target, line)) continue
     strange.push(line)
   }
   return { lines, strange }
@@ -171,7 +160,6 @@ export type { PlatformLine }
 export {
   LEFT_OUT_LINES,
   LEFT_OUT_ENDPOINT,
-  LEFT_OUT_UNDRIVEN,
   TALLY_LINES,
   PLATFORM_LINES,
   platformLine,

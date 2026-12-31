@@ -37,24 +37,6 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     ProjectNameUtilities.plain(ctx.reqdata.except("$body", "$action").merge(sent), true)
   end
 
-  # Merges what a call gives into a stored record. A list takes the stored one's
-  # place, where struct's merge joins the two item by item.
-  def self.take_over(held, given)
-    clear_lists(held, given)
-    ProjectNameStruct.merge([held, given])
-  end
-
-  def self.clear_lists(held, given)
-    given.each do |key, val|
-      had = held[key]
-      if val.is_a?(Array) && had.is_a?(Array)
-        held[key] = []
-      elsif val.is_a?(Hash) && had.is_a?(Hash)
-        clear_lists(had, val)
-      end
-    end
-  end
-
   # The entity's declared identity field (`entity.id.field`), where it names
   # one other than the `id` every record already carries.
   def self.declared_id_field(config, entity_name)
@@ -135,8 +117,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
 
     test_self = self
 
-    # Answers nil where it needs the request's body and was not given it.
-    answer = ->(fctx, _fetchdef, data) {
+    answer = ->(fctx, _fullurl, _fetchdef) {
       # Shape the mock payload the way the real API would, so the op's
       # response transform recovers the entity from it. A point carrying
       # transform.res of `body.item` describes an API that answers
@@ -181,7 +162,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
 
       slotkind = ProjectNameTestFeature.slot_kind(fctx.config, op.entity, fctx.point, op.name)
       if slotkind == "read" || slotkind == "write"
-        return test_self.slot_answer(fctx, op, entmap, _fetchdef, slotkind, respond, data)
+        return test_self.slot_answer(fctx, op, entmap, _fetchdef, slotkind, respond)
       end
 
       if op.name == "load"
@@ -206,13 +187,12 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         ent = ProjectNameStruct.getelem(found, 0)
         # update miss: 404, never another record
         return respond.call(404, nil, { "statusText" => "Not found" }) unless ent
-        return nil if slotkind == "parts" && data.nil?
         if ent.is_a?(Hash) && fctx.reqdata.is_a?(Hash)
-          ProjectNameTestFeature.take_over(ent, ProjectNameTestFeature.record(fctx))
+          ProjectNameStruct.merge([ent, ProjectNameTestFeature.record(fctx)])
         end
         ProjectNameStruct.delprop(ent, "$KEY")
         out = ProjectNameStruct.clone(ent)
-        test_self.parts_answer(fctx, op.entity, ProjectNameStruct.getprop(ent, "id"), _fetchdef, data) if slotkind == "parts"
+        test_self.parts_answer(fctx, op.entity, ProjectNameStruct.getprop(ent, "id"), _fetchdef) if slotkind == "parts"
         respond.call(200, out, nil)
 
       elsif op.name == "remove"
@@ -228,7 +208,6 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         respond.call(200, nil, nil)
 
       elsif op.name == "create"
-        return nil if slotkind == "parts" && data.nil?
         test_self.build_args(fctx, op, fctx.reqdata)
         id = ProjectNameUtilities.sent_form(ProjectNameUtilities.param_value(fctx, fctx.point, "id"))
         id ||= "%04x%04x%04x%04x" % [rand(0x10000), rand(0x10000), rand(0x10000), rand(0x10000)]
@@ -236,7 +215,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         ent = ProjectNameStruct.clone(ProjectNameTestFeature.record(fctx))
         if ent.is_a?(Hash)
           held = ProjectNameTestFeature.action_of(fctx.point) && ProjectNameStruct.getprop(entmap, id)
-          ent = ProjectNameTestFeature.take_over(held, ent) if held.is_a?(Hash)
+          ent = ProjectNameStruct.merge([held, ent]) if held.is_a?(Hash)
           ent["id"] = id
           ProjectNameTestFeature.own_id_fields(fctx.config, op.entity).each do |id_field|
             ent[id_field] = id if ent[id_field].nil?
@@ -244,7 +223,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
           ProjectNameStruct.setprop(entmap, id, ent)
           ProjectNameStruct.delprop(ent, "$KEY")
           out = ProjectNameStruct.clone(ent)
-          test_self.parts_answer(fctx, op.entity, id, _fetchdef, data) if slotkind == "parts"
+          test_self.parts_answer(fctx, op.entity, id, _fetchdef) if slotkind == "parts"
           return respond.call(200, out, nil)
         end
         respond.call(200, ent, nil)
@@ -254,14 +233,8 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
       end
     }
 
-    test_fetcher = ->(fctx, _fullurl, fetchdef) {
-      out = @mock_lock.synchronize { answer.call(fctx, fetchdef, nil) }
-      next out unless out.nil?
-      # A body is read only for a record that is there, and outside the lock,
-      # as its source can make a request of its own; the answer then looks the
-      # record up again.
-      data = ProjectNameTestFeature.body_bytes(fetchdef.is_a?(Hash) ? fetchdef["body"] : nil)
-      @mock_lock.synchronize { answer.call(fctx, fetchdef, data) }
+    test_fetcher = ->(fctx, fullurl, fetchdef) {
+      @mock_lock.synchronize { answer.call(fctx, fullurl, fetchdef) }
     }
 
     # Optional network behaviour simulation over the mock transport. Enable
@@ -445,7 +418,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     ent
   end
 
-  def slot_answer(ctx, op, entmap, fetchdef, way, respond, data)
+  def slot_answer(ctx, op, entmap, fetchdef, way, respond)
     ent = slot_record(ctx, op, entmap)
     return respond.call(404, nil, { "statusText" => "Not found" }) unless ent.is_a?(Hash)
     slot = (ProjectNameStruct.getpath(ctx.point, "select.$action") || "").to_s
@@ -455,7 +428,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     tagged(stored) unless stored.nil?
 
     if way == "write"
-      return nil if data.nil?
+      data = ProjectNameTestFeature.body_bytes(fetchdef.is_a?(Hash) ? fetchdef["body"] : nil)
       unless ProjectNameTestFeature.precondition(stored, headers, false).nil?
         return respond.call(412, nil, { "statusText" => "Precondition Failed" })
       end
@@ -498,13 +471,14 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
 
   # A multipart write fills a slot per binary field, named for the field; a
   # list field keeps its last part.
-  def parts_answer(ctx, entity, id, fetchdef, data)
+  def parts_answer(ctx, entity, id, fetchdef)
     fields = ProjectNameStruct.getpath(ctx.point, "body.fields")
     binary = (fields.is_a?(Array) ? fields : []).select { |f| f.is_a?(Hash) && f["binary"] == true }.map { |f| f["name"] }
     headers = fetchdef.is_a?(Hash) ? fetchdef["headers"] : {}
     type = ProjectNameTestFeature.header(headers, "content-type")
     boundary = type[/boundary=(?:"([^"]+)"|([^;\s]+))/i, 1] || type[/boundary=(?:"([^"]+)"|([^;\s]+))/i, 2]
     return if boundary.nil?
+    data = ProjectNameTestFeature.body_bytes(fetchdef["body"])
     delim = "--#{boundary}".b
     data.split(delim)[1..].to_a.each do |chunk|
       break if chunk.start_with?("--")

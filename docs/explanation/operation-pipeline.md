@@ -30,16 +30,8 @@ returned to the caller (the exact shape is language-idiomatic — a tuple
 in Python, a second return value in Go/Ruby/Lua, an exception elsewhere).
 A failed operation fires **`PreUnexpected`** once. **`PreDone`** still runs
 when a hook refuses the call, a step fails or a hook throws, last, as a
-`finally` does. The [hooks reference](../reference/hooks.md) lists what each
-stage can read.
-
-One run can send more than one request. `retry` sends one again beneath the
-pipeline, and a download with the `resume` plugin asks for the rest of its
-file. In `ts` and `js`, a file
-[behind a link](../reference/features.md#files-behind-a-link) is a second
-request of the run that asked for the link: it goes out once that answer has
-been read, between `PreResponse` and `PreResult`, so the last two stages see
-the finished transfer.
+`finally` does. The [hooks reference](../reference/hooks.md) lists what
+each stage can read.
 
 A caller can cancel an operation through its control's `signal`, in the
 idiom of each target: an `AbortSignal` in `ts` and `js`, a
@@ -78,23 +70,6 @@ account in the `params` option reaches `/accounts/{accountId}/items`
 rather than a shorter route the model declares after it, and a list that
 names `seat_id` reaches `/seats/{seat_id}/users` rather than a route
 that every call satisfies.
-
-A `load`, `list`, or `remove` can satisfy two endpoints of which one requires
-all that the other does and more. If the call's own argument gives the rest, and
-the endpoint with fewer fields declares no parameter of those names, the call
-takes the one that requires more, even where its path holds fewer parameters. So
-`remove({ id: 'p1' })` reaches `/payments/{id}`, and
-`remove({ id: 'p1', type: 'invoice' })` reaches `/reconcile?id=p1&type=invoice`,
-the only one of the two that takes a `type`.
-
-The same holds where the other endpoint asks for the record's identity under the
-name of its field. A record that keeps its identity in `sku` can be named by `id` or
-by `sku`, so either reaches `/inventories/{sku}`. If the operation also has an
-endpoint `/inventory` that requires a `sku` in its query, `load({ sku: 'A1' })`
-reaches `/inventory?sku=A1`, and `load({ id: 'A1' })` reaches `/inventories/A1`. A
-`create`, `update`, or `patch` follows this rule only where the model lists the
-fields of the endpoint's body and the argument is none of them, since its other
-arguments are the record's.
 
 A call without `$action` that satisfies no endpoint takes the entity's
 own endpoint among those it can fill; when none can be filled, it fails
@@ -141,11 +116,8 @@ a `list` fails instead, since a stream is no list of records. A call reaches
 the result through its control's `explain` record (`explain.result`), and
 a failed call through the error's `result`. Both are cleaned copies:
 cleaning masks a credential in the text and describes a body of bytes
-rather than copying it. In `ts` and `js` it also masks the fields that a
-[sensitive name](./secret-redaction.md#two-layers) covers in the text, and the
-links to a file that the model says the answer hands out, as it does in `body`,
-and leaves the rest of the text verbatim. A transport that offers no text, such
-as the `test` feature's mock, leaves `text` unset in every target. A raw text
+rather than copying it. A transport that offers no text, such as the
+`test` feature's mock, leaves `text` unset in every target. A raw text
 endpoint is the one exception: its codec reads the body itself, so even
 in test mode its `text` is the text it keeps under `$body`.
 
@@ -213,7 +185,7 @@ ending: the `hmac` feature writes the signature on each attempt, after the
 auth step, so that step places nothing and decides nothing. Where the scheme
 signs and the feature is off, the request goes unsigned and the message ends
 `the hmac feature is not active`, and a scheme whose token the `secrets`
-feature refreshes, with the feature off and no token set, names that feature in
+feature buys, with the feature off and no token set, names that feature in
 the same way. The auth step leaves no mark for a client whose `secrets` or
 `station` feature is active either: each places the credential after the
 auth step, `secrets` at the transport in most targets and `station` in its

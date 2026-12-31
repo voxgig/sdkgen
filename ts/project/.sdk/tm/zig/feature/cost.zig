@@ -29,7 +29,6 @@ const h = @import("../core/helpers.zig");
 const err = @import("../core/error.zig");
 const types = @import("../core/types.zig");
 const sup = @import("support.zig");
-const origin = @import("../utility/origin.zig");
 
 const Value = h.Value;
 const Context = types.Context;
@@ -220,8 +219,6 @@ const WrapCtx = struct {
 
 fn wrapCall(p: *anyopaque, ctx: *Context, url: []const u8, fetchdef: Value) err.E!Value {
     const w: *WrapCtx = @ptrCast(@alignCast(p));
-    // A request to another origin is not the API's to charge.
-    if (null != origin.bare_of(ctx, url, fetchdef)) return w.inner.invoke(ctx, url, fetchdef);
     return charge(w.track, w.options, ctx, url, fetchdef, w.inner);
 }
 
@@ -263,7 +260,7 @@ fn charge(track: *CostTrack, options: Value, ctx: *Context, url: []const u8, fet
         fail_err = e;
     }
 
-    const priced = price(options, ctx, if (failed) h.vnull() else res, url);
+    const priced = price(options, ctx, if (failed) h.vnull() else res);
 
     const pending = pending_for(ctx);
 
@@ -306,15 +303,11 @@ const Priced = struct {
     source: []const u8,
 };
 
-// Price one attempt: a header figure the API reported, else the rate table,
-// else the flat unit. A redirect can leave the answer with another origin; one
-// with no origin, which a transport given relative URLs reports, is the API's.
-fn price(options: Value, ctx: *Context, res: Value, url: []const u8) Priced {
-    const named = h.get_str(res, "url") orelse "";
-    const answered = if (0 < named.len) named else url;
-    const foreign = 0 < origin.origin_of(answered).len and !origin.api_origin(ctx, answered, h.vnull());
+// Price one attempt: a reported header figure, else the rate table, else the
+// flat unit.
+fn price(options: Value, ctx: *Context, res: Value) Priced {
     const header = sup.fopt_str(options, "header", "");
-    if (header.len != 0 and !foreign) {
+    if (header.len != 0) {
         if (header_num(res, header)) |v| {
             return .{ .amount = v * per_unit(options), .source = "header" };
         }

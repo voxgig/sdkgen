@@ -6,31 +6,14 @@ open Sdk_helpers
 open Sdk_media
 open Sdk_graphql
 
-(* An operation that declares servers goes to the first, unless the caller
- * gave a base; any other goes to the client's base. *)
-let spec_base (ctx : ctx) : (string, sdk_error) Stdlib.result =
-  match getp ctx.c_point "servers", getp (Sdk_option.option ctx Sdk_option.derived_server) "base" with
-  | List { contents = first :: _ }, Bool false ->
-    (match Sdk_origin.server_url ctx first with
-     | (url, []) -> Ok url
-     | (_, name :: _) ->
-       Error (ctx_make_error ctx "server_var_required"
-         ("The server variable '" ^ name ^ "' is required: operation \"" ^ ctx.c_op.op_name ^
-          "\" is sent to " ^ Sdk_origin.declared_url first ^
-          ", which has no default for it. Pass it in the SDK option " ^
-          Sdk_option.path "server.variable" ^ ".")))
-  | _ -> Ok (Sdk_origin.client_base ctx)
-
 let make_spec_util (ctx : ctx) : (spec option * sdk_error option) =
   match Hashtbl.find_opt ctx.c_out "spec" with
   | Some (OErr e) -> (None, Some e)
   | Some (OSpec s) -> ctx.c_spec <- Some s; (Some s, None)
   | _ ->
-    match spec_base ctx with
-    | Error err -> (None, Some err)
-    | Ok base ->
     let u = cu ctx in
     let text id = match Sdk_option.option ctx (Sdk_option.entry id) with Str s -> s | _ -> "" in
+    let base = text "base" in
     let prefix = text "path.prefix" in
     let suffix = text "path.suffix" in
     let parts = match getp ctx.c_point "parts" with List _ as l -> l | _ -> empty_list () in

@@ -27,10 +27,6 @@ object Option {
     val set = Slot(size + 2)
     val allowmethod = Slot(size + 3) { options -> allowSet(given(options, OPTION["allow.method"])) }
     val allowop = Slot(size + 4) { options -> allowSet(given(options, OPTION["allow.op"])) }
-    // A base the caller gave wins over a point's servers; its variables fill theirs.
-    val server = Slot(size + 5) { options ->
-      linkedMapOf<String, Any?>("base" to true, "variable" to given(options, OPTION["server.variable"]))
-    }
   }
 
   val DERIVED = Derived(SIZE)
@@ -188,9 +184,8 @@ object Option {
     set: Map<String, Any?>?,
     allowmethod: Set<String>,
     allowop: Set<String>,
-    server: Map<String, Any?>,
   ): Array<Any?> {
-    val table = arrayOfNulls<Any?>(SIZE + 6)
+    val table = arrayOfNulls<Any?>(SIZE + 5)
     for (entry in ENTRIES) {
       table[entry.slot] = if (entry.active) walk(opts, entry.path) else Struct.clone(entry.default)
     }
@@ -199,7 +194,6 @@ object Option {
     table[DERIVED.set.slot] = set
     table[DERIVED.allowmethod.slot] = allowmethod
     table[DERIVED.allowop.slot] = allowop
-    table[DERIVED.server.slot] = server
     return table
   }
 

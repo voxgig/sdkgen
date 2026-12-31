@@ -63,15 +63,15 @@ end
 -- The first entity the client makes that has an operation, whatever this API
 -- names it.
 local function an_entity(client, op)
-  local accessors = runner.accessors(client)
   local names = {}
-  for name in pairs(accessors) do
+  for name in pairs(client:get_root_ctx().config.entity or {}) do
     table.insert(names, name)
   end
   table.sort(names, ascii.less)
   for _, name in ipairs(names) do
-    local ent = client[accessors[name]](client)
-    if type(ent[op or "make"]) == "function" then
+    local accessor = name:gsub("_(%l)", ascii.upper):gsub("^%l", ascii.upper)
+    local ok, ent = pcall(function() return client[accessor](client) end)
+    if ok and type(ent) == "table" and type(ent[op or "make"]) == "function" then
       return ent
     end
   end
@@ -1745,12 +1745,11 @@ describe("pipeline", function()
     end
 
     -- The same for the record of an operation.
-    local function recorded(data, kind, req, style)
+    local function recorded(data, kind, req)
       local ctx = base_ctx({ opname = "create",
         op = Operation.new({ name = "create", entity = "x", input = "data" }) })
       ctx.point = { method = "POST", parts = { "x" }, params = {}, args = {},
-        body = { kind = kind or "json", field = {},
-          fields = { { name = "file", binary = true, style = style }, { name = "q", style = style } } },
+        body = { kind = kind or "json", field = {}, fields = { { name = "file", binary = true } } },
         transform = { req = req or "`reqdata`", res = "`body`" } }
       ctx.reqdata = plainmod.record(data)
       ctx.spec = Spec.new({ base = "http://h", path = "x", method = "POST", headers = {} })
@@ -1962,21 +1961,14 @@ describe("pipeline", function()
       ctx.op = Operation.new({ name = op, entity = ent:get_name(), input = "data" })
       ctx.point = { args = { params = { { name = "id", reqd = true } } } }
       local res, err = root.utility.fetcher(ctx, "", {})
-      if err ~= nil then return coded(err) end
-      local record = res.json()
-      -- The mock answers the key under the API's own name for it as well.
-      for field, val in pairs(record or {}) do
-        if field ~= "id" and val == record.id then record[field] = nil end
-      end
-      return record
+      return err ~= nil and coded(err) or res.json()
     end
 
     it("test mode seeds and keeps its records so", function()
       local first = an_entity(sdk.test({}))
       if first == nil then return pending("this SDK has no entity") end
       local name = first:get_name()
-      local seeds = { [name] = { e1 = { at = day(), home = locked({ tags = { labelled("t") }, none = json.null }),
-        none = json.null } } }
+      local seeds = { [name] = { e1 = { at = day(), home = locked({ tags = { labelled("t") } }) } } }
       local want = { id = "e1", at = DAY, home = { tags = { "t" } } }
       for form, client in pairs({
         test = sdk.test({ entity = seeds }),
@@ -1985,12 +1977,7 @@ describe("pipeline", function()
       }) do
         local ent = an_entity(client)
         assert.are.same(want, mocked(ent, "load", { reqmatch = { id = "e1" } }), form)
-        assert.are.same({ id = "e2", at = DAY },
-          mocked(ent, "create", { reqdata = { id = "e2", at = day(), none = json.null } }), form)
-        assert.are.same({ id = "e1", home = { tags = { "t" }, v = 1 } }, mocked(ent, "update", {
-          reqdata = { id = "e1", at = json.null, home = { v = 1, none = json.null } } }), form)
-        assert.are.same({ id = "e1", home = {} }, mocked(ent, "update", {
-          reqdata = { id = "e1", home = { v = json.null, tags = json.null } } }), form)
+        assert.are.same({ id = "e2", at = DAY }, mocked(ent, "create", { reqdata = { id = "e2", at = day() } }), form)
       end
       assert.are.equal("table", type(seeds[name].e1.at), "the caller's own seeds changed")
     end)
@@ -2240,7 +2227,9 @@ describe("pipeline", function()
     it("under deepObject a list of plain values in a map is its items", function()
       for _, case in ipairs({
         { { 500, 1000 }, "500,1000" }, { array("Brand", "a, b"), "Brand,a, b" }, { { 1, json.null, true }, "1,true" },
-        { { labelled("5 EUR", { of = 5 }), day() }, "5 EUR," .. DAY }, { json.null, "" },
+        { { labelled("5 EUR", { of = 5 }), day() }, "5 EUR," .. DAY }, { { b = 1 }, '{"b":1}' },
+        { { labelled("5 EUR", { of = 5 }), { b = 1 } }, '[{"of":5},{"b":1}]' }, { { { 1 }, 2 }, "[[1],2]" },
+        { json.null, "" },
       }) do
         assert.are.equal("q%5Ba%5D=" .. vs.escurl(case[2]) .. "&q%5Bz%5D=1", query_of({ a = case[1], z = 1 }, "deepObject"))
       end
@@ -2248,49 +2237,6 @@ describe("pipeline", function()
         assert.are.equal("q%5Bz%5D=1", query_of({ a = none, z = 1 }, "deepObject"))
       end
       assert.are.equal(no_text("q.a.1", "thread"), query_of({ a = { 1, thread() } }, "deepObject"))
-    end)
-
-    it("under deepObject a list or a map goes out in brackets, and so it does in a form and a multipart body", function()
-      local null, form = json.null, codec.form and require("utility.codec.form")
-      -- A value, the pairs that a form and a multipart body send for it, and a query's where they differ.
-      for _, case in ipairs({
-        { "x y", "q=x y" }, { { b = 1, ["c d"] = "x y" }, "q[b]=1&q[c d]=x y" }, { { b = { d = { e = true }, c = 2 } }, "q[b][c]=2&q[b][d][e]=true" },
-        { { "x y", 2, false }, "q[]=x y&q[]=2&q[]=false" }, { { { b = "p", c = 2 }, { b = "r" } }, "q[0][b]=p&q[0][c]=2&q[1][b]=r" },
-        { { 1, { b = 2 }, "c" }, "q[0]=1&q[1][b]=2&q[2]=c" }, { { { 1, 2 }, array(3) }, "q[0][]=1&q[0][]=2&q[1][]=3" },
-        { { b = { 1, "x y" }, c = false }, "q[b][]=1&q[b][]=x y&q[c]=false", "q[b]=1,x y&q[c]=false" },
-        { { b = { c = { 1, 2 } } }, "q[b][c][]=1&q[b][c][]=2" },
-        { { b = { { c = 1, d = { 2, 3 } }, 4 } }, "q[b][0][c]=1&q[b][0][d][]=2&q[b][0][d][]=3&q[b][1]=4" },
-        { { b = { { 1 }, 2 } }, "q[b][0][]=1&q[b][1]=2" }, { { null, 1 }, "q[]=1" }, { { null, { b = 1, c = null } }, "q[1][b]=1" },
-        { { b = null, c = { d = null }, e = { null } }, "", "q[b]=" }, { {}, "" }, { array(), "" },
-        { { b = {}, c = array(), d = { {} } }, "" }, { { b = "", c = { "" } }, "q[b]=&q[c][]=", "q[b]=&q[c]=" },
-        { { b = day(), c = { { d = 9007199254740992 } } }, "q[b]=" .. DAY .. "&q[c][0][d]=9007199254740992" },
-        { labelled("a list", { labelled("5 EUR", { of = 5 }), { d = labelled("6 EUR", { of = 6 }) } }),
-          "q[0][of]=5&q[1][d][of]=6", "q[0]=5 EUR&q[1][d]=6 EUR" },
-      }) do
-        local val, sent, asks = case[1], case[2], case[3] or case[2]
-        for _, explode in ipairs({ true, false }) do
-          local want = string.gsub(asks, "[^=&]+", vs.escurl)
-          assert.are.equal(want ~= "" and want or "http://h/a", query_of(val, "deepObject", explode))
-        end
-        if codec.form ~= nil then
-          assert.are.equal((string.gsub(sent, "[^=&]+", form.form_escape)), recorded({ q = val }, "form", nil, "deepObject"))
-        end
-        if codec.multipart ~= nil then
-          local body, parts = recorded({ q = val }, "multipart", nil, "deepObject"), {}
-          local edge = string.gsub(string.match(body, "^[^\r]*"), "%-%-$", "")
-          for name, part in string.gmatch(sent, "([^&]-)=([^&]*)") do
-            parts[#parts + 1] = edge .. '\r\nContent-Disposition: form-data; name="' .. name .. '"\r\n\r\n' .. part .. "\r\n"
-          end
-          assert.are.equal(table.concat(parts) .. edge .. "--\r\n", body)
-        end
-      end
-      assert.are.equal(no_text("q.a.0.b", "thread"), query_of({ a = { { b = thread() } } }, "deepObject"))
-      for _, kind in ipairs({ "form", "multipart" }) do
-        for _, case in ipairs(codec[kind] == nil and {} or
-          { { { q = { { b = thread() } } }, "q.0.b", "thread" }, { { file = { b = binary.bytes("x") } }, "file.b", "BinarySource" } }) do
-          assert.are.equal(no_form(case[2], case[3]), recorded(case[1], kind, nil, "deepObject"))
-        end
-      end
     end)
 
     local has_socket, http = pcall(require, "socket.http")

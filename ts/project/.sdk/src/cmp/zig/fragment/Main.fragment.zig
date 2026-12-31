@@ -12,7 +12,6 @@ const config = @import("config.zig");
 const binary = @import("binary.zig");
 const transfer_mod = @import("transfer.zig");
 const option = @import("../utility/option.zig");
-const origin_mod = @import("../utility/origin.zig");
 
 const Value = h.Value;
 const E = errmod.E;
@@ -73,7 +72,7 @@ pub const ProjectNameSDK = struct {
     // DELIBERATE DIVERGENCE: an extension whose NAME the config already
     // installed is skipped. go adds it regardless and the kotlin/java suites
     // work around the resulting double install (two transport wraps, two
-    // refreshes) by probing the config first; here the seam itself keeps the
+    // purchases) by probing the config first; here the seam itself keeps the
     // set to one feature per name, so a suite can always hand in the feature
     // it needs and hold in any generated tree.
     pub fn new_with(options_in: Value, extend: []const Feature) NewResult {
@@ -162,8 +161,8 @@ pub const ProjectNameSDK = struct {
             if (!present and extActive(rootctx, f)) sdk.sdkUtility.feature_add(rootctx, f);
         }
 
-        // Base features init first, then the check of a bare request wraps their
-        // transport, then signers, wherever they sit in the order, then the rest.
+        // A signer wraps the base transport wherever it sits in the order: it
+        // inits after the last base feature and before every wrapping one.
         var snap: std.ArrayList(Feature) = .empty;
         var signers: std.ArrayList(Feature) = .empty;
         var at: usize = 0;
@@ -176,10 +175,8 @@ pub const ProjectNameSDK = struct {
             snap.append(h.A(), f) catch {};
             if (role == .string and std.mem.eql(u8, role.string, "base")) at = snap.items.len;
         }
-        for (snap.items[0..at]) |f| sdk.sdkUtility.feature_init(rootctx, f);
-        sdk.sdkUtility.fetcher = origin_mod.bare_guard(sdk.sdkUtility.fetcher);
-        for (signers.items) |f| sdk.sdkUtility.feature_init(rootctx, f);
-        for (snap.items[at..]) |f| sdk.sdkUtility.feature_init(rootctx, f);
+        snap.insertSlice(h.A(), at, signers.items) catch {};
+        for (snap.items) |f| sdk.sdkUtility.feature_init(rootctx, f);
 
         sdk.sdkUtility.feature_hook(rootctx, "PostConstruct");
 

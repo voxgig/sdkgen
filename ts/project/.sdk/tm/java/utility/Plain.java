@@ -463,8 +463,8 @@ public final class Plain {
   /**
    * What of an argument a path, a query, a header or a cookie has no text for,
    * in the words of the call's refusal. Null where it has one for all of it. An
-   * item goes out by its own text, what is deeper as JSON, or under a deepObject
-   * by its own as well.
+   * item goes out by its own text, what is deeper as JSON. In a deepObject's
+   * map, so does an item of a flat list.
    */
   static String textless(Object given, String name, boolean deep) {
     Object val = plain(given);
@@ -474,7 +474,7 @@ public final class Plain {
     for (Map.Entry<String, Object> item : itemsOf(val).entrySet()) {
       String at = name + "." + item.getKey();
       Object held = item.getValue();
-      String found = deep ? textless(held, at, true) : textlessItem(held, at);
+      String found = deep && val instanceof Map && isFlat(held) ? textless(held, at, false) : textlessItem(held, at);
       if (found != null) {
         return found;
       }
@@ -497,7 +497,7 @@ public final class Plain {
   }
 
   // The items of a list or a map, by the names or the positions they have in it.
-  static Map<String, Object> itemsOf(Object val) {
+  private static Map<String, Object> itemsOf(Object val) {
     Map<String, Object> out = new LinkedHashMap<>();
     if (val instanceof Map<?, ?> map) {
       map.forEach((name, item) -> out.put(String.valueOf(name), item));

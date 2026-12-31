@@ -40,6 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import java.lang.reflect.Method;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -65,6 +66,7 @@ import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Feature;
 import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.ProjectNameSDK;
+import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.feature.SecretsFeature;
@@ -72,8 +74,6 @@ import JAVAPACKAGE.feature.secrets.plugin.Definition;
 import JAVAPACKAGE.feature.secrets.sekreto.Provider;
 import JAVAPACKAGE.sdktest.FeatureHarness.FhLetGo;
 import JAVAPACKAGE.sdktest.RunnerSupport;
-import JAVAPACKAGE.utility.Fetcher;
-import JAVAPACKAGE.utility.Json;
 import JAVAPACKAGE.utility.Option;
 
 @SuppressWarnings({"unchecked"})
@@ -233,7 +233,7 @@ public class SecretsFeatureTest {
     String respfield = "access_token";
     int issued = 0;
     int apicalls = 0;
-    // expires_in on each token, when set; past `tokenok` refreshes the token
+    // expires_in on each token, when set; past `tokenok` purchases the token
     // endpoint answers 500.
     Integer expires = null;
     Integer tokenok = null;
@@ -361,21 +361,16 @@ public class SecretsFeatureTest {
     return out;
   }
 
-  // `allow.op` is named explicitly: a project that narrows the default set
-  // would otherwise turn the raw cases into a false RED (the control leg
-  // refused before it reached the transport), and the rule under test lives
-  // at the transport, downstream of the allow gate either way.
-  static Map<String, Object> allow() {
-    return map("op",
-        List.of("direct", "graphql", "load", "list", "create", "update", "patch", "remove"));
-  }
-
   // A LIVE client wired to the recording transport, with raw access
-  // allowed.
+  // allowed. `allow.op` is named explicitly: a project that narrows the
+  // default set would otherwise turn the raw cases into a false RED (the
+  // control leg refused before it reached the transport), and the rule
+  // under test lives at the transport, downstream of the allow gate either
+  // way.
   static ProjectNameSDK liveClient(Wire wire, Map<String, Object> extra) {
     Map<String, Object> opts = map(
         "base", BASE,
-        "allow", allow(),
+        "allow", map("op", List.of("direct", "graphql", "load", "list")),
         "system", map("fetch", wire));
     if (extra != null) {
       opts.putAll(extra);
@@ -389,7 +384,7 @@ public class SecretsFeatureTest {
   // When this SDK was generated with `secrets` model-ACTIVE the ordinary
   // factory path builds the instance, and adding a second through extend
   // would DOUBLE the feature: two transport wraps, two resolutions, and a
-  // token refresh the assertions cannot account for. When the model
+  // token purchase the assertions cannot account for. When the model
   // declares the feature but leaves it off, Config.makeFeature has no case
   // for it and extend is the only way in - which is what keeps this suite
   // meaningful in a tree that carries the source without switching it on.
@@ -441,23 +436,46 @@ public class SecretsFeatureTest {
   // driveEntityOpUntil performs real entity operations - the path that
   // runs the whole pipeline - until `stop` reports the observable state a
   // test is waiting for. Each op's own outcome is irrelevant (no seeded
-  // data, a scripted response); an op may fail BEFORE the transport, which is
-  // why several may need driving. The calls are read off the SDK's config,
-  // because this file is a TEMPLATE and no project's entity names are known
-  // here.
+  // data, a scripted response); an op the API does not define fails BEFORE
+  // the transport, which is why several may need driving. Entity
+  // accessors are found by SHAPE rather than by name, because this file is
+  // a TEMPLATE and no project's entity names are known here.
   static void driveEntityOpUntil(ProjectNameSDK client, String what, BooleanSupplier stop) {
-    List<Runnable> calls = RunnerSupport.calls(client);
-    Assumptions.assumeFalse(calls.isEmpty(), RunnerSupport.UNCALLED);
-    for (Runnable call : calls) {
-      try {
-        call.run();
+    for (Method m : client.getClass().getMethods()) {
+      if (!SdkEntity.class.isAssignableFrom(m.getReturnType())) {
+        continue;
       }
-      catch (RuntimeException err) {
-        lasterr.set(err);
+      if (1 != m.getParameterCount() || !Map.class.isAssignableFrom(m.getParameterTypes()[0])) {
+        continue;
       }
 
-      if (stop.getAsBoolean()) {
-        return;
+      SdkEntity ent;
+      try {
+        ent = (SdkEntity) m.invoke(client, (Object) null);
+      }
+      catch (ReflectiveOperationException e) {
+        continue;
+      }
+      if (ent == null) {
+        continue;
+      }
+
+      for (int op = 0; op < 2; op++) {
+        try {
+          if (0 == op) {
+            ent.list(null, null);
+          }
+          else {
+            ent.load(map("id", "x"), null);
+          }
+        }
+        catch (RuntimeException err) {
+          lasterr.set(err);
+        }
+
+        if (stop.getAsBoolean()) {
+          return;
+        }
       }
     }
 
@@ -1123,7 +1141,7 @@ public class SecretsFeatureTest {
   // What the chain resolves is a REFRESH token, which is POSTed to a token
   // endpoint for a short-lived ACCESS token; the access token is what the
   // credential header carries; and when the API answers 401 the client
-  // refreshes it and tries the same request again, once.
+  // buys another and tries the same request again, once.
 
   static Map<String, Object> exchangeOpts(Object... extra) {
     Map<String, Object> x = map("active", true);
@@ -1147,7 +1165,7 @@ public class SecretsFeatureTest {
   }
 
   @Test
-  public void exchange_refreshRefreshesAnAccessTokenAndASpentOneIsRefreshedOnce() {
+  public void exchange_refreshBuysAnAccessTokenAndASpentOneIsReboughtOnce() {
     Wire wire = new Wire();
     // First API call is refused, the retry succeeds.
     wire.apistatus = new ArrayList<>(List.of(401, 200));
@@ -1156,7 +1174,7 @@ public class SecretsFeatureTest {
     Map<String, Object> res = client.direct(map("path", "/thing"));
 
     assertEquals(2, wire.token().size(),
-        "expected the first refresh plus exactly one more");
+        "expected the initial purchase plus exactly one rebuy");
     assertTrue(wire.token().get(0).body.contains("REFRESH01"),
         "the refresh token is sent in the request body, got: " + wire.token().get(0).body);
     assertTrue(wire.token().get(0).body.startsWith("{"),
@@ -1174,7 +1192,7 @@ public class SecretsFeatureTest {
   }
 
   @Test
-  public void exchange_aTokenRefreshedOnARefusalIsPlacedAsPrepareAuthPlacesIt() {
+  public void exchange_aTokenBoughtOnARefusalIsPlacedAsPrepareAuthPlacesIt() {
     Wire wire = new Wire();
     wire.apistatus = new ArrayList<>(List.of(401, 200));
     Map<String, Object> opts = exchangeOpts();
@@ -1191,7 +1209,7 @@ public class SecretsFeatureTest {
   // Whichever scheme the client chose, the re-placed token is what
   // prepareAuth places with it as the credential.
   @Test
-  public void exchange_aTokenRefreshedOnARefusalIsRePlacedAsPrepareAuthPlacesItForTheSameOptions() {
+  public void exchange_aTokenBoughtOnARefusalIsRePlacedAsPrepareAuthPlacesItForTheSameOptions() {
     Object listed = Config.sharedConfig().get("schemes");
     List<Map<String, Object>> schemes = new ArrayList<>();
     if (listed instanceof List) {
@@ -1233,7 +1251,7 @@ public class SecretsFeatureTest {
       assertEquals(credentialOf(fetchdef), retried.has ? retried.auth : null,
           "auth " + auth + ": the re-placed token differs from prepareAuth's");
     }
-    System.out.println("secrets: re-placed " + auths.size() + " refreshed token(s) in the " + CREDIN
+    System.out.println("secrets: re-placed " + auths.size() + " bought token(s) in the " + CREDIN
         + " as prepareAuth places one");
   }
 
@@ -1246,7 +1264,7 @@ public class SecretsFeatureTest {
     ProjectNameSDK client = liveClient(wire, exchangeOpts());
     client.direct(map("path", "/one"));
     client.direct(map("path", "/two"));
-    assertEquals(1, wire.token().size(), "a token still in its life was refreshed");
+    assertEquals(1, wire.token().size(), "a token still in its life was rebought");
 
     wire = new Wire();
     wire.expires = 1;
@@ -1265,107 +1283,6 @@ public class SecretsFeatureTest {
     System.out.println("secrets: refresh grant renewed " + renewed + " token(s) on expiry");
   }
 
-  // An answer of the token endpoint's holding these fields too.
-  static Object answering(Object res, Map<String, Object> more) {
-    Map<String, Object> body = ((Supplier<Map<String, Object>>) ((Map<String, Object>) res).get("json")).get();
-    return Wire.response(200, with(body, more));
-  }
-
-  // An endpoint that takes each refresh token once, and answers with the next.
-  static final class Rotating implements BiFunction<String, Map<String, Object>, Object> {
-    final Wire wire = new Wire();
-    final List<String> sent = new ArrayList<>();
-    String takes = "REFRESH01";
-
-    Rotating() {
-      wire.apistatus = List.of(401, 200, 401, 200, 401, 200);
-    }
-
-    @Override
-    public Object apply(String url, Map<String, Object> fetchdef) {
-      Object res = wire.apply(url, fetchdef);
-      if (!url.endsWith("/auth/token")) {
-        return res;
-      }
-      Object token = ((Map<String, Object>) Json.parse((String) fetchdef.get("body"))).get("refresh_token");
-      sent.add((String) token);
-      if (!takes.equals(token)) {
-        return Wire.response(401, map());
-      }
-      takes = "ROTATED0" + sent.size();
-      return answering(res, map("refresh_token", takes));
-    }
-  }
-
-  @Test
-  public void exchange_aNewRefreshTokenAnAnswerGivesIsTheOneSentNextUntilTheStoreChangesItsOwn() {
-    int held = 0;
-    int uncached = 0;
-    int changed = 0;
-    int kept = 0;
-
-    for (boolean cache : new boolean[] {true, false}) {
-      String[] store = {"REFRESH01"};
-      Rotating endpoint = new Rotating();
-      ProjectNameSDK client = liveClient(endpoint.wire, with(secretsOpts(
-          List.of(new TestProvider((name) -> "refresh_token".equals(name) ? store[0] : null)),
-          "name", "refresh_token", "cache", cache, "exchange", map("active", true)),
-          map("system", map("fetch", endpoint))));
-
-      for (String path : List.of("/one", "/two")) {
-        assertEquals(true, client.direct(map("path", path)).get("ok"),
-            path + ", cache " + cache + ": sent " + endpoint.sent);
-      }
-      assertEquals(List.of("REFRESH01", "ROTATED01", "ROTATED02"), endpoint.sent, "cache " + cache);
-      if (cache) {
-        held += 2;
-      }
-      else {
-        uncached += 2;
-      }
-
-      Object said = client.getUtility().clean.apply(client.getRootCtx(), "sent ROTATED01, then ROTATED02");
-      assertFalse(String.valueOf(said).contains("ROTATED0"),
-          "the clean registry lacks a new refresh token: " + said);
-
-      if (!cache) {
-        endpoint.takes = store[0] = "REFRESH02";
-        assertEquals(true, client.direct(map("path", "/three")).get("ok"),
-            "a changed store: sent " + endpoint.sent);
-        assertEquals("REFRESH02", endpoint.sent.get(3));
-        changed++;
-      }
-    }
-
-    // What each kind of request sends next, by what the answer holds.
-    Object[][] kinds = {
-      {"refresh", map("refresh", "NEXT01"), "NEXT01"},
-      {"refreshToken", map("refreshToken", "NEXT01", "refresh_token", "OTHER01"), "NEXT01"},
-      {"refreshToken", map("refresh_token", "NEXT01"), "NEXT01"},
-      {"refresh_token", map("refresh_token", ""), "REFRESH01"},
-      {"api_key", map("api_key", "OTHER01", "refresh_token", "OTHER01"), "REFRESH01"},
-    };
-    for (Object[] kind : kinds) {
-      String request = (String) kind[0];
-      Wire wire = new Wire();
-      wire.apistatus = List.of(401, 200);
-      BiFunction<String, Map<String, Object>, Object> fetch = (url, fetchdef) -> {
-        Object res = wire.apply(url, fetchdef);
-        return url.endsWith("/auth/token") ? answering(res, (Map<String, Object>) kind[1]) : res;
-      };
-      liveClient(wire, with(exchangeOpts("request", request), map("system", map("fetch", fetch))))
-          .direct(map("path", "/thing"));
-      assertEquals(List.of(map(request, "REFRESH01"), map(request, kind[2])),
-          wire.token().stream().map((call) -> Json.parse(call.body)).toList(),
-          request + " answered " + kind[1]);
-      kept += "REFRESH01".equals(kind[2]) ? 1 : 0;
-    }
-
-    System.out.println("secrets: rotated refresh tokens: sent next " + held + " of 2, with cache off "
-        + uncached + " of 2, a changed store's " + changed + " of 1, another kind's kept " + kept
-        + " of 2");
-  }
-
   // exchange.url is the token endpoint and path is not read, and a client
   // cannot be built with a url that is not absolute http(s).
   @Test
@@ -1375,8 +1292,8 @@ public class SecretsFeatureTest {
     ProjectNameSDK client = liveClient(wire, exchangeOpts("url", url, "path", "not/here"));
     client.direct(map("path", "/thing"));
 
-    assertEquals(1, wire.token().size(), "expected one refresh");
-    assertEquals(url, wire.token().get(0).url, "the refresh did not go to exchange.url");
+    assertEquals(1, wire.token().size(), "expected one purchase");
+    assertEquals(url, wire.token().get(0).url, "the purchase did not go to exchange.url");
     assertEquals(1, wire.api().size(), "expected one API call");
     assertTrue(wire.api().get(0).url.startsWith(BASE + "/"),
         "the API left the base: " + wire.api().get(0).url);
@@ -1396,19 +1313,19 @@ public class SecretsFeatureTest {
           "exchange.url " + bad + " was not refused at construction: " + message);
       refused++;
     }
-    System.out.println("secrets: exchange.url refreshed " + wire.token().size()
+    System.out.println("secrets: exchange.url bought " + wire.token().size()
         + " token(s) at its endpoint, and construction refused " + refused + " url(s)");
   }
 
   @Test
-  public void exchange_reachesTheRawPathsAndOneRefreshServesMany() {
+  public void exchange_reachesTheRawPathsAndOnePurchaseServesMany() {
     Wire wire = new Wire();
     ProjectNameSDK client = liveClient(wire, exchangeOpts());
 
     client.direct(map("path", "/one"));
     client.graphql("{ two }", null, null);
 
-    assertEquals(1, wire.token().size(), "a token still working must not be refreshed");
+    assertEquals(1, wire.token().size(), "a token still working must not be re-bought");
     assertEquals(2, wire.api().size());
     credentialIs(wire.api().get(0).auth, "ACCESS01");
     credentialIs(wire.api().get(1).auth, "ACCESS01");
@@ -1417,7 +1334,7 @@ public class SecretsFeatureTest {
   @Test
   public void exchange_anExplicitRefreshWinsOverTheChain() {
     Wire wire = new Wire();
-    // Pinned, since a scheme holding `refresh` is exchanged where its definition says.
+    // Pinned, since a scheme holding `refresh` buys where its definition says.
     Map<String, Object> opts = exchangeOpts("url", BASE + "/auth/token");
     opts.put("refresh", "EXPLICIT01");
     ProjectNameSDK client = liveClient(wire, opts);
@@ -1461,7 +1378,7 @@ public class SecretsFeatureTest {
         "no credential may be sent when auth is suppressed, got \""
         + wire.api().get(0).auth + "\"");
 
-    // AND NO REFRESH. resolve() runs before withrefresh's suppression
+    // AND NO PURCHASE. resolve() runs before withrefresh's suppression
     // check, so the refresh token used to go to the token endpoint in a
     // request body even here. Stopping the retry does not unsend it, and
     // only the token endpoint can see this.
@@ -1471,7 +1388,7 @@ public class SecretsFeatureTest {
   }
 
   @Test
-  public void exchange_testModeRefreshesNothingAndNeedsNoTokenEndpoint() {
+  public void exchange_testModeBuysNothingAndNeedsNoTokenEndpoint() {
     Wire wire = new Wire();
     Map<String, Object> opts = exchangeOpts();
     opts.put("base", BASE);
@@ -1484,34 +1401,6 @@ public class SecretsFeatureTest {
     assertEquals(0, wire.calls.size(), "test mode must not do IO");
     // A deterministic placeholder, so offline suites need no configuration.
     assertEquals("test-access_token", requireFeature(client).credential());
-  }
-
-  // A bare request to another origin carries nothing the feature resolves or
-  // refreshes, and a refusal from there refreshes nothing.
-  @Test
-  public void exchange_aRefusalFromAnotherOriginRefreshesNoTokenAndCarriesNone() {
-    Wire wire = new Wire();
-    wire.apistatus = new ArrayList<>(List.of(403, 200, 403));
-    ProjectNameSDK client = liveClient(wire, exchangeOpts("statuses", List.of(401, 403)));
-
-    client.direct(map("path", "/thing"));
-    assertEquals(2, wire.token().size(), "the API's own refusal refreshes a token");
-    credentialIs(wire.api().get(1).auth, "ACCESS02");
-
-    Context ctx = client.getUtility().makeContext.apply(map("opname", "load"),
-        client.getRootCtx());
-    Object res = Fetcher.bareRequest(ctx, "http://elsewhere.test/denied",
-        map("headers", map("Range", "bytes=0-9")));
-
-    assertEquals(403, ((Map<String, Object>) res).get("status"));
-    assertEquals(2, wire.token().size(), "another origin's refusal refreshed a token");
-    assertEquals(3, wire.api().size(), "another origin's refusal was sent again");
-    Call bare = wire.api().get(2);
-    assertFalse(bare.has, "a credential went to another origin: " + wire.leak());
-    assertEquals("bytes=0-9", bare.values, "another origin was sent more than was stated");
-    for (String secret : List.of("REFRESH01", "ACCESS01", "ACCESS02")) {
-      assertFalse(bare.url.contains(secret), secret + " went to another origin");
-    }
   }
 
   // Two real listeners and the feature's own HTTP client: a stub follows
@@ -1586,7 +1475,7 @@ public class SecretsFeatureTest {
   }
 
   private static ProjectNameSDK redirectClient(Origins o, Map<String, Object> exchange) {
-    // Pinned, since a scheme holding `refresh` is exchanged where its definition says.
+    // Pinned, since a scheme holding `refresh` buys where its definition says.
     Map<String, Object> x = map("active", true, "url", o.base + "/auth/token");
     if (exchange != null) {
       x.putAll(exchange);
@@ -1594,7 +1483,7 @@ public class SecretsFeatureTest {
     Map<String, Object> opts = map(
         "base", o.base,
         "refresh", "REFRESH01",
-        "allow", allow(),
+        "allow", map("op", List.of("direct", "graphql", "load", "list")),
         "feature", map("secrets", map(
             "active", true,
             "name", "refresh_token",
@@ -1711,7 +1600,7 @@ public class SecretsFeatureTest {
   }
 
   // An answer the exchange or its retry does not hand on is let go once: a
-  // refusal retried, a refresh refused, a hop followed. One read for its
+  // refusal retried, a purchase refused, a hop followed. One read for its
   // token is not. direct() hands on no reader, so it lets go of the answer
   // the call ends with.
   @Test
@@ -1854,7 +1743,7 @@ public class SecretsFeatureTest {
     String pair = basic("CLIENT01:S3CR%3AET%2F01+x");
     int[] seen = {0, 0, 0, 0, 0};
 
-    // Every refresh was the grant: this form body, and the client's own
+    // Every purchase was the grant: this form body, and the client's own
     // Basic credentials.
     BiFunction<Wire, String[], Void> granted = (wire, want) -> {
       for (Call call : wire.token()) {
@@ -1884,12 +1773,12 @@ public class SecretsFeatureTest {
     ProjectNameSDK client = liveClient(wire, grantOpts());
     client.direct(map("path", "/one"));
     client.direct(map("path", "/two"));
-    assertEquals(1, wire.token().size(), "a token still in its life was refreshed");
+    assertEquals(1, wire.token().size(), "a token still in its life was rebought");
     granted.apply(wire, new String[] {GRANT, pair});
     credentialIs(wire.api().get(1).auth, "ACCESS01");
 
     // An explicit client id and secret win over the chain. The pair can meet
-    // a set whose scheme declares its own exchange: the refresh goes there.
+    // a set whose scheme declares its own exchange: the purchase goes there.
     Map<String, Object> explicit = map("client", map("id", "EXPLICITID01", "secret", "EXPLICITSECRET01"));
     Map<String, Object> exchange = null;
     for (Map<String, Object> scheme : Option.setSchemes(
@@ -1904,7 +1793,7 @@ public class SecretsFeatureTest {
     Map<String, Object> answer = client.direct(map("path", "/thing"));
     assertTrue(null != answer && Boolean.TRUE.equals(answer.get("ok")),
         "direct failed: " + (null == answer ? null : errMessage(answer)));
-    assertEquals(1, wire.token().size(), "expected one refresh");
+    assertEquals(1, wire.token().size(), "expected one purchase");
     Object url = null == exchange ? null : exchange.get("url");
     if (url instanceof String && !"".equals(url)) {
       assertEquals(url, wire.token().get(0).url);
@@ -1915,11 +1804,11 @@ public class SecretsFeatureTest {
     granted.apply(wire, new String[] {GRANT + scoped, basic("EXPLICITID01:EXPLICITSECRET01")});
     assertEquals("EXPLICITID01", requireFeature(client).sekreto().getfrom("options", "client.id"));
 
-    // A 401 refreshes the token with the grant and retries the request.
+    // A 401 buys another token with the grant and retries the request.
     wire = new Wire();
     wire.apistatus = new ArrayList<>(List.of(401, 200));
     Map<String, Object> res = liveClient(wire, grantOpts()).direct(map("path", "/thing"));
-    assertEquals(2, wire.token().size(), "expected a second refresh");
+    assertEquals(2, wire.token().size(), "expected a second purchase");
     granted.apply(wire, new String[] {GRANT, pair});
     assertEquals(2, wire.api().size(), "expected the request to be retried");
     credentialIs(wire.api().get(1).auth, "ACCESS02");
@@ -1949,7 +1838,7 @@ public class SecretsFeatureTest {
         "no client credentials: the provider chain has no 'client.id'"), errMessage(res));
     assertEquals(0, wire.calls.size(), "a request went out without the client credentials");
 
-    // A GET-only run refuses the refresh before anything is sent. A JVM
+    // A GET-only run refuses the purchase before anything is sent. A JVM
     // cannot set its own environment, so the probe runs in a child JVM.
     // It gets this JVM's heap ceiling, which a larger test heap raises.
     String out;
@@ -1973,8 +1862,8 @@ public class SecretsFeatureTest {
     seen[3]++;
 
     // The client credentials stay in the feature: options() and an error
-    // hold none of them. Refreshed, refused, and the second refresh fails:
-    // the refusal is the answer. Then the first refresh fails.
+    // hold none of them. Bought, refused, and the second purchase fails:
+    // the refusal is the answer. Then the first purchase fails.
     wire = new Wire();
     wire.apistatus = new ArrayList<>(List.of(401));
     wire.tokenok = 1;
@@ -2005,7 +1894,7 @@ public class SecretsFeatureTest {
     seen[4] += leaked.size();
     assertEquals(List.of(), leaked, "a client credential was carried out");
 
-    System.out.println("secrets: client credentials grant refreshed " + seen[0] + " token(s), renewed "
+    System.out.println("secrets: client credentials grant bought " + seen[0] + " token(s), renewed "
         + seen[1] + " on a refusal and " + seen[2] + " on expiry, refused " + seen[3]
         + " under GET-only, " + seen[4] + " leak(s)");
   }
@@ -2014,7 +1903,7 @@ public class SecretsFeatureTest {
     System.out.print(getOnlyGrantProbe());
   }
 
-  // Nothing listens on port 9, so a refresh the guard let through fails
+  // Nothing listens on port 9, so a purchase the guard let through fails
   // there; and no system.fetch, as a supplied one is the caller's and is
   // not guarded.
   static String getOnlyGrantProbe() {
@@ -2032,11 +1921,11 @@ public class SecretsFeatureTest {
 
   // ------------------------------------------------------------------
   // Off by the config where it declares no auth, else by the auth.active
-  // option: either way the feature places no credential, refreshes no token and
+  // option: either way the feature places no credential, buys no token and
   // retries nothing.
 
   @Test
-  public void authOff_placesNoCredentialAndRefreshesNoToken() {
+  public void authOff_placesNoCredentialAndBuysNoToken() {
     Map<String, Object> options =
         RunnerSupport.atHome(Helpers.toMapAny(Config.sharedConfig().get("options")));
     boolean declared = null != options && options.containsKey("auth");
@@ -2044,7 +1933,7 @@ public class SecretsFeatureTest {
     java.util.function.Predicate<Call> carries = (call) -> call.has
         || secrets.stream().anyMatch((s) -> call.values.contains(s) || call.url.contains(s));
     List<Call> sent = new ArrayList<>();
-    int refreshed = 0;
+    int bought = 0;
     int unnamed = 0;
 
     // An unnamed exchange names its secret as with auth on, by the scheme's
@@ -2078,20 +1967,20 @@ public class SecretsFeatureTest {
       client.direct(map("path", "/thing"));
 
       assertEquals(1, wire.api().size(), what + ": a request was retried with auth off");
-      assertEquals(0, wire.token().size(), what + ": a token was refreshed with auth off");
+      assertEquals(0, wire.token().size(), what + ": a token was bought with auth off");
       assertFalse(carries.test(wire.api().get(0)),
           what + ": a credential was sent with auth off: " + wire.leak());
       assertEquals("", requireFeature(client).credential(),
           what + ": the feature resolved a credential with auth off");
 
       sent.addAll(wire.api());
-      refreshed += wire.token().size();
+      bought += wire.token().size();
       unnamed += what.startsWith("an unnamed") ? 1 : 0;
     }
 
     System.out.println("secrets: auth off by " + (declared ? "option" : "config") + ": "
         + sent.size() + " request(s), " + sent.stream().filter(carries).count()
-        + " credential(s), " + refreshed + " token(s)");
+        + " credential(s), " + bought + " token(s)");
     System.out.println("secrets: auth off with an unnamed exchange: " + unnamed + " client(s) built");
   }
 
@@ -2120,7 +2009,7 @@ public class SecretsFeatureTest {
     wire = new Wire();
     wire.apistatus = new ArrayList<>(List.of(401, 401));
     refused.accept(wire, exchangeOpts());
-    assertEquals(2, wire.token().size(), "expected the first refresh and one on the refusal");
+    assertEquals(2, wire.token().size(), "expected the first purchase and one on the refusal");
     assertEquals(2, wire.api().size(), "expected the request to be retried once");
     credentialIs(wire.api().get(1).auth, "ACCESS02");
     seen[1]++;
@@ -2132,7 +2021,7 @@ public class SecretsFeatureTest {
     seen[2]++;
 
     System.out.println("secrets: 401 bare with a resolved credential: " + seen[0]
-        + ", after a refresh: " + seen[1] + ", with none: " + seen[2]);
+        + ", after a purchase: " + seen[1] + ", with none: " + seen[2]);
   }
 
   // ------------------------------------------------------------------
@@ -2195,7 +2084,7 @@ public class SecretsFeatureTest {
 
   // The options of a client: the key as its option with the feature off, or the
   // feature on with a chain that resolves nothing, the key, or a refresh token
-  // that gets one.
+  // that buys one.
   static Map<String, Object> chained(String state) {
     return switch (state) {
       case "option" -> with(cred("HELDKEY01", "PASS01"), map("feature", map("secrets", map("active", false))));
@@ -2212,7 +2101,7 @@ public class SecretsFeatureTest {
   }
 
   @Test
-  public void own_whatACallPassesItselfGoesOutAsPassedAndItsRefusalRefreshesNothing() {
+  public void own_whatACallPassesItselfGoesOutAsPassedAndItsRefusalBuysNothing() {
     int own = 0;
     int kept = 0;
     for (String state : STATES) {
@@ -2230,7 +2119,7 @@ public class SecretsFeatureTest {
           operate(client, OWNED, map(CREDNAME, "OWN01"));
         }
 
-        assertEquals(0, wire.token().size(), state + ": a token was refreshed");
+        assertEquals(0, wire.token().size(), state + ": a token was bought");
         assertEquals("query".equals(CREDIN) ? 2 : 3, wire.api().size(), state + ": a refusal was retried");
         own += wire.api().size();
         for (Call call : wire.api()) {
@@ -2263,15 +2152,15 @@ public class SecretsFeatureTest {
           operate(client, OWNED, way.get(1));
 
           boolean held = on && !"empty".equals(state);
-          boolean refreshed = held && "token".equals(state);
+          boolean bought = held && "token".equals(state);
           String which = (on ? "" : "auth off, ") + state + ": " + way;
-          assertEquals(refreshed ? 2 : 0, wire.token().size(), which);
-          assertEquals(refreshed ? 2 : 1, wire.api().size(), which);
+          assertEquals(bought ? 2 : 0, wire.token().size(), which);
+          assertEquals(bought ? 2 : 1, wire.api().size(), which);
           for (int i = 0; i < wire.api().size(); i++) {
             Call call = wire.api().get(i);
             String value = carried(call, OWNED);
             if (held) {
-              credentialIs(value, refreshed ? "ACCESS0" + (1 + i) : "HELDKEY01",
+              credentialIs(value, bought ? "ACCESS0" + (1 + i) : "HELDKEY01",
                   "option".equals(state) ? "PASS01" : "");
               replaced++;
             }
@@ -2330,9 +2219,9 @@ public class SecretsFeatureTest {
         + SEEN.alone + " that resolved none");
   }
 
-  // The kinds of scheme that send a key as given, and those that refresh a token.
+  // The kinds of scheme that send a key as given, and those that buy a token.
   static final List<String> RAWKINDS = List.of("apikey", "bearer");
-  static final List<String> REFRESHING = List.of("client", "refresh");
+  static final List<String> BUYING = List.of("client", "refresh");
 
   // Whether a set's schemes are several, and each sends a key as given.
   static boolean severalRaw(List<Map<String, Object>> schemes) {
@@ -2436,7 +2325,7 @@ public class SecretsFeatureTest {
   static ProjectNameSDK setClient(Wire wire, Map<String, Object> set, Map<String, Object>... more) {
     Map<String, Object> opts = map(
         "base", BASE,
-        "allow", allow(),
+        "allow", map("op", List.of("direct", "graphql", "load", "list")),
         "system", map("fetch", wire),
         "auth", map("scheme", set.get("name")));
     for (Map<String, Object> m : more) {
@@ -2567,8 +2456,8 @@ public class SecretsFeatureTest {
     };
     String given = signedBy.apply(holding(new String[] {id, "SIGNID01"}, new String[] {secret, "SIGNSECRET01"}));
     String chained = signedBy.apply(chain(Map.of(id, "SIGNID01", secret, "SIGNSECRET01")));
-    // With the exchange on, the set has no scheme to place a refreshed token:
-    // it refreshes none, and its request goes out signed as before.
+    // With the exchange on, the set has no scheme to place a bought token:
+    // it buys none, and its request goes out signed as before.
     Map<String, Object> exchanging = holding(new String[] {id, "SIGNID01"}, new String[] {secret, "SIGNSECRET01"});
     exchanging.put("refresh", "REFRESH01");
     exchanging.put("feature", map("secrets", map("active", true, "exchange", map("active", true))));
@@ -2671,7 +2560,7 @@ public class SecretsFeatureTest {
   }
 
   @Test
-  public void sets_aClientSchemeSpendsTheCallersTokenFirstThenRefreshesWithItsDeclaredExchange() {
+  public void sets_aClientSchemeSpendsTheCallersTokenFirstThenBuysWithItsDeclaredExchange() {
     Map<String, Object> set = findSet((s, schemes) -> 1 == schemes.size()
         && "client".equals(schemes.get(0).get("kind")) && null != schemes.get(0).get("exchange"));
     Assumptions.assumeTrue(null != set,
@@ -2692,14 +2581,14 @@ public class SecretsFeatureTest {
     assertEquals(2, api.size(), "expected the refused request and its retry");
     assertEquals(formed(scheme, "CALLER01"), carried(api.get(0), scheme), "first");
     assertEquals(formed(scheme, "ACCESS01"), carried(api.get(1), scheme), "retry");
-    List<Call> refreshed = wire.token();
-    assertEquals(1, refreshed.size(), "expected one refresh, on the refusal");
+    List<Call> bought = wire.token();
+    assertEquals(1, bought.size(), "expected one purchase, on the refusal");
     Object url = exchange.get("url");
     if (url instanceof String && !"".equals(url)) {
-      assertEquals(url, refreshed.get(0).url);
+      assertEquals(url, bought.get(0).url);
     }
-    assertTrue(refreshed.get(0).body.startsWith("grant_type=client_credentials"), refreshed.get(0).body);
-    assertEquals("Basic " + basic("CLIENT01:SECRET01"), refreshed.get(0).authz);
+    assertTrue(bought.get(0).body.startsWith("grant_type=client_credentials"), bought.get(0).body);
+    assertEquals("Basic " + basic("CLIENT01:SECRET01"), bought.get(0).authz);
     SEEN.first++;
   }
 
@@ -2724,9 +2613,9 @@ public class SecretsFeatureTest {
       assertEquals(2, api.size(), "expected the refused request and its retry");
       assertEquals(formed(scheme, "CALLER01"), carried(api.get(0), scheme), "first");
       assertEquals(formed(scheme, "ACCESS01"), carried(api.get(1), scheme), "retry");
-      List<Call> refreshed = wire.token();
-      assertEquals(1, refreshed.size(), "expected one refresh, on the refusal");
-      Map<String, Object> body = Helpers.toMapAny(JAVAPACKAGE.utility.Json.parse(refreshed.get(0).body));
+      List<Call> bought = wire.token();
+      assertEquals(1, bought.size(), "expected one purchase, on the refusal");
+      Map<String, Object> body = Helpers.toMapAny(JAVAPACKAGE.utility.Json.parse(bought.get(0).body));
       return null == body ? null : body.get(field);
     };
     String token = slotOf(scheme, "token");
@@ -2786,10 +2675,10 @@ public class SecretsFeatureTest {
           map("base", "http://grant.test/api",
               "feature", map("secrets", map("active", true, "providers", List.of(),
                   "exchange", map("active", true))))));
-      List<Call> refreshed = wire.token();
-      assertEquals(1, refreshed.size(), set.get("name") + ": expected one refresh");
-      assertEquals(exchange.get("scope"), formValue(refreshed.get(0).body, "scope"),
-          set.get("name") + ": " + refreshed.get(0).body);
+      List<Call> bought = wire.token();
+      assertEquals(1, bought.size(), set.get("name") + ": expected one purchase");
+      assertEquals(exchange.get("scope"), formValue(bought.get(0).body, "scope"),
+          set.get("name") + ": " + bought.get(0).body);
       SEEN.scope++;
     }
   }
@@ -2799,23 +2688,23 @@ public class SecretsFeatureTest {
     List<Map<String, Object>> parted = SETS.stream().filter((s) -> {
       List<Map<String, Object>> schemes = Option.setSchemes(s);
       return 2 == schemes.size()
-          && schemes.stream().anyMatch((x) -> REFRESHING.contains(x.get("kind")) && null != x.get("exchange"))
+          && schemes.stream().anyMatch((x) -> BUYING.contains(x.get("kind")) && null != x.get("exchange"))
           && schemes.stream().anyMatch((x) -> RAWKINDS.contains(x.get("kind")));
     }).toList();
-    Assumptions.assumeFalse(parted.isEmpty(), "no set of this SDK sends a key beside a scheme that refreshes its token");
+    Assumptions.assumeFalse(parted.isEmpty(), "no set of this SDK sends a key beside a scheme that buys its token");
     for (Map<String, Object> set : parted) {
       List<Map<String, Object>> schemes = Option.setSchemes(set);
-      Map<String, Object> refresher = schemes.stream().filter((x) -> REFRESHING.contains(x.get("kind"))).findFirst().get();
+      Map<String, Object> buyer = schemes.stream().filter((x) -> BUYING.contains(x.get("kind"))).findFirst().get();
       Map<String, Object> key = schemes.stream().filter((x) -> RAWKINDS.contains(x.get("kind"))).findFirst().get();
-      Map<String, Object> given = "client".equals(refresher.get("kind"))
-          ? holding(new String[] {slotOf(refresher, "id"), "CLIENT01"},
-              new String[] {slotOf(refresher, "secret"), "SECRET01"})
-          : holding(new String[] {slotOf(refresher, "refresh"), "REFRESH01"});
+      Map<String, Object> given = "client".equals(buyer.get("kind"))
+          ? holding(new String[] {slotOf(buyer, "id"), "CLIENT01"},
+              new String[] {slotOf(buyer, "secret"), "SECRET01"})
+          : holding(new String[] {slotOf(buyer, "refresh"), "REFRESH01"});
       // The process environment cannot change here, so the chain's value
       // changes in a provider of the test's own, asked by the record's id.
       Map<String, String> late = new java.util.concurrent.ConcurrentHashMap<>();
       Wire wire = new Wire();
-      wire.tokenpath = tokenPath(Helpers.toMapAny(refresher.get("exchange")));
+      wire.tokenpath = tokenPath(Helpers.toMapAny(buyer.get("exchange")));
       ProjectNameSDK client = setClient(wire, set, given, map("base", "http://grant.test/api"),
           secretsOpts(List.of(new TestProvider(late::get)), "exchange", map("active", true)));
 
@@ -2829,7 +2718,7 @@ public class SecretsFeatureTest {
       assertEquals(2, api.size(), set.get("name") + ": expected two requests");
       assertEquals("", carried(api.get(0), key), String.valueOf(set.get("name")));
       assertEquals(formed(key, "LATEKEY01"), carried(api.get(1), key), set.get("name") + ": the second request");
-      assertEquals(formed(refresher, "ACCESS01"), carried(api.get(1), refresher), String.valueOf(set.get("name")));
+      assertEquals(formed(buyer, "ACCESS01"), carried(api.get(1), buyer), String.valueOf(set.get("name")));
       SEEN.again++;
     }
   }

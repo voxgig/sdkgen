@@ -2,9 +2,9 @@ import { each } from 'jostraca'
 import { canonScalarKey } from './canonType'
 import {
   activeArgs, bodyFieldNames, entityDataIdField, entityIdField, entitySession, exampleReach, exampleRequired, opParams,
-  opRequestShape, ownPoint, selectablePoints, slotCall, withMore,
+  opRequestShape, ownPoint, selectablePoints, slotPoints, withMore,
 } from './opShape'
-import type { BinarySlot, OpShapeItem, SlotWay } from './opShape'
+import type { BinarySlot, OpShapeItem } from './opShape'
 import { isCredentialArg } from './sentArg'
 import { pointSegments, pointTerminalParam } from './pointPath'
 import { entityListVar, exampleVarName } from './naming'
@@ -102,27 +102,11 @@ function fileCallItems(ent: any, op: string, idF: string | null = entityIdField(
 
 // What a slot's example gives its entity's match, which holds every argument that the slot's
 // own endpoint requires, wherever it is sent.
-function slotMatchItems(ent: any, slot: BinarySlot, way: SlotWay): OpShapeItem[] {
-  const args = slotArgsItems(ent, slot, way).map((it) => it.name)
-  return slotCallItems(ent, slot, way).filter((it) => !args.includes(it.name))
-}
-
-
-// What it gives as `args`: what the operation that hands out the link requires in its body.
-function slotArgsItems(ent: any, slot: BinarySlot, way: SlotWay): OpShapeItem[] {
-  if (null != slot[way]) {
-    return []
-  }
-  const placed = slotCall(ent, slot, way).points.map((pt: any) => activeArgs(pt?.g))
-    .flatMap((g) => [...(g.params || []), ...(g.query || [])]).map((arg: any) => arg.n)
-  return slotCallItems(ent, slot, way).filter((it) => !outside(it) && !placed.includes(it.name))
-}
-
-
-function slotCallItems(ent: any, slot: BinarySlot, way: SlotWay): OpShapeItem[] {
-  const { op = '', points } = slotCall(ent, slot, way)
-  return fileCallItems({ ...ent, op: { ...ent.op, [op]: { ...ent.op?.[op], points } } }, op,
-    entityIdField(ent))
+function slotMatchItems(ent: any, slot: BinarySlot, way: 'read' | 'write'): OpShapeItem[] {
+  const op = String(slot[way])
+  return fileCallItems({
+    ...ent, op: { ...ent.op, [op]: { ...ent.op[op], points: slotPoints(ent, slot, way) } },
+  }, op, entityIdField(ent))
 }
 
 
@@ -421,7 +405,6 @@ export {
   matchExampleItems,
   fileCallItems,
   slotMatchItems,
-  slotArgsItems,
   sessionMatchItems,
   fileExampleText,
   isIfMatch,

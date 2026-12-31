@@ -504,20 +504,6 @@ describe('feature:cache', () => {
     const texted = (text: string) => ({ ...makeResponse(200), text: async () => text,
       json: async () => JSON.parse(text) })
 
-    test(lang + ': the answer of a point that hands out a link to a file is asked for each time', async () => {
-      const c = cached({}, (_path, n) => texted('{"url":"https://files.example.test/e1?sig=' + n + '"}'))
-      const load = async (point: any) => (await c.h.op({ op: 'load', path: '/episode/e1/audio-link', point })).data.url
-      const links = [{ url: 'url', slot: 'audio', dir: 'read' }]
-      strictEqual(await load({ links }), 'https://files.example.test/e1?sig=1')
-      strictEqual(await load({ links }), 'https://files.example.test/e1?sig=2', 'a stored link was handed out')
-      deepStrictEqual(c.entries(), [])
-      strictEqual(c.h.client._cache.bypass, 2)
-
-      // Another point's answer is stored as before.
-      strictEqual(await load({}), 'https://files.example.test/e1?sig=3')
-      strictEqual(await load({}), 'https://files.example.test/e1?sig=3')
-    })
-
     test(lang + ': each answer has a body of its own, and the entry holds only the text', async () => {
       const text = '{"id":"w1","list":[1,{"deep":true}],"whole":3,"part":1.5,"b":1,"a":2}'
       const c = cached({}, () => texted(text))
@@ -1692,7 +1678,7 @@ describe('feature:paging', () => {
       features: [{ name: 'paging', options: { limit: 2 } }],
       server: rec.server,
     })
-    const res = await h.op({ op: 'list', path: '/widget', point: { args: { query: [{ name: 'page' }] } } })
+    const res = await h.op({ op: 'list', path: '/widget' })
     strictEqual(res.ok, true)
     // outbound page/limit query
     const url = rec.calls[0].url
@@ -1758,7 +1744,7 @@ describe('feature:paging', () => {
     const pages = ['c3', 'c6', null]
     const { urls, ctrl } = await walk((n) => makeResponse(200, { items: [n], next: pages[n - 1] }))
     deepStrictEqual(urls, [
-      'http://api.test/widget',
+      'http://api.test/widget?page=1',
       'http://api.test/widget?cursor=c3',
       'http://api.test/widget?cursor=c6',
     ])
@@ -1773,7 +1759,7 @@ describe('feature:paging', () => {
     ]
     const { urls, ctrl } = await walk((n) => makeResponse(200, { items: [n], next: pages[n - 1] }))
     deepStrictEqual(urls, [
-      'http://api.test/widget',
+      'http://api.test/widget?page=1',
       'http://api.test/v2/widget?cursor=c%2F3&limit=3',
       'http://api.test/v2/widget?cursor=c6&limit=3',
     ])
@@ -1785,7 +1771,7 @@ describe('feature:paging', () => {
     const { urls, ctrl } = await walk((n) => makeResponse(200, [n],
       null == links[n - 1] ? {} : { link: links[n - 1] }))
     deepStrictEqual(urls, [
-      'http://api.test/widget',
+      'http://api.test/widget?page=1',
       'http://api.test/widget?after=b3',
       'http://api.test/widget?after=b6',
     ])
@@ -1795,7 +1781,7 @@ describe('feature:paging', () => {
   test('a link to another origin ends the walk and is recorded', async () => {
     const { urls, ctrl } = await walk(() => makeResponse(200, [1],
       { link: '<https://elsewhere.test/widget?after=b3>; rel="next"' }))
-    deepStrictEqual(urls, ['http://api.test/widget'])
+    deepStrictEqual(urls, ['http://api.test/widget?page=1'])
     strictEqual(ctrl.paging.hasMore, false)
     strictEqual(ctrl.paging.next, undefined)
     strictEqual(ctrl.paging.foreign, 'https://elsewhere.test/widget?after=b3')
@@ -1815,7 +1801,7 @@ describe('feature:paging', () => {
       strictEqual(ctrl.paging.hasMore, true)
       await h.op({ op: 'list', path: '/widget', ctrl, point })
       deepStrictEqual(rec.calls.map((c: any) => c.url),
-        ['http://api.test/widget', 'https://files.api.test/v1/widget?after=b3'])
+        ['http://api.test/widget?page=1', 'https://files.api.test/v1/widget?after=b3'])
       strictEqual(ctrl.paging.hasMore, false)
 
       const other = recordingServer(() => makeResponse(200, [1],
@@ -1828,7 +1814,7 @@ describe('feature:paging', () => {
     })
 
     test(lang + ': one path on two of the servers is two requests', async () => {
-      const point = { servers: [{ url: 'https://files.api.test' }], args: { query: [{ name: 'page' }] } }
+      const point = { servers: [{ url: 'https://files.api.test' }] }
       const rec = recordingServer(() => makeResponse(200, [1],
         { link: '<https://files.api.test/widget?page=1>; rel="next"' }))
       const h = makeClient({ features: [{ name: 'paging' }], server: rec.server, lang })
@@ -1856,7 +1842,7 @@ describe('feature:paging', () => {
       await h.op({ op: 'list', path: '/widget', ctrl, point })
       strictEqual(ctrl.paging.next, 'https://files.api.test/v1/widget?after=c4')
       await h.op({ op: 'list', path: '/widget', ctrl, point })
-      deepStrictEqual(rec.calls.map((c: any) => c.url), ['http://api.test/widget',
+      deepStrictEqual(rec.calls.map((c: any) => c.url), ['http://api.test/widget?page=1',
         'https://files.api.test/v1/widget?after=b3', 'https://files.api.test/v1/widget?after=c4'])
       strictEqual(ctrl.paging.hasMore, false)
     })
@@ -1866,7 +1852,7 @@ describe('feature:paging', () => {
     const pages = ['/c3+x', null]
     const { urls, ctrl } = await walk((n) => makeResponse(200, { items: [n], next: pages[n - 1] }),
       { next: 'cursor' })
-    deepStrictEqual(urls, ['http://api.test/widget', 'http://api.test/widget?cursor=%2Fc3%2Bx'])
+    deepStrictEqual(urls, ['http://api.test/widget?page=1', 'http://api.test/widget?cursor=%2Fc3%2Bx'])
     strictEqual(ctrl.paging.hasMore, false)
   })
 

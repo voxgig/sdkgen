@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::core::context::{Context, CtxSpec};
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::{get_str, getp, jo, setp, to_map};
+use crate::core::helpers::{get_str, getp, setp, to_map};
 use crate::core::schema::OPTION;
 use crate::utility::clean;
 use crate::utility::option::{
@@ -407,10 +407,6 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
         set: derived_set,
         allowmethod: allow_set(&read(&opts, "allow.method")),
         allowop: allow_set(&read(&opts, "allow.op")),
-        server: jo(vec![
-            ("base", Value::Bool(!read_text(&options, "base").is_empty())),
-            ("variable", vs::clone(&own_variables(&options))),
-        ]),
     });
     *ctx.optable.borrow_mut() = Some(Rc::new(table));
 
@@ -456,14 +452,6 @@ fn text(val: &Value, key: &str) -> String {
 // An option's value at its path in a map, by its id.
 fn read(map: &Value, id: &str) -> Value {
     walk(map, &path(id))
-}
-
-// The caller's own variables, else the option's own default; never the base URL's.
-fn own_variables(options: &Value) -> Value {
-    match (read(options, "server.variable"), option::entry("server.variable")) {
-        (Value::Noval, Some(entry)) if entry.active => entry.default_value(),
-        (own, _) => own,
-    }
 }
 
 fn read_text(map: &Value, id: &str) -> String {
@@ -591,7 +579,7 @@ fn auth_set(config: &Value, given: &Value, opts: &Value, cfgopts: &Value, sdknam
 }
 
 // A scheme has what it sends with: every slot's credential, or for a kind
-// that refreshes its token, the token or what refreshes it.
+// that buys its token, the token or what buys one.
 fn scheme_met(scheme: &Value, value: &dyn Fn(&Value) -> bool) -> bool {
     let slot = getp(scheme, "slot");
     match text(scheme, "kind").as_str() {

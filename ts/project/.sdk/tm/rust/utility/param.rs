@@ -116,7 +116,7 @@ fn map_values(v: &Value) -> Vec<Value> {
     }
 }
 
-pub fn list_items(v: &Value) -> Vec<Value> {
+fn list_items(v: &Value) -> Vec<Value> {
     match v {
         Value::List(l) => l.borrow().clone(),
         _ => Vec::new(),

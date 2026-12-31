@@ -343,7 +343,7 @@ end
 -- when the generated config did not already install it - when this SDK
 -- was generated with `secrets` model-active, the ordinary factory path
 -- builds the instance, and adding a second via extend would DOUBLE the
--- feature: two transport wraps, two resolutions, and a token refresh the
+-- feature: two transport wraps, two resolutions, and a token purchase the
 -- assertions cannot account for.
 local function secrets_client(w, sdkopts)
   local function build(extend)
@@ -379,24 +379,41 @@ local function memory(value, name)
 end
 
 
--- A test that calls an entity's operations, which an SDK with none to call
--- leaves out by its name.
-local calling = 0 < #runner.askable() and it or function(name)
-  pending(name .. ": " .. runner.UNCALLED)
+-- The entity accessors this SDK generated, found from the client's own
+-- config: this file is a TEMPLATE and no project's entity names are known
+-- here. Accessors are PascalCase methods on the SDK class, which is the
+-- client's metatable: its __index is a function that hides the options.
+local function entity_accessors(client)
+  local class = getmetatable(client)
+  local out = {}
+  for name, _ in pairs(require("config_shared")().entity or {}) do
+    local flat = ascii.lower((name:gsub("_", "")))
+    for k, v in pairs(class) do
+      if type(v) == "function" and k:match("^%u") and ascii.lower(k) == flat then
+        out[#out + 1] = k
+      end
+    end
+  end
+  table.sort(out, ascii.less)
+  return out
 end
 
 
 -- Perform real entity operations - which is what runs the request
 -- pipeline - until `stop` reports the observable state a test is waiting
--- for. The calls are read off the SDK's config: this file is a TEMPLATE and
--- no project's entity names are known here. Each op's own outcome is
--- irrelevant (no seeded data, a scripted response); an op may fail BEFORE
--- the transport, which is why several may need driving. Returns the last
--- (res, err).
+-- for. Each op's own outcome is irrelevant (no seeded data, a scripted
+-- response); an op the API does not define fails BEFORE the transport,
+-- which is why several may need driving. Returns the last (res, err).
 local function drive_entity_op_until(client, what, stop)
-  for _, call in ipairs(runner.calls(client)) do
-    local res, err = call()
-    if stop(res, err) then return res, err end
+  local last_res, last_err = nil, nil
+  for _, accessor in ipairs(entity_accessors(client)) do
+    local ent = client[accessor](client)
+    for _, opname in ipairs({ "list", "load" }) do
+      if type(ent[opname]) == "function" then
+        last_res, last_err = ent[opname](ent, { id = "id01" })
+        if stop(last_res, last_err) then return last_res, last_err end
+      end
+    end
   end
   error("no entity operation " .. what .. " - nothing to assert on", 0)
 end
@@ -471,9 +488,9 @@ local function token_path(exchange)
   return string.match(exchange.url, "^%a[%w+.-]*://[^/?#]*/*([^?#]*)") or ""
 end
 
--- The kinds of scheme that send a key as given, and those that refresh a token.
+-- The kinds of scheme that send a key as given, and those that buy a token.
 local RAWKINDS = { apikey = true, bearer = true }
-local REFRESHING = { client = true, refresh = true }
+local BUYING = { client = true, refresh = true }
 
 -- A set of several schemes that each send a key as given.
 local function raw(set)
@@ -587,7 +604,7 @@ describe("secrets", function()
   -- Active: the provider chain, driven through real entity operations.
   describe("chain", function()
 
-    calling("the credential option still wins over the chain", function()
+    it("the credential option still wins over the chain", function()
       local w = make_wire()
       local client = secrets_client(w, spread(cred("OPTKEY01"), {
         feature = chain({ memory("CHAIN01") }),
@@ -603,7 +620,7 @@ describe("secrets", function()
       assert.are.equal("OPTKEY01", sf:sekreto():getfrom("options", CREDID))
     end)
 
-    calling("an omitted credential defers to the chain at the transport seam", function()
+    it("an omitted credential defers to the chain at the transport seam", function()
       local w = make_wire()
       local client = secrets_client(w, { feature = chain({ memory("CHAIN02") }) })
 
@@ -622,7 +639,7 @@ describe("secrets", function()
         "the options map must stay unwritten: " .. tostring(given))
     end)
 
-    calling("a resolved key is placed as prepare_auth places it, the secret kept", function()
+    it("a resolved key is placed as prepare_auth places it, the secret kept", function()
       local w = make_wire()
       local client = secrets_client(w, spread(cred(nil, "PASS01"), {
         feature = chain({ memory("CHAIN05") }),
@@ -632,7 +649,7 @@ describe("secrets", function()
       assert_credential(w.api()[1].auth, "CHAIN05", "PASS01")
     end)
 
-    calling("custom provider objects are accepted verbatim", function()
+    it("custom provider objects are accepted verbatim", function()
       local asked = {}
       local w = make_wire()
       local client = secrets_client(w, {
@@ -649,7 +666,7 @@ describe("secrets", function()
       assert.are.same(runner.slot_ids(SCHEME), asked)
     end)
 
-    calling("a miss everywhere leaves the header off", function()
+    it("a miss everywhere leaves the header off", function()
       local w = make_wire()
       local client = secrets_client(w, {
         feature = chain({ { kind = "memory", values = {} } }),
@@ -661,7 +678,7 @@ describe("secrets", function()
         tostring(w.api()[1].auth))
     end)
 
-    calling("a miss falls through to the next provider", function()
+    it("a miss falls through to the next provider", function()
       local asked = false
       local w = make_wire()
       local client = secrets_client(w, {
@@ -676,7 +693,7 @@ describe("secrets", function()
       assert_credential(w.api()[1].auth, "CHAIN04")
     end)
 
-    calling("a provider ERROR fails the op and nothing reaches the wire", function()
+    it("a provider ERROR fails the op and nothing reaches the wire", function()
       local asked = false
       local w = make_wire()
       local client = secrets_client(w, {
@@ -747,7 +764,7 @@ describe("secrets", function()
       assert_credential(w.api()[1].auth, "RECOVERED01")
     end)
 
-    calling("the file built-in reads a mounted secret directory", function()
+    it("the file built-in reads a mounted secret directory", function()
       local dir = os.tmpname()
       os.remove(dir)
       local made = os.execute("mkdir -p '" .. dir .. "'")
@@ -859,7 +876,7 @@ describe("secrets", function()
       assert.are.equal(0, #w.api())
     end
 
-    calling("a bare kind name in providers is refused, not dropped", function()
+    it("a bare kind name in providers is refused, not dropped", function()
       -- CONTROL FIRST, so the zero below is known to be observable.
       local control = make_wire()
       local ok_client = secrets_client(control, { feature = chain({ working_provider("INITKEY01") }) })
@@ -870,11 +887,11 @@ describe("secrets", function()
       refused_with({ "hashicorp" }, NOTAPROVIDER)
     end)
 
-    calling("a number in providers is refused, not dropped", function()
+    it("a number in providers is refused, not dropped", function()
       refused_with({ 42 }, NOTAPROVIDER)
     end)
 
-    calling("a nil hole in providers does not shorten the chain", function()
+    it("a nil hole in providers does not shorten the chain", function()
       -- `{ spec, nil, spec }` ends ipairs after the first entry: the second
       -- store would silently vanish. The feature walks to the highest key.
       local providers = { memory("HOLE01") }
@@ -882,7 +899,7 @@ describe("secrets", function()
       refused_with(providers, NOTAPROVIDER)
     end)
 
-    calling("a kind this SDK was not generated with is refused with sekreto's message", function()
+    it("a kind this SDK was not generated with is refused with sekreto's message", function()
       -- `nosuchkind` is not built in and no plugin group provides it.
       refused_with({ { kind = "nosuchkind" } }, "unknown provider kind: nosuchkind")
     end)
@@ -968,7 +985,7 @@ describe("secrets", function()
 
   describe("auth switched off", function()
 
-    calling("suppresses the chain credential on the entity path", function()
+    it("suppresses the chain credential on the entity path", function()
       local w = make_wire()
       local client = secrets_client(w, { auth = { active = false }, feature = chain({ memory("LEAK01") }) })
 
@@ -1112,13 +1129,13 @@ describe("secrets", function()
       return secrets_client(w, sdkopts)
     end
 
-    it("refreshes an access token with the resolved refresh token", function()
+    it("buys an access token with the resolved refresh token", function()
       local w = make_wire()
       local client = exchange_client(w)
       local res = client:direct({ path = "/probe" })
       assert.is_true(res.ok, tostring(res.err))
 
-      assert.are.equal(1, #w.token(), "expected one token refresh")
+      assert.are.equal(1, #w.token(), "expected one token purchase")
       local t = w.token()[1]
       assert.are.equal("POST", t.method)
       assert.are.equal("manual", t.redirect, "the exchange must follow no redirect")
@@ -1127,7 +1144,7 @@ describe("secrets", function()
       assert_credential(w.api()[1].auth, "ACCESS01")
     end)
 
-    it("a spent token is refreshed and the request retried once", function()
+    it("a spent token is repurchased and the request retried once", function()
       local w = make_wire({ apistatus = { 401, 200 } })
       local client = exchange_client(w)
       local res = client:direct({ path = "/probe" })
@@ -1140,7 +1157,7 @@ describe("secrets", function()
     end)
 
     -- An answer the exchange or its retry does not hand on is let go once: a
-    -- refusal retried, a refresh refused, a hop followed, an answer beside an
+    -- refusal retried, a purchase refused, a hop followed, an answer beside an
     -- error. One handed on, or read for its token, is not.
     it("an answer the exchange or its retry does not hand on is let go once", function()
       local function held(fetch, exchange)
@@ -1230,7 +1247,7 @@ describe("secrets", function()
       assert.are.same({ ["a reader"] = 1, data = 1, ["read by its json"] = 0 }, got)
     end)
 
-    it("a token refreshed on a refusal is placed as prepare_auth places it, the secret kept", function()
+    it("a token bought on a refusal is placed as prepare_auth places it, the secret kept", function()
       local w = make_wire({ apistatus = { 401, 200 } })
       local client = exchange_client(w, nil, cred(nil, "PASS01"))
       local res = client:direct({ path = "/probe" })
@@ -1243,7 +1260,7 @@ describe("secrets", function()
 
     -- Whichever scheme the client chose, the re-placed token is what
     -- prepare_auth places with it as the credential.
-    it("a token refreshed on a refusal is re-placed as prepare_auth places it for the same options",
+    it("a token bought on a refusal is re-placed as prepare_auth places it for the same options",
       function()
       local function where(s)
         return type(s) == "table" and type(s.auth) == "table" and s.auth["in"] or "header"
@@ -1279,7 +1296,7 @@ describe("secrets", function()
         assert.are.equal(credential_of(fetchdef), w.api()[2].auth,
           "auth scheme=" .. tostring(auth.scheme) .. ": the re-placed token differs from prepare_auth's")
       end
-      print("\nsecrets: re-placed " .. #auths .. " refreshed token(s) in the " .. CREDIN ..
+      print("\nsecrets: re-placed " .. #auths .. " bought token(s) in the " .. CREDIN ..
         " as prepareAuth places one")
     end)
 
@@ -1289,7 +1306,7 @@ describe("secrets", function()
       local client = exchange_client(w)
       client:direct({ path = "/one" })
       client:direct({ path = "/two" })
-      assert.are.equal(1, #w.token(), "a token still in its life was refreshed")
+      assert.are.equal(1, #w.token(), "a token still in its life was rebought")
 
       w = make_wire({ expires = 1 })
       client = exchange_client(w)
@@ -1311,91 +1328,6 @@ describe("secrets", function()
       assert.are.equal(2, #w.api(), "the renewal waited for a refusal")
       assert_credential(w.api()[2].auth, "ACCESS0" .. #w.token())
       print("\nsecrets: refresh grant renewed " .. renewed .. " token(s) on expiry")
-    end)
-
-    -- An endpoint that takes each refresh token once, and answers with the next.
-    local function rotating()
-      local w = make_wire({ apistatus = { 401, 200, 401, 200, 401, 200 } })
-      local out = { sent = {}, takes = "REFRESH01" }
-      function out.fetch(url, fetchdef)
-        local res, err = w.fetch(url, fetchdef)
-        if url:sub(-#"/auth/token") ~= "/auth/token" then
-          return res, err
-        end
-        local token = require("dkjson").decode(fetchdef.body).refresh_token
-        out.sent[#out.sent + 1] = token
-        if token ~= out.takes then
-          return { status = 401, statusText = "ERR", headers = {}, json = function() return {} end }, nil
-        end
-        out.takes = "ROTATED0" .. #out.sent
-        local body = spread(res.json(), { refresh_token = out.takes })
-        return spread(res, { json = function() return body end }), nil
-      end
-      return out
-    end
-
-    it("a new refresh token an answer gives is the one sent next, until the store changes its own",
-      function()
-      local seen = { held = 0, uncached = 0, changed = 0, kept = 0 }
-      local stored = "REFRESH01"
-      local store = custom_provider(function(name)
-        return name == "refresh_token" and stored or nil
-      end, "changing")
-
-      for _, cache in ipairs({ true, false }) do
-        stored = "REFRESH01"
-        local w = rotating()
-        local client = exchange_client(w, { providers = { store }, cache = cache })
-        for _, path in ipairs({ "/one", "/two" }) do
-          local res = client:direct({ path = path })
-          assert.is_true(res.ok, path .. ", cache " .. tostring(cache) .. ": sent " ..
-            table.concat(w.sent, " "))
-        end
-        assert.are.same({ "REFRESH01", "ROTATED01", "ROTATED02" }, w.sent, "cache " .. tostring(cache))
-        local leg = cache and "held" or "uncached"
-        seen[leg] = seen[leg] + 2
-
-        local rootctx = secrets_feature_of(client)._rootctx
-        local said = rootctx.utility.clean(rootctx, "sent ROTATED01, then ROTATED02")
-        assert.is_nil(said:find("ROTATED0", 1, true),
-          "the clean registry lacks a new refresh token: " .. said)
-
-        if not cache then
-          stored, w.takes = "REFRESH02", "REFRESH02"
-          local res = client:direct({ path = "/three" })
-          assert.is_true(res.ok, "a changed store: sent " .. table.concat(w.sent, " "))
-          assert.are.equal("REFRESH02", w.sent[4])
-          seen.changed = seen.changed + 1
-        end
-      end
-
-      -- What each kind of request sends next, by what the answer holds.
-      for _, kind in ipairs({
-        { "refresh", { refresh = "NEXT01" }, "NEXT01" },
-        { "refreshToken", { refreshToken = "NEXT01", refresh_token = "OTHER01" }, "NEXT01" },
-        { "refreshToken", { refresh_token = "NEXT01" }, "NEXT01" },
-        { "refresh_token", { refresh_token = "" }, "REFRESH01" },
-        { "api_key", { api_key = "OTHER01", refresh_token = "OTHER01" }, "REFRESH01" },
-      }) do
-        local request, answer, next = table.unpack(kind)
-        local w = make_wire({ apistatus = { 401, 200 } })
-        local fetch = w.fetch
-        w.fetch = function(url, fetchdef)
-          local res, err = fetch(url, fetchdef)
-          local body = spread(res.json(), answer)
-          return spread(res, { json = function() return body end }), err
-        end
-        exchange_client(w, { exchange = { active = true, request = request } }):direct({ path = "/thing" })
-        local sent = {}
-        for i, t in ipairs(w.token()) do sent[i] = require("dkjson").decode(t.body) end
-        assert.are.same({ { [request] = "REFRESH01" }, { [request] = next } }, sent,
-          request .. " answered " .. shown(answer))
-        seen.kept = seen.kept + (next == "REFRESH01" and 1 or 0)
-      end
-
-      print("\nsecrets: rotated refresh tokens: sent next " .. seen.held .. " of 2, with cache off " ..
-        seen.uncached .. " of 2, a changed store's " .. seen.changed .. " of 1, another kind's kept " ..
-        seen.kept .. " of 2")
     end)
 
     it("exchange.url is the token endpoint and path is not read, and construction refuses a url that is not absolute http(s)",
@@ -1422,7 +1354,7 @@ describe("secrets", function()
         refused = refused + 1
       end
 
-      print("\nsecrets: exchange.url refreshed " .. #w.token() ..
+      print("\nsecrets: exchange.url bought " .. #w.token() ..
         " token(s) at its endpoint, and construction refused " .. refused .. " url(s)")
     end)
 
@@ -1435,18 +1367,18 @@ describe("secrets", function()
       assert.are.equal(2, #w.api(), "retries = 1 means exactly one retry")
     end)
 
-    it("retries = 0 never refreshes", function()
+    it("retries = 0 never repurchases", function()
       local w = make_wire({ apistatus = { 401 } })
       local client = exchange_client(w, { exchange = { active = true, retries = 0 } })
       local res = client:direct({ path = "/probe" })
       assert.is_false(res.ok)
       assert.are.equal(1, #w.api())
-      assert.are.equal(1, #w.token(), "the initial refresh only")
+      assert.are.equal(1, #w.token(), "the initial purchase only")
     end)
 
     it("an explicit refresh option wins over the chain", function()
       local w = make_wire()
-      -- Pinned, since a scheme holding `refresh` is exchanged where its definition says.
+      -- Pinned, since a scheme holding `refresh` buys where its definition says.
       local client = exchange_client(w, { exchange = { active = true, url = "http://secrets.test/api/auth/token" } },
         { refresh = "EXPLICIT01" })
       client:direct({ path = "/probe" })
@@ -1454,7 +1386,7 @@ describe("secrets", function()
         tostring(w.token()[1].body))
     end)
 
-    it("an explicit credential is used before anything is refreshed", function()
+    it("an explicit credential is spent before anything is bought", function()
       local w = make_wire()
       local client = exchange_client(w, nil, cred("HELD01"))
       client:direct({ path = "/probe" })
@@ -1533,7 +1465,7 @@ describe("secrets", function()
       local port, served = string.match(assert(child:read("*l")), "^(%d+)\t(.*)$")
       local base = "http://127.0.0.1:" .. port .. "/api"
 
-      -- Pinned, since a scheme holding `refresh` is exchanged where its definition says.
+      -- Pinned, since a scheme holding `refresh` buys where its definition says.
       local exchange = { active = true, url = base .. "/auth/token" }
       for k, v in pairs(xextra or {}) do exchange[k] = v end
       local client = secrets_client(nil, {
@@ -1653,7 +1585,7 @@ describe("secrets", function()
       local CLIENTSECRET = "S3CR:ET/01 x"
       local PAIR = "CLIENT01:S3CR%3AET%2F01+x"
       local GRANT = "grant_type=client_credentials"
-      local seen = { refreshed = 0, refusal = 0, expiry = 0, getonly = 0 }
+      local seen = { bought = 0, refusal = 0, expiry = 0, getonly = 0 }
 
       -- A store of its own, so the options the caller set do not carry the pair.
       local store = custom_provider(function(name)
@@ -1672,7 +1604,7 @@ describe("secrets", function()
         return secrets_client(w, sdkopts)
       end
 
-      -- Every refresh was the grant: this form body, and the client's own
+      -- Every purchase was the grant: this form body, and the client's own
       -- Basic credentials.
       local function granted(w, body, basic, what)
         for _, t in ipairs(w.token()) do
@@ -1681,7 +1613,7 @@ describe("secrets", function()
           assert.are.equal(body, t.body, what .. ": the form body")
           assert.are.equal("manual", t.redirect, what .. ": no redirect followed")
         end
-        seen.refreshed = seen.refreshed + #w.token()
+        seen.bought = seen.bought + #w.token()
       end
 
       -- A value as a form body carries it.
@@ -1703,11 +1635,11 @@ describe("secrets", function()
       local client = grant_client(w)
       client:direct({ path = "/probe" })
       client:direct({ path = "/next" })
-      assert.are.equal(1, #w.token(), "a token still in its life is not refreshed")
+      assert.are.equal(1, #w.token(), "a token still in its life is not rebought")
       granted(w, GRANT, PAIR, "without a scope")
       assert_credential(w.api()[2].auth, "ACCESS01")
 
-      -- The pair can meet a set whose scheme declares its own exchange: the refresh goes there.
+      -- The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
       local function explicit() return { id = "EXPLICITID01", secret = "EXPLICITSECRET01" } end
       local met = runner.set_of(runner.at_path({ client = explicit(), base = "http://secrets.test/api" }))
       local exchange
@@ -1721,7 +1653,7 @@ describe("secrets", function()
       client = grant_client(w, nil, nil, { client = explicit() })
       res = client:direct({ path = "/probe" })
       assert.is_true(res.ok, tostring(res.err))
-      assert.are.equal(1, #w.token(), "explicit options: one refresh")
+      assert.are.equal(1, #w.token(), "explicit options: one purchase")
       if xurl ~= nil then
         assert.are.equal(xurl, w.token()[1].url, "explicit options: the declared exchange")
       end
@@ -1733,7 +1665,7 @@ describe("secrets", function()
       w = make_wire({ apistatus = { 401, 200 } })
       res = grant_client(w):direct({ path = "/probe" })
       assert.is_true(res.ok, tostring(res.err))
-      assert.are.equal(2, #w.token(), "a refusal refreshes the token")
+      assert.are.equal(2, #w.token(), "a refusal buys another token")
       assert.are.equal(2, #w.api(), "the request is retried")
       assert_credential(w.api()[2].auth, "ACCESS02")
       granted(w, GRANT, PAIR, "on a refusal")
@@ -1765,7 +1697,7 @@ describe("secrets", function()
       assert.are.equal(0, #w.calls)
 
       -- No system.fetch: a supplied one is the caller's, and is not guarded.
-      -- Nothing listens on port 9, so a refresh the guard let through fails
+      -- Nothing listens on port 9, so a purchase the guard let through fails
       -- there. Lua cannot set its own environment, so the test answers for
       -- os.getenv.
       local getenv = os.getenv
@@ -1787,8 +1719,8 @@ describe("secrets", function()
         tostring(guarded.err))
       seen.getonly = 1
 
-      -- Refreshed, refused, and the second refresh fails: the refusal is the
-      -- answer. Then the first refresh fails.
+      -- Bought, refused, and the second purchase fails: the refusal is the
+      -- answer. Then the first purchase fails.
       w = make_wire({ apistatus = { 401 }, tokenfail = 2 })
       client = grant_client(w)
       local failed = client:direct({ path = "/probe" })
@@ -1816,15 +1748,15 @@ describe("secrets", function()
       end
       assert.are.equal(0, leaks, "a client credential was carried out: " .. table.concat(surfaces, " | "))
 
-      print("\nsecrets: client credentials grant refreshed " .. seen.refreshed .. " token(s), renewed " ..
+      print("\nsecrets: client credentials grant bought " .. seen.bought .. " token(s), renewed " ..
         seen.refusal .. " on a refusal and " .. seen.expiry .. " on expiry, refused " ..
         seen.getonly .. " under GET-only, " .. leaks .. " leak(s)")
     end)
 
-    it("test mode refreshes nothing", function()
+    it("test mode buys nothing", function()
       -- A LIVE construction (so the feature is installed through extend),
       -- switched to test mode before the first request: the wrapper runs
-      -- before the mode block in the base fetcher, so the refresh is what
+      -- before the mode block in the base fetcher, so the purchase is what
       -- test mode sees - and it must answer the deterministic fake token
       -- without touching the token endpoint.
       local w = make_wire()
@@ -1844,8 +1776,8 @@ describe("secrets", function()
   -- server sent it.
   describe("refusal reads bare", function()
 
-    calling("with the feature active a refusal reads bare", function()
-      local seen = { resolved = 0, refreshed = 0, none = 0 }
+    it("with the feature active a refusal reads bare", function()
+      local seen = { resolved = 0, purchased = 0, none = 0 }
 
       local function refused(w, feature)
         local client = secrets_client(w, { feature = feature })
@@ -1865,9 +1797,9 @@ describe("secrets", function()
       w = make_wire({ apistatus = { 401, 401 } })
       refused(w, chain({ { kind = "memory", values = { REFRESH_TOKEN = "BAREREFRESH01" } } },
         { name = "refresh_token", exchange = { active = true } }))
-      assert.are.equal(2, #w.api(), "the refusal was not retried with a refreshed token")
+      assert.are.equal(2, #w.api(), "the refusal was not retried with a bought token")
       assert_credential(w.api()[2].auth, "ACCESS02")
-      seen.refreshed = seen.refreshed + 1
+      seen.purchased = seen.purchased + 1
 
       w = make_wire({ apistatus = { 401 } })
       refused(w, chain({ custom_provider(function() return nil end, "empty") }))
@@ -1875,7 +1807,7 @@ describe("secrets", function()
       seen.none = seen.none + 1
 
       print("\nsecrets: 401 bare with a resolved credential: " .. seen.resolved ..
-        ", after a refresh: " .. seen.refreshed .. ", with none: " .. seen.none)
+        ", after a purchase: " .. seen.purchased .. ", with none: " .. seen.none)
     end)
   end)
 
@@ -1888,7 +1820,7 @@ describe("secrets", function()
 
     -- A refused client: the key as its option with the feature off, or the
     -- feature on with a chain that resolves nothing, the key, or a refresh token
-    -- that gets one.
+    -- that buys one.
     local function chained(state, extra)
       local feature = chain({ { kind = "memory", values = {} } })
       if state == "option" then
@@ -1905,7 +1837,7 @@ describe("secrets", function()
     end
 
 
-    it("what a call passes itself goes out as passed, and a refusal of it refreshes no token", function()
+    it("what a call passes itself goes out as passed, and a refusal of it buys no token", function()
       local own, kept = 0, 0
       for _, state in ipairs(STATES) do
         for _, way in ipairs(WAYS) do
@@ -1922,7 +1854,7 @@ describe("secrets", function()
           if CREDIN ~= "query" then
             operate(client, OWNED, { [CREDNAME] = "OWN01" })
           end
-          assert.are.equal(0, #w.token(), label .. ": the tokens refreshed")
+          assert.are.equal(0, #w.token(), label .. ": the tokens bought")
           assert.are.equal(CREDIN == "query" and 2 or 3, #w.api(), label .. ": the requests sent")
           for _, call in ipairs(w.api()) do
             own = own + 1
@@ -1949,7 +1881,7 @@ describe("secrets", function()
             operate(client, OWNED, match)
             local held = not off and state ~= "empty"
             local refused = held and state == "token"
-            assert.are.equal(refused and 2 or 0, #w.token(), label .. ": the tokens refreshed")
+            assert.are.equal(refused and 2 or 0, #w.token(), label .. ": the tokens bought")
             assert.are.equal(refused and 2 or 1, #w.api(), label .. ": the requests sent")
             local pass = state == "option" and "PASS01" or ""
             for i, call in ipairs(w.api()) do
@@ -2120,8 +2052,8 @@ describe("secrets", function()
       local given = signed_by(holding({ { ids[1], "SIGNID01" }, { ids[2], "SIGNSECRET01" } }))
       local chained = signed_by({ feature = { secrets = { active = true,
         providers = { store({ [ids[1]] = "SIGNID01", [ids[2]] = "SIGNSECRET01" }) } } } })
-      -- With the exchange on, the set has no scheme to place a refreshed token:
-      -- it refreshes none, and its request goes out signed as before.
+      -- With the exchange on, the set has no scheme to place a bought token:
+      -- it buys none, and its request goes out signed as before.
       local xopts = holding({ { ids[1], "SIGNID01" }, { ids[2], "SIGNSECRET01" } })
       xopts.refresh = "REFRESH01"
       xopts.feature = { secrets = { active = true, exchange = { active = true } } }
@@ -2223,7 +2155,7 @@ describe("secrets", function()
     end)
 
 
-    it("a client scheme spends the caller's token first, then refreshes with its declared exchange", function()
+    it("a client scheme spends the caller's token first, then buys with its declared exchange", function()
       local set = lone("client", function(scheme) return type(scheme.exchange) == "table" end)
       if set == nil then
         pending("no set of this SDK sends a client credentials scheme with a declared exchange")
@@ -2244,11 +2176,11 @@ describe("secrets", function()
       assert.are.equal(2, #api, "expected the refused request and its retry")
       assert.are.equal(formed(scheme, "CALLER01"), carried(api[1], scheme))
       assert.are.equal(formed(scheme, "ACCESS01"), carried(api[2], scheme))
-      local refreshed = w.token()
-      assert.are.equal(1, #refreshed, "expected one refresh, on the refusal")
-      if type(exchange.url) == "string" then assert.are.equal(exchange.url, refreshed[1].url) end
-      assert.is_truthy(tostring(refreshed[1].body):find("^grant_type=client_credentials"), tostring(refreshed[1].body))
-      assert.are.equal("Basic " .. base64("CLIENT01:SECRET01"), refreshed[1].authz)
+      local bought = w.token()
+      assert.are.equal(1, #bought, "expected one purchase, on the refusal")
+      if type(exchange.url) == "string" then assert.are.equal(exchange.url, bought[1].url) end
+      assert.is_truthy(tostring(bought[1].body):find("^grant_type=client_credentials"), tostring(bought[1].body))
+      assert.are.equal("Basic " .. base64("CLIENT01:SECRET01"), bought[1].authz)
       seen.first = seen.first + 1
     end)
 
@@ -2265,19 +2197,19 @@ describe("secrets", function()
       local exchange = scheme.exchange
       local slot = scheme.slot
       local field = type(exchange.request) == "string" and exchange.request or "refresh_token"
-      local function refreshed_with(values)
+      local function bought_with(values)
         local w = make_wire({ apistatus = { 401, 200 }, path = token_path(exchange) })
         local res = set_client(w, set, { providers = { store(values) }, exchange = { active = true } },
           spread({ base = "http://grant.test/api" }, holding({ { slot.token, "CALLER01" } })))
           :direct({ path = "/thing" })
         assert.is_true(res.ok, tostring(res.err))
-        local refreshed = w.token()
-        assert.are.equal(1, #refreshed, "expected one refresh, on the refusal")
-        local body = require("dkjson").decode(tostring(refreshed[1].body))
+        local bought = w.token()
+        assert.are.equal(1, #bought, "expected one purchase, on the refusal")
+        local body = require("dkjson").decode(tostring(bought[1].body))
         return type(body) == "table" and body[field] or nil, w
       end
 
-      local got, w = refreshed_with({ [slot.refresh] = "CHAINREFRESH01", [slot.token] = "WRONGREFRESH01" })
+      local got, w = bought_with({ [slot.refresh] = "CHAINREFRESH01", [slot.token] = "WRONGREFRESH01" })
       assert.are.equal("CHAINREFRESH01", got)
       local api = w.api()
       assert.are.equal(2, #api, "expected the refused request and its retry")
@@ -2287,7 +2219,7 @@ describe("secrets", function()
 
       -- Where the chain holds it under the credential's name alone, as 5.1.0
       -- asked for it, the exchange still finds it.
-      assert.are.equal("OLDREFRESH01", (refreshed_with({ [slot.token] = "OLDREFRESH01" })))
+      assert.are.equal("OLDREFRESH01", (bought_with({ [slot.token] = "OLDREFRESH01" })))
       seen.credname = seen.credname + 1
     end)
 
@@ -2339,10 +2271,10 @@ describe("secrets", function()
             holding({ { slot.id, "CLIENT01" }, { slot.secret, "SECRET01" } }))):direct({ path = "/thing" })
 
         assert.is_true(res.ok, set.name .. ": " .. tostring(res.err))
-        local refreshed = w.token()
-        assert.are.equal(1, #refreshed, set.name .. ": expected one refresh")
-        assert.are.equal(scheme.exchange.scope, form_field(refreshed[1].body, "scope"),
-          set.name .. ": " .. tostring(refreshed[1].body))
+        local bought = w.token()
+        assert.are.equal(1, #bought, set.name .. ": expected one purchase")
+        assert.are.equal(scheme.exchange.scope, form_field(bought[1].body, "scope"),
+          set.name .. ": " .. tostring(bought[1].body))
         seen.scope = seen.scope + 1
       end
     end)
@@ -2351,30 +2283,30 @@ describe("secrets", function()
     it("a set the chain resolves in part is asked again on the next request", function()
       local sets = {}
       for _, s in ipairs(SETS) do
-        local refreshes, keys = false, false
+        local buys, keys = false, false
         for _, scheme in ipairs(s.scheme) do
-          if REFRESHING[scheme.kind] and type(scheme.exchange) == "table" then refreshes = true end
+          if BUYING[scheme.kind] and type(scheme.exchange) == "table" then buys = true end
           if RAWKINDS[scheme.kind] then keys = true end
         end
-        if #s.scheme == 2 and refreshes and keys then sets[#sets + 1] = s end
+        if #s.scheme == 2 and buys and keys then sets[#sets + 1] = s end
       end
       if #sets == 0 then
-        pending("no set of this SDK sends a key beside a scheme that refreshes its token")
+        pending("no set of this SDK sends a key beside a scheme that buys its token")
         return
       end
       for _, set in ipairs(sets) do
-        local refresher, key = nil, nil
+        local buyer, key = nil, nil
         for _, scheme in ipairs(set.scheme) do
-          if REFRESHING[scheme.kind] then refresher = scheme elseif RAWKINDS[scheme.kind] then key = scheme end
+          if BUYING[scheme.kind] then buyer = scheme elseif RAWKINDS[scheme.kind] then key = scheme end
         end
         local keyid = runner.slot_ids(key)[1]
-        local given = refresher.kind == "client"
-          and { { refresher.slot.id, "CLIENT01" }, { refresher.slot.secret, "SECRET01" } }
-          or { { refresher.slot.refresh, "REFRESH01" } }
+        local given = buyer.kind == "client"
+          and { { buyer.slot.id, "CLIENT01" }, { buyer.slot.secret, "SECRET01" } }
+          or { { buyer.slot.refresh, "REFRESH01" } }
         -- Lua cannot set an environment variable, so the key reaches the
         -- chain through a provider of the test's own between the requests.
         local late = nil
-        local w = make_wire({ path = token_path(refresher.exchange) })
+        local w = make_wire({ path = token_path(buyer.exchange) })
         local client = set_client(w, set, {
           providers = { custom_provider(function(name) return name == keyid and late or nil end, "late") },
           exchange = { active = true },
@@ -2390,7 +2322,7 @@ describe("secrets", function()
         assert.are.equal(2, #api, set.name .. ": expected two requests")
         assert.is_nil(carried(api[1], key), set.name)
         assert.are.equal(formed(key, "LATEKEY01"), carried(api[2], key), set.name .. ": the second request")
-        assert.are.equal(formed(refresher, "ACCESS01"), carried(api[2], refresher), set.name)
+        assert.are.equal(formed(buyer, "ACCESS01"), carried(api[2], buyer), set.name)
         seen.again = seen.again + 1
       end
     end)
@@ -2399,11 +2331,11 @@ end)
 
 
 -- Off by the config where it declares no auth, else by `auth.active`:
--- either way the feature places no credential, refreshes no token and retries
+-- either way the feature places no credential, buys no token and retries
 -- nothing.
 describe("secrets with auth off", function()
 
-  it("places no credential and refreshes no token", function()
+  it("places no credential and buys no token", function()
     local declared = nil ~= runner.at_home(require("config_shared")().options or {}).auth
     local by = declared and "option" or "config"
     local secrets = { "OFFKEY01", "OFFKEY02", "OFFREFRESH01", "ACCESS01" }
@@ -2414,7 +2346,7 @@ describe("secrets with auth off", function()
       end
       return false
     end
-    local sent, refreshed, unnamed = {}, 0, 0
+    local sent, bought, unnamed = {}, 0, 0
 
     -- An unnamed exchange names its secret as with auth on, by the scheme's
     -- credential option, or not at all where the API declares no scheme.
@@ -2443,13 +2375,13 @@ describe("secrets with auth off", function()
       client:direct({ path = "/probe" })
 
       assert.are.equal(1, #w.api(), what .. ": a request was retried with auth off")
-      assert.are.equal(0, #w.token(), what .. ": a token was refreshed with auth off")
+      assert.are.equal(0, #w.token(), what .. ": a token was bought with auth off")
       assert.is_false(carries(w.api()[1]), what .. ": a credential was sent with auth off")
       assert.is_nil(secrets_feature_of(client):credential(),
         what .. ": the feature resolved a credential with auth off")
 
       for _, call in ipairs(w.api()) do sent[#sent + 1] = call end
-      refreshed = refreshed + #w.token()
+      bought = bought + #w.token()
       if what:find("an unnamed", 1, true) == 1 then unnamed = unnamed + 1 end
     end
 
@@ -2458,7 +2390,7 @@ describe("secrets with auth off", function()
       if carries(call) then carried = carried + 1 end
     end
     print("\nsecrets: auth off by " .. by .. ": " .. #sent .. " request(s), " ..
-      carried .. " credential(s), " .. refreshed .. " token(s)")
+      carried .. " credential(s), " .. bought .. " token(s)")
     print("secrets: auth off with an unnamed exchange: " .. unnamed .. " client(s) built")
   end)
 end)

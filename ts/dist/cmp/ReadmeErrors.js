@@ -52,7 +52,7 @@ unsigned, and the message ends
 \`request: 401: Unauthorized: the hmac feature is not active\`.` : '') +
         (needed('secrets') ? `
 Where ${noneActive(placers)} and the client holds no token, a
-request of a set that refreshes its token goes without one, and the message ends
+request of a set that buys its token goes without one, and the message ends
 by naming the option and the feature.` : '');
 }
 // The paragraph on a 401 or 403 to a request sent without a credential. None

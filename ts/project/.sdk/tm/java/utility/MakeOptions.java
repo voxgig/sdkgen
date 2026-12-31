@@ -130,7 +130,7 @@ final class MakeOptions {
   }
 
   // A scheme has what it sends with: every slot's credential, or for a kind
-  // that refreshes its token, the token or what refreshes it.
+  // that buys its token, the token or what buys one.
   private static boolean schemeMet(Map<String, Object> scheme, Predicate<Object> value) {
     Map<String, Object> slot = Helpers.toMapAny(scheme.get("slot"));
     if (null == slot) {
@@ -708,13 +708,9 @@ final class MakeOptions {
     Clean.addSensitiveOptions(cleancfg, withoutClean(opts));
 
     // Last, once the options are final: each is read here, once, by its path.
-    Map<String, Object> server = new LinkedHashMap<>();
-    server.put("base", filled(read(given, "base")));
-    server.put("variable", Struct.clone(ownVariables(given)));
     ctx.optable = Option.makeOptionTable(opts, featureorder, testmode,
         set == null || authoff ? null : (Map<String, Object>) Struct.clone(set),
-        Option.allowSet(read(opts, "allow.method")), Option.allowSet(read(opts, "allow.op")),
-        server);
+        Option.allowSet(read(opts, "allow.method")), Option.allowSet(read(opts, "allow.op")));
 
     return opts;
   }
@@ -734,13 +730,6 @@ final class MakeOptions {
       }
     }
     return out;
-  }
-
-  // The caller's own variables, else the option's own default; never the base URL's.
-  private static Object ownVariables(Map<String, Object> given) {
-    Object own = read(given, "server.variable");
-    OptionEntry entry = Option.OPTION.get("server.variable");
-    return null == own && null != entry && entry.active() ? entry.dflt() : own;
   }
 
   // An option's value at its path in a map, by its id.

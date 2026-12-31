@@ -292,18 +292,6 @@ function pointServers(pt) {
     });
     return 0 === servers.length ? undefined : servers;
 }
-// The links to a file that this point's answer hands out (apidef's `bn.link`).
-function pointLinks(pt) {
-    const links = (Array.isArray(pt.bn?.link) ? pt.bn.link : [])
-        .filter((link) => 'string' === typeof link?.url && '' !== link.url);
-    return 0 === links.length ? undefined : links;
-}
-// Where a record of an entity may hold a link, whichever operation answers with it.
-function linkPaths(ops) {
-    const paths = Object.values(ops ?? {}).flatMap((op) => op?.points ?? [])
-        .flatMap((point) => point?.links ?? []).map((link) => link.url);
-    return 0 === paths.length ? undefined : [...new Set(paths)].sort();
-}
 // A query argument's style and explode, where not OpenAPI's form and exploded.
 function querySerialization(arg) {
     const style = 'string' === typeof arg.style && '' !== arg.style ? arg.style : 'form';
@@ -347,7 +335,6 @@ function withPointParts(op, fields = [], entityName = '', ident) {
                     response: (0, media_1.configBody)(pt.rs), alias,
                     fields: (0, opShape_1.matchBodyFields)(opname, pt),
                     servers: pointServers(pt),
-                    links: pointLinks(pt),
                 };
             }),
         };
@@ -432,8 +419,6 @@ function configDefinition(model, targetname) {
     const entityDefs = {};
     (0, jostraca_1.each)(entity, (e) => {
         const fields = (0, jostraca_1.each)(e.fields || {}).filter((f) => false !== f.a);
-        const op = withPointParts(e.op, (0, jostraca_1.each)(e.fields || {}), e.name, null == e.id ? undefined :
-            { name: e.id.name || 'id', field: (0, opShape_1.entityRecordIdField)(e) });
         entityDefs[e.name] = clean({
             fields: fields.map((f) => ({
                 name: f.n, title: f.h, type: f.t, req: f.r, op: f.op,
@@ -441,9 +426,9 @@ function configDefinition(model, targetname) {
             })),
             id: e.id,
             name: e.name,
-            op,
+            op: withPointParts(e.op, (0, jostraca_1.each)(e.fields || {}), e.name, null == e.id ? undefined :
+                { name: e.id.name || 'id', field: (0, opShape_1.entityRecordIdField)(e) }),
             relations: e.relations,
-            links: linkPaths(op),
         }, true);
     });
     const featureDefs = configFeatures(model, targetname);

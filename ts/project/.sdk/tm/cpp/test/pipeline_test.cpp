@@ -8,7 +8,6 @@
 
 #include <functional>
 #include <memory>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -458,23 +457,21 @@ static Value plPoint(const std::string& kind, const std::vector<std::pair<std::s
   return vmap({{"args", vmap({{kind, vlist({own})}})}});
 }
 
-// The path and the query of a request, which hold a value each.
-static std::string plUrl(const Value& id, const Value& val, const Value& point) {
+// The path and the query of a request that sends a value in both.
+static std::string plAsked(const Value& val, const Value& point = Value::undef()) {
   auto client = plClient(Value::undef());
   UtilityPtr utility = client->getUtility();
   CtxPtr ctx = plCtx(client, utility, Value::undef());
   ctx->point = point;
   ctx->spec = std::make_shared<Spec>(fhMap({{"base", Value("http://h")}, {"path", Value("/x/{id}")},
-    {"params", fhMap({{"id", id}})}, {"query", fhMap({{"q", val}})}}));
+    {"params", fhMap({{"id", val}})}, {"query", fhMap({{"q", val}})}}));
   ctx->result = std::make_shared<Result>(vmap());
   return utility->makeUrl(ctx).substr(std::string("http://h/x/").size());
 }
 
-static std::string plAsked(const Value& val, const Value& point = Value::undef()) { return plUrl(val, val, point); }
-
 static std::string plQuery(const Value& val, const std::string& style, const Value& explode = Value::undef()) {
-  const std::string sent = plUrl(Value(1), val, plPoint("query", {{"style", Value(style)}, {"explode", explode}}));
-  return std::string::npos == sent.find('?') ? "" : sent.substr(sent.find('?') + 1);
+  const std::string sent = plAsked(val, plPoint("query", {{"style", Value(style)}, {"explode", explode}}));
+  return sent.substr(sent.find('?') + 1);
 }
 
 static void aListOrAMapInsideAnotherGoesOutAsItsJsonText() {
@@ -529,7 +526,8 @@ static void aListOrAMapInsideAnotherGoesOutSoUnderEachStyleOfAQuery() {
 
 static void underDeepObjectAListOfPlainValuesInAMapIsItsItems() {
   const std::vector<std::pair<std::string, std::string>> cases = {
-    {"[500,1000]", "500,1000"}, {"[\"Brand\",\"a, b\"]", "Brand,a, b"}, {"[1,null,true]", "1,true"}, {"null", ""},
+    {"[500,1000]", "500,1000"}, {"[\"Brand\",\"a, b\"]", "Brand,a, b"}, {"[1,null,true]", "1,true"},
+    {"{\"b\":1}", "{\"b\":1}"}, {"[5,{\"b\":1}]", "[5,{\"b\":1}]"}, {"[[1],2]", "[[1],2]"}, {"null", ""},
   };
   for (const auto& [val, text] : cases) {
     ASSERT_EQ(plQuery(vs::parse_json("{\"a\":" + val + ",\"z\":1}"), "deepObject"),
@@ -537,77 +535,6 @@ static void underDeepObjectAListOfPlainValuesInAMapIsItsItems() {
   }
   for (const std::string none : {"[]", "[null]"}) {
     ASSERT_EQ(plQuery(vs::parse_json("{\"a\":" + none + ",\"z\":1}"), "deepObject"), "q%5Bz%5D=1", none);
-  }
-}
-
-// The body that sends one field under deepObject, or an error's code.
-static std::string plBody(const std::string& kind, const Value& val) {
-  auto client = plClient(Value::undef());
-  UtilityPtr utility = client->getUtility();
-  CtxPtr ctx = plCtx(client, utility, Value::undef());
-  const Value field = vmap({{"name", Value("q")}, {"style", Value("deepObject")}});
-  ctx->op = std::make_shared<Operation>(vmap({{"name", Value("create")}, {"input", Value("data")}}));
-  ctx->point = vmap({{"transform", vmap({{"req", Value("`reqdata`")}, {"res", Value("`body`")}})},
-    {"body", vmap({{"kind", Value(kind)}, {"fields", vlist({field})}})}});
-  ctx->reqdata = vmap({{"q", val}});
-  std::string body;
-  const std::string code = errCodeOf([&] { body = utility->prepareBody(ctx).as_string(); });
-  return code.empty() ? body : code;
-}
-
-// The names and the values of some pairs.
-static std::vector<std::pair<std::string, std::string>> plPairs(const std::string& text) {
-  std::vector<std::pair<std::string, std::string>> out;
-  std::istringstream in(text);
-  for (std::string pair; std::getline(in, pair, '&');) {
-    out.emplace_back(pair.substr(0, pair.find('=')), pair.substr(pair.find('=') + 1));
-  }
-  return out;
-}
-
-static void underDeepObjectAListOrAMapGoesOutInBrackets() {
-  // A value, the pairs that a form and a multipart body send for it, and a query's where they differ.
-  const std::vector<std::vector<std::string>> cases = {
-    {"\"x y\"", "q=x y"},
-    {"{\"b\":1,\"c d\":\"x y\"}", "q[b]=1&q[c d]=x y"},
-    {"{\"b\":{\"d\":{\"e\":true},\"c\":2}}", "q[b][d][e]=true&q[b][c]=2"},
-    {"[\"x y\",2,false]", "q[]=x y&q[]=2&q[]=false"},
-    {"[{\"b\":\"p\",\"c\":2},{\"b\":\"r\"}]", "q[0][b]=p&q[0][c]=2&q[1][b]=r"},
-    {"[1,{\"b\":2},\"c\"]", "q[0]=1&q[1][b]=2&q[2]=c"},
-    {"[[1,2],[3]]", "q[0][]=1&q[0][]=2&q[1][]=3"},
-    {"{\"b\":[1,\"x y\"]}", "q[b][]=1&q[b][]=x y", "q[b]=1,x y"},
-    {"{\"b\":{\"c\":[1,2]}}", "q[b][c][]=1&q[b][c][]=2"},
-    {"{\"b\":[{\"c\":1,\"d\":[2,3]},4]}", "q[b][0][c]=1&q[b][0][d][]=2&q[b][0][d][]=3&q[b][1]=4"},
-    {"{\"b\":[[1],2]}", "q[b][0][]=1&q[b][1]=2"},
-    {"[null,1]", "q[]=1"},
-    {"[null,{\"b\":1,\"c\":null}]", "q[1][b]=1"},
-    {"{\"b\":null,\"c\":{\"d\":null},\"e\":[null]}", "", "q[b]="},
-    {"{}", ""}, {"[]", ""}, {"{\"b\":{},\"c\":[],\"d\":[{}]}", ""},
-    {"{\"b\":\"\",\"c\":[\"\"]}", "q[b]=&q[c][]=", "q[b]=&q[c]="},
-    {"{\"b\":2.50,\"c\":[{\"d\":9007199254740993}]}", "q[b]=2.5&q[c][0][d]=9007199254740993"},
-  };
-  auto escaped = [](const std::string& pairs, const std::string& space) {
-    std::string out;
-    for (const auto& pair : plPairs(pairs)) {
-      out += (out.empty() ? "" : "&") + vs::escurl(Value(pair.first)) + "=" + vs::escurl(Value(pair.second));
-    }
-    return replace_all(out, "%20", space);
-  };
-  for (const auto& row : cases) {
-    const Value val = vs::parse_json(row[0]);
-    for (const Value& explode : {Value::undef(), Value(false)}) {
-      ASSERT_EQ(plQuery(val, "deepObject", explode), escaped(row.back(), "%20"), "a query for " + row[0]);
-    }
-    const std::string form = plBody("form", val);
-    if ("body_codec_missing" != form) ASSERT_EQ(form, escaped(row[1], "+"), "a form for " + row[0]);
-    const std::string body = plBody("multipart", val);
-    if ("body_codec_missing" == body) continue;
-    const std::string edge = body.substr(0, body.find('\r') - (row[1].empty() ? 2 : 0));
-    std::string parts;
-    for (const auto& pair : plPairs(row[1])) {
-      parts += edge + "\r\nContent-Disposition: form-data; name=\"" + pair.first + "\"\r\n\r\n" + pair.second + "\r\n";
-    }
-    ASSERT_EQ(body, parts + edge + "--\r\n", "a multipart body for " + row[0]);
   }
 }
 
@@ -1585,7 +1512,6 @@ int main() {
   T_RUN(aListOrAMapInsideAnotherGoesOutAsItsJsonText);
   T_RUN(aListOrAMapInsideAnotherGoesOutSoUnderEachStyleOfAQuery);
   T_RUN(underDeepObjectAListOfPlainValuesInAMapIsItsItems);
-  T_RUN(underDeepObjectAListOrAMapGoesOutInBrackets);
   T_RUN(prepareHeaders_aHeaderGoesOutAsTextWhateverTheCallGives);
   T_RUN(aNumberGoesOutAsJavaScriptWritesIt);
   T_RUN(done_cleanedExplainKeepsTheBodySizeNeverASensitiveField);

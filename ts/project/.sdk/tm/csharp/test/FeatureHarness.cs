@@ -417,13 +417,7 @@ internal static class Fh
     public static FhHarness MakeWith(Dictionary<string, object?>? sdkopts, FetcherFunc? server,
         params (BaseFeature f, Dictionary<string, object?>? options)[] features)
     {
-        // The client's base is the harness's own, the origin its requests go to.
-        var opts = new Dictionary<string, object?> { ["base"] = "http://api.test" };
-        foreach (var kv in sdkopts ?? new Dictionary<string, object?>())
-        {
-            opts[kv.Key] = kv.Value;
-        }
-        var client = ProjectNameSDK.TestSDK(null, TestRunner.AtPath(opts));
+        var client = ProjectNameSDK.TestSDK(null, TestRunner.AtPath(sdkopts));
         client.Features = new List<BaseFeature>();
 
         var utility = client.GetUtility();

@@ -8,7 +8,6 @@ require_once __DIR__ . '/PrepareMethod.php';
 require_once __DIR__ . '/Option.php';
 require_once __DIR__ . '/Media.php';
 require_once __DIR__ . '/PrepareHeaders.php';
-require_once __DIR__ . '/Origin.php';
 
 require_once __DIR__ . '/../core/Spec.php';
 
@@ -33,10 +32,7 @@ class ProjectNameMakeSpec
         $point = $ctx->point;
         $utility = $ctx->utility;
 
-        [$base, $err] = self::specBase($ctx);
-        if (null !== $err) {
-            return [null, $err];
-        }
+        $base = ProjectNameOption::option($ctx, ProjectNameOption::entry('base')) ?? '';
         $prefix = ProjectNameOption::option($ctx, ProjectNameOption::entry('path.prefix')) ?? '';
         $suffix = ProjectNameOption::option($ctx, ProjectNameOption::entry('path.suffix')) ?? '';
 
@@ -139,32 +135,5 @@ class ProjectNameMakeSpec
 
         $ctx->spec = $spec;
         return [$spec, null];
-    }
-
-    // An operation goes to the first server its point declares, unless the
-    // caller gave a base.
-    /**
-     * @param ProjectNameContext $ctx
-     * @return array{0: mixed, 1: ?ProjectNameError}
-     */
-    private static function specBase(ProjectNameContext $ctx): array
-    {
-        $servers = \Voxgig\Struct\Struct::getprop($ctx->point, 'servers');
-        $server = is_array($servers) ? ($servers[0] ?? null) : null;
-        $derived = ProjectNameOption::option($ctx, ProjectNameOption::derived('server'));
-        if (null === $server || false !== (\Voxgig\Struct\Struct::getprop($derived, 'base') ?? true)) {
-            return [ProjectNameOption::option($ctx, ProjectNameOption::entry('base')) ?? '', null];
-        }
-        $filled = ProjectNameOrigin::serverUrl($ctx, $server);
-        if ([] !== $filled['missing']) {
-            $declared = \Voxgig\Struct\Struct::getprop($server, 'template');
-            $declared = is_string($declared) && '' !== $declared ? $declared
-                : \Voxgig\Struct\Struct::getprop($server, 'url');
-            return [null, $ctx->make_error('server_var_required', "The server variable '" . $filled['missing'][0] .
-                "' is required: operation \"" . $ctx->op->name . '" is sent to ' . $declared .
-                ', which has no default for it. Pass it in the SDK option ' .
-                ProjectNameOption::path('server.variable') . '.')];
-        }
-        return [$filled['url'], null];
     }
 }

@@ -5,10 +5,36 @@ open Sdk_types
 open Sdk_helpers
 open Sdk_media
 
-(* Whether two URLs are on different origins, or one of them on none. *)
-let cross_origin (a : url_parts) (b : url_parts) : bool =
-  let at = Sdk_origin.origin_of (site_of a) in
-  at = "" || at <> Sdk_origin.origin_of (site_of b)
+type url_parts = { u_scheme : string; u_host : string; u_hostname : string; u_rest : string }
+
+let parse_url (u : string) : url_parts option =
+  match String.index_opt u ':' with
+  | Some i when i > 0 && i + 2 < String.length u && String.sub u (i + 1) 2 = "//" ->
+    let scheme = String.lowercase_ascii (String.sub u 0 i) in
+    let after = String.sub u (i + 3) (String.length u - i - 3) in
+    let stop = List.fold_left (fun acc c -> match String.index_opt after c with
+        | Some j -> min acc j | None -> acc) (String.length after) ['/'; '?'; '#'] in
+    let host = String.lowercase_ascii (String.sub after 0 stop) in
+    let hostname =
+      if String.length host > 0 && host.[0] = '[' then
+        (match String.index_opt host ']' with Some j -> String.sub host 0 (j + 1) | None -> host)
+      else (match String.index_opt host ':' with Some j -> String.sub host 0 j | None -> host) in
+    if host = "" then None
+    else Some { u_scheme = scheme; u_host = host; u_hostname = hostname;
+                u_rest = String.sub after stop (String.length after - stop) }
+  | _ -> None
+
+let origin_of (p : url_parts) : string = p.u_scheme ^ "://" ^ p.u_host
+
+(* A Location against the URL it answered. *)
+let resolve_url (base : url_parts) (loc : string) : string =
+  if parse_url loc <> None then loc
+  else if String.length loc >= 2 && String.sub loc 0 2 = "//" then base.u_scheme ^ ":" ^ loc
+  else if String.length loc >= 1 && loc.[0] = '/' then origin_of base ^ loc
+  else
+    let path = List.hd (String.split_on_char '?' base.u_rest) in
+    let dir = match String.rindex_opt path '/' with Some i -> String.sub path 0 (i + 1) | None -> "/" in
+    origin_of base ^ dir ^ loc
 
 (* A capability URL on another origin is a secret from the moment it is seen:
  * the whole of it, host with path and query, the query, and each value. *)
@@ -33,9 +59,13 @@ let register_capability (ctx : ctx) (url : string) (p : url_parts) : unit =
 let register_location (ctx : ctx) (requested : string) (fetched : value) : unit =
   match header_ci (getp fetched "headers") "location", parse_url requested with
   | Str loc, Some from when loc <> "" ->
-    let target = resolve_url from loc in
+    let target =
+      if parse_url loc <> None then loc
+      else if String.length loc >= 2 && String.sub loc 0 2 = "//" then from.u_scheme ^ ":" ^ loc
+      else if loc.[0] = '/' then origin_of from ^ loc
+      else loc in
     (match parse_url target with
-     | Some t when cross_origin t from -> register_capability ctx target t
+     | Some t when origin_of t <> origin_of from -> register_capability ctx target t
      | _ -> ())
   | _ -> ()
 
@@ -136,7 +166,7 @@ let transfer_hosts (ctx : ctx) : string list =
 let hop_refusal (ctx : ctx) (upload : bool) (from : url_parts) (target : url_parts) : string option =
   if target.u_scheme <> "http" && target.u_scheme <> "https" then Some "it leaves http and https"
   else if from.u_scheme = "https" && target.u_scheme = "http" then Some "it leaves https for http"
-  else if not (cross_origin from target) then None
+  else if origin_of from = origin_of target then None
   else begin
     let hosts = transfer_hosts ctx in
     let listed = List.mem target.u_hostname hosts || List.mem target.u_host hosts in

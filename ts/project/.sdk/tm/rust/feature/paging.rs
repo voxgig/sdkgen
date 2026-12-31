@@ -4,11 +4,11 @@ use std::rc::Rc;
 
 use crate::core::context::Context;
 use crate::core::spec::Spec;
-use crate::core::helpers::{get_i64, get_str, getp, getpath, jo, setp};
-use crate::core::types::{Feature, OutVal};
+use crate::core::helpers::{get_i64, getp, getpath, setp};
+use crate::core::types::Feature;
 use crate::feature::support::*;
 use crate::utility::binary::wire_text;
-use crate::utility::origin::{api_origin, origin_of};
+use crate::utility::option::{entry, option};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::ordered_map::OrderedMap;
 use crate::utility::voxgigstruct::Value;
@@ -39,6 +39,13 @@ pub struct PagingFeature {
 
     // Activity tracking (mirrors the ts client._paging record).
     pub last: Value,
+}
+
+// The model records connection/cursor/more as dot paths; core::getpath takes
+// pre-split segments.
+fn getpath_dotted(path: &str, store: &Value) -> Value {
+    let segs: Vec<&str> = path.split('.').collect();
+    getpath(&segs, store)
 }
 
 impl PagingFeature {
@@ -151,32 +158,15 @@ impl PagingFeature {
         declared.into_iter().chain(loose).collect()
     }
 
-    // What a route calls a part: an option's name for it, else the model's.
+    // The name a cursor or a page number travels under.
     fn param(&self, point: &Value, part: &str) -> String {
-        if "cursor" == part && graphql(point) {
+        if "nextPage" == part {
+            return fopt_str(&self.options, "pageParam", "page");
+        }
+        if graphql(point) {
             return fopt_str(&self.options, "afterVar", "after");
         }
-        let kind = if "nextPage" == part { "page" } else { part };
-        let named = fopt_str(&getp(&form(point), "param"), kind, kind);
-        fopt_str(&self.options, &format!("{}Param", kind), &named)
-    }
-
-    fn start(&self, point: &Value) -> i64 {
-        fopt_int(&self.options, "startPage", fopt_int(&form(point), "start", 1))
-    }
-
-    // The number that asks for the first page, where the route declares one or
-    // an option does. Else none, as a server may refuse what it does not declare.
-    fn first(&self, point: &Value) -> Value {
-        let cursor = !getp(&form(point), "cursor").is_nullish()
-            || declares(point, &self.param(point, "cursor"));
-        let set = ["pageParam", "startPage"]
-            .iter()
-            .any(|name| !getp(&self.options, name).is_nullish());
-        if declares(point, &self.param(point, "nextPage")) || (set && !cursor) {
-            return Value::Num(self.start(point) as f64);
-        }
-        Value::Noval
+        fopt_str(&self.options, "cursorParam", "cursor")
     }
 
     // Whether a part holds what the request just answered was asked for with.
@@ -236,7 +226,7 @@ impl PagingFeature {
             }
             names.iter().find_map(|name| whole(&getp(&body, name)))
         };
-        let asked = after - self.start(&ctx.point.borrow());
+        let asked = after - fopt_int(&self.options, "startPage", 1);
         if let Some(pages) = count("pages", &PAGES) {
             return asked < pages;
         }
@@ -267,9 +257,8 @@ impl PagingFeature {
             Some(spec) => (spec.borrow().url.clone(), spec.borrow().authquery.clone()),
             None => return false,
         };
-        let limit_param = self.param(&ctx.point.borrow(), "limit");
-        let home = Some(home(ctx)).filter(|own| !own.is_empty()).unwrap_or_else(|| origin_of(&url));
-        let own = |text: &str| -> (String, String, Vec<(String, String)>) {
+        let limit_param = fopt_str(&self.options, "limitParam", "limit");
+        let own = |text: &str| -> (String, Vec<(String, String)>) {
             let (path, mut query) = split(text);
             if !getp(&self.options, "limit").is_nullish()
                 && query.iter().all(|(key, _)| *key != limit_param)
@@ -279,8 +268,7 @@ impl PagingFeature {
             }
             query.retain(|(key, _)| !authquery.contains(key));
             query.sort();
-            let origin = Some(origin_of(text)).filter(|named| !named.is_empty());
-            (origin.unwrap_or_else(|| home.clone()), path.trim_start_matches('/').to_string(), query)
+            (path.trim_start_matches('/').to_string(), query)
         };
         !url.is_empty() && own(link) == own(&url)
     }
@@ -395,14 +383,17 @@ impl PagingFeature {
             explicit_more = flag(getp(&body, "hasMore"), explicit_more);
         }
 
-        // A link to an origin that is not the API's is recorded, never
-        // followed, and ends the walk.
+        // A link to another origin is recorded, never followed, and ends the walk.
+        let base = match ctx.spec.borrow().as_ref() {
+            Some(sp) => sp.borrow().base.clone(),
+            None => option(ctx, entry("base")).as_str().unwrap_or("").to_string(),
+        };
         let url = ctx.spec.borrow().as_ref().map(|sp| sp.borrow().url.clone());
         if let (Some(l), Some(u)) = (getp(&paging, "next").as_str(), url) {
-            setp(&paging, "next", Value::str(resolve(l, &u, &home(ctx))));
+            setp(&paging, "next", Value::str(resolve(l, &u)));
         }
         let link = getp(&paging, "next");
-        if link.as_str().map_or(false, |l| foreign(ctx, l)) {
+        if link.as_str().map_or(false, |l| foreign(l, &base)) {
             setp(&paging, "foreign", link);
             set(&paging, "next", Value::Noval);
         }
@@ -452,16 +443,12 @@ fn form(point: &Value) -> Value {
     getpath(&["transform", "page"], point)
 }
 
-// What the answer holds at a path the model writes between backticks. The last
-// name can hold dots, as `@odata.nextLink` does.
+// What the answer holds at a path the model writes between backticks.
 fn at(answer: &Value, path: Value) -> Value {
-    let path = path.as_str().unwrap_or("").replace('`', "");
-    let (mut held, mut rest) = (answer.clone(), path.as_str());
-    while let (true, Some((name, beneath))) = (getp(&held, rest).is_nullish(), rest.split_once('.')) {
-        held = getp(&held, name);
-        rest = beneath;
+    match path.as_str() {
+        Some(p) if !p.is_empty() => getpath_dotted(&p.replace('`', ""), answer),
+        _ => Value::Noval,
     }
-    getp(&held, rest)
 }
 
 fn graphql(point: &Value) -> bool {
@@ -569,6 +556,13 @@ fn declares(point: &Value, name: &str) -> bool {
         })
 }
 
+// A route that takes or answers a cursor and declares no page number starts
+// without one, since its server may refuse a parameter it does not declare.
+fn by_cursor(point: &Value, cursor_param: &str, page_param: &str) -> bool {
+    !declares(point, page_param)
+        && (!getp(&form(point), "cursor").is_nullish() || declares(point, cursor_param))
+}
+
 // The length of a URL's scheme and authority, when it has them.
 fn origin_len(text: &str) -> Option<usize> {
     let bytes = text.as_bytes();
@@ -594,13 +588,13 @@ fn is_link(next: &Value, mode: &str) -> bool {
     }
 }
 
-fn foreign(ctx: &Rc<Context>, link: &str) -> bool {
-    origin_len(link).is_some() && !api_origin(ctx, link, &Value::Noval)
+fn origin_of(text: &str) -> String {
+    text[..origin_len(text).unwrap_or(0)].to_lowercase()
 }
 
-// The operation's own origin, on a request that followed a link.
-fn home(ctx: &Rc<Context>) -> String {
-    get_str(&ctx.out_val("paging"), "origin").unwrap_or_default()
+fn foreign(link: &str, base: &str) -> bool {
+    let origin = origin_of(link);
+    !origin.is_empty() && origin != origin_of(base)
 }
 
 fn unescape(text: &str) -> String {
@@ -636,32 +630,28 @@ fn has_scheme(text: &str) -> bool {
 }
 
 // RFC 3986 reference resolution against the URL of the request that returned
-// the link, by hand: the standard library has no resolver. A link on the
-// operation's own origin, which a followed request passes as own, comes back as
-// its path and query, any other whole; an absolute link is left as it is.
-fn resolve(link: &str, url: &str, own: &str) -> String {
+// the link, by hand: the standard library has no resolver. A link on that URL's
+// origin comes back as its path and query; an absolute link is left as it is.
+fn resolve(link: &str, url: &str) -> String {
     if url.is_empty() || has_scheme(link) {
         return link.to_string();
     }
     let link = link.split('#').next().unwrap_or("");
-    let at = &url[..origin_len(url).unwrap_or(0)];
-    let home = if at.is_empty() || own.is_empty() { origin_of(url) } else { own.to_string() };
-    let (origin, link) = match link.strip_prefix("//") {
-        Some(rest) => {
-            let (host, path) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
-            let scheme = at.split_once(':').map_or("http", |(scheme, _)| scheme);
-            (format!("{}://{}", scheme, host), rooted(path))
-        }
-        None => (at.to_string(), link.to_string()),
-    };
-    let from = url[at.len()..].split('#').next().unwrap_or("");
+    let origin = &url[..origin_len(url).unwrap_or(0)];
+    if link.starts_with("//") {
+        return match origin.split_once(':') {
+            Some((scheme, _)) => format!("{}:{}", scheme, link),
+            None => link.to_string(),
+        };
+    }
+    let from = url[origin.len()..].split('#').next().unwrap_or("");
     let (bpath, bquery) = match from.split_once('?') {
         Some((p, q)) => (p, Some(q)),
         None => (from, None),
     };
     let (rpath, rquery) = match link.split_once('?') {
         Some((p, q)) => (p, Some(q)),
-        None => (link.as_str(), None),
+        None => (link, None),
     };
     let (path, query) = if rpath.is_empty() {
         (bpath.to_string(), rquery.or(bquery))
@@ -671,15 +661,11 @@ fn resolve(link: &str, url: &str, own: &str) -> String {
         let dir = &bpath[..bpath.rfind('/').map_or(0, |k| k + 1)];
         (remove_dots(&format!("{}{}", dir, rpath)), rquery)
     };
-    let path = match query {
-        Some(q) => format!("{}?{}", rooted(&path), q),
-        None => rooted(&path),
-    };
-    if origin.is_empty() || home == origin_of(&origin) { path } else { origin + &path }
-}
-
-fn rooted(path: &str) -> String {
-    if path.starts_with('/') { path.to_string() } else { format!("/{}", path) }
+    let rooted = if path.starts_with('/') { path } else { format!("/{}", path) };
+    match query {
+        Some(q) => format!("{}?{}", rooted, q),
+        None => rooted,
+    }
 }
 
 // RFC 3986 section 5.2.4.
@@ -715,32 +701,20 @@ fn split(text: &str) -> (&str, Vec<(String, String)>) {
     (path, query.collect())
 }
 
-// The request goes to the link's path and query, on its base's origin unless
-// the link names another of the API's. A name that the link repeats holds a
-// list.
+// The request goes to the link's path and query, on the SDK's own origin.
 fn follow(spec: &Rc<RefCell<Spec>>, next: &str) {
     let (path, pairs) = split(next);
     let query = Value::empty_map();
     for (key, val) in pairs {
-        let text = Value::str(val);
-        match getp(&query, &key) {
-            Value::List(named) => named.borrow_mut().push(text),
-            Value::Noval => setp(&query, &key, text),
-            held => setp(&query, &key, Value::list(vec![held, text])),
-        }
+        setp(&query, &key, Value::str(val));
     }
 
     let mut sp = spec.borrow_mut();
     for key in sp.authquery.clone() {
         setp(&query, &key, getp(&sp.query, &key));
     }
-    let other = origin_of(next);
-    if other.is_empty() || other == origin_of(&sp.base) {
-        let end = origin_len(&sp.base).unwrap_or(0);
-        sp.base.truncate(end);
-    } else {
-        sp.base = other;
-    }
+    let base = sp.base.clone();
+    sp.base = base[..origin_len(&base).unwrap_or(0)].to_string();
     sp.prefix = String::new();
     sp.path = path.to_string();
     sp.suffix = String::new();
@@ -808,6 +782,10 @@ impl Feature for PagingFeature {
             None => return,
         };
 
+        let page_param = fopt_str(&self.options, "pageParam", "page");
+        let limit_param = fopt_str(&self.options, "limitParam", "limit");
+        let cursor_param = fopt_str(&self.options, "cursorParam", "cursor");
+
         // A per-call cursor/page from ctrl takes priority (auto-iteration).
         let paging = ctx.ctrl.borrow().borrow().paging.clone();
 
@@ -821,37 +799,34 @@ impl Feature for PagingFeature {
             return;
         }
 
+        let base = spec.borrow().base.clone();
         let next = getp(&paging, "next");
-        let linked = next.as_str().filter(|l| !foreign(ctx, l));
+        let linked = next.as_str().filter(|l| !foreign(l, &base));
         let part = self.order(&point).into_iter().find(|part| match *part {
             "next" => linked.is_some(),
             one => !getp(&paging, one).is_nullish(),
         });
 
         if Some("cursor") == part {
-            let name = self.param(&point, "cursor");
-            setp(&place(&spec, &point, &name), &name, getp(&paging, "cursor"));
+            setp(&place(&spec, &point, &cursor_param), &cursor_param, getp(&paging, "cursor"));
         } else if let (Some("next"), Some(link)) = (part, linked) {
-            let own = origin_of(&spec.borrow().base);
-            ctx.out_set("paging", OutVal::Val(jo(vec![("origin", Value::Str(own))])));
             follow(&spec, link);
         } else {
             // A record written back by pre_result holds the page just fetched
             // as "page" and the one to fetch as "nextPage", so nextPage wins.
-            let page_param = self.param(&point, "nextPage");
             let mut page = getp(&paging, "nextPage");
             if page.is_nullish() {
                 page = getp(&paging, "page");
             }
-            if page.is_nullish() {
-                page = self.first(&point);
+            if page.is_nullish() && !by_cursor(&point, &cursor_param, &page_param) {
+                page = Value::Num(fopt_int(&self.options, "startPage", 1) as f64);
             }
             fill(&spec, &point, &page_param, page);
         }
 
         if !getp(&self.options, "limit").is_noval() {
             let limit = Value::Num(fopt_int(&self.options, "limit", 0) as f64);
-            fill(&spec, &point, &self.param(&point, "limit"), limit);
+            fill(&spec, &point, &limit_param, limit);
         }
     }
 

@@ -34,7 +34,7 @@ object FormCodec {
     val content = if (value is BinarySource) value.data else value
     if (Sources.isStream(content) || content is BinarySourceBase) {
       throw ctx.makeError("binary_source_refused", "The form field \"" + name +
-        "\" holds a file or a stream, which a form body cannot carry: pass its bytes.")
+        "\" holds a Blob or a stream, which a form body cannot carry: pass its bytes.")
     }
     return if (Sources.isBytes(content)) Sources.toBytes(content)
     else Sources.itemText(content).toByteArray(Charsets.UTF_8)

@@ -110,21 +110,6 @@ defmodule ProjectName.Omni do
   def cases, do: Process.get(@counter, 0)
   defp tally, do: Process.put(@counter, Process.get(@counter, 0) + 1)
 
-  # --- test names -----------------------------------------------------------
-  #
-  # Each case with its test's name. ExUnit refuses a name it holds already, and
-  # two endpoints of one operation give one, so the second gets a number.
-  def titled(cases, name) do
-    {out, _} =
-      Enum.map_reduce(cases, %{}, fn kase, seen ->
-        text = name.(kase)
-        n = Map.get(seen, text, 0) + 1
-        {{if(n == 1, do: text, else: "#{text} (#{n})"), kase}, Map.put(seen, text, n)}
-      end)
-
-    out
-  end
-
   # --- a client that places a key ------------------------------------------
   #
   # Whether a client of these options would sign: its set holds a scheme the
@@ -140,12 +125,12 @@ defmodule ProjectName.Omni do
 
   def raw, do: @raw
 
-  # Why a test of where the credential goes skips: no scheme places one alone where
-  # the client signs or sends several, or each encodes the key a raw case sends as given.
+  # Why a test of where the credential goes skips: no scheme places one where
+  # the client signs, or each that does encodes the key a raw case sends as given.
   def unkeyed,
     do:
-      "a client of these options signs or sends several credentials, and this SDK declares no scheme " <>
-        "placing one alone where its primary does"
+      "a client of these options signs, and this SDK declares no scheme " <>
+        "placing a credential where its primary does"
 
   def unraw,
     do: "this SDK declares no scheme sending a key as given where its primary places one"
@@ -215,7 +200,10 @@ defmodule ProjectName.Omni do
     end
   end
 
-  defp schemes, do: items(S.getprop(ProjectName.Config.shared_config(), "schemes"))
+  defp schemes do
+    found = S.getprop(ProjectName.Config.shared_config(), "schemes")
+    if S.islist(found), do: elements(found), else: []
+  end
 
   # --- where a scheme sends its credential ---------------------------------
 
@@ -337,85 +325,20 @@ defmodule ProjectName.Omni do
     end)
   end
 
-  @doc "Why a test that calls an operation skips."
-  def uncalled, do: "this SDK declares no operation to call"
-
-  @doc """
-  What this SDK can be asked, each as {entity, op, point}: its lists and
-  loads, or its writes where it declares neither.
-  """
-  def askable do
-    case endpoints(["list", "load"]) do
-      [] -> endpoints(["remove", "update", "patch", "create"])
-      reads -> reads
-    end
-  end
-
-  # Every endpoint of these operations, entity by entity.
-  defp endpoints(ops) do
-    entities = S.getprop(ProjectName.Config.shared_config(), "entity")
-
-    for name <- S.keysof(entities),
-        op <- ops,
-        point <- items(S.getpath(entities, name <> ".op." <> op <> ".points")) do
-      {name, op, point}
-    end
-  end
-
-  @doc """
-  What a call has to give an endpoint: each argument it requires, by its type,
-  any other name that chooses the endpoint but one the client sends, and its
-  action.
-  """
-  def needed_args(point) do
-    routed = Enum.flat_map(["query", "header", "cookie"], &items(S.getpath(point, "args." <> &1)))
-    named = Enum.map(routed, &S.getprop(&1, "name"))
-    chosen = for name <- items(S.getpath(point, "select.exist")), name not in named, do: [name, "x01"]
-
-    required =
-      for arg <- items(S.getpath(point, "args.params")) ++ routed, S.getprop(arg, "reqd") == true do
-        [S.getprop(arg, "name"), sample(S.getprop(arg, "type"))]
-      end
-
-    action = S.getprop(S.getprop(point, "select"), "$action")
-    S.jm(Enum.concat(chosen ++ required ++ if(action == nil, do: [], else: [["$action", action]])))
-  end
-
-  defp sample(type) do
-    case String.replace(to_string(type), ~r/[^A-Z]/, "") do
-      name when name in ["INTEGER", "NUMBER"] -> 1
-      "BOOLEAN" -> true
-      _ -> "x01"
-    end
-  end
-
-  @doc """
-  The calls of a client that can reach the API, each to be run with what its
-  endpoint needs. An operation the config declares and no accessor answers is
-  an error.
-  """
-  def calls(client) do
-    for {name, opname, point} <- askable() do
-      ent = entity(client, name)
-      mod = S.getprop(ent, "_module")
-      op = String.to_atom(opname)
-
-      unless mod != nil and Code.ensure_loaded?(mod) and function_exported?(mod, op, 3) do
-        raise "no accessor of this client answers " <> name <> "." <> opname
-      end
-
-      fn -> apply(mod, op, [ent, needed_args(point), nil]) end
-    end
-  end
-
   @doc "Where a test sets the option of an id: the generator's path for it."
   def id_home(id), do: home_of(ProjectName.Option.path(id))
 
   @doc "The API's sets of schemes, none where it declares no auth."
-  def sets, do: items(S.getprop(ProjectName.Config.shared_config(), "sets"))
+  def sets do
+    found = S.getprop(ProjectName.Config.shared_config(), "sets")
+    if S.islist(found), do: elements(found), else: []
+  end
 
   @doc "The schemes of a set, in order."
-  def schemes_of(set), do: items(if(S.ismap(set), do: S.getprop(set, "scheme")))
+  def schemes_of(set) do
+    found = if S.ismap(set), do: S.getprop(set, "scheme")
+    if S.islist(found), do: elements(found), else: []
+  end
 
   # Each option a slot of a scheme of the API binds, once.
   defp every_slot do
@@ -472,7 +395,7 @@ defmodule ProjectName.Omni do
   @doc "The first option the client's set binds; nil where none."
   def credential_id, do: List.first(set_ids(set_of(S.jm([]))))
 
-  @doc "A set's options, scheme by scheme; of a scheme that refreshes its token, the token."
+  @doc "A set's options, scheme by scheme; of a scheme that buys its token, the token."
   def set_ids(set) do
     set
     |> schemes_of()
@@ -700,7 +623,6 @@ defmodule ProjectName.Omni do
   end
 
   defp elements(list), do: for(i <- 0..(S.size(list) - 1)//1, do: S.getelem(list, i))
-  defp items(found), do: if(S.islist(found), do: elements(found), else: [])
 
   # Whether the value was there, even as nil, and the value.
   defp take(node, keys) do

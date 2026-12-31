@@ -1,4 +1,4 @@
-const { BinarySource, BinarySourceBase, BodyPlan, deepNames, liftSources } = require('./BinaryUtility')
+const { BinarySource, BinarySourceBase, BodyPlan, liftSources } = require('./BinaryUtility')
 const { RAW_BODY, isRawRequest, isRawValue } = require('./MediaUtility')
 const { bodyForm, formData } = require('./PlainUtility')
 
@@ -77,9 +77,8 @@ function encodeBody(ctx, kind, data) {
       'This SDK was generated without a ' + kind + ' encoder.'))
   }
 
-  const deep = deepNames(ctx.point)
-  const fields = formData(data, deep)
-  const files = fields instanceof Error ? fields : formData(ctx.sources ?? {}, deep, true)
+  const fields = formData(data)
+  const files = fields instanceof Error ? fields : formData(ctx.sources ?? {}, true)
   if (files instanceof Error) {
     return ctx.utility.makeError(ctx, ctx.error('request_body_encode', files.message))
   }

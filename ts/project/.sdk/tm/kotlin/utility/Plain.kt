@@ -329,14 +329,14 @@ private fun kindOf(value: Any): String = if (value === Loop) "$Loop" else value.
 /**
  * What of an argument a path, a query, a header or a cookie has no text for, in
  * the words of the call's refusal. Null where it has one for all of it. An item
- * goes out by its own text, what is deeper as JSON, or under a deepObject by its
- * own as well.
+ * goes out by its own text, what is deeper as JSON. In a deepObject's map, so
+ * does an item of a flat list.
  */
 internal fun textless(given: Any?, name: String, deep: Boolean = false): String? {
   val value = plain(given)
   val items = namedItems(value) ?: return textlessItem(value, name)
   return items.firstNotNullOfOrNull { (key, item) ->
-    if (deep) textless(item, "$name.$key", true) else textlessItem(item, "$name.$key")
+    if (deep && value is Map<*, *> && isFlat(item)) textless(item, "$name.$key") else textlessItem(item, "$name.$key")
   }
 }
 
@@ -352,7 +352,7 @@ private fun textlessItem(value: Any?, at: String): String? {
 }
 
 // The items of a list or a map, by the positions or the names they have in it.
-internal fun namedItems(value: Any?): List<Pair<String, Any?>>? = when (value) {
+private fun namedItems(value: Any?): List<Pair<String, Any?>>? = when (value) {
   is List<*> -> value.withIndex().map { "${it.index}" to it.value }
   is Map<*, *> -> value.map { "${it.key}" to it.value }
   else -> null

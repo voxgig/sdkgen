@@ -45,8 +45,7 @@ class ValidateFeature extends BaseFeature {
 
 
   PreSpec(this: any, ctx: any) {
-    // A link that the entity's record holds is used with no request of its own.
-    if (!this.active || !this._request || ctx.transfer?.held) {
+    if (!this.active || !this._request) {
       return
     }
 

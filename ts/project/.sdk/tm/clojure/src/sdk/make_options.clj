@@ -145,7 +145,7 @@
       (if (and (nil? feature) (.isEmpty ^java.util.Map out)) feature out))))
 
 ;; A scheme has what it sends with: every slot's credential, or for a kind
-;; that refreshes its token, the token or what refreshes it.
+;; that buys its token, the token or what buys one.
 (defn- scheme-met? [scheme value]
   (let [slot (let [s (vs/getprop scheme "slot")] (if (vs/ismap s) s (vs/jm)))
         at (fn [k] (let [id (vs/getprop slot k)] (boolean (and (string? id) (value id)))))]
@@ -334,12 +334,6 @@
                   (vec (concat (subvec rest 0 at) ["station"] (subvec rest at))))
                 names)]
     (into (vec explicit) names)))
-
-;; The caller's own variables, else the option's own default; never the base URL's.
-(defn- own-variables [given]
-  (let [own (opt-read given "server.variable")
-        entry (OPTION "server.variable")]
-    (vs/clone (or (plain/name-map own) own (when (:active entry) (:default entry))))))
 
 ;; The options that hold the caller's own names.
 (def ^:private NAMED ["headers" "params" "server.variable"])
@@ -583,8 +577,5 @@
                                     "testmode" testmode
                                     "set" (when (and authset (not authoff)) (vs/clone authset))
                                     "allowmethod" (allow-set (opt-read opts "allow.method"))
-                                    "allowop" (allow-set (opt-read opts "allow.op"))
-                                    "server" {"base" (let [own (opt-read given "base")]
-                                                       (boolean (and (string? own) (seq own))))
-                                              "variable" (own-variables given)}}))
+                                    "allowop" (allow-set (opt-read opts "allow.op"))}))
     opts))

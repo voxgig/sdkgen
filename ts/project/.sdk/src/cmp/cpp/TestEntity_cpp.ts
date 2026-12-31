@@ -1,5 +1,5 @@
-import { entitySlots, flowSteps, leftWrites, invalidRequest, opReachable, flowLoadRoute, flowLoadReadsRecord, fact,
-  fileContentDigest, routeCall, routeParams, routeDirectPath } from '@voxgig/sdkgen'
+import { entitySlots, flowSteps, invalidRequest, opReachable, flowLoadRoute, flowLoadReadsRecord, fact,
+  fileContentDigest, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 import { flowOwnIdParams, flowRemoveChecked } from '@voxgig/sdkgen'
 
 import {
@@ -303,27 +303,26 @@ int main() { return ${suite}::suite(); }
 
 // The entity's file flow as the test `file`, offline through the byte store.
 // Unit mode only: the flow's bindings do not name a live API's records. A
-// record the flow does not create is seeded from the step's binding, a text
-// step, which the mock does not keep, is left to a live run, and a write that
-// is switched off is named.
+// record the flow does not create is seeded from the step's binding, and a
+// text step, which the mock does not keep, is left to a live run.
 function fileFlowCase(ProjectName: string, livevar: string, evar: string, entity: any,
   flow: any): string {
   const steps: any[] = (flowSteps(flow) as any[]).filter((step: any) => false !== step.a)
-  // Test mode keeps a file under a record that is there: a create that sends the entity's own makes none.
-  const created = steps.some((step: any) => 'create' === step.o &&
-    !(step.f || []).some((file: any) => 'slot' === file.via))
+  const created = steps.some((step: any) => 'create' === step.o)
   const idf = entityRecordIdField(entity)
   const q = (v: any) => JSON.stringify(String(v))
-  // No fixture fills the record here, so the create gives the fields that its writes require.
-  const binding = (step: any) => Object.entries({ ...('create' === step.o ? flow.asked : {}), ...step.m })
-    .filter(([k]) => !k.endsWith('$'))
+  const binding = (step: any) => Object.entries(step.m || {}).filter(([k]) => !k.endsWith('$'))
 
-  // A step that names no record addresses the entity's one record: the created one, or `lone`.
+  // A step bound to nothing addresses the entity's one record, seeded as `lone`.
   const lone = entity.name + '01'
+  const unbound = (step: any) => !created && 0 === binding(step).length
   const seeds: Record<string, Record<string, any>> = {}
-  for (const step of created ? [] : steps) {
-    const m: Record<string, any> = { id: lone, ...Object.fromEntries(binding(step)) }
-    seeds[String(m.id)] = { ...(seeds[String(m.id)] || {}), ...m, [idf]: m.id }
+  if (!created) {
+    for (const step of steps) {
+      const m = Object.fromEntries(binding(step))
+      if (null != m.id) seeds[String(m.id)] = { ...(seeds[String(m.id)] || {}), ...m }
+      if (unbound(step)) seeds[lone] = { ...(seeds[lone] || {}), id: lone }
+    }
   }
   const record = (m: Record<string, any>) =>
     `vmap({${Object.entries(m).map(([k, v]) => `{${q(k)}, Value(${q(v)})}`).join(', ')}})`
@@ -354,7 +353,6 @@ ${null == action ? '' : `    map_put(data, "$action", Value(${q(action.action)})
     e->createWith(data, BinarySources{${fields.join(', ')}}, Value::undef());
     record = e->data();
     ASSERT_FALSE(getp(record, ${q(idf)}).is_undef(), "file: the created record has its identity");
-    own.as_list()->push_back(getp(record, "id"));
     moved += ${files.length};
   }`)
       continue
@@ -393,7 +391,8 @@ ${'' === (file.action ?? '') ? '' : `    map_put(data, "$action", Value(${q(file
         const sized = null != file.size
         lines.push(`  {
     Value m = ${match};
-${sized ? '' : `    if (seeder) seeder->seedSlots(ff::seed(${q(entity.name)}, ${true === file.first ? 'vmap()' : 'm'}, own, ${q(file.action ?? '')}));\n`}    std::vector<uint8_t> raw = binaryHandle(ff::at(fsdk, ${q(entity.name)}, record, m), ${slot(file)}).bytes();
+${sized ? '' : `    if (seeder) seeder->seedSlots(ff::seed(${q(entity.name)}, ${unbound(step) ?
+  `vmap({{"id", Value(${q(lone)})}})` : 'm'}, ${q(file.action ?? '')}));\n`}    std::vector<uint8_t> raw = binaryHandle(ff::at(fsdk, ${q(entity.name)}, record, m), ${slot(file)}).bytes();
     std::string got(raw.begin(), raw.end());
 ${sized ? `    ASSERT_TRUE(got == ${content(file)}, "file: the content read is what the flow wrote");
     ASSERT_EQ(ff::fileSha256(got), std::string(${q(fileContentDigest(file.content, file.size, file.seed))}),
@@ -418,14 +417,13 @@ static void ${evar}_entity_file() {
     if (auto t = std::dynamic_pointer_cast<TestFeature>(f)) seeder = t;
   }
   Value record = vmap();
-  Value own = vlist({${seeded.map(([id]) => `Value(${q(id)})`).join(', ')}});
   int moved = 0;
   int offline = 0;
 ${lines.join('\n')}
   (void)record;
-${leftWrites(flow).map((text) => `  std::cout << ${q('file: ' + flow.name + ' ' + text)} << "\\n";\n`).join('')}  std::cout << "file: ${flow.name} moved " << moved << " transfer(s), " << offline
+  std::cout << "file: ${flow.name} moved " << moved << " transfer(s), " << offline
             << " left to a live run\\n";
-  ASSERT_TRUE(0 < moved + offline, "file: the flow holds a transfer");
+  ASSERT_TRUE(0 < moved, "file: the flow moved content");
 }
 `
 }
@@ -558,38 +556,32 @@ static void ${evar}_entity_validate() {
 }
 
 
-// A create's path parameters are given on the entity, in the data or by the client's
-// params option; in the data alone where the rest of the call names another route's. A
-// parameter may have a secret's name, so the URL is read with cleaning off.
+// A create's path parameters are given on the entity, in the data, or by the
+// client's params option.
 function routeTest(ProjectName: string, entity: ModelEntity, evar: string,
   method: string): { code: string, tests: string[] } {
   const params = routeParams((entity.op as any)?.create)
   if (0 === params.length) {
     return { code: '', tests: [] }
   }
-  const { rest, rivals } = routeCall((entity.op as any)?.create)
-  const literal = (args: { name: string, value: string | number }[]) => 0 === args.length ? 'vmap()' :
-    'vmap({' + args.map((p) => `{${JSON.stringify(p.name)}, Value(${JSON.stringify(p.value)})}`).join(', ') + '})'
+  const given = 'vmap({' + params.map((p) => `{${JSON.stringify(p.name)}, Value(${JSON.stringify(p.value)})}`).join(', ') + '})'
   const shown = params.map((p) => JSON.stringify(String(p.value))).join(', ')
-  const open = 0 === rivals.length
   return {
     tests: [`${evar}_entity_create_route`],
     code: `
 static void ${evar}_entity_create_route() {
-  std::vector<Value> explains = { vmap()${open ? ', vmap(), vmap()' : ''} };
-  Value clean = vmap({{"active", Value(false)}});
-  auto rsdk = ${ProjectName}SDK::testSDK(Value::undef(), sdktest::atPath(vmap({{"clean", clean}})));
-  auto indata = rsdk->${method}();
-  ASSERT_TRUE(indata.get() == indata->create(${literal([...params, ...rest])}, vmap({{"explain", explains[0]}})).get(),
-      "create takes its route parameters from the data");
-${open ? `  auto onent = rsdk->${method}(${literal(params)});
-  ASSERT_TRUE(onent.get() == onent->create(${literal(rest)}, vmap({{"explain", explains[1]}})).get(),
+  std::vector<Value> explains = { vmap(), vmap(), vmap() };
+  auto rsdk = ${ProjectName}SDK::testSDK(Value::undef(), Value::undef());
+  auto onent = rsdk->${method}(${given});
+  ASSERT_TRUE(onent.get() == onent->create(vmap(), vmap({{"explain", explains[0]}})).get(),
       "create takes its route parameters from the entity");
-  auto dsdk = ${ProjectName}SDK::testSDK(Value::undef(), sdktest::atPath(vmap({{"clean", clean}, {"params", ${literal(params)}}})));
+  auto indata = rsdk->${method}();
+  ASSERT_TRUE(indata.get() == indata->create(${given}, vmap({{"explain", explains[1]}})).get(),
+      "create takes its route parameters from the data");
+  auto dsdk = ${ProjectName}SDK::testSDK(Value::undef(), sdktest::atPath(vmap({{"params", ${given}}})));
   auto byopt = dsdk->${method}();
-  ASSERT_TRUE(byopt.get() == byopt->create(${literal(rest)}, vmap({{"explain", explains[2]}})).get(),
-      "create takes its route parameters from the params option");` :
-      `  std::cout << "create-route: ${entity.name}.create takes its route parameters from the data alone, as another route takes ${rivals.join(' and ')}\\n";`}
+  ASSERT_TRUE(byopt.get() == byopt->create(vmap(), vmap({{"explain", explains[2]}})).get(),
+      "create takes its route parameters from the params option");
   for (const auto& explain : explains) {
     Value url = getp(getp(explain, "fetchdef"), "url");
     for (const std::string val : { ${shown} }) {

@@ -31,7 +31,7 @@ module ProjectNameUtilities
     content = value.is_a?(ProjectNameBinarySource) ? value.data : value
     if read_once?(content) || source?(content)
       return ctx.make_error("binary_source_refused",
-        "The form field \"#{name}\" holds a file or a stream, which a form body cannot carry: pass its bytes.")
+        "The form field \"#{name}\" holds a Blob or a stream, which a form body cannot carry: pass its bytes.")
     end
     bytes?(content) ? content : to_bytes(item_text(content))
   end

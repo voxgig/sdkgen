@@ -99,11 +99,7 @@ async function runDefinitionPoint(
   })
   // Read as the request was, so a backslash in the definition's path, as in
   // GitLab's `Packages\(\)`, is the slash the URL parser makes it.
-  const target = new URL(BASE + route)
-  assert.equal(url.pathname, target.pathname, 'route')
-  for (const [name, value] of target.searchParams) {
-    assert.equal(url.searchParams.get(name), value, 'the query of the path: ' + name)
-  }
+  assert.equal(url.pathname, new URL(BASE + route).pathname, 'route')
 
   // Only what the definition declares, so never a path parameter again.
   const credentialQuery = (point.auth || []).flat()
@@ -229,11 +225,9 @@ async function runDefinitionPoint(
   }
   else if ('load' === point.op || 'create' === point.op || 'update' === point.op ||
     'patch' === point.op) {
-    // What an action loads, such as an account's balance, may only name its record.
-    const view = 'load' === point.op && null != point.action
-    const record = recordOf(point.sample, point.idField, view ? undefined : point.entity)
+    const record = recordOf(point.sample, point.idField, point.entity)
     if (null != record) {
-      assert.deepEqual(result?.data?.()?.[point.idField], record[point.idField],
+      assert.equal(result?.data?.()?.[point.idField], record[point.idField],
         'the entity does not hold the record the definition example returns')
     }
   }
@@ -368,8 +362,8 @@ function recordsOf(sample: any): any[] | null {
 
 // The record a single-item response returns: the body, or the one object
 // with the identity field that an envelope carries, under the entity's name
-// or beside envelope keys alone, but never an error. Otherwise the body is the
-// record itself, such as GitHub's check suite preferences beside their repository.
+// or beside envelope keys alone. Otherwise the body is the record itself,
+// such as GitHub's check suite preferences beside their repository.
 function recordOf(sample: any, idField: string, entity?: string): any {
   if (!isRecord(sample)) {
     return null
@@ -378,8 +372,7 @@ function recordOf(sample: any, idField: string, entity?: string): any {
     return sample
   }
   const keys = Object.keys(sample)
-  const inner = keys.filter((key) => isRecord(sample[key]) && null != sample[key][idField] &&
-    'error' !== squash(key))
+  const inner = keys.filter((key) => isRecord(sample[key]) && null != sample[key][idField])
   if (1 !== inner.length) {
     return null
   }

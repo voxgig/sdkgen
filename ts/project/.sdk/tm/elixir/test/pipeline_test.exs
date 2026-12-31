@@ -2586,6 +2586,9 @@ defmodule ProjectName.PipelineTest do
           {["Brand", "a, b"], "Brand,a, b"},
           {[1, nil, true], "1,true"},
           {[URI.parse("http://a/b"), @day], "http://a/b,2026-01-02T03:04:05Z"},
+          {%{b: 1}, ~s({"b":1})},
+          {[5, %{b: 1}], ~s([5,{"b":1}])},
+          {[[1], 2], "[[1],2]"},
           {nil, ""}
         ] do
       assert query_of(%{a: val, z: 1}, "deepObject") == "q%5Ba%5D=" <> S.escurl(want) <> "&q%5Bz%5D=1"
@@ -2716,9 +2719,9 @@ defmodule ProjectName.PipelineTest do
 
   # What a form or a multipart body of one field is sent as, or the error's code
   # and message. The definition declares the field named file binary.
-  defp form_of(kind, name, val, style \\ nil) do
+  defp form_of(kind, name, val) do
     ctx = make_ctx(plain("http://h"), "create")
-    fields = [%{"name" => name, "binary" => name == "file", "style" => style}]
+    fields = [%{"name" => "file", "binary" => true}, %{"name" => "v"}]
     S.setprop(ctx, "op", ProjectName.Operation.new(S.jm(["name", "create", "input", "data"])))
     S.setprop(ctx, "point", H.deep(%{"transform" => %{"req" => "`reqdata`"}, "body" => %{"kind" => kind, "fields" => fields}}))
     S.setprop(ctx, "reqdata", Plain.name_map(%{name => val}))
@@ -2749,76 +2752,6 @@ defmodule ProjectName.PipelineTest do
       end
     else
       IO.puts("SKIP the fields of a form: this SDK sends none")
-    end
-  end
-
-  # The text that sends the pairs of a row, as a query, as a form, or as the
-  # multipart body that parts them where the sent one does.
-  defp pairs_text("multipart", pairs, sent) do
-    [edge | _] = String.split(sent, "\r\n", parts: 2)
-    edge = String.replace_suffix(edge, "--", "")
-
-    parts =
-      for pair <- String.split(pairs, "&", trim: true) do
-        [name, text] = String.split(pair, "=", parts: 2)
-        edge <> ~s(\r\nContent-Disposition: form-data; name="#{name}"\r\n\r\n) <> text <> "\r\n"
-      end
-
-    Enum.join(parts) <> edge <> "--\r\n"
-  end
-
-  defp pairs_text(kind, pairs, _sent) do
-    text = Regex.replace(~r/[^=&]+/, pairs, fn part -> S.escurl(part) end)
-    if kind == "form", do: String.replace(text, "%20", "+"), else: text
-  end
-
-  test "values: under deepObject a list or a map goes out in brackets" do
-    kinds = Enum.filter(["form", "multipart"], &codec?/1)
-
-    # A value, the pairs that a form and a multipart body send for it, and a query's where they differ.
-    for {val, sent, asked} <- [
-          {"x y", "q=x y", nil},
-          {%{"b" => 1, "c d" => "x y"}, "q[b]=1&q[c d]=x y", nil},
-          {%{b: %{c: 2, d: %{e: true}}}, "q[b][c]=2&q[b][d][e]=true", nil},
-          {["x y", 2, false], "q[]=x y&q[]=2&q[]=false", nil},
-          {{1, 2}, "q[]=1&q[]=2", nil},
-          {[%{b: "p", c: 2}, [b: "r"]], "q[0][b]=p&q[0][c]=2&q[1][b]=r", nil},
-          {[1, %{b: 2}, "c"], "q[0]=1&q[1][b]=2&q[2]=c", nil},
-          {[[1, 2], [3]], "q[0][]=1&q[0][]=2&q[1][]=3", nil},
-          {%{b: [1, "x y"]}, "q[b][]=1&q[b][]=x y", "q[b]=1,x y"},
-          {%{b: %{c: [1, 2]}}, "q[b][c][]=1&q[b][c][]=2", nil},
-          {%{b: [%{c: 1, d: [2, 3]}, 4]}, "q[b][0][c]=1&q[b][0][d][]=2&q[b][0][d][]=3&q[b][1]=4", nil},
-          {%{b: [[1], 2]}, "q[b][0][]=1&q[b][1]=2", nil},
-          {[nil, 1], "q[]=1", nil},
-          {[nil, %{b: 1, c: nil}], "q[1][b]=1", nil},
-          {%{b: nil, c: %{d: nil}, e: [nil]}, "", "q[b]="},
-          {%{}, "", nil},
-          {[], "", nil},
-          {%{b: %{}, c: [], d: [%{}]}, "", nil},
-          {%{b: "", c: [""]}, "q[b]=&q[c][]=", "q[b]=&q[c]="},
-          {%{b: @day, c: [%{d: 9_007_199_254_740_993}]}, "q[b]=2026-01-02T03:04:05Z&q[c][0][d]=9007199254740993", nil},
-          {%{b: URI.parse("r"), c: [%{d: URI.parse("s")}]}, "q[b]=r&q[c][0][d]=s", nil}
-        ] do
-      query = pairs_text("query", asked || sent, nil)
-
-      for explode <- [nil, false] do
-        assert {val, query_of(val, "deepObject", explode)} == {val, if(query == "", do: "http://h/a", else: query)}
-      end
-
-      for kind <- kinds do
-        said = form_of(kind, "q", val, "deepObject")
-        assert {val, said} == {val, pairs_text(kind, sent, said)}
-      end
-    end
-
-    deep = [%{b: self()}]
-    assert query_of(%{a: deep}, "deepObject") == no_text("q.a.0.b", "pid")
-    assert query_of(%{a: %{b: <<255>>}}, "deepObject") == "q%5Ba%5D%5Bb%5D=%FF"
-    source = ProjectName.Binary.bytes("hi")
-
-    for kind <- kinds do
-      assert form_of(kind, "q", deep, "deepObject") == no_form("q.0.b", "pid")
-      assert form_of(kind, "file", %{b: source}, "deepObject") == no_form("file.b", "ProjectName.BinarySource")
     end
   end
 

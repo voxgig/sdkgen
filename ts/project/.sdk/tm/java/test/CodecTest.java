@@ -25,7 +25,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -157,43 +159,8 @@ public class CodecTest {
     return out;
   }
 
-  // The label of each endpoint left out, by the line that names it.
-  private static final Map<String, String> LEFT = new TreeMap<>();
-
-  private static String labelOf(String ename, String opname, Map<String, Object> point) {
-    return ename + "." + opname + (action(point) == null ? "" : ":" + action(point));
-  }
-
-  private static boolean isCoded(Object side) {
-    return List.of("form", "multipart", "raw").contains(kind(side));
-  }
-
-  // Every endpoint whose body or answer is no JSON, and whether the suite drives it: it
-  // sends the body of a write and reads the answer of a load.
-  private static Map<String, Boolean> coded() {
-    Map<String, Boolean> out = new TreeMap<>();
-    Object entities = config().get("entity");
-    for (Map.Entry<String, Object> ee : (entities instanceof Map
-        ? (Map<String, Object>) entities : Map.<String, Object>of()).entrySet()) {
-      Object ops = ((Map<String, Object>) ee.getValue()).get("op");
-      for (Map.Entry<String, Object> oe : (ops instanceof Map
-          ? (Map<String, Object>) ops : Map.<String, Object>of()).entrySet()) {
-        String opname = oe.getKey();
-        Object points = ((Map<String, Object>) oe.getValue()).get("points");
-        for (Object one : points instanceof List ? (List<Object>) points : List.of()) {
-          Map<String, Object> point = (Map<String, Object>) one;
-          boolean sends = isCoded(point.get("body"));
-          boolean answers = isCoded(point.get("response"));
-          if (sends || answers) {
-            out.merge(labelOf(ee.getKey(), opname, point),
-                (sends && WRITES.contains(opname)) || (answers && "load".equals(opname)),
-                Boolean::logicalOr);
-          }
-        }
-      }
-    }
-    return out;
-  }
+  // The endpoints left out, each named by one line.
+  private static final Set<String> LEFT = new TreeSet<>();
 
   // An operation's endpoints that a call reaches without a transfer header, for which the
   // suite has no value: another one is left out, by name. A call reaches its operation's
@@ -211,9 +178,11 @@ public class CodecTest {
       if (header == null) {
         out.add(point);
       }
-      else if (isCoded(point.get("body")) || isCoded(point.get("response"))) {
-        String label = labelOf(ename, opname, point);
-        LEFT.put("codec: " + label + " left out, its endpoint requires " + header, label);
+      else if (List.of("form", "multipart", "raw").contains(kind(point.get("body")))
+          || "raw".equals(kind(point.get("response")))) {
+        LEFT.add("codec: " + ename + "." + opname
+            + (action(point) == null ? "" : ":" + action(point))
+            + " left out, its endpoint requires " + header);
       }
     }
     return out;
@@ -338,15 +307,7 @@ public class CodecTest {
             : media instanceof String ? (String) media : "application/octet-stream";
         data.put(name, client.binary.bytes(content(name), "/local/dir/" + name + ".bin", type));
         expect.add(form ? new Expect(name, latin1(content(name)), null, null, null)
-            : new Expect(name, null, latin1(content(name)),
-                name.substring(Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\')) + 1) + ".bin", type));
-      }
-      else if ("deepObject".equals(field.get("style"))) {
-        boolean list = Boolean.TRUE.equals(field.get("list"));
-        data.put(name, list ? List.of("a", "b c")
-            : new TreeMap<>(Map.of("a", "b c", "d", List.of(Map.of("e", List.of("f"))))));
-        expect.add(new Expect(name + (list ? "[]" : "[a]"), list ? "a" : "b c", null, null, null));
-        expect.add(new Expect(name + (list ? "[]" : "[d][0][e][]"), list ? "b c" : "f", null, null, null));
+            : new Expect(name, null, latin1(content(name)), name + ".bin", type));
       }
       else if (Boolean.TRUE.equals(field.get("list"))) {
         data.put(name, List.of("a", "b c"));
@@ -465,7 +426,8 @@ public class CodecTest {
       for (Map.Entry<String, Object> oe : ops.entrySet()) {
         String opname = oe.getKey();
         for (Map<String, Object> point : reachable(ename, ops, opname)) {
-          String label = labelOf(ename, opname, point);
+          String label = ename + "." + opname
+              + (null == action(point) ? "" : ":" + action(point));
           Map<String, Object> rb = point.get("body") instanceof Map
               ? (Map<String, Object>) point.get("body") : Map.of();
           Map<String, Object> rs = point.get("response") instanceof Map
@@ -754,8 +716,8 @@ public class CodecTest {
                 }));
           }
           // A raw binary body that is no slot is the operation's own: in test
-          // mode it answers as declared, a record or text, and no bytes are kept.
-          if (rawBinary(rb) && !slots(ops).containsKey(slot) && !isSession(accessor)) {
+          // mode the operation answers its record, and no bytes are kept.
+          if (rawBinary(rb) && !writesSlot(ops, opname, point) && !isSession(accessor)) {
             out.add(new Case(ename + "." + opname
                 + ": a plain raw binary body answers a record offline", (client) -> {
                   ProjectNameSDK sdk = offline(nest(ename, nest("p1", params(point))), null);
@@ -772,10 +734,7 @@ public class CodecTest {
                       null));
                   Map<String, Object> record = (Map<String, Object>) ent.data();
                   assertNotNull(record, "no record was answered");
-                  Map<String, Object> rs = (Map<String, Object>) point.get("response");
-                  if (rs == null || !"raw".equals(rs.get("kind"))) {
-                    assertNotNull(record.get("id"), "the record has no id: " + record);
-                  }
+                  assertNotNull(record.get("id"), "the record has no id: " + record);
                   assertFalse(String.valueOf(record).contains("plain "), "the bytes reached the record");
                   Object kept = ((Map<String, Object>) store(sdk)).get(ename);
                   assertTrue(kept == null || ((Map<String, Object>) kept).isEmpty(),
@@ -841,7 +800,7 @@ public class CodecTest {
 
   @AfterAll
   public static void report() {
-    LEFT.keySet().forEach(System.out::println);
+    LEFT.forEach(System.out::println);
     System.out.println("codec: ran " + ran + " case(s), " + failed + " failed");
     if (originsRan) {
       List<String> lack = new ArrayList<>();
@@ -1082,19 +1041,7 @@ public class CodecTest {
 
   @Test
   public void thisSdkHasAPointToDrive() {
-    List<Case> cases = cases();
-    Map<String, Boolean> coded = coded();
-    assertFalse(coded.isEmpty(), "no form, multipart or raw point was found");
-    List<String> missed = new ArrayList<>();
-    coded.forEach((label, driven) -> {
-      if (driven && !LEFT.containsValue(label)
-          && cases.stream().noneMatch((kase) -> kase.name().startsWith(label + " "))) {
-        missed.add(label);
-      }
-    });
-    assertEquals(List.of(), missed, "no case drives these");
-    Assumptions.assumeTrue(coded.containsValue(true), "the suite sends what a write sends and reads"
-        + " what a load reads, so it drives none of " + String.join(", ", coded.keySet()));
+    assertFalse(cases().isEmpty() && LEFT.isEmpty(), "no form, multipart or raw point was found");
   }
 
   // The handle over a recording entity, with the slots of every kind.

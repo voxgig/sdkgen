@@ -289,6 +289,19 @@ local function sha(alg, body)
 end
 
 
+local function accessors(client)
+  local out = {}
+  for name in pairs(CONFIG.entity) do
+    local accessor = name:gsub("_(%l)", ascii.upper):gsub("^%l", ascii.upper)
+    local ok, ent = pcall(function() return client[accessor](client) end)
+    if ok and type(ent) == "table" and ent.get_name ~= nil and ent:get_name() == name then
+      out[name] = accessor
+    end
+  end
+  return out
+end
+
+
 -- What a call on a point must give: each path parameter, and each field its
 -- selector requires.
 local function params(point)
@@ -434,7 +447,7 @@ end
 
 -- Each slot's points, and every multipart point with a binary field.
 local function slots()
-  local acc = runner.accessors(PROBE)
+  local acc = accessors(PROBE)
   local out = { read = {}, write = {}, multipart = {} }
   for _, ename in ipairs(sorted(CONFIG.entity)) do
     local accessor = acc[ename]
@@ -482,7 +495,7 @@ local FOUND = slots()
 -- slot, an upload session is still driven.
 local NO_SLOT = 0 == #FOUND.read + #FOUND.write + #FOUND.multipart
 local NOTHING = NO_SLOT
-for _, accessor in pairs(runner.accessors(PROBE)) do
+for _, accessor in pairs(accessors(PROBE)) do
   NOTHING = NOTHING and not is_session(accessor)
 end
 if NOTHING then
@@ -1121,6 +1134,9 @@ end
 local function multipart_cases(slot)
   local action = action_of(slot.point)
   local label = slot.entity .. "." .. slot.op .. (action == nil and "" or ":" .. action)
+  if not has("fs") and not has("stream") then
+    return {}
+  end
   local field
   for _, f in ipairs(slot.point.body.fields) do
     if f.binary == true then
@@ -1130,7 +1146,7 @@ local function multipart_cases(slot)
   end
   local content = "part\0\255" .. label
   return { {
-    name = label .. ": a multipart body carries its file part",
+    name = label .. ": a multipart body streams its file part",
     run = function(base)
       local c = client(base)
       local src
@@ -1138,11 +1154,9 @@ local function multipart_cases(slot)
         local dir = tmpdir()
         spew(dir .. "/part.bin", content)
         src = c.binary.path(dir .. "/part.bin", { type = "application/octet-stream" })
-      elseif has("stream") then
+      else
         local once = content
         src = c.binary.stream(function() local x = once once = nil return x end, { name = "part.bin" })
-      else
-        src = c.binary.bytes(content, { name = "part.bin" })
       end
       local data = params(slot.point)
       if action ~= nil then
@@ -3998,7 +4012,7 @@ end
 
 
 local function sessions()
-  local acc = runner.accessors(PROBE)
+  local acc = accessors(PROBE)
   local out = {}
   for _, ename in ipairs(sorted(CONFIG.entity)) do
     local accessor = acc[ename]
@@ -4224,34 +4238,6 @@ describe("binary: session", function()
     local again = assert(other[ref.accessor](other):resume(token))
     assert(again:send(session_content(6)))
     same(session_content(6), stored(token.match.id))
-  end, true)
-
-  add("a token on the server its operations declare resumes there", function(ref)
-    local points, held = {}, {}
-    for _, op in pairs(CONFIG.entity[ref.entity].op) do
-      for _, point in ipairs(op.points) do
-        points[#points + 1], held[#points + 1] = point, point.servers
-        point.servers = { { url = base } }
-      end
-    end
-    local ok, err = pcall(function()
-      local function own()
-        local c = client("", { session = { chunk = 2000, attempts = 1 } })
-        return c[ref.accessor](c)
-      end
-      local ent = own()
-      assert(ent:create({ size = SESSION_SIZE }))
-      set_fault("drop")
-      assert.is_not_nil(refused(function() return ent:send(session_content(10)) end))
-      local token = json.decode(json.encode((ent:token())))
-      assert.are.equal(base, token.url:sub(1, #base), token.url)
-      assert(assert(own():resume(token)):send(session_content(10)))
-      same(session_content(10), stored(token.match.id))
-      token.url = "http://localhost:" .. port .. "/x"
-      refuses("binary_resume_invalid", function() return own():resume(token) end)
-    end)
-    for i, point in ipairs(points) do point.servers = held[i] end
-    if not ok then error(err, 0) end
   end, true)
 
   add("a token for another entity, or none, is refused", function(ref)

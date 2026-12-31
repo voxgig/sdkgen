@@ -1,4 +1,4 @@
-import { flowSteps, leftWrites, opReachable, fact, fileContentDigest, hasLiveScenarios } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, fact, fileContentDigest, hasLiveScenarios } from '@voxgig/sdkgen'
 import { flowOwnIdParams, flowRemoveChecked } from '@voxgig/sdkgen'
 
 import {
@@ -437,8 +437,7 @@ end
 })
 
 
-// The file flow as a test beside the basic flow's, in the entity's describe. A write
-// that is switched off is named.
+// The file flow as a test beside the basic flow's, in the entity's describe.
 function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
   const Name = entity.Name
   const steps: any[] = (flowSteps(flow) as any[]).filter((step: any) => false !== step.a)
@@ -484,7 +483,6 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
       lines.push(`    local made${sfx} = assert(client:${Name}(nil):create(create${sfx}))
     record = made${sfx}:data_get()
     assert.is_not_nil(${recid})
-    own[#own + 1] = record.id
     moved = moved + ${files.length}`)
       continue
     }
@@ -509,7 +507,7 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
       }
       else if ('slot' === file.via) {
         if (null == file.size) {
-          lines.push(`    if not setup.live then seed(${true === file.first ? '{}' : match}, ${lit(file.action ?? '')}) end`)
+          lines.push(`    if not setup.live then seed(${match}, ${lit(file.action ?? '')}) end`)
         }
         lines.push(`    local got${sfx} = assert(at(${match}):${handle(file)}:bytes())`)
         lines.push(null == file.size ? `    assert.is_true(0 < #got${sfx})` :
@@ -553,7 +551,6 @@ ${writes ? `    if _live and os.getenv(${lit(LIVE_GETONLY_ENV)}) == "TRUE" then
     end
 ` : ''}    local client = setup.client
     local record = {}
-    local own = {}
     local moved, offline = 0, 0
 
     local function merge(a, b)
@@ -578,26 +575,20 @@ ${writes ? `    if _live and os.getenv(${lit(LIVE_GETONLY_ENV)}) == "TRUE" then
     end
 
     -- Offline, a read of content the flow did not write reads what the mock is
-    -- seeded with, under the record it names, or with no id under each there is.
+    -- seeded with, under the record it names, or with no id the first by key.
     local function seed(match, slot)
-      local ids = { match.id }
-      if match.id == nil then
-        ids = vs.keysof(vs.getpath(setup.data, "existing.${entity.name}"))
-        for _, id in ipairs(own) do ids[#ids + 1] = id end
-      end
-      local seeds = {}
-      for _, id in ipairs(ids) do
-        seeds[tostring(id)] = { [slot == "" and "$body" or slot] = runner.file_content("bytes", 64, 0) }
-      end
+      local sid = match.id ~= nil and tostring(match.id) or
+        (vs.keysof(vs.getpath(setup.data, "existing.${entity.name}"))[1] or "")
       for _, f in ipairs(client.features or {}) do
         if f.name == "test" then
-          f:_seed_slots({ [${lit(entity.name)}] = seeds })
+          f:_seed_slots({ [${lit(entity.name)}] = { [sid] = {
+            [slot == "" and "$body" or slot] = runner.file_content("bytes", 64, 0) } } })
         end
       end
     end
 ${lines.join('\n')}
 
-${leftWrites(flow).map((text) => `    print(${lit('file: ' + flow.name + ' ' + text)})\n`).join('')}    print("file: ${flow.name} moved " .. moved .. " transfer(s), " .. offline .. " left to a live run")
+    print("file: ${flow.name} moved " .. moved .. " transfer(s), " .. offline .. " left to a live run")
   end)
 `
 }

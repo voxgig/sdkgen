@@ -266,7 +266,7 @@ module ProjectNameTestRunner
     slots.sort_by { |slot, _| SLOTS.index(slot) || -1 }.map { |_, id| id }
   end
 
-  # A set's options, scheme by scheme; of a scheme that refreshes its token, the token.
+  # A set's options, scheme by scheme; of a scheme that buys its token, the token.
   def self.set_ids(found)
     ids = []
     schemes = found.is_a?(Hash) ? found["scheme"] : nil
@@ -662,10 +662,10 @@ module ProjectNameTestRunner
     out
   end
 
-  # Why a test of where the credential goes skips: no scheme places one alone where
-  # the client signs or sends several, or each encodes the key a raw case sends as given.
-  UNKEYED = "a client of these options signs or sends several credentials, and this SDK declares no scheme " \
-    "placing one alone where its primary does"
+  # Why a test of where the credential goes skips: no scheme places one where
+  # the client signs, or each that does encodes the key a raw case sends as given.
+  UNKEYED = "a client of these options signs, and this SDK declares no scheme " \
+    "placing a credential where its primary does"
   UNRAW = "this SDK declares no scheme sending a key as given where its primary " \
     "places one"
 
@@ -679,68 +679,6 @@ module ProjectNameTestRunner
     feature = opts["feature"].is_a?(Hash) ? opts["feature"] : {}
     hmac = feature["hmac"].is_a?(Hash) ? feature["hmac"] : {}
     opts.merge("feature" => feature.merge("hmac" => hmac.merge("active" => true)))
-  end
-
-  # Every endpoint of these operations, entity by entity.
-  def self.endpoints(opnames)
-    entities = ProjectNameConfig.shared_config["entity"] || {}
-    entities.keys.sort.flat_map do |entity|
-      opnames.flat_map do |op|
-        (((entities[entity]["op"] || {})[op] || {})["points"] || []).map { |point| [entity, op, point] }
-      end
-    end
-  end
-
-  # What this SDK can be asked: its lists and loads, or its writes where it
-  # declares neither.
-  def self.askable
-    reads = endpoints(%w[list load])
-    reads.empty? ? endpoints(%w[remove update patch create]) : reads
-  end
-
-  # Why a test that calls an operation skips.
-  UNCALLED = "this SDK declares no operation to call"
-
-  SAMPLE = { "INTEGER" => 1, "NUMBER" => 1, "BOOLEAN" => true }.freeze
-
-  # What a call has to give an endpoint: each argument it requires, by its
-  # type, any other name that chooses the endpoint but one the client sends,
-  # and its action.
-  def self.needed_args(point)
-    declared = point["args"] || {}
-    select = point["select"] || {}
-    routed = %w[query header cookie].flat_map { |kind| declared[kind] || [] }
-    args = {}
-    (select["exist"] || []).each do |name|
-      args[name] = "x01" unless routed.any? { |arg| name == arg["name"] }
-    end
-    ((declared["params"] || []) + routed).each do |arg|
-      args[arg["name"]] = SAMPLE.fetch(arg["type"].to_s.gsub(/[^A-Z]/, ""), "x01") if arg["reqd"] == true
-    end
-    args["$action"] = select["$action"] unless select["$action"].nil?
-    args
-  end
-
-  # The calls of a client that can reach the API, each to be run with what its
-  # endpoint needs. An operation the config declares and no accessor answers is
-  # an error.
-  def self.calls(client)
-    found = {}
-    client.public_methods(false).each do |accessor|
-      next unless accessor.to_s.match?(/\A[A-Z]/)
-      ent = begin
-        client.public_send(accessor)
-      rescue StandardError
-        next
-      end
-      found[ent.get_name] = accessor if ent.respond_to?(:get_name)
-    end
-    askable.map do |entity, op, point|
-      unless found.key?(entity) && client.public_send(found[entity]).respond_to?(op)
-        raise "no accessor of this client answers #{entity}.#{op}"
-      end
-      -> { client.public_send(found[entity]).public_send(op, needed_args(point)) }
-    end
   end
 end
 

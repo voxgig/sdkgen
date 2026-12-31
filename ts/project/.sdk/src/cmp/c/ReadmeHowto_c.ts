@@ -40,9 +40,6 @@ ${null == pin ? '' : `
 - \`${ca}\` is PEM text, the only authority trusted; with a fingerprint
   beside it, both must hold.`}
 
-That holds at the API's own origins. The system's trust store verifies any
-other, such as a file store that a redirect leads to.
-
 Where ${'' === group ? 'these options set' : 'the option sets'} neither, two environment variables do:`
   return `On a POSIX system the SDK sends each request itself: HTTP/1.1 on a
 socket, one request per connection. It reads a response framed by

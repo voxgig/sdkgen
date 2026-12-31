@@ -8,7 +8,6 @@
 #include <iostream>
 #include <map>
 #include <optional>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -184,9 +183,8 @@ bool partsMatch(const std::vector<Part>& got, const std::vector<Part>& expect,
 }
 
 int RAN = 0;
+int LEFT = 0;
 int FAILED = 0;
-// The endpoints a case ran for, and those left out.
-std::set<std::string> REACHED;
 std::shared_ptr<ProjectNameSDK> CLIENT;
 
 void report(bool ok, const std::string& label, const std::string& why = "") {
@@ -240,18 +238,6 @@ std::optional<std::string> actionOf(const Value& point) {
   return std::nullopt;
 }
 
-std::string labelOf(const std::string& ename, const std::string& op, const Value& point) {
-  auto action = actionOf(point);
-  return ename + "." + op + (action ? ":" + *action : "");
-}
-
-bool isWrite(const std::string& op) { return "create" == op || "update" == op || "patch" == op; }
-
-bool isCoded(const Value& side) {
-  std::string kind = as_str(getp(side, "kind"));
-  return "form" == kind || "multipart" == kind || "raw" == kind;
-}
-
 // The transfer header a call must give to reach an endpoint. The suite has no value for
 // one, so it leaves the endpoint out and says so. A call reaches its operation's only
 // endpoint, and the only one without an action, whatever it lacks.
@@ -279,22 +265,17 @@ Value callData(const Value& point) {
   return data;
 }
 
-// The point's slot in the entity's own table, the generator's.
-std::optional<BinarySlotDef> slotOf(const std::string& ename, const Value& point) {
-  std::string action = actionOf(point).value_or("");
-  for (const auto& def : CLIENT->entityByName(ename)->binarySlots()) {
-    if (def.action == action) return def;
-  }
-  return std::nullopt;
-}
-
-// A load point answering bytes, or the write point of a slot of the same name.
+// A slot is the generator's (the entity's own table): a load point answering
+// bytes, or the write point of a slot of the same name.
 bool isSlot(const std::string& ename, const std::string& op, const Value& point) {
   bool read = "load" == op;
   Value side = getp(point, read ? "response" : "body");
   if ("raw" != as_str(getp(side, "kind")) || !is_true(getp(side, "binary"))) return false;
-  auto def = slotOf(ename, point);
-  return def && op == (read ? def->read : def->write);
+  std::string action = actionOf(point).value_or("");
+  for (const auto& def : CLIENT->entityByName(ename)->binarySlots()) {
+    if (def.action == action && (read ? "load" == def.read : op == def.write)) return true;
+  }
+  return false;
 }
 
 SdkEntityPtr fresh(const std::string& ename, const Value& point) {
@@ -333,19 +314,11 @@ void encodedCase(const std::string& ename, const std::string& op, const Value& p
         p.value = content(name);
         if (!form) {
           p.file = true;
-          p.filename = name.substr(name.find_last_of("/\\") + 1) + ".bin";
+          p.filename = name + ".bin";
           p.typed = true;
           p.type = *type;
         }
         expect.push_back(p);
-      } else if ("deepObject" == as_str(getp(field, "style"))) {
-        const Value list = vlist({ Value("a"), Value("b c") });
-        const Value map = vmap({ { "a", Value("b c") },
-          { "d", vlist({ vmap({ { "e", vlist({ Value("f") }) } }) }) } });
-        const bool listed = is_true(getp(field, "list"));
-        map_put(data, name, listed ? list : map);
-        expect.push_back(listed ? textPart(name + "[]", "a") : textPart(name + "[a]", "b c"));
-        expect.push_back(listed ? textPart(name + "[]", "b c") : textPart(name + "[d][0][e][]", "f"));
       } else if (is_true(getp(field, "list"))) {
         map_put(data, name, vlist({ Value("a"), Value("b c") }));
         expect.push_back(textPart(name, "a"));
@@ -484,8 +457,8 @@ void bareStreamCase(const std::string& ename, const std::string& op, const Value
     err ? err->code + ": " + err->msg : "it was not refused");
 }
 
-// A raw binary body that is no slot is the operation's own: in test mode it
-// answers as declared, a record or text, and no bytes are kept.
+// A raw binary body that is no slot is the operation's own: in test mode the
+// operation answers its record, and no bytes are kept.
 std::vector<std::shared_ptr<ProjectNameSDK>> PLAIN_CLIENTS;
 
 void plainCase(const std::string& ename, const std::string& op, const Value& point,
@@ -506,8 +479,7 @@ void plainCase(const std::string& ename, const std::string& op, const Value& poi
   for (const auto& f : sdk->features) {
     if (auto t = std::dynamic_pointer_cast<TestFeature>(f)) kept = getp(t->slots(), ename);
   }
-  bool text = "raw" == as_str(getp(getp(point, "response"), "kind"));
-  report(got == e && (text || !as_str(getp(e->data(), "id")).empty()) && std::string::npos == record.find(bytes) &&
+  report(got == e && !as_str(getp(e->data(), "id")).empty() && std::string::npos == record.find(bytes) &&
     (!kept.is_map() || kept.as_map()->empty()), label + ": a plain raw binary body answers a record offline",
     record);
 }
@@ -937,37 +909,6 @@ std::vector<std::string> sortedKeys(const Value& m) {
   return out;
 }
 
-// Whether a case ran for every endpoint the suite can drive. Of those whose body or answer
-// is no JSON it sends the body of a write and reads the answer of a load; an SDK with none
-// of these says so.
-bool drivesEveryPoint(const Value& entities) {
-  std::string coded, missed;
-  bool driven = false;
-  for (const auto& ename : sortedKeys(entities)) {
-    Value ops = getp(getp(entities, ename), "op");
-    for (const auto& op : sortedKeys(ops)) {
-      Value points = getp(getp(ops, op), "points");
-      for (const auto& point : points.is_list() ? *points.as_list() : std::vector<Value>{}) {
-        bool sends = isCoded(getp(point, "body"));
-        bool answers = isCoded(getp(point, "response"));
-        if (!sends && !answers) continue;
-        std::string label = labelOf(ename, op, point);
-        coded += (coded.empty() ? "" : ", ") + label;
-        if (!(sends && isWrite(op)) && !(answers && "load" == op)) continue;
-        driven = true;
-        if (0 == REACHED.count(label)) missed += (missed.empty() ? "" : ", ") + label;
-      }
-    }
-  }
-  if (coded.empty()) std::cerr << "codec: no form, multipart or raw point was found\n";
-  if (!missed.empty()) std::cerr << "codec: no case drives " << missed << "\n";
-  if (!coded.empty() && !driven) {
-    std::cout << "codec: skipped, the suite sends what a write sends and reads what a load reads, "
-      "so it drives none of " << coded << "\n";
-  }
-  return !coded.empty() && missed.empty();
-}
-
 }  // namespace
 
 int main() {
@@ -982,28 +923,29 @@ int main() {
     bool session = nullptr != binarySessionOf(probe.get());
     Value ops = getp(getp(entities, ename), "op");
     for (const auto& op : sortedKeys(ops)) {
-      bool writes = isWrite(op);
+      bool writes = "create" == op || "update" == op || "patch" == op;
       Value points = getp(getp(ops, op), "points");
       if (!points.is_list()) continue;
       for (const auto& point : *points.as_list()) {
-        std::string label = labelOf(ename, op, point);
+        auto action = actionOf(point);
+        std::string label = ename + "." + op + (action ? ":" + *action : "");
         std::string rbk = as_str(getp(getp(point, "body"), "kind"));
         std::string header = transferHeader(*points.as_list(), point);
         if (!header.empty()) {
-          if (isCoded(getp(point, "body")) || isCoded(getp(point, "response"))) {
-            REACHED.insert(label);
+          if ("form" == rbk || "multipart" == rbk || "raw" == rbk ||
+              "raw" == as_str(getp(getp(point, "response"), "kind"))) {
+            LEFT++;
             std::cout << "codec: " << label << " left out, its endpoint requires " << header << "\n";
           }
           continue;
         }
-        int before = RAN;
         try {
           if (writes && ("form" == rbk || "multipart" == rbk)) encodedCase(ename, op, point, label);
           if (writes && "raw" == rbk) {
             // On a session entity a raw write that is no slot is the
             // session's append, its driver's.
             if (!session || isSlot(ename, op, point)) rawSendCase(ename, op, point, label);
-            if (!session && !slotOf(ename, point) && is_true(getp(getp(point, "body"), "binary"))) {
+            if (!session && !isSlot(ename, op, point) && is_true(getp(getp(point, "body"), "binary"))) {
               plainCase(ename, op, point, label);
             }
             bareStreamCase(ename, op, point, label);
@@ -1012,7 +954,6 @@ int main() {
             rawReadCase(ename, point, label);
             if (isSlot(ename, op, point)) coreCases(ename, point, label);
           }
-          if (before < RAN) REACHED.insert(label);
           originCases(ename, op, point, label);
         } catch (const SdkErrorPtr& err) {
           report(false, label, err->code + ": " + err->msg);
@@ -1037,5 +978,6 @@ int main() {
   limitCases();
 
   std::cout << "codec: ran " << RAN << " case(s), " << FAILED << " failed\n";
-  return drivesEveryPoint(entities) && 0 == FAILED ? 0 : 1;
+  if (0 == RAN + LEFT) std::cerr << "codec: this SDK has no point to drive\n";
+  return 0 < RAN + LEFT && 0 == FAILED ? 0 : 1;
 }

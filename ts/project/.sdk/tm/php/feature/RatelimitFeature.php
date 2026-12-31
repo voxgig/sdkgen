@@ -4,7 +4,6 @@ declare(strict_types=1);
 // ProjectName SDK ratelimit feature
 
 require_once __DIR__ . '/BaseFeature.php';
-require_once __DIR__ . '/../utility/Origin.php';
 
 // Client-side rate limiting via a token bucket. Each request consumes a
 // token; when the bucket is empty the request waits until the bucket
@@ -51,9 +50,8 @@ class ProjectNameRatelimitFeature extends ProjectNameBaseFeature
         $utility = $ctx->utility;
         $inner = $utility->fetcher;
 
-        // A request to another origin is not the API's to pace.
         $utility->fetcher = function (ProjectNameContext $ctx2, string $url, array $fetchdef) use ($inner): array {
-            if (null === ProjectNameOrigin::bareOf($ctx2, $url, $fetchdef) && $this->_acquire($ctx2, $fetchdef)) {
+            if ($this->_acquire($ctx2, $fetchdef)) {
                 return [null, $this->_aborted($ctx2)];
             }
             return $inner($ctx2, $url, $fetchdef);

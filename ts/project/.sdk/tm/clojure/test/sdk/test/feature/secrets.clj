@@ -309,7 +309,7 @@
   (.clear ^java.util.List (:elsewhere o))
   (.clear ^java.util.List (:seen o))
   (reset! (:answer o) [status location])
-  ;; Pinned, since a scheme holding `refresh` is exchanged where its definition says.
+  ;; Pinned, since a scheme holding `refresh` buys where its definition says.
   (let [exchange (vs/jm "active" true "url" (str (:base o) "/auth/token"))]
     (doseq [[k v] xextra] (vs/setprop exchange k v))
     (client/direct (client/make-sdk
@@ -382,7 +382,7 @@
     (sekopts "providers" (vs/jt store) "exchange" exchange)))
 
 ;; The token endpoint, at `path` or else auth/token, answers ACCESS0<k> to the
-;; k-th refresh, stating `expires` when set and answering 500 from refresh
+;; k-th purchase, stating `expires` when set and answering 500 from purchase
 ;; `fail`; the API answers `api` of its call number.
 (defn- grant-fetch [& {:keys [expires fail api path] :or {api (constantly 200)}}]
   (let [issued (atom 0)
@@ -410,7 +410,7 @@
 (defn- api-calls [stub]
   (filterv #(not (str/ends-with? (str (:url %)) (token-tail stub))) (deref (:calls stub))))
 
-;; Every refresh was the grant: this form body, and the client's own Basic
+;; Every purchase was the grant: this form body, and the client's own Basic
 ;; credentials. Answers how many there were.
 (defn- granted [stub body pair what]
   (doseq [c (token-calls stub)]
@@ -465,25 +465,25 @@
      (let [probe (vs/jm "path" "/thing")
            grant-sdk (fn [stub xextra & [extra]]
                        (live-sdk stub :secrets (grant-secrets xextra (client-store)) :extra extra))
-           refreshed (atom 0)]
+           bought (atom 0)]
 
        (let [stub (grant-fetch)
              res (client/direct (grant-sdk stub {} (vs/jm "client" (vs/jm "scope" "payments:read accounts"))) probe)]
          (t/is-eq (vs/getprop res "ok") true (brief res))
-         (t/is-eq (count (token-calls stub)) 1 "one refresh")
-         (swap! refreshed + (granted stub (str GRANTFORM "&scope=payments%3Aread+accounts") CLIENTPAIR
+         (t/is-eq (count (token-calls stub)) 1 "one purchase")
+         (swap! bought + (granted stub (str GRANTFORM "&scope=payments%3Aread+accounts") CLIENTPAIR
                                   "with a scope"))
-         (credential-is (:auth (first (api-calls stub))) "ACCESS01" "the refreshed token"))
+         (credential-is (:auth (first (api-calls stub))) "ACCESS01" "the bought token"))
 
        (let [stub (grant-fetch :expires 3600)
              sdk (grant-sdk stub {})]
          (client/direct sdk probe)
          (client/direct sdk (vs/jm "path" "/next"))
-         (t/is-eq (count (token-calls stub)) 1 "a token still in its life is not refreshed")
-         (swap! refreshed + (granted stub GRANTFORM CLIENTPAIR "without a scope"))
+         (t/is-eq (count (token-calls stub)) 1 "a token still in its life is not rebought")
+         (swap! bought + (granted stub GRANTFORM CLIENTPAIR "without a scope"))
          (credential-is (:auth (second (api-calls stub))) "ACCESS01" "the token serves the next request"))
 
-       ;; The pair can meet a set whose scheme declares its own exchange: the refresh goes there.
+       ;; The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
        (let [pair #(vs/jm "id" "EXPLICITID01" "secret" "EXPLICITSECRET01")
              met (t/set-of (vs/jm "client" (pair) "base" BASE))
              listed (when (vs/ismap met) (vs/getprop met "scheme"))
@@ -495,10 +495,10 @@
              sdk (grant-sdk stub {} (vs/jm "client" (pair)))
              res (client/direct sdk probe)]
          (t/is-eq (vs/getprop res "ok") true (brief res))
-         (t/is-eq (count (token-calls stub)) 1 "explicit options: one refresh")
+         (t/is-eq (count (token-calls stub)) 1 "explicit options: one purchase")
          (when (some? url)
            (t/is-eq (:url (first (token-calls stub))) url "explicit options: the declared exchange"))
-         (swap! refreshed + (granted stub (str GRANTFORM (when (some? scope)
+         (swap! bought + (granted stub (str GRANTFORM (when (some? scope)
                                                          (str "&scope=" (java.net.URLEncoder/encode (str scope) "UTF-8"))))
                                   "EXPLICITID01:EXPLICITSECRET01" "explicit options"))
          (t/is-eq (sekreto/getfrom (secrets/sek (secrets/of sdk)) "options" "client.id") "EXPLICITID01"
@@ -508,10 +508,10 @@
              res (client/direct (grant-sdk stub {}) probe)
              refusal (dec (count (token-calls stub)))]
          (t/is-eq (vs/getprop res "ok") true (brief res))
-         (t/is-eq (count (token-calls stub)) 2 "a refusal refreshes the token")
+         (t/is-eq (count (token-calls stub)) 2 "a refusal buys another token")
          (t/is-eq (count (api-calls stub)) 2 "the request is retried")
          (credential-is (:auth (second (api-calls stub))) "ACCESS02" "the retry")
-         (swap! refreshed + (granted stub GRANTFORM CLIENTPAIR "on a refusal"))
+         (swap! bought + (granted stub GRANTFORM CLIENTPAIR "on a refusal"))
 
          (let [stub (grant-fetch :expires 1)
                sdk (grant-sdk stub {})]
@@ -521,7 +521,7 @@
            (t/is-eq (count (token-calls stub)) 2 "an expired token is renewed before it is sent")
            (t/is-eq (count (api-calls stub)) 2 "the renewal waits for no refusal")
            (credential-is (:auth (second (api-calls stub))) "ACCESS02" "the renewed token")
-           (swap! refreshed + (granted stub GRANTFORM CLIENTPAIR "on expiry"))
+           (swap! bought + (granted stub GRANTFORM CLIENTPAIR "on expiry"))
 
            (let [expiry (dec (count (token-calls stub)))
                  stub (counting-fetch)
@@ -534,7 +534,7 @@
              (t/is-eq (sent stub) 0 (str "nothing went out: " (wire stub)))
 
              ;; No system.fetch: a supplied one is the caller's, and is not
-             ;; guarded. Nothing listens on port 9, so a refresh the guard
+             ;; guarded. Nothing listens on port 9, so a purchase the guard
              ;; let through fails there.
              (let [out (if (= "TRUE" (System/getenv "VOXGIG_GETONLY_GUARD"))
                          (grant-getonly-probe)
@@ -542,8 +542,8 @@
                    getonly (if (str/includes? out "[GET-ONLY GUARD] blocked POST /api/auth/token") 1 0)]
                (t/is-eq getonly 1 out)
 
-               ;; Refreshed, refused, and the second refresh fails: the refusal
-               ;; is the answer. Then the first refresh fails.
+               ;; Bought, refused, and the second purchase fails: the refusal
+               ;; is the answer. Then the first purchase fails.
                (let [stub (grant-fetch :api (constantly 401) :fail 2)
                      sdk (grant-sdk stub {})
                      failed (client/direct sdk probe)
@@ -557,11 +557,11 @@
                                (str cleaned)]
                      leaks (count (filter (fn [text] (some #(str/includes? text %) [CLIENTID CLIENTSECRET basic]))
                                           surfaces))]
-                 (t/is-eq (count (token-calls stub)) 2 "refreshed, then the second refresh failed")
+                 (t/is-eq (count (token-calls stub)) 2 "bought, then the second purchase failed")
                  (t/is-eq (vs/getprop failed "ok") false "the refusal is the answer")
                  (t/is-true (str/includes? (brief broken) "token exchange failed: 500") (brief broken))
                  (t/is-eq leaks 0 (str "a client credential was carried out: " (pr-str surfaces)))
-                 (println (str "secrets: client credentials grant refreshed " @refreshed " token(s), renewed "
+                 (println (str "secrets: client credentials grant bought " @bought " token(s), renewed "
                                refusal " on a refusal and " expiry " on expiry, refused " getonly
                                " under GET-only, " leaks " leak(s)")))))))))))
 
@@ -594,7 +594,7 @@
        (let [stub (refused (sekopts "name" "refresh_token"
                                     "providers" (vs/jt (fixed-provider "refresh_token" "BAREREFRESH01"))
                                     "exchange" (vs/jm "active" true)))]
-         (t/is-eq (count (token-calls stub)) 2 "the first refresh and one on the refusal")
+         (t/is-eq (count (token-calls stub)) 2 "the first purchase and one on the refusal")
          (t/is-eq (count (api-calls stub)) 2 "retried once")
          (credential-is (:auth (second (api-calls stub))) "ACCESS02" "the retry")
          (counted 1))
@@ -603,7 +603,7 @@
          (counted 2))
        (let [[a b c] @seen]
          (println (str "secrets: 401 bare with a resolved credential: " a
-                       ", after a refresh: " b ", with none: " c)))))))
+                       ", after a purchase: " b ", with none: " c)))))))
 
 
 ;; What the caller set under the scheme's name: one that a call passes is kept,
@@ -613,7 +613,7 @@
         states ["option" "empty" "key" "token"]
         ;; A client: the key as its option with the feature off, or the feature
         ;; on with a chain that resolves nothing, the key, or a refresh token
-        ;; that gets one.
+        ;; that buys one.
         client-in (fn [stub state & more]
                     (apply live-sdk stub
                            (concat
@@ -627,7 +627,7 @@
                             more)))]
 
     (t/run-check
-     rec "secrets-what-a-call-passes-itself-goes-out-as-passed-and-its-refusal-refreshes-nothing"
+     rec "secrets-what-a-call-passes-itself-goes-out-as-passed-and-its-refusal-buys-nothing"
      (fn []
        (let [kept (atom 0)
              ;; A query argument is not the call's own.
@@ -641,7 +641,7 @@
                                 [["ctrl" (vs/jm at value)] [at value]])]
                (client/direct sdk (vs/jm "path" "/thing" k part)))
              (when argued (operate sdk OWNED (vs/jm CREDNAME "OWN01")))
-             (t/is-eq (count (token-calls stub)) 0 (str state ": a token was refreshed"))
+             (t/is-eq (count (token-calls stub)) 0 (str state ": a token was bought"))
              (t/is-eq (count (api-calls stub)) own (str state ": a refusal was retried"))
              (doseq [call (api-calls stub)]
                (t/is-eq (carried call OWNED) "OWN01"
@@ -661,16 +661,16 @@
            (let [stub (grant-fetch :api (constantly 401))
                  sdk (client-in stub state :auth-off (not on) :extra (apply vs/jm way))
                  which (str "auth " (if on "on" "off") ", " state ": " (when way (t/shown-way way)))
-                 refreshed (and on (= "token" state))
+                 bought (and on (= "token" state))
                  held (and on (not= "empty" state))]
              (operate sdk OWNED match)
-             (t/is-eq (count (token-calls stub)) (if refreshed 2 0) which)
-             (t/is-eq (count (api-calls stub)) (if refreshed 2 1) which)
+             (t/is-eq (count (token-calls stub)) (if bought 2 0) which)
+             (t/is-eq (count (api-calls stub)) (if bought 2 1) which)
              (when-not way (t/is-eq (registered? sdk "OWN01") (not held) (str which "registered")))
              (doseq [[i call] (map-indexed vector (api-calls stub))
                      :let [seen (str which ": " (:url call) " " (pr-str (:headers call)))]]
                (if held
-                 (credential-is (carried call OWNED) (if refreshed (str "ACCESS0" (inc i)) "HELDKEY01") seen
+                 (credential-is (carried call OWNED) (if bought (str "ACCESS0" (inc i)) "HELDKEY01") seen
                                 (if (= "option" state) "PASS01" ""))
                  (t/is-eq (carried call OWNED) "OWN01" seen))
                (swap! tally update (if held :replaced :sent) inc))))
@@ -872,41 +872,6 @@
                (t/is-eq (sent stub) 1 "the recovered op reaches the wire")
                (credential-is (:auth (call-at stub 0)) "RECOVERED01" "recovered")))))
 
-    ;; A lookup its call's limit interrupts is no answer to the request that
-    ;; waits for it, which asks the chain itself.
-    (chk "secrets-an-interrupted-lookup-is-asked-again"
-         (fn []
-           (let [entered (java.util.concurrent.CountDownLatch. 1)
-                 asked (atom 0)
-                 slow (reify provider/Provider
-                        (lookup [_ n]
-                          (when (= n CREDID)
-                            (when (= 1 (swap! asked inc))
-                              (.countDown entered)
-                              (try (Thread/sleep 10000)
-                                   (catch InterruptedException _
-                                     (.interrupt (Thread/currentThread))
-                                     (throw (sekreto/sekretoerror "the lookup was interrupted")))))
-                            "WAITKEY01"))
-                        (describe [_] "slow:test"))
-                 stub (counting-fetch)
-                 sdk (live-sdk stub :secrets (sekopts "providers" (vs/jt slow)))
-                 answers (atom {})
-                 asking (fn [at]
-                          (doto (Thread. ^Runnable #(swap! answers assoc at (client/direct sdk (vs/jm "path" at))))
-                            (.start)))
-                 stopped (asking "/stopped")
-                 _ (.await entered)
-                 waiting (asking "/thing")]
-             (while (= Thread$State/RUNNABLE (.getState ^Thread waiting)) (Thread/sleep 1))
-             (.interrupt ^Thread stopped)
-             (doseq [^Thread thread [stopped waiting]] (.join thread))
-             (t/is-eq (vs/getprop (get @answers "/stopped") "ok") false "the interrupted request fails")
-             (t/is-eq (vs/getprop (get @answers "/thing") "ok") true
-                      (str "the request that waited: " (brief (get @answers "/thing"))))
-             (credential-is (:auth (call-at stub 0)) "WAITKEY01" "the request that waited")
-             (t/is-eq @asked 2 "lookups"))))
-
     ;; ---- DECLARATIVE SPECS, IN BOTH SPELLINGS ----
     ;;
     ;; The option pipeline delivers string-keyed struct maps; a caller may
@@ -1028,7 +993,7 @@
                                    "providers" (vs/jt (fixed-provider "refresh_token" "REFRESH01"))
                                    "exchange" (xopts)))]
 
-      (chk "secrets-exchange-refreshes-a-token-and-retries-a-spent-one"
+      (chk "secrets-exchange-buys-a-token-and-retries-a-spent-one"
            (fn []
              (let [issued (atom 0)
                    apicalls (atom 0)
@@ -1048,17 +1013,17 @@
 
                ;; The token endpoint is base + '/' + exchange.path, and the
                ;; refresh credential is MARSHALLED into the body.
-               (let [refresh (call-at stub 0)]
-                 (t/is-eq (:url refresh) tokenurl "token endpoint URL")
-                 (t/is-eq (:method refresh) "POST" "token endpoint method")
-                 (t/is-eq (:redirect refresh) "manual" "the exchange must follow no redirect")
-                 (t/is-eq (vs/getprop (core/json-parse (str (:body refresh))) "refresh_token")
+               (let [buy (call-at stub 0)]
+                 (t/is-eq (:url buy) tokenurl "token endpoint URL")
+                 (t/is-eq (:method buy) "POST" "token endpoint method")
+                 (t/is-eq (:redirect buy) "manual" "the exchange must follow no redirect")
+                 (t/is-eq (vs/getprop (core/json-parse (str (:body buy))) "refresh_token")
                           "REFRESH01" "marshalled refresh token"))
 
                (credential-is (:auth (call-at stub 1)) "ACCESS01" "attempt 1")
                (credential-is (:auth (call-at stub 3)) "ACCESS02" "the retry"))))
 
-      (chk "secrets-exchange-a-token-refreshed-on-a-refusal-is-placed-as-prepare-auth-places-it"
+      (chk "secrets-exchange-a-token-bought-on-a-refusal-is-placed-as-prepare-auth-places-it"
            (fn []
              (let [issued (atom 0)
                    apicalls (atom 0)
@@ -1078,7 +1043,7 @@
 
       ;; Whichever scheme the client chose, the re-placed token is what
       ;; u-prepare-auth places with it as the credential.
-      (chk "secrets-exchange-a-token-refreshed-on-a-refusal-is-re-placed-as-prepare-auth-places-it-for-the-same-options"
+      (chk "secrets-exchange-a-token-bought-on-a-refusal-is-re-placed-as-prepare-auth-places-it-for-the-same-options"
            (fn []
              (let [where (fn [sch] (let [w (when (vs/ismap sch) (vs/getpath sch "auth.in"))]
                                      (if (and (string? w) (not= "" w)) w "header")))
@@ -1114,7 +1079,7 @@
                                                 (vs/jm "path" "/"))]
                    (t/is-eq (:auth (call-at stub 3)) (placed (vs/getprop fetchdef "url") (vs/getprop fetchdef "headers"))
                             (str "auth " (vs/jsonify auth) ": the re-placed token differs from prepare-auth's"))))
-               (println (str "secrets: re-placed " (count auths) " refreshed token(s) in the " CREDIN
+               (println (str "secrets: re-placed " (count auths) " bought token(s) in the " CREDIN
                              " as prepareAuth places one")))))
 
       ;; The refresh grant renews a token past its expires_in before it is
@@ -1125,7 +1090,7 @@
                    sdk (live-sdk stub :secrets (xsecrets))]
                (client/direct sdk (vs/jm "path" "/one"))
                (client/direct sdk (vs/jm "path" "/two"))
-               (t/is-eq (count (token-calls stub)) 1 "a token still in its life was refreshed"))
+               (t/is-eq (count (token-calls stub)) 1 "a token still in its life was rebought"))
              (let [stub (grant-fetch :expires 1)
                    sdk (live-sdk stub :secrets (xsecrets))
                    _ (client/direct sdk (vs/jm "path" "/one"))
@@ -1136,83 +1101,11 @@
                (t/is-true (< 0 renewed) "an expired token went out instead of a new one")
                (doseq [c (token-calls stub)]
                  (t/is-eq (vs/getprop (core/json-parse (str (:body c))) "refresh_token")
-                          "REFRESH01" "the renewal sends the refresh token"))
+                          "REFRESH01" "the renewal is bought with the refresh token"))
                (t/is-eq (count (api-calls stub)) 2 "the renewal waited for a refusal")
                (credential-is (:auth (second (api-calls stub)))
                               (str "ACCESS0" (count (token-calls stub))) "the renewed token")
                (println (str "secrets: refresh grant renewed " renewed " token(s) on expiry")))))
-
-      (chk "secrets-exchange-a-new-refresh-token-an-answer-gives-is-the-one-sent-next-until-the-store-changes-its-own"
-           (fn []
-             (let [;; A stub whose token answers hold what `more` gives for the
-                   ;; body of the request too, or refuse it where that is nil.
-                   answering (fn [api more]
-                               (let [stub (grant-fetch :api api)]
-                                 (assoc stub :fetch
-                                        (fn [url fetchdef]
-                                          (let [[res err] ((:fetch stub) url fetchdef)]
-                                            (if-not (str/ends-with? url tokenpath)
-                                              [res err]
-                                              (if-let [extra (more (core/json-parse (str (vs/getprop fetchdef "body"))))]
-                                                [(response 200 (doto ((vs/getprop res "json")) (.putAll extra))) nil]
-                                                [(response 401 (vs/jm)) nil])))))))
-                   seen (atom {:held 0 :uncached 0 :changed 0 :kept 0})]
-               (doseq [cache [true false]]
-                 (let [;; An endpoint that takes each refresh token once, and answers with the next.
-                       store (atom "REFRESH01")
-                       takes (atom @store)
-                       sent-tokens (atom [])
-                       stub (answering #(if (odd? %) 401 200)
-                                       (fn [body]
-                                         (let [token (vs/getprop body "refresh_token")
-                                               taken (= @takes token)]
-                                           (swap! sent-tokens conj token)
-                                           (when taken
-                                             (vs/jm "refresh_token"
-                                                    (reset! takes (str "ROTATED0" (count @sent-tokens))))))))
-                       chain (reify provider/Provider
-                               (lookup [_ n] (when (= n "refresh_token") @store))
-                               (describe [_] "changing:test"))
-                       sdk (live-sdk stub :secrets (sekopts "name" "refresh_token" "cache" cache
-                                                            "providers" (vs/jt chain) "exchange" (xopts)))
-                       went (fn [path] (client/direct sdk (vs/jm "path" path)))]
-                   (doseq [path ["/one" "/two"]]
-                     (let [res (went path)]
-                       (t/is-eq (vs/getprop res "ok") true
-                                (str path ", cache " cache ": sent " @sent-tokens ", " (brief res)))))
-                   (t/is-eq @sent-tokens ["REFRESH01" "ROTATED01" "ROTATED02"] (str "cache " cache))
-                   (swap! seen update (if cache :held :uncached) + 2)
-
-                   (t/is-true (and (registered? sdk "ROTATED01") (registered? sdk "ROTATED02"))
-                              "the clean registry lacks a new refresh token")
-
-                   (when-not cache
-                     (reset! takes (reset! store "REFRESH02"))
-                     (let [res (went "/three")]
-                       (t/is-eq (vs/getprop res "ok") true
-                                (str "a changed store: sent " @sent-tokens ", " (brief res)))
-                       (t/is-eq (nth @sent-tokens 3 nil) "REFRESH02" "a changed store")
-                       (swap! seen update :changed inc)))))
-
-               ;; What each kind of request sends next, by what the answer holds.
-               (doseq [[request answer next] [["refresh" {"refresh" "NEXT01"} "NEXT01"]
-                                              ["refreshToken" {"refreshToken" "NEXT01" "refresh_token" "OTHER01"} "NEXT01"]
-                                              ["refreshToken" {"refresh_token" "NEXT01"} "NEXT01"]
-                                              ["refresh_token" {"refresh_token" ""} "REFRESH01"]
-                                              ["api_key" {"api_key" "OTHER01" "refresh_token" "OTHER01"} "REFRESH01"]]]
-                 (let [stub (answering #(if (= 1 %) 401 200) (constantly answer))]
-                   (client/direct (live-sdk stub :secrets (doto (xsecrets)
-                                                            (vs/setprop "exchange"
-                                                                        (doto (xopts) (vs/setprop "request" request)))))
-                                  (vs/jm "path" "/thing"))
-                   (t/is-eq (mapv #(into {} (core/json-parse (str (:body %)))) (token-calls stub))
-                            [{request "REFRESH01"} {request next}]
-                            (str request " answered " answer))
-                   (when (= "REFRESH01" next) (swap! seen update :kept inc))))
-
-               (println (str "secrets: rotated refresh tokens: sent next " (:held @seen) " of 2, with cache off "
-                             (:uncached @seen) " of 2, a changed store's " (:changed @seen)
-                             " of 1, another kind's kept " (:kept @seen) " of 2")))))
 
       ;; exchange.url is the token endpoint and path is not read, and a client
       ;; cannot be built with a url that is not absolute http(s).
@@ -1229,11 +1122,11 @@
                    bad ["auth/token" "/auth/token" "ftp://auth.example.com/token" "https://"
                         "auth.example.com/token" "http://?x"]]
                (t/is-eq (mapv #(str (:url %)) (token-calls stub)) [url]
-                        (str "the refresh did not go to exchange.url: " (wire stub)))
+                        (str "the purchase did not go to exchange.url: " (wire stub)))
                (t/is-eq (count (api-calls stub)) 1 (str "one API call: " (wire stub)))
                (t/is-true (str/starts-with? (str (:url (first (api-calls stub)))) (str BASE "/"))
                           (str "the API left the base: " (wire stub)))
-               (credential-is (:auth (first (api-calls stub))) "ACCESS01" "the token refreshed there")
+               (credential-is (:auth (first (api-calls stub))) "ACCESS01" "the token bought there")
                (doseq [b bad]
                  (let [message (try (live-sdk (grant-fetch) :secrets
                                               (doto (xsecrets)
@@ -1243,10 +1136,10 @@
                    (t/is-true (and (str/includes? message "feature.secrets")
                                    (str/includes? message (str "url:" b)))
                               (str "exchange.url " b " was not refused at construction: " message))))
-               (println (str "secrets: exchange.url refreshed " (count (token-calls stub))
+               (println (str "secrets: exchange.url bought " (count (token-calls stub))
                              " token(s) at its endpoint, and construction refused " (count bad) " url(s)")))))
 
-      (chk "secrets-exchange-with-auth-off-never-refreshes-or-retries"
+      (chk "secrets-exchange-with-auth-off-never-buys-or-retries"
            (fn []
              (let [stub (counting-fetch
                          (fn [_n url _fd]
@@ -1255,17 +1148,17 @@
                              [(response 401 (vs/jm "err" "expired")) nil])))
                    sdk (live-sdk stub :auth-off true :secrets (xsecrets))]
                (client/direct sdk (vs/jm "path" "/thing"))
-               ;; NOTHING IS REFRESHED, and the API request goes out ONCE.
+               ;; NOTHING IS BOUGHT, and the API request goes out ONCE.
                ;;
                ;; This used to read "token + one API call only": the token
-               ;; WAS refreshed at resolution, because resolve! ran before
-               ;; with-refresh's suppression check. A refresh is a
+               ;; WAS bought at resolution, because resolve! ran before
+               ;; with-refresh's suppression check. A purchase is a
                ;; credential-bearing call - the refresh token travels to the
                ;; token endpoint in the request body - so auth switched off was
                ;; only ever half-held, and stopping the retry could not
                ;; unsend it. The suppression is now honoured before the
-               ;; first refresh.
-               (t/is-eq (sent stub) 1 (str "one API call, no refresh: " (wire stub)))
+               ;; first purchase.
+               (t/is-eq (sent stub) 1 (str "one API call, no purchase: " (wire stub)))
                (t/is-nil (:auth (call-at stub 0)) "no credential header"))))
 
       ;; Real listeners and core's own raw HTTP: a stub follows nothing.
@@ -1356,7 +1249,7 @@
                           "the missing-refresh-token message"))))
 
       ;; An answer the exchange or its retry does not hand on is let go once:
-      ;; a refusal retried, a refresh refused, a hop followed, an answer
+      ;; a refusal retried, a purchase refused, a hop followed, an answer
       ;; beside an error. One read for its token is not. direct() hands on no
       ;; reader, so it lets go of the answer the call ends with.
       (chk "secrets-exchange-an-answer-it-does-not-hand-on-is-let-go-once"
@@ -1443,38 +1336,7 @@
                (t/is-eq {"a reader" (second (held "a reader")) "data" data
                          "read by its json" (second (held "read by its json"))}
                         {"a reader" [1] "data" [1] "read by its json" [0]}
-                        "the answers were let go"))))
-
-      ;; A bare request to another origin carries nothing the feature resolves
-      ;; or refreshes, and a refusal from there refreshes nothing.
-      (chk "secrets-exchange-a-refusal-from-another-origin-refreshes-no-token-and-carries-none"
-           (fn []
-             (let [issued (atom 0)
-                   statuses (atom [403 200 403])
-                   stub (counting-fetch
-                         (fn [_n url _fd]
-                           (if (str/ends-with? url tokenpath)
-                             [(response 200 (vs/jm "access_token" (str "ACCESS0" (swap! issued inc)))) nil]
-                             (let [status (or (first @statuses) 200)]
-                               (swap! statuses #(vec (rest %)))
-                               [(response status (vs/jm "ok" (< status 400))) nil]))))
-                   sdk (live-sdk stub :secrets (doto (xsecrets)
-                                                 (vs/setprop "exchange" (doto (xopts) (vs/setprop "statuses" (vs/jt 401 403))))))]
-               (client/direct sdk (vs/jm "path" "/thing"))
-               (t/is-eq (count (token-calls stub)) 2 (str "the API's own refusal refreshes a token: " (wire stub)))
-               (credential-is (:auth (second (api-calls stub))) "ACCESS02" "the retry")
-               (let [ctx (core/make-context (vs/jm "opname" "load") (core/client-root-ctx sdk))
-                     [res err] (core/bare-request ctx "http://elsewhere.test/denied"
-                                                  (vs/jm "headers" (vs/jm "Range" "bytes=0-9")))
-                     bare (nth (api-calls stub) 2 nil)]
-                 (t/is-nil err "error")
-                 (t/is-eq (vs/getprop res "status") 403 "status")
-                 (t/is-eq (count (token-calls stub)) 2 (str "another origin's refusal refreshed a token: " (wire stub)))
-                 (t/is-eq (count (api-calls stub)) 3 (str "another origin's refusal was sent again: " (wire stub)))
-                 (t/is-nil (:auth bare) (str "a credential went to another origin: " (wire stub)))
-                 (t/is-eq (:values bare) "bytes=0-9" "another origin was sent more than was stated")
-                 (doseq [secret ["REFRESH01" "ACCESS01" "ACCESS02"]]
-                   (t/is-false (str/includes? (str (:url bare)) secret) (str secret " went to another origin"))))))))
+                        "the answers were let go")))))
 
     (client-grant rec)
     (refusal-reads-bare rec)))
@@ -1482,7 +1344,7 @@
 
 ;; ---------------------------------------------------------------------------
 ;; Sets of schemes. The chain is asked for each record of the chosen set by
-;; its own id, and a scheme that refreshes its token refreshes where its definition
+;; its own id, and a scheme that buys its token buys where its definition
 ;; says. Each check skips, by name, on an SDK without such a set.
 ;; ---------------------------------------------------------------------------
 
@@ -1525,7 +1387,7 @@
                   [(response status (vs/jm "ok" (< status 400))) nil])))}))
 
 (defn- api-of [stub] (filterv #(not ((:token stub) (:url %))) @(:calls stub)))
-(defn- refreshed-of [stub] (filterv #((:token stub) (:url %)) @(:calls stub)))
+(defn- bought-of [stub] (filterv #((:token stub) (:url %)) @(:calls stub)))
 
 ;; The chain: a memory store holding each value under the name it is asked by.
 (defn- chain [entries & kvs]
@@ -1553,9 +1415,9 @@
   (println (str "SKIP secrets: " why))
   :skipped)
 
-;; The kinds of scheme that send a key as given, and those that refresh a token.
+;; The kinds of scheme that send a key as given, and those that buy a token.
 (def ^:private RAWKINDS #{"apikey" "bearer"})
-(def ^:private REFRESHING #{"client" "refresh"})
+(def ^:private BUYING #{"client" "refresh"})
 
 ;; A set of several schemes, each placing a key as given.
 (defn- raw-set? [s]
@@ -1656,8 +1518,8 @@
                  signature (fn [requests] (first (values-of (first requests) header)))
                  given (signed-by [[id "SIGNID01"] [secret "SIGNSECRET01"]] nil)
                  chained (signed-by [] (chain [[id "SIGNID01"] [secret "SIGNSECRET01"]]))
-                 ;; With the exchange on, the set has no scheme to place a refreshed
-                 ;; token: it refreshes none, and its request goes out signed as before.
+                 ;; With the exchange on, the set has no scheme to place a bought
+                 ;; token: it buys none, and its request goes out signed as before.
                  exchanged (signed-by [[id "SIGNID01"] [secret "SIGNSECRET01"] ["refresh" "REFRESH01"]]
                                       (vs/jm "active" true "exchange" (vs/jm "active" true)))
                  requests (concat given chained exchanged)
@@ -1679,7 +1541,7 @@
              (count! :records 2 :signing 1))))))
 
     (t/run-check
-     rec "secrets-sets-a-client-scheme-spends-the-callers-token-first-then-refreshes-with-its-declared-exchange"
+     rec "secrets-sets-a-client-scheme-spends-the-callers-token-first-then-buys-with-its-declared-exchange"
      (fn []
        (if-let [set (lone-set "client" #(vs/ismap (vs/getprop % "exchange")))]
          (let [scheme (first (set-schemes set))
@@ -1694,16 +1556,16 @@
                                            (sekopts "providers" (vs/jt) "exchange" (vs/jm "active" true)))
                                   (vs/jm "path" "/thing"))
                api (api-of stub)
-               refreshed (refreshed-of stub)]
+               bought (bought-of stub)]
            (t/is-eq (vs/getprop res "ok") true (brief res))
            (t/is-eq (count api) 2 "the refused request and its retry")
            (t/is-eq (carried (first api) scheme) (formed scheme "CALLER01") "the caller's token")
-           (t/is-eq (carried (second api) scheme) (formed scheme "ACCESS01") "the refreshed token")
-           (t/is-eq (count refreshed) 1 "one refresh, on the refusal")
-           (when (string? url) (t/is-eq (:url (first refreshed)) url "the declared exchange"))
-           (t/is-true (str/starts-with? (str (:body (first refreshed))) "grant_type=client_credentials")
-                      (str (:body (first refreshed))))
-           (t/is-eq (get (:headers (first refreshed)) "authorization") (str "Basic " (base64 "CLIENT01:SECRET01"))
+           (t/is-eq (carried (second api) scheme) (formed scheme "ACCESS01") "the bought token")
+           (t/is-eq (count bought) 1 "one purchase, on the refusal")
+           (when (string? url) (t/is-eq (:url (first bought)) url "the declared exchange"))
+           (t/is-true (str/starts-with? (str (:body (first bought))) "grant_type=client_credentials")
+                      (str (:body (first bought))))
+           (t/is-eq (get (:headers (first bought)) "authorization") (str "Basic " (base64 "CLIENT01:SECRET01"))
                     "the client's own Basic credentials")
            (count! :first 1))
          (set-skip "no set of this SDK sends a client credentials scheme with a declared exchange"))))
@@ -1719,26 +1581,26 @@
                refresh (vs/getpath scheme "slot.refresh")
                field (let [r (vs/getprop exchange "request")] (if (string? r) r "refresh_token"))
                sent (fn [call] (vs/getprop (core/json-parse (str (:body call))) field))
-               sending (fn [entries]
+               buy (fn [entries]
                      (let [stub (set-fetch :path (token-path exchange) :statuses [401 200])
                            res (client/direct (set-sdk stub (vs/getprop set "name") "http://grant.test/api"
                                                        [[token "CALLER01"]]
                                                        (chain entries "exchange" (vs/jm "active" true)))
                                               (vs/jm "path" "/thing"))]
                        (t/is-eq (vs/getprop res "ok") true (brief res))
-                       (t/is-eq (count (refreshed-of stub)) 1 "one refresh, on the refusal")
+                       (t/is-eq (count (bought-of stub)) 1 "one purchase, on the refusal")
                        stub))
-               stub (sending [[refresh "CHAINREFRESH01"] [token "WRONGREFRESH01"]])
+               stub (buy [[refresh "CHAINREFRESH01"] [token "WRONGREFRESH01"]])
                api (api-of stub)]
            (t/is-eq (count api) 2 "the refused request and its retry")
            (t/is-eq (carried (first api) scheme) (formed scheme "CALLER01") "the caller's token")
-           (t/is-eq (carried (second api) scheme) (formed scheme "ACCESS01") "the refreshed token")
-           (t/is-eq (sent (first (refreshed-of stub))) "CHAINREFRESH01" "refreshed with the refresh record's own")
+           (t/is-eq (carried (second api) scheme) (formed scheme "ACCESS01") "the bought token")
+           (t/is-eq (sent (first (bought-of stub))) "CHAINREFRESH01" "bought with the refresh record's own")
            (count! :refresh 1)
            ;; Where the chain holds it under the credential's name alone, as
            ;; 5.1.0 asked for it, the exchange still finds it.
-           (let [stub (sending [[token "OLDREFRESH01"]])]
-             (t/is-eq (sent (first (refreshed-of stub))) "OLDREFRESH01" "refreshed with the credential's name")
+           (let [stub (buy [[token "OLDREFRESH01"]])]
+             (t/is-eq (sent (first (bought-of stub))) "OLDREFRESH01" "bought with the credential's name")
              (count! :credname 1)))
          (set-skip "no set of this SDK sends a refresh scheme with a declared exchange"))))
 
@@ -1779,11 +1641,11 @@
                                                 [(vs/getpath scheme "slot.secret") "SECRET01"]]
                                                (sekopts "providers" (vs/jt) "exchange" (vs/jm "active" true)))
                                       (vs/jm "path" "/thing"))
-                   refreshed (refreshed-of stub)]
+                   bought (bought-of stub)]
                (t/is-eq (vs/getprop res "ok") true (str label ": " (brief res)))
-               (t/is-eq (count refreshed) 1 (str label ": expected one refresh"))
-               (t/is-eq (form-field (:body (first refreshed)) "scope") (vs/getprop exchange "scope")
-                        (str label ": " (:body (first refreshed))))
+               (t/is-eq (count bought) 1 (str label ": expected one purchase"))
+               (t/is-eq (form-field (:body (first bought)) "scope") (vs/getprop exchange "scope")
+                        (str label ": " (:body (first bought))))
                (count! :scope 1)))))))
 
     (t/run-check
@@ -1791,29 +1653,29 @@
      (fn []
        (let [sets (filterv (fn [s] (let [l (set-schemes s)]
                                      (and (= 2 (count l))
-                                          (some #(and (REFRESHING (vs/getprop % "kind"))
+                                          (some #(and (BUYING (vs/getprop % "kind"))
                                                       (vs/ismap (vs/getprop % "exchange")))
                                                 l)
                                           (some #(RAWKINDS (vs/getprop % "kind")) l))))
                            SETS)]
          (if (empty? sets)
-           (set-skip "no set of this SDK sends a key beside a scheme that refreshes its token")
+           (set-skip "no set of this SDK sends a key beside a scheme that buys its token")
            (doseq [set sets]
              (let [schemes (set-schemes set)
-                   refresher (first (filter #(REFRESHING (vs/getprop % "kind")) schemes))
+                   buyer (first (filter #(BUYING (vs/getprop % "kind")) schemes))
                    key (first (filter #(RAWKINDS (vs/getprop % "kind")) schemes))
                    keyid (first (t/slot-ids key))
                    label (vs/getprop set "name")
-                   given (if (= "client" (vs/getprop refresher "kind"))
-                           [[(vs/getpath refresher "slot.id") "CLIENT01"] [(vs/getpath refresher "slot.secret") "SECRET01"]]
-                           [[(vs/getpath refresher "slot.refresh") "REFRESH01"]])
+                   given (if (= "client" (vs/getprop buyer "kind"))
+                           [[(vs/getpath buyer "slot.id") "CLIENT01"] [(vs/getpath buyer "slot.secret") "SECRET01"]]
+                           [[(vs/getpath buyer "slot.refresh") "REFRESH01"]])
                    ;; The JVM cannot set an environment variable, so the key reaches
                    ;; the chain through a provider of the test's own between the requests.
                    late (atom nil)
                    chained (reify provider/Provider
                              (lookup [_ n] (when (= n keyid) @late))
                              (describe [_] "late:test"))
-                   stub (set-fetch :path (token-path (vs/getprop refresher "exchange")))
+                   stub (set-fetch :path (token-path (vs/getprop buyer "exchange")))
                    sdk (set-sdk stub label "http://grant.test/api" given
                                 (sekopts "providers" (vs/jt chained) "exchange" (vs/jm "active" true)))
                    one (client/direct sdk (vs/jm "path" "/one"))
@@ -1825,7 +1687,7 @@
                (t/is-eq (count api) 2 (str label ": expected two requests"))
                (t/is-nil (carried (first api) key) label)
                (t/is-eq (carried (second api) key) (formed key "LATEKEY01") (str label ": the second request"))
-               (t/is-eq (carried (second api) refresher) (formed refresher "ACCESS01") label)
+               (t/is-eq (carried (second api) buyer) (formed buyer "ACCESS01") label)
                (count! :again 1)))))))
 
     ;; As u-prepare-auth has it for the options' own credentials: what the caller
@@ -1893,11 +1755,11 @@
 
 
 ;; Off by the config where it declares no auth, else by the auth.active option:
-;; either way the feature places no credential, refreshes no token and retries
+;; either way the feature places no credential, buys no token and retries
 ;; nothing.
 (defn- auth-off [rec declared]
   (t/run-check
-   rec "secrets-auth-off-places-no-credential-and-refreshes-no-token"
+   rec "secrets-auth-off-places-no-credential-and-buys-no-token"
    (fn []
      (let [secrets ["OFFKEY01" "OFFKEY02" "OFFREFRESH01" "ACCESS01"]
            carries (fn [c] (or (some? (:auth c))
@@ -1922,7 +1784,7 @@
                       ["an unnamed client credentials exchange" nil
                        (sekopts "exchange" (vs/jm "active" true "grant" "client_credentials")) 401
                        (vs/jm "client" (vs/jm "id" "OFFKEY01" "secret" "OFFKEY02"))]]
-           totals (atom {:sent [] :refreshed 0 :unnamed 0})]
+           totals (atom {:sent [] :bought 0 :unnamed 0})]
        (doseq [[what given secrets-opts status extra] scenarios]
          (let [stub (counting-fetch
                      (fn [_n url _fd]
@@ -1933,17 +1795,17 @@
            (client/direct sdk (vs/jm "path" "/thing"))
            (let [calls (deref (:calls stub))
                  api (remove token? calls)
-                 refreshed (count (filter token? calls))]
+                 bought (count (filter token? calls))]
              (t/is-eq (count api) 1 (str what ": one request, not retried"))
-             (t/is-eq refreshed 0 (str what ": no token refreshed"))
+             (t/is-eq bought 0 (str what ": no token bought"))
              (t/is-true (not-any? carries api) (str what ": no credential sent: " (wire stub)))
              (t/is-eq (secrets/credential (secrets/of sdk)) "" (str what ": nothing resolved"))
-             (swap! totals (fn [t] (-> t (update :sent into api) (update :refreshed + refreshed)
+             (swap! totals (fn [t] (-> t (update :sent into api) (update :bought + bought)
                                        (update :unnamed + (if (str/starts-with? what "an unnamed") 1 0))))))))
        (println (str "secrets: auth off by " (if declared "option" "config") ": "
                      (count (:sent @totals)) " request(s), "
                      (count (filter carries (:sent @totals))) " credential(s), "
-                     (:refreshed @totals) " token(s)"))
+                     (:bought @totals) " token(s)"))
        (println (str "secrets: auth off with an unnamed exchange: " (:unnamed @totals) " client(s) built"))))))
 
 

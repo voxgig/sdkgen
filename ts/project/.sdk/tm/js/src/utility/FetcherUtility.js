@@ -4,7 +4,7 @@ const {
   cancelBody, hopRefusal, redirectRefused, registerCapability, resendBody, timedTransfer, transferOf,
 } = require('./TransferUtility')
 const { OPTION, featureOption, option } = require('./OptionUtility')
-const { apiOrigin, bareChecked, isBare, linkOf, markBare, originOf, trustHolds } = require('./OriginUtility')
+const { apiOrigin, bareChecked, isBare, markBare, originOf } = require('./OriginUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 /** @typedef {InstanceType<typeof import('../types').Response>} Response */
@@ -88,18 +88,6 @@ function carriesFile(ctx) {
 }
 
 
-// Whether a request's body is a file, its operation's or one written by a link.
-/**
- * @param {Context} ctx
- * @param {Record<string, any>} fetchdef
- * @returns {boolean}
- */
-function sendsFile(ctx, fetchdef) {
-  return carriesFile(ctx) ||
-    (null != fetchdef.body && 'write' === transferOf(ctx, fetchdef)?.direction)
-}
-
-
 // What another origin is not sent: a secret, by its name or by its value.
 /**
  * @param {Context} ctx
@@ -128,7 +116,6 @@ async function followRedirects(ctx, fetch, fullurl, fetchdef) {
   /** @type {Record<string, any>} */
   let def = { ...fetchdef, redirect: 'manual' }
   let left = false
-  const link = linkOf(ctx, fetchdef)
 
   for (let hops = 0; ; hops++) {
     const res = await fetch(url, def)
@@ -167,10 +154,10 @@ async function followRedirects(ctx, fetch, fullurl, fetchdef) {
       'POST' === method && 307 !== res.status && 308 !== res.status
     const cross = originOf(next) !== originOf(url)
     // A credential crosses origins only between two of the API's own.
-    const leaves = cross && !(apiOrigin(ctx, url, link) && apiOrigin(ctx, next, link))
+    const leaves = cross && !(apiOrigin(ctx, url) && apiOrigin(ctx, next))
     let body = toget ? undefined : def.body
 
-    if (toget && 303 !== res.status && sendsFile(ctx, def)) {
+    if (toget && 303 !== res.status && carriesFile(ctx)) {
       await cancelBody(res)
       return redirectRefused(ctx, res.status, 'it would send the request again without its file')
     }
@@ -258,19 +245,18 @@ function tlsTrust(fingerprintopt, caopt) {
 }
 
 
-// The SDK's own transport on node:http and node:https. An https request that
-// `tls` holds for goes over a socket verified here first: the pinned
-// certificate stands in for the trust store, its name and dates are still
-// checked, and nothing is written before it passes. Any other request without
-// `plain`, or one through a proxy dispatcher, goes to the platform's fetch.
+// The SDK's own transport on node:http and node:https. Under `tls` an https
+// request goes over a socket verified here first: the pinned certificate
+// stands in for the trust store, its name and dates are still checked, and
+// nothing is written before it passes. An http request without `plain`, or
+// one through a proxy dispatcher, goes to the platform's fetch.
 /**
  * @param {Context} ctx
- * @param {string} first
  * @param {{ pin: string, ca: string } | undefined} trust
  * @param {boolean} [plain]
  * @returns {any}
  */
-function nodeFetch(ctx, first, trust, plain = false) {
+function nodeFetch(ctx, trust, plain = false) {
   const builtin = globalThis.process.getBuiltinModule
   const tls = builtin('node:tls')
   const http = builtin('node:http')
@@ -391,14 +377,13 @@ function nodeFetch(ctx, first, trust, plain = false) {
   return async function (/** @type {string} */ fullurl, /** @type {Record<string, any>} */ def) {
     const url = new URL(fullurl)
     const secure = 'https:' === url.protocol
-    const held = null != trust && secure && trustHolds(ctx, fullurl, first, def)
     if (null != def.dispatcher) {
-      if (held) {
+      if (null != trust && secure) {
         throw ctx.error('fetch_tls', 'tls cannot be honoured over a proxy dispatcher')
       }
       return globalThis.fetch(fullurl, def)
     }
-    if (!held && !(plain && /^https?:$/.test(url.protocol))) {
+    if (!secure && !(plain && 'http:' === url.protocol)) {
       return globalThis.fetch(fullurl, def)
     }
     def.signal?.throwIfAborted?.()
@@ -413,7 +398,7 @@ function nodeFetch(ctx, first, trust, plain = false) {
     if (null != size && !has('content-length')) {
       headers['content-length'] = String(size)
     }
-    const socket = held ? await connect(url, def.signal) : undefined
+    const socket = null != trust && secure ? await connect(url, def.signal) : undefined
     const method = String(def.method || 'GET').toUpperCase()
 
     return new Promise((resolve, reject) => {
@@ -497,14 +482,14 @@ async function fetcher(ctx, fullurl, fetchdef) {
     return ctx.error('fetch_tls', trust)
   }
   const node = null != globalThis.process?.versions?.node
-  if (null != trust && !node && trustHolds(ctx, fullurl, fullurl, fetchdef)) {
+  if (null != trust && !node) {
     return ctx.error('fetch_tls', 'tls needs node:tls, and this platform\'s fetch takes no trust setting')
   }
 
   // Node's fetch can throw from a socket handler, past every caller, when a
   // body is cut while its reader is behind; a transfer goes by node:http.
   const transfer = null != transferOf(ctx, fetchdef) && PLATFORM_FETCH === sysfetch
-  const fetch = own && node && (null != trust || transfer) ? nodeFetch(ctx, fullurl, trust, transfer) : sysfetch
+  const fetch = own && node && (null != trust || transfer) ? nodeFetch(ctx, trust, transfer) : sysfetch
 
   if (!bare) {
     defaultUserAgent(fetchdef)
@@ -534,7 +519,7 @@ async function fetcher(ctx, fullurl, fetchdef) {
 /**
  * @param {Context} ctx
  * @param {string} url
- * @param {{ method?: string, headers?: Record<string, any>, body?: any, signal?: any, transfer?: any, reopen?: any }} [spec]
+ * @param {{ method?: string, headers?: Record<string, any>, body?: any, signal?: any, transfer?: any }} [spec]
  * @returns {Promise<Response | Error>}
  */
 async function bareRequest(ctx, url, spec = {}) {
@@ -554,7 +539,7 @@ async function bareRequest(ctx, url, spec = {}) {
     headers,
     credentials: 'omit',
   }
-  for (const key of /** @type {const} */ (['body', 'signal', 'transfer', 'reopen'])) {
+  for (const key of /** @type {const} */ (['body', 'signal', 'transfer'])) {
     if (null != spec[key]) {
       fetchdef[key] = spec[key]
     }
@@ -569,10 +554,6 @@ async function bareRequest(ctx, url, spec = {}) {
   /** @type {any[]} */
   const calls = out.bare = Array.isArray(out.bare) ? out.bare : []
   calls.push(record)
-  // What bareOf asks once this has returned.
-  /** @type {any[]} */
-  const sent = out.bared = Array.isArray(out.bared) ? out.bared : []
-  sent.push(record)
   try {
     return await ctx.utility.fetcher(ctx, url, fetchdef)
   }
@@ -593,7 +574,7 @@ async function bareRequest(ctx, url, spec = {}) {
  */
 function stated(ctx, value) {
   /** @type {any} */
-  const add = ctx.utility.cleanAddCall
+  const add = ctx.utility.cleanAdd
   if ('function' !== typeof add) {
     return
   }

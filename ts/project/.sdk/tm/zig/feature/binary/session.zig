@@ -11,7 +11,7 @@ const control = @import("../../core/control.zig");
 const transfer = @import("../../core/transfer.zig");
 const types = @import("../../core/types.zig");
 const feature = @import("../binary.zig");
-const origin = @import("../../utility/origin.zig");
+const option = @import("../../utility/option.zig");
 
 const Value = h.Value;
 const Context = types.Context;
@@ -264,26 +264,19 @@ fn originText(url: []const u8) ?[]const u8 {
     return fmt("{s}://{s}", .{ o.scheme, o.host });
 }
 
-// The URL is on an origin the entity's operations go to: the client's base, or
-// a server that one of them declares.
-fn ownOrigin(ctx: *Context, entity: []const u8, url: []const u8) bool {
-    const declared = h.olist();
-    for (h.items_vec(h.getpath(&.{ "entity", entity, "op" }, ctx.config))) |op| {
-        const points = h.getp(op.v, "points");
-        if (points != .array) continue;
-        for (points.array.data.items) |point| {
-            const servers = h.getp(point, "servers");
-            if (servers != .array) continue;
-            for (servers.array.data.items) |server| declared.array.append(h.vstr(origin.server_url(ctx, server).url)) catch {};
-        }
-    }
-    return origin.api_origin(ctx, url, h.jo(&.{.{ "origins", declared }}));
+fn apiOrigin(ctx: *Context) ?[]const u8 {
+    const base = option.option(ctx, option.entry("base"));
+    return originText(if (base == .string) base.string else return null);
 }
 
 // The API's own origin, or a host the hosts option names.
-fn reachable(ctx: *Context, own: bool, url: []const u8) bool {
-    if (own) return true;
+fn reachable(ctx: *Context, origin: ?[]const u8, url: []const u8) bool {
     const to = transfer.originOf(url) orelse return false;
+    if (origin) |o| {
+        if (transfer.originOf(o)) |from| {
+            if (transfer.sameOrigin(from, to)) return true;
+        }
+    }
     for (transfer.transferHosts(ctx)) |name| {
         if (eql(name, to.hostname) or eql(name, to.host)) return true;
     }
@@ -387,7 +380,7 @@ pub fn @"resume"(_: *anyopaque, call: SessionCall, given: *const SessionToken) ?
     if (0 < tok.url.len) {
         if (!httpUrl(tok.url)) return invalid("holds a session URL that is not http or https");
         if (userinfo(tok.url)) return invalid("holds a session URL with credentials in it");
-        if (!reachable(ctx, ownOrigin(ctx, call.entity_name, tok.url), tok.url)) return invalid("holds a session URL on an origin this client does not reach");
+        if (!reachable(ctx, apiOrigin(ctx), tok.url)) return invalid("holds a session URL on an origin this client does not reach");
     }
     capability(ctx, tok.*);
 
@@ -401,7 +394,7 @@ pub fn @"resume"(_: *anyopaque, call: SessionCall, given: *const SessionToken) ?
         .size = tok.size,
         .sha256 = if (0 < tok.sha256.len) (h.A().dupe(u8, tok.sha256) catch null) else null,
         .location = if (0 < tok.url.len) (h.A().dupe(u8, tok.url) catch null) else null,
-        .origin = originText(tok.url),
+        .origin = apiOrigin(ctx),
         .resumed = true,
     };
     return null;
@@ -661,8 +654,7 @@ const Run = struct {
 // origin refuses the session unless the hosts option names its host.
 fn origins(ctx: *Context, state: *SessionState) ?*SdkError {
     const location = state.location orelse return null;
-    const own = if (state.origin) |held| !transfer.crossOrigin(held, location) else false;
-    if (!reachable(ctx, own, location)) {
+    if (!reachable(ctx, state.origin, location)) {
         return mk("binary_redirect_refused", "The upload session is on another origin, which no append reaches " ++
             "unless the binary feature's hosts option names it.");
     }

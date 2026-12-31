@@ -553,25 +553,11 @@ public static partial class SdkUtility
         CleanAddOptions(cleanctx, opts);
 
         // Last, once the options are final: each is read here, once, by its path.
-        var server = new Dictionary<string, object?>
-        {
-            ["base"] = OptionRead(options, "base") is string callerBase && "" != callerBase,
-            ["variable"] = StructUtils.Clone(OwnVariables(options)),
-        };
         ctx.Optable = SdkOption.MakeOptionTable(opts, featureorder, testmode,
             null == set || authoff ? null : StructUtils.Clone(set),
-            SdkOption.AllowSet(OptionRead(opts, "allow.method")), SdkOption.AllowSet(OptionRead(opts, "allow.op")),
-            server);
+            SdkOption.AllowSet(OptionRead(opts, "allow.method")), SdkOption.AllowSet(OptionRead(opts, "allow.op")));
 
         return opts;
-    }
-
-    // The caller's own variables, else the option's own default; never the base URL's.
-    private static object? OwnVariables(Dictionary<string, object?> options)
-    {
-        var own = OptionRead(options, "server.variable");
-        var entry = SdkOption.OPTION["server.variable"];
-        return null == own && null != entry && entry.Active ? entry.Default : own;
     }
 
     // The over values on base, which it changes: maps merge at every depth, and
@@ -719,7 +705,7 @@ public static partial class SdkUtility
     }
 
     // A scheme has what it sends with: every slot's credential, or for a kind
-    // that refreshes its token, the token or what refreshes it.
+    // that buys its token, the token or what buys one.
     private static bool SchemeMet(Dictionary<string, object?> scheme, Func<object?, bool> value)
     {
         var slot = Helpers.ToMapAny(StructUtils.GetProp(scheme, "slot")) ?? new Dictionary<string, object?>();

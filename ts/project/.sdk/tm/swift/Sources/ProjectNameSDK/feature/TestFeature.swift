@@ -147,25 +147,6 @@ private func testRecord(_ reqdata: VMap) -> VMap {
   return out
 }
 
-// Merges what a call gives into a stored record. A list takes the stored one's
-// place, where struct's merge joins the two item by item.
-private func testTakeOver(_ held: Value, _ given: Value) -> Value {
-  testClearLists(held, given)
-  return merge(.list(VList([held, given])))
-}
-
-private func testClearLists(_ held: Value, _ given: Value) {
-  guard let had = held.asMap, let sent = given.asMap else { return }
-  for (key, val) in sent.entries {
-    let old = gp(had, key)
-    if val.isList && old.isList {
-      had.entries[key] = .list(VList())
-    } else {
-      testClearLists(old, val)
-    }
-  }
-}
-
 // The stored records a call means. The route it took may ask for more than the
 // one testBuildArgs reads, or take it from the entity. Most seeds name no
 // parent, so that rules out only a record that holds another value.
@@ -565,9 +546,10 @@ public final class TestFeature: BaseFeature {
       return val
     }, nil)
 
-    // Answers nil where it needs the request's body and was not given it.
-    let answer: (Context, VMap, Data?) -> Value? = { ctx2, _fetchdef, body in
+    let testFetcher: FetcherFunc = { ctx2, _fullurl, _fetchdef in
       let op = ctx2.op!
+      self.mockLock.lock()
+      defer { self.mockLock.unlock() }
       // A record created for an entity nothing seeded is kept for the next call.
       let entmap: VMap
       if let found = gp(entity, op.entity).asMap {
@@ -580,9 +562,8 @@ public final class TestFeature: BaseFeature {
       let loads = gpath(ctx2.config, "entity", op.entity, "op", "load", "points").asList?.items ?? []
       let slotkind = testSlotKind(ctx2.point, op.name, loads)
       if slotkind == "read" || slotkind == "write" {
-        return self.slotAnswer(ctx2, op, entmap, _fetchdef, slotkind!, body)
+        return try self.slotAnswer(ctx2, op, entmap, _fetchdef, slotkind!)
       }
-      let unread = slotkind == "parts" && body == nil
 
       if op.name == "load" {
         let found = testMatching(ctx2, op, entmap, ctx2.reqmatch)
@@ -614,15 +595,12 @@ public final class TestFeature: BaseFeature {
           extra.entries["statusText"] = .string("Not found")
           return testRespond(ctx2, 404, .noval, extra)
         }
-        if unread {
-          return nil
-        }
         if ent.isMap {
-          _ = testTakeOver(ent, .map(testRecord(ctx2.reqdata)))
+          _ = merge(.list(VList([ent, .map(testRecord(ctx2.reqdata))])))
         }
         _ = try? delprop(ent, .string("$KEY"))
         if slotkind == "parts" {
-          return self.partsAnswer(ctx2, op.entity, gp(ent, "id"), _fetchdef, body!) {
+          return try self.partsAnswer(ctx2, op.entity, gp(ent, "id"), _fetchdef) {
             testRespond(ctx2, 200, clone(ent), nil)
           }
         }
@@ -637,9 +615,6 @@ public final class TestFeature: BaseFeature {
         }
         return testRespond(ctx2, 200, .noval, nil)
       } else if op.name == "create" {
-        if unread {
-          return nil
-        }
         _ = testBuildArgs(ctx2, op, ctx2.reqdata)
         var id = knownNumber(paramValue(ctx2, ctx2.point, "id"))
         if isNil(id) {
@@ -650,7 +625,7 @@ public final class TestFeature: BaseFeature {
         }
         let made = clone(.map(testRecord(ctx2.reqdata)))
         let stored: Value = nil == testActionOf(ctx2.point) ? .noval : gp(entmap, wireText(id))
-        let ent = stored.isMap ? testTakeOver(stored, made) : made
+        let ent = stored.isMap ? merge(.list(VList([stored, made]))) : made
         if let entm = ent.asMap {
           entm.entries["id"] = id
           for idField in testOwnIdFields(ctx2.config, op.entity) where isNil(gp(entm, idField)) {
@@ -659,7 +634,7 @@ public final class TestFeature: BaseFeature {
           entmap.entries[wireText(id)] = .map(entm)
           _ = try? delprop(.map(entm), .string("$KEY"))
           if slotkind == "parts" {
-            return self.partsAnswer(ctx2, op.entity, id, _fetchdef, body!) {
+            return try self.partsAnswer(ctx2, op.entity, id, _fetchdef) {
               testRespond(ctx2, 200, clone(.map(entm)), nil)
             }
           }
@@ -671,19 +646,6 @@ public final class TestFeature: BaseFeature {
       let extra = VMap()
       extra.entries["statusText"] = .string("Unknown operation")
       return testRespond(ctx2, 404, .noval, extra)
-    }
-
-    // Requests at once read and write the records one at a time. A body is
-    // read only for a record that is there, and outside the lock, as its
-    // source can make a request of its own; the answer then looks the record
-    // up again.
-    let testFetcher: FetcherFunc = { ctx2, _fullurl, _fetchdef in
-      let held = { (body: Data?) -> Value? in
-        self.mockLock.lock()
-        defer { self.mockLock.unlock() }
-        return answer(ctx2, _fetchdef, body)
-      }
-      return try held(nil) ?? held(testBodyBytes(gp(_fetchdef, "body")))!
     }
 
     // Optional network behaviour simulation over the mock transport.
@@ -771,7 +733,7 @@ public final class TestFeature: BaseFeature {
   }
 
   private func slotAnswer(_ ctx: Context, _ op: Operation, _ entmap: VMap, _ fetchdef: VMap,
-    _ way: String, _ body: Data?) -> Value?
+    _ way: String) throws -> Value
   {
     let notFound = vm(("statusText", .string("Not found")))
     let ent = slotRecord(ctx, op, entmap)
@@ -788,9 +750,7 @@ public final class TestFeature: BaseFeature {
     lock.unlock()
 
     if way == "write" {
-      guard let data = body else {
-        return nil
-      }
+      let data = try testBodyBytes(gp(fetchdef, "body"))
       if precondition(found, headers, false) != nil {
         return testRespond(ctx, 412, .noval, vm(("statusText", .string("Precondition Failed"))))
       }
@@ -858,12 +818,14 @@ public final class TestFeature: BaseFeature {
 
   // A multipart write fills a slot per binary field, named for the field.
   private func partsAnswer(_ ctx: Context, _ entity: String, _ id: Value, _ fetchdef: VMap,
-    _ body: Data, _ answer: () -> Value) -> Value
+    _ answer: () -> Value) throws -> Value
   {
     let binary = (gpath(ctx.point, "body", "fields").asList?.items ?? [])
       .filter { gp($0, "binary").asBool == true }
       .compactMap { gp($0, "name").asString }
-    guard let parts = testMultipartParts(body, testHeader(gp(fetchdef, "headers"), "content-type")) else {
+    guard let parts = testMultipartParts(try testBodyBytes(gp(fetchdef, "body")),
+      testHeader(gp(fetchdef, "headers"), "content-type"))
+    else {
       return testRespond(ctx, 400, .noval, vm(("statusText", .string("Bad Request"))))
     }
     let idText = wireText(id)

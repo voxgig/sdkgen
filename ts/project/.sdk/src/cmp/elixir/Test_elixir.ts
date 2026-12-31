@@ -3,7 +3,7 @@ import type {
   ModelEntity
 } from '@voxgig/apidef'
 
-import { cmp, each, Folder, File, Content, entityCollection, opReachable } from '@voxgig/sdkgen'
+import { cmp, each, Folder, File, Content, entityCollection } from '@voxgig/sdkgen'
 
 
 import { TestEntity } from './TestEntity_elixir'
@@ -62,7 +62,7 @@ end
 // create names none but the id; an SDK with none gets no file, as in go.
 function TestModeRequests({ Name, entity, all }: { Name: string, entity: any[], all: any }) {
   const free = (e: any, op: string, allowed: string[]) =>
-    opReachable(e.op?.[op], allowed) && pointParams(e.op[op]).every((p: string) => allowed.includes(p))
+    null != e.op?.[op] && pointParams(e.op[op]).every((p: string) => allowed.includes(p))
   const found = entity.find((e: any) => free(e, 'list', []) && free(e, 'create', ['id']))
   if (null == found) {
     return

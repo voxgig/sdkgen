@@ -374,12 +374,8 @@ ${setBefore(model)}### ${fact(leadTarget, 'title')}
       LeadQuick['ReadmeTopQuick']({ target: leadTarget })
     }
     const said = quickCredential(model, 'top')
-    const linked = fact(leadTarget, 'docs').readme
     Content(`
-${'' === said ? '' : said + '\n\n'}${!fact(model.main[KIT], 'quick').top.actions ? '' :
-  'Each endpoint of this API is an action, which a call asks for by name.' + (linked ?
-    `\n[REFERENCE.md](${leadTarget.name}/REFERENCE.md) lists them for each entity and shows a call.` : '') +
-  '\n\n'}${linked ?
+${'' === said ? '' : said + '\n\n'}${fact(leadTarget, 'docs').readme ?
   `See the [${fact(leadTarget, 'title')} README](${leadTarget.name}/README.md) for the full guide.` : ''}
 
 `)

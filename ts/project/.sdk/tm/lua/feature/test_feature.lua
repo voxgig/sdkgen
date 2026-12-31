@@ -68,33 +68,6 @@ local function record(ctx)
   return out
 end
 
--- Puts a call's record into the stored one, where a null clears its field. A
--- list takes the stored one's place, where struct's merge joins the two.
-local function take_over(stored, given)
-  local function clear(held, item)
-    for name, val in pairs(item) do
-      if plainmod.is_null(val) then
-        held[name] = nil
-      elseif type(val) == "table" and type(held[name]) == "table" then
-        clear(held[name], val)
-      end
-    end
-  end
-  local function empty_lists(held, item)
-    for name, val in pairs(item) do
-      if vs.islist(val) and vs.islist(held[name]) then
-        held[name] = setmetatable({}, { __jsontype = "array" })
-      elseif vs.ismap(val) and vs.ismap(held[name]) then
-        empty_lists(held[name], val)
-      end
-    end
-  end
-  empty_lists(stored, given)
-  vs.merge({ stored, plainmod.answered(given) })
-  clear(stored, given)
-  return stored
-end
-
 -- The entity's declared identity field (`entity.id.field`), where it names
 -- one other than the `id` every record already carries.
 local function declared_id_field(config, entity_name)
@@ -548,7 +521,7 @@ function TestFeature:init(ctx, options)
         return respond(404, nil, { statusText = "Not found" })
       end
       if type(ent) == "table" and type(fctx.reqdata) == "table" then
-        take_over(ent, record(fctx))
+        vs.merge({ ent, record(fctx) })
       end
       vs.delprop(ent, "$KEY")
       local out = vs.clone(ent)
@@ -578,10 +551,10 @@ function TestFeature:init(ctx, options)
           math.random(0, 0xFFFF), math.random(0, 0xFFFF))
       end
 
-      local ent = record(fctx)
+      local ent = vs.clone(record(fctx))
       if type(ent) == "table" then
         local stored = action_of(fctx.point) ~= nil and entmap[ascii.text(id)] or nil
-        ent = type(stored) == "table" and take_over(stored, ent) or vs.clone(plainmod.answered(ent))
+        if type(stored) == "table" then ent = vs.merge({ stored, ent }) end
         ent["id"] = id
         for _, id_field in ipairs(own_id_fields(fctx.config, op.entity)) do
           if ent[id_field] == nil then
@@ -658,22 +631,39 @@ end
 -- names the entity's one record: the first by key, where more are held.
 function TestFeature:_slot_record(ctx, op, entmap)
   local names = path_params(ctx.point)
-  local ent
-  if #names == 0 then
-    local first = vs.keysof(entmap)[1]
-    ent = first ~= nil and vs.getprop(entmap, first) or nil
-  else
-    local args = {}
-    for _, name in ipairs(names) do
-      args[name] = helpers.param_value(ctx, ctx.point, name)
+  local want = {}
+  for _, name in ipairs(names) do
+    want[name] = helpers.param_value(ctx, ctx.point, name)
+    if want[name] == nil then
+      return nil
     end
-    ent = vs.getelem(self:matching(ctx, op, entmap, args), 0)
   end
-  if type(ent) ~= "table" then
-    return nil
+  local keys = {}
+  for k in pairs(entmap) do
+    keys[#keys + 1] = tostring(k)
   end
-  vs.delprop(ent, "$KEY")
-  return ent
+  table.sort(keys, ascii.less)
+  for _, key in ipairs(keys) do
+    local ent = entmap[key]
+    if type(ent) == "table" then
+      local hit = true
+      for _, name in ipairs(names) do
+        local have = ent[name]
+        local alias = op.alias ~= nil and vs.getprop(op.alias, name) or nil
+        if have == nil and type(alias) == "string" then
+          have = ent[alias]
+        end
+        if have == nil and #names == 1 then
+          have = ent.id
+        end
+        hit = hit and have ~= nil and tostring(have) == tostring(want[name])
+      end
+      if hit then
+        return ent
+      end
+    end
+  end
+  return nil
 end
 
 

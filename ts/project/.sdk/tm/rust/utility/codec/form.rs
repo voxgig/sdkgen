@@ -42,7 +42,7 @@ pub fn encode_form(
                 return Err(ctx.make_error(
                     "binary_source_refused",
                     &format!(
-                        "The form field \"{}\" holds a file or a stream, which a form body cannot \
+                        "The form field \"{}\" holds a Blob or a stream, which a form body cannot \
                          carry: pass its bytes.",
                         item.name
                     ),

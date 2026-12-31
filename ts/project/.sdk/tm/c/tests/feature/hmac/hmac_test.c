@@ -306,17 +306,17 @@ static void field_of(const char* value, const char* name, char out[128]) {
   out[n] = '\0';
 }
 
-// Whether the vendor's format, keyed by the secret given, signs a request of
-// that body as the value says; its nonce into nonce.
-static bool verify_body(const char* method, const char* path, const char* value,
-                        const char* secret, const char* body, char nonce[128]) {
+// Whether the vendor's format, keyed by the secret given, signs a bodiless
+// request as the value says; its nonce into nonce.
+static bool verify(const char* method, const char* path, const char* value, const char* secret,
+                   char nonce[128]) {
   char timestamp[128], response[128];
   field_of(value, "nonce", nonce);
   field_of(value, "timestamp", timestamp);
   field_of(value, "response", response);
   unsigned char sum[32], mac[32];
   char bodyhash[65], expected[65];
-  sek_sha256((const unsigned char*)body, strlen(body), sum);
+  sek_sha256((const unsigned char*)"", 0, sum);
   hex_of(sum, 32, bodyhash);
   char signing[512];
   snprintf(signing, sizeof(signing), "%s %s\n%s\n%s\n\n%s", method, path, nonce, timestamp,
@@ -325,11 +325,6 @@ static bool verify_body(const char* method, const char* path, const char* value,
     (const unsigned char*)signing, strlen(signing), mac);
   hex_of(mac, 32, expected);
   return '\0' != nonce[0] && 0 == strcmp(response, expected);
-}
-
-static bool verify(const char* method, const char* path, const char* value, const char* secret,
-                   char nonce[128]) {
-  return verify_body(method, path, value, secret, "", nonce);
 }
 
 static bool is_content_type(const char* name) {
@@ -386,21 +381,6 @@ static void t_post_hashes_body(void) {
   voxgig_value* fetchdef = voxgig_getelem(w.sent, v_int(0), voxgig_new_undef());
   CHECK_STR_EQ(get_str(fetchdef, "body"), POSTED_BODY, "post: the body as sent");
   CHECK_STR_EQ(sent_header(&w, 0, "authorization"), POSTED_HEADER, "post: the body's signature");
-
-  voxgig_value* bodies[4] = { v_int(42), v_num(2.5), v_bool(true), v_bool(false) };
-  const char* texts[4] = { "42", "2.5", "true", "false" };
-  for (int i = 0; i < 4; i++) {
-    char nonce[128];
-    PNError* err = NULL;
-    sdk = client(over(), &w, NULL);
-    res = sdk_direct(sdk, cmap(3, "method", v_str("POST"), "path", v_str(PATH), "body", bodies[i]),
-      &err);
-    CHECK(NULL == err && res_ok(res), "post: a number or a boolean completes");
-    fetchdef = voxgig_getelem(w.sent, v_int(0), voxgig_new_undef());
-    CHECK_STR_EQ(get_str(fetchdef, "body"), texts[i], "post: its text as sent");
-    CHECK(verify_body("POST", PATH, sent_header(&w, 0, "authorization"), SECRET, texts[i], nonce),
-      "post: its text's signature");
-  }
 }
 
 // SHA-512 is not carried: the client refuses a scheme that needs it instead.

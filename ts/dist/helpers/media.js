@@ -2,8 +2,6 @@
 /* Copyright (c) 2026 Voxgig Ltd, MIT License */
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.RAW_BODY = void 0;
-exports.activePoints = activePoints;
-exports.opBodies = opBodies;
 exports.bodyNote = bodyNote;
 exports.configBody = configBody;
 exports.declaresNoBody = declaresNoBody;

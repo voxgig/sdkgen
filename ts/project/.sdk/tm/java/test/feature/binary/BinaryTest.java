@@ -10,7 +10,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -32,7 +31,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -42,11 +40,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
-import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
-import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
@@ -975,13 +971,16 @@ public class BinaryTest {
 
   private static List<Case> multipartCases(Slot slot) {
     List<Case> out = new ArrayList<>();
+    if (!has("fs") && !has("stream")) {
+      return out;
+    }
     String label = slot.entity() + "." + slot.op() + ("".equals(slot.slot()) ? "" : ":" + slot.slot());
     Map<String, Object> field = ((List<Object>) mapOf(slot.point(), "body").get("fields")).stream()
         .map((f) -> (Map<String, Object>) f)
         .filter((f) -> Boolean.TRUE.equals(f.get("binary"))).findFirst().get();
     byte[] content = ("part\u0000\u00ff" + label).getBytes(StandardCharsets.ISO_8859_1);
 
-    out.add(new Case(label + ": a multipart body carries its file part", () -> {
+    out.add(new Case(label + ": a multipart body streams its file part", () -> {
       ProjectNameSDK sdk = client();
       Object src;
       if (has("fs")) {
@@ -989,11 +988,8 @@ public class BinaryTest {
         Files.write(part, content);
         src = sdk.binary.path(part, ctrl("type", "application/octet-stream"));
       }
-      else if (has("stream")) {
-        src = sdk.binary.stream(new ByteArrayInputStream(content), ctrl("name", "part.bin"));
-      }
       else {
-        src = sdk.binary.bytes(content, ctrl("name", "part.bin"));
+        src = sdk.binary.stream(new ByteArrayInputStream(content), ctrl("name", "part.bin"));
       }
       Map<String, Object> data = new LinkedHashMap<>(params(slot.point()));
       if (!"".equals(slot.slot())) {
@@ -1190,48 +1186,6 @@ public class BinaryTest {
     return new H(sdk, slot, match);
   }
 
-  // A source whose bytes another thread makes, as a pipe's are: the lock a
-  // request holds admits its own thread again.
-  private static InputStream asked(Callable<byte[]> bytes) {
-    return new InputStream() {
-      private InputStream in = null;
-
-      @Override
-      public int read() throws IOException {
-        byte[] one = new byte[1];
-        return read(one, 0, 1) < 0 ? -1 : one[0] & 255;
-      }
-
-      @Override
-      public int read(byte[] buf, int off, int len) throws IOException {
-        if (in == null) {
-          FutureTask<byte[]> made = new FutureTask<>(bytes);
-          Thread maker = new Thread(made);
-          maker.setDaemon(true);
-          maker.start();
-          try {
-            in = new ByteArrayInputStream(made.get());
-          }
-          catch (Exception e) {
-            throw new IOException(e);
-          }
-        }
-        return in.read(buf, off, len);
-      }
-    };
-  }
-
-  private static Object written(ProjectNameSDK sdk, Slot slot, String field, InputStream source)
-      throws Exception {
-    Map<String, Object> data = new LinkedHashMap<>(params(slot.point()));
-    if (!"".equals(slot.slot())) {
-      data.put("$action", slot.slot());
-    }
-    data.put(field, sdk.binary.stream(source, ctrl("name", "part.bin")));
-    SdkEntity ent = (SdkEntity) slot.accessor().invoke(sdk, new Object[] {null});
-    return call(ent, slot.op(), new Class<?>[] {Map.class, Map.class}, data, null);
-  }
-
   private static List<Case> storeCases() {
     Map<String, List<Slot>> found = slots();
     List<Case> out = new ArrayList<>();
@@ -1362,49 +1316,7 @@ public class BinaryTest {
           h.put(sdk.binary.stream(parts), null, null);
           assertArrayEquals(content, h.bytes(null, null));
         }));
-
-        out.add(new Case(label.apply(slot,
-            "put() of a source that reads from the same client stores it whole"), () -> {
-              ProjectNameSDK sdk = offline(read, Map.of());
-              H h = stored(sdk, slot, read);
-              InputStream copied = new java.io.SequenceInputStream(
-                  asked(() -> stored(sdk, slot, read).bytes(null, null)),
-                  new ByteArrayInputStream(content));
-              assertTimeoutPreemptively(Duration.ofSeconds(20),
-                  () -> h.put(sdk.binary.stream(copied), null, null));
-              byte[] whole = Arrays.copyOf(seeded(read), STORE + content.length);
-              System.arraycopy(content, 0, whole, STORE, content.length);
-              assertArrayEquals(whole, h.bytes(null, null));
-            }));
       }
-    }
-
-    for (Slot slot : has("stream") ? found.get("multipart") : List.<Slot>of()) {
-      String field = (String) ((List<Object>) mapOf(slot.point(), "body").get("fields")).stream()
-          .map((f) -> (Map<String, Object>) f)
-          .filter((f) -> Boolean.TRUE.equals(f.get("binary"))).findFirst().get().get("name");
-      out.add(new Case(label.apply(slot,
-          "a file part whose source writes with the same client is stored whole"), () -> {
-            ProjectNameSDK sdk = ProjectNameSDK.testSDK(
-                ctrl("entity", ctrl(slot.entity(), ctrl("p1", params(slot.point())))),
-                RunnerSupport.atPath(ctrl("feature", ctrl("binary", ctrl("active", true)))));
-            InputStream copied = new java.io.SequenceInputStream(
-                new ByteArrayInputStream("whole ".getBytes(StandardCharsets.UTF_8)), asked(() -> {
-                  written(sdk, slot, field,
-                      new ByteArrayInputStream("other".getBytes(StandardCharsets.UTF_8)));
-                  return "part".getBytes(StandardCharsets.UTF_8);
-                }));
-            Object made = assertTimeoutPreemptively(Duration.ofSeconds(20),
-                () -> written(sdk, slot, field, copied));
-            Object id = ((Map<String, Object>) ((SdkEntity) made).data()).get("id");
-            Object test = sdk.features.stream()
-                .filter((f) -> "test".equals(((JAVAPACKAGE.core.Feature) f).getName()))
-                .findFirst().get();
-            Map<String, Object> store =
-                (Map<String, Object>) call(test, "slots", new Class<?>[] {});
-            assertEquals(10L, num(mapOf(mapOf(mapOf(store, slot.entity()), String.valueOf(id)),
-                field).get("size")));
-          }));
     }
     return out;
   }

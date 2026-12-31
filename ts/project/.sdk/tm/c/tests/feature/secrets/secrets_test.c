@@ -175,9 +175,7 @@ typedef struct {
   const char* tokenpath;  // substring that marks the token endpoint
   const char* tokenfield; // the response field name
   int64_t expires;  // expires_in on each token; 0 means none
-  voxgig_value* answer; // what each token's answer holds beside it; NULL for nothing
-  char takes[32];   // the one refresh token it takes, each answer giving the next; "" for any
-  int tokenfail;    // refreshes from this one (1-based) answer 500; 0 means none
+  int tokenfail;    // purchases from this one (1-based) answer 500; 0 means none
   bool marked;      // the endpoint answers by its text alone, after a byte-order mark
 } Rec;
 
@@ -223,16 +221,8 @@ static voxgig_value* live_fetch(void* ud, voxgig_value* args) {
       snprintf(text, sizeof(text), "\xEF\xBB\xBF{\"%s\":\"%s\"}", r->tokenfield, tok);
       return cmap(2, "status", v_num((double)st), "body", v_str(text));
     }
-    voxgig_value* body = NULL == r->answer ? v_map() : v_clone(r->answer);
-    setp(body, r->tokenfield, v_str(tok));
+    voxgig_value* body = cmap(1, r->tokenfield, v_str(tok));
     if (0 != r->expires) setp(body, "expires_in", v_num((double)r->expires));
-    if ('\0' != r->takes[0]) {
-      if (!v_str_eq(getp(json_parse(get_str(fetchdef, "body")), "refresh_token"), r->takes)) {
-        return respond(401, v_map());
-      }
-      snprintf(r->takes, sizeof(r->takes), "ROTATED0%d", n + 1);
-      setp(body, "refresh_token", v_str(r->takes));
-    }
     return respond(st, body);
   }
 
@@ -776,17 +766,16 @@ static const char* call_body(Rec* r, int i) {
   return b ? b : "";
 }
 
-static void t_exchange_refreshes_and_carries(void) {
+static void t_exchange_buys_and_carries(void) {
   Rec* r = rec_new();
   ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), v_map());
   CHECK(res_ok(direct(sdk)), "exchange: the request succeeds");
-  CHECK_INT_EQ(r->token, 1, "exchange: one token refresh");
+  CHECK_INT_EQ(r->token, 1, "exchange: one token purchase");
   CHECK_INT_EQ(r->api, 1, "exchange: one API call");
-  CHECK(NULL != strstr(call_body(r, 0), "\"refresh_token\":\"REFRESH01\""), "exchange: the refresh carries the refresh token, marshalled");
-  CHECK(credential_is(call_auth(r, 1, NULL), "ACCESS01"), "exchange: the request carries the refreshed access token");
-  CHECK(NULL != strstr(get_str(call_fetchdef(r, 0), "method"), "POST"), "exchange: the refresh is a POST");
-  CHECK_STR_EQ(get_str(call_fetchdef(r, 0), "redirect"), "manual", "exchange: the refresh follows no redirect");
-  CHECK_INT_EQ(to_int(getp(call_fetchdef(r, 0), "timeout")), 30000, "exchange: the refresh is bound, in milliseconds");
+  CHECK(NULL != strstr(call_body(r, 0), "\"refresh_token\":\"REFRESH01\""), "exchange: the purchase carries the refresh token, marshalled");
+  CHECK(credential_is(call_auth(r, 1, NULL), "ACCESS01"), "exchange: the request carries the bought access token");
+  CHECK(NULL != strstr(get_str(call_fetchdef(r, 0), "method"), "POST"), "exchange: the purchase is a POST");
+  CHECK_STR_EQ(get_str(call_fetchdef(r, 0), "redirect"), "manual", "exchange: the purchase follows no redirect");
 }
 
 static void t_exchange_reads_a_text_past_a_byte_order_mark(void) {
@@ -794,35 +783,35 @@ static void t_exchange_reads_a_text_past_a_byte_order_mark(void) {
   r->marked = true;
   ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), v_map());
   CHECK(res_ok(direct(sdk)), "exchange marked: the request succeeds");
-  CHECK_INT_EQ(r->token, 1, "exchange marked: one token refresh");
+  CHECK_INT_EQ(r->token, 1, "exchange marked: one token purchase");
   CHECK(credential_is(call_auth(r, 1, NULL), "ACCESS01"), "exchange marked: the request carries the token");
 }
 
 static void t_exchange_explicit_refresh_wins(void) {
   Rec* r = rec_new();
-  // Pinned, since a scheme holding `refresh` is exchanged where its definition says.
+  // Pinned, since a scheme holding `refresh` buys where its definition says.
   ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), cmap(1, "url", v_str("http://api.test/auth/token"))),
                              cmap(1, "refresh", v_str("REFRESH-OPT")));
   direct(sdk);
   CHECK(NULL != strstr(call_body(r, 0), "REFRESH-OPT"), "exchange: the refresh option seats first and wins over the chain");
 }
 
-static void t_exchange_one_refresh_many_requests(void) {
+static void t_exchange_one_purchase_many_requests(void) {
   Rec* r = rec_new();
   ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), v_map());
   direct(sdk); direct_at(sdk, "/next"); direct_at(sdk, "/last");
-  CHECK_INT_EQ(r->token, 1, "exchange: one refresh serves many requests");
+  CHECK_INT_EQ(r->token, 1, "exchange: one purchase serves many requests");
   CHECK_INT_EQ(r->api, 3, "exchange: all three went out");
 }
 
-static void t_exchange_401_refreshes_and_retries(void) {
+static void t_exchange_401_rebuys_and_retries(void) {
   Rec* r = rec_new();
   r->script[0] = 401;
   ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), v_map());
   voxgig_value* res = direct(sdk);
   CHECK(res_ok(res), "401: the retried request succeeds");
   CHECK_INT_EQ(r->api, 2, "401: the SAME request was tried again once");
-  CHECK_INT_EQ(r->token, 2, "401: a second token was refreshed");
+  CHECK_INT_EQ(r->token, 2, "401: a second token was bought");
   // calls: 0 token, 1 api(401), 2 token, 3 api(200)
   CHECK(credential_is(call_auth(r, 1, NULL), "ACCESS01"), "401: the first attempt carried the first token");
   CHECK(credential_is(call_auth(r, 3, NULL), "ACCESS02"), "401: the retry carried the fresh token, rebuilt from auth.prefix");
@@ -874,7 +863,7 @@ static void t_exchange_retry_as_prepare_auth(void) {
     if (NULL != got || NULL != want) CHECK_STR_EQ(got, want, why);
   }
   if (fails == CT_FAILS) {
-    printf("secrets: re-placed %d refreshed token(s) in the %s as prepareAuth places one\n",
+    printf("secrets: re-placed %d bought token(s) in the %s as prepareAuth places one\n",
            count, cred_in());
   }
 }
@@ -888,7 +877,7 @@ static void t_exchange_retry_paired(void) {
   // calls: 0 token, 1 api(401), 2 token, 3 api(200)
   CHECK(paired_is(call_auth(r, 1, NULL), "ACCESS01", "PASS01"), "paired 401: the first attempt kept the secret");
   CHECK(paired_is(call_auth(r, 3, NULL), "ACCESS02", "PASS01"),
-        "paired 401: a token refreshed on a refusal is placed as prepare_auth places it");
+        "paired 401: a token bought on a refusal is placed as prepare_auth places it");
 }
 
 // The refresh grant renews a token past its expires_in before it is sent, as
@@ -899,7 +888,7 @@ static void t_exchange_renews_on_expiry(void) {
   ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), v_map());
   direct(sdk);
   direct(sdk);
-  CHECK_INT_EQ(r->token, 1, "expiry: a token still in its life is not refreshed");
+  CHECK_INT_EQ(r->token, 1, "expiry: a token still in its life is not rebought");
 
   r = rec_new();
   r->expires = 1;
@@ -914,7 +903,7 @@ static void t_exchange_renews_on_expiry(void) {
     const char* url = get_str(voxgig_getelem(r->calls, v_int(i), voxgig_new_undef()), "url");
     if (NULL == url || NULL == strstr(url, r->tokenpath)) continue;
     CHECK(NULL != strstr(call_body(r, i), "\"refresh_token\":\"REFRESH01\""),
-          "expiry: the renewal sends the refresh token");
+          "expiry: the renewal is bought with the refresh token");
   }
   CHECK_INT_EQ(r->api, 2, "expiry: the renewal waited for no refusal");
   char want[32];
@@ -922,71 +911,6 @@ static void t_exchange_renews_on_expiry(void) {
   CHECK(credential_is(call_auth(r, r->api + r->token - 1, NULL), want),
         "expiry: the renewed token is sent");
   printf("secrets: refresh grant renewed %d token(s) on expiry\n", renewed);
-}
-
-// 1 where call i sent this value alone, in this field; else 0, saying what it sent.
-static int call_sent(Rec* r, int i, const char* field, const char* value) {
-  char want[64];
-  snprintf(want, sizeof(want), "{\"%s\":\"%s\"}", field, value);
-  CHECK_STR_EQ(call_body(r, i), want, "rotated: the token a refresh sends");
-  return 0 == strcmp(call_body(r, i), want);
-}
-
-// A new refresh token an answer gives is the one sent next, until the store
-// changes its own.
-static void t_exchange_new_refresh_token_sent_next(void) {
-  int next[2] = { 0, 0 };
-  int changed = 0;
-  int kept = 0;
-  for (int cache = 1; 0 <= cache; cache--) {
-    // The endpoint takes each refresh token once, and answers with the next.
-    Rec* r = rec_new();
-    snprintf(r->takes, sizeof(r->takes), "REFRESH01");
-    r->script[0] = r->script[2] = r->script[4] = 401;
-    Custom* store = custom_new("REFRESH01", 0);
-    voxgig_value* fopts = exchange_opts(clist(1, custom_spec(store, NULL)), v_undef());
-    setp(fopts, "cache", v_bool(1 == cache));
-    ProjectNameSDK* sdk = live(r, fopts, v_map());
-    CHECK(res_ok(direct_at(sdk, "/one")), "rotated: the first request is answered");
-    CHECK(res_ok(direct_at(sdk, "/two")), "rotated: the second request is answered");
-    // calls: 0 token, 1 api(401), 2 token, 3 api(200), 4 api(401), 5 token, 6 api(200)
-    call_sent(r, 0, "refresh_token", "REFRESH01");
-    next[cache] += call_sent(r, 2, "refresh_token", "ROTATED01");
-    next[cache] += call_sent(r, 5, "refresh_token", "ROTATED02");
-    char* said = clean_str(sdk->rootctx, "sent ROTATED01, then ROTATED02");
-    CHECK(NULL == strstr(said, "ROTATED0"), "rotated: the clean registry holds each new refresh token");
-    free(said);
-
-    if (0 == cache) {
-      store->value = "REFRESH02";
-      snprintf(r->takes, sizeof(r->takes), "REFRESH02");
-      CHECK(res_ok(direct_at(sdk, "/three")), "rotated: a changed store is answered");
-      // calls: 7 api(401), 8 token, 9 api(200)
-      changed += call_sent(r, 8, "refresh_token", "REFRESH02");
-    }
-  }
-
-  // What each kind of request sends next, by what the answer holds.
-  const struct { const char* request; voxgig_value* answer; const char* next; } kinds[] = {
-    { "refresh", cmap(1, "refresh", v_str("NEXT01")), "NEXT01" },
-    { "refreshToken", cmap(2, "refreshToken", v_str("NEXT01"), "refresh_token", v_str("OTHER01")), "NEXT01" },
-    { "refreshToken", cmap(1, "refresh_token", v_str("NEXT01")), "NEXT01" },
-    { "refresh_token", cmap(1, "refresh_token", v_str("")), "REFRESH01" },
-    { "api_key", cmap(2, "api_key", v_str("OTHER01"), "refresh_token", v_str("OTHER01")), "REFRESH01" },
-  };
-  for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
-    Rec* r = rec_new();
-    r->script[0] = 401;
-    r->answer = kinds[i].answer;
-    direct(live(r, exchange_opts(refresh_store(), cmap(1, "request", v_str(kinds[i].request))), v_map()));
-    // calls: 0 token, 1 api(401), 2 token, 3 api(200)
-    call_sent(r, 0, kinds[i].request, "REFRESH01");
-    int right = call_sent(r, 2, kinds[i].request, kinds[i].next);
-    if (0 == strcmp(kinds[i].next, "REFRESH01")) kept += right;
-  }
-
-  printf("secrets: rotated refresh tokens: sent next %d of 2, with cache off %d of 2, a changed store's %d of 1, "
-         "another kind's kept %d of 2\n", next[1], next[0], changed, kept);
 }
 
 // exchange.url is the token endpoint and path is not read, and a client cannot
@@ -997,14 +921,14 @@ static void t_exchange_url(void) {
   ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(),
     cmap(2, "url", v_str(url), "path", v_str("not/here"))), v_map());
   direct(sdk);
-  CHECK_INT_EQ(r->token, 1, "url: one token was refreshed");
+  CHECK_INT_EQ(r->token, 1, "url: one token was bought");
   CHECK_INT_EQ(r->api, 1, "url: one API call");
   // calls: 0 token, 1 api
   CHECK_STR_EQ(get_str(voxgig_getelem(r->calls, v_int(0), voxgig_new_undef()), "url"), url,
-               "url: the refresh went to exchange.url");
+               "url: the purchase went to exchange.url");
   const char* apiurl = get_str(voxgig_getelem(r->calls, v_int(1), voxgig_new_undef()), "url");
   CHECK(NULL != apiurl && 0 == strncmp(apiurl, "http://api.test/", 16), "url: the API stays on the base");
-  CHECK(credential_is(call_auth(r, 1, NULL), "ACCESS01"), "url: the token refreshed there is sent");
+  CHECK(credential_is(call_auth(r, 1, NULL), "ACCESS01"), "url: the token bought there is sent");
 
   const char* bad[] = { "auth/token", "/auth/token", "ftp://auth.example.com/token", "https://",
                         "auth.example.com/token", "http://?x" };
@@ -1021,7 +945,7 @@ static void t_exchange_url(void) {
     CHECK(ok, "url: construction refuses a url that is not absolute http(s)");
     refused++;
   }
-  printf("secrets: exchange.url refreshed %d token(s) at its endpoint, and construction refused %d url(s)\n",
+  printf("secrets: exchange.url bought %d token(s) at its endpoint, and construction refused %d url(s)\n",
          r->token, refused);
 }
 
@@ -1034,7 +958,7 @@ static void t_exchange_retry_once_not_loop(void) {
   CHECK(!res_ok(res), "retry budget: a second 401 on a fresh token is a real failure");
   CHECK_INT_EQ(to_int(getp(res, "status")), 401, "retry budget: the API's own status is answered");
   CHECK_INT_EQ(r->api, 2, "retry budget: two attempts, not a spin");
-  CHECK_INT_EQ(r->token, 2, "retry budget: two refreshes, not a spin");
+  CHECK_INT_EQ(r->token, 2, "retry budget: two purchases, not a spin");
 }
 
 static void t_exchange_other_status_not_expiry(void) {
@@ -1044,7 +968,7 @@ static void t_exchange_other_status_not_expiry(void) {
   voxgig_value* res = direct(sdk);
   CHECK(!res_ok(res), "403: not ok");
   CHECK_INT_EQ(r->api, 1, "403: a status outside exchange.statuses is not an expiry - no retry");
-  CHECK_INT_EQ(r->token, 1, "403: no second refresh");
+  CHECK_INT_EQ(r->token, 1, "403: no second purchase");
 }
 
 static void t_exchange_statuses_configurable(void) {
@@ -1054,7 +978,7 @@ static void t_exchange_statuses_configurable(void) {
     exchange_opts(refresh_store(), cmap(1, "statuses", clist(1, v_num(419)))), v_map());
   CHECK(res_ok(direct(sdk)), "statuses: a configured status is an expiry");
   CHECK_INT_EQ(r->api, 2, "statuses: retried once");
-  CHECK_INT_EQ(r->token, 2, "statuses: refreshed once");
+  CHECK_INT_EQ(r->token, 2, "statuses: rebought once");
 }
 
 static void t_exchange_fields_configurable(void) {
@@ -1076,7 +1000,7 @@ static void t_exchange_explicit_credential_spent_first(void) {
   Rec* r = rec_new();
   ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), cred("HELD01", NULL));
   CHECK(res_ok(direct(sdk)), "held: the request succeeds");
-  CHECK_INT_EQ(r->token, 0, "held: an explicit credential is used before anything is refreshed");
+  CHECK_INT_EQ(r->token, 0, "held: an explicit credential is spent before anything is bought");
   CHECK(credential_is(call_auth(r, 0, NULL), "HELD01"), "held: the held access token went out");
 }
 
@@ -1085,9 +1009,9 @@ static void t_exchange_expired_credential_falls_through(void) {
   r->script[0] = 401;
   ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), cred("STALE01", NULL));
   CHECK(res_ok(direct(sdk)), "expired: the retry succeeds");
-  CHECK_INT_EQ(r->token, 1, "expired: a stale held token falls through to ONE refresh");
+  CHECK_INT_EQ(r->token, 1, "expired: a stale held token falls through to ONE purchase");
   CHECK(credential_is(call_auth(r, 0, NULL), "STALE01"), "expired: the stale token was spent first");
-  CHECK(credential_is(call_auth(r, 2, NULL), "ACCESS01"), "expired: the retry carried the refreshed token");
+  CHECK(credential_is(call_auth(r, 2, NULL), "ACCESS01"), "expired: the retry carried the bought token");
 }
 
 static void t_exchange_no_refresh_is_error(void) {
@@ -1098,11 +1022,11 @@ static void t_exchange_no_refresh_is_error(void) {
   CHECK(!res_ok(res), "no refresh: the request fails");
   CHECK(NULL != strstr(res_err(res), "no refresh token"), "no refresh: with the feature's own message");
   CHECK_INT_EQ(r->api, 0, "no refresh: never an unauthenticated call");
-  CHECK_INT_EQ(r->token, 0, "no refresh: nothing refreshed");
+  CHECK_INT_EQ(r->token, 0, "no refresh: nothing bought");
 
   Rec* r2 = rec_new();
   ProjectNameSDK* ok = live(r2, exchange_opts(refresh_store(), v_undef()), v_map());
-  CHECK(res_ok(direct(ok)) && 1 == r2->api && 1 == r2->token, "control: a refresh token refreshes and sends once each");
+  CHECK(res_ok(direct(ok)) && 1 == r2->api && 1 == r2->token, "control: a refresh token buys and sends once each");
 }
 
 static void t_exchange_failing_endpoint_surfaces_refusal(void) {
@@ -1113,7 +1037,7 @@ static void t_exchange_failing_endpoint_surfaces_refusal(void) {
   voxgig_value* res = direct(sdk);
   CHECK(!res_ok(res), "endpoint down: the request fails");
   CHECK_INT_EQ(to_int(getp(res, "status")), 401, "endpoint down: the API's refusal is answered, not the exchange error");
-  CHECK_INT_EQ(r->token, 1, "endpoint down: one attempted refresh, no spin");
+  CHECK_INT_EQ(r->token, 1, "endpoint down: one attempted purchase, no spin");
   CHECK_INT_EQ(r->api, 1, "endpoint down: no retry without a token");
 }
 
@@ -1124,9 +1048,9 @@ static void t_exchange_auth_off_suppresses(void) {
   voxgig_value* res = direct(sdk);
   CHECK(!res_ok(res), "auth off + exchange: the refusal stands");
   CHECK_INT_EQ(r->api, 1, "auth off + exchange: a refusal of a deliberately unauthenticated request is not retried");
-  CHECK_INT_EQ(r->token, 0, "auth off + exchange: no token is refreshed");
+  CHECK_INT_EQ(r->token, 0, "auth off + exchange: no token is bought");
   bool present = true;
-  call_auth(r, r->token, &present); // the first API call follows any refresh
+  call_auth(r, r->token, &present); // the first API call follows any purchase
   CHECK(!present, "auth off + exchange: no credential on the wire, refusal or not");
 }
 
@@ -1136,15 +1060,15 @@ static void t_exchange_off_leaves_feature_as_before(void) {
     cmap(2, "providers", clist(1, memory(NULL, cred_env(), "CHAIN01")), "exchange", cmap(1, "active", v_bool(false))),
     v_map());
   CHECK(res_ok(direct(sdk)), "exchange off: succeeds");
-  CHECK_INT_EQ(r->token, 0, "exchange off: nothing refreshed");
+  CHECK_INT_EQ(r->token, 0, "exchange off: nothing bought");
   CHECK(credential_is(call_auth(r, 0, NULL), "CHAIN01"), "exchange off: the chain credential goes out as is");
 }
 
-static void t_exchange_test_mode_refreshes_nothing(void) {
+static void t_exchange_test_mode_buys_nothing(void) {
   // A TEST-mode client (fh_make builds one) with the exchange on: the
   // feature answers a deterministic fake token and no token endpoint is
   // ever reached. The harness recorder is the whole transport, so a
-  // refresh would be visible as a call it never gets.
+  // purchase would be visible as a call it never gets.
   voxgig_value* calls = NULL;
   Fetcher* server = fh_recorder(NULL, NULL, &calls);
   FhFeat feats[1] = {{feature_secrets_new(), exchange_opts(refresh_store(), v_undef())}};
@@ -1155,8 +1079,8 @@ static void t_exchange_test_mode_refreshes_nothing(void) {
   CHECK(res.ok, "test mode: the op succeeds");
   CHECK_INT_EQ(rec_count(calls), 1, "test mode: one call, and it is the API call");
   CHECK(credential_is(placed_str(rec_url(calls, 0), rec_headers(calls, 0)), "test-access_token"),
-        "test mode: refreshes nothing and carries the deterministic fake token");
-  CHECK_INT_EQ(fh_track_int(feats[0].f, "refreshes"), 1, "test mode: counted as a (fake) refresh");
+        "test mode: buys nothing and carries the deterministic fake token");
+  CHECK_INT_EQ(fh_track_int(feats[0].f, "buys"), 1, "test mode: counted as a (fake) purchase");
 }
 
 // The bundled transport hands the feature a Location already resolved, so
@@ -1185,7 +1109,7 @@ static voxgig_value* query_fetch(void* ud, voxgig_value* args) {
 
 static void t_exchange_redirect_query_supplied(void) {
   QueryFetch q = { v_list(), "http://api.test/auth/token", "http://api.test/auth/token?step=2" };
-  // Pinned, since a scheme holding `refresh` is exchanged where its definition says.
+  // Pinned, since a scheme holding `refresh` buys where its definition says.
   voxgig_value* exchange = cmap(3, "active", v_bool(true), "redirect", v_str("same-origin"),
                                 "url", v_str(q.exchange));
   ProjectNameSDK* sdk = projectname_sdk_new(keyed_or(at_path(cmap(4,
@@ -1271,7 +1195,7 @@ static void t_exchange_answers_let_go(void) {
   letgo_direct(&retried, exchange_opts(refresh_store(), v_undef()), v_map());
   CHECK_STR_EQ(letgo_line(&retried, line, sizeof(line)),
     "200 /auth/token: 0, 401 /thing: 1, 200 /auth/token: 0, 200 /thing: 0",
-    "let go: the 401 a token is refreshed for, once");
+    "let go: the 401 a token is bought for, once");
 
   Letgo refused = { 0, { 401, 500 }, { NULL }, { "" }, { 0 } };
   letgo_direct(&refused, exchange_opts(refresh_store(), v_undef()), cred("STALE01", NULL));
@@ -1466,7 +1390,7 @@ static void redirect_run(int status, int where, const char* redirect, RedirectRu
   close(count[1]);
 
   snprintf(r->base, sizeof(r->base), "http://127.0.0.1:%d/api", port);
-  // Pinned, since a scheme holding `refresh` is exchanged where its definition says.
+  // Pinned, since a scheme holding `refresh` buys where its definition says.
   char endpoint[sizeof(r->base) + 16];
   snprintf(endpoint, sizeof(endpoint), "%s/auth/token", r->base);
   voxgig_value* exchange = cmap(2, "active", v_bool(true), "url", v_str(endpoint));
@@ -1628,7 +1552,7 @@ static int api_call(Rec* r, int i) {
   return -1;
 }
 
-// The index in the recorder of the first refresh, or -1.
+// The index in the recorder of the first purchase, or -1.
 static int token_call(Rec* r) {
   int n = (int)voxgig_list_len(voxgig_as_list(r->calls));
   for (int k = 0; k < n; k++) {
@@ -1638,7 +1562,7 @@ static int token_call(Rec* r) {
   return -1;
 }
 
-// Where a declared exchange refreshes, as the recorder marks a refresh: its URL's
+// Where a declared exchange buys, as the recorder marks a purchase: its URL's
 // path, else the default.
 static const char* token_path(voxgig_value* exchange, char* out, size_t size) {
   const char* url = get_str(exchange, "url");
@@ -1663,14 +1587,14 @@ static const char* form_part(const char* in, char* out, size_t size) {
   return out;
 }
 
-// Every refresh was the grant: this form body, and the client's own Basic
-// credentials. Answers the refreshes counted.
+// Every purchase was the grant: this form body, and the client's own Basic
+// credentials. Answers the purchases counted.
 static int granted(Rec* r, const char* body, const char* pair, const char* what) {
   char* basic = clean_base64(pair);
   char authz[256];
   snprintf(authz, sizeof(authz), "Basic %s", NULL == basic ? "" : basic);
   free(basic);
-  int refreshed = 0;
+  int bought = 0;
   for (int i = 0; i < r->api + r->token; i++) {
     const char* url = get_str(voxgig_getelem(r->calls, v_int(i), voxgig_new_undef()), "url");
     if (NULL == url || NULL == strstr(url, r->tokenpath)) continue;
@@ -1680,10 +1604,9 @@ static int granted(Rec* r, const char* body, const char* pair, const char* what)
     CHECK_STR_EQ(get_str(headers, "authorization"), authz, what);
     CHECK_STR_EQ(get_str(fetchdef, "body"), body, what);
     CHECK_STR_EQ(get_str(fetchdef, "redirect"), "manual", what);
-    CHECK_INT_EQ(to_int(getp(fetchdef, "timeout")), 30000, what);
-    refreshed++;
+    bought++;
   }
-  return refreshed;
+  return bought;
 }
 
 static int surfaced(const char* text) {
@@ -1694,7 +1617,7 @@ static int surfaced(const char* text) {
 
 static void t_exchange_client_credentials(void) {
   const char* pair = "CLIENT01:S3CR%3AET%2F01+x";
-  int refreshed = 0;
+  int bought = 0;
   int refusal = 0;
   int expiry = 0;
   int getonly = 0;
@@ -1706,8 +1629,8 @@ static void t_exchange_client_credentials(void) {
   ProjectNameSDK* sdk = live(r, grant_opts(v_undef()),
                              cmap(1, "client", cmap(1, "scope", v_str("payments:read accounts"))));
   CHECK(res_ok(direct(sdk)), "grant: the request succeeds");
-  CHECK_INT_EQ(r->token, 1, "grant: one refresh");
-  refreshed += granted(r, GRANT "&scope=payments%3Aread+accounts", pair, "grant: with a scope");
+  CHECK_INT_EQ(r->token, 1, "grant: one purchase");
+  bought += granted(r, GRANT "&scope=payments%3Aread+accounts", pair, "grant: with a scope");
   CHECK_INT_EQ(r->api, 1, "grant: one API call");
   CHECK(credential_is(call_auth(r, 1, NULL), "ACCESS01"), "grant: the request carries the token");
 
@@ -1718,14 +1641,14 @@ static void t_exchange_client_credentials(void) {
   sdk = live(r, grant_opts(v_undef()), v_map());
   direct(sdk);
   direct_at(sdk, "/next");
-  CHECK_INT_EQ(r->token, 1, "grant: a token still in its life is not refreshed");
-  refreshed += granted(r, GRANT, pair, "grant: without a scope");
+  CHECK_INT_EQ(r->token, 1, "grant: a token still in its life is not rebought");
+  bought += granted(r, GRANT, pair, "grant: without a scope");
   CHECK(credential_is(call_auth(r, 2, NULL), "ACCESS01"), "grant: the token serves the next request");
 
   // An explicit client.id and client.secret win over the chain.
   voxgig_value* explicit_pair = cmap(1, "client", cmap(2, "id", v_str("EXPLICITID01"),
                                                        "secret", v_str("EXPLICITSECRET01")));
-  // The pair can meet a set whose scheme declares its own exchange: the refresh goes there.
+  // The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
   voxgig_list* pairschemes =
     ct_set_schemes(set_of(at_path(with_cred(cmap(1, "base", v_str("http://api.test")), explicit_pair))));
   voxgig_value* exchange = NULL;
@@ -1739,30 +1662,30 @@ static void t_exchange_client_credentials(void) {
   sdk = live(r, grant_opts(v_undef()), explicit_pair);
   voxgig_value* xres = direct(sdk);
   CHECK(res_ok(xres), res_err(xres));
-  CHECK_INT_EQ(r->token, 1, "grant: explicit client credentials, one refresh");
+  CHECK_INT_EQ(r->token, 1, "grant: explicit client credentials, one purchase");
   const char* xurl = get_str(exchange, "url");
   if (NULL != xurl) {
     CHECK_STR_EQ(get_str(voxgig_getelem(r->calls, v_int(token_call(r)), voxgig_new_undef()), "url"), xurl,
-                 "grant: explicit client credentials, the refresh goes to the declared exchange");
+                 "grant: explicit client credentials, the purchase goes to the declared exchange");
   }
   const char* xscope = get_str(exchange, "scope");
   char xscoped[256];
   char xbody[320];
   snprintf(xbody, sizeof(xbody), "%s%s%s", GRANT, NULL == xscope ? "" : "&scope=",
            NULL == xscope ? "" : form_part(xscope, xscoped, sizeof(xscoped)));
-  refreshed += granted(r, xbody, "EXPLICITID01:EXPLICITSECRET01", "grant: explicit client credentials");
+  bought += granted(r, xbody, "EXPLICITID01:EXPLICITSECRET01", "grant: explicit client credentials");
   char* seated = NULL;
   sek_err serr = sek_getfrom(feature_secrets_sekreto(sdk_feature_secrets(sdk)), "options", "client.id", &seated);
   CHECK(NULL == serr, "grant: the options store can be read");
   CHECK_STR_EQ(seated, "EXPLICITID01", "grant: the explicit client id is the options store's");
 
-  // A 401 refreshes the token with the grant and retries the request.
+  // A 401 buys another token with the grant and retries the request.
   r = rec_new();
   r->script[0] = 401;
   sdk = live(r, grant_opts(v_undef()), v_map());
   CHECK(res_ok(direct(sdk)), "grant 401: the retried request succeeds");
-  CHECK_INT_EQ(r->token, 2, "grant 401: a second refresh");
-  refreshed += granted(r, GRANT, pair, "grant 401: the refreshes");
+  CHECK_INT_EQ(r->token, 2, "grant 401: a second purchase");
+  bought += granted(r, GRANT, pair, "grant 401: the purchases");
   CHECK_INT_EQ(r->api, 2, "grant 401: the request was retried");
   // calls: 0 token, 1 api(401), 2 token, 3 api(200)
   CHECK(credential_is(call_auth(r, 3, NULL), "ACCESS02"), "grant 401: the retry carries the new token");
@@ -1777,7 +1700,7 @@ static void t_exchange_client_credentials(void) {
   sleep_ms(1100);
   direct(sdk);
   CHECK(r->token > before, "grant expiry: an expired token went out instead of a new one");
-  refreshed += granted(r, GRANT, pair, "grant expiry: the refreshes");
+  bought += granted(r, GRANT, pair, "grant expiry: the purchases");
   CHECK_INT_EQ(r->api, 2, "grant expiry: the renewal waited for no refusal");
   char want[32];
   snprintf(want, sizeof(want), "ACCESS0%d", r->token);
@@ -1796,9 +1719,9 @@ static void t_exchange_client_credentials(void) {
         "grant: with the feature's own message");
   CHECK_INT_EQ(r->api + r->token, 0, "grant: nothing went out without the client credentials");
 
-  // A GET-only run refuses the refresh before anything is sent. No
+  // A GET-only run refuses the purchase before anything is sent. No
   // system.fetch: a supplied one is the caller's, and is not guarded.
-  // Nothing listens on port 9, so a refresh the guard let through fails there.
+  // Nothing listens on port 9, so a purchase the guard let through fails there.
 #if defined(_WIN32)
   _putenv_s("VOXGIG_GETONLY_GUARD", "TRUE");
 #else
@@ -1817,25 +1740,25 @@ static void t_exchange_client_credentials(void) {
 #endif
   CHECK(!res_ok(res), "grant: a GET-only run fails the request");
   CHECK(NULL != strstr(res_err(res), "[GET-ONLY GUARD] blocked POST /api/auth/token"),
-        "grant: a GET-only run refuses the refresh before anything is sent");
+        "grant: a GET-only run refuses the purchase before anything is sent");
   getonly++;
 
   // The client credentials stay in the feature: the options and an error
-  // hold none of them. Refreshed, refused, and the second refresh fails: the
-  // refusal is the answer. Then the first refresh fails.
+  // hold none of them. Bought, refused, and the second purchase fails: the
+  // refusal is the answer. Then the first purchase fails.
   r = rec_new();
   r->script[0] = 401;
   r->script[1] = 401;
   r->tokenfail = 2;
   sdk = live(r, grant_opts(v_undef()), v_map());
   voxgig_value* failed = direct(sdk);
-  CHECK_INT_EQ(r->token, 2, "grant: refreshed, then the second refresh failed");
+  CHECK_INT_EQ(r->token, 2, "grant: bought, then the second purchase failed");
   CHECK(!res_ok(failed), "grant: the refusal is the answer");
 
   Rec* rb = rec_new();
   rb->tokenfail = 1;
   voxgig_value* broken = direct(live(rb, grant_opts(v_undef()), v_map()));
-  CHECK(!res_ok(broken), "grant: a failed first refresh fails the request");
+  CHECK(!res_ok(broken), "grant: a failed first purchase fails the request");
   CHECK(NULL != strstr(res_err(broken), "token exchange failed: 500"), "grant: with the exchange's message");
 
   char* shown[4] = {
@@ -1851,15 +1774,15 @@ static void t_exchange_client_credentials(void) {
   }
   CHECK_INT_EQ(leaks, 0, "grant: no client credential is carried out");
 
-  printf("secrets: client credentials grant refreshed %d token(s), renewed %d on a refusal and %d "
+  printf("secrets: client credentials grant bought %d token(s), renewed %d on a refusal and %d "
          "on expiry, refused %d under GET-only, %d leak(s)\n",
-         refreshed, refusal, expiry, getonly, leaks);
+         bought, refusal, expiry, getonly, leaks);
 }
 
 // ---- auth off ----------------------------------------------------------------
 
 // Off by the config where it declares no auth, else by `auth: null`: either
-// way the feature places no credential, refreshes no token and retries nothing.
+// way the feature places no credential, buys no token and retries nothing.
 // The credential prepare_auth places, or a header or URL holding a secret.
 static bool carries(Rec* r, int i) {
   static const char* SECRETS[] = {"OFFKEY01", "OFFKEY02", "OFFREFRESH01", "ACCESS01", NULL};
@@ -1889,7 +1812,7 @@ static void t_auth_off(void) {
   bool declared = voxgig_is_map(getp(at_home(getp(shared_config(), "options")), "auth"));
   int sent = 0;
   int credentials = 0;
-  int refreshed = 0;
+  int bought = 0;
   int unnamed = 0;
 
   for (int scenario = 0; scenario < 5; scenario++) {
@@ -1918,7 +1841,7 @@ static void t_auth_off(void) {
     direct(sdk);
 
     CHECK_INT_EQ(r->api, 1, "auth off: one request, not retried");
-    CHECK_INT_EQ(r->token, 0, "auth off: no token refreshed");
+    CHECK_INT_EQ(r->token, 0, "auth off: no token bought");
     CHECK(!carries(r, r->token), "auth off: no credential sent");
     CHECK_STR_EQ(feature_secrets_credential(sdk_feature_secrets(sdk)), "", "auth off: nothing resolved");
 
@@ -1927,12 +1850,12 @@ static void t_auth_off(void) {
       if (NULL != url && NULL == strstr(url, r->tokenpath) && carries(r, i)) credentials++;
     }
     sent += r->api;
-    refreshed += r->token;
+    bought += r->token;
     if (3 <= scenario) unnamed++;
   }
 
   printf("secrets: auth off by %s: %d request(s), %d credential(s), %d token(s)\n",
-         declared ? "option" : "config", sent, credentials, refreshed);
+         declared ? "option" : "config", sent, credentials, bought);
   printf("secrets: auth off with an unnamed exchange: %d client(s) built\n", unnamed);
 }
 
@@ -1982,11 +1905,11 @@ static void t_refusal_reads_bare(void) {
   r->script[1] = 401;
   msg = refusal(live(r, exchange_opts(clist(1, memory(NULL, cred_env(), "BAREREFRESH01")), v_undef()), v_map()));
   if (!bare(msg)) printf("expected a bare message, got: %s\n", msg);
-  CHECK(bare(msg), "bare: refreshed: the refusal reads as the server sent it");
-  CHECK_INT_EQ(r->token, 2, "bare: refreshed: the first refresh and one on the refusal");
-  CHECK_INT_EQ(r->api, 2, "bare: refreshed: retried once");
+  CHECK(bare(msg), "bare: purchased: the refusal reads as the server sent it");
+  CHECK_INT_EQ(r->token, 2, "bare: purchased: the first purchase and one on the refusal");
+  CHECK_INT_EQ(r->api, 2, "bare: purchased: retried once");
   // calls: 0 token, 1 api(401), 2 token, 3 api(401)
-  CHECK(credential_is(call_auth(r, 3, NULL), "ACCESS02"), "bare: refreshed: the retry's token");
+  CHECK(credential_is(call_auth(r, 3, NULL), "ACCESS02"), "bare: purchased: the retry's token");
   if (bare(msg)) seen[1]++;
 
   r = rec_new();
@@ -1999,7 +1922,7 @@ static void t_refusal_reads_bare(void) {
   CHECK(!present, "bare: none: nothing resolved, yet a credential went out");
   if (bare(msg)) seen[2]++;
 
-  printf("secrets: 401 bare with a resolved credential: %d, after a refresh: %d, with none: %d\n",
+  printf("secrets: 401 bare with a resolved credential: %d, after a purchase: %d, with none: %d\n",
          seen[0], seen[1], seen[2]);
 }
 
@@ -2021,7 +1944,7 @@ static char* carried(Rec* r, int i, voxgig_value* scheme) {
 static const char* const STATES[] = { "option", "empty", "key", "token" };
 
 // A client: the key as its option with the feature off, or the feature on with
-// a chain that resolves nothing, the key, or a refresh token that gets one. The
+// a chain that resolves nothing, the key, or a refresh token that buys one. The
 // API answers each request 401.
 static ProjectNameSDK* sdk_in(Rec* r, int state, voxgig_value* given) {
   for (int i = 0; i < MAX_CALLS; i++) r->script[i] = 401;
@@ -2112,14 +2035,14 @@ static void t_what_the_client_sets_gives_way_to_a_credential_alone(void) {
         ProjectNameSDK* sdk = sdk_in(r, state, given);
         operate(sdk, scheme, argued ? cmap(1, cred_name(), v_str("OWN01")) : NULL);
 
-        bool refreshed = on && 3 == state;
+        bool bought = on && 3 == state;
         bool held = on && 1 != state;
-        CHECK_INT_EQ(r->token, refreshed ? 2 : 0, which);
-        CHECK_INT_EQ(r->api, refreshed ? 2 : 1, which);
+        CHECK_INT_EQ(r->token, bought ? 2 : 0, which);
+        CHECK_INT_EQ(r->api, bought ? 2 : 1, which);
         for (int i = 0; i < r->api; i++) {
           char* value = carried(r, api_call(r, i), scheme);
           char token[32];
-          snprintf(token, sizeof(token), refreshed ? "ACCESS0%d" : "HELDKEY0%d", refreshed ? i + 1 : 1);
+          snprintf(token, sizeof(token), bought ? "ACCESS0%d" : "HELDKEY0%d", bought ? i + 1 : 1);
           if (held) {
             bool right = paired_is(value, token, 0 == state ? "PASS01" : "");
             CHECK(right, which);
@@ -2158,8 +2081,8 @@ typedef struct {
   int alone;
 } SetsSeen;
 
-// The kinds of scheme that refresh a token.
-static const char* const REFRESHING[] = { "client", "refresh", NULL };
+// The kinds of scheme that buy a token.
+static const char* const BUYING[] = { "client", "refresh", NULL };
 
 // The name a record is held under in an environment-keyed store. Malloc'd.
 static char* env_of(const char* id) {
@@ -2405,8 +2328,8 @@ static void sets_signing(SetsSeen* seen) {
   Rec* r = rec_new();
   char* given = signed_by(r, set, header, holding(records, values), cmap(1, "active", v_bool(false)));
   char* from = signed_by(r, set, header, v_map(), chained(records, values));
-  // With the exchange on, the set has no scheme to place a refreshed token: it
-  // refreshes none, and its request goes out signed as before.
+  // With the exchange on, the set has no scheme to place a bought token: it
+  // buys none, and its request goes out signed as before.
   voxgig_value* keyed = holding(records, values);
   setp(keyed, "refresh", v_str("REFRESH01"));
   char* exchanged = signed_by(r, set, header, keyed,
@@ -2521,7 +2444,7 @@ static bool exchanges_refresh(voxgig_value* scheme) {
   return exchanges(scheme) && NULL != get_str(getp(scheme, "slot"), "refresh");
 }
 
-// A client scheme spends the caller's token first, then refreshes with its declared exchange.
+// A client scheme spends the caller's token first, then buys with its declared exchange.
 static void sets_client(SetsSeen* seen) {
   voxgig_value* set = lone_set("client", exchanges);
   if (NULL == set) {
@@ -2545,28 +2468,28 @@ static void sets_client(SetsSeen* seen) {
   if (NULL == sdk || !sent_ok(sdk, "/thing")) return;
   CHECK_INT_EQ(r->api, 2, "sets: the refused request and its retry");
   carried_is(r, api_call(r, 0), scheme, "CALLER01", "sets: the caller's token went first");
-  carried_is(r, api_call(r, 1), scheme, "ACCESS01", "sets: the retry carried the refreshed token");
-  CHECK_INT_EQ(r->token, 1, "sets: one refresh, on the refusal");
+  carried_is(r, api_call(r, 1), scheme, "ACCESS01", "sets: the retry carried the bought token");
+  CHECK_INT_EQ(r->token, 1, "sets: one purchase, on the refusal");
   int at = token_call(r);
-  voxgig_value* refreshed = getp(voxgig_getelem(r->calls, v_int(at), voxgig_new_undef()), "fetchdef");
+  voxgig_value* bought = getp(voxgig_getelem(r->calls, v_int(at), voxgig_new_undef()), "fetchdef");
   const char* url = get_str(exchange, "url");
   if (NULL != url) {
     CHECK_STR_EQ(get_str(voxgig_getelem(r->calls, v_int(at), voxgig_new_undef()), "url"), url,
-                 "sets: refreshed where the scheme declares");
+                 "sets: bought where the scheme declares");
   }
-  const char* body = get_str(refreshed, "body");
+  const char* body = get_str(bought, "body");
   CHECK(NULL != body && 0 == strncmp(body, "grant_type=client_credentials", 29), NULL == body ? "(no body)" : body);
   char* pair = clean_base64("CLIENT01:SECRET01");
   char authz[128];
   snprintf(authz, sizeof(authz), "Basic %s", pair);
   free(pair);
-  CHECK_STR_EQ(get_str(getp(refreshed, "headers"), "authorization"), authz, "sets: the client's own Basic pair");
+  CHECK_STR_EQ(get_str(getp(bought, "headers"), "authorization"), authz, "sets: the client's own Basic pair");
   seen->first++;
 }
 
 // The refresh token a refresh set's exchange sent, the chain holding these records.
 // Malloc'd; NULL where it sent none.
-static char* refreshed_with(voxgig_value* set, const char** records, const char** values) {
+static char* bought_with(voxgig_value* set, const char** records, const char** values) {
   voxgig_value* scheme = ct_set_schemes(set)->items[0];
   voxgig_value* exchange = getp(scheme, "exchange");
   char path[256];
@@ -2583,8 +2506,8 @@ static char* refreshed_with(voxgig_value* set, const char** records, const char*
   if (NULL == sdk || !sent_ok(sdk, "/thing")) return NULL;
   CHECK_INT_EQ(r->api, 2, "sets: the refused request and its retry");
   carried_is(r, api_call(r, 0), scheme, "CALLER01", "sets: the caller's token went first");
-  carried_is(r, api_call(r, 1), scheme, "ACCESS01", "sets: the retry carried the refreshed token");
-  CHECK_INT_EQ(r->token, 1, "sets: one refresh, on the refusal");
+  carried_is(r, api_call(r, 1), scheme, "ACCESS01", "sets: the retry carried the bought token");
+  CHECK_INT_EQ(r->token, 1, "sets: one purchase, on the refusal");
   const char* field = get_str(exchange, "request");
   const char* body = get_str(getp(voxgig_getelem(r->calls, v_int(token_call(r)), voxgig_new_undef()),
                                   "fetchdef"), "body");
@@ -2604,13 +2527,13 @@ static void sets_refresh(SetsSeen* seen) {
   voxgig_value* slot = getp(ct_set_schemes(set)->items[0], "slot");
   const char* both[3] = { get_str(slot, "refresh"), get_str(slot, "token"), NULL };
   const char* held[3] = { "CHAINREFRESH01", "WRONGREFRESH01", NULL };
-  char* sent = refreshed_with(set, both, held);
+  char* sent = bought_with(set, both, held);
   CHECK_STR_EQ(sent, "CHAINREFRESH01", "sets: the refresh token asked for by its own id");
   free(sent);
   seen->refresh++;
   const char* named[2] = { get_str(slot, "token"), NULL };
   const char* old[2] = { "OLDREFRESH01", NULL };
-  sent = refreshed_with(set, named, old);
+  sent = bought_with(set, named, old);
   CHECK_STR_EQ(sent, "OLDREFRESH01", "sets: the refresh token asked for by the credential's name");
   free(sent);
   seen->credname++;
@@ -2693,7 +2616,7 @@ static void sets_scope(SetsSeen* seen) {
     ProjectNameSDK* sdk = set_client(r, "http://grant.test/api", set, holding(records, values), fopts, &err);
     CHECK(NULL != sdk, NULL != err ? err->msg : "sets: no client");
     if (NULL == sdk || !sent_ok(sdk, "/thing")) continue;
-    CHECK_INT_EQ(r->token, 1, "sets: one refresh");
+    CHECK_INT_EQ(r->token, 1, "sets: one purchase");
     const char* body = get_str(call_fetchdef(r, token_call(r)), "body");
     char* scope = form_value(body, "scope");
     CHECK_STR_EQ(scope, declared, NULL == body ? "(no body)" : body);
@@ -2712,22 +2635,22 @@ static void sets_again(SetsSeen* seen) {
   for (size_t i = 0; NULL != all && i < all->len; i++) {
     voxgig_value* set = all->items[i];
     voxgig_list* held = ct_set_schemes(set);
-    voxgig_value* refresher = NULL;
+    voxgig_value* buyer = NULL;
     voxgig_value* key = NULL;
-    bool refreshes = false;
+    bool buys = false;
     for (size_t s = 0; NULL != held && 2 == held->len && s < held->len; s++) {
       voxgig_value* scheme = held->items[s];
-      if (ct_kinded(scheme, REFRESHING)) {
-        refreshes = refreshes || exchanges(scheme);
-        if (NULL == refresher) refresher = scheme;
+      if (ct_kinded(scheme, BUYING)) {
+        buys = buys || exchanges(scheme);
+        if (NULL == buyer) buyer = scheme;
       }
       if (ct_kinded(scheme, RAW) && NULL == key) key = scheme;
     }
-    if (!refreshes || NULL == key) continue;
+    if (!buys || NULL == key) continue;
     found++;
     const char* name = get_str(set, "name");
-    voxgig_value* slot = getp(refresher, "slot");
-    bool client = v_str_eq(getp(refresher, "kind"), "client");
+    voxgig_value* slot = getp(buyer, "slot");
+    bool client = v_str_eq(getp(buyer, "kind"), "client");
     const char* records[3] = {
       client ? get_str(slot, "id") : get_str(slot, "refresh"), client ? get_str(slot, "secret") : NULL, NULL };
     const char* values[3] = { client ? "CLIENT01" : "REFRESH01", client ? "SECRET01" : NULL, NULL };
@@ -2739,7 +2662,7 @@ static void sets_again(SetsSeen* seen) {
     late->want = each[0];
     char path[256];
     Rec* r = rec_new();
-    r->tokenpath = token_path(getp(refresher, "exchange"), path, sizeof(path));
+    r->tokenpath = token_path(getp(buyer, "exchange"), path, sizeof(path));
     voxgig_value* fopts = cmap(3, "active", v_bool(true), "providers", clist(1, custom_spec(late, NULL)),
       "exchange", cmap(1, "active", v_bool(true)));
     PNError* err = NULL;
@@ -2753,11 +2676,11 @@ static void sets_again(SetsSeen* seen) {
     CHECK(NULL == first, NULL == first ? name : first);
     free(first);
     carried_is(r, api_call(r, 1), key, "LATEKEY01", name);
-    carried_is(r, api_call(r, 1), refresher, "ACCESS01", name);
+    carried_is(r, api_call(r, 1), buyer, "ACCESS01", name);
     seen->again++;
   }
   if (0 == found) {
-    printf("SKIP [secrets]: no set of this SDK sends a key beside a scheme that refreshes its token\n");
+    printf("SKIP [secrets]: no set of this SDK sends a key beside a scheme that buys its token\n");
   }
 }
 
@@ -2823,18 +2746,17 @@ int main(void) {
     RUN(t_malformed_entry_never_dropped);
     RUN(t_selected_kinds_in_vocabulary);
     RUN(t_raw_paths_get_chain_credential);
-    RUN(t_exchange_refreshes_and_carries);
+    RUN(t_exchange_buys_and_carries);
     RUN(t_exchange_reads_a_text_past_a_byte_order_mark);
     RUN(t_exchange_explicit_refresh_wins);
-    RUN(t_exchange_one_refresh_many_requests);
-    RUN(t_exchange_401_refreshes_and_retries);
+    RUN(t_exchange_one_purchase_many_requests);
+    RUN(t_exchange_401_rebuys_and_retries);
     RUN(t_refusal_reads_bare);
     RUN(t_what_a_call_passes_itself_goes_out_as_passed);
     RUN(t_what_the_client_sets_gives_way_to_a_credential_alone);
     RUN(t_exchange_retry_paired);
     RUN(t_exchange_retry_as_prepare_auth);
     RUN(t_exchange_renews_on_expiry);
-    RUN(t_exchange_new_refresh_token_sent_next);
     RUN(t_exchange_url);
     RUN(t_exchange_retry_once_not_loop);
     RUN(t_exchange_other_status_not_expiry);
@@ -2846,7 +2768,7 @@ int main(void) {
     RUN(t_exchange_failing_endpoint_surfaces_refusal);
     RUN(t_exchange_auth_off_suppresses);
     RUN(t_exchange_off_leaves_feature_as_before);
-    RUN(t_exchange_test_mode_refreshes_nothing);
+    RUN(t_exchange_test_mode_buys_nothing);
     RUN(t_exchange_redirect_refused);
     RUN(t_exchange_redirect_same_origin);
     RUN(t_exchange_redirect_query_supplied);

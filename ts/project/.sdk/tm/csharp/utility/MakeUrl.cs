@@ -60,9 +60,9 @@ public static partial class SdkUtility
             var sent = SimpleItems(val);
             if (0 < sent.Count)
             {
-                // A whole . or .. in the route is a dot segment, which moves the request to another one.
+                // A whole . or .. is a dot segment, which moves the request to another route.
                 var text = string.Join(",", sent.Select(EscText));
-                if (url.Contains("{" + key + "}") && (text == "." || text == ".."))
+                if (text == "." || text == "..")
                 {
                     throw ctx.MakeError("url_param_invalid",
                         "URL path parameter " + key + " cannot be \"" + text + "\".");
@@ -142,20 +142,10 @@ public static partial class SdkUtility
     private static string EscText(object? val) =>
         val == null ? "" : StructUtils.EscUrl(WireText(val));
 
-    // What a name of a deepObject's map holds: a list of plain values is one
-    // text, with commas, and a null an empty one.
-    private static object? DeepHeld(object? val)
-    {
-        if (!IsFlat(val))
-        {
-            return val ?? "";
-        }
-        var items = SimpleItems(val);
-        return 0 == items.Count ? null : string.Join(",", items.Select(WireText));
-    }
-
     // A query value as its parameter's style and explode send it, where
     // OpenAPI's default is form and exploded. An empty list or map sends nothing.
+    // A list in a deepObject's map goes out as its items, unless one of them is
+    // a list or a map.
     private static List<string> QueryPairs(Context ctx, string key, object val)
     {
         var isList = StructUtils.IsList(val);
@@ -164,23 +154,24 @@ public static partial class SdkUtility
         {
             return new List<string> { EscText(key) + "=" + EscText(val) };
         }
-        // A name that a followed link repeats goes out as the link has it.
-        var arg = true == ctx.Spec?.Followed ? null : QueryArg(ctx.Point, key);
+        var arg = QueryArg(ctx.Point, key);
         var style = StructUtils.GetProp(arg, "style") as string ?? "form";
         var explode = StructUtils.GetProp(arg, "explode") is bool flag ? flag : "form" == style;
-        if ("deepObject" == style)
-        {
-            var sent = isList ? DeepPairs(key, val) : StructUtils.Items(val)
-                .SelectMany(item => DeepPairs(key + "[" + item[0] + "]", DeepHeld(item[1]))).ToList();
-            return sent.Select(pair => EscText(pair.Name) + "=" + EscText(pair.Held)).ToList();
-        }
         var pairs = new List<string>();
         var parts = new List<string>();
         foreach (var item in StructUtils.Items(val))
         {
             var k = item[0] as string ?? "";
             var v = item[1];
-            if (explode)
+            if (isMap && "deepObject" == style)
+            {
+                var held = IsFlat(v) ? SimpleItems(v) : new List<object?> { v };
+                if (0 < held.Count)
+                {
+                    pairs.Add(EscText(key + "[" + k + "]") + "=" + string.Join("%2C", held.Select(EscText)));
+                }
+            }
+            else if (explode)
             {
                 pairs.Add(EscText(isList ? key : k) + "=" + EscText(v));
             }

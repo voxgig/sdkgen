@@ -21,7 +21,7 @@ defmodule ProjectName.StreamTest do
   end
 
   # Discover an entity whose `list` a bare call reaches: by a point with no
-  # action, no required params and an answer that is a record's.
+  # action, no required params and no bytes for an answer.
   defp find_list_entity do
     config = ProjectName.Config.make_config()
     entities = H.or_(H.to_map(S.getprop(config, "entity")), S.jm([]))
@@ -45,7 +45,7 @@ defmodule ProjectName.StreamTest do
               end
 
             reqd == 0 and S.getprop(H.to_map(S.getprop(point, "select")), "$action") == nil and
-              S.getpath(point, "response.kind") != "raw"
+              S.getpath(point, "response.binary") != true
           end)
 
       if clean, do: name, else: nil
@@ -64,10 +64,11 @@ defmodule ProjectName.StreamTest do
     ])
   end
 
-  defp do_stream(sdk, name, callopts) do
-    ent = ProjectName.Omni.entity(sdk, name)
+  defp entity(sdk, name), do: ProjectName.Omni.entity(sdk, name)
+  defp entmod(name), do: Module.concat([ProjectName.Entity, Macro.camelize(name)])
 
-    apply(S.getprop(ent, "_module"), :stream, [ent, "list", S.jm([]), callopts])
+  defp do_stream(sdk, name, callopts) do
+    apply(entmod(name), :stream, [entity(sdk, name), "list", S.jm([]), callopts])
     |> Enum.to_list()
   end
 

@@ -3,7 +3,6 @@ import type {
 } from '@voxgig/apidef'
 
 import {
-  cleanSkips,
   cmp,
   configDefinition,
   each,
@@ -91,7 +90,7 @@ const TestClean = cmp(function TestClean(props: any) {
   })
 
   File({ name: 'clean_test.' + target.ext }, () => {
-    Content(render({ Name, rustcrate, auth, features, candidates, slots, skips: cleanSkips(model) }))
+    Content(render({ Name, rustcrate, auth, features, candidates, slots }))
   })
 })
 
@@ -125,9 +124,8 @@ function render(spec: {
   features: string[],
   candidates: Candidate[],
   slots: Slot[],
-  skips: { body: string, raw: string[], answer: string },
 }): string {
-  const { Name, rustcrate, auth, features, candidates, slots, skips } = spec
+  const { Name, rustcrate, auth, features, candidates, slots } = spec
 
   const transfers = slots.map((t) => `fn ${t.fn}(sdk: &Rc<${Name}SDK>, mtch: Value, ctrl: Value) -> (Result<Value, ${Name}Error>, Value) {
     let ent = sdk.${t.method}(Value::Noval);
@@ -709,15 +707,11 @@ struct Target {
 
 // The first operation that completes against a plain 200: with no
 // arguments, else with every path parameter its points declare filled in.
-// With data asked for, the first whose answer the SDK reads.
-fn usable_op(data: bool) -> Option<Target> {
+fn usable_op() -> Option<Target> {
     let plain = construct(with_credential(false, vec![
         ("system", jo(vec![("fetch", transport(Scenario::Ok))])),
     ]));
-    for (name, drive, stream, params) in CANDIDATES {
-        if data && RAW_ANSWERS.contains(name) {
-            continue;
-        }
+    for (_name, drive, stream, params) in CANDIDATES {
         let filled = Value::empty_map();
         for p in params.iter() {
             setp(&filled, p, Value::str("p1"));
@@ -734,19 +728,8 @@ fn usable_op(data: bool) -> Option<Target> {
 const NOTHING_TO_SWEEP: &str =
     "SKIP: no operation of this SDK completes against a plain 200; nothing to sweep";
 
-// Generated: why no body of bytes is swept, "" where a write sends one, and why
-// no answer is.
-const NO_BODY: &str = "${ruststr(skips.body)}";
-const NO_ANSWER: &str = "${ruststr(skips.answer)}";
-
-// Generated: the operations that answer a plain call with text or bytes.
-const RAW_ANSWERS: &[&str] = &[${skips.raw.map((name) => '"' + ruststr(name) + '"').join(', ')}];
-
-// Skips a sweep of a body of bytes, where no write sends one.
-fn skip_body() {
-    assert_ne!(NO_BODY, "", "a write of this SDK sends a binary body, and no accessor reaches it");
-    println!("SKIP: {}", NO_BODY);
-}
+const NO_BINARY_BODY: &str =
+    "SKIP: no operation of this SDK sends a binary body; nothing to sweep";
 
 // What a call on a point needs: its path parameters, and the fields its
 // selector requires.
@@ -769,9 +752,9 @@ fn call_args(point: &Value) -> Value {
     mtch
 }
 
-// The first write with a point that sends a raw body the model marks binary,
-// with all that a call on that point needs filled in, and the media type the
-// point declares.
+// The first operation with a point that sends a raw body the model marks
+// binary, with all that a call on that point needs filled in, and the media
+// type the point declares.
 fn binary_op() -> Option<(Target, Value)> {
     let plain = construct(with_credential(false, vec![]));
     let entities = getp(&plain.get_root_ctx().config.borrow(), "entity");
@@ -779,9 +762,6 @@ fn binary_op() -> Option<(Target, Value)> {
         let Some((entity, op)) = name.split_once('.') else {
             continue;
         };
-        if !["create", "patch", "update"].contains(&op) {
-            continue;
-        }
         let opdef = getp(&getp(&getp(&entities, entity), "op"), op);
         let Value::List(points) = getp(&opdef, "points") else {
             continue;
@@ -915,7 +895,7 @@ fn content_leaks(text: &str, marker: &str) -> Vec<&'static str> {
 
 #[test]
 fn clean_no_credential_leaves_the_sdk_in_any_form() {
-    let Some(target) = usable_op(false) else {
+    let Some(target) = usable_op() else {
         println!("{}", NOTHING_TO_SWEEP);
         return;
     };
@@ -1124,7 +1104,7 @@ fn clean_no_credential_leaves_the_sdk_in_any_form() {
 
 #[test]
 fn clean_the_sweep_can_see_a_leak() {
-    let Some(target) = usable_op(false) else {
+    let Some(target) = usable_op() else {
         println!("{}", NOTHING_TO_SWEEP);
         return;
     };
@@ -1157,10 +1137,8 @@ fn clean_the_sweep_can_see_a_leak() {
 
     if !AUTH_SUPPRESSED && !signs() {
         let text = vs::jsonify(&err.spec, None);
-        // Of two schemes that share a name, only the later one's value goes out.
         assert!(
             text.contains(CANARY_APIKEY)
-                || text.contains(CANARY_SECRET)
                 || records().iter().any(|(_, v)| text.contains(v.as_str()))
                 || text.contains(&b64(&format!("{}:{}", CANARY_APIKEY, CANARY_SECRET))),
             "the raw spec should carry the credential when clean is off"
@@ -1300,7 +1278,7 @@ fn clean_honours_the_generated_config_clean_block() {
 #[test]
 fn clean_no_body_of_bytes_leaves_the_sdk_in_any_form() {
     let Some((target, media)) = binary_op() else {
-        skip_body();
+        println!("{}", NO_BINARY_BODY);
         return;
     };
 
@@ -1407,7 +1385,7 @@ fn clean_no_body_of_bytes_leaves_the_sdk_in_any_form() {
 #[test]
 fn clean_the_sweep_can_see_a_body() {
     let Some((target, _media)) = binary_op() else {
-        skip_body();
+        println!("{}", NO_BINARY_BODY);
         return;
     };
 
@@ -1428,8 +1406,8 @@ fn clean_the_sweep_can_see_a_body() {
 
 #[test]
 fn clean_no_response_of_bytes_leaves_the_sdk_in_any_form() {
-    let Some(target) = usable_op(true) else {
-        println!("SKIP: {}", NO_ANSWER);
+    let Some(target) = usable_op() else {
+        println!("{}", NOTHING_TO_SWEEP);
         return;
     };
 

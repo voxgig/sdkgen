@@ -2,7 +2,6 @@ import {
   cmp,
   File,
   Content,
-  cleanSkips,
   fact,
 } from '@voxgig/sdkgen'
 
@@ -31,14 +30,13 @@ const TestClean = cmp(function TestClean(props: any) {
     basic: authFact.basic,
   }
 
-  File({ name: 'clean.t' }, () =>
-    Content(render(model.const.Name, auth, cleanSkips(model))))
+  File({ name: 'clean.t' }, () => Content(render(model.const.Name, auth)))
 })
 
 
 function render(Name: string, auth: {
   suppressed: boolean, where: string, name: string, basic: boolean
-}, skips: { body: string, raw: string[], answer: string }): string {
+}): string {
   return `#!perl
 # ${Name} SDK clean test
 #
@@ -72,14 +70,6 @@ my %AUTH = (
   'name' => ${perlStringLiteral(auth.name)},
   'basic' => ${auth.basic ? 1 : 0},
 );
-
-# Generated: why no body of bytes is swept, '' where a write sends one, and why
-# no answer is.
-my $NO_BODY = ${perlStringLiteral(skips.body)};
-my $NO_ANSWER = ${perlStringLiteral(skips.answer)};
-
-# Generated: the operations that answer a plain call with text or bytes.
-my %RAW_ANSWERS = (${skips.raw.map((name) => perlStringLiteral(name) + ' => 1').join(', ')});
 
 my %CANARY = (
   'credential' => 'CANARY-APIKEY-k9x2m7q4p1',
@@ -607,9 +597,7 @@ sub accessors {
 
 # The first operation that completes against a plain 200: with no
 # arguments, else with every path parameter its points declare filled in.
-# With data asked for, the first whose answer the SDK reads.
 sub usable_op {
-  my ($data) = @_;
   my $plain = construct({
     %{ ${Name}TestRunner::credential($CANARY{credential}) },
     'utility' => { 'fetcher' => sub { return (response(200, { 'id' => 'i1' }), undef) } },
@@ -625,7 +613,6 @@ sub usable_op {
       my %filled;
       my $opdef = eval { $entities->{$entname}{op}{$op} };
       my $points = ref $opdef eq 'HASH' ? $opdef->{points} : undef;
-      next if $data && $RAW_ANSWERS{"$entname.$op"};
       for my $point (ref $points eq 'ARRAY' ? @$points : ()) {
         my $params = ref $point eq 'HASH' && ref $point->{args} eq 'HASH'
           ? $point->{args}{params} : undef;
@@ -642,8 +629,8 @@ sub usable_op {
   return undef;
 }
 
-# The first write with a point that sends a raw body the model marks binary,
-# with every path parameter of that point filled in.
+# The first operation with a point that sends a raw body the model marks
+# binary, with every path parameter of that point filled in.
 sub binary_op {
   my $plain = construct(${Name}TestRunner::credential($CANARY{credential}));
   my %found = accessors($plain);
@@ -651,9 +638,8 @@ sub binary_op {
   for my $entname (sort keys %found) {
     my $accessor = $found{$entname};
     my $ops = eval { $entities->{$entname}{op} };
-    next unless ref $ops eq 'HASH';
-    for my $op (qw(create patch update)) {
-      next unless exists $ops->{$op} && $plain->$accessor()->can($op);
+    for my $op (ref $ops eq 'HASH' ? sort keys %$ops : ()) {
+      next unless $plain->$accessor()->can($op);
       my $points = ref $ops->{$op} eq 'HASH' ? $ops->{$op}{points} : undef;
       for my $point (ref $points eq 'ARRAY' ? @$points : ()) {
         my $body = ref $point eq 'HASH' ? $point->{body} : undef;
@@ -667,13 +653,6 @@ sub binary_op {
     }
   }
   return undef;
-}
-
-# Skips a sweep of a body of bytes, where no write sends one.
-sub skip_body {
-  isnt($NO_BODY, '', 'no write of this SDK sends a binary body');
-  skip $NO_BODY, 1;
-  return;
 }
 
 # What a call on a point must give: each path parameter, and each field its
@@ -844,7 +823,6 @@ sub transfer {
 
 
 my $target = usable_op();
-my $answering = usable_op(1);
 my $binary = binary_op();
 my @SLOTS = binary_slots();
 plan skip_all => 'no operation of this SDK completes against a plain 200; nothing to sweep'
@@ -1136,16 +1114,16 @@ SKIP: {
     # With clean off the spec is the live object; the struct's own
     # serialiser prints every field.
     my $text = Voxgig::Struct::stringify($err->{spec});
-    # Of two schemes that share a name, only the later one's value goes out.
-    my @given = ($CANARY{credential}, $CANARY{secret}, (map { $_->[1] } @RECORDS),
-      MIME::Base64::encode_base64("$CANARY{credential}:$CANARY{secret}", ''));
-    ok((grep { index($text, $_) >= 0 } @given), 'the raw spec carries the credential when clean is off');
+    my $pair = MIME::Base64::encode_base64("$CANARY{credential}:$CANARY{secret}", '');
+    ok(index($text, $CANARY{credential}) >= 0 || (grep { index($text, $_->[1]) >= 0 } @RECORDS)
+      || index($text, $pair) >= 0, 'the raw spec carries the credential when clean is off');
   }
 }
 
 # No body of bytes leaves the SDK in any form.
 SKIP: {
-  skip_body() unless defined $binary;
+  skip 'no operation of this SDK sends a binary body; nothing to sweep', 1
+    unless defined $binary;
 
   my @sinks;
   my (%given, %sent, %errors, %explains, %watch);
@@ -1225,7 +1203,8 @@ SKIP: {
 
 # The sweep can see a body: clean switched off shows the bytes.
 SKIP: {
-  skip_body() unless defined $binary;
+  skip 'no operation of this SDK sends a binary body; nothing to sweep', 1
+    unless defined $binary;
 
   for my $carrier (@CARRIERS) {
     my ($cname, $make) = @$carrier;
@@ -1240,7 +1219,8 @@ SKIP: {
 
 # No response of bytes leaves the SDK in any form.
 SKIP: {
-  skip $NO_ANSWER, 1 unless defined $answering;
+  skip 'no operation of this SDK completes against a plain 200; nothing to sweep', 1
+    unless defined $target;
 
   my @sinks;
   my %errors;
@@ -1250,7 +1230,7 @@ SKIP: {
       my ($vname, $make_ctrl) = @$variant;
       my $scenario = [ 'bytes', sub { return (unread_response($status, 'audio/wav'), undef) } ];
       my $sdk = make_sdk($scenario, \\@sinks);
-      my $err = drive($sdk, $answering, $make_ctrl->(), \\@sinks);
+      my $err = drive($sdk, $target, $make_ctrl->(), \\@sinks);
       $errors{"$status/$vname"} = $err if defined $err;
       push @sinks, forms('sdk', $sdk);
     }
@@ -1276,11 +1256,12 @@ SKIP: {
 
 # The sweep can see a response: clean switched off shows the bytes.
 SKIP: {
-  skip $NO_ANSWER, 1 unless defined $answering;
+  skip 'no operation of this SDK completes against a plain 200; nothing to sweep', 1
+    unless defined $target;
 
   my @sinks;
   my $scenario = [ 'bytes', sub { return (unread_response(200, 'audio/wav'), undef) } ];
-  my $err = drive(make_sdk($scenario, \\@sinks, { 'active' => 0 }), $answering, {}, \\@sinks);
+  my $err = drive(make_sdk($scenario, \\@sinks, { 'active' => 0 }), $target, {}, \\@sinks);
   ok(defined $err, 'clean off: a response of bytes still fails the operation');
   my @leaked = grep { content_leaks($_->{text}, $RESPONSE) } @sinks;
   ok(scalar(@leaked) > 0, 'with clean off, the response shows: the sweep is not blind');

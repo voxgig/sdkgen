@@ -111,23 +111,6 @@ describe('feature:test mock semantics', () => {
   })
 
 
-  test('a list that an update gives takes the place of the stored one', async () => {
-    const tags = [{ id: 1, name: 'a' }, { id: 2, name: 'b' }]
-    const call = makeMock({ widget: { w1: { codes: ['a', 'b'], tags, nested: { sizes: [1, 2], x: 1 } } } })
-
-    const hit = await call('update', {
-      reqdata: { id: 'w1', codes: ['c'], tags: [{ name: 'd' }], nested: { sizes: [] } }
-    })
-    deepStrictEqual(hit.data, { id: 'w1', codes: ['c'], tags: [{ name: 'd' }], nested: { sizes: [], x: 1 } })
-
-    const loaded = await call('load', { reqmatch: { id: 'w1' } })
-    deepStrictEqual(loaded.data, hit.data, 'the update was not stored')
-
-    const grown = await call('patch', { reqdata: { id: 'w1', nested: { sizes: [3, 4, 5] } } })
-    deepStrictEqual(grown.data.nested, { sizes: [3, 4, 5], x: 1 })
-  })
-
-
   // A patch changes the fields it sends and keeps the rest; one that matches
   // nothing is a 404, as an update is.
   test('a patch merges the fields it sends, and a miss is a 404', async () => {

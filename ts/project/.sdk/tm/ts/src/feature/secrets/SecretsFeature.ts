@@ -31,7 +31,7 @@ const CLIENT_SECRET = 'client.secret'
 
 
 // Renewed a minute early, as sekreto renews its own tokens, and never within
-// a second of the refresh. A response without expires_in sets no expiry.
+// a second of the purchase. A response without expires_in sets no expiry.
 function expiry(expires: any): number | undefined {
   const seconds = Number(expires)
   return 0 < seconds ? Date.now() + Math.max(seconds - 60, 1) * 1000 : undefined
@@ -77,17 +77,6 @@ function moved(url: string, at: string, res: any): string | undefined {
 }
 
 
-// The refresh token an answer gives in place of the one sent, by the name that
-// one had, else `refresh_token`. An exchange can also send a key or a password,
-// which it is asked with again whatever the answer holds.
-function reissued(x: any, body: any): string | undefined {
-  return !/refresh/i.test(x.request) ? undefined : [x.request, 'refresh_token']
-    .filter((name) => x.response !== name)
-    .map((name) => body[name])
-    .find((value) => 'string' === typeof value && '' !== value)
-}
-
-
 // The URL with the credential's pair in its query, as makeUrl writes one,
 // holding the token in place of the one the API refused.
 function requery(url: string, name: string, token: string): string {
@@ -125,13 +114,11 @@ class SecretsFeature extends BaseFeature {
   _cache: boolean = true
 
   _exchange: any = null
-  _stored?: string
   _refresh?: string
   _clientid?: string
   _clientsecret?: string
-  _refreshing?: Promise<string>
+  _buying?: Promise<string>
   _cred?: string
-  _replaced?: string
   _renewat?: number
 
 
@@ -142,8 +129,8 @@ class SecretsFeature extends BaseFeature {
 
     // What PrepareAuth places: the config declares auth only where it places
     // a credential, and the client's set gives each scheme's kind and
-    // placement, with auth on or off. A refreshed token goes to the scheme that
-    // refreshes its token, else to the set's first that sends a credential.
+    // placement, with auth on or off. A bought token goes to the scheme that
+    // buys one, else to the set's first that sends a credential.
     const set = declaredSet(ctx)
     const schemes: any[] = Array.isArray(set?.scheme) ? set.scheme : []
     const target = schemes.find((s: any) => this.name === s.feature) ??
@@ -199,8 +186,8 @@ class SecretsFeature extends BaseFeature {
     }
     const value = (id: string | undefined) => null == id ? undefined : option(ctx, OPTION[id])
 
-    // A scheme that refreshes its token is asked for that token alone, and with
-    // the exchange on, the chain holds what refreshes it instead.
+    // A scheme that buys its token is asked for that token alone, and with
+    // the exchange on, the chain holds what buys it instead.
     for (const scheme of schemes) {
       if (null != this._exchange && scheme === target) {
         continue
@@ -217,7 +204,7 @@ class SecretsFeature extends BaseFeature {
       }
     }
 
-    // The exchange reads the records of the scheme it refreshes for, where the
+    // The exchange reads the records of the scheme it buys for, where the
     // set has one, else the feature's own options.
     const slot = this.name === target?.feature ? target.slot ?? {} : {}
     if (null != this._exchange && GRANT_CLIENT === this._exchange.grant) {
@@ -347,10 +334,8 @@ class SecretsFeature extends BaseFeature {
     }
 
     if (null != this._exchange && GRANT_CLIENT === this._exchange.grant) {
-      const id = await this._secret(this._clientnames[0])
-      const secret = await this._secret(this._clientnames[1])
-      this._clientid = id
-      this._clientsecret = secret
+      this._clientid = await this._secret(this._clientnames[0])
+      this._clientsecret = await this._secret(this._clientnames[1])
       return (await this._hold()) && hit
     }
 
@@ -365,14 +350,11 @@ class SecretsFeature extends BaseFeature {
     }
     this._register(found)
 
-    // Exchanging: the chain resolves the REFRESH token. A miss is not fatal:
-    // the credential the caller set may be a usable access token. A chain that
-    // answers as before leaves the token an exchange gave in place of it.
-    const stored = undefined === found ? undefined : String(found)
-    if (stored !== this._stored) {
-      this._stored = stored
-      this._refresh = stored
-    }
+    // Exchanging: what the chain resolved is the REFRESH token, kept for
+    // every later purchase. A miss is not fatal here — the credential the
+    // caller set may already be a usable access token, and the API is
+    // what gets to say whether it does.
+    this._refresh = undefined === found ? undefined : String(found)
 
     return (await this._hold()) && hit
   }
@@ -393,14 +375,9 @@ class SecretsFeature extends BaseFeature {
     const rootctx = this._client._rootctx
     const given = null == this._tokenid ? undefined : option(rootctx, OPTION[this._tokenid])
 
-    // A starting access token is used before one is refreshed: if it is stale
-    // the API answers 401 and the transport wrapper refreshes it.
-    if ('string' === typeof given && '' !== given) {
-      this._cred = given
-    }
-    else {
-      await this._refreshnow()
-    }
+    // A starting access token is spent before one is bought: if it is stale
+    // the API answers 401 and the transport wrapper buys another.
+    this._cred = 'string' === typeof given && '' !== given ? given : await this._buy()
 
     return true
   }
@@ -412,50 +389,48 @@ class SecretsFeature extends BaseFeature {
 
 
   // A failed renewal leaves the token held for the API to judge, as a failed
-  // refresh on a refusal does.
+  // purchase on a refusal does.
   private async _renew(): Promise<void> {
     if (!this._expired()) {
       return
     }
 
     try {
-      await this._refreshnow()
+      this._cred = await this._buy()
     }
     catch (_err) { }
   }
 
 
-  private _refreshnow(): Promise<string> {
+  private _buy(): Promise<string> {
     if ('live' !== this._client._mode) {
-      this._cred = 'test-' + this._exchange.response
-      return Promise.resolve(this._cred)
+      return Promise.resolve('test-' + this._exchange.response)
     }
 
-    if (null != this._refreshing) {
-      return this._refreshing
+    if (null != this._buying) {
+      return this._buying
     }
 
-    const refreshing = this._refreshonce()
+    const buying = this._buyonce()
       .then(
         (token: string) => {
-          this._refreshing = undefined
+          this._buying = undefined
           return token
         },
         (err: any) => {
-          this._refreshing = undefined
+          this._buying = undefined
           throw err
         })
 
-    this._refreshing = refreshing
+    this._buying = buying
 
-    return refreshing
+    return buying
   }
 
 
-  private async _refreshonce(): Promise<string> {
+  private async _buyonce(): Promise<string> {
     const x = this._exchange
     const client = GRANT_CLIENT === x.grant
-    const refresh = this._refresh
 
     // Each named by the option the caller sets it with.
     const slot = this.name === this._target?.feature ? this._target.slot ?? {} : {}
@@ -474,7 +449,7 @@ class SecretsFeature extends BaseFeature {
         }
       }
     }
-    else if (null == refresh || "" === refresh) {
+    else if (null == this._refresh || "" === this._refresh) {
       throw new Error(
         "secrets: no refresh token: the provider chain has no '" + this._refreshname +
         ('' !== this._secretname && this._secretname !== this._refreshname ?
@@ -499,7 +474,7 @@ class SecretsFeature extends BaseFeature {
         "content-type": "application/x-www-form-urlencoded",
         authorization: "Basic " + this._clientpair(),
       } : { "content-type": "application/json" },
-      body: client ? this._grantbody() : JSON.stringify({ [x.request]: refresh }),
+      body: client ? this._grantbody() : JSON.stringify({ [x.request]: this._refresh }),
       // Never followed by the client: a redirect would carry the refresh token on.
       redirect: 'manual',
       // Its own bound: the timeout feature's wrapper is above it.
@@ -551,18 +526,6 @@ class SecretsFeature extends BaseFeature {
     }
 
     this._register(token)
-
-    // The endpoint may refuse the token sent from now on, or revoke both.
-    const next = client ? undefined : reissued(x, body)
-    if (undefined !== next) {
-      this._register(next)
-      if (refresh === this._refresh) {
-        this._refresh = next
-      }
-    }
-
-    this._replaced = this._cred
-    this._cred = token
     this._renewat = expiry(body.expires_in)
 
     return token
@@ -597,9 +560,7 @@ class SecretsFeature extends BaseFeature {
     let attempt = 0
 
     for (; ;) {
-      // The token a refusal is about: another request's refresh may have
-      // replaced the one this attempt carries since the auth step.
-      const used = this._carries(url, fetchdef, this._replaced) ? this._replaced : this._cred
+      const used = this._cred
 
       const res = await inner(ctx, url, fetchdef)
 
@@ -615,13 +576,16 @@ class SecretsFeature extends BaseFeature {
       }
       else {
         try {
-          token = await this._refreshnow()
+          token = await this._buy()
         }
         catch (err: any) {
-          // The API's own refusal is the more useful answer: the exchange
-          // error is a symptom.
+          // The purchase failed: answer with the API's own refusal rather
+          // than this one. The caller asked for data, and the 401 is the
+          // more useful of the two — the exchange error is a symptom.
           return res
         }
+
+        this._cred = token
       }
 
       await cancelBody(res)
@@ -641,47 +605,12 @@ class SecretsFeature extends BaseFeature {
   }
 
 
-  _placename(this: any): string {
-    const given = this._lone ? option(this._client._rootctx, OPTION['auth.name']) : undefined
-    return "string" === typeof given && "" !== given ? given : this._credname
-  }
-
-
-  // What the request carries where _reauth writes the credential.
-  _carried(this: any, url: string, fetchdef: any): string | undefined {
-    const name = this._placename()
-    const headers = null == fetchdef ? undefined : fetchdef.headers
-
-    if ('query' === this._where) {
-      return partUrl(url)[1].slice(1).split('&')
-        .find((pair) => escurl(name) === pair.split('=')[0])
-    }
-
-    if ('cookie' === this._where) {
-      return sentCookies(headers, []).find((pair) => name === pair.split('=')[0].trim())
-    }
-
-    return null == headers ? undefined : headers[name.toLowerCase()]
-  }
-
-
-  // Whether it carries this token as _reauth writes one. A project's hook can
-  // write the credential its own way, which no token matches.
-  _carries(this: any, url: string, fetchdef: any, token?: string): boolean {
-    if (null == token || '' === token) {
-      return false
-    }
-    const copy = { headers: { ...(null == fetchdef ? undefined : fetchdef.headers) } }
-    const as = this._carried(this._reauth(url, copy, token), copy)
-    return undefined !== as && as === this._carried(url, fetchdef)
-  }
-
-
   // Where prepareAuth placed the credential the API refused: a header, the
   // query of the URL sent again, or the cookie.
   _reauth(this: any, url: string, fetchdef: any, token: string): string {
     const rootctx = this._client._rootctx
-    const name = this._placename()
+    const given = this._lone ? option(rootctx, OPTION['auth.name']) : undefined
+    const name = "string" === typeof given && "" !== given ? given : this._credname
 
     if ('query' === this._where) {
       return requery(url, name, token)

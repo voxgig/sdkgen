@@ -1227,23 +1227,6 @@ func TestConstructionKeyless(t *testing.T) {
 	}
 }
 
-// What an unauthorized answer says where the first set lacks these options, and
-// the feature that would place a credential for one of its schemes.
-func unset(names []string) string {
-	listed, are, and := names[0], " option is", " and"
-	if last := len(names) - 1; 0 < last {
-		listed, are, and = strings.Join(names[:last], ", ")+" and "+names[last], " options are", ", and"
-	}
-	said := ": the " + listed + are + " not set"
-	for _, scheme := range core.SetSchemes(firstSet()) {
-		if feature, _ := scheme["feature"].(string); "" != feature && slices.ContainsFunc(idPaths(slotIds(scheme)),
-			func(path string) bool { return slices.Contains(names, path) }) {
-			return said + and + " the " + feature + " feature is not active"
-		}
-	}
-	return said
-}
-
 // The keyless client's request answered 401, through the steps an operation
 // takes from its point to its response: the error names the options the
 // scheme takes that the client has not set, and only those. With auth
@@ -1269,6 +1252,12 @@ func TestConstructionKeyless401(t *testing.T) {
 	bare := "request: 401: Unauthorized"
 	names := needs
 	named := strings.Join(names, " and ")
+	unset := func(names []string) string {
+		if 1 < len(names) {
+			return ": the " + strings.Join(names, " and ") + " options are not set"
+		}
+		return ": the " + names[0] + " option is not set"
+	}
 	if 0 == len(required) {
 		want, said := bare, "no option"
 		if 0 < len(needs) {
@@ -1776,36 +1765,9 @@ func formed(scheme map[string]any, value string) string {
 	return prefix + " " + value
 }
 
-// Whether both schemes send under one name in one place.
-func alike(one map[string]any, two map[string]any) bool {
-	if "header" == whereOf(one) && "header" == whereOf(two) {
-		return strings.EqualFold(nameOf(one), nameOf(two))
-	}
-	return whereOf(one) == whereOf(two) && nameOf(one) == nameOf(two)
-}
-
-// Where among the schemes of a set those are whose credential goes out: of
-// those alike, the last.
-func sending(schemes []map[string]any) []int {
-	out := []int{}
-	for i, scheme := range schemes {
-		if !slices.ContainsFunc(schemes[i+1:], func(s map[string]any) bool { return alike(scheme, s) }) {
-			out = append(out, i)
-		}
-	}
-	return out
-}
-
-// Where among the schemes of a set those are that no other of it is alike to.
-func unshared(schemes []map[string]any) []int {
-	return slices.DeleteFunc(sending(schemes), func(i int) bool {
-		return slices.ContainsFunc(schemes[:i], func(s map[string]any) bool { return alike(schemes[i], s) })
-	})
-}
-
 // With no feature placing it, each scheme of a set of several sends its own
 // options where the API declares it, whether the set is named or chosen by
-// its values. Of schemes that share a place the last one's credential is there.
+// its values.
 func TestConstructionASetOfSeveralSchemesPlacesEachCredentialWhereItsSchemeDeclaresIt(t *testing.T) {
 	several := []map[string]any{}
 	for _, set := range configSets() {
@@ -1838,8 +1800,8 @@ func TestConstructionASetOfSeveralSchemesPlacesEachCredentialWhereItsSchemeDecla
 		}
 		for _, options := range ways {
 			wire := sentWith(t, quietly(options))
-			for _, i := range sending(schemes) {
-				scheme, value := schemes[i], own[i][0]
+			for i, scheme := range schemes {
+				value := own[i][0]
 				if "basic" == scheme["kind"] {
 					value = base64.StdEncoding.EncodeToString([]byte(own[i][0] + ":" + own[i][1]))
 				}
@@ -1879,6 +1841,14 @@ func directly(t *testing.T, options map[string]any, args map[string]any) (*sdk.P
 func placers(set map[string]any) []map[string]any {
 	return slices.DeleteFunc(slices.Clone(core.SetSchemes(set)),
 		func(s map[string]any) bool { return "hmac" == s["kind"] })
+}
+
+// Whether both schemes send under one name in one place.
+func alike(one map[string]any, two map[string]any) bool {
+	if "header" == whereOf(one) && "header" == whereOf(two) {
+		return strings.EqualFold(nameOf(one), nameOf(two))
+	}
+	return whereOf(one) == whereOf(two) && nameOf(one) == nameOf(two)
 }
 
 // A value that went out as a credential is one the cleaned copies mask.
@@ -2020,7 +1990,7 @@ func TestConstructionWhatACallPassesReplacesTheClientsWhateverAHeadersCase(t *te
 	}
 }
 
-// In a set of several, what the caller sets stands in for the one scheme it names
+// In a set of several, what the caller sets stands in for the scheme it names
 // and goes out beside the credentials of the others. Under the first set's
 // name it gives way to another set, and goes out where that one sends nothing.
 func TestConstructionWhatACallerSetsBesideASet(t *testing.T) {
@@ -2031,7 +2001,7 @@ func TestConstructionWhatACallerSetsBesideASet(t *testing.T) {
 	first := placers(firstSet())
 	several, others := []map[string]any{}, []map[string]any{}
 	for i, set := range configSets() {
-		if raw(set) && 1 < len(core.SetSchemes(set)) && 0 < len(unshared(core.SetSchemes(set))) {
+		if raw(set) && 1 < len(core.SetSchemes(set)) {
 			several = append(several, set)
 		}
 		shares := slices.ContainsFunc(core.SetSchemes(set), func(s map[string]any) bool {
@@ -2052,8 +2022,7 @@ func TestConstructionWhatACallerSetsBesideASet(t *testing.T) {
 
 	beside, dropped, kept := 0, 0, 0
 	for _, set := range several {
-		for _, i := range unshared(core.SetSchemes(set)) {
-			scheme := core.SetSchemes(set)[i]
+		for i, scheme := range core.SetSchemes(set) {
 			rest := slices.Delete(slices.Clone(core.SetSchemes(set)), i, i+1)
 			keys := map[string]any{}
 			for _, other := range rest {
@@ -2095,7 +2064,7 @@ func TestConstructionWhatACallerSetsBesideASet(t *testing.T) {
 }
 
 // A set whose scheme needs a feature that is off, the signer or the secrets
-// feature that refreshes a token the caller does not hold, constructs where the
+// feature that buys a token the caller does not hold, constructs where the
 // project does not require its credential, and an unauthorized answer names it.
 // What the caller sets under the scheme's name goes out in its place.
 func TestConstructionA401NamesTheFeatureASetNeedsThatIsOff(t *testing.T) {

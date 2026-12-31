@@ -6,7 +6,7 @@ import {
   cancelBody, hopRefusal, redirectRefused, registerCapability, resendBody, timedTransfer, transferOf,
 } from './TransferUtility'
 import { OPTION, featureOption, option } from './OptionUtility'
-import { apiOrigin, bareChecked, isBare, linkOf, markBare, originOf, trustHolds } from './OriginUtility'
+import { apiOrigin, bareChecked, isBare, markBare, originOf } from './OriginUtility'
 
 
 // Outside a browser a request without an agent carries the project's
@@ -68,13 +68,6 @@ function carriesFile(ctx: Context): boolean {
 }
 
 
-// Whether a request's body is a file, its operation's or one written by a link.
-function sendsFile(ctx: Context, fetchdef: any): boolean {
-  return carriesFile(ctx) ||
-    (null != fetchdef.body && 'write' === transferOf(ctx, fetchdef)?.direction)
-}
-
-
 // What another origin is not sent: a secret, by its name or by its value.
 function isCredential(ctx: Context, name: string, value: any): boolean {
   return CREDENTIAL_HEADERS.includes(name.toLowerCase()) ||
@@ -91,7 +84,6 @@ async function followRedirects(
   let url = fullurl
   let def: Record<string, any> = { ...fetchdef, redirect: 'manual' }
   let left = false
-  const link = linkOf(ctx, fetchdef)
 
   for (let hops = 0; ; hops++) {
     const res = await fetch(url, def)
@@ -130,10 +122,10 @@ async function followRedirects(
       'POST' === method && 307 !== res.status && 308 !== res.status
     const cross = originOf(next) !== originOf(url)
     // A credential crosses origins only between two of the API's own.
-    const leaves = cross && !(apiOrigin(ctx, url, link) && apiOrigin(ctx, next, link))
+    const leaves = cross && !(apiOrigin(ctx, url) && apiOrigin(ctx, next))
     let body = toget ? undefined : def.body
 
-    if (toget && 303 !== res.status && sendsFile(ctx, def)) {
+    if (toget && 303 !== res.status && carriesFile(ctx)) {
       await cancelBody(res)
       return redirectRefused(ctx, res.status, 'it would send the request again without its file')
     }
@@ -214,12 +206,12 @@ function tlsTrust(fingerprintopt: any, caopt: any): { pin: string, ca: string } 
 }
 
 
-// The SDK's own transport on node:http and node:https. An https request that
-// `tls` holds for goes over a socket verified here first: the pinned
-// certificate stands in for the trust store, its name and dates are still
-// checked, and nothing is written before it passes. Any other request without
-// `plain`, or one through a proxy dispatcher, goes to the platform's fetch.
-function nodeFetch(ctx: Context, first: string, trust?: { pin: string, ca: string }, plain = false) {
+// The SDK's own transport on node:http and node:https. Under `tls` an https
+// request goes over a socket verified here first: the pinned certificate
+// stands in for the trust store, its name and dates are still checked, and
+// nothing is written before it passes. An http request without `plain`, or
+// one through a proxy dispatcher, goes to the platform's fetch.
+function nodeFetch(ctx: Context, trust?: { pin: string, ca: string }, plain = false) {
   const builtin = (globalThis as any).process.getBuiltinModule
   const tls = builtin('node:tls')
   const http = builtin('node:http')
@@ -318,14 +310,13 @@ function nodeFetch(ctx: Context, first: string, trust?: { pin: string, ca: strin
   return async function (fullurl: string, def: Record<string, any>): Promise<any> {
     const url = new URL(fullurl)
     const secure = 'https:' === url.protocol
-    const held = null != trust && secure && trustHolds(ctx, fullurl, first, def)
     if (null != def.dispatcher) {
-      if (held) {
+      if (null != trust && secure) {
         throw ctx.error('fetch_tls', 'tls cannot be honoured over a proxy dispatcher')
       }
       return globalThis.fetch(fullurl, def)
     }
-    if (!held && !(plain && /^https?:$/.test(url.protocol))) {
+    if (!secure && !(plain && 'http:' === url.protocol)) {
       return globalThis.fetch(fullurl, def)
     }
     def.signal?.throwIfAborted?.()
@@ -339,7 +330,7 @@ function nodeFetch(ctx: Context, first: string, trust?: { pin: string, ca: strin
     if (null != size && !has('content-length')) {
       headers['content-length'] = String(size)
     }
-    const socket = held ? await connect(url, def.signal) : undefined
+    const socket = null != trust && secure ? await connect(url, def.signal) : undefined
     const method = String(def.method || 'GET').toUpperCase()
 
     return new Promise((resolve, reject) => {
@@ -421,14 +412,14 @@ async function fetcher(
     return ctx.error('fetch_tls', trust)
   }
   const node = null != (globalThis as any).process?.versions?.node
-  if (null != trust && !node && trustHolds(ctx, fullurl, fullurl, fetchdef)) {
+  if (null != trust && !node) {
     return ctx.error('fetch_tls', 'tls needs node:tls, and this platform\'s fetch takes no trust setting')
   }
 
   // Node's fetch can throw from a socket handler, past every caller, when a
   // body is cut while its reader is behind; a transfer goes by node:http.
   const transfer = null != transferOf(ctx, fetchdef) && PLATFORM_FETCH === sysfetch
-  const fetch = own && node && (null != trust || transfer) ? nodeFetch(ctx, fullurl, trust, transfer) : sysfetch
+  const fetch = own && node && (null != trust || transfer) ? nodeFetch(ctx, trust, transfer) : sysfetch
 
   if (!bare) {
     defaultUserAgent(fetchdef)
@@ -456,7 +447,7 @@ async function fetcher(
 // given and nothing of the client's. A credential among them is the link's
 // own, sent as stated and masked from then on.
 async function bareRequest(ctx: Context, url: string, spec: {
-  method?: string, headers?: Record<string, any>, body?: any, signal?: any, transfer?: any, reopen?: any,
+  method?: string, headers?: Record<string, any>, body?: any, signal?: any, transfer?: any,
 } = {}): Promise<Response | Error> {
   const headers: Record<string, string> = {}
   for (const name of Object.keys(spec.headers || {})) {
@@ -471,7 +462,7 @@ async function bareRequest(ctx: Context, url: string, spec: {
     headers,
     credentials: 'omit',
   }
-  for (const key of ['body', 'signal', 'transfer', 'reopen'] as const) {
+  for (const key of ['body', 'signal', 'transfer'] as const) {
     if (null != spec[key]) {
       fetchdef[key] = spec[key]
     }
@@ -483,9 +474,6 @@ async function bareRequest(ctx: Context, url: string, spec: {
   const record = markBare(url, fetchdef).bare
   const calls: any[] = ctx.out.bare = Array.isArray(ctx.out.bare) ? ctx.out.bare : []
   calls.push(record)
-  // What bareOf asks once this has returned.
-  const sent: any[] = ctx.out.bared = Array.isArray(ctx.out.bared) ? ctx.out.bared : []
-  sent.push(record)
   try {
     return await ctx.utility.fetcher(ctx, url, fetchdef)
   }
@@ -500,7 +488,7 @@ async function bareRequest(ctx: Context, url: string, spec: {
 
 // The whole value, and the token after a scheme word.
 function stated(ctx: Context, value: string): void {
-  const add = (ctx.utility as any).cleanAddCall
+  const add = (ctx.utility as any).cleanAdd
   if ('function' !== typeof add) {
     return
   }

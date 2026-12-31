@@ -11,7 +11,6 @@ require_relative '../utility/media'
 require_relative '../utility/binary'
 require_relative '../utility/clean'
 require_relative '../utility/option'
-require_relative '../utility/origin'
 
 # Each attempt that reaches the base transport is signed afresh, with a new
 # nonce and timestamp, so a retry is never a replay; a response that never
@@ -63,7 +62,6 @@ class ProjectNameHmacFeature < ProjectNameBaseFeature
   end
 
   def sign(ctx, url, fetchdef)
-    return fetchdef, nil unless ProjectNameUtilities.bare_of(ctx, url, fetchdef).nil?
     fmt = @format
     testmode = ProjectNameUtilities.option(ctx, ProjectNameUtilities::DERIVED["testmode"]) == true
     scheme = ProjectNameHmacFeature.signing_scheme(ctx)

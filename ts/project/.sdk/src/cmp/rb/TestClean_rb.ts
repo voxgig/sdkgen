@@ -2,7 +2,6 @@ import {
   cmp,
   File,
   Content,
-  cleanSkips,
   fact,
 } from '@voxgig/sdkgen'
 
@@ -29,8 +28,7 @@ const TestClean = cmp(function TestClean(props: any) {
     basic: authFact.basic,
   }
 
-  File({ name: 'clean_test.' + target.ext }, () =>
-    Content(render(model.const.Name, auth, cleanSkips(model))))
+  File({ name: 'clean_test.' + target.ext }, () => Content(render(model.const.Name, auth)))
 })
 
 
@@ -43,7 +41,7 @@ function rbstr(s: string): string {
 // it: the target's constant guard reads top-level declarations.
 function render(Name: string, auth: {
   suppressed: boolean, where: string, name: string, basic: boolean
-}, skips: { body: string, raw: string[], answer: string }): string {
+}): string {
   return `# ${Name} SDK clean test
 #
 # The canary sweep: every credential slot holds a distinctive value, every
@@ -68,13 +66,6 @@ class ${Name}CleanTest < Minitest::Test
     "name" => ${rbstr(auth.name)},
     "basic" => ${auth.basic},
   }.freeze
-
-  # Why no body of bytes is swept, "" where a write sends one, and why no answer is.
-  NO_BODY = ${rbstr(skips.body)}
-  NO_ANSWER = ${rbstr(skips.answer)}
-
-  # The operations that answer a plain call with text or bytes.
-  RAW_ANSWERS = [${skips.raw.map(rbstr).join(', ')}].freeze
 
   CANARY = {
     "credential" => "CANARY-APIKEY-k9x2m7q4p1",
@@ -435,8 +426,7 @@ class ${Name}CleanTest < Minitest::Test
 
   # The first operation that completes against a plain 200: with no
   # arguments, else with every path parameter its points declare filled in.
-  # With data asked for, the first whose answer the SDK reads.
-  def usable_op(data = false)
+  def usable_op
     plain = construct(credential(CANARY["credential"]).merge(
       "utility" => { "fetcher" => ->(_ctx, _url, _fd) { [Sweep.response(200, { "id" => "i1" }), nil] } },
     ))
@@ -450,7 +440,6 @@ class ${Name}CleanTest < Minitest::Test
         next unless plain.public_send(accessor).respond_to?(op)
         filled = {}
         points = entities.dig(entname, "op", op, "points")
-        next if data && RAW_ANSWERS.include?("#{entname}.#{op}")
         (points.is_a?(Array) ? points : []).each do |point|
           params = point.is_a?(Hash) ? point.dig("args", "params") : nil
           (params.is_a?(Array) ? params : []).each do |p|
@@ -468,17 +457,16 @@ class ${Name}CleanTest < Minitest::Test
     nil
   end
 
-  # The first write with a point that sends a raw body the model marks binary,
-  # with all that a call on that point needs filled in.
+  # The first operation with a point that sends a raw body the model marks
+  # binary, with all that a call on that point needs filled in.
   def binary_op
     plain = construct(credential(CANARY["credential"]))
     found = accessors(plain)
     entities = ${Name}Config.shared_config["entity"] || {}
     found.keys.sort.each do |entname|
       ops = entities.dig(entname, "op")
-      next unless ops.is_a?(Hash)
-      %w[create patch update].each do |op|
-        next unless ops.key?(op) && plain.public_send(found[entname]).respond_to?(op)
+      (ops.is_a?(Hash) ? ops.keys.sort : []).each do |op|
+        next unless plain.public_send(found[entname]).respond_to?(op)
         points = ops[op].is_a?(Hash) ? ops[op]["points"] : nil
         (points.is_a?(Array) ? points : []).each do |point|
           body = point.is_a?(Hash) ? point["body"] : nil
@@ -491,12 +479,6 @@ class ${Name}CleanTest < Minitest::Test
       end
     end
     nil
-  end
-
-  # Skips a sweep of a body of bytes, where no write sends one.
-  def skip_body
-    refute_equal "", NO_BODY, "a write of this SDK sends a binary body, and no accessor reaches it"
-    skip NO_BODY
   end
 
   # Every value this SDK accepts as a raw body. An IO is read once, so each
@@ -750,10 +732,9 @@ class ${Name}CleanTest < Minitest::Test
       # With clean off the spec is the live object; its default print shows
       # every field.
       text = err.spec.inspect
-      # Of two schemes that share a name, only the later one's value goes out.
-      given = [CANARY["credential"], CANARY["secret"], *RECORDS.map(&:last),
-               ["#{CANARY['credential']}:#{CANARY['secret']}"].pack("m0")]
-      assert given.any? { |v| text.include?(v) }, "the raw spec should carry the credential when clean is off"
+      pair = ["#{CANARY['credential']}:#{CANARY['secret']}"].pack("m0")
+      assert text.include?(CANARY["credential"]) || RECORDS.any? { |_, v| text.include?(v) } ||
+        text.include?(pair), "the raw spec should carry the credential when clean is off"
     end
   end
 
@@ -773,7 +754,7 @@ class ${Name}CleanTest < Minitest::Test
 
   def test_no_body_of_bytes_leaves_the_sdk_in_any_form
     target = binary_op
-    skip_body if target.nil?
+    skip "no operation of this SDK sends a binary body; nothing to sweep" if target.nil?
 
     sinks = []
     names = []
@@ -852,7 +833,7 @@ class ${Name}CleanTest < Minitest::Test
 
   def test_the_sweep_can_see_a_body_clean_switched_off_shows_the_bytes
     target = binary_op
-    skip_body if target.nil?
+    skip "no operation of this SDK sends a binary body; nothing to sweep" if target.nil?
 
     with_carriers do |carriers|
       carriers.each do |carrier, make|
@@ -867,8 +848,8 @@ class ${Name}CleanTest < Minitest::Test
   end
 
   def test_no_response_of_bytes_leaves_the_sdk_in_any_form
-    target = usable_op(true)
-    skip NO_ANSWER if target.nil?
+    target = usable_op
+    skip "no operation of this SDK completes against a plain 200; nothing to sweep" if target.nil?
 
     sinks = []
     errors = {}
@@ -902,8 +883,8 @@ class ${Name}CleanTest < Minitest::Test
   # With clean off the live response prints as an opaque object, so the
   # control is the same body under a text type, which clean leaves alone.
   def test_the_sweep_can_see_a_response_a_text_one_shows_its_body
-    target = usable_op(true)
-    skip NO_ANSWER if target.nil?
+    target = usable_op
+    skip "no operation of this SDK completes against a plain 200; nothing to sweep" if target.nil?
 
     sinks = []
     scenario = ["text", ->(_url, _fd) { [Sweep.bytes_response(200, "text/plain"), nil] }]

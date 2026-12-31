@@ -369,7 +369,8 @@ def is_flat(val: Any) -> bool:
 
 
 # Where the first value in an argument that has no text is, and what it is: an
-# item goes out by its own, what is deeper as JSON, and in brackets by its own too.
+# item goes out by its own, what is deeper as JSON. In a deepObject's map, so
+# does an item of a flat list.
 def textless(val: Any, path: list[str], whole: bool = True, deep: bool = False) -> tuple[list[str], str] | None:
     val = plain(val) if whole and not own_text(val) else val
     try:
@@ -378,7 +379,8 @@ def textless(val: Any, path: list[str], whole: bool = True, deep: bool = False) 
         if not whole:
             return _formless(plain(val, json_number, True), path)
         for key, item in _pairs(val):
-            found = _bad_name(key, path) or textless(item, path + [str(key)], deep, deep)
+            found = _bad_name(key, path) or \
+                textless(item, path + [str(key)], deep and isinstance(val, dict) and is_flat(item))
             if found is not None:
                 return found
     except RecursionError:

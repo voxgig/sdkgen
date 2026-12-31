@@ -281,9 +281,7 @@ func makeOptionsUtil(_ ctx: Context) throws -> VMap {
   // Last, once the options are final: each is read here, once, by its path.
   ctx.optable = makeOptionTable(opts, featureorder, testmode,
     authoff ? nil : set.flatMap { clone(.map($0)).asMap },
-    allowSet(optionRead(opts, "allow.method")), allowSet(optionRead(opts, "allow.op")),
-    vm(("base", .bool(!(optionRead(given, "base").asString ?? "").isEmpty)),
-      ("variable", clone(ownVariables(given)))))
+    allowSet(optionRead(opts, "allow.method")), allowSet(optionRead(opts, "allow.op")))
 
   return opts
 }
@@ -322,16 +320,6 @@ private func schemeAuth(_ cfgopts: VMap, _ auth: VMap) -> VMap {
     place(out, optionPath("auth." + key), clone(auth.entries[key] ?? .noval))
   }
   return out
-}
-
-
-// The caller's own variables, else the option's own default; never the base URL's.
-private func ownVariables(_ given: VMap) -> Value {
-  let own = optionRead(given, "server.variable")
-  guard isNil(own), let entry = OPTION["server.variable"], entry.active else {
-    return own
-  }
-  return entry.dflt
 }
 
 
@@ -459,7 +447,7 @@ private func authSet(_ ctx: Context, _ cleanctx: Context, _ config: VMap, _ give
 }
 
 // A scheme has what it sends with: every slot's credential, or for a kind
-// that refreshes its token, the token or what refreshes it.
+// that buys its token, the token or what buys one.
 private func schemeMet(_ scheme: VMap, _ value: (Value) -> Bool) -> Bool {
   let slot = gp(scheme, "slot").asMap ?? VMap()
   switch gp(scheme, "kind").asString ?? "" {

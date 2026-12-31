@@ -396,7 +396,8 @@ defmodule ProjectName.BinaryFeatureTest do
 
   @cases (for s <- @found.read, c <- @read_cases, do: {:read, c, s}) ++
            (for s <- @found.write, c <- @write_cases, do: {:write, c, s}) ++
-           (for s <- @found.multipart, do: {:multipart, "a multipart body carries its file part", s})
+           (for s <- @found.multipart, "fs" in @plugins or "stream" in @plugins,
+              do: {:multipart, "a multipart body streams its file part", s})
 
   for line <- ProjectName.BinaryTestSlots.left_out(), do: IO.puts(line)
 
@@ -413,6 +414,9 @@ defmodule ProjectName.BinaryFeatureTest do
     @found.read == [] and @found.write == [] and @found.multipart == [] ->
       @moduletag skip: "this SDK declares no binary slot, only upload sessions"
       ProjectName.BinaryTestSlots.lacking("", "this SDK declares no binary slot, only upload sessions")
+
+    @cases == [] ->
+      @moduletag skip: "this SDK's only file part needs the fs or stream plugin"
 
     true ->
       :ok
@@ -842,17 +846,12 @@ defmodule ProjectName.BinaryFeatureTest do
     sdk = client(base)
 
     src =
-      cond do
-        has("fs") ->
-          path = Path.join(tmpdir(), "part.bin")
-          File.write!(path, content)
-          Binary.path(sdk, path, type: "application/octet-stream")
-
-        has("stream") ->
-          Binary.stream(sdk, [content], name: "part.bin")
-
-        true ->
-          Binary.bytes(content, name: "part.bin")
+      if has("fs") do
+        path = Path.join(tmpdir(), "part.bin")
+        File.write!(path, content)
+        Binary.path(sdk, path, type: "application/octet-stream")
+      else
+        Binary.stream(sdk, [content], name: "part.bin")
       end
 
     ent = ProjectName.Omni.entity(sdk, slot.entity)
@@ -1215,8 +1214,7 @@ defmodule ProjectName.BinaryStoreTest do
                 do: ProjectName.Config.feature_plugins("binary") |> Enum.map(& &1.name),
                 else: []
 
-            %{reads: reads, writes: writes, plugins: plugins,
-              multipart: Enum.filter(ProjectName.BinaryTestSlots.slots(), & &1.multipart)}
+            %{reads: reads, writes: writes, plugins: plugins}
           end).()
 
   @plugins @found.plugins
@@ -1230,12 +1228,8 @@ defmodule ProjectName.BinaryStoreTest do
            (for s <- @found.writes,
                 c <- ["put is conditional, and read back"] ++
                        if("digest" in @plugins, do: ["put with a digest is accepted"], else: []) ++
-                       if("stream" in @plugins,
-                         do: ["put of a stream is read back whole",
-                              "put of a source that reads from the same client is read back whole"], else: []),
-                do: {c, s}) ++
-           (for s <- @found.multipart, "stream" in @plugins,
-                do: {"a file part whose source writes with the same client is stored whole", s})
+                       if("stream" in @plugins, do: ["put of a stream is read back whole"], else: []),
+                do: {c, s})
 
   if @found.reads == [] do
     @moduletag skip: "this SDK declares no binary slot to read"
@@ -1259,9 +1253,8 @@ defmodule ProjectName.BinaryStoreTest do
     assert @found.reads != [], "no slot answers bytes"
   end
 
-  for {title, {name, slot}} <-
-        ProjectName.Omni.titled(@cases, fn {name, slot} -> "#{slot.entity}:#{slot.slot}: #{name}" end) do
-    test title, %{tally: tally} do
+  for {name, slot} <- @cases do
+    test "#{slot.entity}:#{slot.slot}: #{name}", %{tally: tally} do
       Agent.update(tally, &%{&1 | ran: &1.ran + 1})
       run(unquote(name), unquote(Macro.escape(slot)))
       Agent.update(tally, &%{&1 | passed: &1.passed + 1})
@@ -1375,47 +1368,9 @@ defmodule ProjectName.BinaryStoreTest do
     assert BinaryHandle.bytes(h) == "two chunks"
   end
 
-  defp run("put of a source that reads from the same client is read back whole", slot) do
-    {client, h} = storing(slot)
-    {_, _, _, other} = offline(slot.read, client)
-    copied = Stream.map([:held, " more"], &if(&1 == :held, do: apart(fn -> BinaryHandle.bytes(other) end), else: &1))
-    apart(fn -> BinaryHandle.put(h, Binary.stream(client, copied, type: slot.media)) end)
-    assert BinaryHandle.bytes(h) == seed(slot.read) <> " more"
-  end
-
-  defp run("a file part whose source writes with the same client is stored whole", slot) do
-    client =
-      ProjectName.test(
-        ProjectName.Helpers.deep(%{"entity" => %{slot.entity => %{"p1" => Map.new(slot.params, &{&1, "p1"})}}}),
-        ProjectName.Omni.at_path(S.jm(["feature", S.jm(["binary", S.jm(["active", true])])])))
-
-    write = fn chunks ->
-      ent = ProjectName.Omni.entity(client, slot.entity)
-      args = Enum.flat_map(slot.params, &[&1, "p1"]) ++ if(slot.action, do: ["$action", slot.action], else: [])
-      part = Binary.stream(client, chunks, name: "part.bin")
-      apply(S.getprop(ent, "_module"), String.to_atom(slot.op), [ent, S.jm(args ++ [slot.field, part])])
-    end
-
-    copied =
-      Stream.map(["whole ", "part"], fn chunk ->
-        if chunk == "part", do: apart(fn -> write.(["other"]) end)
-        chunk
-      end)
-
-    made = apart(fn -> write.(copied) end)
-    id = S.getprop(S.getprop(made, "_module").data_get(made), "id")
-    test = Enum.find(S.getprop(client, "features"), &(S.getprop(&1, "name") == "test"))
-    assert S.getpath(S.getprop(test, "slots").(), S.jt([slot.entity, id, slot.field, "size"])) == 10
-  end
-
   # ---- helpers ----------------------------------------------------------------
 
   defp seed(slot), do: for(i <- 0..999, into: <<>>, do: <<rem(i * 13 + byte_size(slot.slot), 256)>>)
-
-  # What a call answers in a process of its own, within 20 seconds. A source's
-  # request goes there as a pipe's writer makes it: the lock a request holds
-  # admits its own process again.
-  defp apart(fun), do: Task.await(Task.async(fun), 20_000)
 
   # A test-mode client with the binary feature on, holding record p1 and the
   # slot's seed; another entity on the same client when one is given.
@@ -4053,7 +4008,6 @@ defmodule ProjectName.BinarySessionTest do
     "a 409 moves the append to the offset read after it",
     "an expired session is final, with its status",
     "a token resumes the session in another client",
-    "a token on the server its operations declare resumes there",
     "a token for another entity, or none, is refused",
     "a session on another origin is refused, and its URL is a secret",
     "write: false refuses before any request",
@@ -4163,26 +4117,6 @@ defmodule ProjectName.BinarySessionTest do
     {ent, mod} = entity(sdk, ref)
     mod.create(ent, jmap([{"size", size}]))
     {ent, mod}
-  end
-
-  # A client without a base, on a config of its own whose every operation of
-  # this entity declares the server.
-  defp unbased(ref, server) do
-    sdk = client("", session(2000, [{"attempts", 1}]))
-    root = S.getprop(sdk, "_rootctx")
-
-    declare = fn ops ->
-      ops = S.clone(ops)
-
-      for {_, op} <- ProjectName.Helpers.entries(ops), point <- ProjectName.Helpers.elements(S.getprop(op, "points")),
-          do: S.setprop(point, "servers", S.jt([S.jm(["url", server])]))
-
-      ops
-    end
-
-    config = ProjectName.OriginHarness.changed(S.getprop(root, "config"), ["entity", ref.entity, "op"], declare)
-    S.setprop(root, "config", config)
-    sdk
   end
 
   defp id(ent, mod), do: S.getprop(mod.data_get(ent), "id")
@@ -4451,19 +4385,6 @@ defmodule ProjectName.BinarySessionTest do
     again = omod.resume(other, token)
     omod.send(again, content(6))
     assert kept(plain["match"]["id"]).bytes == content(6)
-  end
-
-  defp run("a token on the server its operations declare resumes there", ref, %{base: base, other: other}) do
-    {ent, mod} = opened(unbased(ref, base), ref)
-    fault(:drop)
-    refused(fn -> mod.send(ent, content(27)) end)
-    token = mod.token(ent)
-    assert String.starts_with?(token["url"], base <> "/"), token["url"]
-    {again, _} = entity(unbased(ref, base), ref)
-    mod.send(mod.resume(again, through_json(token)), content(27))
-    assert stored(ent, mod) == content(27)
-    moved = Map.put(token, "url", other <> "/x")
-    assert refused(fn -> mod.resume(again, moved) end).code == "binary_resume_invalid"
   end
 
   defp run("a token for another entity, or none, is refused", ref, %{base: base}) do

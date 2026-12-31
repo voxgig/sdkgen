@@ -60,8 +60,6 @@ static bool acquire(RatelimitTrack* t, voxgig_value* options, voxgig_value* fetc
 static voxgig_value* ratelimit_fetch(Fetcher* self, Context* ctx, const char* url,
                                      voxgig_value* fetchdef, PNError** err) {
   RatelimitState* st = (RatelimitState*)self->state;
-  // A request to another origin is not the API's to pace.
-  if (NULL != bare_of(ctx, url, fetchdef)) return fetcher_call(st->inner, ctx, url, fetchdef, err);
   if (acquire(st->track, st->options, fetchdef)) {
     *err = context_make_error(ctx, "request_aborted", "request aborted");
     return NULL;

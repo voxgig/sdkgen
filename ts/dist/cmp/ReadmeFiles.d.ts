@@ -1,8 +1,5 @@
-import type { BinarySlot, SlotWay } from '../helpers/opShape';
 type FileMethod = 'bytes' | 'put' | 'info' | 'stream' | 'open' | 'pipe' | 'save' | 'saveInto';
 type ResumeMethod = 'token';
-type LinkMethod = 'link';
-type PluginMethod = ResumeMethod | LinkMethod;
 type SessionMethod = 'send' | 'token' | 'resume';
 type FileMethodDoc = {
     name: string;
@@ -14,10 +11,8 @@ type FileLang = {
     fence: string;
     data: string;
     handle: (slot: string) => string;
-    methods: Record<FileMethod, FileMethodDoc> & Partial<Record<PluginMethod, FileMethodDoc>>;
+    methods: Record<FileMethod, FileMethodDoc> & Partial<Record<ResumeMethod, FileMethodDoc>>;
     control?: string;
-    far?: string;
-    farOptions?: string;
     read?: string;
     write?: string;
     resumeOption?: {
@@ -33,13 +28,11 @@ type FileLang = {
 declare function fileMethods(model: any, target: any): {
     feature: boolean;
     plugins: string[];
-    methods: (FileMethod | PluginMethod)[];
-    links?: SlotWay[];
+    methods: (FileMethod | ResumeMethod)[];
 };
-declare function byLink(slot: BinarySlot, way: SlotWay): boolean;
 declare const ReadmeRefFiles: import("jostraca").Component<any, never, never>;
 declare const ReadmeRefSession: import("jostraca").Component<any, never, never>;
 declare const ReadmeEntityFiles: import("jostraca").Component<any, never, never>;
 declare const ReadmeFeatureFiles: import("jostraca").Component<any, never, never>;
-export type { FileLang, FileMethod, FileMethodDoc, LinkMethod, ResumeMethod, SessionMethod, };
-export { ReadmeRefFiles, ReadmeRefSession, ReadmeEntityFiles, ReadmeFeatureFiles, byLink, fileMethods, };
+export type { FileLang, FileMethod, FileMethodDoc, ResumeMethod, SessionMethod, };
+export { ReadmeRefFiles, ReadmeRefSession, ReadmeEntityFiles, ReadmeFeatureFiles, fileMethods, };

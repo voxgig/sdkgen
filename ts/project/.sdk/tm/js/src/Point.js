@@ -29,7 +29,6 @@ class Point {
     // The operation's declared servers, which the request goes to the first of
     // unless the caller gave a base: origins of the API for this point alone.
     this.servers = getprop(altmap, 'servers')
-    this.links = getprop(altmap, 'links')
   }
 }
 

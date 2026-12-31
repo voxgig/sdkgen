@@ -497,24 +497,20 @@ static voxgig_value* pl_point(const char* kind, const char* style, voxgig_value*
 }
 
 // The path and the query of a request that sends a value in both, or its query.
-static char* pl_url(voxgig_value* id, voxgig_value* val, voxgig_value* point, bool query) {
+static char* pl_asked(voxgig_value* val, voxgig_value* point, bool query) {
   pl_client(v_undef());
   Context* ctx = pl_ctx(v_undef());
   ctx->point = point;
   ctx->spec = spec_new(cmap(4, "base", v_str("http://h"), "path", v_str("/x/{id}"),
-                            "params", cmap(1, "id", id), "query", cmap(1, "q", v_share(val))));
+                            "params", cmap(1, "id", v_share(val)), "query", cmap(1, "q", v_share(val))));
   ctx->result = result_new(v_map());
   PNError* err = NULL;
   char* url = make_url_util(ctx, &err);
   if (NULL != err) return strdup(err->code);
-  const char* part = strchr(url, '?');
-  char* out = strdup(!query ? url + strlen("http://h/x/") : NULL == part ? "" : part + 1);
+  const char* part = query ? strchr(url, '?') : NULL;
+  char* out = strdup(NULL != part ? part + 1 : url + strlen(query ? "" : "http://h/x/"));
   free(url);
   return out;
-}
-
-static char* pl_asked(voxgig_value* val, voxgig_value* point, bool query) {
-  return pl_url(v_share(val), val, point, query);
 }
 
 static void check_asked(const char* json, voxgig_value* point, bool query, const char* want) {
@@ -574,6 +570,9 @@ static void test_under_deep_object_a_list_of_plain_values_in_a_map_is_its_items(
     {"[500,1000]", "q%5Ba%5D=500%2C1000&"},
     {"[\"Brand\",\"a, b\"]", "q%5Ba%5D=Brand%2Ca%2C%20b&"},
     {"[1,null,true]", "q%5Ba%5D=1%2Ctrue&"},
+    {"{\"b\":1}", "q%5Ba%5D=%7B%22b%22%3A1%7D&"},
+    {"[5,{\"b\":1}]", "q%5Ba%5D=%5B5%2C%7B%22b%22%3A1%7D%5D&"},
+    {"[[1],2]", "q%5Ba%5D=%5B%5B1%5D%2C2%5D&"},
     {"null", "q%5Ba%5D=&"},
     {"[]", ""},
     {"[null]", ""},
@@ -583,107 +582,6 @@ static void test_under_deep_object_a_list_of_plain_values_in_a_map_is_its_items(
     snprintf(val, sizeof(val), "{\"a\":%s,\"z\":1}", CASES[i][0]);
     snprintf(want, sizeof(want), "%sq%%5Bz%%5D=1", CASES[i][1]);
     check_asked(val, pl_point("query", "deepObject", NULL), true, want);
-  }
-}
-
-// The body that sends one field under deepObject, malloc'd, or NULL where the
-// SDK has no such encoder.
-static char* pl_body(const char* kind, voxgig_value* val) {
-  pl_client(v_undef());
-  Context* ctx = pl_ctx(v_undef());
-  ctx->op = operation_new(cmap(2, "name", v_str("create"), "input", v_str("data")));
-  voxgig_value* field = cmap(2, "name", v_str("q"), "style", v_str("deepObject"));
-  ctx->point = cmap(2, "transform", cmap(2, "req", v_str("`reqdata`"), "res", v_str("`body`")),
-                    "body", cmap(2, "kind", v_str(kind), "fields", clist(1, field)));
-  ctx->reqdata = cmap(1, "q", val);
-  PNError* err = NULL;
-  voxgig_value* body = prepare_body_util(ctx, &err);
-  if (NULL != err) CHECK_STR_EQ(err->code, "body_codec_missing", "a body under deepObject");
-  return NULL != err ? NULL : strdup(voxgig_as_string(body));
-}
-
-// The pairs as a URL or a form has them, or as the parts between a body's edges, malloc'd.
-static char* pl_pairs(const char* pairs, const char* edge) {
-  size_t cap = strlen(pairs) * 3 + 1024 * (NULL == edge ? 1 : 4);
-  char* out = (char*)calloc(1, cap);
-  char* text = strdup(pairs);
-  size_t n = 0;
-  for (char* at = text; '\0' != *at; n++) {
-    char* end = at + strcspn(at, "&");
-    char* next = '&' == *end ? end + 1 : end;
-    *end = '\0';
-    char* value = at + strcspn(at, "=");
-    *value++ = '\0';
-    size_t len = strlen(out);
-    if (NULL != edge) {
-      snprintf(out + len, cap - len, "%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n",
-               edge, at, value);
-    } else {
-      char* name = voxgig_escurl(v_str(at));
-      char* sent = voxgig_escurl(v_str(value));
-      snprintf(out + len, cap - len, "%s%s=%s", 0 == n ? "" : "&", name, sent);
-      free(name);
-      free(sent);
-    }
-    at = next;
-  }
-  free(text);
-  if (NULL != edge) snprintf(out + strlen(out), cap - strlen(out), "%s--\r\n", edge);
-  return out;
-}
-
-static void test_under_deep_object_a_list_or_a_map_goes_out_in_brackets(void) {
-  // A value, the pairs that a form and a multipart body send for it, and a query's where they differ.
-  static const char* CASES[][3] = {
-    {"\"x y\"", "q=x y", NULL},
-    {"{\"b\":1,\"c d\":\"x y\"}", "q[b]=1&q[c d]=x y", NULL},
-    {"{\"b\":{\"d\":{\"e\":true},\"c\":2}}", "q[b][d][e]=true&q[b][c]=2", NULL},
-    {"[\"x y\",2,false]", "q[]=x y&q[]=2&q[]=false", NULL},
-    {"[{\"b\":\"p\",\"c\":2},{\"b\":\"r\"}]", "q[0][b]=p&q[0][c]=2&q[1][b]=r", NULL},
-    {"[1,{\"b\":2},\"c\"]", "q[0]=1&q[1][b]=2&q[2]=c", NULL},
-    {"[[1,2],[3]]", "q[0][]=1&q[0][]=2&q[1][]=3", NULL},
-    {"{\"b\":[1,\"x y\"]}", "q[b][]=1&q[b][]=x y", "q[b]=1,x y"},
-    {"{\"b\":{\"c\":[1,2]}}", "q[b][c][]=1&q[b][c][]=2", NULL},
-    {"{\"b\":[{\"c\":1,\"d\":[2,3]},4]}", "q[b][0][c]=1&q[b][0][d][]=2&q[b][0][d][]=3&q[b][1]=4", NULL},
-    {"{\"b\":[[1],2]}", "q[b][0][]=1&q[b][1]=2", NULL},
-    {"[null,1]", "q[]=1", NULL},
-    {"[null,{\"b\":1,\"c\":null}]", "q[1][b]=1", NULL},
-    {"{\"b\":null,\"c\":{\"d\":null},\"e\":[null]}", "", "q[b]="},
-    {"{}", "", NULL},
-    {"[]", "", NULL},
-    {"{\"b\":{},\"c\":[],\"d\":[{}]}", "", NULL},
-    {"{\"b\":\"\",\"c\":[\"\"]}", "q[b]=&q[c][]=", "q[b]=&q[c]="},
-    {"{\"b\":2.50,\"c\":[{\"d\":9007199254740993}]}", "q[b]=2.5&q[c][0][d]=9007199254740993", NULL},
-  };
-  for (size_t i = 0; i < sizeof(CASES) / sizeof(CASES[0]); i++) {
-    voxgig_value* val = json_parse(CASES[i][0]);
-    char* query = pl_pairs(NULL == CASES[i][2] ? CASES[i][1] : CASES[i][2], NULL);
-    for (int whole = 0; whole < 2; whole++) {
-      voxgig_value* point = pl_point("query", "deepObject", whole ? v_bool(false) : NULL);
-      char* got = pl_url(v_num(1), val, point, true);
-      CHECK_STR_EQ(got, query, CASES[i][0]);
-      free(got);
-    }
-    free(query);
-
-    char* form = pl_body("form", val);
-    char* pairs = pl_pairs(CASES[i][1], NULL);
-    char* want = voxgig_re_replace("%20", pairs, "+");
-    if (NULL != form) CHECK_STR_EQ(form, want, CASES[i][0]);
-    free(form);
-    free(pairs);
-    free(want);
-
-    char* parts = pl_body("multipart", val);
-    if (NULL != parts) {
-      size_t len = strcspn(parts, "\r");
-      char edge[128];
-      snprintf(edge, sizeof(edge), "%.*s", (int)('\0' == CASES[i][1][0] ? len - 2 : len), parts);
-      want = pl_pairs(CASES[i][1], edge);
-      CHECK_STR_EQ(parts, want, CASES[i][0]);
-      free(want);
-    }
-    free(parts);
   }
 }
 
@@ -1903,7 +1801,6 @@ int main(void) {
   RUN(test_a_list_or_a_map_inside_another_goes_out_as_its_json_text);
   RUN(test_a_list_or_a_map_inside_another_goes_out_so_under_each_style_of_a_query);
   RUN(test_under_deep_object_a_list_of_plain_values_in_a_map_is_its_items);
-  RUN(test_under_deep_object_a_list_or_a_map_goes_out_in_brackets);
   RUN(test_prepare_headers_a_header_goes_out_as_text_whatever_the_call_gives);
   RUN(test_a_number_goes_out_as_javascript_writes_it);
   RUN(test_done_cleaned_explain_keeps_the_body_size_never_a_sensitive_field);

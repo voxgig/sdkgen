@@ -1,5 +1,5 @@
 const {
-  answeredFile, bodyFailure, capabilityForms, contentCoding, contentRange, numericOption,
+  answeredFile, bodyFailure, contentCoding, contentRange, numericOption,
 } = require('../../../../utility/TransferUtility')
 const { featurePath } = require('../../../../utility/OptionUtility')
 
@@ -9,8 +9,7 @@ const ATTEMPTS = 5
 // Failures another attempt cannot mend.
 const FINAL = ['binary_truncated', 'binary_too_large', 'binary_digest_mismatch',
   'binary_type_unexpected', 'binary_changed', 'binary_range_ignored', 'binary_resume_invalid',
-  'binary_path_refused', 'binary_exists', 'request_aborted', 'request_status',
-  'binary_link_refused', 'binary_link_missing', 'binary_link_expired', 'binary_link_failed']
+  'binary_path_refused', 'binary_exists', 'request_aborted']
 
 
 // Only a strong validator names one version of a file.
@@ -44,25 +43,6 @@ function invalid(ctx, why) {
 }
 
 
-// A link signed anew names its file by another query. The token an error
-// carries holds the masked text of its URL.
-function sameLink(ctx, held, url) {
-  if (null == held || null == url) {
-    return held === url || (null == held && null == url)
-  }
-  if (held === url || held === ctx.utility.clean(ctx, url)) {
-    return true
-  }
-  try {
-    const [a, b] = [new URL(held), new URL(url)]
-    return a.origin === b.origin && a.pathname === b.pathname
-  }
-  catch (_e) {
-    return false
-  }
-}
-
-
 // A token the caller kept, checked against the call that would use it.
 function check(ctx, token, call) {
   if (null == token || 'object' !== typeof token || 'resume' !== token.binary$) {
@@ -75,9 +55,6 @@ function check(ctx, token, call) {
   const matches = [call.match || {}, ctx.utility.clean(ctx, call.match || {})].map(sorted)
   if (!matches.includes(sorted(token.match || {}))) {
     throw invalid(ctx, 'it is for another record')
-  }
-  if (!sameLink(ctx, token.url, call.url)) {
-    throw invalid(ctx, 'it is for a file at another link')
   }
   if (!strong(token.etag)) {
     throw invalid(ctx, 'it holds no strong validator')
@@ -112,7 +89,6 @@ async function receive(feature, env, ctx, response,
   const hasher = (digest) => null == digest ? undefined :
     feature._plugins.digest?.hasher(digest.algorithm)
   const shorts = new WeakSet()
-  const owner = transfer.owner ?? ctx.entity
 
   let res = response
   let etag = env.headerValue(res.headers, 'etag').trim()
@@ -131,19 +107,15 @@ async function receive(feature, env, ctx, response,
     if (keep) {
       await out.keep()
       const token = {
-        binary$: 'resume', entity: owner?.name, match: JSON.parse(JSON.stringify(ctx.match || {})),
+        binary$: 'resume', entity: ctx.entity?.name, match: JSON.parse(JSON.stringify(ctx.match || {})),
         slot: transfer.slot, part: out.part, offset, size: total, etag, sha256: out.sha256(),
-        ...(null == owner?._url ? {} : { url: owner._url }),
       }
-      if (null != token.url) {
-        capabilityForms(ctx, new URL(token.url)).forEach((form) => ctx.utility.cleanAdd(ctx, form))
-      }
-      feature._keepToken(owner, transfer.slot, token)
+      feature._keepToken(ctx.entity, transfer.slot, token)
       err.resume = JSON.parse(JSON.stringify(token))
     }
     else {
       await out.abort()
-      feature._dropToken(owner, transfer.slot, out.part)
+      feature._dropToken(ctx.entity, transfer.slot, out.part)
     }
     throw err
   }
@@ -174,7 +146,7 @@ async function receive(feature, env, ctx, response,
     if (null != continues(env, res, from.offset, from.size, from.etag)) {
       offset = from.offset
       total = from.size
-      digest = true === expect.coded ? undefined : transfer.digest ??
+      digest = true === expect.coded ? undefined :
         env.offeredDigest(env.headerValue(res.headers, 'repr-digest'))
       if (true === digest?.invalid) {
         await fail(ctx.error('binary_digest_mismatch', 'The server\'s ' + digest.algorithm +
@@ -264,18 +236,8 @@ async function receive(feature, env, ctx, response,
   const resumable = (err) => null != err && (shorts.has(err) || !FINAL.includes(err?.code)) &&
     true !== ctx.ctrl?.signal?.aborted
 
-  // The rest of the file asked again, from what is verified so far: by its
-  // link where it has one.
+  // The rest of the file asked again, from what is verified so far.
   const again = async () => {
-    const range = 'bytes=' + offset + '-' + (null == total ? '' : String(total - 1))
-    if ('function' === typeof transfer.again) {
-      try {
-        return await transfer.again(ctx, { range, 'if-range': etag })
-      }
-      catch (err) {
-        return err
-      }
-    }
     const def = ctx.utility.makeFetchDef(ctx)
     if (def instanceof Error) {
       return def
@@ -286,7 +248,7 @@ async function receive(feature, env, ctx, response,
         headers[name] = value
       }
     }
-    headers.range = range
+    headers.range = 'bytes=' + offset + '-' + (null == total ? '' : String(total - 1))
     headers['if-range'] = etag
     def.headers = headers
     try {
@@ -297,7 +259,7 @@ async function receive(feature, env, ctx, response,
     }
   }
 
-  let attempt = (transfer.attempt || 0) + 1
+  let attempt = 1
   transfer.attempt = attempt
   for (let failure = await drain(); null != failure; failure = await drain()) {
     if (!resumable(failure) || 0 === offset || !strong(etag) || attempts <= attempt) {
@@ -305,9 +267,9 @@ async function receive(feature, env, ctx, response,
     }
 
     for (; ;) {
-      transfer.attempt = attempt + 1
+      attempt++
+      transfer.attempt = attempt
       const next = await again()
-      attempt = transfer.attempt
       if (null == next || next instanceof Error) {
         if (attempts <= attempt || (null != next && !resumable(next))) {
           await fail(next ?? failure)
@@ -326,7 +288,7 @@ async function receive(feature, env, ctx, response,
         total = end
         transfer.total = total
         try {
-          answeredFile(ctx, next.headers, false !== opts.identity, transfer.media)
+          answeredFile(ctx, next.headers, false !== opts.identity)
         }
         catch (err) {
           await fail(err)
@@ -366,7 +328,7 @@ async function receive(feature, env, ctx, response,
           // are still let go.
           await env.cancelBody(res)
           await out.abort()
-          feature._dropToken(owner, transfer.slot, out.part)
+          feature._dropToken(ctx.entity, transfer.slot, out.part)
           throw err
         }
         expect = ex
@@ -408,7 +370,7 @@ async function receive(feature, env, ctx, response,
     await out.abort()
     throw err
   }
-  feature._dropToken(owner, transfer.slot, out.part)
+  feature._dropToken(ctx.entity, transfer.slot, out.part)
 }
 
 

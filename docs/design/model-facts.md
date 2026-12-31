@@ -111,8 +111,6 @@ read it; none of them computes it.
   - `main.kit.fact.sharedOps` (WP31): whether every active entity has the
     same operations, so that one entity interface describes them all; false
     when no entity is active.
-  - `main.kit.fact.deepObject`: whether an active call declares that style, for
-    an argument of its `query` or a `field` of its form or multipart body.
   - `main.kit.fact.diagram`: what the root README's entity diagram draws,
     from the links and areas of the active entities: `form`, `boxes`,
     `links`, `rows`, `areas`, `arearows`, `also`, `drawn` and `total`

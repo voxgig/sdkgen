@@ -42,11 +42,11 @@
 // construction.
 //
 // EXCHANGE: some APIs will not take a long-lived credential at all. What
-// the chain resolves is then a REFRESH token, which refreshes a short-lived
+// the chain resolves is then a REFRESH token, which buys a short-lived
 // ACCESS token from a token endpoint (`exchange.path`, relative to
 // options.base); the access token is what every request carries, and when
 // a response status in `exchange.statuses` (401) says it is spent the
-// wrapper refreshes it and retries the same request once. Test mode refreshes
+// wrapper buys another and retries the same request once. Test mode buys
 // nothing and answers with a deterministic fake token.
 //
 // THE EXCHANGE'S TRANSPORT OF LAST RESORT. The SDK's own default_http_fetch
@@ -70,7 +70,7 @@
 //
 // THREADING: the zig SDK is single-threaded by construction (one process
 // arena, one Utility mutated in place by every wrapping feature), so go's
-// mutex/channel machinery for shared in-flight resolutions and refreshes
+// mutex/channel machinery for shared in-flight resolutions and purchases
 // collapses to plain fields here, as it does in rust.
 //
 // Every refusal this feature raises carries the error code `secrets`, so a
@@ -85,7 +85,6 @@ const utility = @import("../core/utility.zig");
 const sup = @import("support.zig");
 const transfer = @import("../core/transfer.zig");
 const option = @import("../utility/option.zig");
-const origin = @import("../utility/origin.zig");
 
 // NAMED BUILD MODULES, not paths: the vendored trees under feature/secrets/
 // are the roots of the `sekreto` and `sekretoplugins` modules build.zig
@@ -143,14 +142,14 @@ const Named = struct {
 /// so the wrapper's closure context and the feature share it.
 pub const State = struct {
     /// The root context this feature was initialised against: its `client`
-    /// carries the mode (test mode refreshes nothing) and its option table holds
+    /// carries the mode (test mode buys nothing) and its option table holds
     /// the resolved options, READ-ONLY here - see the header note.
     rootctx: ?*Context = null,
 
     /// What prepare_auth places: the config declares auth only where it
     /// places a credential, and the client's set gives each scheme's kind and
-    /// placement, with auth on or off. A refreshed token goes to the scheme that
-    /// refreshes its token, else to the set's first that sends a credential.
+    /// placement, with auth on or off. A bought token goes to the scheme that
+    /// buys one, else to the set's first that sends a credential.
     declared: bool = false,
     set: Value = .{ .null = {} },
     target: Value = .{ .null = {} },
@@ -180,14 +179,12 @@ pub const State = struct {
     /// The RESOLVED credential, injected into each request at the transport
     /// seam - never written into the shared options map.
     cred: []const u8 = "",
-    /// The refresh token the chain gave last, and the one the next refresh
-    /// sends.
-    stored: []const u8 = "",
+    /// The refresh token the chain resolved, when exchanging.
     refresh: []const u8 = "",
     /// The client's own id and secret, under the client-credentials grant.
     clientid: []const u8 = "",
     clientsecret: []const u8 = "",
-    /// When the token refreshed is to be renewed, in milliseconds.
+    /// When the token bought is to be renewed, in milliseconds.
     renewat: ?i64 = null,
 
     /// A settled SUCCESSFUL resolution. Kept only while caching is on
@@ -345,7 +342,7 @@ pub const SecretsFeature = struct {
         st.refreshname = if (refreshid) |id| (if (st.lone and 0 < named.len) named else id) else st.secretname;
         st.cache = sup.fopt_bool(options, "cache", true);
 
-        // A set with no scheme to place a refreshed token refreshes none.
+        // A set with no scheme to place a bought token buys none.
         const xopts = sup.fopt_map(options, "exchange");
         if (target != null and sup.fopt_bool(xopts, "active", false)) {
             var statuses: std.ArrayList(i64) = .empty;
@@ -371,8 +368,8 @@ pub const SecretsFeature = struct {
         const alloc = h.A();
 
         // What the caller set, when set, is the first store in the chain.
-        // A scheme that refreshes its token is asked for that token alone, and
-        // with the exchange on, the chain holds what refreshes it instead: the
+        // A scheme that buys its token is asked for that token alone, and
+        // with the exchange on, the chain holds what buys it instead: the
         // client's own id and secret, or a refresh token. The token option
         // then means an access token the caller already holds, spent first
         // (see hold).
@@ -397,9 +394,9 @@ pub const SecretsFeature = struct {
             }
         }
 
-        // The exchange reads the records of the scheme it refreshes for, where the
+        // The exchange reads the records of the scheme it buys for, where the
         // set has one, else the feature's own options.
-        const slot = refresher_slot(st);
+        const slot = buyer_slot(st);
         if (st.exchange) |*x| {
             if (x.client) {
                 const id = h.get_str(slot, "id");
@@ -516,8 +513,8 @@ fn name_of(st: *State, named: []const u8, scheme: Value, id: []const u8) []const
     return if (st.lone and 0 < named.len and std.mem.eql(u8, own, id)) named else id;
 }
 
-// The slots of the scheme the exchange refreshes for, where the set has one.
-fn refresher_slot(st: *State) Value {
+// The slots of the scheme the exchange buys for, where the set has one.
+fn buyer_slot(st: *State) Value {
     if (!std.mem.eql(u8, h.get_str(st.target, "feature") orelse "", "secrets")) return h.vnull();
     return h.getp(st.target, "slot");
 }
@@ -726,8 +723,6 @@ fn wrapCall(p: *anyopaque, ctx: *Context, url: []const u8, fetchdef: Value) E!Va
 }
 
 fn transport(st: *State, ctx: *Context, url: []const u8, fetchdef: Value, inner: Fetcher) E!Value {
-    if (null != origin.bare_of(ctx, url, fetchdef)) return inner.invoke(ctx, url, fetchdef);
-
     // Fail-closed, at the ONE seam every wire path crosses. Entity ops,
     // direct(), graphql() and the exchange retries all come through here,
     // so resolving HERE is what gives the raw paths - which run no feature
@@ -739,7 +734,7 @@ fn transport(st: *State, ctx: *Context, url: []const u8, fetchdef: Value, inner:
     const own = utility.own_names(ctx);
     const owned = owns(st, st.target, own);
     // A call that passes the client's one credential itself needs nothing
-    // resolved or refreshed for it.
+    // resolved or bought for it.
     if (st.lone and owned) {
         utility.register_query(st.rootctx orelse ctx, url, h.vnull());
         return inner.invoke(ctx, url, fetchdef);
@@ -857,18 +852,15 @@ fn resolve_once(st: *State, ctx: *Context) E!bool {
         return hit;
     }
 
-    // Exchanging: the chain resolves the REFRESH token. A miss is not fatal:
-    // an explicit credential may hold a usable access token. A chain that
-    // answers as before leaves the token an exchange gave in place of it.
+    // Exchanging: what the chain resolved is the REFRESH token, kept for
+    // every later purchase. A miss is not fatal here - an explicit credential
+    // may already hold a usable access token, and the API is what gets to
+    // say whether it does.
     var found = try lookup(st, ctx, s, st.refreshname);
     if (found == null and 0 < st.secretname.len and !std.mem.eql(u8, st.secretname, st.refreshname)) {
         found = try lookup(st, ctx, s, st.secretname);
     }
-    const stored = found orelse "";
-    if (!std.mem.eql(u8, stored, st.stored)) {
-        st.stored = stored;
-        st.refresh = stored;
-    }
+    st.refresh = found orelse "";
 
     try hold(st, ctx);
     return hit;
@@ -905,26 +897,26 @@ fn hold(st: *State, ctx: *Context) E!void {
     }
     if (0 != st.cred.len) {
         // A starting access token was supplied. Spend it: if it is stale
-        // the API answers with an expiry status and the wrapper refreshes
-        // it, which is the same path expiry takes anyway.
+        // the API answers with an expiry status and the wrapper buys
+        // another, which is the same path expiry takes anyway.
         return;
     }
 
-    _ = try refreshNow(st, ctx);
+    _ = try buy(st, ctx);
 }
 
-// Replaces a token past the life its refresh stated. A failed refresh
-// leaves the token held for the API to judge, as a failed refresh on a
+// Replaces a token past the life its purchase stated. A failed purchase
+// leaves the token held for the API to judge, as a failed purchase on a
 // refusal does.
 fn renew(st: *State, ctx: *Context) void {
     const at = st.renewat orelse return;
     if (h.now_ms() < at) return;
-    if (refreshNow(st, ctx)) |_| {} else |_| {
+    if (buy(st, ctx)) |_| {} else |_| {
         _ = ctx.take_err();
     }
 }
 
-// Refresh the token and try the request again when the API says the current one
+// Buy a token and try the request again when the API says the current one
 // is spent.
 //
 // The retry re-places the credential, in the fetchdef's headers or the URL
@@ -950,7 +942,7 @@ fn with_refresh(st: *State, ctx: *Context, url: []const u8, fetchdef: Value, inn
 
         if (attempt >= max or !spent(st, res)) return res;
 
-        // A token another request already refreshed is used before refreshing: a
+        // A token another request already bought is spent before buying: a
         // second exchange for a token that is already fresh is wasted, and
         // on a provider that invalidates the previous credential on
         // issuance it breaks the first request's own retry.
@@ -958,8 +950,8 @@ fn with_refresh(st: *State, ctx: *Context, url: []const u8, fetchdef: Value, inn
         const token: []const u8 = if (0 != current.len and !std.mem.eql(u8, current, used))
             current
         else
-            refreshNow(st, ctx) catch {
-                // The refresh failed: answer with the API's own refusal
+            buy(st, ctx) catch {
+                // The purchase failed: answer with the API's own refusal
                 // rather than this one. The caller asked for data, and the
                 // refusal is the more useful of the two - the exchange error
                 // is a symptom. The parked error must not outlive this
@@ -1098,13 +1090,13 @@ fn is_live(st: *State) bool {
     return std.mem.eql(u8, client.mode, "live");
 }
 
-// Refresh an access token with the refresh token. The slot is a plain field
-// (single-threaded SDK): the next expiry refreshes the token rather than
+// Buy an access token with the refresh token. The slot is a plain field
+// (single-threaded SDK): the next expiry buys a fresh token rather than
 // replaying this result.
-fn refreshNow(st: *State, ctx: *Context) E![]const u8 {
+fn buy(st: *State, ctx: *Context) E![]const u8 {
     const x = st.exchange orelse return ctx.fail(ERRCODE, "secrets: no exchange configured");
 
-    // TEST MODE REFRESHES NOTHING. The test feature replaces the transport so
+    // TEST MODE BUYS NOTHING. The test feature replaces the transport so
     // no request leaves the process; an exchange here would be the one
     // HTTP call it could not stop, and it would need a live token endpoint
     // for a suite whose whole point is not needing one. A deterministic,
@@ -1116,10 +1108,8 @@ fn refreshNow(st: *State, ctx: *Context) E![]const u8 {
         return token;
     }
 
-    const refresh = st.refresh;
-
     // Each named by the option the caller sets it with.
-    const slot = refresher_slot(st);
+    const slot = buyer_slot(st);
     if (x.client) {
         const held = [_][3][]const u8{
             .{ st.clientid, st.clientnames[0], record_path(h.get_str(slot, "id"), "exchange.clientid") },
@@ -1134,7 +1124,7 @@ fn refreshNow(st: *State, ctx: *Context) E![]const u8 {
                 ) catch "secrets: no client credentials");
             }
         }
-    } else if (0 == refresh.len) {
+    } else if (0 == st.refresh.len) {
         const also = 0 < st.secretname.len and !std.mem.eql(u8, st.secretname, st.refreshname);
         return ctx.fail(ERRCODE, std.fmt.allocPrint(
             h.A(),
@@ -1157,7 +1147,7 @@ fn refreshNow(st: *State, ctx: *Context) E![]const u8 {
     // The body is SERIALISED, never concatenated: a refresh token (or a
     // configured request-field name) carrying a quote, backslash or newline
     // must arrive as that literal value, not as malformed JSON.
-    const body = if (x.client) grantbody(x) else h.jsonify_compact(h.jo(&.{.{ x.request, h.vstr(refresh) }}));
+    const body = if (x.client) grantbody(x) else h.jsonify_compact(h.jo(&.{.{ x.request, h.vstr(st.refresh) }}));
 
     const headers: []const std.http.Header = if (x.client) h.A().dupe(std.http.Header, &.{
         .{ .name = "content-type", .value = "application/x-www-form-urlencoded" },
@@ -1207,13 +1197,6 @@ fn refreshNow(st: *State, ctx: *Context) E![]const u8 {
 
     ctx.util().clean_add(ctx, token);
 
-    // The endpoint may refuse the token sent from now on, or revoke both.
-    const next = if (x.client) null else reissued(x, payload);
-    if (next) |one| {
-        ctx.util().clean_add(ctx, one);
-        if (std.mem.eql(u8, refresh, st.refresh)) st.refresh = one;
-    }
-
     st.renewat = expiry(h.getp(payload, "expires_in"));
 
     st.cred = token;
@@ -1259,7 +1242,7 @@ fn form_part(value: []const u8) []const u8 {
 }
 
 // Renewed a minute early, as sekreto renews its own tokens, and never within
-// a second of the refresh. A response without expires_in sets no expiry.
+// a second of the purchase. A response without expires_in sets no expiry.
 fn expiry(expires: Value) ?i64 {
     const seconds: f64 = switch (expires) {
         .integer => |n| @floatFromInt(n),
@@ -1290,8 +1273,6 @@ fn send(ctx: *Context, sysfetch: Value, url: []const u8, method: []const u8, hea
                 .{ "headers", given },
                 .{ "body", h.vstr(body) },
                 .{ "redirect", h.vstr("manual") },
-                // Its own bound, in milliseconds: the timeout feature's wrapper is above it.
-                .{ "timeout", h.vnum(30000) },
             }),
         }));
         if (h.get_str(res, "__err__")) |message| return ctx.fail(ERRCODE, message);
@@ -1327,20 +1308,6 @@ fn moved(url: []const u8, at: []const u8, res: Value) ?[]const u8 {
     return std.fmt.allocPrint(h.A(), "{f}", .{next}) catch null;
 }
 
-// The refresh token an answer gives in place of the one sent, by the name that
-// one had, else `refresh_token`. An exchange can also send a key or a password,
-// which it is asked with again whatever the answer holds. A copy, since the
-// answer is the transport's.
-fn reissued(x: Exchange, payload: Value) ?[]const u8 {
-    if (std.ascii.indexOfIgnoreCase(x.request, "refresh") == null) return null;
-    for ([_][]const u8{ x.request, "refresh_token" }) |name| {
-        if (std.mem.eql(u8, name, x.response)) continue;
-        const value = h.get_str(payload, name) orelse continue;
-        if (0 < value.len) return h.A().dupe(u8, value) catch value;
-    }
-    return null;
-}
-
 fn port_of(uri: std.Uri) ?u16 {
     if (uri.port) |port| return port;
     if (std.ascii.eqlIgnoreCase(uri.scheme, "https")) return 443;
@@ -1353,7 +1320,7 @@ fn port_of(uri: std.Uri) ?u16 {
 // by the generated feature/secrets/plugins.zig), answering in the shape the
 // system.fetch seam promises ("status" + "json"). It exists so an exchange
 // works with ordinary SDK options - requiring a custom transport for the
-// COMMON case would reject every live token refresh before a request was
+// COMMON case would reject every live token purchase before a request was
 // made. It does NOT go through sekreto's checkaddr: a plaintext loopback
 // token endpoint is the caller's business, exactly as it is for go's
 // net/http path.

@@ -49,7 +49,7 @@ pressure from both ends.
 
 From the apidef end: a spec describes things that are not resources. The
 case that forced this was the **access-token exchange** — a
-`POST /auth/token` that refreshes a short-lived credential with a long-lived
+`POST /auth/token` that buys a short-lived credential with a long-lived
 one. It is a path with a method and a response schema, so every
 inference apidef makes says "entity", and sdkgen dutifully generated a
 `Token` entity with a `create` operation in all 22 target languages: a
@@ -270,7 +270,7 @@ err)`. That is the right advice, and it printed the key.
    of any option key whose name is sensitive too, all from the raw input
    and before validation; `prepareAuth` registers the Basic wire form it
    composes; the `secrets`
-   feature registers every value it resolves and every token it refreshes; the
+   feature registers every value it resolves and every token it buys; the
    `proxy` feature registers the userinfo of its URL. Each value is stored
    with its base64, percent-encoded and JSON-escaped forms, so a plain
    substring replacement catches it however it travels.

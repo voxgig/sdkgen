@@ -10,7 +10,6 @@
 
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
-using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -740,7 +739,7 @@ public static class TestRunner
             .Select(kv => Convert.ToString(kv.Value, CultureInfo.InvariantCulture) ?? "").ToList();
     }
 
-    // A set's options, scheme by scheme; of a scheme that refreshes its token, the token.
+    // A set's options, scheme by scheme; of a scheme that buys its token, the token.
     public static List<string> SetIds(object? set)
     {
         var ids = new List<string>();
@@ -1314,10 +1313,10 @@ public static class TestRunner
     public static readonly string[] Placing = { "apikey", "bearer", "basic" };
     public static readonly string[] Raw = { "apikey", "bearer" };
 
-    // Why a test of where the credential goes skips: no scheme places one alone where
-    // the client signs or sends several, or each encodes the key a raw case sends as given.
-    public const string Unkeyed = "a client of these options signs or sends several credentials, and this SDK declares" +
-        " no scheme placing one alone where its primary does";
+    // Why a test of where the credential goes skips: no scheme places one where
+    // the client signs, or each that does encodes the key a raw case sends as given.
+    public const string Unkeyed = "a client of these options signs, and this SDK declares" +
+        " no scheme placing a credential where its primary does";
     public const string Unraw = "this SDK declares no scheme sending a key as given where its primary" +
         " places one";
 
@@ -1388,132 +1387,5 @@ public static class TestRunner
         feature["hmac"] = hmac;
         given["feature"] = feature;
         return given;
-    }
-
-    private sealed record Endpoint(string Entity, string Op, Dictionary<string, object?> Point);
-
-    private static List<Dictionary<string, object?>> Maps(object? list) =>
-        (list as List<object?> ?? new List<object?>()).OfType<Dictionary<string, object?>>().ToList();
-
-    // Every endpoint of these operations, entity by entity.
-    private static List<Endpoint> Endpoints(params string[] opnames)
-    {
-        var entities = SdkConfig.SharedConfig().GetValueOrDefault("entity") as Dictionary<string, object?>
-            ?? new Dictionary<string, object?>();
-        return entities.OrderBy(entity => entity.Key, StringComparer.Ordinal)
-            .SelectMany(entity => opnames.SelectMany(op => Maps(SdkOption.Walk(entity.Value, "op." + op + ".points"))
-                .Select(point => new Endpoint(entity.Key, op, point))))
-            .ToList();
-    }
-
-    // What this SDK can be asked: its lists and loads, or its writes where it
-    // declares neither.
-    private static List<Endpoint> Askable()
-    {
-        var reads = Endpoints("list", "load");
-        return 0 < reads.Count ? reads : Endpoints("remove", "update", "patch", "create");
-    }
-
-    public static bool HasCalls() => 0 < Askable().Count;
-
-    // Why a test that calls an operation skips.
-    public const string Uncalled = "this SDK declares no operation to call";
-
-    // What a call has to give an endpoint: each argument it requires, by its
-    // type, any other name that chooses the endpoint but one the client sends,
-    // and its action.
-    public static Dictionary<string, object?> NeededArgs(Dictionary<string, object?> point)
-    {
-        var routed = new[] { "query", "header", "cookie" }
-            .SelectMany(kind => Maps(SdkOption.Walk(point, "args." + kind))).ToList();
-        var needed = new Dictionary<string, object?>();
-        var exist = SdkOption.Walk(point, "select.exist") as List<object?> ?? new List<object?>();
-        foreach (var name in exist.OfType<string>())
-        {
-            if (!routed.Any(arg => name.Equals(arg.GetValueOrDefault("name"))))
-            {
-                needed[name] = "x01";
-            }
-        }
-        foreach (var arg in Maps(SdkOption.Walk(point, "args.params")).Concat(routed))
-        {
-            if (arg.GetValueOrDefault("reqd") is true && arg.GetValueOrDefault("name") is string name)
-            {
-                needed[name] = Sample(arg.GetValueOrDefault("type"));
-            }
-        }
-        var action = SdkOption.Walk(point, "select.$action");
-        if (null != action)
-        {
-            needed["$action"] = action;
-        }
-        return needed;
-    }
-
-    private static object Sample(object? type)
-    {
-        switch (Regex.Replace(type as string ?? "", "[^A-Z]", ""))
-        {
-            case "INTEGER":
-            case "NUMBER":
-                return 1L;
-            case "BOOLEAN":
-                return true;
-            default:
-                return "x01";
-        }
-    }
-
-    // The calls of a client that can reach the API, each to be run with what
-    // its endpoint needs. An operation the config declares and no accessor
-    // answers is an error.
-    public static List<Action> Calls(ProjectNameSDK client)
-    {
-        var found = new Dictionary<string, MethodInfo>();
-        foreach (var accessor in typeof(ProjectNameSDK).GetMethods(BindingFlags.Public | BindingFlags.Instance))
-        {
-            if (typeof(ProjectNameEntityBase).IsAssignableFrom(accessor.ReturnType)
-                && 1 == accessor.GetParameters().Length)
-            {
-                found[Open(client, accessor).GetName()] = accessor;
-            }
-        }
-        var calls = new List<Action>();
-        foreach (var one in Askable())
-        {
-            if (!found.TryGetValue(one.Entity, out var accessor))
-            {
-                throw new InvalidOperationException(
-                    "no accessor of this client answers " + one.Entity + "." + one.Op);
-            }
-            calls.Add(() => Run(Open(client, accessor), one.Op, NeededArgs(one.Point)));
-        }
-        return calls;
-    }
-
-    private static ProjectNameEntityBase Open(ProjectNameSDK client, MethodInfo accessor) =>
-        (ProjectNameEntityBase)accessor.Invoke(client, new object?[] { null })!;
-
-    private static object? Run(ProjectNameEntityBase ent, string op, Dictionary<string, object?> args) => op switch
-    {
-        "list" => ent.List(args),
-        "load" => ent.Load(args),
-        "remove" => ent.Remove(args),
-        "update" => ent.Update(args),
-        "patch" => ent.Patch(args),
-        _ => ent.Create(args),
-    };
-}
-
-// A test that calls an operation. xunit 2 skips a test only by the attribute
-// it reads when it finds the test, so whether there is one is decided there.
-public sealed class CallingFactAttribute : FactAttribute
-{
-    public CallingFactAttribute()
-    {
-        if (!TestRunner.HasCalls())
-        {
-            Skip = TestRunner.Uncalled;
-        }
     }
 }

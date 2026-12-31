@@ -100,20 +100,6 @@ fn present(ctx: &Rc<Context>, reqselector: &Value, selector: &Value, point: &Val
         })
 }
 
-// Whether the call gives what another point asks for beyond all this one does.
-fn outdone(ctx: &Rc<Context>, reqselector: &Value, point: &Value) -> bool {
-    let given = |name: &Value| {
-        matches!(name, Value::Str(key) if present(ctx, reqselector, &Value::Noval, point, key))
-    };
-    match getp(&getp(point, "select"), "unless") {
-        Value::List(others) => others
-            .borrow()
-            .iter()
-            .any(|names| matches!(names, Value::List(names) if names.borrow().iter().all(given))),
-        _ => false,
-    }
-}
-
 // How many of a point's path parameters the call's own argument names, under
 // the parameter's name or the point's alias for it.
 fn named(reqselector: &Value, point: &Value) -> usize {
@@ -222,7 +208,7 @@ fn select_point(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
                 }
             }
 
-            if found && !outdone(ctx, &reqselector, &cand) {
+            if found {
                 let score = named(&reqselector, &cand);
                 if best < Some(score) {
                     point = cand;

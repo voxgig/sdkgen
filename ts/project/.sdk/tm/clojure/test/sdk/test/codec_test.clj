@@ -27,37 +27,20 @@
 
 (defn- entries [node] (if (vs/ismap node) (sort-by key (into {} node)) []))
 
-(declare session? slot-of slot? transfer-header)
+(declare session? slot? transfer-header)
 
 (defn- points-of [op] (let [p (vs/getprop op "points")] (if (vs/islist p) (vec p) [])))
 
-(defn- label-of [ename opname point]
-  (let [action (vs/getprop (vs/getprop point "select") "$action")]
-    (str ename "." opname (when action (str ":" action)))))
-
-(defn- coded? [side] (contains? #{"form" "multipart" "raw"} (vs/getprop side "kind")))
-
-;; Every endpoint whose body or answer is no JSON, and whether the suite drives it: it
-;; sends the body of a write and reads the answer of a load.
-(defn- coded []
-  (vec (for [[ename ent] (entries (vs/getprop (config/shared-config) "entity"))
-             [opname op] (entries (vs/getprop ent "op"))
-             point (points-of op)
-             :let [sends (coded? (vs/getprop point "body"))
-                   answers (coded? (vs/getprop point "response"))]
-             :when (or sends answers)]
-         {:label (label-of ename opname point)
-          :driven (boolean (or (and sends (WRITES opname)) (and answers (= "load" opname))))})))
-
-;; The label of each endpoint left out with a line that names it.
+;; A line for each endpoint left out.
 (defn- left-out []
   (vec (for [[ename ent] (entries (vs/getprop (config/shared-config) "entity"))
              [opname op] (entries (vs/getprop ent "op"))
              point (points-of op)
              :let [wire (transfer-header op point)
-                   label (label-of ename opname point)]
-             :when (and wire (or (coded? (vs/getprop point "body")) (coded? (vs/getprop point "response"))))]
-         {:label label :line (str "codec: " label " left out, its endpoint requires " wire)})))
+                   action (vs/getprop (vs/getprop point "select") "$action")]
+             :when (and wire (or (#{"form" "multipart" "raw"} (vs/getprop (vs/getprop point "body") "kind"))
+                                 (= "raw" (vs/getprop (vs/getprop point "response") "kind"))))]
+         (str "codec: " ename "." opname (when action (str ":" action)) " left out, its endpoint requires " wire))))
 
 ;; Each case: {:label :kind :entity :op :point}. A raw body of bytes that is
 ;; no slot's write is the operation's own, :rawbody.
@@ -78,7 +61,7 @@
          (let [kind (if (and (= :rawsend kind) (true? (vs/getprop (vs/getprop point "body") "binary"))
                              (not (slot? ename "write" opname action)))
                       :rawbody kind)]
-           {:label (str (label-of ename opname point) " " (name kind))
+           {:label (str ename "." opname (when action (str ":" action)) " " (name kind))
             :kind kind :entity ename :op opname :action action :point point}))))
 
 ;; The test feature's byte store, offline: each slot that answers bytes, each
@@ -102,12 +85,12 @@
                     {:label (str ename "." opname ": slot \"" (slot p) "\" round-trips offline") :kind :store-write
                      :entity ename :op opname :action (vs/getprop (vs/getprop p "select") "$action") :point p
                      :read (some #(when (and (bin? (vs/getprop % "response")) (= (slot p) (slot %))) %) (pts ent "load"))})
-                  ;; A raw binary body that is no slot is the operation's own: in test
-                  ;; mode it answers as declared, a record or text, and no bytes are kept.
+                  ;; A raw binary body that is no slot is the operation's own: in
+                  ;; test mode the operation answers its record, and no bytes are kept.
                   (for [opname ["create" "update" "patch"] :when (not (session? ename))
                         p (pts ent opname)
                         :let [action (vs/getprop (vs/getprop p "select") "$action")]
-                        :when (and (bin? (vs/getprop p "body")) (nil? (slot-of ename action)))]
+                        :when (and (bin? (vs/getprop p "body")) (not (slot? ename "write" opname action)))]
                     {:label (str ename "." opname ": a plain raw binary body answers a record offline")
                      :kind :store-plain :entity ename :op opname :action action :point p})
                   (for [p (pts ent "create") :when (= "multipart" (vs/getprop (vs/getprop p "body") "kind"))
@@ -118,14 +101,11 @@
                      :media (vs/getprop field "media")
                      :read (some #(when (= (vs/getprop field "name") (slot %)) %) (pts ent "load"))})
                   ;; A record created where nothing was seeded is read back by
-                  ;; the entity's plain load, where it has one and the create
-                  ;; answers a record.
-                  (when-let [load (some #(when (and (= "" (slot %)) (not= "raw" (vs/getpath % "response.kind"))
+                  ;; the entity's plain load, where it has one.
+                  (when-let [load (some #(when (and (= "" (slot %)) (not (bin? (vs/getprop % "response")))
                                                     (not (false? (vs/getprop % "active")))) %)
                                         (pts ent "load"))]
-                    (for [p (pts ent "create")
-                          :when (and (= "multipart" (vs/getprop (vs/getprop p "body") "kind"))
-                                     (not= "raw" (vs/getpath p "response.kind")))]
+                    (for [p (pts ent "create") :when (= "multipart" (vs/getprop (vs/getprop p "body") "kind"))]
                       {:label (str ename ".create: a record created where nothing was seeded is kept")
                        :kind :store-kept :entity ename :op "create"
                        :action (vs/getprop (vs/getprop p "select") "$action") :point p :read load})))]
@@ -171,10 +151,9 @@
 
 ;; Whether a point of op moves the bytes of slot action, by the table the
 ;; generator writes on the entity's namespace; every block reads slots here.
-(defn- slot-of [ename action]
-  (get (some-> (try (ens ename "BINARY-SLOTS") (catch Exception _ nil)) deref) (or action "")))
-
-(defn- slot? [ename way opname action] (= opname (get (slot-of ename action) way)))
+(defn- slot? [ename way opname action]
+  (let [table (some-> (try (ens ename "BINARY-SLOTS") (catch Exception _ nil)) deref)]
+    (= opname (get (get table (or action "")) way))))
 
 (defn- jmap [pairs] (let [m (vs/jm)] (doseq [[k v] pairs] (.put ^java.util.Map m k v)) m))
 
@@ -194,13 +173,7 @@
            (true? (vs/getprop field "binary"))
            (let [type (when-not form (or (vs/getprop field "media") "application/octet-stream"))]
              [(conj data [n (binary/bytes (content n) {:name (str "/local/dir/" n ".bin") :type type})])
-              (conj expect (if form [n (latin1 (content n))] [n (latin1 (content n)) (str (last (str/split n #"[/\\]" -1)) ".bin") type]))])
-
-           (= "deepObject" (vs/getprop field "style"))
-           (if (true? (vs/getprop field "list"))
-             [(conj data [n (vs/jt "a" "b c")]) (conj expect [(str n "[]") "a"] [(str n "[]") "b c"])]
-             [(conj data [n (vs/jm "a" "b c" "d" (vs/jt (vs/jm "e" (vs/jt "f"))))])
-              (conj expect [(str n "[a]") "b c"] [(str n "[d][0][e][]") "f"])])
+              (conj expect (if form [n (latin1 (content n))] [n (latin1 (content n)) (str n ".bin") type]))])
 
            (true? (vs/getprop field "list"))
            [(conj data [n (vs/jt "a" "b c")]) (conj expect [n "a"] [n "b c"])]
@@ -360,8 +333,7 @@
         (let [made ((:data-get ent))
               kept (vs/getprop ((get @(test-feature sdk) "slots")) entity)]
           (t/is-true (vs/ismap made) "no record was answered")
-          (when (not= "raw" (vs/getpath point "response.kind"))
-            (t/is-some (vs/getprop made "id") (str "the record has no id: " (vs/jsonify made))))
+          (t/is-some (vs/getprop made "id") (str "the record has no id: " (vs/jsonify made)))
           (t/is-false (str/includes? (vs/jsonify made) "plain ") "the bytes reached the record")
           (t/is-true (or (nil? kept) (zero? (vs/size kept))) "the bytes were kept")))
 
@@ -424,21 +396,13 @@
 (defn run [rec]
   (let [all (into (cases) (store-cases))
         left (left-out)
-        points (coded)
-        missed (filterv (fn [label] (not-any? #(or (= label (:label %)) (str/starts-with? (:label %) (str label " ")))
-                                              (concat left all)))
-                        (map :label (filter :driven points)))
         net {:answer (atom {}) :arrivals (atom [])}
         server (listen net)
         base (str "http://127.0.0.1:" (.getPort (.getAddress ^HttpServer server)))
         ran (atom 0)
         failed (atom 0)]
     (t/run-check rec "codec: this SDK has a point to drive"
-                 #(do (t/is-true (seq points) "no form, multipart or raw point was found")
-                      (t/is-eq missed [] "no case drives these")))
-    (when (and (seq points) (not-any? :driven points))
-      (println (str "codec: skipped, the suite sends what a write sends and reads what a load reads, "
-                    "so it drives none of " (str/join ", " (map :label points)))))
+                 #(t/is-true (or (seq all) (seq left)) "no form, multipart or raw point was found"))
     (try
       (doseq [c all]
         (reset! (:answer net) {})
@@ -448,7 +412,7 @@
                      (str "codec: " (:label c))
                      #(run-case c net base)))
       (finally (.stop ^HttpServer server 0)))
-    (run! println (map :line left))
+    (run! println left)
     (println (str "codec: ran " @ran " case(s), " @failed " failed"))
     (run-origins rec)
     (run-limits rec)

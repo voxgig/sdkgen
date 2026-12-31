@@ -50,7 +50,6 @@ const SDK_SUITES = [
   'test/primary_utility_test.zig',
   'test/gotcha_test.zig',
   'test/server_variable_test.zig',
-  'test/origin_test.zig',
 ]
 
 

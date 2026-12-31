@@ -994,15 +994,14 @@ class TestWhatACallPasses:
         assert "request body: the value has no JSON form (object)" == str(refused)
 
     @staticmethod
-    def _record(data, kind="json", **field):
+    def _record(data, kind="json"):
         """What an operation sends for a record: the body, or the error's code and text."""
         client = _client()
         utility = client._utility
         ctx = _ctx(client, opname="create")
         ctx.op = ProjectNameOperation({"name": "create", "entity": "x", "input": "data"})
         ctx.point = {"method": "POST", "parts": ["x"], "transform": {"req": "`reqdata`", "res": "`body`"},
-                     "body": {"kind": kind, "field": [], "fields": [{"name": "file", "binary": True, **field},
-                                                                    {"name": "q", **field}]}}
+                     "body": {"kind": kind, "field": [], "fields": [{"name": "file", "binary": True}]}}
         ctx.reqdata = record(data)
         ctx.spec = _full_spec()
         ctx.spec.method = "POST"
@@ -1085,9 +1084,7 @@ class TestWhatACallPasses:
             ctx.reqdata = ctx.reqmatch = arg
             res, err = ctx.utility.fetcher(ctx, "", {})
             assert err is None
-            # The mock answers the key under the API's own name for it as well.
-            record = res["json"]() or {}
-            return res["status"], {field: val for field, val in record.items() if "id" == field or val != record.get("id")}
+            return res["status"], res["json"]()
 
         assert (200, {"id": "own"}) == ran("create", {"id": _Own()})
         assert (200, {"id": "own", "n": 2}) == ran("update", {"id": _Own(), "n": 2})
@@ -1389,7 +1386,8 @@ class TestWhatACallPasses:
 
     @pytest.mark.parametrize("val, text", [
         ([500, 1000], "500,1000"), (("Brand", "a, b"), "Brand,a, b"), ([1, None, True], "1,true"),
-        ([_Own(), DAY, Decimal("2.50")], "own," + DAY_TEXT + ",2.50"), (None, "")])
+        ([_Own(), DAY, Decimal("2.50")], "own," + DAY_TEXT + ",2.50"), ({"b": 1}, '{"b":1}'),
+        ([Decimal("2.50"), {"b": 1}], '[2.5,{"b":1}]'), ([[1], 2], "[[1],2]"), (None, "")])
     def test_under_deep_object_a_list_of_plain_values_in_a_map_is_its_items(self, val, text):
         sent = self._query_of({"a": val, "z": 1}, style="deepObject")
         assert sent == f"q%5Ba%5D={quote(text, safe='')}&q%5Bz%5D=1"
@@ -1398,47 +1396,6 @@ class TestWhatACallPasses:
         for none in ([], [None]):
             assert "q%5Bz%5D=1" == self._query_of({"a": none, "z": 1}, style="deepObject")
         assert 'the value of "q.a.1" has no text (object)' == self._query_of({"a": [1, object()]}, style="deepObject")
-
-    # A value, the pairs that a form and a multipart body send for it, and a query's where they differ.
-    @pytest.mark.parametrize("val, sent, query", [
-        ("x y", "q=x y", None), ({"b": 1, "c d": "x y"}, "q[b]=1&q[c d]=x y", None),
-        ({"b": {"d": {"e": True}, "c": 2}}, "q[b][d][e]=true&q[b][c]=2", None), (["x y", 2, True], "q[]=x y&q[]=2&q[]=true", None),
-        ([{"b": "p", "c": 2}, {"b": "r"}], "q[0][b]=p&q[0][c]=2&q[1][b]=r", None),
-        ([1, {"b": 2}, "c"], "q[0]=1&q[1][b]=2&q[2]=c", None), (([1, 2], (3,)), "q[0][]=1&q[0][]=2&q[1][]=3", None),
-        ({"b": [1, "x y"]}, "q[b][]=1&q[b][]=x y", "q[b]=1,x y"), ({"b": {"c": [1, 2]}}, "q[b][c][]=1&q[b][c][]=2", None),
-        ({"b": [{"c": 1, "d": [2, 3]}, 4]}, "q[b][0][c]=1&q[b][0][d][]=2&q[b][0][d][]=3&q[b][1]=4", None),
-        ({"b": [[1], 2]}, "q[b][0][]=1&q[b][1]=2", None), ([None, 1], "q[]=1", None),
-        ([None, {"b": 1, "c": None}], "q[1][b]=1", None), ({"b": None, "c": {"d": None}, "e": [None]}, "", "q[b]="),
-        ({}, "", None), ([], "", None), ({"b": {}, "c": [], "d": [{}]}, "", None),
-        ({"b": "", "c": [""]}, "q[b]=&q[c][]=", "q[b]=&q[c]="),
-        ({"b": DAY, "c": [{"d": 2 ** 53}]}, "q[b]=" + DAY_TEXT + "&q[c][0][d]=9007199254740992", None),
-        ({"b": _Own(), "c": [{"d": _Own()}]}, "&".join("q[%s][at]=%s&q[%s][cost]=1.5" % (at, DAY_TEXT, at)
-                                                     for at in ("b", "c][0][d")), "q[b]=own&q[c][0][d]=own"),
-    ])
-    def test_under_deep_object_a_list_or_a_map_goes_out_in_brackets(self, val, sent, query):
-        def pairs(text):
-            return [pair.split("=") for pair in text.split("&") if pair]
-
-        want = "&".join("=".join(quote(part, safe="") for part in pair) for pair in pairs(sent if query is None else query))
-        for explode in ({}, {"explode": False}):
-            assert want == self._query_of(val, style="deepObject", **explode)
-        if "form" in CODEC:
-            assert self._record({"q": val}, "form", style="deepObject") == \
-                "&".join("=".join(quote(part, safe="").replace("%20", "+") for part in pair) for pair in pairs(sent))
-        if "multipart" in CODEC:
-            body = self._record({"q": val}, "multipart", style="deepObject")
-            edge = body.split(b"\r\n", 1)[0].removesuffix(b"--").decode()
-            assert body.decode() == "".join(f'{edge}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{part}\r\n'
-                                            for name, part in pairs(sent)) + edge + "--\r\n"
-
-    def test_in_brackets_a_value_without_a_text_is_refused_with_its_place(self):
-        assert 'the value of "q.a.0.b" has no text (object)' == \
-            self._query_of({"a": [{"b": object()}]}, style="deepObject")
-        for kind in ("form", "multipart"):
-            for name, val, at, what in (("q", [{"b": object()}], "0.b", "object"), ("file", {"b": binary.bytes("x")}, "b", "BinarySource")):
-                if kind in CODEC:
-                    code, text = self._record({name: val}, kind, style="deepObject")
-                    assert "request_body_encode" == code and f'"{name}.{at}" has no JSON form ({what})' in text, text
 
     def test_a_transport_writes_a_header_a_hook_set_as_its_text(self):
         sent = _request_headers({"headers": {"x-a": ["a", 1], "x-b": True, "x-c": None, "x-d": b"d"}})

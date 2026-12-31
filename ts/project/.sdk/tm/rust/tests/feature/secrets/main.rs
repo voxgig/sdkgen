@@ -115,9 +115,6 @@ struct Wire {
     tokenstatus: Rc<Vec<i64>>,
     /// The expires_in each token states, when set.
     expires: Option<f64>,
-    /// What the token endpoint answers beside the access token, by the body it
-    /// is sent, or None where it refuses that one.
-    beside: Rc<dyn Fn(&Value) -> Option<Value>>,
     issued: Rc<RefCell<usize>>,
     apicalls: Rc<RefCell<usize>>,
 }
@@ -136,7 +133,6 @@ impl Wire {
             tokenfield: "access_token".to_string(),
             tokenstatus: Rc::new(vec![200]),
             expires: None,
-            beside: Rc::new(|_| Some(Value::empty_map())),
             issued: Rc::new(RefCell::new(0)),
             apicalls: Rc::new(RefCell::new(0)),
         }
@@ -144,14 +140,6 @@ impl Wire {
 
     fn expires(mut self, seconds: f64) -> Wire {
         self.expires = Some(seconds);
-        self
-    }
-
-    fn beside<F>(mut self, beside: F) -> Wire
-    where
-        F: Fn(&Value) -> Option<Value> + 'static,
-    {
-        self.beside = Rc::new(beside);
         self
     }
 
@@ -218,9 +206,7 @@ impl Wire {
             if w.istoken(&url) {
                 let n = *w.issued.borrow();
                 *w.issued.borrow_mut() = n + 1;
-                let asked = get_str(&fetchdef, "body").and_then(|raw| RUSTCRATE::json_parse(&raw).ok());
-                let beside = (w.beside)(&asked.unwrap_or(Value::Noval));
-                let status = if beside.is_some() { pick(&w.tokenstatus, n) } else { 401 };
+                let status = pick(&w.tokenstatus, n);
                 let body = if (200..300).contains(&status) {
                     let body = jo(vec![(
                         w.tokenfield.as_str(),
@@ -228,11 +214,6 @@ impl Wire {
                     )]);
                     if let Some(seconds) = w.expires {
                         RUSTCRATE::core::helpers::setp(&body, "expires_in", Value::Num(seconds));
-                    }
-                    if let Some(Value::Map(beside)) = &beside {
-                        for (k, v) in beside.borrow().iter() {
-                            RUSTCRATE::core::helpers::setp(&body, k, v.clone());
-                        }
                     }
                     body
                 } else {
@@ -1494,7 +1475,7 @@ fn bodyof(call: &Call) -> Value {
 }
 
 #[test]
-fn the_refresh_token_refreshes_an_access_token_and_the_request_carries_it() {
+fn the_refresh_token_buys_an_access_token_and_the_request_carries_it() {
     if skipped_without_auth() {
         return;
     }
@@ -1505,7 +1486,7 @@ fn the_refresh_token_refreshes_an_access_token_and_the_request_carries_it() {
         .direct(jo(vec![("path", Value::str("/thing"))]))
         .expect("direct");
 
-    assert_eq!(wire.token().len(), 1, "expected exactly one token refresh");
+    assert_eq!(wire.token().len(), 1, "expected exactly one token purchase");
     assert_eq!(
         getp(&bodyof(&wire.token()[0]), "refresh_token"),
         Value::str(REFRESH),
@@ -1526,7 +1507,7 @@ fn an_explicit_refresh_option_wins_over_the_chain() {
         return;
     }
     let wire = Wire::new();
-    // Pinned, since a scheme holding `refresh` is exchanged where its definition says.
+    // Pinned, since a scheme holding `refresh` buys where its definition says.
     let client = exchange_sdk_with(
         &wire,
         vec![exchange(vec![("url", Value::str(format!("{}/auth/token", BASE)))])],
@@ -1544,7 +1525,7 @@ fn an_explicit_refresh_option_wins_over_the_chain() {
 }
 
 #[test]
-fn one_refresh_serves_many_requests() {
+fn one_purchase_serves_many_requests() {
     if skipped_without_auth() {
         return;
     }
@@ -1560,13 +1541,13 @@ fn one_refresh_serves_many_requests() {
     assert_eq!(
         wire.token().len(),
         1,
-        "a token still working must not be refreshed"
+        "a token still working must not be re-bought"
     );
     assert_eq!(wire.api().len(), 3);
 }
 
 #[test]
-fn an_expiry_refreshes_another_token_and_retries_the_same_request() {
+fn an_expiry_buys_another_token_and_retries_the_same_request() {
     if skipped_without_auth() {
         return;
     }
@@ -1577,7 +1558,7 @@ fn an_expiry_refreshes_another_token_and_retries_the_same_request() {
         .direct(jo(vec![("path", Value::str("/thing"))]))
         .expect("direct");
 
-    assert_eq!(wire.token().len(), 2, "expected a second token refresh");
+    assert_eq!(wire.token().len(), 2, "expected a second token purchase");
     assert_eq!(wire.api().len(), 2, "expected the request to be retried");
     credential_is(call_auth(&wire.api(), 0), "ACCESS01");
     credential_is(call_auth(&wire.api(), 1), "ACCESS02");
@@ -1589,7 +1570,7 @@ fn an_expiry_refreshes_another_token_and_retries_the_same_request() {
 }
 
 #[test]
-fn a_token_refreshed_on_a_refusal_is_placed_as_prepare_auth_places_it() {
+fn a_token_bought_on_a_refusal_is_placed_as_prepare_auth_places_it() {
     if skipped_without_auth() {
         return;
     }
@@ -1634,7 +1615,7 @@ fn a_token_refreshed_on_a_refusal_is_placed_as_prepare_auth_places_it() {
         .filter(|s| pieces.iter().any(|piece| s.contains(piece)))
         .count();
     println!(
-        "secrets: the token refreshed on a refusal was placed {}, {} leak(s)",
+        "secrets: the token bought on a refusal was placed {}, {} leak(s)",
         if basic_on { "as a Basic pair" } else { "bare" },
         leaks
     );
@@ -1644,7 +1625,7 @@ fn a_token_refreshed_on_a_refusal_is_placed_as_prepare_auth_places_it() {
 // Whichever scheme the client chose, the re-placed token is what
 // prepare_auth places with it as the credential.
 #[test]
-fn a_token_refreshed_on_a_refusal_is_re_placed_as_prepare_auth_places_it_for_the_same_options() {
+fn a_token_bought_on_a_refusal_is_re_placed_as_prepare_auth_places_it_for_the_same_options() {
     if skipped_without_auth() {
         return;
     }
@@ -1700,7 +1681,7 @@ fn a_token_refreshed_on_a_refusal_is_re_placed_as_prepare_auth_places_it_for_the
         );
     }
     println!(
-        "secrets: re-placed {} refreshed token(s) in the {} as prepareAuth places one",
+        "secrets: re-placed {} bought token(s) in the {} as prepareAuth places one",
         count,
         cred_in()
     );
@@ -1717,7 +1698,7 @@ fn a_token_past_its_expires_in_is_renewed_before_it_is_sent() {
     let client = exchange_sdk(&wire, vec![exchange(vec![])]);
     client.direct(jo(vec![("path", Value::str("/one"))])).expect("direct");
     client.direct(jo(vec![("path", Value::str("/two"))])).expect("direct");
-    assert_eq!(wire.token().len(), 1, "a token still in its life was refreshed");
+    assert_eq!(wire.token().len(), 1, "a token still in its life was rebought");
 
     let wire = Wire::new().expires(1.0);
     let client = exchange_sdk(&wire, vec![exchange(vec![])]);
@@ -1735,94 +1716,6 @@ fn a_token_past_its_expires_in_is_renewed_before_it_is_sent() {
     println!("secrets: refresh grant renewed {} token(s) on expiry", renewed);
 }
 
-// An endpoint that takes each refresh token once, and answers with the next.
-fn rotating(takes: &Rc<RefCell<String>>, sent: &Rc<RefCell<Vec<String>>>) -> Wire {
-    let (takes, sent) = (takes.clone(), sent.clone());
-    Wire::new().apistatus(&[401, 200, 401, 200, 401, 200]).beside(move |asked| {
-        let token = get_str(asked, "refresh_token").unwrap_or_default();
-        sent.borrow_mut().push(token.clone());
-        if *takes.borrow() != token {
-            return None;
-        }
-        let next = format!("ROTATED0{}", sent.borrow().len());
-        *takes.borrow_mut() = next.clone();
-        Some(jo(vec![("refresh_token", Value::str(next))]))
-    })
-}
-
-#[test]
-fn a_new_refresh_token_is_the_one_sent_next_until_the_store_changes_its_own() {
-    if skipped_without_auth() {
-        return;
-    }
-    let ok = |client: &Rc<ProjectNameSDK>, path: &str| {
-        let res = client.direct(jo(vec![("path", Value::str(path))])).expect("direct");
-        Value::Bool(true) == getp(&res, "ok")
-    };
-    let (mut held, mut uncached, mut changed, mut kept) = (0, 0, 0, 0);
-
-    for cache in [true, false] {
-        let stored = Rc::new(RefCell::new(REFRESH.to_string()));
-        let takes = Rc::new(RefCell::new(REFRESH.to_string()));
-        let sent = Rc::new(RefCell::new(Vec::new()));
-        let wire = rotating(&takes, &sent);
-        let store = stored.clone();
-        let chain = callable(move |name| match name {
-            "refresh_token" => Value::str(store.borrow().as_str()),
-            _ => Value::Noval,
-        });
-        let client = exchange_sdk(
-            &wire,
-            vec![("cache", Value::Bool(cache)), providers(vec![chain]), exchange(vec![])],
-        );
-
-        for path in ["/one", "/two"] {
-            assert!(ok(&client, path), "{}, cache {}: sent {:?}", path, cache, sent.borrow());
-        }
-        assert_eq!(*sent.borrow(), [REFRESH, "ROTATED01", "ROTATED02"], "cache {}", cache);
-        *(if cache { &mut held } else { &mut uncached }) += 2;
-
-        for token in ["ROTATED01", "ROTATED02"] {
-            assert!(registered(&client, token), "the clean registry lacks a new refresh token: {}", token);
-        }
-
-        if !cache {
-            *stored.borrow_mut() = "REFRESH02".to_string();
-            *takes.borrow_mut() = "REFRESH02".to_string();
-            assert!(ok(&client, "/three"), "a changed store: sent {:?}", sent.borrow());
-            assert_eq!(sent.borrow()[3], "REFRESH02");
-            changed += 1;
-        }
-    }
-
-    // What each kind of request sends next, by what the answer holds.
-    for (request, answer, next) in [
-        ("refresh", vec![("refresh", "NEXT01")], "NEXT01"),
-        ("refreshToken", vec![("refreshToken", "NEXT01"), ("refresh_token", "OTHER01")], "NEXT01"),
-        ("refreshToken", vec![("refresh_token", "NEXT01")], "NEXT01"),
-        ("refresh_token", vec![("refresh_token", "")], REFRESH),
-        ("api_key", vec![("api_key", "OTHER01"), ("refresh_token", "OTHER01")], REFRESH),
-    ] {
-        let beside = jo(answer.iter().map(|(name, value)| (*name, Value::str(*value))).collect());
-        let wire = Wire::new().apistatus(&[401, 200]).beside(move |_| Some(beside.clone()));
-        let client = exchange_sdk(&wire, vec![exchange(vec![("request", Value::str(request))])]);
-        assert!(ok(&client, "/thing"), "{} answered {:?}", request, answer);
-
-        let sent: Vec<String> = wire.token().iter().map(|call| call.body.clone().unwrap_or_default()).collect();
-        let body = |token: &str| format!("{{\"{}\":\"{}\"}}", request, token);
-        assert_eq!(sent, [body(REFRESH), body(next)], "{} answered {:?}", request, answer);
-        if REFRESH == next {
-            kept += 1;
-        }
-    }
-
-    println!(
-        "secrets: rotated refresh tokens: sent next {} of 2, with cache off {} of 2, a changed store's {} of 1, \
-         another kind's kept {} of 2",
-        held, uncached, changed, kept
-    );
-}
-
 // exchange.url is the token endpoint and path is not read, and a client cannot
 // be built with a url that is not absolute http(s).
 #[test]
@@ -1838,8 +1731,8 @@ fn the_exchange_url_is_the_token_endpoint_and_one_not_absolute_http_is_refused()
     );
     client.direct(jo(vec![("path", Value::str("/thing"))])).expect("direct");
 
-    let refreshed: Vec<String> = wire.token().iter().map(|c| c.url.clone()).collect();
-    assert_eq!(refreshed, vec![url.to_string()], "the refresh did not go to exchange.url");
+    let bought: Vec<String> = wire.token().iter().map(|c| c.url.clone()).collect();
+    assert_eq!(bought, vec![url.to_string()], "the purchase did not go to exchange.url");
     assert_eq!(wire.api().len(), 1, "expected one API call");
     assert!(
         wire.api()[0].url.starts_with(&format!("{}/", BASE)),
@@ -1879,7 +1772,7 @@ fn the_exchange_url_is_the_token_endpoint_and_one_not_absolute_http_is_refused()
         refused += 1;
     }
     println!(
-        "secrets: exchange.url refreshed {} token(s) at its endpoint, and construction refused {} url(s)",
+        "secrets: exchange.url bought {} token(s) at its endpoint, and construction refused {} url(s)",
         wire.token().len(),
         refused
     );
@@ -1890,7 +1783,7 @@ fn the_retry_happens_once_not_in_a_loop() {
     if skipped_without_auth() {
         return;
     }
-    // Every API call is refused: a second refusal on a token refreshed moments
+    // Every API call is refused: a second refusal on a token bought moments
     // ago is a real failure, and spinning on it would hang instead.
     let wire = Wire::new().apistatus(&[401]);
     let client = exchange_sdk(&wire, vec![exchange(vec![])]);
@@ -1982,7 +1875,7 @@ fn the_endpoint_and_field_names_are_configurable_and_the_body_is_serialised() {
 }
 
 #[test]
-fn an_explicit_apikey_is_spent_before_anything_is_refreshed() {
+fn an_explicit_apikey_is_spent_before_anything_is_bought() {
     if skipped_without_auth() {
         return;
     }
@@ -2009,7 +1902,7 @@ fn an_explicit_apikey_is_spent_before_anything_is_refreshed() {
         .direct(jo(vec![("path", Value::str("/thing"))]))
         .expect("direct");
 
-    assert_eq!(wire.token().len(), 0, "nothing needed refreshing");
+    assert_eq!(wire.token().len(), 0, "nothing needed buying");
     credential_is(call_auth(&wire.api(), 0), "HELDTOKEN01");
 }
 
@@ -2084,7 +1977,7 @@ fn a_failing_token_endpoint_surfaces_the_api_refusal_not_a_spin() {
     if skipped_without_auth() {
         return;
     }
-    // The first refresh succeeds; the second (after the 401) does not.
+    // The first purchase succeeds; the second (after the 401) does not.
     let wire = Wire::new().apistatus(&[401]).tokenstatus(&[200, 500]);
     let client = exchange_sdk(&wire, vec![exchange(vec![])]);
 
@@ -2093,7 +1986,7 @@ fn a_failing_token_endpoint_surfaces_the_api_refusal_not_a_spin() {
         .expect("the caller got an answer rather than a hang");
 
     assert_eq!(getp(&res, "status"), Value::Num(401.0));
-    assert_eq!(wire.api().len(), 1, "no retry after a failed refresh");
+    assert_eq!(wire.api().len(), 1, "no retry after a failed purchase");
 }
 
 // A body the transport leaves on the call's context, counting the times it
@@ -2192,7 +2085,7 @@ fn let_go_by_the_retry(wire: &Wire) -> String {
 }
 
 #[test]
-fn the_401_a_token_is_refreshed_for_is_let_go_before_the_retry() {
+fn the_401_a_token_is_bought_for_is_let_go_before_the_retry() {
     if skipped_without_auth() {
         return;
     }
@@ -2201,7 +2094,7 @@ fn the_401_a_token_is_refreshed_for_is_let_go_before_the_retry() {
     assert_eq!(
         format!("retried: {}\nrefused: {}", retried, refused),
         "retried: 401 /thing: 1, 200 /thing: 0\nrefused: 401 /thing: 0",
-        "the body of the 401 a token is refreshed for goes before the request is sent again"
+        "the body of the 401 a token is bought for goes before the request is sent again"
     );
 }
 
@@ -2246,7 +2139,7 @@ fn exchange_auth_switched_off_suppresses_and_is_never_retried() {
         wire.trace()
     );
 
-    // AND NO REFRESH. resolve() runs before with_refresh's suppression
+    // AND NO PURCHASE. resolve() runs before with_refresh's suppression
     // request body even here. Stopping the retry does not unsend it, and
     // only the token endpoint can see this.
     assert_eq!(
@@ -2420,7 +2313,7 @@ impl Origins {
     }
 
     fn client(&self, extra: Vec<(&str, Value)>) -> Rc<ProjectNameSDK> {
-        // Pinned, since a scheme holding `refresh` is exchanged where its definition says.
+        // Pinned, since a scheme holding `refresh` buys where its definition says.
         let url = format!("{}/auth/token", self.base);
         let mut xopts: Vec<(&str, Value)> = vec![("url", Value::str(url))];
         xopts.extend(extra);
@@ -2589,11 +2482,11 @@ fn with_the_option_a_redirect_on_the_exchanges_own_origin_is_followed_and_no_oth
 }
 
 
-// TEST MODE REFRESHES NOTHING: the test feature replaces the transport so no
+// TEST MODE BUYS NOTHING: the test feature replaces the transport so no
 // request leaves the process, and an exchange would be the one call it
 // could not stop.
 #[test]
-fn test_mode_refreshes_nothing_and_needs_no_token_endpoint() {
+fn test_mode_buys_nothing_and_needs_no_token_endpoint() {
     if skipped_without_auth() {
         return;
     }
@@ -2644,7 +2537,7 @@ fn exchange_off_leaves_the_feature_exactly_as_it_was() {
         .direct(jo(vec![("path", Value::str("/thing"))]))
         .expect("direct");
 
-    assert_eq!(wire.token().len(), 0, "nothing may be refreshed");
+    assert_eq!(wire.token().len(), 0, "nothing may be bought");
     credential_is(call_auth(&wire.api(), 0), "PLAINKEY01");
 }
 
@@ -2703,7 +2596,7 @@ fn form_part(value: &str) -> String {
         .collect()
 }
 
-// Every refresh was the grant: this form body, and the client's own Basic
+// Every purchase was the grant: this form body, and the client's own Basic
 // credentials.
 fn granted(wire: &Wire, body: &str, pair: &str) -> usize {
     for call in wire.token() {
@@ -2724,7 +2617,7 @@ fn the_client_credentials_grant() {
     }
     let pair = basic("CLIENT01:S3CR%3AET%2F01+x");
     let thing = || jo(vec![("path", Value::str("/thing"))]);
-    let (mut refreshed, mut refusal, mut expiry, mut getonly) = (0, 0, 0, 0);
+    let (mut bought, mut refusal, mut expiry, mut getonly) = (0, 0, 0, 0);
 
     // The grant posts a form body with Basic client authentication, and the
     // request carries the token.
@@ -2733,7 +2626,7 @@ fn the_client_credentials_grant() {
         .direct(thing())
         .expect("direct");
     assert_eq!(wire.token().len(), 1);
-    refreshed += granted(&wire, &format!("{}&scope=payments%3Aread+accounts", GRANT), &pair);
+    bought += granted(&wire, &format!("{}&scope=payments%3Aread+accounts", GRANT), &pair);
     assert_eq!(wire.api().len(), 1);
     credential_is(call_auth(&wire.api(), 0), "ACCESS01");
 
@@ -2743,8 +2636,8 @@ fn the_client_credentials_grant() {
     let client = sdk(&wire, grant(vec![]));
     client.direct(jo(vec![("path", Value::str("/one"))])).expect("direct");
     client.direct(jo(vec![("path", Value::str("/two"))])).expect("direct");
-    assert_eq!(wire.token().len(), 1, "a token still in its life was refreshed");
-    refreshed += granted(&wire, GRANT, &pair);
+    assert_eq!(wire.token().len(), 1, "a token still in its life was rebought");
+    bought += granted(&wire, GRANT, &pair);
     credential_is(call_auth(&wire.api(), 1), "ACCESS01");
 
     // An explicit client.id and client.secret win over the chain.
@@ -2754,7 +2647,7 @@ fn the_client_credentials_grant() {
             ("secret", Value::str("EXPLICITSECRET01")),
         ]))])
     };
-    // The pair can meet a set whose scheme declares its own exchange: the refresh goes there.
+    // The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
     let given = with_cred(explicit(), jo(vec![("base", Value::str(BASE))]));
     let declared = items(&set_of(&at_path(&given)), "scheme")
         .iter()
@@ -2765,12 +2658,12 @@ fn the_client_credentials_grant() {
     let client = sdk_opts(&wire, grant(vec![]), explicit());
     let res = client.direct(thing()).expect("direct");
     assert_eq!(getp(&res, "ok"), Value::Bool(true), "the request failed: {:?}", get_str(&res, "err"));
-    assert_eq!(wire.token().len(), 1, "expected one refresh");
+    assert_eq!(wire.token().len(), 1, "expected one purchase");
     if let Some(url) = get_str(&declared, "url") {
         assert_eq!(wire.token()[0].url, url);
     }
     let scope = get_str(&declared, "scope").map_or(String::new(), |scope| format!("&scope={}", form_part(&scope)));
-    refreshed += granted(&wire, &format!("{}{}", GRANT, scope), &basic("EXPLICITID01:EXPLICITSECRET01"));
+    bought += granted(&wire, &format!("{}{}", GRANT, scope), &basic("EXPLICITID01:EXPLICITSECRET01"));
     assert_eq!(
         secrets_call(
             &client,
@@ -2779,11 +2672,11 @@ fn the_client_credentials_grant() {
         Value::str("EXPLICITID01")
     );
 
-    // A refusal refreshes the token with the grant, and the request is retried.
+    // A refusal buys another token with the grant, and the request is retried.
     let wire = Wire::new().apistatus(&[401, 200]);
     let res = sdk(&wire, grant(vec![])).direct(thing()).expect("direct");
-    assert_eq!(wire.token().len(), 2, "expected a second refresh");
-    refreshed += granted(&wire, GRANT, &pair);
+    assert_eq!(wire.token().len(), 2, "expected a second purchase");
+    bought += granted(&wire, GRANT, &pair);
     assert_eq!(wire.api().len(), 2, "expected the request to be retried");
     credential_is(call_auth(&wire.api(), 1), "ACCESS02");
     assert_eq!(getp(&res, "ok"), Value::Bool(true));
@@ -2797,7 +2690,7 @@ fn the_client_credentials_grant() {
     std::thread::sleep(std::time::Duration::from_millis(1100));
     client.direct(jo(vec![("path", Value::str("/two"))])).expect("direct");
     assert!(wire.token().len() > before, "an expired token went out instead of a new one");
-    refreshed += granted(&wire, GRANT, &pair);
+    bought += granted(&wire, GRANT, &pair);
     assert_eq!(wire.api().len(), 2, "the renewal waited for a refusal");
     credential_is(call_auth(&wire.api(), 1), &format!("ACCESS0{}", wire.token().len()));
     expiry += 1;
@@ -2819,9 +2712,9 @@ fn the_client_credentials_grant() {
     );
     assert_eq!(wire.sent(), 0, "a request went out without the client credentials");
 
-    // A GET-only run refuses the refresh before anything is sent. No
+    // A GET-only run refuses the purchase before anything is sent. No
     // system.fetch: a supplied one is the caller's, and is not guarded.
-    // Nothing listens on port 9, so a refresh the guard let through fails there.
+    // Nothing listens on port 9, so a purchase the guard let through fails there.
     {
         let _env = GETONLY_ENV.lock().unwrap_or_else(|held| held.into_inner());
         let fopts = jo(vec![("active", Value::Bool(true))]);
@@ -2846,15 +2739,15 @@ fn the_client_credentials_grant() {
         let err = get_str(&res, "err").unwrap_or_default();
         assert!(
             err.contains("[GET-ONLY GUARD] blocked POST /api/auth/token"),
-            "expected the GET-only refusal of the refresh, got: {}",
+            "expected the GET-only refusal of the purchase, got: {}",
             err
         );
         getonly += 1;
     }
 
     // The client credentials stay in the feature: options() and an error
-    // hold none of them. Refreshed, refused, and the second refresh fails: the
-    // refusal is the answer. Then the first refresh fails.
+    // hold none of them. Bought, refused, and the second purchase fails: the
+    // refusal is the answer. Then the first purchase fails.
     let wire = Wire::new().apistatus(&[401]).tokenstatus(&[200, 500]);
     let client = sdk(&wire, grant(vec![]));
     let failed = client.direct(thing()).expect("direct");
@@ -2887,16 +2780,16 @@ fn the_client_credentials_grant() {
     assert!(leaked.is_empty(), "a client credential was carried out: {:?}", leaked);
 
     println!(
-        "secrets: client credentials grant refreshed {} token(s), renewed {} on a refusal and {} \
+        "secrets: client credentials grant bought {} token(s), renewed {} on a refusal and {} \
          on expiry, refused {} under GET-only, {} leak(s)",
-        refreshed, refusal, expiry, getonly, leaks
+        bought, refusal, expiry, getonly, leaks
     );
 }
 
 // Off by the config where it declares no auth, else by switching auth off: either
-// way the feature places no credential, refreshes no token and retries nothing.
+// way the feature places no credential, buys no token and retries nothing.
 #[test]
-fn auth_off_places_no_credential_and_refreshes_no_token() {
+fn auth_off_places_no_credential_and_buys_no_token() {
     let declared = declares_auth();
     let secrets = ["OFFKEY01", "OFFKEY02", "OFFREFRESH01", "ACCESS01"];
     // The credential prepare_auth places, or a header or URL holding a secret.
@@ -2904,7 +2797,7 @@ fn auth_off_places_no_credential_and_refreshes_no_token() {
         call.auth.is_some() || secrets.iter().any(|s| call.values.contains(s) || call.url.contains(s))
     };
     let mut sent: Vec<Call> = Vec::new();
-    let mut refreshed = 0;
+    let mut bought = 0;
     let mut unnamed = 0;
 
     // An unnamed exchange names its secret as with auth on, by the scheme's
@@ -2946,7 +2839,7 @@ fn auth_off_places_no_credential_and_refreshes_no_token() {
         let _ = client.direct(jo(vec![("path", Value::str("/thing"))]));
 
         assert_eq!(wire.api().len(), 1, "{}: a request was retried with auth off: {}", what, wire.trace());
-        assert_eq!(wire.token().len(), 0, "{}: a token was refreshed with auth off: {}", what, wire.trace());
+        assert_eq!(wire.token().len(), 0, "{}: a token was bought with auth off: {}", what, wire.trace());
         assert!(!carries(&wire.api()[0]), "{}: a credential was sent with auth off: {}", what, wire.trace());
         assert_eq!(
             secrets_call(&client, vec![Value::str("credential")]),
@@ -2956,7 +2849,7 @@ fn auth_off_places_no_credential_and_refreshes_no_token() {
         );
 
         sent.extend(wire.api());
-        refreshed += wire.token().len();
+        bought += wire.token().len();
         if what.starts_with("an unnamed") {
             unnamed += 1;
         }
@@ -2967,7 +2860,7 @@ fn auth_off_places_no_credential_and_refreshes_no_token() {
         if declared { "option" } else { "config" },
         sent.len(),
         sent.iter().filter(|c| carries(c)).count(),
-        refreshed
+        bought
     );
     println!("secrets: auth off with an unnamed exchange: {} client(s) built", unnamed);
 }
@@ -3028,7 +2921,7 @@ fn a_refusal_reads_bare_with_the_feature_active() {
         exchange(vec![]),
     ], allow()));
     assert!(bare(&msg), "expected a bare message, got: {}", msg);
-    assert_eq!(wire.token().len(), 2, "expected the first refresh and one on the refusal");
+    assert_eq!(wire.token().len(), 2, "expected the first purchase and one on the refusal");
     assert_eq!(wire.api().len(), 2, "expected the request to be retried once");
     credential_is(call_auth(&wire.api(), 1), "ACCESS02");
     seen[1] += 1;
@@ -3039,7 +2932,7 @@ fn a_refusal_reads_bare_with_the_feature_active() {
     assert_eq!(call_auth(&wire.api(), 0), None, "nothing resolved, yet a credential went out");
     seen[2] += 1;
 
-    println!("secrets: 401 bare with a resolved credential: {}, after a refresh: {}, with none: {}",
+    println!("secrets: 401 bare with a resolved credential: {}, after a purchase: {}, with none: {}",
         seen[0], seen[1], seen[2]);
 }
 
@@ -3091,7 +2984,7 @@ fn owned() -> Value {
 const STATES: [&str; 4] = ["option", "empty", "key", "token"];
 
 // A client: the key as its option with the feature off, or the feature on with
-// a chain that resolves nothing, the key, or a refresh token that gets one.
+// a chain that resolves nothing, the key, or a refresh token that buys one.
 fn sdk_in(wire: &Wire, state: &str, given: Value) -> Rc<ProjectNameSDK> {
     match state {
         "option" => {
@@ -3137,7 +3030,7 @@ fn operate(client: &Rc<ProjectNameSDK>, scheme: &Value, reqmatch: Value) {
 }
 
 #[test]
-fn what_a_call_passes_itself_goes_out_as_passed_and_its_refusal_refreshes_nothing() {
+fn what_a_call_passes_itself_goes_out_as_passed_and_its_refusal_buys_nothing() {
     if skipped_without_auth() {
         return;
     }
@@ -3161,7 +3054,7 @@ fn what_a_call_passes_itself_goes_out_as_passed_and_its_refusal_refreshes_nothin
                 operate(&client, &scheme, header(cred_name(), "OWN01"));
             }
 
-            assert_eq!(wire.token().len(), 0, "{}: a token was refreshed", state);
+            assert_eq!(wire.token().len(), 0, "{}: a token was bought", state);
             assert_eq!(wire.api().len(), if argued { 3 } else { 2 }, "{}: a refusal was retried", state);
             for call in wire.api() {
                 own += 1;
@@ -3199,14 +3092,14 @@ fn what_the_client_sets_gives_way_to_a_credential_the_client_holds_and_to_nothin
                 operate(&client, &scheme, way.1.clone());
 
                 let which = format!("auth {}, {}: {:?}", on, state, way);
-                let refreshed = on && "token" == state;
+                let bought = on && "token" == state;
                 let held = on && "empty" != state;
-                assert_eq!(wire.token().len(), if refreshed { 2 } else { 0 }, "{}", which);
-                assert_eq!(wire.api().len(), if refreshed { 2 } else { 1 }, "{}", which);
+                assert_eq!(wire.token().len(), if bought { 2 } else { 0 }, "{}", which);
+                assert_eq!(wire.api().len(), if bought { 2 } else { 1 }, "{}", which);
                 for (i, call) in wire.api().iter().enumerate() {
                     let value = carried(call, &scheme);
                     if held {
-                        let token = if refreshed { format!("ACCESS0{}", 1 + i) } else { "HELDKEY01".to_string() };
+                        let token = if bought { format!("ACCESS0{}", 1 + i) } else { "HELDKEY01".to_string() };
                         paired_is(value, &token, if "option" == state { "PASS01" } else { "" });
                         replaced += 1;
                     } else {
@@ -3240,9 +3133,9 @@ fn kind_is(scheme: &Value, kind: &str) -> bool {
     get_str(scheme, "kind").as_deref() == Some(kind)
 }
 
-// The kinds of scheme that send a key as given, and those that refresh a token.
+// The kinds of scheme that send a key as given, and those that buy a token.
 const RAWKINDS: [&str; 2] = ["apikey", "bearer"];
-const REFRESHING: [&str; 2] = ["client", "refresh"];
+const BUYING: [&str; 2] = ["client", "refresh"];
 
 fn kind_in(scheme: &Value, kinds: &[&str]) -> bool {
     kinds.iter().any(|kind| kind_is(scheme, kind))
@@ -3464,8 +3357,8 @@ fn sets_signing(seen: &mut SetsSeen) {
         jo(vec![("active", Value::Bool(false))]));
     let records = vec![(ids[0].clone(), "SIGNID01".to_string()), (ids[1].clone(), "SIGNSECRET01".to_string())];
     let from_chain = signed_by(Value::empty_map(), chained(&records, vec![]));
-    // With the exchange on, the set has no scheme to place a refreshed token:
-    // it refreshes none, and its request goes out signed as before.
+    // With the exchange on, the set has no scheme to place a bought token:
+    // it buys none, and its request goes out signed as before.
     let keyed = holding(&[(ids[0].clone(), "SIGNID01"), (ids[1].clone(), "SIGNSECRET01")]);
     RUSTCRATE::core::helpers::setp(&keyed, "refresh", Value::str("REFRESH01"));
     let exchanged = signed_by(keyed, jo(vec![
@@ -3563,7 +3456,7 @@ fn token_path(exchange: &Value) -> String {
     }
 }
 
-// A client scheme spends the caller's token first, then refreshes with its declared exchange.
+// A client scheme spends the caller's token first, then buys with its declared exchange.
 fn sets_client(seen: &mut SetsSeen) {
     let Some(set) = lone_set("client", &|scheme| matches!(getp(scheme, "exchange"), Value::Map(_))) else {
         println!("SKIP secrets: no set of this SDK sends a client credentials scheme with a declared exchange");
@@ -3587,15 +3480,15 @@ fn sets_client(seen: &mut SetsSeen) {
     assert_eq!(api.len(), 2, "expected the refused request and its retry: {}", wire.trace());
     assert_eq!(carried(&api[0], &scheme), Some(formed(&scheme, "CALLER01")));
     assert_eq!(carried(&api[1], &scheme), Some(formed(&scheme, "ACCESS01")));
-    let refreshed = wire.token();
-    assert_eq!(refreshed.len(), 1, "expected one refresh, on the refusal");
+    let bought = wire.token();
+    assert_eq!(bought.len(), 1, "expected one purchase, on the refusal");
     if let Some(url) = get_str(&exchange, "url") {
-        assert_eq!(refreshed[0].url, url);
+        assert_eq!(bought[0].url, url);
     }
-    let body = refreshed[0].body.clone().unwrap_or_default();
+    let body = bought[0].body.clone().unwrap_or_default();
     assert!(body.starts_with("grant_type=client_credentials"), "{}", body);
     let pair = RUSTCRATE::utility::clean::base64_encode(b"CLIENT01:SECRET01");
-    assert_eq!(refreshed[0].authz, Some(format!("Basic {}", pair)));
+    assert_eq!(bought[0].authz, Some(format!("Basic {}", pair)));
     seen.first += 1;
 }
 
@@ -3614,7 +3507,7 @@ fn sets_refresh(seen: &mut SetsSeen) {
     let slot = getp(&scheme, "slot");
     let (token, refresh) = (get_str(&slot, "token").unwrap_or_default(), get_str(&slot, "refresh").unwrap_or_default());
     let field = get_str(&exchange, "request").unwrap_or_else(|| "refresh_token".to_string());
-    let refreshed_with = |records: Vec<(String, String)>| -> String {
+    let bought_with = |records: Vec<(String, String)>| -> String {
         let wire = Wire::new().apistatus(&[401, 200]).tokenpath(&token_path(&exchange), "access_token");
         let fopts = chained(&records, vec![("exchange", jo(vec![("active", Value::Bool(true))]))]);
         let client = set_sdk(&wire, "http://grant.test/api", &set, holding(&[(token.clone(), "CALLER01")]), fopts)
@@ -3624,17 +3517,17 @@ fn sets_refresh(seen: &mut SetsSeen) {
         assert_eq!(api.len(), 2, "expected the refused request and its retry: {}", wire.trace());
         assert_eq!(carried(&api[0], &scheme), Some(formed(&scheme, "CALLER01")));
         assert_eq!(carried(&api[1], &scheme), Some(formed(&scheme, "ACCESS01")));
-        let refreshed = wire.token();
-        assert_eq!(refreshed.len(), 1, "expected one refresh, on the refusal");
-        match getp(&bodyof(&refreshed[0]), &field) {
+        let bought = wire.token();
+        assert_eq!(bought.len(), 1, "expected one purchase, on the refusal");
+        match getp(&bodyof(&bought[0]), &field) {
             Value::Str(sent) => sent,
             other => panic!("the exchange sent no {}: {:?}", field, other),
         }
     };
-    let sent = refreshed_with(vec![(refresh.clone(), "CHAINREFRESH01".to_string()), (token.clone(), "WRONGREFRESH01".to_string())]);
+    let sent = bought_with(vec![(refresh.clone(), "CHAINREFRESH01".to_string()), (token.clone(), "WRONGREFRESH01".to_string())]);
     assert_eq!(sent, "CHAINREFRESH01");
     seen.refresh += 1;
-    let sent = refreshed_with(vec![(token.clone(), "OLDREFRESH01".to_string())]);
+    let sent = bought_with(vec![(token.clone(), "OLDREFRESH01".to_string())]);
     assert_eq!(sent, "OLDREFRESH01");
     seen.credname += 1;
 }
@@ -3699,9 +3592,9 @@ fn sets_scope(seen: &mut SetsSeen) {
         let client = set_sdk(&wire, "http://grant.test/api", &set, given, fopts)
             .unwrap_or_else(|err| panic!("{}: no client: {}", name, err.msg));
         sent_ok(&client, "/thing");
-        let refreshed = wire.token();
-        assert_eq!(refreshed.len(), 1, "{}: expected one refresh: {}", name, wire.trace());
-        let body = refreshed[0].body.clone().unwrap_or_default();
+        let bought = wire.token();
+        assert_eq!(bought.len(), 1, "{}: expected one purchase: {}", name, wire.trace());
+        let body = bought[0].body.clone().unwrap_or_default();
         assert_eq!(form_value(&body, "scope"), get_str(&exchange, "scope"), "{}: {}", name, body);
         seen.scope += 1;
     }
@@ -3712,22 +3605,22 @@ fn sets_again(seen: &mut SetsSeen) {
     let found: Vec<Value> = sets().into_iter().filter(|set| {
         let held = items(set, "scheme");
         2 == held.len()
-            && held.iter().any(|scheme| kind_in(scheme, &REFRESHING) && matches!(getp(scheme, "exchange"), Value::Map(_)))
+            && held.iter().any(|scheme| kind_in(scheme, &BUYING) && matches!(getp(scheme, "exchange"), Value::Map(_)))
             && held.iter().any(|scheme| kind_in(scheme, &RAWKINDS))
     }).collect();
     if found.is_empty() {
-        println!("SKIP secrets: no set of this SDK sends a key beside a scheme that refreshes its token");
+        println!("SKIP secrets: no set of this SDK sends a key beside a scheme that buys its token");
         return;
     }
     for set in found {
         let name = get_str(&set, "name").unwrap_or_default();
         let held = items(&set, "scheme");
-        let refresher = held.iter().find(|scheme| kind_in(scheme, &REFRESHING)).cloned().unwrap_or(Value::Noval);
+        let buyer = held.iter().find(|scheme| kind_in(scheme, &BUYING)).cloned().unwrap_or(Value::Noval);
         let key = held.iter().find(|scheme| kind_in(scheme, &RAWKINDS)).cloned().unwrap_or(Value::Noval);
         let keyid = slot_ids(&key).into_iter().next().unwrap_or_default();
-        let slot = getp(&refresher, "slot");
+        let slot = getp(&buyer, "slot");
         let slotted = |key: &str| get_str(&slot, key).unwrap_or_default();
-        let given = if kind_is(&refresher, "client") {
+        let given = if kind_is(&buyer, "client") {
             holding(&[(slotted("id"), "CLIENT01"), (slotted("secret"), "SECRET01")])
         } else {
             holding(&[(slotted("refresh"), "REFRESH01")])
@@ -3742,7 +3635,7 @@ fn sets_again(seen: &mut SetsSeen) {
                 _ => Value::Noval,
             })
         };
-        let wire = Wire::new().tokenpath(&token_path(&getp(&refresher, "exchange")), "access_token");
+        let wire = Wire::new().tokenpath(&token_path(&getp(&buyer, "exchange")), "access_token");
         let fopts = jo(vec![
             ("active", Value::Bool(true)),
             ("providers", Value::list(vec![chain])),
@@ -3757,7 +3650,7 @@ fn sets_again(seen: &mut SetsSeen) {
         assert_eq!(api.len(), 2, "{}: expected two requests: {}", name, wire.trace());
         assert_eq!(carried(&api[0], &key), None, "{}", name);
         assert_eq!(carried(&api[1], &key), Some(formed(&key, "LATEKEY01")), "{}: the second request", name);
-        assert_eq!(carried(&api[1], &refresher), Some(formed(&refresher, "ACCESS01")), "{}", name);
+        assert_eq!(carried(&api[1], &buyer), Some(formed(&buyer, "ACCESS01")), "{}", name);
         seen.again += 1;
     }
 }

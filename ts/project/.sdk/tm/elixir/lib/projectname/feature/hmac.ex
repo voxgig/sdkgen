@@ -9,7 +9,6 @@ defmodule ProjectName.Feature.Hmac do
   alias ProjectName.Feature, as: F
   alias ProjectName.Helpers, as: H
   alias ProjectName.Option, as: O
-  alias ProjectName.Origin
 
   def new do
     f = F.base("hmac")
@@ -80,9 +79,6 @@ defmodule ProjectName.Feature.Hmac do
     hashed = "bodyhash" in sign_parts or "bodyhash" in value_parts
 
     cond do
-      Origin.bare_of(ctx, url, fetchdef) != nil ->
-        {fetchdef, nil}
-
       ("" == id or "" == secret) and testmode ->
         {fetchdef, nil}
 
@@ -169,7 +165,7 @@ defmodule ProjectName.Feature.Hmac do
   defp count(f, key), do: F.locked(f, fn -> S.setprop(f, key, S.getprop(f, key) + 1) end)
 
   # The secrets feature, where this SDK carries it, holds what it resolved or
-  # refreshed; it is reached by name because a trimmed SDK has no such module.
+  # bought; it is reached by name because a trimmed SDK has no such module.
   defp str(v), do: if(is_binary(v), do: v, else: "")
   defp default("", d), do: d
   defp default(v, _), do: v

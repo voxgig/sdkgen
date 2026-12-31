@@ -2,7 +2,6 @@
 import {
   Content,
   File,
-  cleanSkips,
   cmp,
   fact,
 } from '@voxgig/sdkgen'
@@ -36,16 +35,14 @@ const TestClean = cmp(function TestClean(props: any) {
     basic: authFact.basic,
   }
 
-  File({ name: 'SdkCleanTestMain.' + target.ext }, () =>
-    Content(render(scalapackage, SDK, auth, cleanSkips(model))))
+  File({ name: 'SdkCleanTestMain.' + target.ext }, () => Content(render(scalapackage, SDK, auth)))
 })
 
 
 type AuthSpec = { suppressed: boolean, where: string, name: string, basic: boolean }
 
 
-function render(scalapackage: string, SDK: string, auth: AuthSpec,
-  skips: { body: string, raw: string[], answer: string }): string {
+function render(scalapackage: string, SDK: string, auth: AuthSpec): string {
   return `// The canary sweep: every credential slot holds a distinctive value, every
 // diagnostic feature this SDK ships is switched on with a capturing sink, a
 // real operation runs through every outcome, and every string that leaves
@@ -491,8 +488,7 @@ object SdkCleanTestMain {
 
   // The first operation that completes against a plain 200: with no
   // arguments, else with every path parameter its points declare filled in.
-  // With data asked for, the first whose answer the SDK reads.
-  private def usableOp(data: Boolean): Target = {
+  private def usableOp(): Target = {
     val plainFetch: (Context, String, JMap[String, Object]) => Object =
       (_, _, _) => response(200, om("id" -> "i1"), null)
     val plain = construct(SdkTestSupport.merge(SdkTestSupport.credential(CANARY_CREDENTIAL),
@@ -509,8 +505,7 @@ object SdkCleanTestMain {
       val opmap = if (ecfg == null) null else Helpers.toMapAny(ecfg.get("op"))
       val ops =
         if (opmap == null) Nil
-        else opmap.keySet().toArray.toList.map(k => String.valueOf(k))
-          .filter(op => !data || !RAW_ANSWERS.contains(inst.getName() + "." + op)).sortBy(op => rank.getOrElse(op, 2))
+        else opmap.keySet().toArray.toList.map(k => String.valueOf(k)).sortBy(op => rank.getOrElse(op, 2))
       val oit = ops.iterator
       while (found == null && oit.hasNext) {
         val op = oit.next()
@@ -531,8 +526,8 @@ object SdkCleanTestMain {
 
   private val NO_OP = "no operation of this SDK completes against a plain 200; nothing to sweep"
 
-  // The first write with a point that sends a raw body the model marks binary,
-  // with every path parameter of that point filled in.
+  // The first operation with a point that sends a raw body the model marks
+  // binary, with every path parameter of that point filled in.
   private def binaryOp(): Target = {
     val client = construct(SdkTestSupport.credential(CANARY_CREDENTIAL))
     val entities = Helpers.toMapAny(Config.sharedConfig().get("entity"))
@@ -546,7 +541,7 @@ object SdkCleanTestMain {
       val opmap = if (ecfg == null) null else Helpers.toMapAny(ecfg.get("op"))
       val ops =
         if (opmap == null) Nil
-        else List("create", "patch", "update").filter(op => opmap.containsKey(op))
+        else opmap.keySet().toArray.toList.map(k => String.valueOf(k)).sorted
       val oit = ops.iterator
       while (found == null && oit.hasNext) {
         val op = oit.next()
@@ -571,20 +566,7 @@ object SdkCleanTestMain {
     found
   }
 
-  // Generated: why no body of bytes is swept, "" where a write sends one, and
-  // why no answer is.
-  private val NO_BODY = "${scalastr(skips.body)}"
-  private val NO_ANSWER = "${scalastr(skips.answer)}"
-
-  // Generated: the operations that answer a plain call with text or bytes.
-  private val RAW_ANSWERS = Set[String](${skips.raw.map((name) => '"' + scalastr(name) + '"').join(', ')})
-
-  // Skips a sweep of a body of bytes, where no write sends one.
-  private def skipBody(rep: SdkTestReport, name: String): Unit = {
-    rep.check(name + ".reached", NO_BODY.nonEmpty,
-      "a write of this SDK sends a binary body, and no accessor reaches it")
-    println("SKIP " + name + ": " + NO_BODY)
-  }
+  private val NO_BINARY_OP = "no operation of this SDK sends a binary body; nothing to sweep"
 
   // What the transport was handed, as text.
   private def sentText(body: Object): String = body match {
@@ -617,7 +599,7 @@ object SdkCleanTestMain {
   }
 
   private def sweep(rep: SdkTestReport): Unit = {
-    val target = usableOp(false)
+    val target = usableOp()
     if (target == null) {
       println("SKIP clean-no-credential-leaves-the-sdk: " + NO_OP)
       return
@@ -777,7 +759,7 @@ object SdkCleanTestMain {
   }
 
   private def sensitivity(rep: SdkTestReport): Unit = {
-    val target = usableOp(false)
+    val target = usableOp()
     if (target == null) {
       println("SKIP clean-the-sweep-can-see-a-leak: " + NO_OP)
       return
@@ -803,10 +785,9 @@ object SdkCleanTestMain {
     if (!AUTH_SUPPRESSED && !signs) err match {
       case e: SdkError =>
         val text = Struct.jsonify(plain(e.spec))
-        // Of two schemes that share a name, only the later one's value goes out.
-        val held = List(CANARY_CREDENTIAL, CANARY_SECRET, b64(CANARY_CREDENTIAL + ":" + CANARY_SECRET)) ++
-          RECORDS.map(_._2)
-        rep.check("clean.off.raw-spec", held.exists(v => text.contains(v)),
+        rep.check("clean.off.raw-spec",
+          text.contains(CANARY_CREDENTIAL) || RECORDS.exists(r => text.contains(r._2)) ||
+            text.contains(b64(CANARY_CREDENTIAL + ":" + CANARY_SECRET)),
           "the raw spec should carry the credential when clean is off")
       case _ =>
     }
@@ -815,7 +796,7 @@ object SdkCleanTestMain {
   private def contentSweep(rep: SdkTestReport): Unit = {
     val target = binaryOp()
     if (target == null) {
-      skipBody(rep, "clean-no-body-of-bytes-leaves-the-sdk")
+      println("SKIP clean-no-body-of-bytes-leaves-the-sdk: " + NO_BINARY_OP)
       return
     }
 
@@ -921,7 +902,7 @@ object SdkCleanTestMain {
   private def contentSensitivity(rep: SdkTestReport): Unit = {
     val target = binaryOp()
     if (target == null) {
-      skipBody(rep, "clean-the-sweep-can-see-a-body")
+      println("SKIP clean-the-sweep-can-see-a-body: " + NO_BINARY_OP)
       return
     }
 
@@ -938,9 +919,9 @@ object SdkCleanTestMain {
   }
 
   private def responseSweep(rep: SdkTestReport): Unit = {
-    val target = usableOp(true)
+    val target = usableOp()
     if (target == null) {
-      println("SKIP clean-no-response-of-bytes-leaves-the-sdk: " + NO_ANSWER)
+      println("SKIP clean-no-response-of-bytes-leaves-the-sdk: " + NO_OP)
       return
     }
 
@@ -981,9 +962,9 @@ object SdkCleanTestMain {
   }
 
   private def responseSensitivity(rep: SdkTestReport): Unit = {
-    val target = usableOp(true)
+    val target = usableOp()
     if (target == null) {
-      println("SKIP clean-the-sweep-can-see-a-response: " + NO_ANSWER)
+      println("SKIP clean-the-sweep-can-see-a-response: " + NO_OP)
       return
     }
 

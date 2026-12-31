@@ -283,56 +283,6 @@ describe('definitionPlan', () => {
     deepStrictEqual(list.select, {})
   })
 
-  // A definition may keep the line break of a signature it quotes, which no
-  // header can hold.
-  test('an example of several lines is sent on one', () => {
-    const def = { ...DEF, paths: { '/uploads': { get: {
-      parameters: [
-        { in: 'header', name: 'Signature', example: 'keyId="k1",\n  algorithm="a1"\n' },
-        { in: 'cookie', name: 'SESSIONID', example: 's-1\r\n' },
-      ],
-      responses: { '200': { content: { 'application/json': { example: [] } } } },
-    } } } }
-    const model = { main: { kit: { entity: { upload: {
-      name: 'upload', id: { field: 'id', name: 'id' }, op: { list: { points: [{
-        m: 'GET', o: '/uploads',
-        g: { header: [{ n: 'signature', or: 'Signature' }], cookie: [{ n: 'session_id', or: 'SESSIONID' }] },
-      }] } },
-    } } } } }
-    const [list] = definitionPlan({ model, meta: { apidef: {
-      operation: (m: string, o: string) => operationFacts(def, { m, o }),
-    } } })
-    deepStrictEqual(list.headers,
-      [{ name: 'signature', wire: 'Signature', value: 'keyId="k1", algorithm="a1"' }])
-    deepStrictEqual(list.cookies, [{ name: 'session_id', wire: 'SESSIONID', value: 's-1' }])
-  })
-
-  test('the names of the query a path writes itself are declared', () => {
-    const path = '/uploads/{upload_id}/pic?key={API_KEY}&size=full'
-    const def = { ...DEF, paths: { [path]: { get: {
-      parameters: [
-        { in: 'path', name: 'upload_id', required: true, schema: { type: 'string' } },
-        { in: 'path', name: 'API_KEY', required: true, schema: { type: 'string' } },
-        { in: 'query', name: 'v', schema: { type: 'string' } },
-      ],
-      responses: { '200': { content: { 'application/json': { example: { id: 'up_1' } } } } },
-    } } } }
-    const model = { main: { kit: { entity: { upload: {
-      name: 'upload', id: { field: 'id', name: 'id' }, op: { load: { points: [{
-        m: 'GET', o: path, q: { exist: ['id', 'api_key'] },
-        g: {
-          params: [{ n: 'id', or: 'upload_id' }, { n: 'api_key', or: 'API_KEY' }],
-          query: [{ n: 'v', or: 'v' }],
-        },
-      }] } },
-    } } } } }
-    const [load] = definitionPlan({ model, meta: { apidef: {
-      operation: (m: string, o: string) => operationFacts(def, { m, o }),
-    } } })
-    deepStrictEqual(load.args.map((arg: any) => arg.wire), ['upload_id', 'API_KEY'])
-    deepStrictEqual(load.query, ['v', 'key', 'size'])
-  })
-
   // A query parameter may share its call name with a cookie: the SDK sends
   // both from one value, so the query argument stays planned and the pair
   // takes the cookie's value.

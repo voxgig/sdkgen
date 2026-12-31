@@ -4,12 +4,9 @@ import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.FetcherFn
 import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.utility.struct.Struct
-import KOTLINPACKAGE.utility.apiOrigin
-import KOTLINPACKAGE.utility.bareOf
 import KOTLINPACKAGE.utility.opAction
 import KOTLINPACKAGE.utility.opFileKey
 import KOTLINPACKAGE.utility.opKeys
-import KOTLINPACKAGE.utility.originOf
 
 // Cost tracking and spend budget. Uses BOTH seams, which is the point of the
 // feature: money is spent per HTTP ATTEMPT (a retried call is charged again,
@@ -122,10 +119,7 @@ class CostFeature : BaseFeature("cost", "0.0.1", true) {
 
     val inner: FetcherFn = ctx.utility!!.fetcher
 
-    ctx.utility!!.fetcher = { ctx2, url, fetchdef ->
-      if (null != bareOf(ctx2, url, fetchdef)) inner(ctx2, url, fetchdef)
-      else charge(ctx2, url, fetchdef, inner)
-    }
+    ctx.utility!!.fetcher = { ctx2, url, fetchdef -> charge(ctx2, url, fetchdef, inner) }
   }
 
   // Budget gate. Runs before endpoint resolution, so a refused call costs
@@ -206,7 +200,7 @@ class CostFeature : BaseFeature("cost", "0.0.1", true) {
     synchronized(this.lock) {
       if (!pending.closed) {
         pending.open--
-        tally(ctx, pending, res, url)
+        tally(ctx, pending, res)
       }
     }
 
@@ -223,8 +217,8 @@ class CostFeature : BaseFeature("cost", "0.0.1", true) {
 
   // Adds one attempt, priced by its answer where one was read; runs under the
   // lock.
-  private fun tally(ctx: Context, pending: CostPending, res: Any?, url: String?) {
-    val priced = price(ctx, res, url)
+  private fun tally(ctx: Context, pending: CostPending, res: Any?) {
+    val priced = price(ctx, res)
     val amount = priced.first
     val source = priced.second
 
@@ -282,7 +276,7 @@ class CostFeature : BaseFeature("cost", "0.0.1", true) {
       val source = pending.source
       while (0 < pending.open) {
         pending.open--
-        tally(ctx, pending, null, null)
+        tally(ctx, pending, null)
       }
       if ("none" != source) {
         pending.source = source
@@ -380,16 +374,11 @@ class CostFeature : BaseFeature("cost", "0.0.1", true) {
     }
   }
 
-  // Price one attempt: a header figure the API reported, else the rate table,
-  // else the flat unit. A redirect can leave the answer with another origin;
-  // one with no origin, which a transport given relative URLs reports, is the
-  // API's.
-  private fun price(ctx: Context, res: Any?, url: String?): Pair<Double, String> {
+  // Price one attempt: a reported header figure, else the rate table, else
+  // the flat unit.
+  private fun price(ctx: Context, res: Any?): Pair<Double, String> {
     val header = FeatureOptions.foptStr(this.options, "header", "")
-    val landed = (res as? Map<*, *>)?.get("url")
-    val answered = if (landed is String && "" != landed) landed else url
-    val foreign = null != answered && "" != originOf(answered) && !apiOrigin(ctx, answered)
-    if ("" != header && !foreign) {
+    if ("" != header) {
       val v = headerNum(res, header)
       if (v != null) {
         return Pair(v * perUnit(), "header")

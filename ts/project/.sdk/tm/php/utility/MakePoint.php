@@ -66,18 +66,6 @@ class ProjectNameMakePoint
         return false;
     }
 
-    // Whether the call gives what another point asks for beyond all this one does.
-    private static function outdone(ProjectNameContext $ctx, mixed $reqselector, mixed $point): bool
-    {
-        foreach ((array)\Voxgig\Struct\Struct::getpath($point, 'select.unless') as $names) {
-            $given = array_filter($names, fn($name) => self::present($ctx, $reqselector, null, $point, $name));
-            if (count($names) === count($given)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     // How many of a point's path parameters the call's own argument names,
     // under the parameter's name or the point's alias for it.
     private static function named(mixed $reqselector, mixed $point): int
@@ -186,7 +174,7 @@ class ProjectNameMakePoint
                     }
                 }
 
-                if ($found && !self::outdone($ctx, $reqselector, $p)) {
+                if ($found) {
                     $score = self::named($reqselector, $p);
                     if ($best < $score) {
                         $point = $p;

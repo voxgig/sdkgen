@@ -4,12 +4,12 @@ import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
 import { isStream } from '../../utility/MediaUtility'
-import { cancelBody, idempotent, resendBody, transferOf } from '../../utility/TransferUtility'
+import { cancelBody, idempotent, resendBody } from '../../utility/TransferUtility'
 
 
 // The SDK's own refusals: another attempt would be refused the same way.
-const REFUSED = ['binary_link_refused', 'binary_redirect_refused', 'binary_source_refused',
-  'binary_source_spent', 'fetch_getonly_block', 'fetch_mode_block', 'fetch_test_block', 'fetch_tls',
+const REFUSED = ['binary_redirect_refused', 'binary_source_refused', 'binary_source_spent',
+  'fetch_getonly_block', 'fetch_mode_block', 'fetch_test_block', 'fetch_tls',
   'hmac_body', 'hmac_credential', 'hmac_secret', 'request_aborted']
 
 
@@ -87,12 +87,9 @@ class RetryFeature extends BaseFeature {
       }
 
       // A stream body is sent again only from its reopen, and only where the
-      // method may be repeated; nothing buffers it to make it so. A file sent
-      // to a link by a POST or a PATCH could be there twice.
+      // method may be repeated; nothing buffers it to make it so.
       const streamed = isStream(fetchdef?.body)
-      const posted = 'link' === transferOf(ctx, fetchdef)?.via &&
-        ['PATCH', 'POST'].includes(String(fetchdef.method).toUpperCase())
-      if (posted || (streamed && !idempotent(ctx, fetchdef))) {
+      if (streamed && !idempotent(ctx, fetchdef)) {
         if (threw) {
           throw res
         }

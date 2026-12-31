@@ -37,15 +37,6 @@ static char* placeholders(const char* text) {
   return out;
 }
 
-// Whether a URL holds the {name} placeholder of a parameter.
-static bool holds_param(const char* url, const char* key) {
-  size_t n = strlen(key);
-  for (const char* at = strchr(url, '{'); NULL != at; at = strchr(at + 1, '{')) {
-    if (0 == strncmp(at + 1, key, n) && '}' == at[1 + n]) return true;
-  }
-  return false;
-}
-
 // A text escaped for a URL, malloc'd.
 static char* url_esc_text(const char* text) {
   char* out = voxgig_escurl(v_str(text));
@@ -73,6 +64,15 @@ static char* url_esc_items(voxgig_value* val, const char* delimiter) {
   }
   voxgig_strvec_free(&items);
   return out;
+}
+
+// Whether a value is a list that holds no list or map.
+static bool is_flat(voxgig_value* val) {
+  bool flat = voxgig_is_list(val);
+  for (size_t i = 0; flat && i < voxgig_as_list(val)->len; i++) {
+    flat = !voxgig_isnode(voxgig_as_list(val)->items[i]);
+  }
+  return flat;
 }
 
 static const char* url_query_delimiter(const char* style) {
@@ -109,20 +109,9 @@ static char* url_append_pair(char* url, const char** qsep, char* name, char* val
   return url;
 }
 
-// Appends the pairs that brackets send for a value.
-static char* url_append_deep(char* url, const char** qsep, const char* name, voxgig_value* val) {
-  voxgig_list* pairs = voxgig_as_list(deep_pairs(name, val));
-  for (size_t i = 0; i < pairs->len; i++) {
-    voxgig_list* pair = voxgig_as_list(pairs->items[i]);
-    url = url_append_pair(url, qsep, url_esc_text(voxgig_as_string(pair->items[0])),
-                          url_esc_value(pair->items[1]));
-  }
-  return url;
-}
-
 // A query value as its parameter's style and explode send it, where OpenAPI's
-// default is form and exploded. An empty list or map sends nothing. A list of
-// plain values under a name of a deepObject's map is one pair, with commas.
+// default is form and exploded. An empty list or map sends nothing. A list in a
+// deepObject's map goes out as its items, unless one of them is a list or a map.
 static char* url_append_query(char* url, const char** qsep, voxgig_value* point,
                               const char* key, voxgig_value* val) {
   bool is_list = voxgig_is_list(val);
@@ -133,8 +122,6 @@ static char* url_append_query(char* url, const char** qsep, voxgig_value* point,
   const char* style = voxgig_is_string(style_v) ? voxgig_as_string(style_v) : "form";
   voxgig_value* explode_v = NULL == arg ? NULL : getp(arg, "explode");
   bool explode = voxgig_is_bool(explode_v) ? voxgig_as_bool(explode_v) : 0 == strcmp(style, "form");
-  bool deep = 0 == strcmp(style, "deepObject");
-  if (deep && is_list) return url_append_deep(url, qsep, key, val);
   voxgig_strvec keys;
   voxgig_strvec_init(&keys);
   if (is_map) keys = voxgig_keysof(val);
@@ -143,14 +130,13 @@ static char* url_append_query(char* url, const char** qsep, voxgig_value* point,
   for (size_t i = 0; i < n; i++) {
     const char* k = is_map ? keys.data[i] : NULL;
     voxgig_value* v = is_map ? getp(val, k) : voxgig_as_list(val)->items[i];
-    if (deep) {
+    if (is_map && 0 == strcmp(style, "deepObject")) {
+      char* text = is_flat(v) ? url_esc_items(v, "%2C") : url_esc_value(v);
+      if (NULL == text) continue;
       size_t size = strlen(key) + strlen(k) + 3;
       char* name = (char*)malloc(size);
       snprintf(name, size, "%s[%s]", key, k);
-      bool flat = is_flat(v);
-      char* text = flat ? url_esc_items(v, "%2C") : v_is_noval(v) ? strdup("") : NULL;
-      if (NULL != text) url = url_append_pair(url, qsep, url_esc_text(name), text);
-      else if (!flat) url = url_append_deep(url, qsep, name, v);
+      url = url_append_pair(url, qsep, url_esc_text(name), text);
       free(name);
     }
     else if (explode) {
@@ -249,8 +235,8 @@ char* make_url_util(Context* ctx, PNError** err) {
         char pat[512];
         snprintf(pat, sizeof(pat), "\\{%s\\}", esc_key ? esc_key : key);
         free(esc_key);
-        // A whole . or .. in the route is a dot segment, which moves the request to another one.
-        if (holds_param(url, key) && (0 == strcmp(fill, ".") || 0 == strcmp(fill, ".."))) {
+        // A whole . or .. is a dot segment, which moves the request to another route.
+        if (0 == strcmp(fill, ".") || 0 == strcmp(fill, "..")) {
           char buf[512];
           snprintf(buf, sizeof(buf), "URL path parameter %s cannot be \"%s\".", key, fill);
           free(fill);
@@ -299,8 +285,7 @@ char* make_url_util(Context* ctx, PNError** err) {
       const char* key = qm->entries[i].key;
       voxgig_value* val = qm->entries[i].value;
       if (!v_is_noval(val) && !v_is_null(val)) {
-        // A name that a followed link repeats goes out as the link has it.
-        url = url_append_query(url, &qsep, spec->followed ? NULL : ctx->point, key, val);
+        url = url_append_query(url, &qsep, ctx->point, key, val);
         // Sent with the request, never recorded as the entity's match.
         if (!handled && !spec_authquery_has(spec, key)) setp(resmatch, key, v_share(val));
       }

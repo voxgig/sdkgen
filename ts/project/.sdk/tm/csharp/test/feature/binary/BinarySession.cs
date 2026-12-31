@@ -785,44 +785,6 @@ public partial class BinaryTest
             Check(Same(net.Stored(id), SessionContent(6)), "the stored bytes differ");
         });
 
-        Add("a token on the server its operations declare resumes there", ref_ =>
-        {
-            var points = Sub(Sub(Sub(SdkConfig.SharedConfig(), "entity"), ref_.Entity), "op").Values
-                .SelectMany(op => (List<object?>)((Dictionary<string, object?>)op!)["points"]!)
-                .Select(point => (Dictionary<string, object?>)point!).ToList();
-            var held = points.Select(point => point.GetValueOrDefault("servers")).ToList();
-            points.ForEach(point => point["servers"] = new List<object?> { Map(("url", net.Base)) });
-            try
-            {
-                var own = () => SessionClient("", Chunked(2000, 1));
-                var ent = Opened(own(), ref_);
-                net.Fault = "drop";
-                Refused(() => Sess(ent).Send(SessionContent(10)));
-                var token = ThroughJson(Sess(ent).Token());
-                Check(((string)token["url"]!).StartsWith(net.Base, StringComparison.Ordinal), Text(token));
-                Sess(Sess(SessionEntity(own(), ref_)).Resume(token)).Send(SessionContent(10));
-                var id = (token["match"] as Dictionary<string, object?>)!["id"] as string ?? "";
-                Check(Same(net.Stored(id), SessionContent(10)), "the stored bytes differ");
-                token["url"] = net.Other + "/x";
-                var err = Refused(() => Sess(SessionEntity(own(), ref_)).Resume(token));
-                Check("binary_resume_invalid" == err.Code, err.Code);
-            }
-            finally
-            {
-                for (var i = 0; i < points.Count; i++)
-                {
-                    if (null == held[i])
-                    {
-                        points[i].Remove("servers");
-                    }
-                    else
-                    {
-                        points[i]["servers"] = held[i];
-                    }
-                }
-            }
-        });
-
         Add("a token for another entity, or none, is refused", ref_ =>
         {
             var ent = Sess(SessionEntity(SessionClient(net.Base), ref_));

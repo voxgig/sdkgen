@@ -24,7 +24,7 @@ let value_bytes (name : string) (l : lifted) : (string, sdk_error) Stdlib.result
   | LSource _ ->
     Error (mk_error "binary_source_refused"
              ("The form field \"" ^ name ^
-              "\" holds a file or a stream, which a form body cannot carry: pass its bytes."))
+              "\" holds a Blob or a stream, which a form body cannot carry: pass its bytes."))
   | LValue v -> Ok (Sdk_binary.item_text v)
 
 let encode (ctx : ctx) (data : value) (lifted : (string * lifted) list)

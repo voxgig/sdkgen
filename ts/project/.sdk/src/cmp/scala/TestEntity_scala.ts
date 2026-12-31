@@ -1,4 +1,4 @@
-import { flowSteps, leftWrites, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fileContentDigest, entityClassName, entityCollection } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fileContentDigest, entityClassName, entityCollection } from '@voxgig/sdkgen'
 import { flowOwnIdParams, flowRemoveChecked } from '@voxgig/sdkgen'
 
 import {
@@ -182,8 +182,7 @@ ${fixtureIdentity(entity)}      val options = new LinkedHashMap[String, Object](
 // The file flow apidef writes beside the basic flow, as the named case
 // `<entity>.file` of this object's report: scala's entity tests are objects
 // driven by one main, and run offline only (no live switch), so a text body,
-// which the mock does not keep, is left to a live run. A write that is
-// switched off is named.
+// which the mock does not keep, is left to a live run.
 function fileFlowTest(SDK: string, pkg: string, entity: any, EntityName: string, flow: any,
   accessor: string, setup: string, cls: string): string {
   const steps: any[] = (flowSteps(flow) as any[]).filter((step: any) => false !== step.a)
@@ -220,7 +219,6 @@ function fileFlowTest(SDK: string, pkg: string, entity: any, EntityName: string,
       }
       lines.push(`      record = Helpers.toMapAny(client.${accessor}(null).create(create${n}, null).asInstanceOf[SdkEntity].data())
       rep.check("${entity.name}.file.create", record != null && record.get(${recField}) != null, "expected the created record to have an id")
-      own = own :+ record.get("id")
       moved += ${files.length}`)
       return
     }
@@ -244,7 +242,7 @@ function fileFlowTest(SDK: string, pkg: string, entity: any, EntityName: string,
       }
       else if ('slot' === file.via) {
         if (null == file.size) {
-          lines.push(`      seed(${true === file.first ? 'om()' : match}, ${JSON.stringify(file.action ?? '')})`)
+          lines.push(`      seed(${match}, ${JSON.stringify(file.action ?? '')})`)
         }
         const got = `got${n}`
         lines.push(`      val ${got} = at(${match}).${handle(file)}.bytes()`)
@@ -265,7 +263,6 @@ function fileFlowTest(SDK: string, pkg: string, entity: any, EntityName: string,
     rep.scope("${entity.name}.file") {
 ${setup}
       var record: JMap[String, Object] = new LinkedHashMap[String, Object]()
-      var own = List.empty[Object]
       var moved = 0
       var offline = 0
 
@@ -278,19 +275,18 @@ ${setup}
       }
 
       // A read of content the flow did not write reads what the mock is seeded
-      // with, under the record it names, or with no id under each there is.
+      // with, under the record it names, or with no id the first by key.
       def seed(m: JMap[String, Object], slot: String): Unit = {
-        val ids: Seq[Object] = if (null != m.get("id")) Seq(m.get("id")) else
-          Struct.keysof(Struct.getpath(entityData, "existing.${entity.name}")).toArray.toSeq ++ own
-        val seeds = ids.map(id => String.valueOf(id) ->
-          om((if ("" == slot) "$body" else slot) -> SdkTestSupport.fileContent("bytes", 64, 0)))
+        val keys = Struct.keysof(Struct.getpath(entityData, "existing.${entity.name}"))
+        val sid = if (null != m.get("id")) String.valueOf(m.get("id")) else if (keys.isEmpty) "" else keys.get(0)
         client.features.toArray.collectFirst { case t: ${pkg}.feature.TestFeature => t }.foreach(
-          _.seedSlots(om(${JSON.stringify(entity.name)} -> om(seeds*))))
+          _.seedSlots(om(${JSON.stringify(entity.name)} -> om(sid ->
+            om((if ("" == slot) "$body" else slot) -> SdkTestSupport.fileContent("bytes", 64, 0))))))
       }
 ${lines.join('\n')}
 
-${leftWrites(flow).map((text) => `      println(${JSON.stringify('file: ' + flow.name + ' ' + text)})\n`).join('')}      println("file: ${flow.name} moved " + moved + " transfer(s), " + offline + " left to a live run")
-      rep.check("${entity.name}.file.moved", 0 < moved + offline, "the flow holds no transfer")
+      println("file: ${flow.name} moved " + moved + " transfer(s), " + offline + " left to a live run")
+      rep.check("${entity.name}.file.moved", 0 < moved, "the flow moved nothing")
     }
   }
 `

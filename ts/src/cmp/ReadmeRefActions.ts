@@ -5,9 +5,8 @@ import { canonScalarKey } from '../helpers/canonType'
 import { atTier } from '../helpers/codec'
 import { codeCell } from '../helpers/doctext'
 import { bodyNote } from '../helpers/media'
-import { actionUses, entitySlots, namedActions } from '../helpers/opShape'
+import { actionUses, entitySlots } from '../helpers/opShape'
 import { targetLanguage } from '../helpers/targetLanguage'
-import { byLink, fileMethods } from './ReadmeFiles'
 
 
 // An entity's actions, inside its REFERENCE entry, with a call of one. `call` writes that
@@ -50,10 +49,10 @@ which ones are required.` : ''}
   }
 
   // Shown is the action that a call can give the most of: a file counts against it most, then
-  // needs left to the definition, then one of an unknown type.
+  // needs left to the definition, then one of an unknown type. A whole file is shown by its slot.
   const lacks = (use: (typeof uses)[number]) => (null == use.file ? 0 : 4) + (null == use.body ? 0 : 2) +
     (use.needs.some((it) => 'ANY' === canonScalarKey(it.type)) ? 1 : 0)
-  const shown = namedActions(entity).sort((a, b) => lacks(a) - lacks(b))[0]
+  const shown = uses.filter((use) => 'whole' !== use.file).sort((a, b) => lacks(a) - lacks(b))[0]
   if (null != shown) {
     const args = shown.needs.map((it) =>
       ({ name: it.name, type: it.type, text: 'example_' + it.name.replace(/^\$/, '') }))
@@ -67,19 +66,11 @@ ${call(shown.op, [{ name: '$action', type: '`$STRING`', text: shown.action }, ..
 `)
   }
 
-  const files = atTier(target, 'encoded')
-  const slots = !files ? [] :
-    entitySlots(entity).filter((slot) => '' !== slot.action).map((slot) => `\`${slot.action}\``)
-  const { links = [] } = fileMethods(ctx$.model, target)
-  const linking = (!files ? [] : entitySlots(entity, { links })).flatMap((slot) =>
-    links.filter((way) => byLink(slot, way) && '' !== slot.link![way]!.action)
-      .map((way) => ({ way, slot: slot.name, action: slot.link![way]!.action })))
+  const slots = atTier(target, 'encoded') ?
+    entitySlots(entity).filter((slot) => '' !== slot.action).map((slot) => `\`${slot.action}\``) : []
   Content(`${0 === slots.length ? '' : `
 To move the file of ${slots.join(' or ')}, use the slot of its name: see Files below.
-`}${linking.map(({ way, slot, action }) => `
-${codeCell(action)} answers with a link to a file. To ${way} the file, use the entity's ${
-    '' === slot ? 'unnamed slot' : `slot ${codeCell(slot)}`}: see Files below.
-`).join('')}
+`}
 ${notes.join('')}The API definition gives the type of each argument and says what else an action
 takes. An action's answer need not be a record of this entity.
 

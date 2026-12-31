@@ -98,7 +98,7 @@ sub counting_fetch {
         'json' => sub { { 'error' => 'nope' } }, 'body' => '{}',
       }, undef) if $opt{tokenfails};
 
-      # Past `tokenok` refreshes the token endpoint answers 500.
+      # Past `tokenok` purchases the token endpoint answers 500.
       return ({
         'status' => 500, 'statusText' => 'ERR', 'headers' => {},
         'json' => sub { {} }, 'body' => '{}',
@@ -286,7 +286,7 @@ sub live_sdk {
   my ($stub, $opts) = @_;
   my %o = %{ $opts || {} };
   $o{base} = $RAWBASE unless exists $o{base};
-  $o{allow} = { 'op' => [qw(direct graphql list load create update patch remove)] }
+  $o{allow} = { 'op' => [qw(direct graphql list load create update remove)] }
     unless exists $o{allow};
   $o{system} = { 'fetch' => $stub->{fetch} };
   return ProjectNameTestRunner::extended_client(keyed(\%o));
@@ -326,19 +326,29 @@ my $WORKING = {
 };
 
 
-# Runs the calls that can reach the API until `$stop` holds, and returns
-# whether the last one answered, and what it died with. The calls are read off
-# the SDK's own config rather than named: this file is a TEMPLATE and no
-# project's entity names are known here.
-sub drive_until {
-  my ($sdk, $what, $stop) = @_;
-  for my $call (ProjectNameTestRunner::calls($sdk)) {
-    my $out = eval { $call->(); 1 };
-    my $err = "$@";
-    return ($out, $err) if $stop->();
+# The first entity with a `list` op, discovered from the SDK's own config
+# rather than named: this file is a TEMPLATE and no project's entity names
+# are known here. SEARCH rather than taking the first entity and hoping -
+# an API's first entity by name need not have a list.
+sub listable_op {
+  my ($sdk) = @_;
+  my $config = ProjectNameConfig::make_config();
+  my $entities = ProjectNameHelpers::to_map($config->{entity}) || {};
+  for my $name (sort keys %$entities) {
+    # A list called with no match can take only a route naming no path
+    # parameter.
+    my $points = ProjectNameHelpers::gpath($config, "entity.$name.op.list.points");
+    next unless 'ARRAY' eq ref($points) && grep {
+      my $ps = 'HASH' eq ref($_) ? ProjectNameHelpers::gpath($_, 'args.params') : undef;
+      'ARRAY' ne ref($ps) || 0 == scalar(@$ps)
+    } @$points;
+    my $accessor = ucfirst($name);
+    next unless $sdk->can($accessor);
+    my $ent = eval { $sdk->$accessor() };
+    next unless defined $ent && Scalar::Util::blessed($ent) && $ent->can('list');
+    return sub { return $ent->list() };
   }
-  fail("no entity operation $what - nothing to assert on");
-  return (1, '');
+  return undef;
 }
 
 
@@ -352,7 +362,7 @@ sub clear_env {
 # --- Auth off ---------------------------------------------------------------
 
 # Off by the config where it declares no auth, else by the auth.active option:
-# either way the feature places no credential, refreshes no token and retries
+# either way the feature places no credential, buys no token and retries
 # nothing.
 sub auth_off {
   my ($by, %off) = @_;
@@ -363,7 +373,7 @@ sub auth_off {
     return scalar grep { 0 <= index("$call->{url}\n$call->{values}", $_) } @secrets;
   };
   my @sent;
-  my $refreshed = 0;
+  my $bought = 0;
   my $unnamed = 0;
 
   # An unnamed exchange names its secret as with auth on, by the scheme's
@@ -391,18 +401,18 @@ sub auth_off {
 
     my $api = api_calls($stub);
     is(scalar @$api, 1, "auth off: $what: one request, not retried");
-    is(scalar @{ token_calls($stub) }, 0, "auth off: $what: no token refreshed");
+    is(scalar @{ token_calls($stub) }, 0, "auth off: $what: no token bought");
     ok(!$carries->($api->[0]), "auth off: $what: no credential sent");
     is($sdk->{_secrets}->credential, '', "auth off: $what: nothing resolved");
 
     push @sent, @$api;
-    $refreshed += scalar @{ token_calls($stub) };
+    $bought += scalar @{ token_calls($stub) };
     $unnamed++ if 0 == index($what, 'an unnamed');
   }
   clear_env();
 
   print STDERR "secrets: auth off by $by: " . scalar(@sent) . ' request(s), '
-    . scalar(grep { $carries->($_) } @sent) . " credential(s), $refreshed token(s)\n";
+    . scalar(grep { $carries->($_) } @sent) . " credential(s), $bought token(s)\n";
   print STDERR "secrets: auth off with an unnamed exchange: $unnamed client(s) built\n";
 }
 
@@ -627,24 +637,26 @@ if ($KEYLESS) {
 SKIP: {
   clear_env();
 
-  skip(ProjectNameTestRunner::UNCALLED(), 5) unless ProjectNameTestRunner::askable();
-
   my $stub = counting_fetch();
-  my $asked = 0;
-  my $broken = { %$BROKEN, 'lookup' => sub { $asked++; return $BROKEN->{lookup}->(@_) } };
-  my ($out, $err) = drive_until(secrets_sdk($stub, { 'providers' => [$broken] }),
-    'consulted the chain', sub { $asked });
+  my $sdk = secrets_sdk($stub, { 'providers' => [$BROKEN] });
+  my $op = listable_op($sdk);
+
+  skip('this SDK has no listable entity', 5) unless defined $op;
+
+  my $out = eval { $op->(); 1 };
+  my $err = $@;
 
   ok(!$out, 'entity: a broken provider fails the operation');
-  like($err, qr/vault unreachable/,
+  like("$err", qr/vault unreachable/,
     "entity: the failure carries the PROVIDER'S own message");
   is($stub->{sent}, 0,
     'entity: a request must not go out unauthenticated because a provider'
       . ' broke, but one reached the transport: ' . wire($stub));
 
   my $control = counting_fetch();
-  drive_until(secrets_sdk($control, { 'providers' => [$WORKING] }),
-    'reached the transport', sub { $control->{sent} });
+  my $csdk = secrets_sdk($control, { 'providers' => [$WORKING] });
+  my $cop = listable_op($csdk);
+  eval { $cop->() };
 
   is($control->{sent}, 1,
     'entity control: the request never reached system.fetch, so this test'
@@ -940,7 +952,7 @@ SKIP: {
 # What the chain resolves is a REFRESH token, which is POSTed to a token
 # endpoint for a short-lived ACCESS token; the access token is what the
 # Authorization header carries; and when the API answers 401 the client
-# refreshes it and tries the same request again, once.
+# buys another and tries the same request again, once.
 
 sub exchange_sdk {
   my ($stub, $x, $extra) = @_;
@@ -960,7 +972,7 @@ sub exchange_sdk {
   my $stub = counting_fetch();
   exchange_sdk($stub)->direct({ 'path' => '/thing' });
 
-  is(scalar @{ token_calls($stub) }, 1, 'exchange: exactly one refresh');
+  is(scalar @{ token_calls($stub) }, 1, 'exchange: exactly one purchase');
   is_deeply(Voxgig::Struct::parse_json(token_calls($stub)->[0]{body}),
     { 'refresh_token' => 'REFRESH01' },
     'exchange: the refresh token is sent in the request field');
@@ -994,7 +1006,7 @@ sub exchange_sdk {
   $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'FROMCHAIN';
 
   my $stub = counting_fetch();
-  # Pinned, since a scheme holding `refresh` is exchanged where its definition says.
+  # Pinned, since a scheme holding `refresh` buys where its definition says.
   exchange_sdk($stub, { 'url' => "$XBASE/auth/token" }, { 'refresh' => 'EXPLICIT01' })
     ->direct({ 'path' => '/thing' });
 
@@ -1014,8 +1026,8 @@ sub exchange_sdk {
   $sdk->direct({ 'path' => '/three' });
 
   is(scalar @{ token_calls($stub) }, 1,
-    'exchange: a token still working must not be refreshed');
-  is(scalar @{ api_calls($stub) }, 3, 'exchange: one refresh serves many');
+    'exchange: a token still working must not be re-bought');
+  is(scalar @{ api_calls($stub) }, 3, 'exchange: one purchase serves many');
 }
 
 # The refresh grant renews a token past its expires_in before it is sent, as
@@ -1029,7 +1041,7 @@ sub exchange_sdk {
   $sdk->direct({ 'path' => '/one' });
   $sdk->direct({ 'path' => '/two' });
   is(scalar @{ token_calls($stub) }, 1,
-    'exchange: a token still in its life is not refreshed');
+    'exchange: a token still in its life is not rebought');
 
   $stub = counting_fetch('expires' => 1);
   $sdk = exchange_sdk($stub);
@@ -1037,167 +1049,17 @@ sub exchange_sdk {
   my $before = scalar @{ token_calls($stub) };
   Time::HiRes::sleep(1.1);
   $sdk->direct({ 'path' => '/two' });
-  my $refreshed = scalar @{ token_calls($stub) };
-  my $renewed = $refreshed - $before;
+  my $bought = scalar @{ token_calls($stub) };
+  my $renewed = $bought - $before;
   ok($renewed > 0, 'exchange: a token past its expires_in is renewed before it is sent');
   for my $call (@{ token_calls($stub) }) {
     is_deeply(Voxgig::Struct::parse_json($call->{body}), { 'refresh_token' => 'REFRESH01' },
-      'exchange: the renewal sends the refresh token');
+      'exchange: the renewal is bought with the refresh token');
   }
   is(scalar @{ api_calls($stub) }, 2, 'exchange: the renewal waited for no refusal');
-  credential_is(api_calls($stub)->[1]{auth}, "ACCESS0$refreshed",
+  credential_is(api_calls($stub)->[1]{auth}, "ACCESS0$bought",
     'exchange: the renewed token is sent');
   print STDERR "secrets: refresh grant renewed $renewed token(s) on expiry\n";
-  clear_env();
-}
-
-# An endpoint that takes each refresh token once, and answers with the next.
-sub rotating {
-  my $stub = counting_fetch('apistatus' => [401, 200, 401, 200, 401, 200]);
-  my $out = { %$stub, 'sent' => [], 'takes' => 'REFRESH01' };
-  $out->{fetch} = sub {
-    my ($url, $fetchdef) = @_;
-    my ($res, $err) = $stub->{fetch}->($url, $fetchdef);
-    return ($res, $err) unless $stub->{istoken}->($url);
-    my $token = Voxgig::Struct::parse_json($fetchdef->{body})->{refresh_token};
-    push @{ $out->{sent} }, $token;
-    return ({ 'status' => 401, 'statusText' => 'ERR', 'headers' => {},
-      'json' => sub { {} }, 'body' => '{}' }, undef) if $token ne $out->{takes};
-    $out->{takes} = 'ROTATED0' . @{ $out->{sent} };
-    my $body = { %{ $res->{json}->() }, 'refresh_token' => $out->{takes} };
-    return ({ %$res, 'json' => sub { $body } }, undef);
-  };
-  return $out;
-}
-
-# A new refresh token an answer gives is the one sent next, until the store
-# changes its own.
-{
-  clear_env();
-
-  my %seen = ('held' => 0, 'uncached' => 0, 'changed' => 0, 'kept' => 0);
-  for my $cache (1, 0) {
-    $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
-    my $stub = rotating();
-    my $sdk = secrets_sdk($stub, envchain('name' => 'refresh_token', 'cache' => $cache,
-      'exchange' => { 'active' => 1 }), { 'base' => $XBASE });
-    for my $path ('/one', '/two') {
-      ok($sdk->direct({ 'path' => $path })->{ok}, "exchange: $path is answered, cache $cache")
-        or diag("sent @{ $stub->{sent} }");
-    }
-    $seen{$cache ? 'held' : 'uncached'} += 2 if is_deeply($stub->{sent},
-      ['REFRESH01', 'ROTATED01', 'ROTATED02'],
-      "exchange: each new refresh token is the one sent next, cache $cache");
-    ok(registered($sdk, $_), "exchange: the clean registry holds $_") for qw(ROTATED01 ROTATED02);
-
-    if (!$cache) {
-      $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = $stub->{takes} = 'REFRESH02';
-      ok($sdk->direct({ 'path' => '/three' })->{ok}, 'exchange: a changed store is answered')
-        or diag("sent @{ $stub->{sent} }");
-      $seen{changed}++ if is($stub->{sent}[3], 'REFRESH02',
-        'exchange: a refresh token the store changed is the one sent next');
-    }
-  }
-  $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
-
-  # What each kind of request sends next, by what the answer holds.
-  for my $kind (
-    ['refresh', { 'refresh' => 'NEXT01' }, 'NEXT01'],
-    ['refreshToken', { 'refreshToken' => 'NEXT01', 'refresh_token' => 'OTHER01' }, 'NEXT01'],
-    ['refreshToken', { 'refresh_token' => 'NEXT01' }, 'NEXT01'],
-    ['refresh_token', { 'refresh_token' => '' }, 'REFRESH01'],
-    ['api_key', { 'api_key' => 'OTHER01', 'refresh_token' => 'OTHER01' }, 'REFRESH01'],
-  ) {
-    my ($request, $answer, $next) = @$kind;
-    my $stub = counting_fetch('apistatus' => [401, 200]);
-    my $fetch = $stub->{fetch};
-    $stub->{fetch} = sub {
-      my ($res, $err) = $fetch->(@_);
-      return ($res, $err) unless $stub->{istoken}->($_[0]);
-      my $body = { %{ $res->{json}->() }, %$answer };
-      return ({ %$res, 'json' => sub { $body } }, $err);
-    };
-    exchange_sdk($stub, { 'request' => $request })->direct({ 'path' => '/thing' });
-    my $right = is_deeply(
-      [map { Voxgig::Struct::parse_json($_->{body}) } @{ token_calls($stub) }],
-      [{ $request => 'REFRESH01' }, { $request => $next }],
-      "exchange: $request answered " . shown($answer) . " sends $next next");
-    $seen{kept}++ if $right && 'REFRESH01' eq $next;
-  }
-
-  print STDERR "secrets: rotated refresh tokens: sent next $seen{held} of 2, with cache off "
-    . "$seen{uncached} of 2, a changed store's $seen{changed} of 1, another kind's kept "
-    . "$seen{kept} of 2\n";
-  clear_env();
-}
-
-# A call's time limit and a refresh. The endpoint takes each refresh token
-# once, and answers its first request after `slow` seconds.
-SKIP: {
-  skip('this SDK lacks the timeout feature', 12)
-    unless ProjectNameConfig::make_config()->{feature}{timeout};
-
-  my $limited = sub {
-    my ($ms, $slow, $stub, $exchange) = @_;
-    clear_env();
-    $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
-    $stub ||= rotating();
-    my $fetch = $stub->{fetch};
-    $stub->{fetch} = sub {
-      my @answer = $fetch->(@_);
-      Time::HiRes::sleep($slow) if 1 == @{ token_calls($stub) } && $_[0] =~ m{/auth/token\z};
-      return @answer;
-    };
-    my $sdk = live_sdk($stub, { 'base' => $XBASE, 'feature' => {
-      'secrets' => { 'active' => 1, %{ envchain('name' => 'refresh_token',
-        'exchange' => { 'active' => 1, %{ $exchange || {} } }) } },
-      'timeout' => { 'active' => 1, 'ms' => $ms },
-    } });
-    return ($stub, sub { $sdk->direct({ 'path' => '/thing' }) });
-  };
-
-  # Passing as the refresh runs, it ends the call once the refresh has ended,
-  # and the refresh token the answer gives is the one sent next.
-  my ($stub, $call) = $limited->(200, 0.4);
-  my $stopped = $call->();
-  like("$stopped->{err}", qr/timeout of 200ms/, 'exchange: a refresh past the limit ends its call');
-  is(scalar @{ api_calls($stub) }, 0, 'exchange: and the call sends no request');
-  my $after = $call->();
-  ok($after->{ok}, 'exchange: the call after it is answered') or diag("sent @{ $stub->{sent} }");
-  is_deeply($stub->{sent}, ['REFRESH01', 'ROTATED01'],
-    'exchange: the refresh token its answer gave is the one sent next');
-  print STDERR 'secrets: stopped: ' . ($after->{ok} ? 1 : 0) . " of 1 requests answered after a call's "
-    . 'limit stopped it refreshing, ' . @{ $stub->{sent} } . " refresh token(s) sent once each\n";
-
-  # A refresh its endpoint never answers ends at a limit of its own.
-  local $ProjectNameSecretsFeature::REFRESH_LIMIT = 0.2;
-  ($stub, $call) = $limited->(50, 60);
-  my $began = Time::HiRes::time();
-  my $unanswered = $call->();
-  my $took = Time::HiRes::time() - $began;
-  my $ended = ok(!$unanswered->{ok} && 0.2 <= $took && $took < 5,
-    "exchange: a refresh without an answer ends: $took seconds for 0.2") || 0;
-  print STDERR 'secrets: unanswered: ' . $ended
-    . " of 1 requests ended with a refresh that got no answer\n";
-  is(scalar @{ api_calls($stub) }, 0, 'exchange: and the call sends no request without a token');
-
-  # A call that has longer gives its refresh as long.
-  ($stub, $call) = $limited->(5000, 0.5);
-  $after = $call->();
-  ok($after->{ok}, 'exchange: a refresh has the time of its call') or diag("$after->{err}");
-  is_deeply($stub->{sent}, ['REFRESH01', 'ROTATED01'], 'exchange: whose answer is not lost');
-
-  # The limit waits for a token of the client's own too, and then holds.
-  $ProjectNameSecretsFeature::REFRESH_LIMIT = 5;
-  ($stub, $call) = $limited->(200, 0.4, counting_fetch(), { 'grant' => 'client_credentials' });
-  local $ENV{$ENVPREFIX . 'CLIENT_ID'} = 'CLIENT01';
-  local $ENV{$ENVPREFIX . 'CLIENT_SECRET'} = 'SECRET01';
-  $stopped = $call->();
-  like("$stopped->{err}", qr/timeout of 200ms/, 'exchange: a client grant past the limit ends its call');
-  is(scalar @{ api_calls($stub) }, 0, 'exchange: which sends no request');
-  $after = $call->();
-  ok($after->{ok}, 'exchange: the call after it is answered') or diag("$after->{err}");
-  is(scalar @{ token_calls($stub) }, 1, 'exchange: with the token that was refreshed');
   clear_env();
 }
 
@@ -1216,7 +1078,7 @@ SKIP: {
   is(scalar @{ api_calls($stub) }, 1, 'exchange: one API call under exchange.url');
   like(api_calls($stub)->[0]{url}, qr{\A\Q$XBASE\E/}, 'exchange: the API stays on the base');
   credential_is(api_calls($stub)->[0]{auth}, 'ACCESS01',
-    'exchange: the token refreshed at exchange.url is sent');
+    'exchange: the token bought at exchange.url is sent');
 
   my $refused = 0;
   for my $bad ('auth/token', '/auth/token', 'ftp://auth.example.com/token', 'https://',
@@ -1229,7 +1091,7 @@ SKIP: {
     $refused++;
   }
 
-  print STDERR 'secrets: exchange.url refreshed ' . scalar(@{ token_calls($stub) })
+  print STDERR 'secrets: exchange.url bought ' . scalar(@{ token_calls($stub) })
     . " token(s) at its endpoint, and construction refused $refused url(s)\n";
   clear_env();
 }
@@ -1242,7 +1104,7 @@ SKIP: {
   my $stub = counting_fetch('apistatus' => [401, 200]);
   my $res = exchange_sdk($stub)->direct({ 'path' => '/thing' });
 
-  is(scalar @{ token_calls($stub) }, 2, 'exchange: a second refresh');
+  is(scalar @{ token_calls($stub) }, 2, 'exchange: a second purchase');
   is(scalar @{ api_calls($stub) }, 2, 'exchange: the request was retried');
   credential_is(api_calls($stub)->[0]{auth}, 'ACCESS01', 'exchange: first try');
   credential_is(api_calls($stub)->[1]{auth}, 'ACCESS02',
@@ -1261,7 +1123,7 @@ SKIP: {
   credential_is(api_calls($stub)->[0]{auth}, 'ACCESS01', 'exchange: first try, the secret kept',
     'PASS01');
   credential_is(api_calls($stub)->[1]{auth}, 'ACCESS02',
-    'exchange: a token refreshed on a refusal is placed as prepare_auth places it', 'PASS01');
+    'exchange: a token bought on a refusal is placed as prepare_auth places it', 'PASS01');
 }
 
 # Whichever scheme the client chose, the re-placed token is what prepare_auth
@@ -1299,20 +1161,20 @@ SKIP: {
       "$what: the re-placed token is what prepare_auth places for the same options");
   }
   print STDERR 'secrets: re-placed ' . scalar(@auths)
-    . " refreshed token(s) in the $CREDIN as prepareAuth places one\n" if @auths == $replaced;
+    . " bought token(s) in the $CREDIN as prepareAuth places one\n" if @auths == $replaced;
 }
 
 {
   clear_env();
   $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
 
-  # Every API call is refused: a second 401 on a token refreshed moments ago
+  # Every API call is refused: a second 401 on a token bought moments ago
   # is a real failure, and spinning on it would hang instead of failing.
   my $stub = counting_fetch('apistatus' => [401]);
   exchange_sdk($stub)->direct({ 'path' => '/thing' });
 
   is(scalar @{ api_calls($stub) }, 2, 'exchange: exactly one retry');
-  is(scalar @{ token_calls($stub) }, 2, 'exchange: exactly two refreshes');
+  is(scalar @{ token_calls($stub) }, 2, 'exchange: exactly two purchases');
 }
 
 {
@@ -1324,7 +1186,7 @@ SKIP: {
 
   is(scalar @{ api_calls($stub) }, 1,
     'exchange: 403 is not in the default statuses');
-  is(scalar @{ token_calls($stub) }, 1, 'exchange: no extra refresh');
+  is(scalar @{ token_calls($stub) }, 1, 'exchange: no extra purchase');
 }
 
 {
@@ -1346,7 +1208,7 @@ SKIP: {
     'path' => 'oauth/grant', 'request' => 'grant', 'response' => 'token',
   })->direct({ 'path' => '/thing' });
 
-  is(scalar @{ token_calls($stub) }, 1, 'exchange: one refresh');
+  is(scalar @{ token_calls($stub) }, 1, 'exchange: one purchase');
   like(token_calls($stub)->[0]{url}, qr{\Q$XBASE\E/oauth/grant\z},
     'exchange: the token endpoint is relative to base');
   is_deeply(Voxgig::Struct::parse_json(token_calls($stub)->[0]{body}),
@@ -1365,9 +1227,9 @@ SKIP: {
   exchange_sdk($stub, {}, cred('HELDTOKEN01'))
     ->direct({ 'path' => '/thing' });
 
-  is(scalar @{ token_calls($stub) }, 0, 'exchange: nothing needed refreshing');
+  is(scalar @{ token_calls($stub) }, 0, 'exchange: nothing needed buying');
   credential_is(api_calls($stub)->[0]{auth}, 'HELDTOKEN01',
-    'exchange: an explicit credential is used before anything is refreshed');
+    'exchange: an explicit credential is spent before anything is bought');
 }
 
 {
@@ -1401,7 +1263,7 @@ SKIP: {
   clear_env();
   $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
 
-  # The first refresh succeeds; the second (after the 401) does not.
+  # The first purchase succeeds; the second (after the 401) does not.
   my $stub = counting_fetch('apistatus' => [401]);
   my $inner = $stub->{fetch};
   my $wrapped = {
@@ -1421,11 +1283,11 @@ SKIP: {
 
   ok(defined $res, 'exchange: the caller got an answer rather than a hang');
   is(scalar @{ api_calls($stub) }, 1,
-    'exchange: no retry after a failed refresh - the API refusal stands');
+    'exchange: no retry after a failed purchase - the API refusal stands');
 }
 
 # An answer the exchange or its retry does not hand on is let go once: a
-# refusal retried, a refresh refused, a hop followed, an answer beside an
+# refusal retried, a purchase refused, a hop followed, an answer beside an
 # error. One handed on, or read for its token, is not.
 {
   clear_env();
@@ -1524,7 +1386,7 @@ SKIP: {
 
   # `auth.active` false is the documented way to send no credential at all. A
   # refusal of a deliberately unauthenticated request is not an expired
-  # token: refreshing it and retrying would transmit exactly the credential
+  # token: buying one and retrying would transmit exactly the credential
   # the caller suppressed.
   my $stub = counting_fetch('apistatus' => [401]);
   exchange_sdk($stub, {}, { 'auth' => { 'active' => 0 } })->direct({ 'path' => '/thing' });
@@ -1534,7 +1396,7 @@ SKIP: {
   no_credential(api_calls($stub)->[0]{auth},
     'exchange: no credential may be sent when auth is suppressed');
 
-  # AND NO REFRESH. resolve runs before _with_refresh's suppression check,
+  # AND NO PURCHASE. resolve runs before _with_refresh's suppression check,
   # so the refresh token used to go to the token endpoint in a request body
   # even here. Stopping the retry does not unsend it, and only the token
   # endpoint can see this.
@@ -1555,7 +1417,7 @@ SKIP: {
   clear_env();
 }
 
-# TEST MODE REFRESHES NOTHING: the test feature replaces the transport so no
+# TEST MODE BUYS NOTHING: the test feature replaces the transport so no
 # request leaves the process, and an exchange would be the one HTTP call
 # it could not stop.
 {
@@ -1645,11 +1507,11 @@ sub redirect_exchange {
   my $sdk = ProjectNameSDK->new(keyed({
     'base' => $base,
     'refresh' => 'REFRESH01',
-    'allow' => { 'op' => [qw(direct graphql list load create update patch remove)] },
+    'allow' => { 'op' => [qw(direct graphql list load create update remove)] },
     'feature' => { 'secrets' => {
       'active' => 1,
       'name' => 'refresh_token',
-      # Pinned, since a scheme holding `refresh` is exchanged where its definition says.
+      # Pinned, since a scheme holding `refresh` buys where its definition says.
       'exchange' => { 'active' => 1, 'url' => "$base/auth/token", %{ $exchange // {} } },
     } },
   }));
@@ -1762,7 +1624,7 @@ SKIP: {
   my $grant = 'grant_type=client_credentials';
   $ENV{$ENVPREFIX . 'CLIENT_ID'} = $clientid;
   $ENV{$ENVPREFIX . 'CLIENT_SECRET'} = $clientsecret;
-  my %seen = ('refreshed' => 0, 'refusal' => 0, 'expiry' => 0, 'getonly' => 0, 'leaks' => 0);
+  my %seen = ('bought' => 0, 'refusal' => 0, 'expiry' => 0, 'getonly' => 0, 'leaks' => 0);
 
   my $grant_sdk = sub {
     my ($stub, $x, $extra) = @_;
@@ -1772,7 +1634,7 @@ SKIP: {
     }, { %{ $extra || {} }, 'base' => 'http://grant.test/api' });
   };
 
-  # Every refresh was the grant: this form body, and the client's own Basic
+  # Every purchase was the grant: this form body, and the client's own Basic
   # credentials.
   my $granted = sub {
     my ($stub, $body, $basic, $what) = @_;
@@ -1783,7 +1645,7 @@ SKIP: {
       is($call->{body}, $body, "grant: $what: the form body");
       is($call->{redirect}, 'manual', "grant: $what: no redirect followed");
     }
-    $seen{refreshed} += scalar @{ token_calls($stub) };
+    $seen{bought} += scalar @{ token_calls($stub) };
   };
 
   # A value as a form body carries it.
@@ -1798,7 +1660,7 @@ SKIP: {
   my $stub = counting_fetch();
   $grant_sdk->($stub, {}, { 'client' => { 'scope' => 'payments:read accounts' } })
     ->direct({ 'path' => '/thing' });
-  is(scalar @{ token_calls($stub) }, 1, 'grant: one refresh');
+  is(scalar @{ token_calls($stub) }, 1, 'grant: one purchase');
   $granted->($stub, $grant . '&scope=payments%3Aread+accounts', undef, 'with a scope');
   is(scalar @{ api_calls($stub) }, 1, 'grant: one API call');
   credential_is(api_calls($stub)->[0]{auth}, 'ACCESS01', 'grant: the request carries the token');
@@ -1807,12 +1669,12 @@ SKIP: {
   my $sdk = $grant_sdk->($stub);
   $sdk->direct({ 'path' => '/one' });
   $sdk->direct({ 'path' => '/two' });
-  is(scalar @{ token_calls($stub) }, 1, 'grant: a token still in its life is not refreshed');
+  is(scalar @{ token_calls($stub) }, 1, 'grant: a token still in its life is not rebought');
   $granted->($stub, $grant, undef, 'without a scope');
   credential_is(api_calls($stub)->[1]{auth}, 'ACCESS01', 'grant: the token serves the next request');
 
   # The pair can meet a set whose scheme declares its own exchange: the
-  # refresh goes there.
+  # purchase goes there.
   my $explicit = sub { { 'id' => 'EXPLICITID01', 'secret' => 'EXPLICITSECRET01' } };
   my $met = ProjectNameTestRunner::set_of(ProjectNameTestRunner::at_path(
     { 'client' => $explicit->(), 'base' => 'http://grant.test/api' }));
@@ -1825,7 +1687,7 @@ SKIP: {
   my $paid = $sdk->direct({ 'path' => '/thing' });
   is($paid->{ok}, 1, 'grant: explicit client credentials: the request succeeded')
     or diag(defined $paid->{err} ? "$paid->{err}" : '');
-  is(scalar @{ token_calls($stub) }, 1, 'grant: explicit client credentials: one refresh');
+  is(scalar @{ token_calls($stub) }, 1, 'grant: explicit client credentials: one purchase');
   is(token_calls($stub)->[0]{url}, $xurl, 'grant: explicit client credentials: the declared exchange')
     if defined $xurl;
   my $scope = 'HASH' eq ref $exchange && defined $exchange->{scope}
@@ -1837,7 +1699,7 @@ SKIP: {
 
   $stub = counting_fetch('apistatus' => [401, 200]);
   my $res = $grant_sdk->($stub)->direct({ 'path' => '/thing' });
-  is(scalar @{ token_calls($stub) }, 2, 'grant: a 401 refreshes the token');
+  is(scalar @{ token_calls($stub) }, 2, 'grant: a 401 buys another token');
   $granted->($stub, $grant, undef, 'on a refusal');
   is(scalar @{ api_calls($stub) }, 2, 'grant: the request is retried');
   credential_is(api_calls($stub)->[1]{auth}, 'ACCESS02', 'grant: the retry carries the new token');
@@ -1850,11 +1712,11 @@ SKIP: {
   my $before = scalar @{ token_calls($stub) };
   Time::HiRes::sleep(1.1);
   $sdk->direct({ 'path' => '/two' });
-  my $refreshed = scalar @{ token_calls($stub) };
-  ok($refreshed > $before, 'grant: a token past its expires_in is renewed before it is sent');
+  my $bought = scalar @{ token_calls($stub) };
+  ok($bought > $before, 'grant: a token past its expires_in is renewed before it is sent');
   $granted->($stub, $grant, undef, 'on expiry');
   is(scalar @{ api_calls($stub) }, 2, 'grant: the renewal waited for no refusal');
-  credential_is(api_calls($stub)->[1]{auth}, "ACCESS0$refreshed", 'grant: the renewed token is sent');
+  credential_is(api_calls($stub)->[1]{auth}, "ACCESS0$bought", 'grant: the renewed token is sent');
   $seen{expiry}++;
 
   delete $ENV{$ENVPREFIX . 'CLIENT_SECRET'};
@@ -1868,12 +1730,12 @@ SKIP: {
   $ENV{$ENVPREFIX . 'CLIENT_SECRET'} = $clientsecret;
 
   # No system.fetch: a supplied one is the caller's, and is not guarded.
-  # Nothing listens on port 9, so a refresh the guard let through fails there.
+  # Nothing listens on port 9, so a purchase the guard let through fails there.
   {
     local $ENV{'VOXGIG_GETONLY_GUARD'} = 'TRUE';
     my $guarded = ProjectNameSDK->new(keyed({
       'base' => 'http://127.0.0.1:9/api',
-      'allow' => { 'op' => [qw(direct graphql list load create update patch remove)] },
+      'allow' => { 'op' => [qw(direct graphql list load create update remove)] },
       'feature' => { 'secrets' => {
         'active' => 1,
         'providers' => [{ 'kind' => 'env', 'prefix' => $ENVPREFIX }],
@@ -1885,21 +1747,21 @@ SKIP: {
   my $refusal = $res->{err};
   ok(!$res->{ok} && Scalar::Util::blessed($refusal) && 'fetch_getonly_block' eq $refusal->code
     && 0 <= index($refusal->msg, 'blocked POST /api/auth/token'),
-    'grant: a GET-only run refuses the refresh before anything is sent');
+    'grant: a GET-only run refuses the purchase before anything is sent');
   $seen{getonly}++;
 
-  # Refreshed, refused, and the second refresh fails: the refusal is the
-  # answer. Then the first refresh fails.
+  # Bought, refused, and the second purchase fails: the refusal is the
+  # answer. Then the first purchase fails.
   $stub = counting_fetch('apistatus' => [401], 'tokenok' => 1);
   $sdk = $grant_sdk->($stub);
   my $failed = $sdk->direct({ 'path' => '/thing' });
-  is(scalar @{ token_calls($stub) }, 2, 'grant: refreshed, then the second refresh failed');
+  is(scalar @{ token_calls($stub) }, 2, 'grant: bought, then the second purchase failed');
   ok(!$failed->{ok}, 'grant: the refusal is the answer');
 
   my $broken = $grant_sdk->(counting_fetch('tokenok' => 0))->direct({ 'path' => '/thing' });
   my $brokenmsg = ref $broken->{err} ? $broken->{err}->msg : "$broken->{err}";
   ok(!$broken->{ok} && 0 <= index($brokenmsg, 'token exchange failed: 500'),
-    "grant: a failed first refresh is the error: $brokenmsg");
+    "grant: a failed first purchase is the error: $brokenmsg");
 
   my $plain = sub {
     my ($v) = @_;
@@ -1922,7 +1784,7 @@ SKIP: {
   $seen{leaks} += scalar @leaked;
   is_deeply(\@leaked, [], 'grant: no client credential is carried out');
 
-  print STDERR 'secrets: client credentials grant refreshed ' . $seen{refreshed}
+  print STDERR 'secrets: client credentials grant bought ' . $seen{bought}
     . ' token(s), renewed ' . $seen{refusal} . ' on a refusal and ' . $seen{expiry}
     . ' on expiry, refused ' . $seen{getonly} . ' under GET-only, ' . $seen{leaks}
     . " leak(s)\n";
@@ -1934,32 +1796,33 @@ SKIP: {
 # With the feature active the auth step leaves no mark, since the credential
 # is placed later, at the transport: a refusal reads as the server sent it.
 SKIP: {
-  my %seen = ('resolved' => 0, 'refreshed' => 0, 'none' => 0);
-
-  skip(ProjectNameTestRunner::UNCALLED(), 1) unless ProjectNameTestRunner::askable();
+  my %seen = ('resolved' => 0, 'purchased' => 0, 'none' => 0);
 
   my $refused = sub {
     my ($stub, $sopts, $what) = @_;
-    my ($out, $msg) = drive_until(secrets_sdk($stub, $sopts), 'reached the transport',
-      sub { scalar @{ api_calls($stub) } });
+    my $op = listable_op(secrets_sdk($stub, $sopts));
+    return 0 unless defined $op;
+    my $out = eval { $op->(); 1 };
+    my $msg = "$@";
     ok(!$out, "bare: $what: a 401 fails the operation");
     like($msg, qr/request: 401: [^:]*\z/, "bare: $what: the refusal reads bare");
+    return 1;
   };
 
   clear_env();
   $ENV{$CREDENV} = 'BAREKEY01';
   my $stub = counting_fetch('apistatus' => [401]);
-  $refused->($stub, envchain(), 'resolved');
+  skip('this SDK has no listable entity', 1) unless $refused->($stub, envchain(), 'resolved');
   credential_is(api_calls($stub)->[0]{auth}, 'BAREKEY01', 'bare: the chain resolved');
   $seen{resolved}++;
 
   clear_env();
   $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'BAREREFRESH01';
   $stub = counting_fetch('apistatus' => [401, 401]);
-  $refused->($stub, envchain('name' => 'refresh_token', 'exchange' => { 'active' => 1 }), 'refreshed');
-  is(scalar @{ api_calls($stub) }, 2, 'bare: the refusal was retried with a refreshed token');
+  $refused->($stub, envchain('name' => 'refresh_token', 'exchange' => { 'active' => 1 }), 'bought');
+  is(scalar @{ api_calls($stub) }, 2, 'bare: the refusal was retried with a bought token');
   credential_is(api_calls($stub)->[1]{auth}, 'ACCESS02', 'bare: the retry');
-  $seen{refreshed}++;
+  $seen{purchased}++;
 
   clear_env();
   $stub = counting_fetch('apistatus' => [401]);
@@ -1967,8 +1830,8 @@ SKIP: {
   no_credential(api_calls($stub)->[0]{auth}, 'bare: nothing resolved');
   $seen{none}++;
 
-  print STDERR "secrets: 401 bare with a resolved credential: $seen{resolved}, after a refresh: "
-    . "$seen{refreshed}, with none: $seen{none}\n";
+  print STDERR "secrets: 401 bare with a resolved credential: $seen{resolved}, after a purchase: "
+    . "$seen{purchased}, with none: $seen{none}\n";
 }
 
 # --- What the caller sets under the credential's name --------------------------
@@ -2033,7 +1896,7 @@ sub operate {
   my @ways = ways($owned, 'OWN01');
 
   # A refused client: the key as its option with the feature off, or the feature
-  # on with a chain that resolves nothing, the key, or a refresh token that gets
+  # on with a chain that resolves nothing, the key, or a refresh token that buys
   # one.
   my $with_chain = sub {
     my ($state, $extra) = @_;
@@ -2060,7 +1923,7 @@ sub operate {
       # A query argument is not the call's own.
       operate($sdk, $owned, { $CREDNAME => 'OWN01' }) if 'query' ne $CREDIN;
       my $which = "own: $state, " . shown($way);
-      is(scalar @{ token_calls($stub) }, 0, "$which: no token refreshed");
+      is(scalar @{ token_calls($stub) }, 0, "$which: no token bought");
       is(scalar @{ api_calls($stub) }, 'query' eq $CREDIN ? 2 : 3, "$which: no refusal retried");
       for my $call (@{ api_calls($stub) }) {
         $own++;
@@ -2083,7 +1946,7 @@ sub operate {
         my $held = !$off && 'empty' ne $state;
         my $refused = $held && 'token' eq $state;
         my $which = ($off ? 'auth off, ' : '') . "$state, " . shown($way, $match);
-        is(scalar @{ token_calls($stub) }, $refused ? 2 : 0, "client's: $which: the tokens refreshed");
+        is(scalar @{ token_calls($stub) }, $refused ? 2 : 0, "client's: $which: the tokens bought");
         my @calls = @{ api_calls($stub) };
         is(scalar @calls, $refused ? 2 : 1, "client's: $which: the requests sent");
         for my $i (0 .. $#calls) {
@@ -2175,7 +2038,7 @@ sub set_sdk {
   my ($stub, $set, $sopts, $extra) = @_;
   my %o = %{ $extra || {} };
   $o{base} = $RAWBASE unless exists $o{base};
-  $o{allow} = { 'op' => [qw(direct graphql list load create update patch remove)] };
+  $o{allow} = { 'op' => [qw(direct graphql list load create update remove)] };
   $o{system} = { 'fetch' => $stub->{fetch} };
   $o{auth} = { 'scheme' => $set->{name} };
   $o{feature} = { 'secrets' => { 'active' => 1, %$sopts } };
@@ -2213,7 +2076,7 @@ sub token_path {
     return $set;
   };
   my %rawkind = map { ($_ => 1) } @{ ProjectNameTestRunner::RAW() };
-  my %refreshing = map { ($_ => 1) } qw(client refresh);
+  my %buying = map { ($_ => 1) } qw(client refresh);
   # A set of several schemes that each send a key as given.
   my $raw = sub {
     my ($set) = @_;
@@ -2319,8 +2182,8 @@ sub token_path {
     $ENV{ env_of($id) } = 'SIGNID01';
     $ENV{ env_of($secret) } = 'SIGNSECRET01';
     my $chained = $signed_by->({ 'feature' => { 'secrets' => { 'active' => 1, %{ envchain() } } } });
-    # With the exchange on, the set has no scheme to place a refreshed token:
-    # it refreshes none, and its request goes out signed as before.
+    # With the exchange on, the set has no scheme to place a bought token:
+    # it buys none, and its request goes out signed as before.
     my $exchanged = $signed_by->({
       %{ holding([$id, 'SIGNID01'], [$secret, 'SIGNSECRET01']) },
       'refresh' => 'REFRESH01',
@@ -2419,13 +2282,13 @@ sub token_path {
     my $api = api_calls($stub);
     is(scalar @$api, 2, 'sets: the refused request and its retry');
     is(carried($api->[0], $scheme), formed($scheme, 'CALLER01'), "sets: a client scheme spends the caller's token first");
-    is(carried($api->[1], $scheme), formed($scheme, 'ACCESS01'), 'sets: the retry carries the token refreshed');
-    my $refreshed = token_calls($stub);
-    is(scalar @$refreshed, 1, 'sets: one refresh, on the refusal');
-    is($refreshed->[0]{url}, $exchange->{url}, 'sets: refreshed at the declared exchange') if defined $exchange->{url};
-    like($refreshed->[0]{body} // '', qr/\Agrant_type=client_credentials/, 'sets: refreshed with the client grant');
-    is($refreshed->[0]{authorization}, 'Basic ' . MIME::Base64::encode_base64('CLIENT01:SECRET01', ''),
-      "sets: refreshed with the client's own records");
+    is(carried($api->[1], $scheme), formed($scheme, 'ACCESS01'), 'sets: the retry carries the token bought');
+    my $bought = token_calls($stub);
+    is(scalar @$bought, 1, 'sets: one purchase, on the refusal');
+    is($bought->[0]{url}, $exchange->{url}, 'sets: bought at the declared exchange') if defined $exchange->{url};
+    like($bought->[0]{body} // '', qr/\Agrant_type=client_credentials/, 'sets: bought with the client grant');
+    is($bought->[0]{authorization}, 'Basic ' . MIME::Base64::encode_base64('CLIENT01:SECRET01', ''),
+      "sets: bought with the client's own records");
     $seen{first}++;
   }
 
@@ -2440,34 +2303,34 @@ sub token_path {
     my $slot = $scheme->{slot};
     my $field = defined $exchange->{request} && !ref $exchange->{request} ? $exchange->{request} : 'refresh_token';
     my $tokenname = env_of($slot->{token});
-    my $refreshed_with = sub {
+    my $bought_with = sub {
       my ($stub) = @_;
       my $res = set_sdk($stub, $set, envchain('exchange' => { 'active' => 1 }), {
         'base' => 'http://grant.test/api', %{ holding([$slot->{token}, 'CALLER01']) },
       })->direct({ 'path' => '/thing' });
       is($res->{ok}, 1, 'sets: a refresh set is answered') or diag(defined $res->{err} ? "$res->{err}" : '');
-      my $refreshed = token_calls($stub);
-      is(scalar @$refreshed, 1, 'sets: one refresh, on the refusal');
-      my $body = @$refreshed ? Voxgig::Struct::parse_json($refreshed->[0]{body} // '{}') : {};
+      my $bought = token_calls($stub);
+      is(scalar @$bought, 1, 'sets: one purchase, on the refusal');
+      my $body = @$bought ? Voxgig::Struct::parse_json($bought->[0]{body} // '{}') : {};
       return 'HASH' eq ref $body ? $body->{$field} : undef;
     };
 
     $ENV{ env_of($slot->{refresh}) } = 'CHAINREFRESH01';
     $ENV{$tokenname} = 'WRONGREFRESH01';
     my $stub = counting_fetch('apistatus' => [401, 200], 'path' => token_path($exchange));
-    is($refreshed_with->($stub), 'CHAINREFRESH01',
+    is($bought_with->($stub), 'CHAINREFRESH01',
       "sets: a refresh scheme asks the chain for its refresh token by that record's id");
     my $api = api_calls($stub);
     is(scalar @$api, 2, 'sets: the refused request and its retry');
     is(carried($api->[0], $scheme), formed($scheme, 'CALLER01'), "sets: the caller's token is spent first");
-    is(carried($api->[1], $scheme), formed($scheme, 'ACCESS01'), 'sets: the retry carries the token refreshed');
+    is(carried($api->[1], $scheme), formed($scheme, 'ACCESS01'), 'sets: the retry carries the token bought');
     $seen{refresh}++;
 
     # Where the chain holds it under the credential's name alone, as 5.1.0
     # asked for it, the exchange still finds it.
     delete $ENV{ env_of($slot->{refresh}) };
     $ENV{$tokenname} = 'OLDREFRESH01';
-    is($refreshed_with->(counting_fetch('apistatus' => [401, 200], 'path' => token_path($exchange))),
+    is($bought_with->(counting_fetch('apistatus' => [401, 200], 'path' => token_path($exchange))),
       'OLDREFRESH01', "sets: the refresh token is asked for by the credential's name where its own id holds none");
     $seen{credname}++;
     delete $ENV{$tokenname};
@@ -2511,9 +2374,9 @@ sub token_path {
       })->direct({ 'path' => '/thing' });
       my $pass = is($res->{ok}, 1, "sets: $set->{name}: a client set is answered")
         or diag(defined $res->{err} ? "$res->{err}" : '');
-      my $refreshed = token_calls($stub);
-      $pass = is(scalar @$refreshed, 1, "sets: $set->{name}: one refresh") && $pass;
-      $pass = is(form_field($refreshed->[0]{body}, 'scope'), $scheme->{exchange}{scope},
+      my $bought = token_calls($stub);
+      $pass = is(scalar @$bought, 1, "sets: $set->{name}: one purchase") && $pass;
+      $pass = is(form_field($bought->[0]{body}, 'scope'), $scheme->{exchange}{scope},
         "sets: each client scheme asks for its token with the scope its own exchange declares: $set->{name}")
         && $pass;
       $seen{scope}++ if $pass;
@@ -2524,18 +2387,18 @@ sub token_path {
     clear_env();
     my @sets = grep {
       my @schemes = @{ $_->{scheme} };
-      2 == @schemes && (grep { $refreshing{ $_->{kind} // '' } && 'HASH' eq ref $_->{exchange} } @schemes)
+      2 == @schemes && (grep { $buying{ $_->{kind} // '' } && 'HASH' eq ref $_->{exchange} } @schemes)
         && (grep { $rawkind{ $_->{kind} // '' } } @schemes)
     } @SETS;
-    skip('no set of this SDK sends a key beside a scheme that refreshes its token', 1) unless @sets;
+    skip('no set of this SDK sends a key beside a scheme that buys its token', 1) unless @sets;
     for my $set (@sets) {
-      my ($refresher) = grep { $refreshing{ $_->{kind} // '' } } @{ $set->{scheme} };
+      my ($buyer) = grep { $buying{ $_->{kind} // '' } } @{ $set->{scheme} };
       my ($key) = grep { $rawkind{ $_->{kind} // '' } } @{ $set->{scheme} };
       my $keyenv = env_of((ProjectNameTestRunner::slot_ids($key))[0]);
-      my $slot = $refresher->{slot};
-      my @given = 'client' eq $refresher->{kind} ? ([$slot->{id}, 'CLIENT01'], [$slot->{secret}, 'SECRET01'])
+      my $slot = $buyer->{slot};
+      my @given = 'client' eq $buyer->{kind} ? ([$slot->{id}, 'CLIENT01'], [$slot->{secret}, 'SECRET01'])
         : ([$slot->{refresh}, 'REFRESH01']);
-      my $stub = counting_fetch('path' => token_path($refresher->{exchange}));
+      my $stub = counting_fetch('path' => token_path($buyer->{exchange}));
       delete $ENV{$keyenv};
       my $sdk = set_sdk($stub, $set, envchain('exchange' => { 'active' => 1 }), {
         'base' => 'http://grant.test/api', %{ holding(@given) },
@@ -2553,7 +2416,7 @@ sub token_path {
       $pass = is(carried($api->[0], $key), undef, "sets: $set->{name}: the first request carries no key") && $pass;
       $pass = is(carried($api->[1], $key), formed($key, 'LATEKEY01'),
         "sets: a set the chain resolves in part is asked again on the next request: $set->{name}") && $pass;
-      $pass = is(carried($api->[1], $refresher), formed($refresher, 'ACCESS01'), "sets: $set->{name}: the token refreshed")
+      $pass = is(carried($api->[1], $buyer), formed($buyer, 'ACCESS01'), "sets: $set->{name}: the token bought")
         && $pass;
       $seen{again}++ if $pass;
     }

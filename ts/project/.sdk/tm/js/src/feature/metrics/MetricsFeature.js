@@ -87,11 +87,6 @@ class MetricsFeature extends BaseFeature {
         bucket.bytes[way] += moved.bytes
       }
     }
-    if ('link' === moved?.via) {
-      for (const bucket of [m.total, op]) {
-        bucket.via = { link: (bucket.via?.link || 0) + 1 }
-      }
-    }
 
     const sink = this._options.sink
     if ('function' === typeof sink) {

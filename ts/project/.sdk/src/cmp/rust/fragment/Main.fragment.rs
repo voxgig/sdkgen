@@ -11,7 +11,6 @@ use crate::core::spec::Spec;
 use crate::core::types::{FeatureRef, FetcherFn, OutVal};
 use crate::core::utility_type::Utility;
 use crate::utility::option::{allow_text, allows, entry, feature_option, feature_path, option, path, DERIVED};
-use crate::utility::origin::bare_guard;
 use crate::utility::param::{direct_args, direct_params};
 use crate::utility::prepare_headers::{copied, direct_ctrl};
 use crate::utility::voxgigstruct as vs;
@@ -89,8 +88,8 @@ impl ProjectNameSDK {
         // option; rust options are pure data (Value), so extension features
         // are added with utility.feature_add directly instead.
 
-        // Base features init first, then the check of a bare request wraps their
-        // transport, then signers, wherever they sit in the order, then the rest.
+        // A signer wraps the base transport wherever it sits in the order: it
+        // inits after the last base feature and before every wrapping one.
         let cfg = rootctx.config.borrow().clone();
         let role = |f: &FeatureRef| match getpath(&["feature", &f.borrow().name(), "transport"], &cfg) {
             Value::Str(s) => s,
@@ -110,13 +109,8 @@ impl ProjectNameSDK {
                 }
             }
         }
-        let rest = features.split_off(at);
+        features.splice(at..at, signers);
         for f in features {
-            sdk.utility.feature_init(&rootctx, &f);
-        }
-        let guarded = bare_guard(sdk.utility.fetcher.borrow().clone());
-        *sdk.utility.fetcher.borrow_mut() = guarded;
-        for f in signers.into_iter().chain(rest) {
             sdk.utility.feature_init(&rootctx, &f);
         }
 

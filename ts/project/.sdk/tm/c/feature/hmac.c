@@ -314,11 +314,16 @@ static const char* body_bytes(Context* ctx, voxgig_value* fetchdef, Bytes* out) 
   voxgig_value* body = getp(fetchdef, "body");
   // A function body is read by the transport as it sends (a body plan).
   if (voxgig_is_func(body)) return "stream";
-  char* made = NULL;
-  size_t len = 0;
-  const char* bytes = media_sent_bytes(body, &len, &made);
-  *out = copied(bytes, len);
-  free(made);
+  if (voxgig_is_string(body)) {
+    *out = copied(voxgig_as_string(body), voxgig_string_len(body));
+  } else if (v_is_noval(body) || v_is_null(body)) {
+    *out = copied(NULL, 0);
+  } else {
+    voxgig_value* flags = cmap(1, "indent", v_int(0));
+    char* js = voxgig_jsonify(body, flags);
+    *out = copied(NULL == js ? "" : js, NULL == js ? 0 : strlen(js));
+    free(js);
+  }
   return NULL;
 }
 
@@ -354,7 +359,6 @@ static const char* slot_path(voxgig_value* scheme, const char* slot) {
 
 static voxgig_value* sign(HmacState* st, Context* ctx, const char* url, voxgig_value* fetchdef,
                           PNError** err) {
-  if (NULL != bare_of(ctx, url, fetchdef)) return v_share(fetchdef);
   voxgig_value* format = st->format;
   voxgig_value* mode = option_value(ctx, DERIVED.testmode);
   bool testmode = voxgig_is_bool(mode) && voxgig_as_bool(mode);

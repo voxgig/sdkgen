@@ -50,22 +50,23 @@ it through [`main.kit.fact.quick`](#what-a-quick-start-shows-of-the-credential).
 
 Optional `sv` lists the servers the operation declares for itself, or those
 its path item declares where it declares none, in declared order. Each has
-`url`, with each variable that has a default at it, and may have `description`
-and `variables`. apidef writes `sv` from 11.0.0. Where a default changed the
-URL, a later apidef also writes `template`, the URL before the defaults went
-in. `configDefinition` gives such a point `servers`, each with its `url`, its
-`template` where it has one and, where it declares any, `variables` mapping
-each name to its default. Every target's generated config carries it, and the
-client of every bundled target sends the operation to the first server unless
-the caller sets `base`. Each variable of its `template`, else of its `url`,
-takes the value of the `server.variable` option under the variable's name,
-else its default; a call that leaves one without a value fails with
-`server_var_required`. A variable that opens the URL stands for its origin, so
-a value that names no scheme and is not a path gets `https://`, as apidef
-gives it. The language pack's targets send the operation to the client's base
-until the pack is updated. In the bundled targets each server is also one of
-the API's origins for that operation's requests, so a redirect between it and
-the base's origin keeps the credential.
+`url`, with each variable that has a default at it, and may have
+`description` and `variables`. apidef writes `sv` from 11.0.0. Where a
+default changed the URL, a later apidef also writes `template`, the URL
+before the defaults went in. `configDefinition` gives such a point
+`servers`, each with its `url`, its `template` where it has one and, where
+it declares any, `variables` mapping each name to its default. Every
+target's generated config carries it, and only the `ts` and `js` clients
+read it. They send the operation to the first server unless the caller sets
+`base`. Each variable of its `template`, else of its `url`, takes the value
+of the `server.variable` option under the variable's name, else its
+default; a call that leaves one without a value fails with
+`server_var_required`. A variable that opens the URL stands for its origin,
+so a value that names no scheme and is not a path gets `https://`, as
+apidef gives it. The other targets send the operation to
+the client's base. In `ts` and `js` each server is also one of the API's
+origins for that operation's requests, so a redirect between it and the
+base's origin keeps the credential.
 
 An operation itself takes `active: false` to leave it out of the SDK, as in
 `main: kit: entity: planet: op: remove: active: false`. Generation removes such
@@ -110,8 +111,10 @@ An argument that is a list or a map goes out as its parameter declares. A query
 argument follows the `style` and `explode` that `configDefinition` takes from it.
 One in a path or a header is in OpenAPI's `simple` form: the items, or each name and
 its value, with commas between them. A list or a map inside another goes out as its
-JSON text, such as `{"a":1}`, under every style but `deepObject`, which sends it
-[in brackets](#values-in-brackets). The media probe pins both.
+JSON text, such as `{"a":1}`, under every style. The one exception is a list of plain
+values under a name of a `deepObject`, which goes out as its items with commas between
+them: `{ hp: [500, 1000] }` for the argument `range` sends `range[hp]=500,1000`. The
+media probe pins both.
 
 **An argument that the client sends by itself does not choose the route.** One
 kind carries the client's own credential, by any scheme the model declares, and
@@ -125,19 +128,6 @@ is left of the names in `q.exist` on the point as `fact.exist`, and leaves `q`
 as apidef wrote it. [`pointSelect`](api.md#typing-helpers) reads the two
 together, and `configDefinition` gives the result to the runtime as the point's
 `select`. Pinned by `ts/test/sentarg.test.ts` and `ts/test/routing.test.ts`.
-
-**An endpoint gives way to one that asks for more of what a call gives.** The
-runtime takes the endpoint whose path a call names most closely, and among equals
-the first. For a `load`, a `list`, or a `remove`, that can pass over an endpoint
-that asks for all the chosen one does and for more, where the rest isn't in its
-path. The fact pass writes the names it asks for beyond the other's on the other
-point, as `fact.unless`: a list with one list of names for each such endpoint. A
-call whose own argument gives every name of one of those lists does not take the
-point. The fact leaves out an endpoint whose further names the point itself
-declares, and every write, since a body can hold a field of that name.
-[`pointSelect`](api.md#typing-helpers) gives it as `unless`. Pinned by
-`ts/test/sentarg.test.ts` and `ts/test/makepoint.test.ts`, and through every
-target's own SDK by the media probe.
 
 A point's request transform `t.req` can map each body field to one field of
 the request data, as `` { cardSettings: '`reqdata.card_setting`' } `` does.
@@ -165,9 +155,9 @@ before the request is built.
 A point's `rb` is its request body and `rs` its success response, when either
 is not JSON alone. Each has a `kind` of `json`, `raw`, `multipart` or `form`,
 the `media` type, `binary` for a raw body of bytes, and for a multipart or
-form body the `fields`, each with `name`, `binary`, `list`, `join`, `media`
-and `style`. `configDefinition` passes them to the runtime as the point's
-`body` and `response`.
+form body the `fields`, each with `name`, `binary`, `list`, `join` and
+`media`. `configDefinition` passes them to the runtime as the point's `body`
+and `response`.
 
 A target at the `encoded` codec tier (`codec.tier`, below) sends each kind
 as declared:
@@ -175,18 +165,14 @@ as declared:
 | `rb.kind` | Sent as |
 | --- | --- |
 | `json` | The request data, as JSON. |
-| `raw` | The `$body` of the data, as given, under the declared media type. A number or a boolean goes as its text. |
+| `raw` | The `$body` of the data, as given, under the declared media type. |
 | `form` | `application/x-www-form-urlencoded` pairs. |
 | `multipart` | `multipart/form-data` parts, under a random boundary. |
 
 A form or multipart body carries the fields the point declares, in the
 declared order, then any other key of the data in code point order. A `list`
 field repeats once per item, a field with `join` sends its items joined by
-that delimiter, and an absent field sends nothing. A map, or a list inside a
-list, goes out as its JSON text, such as `{"a":1}`. A field whose `style` is
-`deepObject` sends every list and map [in brackets](#values-in-brackets)
-instead. apidef writes that style from 11.8.0, where the definition's
-`encoding` declares it for the field. A field marked `binary`
+that delimiter, and an absent field sends nothing. A field marked `binary`
 carries a file. Its value is a source built by `client.binary.bytes(data,
 { name, type })`, a platform `Blob` or `File`, bytes, or a string. A string is
 sent as its content and never read as a path. Another value goes out as its JSON
@@ -244,40 +230,6 @@ reaches the tier when it carries both.
 | `request_body_encode` | A value that JSON has no form for, in a body or in place of a file. |
 | `binary_slot_unknown`, `binary_slot_direction` | A slot the entity lacks, or a read or write the slot does not offer. |
 
-### Values in brackets
-
-A query argument, or a field of a form or a multipart body, whose `style` is
-`deepObject` sends a list or a map as pairs. Each pair has the place of its value
-in brackets behind the name. For a value of `q`:
-
-| Value | Pairs |
-| --- | --- |
-| `{ a: 1, b: { c: 2 } }` | `q[a]=1`, `q[b][c]=2` |
-| `['x', 'y']` | `q[]=x`, `q[]=y` |
-| `[{ a: 1 }, { a: 2 }]` | `q[0][a]=1`, `q[1][a]=2` |
-| `['x', { a: 1 }]` | `q[0]=x`, `q[1][a]=1` |
-| `{ a: ['x', 'y'] }`, in a body | `q[a][]=x`, `q[a][]=y` |
-| `{ a: ['x', 'y'] }`, in a query | `q[a]=x,y` |
-| `{ a: [{ b: ['x'] }] }` | `q[a][0][b][]=x` |
-
-A list takes positions where one of its items is a list or a map. Only a list of
-plain values directly under a name of a query argument's map goes out with commas. An
-empty list or map sends nothing. Nor does a null, except directly under a name of a
-query argument's map, where it goes out as an empty text does: `q[a]=`. A plain value
-goes out without brackets, as `q=x`. The `explode` of the argument changes none of
-this.
-
-In a query and a form the brackets are percent-encoded, as names and values are:
-`q%5B%5D=x`. In a multipart body each pair is a part of its own, with the brackets in
-its name as they are. The names of a map go out in the order that the target gives them
-in a JSON body, and those of a query argument's own map sorted.
-
-OpenAPI defines `deepObject` for a map of plain values alone. The rest is the form that
-Stripe documents for [lists](https://docs.stripe.com/api/expanding_objects) and for
-[lists of maps](https://docs.stripe.com/api/subscriptions/create). The media probe in
-`ts/test/generatedcompile.test.ts` pins it in every target, and the pipeline suite of
-each generated SDK pins the table.
-
 ### Event streams
 
 A `json` success response can arrive as an event stream instead, a body of the
@@ -329,13 +281,12 @@ The task-first guide is [Move files with a generated SDK](../how-to/move-files.m
 
 | Key | Where | Meaning |
 | --- | --- | --- |
-| `rb`, `rs` with `kind: raw` and `binary: true` | a point | A body of bytes. An action whose points carry one is a slot of its entity. In a `ts` or `js` SDK with the `indirect` plugin, the `slot` of a `bn.link` is one too. `entitySlots(entity)` derives them. |
-| `bn.max` | a binary point | The size bound the definition declares for the bytes. A `ts` or `js` REFERENCE gives it as the slot's size bound, and a `put()` of more bytes goes by the slot's [link](./features.md#files-behind-a-link), where it has one. |
+| `rb`, `rs` with `kind: raw` and `binary: true` | a point | A body of bytes. An action whose points carry one is a slot of its entity; nothing else declares a slot. `entitySlots(entity)` derives them. |
+| `bn.max` | a binary point | The size bound the definition declares for the bytes. In generated code and documents, only a ts or js REFERENCE reads it, as the slot's size bound. |
 | `bn.field`, `bn.head` | a binary point | The record field holding the slot's metadata, and a `HEAD` declared on the route. Carried in the model; read by nothing in this release. |
-| `bn.link` | a point | The links to a file that the point's answer hands out. Each has `url`, where the link stands in the record: a field, a field of one object as `<object>.<field>`, or `header:` and the name of a response header. It has `dir`, `read` or `write`, and `slot`, the slot whose file it moves. apidef records them from 11.9.0. The generated config of every target lists them on the point and their places on the entity. `ts` and `js` [mask each link](../explanation/secret-redaction.md#two-layers) and [store no answer that holds one](./features.md#cache), and with the `indirect` plugin they [move files by it](./features.md#files-behind-a-link). What else a link states, such as its end, its method, and its headers, is in apidef's [guide reference](https://github.com/voxgig/apidef/blob/main/docs/reference/guide.md#links-to-a-file). A link with a `session` opens an upload session at its URL, which no SDK uses yet. |
 | `codec.tier` | `main.kit.target.<t>` | How far the target moves bodies that are not JSON; see the target table below. |
 | `provides.binary` | `main.kit.target.<t>` | The applicability tag the `binary` feature `needs`. A target that does not declare it gets none of the feature's source, and its documents never name the feature. `ts` and `js` declare it. |
-| `plugin.<p>.active` | `main.kit.feature.binary` | Turns on one [plugin of the feature](./features.md#binary), such as `stream`, `fs`, or `indirect`; each is `false` until the project sets it. An inactive plugin's files are not generated. |
+| `plugin.<p>.active` | `main.kit.feature.binary` | Turns on the `stream`, `fs` or `digest` plugin; each is `false` until the project sets it. An inactive plugin's files are not generated. |
 | `plugin.<p>.path` | `main.kit.feature.binary` | The plugin's folders in each target's template tree, which the trim drops when the plugin is inactive. |
 | `plugin.<p>.def.<lang>` | `main.kit.feature.binary` | The exported plugin object and its module, which the generated config lists for the feature. The feature reads its plugins from that list and imports no plugin file. |
 | `plugin.<p>.needs` | `main.kit.feature.binary` | What the plugin's files require of the platform: `fs` for `fs`, `crypto` for `digest`. Recorded; generation gates nothing on it in this release. |
@@ -355,21 +306,12 @@ generator computes from the same rule, and the test prints
 that moves text runs live only and is counted in `M`. Pinned by the file
 flow lane of `ts/test/generatedcompile.test.ts`.
 
-Each step of the flow, the closing `remove` included, gives every argument that
-its endpoint requires, a header or a query parameter as well as a path parameter,
-with the value an earlier step gave it. A step's endpoint is the one that moves
-its file, even where another of the same action is reached with fewer arguments.
-Where an argument of a write is also a field of the entity, the record the flow
-created gives it.
-
 A step gives an endpoint that requires `If-Match` the value `*`, which names
 whatever file is there. Where the flow has stored no file before a write, a
 server refuses that value, so every target's test leaves the write out, and the
-read after it checks only that content arrives. A write is left out as well where
-its endpoint finds the record by a query parameter that the record does not hold.
-The test prints each write it leaves out, with the reason. A flow that is left
-with nothing to move is switched off, and no test is generated for it. Generation
-warns of each write it leaves out, as `flow-step-untagged` or `flow-step-unheld`.
+read after it checks only that content arrives. A flow that is left with nothing
+to move is switched off, and no test is generated for it. Generation warns of
+each write it leaves out, as `flow-step-untagged`.
 
 ## `.aontu` / aontu syntax primer
 
@@ -1557,30 +1499,12 @@ id except where the [records](#mainkitoptionid) say otherwise.
 | `test.active` | Test mode: the `test` feature's mock transport answers every request, unless the caller sets `feature.test.active` itself. |
 | `clean` | Redaction of everything the SDK emits: `active`, the lists `keys` and `values`, `mask`, and the integers `hint` and `min`. See [secret redaction](../explanation/secret-redaction.md). |
 | `server.name` | The name of a server the API declares, whose URL becomes the base. A named server's own variables keep their defaults. A `base` option wins over a name, and an unknown name is refused with `server_unknown`, listing the names. |
-| `server.variable` | Values for the variables of a templated base URL, keyed by variable name. In every bundled target it also fills, by name, the variables of the server an operation declares. |
+| `server.variable` | Values for the variables of a templated base URL, keyed by variable name. In `ts` and `js` it also fills, by name, the variables of the server an operation declares. |
 | `limit.buffer` | The most bytes a response body read into memory may hold: a raw text body, an event stream, or the bytes of a binary handle's `bytes()`. Checked against the declared length first and against the count while reading. 16 MiB. Some targets check an event stream only once it has ended: see [Event streams](#event-streams). |
-| `tls.fingerprint`, `tls.ca` | What the default transport trusts over TLS, for a service with a self-signed certificate. `fingerprint` pins the SHA-256 of the server's certificate, as hex, bare or colon-paired, with an optional `sha256:`: that certificate stands in for the trust store, and its name and dates are still checked. `ca` is PEM text, the only authority trusted. With both set, both must hold. They judge the API's own origins alone: the platform's trust store verifies any other. Verification is never switched off, and no byte of a request is sent before the certificate passes. A supplied `system.fetch` makes its own decision. See [Where the TLS trust holds](#where-the-tls-trust-holds) and [TLS trust by target](#tls-trust-by-target). |
+| `tls.fingerprint`, `tls.ca` | What the default transport trusts over TLS, for a service with a self-signed certificate. `fingerprint` pins the SHA-256 of the server's certificate, as hex, bare or colon-paired, with an optional `sha256:`: that certificate stands in for the trust store, and its name and dates are still checked. `ca` is PEM text, the only authority trusted. With both set, both must hold. Verification is never switched off, and no byte of a request is sent before the certificate passes. A supplied `system.fetch` makes its own decision. See [TLS trust by target](#tls-trust-by-target). |
 
 `feature` holds each active feature's own options, assembled per target
 from the feature's records.
-
-### Where the TLS trust holds
-
-`tls.fingerprint` and `tls.ca` judge a server that the client's credentials
-go to:
-
-- at an origin of the API's: the client's base URL, and the servers that an
-  operation declares
-- at the origin that a request first goes to, where a feature of the project
-  rewrites its URL
-
-The platform's trust store verifies any other server, such as the file store
-that a redirect or a signed link leads to. A client that pins its API's own
-certificate can still download a file from a store with a public one.
-
-A store whose certificate comes from the authority in `tls.ca` needs that
-authority in the platform's trust store too, or a `system.fetch` that trusts
-it.
 
 ### TLS trust by target
 
@@ -1592,16 +1516,13 @@ Each SDK target's own transport honours `tls`, with these exceptions:
   asks no delegate about a server's certificate, so an `https://` request
   under `tls` is refused rather than sent on the default trust.
 - In the rust SDK a pinned certificate's dates are not checked, as `webpki`
-  anchors no chain at a leaf certificate. Its platform store is the set of
-  roots that `ureq` carries, not the system's.
+  anchors no chain at a leaf certificate.
 
 Where a client offers no pin of its own (py, php, elixir), the transport
 reads the certificate with a handshake that sends nothing, compares it with
-the pin, and then trusts exactly that certificate for the request. The c and
-lua SDKs also read `<PROJ>_CA_BUNDLE` from the environment, a PEM file of
-roots that join the platform's, and the c SDK reads `<PROJ>_TLS_PIN`, a
-fingerprint. Both apply where the option sets neither, and the bundle also
-applies at any other origin than the API's.
+the pin, and then trusts exactly that certificate for the request. The c SDK
+also reads `<PROJ>_TLS_PIN` and `<PROJ>_CA_BUNDLE` from the
+environment where the option sets neither.
 
 Through a proxy the go and py SDKs check the server's certificate against
 the host or IP address the request names, inside the proxy's tunnel. An
@@ -1645,7 +1566,7 @@ key and which sentence follows it, for each of four sets of calls:
 | Scope | The calls | Read by |
 | --- | --- | --- |
 | `top` | The root README's quick starts: the `list`, `load` and primary operation of the entity the fact's `entity` names, and the `load` of an entity nested in another. | `ReadmeTop` and every `ReadmeTopQuick_<t>` |
-| `readme` | A target README's tutorial: every operation of the entity the fact's `entity` names, and the nested `load`. | `ReadmeQuick` and every `ReadmeQuick_<t>` |
+| `readme` | A target README's tutorial: every operation of the first active entity, and the nested `load`. | `ReadmeQuick` and every `ReadmeQuick_<t>` |
 | `surface` | Every operation of every active entity, since a consumer sets its credential once for all of them. | The `go-cli` and `go-mcp` `Main` |
 | `data` | The `list` of the entity the fact's `entity` names, which the `py-data` notebook and README load their first table with. Where no active entity has a `list`, every operation of every active entity, as `surface`: the notebook then shows no call, and its credentials step serves whatever the reader calls next. | The `py-data` `Main`: the notebook's credentials step and the README's Credentials section |
 
@@ -1665,17 +1586,14 @@ speaks of the calls shown.
 | `note` | string | `optional`, `unspecified` or `''`: the `main.kit.quickdoc` sentence that follows the example. |
 | `text` | map | That sentence, naming the options in `text.option` and the consumer's variables in `text.env`, each in the escaped forms every document text has; empty forms where `note` is `''`. |
 | `before` | map | The `main.kit.quickdoc.required` sentence, which goes before the steps, in the escaped forms every document text has; empty where construction refuses no client for want of a credential, as where the `secrets` or `station` feature is on by default. The consumers word their own. |
-| `entity` | string | In `top`, `readme` and `data` alone: the key, in `main.kit.entity`, of the entity the scope's examples lead with, or `''` where there is none. |
-| `actions` | boolean | In `top` and `readme` alone: whether every call of the API asks for an action by name, so that the scope has none to show. The README then says so, and links to the calls that REFERENCE.md shows. |
+| `entity` | string | In `top` and `data` alone: the key, in `main.kit.entity`, of the entity the scope's examples lead with, or `''` where there is none. |
 
 `top.entity` is the first active entity with a `list`. Where none has one, it
 is the first with a `load` that needs no parent's id, and then the first with
 any `load`. Where no entity reads, it is the first with a `create`, and then
 the first with any operation, so a quick start always shows a call where the
-API has one. `readme.entity` is the first active entity with any operation.
-An entity whose endpoints are all actions has none, and comes first only
-where no other does. `ts/test/quickentity.test.ts` pins both orders, and that
-every SDK target's quick start and tutorial make the call.
+API has one. `ts/test/quickentity.test.ts` pins that order, and that every
+SDK target's quick start makes the call.
 
 `data.entity` is the first active entity, in the order of the keys, whose
 `list` needs no argument. Where each `list` needs one, it is the first with a
@@ -1745,7 +1663,7 @@ differently from apidef 8:
   them by name, and the set stays among the alternatives;
 - where apidef 8 named a primary scheme that no operation accepts, apidef 9
   leaves that scheme out, so the derived scheme is the first set's;
-- where a guide scheme marked `primary` displaces a scheme that refreshes its
+- where a guide scheme marked `primary` displaces a scheme that buys its
   token, the exchange stays with that scheme, among the alternatives, so
   the derived `info.security` carries none.
 
@@ -1773,14 +1691,14 @@ lists every scheme that some set names, and the generated config carries
 
 A scheme's kind is the shape of what it sends: `apikey`, `bearer`, `basic`
 and `hmac`, as before, `client` for an `oauth2` scheme whose token the
-client refreshes with its own id and secret, and `refresh` for one whose token
-it refreshes with a refresh token. A mutual TLS scheme keeps the kind and the
+client buys with its own id and secret, and `refresh` for one whose token
+it buys with a refresh token. A mutual TLS scheme keeps the kind and the
 options that earlier releases gave it, and so does an HTTP scheme other
 than Basic and Bearer, such as Digest, although a client certificate or a
 challenge is not something the SDK sends. The fact pass drops a set it cannot send, and a
 generation warning names the set and the reason:
 
-- a set holding two schemes that each refresh a token;
+- a set holding two schemes that each buy a token;
 - a set holding two schemes that each sign a request, since the `hmac`
   feature signs with one;
 - a set holding a scheme whose own name holds `+`, which joins the names of
@@ -1813,12 +1731,12 @@ takes its place where the client holds one. A request has one `cookie` header,
 which holds the caller's cookies and the SDK's together.
 
 Generation warns where the API's first set needs a feature the model leaves
-off: `hmac` for a scheme that signs, and `secrets` for one that refreshes its
+off: `hmac` for a scheme that signs, and `secrets` for one that buys its
 token. A client of that set is built, and a `401` or `403` to a request it
 sends without the credential ends by naming the feature, unless the client's
 `secrets` or `station` feature is active. Where the project requires its
 credential, construction refuses instead: a client of a signing set without
-the `hmac` feature, and one of a set that refreshes its token with neither the
+the `hmac` feature, and one of a set that buys its token with neither the
 token nor an active `secrets` or `station` feature, outside test mode.
 
 ## `main.kit.config` (from apidef)

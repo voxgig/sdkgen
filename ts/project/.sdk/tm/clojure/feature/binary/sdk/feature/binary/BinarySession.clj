@@ -208,20 +208,12 @@
     (str scheme "://" (core/lower (str (.getHost u)))
          (if (or (neg? port) (= port (get {"http" 80 "https" 443} scheme))) "" (str ":" port)))))
 
-;; The URL is on an origin the entity's operations go to: the client's base,
-;; or a server that one of them declares.
-(defn- own-origin? [ctx entity url]
-  (let [listed (fn [v] (when (vs/islist v) v))
-        ops (vs/getpath (core/oget ctx :config) (vs/jt "entity" entity "op"))
-        servers (for [op (when (instance? java.util.Map ops) (vals ops))
-                      point (listed (vs/getprop op "points"))
-                      server (listed (vs/getprop point "servers"))]
-                  (:url (core/server-url ctx server)))]
-    (core/api-origin ctx url (vs/jm "origins" (apply vs/jt servers)))))
+(defn- api-origin [ctx]
+  (try (origin (URI/create (str (core/option ctx (core/OPTION "base"))))) (catch Throwable _ nil)))
 
-;; One of the entity's own origins, or a host the hosts option names.
-(defn- reachable? [ctx own ^URI url]
-  (or own
+;; The API's own origin, or a host the hosts option names.
+(defn- reachable? [ctx from ^URI url]
+  (or (= from (origin url))
       (let [hosts (core/transfer-hosts ctx)
             host (core/lower (str (.getHost url)))]
         (boolean (some (hash-set host (str host ":" (.getPort url))) hosts)))))
@@ -308,7 +300,7 @@
                         (invalid "holds a session URL that is not http or https"))
                       (when (some? (.getRawUserInfo u))
                         (invalid "holds a session URL with credentials in it"))
-                      (when-not (reachable? ctx (own-origin? ctx (entity-name ent) (str u)) u)
+                      (when-not (reachable? ctx (api-origin ctx) u)
                         (invalid "holds a session URL on an origin this client does not reach"))
                       u))]
           (capability! ctx t)
@@ -316,7 +308,7 @@
             ((:match-set next) (vs/clone match))
             ((:data-set next) (vs/clone match))
             (state! next {:offset offset :size size* :sha256 (get t "sha256")
-                          :location (when url (str url)) :origin (when url (origin url)) :resumed true})
+                          :location (when url (str url)) :origin (api-origin ctx) :resumed true})
             next))))))
 
 ;; ---- the loop ----------------------------------------------------------------
@@ -506,7 +498,7 @@
 ;; origin refuses the session unless the hosts option names its host.
 (defn- origins! [ctx st]
   (when-let [location (:location st)]
-    (when-not (let [url (URI/create location)] (reachable? ctx (= (:origin st) (origin url)) url))
+    (when-not (reachable? ctx (:origin st) (URI/create location))
       (raise ctx "binary_redirect_refused"
              (str "The upload session is on another origin, which no append reaches unless the binary "
                   "feature's hosts option names it.")))))

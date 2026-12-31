@@ -3,9 +3,8 @@ import { each, Content, File } from 'jostraca'
 import { cmp } from '../helpers/component'
 
 import { KIT, getModelPath } from '../types'
-import { atTier } from '../helpers/codec'
 import { fact } from '../helpers/facts'
-import { CANON_OP_ORDER, entityOps, entitySlots, namedActions, ownRoute } from '../helpers/opShape'
+import { CANON_OP_ORDER, entityOps } from '../helpers/opShape'
 import { apiName, repoInfo } from '../helpers/packageMeta'
 import { seriesList, wrapText } from '../helpers/text'
 import { hasDirect, hasEntityOp, returnsEntity, setupItems, titles } from './ReadmeAgentSetup'
@@ -46,8 +45,7 @@ function resultRule(model: any, sdks: any[], listed: boolean): string {
 }
 
 
-// How the SDKs the skill covers reach a route no entity operation does. `ops` says whether an
-// entity has any call: a plain operation, an action or a file.
+// How the SDKs the skill covers reach a route no entity operation does.
 function directRule(ops: boolean, sdks: any[], directless: any[], graphql: boolean): string {
   if (0 < sdks.length && directless.length === sdks.length) {
     return ops
@@ -69,19 +67,11 @@ function directRule(ops: boolean, sdks: any[], directless: any[], graphql: boole
 }
 
 
-// An entity's actions, an item for each operation that takes some.
-function actionItems(ent: any): string[] {
-  const uses = namedActions(ent)
-  return CANON_OP_ORDER.map((op) => ({
-    op, names: [...new Set(uses.filter((use) => op === use.op).map((use) => `\`${use.action}\``))],
-  })).filter(({ names }) => 0 < names.length)
-    .map(({ op, names }) => wrapText(`\`${op}\`: ${names.join(', ')}`, 72, '- ', '  '))
-}
-
-
-// The names of an entity's slots, the unnamed one's empty, where an SDK moves files.
-function slotNames(ent: any, sdks: any[]): string[] {
-  return sdks.some((t: any) => atTier(t, 'encoded')) ? entitySlots(ent).map((slot) => slot.name) : []
+// The route an operation sends to: its first point that is not an action.
+function opRoute(op: any): { method: string, path: string } {
+  const points: any[] = op?.points ? each(op.points) : []
+  const pick = points.find((pt: any) => null == pt?.q?.['$action']) ?? points[0]
+  return { method: String(pick?.m ?? '').toUpperCase(), path: String(pick?.o ?? '') }
 }
 
 
@@ -141,21 +131,14 @@ ${setupItems(model, sdks, ' at ' + tagsUrl).map((s, i) =>
     }
 
     const graphql = graphqlApi(model)
-    const acts = entities.some((e: any) => 0 < actionItems(e).length)
-    const files = entities.some((e: any) => 0 < slotNames(e, sdks).length)
-    const called = hasEntityOp(model) || acts
-    const listed = entities.some((e: any) => entityOps(e).includes('list') ||
-      namedActions(e).some((use) => 'list' === use.op))
+    const ops = hasEntityOp(model)
+    const listed = entities.some((e: any) => entityOps(e).includes('list'))
     const directless = sdks.filter((t: any) => !hasDirect(model, t.name))
     const rules = [
-      ...(called ? [resultRule(model, sdks, listed)] : []),
-      ...(acts ? ['An action is an endpoint that a call uses only when it asks for it by name: pass ' +
-        'the name as `$action` to its operation, beside the arguments that REFERENCE.md gives for it.'] : []),
-      ...(files ? ["A file stays out of its entity's data: the entity's binary handle reads and " +
-        'writes it, as REFERENCE.md shows under Files.'] : []),
+      ...(ops ? [resultRule(model, sdks, listed)] : []),
       'The test client answers from an in-memory mock, with no network and no credentials, ' +
         'so a first test needs neither.',
-      directRule(called || files, sdks, directless, graphql),
+      directRule(ops, sdks, directless, graphql),
     ]
     Content(`## Rules
 
@@ -170,12 +153,10 @@ ${rules.map((rule) => wrapText(rule, 72, '- ', '  ')).join('\n')}
       for (const ent of entities) {
         const desc = fact(ent, 'desc').inline
         const ops = entityOps(ent)
-        const actions = actionItems(ent)
-        const slots = slotNames(ent, sdks)
         Content(`### ${ent.Name}
 
 ${'' === desc ? '' : desc + '\n\n'}`)
-        if (0 === ops.length + actions.length + slots.length) {
+        if (0 === ops.length) {
           Content(directless.length === sdks.length && 0 < sdks.length
             ? `No operation, and this SDK has no \`direct()\` to reach its routes.
 
@@ -190,12 +171,9 @@ ${'' === desc ? '' : desc + '\n\n'}`)
 `)
           continue
         }
-        if (0 < ops.length) {
-          const rows = CANON_OP_ORDER.filter((o: string) => ops.includes(o)).map((o: string) => {
-            const pt = ownRoute(ent.op[o], o)
-            return { op: o, method: String(pt?.m ?? '').toUpperCase(), path: String(pt?.o ?? '') }
-          })
-          Content(graphql ? `| Operation | GraphQL field |
+        const rows = CANON_OP_ORDER.filter((o: string) => ops.includes(o))
+          .map((o: string) => ({ op: o, ...opRoute(ent.op[o]) }))
+        Content(graphql ? `| Operation | GraphQL field |
 | --- | --- |
 ${rows.map((row) => `| \`${row.op}\` | \`${row.path}\` |`).join('\n')}
 
@@ -204,22 +182,6 @@ ${rows.map((row) => `| \`${row.op}\` | \`${row.path}\` |`).join('\n')}
 ${rows.map((row) => `| \`${row.op}\` | ${row.method} | \`${row.path}\` |`).join('\n')}
 
 `)
-        }
-        if (0 < actions.length) {
-          Content(`Actions, by operation:
-
-${actions.join('\n')}
-
-`)
-        }
-        if (0 < slots.length) {
-          const named = slots.filter((slot) => '' !== slot).map((slot) => `\`${slot}\``)
-          Content(0 === named.length ? `Its binary handle moves its file.
-
-` : `Slots of its binary handle: ${(named.length < slots.length ? ['its own file'] : []).concat(named).join(', ')}.
-
-`)
-        }
       }
     }
 

@@ -298,26 +298,6 @@ fn kept_record(ctx: *Context) Value {
     return out;
 }
 
-// Merges what a call gives into a stored record. A list takes the stored one's
-// place, where struct's merge joins the two item by item.
-fn takeOver(stored: Value, given: Value) Value {
-    clearLists(stored, given);
-    return h.merge(h.ja(&.{ stored, given }));
-}
-
-fn clearLists(stored: Value, given: Value) void {
-    var it = given.object.iterator();
-    while (it.next()) |e| {
-        const val = e.value_ptr.*;
-        const old = h.getp(stored, e.key_ptr.*);
-        if (val == .array and old == .array) {
-            h.setp(stored, e.key_ptr.*, h.olist());
-        } else if (val == .object and old == .object) {
-            clearLists(old, val);
-        }
-    }
-}
-
 // The stored records a call means. The route it took may ask for more than the
 // one `build_args` reads, or take it from the entity. Most seeds name no parent,
 // so that rules out only a record that holds another value.
@@ -542,7 +522,7 @@ fn test_fetch(entity: Value, bs: *store.ByteStore, ctx: *Context, _: []const u8,
         // the first one.
         const key = h.scalar_str(h.getp(ent, "$KEY"));
         if (ent == .object and ctx.reqdata == .object) {
-            ent = takeOver(ent, rec);
+            ent = h.merge(h.ja(&.{ ent, rec }));
             h.setp(entmap, key, ent);
         }
         h.del_prop(ent, h.vstr("$KEY"));
@@ -569,7 +549,7 @@ fn test_fetch(entity: Value, bs: *store.ByteStore, ctx: *Context, _: []const u8,
         if (ctx.reqdata != .object) return respond(ctx, 200, h.clone(ctx.reqdata), &.{});
         var ent = kept_record(ctx);
         const had = if (action_of(ctx.point) == null) h.vnull() else h.getp(entmap, h.scalar_str(id));
-        if (had == .object) ent = takeOver(had, ent);
+        if (had == .object) ent = h.merge(h.ja(&.{ had, ent }));
         h.setp(ent, "id", id);
         for (ownIdFields(ctx.config, op.entity).array.data.items) |field| {
             if (h.is_noval(h.getp(ent, field.string))) h.setp(ent, field.string, id);

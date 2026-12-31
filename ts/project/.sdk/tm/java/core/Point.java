@@ -26,10 +26,6 @@ public class Point {
   public Map<String, Object> transform = new LinkedHashMap<>();
   // The fields a list, load or remove sends in a request body.
   public List<Object> fields;
-  // The operation's declared servers, which the request goes to the first of
-  // unless the caller gave a base: origins of the API for this point alone.
-  // Each is a map of url, template and variables.
-  public List<Object> servers;
 
   public Point(Map<String, Object> pointmap) {
     Object v = Struct.getprop(pointmap, "args");
@@ -98,11 +94,6 @@ public class Point {
     v = Struct.getprop(pointmap, "fields");
     if (v instanceof List) {
       this.fields = (List<Object>) v;
-    }
-
-    v = Struct.getprop(pointmap, "servers");
-    if (v instanceof List) {
-      this.servers = (List<Object>) v;
     }
   }
 }

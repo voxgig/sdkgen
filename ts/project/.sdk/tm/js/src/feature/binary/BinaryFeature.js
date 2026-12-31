@@ -260,8 +260,7 @@ class BinaryFeature extends BaseFeature {
   // A source constructor of an active plugin, for the client's `binary`.
   source(kind) {
     const plugin = 'stream' === kind ? this._plugins.stream :
-      'path' === kind ? this._plugins.fs :
-        'link' === kind ? this._plugins.indirect : undefined
+      'path' === kind ? this._plugins.fs : undefined
     return plugin?.source
   }
 
@@ -301,8 +300,7 @@ class BinaryFeature extends BaseFeature {
   }
 
   // A plain operation that moves bytes is held to the switches too; a
-  // transfer of this feature's also gets its headers. By a link, those of the
-  // file are the leg's, and this request is only the one that asks for it.
+  // transfer of this feature's also gets its headers.
   PreRequest(ctx) {
     const transfer = ctx.transfer
     const way = this._moves(ctx)
@@ -329,12 +327,15 @@ class BinaryFeature extends BaseFeature {
       set(name, value)
     }
 
-    if ('link' === transfer.via) {
-      transfer.before(ctx)
-    }
-    else if ('read' === transfer.direction) {
-      for (const [name, value] of Object.entries(this._fileHeaders(transfer))) {
-        set(name, value)
+    if ('read' === transfer.direction) {
+      if (null != transfer.range) {
+        set('range', rangeHeader(transfer.range))
+      }
+      if (false !== this._options.identity) {
+        set('accept-encoding', 'identity')
+      }
+      if (null != transfer.ifRange) {
+        set('if-range', transfer.ifRange)
       }
     }
     else if (null != transfer.reprDigest) {
@@ -349,31 +350,18 @@ class BinaryFeature extends BaseFeature {
     }
   }
 
-  // What a request for a file asks of it: a part, unchanged, uncoded.
-  _fileHeaders(transfer) {
-    return {
-      ...(null == transfer.range ? {} : { range: rangeHeader(transfer.range) }),
-      ...(false === this._options.identity ? {} : { 'accept-encoding': 'identity' }),
-      ...(null == transfer.ifRange ? {} : { 'if-range': transfer.ifRange }),
-    }
-  }
-
+  // What an upload's answer says of the stored version.
   PreDone(ctx) {
     const transfer = ctx.transfer
     sessionAnswer(transfer, ctx.result?.headers)
     this._sessions.done(ctx)
-    if (null == transfer || !this._mine.has(transfer) || 'write' !== transfer.direction ||
-      'link' === transfer.via) {
+    if (null == transfer || !this._mine.has(transfer) || 'write' !== transfer.direction) {
       return
     }
     sent(transfer)
-    this._stored(transfer, ctx.result)
-  }
-
-  // What an upload's answer says of the stored version.
-  _stored(transfer, answer) {
-    const info = { status: answer?.status, size: transfer.count }
-    const etag = headerValue(answer?.headers, 'etag')
+    const headers = ctx.result?.headers
+    const info = { status: ctx.result?.status, size: transfer.count }
+    const etag = headerValue(headers, 'etag')
     if ('' !== etag) {
       info.etag = etag
     }
@@ -391,14 +379,6 @@ class BinaryFeature extends BaseFeature {
       }
     }, 'memory')
     return transfer.bytes ?? new Uint8Array(0)
-  }
-
-  // Where a slot's bytes move, as its link states it; none of them moves.
-  async link(call, opts, ctrl) {
-    this._allowed(call)
-    const transfer = this._transfer(call, opts, ctrl)
-    await this._plugins.indirect.show(this, call, opts, ctrl, transfer)
-    return transfer.stated
   }
 
   async stream(call, opts, ctrl) {
@@ -446,7 +426,7 @@ class BinaryFeature extends BaseFeature {
     }
     const plugin = this._plugin(call, 'resume', 'save() with a resume token')
     const token = plugin.check(call.entity._entctx, opts.resume, {
-      entity: call.entity.name, match: call.entity.match(), slot: call.slot, url: call.entity._url,
+      entity: call.entity.name, match: call.entity.match(), slot: call.slot,
     })
     return {
       token,
@@ -493,11 +473,6 @@ class BinaryFeature extends BaseFeature {
   async put(call, source, opts, ctrl) {
     this._allowed(call)
     const transfer = this._transfer(call, opts, ctrl)
-    if (null != call.filed) {
-      await this._plugins.indirect.write(this, call, source, opts, ctrl, transfer)
-      this._finish(call, transfer)
-      return call.entity
-    }
     transfer.total = isSource(source) ? source.size :
       isBytes(source) ? toBytes(source).byteLength : undefined
 
@@ -603,12 +578,7 @@ class BinaryFeature extends BaseFeature {
     transfer.receive = (ctx, response) =>
       this._receive(ctx, response, transfer, sink, mode)
 
-    if (null != call.filed) {
-      await this._plugins.indirect.read(this, call, opts, ctrl, transfer)
-    }
-    else {
-      await call.entity[call.op](call.select, { ...(ctrl || {}), transfer })
-    }
+    await call.entity[call.op](call.select, { ...(ctrl || {}), transfer })
 
     if ('defer' !== mode) {
       this._finish(call, transfer)
@@ -691,7 +661,7 @@ class BinaryFeature extends BaseFeature {
       throw ctx.error('request_status', 'request: ' + status + ': ' + (response?.statusText ?? ''))
     }
 
-    const type = answeredFile(ctx, headers, false !== this._options.identity, transfer.media)
+    const type = answeredFile(ctx, headers, false !== this._options.identity)
     const encoded = '' !== contentCoding(headers)
     info.type = type
 
@@ -747,11 +717,9 @@ class BinaryFeature extends BaseFeature {
         ' bytes exceeds ' + OPTION['limit.buffer'].path + ' (' + max + ' bytes)')
     }
 
-    // Of the whole file: what its link states, and a Repr-Digest.
-    const whole = 200 === status
-    const named = (whole ? transfer.digest : undefined) ??
-      offeredDigest(headerValue(headers, 'content-digest')) ??
-      (whole ? offeredDigest(headerValue(headers, 'repr-digest')) : undefined)
+    const offered = 206 === status ? undefined : headerValue(headers, 'repr-digest')
+    const named = offeredDigest(headerValue(headers, 'content-digest')) ??
+      (null == offered ? undefined : offeredDigest(offered))
     // Both digest fields cover the coded bytes (RFC 9530), and a coded answer
     // reaches the SDK decoded: neither can be compared.
     const digest = encoded ? undefined : named

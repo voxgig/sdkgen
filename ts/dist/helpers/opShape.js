@@ -19,29 +19,21 @@ exports.pointRequires = pointRequires;
 exports.activeArgs = activeArgs;
 exports.entitySession = entitySession;
 exports.opReachable = opReachable;
-exports.filePointAt = filePointAt;
+exports.opPointAt = opPointAt;
 exports.opReachableAt = opReachableAt;
-exports.opReadsRecord = opReadsRecord;
 exports.routeParams = routeParams;
-exports.routeCall = routeCall;
 exports.routeDirectPath = routeDirectPath;
 exports.opNeedsHandle = opNeedsHandle;
 exports.opNeedsAction = opNeedsAction;
-exports.namedActions = namedActions;
 exports.ownPoint = ownPoint;
-exports.ownRoute = ownRoute;
 exports.opActions = opActions;
 exports.entityActions = entityActions;
 exports.entitySlots = entitySlots;
-exports.linkFact = linkFact;
-exports.slotCall = slotCall;
-exports.slotLinks = slotLinks;
 exports.slotPoints = slotPoints;
 exports.handlePoints = handlePoints;
 exports.slotMedia = slotMedia;
 exports.modelCodecs = modelCodecs;
 exports.modelRawBody = modelRawBody;
-exports.cleanSkips = cleanSkips;
 exports.entityPath = entityPath;
 exports.directRoute = directRoute;
 exports.opRequestShape = opRequestShape;
@@ -127,7 +119,6 @@ function entityActions(entity) {
     });
     return out;
 }
-const SLOT_WAYS = ['read', 'write'];
 const SLOT_WRITERS = ['update', 'patch', 'create'];
 // An operation's endpoints that answer (`rs`) or take (`rb`) a body of bytes.
 function binaryPoints(entity, opname, side) {
@@ -137,24 +128,9 @@ function binaryPoints(entity, opname, side) {
 function pointAction(pt) {
     return null == pt.q?.['$action'] ? '' : String(pt.q['$action']);
 }
-// An endpoint's links to files, but for one that takes a file in appends.
-function slotLinks(pt) {
-    return (Array.isArray(pt?.bn?.link) ? pt.bn.link : []).filter((link) => 'string' === typeof link?.url && '' !== link.url && 'string' === typeof link.slot &&
-        SLOT_WAYS.includes(link.dir) && null == link.session);
-}
-// In the order a slot takes them: an action can always be asked for another link.
-function linkingPoints(entity) {
-    const rank = (at) => '' !== at.action ? 0 : 'load' === at.op ? 1 : 'create' === at.op ? 2 : 3;
-    return CANON_OP_ORDER.filter((op) => false !== entity?.op?.[op]?.active)
-        .flatMap((op) => (0, jostraca_1.each)(entity?.op?.[op]?.points || [])
-        .filter((pt) => false !== pt?.a && 0 < slotLinks(pt).length)
-        .map((pt) => ({ op, action: pointAction(pt), pt })))
-        .sort((a, b) => rank(a) - rank(b));
-}
 // A slot is an action whose active points answer or take bytes; the entity's
-// own bytes, by its plain load, are the unnamed slot ''. In the ways `links`
-// names, it is also what an answer hands out a link to.
-function entitySlots(entity, opts = {}) {
+// own bytes, by its plain load, are the unnamed slot ''.
+function entitySlots(entity) {
     const slots = {};
     for (const pt of binaryPoints(entity, 'load', 'rs')) {
         const action = pointAction(pt);
@@ -171,14 +147,6 @@ function entitySlots(entity, opts = {}) {
             slots[action].write = slots[action].write || opname;
         }
     }
-    const ways = opts.links ?? [];
-    for (const { op, action, pt } of 0 === ways.length ? [] : linkingPoints(entity)) {
-        for (const { slot, dir } of slotLinks(pt).filter((link) => ways.includes(link.dir))) {
-            const held = slots[slot] = slots[slot] || { name: slot, action: slot };
-            const max = 'write' === dir ? slotBound(entity, held, ['write']) : undefined;
-            Object.assign(held, null == max ? {} : { max }, { link: { [dir]: { op, action }, ...held.link } });
-        }
-    }
     return Object.keys(slots).sort().map((key) => slots[key]);
 }
 function slotPoints(entity, slot, way) {
@@ -186,45 +154,23 @@ function slotPoints(entity, slot, way) {
     return null == opname ? [] : binaryPoints(entity, opname, 'read' === way ? 'rs' : 'rb')
         .filter((pt) => slot.action === pointAction(pt));
 }
-function slotLinkPoints(entity, slot, way) {
-    const link = slot.link?.[way];
-    return null == link ? [] : linkingPoints(entity)
-        .filter((at) => link.op === at.op && link.action === at.action && 0 < linksTo(at.pt, slot, way).length)
-        .map((at) => at.pt);
-}
-function linksTo(pt, slot, way) {
-    return slotLinks(pt).filter((one) => slot.name === one.slot && way === one.dir);
-}
-// What the model says of the link that a slot's bytes move by, one way.
-function linkFact(entity, slot, way) {
-    return slotLinkPoints(entity, slot, way).flatMap((pt) => linksTo(pt, slot, way))[0];
-}
-// The operation that moves a slot's bytes one way, else the one that hands out its link.
-function slotCall(entity, slot, way) {
-    return null != slot[way] ? { op: slot[way], points: slotPoints(entity, slot, way) } :
-        { op: slot.link?.[way]?.op, points: slotLinkPoints(entity, slot, way) };
-}
-function slotBound(entity, slot, ways) {
-    const bounds = ways.flatMap((way) => slotPoints(entity, slot, way)).map((pt) => pt?.bn?.max)
-        .filter((max) => Number.isSafeInteger(max) && 0 <= max);
-    return 0 === bounds.length ? undefined : Math.min(...bounds);
-}
-// The media types a slot's points declare, or its links, and the smallest size
-// bound the definition gave the points (`bn.max`).
+// The media types a slot's points declare, and the smallest size bound the
+// definition gave them (`bn.max`).
 function slotMedia(entity, slot) {
     const out = {};
+    const bounds = [];
     for (const [way, side] of [['read', 'rs'], ['write', 'rb']]) {
-        const { points } = slotCall(entity, slot, way);
-        const media = null != slot[way] ? points.map((pt) => pt[side].media) :
-            points.flatMap((pt) => linksTo(pt, slot, way)).map((one) => one.media);
-        const stated = media.find((one) => 'string' === typeof one);
-        if (null != stated) {
-            out[way] = stated;
+        for (const pt of slotPoints(entity, slot, way)) {
+            if (null == out[way] && 'string' === typeof pt[side].media) {
+                out[way] = pt[side].media;
+            }
+            if (Number.isSafeInteger(pt?.bn?.max) && 0 <= pt.bn.max) {
+                bounds.push(pt.bn.max);
+            }
         }
     }
-    const max = slotBound(entity, slot, SLOT_WAYS);
-    if (null != max) {
-        out.max = max;
+    if (0 < bounds.length) {
+        out.max = Math.min(...bounds);
     }
     return out;
 }
@@ -235,11 +181,11 @@ function activePoints(entity) {
     return (0, jostraca_1.each)(entity?.op || {}).flatMap((op) => (0, jostraca_1.each)(op?.points || []).filter((pt) => false !== pt?.a));
 }
 // The body codecs a model's active points need: a request of each kind
-// besides JSON, the form that a link takes its file in, and a raw response.
-function modelCodecs(model, opts = {}) {
+// besides JSON, and a raw response.
+function modelCodecs(model) {
     const out = { form: false, multipart: false, raw: false, slots: false };
     activeEntities(model).forEach((entity) => {
-        if (0 < entitySlots(entity, opts).length) {
+        if (0 < entitySlots(entity).length) {
             out.slots = true;
         }
         activePoints(entity).forEach((pt) => {
@@ -250,10 +196,6 @@ function modelCodecs(model, opts = {}) {
             if ('raw' === pt?.rs?.kind)
                 out.raw = true;
         });
-        if ((opts.links ?? []).includes('write') && linkingPoints(entity).flatMap(({ pt }) => slotLinks(pt))
-            .some((link) => 'write' === link.dir && (null != link.fields || null != link.send?.file))) {
-            out.multipart = true;
-        }
     });
     return out;
 }
@@ -266,42 +208,11 @@ function modelRawBody(model) {
             .some((pt) => ('raw' === pt?.rb?.kind && !session) || 'raw' === pt?.rs?.kind);
     });
 }
-// Why a clean suite sweeps no body of bytes, '' where a write sends one, and why it sweeps no
-// answer; `raw` names the operations whose answer to a plain call is text or bytes.
-function cleanSkips(model) {
-    const named = (takes) => activeEntities(model).flatMap((entity) => Object.keys(entity.op || {}).sort()
-        .filter((opname) => (0, jostraca_1.each)(entity.op[opname]?.points || [])
-        .some((pt) => false !== pt?.a && takes(opname, pt)))
-        .map((opname) => entity.name + '.' + opname));
-    const listed = (names) => 1 < names.length ?
-        names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names.join('');
-    const sends = (pt) => 'raw' === pt.rb?.kind && true === pt.rb.binary;
-    const writes = named((opname, pt) => SLOT_WRITERS.includes(opname) && sends(pt));
-    const declares = named((opname, pt) => !SLOT_WRITERS.includes(opname) && sends(pt));
-    const raw = named((_, pt) => '' === pointAction(pt) && 'raw' === pt.rs?.kind);
-    return {
-        body: 0 < writes.length ? '' : 0 === declares.length ?
-            'no operation of this SDK sends a binary body; nothing to sweep' :
-            'no write of this SDK sends a binary body, which ' + listed(declares) + ' declare' +
-                (1 < declares.length ? '' : 's') + '; nothing to sweep',
-        raw,
-        answer: 'no operation of this SDK that answers JSON completes against a plain 200' +
-            (0 === raw.length ? '' :
-                ', and ' + listed(raw) + ' answer' + (1 < raw.length ? '' : 's') + ' text or bytes') +
-            '; nothing to sweep',
-    };
-}
-// An operation's plain endpoint that is the entity's own, else its first action's.
-function ownRoute(op, opname) {
-    const points = (0, jostraca_1.each)(op?.points || [])
-        .filter((pt) => false !== pt?.a && null != pt?.o && '' !== pt.o);
-    const plain = points.filter((pt) => '' === pointAction(pt));
-    return 0 < plain.length ? ownPoint(plain, 'create' === opname) : points[0];
-}
-// The path of the entity's first plain operation, else of its first action.
+// The path of an entity's first plain endpoint, else of its first action's.
 function entityPath(entity) {
-    const routes = CANON_OP_ORDER.map((op) => ownRoute(entity?.op?.[op], op)).filter((pt) => null != pt);
-    return String((routes.find((pt) => '' === pointAction(pt)) ?? routes[0])?.o ?? '');
+    const points = CANON_OP_ORDER.flatMap((op) => (0, jostraca_1.each)(entity?.op?.[op]?.points || []))
+        .filter((pt) => false !== pt?.a && null != pt?.o && '' !== pt.o);
+    return String((points.find((pt) => '' === pointAction(pt)) ?? points[0])?.o ?? '');
 }
 const PLACEHOLDER_ROUTE = { path: '/api/resource/{id}', method: 'GET', param: 'id' };
 // A direct() example's route, with one placeholder named as its path names it
@@ -371,22 +282,8 @@ function opPointAt(op, given, action) {
     return points.find((pt) => false !== pt?.a && action === pointAction(pt) &&
         (0, pointPath_1.pointPlaceholders)(pt).every((name) => have.has(name)));
 }
-// The point of a step's action that moves its file, even where the step gives less than its path.
-function filePointAt(op, given, file) {
-    const action = String(file.action ?? '');
-    const moves = (pt) => 'field' === file.via ?
-        (pt?.rb?.fields ?? []).some((field) => file.field === field?.name && true === field.binary) :
-        'raw' === ('get' === file.dir ? pt?.rs : pt?.rb)?.kind;
-    const points = null == file.dir ? [] : (op?.points ? (0, jostraca_1.each)(op.points) : [])
-        .filter((pt) => false !== pt?.a && action === pointAction(pt) && moves(pt));
-    return opPointAt({ points }, given, action) ?? points[0] ?? opPointAt(op, given, action);
-}
 function opReachableAt(op, given, action) {
     return null != opPointAt(op, given, action);
-}
-// Whether that plain call answers a record, and not a page of text or a file.
-function opReadsRecord(op, given) {
-    return opReachable(op, given) && 'raw' !== opPointAt(op, given, '')?.rs?.kind;
 }
 // An operation's first plain route, when its path is all a call needs to reach it.
 function routePoint(op) {
@@ -411,25 +308,6 @@ function routeParams(op) {
             value: 'INTEGER' === key || 'NUMBER' === key ? 101 + i : 'route' + (101 + i),
         };
     });
-}
-// What a call gives beside those path parameters to reach that route, and which of it names
-// another route's parameter: the SDK takes that one, unless the data names this one's too.
-function routeCall(op) {
-    const pt = routePoint(op);
-    const others = selectablePoints(op).filter((other) => pt !== other);
-    const path = null == pt ? [] : (0, pointPath_1.pointPlaceholders)(pt);
-    const names = 0 === others.length ? [] :
-        ((0, sentArg_1.pointSelect)(pt)?.exist ?? []).filter((name) => !path.includes(name));
-    return {
-        rest: names.map((name) => ({ name, value: sampleValue(pt, name) })),
-        rivals: names.filter((name) => others.some((other) => (0, pointPath_1.pointPlaceholders)(other).includes(name))),
-    };
-}
-// A value a test gives an argument, by the type its endpoint declares, or a body's field.
-function sampleValue(pt, name) {
-    const arg = Object.values(activeArgs(pt?.g)).flat().find((a) => name === a.n);
-    const key = (0, canonType_1.canonScalarKey)(arg?.t);
-    return 'INTEGER' === key || 'NUMBER' === key ? 1 : 'BOOLEAN' === key ? 'true' : 'x01';
 }
 // The path of the route routeParams describes, as the API names its
 // placeholders, when a direct() call of it fills each from those parameters
@@ -622,11 +500,8 @@ function actionUses(ent) {
     })
         .sort((a, b) => a.action < b.action ? -1 : a.action > b.action ? 1 : 0));
 }
-// The actions that a call asks for by name: one that moves a whole file is called through its slot.
-function namedActions(ent) {
-    return actionUses(ent).filter((use) => 'whole' !== use.file);
-}
-// The names that the endpoint's body requires (`br`, or a form's flags), where stated.
+// The names that the endpoint's own body requires (`br`, or a form's flags), where the model
+// says it.
 function bodyRequires(pt) {
     const parts = (pt.rb?.fields || []).filter((part) => true === part.required)
         .map((part) => part.name);
@@ -882,21 +757,18 @@ function opTypeShape(ent, opname) {
     const param = Object.create(null);
     typed.items.forEach((it) => { param[it.name] = it; });
     const body = matchBodyItems(ent, opname);
-    const own = shape.items.map((it) => param[it.name] ?? it);
-    const points = selectablePoints(ent?.op?.[opname]);
-    const items = [
-        typed.items,
-        body,
-        carriedItems(points),
-        rawItems(ent, opname),
-    ].reduce(withMore, shape.fromParams ? own : own.map((it) => eitherType(it, body)));
+    const items = shape.items.map((it) => param[it.name] ?? it);
     return {
-        items,
+        items: [
+            typed.items,
+            body,
+            carriedItems(selectablePoints(ent?.op?.[opname])),
+            rawItems(ent, opname),
+        ].reduce(withMore, shape.fromParams ? items : items.map((it) => eitherType(it, body))),
         fromParams: shape.fromParams,
         actions: actionShapes(ent, opname),
-        open: ['create', 'update', 'patch'].includes(opname) && points.some(media_1.openBody),
-        closed: 0 === items.length && 0 < points.length && points.every(graphqlPoint_1.pointIsGraphql) &&
-            0 === opActions(ent.op[opname]).length,
+        open: ['create', 'update', 'patch'].includes(opname) &&
+            selectablePoints(ent?.op?.[opname]).some(media_1.openBody),
     };
 }
 // Where every route requires the client's own credential in the query, the type keeps
@@ -1014,10 +886,10 @@ function entityIdField(ent) {
     return null;
 }
 // The endpoints a slot's handle or an upload session's send calls.
-function handlePoints(ent, opts = {}) {
+function handlePoints(ent) {
     const session = entitySession(ent);
     return [
-        ...entitySlots(ent, opts).flatMap((slot) => SLOT_WAYS.flatMap((way) => [...slotPoints(ent, slot, way), ...slotLinkPoints(ent, slot, way)])),
+        ...entitySlots(ent).flatMap((slot) => [...slotPoints(ent, slot, 'read'), ...slotPoints(ent, slot, 'write')]),
         ...(null == session ? [] : [session.offset, session.append]
             .flatMap((opname) => selectablePoints(ent.op[opname])).filter((pt) => false !== pt?.a)),
     ];
@@ -1025,7 +897,7 @@ function handlePoints(ent, opts = {}) {
 // What an entity's match holds: each field of its record, then each path
 // parameter of a point of its operations, then what else a handle's endpoint
 // takes, with every type any of them is given.
-function entityMatchItems(ent, opts = {}) {
+function entityMatchItems(ent) {
     const out = [];
     const byName = Object.create(null);
     const add = (name, type) => {
@@ -1047,7 +919,7 @@ function entityMatchItems(ent, opts = {}) {
         .filter((pt) => false !== pt?.a)
         .forEach((pt) => (activeArgs(pt?.g).params || [])
         .forEach((p) => add(p?.n, p?.t))));
-    handlePoints(ent, opts).map((pt) => activeArgs(pt?.g)).forEach((g) => [
+    handlePoints(ent).map((pt) => activeArgs(pt?.g)).forEach((g) => [
         ...(g.query || []),
         ...CARRIED.flatMap((kind) => g[kind] || []).filter((p) => !(0, sentArg_1.isCredentialArg)(p)),
     ].forEach((p) => add(p?.n, p?.t)));

@@ -52,6 +52,10 @@ class PagingFeature extends BaseFeature {
       spec.query = {}
     }
 
+    const pageParam = this._options.pageParam || 'page'
+    const limitParam = this._options.limitParam || 'limit'
+    const cursorParam = this._options.cursorParam || 'cursor'
+
     // A per-call cursor/page from ctrl takes priority (used by auto-iteration).
     const paging = (ctx.ctrl && ctx.ctrl.paging) || {}
 
@@ -65,8 +69,7 @@ class PagingFeature extends BaseFeature {
     const part = this._order(point).find((part) => 'next' === part ? linked : null != paging[part])
 
     if ('cursor' === part) {
-      const name = this._name(point, part)
-      this._place(ctx, name)[name] = paging.cursor
+      this._place(ctx, cursorParam)[cursorParam] = paging.cursor
     }
     else if ('next' === part) {
       ctx.out.paging = { origin: originOf(String(spec.base || '')) }
@@ -75,11 +78,12 @@ class PagingFeature extends BaseFeature {
     else {
       // A record written back by PreResult holds the page just fetched as
       // `page` and the one to fetch as `nextPage`, so nextPage wins.
-      const pageParam = this._name(point, 'nextPage')
-      this._fill(ctx, pageParam, paging.nextPage ?? paging.page ?? this._first(point))
+      this._fill(ctx, pageParam, null != paging.nextPage ? paging.nextPage :
+        null != paging.page ? paging.page :
+          this._byCursor(point, cursorParam, pageParam) ? undefined : (this._options.startPage ?? 1))
     }
 
-    this._fill(ctx, this._name(point, 'limit'), this._options.limit)
+    this._fill(ctx, limitParam, this._options.limit)
   }
 
 
@@ -217,18 +221,10 @@ class PagingFeature extends BaseFeature {
   }
 
 
-  // What the answer holds at a path the model writes between backticks. The last
-  // name can hold dots, as `@odata.nextLink` does.
+  // What the answer holds at a path the model writes between backticks.
   _at(ctx, path) {
-    if ('string' !== typeof path) { return undefined }
-    const { getprop } = ctx.utility.struct
-    let held = ctx.result
-    let rest = path.replace(/`/g, '')
-    for (let at = rest.indexOf('.'); null == getprop(held, rest) && 0 <= at; at = rest.indexOf('.')) {
-      held = getprop(held, rest.slice(0, at))
-      rest = rest.slice(at + 1)
-    }
-    return getprop(held, rest)
+    return 'string' !== typeof path ? undefined :
+      ctx.utility.struct.getpath(ctx.result, path.replace(/`/g, ''))
   }
 
 
@@ -309,16 +305,9 @@ class PagingFeature extends BaseFeature {
   }
 
 
-  // What a route calls a part: an option's name for it, else the model's.
   _name(point, part) {
-    if ('cursor' === part && 'graphql' === point?.kind) { return this._options.afterVar || 'after' }
-    const kind = 'nextPage' === part ? 'page' : part
-    return this._options[kind + 'Param'] || (this._form(point).param || {})[kind] || kind
-  }
-
-
-  _start(point) {
-    return this._options.startPage ?? this._form(point).start ?? 1
+    return 'nextPage' === part ? this._options.pageParam || 'page' :
+      'graphql' === point?.kind ? this._options.afterVar || 'after' : this._options.cursorParam || 'cursor'
   }
 
 
@@ -347,7 +336,8 @@ class PagingFeature extends BaseFeature {
   }
 
 
-  // Whether the counts in an answer, pages before size and total, leave one more.
+  // Whether the counts in an answer leave a page after this one: the number of
+  // pages, else a page's size and the total.
   _counts(ctx, paging) {
     const { headers, body } = ctx.result
     const form = this._form(ctx.point)
@@ -364,7 +354,7 @@ class PagingFeature extends BaseFeature {
       const val = vals.find((val) => this._whole(val))
       return null == val ? undefined : Number(val)
     }
-    const asked = after - this._start(ctx.point)
+    const asked = after - (this._options.startPage ?? 1)
     const pages = count('pages', PAGES)
     const size = count('size', SIZES) ?? 0
     return null == pages ? 0 < size && asked * size < (paging.totalCount ?? 0) : asked < pages
@@ -376,7 +366,7 @@ class PagingFeature extends BaseFeature {
   _repeats(ctx, link) {
     const url = ctx.spec?.url
     if ('string' !== typeof url || '' === url) { return false }
-    const limitParam = this._name(ctx.point, 'limit')
+    const limitParam = this._options.limitParam || 'limit'
     const home = ctx.out.paging?.origin || originOf(url)
     const [sent, next] = [url, link].map((text) => {
       const { path, query } = this._split(text)
@@ -419,14 +409,11 @@ class PagingFeature extends BaseFeature {
   }
 
 
-  // The number that asks for the first page, where the route declares one or an
-  // option does. Else none, as a server may refuse what it does not declare.
-  _first(point) {
-    const { pageParam, startPage } = this._options
-    const declares = (part) => this._declares(point, this._name(point, part))
-    const cursor = null != this._form(point).cursor || declares('cursor')
-    const set = null != pageParam || null != startPage
-    return declares('nextPage') || (set && !cursor) ? this._start(point) : undefined
+  // A route that takes or answers a cursor and declares no page number starts
+  // without one, since its server may refuse a parameter it does not declare.
+  _byCursor(point, cursorParam, pageParam) {
+    return !this._declares(point, pageParam) &&
+      (null != this._form(point).cursor || this._declares(point, cursorParam))
   }
 
 
@@ -505,8 +492,7 @@ class PagingFeature extends BaseFeature {
 
 
   // The request goes to the link's path and query, on its base's origin
-  // unless the link names another of the API's. A name that the link repeats
-  // holds a list.
+  // unless the link names another of the API's.
   _follow(spec, next) {
     const link = this._split(next)
     const origin = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i.exec(String(spec.base || ''))
@@ -514,13 +500,7 @@ class PagingFeature extends BaseFeature {
 
     const query = {}
     for (const [key, val] of link.query) {
-      const held = Object.prototype.hasOwnProperty.call(query, key) ? query[key] : undefined
-      if (Array.isArray(held)) {
-        held.push(val)
-      }
-      else {
-        query[key] = undefined === held ? val : [held, val]
-      }
+      query[key] = val
     }
     for (const key of (spec.authquery || [])) {
       query[key] = spec.query[key]

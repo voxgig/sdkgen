@@ -41,9 +41,8 @@ public final class RatelimitFeature: BaseFeature {
 
     let inner = ctx.utility!.fetcher!
 
-    // A request to another origin is not the API's to pace.
     ctx.utility!.fetcher = { ctx2, url, fetchdef in
-      if nil == bareOf(ctx2, url, fetchdef) && fwait(self.options, fetchdef, self.reserve()) {
+      if fwait(self.options, fetchdef, self.reserve()) {
         throw ctx2.makeError("request_aborted", "request aborted")
       }
       return try inner(ctx2, url, fetchdef)

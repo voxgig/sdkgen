@@ -286,7 +286,7 @@ ${query ? `
       String cred = credential(ctx, scheme);
       if (cred.isEmpty()) {
         lacking.add(scheme);
-        // A token is refreshed by the secrets feature where the caller holds none.
+        // A token is bought by the secrets feature where the caller holds none.
         if (null == feature && "secrets".equals(scheme.get("feature"))) {
           feature = "secrets";
         }

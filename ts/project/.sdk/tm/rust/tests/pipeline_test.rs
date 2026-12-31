@@ -15,7 +15,7 @@ use RUSTCRATE::core::helpers::{getp, ja, jo, setp, vfn};
 use RUSTCRATE::utility::binary::{item_text, BodyPlan, PlanPart};
 use RUSTCRATE::utility::clean::{clean_add_sensitive, clean_util};
 use RUSTCRATE::utility::graphql::graphql_error_code;
-use RUSTCRATE::utility::media::{body_bytes, is_unread_text};
+use RUSTCRATE::utility::media::is_unread_text;
 use RUSTCRATE::utility::option::{feature_option, option, DERIVED};
 use RUSTCRATE::utility::voxgigstruct as vs;
 use RUSTCRATE::{
@@ -601,17 +601,13 @@ fn pl_point(kind: &str, more: Vec<(&str, Value)>) -> Value {
 
 // The path and the query of a request that sends a value in both.
 fn pl_asked(val: &Value, point: Value) -> String {
-    pl_url(val, val, point)
-}
-
-fn pl_url(id: &Value, val: &Value, point: Value) -> String {
     let (client, utility) = pl_client(Value::Noval);
     let ctx = pl_ctx(&client, &utility, None);
     *ctx.point.borrow_mut() = point;
     *ctx.spec.borrow_mut() = Some(Rc::new(RefCell::new(Spec::new(&jo(vec![
         ("base", Value::str("http://h")),
         ("path", Value::str("/x/{id}")),
-        ("params", jo(vec![("id", id.clone())])),
+        ("params", jo(vec![("id", val.clone())])),
         ("query", jo(vec![("q", val.clone())])),
     ])))));
     *ctx.result.borrow_mut() = Some(Rc::new(RefCell::new(SdkResult::new(&jo(vec![])))));
@@ -620,9 +616,8 @@ fn pl_url(id: &Value, val: &Value, point: Value) -> String {
 }
 
 fn pl_query(val: &Value, style: &str, explode: Value) -> String {
-    let point = pl_point("query", vec![("style", Value::str(style)), ("explode", explode)]);
-    let sent = pl_url(&Value::Num(1.0), val, point);
-    sent.strip_prefix('1').unwrap_or(&sent).trim_start_matches('?').to_string()
+    let sent = pl_asked(val, pl_point("query", vec![("style", Value::str(style)), ("explode", explode)]));
+    sent[sent.find('?').map_or(0, |at| at + 1)..].to_string()
 }
 
 #[test]
@@ -679,6 +674,9 @@ fn pipeline_under_deep_object_a_list_of_plain_values_in_a_map_is_its_items() {
         ("[500,1000]", "500,1000"),
         ("[\"Brand\",\"a, b\"]", "Brand,a, b"),
         ("[1,null,true]", "1,true"),
+        ("{\"b\":1}", "{\"b\":1}"),
+        ("[5,{\"b\":1}]", "[5,{\"b\":1}]"),
+        ("[[1],2]", "[[1],2]"),
         ("null", ""),
     ] {
         let sent = pl_query(&pl_json(&format!("{{\"a\":{val},\"z\":1}}")), "deepObject", Value::Noval);
@@ -690,75 +688,6 @@ fn pipeline_under_deep_object_a_list_of_plain_values_in_a_map_is_its_items() {
     }
 }
 
-// The body that sends one field under deepObject; none where the SDK has no such encoder.
-fn pl_body(kind: &str, val: &Value) -> Option<String> {
-    let (client, utility) = pl_client(Value::Noval);
-    let ctx = pl_ctx(&client, &utility, None);
-    let op = jo(vec![("name", Value::str("create")), ("input", Value::str("data"))]);
-    *ctx.op.borrow_mut() = Rc::new(Operation::new(&op));
-    let field = jo(vec![("name", Value::str("q")), ("style", Value::str("deepObject"))]);
-    *ctx.point.borrow_mut() = jo(vec![
-        ("transform", jo(vec![("req", Value::str("`reqdata`")), ("res", Value::str("`body`"))])),
-        ("body", jo(vec![("kind", Value::str(kind)), ("fields", ja(vec![field]))])),
-    ]);
-    *ctx.reqdata.borrow_mut() = jo(vec![("q", val.clone())]);
-    match utility.prepare_body(&ctx) {
-        Ok(Value::Str(text)) => Some(text),
-        Ok(bytes) => String::from_utf8(body_bytes(&bytes).expect("a body of bytes")).ok(),
-        Err(err) => {
-            assert_eq!(err.code, "body_codec_missing");
-            None
-        }
-    }
-}
-
-#[test]
-fn pipeline_under_deep_object_a_list_or_a_map_goes_out_in_brackets() {
-    let escaped = |pairs: &str| -> String {
-        let pair = |pair: &str| pair.split('=').map(|text| vs::esc_url(&Value::str(text))).collect::<Vec<_>>().join("=");
-        pairs.split('&').map(pair).collect::<Vec<_>>().join("&")
-    };
-    // A value, the pairs that a form and a multipart body send for it, and a query's where they differ.
-    for (val, sent, asked) in [
-        (r#""x y""#, "q=x y", None),
-        (r#"{"b":1,"c d":"x y"}"#, "q[b]=1&q[c d]=x y", None),
-        (r#"{"b":{"d":{"e":true},"c":2}}"#, "q[b][d][e]=true&q[b][c]=2", None),
-        (r#"["x y",2,false]"#, "q[]=x y&q[]=2&q[]=false", None),
-        (r#"[{"b":"p","c":2},{"b":"r"}]"#, "q[0][b]=p&q[0][c]=2&q[1][b]=r", None),
-        (r#"[1,{"b":2},"c"]"#, "q[0]=1&q[1][b]=2&q[2]=c", None),
-        (r#"[[1,2],[3]]"#, "q[0][]=1&q[0][]=2&q[1][]=3", None),
-        (r#"{"b":[1,"x y"]}"#, "q[b][]=1&q[b][]=x y", Some("q[b]=1,x y")),
-        (r#"{"b":{"c":[1,2]}}"#, "q[b][c][]=1&q[b][c][]=2", None),
-        (r#"{"b":[{"c":1,"d":[2,3]},4]}"#, "q[b][0][c]=1&q[b][0][d][]=2&q[b][0][d][]=3&q[b][1]=4", None),
-        (r#"{"b":[[1],2]}"#, "q[b][0][]=1&q[b][1]=2", None),
-        (r#"[null,1]"#, "q[]=1", None),
-        (r#"[null,{"b":1,"c":null}]"#, "q[1][b]=1", None),
-        (r#"{"b":null,"c":{"d":null},"e":[null]}"#, "", Some("q[b]=")),
-        (r#"{}"#, "", None),
-        (r#"[]"#, "", None),
-        (r#"{"b":{},"c":[],"d":[{}]}"#, "", None),
-        (r#"{"b":"","c":[""]}"#, "q[b]=&q[c][]=", Some("q[b]=&q[c]=")),
-        (r#"{"b":2.50,"c":[{"d":9007199254740992}]}"#, "q[b]=2.5&q[c][0][d]=9007199254740992", None),
-    ] {
-        let given = pl_json(val);
-        for explode in [Value::Noval, Value::Bool(false)] {
-            assert_eq!(pl_query(&given, "deepObject", explode), escaped(asked.unwrap_or(sent)), "{val}");
-        }
-        if let Some(body) = pl_body("form", &given) {
-            assert_eq!(body, escaped(sent).replace("%20", "+"), "{val}");
-        }
-        if let Some(body) = pl_body("multipart", &given) {
-            let edge = body.lines().next().unwrap_or("").trim_end_matches("--").to_string();
-            let parts = sent.split_once('=').map_or(Vec::new(), |_| sent.split('&').collect());
-            let mut want: String = parts.iter().filter_map(|pair| pair.split_once('=')).map(|(name, text)| {
-                format!("{edge}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{text}\r\n")
-            }).collect();
-            want.push_str(&format!("{edge}--\r\n"));
-            assert_eq!(body, want, "{val}");
-        }
-    }
-}
-
 // It would end the program in the JSON writer.
 #[test]
 fn pipeline_a_list_that_holds_itself_still_goes_out_in_a_url() {
@@ -767,8 +696,6 @@ fn pipeline_a_list_that_holds_itself_still_goes_out_in_a_url() {
         list.borrow_mut().push(ring.clone());
     }
     assert!(pl_asked(&ring, Value::Noval).starts_with("1,"));
-    assert!(pl_query(&ring, "deepObject", Value::Noval).starts_with("q="));
-    assert!(pl_query(&jo(vec![("a", ring.clone())]), "deepObject", Value::Noval).starts_with("q%5Ba%5D="));
     if let Value::List(list) = &ring {
         list.borrow_mut().clear();
     }

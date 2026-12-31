@@ -265,7 +265,7 @@ sub auth_set {
 }
 
 # A scheme has what it sends with: every slot's credential, or for a kind
-# that refreshes its token, the token or what refreshes it.
+# that buys its token, the token or what buys one.
 sub scheme_met {
   my ($scheme, $value) = @_;
   my $slot = Voxgig::Struct::ismap($scheme->{slot}) ? $scheme->{slot} : {};
@@ -738,27 +738,14 @@ $REGISTRY{make_options} = sub {
   ProjectNameCleanSupport::add_options($cleanctx, option_settings($opts));
 
   # Last, once the options are final: each is read here, once, by its path.
-  my $givenbase = option_read($given, 'base');
   $ctx->{optable} = ProjectNameOption::make_option_table($opts, {
     'featureorder' => \@featureorder, 'testmode' => $testmode,
     'set' => defined $set && !$authoff ? Voxgig::Struct::clone($set) : undef,
     'allowmethod' => ProjectNameOption::allow_set(option_read($opts, 'allow.method')),
     'allowop' => ProjectNameOption::allow_set(option_read($opts, 'allow.op')),
-    'server' => { 'base' => (defined $givenbase && !ref $givenbase && '' ne $givenbase ? 1 : 0),
-      'variable' => Voxgig::Struct::clone(own_variables($given)) },
   });
 
   return $opts;
 };
-
-# The caller's own variables, else the option's own default; never the base URL's.
-# (HashRef $given) -> Any
-sub own_variables {
-  my ($given) = @_;
-  my $own = option_read($given, 'server.variable');
-  my $entry = $OPTION->{'server.variable'};
-  return $own if defined $own || !defined $entry || !$entry->{active};
-  return Voxgig::Struct::is_jnull($entry->{default}) ? undef : $entry->{default};
-}
 
 1;

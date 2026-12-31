@@ -9,7 +9,7 @@ require 'uri'
 require_relative '../../utility/binary'
 require_relative '../../utility/media'
 require_relative '../../utility/transfer'
-require_relative '../../utility/origin'
+require_relative '../../utility/option'
 
 module ProjectNameBinarySession
   PLUGIN = { "tus" => "session-tus", "ietf" => "session-rufh" }.freeze
@@ -60,18 +60,17 @@ module ProjectNameBinarySession
       "a file) to resume.")
   end
 
-  # The URL is on an origin the entity's operations go to: the client's base, or
-  # a server one of them declares.
-  def self.own_origin?(ctx, entity, uri)
-    ops = (ctx.config || {}).dig("entity", entity, "op") || {}
-    servers = ops.values.flat_map { |op| op["points"] || [] }.flat_map { |point| point["servers"] || [] }
-    ProjectNameUtilities.api_origin?(ctx, uri.to_s,
-      { "origins" => servers.map { |server| ProjectNameUtilities.server_url(ctx, server)["url"] } })
+  def self.api_origin(ctx)
+    base = ProjectNameUtilities.option(ctx, ProjectNameUtilities::OPTION["base"])
+    uri = URI.parse(base.to_s)
+    uri.host.nil? ? nil : ProjectNameUtilities.transfer_origin(uri)
+  rescue URI::Error
+    nil
   end
 
   # The API's own origin, or a host the hosts option names.
-  def self.reachable?(ctx, own, uri)
-    return true if own
+  def self.reachable?(ctx, origin, uri)
+    return true if !origin.nil? && ProjectNameUtilities.transfer_origin(uri) == origin
     hosts = ProjectNameUtilities.transfer_hosts(ctx)
     host = uri.host.to_s.downcase
     hosts.include?(host) || hosts.include?("#{host}:#{uri.port}")
@@ -329,7 +328,7 @@ class ProjectNameBinarySessions
         raise invalid.call("holds a session URL that is not http or https")
       end
       raise invalid.call("holds a session URL with credentials in it") unless url.userinfo.nil?
-      unless S.reachable?(ctx, S.own_origin?(ctx, entity.get_name, url), url)
+      unless S.reachable?(ctx, S.api_origin(ctx), url)
         raise invalid.call("holds a session URL on an origin this client does not reach")
       end
     end
@@ -343,7 +342,7 @@ class ProjectNameBinarySessions
     state["size"] = token["size"]
     state["sha256"] = sha
     state["location"] = url&.to_s
-    state["origin"] = url.nil? ? nil : ProjectNameUtilities.transfer_origin(url)
+    state["origin"] = S.api_origin(ctx)
     state["resumed"] = true
     fresh
   end
@@ -560,8 +559,7 @@ class ProjectNameBinarySessions
   # origin refuses the session unless the hosts option names its host.
   def origins(ctx, state)
     return if state["location"].nil?
-    uri = URI.parse(state["location"])
-    return if S.reachable?(ctx, ProjectNameUtilities.transfer_origin(uri) == state["origin"], uri)
+    return if S.reachable?(ctx, state["origin"], URI.parse(state["location"]))
     raise ctx.make_error("binary_redirect_refused", "The upload session is on another origin, " \
       "which no append reaches unless the binary feature's hosts option names it.")
   end

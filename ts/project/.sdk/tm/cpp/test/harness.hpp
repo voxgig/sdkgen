@@ -340,10 +340,7 @@ struct FhHarness {
 // utility whose fetcher is the mock server, and the requested features initialised.
 inline std::shared_ptr<FhHarness> fhMakeOpts(const Value& sdkopts, FetcherFn server,
                                              std::vector<FhFeature> features) {
-  // The client's base is the origin its requests go to, as ts's harness has it.
-  Value given = vmap({{"base", Value("http://api.test")}});
-  if (sdkopts.is_map()) for (const auto& kv : *sdkopts.as_map()) map_put(given, kv.first, kv.second);
-  auto client = ProjectNameSDK::testSDK(Value::undef(), sdktest::atPath(given));
+  auto client = ProjectNameSDK::testSDK(Value::undef(), sdktest::atPath(sdkopts));
   client->features.clear();
 
   UtilityPtr utility = client->getUtility();

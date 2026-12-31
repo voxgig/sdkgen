@@ -257,10 +257,8 @@
 
 (defn- form? [val] (or (scalar? val) (vs/isnode val)))
 
-(defn items-of
-  "The items of a list or a map with the names or the positions they have in it."
-  [val]
-  (if (vs/ismap val) val (map-indexed vector val)))
+;; The items of a list or a map with the names or the positions they have in it.
+(defn- items-of [val] (if (vs/ismap val) val (map-indexed vector val)))
 
 ;; The first value JSON has no form for, as [names value], or nil.
 (defn- first-formless [val at]
@@ -293,15 +291,15 @@
 (defn textless
   "What of an argument a path, a query, a header or a cookie has no text for,
   in the words of the call's refusal, or nil. An item goes out by its own text,
-  what is deeper as JSON, or under a deepObject by its own as well. at: the
-  argument's name, in a vector; deep: whether its style is deepObject."
+  what is deeper as JSON. In a deepObject's map, so does an item of a flat list.
+  at: the argument's name, in a vector; deep: whether its style is deepObject."
   [val at deep]
   (let [val (plain val)]
     (if-not (vs/isnode val)
       (textless-item val at)
       (some (fn [[key held]]
               (let [at (conj at key)]
-                (if deep (textless held at true) (textless-item held at))))
+                (if (and deep (vs/ismap val) (flat? held)) (textless held at false) (textless-item held at))))
             (items-of val)))))
 
 (defn header-map

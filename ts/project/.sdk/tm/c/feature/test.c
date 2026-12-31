@@ -191,27 +191,6 @@ static voxgig_value* record(Context* ctx) {
   return out;
 }
 
-static void clear_lists(voxgig_value* held, voxgig_value* given) {
-  voxgig_map* sent = voxgig_as_map(given);
-  for (size_t i = 0; i < sent->len; i++) {
-    const char* key = sent->entries[i].key;
-    voxgig_value* val = sent->entries[i].value;
-    voxgig_value* old = getp(held, key);
-    if (voxgig_is_list(val) && voxgig_is_list(old)) {
-      setp(held, key, v_list());
-    } else if (voxgig_is_map(val) && voxgig_is_map(old)) {
-      clear_lists(old, val);
-    }
-  }
-}
-
-// Merges what a call gives into a stored record. A list takes the stored one's
-// place, where struct's merge joins the two item by item.
-static voxgig_value* take_over(voxgig_value* held, voxgig_value* given) {
-  clear_lists(held, given);
-  return voxgig_merge(clist(2, v_share(held), given), VOXGIG_MAXDEPTH);
-}
-
 // An id is compared as text: the call or the record may hold it as a number.
 static voxgig_value* id_forms(voxgig_value* val) {
   char* text = voxgig_stringify(val, -1);
@@ -1108,7 +1087,7 @@ static voxgig_value* test_fetch(TestState* ts, Context* ctx, const char* fullurl
       return r;
     }
     if (voxgig_is_map(ent) && voxgig_is_map(reqdata)) {
-      ent = take_over(ent, rec);
+      ent = voxgig_merge(clist(2, v_share(ent), rec), VOXGIG_MAXDEPTH);
     }
     voxgig_delprop(ent, v_str("$KEY"));
     voxgig_value* answer = respond(ctx, 200, voxgig_clone(ent));
@@ -1144,7 +1123,7 @@ static voxgig_value* test_fetch(TestState* ts, Context* ctx, const char* fullurl
     voxgig_value* ent = record(ctx);
     if (voxgig_is_map(ent)) {
       voxgig_value* stored = NULL == action_of(ctx->point) ? NULL : voxgig_getprop(entmap, id, NULL);
-      if (voxgig_is_map(stored)) ent = take_over(stored, ent);
+      if (voxgig_is_map(stored)) ent = voxgig_merge(clist(2, v_share(stored), ent), VOXGIG_MAXDEPTH);
       setp(ent, "id", id);
       voxgig_list* own = voxgig_as_list(own_id_fields(ctx->config, op->entity));
       for (size_t i = 0; i < own->len; i++) {

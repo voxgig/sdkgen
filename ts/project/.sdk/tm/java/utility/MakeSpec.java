@@ -31,7 +31,7 @@ final class MakeSpec {
     Map<String, Object> point = ctx.point;
     Utility utility = ctx.utility;
 
-    Object base = specBase(ctx);
+    Object base = Option.option(ctx, Option.OPTION.get("base"));
     Object prefix = Option.option(ctx, Option.OPTION.get("path.prefix"));
     Object suffix = Option.option(ctx, Option.OPTION.get("path.suffix"));
 
@@ -119,28 +119,5 @@ final class MakeSpec {
 
     ctx.spec = spec;
     return spec;
-  }
-
-  // An operation that declares servers goes to the first, unless the caller
-  // gave a base; any other goes to the client's base.
-  private static Object specBase(Context ctx) {
-    Object servers = Struct.getprop(ctx.point, "servers");
-    Object server = servers instanceof List && !((List<Object>) servers).isEmpty()
-        ? ((List<Object>) servers).get(0) : null;
-    Object given = Struct.getprop(Option.option(ctx, Option.DERIVED.server), "base");
-    if (null == server || !Boolean.FALSE.equals(null == given ? Boolean.TRUE : given)) {
-      return Option.option(ctx, Option.OPTION.get("base"));
-    }
-    Origin.ServerUrl filled = Origin.serverUrl(ctx, server);
-    if (!filled.missing().isEmpty()) {
-      Object template = Struct.getprop(server, "template");
-      throw ctx.makeError("server_var_required", "The server variable '" + filled.missing().get(0)
-          + "' is required: operation \"" + (null == ctx.op ? "_" : ctx.op.name) + "\" is sent to "
-          + (template instanceof String && !"".equals(template)
-              ? template : Struct.getprop(server, "url"))
-          + ", which has no default for it. Pass it in the SDK option "
-          + Option.path("server.variable") + ".");
-    }
-    return filled.url();
   }
 }

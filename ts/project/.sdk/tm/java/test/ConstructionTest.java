@@ -1115,22 +1115,6 @@ public class ConstructionTest {
     assertEquals(KEYLESS_BASE, Option.walk(client.options(), RunnerSupport.pathOf("base")));
   }
 
-  // What an unauthorized answer says where the first set lacks these options, and
-  // the feature that would place a credential for one of its schemes.
-  static String unset(List<String> names) {
-    int last = names.size() - 1;
-    String listed = 0 < last
-        ? String.join(", ", names.subList(0, last)) + " and " + names.get(last) : names.get(0);
-    String said = ": the " + listed + (0 < last ? " options are" : " option is") + " not set";
-    for (Map<String, Object> scheme : Option.setSchemes(firstSet())) {
-      if (null != scheme.get("feature")
-          && idPaths(RunnerSupport.slotIds(scheme)).stream().anyMatch(names::contains)) {
-        return said + (0 < last ? ", and" : " and") + " the " + scheme.get("feature") + " feature is not active";
-      }
-    }
-    return said;
-  }
-
   // The keyless client's request answered 401, through the steps an operation
   // takes from its point to its response: the error names the options the
   // scheme takes that the client has not set, and only those. With auth
@@ -1151,8 +1135,10 @@ public class ConstructionTest {
 
     String bare = "request: 401: Unauthorized";
     String named = String.join(" and ", needs);
+    Function<List<String>, String> unset = (names) -> ": the " + String.join(" and ", names)
+        + (1 < names.size() ? " options are" : " option is") + " not set";
     if (required.isEmpty()) {
-      assertEquals(needs.isEmpty() ? bare : bare + unset(needs), answer.apply(fhMap()));
+      assertEquals(needs.isEmpty() ? bare : bare + unset.apply(needs), answer.apply(fhMap()));
       System.out.println("keyless: 401 names " + (needs.isEmpty() ? "no option" : named));
       if (1 < needs.size()) {
         List<String> set = needs.subList(1, needs.size());
@@ -1160,7 +1146,7 @@ public class ConstructionTest {
         for (String name : set) {
           RunnerSupport.place(only, RunnerSupport.homeOf(name), "k1");
         }
-        assertEquals(bare + unset(needs.subList(0, 1)), answer.apply(only));
+        assertEquals(bare + unset.apply(needs.subList(0, 1)), answer.apply(only));
         System.out.println("keyless: 401 with " + String.join(" and ", set) + " set names " + needs.get(0));
       }
     }
@@ -1622,26 +1608,9 @@ public class ConstructionTest {
     return prefix.isEmpty() ? value : prefix + " " + value;
   }
 
-  // Whether both schemes send under one name in one place.
-  static boolean alike(Map<String, Object> one, Map<String, Object> two) {
-    return where(one).equals(where(two)) && ("header".equals(where(one))
-        ? nameOf(one).equalsIgnoreCase(nameOf(two)) : nameOf(one).equals(nameOf(two)));
-  }
-
-  // The schemes of a set whose credential goes out: of those alike, the last.
-  static List<Map<String, Object>> sending(List<Map<String, Object>> schemes) {
-    return schemes.stream().filter((x) -> schemes.stream().skip(1 + schemes.indexOf(x))
-        .noneMatch((y) -> alike(x, y))).toList();
-  }
-
-  // The schemes of a set that no other scheme of it is alike to.
-  static List<Map<String, Object>> unshared(List<Map<String, Object>> schemes) {
-    return schemes.stream().filter((x) -> schemes.stream().noneMatch((y) -> x != y && alike(x, y))).toList();
-  }
-
   // With no feature placing it, each scheme of a set of several sends its own
   // options where the API declares it, whether the set is named or chosen by
-  // its values. Of schemes that share a place the last one's credential is there.
+  // its values.
   @Test
   public void aSetOfSeveralSchemesPlacesEachCredentialWhereItsSchemeDeclaresIt() {
     List<Map<String, Object>> several = new ArrayList<>();
@@ -1670,11 +1639,12 @@ public class ConstructionTest {
       }
       for (Map<String, Object> options : ways) {
         Map<String, Object> wire = sentWith(quietly(options));
-        for (Map<String, Object> scheme : sending(schemes)) {
-          String[] pair = own.get(schemes.indexOf(scheme));
+        for (int i = 0; i < schemes.size(); i++) {
+          Map<String, Object> scheme = schemes.get(i);
           String value = "basic".equals(scheme.get("kind"))
-              ? Base64.getEncoder().encodeToString((pair[0] + ":" + pair[1]).getBytes(StandardCharsets.UTF_8))
-              : pair[0];
+              ? Base64.getEncoder().encodeToString((own.get(i)[0] + ":" + own.get(i)[1])
+                  .getBytes(StandardCharsets.UTF_8))
+              : own.get(i)[0];
           assertEquals(formed(scheme, value), carried(wire, scheme),
               set.get("name") + ": " + scheme.get("name") + ": " + wire);
           count++;
@@ -1709,6 +1679,12 @@ public class ConstructionTest {
   // The schemes of a set that place a credential, where a signer signs.
   static List<Map<String, Object>> placers(Map<String, Object> set) {
     return Option.setSchemes(set).stream().filter((s) -> !"hmac".equals(s.get("kind"))).toList();
+  }
+
+  // Whether both schemes send under one name in one place.
+  static boolean alike(Map<String, Object> one, Map<String, Object> two) {
+    return where(one).equals(where(two)) && ("header".equals(where(one))
+        ? nameOf(one).equalsIgnoreCase(nameOf(two)) : nameOf(one).equals(nameOf(two)));
   }
 
   // A value that went out as a credential is one the cleaned copies mask.
@@ -1825,7 +1801,7 @@ public class ConstructionTest {
     System.out.println("call: what a call passed went out " + sent + " time(s)");
   }
 
-  // In a set of several, what the caller sets stands in for the one scheme it names
+  // In a set of several, what the caller sets stands in for the scheme it names
   // and goes out beside the credentials of the others. Under the first set's
   // name it gives way to another set, and goes out where that one sends nothing.
   @Test
@@ -1840,7 +1816,7 @@ public class ConstructionTest {
           || !schemes.stream().allMatch((s) -> RunnerSupport.PLACING.contains(s.get("kind")))) {
         continue;
       }
-      if (1 < schemes.size() && !unshared(schemes).isEmpty()) {
+      if (1 < schemes.size()) {
         several.add(set);
       }
       if (set != sets.get(0) && !first.isEmpty() && schemes.stream().noneMatch(
@@ -1854,7 +1830,7 @@ public class ConstructionTest {
 
     int beside = 0;
     for (Map<String, Object> set : several) {
-      for (Map<String, Object> scheme : unshared(Option.setSchemes(set))) {
+      for (Map<String, Object> scheme : Option.setSchemes(set)) {
         List<Map<String, Object>> rest = new ArrayList<>(Option.setSchemes(set));
         rest.remove(scheme);
         Map<String, Object> keys = new LinkedHashMap<>();
@@ -1894,7 +1870,7 @@ public class ConstructionTest {
   }
 
   // A set whose scheme needs a feature that is off, the signer or the secrets
-  // feature that refreshes a token the caller does not hold, constructs where the
+  // feature that buys a token the caller does not hold, constructs where the
   // project does not require its credential, and an unauthorized answer names it.
   // What the caller sets under the scheme's name goes out in its place.
   @Test

@@ -18,7 +18,7 @@ object MakeSpec {
     val point = ctx.point
     val utility = ctx.utility
 
-    val base = specBase(ctx)
+    val base = OptionUtility.option(ctx, OptionUtility.OPTION.get("base"))
     val prefix = OptionUtility.option(ctx, OptionUtility.OPTION.get("path.prefix"))
     val suffix = OptionUtility.option(ctx, OptionUtility.OPTION.get("path.suffix"))
 
@@ -105,30 +105,5 @@ object MakeSpec {
     spec.authquery = authquery
     ctx.spec = spec
     spec
-  }
-
-  // An operation that declares servers goes to the first, unless the caller
-  // gave a base; any other goes to the client's base.
-  private def specBase(ctx: Context): Object = {
-    val server = Struct.getprop(ctx.point, "servers") match {
-      case l: JList[_] if !l.isEmpty => l.get(0).asInstanceOf[Object]
-      case _ => null
-    }
-    val based = Struct.getprop(OptionUtility.option(ctx, OptionUtility.DERIVED.server), "base")
-    if (server == null || java.lang.Boolean.FALSE != (if (based == null) java.lang.Boolean.TRUE else based)) {
-      return OptionUtility.option(ctx, OptionUtility.OPTION.get("base"))
-    }
-    val filled = Origin.serverUrl(ctx, server)
-    if (filled.missing.nonEmpty) {
-      val template = Struct.getprop(server, "template")
-      throw ctx.makeError("server_var_required", "The server variable '" + filled.missing.head +
-        "' is required: operation \"" + (if (ctx.op == null) "_" else ctx.op.name) + "\" is sent to " +
-        (template match {
-          case t: String if t.nonEmpty => t
-          case _ => Struct.getprop(server, "url")
-        }) + ", which has no default for it. Pass it in the SDK option " +
-        OptionUtility.path("server.variable") + ".")
-    }
-    filled.url
   }
 }

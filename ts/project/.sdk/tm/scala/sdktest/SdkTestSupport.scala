@@ -10,7 +10,7 @@ import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 import scala.collection.mutable.{LinkedHashMap => MLinkedHashMap}
 import scala.jdk.CollectionConverters.*
 
-import SCALAPACKAGE.core.{Config, Entity, Feature, Helpers, OptionEntry, ProjectNameSDK, SdkEntity}
+import SCALAPACKAGE.core.{Config, Entity, Feature, Helpers, OptionEntry, ProjectNameSDK}
 import SCALAPACKAGE.utility.{Json, OptionUtility}
 
 // Pass/fail accumulator shared by all generated entity/direct test objects.
@@ -525,18 +525,19 @@ object SdkTestSupport {
     client
   }
 
-  private def maps(list: Object): List[JMap[String, Object]] = list match {
+  private def schemes(): List[JMap[String, Object]] = Config.sharedConfig().get("schemes") match {
     case l: JList[_] => l.toArray.toList.collect { case m: JMap[_, _] => m.asInstanceOf[JMap[String, Object]] }
     case _ => Nil
   }
-
-  private def schemes(): List[JMap[String, Object]] = maps(Config.sharedConfig().get("schemes"))
 
   def schemeNamed(name: Object): JMap[String, Object] =
     if (name == null) null else schemes().find(s => name == s.get("name")).orNull
 
   // The sets of schemes a client chooses between.
-  def sets(): List[JMap[String, Object]] = maps(Config.sharedConfig().get("sets"))
+  def sets(): List[JMap[String, Object]] = Config.sharedConfig().get("sets") match {
+    case l: JList[_] => l.toArray.toList.collect { case m: JMap[_, _] => m.asInstanceOf[JMap[String, Object]] }
+    case _ => Nil
+  }
 
   // A scheme's options by slot, the credential's slot first.
   def slotIds(scheme: JMap[String, Object]): List[String] =
@@ -545,7 +546,7 @@ object SdkTestSupport {
       case slots => slots.asScala.toList.sortBy(slot => SLOTS.indexOf(slot._1)).map(slot => String.valueOf(slot._2))
     }
 
-  // A set's options, scheme by scheme; of a scheme that refreshes its token, the token.
+  // A set's options, scheme by scheme; of a scheme that buys its token, the token.
   def setIds(set: JMap[String, Object]): List[String] =
     OptionUtility.setSchemes(set).flatMap { scheme =>
       if ("client" == scheme.get("kind") || "refresh" == scheme.get("kind"))
@@ -586,10 +587,10 @@ object SdkTestSupport {
   val PLACING: List[String] = List("apikey", "bearer", "basic")
   val RAW: List[String] = List("apikey", "bearer")
 
-  // Why a test of where the credential goes skips: no scheme places one alone where
-  // the client signs or sends several, or each encodes the key a raw case sends as given.
-  val UNKEYED: String = "a client of these options signs or sends several credentials, and this SDK declares" +
-    " no scheme placing one alone where its primary does"
+  // Why a test of where the credential goes skips: no scheme places one where
+  // the client signs, or each that does encodes the key a raw case sends as given.
+  val UNKEYED: String = "a client of these options signs, and this SDK declares" +
+    " no scheme placing a credential where its primary does"
   val UNRAW: String = "this SDK declares no scheme sending a key as given where its primary" +
     " places one"
 
@@ -649,80 +650,5 @@ object SdkTestSupport {
       out.put("feature", feature)
       out
     }
-  }
-
-  private final case class Endpoint(entity: String, op: String, point: JMap[String, Object])
-
-  // Every endpoint of these operations, entity by entity.
-  private def endpoints(opnames: String*): List[Endpoint] = {
-    val entities = Option(Helpers.toMapAny(Config.sharedConfig().get("entity"))).getOrElse(om())
-    for {
-      (entity, spec) <- entities.asScala.toList.sortBy(_._1)
-      op <- opnames
-      point <- maps(OptionUtility.walk(spec, "op." + op + ".points"))
-    } yield Endpoint(entity, op, point)
-  }
-
-  // What this SDK can be asked: its lists and loads, or its writes where it
-  // declares neither.
-  private def askable(): List[Endpoint] = endpoints("list", "load") match {
-    case Nil => endpoints("remove", "update", "patch", "create")
-    case reads => reads
-  }
-
-  // Why a test that calls an operation skips.
-  val UNCALLED: String = "this SDK declares no operation to call"
-
-  // What a call has to give an endpoint: each argument it requires, by its
-  // type, any other name that chooses the endpoint but one the client sends,
-  // and its action.
-  def neededArgs(point: JMap[String, Object]): JMap[String, Object] = {
-    val routed = List("query", "header", "cookie").flatMap(kind => maps(OptionUtility.walk(point, "args." + kind)))
-    val out = om()
-    OptionUtility.walk(point, "select.exist") match {
-      case names: JList[_] =>
-        for (name <- names.toArray if !routed.exists(arg => name == arg.get("name"))) {
-          out.put(String.valueOf(name), "x01")
-        }
-      case _ =>
-    }
-    for (arg <- maps(OptionUtility.walk(point, "args.params")) ++ routed if java.lang.Boolean.TRUE == arg.get("reqd")) {
-      out.put(String.valueOf(arg.get("name")), sample(arg.get("type")))
-    }
-    val action = OptionUtility.walk(point, "select.$action")
-    if (action != null) out.put("$action", action)
-    out
-  }
-
-  private def sample(kind: Object): Object = String.valueOf(kind).filter(c => 'A' <= c && c <= 'Z') match {
-    case "INTEGER" | "NUMBER" => I(1)
-    case "BOOLEAN" => B(true)
-    case _ => "x01"
-  }
-
-  // The calls of a client that can reach the API, each to be run with what its
-  // endpoint needs. An operation the config declares and no accessor answers
-  // is an error.
-  def calls(client: ProjectNameSDK): List[() => Object] = {
-    val found = client.getClass.getMethods.toList.filter(m => 1 == m.getParameterCount &&
-      classOf[JMap[_, _]].isAssignableFrom(m.getParameterTypes()(0)) &&
-      classOf[SdkEntity].isAssignableFrom(m.getReturnType)).map(m => entityOf(client, m).getName() -> m).toMap
-    for (one <- askable()) yield {
-      val accessor = found.getOrElse(one.entity, throw new IllegalStateException(
-        "no accessor of this client answers " + one.entity + "." + one.op))
-      () => call(entityOf(client, accessor), one.op, neededArgs(one.point))
-    }
-  }
-
-  private def entityOf(client: ProjectNameSDK, accessor: java.lang.reflect.Method): SdkEntity =
-    accessor.invoke(client, Seq[Object](null)*).asInstanceOf[SdkEntity]
-
-  private def call(ent: SdkEntity, op: String, args: JMap[String, Object]): Object = op match {
-    case "list" => ent.list(args, null)
-    case "load" => ent.load(args, null)
-    case "remove" => ent.remove(args, null)
-    case "update" => ent.update(args, null)
-    case "patch" => ent.patch(args, null)
-    case _ => ent.create(args, null)
   }
 }

@@ -42,10 +42,6 @@ type MediaCase = {
     query?: Record<string, string>
     // Query parameters that must not be sent.
     queryAbsent?: string[]
-    // The query as it stands in the URL.
-    search?: string
-    // The body as text, with a multipart body's boundary written BOUNDARY.
-    bodySent?: string
   }
 }
 
@@ -54,7 +50,6 @@ type MediaRecord = {
   method: string
   path: string
   query: Record<string, string>
-  search: string
   headers: Record<string, string>
   bodyHex: string
 }
@@ -148,20 +143,11 @@ function cardPoint(method: string, path: string, param: string, segs: string, ar
       }`
 }
 
-// Fields and arguments that send a list or a map in brackets.
-const deep = (name: string, more = '') => `{ name: "${name}", style: "deepObject"${more} }`
-
-const DEEP_FIELDS = [deep('address'), deep('expand', ', list: true'), deep('items'), '{ name: "note" }'].join(' ')
-
-const DEEP_ARGS = `query: [
-          { k: "query", n: "expand", or: "expand", r: false, t: "\`$ARRAY\`", style: "deepObject", explode: true }
-          { k: "query", n: "filter", or: "filter", r: false, t: "\`$OBJECT\`", style: "deepObject", explode: true }]`
-
 const shelved = (method: string, path: string) =>
   point(method, path, `q: { exist: ["shelf_id"] } ${JSON_RS}`)
 
 const byAction = (action: string, needs: string[], pt: string) =>
-  `{ q: { "$action": "${action}", exist: ${JSON.stringify(needs)} }` + pt.slice(1 + pt.indexOf('{'))
+  pt.replace('{', () => `{ q: { "$action": "${action}", exist: ${JSON.stringify(needs)} }`)
 
 // cataas: JPEG, PNG, HTML and JSON, which the server picks between by Accept.
 const CATAAS_RS = `rs: { kind: "json", media: "application/json", alternatives: [
@@ -195,9 +181,7 @@ const MEDIA_MODEL =
           alternatives: [ { kind: "raw", media: "image/png", binary: true } ] }
         ${JSON_RS}`),
     update: point('PUT', '/cat/{id}', 'rb: { kind: "raw", media: "text/plain" }'),
-    // By its id, or by its id with a reason, neither of which the second's path holds.
-    remove: point('DELETE', '/cat/{id}', '') + ' ' + point('DELETE', '/stray',
-      'q: { exist: ["id", "reason"] }', undefined, `query: [${arg('query', 'id', 'id')} ${arg('query', 'reason', 'reason')}]`),
+    remove: point('DELETE', '/cat/{id}', ''),
   }) +
   entity('picture', {
     // Text, so that a plain load may read it: bytes are read through a slot's handle.
@@ -247,14 +231,6 @@ const MEDIA_MODEL =
     patch: point('PATCH', '/card/{id}', `rb: { kind: "form", media: "application/x-www-form-urlencoded",
           fields: [{ name: "label" }] } ${JSON_RS}`),
   }, ['label', 'card_setting', 'allowed_payment_method']) +
-  // A form, a multipart body and a query that send lists and maps in brackets.
-  entity('parcel', {
-    list: point('GET', '/parcel', JSON_RS, undefined, DEEP_ARGS),
-    create: point('POST', '/parcel', `rb: { kind: "form", media: "application/x-www-form-urlencoded",
-          fields: [${DEEP_FIELDS}] } ${JSON_RS}`),
-    update: point('PUT', '/parcel/{id}', `rb: { kind: "multipart", media: "multipart/form-data",
-          fields: [${DEEP_FIELDS}] } ${JSON_RS}`),
-  }) +
   // A list whose route requires a path and a query parameter, which the test mock matches.
   entity('search', {
     list: point('GET', '/engine/{engine}/search', JSON_RS, '`reqdata`',
@@ -301,13 +277,6 @@ const EVENTS = 'data: one\n\ndata: two\n\n'
 const EVENTS_TYPE = 'Text/Event-Stream; charset=utf-8'
 const EVENTS_SOURCE = JSON.stringify(EVENTS)
 
-const FORM_MEDIA = 'application/x-www-form-urlencoded'
-
-const pair = (name: string, value: string) => encodeURIComponent(name) + '=' + encodeURIComponent(value)
-
-const part = (name: string, value: string) =>
-  `--BOUNDARY\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`
-
 const MEDIA_CASES: MediaCase[] = [
   {
     name: 'JSON beside images and HTML asks for JSON alone',
@@ -335,67 +304,15 @@ const MEDIA_CASES: MediaCase[] = [
     },
   },
   {
-    name: 'a list in the map of a deepObject parameter goes out as its items, and a deeper map or list in brackets',
+    name: 'a list in the map of a deepObject parameter goes out as its items, unless one is a list or a map',
     entity: 'cat', op: 'list',
     input: { range: { hp: [500, 1000], name: ['Brand', 'a, b'], at: { b: 1 }, on: [[1], 2] } },
     expect: {
       method: 'GET', path: '/cat', accept: 'application/json',
       query: {
-        'range[hp]': '500,1000', 'range[name]': 'Brand,a, b', 'range[at][b]': '1',
-        'range[on][0][]': '1', 'range[on][1]': '2',
+        'range[hp]': '500,1000', 'range[name]': 'Brand,a, b', 'range[at]': '{"b":1}', 'range[on]': '[[1],2]',
       },
-      queryAbsent: ['range', 'hp', 'range[at]', 'range[on]'],
-    },
-  },
-  {
-    name: 'a deepObject parameter sends a pair for each item, and what a map holds in brackets',
-    entity: 'parcel', op: 'list',
-    input: {
-      expand: ['data.x', 'y'],
-      filter: { created: { gte: 1, lt: 2 }, items: [{ sku: 's', tags: ['t', 'u'] }, 'v'], name: ['Brand', 'Twitch'] },
-    },
-    expect: {
-      method: 'GET', path: '/parcel', accept: 'application/json',
-      search: [
-        ['expand[]', 'data.x'], ['expand[]', 'y'], ['filter[created][gte]', '1'], ['filter[created][lt]', '2'],
-        ['filter[items][0][sku]', 's'], ['filter[items][0][tags][]', 't'], ['filter[items][0][tags][]', 'u'],
-        ['filter[items][1]', 'v'], ['filter[name]', 'Brand,Twitch'],
-      ].map(([name, value]) => pair(name, value)).join('&'),
-    },
-  },
-  {
-    name: 'a deepObject field of a form goes out in brackets, and any other as its JSON text',
-    entity: 'parcel', op: 'create',
-    input: {
-      address: { city: 'Cork', geo: { at: [1, 2], on: 'x y' } }, expand: ['a', 'b'],
-      items: [{ price: 'p1', quantity: 2 }, { price: 'p2' }], note: { k: 1 },
-    },
-    expect: {
-      method: 'POST', path: '/parcel', accept: 'application/json', contentType: FORM_MEDIA,
-      bodySent: [
-        ['address[city]', 'Cork'], ['address[geo][at][]', '1'], ['address[geo][at][]', '2'], ['address[geo][on]', 'x y'],
-        ['expand[]', 'a'], ['expand[]', 'b'], ['items[0][price]', 'p1'], ['items[0][quantity]', '2'],
-        ['items[1][price]', 'p2'], ['note', '{"k":1}'],
-      ].map(([name, value]) => pair(name, value)).join('&').replace(/%20/g, '+'),
-    },
-  },
-  {
-    name: 'under deepObject a null, an empty list and an empty map send nothing, and an empty text goes out empty',
-    entity: 'parcel', op: 'create',
-    input: { address: { a: null, b: '', c: {}, d: [] }, expand: [], items: [1, { e: true }], note: 'n' },
-    expect: {
-      method: 'POST', path: '/parcel', accept: 'application/json', contentType: FORM_MEDIA,
-      bodySent: 'address%5Bb%5D=&items%5B0%5D=1&items%5B1%5D%5Be%5D=true&note=n',
-    },
-  },
-  {
-    name: 'each pair of a deepObject field is a part of a multipart body',
-    entity: 'parcel', op: 'update',
-    input: { id: 'p01', address: { city: 'Cork' }, expand: ['a', 'b'], items: [{ price: 'p1', quantity: 2 }], note: { k: 1 } },
-    expect: {
-      method: 'PUT', path: '/parcel/p01', accept: 'application/json', contentType: 'multipart/form-data',
-      bodySent: part('address[city]', 'Cork') + part('expand[]', 'a') + part('expand[]', 'b') +
-        part('items[0][price]', 'p1') + part('items[0][quantity]', '2') + part('note', '{"k":1}') + '--BOUNDARY--\r\n',
+      queryAbsent: ['range', 'hp'],
     },
   },
   {
@@ -463,22 +380,6 @@ const MEDIA_CASES: MediaCase[] = [
       contentType: 'text/plain', bodyHex: Buffer.from(TEXT, 'utf8').toString('hex'),
     },
   },
-  ...[42, 0, 2.5, true, false].map((value): MediaCase => ({
-    name: 'a text body given as ' + value + ' goes out as its text',
-    entity: 'cat', op: 'update', input: { id: 'c01', $body: value },
-    expect: {
-      method: 'PUT', path: '/cat/c01', accept: null,
-      contentType: 'text/plain', bodyHex: Buffer.from(String(value)).toString('hex'),
-    },
-  })),
-  ...[42, false].map((value): MediaCase => ({
-    name: 'a raw request\'s body given as ' + value + ' goes out as its text',
-    entity: 'cat', op: 'direct', input: { method: 'POST', path: '/cat', body: value },
-    expect: {
-      method: 'POST', path: '/cat', accept: 'application/json',
-      bodyHex: Buffer.from(String(value)).toString('hex'),
-    },
-  })),
   {
     name: 'a declared JSON type replaces the default',
     entity: 'picture', op: 'update', input: { id: 'p01', title: 'Mars' },
@@ -706,13 +607,6 @@ const MEDIA_CASES: MediaCase[] = [
     expect: { method: 'DELETE', path: '/cat/c01', accept: null, noBody: true },
   },
   {
-    name: 'a call that gives what another route asks for beyond its own takes that one',
-    entity: 'cat', op: 'remove', input: { id: 'c01', reason: 'lost' },
-    expect: {
-      method: 'DELETE', path: '/stray', accept: null, noBody: true, query: { id: 'c01', reason: 'lost' },
-    },
-  },
-  {
     name: 'a direct DELETE without a body states no content type',
     entity: 'cat', op: 'direct', input: { method: 'DELETE', path: '/cat/{id}', params: { id: 'c01' } },
     expect: { method: 'DELETE', path: '/cat/c01', accept: 'application/json', noBody: true },
@@ -791,13 +685,6 @@ const MEDIA_CASES: MediaCase[] = [
     expect: {
       method: 'POST', path: '', accept: null, contentType: 'application/json',
       json: { variables: { filter: { title: { eq: 'Mars' } }, first: 2 } },
-    },
-  },
-  {
-    name: 'a GraphQL argument that is a dot goes out, since no path holds it',
-    entity: 'ticket', op: 'list', input: { after: '.' },
-    expect: {
-      method: 'POST', path: '', accept: null, contentType: 'application/json', json: { variables: { after: '.' } },
     },
   },
   {
@@ -905,13 +792,6 @@ function mediaFailures(cases: MediaCase[], records: MediaRecord[]): string[] {
       fail('body', r.bodyHex, c.expect.bodyHex)
     }
 
-    if (null != c.expect.bodySent) {
-      const boundary = /boundary="?([^";]+)/.exec(r.headers['content-type'] ?? '')?.[1]
-      const text = Buffer.from(r.bodyHex, 'hex').toString('utf8')
-      const sent = null == boundary ? text : text.split(boundary).join('BOUNDARY')
-      if (c.expect.bodySent !== sent) fail('body text', sent, c.expect.bodySent)
-    }
-
     if (c.expect.noBody) {
       if ('' !== r.bodyHex) fail('body', Buffer.from(r.bodyHex, 'hex').toString('utf8'), '')
       if (null == c.expect.contentType && null != r.headers['content-type']) {
@@ -958,7 +838,6 @@ function mediaFailures(cases: MediaCase[], records: MediaRecord[]): string[] {
     for (const name of c.expect.queryAbsent || []) {
       if (name in r.query) fail('query without ' + name, r.query, c.expect.queryAbsent)
     }
-    if (null != c.expect.search && c.expect.search !== r.search) fail('query text', r.search, c.expect.search)
   })
 
   return out
@@ -981,7 +860,6 @@ function mediaRecord(method: string, url: string, headers: Record<string, any>,
     method: String(method || 'GET'),
     path: null == m ? path : m[2] ?? '',
     query: Object.fromEntries(parsed.searchParams),
-    search: parsed.search.slice(1),
     headers: lower,
     bodyHex: String(bodyHex || '').toLowerCase(),
   }
@@ -1124,8 +1002,6 @@ func TestMediaProbe(t *testing.T) {
 			ent = client.Card(nil)
 		case "ticket":
 			ent = client.Ticket(nil)
-		case "parcel":
-			ent = client.Parcel(nil)
 		}
 		ctrl, _ := c["ctrl"].(map[string]any)
 		var cerr error
@@ -1421,7 +1297,6 @@ public class MediaProbe {
           case "finding" -> client.finding(null);
           case "card" -> client.card(null);
           case "ticket" -> client.ticket(null);
-          case "parcel" -> client.parcel(null);
           default -> client.planet(null);
         };
         var ctrl = (Map<String, Object>) c.get("ctrl");
@@ -1486,7 +1361,6 @@ class MediaProbe {
           "finding" -> client.finding(null)
           "card" -> client.card(null)
           "ticket" -> client.ticket(null)
-          "parcel" -> client.parcel(null)
           else -> client.planet(null)
         }
         val ctrl = c["ctrl"] as MutableMap<String, Any?>?
@@ -1548,7 +1422,6 @@ object MediaProbeMain {
           case "finding" => client.finding(null)
           case "card" => client.card(null)
           case "ticket" => client.ticket(null)
-          case "parcel" => client.parcel(null)
           case _ => client.planet(null)
         }
         val ctrl = c.get("ctrl").asInstanceOf[JMap[String, Object]]
@@ -1619,7 +1492,6 @@ public static class MediaProbe
                     "finding" => client.Finding(),
                     "card" => client.Card(),
                     "ticket" => client.Ticket(),
-                    "parcel" => client.Parcel(),
                     _ => client.Planet(),
                 };
                 var ctrl = c.TryGetValue("ctrl", out var cv) ? cv as Dictionary<string, object?> : null;
@@ -1690,7 +1562,6 @@ final class MediaProbeTest: XCTestCase {
         case "finding": ent = client.Finding(nil)
         case "card": ent = client.Card(nil)
         case "ticket": ent = client.Ticket(nil)
-        case "parcel": ent = client.Parcel(nil)
         default: ent = client.Planet(nil)
         }
         let ctrl = gp(c, "ctrl").asMap
@@ -1752,7 +1623,6 @@ defmodule Demo.MediaProbeTest do
             "finding" -> {Demo.finding(client), Demo.Entity.Finding}
             "card" -> {Demo.card(client), Demo.Entity.Card}
             "ticket" -> {Demo.ticket(client), Demo.Entity.Ticket}
-            "parcel" -> {Demo.parcel(client), Demo.Entity.Parcel}
             _ -> {Demo.planet(client), Demo.Entity.Planet}
           end
 
@@ -1790,8 +1660,7 @@ const CLOJURE_PROBE = String.raw`
          '[sdk.entity.planet :as e-planet]
          '[sdk.entity.finding :as e-finding]
          '[sdk.entity.card :as e-card]
-         '[sdk.entity.ticket :as e-ticket]
-         '[sdk.entity.parcel :as e-parcel])
+         '[sdk.entity.ticket :as e-ticket])
 
 (def cases (core/json-parse (slurp "media-cases.json")))
 (def base (System/getenv "MEDIA_BASE"))
@@ -1817,7 +1686,6 @@ const CLOJURE_PROBE = String.raw`
                   "finding" (api/finding client nil)
                   "card" (api/card client nil)
                   "ticket" (api/ticket client nil)
-                  "parcel" (api/parcel client nil)
                   (api/planet client nil))
             f (case [entity op]
                 ["cat" "load"] e-cat/load
@@ -1846,9 +1714,6 @@ const CLOJURE_PROBE = String.raw`
                 ["ticket" "create"] e-ticket/create
                 ["ticket" "list"] e-ticket/list
                 ["ticket" "update"] e-ticket/update
-                ["parcel" "list"] e-parcel/list
-                ["parcel" "create"] e-parcel/create
-                ["parcel" "update"] e-parcel/update
                 e-planet/create)
             out (f ent data (or (vs/getprop c "ctrl") (vs/jm)))
             want (vs/getprop c "answer")
@@ -1936,9 +1801,6 @@ fn media_probe() {
             ("ticket", "create") => call!(client.ticket(Value::Noval), create, data, getp(&c, "ctrl")),
             ("ticket", "list") => call!(client.ticket(Value::Noval), list, data, getp(&c, "ctrl")),
             ("ticket", "update") => call!(client.ticket(Value::Noval), update, data, getp(&c, "ctrl")),
-            ("parcel", "list") => call!(client.parcel(Value::Noval), list, data, getp(&c, "ctrl")),
-            ("parcel", "create") => call!(client.parcel(Value::Noval), create, data, getp(&c, "ctrl")),
-            ("parcel", "update") => call!(client.parcel(Value::Noval), update, data, getp(&c, "ctrl")),
             _ => call!(client.planet(Value::Noval), create, data, getp(&c, "ctrl")),
         };
         let res = match getp(&c, "answer") {
@@ -2024,8 +1886,7 @@ int main(void) {
       0 == strcmp(entity, "picture") ? demo_picture(sdk, NULL) :
       0 == strcmp(entity, "finding") ? demo_finding(sdk, NULL) :
       0 == strcmp(entity, "card") ? demo_card(sdk, NULL) :
-      0 == strcmp(entity, "ticket") ? demo_ticket(sdk, NULL) :
-      0 == strcmp(entity, "parcel") ? demo_parcel(sdk, NULL) : demo_planet(sdk, NULL);
+      0 == strcmp(entity, "ticket") ? demo_ticket(sdk, NULL) : demo_planet(sdk, NULL);
     PNError* err = NULL;
     voxgig_value* got = v_undef();
     voxgig_value* ctrl = voxgig_is_map(getp(c, "ctrl")) ? getp(c, "ctrl") : v_map();
@@ -2134,8 +1995,7 @@ int main() {
         "picture" == entity ? SdkEntityPtr(client->picture()) :
         "finding" == entity ? SdkEntityPtr(client->finding()) :
         "card" == entity ? SdkEntityPtr(client->card()) :
-        "ticket" == entity ? SdkEntityPtr(client->ticket()) :
-        "parcel" == entity ? SdkEntityPtr(client->parcel()) : SdkEntityPtr(client->planet());
+        "ticket" == entity ? SdkEntityPtr(client->ticket()) : SdkEntityPtr(client->planet());
       Value ctrl = getp(c, "ctrl").is_map() ? getp(c, "ctrl") : vmap();
       Value got = Value::undef();
       if ("direct" == op) {
@@ -2290,9 +2150,6 @@ test "media probe" {
         if (is(u8, entity, "ticket") and is(u8, op, "create")) report(i, client.ticket(vnull()).create(data, ctrl));
         if (is(u8, entity, "ticket") and is(u8, op, "list")) report(i, client.ticket(vnull()).list(data, ctrl));
         if (is(u8, entity, "ticket") and is(u8, op, "update")) report(i, client.ticket(vnull()).update(data, ctrl));
-        if (is(u8, entity, "parcel") and is(u8, op, "list")) report(i, client.parcel(vnull()).list(data, ctrl));
-        if (is(u8, entity, "parcel") and is(u8, op, "create")) report(i, client.parcel(vnull()).create(data, ctrl));
-        if (is(u8, entity, "parcel") and is(u8, op, "update")) report(i, client.parcel(vnull()).update(data, ctrl));
         if (is(u8, entity, "planet")) report(i, client.planet(vnull()).create(data, ctrl));
     }
     std.debug.print("media-probe: ran {d} cases\n", .{cases.array.data.items.len});
@@ -2364,7 +2221,6 @@ let () =
         | Str "finding" -> Sdk_client.finding client Noval
         | Str "card" -> Sdk_client.card client Noval
         | Str "ticket" -> Sdk_client.ticket client Noval
-        | Str "parcel" -> Sdk_client.parcel client Noval
         | _ -> Sdk_client.planet client Noval in
       let ctrl = match getp c "ctrl" with Map _ as m -> m | _ -> empty_map () in
       try match getp c "op" with

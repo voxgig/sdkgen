@@ -6,7 +6,6 @@ import threading
 import time
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
-from projectname_sdk.utility.origin import bare_of
 
 
 # Client-side rate limiting via a token bucket. Each request consumes a
@@ -48,9 +47,8 @@ class ProjectNameRatelimitFeature(ProjectNameBaseFeature):
         utility = ctx.utility
         inner = utility.fetcher
 
-        # A request to another origin is not the API's to pace.
         def ratelimit_fetcher(fctx, fullurl, fetchdef):
-            if bare_of(fctx, fullurl, fetchdef) is None and self._acquire(fctx, fetchdef):
+            if self._acquire(fctx, fetchdef):
                 return None, self._aborted(fctx)
             return inner(fctx, fullurl, fetchdef)
 

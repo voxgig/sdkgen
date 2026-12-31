@@ -19,7 +19,6 @@
 #include "../utility/make_options.hpp"
 #include "../utility/media.hpp"
 #include "../utility/option.hpp"
-#include "../utility/origin.hpp"
 #include "../utility/prepare_headers.hpp"
 #include "base.hpp"
 #include "hmac/HmacCrypto.hpp"
@@ -106,7 +105,6 @@ private:
   }
 
   Value sign(CtxPtr ctx, const std::string& url, const Value& fetchdef) {
-    if (util::bareOf(ctx, url, fetchdef)) return fetchdef;
     const Value& format = format_;
     bool testmode = is_true(util::option(ctx, util::DERIVED().testmode));
 

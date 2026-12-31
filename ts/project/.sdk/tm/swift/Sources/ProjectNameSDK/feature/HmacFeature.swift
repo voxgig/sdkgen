@@ -58,9 +58,6 @@ public final class HmacFeature: BaseFeature {
 
   private func sign(_ ctx: Context, _ url: String, _ fetchdef: VMap,
                     _ format: VMap) throws -> VMap {
-    if nil != bareOf(ctx, url, fetchdef) {
-      return fetchdef
-    }
     let testmode = option(ctx, DERIVED.testmode) == .bool(true)
 
     let scheme = hmacSigningScheme(ctx)
@@ -195,10 +192,19 @@ private func hmacBodyBytes(_ ctx: Context, _ fetchdef: VMap) -> Swift.Result<[UI
   if "multipart" == gpath(ctx.point, "body", "kind").asString || type.hasPrefix("multipart/") {
     return .failure(HmacUnhashable(kind: "multipart"))
   }
-  guard let data = sentBytes(gp(fetchdef, "body")) else {
+  let body = gp(fetchdef, "body")
+  if isNil(body) {
+    return .success([])
+  }
+  if let text = body.asString {
+    return .success(Array(text.utf8))
+  }
+  if let native = body.asNative {
+    if let data = native as? Data { return .success([UInt8](data)) }
+    if let bytes = native as? [UInt8] { return .success(bytes) }
     return .failure(HmacUnhashable(kind: "stream"))
   }
-  return .success([UInt8](data))
+  return .success(Array(stringify(body).utf8))
 }
 
 private func hmacKeyBytes(_ secret: String, _ decode: String) -> [UInt8]? {
@@ -286,12 +292,15 @@ private func hmacWithBodyType(_ fetchdef: VMap) -> VMap {
     return fetchdef
   }
   let body = gp(fetchdef, "body")
-  guard let data = sentBytes(body), !data.isEmpty else { return fetchdef }
-  if body.asNative == nil {
-    return hmacWithHeader(fetchdef, "content-type", "application/json")
+  var type = ""
+  if let text = body.asString, !text.isEmpty {
+    type = "application/json"
+  } else if let native = body.asNative,
+    "POST" == (gp(fetchdef, "method").asString ?? "").uppercased(),
+    let bytes = (native as? Data).map({ [UInt8]($0) }) ?? (native as? [UInt8]), !bytes.isEmpty {
+    type = "application/x-www-form-urlencoded"
   }
-  return "POST" != (gp(fetchdef, "method").asString ?? "").uppercased() ? fetchdef
-    : hmacWithHeader(fetchdef, "content-type", "application/x-www-form-urlencoded")
+  return type.isEmpty ? fetchdef : hmacWithHeader(fetchdef, "content-type", type)
 }
 
 // A copy, so the signature never lands in the spec a later attempt starts from.

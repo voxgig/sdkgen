@@ -2,7 +2,6 @@ package SCALAPACKAGE.feature
 
 import java.util.{Map => JMap}
 import SCALAPACKAGE.core.{Context, FetcherFn, SdkClient}
-import SCALAPACKAGE.utility.Origin
 
 // Client-side rate limiting via a token bucket.
 class RatelimitFeature extends BaseFeature("ratelimit", "0.0.1", true) {
@@ -27,9 +26,8 @@ class RatelimitFeature extends BaseFeature("ratelimit", "0.0.1", true) {
     this.last = FeatureOptions.foptNow(this.options).getAsLong()
 
     val inner: FetcherFn = ctx.utility.fetcher
-    // A request to another origin is not the API's to pace.
     ctx.utility.fetcher = (ctx2, url, fetchdef) => {
-      if (Origin.bareOf(ctx2, url, fetchdef) == null && FeatureOptions.fwait(this.options, fetchdef, reserve())) {
+      if (FeatureOptions.fwait(this.options, fetchdef, reserve())) {
         throw ctx2.makeError("request_aborted", "request aborted")
       }
       inner(ctx2, url, fetchdef)

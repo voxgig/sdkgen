@@ -121,9 +121,8 @@ class ProjectNamePrepareBody
             return $ctx->make_error('body_codec_missing', "This SDK was generated without a {$kind} encoder.");
         }
 
-        $deep = ProjectNameBinaryUtility::deepNames($ctx->point);
-        $fields = ProjectNamePlain::formData($data, $deep);
-        $files = is_array($fields) ? ProjectNamePlain::formData($ctx->sources, $deep, true) : $fields;
+        $fields = ProjectNamePlain::formData($data);
+        $files = is_array($fields) ? ProjectNamePlain::formData($ctx->sources, true) : $fields;
         if (!is_array($files)) {
             return $ctx->make_error('request_body_encode', $files->getMessage());
         }

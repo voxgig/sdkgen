@@ -1197,12 +1197,16 @@ public partial class BinaryTest
         var action = ActionOf(slot.Point);
         var label = slot.Entity + "." + slot.Op + (action == null ? "" : ":" + action);
         var out_ = new List<Case>();
+        if (!Has("fs") && !Has("stream"))
+        {
+            return out_;
+        }
         var rb = (Dictionary<string, object?>)slot.Point["body"]!;
         var field = (rb["fields"] as List<object?>)!.OfType<Dictionary<string, object?>>()
             .First(f => f.GetValueOrDefault("binary") is true);
         var content = Latin1.GetBytes("part\u0000\u00ff" + label);
 
-        out_.Add(new Case(label + ": a multipart body carries its file part", net =>
+        out_.Add(new Case(label + ": a multipart body streams its file part", net =>
         {
             var sdk = Client(net);
             BinarySourceBase src;
@@ -1212,13 +1216,9 @@ public partial class BinaryTest
                 File.WriteAllBytes(file, content);
                 src = BinarySource.Path(sdk, file, type: "application/octet-stream");
             }
-            else if (Has("stream"))
-            {
-                src = BinarySource.Stream(sdk, new List<byte[]> { content }, name: "part.bin");
-            }
             else
             {
-                src = BinarySource.Bytes(content, name: "part.bin");
+                src = BinarySource.Stream(sdk, new List<byte[]> { content }, name: "part.bin");
             }
             var ent = (ProjectNameEntityBase)slot.Accessor.Invoke(sdk, new object?[] { null })!;
             var args = new Dictionary<string, object?>(Params(slot.Point)) { [(string)field["name"]!] = src };
@@ -1325,20 +1325,9 @@ public partial class BinaryTest
             TestRunner.AtPath(Map(("feature", Map(("binary", Map(("active", true))))))));
     }
 
-    // What a call answers on a thread of its own, within 20 seconds.
-    private static T Apart<T>(Func<T> call)
-    {
-        var made = Task.Factory.StartNew(call, CancellationToken.None, TaskCreationOptions.LongRunning,
-            TaskScheduler.Default);
-        Check(0 == Task.WaitAny(new Task[] { made }, 20000), "the call did not return");
-        return made.GetAwaiter().GetResult();
-    }
-
-    // The two sources that make a request make it on another thread, as a
-    // pipe's writer does: the lock a request holds admits its own thread again.
     private static List<(string Name, Action Run)> StoreCases()
     {
-        var (read, write, multipart) = Slots();
+        var (read, write, _) = Slots();
         var out_ = new List<(string, Action)>();
         void Add(Slot slot, string name, Action run) =>
             out_.Add((slot.Entity + ":" + ("" == slot.Name ? "(unnamed)" : slot.Name) + ": " + name, run));
@@ -1489,59 +1478,7 @@ public partial class BinaryTest
                     h.Put(BinarySource.Stream(sdk, new List<byte[]> { content[..3], content[3..] }));
                     Check(h.Bytes().SequenceEqual(content), "read back");
                 });
-
-                Add(slot, "Put() of a source that reads from the same client stores it whole", () =>
-                {
-                    var sdk = Offline(reading);
-                    var (_, h) = HandleOf(sdk, slot, both);
-                    IEnumerable<byte[]> Copied()
-                    {
-                        yield return Apart(() => HandleOf(sdk, slot, both).Item2.Bytes());
-                        yield return content;
-                    }
-                    Apart(() => h.Put(BinarySource.Stream(sdk, Copied())));
-                    Check(h.Bytes().SequenceEqual(Seeded(reading).Concat(content)), "read back");
-                });
             }
-        }
-
-        foreach (var slot in Has("stream") ? multipart : new List<Slot>())
-        {
-            var field = (string)(((Dictionary<string, object?>)slot.Point["body"]!)["fields"] as List<object?>)!
-                .OfType<Dictionary<string, object?>>().First(f => f.GetValueOrDefault("binary") is true)["name"]!;
-
-            Add(slot, "a file part whose source writes with the same client is stored whole", () =>
-            {
-                var sdk = ProjectNameSDK.TestSDK(
-                    Map(("entity", Map((slot.Entity, Map(("p1", Params(slot.Point))))))),
-                    TestRunner.AtPath(Map(("feature", Map(("binary", Map(("active", true))))))));
-                object? Write(IEnumerable<byte[]> chunks)
-                {
-                    var args = new Dictionary<string, object?>(Params(slot.Point))
-                    {
-                        [field] = BinarySource.Stream(sdk, chunks, name: "part.bin"),
-                    };
-                    if (ActionOf(slot.Point) is string action)
-                    {
-                        args["$action"] = action;
-                    }
-                    var ent = (ProjectNameEntityBase)slot.Accessor.Invoke(sdk, new object?[] { null })!;
-                    return "create" == slot.Op ? ent.Create(args)
-                        : "patch" == slot.Op ? ent.Patch(args) : ent.Update(args);
-                }
-                IEnumerable<byte[]> Copied()
-                {
-                    yield return Encoding.UTF8.GetBytes("whole ");
-                    Apart(() => Write(new List<byte[]> { Encoding.UTF8.GetBytes("other") }));
-                    yield return Encoding.UTF8.GetBytes("part");
-                }
-                var made = (ProjectNameEntityBase)Apart(() => Write(Copied()))!;
-                var id = Convert.ToString((made.Data() as Dictionary<string, object?>)!["id"],
-                    System.Globalization.CultureInfo.InvariantCulture)!;
-                var store = sdk.Features.OfType<ProjectNameSdk.Feature.TestFeature>().Single().Slots();
-                Check(Equals(10L, ((((store[slot.Entity] as Dictionary<string, object?>)![id]
-                    as Dictionary<string, object?>)![field] as Dictionary<string, object?>)!["size"])), Text(store));
-            });
         }
         return out_;
     }

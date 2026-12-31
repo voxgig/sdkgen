@@ -5,15 +5,11 @@ import {
   cmp,
   Content,
   buildIdNames,
-  each,
   entityRecordIdField,
-  entitySlots,
   fileContentDigest,
   flowSteps,
-  leftWrites,
   invalidRequest,
   opReachable,
-  opReadsRecord,
 } from '@voxgig/sdkgen'
 import { clojureAccessor } from './Language_clojure'
 
@@ -27,21 +23,12 @@ function fileFlowOf(model: any, entity: any): any {
 }
 
 
-// Whether a plain create sends the entity's own file, for which test mode asks
-// that the record be there.
-function createsFile(entity: any): boolean {
-  return entitySlots(entity).some((slot: any) => '' === slot.name) &&
-    each(entity.op?.create?.points || [])
-      .some((pt: any) => null == pt.q?.['$action'] && true === pt.rb?.binary)
-}
-
-
 const TestEntity = cmp(function TestEntity(props: any) {
   const e = props.entity
 
   // Each smoke call passes only what it shows, so a bare call must reach a
   // route: a name for create, nothing for list.
-  const hasCreate = opReadsRecord(e.op?.create, ['name']) && !createsFile(e)
+  const hasCreate = opReachable(e.op?.create, ['name'])
   const hasList = opReachable(e.op?.list, [])
 
   // Accessor existence.
@@ -169,7 +156,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
 // generated checks: this target's entity tests are checks in one runner
 // against the mock, not a test per flow with a live switch, so the flow runs
 // offline only and each text step, which the mock does not keep, is left to
-// a live run. A write that is switched off is named.
+// a live run.
 function fileFlowCheck(entity: any, flow: any, fixture: string): string {
   const e = 'e-' + entity.name
   const steps: any[] = (flowSteps(flow) as any[]).filter((step: any) => false !== step.a)
@@ -201,7 +188,6 @@ function fileFlowCheck(entity: any, flow: any, fixture: string): string {
       body.push(`  (let [made ((:data-get (${e}/create (at []) data nil)))]`,
         `    (doseq [k (vs/keysof made)] (.put ^java.util.Map record k (vs/getprop made k))))`,
         `  (t/is-some (vs/getprop record ${idfield}) "the created record's identity")`,
-        '  (swap! own conj (vs/getprop record "id"))',
         `  (swap! moved + ${files.length}))`)
     }
     else if ('remove' === step.o) {
@@ -222,7 +208,7 @@ function fileFlowCheck(entity: any, flow: any, fixture: string): string {
           body.push(`(${e}/${step.o} (at ${m}) (apply vs/jm (concat (mapcat identity ${m}) [${ex(key)} ${source(file)}${select}])) nil)`)
         }
         else if (null == file.size) {
-          body.push(`(seed ${true === file.first ? '[]' : m} ${ex(file.action ?? '')})`,
+          body.push(`(seed ${m} ${ex(file.action ?? '')})`,
             `(t/is-true (pos? (alength ^bytes (handle/bytes ${handle(file, m)}))) "content arrives")`)
         }
         else {
@@ -253,7 +239,6 @@ ${body.map((line) => '               ' + line).join('\n')})`)
                                                                       "validate" (vs/jm "active" false)))))
                  idmap {${idmap.join(' ')}}
                  record (vs/jm)
-                 own (atom [])
                  moved (atom 0)
                  offline (atom 0)
                  ;; Each step addresses its record afresh: a read of text replaces an entity's data.
@@ -269,20 +254,17 @@ ${body.map((line) => '               ' + line).join('\n')})`)
                           (apply str (map #(format "%02x" (bit-and % 0xff))
                                           (.digest (java.security.MessageDigest/getInstance "SHA-256") data))))
                  ;; A read of content the flow did not write reads what the mock is seeded
-                 ;; with, under the record it names, or with no id under each there is.
+                 ;; with, under the record it names, or with no id the first by key.
                  seed (fn [pairs slot]
                         (let [f (some #(when (= "test" (core/feature-get-name %)) %) @(core/client-features sdk))
-                              id (second (first (filter #(= "id" (first %)) pairs)))
-                              ids (if (some? id) [id]
-                                    (concat (vs/keysof (vs/getpath fixture ${ex('existing.' + entity.name)})) @own))]
+                              id (or (second (first (filter #(= "id" (first %)) pairs)))
+                                     (first (vs/keysof (vs/getpath fixture ${ex('existing.' + entity.name)})))
+                                     "")]
                           ((get @f "seed-slots")
-                           (vs/jm ${ex(entity.name)}
-                                  (apply vs/jm (mapcat (fn [each]
-                                                         [(str each) (vs/jm (if (= "" slot) "$body" slot)
-                                                                            (fc/content "bytes" 64 0))])
-                                                       ids))))))]
+                           (vs/jm ${ex(entity.name)} (vs/jm id
+                                                     (vs/jm (if (= "" slot) "$body" slot) (fc/content "bytes" 64 0)))))))]
 ${lines.join('\n')}
-${leftWrites(flow).map((text) => `             (println ${ex('file: ' + flow.name + ' ' + text)})\n`).join('')}             (println (str "file: ${flow.name} moved " @moved " transfer(s), " @offline " left to a live run"))))))
+             (println (str "file: ${flow.name} moved " @moved " transfer(s), " @offline " left to a live run"))))))
 `
 }
 

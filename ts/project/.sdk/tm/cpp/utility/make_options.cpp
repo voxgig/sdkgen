@@ -257,7 +257,7 @@ struct Chosen {
 };
 
 // A scheme has what it sends with: every slot's credential, or for a kind
-// that refreshes its token, the token or what refreshes it.
+// that buys its token, the token or what buys one.
 bool schemeMet(const Value& scheme, const std::function<bool(const Value&)>& value) {
   Value slot = getp(scheme, "slot");
   std::string kind = text(scheme, "kind");
@@ -511,13 +511,6 @@ static bool featureActive(const Value& options, const std::string& name) {
   CtxSpec cs;
   cs.options = options;
   return is_true(featureOption(std::make_shared<Context>(cs, nullptr), name, "active"));
-}
-
-// The caller's own variables, else the option's own default; never the base URL's.
-static Value ownVariables(const Value& given) {
-  Value own = read(given, "server.variable");
-  const OptionEntry* entry = OPTION("server.variable");
-  return own.is_undef() && nullptr != entry && entry->active ? entry->dflt : own;
 }
 
 Value makeOptions(CtxPtr ctx) {
@@ -895,8 +888,6 @@ Value makeOptions(CtxPtr ctx) {
   if (set.is_map() && !authoff) derived.set = Struct::clone(set);
   derived.allowmethod = allowSet(read(opts, "allow.method"));
   derived.allowop = allowSet(read(opts, "allow.op"));
-  derived.server = vmap({ { "base", Value(givenbase.is_string() && !givenbase.as_string().empty()) },
-    { "variable", Struct::clone(ownVariables(given)) } });
   ctx->optable = makeOptionTable(opts, derived);
 
   return opts;

@@ -28,7 +28,7 @@ defmodule ProjectName.Codec.Form do
 
     if Binary.stream?(content) or is_struct(content, BinarySource) do
       Context.make_error(ctx, "binary_source_refused", "The form field \"" <> name <>
-        "\" holds a file or a stream, which a form body cannot carry: pass its bytes.")
+        "\" holds a Blob or a stream, which a form body cannot carry: pass its bytes.")
     else
       Binary.item_text(content)
     end

@@ -83,7 +83,6 @@ declare(strict_types=1);
 // These are documentation-grade value objects (PHP 8 typed properties),
 // registered on the composer classmap autoload. The SDK boundary exchanges
 // assoc-arrays; these classes name the shapes for tooling and typed callers.
-// An operation takes an object of one too, and leaves out its null members.
 
 namespace ${phpNamespace(model)};
 

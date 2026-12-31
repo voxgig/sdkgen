@@ -4,7 +4,6 @@ import {
   File,
   Content,
   entityCollection,
-  opReachable,
 } from '@voxgig/sdkgen'
 
 
@@ -29,7 +28,7 @@ function pick(entity: any[]): { e: any, ops: string[] } | undefined {
   each(entity, (e: any) => {
     const op = e.op || {}
     const free = (name: string, allowed: string[]) =>
-      opReachable(op[name], allowed) && pointParams(op[name]).every((p) => allowed.includes(p))
+      null != op[name] && pointParams(op[name]).every((p) => allowed.includes(p))
     if (!free('list', []) || !free('load', ['id'])) return
     const ops = ['list', 'load', ...WRITES.filter((w) => free(w, ['id']))]
     if (null == best || ops.length > best.ops.length) best = { e, ops }
@@ -329,20 +328,6 @@ defmodule ${Name}.HeapTest do
       assert t.owned + t.lost == 0, label <> " left rows nothing holds"
       assert div(t.kept + t.dropped, @n) == Map.get(@keeps, name, 0), label <> " kept other than it records"
     end
-  end
-
-  # The secrets feature registers each token a refresh brings, as long as the
-  # client lives.
-  test "heap: a value registered to be masked leaves no row" do
-    root = ${Name}.get_root_ctx(client())
-    texts = Enum.map(1..@n, &"ADDED-SECRET-#{&1}")
-    m = mark()
-    Enum.each(texts, &${Name}.Utility.clean_add(root, &1))
-    rows = MapSet.size(rows_since(m))
-    masked = Enum.count(texts, &(${Name}.Utility.clean(root, &1) == "[redacted]"))
-    IO.puts("heap: values registered to be masked: #{masked} of #{@n} masked, #{rows} row(s) left")
-    assert masked == @n
-    assert rows == 0
   end
 
   # What the call allocated is freed when it ends, fetchdef included.

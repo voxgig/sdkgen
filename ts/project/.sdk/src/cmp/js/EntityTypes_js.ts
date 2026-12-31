@@ -6,53 +6,37 @@ import {
   File, Content,
 } from '@voxgig/sdkgen'
 
-import {
-  canonToType, deriveEntityNames, entityCollection, opActions, opTypeName, opTypeShape, warnEntityTypeCollisions,
-} from '@voxgig/sdkgen'
+import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { LANG, jsActionTypeName, jsQuote } from './Language_js'
+import { LANG } from './Language_js'
 
 
 const IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/
 
 
-type Member = { name: string, type?: unknown, optional: boolean }
-
-
 // A raw body may be a stream as well, which a part of a multipart body may not.
-function memberType(m: Member): string {
+function memberType(m: { name: string, type: unknown }): string {
   return '$body' !== m.name ? canonToType(m.type, LANG) :
     canonToType('`$BINARY`', LANG) + '|ReadableStream|AsyncIterable<Uint8Array>'
 }
 
 
-// A star on an object type's line would join a quoted name.
-function objectType(members: Member[], first = '', last = ''): string {
-  return '{\n' + [
-    first,
-    ...members.map((m) => (IDENT.test(m.name) ? m.name : JSON.stringify(m.name)) +
-      (m.optional ? '?' : '') + ': ' + memberType(m)),
-    last,
-  ].filter((line) => '' !== line).map((line) => '     ' + line + ',\n').join('') + '   }'
-}
-
-
-function typedef(typeName: string, type: string, note = ''): string {
-  return `/**\n${note} * @typedef ${typeName}\n * @type {${type}}\n */\n\n`
-}
-
-
-// A @property takes an identifier alone.
-function closedTypedef(typeName: string, members: Member[]): string {
-  return members.every((m) => IDENT.test(m.name)) ?
-    `/**\n * @typedef {Object} ${typeName}\n` + members.map((m) =>
-      ` * @property {${memberType(m)}} ${m.optional ? '[' + m.name + ']' : m.name}\n`).join('') + ' */\n\n' :
-    typedef(typeName, objectType(members))
+// A @property takes an identifier alone. A star on an object type's line joins a quoted name.
+function typedef(typeName: string, members: { name: string, type: unknown, optional: boolean }[],
+  open = false): string {
+  if (!open && members.every((m) => IDENT.test(m.name))) {
+    return `/**\n * @typedef {Object} ${typeName}\n` + members.map((m) =>
+      ` * @property {${memberType(m)}} ${m.optional ? '[' + m.name + ']' : m.name}\n`).join('') +
+      ' */\n\n'
+  }
+  return `/**\n * @typedef ${typeName}\n * @type {{\n` + members.map((m) =>
+    '     ' + (IDENT.test(m.name) ? m.name : JSON.stringify(m.name)) + (m.optional ? '?' : '') + ': ' +
+    memberType(m) + ',\n').join('') + (open ? '     [name: string]: any,\n' : '') + '   }}\n */\n\n'
 }
 
 
@@ -88,7 +72,7 @@ module.exports = {}
       const fields = (ent.fields ? each(ent.fields) : [])
         .filter((f: any) => f.a !== false)
 
-      Content(closedTypedef(Name, fields.map((f: any) => ({ name: f.n, type: f.t, optional: false === f.r }))))
+      Content(typedef(Name, fields.map((f: any) => ({ name: f.n, type: f.t, optional: false === f.r }))))
 
       const ops = ent.op || {}
       ;['load', 'list', 'create', 'update', 'patch', 'remove'].forEach((opname: string) => {
@@ -96,33 +80,8 @@ module.exports = {}
           return
         }
 
-        const typeName = opTypeName(Name, opname)
-        const { items, open, closed, actions: own } = opTypeShape(ent, opname)
-        const actions = opActions(ops[opname]).map((a: any) => jsQuote(a.action))
-
-        if (0 === actions.length) {
-          Content(open || closed ?
-            typedef(typeName, objectType(items, '', `[name: string]: ${open ? 'any' : 'never'}`)) :
-            closedTypedef(typeName, items))
-          return
-        }
-
-        const ownName = jsActionTypeName(ent, opname, entityCollection(model))
-        Content(typedef(typeName, objectType(items, '', '$action?: string,\n     [action: string]: any'),
-          ` * The plain ${opname}, or, by \`$action\`, a custom one: ${actions.join(', ')}.\n` +
-          (0 === own.length ? '' : ` * A call may take ${ownName} in place of this.\n`)))
-        if (0 === own.length) {
-          return
-        }
-
-        const unnamed = items.filter((it: any) => null == it.wire || it.optional)
-        const named = own.map((shape: any) => objectType(
-          [...shape.items, ...(shape.raw ? [{ name: '$body', optional: true }] : [])],
-          `$action: ${jsQuote(shape.action)}`, '[key: string]: any'))
-        Content(typedef(ownName, named.concat(unnamed.length === items.length ? [] :
-          [objectType(unnamed, '$action: string', '[key: string]: any')]).join(' | '),
-          ` * What a call that selects an action of ${opname} takes: what that action's own\n` +
-          ` * route requires, and not what the plain ${opname} does.\n`))
+        const { items, open } = opTypeShape(ent, opname)
+        Content(typedef(opTypeName(Name, opname), items, open))
       })
     })
   })

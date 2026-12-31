@@ -368,24 +368,6 @@ let item_text (v : value) : string =
   | Bool b -> if b then "true" else "false"
   | _ -> json_encode v
 
-(* Whether a value is a list that holds no list or map. *)
-let is_flat (v : value) : bool = match v with
-  | List items -> not (List.exists isnode !items)
-  | _ -> false
-
-(* A value as the pairs that brackets send: a map's under each name, a list's
- * under [] where every item is plain, else under its position. A null sends
- * nothing, nor does a function, and a value that holds itself stays one. *)
-let rec deep_pairs (name : string) (v : value) : (string * value) list =
-  let under at item = deep_pairs (name ^ "[" ^ at ^ "]") item in
-  match v with
-  | Noval | Null | Func _ -> []
-  | _ when not (isnode v) || has_cycle v -> [(name, v)]
-  | List items when is_flat v -> List.concat_map (under "") !items
-  | List items -> List.concat (List.mapi (fun at item -> under (string_of_int at) item) !items)
-  | Map m -> List.concat_map (fun (at, item) -> under at item) m.entries
-  | _ -> []
-
 let default_max_buffer = 16777216
 
 let max_buffer (ctx : ctx) : int =
@@ -485,10 +467,8 @@ let body_items (body : value) (data : value) (lifted : (string * lifted) list) :
         | Some f -> f
         | None -> jo [("name", Str name)] in
       let file = getp field "binary" = Bool true in
-      let deep = getp field "style" = Str "deepObject" in
-      let item ?(at = name) v = { it_name = at; it_field = field; it_value = v; it_binary = file } in
+      let item v = { it_name = name; it_field = field; it_value = v; it_binary = file } in
       let of_value v = match v with
-        | _ when deep -> List.map (fun (at, x) -> item ~at (LValue x)) (deep_pairs name v)
         | Noval | Null -> []
         | List r ->
           let present = List.filter (fun x -> not (is_nullish x)) !r in
@@ -500,10 +480,8 @@ let body_items (body : value) (data : value) (lifted : (string * lifted) list) :
       match List.filter (fun (n, _) -> n = name) lifted with
       | [] -> of_value (getp data name)
       | given ->
-        let many = 1 < List.length given || getp field "list" = Bool true in
-        let at = if deep && many then name ^ "[]" else name in
         List.concat_map (fun (_, l) -> match l with
-            | LSource _ -> [item ~at l]
+            | LSource _ -> [item l]
             | LValue v -> of_value v) given)
     names
 

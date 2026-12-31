@@ -201,21 +201,6 @@ public final class Binary {
     return Integer.compare(a.length() - i, b.length() - j);
   }
 
-  // A value as the pairs that brackets send: a map's under each name, a list's
-  // under [] where every item is plain, else under its position. A null sends nothing.
-  static List<Map.Entry<String, Object>> deepPairs(String name, Object value) {
-    if (value == null || value == Struct.UNDEF) {
-      return List.of();
-    }
-    if (!(value instanceof Map || value instanceof List)) {
-      return List.of(Map.entry(name, value));
-    }
-    boolean flat = Plain.isFlat(value);
-    List<Map.Entry<String, Object>> pairs = new ArrayList<>();
-    Plain.itemsOf(value).forEach((at, item) -> pairs.addAll(deepPairs(name + "[" + (flat ? "" : at) + "]", item)));
-    return pairs;
-  }
-
   // The fields the model declares, in its order, then any other key of the
   // data, in code point order. An array repeats its field per item, or is one
   // value joined by the field's `join`; an absent or null value sends nothing.
@@ -273,12 +258,7 @@ public final class Binary {
       if (value == null || value == Struct.UNDEF) {
         continue;
       }
-      if ("deepObject".equals(field.get("style"))) {
-        for (Map.Entry<String, Object> pair : deepPairs(name, value)) {
-          items.add(new Item(pair.getKey(), field, pair.getValue(), file));
-        }
-      }
-      else if (value instanceof List) {
+      if (value instanceof List) {
         List<Object> present = new ArrayList<>();
         for (Object item : (List<Object>) value) {
           if (item != null && item != Struct.UNDEF) {

@@ -6,8 +6,7 @@ import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Result
 import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.core.Spec
-import KOTLINPACKAGE.utility.apiOrigin
-import KOTLINPACKAGE.utility.originOf as urlOrigin
+import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.struct.Struct
 import KOTLINPACKAGE.utility.wireText
 
@@ -38,6 +37,10 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
     }
     val spec = ctx.spec ?: return
 
+    val pageParam = FeatureOptions.foptStr(this.options, "pageParam", "page")
+    val limitParam = FeatureOptions.foptStr(this.options, "limitParam", "limit")
+    val cursorParam = FeatureOptions.foptStr(this.options, "cursorParam", "cursor")
+
     // A per-call cursor/page from ctrl takes priority (auto-iteration).
     var paging = ctx.ctrl.paging
     if (paging == null) {
@@ -52,24 +55,25 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
       return
     }
 
-    val linked = (paging["next"] as? String)?.takeIf { !foreign(ctx, it) }
+    val linked = (paging["next"] as? String)?.takeIf { !foreign(it, spec.base) }
     val part = order(ctx.point).firstOrNull { null != (if ("next" == it) linked else paging[it]) }
 
     if ("cursor" == part) {
-      val name = name(ctx.point, part)
-      place(ctx, name)[name] = paging["cursor"]
+      place(ctx, cursorParam)[cursorParam] = paging["cursor"]
     } else if ("next" == part) {
-      ctx.out["paging"] = linkedMapOf<String, Any?>("origin" to urlOrigin(spec.base))
       follow(spec, linked!!)
     } else {
       // A record written back by preResult holds the page just fetched as
       // "page" and the one to fetch as "nextPage", so nextPage wins.
-      val pageParam = name(ctx.point, "nextPage")
-      fill(ctx, pageParam, paging["nextPage"] ?: paging["page"] ?: first(ctx.point))
+      var page = paging["nextPage"] ?: paging["page"]
+      if (page == null && !byCursor(ctx.point, cursorParam, pageParam)) {
+        page = FeatureOptions.foptInt(this.options, "startPage", 1)
+      }
+      fill(ctx, pageParam, page)
     }
 
     if (this.options?.get("limit") != null) {
-      fill(ctx, name(ctx.point, "limit"), FeatureOptions.foptInt(this.options, "limit", 0))
+      fill(ctx, limitParam, FeatureOptions.foptInt(this.options, "limit", 0))
     }
   }
 
@@ -213,15 +217,15 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
       explicitMore = bm["hasMore"] as? Boolean ?: bm["has_more"] as? Boolean ?: explicitMore
     }
 
-    // A link to an origin that is not the API's is recorded, never followed,
-    // and ends the walk.
+    // A link to another origin is recorded, never followed, and ends the walk.
+    val base = ctx.spec?.base ?: (Option.option(ctx, Option.OPTION["base"]) as? String) ?: ""
     val spec = ctx.spec
     var nextLink = paging["next"]
     if (nextLink is String && spec != null) {
-      nextLink = resolve(nextLink, spec.url, home(ctx))
+      nextLink = resolve(nextLink, spec.url)
       paging["next"] = nextLink
     }
-    if (nextLink is String && foreign(ctx, nextLink)) {
+    if (nextLink is String && foreign(nextLink, base)) {
       paging["foreign"] = nextLink
       paging.remove("next")
     }
@@ -285,25 +289,11 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
     return if (graphql(point)) declared.filter { "cursor" == it } else declared + loose
   }
 
-  // What a route calls a part: an option's name for it, else the model's.
-  private fun name(point: Any?, part: String): String {
-    if ("cursor" == part && graphql(point)) {
-      return FeatureOptions.foptStr(this.options, "afterVar", "after")
-    }
-    val kind = if ("nextPage" == part) "page" else part
-    val param = FeatureOptions.foptMap(form(point), "param")
-    return FeatureOptions.foptStr(this.options, kind + "Param", FeatureOptions.foptStr(param, kind, kind))
-  }
-
-  private fun start(point: Any?): Int =
-    FeatureOptions.foptInt(this.options, "startPage", FeatureOptions.foptInt(form(point), "start", 1))
-
-  // The number that asks for the first page, where the route declares one or an
-  // option does. Else none, as a server may refuse what it does not declare.
-  private fun first(point: Any?): Int? {
-    val cursor = form(point)["cursor"] != null || declares(point, name(point, "cursor"))
-    val set = this.options?.get("pageParam") != null || this.options?.get("startPage") != null
-    return if (declares(point, name(point, "nextPage")) || (set && !cursor)) start(point) else null
+  // The name a cursor or a page number travels under.
+  private fun name(point: Any?, part: String): String = when {
+    "nextPage" == part -> FeatureOptions.foptStr(this.options, "pageParam", "page")
+    graphql(point) -> FeatureOptions.foptStr(this.options, "afterVar", "after")
+    else -> FeatureOptions.foptStr(this.options, "cursorParam", "cursor")
   }
 
   // Whether a part holds what the request just answered was asked for with.
@@ -351,7 +341,7 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
     ) {
       return false
     }
-    val sent = (after - start(ctx.point)).toLong()
+    val sent = (after - FeatureOptions.foptInt(this.options, "startPage", 1)).toLong()
     val pages = count(ctx, "pages", PAGES)
     if (pages != null) {
       return sent < pages.toLong()
@@ -381,28 +371,22 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
     "cursor" != FeatureOptions.foptStr(this.options, "next", "auto") &&
       declares(point, name(point, "nextPage")) && !declares(point, name(point, "cursor"))
 
-  // The operation's own origin, on a request that followed a link.
-  private fun home(ctx: Context): String = (ctx.out["paging"] as? Map<*, *>)?.get("origin") as? String ?: ""
-
   // Whether following a link would send the request just answered once more,
-  // with the credential and the page size a followed link is given. One that
-  // names no origin is on the base's own.
+  // with the credential and the page size a followed link is given.
   private fun repeats(ctx: Context, link: String): Boolean {
     val spec = ctx.spec
-    if (spec == null || spec.url.isEmpty()) return false
-    val home = home(ctx).ifEmpty { urlOrigin(spec.url) }
-    return own(ctx, spec, link, home) == own(ctx, spec, spec.url, home)
+    return spec != null && spec.url.isNotEmpty() && own(spec, link) == own(spec, spec.url)
   }
 
-  private fun own(ctx: Context, spec: Spec, text: String, home: String): List<String> {
+  private fun own(spec: Spec, text: String): List<String> {
     val (path, pairs) = split(text)
-    val limitParam = name(ctx.point, "limit")
+    val limitParam = FeatureOptions.foptStr(this.options, "limitParam", "limit")
     val query = pairs.toMutableList()
     if (this.options?.get("limit") != null && query.none { limitParam == it.first }) {
       query.add(Pair(limitParam, "" + FeatureOptions.foptInt(this.options, "limit", 0)))
     }
     return query.filter { it.first !in spec.authquery }.map { it.first + "=" + it.second }.sorted() +
-      path.trimStart('/') + urlOrigin(text).ifEmpty { home }
+      path.trimStart('/')
   }
 
   private fun isList(ctx: Context): Boolean {
@@ -457,21 +441,13 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
     fun graphql(point: Any?): Boolean = "graphql" == Struct.getprop(point, "kind")
 
     // Where the model says a list on this point puts the parts of a page.
-    fun form(point: Any?): Map<String, Any?> =
-      Struct.getpath(point, listOf("transform", "page")) as? Map<String, Any?> ?: emptyMap()
+    fun form(point: Any?): Map<*, *> =
+      Struct.getpath(point, listOf("transform", "page")) as? Map<*, *> ?: emptyMap<String, Any?>()
 
-    // What the answer holds at a path the model writes between backticks. The
-    // last name can hold dots, as `@odata.nextLink` does.
-    fun at(result: Result, path: Any?): Any? {
-      if (path !is String) return null
-      var held: Any? = linkedMapOf("headers" to result.headers, "body" to result.body)
-      var rest: String = path.replace("`", "")
-      while (Struct.getprop(held, rest, null) == null && rest.contains('.')) {
-        held = Struct.getprop(held, rest.substringBefore('.'), null)
-        rest = rest.substringAfter('.')
-      }
-      return Struct.getprop(held, rest, null)
-    }
+    // What the answer holds at a path the model writes between backticks.
+    fun at(result: Result, path: Any?): Any? =
+      if (path !is String) null
+      else held(linkedMapOf("headers" to result.headers, "body" to result.body), path.replace("`", ""))
 
     // What a value holds at a path. The struct library answers a stored null
     // with a marker of its own.
@@ -539,6 +515,12 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
         } == true
       }
 
+    // A route that takes or answers a cursor and declares no page number starts
+    // without one, since its server may refuse a parameter it does not declare.
+    fun byCursor(point: Any?, cursorParam: String, pageParam: String): Boolean =
+      !declares(point, pageParam) &&
+        (form(point)["cursor"] != null || declares(point, cursorParam))
+
     private val ORIGIN_RE: Pattern =
       Pattern.compile("^[a-z][a-z0-9+.-]*://[^/?#]*", Pattern.CASE_INSENSITIVE)
 
@@ -553,17 +535,18 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
       next is String && (mode == "url" ||
         (mode != "cursor" && (originOf(next).isNotEmpty() || next.startsWith("/"))))
 
-    fun foreign(ctx: Context, link: String): Boolean =
-      originOf(link).isNotEmpty() && !apiOrigin(ctx, link)
+    fun foreign(link: String, base: String?): Boolean {
+      val origin = originOf(link).lowercase()
+      return origin.isNotEmpty() && origin != originOf(base ?: "").lowercase()
+    }
 
     private val SCHEME_RE: Pattern = Pattern.compile("^[a-z][a-z0-9+.-]*:", Pattern.CASE_INSENSITIVE)
 
     // RFC 3986 reference resolution against the URL of the request that
     // returned the link, by hand: java.net.URI resolves a query-only reference
-    // by RFC 2396 and drops the last path segment. A link on the operation's
-    // own origin, which a followed request passes as own, comes back as its
-    // path and query, any other whole; an absolute link is left as it is.
-    fun resolve(link0: String, url: String?, own: String): String {
+    // by RFC 2396 and drops the last path segment. A link on that URL's origin
+    // comes back as its path and query; an absolute link is left as it is.
+    fun resolve(link0: String, url: String?): String {
       if (url.isNullOrEmpty() || SCHEME_RE.matcher(link0).find()) return link0
       val link = link0.substringBefore('#')
       val origin = originOf(url)
@@ -586,8 +569,7 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
         path = removeDots(merged)
       }
       val rooted = if (path.startsWith("/")) path else "/$path"
-      val out = if (query == null) rooted else "$rooted?$query"
-      return if (origin.isEmpty() || own.isEmpty() || own == urlOrigin(url)) out else origin + out
+      return if (query == null) rooted else "$rooted?$query"
     }
 
     // RFC 3986 section 5.2.4.
@@ -615,22 +597,19 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
         query.map { Pair(unescape(it.substringBefore('=')), unescape(it.substringAfter('=', ""))) })
     }
 
-    // The request goes to the link's path and query, on its base's origin
-    // unless the link names another of the API's. A name that the link repeats
-    // holds a list.
+    // The request goes to the link's path and query, on the SDK's own origin.
     fun follow(spec: Spec, next: String) {
       val (path, pairs) = split(next)
 
       val query: MutableMap<String, Any?> = linkedMapOf()
-      for ((key, named) in pairs.groupBy({ it.first }, { it.second })) {
-        query[key] = named.singleOrNull() ?: named
+      for ((key, value) in pairs) {
+        query[key] = value
       }
       for (key in spec.authquery) {
         query[key] = spec.query[key]
       }
 
-      val other = urlOrigin(next)
-      spec.base = if (other.isNotEmpty() && other != urlOrigin(spec.base)) other else originOf(spec.base)
+      spec.base = originOf(spec.base)
       spec.prefix = ""
       spec.path = path
       spec.suffix = ""

@@ -56,13 +56,6 @@ private func pointHas(_ ctx: Context, _ reqselector: VMap, _ selector: VMap, _ p
   }
 }
 
-// Whether the call gives what another point asks for beyond all this one does.
-private func pointOutdone(_ ctx: Context, _ reqselector: VMap, _ point: VMap) -> Bool {
-  return (gpath(point, "select", "unless").asList?.items ?? []).contains { names in
-    (names.asList?.items ?? []).allSatisfy { pointHas(ctx, reqselector, VMap(), point, $0.asString ?? "") }
-  }
-}
-
 // How many of a point's path parameters the call's own argument names, under
 // the parameter's name or the point's alias for it.
 private func pointNamed(_ reqselector: VMap, _ point: VMap) -> Int {
@@ -145,7 +138,7 @@ private func selectPoint(_ ctx: Context) throws -> VMap? {
         if reqAction != selectAction { found = false }
       }
 
-      if found && !pointOutdone(ctx, reqselector, candidate) {
+      if found {
         let score = pointNamed(reqselector, candidate)
         if best < score {
           point = candidate
@@ -266,7 +259,7 @@ func makeSpecUtil(_ ctx: Context) throws -> Spec {
 
   let utility = ctx.utility!
 
-  let basev = try specBase(ctx)
+  let basev = option(ctx, OPTION["base"]).asString ?? ""
   let prefix = option(ctx, OPTION["path.prefix"]).asString ?? ""
   let suffix = option(ctx, OPTION["path.suffix"]).asString ?? ""
   let parts = gp(ctx.point, "parts").asList
@@ -341,26 +334,6 @@ func makeSpecUtil(_ ctx: Context) throws -> Spec {
   return spec
 }
 
-// An operation goes to the first server its point declares, unless the
-// caller gave a base.
-private func specBase(_ ctx: Context) throws -> String {
-  guard let server = gp(ctx.point, "servers").asList?.items.first,
-    gp(option(ctx, DERIVED.server), "base") == .bool(false)
-  else {
-    return option(ctx, OPTION["base"]).asString ?? ""
-  }
-  let filled = serverUrl(ctx, server)
-  if let name = filled.missing.first {
-    let template = gp(server, "template").asString ?? ""
-    throw ctx.makeError("server_var_required", "The server variable '" + name
-      + "' is required: operation \"" + (ctx.op?.name ?? "_") + "\" is sent to "
-      + (template.isEmpty ? gp(server, "url").asString ?? "" : template)
-      + ", which has no default for it. Pass it in the SDK option "
-      + optionPath("server.variable") + ".")
-  }
-  return filled.url
-}
-
 func makeUrlUtil(_ ctx: Context) throws -> String {
   guard let spec = ctx.spec else {
     throw ctx.makeError("url_no_spec", "Expected context spec property to be defined.")
@@ -401,9 +374,9 @@ func makeUrlUtil(_ ctx: Context) throws -> String {
     let val = item[1]
     let sent = simpleItems(val)
     if !sent.isEmpty {
-      // A whole . or .. in the route is a dot segment, which moves the request to another one.
+      // A whole . or .. is a dot segment, which moves the request to another route.
       let text = sent.map(escKey).joined(separator: ",")
-      if nil != url.range(of: "{" + key + "}") && (text == "." || text == "..") {
+      if text == "." || text == ".." {
         throw ctx.makeError("url_param_invalid", "URL path parameter " + key + " cannot be \"" + text + "\".")
       }
       let pattern = "\\{" + escre(.string(key)) + "\\}"
@@ -470,44 +443,35 @@ private func escVal(_ val: Value) -> String {
   return escurl(.string(wireText(val)))
 }
 
-// What a name of a deepObject's map holds: a list of plain values is one text,
-// with commas, and a null an empty one.
-private func deepHeld(_ val: Value) -> Value {
-  if isNil(val) { return .string("") }
-  if !isFlat(val) { return val }
-  let texts = simpleItems(val)
-  return texts.isEmpty ? .noval : .string(texts.joined(separator: ","))
-}
-
-private func bracketed(_ name: String, _ val: Value) -> [String] {
-  return deepPairs(name, val).map { escKey($0.name) + "=" + escVal($0.value) }
+private func isFlat(_ val: Value) -> Bool {
+  return val.asList?.items.allSatisfy { !$0.isNode } ?? false
 }
 
 // A query value as its parameter's style and explode send it, where OpenAPI's
-// default is form and exploded. An empty list or map sends nothing.
+// default is form and exploded. An empty list or map sends nothing. A list in a
+// deepObject's map goes out as its items, unless one of them is a list or a map.
 private func queryPairs(_ ctx: Context, _ key: String, _ val: Value) -> [String] {
   let isList = islist(val)
   let isMap = ismap(val)
   if !isList && !isMap {
     return [escKey(key) + "=" + escVal(val)]
   }
-  // A name that a followed link repeats goes out as the link has it.
-  let followed = ctx.spec?.followed ?? false
-  let args = followed ? [] : gpath(ctx.point, "args", "query").asList?.items ?? []
+  let args = gpath(ctx.point, "args", "query").asList?.items ?? []
   let arg = args.first { gp($0, "orig").asString == key }
     ?? args.first { gp($0, "name").asString == key }
     ?? .noval
   let style = gp(arg, "style").asString ?? "form"
   let explode = gp(arg, "explode").asBool ?? ("form" == style)
-  let deep = "deepObject" == style
-  if isList && deep { return bracketed(key, val) }
   var pairs: [String] = []
   var parts: [String] = []
   for item in items(val) {
     let k = item[0].asString ?? ""
     let v = item[1]
-    if deep {
-      pairs += bracketed(key + "[" + k + "]", deepHeld(v))
+    if isMap && "deepObject" == style {
+      let texts = isFlat(v) ? simpleItems(v).map(escKey) : [escVal(v)]
+      if !texts.isEmpty {
+        pairs.append(escKey(key + "[" + k + "]") + "=" + texts.joined(separator: "%2C"))
+      }
     } else if explode {
       pairs.append(escKey(isList ? key : k) + "=" + escVal(v))
     } else if isList {

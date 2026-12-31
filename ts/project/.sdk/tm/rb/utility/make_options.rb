@@ -120,7 +120,7 @@ module ProjectNameUtilities
   end
 
   # A scheme has what it sends with: every slot's credential, or for a kind
-  # that refreshes its token, the token or what refreshes it.
+  # that buys its token, the token or what buys one.
   def self.scheme_met(scheme, value)
     slot = scheme["slot"].is_a?(Hash) ? scheme["slot"] : {}
     case scheme["kind"]
@@ -607,19 +607,8 @@ module ProjectNameUtilities
       "set" => set.nil? || authoff ? nil : ProjectNameStruct.clone(set),
       "allowmethod" => allow_set(read(opts, "allow.method")),
       "allowop" => allow_set(read(opts, "allow.op")),
-      "server" => { "base" => givenbase.is_a?(String) && !givenbase.empty?,
-                    "variable" => ProjectNameStruct.clone(own_variables(given)) },
     })
 
     opts
   }
-
-  # The caller's own variables, else the option's own default; never the base URL's.
-  # @param given [Hash, nil]
-  # @return [Object]
-  def self.own_variables(given)
-    own = read(given, "server.variable")
-    entry = OPTION["server.variable"]
-    own.nil? && !entry.nil? && entry["active"] == true ? entry["default"] : own
-  end
 end

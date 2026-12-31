@@ -807,58 +807,6 @@ func sessionCases() []sessionCase {
 		}
 	})
 
-	add("a token on the server its operations declare resumes there", func(t *testing.T, ref sessionRef, net *sessionListener, base string) {
-		entities, _ := binaryConfig["entity"].(map[string]any)
-		ops, _ := vsGet(entities[ref.entity], "op").(map[string]any)
-		for name := range ops {
-			points, _ := vsGet(ops[name], "points").([]any)
-			for _, p := range points {
-				point := p.(map[string]any)
-				held, had := point["servers"]
-				point["servers"] = []any{map[string]any{"url": base}}
-				defer func() {
-					delete(point, "servers")
-					if had {
-						point["servers"] = held
-					}
-				}()
-			}
-		}
-		own := func() *session {
-			return sessionOf(entityOf(newClient(t, "", map[string]any{"session": map[string]any{"chunk": 2000,
-				"attempts": 1}}, nil), ref.accessor))
-		}
-		ent := own()
-		if _, err := ent.ent.Create(map[string]any{"size": sessionSize}, nil); nil != err {
-			t.Fatal(err)
-		}
-		net.setFault("drop")
-		if _, err := ent.send(sessionContent(10), nil, nil); nil == err {
-			t.Fatal("the dropped append did not fail the send")
-		}
-		given, err := ent.token()
-		if nil != err {
-			t.Fatal(err)
-		}
-		token := throughJSON(t, given)
-		if u, _ := token["url"].(string); !strings.HasPrefix(u, base) {
-			t.Fatalf("url: %s", u)
-		}
-		again, err := own().resume(token)
-		if nil != err {
-			t.Fatal(err)
-		}
-		if _, err := again.send(sessionContent(10), nil, nil); nil != err {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(net.stored(again.ent), sessionContent(10)) {
-			t.Fatal("the server does not hold the source")
-		}
-		token["url"] = net.other + "/x"
-		_, err = own().resume(token)
-		refused(t, err, "binary_resume_invalid")
-	})
-
 	add("a token for another entity, or none, is refused", func(t *testing.T, ref sessionRef, net *sessionListener, base string) {
 		ent := sessionOf(entityOf(newClient(t, base, nil, nil), ref.accessor))
 		for _, token := range []any{nil,

@@ -113,7 +113,7 @@ class SecretsFeatureTest < Minitest::Test
 
   class Wire
     # `expires` is the expires_in on each token, when set; past `tokenok`
-    # refreshes the token endpoint answers 500. With `marked` it answers by its
+    # purchases the token endpoint answers 500. With `marked` it answers by its
     # text alone, after a byte-order mark.
     attr_accessor :apistatus, :tokens, :tokenpath, :respfield, :expires, :tokenok, :marked
 
@@ -172,20 +172,6 @@ class SecretsFeatureTest < Minitest::Test
         payload = { "ok" => status < 400 }
         [{ "status" => status, "statusText" => "X", "headers" => {},
            "json" => -> { payload } }, nil]
-      end
-    end
-
-    # This transport with a token endpoint `answer` has the last word on: given
-    # what a refresh sent, it gives the fields it adds, or nil to refuse it.
-    def answering(answer)
-      lambda do |fullurl, fetchdef|
-        res, err = record(fullurl, fetchdef)
-        if _istoken(fullurl)
-          added = answer.call(JSON.parse(fetchdef["body"]))
-          payload = added.nil? ? {} : res["json"].call.merge(added)
-          res = res.merge("status" => added.nil? ? 401 : 200, "json" => -> { payload })
-        end
-        [res, err]
       end
     end
 
@@ -347,7 +333,7 @@ class SecretsFeatureTest < Minitest::Test
   # generated config did not already install it - when this SDK was
   # generated with `secrets` model-active, the ordinary factory path builds
   # the instance, and adding a second via extend would DOUBLE the feature:
-  # two transport wraps, two resolutions, and a token refresh the
+  # two transport wraps, two resolutions, and a token purchase the
   # assertions cannot account for. (go's withSecrets and py's _has_feature
   # guard the same way.)
   def with_secrets
@@ -378,26 +364,34 @@ class SecretsFeatureTest < Minitest::Test
     end
   end
 
-  # The calls that can reach the API. Read off the SDK's config rather than
-  # named: this file is a TEMPLATE and no project's entity names are known here.
-  def calls(client)
-    found = ProjectNameTestRunner.calls(client)
-    skip(ProjectNameTestRunner::UNCALLED) if found.empty?
-    found
+  # The entity accessors this SDK generated (client.Moon, client.Planet,
+  # ...). Read off the class rather than from a name convention: this file
+  # is a TEMPLATE and no project's entity names are known here.
+  def entity_accessors(client)
+    client.class.instance_methods(false).select { |m| m.to_s =~ /\A[A-Z]/ }
   end
 
   # Perform real entity operations until `stop` reports the observable state
   # the test is waiting for. Each op's own outcome is irrelevant (no seeded
-  # data, a scripted response); an op may fail before it reaches the
-  # transport, which is why several may need driving.
+  # data, a scripted response); an op the API does not define fails before
+  # it reaches the transport, which is why several may need driving.
   def drive_until(client, what)
-    calls(client).each do |call|
-      begin
-        call.call
+    entity_accessors(client).each do |accessor|
+      ent = begin
+        client.public_send(accessor)
       rescue StandardError
-        # The op's own failure is not the assertion.
+        next
       end
-      return if yield
+
+      ["list", "load"].each do |opname|
+        next unless ent.respond_to?(opname)
+        begin
+          ent.public_send(opname)
+        rescue StandardError
+          # The op's own failure is not the assertion.
+        end
+        return if yield
+      end
     end
 
     flunk "no entity operation #{what} - nothing to assert on"
@@ -410,23 +404,38 @@ class SecretsFeatureTest < Minitest::Test
   end
 
   # Drive real entity operations until ONE of them is refused, returning
-  # what that op raised (nil if it returned instead).
+  # what that op raised (nil if it returned instead). Same search as
+  # drive_until and for the same reason: this file is a TEMPLATE and no
+  # project's entity names or operations are known here, so `accessor[0].list`
+  # is a guess - the fixture's first entity defines `load` and no `list` at
+  # all, and the NoMethodError that guess raises satisfies a bare
+  # `assert_raises` for entirely the wrong reason while every assertion
+  # after it goes unreached.
   #
-  # ONE op, not all of them: driving every call would consult the chain once
-  # per op, which would make 'refused once, not retried' unassertable. The
-  # block reports the caller's own observable state saying the chain was
-  # actually reached - an op that fails before the transport never consults it
-  # at all, so the search moves on rather than asserting on an outcome the
-  # feature never took part in.
+  # ONE op, not all of them: driving the whole accessor list would consult
+  # the chain once per op, which would make 'refused once, not retried'
+  # unassertable. The block reports the caller's own observable state
+  # saying the chain was actually reached - an op that fails before the
+  # transport never consults it at all, so the search moves on rather than
+  # asserting on an outcome the feature never took part in.
   def drive_refusal(client)
-    calls(client).each do |call|
-      caught = begin
-        call.call
-        nil
-      rescue StandardError => e
-        e
+    entity_accessors(client).each do |accessor|
+      ent = begin
+        client.public_send(accessor)
+      rescue StandardError
+        next
       end
-      return caught if yield
+
+      ["list", "load"].each do |opname|
+        next unless ent.respond_to?(opname)
+        caught = begin
+          ent.public_send(opname)
+          nil
+        rescue StandardError => e
+          e
+        end
+        return caught if yield
+      end
     end
 
     flunk "no entity operation consulted the chain - nothing to assert on"
@@ -880,7 +889,7 @@ class SecretsFeatureTest < Minitest::Test
     assert_credential wire.api[0]["auth"], "ACCESS01"
   end
 
-  def test_the_refresh_token_refreshes_an_access_token_and_a_spent_one_is_refreshed_once
+  def test_the_refresh_token_buys_an_access_token_and_a_spent_one_is_rebought_once
     setenv("REFRESH_TOKEN", "REFRESH01")
     wire = Wire.new
     # First API call is refused, the retry succeeds.
@@ -896,7 +905,7 @@ class SecretsFeatureTest < Minitest::Test
     drive_op(client, wire)
 
     assert_equal 2, wire.token.length,
-      "expected the first refresh plus one more, got #{wire.token.length}"
+      "expected the initial purchase plus one rebuy, got #{wire.token.length}"
     assert_includes wire.token[0]["body"].to_s, "REFRESH01"
     assert_equal "manual", wire.token[0]["redirect"],
       "the exchange must ask system.fetch to follow no redirect"
@@ -910,7 +919,7 @@ class SecretsFeatureTest < Minitest::Test
     clearenv("REFRESH_TOKEN")
   end
 
-  def test_a_token_refreshed_on_a_refusal_is_placed_as_prepare_auth_places_it
+  def test_a_token_bought_on_a_refusal_is_placed_as_prepare_auth_places_it
     setenv("REFRESH_TOKEN", "REFRESH01")
     wire = Wire.new
     wire.apistatus = [401, 200]
@@ -934,7 +943,7 @@ class SecretsFeatureTest < Minitest::Test
 
   # Whichever scheme the client chose, and whatever it says of Basic, the
   # re-placed token is what prepare_auth places with it as the credential.
-  def test_a_token_refreshed_on_a_refusal_is_re_placed_as_prepare_auth_places_it_for_the_same_options
+  def test_a_token_bought_on_a_refusal_is_re_placed_as_prepare_auth_places_it_for_the_same_options
     setenv("REFRESH_TOKEN", "REFRESH01")
     where = ->(scheme) { ((scheme || {})["auth"] || {})["in"] || "header" }
     schemes = ProjectNameConfig.shared_config["schemes"] || []
@@ -960,7 +969,7 @@ class SecretsFeatureTest < Minitest::Test
       assert_equal credential_of(fetchdef), wire.api[1]["auth"],
         "auth #{auth}: the re-placed token differs from prepare_auth's"
     end
-    puts "secrets: re-placed #{auths.length} refreshed token(s) in the #{CREDIN} as prepareAuth places one"
+    puts "secrets: re-placed #{auths.length} bought token(s) in the #{CREDIN} as prepareAuth places one"
   ensure
     clearenv("REFRESH_TOKEN")
   end
@@ -983,7 +992,7 @@ class SecretsFeatureTest < Minitest::Test
     client = exchange.call(wire)
     client.direct({ "path" => "/one" })
     client.direct({ "path" => "/two" })
-    assert_equal 1, wire.token.length, "a token still in its life was refreshed"
+    assert_equal 1, wire.token.length, "a token still in its life was rebought"
 
     wire = Wire.new
     wire.expires = 1
@@ -998,81 +1007,6 @@ class SecretsFeatureTest < Minitest::Test
     assert_equal 2, wire.api.length, "the renewal waited for a refusal"
     assert_credential(wire.api[1]["auth"], "ACCESS0#{wire.token.length}")
     puts "secrets: refresh grant renewed #{renewed} token(s) on expiry"
-  ensure
-    clearenv("REFRESH_TOKEN")
-  end
-
-  def test_a_new_refresh_token_an_answer_gives_is_the_one_sent_next_until_the_store_changes_its_own
-    exchanging = lambda do |wire, answer, extra|
-      secrets_client(wire, {
-        "system" => { "fetch" => wire.answering(answer) },
-        "feature" => secrets_opts({
-          "name" => "refresh_token",
-          "exchange" => { "active" => true },
-        }.merge(extra)),
-      })
-    end
-
-    # What each refresh sends a token endpoint that takes each refresh token
-    # once, and answers with the next.
-    rotated = lambda do |cache|
-      setenv("REFRESH_TOKEN", "REFRESH01")
-      takes = "REFRESH01"
-      sent = []
-      rotate = lambda do |body|
-        sent << body["refresh_token"]
-        next nil if takes != sent.last
-        takes = "ROTATED0#{sent.length}"
-        { "refresh_token" => takes }
-      end
-      wire = Wire.new
-      wire.apistatus = [401, 200, 401, 200, 401, 200]
-      client = exchanging.call(wire, rotate, { "cache" => cache })
-      direct = lambda do |path|
-        res = client.direct({ "path" => path })
-        assert_equal true, res["ok"], "#{path}, cache #{cache}: sent #{sent}"
-      end
-
-      direct.call("/one")
-      direct.call("/two")
-      assert_equal %w[REFRESH01 ROTATED01 ROTATED02], sent, "cache #{cache}"
-      said = client.get_utility.clean.call(client.get_root_ctx, "sent ROTATED01, then ROTATED02")
-      refute_includes said, "ROTATED0", "the clean registry lacks a new refresh token"
-
-      unless cache
-        takes = "REFRESH02"
-        setenv("REFRESH_TOKEN", takes)
-        direct.call("/three")
-      end
-      sent.drop(1)
-    end
-
-    held = rotated.call(true)
-    uncached = rotated.call(false)
-    assert_equal "REFRESH02", uncached[2]
-
-    # What each kind of request sends next, by what the answer holds.
-    setenv("REFRESH_TOKEN", "REFRESH01")
-    kept = 0
-    [
-      ["refresh", { "refresh" => "NEXT01" }, "NEXT01"],
-      ["refreshToken", { "refreshToken" => "NEXT01", "refresh_token" => "OTHER01" }, "NEXT01"],
-      ["refreshToken", { "refresh_token" => "NEXT01" }, "NEXT01"],
-      ["refresh_token", { "refresh_token" => "" }, "REFRESH01"],
-      ["api_key", { "api_key" => "OTHER01", "refresh_token" => "OTHER01" }, "REFRESH01"],
-    ].each do |request, answer, following|
-      wire = Wire.new
-      wire.apistatus = [401, 200]
-      exchanging.call(wire, ->(_body) { answer }, { "exchange" => { "active" => true, "request" => request } })
-        .direct({ "path" => "/thing" })
-      assert_equal [{ request => "REFRESH01" }, { request => following }],
-        wire.token.map { |call| JSON.parse(call["body"]) }, "#{request} answered #{answer}"
-      kept += 1 if "REFRESH01" == following
-    end
-
-    puts "secrets: rotated refresh tokens: sent next #{held.length} of 2, " \
-         "with cache off #{uncached.first(2).length} of 2, " \
-         "a changed store's #{uncached.drop(2).length} of 1, another kind's kept #{kept} of 2"
   ensure
     clearenv("REFRESH_TOKEN")
   end
@@ -1119,18 +1053,18 @@ class SecretsFeatureTest < Minitest::Test
       refused += 1
     end
 
-    puts "secrets: exchange.url refreshed #{wire.token.length} token(s) at its endpoint, " \
+    puts "secrets: exchange.url bought #{wire.token.length} token(s) at its endpoint, " \
          "and construction refused #{refused} url(s)"
   ensure
     clearenv("REFRESH_TOKEN")
   end
 
   # options returns what the caller set, and clean still masks every
-  # token the exchange refreshed.
-  def test_a_refreshed_token_is_held_by_the_feature_not_the_options
+  # token the exchange bought.
+  def test_a_bought_token_is_held_by_the_feature_not_the_options
     setenv("REFRESH_TOKEN", "REFRESH01")
     wire = Wire.new
-    # Refused once, so the client refreshes twice.
+    # Refused once, so the client buys twice.
     wire.apistatus = [401, 200]
 
     client = secrets_client(wire, {
@@ -1151,19 +1085,19 @@ class SecretsFeatureTest < Minitest::Test
       refute_includes heldjson, secret, "options carries #{secret}"
     end
 
-    said = client.get_utility.clean.call(client.get_root_ctx, "refreshed ACCESS01, then ACCESS02")
-    refute_match(/ACCESS0[12]/, said, "the clean registry lost a refreshed token")
+    said = client.get_utility.clean.call(client.get_root_ctx, "bought ACCESS01, then ACCESS02")
+    refute_match(/ACCESS0[12]/, said, "the clean registry lost a bought token")
   ensure
     clearenv("REFRESH_TOKEN")
   end
 
-  # Auth switched off SUPPRESSES THE REFRESH, not just the retry.
+  # Auth switched off SUPPRESSES THE PURCHASE, not just the retry.
   #
   # resolve runs before _with_refresh's suppression check, so the refresh
   # token used to go to the token endpoint in a request body even here.
   # Stopping the retry does not unsend it - this asserts on the token
   # endpoint, which is the half the API-header assertions cannot see.
-  def test_auth_switched_off_refreshes_no_token_at_all
+  def test_auth_switched_off_buys_no_token_at_all
     setenv("REFRESH_TOKEN", "REFRESH01")
     wire = Wire.new
     wire.apistatus = [401]
@@ -1187,8 +1121,8 @@ class SecretsFeatureTest < Minitest::Test
     clearenv("REFRESH_TOKEN")
   end
 
-  # A second refusal on a token refreshed moments ago is a real failure, not a
-  # spin: exactly one refresh, and the refusal is returned as it stands.
+  # A second refusal on a token bought moments ago is a real failure, not a
+  # spin: exactly one rebuy, and the refusal is returned as it stands.
   def test_a_second_refusal_is_returned_as_is
     setenv("REFRESH_TOKEN", "REFRESH01")
     wire = Wire.new
@@ -1209,9 +1143,9 @@ class SecretsFeatureTest < Minitest::Test
     clearenv("REFRESH_TOKEN")
   end
 
-  # Test mode refreshes nothing and needs no token endpoint, so an offline suite
+  # Test mode buys nothing and needs no token endpoint, so an offline suite
   # never makes the one HTTP call the test mock cannot stop.
-  def test_test_mode_refreshes_nothing_and_needs_no_token_endpoint
+  def test_test_mode_buys_nothing_and_needs_no_token_endpoint
     setenv("REFRESH_TOKEN", "REFRESH01")
     wire = Wire.new
 
@@ -1238,10 +1172,10 @@ class SecretsFeatureTest < Minitest::Test
     clearenv("REFRESH_TOKEN")
   end
 
-  # A failed REFRESH answers with the API's own refusal, not the exchange
+  # A failed PURCHASE answers with the API's own refusal, not the exchange
   # error: the caller asked for data, and the 401 is the more useful of the
   # two.
-  def test_a_failed_refresh_answers_with_the_apis_own_refusal
+  def test_a_failed_purchase_answers_with_the_apis_own_refusal
     clearenv("REFRESH_TOKEN")
     wire = Wire.new
     wire.apistatus = [401]
@@ -1264,7 +1198,7 @@ class SecretsFeatureTest < Minitest::Test
   end
 
   # An answer the exchange or its retry does not hand on is let go once: a
-  # refusal retried, a refresh refused, a hop followed, an answer beside an
+  # refusal retried, a purchase refused, a hop followed, an answer beside an
   # error. One handed on, or read for its token, is not.
   def test_an_answer_the_exchange_or_its_retry_does_not_hand_on_is_let_go_once
     setenv("REFRESH_TOKEN", "REFRESH01")
@@ -1377,7 +1311,7 @@ class SecretsFeatureTest < Minitest::Test
   end
 
   # The exchange with NO system.fetch: the raw fallback transport carries
-  # the refresh end to end over REAL HTTP, and the body is MARSHALLED - a
+  # the purchase end to end over REAL HTTP, and the body is MARSHALLED - a
   # refresh token full of JSON-hostile characters must arrive as that
   # literal value.
   def test_the_exchange_works_with_ordinary_options_and_marshals_its_body
@@ -1396,7 +1330,7 @@ class SecretsFeatureTest < Minitest::Test
           "feature" => { "secrets" => {
             "active" => true,
             "name" => "refresh_token",
-            # Pinned, since a scheme holding `refresh` is exchanged where its definition says.
+            # Pinned, since a scheme holding `refresh` buys where its definition says.
             "exchange" => { "active" => true, "url" => base + "/auth/token" },
           } },
         }
@@ -1408,7 +1342,7 @@ class SecretsFeatureTest < Minitest::Test
       end
 
       # No system.fetch anywhere: the API call takes the SDK's default
-      # transport and the token refresh takes the feature's raw fallback.
+      # transport and the token purchase takes the feature's raw fallback.
       res = client.direct({ "path" => "/probe" })
       assert res["ok"], "the raw fallback exchange failed: #{res['err']}"
     ensure
@@ -1499,7 +1433,7 @@ class SecretsFeatureTest < Minitest::Test
         "feature" => { "secrets" => {
           "active" => true,
           "name" => "refresh_token",
-          # Pinned, since a scheme holding `refresh` is exchanged where its definition says.
+          # Pinned, since a scheme holding `refresh` buys where its definition says.
           "exchange" => { "active" => true, "url" => o["base"] + "/auth/token" }.merge(exchange),
         } },
       }
@@ -1647,7 +1581,7 @@ class SecretsFeatureTest < Minitest::Test
     grant = "grant_type=client_credentials"
     setenv("CLIENT_ID", clientid)
     setenv("CLIENT_SECRET", clientsecret)
-    seen = { "refreshed" => 0, "refusal" => 0, "expiry" => 0, "getonly" => 0, "leaks" => 0 }
+    seen = { "bought" => 0, "refusal" => 0, "expiry" => 0, "getonly" => 0, "leaks" => 0 }
 
     grant_client = lambda do |wire, exchange = {}, base = "http://grant.test/api", sdkopts = {}|
       opts = sdkopts.merge(
@@ -1665,7 +1599,7 @@ class SecretsFeatureTest < Minitest::Test
       end
     end
 
-    # Every refresh was the grant: this form body, and the client's own Basic credentials.
+    # Every purchase was the grant: this form body, and the client's own Basic credentials.
     granted = lambda do |wire, body, basic = pair|
       wire.token.each do |call|
         assert_equal "application/x-www-form-urlencoded", call["ctype"]
@@ -1673,7 +1607,7 @@ class SecretsFeatureTest < Minitest::Test
         assert_equal body, call["body"]
         assert_equal "manual", call["redirect"]
       end
-      seen["refreshed"] += wire.token.length
+      seen["bought"] += wire.token.length
     end
 
     # The grant posts a form body with Basic client authentication, and the
@@ -1693,12 +1627,12 @@ class SecretsFeatureTest < Minitest::Test
     client = grant_client.call(wire)
     client.direct({ "path" => "/one" })
     client.direct({ "path" => "/two" })
-    assert_equal 1, wire.token.length, "a token still in its life was refreshed"
+    assert_equal 1, wire.token.length, "a token still in its life was rebought"
     granted.call(wire, grant)
     assert_credential(wire.api[1]["auth"], "ACCESS01")
 
     # An explicit clientid and clientsecret win over the chain. The pair can
-    # meet a set whose scheme declares its own exchange: the refresh goes there.
+    # meet a set whose scheme declares its own exchange: the purchase goes there.
     explicit = { "client" => { "id" => "EXPLICITID01", "secret" => "EXPLICITSECRET01" } }
     base = "http://grant.test/api"
     found = ProjectNameTestRunner.set_of(ProjectNameTestRunner.at_path(explicit.merge("base" => base)))
@@ -1708,17 +1642,17 @@ class SecretsFeatureTest < Minitest::Test
     client = grant_client.call(wire, {}, base, explicit)
     res = client.direct({ "path" => "/thing" })
     assert_equal true, res["ok"], res.inspect
-    assert_equal 1, wire.token.length, "expected one refresh"
+    assert_equal 1, wire.token.length, "expected one purchase"
     assert_equal exchange["url"], wire.token[0]["url"] unless exchange["url"].nil?
     scope = exchange["scope"].nil? ? "" : "&" + URI.encode_www_form("scope" => exchange["scope"])
     granted.call(wire, grant + scope, ["EXPLICITID01:EXPLICITSECRET01"].pack("m0"))
     assert_equal "EXPLICITID01", secrets_feature_of(client).sekreto.getfrom("options", "client.id")
 
-    # A 401 refreshes the token with the grant and retries the request.
+    # A 401 buys another token with the grant and retries the request.
     wire = Wire.new
     wire.apistatus = [401, 200]
     res = grant_client.call(wire).direct({ "path" => "/thing" })
-    assert_equal 2, wire.token.length, "expected a second refresh"
+    assert_equal 2, wire.token.length, "expected a second purchase"
     granted.call(wire, grant)
     assert_equal 2, wire.api.length, "expected the request to be retried"
     assert_credential(wire.api[1]["auth"], "ACCESS02")
@@ -1749,9 +1683,9 @@ class SecretsFeatureTest < Minitest::Test
     assert_equal 0, wire.calls.length, "a request went out without the client credentials"
     setenv("CLIENT_SECRET", clientsecret)
 
-    # A GET-only run refuses the refresh before anything is sent. No
+    # A GET-only run refuses the purchase before anything is sent. No
     # system.fetch: a supplied one is the caller's, and is not guarded.
-    # Nothing listens on port 9, so a refresh the guard let through fails there.
+    # Nothing listens on port 9, so a purchase the guard let through fails there.
     kept = ENV["VOXGIG_GETONLY_GUARD"]
     begin
       ENV["VOXGIG_GETONLY_GUARD"] = "TRUE"
@@ -1765,8 +1699,8 @@ class SecretsFeatureTest < Minitest::Test
     seen["getonly"] += 1
 
     # The client credentials stay in the feature: options and an error
-    # hold none of them. Refreshed, refused, and the second refresh fails:
-    # the refusal is the answer. Then the first refresh fails.
+    # hold none of them. Bought, refused, and the second purchase fails:
+    # the refusal is the answer. Then the first purchase fails.
     wire = Wire.new
     wire.apistatus = [401]
     wire.tokenok = 1
@@ -1793,7 +1727,7 @@ class SecretsFeatureTest < Minitest::Test
     seen["leaks"] += leaked.length
     assert_equal [], leaked, "a client credential was carried out"
 
-    puts "secrets: client credentials grant refreshed #{seen["refreshed"]} token(s), renewed " \
+    puts "secrets: client credentials grant bought #{seen["bought"]} token(s), renewed " \
       "#{seen["refusal"]} on a refusal and #{seen["expiry"]} on expiry, refused " \
       "#{seen["getonly"]} under GET-only, #{seen["leaks"]} leak(s)"
   ensure
@@ -1803,16 +1737,16 @@ class SecretsFeatureTest < Minitest::Test
 
   # -------------------------------------------------------------------
   # Off by the config where it declares no auth, else by auth.active: either
-  # way the feature places no credential, refreshes no token and retries nothing.
+  # way the feature places no credential, buys no token and retries nothing.
 
-  def test_auth_off_places_no_credential_and_refreshes_no_token
+  def test_auth_off_places_no_credential_and_buys_no_token
     declared = ProjectNameTestRunner.at_home(ProjectNameConfig.shared_config["options"] || {}).key?("auth")
     by = declared ? "option" : "config"
     off = declared ? { "auth" => OFF } : {}
     secrets = ["OFFKEY01", "OFFKEY02", "OFFREFRESH01", "ACCESS01"]
     carries = ->(call) { call["has"] || secrets.any? { |s| "#{call["url"]}\n#{call["values"]}".include?(s) } }
     sent = []
-    refreshed = 0
+    bought = 0
     unnamed = 0
 
     # An unnamed exchange names its secret as with auth on, by the scheme's
@@ -1837,20 +1771,20 @@ class SecretsFeatureTest < Minitest::Test
       drive_op(client, wire)
 
       assert_equal 1, wire.api.length, "#{what}: a request was retried with auth off"
-      assert_equal 0, wire.token.length, "#{what}: a token was refreshed with auth off"
+      assert_equal 0, wire.token.length, "#{what}: a token was bought with auth off"
       refute carries.call(wire.api[0]), "#{what}: a credential was sent with auth off"
       assert_equal "", secrets_feature_of(client).credential,
         "#{what}: the feature resolved a credential with auth off"
 
       sent.concat(wire.api)
-      refreshed += wire.token.length
+      bought += wire.token.length
       unnamed += 1 if what.start_with?("an unnamed")
     ensure
       env.each_key { |k| clearenv(k) }
     end
 
     puts "secrets: auth off by #{by}: #{sent.length} request(s), " \
-      "#{sent.count { |c| carries.call(c) }} credential(s), #{refreshed} token(s)"
+      "#{sent.count { |c| carries.call(c) }} credential(s), #{bought} token(s)"
     puts "secrets: auth off with an unnamed exchange: #{unnamed} client(s) built"
   end
 
@@ -1858,7 +1792,7 @@ class SecretsFeatureTest < Minitest::Test
   # credential is placed later, at the transport: a refusal reads as the
   # server sent it.
   def test_with_the_feature_active_a_refusal_reads_bare
-    seen = { "resolved" => 0, "refreshed" => 0, "none" => 0 }
+    seen = { "resolved" => 0, "purchased" => 0, "none" => 0 }
 
     refused = lambda do |wire, fopts|
       client = secrets_client(wire, "feature" => secrets_opts(fopts))
@@ -1882,7 +1816,7 @@ class SecretsFeatureTest < Minitest::Test
     refused.call(wire, { "name" => "refresh_token", "exchange" => { "active" => true } })
     assert_equal 2, wire.api.length, "expected the request to be retried once"
     assert_credential wire.api[1]["auth"], "ACCESS02"
-    seen["refreshed"] += 1
+    seen["purchased"] += 1
     clearenv("REFRESH_TOKEN")
 
     wire = Wire.new
@@ -1892,7 +1826,7 @@ class SecretsFeatureTest < Minitest::Test
     seen["none"] += 1
 
     puts "secrets: 401 bare with a resolved credential: #{seen["resolved"]}, " \
-      "after a refresh: #{seen["refreshed"]}, with none: #{seen["none"]}"
+      "after a purchase: #{seen["purchased"]}, with none: #{seen["none"]}"
   ensure
     clearenv(CREDKEY)
     clearenv("REFRESH_TOKEN")
@@ -1931,7 +1865,7 @@ class SecretsFeatureTest < Minitest::Test
   OWNED = { "auth" => { "in" => CREDIN, "name" => CREDNAME } }.freeze
 
   # A refused client: the key as its option with the feature off, or the feature
-  # on with a chain that resolves nothing, the key, or a refresh token that gets
+  # on with a chain that resolves nothing, the key, or a refresh token that buys
   # one.
   def with_chain(state, sdkopts = {})
     setenv(CREDKEY, "HELDKEY01") if "key" == state
@@ -1972,7 +1906,7 @@ class SecretsFeatureTest < Minitest::Test
     end
   end
 
-  def test_what_a_call_passes_itself_goes_out_as_passed_and_its_refusal_refreshes_nothing
+  def test_what_a_call_passes_itself_goes_out_as_passed_and_its_refusal_buys_nothing
     own = kept = 0
     %w[option empty key token].product(SecretsFeatureTest.ways(OWNED, "OWN01")).each do |state, way|
       with_chain(state) do |wire, client|
@@ -1982,7 +1916,7 @@ class SecretsFeatureTest < Minitest::Test
         # A query argument is not the call's own.
         operate(client, OWNED, { CREDNAME => "OWN01" }) if "query" != CREDIN
 
-        assert_empty wire.token, "#{state}: a token was refreshed"
+        assert_empty wire.token, "#{state}: a token was bought"
         assert_equal "query" == CREDIN ? 2 : 3, wire.api.length, "#{state}: a refusal was retried"
         own += wire.api.length
         wire.api.each do |call|
@@ -2052,9 +1986,9 @@ class SecretsFeatureTest < Minitest::Test
            "refresh" => 0, "credname" => 0, "given" => 0, "scope" => 0, "again" => 0,
            "beside" => 0, "gave" => 0, "alone" => 0 }
 
-  # The kinds of scheme that send a key as given, and those that refresh a token.
+  # The kinds of scheme that send a key as given, and those that buy a token.
   RAWKINDS = %w[apikey bearer].freeze
-  REFRESHING = %w[client refresh].freeze
+  BUYING = %w[client refresh].freeze
 
   Minitest.after_run do
     puts "secrets: sets asked the chain for #{SEEN["records"]} record(s) of #{SEEN["several"]} " \
@@ -2227,8 +2161,8 @@ class SecretsFeatureTest < Minitest::Test
     setenv(SecretsFeatureTest.env_of(id), "SIGNID01")
     setenv(SecretsFeatureTest.env_of(secret), "SIGNSECRET01")
     chained = signed_by.call("feature" => secrets_opts)
-    # With the exchange on, the set has no scheme to place a refreshed token:
-    # it refreshes none, and its request goes out signed as before.
+    # With the exchange on, the set has no scheme to place a bought token:
+    # it buys none, and its request goes out signed as before.
     exchanged = signed_by.call(SecretsFeatureTest.holding([[id, "SIGNID01"], [secret, "SIGNSECRET01"]]).merge(
       "refresh" => "REFRESH01",
       "feature" => { "secrets" => { "active" => true, "exchange" => { "active" => true } } },
@@ -2301,7 +2235,7 @@ class SecretsFeatureTest < Minitest::Test
     end
   end
 
-  def test_a_client_scheme_spends_the_callers_token_first_then_refreshes_with_its_declared_exchange
+  def test_a_client_scheme_spends_the_callers_token_first_then_buys_with_its_declared_exchange
     found = SETS.find do |s|
       (s["scheme"] || []).length == 1 && "client" == s["scheme"][0]["kind"] && !s["scheme"][0]["exchange"].nil?
     end
@@ -2327,11 +2261,11 @@ class SecretsFeatureTest < Minitest::Test
     assert_equal 2, api.length, "expected the refused request and its retry"
     assert_equal SecretsFeatureTest.formed(scheme, "CALLER01"), SecretsFeatureTest.carried(api[0], scheme)
     assert_equal SecretsFeatureTest.formed(scheme, "ACCESS01"), SecretsFeatureTest.carried(api[1], scheme)
-    refreshed = wire.token
-    assert_equal 1, refreshed.length, "expected one refresh, on the refusal"
-    assert_equal exchange["url"], refreshed[0]["url"] unless exchange["url"].nil?
-    assert refreshed[0]["body"].to_s.start_with?("grant_type=client_credentials"), refreshed[0]["body"].to_s
-    assert_equal "Basic " + ["CLIENT01:SECRET01"].pack("m0"), refreshed[0]["authz"]
+    bought = wire.token
+    assert_equal 1, bought.length, "expected one purchase, on the refusal"
+    assert_equal exchange["url"], bought[0]["url"] unless exchange["url"].nil?
+    assert bought[0]["body"].to_s.start_with?("grant_type=client_credentials"), bought[0]["body"].to_s
+    assert_equal "Basic " + ["CLIENT01:SECRET01"].pack("m0"), bought[0]["authz"]
     SEEN["first"] += 1
   end
 
@@ -2353,7 +2287,7 @@ class SecretsFeatureTest < Minitest::Test
       wire.apistatus = [401, 200]
       wire
     end
-    refreshed_with = lambda do |wire|
+    bought_with = lambda do |wire|
       opts = {
         "base" => "http://grant.test/api",
         "allow" => { "op" => ["direct"] },
@@ -2363,15 +2297,15 @@ class SecretsFeatureTest < Minitest::Test
       opts["feature"] = secrets_opts("exchange" => { "active" => true })
       res = ProjectNameSDK.new(ProjectNameTestRunner.at_path(opts)).direct({ "path" => "/thing" })
       assert res["ok"], "direct refused: #{res['err']}"
-      refreshed = wire.token
-      assert_equal 1, refreshed.length, "expected one refresh, on the refusal"
-      JSON.parse(refreshed[0]["body"].to_s)[field]
+      bought = wire.token
+      assert_equal 1, bought.length, "expected one purchase, on the refusal"
+      JSON.parse(bought[0]["body"].to_s)[field]
     end
 
     setenv(refreshname, "CHAINREFRESH01")
     setenv(tokenname, "WRONGREFRESH01")
     wire = stub.call
-    assert_equal "CHAINREFRESH01", refreshed_with.call(wire)
+    assert_equal "CHAINREFRESH01", bought_with.call(wire)
     api = wire.api
     assert_equal 2, api.length, "expected the refused request and its retry"
     assert_equal SecretsFeatureTest.formed(scheme, "CALLER01"), SecretsFeatureTest.carried(api[0], scheme)
@@ -2382,7 +2316,7 @@ class SecretsFeatureTest < Minitest::Test
     # asked for it, the exchange still finds it.
     clearenv(refreshname)
     setenv(tokenname, "OLDREFRESH01")
-    assert_equal "OLDREFRESH01", refreshed_with.call(stub.call)
+    assert_equal "OLDREFRESH01", bought_with.call(stub.call)
     SEEN["credname"] += 1
   ensure
     clearenv(refreshname) unless refreshname.nil?
@@ -2434,10 +2368,10 @@ class SecretsFeatureTest < Minitest::Test
       res = ProjectNameSDK.new(ProjectNameTestRunner.at_path(opts)).direct({ "path" => "/thing" })
 
       assert res["ok"], "#{found["name"]}: direct refused: #{res['err']}"
-      refreshed = wire.token
-      assert_equal 1, refreshed.length, "#{found["name"]}: expected one refresh"
-      assert_equal scheme["exchange"]["scope"], URI.decode_www_form(refreshed[0]["body"].to_s).to_h["scope"],
-        "#{found["name"]}: #{refreshed[0]["body"]}"
+      bought = wire.token
+      assert_equal 1, bought.length, "#{found["name"]}: expected one purchase"
+      assert_equal scheme["exchange"]["scope"], URI.decode_www_form(bought[0]["body"].to_s).to_h["scope"],
+        "#{found["name"]}: #{bought[0]["body"]}"
       SEEN["scope"] += 1
     end
   end
@@ -2445,21 +2379,21 @@ class SecretsFeatureTest < Minitest::Test
   def test_a_set_the_chain_resolves_in_part_is_asked_again_on_the_next_request
     sets = SETS.select do |s|
       (s["scheme"] || []).length == 2 &&
-        s["scheme"].any? { |x| REFRESHING.include?(x["kind"]) && !x["exchange"].nil? } &&
+        s["scheme"].any? { |x| BUYING.include?(x["kind"]) && !x["exchange"].nil? } &&
         s["scheme"].any? { |x| RAWKINDS.include?(x["kind"]) }
     end
-    skip("no set of this SDK sends a key beside a scheme that refreshes its token") if sets.empty?
+    skip("no set of this SDK sends a key beside a scheme that buys its token") if sets.empty?
     sets.each do |found|
-      refresher = found["scheme"].find { |x| REFRESHING.include?(x["kind"]) }
+      buyer = found["scheme"].find { |x| BUYING.include?(x["kind"]) }
       key = found["scheme"].find { |x| RAWKINDS.include?(x["kind"]) }
       keyenv = SecretsFeatureTest.env_of(ProjectNameTestRunner.slot_ids(key)[0])
-      given = if "client" == refresher["kind"]
-        [[refresher["slot"]["id"], "CLIENT01"], [refresher["slot"]["secret"], "SECRET01"]]
+      given = if "client" == buyer["kind"]
+        [[buyer["slot"]["id"], "CLIENT01"], [buyer["slot"]["secret"], "SECRET01"]]
       else
-        [[refresher["slot"]["refresh"], "REFRESH01"]]
+        [[buyer["slot"]["refresh"], "REFRESH01"]]
       end
       wire = Wire.new
-      wire.tokenpath = SecretsFeatureTest.exchange_path(refresher["exchange"])
+      wire.tokenpath = SecretsFeatureTest.exchange_path(buyer["exchange"])
       clearenv(keyenv)
       begin
         opts = {
@@ -2482,7 +2416,7 @@ class SecretsFeatureTest < Minitest::Test
         assert_nil SecretsFeatureTest.carried(api[0], key), found["name"]
         assert_equal SecretsFeatureTest.formed(key, "LATEKEY01"), SecretsFeatureTest.carried(api[1], key),
           "#{found["name"]}: the second request"
-        assert_equal SecretsFeatureTest.formed(refresher, "ACCESS01"), SecretsFeatureTest.carried(api[1], refresher),
+        assert_equal SecretsFeatureTest.formed(buyer, "ACCESS01"), SecretsFeatureTest.carried(api[1], buyer),
           found["name"]
         SEEN["again"] += 1
       ensure

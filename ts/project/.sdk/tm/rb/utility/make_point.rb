@@ -44,14 +44,6 @@ module ProjectNameUtilities
       end
   end
 
-  # Whether the call gives what another point asks for beyond all this one does.
-  # @return [Boolean]
-  def self.point_outdone(ctx, reqselector, point)
-    others = ProjectNameStruct.getpath(point, "select.unless")
-    return false unless others.is_a?(Array)
-    others.any? { |names| names.all? { |name| point_key_present(ctx, reqselector, nil, point, name) } }
-  end
-
   # How many of a point's path parameters the call's own argument names, under
   # the parameter's name or the point's alias for it.
   # @return [Integer]
@@ -139,7 +131,7 @@ module ProjectNameUtilities
           found = false if req_action != select_action
         end
 
-        if found && !ProjectNameUtilities.point_outdone(ctx, reqselector, p)
+        if found
           score = ProjectNameUtilities.point_named(reqselector, p)
           if best < score
             point = p

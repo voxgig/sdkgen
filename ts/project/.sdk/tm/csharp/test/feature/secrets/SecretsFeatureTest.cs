@@ -104,14 +104,9 @@ internal class Wire
     public string RespField = "access_token";
 
     // The expires_in each token answer states, when set; and a token
-    // endpoint that starts refusing after `TokenOk` successful refreshes.
+    // endpoint that starts refusing after `TokenOk` successful purchases.
     public int? Expires;
     public int TokenOk = int.MaxValue;
-
-    // Fields each token answer holds beside the token; and the one refresh
-    // token taken, each answer giving the next.
-    public Dictionary<string, object?> Beside = new();
-    public string? Takes;
 
     private int _issued;
     private int _apicalls;
@@ -158,18 +153,6 @@ internal class Wire
                 {
                     answer["expires_in"] = Expires;
                 }
-                foreach (var kv in Beside)
-                {
-                    answer[kv.Key] = kv.Value;
-                }
-                if (null != Takes && Takes != Sent("refresh_token").Last())
-                {
-                    return Response(401, new Dictionary<string, object?>());
-                }
-                if (null != Takes)
-                {
-                    answer["refresh_token"] = Takes = "ROTATED0" + _issued;
-                }
                 return Response(200, answer);
             }
 
@@ -207,10 +190,6 @@ internal class Wire
             return Calls.FindAll(c => c.Url.EndsWith("/" + TokenPath, StringComparison.Ordinal));
         }
     }
-
-    // What each token request held under a name.
-    public List<string?> Sent(string name) => Token().ConvertAll(call =>
-        JsonDocument.Parse(call.Body).RootElement.TryGetProperty(name, out var held) ? held.GetString() : null);
 
     // What went out, for a failure message that names the leak rather than
     // just its count.
@@ -360,7 +339,7 @@ public class SecretsFeatureTest
     // generated config did not already install it. When this SDK was
     // generated with `secrets` model-active the ordinary factory path builds
     // the instance, and adding a second via extend would DOUBLE the feature:
-    // two transport wraps, two resolutions, and a token refresh the
+    // two transport wraps, two resolutions, and a token purchase the
     // assertions cannot account for.
     private static ProjectNameSDK WithSecrets(Func<bool, ProjectNameSDK> build)
     {
@@ -401,7 +380,7 @@ public class SecretsFeatureTest
                 {
                     ["op"] = new List<object?>
                     {
-                        "create", "update", "patch", "load", "list", "remove", "command", "direct", "graphql",
+                        "create", "update", "load", "list", "remove", "command", "direct", "graphql",
                     },
                 },
                 ["system"] = new Dictionary<string, object?>
@@ -462,29 +441,78 @@ public class SecretsFeatureTest
     // Perform real entity operations - which is what runs the PreSpec hook
     // and the ordinary request pipeline - until `stop` reports the
     // observable state a test is waiting for. Each op's own outcome is
-    // irrelevant (no seeded data, a scripted response); an op may fail
-    // BEFORE the transport, which is why several may need driving. The calls
-    // are read off the SDK's own config, because this file is a TEMPLATE and
-    // no project's entity names are known here.
+    // irrelevant (no seeded data, a scripted response); an op the API does
+    // not define fails BEFORE the transport, which is why several may need
+    // driving. Entity names come from the SDK's own config, because this
+    // file is a TEMPLATE and no project's entity names are known here.
     private static void DriveEntityOpUntil(ProjectNameSDK client, string what, Func<bool> stop)
     {
-        foreach (var call in TestRunner.Calls(client))
+        var entities = SdkConfig.SharedConfig().GetValueOrDefault("entity")
+            as Dictionary<string, object?> ?? new Dictionary<string, object?>();
+
+        foreach (var name in entities.Keys)
         {
-            try
+            if ("" == name)
             {
-                call();
-            }
-            catch (Exception ex)
-            {
-                // The operation's own outcome is not what is under test,
-                // but the fail-closed cases assert on the PROVIDER'S OWN
-                // message, so the last failure is kept.
-                _lasterr = ex;
+                continue;
             }
 
-            if (stop())
+            var accessor = client.GetType().GetMethod(
+                char.ToUpperInvariant(name[0]) + name.Substring(1),
+                new[] { typeof(Dictionary<string, object?>) });
+
+            if (null == accessor)
             {
-                return;
+                continue;
+            }
+
+            object? ent;
+            try
+            {
+                ent = accessor.Invoke(client, new object?[] { null });
+            }
+            catch (TargetInvocationException)
+            {
+                continue;
+            }
+
+            if (null == ent)
+            {
+                continue;
+            }
+
+            foreach (var opname in new[] { "List", "Load" })
+            {
+                var op = ent.GetType().GetMethod(opname,
+                    new[]
+                    {
+                        typeof(Dictionary<string, object?>),
+                        typeof(Dictionary<string, object?>),
+                    });
+
+                if (null == op)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    op.Invoke(ent, new object?[] { null, null });
+                }
+                catch (Exception ex)
+                {
+                    // The operation's own outcome is not what is under test,
+                    // but the fail-closed cases assert on the PROVIDER'S OWN
+                    // message, so the last failure is kept. Reflection wraps
+                    // the SDK's throw in a TargetInvocationException; the
+                    // SDK error is the inner one.
+                    _lasterr = (ex as TargetInvocationException)?.InnerException ?? ex;
+                }
+
+                if (stop())
+                {
+                    return;
+                }
             }
         }
 
@@ -539,7 +567,7 @@ public class SecretsFeatureTest
 
     // --- active: the provider chain, on the wire ---------------------------
 
-    [CallingFact]
+    [Fact]
     public void TheCredentialOptionStillWinsOverTheChain()
     {
         if (SkippedWithoutAuth()) return;
@@ -567,7 +595,7 @@ public class SecretsFeatureTest
         }
     }
 
-    [CallingFact]
+    [Fact]
     public void AnOmittedCredentialDefersToTheChainAtTheTransportSeam()
     {
         if (SkippedWithoutAuth()) return;
@@ -603,7 +631,7 @@ public class SecretsFeatureTest
         }
     }
 
-    [CallingFact]
+    [Fact]
     public void AResolvedKeyIsPlacedAsPrepareAuthPlacesItThePasswordKept()
     {
         if (SkippedWithoutAuth()) return;
@@ -625,7 +653,7 @@ public class SecretsFeatureTest
         }
     }
 
-    [CallingFact]
+    [Fact]
     public void CustomProviderObjectsAreAcceptedVerbatim()
     {
         if (SkippedWithoutAuth()) return;
@@ -644,7 +672,7 @@ public class SecretsFeatureTest
         Assert.Equal(TestRunner.SlotIds(Scheme), probe.Asked);
     }
 
-    [CallingFact]
+    [Fact]
     public void AMissEverywhereLeavesTheHeaderOff()
     {
         if (SkippedWithoutAuth()) return;
@@ -667,7 +695,7 @@ public class SecretsFeatureTest
     // sekreto's miss-vs-error invariant: a MISS falls through to the next
     // provider, an ERROR does not. A broken vault must never degrade into an
     // unauthenticated request.
-    [CallingFact]
+    [Fact]
     public void AProviderErrorFailsTheEntityOpAndNothingReachesTheWire()
     {
         if (SkippedWithoutAuth()) return;
@@ -710,7 +738,7 @@ public class SecretsFeatureTest
     // A settled failure must not latch. Holding one meant a transient vault
     // outage poisoned the client permanently: every later operation kept
     // failing long after the vault recovered.
-    [CallingFact]
+    [Fact]
     public void AProviderRecoversAfterATransientFailure()
     {
         if (SkippedWithoutAuth()) return;
@@ -745,7 +773,7 @@ public class SecretsFeatureTest
     // `auth.active: false` is the documented way to disable auth outright,
     // and PrepareAuth honours it before it ever reads the credential. Getting
     // this wrong re-transmits exactly the credential the caller suppressed.
-    [CallingFact]
+    [Fact]
     public void AuthSwitchedOffSuppressesTheCredentialChainOrNoChain()
     {
         if (SkippedWithoutAuth()) return;
@@ -777,7 +805,7 @@ public class SecretsFeatureTest
     // With `cache: false`, a provider that answered once and then reports a
     // MISS (a revoked secret) must RETRACT the credential: the next request
     // must go out with no credential header.
-    [CallingFact]
+    [Fact]
     public void UncachedMissRetractsTheCredential()
     {
         if (SkippedWithoutAuth()) return;
@@ -813,7 +841,7 @@ public class SecretsFeatureTest
     // secret provisioned after startup (a mounted file, a vault policy
     // granted a minute late) was invisible forever, and the only workaround
     // was giving up hit caching entirely.
-    [CallingFact]
+    [Fact]
     public void CachedMissIsReasked()
     {
         if (SkippedWithoutAuth()) return;
@@ -856,7 +884,7 @@ public class SecretsFeatureTest
 
     // The other half of the same rule: a HIT is still cached by default, so
     // the fix above must not turn every request into a chain walk.
-    [CallingFact]
+    [Fact]
     public void CachedHitIsKept()
     {
         if (SkippedWithoutAuth()) return;
@@ -886,7 +914,7 @@ public class SecretsFeatureTest
             calls + " times");
     }
 
-    [CallingFact]
+    [Fact]
     public void CacheFalseAsksTheChainOnEveryResolve()
     {
         if (SkippedWithoutAuth()) return;
@@ -916,7 +944,7 @@ public class SecretsFeatureTest
             "the chain was asked once and cached, despite cache: false");
     }
 
-    [CallingFact]
+    [Fact]
     public void SecretNameIsConfigurable()
     {
         if (SkippedWithoutAuth()) return;
@@ -999,7 +1027,7 @@ public class SecretsFeatureTest
     // what the model asked for. Conditioning on the config instead would let
     // an empty vocabulary make this test pass by returning early - which is
     // the whole defect.
-    [CallingFact]
+    [Fact]
     public void ASelectedPluginKindIsInTheSdkVocabulary()
     {
         if (SkippedWithoutAuth()) return;
@@ -1263,7 +1291,7 @@ public class SecretsFeatureTest
         return err is Exception ex ? ex.Message : (err?.ToString() ?? "");
     }
 
-    [CallingFact]
+    [Fact]
     public void AConstructionFailureFailsTheEntityOpAndNothingReachesTheWire()
     {
         if (SkippedWithoutAuth()) return;
@@ -1477,7 +1505,7 @@ public class SecretsFeatureTest
     }
 
     [Fact]
-    public void TheRefreshTokenRefreshesAnAccessTokenAndASpentOneIsRefreshedOnce()
+    public void TheRefreshTokenBuysAnAccessTokenAndASpentOneIsReboughtOnce()
     {
         if (SkippedWithoutAuth()) return;
 
@@ -1494,7 +1522,7 @@ public class SecretsFeatureTest
             var res = client.Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
 
             Assert.True(2 == w.Token().Count,
-                "expected the first refresh plus one more, got " + w.Token().Count);
+                "expected the initial purchase plus one rebuy, got " + w.Token().Count);
             Assert.Contains("REFRESH01", w.Token()[0].Body);
             Assert.Equal("manual", w.Token()[0].Redirect);
 
@@ -1512,55 +1540,8 @@ public class SecretsFeatureTest
         }
     }
 
-    // A bare request to another origin carries nothing the feature resolves or
-    // refreshes, and a refusal from there refreshes nothing.
     [Fact]
-    public void ARefusalFromAnotherOriginRefreshesNoTokenAndCarriesNone()
-    {
-        if (SkippedWithoutAuth()) return;
-
-        Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", "REFRESH01");
-        try
-        {
-            var w = new Wire { ApiStatus = new List<int> { 403, 200, 403 } };
-            var client = SecretsClient(w, new Dictionary<string, object?>
-            {
-                ["feature"] = ExchangeOpts(new Dictionary<string, object?>
-                {
-                    ["statuses"] = new List<object?> { 401, 403 },
-                }),
-            });
-
-            client.Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
-            Assert.True(2 == w.Token().Count, "the API's own refusal refreshes a token");
-            CredentialIs(w.Api()[1].Auth, "ACCESS02");
-
-            var ctx = client.GetUtility().MakeContext(new Dictionary<string, object?> { ["opname"] = "load" },
-                client.GetRootCtx());
-            var res = SdkUtility.BareRequest(ctx, "http://elsewhere.test/denied", new Dictionary<string, object?>
-            {
-                ["headers"] = new Dictionary<string, object?> { ["Range"] = "bytes=0-9" },
-            });
-
-            Assert.Equal(403, StructUtils.GetProp(res, "status"));
-            Assert.True(2 == w.Token().Count, "another origin's refusal refreshed a token");
-            Assert.True(3 == w.Api().Count, "another origin's refusal was sent again");
-            var bare = w.Api()[2];
-            Assert.False(bare.HasAuth, "a credential went to another origin: " + w.Report());
-            Assert.Equal("bytes=0-9", bare.Values);
-            foreach (var secret in new[] { "REFRESH01", "ACCESS01", "ACCESS02" })
-            {
-                Assert.DoesNotContain(secret, bare.Url);
-            }
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", null);
-        }
-    }
-
-    [Fact]
-    public void ATokenRefreshedOnARefusalIsPlacedAsPrepareAuthPlacesIt()
+    public void ATokenBoughtOnARefusalIsPlacedAsPrepareAuthPlacesIt()
     {
         if (SkippedWithoutAuth()) return;
 
@@ -1585,80 +1566,10 @@ public class SecretsFeatureTest
         }
     }
 
-    // A new refresh token an answer gives is the one sent next, until the store
-    // changes its own.
-    [Fact]
-    public void ANewRefreshTokenAnAnswerGivesIsTheOneSentNextUntilTheStoreChangesItsOwn()
-    {
-        if (SkippedWithoutAuth()) return;
-
-        var (held, uncached, changed, kept) = (0, 0, 0, 0);
-        try
-        {
-            foreach (var cache in new[] { true, false })
-            {
-                Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", "REFRESH01");
-                var w = new Wire { ApiStatus = new List<int> { 401, 200, 401, 200, 401, 200 }, Takes = "REFRESH01" };
-                var feature = ExchangeOpts(null);
-                (feature["secrets"] as Dictionary<string, object?>)!["cache"] = cache;
-                var client = SecretsClient(w, new Dictionary<string, object?> { ["feature"] = feature });
-
-                foreach (var path in new[] { "/one", "/two" })
-                {
-                    var res = client.Direct(new Dictionary<string, object?> { ["path"] = path });
-                    Assert.True(Equals(true, res["ok"]),
-                        path + ", cache " + cache + ": sent " + string.Join(", ", w.Sent("refresh_token")));
-                }
-                Assert.Equal(new[] { "REFRESH01", "ROTATED01", "ROTATED02" }, w.Sent("refresh_token"));
-                (held, uncached) = cache ? (held + 2, uncached) : (held, uncached + 2);
-
-                Assert.DoesNotContain("ROTATED0",
-                    client.GetUtility().Clean(client.GetRootCtx(), "sent ROTATED01, then ROTATED02") as string);
-
-                if (!cache)
-                {
-                    w.Takes = "REFRESH02";
-                    Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", "REFRESH02");
-                    var res = client.Direct(new Dictionary<string, object?> { ["path"] = "/three" });
-                    Assert.True(Equals(true, res["ok"]),
-                        "a changed store: sent " + string.Join(", ", w.Sent("refresh_token")));
-                    Assert.Equal("REFRESH02", w.Sent("refresh_token")[3]);
-                    changed++;
-                }
-            }
-
-            // What each kind of request sends next, by what the answer holds.
-            Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", "REFRESH01");
-            foreach (var (request, beside, next) in new (string, Dictionary<string, object?>, string)[]
-            {
-                ("refresh", new() { ["refresh"] = "NEXT01" }, "NEXT01"),
-                ("refreshToken", new() { ["refreshToken"] = "NEXT01", ["refresh_token"] = "OTHER01" }, "NEXT01"),
-                ("refreshToken", new() { ["refresh_token"] = "NEXT01" }, "NEXT01"),
-                ("refresh_token", new() { ["refresh_token"] = "" }, "REFRESH01"),
-                ("api_key", new() { ["api_key"] = "OTHER01", ["refresh_token"] = "OTHER01" }, "REFRESH01"),
-            })
-            {
-                var w = new Wire { ApiStatus = new List<int> { 401, 200 }, Beside = beside };
-                SecretsClient(w, new Dictionary<string, object?>
-                {
-                    ["feature"] = ExchangeOpts(new Dictionary<string, object?> { ["request"] = request }),
-                }).Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
-                Assert.Equal(new[] { "REFRESH01", next }, w.Sent(request));
-                kept += "REFRESH01" == next ? 1 : 0;
-            }
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", null);
-        }
-        Console.WriteLine("secrets: rotated refresh tokens: sent next " + held + " of 2, with cache off " +
-            uncached + " of 2, a changed store's " + changed + " of 1, another kind's kept " + kept + " of 2");
-    }
-
     // Whichever scheme the client chose, the re-placed token is what
     // PrepareAuth places with it as the credential.
     [Fact]
-    public void ATokenRefreshedOnARefusalIsRePlacedAsPrepareAuthPlacesItForTheSameOptions()
+    public void ATokenBoughtOnARefusalIsRePlacedAsPrepareAuthPlacesItForTheSameOptions()
     {
         if (SkippedWithoutAuth()) return;
 
@@ -1701,7 +1612,7 @@ public class SecretsFeatureTest
                 Assert.True(Equals(placed, w.Api()[1].Auth), "auth " + Flat(auth) +
                     ": the re-placed token " + w.Api()[1].Auth + " differs from PrepareAuth's " + placed);
             }
-            Console.WriteLine("secrets: re-placed " + auths.Count + " refreshed token(s) in the " + CredIn +
+            Console.WriteLine("secrets: re-placed " + auths.Count + " bought token(s) in the " + CredIn +
                 " as prepareAuth places one");
         }
         finally
@@ -1724,7 +1635,7 @@ public class SecretsFeatureTest
             var client = SecretsClient(w, new Dictionary<string, object?> { ["feature"] = ExchangeOpts(null) });
             client.Direct(new Dictionary<string, object?> { ["path"] = "/one" });
             client.Direct(new Dictionary<string, object?> { ["path"] = "/two" });
-            Assert.True(1 == w.Token().Count, "a token still in its life was refreshed");
+            Assert.True(1 == w.Token().Count, "a token still in its life was rebought");
 
             w = new Wire { Expires = 1 };
             client = SecretsClient(w, new Dictionary<string, object?> { ["feature"] = ExchangeOpts(null) });
@@ -1795,7 +1706,7 @@ public class SecretsFeatureTest
                     "exchange.url " + bad + " was not refused at construction: " + message);
                 refused++;
             }
-            Console.WriteLine("secrets: exchange.url refreshed " + w.Token().Count +
+            Console.WriteLine("secrets: exchange.url bought " + w.Token().Count +
                 " token(s) at its endpoint, and construction refused " + refused + " url(s)");
         }
         finally
@@ -1813,7 +1724,7 @@ public class SecretsFeatureTest
         try
         {
             var w = new Wire();
-            // Pinned, since a scheme holding refresh is exchanged where its definition says.
+            // Pinned, since a scheme holding refresh buys where its definition says.
             var client = SecretsClient(w, new Dictionary<string, object?>
             {
                 ["refresh"] = "EXPLICIT01",
@@ -1832,7 +1743,7 @@ public class SecretsFeatureTest
     }
 
     [Fact]
-    public void OneRefreshServesManyRequests()
+    public void OnePurchaseServesManyRequests()
     {
         if (SkippedWithoutAuth()) return;
 
@@ -1850,7 +1761,7 @@ public class SecretsFeatureTest
             client.Direct(new Dictionary<string, object?> { ["path"] = "/three" });
 
             Assert.True(1 == w.Token().Count,
-                "a token still working must not be refreshed, saw " + w.Token().Count);
+                "a token still working must not be re-bought, saw " + w.Token().Count);
             Assert.True(3 == w.Api().Count);
         }
         finally
@@ -1860,7 +1771,7 @@ public class SecretsFeatureTest
     }
 
     [Fact]
-    public void ConcurrentFirstRequestsShareOneRefresh()
+    public void ConcurrentFirstRequestsShareOnePurchase()
     {
         if (SkippedWithoutAuth()) return;
 
@@ -1880,11 +1791,11 @@ public class SecretsFeatureTest
             // REPORTS WHAT WENT OUT, not just how many. This assertion failed
             // once in CI and passed on re-run, and the count alone could not
             // say which of two very different faults it was: several
-            // refreshes (the coalescing missed) or none (the exchange never
+            // purchases (the coalescing missed) or none (the exchange never
             // ran). By the time anyone looked, the re-run had replaced the
             // job log and the number was gone. Report() exists for exactly
             // this, and the sibling assertions already use it. The results
-            // ride along because Direct returns its error: a refresh that
+            // ride along because Direct returns its error: a purchase that
             // never ran leaves nothing on the wire, and only they say why.
             Assert.True(1 == w.Token().Count,
                 "four operations at once must open exactly ONE token request, saw " +
@@ -1963,7 +1874,7 @@ public class SecretsFeatureTest
     }
 
     [Fact]
-    public void AnExplicitCredentialIsSpentBeforeAnythingIsRefreshed()
+    public void AnExplicitCredentialIsSpentBeforeAnythingIsBought()
     {
         if (SkippedWithoutAuth()) return;
 
@@ -1977,7 +1888,7 @@ public class SecretsFeatureTest
 
             client.Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
 
-            Assert.True(0 == w.Token().Count, "nothing needed refreshing");
+            Assert.True(0 == w.Token().Count, "nothing needed buying");
             CredentialIs(w.Api()[0].Auth, "HELDTOKEN01");
         }
         finally
@@ -2018,7 +1929,7 @@ public class SecretsFeatureTest
         {
             // `auth.active: false` is the documented way to send no
             // credential at all. A refusal of a deliberately unauthenticated request is
-            // not an expired token: refreshing it and retrying would transmit
+            // not an expired token: buying one and retrying would transmit
             // exactly the credential the caller suppressed.
             var w = new Wire { ApiStatus = new List<int> { 401 } };
             var client = SecretsClient(w, new Dictionary<string, object?>
@@ -2034,7 +1945,7 @@ public class SecretsFeatureTest
                 "no credential may be sent when auth is suppressed, got " +
                 w.Api()[0].Auth);
 
-            // AND NO REFRESH. Resolve() runs before WithRefresh's
+            // AND NO PURCHASE. Resolve() runs before WithRefresh's
             // suppression check, so the refresh token used to go to the
             // token endpoint in a request body even here. Stopping the
             // retry does not unsend it, and only the token endpoint can
@@ -2049,11 +1960,11 @@ public class SecretsFeatureTest
         }
     }
 
-    // Test mode refreshes nothing and needs no token endpoint: the test feature
+    // Test mode buys nothing and needs no token endpoint: the test feature
     // replaces the transport so no request leaves the process, and an
     // exchange would be the one HTTP call it could not stop.
-    [CallingFact]
-    public void TestModeRefreshesNothingAndNeedsNoTokenEndpoint()
+    [Fact]
+    public void TestModeBuysNothingAndNeedsNoTokenEndpoint()
     {
         if (SkippedWithoutAuth()) return;
 
@@ -2099,7 +2010,7 @@ public class SecretsFeatureTest
     //
     // The ordinary case: MakeOptions leaves system.fetch unset, so the API
     // call takes the SDK's default HttpClient transport and the token
-    // refresh takes SdkUtility.DefaultHttpFetch. The refresh token is full
+    // purchase takes SdkUtility.DefaultHttpFetch. The refresh token is full
     // of JSON-hostile characters, which proves the body is SERIALISED and
     // not concatenated - a token carrying a quote, a backslash or a newline
     // must arrive as that literal value.
@@ -2177,7 +2088,7 @@ public class SecretsFeatureTest
                     {
                         ["op"] = new List<object?>
                         {
-                            "create", "update", "patch", "load", "list", "remove", "command", "direct", "graphql",
+                            "create", "update", "load", "list", "remove", "command", "direct", "graphql",
                         },
                     },
                     ["feature"] = new Dictionary<string, object?>
@@ -2186,7 +2097,7 @@ public class SecretsFeatureTest
                         {
                             ["active"] = true,
                             ["name"] = "refresh_token",
-                            // Pinned, since a scheme holding refresh is exchanged where its definition says.
+                            // Pinned, since a scheme holding refresh buys where its definition says.
                             ["exchange"] = new Dictionary<string, object?>
                             {
                                 ["active"] = true,
@@ -2357,7 +2268,7 @@ public class SecretsFeatureTest
     {
         return WithSecrets(extend =>
         {
-            // Pinned, since a scheme holding refresh is exchanged where its definition says.
+            // Pinned, since a scheme holding refresh buys where its definition says.
             var exchange = new Dictionary<string, object?>
             {
                 ["active"] = true,
@@ -2375,7 +2286,7 @@ public class SecretsFeatureTest
                 {
                     ["op"] = new List<object?>
                     {
-                        "create", "update", "patch", "load", "list", "remove", "command", "direct", "graphql",
+                        "create", "update", "load", "list", "remove", "command", "direct", "graphql",
                     },
                 },
                 ["feature"] = new Dictionary<string, object?>
@@ -2821,7 +2732,7 @@ public class SecretsFeatureTest
         _ => val?.ToString() ?? "",
     };
 
-    // Every refresh was the grant: this form body, and the client's own
+    // Every purchase was the grant: this form body, and the client's own
     // Basic credentials. Answers how many there were.
     private static int Granted(Wire w, string body, string pair)
     {
@@ -2847,7 +2758,7 @@ public class SecretsFeatureTest
             .Direct(probe);
         Assert.True(Equals(res["ok"], true), ErrMessage(res));
         Assert.Single(w.Token());
-        var refreshed = Granted(w, GrantForm + "&scope=payments%3Aread+accounts", ClientPair);
+        var bought = Granted(w, GrantForm + "&scope=payments%3Aread+accounts", ClientPair);
         CredentialIs(w.Api()[0].Auth, "ACCESS01");
 
         w = new Wire { Expires = 3600 };
@@ -2855,7 +2766,7 @@ public class SecretsFeatureTest
         client.Direct(probe);
         client.Direct(new Dictionary<string, object?> { ["path"] = "/next" });
         Assert.Single(w.Token());
-        refreshed += Granted(w, GrantForm, ClientPair);
+        bought += Granted(w, GrantForm, ClientPair);
         CredentialIs(w.Api()[1].Auth, "ACCESS01");
 
         var explicitPair = new Dictionary<string, object?>
@@ -2863,7 +2774,7 @@ public class SecretsFeatureTest
             ["id"] = "EXPLICITID01",
             ["secret"] = "EXPLICITSECRET01",
         };
-        // The pair can meet a set whose scheme declares its own exchange: the refresh goes there.
+        // The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
         var exchange = SdkOption.SetSchemes(TestRunner.SetOf(TestRunner.AtPath(new Dictionary<string, object?>
         {
             ["client"] = explicitPair,
@@ -2881,7 +2792,7 @@ public class SecretsFeatureTest
         {
             Assert.Equal(exchangeUrl, w.Token()[0].Url);
         }
-        refreshed += Granted(w, GrantForm + (null == exchangeScope ? "" : "&scope=" + FormValue(exchangeScope)),
+        bought += Granted(w, GrantForm + (null == exchangeScope ? "" : "&scope=" + FormValue(exchangeScope)),
             "EXPLICITID01:EXPLICITSECRET01");
         Assert.Equal("EXPLICITID01", SecretsOf(client)!.GetSekreto()!.GetFrom("options", "client.id"));
 
@@ -2891,7 +2802,7 @@ public class SecretsFeatureTest
         Assert.Equal(2, w.Token().Count);
         Assert.Equal(2, w.Api().Count);
         CredentialIs(w.Api()[1].Auth, "ACCESS02");
-        refreshed += Granted(w, GrantForm, ClientPair);
+        bought += Granted(w, GrantForm, ClientPair);
         var refusal = w.Token().Count - 1;
 
         w = new Wire { Expires = 1 };
@@ -2902,7 +2813,7 @@ public class SecretsFeatureTest
         Assert.Equal(2, w.Token().Count);
         Assert.Equal(2, w.Api().Count);
         CredentialIs(w.Api()[1].Auth, "ACCESS02");
-        refreshed += Granted(w, GrantForm, ClientPair);
+        bought += Granted(w, GrantForm, ClientPair);
         var expiry = w.Token().Count - 1;
 
         w = new Wire();
@@ -2913,7 +2824,7 @@ public class SecretsFeatureTest
         Assert.Empty(w.Calls);
 
         // No system.fetch: a supplied one is the caller's, and is not guarded.
-        // Nothing listens on port 9, so a refresh the guard let through fails
+        // Nothing listens on port 9, so a purchase the guard let through fails
         // there.
         var prior = Environment.GetEnvironmentVariable("VOXGIG_GETONLY_GUARD");
         Environment.SetEnvironmentVariable("VOXGIG_GETONLY_GUARD", "TRUE");
@@ -2942,8 +2853,8 @@ public class SecretsFeatureTest
         Assert.Contains("[GET-ONLY GUARD] blocked POST /api/auth/token", ErrMessage(res));
         var getonly = 1;
 
-        // Refreshed, refused, and the second refresh fails: the refusal is the
-        // answer. Then the first refresh fails.
+        // Bought, refused, and the second purchase fails: the refusal is the
+        // answer. Then the first purchase fails.
         w = new Wire { ApiStatus = new List<int> { 401 }, TokenOk = 1 };
         client = GrantClient(w);
         var failed = client.Direct(probe);
@@ -2966,7 +2877,7 @@ public class SecretsFeatureTest
         var leaks = surfaces.Count(text => new[] { ClientId, ClientSecret, basic }.Any(text.Contains));
         Assert.True(0 == leaks, "a client credential was carried out: " + string.Join(" | ", surfaces));
 
-        Console.WriteLine("secrets: client credentials grant refreshed " + refreshed + " token(s), renewed " +
+        Console.WriteLine("secrets: client credentials grant bought " + bought + " token(s), renewed " +
             refusal + " on a refusal and " + expiry + " on expiry, refused " + getonly +
             " under GET-only, " + leaks + " leak(s)");
     }
@@ -2974,18 +2885,18 @@ public class SecretsFeatureTest
     // --- auth off -------------------------------------------------------
     //
     // Off by the config where it declares no auth, else by
-    // `auth.active: false`: either way the feature places no credential, refreshes
+    // `auth.active: false`: either way the feature places no credential, buys
     // no token and retries nothing.
 
     [Fact]
-    public void AuthOffPlacesNoCredentialAndRefreshesNoToken()
+    public void AuthOffPlacesNoCredentialAndBuysNoToken()
     {
         var declared = DeclaresAuth();
         var secrets = new[] { "OFFKEY01", "OFFKEY02", "OFFREFRESH01", "ACCESS01" };
         bool Carries(WireCall call) =>
             call.HasAuth || secrets.Any(s => call.Values.Contains(s) || call.Url.Contains(s));
         var sent = new List<WireCall>();
-        var refreshed = 0;
+        var bought = 0;
         var unnamed = 0;
 
         // An unnamed exchange names its secret as with auth on, by the scheme's
@@ -3038,12 +2949,12 @@ public class SecretsFeatureTest
                 client.Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
 
                 Assert.True(1 == w.Api().Count, what + ": a request was retried with auth off");
-                Assert.True(0 == w.Token().Count, what + ": a token was refreshed with auth off");
+                Assert.True(0 == w.Token().Count, what + ": a token was bought with auth off");
                 Assert.False(Carries(w.Api()[0]), what + ": a credential was sent with auth off: " + w.Report());
                 Assert.Equal("", SecretsOf(client)!.Credential());
 
                 sent.AddRange(w.Api());
-                refreshed += w.Token().Count;
+                bought += w.Token().Count;
                 if (what.StartsWith("an unnamed", StringComparison.Ordinal))
                 {
                     unnamed++;
@@ -3060,14 +2971,14 @@ public class SecretsFeatureTest
 
         Console.WriteLine("secrets: auth off by " + (declared ? "option" : "config") + ": " +
             sent.Count + " request(s), " + sent.Count(Carries) + " credential(s), " +
-            refreshed + " token(s)");
+            bought + " token(s)");
         Console.WriteLine("secrets: auth off with an unnamed exchange: " + unnamed + " client(s) built");
     }
 
     // With the feature active the auth step leaves no mark, since the
     // credential is placed later, at the transport: a refusal reads as the
     // server sent it.
-    [CallingFact]
+    [Fact]
     public void ARefusalReadsBareWithTheFeatureActive()
     {
         if (SkippedWithoutAuth()) return;
@@ -3100,7 +3011,7 @@ public class SecretsFeatureTest
         fopts["name"] = "refresh_token";
         fopts["exchange"] = new Dictionary<string, object?> { ["active"] = true };
         Refused(w, exchange);
-        Assert.True(2 == w.Token().Count, "expected the first refresh and one on the refusal");
+        Assert.True(2 == w.Token().Count, "expected the first purchase and one on the refusal");
         Assert.True(2 == w.Api().Count, "expected the request to be retried once");
         CredentialIs(w.Api()[1].Auth, "ACCESS02");
         seen[1]++;
@@ -3111,7 +3022,7 @@ public class SecretsFeatureTest
         seen[2]++;
 
         Console.WriteLine("secrets: 401 bare with a resolved credential: " + seen[0] +
-            ", after a refresh: " + seen[1] + ", with none: " + seen[2]);
+            ", after a purchase: " + seen[1] + ", with none: " + seen[2]);
     }
 
 
@@ -3208,7 +3119,7 @@ public class SecretsFeatureTest
 
     // The options of a client: the key as its option with the feature off, or the
     // feature on with a chain that resolves nothing, the key, or a refresh token
-    // that gets one.
+    // that buys one.
     private static Dictionary<string, object?> Chained(string state)
     {
         var opts = "option" == state ? Cred("HELDKEY01", "PASS01") : new Dictionary<string, object?>();
@@ -3231,7 +3142,7 @@ public class SecretsFeatureTest
     }
 
     [Fact]
-    public void WhatACallPassesItselfGoesOutAsPassedAndItsRefusalRefreshesNothing()
+    public void WhatACallPassesItselfGoesOutAsPassedAndItsRefusalBuysNothing()
     {
         if (SkippedWithoutAuth()) return;
 
@@ -3264,7 +3175,7 @@ public class SecretsFeatureTest
                 }
 
                 var which = state + ": ";
-                Assert.True(0 == w.Token().Count, which + "a token was refreshed");
+                Assert.True(0 == w.Token().Count, which + "a token was bought");
                 Assert.True((argued ? 3 : 2) == w.Api().Count, which + "a refusal was retried: " + w.Report());
                 own += w.Api().Count;
                 foreach (var call in w.Api())
@@ -3309,18 +3220,18 @@ public class SecretsFeatureTest
                     var client = SecretsClient(w, opts);
                     Operate(client, Owned, match);
 
-                    var refreshed = on && "token" == state;
+                    var bought = on && "token" == state;
                     var held = on && "empty" != state;
                     var which = (on ? "" : "auth off, ") + state + ": ";
-                    Assert.True((refreshed ? 2 : 0) == w.Token().Count, which + w.Report());
-                    Assert.True((refreshed ? 2 : 1) == w.Api().Count, which + w.Report());
+                    Assert.True((bought ? 2 : 0) == w.Token().Count, which + w.Report());
+                    Assert.True((bought ? 2 : 1) == w.Api().Count, which + w.Report());
                     for (var i = 0; i < w.Api().Count; i++)
                     {
                         var call = w.Api()[i];
                         var value = Carried(call, Owned) ?? "";
                         if (held)
                         {
-                            CredentialIs(value, refreshed ? "ACCESS0" + (1 + i) : "HELDKEY01",
+                            CredentialIs(value, bought ? "ACCESS0" + (1 + i) : "HELDKEY01",
                                 "option" == state ? "PASS01" : "");
                             replaced++;
                         }
@@ -3410,9 +3321,9 @@ public class SecretsFeatureTest
         return opts;
     }
 
-    // The kinds of scheme that send a key as given, and those that refresh a token.
+    // The kinds of scheme that send a key as given, and those that buy a token.
     private static readonly string[] RawKinds = { "apikey", "bearer" };
-    private static readonly string[] Refreshing = { "client", "refresh" };
+    private static readonly string[] Buying = { "client", "refresh" };
 
     // A field of a form-encoded body.
     private static string? FormField(string body, string field) =>
@@ -3441,7 +3352,7 @@ public class SecretsFeatureTest
         ABasicSetAsksTheChainForItsUserAndItsPasswordByTheirIds(seen);
         TheSignerAsksTheChainForItsKeyByEachRecordsId(seen);
         WhatTheCallerSetsGoesOutBesideASetTheChainResolvesInPartAndNotBesideAnother(seen);
-        AClientSchemeSpendsTheCallersTokenFirstThenRefreshesWithItsDeclaredExchange(seen);
+        AClientSchemeSpendsTheCallersTokenFirstThenBuysWithItsDeclaredExchange(seen);
         ARefreshSchemeAsksTheChainForItsRefreshTokenByThatRecordsId(seen);
         EachValueGivenInCodeReachesItsOwnSchemeWhereTwoRecordsMeetAsEnvironmentNames(seen);
         EachClientSchemeAsksForItsTokenWithTheScopeItsOwnExchangeDeclares(seen);
@@ -3628,8 +3539,8 @@ public class SecretsFeatureTest
         try
         {
             var chained = SignedBy(new Dictionary<string, object?> { ["feature"] = SecretsOpts(null) });
-            // With the exchange on, the set has no scheme to place a refreshed
-            // token: it refreshes none, and its request goes out signed as before.
+            // With the exchange on, the set has no scheme to place a bought
+            // token: it buys none, and its request goes out signed as before.
             var exchanging = HoldingIds((slots[0], "SIGNID01"), (slots[1], "SIGNSECRET01"));
             exchanging["refresh"] = "REFRESH01";
             exchanging["feature"] = new Dictionary<string, object?>
@@ -3735,7 +3646,7 @@ public class SecretsFeatureTest
     private static string TokenPathOf(Dictionary<string, object?> exchange) =>
         exchange.GetValueOrDefault("url") is string url ? new Uri(url).AbsolutePath.TrimStart('/') : "auth/token";
 
-    private static void AClientSchemeSpendsTheCallersTokenFirstThenRefreshesWithItsDeclaredExchange(SetsSeen seen)
+    private static void AClientSchemeSpendsTheCallersTokenFirstThenBuysWithItsDeclaredExchange(SetsSeen seen)
     {
         var set = Sets.FirstOrDefault(s => SchemesOf(s) is { Count: 1 } one && "client" == KindOf(one[0]) &&
             one[0].GetValueOrDefault("exchange") is Dictionary<string, object?>);
@@ -3767,15 +3678,15 @@ public class SecretsFeatureTest
         Assert.True(2 == api.Count, "expected the refused request and its retry: " + w.Report());
         Assert.Equal(Formed(scheme, "CALLER01"), Carried(api[0], scheme));
         Assert.Equal(Formed(scheme, "ACCESS01"), Carried(api[1], scheme));
-        var refreshed = w.Token();
-        Assert.True(1 == refreshed.Count, "expected one refresh, on the refusal: " + w.Report());
+        var bought = w.Token();
+        Assert.True(1 == bought.Count, "expected one purchase, on the refusal: " + w.Report());
         if (exchange.GetValueOrDefault("url") is string url)
         {
-            Assert.Equal(url, refreshed[0].Url);
+            Assert.Equal(url, bought[0].Url);
         }
-        Assert.StartsWith("grant_type=client_credentials", refreshed[0].Body);
+        Assert.StartsWith("grant_type=client_credentials", bought[0].Body);
         Assert.Equal("Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("CLIENT01:SECRET01")),
-            refreshed[0].Authorization);
+            bought[0].Authorization);
         seen.First++;
     }
 
@@ -3793,7 +3704,7 @@ public class SecretsFeatureTest
         var field = exchange.GetValueOrDefault("request") as string ?? "refresh_token";
         var refreshname = EnvOf(SlotOf(scheme, "refresh")!);
         var tokenname = EnvOf(SlotOf(scheme, "token")!);
-        string Refreshed(Wire w)
+        string Bought(Wire w)
         {
             var opts = HoldingIds((SlotOf(scheme, "token"), "CALLER01"));
             opts["base"] = "http://grant.test/api";
@@ -3804,7 +3715,7 @@ public class SecretsFeatureTest
             });
             var res = SecretsClient(w, opts, false).Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
             Assert.True(Equals(res["ok"], true), ErrMessage(res));
-            Assert.True(1 == w.Token().Count, "expected one refresh, on the refusal: " + w.Report());
+            Assert.True(1 == w.Token().Count, "expected one purchase, on the refusal: " + w.Report());
             var body = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(w.Token()[0].Body);
             return null != body && body.TryGetValue(field, out var value) ? value.GetString() ?? "" : "";
         }
@@ -3814,7 +3725,7 @@ public class SecretsFeatureTest
         try
         {
             var w = new Wire { ApiStatus = new List<int> { 401, 200 }, TokenPath = TokenPathOf(exchange) };
-            Assert.Equal("CHAINREFRESH01", Refreshed(w));
+            Assert.Equal("CHAINREFRESH01", Bought(w));
             var api = w.Api();
             Assert.True(2 == api.Count, "expected the refused request and its retry: " + w.Report());
             Assert.Equal(Formed(scheme, "CALLER01"), Carried(api[0], scheme));
@@ -3825,7 +3736,7 @@ public class SecretsFeatureTest
             // asked for it, the exchange still finds it.
             Environment.SetEnvironmentVariable(refreshname, null);
             Environment.SetEnvironmentVariable(tokenname, "OLDREFRESH01");
-            Assert.Equal("OLDREFRESH01", Refreshed(new Wire
+            Assert.Equal("OLDREFRESH01", Bought(new Wire
             {
                 ApiStatus = new List<int> { 401, 200 }, TokenPath = TokenPathOf(exchange),
             }));
@@ -3902,10 +3813,10 @@ public class SecretsFeatureTest
             var res = SecretsClient(w, opts, false).Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
 
             Assert.True(Equals(res["ok"], true), NameOf(set) + ": " + ErrMessage(res));
-            var refreshed = w.Token();
-            Assert.True(1 == refreshed.Count, NameOf(set) + ": expected one refresh: " + w.Report());
-            Assert.True(exchange["scope"] as string == FormField(refreshed[0].Body, "scope"),
-                NameOf(set) + ": " + refreshed[0].Body);
+            var bought = w.Token();
+            Assert.True(1 == bought.Count, NameOf(set) + ": expected one purchase: " + w.Report());
+            Assert.True(exchange["scope"] as string == FormField(bought[0].Body, "scope"),
+                NameOf(set) + ": " + bought[0].Body);
             seen.Scope++;
         }
     }
@@ -3913,29 +3824,29 @@ public class SecretsFeatureTest
     private static void ASetTheChainResolvesInPartIsAskedAgainOnTheNextRequest(SetsSeen seen)
     {
         var sets = Sets.Where(s => 2 == SchemesOf(s).Count &&
-            SchemesOf(s).Any(x => Refreshing.Contains(KindOf(x)) &&
+            SchemesOf(s).Any(x => Buying.Contains(KindOf(x)) &&
                 x.GetValueOrDefault("exchange") is Dictionary<string, object?>) &&
             SchemesOf(s).Any(x => RawKinds.Contains(KindOf(x)))).ToList();
         if (0 == sets.Count)
         {
-            SetSkip("no set of this SDK sends a key beside a scheme that refreshes its token");
+            SetSkip("no set of this SDK sends a key beside a scheme that buys its token");
             return;
         }
         foreach (var set in sets)
         {
-            var refresher = SchemesOf(set).First(x => Refreshing.Contains(KindOf(x)));
+            var buyer = SchemesOf(set).First(x => Buying.Contains(KindOf(x)));
             var key = SchemesOf(set).First(x => RawKinds.Contains(KindOf(x)));
             var keyenv = EnvOf(TestRunner.SlotIds(key)[0]);
-            var opts = "client" == KindOf(refresher)
-                ? HoldingIds((SlotOf(refresher, "id"), "CLIENT01"), (SlotOf(refresher, "secret"), "SECRET01"))
-                : HoldingIds((SlotOf(refresher, "refresh"), "REFRESH01"));
+            var opts = "client" == KindOf(buyer)
+                ? HoldingIds((SlotOf(buyer, "id"), "CLIENT01"), (SlotOf(buyer, "secret"), "SECRET01"))
+                : HoldingIds((SlotOf(buyer, "refresh"), "REFRESH01"));
             opts["base"] = "http://grant.test/api";
             opts["auth"] = new Dictionary<string, object?> { ["scheme"] = NameOf(set) };
             opts["feature"] = SecretsOpts(new Dictionary<string, object?>
             {
                 ["exchange"] = new Dictionary<string, object?> { ["active"] = true },
             });
-            var w = new Wire { TokenPath = TokenPathOf((Dictionary<string, object?>)refresher["exchange"]!) };
+            var w = new Wire { TokenPath = TokenPathOf((Dictionary<string, object?>)buyer["exchange"]!) };
             Environment.SetEnvironmentVariable(keyenv, null);
             try
             {
@@ -3951,7 +3862,7 @@ public class SecretsFeatureTest
                 Assert.True(null == Carried(api[0], key), NameOf(set) + ": " + w.Report());
                 Assert.True(Formed(key, "LATEKEY01") == Carried(api[1], key),
                     NameOf(set) + ": the second request: " + w.Report());
-                Assert.True(Formed(refresher, "ACCESS01") == Carried(api[1], refresher), NameOf(set) + ": " + w.Report());
+                Assert.True(Formed(buyer, "ACCESS01") == Carried(api[1], buyer), NameOf(set) + ": " + w.Report());
                 seen.Again++;
             }
             finally

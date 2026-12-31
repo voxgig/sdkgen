@@ -124,10 +124,10 @@ end
               {where, name, prefix} = placement(ctx, scheme, lone)
 
               case credential(ctx, scheme) do
-                # A token is refreshed by the secrets feature where the caller holds none.
+                # A token is bought by the secrets feature where the caller holds none.
                 "" ->
-                  refreshed = if S.getprop(scheme, "feature") == "secrets", do: "secrets"
-                  {true, signed, sends, lacking ++ [scheme], feature || refreshed}
+                  bought = if S.getprop(scheme, "feature") == "secrets", do: "secrets"
+                  {true, signed, sends, lacking ++ [scheme], feature || bought}
 
                 # A raw credential (empty prefix, e.g. an apiKey scheme) goes in
                 # as-is; only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.

@@ -123,23 +123,6 @@ static bool point_has(Context* ctx, voxgig_value* reqselector, voxgig_value* sel
   return false;
 }
 
-// Whether the call gives what another point asks for beyond all this one does.
-static bool point_outdone(Context* ctx, voxgig_value* reqselector, voxgig_value* point) {
-  voxgig_value* others = getpath2(point, "select", "unless");
-  if (!voxgig_is_list(others)) return false;
-  voxgig_list* ol = voxgig_as_list(others);
-  for (size_t i = 0; i < ol->len; i++) {
-    voxgig_list* names = voxgig_as_list(ol->items[i]);
-    size_t held = 0;
-    while (held < names->len && point_has(ctx, reqselector, voxgig_new_undef(), point,
-                                          voxgig_as_string(names->items[held]))) {
-      held++;
-    }
-    if (held == names->len) return true;
-  }
-  return false;
-}
-
 // How many of a point's path parameters the call's own argument names, under
 // the parameter's name or the point's alias for it.
 static int64_t point_named(voxgig_value* reqselector, voxgig_value* point) {
@@ -273,7 +256,7 @@ static voxgig_value* select_point(Context* ctx, PNError** err) {
         if (!v_eq(req_action, select_action)) found = false;
       }
 
-      if (found && !point_outdone(ctx, reqselector, cand)) {
+      if (found) {
         int64_t score = point_named(reqselector, cand);
         if (best < score) {
           point = cand;

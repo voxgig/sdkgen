@@ -118,8 +118,8 @@ func NewProjectNameSDK(options map[string]any) (*ProjectNameSDK, error) {
 		}
 	}
 
-	// The check of a request to another origin sits on the base transport,
-	// then signers, wherever they sit in the order, then the rest.
+	// A signer wraps the base transport wherever it sits in the order: it
+	// inits after the last base feature and before every wrapping one.
 	role := func(f Feature) any {
 		return vs.GetPath(config, []any{"feature", f.GetName(), "transport"})
 	}
@@ -137,11 +137,8 @@ func NewProjectNameSDK(options map[string]any) (*ProjectNameSDK, error) {
 			at = i + 1
 		}
 	}
-	for _, f := range rest[:at] {
-		sdk.utility.FeatureInit(sdk.rootctx, f)
-	}
-	sdk.utility.Fetcher = sdk.utility.BareGuard(sdk.utility.Fetcher)
-	for _, f := range append(append([]Feature{}, signers...), rest[at:]...) {
+	ordered := append(append(append([]Feature{}, rest[:at]...), signers...), rest[at:]...)
+	for _, f := range ordered {
 		sdk.utility.FeatureInit(sdk.rootctx, f)
 	}
 

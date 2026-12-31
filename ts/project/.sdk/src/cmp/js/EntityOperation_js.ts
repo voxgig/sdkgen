@@ -2,13 +2,11 @@
 import {
   cmp, camelify,
   Content, Fragment,
-  entityClassName, entityCollection, opTypeName,
+  entityClassName, entityCollection,
 } from '@voxgig/sdkgen'
 
 
 import { jsonify } from '@voxgig/struct'
-
-import { jsRequestTypes } from './Language_js'
 
 import { formatJSONSrc, formatJson } from './utility_js'
 
@@ -34,8 +32,6 @@ const EntityOperation = cmp(function Operation(props: any) {
       ...entrep,
       SdkName: model.const.Name,
       EntityName: entity.Name,
-      [opTypeName('EntityName', opname)]: jsRequestTypes(entity, opname, entityCollection(model))
-        .join(`|import('../${model.const.Name}Types').`),
       entityname: entity.name,
       EntyClass: entityClassName(entity, entityCollection(model)),
       "['POINTS']": formatJson(entop.points, { margin: 6 }).trim(),

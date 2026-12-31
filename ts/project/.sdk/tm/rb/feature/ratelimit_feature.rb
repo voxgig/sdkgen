@@ -8,7 +8,6 @@
 # injectable so the accounting can be tested deterministically.
 
 require_relative 'base_feature'
-require_relative '../utility/origin'
 
 class ProjectNameRatelimitFeature < ProjectNameBaseFeature
   def initialize
@@ -39,11 +38,8 @@ class ProjectNameRatelimitFeature < ProjectNameBaseFeature
     utility = ctx.utility
     inner = utility.fetcher
 
-    # A request to another origin is not the API's to pace.
     utility.fetcher = ->(fctx, fullurl, fetchdef) {
-      if ProjectNameUtilities.bare_of(fctx, fullurl, fetchdef).nil? && feature.acquire(fctx, fetchdef)
-        next nil, feature._aborted(fctx)
-      end
+      next nil, feature._aborted(fctx) if feature.acquire(fctx, fetchdef)
       inner.call(fctx, fullurl, fetchdef)
     }
   end

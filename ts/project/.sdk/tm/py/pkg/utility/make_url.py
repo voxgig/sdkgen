@@ -4,9 +4,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 import re
 
-from projectname_sdk.core.binary_source import deep_pairs
 from projectname_sdk.utility.param import query_arg, through_handle
-from projectname_sdk.utility.plain import is_flat, own_text, plain, simple_items, wire_text
+from projectname_sdk.utility.plain import is_flat, plain, simple_items, wire_text
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 if TYPE_CHECKING:
@@ -60,8 +59,8 @@ def make_url_util(ctx: ProjectNameContext) -> tuple[str, Exception | None]:
             sent = simple_items(val)
             if 0 < len(sent) and isinstance(key, str):
                 text = ",".join(map(escaped, sent))
-                # A whole . or .. in the route is a dot segment, which moves the request to another one.
-                if text in (".", "..") and "{" + key + "}" in url:
+                # A whole . or .. is a dot segment, which moves the request to another route.
+                if text in (".", ".."):
                     return "", ctx.make_error("url_param_invalid",
                         "URL path parameter " + key + " cannot be \"" + text + "\".")
                 url = url.replace("{" + key + "}", text)
@@ -115,32 +114,20 @@ def escaped(val: Any) -> str:
 
 
 # A query value as its parameter's style and explode send it, where OpenAPI's
-# default is form and exploded. An empty list or map sends nothing.
+# default is form and exploded. An empty list or map sends nothing. A list in a
+# deepObject's map goes out as its items, unless one of them is a list or a map.
 def _query_pairs(ctx: ProjectNameContext, key: str, val: Any) -> list[str]:
     if not vs.islist(val) and not vs.ismap(val):
         return [escaped(key) + "=" + escaped(val)]
-    # A name that a followed link repeats goes out as the link has it.
-    arg = {} if getattr(ctx.spec, "followed", False) else query_arg(ctx.point, key)
+    arg = query_arg(ctx.point, key)
     style_val = arg.get("style")
     style = style_val if isinstance(style_val, str) else "form"
     explode = arg.get("explode") if isinstance(arg.get("explode"), bool) else "form" == style
     entries = vs.items(val) or []
-    if "deepObject" == style:
-        return _deep_query(key, val) if vs.islist(val) else \
-            [pair for k, v in entries for pair in _deep_held(key + "[" + k + "]", v)]
+    if vs.ismap(val) and "deepObject" == style:
+        held = [(k, simple_items(v) if is_flat(v) else [v]) for k, v in entries]
+        return [escaped(key + "[" + k + "]") + "=" + "%2C".join(map(escaped, items)) for k, items in held if items]
     if explode:
         return [escaped(key if vs.islist(val) else k) + "=" + escaped(v) for k, v in entries]
     parts = [p for k, v in entries for p in ([escaped(v)] if vs.islist(val) else [escaped(k), escaped(v)])]
     return [escaped(key) + "=" + _QUERY_DELIMITER.get(style, ",").join(parts)] if parts else []
-
-
-def _deep_query(name: str, val: Any) -> list[str]:
-    return [escaped(key) + "=" + escaped(item) for key, item in deep_pairs(name, val, own_text)]
-
-
-# What a name of a deepObject's map holds: a list of plain values is one text, with commas.
-def _deep_held(name: str, val: Any) -> list[str]:
-    if not is_flat(val):
-        return _deep_query(name, "" if val is None else val)
-    sent = simple_items(val)
-    return [escaped(name) + "=" + "%2C".join(map(escaped, sent))] if sent else []

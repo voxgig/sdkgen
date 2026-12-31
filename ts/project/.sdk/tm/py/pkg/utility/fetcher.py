@@ -21,9 +21,6 @@ from urllib.request import getproxies_environment, proxy_bypass_environment  # t
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.utility.media import TextJson, json_text
 from projectname_sdk.utility.option import OPTION, feature_option, option
-from projectname_sdk.utility.origin import (
-    api_origin, bare_checked, is_bare, mark_bare, origin_of, trust_holds,
-)
 from projectname_sdk.utility.plain import header_text, json_body
 from projectname_sdk.core.binary_source import join_pieces, read_once
 from projectname_sdk.core.control import signal_set
@@ -71,6 +68,16 @@ def _is_credential(ctx: Any, name: Any, value: Any) -> bool:
         value = value.decode("latin-1")
     secret = getattr(getattr(ctx, "utility", None), "clean_secret", None)
     return callable(secret) and secret(ctx, name, value) is True
+
+
+# Scheme, host and port; a URL that names no port is on its scheme's own.
+def _origin_of(url: Any) -> Any:
+    try:
+        parts = urlsplit(url)
+        return (parts.scheme, parts.hostname,
+                parts.port or {"http": 80, "https": 443}.get(parts.scheme))
+    except ValueError:
+        return url
 
 
 # Idle connections, keyed by scheme, host, port and proxy. An
@@ -687,15 +694,14 @@ def _getonly_refusal(fullurl: str, method: Any) -> ProjectNameError | None:
 
 
 # The request headers as sent, with the project's agent unless the caller
-# named one or the request is bare; the agent is recorded in the fetch
-# definition too.
+# named one; the agent is recorded in the fetch definition too.
 def _request_headers(fetchdef: dict[str, Any]) -> dict[str, Any]:
     headers = fetchdef.get("headers", {})
     out: dict[str, Any] = {}
     for k, v in headers.items():
         if v is not None:
             out[k] = v if isinstance(v, (str, bytes)) else header_text(k, v)
-    if not is_bare(fetchdef) and not any(k.lower() == "user-agent" for k in out):
+    if not any(k.lower() == "user-agent" for k in out):
         out["User-Agent"] = _DEFAULT_USER_AGENT
         headers["user-agent"] = _DEFAULT_USER_AGENT
     return out
@@ -737,13 +743,11 @@ def _read_events(body: Any, bound: int) -> bytes:
 
 
 # The standard library's transport: pooled keep-alive connections, no
-# cookie store, and redirects followed by hand. A credential goes on only
-# between the API's own origins, and a body is not sent on to another
-# origin: the 3xx is the answer. fetchdef["redirect"] == "manual" answers
-# with the 3xx itself. `first` is where the chain began, if not here.
+# cookie store, and redirects followed by hand. Another origin is sent no
+# credential, and a body is not sent on to it: the 3xx is the answer.
+# fetchdef["redirect"] == "manual" answers with the 3xx itself.
 def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
-                        ctx: ProjectNameContext | None = None,
-                        first: str | None = None) -> tuple[dict[str, Any] | None, Any]:
+                        ctx: ProjectNameContext | None = None) -> tuple[dict[str, Any] | None, Any]:
     method = str(fetchdef.get("method", "GET") or "GET").upper()
     refused = _getonly_refusal(fullurl, method)
     if refused is not None:
@@ -781,8 +785,7 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
     left = False
     try:
         while True:
-            trust = (pin, ca) if (pin is not None or ca != "") and url.lower().startswith("https:") and \
-                trust_holds(ctx, url, first or fullurl, fetchdef) else None
+            trust = (pin, ca) if (pin is not None or ca != "") and url.lower().startswith("https:") else None
             proxy = _proxy_for(url, fetchdef, trust is None)
             resp, raw = _exchange(method, url, data, headers, proxy, timeout, trust, unread, bound,
                                   until)
@@ -791,9 +794,7 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
             if not follow or resp.status not in _REDIRECT_STATUS or not location:
                 break
             nxt = urljoin(url, location.strip()).split("#", 1)[0]
-            crosses = origin_of(nxt) != origin_of(url)
-            # A credential crosses origins only between two of the API's own.
-            leaves = crosses and not (api_origin(ctx, url) and api_origin(ctx, nxt))
+            crosses = _origin_of(nxt) != _origin_of(url)
             if crosses and data is not None and resp.status in (307, 308):
                 break
             if isinstance(raw, _StreamBody):
@@ -801,18 +802,16 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
             if hops >= _REDIRECT_MAX:
                 return None, "Exceeded %d redirects." % _REDIRECT_MAX
             method, data, headers = _redirected(method, resp.status, data, headers)
-            if leaves:
+            if crosses:
                 headers = {k: v for k, v in headers.items()
                            if not _is_credential(ctx, k, v)}
             refused = _getonly_refusal(nxt, method)
             if refused is not None:
                 return None, refused
             # A signature covers one request, so a hop is signed afresh while
-            # the chain stays on the API's origins; once it has left them, no
-            # hop is signed, and a bare request never is.
-            left = left or leaves
-            signer = None if is_bare(fetchdef) else \
-                getattr(getattr(ctx, "client", None), "_signer", None)
+            # the chain is on its first origin; once it has left, no hop is signed.
+            left = left or crosses
+            signer = getattr(getattr(ctx, "client", None), "_signer", None)
             if not left and signer is not None:
                 signed, refused = signer(ctx, nxt, dict(
                     fetchdef, method=method, headers=headers, body=data))
@@ -841,12 +840,11 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
             "statusText": resp.reason or "OK",
             "headers": resp_headers,
             "body": raw,
-            "url": url,
         }, None
 
     # Bytes that are not text still reach the unreadable-body error.
     body = raw.decode("utf-8", errors="replace")
-    return dict(_response(resp.status, resp.reason, resp_headers, body), url=url), None
+    return _response(resp.status, resp.reason, resp_headers, body), None
 
 
 # A transfer, or a request whose body was built from a binary source.
@@ -892,7 +890,7 @@ def _follow_redirects(ctx: ProjectNameContext, fetch: Callable[[str, dict[str, A
 
         final = res.get("url")
         if res.get("redirected") is True or \
-                (isinstance(final, str) and "" != final and origin_of(final) != origin_of(url)):
+                (isinstance(final, str) and "" != final and _origin_of(final) != _origin_of(url)):
             return refuse("the transport followed a redirect itself")
 
         filed = transfer_of(ctx, fdef) is None and _carries_file(ctx) and status in _FILE_REDIRECT
@@ -914,9 +912,7 @@ def _follow_redirects(ctx: ProjectNameContext, fetch: Callable[[str, dict[str, A
         method = str(fdef.get("method") or "GET").upper()
         toget = method not in ("HEAD", "GET") if 303 == status else \
             "POST" == method and status not in (307, 308)
-        cross = origin_of(nxt) != origin_of(url)
-        # A credential crosses origins only between two of the API's own.
-        leaves = cross and not (api_origin(ctx, url) and api_origin(ctx, nxt))
+        cross = _origin_of(nxt) != _origin_of(url)
         body = None if toget else fdef.get("body")
 
         if toget and 303 != status and _carries_file(ctx):
@@ -942,7 +938,7 @@ def _follow_redirects(ctx: ProjectNameContext, fetch: Callable[[str, dict[str, A
         headers: dict[str, Any] = {}
         for name, value in (fdef.get("headers") or {}).items():
             dropped = (toget and str(name).lower().startswith("content-")) or \
-                (leaves and _is_credential(ctx, name, value))
+                (cross and _is_credential(ctx, name, value))
             if not dropped:
                 headers[name] = value
         nextdef = dict(fdef, method="GET" if toget else method, headers=headers)
@@ -957,11 +953,9 @@ def _follow_redirects(ctx: ProjectNameContext, fetch: Callable[[str, dict[str, A
             cancel_body(res)
             return None, refused
 
-        # As the platform loop: a hop is signed afresh while the chain stays
-        # on the API's origins, and a bare request's never.
-        left = left or leaves
-        signer = None if is_bare(fdef) else \
-            getattr(getattr(ctx, "client", None), "_signer", None)
+        # As the platform loop: a hop is signed afresh while the chain is on its first origin.
+        left = left or cross
+        signer = getattr(getattr(ctx, "client", None), "_signer", None)
         if not left and signer is not None:
             signed, refused = signer(ctx, nxt, nextdef)
             if refused is not None:
@@ -977,11 +971,6 @@ def _follow_redirects(ctx: ProjectNameContext, fetch: Callable[[str, dict[str, A
 
 def fetcher_util(ctx: ProjectNameContext, fullurl: str,
                  fetchdef: dict[str, Any]) -> tuple[dict[str, Any] | None, Any]:
-    checked, changed = bare_checked(ctx, fullurl, fetchdef)
-    if checked is None:
-        return None, changed
-    fetchdef = checked
-
     if signal_set(getattr(getattr(ctx, "ctrl", None), "signal", None)):
         return None, ctx.make_error("request_aborted", "request: aborted by the caller's signal")
 
@@ -999,7 +988,7 @@ def fetcher_util(ctx: ProjectNameContext, fullurl: str,
 
     def fetch(target: str, fdef: dict[str, Any]) -> Any:
         if sys_fetch is None:
-            return _default_http_fetch(target, fdef, ctx, fullurl)
+            return _default_http_fetch(target, fdef, ctx)
         if callable(sys_fetch):
             sending = _SENDING.set(ctx)
             try:
@@ -1022,50 +1011,3 @@ def fetcher_util(ctx: ProjectNameContext, fullurl: str,
         out: tuple[dict[str, Any] | None, Any] = send(fetchdef)
         return out
     return watch_signal(fetchdef.get("signal"), *timed_transfer(ctx, fetchdef, send))
-
-
-# The one way to send a request to another origin: bare, with the headers
-# given and nothing of the client's. A credential among them is the link's
-# own, sent as stated and masked from then on.
-def bare_request(ctx: ProjectNameContext, url: str,
-                 spec: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, Any]:
-    spec = spec if isinstance(spec, dict) else {}
-    headers: dict[str, str] = {}
-    for name, value in (spec.get("headers") or {}).items():
-        value = str(value)
-        headers[str(name).lower()] = value
-        if _is_credential(ctx, name, value):
-            _stated(ctx, value)
-    fetchdef: dict[str, Any] = {
-        "method": str(spec.get("method") or "GET").upper(),
-        "headers": headers,
-        "credentials": "omit",
-    }
-    for key in ("body", "signal", "transfer"):
-        if spec.get(key) is not None:
-            fetchdef[key] = spec[key]
-    record = mark_bare(url, fetchdef)["bare"]
-    calls = ctx.out.get("bare")
-    if not isinstance(calls, list):
-        calls = ctx.out["bare"] = []
-    calls.append(record)
-    try:
-        out: tuple[dict[str, Any] | None, Any] = ctx.utility.fetcher(ctx, url, fetchdef)
-        return out
-    finally:
-        if record in calls:
-            calls.remove(record)
-
-
-_SCHEME_TOKEN = re.compile(r"^[A-Za-z][\w.+-]*\s+(\S+)$", re.ASCII)
-
-
-# The whole value, and the token after a scheme word.
-def _stated(ctx: Any, value: str) -> None:
-    add = getattr(getattr(ctx, "utility", None), "clean_add", None)
-    if not callable(add):
-        return
-    add(ctx, value)
-    found = _SCHEME_TOKEN.match(value.strip())
-    if found is not None:
-        add(ctx, found.group(1))

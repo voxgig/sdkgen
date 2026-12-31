@@ -127,26 +127,25 @@ char* transfer_resolve_location(const char* base, const char* location) {
   return NULL == base || NULL == location ? NULL : resolve_location(base, location);
 }
 
-// What another origin is not sent: a secret, by its name or by its value.
+static int same_origin(const char* a, const char* b) {
+  const char* as = strstr(a, "://");
+  const char* bs = strstr(b, "://");
+  if (NULL == as || NULL == bs) return 0;
+  size_t alen = (size_t)(as - a) + 3 + strcspn(as + 3, "/?#");
+  size_t blen = (size_t)(bs - b) + 3 + strcspn(bs + 3, "/?#");
+  if (alen != blen) return 0;
+  for (size_t i = 0; i < alen; i++) {
+    if (ascii_lower((unsigned char)a[i]) != ascii_lower((unsigned char)b[i])) return 0;
+  }
+  return 1;
+}
+
+// What another origin is not sent: the names every client drops, and
+// whatever the SDK holds as a secret, by its name or by its value.
 static int is_credential(Context* ctx, const char* name, voxgig_value* value) {
   return same_text(name, "authorization") || same_text(name, "cookie") ||
     same_text(name, "proxy-authorization") ||
-    clean_secret_util(ctx, name, voxgig_is_string(value) ? voxgig_as_string(value)
-      : v_text(header_text(name, value)));
-}
-
-// A credential crosses origins only between two of the API's own.
-static bool leaves_api(Context* ctx, const char* url, const char* next) {
-  return !(api_origin(ctx, url, NULL) && api_origin(ctx, next, NULL));
-}
-
-// An answer after a hop names the URL that gave it, where the fetch did not.
-static voxgig_value* answered(voxgig_value* res, const char* url) {
-  const char* named = get_str(res, "url");
-  if (!voxgig_is_map(res) || (NULL != named && '\0' != named[0])) return res;
-  voxgig_value* out = map_copied(res);
-  setp(out, "url", v_str(url));
-  return out;
+    clean_secret_util(ctx, name, voxgig_is_string(value) ? voxgig_as_string(value) : NULL);
 }
 
 static bool content_header(const char* name) {
@@ -164,9 +163,9 @@ static bool has_body(voxgig_value* def) {
 
 // The next hop's request: the method a 303, or a 301 or 302 to a POST, turns
 // into GET, without the content headers then, and without the credentials on
-// an origin that is not the API's.
+// another origin.
 static voxgig_value* hop_def(Context* ctx, voxgig_value* def, const char* method, bool toget,
-                             bool leaves, voxgig_value* body) {
+                             bool cross, voxgig_value* body) {
   voxgig_value* next = voxgig_new_map();
   voxgig_map* dm = voxgig_as_map(def);
   for (size_t i = 0; i < dm->len; i++) {
@@ -183,7 +182,7 @@ static voxgig_value* hop_def(Context* ctx, voxgig_value* def, const char* method
     for (size_t i = 0; i < hm->len; i++) {
       const char* name = hm->entries[i].key;
       bool dropped = (toget && content_header(name)) ||
-        (leaves && is_credential(ctx, name, hm->entries[i].value));
+        (cross && is_credential(ctx, name, hm->entries[i].value));
       if (!dropped) setp(kept, name, hm->entries[i].value);
     }
   }
@@ -220,8 +219,7 @@ static Hop next_hop(Context* ctx, const char* url, voxgig_value* def, voxgig_val
   bool redirected = false;
   get_bool(res, "redirected", &redirected);
   const char* final = get_str(res, "url");
-  if (governed && (redirected || (NULL != final && '\0' != final[0] && 0 != strcmp(url, final) &&
-      !transfer_same_origin(url, final)))) {
+  if (governed && (redirected || (NULL != final && '\0' != final[0] && !same_origin(url, final)))) {
     return hop_refuse("the transport followed a redirect itself");
   }
   int64_t status = to_int(getp(res, "status"));
@@ -247,7 +245,7 @@ static Hop next_hop(Context* ctx, const char* url, voxgig_value* def, voxgig_val
     free(next);
     return hop_refuse("it would send the request again without its file");
   }
-  bool cross = !transfer_same_origin(url, next);
+  bool cross = !same_origin(url, next);
   bool body = has_body(def);
   const char* direction = transfer ? view.direction : (body && file) ? "write" : NULL;
   if (NULL != direction) {
@@ -275,12 +273,13 @@ typedef voxgig_value* (*SendFn)(void* user, Context* ctx, const char* url, voxgi
 
 static voxgig_value* own_send(void* user, Context* ctx, const char* url, voxgig_value* fetchdef,
                               PNError** err) {
-  return http_fetch_hop(ctx, (const char*)user, url, fetchdef, err);
+  (void)user;
+  return http_fetch(ctx, url, fetchdef, err);
 }
 
 // Each hop passes the GET-only guard first. A request the hop rule does not
 // govern follows only as it did: by the SDK's own transport, a GET or HEAD
-// not asked to stay manual.
+// not asked to stay manual. Another origin is not sent the credentials.
 static voxgig_value* hop_loop(Context* ctx, const char* fullurl, voxgig_value* fetchdef,
                               bool follow, SendFn send, void* user, PNError** err) {
   bool governed = transfer_governed(ctx);
@@ -291,9 +290,8 @@ static voxgig_value* hop_loop(Context* ctx, const char* fullurl, voxgig_value* f
   for (int hops = 0;; hops++) {
     *err = fetcher_getonly_refusal(ctx, url, get_str(fetchdef, "method"));
     // A signature covers one request, so a hop is signed afresh while the
-    // chain stays on the API's origins; once it has left them, no hop is
-    // signed, and a bare request never is.
-    Fetcher* signer = is_bare(fetchdef) ? NULL : ctx->client->signer;
+    // chain is on its first origin; once it has left, no hop is signed.
+    Fetcher* signer = ctx->client->signer;
     if (NULL == *err && resign && NULL != signer) {
       fetchdef = fetcher_call(signer, ctx, url, fetchdef, err);
     }
@@ -304,7 +302,6 @@ static voxgig_value* hop_loop(Context* ctx, const char* fullurl, voxgig_value* f
     }
     Hop h = next_hop(ctx, url, fetchdef, res, hops);
     if (HOP_ANSWER == h.kind) {
-      if (0 < hops) res = answered(res, url);
       free(url);
       return res;
     }
@@ -318,10 +315,9 @@ static voxgig_value* hop_loop(Context* ctx, const char* fullurl, voxgig_value* f
     voxgig_value* body = h.toget || !has_body(fetchdef) ? NULL : getp(fetchdef, "body");
     if (NULL != body && voxgig_is_func(body)) body = call_vfn(getp(fetchdef, "reopen"),
       voxgig_new_undef());
-    bool leaves = h.cross && leaves_api(ctx, url, h.next);
     fetchdef = hop_def(ctx, fetchdef, NULL == method || '\0' == method[0] ? "GET" : method,
-      h.toget, leaves, body);
-    left = left || leaves;
+      h.toget, h.cross, body);
+    left = left || h.cross;
     resign = !left;
     free(url);
     url = h.next;
@@ -359,71 +355,10 @@ static voxgig_value* supplied_hop(void* user, Context* ctx, const char* url, vox
     : supplied_send(&one, def, err);
 }
 
-// The whole value, and the token after a scheme word.
-static void add_stated(Context* ctx, const char* value) {
-  clean_add_util(ctx, value);
-  while (ascii_space((unsigned char)*value)) value++;
-  size_t word = ascii_alpha((unsigned char)*value) ? 1 : 0;
-  while (0 < word && (ascii_alnum((unsigned char)value[word]) ||
-         ('\0' != value[word] && NULL != strchr("_.+-", value[word])))) {
-    word++;
-  }
-  const char* token = value + word;
-  while (ascii_space((unsigned char)*token)) token++;
-  size_t len = strlen(token);
-  while (0 < len && ascii_space((unsigned char)token[len - 1])) len--;
-  if (0 == word || token == value + word || 0 == len) return;
-  for (size_t i = 0; i < len; i++) {
-    if (ascii_space((unsigned char)token[i])) return;
-  }
-  clean_add_util(ctx, voxgig_as_string(voxgig_new_string_n(token, len)));
-}
-
-// The one way to send a request to another origin: bare, with the headers
-// given and nothing of the client's. A credential among them is the link's
-// own, sent as stated and masked from then on. A body that streams is a
-// function, as make_fetch_def gives one, beside a `reopen` where it has one.
-voxgig_value* bare_request(Context* ctx, const char* url, voxgig_value* given, PNError** err) {
-  *err = NULL;
-  voxgig_value* headers = v_map();
-  voxgig_value* stated = getp(given, "headers");
-  for (size_t i = 0; voxgig_is_map(stated) && i < voxgig_as_map(stated)->len; i++) {
-    const char* name = voxgig_as_map(stated)->entries[i].key;
-    voxgig_value* val = voxgig_as_map(stated)->entries[i].value;
-    voxgig_value* text = voxgig_is_string(val) ? val
-      : v_str(v_is_noval(val) || v_is_null(val) ? "null" : v_text(header_text(name, val)));
-    if (is_credential(ctx, name, text)) add_stated(ctx, voxgig_as_string(text));
-    setp(headers, v_text(header_lower(name)), text);
-  }
-  const char* asked = get_str(given, "method");
-  char* method = v_text(strdup(NULL == asked || '\0' == asked[0] ? "GET" : asked));
-  for (char* c = method; '\0' != *c; c++) *c = (char)ascii_upper((unsigned char)*c);
-  voxgig_value* fetchdef = cmap(3, "method", v_str(method), "headers", headers,
-    "credentials", v_str("omit"));
-  const char* keys[] = { "body", "reopen", "signal", "transfer" };
-  for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
-    voxgig_value* val = getp(given, keys[i]);
-    if (!v_is_noval(val)) setp(fetchdef, keys[i], val);
-  }
-
-  voxgig_value* record = mark_bare(url, fetchdef);
-  if (!voxgig_is_list(ctx_out_extra_get(ctx, "bare"))) ctx_out_extra_set(ctx, "bare", v_list());
-  voxgig_list* calls = voxgig_as_list(ctx_out_extra_get(ctx, "bare"));
-  voxgig_list_push(calls, record);
-  voxgig_value* res = utility_fetch(ctx->utility, ctx, url, fetchdef, err);
-  for (size_t i = 0; i < calls->len; i++) {
-    if (record != calls->items[i]) continue;
-    voxgig_list_erase(calls, i);
-    break;
-  }
-  return res;
-}
-
 voxgig_value* fetcher_util(Fetcher* self, Context* ctx, const char* fullurl,
-                           voxgig_value* given, PNError** err) {
+                           voxgig_value* fetchdef, PNError** err) {
   (void)self;
-  voxgig_value* fetchdef = bare_checked(ctx, fullurl, given, err);
-  if (NULL != *err) return NULL;
+  *err = NULL;
 
   ProjectNameSDK* client = ctx->client;
   if (!client) {
@@ -456,7 +391,7 @@ voxgig_value* fetcher_util(Fetcher* self, Context* ctx, const char* fullurl,
     const char* redirect = get_str(fetchdef, "redirect");
     bool follow = (NULL == method || '\0' == method[0] || same_text(method, "GET") ||
       same_text(method, "HEAD")) && !(NULL != redirect && 0 == strcmp(redirect, "manual"));
-    return hop_loop(ctx, fullurl, fetchdef, follow, own_send, (void*)fullurl, err);
+    return hop_loop(ctx, fullurl, fetchdef, follow, own_send, NULL, err);
   }
 
   if (voxgig_is_func(sys_fetch)) {

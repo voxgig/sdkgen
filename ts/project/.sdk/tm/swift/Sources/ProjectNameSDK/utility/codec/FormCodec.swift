@@ -33,7 +33,7 @@ func encodeForm(_ ctx: Context, _ data: Value, _ lifted: VMap) throws -> (media:
     let source = item.value.asNative as? BinarySourceBase
     if isStream(item.value) || (nil != source && !(source is BinarySource)) {
       throw ctx.makeError("binary_source_refused", "The form field \"" + item.name +
-        "\" holds a file or a stream, which a form body cannot carry: pass its bytes.")
+        "\" holds a Blob or a stream, which a form body cannot carry: pass its bytes.")
     }
     pairs.append(formEscape(Data(item.name.utf8)) + "=" + formEscape(toBytes(item.value)))
   }
