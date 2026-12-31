@@ -486,10 +486,10 @@ public class ProjectNameSDK
     public static ProjectNameSDK TestSDK(Dictionary<string, object?>? testopts,
         Dictionary<string, object?>? sdkopts)
     {
-        sdkopts = global::Voxgig.Struct.StructUtils.Clone(sdkopts ?? new Dictionary<string, object?>())
+        sdkopts = global::ProjectNameSdk.Util.SdkUtility.OwnCopy(sdkopts ?? new Dictionary<string, object?>())
             as Dictionary<string, object?> ?? new Dictionary<string, object?>();
 
-        testopts = global::Voxgig.Struct.StructUtils.Clone(testopts ?? new Dictionary<string, object?>())
+        testopts = global::ProjectNameSdk.Util.SdkUtility.OwnCopy(testopts ?? new Dictionary<string, object?>())
             as Dictionary<string, object?> ?? new Dictionary<string, object?>();
         testopts["active"] = true;
 

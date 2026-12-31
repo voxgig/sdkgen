@@ -114,29 +114,29 @@ public static partial class SdkUtility
         value is List<object?> list && !list.Any(item => item is List<object?> or Dictionary<string, object?>);
 
     // An entity's match as given, but in its sent form where a value in it has a
-    // text of its own or holds itself.
+    // text of its own.
     internal static object? MatchForm(object? match)
     {
         var walk = new Walk(OwnText);
         var form = PlainIn(match, walk);
-        return walk.Owned || 0 < walk.Circles ? form : match;
+        return walk.Owned ? form : match;
     }
 
-    // Stands where a value holds itself, so that no later walk runs on and on.
+    // Stands where a value holds itself, so that no later walk runs on and on,
+    // and knows the form of the value it stands for.
     private sealed class Circle
     {
-        internal static readonly Circle Mark = new();
+        internal object? Form;
 
         public override string ToString() => "a circular reference";
     }
 
-    // The forms hold what a walk has reached: the circle until a form is known,
+    // The forms hold what a walk has reached: a circle until a form is known,
     // and from then on where that form holds a circle, so what the walk gives
     // never outgrows what it was given.
     private sealed class Walk
     {
-        internal readonly Dictionary<object, object?> Forms =
-            new(ReferenceEqualityComparer.Instance) { [Circle.Mark] = Circle.Mark };
+        internal readonly Dictionary<object, object?> Forms = new(ReferenceEqualityComparer.Instance);
         // What an object with a text of its own becomes. Null for its members.
         internal readonly Func<object, object>? Own;
         // Read for its names, whatever its text.
@@ -170,23 +170,27 @@ public static partial class SdkUtility
         {
             return value;
         }
-        if (walk.Forms.TryGetValue(value, out var met))
+        // A circle of an earlier reading stands for the form that one gave.
+        var circle = value as Circle ?? new Circle();
+        var known = walk.Forms.TryGetValue(circle.Form ?? value, out var met);
+        if (known || ReferenceEquals(circle, value))
         {
-            if (ReferenceEquals(Circle.Mark, met))
+            var held = known ? met : circle;
+            if (held is Circle)
             {
                 walk.Circles++;
                 walk.Formless = true;
             }
-            return met;
+            return held;
         }
-        walk.Forms[value] = Circle.Mark;
+        walk.Forms[value] = circle;
         var before = walk.Circles;
-        var form = FormOf(value, walk);
+        circle.Form = FormOf(value, walk);
         if (before == walk.Circles)
         {
-            walk.Forms[value] = form;
+            walk.Forms[value] = circle.Form;
         }
-        return form;
+        return circle.Form;
     }
 
     // Whether JSON has a value as it is: a scalar, or a few levels of maps and

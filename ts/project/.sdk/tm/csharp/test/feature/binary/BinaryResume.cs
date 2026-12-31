@@ -416,6 +416,28 @@ public partial class BinaryTest
                 Check(0 == Partials(dir).Length, string.Join(",", Entries(dir)));
             });
 
+            Add("a token leaves out what of the match holds itself", net =>
+            {
+                net.Reset(new ResumePlan { Cuts = new Queue<int>(new[] { 5000 }) });
+                IBinaryHandle Ringed(Dictionary<string, object?>? opts)
+                {
+                    var (ent, h) = HandleOf(Live(net.Base, opts), read);
+                    var match = (Dictionary<string, object?>)ent.Match()!;
+                    var ring = new Dictionary<string, object?>();
+                    ring["self"] = ring;
+                    match["ring"] = ring;
+                    ent.Match(match);
+                    return h;
+                }
+                var file = Path.Combine(Tmpdir(), "r.bin");
+                var first = Ringed(Map(("attempts", 1)));
+                Refused(() => first.Save(file, Map(("keepPartial", true))));
+                var token = first.Token()!;
+                Check(token["match"] is Dictionary<string, object?> kept && !kept.ContainsKey("ring"), "the token holds it");
+                Ringed(null).Save(file, Map(("resume", token)));
+                Check(File.ReadAllBytes(file).SequenceEqual(Version(1)), "the file differs");
+            });
+
             if (Has("stream"))
             {
                 Add("Stream() is not resumed: a cut stream fails once", net =>

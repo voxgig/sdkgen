@@ -341,13 +341,21 @@ public static partial class SdkUtility
         return desc;
     }
 
+    // What a copy does not enter: the values it is within, and each it cut
+    // short, as the ways through many that all hold one another are countless.
+    private sealed class CleanSeen
+    {
+        internal readonly HashSet<object> Held = new(ReferenceEqualityComparer.Instance);
+        internal int Cuts;
+    }
+
     // A masked plain-data copy: functions dropped, cycles cut, and nothing
     // shared with the live value, whose spec must stay raw. A typed pipeline
     // product (Spec, Result, a feature record) reads through its public
     // fields, the way a structured logger would; the context reads through
     // its own record so its client, options and config never enter.
     private static object? CleanSnapshot(CleanConfig cfg, List<CleanBinaryBody> bin, object? val,
-        object? key, int depth, List<object> seen)
+        object? key, int depth, CleanSeen seen)
     {
         if (val == null || ReferenceEquals(val, StructUtils.NONE))
         {
@@ -374,8 +382,14 @@ public static partial class SdkUtility
             return CleanSensitiveKey(cfg, key) ? cfg.Mask : val;
         }
 
-        if (CleanMaxDepth <= depth || seen.Any(o => ReferenceEquals(o, val)))
+        if (CleanMaxDepth <= depth || val is Circle)
         {
+            return CleanCircular;
+        }
+
+        if (seen.Held.Contains(val))
+        {
+            seen.Cuts++;
             return CleanCircular;
         }
 
@@ -400,7 +414,8 @@ public static partial class SdkUtility
             return desc;
         }
 
-        seen.Add(val);
+        var cuts = seen.Cuts;
+        seen.Held.Add(val);
         try
         {
             if (val is IDictionary dict)
@@ -477,7 +492,10 @@ public static partial class SdkUtility
         }
         finally
         {
-            seen.RemoveAt(seen.Count - 1);
+            if (cuts == seen.Cuts)
+            {
+                seen.Held.Remove(val);
+            }
         }
     }
 
@@ -504,11 +522,11 @@ public static partial class SdkUtility
             err.Code = CleanString(cfg, err.Code);
             if (err.ResultVal != null && err.ResultVal is not string)
             {
-                err.ResultVal = CleanSnapshot(cfg, bin, err.ResultVal, "result", 1, new List<object>());
+                err.ResultVal = CleanSnapshot(cfg, bin, err.ResultVal, "result", 1, new CleanSeen());
             }
             if (err.SpecVal != null && err.SpecVal is not string)
             {
-                err.SpecVal = CleanSnapshot(cfg, bin, err.SpecVal, "spec", 1, new List<object>());
+                err.SpecVal = CleanSnapshot(cfg, bin, err.SpecVal, "spec", 1, new CleanSeen());
             }
             return err;
         }
@@ -520,7 +538,7 @@ public static partial class SdkUtility
             return new ProjectNameError("", CleanString(cfg, ex.Message), null);
         }
 
-        var out_ = CleanSnapshot(cfg, bin, val, null, 0, new List<object>());
+        var out_ = CleanSnapshot(cfg, bin, val, null, 0, new CleanSeen());
         return ReferenceEquals(out_, CleanDrop) ? null : out_;
     }
 

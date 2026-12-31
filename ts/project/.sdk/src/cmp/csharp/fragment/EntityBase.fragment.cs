@@ -42,34 +42,14 @@ public abstract class ProjectNameEntityBase : IEntity
     protected ProjectNameEntityBase(ProjectNameSDK client,
         Dictionary<string, object?>? entarg, string name)
     {
-        var entopts = new Dictionary<string, object?>();
-        var start = new Dictionary<string, object?>();
-        foreach (var kv in entarg ?? new Dictionary<string, object?>())
-        {
-            if ("active" == kv.Key)
-            {
-                entopts[kv.Key] = kv.Value;
-            }
-            else
-            {
-                start[kv.Key] = kv.Value;
-            }
-        }
-        match = Helpers.ToMapAny(StructUtils.Clone(global::ProjectNameSdk.Util.SdkUtility.MatchForm(start))) ?? start;
-        if (!entopts.ContainsKey("active"))
-        {
-            entopts["active"] = true;
-        }
-        else if (!Equals(entopts["active"], false))
-        {
-            entopts["active"] = true;
-        }
+        match = MatchCopy(entarg);
+        match.Remove("active", out var active);
 
         this.name = name;
         this.client = client;
         // The client's own utility, as every context of the client holds it.
         this.utility = client.GetRootCtx().Utility!;
-        this.entopts = entopts;
+        this.entopts = new Dictionary<string, object?> { ["active"] = !Equals(active, false) };
 
         this.entctx = utility.MakeContext(new Dictionary<string, object?>
         {
@@ -79,6 +59,10 @@ public abstract class ProjectNameEntityBase : IEntity
 
         utility.FeatureHook(this.entctx, "PostConstructEntity");
     }
+
+    private static Dictionary<string, object?> MatchCopy(object? match) =>
+        Helpers.ToMapAny(global::ProjectNameSdk.Util.SdkUtility.OwnCopy(
+            global::ProjectNameSdk.Util.SdkUtility.MatchForm(match))) ?? new Dictionary<string, object?>();
 
     public string GetName() => name;
 
@@ -105,26 +89,24 @@ public abstract class ProjectNameEntityBase : IEntity
                     "Data() in \"" + stray + "\": a record never holds one. Send it with the " +
                     "operation that declares the field, or with entity.Binary(slot).Put().");
             }
-            var cloned = StructUtils.Clone(newdata);
-            data = (object?)Helpers.ToMapAny(cloned) ?? cloned;
+            data = global::ProjectNameSdk.Util.SdkUtility.OwnCopy(newdata);
             utility.FeatureHook(entctx, "SetData");
         }
 
         utility.FeatureHook(entctx, "GetData");
-        return StructUtils.Clone(data);
+        return global::ProjectNameSdk.Util.SdkUtility.OwnCopy(data);
     }
 
     public object? Match(object? newmatch = null)
     {
         if (newmatch != null)
         {
-            match = Helpers.ToMapAny(StructUtils.Clone(global::ProjectNameSdk.Util.SdkUtility.MatchForm(newmatch)))
-                ?? new Dictionary<string, object?>();
+            match = MatchCopy(newmatch);
             utility.FeatureHook(entctx, "SetMatch");
         }
 
         utility.FeatureHook(entctx, "GetMatch");
-        return StructUtils.Clone(match);
+        return global::ProjectNameSdk.Util.SdkUtility.OwnCopy(match);
     }
 
     public virtual object? Load(Dictionary<string, object?>? reqmatch,

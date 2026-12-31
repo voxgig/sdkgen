@@ -759,7 +759,7 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
             (c, response, t) => ExpectOf(c, response, t, "sink"),
             OfferedDigest, BodyChunks, CancelBody,
             ctx.Entity?.GetName() ?? "",
-            StructUtils.Clone(ctx.Entity?.Match()),
+            ctx.Entity?.Match(),
             token => KeepToken(entity, slot, token),
             part => DropToken(entity, slot, part));
     }

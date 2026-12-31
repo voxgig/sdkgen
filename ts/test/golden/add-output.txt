@@ -510,14 +510,14 @@ src/cmp/csharp/Test_csharp.ts 22c26390aa7a
 src/cmp/csharp/Wording_csharp.ts eb89ab65b3d7
 src/cmp/csharp/fileexample_csharp.ts 5c1c15fe857b
 src/cmp/csharp/fragment/Entity.fragment.cs 9ff232a0d845
-src/cmp/csharp/fragment/EntityBase.fragment.cs 07efde49c4b5
+src/cmp/csharp/fragment/EntityBase.fragment.cs 9fc601d44046
 src/cmp/csharp/fragment/EntityCreateOp.fragment.cs d32c5c66c363
 src/cmp/csharp/fragment/EntityListOp.fragment.cs d016cce5eafa
 src/cmp/csharp/fragment/EntityLoadOp.fragment.cs fee2ce56ac6b
 src/cmp/csharp/fragment/EntityPatchOp.fragment.cs 11833b300564
 src/cmp/csharp/fragment/EntityRemoveOp.fragment.cs 194b8272dba4
 src/cmp/csharp/fragment/EntityUpdateOp.fragment.cs 7a4d168fb405
-src/cmp/csharp/fragment/Main.fragment.cs a9f970d63b89
+src/cmp/csharp/fragment/Main.fragment.cs 6e0c1f31c8a3
 src/cmp/csharp/fragment/SdkError.fragment.cs 27218886d30e
 src/cmp/csharp/tsconfig.json 720a3f229019
 src/cmp/csharp/utility_csharp.ts d0744523c440
@@ -552,7 +552,7 @@ tm/csharp/test/NetsimTest.cs 78caad9dd1e5
 tm/csharp/test/OmniResolver.cs 07f5271e4631
 tm/csharp/test/OmniSmokeTest.cs adbc2519341d
 tm/csharp/test/OriginTest.cs be3904a3179c
-tm/csharp/test/PipelineTest.cs 54c2ff97c641
+tm/csharp/test/PipelineTest.cs d5fdf6802856
 tm/csharp/test/PrimaryUtilityTest.cs 4adf7793d17c
 tm/csharp/test/Runner.cs 1b8124e77b64
 tm/csharp/test/SharedConfigTest.cs 679dba883350
@@ -561,7 +561,7 @@ tm/csharp/test/sdk-test-control.json 1368770ffc61
 tm/csharp/test/vendor/omni/Runner.cs f714423c8709
 tm/csharp/test/vendor/omni/Util.cs 46bfcde18c79
 tm/csharp/utility/Binary.cs 97abddb5b7be
-tm/csharp/utility/Clean.cs c9fc33ccaced
+tm/csharp/utility/Clean.cs e352d51025c4
 tm/csharp/utility/Done.cs 9e6178a19e59
 tm/csharp/utility/FeatureAdd.cs 5a5f0fd34beb
 tm/csharp/utility/FeatureHook.cs 923e6654ee06
@@ -571,7 +571,7 @@ tm/csharp/utility/Graphql.cs 1f581639b426
 tm/csharp/utility/MakeContext.cs d3279f4ed96d
 tm/csharp/utility/MakeError.cs fa4b230a859c
 tm/csharp/utility/MakeFetchDef.cs 8ac86c83119f
-tm/csharp/utility/MakeOptions.cs 5e7e9859f897
+tm/csharp/utility/MakeOptions.cs 78878c04d5cd
 tm/csharp/utility/MakePoint.cs 8b8a474d6ede
 tm/csharp/utility/MakeRequest.cs 5dfabedb56d0
 tm/csharp/utility/MakeResponse.cs 86cf8db8ebd2
@@ -583,7 +583,7 @@ tm/csharp/utility/OpKey.cs aa72b764ae2f
 tm/csharp/utility/Option.cs a99f90451033
 tm/csharp/utility/Origin.cs 7e26b83f79b6
 tm/csharp/utility/Param.cs 9b0d9e9df94f
-tm/csharp/utility/Plain.cs d2bb87b23120
+tm/csharp/utility/Plain.cs f434426f3786
 tm/csharp/utility/PrepareBody.cs d45df5910803
 tm/csharp/utility/PrepareHeaders.cs 134c02e6c7e8
 tm/csharp/utility/PrepareMethod.cs a79cca84546b
@@ -594,6 +594,7 @@ tm/csharp/utility/Register.cs 54cab115ac53
 tm/csharp/utility/ResultBasic.cs 39ff1a3793a6
 tm/csharp/utility/ResultBody.cs ace3d67b6379
 tm/csharp/utility/ResultHeaders.cs e593a27709b5
+tm/csharp/utility/Ring.cs 71ba4ab9dff8
 tm/csharp/utility/Transfer.cs 9dd27037b367
 tm/csharp/utility/TransformRequest.cs 816e4c685880
 tm/csharp/utility/TransformResponse.cs 2cdb732f954c

@@ -159,10 +159,27 @@ public static partial class SdkUtility
         return false;
     }
 
+    private static void RefuseCircular(Context ctx, string sdkname, object opts)
+    {
+        if (RingAt(opts) is { } at)
+        {
+            throw ctx.MakeError("options_invalid", sdkname + ": the " + at + " option is a circular reference");
+        }
+    }
+
     internal static Dictionary<string, object?> MakeOptionsUtil(Context ctx)
     {
         var options = ctx.Options ?? new Dictionary<string, object?>();
 
+        var config = ctx.Config ?? new Dictionary<string, object?>();
+        var cfgopts = config.TryGetValue("options", out var co) &&
+            co is Dictionary<string, object?> cm
+            ? cm : new Dictionary<string, object?>();
+
+        var sdkname = StructUtils.GetPath(config, StructUtils.Jt("main", "name"))
+            is string sdkn && sdkn != "" ? sdkn : "SDK";
+
+        RefuseCircular(ctx, sdkname, options);
         var opts = StructUtils.Clone(options) as Dictionary<string, object?>
             ?? new Dictionary<string, object?>();
         foreach (var id in NamedOptions)
@@ -172,14 +189,7 @@ public static partial class SdkUtility
                 OptionPlace(opts, OptionPath(id), held);
             }
         }
-
-        var config = ctx.Config ?? new Dictionary<string, object?>();
-        var cfgopts = config.TryGetValue("options", out var co) &&
-            co is Dictionary<string, object?> cm
-            ? cm : new Dictionary<string, object?>();
-
-        var sdkname = StructUtils.GetPath(config, StructUtils.Jt("main", "name"))
-            is string sdkn && sdkn != "" ? sdkn : "SDK";
+        RefuseCircular(ctx, sdkname, opts);
 
         // The registry exists BEFORE validation, so rejecting a mistyped credential
         // is clean too. A setting of another type than its default's is refused

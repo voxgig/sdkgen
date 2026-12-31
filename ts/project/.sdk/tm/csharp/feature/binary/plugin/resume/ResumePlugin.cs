@@ -102,6 +102,12 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
         return out_.ToString();
     }
 
+    // A match as a token holds it, without what holds itself, which no call sends.
+    private static Dictionary<string, object?> Sendable(object? match) =>
+        (match as Dictionary<string, object?> ?? new Dictionary<string, object?>())
+            .Where(kv => SdkUtility.RingAt(SdkUtility.SentForm(kv.Value)) == null)
+            .ToDictionary(kv => kv.Key, kv => kv.Value);
+
     private static long? Whole(object? n) => n switch
     {
         int i => i,
@@ -125,7 +131,7 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
             throw Invalid(ctx, "it is for another entity or slot");
         }
         var theirs = token.GetValueOrDefault("match") ?? new Dictionary<string, object?>();
-        var mine = match ?? new Dictionary<string, object?>();
+        var mine = Sendable(match);
         // The token an error carries is a cleaned copy, its match too.
         if (Canonical(theirs) != Canonical(mine) && Canonical(theirs) != Canonical(ctx.Utility?.Clean(ctx, mine)))
         {
@@ -242,7 +248,7 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
                 {
                     ["binary$"] = "resume",
                     ["entity"] = _env.Entity,
-                    ["match"] = Voxgig.Struct.StructUtils.Clone(_env.Match),
+                    ["match"] = Voxgig.Struct.StructUtils.Clone(Sendable(_env.Match)),
                     ["slot"] = _transfer.GetValueOrDefault("slot"),
                     ["part"] = _out.Part,
                     ["offset"] = _offset,

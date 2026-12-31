@@ -467,7 +467,7 @@ public class PipelineTest
     private static IEntity? PlAnEntity(ProjectNameSDK client) => PlEntities(client).FirstOrDefault();
 
     // The entities the client makes, whatever this API names them.
-    private static IEnumerable<IEntity> PlEntities(ProjectNameSDK client)
+    private static IEnumerable<IEntity> PlEntities(ProjectNameSDK client, Dictionary<string, object?>? arg = null)
     {
         foreach (var accessor in typeof(ProjectNameSDK).GetMethods(BindingFlags.Public | BindingFlags.Instance))
         {
@@ -477,7 +477,7 @@ public class PipelineTest
             {
                 continue;
             }
-            if (accessor.Invoke(client, new object?[] { null }) is IEntity ent)
+            if (accessor.Invoke(client, new object?[] { arg }) is IEntity ent)
             {
                 yield return ent;
             }
@@ -1604,6 +1604,240 @@ public class PipelineTest
         Assert.Equal(Shown(SdkUtility.ReadJson(text)), Shown(((Func<object?>)res["json"]!)()));
         Assert.False(SdkUtility.TextJson.Unread(res), "a value that was taken may have changed");
         await left;
+    }
+
+    // --- a value that holds itself ----------------------------------------------
+
+    private static Dictionary<string, object?> RingMap()
+    {
+        var one = new Dictionary<string, object?> { ["list"] = new List<object?> { 1 } };
+        one["self"] = one;
+        return one;
+    }
+
+    // A value a number of levels deep, and how deep one is.
+    private static object? Nested(int levels)
+    {
+        object? held = "end";
+        for (var i = 0; i < levels; i++)
+        {
+            held = new Dictionary<string, object?> { ["in"] = held };
+        }
+        return held;
+    }
+
+    private static int Levels(object? held)
+    {
+        var levels = 0;
+        while (held is Dictionary<string, object?> map)
+        {
+            levels++;
+            held = map.GetValueOrDefault("in");
+        }
+        return levels;
+    }
+
+    private static string NoText(string at) => NoText(at + ".self", "a circular reference");
+
+    private static string NoForm(string at) =>
+        "request_body_encode the value of \"" + at + "\" has no JSON form (a circular reference)";
+
+    // What a client says of an option it refuses, less its own name.
+    private static string RefusedOption(Action make)
+    {
+        try
+        {
+            make();
+            return "";
+        }
+        catch (ProjectNameError err)
+        {
+            return err.Code + err.Message[err.Message.IndexOf(':')..];
+        }
+    }
+
+    private static string Seeded(object? record) => RefusedOption(() =>
+    {
+        ProjectNameSDK.TestSDK(new()
+        {
+            ["entity"] = new Dictionary<string, object?>
+            {
+                ["thing"] = new Dictionary<string, object?> { ["a"] = record },
+            },
+        }, null);
+    });
+
+    private static string CircularOption(string at) =>
+        "options_invalid: the " + at + ".self option is a circular reference";
+
+    // For each operation this SDK has, the entity that has it, on a client whose
+    // calls take an id in their path.
+    private static IEnumerable<(Driven Driven, ProjectNameEntityBase Ent, string Op)> EachOperation()
+    {
+        foreach (var op in PlMethods.Keys)
+        {
+            var driven = new Driven("`body.items`", true) { Hook = ById };
+            if (driven.Run(op, new() { ["id"] = "i1" }) is { } ent)
+            {
+                driven.Sent.Clear();
+                yield return (driven, ent, op);
+            }
+        }
+    }
+
+    [Fact]
+    public void AValueThatHoldsItselfAnEntityKeepsIt()
+    {
+        var client = ProjectNameSDK.TestSDK(null, null);
+        if (PlAnEntity(client) is not { } ent)
+        {
+            Console.WriteLine("skip: this SDK has no entity");
+            return;
+        }
+        var given = RingMap();
+        foreach (var hold in new Func<object?, object?>[] { val => ent.Data(val), val => ent.Match(val) })
+        {
+            var handed = (Dictionary<string, object?>)hold(given)!;
+            given["late"] = true;
+            handed["mine"] = true;
+            var again = (Dictionary<string, object?>)hold(null)!;
+            given.Remove("late");
+            Assert.Same(handed, handed["self"]);
+            Assert.Same(again, again["self"]);
+            Assert.Equal("list,self", string.Join(",", again.Keys.OrderBy(name => name, StringComparer.Ordinal)));
+        }
+        foreach (var made in PlEntities(client, given))
+        {
+            var held = (Dictionary<string, object?>)made.Match()!;
+            Assert.Same(held, held["self"]);
+        }
+    }
+
+    [Fact]
+    public void AValueThatHoldsItselfACallThatWouldSendItIsRefusedByName()
+    {
+        static Dictionary<string, object?> With(string name) => new() { ["id"] = "i1", [name] = RingMap() };
+        foreach (var (driven, ent, op) in EachOperation())
+        {
+            var data = (ProjectNameEntityBase)ent.Make();
+            data.Data(With("id"));
+            var match = (ProjectNameEntityBase)ent.Make();
+            match.Match(With("id"));
+            foreach (var (wanted, held, arg, headers) in
+                new (string, ProjectNameEntityBase, Dictionary<string, object?>, Dictionary<string, object?>?)[]
+                {
+                    (op is "create" or "update" or "patch" ? NoForm("more.self") : NoText("more"), ent, With("more"), null),
+                    (NoText("id"), ent, With("id"), null), (NoText("filter"), ent, With("filter"), null),
+                    (NoText("trace"), ent, With("trace"), null), (NoText("sid"), ent, With("sid"), null),
+                    (NoText("x-a"), ent, new() { ["id"] = "i1" }, new() { ["x-a"] = RingMap() }),
+                    (NoText("id"), data, new(), null), (NoText("id"), match, new(), null),
+                })
+            {
+                Assert.Equal(wanted, Refusal(Assert.ThrowsAny<ProjectNameError>(() =>
+                {
+                    Driven.Call(held, op, arg, new() { ["headers"] = headers });
+                })));
+            }
+            Assert.Empty(driven.Sent);
+        }
+    }
+
+    [Fact]
+    public void AValueThatHoldsItselfACallThatDoesNotSendItSucceeds()
+    {
+        foreach (var (driven, ent, op) in EachOperation())
+        {
+            ent.Data(RingMap());
+            ent.Match(RingMap());
+            Driven.Call(ent, op, new() { ["id"] = "i1" });
+            Assert.True(1 == driven.Sent.Count, op);
+        }
+    }
+
+    [Fact]
+    public void AValueThatHoldsItselfWhatIsWrittenOfItEnds()
+    {
+        foreach (var (driven, ent, op) in EachOperation())
+        {
+            var explain = new Dictionary<string, object?> { ["mine"] = RingMap(), ["all"] = Linked() };
+            var failed = Assert.ThrowsAny<ProjectNameError>(() =>
+            {
+                Driven.Call(ent, op, new() { ["id"] = "i1", ["more"] = Linked() }, new() { ["explain"] = explain });
+            });
+            foreach (var written in new object?[] { failed.ToRecord(), explain, driven.Ctx!.ToRecord() })
+            {
+                Assert.True(StructUtils.Jsonify(written, 0).Contains("circular"), op);
+            }
+            Assert.True(failed.ToString().Contains("circular"), op);
+        }
+    }
+
+    [Fact]
+    public void AValueThatHoldsItselfARawRequestThatWouldSendItIsRefusedByName()
+    {
+        static Dictionary<string, object?> Held(string name) => new() { [name] = RingMap() };
+        var driven = new Driven("`body.items`", true);
+        foreach (var (wanted, args) in new (string, Dictionary<string, object?>)[]
+        {
+            (NoForm("self"), new() { ["path"] = "x", ["method"] = "POST", ["body"] = RingMap() }),
+            (NoText("q"), new() { ["path"] = "x", ["query"] = Held("q") }),
+            (NoText("v"), new() { ["path"] = "x/{v}", ["params"] = Held("v") }),
+            (NoText("h"), new() { ["path"] = "x", ["headers"] = Held("h") }),
+            (NoText("h"), new() { ["path"] = "x", ["ctrl"] = new Dictionary<string, object?> { ["headers"] = Held("h") } }),
+        })
+        {
+            Assert.Equal(wanted, Refusal(driven.Client.Direct(args)["err"]));
+            Assert.Equal(wanted, Refusal(Assert.ThrowsAny<ProjectNameError>(() => { driven.Client.Prepare(args); })));
+        }
+        Assert.Equal(NoForm("variables.v.self"),
+            Refusal(driven.Client.Graphql("query($v: V) { a(v: $v) }", Held("v"))["err"]));
+        Assert.Empty(driven.Sent);
+    }
+
+    [Fact]
+    public void AValueThatHoldsItselfAnOptionIsRefusedByName()
+    {
+        static Dictionary<string, object?> Mine() => new() { ["name"] = "mine", ["held"] = RingMap() };
+        var feature = SdkOption.Path("feature");
+        var cases = new List<(string At, string Place, object? Given)>
+        {
+            (feature + ".mine.held", feature, new Dictionary<string, object?> { ["mine"] = Mine() }),
+            (feature + ".0.held", feature, new List<object?> { Mine() }),
+        };
+        cases.AddRange(SdkOption.ENTRIES.Select(entry => (entry.Path, entry.Path, (object?)RingMap())));
+        foreach (var (at, place, given) in cases)
+        {
+            var opts = new Dictionary<string, object?>();
+            TestRunner.Place(opts, place, given);
+            Assert.Equal(CircularOption(at), RefusedOption(() => { _ = new ProjectNameSDK(opts); }));
+        }
+    }
+
+    [Fact]
+    public void AValueThatHoldsItselfASeedIsRefusedByName()
+    {
+        Assert.Equal(CircularOption(SdkOption.FeaturePath("test", "entity") + ".thing.a"), Seeded(RingMap()));
+    }
+
+    // .NET's JSON writer, and so a body, goes no deeper than 64.
+    [Fact]
+    public void AValueThatHoldsItself200LevelsWorkEverywhere()
+    {
+        var given = new Dictionary<string, object?> { ["id"] = "i1", ["deep"] = Nested(200) };
+        Assert.Equal("", Seeded(given));
+        var driven = new Driven("`body.items`", true);
+        foreach (var ent in PlEntities(driven.Client, given))
+        {
+            foreach (var held in new[] { ent.Match(), ent.Match(given), ent.Data(given) })
+            {
+                Assert.Equal(200, Levels(StructUtils.GetProp(held, "deep")));
+            }
+        }
+        given["deep"] = Nested(60);
+        if (driven.Run("create", given) != null)
+        {
+            Assert.Equal(61, driven.Sent[0].Split("{\"in\":").Length);
+        }
     }
 
     // --- event stream ---------------------------------------------------------
