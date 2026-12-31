@@ -22,8 +22,9 @@ const UNSCOPED: Record<string, string[]> = {
     'entity_data', 'entity_matchv', 'entity_stream', 'make_config', 'make_entityspec', 'make_optspec',
     'sdk_direct', 'sdk_graphql', 'sdk_prepare', 'test_slots', 'unsupported_op'],
   // Another holds what it answers.
-  borrowed: ['entity_run_op', 'option_auth_scheme', 'option_auth_set', 'option_declared_scheme',
-    'option_declared_set', 'shared_config', 'shared_entityspec', 'shared_optspec', 'to_map'],
+  borrowed: ['entity_held_data', 'entity_run_op', 'option_auth_scheme', 'option_auth_set',
+    'option_declared_scheme', 'option_declared_set', 'shared_config', 'shared_entityspec', 'shared_optspec',
+    'to_map'],
 }
 
 const STRUCT_BORROWED = ['voxgig_list_get', 'voxgig_lookup', 'voxgig_map_get', 'voxgig_map_get_n',
