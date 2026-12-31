@@ -8612,6 +8612,18 @@ the files that your program uploaded before, too.
 An object of a class that shows no field but has a `toString()` of its own was left out
 of a query. It now goes out as its text there, as it does in a path.
 
+### Expect a list to replace the stored one in test mode
+
+This part is for tests that run a client in test mode, where the `test` feature answers.
+
+An `update` or `patch` that gives a list now replaces the list of the stored record. The
+mock joined the two item by item before: with `['a', 'b', 'c']` stored,
+`update({ id: 'p1', tags: ['x'] })` left `['x', 'b', 'c']`, and `tags: []` changed
+nothing. The same holds for a list inside a map, and for a `create` whose action names a
+stored record. Maps are still merged name by name.
+
+A test that expects the joined list now fails. Let it expect the list that the call gives.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests

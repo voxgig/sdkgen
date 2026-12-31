@@ -1126,6 +1126,11 @@ well as one that keeps it flat. An id is compared as text, so
 `8`, and one that a `create` made with the number `8`, which its answer keeps
 as a number. Every target applies the same rule.
 
+An `update` or `patch` changes the fields that its data gives. A map in the data
+is merged with the stored one, name by name. A list takes the place of the
+stored one, so `{ tags: ['x'] }` leaves one tag, and `{ tags: [] }` none. The
+same holds for a `create` whose action names a stored record.
+
 Where an operation has several endpoints, as `GET /books` and
 `GET /authors/{author_id}/books`, the mock also compares what the endpoint that
 the call takes requires. It does so for a path parameter that the entity holds

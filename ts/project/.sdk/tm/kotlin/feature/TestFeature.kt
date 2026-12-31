@@ -175,6 +175,24 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
     return out
   }
 
+  // Merges what a call gives into a stored record. A list takes the stored one's
+  // place, where struct's merge joins the two item by item.
+  private fun takeOver(held: Any?, given: Any?): Any? {
+    clearLists(held, given)
+    return Struct.merge(Struct.jt(held, given))
+  }
+
+  private fun clearLists(held: Any?, given: Any?) {
+    for ((key, value) in (given as? Map<*, *>).orEmpty()) {
+      val old = Struct.getprop(held, key, null)
+      if (value is List<*> && old is List<*>) {
+        Struct.setprop(held, key, mutableListOf<Any?>())
+      } else if (value is Map<*, *> && old is Map<*, *>) {
+        clearLists(old, value)
+      }
+    }
+  }
+
   // The key a list's response transform
   // ["`$EACH`", "body", {"`$MERGE`": "`.<key>`"}] reads each item's record under.
   private fun itemEnvelopeKey(restf: Any?): String? {
@@ -273,7 +291,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
           return null
         }
         if (ent is MutableMap<*, *>) {
-          Struct.merge(Struct.jt(ent, record(ctx)))
+          takeOver(ent, record(ctx))
         }
         Struct.delprop(ent, "\$KEY")
         val out = Struct.clone(ent)
@@ -311,7 +329,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
 
         val held = if (null == actionOf(ctx.point)) null else Struct.getprop(entmap, id, null)
         val made = Struct.clone(record(ctx))
-        val ent = if (held is MutableMap<*, *>) Struct.merge(Struct.jt(held, made)) else made
+        val ent = if (held is MutableMap<*, *>) takeOver(held, made) else made
         if (ent is MutableMap<*, *>) {
           val entm = ent as MutableMap<String, Any?>
           entm["id"] = id

@@ -205,6 +205,18 @@
     (when (vs/ismap rec) (doseq [k ["$body" "$action"]] (vs/delprop rec k)))
     rec))
 
+(defn- clear-lists! [held given]
+  (doseq [[k v] (vs/items given)]
+    (let [old (vs/getprop held k)]
+      (cond (and (vs/islist v) (vs/islist old)) (vs/setprop held k (vs/jt))
+            (and (vs/ismap v) (vs/ismap old)) (clear-lists! old v)))))
+
+;; Merges what a call gives into a stored record. A list takes the stored one's
+;; place, where struct's merge joins the two item by item.
+(defn- take-over! [held given]
+  (clear-lists! held given)
+  (vs/merge (vs/jt held given)))
+
 ;; The names of a route's path parameters, in order.
 (defn- path-params [point]
   (keep #(second (re-matches #"^\{([^{}/]+)\}$" (str %))) (items-of (vs/getprop point "parts"))))
@@ -573,7 +585,7 @@
                                (nil? ent) (respond 404 nil (vs/jm "statusText" "Not found"))
                                unread nil
                                :else (do (when (and (vs/ismap ent) (vs/ismap reqdata))
-                                           (vs/merge (vs/jt ent rec)))
+                                           (take-over! ent rec))
                                          (vs/delprop ent "$KEY")
                                          (respond 200 (vs/clone ent) nil))))
                            (= opn "remove")
@@ -591,7 +603,7 @@
                                      made (kept-record fctx)
                                      held (when (action-of (core/oget fctx :point))
                                             (vs/getprop entmap (vs/stringify id)))
-                                     ent (if (vs/ismap held) (vs/merge (vs/jt held made)) made)]
+                                     ent (if (vs/ismap held) (take-over! held made) made)]
                                  (if (vs/ismap ent)
                                    (do (.put ^java.util.Map ent "id" id)
                                        (doseq [id-field (own-id-fields (core/oget fctx :config) (core/op-entity op))]
