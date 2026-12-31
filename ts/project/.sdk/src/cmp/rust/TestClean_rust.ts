@@ -1644,13 +1644,15 @@ fn cap_kept(sdk: &Rc<${Name}SDK>) -> usize {
 // record its response transform takes.
 fn handed(target: &Target, point: &Value, status: i64) -> Value {
     let cap = capability();
+    // Another URL than the record's, which its mask would hide.
+    let other = cap.replace(CAP_HOST, "other.example.net");
     let record = jo(vec![("id", Value::str("i1"))]);
     let mut headers: Vec<(String, &str)> = Vec::new();
     if let Value::List(links) = getp(point, "links") {
         for link in links.borrow().iter() {
             let url = getp(link, "url").as_str().unwrap_or("").to_string();
             match url.strip_prefix("header:") {
-                Some(name) => headers.push((name.to_lowercase(), &cap)),
+                Some(name) => headers.push((name.to_lowercase(), &other)),
                 None => place(&record, &url, Value::str(&cap), false),
             }
         }

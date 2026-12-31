@@ -22,6 +22,9 @@ use crate::utility::voxgigstruct::Value;
 // feature registering a value later reaches the list every context reads.
 
 const MAXDEPTH: usize = 32;
+// How deep JSON is followed inside JSON strings. Each level is written back
+// with its escapes escaped, so one more level can double the text.
+const MAXNEST: usize = 8;
 const CIRCULAR: &str = "[circular]";
 const DEFAULT_MASK: &str = "[redacted]";
 
@@ -256,9 +259,17 @@ fn call_links(ctx: &Context, min: usize) -> Option<Links> {
         }
     }
 
+    // An answer already read has its text on the response before a result is made.
+    let response = ctx.response.borrow().clone();
+    let response = response.as_ref().map(|response| response.borrow());
+    let read = response.as_ref().filter(|r| {
+        !is_binary_response(&ctx.point.borrow(), &header_value(&r.headers, "content-type"))
+    });
+    let text = result.as_ref().map(|r| &r.text).filter(|text| !text.is_noval());
+    let text = text.or(read.map(|r| &r.body));
     // An event stream, or an answer that did not parse, has its fields there alone.
     let unread = |body: &Value| body.is_nullish() || !getp(body, RAW_BODY).is_nullish();
-    if let Some(Value::Str(text)) = result.as_ref().filter(|r| unread(&r.body)).map(|r| &r.text) {
+    if let Some(Value::Str(text)) = text.filter(|_| result.as_ref().map_or(true, |r| unread(&r.body))) {
         let names: Vec<&[u8]> = fields.iter().filter_map(|path| path.last()).map(|name| name.as_bytes()).collect();
         field_texts(text.as_bytes(), &names).iter().for_each(|link| add(link));
     }
@@ -422,14 +433,14 @@ fn mask_value(cfg: &CleanConfig, value: &[u8]) -> Vec<u8> {
 }
 
 fn clean_string(cfg: &CleanConfig, text: &str) -> String {
-    as_text(clean_text(cfg, text.as_bytes()))
+    as_text(clean_text(cfg, text.as_bytes(), 0))
 }
 
-fn clean_text(cfg: &CleanConfig, text: &[u8]) -> Vec<u8> {
+fn clean_text(cfg: &CleanConfig, text: &[u8], nest: usize) -> Vec<u8> {
     if cfg.links.as_ref().map_or(false, |links| links.alone.contains(text)) {
         return mask_value(cfg, text);
     }
-    let mut spans = field_spans(cfg, text);
+    let mut spans = field_spans(cfg, text, nest);
     if let Some(links) = &cfg.links {
         spans.extend(link_spans(cfg, links, text));
     }
@@ -533,7 +544,7 @@ fn starts_url(text: &[u8]) -> bool {
 // holds JSON or a link in turn. A text need not begin where a string does, so
 // each quote may open one: every second quote belongs to the same reading,
 // which masks a value within another once.
-fn field_spans(cfg: &CleanConfig, text: &[u8]) -> Vec<Span> {
+fn field_spans(cfg: &CleanConfig, text: &[u8], nest: usize) -> Vec<Span> {
     let mut spans = Vec::new();
     let mut named: HashMap<&[u8], bool> = HashMap::new();
     let mut masked = [0, 0];
@@ -558,7 +569,7 @@ fn field_spans(cfg: &CleanConfig, text: &[u8]) -> Vec<Span> {
         // An escape can hide what a string says from a search of the text.
         if token.windows(2).any(|pair| b'\\' == pair[0] && b"\"/u\\".contains(&pair[1])) {
             if let Some(held) = unquote_cut(token) {
-                let clear = clean_text(cfg, &held);
+                let clear = if nest < MAXNEST { clean_text(cfg, &held, nest + 1) } else { cfg.mask.clone().into_bytes() };
                 if *held != *clear {
                     spans.push(Span { from: at, to: next, clear: quote(&clear) });
                 }

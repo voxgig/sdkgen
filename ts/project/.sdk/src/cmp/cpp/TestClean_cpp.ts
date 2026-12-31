@@ -1399,9 +1399,12 @@ static int capabilityKept(${ProjectName}SDK& sdk) {
 static Value handed(const std::string& op, const Value& point, int status) {
   Value record = vmap({{"id", Value("i1")}});
   Value headers = vmap();
+  // Another URL than the record's, which its mask would hide.
+  std::string other = CAPABILITY;
+  other.replace(other.find(CAP_HOST), CAP_HOST.size(), "other.example.net");
   for (const Value& link : *getp(point, "links").as_list()) {
     const std::string url = as_str(getp(link, "url"));
-    if (0 == url.compare(0, 7, "header:")) map_put(headers, url.substr(7), Value(CAPABILITY));
+    if (0 == url.compare(0, 7, "header:")) map_put(headers, url.substr(7), Value(other));
     else sdktest::placeAt(record, url, Value(CAPABILITY));
   }
   Value body = endsWith(op, ".list") ? vlist({record}) : record;

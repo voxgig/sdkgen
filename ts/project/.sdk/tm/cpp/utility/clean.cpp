@@ -33,6 +33,9 @@ using LinksPtr = std::shared_ptr<const CleanLinks>;
 
 constexpr std::size_t NOWHERE = std::string_view::npos;
 constexpr int MAXDEPTH = 32;
+// How deep JSON is followed inside JSON strings. Each level is written back
+// with its escapes escaped, so one more level can double the text.
+constexpr int MAXNEST = 8;
 constexpr const char* CIRCULAR = "[circular]";
 
 // The key of what stands in for a body of bytes; its value is the kind.
@@ -404,7 +407,7 @@ bool sensitiveKey(const std::vector<std::string>& keys, const std::string& key) 
     [&nk](const std::string& k) { return NOWHERE != nk.find(k); });
 }
 
-std::string cleanString(const CleanConfig& cfg, const std::string& text);
+std::string cleanString(const CleanConfig& cfg, const std::string& text, int nest = 0);
 
 // A text with what each span says in its place, in order.
 std::string written(const std::string& text, const std::vector<CleanSpan>& spans) {
@@ -474,7 +477,7 @@ bool isEscaped(std::string_view token) {
 // holds JSON or a link in turn. A text need not begin where a string does, so
 // each quote may open one: every second quote belongs to the same reading,
 // which masks a value within another once.
-std::vector<CleanSpan> fieldSpans(const CleanConfig& cfg, std::string_view text) {
+std::vector<CleanSpan> fieldSpans(const CleanConfig& cfg, std::string_view text, int nest) {
   std::vector<CleanSpan> spans;
   std::map<std::string_view, bool> named;
   std::size_t masked[2] = { 0, 0 };
@@ -502,7 +505,7 @@ std::vector<CleanSpan> fieldSpans(const CleanConfig& cfg, std::string_view text)
     }
     if (isEscaped(token)) {
       if (const std::optional<std::string> held = unquoteCut(token)) {
-        const std::string clear = cleanString(cfg, *held);
+        const std::string clear = nest < MAXNEST ? cleanString(cfg, *held, nest + 1) : cfg.mask;
         if (*held != clear) spans.push_back({ at, next, quote(clear) });
       }
     }
@@ -515,9 +518,9 @@ std::vector<CleanSpan> fieldSpans(const CleanConfig& cfg, std::string_view text)
   return spans;
 }
 
-std::string cleanString(const CleanConfig& cfg, const std::string& text) {
+std::string cleanString(const CleanConfig& cfg, const std::string& text, int nest) {
   if (0 < cfg.links->alone.count(text)) return maskValue(cfg, text);
-  std::vector<CleanSpan> spans = fieldSpans(cfg, text);
+  std::vector<CleanSpan> spans = fieldSpans(cfg, text, nest);
   for (auto& span : linkSpans(cfg, text)) spans.push_back(std::move(span));
   std::string out = maskSpans(cfg, text, std::move(spans));
   for (const auto& value : cfg.values) {
@@ -862,12 +865,18 @@ std::shared_ptr<const CleanLinks> callLinks(CtxPtr ctx) {
     for (const auto& kv : *node.as_map()) nodes.push_back(kv.second);
   }
 
+  const Value* text = ctx->result ? &ctx->result->text : nullptr;
+  // An answer already read has its text on the response before a result is made.
+  if ((nullptr == text || text->is_undef()) && ctx->response &&
+      !isBinaryResponse(ctx->point, headerValue(ctx->response->headers, "content-type"))) {
+    text = &ctx->response->body;
+  }
   // An event stream, or an answer that did not parse, has its fields there alone.
-  if (ctx->result && ctx->result->text.is_string() &&
-      (is_nullish(ctx->result->body) || !is_nullish(getp(ctx->result->body, RAW_BODY)))) {
+  if (nullptr != text && text->is_string() &&
+      (!ctx->result || is_nullish(ctx->result->body) || !is_nullish(getp(ctx->result->body, RAW_BODY)))) {
     std::set<std::string> names;
     for (const auto& path : fields) names.insert(path.substr(path.rfind('.') + 1));
-    for (const auto& link : fieldTexts(ctx->result->text.as_string(), names)) add(link);
+    for (const auto& link : fieldTexts(text->as_string(), names)) add(link);
   }
 
   sortLinks(*links, held);
