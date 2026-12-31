@@ -13,6 +13,7 @@ const binary = @import("binary.zig");
 const transfer_mod = @import("transfer.zig");
 const option = @import("../utility/option.zig");
 const origin_mod = @import("../utility/origin.zig");
+const ring_mod = @import("ring.zig");
 
 const Value = h.Value;
 const E = errmod.E;
@@ -222,6 +223,9 @@ pub const ProjectNameSDK = struct {
             .opname = "prepare",
             .ctrl = utility_mod.direct_ctrl(fetchargs),
         }, self.get_root_ctx());
+        errdefer if (ctx.pending_err) |e| {
+            self.get_root_ctx().pending_err = e;
+        };
         ctx.out_set("direct", .{ .val = fetchargs });
 
         const path = h.get_str(fetchargs, "path") orelse "";
@@ -312,7 +316,7 @@ pub const ProjectNameSDK = struct {
         const fetchdef = self.prepare(fetchargs_in) catch {
             return h.jo(&.{
                 .{ "ok", h.vbool(false) },
-                .{ "err", h.vstr(if (self.rootctx.?.pending_err) |e| e.msg else "prepare failed") },
+                .{ "err", h.vstr(if (self.rootctx.?.pending_err) |e| self.sdkUtility.clean_str(self.get_root_ctx(), e.msg) else "prepare failed") },
             });
         };
 
@@ -467,12 +471,12 @@ pub const ProjectNameSDK = struct {
 
 pub fn test_sdk(testopts_in: Value, sdkopts_in: Value) *ProjectNameSDK {
     const sdkopts: Value = switch (sdkopts_in) {
-        .object => h.clone(sdkopts_in),
+        .object => ring_mod.own_copy(sdkopts_in),
         else => h.omap(),
     };
 
     const testopts: Value = switch (testopts_in) {
-        .object => h.clone(testopts_in),
+        .object => ring_mod.own_copy(testopts_in),
         else => h.omap(),
     };
     h.setp(testopts, "active", h.vbool(true));
@@ -482,7 +486,7 @@ pub fn test_sdk(testopts_in: Value, sdkopts_in: Value) *ProjectNameSDK {
     var it = testopts.object.iterator();
     while (it.next()) |kv| option.place(sdkopts, option.feature_path("test", kv.key_ptr.*), kv.value_ptr.*);
 
-    // Test mode fills every server variable, so construction cannot refuse.
+    // Nothing here answers an error, so what construction refuses panics.
     const sdk = switch (ProjectNameSDK.new(sdkopts)) {
         .ok => |client| client,
         .err => |e| std.debug.panic("{s}", .{e.msg}),

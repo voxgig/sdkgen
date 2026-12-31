@@ -52,6 +52,7 @@ test "sdk_constructs_in_test_mode" {
 
       SharedConfigTest({ entity })
       OwnDataTest({ entity })
+      RingTest({ entity })
     })
 
     // The canary sweep, its own file: build.zig names every test file, and
@@ -84,13 +85,19 @@ ${load}    try std.testing.expect(h.veq(testsdk.get_root_ctx().config, sdk.make_
 }
 
 
-// Nothing counts the readers of a value here, and a transport may free what it
-// answered with once the operation is over, so an entity keeps a copy.
-function OwnDataTest({ entity }: { entity: any[] }) {
-  const calls = ['load', 'create', 'update', 'patch', 'remove'].flatMap((opname: string) => {
+// Each operation on one record that this SDK has, with the first entity that has it.
+function singleCalls(entity: any[]) {
+  return ['load', 'create', 'update', 'patch', 'remove'].flatMap((opname: string) => {
     const e: any = entity.find((e: any) => each(e.op?.[opname]?.points || []).some((pt: any) => false !== pt?.a))
     return null == e ? [] : [{ opname, accessor: zigAccessor(e.name) }]
   })
+}
+
+
+// Nothing counts the readers of a value here, and a transport may free what it
+// answered with once the operation is over, so an entity keeps a copy.
+function OwnDataTest({ entity }: { entity: any[] }) {
+  const calls = singleCalls(entity)
   if (0 === calls.length) {
     return
   }
@@ -101,6 +108,9 @@ const Served = struct {
     var items: Value = .{ .null = {} };
     var body: []const u8 = "";
     var write = false;
+    var by_id = false;
+    var sent: usize = 0;
+    var last: ?*sdk.Context = null;
 
     fn record() Value {
         return h.jo(&.{ .{ "id", h.vstr("item0") }, .{ "deep", h.jo(&.{.{ "a", h.vnum(1) }}) } });
@@ -114,16 +124,29 @@ const Served = struct {
     fn answer(_: *anyopaque, _: *sdk.Context, _: []const u8, fetchdef: Value) fh.E!Value {
         items = record();
         body = h.get_str(fetchdef, "body") orelse "";
+        sent += 1;
         return fh.fh_response(200, h.jo(&.{.{ "items", items }}), vnull());
+    }
+
+    fn named(name: []const u8, orig: []const u8) Value {
+        return h.ja(&.{h.jo(&.{ .{ "name", h.vstr(name) }, .{ "orig", h.vstr(orig) } })});
     }
 
     fn hook(_: *anyopaque, name: []const u8, ctx: *sdk.Context) void {
         if (std.mem.eql(u8, name, "PrePoint")) {
+            last = ctx;
+            const parts = if (by_id) h.ja(&.{ h.vstr("a"), h.vstr("{id}") }) else h.ja(&.{h.vstr("a")});
+            const args = if (by_id) h.jo(&.{
+                .{ "params", named("id", "id") },
+                .{ "query", named("page", "Page") },
+                .{ "header", named("trace", "X-Trace") },
+                .{ "cookie", named("seen", "Seen") },
+            }) else h.omap();
             ctx.out_set("point", sdk.OutVal{ .val = h.jo(&.{
                 .{ "method", h.vstr(if (std.mem.eql(u8, ctx.op.name, "load")) "GET" else "POST") },
-                .{ "parts", h.ja(&.{h.vstr("a")}) },
+                .{ "parts", parts },
                 .{ "params", h.olist() },
-                .{ "args", h.omap() },
+                .{ "args", args },
                 .{ "transform", h.jo(&.{ .{ "req", h.vstr("\`reqdata\`") }, .{ "res", h.vstr("\`body.items\`") } }) },
             }) });
         }
@@ -184,6 +207,179 @@ ${sends.map(({ opname, accessor }) => `        {
         }
 `).join('')}    }
 }
+`)
+}
+
+
+// What an entity and a call do with a value that holds itself.
+function RingTest({ entity }: { entity: any[] }) {
+  const calls = singleCalls(entity)
+  if (0 === calls.length) {
+    return
+  }
+
+  Content(`
+// Runs an operation where its endpoint takes an id in the path, and an argument in
+// each other place.
+const Ringed = struct {
+    const OPS = [_][]const u8{ ${calls.map(({ opname }) => JSON.stringify(opname)).join(', ')} };
+    const ARG = "request_param_encode";
+
+    // What its entity is given first, and what the call passes.
+    const Given = struct {
+        data: Value = .{ .null = {} },
+        mtch: Value = .{ .null = {} },
+        arg: Value = .{ .null = {} },
+        ctrl: Value = .{ .null = {} },
+    };
+
+    fn hand(ent: sdk.Entity, given: Given) void {
+        if (given.data != .null) _ = ent.data(given.data);
+        if (given.mtch != .null) _ = ent.matchv(given.mtch);
+    }
+
+    fn error_of(res: anytype) ?*h.SdkError {
+        return switch (res) {
+            .ok => null,
+            .err => |e| e,
+        };
+    }
+
+    // The operation's error, or null when it completed.
+    fn run(op: []const u8, given: Given) ?*h.SdkError {
+        const client = Served.start();
+        Served.by_id = true;
+        defer Served.by_id = false;
+        Served.sent = 0;
+        const arg = if (given.arg == .null) h.omap() else given.arg;
+${calls.map(({ opname, accessor }) => `        if (std.mem.eql(u8, op, "${opname}")) {
+            const ent = client.${accessor}(vnull());
+            hand(ent.asEntity(), given);
+            return error_of(ent.${opname}(arg, given.ctrl));
+        }
+`).join('')}        unreachable;
+    }
+
+    fn refused(op: []const u8, given: Given, code: []const u8, said: []const u8) !void {
+        errdefer std.debug.print("{s}: {s}\\n", .{ op, said });
+        const failed = run(op, given) orelse return error.NotRefused;
+        errdefer std.debug.print("{s}: {s}\\n", .{ failed.code, failed.msg });
+        try std.testing.expectEqualStrings(code, failed.code);
+        try std.testing.expect(std.mem.endsWith(u8, failed.msg, said));
+        try std.testing.expectEqual(@as(usize, 0), Served.sent);
+    }
+
+    fn whole(val: Value) bool {
+        const inner = h.getp(val, "self");
+        return inner == .object and inner.object == val.object;
+    }
+
+    fn keeps(ent: sdk.Entity) !void {
+        errdefer std.debug.print("{s}\\n", .{ent.get_name()});
+        try std.testing.expect(whole(ent.matchv(null)));
+        for ([_]bool{ true, false }) |data| {
+            const given = fh.ring_value();
+            const handed = if (data) ent.data(given) else ent.matchv(given);
+            h.setp(handed, "mine", h.vbool(true));
+            h.setp(given, "late", h.vbool(true));
+            const again = if (data) ent.data(null) else ent.matchv(null);
+            try std.testing.expect(whole(handed) and whole(again) and whole(given));
+            for ([_][]const u8{ "mine", "late" }) |key| {
+                try std.testing.expect(h.is_noval(h.getp(again, key)));
+            }
+        }
+    }
+
+    // Maps that all hold one another, along more ways than a walk could take.
+    fn linked() Value {
+        const maps = h.olist();
+        for (0..40) |_| maps.array.append(h.omap()) catch unreachable;
+        for (maps.array.data.items) |map| h.setp(map, "all", h.ja(maps.array.data.items));
+        return maps.array.data.items[0];
+    }
+
+    fn levels_of(val: Value) usize {
+        var levels: usize = 0;
+        var at = h.getp(val, "deep");
+        while (at == .object) : (at = h.getp(at, "in")) levels += 1;
+        return levels;
+    }
+
+    fn deepens(ent: sdk.Entity, deep: Value) !void {
+        errdefer std.debug.print("{s}\\n", .{ent.get_name()});
+        for ([_]Value{ ent.matchv(null), ent.matchv(deep), ent.data(deep) }) |held| {
+            try std.testing.expectEqual(@as(usize, 200), levels_of(held));
+        }
+    }
+};
+
+test "a_value_that_holds_itself_an_entity_keeps_it" {
+    const client = Served.start();
+${entity.map((e: any) => `    try Ringed.keeps(client.${zigAccessor(e.name)}(fh.ring_value()).asEntity());
+`).join('')}}
+
+test "a_value_that_holds_itself_a_call_that_would_send_it_is_refused_by_name" {
+    const id = h.vstr("i1");
+    const ring_id = h.jo(&.{.{ "id", fh.ring_value() }});
+    for (Ringed.OPS) |op| {
+        const more = h.jo(&.{ .{ "id", id }, .{ "more", fh.ring_value() } });
+        if (std.mem.eql(u8, op, "load") or std.mem.eql(u8, op, "remove")) {
+            try Ringed.refused(op, .{ .arg = more }, Ringed.ARG, fh.no_text("more.self"));
+        } else {
+            try Ringed.refused(op, .{ .arg = more }, "request_body_encode", fh.no_form("more.self"));
+        }
+        for ([_][]const u8{ "page", "trace", "seen" }) |name| {
+            const arg = h.jo(&.{ .{ "id", id }, .{ name, fh.ring_value() } });
+            const at = try std.fmt.allocPrint(h.A(), "{s}.self", .{name});
+            try Ringed.refused(op, .{ .arg = arg }, Ringed.ARG, fh.no_text(at));
+        }
+        try Ringed.refused(op, .{ .arg = ring_id }, Ringed.ARG, fh.no_text("id.self"));
+        try Ringed.refused(op, .{ .data = ring_id }, Ringed.ARG, fh.no_text("id.self"));
+        try Ringed.refused(op, .{ .mtch = ring_id }, Ringed.ARG, fh.no_text("id.self"));
+        const ctrl = h.jo(&.{.{ "headers", h.jo(&.{.{ "x-a", fh.ring_value() }}) }});
+        try Ringed.refused(op, .{ .arg = h.jo(&.{.{ "id", id }}), .ctrl = ctrl }, Ringed.ARG, fh.no_text("x-a.self"));
+    }
+}
+
+test "a_value_that_holds_itself_a_call_that_does_not_send_it_succeeds" {
+    for (Ringed.OPS) |op| {
+        errdefer std.debug.print("{s}\\n", .{op});
+        const arg = h.jo(&.{.{ "id", h.vstr("i1") }});
+        if (Ringed.run(op, .{ .data = fh.ring_value(), .mtch = fh.ring_value(), .arg = arg })) |failed| {
+            std.debug.print("{s}\\n", .{failed.msg});
+            return error.OperationFailed;
+        }
+        try std.testing.expectEqual(@as(usize, 1), Served.sent);
+    }
+}
+
+test "a_value_that_holds_itself_what_is_written_of_it_ends" {
+    for (Ringed.OPS) |op| {
+        const explain = h.jo(&.{.{ "mine", Ringed.linked() }});
+        const arg = h.jo(&.{ .{ "id", h.vstr("i1") }, .{ "more", Ringed.linked() } });
+        const ctrl = h.jo(&.{.{ "explain", explain }});
+        const failed = Ringed.run(op, .{ .arg = arg, .ctrl = ctrl }) orelse return error.NotRefused;
+        for ([_][]const u8{ failed.to_json(), h.jsonify_compact(explain), Served.last.?.to_json() }) |text| {
+            errdefer std.debug.print("{s}: {s}\\n", .{ op, text });
+            try std.testing.expect(null != std.mem.indexOf(u8, text, "[circular]"));
+        }
+    }
+}
+
+test "a_value_that_holds_itself_200_levels_work_everywhere" {
+    var nested = h.vstr("end");
+    for (0..200) |_| nested = h.jo(&.{.{ "in", nested }});
+    const deep = h.jo(&.{ .{ "id", h.vstr("i1") }, .{ "deep", nested } });
+    const seed = h.jo(&.{.{ "entity", h.jo(&.{.{ "thing", h.jo(&.{.{ "a", deep }}) }}) }});
+    const client = sdk.test_sdk(seed, fh.at_path(vnull()));
+${entity.map((e: any) => `    try Ringed.deepens(client.${zigAccessor(e.name)}(deep).asEntity(), deep);
+`).join('')}` +
+    (calls.some(({ opname }) => 'create' === opname) ? `    if (Ringed.run("create", .{ .arg = deep })) |failed| {
+        std.debug.print("{s}\\n", .{failed.msg});
+        return error.OperationFailed;
+    }
+    try std.testing.expectEqual(@as(usize, 200), std.mem.count(u8, Served.body, "{\\"in\\":"));
+` : '') + `}
 `)
 }
 

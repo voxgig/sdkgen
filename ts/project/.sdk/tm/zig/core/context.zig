@@ -15,6 +15,7 @@ const types = @import("types.zig");
 const utility_mod = @import("utility.zig");
 const sdk = @import("sdk.zig");
 const binary = @import("binary.zig");
+const ring = @import("ring.zig");
 
 const Value = h.Value;
 const Control = control_mod.Control;
@@ -85,6 +86,8 @@ pub const Context = struct {
     reqdata: Value,
     mtch: Value,
     reqmatch: Value,
+    // One of these maps held itself, and is a copy that ends there.
+    circular: bool = false,
     entity: ?Entity,
     shared: Value,
     pending_err: ?*SdkError = null,
@@ -102,6 +105,13 @@ pub const Context = struct {
         return h.omap();
     }
 
+    fn endedMap(given: ?Value, circular: *bool) Value {
+        const map = mapOrEmpty(given);
+        const ended = ring.cut(map);
+        if (ended.object != map.object) circular.* = true;
+        return ended;
+    }
+
     pub fn new(ctxspec: CtxSpec, basectx: ?*Context) *Context {
         const id = std.fmt.allocPrint(h.A(), "C{d}", .{h.rand_int(90000000) + 10000000}) catch "C0";
 
@@ -115,7 +125,7 @@ pub const Context = struct {
             if (h.get_bool(cm, "throw")) |t| c.throw = t;
             if (h.getp(cm, "explain") == .object) c.explain = h.getp(cm, "explain");
             if (h.get_str(cm, "actor")) |a| c.actor = a;
-            if (h.getp(cm, "paging") == .object) c.paging = h.getp(cm, "paging");
+            if (h.getp(cm, "paging") == .object) c.paging = ring.cut(h.getp(cm, "paging"));
             const tr = h.getp(cm, "transfer");
             if (tr == .object) {
                 c.transfer = control_mod.Transfer.make(
@@ -125,7 +135,7 @@ pub const Context = struct {
             }
             if (h.getp(cm, "signal") == .function) c.signal = h.getp(cm, "signal");
             if (h.get_str(cm, "accept")) |a| c.accept = a;
-            if (h.getp(cm, "headers") == .object) c.headers = h.getp(cm, "headers");
+            if (h.getp(cm, "headers") == .object) c.headers = ring.cut(h.getp(cm, "headers"));
             ctrl = c;
         } else if (ctxspec.ctrl_obj) |co| {
             ctrl = co;
@@ -146,7 +156,7 @@ pub const Context = struct {
         // Config / Entopts / Options / Entity / Shared: fall back to base.
         const config: Value = ctxspec.config orelse (if (basectx) |b| b.config else h.vnull());
         const entopts: Value = ctxspec.entopts orelse (if (basectx) |b| b.entopts else h.vnull());
-        const options: Value = ctxspec.options orelse (if (basectx) |b| b.options else h.vnull());
+        const options: Value = if (ctxspec.options) |given| ring.cut(given) else if (basectx) |b| b.options else h.vnull();
         const cleancfg: Value = ctxspec.cleancfg orelse (if (basectx) |b| b.cleancfg else h.vnull());
         const optable: ?[]const Value = ctxspec.optable orelse (if (basectx) |b| b.optable else null);
         const entity: ?Entity = ctxspec.entity orelse (if (basectx) |b| b.entity else null);
@@ -165,10 +175,11 @@ pub const Context = struct {
         });
 
         // Data maps (never inherited).
-        const data = mapOrEmpty(ctxspec.data);
-        const reqdata = mapOrEmpty(ctxspec.reqdata);
-        const mtch = mapOrEmpty(ctxspec.mtch);
-        const reqmatch = mapOrEmpty(ctxspec.reqmatch);
+        var circular = false;
+        const data = endedMap(ctxspec.data, &circular);
+        const reqdata = endedMap(ctxspec.reqdata, &circular);
+        const mtch = endedMap(ctxspec.mtch, &circular);
+        const reqmatch = endedMap(ctxspec.reqmatch, &circular);
 
         // Point / Spec / Result / Response: fall back to base.
         const point: Value = ctxspec.point orelse blk: {
@@ -204,6 +215,7 @@ pub const Context = struct {
             .reqdata = reqdata,
             .mtch = mtch,
             .reqmatch = reqmatch,
+            .circular = circular,
             .entity = entity,
             .shared = shared,
             .pending_err = null,

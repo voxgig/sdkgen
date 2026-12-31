@@ -52,10 +52,11 @@ const ZIG_SDK_NAMES = new Set<string>([
   'json_data', 'kv', 'm', 'method', 'mm', 'mode', 'msg', 'n', 'name', 'new',
   'new_with', 'no_body', 'op', 'op_allowed', 'op_denied', 'option', 'options',
   'options_in', 'options_map', 'opts', 'origin_mod', 'params', 'path', 'placed',
-  'prepare', 'present', 'query', 'raw_request', 'rawbody', 'rawtext', 'res', 'role',
-  'rootctx', 's', 'sdk', 'self', 'shown', 'signers', 'snap', 'spec', 'spec_mod',
-  'specmap', 'status', 'std', 't', 'test_sdk', 'text', 'transfer_mod', 'types',
-  'uh', 'unread', 'url', 'utility_mod', 'variables', 'vars', 'vs', 'x',
+  'prepare', 'present', 'query', 'raw_request', 'rawbody', 'rawtext', 'res',
+  'ring_mod', 'role', 'rootctx', 's', 'sdk', 'self', 'shown', 'signers', 'snap',
+  'spec', 'spec_mod', 'specmap', 'status', 'std', 't', 'test_sdk', 'text',
+  'transfer_mod', 'types', 'uh', 'unread', 'url', 'utility_mod', 'variables',
+  'vars', 'vs', 'x',
 ])
 
 

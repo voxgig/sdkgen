@@ -939,6 +939,22 @@ pub fn signed(opts: Value) Value {
     return given;
 }
 
+// ---- a value that holds itself ---------------------------------------------
+
+pub fn ring_value() Value {
+    const out = h.jo(&.{.{ "list", h.ja(&.{h.vnum(1)}) }});
+    h.setp(out, "self", out);
+    return out;
+}
+
+pub fn no_form(at: []const u8) []const u8 {
+    return std.fmt.allocPrint(h.A(), "request body: the value of \"{s}\" has no JSON form (a circular reference)", .{at}) catch "";
+}
+
+pub fn no_text(at: []const u8) []const u8 {
+    return std.fmt.allocPrint(h.A(), "the value of \"{s}\" has no text (a circular reference)", .{at}) catch "";
+}
+
 // ---- calling the SDK's own operations ------------------------------------
 
 /// Why a test that calls an operation skips.

@@ -7,6 +7,7 @@ const h = @import("helpers.zig");
 const types = @import("types.zig");
 const ctxmod = @import("context.zig");
 const utility_mod = @import("utility.zig");
+const ring = @import("ring.zig");
 const sdk = @import("sdk.zig");
 
 const Value = h.Value;
@@ -23,22 +24,14 @@ pub const Start = struct { entopts: Value, mtch: Value };
 // `active` is the one entity option; any other member of the accessor's
 // argument starts the match, so an argument holding `planet_id` names the parent.
 pub fn split_arg(entarg: Value) Start {
-    const entopts = h.omap();
-    const mtch = h.omap();
-    if (entarg == .object) {
-        var it = entarg.object.iterator();
-        while (it.next()) |kv| {
-            const into = if (std.mem.eql(u8, kv.key_ptr.*, "active")) entopts else mtch;
-            h.setp(into, kv.key_ptr.*, h.clone(kv.value_ptr.*));
-        }
-    }
-    const act = h.get_bool(entopts, "active");
-    if (act == null) {
-        h.setp(entopts, "active", h.vbool(true));
-    } else if (act.? != false) {
-        h.setp(entopts, "active", h.vbool(true));
-    }
-    return .{ .entopts = entopts, .mtch = mtch };
+    const mtch = own_map(entarg);
+    const active = h.get_bool(mtch, "active") orelse true;
+    _ = mtch.object.fetchOrderedRemove("active");
+    return .{ .entopts = h.jo(&.{.{ "active", h.vbool(active) }}), .mtch = mtch };
+}
+
+fn own_map(given: Value) Value {
+    return if (given == .object) ring.own_copy(given) else h.omap();
 }
 
 // The context of a new entity, which holds the entity.
@@ -64,27 +57,23 @@ pub fn clone_opts(entopts: Value) Value {
 pub fn data_impl(utility: *Utility, entctx: *Context, data: *Value, args: ?Value) Value {
     if (args) |arg| {
         if (!h.is_noval(arg)) {
-            data.* = if (arg == .null) h.omap() else h.clone(arg);
+            data.* = if (arg == .null) h.omap() else ring.own_copy(arg);
             utility.feature_hook(entctx, "SetData");
         }
     }
     utility.feature_hook(entctx, "GetData");
-    return h.clone(data.*);
+    return ring.own_copy(data.*);
 }
 
 pub fn matchv_impl(utility: *Utility, entctx: *Context, mtch: *Value, args: ?Value) Value {
     if (args) |arg| {
         if (!h.is_noval(arg)) {
-            const cloned = h.to_map(h.clone(arg));
-            mtch.* = switch (cloned) {
-                .object => cloned,
-                else => h.omap(),
-            };
+            mtch.* = own_map(arg);
             utility.feature_hook(entctx, "SetMatch");
         }
     }
     utility.feature_hook(entctx, "GetMatch");
-    return h.clone(mtch.*);
+    return ring.own_copy(mtch.*);
 }
 
 // What an operation keeps of its result: the match, then the record.

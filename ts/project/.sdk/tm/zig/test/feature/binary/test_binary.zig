@@ -3098,6 +3098,29 @@ fn rs10() !void {
     try noPartials(dir);
 }
 
+// An entity whose match holds a value that holds itself.
+fn ringed(opts: Value) !ents.CodecEntity {
+    const r = try rclient(opts);
+    const mtch = r.e.matchv(r.e.ptr, null);
+    const loop = h.omap();
+    h.setp(loop, "self", loop);
+    h.setp(mtch, "ring", loop);
+    _ = r.e.matchv(r.e.ptr, mtch);
+    return r.e;
+}
+
+fn rs10a() !void {
+    rplan.cuts = &.{5000};
+    const path = join(tmpdir(), "r.bin");
+    const first = try ringed(opt("attempts", h.vnum(1)));
+    _ = try errOf(saveR(first, path, keepPartial(), .{}));
+    const token = (try tokenOf(first)) orelse return fail("no token", .{});
+    for (token.match) |m| try check(!eql(m.key, "ring"), "the token holds it");
+    const other = try ringed(h.vnull());
+    _ = try okOf(other.xsaveResume.?(other.ptr, hr.?.slot, path, &token, h.vnull(), .{}));
+    try check(eql(readFile(path), version(1)), "the file is not version 1");
+}
+
 fn rs11() !void {
     rplan.cuts = &.{1000};
     const r = try rclient(h.vnull());
@@ -3212,6 +3235,7 @@ test "binary: resume" {
         add(&all, "the attempts option bounds the loop", rs8);
         if (has("digest")) add(&all, "the digest is verified over the whole resumed file", rs9);
         add(&all, "a kept partial resumes in another client from its token", rs10);
+        add(&all, "a token leaves out what of the match holds itself", rs10a);
         if (has("stream")) add(&all, "stream() is not resumed: a cut stream fails once", rs11);
         add(&all, "offline: a cut in the store's answer is resumed to the whole file", ro1);
         if (has("digest")) add(&all, "offline: a corrupt byte fails the digest, and nothing is kept", ro2);

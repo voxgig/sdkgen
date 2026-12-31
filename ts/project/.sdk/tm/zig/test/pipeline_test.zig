@@ -389,6 +389,70 @@ test "pipeline one path: an explain record holds data of its own, with clean off
     }
 }
 
+// --- a value that holds itself -----------------------------------------------
+
+fn ringRequest(client: *sdk.SDK, args: Value, code: []const u8, said: []const u8) !void {
+    errdefer std.debug.print("{s}: {s}\n", .{ code, said });
+    _ = client.prepare(args) catch {
+        const refused = client.get_root_ctx().pending_err.?;
+        try testing.expectEqualStrings(code, refused.code);
+        try testing.expectEqualStrings(said, refused.msg);
+        return testing.expectEqualStrings(said, h.get_str(client.direct(args), "err") orelse "");
+    };
+    return error.NotRefused;
+}
+
+test "pipeline a value that holds itself: a raw request that would send it is refused by name" {
+    const rec = fh.Recorder.new(null);
+    const client = try eventClient(vnull(), vnull());
+    client.sdkUtility.fetcher = rec.fetcher();
+    const held = h.jo(&.{.{ "h", fh.ring_value() }});
+    const path = h.vstr("x");
+    const body = h.jo(&.{ .{ "path", path }, .{ "method", h.vstr("POST") }, .{ "body", fh.ring_value() } });
+    try ringRequest(client, body, "request_body_encode", fh.no_form("self"));
+    for ([_]Value{
+        h.jo(&.{ .{ "path", path }, .{ "query", held } }),
+        h.jo(&.{ .{ "path", h.vstr("x/{h}") }, .{ "params", held } }),
+        h.jo(&.{ .{ "path", path }, .{ "headers", held } }),
+        h.jo(&.{ .{ "path", path }, .{ "ctrl", h.jo(&.{.{ "headers", held }}) } }),
+    }) |args| {
+        try ringRequest(client, args, "request_param_encode", fh.no_text("h.self"));
+    }
+
+    const res = client.graphql("query($v: V) { a(v: $v) }", h.jo(&.{.{ "v", fh.ring_value() }}), vnull());
+    try testing.expectEqualStrings(fh.no_form("variables.v.self"), h.get_str(res, "err") orelse "");
+    try testing.expectEqual(@as(usize, 0), rec.count());
+}
+
+fn ringOption(at: []const u8, held: Value, within: []const u8) !void {
+    const given = h.omap();
+    fh.place(given, at, held, false);
+    const said = try std.fmt.allocPrint(h.A(), ": the {s}{s}.self option is a circular reference", .{ at, within });
+    switch (sdk.SDK.new(given)) {
+        .ok => return error.NotRefused,
+        .err => |e| {
+            errdefer std.debug.print("{s}: {s} {s}\n", .{ at, e.code, e.msg });
+            try testing.expectEqualStrings("options_invalid", e.code);
+            try testing.expect(std.mem.endsWith(u8, e.msg, said));
+        },
+    }
+}
+
+test "pipeline a value that holds itself: an option is refused by name" {
+    for (sdk.option.OPTION) |entry| try ringOption(entry.path, fh.ring_value(), "");
+    const feature = sdk.option.path("feature");
+    const held = h.jo(&.{.{ "held", fh.ring_value() }});
+    try ringOption(feature, h.jo(&.{.{ "mine", held }}), ".mine.held");
+    const listed = h.jo(&.{ .{ "name", h.vstr("mine") }, .{ "held", fh.ring_value() } });
+    try ringOption(feature, h.ja(&.{listed}), ".0.held");
+}
+
+// test_sdk answers no error, so it panics with this one, which no test can catch.
+test "pipeline a value that holds itself: a seed is refused by name" {
+    const seed = h.jo(&.{.{ "thing", h.jo(&.{.{ "a", fh.ring_value() }}) }});
+    try ringOption(sdk.option.feature_path("test", "entity"), seed, ".thing.a");
+}
+
 // =====================================================================
 // make_request
 // =====================================================================

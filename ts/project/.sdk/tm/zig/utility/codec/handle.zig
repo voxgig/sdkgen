@@ -7,6 +7,7 @@ const h = @import("../../core/helpers.zig");
 const errmod = @import("../../core/error.zig");
 const binary = @import("../../core/binary.zig");
 const control_mod = @import("../../core/control.zig");
+const ring = @import("../../core/ring.zig");
 
 const Value = h.Value;
 const SdkError = errmod.ProjectNameError;
@@ -35,14 +36,15 @@ fn fmt(comptime f: []const u8, args: anytype) []const u8 {
     return std.fmt.allocPrint(h.A(), f, args) catch "";
 }
 
-// An entity's match as text pairs, sorted by key.
+// An entity's match as text pairs, sorted by key, less what holds itself, which no
+// call can send.
 fn matchedOf(mtch: Value) []const control_mod.MatchPair {
     var out: std.ArrayList(control_mod.MatchPair) = .empty;
     if (mtch == .object) {
         var it = mtch.object.iterator();
         while (it.next()) |kv| {
             const v = kv.value_ptr.*;
-            if (v == .null) continue;
+            if (v == .null or null != ring.place_of(v)) continue;
             out.append(h.A(), .{ .key = kv.key_ptr.*, .value = if (v == .string) v.string else h.jsonify_compact(v) }) catch {};
         }
     }

@@ -27,6 +27,7 @@ const transfer_mod = @import("transfer.zig");
 const codec = @import("../utility/codec/index.zig");
 const option = @import("../utility/option.zig");
 const origin_mod = @import("../utility/origin.zig");
+const ring = @import("ring.zig");
 
 const Value = h.Value;
 const Context = ctxmod.Context;
@@ -472,7 +473,7 @@ fn clean_snapshot(c: CleanCfg, bin: ?CleanBinary, val: Value, key: ?[]const u8, 
             if (clean_sensitive_key(c, key)) return h.vstr(clean_mask_value(c, s));
             return clean_describe_binary(bin, s) orelse h.vstr(clean_string(c, s));
         },
-        .function => return h.vnull(),
+        .function => return if (ring.is_mark(val)) h.vstr(CLEAN_CIRCULAR) else h.vnull(),
         .bool, .integer, .float, .number_string => return if (clean_sensitive_key(c, key)) h.vstr(c.mask) else val,
         .object => |m| {
             const id = @intFromPtr(m);
@@ -483,7 +484,7 @@ fn clean_snapshot(c: CleanCfg, bin: ?CleanBinary, val: Value, key: ?[]const u8, 
             const out = h.omap();
             var it = m.iterator();
             while (it.next()) |kv| {
-                if (kv.value_ptr.* == .function) continue;
+                if (kv.value_ptr.* == .function and !ring.is_mark(kv.value_ptr.*)) continue;
                 const v = clean_snapshot(c, bin, kv.value_ptr.*, kv.key_ptr.*, depth + 1, seen);
                 h.setp(out, clean_name(c, out, kv.key_ptr.*), v);
             }
@@ -510,7 +511,7 @@ pub fn clean_util(ctx: *Context, val: Value) Value {
     // A string on its own stays a string, whatever a point sends.
     if (val == .string) return h.vstr(clean_string(c, val.string));
     var seen: std.ArrayList(usize) = .empty;
-    return clean_snapshot(c, clean_binary_body(ctx), val, null, 0, &seen);
+    return clean_snapshot(c, clean_binary_body(ctx), ring.cut(val), null, 0, &seen);
 }
 
 pub fn clean_str_util(ctx: *Context, val: []const u8) []const u8 {
@@ -1108,6 +1109,7 @@ pub fn make_spec_util(ctx: *Context) E!*Spec {
 
     spec.params = prepare_params_util(ctx);
     spec.query = prepare_query_util(ctx);
+    try refuse_circular_arg(ctx);
     spec.headers = prepare_headers_util(ctx);
 
     // A call's accept names one declared response type, and wins over the client's.
@@ -1398,6 +1400,8 @@ pub fn make_fetch_def_util(ctx: *Context) E!Value {
     if (ctx.result == null) ctx.result = SdkResult.make(h.omap());
 
     spec.step = "prepare";
+    try refuse_circular_arg(ctx);
+    try refuse_circular_body(ctx, spec.body);
 
     const url = try make_url_util(ctx);
     spec.url = url;
@@ -1824,7 +1828,7 @@ pub fn direct_args(ctx: *Context, fetchargs: Value) E!Value {
         const why = std.fmt.allocPrint(h.A(), "raw request: takes a map of arguments, got {s}", .{option.kind_of(fetchargs)});
         return ctx.fail("request_args_invalid", why catch "");
     }
-    const args = map_copy(fetchargs);
+    const args = map_copy(ring.cut(fetchargs));
     const query = h.getp(args, "query");
     if (query == .string) {
         h.setp(args, "path", h.vstr(with_query(h.get_str(args, "path") orelse "", query.string)));
@@ -1945,6 +1949,65 @@ pub fn handle_arg(ctx: *Context, point: Value, kind: []const u8, arg: Value) Val
     const held = held_arg(ctx, point, arg);
     if (!h.is_noval(held) or !std.mem.eql(u8, kind, "query") or !through_handle(ctx)) return held;
     return param_default(ctx, h.get_str(arg, "name") orelse "", h.get_str(arg, "orig") orelse "");
+}
+
+// The name a call gives an argument: the model's, unless only the other is given.
+fn given_name(ctx: *Context, name: []const u8, other: []const u8) []const u8 {
+    for ([_][]const u8{ name, other }) |key| {
+        if (0 == key.len) continue;
+        for ([_]Value{ ctx.reqmatch, ctx.reqdata, ctx.mtch, ctx.data }) |held| {
+            if (!h.is_noval(h.getp(held, key))) return key;
+        }
+    }
+    return name;
+}
+
+// The model's name for the query argument that travels under this one.
+fn query_name(point: Value, wire: []const u8) []const u8 {
+    for (declared_args(point, "query")) |arg| {
+        const name = h.get_str(arg, "name") orelse continue;
+        const orig = h.get_str(arg, "orig") orelse "";
+        if (std.mem.eql(u8, wire, if (0 == orig.len) name else orig)) return name;
+    }
+    return wire;
+}
+
+const CircularArg = struct { name: []const u8, at: []const u8 };
+
+fn first_circular(given: Value) ?CircularArg {
+    if (given != .object) return null;
+    var it = given.object.iterator();
+    while (it.next()) |kv| {
+        if (ring.place_of(kv.value_ptr.*)) |at| return .{ .name = kv.key_ptr.*, .at = at };
+    }
+    return null;
+}
+
+fn refuse_arg(ctx: *Context, name: []const u8, at: []const u8) E {
+    const dot: []const u8 = if (0 == at.len) "" else ".";
+    return ctx.fail("request_param_encode", fmt("the value of \"{s}{s}{s}\" has no text (a circular reference)", .{ name, dot, at }));
+}
+
+// An argument of the call that holds itself has no text: it is refused by name.
+fn refuse_circular_arg(ctx: *Context) E!void {
+    const point = ctx.point;
+    if (ctx.spec) |spec| {
+        if (!std.mem.eql(u8, h.get_str(point, "kind") orelse "", "graphql")) {
+            if (first_circular(spec.params)) |held| return refuse_arg(ctx, given_name(ctx, held.name, param_alias(point, held.name)), held.at);
+            if (first_circular(spec.query)) |held| return refuse_arg(ctx, given_name(ctx, query_name(point, held.name), held.name), held.at);
+        }
+    }
+    if (ctx.circular) {
+        for ([_][]const u8{ "header", "cookie" }) |kind| {
+            for (call_args(ctx, kind)) |arg| {
+                if (ring.place_of(arg.val)) |at| return refuse_arg(ctx, arg.name, at);
+            }
+        }
+    }
+    if (first_circular(ctx.ctrl.headers)) |held| return refuse_arg(ctx, held.name, held.at);
+    if (ctx.spec) |spec| {
+        if (first_circular(spec.headers)) |held| return refuse_arg(ctx, held.name, held.at);
+    }
 }
 
 // A header's value as the text that goes out.
@@ -2474,6 +2537,8 @@ pub fn prepare_body_util(ctx: *Context) E!Value {
         if (is_raw_request(ctx.point)) return lifted_raw_body(ctx);
         body = transform_request_util(ctx);
         if (std.mem.eql(u8, kind, "form") or std.mem.eql(u8, kind, "multipart")) {
+            try refuse_circular_body(ctx, body);
+            for (ctx.sources orelse &.{}) |l| try refuse_circular_body(ctx, h.jo(&.{.{ l.name, l.data }}));
             return encode_body(ctx, kind, body);
         }
     } else {
@@ -2481,6 +2546,13 @@ pub fn prepare_body_util(ctx: *Context) E!Value {
         if (fields == .array and fields.array.data.items.len != 0) body = match_body(ctx, fields);
     }
     return if (std.mem.eql(u8, kind, "none")) undeclared_body(body) else body;
+}
+
+// A body that holds itself has no JSON form: it is refused by name.
+fn refuse_circular_body(ctx: *Context, body: Value) E!void {
+    const at = ring.place_of(body) orelse return;
+    const of: []const u8 = if (0 == at.len) "" else fmt(" of \"{s}\"", .{at});
+    return ctx.fail("request_body_encode", fmt("request body: the value{s} has no JSON form (a circular reference)", .{of}));
 }
 
 // The definition declares no body, so one goes out only where the call gives

@@ -6,6 +6,7 @@ const h = @import("../core/helpers.zig");
 const err = @import("../core/error.zig");
 const ctxmod = @import("../core/context.zig");
 const schema = @import("../core/schema.zig");
+const ring = @import("../core/ring.zig");
 const utility = @import("../core/utility.zig");
 const option = @import("option.zig");
 
@@ -51,8 +52,6 @@ pub fn make_options_util(ctx: *Context) E!Value {
         else => h.omap(),
     };
 
-    var opts = h.clone(options);
-
     const config = ctx.config;
     var cfgopts: Value = switch (h.getp(config, "options")) {
         .object => |m| .{ .object = m },
@@ -62,6 +61,11 @@ pub fn make_options_util(ctx: *Context) E!Value {
         .string => |s| if (0 < s.len) s else "SDK",
         else => "SDK",
     };
+
+    if (ring.place_of(options)) |at| {
+        return ctx.fail("options_invalid", fmt("{s}: the {s} option is a circular reference", .{ sdkname, at }));
+    }
+    var opts = h.clone(options);
 
     const optspec = schema.shared_optspec();
 
