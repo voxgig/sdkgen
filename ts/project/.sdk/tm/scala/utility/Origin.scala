@@ -92,7 +92,7 @@ object Origin {
       if (from.getRawAuthority != null && (from.getRawPath == null || from.getRawPath.isEmpty)) {
         from = new URI(base + "/")
       }
-      from.resolve(new URI(ref)).toString
+      Fetcher.resolveLocation(from, ref).toString
     }
     catch { case _: URISyntaxException | _: IllegalArgumentException => ref }
 

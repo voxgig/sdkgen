@@ -4,17 +4,6 @@ open Voxgig_struct
 open Sdk_types
 open Sdk_helpers
 
-(* The length of the scheme a URL opens with, its colon included. *)
-let scheme_len (url : string) : int =
-  let rec from i =
-    if i = String.length url then 0
-    else match url.[i] with
-      | 'a'..'z' | 'A'..'Z' -> from (i + 1)
-      | '0'..'9' | '+' | '.' | '-' when i > 0 -> from (i + 1)
-      | ':' when i > 0 -> i + 1
-      | _ -> 0 in
-  from 0
-
 let past (text : string) (at : int) : string = String.sub text at (String.length text - at)
 
 (* The host that opens an authority, a name or an address in brackets, and

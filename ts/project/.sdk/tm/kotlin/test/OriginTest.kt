@@ -555,6 +555,10 @@ class OriginTest {
     val based = live(map("base", "https://api.example.test/v2/"))
     assertEquals("https://api.example.test/upload", serverUrl(based, map("url", "/upload")).url)
     assertEquals("https://api.example.test/v2/upload", serverUrl(based, map("url", "upload")).url)
+    assertEquals("https://api.example.test/open?next=https://files.example.test/a",
+      serverUrl(based, map("url", "/open?next=https://files.example.test/a")).url)
+    assertEquals("https://api.example.test/v2?version=2",
+      serverUrl(live(map("base", "https://api.example.test/v2")), map("url", "?version=2")).url)
   }
 
   @Test

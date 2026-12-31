@@ -570,6 +570,9 @@ func TestOriginServerRelative(t *testing.T) {
 	s := ooMake(t, w, ooSpec{options: map[string]any{"base": "https://api.example.test/v2/"}})
 	ooServerUrl(t, s, map[string]any{"url": "/upload"}, "https://api.example.test/upload")
 	ooServerUrl(t, s, map[string]any{"url": "upload"}, "https://api.example.test/v2/upload")
+	ooServerUrl(t, s, map[string]any{"url": "/open?next=https://files.example.test/a"}, "https://api.example.test/open?next=https://files.example.test/a")
+	bare := ooMake(t, w, ooSpec{options: map[string]any{"base": "https://api.example.test/v2"}})
+	ooServerUrl(t, bare, map[string]any{"url": "?version=2"}, "https://api.example.test/v2?version=2")
 }
 
 func TestOriginServerOriginVariable(t *testing.T) {

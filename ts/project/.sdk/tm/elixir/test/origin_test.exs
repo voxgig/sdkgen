@@ -190,6 +190,9 @@ defmodule ProjectName.OriginTest do
     ctx = reaching(@base <> "/v2/")
     assert Origin.server_url(ctx, OH.server_at("/upload")) == {@base <> "/upload", []}
     assert Origin.server_url(ctx, OH.server_at("upload")) == {@base <> "/v2/upload", []}
+    next = "/open?next=https://files.example.test/a"
+    assert Origin.server_url(ctx, OH.server_at(next)) == {@base <> next, []}
+    assert Origin.server_url(reaching(@base <> "/v2"), OH.server_at("?version=2")) == {@base <> "/v2?version=2", []}
   end
 
   scoped "a variable that opens the URL stands for its origin" do

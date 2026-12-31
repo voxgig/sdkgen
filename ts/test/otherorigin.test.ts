@@ -478,6 +478,10 @@ describe('otherorigin: a server a point declares, as the client reaches it', () 
       const s = stack(lang, { options: { base: 'https://api.example.test/v2/' } })
       assert.equal(s.core.serverUrl(s.ctx(), { url: '/upload' }).url, 'https://api.example.test/upload')
       assert.equal(s.core.serverUrl(s.ctx(), { url: 'upload' }).url, 'https://api.example.test/v2/upload')
+      assert.equal(s.core.serverUrl(s.ctx(), { url: '/open?next=https://files.example.test/a' }).url,
+        'https://api.example.test/open?next=https://files.example.test/a')
+      const bare = stack(lang, { options: { base: 'https://api.example.test/v2' } })
+      assert.equal(bare.core.serverUrl(bare.ctx(), { url: '?version=2' }).url, 'https://api.example.test/v2?version=2')
     })
 
     test(lang + ': a variable that opens the URL is its origin, given https:// where its value names no scheme', () => {

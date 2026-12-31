@@ -87,7 +87,7 @@ fn variable_end(text: []const u8) ?usize {
 }
 
 // The length of the scheme a URL opens with, its colon included.
-fn scheme_len(url: []const u8) usize {
+pub fn scheme_len(url: []const u8) usize {
     if (0 == url.len or !std.ascii.isAlphabetic(url[0])) return 0;
     for (url, 0..) |c, at| {
         if (':' == c) return at + 1;

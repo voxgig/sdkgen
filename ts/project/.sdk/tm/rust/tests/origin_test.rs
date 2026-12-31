@@ -253,6 +253,12 @@ fn origin_a_relative_server_is_read_against_the_base() {
     let ctx = reaching("https://api.example.test/v2/", vec![], Value::Noval);
     assert_eq!(full("https://api.example.test/upload"), reached(&ctx, server("/upload")));
     assert_eq!(full("https://api.example.test/v2/upload"), reached(&ctx, server("upload")));
+    assert_eq!(
+        full("https://api.example.test/open?next=https://files.example.test/a"),
+        reached(&ctx, server("/open?next=https://files.example.test/a"))
+    );
+    let bare = reaching("https://api.example.test/v2", vec![], Value::Noval);
+    assert_eq!(full("https://api.example.test/v2?version=2"), reached(&bare, server("?version=2")));
 }
 
 #[test]

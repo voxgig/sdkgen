@@ -607,6 +607,10 @@ class OriginTest extends TestCase
         $s = $this->stack(options: ['base' => 'https://api.example.test/v2/']);
         $this->serverUrl($s, ['url' => '/upload'], 'https://api.example.test/upload');
         $this->serverUrl($s, ['url' => 'upload'], 'https://api.example.test/v2/upload');
+        $this->serverUrl($s, ['url' => '/open?next=https://files.example.test/a'],
+            'https://api.example.test/open?next=https://files.example.test/a');
+        $bare = $this->stack(options: ['base' => 'https://api.example.test/v2']);
+        $this->serverUrl($bare, ['url' => '?version=2'], 'https://api.example.test/v2?version=2');
     }
 
     public function testServerOriginVariable(): void

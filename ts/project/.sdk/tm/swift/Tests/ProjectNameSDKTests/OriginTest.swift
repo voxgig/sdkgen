@@ -754,6 +754,11 @@ final class OriginTest: XCTestCase {
       serverUrl(based, .map(vm(("url", .string("/upload"))))).url)
     XCTAssertEqual("https://api.example.test/v2/upload",
       serverUrl(based, .map(vm(("url", .string("upload"))))).url)
+    XCTAssertEqual("https://api.example.test/open?next=https://files.example.test/a",
+      serverUrl(based, .map(vm(("url", .string("/open?next=https://files.example.test/a"))))).url)
+    let bare = try live(vm(("base", .string("https://api.example.test/v2"))))
+    XCTAssertEqual("https://api.example.test/v2?version=2",
+      serverUrl(bare, .map(vm(("url", .string("?version=2"))))).url)
   }
 
   func testAVariableThatOpensTheUrlIsItsOriginGivenHttpsWhereItsValueNamesNoScheme() throws {

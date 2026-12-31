@@ -561,6 +561,10 @@ case('a relative server resolves against the base', sub {
   my $s = stack(options => { base => 'https://api.example.test/v2/' });
   server_url($s, { url => '/upload' }, 'https://api.example.test/upload');
   server_url($s, { url => 'upload' }, 'https://api.example.test/v2/upload');
+  server_url($s, { url => '/open?next=https://files.example.test/a' },
+    'https://api.example.test/open?next=https://files.example.test/a');
+  my $bare = stack(options => { base => 'https://api.example.test/v2' });
+  server_url($bare, { url => '?version=2' }, 'https://api.example.test/v2?version=2');
 });
 
 case('a variable that opens the URL is its origin, given https:// where its value names no scheme', sub {

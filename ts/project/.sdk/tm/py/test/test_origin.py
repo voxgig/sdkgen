@@ -416,6 +416,9 @@ def test_server_relative(world):
     s = stack(world, over={"base": "https://api.example.test/v2/"})
     reached(s, {"url": "/upload"}, "https://api.example.test/upload")
     reached(s, {"url": "upload"}, "https://api.example.test/v2/upload")
+    reached(s, {"url": "/open?next=https://files.example.test/a"}, "https://api.example.test/open?next=https://files.example.test/a")
+    bare = stack(world, over={"base": "https://api.example.test/v2"})
+    reached(bare, {"url": "?version=2"}, "https://api.example.test/v2?version=2")
 
 
 def test_server_origin_variable(world):

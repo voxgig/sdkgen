@@ -880,6 +880,10 @@ describe("origin", function()
       local s = stack({}, { options = { base = "https://api.example.test/v2/" } })
       server_url_is(s, { url = "/upload" }, "https://api.example.test/upload")
       server_url_is(s, { url = "upload" }, "https://api.example.test/v2/upload")
+      server_url_is(s, { url = "/open?next=https://files.example.test/a" },
+        "https://api.example.test/open?next=https://files.example.test/a")
+      local bare = stack({}, { options = { base = "https://api.example.test/v2" } })
+      server_url_is(bare, { url = "?version=2" }, "https://api.example.test/v2?version=2")
     end)
 
     it("reads a variable that opens the URL as its origin", function()

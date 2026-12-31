@@ -465,6 +465,10 @@ object SdkOriginTestMain {
     val based = live(om("base" -> "https://api.example.test/v2/"))
     same("https://api.example.test/upload", Origin.serverUrl(based, om("url" -> "/upload")).url)
     same("https://api.example.test/v2/upload", Origin.serverUrl(based, om("url" -> "upload")).url)
+    same("https://api.example.test/open?next=https://files.example.test/a",
+      Origin.serverUrl(based, om("url" -> "/open?next=https://files.example.test/a")).url)
+    same("https://api.example.test/v2?version=2",
+      Origin.serverUrl(live(om("base" -> "https://api.example.test/v2")), om("url" -> "?version=2")).url)
   }
 
   def serverUrlAVariableThatOpensTheUrlIsItsOriginGivenHttpsWhereItsValueNamesNoScheme(): Unit = {

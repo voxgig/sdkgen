@@ -94,7 +94,7 @@ private fun resolve(base: String, ref: String): String = try {
   if (null != from.rawAuthority && from.rawPath.isNullOrEmpty()) {
     from = URI("$base/")
   }
-  from.resolve(URI(ref)).toString()
+  resolveLocation(from, ref).toString()
 } catch (e: URISyntaxException) {
   ref
 } catch (e: IllegalArgumentException) {

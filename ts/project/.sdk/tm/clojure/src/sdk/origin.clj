@@ -5,7 +5,7 @@
 ;; client's options and the context's point, and the transport asks it.
 (in-ns 'sdk.core)
 
-(declare ctx-error lower mget out-get upper)
+(declare ctx-error lower mget out-get resolve-location upper)
 
 (def ^:private DEFAULT-PORT {"http" 80 "https" 443 "ws" 80 "wss" 443 "ftp" 21})
 
@@ -40,7 +40,7 @@
   (try
     (let [from (URI. base)
           from (if (and (.getRawAuthority from) (empty? (.getRawPath from))) (URI. (str base "/")) from)]
-      (str (.resolve from (URI. ref))))
+      (str (resolve-location from ref)))
     (catch java.net.URISyntaxException _ ref)
     (catch IllegalArgumentException _ ref)))
 

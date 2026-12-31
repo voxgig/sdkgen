@@ -704,6 +704,10 @@ public class OriginTest : IClassFixture<OriginListeners>
         var based = Live(Map("base", "https://api.example.test/v2/"));
         Assert.Equal("https://api.example.test/upload", SdkUtility.ServerUrl(based, Map("url", "/upload")).Url);
         Assert.Equal("https://api.example.test/v2/upload", SdkUtility.ServerUrl(based, Map("url", "upload")).Url);
+        Assert.Equal("https://api.example.test/open?next=https://files.example.test/a",
+            SdkUtility.ServerUrl(based, Map("url", "/open?next=https://files.example.test/a")).Url);
+        Assert.Equal("https://api.example.test/v2?version=2",
+            SdkUtility.ServerUrl(Live(Map("base", "https://api.example.test/v2")), Map("url", "?version=2")).Url);
     }
 
     [Fact]

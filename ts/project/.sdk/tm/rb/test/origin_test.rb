@@ -428,6 +428,10 @@ class ProjectNameOriginTest < Minitest::Test
     s = stack(options: { "base" => "https://api.example.test/v2/" })
     server_url(s, { "url" => "/upload" }, "https://api.example.test/upload")
     server_url(s, { "url" => "upload" }, "https://api.example.test/v2/upload")
+    server_url(s, { "url" => "/open?next=https://files.example.test/a" },
+      "https://api.example.test/open?next=https://files.example.test/a")
+    bare = stack(options: { "base" => "https://api.example.test/v2" })
+    server_url(bare, { "url" => "?version=2" }, "https://api.example.test/v2?version=2")
   end
 
   def test_server_origin_variable

@@ -414,9 +414,13 @@
 
    ["a relative server resolves against the base"
     (fn []
-      (let [ctx (live (vs/jm "base" "https://api.example.test/v2/"))]
+      (let [ctx (live (vs/jm "base" "https://api.example.test/v2/"))
+            bare (live (vs/jm "base" "https://api.example.test/v2"))]
         (t/is-eq (:url (core/server-url ctx {"url" "/upload"})) "https://api.example.test/upload" "rooted")
-        (t/is-eq (:url (core/server-url ctx {"url" "upload"})) "https://api.example.test/v2/upload" "relative")))]
+        (t/is-eq (:url (core/server-url ctx {"url" "upload"})) "https://api.example.test/v2/upload" "relative")
+        (t/is-eq (:url (core/server-url ctx {"url" "/open?next=https://files.example.test/a"}))
+                 "https://api.example.test/open?next=https://files.example.test/a" "a URL in its query")
+        (t/is-eq (:url (core/server-url bare {"url" "?version=2"})) "https://api.example.test/v2?version=2" "a query alone")))]
 
    ["a variable that opens the URL is its origin, given https where its value names no scheme"
     (fn []

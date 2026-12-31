@@ -226,6 +226,8 @@ static void a_relative_server_is_read_against_the_base(void) {
   Context* ctx = reaching(BASE "/v2/", NULL, NULL);
   reached(ctx, server_at("/upload"), BASE "/upload", NULL);
   reached(ctx, server_at("upload"), BASE "/v2/upload", NULL);
+  reached(ctx, server_at("/open?next=https://files.example.test/a"), BASE "/open?next=https://files.example.test/a", NULL);
+  reached(reaching(BASE "/v2", NULL, NULL), server_at("?version=2"), BASE "/v2?version=2", NULL);
 }
 
 static void a_variable_that_opens_the_url_stands_for_its_origin(void) {

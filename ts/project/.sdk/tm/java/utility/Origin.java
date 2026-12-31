@@ -130,7 +130,7 @@ public final class Origin {
       if (null != from.getRawAuthority() && (null == from.getRawPath() || from.getRawPath().isEmpty())) {
         from = new URI(base + "/");
       }
-      return from.resolve(new URI(ref)).toString();
+      return Fetcher.resolveLocation(from, ref).toString();
     }
     catch (URISyntaxException | IllegalArgumentException e) {
       return ref;
