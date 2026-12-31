@@ -1,0 +1,71 @@
+
+main: kit: entity: graphql: {
+  alias: field: {}
+  name: "graphql"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/graphql", s: [{ lit: "graphql" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicGraphqlFlow: {
+  entity: "graphql", kind: "basic", name: "BasicGraphqlFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: sdk: {
+  alias: field: {}
+  name: "sdk"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/sdk", s: [{ lit: "sdk" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicSdkFlow: {
+  entity: "sdk", kind: "basic", name: "BasicSdkFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: client: {
+  alias: field: {}
+  name: "client"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/client", s: [{ lit: "client" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicClientFlow: {
+  entity: "client", kind: "basic", name: "BasicClientFlow"
+  step: [
+    { o: "list" }
+  ]
+}

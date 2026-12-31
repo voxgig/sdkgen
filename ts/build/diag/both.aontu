@@ -1,0 +1,6 @@
+main: kit: info: scheme: {
+  api_key: { type: 'apiKey', in: 'query', name: 'key', prefix: '' }
+  api_token: { type: 'apiKey', in: 'query', name: 'token', prefix: '' }
+}
+main: kit: info: requirement: [ [ 'api_key', 'api_token' ] ]
+main: kit: config: auth: active: true

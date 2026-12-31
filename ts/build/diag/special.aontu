@@ -1,0 +1,1145 @@
+
+main: kit: entity: direct: {
+  alias: field: {}
+  name: "direct"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/direct", s: [{ lit: "direct" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicDirectFlow: {
+  entity: "direct", kind: "basic", name: "BasicDirectFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: options: {
+  alias: field: {}
+  name: "options"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/options", s: [{ lit: "options" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicOptionsFlow: {
+  entity: "options", kind: "basic", name: "BasicOptionsFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: prepare: {
+  alias: field: {}
+  name: "prepare"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/prepare", s: [{ lit: "prepare" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicPrepareFlow: {
+  entity: "prepare", kind: "basic", name: "BasicPrepareFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: mode: {
+  alias: field: {}
+  name: "mode"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/mode", s: [{ lit: "mode" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicModeFlow: {
+  entity: "mode", kind: "basic", name: "BasicModeFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: features: {
+  alias: field: {}
+  name: "features"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/features", s: [{ lit: "features" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicFeaturesFlow: {
+  entity: "features", kind: "basic", name: "BasicFeaturesFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: signer: {
+  alias: field: {}
+  name: "signer"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/signer", s: [{ lit: "signer" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicSignerFlow: {
+  entity: "signer", kind: "basic", name: "BasicSignerFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: secrets: {
+  alias: field: {}
+  name: "secrets"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/secrets", s: [{ lit: "secrets" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicSecretsFlow: {
+  entity: "secrets", kind: "basic", name: "BasicSecretsFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: binary: {
+  alias: field: {}
+  name: "binary"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/binary", s: [{ lit: "binary" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicBinaryFlow: {
+  entity: "binary", kind: "basic", name: "BasicBinaryFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: string: {
+  alias: field: {}
+  name: "string"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/string", s: [{ lit: "string" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicStringFlow: {
+  entity: "string", kind: "basic", name: "BasicStringFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: option: {
+  alias: field: {}
+  name: "option"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/option", s: [{ lit: "option" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicOptionFlow: {
+  entity: "option", kind: "basic", name: "BasicOptionFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: error: {
+  alias: field: {}
+  name: "error"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/error", s: [{ lit: "error" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicErrorFlow: {
+  entity: "error", kind: "basic", name: "BasicErrorFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: data: {
+  alias: field: {}
+  name: "data"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/data", s: [{ lit: "data" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicDataFlow: {
+  entity: "data", kind: "basic", name: "BasicDataFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: map: {
+  alias: field: {}
+  name: "map"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/map", s: [{ lit: "map" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicMapFlow: {
+  entity: "map", kind: "basic", name: "BasicMapFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: list: {
+  alias: field: {}
+  name: "list"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/list", s: [{ lit: "list" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicListFlow: {
+  entity: "list", kind: "basic", name: "BasicListFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: object: {
+  alias: field: {}
+  name: "object"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/object", s: [{ lit: "object" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicObjectFlow: {
+  entity: "object", kind: "basic", name: "BasicObjectFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: any: {
+  alias: field: {}
+  name: "any"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/any", s: [{ lit: "any" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicAnyFlow: {
+  entity: "any", kind: "basic", name: "BasicAnyFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: value: {
+  alias: field: {}
+  name: "value"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/value", s: [{ lit: "value" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicValueFlow: {
+  entity: "value", kind: "basic", name: "BasicValueFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: vec: {
+  alias: field: {}
+  name: "vec"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/vec", s: [{ lit: "vec" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicVecFlow: {
+  entity: "vec", kind: "basic", name: "BasicVecFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: test: {
+  alias: field: {}
+  name: "test"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/test", s: [{ lit: "test" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicTestFlow: {
+  entity: "test", kind: "basic", name: "BasicTestFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: make: {
+  alias: field: {}
+  name: "make"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/make", s: [{ lit: "make" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicMakeFlow: {
+  entity: "make", kind: "basic", name: "BasicMakeFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: unit: {
+  alias: field: {}
+  name: "unit"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/unit", s: [{ lit: "unit" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicUnitFlow: {
+  entity: "unit", kind: "basic", name: "BasicUnitFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: type: {
+  alias: field: {}
+  name: "type"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/type", s: [{ lit: "type" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicTypeFlow: {
+  entity: "type", kind: "basic", name: "BasicTypeFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: types: {
+  alias: field: {}
+  name: "types"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/types", s: [{ lit: "types" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicTypesFlow: {
+  entity: "types", kind: "basic", name: "BasicTypesFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: int: {
+  alias: field: {}
+  name: "int"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/int", s: [{ lit: "int" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicIntFlow: {
+  entity: "int", kind: "basic", name: "BasicIntFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: bool: {
+  alias: field: {}
+  name: "bool"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/bool", s: [{ lit: "bool" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicBoolFlow: {
+  entity: "bool", kind: "basic", name: "BasicBoolFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: date: {
+  alias: field: {}
+  name: "date"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/date", s: [{ lit: "date" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicDateFlow: {
+  entity: "date", kind: "basic", name: "BasicDateFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: set: {
+  alias: field: {}
+  name: "set"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/set", s: [{ lit: "set" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicSetFlow: {
+  entity: "set", kind: "basic", name: "BasicSetFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: stream: {
+  alias: field: {}
+  name: "stream"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/stream", s: [{ lit: "stream" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicStreamFlow: {
+  entity: "stream", kind: "basic", name: "BasicStreamFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: entity: {
+  alias: field: {}
+  name: "entity"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/entity", s: [{ lit: "entity" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicEntityFlow: {
+  entity: "entity", kind: "basic", name: "BasicEntityFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: entities: {
+  alias: field: {}
+  name: "entities"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/entities", s: [{ lit: "entities" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicEntitiesFlow: {
+  entity: "entities", kind: "basic", name: "BasicEntitiesFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: create: {
+  alias: field: {}
+  name: "create"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/create", s: [{ lit: "create" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicCreateFlow: {
+  entity: "create", kind: "basic", name: "BasicCreateFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: raw_request: {
+  alias: field: {}
+  name: "raw_request"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/raw_request", s: [{ lit: "raw_request" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicRawRequestFlow: {
+  entity: "raw_request", kind: "basic", name: "BasicRawRequestFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: double: {
+  alias: field: {}
+  name: "double"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/double", s: [{ lit: "double" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicDoubleFlow: {
+  entity: "double", kind: "basic", name: "BasicDoubleFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: array: {
+  alias: field: {}
+  name: "array"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/array", s: [{ lit: "array" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicArrayFlow: {
+  entity: "array", kind: "basic", name: "BasicArrayFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: range: {
+  alias: field: {}
+  name: "range"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/range", s: [{ lit: "range" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicRangeFlow: {
+  entity: "range", kind: "basic", name: "BasicRangeFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: thread: {
+  alias: field: {}
+  name: "thread"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/thread", s: [{ lit: "thread" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicThreadFlow: {
+  entity: "thread", kind: "basic", name: "BasicThreadFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: task: {
+  alias: field: {}
+  name: "task"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/task", s: [{ lit: "task" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicTaskFlow: {
+  entity: "task", kind: "basic", name: "BasicTaskFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: action: {
+  alias: field: {}
+  name: "action"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/action", s: [{ lit: "action" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicActionFlow: {
+  entity: "action", kind: "basic", name: "BasicActionFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: key: {
+  alias: field: {}
+  name: "key"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/key", s: [{ lit: "key" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicKeyFlow: {
+  entity: "key", kind: "basic", name: "BasicKeyFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: long: {
+  alias: field: {}
+  name: "long"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/long", s: [{ lit: "long" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicLongFlow: {
+  entity: "long", kind: "basic", name: "BasicLongFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: boolean: {
+  alias: field: {}
+  name: "boolean"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/boolean", s: [{ lit: "boolean" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicBooleanFlow: {
+  entity: "boolean", kind: "basic", name: "BasicBooleanFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: end: {
+  alias: field: {}
+  name: "end"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/end", s: [{ lit: "end" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicEndFlow: {
+  entity: "end", kind: "basic", name: "BasicEndFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: self: {
+  alias: field: {}
+  name: "self"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/self", s: [{ lit: "self" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicSelfFlow: {
+  entity: "self", kind: "basic", name: "BasicSelfFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: none: {
+  alias: field: {}
+  name: "none"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/none", s: [{ lit: "none" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicNoneFlow: {
+  entity: "none", kind: "basic", name: "BasicNoneFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: true: {
+  alias: field: {}
+  name: "true"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/true", s: [{ lit: "true" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicTrueFlow: {
+  entity: "true", kind: "basic", name: "BasicTrueFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+
+
+main: kit: entity: nil: {
+  alias: field: {}
+  name: "nil"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/nil", s: [{ lit: "nil" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicNilFlow: {
+  entity: "nil", kind: "basic", name: "BasicNilFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+main: kit: entity: place: {
+  alias: field: {}
+  name: "place"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/place", s: [{ lit: "place" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+main: kit: entity: copy: {
+  alias: field: {}
+  name: "copy"
+  field: { id: { name: "id", kind: "field", type: "`$STRING`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "`$STRING`" } }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/copy", s: [{ lit: "copy" }]
+        t: { req: "`reqdata`", res: "`body`" }
+      } ]
+    }
+  }
+}
+main: kit: flow: BasicPlaceFlow: {
+  entity: "place", kind: "basic", name: "BasicPlaceFlow"
+  step: [
+    { o: "list" }
+  ]
+}
+main: kit: flow: BasicCopyFlow: {
+  entity: "copy", kind: "basic", name: "BasicCopyFlow"
+  step: [
+    { o: "list" }
+  ]
+}
