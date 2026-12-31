@@ -235,6 +235,9 @@ test "origin: a relative server is read against the base" {
     const ctx = reaching(BASE ++ "/v2/", h.omap(), vnull());
     try reached(ctx, server("/upload"), BASE ++ "/upload", &.{});
     try reached(ctx, server("upload"), BASE ++ "/v2/upload", &.{});
+    const next = "/open?next=https://files.example.test/a";
+    try reached(ctx, server(next), BASE ++ next, &.{});
+    try reached(reaching(BASE ++ "/v2", h.omap(), vnull()), server("?version=2"), BASE ++ "/v2?version=2", &.{});
 }
 
 test "origin: a variable that opens the URL stands for its origin" {
@@ -626,6 +629,21 @@ test "origin: a redirect to a declared server keeps the credential" {
     try testing.expectEqualStrings(sim.KEY, sent[0].header("x-api-key"));
     try testing.expectEqualStrings("origin-probe=" ++ sim.COOKIE, sent[0].header("cookie"));
     try testing.expectEqualStrings(sim.OPT, sent[0].header("x-opt"));
+}
+
+test "origin: a relative redirect is read against the URL that answered" {
+    for ([_][2][]const u8{
+        .{ "/files/again", "/files/again?token=1" },
+        .{ "/files/next", "/ok?next=https://files.example.test/a" },
+    }) |pair| {
+        const world = World.new();
+        const stack = Stack.new(world, .{});
+        const url = try std.mem.concat(h.A(), u8, &.{ sim.API, pair[0] });
+        try count(url, 200, stack.get(stack.filed(vnull()), url).status());
+        const sent = world.at(.api);
+        try count(url, 2, sent.len);
+        try same(url, pair[1], sent[1].url);
+    }
 }
 
 test "origin: a redirect elsewhere drops the credential" {

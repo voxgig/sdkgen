@@ -786,6 +786,9 @@ PNError* fetcher_getonly_refusal(Context* ctx, const char* fullurl, const char* 
 // when no system.fetch is supplied: a transport-shaped response map, or
 // NULL with a coded error.
 voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, PNError** err);
+// The same for one hop of the chain of redirects that began at `first`.
+voxgig_value* http_fetch_hop(Context* ctx, const char* first, const char* url,
+                             voxgig_value* fetchdef, PNError** err);
 
 // The API's origins, and the bare request sent to any other (utility/origin.c).
 char* origin_of(const char* url); // malloc'd, "" for no http or https origin
@@ -796,6 +799,9 @@ bool api_origin(Context* ctx, const char* url, voxgig_value* link); // link may 
 // { url, method, headers } it was built with.
 voxgig_value* mark_bare(const char* url, voxgig_value* fetchdef);
 bool is_bare(voxgig_value* fetchdef);
+// The client's own tls trust judges the API's origins, and where a request that
+// is not bare began, as its credentials went there.
+bool trust_holds(Context* ctx, const char* url, const char* first, voxgig_value* fetchdef);
 voxgig_value* bare_of(Context* ctx, const char* url, voxgig_value* fetchdef); // NULL when none
 PNError* bare_refusal(Context* ctx, const char* url, voxgig_value* fetchdef, voxgig_value* bare);
 voxgig_value* bare_checked(Context* ctx, const char* url, voxgig_value* fetchdef, PNError** err);

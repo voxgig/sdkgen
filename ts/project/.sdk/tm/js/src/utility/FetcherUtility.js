@@ -4,7 +4,7 @@ const {
   cancelBody, hopRefusal, redirectRefused, registerCapability, resendBody, timedTransfer, transferOf,
 } = require('./TransferUtility')
 const { OPTION, featureOption, option } = require('./OptionUtility')
-const { apiOrigin, bareChecked, isBare, linkOf, markBare, originOf } = require('./OriginUtility')
+const { apiOrigin, bareChecked, isBare, linkOf, markBare, originOf, trustHolds } = require('./OriginUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 /** @typedef {InstanceType<typeof import('../types').Response>} Response */
@@ -258,18 +258,19 @@ function tlsTrust(fingerprintopt, caopt) {
 }
 
 
-// The SDK's own transport on node:http and node:https. Under `tls` an https
-// request goes over a socket verified here first: the pinned certificate
-// stands in for the trust store, its name and dates are still checked, and
-// nothing is written before it passes. An http request without `plain`, or
-// one through a proxy dispatcher, goes to the platform's fetch.
+// The SDK's own transport on node:http and node:https. An https request that
+// `tls` holds for goes over a socket verified here first: the pinned
+// certificate stands in for the trust store, its name and dates are still
+// checked, and nothing is written before it passes. Any other request without
+// `plain`, or one through a proxy dispatcher, goes to the platform's fetch.
 /**
  * @param {Context} ctx
+ * @param {string} first
  * @param {{ pin: string, ca: string } | undefined} trust
  * @param {boolean} [plain]
  * @returns {any}
  */
-function nodeFetch(ctx, trust, plain = false) {
+function nodeFetch(ctx, first, trust, plain = false) {
   const builtin = globalThis.process.getBuiltinModule
   const tls = builtin('node:tls')
   const http = builtin('node:http')
@@ -390,13 +391,14 @@ function nodeFetch(ctx, trust, plain = false) {
   return async function (/** @type {string} */ fullurl, /** @type {Record<string, any>} */ def) {
     const url = new URL(fullurl)
     const secure = 'https:' === url.protocol
+    const held = null != trust && secure && trustHolds(ctx, fullurl, first, def)
     if (null != def.dispatcher) {
-      if (null != trust && secure) {
+      if (held) {
         throw ctx.error('fetch_tls', 'tls cannot be honoured over a proxy dispatcher')
       }
       return globalThis.fetch(fullurl, def)
     }
-    if (!secure && !(plain && 'http:' === url.protocol)) {
+    if (!held && !(plain && /^https?:$/.test(url.protocol))) {
       return globalThis.fetch(fullurl, def)
     }
     def.signal?.throwIfAborted?.()
@@ -411,7 +413,7 @@ function nodeFetch(ctx, trust, plain = false) {
     if (null != size && !has('content-length')) {
       headers['content-length'] = String(size)
     }
-    const socket = null != trust && secure ? await connect(url, def.signal) : undefined
+    const socket = held ? await connect(url, def.signal) : undefined
     const method = String(def.method || 'GET').toUpperCase()
 
     return new Promise((resolve, reject) => {
@@ -495,14 +497,14 @@ async function fetcher(ctx, fullurl, fetchdef) {
     return ctx.error('fetch_tls', trust)
   }
   const node = null != globalThis.process?.versions?.node
-  if (null != trust && !node) {
+  if (null != trust && !node && trustHolds(ctx, fullurl, fullurl, fetchdef)) {
     return ctx.error('fetch_tls', 'tls needs node:tls, and this platform\'s fetch takes no trust setting')
   }
 
   // Node's fetch can throw from a socket handler, past every caller, when a
   // body is cut while its reader is behind; a transfer goes by node:http.
   const transfer = null != transferOf(ctx, fetchdef) && PLATFORM_FETCH === sysfetch
-  const fetch = own && node && (null != trust || transfer) ? nodeFetch(ctx, trust, transfer) : sysfetch
+  const fetch = own && node && (null != trust || transfer) ? nodeFetch(ctx, fullurl, trust, transfer) : sysfetch
 
   if (!bare) {
     defaultUserAgent(fetchdef)

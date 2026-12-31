@@ -142,6 +142,11 @@ public static partial class SdkUtility
     public static bool IsBare(Dictionary<string, object?>? fetchdef) =>
         fetchdef?.GetValueOrDefault("bare") is IReadOnlyDictionary<string, object?>;
 
+    // The client's own tls trust judges the API's origins, and where a request
+    // that is not bare began, as its credentials went there.
+    public static bool TrustHolds(Context? ctx, string url, string first, Dictionary<string, object?>? fetchdef) =>
+        (!IsBare(fetchdef) && OriginOf(first) == OriginOf(url)) || ApiOrigin(ctx, url);
+
     // The record of a bare request: its definition's, else its call's for the URL.
     // While a call has one on its way, a request to neither its URL nor one of
     // the API's origins is that request with its URL changed.

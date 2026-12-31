@@ -454,6 +454,24 @@ describe('otherorigin: apiOrigin', () => {
       bctx.out.direct = { path: otherhost + '/direct', query: {} }
       assert.equal(based.core.apiOrigin(bctx, otherhost + '/elsewhere'), false)
     })
+
+    test(lang + ': the tls trust holds at the API\'s origins, and where a request that is not bare began', () => {
+      const s = stack(lang, { options: { base: 'https://api.example.test' } })
+      const [api, files, moved] = ['https://api.example.test/x', 'https://files.example.test/f',
+        'https://eu.example.test/x']
+      const bare = s.core.markBare(files, { headers: {} })
+      const link = { transfer: { link: { origins: ['https://files.example.test'] } } }
+      const holds = (url: string, first: string, def: any = {}, point?: any) =>
+        s.core.trustHolds(s.ctx(point), url, first, def)
+      assert.deepEqual([
+        holds(api, api), holds(files, api), holds('http://api.example.test/x', api),
+        // A chain that comes back, and a server that the operation declares.
+        holds(api, files), holds(files, api, {}, { servers: [{ url: 'https://files.example.test' }] }),
+        // A request that a feature sent elsewhere, credentials and all.
+        holds(moved, moved), holds(files, moved),
+        holds(files, files, bare), holds(api, files, bare), holds(files, files, { ...bare, ...link }),
+      ], [true, false, false, true, true, true, false, false, true, true])
+    })
   }
 })
 
@@ -493,6 +511,10 @@ describe('otherorigin: a server a point declares, as the client reaches it', () 
       const s = stack(lang, { options: { base: 'https://api.example.test/v2/' } })
       assert.equal(s.core.serverUrl(s.ctx(), { url: '/upload' }).url, 'https://api.example.test/upload')
       assert.equal(s.core.serverUrl(s.ctx(), { url: 'upload' }).url, 'https://api.example.test/v2/upload')
+      assert.equal(s.core.serverUrl(s.ctx(), { url: '/open?next=https://files.example.test/a' }).url,
+        'https://api.example.test/open?next=https://files.example.test/a')
+      const bare = stack(lang, { options: { base: 'https://api.example.test/v2' } })
+      assert.equal(bare.core.serverUrl(bare.ctx(), { url: '?version=2' }).url, 'https://api.example.test/v2?version=2')
     })
 
     test(lang + ': a variable that opens the URL is its origin, given https:// where its value names no scheme', () => {
