@@ -158,8 +158,36 @@ object SdkCodecTestMain {
     if (ops == null || mapOf(ops.get(opname)) == null) Seq.empty
     else listOf(mapOf(ops.get(opname)).get("points")).map(mapOf).filter(_ != null)
 
-  // The endpoints left out, each named by one line.
-  private val left = scala.collection.mutable.LinkedHashSet[String]()
+  private val WRITES = Seq("create", "update", "patch")
+
+  private def labelOf(ename: String, opname: String, point: JMap[String, Object]): String =
+    ename + "." + opname + (if (actionOf(point) == null) "" else ":" + actionOf(point))
+
+  private def isCoded(part: JMap[String, Object]): Boolean =
+    part != null && Seq("form", "multipart", "raw").contains(part.get("kind"))
+
+  // Every endpoint whose body or answer is no JSON, and whether the suite drives it: it
+  // sends the body of a write and reads the answer of a load.
+  private def coded(): Seq[(String, Boolean)] = {
+    val entities = mapOf(Config.sharedConfig().get("entity"))
+    val enames = if (entities == null) Array.empty[String] else entities.keySet().toArray(Array.empty[String]).sorted
+    enames.toSeq.flatMap { ename =>
+      val ops = mapOf(mapOf(entities.get(ename)).get("op"))
+      val opnames = if (ops == null) Array.empty[String] else ops.keySet().toArray(Array.empty[String]).sorted
+      opnames.toSeq.flatMap { opname =>
+        pointsOf(ops, opname).flatMap { point =>
+          val sends = isCoded(mapOf(point.get("body")))
+          val answers = isCoded(mapOf(point.get("response")))
+          if (!sends && !answers) None
+          else Some(labelOf(ename, opname, point) ->
+            ((sends && WRITES.contains(opname)) || (answers && "load" == opname)))
+        }
+      }
+    }
+  }
+
+  // The label of each endpoint left out, by the line that names it.
+  private val left = scala.collection.mutable.LinkedHashMap[String, String]()
 
   // An operation's endpoints that a call reaches without a transfer header, for which the
   // suite has no value: another one is left out, by name. A call reaches its operation's
@@ -169,12 +197,9 @@ object SdkCodecTestMain {
     points.filter { point =>
       val rivals = points.count(one => actionOf(point) != null || actionOf(one) == null)
       val header = if (1 < rivals) transferHeader(point) else None
-      val body = mapOf(point.get("body"))
-      val response = mapOf(point.get("response"))
-      if (header.nonEmpty && ((body != null && Seq("form", "multipart", "raw").contains(body.get("kind"))) ||
-          (response != null && "raw" == response.get("kind")))) {
-        left += "codec: " + ename + "." + opname + (if (actionOf(point) == null) "" else ":" + actionOf(point)) +
-          " left out, its endpoint requires " + header.get
+      if (header.nonEmpty && (isCoded(mapOf(point.get("body"))) || isCoded(mapOf(point.get("response"))))) {
+        val label = labelOf(ename, opname, point)
+        left("codec: " + label + " left out, its endpoint requires " + header.get) = label
       }
       header.isEmpty
     }
@@ -254,7 +279,15 @@ object SdkCodecTestMain {
         }
         data.put(name, BinarySource.bytes(content(name), "/local/dir/" + name + ".bin", mediaType))
         expect += (if (form) Expect(name, text(content(name)))
-          else Expect(name, text(content(name)), name + ".bin", mediaType, true))
+          else Expect(name, text(content(name)),
+            name.substring(name.lastIndexWhere(c => '/' == c || '\\' == c) + 1) + ".bin", mediaType, true))
+      }
+      else if ("deepObject" == field.get("style")) {
+        val list = java.lang.Boolean.TRUE == field.get("list")
+        data.put(name, if (list) java.util.List.of("a", "b c")
+          else om("a" -> "b c", "d" -> java.util.List.of(om("e" -> java.util.List.of("f")))))
+        expect += Expect(name + (if (list) "[]" else "[a]"), if (list) "a" else "b c")
+        expect += Expect(name + (if (list) "[]" else "[d][0][e][]"), if (list) "b c" else "f")
       }
       else if (java.lang.Boolean.TRUE == field.get("list")) {
         data.put(name, java.util.List.of("a", "b c"))
@@ -336,11 +369,11 @@ object SdkCodecTestMain {
 
       for (opname <- opnames; point <- reachable(ename, ops, opname)) {
         val action = actionOf(point)
-        val label = ename + "." + opname + (if (action == null) "" else ":" + action)
+        val label = labelOf(ename, opname, point)
         val rb = mapOf(point.get("body"))
         val rs = mapOf(point.get("response"))
         val rbkind = if (rb == null) null else rb.get("kind")
-        val writes = Seq("create", "update", "patch").contains(opname)
+        val writes = WRITES.contains(opname)
 
         if (("form" == rbkind || "multipart" == rbkind) && writes) {
           out += CodecCase(label + " sends a " + rbkind + " body", net => {
@@ -415,7 +448,7 @@ object SdkCodecTestMain {
         }
 
         // A raw binary body that is no slot is the operation's own: in test
-        // mode the operation answers its record, and no bytes are kept.
+        // mode it answers as declared, a record or text, and no bytes are kept.
         if (rawBinary(rb) && writes && !slots(ops).contains(Option(actionOf(point)).getOrElse("")) &&
             !session(accessor.invoke(probe, Seq[Object](null)*))) {
           out += CodecCase(ename + "." + opname + ": a plain raw binary body answers a record offline", _ => {
@@ -430,7 +463,7 @@ object SdkCodecTestMain {
             check(got eq ent, opname + " did not resolve to the entity")
             val record = mapOf(ent.data())
             check(record != null, "no record was answered")
-            check(record.get("id") != null, "the record has no id: " + record)
+            check((rs != null && "raw" == rs.get("kind")) || record.get("id") != null, "the record has no id: " + record)
             check(!String.valueOf(record).contains("plain "), "the bytes reached the record")
             val kept = c.features.toArray.toSeq.collectFirst { case t: SCALAPACKAGE.feature.TestFeature => t }
               .map(t => mapOf(t.slots()).get(ename)).orNull
@@ -603,11 +636,19 @@ object SdkCodecTestMain {
     }
 
     failures.forEach(f => println("FAILED " + f))
-    left.foreach(line => println(line))
+    left.keys.foreach(line => println(line))
+    val points = coded()
+    val missed = points.collect { case (label, true) => label }.filter(label =>
+      !left.values.exists(_ == label) && !all.exists(_.name.startsWith(label + " ")))
+    if (points.nonEmpty && !points.exists(_._2)) {
+      println("codec: skipped, the suite sends what a write sends and reads what a load reads, " +
+        "so it drives none of " + points.map(_._1).mkString(", "))
+    }
     println(CodecJoins.originsLine())
     println("codec: ran " + ran + " case(s), " + failures.size() + " failed")
-    if (all.isEmpty) println("FAILED no form, multipart or raw point was found")
-    if (all.isEmpty || 0 < failures.size()) System.exit(1)
+    if (points.isEmpty) println("FAILED no form, multipart or raw point was found")
+    if (missed.nonEmpty) println("FAILED no case drives " + missed.mkString(", "))
+    if (points.isEmpty || missed.nonEmpty || 0 < failures.size()) System.exit(1)
   }
 }
 
@@ -1169,10 +1210,12 @@ object CodecJoins {
           case null => ""; case sel => String.valueOf(sel.getOrDefault("$action", "")) }))
         .map(p => (o, p))).headOption.orNull
     }
-    val idName = TestFeature.pathParams(point).last
+    // The path parameters of the slot's read and write, each holding the record's id.
+    val placed = (point +: Option(writePoint).map(_._2).toSeq).flatMap(p => TestFeature.pathParams(p)).distinct
+      .map(name => name -> "d1")
 
     def mock(): ProjectNameSDK = ProjectNameSDK.testSDK(om(
-      "entity" -> om(ename -> om("d1" -> om("id" -> "d1", "title" -> "t"))),
+      "entity" -> om(ename -> om("d1" -> merge(om(placed*), om("id" -> "d1", "title" -> "t")))),
       "binary" -> om(ename -> om("d1" -> om((if ("" == slot) "$body" else slot) ->
         om("data" -> "0123456789", "type" -> "text/plain"))))), null)
 
@@ -1181,7 +1224,7 @@ object CodecJoins {
       val ent = c.getClass.getMethods.toSeq
         .filter(m => classOf[SdkEntity].isAssignableFrom(m.getReturnType) && 1 == m.getParameterCount)
         .map(m => m.invoke(c, Seq[Object](null)*).asInstanceOf[SdkEntity]).find(_.getName() == ename).get
-      val req = om(idName -> "d1")
+      val req = om(placed*)
       if ("" != slot) req.put("$action", slot)
       val ctx = ctxOf(c, opname, "entity" -> ent, (if ("load" == opname) "reqmatch" else "reqdata") -> req,
         "ctrl" -> (if (explain == null) om() else om("explain" -> explain)))
@@ -1265,15 +1308,15 @@ object CodecJoins {
         same("missing record", I(404), I(status(call(missing, wop, wpoint, om(), "x".getBytes))))
       },
     )
-    // The first point of an op with no action; for a load, a record rather than bytes.
+    // The first point of an op that has no action and answers a record rather than bytes or text.
     def plainPoint(n: String, opname: String): JMap[String, Object] = {
       val ops = Helpers.toMapAny(Helpers.toMapAny(entities.get(n)).get("op"))
       SdkCodecTestMain.reachable(n, ops, opname).find { p =>
         java.lang.Boolean.FALSE != p.get("active") &&
           (Helpers.toMapAny(p.get("select")) match { case null => true; case sel => sel.get("$action") == null }) &&
-          (opname != "load" || (Helpers.toMapAny(p.get("response")) match {
+          (Helpers.toMapAny(p.get("response")) match {
             case null => true
-            case rs => !("raw" == rs.get("kind") && java.lang.Boolean.TRUE == rs.get("binary")) }))
+            case rs => "raw" != rs.get("kind") })
       }.orNull
     }
     val creatable = entities.keySet().toArray(Array.empty[String]).sorted.find { n =>

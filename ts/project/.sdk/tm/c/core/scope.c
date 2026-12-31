@@ -699,6 +699,7 @@ V_OUT(server_url, (Context* ctx, voxgig_value* server), (ctx, server))
 V_OUT(bare_of, (Context* ctx, const char* url, voxgig_value* fetchdef), (ctx, url, fetchdef))
 V_OUT(media_declared, (voxgig_value* point), (point))
 V_OUT(media_raw_body, (voxgig_value* reqdata), (reqdata))
+V_OUT(deep_pairs, (const char* name, voxgig_value* val), (name, val))
 V_OUT(binary_names, (voxgig_value* point), (point))
 V_OUT(binary_source_describe, (const BinarySource* src), (src))
 V_OUT(body_plan_describe, (const BodyPlan* plan), (plan))
@@ -726,6 +727,9 @@ V_GIVE_ERR(fetcher_util, (Fetcher* self, Context* ctx, const char* url, voxgig_v
                           PNError** err), (self, ctx, url, fetchdef, &failed))
 V_GIVE_ERR(http_fetch, (Context* ctx, const char* url, voxgig_value* fetchdef, PNError** err),
            (ctx, url, fetchdef, &failed))
+V_GIVE_ERR(http_fetch_hop, (Context* ctx, const char* first, const char* url,
+                            voxgig_value* fetchdef, PNError** err),
+           (ctx, first, url, fetchdef, &failed))
 V_GIVE_ERR(utility_fetch, (Utility* u, Context* ctx, const char* url, voxgig_value* fetchdef,
                            PNError** err), (u, ctx, url, fetchdef, &failed))
 V_GIVE_ERR(bare_checked, (Context* ctx, const char* url, voxgig_value* fetchdef, PNError** err),

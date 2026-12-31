@@ -411,6 +411,8 @@ describe('clean: a link to a file that an answer hands out', () => {
     { name: 'an event stream', parts: { result: { body: { $body: 'data: ' + JSON.stringify({ url: LINK }) + '\n\n' },
       text: 'data: ' + JSON.stringify({ url: LINK }) + '\n\n' } } },
     { name: 'an answer that is no JSON', parts: { result: { text: JSON.stringify({ url: LINK, id: 1 }).slice(0, -1) } } },
+    { name: 'an answer that is no JSON, under a name written with an escape',
+      parts: { result: { text: JSON.stringify({ url: LINK, id: 1 }).replace('url', '\\u0075rl').slice(0, -1) } } },
   ]
 
   const TEXTS: { name: string, text: string, want: string }[] = [
@@ -494,6 +496,26 @@ describe('clean: a link to a file that an answer hands out', () => {
       strictEqual(mod.clean(callOf(mod, { result: { text: cut } }), cut), '{"id":"e1","url":"' + MASK)
     })
 
+    test(lang + ': a link that holds many URLs is masked where it stands alone', () => {
+      const mod = load()
+      const many = (urls: number) => 'https://a.test/?next='.repeat(urls) + 'x'
+      for (const [urls, sentence] of [[8, 'GET ' + MASK], [9, 'GET ' + many(9)]] as [number, string][]) {
+        const ctx = callOf(mod, answered({ url: many(urls) }))
+        strictEqual(mod.clean(ctx, 'GET ' + many(urls)), sentence)
+        strictEqual(mod.clean(ctx, many(urls)), MASK)
+        strictEqual(mod.clean(ctx, JSON.stringify({ note: many(urls) })), '{"note":"' + MASK + '"}')
+      }
+    })
+
+    test(lang + ': a link made of URL starts costs no more than its length', () => {
+      const mod = load()
+      const run = 'https://'.repeat(16000)
+      const ctx = callOf(mod, answered([{ url: run + 'z' }, { note: run }]))
+      const start = performance.now()
+      mod.clean(ctx, ctx.result)
+      ok(performance.now() - start < 3000, 'took ' + (performance.now() - start) + ' ms')
+    })
+
     test(lang + ': the letters of a scheme may each be a capital', () => {
       const mod = load()
       for (const scheme of ['http', 'https']) {
@@ -549,6 +571,13 @@ describe('clean: a link to a file that an answer hands out', () => {
 
 // An answer's text is kept beside the body parsed from it, so a field that
 // is masked in the one by its name is masked in the other, where it stands.
+// JSON strings around a text, one in the other, their escapes as short as a hostile writer makes them.
+function nested(text: string, depth: number): string {
+  return 0 === depth ? text
+    : nested('"' + text.replace(/\\/g, '\\u005c').replace(/"/g, '\\u0022') + '"', depth - 1)
+}
+
+
 describe('clean: JSON inside a text', () => {
 
   const CASES: { name: string, text: string, want: string }[] = [
@@ -700,6 +729,18 @@ describe('clean: JSON inside a text', () => {
       strictEqual(mod.clean(ctx, '{"token":"abcdefghij"}'), '{"token":"[redacted]hij"}')
       strictEqual(mod.clean(ctx, '{"token":"abcdefghij'), '{"token":"[redacted]"')
       strictEqual(mod.clean(ctx, '{"token":1234567890}'), '{"token":"[redacted]"}')
+    })
+
+    test(lang + ': JSON nested in strings is searched eight strings deep, and masked whole below', () => {
+      const mod = load()
+      const ctx = ctxWith(mod, { hint: 2 })
+      const quoted = (text: string, times: number): string => 0 === times ? text : quoted(JSON.stringify(text), times - 1)
+      for (const depth of [1, 7, 8]) {
+        strictEqual(mod.clean(ctx, nested('{"token":"t","id":"a"}', depth)), quoted('{"token":"' + MASK + '","id":"a"}', depth))
+      }
+      for (const depth of [9, 10, 200]) {
+        strictEqual(mod.clean(ctx, nested('{"id":"a"}', depth)), quoted(MASK, 9), 'at depth ' + depth)
+      }
     })
 
     test(lang + ': an error that quotes an answer is masked in place', () => {

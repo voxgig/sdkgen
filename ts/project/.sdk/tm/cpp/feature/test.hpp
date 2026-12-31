@@ -719,7 +719,7 @@ private:
       if (is_nullish(ent)) return respond(ctx, 404, Value(nullptr), extra1("statusText", Value("Not found")));
       if (unread) return Value::undef();
       if (ent.is_map() && ctx->reqdata.is_map()) {
-        Struct::merge(vlist({ent, rec}));
+        take_over(ent, rec);
       }
       Struct::delprop(ent, Value("$KEY"));
       Value out = respond(ctx, 200, Struct::clone(ent), Value::undef());
@@ -753,7 +753,7 @@ private:
       Value ent = record(ctx);
       if (ent.is_map()) {
         Value stored = is_nullish(actionOf(ctx->point)) ? Value::undef() : getp(entmap, id);
-        if (stored.is_map()) ent = Struct::merge(vlist({stored, ent}));
+        if (stored.is_map()) ent = take_over(stored, ent);
         map_put(ent, "id", id);
         for (const std::string& idField : ownIdFields(ctx->config, op->entity)) {
           if (is_nullish(getp(ent, idField))) map_put(ent, idField, id);
@@ -863,6 +863,24 @@ private:
       Struct::delprop(out, Value("$action"));
     }
     return out;
+  }
+
+  // Merges what a call gives into a stored record. A list takes the stored one's
+  // place, where struct's merge joins the two item by item.
+  static Value take_over(const Value& held, const Value& given) {
+    clear_lists(held, given);
+    return Struct::merge(vlist({held, given}));
+  }
+
+  static void clear_lists(const Value& held, const Value& given) {
+    for (const auto& kv : *given.as_map()) {
+      Value old = getp(held, kv.first);
+      if (kv.second.is_list() && old.is_list()) {
+        map_put(held, kv.first, vlist());
+      } else if (kv.second.is_map() && old.is_map()) {
+        clear_lists(old, kv.second);
+      }
+    }
   }
 
   // The entity's own endpoint: one that no action names, then a terminal

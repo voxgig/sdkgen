@@ -431,10 +431,10 @@ function keyed(opts = {}, kinds = PLACING) {
   return out
 }
 
-// Why a test of where the credential goes skips: no scheme places one where
-// the client signs, or each that does encodes the key a raw case sends as given.
-const UNKEYED = 'a client of these options signs, and this SDK declares no scheme ' +
-  'placing a credential where its primary does'
+// Why a test of where the credential goes skips: no scheme places one alone where
+// the client signs or sends several, or each encodes the key a raw case sends as given.
+const UNKEYED = 'a client of these options signs or sends several credentials, and this SDK declares no scheme ' +
+  'placing one alone where its primary does'
 const UNRAW = 'this SDK declares no scheme sending a key as given where its primary ' +
   'places one'
 
@@ -496,6 +496,17 @@ function calls(client) {
 }
 
 
+// As the call, but an error where it does not end: a suite that hangs names no case.
+async function finishes(call) {
+  let timer
+  const late = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error('the call did not end')), 10000)
+  })
+  try { return await Promise.race([call, late]) }
+  finally { clearTimeout(timer) }
+}
+
+
 module.exports = {
   SDK,
   TEST_JSON_FILE,
@@ -507,6 +518,7 @@ module.exports = {
   define,
   extendedClient,
   filled,
+  finishes,
   homeOf,
   keyed,
   pathOf,

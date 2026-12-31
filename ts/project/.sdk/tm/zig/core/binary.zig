@@ -637,6 +637,43 @@ fn lifted_has(lifted: []const Lifted, name: []const u8) bool {
     return false;
 }
 
+// Whether a value is a list that holds no list or map.
+pub fn is_flat(value: Value) bool {
+    if (value != .array) return false;
+    for (value.array.data.items) |item| {
+        if (item == .array or item == .object) return false;
+    }
+    return true;
+}
+
+pub const DeepPair = struct { name: []const u8, value: Value };
+
+fn push_deep(pairs: *std.ArrayList(DeepPair), name: []const u8, value: Value) void {
+    switch (value) {
+        .null, .function => {},
+        .array => |l| {
+            const plain = is_flat(value);
+            for (l.data.items, 0..) |item, at| {
+                push_deep(pairs, if (plain) fmt("{s}[]", .{name}) else fmt("{s}[{d}]", .{ name, at }), item);
+            }
+        },
+        .object => |m| {
+            var it = m.iterator();
+            while (it.next()) |kv| push_deep(pairs, fmt("{s}[{s}]", .{ name, kv.key_ptr.* }), kv.value_ptr.*);
+        },
+        else => pairs.append(h.A(), .{ .name = name, .value = value }) catch {},
+    }
+}
+
+// A value as the pairs that brackets send: a map's under each name, a list's
+// under [] where every item is plain, else under its position. A null sends
+// nothing, nor does a function.
+pub fn deep_pairs(name: []const u8, value: Value) []const DeepPair {
+    var pairs: std.ArrayList(DeepPair) = .empty;
+    push_deep(&pairs, name, value);
+    return pairs.items;
+}
+
 // The values a form or multipart body carries, in wire order: the fields the
 // model declares, in its order, then any other key of the data, in code point
 // order. An array repeats its field per item, or is one value joined by the
@@ -678,16 +715,19 @@ pub fn body_items(body: Value, data: Value, lifted: []const Lifted) []const Body
             }
         }
         const binary = is_true(h.getp(field, "binary"));
+        const deep = eql(h.get_str(field, "style") orelse "", "deepObject");
 
-        var sourced = false;
+        var given: std.ArrayList(BinarySource) = .empty;
         for (lifted) |l| {
             if (!eql(l.name, name)) continue;
-            if (l.source) |src| {
-                items.append(h.A(), .{ .name = name, .field = field, .value = .{ .source = src }, .binary = binary }) catch {};
-                sourced = true;
-            }
+            if (l.source) |src| given.append(h.A(), src) catch {};
         }
-        if (sourced) continue;
+        const many = 1 < given.items.len or is_true(h.getp(field, "list"));
+        const wire = if (deep and many) fmt("{s}[]", .{name}) else name;
+        for (given.items) |src| {
+            items.append(h.A(), .{ .name = wire, .field = field, .value = .{ .source = src }, .binary = binary }) catch {};
+        }
+        if (0 < given.items.len) continue;
 
         var value: Value = h.vnull();
         var found = false;
@@ -699,6 +739,13 @@ pub fn body_items(body: Value, data: Value, lifted: []const Lifted) []const Body
             }
         }
         if (!found) value = h.getp(data, name);
+
+        if (deep) {
+            for (deep_pairs(name, value)) |pair| {
+                items.append(h.A(), .{ .name = pair.name, .field = field, .value = .{ .data = pair.value }, .binary = binary }) catch {};
+            }
+            continue;
+        }
 
         switch (value) {
             .null => {},

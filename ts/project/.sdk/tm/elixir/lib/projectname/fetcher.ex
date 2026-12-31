@@ -46,7 +46,10 @@ defmodule ProjectName.Fetcher do
                 {nil, Context.make_error(ctx, "fetch_tls", msg)}
 
               trust ->
-                send = fn u, d -> default_http_fetch(ctx, u, d, trust) end
+                send = fn u, d ->
+                  held = if trust != nil and Origin.trust_holds?(ctx, u, fullurl, d), do: trust
+                  default_http_fetch(ctx, u, d, held)
+                end
 
                 getonly_refusal(ctx, fullurl, fetchdef) || method_refusal(ctx, fetchdef) || body_refusal(ctx, fetchdef) ||
                   follow_redirects(ctx, fullurl, fetchdef, 0, send, governed, follows, false)

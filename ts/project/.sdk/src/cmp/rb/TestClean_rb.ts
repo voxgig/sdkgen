@@ -2,6 +2,7 @@ import {
   cmp,
   File,
   Content,
+  cleanSkips,
   fact,
 } from '@voxgig/sdkgen'
 
@@ -28,7 +29,8 @@ const TestClean = cmp(function TestClean(props: any) {
     basic: authFact.basic,
   }
 
-  File({ name: 'clean_test.' + target.ext }, () => Content(render(model.const.Name, auth)))
+  File({ name: 'clean_test.' + target.ext }, () =>
+    Content(render(model.const.Name, auth, cleanSkips(model))))
 })
 
 
@@ -41,7 +43,7 @@ function rbstr(s: string): string {
 // it: the target's constant guard reads top-level declarations.
 function render(Name: string, auth: {
   suppressed: boolean, where: string, name: string, basic: boolean
-}): string {
+}, skips: { body: string, raw: string[], answer: string }): string {
   return `# ${Name} SDK clean test
 #
 # The canary sweep: every credential slot holds a distinctive value, every
@@ -66,6 +68,13 @@ class ${Name}CleanTest < Minitest::Test
     "name" => ${rbstr(auth.name)},
     "basic" => ${auth.basic},
   }.freeze
+
+  # Why no body of bytes is swept, "" where a write sends one, and why no answer is.
+  NO_BODY = ${rbstr(skips.body)}
+  NO_ANSWER = ${rbstr(skips.answer)}
+
+  # The operations that answer a plain call with text or bytes.
+  RAW_ANSWERS = [${skips.raw.map(rbstr).join(', ')}].freeze
 
   CANARY = {
     "credential" => "CANARY-APIKEY-k9x2m7q4p1",
@@ -104,12 +113,18 @@ class ${Name}CleanTest < Minitest::Test
   # The marker a response of bytes carries.
   RESPONSE = "CANARY-RESPONSE-k2m8q4w6z0"
 
+  # A secret that the SDK is never told of, which only its field's name gives away.
+  FIELD = "CANARY-FIELD-h4g7j2k9l1"
+
   # A capability URL: another origin's presigned address, with a marker in
   # its path and in a query value.
   CAP_HOST = "files.example.net"
   CAP_PATH = "CANARY-CAPPATH-r6t1y8u3i5"
   CAP_SIG = "CANARY-CAPSIG-o2p7a4s9d3"
-  CAPABILITY = "https://#{CAP_HOST}/#{CAP_PATH}/object.bin?sig=#{CAP_SIG}&x=1"
+  # What a signed URL states beside its signature, which no mask may hide.
+  PLAIN = ["host", "3600", "application/x-canary-plain", "attachment; filename=plain.bin"].freeze
+  CAPABILITY = "https://#{CAP_HOST}/#{CAP_PATH}/object.bin?sig=#{CAP_SIG}&x0=host&x1=3600" \\
+    "&x2=application%2Fx-canary-plain&x3=attachment%3B%20filename%3Dplain.bin"
 
   CAP_FORMS = [CAP_PATH, CAP_SIG].flat_map { |v| [v, [v].pack("m0"), pct(v)] }.freeze
 
@@ -153,6 +168,11 @@ class ${Name}CleanTest < Minitest::Test
 
     def capability_leaks(text)
       CAP_FORMS.select { |f| text.include?(f) }
+    end
+
+    # How many of the texts a client masks are ones that the capability URL holds.
+    def kept(sdk)
+      sdk.get_root_ctx.cleancfg["values"].count { |value| [CAPABILITY, *PLAIN].any? { |held| held.include?(value) } }
     end
 
     # The forms bytes travel in once copied: a String prints as its text, and
@@ -201,19 +221,36 @@ class ${Name}CleanTest < Minitest::Test
       }
     end
 
-    # A response of bytes under the type it declares, as the default
-    # transport hands on a body it could not parse.
-    def bytes_response(status, type)
+    # A response under the type it declares, as the default transport hands one
+    # on: read into text, and marked where it did not read as JSON. Bytes unless
+    # the caller says what it holds.
+    def text_response(status, type, text = RESPONSE)
+      unreadable = false
+      data = begin
+        JSON.parse(text)
+      rescue JSON::ParserError
+        unreadable = true
+        nil
+      end
       {
         "status" => status,
         "statusText" => status < 400 ? "OK" : "ERR",
         "headers" => { "content-type" => type },
-        "json" => -> { nil },
-        "body" => RESPONSE.b,
-        "unreadable" => true,
+        "json" => -> { data },
+        "body" => text.b,
+        "unreadable" => unreadable,
       }
     end
   end
+
+  # Each text states the canary in a field that a cleaned structure masks by name.
+  ANSWERS = {
+    "json" => ["application/json", %({ "id":"i1", "access_token" : "#{FIELD}", "size": 12345678901234567890 })],
+    "nested" => ["application/json", JSON.generate("id" => "i1", "note" => JSON.generate("password" => FIELD))],
+    "events" => ["text/event-stream", %(data: {"token":"#{FIELD}"}\\n\\ndata: {"id":"i1"}\\n)],
+    "lines" => ["application/json", %({"id":"i1"}\\n{"apikey":"#{FIELD}"}\\n)],
+    "cut" => ["application/json", %({"id":"i1","access_token":"#{FIELD})],
+  }.freeze
 
   # Captures the serialised context from inside the pipeline: what a hook
   # author would hand to a logger.
@@ -235,6 +272,21 @@ class ${Name}CleanTest < Minitest::Test
       @sinks.concat(Sweep.forms("ctx@PreUnexpected", ctx))
       err = ctx.ctrl.err
       @sinks.concat(Sweep.forms("ctrl.err@PreUnexpected", err)) if err.is_a?(${Name}Error)
+    end
+  end
+
+  # Asks each call, once it has its answer, whether it hides the plain words.
+  class PlainFeature < ${Name}BaseFeature
+    def initialize(seen)
+      super()
+      @name = "plain"
+      @version = "0.0.1"
+      @active = true
+      @seen = seen
+    end
+
+    def PreResponse(ctx)
+      @seen << ctx.utility.clean.call(ctx, PLAIN.join(" "))
     end
   end
 
@@ -426,7 +478,8 @@ class ${Name}CleanTest < Minitest::Test
 
   # The first operation that completes against a plain 200: with no
   # arguments, else with every path parameter its points declare filled in.
-  def usable_op
+  # With data asked for, the first whose answer the SDK reads.
+  def usable_op(data = false)
     plain = construct(credential(CANARY["credential"]).merge(
       "utility" => { "fetcher" => ->(_ctx, _url, _fd) { [Sweep.response(200, { "id" => "i1" }), nil] } },
     ))
@@ -440,6 +493,7 @@ class ${Name}CleanTest < Minitest::Test
         next unless plain.public_send(accessor).respond_to?(op)
         filled = {}
         points = entities.dig(entname, "op", op, "points")
+        next if data && RAW_ANSWERS.include?("#{entname}.#{op}")
         (points.is_a?(Array) ? points : []).each do |point|
           params = point.is_a?(Hash) ? point.dig("args", "params") : nil
           (params.is_a?(Array) ? params : []).each do |p|
@@ -457,9 +511,9 @@ class ${Name}CleanTest < Minitest::Test
     nil
   end
 
-  # The first operation with a point that sends a raw body the model marks
-  # binary, with all that a call on that point needs filled in.
-  def binary_op
+  # The first operation with a point that is wanted, with all that a call on that
+  # point needs filled in, and that point.
+  def point_op
     plain = construct(credential(CANARY["credential"]))
     found = accessors(plain)
     entities = ${Name}Config.shared_config["entity"] || {}
@@ -469,16 +523,61 @@ class ${Name}CleanTest < Minitest::Test
         next unless plain.public_send(found[entname]).respond_to?(op)
         points = ops[op].is_a?(Hash) ? ops[op]["points"] : nil
         (points.is_a?(Array) ? points : []).each do |point|
-          body = point.is_a?(Hash) ? point["body"] : nil
-          next unless body.is_a?(Hash) && body["kind"] == "raw" && body["binary"] == true
+          next unless point.is_a?(Hash) && yield(point, op)
           match = call_args(point)
           action = point.dig("select", "$action")
           match["$action"] = action unless action.nil?
-          return { "accessor" => found[entname], "op" => op, "match" => match, "media" => body["media"] }
+          return { "accessor" => found[entname], "op" => op, "match" => match, "point" => point }
         end
       end
     end
     nil
+  end
+
+  # A write that sends a raw body the model marks binary.
+  def binary_op
+    point_op do |point, op|
+      body = point["body"]
+      %w[create patch update].include?(op) && body.is_a?(Hash) && body["kind"] == "raw" && body["binary"] == true
+    end
+  end
+
+  # One whose answer hands out a link to a file.
+  def link_op
+    point_op { |point, _op| point["links"].is_a?(Array) }
+  end
+
+  # An answer that holds the link wherever the point says one stands, in the
+  # record its response transform takes.
+  def handed(target, status)
+    record = { "id" => "i1" }
+    headers = {}
+    target["point"]["links"].each do |link|
+      if link["url"].start_with?("header:")
+        headers[link["url"].delete_prefix("header:")] = CAPABILITY
+      else
+        ${Name}TestRunner.place(record, link["url"], CAPABILITY)
+      end
+    end
+    body = target["op"] == "list" ? [record] : record
+    at = target["point"].dig("transform", "res").to_s[/\\A\`body\\.(.+)\`\\z/, 1]
+    unless at.nil?
+      whole = {}
+      ${Name}TestRunner.place(whole, at, body)
+      body = whole
+    end
+    Sweep.response(status, body, headers)
+  end
+
+  # The entity that a call resolves to is the caller's data, not a diagnostic.
+  def diagnostic(sinks)
+    sinks.reject { |s| s["name"].start_with?("result:") }
+  end
+
+  # Skips a sweep of a body of bytes, where no write sends one.
+  def skip_body
+    refute_equal "", NO_BODY, "a write of this SDK sends a binary body, and no accessor reaches it"
+    skip NO_BODY
   end
 
   # Every value this SDK accepts as a raw body. An IO is read once, so each
@@ -732,9 +831,10 @@ class ${Name}CleanTest < Minitest::Test
       # With clean off the spec is the live object; its default print shows
       # every field.
       text = err.spec.inspect
-      pair = ["#{CANARY['credential']}:#{CANARY['secret']}"].pack("m0")
-      assert text.include?(CANARY["credential"]) || RECORDS.any? { |_, v| text.include?(v) } ||
-        text.include?(pair), "the raw spec should carry the credential when clean is off"
+      # Of two schemes that share a name, only the later one's value goes out.
+      given = [CANARY["credential"], CANARY["secret"], *RECORDS.map(&:last),
+               ["#{CANARY['credential']}:#{CANARY['secret']}"].pack("m0")]
+      assert given.any? { |v| text.include?(v) }, "the raw spec should carry the credential when clean is off"
     end
   end
 
@@ -754,7 +854,7 @@ class ${Name}CleanTest < Minitest::Test
 
   def test_no_body_of_bytes_leaves_the_sdk_in_any_form
     target = binary_op
-    skip "no operation of this SDK sends a binary body; nothing to sweep" if target.nil?
+    skip_body if target.nil?
 
     sinks = []
     names = []
@@ -804,8 +904,9 @@ class ${Name}CleanTest < Minitest::Test
 
     # The positive half: where the body was, what describes it now is. An IO
     # is read into the spec before the first attempt, so there it is bytes.
-    desc = { "binary$" => "bytes", "size" => CONTENT.bytesize, "type" => target["media"] }
-    stream = { "binary$" => "stream", "type" => target["media"] }
+    media = target["point"]["body"]["media"]
+    desc = { "binary$" => "bytes", "size" => CONTENT.bytesize, "type" => media }
+    stream = { "binary$" => "stream", "type" => media }
     names.each do |carrier|
       failed = errors["#{carrier}/notfound/throw"]
       refute_nil failed, "#{carrier}: the 404 scenario must raise"
@@ -833,7 +934,7 @@ class ${Name}CleanTest < Minitest::Test
 
   def test_the_sweep_can_see_a_body_clean_switched_off_shows_the_bytes
     target = binary_op
-    skip "no operation of this SDK sends a binary body; nothing to sweep" if target.nil?
+    skip_body if target.nil?
 
     with_carriers do |carriers|
       carriers.each do |carrier, make|
@@ -848,15 +949,15 @@ class ${Name}CleanTest < Minitest::Test
   end
 
   def test_no_response_of_bytes_leaves_the_sdk_in_any_form
-    target = usable_op
-    skip "no operation of this SDK completes against a plain 200; nothing to sweep" if target.nil?
+    target = usable_op(true)
+    skip NO_ANSWER if target.nil?
 
     sinks = []
     errors = {}
 
     [200, 404, 500].each do |status|
       VARIANTS.each do |vname, make_ctrl|
-        scenario = ["bytes", ->(_url, _fd) { [Sweep.bytes_response(status, "audio/wav"), nil] }]
+        scenario = ["bytes", ->(_url, _fd) { [Sweep.text_response(status, "audio/wav"), nil] }]
         sdk = make_sdk(scenario, sinks)
         err = drive(sdk, target, make_ctrl.call, sinks)
         errors["#{status}/#{vname}"] = err unless err.nil?
@@ -883,17 +984,108 @@ class ${Name}CleanTest < Minitest::Test
   # With clean off the live response prints as an opaque object, so the
   # control is the same body under a text type, which clean leaves alone.
   def test_the_sweep_can_see_a_response_a_text_one_shows_its_body
-    target = usable_op
-    skip "no operation of this SDK completes against a plain 200; nothing to sweep" if target.nil?
+    target = usable_op(true)
+    skip NO_ANSWER if target.nil?
 
     sinks = []
-    scenario = ["text", ->(_url, _fd) { [Sweep.bytes_response(200, "text/plain"), nil] }]
+    scenario = ["text", ->(_url, _fd) { [Sweep.text_response(200, "text/plain"), nil] }]
     err = drive(make_sdk(scenario, sinks), target, {}, sinks)
     refute_nil err, "a body that is not JSON must fail the operation"
     leaked = sinks.select do |s|
       s["name"].start_with?("ctx@PreResponse") && !Sweep.content_leaks(s["text"], RESPONSE).empty?
     end
     assert !leaked.empty?, "nothing showed the body of a text response: the sweep is blind"
+  end
+
+  def test_no_field_of_an_answer_leaves_the_sdk_in_its_text
+    target = usable_op(true)
+    skip NO_ANSWER if target.nil?
+
+    sinks = []
+    texts = {}
+
+    ANSWERS.each do |name, answer|
+      [200, 404].each do |status|
+        VARIANTS.each do |_vname, make_ctrl|
+          sdk = make_sdk([name, ->(_url, _fd) { [Sweep.text_response(status, *answer), nil] }], sinks)
+          ctrl = make_ctrl.call
+          drive(sdk, target, ctrl, sinks)
+          kept = ctrl.dig("explain", "result")
+          texts["#{name}/#{status}"] = kept["text"] unless kept.nil?
+        end
+      end
+    end
+
+    left = diagnostic(sinks)
+    leaked = left
+      .map { |s| [s["name"], Sweep.content_leaks(s["text"], FIELD)] }
+      .reject { |_, found| found.empty? }
+
+    Sweep.say "clean: answer swept #{left.length} surface(s), #{leaked.length} leak(s)"
+
+    assert_equal 0, leaked.length, "a field of an answer leaked through: " +
+      leaked.map { |name, found| "#{name} [#{found.join(', ')}]" }.uniq.join("; ")
+
+    # The rest of the text is kept as the server wrote it.
+    [200, 404].each do |status|
+      assert_equal ANSWERS["json"][1].sub(FIELD, MASK), texts["json/#{status}"]
+    end
+  end
+
+  def test_the_sweep_can_see_a_field_clean_switched_off_shows_it
+    target = usable_op(true)
+    skip NO_ANSWER if target.nil?
+
+    ANSWERS.each do |name, answer|
+      sinks = []
+      sdk = make_sdk([name, ->(_url, _fd) { [Sweep.text_response(404, *answer), nil] }], sinks, { "active" => false })
+      drive(sdk, target, { "explain" => {} }, sinks)
+      leaked = sinks.select { |s| !Sweep.content_leaks(s["text"], FIELD).empty? }
+      assert !leaked.empty?, "#{name}: with clean off, nothing showed the field: the sweep is blind"
+    end
+  end
+
+  def test_no_link_to_a_file_leaves_the_sdk_in_any_form
+    target = link_op
+    if target.nil?
+      Sweep.say "clean: link skipped, no answer of this SDK hands out a link to a file",
+        "clean: link swept 0 surface(s), 0 leak(s)"
+      skip "no answer of this SDK hands out a link to a file; nothing to sweep"
+    end
+
+    sinks = []
+    kept = 0
+
+    [200, 404].each do |status|
+      VARIANTS.each do |_vname, make_ctrl|
+        sdk = make_sdk(["link", ->(_url, _fd) { [handed(target, status), nil] }], sinks)
+        drive(sdk, target, make_ctrl.call, sinks)
+        sinks.concat(Sweep.forms("sdk", sdk))
+        kept += Sweep.kept(sdk)
+      end
+    end
+
+    left = diagnostic(sinks)
+    leaked = left
+      .map { |s| [s["name"], Sweep.capability_leaks(s["text"])] }
+      .reject { |_, found| found.empty? }
+
+    Sweep.say "clean: link swept #{left.length} surface(s), #{leaked.length} leak(s)"
+
+    assert_equal 0, leaked.length, "a link to a file leaked through: " +
+      leaked.map { |name, found| "#{name} [#{found.join(', ')}]" }.uniq.join("; ")
+    assert_equal 0, kept, "a client kept what a link holds after its call"
+  end
+
+  def test_the_sweep_can_see_a_link_clean_switched_off_shows_it
+    target = link_op
+    skip "no answer of this SDK hands out a link to a file; nothing to sweep" if target.nil?
+
+    sinks = []
+    sdk = make_sdk(["link", ->(_url, _fd) { [handed(target, 200), nil] }], sinks, { "active" => false })
+    drive(sdk, target, { "explain" => {} }, sinks)
+    leaked = diagnostic(sinks).select { |s| !Sweep.capability_leaks(s["text"]).empty? }
+    assert !leaked.empty?, "with clean off, nothing showed the link: the sweep is blind"
   end
 
   # Every transfer this SDK can make: a slot's read and a slot's write, a slot
@@ -997,14 +1189,14 @@ class ${Name}CleanTest < Minitest::Test
 
   # A live client, as a transfer's redirect is followed only live; the other
   # origin is one a write may follow to when listed.
-  def capability_sdk(sinks, listed, cleanopts = nil)
+  def capability_sdk(sinks, listed, cleanopts = nil, extra = [])
     ${Name}TestRunner.extended_client(credential(CANARY["credential"], CANARY["secret"]).merge(
       "base" => "https://api.example.test",
       # Live, a signing scheme is refused without its feature.
       "feature" => diagnostics(sinks).merge(
         "binary" => { "active" => false, "hosts" => listed ? [CAP_HOST] : [] })
         .merge(SIGNS ? { "hmac" => { "active" => true } } : {}),
-      "extend" => [CaptureFeature.new(sinks)],
+      "extend" => [CaptureFeature.new(sinks)] + extra,
       "clean" => { "values" => VALUES }.merge(cleanopts || {}),
     ))
   end
@@ -1040,8 +1232,10 @@ class ${Name}CleanTest < Minitest::Test
     end
 
     sinks = []
+    seen = []
     hops = []
     errors = {}
+    kept = 0
 
     slots.each do |slot|
       # A write follows to another origin only where its host is listed.
@@ -1049,10 +1243,10 @@ class ${Name}CleanTest < Minitest::Test
         FAR.each do |fname, far|
           VARIANTS.each do |vname, make_ctrl|
             key = "#{slot['way']}/#{slot['slot']}/#{listed ? 'listed' : 'unlisted'}/#{fname}/#{vname}"
-            err = with_transport(far, slot, hops) do
-              transfer(capability_sdk(sinks, listed), slot, make_ctrl.call, sinks)
-            end
+            sdk = capability_sdk(sinks, listed, nil, [PlainFeature.new(seen)])
+            err = with_transport(far, slot, hops) { transfer(sdk, slot, make_ctrl.call, sinks) }
             errors[key] = err unless err.nil?
+            kept += Sweep.kept(sdk)
           end
         end
       end
@@ -1066,6 +1260,15 @@ class ${Name}CleanTest < Minitest::Test
 
     assert_equal 0, leaked.length, "a capability URL leaked through: " +
       leaked.map { |name, found| "#{name} [#{found.join(', ')}]" }.uniq.join("; ")
+
+    # The URL is a secret of its call: the client keeps none of it, and the
+    # plain words beside its signature stay readable.
+    hid = seen.reject { |text| text == PLAIN.join(" ") }
+    Sweep.say "clean: capability left #{kept} value(s) with the client, " \\
+      "hid plain words in #{hid.length} call(s)"
+    assert_equal 0, kept, "a client kept what a capability URL holds after its call"
+    refute_empty seen, "no call was asked what it hides"
+    assert_empty hid, "a call hides plain words"
 
     # The positive half: the redirect was followed, and what was refused says so.
     assert hops.include?(CAPABILITY), "no transfer reached the other origin: the sweep followed nothing"

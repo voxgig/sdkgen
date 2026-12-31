@@ -28,9 +28,8 @@ sub has_feature {
   return (Voxgig::Struct::ismap($f) && defined $f->{$name}) ? 1 : 0;
 }
 
-# Discover an entity whose `list` a bare call reaches: by a point with no
-# action, no required params and no bytes for an answer. Returns (name,
-# AccessorMethod).
+# The name of an entity whose `list` a bare call reaches: by a point with no
+# action, no required params and an answer that is a record's.
 sub find_list_entity {
   my $config = ProjectNameConfig::make_config();
   my $entities = ProjectNameHelpers::to_map(
@@ -41,15 +40,15 @@ sub find_list_entity {
     for my $p (@$points) {
       my $select = ProjectNameHelpers::to_map(ProjectNameHelpers::gp($p, 'select'));
       next if defined ProjectNameHelpers::gp($select, '$action')
-        || ProjectNameHelpers::is_true(ProjectNameHelpers::gpath($p, 'response.binary'));
+        || 'raw' eq (ProjectNameHelpers::gpath($p, 'response.kind') // '');
       my $params = ProjectNameHelpers::gpath($p, 'args.params');
       my $reqd = Voxgig::Struct::islist($params)
         ? scalar(grep { ProjectNameHelpers::is_true($_->{reqd}) } @$params)
         : 0;
-      return ($name, ucfirst($name)) if 0 == $reqd;
+      return $name if 0 == $reqd;
     }
   }
-  return (undef, undef);
+  return undef;
 }
 
 sub drain {
@@ -61,10 +60,13 @@ sub drain {
   return \@seen;
 }
 
-my ($entname, $method) = find_list_entity();
+my $entname = find_list_entity();
 
 SKIP: {
   skip('no entity in this SDK has a list a bare call reaches', 1) unless defined $entname;
+
+  my $method = ProjectNameTestRunner::accessors(ProjectNameSDK->test(undef, undef))->{$entname}
+    // die "no accessor of this client makes $entname\n";
 
   # Seed three items for the discovered entity via the test mock. The mock's
   # init walk sets each record id to its map key.
@@ -79,7 +81,6 @@ SKIP: {
   # --- Fallback: no streaming feature -> materialised items. ---
   {
     my $sdk = ProjectNameSDK->test({ 'entity' => $seed }, undef);
-    skip("SDK has no $method accessor", 1) unless $sdk->can($method);
     my $ent = $sdk->$method(undef);
     my $iter = eval { $ent->stream('list', {}, undef) };
     unless (is(ref $iter, 'CODE', 'stream returns an iterator coderef')) {

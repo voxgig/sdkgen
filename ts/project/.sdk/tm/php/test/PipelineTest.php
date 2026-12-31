@@ -1531,12 +1531,14 @@ class PipelineTest extends TestCase
     }
 
     // What an operation sends for a record: the body, or the code and the text of its error.
-    private static function passedRecord(mixed $data, string $kind = 'json', mixed $req = '`reqdata`'): mixed
-    {
+    private static function passedRecord(
+        mixed $data, string $kind = 'json', mixed $req = '`reqdata`', array $field = []
+    ): mixed {
         $ctx = self::ctx([
             'op' => new ProjectNameOperation(['name' => 'create', 'entity' => 'x', 'input' => 'data']),
             'point' => ['method' => 'POST', 'parts' => ['x'],
-                'body' => ['kind' => $kind, 'field' => [], 'fields' => [['name' => 'file', 'binary' => true]]],
+                'body' => ['kind' => $kind, 'field' => [],
+                    'fields' => [['name' => 'file', 'binary' => true] + $field, ['name' => 'q'] + $field]],
                 'transform' => ['req' => $req, 'res' => '`body`']],
             'reqdata' => ProjectNamePlain::record($data),
             'spec' => new ProjectNameSpec(['base' => 'http://h', 'path' => 'x', 'method' => 'POST']),
@@ -2037,7 +2039,7 @@ class PipelineTest extends TestCase
         $ctx = self::ctx(['spec' => new ProjectNameSpec(['base' => 'http://h', 'path' => 'a', 'query' => ['q' => $val]]),
             'point' => ['args' => ['query' => [['name' => 'q', 'orig' => 'q'] + $arg]]]]);
         [$fetchdef, $err] = ProjectNameMakeFetchDef::call($ctx);
-        return null === $err ? substr(strstr($fetchdef['url'], '?'), 1) : self::refusal($err)[1];
+        return null === $err ? substr((string)strstr($fetchdef['url'], '?'), 1) : self::refusal($err)[1];
     }
 
     public function test_passed_it_does_so_under_every_style_of_a_query(): void
@@ -2056,8 +2058,7 @@ class PipelineTest extends TestCase
     {
         $deep = ['style' => 'deepObject'];
         foreach ([[[500, 1000], '500,1000'], [self::given(['Brand', 'a, b']), 'Brand,a, b'], [[1, null, true], '1,true'],
-            [[self::id(5), self::day()], '5,' . self::DAY_TEXT], [['b' => 1], '{"b":1}'],
-            [[self::id(5), ['b' => 1]], '[{"low":5},{"b":1}]'], [[[1], 2], '[[1],2]'], [null, '']] as [$val, $text]) {
+            [[self::id(5), self::day()], '5,' . self::DAY_TEXT], [null, '']] as [$val, $text]) {
             $this->assertSame('q%5Ba%5D=' . \Voxgig\Struct\Struct::escurl($text) . '&q%5Bz%5D=1',
                 self::queryOf(['a' => $val, 'z' => 1], $deep));
         }
@@ -2065,6 +2066,64 @@ class PipelineTest extends TestCase
             $this->assertSame('q%5Bz%5D=1', self::queryOf(['a' => $none, 'z' => 1], $deep));
         }
         $this->assertSame('the value of "q.a.1" has no text (Closure)', self::queryOf(['a' => [1, fn (): int => 1]], $deep));
+    }
+
+    // A value, the pairs that a form and a multipart body send for it, and a query's where they differ.
+    private static function brackets(): array
+    {
+        $none = new \stdClass();
+        return [
+            ['x y', 'q=x y'], [['b' => 1, 'c d' => 'x y'], 'q[b]=1&q[c d]=x y'],
+            [['b' => ['d' => ['e' => true], 'c' => 2]], 'q[b][d][e]=true&q[b][c]=2'], [['x y', 2, true], 'q[]=x y&q[]=2&q[]=true'],
+            [[['b' => 'p', 'c' => 2], ['b' => 'r']], 'q[0][b]=p&q[0][c]=2&q[1][b]=r'],
+            [[1, ['b' => 2], 'c'], 'q[0]=1&q[1][b]=2&q[2]=c'], [[[1, 2], [3]], 'q[0][]=1&q[0][]=2&q[1][]=3'],
+            [['b' => [1, 'x y']], 'q[b][]=1&q[b][]=x y', 'q[b]=1,x y'],
+            [['b' => ['c' => [1, 2]]], 'q[b][c][]=1&q[b][c][]=2'],
+            [['b' => [['c' => 1, 'd' => [2, 3]], 4]], 'q[b][0][c]=1&q[b][0][d][]=2&q[b][0][d][]=3&q[b][1]=4'],
+            [['b' => [[1], 2]], 'q[b][0][]=1&q[b][1]=2'], [[null, 1], 'q[]=1'],
+            [[null, ['b' => 1, 'c' => null]], 'q[1][b]=1'],
+            [['b' => null, 'c' => ['d' => null], 'e' => [null]], '', 'q[b]='], [$none, ''], [[], ''],
+            [['b' => $none, 'c' => [], 'd' => [$none]], ''], [['b' => '', 'c' => ['']], 'q[b]=&q[c][]=', 'q[b]=&q[c]='],
+            [['b' => self::day(), 'c' => [['d' => 2 ** 53]]], 'q[b]=' . self::DAY_TEXT . '&q[c][0][d]=9007199254740992'],
+            [['b' => self::id(5), 'c' => [['d' => self::id(6)]]], 'q[b][low]=5&q[c][0][d][low]=6', 'q[b]=5&q[c][0][d]=6'],
+        ];
+    }
+
+    public function test_passed_under_deep_object_a_list_or_a_map_goes_out_in_brackets(): void
+    {
+        $deep = ['style' => 'deepObject'];
+        $text = static fn (callable $esc, string $pairs): string =>
+            preg_replace_callback('/[^=&]+/', static fn (array $part): string => $esc($part[0]), $pairs);
+        foreach (self::brackets() as $at => $case) {
+            [$val, $sent] = $case;
+            foreach ([$deep, $deep + ['explode' => false]] as $arg) {
+                $this->assertSame($text('rawurlencode', $case[2] ?? $sent), self::queryOf($val, $arg), "case {$at}");
+            }
+            if (isset(self::utility()->codec['form'])) {
+                $this->assertSame($text('urlencode', $sent), self::passedRecord(['q' => $val], 'form', '`reqdata`', $deep),
+                    "case {$at}");
+            }
+            if (isset(self::utility()->codec['multipart'])) {
+                $body = self::passedRecord(['q' => $val], 'multipart', '`reqdata`', $deep);
+                $edge = preg_replace('/--\z/', '', strstr($body, "\r\n", true));
+                $parts = array_map(static fn (string $pair): string => "{$edge}\r\nContent-Disposition: form-data; name=\"" .
+                    str_replace('=', "\"\r\n\r\n", $pair) . "\r\n", '' === $sent ? [] : explode('&', $sent));
+                $this->assertSame(implode('', $parts) . "{$edge}--\r\n", $body, "case {$at}");
+            }
+        }
+    }
+
+    public function test_passed_in_brackets_a_value_without_a_text_is_refused_with_its_place(): void
+    {
+        $deep = ['style' => 'deepObject'];
+        $this->assertSame('the value of "q.a.0.b" has no text (Closure)',
+            self::queryOf(['a' => [['b' => fn (): int => 1]]], $deep));
+        foreach (array_intersect(['form', 'multipart'], array_keys(self::utility()->codec)) as $kind) {
+            $this->assertUnsendable('of "q.0.b" has no JSON form (class@anonymous)',
+                self::passedRecord(['q' => [['b' => self::hidden()]]], $kind, '`reqdata`', $deep));
+            $this->assertUnsendable('of "file.b" has no JSON form (BinarySource)',
+                self::passedRecord(['file' => ['b' => ProjectNameBinary::bytes('x')]], $kind, '`reqdata`', $deep));
+        }
     }
 
     // What a hook left is still in the types it chose.

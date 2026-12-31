@@ -1827,11 +1827,16 @@ let paging_split (url : string) : string * (string * string) list =
   (path, List.map decoded (List.filter (fun pair -> pair <> "") pairs))
 
 (* The request goes to the link's path and query, on its base's origin unless
- * the link names another of the API's. *)
+ * the link names another of the API's. A name that the link repeats holds a
+ * list. *)
 let paging_follow (spec : spec) (next : string) : unit =
   let (path, pairs) = paging_split next in
   let query = empty_map () in
-  List.iter (fun (k, v) -> setp query k (Str v)) pairs;
+  List.iter (fun (k, v) ->
+      match getp query k with
+      | List named -> named := !named @ [Str v]
+      | Noval | Null -> setp query k (Str v)
+      | held -> setp query k (ja [held; Str v])) pairs;
   List.iter (fun k -> setp query k (getp spec.sp_query k)) spec.sp_authquery;
   let other = Sdk_origin.origin_of next in
   spec.sp_base <- (if other = "" || other = Sdk_origin.origin_of spec.sp_base
@@ -1845,9 +1850,14 @@ let paging_follow (spec : spec) (next : string) : unit =
 (* Where the model says a list on this point puts the parts of a page. *)
 let paging_form (point : value) : value = getpath_s point "transform.page"
 
-(* What the answer holds at a path the model writes between backticks. *)
-let paging_at (answer : value) (path : value) : value = match path with
-  | Str p when p <> "" -> getpath_s answer (String.concat "" (String.split_on_char '`' p))
+(* What the answer holds at a path the model writes between backticks. The last
+ * name can hold dots, as `@odata.nextLink` does. *)
+let paging_at (answer : value) (path : value) : value =
+  let rec read held rest = match getp held rest, paging_cut rest '.' with
+    | (Noval | Null), (name, Some beneath) -> read (getp held name) beneath
+    | v, _ -> v in
+  match path with
+  | Str p when p <> "" -> read answer (String.concat "" (String.split_on_char '`' p))
   | _ -> Noval
 
 (* What the next page can be asked for with, best first. *)
@@ -1904,11 +1914,24 @@ let paging_declares (point : value) (name : string) : bool =
     | _ -> false in
   paging_in_body point name || among "args.query" || among "graphql.vars"
 
-(* The name a cursor or a page number travels under. *)
+(* What a route calls a part: an option's name for it, else the model's. *)
 let paging_param (options : value) (point : value) (part : string) : string =
-  if part = "nextPage" then opt_str options "pageParam" ~default:"page"
-  else if paging_graphql point then opt_str options "afterVar" ~default:"after"
-  else opt_str options "cursorParam" ~default:"cursor"
+  if part = "cursor" && paging_graphql point then opt_str options "afterVar" ~default:"after"
+  else
+    let kind = if part = "nextPage" then "page" else part in
+    let named = opt_str (getp (paging_form point) "param") kind ~default:kind in
+    opt_str options (kind ^ "Param") ~default:named
+
+let paging_start (options : value) (point : value) : float =
+  opt_num options "startPage" ~default:(opt_num (paging_form point) "start" ~default:1.)
+
+(* The number that asks for the first page, where the route declares one or an
+ * option does. Else none, as a server may refuse what it does not declare. *)
+let paging_first (options : value) (point : value) : value =
+  let declares part = paging_declares point (paging_param options point part) in
+  let cursor = given (getp (paging_form point) "cursor") || declares "cursor" in
+  let set = given (getp options "pageParam") || given (getp options "startPage") in
+  if declares "nextPage" || (set && not cursor) then Num (paging_start options point) else Noval
 
 (* The link a value holds. HAL writes one as an object. *)
 let paging_link_of (v : value) (mode : string) : value = match v with
@@ -1944,11 +1967,11 @@ let paging_order (options : value) (point : value) : string list =
 
 (* A URL's origin, else at_home, its path, and the pairs of its query in order,
  * without the credential and with the page size a followed link is given. *)
-let paging_own (options : value) (spec : spec) (at_home : string) (url : string)
+let paging_own (options : value) (spec : spec) (point : value) (at_home : string) (url : string)
   : string * string * (string * string) list =
   let (path, pairs) = paging_split url in
   let limit = getp options "limit" in
-  let limit_param = opt_str options "limitParam" ~default:"limit" in
+  let limit_param = paging_param options point "limit" in
   let pairs =
     if given limit && not (List.mem_assoc limit_param pairs) then (limit_param, vstr_of limit) :: pairs
     else pairs in
@@ -1962,7 +1985,7 @@ let paging_own (options : value) (spec : spec) (at_home : string) (url : string)
 let paging_repeats (options : value) (ctx : ctx) (link : string) : bool = match ctx.c_spec with
   | Some spec when spec.sp_url <> "" ->
     let at_home = match paging_home ctx with "" -> Sdk_origin.origin_of spec.sp_url | home -> home in
-    paging_own options spec at_home spec.sp_url = paging_own options spec at_home link
+    paging_own options spec ctx.c_point at_home spec.sp_url = paging_own options spec ctx.c_point at_home link
   | _ -> false
 
 let paging_asked (options : value) (ctx : ctx) (part : string) : value = match ctx.c_spec with
@@ -2011,12 +2034,6 @@ let paging_page_after (options : value) (ctx : ctx) : float option =
     | Num n -> Some (n +. 1.)
     | _ -> None
 
-(* A route that takes or answers a cursor and declares no page number starts
- * without one, since its server may refuse a parameter it does not declare. *)
-let paging_by_cursor (point : value) (cursor_param : string) (page_param : string) : bool =
-  not (paging_declares point page_param) &&
-  (given (getp (paging_form point) "cursor") || paging_declares point cursor_param)
-
 (* Where a name travels: in the body where the route's body declares it, else
  * in the query. *)
 let paging_place (spec : spec) (point : value) (name : string) : value =
@@ -2045,7 +2062,7 @@ let paging_counts (options : value) (ctx : ctx) (answer : value) (total : value)
     || List.exists (paging_has body) paging_places in
   match paging_page_after options ctx with
   | Some after when not stated ->
-    let asked = after -. (match getp options "startPage" with Num n -> n | _ -> 1.) in
+    let asked = after -. paging_start options ctx.c_point in
     (match tally "pages" paging_pages, tally "size" paging_sizes, total with
      | Some pages, _, _ -> asked < pages
      | None, Some size, Num total -> 0. < size && asked *. size < total
@@ -2176,9 +2193,6 @@ let paging_feature () : feature =
           (match ctx.c_spec with
            | None -> ()
            | Some spec ->
-             let page_param = opt_str !options "pageParam" ~default:"page" in
-             let limit_param = opt_str !options "limitParam" ~default:"limit" in
-             let cursor_param = opt_str !options "cursorParam" ~default:"cursor" in
              let paging = match ctx.c_ctrl.ctrl_paging with Map _ as m -> m | _ -> empty_map () in
              (* GraphQL paginates through operation VARIABLES, not the query
               * string. This hook runs after make_spec, so spec.sp_body already
@@ -2193,7 +2207,8 @@ let paging_feature () : feature =
                  | _, v -> given v in
                (match List.find_opt asks (paging_order !options ctx.c_point) with
                 | Some "cursor" ->
-                  setp (paging_place spec ctx.c_point cursor_param) cursor_param (getp paging "cursor")
+                  let name = paging_param !options ctx.c_point "cursor" in
+                  setp (paging_place spec ctx.c_point name) name (getp paging "cursor")
                 | Some "next" ->
                   scratch_set ctx "paging" (Str (Sdk_origin.origin_of spec.sp_base));
                   paging_follow spec (vstr_of (getp paging "next"))
@@ -2201,13 +2216,13 @@ let paging_feature () : feature =
                   (* A record written back by PreResult holds the page just
                    * fetched as `page` and the one to fetch as `nextPage`, so
                    * nextPage wins. *)
+                  let page_param = paging_param !options ctx.c_point "nextPage" in
                   let page = match getp paging "nextPage" with
                     | Noval | Null -> getp paging "page"
                     | np -> np in
-                  let page =
-                    if given page || paging_by_cursor ctx.c_point cursor_param page_param then page
-                    else (match getp !options "startPage" with Num n -> Num n | _ -> Num 1.) in
+                  let page = if given page then page else paging_first !options ctx.c_point in
                   paging_fill spec ctx.c_point page_param page);
+               let limit_param = paging_param !options ctx.c_point "limit" in
                paging_fill spec ctx.c_point limit_param (getp !options "limit")
              end)
         | "PreResult" ->
@@ -2768,6 +2783,17 @@ let test_feature () : feature =
      | Map _ -> List.iter (fun name -> ignore (delprop out (Str name))) ["$body"; "$action"]
      | _ -> ());
     out in
+  let rec clear_lists held given =
+    List.iter (fun key ->
+        match getp held key, getp given key with
+        | List _, List _ -> setp held key (empty_list ())
+        | (Map _ as old), (Map _ as v) -> clear_lists old v
+        | _ -> ()) (keysof given) in
+  (* Merges what a call gives into a stored record. A list takes the stored one's
+     place, where struct's merge joins the two item by item. *)
+  let take_over held given =
+    clear_lists held given;
+    merge (ja [held; given]) in
   (* The entity's declared identity field (`entity.id.field`), where it names
      one other than the `id` every record already carries. *)
   let declared_id_field config entname =
@@ -3019,7 +3045,7 @@ let test_feature () : feature =
          else begin
            if slotkind = Some "parts" then ignore (body_given data);
            (match ent, fctx.c_reqdata with
-            | Map _, Map _ -> ignore (merge (ja [ent; rest]))
+            | Map _, Map _ -> ignore (take_over ent rest)
             | _ -> ());
            ignore (delprop ent (Str "$KEY"));
            parts ent (fun () -> respond fctx 200 (clone ent) None)
@@ -3037,7 +3063,7 @@ let test_feature () : feature =
          let eid = let v = param_value fctx fctx.c_point "id" in if is_nullish v then Str (random_id16 ()) else v in
          let made = kept_record fctx in
          let ent = match (if is_nullish (action_of fctx.c_point) then Noval else getp entmap (vstr_of eid)) with
-           | Map _ as held -> merge (ja [held; made])
+           | Map _ as held -> take_over held made
            | _ -> made in
          (match ent with
           | Map _ ->

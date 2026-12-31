@@ -176,6 +176,8 @@ function encodedNote(rb: any, target: { source?: string }, sends: string): strin
 
 
 export {
+  activePoints,
+  opBodies,
   RAW_BODY,
   bodyNote,
   configBody,

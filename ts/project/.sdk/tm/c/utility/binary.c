@@ -503,6 +503,49 @@ static void item_value(BodyItem* item, voxgig_value* val) {
   }
 }
 
+bool is_flat(voxgig_value* val) {
+  bool flat = voxgig_is_list(val);
+  for (size_t i = 0; flat && i < voxgig_as_list(val)->len; i++) {
+    flat = !voxgig_isnode(voxgig_as_list(val)->items[i]);
+  }
+  return flat;
+}
+
+static char* bracketed(const char* name, const char* at) {
+  size_t size = strlen(name) + strlen(at) + 3;
+  char* out = (char*)malloc(size);
+  snprintf(out, size, "%s[%s]", name, at);
+  return out;
+}
+
+static void deep_push(voxgig_value* out, const char* name, voxgig_value* val) {
+  if (NULL == val || v_is_noval(val) || v_is_null(val) || voxgig_is_func(val)) return;
+  if (!voxgig_isnode(val)) {
+    voxgig_list_push(voxgig_as_list(out), clist(2, v_str(name), val));
+    return;
+  }
+  voxgig_list* list = voxgig_is_list(val) ? voxgig_as_list(val) : NULL;
+  voxgig_map* map = NULL == list ? voxgig_as_map(val) : NULL;
+  bool flat = is_flat(val);
+  size_t n = NULL == list ? map->len : list->len;
+  for (size_t i = 0; i < n; i++) {
+    char at[24] = "";
+    if (!flat) snprintf(at, sizeof(at), "%zu", i);
+    char* inner = bracketed(name, NULL == list ? map->entries[i].key : at);
+    deep_push(out, inner, NULL == list ? map->entries[i].value : list->items[i]);
+    free(inner);
+  }
+}
+
+// A value as the pairs that brackets send: a map's under each name, a list's
+// under [] where every item is plain, else under its position. A null sends
+// nothing, nor does a function.
+voxgig_value* deep_pairs(const char* name, voxgig_value* val) {
+  voxgig_value* out = voxgig_new_list();
+  deep_push(out, name, val);
+  return out;
+}
+
 static int name_cmp(const void* a, const void* b) {
   return strcmp(*(const char* const*)a, *(const char* const*)b);
 }
@@ -525,21 +568,37 @@ static void items_of(Context* ctx, Items* it, const char* name, voxgig_value* fi
   if (NULL != field) get_bool(field, "binary", &binary);
   const char* media = NULL == field ? NULL : get_str(field, "media");
   const char* join = NULL == field ? NULL : get_str(field, "join");
+  bool deep = NULL != field && v_str_eq(getp(field, "style"), "deepObject");
 
-  bool given = false;
+  bool many = false;
+  if (deep) get_bool(field, "list", &many);
+  size_t files = 0;
+  for (size_t i = 0; i < ctx->ngiven; i++) {
+    if (NULL != ctx->given[i].name && 0 == strcmp(ctx->given[i].name, name)) files++;
+  }
+  const char* at = deep && 0 < files && (many || 1 < files) ? v_text(bracketed(name, "")) : name;
+
   for (size_t i = 0; i < ctx->ngiven; i++) {
     if (NULL == ctx->given[i].name || 0 != strcmp(ctx->given[i].name, name)) continue;
-    BodyItem* item = item_add(it, name, binary, media);
+    BodyItem* item = item_add(it, at, binary, media);
     item->source = &ctx->given[i].source;
     item->bytes = (const char*)ctx->given[i].source.data;
     item->len = ctx->given[i].source.len;
-    given = true;
   }
-  if (given) return;
+  if (0 < files) return;
 
   voxgig_value* val = has_key(ctx->lifted, name) ? voxgig_map_get(voxgig_as_map(ctx->lifted), name)
                                                 : voxgig_map_get(voxgig_as_map(data), name);
   if (NULL == val || voxgig_is_undef(val) || voxgig_is_null(val)) return;
+
+  if (deep) {
+    voxgig_list* pairs = voxgig_as_list(deep_pairs(name, val));
+    for (size_t i = 0; i < pairs->len; i++) {
+      voxgig_list* pair = voxgig_as_list(pairs->items[i]);
+      item_value(item_add(it, voxgig_as_string(pair->items[0]), binary, media), pair->items[1]);
+    }
+    return;
+  }
 
   if (!voxgig_is_list(val)) {
     item_value(item_add(it, name, binary, media), val);

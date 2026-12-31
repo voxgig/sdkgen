@@ -15,6 +15,7 @@ import pytest
 
 from projectname_sdk import ProjectNameSDK
 from projectname_sdk.config import shared_config
+from projectname_sdk.schema import OPTION
 
 from test.runner import UNKEYED, at_home, at_path, credential, keyed
 
@@ -416,6 +417,43 @@ class TestConcurrency:
             assert [] == failed, "round %d, a request failed: %r" % (rnd, failed)
             added = _unmasked_secret(utility, root, rnd)
             assert added is None, "round %d: %s was registered but not masked" % (rnd, added)
+
+    # A file transfer given up at its limit can still be sent on, to a link
+    # that its call, ended by then, is not told.
+    def test_abandoned_transfer_keeps_its_link_from_its_call(self):
+        for id in ("feature.binary.connect", "system.fetch"):
+            entry = OPTION.get(id)
+            if entry is None or entry.get("retired") is not None:
+                pytest.skip("this SDK takes no %s option" % id)
+
+        for rnd in range(ROUNDS // 5):
+            link = "https://files.example.test/e1?sig=" + _added_secret(rnd, 0, 0)
+            released, followed = threading.Event(), threading.Event()
+
+            def fetch(url, fetchdef):
+                if link == url:
+                    followed.set()
+                    return {"status": 200, "headers": {}}, None
+                released.wait(10)
+                return {"status": 302, "headers": {"location": link}}, None
+
+            client = ProjectNameSDK(at_path({
+                "auth": {"active": False},
+                "base": "https://api.example.test",
+                # A project may start retry, which would send it again.
+                "feature": {**BARE, "binary": {"connect": 5}, "retry": {"active": False}},
+                "system": {"fetch": fetch},
+            }))
+            utility = client.get_utility()
+            call = utility.make_context({"opname": "load", "ctrl": {}}, client.get_root_ctx())
+            _res, err = utility.fetcher(call, "https://api.example.test/e1", {
+                "method": "GET", "headers": {}, "transfer": {"slot": "file", "direction": "read"}})
+            assert "timeout" == getattr(err, "code", None), "round %d: %r is no timeout" % (rnd, err)
+
+            released.set()
+            assert followed.wait(10), "round %d: the transfer was not sent on" % rnd
+            assert utility.clean_secret(call, "x-note", link) is False, \
+                "round %d: the call masks the link that the transfer was sent on to" % rnd
 
     # Requests at once on one client with each of the SDK's features active:
     # what a feature keeps for the client is shared by every request, and

@@ -30,8 +30,16 @@ returned to the caller (the exact shape is language-idiomatic — a tuple
 in Python, a second return value in Go/Ruby/Lua, an exception elsewhere).
 A failed operation fires **`PreUnexpected`** once. **`PreDone`** still runs
 when a hook refuses the call, a step fails or a hook throws, last, as a
-`finally` does. The [hooks reference](../reference/hooks.md) lists what
-each stage can read.
+`finally` does. The [hooks reference](../reference/hooks.md) lists what each
+stage can read.
+
+One run can send more than one request. `retry` sends one again beneath the
+pipeline, and a download with the `resume` plugin asks for the rest of its
+file. In `ts` and `js`, a file
+[behind a link](../reference/features.md#files-behind-a-link) is a second
+request of the run that asked for the link: it goes out once that answer has
+been read, between `PreResponse` and `PreResult`, so the last two stages see
+the finished transfer.
 
 A caller can cancel an operation through its control's `signal`, in the
 idiom of each target: an `AbortSignal` in `ts` and `js`, a
@@ -133,13 +141,14 @@ a `list` fails instead, since a stream is no list of records. A call reaches
 the result through its control's `explain` record (`explain.result`), and
 a failed call through the error's `result`. Both are cleaned copies:
 cleaning masks a credential in the text and describes a body of bytes
-rather than copying it. In `ts` and `js` it also masks the fields that a
+rather than copying it. In `ts`, `js`, `go`, `py`, `php`, `rb`, `lua`, and
+`perl` it also masks the fields that a
 [sensitive name](./secret-redaction.md#two-layers) covers in the text, and the
-links to a file that the model says the answer hands out, as it does in `body`,
-and leaves the rest of the text verbatim. A transport that offers no text, such
-as the `test` feature's mock, leaves `text` unset in every target. A raw text
-endpoint is the one exception: its codec reads the body itself, so even
-in test mode its `text` is the text it keeps under `$body`.
+links to a file that the model says the answer hands out, as it does in
+`body`, and leaves the rest of the text verbatim. A transport that offers no
+text, such as the `test` feature's mock, leaves `text` unset in every target.
+A raw text endpoint is the one exception: its codec reads the body itself, so
+even in test mode its `text` is the text it keeps under `$body`.
 
 **Migration.** Before this release, `ts` and `js` left `text` unset for
 a response with no body, and in every other target a result in test

@@ -95,14 +95,26 @@ function entityActions(entity: any): { op: string, action: string, path: string 
 }
 
 
+type SlotWay = 'read' | 'write'
+
+// An operation that hands out a link to a slot's bytes, and its action ('' for none).
+type SlotLink = { op: string, action: string }
+
 type BinarySlot = {
   name: string
   action: string
   read?: string
   write?: string
+  // The most bytes that `write` takes, where a link takes more.
+  max?: number
+  link?: Partial<Record<SlotWay, SlotLink>>
 }
 
+// The ways in which a slot moved by a link counts, for a target whose SDK moves bytes by one.
+type SlotOptions = { links?: readonly SlotWay[] }
 
+
+const SLOT_WAYS = ['read', 'write'] as const
 const SLOT_WRITERS = ['update', 'patch', 'create']
 
 
@@ -118,9 +130,30 @@ function pointAction(pt: any): string {
 }
 
 
+// An endpoint's links to files, but for one that takes a file in appends.
+function slotLinks(pt: any): { url: string, slot: string, dir: SlotWay, [fact: string]: any }[] {
+  return (Array.isArray(pt?.bn?.link) ? pt.bn.link : []).filter((link: any) =>
+    'string' === typeof link?.url && '' !== link.url && 'string' === typeof link.slot &&
+    SLOT_WAYS.includes(link.dir) && null == link.session)
+}
+
+
+// In the order a slot takes them: an action can always be asked for another link.
+function linkingPoints(entity: any): { op: string, action: string, pt: any }[] {
+  const rank = (at: { op: string, action: string }) =>
+    '' !== at.action ? 0 : 'load' === at.op ? 1 : 'create' === at.op ? 2 : 3
+  return CANON_OP_ORDER.filter((op) => false !== entity?.op?.[op]?.active)
+    .flatMap((op) => each(entity?.op?.[op]?.points || [])
+      .filter((pt: any) => false !== pt?.a && 0 < slotLinks(pt).length)
+      .map((pt: any) => ({ op, action: pointAction(pt), pt })))
+    .sort((a, b) => rank(a) - rank(b))
+}
+
+
 // A slot is an action whose active points answer or take bytes; the entity's
-// own bytes, by its plain load, are the unnamed slot ''.
-function entitySlots(entity: any): BinarySlot[] {
+// own bytes, by its plain load, are the unnamed slot ''. In the ways `links`
+// names, it is also what an answer hands out a link to.
+function entitySlots(entity: any, opts: SlotOptions = {}): BinarySlot[] {
   const slots: Record<string, BinarySlot> = {}
 
   for (const pt of binaryPoints(entity, 'load', 'rs')) {
@@ -140,36 +173,77 @@ function entitySlots(entity: any): BinarySlot[] {
     }
   }
 
+  const ways = opts.links ?? []
+  for (const { op, action, pt } of 0 === ways.length ? [] : linkingPoints(entity)) {
+    for (const { slot, dir } of slotLinks(pt).filter((link) => ways.includes(link.dir))) {
+      const held = slots[slot] = slots[slot] || { name: slot, action: slot }
+      const max = 'write' === dir ? slotBound(entity, held, ['write']) : undefined
+      Object.assign(held, null == max ? {} : { max }, { link: { [dir]: { op, action }, ...held.link } })
+    }
+  }
+
   return Object.keys(slots).sort().map((key) => slots[key])
 }
 
 
-function slotPoints(entity: any, slot: BinarySlot, way: 'read' | 'write'): any[] {
+function slotPoints(entity: any, slot: BinarySlot, way: SlotWay): any[] {
   const opname = slot[way]
   return null == opname ? [] : binaryPoints(entity, opname, 'read' === way ? 'rs' : 'rb')
     .filter((pt: any) => slot.action === pointAction(pt))
 }
 
 
-// The media types a slot's points declare, and the smallest size bound the
-// definition gave them (`bn.max`).
+function slotLinkPoints(entity: any, slot: BinarySlot, way: SlotWay): any[] {
+  const link = slot.link?.[way]
+  return null == link ? [] : linkingPoints(entity)
+    .filter((at) => link.op === at.op && link.action === at.action && 0 < linksTo(at.pt, slot, way).length)
+    .map((at) => at.pt)
+}
+
+
+function linksTo(pt: any, slot: BinarySlot, way: SlotWay): any[] {
+  return slotLinks(pt).filter((one) => slot.name === one.slot && way === one.dir)
+}
+
+
+// What the model says of the link that a slot's bytes move by, one way.
+function linkFact(entity: any, slot: BinarySlot, way: SlotWay): any {
+  return slotLinkPoints(entity, slot, way).flatMap((pt) => linksTo(pt, slot, way))[0]
+}
+
+
+// The operation that moves a slot's bytes one way, else the one that hands out its link.
+function slotCall(entity: any, slot: BinarySlot, way: SlotWay): { op?: string, points: any[] } {
+  return null != slot[way] ? { op: slot[way], points: slotPoints(entity, slot, way) } :
+    { op: slot.link?.[way]?.op, points: slotLinkPoints(entity, slot, way) }
+}
+
+
+function slotBound(entity: any, slot: BinarySlot, ways: readonly SlotWay[]): number | undefined {
+  const bounds = ways.flatMap((way) => slotPoints(entity, slot, way)).map((pt: any) => pt?.bn?.max)
+    .filter((max: any) => Number.isSafeInteger(max) && 0 <= max)
+  return 0 === bounds.length ? undefined : Math.min(...bounds)
+}
+
+
+// The media types a slot's points declare, or its links, and the smallest size
+// bound the definition gave the points (`bn.max`).
 function slotMedia(entity: any, slot: BinarySlot): { read?: string, write?: string, max?: number } {
   const out: { read?: string, write?: string, max?: number } = {}
-  const bounds: number[] = []
 
   for (const [way, side] of [['read', 'rs'], ['write', 'rb']] as const) {
-    for (const pt of slotPoints(entity, slot, way)) {
-      if (null == out[way] && 'string' === typeof pt[side].media) {
-        out[way] = pt[side].media
-      }
-      if (Number.isSafeInteger(pt?.bn?.max) && 0 <= pt.bn.max) {
-        bounds.push(pt.bn.max)
-      }
+    const { points } = slotCall(entity, slot, way)
+    const media = null != slot[way] ? points.map((pt: any) => pt[side].media) :
+      points.flatMap((pt) => linksTo(pt, slot, way)).map((one) => one.media)
+    const stated = media.find((one: any) => 'string' === typeof one)
+    if (null != stated) {
+      out[way] = stated
     }
   }
 
-  if (0 < bounds.length) {
-    out.max = Math.min(...bounds)
+  const max = slotBound(entity, slot, SLOT_WAYS)
+  if (null != max) {
+    out.max = max
   }
   return out
 }
@@ -187,11 +261,12 @@ function activePoints(entity: any): any[] {
 
 
 // The body codecs a model's active points need: a request of each kind
-// besides JSON, and a raw response.
-function modelCodecs(model: any): { form: boolean, multipart: boolean, raw: boolean, slots: boolean } {
+// besides JSON, the form that a link takes its file in, and a raw response.
+function modelCodecs(model: any, opts: SlotOptions = {}):
+  { form: boolean, multipart: boolean, raw: boolean, slots: boolean } {
   const out = { form: false, multipart: false, raw: false, slots: false }
   activeEntities(model).forEach((entity: any) => {
-    if (0 < entitySlots(entity).length) {
+    if (0 < entitySlots(entity, opts).length) {
       out.slots = true
     }
     activePoints(entity).forEach((pt: any) => {
@@ -199,6 +274,10 @@ function modelCodecs(model: any): { form: boolean, multipart: boolean, raw: bool
       if ('multipart' === pt?.rb?.kind) out.multipart = true
       if ('raw' === pt?.rs?.kind) out.raw = true
     })
+    if ((opts.links ?? []).includes('write') && linkingPoints(entity).flatMap(({ pt }) => slotLinks(pt))
+      .some((link) => 'write' === link.dir && (null != link.fields || null != link.send?.file))) {
+      out.multipart = true
+    }
   })
   return out
 }
@@ -212,6 +291,35 @@ function modelRawBody(model: any): boolean {
     return activePoints(entity)
       .some((pt: any) => ('raw' === pt?.rb?.kind && !session) || 'raw' === pt?.rs?.kind)
   })
+}
+
+
+// Why a clean suite sweeps no body of bytes, '' where a write sends one, and why it sweeps no
+// answer; `raw` names the operations whose answer to a plain call is text or bytes.
+function cleanSkips(model: any): { body: string, raw: string[], answer: string } {
+  const named = (takes: (opname: string, pt: any) => boolean): string[] =>
+    activeEntities(model).flatMap((entity: any) => Object.keys(entity.op || {}).sort()
+      .filter((opname) => each(entity.op[opname]?.points || [])
+        .some((pt: any) => false !== pt?.a && takes(opname, pt)))
+      .map((opname) => entity.name + '.' + opname))
+  const listed = (names: string[]) => 1 < names.length ?
+    names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names.join('')
+  const sends = (pt: any) => 'raw' === pt.rb?.kind && true === pt.rb.binary
+
+  const writes = named((opname, pt) => SLOT_WRITERS.includes(opname) && sends(pt))
+  const declares = named((opname, pt) => !SLOT_WRITERS.includes(opname) && sends(pt))
+  const raw = named((_, pt) => '' === pointAction(pt) && 'raw' === pt.rs?.kind)
+  return {
+    body: 0 < writes.length ? '' : 0 === declares.length ?
+      'no operation of this SDK sends a binary body; nothing to sweep' :
+      'no write of this SDK sends a binary body, which ' + listed(declares) + ' declare' +
+      (1 < declares.length ? '' : 's') + '; nothing to sweep',
+    raw,
+    answer: 'no operation of this SDK that answers JSON completes against a plain 200' +
+      (0 === raw.length ? '' :
+        ', and ' + listed(raw) + ' answer' + (1 < raw.length ? '' : 's') + ' text or bytes') +
+      '; nothing to sweep',
+  }
 }
 
 
@@ -320,8 +428,26 @@ function opPointAt(op: any, given: string[], action: string): any {
 }
 
 
+// The point of a step's action that moves its file, even where the step gives less than its path.
+function filePointAt(op: any, given: string[], file: any): any {
+  const action = String(file.action ?? '')
+  const moves = (pt: any) => 'field' === file.via ?
+    (pt?.rb?.fields ?? []).some((field: any) => file.field === field?.name && true === field.binary) :
+    'raw' === ('get' === file.dir ? pt?.rs : pt?.rb)?.kind
+  const points = null == file.dir ? [] : (op?.points ? each(op.points) : [])
+    .filter((pt: any) => false !== pt?.a && action === pointAction(pt) && moves(pt))
+  return opPointAt({ points }, given, action) ?? points[0] ?? opPointAt(op, given, action)
+}
+
+
 function opReachableAt(op: any, given: string[], action: string): boolean {
   return null != opPointAt(op, given, action)
+}
+
+
+// Whether that plain call answers a record, and not a page of text or a file.
+function opReadsRecord(op: any, given: string[]): boolean {
+  return opReachable(op, given) && 'raw' !== opPointAt(op, given, '')?.rs?.kind
 }
 
 
@@ -350,6 +476,29 @@ function routeParams(op: any): { name: string, type: any, value: string | number
       value: 'INTEGER' === key || 'NUMBER' === key ? 101 + i : 'route' + (101 + i),
     }
   })
+}
+
+
+// What a call gives beside those path parameters to reach that route, and which of it names
+// another route's parameter: the SDK takes that one, unless the data names this one's too.
+function routeCall(op: any): { rest: { name: string, value: string | number }[], rivals: string[] } {
+  const pt = routePoint(op)
+  const others = selectablePoints(op).filter((other) => pt !== other)
+  const path = null == pt ? [] : pointPlaceholders(pt)
+  const names: string[] = 0 === others.length ? [] :
+    (pointSelect(pt)?.exist ?? []).filter((name: string) => !path.includes(name))
+  return {
+    rest: names.map((name) => ({ name, value: sampleValue(pt, name) })),
+    rivals: names.filter((name) => others.some((other) => pointPlaceholders(other).includes(name))),
+  }
+}
+
+
+// A value a test gives an argument, by the type its endpoint declares, or a body's field.
+function sampleValue(pt: any, name: string): string | number {
+  const arg = Object.values(activeArgs(pt?.g)).flat().find((a: any) => name === a.n)
+  const key = canonScalarKey(arg?.t)
+  return 'INTEGER' === key || 'NUMBER' === key ? 1 : 'BOOLEAN' === key ? 'true' : 'x01'
 }
 
 
@@ -598,8 +747,7 @@ function namedActions(ent: any): ActionUse[] {
 }
 
 
-// The names that the endpoint's own body requires (`br`, or a form's flags), where the model
-// says it.
+// The names that the endpoint's body requires (`br`, or a form's flags), where stated.
 function bodyRequires(pt: any): string[] | undefined {
   const parts: string[] = (pt.rb?.fields || []).filter((part: any) => true === part.required)
     .map((part: any) => part.name)
@@ -1083,11 +1231,11 @@ function entityIdField(ent: any): string | null {
 
 
 // The endpoints a slot's handle or an upload session's send calls.
-function handlePoints(ent: any): any[] {
+function handlePoints(ent: any, opts: SlotOptions = {}): any[] {
   const session = entitySession(ent)
   return [
-    ...entitySlots(ent).flatMap((slot) =>
-      [...slotPoints(ent, slot, 'read'), ...slotPoints(ent, slot, 'write')]),
+    ...entitySlots(ent, opts).flatMap((slot) => SLOT_WAYS.flatMap((way) =>
+      [...slotPoints(ent, slot, way), ...slotLinkPoints(ent, slot, way)])),
     ...(null == session ? [] : [session.offset, session.append]
       .flatMap((opname) => selectablePoints(ent.op[opname])).filter((pt: any) => false !== pt?.a)),
   ]
@@ -1097,7 +1245,7 @@ function handlePoints(ent: any): any[] {
 // What an entity's match holds: each field of its record, then each path
 // parameter of a point of its operations, then what else a handle's endpoint
 // takes, with every type any of them is given.
-function entityMatchItems(ent: any): { name: string, types: any[] }[] {
+function entityMatchItems(ent: any, opts: SlotOptions = {}): { name: string, types: any[] }[] {
   const out: { name: string, types: any[] }[] = []
   const byName: Record<string, { name: string, types: any[] }> = Object.create(null)
   const add = (name: any, type: any) => {
@@ -1123,7 +1271,7 @@ function entityMatchItems(ent: any): { name: string, types: any[] }[] {
       .forEach((pt: any) => (activeArgs(pt?.g).params || [])
         .forEach((p: any) => add(p?.n, p?.t))))
 
-  handlePoints(ent).map((pt: any) => activeArgs(pt?.g)).forEach((g) => [
+  handlePoints(ent, opts).map((pt: any) => activeArgs(pt?.g)).forEach((g) => [
     ...(g.query || []),
     ...CARRIED.flatMap((kind) => g[kind] || []).filter((p: any) => !isCredentialArg(p)),
   ].forEach((p: any) => add(p?.n, p?.t)))
@@ -1569,9 +1717,11 @@ export {
   activeArgs,
   entitySession,
   opReachable,
-  opPointAt,
+  filePointAt,
   opReachableAt,
+  opReadsRecord,
   routeParams,
+  routeCall,
   routeDirectPath,
   opNeedsHandle,
   opNeedsAction,
@@ -1581,11 +1731,15 @@ export {
   opActions,
   entityActions,
   entitySlots,
+  linkFact,
+  slotCall,
+  slotLinks,
   slotPoints,
   handlePoints,
   slotMedia,
   modelCodecs,
   modelRawBody,
+  cleanSkips,
   entityPath,
   directRoute,
   opRequestShape,
@@ -1617,5 +1771,7 @@ export type {
   BinarySlot,
   DirectRoute,
   OpShapeItem,
+  SlotOptions,
+  SlotWay,
   UngeneratedOp,
 }

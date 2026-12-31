@@ -103,14 +103,61 @@ func tlsConfig(pin []byte, ca string, host string) (*tls.Config, error) {
 	return cfg, nil
 }
 
-func clientFor(ctx *core.Context, fetchdef map[string]any) (*http.Client, error) {
-	client := http.DefaultClient
-
+func clientFor(ctx *core.Context, first string, fetchdef map[string]any) (*http.Client, error) {
 	proxy, _ := fetchdef["proxy"].(string)
 	pin, ca, err := tlsTrust(ctx)
 	if nil != err {
 		return nil, err
 	}
+	client, err := pooledClient(ctx, proxy, pin, ca)
+	if nil != err {
+		return nil, err
+	}
+
+	// A shallow copy shares the pooled Transport; only CheckRedirect differs,
+	// and, under a trust, the choice of the transport for each hop.
+	policy := *client
+	if nil != pin || "" != ca {
+		platform, perr := pooledClient(ctx, proxy, nil, "")
+		if nil != perr {
+			return nil, perr
+		}
+		policy.Transport = &judgedTransport{own: client.Transport, platform: platform.Transport,
+			holds: func(fullurl string) bool { return TrustHolds(ctx, fullurl, first, fetchdef) }}
+	}
+	policy.CheckRedirect = followRedirect(ctx, fetchdef)
+	// A bound in milliseconds, for a caller beneath the timeout feature.
+	if ms := core.ToInt(fetchdef["timeout"]); 0 < ms {
+		policy.Timeout = time.Duration(ms) * time.Millisecond
+	}
+	if redirect, ok := fetchdef["redirect"].(string); ok && redirect == "manual" {
+		policy.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+	}
+
+	return &policy, nil
+}
+
+// Each hop goes by the transport whose trust judges its certificate.
+type judgedTransport struct {
+	own      http.RoundTripper
+	platform http.RoundTripper
+	holds    func(fullurl string) bool
+}
+
+func (t *judgedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if t.holds(req.URL.String()) {
+		return t.own.RoundTrip(req)
+	}
+	if nil == t.platform {
+		return http.DefaultTransport.RoundTrip(req)
+	}
+	return t.platform.RoundTrip(req)
+}
+
+func pooledClient(ctx *core.Context, proxy string, pin []byte, ca string) (*http.Client, error) {
+	client := http.DefaultClient
 	key := proxy + "\n" + hex.EncodeToString(pin) + "\n" + ca
 
 	if "\n\n" != key {
@@ -154,21 +201,7 @@ func clientFor(ctx *core.Context, fetchdef map[string]any) (*http.Client, error)
 			client = cached.(*http.Client)
 		}
 	}
-
-	// A shallow copy shares the pooled Transport; only CheckRedirect differs.
-	policy := *client
-	policy.CheckRedirect = followRedirect(ctx, fetchdef)
-	// A bound in milliseconds, for a caller beneath the timeout feature.
-	if ms := core.ToInt(fetchdef["timeout"]); 0 < ms {
-		policy.Timeout = time.Duration(ms) * time.Millisecond
-	}
-	if redirect, ok := fetchdef["redirect"].(string); ok && redirect == "manual" {
-		policy.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		}
-	}
-
-	return &policy, nil
+	return client, nil
 }
 
 // One pooled transport per destination host, each verifying against that
@@ -520,7 +553,8 @@ func GetOnlyRefusal(fullurl string, method string) error {
 		"[GET-ONLY GUARD] blocked "+method+" "+path, nil)
 }
 
-func defaultHTTPFetch(ctx *core.Context, fullurl string, fetchdef map[string]any) (map[string]any, error) {
+// `first` is where the request's chain of redirects began.
+func defaultHTTPFetch(ctx *core.Context, first string, fullurl string, fetchdef map[string]any) (map[string]any, error) {
 	method, _ := fetchdef["method"].(string)
 	if method == "" {
 		method = "GET"
@@ -598,7 +632,7 @@ func defaultHTTPFetch(ctx *core.Context, fullurl string, fetchdef map[string]any
 		}
 	}
 
-	client, err := clientFor(ctx, fetchdef)
+	client, err := clientFor(ctx, first, fetchdef)
 	if err != nil {
 		return nil, err
 	}
@@ -832,22 +866,21 @@ func fetcherUtil(ctx *core.Context, fullurl string, fetchdef map[string]any) (an
 
 	sysFetch := core.Option(ctx, core.OPTION["system.fetch"])
 
-	fetch := func(target string, def map[string]any) (any, error) {
-		if sysFetch == nil {
-			return defaultHTTPFetch(ctx, target, def)
-		}
-		if fetchFunc, ok := sysFetch.(func(string, map[string]any) (map[string]any, error)); ok {
-			return fetchFunc(target, def)
-		}
-		return nil, ctx.MakeError("fetch_invalid", core.OptionPath("system.fetch")+
-			" is not a valid function")
-	}
-
 	// A transfer, or a request carrying a file, is held to the hop rule
 	// whatever fetch sends it; a supplied fetch is asked not to follow.
 	redirect, _ := fetchdef["redirect"].(string)
 	follows := governed(ctx, fetchdef) && ("" == redirect || "follow" == redirect)
-	send := func(def map[string]any) (any, error) {
+	send := func(ctx *core.Context, def map[string]any) (any, error) {
+		fetch := func(target string, def map[string]any) (any, error) {
+			if sysFetch == nil {
+				return defaultHTTPFetch(ctx, fullurl, target, def)
+			}
+			if fetchFunc, ok := sysFetch.(func(string, map[string]any) (map[string]any, error)); ok {
+				return fetchFunc(target, def)
+			}
+			return nil, ctx.MakeError("fetch_invalid", core.OptionPath("system.fetch")+
+				" is not a valid function")
+		}
 		if follows {
 			return followRedirects(ctx, fetch, fullurl, def)
 		}
@@ -855,15 +888,18 @@ func fetcherUtil(ctx *core.Context, fullurl string, fetchdef map[string]any) (an
 	}
 
 	if nil == transferOf(ctx, fetchdef) {
-		return send(fetchdef)
+		return send(ctx, fetchdef)
 	}
 	return timedTransfer(ctx, fetchdef, send)
 }
 
 // The one way to send a request to another origin: bare, with the headers
 // given and nothing of the client's. A credential among them is the link's
-// own, sent as stated and masked from then on.
+// own, sent as stated and masked for its call.
 func BareRequest(ctx *core.Context, fullurl string, spec map[string]any) (any, error) {
+	if nil == ctx.Out {
+		ctx.Out = map[string]any{}
+	}
 	given, _ := spec["headers"].(map[string]any)
 	names := make([]string, 0, len(given))
 	for name := range given {
@@ -893,9 +929,6 @@ func BareRequest(ctx *core.Context, fullurl string, spec map[string]any) (any, e
 		}
 	}
 	record := MarkBare(fullurl, fetchdef)["bare"].(*BareRecord)
-	if nil == ctx.Out {
-		ctx.Out = map[string]any{}
-	}
 	calls, _ := ctx.Out["bare"].([]*BareRecord)
 	ctx.Out["bare"] = append(calls, record)
 	defer func() {
@@ -914,11 +947,11 @@ var schemeToken = regexp.MustCompile(`^[A-Za-z][\w.+-]*\s+(\S+)$`)
 
 // The whole value, and the token after a scheme word.
 func stated(ctx *core.Context, value string) {
-	if nil == ctx.Utility.CleanAdd {
+	if nil == ctx.Utility.CleanAddCall {
 		return
 	}
-	ctx.Utility.CleanAdd(ctx, value)
+	ctx.Utility.CleanAddCall(ctx, value)
 	if found := schemeToken.FindStringSubmatch(strings.TrimSpace(value)); nil != found {
-		ctx.Utility.CleanAdd(ctx, found[1])
+		ctx.Utility.CleanAddCall(ctx, found[1])
 	}
 }

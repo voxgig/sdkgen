@@ -13,14 +13,18 @@ import threading
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import MappingProxyType
+from urllib.parse import quote
 
 import pytest
 
 from projectname_sdk import ProjectNameSDK
 from projectname_sdk.config import shared_config
+from projectname_sdk.core.result import ProjectNameResult
+from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.utility.fetcher import bare_request, fetcher_util
 from projectname_sdk.utility.option import DERIVED, OPTION
-from projectname_sdk.utility.origin import api_origin, bare_guard, is_bare, mark_bare, server_url
+from projectname_sdk.utility.origin import (
+    api_origin, bare_guard, is_bare, mark_bare, server_url, trust_holds)
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 from test.feature_harness import make_response
@@ -35,6 +39,15 @@ OPT = "OPTION-canary-o5h3j7"
 COOKIE = "COOKIE-canary-c2m8l6"
 HSECRET = "HMAC-secret-s6v4p9"
 STATED = "STATED-canary-l1k5m3"
+CAPSIG = "CAPSIG-p9o8i7u6y5"
+CAPKEY = "CAPKEY-q1w2e3/20261230/eu-west-1/s3/request"
+CAPTOKEN = "captok-7"
+
+# As a store signs a download, plain values beside the secret ones.
+SIGNED_LINK = "/file?X-Amz-Algorithm=HMAC-SHA256&X-Amz-Credential=" + quote(CAPKEY, safe="") + \
+    "&X-Amz-Expires=3600&X-Amz-SignedHeaders=host&X-Amz-Security-Token=" + CAPTOKEN + \
+    "&X-Amz-Signature=" + CAPSIG + "&response-content-type=application%2Foctet-stream" + \
+    "&response-content-disposition=attachment%3B%20filename%3Dtalk.wav"
 
 CREDENTIAL_NAMES = ["authorization", "cookie", "x-api-key", "x-hmac"]
 
@@ -152,6 +165,10 @@ class World:
                 return 307, {"location": self.otherhost + "/landed"}, ""
             if "/away-back" == url:
                 return 307, {"location": self.otherhost + "/back"}, ""
+            if "/signed" == url:
+                return 302, {"location": self.otherhost + SIGNED_LINK}, ""
+            if "/created" == url:
+                return 201, dict(json_type, location=self.otherhost + SIGNED_LINK), '{"id":"c1"}'
             if url in ("/home", "/ok"):
                 return 200, json_type, '{"ok":true}'
             if "" != self.move:
@@ -379,6 +396,23 @@ def test_api_origin_direct_without_base(world):
     assert api_origin(bctx, world.otherhost + "/elsewhere") is False
 
 
+def test_trust_holds(world):
+    s = stack(world, over={"base": "https://api.example.test"})
+    api, files, moved = ("https://api.example.test/x", "https://files.example.test/f",
+                         "https://eu.example.test/x")
+    bare = mark_bare(files, {"headers": {}})
+    declared = {"servers": [{"url": "https://files.example.test"}]}
+    for url, first, fetchdef, point, held in [
+            (api, api, {}, None, True), (files, api, {}, None, False),
+            ("http://api.example.test/x", api, {}, None, False),
+            # A chain that comes back, and a server that the operation declares.
+            (api, files, {}, None, True), (files, api, {}, declared, True),
+            # A request that a feature sent elsewhere, credentials and all.
+            (moved, moved, {}, None, True), (files, moved, {}, None, False),
+            (files, files, bare, None, False), (api, files, bare, None, True)]:
+        assert trust_holds(s.ctx(point), url, first, fetchdef) is held, (url, first, fetchdef, point)
+
+
 # --- a server a point declares, as the client reaches it -------------------------
 
 FILES_SERVER = {
@@ -416,6 +450,9 @@ def test_server_relative(world):
     s = stack(world, over={"base": "https://api.example.test/v2/"})
     reached(s, {"url": "/upload"}, "https://api.example.test/upload")
     reached(s, {"url": "upload"}, "https://api.example.test/v2/upload")
+    reached(s, {"url": "/open?next=https://files.example.test/a"}, "https://api.example.test/open?next=https://files.example.test/a")
+    bare = stack(world, over={"base": "https://api.example.test/v2"})
+    reached(bare, {"url": "?version=2"}, "https://api.example.test/v2?version=2")
 
 
 def test_server_origin_variable(world):
@@ -530,6 +567,36 @@ def test_bare_stated(world):
     assert "x-hmac" not in other[0]["headers"]
     assert s.utility.clean_secret(ctx, "x-note", "Token " + STATED) is True
     assert STATED not in repr(s.utility.clean(ctx, {"note": "the token is " + STATED}))
+    assert s.utility.clean_secret(s.ctx(), "x-note", "Token " + STATED) is False
+    assert [] == [value for value in s.rootctx.cleancfg["values"] if STATED in value]
+
+
+def test_redirect_named(world):
+    s = stack(world)
+    kept = list(s.rootctx.cleancfg["values"])
+    seen = "CAPSIG " + " ".join([CAPSIG, CAPKEY, CAPTOKEN, world.otherhost + SIGNED_LINK])
+    hidden = "CAPSIG" + " [redacted]" * 4
+    plain = "host 3600 application/octet-stream attachment; filename=talk.wav"
+
+    download = s.ctx()
+    res, err = s.utility.fetcher(download, world.api + "/signed", {
+        "method": "GET", "headers": api_headers(), "transfer": {"slot": "file", "direction": "read"}})
+    assert err is None and 200 == status(res), repr((res, err))
+    assert 1 == len(world.at("other"))
+    assert hidden == s.utility.clean(download, seen)
+    assert plain == s.utility.clean(download, plain)
+
+    # An answer that names a resource there, as the create of an upload session does.
+    create = s.ctx({})
+    create.spec = ProjectNameSpec({"base": world.api, "path": "created", "method": "POST"})
+    create.result = ProjectNameResult({})
+    response, err = s.utility.make_request(create)
+    assert err is None and 201 == response.status, repr((response, err))
+    assert hidden == s.utility.clean(create, seen)
+    assert plain == s.utility.clean(create, plain)
+
+    assert kept == s.rootctx.cleancfg["values"]
+    assert seen == s.utility.clean(s.ctx(), seen)
 
 
 @pytest.mark.parametrize("transport", TRANSPORTS)
@@ -1108,10 +1175,15 @@ def baseless(variable=None):
     return variables(own) if own else {}
 
 
-# An operation with no route of its own, as a GraphQL one has none, arrives at
-# "/", and at a server's own path without that slash.
-def own_route(arrival):
-    return "" if "/" == arrival["url"] else arrival["url"]
+# The method a load goes out by, and the path it adds to its server's own:
+# none for a GraphQL one.
+def own_route(world):
+    _client, control = entity({"base": world.api + "/control"})
+    assert control() is None
+    arrival = world.at("api")[0]
+    assert arrival["url"].startswith("/control"), "sent to " + arrival["url"]
+    world.reset()
+    return arrival["method"], arrival["url"][len("/control"):]
 
 
 def sent_elsewhere(world):
@@ -1125,15 +1197,12 @@ def required(err, name):
 
 
 def test_client_server_variable(world):
-    _client, control = entity({"base": world.api})
-    assert control() is None
-    arrival = world.at("api")[0]
-    world.reset()
+    method, route = own_route(world)
 
     servers = [{"url": world.declared + "/{ver}", "variables": {"ver": ""}}]
     _client, load = entity(baseless({"ver": "v9"}), servers)
     assert load() is None
-    assert [arrival["method"] + " " + world.declared + "/v9" + own_route(arrival)] == sent_elsewhere(world)
+    assert [method + " " + world.declared + "/v9" + route] == sent_elsewhere(world)
 
     world.reset()
     _client, load = entity(baseless(), servers)
@@ -1149,16 +1218,13 @@ def test_client_server_variable_default(world, monkeypatch):
         pytest.skip(OWN_BASE)
     monkeypatch.setitem(entry, "default", {"zone": "z1"})
 
-    _client, control = entity({"base": world.api})
-    assert control() is None
-    arrival = world.at("api")[0]
+    method, route = own_route(world)
 
     def at(zone):
-        return [arrival["method"] + " " + world.declared + "/" + zone + own_route(arrival)]
+        return [method + " " + world.declared + "/" + zone + route]
 
     servers = [{"url": world.declared + "/{zone}", "variables": {"zone": ""}}]
 
-    world.reset()
     _client, load = entity({}, servers)
     assert load() is None
     assert at("z1") == sent_elsewhere(world)

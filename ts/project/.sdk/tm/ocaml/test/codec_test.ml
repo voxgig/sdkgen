@@ -187,19 +187,39 @@ let transfer_header (ops : value) (op : string) (point : value) : string option 
 let reachable (ops : value) (op : string) : value list =
   List.filter (fun p -> transfer_header ops op p = None) (points_of ops op)
 
-(* A line for each endpoint left out. *)
-let left_out () : string list =
+let write_ops = ["create"; "update"; "patch"]
+
+let label_of (ename : string) (op : string) (point : value) : string =
+  ename ^ "." ^ op ^ (match action point with Some a -> ":" ^ a | None -> "")
+
+let is_coded (side : value) : bool = List.mem (get_str_d side "kind" "") ["form"; "multipart"; "raw"]
+
+(* Every endpoint whose body or answer is no JSON, and whether the suite drives it: it
+   sends the body of a write and reads the answer of a load. *)
+let coded () : (string * bool) list =
   let entities = getp (Sdk_config.make_config ()) "entity" in
   List.concat_map (fun ename ->
       let ops = getp (getp entities ename) "op" in
       List.concat_map (fun op ->
           List.filter_map (fun point ->
-              let coded = List.mem (get_str_d (getp point "body") "kind" "") ["form"; "multipart"; "raw"]
-                          || get_str_d (getp point "response") "kind" "" = "raw" in
+              let sends = is_coded (getp point "body") and answers = is_coded (getp point "response") in
+              if sends || answers then
+                Some (label_of ename op point, (sends && List.mem op write_ops) || (answers && op = "load"))
+              else None) (points_of ops op))
+        (List.sort compare (keysof ops)))
+    (List.sort compare (keysof entities))
+
+(* The label of each endpoint left out with a line that names it. *)
+let left_out () : (string * string) list =
+  let entities = getp (Sdk_config.make_config ()) "entity" in
+  List.concat_map (fun ename ->
+      let ops = getp (getp entities ename) "op" in
+      List.concat_map (fun op ->
+          List.filter_map (fun point ->
               match transfer_header ops op point with
-              | Some wire when coded ->
-                Some ("codec: " ^ ename ^ "." ^ op ^ (match action point with Some a -> ":" ^ a | None -> "")
-                      ^ " left out, its endpoint requires " ^ wire)
+              | Some wire when is_coded (getp point "body") || is_coded (getp point "response") ->
+                let label = label_of ename op point in
+                Some (label, "codec: " ^ label ^ " left out, its endpoint requires " ^ wire)
               | _ -> None) (points_of ops op))
         (List.sort compare (keysof ops)))
     (List.sort compare (keysof entities))
@@ -238,6 +258,13 @@ let check_eq (what : string) (got : string) (want : string) =
 
 type expect = EValue of string * string | EFile of string * string * string * string
 
+(* The part of a file's name that is sent, after its last separator. *)
+let base_name (name : string) : string =
+  let after sep s = match String.rindex_opt s sep with
+    | Some i -> String.sub s (i + 1) (String.length s - i - 1)
+    | None -> s in
+  after '\\' (after '/' name)
+
 (* The data a form or multipart point is sent, the sources beside it, and
  * the parts it must arrive as. *)
 let plan (body : value) =
@@ -251,8 +278,15 @@ let plan (body : value) =
         let src = Sdk_binary.bytes ~name:("/local/dir/" ^ n ^ ".bin") ?type_ (content n) in
         (data, sources @ [(n, src)],
          expect @ [if form then EValue (n, content n)
-                   else EFile (n, content n, n ^ ".bin", Option.value type_ ~default:"")])
+                   else EFile (n, content n, base_name n ^ ".bin", Option.value type_ ~default:"")])
       end
+      else if getp f "style" = Str "deepObject" then
+        if getp f "list" = Bool true then
+          (data @ [(n, ja [Str "a"; Str "b c"])], sources,
+           expect @ [EValue (n ^ "[]", "a"); EValue (n ^ "[]", "b c")])
+        else
+          (data @ [(n, jo [("a", Str "b c"); ("d", ja [jo [("e", ja [Str "f"])]])])], sources,
+           expect @ [EValue (n ^ "[a]", "b c"); EValue (n ^ "[d][0][e][]", "f")])
       else if getp f "list" = Bool true then
         (data @ [(n, ja [Str "a"; Str "b c"])], sources,
          expect @ [EValue (n, "a"); EValue (n, "b c")])
@@ -366,13 +400,12 @@ let cases (client : unit -> sdk_client) : (string * (unit -> unit)) list =
       let ops = getp (getp entities ename) "op" in
       List.concat_map (fun opname ->
           List.concat_map (fun point ->
-              let label = ename ^ "." ^ opname ^
-                          (match action point with Some a -> ":" ^ a | None -> "") in
+              let label = label_of ename opname point in
               let entity () = match Sdk_client.entity (client ()) ename Noval with
                 | Some e -> e
                 | None -> raise (Check ("no entity " ^ ename)) in
               let rb = getp point "body" and rs = getp point "response" in
-              let writes = List.mem opname ["create"; "update"; "patch"] in
+              let writes = List.mem opname write_ops in
               let kind = get_str_d rb "kind" "" in
               let encoded =
                 if writes && (kind = "form" || kind = "multipart") then
@@ -496,7 +529,7 @@ let file_cases (base : string) (port : int) : (string * (unit -> unit)) list =
         let run () = match op with
           | "create" -> ent.e_create data Noval | "patch" -> ent.e_patch data Noval | _ -> ent.e_update data Noval in
         (run, pulled) in
-      let label = ename ^ "." ^ op ^ (match action point with None -> "" | Some a -> ":" ^ a) in
+      let label = label_of ename op point in
       add (label ^ " refuses a bare stream past limit.buffer, read no further") (fun () ->
           answer json_answer;
           let (run, pulled) = send 64 512 in
@@ -511,7 +544,7 @@ let file_cases (base : string) (port : int) : (string * (unit -> unit)) list =
           check_eq "body" (arrived ()).a_body (String.make 1024 'b'))) raw_writes;
   List.iter (fun ename ->
       (* A raw binary body that is no slot is the operation's own: in test
-         mode the operation answers its record, and no bytes are kept. *)
+         mode it answers as declared, a record or text, and no bytes are kept. *)
       if not (session_entity ename) then
         List.iter (fun op ->
             List.iter (fun point ->
@@ -526,7 +559,8 @@ let file_cases (base : string) (port : int) : (string * (unit -> unit)) list =
                       let got = run_op ent op ~sources:[(Sdk_binary.raw_body_key, src)] (jo (match_ @ select point)) in
                       check "resolves to the entity" (got == ent);
                       let made = ent.e_data_get () in
-                      check ("the record has no id: " ^ jsonify made) (not (is_nullish (getp made "id")));
+                      let text = getp (getp point "response") "kind" = Str "raw" in
+                      check ("the record has no id: " ^ jsonify made) (text || not (is_nullish (getp made "id")));
                       check "the bytes reached the record" (not (contains (jsonify made) "plain "));
                       check "the bytes were kept" (keysof (getp (Sdk_features.test_slots cl) ename) = []))
               ) (points ename op)) ["create"; "update"; "patch"];
@@ -768,8 +802,18 @@ let () =
   let all = cases client @ file_cases base port @ core_cases () @ origins in
   let left = left_out () in
   let ran = ref 0 and failed = ref 0 in
-  let none = all = [] && left = [] in
-  if none then print_endline "FAIL this SDK has a point to drive: no form, multipart or raw point was found";
+  let points = coded () in
+  let missed = List.filter_map (fun (label, driven) ->
+      let ran_for (name, _) = starts_with name (label ^ " ") in
+      if driven && not (List.mem_assoc label left) && not (List.exists ran_for all) then Some label else None)
+      points in
+  if points = [] then
+    print_endline "FAIL this SDK has a point to drive: no form, multipart or raw point was found";
+  if missed <> [] then
+    print_endline ("FAIL this SDK has a point to drive: no case drives " ^ String.concat ", " missed);
+  if points <> [] && not (List.exists snd points) then
+    print_endline ("codec: skipped, the suite sends what a write sends and reads what a load reads, " ^
+                   "so it drives none of " ^ String.concat ", " (List.map fst points));
   List.iter (fun (name, run) ->
       incr ran;
       Mutex.lock lock; arrivals := []; Mutex.unlock lock;
@@ -784,6 +828,6 @@ let () =
     print_endline "binary: origins skipped, this SDK declares no binary slot";
     print_endline "binary: origins refused 0 redirect(s), followed 0, leaked 0 credential(s)"
   end;
-  List.iter print_endline left;
+  List.iter (fun (_, line) -> print_endline line) left;
   Printf.printf "codec: ran %d case(s), %d failed\n%!" !ran !failed;
-  exit (if none || !failed > 0 then 1 else 0)
+  exit (if points = [] || missed <> [] || !failed > 0 then 1 else 0)

@@ -21,7 +21,9 @@ from urllib.request import getproxies_environment, proxy_bypass_environment  # t
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.utility.media import TextJson, json_text
 from projectname_sdk.utility.option import OPTION, feature_option, option
-from projectname_sdk.utility.origin import api_origin, bare_checked, is_bare, mark_bare, origin_of
+from projectname_sdk.utility.origin import (
+    api_origin, bare_checked, is_bare, mark_bare, origin_of, trust_holds,
+)
 from projectname_sdk.utility.plain import header_text, json_body
 from projectname_sdk.core.binary_source import join_pieces, read_once
 from projectname_sdk.core.control import signal_set
@@ -738,9 +740,10 @@ def _read_events(body: Any, bound: int) -> bytes:
 # cookie store, and redirects followed by hand. A credential goes on only
 # between the API's own origins, and a body is not sent on to another
 # origin: the 3xx is the answer. fetchdef["redirect"] == "manual" answers
-# with the 3xx itself.
+# with the 3xx itself. `first` is where the chain began, if not here.
 def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
-                        ctx: ProjectNameContext | None = None) -> tuple[dict[str, Any] | None, Any]:
+                        ctx: ProjectNameContext | None = None,
+                        first: str | None = None) -> tuple[dict[str, Any] | None, Any]:
     method = str(fetchdef.get("method", "GET") or "GET").upper()
     refused = _getonly_refusal(fullurl, method)
     if refused is not None:
@@ -778,7 +781,8 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
     left = False
     try:
         while True:
-            trust = (pin, ca) if (pin is not None or ca != "") and url.lower().startswith("https:") else None
+            trust = (pin, ca) if (pin is not None or ca != "") and url.lower().startswith("https:") and \
+                trust_holds(ctx, url, first or fullurl, fetchdef) else None
             proxy = _proxy_for(url, fetchdef, trust is None)
             resp, raw = _exchange(method, url, data, headers, proxy, timeout, trust, unread, bound,
                                   until)
@@ -993,36 +997,36 @@ def fetcher_util(ctx: ProjectNameContext, fullurl: str,
 
     sys_fetch = option(ctx, OPTION["system.fetch"])
 
-    def fetch(target: str, fdef: dict[str, Any]) -> Any:
-        if sys_fetch is None:
-            return _default_http_fetch(target, fdef, ctx)
-        if callable(sys_fetch):
-            sending = _SENDING.set(ctx)
-            try:
-                return sys_fetch(target, fdef)
-            finally:
-                _SENDING.reset(sending)
-        return None, ctx.make_error("fetch_invalid",
-                                    OPTION["system.fetch"]["path"] + " is not a valid function")
-
     # A transfer, or a request carrying a file, is held to the hop rule
     # whatever fetch sends it; a supplied fetch is asked not to follow.
     follows = _governed(ctx, fetchdef) and fetchdef.get("redirect") in (None, "follow")
 
-    def send(fdef: dict[str, Any]) -> Any:
+    def send(ctx: ProjectNameContext, fdef: dict[str, Any]) -> Any:
+        def fetch(target: str, fdef: dict[str, Any]) -> Any:
+            if sys_fetch is None:
+                return _default_http_fetch(target, fdef, ctx, fullurl)
+            if callable(sys_fetch):
+                sending = _SENDING.set(ctx)
+                try:
+                    return sys_fetch(target, fdef)
+                finally:
+                    _SENDING.reset(sending)
+            return None, ctx.make_error("fetch_invalid",
+                                        OPTION["system.fetch"]["path"] + " is not a valid function")
+
         if follows:
             return _follow_redirects(ctx, fetch, fullurl, fdef)
         return fetch(fullurl, fdef)
 
     if transfer_of(ctx, fetchdef) is None:
-        out: tuple[dict[str, Any] | None, Any] = send(fetchdef)
+        out: tuple[dict[str, Any] | None, Any] = send(ctx, fetchdef)
         return out
     return watch_signal(fetchdef.get("signal"), *timed_transfer(ctx, fetchdef, send))
 
 
 # The one way to send a request to another origin: bare, with the headers
 # given and nothing of the client's. A credential among them is the link's
-# own, sent as stated and masked from then on.
+# own, sent as stated and masked for this call.
 def bare_request(ctx: ProjectNameContext, url: str,
                  spec: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, Any]:
     spec = spec if isinstance(spec, dict) else {}
@@ -1058,7 +1062,7 @@ _SCHEME_TOKEN = re.compile(r"^[A-Za-z][\w.+-]*\s+(\S+)$", re.ASCII)
 
 # The whole value, and the token after a scheme word.
 def _stated(ctx: Any, value: str) -> None:
-    add = getattr(getattr(ctx, "utility", None), "clean_add", None)
+    add = getattr(getattr(ctx, "utility", None), "clean_add_call", None)
     if not callable(add):
         return
     add(ctx, value)

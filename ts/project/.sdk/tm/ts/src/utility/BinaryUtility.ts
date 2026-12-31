@@ -1,6 +1,6 @@
 import { Context, Point } from '../types'
 
-import { RAW_BODY, isStream } from './MediaUtility'
+import { RAW_BODY, isRawValue, isStream } from './MediaUtility'
 
 
 const MAXDEPTH = 32
@@ -146,9 +146,43 @@ function isSource(value: any): boolean {
 }
 
 
+// What a write was handed, as a source. Undefined for what is none, such as
+// a bare stream.
+function asSource(value: any): BinarySourceBase | undefined {
+  return value instanceof BinarySourceBase ? value :
+    isBlob(value) || isBytes(value) || 'string' === typeof value ? binary.bytes(value) : undefined
+}
+
+
 // A source read from memory: core sends its bytes or Blob as they are.
 function inMemory(value: any): boolean {
   return value instanceof BinarySource || isBlob(value)
+}
+
+
+type MoveOptions = Record<string, any>
+
+
+// A file at a URL the caller holds, moved as a slot handle moves an entity's.
+type BinaryFar = {
+  bytes(opts?: MoveOptions, ctrl?: MoveOptions): Promise<Uint8Array>
+  put(source: any, opts?: MoveOptions, ctrl?: MoveOptions): Promise<BinaryFar>
+  stream(opts?: MoveOptions, ctrl?: MoveOptions): Promise<any>
+  open(opts?: MoveOptions, ctrl?: MoveOptions): Promise<any>
+  pipe(sink: any, opts?: MoveOptions, ctrl?: MoveOptions): Promise<BinaryFar>
+  save(path: string, opts?: MoveOptions, ctrl?: MoveOptions): Promise<BinaryFar>
+  saveInto(dir: string, opts?: MoveOptions, ctrl?: MoveOptions): Promise<BinaryFar>
+  info(): Record<string, any> | undefined
+  token(): Record<string, any> | undefined
+}
+
+
+type FarOptions = {
+  method?: string
+  headers?: Record<string, string>
+  type?: string
+  digest?: string
+  expires?: string | number
 }
 
 
@@ -156,11 +190,13 @@ type BinarySources = {
   bytes: typeof binary.bytes
   stream: (stream: any, opts?: SourceOptions & { size?: number }) => BinarySourceBase
   path: (path: string, opts?: SourceOptions) => BinarySourceBase
+  link: (url: string, opts?: FarOptions) => BinaryFar
 }
 
 
-// A client's source constructors. Those beyond bytes belong to a plugin of
-// the binary feature, reached through the client while it is active.
+// A client's source constructors, and the file at a link. Those beyond bytes
+// belong to a plugin of the binary feature, reached through the client while
+// it is active.
 function makeBinary(client: any): BinarySources {
   const make = (plugin: string, kind: string, args: any[]) => {
     const source = client._binary?.source?.(kind)
@@ -174,6 +210,7 @@ function makeBinary(client: any): BinarySources {
     bytes: binary.bytes,
     stream: (stream: any, opts?: any) => make('stream plugin', 'stream', [stream, opts]),
     path: (path: string, opts?: any) => make('fs plugin', 'path', [path, opts]),
+    link: (url: string, opts?: any) => make('indirect plugin', 'link', [url, opts]),
   }
 }
 
@@ -212,6 +249,7 @@ class BodyPlan {
     return this.parts.every((part) => !(part instanceof BinarySourceBase) || part.replayable)
   }
 
+  // Counts the bytes of its sources, not those of a form around them.
   open(ctx: Context): ReadableStream<Uint8Array> {
     const plan = this
     const parts = this.parts
@@ -253,7 +291,7 @@ class BodyPlan {
           plan.#open.add(reader)
         }
         else if (0 < part.byteLength) {
-          return count(part)
+          return part
         }
       }
     }
@@ -420,6 +458,38 @@ function itemText(value: any): string {
 }
 
 
+// Whether a value is a list or a map, and not bytes, a file or a stream.
+function holdsItems(value: any): boolean {
+  return null != value && 'object' === typeof value && !isRawValue(value) && !isSource(value)
+}
+
+
+// A value as the pairs that brackets send: a map's under each name, a list's
+// under [] where every item is plain, else under its position. A null sends
+// nothing, nor does a function, which a body leaves out.
+function deepPairs(name: string, value: any): [string, any][] {
+  if (null == value || 'function' === typeof value || 'symbol' === typeof value) {
+    return []
+  }
+  if (!holdsItems(value)) {
+    return [[name, value]]
+  }
+  if (Array.isArray(value)) {
+    const nested = value.some(holdsItems)
+    return value.flatMap((item: any, at: number) => deepPairs(name + '[' + (nested ? at : '') + ']', item))
+  }
+  return Object.keys(value).flatMap((key) => deepPairs(name + '[' + key + ']', value[key]))
+}
+
+
+// The names of the body's fields that send a list or a map in brackets.
+function deepNames(point: Point | undefined): string[] {
+  const fields = point?.body?.fields
+  return (Array.isArray(fields) ? fields : [])
+    .filter((field: any) => 'deepObject' === field?.style).map((field: any) => field.name)
+}
+
+
 // The values a form or multipart body carries, in wire order: the fields the
 // model declares, in its order, then any other key of the data, in code point
 // order. An array repeats its field per item, or is one value joined by the
@@ -441,10 +511,13 @@ function bodyItems(body: Record<string, any> | undefined, data: any, lifted: Rec
     const field = fields.find((f: any) => name === f.name) || { name }
     const value = has(lifted, name) ? lifted[name] : plain[name]
     const file = true === field.binary
-    if (null == value) {
+    if ('deepObject' === field.style) {
+      deepPairs(name, value).forEach(([key, item]) => items.push({ name: key, field, value: item, binary: file }))
+    }
+    else if (null == value) {
       continue
     }
-    if (Array.isArray(value)) {
+    else if (Array.isArray(value)) {
       const present = value.filter((item: any) => null != item)
       if (!file && 'string' === typeof field.join) {
         items.push({ name, field, value: present.map(itemText).join(field.join), binary: file })
@@ -462,6 +535,7 @@ function bodyItems(body: Record<string, any> | undefined, data: any, lifted: Rec
 
 
 export {
+  asSource,
   cutUtf8,
   BinarySource,
   BinarySourceBase,
@@ -469,6 +543,8 @@ export {
   inMemory,
   makeBinary,
   bodyItems,
+  deepNames,
+  deepPairs,
   itemText,
   binary,
   bytesRefused,
@@ -481,6 +557,7 @@ export {
 }
 
 export type {
+  BinaryFar,
   BinarySources,
   BodyItem,
   SourceOptions,

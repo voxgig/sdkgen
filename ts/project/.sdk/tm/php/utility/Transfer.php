@@ -22,6 +22,9 @@ class ProjectNameTransfer
     public const UNFIT = -1;
     // What an error answer to a file point is read to; the rest is let go.
     public const ERROR_BODY_MAX = 65536;
+    // The shortest text in a URL's query that is taken for a secret by its length.
+    private const SECRET_LENGTH = 16;
+    private const MEDIA_TYPE = '~^(application|audio|font|image|message|model|multipart|text|video)/~';
 
     // The transfer record a request carries: the fetch definition's mark,
     // else the call's own.
@@ -322,8 +325,36 @@ class ProjectNameTransfer
         ];
     }
 
-    // A capability URL on another origin is a secret from the moment it is
-    // seen: the whole of it, and what its query carries.
+    // What a capability URL holds that is a secret: the whole of it, its query,
+    // and each value there that may be one.
+    /**
+     * @param ProjectNameContext|null $ctx
+     * @param string $url
+     * @return list<string>
+     */
+    public static function capabilityForms(?ProjectNameContext $ctx, string $url): array
+    {
+        $p = parse_url($url);
+        if (!is_array($p)) {
+            return [$url];
+        }
+        $at = ($p['host'] ?? '') . (isset($p['port']) ? ':' . $p['port'] : '') . ($p['path'] ?? '');
+        $query = $p['query'] ?? '';
+        if ('' === $query) {
+            return [$url, $at];
+        }
+        $forms = [$url, $at . '?' . $query, $query];
+        foreach (explode('&', $query) as $pair) {
+            [$name, $value] = array_map('urldecode', explode('=', $pair, 2) + ['', '']);
+            if (self::secretValue($ctx, $name, $value)) {
+                $forms[] = $value;
+            }
+        }
+        return $forms;
+    }
+
+    // A capability URL on another origin is a secret of this call from the
+    // moment it is seen.
     /**
      * @param ProjectNameContext|null $ctx
      * @param string $url
@@ -331,28 +362,26 @@ class ProjectNameTransfer
      */
     public static function registerCapability(?ProjectNameContext $ctx, string $url): void
     {
-        $add = $ctx?->utility?->clean_add;
+        $add = $ctx?->utility?->clean_add_call;
         if (!is_callable($add)) {
             return;
         }
-        $add($ctx, $url);
-        $p = parse_url($url);
-        if (!is_array($p)) {
-            return;
+        foreach (self::capabilityForms($ctx, $url) as $form) {
+            $add($ctx, $form);
         }
-        $query = $p['query'] ?? null;
-        $host = ($p['host'] ?? '') . (isset($p['port']) ? ':' . $p['port'] : '');
-        $add($ctx, $host . ($p['path'] ?? '') . (null === $query ? '' : '?' . $query));
-        if (null === $query || '' === $query) {
-            return;
+    }
+
+    // By its name, or as text too long for a word. A signed URL states plain values
+    // too, such as `host` and `3600`, which a mask would hide wherever they occur.
+    private static function secretValue(?ProjectNameContext $ctx, string $name, string $value): bool
+    {
+        $secret = $ctx?->utility?->clean_secret;
+        if (is_callable($secret) && true === $secret($ctx, $name, '')) {
+            return true;
         }
-        $add($ctx, $query);
-        foreach (explode('&', $query) as $pair) {
-            $value = explode('=', $pair, 2)[1] ?? null;
-            if (null !== $value) {
-                $add($ctx, urldecode($value));
-            }
-        }
+        // False for a value that is no UTF-8, which is no word either.
+        return 0 !== preg_match('~^\S{' . self::SECRET_LENGTH . ',}\z~u', $value) &&
+            1 !== preg_match(self::MEDIA_TYPE, $value);
     }
 
     // A Location an answer gives on another origin than the request's names

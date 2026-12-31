@@ -196,6 +196,8 @@
 #define media_declared scoped_media_declared
 #undef media_raw_body
 #define media_raw_body scoped_media_raw_body
+#undef deep_pairs
+#define deep_pairs scoped_deep_pairs
 #undef binary_names
 #define binary_names scoped_binary_names
 #undef binary_source_describe
@@ -222,6 +224,8 @@
 #define fetcher_util scoped_fetcher_util
 #undef http_fetch
 #define http_fetch scoped_http_fetch
+#undef http_fetch_hop
+#define http_fetch_hop scoped_http_fetch_hop
 #undef utility_fetch
 #define utility_fetch scoped_utility_fetch
 #undef done_util

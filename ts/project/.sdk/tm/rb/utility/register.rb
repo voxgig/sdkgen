@@ -35,6 +35,7 @@ require_relative 'codec/index'
 ProjectNameUtility.registrar = ->(u) {
   u.clean = ProjectNameUtilities::Clean
   u.clean_add = ProjectNameUtilities::CleanAdd
+  u.clean_add_call = ProjectNameUtilities::CleanAddCall
   u.clean_secret = ProjectNameUtilities::CleanSecret
   u.clean_explain = ProjectNameUtilities::CleanExplain
   u.done = ProjectNameUtilities::Done

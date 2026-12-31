@@ -1,12 +1,16 @@
 
 const { BaseFeature } = require('../base/BaseFeature')
 const { RAW_BODY, headerValue, isStream, readStream } = require('../../utility/MediaUtility')
-const { bodyFaults } = require('../../utility/TransferUtility')
+const { bodyFaults, transferOf } = require('../../utility/TransferUtility')
 const { paramValue } = require('../../utility/ParamUtility')
 const { bodyForm, sentForm, wireText } = require('../../utility/PlainUtility')
 
 
 const S_NOT_FOUND = 'Not found'
+
+// Where the links that the mock hands out point, and how long one lasts.
+const LINK_ORIGIN = 'https://files.test.invalid'
+const LINK_LASTS = 3600000
 
 // The `%04x%04x%04x%04x` every other target mints, so the id's shape does not
 // depend on which language answered.
@@ -110,6 +114,25 @@ function recordOf(ctx) {
   delete out.$body
   delete out.$action
   return out
+}
+
+
+// Merges what a call gives into a stored record. A list takes the stored one's
+// place, where struct's merge joins the two item by item.
+function takeOver(struct, held, given) {
+  const clear = (had, sent) => {
+    for (const [key, val] of struct.items(sent)) {
+      const old = struct.getprop(had, key)
+      if (struct.islist(val) && struct.islist(old)) {
+        struct.setprop(had, key, [])
+      }
+      else if (struct.ismap(val) && struct.ismap(old)) {
+        clear(old, val)
+      }
+    }
+  }
+  clear(held, given)
+  return struct.merge([held, given])
 }
 
 
@@ -340,6 +363,26 @@ function bytesAnswer(status, statusText, headers,
 }
 
 
+function textAnswer(status, statusText, text) {
+  return bytesAnswer(status, statusText, { 'content-type': 'text/plain' }, seedBytes(text))
+}
+
+
+// When a link ends, as an answer states it there: how many seconds are left
+// where the name says so, else a time, as a number where the field holds one.
+function endStated(path, type, at) {
+  if (/(?:in|seconds|ttl)$/i.test(path)) {
+    return Math.ceil((at - Date.now()) / 1000)
+  }
+  return /NUMBER|INTEGER/.test(String(type)) ? Math.floor(at / 1000) : new Date(at).toISOString()
+}
+
+
+function hexOf(bytes) {
+  return Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+
 function describeSlot(stored) {
   return { size: stored.data.length, type: stored.type, etag: stored.etag }
 }
@@ -371,6 +414,7 @@ class TestFeature extends BaseFeature {
   _client
   _options
   _bytes = new Map()
+  _secret = mintId()
 
 
   init(ctx, options) {
@@ -406,7 +450,7 @@ class TestFeature extends BaseFeature {
 
     const self = this
 
-    function testFetcher(ctx, _fullurl, _fetchdef) {
+    function testFetcher(ctx, fullurl, _fetchdef) {
       const struct = ctx.utility.struct
 
       const getprop = struct.getprop
@@ -475,6 +519,14 @@ class TestFeature extends BaseFeature {
       }
 
 
+      if (String(fullurl).startsWith(LINK_ORIGIN) || true === transferOf(ctx, _fetchdef)?.leg) {
+        return self._linkAnswer(ctx, String(fullurl), _fetchdef)
+      }
+
+      // What an operation answers, with the links that its point hands out.
+      const answer = (data) => 0 === (ctx.point?.links || []).length ? respond(200, data) :
+        self._linked(ctx, data).then((headers) => respond(200, data, { headers }))
+
       const op = ctx.op
       // A record created for an entity nothing seeded is kept for the next call.
       const entmap = getprop(entity, op.entity) ??
@@ -495,7 +547,7 @@ class TestFeature extends BaseFeature {
         else {
           delprop(ent, '$KEY')
           const out = clone(ent)
-          return respond(200, out)
+          return answer(out)
         }
       }
       else if ('list' === op.name) {
@@ -506,7 +558,7 @@ class TestFeature extends BaseFeature {
         else {
           found.map((ent) => delprop(ent, '$KEY'))
           const out = clone(found)
-          return respond(200, out)
+          return answer(out)
         }
       }
       else if ('update' === op.name || 'patch' === op.name) {
@@ -517,12 +569,12 @@ class TestFeature extends BaseFeature {
           return respond(404, undefined, { statusText: S_NOT_FOUND })
         }
         else {
-          merge([ent, recordOf(ctx)])
+          takeOver(struct, ent, recordOf(ctx))
           delprop(ent, '$KEY')
           const out = clone(ent)
           return 'parts' === slotkind ?
-            self._partsAnswer(ctx, op.entity, getprop(ent, 'id'), _fetchdef, () => respond(200, out)) :
-            respond(200, out)
+            self._partsAnswer(ctx, op.entity, getprop(ent, 'id'), _fetchdef, () => answer(out)) :
+            answer(out)
         }
       }
       else if ('remove' === op.name) {
@@ -544,7 +596,7 @@ class TestFeature extends BaseFeature {
         }
 
         const held = null == actionOf(ctx.point) ? undefined : getprop(entmap, id)
-        const ent = null == held ? clone(recordOf(ctx)) : merge([held, recordOf(ctx)])
+        const ent = null == held ? clone(recordOf(ctx)) : takeOver(struct, held, recordOf(ctx))
         setprop(ent, 'id', id)
         for (const idField of ownIdFields(ctx.config, struct.getpath, getprop(op, 'entity'))) {
           if (null == getprop(ent, idField)) {
@@ -555,8 +607,8 @@ class TestFeature extends BaseFeature {
         delprop(ent, '$KEY')
         const out = clone(ent)
         return 'parts' === slotkind ?
-          self._partsAnswer(ctx, op.entity, id, _fetchdef, () => respond(200, out)) :
-          respond(200, out)
+          self._partsAnswer(ctx, op.entity, id, _fetchdef, () => answer(out)) :
+          answer(out)
       }
 
       return respond(404, undefined, { statusText: 'Unknown operation' })
@@ -628,9 +680,10 @@ class TestFeature extends BaseFeature {
 
 
   // Slots described, never their bytes: `{ entity: { id: { slot: { size, type, etag } } } }`.
+  // A file at a URL that a caller gave is in none.
   slots() {
     const out = {}
-    for (const [key, stored] of this._bytes) {
+    for (const [key, stored] of [...this._bytes].filter(([held]) => held.startsWith('['))) {
       const [entity, id, slot] = JSON.parse(key)
       out[entity] = out[entity] || {}
       out[entity][id] = out[entity][id] || {}
@@ -676,8 +729,7 @@ class TestFeature extends BaseFeature {
     if (null == stored.etag) {
       const sum = await digestOf('SHA-256', stored.data)
       stored.digest = stored.digest ?? 'sha-256=:' + base64(sum) + ':'
-      stored.etag = '"' + Array.from(sum.subarray(0, 16))
-        .map((b) => b.toString(16).padStart(2, '0')).join('') + '"'
+      stored.etag = '"' + hexOf(sum.subarray(0, 16)) + '"'
     }
     return stored
   }
@@ -743,11 +795,16 @@ class TestFeature extends BaseFeature {
     if (null == stored) {
       return respond(404, undefined, { statusText: S_NOT_FOUND })
     }
+    return this._readAnswer(ctx, stored, headers, ctx.point?.response?.media)
+  }
+
+
+  // A stored slot, whole or a range of it, as the request's conditions ask.
+  _readAnswer(ctx, stored, headers, media) {
     this._explainSlot(ctx, stored)
 
     const size = stored.data.length
-    const type = true === stored.untyped && 'string' === typeof ctx.point?.response?.media ?
-      ctx.point.response.media : stored.type
+    const type = true === stored.untyped && 'string' === typeof media ? media : stored.type
     const tags = {
       etag: stored.etag ,
       'accept-ranges': 'bytes',
@@ -782,6 +839,97 @@ class TestFeature extends BaseFeature {
       'content-type': type,
       'content-length': String(size),
     }, stored.data)
+  }
+
+
+  // Puts a link into the record, or its headers, for each slot the point names,
+  // and with one to write by what its form and its completion take. An action's
+  // is always new. Any other record keeps the one it states, and has none for
+  // a slot that holds nothing to read.
+  async _linked(ctx, answer) {
+    const { getpath, getprop, setpath } = ctx.utility.struct
+    const headers = {}
+    for (const record of [answer].flat()) {
+      for (const { url, slot, dir, expires, session, fields, complete } of ctx.point.links) {
+        const key = this._slotKey(ctx.op.entity, getprop(record, 'id'), slot)
+        if (null != session || (null == actionOf(ctx.point) &&
+          (null != getpath(record, url) || ('read' === dir && !this._bytes.has(key))))) {
+          continue
+        }
+        const at = Date.now() + LINK_LASTS
+        const put = (path, value) => path.startsWith('header:') ?
+          headers[path.slice(7).toLowerCase()] = String(value) : setpath(record, path, value)
+        put(url, await this._minted(key, dir, at))
+        if (null != expires) {
+          const type = getpath(ctx.config, ['entity', ctx.op.entity, 'fields'])
+            ?.find((field) => expires === field.name)?.type
+          put(expires, endStated(expires, type, at))
+        }
+        if (null != fields) {
+          put(fields, { key: mintId() })
+        }
+        for (const path of Object.values(complete?.fields || {})) {
+          if (null == getpath(record, path)) {
+            put(path, mintId())
+          }
+        }
+      }
+    }
+    return headers
+  }
+
+
+  // The link to a slot, in one direction, until a time: signed, as storage
+  // signs one.
+  async _minted(key, dir, at) {
+    const path = '/' + JSON.parse(key).map(encodeURIComponent).join('/')
+    const sum = await digestOf('SHA-256', seedBytes([this._secret, dir, path, at].join(' ')))
+    return LINK_ORIGIN + path + '?expires=' + at + '&signature=' + hexOf(sum.subarray(0, 16))
+  }
+
+
+  // What storage beside the API answers at a link: a minted one for the slot
+  // it was signed for, one that an answer held for the slot of its call, and
+  // one that the caller gave for what was put there.
+  async _linkAnswer(ctx, url, fetchdef) {
+    const fact = transferOf(ctx, fetchdef)?.link
+    const writes = 'GET' !== (fetchdef?.method ?? 'GET')
+    let key = null == ctx.entity ? url :
+      this._slotKey(ctx.op.entity, (ctx.result?.resdata ?? ctx.entity._data)?.id, fact?.slot)
+    if (url.startsWith(LINK_ORIGIN)) {
+      const at = new URL(url)
+      const ends = Number(at.searchParams.get('expires'))
+      key = JSON.stringify(at.pathname.slice(1).split('/').map(decodeURIComponent))
+      if (url !== await this._minted(key, writes ? 'write' : 'read', ends)) {
+        return textAnswer(403, 'Forbidden', 'The signature does not match.')
+      }
+      if (ends <= Date.now()) {
+        return textAnswer(403, 'Forbidden', 'The link has expired.')
+      }
+    }
+    if (writes) {
+      return this._linkTakes(key, fact?.send?.file, fetchdef)
+    }
+    const stored = this._bytes.get(key)
+    return null == stored ? textAnswer(404, S_NOT_FOUND, 'The link names no file.') :
+      this._readAnswer(ctx, await this._tagged(stored), fetchdef?.headers || {}, fact?.media)
+  }
+
+
+  // Keeps the file that a write at a link carries: its body, or that part of a form.
+  async _linkTakes(key, field, fetchdef) {
+    const sent = headerValue(fetchdef.headers, 'content-type').trim()
+    const body = await bodyBytes(fetchdef.body)
+    const file = !/^multipart\/form-data/i.test(sent) ? { data: body, type: sent } :
+      multipartParts(body, sent)?.find((part) => (field || 'file') === part.name)
+    if (null == file) {
+      return textAnswer(400, 'Bad Request', 'The form holds no file.')
+    }
+    const stored = await this._tagged({
+      data: file.data, type: file.type || 'application/octet-stream',
+    })
+    this._bytes.set(key, stored)
+    return bytesAnswer(200, 'OK', { etag: stored.etag })
   }
 
 

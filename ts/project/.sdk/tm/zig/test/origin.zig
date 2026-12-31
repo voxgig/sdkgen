@@ -203,7 +203,10 @@ pub const World = struct {
             const record = h.jo(&.{.{ "id", h.vstr("c1") }});
             return fh.fh_response(201, record, with(json_type(), "location", h.vstr(OTHERHOST ++ SIGNED)));
         }
-        const own = std.mem.eql(u8, "/home", path) or std.mem.eql(u8, "/ok", path);
+        if (std.mem.eql(u8, "/files/next", path)) return moved_to(307, "/ok?next=https://files.example.test/a");
+        const again = std.mem.eql(u8, "/files/again", path);
+        if (again and null == std.mem.indexOfScalar(u8, sent.url, '?')) return moved_to(307, "?token=1");
+        const own = again or std.mem.eql(u8, "/home", path) or std.mem.eql(u8, "/ok", path);
         return if (own or 0 == self.moved.len) ok_reply() else moved_to(307, self.moved);
     }
 };

@@ -2,6 +2,7 @@ import {
   cmp,
   File,
   Content,
+  cleanSkips,
   fact,
 } from '@voxgig/sdkgen'
 
@@ -28,13 +29,13 @@ const TestClean = cmp(function TestClean(props: any) {
     basic: authFact.basic,
   }
 
-  File({ name: 'test_clean.' + target.ext }, () => Content(render(model.const.Name, auth)))
+  File({ name: 'test_clean.' + target.ext }, () => Content(render(model.const.Name, auth, cleanSkips(model))))
 })
 
 
 function render(Name: string, auth: {
   suppressed: boolean, where: string, name: string, basic: boolean
-}): string {
+}, skips: { body: string, raw: string[], answer: string }): string {
   const pkg = Name.toLowerCase() + '_sdk'
 
   return `# ${Name} SDK clean test
@@ -80,7 +81,15 @@ MASK = "[redacted]"
 
 NO_OP = "no operation of this SDK completes against a plain 200; nothing to sweep"
 
-NO_BINARY = "no operation of this SDK sends a binary body; nothing to sweep"
+# Generated: why no body of bytes is swept, "" where a write sends one, and why
+# no answer is.
+NO_BODY = ${JSON.stringify(skips.body)}
+NO_ANSWER = ${JSON.stringify(skips.answer)}
+
+# Generated: the operations that answer a plain call with text or bytes.
+RAW_ANSWERS = ${JSON.stringify(skips.raw)}
+
+NO_LINK = "no answer of this SDK hands out a link to a file; nothing to sweep"
 
 NO_SLOT = "no slot of this SDK moves bytes; nothing to sweep"
 
@@ -117,6 +126,9 @@ CONTENT_BYTES = CONTENT.encode("ascii")
 # The marker a response of bytes carries, as the default transport hands the
 # body on: read into text.
 RESPONSE = "CANARY-RESPONSE-k2m8q4w6z0"
+
+# A secret that the SDK is never told of, which only its field's name gives away.
+FIELD = "CANARY-FIELD-h4g7j2k9l1"
 
 
 # A file object whose state is public: what a walk into it would copy.
@@ -279,16 +291,22 @@ def _response(status, data, headers=None):
     }
 
 
-# A response of bytes under the type it declares, as the default transport
-# hands one on: read into text, and marked as not read as JSON.
-def _bytes_response(status, ctype):
+# A response under the type it declares, as the default transport hands one
+# on: read into text, and marked where it did not read as JSON. Bytes unless
+# the caller says what it holds.
+def _text_response(status, ctype, text=RESPONSE):
+    data, unreadable = None, False
+    try:
+        data = json.loads(text)
+    except ValueError:
+        unreadable = True
     return {
         "status": status,
         "statusText": "OK" if status < 400 else "ERR",
         "headers": {"content-type": ctype},
-        "json": lambda: None,
-        "body": RESPONSE,
-        "unreadable": True,
+        "json": lambda: data,
+        "body": text,
+        "unreadable": unreadable,
     }
 
 
@@ -440,7 +458,8 @@ def _accessors(client):
 
 # The first operation that completes against a plain 200: with no
 # arguments, else with every path parameter its points declare filled in.
-def _usable_op():
+# With data asked for, the first whose answer the SDK reads.
+def _usable_op(data=False):
     def plain():
         return _construct({
             **credential(CANARY["credential"]),
@@ -459,6 +478,8 @@ def _usable_op():
         ops.sort(key=lambda o: safe.get(o, 2))
         opdefs = (entities.get(name) or {}).get("op") or {}
         for op in ops:
+            if data and name + "." + op in RAW_ANSWERS:
+                continue
             filled = {}
             for point in (opdefs.get(op) or {}).get("points") or []:
                 for p in ((point or {}).get("args") or {}).get("params") or []:
@@ -473,10 +494,9 @@ def _usable_op():
     return None
 
 
-# The first operation with a point that sends a raw body the model marks
-# binary, with all that a call on that point needs filled in and its action
-# named; and the media type the point declares.
-def _binary_op():
+# The first operation with a point that is wanted, with all that a call on
+# that point needs filled in and its action named; and that point.
+def _point_op(wanted):
     client = _construct(credential(CANARY["credential"]))
     entities = (client.get_root_ctx().config or {}).get("entity") or {}
     found = _accessors(client)
@@ -487,15 +507,36 @@ def _binary_op():
             if not callable(getattr(ent, op, None)):
                 continue
             for point in (opdefs.get(op) or {}).get("points") or []:
-                body = (point or {}).get("body") or {}
-                if "raw" != body.get("kind") or body.get("binary") is not True:
+                if not wanted(point or {}, op):
                     continue
                 match = _call_args(point)
                 action = ((point or {}).get("select") or {}).get("$action")
                 if action is not None:
                     match["$action"] = action
-                return (accessor, op, match), body.get("media")
+                return (accessor, op, match), point
     return None
+
+
+# A write that sends a raw body the model marks binary; and the media type the
+# point declares.
+def _binary_op():
+    def sends(point, op):
+        body = point.get("body") or {}
+        return op in ["create", "patch", "update"] and "raw" == body.get("kind") and body.get("binary") is True
+
+    found = _point_op(sends)
+    return None if found is None else (found[0], found[1]["body"].get("media"))
+
+
+# One whose answer hands out a link to a file.
+def _link_op():
+    return _point_op(lambda point, _op: isinstance(point.get("links"), list))
+
+
+# Skips a sweep of a body of bytes, where no write sends one.
+def _skip_body():
+    assert "" != NO_BODY, "a write of this SDK sends a binary body, and no accessor reaches it"
+    pytest.skip(NO_BODY)
 
 
 def _with_body(target, body):
@@ -509,7 +550,10 @@ def _with_body(target, body):
 CAP_HOST = "files.example.net"
 CAP_PATH = "CANARY-CAPPATH-r6t1y8u3i5"
 CAP_SIG = "CANARY-CAPSIG-o2p7a4s9d3"
-CAPABILITY = "https://" + CAP_HOST + "/" + CAP_PATH + "/object.bin?sig=" + CAP_SIG + "&x=1"
+# What a signed URL states beside its signature, which no mask may hide.
+PLAIN = ["host", "3600", "application/x-canary-plain", "attachment; filename=plain.bin"]
+CAPABILITY = "https://" + CAP_HOST + "/" + CAP_PATH + "/object.bin?sig=" + CAP_SIG + \\
+    "".join("&x" + str(i) + "=" + quote(word, safe="") for i, word in enumerate(PLAIN))
 
 CAP_FORMS = []
 for _v in [CAP_PATH, CAP_SIG]:
@@ -518,6 +562,28 @@ for _v in [CAP_PATH, CAP_SIG]:
 
 def _capability_leaks(text):
     return [f for f in CAP_FORMS if f in text]
+
+
+# How many of the texts a client masks are ones that the capability URL holds.
+def _kept(client):
+    return sum(any(value in held for held in [CAPABILITY] + PLAIN)
+               for value in client.get_root_ctx().cleancfg["values"])
+
+
+# Asks each call, once it has its answer, whether it hides the plain words.
+class _PlainFeature(${Name}BaseFeature):
+    def __init__(self, seen):
+        super().__init__()
+        self.name = "plain"
+        self.version = "0.0.1"
+        self.active = True
+        self._seen = seen
+
+    def init(self, ctx, options):
+        pass
+
+    def PreResponse(self, ctx):
+        self._seen.append(ctx.utility.clean(ctx, " ".join(PLAIN)))
 
 
 # Every transfer this SDK can make: a slot's read and a slot's write, a slot
@@ -672,7 +738,7 @@ def _scripted(far, slot, hops):
 # A live client, built the ordinary way: a transfer's redirect is followed
 # only by the SDK's own transport. The other origin is one a write may
 # follow to when listed.
-def _capability_sdk(sinks, listed, cleanopts=None):
+def _capability_sdk(sinks, listed, cleanopts=None, extra=None):
     feature = _diagnostics(sinks)
     feature["binary"] = {"active": False, "hosts": [CAP_HOST] if listed else []}
     # Live, a signing scheme is refused without its feature.
@@ -684,7 +750,7 @@ def _capability_sdk(sinks, listed, cleanopts=None):
         "base": "https://api.example.test",
         **credential(CANARY["credential"], CANARY["secret"]),
         "feature": feature,
-        "extend": [_CaptureFeature(sinks)],
+        "extend": [_CaptureFeature(sinks)] + list(extra or []),
         "clean": clean,
     })
 
@@ -793,9 +859,46 @@ def _drive(sdk, target, ctrl, sinks):
     sinks.extend(_forms("match", entity.match_get()))
     if ctrl.get("explain") is not None:
         sinks.extend(_forms("explain", ctrl["explain"]))
+        # By itself too: a print of the record shows an object in it as an address.
+        sinks.extend(_forms("explain.result", _plain(ctrl["explain"].get("result"))))
     if held is not None and held is not ctrl.get("explain"):
         sinks.extend(_forms("explain:held", held))
     return err
+
+
+# Each text states the canary in a field that a cleaned structure masks by name.
+ANSWERS = {
+    "json": ("application/json",
+             '{ "id":"i1", "access_token" : "' + FIELD + '", "size": 12345678901234567890 }'),
+    "nested": ("application/json", json.dumps({"id": "i1", "note": json.dumps({"password": FIELD})})),
+    "events": ("text/event-stream", 'data: {"token":"' + FIELD + '"}\\n\\ndata: {"id":"i1"}\\n'),
+    "lines": ("application/json", '{"id":"i1"}\\n{"apikey":"' + FIELD + '"}\\n'),
+    "cut": ("application/json", '{"id":"i1","access_token":"' + FIELD),
+}
+
+
+# An answer that holds the link wherever the point says one stands, in the
+# record its response transform takes.
+def _handed(target, point, status):
+    record = {"id": "i1"}
+    headers = {}
+    for link in point["links"]:
+        if link["url"].startswith("header:"):
+            headers[link["url"][len("header:"):].lower()] = CAPABILITY
+        else:
+            place(record, link["url"], CAPABILITY)
+    body = [record] if "list" == target[1] else record
+    at = re.match(r"\`body\\.(.+)\`\\Z", str((point.get("transform") or {}).get("res")))
+    if at is not None:
+        whole = {}
+        place(whole, at[1], body)
+        body = whole
+    return _response(status, body, headers)
+
+
+# The entity that a call resolves to is the caller's data, not a diagnostic.
+def _diagnostic(sinks):
+    return [(name, text) for name, text in sinks if not name.startswith("result:")]
 
 
 class TestClean:
@@ -1001,14 +1104,16 @@ class TestClean:
 
         if not AUTH["suppressed"] and not SIGNS:
             text = json.dumps(_plain(err.spec), default=str)
-            assert CANARY["credential"] in text or any(v in text for _id, v in RECORDS) or \\
-                _b64(CANARY["credential"] + ":" + CANARY["secret"]) in text, \\
+            # Of two schemes that share a name, only the later one's value goes out.
+            given = [CANARY["credential"], CANARY["secret"], *[v for _id, v in RECORDS],
+                     _b64(CANARY["credential"] + ":" + CANARY["secret"])]
+            assert any(v in text for v in given), \\
                 "the raw spec should carry the credential when clean is off"
 
     def test_no_body_of_bytes_leaves_the_sdk_in_any_form(self):
         found = _binary_op()
         if found is None:
-            pytest.skip(NO_BINARY)
+            _skip_body()
         target, media = found
 
         sinks = []
@@ -1110,7 +1215,7 @@ class TestClean:
     def test_the_sweep_can_see_a_body_with_clean_switched_off(self):
         found = _binary_op()
         if found is None:
-            pytest.skip(NO_BINARY)
+            _skip_body()
         target = found[0]
 
         for carrier, make in CARRIERS.items():
@@ -1126,9 +1231,9 @@ class TestClean:
                 carrier + ": with clean off, nothing showed the bytes: the sweep is blind"
 
     def test_no_response_of_bytes_leaves_the_sdk_in_any_form(self):
-        target = _usable_op()
+        target = _usable_op(True)
         if target is None:
-            pytest.skip(NO_OP)
+            pytest.skip(NO_ANSWER)
 
         sinks = []
         errors = {}
@@ -1136,7 +1241,7 @@ class TestClean:
         for status in [200, 404, 500]:
             for vname, make_ctrl in VARIANTS:
                 def respond(url, fetchdef, status=status):
-                    return _bytes_response(status, "audio/wav"), None
+                    return _text_response(status, "audio/wav"), None
 
                 sdk = _make_sdk(respond, sinks)
                 err = _drive(sdk, target, make_ctrl(), sinks)
@@ -1159,18 +1264,105 @@ class TestClean:
         assert "audio/wav" in str(failed), "the error does not name the type: " + str(failed)
 
     def test_the_sweep_can_see_a_response(self):
-        target = _usable_op()
+        target = _usable_op(True)
         if target is None:
-            pytest.skip(NO_OP)
+            pytest.skip(NO_ANSWER)
 
         # Clean off leaves the response an object, printed as its address, so
         # the sight is proved by a response of text, which clean leaves as it is.
         sinks = []
-        sdk = _make_sdk(lambda url, fetchdef: (_bytes_response(200, "text/plain"), None), sinks)
+        sdk = _make_sdk(lambda url, fetchdef: (_text_response(200, "text/plain"), None), sinks)
         err = _drive(sdk, target, {}, sinks)
         assert err is not None, "a response that is not JSON must fail the operation"
         leaked = [name for name, text in sinks if 0 < len(_content_leaks(text, RESPONSE))]
         assert 0 < len(leaked), "a response of text showed nowhere: the sweep is blind"
+
+    def test_no_field_of_an_answer_leaves_the_sdk_in_its_text(self):
+        target = _usable_op(True)
+        if target is None:
+            pytest.skip(NO_ANSWER)
+
+        sinks = []
+        texts = {}
+
+        for name, answer in ANSWERS.items():
+            for status in [200, 404]:
+                for _vname, make_ctrl in VARIANTS:
+                    def respond(url, fetchdef, status=status, answer=answer):
+                        return _text_response(status, *answer), None
+
+                    ctrl = make_ctrl()
+                    _drive(_make_sdk(respond, sinks), target, ctrl, sinks)
+                    result = (ctrl.get("explain") or {}).get("result")
+                    if result is not None:
+                        texts[name + "/" + str(status)] = _plain(result).get("text")
+
+        left = _diagnostic(sinks)
+        leaked = [(name, _content_leaks(text, FIELD)) for name, text in left]
+        leaked = [(name, found) for name, found in leaked if 0 < len(found)]
+
+        _say("clean: answer swept " + str(len(left)) + " surface(s), " + str(len(leaked)) + " leak(s)")
+
+        assert len(leaked) == 0, "a field of an answer leaked through: " + "; ".join(
+            name + " [" + ", ".join(found) + "]" for name, found in leaked)
+
+        # The rest of the text is kept as the server wrote it.
+        for status in [200, 404]:
+            assert texts["json/" + str(status)] == ANSWERS["json"][1].replace(FIELD, MASK)
+
+    def test_the_sweep_can_see_a_field_with_clean_switched_off(self):
+        target = _usable_op(True)
+        if target is None:
+            pytest.skip(NO_ANSWER)
+
+        for name, answer in ANSWERS.items():
+            sinks = []
+            sdk = _make_sdk(lambda url, fetchdef: (_text_response(404, *answer), None), sinks,
+                            {"active": False})
+            _drive(sdk, target, {"explain": {}}, sinks)
+            assert any(0 < len(_content_leaks(text, FIELD)) for _name, text in sinks), \\
+                name + ": with clean off, nothing showed the field: the sweep is blind"
+
+    def test_no_link_to_a_file_leaves_the_sdk_in_any_form(self):
+        found = _link_op()
+        if found is None:
+            _say("clean: link skipped, no answer of this SDK hands out a link to a file",
+                 "clean: link swept 0 surface(s), 0 leak(s)")
+            pytest.skip(NO_LINK)
+        target, point = found
+
+        sinks = []
+        kept = 0
+
+        for status in [200, 404]:
+            for _vname, make_ctrl in VARIANTS:
+                sdk = _make_sdk(lambda url, fetchdef: (_handed(target, point, status), None), sinks)
+                _drive(sdk, target, make_ctrl(), sinks)
+                sinks.extend(_forms("sdk", sdk))
+                kept += _kept(sdk)
+
+        left = _diagnostic(sinks)
+        leaked = [(name, _capability_leaks(text)) for name, text in left]
+        leaked = [(name, forms) for name, forms in leaked if 0 < len(forms)]
+
+        _say("clean: link swept " + str(len(left)) + " surface(s), " + str(len(leaked)) + " leak(s)")
+
+        assert len(leaked) == 0, "a link to a file leaked through: " + "; ".join(
+            name + " [" + ", ".join(forms) + "]" for name, forms in leaked)
+        assert 0 == kept, "a client kept what a link holds after its call"
+
+    def test_the_sweep_can_see_a_link_with_clean_switched_off(self):
+        found = _link_op()
+        if found is None:
+            pytest.skip(NO_LINK)
+        target, point = found
+
+        sinks = []
+        sdk = _make_sdk(lambda url, fetchdef: (_handed(target, point, 200), None), sinks,
+                        {"active": False})
+        _drive(sdk, target, {"explain": {}}, sinks)
+        assert any(0 < len(_capability_leaks(text)) for _name, text in _diagnostic(sinks)), \\
+            "with clean off, nothing showed the link: the sweep is blind"
 
     def test_no_capability_url_leaves_the_sdk_in_any_form(self):
         slots = _binary_slots()
@@ -1182,6 +1374,8 @@ class TestClean:
         sinks = []
         hops = []
         errors = {}
+        seen = []
+        kept = 0
 
         for slot in slots:
             # A write follows to another origin only where its host is listed.
@@ -1191,7 +1385,9 @@ class TestClean:
                         key = slot["way"] + "/" + slot["slot"] + "/" + \\
                             ("listed" if listed else "unlisted") + "/" + fname + "/" + vname
                         with _scripted(far, slot, hops):
-                            err = _transfer(_capability_sdk(sinks, listed), slot, make_ctrl(), sinks)
+                            sdk = _capability_sdk(sinks, listed, None, [_PlainFeature(seen)])
+                            err = _transfer(sdk, slot, make_ctrl(), sinks)
+                            kept += _kept(sdk)
                         if err is not None:
                             errors[key] = err
 
@@ -1202,6 +1398,15 @@ class TestClean:
 
         assert len(leaked) == 0, "a capability URL leaked through: " + "; ".join(
             name + " [" + ", ".join(found) + "]" for name, found in leaked)
+
+        # The URL is a secret of its call: the client keeps none of it, and the
+        # plain words beside its signature stay readable.
+        hid = [text for text in seen if " ".join(PLAIN) != text]
+        _say("clean: capability left " + str(kept) + " value(s) with the client, hid plain words in " +
+             str(len(hid)) + " call(s)")
+        assert 0 == kept, "a client kept what a capability URL holds after its call"
+        assert 0 < len(seen), "no call was asked what it hides"
+        assert 0 == len(hid), "a call hides plain words: " + hid[0]
 
         # The positive half: the redirect was followed, and what was refused says so.
         assert CAPABILITY in hops, "no transfer reached the other origin: the sweep followed nothing"

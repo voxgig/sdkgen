@@ -75,6 +75,13 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
             }
         }
 
+        // A link to a file is good for a while, and may be good once: a stored
+        // one would answer the call that asks for a fresh one.
+        if (null !== ($ctx->point['links'] ?? null)) {
+            $this->_track('bypass');
+            return $inner($ctx, $url, $fetchdef);
+        }
+
         $key = $method . ' ' . $url . ' ' . $this->_digest($ctx, $fetchdef['headers'] ?? null);
         $now = $this->_now();
         if (isset($this->store[$key]) && $this->store[$key]['expiry'] <= $now) {

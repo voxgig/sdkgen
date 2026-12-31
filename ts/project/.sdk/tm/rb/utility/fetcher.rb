@@ -784,7 +784,8 @@ module ProjectNameUtilities
       # Each answer names the URL that gave it, which the cost feature checks
       # before it reads a price.
       own = lambda do |url, fdef|
-        res, err = ProjectNameUtilities::DefaultHttpFetch.call(url, fdef, trust, limits, text_bound)
+        held = trust if trust && ProjectNameUtilities.trust_holds?(ctx, url, fullurl, fdef)
+        res, err = ProjectNameUtilities::DefaultHttpFetch.call(url, fdef, held, limits, text_bound)
         res["url"] = url if res.is_a?(Hash)
         [res, err]
       end
@@ -810,7 +811,7 @@ module ProjectNameUtilities
 
   # The one way to send a request to another origin: bare, with the headers
   # given and nothing of the client's. A credential among them is the link's
-  # own, sent as stated and masked from then on.
+  # own, sent as stated and masked for this call.
   # @param ctx [ProjectNameContext]
   # @param fullurl [String]
   # @param spec [Hash]
@@ -843,7 +844,7 @@ module ProjectNameUtilities
   # @param value [String]
   # @return [void]
   def self.stated(ctx, value)
-    add = ctx.utility.respond_to?(:clean_add) ? ctx.utility.clean_add : nil
+    add = ctx.utility.respond_to?(:clean_add_call) ? ctx.utility.clean_add_call : nil
     return unless add.respond_to?(:call)
     add.call(ctx, value)
     token = value.strip[/\A[A-Za-z][\w.+-]*\s+(\S+)\z/, 1]

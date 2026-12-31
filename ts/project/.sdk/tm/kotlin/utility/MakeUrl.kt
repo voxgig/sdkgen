@@ -51,9 +51,9 @@ fun makeUrl(ctx: Context): String {
     val v = item[1]
     val sent = simpleItems(v)
     if (sent.isNotEmpty()) {
-      // A whole . or .. is a dot segment, which moves the request to another route.
+      // A whole . or .. in the route is a dot segment, which moves the request to another one.
       val text = sent.joinToString(",") { escText(it) }
-      if (text == "." || text == "..") {
+      if (("{" + key + "}") in url && (text == "." || text == "..")) {
         throw ctx.makeError("url_param_invalid", "URL path parameter " + key + " cannot be \"" + text + "\".")
       }
       val placeholder = Regex("\\{" + Struct.escre(key) + "\\}")
@@ -114,30 +114,37 @@ internal fun simpleItems(value: Any?): List<Any> = when (value) {
 
 private fun escText(value: Any?): String = if (value == null) "" else Struct.escurl(wireText(value))
 
+// What a name of a deepObject's map holds: a list of plain values is one text,
+// with commas, and a null an empty one.
+private fun deepHeld(value: Any?): Any? = when {
+  value == null -> ""
+  isFlat(value) -> simpleItems(value).takeIf { it.isNotEmpty() }?.joinToString(",") { wireText(it) }
+  else -> value
+}
+
 // A query value as its parameter's style and explode send it, where OpenAPI's
-// default is form and exploded. An empty list or map sends nothing. A list in a
-// deepObject's map goes out as its items, unless one of them is a list or a map.
+// default is form and exploded. An empty list or map sends nothing.
 private fun queryPairs(ctx: Context, key: String, value: Any): List<String> {
   val isList = Struct.islist(value)
   val isMap = Struct.ismap(value)
   if (!isList && !isMap) {
     return listOf(escText(key) + "=" + escText(value))
   }
-  val arg = queryArg(ctx.point, key)
+  // A name that a followed link repeats goes out as the link has it.
+  val arg = if (true == ctx.spec?.followed) null else queryArg(ctx.point, key)
   val style = Struct.getprop(arg, "style") as? String ?: "form"
   val explode = Struct.getprop(arg, "explode") as? Boolean ?: ("form" == style)
+  if ("deepObject" == style) {
+    val held = if (isList) Sources.deepPairs(key, value)
+      else Struct.items(value).flatMap { (k, v) -> Sources.deepPairs("${key}[${k}]", deepHeld(v)) }
+    return held.map { (name, v) -> escText(name) + "=" + escText(v) }
+  }
   val pairs = mutableListOf<String>()
   val parts = mutableListOf<String>()
   for (item in Struct.items(value)) {
     val k = item[0] as? String ?: ""
     val v = item[1]
     when {
-      isMap && "deepObject" == style -> {
-        val held = if (isFlat(v)) simpleItems(v) else listOf(v)
-        if (held.isNotEmpty()) {
-          pairs.add(escText("${key}[${k}]") + "=" + held.joinToString("%2C") { escText(it) })
-        }
-      }
       explode -> pairs.add(escText(if (isList) key else k) + "=" + escText(v))
       isList -> parts.add(escText(v))
       else -> {

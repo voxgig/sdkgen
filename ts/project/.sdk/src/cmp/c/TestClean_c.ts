@@ -3,6 +3,7 @@ import type {
 } from '@voxgig/apidef'
 
 import {
+  cleanSkips,
   cmp,
   configDefinition,
   each,
@@ -72,7 +73,9 @@ const TestClean = cmp(function TestClean(props: any) {
   })
 
   File({ name: 'clean_test.c' }, () => {
-    Content(render({ Name, ident, auth, features, candidates, handled: codecsUsed(model).handle }))
+    Content(render({
+      Name, ident, auth, features, candidates, handled: codecsUsed(model).handle, skips: cleanSkips(model),
+    }))
   })
 })
 
@@ -100,8 +103,9 @@ function render(spec: {
   features: string[],
   candidates: Candidate[],
   handled: boolean,
+  skips: { body: string, raw: string[], answer: string },
 }): string {
-  const { Name, ident, auth, features, candidates, handled } = spec
+  const { Name, ident, auth, features, candidates, handled, skips } = spec
 
   const capability = handled ? capabilityCode(Name, ident) : `// This SDK ships no binary handle: no slot moves bytes.
 static void capability_sweep(void) {
@@ -650,12 +654,40 @@ typedef struct {
   voxgig_value* mtch;
 } Target;
 
+// Generated: why no body of bytes is swept, "" where a write sends one, and why
+// no answer is.
+static const char* NO_BODY = "${cstr(skips.body)}";
+static const char* NO_ANSWER = "${cstr(skips.answer)}";
+
+// The points a candidate's operation has in the client's config.
+static voxgig_value* op_points(${Name}SDK* sdk, const char* name, const char** op) {
+  const char* dot = strchr(name, '.');
+  if (!dot) return voxgig_new_undef();
+  char entity[256];
+  snprintf(entity, sizeof(entity), "%.*s", (int)(dot - name), name);
+  *op = dot + 1;
+  voxgig_value* entities = getp(sdk_get_root_ctx(sdk)->config, "entity");
+  return getp(getp(getp(getp(entities, entity), "op"), dot + 1), "points");
+}
+
+// Generated: the operations that answer a plain call with text or bytes.
+static const char* RAW_ANSWERS[] = { ${skips.raw.map((name) => '"' + cstr(name) + '", ').join('')}NULL };
+
+static bool answers_raw(const char* name) {
+  for (size_t i = 0; RAW_ANSWERS[i]; i++) {
+    if (0 == strcmp(RAW_ANSWERS[i], name)) return true;
+  }
+  return false;
+}
+
 // The first operation that completes against a plain 200: with no
 // arguments, else with every path parameter its points declare filled in.
-static bool usable_op(Target* target) {
+// With data asked for, the first whose answer the SDK reads.
+static bool usable_op(bool data, Target* target) {
   ${Name}SDK* plain = ${ident}_sdk_new(offline(canaried(false, cmap(1,
     "system", cmap(1, "fetch", vfn(transport_fn, (void*)(intptr_t)SC_OK))))), NULL);
   for (size_t i = 0; CANDIDATES[i].name; i++) {
+    if (data && answers_raw(CANDIDATES[i].name)) continue;
     voxgig_value* filled = v_map();
     for (size_t p = 0; CANDIDATES[i].params[p]; p++) {
       setp(filled, CANDIDATES[i].params[p], v_str("p1"));
@@ -697,19 +729,15 @@ static voxgig_value* call_match(voxgig_value* point) {
 
 // The first operation with a point that is wanted, with every path parameter
 // of that point filled in, and that point.
-static bool point_op(Target* target, bool (*wanted)(voxgig_value*), voxgig_value** point) {
+static bool point_op(Target* target, bool (*wanted)(voxgig_value*, const char*), voxgig_value** point) {
   ${Name}SDK* plain = ${ident}_sdk_new(offline(canaried(false, NULL)), NULL);
-  voxgig_value* entities = getp(sdk_get_root_ctx(plain)->config, "entity");
   for (size_t i = 0; CANDIDATES[i].name; i++) {
-    const char* dot = strchr(CANDIDATES[i].name, '.');
-    if (!dot) continue;
-    char entity[256];
-    snprintf(entity, sizeof(entity), "%.*s", (int)(dot - CANDIDATES[i].name), CANDIDATES[i].name);
-    voxgig_value* points = getp(getp(getp(getp(entities, entity), "op"), dot + 1), "points");
+    const char* op = "";
+    voxgig_value* points = op_points(plain, CANDIDATES[i].name, &op);
     if (!v_is_list(points)) continue;
     voxgig_list* pl = voxgig_as_list(points);
     for (size_t p = 0; p < pl->len; p++) {
-      if (!wanted(pl->items[p])) continue;
+      if (!wanted(pl->items[p], op)) continue;
       voxgig_value* mtch = call_match(pl->items[p]);
       voxgig_value* action = getp(getp(pl->items[p], "select"), "$action");
       if (!v_is_noval(action) && !v_is_null(action)) setp(mtch, "$action", action);
@@ -724,15 +752,17 @@ static bool point_op(Target* target, bool (*wanted)(voxgig_value*), voxgig_value
   return false;
 }
 
-// One that sends a raw body the model marks binary.
-static bool sends_bytes(voxgig_value* point) {
+// A write that sends a raw body the model marks binary.
+static bool sends_bytes(voxgig_value* point, const char* op) {
+  if (strcmp(op, "create") && strcmp(op, "patch") && strcmp(op, "update")) return false;
   voxgig_value* body = getp(point, "body");
   bool binary = false;
   return v_str_eq(getp(body, "kind"), "raw") && get_bool(body, "binary", &binary) && binary;
 }
 
 // One whose answer hands out a link to a file.
-static bool hands_link(voxgig_value* point) {
+static bool hands_link(voxgig_value* point, const char* op) {
+  (void)op;
   return v_is_list(getp(point, "links"));
 }
 
@@ -894,7 +924,8 @@ static void sweep_content(void) {
   if (point_op(&binary, sends_bytes, &point)) {
     content_sweep(&binary, get_str(getp(point, "body"), "media"));
   } else {
-    printf("SKIP: no operation of this SDK sends a binary body; nothing to sweep\\n");
+    CHECK('\\0' != NO_BODY[0], "a write of this SDK sends a binary body, and no accessor reaches it");
+    printf("SKIP: %s\\n", NO_BODY);
   }
 }
 
@@ -1168,13 +1199,24 @@ static void link_sweep(void) {
         "with clean off, nothing showed the link: the sweep is blind");
 }
 
+// The sweeps of what an operation is answered, which need one that the SDK reads.
+static void sweep_answers(void) {
+  Target answering;
+  if (usable_op(true, &answering)) {
+    response_sweep(&answering);
+    answer_sweep(&answering);
+  } else {
+    printf("SKIP: %s\\n", NO_ANSWER);
+  }
+}
+
 ${capability}int main(void) {
   build_forms();
   build_content_forms();
   build_cap_forms();
 
   Target target;
-  if (!usable_op(&target)) {
+  if (!usable_op(false, &target)) {
     printf("SKIP: no operation of this SDK completes against a plain 200; nothing to sweep\\n");
     sweep_content();
     link_sweep();
@@ -1368,7 +1410,8 @@ ${capability}int main(void) {
     char* pairb64 = b64(pair);
     bool record = false;
     for (size_t i = 0; i < NRECORDS; i++) record = record || NULL != strstr(text, RECORDS[i]);
-    CHECK(strstr(text, CANARY_APIKEY) || record || strstr(text, pairb64),
+    // Of two schemes that share a name, only the later one's value goes out.
+    CHECK(strstr(text, CANARY_APIKEY) || strstr(text, CANARY_SECRET) || record || strstr(text, pairb64),
           "the raw spec should carry the credential when clean is off");
   }
 
@@ -1470,11 +1513,8 @@ ${capability}int main(void) {
   // No body of bytes leaves the SDK in any form.
   sweep_content();
 
-  // Nor a response of bytes.
-  response_sweep(op);
-
-  // Nor a field of an answer, in its text.
-  answer_sweep(op);
+  // Nor a response of bytes, nor a field of an answer in its text.
+  sweep_answers();
 
   // Nor a link that an answer hands out.
   link_sweep();

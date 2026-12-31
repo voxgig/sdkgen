@@ -50,11 +50,7 @@ let register_capability (ctx : ctx) (url : string) (p : url_parts) : unit =
 let register_location (ctx : ctx) (requested : string) (fetched : value) : unit =
   match header_ci (getp fetched "headers") "location", parse_url requested with
   | Str loc, Some from when loc <> "" ->
-    let target =
-      if parse_url loc <> None then loc
-      else if String.length loc >= 2 && String.sub loc 0 2 = "//" then from.u_scheme ^ ":" ^ loc
-      else if loc.[0] = '/' then site_of from ^ loc
-      else loc in
+    let target = resolve_url from loc in
     (match parse_url target with
      | Some t when cross_origin t from -> register_capability ctx target t
      | _ -> ())

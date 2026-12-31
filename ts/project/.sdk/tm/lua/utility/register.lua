@@ -39,6 +39,7 @@ local codec = require("utility.codec.index")
 local function register_all(u)
   u.clean = clean.clean
   u.clean_add = clean.clean_add
+  u.clean_add_call = clean.clean_add_call
   u.clean_secret = clean.clean_secret
   u.clean_explain = clean_explain
   u.done = done

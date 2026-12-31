@@ -324,8 +324,9 @@ class ProjectNameFetcher
             fn (int $status, array $headers): ?int => ProjectNameResultBody::textBound($ctx, $status, $headers);
         // Each answer names the URL that gave it, which the cost feature checks
         // before it reads a price.
-        $own = function (string $url, array $def) use ($trust, $limits, $most): array {
-            [$res, $err] = self::sendOnce($url, strtoupper($def['method'] ?? 'GET'), $def, $trust, $limits, $most);
+        $own = function (string $url, array $def) use ($ctx, $fullurl, $trust, $limits, $most): array {
+            $held = null !== $trust && ProjectNameOrigin::trustHolds($ctx, $url, $fullurl, $def) ? $trust : null;
+            [$res, $err] = self::sendOnce($url, strtoupper($def['method'] ?? 'GET'), $def, $held, $limits, $most);
             if (is_array($res)) {
                 $res['url'] = $url;
             }
@@ -1157,7 +1158,7 @@ class ProjectNameFetcher
 
     // The one way to send a request to another origin: bare, with the headers
     // given and nothing of the client's. A credential among them is the link's
-    // own, sent as stated and masked from then on.
+    // own, sent as stated and masked for this call.
     /**
      * @param ProjectNameContext $ctx
      * @param string $fullurl
@@ -1204,7 +1205,7 @@ class ProjectNameFetcher
     // The whole value, and the token after a scheme word.
     private static function stated(ProjectNameContext $ctx, string $value): void
     {
-        $add = $ctx->utility?->clean_add;
+        $add = $ctx->utility?->clean_add_call;
         if (!is_callable($add)) {
             return;
         }

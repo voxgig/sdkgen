@@ -3,7 +3,7 @@ import type { Context, FeatureOptions } from '../../types'
 import { BaseFeature } from '../base/BaseFeature'
 import { fetcher, getOnlyRefusal } from '../../utility/FetcherUtility'
 import { partUrl } from '../../utility/PlainUtility'
-import { cancelBody } from '../../utility/TransferUtility'
+import { cancelBody, transferOf } from '../../utility/TransferUtility'
 import {
   OPTION, configOption, declaredSet, featurePath, heldOption, option, slotId,
 } from '../../utility/OptionUtility'
@@ -300,9 +300,9 @@ class SecretsFeature extends BaseFeature {
   }
 
 
-  _owns(ctx: Context): boolean {
+  _owns(ctx: Context, fetchdef?: any): boolean {
     const target = null == this._target ? [] : [this._target]
-    const own = ownNames(ctx)
+    const own = transferOf(ctx, fetchdef)?.names ?? ownNames(ctx)
     return schemeNames(this._client._rootctx, target, this._lone).some((name) => own.includes(name))
   }
 
@@ -590,7 +590,7 @@ class SecretsFeature extends BaseFeature {
     const x = this._exchange
     const max = null == x ? 0 : x.retries
 
-    if (null != bareOf(ctx, url, fetchdef) || !this._authon() || this._owns(ctx)) {
+    if (null != bareOf(ctx, url, fetchdef) || !this._authon() || this._owns(ctx, fetchdef)) {
       return inner(ctx, url, fetchdef)
     }
 

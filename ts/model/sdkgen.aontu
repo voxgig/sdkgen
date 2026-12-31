@@ -511,13 +511,13 @@ main: kit: option: {
   'tls.ca': {
     default: *'' | top
     group: *'transport' | string
-    desc: *"A PEM certificate authority, trusted in place of the system's." | string
+    desc: *"A PEM certificate authority, trusted in place of the system's at the API's own origins." | string
   }
   'tls.fingerprint': {
     default: *'' | top
     example: *'0000000000000000000000000000000000000000000000000000000000000000' | top
     group: *'transport' | string
-    desc: *'The SHA-256 fingerprint of the one server certificate to trust.' | string
+    desc: *"The SHA-256 fingerprint of the one server certificate to trust at the API's own origins." | string
   }
   'limit.buffer': {
     was: *['maxBuffer'] | [&: string]

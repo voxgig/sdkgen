@@ -985,23 +985,13 @@ test "primary corpus: the shared cases drive this SDK's utilities" {
     }
 }
 
-// Where this SDK's prepare_auth puts the credential, probed once over empty
+// Where a client of these options puts the credential, probed once over empty
 // headers and query. `pair` is the `<scheme>=` lead-in of a cookie
-// credential, which rides the header bag under "cookie". A `scheme` given is
-// the one the section's own client was pinned to.
-const AuthCred = struct { query: bool, name: []const u8, pair: []const u8, basic: bool = false };
+// credential, which rides the header bag under "cookie".
+const AuthCred = struct { query: bool, name: []const u8, pair: []const u8 };
 
-fn basicPair(user: []const u8) []const u8 {
-    const text = std.mem.concat(h.A(), u8, &.{ user, ":" }) catch unreachable;
-    const enc = std.base64.standard.Encoder;
-    const buf = h.A().alloc(u8, enc.calcSize(text.len)) catch unreachable;
-    return enc.encode(buf, text);
-}
-
-fn authCredential(scheme: Value) ?AuthCred {
-    const auth = h.jo(&.{.{ "prefix", h.vstr("") }});
-    if (scheme == .string) h.setp(auth, "scheme", scheme);
-    const client = sdk.test_sdk(vnull(), fh.at_path(fh.bound(h.jo(&.{.{ "auth", auth }}), "PROBE", null)));
+fn authCredential(opts: Value) ?AuthCred {
+    const client = sdk.test_sdk(vnull(), fh.at_path(fh.bound(h.clone(opts), "PROBE", null)));
     const ctx = makeTestCtx(client, client.get_utility());
     const spec = sdk.Spec.make(h.jo(&.{
         .{ "headers", h.omap() },
@@ -1023,9 +1013,7 @@ fn authCredential(scheme: Value) ?AuthCred {
         {
             pair = value.string[0 .. value.string.len - "PROBE".len];
         }
-        // An HTTP Basic scheme sends the key as the user of an encoded pair.
-        const basic = value == .string and std.mem.eql(u8, value.string, basicPair("PROBE"));
-        return .{ .query = query, .name = name, .pair = pair, .basic = basic };
+        return .{ .query = query, .name = name, .pair = pair };
     }
     return null;
 }
@@ -1059,8 +1047,7 @@ fn authRetarget(a: std.mem.Allocator, node: StdJson, cred: AuthCred) !StdJson {
                     if (!std.mem.eql(u8, bkv.key_ptr.*, "authorization")) {
                         try bag.put(a, bkv.key_ptr.*, bv);
                     } else if (bv == .string) {
-                        const sent = if (cred.basic) basicPair(bv.string) else bv.string;
-                        placed = StdJson{ .string = try std.mem.concat(a, u8, &.{ cred.pair, sent }) };
+                        placed = StdJson{ .string = try std.mem.concat(a, u8, &.{ cred.pair, bv.string }) };
                     } else {
                         placed = bv;
                     }
@@ -1117,7 +1104,7 @@ test "primary corpus: prepareAuth, on this SDK's own credential" {
         return error.SkipZigTest;
     };
     setup_auth = fh.at_path(pinned);
-    const cred = authCredential(sdk.option.walk(pinned, fh.id_home("auth.scheme"))) orelse {
+    const cred = authCredential(pinned) orelse {
         std.debug.print("\n  prepare_auth placed no credential in headers or query\n", .{});
         return error.NoCredentialPlaced;
     };

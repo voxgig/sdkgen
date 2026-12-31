@@ -163,6 +163,31 @@ defmodule ProjectName.OriginTest do
     end
   end
 
+  # --- the origins that the client's own tls trust judges ------------------------
+
+  scoped "the tls trust holds there, and where a request that is not bare began" do
+    {api, files} = {@base <> "/x", "https://files.example.test/f"}
+    moved = "https://eu.example.test/x"
+    bare = Origin.mark_bare(files, S.jm([]))
+    own = reaching(@base)
+    declared = reaching(@base, point: OH.servers([OH.server_at("https://files.example.test")]))
+
+    for {ctx, url, first, fetchdef, held} <- [
+          {own, api, api, nil, true},
+          {own, files, api, nil, false},
+          {own, "http://api.example.test/x", api, nil, false},
+          # A chain that comes back, and a server that the operation declares.
+          {own, api, files, nil, true},
+          {declared, files, api, nil, true},
+          # A request that a feature sent elsewhere, credentials and all.
+          {own, moved, moved, nil, true},
+          {own, files, moved, nil, false},
+          {own, files, files, bare, false},
+          {own, api, files, bare, true}
+        ],
+        do: assert(Origin.trust_holds?(ctx, url, first, fetchdef) == held, "#{url} after #{first}")
+  end
+
   # --- a declared server as the client reaches it --------------------------------
 
   defp templated(url, template, variables),
@@ -190,6 +215,9 @@ defmodule ProjectName.OriginTest do
     ctx = reaching(@base <> "/v2/")
     assert Origin.server_url(ctx, OH.server_at("/upload")) == {@base <> "/upload", []}
     assert Origin.server_url(ctx, OH.server_at("upload")) == {@base <> "/v2/upload", []}
+    next = "/open?next=https://files.example.test/a"
+    assert Origin.server_url(ctx, OH.server_at(next)) == {@base <> next, []}
+    assert Origin.server_url(reaching(@base <> "/v2"), OH.server_at("?version=2")) == {@base <> "/v2?version=2", []}
   end
 
   scoped "a variable that opens the URL stands for its origin" do

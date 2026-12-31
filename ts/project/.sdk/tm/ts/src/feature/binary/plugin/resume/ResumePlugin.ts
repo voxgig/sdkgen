@@ -1,7 +1,7 @@
 import type { Context } from '../../../../types'
 
 import {
-  answeredFile, bodyFailure, contentCoding, contentRange, numericOption,
+  answeredFile, bodyFailure, capabilityForms, contentCoding, contentRange, numericOption,
 } from '../../../../utility/TransferUtility'
 import { featurePath } from '../../../../utility/OptionUtility'
 
@@ -11,7 +11,8 @@ const ATTEMPTS = 5
 // Failures another attempt cannot mend.
 const FINAL = ['binary_truncated', 'binary_too_large', 'binary_digest_mismatch',
   'binary_type_unexpected', 'binary_changed', 'binary_range_ignored', 'binary_resume_invalid',
-  'binary_path_refused', 'binary_exists', 'request_aborted']
+  'binary_path_refused', 'binary_exists', 'request_aborted', 'request_status',
+  'binary_link_refused', 'binary_link_missing', 'binary_link_expired', 'binary_link_failed']
 
 
 type Token = {
@@ -24,6 +25,8 @@ type Token = {
   size: number
   etag: string
   sha256: string
+  // Of a link the caller gave: nothing else could find the file again.
+  url?: string
 }
 
 
@@ -59,8 +62,28 @@ function invalid(ctx: Context, why: string): Error {
 }
 
 
+// A link signed anew names its file by another query. The token an error
+// carries holds the masked text of its URL.
+function sameLink(ctx: Context, held: any, url: string | undefined): boolean {
+  if (null == held || null == url) {
+    return held === url || (null == held && null == url)
+  }
+  if (held === url || held === ctx.utility.clean(ctx, url)) {
+    return true
+  }
+  try {
+    const [a, b] = [new URL(held), new URL(url)]
+    return a.origin === b.origin && a.pathname === b.pathname
+  }
+  catch (_e) {
+    return false
+  }
+}
+
+
 // A token the caller kept, checked against the call that would use it.
-function check(ctx: Context, token: any, call: { entity: string, match: any, slot: string }): Token {
+function check(ctx: Context, token: any,
+  call: { entity: string, match: any, slot: string, url?: string }): Token {
   if (null == token || 'object' !== typeof token || 'resume' !== token.binary$) {
     throw invalid(ctx, 'it is not a resume token')
   }
@@ -71,6 +94,9 @@ function check(ctx: Context, token: any, call: { entity: string, match: any, slo
   const matches = [call.match || {}, ctx.utility.clean(ctx, call.match || {})].map(sorted)
   if (!matches.includes(sorted(token.match || {}))) {
     throw invalid(ctx, 'it is for another record')
+  }
+  if (!sameLink(ctx, token.url, call.url)) {
+    throw invalid(ctx, 'it is for a file at another link')
   }
   if (!strong(token.etag)) {
     throw invalid(ctx, 'it holds no strong validator')
@@ -105,6 +131,7 @@ async function receive(feature: any, env: any, ctx: any, response: any,
   const hasher = (digest: any) => null == digest ? undefined :
     feature._plugins.digest?.hasher(digest.algorithm)
   const shorts = new WeakSet<object>()
+  const owner = transfer.owner ?? ctx.entity
 
   let res = response
   let etag = env.headerValue(res.headers, 'etag').trim()
@@ -123,15 +150,19 @@ async function receive(feature: any, env: any, ctx: any, response: any,
     if (keep) {
       await out.keep()
       const token = {
-        binary$: 'resume', entity: ctx.entity?.name, match: JSON.parse(JSON.stringify(ctx.match || {})),
+        binary$: 'resume', entity: owner?.name, match: JSON.parse(JSON.stringify(ctx.match || {})),
         slot: transfer.slot, part: out.part, offset, size: total, etag, sha256: out.sha256(),
+        ...(null == owner?._url ? {} : { url: owner._url }),
       }
-      feature._keepToken(ctx.entity, transfer.slot, token)
+      if (null != token.url) {
+        capabilityForms(ctx, new URL(token.url)).forEach((form) => ctx.utility.cleanAdd(ctx, form))
+      }
+      feature._keepToken(owner, transfer.slot, token)
       err.resume = JSON.parse(JSON.stringify(token))
     }
     else {
       await out.abort()
-      feature._dropToken(ctx.entity, transfer.slot, out.part)
+      feature._dropToken(owner, transfer.slot, out.part)
     }
     throw err
   }
@@ -162,7 +193,7 @@ async function receive(feature: any, env: any, ctx: any, response: any,
     if (null != continues(env, res, from.offset, from.size, from.etag)) {
       offset = from.offset
       total = from.size
-      digest = true === expect.coded ? undefined :
+      digest = true === expect.coded ? undefined : transfer.digest ??
         env.offeredDigest(env.headerValue(res.headers, 'repr-digest'))
       if (true === digest?.invalid) {
         await fail(ctx.error('binary_digest_mismatch', 'The server\'s ' + digest.algorithm +
@@ -252,8 +283,18 @@ async function receive(feature: any, env: any, ctx: any, response: any,
   const resumable = (err: any) => null != err && (shorts.has(err) || !FINAL.includes(err?.code)) &&
     true !== ctx.ctrl?.signal?.aborted
 
-  // The rest of the file asked again, from what is verified so far.
+  // The rest of the file asked again, from what is verified so far: by its
+  // link where it has one.
   const again = async (): Promise<any> => {
+    const range = 'bytes=' + offset + '-' + (null == total ? '' : String(total - 1))
+    if ('function' === typeof transfer.again) {
+      try {
+        return await transfer.again(ctx, { range, 'if-range': etag })
+      }
+      catch (err) {
+        return err
+      }
+    }
     const def = ctx.utility.makeFetchDef(ctx)
     if (def instanceof Error) {
       return def
@@ -264,18 +305,19 @@ async function receive(feature: any, env: any, ctx: any, response: any,
         headers[name] = value
       }
     }
-    headers.range = 'bytes=' + offset + '-' + (null == total ? '' : String(total - 1))
+    headers.range = range
     headers['if-range'] = etag
     def.headers = headers
     try {
-      return await ctx.utility.fetcher(ctx, def.url, def)
+      return await feature._ready(ctx, transfer, def.method,
+        () => ctx.utility.fetcher(ctx, def.url, def))
     }
     catch (err) {
       return err
     }
   }
 
-  let attempt = 1
+  let attempt = (transfer.attempt || 0) + 1
   transfer.attempt = attempt
   for (let failure = await drain(); null != failure; failure = await drain()) {
     if (!resumable(failure) || 0 === offset || !strong(etag) || attempts <= attempt) {
@@ -283,9 +325,9 @@ async function receive(feature: any, env: any, ctx: any, response: any,
     }
 
     for (; ;) {
-      attempt++
-      transfer.attempt = attempt
+      transfer.attempt = attempt + 1
       const next = await again()
+      attempt = transfer.attempt
       if (null == next || next instanceof Error) {
         if (attempts <= attempt || (null != next && !resumable(next))) {
           await fail(next ?? failure)
@@ -304,7 +346,7 @@ async function receive(feature: any, env: any, ctx: any, response: any,
         total = end
         transfer.total = total
         try {
-          answeredFile(ctx, next.headers, false !== opts.identity)
+          answeredFile(ctx, next.headers, false !== opts.identity, transfer.media)
         }
         catch (err) {
           await fail(err)
@@ -344,7 +386,7 @@ async function receive(feature: any, env: any, ctx: any, response: any,
           // are still let go.
           await env.cancelBody(res)
           await out.abort()
-          feature._dropToken(ctx.entity, transfer.slot, out.part)
+          feature._dropToken(owner, transfer.slot, out.part)
           throw err
         }
         expect = ex
@@ -386,7 +428,7 @@ async function receive(feature: any, env: any, ctx: any, response: any,
     await out.abort()
     throw err
   }
-  feature._dropToken(ctx.entity, transfer.slot, out.part)
+  feature._dropToken(owner, transfer.slot, out.part)
 }
 
 

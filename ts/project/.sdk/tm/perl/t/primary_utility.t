@@ -1147,6 +1147,71 @@ runcodec('clean', 'binary', undef, sub {
     (defined $val && !ref $val && 'spec$' eq $val) ? $live->{spec} : sourced($val));
 });
 
+{
+  package HeldEntity;
+  sub get_name { return 'file' }
+}
+
+my %registries;
+
+# The clean settings a case is written for, whatever this project sets, with
+# the case's own over them. A client is slow to build, so cases of the same
+# settings share what one masks.
+sub registry {
+  my ($given) = @_;
+  return $registries{ JSON::PP->new->canonical->convert_blessed->encode($given) } //= do {
+    my $opts = ProjectNameTestRunner::translated({ clean => {
+      active => Voxgig::Struct::JTRUE(), hint => 0, mask => '[redacted]', min => 4,
+      keys => [qw(key secret token refresh password passwd authorization cookie credential signature)],
+      %$given } });
+    ProjectNameSDK->test(undef, $opts)->get_root_ctx->{cleancfg};
+  };
+}
+
+# A call that holds what a case says it does: its client's clean settings, the
+# places of its entity's links, the entity's data, and the answer.
+sub holding {
+  my ($held) = @_;
+  my $ctx = ProjectNameContext->new({
+    cleancfg => registry($held->{clean} || {}),
+    config => { entity => { file => { links => $held->{links} } } },
+    entity => bless({ _data => $held->{data} }, 'HeldEntity'),
+    result => $held->{result} && ProjectNameResult->new($held->{result}),
+    response => $held->{response} && ProjectNameResponse->new($held->{response}),
+  });
+  $ctx->{reqdata} = $held->{reqdata};
+  return $ctx;
+}
+
+for my $kind (qw(text link)) {
+  runcodec('clean', $kind, undef, sub {
+    my ($held) = @_;
+    return $utility->{clean}->(holding($held), $held->{value});
+  });
+}
+
+# A value or a name is found whether it, or the text, holds characters or their bytes.
+{
+  my $characters = "cl\x{e9}-\x{65e5}\x{672c}";
+  utf8::encode(my $bytes = $characters);
+  my %held = ('characters' => $characters, 'bytes' => $bytes);
+  for my $value (sort keys %held) {
+    my $ctx = holding({ clean => { values => [$held{$value}] } });
+    is($utility->{clean}->($ctx, "the $held{$_} told"), 'the [redacted] told',
+      "clean: a value of $value in a text of $_") for sort keys %held;
+  }
+  my $link = 'https://files.test/e1?sig=aB3xYz';
+  for my $name (sort keys %held) {
+    for my $key (sort keys %held) {
+      my $handed = holding({ links => ["file.$held{$name}"], result => { body => { file => { $held{$key} => $link } } } });
+      is($utility->{clean}->($handed, "GET $link failed"), 'GET [redacted] failed',
+        "clean: a link under a name of $key that the model writes in $name");
+      my $masked = $utility->{clean}->(holding({ clean => { keys => [$held{$name}] } }), { $held{$key} => 'v-1' });
+      is_deeply([values %$masked], ['[redacted]'], "clean: a field of $key under a name set in $name");
+    }
+  }
+}
+
 
 # === prepareHeaders ===
 

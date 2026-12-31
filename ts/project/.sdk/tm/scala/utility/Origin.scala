@@ -92,7 +92,7 @@ object Origin {
       if (from.getRawAuthority != null && (from.getRawPath == null || from.getRawPath.isEmpty)) {
         from = new URI(base + "/")
       }
-      from.resolve(new URI(ref)).toString
+      Fetcher.resolveLocation(from, ref).toString
     }
     catch { case _: URISyntaxException | _: IllegalArgumentException => ref }
 
@@ -138,6 +138,11 @@ object Origin {
     case m: JMap[_, _] => m.get("bare").isInstanceOf[JMap[_, _]]
     case _ => false
   }
+
+  // The client's own tls trust judges the API's origins, and where a request
+  // that is not bare began, as its credentials went there.
+  def trustHolds(ctx: Context, url: String, first: String, fetchdef: Object): Boolean =
+    (!isBare(fetchdef) && originOf(first) == originOf(url)) || apiOrigin(ctx, url)
 
   // The record of a bare request: its definition's, else its call's for the URL.
   // While a call has one on its way, a request to neither its URL nor one of

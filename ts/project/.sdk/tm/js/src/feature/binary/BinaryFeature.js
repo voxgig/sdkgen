@@ -4,11 +4,13 @@ const { BaseFeature } = require('../base/BaseFeature')
 const {
   BinarySourceBase, cutUtf8, isBlob, isBytes, isSource, toBytes,
 } = require('../../utility/BinaryUtility')
-const { RAW_BODY, headerInteger, headerValue, isStream } = require('../../utility/MediaUtility')
+const {
+  RAW_BODY, headerInteger, headerValue, isStream, retryAfterMs,
+} = require('../../utility/MediaUtility')
 const { OPTION, featurePath, option } = require('../../utility/OptionUtility')
 const {
   answeredFile, bodyFailure, cancelBody, contentCoding, contentRange, lengthFailure,
-  numericOption, rangeAnswered,
+  numericOption, rangeAnswered, transferLimits,
 } = require('../../utility/TransferUtility')
 const { BinarySessions, sessionAnswer } = require('./BinarySession')
 
@@ -22,6 +24,11 @@ const DIGEST_VALUE = /^:(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]
 const MAX_BUFFER = 16777216
 
 const MAX_BYTES = 1073741824
+
+const ATTEMPTS = 5
+
+// A timer set for longer than this rings at once.
+const MAX_TIMER = 2147483647
 
 
 // Controls (C0, C1), line and paragraph separators, format characters (the
@@ -260,7 +267,8 @@ class BinaryFeature extends BaseFeature {
   // A source constructor of an active plugin, for the client's `binary`.
   source(kind) {
     const plugin = 'stream' === kind ? this._plugins.stream :
-      'path' === kind ? this._plugins.fs : undefined
+      'path' === kind ? this._plugins.fs :
+        'link' === kind ? this._plugins.indirect : undefined
     return plugin?.source
   }
 
@@ -300,7 +308,8 @@ class BinaryFeature extends BaseFeature {
   }
 
   // A plain operation that moves bytes is held to the switches too; a
-  // transfer of this feature's also gets its headers.
+  // transfer of this feature's also gets its headers. By a link, those of the
+  // file are the leg's, and this request is only the one that asks for it.
   PreRequest(ctx) {
     const transfer = ctx.transfer
     const way = this._moves(ctx)
@@ -327,15 +336,12 @@ class BinaryFeature extends BaseFeature {
       set(name, value)
     }
 
-    if ('read' === transfer.direction) {
-      if (null != transfer.range) {
-        set('range', rangeHeader(transfer.range))
-      }
-      if (false !== this._options.identity) {
-        set('accept-encoding', 'identity')
-      }
-      if (null != transfer.ifRange) {
-        set('if-range', transfer.ifRange)
+    if ('link' === transfer.via) {
+      transfer.before(ctx)
+    }
+    else if ('read' === transfer.direction) {
+      for (const [name, value] of Object.entries(this._fileHeaders(transfer))) {
+        set(name, value)
       }
     }
     else if (null != transfer.reprDigest) {
@@ -350,18 +356,31 @@ class BinaryFeature extends BaseFeature {
     }
   }
 
-  // What an upload's answer says of the stored version.
+  // What a request for a file asks of it: a part, unchanged, uncoded.
+  _fileHeaders(transfer) {
+    return {
+      ...(null == transfer.range ? {} : { range: rangeHeader(transfer.range) }),
+      ...(false === this._options.identity ? {} : { 'accept-encoding': 'identity' }),
+      ...(null == transfer.ifRange ? {} : { 'if-range': transfer.ifRange }),
+    }
+  }
+
   PreDone(ctx) {
     const transfer = ctx.transfer
     sessionAnswer(transfer, ctx.result?.headers)
     this._sessions.done(ctx)
-    if (null == transfer || !this._mine.has(transfer) || 'write' !== transfer.direction) {
+    if (null == transfer || !this._mine.has(transfer) || 'write' !== transfer.direction ||
+      'link' === transfer.via) {
       return
     }
     sent(transfer)
-    const headers = ctx.result?.headers
-    const info = { status: ctx.result?.status, size: transfer.count }
-    const etag = headerValue(headers, 'etag')
+    this._stored(transfer, ctx.result)
+  }
+
+  // What an upload's answer says of the stored version.
+  _stored(transfer, answer) {
+    const info = { status: answer?.status, size: transfer.count }
+    const etag = headerValue(answer?.headers, 'etag')
     if ('' !== etag) {
       info.etag = etag
     }
@@ -379,6 +398,14 @@ class BinaryFeature extends BaseFeature {
       }
     }, 'memory')
     return transfer.bytes ?? new Uint8Array(0)
+  }
+
+  // Where a slot's bytes move, as its link states it; none of them moves.
+  async link(call, opts, ctrl) {
+    this._allowed(call)
+    const transfer = this._transfer(call, opts, ctrl)
+    await this._plugins.indirect.show(this, call, opts, ctrl, transfer)
+    return transfer.stated
   }
 
   async stream(call, opts, ctrl) {
@@ -426,7 +453,7 @@ class BinaryFeature extends BaseFeature {
     }
     const plugin = this._plugin(call, 'resume', 'save() with a resume token')
     const token = plugin.check(call.entity._entctx, opts.resume, {
-      entity: call.entity.name, match: call.entity.match(), slot: call.slot,
+      entity: call.entity.name, match: call.entity.match(), slot: call.slot, url: call.entity._url,
     })
     return {
       token,
@@ -473,6 +500,11 @@ class BinaryFeature extends BaseFeature {
   async put(call, source, opts, ctrl) {
     this._allowed(call)
     const transfer = this._transfer(call, opts, ctrl)
+    if (null != call.filed) {
+      await this._plugins.indirect.write(this, call, source, opts, ctrl, transfer)
+      this._finish(call, transfer)
+      return call.entity
+    }
     transfer.total = isSource(source) ? source.size :
       isBytes(source) ? toBytes(source).byteLength : undefined
 
@@ -534,6 +566,9 @@ class BinaryFeature extends BaseFeature {
         transfer[key] = opts[key]
       }
     }
+    if ('read' === call.direction) {
+      transfer.ready = (ctx, method, ask) => this._ready(ctx, transfer, method, ask)
+    }
     let last = 0
     const progress = ctrl?.progress
     transfer.tick = (final) => {
@@ -558,6 +593,30 @@ class BinaryFeature extends BaseFeature {
     return transfer
   }
 
+  // The API answers for a file that is still to be made with status 202 and a time
+  // to wait. A GET is then sent again, after `idle` at the latest, and in one call
+  // fewer times than `attempts`.
+  async _ready(ctx, transfer, method, ask) {
+    const { idle } = transferLimits(ctx)
+    const attempts = numericOption(this._options.attempts, ATTEMPTS, 1)
+    for (; ;) {
+      const response = await ask()
+      const wait = 202 !== response?.status || 'GET' !== String(method).toUpperCase() ? null :
+        retryAfterMs(headerValue(response.headers, 'retry-after'), Date.now())
+      const waits = 1 + (transfer.waits || 0)
+      if (null == wait || attempts <= waits) {
+        return response
+      }
+      transfer.waits = waits
+      await cancelBody(response)
+      let timer
+      await this._untilAbort(new Promise((resolve) => {
+        timer = setTimeout(resolve, Math.min(wait, 0 < idle ? idle : MAX_TIMER, MAX_TIMER))
+      }), ctx.ctrl?.signal, () => clearTimeout(timer))
+    }
+  }
+
+
   async _read(call, opts, ctrl, sink,
     mode) {
     this._allowed(call)
@@ -578,7 +637,12 @@ class BinaryFeature extends BaseFeature {
     transfer.receive = (ctx, response) =>
       this._receive(ctx, response, transfer, sink, mode)
 
-    await call.entity[call.op](call.select, { ...(ctrl || {}), transfer })
+    if (null != call.filed) {
+      await this._plugins.indirect.read(this, call, opts, ctrl, transfer)
+    }
+    else {
+      await call.entity[call.op](call.select, { ...(ctrl || {}), transfer })
+    }
 
     if ('defer' !== mode) {
       this._finish(call, transfer)
@@ -661,7 +725,7 @@ class BinaryFeature extends BaseFeature {
       throw ctx.error('request_status', 'request: ' + status + ': ' + (response?.statusText ?? ''))
     }
 
-    const type = answeredFile(ctx, headers, false !== this._options.identity)
+    const type = answeredFile(ctx, headers, false !== this._options.identity, transfer.media)
     const encoded = '' !== contentCoding(headers)
     info.type = type
 
@@ -717,9 +781,11 @@ class BinaryFeature extends BaseFeature {
         ' bytes exceeds ' + OPTION['limit.buffer'].path + ' (' + max + ' bytes)')
     }
 
-    const offered = 206 === status ? undefined : headerValue(headers, 'repr-digest')
-    const named = offeredDigest(headerValue(headers, 'content-digest')) ??
-      (null == offered ? undefined : offeredDigest(offered))
+    // Of the whole file: what its link states, and a Repr-Digest.
+    const whole = 200 === status
+    const named = (whole ? transfer.digest : undefined) ??
+      offeredDigest(headerValue(headers, 'content-digest')) ??
+      (whole ? offeredDigest(headerValue(headers, 'repr-digest')) : undefined)
     // Both digest fields cover the coded bytes (RFC 9530), and a coded answer
     // reaches the SDK decoded: neither can be compared.
     const digest = encoded ? undefined : named

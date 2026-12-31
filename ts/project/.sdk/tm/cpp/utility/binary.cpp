@@ -120,6 +120,29 @@ std::string itemText(const Value& v) {
   return Struct::jsonify(v);
 }
 
+bool isFlat(const Value& val) {
+  return val.is_list() && std::none_of(val.as_list()->begin(), val.as_list()->end(), Struct::isnode);
+}
+
+// A map's under each name, a list's under [] where every item is plain, else
+// under its position. A null sends nothing, nor does a function.
+std::vector<std::pair<std::string, Value>> deepPairs(const std::string& name, const Value& val) {
+  if (is_nullish(val) || val.is_func()) return {};
+  if (!val.is_node()) return {{name, val}};
+  std::vector<std::pair<std::string, Value>> pairs;
+  auto add = [&](const std::string& at, const Value& item) {
+    for (auto& pair : deepPairs(name + "[" + at + "]", item)) pairs.push_back(std::move(pair));
+  };
+  if (val.is_map()) {
+    for (const auto& kv : *val.as_map()) add(kv.first, kv.second);
+    return pairs;
+  }
+  const bool flat = isFlat(val);
+  size_t at = 0;
+  for (const auto& item : *val.as_list()) add(flat ? "" : std::to_string(at++), item);
+  return pairs;
+}
+
 // Wire order: the fields the model declares, in its order, then every other
 // key of the data in code point order.
 std::vector<BodyItem> bodyItems(CtxPtr ctx, const Value& data) {
@@ -143,22 +166,31 @@ std::vector<BodyItem> bodyItems(CtxPtr ctx, const Value& data) {
     bool binary = is_true(getp(field, "binary"));
     Value media = getp(field, "media");
     Value join = getp(field, "join");
+    const bool deep = "deepObject" == as_str(getp(field, "style"));
 
-    bool given = false;
+    std::vector<const BinarySource*> sources;
     if (ctx->given) {
       for (const auto& kv : *ctx->given) {
-        if (kv.first != name) continue;
-        items.push_back({ name, binary, media, &kv.second, kv.second.data });
-        given = true;
+        if (kv.first == name) sources.push_back(&kv.second);
       }
     }
-    if (given) return;
+    const bool many = is_true(getp(field, "list")) || 1 < sources.size();
+    for (const BinarySource* source : sources) {
+      items.push_back({ deep && many ? name + "[]" : name, binary, media, source, source->data });
+    }
+    if (!sources.empty()) return;
 
     const Value* found = ctx->lifted.is_map() ? ctx->lifted.as_map()->find(name) : nullptr;
     if (nullptr == found) found = plain.as_map()->find(name);
     if (nullptr == found || is_nullish(*found)) return;
     const Value& val = *found;
 
+    if (deep) {
+      for (const auto& pair : deepPairs(name, val)) {
+        items.push_back({ pair.first, binary, media, nullptr, itemText(pair.second) });
+      }
+      return;
+    }
     if (!val.is_list()) {
       items.push_back({ name, binary, media, nullptr, itemText(val) });
       return;

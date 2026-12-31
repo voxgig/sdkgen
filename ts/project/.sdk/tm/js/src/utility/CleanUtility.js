@@ -36,6 +36,12 @@ const CUT = /\\(u[0-9a-f]{0,3})?$/i
 // Where a URL begins in a text, its scheme in any case: as it stands, percent-encoded or in base64.
 const URL_START = /https?(?::\/\/|%3A%2F%2F)|[as][hf]r[0u][cu](?:[hf]m6ly|dovl)/gi
 
+// The search of a text for held links stays linear while no link holds more URLs than this.
+const MOST_URLS = 8
+
+// How many JSON strings deep a text is searched: each doubles the backslashes of what it holds.
+const MAXNEST = 8
+
 
 /**
  * @param {any} key
@@ -136,7 +142,8 @@ function callLinks(ctx, min) {
   const alone = new Set()
   const add = (/** @type {any} */ link) => {
     if ('string' === typeof link && min <= link.length && /[/?]/.test(link)) {
-      forms(link).forEach((form) => (0 === form.search(URL_START) ? held : alone).add(form))
+      forms(link).forEach((form) => (0 === form.search(URL_START) &&
+        (form.match(URL_START) || []).length <= MOST_URLS ? held : alone).add(form))
     }
   }
 
@@ -161,7 +168,7 @@ function callLinks(ctx, min) {
 
   // An event stream, or an answer that did not parse, has its fields there alone.
   if ('string' === typeof text && (null == body || null != body[RAW_BODY])) {
-    fields.forEach((path) => fieldTexts(text, path[path.length - 1]).forEach(add))
+    fieldTexts(text, fields.map((path) => path[path.length - 1])).forEach(add)
   }
 
   return 0 === held.size + alone.size ? undefined : { ...sortLinks([...held]), alone }
@@ -323,13 +330,14 @@ function maskValue(cfg, value) {
 /**
  * @param {CleanConfig} cfg
  * @param {string} text
+ * @param {number} [nest]
  * @returns {string}
  */
-function cleanString(cfg, text) {
+function cleanString(cfg, text, nest = 0) {
   if (true === cfg.links?.alone.has(text)) {
     return maskValue(cfg, text)
   }
-  const fields = fieldSpans(cfg, text)
+  const fields = fieldSpans(cfg, text, nest)
   let out = maskSpans(cfg, text, null == cfg.links ? fields : fields.concat(linkSpans(cfg, cfg.links, text)))
   for (const value of cfg.values) {
     if (out.includes(value)) {
@@ -402,9 +410,10 @@ function linkSpans(cfg, links, text) {
 /**
  * @param {CleanConfig} cfg
  * @param {string} text
+ * @param {number} nest
  * @returns {Span[]}
  */
-function fieldSpans(cfg, text) {
+function fieldSpans(cfg, text, nest) {
   /** @type {Span[]} */
   const spans = []
   /** @type {Map<string, boolean>} */
@@ -432,7 +441,7 @@ function fieldSpans(cfg, text) {
       }
     }
     const held = ESCAPED.test(token) ? unquoteCut(token) : undefined
-    const clear = undefined === held ? held : cleanString(cfg, held)
+    const clear = undefined === held ? held : nest < MAXNEST ? cleanString(cfg, held, nest + 1) : cfg.mask
     if (held !== clear) {
       spans.push({ from: at, to: next, clear: JSON.stringify(clear) })
     }
@@ -459,18 +468,18 @@ function fieldValue(text, end) {
 }
 
 
-// What a text states, as JSON does, for each field of a name.
+// What a text states, as JSON does, for each field of these names, however it spells them.
 /**
  * @param {string} text
- * @param {string} name
+ * @param {(string | undefined)[]} names
  * @returns {(string | undefined)[]}
  */
-function fieldTexts(text, name) {
-  const token = JSON.stringify(name)
+function fieldTexts(text, names) {
   const out = []
-  for (let at = -1; -1 < (at = text.indexOf(token, at + 1));) {
-    const from = fieldValue(text, at + token.length)
-    if (-1 < from && '"' === text[from]) {
+  for (let at = text.indexOf('"'), next; -1 < at; at = text.indexOf('"', Math.max(at + 1, next - 1))) {
+    next = stringEnd(text, at)
+    const from = fieldValue(text, next)
+    if (-1 < from && '"' === text[from] && names.includes(unquote(text.slice(at, next)))) {
       out.push(unquoteCut(text.slice(from, stringEnd(text, from))))
     }
   }

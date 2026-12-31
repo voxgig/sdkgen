@@ -275,8 +275,7 @@ typedef voxgig_value* (*SendFn)(void* user, Context* ctx, const char* url, voxgi
 
 static voxgig_value* own_send(void* user, Context* ctx, const char* url, voxgig_value* fetchdef,
                               PNError** err) {
-  (void)user;
-  return http_fetch(ctx, url, fetchdef, err);
+  return http_fetch_hop(ctx, (const char*)user, url, fetchdef, err);
 }
 
 // Each hop passes the GET-only guard first. A request the hop rule does not
@@ -457,7 +456,7 @@ voxgig_value* fetcher_util(Fetcher* self, Context* ctx, const char* fullurl,
     const char* redirect = get_str(fetchdef, "redirect");
     bool follow = (NULL == method || '\0' == method[0] || same_text(method, "GET") ||
       same_text(method, "HEAD")) && !(NULL != redirect && 0 == strcmp(redirect, "manual"));
-    return hop_loop(ctx, fullurl, fetchdef, follow, own_send, NULL, err);
+    return hop_loop(ctx, fullurl, fetchdef, follow, own_send, (void*)fullurl, err);
   }
 
   if (voxgig_is_func(sys_fetch)) {

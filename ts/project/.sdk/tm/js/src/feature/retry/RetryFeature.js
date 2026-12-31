@@ -1,13 +1,13 @@
 
 
 const { BaseFeature } = require('../base/BaseFeature')
-const { isStream } = require('../../utility/MediaUtility')
-const { cancelBody, idempotent, resendBody } = require('../../utility/TransferUtility')
+const { isStream, retryAfterMs } = require('../../utility/MediaUtility')
+const { cancelBody, idempotent, resendBody, transferOf } = require('../../utility/TransferUtility')
 
 
 // The SDK's own refusals: another attempt would be refused the same way.
-const REFUSED = ['binary_redirect_refused', 'binary_source_refused', 'binary_source_spent',
-  'fetch_getonly_block', 'fetch_mode_block', 'fetch_test_block', 'fetch_tls',
+const REFUSED = ['binary_link_refused', 'binary_redirect_refused', 'binary_source_refused',
+  'binary_source_spent', 'fetch_getonly_block', 'fetch_mode_block', 'fetch_test_block', 'fetch_tls',
   'hmac_body', 'hmac_credential', 'hmac_secret', 'request_aborted']
 
 
@@ -91,9 +91,12 @@ class RetryFeature extends BaseFeature {
       }
 
       // A stream body is sent again only from its reopen, and only where the
-      // method may be repeated; nothing buffers it to make it so.
+      // method may be repeated; nothing buffers it to make it so. A file sent
+      // to a link by a POST or a PATCH could be there twice.
       const streamed = isStream(fetchdef?.body)
-      if (streamed && !idempotent(ctx, fetchdef)) {
+      const posted = 'link' === transferOf(ctx, fetchdef)?.via &&
+        ['PATCH', 'POST'].includes(String(fetchdef.method).toUpperCase())
+      if (posted || (streamed && !idempotent(ctx, fetchdef))) {
         if (threw) {
           throw res
         }
@@ -204,29 +207,6 @@ class RetryFeature extends BaseFeature {
       retries.shift()
     }
   }
-}
-
-
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-
-const IMF_FIXDATE =
-  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) ([A-Z][a-z]{2}) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/
-
-
-// RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else null.
-function retryAfterMs(value, now) {
-  const s = value.replace(/^[ \t]+|[ \t]+$/g, '')
-  if (/^[0-9]+$/.test(s)) {
-    return Number(s) * 1000
-  }
-  const m = IMF_FIXDATE.exec(s)
-  const month = null == m ? -1 : MONTHS.indexOf(m[2])
-  if (null == m || month < 0 || +m[1] < 1 || 31 < +m[1] ||
-    23 < +m[4] || 59 < +m[5] || 60 < +m[6]) {
-    return null
-  }
-  const at = Date.UTC(+m[3], month, +m[1], +m[4], +m[5], +m[6])
-  return Math.max(0, at - now)
 }
 
 

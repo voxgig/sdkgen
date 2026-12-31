@@ -3,8 +3,8 @@ import type { Context, FeatureOptions } from '../../types'
 import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
-import { opAction, opFileKey, opKeys } from '../../utility/OpKeyUtility'
-import { apiOrigin, bareOf, originOf } from '../../utility/OriginUtility'
+import { opFiled, opFileKey, opKeys } from '../../utility/OpKeyUtility'
+import { apiOrigin, bareOf, linkOf, originOf } from '../../utility/OriginUtility'
 
 
 class CostFeature extends BaseFeature {
@@ -198,8 +198,7 @@ class CostFeature extends BaseFeature {
     return {
       key: opFileKey(ctx),
       entity: (ctx.op && ctx.op.entity) || '_',
-      op: (ctx.op && ctx.op.name) || '_',
-      action: opAction(ctx),
+      ...opFiled(ctx),
     }
   }
 
@@ -266,7 +265,8 @@ class CostFeature extends BaseFeature {
   _price(this: any, ctx: any, res: any, url?: string): any {
     const header = this._options.header
     const answered = 'string' === typeof res?.url && '' !== res.url ? res.url : url
-    const foreign = null != answered && '' !== originOf(answered) && !apiOrigin(ctx, answered)
+    const foreign = null != answered && '' !== originOf(answered) &&
+      !apiOrigin(ctx, answered, linkOf(ctx))
     if ('string' === typeof header && '' !== header && !foreign) {
       const v = this._header(res, header)
       if (null != v) {

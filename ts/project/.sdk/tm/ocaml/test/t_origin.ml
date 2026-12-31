@@ -144,7 +144,10 @@ let () = test "origin.a_servers_variable_without_a_value_is_missing" (fun () ->
 let () = test "origin.a_relative_server_is_read_against_the_base" (fun () ->
     let ctx = reaching (base_url ^ "/v2/") in
     reached ctx (server_at "/upload") (base_url ^ "/upload") [];
-    reached ctx (server_at "upload") (base_url ^ "/v2/upload") [])
+    reached ctx (server_at "upload") (base_url ^ "/v2/upload") [];
+    let next = "/open?next=https://files.example.test/a" in
+    reached ctx (server_at next) (base_url ^ next) [];
+    reached (reaching (base_url ^ "/v2")) (server_at "?version=2") (base_url ^ "/v2?version=2") [])
 
 let () = test "origin.a_variable_that_opens_the_url_stands_for_its_origin" (fun () ->
     let files = "https://files.example.test/files" in
@@ -460,6 +463,13 @@ let () = test "origin.a_redirect_elsewhere_drops_the_credential" (fun () ->
           ["authorization"; "x-api-key"; "cookie"];
         check_str (path ^ ": the option's header") (header sent "x-opt") opt)
       [("/up-other", declaring ()); ("/up", empty_map ()); ("/up", Noval)])
+
+let () = test "origin.a_relative_redirect_is_read_against_the_url_that_answered" (fun () ->
+    List.iter (fun (path, landed) ->
+        let world = new_world () in
+        check_int path (status (get (filed (stack world)) (api ^ path))) 200;
+        check_str path (lines (arrived world Api) line) ("GET " ^ api ^ path ^ "\nGET " ^ api ^ landed))
+      [("/files/again", "/files/again?token=1"); ("/files/next", "/ok?next=https://files.example.test/a")])
 
 let () = test "origin.a_hop_between_two_of_the_apis_origins_is_signed_again" (fun () ->
     if not (lacking ["hmac"]) then begin

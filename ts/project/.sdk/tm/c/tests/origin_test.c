@@ -198,6 +198,42 @@ static void a_direct_calls_url_is_the_apis_without_a_base(void) {
   }
 }
 
+// --- the origins that the client's own tls trust judges ------------------------
+
+static void the_tls_trust_holds_there_and_where_a_request_that_is_not_bare_began(void) {
+  const char* files = "https://files.example.test/f";
+  const char* moved = "https://eu.example.test/x";
+  voxgig_value* plain = v_map();
+  voxgig_value* bare = v_map();
+  mark_bare(files, bare);
+  Context* own = reaching(BASE, NULL, NULL);
+  Context* declared = reaching(BASE, NULL,
+    servers_of(clist(1, server_at("https://files.example.test"))));
+  const struct {
+    Context* ctx;
+    const char* url;
+    const char* first;
+    voxgig_value* def;
+    bool held;
+  } rows[] = {
+    { own, BASE "/x", BASE "/x", plain, true },
+    { own, files, BASE "/x", plain, false },
+    { own, "http://api.example.test/x", BASE "/x", plain, false },
+    // A chain that comes back, and a server that the operation declares.
+    { own, BASE "/x", files, plain, true },
+    { declared, files, BASE "/x", plain, true },
+    // A request that a feature sent elsewhere, credentials and all.
+    { own, moved, moved, plain, true },
+    { own, files, moved, plain, false },
+    { own, files, files, bare, false },
+    { own, BASE "/x", files, bare, true },
+  };
+  for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+    CHECK(rows[i].held == trust_holds(rows[i].ctx, rows[i].url, rows[i].first, rows[i].def),
+      textf("row %d: %s after %s", (int)i, rows[i].url, rows[i].first));
+  }
+}
+
 // --- a declared server as the client reaches it --------------------------------
 
 // Its URL, and the one variable it is missing, NULL for none.
@@ -233,6 +269,8 @@ static void a_relative_server_is_read_against_the_base(void) {
   Context* ctx = reaching(BASE "/v2/", NULL, NULL);
   reached(ctx, server_at("/upload"), BASE "/upload", NULL);
   reached(ctx, server_at("upload"), BASE "/v2/upload", NULL);
+  reached(ctx, server_at("/open?next=https://files.example.test/a"), BASE "/open?next=https://files.example.test/a", NULL);
+  reached(reaching(BASE "/v2", NULL, NULL), server_at("?version=2"), BASE "/v2?version=2", NULL);
 }
 
 static void a_variable_that_opens_the_url_stands_for_its_origin(void) {
@@ -904,11 +942,13 @@ static void redirecting_to(const char* url) {
   snprintf(WORLD->moved, sizeof(WORLD->moved), "%s", url);
 }
 
-// Whether the API's one arrival has a body: a redirect to another origin
-// carries none, and so ends there.
-static bool ends_with_its_body(voxgig_value* first) {
-  if ('\0' == field(first, "body")[0]) return false;
-  CHECK_INT_EQ(sized(arrivals("other")), 0, "a redirect of a request with a body");
+// Whether a redirect of this request to another origin ends at the API: only a
+// GET or a HEAD follows one, without a body.
+static bool stays(voxgig_value* first) {
+  const char* method = field(first, "method");
+  const bool followed = same_text(method, "GET") || same_text(method, "HEAD");
+  if (followed && '\0' == field(first, "body")[0]) return false;
+  CHECK_INT_EQ(sized(arrivals("other")), 0, "a redirect that is not followed");
   return true;
 }
 
@@ -923,7 +963,7 @@ static void a_clients_redirect_to_a_declared_server_keeps_its_credential(void) {
   redirecting_to(LANDED);
   loaded(given.options, name, clist(1, server_at(DECLARED)));
   voxgig_value* first = only("the request", arrivals("api"));
-  if (ends_with_its_body(first)) return;
+  if (stays(first)) return;
   if (!header_holds(first, BEARER)) {
     skipped("this SDK places its credential outside the headers, where a redirect's Location replaces it");
     return;
@@ -1089,7 +1129,7 @@ static void a_clients_redirect_elsewhere_drops_its_credential(void) {
     world_fresh();
     redirecting_to(declares ? textf("%s/landed", OTHERHOST) : LANDED);
     loaded(based().options, name, declares ? clist(1, server_at(DECLARED)) : NULL);
-    if (ends_with_its_body(only("the request", arrivals("api")))) continue;
+    if (stays(only("the request", arrivals("api")))) continue;
     voxgig_value* sent = only(WORLD->moved, arrivals("other"));
     for (int i = 0; i < 2; i++) CHECK_STR_EQ(header(sent, names[i]), "", names[i]);
     CHECK(!holds(sent, BEARER), WORLD->moved);
@@ -1129,6 +1169,7 @@ int main(void) {
   RUN(a_links_own_is_the_apis_for_that_link_alone);
   RUN(a_client_without_a_base_has_none);
   RUN(a_direct_calls_url_is_the_apis_without_a_base);
+  RUN(the_tls_trust_holds_there_and_where_a_request_that_is_not_bare_began);
   RUN(a_server_takes_the_callers_variables_by_name);
   RUN(a_servers_variable_without_a_value_is_missing);
   RUN(a_relative_server_is_read_against_the_base);

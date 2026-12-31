@@ -47,10 +47,6 @@ public:
     SpecPtr spec = ctx->spec;
     if (!spec) return;
 
-    std::string pageParam = fopt::foptStr(options, "pageParam", "page");
-    std::string limitParam = fopt::foptStr(options, "limitParam", "limit");
-    std::string cursorParam = fopt::foptStr(options, "cursorParam", "cursor");
-
     // A per-call cursor/page from ctrl takes priority (auto-iteration).
     Value paging = ctx->ctrl ? ctx->ctrl->paging : Value::undef();
     if (!paging.is_map()) paging = vmap();
@@ -71,23 +67,23 @@ public:
     }
 
     if ("cursor" == part) {
-      map_put(place(ctx, cursorParam), cursorParam, getp(paging, "cursor"));
+      const std::string name = param(ctx->point, part);
+      map_put(place(ctx, name), name, getp(paging, "cursor"));
     } else if ("next" == part) {
       ctx->out.extra["paging"] = vmap({ { "origin", Value(util::originOf(spec->base)) } });
       follow(spec, next.as_string());
     } else {
       // A record written back by preResult holds the page just fetched as
       // "page" and the one to fetch as "nextPage", so nextPage wins.
+      const std::string pageParam = param(ctx->point, "nextPage");
       Value page = getp(paging, "nextPage");
       if (is_nullish(page)) page = getp(paging, "page");
-      if (is_nullish(page) && !byCursor(ctx->point, cursorParam, pageParam)) {
-        page = Value(fopt::foptInt(options, "startPage", 1));
-      }
+      if (is_nullish(page)) page = first(ctx->point);
       fill(ctx, pageParam, page);
     }
 
     if (!is_nullish(getp(options, "limit"))) {
-      fill(ctx, limitParam, Value(fopt::foptInt(options, "limit", 0)));
+      fill(ctx, param(ctx->point, "limit"), Value(fopt::foptInt(options, "limit", 0)));
     }
   }
 
@@ -312,32 +308,23 @@ private:
     }
   }
 
-  // The model records connection/cursor/more as dot paths; Struct::getpath
-  // takes pre-split segments.
-  static std::vector<std::string> splitDots(const std::string& path) {
-    std::vector<std::string> out;
-    size_t start = 0;
-    while (true) {
-      size_t dot = path.find('.', start);
-      if (std::string::npos == dot) {
-        out.push_back(path.substr(start));
-        break;
-      }
-      out.push_back(path.substr(start, dot - start));
-      start = dot + 1;
-    }
-    return out;
-  }
-
   // Where the model says a list on this point puts the parts of a page.
   static Value form(const Value& point) {
     return Struct::getpath(point, {"transform", "page"});
   }
 
-  // What a value holds at a path, which the model writes between backticks.
+  // What a value holds at a path, which the model writes between backticks. The
+  // last name can hold dots, as `@odata.nextLink` does.
   static Value at(const Value& val, const Value& path) {
-    if (as_str(path).empty()) return Value::undef();
-    return Struct::getpath(val, splitDots(replace_all(path.as_string(), "`", "")));
+    Value held = val;
+    std::string rest = replace_all(as_str(path), "`", "");
+    size_t dot = rest.find('.');
+    while (std::string::npos != dot && is_nullish(getp(held, rest))) {
+      held = getp(held, rest.substr(0, dot));
+      rest = rest.substr(dot + 1);
+      dot = rest.find('.');
+    }
+    return getp(held, rest);
   }
 
   static bool graphql(const Value& point) { return "graphql" == as_str(getp(point, "kind")); }
@@ -402,11 +389,27 @@ private:
       declares(point, param(point, "nextPage")) && !declares(point, param(point, "cursor"));
   }
 
-  // The name a cursor or a page number travels under.
+  // What a route calls a part: an option's name for it, else the model's.
   std::string param(const Value& point, const std::string& part) const {
-    if ("nextPage" == part) return fopt::foptStr(options, "pageParam", "page");
-    return graphql(point) ? fopt::foptStr(options, "afterVar", "after")
-                          : fopt::foptStr(options, "cursorParam", "cursor");
+    if ("cursor" == part && graphql(point)) return fopt::foptStr(options, "afterVar", "after");
+    const std::string kind = "nextPage" == part ? "page" : part;
+    const std::string named = fopt::foptStr(getp(form(point), "param"), kind, kind);
+    return fopt::foptStr(options, kind + "Param", named);
+  }
+
+  int start(const Value& point) const {
+    return fopt::foptInt(options, "startPage", fopt::foptInt(form(point), "start", 1));
+  }
+
+  // The number that asks for the first page, where the route declares one or an
+  // option does. Else none, as a server may refuse what it does not declare.
+  Value first(const Value& point) const {
+    const bool cursor =
+      !is_nullish(getp(form(point), "cursor")) || declares(point, param(point, "cursor"));
+    const bool given =
+      !is_nullish(getp(options, "pageParam")) || !is_nullish(getp(options, "startPage"));
+    const bool asks = declares(point, param(point, "nextPage")) || (given && !cursor);
+    return asks ? Value(start(point)) : Value::undef();
   }
 
   // The parts a route can be asked with, best first. A link holds its own
@@ -490,7 +493,7 @@ private:
       }
       return found;
     };
-    const long long asked = after - fopt::foptInt(options, "startPage", 1);
+    const long long asked = after - start(ctx->point);
     const long long pages = count("pages", pagesNames());
     if (0 <= pages) return asked < pages;
     const long long size = count("size", sizeNames());
@@ -503,23 +506,24 @@ private:
     if (!ctx->spec || ctx->spec->url.empty()) return false;
     const std::string held = home(ctx);
     const std::string origin = held.empty() ? util::originOf(ctx->spec->url) : held;
-    return own(ctx->spec, ctx->spec->url, origin) == own(ctx->spec, link, origin);
+    return own(ctx, ctx->spec->url, origin) == own(ctx, link, origin);
   }
 
   // A URL's path, its query in order, without the credential and with the page
   // size a followed link is given, and its origin.
-  std::vector<std::string> own(const SpecPtr& spec, const std::string& text,
+  std::vector<std::string> own(const CtxPtr& ctx, const std::string& text,
                                const std::string& unnamed) const {
     auto [path, query] = split(text);
-    const std::string limitParam = fopt::foptStr(options, "limitParam", "limit");
+    const std::string limitParam = param(ctx->point, "limit");
     const bool sized = std::any_of(query.begin(), query.end(),
       [&](const std::pair<std::string, std::string>& pair) { return limitParam == pair.first; });
     if (!sized && !is_nullish(getp(options, "limit"))) {
       query.emplace_back(limitParam, std::to_string(fopt::foptInt(options, "limit", 0)));
     }
+    const auto& auth = ctx->spec->authquery;
     std::vector<std::string> out;
     for (const auto& pair : query) {
-      if (std::count(spec->authquery.begin(), spec->authquery.end(), pair.first)) continue;
+      if (std::count(auth.begin(), auth.end(), pair.first)) continue;
       out.push_back(pair.first + "=" + pair.second);
     }
     std::sort(out.begin(), out.end());
@@ -565,14 +569,6 @@ private:
       }
     }
     return false;
-  }
-
-  // A route that takes or answers a cursor and declares no page number starts
-  // without one, since its server may refuse a parameter it does not declare.
-  static bool byCursor(const Value& point, const std::string& cursorParam,
-                       const std::string& pageParam) {
-    return !declares(point, pageParam) &&
-           (!is_nullish(getp(form(point), "cursor")) || declares(point, cursorParam));
   }
 
   static const std::regex& originRe() {
@@ -712,11 +708,17 @@ private:
   }
 
   // The request goes to the link's path and query, on its base's origin unless
-  // the link names another of the API's.
+  // the link names another of the API's. A name that the link repeats holds a
+  // list.
   static void follow(SpecPtr spec, const std::string& next) {
     const auto [path, pairs] = split(next);
     Value query = vmap();
-    for (const auto& pair : pairs) map_put(query, pair.first, Value(pair.second));
+    for (const auto& pair : pairs) {
+      const Value held = getp(query, pair.first);
+      const Value text(pair.second);
+      if (held.is_list()) held.as_list()->push_back(text);
+      else map_put(query, pair.first, is_nullish(held) ? text : vlist({held, text}));
+    }
     for (const auto& key : spec->authquery) map_put(query, key, getp(spec->query, key));
 
     const std::string other = util::originOf(next);

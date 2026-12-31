@@ -1,6 +1,7 @@
 import {
   Content,
   File,
+  cleanSkips,
   cmp,
   configDefinition,
   each,
@@ -54,7 +55,8 @@ const TestClean = cmp(function TestClean(props: any) {
       }
     })
 
-  File({ name: 'clean_test.cpp' }, () => Content(render(ProjectName, auth, candidates)))
+  File({ name: 'clean_test.cpp' }, () =>
+    Content(render(ProjectName, auth, candidates, cleanSkips(model))))
 })
 
 
@@ -102,6 +104,7 @@ function render(
   ProjectName: string,
   auth: { suppressed: boolean, where: string, name: string, basic: boolean },
   candidates: Candidate[],
+  skips: { body: string, raw: string[], answer: string },
 ): string {
   return `// Generated canary sweep: no credential and no body of bytes leaves this
 // SDK in any form. Mirrors test/clean.test.ts in the ts reference. Do not
@@ -591,14 +594,30 @@ ${candidates.map((c) => candidate(ProjectName, c)).join('\n')}
 }
 
 
+// The operation a candidate names, and the points it has in the client's config.
+static std::pair<std::string, Value> opPoints(${ProjectName}SDK& sdk, const Candidate& cand) {
+  size_t dot = cand.name.find('.');
+  if (std::string::npos == dot) return {"", Value::undef()};
+  std::string op = cand.name.substr(dot + 1);
+  Value entities = getp(sdk.getRootCtx()->config, "entity");
+  return {op, getp(getp(getp(getp(entities, cand.name.substr(0, dot)), "op"), op), "points")};
+}
+
+
+// Generated: the operations that answer a plain call with text or bytes.
+static const std::vector<std::string> RAW_ANSWERS = {${skips.raw.map(cppstr).join(', ')}};
+
+
 // The first operation that completes against a plain 200: with no
 // arguments, else with every path parameter its points declare filled in.
-static Target usableOp(const std::vector<Candidate>& cands) {
+// With data asked for, the first whose answer the SDK reads.
+static Target usableOp(const std::vector<Candidate>& cands, bool data = false) {
   vs::Injector fetch = [](vs::Injection&, const Value&, const std::string&, const Value&) -> Value {
     return response(200, vmap({{"id", Value("i1")}}), Value::undef());
   };
   auto plain = construct(canaried(false, vmap({{"system", vmap({{"fetch", Value(fetch)}})}})));
   for (size_t i = 0; i < cands.size(); i++) {
+    if (data && 0 < std::count(RAW_ANSWERS.begin(), RAW_ANSWERS.end(), cands[i].name)) continue;
     Value filled = vmap();
     for (const auto& p : cands[i].params) map_put(filled, p, Value("p1"));
     for (const Value& match : {vmap(), filled}) {
@@ -619,8 +638,16 @@ static Target usableOp(const std::vector<Candidate>& cands) {
 static const char* NOTHING_TO_SWEEP =
   "SKIP: no operation of this SDK completes against a plain 200; nothing to sweep";
 
-static const char* NO_BINARY_BODY =
-  "SKIP: no operation of this SDK sends a binary body; nothing to sweep";
+// Generated: why no body of bytes is swept, "" where a write sends one, and why
+// no answer is.
+static const std::string NO_BODY = ${cppstr(skips.body)};
+static const std::string NO_ANSWER = ${cppstr(skips.answer)};
+
+// Skips a sweep of a body of bytes, where no write sends one.
+static void skipBody() {
+  ASSERT_TRUE(!NO_BODY.empty(), "a write of this SDK sends a binary body, and no accessor reaches it");
+  std::cout << "SKIP: " << NO_BODY << std::endl;
+}
 
 static const char* NO_LINK =
   "SKIP: no answer of this SDK hands out a link to a file; nothing to sweep";
@@ -655,17 +682,13 @@ static Value callMatch(const Value& point) {
 // The first operation with a point that is wanted, with every path parameter
 // of that point filled in, and that point.
 static PointTarget pointOp(const std::vector<Candidate>& cands,
-                           const std::function<bool(const Value&)>& wanted) {
+                           const std::function<bool(const Value&, const std::string&)>& wanted) {
   auto plain = construct(canaried(false));
-  Value entities = getp(plain->getRootCtx()->config, "entity");
   for (size_t i = 0; i < cands.size(); i++) {
-    size_t dot = cands[i].name.find('.');
-    if (std::string::npos == dot) continue;
-    Value ops = getp(getp(entities, cands[i].name.substr(0, dot)), "op");
-    Value points = getp(getp(ops, cands[i].name.substr(dot + 1)), "points");
-    if (!points.is_list()) continue;
-    for (const Value& point : *points.as_list()) {
-      if (!wanted(point)) continue;
+    std::pair<std::string, Value> found = opPoints(*plain, cands[i]);
+    if (!found.second.is_list()) continue;
+    for (const Value& point : *found.second.as_list()) {
+      if (!wanted(point, found.first)) continue;
       Value match = callMatch(point);
       Value action = getp(getp(point, "select"), "$action");
       if (!is_nullish(action)) map_put(match, "$action", action);
@@ -675,17 +698,18 @@ static PointTarget pointOp(const std::vector<Candidate>& cands,
   return {{-1, Value::undef()}, Value::undef()};
 }
 
-// One that sends a raw body the model marks binary.
+// The first write that sends a raw body the model marks binary.
 static PointTarget binaryOp(const std::vector<Candidate>& cands) {
-  return pointOp(cands, [](const Value& point) {
+  return pointOp(cands, [](const Value& point, const std::string& op) {
     Value body = getp(point, "body");
-    return getp(body, "kind") == Value("raw") && is_true(getp(body, "binary"));
+    return ("create" == op || "patch" == op || "update" == op) &&
+      getp(body, "kind") == Value("raw") && is_true(getp(body, "binary"));
   });
 }
 
 // One whose answer hands out a link to a file.
 static PointTarget linkOp(const std::vector<Candidate>& cands) {
-  return pointOp(cands, [](const Value& point) { return getp(point, "links").is_list(); });
+  return pointOp(cands, [](const Value& point, const std::string&) { return getp(point, "links").is_list(); });
 }
 
 
@@ -950,11 +974,11 @@ static void the_sweep_can_see_a_leak() {
 
   if (!AUTH_SUPPRESSED && !signing()) {
     std::string text = vs::jsonify(err->spec, 0);
-    std::vector<std::pair<std::string, std::string>> carried = records();
-    ASSERT_TRUE(std::string::npos != text.find(CANARY_APIKEY) ||
-                std::any_of(carried.begin(), carried.end(),
-                            [&](const auto& record) { return std::string::npos != text.find(record.second); }) ||
-                std::string::npos != text.find(util::cleanBase64(CANARY_APIKEY + ":" + CANARY_SECRET)),
+    // Of two schemes that share a name, only the later one's value goes out.
+    std::vector<std::string> given = {CANARY_APIKEY, CANARY_SECRET, util::cleanBase64(CANARY_APIKEY + ":" + CANARY_SECRET)};
+    for (const auto& record : records()) given.push_back(record.second);
+    ASSERT_TRUE(std::any_of(given.begin(), given.end(),
+                            [&](const std::string& value) { return std::string::npos != text.find(value); }),
                 "the raw spec should carry the credential when clean is off");
   }
 
@@ -1063,7 +1087,7 @@ static void no_body_of_bytes_leaves_the_sdk() {
   std::vector<Candidate> cands = candidates();
   PointTarget binary = binaryOp(cands);
   if (0 > binary.target.index) {
-    std::cout << NO_BINARY_BODY << std::endl;
+    skipBody();
     return;
   }
   const Candidate& cand = cands[binary.target.index];
@@ -1136,7 +1160,7 @@ static void the_sweep_can_see_a_body() {
   std::vector<Candidate> cands = candidates();
   PointTarget binary = binaryOp(cands);
   if (0 > binary.target.index) {
-    std::cout << NO_BINARY_BODY << std::endl;
+    skipBody();
     return;
   }
 
@@ -1156,9 +1180,9 @@ static void the_sweep_can_see_a_body() {
 
 static void no_response_of_bytes_leaves_the_sdk() {
   std::vector<Candidate> cands = candidates();
-  Target target = usableOp(cands);
+  Target target = usableOp(cands, true);
   if (0 > target.index) {
-    std::cout << NOTHING_TO_SWEEP << std::endl;
+    std::cout << "SKIP: " << NO_ANSWER << std::endl;
     return;
   }
   const Candidate& cand = cands[target.index];
@@ -1208,9 +1232,9 @@ static void no_response_of_bytes_leaves_the_sdk() {
 
 static void the_sweep_can_see_a_response() {
   std::vector<Candidate> cands = candidates();
-  Target target = usableOp(cands);
+  Target target = usableOp(cands, true);
   if (0 > target.index) {
-    std::cout << NOTHING_TO_SWEEP << std::endl;
+    std::cout << "SKIP: " << NO_ANSWER << std::endl;
     return;
   }
 
@@ -1278,9 +1302,9 @@ static std::vector<std::string> fieldLeaks(const std::string& text) { return con
 
 static void no_field_of_an_answer_leaves_the_sdk() {
   std::vector<Candidate> cands = candidates();
-  Target target = usableOp(cands);
+  Target target = usableOp(cands, true);
   if (0 > target.index) {
-    std::cout << NOTHING_TO_SWEEP << std::endl;
+    std::cout << "SKIP: " << NO_ANSWER << std::endl;
     return;
   }
 
@@ -1321,9 +1345,9 @@ static void no_field_of_an_answer_leaves_the_sdk() {
 
 static void the_sweep_can_see_a_field() {
   std::vector<Candidate> cands = candidates();
-  Target target = usableOp(cands);
+  Target target = usableOp(cands, true);
   if (0 > target.index) {
-    std::cout << NOTHING_TO_SWEEP << std::endl;
+    std::cout << "SKIP: " << NO_ANSWER << std::endl;
     return;
   }
 

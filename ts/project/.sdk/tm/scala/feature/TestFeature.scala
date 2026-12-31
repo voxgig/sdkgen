@@ -105,6 +105,22 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
     out
   }
 
+  // Merges what a call gives into a stored record. A list takes the stored one's
+  // place, where struct's merge joins the two item by item.
+  private def takeOver(held: Object, made: Object): Object = {
+    clearLists(held, made)
+    Struct.merge(Struct.jt(held, made))
+  }
+
+  private def clearLists(held: Object, made: Object): Unit =
+    made.asInstanceOf[JMap[String, Object]].forEach { (key, value) =>
+      (value, Struct.getprop(held, key, null)) match {
+        case (_: JList[_], _: JList[_]) => Struct.setprop(held, key, new java.util.ArrayList[Object]())
+        case (_: JMap[_, _], old: JMap[_, _]) => clearLists(old, value)
+        case _ =>
+      }
+    }
+
   // The key a list's response transform
   // ["`$EACH`", "body", {"`$MERGE`": "`.<key>`"}] reads each item's record under.
   private def itemEnvelopeKey(restf: Object): String = restf match {
@@ -208,7 +224,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
       // update miss: 404, never another record
       if (ent == null) return respond(ctx, 404, null, extra("statusText", "Not found"))
       if ("parts" == slotkind && body == null) return null
-      ent match { case _: JMap[_, _] if ctx.reqdata != null => Struct.merge(Struct.jt(ent, record(ctx))); case _ => }
+      ent match { case _: JMap[_, _] if ctx.reqdata != null => takeOver(ent, record(ctx)); case _ => }
       Struct.delprop(ent, "$KEY")
       val out = Struct.clone(ent)
       if ("parts" == slotkind) partsAnswer(ctx, op.entity, Struct.getprop(ent, "id"), fetchdef, respond(ctx, 200, out, null), body)
@@ -238,7 +254,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
       val stored = if (TestFeature.named(ctx.point)) Struct.getprop(entmap, id, null) else null
       val made = Struct.clone(record(ctx))
       val ent = stored match {
-        case held: JMap[_, _] => Struct.merge(Struct.jt(held, made))
+        case held: JMap[_, _] if made != null => takeOver(held, made)
         case _ => made
       }
       ent match {

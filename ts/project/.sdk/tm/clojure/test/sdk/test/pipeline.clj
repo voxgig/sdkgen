@@ -345,7 +345,7 @@
      ["inside its gzip data" "Content-Encoding: gzip" (half gzip) false]
      ["inside its deflate data" "Content-Encoding: deflate" (half deflate) false]]))
 
-(defn- text-checks [chk]
+(defn- ending-checks [chk]
   (chk "an-answer-that-breaks-off-is-an-error"
        (fn [] (let [title (apply str (repeat 100 "one "))
                     lines (apply str (repeat 40 "data: one\n\n"))
@@ -713,12 +713,12 @@
 
 ;; What a form or a multipart body of one field is sent as, or the error's code
 ;; and message. The definition declares the field named file binary.
-(defn- form-of [kind name val]
+(defn- form-of [kind name val & [style]]
   (let [ctx (make-ctx (plain "http://h") "create")]
     (core/oset! ctx :op (core/make-operation (vs/jm "name" "create" "input" "data")))
     (core/oset! ctx :point (vs/jm "transform" (vs/jm "req" "`reqdata`")
-                                  "body" (vs/jm "kind" kind "fields" (vs/jt (vs/jm "name" "file" "binary" true)
-                                                                            (vs/jm "name" "v")))))
+                                  "body" (vs/jm "kind" kind "fields" (vs/jt (vs/jm "name" name "style" style
+                                                                                   "binary" (= "file" name))))))
     (core/oset! ctx :reqdata (vs/jm name (values/plain val)))
     (core/oset! ctx :spec (spec-of))
     (let [body ((core/uget ctx :prepare-body) ctx)]
@@ -727,6 +727,18 @@
             :else body))))
 
 (defn- has-codec? [kind] (fn? (get (core/uget (make-ctx (plain "http://h") "create") :codec) kind)))
+
+;; The text that sends the pairs of a row, as a query, as a form, or as the
+;; multipart body that parts them where the sent one does.
+(defn- pairs-text [kind pairs & [sent]]
+  (if (= "multipart" kind)
+    (let [edge (clojure.string/replace (first (clojure.string/split sent #"\r\n" 2)) #"--$" "")]
+      (str (apply str (for [pair (re-seq #"[^&]+" pairs)
+                            :let [[name text] (clojure.string/split pair #"=" 2)]]
+                        (str edge "\r\nContent-Disposition: form-data; name=\"" name "\"\r\n\r\n" text "\r\n")))
+           edge "--\r\n"))
+    (let [text (clojure.string/replace pairs #"[^=&]+" (fn [part] (vs/escurl part)))]
+      (if (= "form" kind) (clojure.string/replace text "%20" "+") text))))
 
 (defn- text-checks [chk]
   (chk "passed-a-list-or-a-map-inside-another-goes-out-as-its-json-text"
@@ -760,12 +772,41 @@
   (chk "passed-under-deep-object-a-list-of-plain-values-in-a-map-is-its-items"
        (fn []
          (doseq [[val want] [[(int-array [500 1000]) "500,1000"] [["Brand" "a, b"] "Brand,a, b"] [[1 nil true] "1,true"]
-                             [[(->Key "r 2") day] "r 2,2026-01-02T03:04:05Z"] [{:b 1} "{\"b\":1}"]
-                             [[5 {:b 1}] "[5,{\"b\":1}]"] [[[1] 2] "[[1],2]"] [nil ""]]]
+                             [[(->Key "r 2") day] "r 2,2026-01-02T03:04:05Z"] [nil ""]]]
            (t/is-eq (query-of {:a val :z 1} "deepObject" nil) (str "q%5Ba%5D=" (vs/escurl want) "&q%5Bz%5D=1") want))
          (doseq [none [[] [nil]]]
            (t/is-eq (query-of {:a none :z 1} "deepObject" nil) "q%5Bz%5D=1" "no item"))
          (t/is-eq (query-of {:a [1 (Object.)]} "deepObject" nil) (no-text "q.a.1" "java.lang.Object") "no text")))
+  (chk "passed-under-deep-object-a-list-or-a-map-goes-out-in-brackets"
+       (fn []
+         (let [kinds (filter has-codec? ["form" "multipart"])
+               source (binary/bytes (byte-array [1]))]
+           ;; A value, the pairs that a form and a multipart body send for it, and a query's where they differ.
+           (doseq [[val sent asked]
+                   [["x y" "q=x y"] [{:b 1 "c d" "x y"} "q[b]=1&q[c d]=x y"]
+                    [{:b {:d {:e true} :c 2}} "q[b][d][e]=true&q[b][c]=2"]
+                    [["x y" 2 false] "q[]=x y&q[]=2&q[]=false"] [(int-array [1 2]) "q[]=1&q[]=2"]
+                    [[{:b "p" :c 2} {:b "r"}] "q[0][b]=p&q[0][c]=2&q[1][b]=r"]
+                    [[1 {:b 2} "c"] "q[0]=1&q[1][b]=2&q[2]=c"] [[[1 2] [3]] "q[0][]=1&q[0][]=2&q[1][]=3"]
+                    [{:b [1 "x y"]} "q[b][]=1&q[b][]=x y" "q[b]=1,x y"] [{:b {:c [1 2]}} "q[b][c][]=1&q[b][c][]=2"]
+                    [{:b [{:c 1 :d [2 3]} 4]} "q[b][0][c]=1&q[b][0][d][]=2&q[b][0][d][]=3&q[b][1]=4"]
+                    [{:b [[1] 2]} "q[b][0][]=1&q[b][1]=2"] [[nil 1] "q[]=1"] [[nil {:b 1 :c nil}] "q[1][b]=1"]
+                    [{:b nil :c {:d nil} :e [nil]} "" "q[b]="] [{} ""] [[] ""] [{:b {} :c [] :d [{}]} ""]
+                    [{:b "" :c [""]} "q[b]=&q[c][]=" "q[b]=&q[c]="]
+                    [{:b day :c [{:d 9007199254740993}]} "q[b]=2026-01-02T03:04:05Z&q[c][0][d]=9007199254740993"]]]
+             (doseq [explode [nil false]]
+               (t/is-eq (or (query-of val "deepObject" explode) "") (pairs-text "query" (or asked sent)) (str val)))
+             (doseq [kind kinds :let [said (form-of kind "q" val "deepObject")]]
+               (t/is-eq said (pairs-text kind sent said) (str kind " " val))))
+           (t/is-eq (query-of {:b (->Key "5") :c [(->Key "6") {:d (->Key "7")}]} "deepObject" nil)
+                    (pairs-text "query" "q[b]=5&q[c][0]=6&q[c][1][d]=7") "a text of its own")
+           (t/is-eq (query-of {:a [{:b (Object.)}]} "deepObject" nil) (no-text "q.a.0.b" "java.lang.Object") "no text")
+           (doseq [kind kinds
+                   [name val at found] [["q" [{:b (Object.)}] "q.0.b" "java.lang.Object"]
+                                        ["file" {:b source} "file.b" (.getTypeName (class source))]]]
+             (t/is-eq (form-of kind name val "deepObject")
+                      (str "request_body_encode request body: the value of \"" at "\" has no JSON form (" found ")")
+                      (str kind " " at))))))
   (chk "passed-a-raw-request-refuses-a-value-without-a-text"
        (fn []
          (let [sent (atom [])
@@ -1776,7 +1817,7 @@
                     (t/is-eq (vs/getprop (core/oget (core/oget ctx :result) :body) "id") "e1"
                              "the record of the error"))))
       (event-checks chk)
-      (text-checks chk)
+      (ending-checks chk)
       (path-checks chk)
       (passed-checks chk)
       (text-checks chk)

@@ -176,17 +176,13 @@ let publish (ctxmap : value) (c : ctx) =
    | None -> ());
   ()
 
-(* Where this SDK's prepare_auth puts the credential, probed once over empty
+(* Where a client of these options puts the credential, probed once over empty
  * headers and query. `ac_pair` is the `<scheme>=` lead-in of a cookie
- * credential, which rides the header bag under "cookie". A `scheme` given is
- * the one the section's own client was pinned to. *)
+ * credential, which rides the header bag under "cookie". *)
 type auth_cred = { ac_query : bool; ac_name : string; ac_pair : string }
 
-let auth_credential (scheme : value) : auth_cred option =
-  let auth = jo [("prefix", Str "")] in
-  if not (is_noval scheme) then setp auth "scheme" scheme;
-  let cl = Sdk_client.test_with Noval
-      (Testutil.at_path (Testutil.bound ~key:"PROBE" (jo [("auth", auth)]))) in
+let auth_credential (opts : value) : auth_cred option =
+  let cl = Sdk_client.test_with Noval (Testutil.at_path (Testutil.bound ~key:"PROBE" opts)) in
   let c = ctx_from cl (jo []) in
   let sp = new_spec (jo [("headers", empty_map ()); ("query", empty_map ())]) in
   c.c_spec <- Some sp;
@@ -426,7 +422,7 @@ let () =
           (if Option.is_none (Testutil.keyed setup) then Testutil.unkeyed else Testutil.unraw)
           (R.getset r ["prepareAuth"; "basic"])
       | Some setup ->
-        match auth_credential (getpath_s setup (Testutil.id_home "auth.scheme")) with
+        match auth_credential setup with
         | None ->
           r.R.failures <- "prepareAuth: prepare_auth placed no credential in headers or query"
                           :: r.R.failures

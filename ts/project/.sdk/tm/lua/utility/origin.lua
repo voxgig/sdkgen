@@ -250,6 +250,18 @@ local function is_bare(fetchdef)
 end
 
 
+-- The client's own tls trust judges the API's origins, and where a request that
+-- is not bare began, as its credentials went there.
+---@param ctx ProjectNameContext?
+---@param url string
+---@param first string
+---@param fetchdef any
+---@return boolean
+local function trust_holds(ctx, url, first, fetchdef)
+  return (not is_bare(fetchdef) and origin_of(first) == origin_of(url)) or api_origin(ctx, url)
+end
+
+
 -- The record of a bare request: its definition's, else its call's for the URL.
 -- While a call has one on its way, a request to neither its URL nor one of the
 -- API's origins is that request with its URL changed.
@@ -371,5 +383,6 @@ return {
   mark_bare = mark_bare,
   origin_of = origin_of,
   server_url = server_url,
+  trust_holds = trust_holds,
   url_origin = url_origin,
 }

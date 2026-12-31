@@ -10,8 +10,8 @@
 -- `ctrl.paging` (cursor or page) wins over the option defaults,
 -- so auto-iteration can advance the cursor/page and re-issue the list
 -- call until `hasMore` is false. Parameter names (`pageParam`,
--- `limitParam`, `cursorParam`), `startPage` (default 1) and `limit` are
--- configurable.
+-- `limitParam`, `cursorParam`) and `startPage` are the model's where no
+-- option sets them.
 
 local json = require("dkjson")
 local BaseFeature = require("feature.base_feature")
@@ -169,12 +169,18 @@ local function split(text)
 end
 
 
--- The request goes to the link's path and query, on the SDK's own origin.
+-- The request goes to the link's path and query, on the SDK's own origin. A
+-- name that the link repeats holds a list.
 local function follow(spec, nxt)
   local path, pairs_of = split(nxt)
   local query = {}
   for _, pair in ipairs(pairs_of) do
-    query[pair[1]] = pair[2]
+    local held = query[pair[1]]
+    if type(held) == "table" then
+      held[#held + 1] = pair[2]
+    else
+      query[pair[1]] = held == nil and pair[2] or { held, pair[2] }
+    end
   end
   for _, key in ipairs(spec.authquery or {}) do
     query[key] = spec.query[key]
@@ -197,12 +203,20 @@ local function form(point)
 end
 
 
--- What a value holds at a path, which the model writes between backticks.
+-- What a value holds at a path, which the model writes between backticks. The
+-- last name can hold dots, as `@odata.nextLink` does.
 local function at(val, path)
   if type(path) ~= "string" or path == "" then
     return nil
   end
-  return vs.getpath(val, (string.gsub(path, "`", "")))
+  local rest = string.gsub(path, "`", "")
+  local dot = string.find(rest, ".", 1, true)
+  while dot ~= nil and vs.getprop(val, rest) == nil do
+    val = vs.getprop(val, string.sub(rest, 1, dot - 1))
+    rest = string.sub(rest, dot + 1)
+    dot = string.find(rest, ".", 1, true)
+  end
+  return vs.getprop(val, rest)
 end
 
 
@@ -307,14 +321,6 @@ local function declares(point, name)
 end
 
 
--- A route that takes or answers a cursor and declares no page number starts
--- without one, since its server may refuse a parameter it does not declare.
-local function by_cursor(point, cursor_param, page_param)
-  return not declares(point, page_param) and
-    (form(point).cursor ~= nil or declares(point, cursor_param))
-end
-
-
 -- Where a name travels: in the body where the route's body declares it, else
 -- in the query.
 local function place(ctx, name)
@@ -377,10 +383,6 @@ function PagingFeature:PreRequest(ctx)
     spec.query = {}
   end
 
-  local page_param = self.options["pageParam"] or "page"
-  local limit_param = self.options["limitParam"] or "limit"
-  local cursor_param = self.options["cursorParam"] or "cursor"
-
   -- A per-call cursor/page from ctrl takes priority (used by
   -- auto-iteration).
   local paging = {}
@@ -405,24 +407,26 @@ function PagingFeature:PreRequest(ctx)
   end
 
   if part == "cursor" then
-    place(ctx, cursor_param)[cursor_param] = paging["cursor"]
+    local name = self:_param(ctx.point, part)
+    place(ctx, name)[name] = paging["cursor"]
   elseif part == "next" then
     ctx.out["paging"] = { origin = ascii.lower(origin_of(spec.base)) }
     follow(spec, paging["next"])
   else
     -- A record written back by PreResult holds the page just fetched as
     -- "page" and the one to fetch as "nextPage", so nextPage wins.
+    local page_param = self:_param(ctx.point, "nextPage")
     local page = paging["nextPage"]
     if page == nil then
       page = paging["page"]
     end
-    if page == nil and not by_cursor(ctx.point, cursor_param, page_param) then
-      page = self.options["startPage"] or 1
+    if page == nil then
+      page = self:_first(ctx.point)
     end
     fill(ctx, page_param, page)
   end
 
-  fill(ctx, limit_param, self.options["limit"])
+  fill(ctx, self:_param(ctx.point, "limit"), self.options["limit"])
 end
 
 
@@ -669,15 +673,30 @@ function PagingFeature:_by_number(point)
 end
 
 
--- The name a cursor or a page number travels under.
+-- What a route calls a part: an option's name for it, else the model's.
 function PagingFeature:_param(point, part)
-  if part == "nextPage" then
-    return self.options["pageParam"] or "page"
-  end
-  if graphql(point) then
+  if part == "cursor" and graphql(point) then
     return self.options["afterVar"] or "after"
   end
-  return self.options["cursorParam"] or "cursor"
+  local kind = part == "nextPage" and "page" or part
+  return self.options[kind .. "Param"] or (form(point).param or {})[kind] or kind
+end
+
+
+function PagingFeature:_start(point)
+  return self.options["startPage"] or form(point).start or 1
+end
+
+
+-- The number that asks for the first page, where the route declares one or an
+-- option does. Else none, as a server may refuse what it does not declare.
+function PagingFeature:_first(point)
+  local cursor = form(point).cursor ~= nil or declares(point, self:_param(point, "cursor"))
+  local set = self.options["pageParam"] ~= nil or self.options["startPage"] ~= nil
+  if declares(point, self:_param(point, "nextPage")) or (set and not cursor) then
+    return self:_start(point)
+  end
+  return nil
 end
 
 
@@ -789,7 +808,7 @@ function PagingFeature:_counts(ctx, answer, paging)
     end
     return nil
   end
-  local asked = after - (self.options["startPage"] or 1)
+  local asked = after - self:_start(ctx.point)
   local pages = count("pages", PAGES)
   if pages ~= nil then
     return asked < pages
@@ -807,18 +826,18 @@ function PagingFeature:_repeats(ctx, link)
   end
   local paging = ctx.out["paging"]
   local home = url_origin(type(paging) == "table" and paging.origin or nil) or url_origin(spec.url) or ""
-  return self:_own(spec, spec.url, home) == self:_own(spec, link, home)
+  return self:_own(ctx, spec.url, home) == self:_own(ctx, link, home)
 end
 
 
 -- A URL's origin, or home where it has none, its path and its query in order,
 -- without the credential and with the page size a followed link is given.
-function PagingFeature:_own(spec, text, home)
+function PagingFeature:_own(ctx, text, home)
   local path, query = split(text)
-  local limit_param = self.options["limitParam"] or "limit"
+  local limit_param = self:_param(ctx.point, "limit")
   local own, sized = {}, self.options["limit"] == nil
   local auth = {}
-  for _, key in ipairs(spec.authquery or {}) do
+  for _, key in ipairs(ctx.spec.authquery or {}) do
     auth[key] = true
   end
   for _, pair in ipairs(query) do

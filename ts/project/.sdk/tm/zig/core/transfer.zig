@@ -522,13 +522,18 @@ pub fn joinUrl(base: []const u8, location: []const u8) ?[]const u8 {
     for (location) |c| {
         if (c <= 0x20 or c == 0x7f) return null;
     }
-    if (std.mem.indexOf(u8, location, "://") != null) return if (originOf(location) != null) location else null;
+    if (0 < origin_mod.scheme_len(location)) return if (originOf(location) != null) location else null;
     const sep = std.mem.indexOf(u8, base, "://") orelse return null;
     if (std.mem.startsWith(u8, location, "//")) return std.fmt.allocPrint(h.A(), "{s}:{s}", .{ base[0..sep], location }) catch null;
     const rest = base[sep + 3 ..];
     const path_at = sep + 3 + (std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len);
     if (std.mem.startsWith(u8, location, "/")) return std.fmt.allocPrint(h.A(), "{s}{s}", .{ base[0..path_at], location }) catch null;
     const path = base[path_at..(path_at + (std.mem.indexOfAny(u8, base[path_at..], "?#") orelse base.len - path_at))];
+    // A query alone keeps the whole path, as RFC 3986 resolves it.
+    if (std.mem.startsWith(u8, location, "?")) {
+        const kept = if (0 < path.len) path else "/";
+        return std.fmt.allocPrint(h.A(), "{s}{s}{s}", .{ base[0..path_at], kept, location }) catch null;
+    }
     const dir = path[0..(std.mem.lastIndexOfScalar(u8, path, '/') orelse 0)];
     return std.fmt.allocPrint(h.A(), "{s}{s}/{s}", .{ base[0..path_at], dir, location }) catch null;
 }

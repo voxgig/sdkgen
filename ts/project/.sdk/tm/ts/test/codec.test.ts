@@ -5,7 +5,7 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 
 import { ProjectNameSDK } from '..'
-import { atHome, atPath, credential, signed } from './utility/index'
+import { atHome, atPath, credential, finishes, signed } from './utility/index'
 
 
 // Every form, multipart and raw point this SDK has, driven through a real
@@ -64,6 +64,36 @@ function transferHeader(points: any[], point: any): string | undefined {
 }
 
 const LEFT: string[] = []
+
+
+const WRITES = ['create', 'update', 'patch']
+const CODED = ['form', 'multipart', 'raw']
+
+function labelOf(ename: string, opname: string, point: any): string {
+  return ename + '.' + opname + (null == point.select?.$action ? '' : ':' + point.select.$action)
+}
+
+// Every endpoint whose body or answer is no JSON, and whether the suite drives it: it
+// sends the body of a write and reads the answer of a load.
+function coded(): { label: string, driven: boolean }[] {
+  const out: { label: string, driven: boolean }[] = []
+  for (const ename of Object.keys(CONFIG.entity).sort()) {
+    const ops = CONFIG.entity[ename].op || {}
+    for (const opname of Object.keys(ops).sort()) {
+      for (const point of ops[opname].points || []) {
+        const sends = CODED.includes(point.body?.kind)
+        const answers = 'raw' === point.response?.kind
+        if (sends || answers) {
+          out.push({
+            label: labelOf(ename, opname, point),
+            driven: (sends && WRITES.includes(opname)) || (answers && 'load' === opname),
+          })
+        }
+      }
+    }
+  }
+  return out
+}
 
 
 // What a call on a point needs: a value for each path parameter and each
@@ -140,7 +170,12 @@ function plan(client: any, body: any): { data: Record<string, any>, expect: Expe
       data[name] = client.binary.bytes(new Uint8Array(content(name)),
         { name: '/local/dir/' + name + '.bin', type })
       expect.push('form' === body.kind ? { name, value: content(name).toString('latin1') } :
-        { name, file: content(name), filename: name + '.bin', type })
+        { name, file: content(name), filename: name.split(/[\\/]/).pop() + '.bin', type })
+    }
+    else if ('deepObject' === field.style) {
+      data[name] = true === field.list ? ['a', 'b c'] : { a: 'b c', d: [{ e: ['f'] }] }
+      expect.push(...(true === field.list ? [{ name: name + '[]', value: 'a' }, { name: name + '[]', value: 'b c' }] :
+        [{ name: name + '[a]', value: 'b c' }, { name: name + '[d][0][e][]', value: 'f' }]))
     }
     else if (true === field.list) {
       data[name] = ['a', 'b c']
@@ -180,6 +215,17 @@ function multipart(arrived: Arrived): Expect[] {
 }
 
 
+// Form pairs, each value its bytes as latin1.
+function formPairs(arrived: Arrived): Expect[] {
+  const bytes = (text: string) => Buffer.from(text.replace(/\+/g, ' ')
+    .replace(/%([0-9a-f]{2})/gi, (_m, hex) => String.fromCharCode(parseInt(hex, 16))), 'latin1')
+  return arrived.body.toString('latin1').split('&').filter((pair) => '' !== pair).map((pair) => {
+    const at = (pair + '=').indexOf('=')
+    return { name: bytes(pair.slice(0, at)).toString('utf8'), value: bytes(pair.slice(at + 1)).toString('latin1') }
+  })
+}
+
+
 function decoded(parts: Expect[]): any[] {
   return parts.map((p) => null == p.file ? { name: p.name, value: p.value } :
     { name: p.name, file: p.file.toString('latin1'), filename: p.filename, type: p.type })
@@ -197,14 +243,13 @@ function cases(): CodecCase[] {
 
     for (const opname of Object.keys(ops).sort()) {
       for (const point of ops[opname].points || []) {
-        const label = ename + '.' + opname + (null == point.select?.$action ? '' :
-          ':' + point.select.$action)
+        const label = labelOf(ename, opname, point)
         const rb = point.body
         const rs = point.response
 
         const header = transferHeader(ops[opname].points, point)
         if (null != header) {
-          if (['form', 'multipart', 'raw'].includes(rb?.kind) || 'raw' === rs?.kind) {
+          if (CODED.includes(rb?.kind) || 'raw' === rs?.kind) {
             LEFT.push(label)
             console.log('codec: ' + label + ' left out, its endpoint requires ' + header)
           }
@@ -222,11 +267,7 @@ function cases(): CodecCase[] {
               const arrived = net.arrived()
               if ('form' === rb.kind) {
                 strictEqual(arrived.headers['content-type'], rb.media)
-                const got = [...new URLSearchParams(arrived.body.toString('latin1'))]
-                  .map(([name, value]) => ({ name, value }))
-                deepStrictEqual(got.filter((g) => expect.some((e) => e.name === g.name)),
-                  expect.map((e) => ({ name: e.name, value: Buffer.from(e.value!, 'latin1')
-                    .toString('utf8') })))
+                deepStrictEqual(formPairs(arrived).filter((g) => expect.some((e) => e.name === g.name)), expect)
               }
               else {
                 deepStrictEqual(decoded(multipart(arrived))
@@ -297,6 +338,26 @@ function cases(): CodecCase[] {
               await ent[opname]({ ...data,
                 $body: (async function* () { yield new Uint8Array(1024) })() })
               strictEqual(net.arrived().body.length, 1024)
+            },
+          })
+          out.push({
+            name: label + ' gives up on a bare stream that stalls as the call is given up on',
+            run: async (client, net) => {
+              const { match, data } = needs(point)
+              const ent = client[accessor]()
+              ent.data(match)
+              ent.match(match)
+              const stop = new AbortController()
+              const stream = (async function* () {
+                yield new Uint8Array(8)
+                setImmediate(() => stop.abort(new Error('enough')))
+                await new Promise(() => undefined)
+              })()
+              let refused: any
+              try { await finishes(ent[opname]({ ...data, $body: stream }, { signal: stop.signal })) }
+              catch (err) { refused = err }
+              deepStrictEqual([refused?.code, refused?.cause?.message], ['request_aborted', 'enough'])
+              try { net.arrived(); ok(false, 'the body was sent') } catch (e: any) { ok(/nothing arrived/.test(e.message)) }
             },
           })
         }
@@ -421,7 +482,7 @@ function storeCases(acc: Record<string, string>): CodecCase[] {
           })
         }
         // A raw binary body that is no slot is the operation's own: in test
-        // mode the operation answers its record, and no bytes are kept.
+        // mode it answers as declared, a record or text, and no bytes are kept.
         if ('raw' === rb?.kind && true === rb.binary && null == slotsOf(ename)[slot] &&
           'function' !== typeof PROBE[accessor]().send) {
           out.push({
@@ -440,7 +501,7 @@ function storeCases(acc: Record<string, string>): CodecCase[] {
               strictEqual(got, ent)
               const record = ent.data()
               ok(null != record && 'object' === typeof record, 'no record was answered')
-              ok(null != record.id, 'the record has no id: ' + JSON.stringify(record))
+              ok('raw' === point.response?.kind || null != record.id, 'the record has no id: ' + JSON.stringify(record))
               ok(!JSON.stringify(record).includes('plain '), 'the bytes reached the record')
               const store = client._features.find((f: any) => 'test' === f.name).slots()
               deepStrictEqual(store[ename] ?? {}, {})
@@ -515,8 +576,16 @@ describe('codec', () => {
     await new Promise((resolve) => server.close(resolve))
   })
 
-  test('this SDK has a point to drive', () => {
-    ok(0 < CASES.length + LEFT.length, 'no form, multipart or raw point was found')
+  test('this SDK has a point to drive', (t: any) => {
+    const points = coded()
+    ok(0 < points.length, 'no form, multipart or raw point was found')
+    deepStrictEqual(points.filter((it) => it.driven && !LEFT.includes(it.label) &&
+      !CASES.some((kase) => kase.name.startsWith(it.label + ' '))).map((it) => it.label), [],
+      'no case drives these')
+    if (!points.some((it) => it.driven)) {
+      t.skip('the suite sends what a write sends and reads what a load reads, so it drives none of ' +
+        points.map((it) => it.label).join(', '))
+    }
   })
 
   for (const kase of CASES) {

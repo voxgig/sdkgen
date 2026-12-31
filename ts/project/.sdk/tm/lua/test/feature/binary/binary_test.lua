@@ -289,19 +289,6 @@ local function sha(alg, body)
 end
 
 
-local function accessors(client)
-  local out = {}
-  for name in pairs(CONFIG.entity) do
-    local accessor = name:gsub("_(%l)", ascii.upper):gsub("^%l", ascii.upper)
-    local ok, ent = pcall(function() return client[accessor](client) end)
-    if ok and type(ent) == "table" and ent.get_name ~= nil and ent:get_name() == name then
-      out[name] = accessor
-    end
-  end
-  return out
-end
-
-
 -- What a call on a point must give: each path parameter, and each field its
 -- selector requires.
 local function params(point)
@@ -447,7 +434,7 @@ end
 
 -- Each slot's points, and every multipart point with a binary field.
 local function slots()
-  local acc = accessors(PROBE)
+  local acc = runner.accessors(PROBE)
   local out = { read = {}, write = {}, multipart = {} }
   for _, ename in ipairs(sorted(CONFIG.entity)) do
     local accessor = acc[ename]
@@ -495,7 +482,7 @@ local FOUND = slots()
 -- slot, an upload session is still driven.
 local NO_SLOT = 0 == #FOUND.read + #FOUND.write + #FOUND.multipart
 local NOTHING = NO_SLOT
-for _, accessor in pairs(accessors(PROBE)) do
+for _, accessor in pairs(runner.accessors(PROBE)) do
   NOTHING = NOTHING and not is_session(accessor)
 end
 if NOTHING then
@@ -3858,7 +3845,7 @@ end)
 -- next case's fault.
 local SESSION_LISTENER = [==[
 local socket = require("socket")
-local CTL = arg[1]
+local CTL, SIGNED = arg[1], arg[2]
 local routes = dofile(CTL .. "/routes")
 local function hex(s) return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
 local function dialect_of(url)
@@ -3943,7 +3930,10 @@ while true do
       if method == "POST" then
         local nid = "s" .. count
         count = count + 1
-        local location = (fault == "elsewhere" and ("http://localhost:" .. port) or "") .. url .. "/" .. nid
+        local location = url .. "/" .. nid
+        if fault == "elsewhere" then
+          location = "http://localhost:" .. port .. location .. "?signature=" .. SIGNED
+        end
         kept[nid] = { size = tonumber(body:match('"size"%s*:%s*(%d+)')) or 0, bytes = "", dialect = dialect }
         spew(CTL .. "/" .. nid .. ".bin", "")
         send(201, own({ ["content-type"] = json, location = location }), record(nid, kept[nid]))
@@ -4002,6 +3992,7 @@ end
 
 
 local SESSION_SIZE = 5000
+local SESSION_SIGNED = "q8Zt4LmW2xYb"
 
 local function session_content(seed)
   local out = {}
@@ -4011,7 +4002,7 @@ end
 
 
 local function sessions()
-  local acc = accessors(PROBE)
+  local acc = runner.accessors(PROBE)
   local out = {}
   for _, ename in ipairs(sorted(CONFIG.entity)) do
     local accessor = acc[ename]
@@ -4284,13 +4275,25 @@ describe("binary: session", function()
     local ent = opened(c, ref)
     set_fault()
     local other = "http://localhost:" .. port
-    local told = other .. ref.path .. "/" .. tostring(ent:data_get().id)
+    local told = other .. ref.path .. "/" .. tostring(ent:data_get().id) .. "?signature=" .. SESSION_SIGNED
     local clean = c:get_utility().clean
     assert.is_nil(tostring(clean(c:get_root_ctx(), { told = told }).told):find(told, 1, true))
+    local function masked(own)
+      local forms = { told, told:sub(#"http://" + 1), "signature=" .. SESSION_SIGNED, SESSION_SIGNED }
+      for _, form in ipairs(forms) do
+        assert.are.equal("[redacted]", clean(own:get_root_ctx(), form), form)
+      end
+    end
+    masked(c)
     refuses("binary_redirect_refused", function() return ent:send(session_content(7)) end)
-    local url = assert(ent:token()).url
+    local token = assert(ent:token())
+    local url = token.url
     assert.are.equal(other, url:sub(1, #other), url)
     assert.is_nil(tostring(clean(c:get_root_ctx(), { url = url }).url):find(url, 1, true))
+    assert.are.equal(told, url)
+    local later = client(base, { hosts = { "localhost" } })
+    assert(later[ref.accessor](later):resume(token))
+    masked(later)
   end, true)
 
   add("write: false refuses before any request", function(ref)
@@ -4776,7 +4779,7 @@ describe("binary: session", function()
     set_fault()
     spew(ctl .. "/log", "")
     spew(ctl .. "/listener.lua", SESSION_LISTENER)
-    proc = assert(io.popen(interpreter() .. " " .. ctl .. "/listener.lua " .. ctl, "r"))
+    proc = assert(io.popen(interpreter() .. " " .. ctl .. "/listener.lua " .. ctl .. " " .. SESSION_SIGNED, "r"))
     port = proc:read("*l")
     base = "http://127.0.0.1:" .. tostring(port)
   end)

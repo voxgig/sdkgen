@@ -4,6 +4,7 @@ import {
   File,
   Content,
   entityCollection,
+  opReachable,
 } from '@voxgig/sdkgen'
 
 
@@ -28,7 +29,7 @@ function pick(entity: any[]): { e: any, ops: string[] } | undefined {
   each(entity, (e: any) => {
     const op = e.op || {}
     const free = (name: string, allowed: string[]) =>
-      null != op[name] && pointParams(op[name]).every((p) => allowed.includes(p))
+      opReachable(op[name], allowed) && pointParams(op[name]).every((p) => allowed.includes(p))
     if (!free('list', []) || !free('load', ['id'])) return
     const ops = ['list', 'load', ...WRITES.filter((w) => free(w, ['id']))]
     if (null == best || ops.length > best.ops.length) best = { e, ops }

@@ -179,6 +179,8 @@ let api_reply (world : world) (sent : arrival) (path : string) : value =
   | "/signed" -> moved_to 302 (otherhost ^ signed)
   | "/created" ->
     Harness.make_response ~headers:[typed; ("location", Str (otherhost ^ signed))] 201 (jo [("id", Str "c1")])
+  | "/files/again" -> if String.contains sent.url '?' then ok_reply () else moved_to 307 "?token=1"
+  | "/files/next" -> moved_to 307 "/ok?next=https://files.example.test/a"
   | "/home" | "/ok" -> ok_reply ()
   | _ -> if world.moved = "" then ok_reply () else moved_to 307 world.moved
 

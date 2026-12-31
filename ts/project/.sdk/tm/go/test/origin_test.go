@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"regexp"
 	"sort"
@@ -36,7 +37,16 @@ const (
 	ooCOOKIE    = "COOKIE-canary-c2m8l6"
 	ooHSECRET   = "HMAC-secret-s6v4p9"
 	ooSTATED    = "STATED-canary-l1k5m3"
+	ooCAPSIG    = "CAPSIG-p9o8i7u6y5"
+	ooCAPKEY    = "CAPKEY-q1w2e3/20261230/eu-west-1/s3/request"
+	ooCAPTOKEN  = "captok-7"
 )
+
+// As a store signs a download, plain values beside the secret ones.
+var ooSignedLink = "/file?X-Amz-Algorithm=HMAC-SHA256&X-Amz-Credential=" + url.QueryEscape(ooCAPKEY) +
+	"&X-Amz-Expires=3600&X-Amz-SignedHeaders=host&X-Amz-Security-Token=" + ooCAPTOKEN +
+	"&X-Amz-Signature=" + ooCAPSIG + "&response-content-type=application%2Foctet-stream" +
+	"&response-content-disposition=attachment%3B%20filename%3Dtalk.wav"
 
 var ooCredentialNames = []string{"authorization", "cookie", "x-api-key", "x-hmac"}
 
@@ -153,6 +163,11 @@ func (w *ooWorld) route(where, path, full string, headers map[string]string) (in
 			return 307, map[string]string{"location": w.otherhost + "/landed"}, ""
 		case "/away-back":
 			return 307, map[string]string{"location": w.otherhost + "/back"}, ""
+		case "/signed":
+			return 302, map[string]string{"location": w.otherhost + ooSignedLink}, ""
+		case "/created":
+			return 201, map[string]string{"content-type": "application/json",
+				"location": w.otherhost + ooSignedLink}, `{"id":"c1"}`
 		case "/home", "/ok":
 			return 200, json, `{"ok":true}`
 		}
@@ -342,6 +357,16 @@ func (s *ooStack) state(name string, field string) reflect.Value {
 	return reflect.Value{}
 }
 
+// What the client masks in every call.
+func (s *ooStack) kept() []string {
+	values := reflect.ValueOf(s.rootctx.CleanCfg).Elem().FieldByName("values")
+	out := make([]string, values.Len())
+	for i := range out {
+		out[i] = values.Index(i).String()
+	}
+	return out
+}
+
 func (s *ooStack) signed() int64 {
 	return s.state("hmac", "Signed").Int()
 }
@@ -522,6 +547,31 @@ func TestOriginApiDirectWithoutBase(t *testing.T) {
 	}
 }
 
+func TestOriginTrustHolds(t *testing.T) {
+	w := ooListen(t)
+	s := ooMake(t, w, ooSpec{options: map[string]any{"base": "https://api.example.test"}})
+	api, files, moved := "https://api.example.test/x", "https://files.example.test/f", "https://eu.example.test/x"
+	bare := util.MarkBare(files, map[string]any{"headers": map[string]any{}})
+	declared := map[string]any{"servers": []any{map[string]any{"url": "https://files.example.test"}}}
+	for i, row := range []struct {
+		url, first string
+		def, point map[string]any
+		held       bool
+	}{
+		{api, api, nil, nil, true}, {files, api, nil, nil, false},
+		{"http://api.example.test/x", api, nil, nil, false},
+		// A chain that comes back, and a server that the operation declares.
+		{api, files, nil, nil, true}, {files, api, nil, declared, true},
+		// A request that a feature sent elsewhere, credentials and all.
+		{moved, moved, nil, nil, true}, {files, moved, nil, nil, false},
+		{files, files, bare, nil, false}, {api, files, bare, nil, true},
+	} {
+		if held := util.TrustHolds(s.ctx(row.point), row.url, row.first, row.def); held != row.held {
+			t.Errorf("row %d: %s after %s: %v", i, row.url, row.first, held)
+		}
+	}
+}
+
 // --- a server a point declares, as the client reaches it -------------------------
 
 var ooFilesServer = map[string]any{
@@ -570,6 +620,9 @@ func TestOriginServerRelative(t *testing.T) {
 	s := ooMake(t, w, ooSpec{options: map[string]any{"base": "https://api.example.test/v2/"}})
 	ooServerUrl(t, s, map[string]any{"url": "/upload"}, "https://api.example.test/upload")
 	ooServerUrl(t, s, map[string]any{"url": "upload"}, "https://api.example.test/v2/upload")
+	ooServerUrl(t, s, map[string]any{"url": "/open?next=https://files.example.test/a"}, "https://api.example.test/open?next=https://files.example.test/a")
+	bare := ooMake(t, w, ooSpec{options: map[string]any{"base": "https://api.example.test/v2"}})
+	ooServerUrl(t, bare, map[string]any{"url": "?version=2"}, "https://api.example.test/v2?version=2")
 }
 
 func TestOriginServerOriginVariable(t *testing.T) {
@@ -752,6 +805,52 @@ func TestOriginBareStated(t *testing.T) {
 		ooSTATED) {
 		t.Error("the stated token is not masked")
 	}
+
+	if s.utility.CleanSecret(s.ctx(nil), "x-note", "Token "+ooSTATED) {
+		t.Error("the stated credential is masked in a later call")
+	}
+	if kept := strings.Join(s.kept(), "\n"); strings.Contains(kept, ooSTATED) {
+		t.Errorf("the client keeps the stated credential: %s", kept)
+	}
+}
+
+func TestOriginRedirectNamesCapability(t *testing.T) {
+	w := ooListen(t)
+	s := ooMake(t, w, ooSpec{})
+	kept := s.kept()
+	seen := "CAPSIG " + strings.Join([]string{ooCAPSIG, ooCAPKEY, ooCAPTOKEN, w.otherhost + ooSignedLink}, " ")
+	plain := "host 3600 application/octet-stream attachment; filename=talk.wav"
+	shows := func(ctx *sdk.Context, text string, want string) {
+		t.Helper()
+		if got := s.utility.Clean(ctx, text); want != got {
+			t.Errorf("clean gave %v, not %s", got, want)
+		}
+	}
+	hidden := "CAPSIG" + strings.Repeat(" [redacted]", 4)
+
+	download := s.ctx(nil)
+	res, err := util.Fetcher(download, w.api+"/signed", map[string]any{"method": "GET",
+		"headers": ooAPIHeaders(), "transfer": &core.Transfer{Slot: "file", Direction: "read"}})
+	if nil != err || 200 != ooStatus(res) || 1 != len(w.at("other")) {
+		t.Fatalf("%v %v, then %v", res, err, w.at("other"))
+	}
+	shows(download, seen, hidden)
+	shows(download, plain, plain)
+
+	// An answer that names a resource there, as the create of an upload session does.
+	create := s.ctx(map[string]any{})
+	create.Spec = sdk.NewSpec(map[string]any{"base": w.api, "path": "created", "method": "POST"})
+	create.Result = sdk.NewResult(map[string]any{})
+	if response, err := s.utility.MakeRequest(create); nil != err || 201 != response.Status {
+		t.Fatalf("%v %v", response, err)
+	}
+	shows(create, seen, hidden)
+	shows(create, plain, plain)
+
+	if again := s.kept(); !reflect.DeepEqual(kept, again) {
+		t.Errorf("the client keeps what a redirect names: %v", again)
+	}
+	shows(s.ctx(nil), seen, seen)
 }
 
 func TestOriginBareRedirected(t *testing.T) {
@@ -1628,13 +1727,20 @@ func ooBaseless(variable map[string]any) map[string]any {
 	return map[string]any{}
 }
 
-// An operation with no route of its own, as a GraphQL one has none, arrives at
-// "/", and at a server's own path without that slash.
-func ooOwnRoute(arrival ooArrival) string {
-	if "/" == arrival.url {
-		return ""
+// The method a load goes out by, and the path it adds to its server's own:
+// none for a GraphQL one.
+func ooOwnRoute(t *testing.T, w *ooWorld) (string, string) {
+	t.Helper()
+	_, control := ooEntity(t, map[string]any{"base": w.api + "/control"}, nil)
+	if err := control(); nil != err {
+		t.Fatal(err)
 	}
-	return arrival.url
+	arrival := w.at("api")[0]
+	if !strings.HasPrefix(arrival.url, "/control") {
+		t.Fatalf("sent to %s", arrival.url)
+	}
+	w.reset()
+	return arrival.method, strings.TrimPrefix(arrival.url, "/control")
 }
 
 func ooSent(w *ooWorld) []string {
@@ -1655,19 +1761,14 @@ func ooRequired(t *testing.T, err error, name string) {
 
 func TestOriginClientServerVariable(t *testing.T) {
 	w := ooListen(t)
-	_, control := ooEntity(t, map[string]any{"base": w.api}, nil)
-	if err := control(); nil != err {
-		t.Fatal(err)
-	}
-	arrival := w.at("api")[0]
-	w.reset()
+	method, route := ooOwnRoute(t, w)
 
 	servers := []any{map[string]any{"url": w.declared + "/{ver}", "variables": map[string]any{"ver": ""}}}
 	_, load := ooEntity(t, ooBaseless(map[string]any{"ver": "v9"}), servers)
 	if err := load(); nil != err {
 		t.Fatal(err)
 	}
-	if want := []string{arrival.method + " " + w.declared + "/v9" + ooOwnRoute(arrival)}; !reflect.DeepEqual(want, ooSent(w)) {
+	if want := []string{method + " " + w.declared + "/v9" + route}; !reflect.DeepEqual(want, ooSent(w)) {
 		t.Errorf("sent %v, want %v", ooSent(w), want)
 	}
 
@@ -1692,17 +1793,12 @@ func TestOriginClientServerVariableDefault(t *testing.T) {
 	t.Cleanup(func() { entry.Default = prior })
 
 	w := ooListen(t)
-	_, control := ooEntity(t, map[string]any{"base": w.api}, nil)
-	if err := control(); nil != err {
-		t.Fatal(err)
-	}
-	arrival := w.at("api")[0]
+	method, route := ooOwnRoute(t, w)
 	at := func(zone string) []string {
-		return []string{arrival.method + " " + w.declared + "/" + zone + ooOwnRoute(arrival)}
+		return []string{method + " " + w.declared + "/" + zone + route}
 	}
 	servers := []any{map[string]any{"url": w.declared + "/{zone}", "variables": map[string]any{"zone": ""}}}
 
-	w.reset()
 	_, load := ooEntity(t, map[string]any{}, servers)
 	if err := load(); nil != err {
 		t.Fatal(err)
