@@ -541,7 +541,7 @@ function fileFlowTest(model: any, entity: any, flow: any, pkg: string, accessor:
       else if ('slot' === file.via) {
         if (null == file.size) {
           lines.push(`    if (!setup.live) {
-      fileSeed(client, setup.data, ${lit(entity.name)}, ${match}.get("id"), ${lit(file.action ?? '')});
+      fileSeed(client, setup.data, ${lit(entity.name)}, ${match}.get("id"), record.get("id"), ${lit(file.action ?? '')});
     }`)
         }
         lines.push(`    byte[] ${got} = at.apply(${match}).${handle(file)}.bytes();`)
@@ -628,18 +628,21 @@ ${lines.join('\n')}
   }
 
   // Offline, a read of content the flow did not write reads what the mock is
-  // seeded with, under the record it names, or with no id the first by key.
-  private static void fileSeed(${SDK} client, Object data, String entity, Object id, String slot)
+  // seeded with, under the record it names, or with no id under each there is.
+  private static void fileSeed(${SDK} client, Object data, String entity, Object id, Object made, String slot)
       throws Exception {
+    Map<String, Object> seeds = new LinkedHashMap<>();
     if (null == id) {
-      List<String> keys = Struct.keysof(Struct.getpath(data, "existing." + entity));
-      id = keys.isEmpty() ? "" : keys.get(0);
+      for (String key : Struct.keysof(Struct.getpath(data, "existing." + entity))) {
+        seeds.put(key, null);
+      }
     }
+    seeds.put(String.valueOf(null == id ? made : id), null);
+    seeds.replaceAll((key, none) ->
+        fileMap("".equals(slot) ? "$body" : slot, RunnerSupport.fileContent("bytes", 64, 0)));
     for (Object feature : client.features) {
       if ("test".equals(((${pkg}.core.Feature) feature).getName())) {
-        feature.getClass().getMethod("seedSlots", Object.class).invoke(feature,
-            fileMap(entity, fileMap(String.valueOf(id),
-                fileMap("".equals(slot) ? "$body" : slot, RunnerSupport.fileContent("bytes", 64, 0)))));
+        feature.getClass().getMethod("seedSlots", Object.class).invoke(feature, fileMap(entity, seeds));
       }
     }
   }

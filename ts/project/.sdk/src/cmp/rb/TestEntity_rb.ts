@@ -545,12 +545,14 @@ ${writes ? `    if _live && ENV[${JSON.stringify(LIVE_GETONLY_ENV)}] == "TRUE"
     sha256 = ->(data) { Digest::SHA256.hexdigest(data) }
 
     # Offline, a read of content the flow did not write reads what the mock is
-    # seeded with, under the record it names, or with no id the first by key.
+    # seeded with, under the record it names, or with no id under each there is.
     seed = lambda do |match, slot|
       mock = client.features.find { |f| f.get_name == "test" }
-      sid = match["id"].nil? ? Vs.keysof(Vs.getpath(setup[:data], "existing.${entity.name}")).first.to_s : match["id"].to_s
-      mock.seed_slots({ ${JSON.stringify(entity.name)} => { sid =>
-        { (slot == "" ? "$body" : slot) => Runner.file_content("bytes", 64, 0) } } })
+      ids = [match["id"]]
+      ids = Vs.keysof(Vs.getpath(setup[:data], "existing.${entity.name}"))${created ? ' + [record["id"]]' : ''} if match["id"].nil?
+      mock.seed_slots({ ${JSON.stringify(entity.name)} => ids.to_h { |id|
+        [id.to_s, { (slot == "" ? "$body" : slot) => Runner.file_content("bytes", 64, 0) }]
+      } })
     end
 ${lines.join('\n')}
 

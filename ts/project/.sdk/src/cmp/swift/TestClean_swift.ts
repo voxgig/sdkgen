@@ -726,6 +726,10 @@ ${candidateLines}
           }
           let action = gpath(point, "select", "$action").asString ?? ""
           if "load" != op && action.isEmpty && !unnamedRead { continue }
+          // The handle sends by a slot's first writer.
+          if "load" != op && out.contains(where: { $0.entity == name && $0.slot == action && "write" == $0.way }) {
+            continue
+          }
           if CodecEntities.handle(made, action.isEmpty ? nil : action) == nil { continue }
           let match = pointMatch(point)
           out.append(CapSlot(entity: name, slot: action,
