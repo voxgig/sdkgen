@@ -1277,8 +1277,6 @@ public class FeatureTest {
     assertEquals(2, f.bypass, "expected 2 bypasses");
   }
 
-  // The answer a replay stands in for, its body unread, is let go once; one
-  // read by its json, or passed by unread for another type, is not.
   @Test
   public void cache_theAnswerOfAPointThatHandsOutALinkToAFileIsAskedForEachTime() {
     assumeFeatures("cache");
@@ -1302,6 +1300,8 @@ public class FeatureTest {
     assertEquals(3, rec.calls.size());
   }
 
+  // The answer a replay stands in for, its body unread, is let go once; one
+  // read by its json, or passed by unread for another type, is not.
   @Test
   public void cache_anAnswerTheReplayStandsInForItsBodyUnreadIsLetGoOnce() {
     assumeFeatures("cache");
