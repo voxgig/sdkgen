@@ -32,21 +32,11 @@ type entityBase struct {
 // names the parent. `entity` is the one that embeds this base.
 func (e *entityBase) construct(entity core.Entity, name string, typeName string,
 	client *core.ProjectNameSDK, entarg map[string]any) {
-	entopts := map[string]any{}
-	match := map[string]any{}
-	for k, v := range entarg {
-		if k == "active" {
-			entopts[k] = v
-		} else {
-			match[k] = v
-		}
-	}
-	if _, ok := entopts["active"]; !ok {
-		entopts["active"] = true
-	} else if entopts["active"] == false {
-		// keep false
-	} else {
-		entopts["active"] = true
+	match, _ := core.MatchForm(entarg).(map[string]any)
+	delete(match, "active")
+	entopts := map[string]any{"active": true}
+	if false == entarg["active"] {
+		entopts["active"] = false
 	}
 
 	e.name = name
@@ -57,9 +47,6 @@ func (e *entityBase) construct(entity core.Entity, name string, typeName string,
 	e.entopts = entopts
 	e.data = map[string]any{}
 	e.match = match
-	if cloned := core.ToMapAny(vs.Clone(core.MatchForm(match))); cloned != nil {
-		e.match = cloned
-	}
 
 	e.entctx = e.utility.MakeContext(map[string]any{
 		"entity":  entity,
@@ -82,6 +69,9 @@ func (e *entityBase) GetName() string { return e.name }
 // An entity prints and serialises as its data, as ts's toString and toJSON
 // do: the client it holds carries the options.
 func (e *entityBase) String() string {
+	if _, circular := core.RingAt(e.data); circular {
+		return e.typeName + " " + fmt.Sprint(core.Plain(e.data))
+	}
 	return e.typeName + " " + vs.Jsonify(e.data, map[string]any{"indent": 0})
 }
 
@@ -146,18 +136,18 @@ func (e *entityBase) Data(args ...any) any {
 				"Data() in \""+at+"\": a record never holds one. Send it with the operation that "+
 				"declares the field, or with entity.Binary(slot).Put()."))
 		}
-		e.data = vs.Clone(args[0])
+		e.data = core.CopyOf(args[0])
 		e.utility.FeatureHook(e.entctx, "SetData")
 	}
 
 	e.utility.FeatureHook(e.entctx, "GetData")
-	out := vs.Clone(e.data)
+	out := core.CopyOf(e.data)
 	return out
 }
 
 func (e *entityBase) Match(args ...any) any {
 	if len(args) > 0 && args[0] != nil {
-		e.match = core.ToMapAny(vs.Clone(core.MatchForm(args[0])))
+		e.match = core.ToMapAny(core.MatchForm(args[0]))
 		if e.match == nil {
 			e.match = map[string]any{}
 		}
@@ -165,7 +155,7 @@ func (e *entityBase) Match(args ...any) any {
 	}
 
 	e.utility.FeatureHook(e.entctx, "GetMatch")
-	out := vs.Clone(e.match)
+	out := core.CopyOf(e.match)
 	return out
 }
 

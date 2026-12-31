@@ -808,7 +808,7 @@ func sourceAt(value any, depth int, seen map[nodeKey]bool) ([]string, bool) {
 
 // Whether a walk has read this map or list already. It has from now on.
 func met(seen map[nodeKey]bool, rv reflect.Value) bool {
-	key := nodeKey{rv.Type(), rv.Pointer(), rv.Len()}
+	key := keyOf(rv)
 	again := seen[key]
 	seen[key] = true
 	return again

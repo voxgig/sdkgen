@@ -75,13 +75,6 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 		options = map[string]any{}
 	}
 
-	opts := vs.Clone(options).(map[string]any)
-	for _, id := range namedOptions {
-		if names := core.NameMap(readOption(opts, id)); nil != names {
-			placeOption(opts, core.OptionPath(id), core.SentForm(names))
-		}
-	}
-
 	config := ctx.Config
 	if config == nil {
 		config = map[string]any{}
@@ -94,7 +87,18 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 	if mn, ok := vs.GetPath(config, []any{"main", "name"}).(string); ok && mn != "" {
 		sdkname = mn
 	}
+	if at, circular := core.RingAt(options); circular {
+		return nil, core.NewProjectNameError("options_invalid",
+			sdkname+": the "+at+" option is a circular reference", ctx)
+	}
+
 	given := options
+	opts := vs.Clone(options).(map[string]any)
+	for _, id := range namedOptions {
+		if names := core.NameMap(readOption(opts, id)); nil != names {
+			placeOption(opts, core.OptionPath(id), core.SentForm(names))
+		}
+	}
 
 	// Registered BEFORE validation, so refusing a mistyped credential is clean too.
 	cleandefaults := cleanDefaults()

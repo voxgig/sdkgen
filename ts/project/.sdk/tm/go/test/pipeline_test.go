@@ -19,6 +19,7 @@ import (
 
 	sdk "GOMODULE"
 	"GOMODULE/core"
+	"GOMODULE/test/testsupport"
 )
 
 // plClient builds a client + isolated utility + context factory for
@@ -215,10 +216,11 @@ func TestPipelineMakeResult(t *testing.T) {
 	})
 }
 
-// The entities the client makes, whatever this API names them.
-func plEntities(client *sdk.ProjectNameSDK) []sdk.Entity {
+// The entities the client makes, whatever this API names them, each of what the
+// accessor is given.
+func plEntities(client *sdk.ProjectNameSDK, given map[string]any) []sdk.Entity {
 	out := []sdk.Entity{}
-	argType := reflect.TypeOf(map[string]any{})
+	argType := reflect.TypeOf(given)
 	entType := reflect.TypeOf((*sdk.Entity)(nil)).Elem()
 	accessors := reflect.ValueOf(client)
 	for i := 0; i < accessors.NumMethod(); i++ {
@@ -227,7 +229,7 @@ func plEntities(client *sdk.ProjectNameSDK) []sdk.Entity {
 		if 1 != at.NumIn() || argType != at.In(0) || 1 != at.NumOut() || !at.Out(0).Implements(entType) {
 			continue
 		}
-		if ent, ok := acc.Call([]reflect.Value{reflect.Zero(argType)})[0].Interface().(sdk.Entity); ok && nil != ent {
+		if ent, ok := acc.Call([]reflect.Value{reflect.ValueOf(given)})[0].Interface().(sdk.Entity); ok && nil != ent {
 			out = append(out, ent)
 		}
 	}
@@ -236,7 +238,7 @@ func plEntities(client *sdk.ProjectNameSDK) []sdk.Entity {
 
 func plAnEntity(t *testing.T, client *sdk.ProjectNameSDK) sdk.Entity {
 	t.Helper()
-	all := plEntities(client)
+	all := plEntities(client, nil)
 	if 0 == len(all) {
 		t.Skip("this SDK has no entity")
 	}
@@ -1849,7 +1851,7 @@ func plDrive(res any, clean bool, on ...map[string]any) *plDriven {
 // run drives an operation of the first entity that has it.
 func (d *plDriven) run(t *testing.T, op string, arg map[string]any, ctrl map[string]any) sdk.Entity {
 	t.Helper()
-	for _, ent := range plEntities(d.client) {
+	for _, ent := range plEntities(d.client, nil) {
 		base, is := ent.(sdk.ProjectNameEntityBase)
 		if !is {
 			continue
@@ -2028,4 +2030,228 @@ func TestPipelineAnswerAndItsBody(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A value that holds itself.
+func plRing() map[string]any {
+	ring := map[string]any{"list": []any{1}}
+	ring["self"] = ring
+	return ring
+}
+
+func plHoldsItself(val any) bool {
+	ring, _ := val.(map[string]any)
+	self, _ := ring["self"].(map[string]any)
+	return nil != self && reflect.ValueOf(ring).Pointer() == reflect.ValueOf(self).Pointer()
+}
+
+// A value a number of levels deep, and how deep one is.
+func plNested(levels int) any {
+	var out any = "end"
+	for i := 0; i < levels; i++ {
+		out = map[string]any{"in": out}
+	}
+	return out
+}
+
+func plLevels(val any) int {
+	levels := 0
+	for in, is := val.(map[string]any); is; in, is = in["in"].(map[string]any) {
+		levels++
+	}
+	return levels
+}
+
+func TestPipelineValueThatHoldsItself(t *testing.T) {
+	noText := func(at string) string { return pnNoText(at+".self", "a circular reference") }
+	noForm := func(at string) string {
+		return "request_body_encode \"" + at + "\" has no JSON form (a circular reference)"
+	}
+	// What a client says of options it refuses, less its own name.
+	refusal := func(make func() error) string {
+		err := make()
+		_, said, _ := strings.Cut(fmt.Sprint(err), ": ")
+		return fhErrCode(err) + " " + said
+	}
+	refused := func(path string) string {
+		return "options_invalid the " + path + ".self option is a circular reference"
+	}
+
+	t.Run("an-entity-keeps-it", func(t *testing.T) {
+		client, given := sdk.TestSDK(nil, nil), plRing()
+		ent := plAnEntity(t, client)
+		for name, hold := range map[string]func(...any) any{"data": ent.Data, "match": ent.Match} {
+			handed, _ := hold(given).(map[string]any)
+			given["late"], handed["mine"] = true, true
+			again, _ := hold().(map[string]any)
+			delete(given, "late")
+			if !plHoldsItself(handed) || !plHoldsItself(again) || 2 != len(again) {
+				t.Errorf("%s holds %v", name, core.Plain(again))
+			}
+		}
+		for _, ent := range plEntities(client, given) {
+			if held := ent.Match(); !plHoldsItself(held) {
+				t.Errorf("the accessor of %s gave %v", ent.GetName(), core.Plain(held))
+			}
+		}
+	})
+
+	for op := range plSingle {
+		driven := func(t *testing.T) (*plDriven, func(ent sdk.Entity, args map[string]any, ctrl map[string]any) error, sdk.Entity) {
+			d := plDrive("`body.items`", true)
+			pnByID(d, nil)
+			ent := d.run(t, op, map[string]any{"id": "i1"}, nil)
+			d.sent = nil
+			return d, func(ent sdk.Entity, args map[string]any, ctrl map[string]any) error {
+				base := ent.(sdk.ProjectNameEntityBase)
+				_, err := map[string]func(map[string]any, map[string]any) (any, error){"load": base.Load,
+					"create": base.Create, "update": base.Update, "patch": base.Patch, "remove": base.Remove}[op](args, ctrl)
+				return err
+			}, ent
+		}
+
+		t.Run("a-call-that-would-send-it-is-refused-by-name-"+op, func(t *testing.T) {
+			d, call, ent := driven(t)
+			byData, byMatch, given := ent.Make(), ent.Make(), noText("more")
+			byData.Data(map[string]any{"id": plRing()})
+			byMatch.Match(map[string]any{"id": plRing()})
+			if "create" == op || "update" == op || "patch" == op {
+				given = noForm("more.self")
+			}
+			for _, c := range []struct {
+				name string
+				err  error
+				want string
+			}{
+				{"the call", call(ent.Make(), map[string]any{"id": "i1", "more": plRing()}, nil), given},
+				{"the path", call(ent.Make(), map[string]any{"id": plRing()}, nil), noText("id")},
+				{"the entity's data", call(byData, map[string]any{}, nil), noText("id")},
+				{"the entity's match", call(byMatch, map[string]any{}, nil), noText("id")},
+				{"ctrl", call(ent.Make(), map[string]any{"id": "i1"},
+					map[string]any{"headers": map[string]any{"x-a": plRing()}}), noText("x-a")},
+			} {
+				if got := pnRefusal(c.err); c.want != got {
+					t.Errorf("%s: got %s, want %s", c.name, got, c.want)
+				}
+			}
+			if 0 != len(d.sent) {
+				t.Errorf("%d request(s) went out", len(d.sent))
+			}
+		})
+
+		t.Run("a-call-that-does-not-send-it-succeeds-"+op, func(t *testing.T) {
+			d, call, ent := driven(t)
+			ent.Data(plRing())
+			ent.Match(plRing())
+			if err := call(ent, map[string]any{"id": "i1"}, nil); nil != err || 1 != len(d.sent) {
+				t.Errorf("%d request(s) went out, and %v", len(d.sent), err)
+			}
+		})
+
+		t.Run("what-is-written-of-it-ends-"+op, func(t *testing.T) {
+			d, call, ent := driven(t)
+			explain := map[string]any{"mine": plRing()}
+			failed := call(ent, map[string]any{"id": "i1", "more": plRing()}, map[string]any{"explain": explain})
+			for name, written := range map[string]any{"error": failed, "explain": explain, "context": d.ctx} {
+				if text, err := json.Marshal(written); nil != err || !strings.Contains(string(text), "circular") {
+					t.Errorf("%s: %s %v", name, text, err)
+				}
+			}
+			ent.Data(plRing())
+			if text := fmt.Sprint(ent); !strings.Contains(text, "self:a circular reference") {
+				t.Errorf("the entity prints as %s", text)
+			}
+		})
+	}
+
+	t.Run("a-raw-request-that-would-send-it-is-refused-by-name", func(t *testing.T) {
+		d := plDrive("`body.items`", true)
+		for _, c := range []struct {
+			args map[string]any
+			want string
+		}{
+			{map[string]any{"path": "x", "method": "POST", "body": plRing()}, noForm("self")},
+			{map[string]any{"path": "x", "query": map[string]any{"q": plRing()}}, noText("q")},
+			{map[string]any{"path": "x/{v}", "params": map[string]any{"v": plRing()}}, noText("v")},
+			{map[string]any{"path": "x", "headers": map[string]any{"h": plRing()}}, noText("h")},
+			{map[string]any{"path": "x", "ctrl": map[string]any{"headers": map[string]any{"h": plRing()}}}, noText("h")},
+		} {
+			res, err := d.client.Direct(c.args)
+			if got := pnRefusal(res["err"]); nil != err || c.want != got {
+				t.Errorf("direct: got %s, want %s", got, c.want)
+			}
+			if _, err := d.client.Prepare(c.args); c.want != pnRefusal(err) {
+				t.Errorf("prepare: got %s, want %s", pnRefusal(err), c.want)
+			}
+		}
+		res, err := d.client.Graphql("query($v: V) { a(v: $v) }", map[string]any{"v": plRing()}, nil)
+		if got := pnRefusal(res["err"]); nil != err || noForm("variables.v.self") != got {
+			t.Errorf("graphql: got %s", got)
+		}
+		if 0 != len(d.sent) {
+			t.Errorf("%d request(s) went out", len(d.sent))
+		}
+	})
+
+	t.Run("an-option-is-refused-by-name", func(t *testing.T) {
+		build := func(opts map[string]any) string {
+			return refusal(func() error { _, err := sdk.NewProjectNameSDK(opts); return err })
+		}
+		for _, entry := range core.OPTION {
+			opts := map[string]any{}
+			testsupport.Place(opts, entry.Path, plRing())
+			if got := build(opts); refused(entry.Path) != got {
+				t.Errorf("got %s, want %s", got, refused(entry.Path))
+			}
+		}
+		feature := core.OptionPath("feature")
+		for path, held := range map[string]any{
+			feature + ".mine.held": map[string]any{"mine": map[string]any{"held": plRing()}},
+			feature + ".0.held":    []any{map[string]any{"name": "mine", "held": plRing()}},
+		} {
+			opts := map[string]any{}
+			testsupport.Place(opts, feature, held)
+			if got := build(opts); refused(path) != got {
+				t.Errorf("got %s, want %s", got, refused(path))
+			}
+		}
+	})
+
+	seeded := func(record any) string {
+		return refusal(func() (err error) {
+			defer func() { err, _ = recover().(error) }()
+			sdk.TestSDK(map[string]any{"entity": map[string]any{"thing": map[string]any{"a": record}}}, nil)
+			return nil
+		})
+	}
+
+	t.Run("a-seed-is-refused-by-name", func(t *testing.T) {
+		if got := seeded(plRing()); refused(core.FeaturePath("test", "entity")+".thing.a") != got {
+			t.Errorf("got %s", got)
+		}
+	})
+
+	t.Run("200-levels-work-everywhere", func(t *testing.T) {
+		d, deep := plDrive("`body.items`", true), map[string]any{"id": "i1", "deep": plNested(200)}
+		if got := seeded(deep); " " != got {
+			t.Errorf("a seed: %s", got)
+		}
+		ent := plAnEntity(t, d.client)
+		for name, hold := range map[string]func(...any) any{"data": ent.Data, "match": ent.Match} {
+			held, _ := hold(deep).(map[string]any)
+			if got := plLevels(held["deep"]); 200 != got {
+				t.Errorf("%s holds %d levels", name, got)
+			}
+		}
+		for _, ent := range plEntities(d.client, deep) {
+			held, _ := ent.Match().(map[string]any)
+			if got := plLevels(held["deep"]); 200 != got {
+				t.Errorf("the accessor of %s keeps %d levels", ent.GetName(), got)
+			}
+		}
+		d.run(t, "create", deep, nil)
+		if text, _ := d.sent[0].(string); 200 != strings.Count(text, `{"in":`) {
+			t.Errorf("sent %s", text)
+		}
+	})
 }

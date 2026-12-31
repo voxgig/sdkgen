@@ -144,6 +144,7 @@ package entity
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 
 	"${gomodule}/core"
@@ -247,11 +248,8 @@ func holdsFile(v any) bool {
 		return nil != content
 	}
 	if list, ok := v.([]any); ok {
-		for _, item := range list {
-			if holdsFile(item) {
-				return true
-			}
-		}
+		_, circular := core.RingAt(list)
+		return !circular && slices.ContainsFunc(list, holdsFile)
 	}
 	_, source := core.AsAnySource(v)
 	return source || core.IsStream(v)

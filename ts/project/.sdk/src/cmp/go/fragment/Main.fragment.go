@@ -448,12 +448,12 @@ func TestSDK(testopts map[string]any, sdkopts map[string]any) *ProjectNameSDK {
 	if sdkopts == nil {
 		sdkopts = map[string]any{}
 	}
-	sdkopts = vs.Clone(sdkopts).(map[string]any)
+	sdkopts = CopyOf(sdkopts).(map[string]any)
 
 	if testopts == nil {
 		testopts = map[string]any{}
 	}
-	testopts = vs.Clone(testopts).(map[string]any)
+	testopts = CopyOf(testopts).(map[string]any)
 	testopts["active"] = true
 
 	vs.SetPath(sdkopts, OptionPath("feature")+".test", map[string]any{})
@@ -463,7 +463,6 @@ func TestSDK(testopts map[string]any, sdkopts map[string]any) *ProjectNameSDK {
 
 	sdk, err := NewProjectNameSDK(sdkopts)
 	if err != nil {
-		// Test mode fills every server variable, so only a custom makeOptions refuses.
 		panic(err)
 	}
 	sdk.Mode = "test"

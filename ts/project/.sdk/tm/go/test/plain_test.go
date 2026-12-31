@@ -245,7 +245,7 @@ func TestPlainRefusesABodyAHookSetsAtOnce(t *testing.T) {
 			ctx.Spec.Body = pnLinked()[0]
 		}
 	}
-	for _, ent := range plEntities(d.client) {
+	for _, ent := range plEntities(d.client, nil) {
 		base, is := ent.(sdk.ProjectNameEntityBase)
 		if !is {
 			continue
@@ -307,7 +307,7 @@ func TestPlainReadsWhatAHookSetsAsWhatACallPasses(t *testing.T) {
 
 			held["v"] = pnLinked()[0]
 			start := time.Now()
-			for _, ent := range plEntities(d.client) {
+			for _, ent := range plEntities(d.client, nil) {
 				base, is := ent.(sdk.ProjectNameEntityBase)
 				if !is {
 					continue
@@ -652,7 +652,7 @@ func TestPlainOwnTextInTheOptions(t *testing.T) {
 func pnLoaded(t *testing.T) string {
 	t.Helper()
 	client, _ := plClient(t, nil)
-	for _, ent := range plEntities(client) {
+	for _, ent := range plEntities(client, nil) {
 		points, _ := vs.GetPath(client.GetRootCtx().Config, []any{"entity", ent.GetName(), "op", "load", "points"}).([]any)
 		if 1 != len(points) || nil != vs.GetPath(points[0], "args.query") || "raw" == vs.GetPath(points[0], "response.kind") {
 			continue
@@ -673,7 +673,7 @@ func TestPlainOwnTextInTestMode(t *testing.T) {
 	client := sdk.TestSDK(map[string]any{"entity": map[string]any{name: map[string]any{
 		"own 1": map[string]any{"id": "own 1"}, "key 2": map[string]any{"id": "key 2"}, "1.2": map[string]any{"id": "1.2"}}}},
 		atPath(map[string]any{"feature": map[string]any{"validate": map[string]any{"active": fhHasFeature("validate")}}}))
-	for _, ent := range plEntities(client) {
+	for _, ent := range plEntities(client, nil) {
 		if name != ent.GetName() {
 			continue
 		}
@@ -869,7 +869,7 @@ func TestPlainTestModeRefusesItTooAndRetryDoesNotRepeatIt(t *testing.T) {
 	d := plDrive("`body.items`", true, map[string]any{"test": map[string]any{"active": true},
 		"cache": map[string]any{"active": fhHasFeature("cache")},
 		"retry": map[string]any{"active": fhHasFeature("retry"), "sleep": func(ms int) { waits = append(waits, ms) }}})
-	for _, ent := range plEntities(d.client) {
+	for _, ent := range plEntities(d.client, nil) {
 		base, is := ent.(sdk.ProjectNameEntityBase)
 		if !is {
 			continue
@@ -1185,7 +1185,7 @@ func TestPlainTypedCallKeepsALargeId(t *testing.T) {
 				"json": func() any { return map[string]any{} }}, nil
 		}}}))
 	ran := 0
-	for _, ent := range plEntities(client) {
+	for _, ent := range plEntities(client, nil) {
 		for _, op := range []string{"Load", "Create", "Update", "Patch", "Remove"} {
 			// A new entity, as an id that one has loaded comes before a write's own.
 			call := reflect.ValueOf(ent.Make()).MethodByName(op + "Typed")

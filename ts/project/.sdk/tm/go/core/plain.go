@@ -39,6 +39,14 @@ type nodeKey struct {
 	size int
 }
 
+func keyOf(node reflect.Value) nodeKey {
+	size := 0
+	if reflect.Pointer != node.Kind() {
+		size = node.Len()
+	}
+	return nodeKey{node.Type(), node.Pointer(), size}
+}
+
 // plainWalk is one reading of a value. Its forms hold the maps and lists it has
 // reached: circular until a form is known, and from then on where that form
 // holds a circular reference, so what a walk gives never outgrows what it was
@@ -157,14 +165,23 @@ func queryValue(val any, deep bool) any {
 	return val
 }
 
-// MatchForm is an entity's match as given, but in its sent form where a value in
-// it has a text of its own or holds itself.
+// MatchForm is an entity's own copy of a match, in its sent form where a value
+// in it has a text of its own. One that holds itself keeps its shape.
 func MatchForm(match any) any {
 	walk := newWalk(textForm)
-	if form := walk.read(match); walk.owned || plainCircular == form.kind {
-		return form.val
+	form := walk.read(match)
+	if plainCircular == form.kind {
+		return graphCopy(match, func(val any) any {
+			if HasText(val) {
+				return textForm(val).val
+			}
+			return val
+		})
 	}
-	return match
+	if walk.owned {
+		match = form.val
+	}
+	return CopyOf(match)
 }
 
 func keptForm(own any) plainForm {
@@ -263,11 +280,7 @@ func (w *plainWalk) read(val any) plainForm {
 		return same
 	}
 
-	size := 0
-	if reflect.Pointer != rv.Kind() {
-		size = rv.Len()
-	}
-	key := nodeKey{rv.Type(), rv.Pointer(), size}
+	key := keyOf(rv)
 	if form, met := w.forms[key]; met {
 		return form
 	}
