@@ -8,6 +8,7 @@
 #include "media.hpp"
 #include "option.hpp"
 #include "origin.hpp"
+#include "param.hpp"
 #include "prepare_headers.hpp"
 #include "../core/sdk.hpp"
 
@@ -75,6 +76,7 @@ SpecPtr makeSpec(CtxPtr ctx) {
 
   ctx->spec->params = utility->prepareParams(ctx);
   ctx->spec->query = utility->prepareQuery(ctx);
+  refuseCircularArg(ctx);
   ctx->spec->headers = utility->prepareHeaders(ctx);
 
   // A call's accept names one declared response type, and wins over the client's.

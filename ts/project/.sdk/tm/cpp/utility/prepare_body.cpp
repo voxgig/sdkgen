@@ -7,6 +7,7 @@
 
 #include "binary.hpp"
 #include "media.hpp"
+#include "ring.hpp"
 #include "../core/sdk.hpp"
 
 namespace sdk {
@@ -78,6 +79,13 @@ Value undeclaredBody(const Value& body) {
 
 }  // namespace
 
+void refuseCircularBody(const CtxPtr& ctx, const Value& body) {
+  const std::optional<std::string> at = ringAt(body);
+  if (!at) return;
+  throw ctx->makeError("request_body_encode", "request body: the value" +
+      (at->empty() ? std::string() : " of \"" + *at + "\"") + " has no JSON form (a circular reference)");
+}
+
 Value prepareBody(CtxPtr ctx) {
   std::string kind = as_str(getp(getp(ctx->point, "body"), "kind"));
   Value body = Value::undef();
@@ -96,7 +104,11 @@ Value prepareBody(CtxPtr ctx) {
       return nullptr != src ? Value(src->data) : rawBody(ctx->lifted);
     }
     body = ctx->utility->transformRequest(ctx);
-    if ("form" == kind || "multipart" == kind) return encodeBody(ctx, kind, body);
+    if ("form" == kind || "multipart" == kind) {
+      refuseCircularBody(ctx, body);
+      refuseCircularBody(ctx, ctx->lifted);
+      return encodeBody(ctx, kind, body);
+    }
   } else {
     Value fields = getp(ctx->point, "fields");
     if (fields.is_list() && !fields.as_list()->empty()) body = matchBody(ctx, fields);

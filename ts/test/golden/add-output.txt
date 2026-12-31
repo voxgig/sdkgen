@@ -356,7 +356,7 @@ tm/cpp/Makefile 16105330188b
 tm/cpp/core/ascii.hpp 5c1cb20e4293
 tm/cpp/core/sdk.hpp 29180a8846ed
 tm/cpp/core/struct.hpp cc40427fe657
-tm/cpp/core/types.hpp a0637a679482
+tm/cpp/core/types.hpp 29f0e3577743
 tm/cpp/feature/base.hpp 09bbe326cadb
 tm/cpp/feature/options.hpp ddb5f97a98ec
 tm/cpp/feature/test.hpp fa0280de65d5
@@ -377,7 +377,7 @@ tm/cpp/test/omni_resolver.hpp 814a1a233959
 tm/cpp/test/omni_smoke_test.cpp dacc9e1b8327
 tm/cpp/test/origin.hpp c1e0f4d8e7ec
 tm/cpp/test/origin_test.cpp f20f99db429a
-tm/cpp/test/pipeline_test.cpp 9712ec9ffb0b
+tm/cpp/test/pipeline_test.cpp 5f2c1b889ec9
 tm/cpp/test/primary_utility_test.cpp 9c7bf3249840
 tm/cpp/test/runner_support.hpp 1e6720a8a6cb
 tm/cpp/test/sdk-test-control.json acadc87764f6
@@ -390,7 +390,7 @@ tm/cpp/test/vendor/omni/omni.hpp 032be93e3cc3
 tm/cpp/test/vendor/omni/util.hpp e92c4f4c4f16
 tm/cpp/utility/binary.cpp 53bb2579a2a8
 tm/cpp/utility/binary.hpp 1148d75fbffc
-tm/cpp/utility/clean.cpp 5744a69aab90
+tm/cpp/utility/clean.cpp 794d7ee4972a
 tm/cpp/utility/clean.hpp eccbe324d1ec
 tm/cpp/utility/codec/form.hpp dd83053c7e86
 tm/cpp/utility/codec/handle.hpp b4bb734a1c2c
@@ -412,9 +412,9 @@ tm/cpp/utility/make_context.cpp cdc6f1bbddc7
 tm/cpp/utility/make_context.hpp bfaaa370b591
 tm/cpp/utility/make_error.cpp 4a8b5780ecb5
 tm/cpp/utility/make_error.hpp 8c70a7b0b3c6
-tm/cpp/utility/make_fetch_def.cpp d9928e9e9393
+tm/cpp/utility/make_fetch_def.cpp f5efe3b9ae7c
 tm/cpp/utility/make_fetch_def.hpp a5773ef0a879
-tm/cpp/utility/make_options.cpp 0ee363d56a45
+tm/cpp/utility/make_options.cpp 7445fa1ae533
 tm/cpp/utility/make_options.hpp 3ed89c1cf1c6
 tm/cpp/utility/make_point.cpp d2636996f642
 tm/cpp/utility/make_point.hpp 362c3580fed0
@@ -424,7 +424,7 @@ tm/cpp/utility/make_response.cpp c7c6de653d7c
 tm/cpp/utility/make_response.hpp 84032b89b288
 tm/cpp/utility/make_result.cpp c2cd6215536d
 tm/cpp/utility/make_result.hpp 899697e6c23c
-tm/cpp/utility/make_spec.cpp 5fabe1af8e4c
+tm/cpp/utility/make_spec.cpp 92445ffd7939
 tm/cpp/utility/make_spec.hpp 73610106c7b8
 tm/cpp/utility/make_url.cpp 0b453dc67795
 tm/cpp/utility/make_url.hpp 94f215b4c485
@@ -436,11 +436,11 @@ tm/cpp/utility/option.cpp b770b1f7f7d2
 tm/cpp/utility/option.hpp ea1046f2c65a
 tm/cpp/utility/origin.cpp fae22a9d2eb6
 tm/cpp/utility/origin.hpp aed7faab5271
-tm/cpp/utility/param.cpp a395d86e488a
-tm/cpp/utility/param.hpp 102939fd0679
+tm/cpp/utility/param.cpp 07d4583e3bda
+tm/cpp/utility/param.hpp 00e08dd3c5f2
 tm/cpp/utility/pipeline.hpp f78650745f20
-tm/cpp/utility/prepare_body.cpp 2e520ddeaad6
-tm/cpp/utility/prepare_body.hpp 8d43c37354e6
+tm/cpp/utility/prepare_body.cpp b905246e9b3a
+tm/cpp/utility/prepare_body.hpp 3c5aca79553b
 tm/cpp/utility/prepare_headers.cpp 7efb006fe909
 tm/cpp/utility/prepare_headers.hpp 60f73c7bbc25
 tm/cpp/utility/prepare_method.cpp 158105adeb0a
@@ -457,6 +457,8 @@ tm/cpp/utility/result_body.cpp 25cc537c5b6c
 tm/cpp/utility/result_body.hpp 12300d78b284
 tm/cpp/utility/result_headers.cpp 274897a69d17
 tm/cpp/utility/result_headers.hpp f6d0b4ce1d78
+tm/cpp/utility/ring.cpp e69ea26e084f
+tm/cpp/utility/ring.hpp aa721cb82eba
 tm/cpp/utility/sha2.hpp 7f429c22b365
 tm/cpp/utility/transfer.cpp d9f4e760a8d3
 tm/cpp/utility/transfer.hpp 31d25bb1bc91

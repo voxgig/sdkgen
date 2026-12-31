@@ -7,6 +7,7 @@
 
 #include "media.hpp"
 #include "option.hpp"
+#include "ring.hpp"
 #include "../core/schema.hpp"
 #include "../core/sdk.hpp"
 
@@ -195,6 +196,7 @@ Value snapshot(const Value& cfg, const BinaryBodies& bin, const Value& val, cons
     return desc.is_undef() ? Value(cleanString(cfg, val.as_string())) : desc;
   }
 
+  if (ringMark(val)) return Value(CIRCULAR);
   if (val.is_func() || val.is_sentinel()) return Value::undef();
 
   if (!val.is_node()) {
@@ -239,7 +241,7 @@ Value cleanValue(const Value& cfg, const Value& val, const BinaryBodies& bin = B
   if (is_false(getp(cfg, "active"))) return val;
   if (val.is_string()) return Value(cleanString(cfg, val.as_string()));
   std::vector<const void*> seen;
-  return snapshot(cfg, bin, val, Value::undef(), 0, seen);
+  return snapshot(cfg, bin, ringCut(val), Value::undef(), 0, seen);
 }
 
 // Every scalar under a sensitive name, at any depth and of any shape, is

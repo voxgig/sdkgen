@@ -3,6 +3,8 @@
 #include <memory>
 
 #include "media.hpp"
+#include "param.hpp"
+#include "prepare_body.hpp"
 #include "prepare_headers.hpp"
 #include "transfer.hpp"
 #include "../core/sdk.hpp"
@@ -65,6 +67,8 @@ Value makeFetchDef(CtxPtr ctx) {
   if (!ctx->result) ctx->result = std::make_shared<Result>();
 
   spec->step = "prepare";
+  refuseCircularArg(ctx);
+  refuseCircularBody(ctx, spec->body);
 
   std::string url = ctx->utility->makeUrl(ctx);
   spec->url = url;

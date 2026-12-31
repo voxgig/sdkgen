@@ -5,6 +5,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -12,6 +13,7 @@
 #include "clean.hpp"
 #include "option.hpp"
 #include "prepare_headers.hpp"
+#include "ring.hpp"
 #include "../core/schema.hpp"
 #include "../core/sdk.hpp"
 
@@ -534,6 +536,9 @@ Value makeOptions(CtxPtr ctx) {
   std::string sdkname = nameV.is_string() && !nameV.as_string().empty()
     ? nameV.as_string() : "SDK";
   const Value& given = options;
+  if (const std::optional<std::string> at = ringAt(options)) {
+    throw ctx->makeError("options_invalid", sdkname + ": the " + *at + " option is a circular reference");
+  }
 
   // Registered BEFORE validation, so refusing a mistyped credential is clean too.
   Value cleanopts = cleanDefaults();

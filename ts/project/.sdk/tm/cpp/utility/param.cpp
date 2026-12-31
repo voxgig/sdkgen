@@ -4,7 +4,9 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 
+#include "ring.hpp"
 #include "../core/sdk.hpp"
 
 namespace sdk {
@@ -149,7 +151,7 @@ Value directArgs(const CtxPtr& ctx, const Value& given) {
   };
   if (!is_nullish(given) && !given.is_map()) throw refused("takes a map of arguments, got " + kindOf(given));
 
-  Value args = copied(given);
+  Value args = copied(ringCut(given));
   const Value query = getp(args, "query");
   if (query.is_string()) {
     const Value path = getp(args, "path");
@@ -236,6 +238,58 @@ std::vector<CallArg> callArgs(CtxPtr ctx, const std::string& kind) {
     out.push_back({name, orig.empty() ? name : orig, val, !own && !is_nullish(val)});
   }
   return out;
+}
+
+namespace {
+
+// The name a call gives an argument: the model's, unless only the other is given.
+std::string givenName(const CtxPtr& ctx, const std::string& name, const std::string& other) {
+  for (const std::string& key : {name, other}) {
+    for (const Value& bag : {ctx->reqmatch, ctx->reqdata, ctx->match, ctx->data}) {
+      if (!key.empty() && !is_nullish(getp(bag, key))) return key;
+    }
+  }
+  return name;
+}
+
+// The model's name for the query argument that travels under this one.
+std::string queryName(const Value& point, const std::string& wire) {
+  for (const Value& arg : declaredArgs(point, "query")) {
+    const std::string name = as_str(getp(arg, "name"));
+    const std::string orig = as_str(getp(arg, "orig"));
+    if (!name.empty() && wire == (orig.empty() ? name : orig)) return name;
+  }
+  return wire;
+}
+
+}  // namespace
+
+void refuseCircularArg(const CtxPtr& ctx) {
+  using Named = std::function<std::string(const std::string&)>;
+  const Named same = [](const std::string& key) { return key; };
+  const auto check = [&ctx](const std::string& key, const Value& val, const Named& named) {
+    const std::optional<std::string> at = ringAt(val);
+    if (!at) return;
+    throw ctx->makeError("request_param_encode", "the value of \"" + named(key) + (at->empty() ? "" : ".") +
+        *at + "\" has no text (a circular reference)");
+  };
+  const auto checkAll = [&check](const Value& held, const Named& named) {
+    if (held.is_map()) for (const auto& kv : *held.as_map()) check(kv.first, kv.second, named);
+  };
+
+  if ("graphql" != as_str(getp(ctx->point, "kind"))) {
+    checkAll(ctx->spec->params, [&ctx](const std::string& key) {
+      return givenName(ctx, key, paramAlias(ctx->point, key));
+    });
+    checkAll(ctx->spec->query, [&ctx](const std::string& key) {
+      return givenName(ctx, queryName(ctx->point, key), key);
+    });
+  }
+  for (const char* kind : {"header", "cookie"}) {
+    if (ctx->circular) for (const CallArg& arg : callArgs(ctx, kind)) check(arg.name, arg.val, same);
+  }
+  checkAll(ctx->ctrl ? ctx->ctrl->headers : Value::undef(), same);
+  checkAll(ctx->spec->headers, same);
 }
 
 }  // namespace util

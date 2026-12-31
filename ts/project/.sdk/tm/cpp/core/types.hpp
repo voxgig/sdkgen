@@ -130,6 +130,11 @@ bool allowed(const Value& names, const std::string& item);
 std::string allowText(const Value& list);
 std::string headerValue(const Value& headers, const std::string& name);
 Value copied(const Value& val);
+// A copy of one's own of what a program gives, with a mark where the value
+// holds itself (utility/ring.hpp).
+Value ringCopy(const Value& val);
+// The value itself, or such a copy where it holds itself.
+Value ringCut(const Value& val);
 Value directArgs(const CtxPtr& ctx, const Value& given);
 Value directCtrl(const Value& fetchargs);
 bool isBinaryResponse(const Value& point, const std::string& declared);
@@ -1129,6 +1134,8 @@ public:
   Value reqdata = Value::undef();
   Value match = Value::undef();
   Value reqmatch = Value::undef();
+  // One of these four maps held itself, and is a cut copy.
+  bool circular = false;
   Entity* entity = nullptr;
   Value shared = Value::undef();
 
@@ -1548,7 +1555,7 @@ inline Context::Context(const CtxSpec& cs, const CtxPtr& basectx) {
     Value a = getp(cs.ctrlMap, "actor");
     if (a.is_string()) ctrl->actor = a.as_string();
     Value p = getp(cs.ctrlMap, "paging");
-    if (p.is_map()) ctrl->paging = p;
+    if (p.is_map()) ctrl->paging = util::ringCut(p);
     Value tr = mapget(cs.ctrlMap, "transfer");
     if (tr.is_map()) ctrl->transfer = tr;
     transfer = binaryTransferOf(tr);
@@ -1557,7 +1564,7 @@ inline Context::Context(const CtxSpec& cs, const CtxPtr& basectx) {
     Value acc = getp(cs.ctrlMap, "accept");
     if (acc.is_string()) ctrl->accept = acc.as_string();
     Value hd = mapget(cs.ctrlMap, "headers");
-    if (hd.is_map()) ctrl->headers = hd;
+    if (hd.is_map()) ctrl->headers = util::ringCut(hd);
   } else if (basectx && basectx->ctrl && cs.opname.empty()) {
     ctrl = basectx->ctrl;
   }
@@ -1576,7 +1583,7 @@ inline Context::Context(const CtxSpec& cs, const CtxPtr& basectx) {
   if (entopts.is_undef() && basectx) entopts = basectx->entopts;
 
   // Options
-  if (cs.options.is_map()) _options = cs.options;
+  if (cs.options.is_map()) _options = util::ringCut(cs.options);
   if (_options.is_undef() && basectx) _options = basectx->_options;
   if (cs.cleancfg.is_map()) cleancfg = cs.cleancfg;
   if (cleancfg.is_undef() && basectx) cleancfg = basectx->cleancfg;
@@ -1597,10 +1604,16 @@ inline Context::Context(const CtxSpec& cs, const CtxPtr& basectx) {
   if (!opmap) opmap = std::make_shared<OpMap>();
 
   // Data / reqdata / match / reqmatch
-  data = cs.data.is_map() ? cs.data : vmap();
-  reqdata = cs.reqdata.is_map() ? cs.reqdata : vmap();
-  match = cs.match.is_map() ? cs.match : vmap();
-  reqmatch = cs.reqmatch.is_map() ? cs.reqmatch : vmap();
+  const auto cut = [this](const Value& given) {
+    if (!given.is_map()) return vmap();
+    Value out = util::ringCut(given);
+    circular = circular || out.as_map() != given.as_map();
+    return out;
+  };
+  data = cut(cs.data);
+  reqdata = cut(cs.reqdata);
+  match = cut(cs.match);
+  reqmatch = cut(cs.reqmatch);
 
   // Point
   if (cs.point.is_map()) point = cs.point;
@@ -1778,8 +1791,8 @@ inline Value SdkClient::options() {
 inline UtilityPtr SdkClient::getUtility() { return utility->copy(); }
 
 inline Value SdkClient::testOptions(const Value& testopts, const Value& sdkopts) {
-  Value sopts = sdkopts.is_map() ? Struct::clone(sdkopts) : vmap();
-  Value topts = testopts.is_map() ? Struct::clone(testopts) : vmap();
+  Value sopts = sdkopts.is_map() ? util::ringCopy(sdkopts) : vmap();
+  Value topts = testopts.is_map() ? util::ringCopy(testopts) : vmap();
   map_put(topts, "active", Value(true));
   vs::setpath_v(sopts, Value(util::optionPath("feature") + ".test"), vmap());
   for (const auto& kv : *topts.as_map()) {
@@ -2037,29 +2050,16 @@ inline Value SdkClient::rawRequest(const Value& fetchargs_) {
 // argument starts the match, so an argument holding `planet_id` names the parent.
 inline EntityBase::EntityBase(const std::string& name, SdkClient* client_, const Value& entarg)
     : name_(name), client(client_) {
-  Value eo = vmap();
-  Value start = vmap();
-  if (entarg.is_map()) {
-    for (const auto& kv : *entarg.as_map()) {
-      map_put("active" == kv.first ? eo : start, kv.first, kv.second);
-    }
-  }
-  if (!map_contains(eo, "active")) {
-    map_put(eo, "active", Value(true));
-  } else if (is_false(getp(eo, "active"))) {
-    // keep false
-  } else {
-    map_put(eo, "active", Value(true));
-  }
+  match_ = entarg.is_map() ? util::ringCopy(entarg) : vmap();
+  entopts = vmap({{"active", Value(!is_false(getp(match_, "active")))}});
+  map_remove(match_, "active");
 
   utility = client_->getUtility();
-  entopts = eo;
   data_ = vmap();
-  match_ = Struct::clone(start);
 
   CtxSpec cs;
   cs.entity = this;
-  cs.entopts = eo;
+  cs.entopts = entopts;
   entctx = utility->makeContext(cs, client_->getRootCtx());
 
   utility->featureHook(entctx, "PostConstructEntity");
@@ -2067,21 +2067,20 @@ inline EntityBase::EntityBase(const std::string& name, SdkClient* client_, const
 
 inline Value EntityBase::data(const Value& arg) {
   if (!arg.is_undef()) {
-    data_ = arg.is_null() ? vmap() : Struct::clone(arg);
+    data_ = arg.is_null() ? vmap() : util::ringCopy(arg);
     utility->featureHook(entctx, "SetData");
   }
   utility->featureHook(entctx, "GetData");
-  return Struct::clone(data_);
+  return util::ringCopy(data_);
 }
 
 inline Value EntityBase::match(const Value& arg) {
   if (!arg.is_undef()) {
-    Value m = Helpers::toMapAny(Struct::clone(arg));
-    match_ = m.is_map() ? m : vmap();
+    match_ = arg.is_map() ? util::ringCopy(arg) : vmap();
     utility->featureHook(entctx, "SetMatch");
   }
   utility->featureHook(entctx, "GetMatch");
-  return Struct::clone(match_);
+  return util::ringCopy(match_);
 }
 
 namespace binary {

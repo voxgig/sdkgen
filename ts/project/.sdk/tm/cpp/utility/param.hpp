@@ -27,6 +27,8 @@ std::vector<Value> declaredArgs(const Value& point, const std::string& kind);
 // Whether an entity's binary handle makes the call.
 bool throughHandle(const CtxPtr& ctx);
 Value handleArg(CtxPtr ctx, const Value& point, const std::string& kind, const Value& arg);
+// An argument of the call that holds itself has no text: it is refused by name.
+void refuseCircularArg(const CtxPtr& ctx);
 
 }  // namespace util
 }  // namespace sdk

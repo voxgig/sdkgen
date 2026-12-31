@@ -1179,11 +1179,13 @@ static void opChange(const Value& data) {
 struct OpDriver : public BaseFeature {
   CtxPtr ctx;
   bool write = false;
+  Value parts = vlist({Value("a")});
+  Value args = vmap();
   void prePoint(CtxPtr c) override {
     ctx = c;
     c->out.has_point = true;
     c->out.point = vmap({{"method", Value("load" == c->op->name ? "GET" : "POST")},
-      {"parts", vlist({Value("a")})}, {"params", vlist()}, {"args", vmap()},
+      {"parts", parts}, {"params", vlist()}, {"args", args},
       {"transform", vmap({{"req", Value("`reqdata`")}, {"res", Value("`body.items`")}})}});
   }
   void preRequest(CtxPtr c) override {
@@ -1277,6 +1279,239 @@ static void onePath_anExplainRecordHoldsDataOfItsOwnWithCleanOffToo() {
     }
     ASSERT_EQ_VAL(ent->data(), opRecord(), "a change to the explain record reached the entity");
   }
+}
+
+// --- a value that holds itself --------------------------------------------------
+
+static const std::vector<std::string> OP_SINGLE = {"load", "create", "update", "patch", "remove"};
+
+static std::string noForm(const std::string& at) {
+  return "request body: the value of \"" + at + "\" has no JSON form (a circular reference)";
+}
+
+static std::string noText(const std::string& at) {
+  return "the value of \"" + at + "\" has no text (a circular reference)";
+}
+
+// Nothing frees it, as its references go round.
+static Value ring() {
+  Value out = vmap({{"list", vlist({Value(1)})}});
+  map_put(out, "self", out);
+  return out;
+}
+
+// The entity's copy has a mark where the value meets itself.
+static bool endsThere(const Value& val) {
+  Value mark = val.is_map() ? mapget(val, "self") : val;
+  return mark.is_sentinel() && std::string("circular") == mark.as_sentinel()->name;
+}
+
+// Maps that all hold one another, along more ways than a walk could take.
+static Value linked(int count) {
+  std::vector<Value> maps;
+  for (int i = 0; i < count; i++) maps.push_back(vmap());
+  for (const Value& map : maps) map_put(map, "all", Value(std::make_shared<List>(maps)));
+  return maps[0];
+}
+
+static Value nested(int levels) {
+  Value out("end");
+  for (int i = 0; i < levels; i++) out = vmap({{"in", out}});
+  return out;
+}
+
+static int levelsOf(Value val) {
+  int levels = 0;
+  for (; val.is_map(); val = getp(val, "in")) levels++;
+  return levels;
+}
+
+static std::vector<std::string> entityNames() { return Struct::keysof(getp(makeConfig(), "entity")); }
+
+// Null where no entity has the operation.
+static SdkEntityPtr opEntity(OpDriven& sdk, const std::string& op) {
+  const Value entities = getp(makeConfig(), "entity");
+  for (const std::string& name : entityNames()) {
+    if (getp(getp(getp(entities, name), "op"), op).is_map()) return sdk.client->entityByName(name);
+  }
+  std::cout << "  SKIP [" << op << "]: no entity of this SDK has it\n";
+  return nullptr;
+}
+
+static SdkEntityPtr opCall(const SdkEntityPtr& ent, const std::string& op, const Value& arg,
+                           const Value& ctrl = Value::undef()) {
+  if ("load" == op) return ent->load(arg, ctrl);
+  if ("create" == op) return ent->create(arg, ctrl);
+  if ("update" == op) return ent->update(arg, ctrl);
+  return "patch" == op ? ent->patch(arg, ctrl) : ent->remove(arg, ctrl);
+}
+
+// The endpoint takes its id in the path, and an argument in each other place.
+static OpDriven drivenById() {
+  OpDriven sdk(true);
+  const auto named = [](const char* name, const char* orig) {
+    return vlist({vmap({{"name", Value(name)}, {"orig", Value(orig)}})});
+  };
+  sdk.driver->parts = vlist({Value("a"), Value("{id}")});
+  sdk.driver->args = vmap({{"params", named("id", "id")}, {"query", named("page", "Page")},
+    {"header", named("trace", "X-Trace")}, {"cookie", named("seen", "Seen")}});
+  return sdk;
+}
+
+static SdkErrorPtr refusalOf(const std::function<void()>& call) {
+  try {
+    call();
+  } catch (const SdkErrorPtr& err) {
+    return err;
+  }
+  return nullptr;
+}
+
+static void expectRefused(const std::function<void()>& call, const std::string& code, const std::string& said,
+                          const std::string& what) {
+  const SdkErrorPtr err = refusalOf(call);
+  const std::string got = err ? err->code + " " + err->getMessage() : "no error";
+  ASSERT_TRUE(err && code == err->code && std::string::npos != got.find(said), what + ": got " + got);
+}
+
+static void aValueThatHoldsItself_anEntityKeepsIt() {
+  OpDriven sdk(true);
+  const Value given = ring();
+  for (const std::string& name : entityNames()) {
+    SdkEntityPtr ent = sdk.client->entityByName(name, given);
+    ASSERT_TRUE(endsThere(ent->match()), name + ": the match an accessor starts");
+    for (const bool data : {true, false}) {
+      const auto held = [&](const Value& val) { return data ? ent->data(val) : ent->match(val); };
+      Value handed = held(given);
+      map_put(given, "late", Value(true));
+      map_put(handed, "mine", Value(true));
+      Value again = held(Value::undef());
+      map_remove(given, "late");
+      ASSERT_TRUE(endsThere(handed) && endsThere(again), name + (data ? ": data" : ": match"));
+      ASSERT_EQ(again.as_map()->size(), static_cast<size_t>(2), name + ": a later change reached the entity");
+    }
+  }
+  ASSERT_TRUE(mapget(given, "self").as_map() == given.as_map() && 2 == given.as_map()->size(),
+              "the given value was changed");
+}
+
+static void aValueThatHoldsItself_aCallThatWouldSendItIsRefusedByName() {
+  const std::string arg = "request_param_encode";
+  const Value id("i1");
+  for (const std::string& op : OP_SINGLE) {
+    const bool writes = "load" != op && "remove" != op;
+    OpDriven sdk = drivenById();
+    if (!opEntity(sdk, op)) continue;
+    const auto refused = [&](const std::string& what, const Value& given, const std::string& code,
+                             const std::string& said, const Value& data = Value::undef(),
+                             const Value& match = Value::undef(), const Value& ctrl = Value::undef()) {
+      SdkEntityPtr ent = opEntity(sdk, op);
+      if (data.is_map()) ent->data(data);
+      if (match.is_map()) ent->match(match);
+      expectRefused([&] { opCall(ent, op, given, ctrl); }, code, said, op + ", " + what);
+    };
+    refused("the call", vmap({{"id", id}, {"more", ring()}}), writes ? "request_body_encode" : arg,
+            writes ? noForm("more.self") : noText("more.self"));
+    refused("the path", vmap({{"id", ring()}}), arg, noText("id.self"));
+    for (const std::string name : {"page", "trace", "seen"}) {
+      refused(name, vmap({{"id", id}, {name, ring()}}), arg, noText(name + ".self"));
+    }
+    refused("the entity's data", vmap(), arg, noText("id.self"), vmap({{"id", ring()}}));
+    refused("the entity's match", vmap(), arg, noText("id.self"), Value::undef(), vmap({{"id", ring()}}));
+    refused("ctrl", vmap({{"id", id}}), arg, noText("x-a.self"), Value::undef(), Value::undef(),
+            vmap({{"headers", vmap({{"x-a", ring()}})}}));
+    ASSERT_TRUE(sdk.sent->empty(), op + ": a refused call went out");
+  }
+}
+
+static void aValueThatHoldsItself_aCallThatDoesNotSendItSucceeds() {
+  for (const std::string& op : OP_SINGLE) {
+    OpDriven sdk = drivenById();
+    SdkEntityPtr ent = opEntity(sdk, op);
+    if (!ent) continue;
+    ent->data(ring());
+    ent->match(ring());
+    const SdkErrorPtr err = refusalOf([&] { opCall(ent, op, vmap({{"id", Value("i1")}})); });
+    ASSERT_TRUE(!err && 1 == sdk.sent->size(), op + ": " + (err ? err->getMessage() : "not sent"));
+  }
+}
+
+static void aValueThatHoldsItself_whatIsWrittenOfItEnds() {
+  for (const std::string& op : OP_SINGLE) {
+    OpDriven sdk = drivenById();
+    SdkEntityPtr ent = opEntity(sdk, op);
+    if (!ent) continue;
+    const Value explain = vmap({{"mine", ring()}});
+    const SdkErrorPtr err = refusalOf([&] {
+      opCall(ent, op, vmap({{"id", Value("i1")}, {"more", linked(40)}}), vmap({{"explain", explain}}));
+    });
+    for (const std::string& text : {err ? err->to_string() : "", vs::jsonify(explain, 0), sdk.driver->ctx->to_string()}) {
+      ASSERT_TRUE(std::string::npos != text.find("circular"), op + ": " + text);
+    }
+  }
+}
+
+static void aValueThatHoldsItself_aRawRequestThatWouldSendItIsRefusedByName() {
+  OpDriven sdk(true);
+  const std::string arg = "request_param_encode";
+  const auto refused = [&](const std::string& code, const std::string& said, const Value& args) {
+    expectRefused([&] { sdk.client->prepare(args); }, code, said, "prepare");
+    ASSERT_EQ(as_str(getp(getp(sdk.client->direct(args), "err"), "message")), said, "direct");
+  };
+  const Value path("x"), held = vmap({{"h", ring()}});
+  refused("request_body_encode", noForm("self"), vmap({{"path", path}, {"method", Value("POST")}, {"body", ring()}}));
+  refused(arg, noText("h.self"), vmap({{"path", path}, {"query", held}}));
+  refused(arg, noText("h.self"), vmap({{"path", Value("x/{h}")}, {"params", held}}));
+  refused(arg, noText("h.self"), vmap({{"path", path}, {"headers", held}}));
+  refused(arg, noText("h.self"), vmap({{"path", path}, {"ctrl", vmap({{"headers", held}})}}));
+
+  const Value res = sdk.client->graphql("query($v: V) { a(v: $v) }", vmap({{"v", ring()}}));
+  ASSERT_EQ(as_str(getp(getp(res, "err"), "message")), noForm("variables.v.self"), "graphql");
+  ASSERT_TRUE(sdk.sent->empty(), "a refused request went out");
+}
+
+static void expectOptionRefused(const std::string& path, const Value& held, const std::string& at,
+                                const bool test = false) {
+  Value given = vmap();
+  sdktest::placeAt(given, path, held);
+  expectRefused([&] {
+    if (test) ProjectNameSDK::testSDK(Value::undef(), given);
+    else ProjectNameSDK client(given);
+  }, "options_invalid", ": the " + at + " option is a circular reference", at);
+}
+
+static void aValueThatHoldsItself_anOptionIsRefusedByName() {
+  for (const OptionEntry* entry : util::optionEntries()) {
+    expectOptionRefused(entry->path, ring(), entry->path + ".self");
+  }
+  const std::string base = util::optionPath("base"), feature = util::optionPath("feature");
+  expectOptionRefused(base, ring(), base + ".self", true);
+  expectOptionRefused(feature, vmap({{"mine", vmap({{"held", ring()}})}}), feature + ".mine.held.self");
+  expectOptionRefused(feature, vlist({vmap({{"name", Value("mine")}, {"held", ring()}})}), feature + ".0.held.self");
+}
+
+static void aValueThatHoldsItself_aSeedIsRefusedByName() {
+  expectRefused([] { ProjectNameSDK::testSDK(vmap({{"entity", vmap({{"thing", vmap({{"a", ring()}})}})}}), Value::undef()); },
+                "options_invalid",
+                ": the " + util::featurePath("test", "entity") + ".thing.a.self option is a circular reference", "a seed");
+}
+
+static void aValueThatHoldsItself_200LevelsWorkEverywhere() {
+  const Value deep = vmap({{"id", Value("i1")}, {"deep", nested(200)}});
+  auto client = ProjectNameSDK::testSDK(vmap({{"entity", vmap({{"thing", vmap({{"a", deep}})}})}}),
+                                        sdktest::atPath(Value::undef()));
+  for (const std::string& name : entityNames()) {
+    SdkEntityPtr ent = client->entityByName(name, deep);
+    for (const Value& held : {ent->match(), ent->match(deep), ent->data(deep)}) {
+      ASSERT_EQ(levelsOf(getp(held, "deep")), 200, name);
+    }
+  }
+  OpDriven sdk(true);
+  if (!sdk.run("create", deep)) return;
+  const std::string body = as_str(sdk.sent->at(0));
+  int sent = 0;
+  for (size_t at = body.find("{\"in\":"); std::string::npos != at; at = body.find("{\"in\":", at + 1)) sent++;
+  ASSERT_EQ(sent, 200, "the body");
 }
 
 // --- event stream -------------------------------------------------------------
@@ -1604,6 +1839,14 @@ int main() {
   T_RUN(onePath_aBodyIsACopyWhichAHookMayWriteInto);
   T_RUN(onePath_thatLeadsNowhereGivesNothingAndAMapIsShaped);
   T_RUN(onePath_anExplainRecordHoldsDataOfItsOwnWithCleanOffToo);
+  T_RUN(aValueThatHoldsItself_anEntityKeepsIt);
+  T_RUN(aValueThatHoldsItself_aCallThatWouldSendItIsRefusedByName);
+  T_RUN(aValueThatHoldsItself_aCallThatDoesNotSendItSucceeds);
+  T_RUN(aValueThatHoldsItself_whatIsWrittenOfItEnds);
+  T_RUN(aValueThatHoldsItself_aRawRequestThatWouldSendItIsRefusedByName);
+  T_RUN(aValueThatHoldsItself_anOptionIsRefusedByName);
+  T_RUN(aValueThatHoldsItself_aSeedIsRefusedByName);
+  T_RUN(aValueThatHoldsItself_200LevelsWorkEverywhere);
   T_RUN(eventStream_itsTextIsTheRecordWhichNoResponseTransformReads);
   T_RUN(eventStream_itsTypeCountsInAnyCaseAndWithParameters);
   T_RUN(eventStream_anEmptyOneIsAnEmptyTextAndA204HasNone);
