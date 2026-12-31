@@ -1,7 +1,7 @@
 
 const { inspect } = require('node:util')
 const { BinarySourceBase, binary, isSource, sourceIn } = require('./utility/BinaryUtility')
-const { isRawValue, isStream } = require('./utility/MediaUtility')
+const { RAW_BODY, isRawValue, isStream } = require('./utility/MediaUtility')
 const { sentForm } = require('./utility/PlainUtility')
 
 
@@ -153,7 +153,11 @@ class ProjectNameEntityBase {
     }
 
     featureHook(this._entctx, 'GetMatch')
-    let out = matchCopy(struct, this._match, described)
+    const out = matchCopy(struct, this._match, described)
+    // Text shows its content, and this is a body to send.
+    if ('string' === typeof out?.[RAW_BODY]) {
+      out[RAW_BODY] = described(out[RAW_BODY])
+    }
 
     return out
   }

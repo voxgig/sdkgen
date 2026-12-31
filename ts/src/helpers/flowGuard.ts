@@ -4,7 +4,7 @@
 import { KIT } from '@voxgig/apidef'
 
 import { isIfMatch } from './opExample'
-import { activeArgs, carriedItems, opPointAt, opReachable, opReachableAt, ownPoint, selectablePoints } from './opShape'
+import { activeArgs, answersBytes, carriedItems, opPointAt, opReachable, ownPoint, selectablePoints } from './opShape'
 import { pointParts } from './pointPath'
 import { pointSelect } from './sentArg'
 
@@ -81,7 +81,7 @@ function guardFlowSteps(model: any, log?: any, dropped?: Set<string>): Unreachab
       const op = ent.op?.[step.o]
       const files: any[] = Array.isArray(step.f) ? step.f : []
       const reached = null != op && (0 < files.length ?
-        files.every((file: any) => opReachableAt(op, given, String(file?.action ?? ''))) :
+        files.every((file: any) => fileReached(step, file, opPointAt(op, given, String(file?.action ?? '')))) :
         opReachable(op, given))
       if (!reached) {
         step.a = false
@@ -127,11 +127,19 @@ function guardFlowSteps(model: any, log?: any, dropped?: Set<string>): Unreachab
       note: 'flow step(s) ' + unreached.map((s) => s.flow + '#' + s.step + ' (' + s.op + ')').join(', ') +
         ' switched off: the entity has no such operation, the call they make reaches no route of it, ' +
         'or they check a removal such a step was to make. ' +
-        'Every route needs an action, or a path parameter the step does not give.',
+        'Every route needs an action, or a path parameter the step does not give, ' +
+        'or answers a file, which its slot reads.',
     })
   }
 
   return out
+}
+
+
+// A slot's step calls its handle, and any other the operation, as a create always does,
+// which takes no endpoint that answers a file.
+function fileReached(step: any, file: any, point: any): boolean {
+  return null != point && (!answersBytes(point) || ('slot' === file?.via && 'create' !== step.o))
 }
 
 

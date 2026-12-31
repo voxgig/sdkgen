@@ -68,7 +68,7 @@ function guardFlowSteps(model, log, dropped) {
             const op = ent.op?.[step.o];
             const files = Array.isArray(step.f) ? step.f : [];
             const reached = null != op && (0 < files.length ?
-                files.every((file) => (0, opShape_1.opReachableAt)(op, given, String(file?.action ?? ''))) :
+                files.every((file) => fileReached(step, file, (0, opShape_1.opPointAt)(op, given, String(file?.action ?? '')))) :
                 (0, opShape_1.opReachable)(op, given));
             if (!reached) {
                 step.a = false;
@@ -110,10 +110,16 @@ function guardFlowSteps(model, log, dropped) {
             note: 'flow step(s) ' + unreached.map((s) => s.flow + '#' + s.step + ' (' + s.op + ')').join(', ') +
                 ' switched off: the entity has no such operation, the call they make reaches no route of it, ' +
                 'or they check a removal such a step was to make. ' +
-                'Every route needs an action, or a path parameter the step does not give.',
+                'Every route needs an action, or a path parameter the step does not give, ' +
+                'or answers a file, which its slot reads.',
         });
     }
     return out;
+}
+// A slot's step calls its handle, and any other the operation, as a create always does,
+// which takes no endpoint that answers a file.
+function fileReached(step, file, point) {
+    return null != point && (!(0, opShape_1.answersBytes)(point) || ('slot' === file?.via && 'create' !== step.o));
 }
 // A file flow's step names its point by action, so it gives all that the point requires,
 // where the definition reader wrote path parameters alone: an argument keeps the value a

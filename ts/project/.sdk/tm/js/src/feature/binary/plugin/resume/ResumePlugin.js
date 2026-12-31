@@ -107,7 +107,8 @@ async function receive(feature, env, ctx, response,
     if (keep) {
       await out.keep()
       const token = {
-        binary$: 'resume', entity: ctx.entity?.name, match: JSON.parse(JSON.stringify(ctx.match || {})),
+        binary$: 'resume', entity: ctx.entity?.name,
+        match: JSON.parse(JSON.stringify(ctx.entity?.match() || {})),
         slot: transfer.slot, part: out.part, offset, size: total, etag, sha256: out.sha256(),
       }
       feature._keepToken(ctx.entity, transfer.slot, token)

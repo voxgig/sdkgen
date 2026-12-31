@@ -10,7 +10,7 @@ import {
 } from './utility/Utility'
 
 import { BinarySourceBase, binary, isSource, sourceIn } from './utility/BinaryUtility'
-import { isRawValue, isStream } from './utility/MediaUtility'
+import { RAW_BODY, isRawValue, isStream } from './utility/MediaUtility'
 import { sentForm } from './utility/PlainUtility'
 
 import type {
@@ -168,7 +168,11 @@ class ProjectNameEntityBase<D = any, M = Partial<D>> {
     }
 
     featureHook(this._entctx, 'GetMatch')
-    let out = matchCopy(struct, this._match, described)
+    const out = matchCopy(struct, this._match, described)
+    // Text shows its content, and this is a body to send.
+    if ('string' === typeof out?.[RAW_BODY]) {
+      out[RAW_BODY] = described(out[RAW_BODY])
+    }
 
     return out
   }
