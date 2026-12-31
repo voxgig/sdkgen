@@ -84,7 +84,8 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 //      tolerated, and none in a block that makes its own mock client, which
 //      must seed what it loads, or in a file example, whose record and
 //      content are seeded. A block that drives an entity which is an upload
-//      session is type-checked only: the mock answers no such session. Each
+//      session, but one in parts, is type-checked only: the mock answers no
+//      such session. Each
 //      \`new ${Name}SDK(...)\` the block runs is also built as written, outside
 //      test mode, and a client the SDK refuses with its own error fails the
 //      block: a reader running it would get that error.
@@ -144,7 +145,7 @@ const CLIENT = /(?<![\\w$.\\-\\/'"\`])client(?![\\w$\\-\\/'"\`])/
 const CLIENT_CALL = new RegExp(CLIENT.source + '\\\\s*\\\\.')
 
 // A block that drives an entity which is an upload session, which the mock does
-// not answer.
+// not answer, but for one in parts.
 const SESSION_CALL: RegExp | null = ${0 === sessions.length ? 'null' :
     "/\\bclient\\.(?:" + sessions.join('|') + ")\\(\\)[\\s\\S]*\\.(?:send|resume)\\(/"}
 
@@ -562,7 +563,7 @@ async function executeBlocks(blocks: string[]): Promise<string[]> {
       // error (undefined method/symbol, wrong arg count) is a real doc bug
       // and is NOT tolerated. Nor is a 404 from a mock client the block makes
       // itself, or from a file example, whose record is seeded.
-      if (/\\b(?:404|not found)\\b/i.test(msg) && 0 === mocks && !/\\.binary\\(/.test(blocks[i])) {
+      if (/\\b(?:404|not found)\\b/i.test(msg) && 0 === mocks && !/\\.(?:binary|send)\\(/.test(blocks[i])) {
         continue
       }
       failures.push('snippet ' + i + ' threw at runtime: ' + msg + '\\n\\n' + indentBlock(blocks[i]))
@@ -645,7 +646,7 @@ describe('README examples', () => {
         ' illustration=' + illustration)
       console.log('README examples [' + doc.label + ']: executed blocks ' +
         (0 === ran.length ? 'none' : ran.join(', ')) + (0 === sessionOnly.length ? '' :
-          '; type-checked only, as the mock answers no entity that is an upload session: ' +
+          '; type-checked only, as the mock answers no such upload session: ' +
           sessionOnly.join(', ')))
 
       assert.strictEqual(unrecognized.length, 0,
