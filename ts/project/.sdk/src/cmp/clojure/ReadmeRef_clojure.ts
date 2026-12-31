@@ -194,6 +194,7 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
         ['a set, an array, a sequence or another collection', 'a list'],
         ['a record, or a map whose keys are keywords', 'an object, with each key as text'],
         ['a ratio', 'a number'],
+        ['another object whose class has a `toString` of its own, in a path, a query, a header or a cookie', 'its text'],
       ],
       formless: 'a function or an atom',
       direct: '`api/direct`',

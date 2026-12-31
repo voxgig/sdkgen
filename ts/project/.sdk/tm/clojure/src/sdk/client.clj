@@ -101,15 +101,18 @@
           (when (and (not (contains? @placed f))
                      (or (true? fa) (and (nil? fa) (true? (:active @f)))))
             ((core/uget rootctx :feature-add) rootctx f)))))
-    ;; Initialise features (init only fires for active ones). A signer wraps
-    ;; the base transport wherever it sits in the order: it inits after the
-    ;; last base feature and before every wrapping one.
+    ;; Initialise features (init only fires for active ones). Base features
+    ;; init first, then the check of a bare request wraps their transport, then
+    ;; signers, wherever they sit in the order, then the rest.
     (let [role (fn [f] (vs/getpath cfg (vs/jt "feature" (core/feature-get-name f) "transport")))
           all (vec (deref (:features client)))
           signers (filterv #(= "sign" (role %)) all)
           others (filterv #(not= "sign" (role %)) all)
           at (inc (or (last (keep-indexed #(when (= "base" (role %2)) %1) others)) -1))]
-      (doseq [f (concat (subvec others 0 at) signers (subvec others at))]
+      (doseq [f (subvec others 0 at)]
+        ((core/uget rootctx :feature-init) rootctx f))
+      (core/oset! utility :fetcher (core/bare-guard (core/oget utility :fetcher)))
+      (doseq [f (concat signers (subvec others at))]
         ((core/uget rootctx :feature-init) rootctx f)))
     ((core/uget rootctx :feature-hook) rootctx "PostConstruct")
     client))

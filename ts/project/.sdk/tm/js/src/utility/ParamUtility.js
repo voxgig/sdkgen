@@ -79,6 +79,20 @@ function paramValue(ctx, point, key) {
 }
 
 
+// The name a call gives an argument: the model's, unless only the other is given.
+/**
+ * @param {Context} ctx
+ * @param {string} name
+ * @param {string} [other]
+ * @returns {string}
+ */
+function givenName(ctx, name, other) {
+  const gives = (/** @type {string} */ key) =>
+    [ctx.reqmatch, ctx.reqdata, ctx.match, ctx.data].some((bag) => null != bag?.[key])
+  return null == other || gives(name) || !gives(other) ? name : other
+}
+
+
 // The client's params option for a parameter, under the model's name for it,
 // else the API's.
 /**
@@ -262,5 +276,6 @@ module.exports = {
   paramDefault,
   directParams,
   callArgs,
+  givenName,
   handleArg,
 }

@@ -109,7 +109,7 @@ function slotsOf(ename: string): Record<string, SlotDef> {
       const name = point.select?.$action ?? ''
       if ('' === name && null == slots['']) continue
       slots[name] = slots[name] || { name, write: [] }
-      slots[name].write.push({ op, point })
+      if (slots[name].write.every((w) => op === w.op)) slots[name].write.push({ op, point })
     }
   }
   return slots
@@ -422,7 +422,7 @@ function storeCases(acc: Record<string, string>): CodecCase[] {
         }
         // A raw binary body that is no slot is the operation's own: in test
         // mode the operation answers its record, and no bytes are kept.
-        if ('raw' === rb?.kind && true === rb.binary && !isSlotWrite(ename, point) &&
+        if ('raw' === rb?.kind && true === rb.binary && null == slotsOf(ename)[slot] &&
           'function' !== typeof PROBE[accessor]().send) {
           out.push({
             name: ename + '.' + opname + ': a plain raw binary body answers a record offline',

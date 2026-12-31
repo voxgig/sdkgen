@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from projectname_sdk.core.binary_source import is_bytes, is_source, is_stream
+from projectname_sdk.core.binary_source import is_bytes, is_source, read_once
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.schema import ENTITYSPEC
 from projectname_sdk.utility.param import declared_args, handle_arg, param_value, through_handle
@@ -339,6 +339,6 @@ def _describe(value):
         return value.to_json(), True
     if is_bytes(value) or isinstance(value, str):
         return {"binary$": "bytes", "size": len(value)}, True
-    if is_stream(value):
+    if read_once(value):
         return {"binary$": "stream"}, True
     return None, False

@@ -73,6 +73,14 @@ fun paramValue(ctx: Context, point: Map<String, Any?>?, key: String): Any? {
   return v
 }
 
+// The name a call gives an argument: the model's, unless only the other is given.
+internal fun givenName(ctx: Context, name: String, other: String): String {
+  val gives = { key: String ->
+    listOf(ctx.reqmatch, ctx.reqdata, ctx.match, ctx.data).any { Struct.getprop(it, key, null) != null }
+  }
+  return if ("" != other && !gives(name) && gives(other)) other else name
+}
+
 // The client's params option for a parameter, under the model's name for it,
 // else the API's.
 fun paramDefault(ctx: Context, name: String, orig: String? = null): Any? {
@@ -180,6 +188,12 @@ internal fun callArgs(ctx: Context, kind: String): List<CallArg> {
 
 fun declaredArgs(point: Map<String, Any?>?, kind: String): List<Any?> =
   if (point == null) emptyList() else Struct.getpath(point, listOf("args", kind)) as? List<*> ?: emptyList<Any?>()
+
+// The query parameter of a name: the one sent under it, else the one the model calls so.
+internal fun queryArg(point: Map<String, Any?>?, name: String): Any? {
+  val args = declaredArgs(point, "query")
+  return args.firstOrNull { name == argText(it, "orig") } ?: args.firstOrNull { name == argText(it, "name") }
+}
 
 private fun argText(arg: Any?, key: String): String? =
   (Struct.getprop(arg, key, null) as? String)?.ifEmpty { null }

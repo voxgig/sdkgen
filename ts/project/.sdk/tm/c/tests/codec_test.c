@@ -444,21 +444,24 @@ static bool raw_binary(voxgig_value* side) {
   return v_str_eq(getp(side, "kind"), "raw") && get_bool(side, "binary", &bin) && bin;
 }
 
-// A slot is the generator's (the entity's own table): a load point answering
-// bytes, or the write point of a slot of the same name.
-static bool is_slot(Entity* e, const char* op, voxgig_value* point) {
-  bool read = 0 == strcmp(op, "load");
-  if (NULL == e || NULL == e->vt->binary_slots || !raw_binary(getp(point, read ? "response" : "body"))) {
-    return false;
-  }
+// The point's slot in the entity's own table, the generator's; NULL where it has none.
+static const BinarySlotDef* slot_for(Entity* e, voxgig_value* point) {
   const char* action = NULL == action_of(point) ? "" : action_of(point);
   size_t n = 0;
-  const BinarySlotDef* defs = e->vt->binary_slots(e, &n);
+  const BinarySlotDef* defs = NULL == e || NULL == e->vt->binary_slots ? NULL : e->vt->binary_slots(e, &n);
   for (size_t i = 0; NULL != defs && i < n; i++) {
-    const char* way = read ? defs[i].read : defs[i].write;
-    if (0 == strcmp(defs[i].action, action) && NULL != way && 0 == strcmp(way, op)) return true;
+    if (0 == strcmp(defs[i].action, action)) return &defs[i];
   }
-  return false;
+  return NULL;
+}
+
+// A load point answering bytes, or the write point of a slot of the same name.
+static bool is_slot(Entity* e, const char* op, voxgig_value* point) {
+  bool read = 0 == strcmp(op, "load");
+  if (!raw_binary(getp(point, read ? "response" : "body"))) return false;
+  const BinarySlotDef* def = slot_for(e, point);
+  const char* way = NULL == def ? NULL : read ? def->read : def->write;
+  return NULL != way && 0 == strcmp(way, op);
 }
 
 static voxgig_value* call_data(voxgig_value* point) {
@@ -739,7 +742,7 @@ static void plain_cases(const char* ename, voxgig_value* ops) {
     for (size_t i = 0; NULL != pl && i < pl->len; i++) {
       voxgig_value* point = pl->items[i];
       voxgig_value* rb = getp(point, "body");
-      if (!raw_binary(rb) || is_slot(probe, writes[w], point) ||
+      if (!raw_binary(rb) || NULL != slot_for(probe, point) ||
           NULL != transfer_header(ops, writes[w], point)) {
         continue;
       }

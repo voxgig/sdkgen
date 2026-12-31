@@ -99,7 +99,7 @@ UTILITY_SRC = sdk_media.ml sdk_prepare_method.ml sdk_clean.ml sdk_op_key.ml \
   sdk_prepare_path.ml sdk_prepare_query.ml sdk_transform_request.ml \
   sdk_prepare_body.ml sdk_graphql.ml sdk_result_basic.ml sdk_result_body.ml \
   sdk_transform_response.ml sdk_result_headers.ml \
-  sdk_make_point.ml sdk_make_spec.ml sdk_make_url.ml sdk_make_fetch_def.ml \
+  sdk_make_point.ml sdk_origin.ml sdk_make_spec.ml sdk_make_url.ml sdk_make_fetch_def.ml \
   sdk_transfer.ml sdk_make_request.ml sdk_make_response.ml sdk_make_result.ml \
   sdk_fetcher.ml sdk_make_options.ml sdk_make_context.ml
 
@@ -134,8 +134,8 @@ CONCURRENCY_SRC = $(RUNTIME) sdk_config.ml $(ENTITIES) sdk_client.ml sdk_error.m
 # Fixed test order: harness deps first, generated/behaviour tests, the gated
 # feature suites, summary last.
 SDK_TEST = $(RUNTIME) sdk_config.ml $(ENTITIES) sdk_client.ml sdk_error.ml \
-  test/testutil.ml test/harness.ml \
-  test/t_pipeline.ml test/t_feature.ml test/t_transfer.ml test/custom_utility.ml \
+  test/testutil.ml test/harness.ml test/origin_harness.ml \
+  test/t_pipeline.ml test/t_feature.ml test/t_transfer.ml test/t_origin.ml test/custom_utility.ml \
   test/file_content.ml test/filecontent_test.ml test/t_construction.ml $(ENTITY_TESTS) $(CLEAN_TESTS) $(DOC_TESTS) $(FEATURE_TESTS) test/t_main.ml
 
 # The feature suite alone.

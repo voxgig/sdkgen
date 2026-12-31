@@ -2,15 +2,18 @@
 // passes, and names with their values from any dictionary.
 
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Specialized;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 
 using Voxgig.Struct;
 
@@ -37,7 +40,26 @@ public static partial class SdkUtility
         }
     }
 
-    private static readonly JsonSerializerOptions PlainForm = new() { Converters = { new TupleForm() } };
+    // It gives an address, a time zone and a BigInteger by their members, or fails at them.
+    private sealed class ValueForm<T> : JsonConverter<T>
+    {
+        public override bool CanConvert(Type typeToConvert) => typeof(T).IsAssignableFrom(typeToConvert);
+
+        public override T Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            throw new NotSupportedException();
+
+        public override void Write(Utf8JsonWriter writer, T value, JsonSerializerOptions options) =>
+            JsonSerializer.Serialize(writer, Plain(value), options);
+    }
+
+    private static readonly JsonSerializerOptions PlainForm = new()
+    {
+        Converters =
+        {
+            new TupleForm(), new ValueForm<BigInteger>(), new ValueForm<IPAddress>(), new ValueForm<IPEndPoint>(),
+            new ValueForm<IPNetwork>(), new ValueForm<TimeZoneInfo>(),
+        },
+    };
 
     // Whether JSON has the value as it is: null, a text, a finite number or a boolean.
     private static bool IsJsonScalar([NotNullWhen(false)] object? value) => value switch
@@ -52,8 +74,53 @@ public static partial class SdkUtility
     // A value as the one JSON has for it: a date as ISO 8601 text, a collection
     // or a tuple as a list, a dictionary as a map, any other object as .NET's
     // JSON writer gives it. The same value where nothing in it changes, and one
-    // JSON has no form for stays.
-    internal static object? Plain(object? value) => PlainIn(value, new Walk());
+    // JSON has no form for stays. So does an object with a text of its own, which
+    // a path and a header send. In a body it is its members.
+    internal static object? Plain(object? value) => PlainIn(value, new Walk(own => own));
+
+    // The names and values of a record, whatever its own text.
+    internal static object? PlainRecord(object? value) => PlainIn(value, new Walk(own => own, value));
+
+    internal static object? BodyForm(object? value) => PlainIn(value, new Walk(null));
+
+    // A value as the server that gets it in a path or a header reads it.
+    internal static object? SentForm(object? value) => PlainIn(value, new Walk(OwnText));
+
+    // A whole query, where an object with a text of its own is the names and
+    // values it holds, else its text. An item goes out by its own.
+    internal static Dictionary<string, object?> QueryForm(object? query, Dictionary<string, object?>? point) =>
+        (NameMap(query) ?? new()).ToDictionary(kv => kv.Key, kv => QueryValue(kv.Value,
+            "deepObject".Equals(StructUtils.GetProp(QueryArg(point, kv.Key), "style"))));
+
+    private static object? QueryValue(object? value, bool deep)
+    {
+        if (HasText(value))
+        {
+            var held = Written(value, new Walk(own => own));
+            value = held is Dictionary<string, object?> { Count: > 0 } ? held : OwnText(value);
+        }
+        static object? Item(object? item) => HasText(item) ? OwnText(item) : BodyForm(item);
+        return value switch
+        {
+            Dictionary<string, object?> map => map.ToDictionary(kv => kv.Key,
+                kv => deep && IsFlat(kv.Value) ? QueryValue(kv.Value, false) : Item(kv.Value)),
+            List<object?> list => list.Select(Item).ToList(),
+            _ => value,
+        };
+    }
+
+    // Whether a value is a list that holds no list or map.
+    internal static bool IsFlat(object? value) =>
+        value is List<object?> list && !list.Any(item => item is List<object?> or Dictionary<string, object?>);
+
+    // An entity's match as given, but in its sent form where a value in it has a
+    // text of its own or holds itself.
+    internal static object? MatchForm(object? match)
+    {
+        var walk = new Walk(OwnText);
+        var form = PlainIn(match, walk);
+        return walk.Owned || 0 < walk.Circles ? form : match;
+    }
 
     // Stands where a value holds itself, so that no later walk runs on and on.
     private sealed class Circle
@@ -70,8 +137,19 @@ public static partial class SdkUtility
     {
         internal readonly Dictionary<object, object?> Forms =
             new(ReferenceEqualityComparer.Instance) { [Circle.Mark] = Circle.Mark };
+        // What an object with a text of its own becomes. Null for its members.
+        internal readonly Func<object, object>? Own;
+        // Read for its names, whatever its text.
+        internal readonly object? Root;
         internal int Circles;
         internal bool Formless;
+        internal bool Owned;
+
+        internal Walk(Func<object, object>? own, object? root = null)
+        {
+            Own = own;
+            Root = root;
+        }
 
         // JSON has no form for this one, which stays.
         internal object Leave(object value)
@@ -157,8 +235,10 @@ public static partial class SdkUtility
                 return PlainMap(map, walk);
             case List<object?> list:
                 return PlainList(list, walk);
-            case HttpMethod or StringBuilder:
+            case HttpMethod or StringBuilder or IPAddress or IPEndPoint or IPNetwork:
                 return value.ToString();
+            case TimeZoneInfo zone:
+                return zone.Id;
             case BigInteger number:
                 return NativeOf(JsonSerializer.Deserialize<JsonElement>(number.ToString(CultureInfo.InvariantCulture)));
             case HttpHeaders headers:
@@ -173,8 +253,75 @@ public static partial class SdkUtility
                 return HoldsNames(value) ? PlainNamed(items, walk)
                     : (object)items.Cast<object?>().Select(item => PlainIn(item, walk)).ToList();
             default:
-                return Written(value, walk);
+                if (walk.Own == null || ReferenceEquals(walk.Root, value) || !HasText(value))
+                {
+                    return Written(value, walk);
+                }
+                walk.Owned = true;
+                return walk.Own(value);
         }
+    }
+
+    // Whether a path, a header and a cookie send what a value's ToString gives.
+    internal static bool HasText([NotNullWhen(true)] object? value) =>
+        value is not (null or IEnumerable or ITuple or Delegate or Exception or IEntity or Circle) &&
+        !IsContent(value) && DeclaresText(value.GetType());
+
+    private static string OwnText(object value) => Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
+
+    private static readonly ConcurrentDictionary<Type, bool> OwnTexts = new();
+
+    // Whether a type or one below object declares its text, and .NET's JSON writer
+    // has no form for it but its members.
+    private static bool DeclaresText(Type type) => OwnTexts.GetOrAdd(type, held =>
+    {
+        var declarer = held.GetMethod("ToString", Type.EmptyTypes)?.DeclaringType;
+        return declarer != null && typeof(object) != declarer && typeof(ValueType) != declarer &&
+            typeof(Enum) != declarer && !IsPair(held) && !HasCompilerText(held) &&
+            InfoOf(held) is null or { Kind: JsonTypeInfoKind.Object };
+    });
+
+    // The text the compiler writes for a record or an anonymous object names its
+    // members, and has no end where one holds itself.
+    internal static bool HasCompilerText(Type type) =>
+        type.IsDefined(typeof(CompilerGeneratedAttribute), false) ||
+        type.GetMethod("ToString", Type.EmptyTypes)?.IsDefined(typeof(CompilerGeneratedAttribute), false) is true;
+
+    // Null where .NET's JSON writer can't write the type.
+    private static JsonTypeInfo? InfoOf(Type type)
+    {
+        try
+        {
+            return JsonSerializerOptions.Default.GetTypeInfo(type);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private static readonly ConcurrentDictionary<Type, List<JsonPropertyInfo>> TextMembers = new();
+
+    // The members of a type that may have or hold a text of their own. The others
+    // are not read a second time.
+    private static List<JsonPropertyInfo> TextMembersOf(Type type) => TextMembers.GetOrAdd(type, held =>
+        (InfoOf(held)?.Properties ?? Array.Empty<JsonPropertyInfo>()).Where(member => member.Get != null &&
+            member.CustomConverter == null && MayHoldText(member.PropertyType, new HashSet<Type>())).ToList());
+
+    private static bool MayHoldText(Type type, HashSet<Type> met)
+    {
+        if (typeof(object) == type || type.IsInterface || type.IsAbstract || DeclaresText(type))
+        {
+            return true;
+        }
+        var info = InfoOf(type);
+        if (info == null || JsonTypeInfoKind.None == info.Kind || !met.Add(type))
+        {
+            return false;
+        }
+        var held = type.IsArray ? new[] { type.GetElementType()! } : type.GetGenericArguments();
+        return JsonTypeInfoKind.Object != info.Kind && 0 == held.Length ||
+            held.Concat(info.Properties.Select(member => member.PropertyType)).Any(one => MayHoldText(one, met));
     }
 
     private static object PlainMap(Dictionary<string, object?> map, Walk walk)
@@ -225,7 +372,21 @@ public static partial class SdkUtility
     {
         try
         {
-            return NativeOf(JsonSerializer.SerializeToElement(value, value.GetType(), PlainForm));
+            var form = NativeOf(JsonSerializer.SerializeToElement(value, value.GetType(), PlainForm));
+            if (walk.Own != null && form is Dictionary<string, object?> names)
+            {
+                foreach (var member in TextMembersOf(value.GetType()).Where(member => names.ContainsKey(member.Name)))
+                {
+                    var inner = new Walk(walk.Own);
+                    var held = PlainIn(member.Get!(value), inner);
+                    if (inner.Owned)
+                    {
+                        names[member.Name] = held;
+                        walk.Owned = true;
+                    }
+                }
+            }
+            return form;
         }
         catch (Exception)
         {
@@ -275,8 +436,7 @@ public static partial class SdkUtility
         {
             return (entry.Key, entry.Value);
         }
-        var type = item?.GetType();
-        if (type != null && type.IsGenericType && typeof(KeyValuePair<,>) == type.GetGenericTypeDefinition())
+        if (item?.GetType() is { } type && IsPair(type))
         {
             return (type.GetProperty("Key")!.GetValue(item), type.GetProperty("Value")!.GetValue(item));
         }
@@ -287,8 +447,11 @@ public static partial class SdkUtility
         return null;
     }
 
+    private static bool IsPair(Type type) =>
+        type.IsGenericType && typeof(KeyValuePair<,>) == type.GetGenericTypeDefinition();
+
     private static string NameOf(object? name) =>
-        name is Enum ? name.ToString() : StructUtils.Stringify(Plain(name));
+        name is Enum ? name.ToString() : StructUtils.Stringify(SentForm(name));
 
     // Names with their values, from any dictionary, an object or a list of
     // pairs. Null for anything else.
@@ -297,7 +460,7 @@ public static partial class SdkUtility
         if (value is null or string or byte[] or HttpHeaders or NameValueCollection ||
             value is not IEnumerable items || HoldsNames(value))
         {
-            return Plain(value) as Dictionary<string, object?>;
+            return PlainRecord(value) as Dictionary<string, object?>;
         }
         var held = new Dictionary<string, List<object?>>();
         foreach (var item in items)
@@ -320,16 +483,27 @@ public static partial class SdkUtility
     }
 
     // The names and values of a call's own headers, each value as the text that
-    // goes out. A null stays, since it drops the client's header of its name.
+    // goes out. A null stays, since it drops the client's header of its name, and
+    // so does a value without a text, for the call to refuse.
     internal static Dictionary<string, object?>? HeaderMap(object? value) =>
-        NameMap(value)?.ToDictionary(kv => kv.Key, kv => (object?)(kv.Value == null ? null : HeaderText(kv.Key, kv.Value)));
+        NameMap(value)?.ToDictionary(kv => kv.Key, kv => kv.Value == null || Textless(kv.Value, kv.Key) != null
+            ? kv.Value : (object?)HeaderText(kv.Key, kv.Value));
 
     internal static string HeaderText(string name, object? value) =>
         string.Join("cookie".Equals(name, StringComparison.OrdinalIgnoreCase) ? "; " : ",",
             SimpleItems(value).Select(WireText));
 
-    // The text that goes out.
-    internal static string WireText(object? value) => FractionText(value) ?? StructUtils.Stringify(value);
+    // The text that goes out: a value's own, or the JSON text of a list or a map.
+    internal static string WireText(object? value)
+    {
+        if (value is Dictionary<string, object?> or List<object?>)
+        {
+            var walk = new Walk(null);
+            var form = PlainIn(value, walk);
+            return walk.Formless ? "" : StructUtils.Jsonify(form, 0);
+        }
+        return HasText(value) ? OwnText(value) : FractionText(value) ?? StructUtils.Stringify(value);
+    }
 
     // A finite double or float as JavaScript writes it: an exponent only below
     // 0.000001 and from 1e21 on. Null for any other value.
@@ -406,15 +580,50 @@ public static partial class SdkUtility
     }
 
     private static string Formless(object value, string at = "") =>
-        "request body: the value" + ("" == at ? "" : " of \"" + at + "\"") +
-        " has no JSON form (" + (value is Circle ? value : value.GetType()) + ")";
+        "request body: the value" + ("" == at ? "" : " of \"" + at + "\"") + " has no JSON form (" + KindOf(value) + ")";
+
+    private static object KindOf(object value) => value is Circle ? value : value.GetType();
+
+    // What of an argument a path, a query, a header or a cookie has no text for,
+    // in the words of the call's refusal. Null where it has one for all of it. An
+    // item goes out by its own text, what is deeper as JSON.
+    internal static string? Textless(object? given, string name)
+    {
+        var value = Plain(given);
+        return value is Dictionary<string, object?> or List<object?>
+            ? ItemsOf(value).Select(item => TextlessItem(item.Held, name + "." + item.Name)).FirstOrDefault(found => found != null)
+            : TextlessItem(value, name);
+    }
+
+    private static string? TextlessItem(object? value, string at) =>
+        !HasText(value) && FirstFormless(BodyForm(value), at) is { } found
+            ? "the value of \"" + found.At + "\" has no text (" + KindOf(found.Held) + ")" : null;
+
+    // The items of a map or a list, by the names or the positions they have in it.
+    private static IEnumerable<(string Name, object? Held)> ItemsOf(object? value) => value switch
+    {
+        Dictionary<string, object?> map => map.Select(kv => (kv.Key, kv.Value)),
+        List<object?> list => list.Select((item, at) => (at.ToString(CultureInfo.InvariantCulture), item)),
+        _ => Enumerable.Empty<(string, object?)>(),
+    };
+
+    // The first value that JSON has no form for, by its place.
+    private static (string At, object Held)? FirstFormless(object? value, string at)
+    {
+        if (!HasForm(value) && value is not byte[])
+        {
+            return (at, value);
+        }
+        return ItemsOf(value).Select(item => FirstFormless(item.Held, "" == at ? item.Name : at + "." + item.Name))
+            .FirstOrDefault(found => found != null);
+    }
 
     // A body's JSON text, or a value that JSON has no form for as a whole, which
     // is the transport's to send where the body is not declared to be JSON. An
     // ArgumentException names the first value JSON has no form for.
     internal static object JsonBody(object? body, bool declared)
     {
-        var walk = new Walk();
+        var walk = new Walk(null);
         var value = PlainIn(body, walk);
         if (walk.Formless)
         {
@@ -433,24 +642,30 @@ public static partial class SdkUtility
 
     private static void RefuseFormless(object? value, string at)
     {
-        var start = "" == at ? "" : at + ".";
-        if (value is Dictionary<string, object?> map)
+        if (FirstFormless(value, at) is { } found)
         {
-            foreach (var kv in map)
+            throw new ArgumentException(Formless(found.Held, found.At));
+        }
+    }
+
+    // The fields of a form or a multipart body, or its files, as the values JSON
+    // has. A file may hold a stream, which is its encoder's to refuse or to send.
+    // An ArgumentException names the first value JSON has no form for.
+    internal static Dictionary<string, object?> FormFields(object? given, bool files)
+    {
+        var fields = Helpers.ToMapAny(BodyForm(given)) ?? new();
+        foreach (var (name, value) in fields)
+        {
+            var list = IsBytes(value) ? null : value as IList;
+            var items = list?.Cast<object?>().ToList() ?? new List<object?> { value };
+            for (var i = 0; i < items.Count; i++)
             {
-                RefuseFormless(kv.Value, start + kv.Key);
+                if (!IsBytes(items[i]) && items[i] is not BinarySourceBase && !(files && IsRead(items[i])))
+                {
+                    RefuseFormless(items[i], list == null ? name : name + "." + i);
+                }
             }
         }
-        else if (value is List<object?> list)
-        {
-            for (var i = 0; i < list.Count; i++)
-            {
-                RefuseFormless(list[i], start + i);
-            }
-        }
-        else if (!HasForm(value) && value is not byte[])
-        {
-            throw new ArgumentException(Formless(value, at));
-        }
+        return fields;
     }
 }

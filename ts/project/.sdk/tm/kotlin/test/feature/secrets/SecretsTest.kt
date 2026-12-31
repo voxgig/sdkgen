@@ -38,7 +38,6 @@ package KOTLINPACKAGE.sdktest
 // chains and custom Provider objects here. The rule under test - the chain
 // answers when the option does not - is identical either way.
 
-import java.lang.reflect.Method
 import java.net.URI
 import java.net.URLDecoder
 import java.util.Base64
@@ -63,7 +62,6 @@ import org.junit.jupiter.api.TestInfo
 import KOTLINPACKAGE.core.Config
 import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.ProjectNameSDK
-import KOTLINPACKAGE.core.SdkEntity
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.feature.SecretsFeature
 import KOTLINPACKAGE.feature.secrets.sekreto.Provider
@@ -71,6 +69,7 @@ import KOTLINPACKAGE.feature.secrets.sekreto.ProviderSpec
 import KOTLINPACKAGE.feature.secrets.sekreto.envkey
 import KOTLINPACKAGE.sdktest.FeatureHarness.FhLetGo
 import KOTLINPACKAGE.utility.Option
+import KOTLINPACKAGE.utility.bareRequest
 
 @Suppress("UNCHECKED_CAST")
 class SecretsTest {
@@ -423,25 +422,15 @@ class SecretsTest {
 
   // -------------------------------------------------------------------
   // Driving real entity operations - which is what runs the whole pipeline
-  // and reaches the transport. Entity accessors are discovered by SHAPE (one
-  // Map argument, an SdkEntity return) rather than by name, because this
-  // file is a TEMPLATE and no project's entity names are known here. An op
-  // the API does not define fails BEFORE the transport, which is why several
-  // may need driving.
-
-  private fun accessors(client: ProjectNameSDK): List<Method> =
-    client.javaClass.methods
-      .filter {
-        1 == it.parameterCount &&
-          SdkEntity::class.java.isAssignableFrom(it.returnType) &&
-          java.util.Map::class.java.isAssignableFrom(it.parameterTypes[0])
-      }
-      .sortedBy { it.name }
+  // and reaches the transport. The calls are read off the SDK's config,
+  // because this file is a TEMPLATE and no project's entity names are known
+  // here.
 
   // Drives ops until `stop` reports the observable state a test waits for,
   // and returns the last error an op raised (the operation's own outcome is
-  // otherwise irrelevant: no seeded data, a scripted response). `stop` is
-  // handed that last error too, so a fail-closed case can stop on EITHER
+  // otherwise irrelevant: no seeded data, a scripted response). An op may
+  // fail BEFORE the transport, which is why several may need driving. `stop`
+  // is handed that last error too, so a fail-closed case can stop on EITHER
   // outcome - the refusal it wants, or a request going out, which is the
   // failure it exists to catch; stopping only on the refusal would report
   // "nothing to assert on" for the leak.
@@ -450,23 +439,18 @@ class SecretsTest {
     what: String,
     stop: (Throwable?) -> Boolean,
   ): Throwable? {
+    val calls = RunnerSupport.calls(client)
+    Assumptions.assumeFalse(calls.isEmpty(), RunnerSupport.UNCALLED)
     var last: Throwable? = null
 
-    for (m in accessors(client)) {
-      val ent = m.invoke(client, null) as? SdkEntity ?: continue
-
-      for (op in listOf<(SdkEntity) -> Any?>(
-        { it.list(null, null) },
-        { it.load(mutableMapOf<String, Any?>("id" to "x"), null) },
-      )) {
-        try {
-          op(ent)
-        } catch (err: Throwable) {
-          last = err
-        }
-        if (stop(last)) {
-          return last
-        }
+    for (call in calls) {
+      try {
+        call()
+      } catch (err: Throwable) {
+        last = err
+      }
+      if (stop(last)) {
+        return last
       }
     }
 
@@ -821,8 +805,8 @@ class SecretsTest {
     val client = secretsClient(w, map("feature" to chainOpts(BROKEN)))
 
     // Stop on EITHER outcome - the refusal, or a request going out. Stopping
-    // on the first op driven would report an op the API does not define
-    // (which fails BEFORE the transport) as the provider's refusal.
+    // on the first op driven would report one that fails BEFORE the
+    // transport as the provider's refusal.
     val err = driveEntityOpUntil(client, "refused the operation or sent one") {
       last -> 0 < w.api().size || messageOf(last).contains("vault unreachable")
     }
@@ -1113,8 +1097,8 @@ class SecretsTest {
     ))
 
     // 1. The failure closes the gate: nothing reaches the wire. Stop on
-    // EITHER outcome, so an op the API does not define (which fails before
-    // the transport) is not mistaken for the gate's refusal.
+    // EITHER outcome, so an op that fails before the transport is not
+    // mistaken for the gate's refusal.
     driveEntityOpUntil(client, "was refused by the gate or sent one") {
       last -> 0 < w.api().size || messageOf(last).contains("vault unreachable")
     }
@@ -1496,6 +1480,33 @@ class SecretsTest {
 
     client.direct(map("path" to "/thing"))
     assertEquals(2, w.api().size, "403 was declared an expiry")
+  }
+
+  // A bare request to another origin carries nothing the feature resolves or
+  // refreshes, and a refusal from there refreshes nothing.
+  @Test
+  fun aRefusalFromAnotherOriginRefreshesNoTokenAndCarriesNone() {
+    val w = Wire()
+    w.apistatus = listOf(403, 200, 403)
+    val client = exchangeClient(w, "REFRESH01", map("statuses" to mutableListOf<Any?>(401, 403)), null)
+
+    client.direct(map("path" to "/thing"))
+    assertEquals(2, w.token().size, "the API's own refusal refreshes a token")
+    credentialIs(w.api()[1].auth, "ACCESS02")
+
+    val ctx = client.getUtility().makeContext(map("opname" to "load"), client.getRootCtx())
+    val res = bareRequest(ctx, "http://elsewhere.test/denied",
+      map("headers" to map("Range" to "bytes=0-9")))
+
+    assertEquals(403, (res as Map<*, *>)["status"])
+    assertEquals(2, w.token().size, "another origin's refusal refreshed a token")
+    assertEquals(3, w.api().size, "another origin's refusal was sent again")
+    val bare = w.api()[2]
+    assertFalse(bare.hasAuth, "a credential went to another origin: " + w.wire())
+    assertEquals("bytes=0-9", bare.values, "another origin was sent more than was stated")
+    for (secret in listOf("REFRESH01", "ACCESS01", "ACCESS02")) {
+      assertFalse(bare.url.contains(secret), "$secret went to another origin")
+    }
   }
 
   @Test

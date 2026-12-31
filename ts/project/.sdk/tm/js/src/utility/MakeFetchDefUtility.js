@@ -4,8 +4,11 @@ const { BodyPlan } = require('./BinaryUtility')
 const {
   isForm, isJsonRequest, isRawValue, isStream, defineHeader,
 } = require('./MediaUtility')
-const { bodyForm, jsonBody, plainRecord, queryForm } = require('./PlainUtility')
-const { dropHeaders, ownNames, placed } = require('./PrepareHeadersUtility')
+const { givenName } = require('./ParamUtility')
+const {
+  bodyForm, headerText, jsonBody, nameMap, plainRecord, queryArg, queryForm, textless,
+} = require('./PlainUtility')
+const { carriedArgs, dropHeaders, ownNames, placed } = require('./PrepareHeadersUtility')
 const { transferOf } = require('./TransferUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
@@ -33,7 +36,19 @@ function makeFetchDef(ctx) {
 
   // A hook may have set these.
   spec.params = plainRecord(spec.params)
-  spec.query = queryForm(spec.query)
+  spec.query = queryForm(spec.query, ctx.point)
+  const headers = Object.entries(plainRecord(spec.headers) ?? {})
+
+  const refused = refusedText(ctx, spec, headers)
+  if (null != refused) {
+    return refused
+  }
+
+  for (const [name, val] of headers) {
+    if (null != val && 'object' === typeof spec.headers[name]) {
+      spec.headers[name] = headerText(name, val)
+    }
+  }
 
   const url = makeUrl(ctx)
   if (url instanceof Error) {
@@ -83,7 +98,7 @@ function makeFetchDef(ctx) {
     const body = spec.body
     // A JSON point's body is JSON whatever its value; a scalar elsewhere goes as its text.
     fetchdef.body = isRawValue(body) || isForm(body) ? body :
-      'object' === typeof body || isJsonRequest(ctx.point) ? jsonBody(body) :
+      ['object', 'function', 'symbol'].includes(typeof body) || isJsonRequest(ctx.point) ? jsonBody(body) :
         ['number', 'boolean', 'bigint'].includes(typeof body) ? String(body) : body
     if (fetchdef.body instanceof Error) {
       // The error holds a copy of the body, which one that holds itself would never end.
@@ -98,6 +113,39 @@ function makeFetchDef(ctx) {
   }
 
   return fetchdef
+}
+
+
+// The refusal of a value that the URL or a header has no text for, by the name
+// its call gives it. A GraphQL operation's parameters travel in its body.
+/**
+ * @param {Context} ctx
+ * @param {Spec} spec
+ * @param {[string, any][]} headers
+ * @returns {Error | undefined}
+ */
+function refusedText(ctx, spec, headers) {
+  const point = ctx.point
+  const carried = (/** @type {string} */ kind) => carriedArgs(ctx, kind).map((arg) => [arg.name, arg.val])
+  const given = /** @type {[string, any][]} */ ([
+    ...Object.entries('graphql' === point?.kind ? {} : spec.params ?? {})
+      .map(([name, val]) => [givenName(ctx, name, point?.alias?.[name]), val]),
+    ...Object.entries(spec.query ?? {})
+      .map(([wire, val]) => [givenName(ctx, queryArg(point, wire)?.name ?? wire, wire), val]),
+    ...carried('header'), ...carried('cookie'),
+    ...Object.entries(nameMap(ctx.ctrl?.headers) ?? {}), ...headers,
+  ])
+
+  for (const [name, val] of given) {
+    const found = textless(val, [name])
+    if (null != found) {
+      // The error holds a copy of the headers, which one that holds itself would never end.
+      spec.headers = Object.fromEntries(headers)
+      return ctx.error('request_param_encode', 'the value of "' + found.path.join('.') +
+        '" has no text (' + found.kind + ')')
+    }
+  }
+  return undefined
 }
 
 

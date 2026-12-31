@@ -76,6 +76,7 @@ defmodule ProjectName.Feature.Secrets do
   alias ProjectName.Helpers, as: H
   alias ProjectName.Feature, as: F
   alias ProjectName.Option, as: O
+  alias ProjectName.Origin
   alias ProjectName.PrepareHeaders, as: P
 
   # The elixir sekreto port has no `SpecOf` (go and py both do), so a spec
@@ -164,8 +165,11 @@ defmodule ProjectName.Feature.Secrets do
       S.setprop(f, "_resolved", false)
       S.setprop(f, "_refreshed", 0)
 
-      # The milliseconds a refresh has where no call's own limit ends it.
-      S.setprop(f, "_refreshlimit", 30_000)
+      # The milliseconds a refresh has, nil where the timeout feature limits no call.
+      ms = O.feature_option(ctx, "timeout", "ms") || 30_000
+
+      if O.feature_option(ctx, "timeout", "active") == true and ms > 0,
+        do: S.setprop(f, "_refreshlimit", max(30_000, trunc(ms)))
 
       # Exchange config, normalised once. nil when off, so every later
       # decision is a nil check rather than a repeated active test. A set
@@ -754,6 +758,10 @@ defmodule ProjectName.Feature.Secrets do
     owned = owns?(f, S.getprop(f, "_target"), own)
 
     cond do
+      # Nothing is resolved, placed or refreshed for a bare request.
+      Origin.bare_of(ctx, url, fetchdef) != nil ->
+        inner.(ctx, url, fetchdef)
+
       # Auth off places NO credential, as prepare_auth places none. There is
       # then nothing to resolve and nothing to refresh: asking the chain could
       # only fail a request that needs nothing from it.
@@ -964,7 +972,7 @@ defmodule ProjectName.Feature.Secrets do
       # taken a refresh token gives the next one only in the answer that call
       # would not read: there the refresh has a process of its own.
       {ended, result} =
-        if O.feature_option(S.getprop(f, "_rootctx"), "timeout", "active") == true,
+        if S.getprop(f, "_refreshlimit") != nil,
           do: apart(fn -> fly(f, x, seen, &refresh_limited/2) end),
           else: fly(f, x, seen, &refresh_once/2)
 

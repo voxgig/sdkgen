@@ -945,8 +945,7 @@ defmodule ProjectName.ConcurrencyTest do
   test "a refresh without an answer ends" do
     with {_set, entname} = lister <- limited_lister("unanswered") do
       {client, sent} = limited_client(lister, 5000, fn _nth -> Process.sleep(:infinity) end)
-      secrets = Enum.find(S.getprop(client, "features"), &("secrets" == S.getprop(&1, "name")))
-      S.setprop(secrets, "_refreshlimit", 200)
+      S.setprop(secrets_of(client), "_refreshlimit", 200)
       raised = at_once(fn _n -> listed(client, entname) end)
       ended = Enum.count(raised, &String.contains?(Exception.message(&1), "no answer in 200ms"))
 
@@ -958,6 +957,24 @@ defmodule ProjectName.ConcurrencyTest do
       assert [{0, 2} | _] = :ets.tab2list(sent)
     end
   end
+
+  # A refresh has no less time than the calls that wait for it, and no limit
+  # where they have none.
+  test "a refresh has the time of its calls" do
+    with {set, _entname} <- limited_lister("limit") do
+      limits =
+        for timeout <- [["active", true, "ms", 500], ["active", true, "ms", 45_500],
+                        ["active", true, "ms", 0], ["active", false, "ms", 45_500]] do
+          client = refreshing_client(set, fn _url, _fetchdef -> nil end, ["timeout", S.jm(timeout)])
+          S.getprop(secrets_of(client), "_refreshlimit")
+        end
+
+      assert [30_000, 45_500, nil, nil] == limits
+    end
+  end
+
+  defp secrets_of(client),
+    do: Enum.find(S.getprop(client, "features"), &("secrets" == S.getprop(&1, "name")))
 
   defp until_set(flag) do
     if 0 == :atomics.get(flag, 1) do

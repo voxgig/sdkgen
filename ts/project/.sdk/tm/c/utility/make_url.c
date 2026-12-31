@@ -43,13 +43,36 @@ static char* url_esc_text(const char* text) {
   return NULL == out ? strdup("") : out;
 }
 
-// A query value escaped for a URL as a scalar is printed, malloc'd.
+// A query value escaped for a URL, malloc'd.
 static char* url_esc_value(voxgig_value* val) {
   if (v_is_null(val)) return strdup("");
-  char* text = voxgig_stringify(val, -1);
+  char* text = wire_text(val);
   char* out = url_esc_text(NULL == text ? "" : text);
   free(text);
   return out;
+}
+
+// What the simple style sends of a value, each item escaped, malloc'd, or NULL
+// where it sends none.
+static char* url_esc_items(voxgig_value* val, const char* delimiter) {
+  voxgig_strvec items = simple_items(val);
+  char* out = NULL;
+  for (size_t i = 0; i < items.len; i++) {
+    char* text = url_esc_text(items.data[i]);
+    out = str_append(str_append(out, 0 == i ? "" : delimiter), text);
+    free(text);
+  }
+  voxgig_strvec_free(&items);
+  return out;
+}
+
+// Whether a value is a list that holds no list or map.
+static bool is_flat(voxgig_value* val) {
+  bool flat = voxgig_is_list(val);
+  for (size_t i = 0; flat && i < voxgig_as_list(val)->len; i++) {
+    flat = !voxgig_isnode(voxgig_as_list(val)->items[i]);
+  }
+  return flat;
 }
 
 static const char* url_query_delimiter(const char* style) {
@@ -87,7 +110,8 @@ static char* url_append_pair(char* url, const char** qsep, char* name, char* val
 }
 
 // A query value as its parameter's style and explode send it, where OpenAPI's
-// default is form and exploded. An empty list or map sends nothing.
+// default is form and exploded. An empty list or map sends nothing. A list in a
+// deepObject's map goes out as its items, unless one of them is a list or a map.
 static char* url_append_query(char* url, const char** qsep, voxgig_value* point,
                               const char* key, voxgig_value* val) {
   bool is_list = voxgig_is_list(val);
@@ -107,10 +131,12 @@ static char* url_append_query(char* url, const char** qsep, voxgig_value* point,
     const char* k = is_map ? keys.data[i] : NULL;
     voxgig_value* v = is_map ? getp(val, k) : voxgig_as_list(val)->items[i];
     if (is_map && 0 == strcmp(style, "deepObject")) {
+      char* text = is_flat(v) ? url_esc_items(v, "%2C") : url_esc_value(v);
+      if (NULL == text) continue;
       size_t size = strlen(key) + strlen(k) + 3;
       char* name = (char*)malloc(size);
       snprintf(name, size, "%s[%s]", key, k);
-      url = url_append_pair(url, qsep, url_esc_text(name), url_esc_value(v));
+      url = url_append_pair(url, qsep, url_esc_text(name), text);
       free(name);
     }
     else if (explode) {
@@ -202,25 +228,18 @@ char* make_url_util(Context* ctx, PNError** err) {
     for (size_t i = 0; i < pm->len; i++) {
       const char* key = pm->entries[i].key;
       voxgig_value* val = pm->entries[i].value;
-      voxgig_strvec sent = simple_items(val);
-      if (0 < sent.len) {
+      char* fill = url_esc_items(val, ",");
+      if (NULL != fill) {
         // pattern: \{escaped_key\}
         char* esc_key = voxgig_escre(v_str(key));
         char pat[512];
         snprintf(pat, sizeof(pat), "\\{%s\\}", esc_key ? esc_key : key);
         free(esc_key);
-        char* fill = NULL;
-        for (size_t j = 0; j < sent.len; j++) {
-          char* part = url_esc_text(sent.data[j]);
-          fill = str_append(str_append(fill, 0 == j ? "" : ","), part);
-          free(part);
-        }
         // A whole . or .. is a dot segment, which moves the request to another route.
         if (0 == strcmp(fill, ".") || 0 == strcmp(fill, "..")) {
           char buf[512];
           snprintf(buf, sizeof(buf), "URL path parameter %s cannot be \"%s\".", key, fill);
           free(fill);
-          voxgig_strvec_free(&sent);
           free(tail);
           free(url);
           *err = context_make_error(ctx, "url_param_invalid", buf);
@@ -233,7 +252,6 @@ char* make_url_util(Context* ctx, PNError** err) {
         if (newtail) { free(tail); tail = newtail; }
         setp(resmatch, key, v_share(val));
       }
-      voxgig_strvec_free(&sent);
     }
   }
 

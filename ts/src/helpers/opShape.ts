@@ -294,11 +294,19 @@ function modelRawBody(model: any): boolean {
 }
 
 
-// The path of an entity's first plain endpoint, else of its first action's.
-function entityPath(entity: any): string {
-  const points = CANON_OP_ORDER.flatMap((op) => each(entity?.op?.[op]?.points || []))
+// An operation's plain endpoint that is the entity's own, else its first action's.
+function ownRoute(op: any, opname: string): any {
+  const points = each(op?.points || [])
     .filter((pt: any) => false !== pt?.a && null != pt?.o && '' !== pt.o)
-  return String((points.find((pt: any) => '' === pointAction(pt)) ?? points[0])?.o ?? '')
+  const plain = points.filter((pt: any) => '' === pointAction(pt))
+  return 0 < plain.length ? ownPoint(plain, 'create' === opname) : points[0]
+}
+
+
+// The path of the entity's first plain operation, else of its first action.
+function entityPath(entity: any): string {
+  const routes = CANON_OP_ORDER.map((op) => ownRoute(entity?.op?.[op], op)).filter((pt) => null != pt)
+  return String((routes.find((pt: any) => '' === pointAction(pt)) ?? routes[0])?.o ?? '')
 }
 
 
@@ -660,6 +668,12 @@ function actionUses(ent: any): ActionUse[] {
       }
     })
     .sort((a: ActionUse, b: ActionUse) => a.action < b.action ? -1 : a.action > b.action ? 1 : 0))
+}
+
+
+// The actions that a call asks for by name: one that moves a whole file is called through its slot.
+function namedActions(ent: any): ActionUse[] {
+  return actionUses(ent).filter((use) => 'whole' !== use.file)
 }
 
 
@@ -1640,7 +1654,9 @@ export {
   routeDirectPath,
   opNeedsHandle,
   opNeedsAction,
+  namedActions,
   ownPoint,
+  ownRoute,
   opActions,
   entityActions,
   entitySlots,

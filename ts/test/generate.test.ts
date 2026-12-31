@@ -24,7 +24,7 @@ import {
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, REQUIRED_OPTIONS,
   offFeature, generateFiles, withoutGoColumns,
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
-  bundledLanguage, largeModel, wideModel, WIDE_WIDTHS, TS_CONFIG_LITERAL, AUTH_REQUIRED, featureOptionRows,
+  bundledLanguage, largeModel, wideModel, WIDE_WIDTHS, TS_CONFIG_LITERAL, AUTH_REQUIRED, featureOptionRows, apiSource,
 } from './generateharness'
 import { PAYCONEX_SECURITY } from './hmacvectors'
 import { supersededPaths } from '../dist/action/doctor.js'
@@ -2718,6 +2718,82 @@ main: kit: feature: station: {
       }
     }
     deepStrictEqual(gaps, [])
+  })
+
+
+  // Test mode takes a file only for a record that is there, so a smoke create
+  // that sends the entity's own file would end in a 404.
+  test('clojure, elixir: no smoke create for an entity whose create sends its own file', async () => {
+    const out = await generate(['clojure', 'elixir'], undefined, CODEC_MODEL + `
+main: kit: entity: artwork: op: create: {
+  name: "create"
+  points: [ {
+    g: {}, m: "POST", o: "/artwork", s: [{ lit: "artwork" }]
+    rb: { kind: "raw", media: "image/png", binary: true }
+    t: { req: "\`reqdata\`", res: "\`body\`" }
+  } ]
+}
+`)
+    const smoked: Record<string, (entity: string) => boolean> = {
+      clojure: (entity) => out['clojure/test/sdk/gentest.clj'].includes('"gen-smoke-' + entity + '"'),
+      elixir: (entity) => out['elixir/test/' + entity + '_entity_test.exs'].includes('create then read back'),
+    }
+    for (const [target, has] of Object.entries(smoked)) {
+      deepStrictEqual(['episode', 'artwork'].map(has), [true, false], target)
+    }
+  })
+
+
+  // Test mode keeps a file under a record that is there, found by its parents
+  // too. A create that sends a file makes none, and a read that names none
+  // answers from the first by key, which can be the one the flow has just made.
+  test('a file flow finds the records its files are kept under, in every target that writes one', async () => {
+    const targets = allTargets().filter((t) => !NON_SDK_TARGETS.includes(t))
+    const tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-fileflow-'))
+    let source = ''
+    try {
+      source = await apiSource(tmp, { dir: 'fileload', file: 'archive.json', slug: 'archive' })
+    }
+    finally {
+      Fs.rmSync(tmp, { recursive: true, force: true })
+    }
+    const out = await generateFiles(
+      makeModel(targets, undefined, undefined, undefined, undefined, source), makeRoot())
+    const written = (target: string, flow: string) => filesFor(out, target)
+      .map(([, text]) => text).filter((text) => text.includes(flow)).join('\n')
+
+    const held: [string, RegExp][] = [
+      ['FileReportFlow', /"entity".*"report01"/],
+      ['FilePaperFlow', /"entity".*"paper01".*"box01".*"room01"/],
+    ]
+    for (const target of ['c', 'cpp', 'ocaml']) {
+      for (const [flow, record] of held) {
+        ok(record.test(written(target, flow)), target + ': ' + flow + ' has no record to keep its file under')
+      }
+    }
+
+    const seeded: Record<string, string> = {
+      ts: 'existing.scroll ?? {}), record.id]',
+      js: 'existing.scroll ?? {}), record.id]',
+      go: '"existing.scroll")), fmt.Sprint(record["id"]))',
+      py: '"existing.scroll")), record["id"]]',
+      php: '"existing.scroll")) ?? []), $record["id"]]',
+      rb: '"existing.scroll")) + [record["id"]]',
+      perl: "$existing : {} }, $record->{id});",
+      lua: 'table.insert(ids, record.id)',
+      java: 'record.get("id"), "export");',
+      kotlin: 'record["id"], "export")',
+      scala: '"existing.scroll")).toArray.toSeq :+ record.get("id")',
+      csharp: '"existing.scroll")), StructUtils.GetProp(record, "id")]',
+      clojure: '[(vs/getprop record "id")]))]',
+      elixir: 'S.keysof(existing) ++ [S.getprop(record, "id")]',
+      rust: 'last = getp(record, "id");',
+      c: 'ff_match(1, "id", getp(record, "id")), "export")',
+      cpp: 'vmap({{"id", getp(record, "id")}}), "export")',
+      ocaml: '~default:(getp !record "id")',
+    }
+    deepStrictEqual(targets.filter((t) => !written(t, 'FileScrollFlow').includes(seeded[t])).sort(),
+      ['swift', 'zig'])
   })
 
 
@@ -6219,7 +6295,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       'py: active vault group did not emit the hashicorp plugin import')
     ok(/"secrets": \[boru, hashicorp\],/.test(config!),
       'py: FEATURE_PLUGINS is missing the vault definitions:\n' +
-      (config!.match(/FEATURE_PLUGINS = \{[^}]*\}/) || ['(no FEATURE_PLUGINS)'])[0])
+      (config!.match(/FEATURE_PLUGINS: dict\[str, list\] = \{[^}]*\}/) || ['(no FEATURE_PLUGINS)'])[0])
 
     // The trim: an inactive group's vendored file is OUT, the active
     // group's and the group-less shared helper are IN.
@@ -6247,7 +6323,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     const plain = findFile(plainout, '_sdk/config.py')
     ok(!/voxgig_sekreto\.plugins/.test(plain!),
       'py: an inactive model still emitted plugin imports')
-    ok(/FEATURE_PLUGINS = \{\n\}/.test(plain!),
+    ok(/FEATURE_PLUGINS: dict\[str, list\] = \{\n\}/.test(plain!),
       'py: an inactive model must emit an EMPTY FEATURE_PLUGINS map')
   })
 

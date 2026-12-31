@@ -195,7 +195,7 @@ same parameters as \`direct()\`. Raises on error.
         ['a hash whose keys are not text', 'an object, with each key as text'],
         ['a `Struct`, a `Data` or another object with a `to_hash` or a `to_h`', 'an object that holds its members'],
         ['an object with an `as_json` or a `to_json` of its own', 'what that gives'],
-        ['an object with a `to_s` of its own, in a path, a query or a header', 'its text'],
+        ['an object with a `to_s` of its own, in a path, a query, a header or a cookie', 'its text'],
       ],
       map: 'a hash',
       formless: 'a `Pathname`, a `Rational` or a `Proc`',

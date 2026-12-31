@@ -115,16 +115,15 @@ internal fun simpleItems(value: Any?): List<Any> = when (value) {
 private fun escText(value: Any?): String = if (value == null) "" else Struct.escurl(wireText(value))
 
 // A query value as its parameter's style and explode send it, where OpenAPI's
-// default is form and exploded. An empty list or map sends nothing.
+// default is form and exploded. An empty list or map sends nothing. A list in a
+// deepObject's map goes out as its items, unless one of them is a list or a map.
 private fun queryPairs(ctx: Context, key: String, value: Any): List<String> {
   val isList = Struct.islist(value)
   val isMap = Struct.ismap(value)
   if (!isList && !isMap) {
     return listOf(escText(key) + "=" + escText(value))
   }
-  val ql = ctx.point?.let { Struct.getpath(it, listOf("args", "query")) } as? List<*> ?: emptyList<Any?>()
-  val arg = ql.firstOrNull { key == Struct.getprop(it, "orig") }
-    ?: ql.firstOrNull { key == Struct.getprop(it, "name") }
+  val arg = queryArg(ctx.point, key)
   val style = Struct.getprop(arg, "style") as? String ?: "form"
   val explode = Struct.getprop(arg, "explode") as? Boolean ?: ("form" == style)
   val pairs = mutableListOf<String>()
@@ -133,7 +132,12 @@ private fun queryPairs(ctx: Context, key: String, value: Any): List<String> {
     val k = item[0] as? String ?: ""
     val v = item[1]
     when {
-      isMap && "deepObject" == style -> pairs.add(escText("${key}[${k}]") + "=" + escText(v))
+      isMap && "deepObject" == style -> {
+        val held = if (isFlat(v)) simpleItems(v) else listOf(v)
+        if (held.isNotEmpty()) {
+          pairs.add(escText("${key}[${k}]") + "=" + held.joinToString("%2C") { escText(it) })
+        }
+      }
       explode -> pairs.add(escText(if (isList) key else k) + "=" + escText(v))
       isList -> parts.add(escText(v))
       else -> {

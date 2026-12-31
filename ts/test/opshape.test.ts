@@ -16,7 +16,9 @@ import {
   fileExampleText, entityPath, routeParams,
 } from '../dist/sdkgen.js'
 import { fillFileSteps, warnUntaggedWrites } from '../dist/helpers/flowGuard.js'
-import { actionUses, carriedUses, exampleReach, handlePoints, slotCall, slotPoints } from '../dist/helpers/opShape.js'
+import {
+  actionUses, carriedUses, exampleReach, handlePoints, ownRoute, slotCall, slotPoints
+} from '../dist/helpers/opShape.js'
 import { targetOrigins, resolvesBundled, resolveSource, BUNDLED } from '../dist/action/resolve.js'
 
 import { bundledLanguage, bundledModule, makeStampedModel } from './generateharness'
@@ -1195,6 +1197,21 @@ test('entityPath gives an entity\'s own endpoint, and an action\'s only where it
   strictEqual(entityPath({ op: { list: op(found, { o: '/pet' }), load: op(own) } }), '/pet')
   strictEqual(entityPath({ op: { list: op({ ...own, a: false }), create: op(found) } }), '/pet/findByStatus')
   strictEqual(entityPath({}), '')
+})
+
+
+// Once the first one listed, so that a league's was that of a team's leagues.
+test('entityPath and ownRoute give the endpoint that a plain call takes, wherever it is listed', () => {
+  const at = (o: string) => ({ o, s: o.split('/').slice(1).map((part) =>
+    part.startsWith('{') ? { var: part.slice(1, -1) } : { lit: part }) })
+  const op = (...paths: string[]) => ({ points: paths.map(at) })
+  const list = op('/teams/{team_id}/leagues', '/leagues')
+  strictEqual(entityPath({ op: { list, load: op('/leagues/{id}') } }), '/leagues')
+  strictEqual(ownRoute(list, 'list').o, '/leagues')
+  strictEqual(ownRoute(op('/pets/{id}', '/pets'), 'create').o, '/pets')
+  strictEqual(ownRoute(op('/pets', '/pets/{id}'), 'update').o, '/pets/{id}')
+  strictEqual(ownRoute({ points: [{ ...at('/pets/find'), q: { $action: 'find' } }] }, 'list').o, '/pets/find')
+  strictEqual(ownRoute(undefined, 'list'), undefined)
 })
 
 

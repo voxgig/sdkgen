@@ -46,6 +46,10 @@ func encodeMultipart(_ ctx: Context, _ data: Value, _ lifted: VMap) throws
     var filename: String? = nil
     var type: String? = gp(item.field, "media").asString
     if item.binary {
+      if isStream(item.value) {
+        throw ctx.makeError("binary_feature_inactive", "The multipart field \"" + item.name +
+          "\" holds a stream, which needs the binary feature: pass bytes or a source.")
+      }
       if let source = item.value.asNative as? BinarySourceBase {
         filename = baseName(source.name)
         type = source.type ?? type

@@ -1011,10 +1011,9 @@ sub multipart_cases {
   my ($slot) = @_;
   my $action = action_of($slot->{point});
   my $label = $slot->{entity} . '.' . $slot->{op} . (defined $action ? ":$action" : '');
-  return () unless has('fs') || has('stream');
   my ($field) = grep { $_->{binary} } @{ $slot->{point}{body}{fields} };
   my $content = "part\x00\xff$label";
-  return ({ name => "$label: a multipart body streams its file part", run => sub {
+  return ({ name => "$label: a multipart body carries its file part", run => sub {
     my ($base) = @_;
     my $sdk = client($base);
     my $src;
@@ -1023,9 +1022,12 @@ sub multipart_cases {
       spew("$dir/part.bin", $content);
       $src = $sdk->binary->path("$dir/part.bin", { type => 'application/octet-stream' });
     }
-    else {
+    elsif (has('stream')) {
       my @once = ($content);
       $src = $sdk->binary->stream(sub { shift @once }, { name => 'part.bin' });
+    }
+    else {
+      $src = $sdk->binary->bytes($content, { name => 'part.bin' });
     }
     my $accessor = $slot->{accessor};
     my $op = $slot->{op};
@@ -1754,6 +1756,40 @@ sub hardening_cases {
       is_deeply(\%shapes, { 'at the lapse' => 1, 'beside a timeout' => 1 }, 'the answers were let go '
         . join(', ', map { "$_ $shapes{$_}" } sort keys %shapes) . ' time(s)');
     });
+
+    if ($ProjectNameUtilities::ALARM) {
+      $add->('an alarm that the application set goes on through a transfer', sub {
+        my $rang = 0;
+        local $SIG{ALRM} = sub { $rang++ };
+        Time::HiRes::alarm(20);
+        my (undef, $quick) = scripted(sub { reply(200, $typed->(), $FILE) });
+        is((handle(via($quick), $read))[1]->bytes, $FILE, 'the file');
+        my $left = Time::HiRes::alarm(0);
+        ok(15 < $left && $left <= 20, "$left of 20 seconds left after a read");
+
+        my (undef, $still) = scripted(sub {
+          eval { Time::HiRes::sleep(5); 1 };
+          return reply(200, $typed->(), $FILE);
+        });
+        Time::HiRes::alarm(20);
+        my $once = client('http://api.test', { connect => 20 }, { system => { fetch => $still } },
+          { retry => { active => 0 } });
+        is(code_of(refused(sub { (handle($once, $read))[1]->bytes })), 'timeout', 'the transfer has its own limit');
+        $left = Time::HiRes::alarm(0);
+        ok(15 < $left && $left < 20, "$left of 20 seconds left after that limit");
+
+        if (has('stream')) {
+          my ($seen, $body) = counted(64, 1024);
+          my (undef, $fetch) = scripted(sub { reply(200, $typed->(), $body, $seen) });
+          Time::HiRes::alarm(20);
+          my $reader = (handle(via($fetch), $read))[1]->stream;
+          1 while defined $reader->read;
+          $left = Time::HiRes::alarm(0);
+          ok(15 < $left && $left < 20, "$left of 20 seconds left after $seen->{pulls} reads of a stream");
+        }
+        is($rang, 0, 'it did not ring before it was due');
+      });
+    }
 
     if (has('stream')) {
       $add->('H42: a stream() that was never read is let go by cancel()', sub {

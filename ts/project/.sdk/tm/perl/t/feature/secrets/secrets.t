@@ -286,7 +286,7 @@ sub live_sdk {
   my ($stub, $opts) = @_;
   my %o = %{ $opts || {} };
   $o{base} = $RAWBASE unless exists $o{base};
-  $o{allow} = { 'op' => [qw(direct graphql list load create update remove)] }
+  $o{allow} = { 'op' => [qw(direct graphql list load create update patch remove)] }
     unless exists $o{allow};
   $o{system} = { 'fetch' => $stub->{fetch} };
   return ProjectNameTestRunner::extended_client(keyed(\%o));
@@ -326,29 +326,19 @@ my $WORKING = {
 };
 
 
-# The first entity with a `list` op, discovered from the SDK's own config
-# rather than named: this file is a TEMPLATE and no project's entity names
-# are known here. SEARCH rather than taking the first entity and hoping -
-# an API's first entity by name need not have a list.
-sub listable_op {
-  my ($sdk) = @_;
-  my $config = ProjectNameConfig::make_config();
-  my $entities = ProjectNameHelpers::to_map($config->{entity}) || {};
-  for my $name (sort keys %$entities) {
-    # A list called with no match can take only a route naming no path
-    # parameter.
-    my $points = ProjectNameHelpers::gpath($config, "entity.$name.op.list.points");
-    next unless 'ARRAY' eq ref($points) && grep {
-      my $ps = 'HASH' eq ref($_) ? ProjectNameHelpers::gpath($_, 'args.params') : undef;
-      'ARRAY' ne ref($ps) || 0 == scalar(@$ps)
-    } @$points;
-    my $accessor = ucfirst($name);
-    next unless $sdk->can($accessor);
-    my $ent = eval { $sdk->$accessor() };
-    next unless defined $ent && Scalar::Util::blessed($ent) && $ent->can('list');
-    return sub { return $ent->list() };
+# Runs the calls that can reach the API until `$stop` holds, and returns
+# whether the last one answered, and what it died with. The calls are read off
+# the SDK's own config rather than named: this file is a TEMPLATE and no
+# project's entity names are known here.
+sub drive_until {
+  my ($sdk, $what, $stop) = @_;
+  for my $call (ProjectNameTestRunner::calls($sdk)) {
+    my $out = eval { $call->(); 1 };
+    my $err = "$@";
+    return ($out, $err) if $stop->();
   }
-  return undef;
+  fail("no entity operation $what - nothing to assert on");
+  return (1, '');
 }
 
 
@@ -637,26 +627,24 @@ if ($KEYLESS) {
 SKIP: {
   clear_env();
 
+  skip(ProjectNameTestRunner::UNCALLED(), 5) unless ProjectNameTestRunner::askable();
+
   my $stub = counting_fetch();
-  my $sdk = secrets_sdk($stub, { 'providers' => [$BROKEN] });
-  my $op = listable_op($sdk);
-
-  skip('this SDK has no listable entity', 5) unless defined $op;
-
-  my $out = eval { $op->(); 1 };
-  my $err = $@;
+  my $asked = 0;
+  my $broken = { %$BROKEN, 'lookup' => sub { $asked++; return $BROKEN->{lookup}->(@_) } };
+  my ($out, $err) = drive_until(secrets_sdk($stub, { 'providers' => [$broken] }),
+    'consulted the chain', sub { $asked });
 
   ok(!$out, 'entity: a broken provider fails the operation');
-  like("$err", qr/vault unreachable/,
+  like($err, qr/vault unreachable/,
     "entity: the failure carries the PROVIDER'S own message");
   is($stub->{sent}, 0,
     'entity: a request must not go out unauthenticated because a provider'
       . ' broke, but one reached the transport: ' . wire($stub));
 
   my $control = counting_fetch();
-  my $csdk = secrets_sdk($control, { 'providers' => [$WORKING] });
-  my $cop = listable_op($csdk);
-  eval { $cop->() };
+  drive_until(secrets_sdk($control, { 'providers' => [$WORKING] }),
+    'reached the transport', sub { $control->{sent} });
 
   is($control->{sent}, 1,
     'entity control: the request never reached system.fetch, so this test'
@@ -1066,7 +1054,7 @@ sub exchange_sdk {
 # An endpoint that takes each refresh token once, and answers with the next.
 sub rotating {
   my $stub = counting_fetch('apistatus' => [401, 200, 401, 200, 401, 200]);
-  my $out = { 'sent' => [], 'takes' => 'REFRESH01' };
+  my $out = { %$stub, 'sent' => [], 'takes' => 'REFRESH01' };
   $out->{fetch} = sub {
     my ($url, $fetchdef) = @_;
     my ($res, $err) = $stub->{fetch}->($url, $fetchdef);
@@ -1146,23 +1134,23 @@ sub rotating {
 # A call's time limit and a refresh. The endpoint takes each refresh token
 # once, and answers its first request after `slow` seconds.
 SKIP: {
-  skip('this SDK lacks the timeout feature', 6)
+  skip('this SDK lacks the timeout feature', 12)
     unless ProjectNameConfig::make_config()->{feature}{timeout};
 
   my $limited = sub {
-    my ($ms, $slow) = @_;
+    my ($ms, $slow, $stub, $exchange) = @_;
     clear_env();
     $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
-    my $stub = rotating();
+    $stub ||= rotating();
     my $fetch = $stub->{fetch};
     $stub->{fetch} = sub {
       my @answer = $fetch->(@_);
-      Time::HiRes::sleep($slow) if 1 == @{ $stub->{sent} } && $_[0] =~ m{/auth/token\z};
+      Time::HiRes::sleep($slow) if 1 == @{ token_calls($stub) } && $_[0] =~ m{/auth/token\z};
       return @answer;
     };
     my $sdk = live_sdk($stub, { 'base' => $XBASE, 'feature' => {
       'secrets' => { 'active' => 1, %{ envchain('name' => 'refresh_token',
-        'exchange' => { 'active' => 1 }) } },
+        'exchange' => { 'active' => 1, %{ $exchange || {} } }) } },
       'timeout' => { 'active' => 1, 'ms' => $ms },
     } });
     return ($stub, sub { $sdk->direct({ 'path' => '/thing' }) });
@@ -1182,14 +1170,34 @@ SKIP: {
     . 'limit stopped it refreshing, ' . @{ $stub->{sent} } . " refresh token(s) sent once each\n";
 
   # A refresh its endpoint never answers ends at a limit of its own.
-  ($stub, $call) = $limited->(5000, 60);
   local $ProjectNameSecretsFeature::REFRESH_LIMIT = 0.2;
+  ($stub, $call) = $limited->(50, 60);
+  my $began = Time::HiRes::time();
   my $unanswered = $call->();
-  my $ended = like("$unanswered->{err}", qr/token exchange failed: no answer in 0\.2 seconds/,
-    'exchange: a refresh without an answer ends');
-  print STDERR 'secrets: unanswered: ' . ($ended ? 1 : 0)
+  my $took = Time::HiRes::time() - $began;
+  my $ended = ok(!$unanswered->{ok} && 0.2 <= $took && $took < 5,
+    "exchange: a refresh without an answer ends: $took seconds for 0.2") || 0;
+  print STDERR 'secrets: unanswered: ' . $ended
     . " of 1 requests ended with a refresh that got no answer\n";
   is(scalar @{ api_calls($stub) }, 0, 'exchange: and the call sends no request without a token');
+
+  # A call that has longer gives its refresh as long.
+  ($stub, $call) = $limited->(5000, 0.5);
+  $after = $call->();
+  ok($after->{ok}, 'exchange: a refresh has the time of its call') or diag("$after->{err}");
+  is_deeply($stub->{sent}, ['REFRESH01', 'ROTATED01'], 'exchange: whose answer is not lost');
+
+  # The limit waits for a token of the client's own too, and then holds.
+  $ProjectNameSecretsFeature::REFRESH_LIMIT = 5;
+  ($stub, $call) = $limited->(200, 0.4, counting_fetch(), { 'grant' => 'client_credentials' });
+  local $ENV{$ENVPREFIX . 'CLIENT_ID'} = 'CLIENT01';
+  local $ENV{$ENVPREFIX . 'CLIENT_SECRET'} = 'SECRET01';
+  $stopped = $call->();
+  like("$stopped->{err}", qr/timeout of 200ms/, 'exchange: a client grant past the limit ends its call');
+  is(scalar @{ api_calls($stub) }, 0, 'exchange: which sends no request');
+  $after = $call->();
+  ok($after->{ok}, 'exchange: the call after it is answered') or diag("$after->{err}");
+  is(scalar @{ token_calls($stub) }, 1, 'exchange: with the token that was refreshed');
   clear_env();
 }
 
@@ -1637,7 +1645,7 @@ sub redirect_exchange {
   my $sdk = ProjectNameSDK->new(keyed({
     'base' => $base,
     'refresh' => 'REFRESH01',
-    'allow' => { 'op' => [qw(direct graphql list load create update remove)] },
+    'allow' => { 'op' => [qw(direct graphql list load create update patch remove)] },
     'feature' => { 'secrets' => {
       'active' => 1,
       'name' => 'refresh_token',
@@ -1865,7 +1873,7 @@ SKIP: {
     local $ENV{'VOXGIG_GETONLY_GUARD'} = 'TRUE';
     my $guarded = ProjectNameSDK->new(keyed({
       'base' => 'http://127.0.0.1:9/api',
-      'allow' => { 'op' => [qw(direct graphql list load create update remove)] },
+      'allow' => { 'op' => [qw(direct graphql list load create update patch remove)] },
       'feature' => { 'secrets' => {
         'active' => 1,
         'providers' => [{ 'kind' => 'env', 'prefix' => $ENVPREFIX }],
@@ -1928,21 +1936,20 @@ SKIP: {
 SKIP: {
   my %seen = ('resolved' => 0, 'refreshed' => 0, 'none' => 0);
 
+  skip(ProjectNameTestRunner::UNCALLED(), 1) unless ProjectNameTestRunner::askable();
+
   my $refused = sub {
     my ($stub, $sopts, $what) = @_;
-    my $op = listable_op(secrets_sdk($stub, $sopts));
-    return 0 unless defined $op;
-    my $out = eval { $op->(); 1 };
-    my $msg = "$@";
+    my ($out, $msg) = drive_until(secrets_sdk($stub, $sopts), 'reached the transport',
+      sub { scalar @{ api_calls($stub) } });
     ok(!$out, "bare: $what: a 401 fails the operation");
     like($msg, qr/request: 401: [^:]*\z/, "bare: $what: the refusal reads bare");
-    return 1;
   };
 
   clear_env();
   $ENV{$CREDENV} = 'BAREKEY01';
   my $stub = counting_fetch('apistatus' => [401]);
-  skip('this SDK has no listable entity', 1) unless $refused->($stub, envchain(), 'resolved');
+  $refused->($stub, envchain(), 'resolved');
   credential_is(api_calls($stub)->[0]{auth}, 'BAREKEY01', 'bare: the chain resolved');
   $seen{resolved}++;
 
@@ -2168,7 +2175,7 @@ sub set_sdk {
   my ($stub, $set, $sopts, $extra) = @_;
   my %o = %{ $extra || {} };
   $o{base} = $RAWBASE unless exists $o{base};
-  $o{allow} = { 'op' => [qw(direct graphql list load create update remove)] };
+  $o{allow} = { 'op' => [qw(direct graphql list load create update patch remove)] };
   $o{system} = { 'fetch' => $stub->{fetch} };
   $o{auth} = { 'scheme' => $set->{name} };
   $o{feature} = { 'secrets' => { 'active' => 1, %$sopts } };

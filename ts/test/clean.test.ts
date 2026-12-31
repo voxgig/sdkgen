@@ -390,6 +390,7 @@ describe('clean: what one call masks beside the client', () => {
 describe('clean: a link to a file that an answer hands out', () => {
   const LINK = 'https://files.example.test/e1/audio.mp3?sig=aB3%2Fx+9&exp=60'
   const PAGE = 'https://www.example.test/episodes/e1?from=feed'
+  const escaped = (text: string) => text.split('/').join('\\/').split('&').join('\\u0026')
   const CONFIG = { entity: { episode: { links: ['header:location', 'upload.url', 'url'] }, note: {} } }
 
   // A call of an operation of that entity, with what it holds so far.
@@ -422,7 +423,7 @@ describe('clean: a link to a file that an answer hands out', () => {
     { name: 'in base64', text: 'Basic ' + Buffer.from(LINK).toString('base64') + ',', want: 'Basic ' + MASK + ',' },
     { name: 'in JSON', text: JSON.stringify({ link: LINK, id: 'e1' }), want: JSON.stringify({ link: MASK, id: 'e1' }) },
     { name: 'in JSON whose slashes and ampersands are escaped',
-      text: '{"url":"' + LINK.replace(/\//g, '\\/').replace(/&/g, '\\u0026') + '","id":"e1"}', want: '{"url":"' + MASK + '","id":"e1"}' },
+      text: '{"url":"' + escaped(LINK) + '","id":"e1"}', want: '{"url":"' + MASK + '","id":"e1"}' },
     { name: 'beside another URL', text: PAGE + ' ' + LINK, want: PAGE + ' ' + MASK },
     { name: 'the URL of its file without what signs it', text: LINK.split('?')[0], want: LINK.split('?')[0] },
   ]
@@ -493,9 +494,22 @@ describe('clean: a link to a file that an answer hands out', () => {
       strictEqual(mod.clean(callOf(mod, { result: { text: cut } }), cut), '{"id":"e1","url":"' + MASK)
     })
 
+    test(lang + ': the letters of a scheme may each be a capital', () => {
+      const mod = load()
+      for (const scheme of ['http', 'https']) {
+        for (let capital = 0; capital < 1 << scheme.length; capital++) {
+          const link = [...scheme].map((c, i) => capital >> i & 1 ? c.toUpperCase() : c).join('') + LINK.slice(5)
+          const ctx = callOf(mod, answered({ url: link }))
+          for (const form of [link, encodeURIComponent(link), Buffer.from(link).toString('base64')]) {
+            strictEqual(mod.clean(ctx, 'GET ' + form + ' failed'), 'GET ' + MASK + ' failed', link)
+          }
+        }
+      }
+    })
+
     test(lang + ': an answer cut at any place says no more of a link than the whole one', () => {
       const mod = load()
-      const text = '{"id":"e1","url":"' + LINK.replace(/\//g, '\\/') + '","n":1}'
+      const text = '{"id":"e1","url":"' + escaped(LINK) + '","n":1}'
       for (let end = 0; end <= text.length; end++) {
         const cut = text.slice(0, end)
         const got = mod.clean(callOf(mod, { result: { text: cut } }), { text: cut }).text

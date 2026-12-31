@@ -1458,23 +1458,22 @@ final class BinaryTest: XCTestCase {
   static func multipartCases(_ slot: Slot) -> [Case] {
     let action = gpath(slot.point, "select", "$action").asString
     let label = slot.entity + "." + slot.op + (action.map { ":" + $0 } ?? "")
-    if !has("fs") && !has("stream") {
-      return []
-    }
     let field = (gpath(slot.point, "body", "fields").asList?.items ?? [])
       .first(where: { gp($0, "binary").asBool == true })
     let fieldName = gp(field ?? .noval, "name").asString ?? "file"
     let content = Data("part".utf8) + Data([0x00, 0xff]) + Data(label.utf8)
 
-    return [Case(name: label + ": a multipart body streams its file part") { net in
+    return [Case(name: label + ": a multipart body carries its file part") { net in
       let sdk = client(net)
       let src: BinarySourceBase
       if has("fs") {
         let file = tmpdir() + "/part.bin"
         FileManager.default.createFile(atPath: file, contents: content)
         src = try BinarySource.path(sdk, file, type: "application/octet-stream")
-      } else {
+      } else if has("stream") {
         src = try BinarySource.stream(sdk, [content], name: "part.bin")
+      } else {
+        src = BinarySource.bytes(content, name: "part.bin")
       }
       let ent = slot.make(sdk)
       let args = VMap(needs(slot.point).entries)
@@ -5067,6 +5066,37 @@ final class BinaryTest: XCTestCase {
       _ = try sessionOf(resumed).send(sessionContent(6), nil, nil)
       let id = token.entries["match"]?.asMap?.entries["id"]?.asString ?? ""
       try check(net.upload(id)?.bytes == sessionContent(6), "the resumed upload is not what was sent")
+    }
+
+    add("a token on the server its operations declare resumes there") { ref, net in
+      let ops = gpath(SdkConfig.sharedConfig(), "entity", ref.entity, "op").asMap?.entries ?? [:]
+      let points = ops.values.flatMap { gp($0, "points").asList?.items ?? [] }.compactMap { $0.asMap }
+      let held = points.map { $0.entries["servers"] }
+      points.forEach { $0.entries["servers"] = .list(VList([.map(vm(("url", .string(net.base))))])) }
+      defer {
+        for (point, was) in zip(points, held) {
+          point.entries["servers"] = was
+        }
+      }
+      let own = {
+        client(net, sessionOpts(("chunk", .int(2000)), ("attempts", .int(1))), vm(("base", .string(""))))
+      }
+      let sdk = own()
+      let ent = try opened(sdk, ref)
+      net.plant("drop")
+      let session = try sessionOf(ent)
+      try check(refused { _ = try session.send(sessionContent(10), nil, nil) } != nil, "the dropped send succeeded")
+      let token = try viaJson(try session.token())
+      try check(token.entries["url"]?.asString?.hasPrefix(net.base) == true, jsonify(.map(token), indent: 0))
+      let again = own()
+      let resumed = try sessionOf(ref.make(again)).resume(token)
+      _ = try sessionOf(resumed).send(sessionContent(10), nil, nil)
+      let id = token.entries["match"]?.asMap?.entries["id"]?.asString ?? ""
+      try check(net.upload(id)?.bytes == sessionContent(10), "the resumed upload is not what was sent")
+      let away = VMap(token.entries)
+      away.entries["url"] = .string("http://elsewhere.test/x")
+      let err = refused { _ = try sessionOf(ref.make(again)).resume(away) }
+      try check(code(err) == "binary_resume_invalid", code(err))
     }
 
     add("a token for another entity, or none, is refused") { ref, net in

@@ -231,19 +231,23 @@ function fileFlowTest(entity: any, flow: any): string {
   const fn = ocamlAccessor(entity.name)
   const idField = entity.id?.field || 'id'
   const steps: any[] = (flowSteps(flow) as any[]).filter((step: any) => false !== step.a)
-  const created = steps.some((step: any) => 'create' === step.o)
+  // Test mode keeps a file under a record that is there: a create that sends the entity's own makes none.
+  const created = steps.some((step: any) => 'create' === step.o &&
+    !(step.f || []).some((file: any) => 'slot' === file.via))
   const str = (v: any) => '"' + ocamlString(String(v)) + '"'
   const content = (file: any) => `File_content.file_content ${str(file.content)} ${Number(file.size)} ${Number(file.seed)}`
-  const ids = new Set<string>()
+  const seeds: Record<string, Record<string, any>> = {}
   const lines: string[] = []
-  // A step bound to nothing addresses the entity's one record, seeded as `lone`.
+  // A step that names no record addresses the entity's one record: the created one, or `lone`.
   const lone = entity.name + '01'
 
   for (const step of steps) {
     const files: any[] = step.f || []
     const pairs = Object.entries(step.m || {}).filter(([k]) => !k.endsWith('$'))
-    for (const [k, v] of pairs) if ('id' === k && !created) ids.add(String(v))
-    if (!created && 0 === pairs.length) ids.add(lone)
+    if (!created) {
+      const m: Record<string, any> = { id: lone, ...Object.fromEntries(pairs) }
+      seeds[String(m.id)] = { ...(seeds[String(m.id)] || {}), ...m, [idField]: m.id }
+    }
     const match = '[' + pairs.map(([k, v]) => '(' + str(k) + ', ' +
       ('id' === k && created ? 'getp record ' + str(idField) : 'Str ' + str(v)) + ')').join('; ') + ']'
     const sel = (file: any) => '' === (file.action ?? '') ? '' : '; ("$action", Str ' + str(file.action) + ')'
@@ -296,7 +300,8 @@ function fileFlowTest(entity: any, flow: any): string {
     }
   }
 
-  const seeded = [...ids].map((id) => '(' + str(id) + ', jo [(' + str(idField) + ', Str ' + str(id) + ')])').join('; ')
+  const seeded = Object.entries(seeds).map(([id, m]) => '(' + str(id) + ', jo [' +
+    Object.entries(m).map(([k, v]) => '(' + str(k) + ', Str ' + str(v) + ')').join('; ') + '])').join('; ')
   return `
 let () =
   test "${ocamlString(entity.name)}.file" (fun () ->
@@ -317,8 +322,8 @@ let () =
       (* A read of content the flow did not write reads what the mock is seeded
          with, under the record it names, or with none the entity's one record. *)
       let seed pairs slot =
-        match (if [] = pairs then Some (Str ${str(lone)}) else List.assoc_opt "id" pairs) with
-        | Some (Str id) ->
+        match Option.value (List.assoc_opt "id" pairs) ~default:(${created ? 'getp !record "id"' : 'Str ' + str(lone)}) with
+        | Str id ->
           Sdk_features.test_seed_slots client
             (jo [(${str(entity.name)}, jo [(id, jo [((if slot = "" then "$body" else slot),
                                                  Str (File_content.file_content "bytes" 64 0))])])])

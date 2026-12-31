@@ -700,35 +700,33 @@ let write_cases (s : slot) =
 
 let multipart_cases (s : slot) =
   let label = s.s_entity ^ "." ^ s.s_op ^ (match action s.s_point with "" -> "" | a -> ":" ^ a) in
-  if not (has "fs" || has "stream") then []
-  else begin
-    let fieldname = match getp (getp s.s_point "body") "fields" with
-      | List r -> (match List.find_opt (fun f -> getp f "binary" = Bool true) !r with
-          | Some f -> get_str_d f "name" "" | None -> "")
-      | _ -> "" in
-    let content = "part\000\255" ^ label in
-    [(label ^ ": a multipart body streams its file part", fun () ->
-         let cl = client () in
-         let src =
-           if has "fs" then begin
-             let path = Filename.concat (tmpdir ()) "part.bin" in
-             write_file path content;
-             Sdk_binary.path cl ~type_:"application/octet-stream" path
-           end
-           else
-             let q = ref [content] in
-             Sdk_binary.stream cl ~name:"part.bin" (fun () -> match !q with [] -> None | c :: r -> q := r; Some c) in
-         let ent = match Sdk_client.entity cl s.s_entity Noval with Some e -> e | None -> raise (Check "entity") in
-         let data = jo (params s.s_point @ select s.s_point) in
-         let sources = [(fieldname, src)] in
-         ignore (match s.s_op with
-             | "create" -> ent.e_create ~sources data Noval
-             | "patch" -> ent.e_patch ~sources data Noval
-             | _ -> ent.e_update ~sources data Noval);
-         let body = (first_arrival ()).a_body in
-         check "filename" (contains body "filename=\"part.bin\"");
-         check "content" (contains body content))]
-  end
+  let fieldname = match getp (getp s.s_point "body") "fields" with
+    | List r -> (match List.find_opt (fun f -> getp f "binary" = Bool true) !r with
+        | Some f -> get_str_d f "name" "" | None -> "")
+    | _ -> "" in
+  let content = "part\000\255" ^ label in
+  [(label ^ ": a multipart body carries its file part", fun () ->
+       let cl = client () in
+       let src =
+         if has "fs" then begin
+           let path = Filename.concat (tmpdir ()) "part.bin" in
+           write_file path content;
+           Sdk_binary.path cl ~type_:"application/octet-stream" path
+         end
+         else if has "stream" then
+           let q = ref [content] in
+           Sdk_binary.stream cl ~name:"part.bin" (fun () -> match !q with [] -> None | c :: r -> q := r; Some c)
+         else Sdk_binary.bytes ~name:"part.bin" content in
+       let ent = match Sdk_client.entity cl s.s_entity Noval with Some e -> e | None -> raise (Check "entity") in
+       let data = jo (params s.s_point @ select s.s_point) in
+       let sources = [(fieldname, src)] in
+       ignore (match s.s_op with
+           | "create" -> ent.e_create ~sources data Noval
+           | "patch" -> ent.e_patch ~sources data Noval
+           | _ -> ent.e_update ~sources data Noval);
+       let body = (first_arrival ()).a_body in
+       check "filename" (contains body "filename=\"part.bin\"");
+       check "content" (contains body content))]
 
 (* The digest plugin's hashes against the published FIPS 180 vectors. *)
 let vector_cases () =
@@ -1675,7 +1673,7 @@ let hardening_cases (r : slot option) (w : slot option) (m : slot option) =
 
   (match m with
    | None -> ()
-   | Some m when has "fs" || has "stream" ->
+   | Some m ->
      add "H21: a multipart create answered 302 is refused; a 303 is followed" (fun () ->
          let cl = sclient () in
          let ent = match Sdk_client.entity cl m.s_entity Noval with Some e -> e | None -> raise (Check "entity") in
@@ -1705,8 +1703,7 @@ let hardening_cases (r : slot option) (w : slot option) (m : slot option) =
                      if n = 1 then reply ~status:303 ~headers:[("location", "/moved")] "" [] else record_reply ());
          ignore (send ());
          check "followed" (!calls = 2);
-         check "as a GET" (get_str_d (snd (List.nth !defs 1)) "method" "" = "GET"))
-   | Some _ -> ());
+         check "as a GET" (get_str_d (snd (List.nth !defs 1)) "method" "" = "GET")));
   !out
 
 let transport_cases (r : slot option) (w : slot option) (m : slot option) =
@@ -3045,6 +3042,26 @@ let session_client ?(opts = []) ?(sdk = []) (fetch : value) : sdk_client =
 
 let chunked n = [("session", jo [("chunk", vint_of n)])]
 
+(* The server a session entity's operations declare, for a client without a base. *)
+let s_files = "http://files.test"
+
+(* A client on a config of its own, whose every operation of this entity
+   declares the server: the generated config is one for every client. *)
+let unbased (r : sref) : sdk_client =
+  let cl = session_client ~opts:[("session", jo [("chunk", Num 2000.); ("attempts", Num 1.)])]
+      ~sdk:[("base", Str "")] listener in
+  let root = match cl.cl_rootctx with Some root -> root | None -> raise (Check "a client without a context") in
+  let entities = getp root.c_config "entity" in
+  let own = clone (getp entities r.r_entity) in
+  List.iter (fun (_, op) ->
+      match getp op "points" with
+      | List points -> List.iter (fun point -> setp point "servers" (ja [jo [("url", Str s_files)]])) !points
+      | _ -> ())
+    (items_pairs (getp own "op"));
+  let placed map key v = jo (items_pairs map @ [(key, v)]) in
+  root.c_config <- placed root.c_config "entity" (placed entities r.r_entity own);
+  cl
+
 let entity_of (cl : sdk_client) (r : sref) : entity_obj =
   match Sdk_client.entity cl r.r_entity Noval with
   | Some e -> e
@@ -3239,6 +3256,21 @@ let session_cases (refs : sref list) (write : slot option) : (string * (unit -> 
       ignore (send again (bytes_of (session_content 6)));
       let id = Option.value (List.assoc_opt "id" token.sk_match) ~default:"" in
       check "stored" ((Hashtbl.find s_kept id).k_bytes = session_content 6));
+
+  add "a token on the server its operations declare resumes there" (fun r ->
+      let ent = opened (unbased r) r in
+      s_fault := "drop";
+      ignore (refused (fun () -> send ent (bytes_of (session_content 27))));
+      let token = Sdk_binary.session_token_of ent in
+      (match token.sk_url with
+       | Some url -> check ("the token's URL: " ^ url) (String.starts_with ~prefix:(s_files ^ "/") url)
+       | None -> raise (Check "the token has no URL"));
+      let again = entity_of (unbased r) r in
+      ignore (send (Sdk_binary.session_resume again token) (bytes_of (session_content 27)));
+      check "stored" (stored ent = session_content 27);
+      check_eq "a token on another origin"
+        (code (fun () -> Sdk_binary.session_resume again { token with sk_url = Some (s_other ^ "/x") }))
+        "binary_resume_invalid");
 
   add "a token for another entity, or none, is refused" (fun r ->
       let ent = entity_of (session_client listener) r in

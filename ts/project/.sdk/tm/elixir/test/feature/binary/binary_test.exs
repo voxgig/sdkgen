@@ -396,8 +396,7 @@ defmodule ProjectName.BinaryFeatureTest do
 
   @cases (for s <- @found.read, c <- @read_cases, do: {:read, c, s}) ++
            (for s <- @found.write, c <- @write_cases, do: {:write, c, s}) ++
-           (for s <- @found.multipart, "fs" in @plugins or "stream" in @plugins,
-              do: {:multipart, "a multipart body streams its file part", s})
+           (for s <- @found.multipart, do: {:multipart, "a multipart body carries its file part", s})
 
   for line <- ProjectName.BinaryTestSlots.left_out(), do: IO.puts(line)
 
@@ -414,9 +413,6 @@ defmodule ProjectName.BinaryFeatureTest do
     @found.read == [] and @found.write == [] and @found.multipart == [] ->
       @moduletag skip: "this SDK declares no binary slot, only upload sessions"
       ProjectName.BinaryTestSlots.lacking("", "this SDK declares no binary slot, only upload sessions")
-
-    @cases == [] ->
-      @moduletag skip: "this SDK's only file part needs the fs or stream plugin"
 
     true ->
       :ok
@@ -846,12 +842,17 @@ defmodule ProjectName.BinaryFeatureTest do
     sdk = client(base)
 
     src =
-      if has("fs") do
-        path = Path.join(tmpdir(), "part.bin")
-        File.write!(path, content)
-        Binary.path(sdk, path, type: "application/octet-stream")
-      else
-        Binary.stream(sdk, [content], name: "part.bin")
+      cond do
+        has("fs") ->
+          path = Path.join(tmpdir(), "part.bin")
+          File.write!(path, content)
+          Binary.path(sdk, path, type: "application/octet-stream")
+
+        has("stream") ->
+          Binary.stream(sdk, [content], name: "part.bin")
+
+        true ->
+          Binary.bytes(content, name: "part.bin")
       end
 
     ent = ProjectName.Omni.entity(sdk, slot.entity)
@@ -4051,6 +4052,7 @@ defmodule ProjectName.BinarySessionTest do
     "a 409 moves the append to the offset read after it",
     "an expired session is final, with its status",
     "a token resumes the session in another client",
+    "a token on the server its operations declare resumes there",
     "a token for another entity, or none, is refused",
     "a session on another origin is refused, and its URL is a secret",
     "write: false refuses before any request",
@@ -4160,6 +4162,26 @@ defmodule ProjectName.BinarySessionTest do
     {ent, mod} = entity(sdk, ref)
     mod.create(ent, jmap([{"size", size}]))
     {ent, mod}
+  end
+
+  # A client without a base, on a config of its own whose every operation of
+  # this entity declares the server.
+  defp unbased(ref, server) do
+    sdk = client("", session(2000, [{"attempts", 1}]))
+    root = S.getprop(sdk, "_rootctx")
+
+    declare = fn ops ->
+      ops = S.clone(ops)
+
+      for {_, op} <- ProjectName.Helpers.entries(ops), point <- ProjectName.Helpers.elements(S.getprop(op, "points")),
+          do: S.setprop(point, "servers", S.jt([S.jm(["url", server])]))
+
+      ops
+    end
+
+    config = ProjectName.OriginHarness.changed(S.getprop(root, "config"), ["entity", ref.entity, "op"], declare)
+    S.setprop(root, "config", config)
+    sdk
   end
 
   defp id(ent, mod), do: S.getprop(mod.data_get(ent), "id")
@@ -4428,6 +4450,19 @@ defmodule ProjectName.BinarySessionTest do
     again = omod.resume(other, token)
     omod.send(again, content(6))
     assert kept(plain["match"]["id"]).bytes == content(6)
+  end
+
+  defp run("a token on the server its operations declare resumes there", ref, %{base: base, other: other}) do
+    {ent, mod} = opened(unbased(ref, base), ref)
+    fault(:drop)
+    refused(fn -> mod.send(ent, content(27)) end)
+    token = mod.token(ent)
+    assert String.starts_with?(token["url"], base <> "/"), token["url"]
+    {again, _} = entity(unbased(ref, base), ref)
+    mod.send(mod.resume(again, through_json(token)), content(27))
+    assert stored(ent, mod) == content(27)
+    moved = Map.put(token, "url", other <> "/x")
+    assert refused(fn -> mod.resume(again, moved) end).code == "binary_resume_invalid"
   end
 
   defp run("a token for another entity, or none, is refused", ref, %{base: base}) do

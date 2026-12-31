@@ -401,7 +401,7 @@ public class SecretsFeatureTest
                 {
                     ["op"] = new List<object?>
                     {
-                        "create", "update", "load", "list", "remove", "command", "direct", "graphql",
+                        "create", "update", "patch", "load", "list", "remove", "command", "direct", "graphql",
                     },
                 },
                 ["system"] = new Dictionary<string, object?>
@@ -462,78 +462,29 @@ public class SecretsFeatureTest
     // Perform real entity operations - which is what runs the PreSpec hook
     // and the ordinary request pipeline - until `stop` reports the
     // observable state a test is waiting for. Each op's own outcome is
-    // irrelevant (no seeded data, a scripted response); an op the API does
-    // not define fails BEFORE the transport, which is why several may need
-    // driving. Entity names come from the SDK's own config, because this
-    // file is a TEMPLATE and no project's entity names are known here.
+    // irrelevant (no seeded data, a scripted response); an op may fail
+    // BEFORE the transport, which is why several may need driving. The calls
+    // are read off the SDK's own config, because this file is a TEMPLATE and
+    // no project's entity names are known here.
     private static void DriveEntityOpUntil(ProjectNameSDK client, string what, Func<bool> stop)
     {
-        var entities = SdkConfig.SharedConfig().GetValueOrDefault("entity")
-            as Dictionary<string, object?> ?? new Dictionary<string, object?>();
-
-        foreach (var name in entities.Keys)
+        foreach (var call in TestRunner.Calls(client))
         {
-            if ("" == name)
-            {
-                continue;
-            }
-
-            var accessor = client.GetType().GetMethod(
-                char.ToUpperInvariant(name[0]) + name.Substring(1),
-                new[] { typeof(Dictionary<string, object?>) });
-
-            if (null == accessor)
-            {
-                continue;
-            }
-
-            object? ent;
             try
             {
-                ent = accessor.Invoke(client, new object?[] { null });
+                call();
             }
-            catch (TargetInvocationException)
+            catch (Exception ex)
             {
-                continue;
-            }
-
-            if (null == ent)
-            {
-                continue;
+                // The operation's own outcome is not what is under test,
+                // but the fail-closed cases assert on the PROVIDER'S OWN
+                // message, so the last failure is kept.
+                _lasterr = ex;
             }
 
-            foreach (var opname in new[] { "List", "Load" })
+            if (stop())
             {
-                var op = ent.GetType().GetMethod(opname,
-                    new[]
-                    {
-                        typeof(Dictionary<string, object?>),
-                        typeof(Dictionary<string, object?>),
-                    });
-
-                if (null == op)
-                {
-                    continue;
-                }
-
-                try
-                {
-                    op.Invoke(ent, new object?[] { null, null });
-                }
-                catch (Exception ex)
-                {
-                    // The operation's own outcome is not what is under test,
-                    // but the fail-closed cases assert on the PROVIDER'S OWN
-                    // message, so the last failure is kept. Reflection wraps
-                    // the SDK's throw in a TargetInvocationException; the
-                    // SDK error is the inner one.
-                    _lasterr = (ex as TargetInvocationException)?.InnerException ?? ex;
-                }
-
-                if (stop())
-                {
-                    return;
-                }
+                return;
             }
         }
 
@@ -588,7 +539,7 @@ public class SecretsFeatureTest
 
     // --- active: the provider chain, on the wire ---------------------------
 
-    [Fact]
+    [CallingFact]
     public void TheCredentialOptionStillWinsOverTheChain()
     {
         if (SkippedWithoutAuth()) return;
@@ -616,7 +567,7 @@ public class SecretsFeatureTest
         }
     }
 
-    [Fact]
+    [CallingFact]
     public void AnOmittedCredentialDefersToTheChainAtTheTransportSeam()
     {
         if (SkippedWithoutAuth()) return;
@@ -652,7 +603,7 @@ public class SecretsFeatureTest
         }
     }
 
-    [Fact]
+    [CallingFact]
     public void AResolvedKeyIsPlacedAsPrepareAuthPlacesItThePasswordKept()
     {
         if (SkippedWithoutAuth()) return;
@@ -674,7 +625,7 @@ public class SecretsFeatureTest
         }
     }
 
-    [Fact]
+    [CallingFact]
     public void CustomProviderObjectsAreAcceptedVerbatim()
     {
         if (SkippedWithoutAuth()) return;
@@ -693,7 +644,7 @@ public class SecretsFeatureTest
         Assert.Equal(TestRunner.SlotIds(Scheme), probe.Asked);
     }
 
-    [Fact]
+    [CallingFact]
     public void AMissEverywhereLeavesTheHeaderOff()
     {
         if (SkippedWithoutAuth()) return;
@@ -716,7 +667,7 @@ public class SecretsFeatureTest
     // sekreto's miss-vs-error invariant: a MISS falls through to the next
     // provider, an ERROR does not. A broken vault must never degrade into an
     // unauthenticated request.
-    [Fact]
+    [CallingFact]
     public void AProviderErrorFailsTheEntityOpAndNothingReachesTheWire()
     {
         if (SkippedWithoutAuth()) return;
@@ -759,7 +710,7 @@ public class SecretsFeatureTest
     // A settled failure must not latch. Holding one meant a transient vault
     // outage poisoned the client permanently: every later operation kept
     // failing long after the vault recovered.
-    [Fact]
+    [CallingFact]
     public void AProviderRecoversAfterATransientFailure()
     {
         if (SkippedWithoutAuth()) return;
@@ -794,7 +745,7 @@ public class SecretsFeatureTest
     // `auth.active: false` is the documented way to disable auth outright,
     // and PrepareAuth honours it before it ever reads the credential. Getting
     // this wrong re-transmits exactly the credential the caller suppressed.
-    [Fact]
+    [CallingFact]
     public void AuthSwitchedOffSuppressesTheCredentialChainOrNoChain()
     {
         if (SkippedWithoutAuth()) return;
@@ -826,7 +777,7 @@ public class SecretsFeatureTest
     // With `cache: false`, a provider that answered once and then reports a
     // MISS (a revoked secret) must RETRACT the credential: the next request
     // must go out with no credential header.
-    [Fact]
+    [CallingFact]
     public void UncachedMissRetractsTheCredential()
     {
         if (SkippedWithoutAuth()) return;
@@ -862,7 +813,7 @@ public class SecretsFeatureTest
     // secret provisioned after startup (a mounted file, a vault policy
     // granted a minute late) was invisible forever, and the only workaround
     // was giving up hit caching entirely.
-    [Fact]
+    [CallingFact]
     public void CachedMissIsReasked()
     {
         if (SkippedWithoutAuth()) return;
@@ -905,7 +856,7 @@ public class SecretsFeatureTest
 
     // The other half of the same rule: a HIT is still cached by default, so
     // the fix above must not turn every request into a chain walk.
-    [Fact]
+    [CallingFact]
     public void CachedHitIsKept()
     {
         if (SkippedWithoutAuth()) return;
@@ -935,7 +886,7 @@ public class SecretsFeatureTest
             calls + " times");
     }
 
-    [Fact]
+    [CallingFact]
     public void CacheFalseAsksTheChainOnEveryResolve()
     {
         if (SkippedWithoutAuth()) return;
@@ -965,7 +916,7 @@ public class SecretsFeatureTest
             "the chain was asked once and cached, despite cache: false");
     }
 
-    [Fact]
+    [CallingFact]
     public void SecretNameIsConfigurable()
     {
         if (SkippedWithoutAuth()) return;
@@ -1048,7 +999,7 @@ public class SecretsFeatureTest
     // what the model asked for. Conditioning on the config instead would let
     // an empty vocabulary make this test pass by returning early - which is
     // the whole defect.
-    [Fact]
+    [CallingFact]
     public void ASelectedPluginKindIsInTheSdkVocabulary()
     {
         if (SkippedWithoutAuth()) return;
@@ -1312,7 +1263,7 @@ public class SecretsFeatureTest
         return err is Exception ex ? ex.Message : (err?.ToString() ?? "");
     }
 
-    [Fact]
+    [CallingFact]
     public void AConstructionFailureFailsTheEntityOpAndNothingReachesTheWire()
     {
         if (SkippedWithoutAuth()) return;
@@ -1554,6 +1505,53 @@ public class SecretsFeatureTest
             CredentialIs(w.Api()[1].Auth, "ACCESS02");
 
             Assert.True(Equals(res["ok"], true), "the caller sees the successful retry");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", null);
+        }
+    }
+
+    // A bare request to another origin carries nothing the feature resolves or
+    // refreshes, and a refusal from there refreshes nothing.
+    [Fact]
+    public void ARefusalFromAnotherOriginRefreshesNoTokenAndCarriesNone()
+    {
+        if (SkippedWithoutAuth()) return;
+
+        Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", "REFRESH01");
+        try
+        {
+            var w = new Wire { ApiStatus = new List<int> { 403, 200, 403 } };
+            var client = SecretsClient(w, new Dictionary<string, object?>
+            {
+                ["feature"] = ExchangeOpts(new Dictionary<string, object?>
+                {
+                    ["statuses"] = new List<object?> { 401, 403 },
+                }),
+            });
+
+            client.Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
+            Assert.True(2 == w.Token().Count, "the API's own refusal refreshes a token");
+            CredentialIs(w.Api()[1].Auth, "ACCESS02");
+
+            var ctx = client.GetUtility().MakeContext(new Dictionary<string, object?> { ["opname"] = "load" },
+                client.GetRootCtx());
+            var res = SdkUtility.BareRequest(ctx, "http://elsewhere.test/denied", new Dictionary<string, object?>
+            {
+                ["headers"] = new Dictionary<string, object?> { ["Range"] = "bytes=0-9" },
+            });
+
+            Assert.Equal(403, StructUtils.GetProp(res, "status"));
+            Assert.True(2 == w.Token().Count, "another origin's refusal refreshed a token");
+            Assert.True(3 == w.Api().Count, "another origin's refusal was sent again");
+            var bare = w.Api()[2];
+            Assert.False(bare.HasAuth, "a credential went to another origin: " + w.Report());
+            Assert.Equal("bytes=0-9", bare.Values);
+            foreach (var secret in new[] { "REFRESH01", "ACCESS01", "ACCESS02" })
+            {
+                Assert.DoesNotContain(secret, bare.Url);
+            }
         }
         finally
         {
@@ -2054,7 +2052,7 @@ public class SecretsFeatureTest
     // Test mode refreshes nothing and needs no token endpoint: the test feature
     // replaces the transport so no request leaves the process, and an
     // exchange would be the one HTTP call it could not stop.
-    [Fact]
+    [CallingFact]
     public void TestModeRefreshesNothingAndNeedsNoTokenEndpoint()
     {
         if (SkippedWithoutAuth()) return;
@@ -2179,7 +2177,7 @@ public class SecretsFeatureTest
                     {
                         ["op"] = new List<object?>
                         {
-                            "create", "update", "load", "list", "remove", "command", "direct", "graphql",
+                            "create", "update", "patch", "load", "list", "remove", "command", "direct", "graphql",
                         },
                     },
                     ["feature"] = new Dictionary<string, object?>
@@ -2377,7 +2375,7 @@ public class SecretsFeatureTest
                 {
                     ["op"] = new List<object?>
                     {
-                        "create", "update", "load", "list", "remove", "command", "direct", "graphql",
+                        "create", "update", "patch", "load", "list", "remove", "command", "direct", "graphql",
                     },
                 },
                 ["feature"] = new Dictionary<string, object?>
@@ -3069,7 +3067,7 @@ public class SecretsFeatureTest
     // With the feature active the auth step leaves no mark, since the
     // credential is placed later, at the transport: a refusal reads as the
     // server sent it.
-    [Fact]
+    [CallingFact]
     public void ARefusalReadsBareWithTheFeatureActive()
     {
         if (SkippedWithoutAuth()) return;

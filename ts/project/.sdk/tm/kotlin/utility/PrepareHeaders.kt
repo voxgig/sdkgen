@@ -43,7 +43,7 @@ fun prepareHeaders(ctx: Context): MutableMap<String, Any?> {
 }
 
 // An argument that the entity's match holds gives way to the call's own headers.
-private fun carriedArgs(ctx: Context, kind: String): List<CallArg> {
+internal fun carriedArgs(ctx: Context, kind: String): List<CallArg> {
   val headers = headerMap(ctx.ctrl.headers).orEmpty()
   val own = headers.keys.map { placed("header", it) } +
     sentCookies(headers, listOf()).map { placed("cookie", parted(it).first) }

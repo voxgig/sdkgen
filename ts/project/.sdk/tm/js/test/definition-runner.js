@@ -334,8 +334,8 @@ function recordsOf(sample) {
 
 // The record a single-item response returns: the body, or the one object
 // with the identity field that an envelope carries, under the entity's name
-// or beside envelope keys alone. Otherwise the body is the record itself,
-// such as GitHub's check suite preferences beside their repository.
+// or beside envelope keys alone, but never an error. Otherwise the body is the
+// record itself, such as GitHub's check suite preferences beside their repository.
 function recordOf(sample, idField, entity) {
   if (!isRecord(sample)) {
     return null
@@ -344,7 +344,8 @@ function recordOf(sample, idField, entity) {
     return sample
   }
   const keys = Object.keys(sample)
-  const inner = keys.filter((key) => isRecord(sample[key]) && null != sample[key][idField])
+  const inner = keys.filter((key) => isRecord(sample[key]) && null != sample[key][idField] &&
+    'error' !== squash(key))
   if (1 !== inner.length) {
     return null
   }

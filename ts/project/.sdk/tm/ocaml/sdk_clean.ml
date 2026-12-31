@@ -112,6 +112,12 @@ let sensitive_key (cfg : value) (key : string option) : bool =
        let nk = normkey k in
        List.exists (fun sk -> substr_contains nk sk) (str_values (getp cfg "keys")))
 
+(* Whether a named value is a secret: by its name, or by a registered value it
+ * holds. Answered with clean off too: a redirect asks, not a diagnostic. *)
+let clean_secret_util (ctx : ctx) (name : string) (text : string) : bool =
+  let cfg = clean_config ctx in
+  sensitive_key cfg (Some name) || List.exists (substr_contains text) (str_values (getp cfg "values"))
+
 (* Every scalar under a sensitive name, at any depth and of any shape: a
  * credential mistyped as a map or a number is still a credential, and the
  * validation error that rejects it quotes it. *)

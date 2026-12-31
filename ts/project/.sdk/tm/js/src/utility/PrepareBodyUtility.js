@@ -1,6 +1,6 @@
 const { BinarySource, BinarySourceBase, BodyPlan, liftSources } = require('./BinaryUtility')
 const { RAW_BODY, isRawRequest, isRawValue } = require('./MediaUtility')
-const { bodyForm } = require('./PlainUtility')
+const { bodyForm, formData } = require('./PlainUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 
@@ -77,7 +77,13 @@ function encodeBody(ctx, kind, data) {
       'This SDK was generated without a ' + kind + ' encoder.'))
   }
 
-  const encoded = encode(ctx, data, ctx.sources || {})
+  const fields = formData(data)
+  const files = fields instanceof Error ? fields : formData(ctx.sources ?? {}, true)
+  if (files instanceof Error) {
+    return ctx.utility.makeError(ctx, ctx.error('request_body_encode', files.message))
+  }
+
+  const encoded = encode(ctx, fields, files)
   if (encoded instanceof Error) {
     return ctx.utility.makeError(ctx, encoded)
   }

@@ -66,6 +66,13 @@ function present(ctx: Context, reqselector: any, selector: any, point: Point, ke
 }
 
 
+// Whether the call gives what another point asks for beyond all this one does.
+function outdone(ctx: Context, reqselector: any, point: Point): boolean {
+  return (point.select.unless || []).some((names: string[]) =>
+    names.every((name) => present(ctx, reqselector, undefined, point, name)))
+}
+
+
 // How many of a point's path parameters the call's own argument names, under
 // the parameter's name or the point's alias for it.
 function named(ctx: Context, reqselector: any, point: Point): number {
@@ -167,6 +174,10 @@ function selectPoint(ctx: Context): Point | Error {
 
       // Action is only in operation argument.
       if (found && reqselector.$action !== select.$action) {
+        found = false
+      }
+
+      if (found && outdone(ctx, reqselector, cand)) {
         found = false
       }
 

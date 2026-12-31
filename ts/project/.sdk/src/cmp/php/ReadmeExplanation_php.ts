@@ -14,7 +14,8 @@ objects. This mirrors the dynamic nature of the API and keeps the
 SDK flexible: code that works with the arrays needs no regeneration
 when the API schema changes. The typed models in
 \`types/${model.const.Name}Types.php\` follow the schema only when the
-SDK is regenerated.
+SDK is regenerated. An operation also takes an object of a typed model, and
+leaves out each of its members that is \`null\`.
 
 Use \`Helpers::to_map()\` to safely validate that a value is an array.
 

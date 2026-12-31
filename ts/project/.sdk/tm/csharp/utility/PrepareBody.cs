@@ -48,7 +48,17 @@ public static partial class SdkUtility
             throw ctx.MakeError("body_codec_missing", "This SDK was generated without a " + kind + " encoder.");
         }
 
-        var encoded = encode(ctx, data, ctx.Sources ?? new Dictionary<string, object?>());
+        Dictionary<string, object?> fields, files;
+        try
+        {
+            fields = FormFields(data, false);
+            files = FormFields(ctx.Sources, true);
+        }
+        catch (ArgumentException err)
+        {
+            throw ctx.MakeError("request_body_encode", err.Message);
+        }
+        var encoded = encode(ctx, fields, files);
 
         var headers = ctx.Spec?.Headers;
         if (headers != null)

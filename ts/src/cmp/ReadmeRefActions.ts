@@ -5,7 +5,7 @@ import { canonScalarKey } from '../helpers/canonType'
 import { atTier } from '../helpers/codec'
 import { codeCell } from '../helpers/doctext'
 import { bodyNote } from '../helpers/media'
-import { actionUses, entitySlots } from '../helpers/opShape'
+import { actionUses, entitySlots, namedActions } from '../helpers/opShape'
 import { targetLanguage } from '../helpers/targetLanguage'
 import { byLink, fileMethods } from './ReadmeFiles'
 
@@ -50,10 +50,10 @@ which ones are required.` : ''}
   }
 
   // Shown is the action that a call can give the most of: a file counts against it most, then
-  // needs left to the definition, then one of an unknown type. A whole file is shown by its slot.
+  // needs left to the definition, then one of an unknown type.
   const lacks = (use: (typeof uses)[number]) => (null == use.file ? 0 : 4) + (null == use.body ? 0 : 2) +
     (use.needs.some((it) => 'ANY' === canonScalarKey(it.type)) ? 1 : 0)
-  const shown = uses.filter((use) => 'whole' !== use.file).sort((a, b) => lacks(a) - lacks(b))[0]
+  const shown = namedActions(entity).sort((a, b) => lacks(a) - lacks(b))[0]
   if (null != shown) {
     const args = shown.needs.map((it) =>
       ({ name: it.name, type: it.type, text: 'example_' + it.name.replace(/^\$/, '') }))

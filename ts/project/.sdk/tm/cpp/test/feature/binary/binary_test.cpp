@@ -1137,9 +1137,8 @@ void writeCases(const Slot& s) {
 }
 
 void partCase(const Slot& s) {
-  if (!files() && !has("stream")) return;
   std::string content = std::string("part\0\xFF", 6) + s.entity;
-  run(s.entity, "a multipart body streams its file part", [&]() {
+  run(s.entity, "a multipart body carries its file part", [&]() {
     auto sdk = client();
     std::string dir;
     BinarySource src;
@@ -1147,13 +1146,15 @@ void partCase(const Slot& s) {
       dir = tmpdir();
       writeFile(dir + "/part.bin", content);
       src = binary::path(*sdk, dir + "/part.bin", std::nullopt, std::string("application/octet-stream"));
-    } else {
+    } else if (has("stream")) {
       auto done = std::make_shared<bool>(false);
       src = binary::stream(*sdk, [content, done]() -> std::optional<std::string> {
         if (*done) return std::nullopt;
         *done = true;
         return content;
       }, -1, std::string("part.bin"));
+    } else {
+      src = binary::bytes(content, std::string("part.bin"));
     }
     Value data = callData(s);
     SdkEntityPtr e = sdk->entityByName(s.entity);
@@ -4265,6 +4266,28 @@ Value chunked(int64_t chunk, int64_t attempts = 0) {
   return vmap({ { "session", s } });
 }
 
+// The server a session entity's operations declare, for a client without a base.
+const std::string FILES = "http://files.local";
+
+// A client on a config of its own, whose every operation of this entity
+// declares the server: the generated config is one for every client.
+std::shared_ptr<ProjectNameSDK> unbased(const SessionRef& ref) {
+  auto sdk = sessionClient("", fetchOf(sessionListener), chunked(2000, 1));
+  const CtxPtr rootctx = sdk->getRootCtx();
+  Value config = util::copied(rootctx->config);
+  Value entities = util::copied(getp(config, "entity"));
+  Value entity = vs::clone(getp(entities, ref.entity));
+  for (const auto& op : *getp(entity, "op").as_map()) {
+    for (const auto& point : listed(getp(op.second, "points"))) {
+      map_put(point, "servers", vlist({ vmap({ { "url", Value(FILES) } }) }));
+    }
+  }
+  map_put(entities, ref.entity, entity);
+  map_put(config, "entity", entities);
+  rootctx->config = config;
+  return sdk;
+}
+
 SdkEntityPtr opened(const std::shared_ptr<ProjectNameSDK>& sdk, const SessionRef& ref,
                     int64_t size = SESSION_SIZE) {
   SdkEntityPtr ent = sdk->entityByName(ref.entity);
@@ -4512,6 +4535,20 @@ void sessionCases() {
     SdkEntityPtr again = sess(listening(chunked(2000))->entityByName(ref.entity))->resume(*token);
     sess(again)->send(binary::bytes(sessionContent(6)));
     expect(KEPT[token->match["id"]].bytes == sessionContent(6), "the upload is not stored whole");
+  });
+
+  addSession("a token on the server its operations declare resumes there", [](const SessionRef& ref) {
+    SdkEntityPtr ent = opened(unbased(ref), ref);
+    SFAULT = "drop";
+    expect(nullptr != refused([&]() { sess(ent)->send(binary::bytes(sessionContent(27))); }), "it did not fail");
+    BinarySessionToken token = sess(ent)->token();
+    expect(0 == token.url.compare(0, FILES.size() + 1, FILES + "/"), "the token's url: " + token.url);
+    SdkEntityPtr again = sess(unbased(ref)->entityByName(ref.entity))->resume(token);
+    sess(again)->send(binary::bytes(sessionContent(27)));
+    expect(storedOf(ent) == sessionContent(27), "the upload is not stored whole");
+    token.url = ELSEWHERE + "/x";
+    expectCode(refused([&]() { sess(unbased(ref)->entityByName(ref.entity))->resume(token); }),
+      "binary_resume_invalid");
   });
 
   addSession("a token for another entity, or none, is refused", [](const SessionRef& ref) {

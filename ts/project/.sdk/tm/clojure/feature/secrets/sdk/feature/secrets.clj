@@ -64,7 +64,7 @@
 
 (def ^:private REDIRECT-MAX 5)
 
-;; The milliseconds a refresh has where no call's own limit ends it.
+;; The fewest milliseconds a refresh has where the timeout feature limits a call.
 (def ^:private REFRESH-LIMIT 30000)
 
 (def ^:private GRANT-CLIENT "client_credentials")
@@ -426,16 +426,24 @@
              :sent refresh :next next}))))))
 
 
+;; Runs the work on a thread of its own. The agents' pool, whose threads the
+;; calls that wait for it may hold, can have none left.
+(defn- on-thread ^Thread [work]
+  (doto (Thread. ^Runnable (bound-fn [] (work)) "secrets-refresh")
+    (.setDaemon true)
+    (.start)))
+
+
 ;; A supplied fetch may never answer, and every later call waits for this one.
 (defn- refresh-limited [fa]
-  (let [work (future (refresh-once fa))]
-    (try
-      (or (deref work REFRESH-LIMIT nil)
-          (do (future-cancel work)
-              (throw (sekreto/sekretoerror (str "secrets: token exchange failed: no answer in "
-                                                REFRESH-LIMIT "ms")))))
-      (catch java.util.concurrent.ExecutionException e
-        (throw (or (.getCause e) e))))))
+  (let [limit (st fa :refreshlimit)
+        ended (promise)
+        thread (on-thread #(deliver ended (attempt (fn [] (refresh-once fa)))))
+        {:keys [err] :as got} (deref ended limit nil)]
+    (when (nil? got)
+      (.interrupt thread)
+      (throw (sekreto/sekretoerror (str "secrets: token exchange failed: no answer in " limit "ms"))))
+    (if err (throw err) got)))
 
 
 ;; Refresh an access token and publish it, one refresh at a time. A request
@@ -471,8 +479,10 @@
         ;; The timeout feature interrupts a call's thread, and an endpoint that
         ;; has taken a refresh token gives the next one only in the answer that
         ;; call would not read: there the refresh has a thread of its own.
-        (if (true? (core/feature-option (st fa :rootctx) "timeout" "active"))
-          (future (run refresh-limited))
+        (if (st fa :refreshlimit)
+          (try (on-thread #(run refresh-limited))
+               ;; No thread to be had.
+               (catch Throwable e (run (fn [_] (throw e)))))
           (run refresh-once)))
       (let [{:keys [token err again]} (outcome shared)]
         (cond
@@ -715,14 +725,17 @@
   ;; resolving HERE is what gives the raw paths - which run no feature
   ;; hooks at all - the same credential the entity pipeline gets. A
   ;; provider ERROR refuses the request with the provider's own message,
-  ;; and never an unauthenticated send.
-  (let [own (core/own-names ctx)
+  ;; and never an unauthenticated send. A bare request carries nothing of the
+  ;; client's: no credential is resolved, placed or refreshed for it.
+  (let [bare (some? (core/bare-of ctx url fetchdef))
+        own (core/own-names ctx)
         owned (owns? fa (st fa :target) own)
         ;; A call that passes the client's one credential itself needs nothing
         ;; resolved or refreshed for it.
         alone (and owned (st fa :lone) (nil? (st fa :initerr)))
-        failed (when-not alone (resolve! fa))]
+        failed (when-not (or bare alone) (resolve! fa))]
     (cond
+      bare (inner ctx url fetchdef)
       alone (do (core/register-query! (st fa :rootctx) url)
                 (inner ctx url fetchdef))
       (core/sdk-error? (core/ex->sdk failed)) [nil (core/ex->sdk failed)]
@@ -783,7 +796,10 @@
              :target target
              :schemes schemes
              :lone (= 1 (count schemes))
-             :tokenid (core/slot-id target)))
+             :tokenid (core/slot-id target)
+             :refreshlimit (when (true? (core/feature-option ctx "timeout" "active"))
+                             (let [ms (or (core/feature-option ctx "timeout" "ms") 30000)]
+                               (when (pos? ms) (long (max REFRESH-LIMIT ms)))))))
 
     (when (st fa :active)
       (let [{:keys [target schemes lone tokenid]} @fa
@@ -918,8 +934,9 @@
                    :exchange nil :stored "" :refresh ""
                    :clientid "" :clientsecret "" :renewat nil
                    :cred "" :initerr nil :resolved false :resolving nil
-                   ;; How many refreshes have ended, and the last of them.
-                   :refreshing nil :refreshed 0 :last nil}
+                   ;; How many refreshes have ended, and the last of them. The
+                   ;; limit is nil where the timeout feature limits no call.
+                   :refreshing nil :refreshed 0 :last nil :refreshlimit nil}
                   :meta {:type ::secrets})]
      (swap! fa assoc
             "init" (fn [ctx options] (init! fa ctx options))

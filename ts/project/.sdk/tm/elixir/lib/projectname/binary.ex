@@ -225,11 +225,9 @@ defmodule ProjectName.Binary do
 
   def source?(v), do: is_struct(v, BinarySource)
 
-  # Streams move only through the binary feature.
-  def stream?(v) do
-    is_struct(v, Stream) or is_struct(v, File.Stream) or is_struct(v, IO.Stream) or
-      is_function(v, 2)
-  end
+  # What a whole body is read from piece by piece. Streams move only through the
+  # binary feature.
+  def stream?(v), do: not is_list(v) and Plain.chunks?(v)
 
   # The dotted path of the first source in a value, or nil.
   def source_in(value), do: source_at(value, "", 0, [])
@@ -373,6 +371,23 @@ defmodule ProjectName.Binary do
       is_map(data) and not is_struct(data) -> Enum.map(data, fn {k, v} -> {to_string(k), v} end)
       true -> []
     end
+  end
+
+  # Raises an ArgumentError that names the first value JSON has no form for in a
+  # form's fields, or in its files. A file may be a stream, which is its encoder's
+  # to refuse or to send.
+  @spec check_fields(term(), boolean()) :: :ok
+  def check_fields(given, files) do
+    passed? = &(is_binary(&1) or source?(&1) or (files and stream?(&1)))
+
+    Enum.each(pairs_of(given), fn {name, value} ->
+      value = Plain.plain(value)
+      items = if S.islist(value), do: Enum.map(H.entries(value), fn {i, item} -> {name <> "." <> i, item} end)
+
+      Enum.each(items || [{name, value}], fn {at, item} ->
+        if not passed?.(item), do: Plain.refuse_formless(item, at)
+      end)
+    end)
   end
 
   # The values a form or multipart body carries, in wire order: the fields

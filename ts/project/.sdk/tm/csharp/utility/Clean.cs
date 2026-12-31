@@ -460,7 +460,8 @@ public static partial class SdkUtility
             var fields = val.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance);
             if (0 == fields.Length)
             {
-                return CleanString(cfg, Convert.ToString(val, CultureInfo.InvariantCulture) ?? "");
+                return CleanString(cfg, HasCompilerText(val.GetType()) ? val.GetType().ToString()
+                    : Convert.ToString(val, CultureInfo.InvariantCulture) ?? "");
             }
             var rec = new Dictionary<string, object?>();
             foreach (var f in fields)

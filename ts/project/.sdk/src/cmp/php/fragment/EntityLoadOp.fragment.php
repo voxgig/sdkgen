@@ -11,7 +11,7 @@ require_once __DIR__ . '/../core/Helpers.php';
      * @return EntyClass The loaded EntityName entity, whose data_get() reads
      *   its record; throws ProjectNameError on failure.
      */
-    public function load(?array $reqmatch = null, $ctrl = null): mixed
+    public function load(array|object|null $reqmatch = null, $ctrl = null): mixed
     {
         $utility = $this->_utility;
         $ctx = ($utility->make_context)([

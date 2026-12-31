@@ -384,15 +384,14 @@ A credential stays on the API's origins. A hop that changes origin goes
 without the `authorization`, `cookie` and `proxy-authorization` headers, and
 without any header the SDK holds as a secret: one whose name `clean.keys`
 covers, such as `x-api-key`, or one whose value holds a registered secret.
-This does not depend on `clean.active`. In `ts`, `js`, `go`, `py`, `php`,
-`rb`, `lua`, and `perl` a hop between two of the API's origins keeps those
-headers. They are the client's base and the servers the operation declares for
-itself; a `direct()` call counts the client's base, or, on a client without
-one, the origin of the URL it was given. A request body is not sent on to
-another origin either: a `307` or `308` that points a `PUT` elsewhere is the
-answer, and the body goes nowhere. A hop on the same origin keeps every
-header. In `go` the `Referer` header its client adds, which names the URL the
-request came from, is dropped on a hop to another origin too.
+This does not depend on `clean.active`. A hop between two of the API's origins
+keeps those headers. They are the client's base and the servers the operation
+declares for itself; a `direct()` call counts the client's base, or, on a
+client without one, the origin of the URL it was given. A request body is not
+sent on to another origin either: a `307` or `308` that points a `PUT`
+elsewhere is the answer, and the body goes nowhere. A hop on the same origin
+keeps every header. In `go` the `Referer` header its client adds, which names
+the URL the request came from, is dropped on a hop to another origin too.
 
 In `ts` and `js` this holds outside a browser, where the SDK follows a
 redirect itself. A browser does not show a script where a redirect points,
@@ -653,6 +652,11 @@ An error with any other code, or with none, is retried. So is one that a
 transport or a feature of your own raises, unless it carries a code of this
 table.
 
+The SDK refuses some calls before it asks the transport for anything, so `retry` has
+nothing to repeat there. A call fails this way with the code `request_param_encode`
+when a path, a query, a header, or a cookie would hold a value that has no text, such
+as a function.
+
 Backoff is `delay.min * factor ^ attempt`, plus a random jitter of up to
 `delay.min`, capped at `delay.max`. A `Retry-After` header on the response
 overrides the computed delay (still capped at `delay.max`), so a server that
@@ -746,7 +750,9 @@ the refresh goes on: its endpoint may have taken the refresh token already, and
 gives the next one only in its answer. The calls after it use what the refresh
 brings. In `c`, `lua`, `ocaml`, `perl`, `php`, `py`, `rust` and `zig`, where the
 refresh runs on the thread of the call, the call fails once the refresh has
-ended, and in the other targets at the deadline.
+ended, and in the other targets at the deadline. In `ts`, `js` and `py`, the
+deadline starts once the feature has its token, so it covers the refresh that
+follows a refusal, and not the first one or a renewal: the call waits for those.
 
 **Seam:** transport wrapper. No pipeline hooks.
 
@@ -782,6 +788,11 @@ In `perl` an alarm ends the request. Windows has none, so there the fetch
 definition carries `timeout`, the milliseconds the whole request has, and
 `deadline`, the reading of `Time::HiRes::time()` at which they end. The SDK's
 own transport holds every wait to it but the lookup of the host name.
+
+A Perl process has one alarm, and the feature leaves an application its own. An
+alarm that the application has set rings at its time, during a call or after it,
+and what its handler throws ends the request as it would without the feature. A
+file transfer, which has the limits below, leaves it alone in the same way.
 
 **A file transfer has no deadline.** In `ts` and `js` a request that moves
 a binary slot's bytes is bounded instead by two limits, whether `timeout`
@@ -1232,10 +1243,9 @@ attributes the running total to the operation's
 The price of an attempt comes from the first source that answers:
 
 1. **A response header** — `header` names it, `price` converts the reported
-   figure to money. Read per attempt, and in `ts`, `js`, `go`, `py`, `php`,
-   `rb`, `lua`, and `perl` never from an answer on another origin than the
-   [API's](#redirects-are-followed), so a redirect elsewhere cannot set the
-   price.
+   figure to money. Read per attempt, and never from an answer on another
+   origin than the [API's](#redirects-are-followed), so a redirect elsewhere
+   cannot set the price.
 2. **The rate table** — `rates`, looked up by the
    [operation keys](#operation-keys), most specific first, as
    [`rbac`](#rbac) looks up its rules.
@@ -1495,17 +1505,15 @@ value of the option.
 A relative link is resolved against the URL of the request that returned it,
 by the rules of RFC 3986: `?page=2` keeps that request's path, `items?page=2`
 replaces its last segment, and the record holds the result as a path and
-query. In `ts`, `js`, `go`, `py`, `php`, `rb`, `lua`, and `perl`, where that
-request had followed a link to another of the API's servers than the one the
-operation is sent to, the record holds the whole URL, so the next page is
-asked of the same server.
+query. Where that request had followed a link to another of the API's servers
+than the one the operation is sent to, the record holds the whole URL, so the
+next page is asked of the same server.
 
-A link to another origin than the SDK's `base` is never followed: the record
-holds it as `foreign`. Where the answer gives nothing else to ask with,
-`hasMore` is false, so the walk ends there and the caller can see where the
-server pointed. In `ts`, `js`, `go`, `py`, `php`, `rb`, `lua`, and `perl` a
-link to one of the servers the operation declares for itself is followed as
-well, on that server.
+A link to another origin than the [API's](#redirects-are-followed) is never
+followed: the record holds it as `foreign`. Where the answer gives nothing
+else to ask with, `hasMore` is false, so the walk ends there and the caller
+can see where the server pointed. A link to one of the servers the operation
+declares for itself is followed on that server.
 
 The request keeps the link's path as the server wrote it, with any double
 slash in it. Where `base` names no host, as `/api` does in a web page, the URL
@@ -2104,9 +2112,10 @@ the GET-only guard is applied before. The refresh has its own 30-second limit;
 the timeout feature's wrappers do not see it. A `system.fetch` you supply finds
 that limit in the fetch definition. With `timeout` active, `clojure`, `elixir`,
 `perl` and `rb` hold a `system.fetch` that does not read it to the same 30
-seconds. Elsewhere a refresh lasts as long as the `system.fetch` that carries it,
-and the calls that need its token wait for it. In `cpp`, `zig` and `ocaml` the
-vendored client's own 10-second limit applies instead. A vault provider's own
+seconds, or to the `ms` of `timeout` where that is longer. Elsewhere a refresh
+lasts as long as the `system.fetch` that carries it, and the calls that need its
+token wait for it. In `cpp`, `zig` and `ocaml` the vendored client's own
+10-second limit applies instead. A vault provider's own
 requests meet the same guard: the feature hands it to sekreto, which asks it
 before each request a provider sends, so a GET-only run refuses a provider's
 login or other POST with `fetch_getonly_block` before anything is sent, and
@@ -2500,16 +2509,15 @@ so every hook fires and every other feature applies, and the call gains
 ranges, conditional requests, progress, cancellation, and a verified
 download.
 
-The feature ships in the TypeScript and JavaScript SDKs, the targets at the
-`streamed` codec tier. Its optional parts are plugins, each trimmed from an
-SDK that does not turn it on:
+The feature ships in every bundled SDK target. Its optional parts are plugins,
+each trimmed from an SDK that does not turn it on:
 
 | Plugin | Adds | Needs |
 | --- | --- | --- |
-| (none) | `bytes()` with a range, `put()`, `info()`, progress, cancellation, verification | `fetch` |
+| (none) | `bytes()` with a range, `put()`, `info()`, progress, cancellation, verification | an HTTP client |
 | `stream` | `client.binary.stream(...)` sources, `stream()`, `pipe()` | nothing more |
-| `fs` | `client.binary.path(...)` sources, `save()`, `saveInto()` | `fs` |
-| `digest` | SHA-256 and SHA-512 checks of a download, and a digest sent with an upload | `crypto` |
+| `fs` | `client.binary.path(...)` sources, `save()`, `saveInto()` | a file system |
+| `digest` | SHA-256 and SHA-512 checks of a download, and a digest sent with an upload | a hash function |
 | `resume` | a `save()` that continues a broken download, and its resume token | nothing more |
 | `session-tus` | `send()` on an upload session that speaks `tus` 1.0.0 | nothing more |
 | `session-rufh` | `send()` on an upload session that speaks the IETF draft "Resumable Uploads for HTTP", revision 15 | nothing more |
@@ -3018,14 +3026,13 @@ meet, since they sign with SHA-256 alone.
 **Redirects.** Where the SDK follows a redirect itself, it signs each hop
 again, with a new nonce and timestamp, over the hop's own method, path, and
 body, but only while every request of the chain is on the first request's
-origin, or in `ts`, `js`, `go`, `py`, `php`, `rb`, `lua`, and `perl` on the
-[API's origins](#redirects-are-followed). A hop off them goes unsigned and
-without credentials, and so does every later hop, even one that comes back.
-Where the hop never reaches the SDK, nothing signs it again: it is sent with
-the signature of the request that drew it, and an API that verifies it refuses
-the hop. That is so in a browser, which follows a redirect without showing it
-to the SDK, and in `cpp`, `ocaml`, and `zig`, whose requests go through the
-fetch the client is given, which follows redirects on its own.
+origin or on the [API's origins](#redirects-are-followed). A hop off them goes
+unsigned and without credentials, and so does every later hop, even one that
+comes back. Where the hop never reaches the SDK, nothing signs it again: it is
+sent with the signature of the request that drew it, and an API that verifies
+it refuses the hop. That is so in a browser, which follows a redirect without
+showing it to the SDK, and in `cpp`, `ocaml`, and `zig`, whose requests go
+through the fetch the client is given, which follows redirects on its own.
 
 **Applicability:** `needs: { sign: true }`. Every bundled target provides
 `sign`; the language pack's targets gain it when the pack is updated, and

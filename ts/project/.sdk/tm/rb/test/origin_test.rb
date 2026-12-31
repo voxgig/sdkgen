@@ -948,12 +948,14 @@ class ProjectNameOriginTest < Minitest::Test
   # --- what a generated client sends to another origin --------------------------
 
   # The first entity, by name, whose load the config declares at one point with
-  # no path parameter, and that point; nil where none.
+  # no path parameter, and that point; nil where none. A plain load takes no
+  # action and gives no bytes.
   def self.load_point(client)
     entities = client.get_root_ctx.config["entity"] || {}
     entities.keys.sort.each do |name|
       points = ProjectNameTestRunner.walk(entities, "#{name}.op.load.points") || []
       next unless points.is_a?(Array) && 1 == points.length
+      next if points[0].dig("select", "$action") || points[0].dig("response", "binary")
       params = (points[0]["parts"] || []).select { |part| part.is_a?(String) && part.start_with?("{") }
       return [name, points[0]] if params.empty?
     end

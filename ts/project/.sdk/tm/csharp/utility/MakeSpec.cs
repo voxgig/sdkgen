@@ -27,7 +27,7 @@ public static partial class SdkUtility
         var point = ctx.Point;
         var utility = ctx.Utility!;
 
-        var basev = SdkOption.Option(ctx, SdkOption.OPTION["base"]) as string ?? "";
+        var basev = SpecBase(ctx);
         var prefix = SdkOption.Option(ctx, SdkOption.OPTION["path.prefix"]) as string ?? "";
         var suffix = SdkOption.Option(ctx, SdkOption.OPTION["path.suffix"]) as string ?? "";
 
@@ -117,5 +117,29 @@ public static partial class SdkUtility
 
         ctx.Spec = spec;
         return spec;
+    }
+
+    // An operation that declares servers goes to the first, unless the caller
+    // gave a base; any other goes to the client's base.
+    private static string SpecBase(Context ctx)
+    {
+        var server = StructUtils.GetProp(ctx.Point, "servers") is List<object?> servers && 0 < servers.Count
+            ? servers[0] : null;
+        var given = StructUtils.GetProp(SdkOption.Option(ctx, SdkOption.DERIVED.Server), "base");
+        if (null == server || given is not false)
+        {
+            return SdkOption.Option(ctx, SdkOption.OPTION["base"]) as string ?? "";
+        }
+        var filled = ServerUrl(ctx, server);
+        if (0 < filled.Missing.Count)
+        {
+            var template = StructUtils.GetProp(server, "template") as string;
+            throw ctx.MakeError("server_var_required", "The server variable '" + filled.Missing[0] +
+                "' is required: operation \"" + (ctx.Op?.Name ?? "_") + "\" is sent to " +
+                (string.IsNullOrEmpty(template) ? StructUtils.GetProp(server, "url") : template) +
+                ", which has no default for it. Pass it in the SDK option " +
+                SdkOption.Path("server.variable") + ".");
+        }
+        return filled.Url;
     }
 }

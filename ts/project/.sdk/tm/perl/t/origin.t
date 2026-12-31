@@ -1090,13 +1090,15 @@ sub accessors {
 }
 
 # The first entity, by name, whose load the config declares at one point with
-# no path parameter, and that point; nothing where none.
+# no path parameter, and that point; nothing where none. A plain load takes no
+# action and gives no bytes.
 sub load_point {
   my ($client) = @_;
   my $entities = $client->get_root_ctx->{config}{entity} || {};
   for my $name (sort keys %$entities) {
     my $points = ProjectNameTestRunner::walk($entities, "$name.op.load.points");
     next unless ref $points eq 'ARRAY' && 1 == @$points;
+    next if ($points->[0]{select} || {})->{'$action'} || ($points->[0]{response} || {})->{binary};
     my @params = grep { defined $_ && !ref $_ && /\A\{/ } @{ $points->[0]{parts} || [] };
     return ($name, $points->[0]) unless @params;
   }

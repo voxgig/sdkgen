@@ -1182,14 +1182,16 @@ class OriginTest extends TestCase
     // --- what a generated client sends to another origin --------------------------
 
     // The first entity, by name, whose load the config declares at one point with
-    // no path parameter, and that point; null where none.
+    // no path parameter, and that point; null where none. A plain load takes no
+    // action and gives no bytes.
     private static function load(ProjectNameSDK $client): ?array
     {
         $entities = $client->get_root_ctx()->config['entity'] ?? [];
         ksort($entities);
         foreach ($entities as $name => $entity) {
             $points = $entity['op']['load']['points'] ?? [];
-            if (1 !== count($points)) {
+            if (1 !== count($points) || isset($points[0]['select']['$action']) ||
+                true === ($points[0]['response']['binary'] ?? null)) {
                 continue;
             }
             $params = array_filter($points[0]['parts'] ?? [], fn ($part) => is_string($part) && str_starts_with($part, '{'));

@@ -922,7 +922,7 @@ function fileFlowTest(model: any, entity: any, flow: any, pkg: string, accessor:
       else if ('slot' === file.via) {
         if (null == file.size) {
           lines.push(`    if (!setup.live) {
-      fileSeed(client, setup.data, ${lit(entity.name)}, ${match}["id"], ${lit(file.action ?? '')})
+      fileSeed(client, setup.data, ${lit(entity.name)}, ${match}["id"], record["id"], ${lit(file.action ?? '')})
     }`)
         }
         lines.push(`    val ${got} = at(${match}).${handle(file)}.bytes()`)
@@ -987,16 +987,18 @@ ${lines.join('\n')}
   }
 
   // Offline, a read of content the flow did not write reads what the mock is
-  // seeded with, under the record it names, or with no id the first by key.
+  // seeded with, under the record it names, or with no id under each there is.
   private fun fileSeed(client: ${pkg}.core.${model.const.Name}SDK, data: Any?, entity: String, id: Any?,
-      slot: String) {
-    val sid = id?.toString() ?: (Struct.keysof(Struct.getpath(data, "existing." + entity)).firstOrNull() ?: "")
+      made: Any?, slot: String) {
+    val ids = if (null != id) listOf(id) else Struct.keysof(Struct.getpath(data, "existing." + entity)) + made
+    val seeds = ids.associate {
+      it.toString() to linkedMapOf<String, Any?>((if ("" == slot) "\\$body" else slot) to
+        RunnerSupport.fileContent("bytes", 64, 0))
+    }
     for (feature in client.features) {
       if ("test" == feature.name) {
         feature.javaClass.getMethod("seedSlots", Any::class.java).invoke(feature,
-          linkedMapOf<String, Any?>(entity to linkedMapOf<String, Any?>(sid to
-            linkedMapOf<String, Any?>((if ("" == slot) "\\$body" else slot) to
-              RunnerSupport.fileContent("bytes", 64, 0)))))
+          linkedMapOf<String, Any?>(entity to seeds))
       }
     }
   }

@@ -641,6 +641,13 @@ public class SecretsFeature : BaseFeature
     private object? Transport(Context ctx, string url,
         Dictionary<string, object?> fetchdef, FetcherFunc inner)
     {
+        // A bare request carries nothing of the client's: no credential is
+        // resolved, placed or refreshed for it.
+        if (null != SdkUtility.BareOf(ctx, url, fetchdef))
+        {
+            return inner(ctx, url, fetchdef);
+        }
+
         // A call that passes the client's one credential itself needs nothing
         // resolved or refreshed for it.
         var own = SdkUtility.OwnNames(ctx);

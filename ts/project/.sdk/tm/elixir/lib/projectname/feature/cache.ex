@@ -8,6 +8,7 @@ defmodule ProjectName.Feature.Cache do
   alias ProjectName.Helpers, as: H
   alias ProjectName.Feature, as: F
   alias ProjectName.Json
+  alias ProjectName.Origin
   alias ProjectName.Plain
 
   def new do
@@ -29,7 +30,13 @@ defmodule ProjectName.Feature.Cache do
 
       utility = S.getprop(ctx, "utility")
       inner = S.getprop(utility, "fetcher")
-      S.setprop(utility, "fetcher", fn fctx, url, fd -> through(f, fctx, url, fd, inner) end)
+
+      # A request to another origin is not the API's to keep.
+      S.setprop(utility, "fetcher", fn fctx, url, fd ->
+        if Origin.bare_of(fctx, url, fd) != nil,
+          do: inner.(fctx, url, fd),
+          else: through(f, fctx, url, fd, inner)
+      end)
     end
 
     nil
@@ -312,6 +319,7 @@ defmodule ProjectName.Feature.Cache do
     end
 
     %{
+      url: H.strv(S.getprop(res, "url")),
       status: S.getprop(res, "status"),
       status_text: S.getprop(res, "statusText"),
       headers: values(headers),
@@ -385,7 +393,7 @@ defmodule ProjectName.Feature.Cache do
       "body", if(snap.empty, do: nil, else: snap.text || ["not-used"]),
       "json", fn -> data end,
       "headers", Json.build(snap.headers)
-    ])
+    ] ++ if(snap.url == "", do: [], else: ["url", snap.url]))
   end
 
   defp track(f, kind) do

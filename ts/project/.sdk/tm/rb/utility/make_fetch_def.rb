@@ -2,6 +2,8 @@
 require_relative 'struct/voxgig_struct'
 require_relative 'media'
 require_relative 'binary'
+require_relative 'param'
+require_relative 'plain'
 require_relative 'prepare_headers'
 require_relative '../core/result'
 module ProjectNameUtilities
@@ -13,6 +15,13 @@ module ProjectNameUtilities
 
     ctx.result = ProjectNameResult.new({}) unless ctx.result
     spec.step = "prepare"
+
+    # A hook may have set these.
+    spec.params = ProjectNameUtilities.plain(spec.params)
+    spec.query = ProjectNameUtilities.plain(spec.query)
+
+    refused = ProjectNameUtilities.refused_text(ctx, spec)
+    return nil, refused unless refused.nil?
 
     url, err = ctx.utility.make_url.call(ctx)
     return nil, err if err
@@ -51,6 +60,32 @@ module ProjectNameUtilities
 
     return fetchdef, nil
   }
+
+  # The refusal of a value that the URL or a header has no text for, by the name
+  # its call gives it. A GraphQL operation's parameters travel in its body.
+  # @param ctx [ProjectNameContext]
+  # @param spec [ProjectNameSpec]
+  # @return [ProjectNameError, nil]
+  def self.refused_text(ctx, spec)
+    point = ctx.point
+    params = "graphql" == ProjectNameStruct.getprop(point, "kind") ? {} : spec.params || {}
+    given = params.map { |name, val| [given_name(ctx, name, param_alias(point, name)), val] }
+    given += (spec.query || {}).map do |wire, val|
+      name, style = (query_arg(point, wire) || {}).values_at("name", "style")
+      [given_name(ctx, name || wire, wire), val, "deepObject" == style]
+    end
+    given += %w[header cookie].flat_map { |kind| carried_args(ctx, kind).map { |name, _wire, val| [name, val] } }
+    given += [ctx.ctrl&.headers, spec.headers].flat_map { |headers| name_map(headers).to_a }
+
+    given.each do |name, val, deep|
+      place, kind = textless(val, [name.to_s], true, deep)
+      next if kind.nil?
+      # The error holds a copy of the headers, which one that holds itself would never end.
+      spec.headers = plain(spec.headers)
+      return ctx.make_error("request_param_encode", "the value of \"#{place_text(place)}\" has no text (#{kind})")
+    end
+    nil
+  end
 
   # A server may refuse a content type without a body. None does for a GET or a
   # HEAD, which keep the client's, and a call that passes a type itself keeps it.

@@ -162,6 +162,15 @@ defmodule ProjectName.Plain do
   @spec name_map(term()) :: term()
   def name_map(value), do: plain(named(value))
 
+  # What an entity holds as its match: the names as given, or their plain form
+  # where a value holds itself, since that has no copy. Its call refuses it.
+  @spec match_form(term()) :: term()
+  def match_form(value) do
+    names = named(value)
+    {form, forms} = plain_in(names, %{call: nil, loops: 0})
+    if forms.loops == 0, do: names, else: form
+  end
+
   defp pair_of(item) do
     case if(S.islist(item), do: items(item), else: item) do
       {tag, _} when tag in [:vmap, :vlist] -> nil
@@ -234,9 +243,45 @@ defmodule ProjectName.Plain do
     Enum.map_join(simple_items(value), join, &wire_text/1)
   end
 
-  # The text that goes out.
+  # The text that goes out: a value's own, or the JSON text of a list or a map,
+  # empty where JSON has no form for all of it, which the call refuses.
   @spec wire_text(term()) :: binary()
-  def wire_text(value), do: if(is_float(value), do: float_text(value), else: S.stringify(value))
+  def wire_text(value) do
+    cond do
+      is_float(value) ->
+        float_text(value)
+
+      S.isnode(value) ->
+        form = plain(value)
+        if formless(form, "", []) == nil, do: S.jsonify(form, S.jm(["indent", 0])), else: ""
+
+      true ->
+        S.stringify(value)
+    end
+  end
+
+  # Whether a value is a list that holds no list or map.
+  @spec flat?(term()) :: boolean()
+  def flat?(value), do: S.islist(value) and not Enum.any?(items(value), &S.isnode/1)
+
+  # What of an argument a path, a query, a header or a cookie has no text for, in
+  # the words of the call's refusal, or nil. at: the argument's name. A binary
+  # that is not UTF-8 goes out as its bytes, unless it is inside JSON text.
+  @spec textless(term(), binary()) :: binary() | nil
+  def textless(value, at) do
+    form = plain(value)
+    refused = fn item, place, within -> not is_binary(item) && formless(item, place, within) end
+
+    found =
+      if S.isnode(form),
+        do: Enum.find_value(H.entries(form), fn {key, item} -> refused.(item, at <> "." <> key, [form]) end),
+        else: refused.(form, at, [])
+
+    case found do
+      {place, type} -> "the value of \"#{place}\" has no text (#{type})"
+      _ -> nil
+    end
+  end
 
   # A float as JavaScript writes it: an exponent only below 0.000001 and from
   # 1.0e21 on.
@@ -273,16 +318,17 @@ defmodule ProjectName.Plain do
   end
 
   # The names and values of a call's own headers, each value as the text that
-  # goes out. A nil stays, since it drops the client's header of its name.
+  # goes out. A nil stays, since it drops the client's header of its name, and so
+  # does a value without a text, for the call to refuse.
   @spec header_map(term()) :: term()
   def header_map(value) do
-    names = named(value)
+    names = name_map(value)
 
     if names != nil do
       node_of(
         for name <- S.keysof(names) do
           val = S.getprop(names, name)
-          {name, if(val != nil, do: header_text(name, val))}
+          {name, if(val == nil or textless(val, name) != nil, do: val, else: header_text(name, val))}
         end
       )
     end
@@ -348,9 +394,17 @@ defmodule ProjectName.Plain do
         {value, formless(value, "", [])}
       end
 
-    if refused != nil, do: raise(ArgumentError, refusal(refused))
+    refuse(refused)
     S.jsonify(body, S.jm(["indent", 0]))
   end
+
+  # Raises an ArgumentError that names the first value JSON has no form for. at:
+  # the name that leads to the value.
+  @spec refuse_formless(term(), binary()) :: nil
+  def refuse_formless(value, at), do: refuse(formless(value, at, []))
+
+  defp refuse(nil), do: nil
+  defp refuse(refused), do: raise(ArgumentError, refusal(refused))
 
   # Whether a whole body is one JSON has no form for, but not a file source.
   @spec formless?(term()) :: boolean()

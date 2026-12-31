@@ -13,7 +13,7 @@ const std = @import("std");
 const h = @import("../core/helpers.zig");
 const types = @import("../core/types.zig");
 const sup = @import("support.zig");
-const option = @import("../utility/option.zig");
+const origin = @import("../utility/origin.zig");
 
 const Value = h.Value;
 const Context = types.Context;
@@ -82,10 +82,13 @@ fn is_link(next: Value, mode: []const u8) bool {
     };
 }
 
-fn foreign(link: []const u8, base: []const u8) bool {
-    const n = origin_len(link);
-    if (n == 0) return false;
-    return n != origin_len(base) or !std.ascii.eqlIgnoreCase(link[0..n], base[0..n]);
+fn foreign(ctx: *Context, link: []const u8) bool {
+    return origin_len(link) > 0 and !origin.api_origin(ctx, link, h.vnull());
+}
+
+// The operation's own origin, on a request that followed a link.
+fn home(ctx: *Context) []const u8 {
+    return h.get_str(ctx.out_val("paging"), "origin") orelse "";
 }
 
 fn unescape(text: []const u8) []const u8 {
@@ -143,17 +146,19 @@ fn remove_dots(path: []const u8) []const u8 {
 }
 
 // RFC 3986 reference resolution against the URL of the request that returned
-// the link, by hand: the standard library has no resolver. A link on that
-// URL's origin comes back as its path and query; an absolute link is left as
-// it is.
-fn resolve(link0: []const u8, url: []const u8) []const u8 {
+// the link, by hand: the standard library has no resolver. A link on the
+// operation's own origin, which a followed request passes as own, comes back as
+// its path and query, any other whole; an absolute link is left as it is.
+fn resolve(link0: []const u8, url: []const u8, own: []const u8) []const u8 {
     if (url.len == 0 or has_scheme(link0)) return link0;
-    const link = link0[0..(std.mem.indexOfScalar(u8, link0, '#') orelse link0.len)];
+    var link = link0[0..(std.mem.indexOfScalar(u8, link0, '#') orelse link0.len)];
     const on = origin_len(url);
+    var to = url[0..on];
     if (std.mem.startsWith(u8, link, "//")) {
-        if (on == 0) return link;
-        const colon = std.mem.indexOfScalar(u8, url, ':') orelse return link;
-        return std.mem.concat(h.A(), u8, &.{ url[0 .. colon + 1], link }) catch link;
+        const scheme = url[0 .. std.mem.indexOfScalar(u8, to, ':') orelse 0];
+        const end = std.mem.indexOfAnyPos(u8, link, 2, "/?") orelse link.len;
+        to = std.mem.concat(h.A(), u8, &.{ if (scheme.len > 0) scheme else "http", ":", link[0..end] }) catch return link0;
+        link = if (end < link.len and link[end] == '/') link[end..] else std.mem.concat(h.A(), u8, &.{ "/", link[end..] }) catch return link0;
     }
     const rest = url[on..];
     const from = rest[0..(std.mem.indexOfScalar(u8, rest, '#') orelse rest.len)];
@@ -167,8 +172,10 @@ fn resolve(link0: []const u8, url: []const u8) []const u8 {
         break :blk remove_dots(std.mem.concat(h.A(), u8, &.{ dir, rpath }) catch rpath);
     };
     const lead: []const u8 = if (path.len > 0 and path[0] == '/') "" else "/";
-    if (query) |q| return std.mem.concat(h.A(), u8, &.{ lead, path, "?", q }) catch link;
-    return std.mem.concat(h.A(), u8, &.{ lead, path }) catch link;
+    const at_home = if (on == 0 or own.len == 0) origin.origin_of(url) else own;
+    if (std.mem.eql(u8, at_home, origin.origin_of(to))) to = "";
+    if (query) |q| return std.mem.concat(h.A(), u8, &.{ to, lead, path, "?", q }) catch link0;
+    return std.mem.concat(h.A(), u8, &.{ to, lead, path }) catch link0;
 }
 
 const Split = struct { path: []const u8, pairs: []const [2][]const u8 };
@@ -192,7 +199,8 @@ fn split(text: []const u8) Split {
     return .{ .path = path, .pairs = pairs.items };
 }
 
-// The request goes to the link's path and query, on the SDK's own origin.
+// The request goes to the link's path and query, on its base's origin unless
+// the link names another of the API's.
 fn follow(sp: *Spec, next: []const u8) void {
     const link = split(next);
     const query = h.omap();
@@ -201,7 +209,9 @@ fn follow(sp: *Spec, next: []const u8) void {
         h.setp(query, key, h.getp(sp.query, key));
     }
 
-    sp.base = sp.base[0..origin_len(sp.base)];
+    const other = origin.origin_of(next);
+    const same_origin = other.len == 0 or std.mem.eql(u8, other, origin.origin_of(sp.base));
+    sp.base = if (same_origin) sp.base[0..origin_len(sp.base)] else other;
     sp.prefix = "";
     sp.path = link.path;
     sp.suffix = "";
@@ -407,7 +417,7 @@ pub const PagingFeature = struct {
         }
 
         const next = h.getp(paging, "next");
-        const linked = next == .string and !foreign(next.string, sp.base);
+        const linked = next == .string and !foreign(ctx, next.string);
         const part: []const u8 = for (self.order(ctx.point)) |one| {
             const held = if (std.mem.eql(u8, one, "next")) linked else !h.is_noval(h.getp(paging, one));
             if (held) break one;
@@ -416,6 +426,7 @@ pub const PagingFeature = struct {
         if (std.mem.eql(u8, part, "cursor")) {
             h.setp(place(sp, ctx.point, cursor_param), cursor_param, h.getp(paging, "cursor"));
         } else if (std.mem.eql(u8, part, "next")) {
+            ctx.out_set("paging", .{ .val = h.jo(&.{.{ "origin", h.vstr(origin.origin_of(sp.base)) }}) });
             follow(sp, next.string);
         } else {
             // A record written back by pre_result holds the page just fetched
@@ -533,7 +544,7 @@ pub const PagingFeature = struct {
 
     // The pairs of a URL's query in order, then its path, without the
     // credential and with the page size a followed link is given.
-    fn own(self: *PagingFeature, sp: *Spec, text: []const u8) []const []const u8 {
+    fn own(self: *PagingFeature, sp: *Spec, text: []const u8, at_home: []const u8) []const []const u8 {
         const url = split(text);
         const limit_param = sup.fopt_str(self.options, "limitParam", "limit");
         const limit = h.vnum(sup.fopt_int(self.options, "limit", 0));
@@ -551,6 +562,8 @@ pub const PagingFeature = struct {
         }
         std.mem.sort([]const u8, out.items, {}, str_less);
         out.append(h.A(), std.mem.trimStart(u8, url.path, "/")) catch {};
+        const named = origin.origin_of(text);
+        out.append(h.A(), if (named.len > 0) named else at_home) catch {};
         return out.items;
     }
 
@@ -558,8 +571,10 @@ pub const PagingFeature = struct {
     fn repeats(self: *PagingFeature, ctx: *Context, link: []const u8) bool {
         const sp = ctx.spec orelse return false;
         if (sp.url.len == 0) return false;
-        const was = self.own(sp, sp.url);
-        const now = self.own(sp, link);
+        const held = home(ctx);
+        const at_home = if (held.len > 0) held else origin.origin_of(sp.url);
+        const was = self.own(sp, sp.url, at_home);
+        const now = self.own(sp, link, at_home);
         if (was.len != now.len) return false;
         for (was, now) |x, y| {
             if (!std.mem.eql(u8, x, y)) return false;
@@ -757,17 +772,14 @@ pub const PagingFeature = struct {
             }
         }
 
-        // A link to another origin is recorded, never followed, and ends the walk.
-        const base: []const u8 = if (ctx.spec) |sp| sp.base else switch (option.option(ctx, option.entry("base"))) {
-            .string => |b| b,
-            else => "",
-        };
+        // A link to an origin that is not the API's is recorded, never
+        // followed, and ends the walk.
         if (ctx.spec) |sp| {
             const raw = h.getp(paging, "next");
-            if (raw == .string) h.setp(paging, "next", h.vstr(resolve(raw.string, sp.url)));
+            if (raw == .string) h.setp(paging, "next", h.vstr(resolve(raw.string, sp.url, home(ctx))));
         }
         const link = h.getp(paging, "next");
-        if (link == .string and foreign(link.string, base)) {
+        if (link == .string and foreign(ctx, link.string)) {
             h.setp(paging, "foreign", link);
             put(paging, "next", h.vnull());
         }

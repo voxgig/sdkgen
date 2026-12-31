@@ -69,7 +69,9 @@ The SDK takes the value of every field the model declares binary out of the
 data before any hook, transform, or validation reads it. A source anywhere
 else is refused with `binary_source_refused`, and so is a source passed to
 `data()`. A string in a binary field is sent as its UTF-8 content: it is
-never read as a path, whatever it looks like.
+never read as a path, whatever it looks like. An object that names a file, such as
+a Java `Path` or a Python `pathlib.Path`, holds none of its content, so the call
+fails with `request_body_encode`.
 
 A source is built in your own code:
 
@@ -533,6 +535,7 @@ Branch on `err.code`, never on the message:
 | `timeout` | The `connect` or `idle` limit passed; `err.timeout.kind` says which. |
 | `request_aborted` | The caller's signal cancelled the transfer. |
 | `response_too_large` | A text body past `limit.buffer`. |
+| `request_body_encode` | A value in place of a file that is neither text, nor bytes, nor a source, and that JSON has no form for. |
 
 An HTTP error, such as a `412` from a condition or a `404` from a missing
 record, is the ordinary status error, with `err.status` set.

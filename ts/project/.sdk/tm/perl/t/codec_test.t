@@ -89,26 +89,31 @@ sub transfer_header {
   return $wire;
 }
 
+sub raw_binary {
+  my ($side) = @_;
+  return ref $side eq 'HASH' && 'raw' eq ($side->{kind} // '') && $side->{binary} ? 1 : 0;
+}
+
+# Whether the entity has the point's slot: one by its action, or its own file's by a plain load.
+sub has_slot {
+  my ($ops, $point) = @_;
+  return 1 if defined action_of($point);
+  return scalar grep { !defined action_of($_) && raw_binary($_->{response}) }
+    @{ ($ops->{load} || {})->{points} || [] };
+}
+
 # Whether a point moves a slot's bytes, as the generator defines a slot: a raw
 # binary load is a read; a raw binary update, patch or create a write, an
 # unnamed one only beside an unnamed read, and by the first of those
 # operations that writes it.
 sub is_slot {
   my ($ops, $opname, $point) = @_;
-  my $raw = sub {
-    my ($side) = @_;
-    return ref $side eq 'HASH' && 'raw' eq ($side->{kind} // '') && $side->{binary} ? 1 : 0;
-  };
   my $name = action_of($point) // '';
-  return $raw->($point->{response}) if 'load' eq $opname;
-  return 0 unless $raw->($point->{body});
-  if ('' eq $name) {
-    return 0 unless grep { $raw->($_->{response}) && !defined action_of($_) }
-      @{ ($ops->{load} || {})->{points} || [] };
-  }
+  return raw_binary($point->{response}) if 'load' eq $opname;
+  return 0 unless raw_binary($point->{body}) && has_slot($ops, $point);
   for my $writer (qw(update patch create)) {
     for my $p (@{ ($ops->{$writer} || {})->{points} || [] }) {
-      return $writer eq $opname ? 1 : 0 if $raw->($p->{body}) && $name eq (action_of($p) // '');
+      return $writer eq $opname ? 1 : 0 if raw_binary($p->{body}) && $name eq (action_of($p) // '');
     }
   }
   return 0;
@@ -450,12 +455,12 @@ sub mock_store_case {
       $sdk->{mode} = 'test';
       return $sdk;
     };
-    my $client = $mock->({ entity => { $ename => { d1 => { id => 'd1', %{ params($read) } } } },
+    my %id = map { ($_ => 'd1') } map { keys %{ params($_) } } $read, $write // ();
+    my $client = $mock->({ entity => { $ename => { d1 => { id => 'd1', %id } } },
       binary => { $ename => { d1 => { ('' eq $slot ? '$body' : $slot) =>
         { data => '0123456789', type => $read->{response}{media} } } } } });
     my $handle = sub {
       my $ent = $client->$accessor();
-      my %id = map { ($_ => 'd1') } map { keys %{ params($_) } } $read, $write // ();
       $ent->data_set({ id => 'd1', %id });
       $ent->match_set({ id => 'd1', %id });
       return $ent->binary('' eq $slot ? undef : $slot);
@@ -641,7 +646,7 @@ sub store_cases {
         }
         # A raw binary body that is no slot is the operation's own: in test
         # mode the operation answers its record, and no bytes are kept.
-        if ('raw' eq ($rb->{kind} // '') && truthy($rb->{binary}) && !is_slot($ops, $opname, $point)
+        if ('raw' eq ($rb->{kind} // '') && truthy($rb->{binary}) && !has_slot($ops, $point)
           && !is_session($accessor)) {
           push @out, { name => "$ename.$opname: a plain raw binary body answers a record offline", run => sub {
             my $client = ProjectNameSDK->test({ entity => { $ename => { p1 => { %{ params($point) } } } } });

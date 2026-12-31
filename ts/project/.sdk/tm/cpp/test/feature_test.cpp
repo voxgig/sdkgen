@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "harness.hpp"
+#include "origin.hpp"
 
 // The enterprise feature classes exercised below. Every feature header is
 // shipped with the runtime; blocks whose feature is absent from this SDK's
@@ -2116,16 +2117,17 @@ static void paging_bodyCursorAndExplicitCursor() {
 
 // The documented hasMore loop, one request per page.
 static std::vector<std::string> pagingWalk(std::function<Value(int)> reply, Value& paging,
-                                           Value options = Value::undef()) {
+                                           Value options = Value::undef(),
+                                           Value point = Value::undef()) {
   auto rec = std::make_shared<FhRecorder>();
   rec->reply = [reply](int n, const Value&) { return reply(n); };
   FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
   auto h = fhMake(server, {FF(std::make_shared<PagingFeature>(), options)});
   paging = vmap();
   Value ctrl = fhMap({{"paging", paging}});
-  h->op(fhOp("list").setPath("/w").setCtrl(ctrl));
+  h->op(fhOp("list").setPath("/w").setPoint(point).setCtrl(ctrl));
   while (getp(paging, "hasMore").is_bool() && getp(paging, "hasMore").as_bool() && rec->calls.size() < 4) {
-    h->op(fhOp("list").setPath("/w").setCtrl(ctrl));
+    h->op(fhOp("list").setPath("/w").setPoint(point).setCtrl(ctrl));
   }
   std::vector<std::string> urls;
   for (size_t i = 0; i < rec->calls.size(); i++) urls.push_back(rec->url((int)i));
@@ -2206,6 +2208,46 @@ static void paging_foreignLinkEndsTheWalk() {
   }, paging);
   checkWalk(urls, paging, {"http://api.test/w?page=1"}, __func__);
   ASSERT_EQ_VAL(getp(paging, "foreign"), Value("https://elsewhere.test/w?after=b3"), "expected the foreign link");
+}
+
+// A page that links to each of these in turn, then to nothing.
+static std::function<Value(int)> linking(const std::vector<std::string>& links) {
+  return [links](int n) {
+    const size_t at = static_cast<size_t>(n - 1);
+    return fhResponse(200, vlist(), links.size() <= at ? Value::undef()
+      : fhMap({{"link", Value("<" + links[at] + ">; rel=\"next\"")}}));
+  };
+}
+
+static void paging_aLinkToAServerTheOperationDeclaresIsFollowedThere() {
+  if (!have({"paging"})) return;
+  const std::string next = "https://files.api.test/v1/w?after=b3";
+  Value paging;
+  auto urls = pagingWalk(linking({next}), paging, Value::undef(), declaring("https://files.api.test/v1"));
+  checkWalk(urls, paging, {"http://api.test/w?page=1", next}, __func__);
+  ASSERT_TRUE(is_nullish(getp(paging, "foreign")), "expected no foreign link");
+  urls = pagingWalk(linking({next}), paging);
+  checkWalk(urls, paging, {"http://api.test/w?page=1"}, __func__);
+  ASSERT_EQ_VAL(getp(paging, "foreign"), Value(next), "expected the foreign link");
+}
+
+static void paging_onePathOnTwoOfTheServersIsTwoRequests() {
+  if (!have({"paging"})) return;
+  const std::string again = "https://files.api.test/w?page=1";
+  Value paging;
+  auto urls = pagingWalk(linking({again, again, again}), paging, Value::undef(),
+                         declaring("https://files.api.test"));
+  checkWalk(urls, paging, {"http://api.test/w?page=1", again}, __func__);
+  ASSERT_EQ_VAL(getp(paging, "unreachable"), Value(true), "expected unreachable");
+}
+
+static void paging_aPathInALinkFromADeclaredServerItFollowedStaysOnThatServer() {
+  if (!have({"paging"})) return;
+  Value paging;
+  auto urls = pagingWalk(linking({"https://files.api.test/v1/w?after=b3", "/v1/w?after=c4"}), paging,
+                         Value::undef(), declaring("https://files.api.test/v1"));
+  checkWalk(urls, paging, {"http://api.test/w?page=1", "https://files.api.test/v1/w?after=b3",
+    "https://files.api.test/v1/w?after=c4"}, __func__);
 }
 
 static void paging_cursorModeSendsASlashCursor() {
@@ -2794,6 +2836,103 @@ static void letGo_cache() {
             "let go: the answer a replay stands in for, its body unread, once");
 }
 
+// ============================ the origins of the API ====================
+
+static void origin_costRatelimitAndCacheLeaveABareRequestOutOfWhatTheyCount() {
+  if (!have({"cost", "ratelimit", "cache"})) return;
+  auto cost = std::make_shared<CostFeature>();
+  auto rate = std::make_shared<RatelimitFeature>();
+  auto cache = std::make_shared<CacheFeature>();
+  std::string sent;
+  World world;
+  Case how;
+  how.features = {FF(cost, fhMap({{"header", Value("x-cost")}})),
+    FF(rate, fhMap({{"rate", Value(100)}, {"burst", Value(3)}})),
+    FF(cache, fhMap({{"ttl", Value(10000)}}))};
+  // A transport that prices itself, and marks each call as bare or the API's.
+  how.transport = [&sent](CtxPtr, const std::string&, const Value& def) -> Value {
+    sent += util::isBare(def) ? " bare" : " api";
+    return pricedReply();
+  };
+  const Stack stack(world, how);
+  for (int i = 0; i < 2; i++) {
+    const Value given = fhMap({{"method", Value("GET")}});
+    ASSERT_EQ(stack.bare(stack.ctx(), DECLARED + "/file", given).status(), 200, "a bare request");
+  }
+  ASSERT_EQ(sent, " bare bare", "what was sent");
+  ASSERT_EQ(cost->total.attempts, 0, "attempts priced");
+  ASSERT_TRUE(is_nullish(cost->last), "no price recorded");
+  ASSERT_EQ(rate->tokens, 3.0, "tokens");
+  ASSERT_EQ(cache->hit + cache->miss, 0, "requests the cache saw");
+  for (int i = 0; i < 2; i++) {
+    ASSERT_EQ(stack.get(stack.ctx(), API + "/ok").status(), 200, "an API request");
+  }
+  ASSERT_EQ(sent, " bare bare api", "what was sent");
+  ASSERT_EQ(cost->total.attempts, 1, "attempts priced");
+  ASSERT_EQ_VAL(getp(cost->last, "source"), Value("header"), "the price's source");
+  ASSERT_TRUE(rate->tokens < 3, "expected a token spent");
+  ASSERT_EQ(cache->miss, 1, "answers stored");
+  ASSERT_EQ(cache->hit, 1, "answers replayed");
+}
+
+// The source of the price a request gets, by a stack of these features.
+static std::string pricedBy(const Stack& stack, const CtxPtr& ctx, const std::string& url,
+                            const CostFeature& cost) {
+  ASSERT_EQ(stack.get(ctx, url).status(), 200, url);
+  return as_str(getp(cost.last, "source"));
+}
+
+static FhFeature pricing(const std::shared_ptr<CostFeature>& cost) {
+  return FF(cost, fhMap({{"header", Value("x-cost")}, {"unit", Value(1)}}));
+}
+
+static void origin_costReadsAPriceOnlyFromAnAnswerOnTheApisOrigins() {
+  if (!have({"cost"})) return;
+  struct Hop { std::string url; Value point; std::string source; };
+  for (const Hop& hop : {Hop{API + "/up", declaring(DECLARED), "header"},
+                         Hop{API + "/up-other", declaring(DECLARED), "unit"},
+                         Hop{API + "/up", vmap(), "unit"}}) {
+    auto cost = std::make_shared<CostFeature>();
+    World world;
+    Case how;
+    how.features = {pricing(cost)};
+    const Stack stack(world, how);
+    ASSERT_EQ(pricedBy(stack, stack.filed(hop.point), hop.url, *cost), hop.source, hop.url);
+  }
+}
+
+static void origin_costReadsAPriceFromAnAnswerThatNamesNoOrigin() {
+  if (!have({"cost"})) return;
+  for (const std::string& base : {std::string(), API}) {
+    auto cost = std::make_shared<CostFeature>();
+    World world;
+    Case how;
+    how.features = {pricing(cost)};
+    how.transport = [](CtxPtr, const std::string&, const Value&) { return pricedReply(); };
+    how.options = fhMap({{"base", Value(base)}});
+    const Stack stack(world, how);
+    ASSERT_EQ(pricedBy(stack, stack.ctx(), "/planet/p01", *cost), "header", "with the base '" + base + "'");
+  }
+}
+
+static void origin_costBehindTheCacheReadsNoPriceFromAnotherOriginsAnswer() {
+  if (!have({"cache", "cost"})) return;
+  auto cost = std::make_shared<CostFeature>();
+  auto cache = std::make_shared<CacheFeature>();
+  World world;
+  Case how;
+  how.features = {FF(cache, fhMap({{"ttl", Value(10000)}})), pricing(cost)};
+  const Stack stack(world, how);
+  for (const std::string& round : {std::string("stored"), std::string("replayed")}) {
+    const Answer answer = stack.get(stack.filed(declaring(DECLARED)), API + "/up-other");
+    ASSERT_EQ(answer.status(), 200, round);
+    ASSERT_EQ(as_str(getp(answer.value, "url")), OTHERHOST + "/landed", round);
+    ASSERT_EQ(as_str(getp(cost->last, "source")), "unit", round);
+  }
+  ASSERT_EQ(cache->miss, 1, "answers stored");
+  ASSERT_EQ(cache->hit, 1, "answers replayed");
+}
+
 int main() {
   T_RUN(transfer_retryStreamReopened);
   T_RUN(transfer_retryStreamSpent);
@@ -2948,6 +3087,9 @@ int main() {
   T_RUN(paging_queryOnlyLinkKeepsThePath);
   T_RUN(paging_pathRelativeLinkResolvesAgainstTheRequest);
   T_RUN(paging_foreignLinkEndsTheWalk);
+  T_RUN(paging_aLinkToAServerTheOperationDeclaresIsFollowedThere);
+  T_RUN(paging_onePathOnTwoOfTheServersIsTwoRequests);
+  T_RUN(paging_aPathInALinkFromADeclaredServerItFollowedStaysOnThatServer);
   T_RUN(paging_cursorModeSendsASlashCursor);
 
   T_RUN(streaming_streamsListItems);
@@ -2966,6 +3108,11 @@ int main() {
   T_RUN(proxy_inactiveDoesNotWrap);
 
   T_RUN(composition_cacheHitSkipsSimulatedFailure);
+
+  T_RUN(origin_costRatelimitAndCacheLeaveABareRequestOutOfWhatTheyCount);
+  T_RUN(origin_costReadsAPriceOnlyFromAnAnswerOnTheApisOrigins);
+  T_RUN(origin_costReadsAPriceFromAnAnswerThatNamesNoOrigin);
+  T_RUN(origin_costBehindTheCacheReadsNoPriceFromAnotherOriginsAnswer);
 
   return sdktest::summary("feature_test");
 }

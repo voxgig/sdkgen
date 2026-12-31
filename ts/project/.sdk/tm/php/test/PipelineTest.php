@@ -888,6 +888,62 @@ class PipelineTest extends TestCase
     }
 
 
+    // The stream wrapper sends the request where PHP has no cURL.
+    public function test_a_header_whose_value_is_an_empty_text_is_sent(): void
+    {
+        if (!function_exists('proc_open')) {
+            $this->markTestSkipped('the server runs in a child process');
+        }
+        $server = <<<'SERVER'
+            $srv = stream_socket_server('tcp://127.0.0.1:0');
+            fwrite(STDOUT, explode(':', stream_socket_get_name($srv, false))[1] . "\n");
+            fflush(STDOUT);
+            for ($i = 0; $i < 3 && ($sock = @stream_socket_accept($srv, 20)); $i++) {
+                $got = [];
+                fgets($sock);
+                while (!in_array($line = fgets($sock), ["\r\n", "\n", false], true)) {
+                    [$name, $value] = explode(':', $line, 2);
+                    $got[strtolower($name)] = trim($value);
+                }
+                $body = json_encode($got);
+                fwrite($sock, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                    . 'Content-Length: ' . strlen($body) . "\r\nConnection: close\r\n\r\n" . $body);
+                fclose($sock);
+            }
+            SERVER;
+        $proc = proc_open([PHP_BINARY, '-r', $server], [1 => ['pipe', 'w']], $pipes);
+        try {
+            $base = 'http://127.0.0.1:' . trim((string)fgets($pipes[1]));
+            $options = Runner::atPath(['base' => $base, 'auth' => ['active' => false],
+                'feature' => ['cache' => ['active' => false]]]);
+            $sent = ['x-empty' => '', 'x-blank' => ' ', 'x-text' => 'a'];
+            $got = fn (array $headers): array => array_map(fn ($name) => $headers[$name] ?? null, array_keys($sent));
+            $client = new ProjectNameSDK($options);
+            $utility = $client->get_utility();
+            $ctx = ($utility->make_context)(['opname' => 'load', 'client' => $client,
+                'utility' => $utility], null);
+            foreach (['a request' => [], 'a transfer' => ['transfer' => ['slot' => 'a', 'direction' => 'write']]]
+                as $form => $more) {
+                [$res, $err] = ($utility->fetcher)($ctx, $base . '/a', ['method' => 'GET', 'headers' => $sent] + $more);
+                $this->assertNull($err, $form);
+                $this->assertSame(['', '', 'a'], $got(($res['json'])()), $form);
+            }
+
+            $code = 'require ' . var_export(realpath(__DIR__ . '/../projectname_sdk.php'), true) . ';'
+                . ' $client = new ProjectNameSDK(' . var_export($options, true) . ');'
+                . ' $res = $client->direct(["path" => "a", "headers" => ' . var_export($sent, true) . ']);'
+                . ' echo json_encode([function_exists("curl_init"), $res["data"] ?? []]);';
+            $child = proc_open([PHP_BINARY, '-d', 'disable_functions=curl_init', '-r', $code], [1 => ['pipe', 'w']], $out);
+            [$curl, $headers] = json_decode((string)stream_get_contents($out[1]), true) ?? [null, []];
+            proc_close($child);
+            $this->assertSame([false, ['', '', 'a']], [$curl, $got($headers)]);
+        } finally {
+            proc_terminate($proc);
+            proc_close($proc);
+        }
+    }
+
+
     private const REDIRECT_SECRET = 'REDIRECT-SECRET-q7w3e9r1';
     private const REDIRECT_CREDENTIALS = ['authorization', 'cookie', 'x-api-key', 'private-token', 'x-acme-auth'];
 
@@ -1365,7 +1421,20 @@ class PipelineTest extends TestCase
         }
         $around = new \ArrayObject([1]);
         $around[] = $around;
-        $this->assertSame('1,a circular reference', ProjectNamePlain::headerText('x', $around));
+        $this->assertSame(self::noText('x.1', 'a circular reference'), self::asked(['path' => 'x', 'headers' => ['x' => $around]], [], true));
+    }
+
+    // A refusal of a value that has no text, and what an error says from there on.
+    /** @return list<string> */
+    private static function noText(string $at, string $kind): array
+    {
+        return ['request_param_encode', "the value of \"{$at}\" has no text ({$kind})"];
+    }
+
+    /** @return list<?string> */
+    private static function refusal(?\Throwable $err): array
+    {
+        return [self::code($err), strstr((string)$err?->getMessage(), 'the value') ?: null];
     }
 
     /** @dataProvider singles */
@@ -1388,12 +1457,10 @@ class PipelineTest extends TestCase
                 $err = $e;
             }
             $this->assertLessThan(5, microtime(true) - $began);
-            $sent = !$hooked && in_array($op, ['load', 'remove'], true);
-            $this->assertCount($sent ? 1 : 0, $sdk->sent);
-            if (!$sent) {
-                $this->assertUnsendable("of \"{$place}\" has no JSON form (a circular reference)",
-                    [self::code($err), (string)$err?->getMessage()]);
-            }
+            $this->assertSame([], $sdk->sent);
+            $match = !$hooked && in_array($op, ['load', 'remove'], true);
+            $this->assertSame($match ? self::noText($place, 'a circular reference') : ['request_body_encode',
+                "the value of \"{$place}\" has no JSON form (a circular reference)"], self::refusal($err));
         }
     }
 
@@ -1409,6 +1476,8 @@ class PipelineTest extends TestCase
                 $ctx->spec->path .= '/{v}/{w}';
             }, '/2026-01-02T03%3A04%3A00%2B00%3A00/1,2'],
             ['load', 'PreSpec', fn ($ctx, array $val) => $ctx->ctrl->headers = $val, ' 2026-01-02T03:04:00+00:00 1,2'],
+            // The SDK's own transport writes the text of these.
+            ['load', 'PreRequest', fn ($ctx, array $val) => $ctx->spec->headers = $val, null],
         ] as [$op, $stage, $put, $sent]) {
             $sdk = self::driven(self::ONE_PATH);
             $ent = $this->an_entity($sdk->client, $op);
@@ -1418,9 +1487,11 @@ class PipelineTest extends TestCase
             };
             $ent->$op([]);
             [$url, $init] = $sdk->asked;
-            $this->assertStringContainsString($sent, implode(' ', [
-                $url, $init['body'] ?? '', $init['headers']['v'] ?? '', $init['headers']['w'] ?? '',
-            ]));
+            if (null !== $sent) {
+                $this->assertStringContainsString($sent, implode(' ', [
+                    $url, $init['body'] ?? '', $init['headers']['v'] ?? '', $init['headers']['w'] ?? '',
+                ]));
+            }
 
             foreach (['v.near.0' => self::linked(), 'v.near.0.near.0' => self::linkedArrays()] as $place => $linked) {
                 $held = ['v' => $linked, 'w' => 1];
@@ -1429,14 +1500,11 @@ class PipelineTest extends TestCase
                 try {
                     $ent->$op([], ['explain' => ['on' => true]]);
                 } catch (ProjectNameError $e) {
-                    $said = [self::code($e), $e->getMessage()];
+                    $said = self::refusal($e);
                 }
                 $this->assertLessThan(5, microtime(true) - $began);
-                if ('create' === $op) {
-                    $this->assertUnsendable("of \"{$place}\" has no JSON form (a circular reference)", $said);
-                } else {
-                    $this->assertNull($said);
-                }
+                $this->assertSame('create' !== $op ? self::noText($place, 'a circular reference') : ['request_body_encode',
+                    "the value of \"{$place}\" has no JSON form (a circular reference)"], $said);
             }
         }
     }
@@ -1467,7 +1535,8 @@ class PipelineTest extends TestCase
     {
         $ctx = self::ctx([
             'op' => new ProjectNameOperation(['name' => 'create', 'entity' => 'x', 'input' => 'data']),
-            'point' => ['method' => 'POST', 'parts' => ['x'], 'body' => ['kind' => $kind, 'field' => []],
+            'point' => ['method' => 'POST', 'parts' => ['x'],
+                'body' => ['kind' => $kind, 'field' => [], 'fields' => [['name' => 'file', 'binary' => true]]],
                 'transform' => ['req' => $req, 'res' => '`body`']],
             'reqdata' => ProjectNamePlain::record($data),
             'spec' => new ProjectNameSpec(['base' => 'http://h', 'path' => 'x', 'method' => 'POST']),
@@ -1500,8 +1569,56 @@ class PipelineTest extends TestCase
         }
         $sent = self::passedRecord(['at' => self::day(), 'cost' => self::label('5 EUR')], 'form');
         $this->assertSame('at=2026-01-02T03%3A04%3A05%2B09%3A00&cost=5%20EUR', str_replace('+', '%20', $sent));
-        $this->assertUnsendable('of "v.1" has no JSON form (class@anonymous)',
-            self::passedRecord(['v' => [1, self::hidden()]], 'form'));
+        $around = new \stdClass();
+        $around->self = $around;
+        foreach (['v', 'file'] as $name) {
+            $texts = array_map('urlencode', ['{"a":{"low":2}}', '["a",2]', 'b', '5']);
+            $this->assertSame("{$name}=" . implode("&{$name}=", $texts),
+                self::passedRecord([$name => [['a' => self::id(2)], ['a', 2], 'b', 5]], 'form'));
+            foreach ([[[1, self::hidden()], '.1', 'class@anonymous'], [self::hidden(), '', 'class@anonymous'],
+                [$around, '.self', 'a circular reference'], [[[$around]], '.0.0.self', 'a circular reference'],
+                [['call' => fn (): int => 1], '.call', 'Closure']] as [$val, $at, $kind]) {
+                $this->assertUnsendable("of \"{$name}{$at}\" has no JSON form ({$kind})",
+                    self::passedRecord([$name => $val], 'form'));
+            }
+        }
+    }
+
+    public function test_passed_a_file_in_a_multipart_is_taken_or_refused_as_a_whole_body_is(): void
+    {
+        if (!isset(self::utility()->codec['multipart'])) {
+            $this->markTestSkipped('this SDK sends no multipart');
+        }
+        $parts = static function (mixed $val): array {
+            $sent = self::passedRecord(['file' => $val], 'multipart');
+            return is_array($sent) ? $sent : array_map(static fn (string $part): string => explode("\r\n\r\n", $part, 2)[1],
+                array_slice(explode("\r\n--", $sent), 0, -1));
+        };
+        foreach ([['hi', 'hi'], ["\xff", "\xff"], [ProjectNameBinary::bytes('hi'), 'hi'], [7, '7'], [2.5, '2.5'],
+            [true, 'true'], [PlWord::Open, 'open'], [['a' => [1]], '{"a":[1]}'], [self::id(5), '{"low":5}'],
+            [self::label('hi'), 'hi'], [self::shown(), '{"shown":"open"}'], [['a', null, 2], 'a', '2']] as $case) {
+            $this->assertSame(array_slice($case, 1), $parts($case[0]));
+        }
+        foreach ([fopen('php://memory', 'r'), new \SplFileObject(__FILE__), self::given(['h', 'i']), self::given([]),
+            ['a', new \SplFileObject(__FILE__)]] as $at => $val) {
+            [$code, $said] = $parts($val);
+            $this->assertSame('binary_feature_inactive', $code, "stream {$at}");
+            $this->assertStringEndsWith('"file" holds a stream, which needs the binary feature: pass bytes or a source.', $said);
+        }
+        foreach ([[self::hidden(), '', 'class@anonymous'], [new \SplFileInfo(__FILE__), '', 'SplFileInfo'],
+            [fn (): int => 1, '', 'Closure'], [['a', new \SplFileInfo(__FILE__)], '.1', 'SplFileInfo'], [NAN, '', 'float NAN'],
+            [['of' => fopen('php://memory', 'r')], '.of', 'resource (stream)']] as [$val, $at, $kind]) {
+            $this->assertUnsendable("of \"file{$at}\" has no JSON form ({$kind})", $parts($val));
+        }
+    }
+
+    public function test_passed_a_value_in_pieces_is_a_list_in_any_other_field(): void
+    {
+        if (!isset(self::utility()->codec['form'])) {
+            $this->markTestSkipped('this SDK sends no form');
+        }
+        $this->assertSame('v=a&v=b', self::passedRecord(['v' => self::given(['a', 'b'])], 'form'));
+        $this->assertSame('binary_source_refused', self::passedRecord(['file' => self::given(['a'])], 'form')[0]);
     }
 
     public function test_passed_test_mode_keeps_a_record_as_a_server_reads_it(): void
@@ -1513,7 +1630,10 @@ class PipelineTest extends TestCase
             $ctx->point = ['parts' => ['{id}'], 'args' => ['params' => [['name' => 'id', 'reqd' => true]]]];
             [$res, $err] = ($ctx->utility->fetcher)($ctx, '', []);
             $this->assertNull($err);
-            return ($res['json'])();
+            $record = ($res['json'])();
+            // The mock answers the key under the API's own name for it as well.
+            return null === $record ? null : array_filter((array)$record,
+                fn ($val, $field) => 'id' === $field || $val !== ((array)$record)['id'], ARRAY_FILTER_USE_BOTH);
         };
         $name = $this->an_entity(ProjectNameSDK::test())->get_name();
         $seed = ['e1' => ['at' => self::day(), 'home' => self::home(PlWord::Open), 'tags' => self::given([1])]];
@@ -1551,8 +1671,8 @@ class PipelineTest extends TestCase
             'auth' => ['active' => false], 'feature' => ['cache' => ['active' => false]]]));
     }
 
-    // What a direct call sends: its method, URL and x-a header, or its error's code.
-    private static function asked(array $args, array $options = []): mixed
+    // What a direct call sends: its method, URL and x-a header, or its error's code, or all of it.
+    private static function asked(array $args, array $options = [], bool $said = false): mixed
     {
         $sent = null;
         $fetch = function (string $url, array $init) use (&$sent): array {
@@ -1560,7 +1680,7 @@ class PipelineTest extends TestCase
             return [self::resp(200, []), null];
         };
         $res = self::askable($options + ['system' => ['fetch' => $fetch]])->direct($args);
-        return null === ($res['err'] ?? null) ? $sent : self::code($res['err']);
+        return null === ($res['err'] ?? null) ? $sent : ($said ? self::refusal($res['err']) : self::code($res['err']));
     }
 
     public function test_passed_a_direct_call_takes_its_arguments_in_any_form_that_holds_names(): void
@@ -1722,17 +1842,229 @@ class PipelineTest extends TestCase
         }
     }
 
+    // Two objects of a typed model, one with nothing set and one with one member,
+    // and what the second holds. Null where no model has a member it may leave out.
+    private static function typedModels(): ?array
+    {
+        foreach (glob(__DIR__ . '/../types/*.php') ?: [] as $file) {
+            require_once $file;
+        }
+        $values = ['string' => 't', 'int' => 1, 'float' => 1.5, 'bool' => true, 'array' => ['t'], 'mixed' => 't'];
+        foreach (get_declared_classes() as $cls) {
+            if (str_starts_with($cls, 'ProjectNameSDK\\') && [] === get_class_methods($cls) &&
+                [] !== ($unset = get_class_vars($cls))) {
+                $name = array_key_first($unset);
+                $kind = ltrim((string)(new \ReflectionProperty($cls, $name))->getType(), '?');
+                $model = new $cls();
+                $model->$name = $values[$kind];
+                return [new $cls(), $model, [$name => $values[$kind]]];
+            }
+        }
+        return null;
+    }
+
+    /** @dataProvider singles */
+    #[\PHPUnit\Framework\Attributes\DataProvider('singles')]
+    public function test_passed_an_operation_takes_a_typed_model_without_its_unset_members(string $op): void
+    {
+        [$bare, $model, $held] = self::typedModels() ??
+            $this->markTestSkipped('this SDK has no typed model with an optional member');
+        foreach ([[$bare, []], [$model, $held], [(object)$held, $held]] as [$given, $want]) {
+            $sdk = self::driven(['req' => '`reqdata`']);
+            $this->an_entity($sdk->client, $op)->$op($given);
+            $this->assertSame($want, $sdk->ctx->reqdata + $sdk->ctx->reqmatch);
+        }
+        $this->assertSame(json_encode(['held' => $held]), self::passedRecord(['held' => $model]));
+    }
+
     public function test_passed_a_cookie_argument_goes_out_as_text_whatever_the_call_or_a_hook_gives(): void
     {
         $utility = self::utility();
         foreach ([['a b', 'sid=a%20b'], [self::day(), 'sid=' . rawurlencode(self::DAY_TEXT)],
             [self::given([1, null, PlWord::Open]), 'sid=1; sid=null; sid=open'],
-            [new \ArrayObject(['b' => 2.5, 'a' => true]), 'a=true; b=2.5'], [[], null], [null, null]] as [$given, $text]) {
-            $ctx = new ProjectNameContext(['client' => new PlClient([]), 'utility' => $utility, 'opname' => 'load',
-                'point' => ['args' => ['cookie' => [['name' => 'sid', 'orig' => 'sid', 'kind' => 'cookie']]]]], null);
-            $ctx->reqmatch = ['sid' => $given];
-            $this->assertSame($text, ($utility->prepare_headers)($ctx)['cookie'] ?? null);
+            [new \ArrayObject(['b' => 2.5, 'a' => true]), 'a=true; b=2.5'], [self::id(7), 'sid=7'],
+            [new \SplFileInfo('/a'), 'sid=%2Fa'], [[], null], [null, null]] as [$given, $text]) {
+            $this->assertSame($text, $this->cookieOf($utility, 'sid', $given));
         }
+    }
+
+    // The cookie header of a call that gives one cookie argument.
+    private function cookieOf(ProjectNameUtility $utility, string $name, mixed $given): ?string
+    {
+        $ctx = new ProjectNameContext(['client' => new PlClient([]), 'utility' => $utility, 'opname' => 'load',
+            'point' => ['args' => ['cookie' => [['name' => $name, 'orig' => $name, 'kind' => 'cookie']]]]], null);
+        $ctx->reqmatch = [$name => $given];
+        return ($utility->prepare_headers)($ctx)['cookie'] ?? null;
+    }
+
+    // What has no text, with where in it that is and what the error calls it.
+    /** @return list<array{0: mixed, 1: string, 2: string}> */
+    private static function withoutText(): array
+    {
+        $ring = new \stdClass();
+        $ring->self = $ring;
+        $listed = [1];
+        $listed[] = &$listed;
+        $source = ProjectNameBinary::bytes('hi');
+        return [
+            [fn (): int => 1, '', 'Closure'], [self::hidden(), '', 'class@anonymous'],
+            [new \RuntimeException('x'), '', 'RuntimeException'], [fopen('php://memory', 'r'), '', 'resource (stream)'],
+            [NAN, '', 'float NAN'], [-INF, '', 'float -INF'], [$ring, '.self', 'a circular reference'],
+            [$listed, '.1.1', 'a circular reference'], [[1, fn (): int => 1], '.1', 'Closure'],
+            [['a' => self::hidden()], '.a', 'class@anonymous'], [[$ring], '.0.self', 'a circular reference'],
+            [['a' => [['b' => self::hidden()]]], '.a.0.b', 'class@anonymous'],
+            [['a' => ['b' => "\xff"]], '.a.b', 'binary string'], [[[new \SplFileInfo('/a')]], '.0.0', 'SplFileInfo'],
+            [$source, '', 'BinarySource'], [[new \ArrayObject(['k' => $source])], '.0.k', 'BinarySource'],
+        ];
+    }
+
+    public function test_passed_a_raw_request_refuses_a_value_that_has_no_text_and_names_its_place(): void
+    {
+        $calls = 0;
+        $client = self::askable(['system' => ['fetch' => function () use (&$calls): array {
+            $calls++;
+            return [self::resp(200, []), null];
+        }]]);
+        foreach (self::withoutText() as [$val, $at, $kind]) {
+            foreach ([['path' => 'x/{v}', 'params' => ['v' => $val]], ['path' => 'x', 'query' => ['q' => 1, 'v' => $val]],
+                ['path' => 'x', 'headers' => ['v' => $val]], ['path' => 'x', 'ctrl' => ['headers' => ['v' => $val]]]] as $args) {
+                $res = $client->direct($args);
+                $this->assertSame([false, self::noText("v{$at}", $kind)], [$res['ok'], self::refusal($res['err'])]);
+                $said = null;
+                try {
+                    $client->prepare($args);
+                } catch (ProjectNameError $err) {
+                    $said = self::refusal($err);
+                }
+                $this->assertSame(self::noText("v{$at}", $kind), $said);
+            }
+        }
+        $this->assertSame(0, $calls);
+    }
+
+    /** @dataProvider singles */
+    #[\PHPUnit\Framework\Attributes\DataProvider('singles')]
+    public function test_passed_so_does_an_operation_under_the_name_the_call_gives_the_argument(string $op): void
+    {
+        $sdk = self::driven(self::ONE_PATH);
+        $declared = static fn (string $name): array => [['name' => $name, 'orig' => "X-{$name}"]];
+        $sdk->hooks['PrePoint'] = static function ($ctx) use ($declared): void {
+            $ctx->out['point'] = ['parts' => ['a', '{id}'], 'args' => ['params' => [['name' => 'id', 'orig' => 'id']],
+                'query' => $declared('filter'), 'header' => $declared('trace'), 'cookie' => $declared('sid')]] + $ctx->out['point'];
+        };
+        $ent = $this->an_entity($sdk->client, $op);
+        $raised = static function (object $ent, array $args, array $ctrl = []) use ($op): ?ProjectNameError {
+            try {
+                $ent->$op($args, $ctrl);
+            } catch (ProjectNameError $err) {
+                return $err;
+            }
+            return null;
+        };
+        foreach (self::withoutText() as [$val, $at, $kind]) {
+            foreach (['id', 'filter', 'trace', 'sid'] as $name) {
+                $err = $raised($ent, [$name => $val] + ['id' => 'i1']);
+                // A source given as an argument is refused earlier, as one in any field that is not binary.
+                if ('BinarySource' !== $kind || 'binary_source_refused' !== self::code($err)) {
+                    $this->assertSame(self::noText($name . $at, $kind), self::refusal($err));
+                }
+            }
+            $err = $raised($ent, ['id' => 'i1'], ['headers' => ['x-a' => $val]]);
+            $this->assertSame(self::noText("x-a{$at}", $kind), self::refusal($err));
+            foreach (['params', 'query', 'headers'] as $place) {
+                $sdk->hooks['PreRequest'] = static function ($ctx) use ($place, $val): void {
+                    $ctx->spec->$place = ['v' => $val] + $ctx->spec->$place;
+                };
+                $this->assertSame(self::noText("v{$at}", $kind), self::refusal($raised($ent, ['id' => 'i1'])), $place);
+            }
+            unset($sdk->hooks['PreRequest']);
+            $held = $this->an_entity($sdk->client, $op);
+            $held->match_set(['id' => $val]);
+            $this->assertIsArray($held->match_get());
+            $this->assertSame(self::noText("id{$at}", $kind), self::refusal($raised($held, [])));
+        }
+        $this->assertSame([], $sdk->sent);
+    }
+
+    public function test_passed_test_mode_refuses_it_too_and_retry_does_not_repeat_it(): void
+    {
+        $waits = [];
+        $known = ProjectNameConfig::shared_config()['feature'];
+        $sdk = self::driven(self::ONE_PATH, ['feature' => [
+            'test' => ['active' => true], 'cache' => ['active' => isset($known['cache'])],
+            'retry' => ['active' => isset($known['retry']), 'sleep' => function (mixed $ms) use (&$waits): void {
+                $waits[] = $ms;
+            }]]]);
+        foreach (['load', 'remove'] as $op) {
+            $said = null;
+            try {
+                $this->an_entity($sdk->client, $op)->$op(['q' => fn (): int => 1]);
+            } catch (ProjectNameError $err) {
+                $said = self::refusal($err);
+            }
+            $this->assertSame([self::noText('q', 'Closure'), []], [$said, $waits], $op);
+        }
+    }
+
+    public function test_passed_a_list_or_a_map_inside_another_goes_out_as_its_json_text(): void
+    {
+        $held = '{"t":"a\\"b, c","n":null,"d":"' . self::DAY_TEXT . '"}';
+        $esc = [\Voxgig\Struct\Struct::class, 'escurl'];
+        foreach ([
+            [['a' => ['b' => 1]], ['a', '{"b":1}'], [['a', '{"b":1}']]],
+            [[['a' => 1], 2], ['{"a":1}', '2'], [['q', '{"a":1}'], ['q', '2']]],
+            [[[1, 2], self::given([3])], ['[1,2]', '[3]'], [['q', '[1,2]'], ['q', '[3]']]],
+            [['a' => [1, 2.5]], ['a', '[1,2.5]'], [['a', '[1,2.5]']]],
+            [[[], new \stdClass()], ['[]', '{}'], [['q', '[]'], ['q', '{}']]],
+            [[['t' => 'a"b, c', 'n' => null, 'd' => self::day()]], [$held], [['q', $held]]],
+            [new \ArrayObject(['a' => [['n' => self::id(5)]]]), ['a', '[{"n":{"low":5}}]'], [['a', '[{"n":{"low":5}}]']]],
+            [[self::id(5), 2], ['5', '2'], [['q', '5'], ['q', '2']]],
+            [['a' => self::jsonId(5, ['b' => 1])], ['a', '5'], [['a', '5']]],
+        ] as $at => [$given, $items, $query]) {
+            $given = ProjectNamePlain::plain($given);
+            $pairs = array_map(static fn (array $pair): string => "{$pair[0]}=" . $esc($pair[1]), $query);
+            [, $url, $header] = self::asked(['path' => 'x/{id}', 'params' => ['id' => $given], 'query' => ['q' => $given],
+                'headers' => ['x-a' => $given]]);
+            $this->assertStringEndsWith('x/' . implode(',', array_map($esc, $items)) . '?' . implode('&', $pairs), $url);
+            $this->assertSame([implode(',', $items), implode('; ', $pairs)],
+                [$header, $this->cookieOf(self::utility(), 'q', $given)], "case {$at}");
+        }
+    }
+
+    // The query of a request whose one argument is declared so, or the error's message.
+    private static function queryOf(mixed $val, array $arg = []): ?string
+    {
+        $ctx = self::ctx(['spec' => new ProjectNameSpec(['base' => 'http://h', 'path' => 'a', 'query' => ['q' => $val]]),
+            'point' => ['args' => ['query' => [['name' => 'q', 'orig' => 'q'] + $arg]]]]);
+        [$fetchdef, $err] = ProjectNameMakeFetchDef::call($ctx);
+        return null === $err ? substr(strstr($fetchdef['url'], '?'), 1) : self::refusal($err)[1];
+    }
+
+    public function test_passed_it_does_so_under_every_style_of_a_query(): void
+    {
+        [$one, $two] = array_map([\Voxgig\Struct\Struct::class, 'escurl'], ['{"b":1}', '[1,2]']);
+        $given = ['a' => ['b' => 1], 'c' => [1, 2]];
+        $this->assertSame("q=a,{$one},c,{$two}", self::queryOf($given, ['style' => 'form', 'explode' => false]));
+        $this->assertSame("a={$one}&c={$two}", self::queryOf($given));
+        foreach (['form' => ',', 'spaceDelimited' => '%20', 'pipeDelimited' => '%7C', 'tabDelimited' => '%09'] as $style => $sep) {
+            $this->assertSame('q=' . implode($sep, [$one, $two, '3']),
+                self::queryOf([['b' => 1], [1, 2], 3], ['style' => $style, 'explode' => false]));
+        }
+    }
+
+    public function test_passed_under_deep_object_a_list_of_plain_values_in_a_map_is_its_items(): void
+    {
+        $deep = ['style' => 'deepObject'];
+        foreach ([[[500, 1000], '500,1000'], [self::given(['Brand', 'a, b']), 'Brand,a, b'], [[1, null, true], '1,true'],
+            [[self::id(5), self::day()], '5,' . self::DAY_TEXT], [['b' => 1], '{"b":1}'],
+            [[self::id(5), ['b' => 1]], '[{"low":5},{"b":1}]'], [[[1], 2], '[[1],2]'], [null, '']] as [$val, $text]) {
+            $this->assertSame('q%5Ba%5D=' . \Voxgig\Struct\Struct::escurl($text) . '&q%5Bz%5D=1',
+                self::queryOf(['a' => $val, 'z' => 1], $deep));
+        }
+        foreach ([[], [null]] as $none) {
+            $this->assertSame('q%5Bz%5D=1', self::queryOf(['a' => $none, 'z' => 1], $deep));
+        }
+        $this->assertSame('the value of "q.a.1" has no text (Closure)', self::queryOf(['a' => [1, fn (): int => 1]], $deep));
     }
 
     // What a hook left is still in the types it chose.

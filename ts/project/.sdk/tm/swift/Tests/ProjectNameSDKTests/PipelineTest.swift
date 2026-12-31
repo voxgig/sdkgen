@@ -597,6 +597,85 @@ final class PipelineTest: XCTestCase {
       .map(spec.headers), .map(vm(("content-type", .string("application/json"))))))
   }
 
+  // The body of a point whose field named file is a file, or the error's code
+  // and message.
+  private func plBody(_ kind: String, _ name: String, _ val: Value) -> String {
+    let (client, utility) = plClient(nil)
+    utility.multipartBoundary = { _ in "B" }
+    let ctx = plCtx(client, utility, nil)
+    ctx.op = Operation(vm(("name", .string("create")), ("input", .string("data"))))
+    let file = vm(("name", .string("file")), ("binary", .bool(true)))
+    ctx.point = vm(
+      ("transform", .map(vm(("req", .string("`reqdata`"))))),
+      ("body", .map(vm(("kind", .string(kind)), ("fields", .list([.map(file)]))))))
+    ctx.reqdata = vm((name, val))
+    ctx.spec = reqSpec()
+    do {
+      let body = try utility.prepareBody(ctx)
+      return isNil(body) ? "none" : String(decoding: toBytes(body), as: UTF8.self)
+    } catch let err as ProjectNameError {
+      return err.code + " " + err.message
+    } catch {
+      return "\(error)"
+    }
+  }
+
+  private func plStream() -> Value {
+    let reader: () throws -> Data? = { nil }
+    return .nat(reader)
+  }
+
+  // Each value beside the name its refusal gives.
+  private func plFormless() -> [(Value, String)] {
+    let call: () -> Int = { 1 }
+    return [(.nat(URL(string: "file:///a.txt")!), "URL"), (.nat(Date()), "Date"), (.nat(call), "\(type(of: call))")]
+  }
+
+  func testAFileOfAMultipartIsTakenOrRefusedAsAWholeBodyIs() throws {
+    if nil == plClient(nil).1.codec["multipart"] { throw XCTSkip("this SDK sends no multipart") }
+    let taken: [(Value, [String])] = [
+      (.string("hi"), ["hi"]), (.nat(Data("hi".utf8)), ["hi"]), (.nat([UInt8]("hi".utf8)), ["hi"]),
+      (.nat(BinarySource.bytes("hi")), ["hi"]), (.int(7), ["7"]), (.nat(UInt8(7)), ["7"]), (.bool(true), ["true"]),
+      (.map(vm(("a", .list([.int(1)])))), ["{\"a\":[1]}"]), (.list([.string("a"), .null, .int(2)]), ["a", "2"]),
+    ]
+    for (val, texts) in taken {
+      let parts = texts.map {
+        "--B\r\nContent-Disposition: form-data; name=\"file\"\r\nContent-Type: application/octet-stream\r\n\r\n\($0)\r\n"
+      }
+      XCTAssertEqual(plBody("multipart", "file", val), parts.joined() + "--B--\r\n")
+    }
+    let streams: [Value] = [plStream(), .nat(InputStream(data: Data())), .list([.string("a"), plStream()])]
+    for val in streams {
+      let said = plBody("multipart", "file", val)
+      XCTAssertTrue(said.hasPrefix("binary_feature_inactive ") && said.hasSuffix("The multipart field \"file\" holds a " +
+        "stream, which needs the binary feature: pass bytes or a source."), said)
+    }
+    for (val, kind) in plFormless() {
+      for (given, place) in [(val, "file"), (Value.list([.string("a"), val]), "file.1")] {
+        let said = plBody("multipart", "file", given)
+        XCTAssertTrue(said.hasPrefix("request_body_encode ") && said.hasSuffix(
+          "request body: the value of \"\(place)\" has no JSON form (\(kind))"), said)
+      }
+    }
+  }
+
+  func testAWholeRawBodyWithoutAFormIsRefused() throws {
+    for (val, kind) in plFormless() {
+      let said = plBody("raw", "$body", val)
+      XCTAssertTrue(said.hasPrefix("request_body_encode ") && said.hasSuffix(
+        "request body: the value has no JSON form (\(kind))"), said)
+    }
+    XCTAssertEqual(plBody("raw", "$body", .nat(Decimal(5))), "5")
+    XCTAssertEqual(plBody("raw", "$body", .nat(Data("hi".utf8))), "hi")
+  }
+
+  func testAFormRefusesAStreamAndAFileWithoutAForm() throws {
+    if nil == plClient(nil).1.codec["form"] { throw XCTSkip("this SDK sends no form") }
+    XCTAssertEqual(plBody("form", "file", .nat(Decimal(5))), "file=5")
+    XCTAssertTrue(plBody("form", "v", plStream()).hasPrefix("binary_source_refused "))
+    XCTAssertTrue(plBody("form", "file", plFormless()[0].0).hasPrefix("request_body_encode "))
+  }
+
   // --- makeFetchDef -------------------------------------------------------
 
   private func sentHeaders(_ method: String, _ body: Value = .noval, _ call: VMap? = nil) throws -> Value {
@@ -693,6 +772,91 @@ final class PipelineTest: XCTestCase {
     XCTAssertEqual(asked(.map(map)), "http://h/x/g,true,r,1")
     XCTAssertEqual(asked(.string("a,b")), "http://h/x/a%2Cb")
     XCTAssertEqual(asked(.list([])), "url_param_missing")
+  }
+
+  // The one argument a point declares, named q.
+  private func plPoint(_ kind: String, _ more: (String, Value)...) -> VMap {
+    let own = vm(("name", .string("q")), ("orig", .string("q")))
+    for (key, val) in more { own.entries[key] = val }
+    return vm(("args", .map(vm((kind, .list([.map(own)]))))))
+  }
+
+  // The path and the query of a request that sends a value in both.
+  private func plAsked(_ val: Value, _ point: VMap? = nil) -> String {
+    let (client, utility) = plClient(nil)
+    let ctx = plCtx(client, utility, nil)
+    ctx.point = point
+    ctx.spec = Spec(vm(("base", .string("http://h")), ("path", .string("/x/{id}")),
+      ("params", .map(vm(("id", val)))), ("query", .map(vm(("q", val))))))
+    ctx.result = Result(nil)
+    var url = ""
+    let code = errCode { url = try utility.makeUrl(ctx) }
+    return "" == code ? url.replacingOccurrences(of: "http://h/x/", with: "") : code
+  }
+
+  private func plQuery(_ given: String, _ style: String, _ explode: Value) throws -> String {
+    let sent = plAsked(try JSON.parse(given), plPoint("query", ("style", .string(style)), ("explode", explode)))
+    return String(sent.drop(while: { "?" != $0 }).dropFirst())
+  }
+
+  func testAListOrAMapInsideAnotherGoesOutAsItsJsonText() throws {
+    let (client, utility) = plClient(nil)
+    let one = "{\"t\":\"a\\\"b, c\",\"n\":null,\"d\":[1,2.5]}"
+    let rows: [(String, [String], [String])] = [
+      ("{\"a\":{\"b\":1}}", ["a", "{\"b\":1}"], ["a"]),
+      ("[{\"a\":1},2]", ["{\"a\":1}", "2"], ["q", "q"]),
+      ("[[1,2],[3]]", ["[1,2]", "[3]"], ["q", "q"]),
+      ("{\"a\":[1,2]}", ["a", "[1,2]"], ["a"]),
+      ("[[],{}]", ["[]", "{}"], ["q", "q"]),
+      ("[" + one + "]", [one], ["q"]),
+    ]
+    for (given, texts, names) in rows {
+      let val = try JSON.parse(given)
+      let sent = texts.map { escurl(.string($0)) }
+      // The names of a map stand beside its values.
+      let pairs = zip(names, sent.suffix(names.count)).map { $0 + "=" + $1 }
+      XCTAssertEqual(plAsked(val), sent.joined(separator: ",") + "?" + pairs.joined(separator: "&"))
+
+      let ctx = plCtx(client, utility, nil)
+      ctx.point = plPoint("cookie")
+      ctx.reqmatch = vm(("q", val))
+      ctx.ctrl.headers = vm(("X-A", val))
+      let headers = utility.prepareHeaders(ctx)
+      XCTAssertEqual(headers.entries["X-A"]?.asString, texts.joined(separator: ","))
+      XCTAssertEqual(headers.entries["cookie"]?.asString, pairs.joined(separator: "; "))
+    }
+  }
+
+  func testAListOrAMapInsideAnotherGoesOutSoUnderEachStyleOfAQuery() throws {
+    let one = "%7B%22b%22%3A1%7D"
+    let two = "%5B1%2C2%5D"
+    let names = "{\"a\":{\"b\":1},\"c\":[1,2]}"
+    let items = "[{\"b\":1},[1,2],3]"
+    let rows: [(String, String, Value, String)] = [
+      (names, "form", .null, "a=\(one)&c=\(two)"),
+      (names, "form", .bool(false), "q=a,\(one),c,\(two)"),
+      (items, "form", .bool(false), "q=\(one),\(two),3"),
+      (items, "spaceDelimited", .bool(false), "q=\(one)%20\(two)%203"),
+      (items, "pipeDelimited", .bool(false), "q=\(one)%7C\(two)%7C3"),
+      (items, "tabDelimited", .bool(false), "q=\(one)%09\(two)%093"),
+    ]
+    for (given, style, explode, want) in rows {
+      XCTAssertEqual(try plQuery(given, style, explode), want, style)
+    }
+  }
+
+  func testUnderDeepObjectAListOfPlainValuesInAMapIsItsItems() throws {
+    let rows: [(String, String)] = [
+      ("[500,1000]", "500,1000"), ("[\"Brand\",\"a, b\"]", "Brand,a, b"), ("[1,null,true]", "1,true"),
+      ("{\"b\":1}", "{\"b\":1}"), ("[5,{\"b\":1}]", "[5,{\"b\":1}]"), ("[[1],2]", "[[1],2]"), ("null", ""),
+    ]
+    for (given, want) in rows {
+      let sent = try plQuery("{\"a\":\(given),\"z\":1}", "deepObject", .noval)
+      XCTAssertEqual(sent, "q%5Ba%5D=" + escurl(.string(want)) + "&q%5Bz%5D=1")
+    }
+    for none in ["[]", "[null]"] {
+      XCTAssertEqual(try plQuery("{\"a\":\(none),\"z\":1}", "deepObject", .noval), "q%5Bz%5D=1")
+    }
   }
 
   func testPrepareHeadersAHeaderGoesOutAsTextWhateverTheCallGives() {
@@ -1518,6 +1682,8 @@ final class PipelineTest: XCTestCase {
       (.double(123456789012345683968.0), "123456789012345680000"), (.double(1e21), "1e+21"),
       (.double(1.5e300), "1.5e+300"), (.double(2.98023223876953125e-8), "2.9802322387695312e-8"),
       (.int(9007199254740993), "9007199254740993"),
+      (.nat(UInt64.max), "18446744073709551615"), (.nat(Swift.Int8(-5)), "-5"), (.nat(Swift.Float(2.1)), "2.1"),
+      (.nat(Decimal(string: "12345678901234567890.25")!), "12345678901234567890.25"), (.nat(NSNumber(value: 2.5)), "2.5"),
     ]
     for (given, text) in rows {
       let sent = escurl(.string(text))
@@ -1533,6 +1699,7 @@ final class PipelineTest: XCTestCase {
       ctx.reqmatch = vm(("sid", given))
       XCTAssertEqual("sid=" + sent, client.getUtility().prepareHeaders(ctx).entries["cookie"]?.asString)
       XCTAssertEqual(text, itemText(given))
+      XCTAssertEqual(Value.string("{\"n\":[" + text + "]}"), requestBody(nil, .map(vm(("n", .list([given]))))))
     }
   }
 

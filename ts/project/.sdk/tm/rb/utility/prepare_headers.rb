@@ -39,7 +39,7 @@ module ProjectNameUtilities
     end
     out = ProjectNameUtilities.media_headers(ctx.point, out)
     # A header argument replaces a default of the same name, whatever its case.
-    ProjectNameUtilities.carried_args(ctx, "header").each do |orig, val|
+    ProjectNameUtilities.carried_args(ctx, "header").each do |_name, orig, val|
       wire = orig.downcase
       ProjectNameUtilities.drop_headers(out, [wire])
       out[wire] = ProjectNameUtilities.header_text(wire, val)
@@ -48,10 +48,10 @@ module ProjectNameUtilities
     # percent-encoded, replacing a same-named cookie the caller's headers send.
     sent = ProjectNameUtilities.carried_args(ctx, "cookie")
     unless sent.empty?
-      names = sent.flat_map do |orig, val|
+      names = sent.flat_map do |_name, orig, val|
         ProjectNameStruct.ismap(val) ? ProjectNameStruct.keysof(val).map { |k| ProjectNameStruct.escurl(ProjectNameUtilities.utf8(k)) } : [orig]
       end
-      pairs = sent.map { |orig, val| ProjectNameUtilities.cookie_pair(orig, val) }.reject(&:empty?)
+      pairs = sent.map { |_name, orig, val| ProjectNameUtilities.cookie_pair(orig, val) }.reject(&:empty?)
       ProjectNameUtilities.set_cookies(out, ProjectNameUtilities.sent_cookies(out, names) + pairs)
     end
     # One cookie header goes out, however often the caller spells its name.
@@ -68,18 +68,18 @@ module ProjectNameUtilities
     header_map(ctx.respond_to?(:ctrl) && ctx.ctrl.respond_to?(:headers) ? ctx.ctrl.headers : nil)
   end
 
-  # The arguments a call gives in its headers or cookies, each by its wire name.
+  # The arguments a call gives in its headers or cookies, each with its wire name.
   # One that the entity's match holds gives way to the call's own headers.
   # @param ctx [ProjectNameContext]
   # @param kind [String]
-  # @return [Array<Array(String, Object)>]
+  # @return [Array<Array(String, String, Object)>]
   def self.carried_args(ctx, kind)
     call = call_headers(ctx)
     own = cookie_names(sent_cookies(call, []))
     own += call.keys.map { |name| placed("header", name) } if call.is_a?(Hash)
     call_args(ctx, kind)
       .reject { |_name, wire, val, held| val.nil? || held && own.include?(placed(kind, wire)) }
-      .map { |_name, wire, val, _held| [wire, val] }
+      .map { |arg| arg.first(3) }
   end
 
   # The caller's cookie pieces with the named cookies removed: a cookie is one
@@ -190,9 +190,9 @@ module ProjectNameUtilities
   # @param ctx [ProjectNameContext]
   # @return [Array<String>]
   def self.own_names(ctx)
-    cookies = carried_args(ctx, "cookie").map { |wire, val| cookie_pair(wire, val) }
+    cookies = carried_args(ctx, "cookie").map { |_name, wire, val| cookie_pair(wire, val) }
     direct = (ctx.respond_to?(:out) && ctx.out.is_a?(Hash) ? ctx.out["direct"] : nil) || {}
-    carried_args(ctx, "header").map { |wire, _val| placed("header", wire) } +
+    carried_args(ctx, "header").map { |_name, wire, _val| placed("header", wire) } +
       cookie_names(cookie_keep(cookies.join(";"), [])) +
       names_in(call_headers(ctx), direct["query"], direct["path"] || ProjectNameStruct.getprop(ctx.point, "orig"))
   end

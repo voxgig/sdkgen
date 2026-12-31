@@ -10,6 +10,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "harness.hpp"
@@ -447,6 +448,94 @@ static void makeUrl_aListOrAMapInAPathGoesOutInTheSimpleStyleAndAnEmptyOneFillsN
   ASSERT_EQ(asked(map), "http://h/x/g,true,r,1", "a map's names and values, without a null one");
   ASSERT_EQ(asked(Value("a,b")), "http://h/x/a%2Cb", "a text's own comma is escaped");
   ASSERT_EQ(asked(vlist({})), "url_param_missing", "an empty list fills nothing");
+}
+
+// The one argument a point declares, named q.
+static Value plPoint(const std::string& kind, const std::vector<std::pair<std::string, Value>>& more = {}) {
+  Value own = vmap({{"name", Value("q")}, {"orig", Value("q")}});
+  for (const auto& [name, val] : more) map_put(own, name, val);
+  return vmap({{"args", vmap({{kind, vlist({own})}})}});
+}
+
+// The path and the query of a request that sends a value in both.
+static std::string plAsked(const Value& val, const Value& point = Value::undef()) {
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  CtxPtr ctx = plCtx(client, utility, Value::undef());
+  ctx->point = point;
+  ctx->spec = std::make_shared<Spec>(fhMap({{"base", Value("http://h")}, {"path", Value("/x/{id}")},
+    {"params", fhMap({{"id", val}})}, {"query", fhMap({{"q", val}})}}));
+  ctx->result = std::make_shared<Result>(vmap());
+  return utility->makeUrl(ctx).substr(std::string("http://h/x/").size());
+}
+
+static std::string plQuery(const Value& val, const std::string& style, const Value& explode = Value::undef()) {
+  const std::string sent = plAsked(val, plPoint("query", {{"style", Value(style)}, {"explode", explode}}));
+  return sent.substr(sent.find('?') + 1);
+}
+
+static void aListOrAMapInsideAnotherGoesOutAsItsJsonText() {
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  const std::string text = "{\"t\":\"a\\\"b, c\",\"n\":null,\"d\":[1,2.5]}";
+  // The items of the simple style, then the names of the form style.
+  const std::vector<std::tuple<std::string, std::vector<std::string>, std::vector<std::string>>> cases = {
+    {"{\"a\":{\"b\":1}}", {"a", "{\"b\":1}"}, {"a"}},
+    {"[{\"a\":1},2]", {"{\"a\":1}", "2"}, {"q", "q"}},
+    {"[[1,2],[3]]", {"[1,2]", "[3]"}, {"q", "q"}},
+    {"{\"a\":[1,2]}", {"a", "[1,2]"}, {"a"}},
+    {"[[],{}]", {"[]", "{}"}, {"q", "q"}},
+    {"[" + text + "]", {text}, {"q"}},
+  };
+  for (const auto& [json, items, names] : cases) {
+    const Value val = vs::parse_json(json);
+    std::string path, header, query, cookie;
+    for (size_t i = 0; i < items.size(); i++) {
+      path += (0 == i ? "" : ",") + vs::escurl(Value(items[i]));
+      header += (0 == i ? "" : ",") + items[i];
+    }
+    for (size_t i = 0; i < names.size(); i++) {
+      const std::string pair = names[i] + "=" + vs::escurl(Value(items[items.size() - names.size() + i]));
+      query += (0 == i ? "?" : "&") + pair;
+      cookie += (0 == i ? "" : "; ") + pair;
+    }
+    ASSERT_EQ(plAsked(val), path + query, "in a URL: " + json);
+    CtxPtr ctx = plCtx(client, utility, Value::undef());
+    ctx->point = plPoint("cookie");
+    ctx->reqmatch = vmap({{"q", val}});
+    ctx->ctrl->headers = vmap({{"x-a", val}});
+    const Value headers = utility->prepareHeaders(ctx);
+    ASSERT_EQ_VAL(getp(headers, "x-a"), Value(header), "in a header: " + json);
+    ASSERT_EQ_VAL(getp(headers, "cookie"), Value(cookie), "in a cookie: " + json);
+  }
+}
+
+static void aListOrAMapInsideAnotherGoesOutSoUnderEachStyleOfAQuery() {
+  const Value names = vs::parse_json("{\"a\":{\"b\":1},\"c\":[1,2]}");
+  const Value items = vs::parse_json("[{\"b\":1},[1,2],3]");
+  const std::string one = "%7B%22b%22%3A1%7D", two = "%5B1%2C2%5D";
+  ASSERT_EQ(plQuery(names, "form"), "a=" + one + "&c=" + two, "a map");
+  ASSERT_EQ(plQuery(names, "form", Value(false)), "q=a," + one + ",c," + two, "a map in one parameter");
+  const std::vector<std::pair<std::string, std::string>> delimiters = {
+    {"form", ","}, {"spaceDelimited", "%20"}, {"pipeDelimited", "%7C"}, {"tabDelimited", "%09"},
+  };
+  for (const auto& [style, delimiter] : delimiters) {
+    ASSERT_EQ(plQuery(items, style, Value(false)), "q=" + one + delimiter + two + delimiter + "3", style);
+  }
+}
+
+static void underDeepObjectAListOfPlainValuesInAMapIsItsItems() {
+  const std::vector<std::pair<std::string, std::string>> cases = {
+    {"[500,1000]", "500,1000"}, {"[\"Brand\",\"a, b\"]", "Brand,a, b"}, {"[1,null,true]", "1,true"},
+    {"{\"b\":1}", "{\"b\":1}"}, {"[5,{\"b\":1}]", "[5,{\"b\":1}]"}, {"[[1],2]", "[[1],2]"}, {"null", ""},
+  };
+  for (const auto& [val, text] : cases) {
+    ASSERT_EQ(plQuery(vs::parse_json("{\"a\":" + val + ",\"z\":1}"), "deepObject"),
+      "q%5Ba%5D=" + vs::escurl(Value(text)) + "&q%5Bz%5D=1", "a name that holds " + val);
+  }
+  for (const std::string none : {"[]", "[null]"}) {
+    ASSERT_EQ(plQuery(vs::parse_json("{\"a\":" + none + ",\"z\":1}"), "deepObject"), "q%5Bz%5D=1", none);
+  }
 }
 
 static void prepareHeaders_aHeaderGoesOutAsTextWhateverTheCallGives() {
@@ -1420,6 +1509,9 @@ int main() {
   T_RUN(makeUrl_followedLinkIsSentAsWrittenAndNamesNoHost);
   T_RUN(makeUrl_theParametersFollowTheQueryAPathHolds);
   T_RUN(makeUrl_aListOrAMapInAPathGoesOutInTheSimpleStyleAndAnEmptyOneFillsNothing);
+  T_RUN(aListOrAMapInsideAnotherGoesOutAsItsJsonText);
+  T_RUN(aListOrAMapInsideAnotherGoesOutSoUnderEachStyleOfAQuery);
+  T_RUN(underDeepObjectAListOfPlainValuesInAMapIsItsItems);
   T_RUN(prepareHeaders_aHeaderGoesOutAsTextWhateverTheCallGives);
   T_RUN(aNumberGoesOutAsJavaScriptWritesIt);
   T_RUN(done_cleanedExplainKeepsTheBodySizeNeverASensitiveField);

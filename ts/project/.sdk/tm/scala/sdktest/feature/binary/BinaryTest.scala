@@ -922,13 +922,12 @@ object SdkBinaryTestMain {
   }
 
   private def multipartCases(slot: Slot): Seq[BinaryCase] = {
-    if (!has("fs") && !has("stream")) return Nil
     val label = slot.entity + "." + slot.op + (if ("" == slot.slot) "" else ":" + slot.slot)
     val rb = Helpers.toMapAny(slot.point.get("body"))
     val field = listOf(rb.get("fields")).find(f => java.lang.Boolean.TRUE == prop(f, "binary"))
       .map(f => prop(f, "name").asInstanceOf[String]).get
     val content = ("part\u0000\u00ff" + label).getBytes(Latin1)
-    Seq(BinaryCase(label + ": a multipart body streams its file part", net => {
+    Seq(BinaryCase(label + ": a multipart body carries its file part", net => {
       val sdk = client(net.base)
       val src =
         if (has("fs")) {
@@ -936,7 +935,8 @@ object SdkBinaryTestMain {
           Files.write(file, content)
           sdk.binary.path(file.toString, null, "application/octet-stream")
         }
-        else sdk.binary.stream(Iterator(content), -1L, "part.bin")
+        else if (has("stream")) sdk.binary.stream(Iterator(content), -1L, "part.bin")
+        else sdk.binary.bytes(content, "part.bin")
       val ent = entity(sdk, slot.entity)
       val args = merge(params(slot.point), select(slot.slot), om(field -> src))
       slot.op match {
@@ -981,7 +981,7 @@ object SdkBinaryTestMain {
       val content = merge(om("data" -> values, "type" -> media), om(seedopts*))
       val id = params(slot.point).values().toArray.headOption.map(String.valueOf).getOrElse("p1")
       ProjectNameSDK.testSDK(om(
-        "entity" -> om(slot.entity -> om(id -> om("id" -> id))),
+        "entity" -> om(slot.entity -> om(id -> merge(om("id" -> id), params(slot.point)))),
         "binary" -> om(slot.entity -> om(id -> om((if ("" == slot.slot) "$body" else slot.slot) -> content)))),
         SdkTestSupport.atPath(om("feature" -> om("binary" -> om("active" -> B(true))))))
     }
@@ -1024,7 +1024,7 @@ object SdkBinaryTestMain {
       seed.foreach(b => values.add(I(b & 0xff)))
       val id = params(slot.point).values().toArray.headOption.map(String.valueOf).getOrElse("p1")
       val sdk = ProjectNameSDK.testSDK(om(
-        "entity" -> om(slot.entity -> om(id -> om("id" -> id))),
+        "entity" -> om(slot.entity -> om(id -> merge(om("id" -> id), params(slot.point)))),
         "binary" -> om(slot.entity -> om(id -> om((if ("" == slot.slot) "$body" else slot.slot) -> values)))),
         SdkTestSupport.atPath(om("feature" -> om("binary" -> om("active" -> B(true))))))
       val (_, h) = handle(sdk, slot)
@@ -1844,7 +1844,7 @@ object SdkBinaryTestMain {
 
       add("B10: a put the store answers counts the bytes sent") { s =>
         val id = params(w.point).values().toArray.headOption.map(String.valueOf).getOrElse("p1")
-        val sdk = ProjectNameSDK.testSDK(om("entity" -> om(w.entity -> om(id -> om("id" -> id)))),
+        val sdk = ProjectNameSDK.testSDK(om("entity" -> om(w.entity -> om(id -> merge(om("id" -> id), params(w.point))))),
           SdkTestSupport.atPath(om("feature" -> om("binary" -> om("active" -> B(true))))))
         val (_, h) = handle(sdk, w)
         call(h, "put", sdk.binary.bytes(content), null, null)
@@ -1853,7 +1853,7 @@ object SdkBinaryTestMain {
     }
 
     m.foreach { m =>
-      if (has("fs") || has("stream")) add("H21: a multipart create answered 302 is refused; a 303 is followed") { s =>
+      add("H21: a multipart create answered 302 is refused; a 303 is followed") { s =>
         val field = listOf(prop(m.point, "body").asInstanceOf[JMap[String, Object]].get("fields"))
           .find(f => java.lang.Boolean.TRUE == prop(f, "binary")).map(f => String.valueOf(prop(f, "name"))).getOrElse("")
         def send(): Any = {
@@ -3765,6 +3765,29 @@ object SdkBinaryTestMain {
       send(again, sessionContent(6))
       val id = String.valueOf(Helpers.toMapAny(token.get("match")).get("id"))
       same("stored", sessionContent(6), SKEPT.synchronized(SKEPT.get(id).bytes))
+    }
+
+    add("a token on the server its operations declare resumes there") { ref =>
+      val points = new java.util.ArrayList[JMap[String, Object]]()
+      Helpers.toMapAny(prop(prop(Config.sharedConfig().get("entity"), ref.entity), "op")).values()
+        .forEach(op => listOf(prop(op, "points")).foreach(point => points.add(Helpers.toMapAny(point))))
+      val held = points.toArray(new Array[JMap[String, Object]](0)).toList.map(point =>
+        (point, point.put("servers", java.util.List.of(om("url" -> sbase)))))
+      try {
+        def own() = sclientOf("", sessionOpts("chunk" -> I(2000), "attempts" -> I(1)))
+        val ent = opened(own(), ref, SSIZE)
+        plan("drop")
+        refused(send(ent, sessionContent(10)))
+        val token = Helpers.toMapAny(SCALAPACKAGE.utility.Json.parse(SCALAPACKAGE.utility.struct.Struct.jsonify(stoken(ent))))
+        check(String.valueOf(token.get("url")).startsWith(sbase), String.valueOf(token))
+        send(sresume(entity(own(), ref.entity), token), sessionContent(10))
+        val id = String.valueOf(Helpers.toMapAny(token.get("match")).get("id"))
+        same("stored", sessionContent(10), SKEPT.synchronized(SKEPT.get(id).bytes))
+        val away = new java.util.LinkedHashMap[String, Object](token)
+        away.put("url", sother + "/x")
+        same("away", "binary_resume_invalid", refused(sresume(entity(own(), ref.entity), away)).code)
+      }
+      finally held.foreach { case (point, was) => if (was == null) point.remove("servers") else point.put("servers", was) }
     }
 
     add("a token for another entity, or none, is refused") { ref =>

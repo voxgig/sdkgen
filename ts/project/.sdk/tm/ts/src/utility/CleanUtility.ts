@@ -22,8 +22,8 @@ const ESCAPED = /\\["/u\\]/
 // An escape that the end of a text cuts short.
 const CUT = /\\(u[0-9a-f]{0,3})?$/i
 
-// Where a URL begins in a text, as it stands, percent-encoded or in base64.
-const URL_START = /https?(?::\/\/|%3A%2F%2F)|aHR0c(?:HM6Ly|DovL)/gi
+// Where a URL begins in a text, its scheme in any case: as it stands, percent-encoded or in base64.
+const URL_START = /https?(?::\/\/|%3A%2F%2F)|[as][hf]r[0u][cu](?:[hf]m6ly|dovl)/gi
 
 
 type CleanConfig = {

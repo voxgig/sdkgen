@@ -167,7 +167,7 @@ public static partial class SdkUtility
             ?? new Dictionary<string, object?>();
         foreach (var id in NamedOptions)
         {
-            if (NameMap(OptionRead(opts, id)) is { } held)
+            if (SentForm(NameMap(OptionRead(opts, id))) is { } held)
             {
                 OptionPlace(opts, OptionPath(id), held);
             }
@@ -415,7 +415,7 @@ public static partial class SdkUtility
                 OptionPlace(opts, OptionPath("base"), named.TryGetValue("url", out var url) ? url : null);
             }
             variables = Overlay(StructUtils.Clone(named.GetValueOrDefault("variables") ??
-                new Dictionary<string, object?>()), NameMap(OptionRead(options, "server.variable")));
+                new Dictionary<string, object?>()), SentForm(NameMap(OptionRead(options, "server.variable"))));
             OptionPlace(opts, OptionPath("server.variable"), variables);
         }
 
@@ -553,11 +553,25 @@ public static partial class SdkUtility
         CleanAddOptions(cleanctx, opts);
 
         // Last, once the options are final: each is read here, once, by its path.
+        var server = new Dictionary<string, object?>
+        {
+            ["base"] = OptionRead(options, "base") is string callerBase && "" != callerBase,
+            ["variable"] = StructUtils.Clone(OwnVariables(options)),
+        };
         ctx.Optable = SdkOption.MakeOptionTable(opts, featureorder, testmode,
             null == set || authoff ? null : StructUtils.Clone(set),
-            SdkOption.AllowSet(OptionRead(opts, "allow.method")), SdkOption.AllowSet(OptionRead(opts, "allow.op")));
+            SdkOption.AllowSet(OptionRead(opts, "allow.method")), SdkOption.AllowSet(OptionRead(opts, "allow.op")),
+            server);
 
         return opts;
+    }
+
+    // The caller's own variables, else the option's own default; never the base URL's.
+    private static object? OwnVariables(Dictionary<string, object?> options)
+    {
+        var own = OptionRead(options, "server.variable");
+        var entry = SdkOption.OPTION["server.variable"];
+        return null == own && null != entry && entry.Active ? entry.Default : own;
     }
 
     // The over values on base, which it changes: maps merge at every depth, and

@@ -38,7 +38,7 @@ import scala.collection.mutable.ListBuffer
 
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.feature._
-import SCALAPACKAGE.utility.{Json, OptionUtility}
+import SCALAPACKAGE.utility.{Fetcher, Json, OptionUtility}
 
 object SecretsTestMain {
 
@@ -353,41 +353,27 @@ object SecretsTestMain {
 
   // ---- driving real entity operations --------------------------------------
   //
-  // Entity names are unknown to a TEMPLATE, so the accessors are found by
-  // SHAPE: a one-argument method taking a Map and returning an SdkEntity is
-  // what MainEntity emits for every entity. Each op's own outcome is
-  // irrelevant (no seeded data, a scripted response); an op the API does not
-  // define fails before it reaches the transport, which is why several may
-  // need driving.
+  // The calls are read off the SDK's config, because no project's entity
+  // names are known to a TEMPLATE. Each op's own outcome is irrelevant (no
+  // seeded data, a scripted response); an op may fail before it reaches the
+  // transport, which is why several may need driving.
 
-  private def entities(client: ProjectNameSDK): List[SdkEntity] = {
-    val out = ListBuffer.empty[SdkEntity]
-    for (m <- client.getClass.getMethods) {
-      if (1 == m.getParameterCount &&
-        classOf[JMap[_, _]].isAssignableFrom(m.getParameterTypes()(0)) &&
-        classOf[SdkEntity].isAssignableFrom(m.getReturnType)) {
-        try m.invoke(client, Array[Object](null)*) match {
-          case e: SdkEntity => out += e
-          case _ =>
-        }
-        catch { case _: Throwable => }
-      }
-    }
-    out.toList
-  }
+  // Raised by a case that calls an operation where this SDK declares none.
+  private final class Skipped(reason: String) extends RuntimeException(reason)
 
   // Drive entity ops until `stop` reports the state the case is waiting for.
   // Returns the last error thrown by an op, which is where a fail-closed
   // refusal surfaces on the entity path.
   private def driveUntil(client: ProjectNameSDK, stop: () => Boolean): (Boolean, String) = {
+    val calls = SdkTestSupport.calls(client)
+    if (calls.isEmpty) throw new Skipped(SdkTestSupport.UNCALLED)
     var lasterr = ""
     var done = false
     // A plain while, not a for-comprehension: a `return` out of a
     // for-comprehension is a NON-LOCAL return, which scala 3 has deprecated.
-    val ops = entities(client).flatMap(ent => List(() => ent.list(null, null), () => ent.load(jmap("id" -> "x"), null)))
     var index = 0
-    while (!done && index < ops.length) {
-      try ops(index)()
+    while (!done && index < calls.length) {
+      try calls(index)()
       catch { case err: Throwable => lasterr = errtext(err) }
       if (stop()) done = true
       index += 1
@@ -1025,6 +1011,38 @@ object SecretsTestMain {
     }
     check("exchange.result", java.lang.Boolean.TRUE == res.get("ok"),
       "the caller sees the successful retry, got " + res)
+  }
+
+  // A bare request to another origin carries nothing the feature resolves or
+  // refreshes, and a refusal from there refreshes nothing.
+  private def testExchangeRefusalElsewhere(): Unit = {
+    val w = new Wire()
+    w.apistatus = List(403, 200, 403)
+
+    val client = secretsClient(w, "allow" -> jmap("op" -> jlist("direct")),
+      "feature" -> exchangeOpts("statuses" -> jlist(Integer.valueOf(401), Integer.valueOf(403))))
+    client.direct(jmap("path" -> "/thing"))
+
+    eqi("exchange.elsewhere.own", 2, w.token().length)
+    if (2 <= w.api().length) credentialIs("exchange.elsewhere.retry", w.authof(w.api()(1)), "ACCESS02")
+
+    val ctx = client.getUtility().makeContext(jmap("opname" -> "load"), client.getRootCtx())
+    val res = Fetcher.bareRequest(ctx, "http://elsewhere.test/denied",
+      jmap("headers" -> jmap("Range" -> "bytes=0-9")))
+    eqs("exchange.elsewhere.status", "403",
+      res match { case m: JMap[_, _] => String.valueOf(m.get("status")); case _ => String.valueOf(res) })
+    eqi("exchange.elsewhere.refreshed", 2, w.token().length)
+    eqi("exchange.elsewhere.sent", 3, w.api().length)
+    if (3 <= w.api().length) {
+      val bare = w.api()(2)
+      check("exchange.elsewhere.bare", !w.hasauth(bare), "a credential went to another origin: " + w.report())
+      eqs("exchange.elsewhere.stated", "bytes=0-9", String.valueOf(bare.get("values")),
+        "another origin was sent more than was stated")
+      for (secret <- List("REFRESH01", "ACCESS01", "ACCESS02")) {
+        check("exchange.elsewhere.url", !String.valueOf(bare.get("url")).contains(secret),
+          secret + " went to another origin")
+      }
+    }
   }
 
   private def testExchangeRetryPaired(): Unit = {
@@ -2609,6 +2627,7 @@ object SecretsTestMain {
       "exchangeTestMode" -> testExchangeTestMode,
       "resolvedKeyPaired" -> testResolvedKeyPaired,
       "exchangeRetryPaired" -> testExchangeRetryPaired,
+      "exchangeRefusalElsewhere" -> testExchangeRefusalElsewhere,
       "exchangeRePlacedAsPrepareAuth" -> testExchangeRePlacedAsPrepareAuth,
       "clientCredentialsGrant" -> testClientCredentialsGrant,
       "refusalReadsBare" -> testRefusalReadsBare,
@@ -2634,7 +2653,10 @@ object SecretsTestMain {
 
     for ((name, body) <- cases if !keyless || "authOff" == name) {
       try body()
-      catch { case err: Throwable => fail(name, "threw " + errtext(err)) }
+      catch {
+        case skip: Skipped => println("SKIP secrets." + name + ": " + skip.getMessage)
+        case err: Throwable => fail(name, "threw " + errtext(err))
+      }
     }
     // As ts prints them, once the set cases ran, whether or not each skipped.
     if (declared && !keyless) setsSummary()

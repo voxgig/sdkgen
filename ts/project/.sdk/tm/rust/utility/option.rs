@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use crate::core::context::Context;
-use crate::core::helpers::{call_vfn, getp, ja, setp};
+use crate::core::helpers::{call_vfn, getp, ja, jo, setp};
 use crate::core::schema::OPTION;
 use crate::utility::jsonparse::json_parse;
 use crate::utility::voxgigstruct as vs;
@@ -79,6 +79,7 @@ pub struct DerivedEntries {
     pub set: OptionEntry,
     pub allowmethod: OptionEntry,
     pub allowop: OptionEntry,
+    pub server: OptionEntry,
 }
 
 pub static DERIVED: DerivedEntries = DerivedEntries {
@@ -87,6 +88,8 @@ pub static DERIVED: DerivedEntries = DerivedEntries {
     set: OptionEntry { slot: SIZE + 2, ..OptionEntry::BLANK },
     allowmethod: OptionEntry { slot: SIZE + 3, derive: Some(derive_allowmethod), ..OptionEntry::BLANK },
     allowop: OptionEntry { slot: SIZE + 4, derive: Some(derive_allowop), ..OptionEntry::BLANK },
+    // A base the caller gave wins over a point's servers; its variables fill theirs.
+    server: OptionEntry { slot: SIZE + 5, derive: Some(derive_server), ..OptionEntry::BLANK },
 };
 
 fn derive_allowmethod(options: &Value) -> Value {
@@ -97,6 +100,11 @@ fn derive_allowop(options: &Value) -> Value {
     allow_set(&entry("allow.op").map_or(Value::Noval, |entry| given(options, entry)))
 }
 
+fn derive_server(options: &Value) -> Value {
+    let variable = entry("server.variable").map_or(Value::Noval, |entry| given(options, entry));
+    jo(vec![("base", Value::Bool(true)), ("variable", variable)])
+}
+
 /// The derived values, as make_options gives them to the table.
 pub struct OptionDerived {
     pub featureorder: Vec<String>,
@@ -104,6 +112,7 @@ pub struct OptionDerived {
     pub set: Value,
     pub allowmethod: Value,
     pub allowop: Value,
+    pub server: Value,
 }
 
 pub fn entry(id: &str) -> Option<&'static OptionEntry> {
@@ -275,6 +284,7 @@ pub fn make_option_table(opts: &Value, derived: OptionDerived) -> Vec<Value> {
     table.push(derived.set);
     table.push(derived.allowmethod);
     table.push(derived.allowop);
+    table.push(derived.server);
     table
 }
 

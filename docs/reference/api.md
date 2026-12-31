@@ -959,9 +959,10 @@ The typed-model subsystem (full picture:
   field of a JSON body, so that a call may give any name. `closed` is true for
   a GraphQL operation that takes no argument and has no action, so that a call
   may give none.
-- **`pointSelect(point) → { exist?, $action? }`** — what a call chooses a
-  point by: its `q`, whose `exist` leaves out what
-  [the client sends by itself](model.md#api-model-attributes). A component
+- **`pointSelect(point) → { exist?, unless?, $action? }`** — what a call
+  chooses a point by: its `q`, whose `exist` leaves out what
+  [the client sends by itself](model.md#api-model-attributes), and in `unless`
+  the names with which a call takes another point instead. A component
   that compares points, or reads which names one requires, calls this and
   never reads `q.exist`.
 - **`entityMatchItems(ent) → { name, types }[]`** — what an entity's match

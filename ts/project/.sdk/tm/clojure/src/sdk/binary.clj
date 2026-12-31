@@ -8,7 +8,8 @@
   (:refer-clojure :exclude [bytes])
   (:require [voxgig.struct :as vs]
             [sdk.plain :as plain]
-            [clojure.string :as str]))
+            [clojure.string :as str])
+  (:import [sdk.plain Textless]))
 
 (def RAW-BODY "$body")
 
@@ -23,6 +24,7 @@
 ;; the plugin that built the source; a bytes source holds its `data`. `spent` is the atom a source
 ;; read once sets.
 (deftype BinarySource [kind data name type size replayable open spent]
+  Textless
   Object
   (toString [this] (str "#sdk/binary " (vs/jsonify (describe this) (vs/jm "indent" 0)))))
 
@@ -164,6 +166,20 @@
 ;; The bytes a value carries: its own, or its text's UTF-8.
 (defn to-bytes ^bytes [v]
   (if (bytes? v) v (.getBytes ^String (item-text v) "UTF-8")))
+
+(defn form-fields
+  "The fields of a form or a multipart body, or its files, as the values JSON
+  has. A file may hold a stream, which is its encoder's to refuse or to send.
+  Throws an IllegalArgumentException that names the first value JSON has no
+  form for."
+  [given files]
+  (let [fields (plain/plain given)]
+    (when (vs/ismap fields)
+      (doseq [[name val] fields
+              [at item] (if (vs/islist val) (map-indexed (fn [i item] [[name i] item]) val) [[[name] val]])
+              :when (not (or (bytes? item) (source? item) (and files (stream? item))))]
+        (plain/refuse-formless item at)))
+    fields))
 
 (defn opt [opts k]
   (when (instance? java.util.Map opts)
