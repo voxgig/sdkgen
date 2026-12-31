@@ -2235,6 +2235,26 @@ describe('an upload in parts, for a target that ships its plugin', () => {
     })
   })
 
+  // apidef gives no value to a name that opening the session requires as well.
+  test('what a body requires and nothing gives is the caller\'s, but for its list and its file', () => {
+    const args = (name: string, more: any, given: any = {}) => {
+      const own = entities()
+      const at = 'part' === name ? own.chunk.op.create : own.film.op.create
+      Object.assign(at.points.at(-1), more)
+      Object.assign(own.batch.session[name].fields, given)
+      return session('batch', model(own))[name].args
+    }
+    deepStrictEqual(args('complete', { br: ['parts', 'title', 'batch_id'] }), ['title'])
+    deepStrictEqual(args('complete', { br: ['parts', 'title'] }, { title: 'name' }), undefined)
+    for (const br of [undefined, false, []]) {
+      deepStrictEqual(args('complete', { br }), undefined)
+    }
+    deepStrictEqual(args('part', { br: ['at', 'zone', 'kind'] }), ['zone', 'kind'])
+    deepStrictEqual(args('part', { rb: { kind: 'multipart', media: 'multipart/form-data', fields: [
+      { name: 'data', binary: true, required: true }, { name: 'kind', required: true }, { name: 'note' }] } }),
+    ['zone', 'kind'])
+  })
+
   test('a number stays one but for an argument or a field that the model types as text', () => {
     const typed = (t: any, name = 'id') => {
       const own = entities()

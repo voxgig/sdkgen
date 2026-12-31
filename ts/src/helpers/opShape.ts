@@ -741,11 +741,11 @@ function sessionOwner(entity: any, entities: any, { entity: name }: any): any {
 
 
 // Its own key never goes to another entity, where the name means that one's.
-function sessionOp(entity: any, owner: any, { op, action, fields: values }: any, points: any[]): SessionOp {
+function sessionOp(entity: any, owner: any, { op, action, fields: values, list }: any, points: any[]): SessionOp {
   const fields = ownEntries(values)
   const own = owner === entity ? [] : [entity.id?.name ?? 'id']
-  const args = [...new Set<string>(points.flatMap(pointArgs).map((arg) => arg.n))]
-    .filter((name) => null != name && null == fields[name] && !own.includes(name))
+  const args = [...new Set<string>([...points.flatMap(pointArgs).map((arg) => arg.n), ...points.flatMap(bodyOwes)])]
+    .filter((name) => null != name && list !== name && null == fields[name] && !own.includes(name))
   const text = Object.keys(fields).filter((name) => COUNTED.test(fields[name]) &&
     'STRING' === canonScalarKey(inputType(owner, op, points, name)))
   return {
@@ -756,6 +756,12 @@ function sessionOp(entity: any, owner: any, { op, action, fields: values }: any,
     ...(0 === Object.keys(fields).length ? {} : { fields }),
     ...(0 === text.length ? {} : { text }),
   }
+}
+
+
+function bodyOwes(pt: any): string[] {
+  const files = (pt.rb?.fields || []).filter((part: any) => true === part.binary).map((part: any) => part.name)
+  return (bodyRequires(pt) ?? []).filter((name) => !files.includes(name))
 }
 
 

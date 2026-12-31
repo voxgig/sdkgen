@@ -597,11 +597,11 @@ function sessionOwner(entity, entities, { entity: name }) {
         Object.values(entities ?? {}).find((one) => name === one?.name);
 }
 // Its own key never goes to another entity, where the name means that one's.
-function sessionOp(entity, owner, { op, action, fields: values }, points) {
+function sessionOp(entity, owner, { op, action, fields: values, list }, points) {
     const fields = ownEntries(values);
     const own = owner === entity ? [] : [entity.id?.name ?? 'id'];
-    const args = [...new Set(points.flatMap(pointArgs).map((arg) => arg.n))]
-        .filter((name) => null != name && null == fields[name] && !own.includes(name));
+    const args = [...new Set([...points.flatMap(pointArgs).map((arg) => arg.n), ...points.flatMap(bodyOwes)])]
+        .filter((name) => null != name && list !== name && null == fields[name] && !own.includes(name));
     const text = Object.keys(fields).filter((name) => COUNTED.test(fields[name]) &&
         'STRING' === (0, canonType_1.canonScalarKey)(inputType(owner, op, points, name)));
     return {
@@ -612,6 +612,10 @@ function sessionOp(entity, owner, { op, action, fields: values }, points) {
         ...(0 === Object.keys(fields).length ? {} : { fields }),
         ...(0 === text.length ? {} : { text }),
     };
+}
+function bodyOwes(pt) {
+    const files = (pt.rb?.fields || []).filter((part) => true === part.binary).map((part) => part.name);
+    return (bodyRequires(pt) ?? []).filter((name) => !files.includes(name));
 }
 // The values in braces that are sent as a number where nothing stands around them.
 const COUNTED = /^\{(?:number|offset|size)\}$/;
