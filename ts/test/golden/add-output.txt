@@ -695,7 +695,7 @@ tm/elixir/lib/utility/struct/voxgig_struct.ex 47ac9ffd6939
 tm/elixir/src/feature/README.md 7a6d4b091ddd
 tm/elixir/src/feature/base/.gitkeep e3b0c44298fc
 tm/elixir/src/feature/test/.gitkeep e3b0c44298fc
-tm/elixir/test/codec_test.exs a6dfa54b00a8
+tm/elixir/test/codec_test.exs eb8f76ceafe7
 tm/elixir/test/concurrency_test.exs 43bfbdc2afb0
 tm/elixir/test/construction_test.exs 6a2f93eef8f5
 tm/elixir/test/feature_test.exs f38a79d4d34a
@@ -709,7 +709,7 @@ tm/elixir/test/stream_test.exs ae76cd01945f
 tm/elixir/test/struct_corpus_test.exs 5ea52e33f7f4
 tm/elixir/test/support/feature_harness.ex 8ea73509fee0
 tm/elixir/test/support/file_content.ex b9361a359837
-tm/elixir/test/support/omni.ex 58c8044a121f
+tm/elixir/test/support/omni.ex 15476836cde5
 tm/elixir/test/test_helper.exs b086ec47f0c6
 tm/elixir/test/vendor/omni/json.ex 46d659af4b41
 tm/elixir/test/vendor/omni/runner.ex 1e98279d9d72
@@ -1736,7 +1736,7 @@ tm/php/feature/TestFeature.php d3f79bdb96f0
 tm/php/src/feature/README.md 74fc01b8a34f
 tm/php/src/feature/base/.gitkeep e3b0c44298fc
 tm/php/src/feature/test/.gitkeep e3b0c44298fc
-tm/php/test/CodecTest.php 5917b5d7e4e9
+tm/php/test/CodecTest.php fd3d0eea9dea
 tm/php/test/ConstructionTest.php 17f485a7cf7e
 tm/php/test/FeatureCorpusTest.php eb8983072418
 tm/php/test/FeatureTest.php 8efff4931aa1
@@ -1747,7 +1747,7 @@ tm/php/test/OmniSmokeTest.php cad939a73897
 tm/php/test/OriginTest.php 0ce438f1e9e6
 tm/php/test/PipelineTest.php 15a1df92838e
 tm/php/test/PrimaryUtilityTest.php 9300ad9aeab7
-tm/php/test/Runner.php c1872fb31f85
+tm/php/test/Runner.php ec4701c3065d
 tm/php/test/StructUtilityTest.php cc1147675c82
 tm/php/test/TransferTest.php b7b6b7b42ce7
 tm/php/test/sdk-test-control.json 0ef7278caec2

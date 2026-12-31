@@ -431,21 +431,21 @@ class CodecTest extends TestCase
                         continue;
                     }
                     if (in_array($rb['kind'] ?? null, ['form', 'multipart'], true) && $writes) {
-                        $out["{$label} sends a {$rb['kind']} body"] = ['send', $accessor, $opname, $point];
+                        $out[ProjectNameTestRunner::rowName($out, "{$label} sends a {$rb['kind']} body")] = ['send', $accessor, $opname, $point];
                     }
                     if ('raw' === ($rb['kind'] ?? null) && $writes) {
                         $binary = true === ($rb['binary'] ?? null);
                         $slot = $binary && self::isSlot($probe->$accessor(), $opname, $point);
                         // Beside no slot, an upload session's append is its driver's.
                         if ($slot || !$binary || !method_exists($probe->$accessor(), 'send')) {
-                            $out["{$label} sends a raw " . ($binary ? 'binary' : 'text') . ' body'] =
+                            $out[ProjectNameTestRunner::rowName($out, "{$label} sends a raw " . ($binary ? 'binary' : 'text') . ' body')] =
                                 [$slot ? 'raw' : 'plain', $accessor, $opname, $point];
                         }
-                        $out["{$label} refuses a bare stream past limit.buffer, read no further"] =
+                        $out[ProjectNameTestRunner::rowName($out, "{$label} refuses a bare stream past limit.buffer, read no further")] =
                             ['bare', $accessor, $opname, $point];
                     }
                     if ('raw' === ($rs['kind'] ?? null) && 'load' === $opname) {
-                        $out["{$label} reads a raw " . (true === ($rs['binary'] ?? null) ? 'binary' : 'text') . ' body'] =
+                        $out[ProjectNameTestRunner::rowName($out, "{$label} reads a raw " . (true === ($rs['binary'] ?? null) ? 'binary' : 'text') . ' body')] =
                             ['read', $accessor, $opname, $point];
                     }
                 }
@@ -484,7 +484,7 @@ class CodecTest extends TestCase
                 $rb = $point['body'] ?? [];
                 $slot = (string)($point['select']['$action'] ?? '');
                 if ('raw' === ($rb['kind'] ?? null) && true === ($rb['binary'] ?? null) && isset($reads[$slot])) {
-                    $out["{$ename}.{$opname}: slot \"{$slot}\" round-trips offline, outside the record"] =
+                    $out[ProjectNameTestRunner::rowName($out, "{$ename}.{$opname}: slot \"{$slot}\" round-trips offline, outside the record")] =
                         ['offline', $accessor, $ename, ['slot' => $slot, 'point' => $point,
                             'read' => $reads[$slot]]];
                 }
@@ -492,7 +492,7 @@ class CodecTest extends TestCase
                 // test mode the operation answers its record, and no bytes are kept.
                 if ('raw' === ($rb['kind'] ?? null) && true === ($rb['binary'] ?? null) &&
                     !isset(self::slots($probe->$accessor())[$slot]) && !method_exists($probe->$accessor(), 'send')) {
-                    $out["{$ename}.{$opname}: a plain raw binary body answers a record offline"] =
+                    $out[ProjectNameTestRunner::rowName($out, "{$ename}.{$opname}: a plain raw binary body answers a record offline")] =
                         ['record', $accessor, $ename, ['op' => $opname, 'point' => $point]];
                 }
                 if ('multipart' !== ($rb['kind'] ?? null) || 'create' !== $opname) {
@@ -500,7 +500,7 @@ class CodecTest extends TestCase
                 }
                 foreach ($rb['fields'] ?? [] as $field) {
                     if (true === ($field['binary'] ?? null) && isset($reads[$field['name']])) {
-                        $out["{$ename}.create: multipart field \"{$field['name']}\" fills its slot offline"] =
+                        $out[ProjectNameTestRunner::rowName($out, "{$ename}.create: multipart field \"{$field['name']}\" fills its slot offline")] =
                             ['parts', $accessor, $ename, ['field' => $field, 'point' => $point,
                                 'read' => $reads[$field['name']]]];
                     }
