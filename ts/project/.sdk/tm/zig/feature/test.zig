@@ -300,18 +300,18 @@ fn kept_record(ctx: *Context) Value {
 
 // Merges what a call gives into a stored record. A list takes the stored one's
 // place, where struct's merge joins the two item by item.
-fn takeOver(held: Value, given: Value) Value {
-    clearLists(held, given);
-    return h.merge(h.ja(&.{ held, given }));
+fn takeOver(stored: Value, given: Value) Value {
+    clearLists(stored, given);
+    return h.merge(h.ja(&.{ stored, given }));
 }
 
-fn clearLists(held: Value, given: Value) void {
+fn clearLists(stored: Value, given: Value) void {
     var it = given.object.iterator();
     while (it.next()) |e| {
         const val = e.value_ptr.*;
-        const old = h.getp(held, e.key_ptr.*);
+        const old = h.getp(stored, e.key_ptr.*);
         if (val == .array and old == .array) {
-            h.setp(held, e.key_ptr.*, h.olist());
+            h.setp(stored, e.key_ptr.*, h.olist());
         } else if (val == .object and old == .object) {
             clearLists(old, val);
         }
