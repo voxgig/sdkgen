@@ -433,7 +433,7 @@ public partial class BinaryTest
                     Answer(stream, 412, own, null);
                     return;
                 }
-                if ("ietf" == k.Dialect && ("10" != headers.GetValueOrDefault("upload-draft-interop-version") ||
+                if ("ietf" == k.Dialect && ("11" != headers.GetValueOrDefault("upload-draft-interop-version") ||
                     "application/partial-upload" != type))
                 {
                     Answer(stream, 400, new List<(string, string)>(), null);
@@ -483,6 +483,8 @@ public partial class BinaryTest
         public int Reads;
         public readonly List<string> Puts = new();
         public bool Complete;
+        public string? Location;
+        public string Asked = "";
         public Func<Scripted, Said?>? OnRead;
         public Func<Scripted, long, byte[], bool, Said?>? OnAppend;
         private readonly SessionRef _ref;
@@ -522,7 +524,8 @@ public partial class BinaryTest
                 Size = JsonDocument.Parse(0 == body.Length ? "{}" : Encoding.UTF8.GetString(body)).RootElement
                     .GetProperty("size").GetInt64();
                 Complete = "tus" == _ref.Dialect && 0 == Size;
-                return Say(new Said(201, Map(("location", new Uri(url).AbsolutePath + "/s1")),
+                Asked = url;
+                return Say(new Said(201, Map(("location", Location ?? new Uri(url).AbsolutePath + "/s1")),
                     Map(("id", "s1"), ("size", Size), ("offset", 0))));
             }
             if ("GET" == method)
@@ -1065,6 +1068,118 @@ public partial class BinaryTest
             Check(confirmed.Bytes.SequenceEqual(SessionContent(18)), "the stored bytes differ");
         });
 
+        Add("H32: an IETF append answered with Upload-Complete alone took all it was sent", ref_ =>
+        {
+            if ("ietf" != ref_.Dialect)
+            {
+                return;
+            }
+            var s = new Scripted(ref_)
+            {
+                OnAppend = (s, offset, body, last) =>
+                {
+                    if (offset != s.Bytes.Length)
+                    {
+                        return null;
+                    }
+                    s.Bytes = s.Bytes.Concat(body).ToArray();
+                    s.Complete = last;
+                    return new Said(204, s.Done(last));
+                },
+            };
+            var (_, ent) = ScriptedOpen(ref_, s, Chunked(1000));
+            Check(ReferenceEquals(Sess(ent).Send(SessionContent(18)), ent), "not the entity");
+            Check(s.Bytes.SequenceEqual(SessionContent(18)), "the stored bytes differ");
+            Check(5 == s.Patches && 1 == s.Reads, s.Patches + " appends, " + s.Reads + " offset reads");
+        });
+
+        Add("H32: an IETF upload whose target refuses it is over", ref_ =>
+        {
+            if ("ietf" != ref_.Dialect)
+            {
+                return;
+            }
+            foreach (var (status, nth) in new[] { (403, 1), (422, 5) })
+            {
+                var s = new Scripted(ref_)
+                {
+                    OnAppend = (s, _, body, _) =>
+                    {
+                        if (nth != s.Patches)
+                        {
+                            return null;
+                        }
+                        s.Bytes = s.Bytes.Concat(body).ToArray();
+                        s.Complete = true;
+                        return new Said(status, s.Done(true), Map(("message", "refused")));
+                    },
+                };
+                var (sdk, ent) = ScriptedOpen(ref_, s, Chunked(1000));
+                var err = Refused(() => Sess(ent).Send(SessionContent(18)));
+                Check(status == err.Status, status + ": " + err.Status + " " + err.Message);
+                var again = Conflicted(() => Sess(ent).Send(SessionContent(18)), "sent again");
+                Check(again.Message.Contains("ended with HTTP " + status), again.Message);
+                Check(nth == s.Patches && 1 == s.Reads, s.Patches + " appends, " + s.Reads + " offset reads");
+                var token = ThroughJson(Sess(ent).Token());
+                Check(status.ToString() == token["refused"]?.ToString(), Text(token));
+                var resumed = Refused(() => Sess(SessionEntity(sdk, ref_)).Resume(token));
+                Check("binary_resume_invalid" == resumed.Code, resumed.Code);
+            }
+        });
+
+        Add("H32: an IETF upload that is complete before its last byte is refused", ref_ =>
+        {
+            if ("ietf" != ref_.Dialect)
+            {
+                return;
+            }
+            void Early(int patches, Scripted s)
+            {
+                var (_, ent) = ScriptedOpen(ref_, s, Chunked(1000));
+                var err = Conflicted(() => Sess(ent).Send(SessionContent(18)), "complete early");
+                Check(err.Message.Contains("before its last byte"), err.Message);
+                Check(patches == s.Patches && 1 == s.Reads, s.Patches + " appends, " + s.Reads + " offset reads");
+            }
+            foreach (var stated in new[] { Map(("upload-offset", "1000")), Map() })
+            {
+                Early(1, new Scripted(ref_) { OnAppend = (s, _, _, _) => new Said(204, Merge(stated, s.Done(true))) });
+            }
+            Early(0, new Scripted(ref_)
+            {
+                OnRead = s => new Said(200, Merge(Map(("upload-offset", "1000")), s.Done(true)),
+                    Map(("id", "s1"), ("size", s.Size), ("offset", 1000))),
+            });
+        });
+
+        Add("H32: a parameter on a header of the IETF dialect changes nothing", ref_ =>
+        {
+            if ("ietf" != ref_.Dialect)
+            {
+                return;
+            }
+            Dictionary<string, object?> Stated(Scripted s) => Map(("upload-offset", s.Bytes.Length + ";a=1"),
+                ("upload-length", s.Size + ";a"), ("upload-complete", (s.Complete ? "?1" : "?0") + ";a=\"b;c\""),
+                ("upload-limit", "max-size=9000;a, max-append-size=2000;a=\"b\""));
+            var s = new Scripted(ref_)
+            {
+                OnRead = s => new Said(200, Stated(s), Map(("id", "s1"), ("offset", s.Bytes.Length))),
+                OnAppend = (s, offset, body, last) =>
+                {
+                    if (offset != s.Bytes.Length)
+                    {
+                        return null;
+                    }
+                    s.Bytes = s.Bytes.Concat(body).ToArray();
+                    s.Complete = last;
+                    return new Said(204, Stated(s));
+                },
+            };
+            var (_, ent) = ScriptedOpen(ref_, s);
+            Check(ReferenceEquals(Sess(ent).Send(SessionContent(18)), ent), "not the entity");
+            Check(s.Bytes.SequenceEqual(SessionContent(18)), "the stored bytes differ");
+            Check(3 == s.Patches && 1 == s.Reads, s.Patches + " appends, " + s.Reads + " offset reads");
+        });
+
         Add("H33: a server that rewinds after every success fails within attempts", ref_ =>
         {
             var s = new Scripted(ref_)
@@ -1270,6 +1385,14 @@ public partial class BinaryTest
             {
                 Check(url.Equals(Sess(ent.Resume(Token(("url", url)))).Token()["url"]), url);
             }
+        });
+
+        Add("H39: a session whose Location is a query alone keeps the path of its create", ref_ =>
+        {
+            var s = new Scripted(ref_) { Location = "?upload_id=s1" };
+            var (_, ent) = ScriptedOpen(ref_, s);
+            var url = Sess(ent).Token()["url"] as string ?? "";
+            Check(url == s.Asked.Split('?')[0] + s.Location, url + ", asked at " + s.Asked);
         });
 
         Add("H39: Resume() makes the token's URL and record a secret of the client", ref_ =>

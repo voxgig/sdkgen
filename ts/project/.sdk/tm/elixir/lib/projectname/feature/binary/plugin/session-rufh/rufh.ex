@@ -1,14 +1,14 @@
 # ProjectName SDK binary feature, session-rufh plugin: "Resumable Uploads for
-# HTTP", pinned to draft-ietf-httpbis-resumable-upload-15 (interop version
-# 10). Appends carry Upload-Offset and Upload-Complete, the last one true, and
+# HTTP", pinned to draft-ietf-httpbis-resumable-upload-16 (interop version
+# 11). Appends carry Upload-Offset and Upload-Complete, the last one true, and
 # a server's Upload-Limit max-append-size bounds each.
 
 defmodule ProjectName.Feature.Binary.Plugin.SessionRufh do
   alias ProjectName.Transfer
 
-  @revision "draft-ietf-httpbis-resumable-upload-15"
+  @revision "draft-ietf-httpbis-resumable-upload-16"
 
-  @interop "10"
+  @interop "11"
 
   @append_type "application/partial-upload"
 
@@ -29,14 +29,17 @@ defmodule ProjectName.Feature.Binary.Plugin.SessionRufh do
     }
   end
 
-  # Digits only: nil where absent, :unfit where it does not fit a safe integer.
-  def offset_of(headers), do: Transfer.header_integer(headers, "upload-offset")
+  # A value without the parameters a structured field may carry.
+  defp bare_item(text), do: text |> String.split(";", parts: 2) |> hd() |> String.trim()
 
-  def size_of(headers), do: Transfer.header_integer(headers, "upload-length")
+  # Digits only: nil where absent, :unfit where it does not fit a safe integer.
+  def offset_of(headers), do: Transfer.integer_text(bare_item(Transfer.header(headers, "upload-offset")))
+
+  def size_of(headers), do: Transfer.integer_text(bare_item(Transfer.header(headers, "upload-length")))
 
   # Upload-Complete is a structured boolean; anything else says nothing.
   def complete_of(headers) do
-    case String.trim(Transfer.header(headers, "upload-complete")) do
+    case bare_item(Transfer.header(headers, "upload-complete")) do
       "?1" -> true
       "?0" -> false
       _ -> nil
@@ -50,7 +53,7 @@ defmodule ProjectName.Feature.Binary.Plugin.SessionRufh do
     |> Transfer.header("upload-limit")
     |> String.split(",")
     |> Enum.find_value(fn item ->
-      case Regex.run(~r/^\s*max-append-size\s*=\s*(\d+)\s*$/, item) do
+      case Regex.run(~r/^\s*max-append-size\s*=\s*(\d+)\s*$/, bare_item(item)) do
         [_, digits] ->
           n = String.to_integer(digits)
           if n > 0 and n <= Transfer.safe(), do: n

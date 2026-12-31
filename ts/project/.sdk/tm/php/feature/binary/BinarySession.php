@@ -190,6 +190,9 @@ class ProjectNameBinarySessions
         if (null !== ($state['sha256'] ?? null) && self::whole($state['offset'] ?? null)) {
             $token['sha256'] = $state['sha256'];
         }
+        if (null !== ($state['refused'] ?? null)) {
+            $token['refused'] = $state['refused'];
+        }
         self::capability(self::root($entity), $token);
         return $token;
     }
@@ -223,6 +226,9 @@ class ProjectNameBinarySessions
         $sha = $token['sha256'] ?? null;
         if (null !== $sha && !(is_string($sha) && 1 === preg_match(self::DIGEST, $sha))) {
             throw $invalid('holds a digest that is not a SHA-256 value');
+        }
+        if (null !== ($token['refused'] ?? null)) {
+            throw $invalid('is of an upload that was refused: open a new one');
         }
         $url = $token['url'] ?? null;
         if (null !== $url) {
@@ -286,6 +292,9 @@ class ProjectNameBinarySessions
     private function run(ProjectNameContext $ctx, object $entity, array $def, array $dialect, \ArrayObject $state,
         object $cursor, ?array $opts, ?array $ctrl): object
     {
+        if (null !== ($state['refused'] ?? null)) {
+            throw self::conflict($ctx, "ended with HTTP {$state['refused']} and takes no more bytes: open a new one");
+        }
         $options = $this->feature->options()['session'] ?? null;
         $options = is_array($options) ? $options : [];
         $attempts = ProjectNameTransfer::numericOption($options['attempts'] ?? null, self::ATTEMPTS, 1);
@@ -346,7 +355,7 @@ class ProjectNameBinarySessions
         $sent = $offset;
         $failures = 0;
         $rewinds = 0;
-        $complete = $offset === $size && (!$signals || true === $first['complete']);
+        $complete = false;
 
         // An offset the server states: whole, within what was sent and the
         // size; one behind what it acknowledged is a rewind, which no later
@@ -368,6 +377,13 @@ class ProjectNameBinarySessions
             $acked = max($acked, $told);
             return $told;
         };
+        // The server's word completes an upload at its last byte, and refuses one before it.
+        $judge = function (?bool $said) use ($ctx, $size, $signals, &$offset, &$complete): void {
+            if (true === $said && $offset < $size) {
+                throw self::conflict($ctx, 'marked the upload complete before its last byte');
+            }
+            $complete = $offset === $size && (!$signals || true === $said);
+        };
         $settle = function (int $at) use ($ctx, $state, $cursor, &$offset): void {
             $offset = $at;
             $state['offset'] = $at;
@@ -377,20 +393,21 @@ class ProjectNameBinarySessions
                 $cursor->prefix = null;
             }
         };
-        $reread = function () use ($ctx, $entity, $def, $dialect, $ctrl, $size, $signals, $stated, $settle,
-            &$offset, &$complete): void {
+        $reread = function () use ($ctx, $entity, $def, $dialect, $ctrl, $stated, $settle, $judge): void {
             $read = $this->offsetRead($ctx, $entity, $def, $dialect, $ctrl);
             $settle($stated($read['offset']));
-            $complete = $offset === $size && (!$signals || true === $read['complete']);
+            $judge($read['complete']);
         };
+        $judge($first['complete']);
 
         while (!$complete) {
             $length = min($chunk, $size - $offset);
             $end = $offset + $length;
             $final = $end === $size;
             $sent = max($sent, $end);
+            $transfer = $this->transfer($dialect, 'append', ($dialect['appendHeaders'])($offset, $length, $final));
             try {
-                $answer = $this->append($entity, $def, $dialect, $cursor, $offset, $length, $size, $ctrl);
+                $this->append($entity, $def, $transfer, $cursor, $offset, $length, $ctrl);
             } catch (\Exception $err) {
                 // An engine \Error is a defect, never a failed append: it is not retried.
                 $code = $err instanceof ProjectNameError ? $err->sdk_code : null;
@@ -398,6 +415,12 @@ class ProjectNameBinarySessions
                     throw $err;
                 }
                 $status = $err instanceof ProjectNameError ? $err->status : -1;
+                // The upload is whole, and what it was for refused it: no append changes that.
+                if (400 <= $status && $signals &&
+                    true === ($dialect['completeOf'])($transfer['session']['answer'] ?? [])) {
+                    $state['refused'] = $status;
+                    throw $err;
+                }
                 if (404 === $status || 410 === $status) {
                     throw self::gone($ctx, $status);
                 }
@@ -414,8 +437,13 @@ class ProjectNameBinarySessions
                 continue;
             }
 
+            $answer = $transfer['session']['answer'] ?? [];
             $moved = ($dialect['offsetOf'])($answer);
             $confirms = $signals ? ($dialect['completeOf'])($answer) : null;
+            // An answer that says only whether the upload is complete took the whole append.
+            if (null === $moved && !$final && null !== $confirms) {
+                $moved = $end;
+            }
             if (null === $moved) {
                 if (!($signals && $final)) {
                     throw self::conflict($ctx, 'answered an append without the offset it reached');
@@ -431,6 +459,9 @@ class ProjectNameBinarySessions
             }
             $was = $offset;
             $settle($stated($moved));
+            if (true === $confirms) {
+                $judge(true);
+            }
             if ($final && $offset === $size) {
                 if (self::completes($signals, $confirms)) {
                     $complete = true;
@@ -555,15 +586,12 @@ class ProjectNameBinarySessions
         ];
     }
 
-    private function append(object $entity, array $def, array $dialect, object $cursor, int $offset, int $length,
-        int $size, ?array $ctrl): array
+    private function append(object $entity, array $def, \ArrayObject $transfer, object $cursor, int $offset,
+        int $length, ?array $ctrl): void
     {
         $body = $cursor->slice($offset, $length);
-        $transfer = $this->transfer($dialect, 'append',
-            ($dialect['appendHeaders'])($offset, $length, $offset + $length === $size));
         $transfer['total'] = $length;
         $entity->{$def['append']}([ProjectNameMedia::RAW_BODY => $body], self::callCtrl($ctrl, $transfer));
-        return $transfer['session']['answer'] ?? [];
     }
 
     // A running SHA-256 of a source's bytes from its start: `base` holds the

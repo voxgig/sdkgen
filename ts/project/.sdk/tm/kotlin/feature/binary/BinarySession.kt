@@ -19,6 +19,7 @@ import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.feature.BinaryFeature
 import KOTLINPACKAGE.utility.Transfer
 import KOTLINPACKAGE.utility.apiOrigin
+import KOTLINPACKAGE.utility.resolveLocation
 import KOTLINPACKAGE.utility.serverUrl
 import KOTLINPACKAGE.utility.struct.Struct
 
@@ -48,6 +49,7 @@ internal class SessionState {
   var offset: Long? = null
   var sha256: String? = null
   var resumed = false
+  var refused: Int? = null
 }
 
 private class SessionDef(val dialect: String, val append: String, val offset: String)
@@ -329,7 +331,7 @@ internal class BinarySessions(
       if (from.scheme == null || from.host == null) return
       state.origin = originOf(from)
       val location = KOTLINPACKAGE.core.Response.headerValue(result.headers, "location").trim()
-      if (location.isNotEmpty()) state.location = from.resolve(location).toString()
+      if (location.isNotEmpty()) state.location = resolveLocation(from, location).toString()
     } catch (e: Exception) {
       // A Location that is not a URL names no session.
     }
@@ -349,6 +351,7 @@ internal class BinarySessions(
     (state.size ?: wholeOf(record["size"]))?.let { token["size"] = it }
     state.location?.let { token["url"] = it }
     if (state.sha256 != null && state.offset != null) token["sha256"] = state.sha256
+    state.refused?.let { token["refused"] = it }
     capability(ctx, token)
     return token
   }
@@ -371,6 +374,7 @@ internal class BinarySessions(
       if (it !is String || !DIGEST.matches(it)) throw invalid("holds a digest that is not a SHA-256 value")
       it
     }
+    if (tok["refused"] != null) throw invalid("is of an upload that was refused: open a new one")
     var url: URI? = null
     tok["url"]?.let { text ->
       url = try {
@@ -441,6 +445,9 @@ internal class BinarySessions(
 
   private fun loop(entity: SdkEntity, ctx: Context, def: SessionDef, dialect: BinaryFeature.Dialect,
     state: SessionState, cursor: SourceCursor, opts: Map<String, Any?>?, ctrl: Map<String, Any?>?) {
+    if (state.refused != null) {
+      throw conflict(ctx, "ended with HTTP ${state.refused} and takes no more bytes: open a new one")
+    }
     val options = this.options()["session"] as? Map<String, Any?> ?: mapOf()
     val attempts = atLeastOne(options["attempts"], ATTEMPTS)
     var chunk = atLeastOne(opts?.get("chunk"), atLeastOne(options["chunk"], CHUNK))
@@ -493,7 +500,7 @@ internal class BinarySessions(
     var sent = offset
     var failures = 0L
     var rewinds = 0L
-    var complete = offset == size && (!dialect.signals || true == first.complete)
+    var complete = false
 
     // An offset the server states: whole, within what was sent and the size;
     // one behind what it acknowledged is a rewind, which no later success
@@ -513,6 +520,13 @@ internal class BinarySessions(
       acked = maxOf(acked, told)
       told
     }
+    // The server's word completes an upload at its last byte, and refuses one before it.
+    val judge = { said: Boolean? ->
+      if (true == said && offset < size) {
+        throw conflict(ctx, "marked the upload complete before its last byte")
+      }
+      complete = offset == size && (!dialect.signals || true == said)
+    }
     val settle = { at: Long ->
       offset = at
       state.offset = at
@@ -523,19 +537,26 @@ internal class BinarySessions(
     val reread = {
       val read = offsetRead(entity, ctx, def, dialect, ctrl)
       settle(stated(read.offset))
-      complete = offset == size && (!dialect.signals || true == read.complete)
+      judge(read.complete)
     }
+    judge(first.complete)
 
     while (!complete) {
       val length = minOf(chunk, size - offset)
       val end = offset + length
       val final = end == size
       sent = maxOf(sent, end)
-      val answer = try {
-        append(entity, def, dialect, cursor, offset, length, size, ctrl)
+      val transfer = this.transfer(dialect, "append", dialect.appendHeaders(offset, length, final))
+      try {
+        append(entity, def, transfer, cursor, offset, length, ctrl)
       } catch (err: RuntimeException) {
         if ("request_aborted" == codeOf(err) || cancelled(ctrl)) throw err
         val status = statusOf(err)
+        // The upload is whole, and what it was for refused it: no append changes that.
+        if (400 <= status && dialect.signals && true == dialect.completeOf(answerOf(transfer))) {
+          state.refused = status
+          throw err
+        }
         if (404 == status || 410 == status) throw gone(ctx, status)
         if (!cursor.replayable) {
           cursor.failed = true
@@ -549,8 +570,11 @@ internal class BinarySessions(
         continue
       }
 
+      val answer = answerOf(transfer)
       var moved = dialect.offsetOf(answer)
       val confirms = if (dialect.signals) dialect.completeOf(answer) else null
+      // An answer that says only whether the upload is complete took the whole append.
+      if (moved < 0 && Transfer.UNFIT != moved && !final && null != confirms) moved = end
       if (moved < 0 && Transfer.UNFIT != moved) {
         if (!(dialect.signals && final)) {
           throw conflict(ctx, "answered an append without the offset it reached")
@@ -564,6 +588,7 @@ internal class BinarySessions(
       }
       val was = offset
       settle(stated(moved))
+      if (true == confirms) judge(true)
       if (final && offset == size) {
         if (lastConfirms(dialect, confirms)) {
           complete = true
@@ -660,15 +685,11 @@ internal class BinarySessions(
     return Read(offset, size, dialect.limitOf(answer), dialect.completeOf(answer))
   }
 
-  private fun append(entity: SdkEntity, def: SessionDef, dialect: BinaryFeature.Dialect,
-    cursor: SourceCursor, offset: Long, length: Long, size: Long, ctrl: Map<String, Any?>?):
-    Map<String, String> {
-    val transfer = this.transfer(dialect, "append",
-      dialect.appendHeaders(offset, length, offset + length == size))
+  private fun append(entity: SdkEntity, def: SessionDef, transfer: MutableMap<String, Any?>,
+    cursor: SourceCursor, offset: Long, length: Long, ctrl: Map<String, Any?>?) {
     transfer["total"] = length
     run(entity, def.append, linkedMapOf("\$body" to cursor.slice(offset, length)),
       control(ctrl, transfer))
-    return answerOf(transfer)
   }
 }
 

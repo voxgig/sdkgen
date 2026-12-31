@@ -245,8 +245,9 @@ pub const SessionWire = struct {
 
 // The token of an upload session: plain data, and a capability. `url` is the
 // create's absolute Location, `sha256` the digest of the bytes the server has
-// acknowledged (both "" when there is none). A copy handed to a caller is
-// freed with `deinit` on its allocator.
+// acknowledged (both "" when there is none), `refused` the status its target
+// refused the upload with. A copy handed to a caller is freed with `deinit` on
+// its allocator.
 pub const SessionToken = struct {
     entity: []const u8 = "",
     dialect: []const u8 = "",
@@ -255,9 +256,10 @@ pub const SessionToken = struct {
     size: ?u64 = null,
     url: []const u8 = "",
     sha256: []const u8 = "",
+    refused: ?i64 = null,
 
     pub fn clone(self: SessionToken, a: std.mem.Allocator) std.mem.Allocator.Error!SessionToken {
-        var out: SessionToken = .{ .offset = self.offset, .size = self.size };
+        var out: SessionToken = .{ .offset = self.offset, .size = self.size, .refused = self.refused };
         errdefer out.deinit(a);
         const pairs = try a.alloc(MatchPair, self.match.len);
         for (pairs) |*p| p.* = .{ .key = "", .value = "" };
@@ -323,6 +325,10 @@ pub const SessionToken = struct {
             try s.objectField("sha256");
             try s.write(self.sha256);
         }
+        if (self.refused) |status| {
+            try s.objectField("refused");
+            try s.write(status);
+        }
         try s.endObject();
     }
 
@@ -387,6 +393,11 @@ pub const SessionToken = struct {
             .size = size,
             .url = text_of(v.object, "url") orelse return invalid("holds a session URL that is not http or https"),
             .sha256 = text_of(v.object, "sha256") orelse return invalid("holds a digest that is not a SHA-256 value"),
+            .refused = if (v.object.get("refused")) |r| switch (r) {
+                .null => null,
+                .integer => |status| status,
+                else => return invalid("is of an upload that was refused: open a new one"),
+            } else null,
         };
         return .{ .ok = view.clone(a) catch return invalid("is not an upload session's") };
     }

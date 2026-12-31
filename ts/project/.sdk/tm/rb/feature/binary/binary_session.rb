@@ -298,6 +298,7 @@ class ProjectNameBinarySessions
     token["size"] = size unless size.nil?
     token["url"] = state["location"] unless state["location"].nil?
     token["sha256"] = state["sha256"] if !state["sha256"].nil? && S.whole?(state["offset"])
+    token["refused"] = state["refused"] unless state["refused"].nil?
     capability(root(entity), token)
     token
   end
@@ -322,6 +323,7 @@ class ProjectNameBinarySessions
     if !sha.nil? && !(sha.is_a?(String) && sha.match?(S::DIGEST))
       raise invalid.call("holds a digest that is not a SHA-256 value")
     end
+    raise invalid.call("is of an upload that was refused: open a new one") unless token["refused"].nil?
     url = nil
     unless token["url"].nil?
       url = begin
@@ -389,6 +391,9 @@ class ProjectNameBinarySessions
   end
 
   def run(ctx, entity, sdef, dialect, state, cursor, opts, ctrl)
+    unless state["refused"].nil?
+      raise S.conflict(ctx, "ended with HTTP #{state['refused']} and takes no more bytes: open a new one")
+    end
     options = @feature.options["session"].is_a?(Hash) ? @feature.options["session"] : {}
     attempts = ProjectNameUtilities.numeric_option(options["attempts"], S::ATTEMPTS, 1)
     chunk = ProjectNameUtilities.numeric_option(S.opt(opts, "chunk"),
@@ -444,7 +449,7 @@ class ProjectNameBinarySessions
     sent = offset
     failures = 0
     rewinds = 0
-    complete = offset == size && (!signals || first["complete"] == true)
+    complete = false
 
     # An offset the server states: whole, within what was sent and the size;
     # one behind what it acknowledged is a rewind, which no later success
@@ -464,6 +469,13 @@ class ProjectNameBinarySessions
       acked = [acked, told].max
       told
     end
+    # The server's word completes an upload at its last byte, and refuses one before it.
+    judge = lambda do |said|
+      if said == true && offset < size
+        raise S.conflict(ctx, "marked the upload complete before its last byte")
+      end
+      complete = offset == size && (!signals || said == true)
+    end
     settle = lambda do |at|
       offset = at
       state["offset"] = at
@@ -474,26 +486,33 @@ class ProjectNameBinarySessions
     reread = lambda do
       read = offset_read(ctx, entity, sdef, dialect, ctrl)
       settle.call(stated.call(read["offset"]))
-      complete = offset == size && (!signals || read["complete"] == true)
+      judge.call(read["complete"])
     end
+    judge.call(first["complete"])
 
     until complete
       length = [chunk, size - offset].min
       finish = offset + length
       final = finish == size
       sent = [sent, finish].max
-      answer = nil
+      transfer = transfer(dialect, "append", dialect["append_headers"].call(offset, length, final))
       failed = nil
       begin
-        answer = append(entity, sdef, dialect, cursor, offset, length, size, ctrl)
+        append(entity, sdef, transfer, cursor, offset, length, ctrl)
       rescue StandardError => e
         failed = e
       end
+      answer = transfer["session"]["answer"] || {}
 
       unless failed.nil?
         code = failed.respond_to?(:code) ? failed.code : nil
         raise failed if code == "request_aborted" || ProjectNameControl.cancelled?(signal)
         status = failed.respond_to?(:status) ? failed.status.to_i : -1
+        # The upload is whole, and what it was for refused it: no append changes that.
+        if 400 <= status && signals && dialect["complete_of"].call(answer) == true
+          state["refused"] = status
+          raise failed
+        end
         raise S.gone(ctx, status) if [404, 410].include?(status)
         unless cursor.replayable
           cursor.failed = true
@@ -509,6 +528,8 @@ class ProjectNameBinarySessions
 
       moved = dialect["offset_of"].call(answer)
       confirms = signals ? dialect["complete_of"].call(answer) : nil
+      # An answer that says only whether the upload is complete took the whole append.
+      moved = finish if moved.nil? && !final && !confirms.nil?
       if moved.nil?
         raise S.conflict(ctx, "answered an append without the offset it reached") unless signals && final
         if confirms != true
@@ -520,6 +541,7 @@ class ProjectNameBinarySessions
       end
       was = offset
       settle.call(stated.call(moved))
+      judge.call(true) if confirms == true
       if final && offset == size
         if !signals || confirms != false
           complete = true
@@ -613,11 +635,9 @@ class ProjectNameBinarySessions
     }
   end
 
-  def append(entity, sdef, dialect, cursor, offset, length, size, ctrl)
+  def append(entity, sdef, transfer, cursor, offset, length, ctrl)
     body = cursor.slice(offset, length)
-    transfer = transfer(dialect, "append", dialect["append_headers"].call(offset, length, offset + length == size))
     transfer["total"] = length
     entity.public_send(sdef["append"], { ProjectNameUtilities::RAW_BODY => body }, call_ctrl(ctrl, transfer))
-    transfer["session"]["answer"] || {}
   end
 end

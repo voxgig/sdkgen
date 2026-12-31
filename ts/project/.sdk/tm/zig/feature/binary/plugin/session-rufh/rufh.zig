@@ -1,5 +1,5 @@
-// "Resumable Uploads for HTTP", pinned to draft-ietf-httpbis-resumable-upload-15
-// (interop version 10): appends carry Upload-Offset and Upload-Complete, the
+// "Resumable Uploads for HTTP", pinned to draft-ietf-httpbis-resumable-upload-16
+// (interop version 11): appends carry Upload-Offset and Upload-Complete, the
 // last one true, and a server's Upload-Limit max-append-size bounds each.
 
 const std = @import("std");
@@ -9,9 +9,9 @@ const feature = @import("../../../binary.zig");
 
 const Value = h.Value;
 
-const REVISION = "draft-ietf-httpbis-resumable-upload-15";
+const REVISION = "draft-ietf-httpbis-resumable-upload-16";
 
-const INTEROP_VERSION = "10";
+const INTEROP_VERSION = "11";
 
 const APPEND_TYPE = "application/partial-upload";
 
@@ -28,18 +28,28 @@ fn appendHeaders(offset: u64, _: u64, last: bool) []const [2][]const u8 {
     return out;
 }
 
+// A value without the parameters a structured field may carry.
+fn bareItem(text: []const u8) []const u8 {
+    return std.mem.trim(u8, text[0 .. std.mem.indexOfScalar(u8, text, ';') orelse text.len], " \t");
+}
+
 // Digits only; unfit when the value does not fit.
+fn integerOf(headers: Value, name: []const u8) transfer.HeaderInt {
+    const bare = h.vstr(bareItem(transfer.header(headers, name)));
+    return transfer.headerInteger(h.jo(&.{.{ name, bare }}), name);
+}
+
 fn offsetOf(headers: Value) transfer.HeaderInt {
-    return transfer.headerInteger(headers, "upload-offset");
+    return integerOf(headers, "upload-offset");
 }
 
 fn sizeOf(headers: Value) transfer.HeaderInt {
-    return transfer.headerInteger(headers, "upload-length");
+    return integerOf(headers, "upload-length");
 }
 
 // Upload-Complete is a structured boolean; anything else says nothing.
 fn completeOf(headers: Value) ?bool {
-    const text = std.mem.trim(u8, transfer.header(headers, "upload-complete"), " \t");
+    const text = bareItem(transfer.header(headers, "upload-complete"));
     if (std.mem.eql(u8, text, "?1")) return true;
     if (std.mem.eql(u8, text, "?0")) return false;
     return null;
@@ -51,7 +61,7 @@ fn limitOf(headers: Value) ?u64 {
     while (items.next()) |item| {
         const eq = std.mem.indexOfScalar(u8, item, '=') orelse continue;
         if (!std.mem.eql(u8, std.mem.trim(u8, item[0..eq], " \t"), "max-append-size")) continue;
-        const text = std.mem.trim(u8, item[eq + 1 ..], " \t");
+        const text = bareItem(item[eq + 1 ..]);
         if (0 == text.len) continue;
         for (text) |c| {
             if (!std.ascii.isDigit(c)) break;

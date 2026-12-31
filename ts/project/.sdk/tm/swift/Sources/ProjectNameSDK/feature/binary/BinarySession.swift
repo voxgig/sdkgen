@@ -157,6 +157,9 @@ extension BinaryFeature {
       if let digest = state.entries["sha256"]?.asString, SessionRun.whole(state.entries["offset"]) != nil {
         token.entries["sha256"] = .string(digest)
       }
+      if let refused = state.entries["refused"] {
+        token.entries["refused"] = refused
+      }
       capability(token)
       return token
     }
@@ -203,6 +206,9 @@ extension BinaryFeature {
           throw invalid("holds a digest that is not a SHA-256 value")
         }
         digest = text
+      }
+      if let refused = token.entries["refused"], !isNil(refused) {
+        throw invalid("is of an upload that was refused: open a new one")
       }
       var url: String? = nil
       if let given = token.entries["url"], !isNil(given) {
@@ -296,6 +302,9 @@ extension BinaryFeature {
     private func run(_ dialect: BinaryPlugin.Dialect, _ state: VMap, _ cursor: Cursor, _ opts: VMap?,
       _ ctrl: VMap?) throws
     {
+      if let refused = SessionRun.whole(state.entries["refused"]) {
+        throw conflict("ended with HTTP \(refused) and takes no more bytes: open a new one")
+      }
       let options = feature.option("session")
       let attempts = numericOption(gp(options, "attempts"), SessionRun.attemptsDefault, 1)
       var chunk = numericOption(gp(opts, "chunk"),
@@ -351,7 +360,7 @@ extension BinaryFeature {
       var sent = offset
       var failures: Int64 = 0
       var rewinds: Int64 = 0
-      var complete = offset == size && (!signals || first.complete == true)
+      var complete = false
 
       // An offset the server states: within what was sent and the size; one
       // behind what it acknowledged is a rewind, which no later success forgives.
@@ -369,6 +378,13 @@ extension BinaryFeature {
         acked = Swift.max(acked, told)
         return told
       }
+      // The server's word completes an upload at its last byte, and refuses one before it.
+      func judge(_ said: Bool?) throws {
+        if said == true && offset < size {
+          throw conflict("marked the upload complete before its last byte")
+        }
+        complete = offset == size && (!signals || said == true)
+      }
       func settle(_ at: Int64) throws {
         offset = at
         state.entries["offset"] = .int(at)
@@ -382,23 +398,30 @@ extension BinaryFeature {
       func reread() throws {
         let read = try offsetRead(dialect, ctrl)
         try settle(try stated(read.offset))
-        complete = offset == size && (!signals || read.complete == true)
+        try judge(read.complete)
       }
+      try judge(first.complete)
 
       sending: while !complete {
         let length = Swift.min(chunk, size - offset)
         let end = offset + length
         let final = end == size
         sent = Swift.max(sent, end)
-        let answer: VMap
+        let transfer = feature.sessionTransfer(dialect.dialect, "append",
+          dialect.appendHeaders(offset, length, final))
         do {
-          answer = try append(dialect, cursor, offset, length, size, ctrl)
+          try append(transfer, cursor, offset, length, ctrl)
         } catch {
           let err = error as? ProjectNameError
           if err?.code == "request_aborted" || SessionRun.cancelled(ctrl) {
             throw error
           }
           let status = err?.status ?? -1
+          // The upload is whole, and what it was for refused it: no append changes that.
+          if 400 <= status && dialect.completeOf?(answerOf(transfer)) == true {
+            state.entries["refused"] = .int(Int64(status))
+            throw error
+          }
           if 404 == status || 410 == status {
             throw gone(status)
           }
@@ -418,6 +441,7 @@ extension BinaryFeature {
           continue
         }
 
+        let answer = answerOf(transfer)
         let confirms = dialect.completeOf?(answer)
         var moved = size
         switch dialect.offsetOf(answer) {
@@ -426,6 +450,11 @@ extension BinaryFeature {
         case .value(let n):
           moved = n
         case .undeclared:
+          // An answer that says only whether the upload is complete took the whole append.
+          if !final && confirms != nil {
+            moved = end
+            break
+          }
           if !(signals && final) {
             throw conflict("answered an append without the offset it reached")
           }
@@ -439,6 +468,9 @@ extension BinaryFeature {
         }
         let was = offset
         try settle(try stated(moved))
+        if confirms == true {
+          try judge(confirms)
+        }
         if final && offset == size {
           if SessionRun.completes(signals, confirms) {
             complete = true
@@ -517,6 +549,10 @@ extension BinaryFeature {
       }
     }
 
+    private func answerOf(_ transfer: VMap) -> VMap {
+      return gpath(transfer, "session", "answer").asMap ?? VMap()
+    }
+
     private func offsetRead(_ dialect: BinaryPlugin.Dialect, _ ctrl: VMap?) throws -> Read {
       let transfer = feature.sessionTransfer(dialect.dialect, "offset", dialect.offsetHeaders())
       do {
@@ -524,7 +560,7 @@ extension BinaryFeature {
       } catch let err as ProjectNameError where 404 == err.status || 410 == err.status {
         throw gone(err.status)
       }
-      let answer = gpath(transfer, "session", "answer").asMap ?? VMap()
+      let answer = answerOf(transfer)
       let record = entity.data(nil).asMap ?? VMap()
       var told: Int64? = nil
       var said: Int64? = nil
@@ -551,15 +587,12 @@ extension BinaryFeature {
         complete: dialect.completeOf?(answer))
     }
 
-    private func append(_ dialect: BinaryPlugin.Dialect, _ cursor: Cursor, _ offset: Int64, _ length: Int64,
-      _ size: Int64, _ ctrl: VMap?) throws -> VMap
+    private func append(_ transfer: VMap, _ cursor: Cursor, _ offset: Int64, _ length: Int64,
+      _ ctrl: VMap?) throws
     {
       let body = SliceSource(cursor, offset, length)
-      let transfer = feature.sessionTransfer(dialect.dialect, "append",
-        dialect.appendHeaders(offset, length, offset + length == size))
       transfer.entries["total"] = .int(length)
       try operate(appendOp, vm((rawBodyKey, .nat(body))), control(ctrl, transfer))
-      return gpath(transfer, "session", "answer").asMap ?? VMap()
     }
 
     // A running SHA-256 of a source's bytes from its start: `base` holds the

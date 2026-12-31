@@ -475,6 +475,7 @@ BinarySessionToken* binary_session_token_copy(const BinarySessionToken* t) {
   out->size = t->size;
   out->url = dup_or_null(t->url);
   out->sha256 = dup_or_null(t->sha256);
+  out->refused = t->refused;
   return out;
 }
 
@@ -504,6 +505,10 @@ char* binary_session_token_json(const BinarySessionToken* t) {
   }
   if (NULL != t->url) field_str(&out, "url", t->url);
   if (NULL != t->sha256) field_str(&out, "sha256", t->sha256);
+  if (0 != t->refused) {
+    snprintf(num, sizeof(num), ",\"refused\":%d", t->refused);
+    text_str(&out, num);
+  }
   text_add(&out, "}", 1);
   return out.data;
 }
@@ -542,6 +547,10 @@ static BinarySessionToken* session_token(voxgig_value* v) {
   t->size = sized ? voxgig_as_int(size) : -1;
   t->url = token_string(v, "url", &ok);
   t->sha256 = token_string(v, "sha256", &ok);
+  voxgig_value* refused = getp(v, "refused");
+  if (!v_is_noval(refused) && !v_is_null(refused)) {
+    t->refused = voxgig_is_int(refused) && 0 != voxgig_as_int(refused) ? (int)voxgig_as_int(refused) : -1;
+  }
   if (!ok || NULL == t->entity || NULL == t->dialect || NULL == t->match) {
     binary_session_token_free(t);
     return NULL;

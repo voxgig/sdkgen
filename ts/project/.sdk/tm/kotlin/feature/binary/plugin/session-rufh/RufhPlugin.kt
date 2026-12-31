@@ -3,16 +3,23 @@ package KOTLINPACKAGE.feature.binary.plugin.session_rufh
 import KOTLINPACKAGE.feature.BinaryFeature
 import KOTLINPACKAGE.utility.Transfer
 
-// "Resumable Uploads for HTTP", pinned to draft-ietf-httpbis-resumable-upload-15
-// (interop version 10): appends carry Upload-Offset and Upload-Complete, the
+// "Resumable Uploads for HTTP", pinned to draft-ietf-httpbis-resumable-upload-16
+// (interop version 11): appends carry Upload-Offset and Upload-Complete, the
 // last one true, and a server's Upload-Limit max-append-size bounds each.
-private const val REVISION = "draft-ietf-httpbis-resumable-upload-15"
+private const val REVISION = "draft-ietf-httpbis-resumable-upload-16"
 
-private const val INTEROP_VERSION = "10"
+private const val INTEROP_VERSION = "11"
 
 private const val APPEND_TYPE = "application/partial-upload"
 
-private val MAX_APPEND = Regex("^\\s*max-append-size\\s*=\\s*(\\d+)\\s*$")
+private val MAX_APPEND = Regex("^\\s*max-append-size\\s*=\\s*(\\d+)\\s*(?:;.*)?$")
+
+// A header's value without the parameters a structured field may carry.
+private fun bareItem(headers: Map<String, String>, name: String): String =
+  (headers[name] ?: "").substringBefore(';').trim()
+
+private fun integerOf(headers: Map<String, String>, name: String): Long =
+  Transfer.headerInteger(mapOf(name to bareItem(headers, name)), name)
 
 /** The binary feature's session-rufh plugin: upload sessions in the IETF draft. */
 class RufhPlugin : BinaryFeature.Dialect {
@@ -35,10 +42,10 @@ class RufhPlugin : BinaryFeature.Dialect {
 
   // Digits only.
   override fun offsetOf(headers: Map<String, String>): Long =
-    Transfer.headerInteger(headers, "upload-offset")
+    integerOf(headers, "upload-offset")
 
   override fun sizeOf(headers: Map<String, String>): Long =
-    Transfer.headerInteger(headers, "upload-length")
+    integerOf(headers, "upload-length")
 
   // Upload-Limit is a structured dictionary; only max-append-size bounds an append.
   override fun limitOf(headers: Map<String, String>): Long? {
@@ -52,7 +59,7 @@ class RufhPlugin : BinaryFeature.Dialect {
 
   // Upload-Complete is a structured boolean; anything else says nothing.
   override fun completeOf(headers: Map<String, String>): Boolean? =
-    when ((headers["upload-complete"] ?: "").trim()) {
+    when (bareItem(headers, "upload-complete")) {
       "?1" -> true
       "?0" -> false
       else -> null

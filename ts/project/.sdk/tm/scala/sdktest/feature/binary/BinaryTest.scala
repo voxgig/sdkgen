@@ -3484,7 +3484,7 @@ object SdkBinaryTestMain {
         sanswer(out, 412, own, null)
         return
       }
-      if ("ietf" == k.dialect && ("10" != headers.getOrElse("upload-draft-interop-version", "") ||
+      if ("ietf" == k.dialect && ("11" != headers.getOrElse("upload-draft-interop-version", "") ||
           "application/partial-upload" != mtype)) {
         sanswer(out, 400, Nil, null)
         return
@@ -3576,6 +3576,8 @@ object SdkBinaryTestMain {
     var reads = 0
     val puts = new ArrayList[String]()
     var complete = false
+    var location: String = null
+    var asked = ""
 
     def tus: Boolean = "tus" == ref.dialect
 
@@ -3602,7 +3604,8 @@ object SdkBinaryTestMain {
         size = Helpers.toMapAny(SCALAPACKAGE.utility.Json.parse(new String(body, StandardCharsets.UTF_8)))
           .get("size").asInstanceOf[Number].longValue
         complete = tus && 0 == size
-        say(Said(201, Seq("location" -> (URI.create(url).getPath + "/s1")),
+        asked = url
+        say(Said(201, Seq("location" -> (if (location != null) location else URI.create(url).getPath + "/s1")),
           "{\"id\":\"s1\",\"size\":" + size + ",\"offset\":0}"))
       }
       else if ("GET" == method) {
@@ -3956,6 +3959,87 @@ object SdkBinaryTestMain {
       }
     }
 
+    add("H32: an IETF append answered with Upload-Complete alone took all it was sent") { ref =>
+      if ("ietf" == ref.dialect) {
+        val s = new Scripted(ref, onAppend = (t, offset, body, last) =>
+          if (offset != t.bytes.length) null
+          else {
+            t.bytes = t.bytes ++ body
+            t.complete = last
+            Said(204, t.done(last), null)
+          })
+        val (_, ent) = scriptedOpen(ref, s, sessionOpts("chunk" -> I(1000)))
+        check(send(ent, sessionContent(18)) eq ent, "send did not resolve to the entity")
+        same("held", sessionContent(18), s.bytes)
+        same("patches", I(5), I(s.patches))
+        same("reads", I(1), I(s.reads))
+      }
+    }
+
+    add("H32: an IETF upload whose target refuses it is over") { ref =>
+      if ("ietf" == ref.dialect) {
+        for ((status, nth) <- Seq((403, 1), (422, 5))) {
+          val s = new Scripted(ref, onAppend = (t, _, body, _) =>
+            if (nth != t.patches) null
+            else {
+              t.bytes = t.bytes ++ body
+              t.complete = true
+              Said(status, t.done(true), "{\"message\":\"refused\"}")
+            })
+          val (sdk, ent) = scriptedOpen(ref, s, sessionOpts("chunk" -> I(1000)))
+          same("status", I(status), I(refused(send(ent, sessionContent(18))).status))
+          val again = conflicted(send(ent, sessionContent(18)), "sent again")
+          check(again.getMessage.contains("ended with HTTP " + status), again.getMessage)
+          same("patches", I(nth), I(s.patches))
+          same("reads", I(1), I(s.reads))
+          val token = Helpers.toMapAny(SCALAPACKAGE.utility.Json.parse(SCALAPACKAGE.utility.struct.Struct.jsonify(stoken(ent))))
+          same("refused", I(status), I(num(token.get("refused")).toInt))
+          same("resumed", "binary_resume_invalid", refused(sresume(entity(sdk, ref.entity), token)).code)
+        }
+      }
+    }
+
+    add("H32: an IETF upload that is complete before its last byte is refused") { ref =>
+      if ("ietf" == ref.dialect) {
+        def early(patches: Int, s: Scripted): Unit = {
+          val (_, ent) = scriptedOpen(ref, s, sessionOpts("chunk" -> I(1000)))
+          val err = conflicted(send(ent, sessionContent(18)), "complete early")
+          check(err.getMessage.contains("before its last byte"), err.getMessage)
+          same("patches", I(patches), I(s.patches))
+          same("reads", I(1), I(s.reads))
+        }
+        for (stated <- Seq(Seq("upload-offset" -> "1000"), Nil)) {
+          early(1, new Scripted(ref, onAppend = (t, _, _, _) => Said(204, t.done(true) ++ stated, null)))
+        }
+        early(0, new Scripted(ref, onRead = t => Said(200, t.done(true) :+ ("upload-offset" -> "1000"),
+          "{\"id\":\"s1\",\"size\":" + t.size + ",\"offset\":1000}")))
+      }
+    }
+
+    add("H32: a parameter on a header of the IETF dialect changes nothing") { ref =>
+      if ("ietf" == ref.dialect) {
+        def stated(t: Scripted): Seq[(String, String)] = Seq(
+          "upload-offset" -> (String.valueOf(t.bytes.length) + ";a=1"),
+          "upload-length" -> (String.valueOf(t.size) + ";a"),
+          "upload-complete" -> ((if (t.complete) "?1" else "?0") + ";a=\"b;c\""),
+          "upload-limit" -> "max-size=9000;a, max-append-size=2000;a=\"b\"")
+        val s = new Scripted(ref,
+          onRead = t => Said(200, stated(t), "{\"id\":\"s1\",\"offset\":" + t.bytes.length + "}"),
+          onAppend = (t, offset, body, last) =>
+            if (offset != t.bytes.length) null
+            else {
+              t.bytes = t.bytes ++ body
+              t.complete = last
+              Said(204, stated(t), null)
+            })
+        val (_, ent) = scriptedOpen(ref, s)
+        check(send(ent, sessionContent(18)) eq ent, "send did not resolve to the entity")
+        same("held", sessionContent(18), s.bytes)
+        same("patches", I(3), I(s.patches))
+        same("reads", I(1), I(s.reads))
+      }
+    }
+
     add("H33: a server that rewinds after every success fails within attempts") { ref =>
       val s = new Scripted(ref, onAppend = (t, offset, body, _) =>
         if (50 < t.patches) null
@@ -4089,6 +4173,13 @@ object SdkBinaryTestMain {
       for (url <- Seq("http://api.test/upload/s1", "https://cdn.test/upload/s1")) {
         same("taken", url, stoken(sresume(ent, tokenOf(ref, "url" -> url))).get("url"))
       }
+    }
+
+    add("H39: a session whose Location is a query alone keeps the path of its create") { ref =>
+      val s = new Scripted(ref)
+      s.location = "?upload_id=s1"
+      val (_, ent) = scriptedOpen(ref, s)
+      same("url", s.asked.takeWhile(_ != '?') + s.location, stoken(ent).get("url"))
     }
 
     add("H39: resume() makes the token's URL and record a secret of the client") { ref =>

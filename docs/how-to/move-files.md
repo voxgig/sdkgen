@@ -413,6 +413,10 @@ bytes or a string is sent again from any offset. A stream is read once, so
 an append that fails after its bytes left ends the call with
 `binary_source_spent`.
 
+An API can refuse a file once it has all of it, such as one of a type that it
+does not take. In an IETF session, `send()` then fails with the API's own
+status, and the session takes no more bytes. Open a new one with `create`.
+
 To carry on in another run of the program, keep the session's token and
 resume from it:
 
@@ -602,8 +606,8 @@ Branch on `err.code`, never on the message:
 | `binary_digest_required` | `digest.required` is set and the server offered no digest. |
 | `binary_too_large` | Past `limit.buffer` in memory, or past `size.max` with no declared length. |
 | `binary_exists` | `save()` onto an existing file without `overwrite`, or `saveInto()` under a name the server gave. |
-| `binary_resume_invalid` | A resume token that is malformed, for another entity, record, dialect or origin, or a partial file or source that is not the file it names. |
-| `binary_session_conflict` | An upload session stated an offset past the size or past what was sent, left out the offset it reached, did not confirm completion, moved back more often than `session.attempts` allows, or limits appends below 1024 bytes. `err.status` is `409`. |
+| `binary_resume_invalid` | A resume token that is malformed, for another entity, record, dialect or origin, or of an upload that was refused, or a partial file or source that is not the file it names. |
+| `binary_session_conflict` | An upload session stated an offset past the size or past what was sent, left out the offset it reached, did not confirm completion, marked the upload complete before its last byte, moved back more often than `session.attempts` allows, or limits appends below 1024 bytes. `err.status` is `409`. |
 | `binary_session_expired` | The upload session answered `404` or `410`. |
 | `binary_path_refused` | A link, directory or special file at the destination, or no usable name for `saveInto()`. |
 | `binary_redirect_refused` | A redirect the transfer may not follow. |

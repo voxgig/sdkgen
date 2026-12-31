@@ -1,32 +1,44 @@
 -- ProjectName SDK binary feature: session-rufh plugin
 --
--- "Resumable Uploads for HTTP", pinned to draft-ietf-httpbis-resumable-upload-15
--- (interop version 10): appends carry Upload-Offset and Upload-Complete, the
+-- "Resumable Uploads for HTTP", pinned to draft-ietf-httpbis-resumable-upload-16
+-- (interop version 11): appends carry Upload-Offset and Upload-Complete, the
 -- last one true, and a server's Upload-Limit max-append-size bounds each.
 
 local media = require("utility.media")
 
-local REVISION = "draft-ietf-httpbis-resumable-upload-15"
+local REVISION = "draft-ietf-httpbis-resumable-upload-16"
 
-local INTEROP_VERSION = "10"
+local INTEROP_VERSION = "11"
 
 local APPEND_TYPE = "application/partial-upload"
 
 
+-- A header's value without the parameters a structured field may carry.
+local function bare_item(headers, name)
+  local item = string.match(media.header_value(headers, name), "^[^;]*")
+  return string.match(item, "^%s*(.-)%s*$")
+end
+
+
 -- Digits only; nil and true when the value does not fit a safe integer.
+local function integer_of(headers, name)
+  return media.header_integer({ [name] = bare_item(headers, name) }, name)
+end
+
+
 local function offset_of(headers)
-  return media.header_integer(headers, "upload-offset")
+  return integer_of(headers, "upload-offset")
 end
 
 
 local function size_of(headers)
-  return media.header_integer(headers, "upload-length")
+  return integer_of(headers, "upload-length")
 end
 
 
 -- Upload-Complete is a structured boolean; anything else says nothing.
 local function complete_of(headers)
-  local text = string.match(media.header_value(headers, "upload-complete"), "^%s*(.-)%s*$")
+  local text = bare_item(headers, "upload-complete")
   if text == "?1" then
     return true
   end
@@ -40,7 +52,7 @@ end
 -- Upload-Limit is a structured dictionary; only max-append-size bounds an append.
 local function limit_of(headers)
   for item in string.gmatch(media.header_value(headers, "upload-limit"), "[^,]+") do
-    local digits = string.match(item, "^%s*max%-append%-size%s*=%s*(%d+)%s*$")
+    local digits = string.match(string.match(item, "^[^;]*"), "^%s*max%-append%-size%s*=%s*(%d+)%s*$")
     if digits ~= nil and media.safe_digits(digits) then
       local n = math.tointeger(tonumber(digits))
       if 0 < n then

@@ -583,7 +583,8 @@ let session_token_value (t : session_token) : value =
        ("offset", vint_of t.sk_offset)]
       @ (match t.sk_size with Some n -> [("size", vint_of n)] | None -> [])
       @ (match t.sk_url with Some u -> [("url", Str u)] | None -> [])
-      @ (match t.sk_sha256 with Some d -> [("sha256", Str d)] | None -> []))
+      @ (match t.sk_sha256 with Some d -> [("sha256", Str d)] | None -> [])
+      @ (match t.sk_refused with Some s -> [("refused", vint_of s)] | None -> []))
 
 let session_token_json (t : session_token) : string =
   jsonify ~flags:(jo [("indent", Num 0.)]) (session_token_value t)
@@ -608,7 +609,10 @@ let session_token_of_value (v : value) : session_token =
     sk_url = optional "url" (function
         | Str s -> s | _ -> raise (session_invalid "holds a session URL that is not http or https"));
     sk_sha256 = optional "sha256" (function
-        | Str s -> s | _ -> raise (session_invalid "holds a digest that is not a SHA-256 value")) }
+        | Str s -> s | _ -> raise (session_invalid "holds a digest that is not a SHA-256 value"));
+    sk_refused = optional "refused" (function
+        | Num n when Float.is_integer n -> int_of_float n
+        | _ -> raise (session_invalid "is of an upload that was refused: open a new one")) }
 
 let session_token_of_json (text : string) : session_token =
   match Sdk_json.json_read text with

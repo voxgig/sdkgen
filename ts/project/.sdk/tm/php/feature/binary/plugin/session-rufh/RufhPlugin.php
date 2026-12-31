@@ -3,8 +3,8 @@ declare(strict_types=1);
 
 // ProjectName SDK binary feature: session-rufh plugin
 //
-// "Resumable Uploads for HTTP", pinned to draft-ietf-httpbis-resumable-upload-15
-// (interop version 10): appends carry Upload-Offset and Upload-Complete, the
+// "Resumable Uploads for HTTP", pinned to draft-ietf-httpbis-resumable-upload-16
+// (interop version 11): appends carry Upload-Offset and Upload-Complete, the
 // last one true, and a server's Upload-Limit max-append-size bounds each.
 
 require_once __DIR__ . '/../../../../utility/Media.php';
@@ -13,14 +13,25 @@ require_once __DIR__ . '/../../../../utility/Transfer.php';
 // Each offset or size: digits only, null when absent, UNFIT past a safe integer.
 class ProjectNameBinarySessionRufhPlugin
 {
-    private const REVISION = 'draft-ietf-httpbis-resumable-upload-15';
-    private const INTEROP_VERSION = '10';
+    private const REVISION = 'draft-ietf-httpbis-resumable-upload-16';
+    private const INTEROP_VERSION = '11';
     private const APPEND_TYPE = 'application/partial-upload';
+
+    // A header's value without the parameters a structured field may carry.
+    private static function bareItem(mixed $headers, string $name): string
+    {
+        return trim(explode(';', ProjectNameMedia::headerValue($headers, $name))[0]);
+    }
+
+    private static function integerOf(mixed $headers, string $name): ?int
+    {
+        return ProjectNameTransfer::headerInteger([$name => self::bareItem($headers, $name)], $name);
+    }
 
     // Upload-Complete is a structured boolean; anything else says nothing.
     public static function completeOf(mixed $headers): ?bool
     {
-        $text = trim(ProjectNameMedia::headerValue($headers, 'upload-complete'));
+        $text = self::bareItem($headers, 'upload-complete');
         return '?1' === $text ? true : ('?0' === $text ? false : null);
     }
 
@@ -28,7 +39,8 @@ class ProjectNameBinarySessionRufhPlugin
     public static function limitOf(mixed $headers): ?int
     {
         foreach (explode(',', ProjectNameMedia::headerValue($headers, 'upload-limit')) as $item) {
-            if (1 === preg_match('/^\s*max-append-size\s*=\s*(\d+)\s*$/D', $item, $m) && strlen(ltrim($m[1], '0')) < 17) {
+            if (1 === preg_match('/^\s*max-append-size\s*=\s*(\d+)\s*(?:;.*)?$/D', $item, $m) &&
+                strlen(ltrim($m[1], '0')) < 17) {
                 $n = (int)$m[1];
                 if (0 < $n && $n <= ProjectNameTransfer::MAX_SAFE) {
                     return $n;
@@ -51,8 +63,8 @@ class ProjectNameBinarySessionRufhPlugin
                 'upload-complete' => $last ? '?1' : '?0',
                 'content-type' => self::APPEND_TYPE,
             ],
-            'offsetOf' => fn (mixed $headers): ?int => ProjectNameTransfer::headerInteger($headers, 'upload-offset'),
-            'sizeOf' => fn (mixed $headers): ?int => ProjectNameTransfer::headerInteger($headers, 'upload-length'),
+            'offsetOf' => fn (mixed $headers): ?int => self::integerOf($headers, 'upload-offset'),
+            'sizeOf' => fn (mixed $headers): ?int => self::integerOf($headers, 'upload-length'),
             'limitOf' => fn (mixed $headers): ?int => self::limitOf($headers),
             'completeOf' => fn (mixed $headers): ?bool => self::completeOf($headers),
         ];

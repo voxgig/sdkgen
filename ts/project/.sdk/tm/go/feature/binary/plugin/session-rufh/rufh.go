@@ -1,5 +1,5 @@
 // Package sessionrufh is the binary feature's session-rufh plugin, pinned to
-// draft-ietf-httpbis-resumable-upload-15, interop version 10. It imports
+// draft-ietf-httpbis-resumable-upload-16, interop version 11. It imports
 // nothing of the SDK, since the generated config imports it.
 package sessionrufh
 
@@ -9,9 +9,9 @@ import (
 	"strings"
 )
 
-const revision = "draft-ietf-httpbis-resumable-upload-15"
+const revision = "draft-ietf-httpbis-resumable-upload-16"
 
-const interopVersion = "10"
+const interopVersion = "11"
 
 const appendType = "application/partial-upload"
 
@@ -19,7 +19,7 @@ const maxSafeInteger = 1<<53 - 1
 
 var digitsOnly = regexp.MustCompile(`^\d+$`)
 
-var appendSize = regexp.MustCompile(`^\s*max-append-size\s*=\s*(\d+)\s*$`)
+var appendSize = regexp.MustCompile(`^\s*max-append-size\s*=\s*(\d+)\s*(?:;.*)?$`)
 
 type plugin struct{}
 
@@ -57,7 +57,7 @@ func (plugin) SizeOf(headers map[string]string) (int64, bool, bool) {
 
 // Upload-Complete is a structured boolean; anything else says nothing.
 func (plugin) CompleteOf(headers map[string]string) (complete bool, stated bool) {
-	switch strings.TrimSpace(headers["upload-complete"]) {
+	switch bareItem(headers, "upload-complete") {
 	case "?1":
 		return true, true
 	case "?0":
@@ -79,8 +79,14 @@ func (plugin) LimitOf(headers map[string]string) (int64, bool) {
 	return 0, false
 }
 
+// A header's value without the parameters a structured field may carry.
+func bareItem(headers map[string]string, name string) string {
+	text, _, _ := strings.Cut(headers[name], ";")
+	return strings.TrimSpace(text)
+}
+
 func headerInteger(headers map[string]string, name string) (int64, bool, bool) {
-	text := strings.TrimSpace(headers[name])
+	text := bareItem(headers, name)
 	if !digitsOnly.MatchString(text) {
 		return 0, false, true
 	}

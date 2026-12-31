@@ -5937,7 +5937,7 @@ static void serve_session(int c) {
                   0 != strcmp(type, "application/offset+octet-stream"))) {
       status = 412;
       snprintf(head, sizeof(head), "%s", own);
-    } else if (ietf && (0 != strcmp(interop, "10") ||
+    } else if (ietf && (0 != strcmp(interop, "11") ||
                         0 != strcmp(type, "application/partial-upload"))) {
       status = 400;
     } else {
@@ -6428,6 +6428,8 @@ struct Scripted {
   bool (*read)(Scripted* s, Said* out);
   bool (*append)(Scripted* s, int64_t offset, const uint8_t* body, size_t len, bool last, Said* out);
   int64_t param;
+  const char* location;
+  char asked[256];
 };
 
 static void drain_into(voxgig_value* def, Bytes* out) {
@@ -6498,9 +6500,11 @@ static voxgig_value* scripted_fetch(void* ud, voxgig_value* args) {
     path = NULL == path ? url : strchr(path + 3, '/');
     char location[256];
     snprintf(location, sizeof(location), "%s/s1", NULL == path ? "" : path);
+    snprintf(s->asked, sizeof(s->asked), "%s", url);
     char json[128];
     snprintf(json, sizeof(json), "{\"id\":\"s1\",\"size\":%lld,\"offset\":0}", (long long)s->size);
-    said = (Said){ 201, cmap(1, "location", v_str(location)), json };
+    said = (Said){ 201, cmap(1, "location", v_str(NULL == s->location ? location : s->location)),
+      json };
     out = say(s, &said);
   } else if (NULL == method || 0 == ascii_casecmp(method, "GET")) {
     s->reads++;
@@ -6895,6 +6899,156 @@ static bool h32_ietf_complete(const SessionRef* ref) {
   return true;
 }
 
+static bool append_alone(Scripted* s, int64_t offset, const uint8_t* body, size_t len, bool last,
+                         Said* out) {
+  if (offset != (int64_t)s->bytes.len) return false;
+  add(&s->bytes, body, len);
+  s->complete = last;
+  *out = (Said){ 204, ietf_done(s, last, v_map()), NULL };
+  return true;
+}
+
+static bool h32_ietf_alone(const SessionRef* ref) {
+  if (tus(ref)) return true;
+  Scripted s;
+  scripted_init(&s, ref);
+  s.append = append_alone;
+  Entity* e;
+  SOPEN(e, &s, chunked(1000), SESSION_SIZE);
+  PNError* err = send_content(e, 18, NULL);
+  bool same = holds(&s, 18);
+  int patches = s.patches, reads = s.reads;
+  scripted_free(&s);
+  EXPECT(NULL == err, NULL == err ? "" : err->msg);
+  EXPECT(same, "the server does not hold the source");
+  EXPECT(5 == patches && 1 == reads, "not five appends and one offset read");
+  return true;
+}
+
+// The target refuses the file: early on the first append, or with the last.
+static bool append_refused(Scripted* s, int64_t offset, const uint8_t* body, size_t len, bool last,
+                           Said* out) {
+  (void)offset; (void)last;
+  if (s->patches != (403 == s->param ? 1 : 5)) return false;
+  add(&s->bytes, body, len);
+  s->complete = true;
+  *out = (Said){ (int)s->param, ietf_done(s, true, v_map()), "{\"message\":\"refused\"}" };
+  return true;
+}
+
+static bool h32_ietf_refused(const SessionRef* ref) {
+  if (tus(ref)) return true;
+  for (int i = 0; i < 2; i++) {
+    int status = 0 == i ? 403 : 422;
+    Scripted s;
+    scripted_init(&s, ref);
+    s.append = append_refused;
+    s.param = status;
+    ProjectNameSDK* sdk = NULL;
+    PNError* oerr = NULL;
+    Entity* e = scripted_open(&s, chunked(1000), SESSION_SIZE, &sdk, &oerr);
+    EXPECT(NULL == oerr, NULL == oerr ? "" : oerr->msg);
+    PNError* err = send_content(e, 18, NULL);
+    PNError* again = send_content(e, 18, NULL);
+    int patches = s.patches, reads = s.reads;
+    scripted_free(&s);
+    PNError* terr = NULL;
+    BinarySessionToken* t = entity_session_token(e, &terr);
+    char* json = NULL == t ? NULL : binary_session_token_json(t);
+    BinarySessionToken* back = NULL == json ? NULL : binary_session_token_parse(json, strlen(json));
+    char want[32];
+    snprintf(want, sizeof(want), "\"refused\":%d", status);
+    bool told = NULL != back && NULL != strstr(json, want);
+    PNError* rerr = NULL;
+    entity_session_resume(sdk_entity(sdk, ref->entity, NULL), back, &rerr);
+    free(json);
+    binary_session_token_free(t);
+    binary_session_token_free(back);
+    EXPECT(NULL != err && status == err->status, "the refusal's status did not reach the caller");
+    if (!conflicted(again, "sent again")) return false;
+    snprintf(want, sizeof(want), "ended with HTTP %d", status);
+    EXPECT(NULL != strstr(again->msg, want), again->msg);
+    EXPECT((0 == i ? 1 : 5) == patches && 1 == reads, "a request followed the refusal");
+    EXPECT(told, "the token's JSON does not hold the refusal");
+    EXPECT_CODE(rerr, "binary_resume_invalid");
+  }
+  return true;
+}
+
+static bool append_early(Scripted* s, int64_t offset, const uint8_t* body, size_t len, bool last,
+                         Said* out) {
+  (void)offset; (void)body; (void)len; (void)last;
+  *out = (Said){ 204, ietf_done(s, true, 0 == s->param ? v_map() : offset_header(s->param)), NULL };
+  return true;
+}
+
+static bool read_early(Scripted* s, Said* out) {
+  *out = (Said){ 200, ietf_done(s, true, offset_header(1000)),
+    "{\"id\":\"s1\",\"size\":5000,\"offset\":1000}" };
+  return true;
+}
+
+static bool h32_ietf_early(const SessionRef* ref) {
+  if (tus(ref)) return true;
+  for (int i = 0; i < 3; i++) {
+    Scripted s;
+    scripted_init(&s, ref);
+    if (2 == i) s.read = read_early;
+    else s.append = append_early;
+    s.param = 0 == i ? 1000 : 0;
+    Entity* e;
+    SOPEN(e, &s, chunked(1000), SESSION_SIZE);
+    PNError* err = send_content(e, 18, NULL);
+    int patches = s.patches, reads = s.reads;
+    scripted_free(&s);
+    if (!conflicted(err, "complete early")) return false;
+    EXPECT(NULL != strstr(err->msg, "before its last byte"), err->msg);
+    EXPECT((2 == i ? 0 : 1) == patches && 1 == reads, "a request followed the early completion");
+  }
+  return true;
+}
+
+static voxgig_value* with_parameters(const Scripted* s) {
+  char offset[48], length[48];
+  snprintf(offset, sizeof(offset), "%zu;a=1", s->bytes.len);
+  snprintf(length, sizeof(length), "%lld;a", (long long)s->size);
+  return cmap(4, "upload-offset", v_str(offset), "upload-length", v_str(length),
+    "upload-complete", v_str(s->complete ? "?1;a=\"b;c\"" : "?0;a=\"b;c\""),
+    "upload-limit", v_str("max-size=9000;a, max-append-size=2000;a=\"b\""));
+}
+
+static bool read_parameters(Scripted* s, Said* out) {
+  *out = (Said){ 200, with_parameters(s), "{\"id\":\"s1\"}" };
+  return true;
+}
+
+static bool append_parameters(Scripted* s, int64_t offset, const uint8_t* body, size_t len,
+                              bool last, Said* out) {
+  if (offset != (int64_t)s->bytes.len) return false;
+  add(&s->bytes, body, len);
+  s->complete = last;
+  *out = (Said){ 204, with_parameters(s), NULL };
+  return true;
+}
+
+static bool h32_ietf_parameters(const SessionRef* ref) {
+  if (tus(ref)) return true;
+  Scripted s;
+  scripted_init(&s, ref);
+  s.read = read_parameters;
+  s.append = append_parameters;
+  Entity* e;
+  SOPEN(e, &s, NULL, SESSION_SIZE);
+  PNError* err = send_content(e, 18, NULL);
+  bool same = holds(&s, 18);
+  int patches = s.patches, reads = s.reads;
+  scripted_free(&s);
+  EXPECT(NULL == err, NULL == err ? "" : err->msg);
+  EXPECT(same, "the server does not hold the source");
+  EXPECT(3 == patches && 1 == reads, "not three appends and one offset read");
+  return true;
+}
+
 static bool append_rewind(Scripted* s, int64_t offset, const uint8_t* body, size_t len, bool last,
                           Said* out) {
   (void)last;
@@ -7281,6 +7435,25 @@ static bool h39_tokens(const SessionRef* ref) {
   return all;
 }
 
+static bool h39_query(const SessionRef* ref) {
+  Scripted s;
+  scripted_init(&s, ref);
+  s.location = "?upload_id=s1";
+  Entity* e;
+  SOPEN(e, &s, NULL, SESSION_SIZE);
+  scripted_free(&s);
+  PNError* err = NULL;
+  BinarySessionToken* t = entity_session_token(e, &err);
+  char want[300];
+  snprintf(want, sizeof(want), "%.*s?upload_id=s1", (int)strcspn(s.asked, "?"), s.asked);
+  bool same = NULL != t && NULL != t->url && 0 == strcmp(t->url, want);
+  snprintf(WHYBUF, sizeof(WHYBUF), "%s", NULL == t || NULL == t->url ? "no url" : t->url);
+  binary_session_token_free(t);
+  EXPECT(NULL == err, NULL == err ? "" : err->msg);
+  EXPECT(same, WHYBUF);
+  return true;
+}
+
 static bool h39_secret(const SessionRef* ref) {
   ProjectNameSDK* sdk = sclient("http://api.test", NULL, NULL);
   const char* url = "http://api.test/upload/s1?sig=CAPSIG-r5t6y7u8i9";
@@ -7455,6 +7628,10 @@ static const SessionCase SESSION_CASES[] = {
   { "H32: an append the server takes no bytes of is a failure", h32_none },
   { "H32: an empty source completes the session the dialect's way", h32_empty },
   { "H32: the IETF upload ends only when the server says it is complete", h32_ietf_complete },
+  { "H32: an IETF append answered with Upload-Complete alone took all it was sent", h32_ietf_alone },
+  { "H32: an IETF upload whose target refuses it is over", h32_ietf_refused },
+  { "H32: an IETF upload that is complete before its last byte is refused", h32_ietf_early },
+  { "H32: a parameter on a header of the IETF dialect changes nothing", h32_ietf_parameters },
   { "H33: a server that rewinds after every success fails within attempts", h33_rewind },
   { "H22: a progress callback that fails changes nothing in send()", h22_send },
   { "H22: a progress callback that fails does not cut a put()'s body", h22_put_body },
@@ -7462,6 +7639,7 @@ static const SessionCase SESSION_CASES[] = {
   { "H36: a resumed session refuses a source of another size", h36_size },
   { "H36: a resumed session refuses a source of other content, and takes its own", h36_content },
   { "H39: a token naming credentials, another scheme or an unlisted origin is refused", h39_tokens },
+  { "H39: a session whose Location is a query alone keeps the path of its create", h39_query },
   { "H39: resume() makes the token's URL and record a secret of the client", h39_secret },
   { "H39: an append limit below the floor is refused; a limit of zero is none", h39_floor },
   { "a chunk option of 0 takes the default chunk", chunk_zero },

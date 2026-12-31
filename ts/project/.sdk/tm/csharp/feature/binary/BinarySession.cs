@@ -24,6 +24,7 @@ internal sealed class BinarySessionState
     public long? Offset;
     public string? Sha256;
     public bool Resumed;
+    public int? Refused;
 }
 
 internal sealed class BinarySessions
@@ -212,6 +213,10 @@ internal sealed class BinarySessions
         {
             token["sha256"] = state.Sha256;
         }
+        if (state.Refused != null)
+        {
+            token["refused"] = state.Refused;
+        }
         Capability(entity.SessionContext(), token);
         return token;
     }
@@ -249,6 +254,10 @@ internal sealed class BinarySessions
         if (sha != null && !(sha is string text && DigestForm.IsMatch(text)))
         {
             throw Invalid("holds a digest that is not a SHA-256 value");
+        }
+        if (token.GetValueOrDefault("refused") != null)
+        {
+            throw Invalid("is of an upload that was refused: open a new one");
         }
         Uri? url = null;
         if (token.GetValueOrDefault("url") is { } rawUrl)
@@ -328,6 +337,10 @@ internal sealed class BinarySessions
         Dictionary<string, object?>? ctrl)
     {
         var ctx = entity.SessionContext();
+        if (state.Refused != null)
+        {
+            throw Conflict(ctx, "ended with HTTP " + state.Refused + " and takes no more bytes: open a new one");
+        }
         var options = _feature.Options().GetValueOrDefault("session") as Dictionary<string, object?>;
         var attempts = SdkUtility.NumericOption(options?.GetValueOrDefault("attempts"), Attempts, 1);
         var chunk = SdkUtility.NumericOption(opts?.GetValueOrDefault("chunk"),
@@ -401,7 +414,7 @@ internal sealed class BinarySessions
         var sent = offset;
         long failures = 0;
         long rewinds = 0;
-        var complete = offset == size && (!signals || true == first.Complete);
+        var complete = false;
 
         // An offset the server states: whole, within what was sent and the
         // size; one behind what it acknowledged is a rewind, which no later
@@ -428,6 +441,15 @@ internal sealed class BinarySessions
             acked = Math.Max(acked, at);
             return at;
         }
+        // The server's word completes an upload at its last byte, and refuses one before it.
+        void Judge(bool? said)
+        {
+            if (true == said && offset < size)
+            {
+                throw Conflict(ctx, "marked the upload complete before its last byte");
+            }
+            complete = offset == size && (!signals || true == said);
+        }
         void Settle(long at)
         {
             offset = at;
@@ -442,8 +464,9 @@ internal sealed class BinarySessions
         {
             var read = ReadOffset(entity, def, dialect, ctrl);
             Settle(Stated((read.Offset, true)));
-            complete = offset == size && (!signals || true == read.Complete);
+            Judge(read.Complete);
         }
+        Judge(signals ? first.Complete : null);
 
         while (!complete)
         {
@@ -451,10 +474,11 @@ internal sealed class BinarySessions
             var end = offset + length;
             var final = end == size;
             sent = Math.Max(sent, end);
-            Dictionary<string, object?> answer;
+            var transfer = _feature.SessionTransfer(dialect.Dialect, "append",
+                dialect.AppendHeaders(offset, length, final));
             try
             {
-                answer = Append(entity, def, dialect, cursor, offset, length, size, ctrl);
+                Append(entity, def, transfer, cursor, offset, length, ctrl);
             }
             catch (Exception err)
             {
@@ -464,6 +488,12 @@ internal sealed class BinarySessions
                     throw;
                 }
                 var status = StatusOf(err);
+                // The upload is whole, and what it was for refused it: no append changes that.
+                if (400 <= status && signals && true == dialect.CompleteOf(Answer(transfer)))
+                {
+                    state.Refused = status;
+                    throw;
+                }
                 if (404 == status || 410 == status)
                 {
                     throw Gone(ctx, status);
@@ -487,8 +517,14 @@ internal sealed class BinarySessions
                 continue;
             }
 
+            var answer = Answer(transfer);
             var moved = dialect.OffsetOf(answer);
             var confirms = signals ? dialect.CompleteOf(answer) : null;
+            // An answer that says only whether the upload is complete took the whole append.
+            if (moved.Fits && moved.Value == null && !final && confirms != null)
+            {
+                moved = (end, true);
+            }
             if (moved.Fits && moved.Value == null)
             {
                 if (!(signals && final))
@@ -508,6 +544,10 @@ internal sealed class BinarySessions
             }
             var was = offset;
             Settle(Stated(moved));
+            if (true == confirms)
+            {
+                Judge(confirms);
+            }
             if (final && offset == size)
             {
                 if (CompletesLast(signals, confirms))
@@ -639,16 +679,13 @@ internal sealed class BinarySessions
             dialect.LimitOf(answer), dialect.CompleteOf(answer));
     }
 
-    private Dictionary<string, object?> Append(ProjectNameEntityBase entity, BinarySessionDef def,
-        IBinarySessionDialect dialect, SourceCursor cursor, long offset, long length, long size,
+    private static void Append(ProjectNameEntityBase entity, BinarySessionDef def,
+        Dictionary<string, object?> transfer, SourceCursor cursor, long offset, long length,
         Dictionary<string, object?>? ctrl)
     {
-        var transfer = _feature.SessionTransfer(dialect.Dialect, "append",
-            dialect.AppendHeaders(offset, length, offset + length == size));
         transfer["total"] = length;
         var body = new SliceSource(cursor, offset, length);
         Run(entity, def.Append, new Dictionary<string, object?> { ["$body"] = body }, Ctrl(ctrl, transfer));
-        return Answer(transfer);
     }
 
     private static object? Run(ProjectNameEntityBase entity, string op, Dictionary<string, object?> args,

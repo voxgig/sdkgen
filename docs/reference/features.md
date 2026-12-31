@@ -2607,7 +2607,7 @@ each trimmed from an SDK that does not turn it on:
 | `indirect` | [files behind a link](#files-behind-a-link) that an answer hands out, `link()`, and `client.binary.link(...)`, in `ts` and `js` | nothing more |
 | `resume` | a `save()` that continues a broken download, and its resume token | nothing more |
 | `session-tus` | `send()` on an upload session that speaks `tus` 1.0.0 | nothing more |
-| `session-rufh` | `send()` on an upload session that speaks the IETF draft "Resumable Uploads for HTTP", revision 15 | nothing more |
+| `session-rufh` | `send()` on an upload session that speaks the IETF draft "Resumable Uploads for HTTP", revision 16 | nothing more |
 
 A method or source constructor whose plugin the SDK lacks fails with
 `binary_feature_inactive`, and the message names the plugin. A project turns
@@ -2861,14 +2861,14 @@ from the `409`'s own header. Every offset the server states is checked: a
 whole number, no larger than the size and no larger than what this call has
 sent, else `send()` fails with `binary_session_conflict` (`err.status` is
 `409`) and never takes the claim. An append answer must state the offset it
-reached; with `tus` it always must, and with the IETF dialect it may leave
-it out only on the answer to the final append. An offset short of what was
-sent is taken as stated: the next append starts from it, and an append the
-server takes no bytes of counts as a failure. An answer of `404` or `410`
-ends the call with `binary_session_expired`. Bytes, a `Blob`, a string, and a file
-source are sent again from any offset; a stream source is read once, so an
-append that fails after its bytes left ends the call with
-`binary_source_spent`.
+reached. With the IETF dialect, an answer that carries `Upload-Complete` and
+no offset took the whole append, and the answer to the final append may carry
+neither. An offset short of what was sent is taken as stated: the next append
+starts from it, and an append the server takes no bytes of counts as a
+failure. An answer of `404` or `410` ends the call with
+`binary_session_expired`. Bytes, a `Blob`, a string, and a file source are
+sent again from any offset; a stream source is read once, so an append that
+fails after its bytes left ends the call with `binary_source_spent`.
 
 `send()` resolves only when the server confirms the upload complete: with
 `tus`, an answered `Upload-Offset` equal to the size; with the IETF dialect,
@@ -2885,16 +2885,26 @@ limit; a `max-append-size` of `0` is no limit. `send()` lets the caller's
 source go on every exit, success included: a stream is returned or
 cancelled, and a file's handle closed.
 
+With the IETF dialect, an error that carries `Upload-Complete: ?1` comes from
+the resource that the file was for, which refuses it. `send()` fails at once
+with that error, and the upload is over: a later `send()` fails with
+`binary_session_conflict` before any request, the token holds the status as
+`refused`, and `resume()` refuses such a token with `binary_resume_invalid`.
+Where the answer to the final append is lost, `send()` resolves on an offset
+read that says the upload is complete, which does not say whether the resource
+took the file. Parameters on the values of the dialect's headers are ignored.
+
 `token()` returns plain data: the entity, its match (a list or map in it is
-left out), the offset, the size, the session URL where the server gave one, and
-`sha256`, the base64 SHA-256 of the bytes the server has acknowledged, where
-the runtime has SHA-256 and the source could be hashed from its start. It is a
-capability, registered as a secret when it is made, and the SDK writes it
-nowhere. `resume(token)` returns a new instance of the entity, ready to send; a
-token for another entity or dialect, or one that is malformed, fails with
-`binary_resume_invalid`. So does a token whose URL carries a user name or
-password, is not `http` or `https`, or is on an origin that is neither the
-API's own nor a host in `hosts`, and one whose offset is past its size.
+left out), the offset, the size, the session URL where the server gave one,
+`refused` where the upload was refused, and `sha256`, the base64 SHA-256 of
+the bytes the server has acknowledged, where the runtime has SHA-256 and the
+source could be hashed from its start. It is a capability, registered as a
+secret when it is made, and the SDK writes it nowhere. `resume(token)` returns
+a new instance of the entity, ready to send; a token for another entity or
+dialect, or one that is malformed, fails with `binary_resume_invalid`. So does
+a token whose URL carries a user name or password, is not `http` or `https`,
+or is on an origin that is neither the API's own nor a host in `hosts`, and
+one whose offset is past its size.
 
 A resumed session takes the same file or refuses it: when the source's size,
 the `size` option, the token's size and the size the server states disagree,
@@ -3118,9 +3128,9 @@ the feature; the HTTP status of an answer the server refused stays on
 | `binary_path_refused` | A link, directory or special file at the destination, a `saveInto` directory that does not exist, or no usable filename. |
 | `binary_source_spent` | A stream source sent a second time, or a stream body that failed and has no fresh copy to retry with. |
 | `binary_source_refused` | A path that is not a readable file or changed size, or a path source that is no longer the file it named (another file, or not a regular file), a stream that gave more or fewer bytes than its `size`, a stream or path source in a form body, a digest asked for over a stream, or a size that disagrees with an upload session's. |
-| `binary_resume_invalid` | A token that does not fit: slot, entity, record, `ETag`, the partial file (a link, a second name, another size or other content), another destination, or an answer that is not its continuation. For an upload session, a token for another entity, dialect or origin, or a source that is not the file the session holds. |
+| `binary_resume_invalid` | A token that does not fit: slot, entity, record, `ETag`, the partial file (a link, a second name, another size or other content), another destination, or an answer that is not its continuation. For an upload session, a token for another entity, dialect or origin, or of an upload that was refused, or a source that is not the file the session holds. |
 | `binary_changed` | Under `restart: false`, the file changed between attempts of a `save()`, or since a token's partial was kept. |
-| `binary_session_conflict` | An upload session stated an offset past the size or past what was sent, left out the offset it reached, did not confirm completion, moved its offset back more often than `session.attempts` allows, or limits appends below 1024 bytes. `err.status` is `409`. |
+| `binary_session_conflict` | An upload session stated an offset past the size or past what was sent, left out the offset it reached, did not confirm completion, marked the upload complete before its last byte, moved its offset back more often than `session.attempts` allows, or limits appends below 1024 bytes. Also a `send()` on an upload that was refused. `err.status` is `409`. |
 | `binary_session_expired` | The upload session answered `404` or `410`. |
 | `binary_sink_required` | `pipe()` given neither a `WritableStream` nor a function. |
 | `binary_redirect_refused` | A redirect the transfer may not follow; see [A file transfer and other origins](#a-file-transfer-and-other-origins). |

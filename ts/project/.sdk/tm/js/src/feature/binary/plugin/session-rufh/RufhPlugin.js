@@ -1,30 +1,31 @@
 const { headerInteger, headerValue } = require('../../../../utility/MediaUtility')
 
 
-// "Resumable Uploads for HTTP", pinned to draft-ietf-httpbis-resumable-upload-15
-// (interop version 10): appends carry Upload-Offset and Upload-Complete, the
+// "Resumable Uploads for HTTP", pinned to draft-ietf-httpbis-resumable-upload-16
+// (interop version 11): appends carry Upload-Offset and Upload-Complete, the
 // last one true, and a server's Upload-Limit max-append-size bounds each.
-const REVISION = 'draft-ietf-httpbis-resumable-upload-15'
+const REVISION = 'draft-ietf-httpbis-resumable-upload-16'
 
-const INTEROP_VERSION = '10'
+const INTEROP_VERSION = '11'
 
 const APPEND_TYPE = 'application/partial-upload'
 
 
-// Digits only; null when the value does not fit a safe integer.
-function offsetOf(headers) {
-  return headerInteger(headers, 'upload-offset')
+// A header's value without the parameters a structured field may carry.
+function bareItem(headers, name) {
+  return headerValue(headers, name).split(';')[0].trim()
 }
 
 
-function sizeOf(headers) {
-  return headerInteger(headers, 'upload-length')
+// Digits only; null when the value does not fit a safe integer.
+function integerOf(headers, name) {
+  return headerInteger({ [name]: bareItem(headers, name) }, name)
 }
 
 
 // Upload-Complete is a structured boolean; anything else says nothing.
 function completeOf(headers) {
-  const text = headerValue(headers, 'upload-complete').trim()
+  const text = bareItem(headers, 'upload-complete')
   return '?1' === text ? true : '?0' === text ? false : undefined
 }
 
@@ -32,7 +33,7 @@ function completeOf(headers) {
 // Upload-Limit is a structured dictionary; only max-append-size bounds an append.
 function limitOf(headers) {
   for (const item of String(headers?.['upload-limit'] ?? '').split(',')) {
-    const m = /^\s*max-append-size\s*=\s*(\d+)\s*$/.exec(item)
+    const m = /^\s*max-append-size\s*=\s*(\d+)\s*(?:;.*)?$/.exec(item)
     if (null != m && Number.isSafeInteger(Number(m[1])) && 0 < Number(m[1])) {
       return Number(m[1])
     }
@@ -52,8 +53,8 @@ const binarySessionRufh = {
     'upload-complete': last ? '?1' : '?0',
     'content-type': APPEND_TYPE,
   }),
-  offsetOf,
-  sizeOf,
+  offsetOf: (headers) => integerOf(headers, 'upload-offset'),
+  sizeOf: (headers) => integerOf(headers, 'upload-length'),
   limitOf,
   completeOf,
 }

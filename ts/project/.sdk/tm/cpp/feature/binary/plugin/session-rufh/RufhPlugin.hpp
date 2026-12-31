@@ -1,6 +1,6 @@
 // The binary feature's session-rufh plugin (mirrors RufhPlugin.ts):
 // "Resumable Uploads for HTTP", pinned to
-// draft-ietf-httpbis-resumable-upload-15 (interop version 10). Appends carry
+// draft-ietf-httpbis-resumable-upload-16 (interop version 11). Appends carry
 // Upload-Offset and Upload-Complete, the last one true, and a server's
 // Upload-Limit max-append-size bounds each.
 
@@ -17,21 +17,26 @@ namespace sdk {
 
 namespace binaryrufh {
 
-inline const char* const INTEROP_VERSION = "10";
+inline const char* const INTEROP_VERSION = "11";
 
 inline std::string headerOf(const BinaryHeaders& headers, const std::string& name) {
   auto it = headers.find(name);
   return headers.end() == it ? std::string() : it->second;
 }
 
+// A value without the parameters a structured field may carry.
+inline std::string bareItem(const std::string& text) {
+  return util::trimmed(text.substr(0, text.find(';')));
+}
+
 inline int64_t integerOf(const BinaryHeaders& headers, const std::string& name) {
   auto it = headers.find(name);
-  return headers.end() == it ? -1 : util::digitsOf(util::trimmed(it->second));
+  return headers.end() == it ? -1 : util::digitsOf(bareItem(it->second));
 }
 
 // Upload-Complete is a structured boolean; anything else says nothing.
 inline std::optional<bool> completeOf(const BinaryHeaders& headers) {
-  std::string text = util::trimmed(headerOf(headers, "upload-complete"));
+  std::string text = bareItem(headerOf(headers, "upload-complete"));
   if ("?1" == text) return true;
   if ("?0" == text) return false;
   return std::nullopt;
@@ -47,7 +52,7 @@ inline int64_t limitOf(const BinaryHeaders& headers) {
     std::string item = limit.substr(from, std::string::npos == comma ? std::string::npos : comma - from);
     std::size_t eq = item.find('=');
     if (std::string::npos != eq && "max-append-size" == util::trimmed(item.substr(0, eq))) {
-      int64_t n = util::digitsOf(util::trimmed(item.substr(eq + 1)));
+      int64_t n = util::digitsOf(bareItem(item.substr(eq + 1)));
       if (0 < n) return n;
     }
     if (std::string::npos == comma) break;
@@ -62,7 +67,7 @@ inline std::shared_ptr<BinaryPlugin> binarySessionRufhPlugin() {
   auto p = std::make_shared<BinaryPlugin>();
   p->name = "session-rufh";
   p->dialect = "ietf";
-  p->revision = "draft-ietf-httpbis-resumable-upload-15";
+  p->revision = "draft-ietf-httpbis-resumable-upload-16";
   p->offsetHeaders = []() {
     return BinaryHeaders{ { "upload-draft-interop-version", binaryrufh::INTEROP_VERSION } };
   };

@@ -24,6 +24,7 @@ import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.feature.BinaryFeature;
 import JAVAPACKAGE.utility.Binary;
+import JAVAPACKAGE.utility.Fetcher;
 import JAVAPACKAGE.utility.Origin;
 import JAVAPACKAGE.utility.Transfer;
 import JAVAPACKAGE.utility.struct.Struct;
@@ -64,6 +65,7 @@ public final class BinarySession {
     Long offset;
     String sha256;
     boolean resumed;
+    Integer refused;
   }
 
   private record Read(long offset, Long size, Long limit, Boolean complete) {}
@@ -128,7 +130,7 @@ public final class BinarySession {
       URI from = new URI(ctx.spec.url);
       state.origin = Transfer.origin(from);
       if (!location.isEmpty()) {
-        state.location = from.resolve(location).toString();
+        state.location = Fetcher.resolveLocation(from, location).toString();
       }
     }
     catch (Exception err) {
@@ -259,6 +261,9 @@ public final class BinarySession {
     if (state.sha256 != null && whole(state.offset)) {
       token.put("sha256", state.sha256);
     }
+    if (state.refused != null) {
+      token.put("refused", state.refused);
+    }
     capability(ctx, token);
     return token;
   }
@@ -288,6 +293,9 @@ public final class BinarySession {
     Object sha = token.get("sha256");
     if (sha != null && !(sha instanceof String && DIGEST.matcher((String) sha).matches())) {
       throw invalid(ctx, "holds a digest that is not a SHA-256 value");
+    }
+    if (token.get("refused") != null) {
+      throw invalid(ctx, "is of an upload that was refused: open a new one");
     }
     URI url = null;
     if (token.get("url") != null) {
@@ -374,6 +382,10 @@ public final class BinarySession {
   private Object run(SdkEntity entity, Context ctx, Map<String, Object> def,
       BinaryFeature.Dialect dialect, State state, Cursor cursor, Map<String, Object> opts,
       Map<String, Object> ctrl) {
+    if (state.refused != null) {
+      throw conflict(ctx, "ended with HTTP " + state.refused + " and takes no more bytes: open "
+          + "a new one");
+    }
     Map<String, Object> options = asMap(this.feature.options().get("session"));
     long attempts = option(options.get("attempts"), ATTEMPTS);
     long chunk = option(opts == null ? null : opts.get("chunk"),
@@ -449,16 +461,17 @@ public final class BinarySession {
     verify(ctx, state, cursor, first.offset());
 
     Loop loop = new Loop(ctx, state, cursor, size, attempts, first.offset());
-    loop.complete = first.offset() == size && (!signals || Boolean.TRUE.equals(first.complete()));
+    loop.judge(first.complete(), signals);
 
     while (!loop.complete) {
       long length = Math.min(chunk, size - loop.offset);
       long end = loop.offset + length;
       boolean fin = end == size;
       loop.sent = Math.max(loop.sent, end);
-      Map<String, String> answer;
+      Map<String, Object> transfer = transfer(dialect, "append",
+          dialect.appendHeaders(loop.offset, length, fin));
       try {
-        answer = append(entity, ctx, def, dialect, cursor, loop.offset, length, size, ctrl);
+        append(entity, def, transfer, cursor, loop.offset, length, ctrl);
       }
       catch (RuntimeException err) {
         String code = err instanceof SdkError ? ((SdkError) err).code : null;
@@ -466,6 +479,12 @@ public final class BinarySession {
           throw err;
         }
         int status = err instanceof SdkError ? ((SdkError) err).status : -1;
+        // The upload is whole, and what it was for refused it: no append changes that.
+        if (400 <= status && signals
+            && Boolean.TRUE.equals(dialect.completeOf(answerOf(transfer)))) {
+          state.refused = status;
+          throw err;
+        }
         if (404 == status || 410 == status) {
           throw gone(ctx, status);
         }
@@ -485,8 +504,13 @@ public final class BinarySession {
         continue;
       }
 
+      Map<String, String> answer = answerOf(transfer);
       long moved = dialect.offsetOf(answer);
       Boolean confirms = signals ? dialect.completeOf(answer) : null;
+      // An answer that says only whether the upload is complete took the whole append.
+      if (moved == -1 && !fin && confirms != null) {
+        moved = end;
+      }
       if (moved == -1) {
         if (!(signals && fin)) {
           throw conflict(ctx, "answered an append without the offset it reached");
@@ -502,6 +526,9 @@ public final class BinarySession {
       }
       long was = loop.offset;
       loop.settle(loop.stated(moved));
+      if (Boolean.TRUE.equals(confirms)) {
+        loop.judge(confirms, signals);
+      }
       if (fin && loop.offset == size) {
         if (lastAnswerCompletes(signals, confirms)) {
           loop.complete = true;
@@ -596,10 +623,18 @@ public final class BinarySession {
       }
     }
 
+    // The server's word completes an upload at its last byte, and refuses one before it.
+    void judge(Boolean said, boolean signals) {
+      boolean done = Boolean.TRUE.equals(said);
+      if (done && this.offset < this.size) {
+        throw conflict(this.ctx, "marked the upload complete before its last byte");
+      }
+      this.complete = this.offset == this.size && (!signals || done);
+    }
+
     void reread(Read read, boolean signals) {
       settle(stated(read.offset()));
-      this.complete = this.offset == this.size
-          && (!signals || Boolean.TRUE.equals(read.complete()));
+      judge(read.complete(), signals);
     }
   }
 
@@ -731,16 +766,13 @@ public final class BinarySession {
         dialect.signals() ? dialect.completeOf(answer) : null);
   }
 
-  private Map<String, String> append(SdkEntity entity, Context ctx, Map<String, Object> def,
-      BinaryFeature.Dialect dialect, Cursor cursor, long offset, long length, long size,
+  private static void append(SdkEntity entity, Map<String, Object> def,
+      Map<String, Object> transfer, Cursor cursor, long offset, long length,
       Map<String, Object> ctrl) {
-    Map<String, Object> transfer = transfer(dialect, "append",
-        dialect.appendHeaders(offset, length, offset + length == size));
     transfer.put("total", length);
     Map<String, Object> data = new LinkedHashMap<>();
     data.put("$body", new Slice(cursor, offset, length));
     run(entity, String.valueOf(def.get("append")), data, callCtrl(ctrl, transfer));
-    return answerOf(transfer);
   }
 
   // A running SHA-256 of a source's bytes from its start: `base` holds the
