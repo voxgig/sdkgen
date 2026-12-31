@@ -35,7 +35,7 @@ import {
   searchOnly, listOnly, retypedList, seedableList, soleOp, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, NEW_PREFIX_ENTITY, CLIENT_NAME_ENTITY, CRUD_MODEL, CREATE_FIRST, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, REQUIRED_OPTIONS, nestedEntity, quotedRoute,
-  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, actionEntities, argumentEntities, largeModel, wideModel, WIDE_WIDTHS, entityOnly, graphqlOnly, GRAPHQL_ENTITY, GRAPHQL_RECORD, KEYED_RECORD, DECLARED_SHAPES, TS_CONFIG_LITERAL,
+  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, madeFileEntities, actionEntities, argumentEntities, largeModel, wideModel, WIDE_WIDTHS, entityOnly, graphqlOnly, GRAPHQL_ENTITY, GRAPHQL_RECORD, KEYED_RECORD, DECLARED_SHAPES, TS_CONFIG_LITERAL,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
 import {
@@ -26481,7 +26481,7 @@ const SHAPE_BADGE = shapeEntity('badge', `
 
 
 // Coded points of which a codec suite drives none: it sends the body of a write, and reads
-// the answer of a load.
+// the answer of a load or of a slot.
 const SHAPE_QUOTE = shapeEntity('quote', `
     load: {
       name: "load"
@@ -26556,6 +26556,8 @@ const SHAPES: Shape[] = [
     codec: true, slot: true, nightly: ['binary'] },
   { key: 'read', holds: 'only a slot that is read', model: () => SHAPE_POSTER,
     codec: true, slot: true, nightly: [] },
+  { key: 'made', holds: 'only files that an operation taking data answers', model: madeFileEntities,
+    codec: true, slot: true, nightly: ['binary', 'codec'] },
   { key: 'plain', holds: 'plain raw bodies and no slot', model: () => SHAPE_MEMO + SHAPE_DROP,
     codec: true, slot: false, nightly: [] },
   { key: 'undriven', holds: 'only coded points its codec suite drives none of', model: () => SHAPE_QUOTE,
@@ -26711,11 +26713,12 @@ const shapePlugins = (names: string[]) =>
 
 // The other shapes at once, beside a lane's own model: for a target whose
 // suites take any shape, every run of its lanes then holds them.
-const MIXED = [CLEAN_BINARY, SHAPE_POSTER, SHAPE_MEMO, SHAPE_DROP, SHAPE_DOC].join('\n')
+const MIXED = [CLEAN_BINARY, SHAPE_POSTER, SHAPE_MEMO, SHAPE_DROP, SHAPE_DOC, madeFileEntities()].join('\n')
 
 const mixed = (target: string) => SHAPE_TARGETS.includes(target) ? '\n' + MIXED : ''
 
-const CLEAN_MIXED = '\n' + [SHAPE_ANNEX, SHAPE_POSTER, SHAPE_MEMO, SHAPE_DROP, SHAPE_DOC, SESSION_MODEL].join('\n') +
+const CLEAN_MIXED = '\n' + [SHAPE_ANNEX, SHAPE_POSTER, SHAPE_MEMO, SHAPE_DROP, SHAPE_DOC, madeFileEntities(),
+  SESSION_MODEL].join('\n') +
   '\n' + shapePlugins([...BINARY_PLUGINS, ...SESSION_PLUGINS])
 
 

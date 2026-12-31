@@ -3700,7 +3700,8 @@ main: kit: flow: Basic${name.replace(/(^|_)(.)/g, (_m, _u, c) => c.toUpperCase()
     entity('snippet_file', 'STRING',
       [['workspace', 'id'], ['snippet', 'secret'], ['file', 'filename']], 'content') +
     entity('voucher', 'STRING', [['voucher', 'code']], 'barcode') +
-    entity('vault', 'STRING', [['vault', 'id']], 'backup', '_id')
+    entity('vault', 'STRING', [['vault', 'id']], 'backup', '_id') +
+    madeFileEntities()
 }
 
 const neededArg = (k: string, n: string, type = 'STRING') => ({ k, n, or: n, r: true, t: '`$' + type + '`' })
@@ -3734,6 +3735,56 @@ main: kit: entity: ${name}: ${JSON.stringify({
 main: kit: flow: ${flow}: { entity: "${name}", kind: "basic", name: "${flow}", step: [] }
 `
   }).join('')
+}
+
+
+// Entities whose files an operation answers that takes data: `speech` from a record sent as JSON
+// beside arguments outside the body, `bill` by an action of each writing operation, one of them a
+// form with a file in it, `macro` from a file that is the whole body, and `parcel` from an endpoint
+// that takes no body and names the record by another argument than its id.
+function madeFileEntities(): string {
+  const id = neededArg('param', 'id')
+  const asked = (k: string, n: string) => ({ ...neededArg(k, n), r: false })
+  const file = (media: string) => ({ rs: { kind: 'raw', media, binary: true } })
+  const entity = (name: string, fields: string[], ops: Record<string, any[]>) => {
+    const flow = 'Basic' + name[0].toUpperCase() + name.slice(1) + 'Flow'
+    return `
+main: kit: entity: ${name}: ${JSON.stringify({
+      alias: { field: {} }, name, ...(fields.includes('id') ? { id: { field: 'id', name: 'id' } } : {}),
+      fields: Object.fromEntries(fields.map((n) => [n, { h: n, n, r: false, t: '`$STRING`' }])),
+      op: Object.fromEntries(Object.entries(ops).map(([op, points]) => [op, { name: op, points }])),
+    })}
+main: kit: flow: ${flow}: { entity: "${name}", kind: "basic", name: "${flow}", step: [] }
+`
+  }
+  return entity('speech', ['input', 'voice'], {
+    create: [neededPoint('POST /speech', '', [asked('query', 'format'), asked('header', 'X-Trace')],
+      { bf: ['input', 'voice'], br: ['input'], ...file('audio/mpeg') })],
+  }) + entity('bill', ['id', 'title'], {
+    load: [neededPoint('GET /bill/{id}', '', [id])],
+    create: [
+      neededPoint('POST /bill', ''),
+      neededPoint('POST /bill/{id}/render', 'render', [id],
+        { bf: ['locale', 'options'], br: ['locale'], ...file('application/pdf') }),
+      neededPoint('POST /bill/{id}/stamp', 'stamp', [id], {
+        rb: {
+          kind: 'multipart', media: 'multipart/form-data',
+          fields: [{ name: 'image', binary: true, required: true }, { name: 'note' }],
+        }, ...file('application/pdf'),
+      }),
+    ],
+    update: [neededPoint('PUT /bill/{id}/sign', 'sign', [id],
+      { bf: ['name'], br: ['name'], ...file('application/pdf') })],
+    patch: [neededPoint('PATCH /bill/{id}/crop', 'crop', [id], { bf: ['width'], ...file('image/png') })],
+    remove: [neededPoint('DELETE /bill/{id}/archive', 'archive', [id, asked('query', 'reason')],
+      file('application/zip'))],
+  }) + entity('macro', ['name'], {
+    create: [neededPoint('POST /macro/run', 'run', [],
+      { rb: { kind: 'raw', media: 'text/plain', binary: true }, ...file('text/plain') })],
+  }) + entity('parcel', ['id', 'title'], {
+    create: [neededPoint('POST /parcel/{parcel_id}/export', 'export', [neededArg('param', 'parcel_id')],
+      { nb: true, ...file('application/zip') })],
+  })
 }
 
 
@@ -3814,6 +3865,7 @@ export {
   wideModel,
   WIDE_WIDTHS,
   matchSlotModel,
+  madeFileEntities,
   actionEntities,
   argumentEntities,
   STAGE,

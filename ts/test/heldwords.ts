@@ -10,9 +10,12 @@ const LEFT_OUT_LINES = [
   'binary: store skipped, this SDK declares no binary slot to read',
   'binary: arguments skipped, this SDK declares no binary slot that takes an argument outside its path',
   'binary: resume skipped, this SDK declares no binary slot to read',
+  'binary: resume skipped, this SDK declares no binary slot that a load reads',
   'binary: session skipped, this SDK declares no upload session',
   'binary: hardening skipped, this SDK declares no binary slot, only upload sessions',
+  'binary: hardening skipped, this SDK declares no binary slot that a load reads',
   'binary: transport skipped, this SDK declares no binary slot, only upload sessions',
+  'binary: transport skipped, this SDK declares no binary slot that a load reads',
   'binary: origins skipped, this SDK declares no binary slot',
   'binary: origins has no read slot to follow',
   'binary: origins has no write slot to refuse',
@@ -26,7 +29,7 @@ const LEFT_OUT_ENDPOINT = new RegExp('^(binary|codec): \\w+\\.\\w+(:\\S+)? left 
 
 // The line for coded points of which the codec suite drives none.
 const LEFT_OUT_UNDRIVEN = new RegExp('^codec: skipped, the suite sends what a write sends and reads what a ' +
-  'load reads, so it drives none of \\w+\\.\\w+(:[^\\s,]+)?(, \\w+\\.\\w+(:[^\\s,]+)?)*$')
+  'load or a slot reads, so it drives none of \\w+\\.\\w+(:[^\\s,]+)?(, \\w+\\.\\w+(:[^\\s,]+)?)*$')
 
 // The lines a suite prints that say how much it ran, and one per case.
 const TALLY_LINES = [
