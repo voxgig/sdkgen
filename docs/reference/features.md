@@ -442,7 +442,7 @@ A `Location` on another origin, such as a signed storage link, is a secret
 from the moment the SDK reads it: the URL, its query, and each secret value
 in that query are masked in every error, explain record, and log of the call.
 [Secret redaction](../explanation/secret-redaction.md) says which values
-those are, and how long a client keeps them. A request that is not a file
+those are, and how long each stays masked. A request that is not a file
 transfer keeps the earlier rule unchanged.
 
 The rule holds whatever fetch sends the transfer. With a supplied
@@ -881,8 +881,7 @@ stored: it passes through, so the operation raises the same
 `response_content_type` or `response_json_invalid` error it raises without
 the cache, or gives the text of an event stream.
 
-In every bundled target but `c`, `cpp`, `zig`, `ocaml`, `elixir`, and `rust`,
-an operation whose answer hands out a link to a file, as
+An operation whose answer hands out a link to a file, as
 [`bn.link`](./model.md#files-what-a-project-declares-and-reads) in the model
 says, goes to the API each time and counts as a `bypass`. Such a link is good
 for a while, and perhaps for one use, so a stored one would answer the call

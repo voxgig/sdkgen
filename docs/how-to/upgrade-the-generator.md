@@ -8721,7 +8721,7 @@ authority in `tls.ca`.
 Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
 part that names your project:
 
-### Expect a `go`, `py`, `php`, `rb`, `lua`, `perl`, `java`, `kotlin`, `scala`, `csharp`, `swift`, or `clojure` client to mask an answer's text and its links
+### Expect a client of any target but `ts` and `js` to mask an answer's text and its links
 
 These clients now mask what `ts` and `js` mask, wherever it leaves the client:
 

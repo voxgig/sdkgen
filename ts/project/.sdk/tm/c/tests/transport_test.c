@@ -528,16 +528,19 @@ static void limit_serve(int fd) {
   }
 }
 
-// A request the call's transfer marks, through the fetcher.
-static voxgig_value* transfer_on(ProjectNameSDK* sdk, const char* direction, const char* url,
-                                 voxgig_value* fetchdef, PNError** err) {
+static Context* transfer_ctx(ProjectNameSDK* sdk, const char* direction) {
   CtxSpec cs;
   memset(&cs, 0, sizeof(cs));
   cs.opname = "load";
   cs.ctrl = cmap(1, "transfer", cmap(2, "slot", v_str("file"), "direction", v_str(direction)));
+  return make_context_util(cs, sdk_get_root_ctx(sdk));
+}
+
+// A request the call's transfer marks, through the fetcher.
+static voxgig_value* transfer_on(ProjectNameSDK* sdk, const char* direction, const char* url,
+                                 voxgig_value* fetchdef, PNError** err) {
   *err = NULL;
-  return utility_fetch(sdk_get_utility(sdk), make_context_util(cs, sdk_get_root_ctx(sdk)), url,
-    fetchdef, err);
+  return utility_fetch(sdk_get_utility(sdk), transfer_ctx(sdk, direction), url, fetchdef, err);
 }
 
 // The secret registered as a caller's is: as the credential, or as a clean
@@ -1029,7 +1032,9 @@ int main(void) {
   // ---- a file transfer and other origins (O1 to O8) ----------------------
   ProjectNameSDK* plain = binary_client(base, v_map());
   snprintf(url, sizeof(url), "%s/dl-out", base);
-  res = transfer_on(plain, "read", url, cmap(2, "method", v_str("GET"),
+  Context* download = transfer_ctx(plain, "read");
+  err = NULL;
+  res = utility_fetch(sdk_get_utility(plain), download, url, cmap(2, "method", v_str("GET"),
     "headers", credential_headers()), &err);
   CHECK(NULL == err && 200 == to_int(getp(res, "status")) && arrived_is(res, "BYTES"),
     "O1: a download follows to another origin");
@@ -1039,15 +1044,9 @@ int main(void) {
     0 == strncmp(get_str(voxgig_as_list(far)->items[0], "target"), "/file", 5),
     "O1: the API, then the other origin's file");
   CHECK(!sent_credential(far) && sent_credential(api), "O1: the other origin got no credential");
-  {
-    CtxSpec cs;
-    memset(&cs, 0, sizeof(cs));
-    cs.opname = "load";
-    Context* cctx = make_context_util(cs, sdk_get_root_ctx(plain));
-    char* shown = voxgig_jsonify(clean_util(cctx, v_str("redirected to /file?sig=" CAPABILITY "&x=1")),
-      NULL);
-    CHECK(NULL == strstr(shown, CAPABILITY), "O1: the Location's capability is masked");
-  }
+  char* shown = voxgig_jsonify(clean_util(download, v_str("redirected to /file?sig=" CAPABILITY "&x=1")),
+    NULL);
+  CHECK(NULL == strstr(shown, CAPABILITY), "O1: the Location's capability is masked");
 
   ProjectNameSDK* bare = binary_client(base, v_map());
   res = fetch_on(bare, url, cmap(2, "method", v_str("GET"), "headers", credential_headers()), &err);

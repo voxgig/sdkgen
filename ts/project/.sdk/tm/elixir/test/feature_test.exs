@@ -1032,6 +1032,26 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  test "cache asks each time for an answer that hands out a link" do
+    if has?("cache") do
+      link = &"https://files.example.test/e1?sig=#{&1}"
+      {server, calls} = FH.recording_server(fn n, _fd -> {FH.make_texted(~s({"url":"#{link.(n)}"})), nil} end)
+      h = harness([fspec("cache", %{"ttl" => 10000})], %{server: server})
+      load = fn point -> S.getprop(FH.op(h, %{path: "/episode/e1/audio-link", point: point}).data, "url") end
+      linked = S.jm(["links", S.jt([S.jm(["url", "url", "slot", "audio", "dir", "read"])])])
+
+      assert load.(linked) == link.(1)
+      assert load.(linked) == link.(2), "a stored link was handed out"
+      assert S.getprop(track(h, "_cache"), "bypass") == 2
+      assert S.getprop(FH.feature(h, "cache"), "size") == 0
+
+      # Another point's answer is stored as before.
+      stored = load.(S.jm([]))
+      assert load.(S.jm([])) == stored
+      assert S.size(calls) == 3
+    end
+  end
+
   test "cache stores nothing at a max of zero or below" do
     if has?("cache") do
       for max <- [0, -1] do

@@ -20,6 +20,7 @@ pub const Point = struct {
     // The operation's declared servers, which the request goes to the first of
     // unless the caller gave a base: origins of the API for this point alone.
     servers: Value,
+    links: Value,
 
     pub fn make(altmap: Value) *Point {
         const p = h.A().create(Point) catch unreachable;
@@ -63,6 +64,10 @@ pub const Point = struct {
             .transform = transform,
             .servers = switch (h.getp(altmap, "servers")) {
                 .array => h.getp(altmap, "servers"),
+                else => h.vnull(),
+            },
+            .links = switch (h.getp(altmap, "links")) {
+                .array => h.getp(altmap, "links"),
                 else => h.vnull(),
             },
         };

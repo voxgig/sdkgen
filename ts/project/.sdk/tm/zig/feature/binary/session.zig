@@ -325,15 +325,21 @@ pub fn done(ctx: *Context) void {
     const spec = ctx.spec orelse return;
     state.origin = originText(spec.url);
     const location = transfer.header(result.headers, "location");
-    if (0 < location.len) state.location = transfer.joinUrl(spec.url, location);
+    if (0 == location.len) return;
+    state.location = transfer.joinUrl(spec.url, location);
+    const at = state.location orelse return;
+    // The session keeps this URL, so its mask outlives the call that met it.
+    if (transfer.crossOrigin(spec.url, at)) capability(ctx, at, &.{});
 }
 
 // A session URL and a record name are capabilities: a secret of the client
 // from the moment a token holds them.
-fn capability(ctx: *Context, held: SessionToken) void {
+fn capability(ctx: *Context, url: []const u8, match: []const control.MatchPair) void {
     const util = @import("../../core/utility.zig");
-    if (0 < held.url.len) util.clean_add_util(ctx, held.url);
-    for (held.match) |m| util.clean_add_util(ctx, m.value);
+    if (0 < url.len) {
+        for (transfer.capabilityForms(ctx, url)) |form| util.clean_add_util(ctx, form);
+    }
+    for (match) |m| util.clean_add_util(ctx, m.value);
 }
 
 pub fn token(_: *anyopaque, call: SessionCall) SessionToken {
@@ -370,7 +376,7 @@ pub fn token(_: *anyopaque, call: SessionCall) SessionToken {
         .sha256 = if (state.offset != null) (state.sha256 orelse "") else "",
         .refused = state.refused,
     };
-    capability(call.ctx, tok);
+    capability(call.ctx, tok.url, tok.match);
     return tok;
 }
 
@@ -391,7 +397,7 @@ pub fn @"resume"(_: *anyopaque, call: SessionCall, given: *const SessionToken) ?
         if (userinfo(tok.url)) return invalid("holds a session URL with credentials in it");
         if (!reachable(ctx, ownOrigin(ctx, call.entity_name, tok.url), tok.url)) return invalid("holds a session URL on an origin this client does not reach");
     }
-    capability(ctx, tok.*);
+    capability(ctx, tok.url, tok.match);
 
     const record = h.omap();
     for (tok.match) |m| h.setp(record, h.A().dupe(u8, m.key) catch m.key, h.vstr(h.A().dupe(u8, m.value) catch m.value));

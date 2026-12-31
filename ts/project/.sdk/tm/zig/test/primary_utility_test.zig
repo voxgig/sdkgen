@@ -1382,3 +1382,65 @@ test "primary corpus: makeFetchDef.encoded" {
 test "primary corpus: clean.binary" {
     try runCodec("clean", "binary", null, Codec.clean);
 }
+
+// The entity of a call, which holds a record as its own does.
+const Held = struct {
+    record: Value,
+
+    fn getName(_: *anyopaque) []const u8 {
+        return "file";
+    }
+    fn makeFn(p: *anyopaque) sdk.Entity {
+        return .{ .ptr = p, .vtable = &vt };
+    }
+    fn copied(_: *anyopaque, _: ?Value) Value {
+        @panic("clean reads the record without a copy or a hook");
+    }
+    fn heldData(p: *anyopaque) Value {
+        const self: *Held = @ptrCast(@alignCast(p));
+        return self.record;
+    }
+    const vt = sdk.Entity.VTable{ .get_name = getName, .make = makeFn, .data = copied, .matchv = copied, .held_data = heldData };
+};
+
+// The clean settings a case is written for, whatever this project sets.
+fn cleaning(given: Value) Value {
+    const keys = h.olist();
+    for ([_][]const u8{ "key", "secret", "token", "refresh", "password", "passwd", "authorization", "cookie", "credential", "signature" }) |key| {
+        keys.array.append(h.vstr(key)) catch unreachable;
+    }
+    const out = h.jo(&.{
+        .{ "active", h.vbool(true) },
+        .{ "hint", h.vnum(0) },
+        .{ "keys", keys },
+        .{ "mask", h.vstr("[redacted]") },
+        .{ "min", h.vnum(4) },
+    });
+    if (given == .object) {
+        var it = given.object.iterator();
+        while (it.next()) |kv| h.setp(out, kv.key_ptr.*, kv.value_ptr.*);
+    }
+    return out;
+}
+
+// A call that holds what a case says it does: its client's clean settings, the
+// places of its entity's links, the entity's data, and the answer.
+fn cleanHeld(a: std.mem.Allocator, args: []const StdJson, po: *?StdJson, em: *?[]const u8) anyerror!StdJson {
+    _ = po;
+    _ = em;
+    const raw = entryarg(args, 0);
+    const held = try vs.fromStdJson(a, raw);
+    const ctx = try corpusCtxOpts(a, raw, fh.at_path(h.jo(&.{.{ "clean", cleaning(h.getp(held, "clean")) }})));
+    ctx.config = h.jo(&.{.{ "entity", h.jo(&.{.{ "file", h.jo(&.{.{ "links", h.getp(held, "links") }}) }}) }});
+    var entity = Held{ .record = h.getp(held, "data") };
+    ctx.entity = .{ .ptr = &entity, .vtable = &Held.vt };
+    return try vs.toStdJson(a, util.clean_util(ctx, h.getp(held, "value")));
+}
+
+test "primary corpus: clean.text" {
+    try runCodec("clean", "text", null, cleanHeld);
+}
+
+test "primary corpus: clean.link" {
+    try runCodec("clean", "link", null, cleanHeld);
+}

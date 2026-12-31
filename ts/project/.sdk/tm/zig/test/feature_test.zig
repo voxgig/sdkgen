@@ -1134,6 +1134,35 @@ test "feature cache: hands on unread what it will not store" {
     }
 }
 
+fn replyLinked(n: i64, _: *sdk.Context, _: Value) fh.E!Value {
+    const link = "https://files.example.test/e1?sig=";
+    return fh.fh_texted(std.fmt.allocPrint(h.A(), "{{\"url\":\"{s}{d}\"}}", .{ link, n }) catch unreachable, vnull());
+}
+
+test "feature cache: asks each time for an answer that hands out a link" {
+    if (!fh.fh_present(&.{"cache"})) return;
+    const rec = fh.Recorder.new(replyLinked);
+    const f = sdk.CacheFeature.make();
+    const cf: *sdk.CacheFeature = @ptrCast(@alignCast(f.ptr));
+    const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = vnull() }});
+    const link = h.jo(&.{ .{ "url", h.vstr("url") }, .{ "slot", h.vstr("audio") }, .{ "dir", h.vstr("read") } });
+    const steps = [_]struct { point: Value, sig: []const u8 }{
+        .{ .point = h.jo(&.{.{ "links", h.ja(&.{link}) }}), .sig = "1" },
+        .{ .point = h.jo(&.{.{ "links", h.ja(&.{link}) }}), .sig = "2" },
+        // Another point's answer is stored as before.
+        .{ .point = h.omap(), .sig = "3" },
+        .{ .point = h.omap(), .sig = "3" },
+    };
+    for (steps, 1..) |step, i| {
+        const seen = hh.op(.{ .op = "load", .path = "/episode/e1/audio-link", .point = step.point }).data;
+        const want = std.fmt.allocPrint(h.A(), "https://files.example.test/e1?sig={s}", .{step.sig}) catch unreachable;
+        try testing.expectEqualStrings(want, h.get_str(seen, "url") orelse "");
+        try testing.expect(cf.track.bypass == @min(2, i));
+        try testing.expect((0 == cf.track.size) == (i < 3));
+    }
+    try testing.expect(rec.count() == 3);
+}
+
 // How long the text of a path's answer is.
 fn textLen(url: []const u8) usize {
     if (std.mem.endsWith(u8, url, "/large")) return 90;

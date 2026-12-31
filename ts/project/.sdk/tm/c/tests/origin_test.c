@@ -88,6 +88,13 @@ static void a_point_carries_the_servers_it_declares(void) {
   CHECK(v_is_noval(point_new(v_map())->servers), "none where it declares none");
 }
 
+static void a_point_carries_the_links_its_answer_hands_out(void) {
+  voxgig_value* list = clist(1,
+    cmap(3, "url", v_str("url"), "slot", v_str("audio"), "dir", v_str("read")));
+  CHECK(v_eq(point_new(cmap(1, "links", list))->links, list), "the links its answer hands out");
+  CHECK(v_is_noval(point_new(v_map())->links), "none where it hands out none");
+}
+
 // --- the origins of the API ----------------------------------------------------
 
 // A call, on a point where one is given, of a client with this base and these
@@ -394,6 +401,45 @@ static void a_stated_credential_is_sent_as_stated_and_masked(void) {
   voxgig_value* cleaned = clean_util(ctx, cmap(1, "note", v_str("the token is " STATED)));
   const char* note = field(cleaned, "note");
   CHECK('\0' != note[0] && NULL == strstr(note, STATED), note);
+
+  CHECK(!clean_secret_util(call_of(stack), "x-note", token), "a later call masks it");
+  CHECK(NULL == strstr(kept(stack), STATED), textf("the client keeps it: %s", kept(stack)));
+}
+
+static void shows(Context* ctx, const char* given, const char* expected) {
+  CHECK_STR_EQ(voxgig_as_string(clean_util(ctx, v_str(given))), expected, given);
+}
+
+static void a_redirect_names_a_capability_of_its_call_alone(void) {
+  Stack stack = signer(NULL, NULL);
+  const char* before = kept(stack);
+  const char* seen = textf("CAPSIG %s %s %s %s%s", CAPSIG, CAPKEY, CAPTOKEN, OTHERHOST, SIGNED);
+  const char* hidden = "CAPSIG [redacted] [redacted] [redacted] [redacted]";
+  const char* plain = "host 3600 application/octet-stream attachment; filename=talk.wav";
+
+  CtxSpec cs;
+  memset(&cs, 0, sizeof(cs));
+  cs.ctrl = cmap(1, "transfer", cmap(2, "slot", v_str("file"), "direction", v_str("read")));
+  Context* download = make_context_util(cs, stack.rootctx);
+  Answer answer = { NULL, NULL };
+  answer.value = utility_fetch(stack.utility, download, textf("%s/signed", API),
+    cmap(2, "method", v_str("GET"), "headers", api_headers()), &answer.err);
+  CHECK_INT_EQ(status_of(answer), 200, "the download");
+  only("at the other", arrivals("other"));
+  shows(download, seen, hidden);
+  shows(download, plain, plain);
+
+  // An answer that names a resource there, as the create of an upload session does.
+  Context* create = called(stack.rootctx, v_map());
+  create->spec = spec_new(cmap(3, "base", v_str(API), "path", v_str("created"), "method", v_str("POST")));
+  PNError* err = NULL;
+  Response* created = make_request_util(create, &err);
+  CHECK(NULL == err && NULL != created && 201 == created->status, "the create");
+  shows(create, seen, hidden);
+  shows(create, plain, plain);
+
+  CHECK_STR_EQ(kept(stack), before, "the client keeps what a redirect names");
+  shows(call_of(stack), seen, seen);
 }
 
 static const char* line_and_token(voxgig_value* one) {
@@ -1116,6 +1162,7 @@ int main(void) {
   LANDED = textf("%s/landed", DECLARED);
 
   RUN(a_point_carries_the_servers_it_declares);
+  RUN(a_point_carries_the_links_its_answer_hands_out);
   RUN(the_clients_base_is_the_apis);
   RUN(a_url_that_a_fetch_could_read_another_way_names_no_origin);
   RUN(a_declared_server_is_the_apis_for_its_point_alone);
@@ -1132,6 +1179,7 @@ int main(void) {
   RUN(control_the_api_gets_every_credential);
   RUN(another_origin_gets_nothing_of_the_clients);
   RUN(a_stated_credential_is_sent_as_stated_and_masked);
+  RUN(a_redirect_names_a_capability_of_its_call_alone);
   RUN(a_hop_of_a_bare_request_is_never_signed);
   RUN(a_wrapper_that_changes_a_bare_requests_headers_fails_it);
   RUN(a_wrapper_that_moves_a_bare_request_fails_it);

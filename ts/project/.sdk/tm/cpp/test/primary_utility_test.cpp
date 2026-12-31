@@ -157,6 +157,23 @@ static void runsection(const std::string& name, const res::Subject& subject,
   primaryRun().runsetflags(name, basic, true, subject);
 }
 
+// One further set of a corpus section, which an older test.json does not hold.
+static void runcodec(const std::string& name, const std::string& kind, const res::Subject& subject) {
+  const std::string label = name + "." + kind;
+  const Value section = Helpers::toMapAny(getp(primaryRun().set(name), kind));
+  if (!section.is_map()) {
+    std::cout << "  SKIP [" << label << "]: this project's test.json has no such section\n";
+    return;
+  }
+  const Value set = getp(section, "set");
+  if (!set.is_list() || set.as_list()->empty()) {
+    sdktest::record_fail(label, "test corpus section \"" + label + "\" is EMPTY");
+    return;
+  }
+  sdktest::checks()++;
+  primaryRun().runsetflags(label, section, true, subject);
+}
+
 // Helper: create basic test context.
 static CtxPtr makeTestCtx(std::shared_ptr<ProjectNameSDK> client_, UtilityPtr utility) {
   CtxSpec cs;
@@ -203,6 +220,7 @@ static void exists() {
   auto c = client();
   UtilityPtr utility = c->getUtility();
   ASSERT_TRUE((bool)utility->clean, "clean");
+  ASSERT_TRUE((bool)utility->cleanAddCall, "cleanAddCall");
   ASSERT_TRUE((bool)utility->done, "done");
   ASSERT_TRUE((bool)utility->makeError, "makeError");
   ASSERT_TRUE((bool)utility->featureAdd, "featureAdd");
@@ -257,6 +275,87 @@ static void cleanCorpus() {
     CtxPtr ctx = res::omni_ctx(args[0], c, utility);
     return utility->clean(ctx, args[1]);
   });
+}
+
+// The entity of a call, which holds a record as its own does.
+class Held : public Entity {
+public:
+  explicit Held(Value record) : record_(std::move(record)) {}
+  std::string getName() override { return "file"; }
+  EntityPtr make() override { return std::make_shared<Held>(Value::undef()); }
+  Value data(const Value&) override {
+    throw std::logic_error("clean reads the record without a copy or a hook");
+  }
+  Value match(const Value&) override { return Value::undef(); }
+  void markDeleted() override {}
+  bool deleted() override { return false; }
+  Value heldData() override { return record_; }
+
+private:
+  Value record_;
+};
+
+// The clean settings a case is written for, whatever this project sets.
+static Value cleaning() {
+  Value keys = vlist();
+  for (const char* key : {"key", "secret", "token", "refresh", "password", "passwd", "authorization",
+                          "cookie", "credential", "signature"}) {
+    keys.as_list()->push_back(Value(key));
+  }
+  return fhMap({{"active", Value(true)}, {"hint", Value(0)}, {"keys", keys},
+                {"mask", Value("[redacted]")}, {"min", Value(4)}});
+}
+
+// A call that holds what a case says it does: its client's clean settings,
+// the places of its entity's links, the entity's data, and the answer.
+struct Holding {
+  std::shared_ptr<ProjectNameSDK> client;
+  std::shared_ptr<Held> entity;
+  CtxPtr ctx;
+
+  explicit Holding(const Value& held) : entity(std::make_shared<Held>(getp(held, "data"))) {
+    Value settings = cleaning();
+    const Value given = getp(held, "clean");
+    if (given.is_map()) {
+      for (const auto& kv : *given.as_map()) map_put(settings, kv.first, kv.second);
+    }
+    client = ProjectNameSDK::testSDK(Value::undef(), sdktest::atPath(fhMap({{"clean", settings}})));
+    const Value links = fhMap({{"links", getp(held, "links")}});
+    ctx = rs::make_ctx_from_map(fhMap({{"config", fhMap({{"entity", fhMap({{"file", links}})}})},
+                                       {"reqdata", getp(held, "reqdata")},
+                                       {"response", getp(held, "response")},
+                                       {"result", getp(held, "result")}}),
+                                client, client->getUtility());
+    ctx->cleancfg = client->getRootCtx()->cleancfg;
+    ctx->entity = entity.get();
+    ctx->entityLife = entity->life;
+  }
+};
+
+static void cleanKind(const std::string& kind) {
+  runcodec("clean", kind, [](std::vector<Value>& args) -> Value {
+    const Holding call(args[0]);
+    return call.ctx->utility->clean(call.ctx, getp(args[0], "value"));
+  });
+}
+
+static void cleanText() { cleanKind("text"); }
+
+static void cleanLink() { cleanKind("link"); }
+
+// A context can outlive its entity, as that of a stream does.
+static void cleanLinkOnceItsEntityIsGone() {
+  const auto link = [](const std::string& name) {
+    return Value("https://files.example.test/" + name + "?sig=aB3x9");
+  };
+  const auto record = [&link](const std::string& name) { return fhMap({{"url", link(name)}}); };
+  Holding call(fhMap({{"links", vlist({Value("url")})}, {"result", fhMap({{"body", record("answered")}})}}));
+  call.ctx->data = record("held");
+  call.ctx->op = std::make_shared<Operation>(fhMap({{"entity", Value("file")}}));
+  call.entity.reset();
+  for (const char* name : {"answered", "held"}) {
+    ASSERT_EQ_VAL(call.ctx->utility->clean(call.ctx, link(name)), Value("[redacted]"), name);
+  }
 }
 
 // --- done -------------------------------------------------------------------
@@ -1091,6 +1190,9 @@ int main(int argc, char** argv) {
   T_RUN(exists);
   T_RUN(cleanBasic);
   T_RUN(cleanCorpus);
+  T_RUN(cleanText);
+  T_RUN(cleanLink);
+  T_RUN(cleanLinkOnceItsEntityIsGone);
   T_RUN(doneBasic);
   T_RUN(makeErrorBasic);
   T_RUN(makeErrorNoThrow);

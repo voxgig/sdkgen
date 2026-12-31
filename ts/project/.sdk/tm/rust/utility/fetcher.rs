@@ -894,7 +894,7 @@ fn supplied_hops(
 
 /// The one way to send a request to another origin: bare, with the headers
 /// given and nothing of the client's. A credential among them is the link's
-/// own, sent as stated and masked from then on. A body that streams is `plan`,
+/// own, sent as stated and masked for its call. A body that streams is `plan`,
 /// since the closed value union holds no reader.
 pub fn bare_request(
     ctx: &Rc<Context>,
@@ -940,11 +940,11 @@ pub fn bare_request(
 
 // The whole value, and the token after a scheme word.
 fn stated(ctx: &Rc<Context>, value: &str) {
-    ctx.util().clean_add(ctx, value);
+    ctx.util().clean_add_call(ctx, value);
     if let [scheme, token] = value.split_whitespace().collect::<Vec<&str>>()[..] {
         let word = |b: u8| b.is_ascii_alphanumeric() || b"_.+-".contains(&b);
         if scheme.as_bytes()[0].is_ascii_alphabetic() && scheme.bytes().all(word) {
-            ctx.util().clean_add(ctx, token);
+            ctx.util().clean_add_call(ctx, token);
         }
     }
 }

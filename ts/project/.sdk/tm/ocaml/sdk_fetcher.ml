@@ -162,13 +162,13 @@ let add_stated (ctx : ctx) (value : string) : unit =
         | _ -> false) then word (i + 1) else i in
   let at = word 0 in
   let token = String.trim (past text at) in
-  (cu ctx).u_clean_add ctx value;
+  (cu ctx).u_clean_add_call ctx value;
   if at > 0 && token <> "" && blank text.[at] && not (String.exists blank token) then
-    (cu ctx).u_clean_add ctx token
+    (cu ctx).u_clean_add_call ctx token
 
 (* The one way to send a request to another origin: bare, with the headers
  * given and nothing of the client's. A credential among them is the link's
- * own, sent as stated and masked from then on. A body that streams is a
+ * own, sent as stated and masked for its call. A body that streams is a
  * function, as make_fetch_def gives one, beside a `reopen` where it has one. *)
 let bare_request (ctx : ctx) (url : string) (given : value) : value * sdk_error option =
   let headers = empty_map () in

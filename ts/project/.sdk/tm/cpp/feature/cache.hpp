@@ -167,6 +167,16 @@ private:
       return inner(ctx, url, fetchdef);
     }
 
+    // A link to a file is good for a while, and may be good once: a stored one
+    // would answer the call that asks for a fresh one.
+    if (!is_nullish(getp(ctx->point, "links"))) {
+      {
+        std::lock_guard<std::mutex> hold(lock);
+        bypass++;
+      }
+      return inner(ctx, url, fetchdef);
+    }
+
     std::string key = method + " " + url + " " + digest(ctx, getp(fetchdef, "headers"));
     long long now = fopt::foptNow(options)();
 

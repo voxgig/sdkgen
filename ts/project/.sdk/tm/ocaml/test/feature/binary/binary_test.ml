@@ -2638,6 +2638,26 @@ let resume_hardening_cases (r : slot) =
         check "cleared" (h.bh_token () = None);
         check "listing" (listing dir = ["a.bin"; "b.bin"]));
 
+    add "a link that a token's match holds is masked on the error, and the token still resumes" (fun () ->
+        let file = Filename.concat (tmpdir ()) "a.bin" in
+        scripted_by (fun n _ _ -> if n = 1 then cut 7000 else rest 7000);
+        let cl = sclient ~opts:[("attempts", Num 1.)] () in
+        let root = match cl.cl_rootctx with Some root -> root | None -> raise (Check "a client without a context") in
+        let placed map key v = jo (items_pairs map @ [(key, v)]) in
+        let entities = getp root.c_config "entity" in
+        root.c_config <- placed root.c_config "entity"
+            (placed entities r.s_entity (placed (getp entities r.s_entity) "links" (ja [Str "at"])));
+        let (ent, h) = handle cl r in
+        let matched = placed (ent.e_match_get ()) "at" (Str "https://files.test/a?sig=1") in
+        ent.e_data_set matched;
+        ent.e_match_set matched;
+        let e = refused (fun () -> h.bh_save ~opts:(jo [("keepPartial", Bool true)]) file) in
+        let token = match e.err_resume with Some t -> t | None -> raise (Check "no token on the error") in
+        check_eq "the link in the token's match"
+          (Option.value (List.assoc_opt "at" token.tk_match) ~default:"") "[redacted]";
+        ignore (h.bh_save_resume file token);
+        check "whole" (read_file file = full));
+
     (* The fs plugin's file calls faulted for one save through its seam, the
        platform's put back however it ends. *)
     let faulted ?write ?truncate f =
@@ -2932,6 +2952,7 @@ let plugin_of (r : sref) = if r.r_dialect = "tus" then "session-tus" else "sessi
 
 let s_base = "http://api.test"
 let s_other = "http://elsewhere.test"
+let s_signed = "q8Zt4LmW2xYb"
 let s_kept : (string, kept) Hashtbl.t = Hashtbl.create 16
 let s_fault = ref ""
 let s_patches : ((string * string) list * int) list ref = ref []
@@ -2996,7 +3017,8 @@ let listener = Func (fun _ args _ _ ->
         let size = match getp (Sdk_json.json_read (if body = "" then "{}" else body)) "size" with
           | Num n -> int_of_float n | _ -> 0 in
         let id = "s" ^ string_of_int (Hashtbl.length s_kept) in
-        let location = (if fault = "elsewhere" then s_other else "") ^ path ^ "/" ^ id in
+        let own = path ^ "/" ^ id in
+        let location = if fault = "elsewhere" then s_other ^ own ^ "?signature=" ^ s_signed else own in
         Hashtbl.replace s_kept id { k_id = id; k_size = size; k_bytes = ""; k_dialect = dialect; k_location = location };
         say 201 [("location", location)] (Some (record_text id size 0))
       end else
@@ -3095,6 +3117,15 @@ let masked (cl : sdk_client) (text : string) : bool =
   match cl.cl_rootctx with
   | Some root -> not (contains (jsonify (cl.cl_utility.u_clean root (jo [("v", Str text)]))) text)
   | None -> false
+
+(* A client of a session masks its URL in every form that says where it is. *)
+let masks_session (cl : sdk_client) (url : string) : unit =
+  let scheme = String.length "http://" in
+  let shown form = match cl.cl_rootctx with
+    | Some root -> cl.cl_utility.u_clean root (Str form)
+    | None -> Noval in
+  List.iter (fun form -> check ("a client shows " ^ form) (shown form = Str "[redacted]"))
+    [url; String.sub url scheme (String.length url - scheme); "signature=" ^ s_signed; s_signed]
 
 (* A session server that keeps one upload and answers as its dialect does,
    unless the case's script answers first. *)
@@ -3297,12 +3328,17 @@ let session_cases (refs : sref list) (write : slot option) : (string * (unit -> 
       s_fault := "";
       let told = (Hashtbl.find s_kept (id_of ent)).k_location in
       check "the Location masked as it arrived" (masked cl told);
+      masks_session cl told;
       check_eq "code" (code (fun () -> send ent (bytes_of (session_content 7)))) "binary_redirect_refused";
       match (Sdk_binary.session_token_of ent).sk_url with
       | Some url ->
         check ("on the other origin: " ^ url) (String.length url > String.length s_other
                                                 && String.sub url 0 (String.length s_other) = s_other);
-        check "the token's URL masked" (masked cl url)
+        check "the token's URL masked" (masked cl url);
+        check_eq "the token's URL" url told;
+        let later = session_client ~opts:[("hosts", ja [Str "elsewhere.test"])] listener in
+        ignore (Sdk_binary.session_resume (entity_of later r) (Sdk_binary.session_token_of ent));
+        masks_session later told
       | None -> raise (Check "the token has no URL"));
 
   add "write: false refuses before any request" (fun r ->

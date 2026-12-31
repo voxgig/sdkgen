@@ -48,6 +48,7 @@ static const EntityVT entyvar_VT = {
   SESSION_DEF_REF,
   entity_session_state,
   entity_end,
+  entity_held_data,
 };
 
 Entity* entyvar_entity_new(ProjectNameSDK* client, voxgig_value* entarg) {

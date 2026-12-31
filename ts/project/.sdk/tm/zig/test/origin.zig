@@ -21,6 +21,16 @@ pub const OPT = "OPTION-canary-o5h3j7";
 pub const COOKIE = "COOKIE-canary-c2m8l6";
 pub const HSECRET = "HMAC-secret-s6v4p9";
 pub const STATED = "STATED-canary-l1k5m3";
+pub const CAPSIG = "CAPSIG-p9o8i7u6y5";
+pub const CAPKEY = "CAPKEY-q1w2e3/20261230/eu-west-1/s3/request";
+pub const CAPTOKEN = "captok-7";
+
+/// As a store signs a download, plain values beside the secret ones.
+pub const SIGNED = "/file?X-Amz-Algorithm=HMAC-SHA256" ++
+    "&X-Amz-Credential=CAPKEY-q1w2e3%2F20261230%2Feu-west-1%2Fs3%2Frequest&X-Amz-Expires=3600" ++
+    "&X-Amz-SignedHeaders=host&X-Amz-Security-Token=captok-7&X-Amz-Signature=CAPSIG-p9o8i7u6y5" ++
+    "&response-content-type=application%2Foctet-stream" ++
+    "&response-content-disposition=attachment%3B%20filename%3Dtalk.wav";
 
 const CREDENTIAL_NAMES = [_][]const u8{ "authorization", "cookie", "x-api-key", "x-hmac" };
 
@@ -188,6 +198,11 @@ pub const World = struct {
         if (std.mem.eql(u8, "/up", path)) return moved_to(307, DECLARED ++ "/landed");
         if (std.mem.eql(u8, "/up-other", path)) return moved_to(307, OTHERHOST ++ "/landed");
         if (std.mem.eql(u8, "/away-back", path)) return moved_to(307, OTHERHOST ++ "/back");
+        if (std.mem.eql(u8, "/signed", path)) return moved_to(302, OTHERHOST ++ SIGNED);
+        if (std.mem.eql(u8, "/created", path)) {
+            const record = h.jo(&.{.{ "id", h.vstr("c1") }});
+            return fh.fh_response(201, record, with(json_type(), "location", h.vstr(OTHERHOST ++ SIGNED)));
+        }
         if (std.mem.eql(u8, "/files/next", path)) return moved_to(307, "/ok?next=https://files.example.test/a");
         const again = std.mem.eql(u8, "/files/again", path);
         if (again and null == std.mem.indexOfScalar(u8, sent.url, '?')) return moved_to(307, "?token=1");
@@ -401,6 +416,11 @@ pub const Stack = struct {
     pub fn bare(self: Stack, on: *Context, url: []const u8, given: Value) Answer {
         _ = self;
         return .of(on, sdk.utilmod.bare_request(on, url, given));
+    }
+
+    /// What the client masks in every call.
+    pub fn kept_values(self: Stack) []const u8 {
+        return h.stringify(h.getp(self.rootctx.cleancfg, "values"));
     }
 
     pub fn signed(self: Stack) i64 {

@@ -113,6 +113,8 @@ voxgig_value* entity_data(Entity* e, voxgig_value* args) {
   return scope_out(step, voxgig_clone(self->data), NULL);
 }
 
+voxgig_value* entity_held_data(Entity* e) { return ((EntityBase*)e)->data; }
+
 voxgig_value* entity_matchv(Entity* e, voxgig_value* args) {
   EntityBase* self = (EntityBase*)e;
   v_scope* step = scope_step();

@@ -12846,14 +12846,8 @@ const CLEAN_RESPONSE_LINE = /clean: response swept (\d+) surface\(s\), (\d+) lea
 // An answer whose text states a secret that only its field's name gives away.
 const CLEAN_ANSWER_LINE = /clean: answer swept (\d+) surface\(s\), (\d+) leak\(s\)/
 
-// The targets that mask it.
-const ANSWER_TARGETS = ['clojure', 'csharp', 'go', 'java', 'js', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb', 'scala', 'swift', 'ts']
-
 // An answer that hands out a signed link to a file.
 const CLEAN_LINK_LINE = /clean: link swept (\d+) surface\(s\), (\d+) leak\(s\)/
-
-// The targets that mask it.
-const LINK_TARGETS = ['clojure', 'csharp', 'go', 'java', 'js', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb', 'scala', 'swift', 'ts']
 
 // The fourth: a capability URL, the Location of a redirect to another origin.
 // A sweep whose transport cannot run where it is follows no redirect and
@@ -12861,15 +12855,9 @@ const LINK_TARGETS = ['clojure', 'csharp', 'go', 'java', 'js', 'kotlin', 'lua', 
 const CLEAN_CAPABILITY_LINE =
   /clean: capability swept (\d+) surface\(s\), (\d+) leak\(s\)(: no transport follows a redirect here)?/
 
-// The targets whose sweep carries the capability canary.
-const CAPABILITY_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
-
 // What a client is left with once the call that met the URL has ended.
 const CLEAN_CAPABILITY_LEFT_LINE =
   /clean: capability left (\d+) value\(s\) with the client, hid plain words in (\d+) call\(s\)/
-
-// The targets whose client keeps nothing of a capability URL.
-const CAPABILITY_CALL_TARGETS = ['clojure', 'csharp', 'go', 'java', 'js', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb', 'scala', 'swift', 'ts']
 
 // The targets whose transport is a library a machine may lack: only their
 // sweep may say that it had no redirect to follow.
@@ -13529,16 +13517,14 @@ async function cleanSweep(t: any, lane: CleanLane, sdkroot: string, model: strin
   strictEqual(Number(answered![2]), 0,
     'the ' + lane.target + ' sweep found a response of bytes that left the SDK')
 
-  if (ANSWER_TARGETS.includes(lane.target)) {
-    const answer = ran.out.match(CLEAN_ANSWER_LINE)
-    ok(null != answer, 'the ' + lane.target + ' sweep did not report a search ' +
-      'for a field of an answer:\n' + tail(ran.out))
-    ok(0 < Number(answer![1]), 'the ' + lane.target + ' sweep searched no answer')
-    strictEqual(Number(answer![2]), 0,
-      'the ' + lane.target + ' sweep found a field of an answer that left the SDK')
-  }
+  const answer = ran.out.match(CLEAN_ANSWER_LINE)
+  ok(null != answer, 'the ' + lane.target + ' sweep did not report a search ' +
+    'for a field of an answer:\n' + tail(ran.out))
+  ok(0 < Number(answer![1]), 'the ' + lane.target + ' sweep searched no answer')
+  strictEqual(Number(answer![2]), 0,
+    'the ' + lane.target + ' sweep found a field of an answer that left the SDK')
 
-  if (LINK_TARGETS.includes(lane.target) && model.includes(CLEAN_LINK)) {
+  if (model.includes(CLEAN_LINK)) {
     const link = ran.out.match(CLEAN_LINK_LINE)
     ok(null != link, 'the ' + lane.target + ' sweep did not report a search ' +
       'for a link to a file:\n' + tail(ran.out))
@@ -13547,30 +13533,26 @@ async function cleanSweep(t: any, lane: CleanLane, sdkroot: string, model: strin
       'the ' + lane.target + ' sweep found a link to a file that left the SDK')
   }
 
-  if (CAPABILITY_TARGETS.includes(lane.target)) {
-    const capability = ran.out.match(CLEAN_CAPABILITY_LINE)
-    ok(null != capability, 'the ' + lane.target + ' sweep did not report a search ' +
-      'for a capability URL:\n' + tail(ran.out))
-    if (null != capability![3]) {
-      ok(CAPABILITY_NO_TRANSPORT.includes(lane.target),
-        'the ' + lane.target + ' sweep followed no redirect, and it has a transport')
-      strictEqual(Number(capability![1]), 0)
-    }
-    else {
-      ok(0 < Number(capability![1]),
-        'the ' + lane.target + ' sweep followed no redirect to another origin')
-    }
-    strictEqual(Number(capability![2]), 0,
-      'the ' + lane.target + ' sweep found a capability URL that left the SDK')
+  const capability = ran.out.match(CLEAN_CAPABILITY_LINE)
+  ok(null != capability, 'the ' + lane.target + ' sweep did not report a search ' +
+    'for a capability URL:\n' + tail(ran.out))
+  if (null != capability![3]) {
+    ok(CAPABILITY_NO_TRANSPORT.includes(lane.target),
+      'the ' + lane.target + ' sweep followed no redirect, and it has a transport')
+    strictEqual(Number(capability![1]), 0)
   }
+  else {
+    ok(0 < Number(capability![1]),
+      'the ' + lane.target + ' sweep followed no redirect to another origin')
+  }
+  strictEqual(Number(capability![2]), 0,
+    'the ' + lane.target + ' sweep found a capability URL that left the SDK')
 
-  if (CAPABILITY_CALL_TARGETS.includes(lane.target)) {
-    const left = ran.out.match(CLEAN_CAPABILITY_LEFT_LINE)
-    ok(null != left, 'the ' + lane.target + ' sweep did not say what a client keeps of a ' +
-      'capability URL:\n' + tail(ran.out))
-    deepStrictEqual(left!.slice(1).map(Number), [0, 0],
-      'a ' + lane.target + ' client keeps what one call was told, or hides plain words')
-  }
+  const left = ran.out.match(CLEAN_CAPABILITY_LEFT_LINE)
+  ok(null != left, 'the ' + lane.target + ' sweep did not say what a client keeps of a ' +
+    'capability URL:\n' + tail(ran.out))
+  deepStrictEqual(left!.slice(1).map(Number), [0, 0],
+    'a ' + lane.target + ' client keeps what one call was told, or hides plain words')
 
   const noise = null == lane.quiet ? null : ran.out.match(lane.quiet)
   strictEqual(noise?.[0], undefined, 'the ' + lane.target + ' sweep run printed noise')
@@ -14223,7 +14205,7 @@ const CPP_CONCURRENCY_LANE: ConcurrencyLane = {
   },
   every: true,
   ran: [
-    /concurrency_test: 15 tests, 30 checks, 0 failures/,
+    /concurrency_test: 16 tests, 32 checks, 0 failures/,
     /concurrency_test: ([1-9]\d*) of \1 requests carried the Basic pair/,
     /concurrency_test: test mode: ([1-9]\d*) of \1 loads of \w+ succeeded/,
     /concurrency_test: features: ran ([1-9]\d*) of \1$/m,
@@ -14411,7 +14393,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     extra: undefined,
     exec: cppConcurrencyPlain,
     ran: [
-      /concurrency_test: 15 tests, 14 checks, 0 failures/,
+      /concurrency_test: 16 tests, 16 checks, 0 failures/,
       /concurrency_test: 0 of [1-9]\d* requests carried the Basic pair/,
       /concurrency_test: test mode: ([1-9]\d*) of \1 loads of \w+ succeeded/,
       /concurrency_test: features: ran ([1-9]\d*) of \1$/m,
@@ -25798,10 +25780,16 @@ const NESTED_CASES = [8, 9, 16].map((depth) => {
 const CLEAN_CASES: Record<string, any[]> = { text: NESTED_CASES, link: [...MANY_URLS_CASES, ...SPELLED_NAME_CASES, ...READ_ANSWER_CASES] }
 
 
+// Rust's suite refuses a corpus with a map out of key order, which is the order that aontu writes.
+const inKeyOrder = (_key: string, value: any) => null != value && 'object' === typeof value && !Array.isArray(value)
+  ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]))
+  : value
+
+
 function withCleanCases(corpus: string, sets: string[]): string {
   const { primary, ...others } = JSON.parse(corpus)
   const added = Object.fromEntries(sets.map((name) => [name, { set: [...primary.clean[name]?.set ?? [], ...CLEAN_CASES[name]] }]))
-  return JSON.stringify({ ...others, primary: { ...primary, clean: { ...primary.clean, ...added } } }, null, 2)
+  return JSON.stringify({ ...others, primary: { ...primary, clean: { ...primary.clean, ...added } } }, inKeyOrder, 2)
 }
 
 
@@ -26054,9 +26042,7 @@ async function wholeSuite(
   try {
     await generateTo(lane.target, sdkroot, model, features, { top: true, api })
     const files = projectTestFiles(makeModel([lane.target], undefined, model, features, undefined, api), corpus)
-    if (LINK_TARGETS.includes(lane.target)) {
-      files['.sdk/test/test.json'] = withCleanCases(files['.sdk/test/test.json'], ['text', 'link'])
-    }
+    files['.sdk/test/test.json'] = withCleanCases(files['.sdk/test/test.json'], ['text', 'link'])
     materialise(files, project)
     const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
     ok(null == notready, lane.target + ': ' + notready)

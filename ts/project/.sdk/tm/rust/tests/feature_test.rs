@@ -1209,6 +1209,33 @@ fn feature_cache_hands_on_unread_what_it_will_not_store() {
 }
 
 #[test]
+fn feature_cache_asks_each_time_for_an_answer_that_hands_out_a_link() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    let (server, calls) = fh_recorder(Some(Rc::new(|n, _fd| {
+        Ok(fh_texted(&format!(r#"{{"url":"https://files.example.test/e1?sig={}"}}"#, n), Value::Noval))
+    })));
+    let f = Rc::new(RefCell::new(CacheFeature::new()));
+    let h = fh_make(Some(server), vec![(fr(&f), Value::Noval)]);
+    let load = |point: Value| {
+        let (op, path) = ("load".to_string(), "/episode/e1/audio-link".to_string());
+        get_str(&h.op(FhOpSpec { op, path, point, ..Default::default() }).data, "url").unwrap_or_default()
+    };
+    let link = [("url", "url"), ("slot", "audio"), ("dir", "read")];
+    let link = jo(link.map(|(key, val)| (key, Value::str(val))).to_vec());
+    let linked = jo(vec![("links", ja(vec![link]))]);
+    assert_eq!("https://files.example.test/e1?sig=1", load(linked.clone()));
+    assert_eq!("https://files.example.test/e1?sig=2", load(linked), "a stored link was handed out");
+    let track = f.borrow().track.clone();
+    assert_eq!((2, 0), (track.borrow().bypass, track.borrow().size));
+
+    // Another point's answer is stored as before.
+    assert_eq!(load(Value::empty_map()), load(Value::empty_map()));
+    assert_eq!(3, calls.borrow().len());
+}
+
+#[test]
 fn feature_cache_a_max_of_zero_or_below_stores_nothing() {
     if !fh_present(&["cache"]) {
         return;

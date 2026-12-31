@@ -420,6 +420,7 @@ pub struct SlotRecords {
 pub type SlotInfos = Rc<RefCell<SlotRecords>>;
 
 pub struct BinaryCall<'a> {
+    pub ctx: Option<Rc<Context>>,
     pub infos: SlotInfos,
     pub entity_name: String,
     // The entity's match, which a resume token names, read only when asked.

@@ -130,6 +130,13 @@ fn through(
         return out;
     }
 
+    // A link to a file is good for a while, and may be good once: a stored one
+    // would answer the call that asks for a fresh one.
+    if !getp(&ctx.point.borrow(), "links").is_nullish() {
+        track.borrow_mut().bypass += 1;
+        return inner(ctx, url, fetchdef);
+    }
+
     let key = format!(
         "{} {} {}",
         method,

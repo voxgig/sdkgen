@@ -141,6 +141,9 @@ static const std::string CONTENT = "CANARY-CONTENT-b7n3v9x1c5";
 // unreadable, as a transport answering through the fetch seam hands it on.
 static const std::string RESPONSE = "CANARY-RESPONSE-k2m8q4w6z0";
 
+// A secret that the SDK is never told of, which only its field's name gives away.
+static const std::string FIELD = "CANARY-FIELD-h4g7j2k9l1";
+
 
 struct Sink {
   std::string name;
@@ -369,16 +372,26 @@ static Value response(int status, const Value& data, const Value& headers) {
 }
 
 
-// A response of bytes under the type it declares.
-static Value bytesResponse(int status, const std::string& type) {
+// A response under the type it declares, as a transport hands one on: read
+// into text, and marked where it did not read as JSON.
+static Value textResponse(int status, const std::string& type, const std::string& text) {
+  Value data = Value::undef();
+  try {
+    data = vs::parse_json(text);
+  } catch (const std::exception&) {
+  }
   Value out = vmap();
   map_put(out, "status", Value(status));
   map_put(out, "statusText", Value(status < 400 ? "OK" : "ERR"));
-  map_put(out, "body", Value(RESPONSE));
-  map_put(out, "json", json_thunk(Value::undef()));
-  map_put(out, "unreadable", Value(true));
+  map_put(out, "body", Value(text));
+  map_put(out, "json", json_thunk(data));
+  map_put(out, "unreadable", Value(data.is_undef()));
   map_put(out, "headers", vmap({{"content-type", Value(type)}}));
   return out;
+}
+
+static Value bytesResponse(int status, const std::string& type) {
+  return textResponse(status, type, RESPONSE);
 }
 
 
@@ -636,10 +649,13 @@ static void skipBody() {
   std::cout << "SKIP: " << NO_BODY << std::endl;
 }
 
+static const char* NO_LINK =
+  "SKIP: no answer of this SDK hands out a link to a file; nothing to sweep";
 
-struct BinaryTarget {
+
+struct PointTarget {
   Target target;
-  Value media;
+  Value point;
 };
 
 
@@ -663,25 +679,37 @@ static Value callMatch(const Value& point) {
   return match;
 }
 
-// The first write with a point that sends a raw body the model marks binary,
-// with every path parameter of that point filled in, and the media type the
-// point declares.
-static BinaryTarget binaryOp(const std::vector<Candidate>& cands) {
+// The first operation with a point that is wanted, with every path parameter
+// of that point filled in, and that point.
+static PointTarget pointOp(const std::vector<Candidate>& cands,
+                           const std::function<bool(const Value&, const std::string&)>& wanted) {
   auto plain = construct(canaried(false));
   for (size_t i = 0; i < cands.size(); i++) {
     std::pair<std::string, Value> found = opPoints(*plain, cands[i]);
-    if (!found.second.is_list() ||
-        ("create" != found.first && "patch" != found.first && "update" != found.first)) continue;
+    if (!found.second.is_list()) continue;
     for (const Value& point : *found.second.as_list()) {
-      Value body = getp(point, "body");
-      if (getp(body, "kind") != Value("raw") || !is_true(getp(body, "binary"))) continue;
+      if (!wanted(point, found.first)) continue;
       Value match = callMatch(point);
       Value action = getp(getp(point, "select"), "$action");
       if (!is_nullish(action)) map_put(match, "$action", action);
-      return {{static_cast<int>(i), match}, getp(body, "media")};
+      return {{static_cast<int>(i), match}, point};
     }
   }
   return {{-1, Value::undef()}, Value::undef()};
+}
+
+// The first write that sends a raw body the model marks binary.
+static PointTarget binaryOp(const std::vector<Candidate>& cands) {
+  return pointOp(cands, [](const Value& point, const std::string& op) {
+    Value body = getp(point, "body");
+    return ("create" == op || "patch" == op || "update" == op) &&
+      getp(body, "kind") == Value("raw") && is_true(getp(body, "binary"));
+  });
+}
+
+// One whose answer hands out a link to a file.
+static PointTarget linkOp(const std::vector<Candidate>& cands) {
+  return pointOp(cands, [](const Value& point, const std::string&) { return getp(point, "links").is_list(); });
 }
 
 
@@ -1057,7 +1085,7 @@ static void a_feature_name_is_read_as_a_name() {
 
 static void no_body_of_bytes_leaves_the_sdk() {
   std::vector<Candidate> cands = candidates();
-  BinaryTarget binary = binaryOp(cands);
+  PointTarget binary = binaryOp(cands);
   if (0 > binary.target.index) {
     skipBody();
     return;
@@ -1115,7 +1143,8 @@ static void no_body_of_bytes_leaves_the_sdk() {
     {"binary$", Value("bytes")},
     {"size", Value(static_cast<long long>(CONTENT.size()))},
   });
-  if (binary.media.is_string()) map_put(desc, "type", binary.media);
+  Value media = getp(getp(binary.point, "body"), "media");
+  if (media.is_string()) map_put(desc, "type", media);
   auto failed = errors.find("notfound/throw");
   ASSERT_TRUE(errors.end() != failed, "the 404 scenario must throw");
   if (errors.end() != failed) {
@@ -1129,7 +1158,7 @@ static void no_body_of_bytes_leaves_the_sdk() {
 
 static void the_sweep_can_see_a_body() {
   std::vector<Candidate> cands = candidates();
-  BinaryTarget binary = binaryOp(cands);
+  PointTarget binary = binaryOp(cands);
   if (0 > binary.target.index) {
     skipBody();
     return;
@@ -1225,13 +1254,141 @@ static void the_sweep_can_see_a_response() {
 }
 
 
+struct Answer {
+  std::string name;
+  std::string type;
+  std::string text;
+};
+
+// Each text states the canary in a field that a cleaned structure masks by name.
+static std::vector<Answer> answers() {
+  return {
+    {"json", "application/json",
+     R"({ "id":"i1", "access_token" : ")" + FIELD + R"(", "size": 12345678901234567890 })"},
+    {"nested", "application/json", R"({"id":"i1","note":"{\\"password\\":\\")" + FIELD + R"(\\"}"})"},
+    {"events", "text/event-stream",
+     R"(data: {"token":")" + FIELD + "\\"}\\n\\ndata: {\\"id\\":\\"i1\\"}\\n"},
+    {"lines", "application/json", "{\\"id\\":\\"i1\\"}\\n{\\"apikey\\":\\"" + FIELD + "\\"}\\n"},
+    {"cut", "application/json", R"({"id":"i1","access_token":")" + FIELD},
+  };
+}
+
+struct Diagnosed {
+  int swept = 0;
+  int leaks = 0;
+  std::string leaked;
+};
+
+// How many surfaces were swept, and which of them show what is looked for. The
+// entity that a call resolves to is the caller's data, not a diagnostic.
+static Diagnosed diagnosed(const std::vector<Sink>& sinks,
+                           const std::function<std::vector<std::string>(const std::string&)>& found) {
+  Diagnosed out;
+  for (const Sink& s : sinks) {
+    if (0 == s.name.compare(0, 7, "result:")) continue;
+    out.swept++;
+    const std::vector<std::string> shown = found(s.text);
+    if (shown.empty()) continue;
+    if (0 < out.leaks++) out.leaked += "; ";
+    out.leaked += s.name + " [";
+    for (size_t i = 0; i < shown.size(); i++) out.leaked += (0 < i ? ", " : "") + shown[i];
+    out.leaked += "]";
+  }
+  return out;
+}
+
+static std::vector<std::string> fieldLeaks(const std::string& text) { return contentLeaks(text, FIELD); }
+
+
+static void no_field_of_an_answer_leaves_the_sdk() {
+  std::vector<Candidate> cands = candidates();
+  Target target = usableOp(cands, true);
+  if (0 > target.index) {
+    std::cout << "SKIP: " << NO_ANSWER << std::endl;
+    return;
+  }
+
+  std::vector<Sink> sinks;
+  std::map<std::string, std::vector<Value>> texts;
+
+  for (const Answer& answer : answers()) {
+    for (int status : {200, 404}) {
+      Scenario scenario{answer.name, [answer, status](const std::string&, const Value&) {
+        return textResponse(status, answer.type, answer.text);
+      }};
+      for (const Variant& variant : variants()) {
+        auto sdk = makeSdk(scenario, &sinks, Value::undef());
+        Value ctrl = variant.ctrl();
+        drive(*sdk, cands[target.index], target, ctrl, sinks);
+        texts[answer.name + "/" + std::to_string(status)].push_back(
+          Struct::getpath(ctrl, {"explain", "result", "text"}));
+      }
+    }
+  }
+
+  const Diagnosed found = diagnosed(sinks, fieldLeaks);
+  std::cout << "clean: answer swept " << found.swept << " surface(s), " << found.leaks << " leak(s)"
+            << std::endl;
+  ASSERT_EQ(found.leaks, 0, "a field of an answer leaked through: " + found.leaked);
+
+  // The rest of the text is kept as the server wrote it.
+  std::string kept = answers()[0].text;
+  kept.replace(kept.find(FIELD), FIELD.size(), MASK);
+  for (const char* key : {"json/200", "json/404"}) {
+    const std::vector<Value>& explained = texts[key];
+    for (size_t i = 1; i < explained.size(); i++) {
+      ASSERT_EQ_VAL(explained[i], Value(kept), std::string(key) + ": the text of the explain record");
+    }
+  }
+}
+
+
+static void the_sweep_can_see_a_field() {
+  std::vector<Candidate> cands = candidates();
+  Target target = usableOp(cands, true);
+  if (0 > target.index) {
+    std::cout << "SKIP: " << NO_ANSWER << std::endl;
+    return;
+  }
+
+  for (const Answer& answer : answers()) {
+    std::vector<Sink> sinks;
+    Scenario scenario{answer.name, [answer](const std::string&, const Value&) {
+      return textResponse(404, answer.type, answer.text);
+    }};
+    auto sdk = makeSdk(scenario, &sinks, vmap({{"active", Value(false)}}));
+    drive(*sdk, cands[target.index], target, vmap({{"explain", vmap()}}), sinks);
+    ASSERT_TRUE(0 < diagnosed(sinks, fieldLeaks).leaks,
+                answer.name + ": with clean off, nothing showed the field: the sweep is blind");
+  }
+}
+
+
 // A capability URL: another origin's presigned address, with a marker in its
 // path and in a query value.
 static const std::string CAP_HOST = "files.example.net";
 static const std::string CAP_PATH = "CANARY-CAPPATH-r6t1y8u3i5";
 static const std::string CAP_SIG = "CANARY-CAPSIG-o2p7a4s9d3";
-static const std::string CAPABILITY =
-  "https://" + CAP_HOST + "/" + CAP_PATH + "/object.bin?sig=" + CAP_SIG + "&x=1";
+
+// What a signed URL states beside its signature, which no mask may hide.
+static const std::vector<std::string> PLAIN = {
+  "host", "3600", "application/x-canary-plain", "attachment; filename=plain.bin"};
+
+static std::string plainWords() {
+  std::string out;
+  for (const std::string& word : PLAIN) out += (out.empty() ? "" : " ") + word;
+  return out;
+}
+
+static std::string capabilityUrl() {
+  std::string url = "https://" + CAP_HOST + "/" + CAP_PATH + "/object.bin?sig=" + CAP_SIG;
+  for (size_t i = 0; i < PLAIN.size(); i++) {
+    url += "&x" + std::to_string(i) + "=" + Struct::escurl(Value(PLAIN[i]));
+  }
+  return url;
+}
+
+static const std::string CAPABILITY = capabilityUrl();
 
 static const char* NO_SLOT = "SKIP: no slot of this SDK moves bytes; nothing to sweep";
 
@@ -1244,6 +1401,97 @@ static std::vector<std::string> capabilityLeaks(const std::string& text) {
     }
   }
   return found;
+}
+
+
+// How many of the texts a client masks are ones that the capability URL holds.
+static int capabilityKept(${ProjectName}SDK& sdk) {
+  int kept = 0;
+  for (const std::string& value : util::cleanStrings(util::cleanValues(sdk.getRootCtx()->cleancfg))) {
+    if (std::string::npos != CAPABILITY.find(value) ||
+        std::any_of(PLAIN.begin(), PLAIN.end(),
+                    [&](const std::string& word) { return std::string::npos != word.find(value); })) {
+      kept++;
+    }
+  }
+  return kept;
+}
+
+
+// An answer that holds the link wherever the point says one stands, in the
+// record its response transform takes.
+static Value handed(const std::string& op, const Value& point, int status) {
+  Value record = vmap({{"id", Value("i1")}});
+  Value headers = vmap();
+  // Another URL than the record's, which its mask would hide.
+  std::string other = CAPABILITY;
+  other.replace(other.find(CAP_HOST), CAP_HOST.size(), "other.example.net");
+  for (const Value& link : *getp(point, "links").as_list()) {
+    const std::string url = as_str(getp(link, "url"));
+    if (0 == url.compare(0, 7, "header:")) map_put(headers, url.substr(7), Value(other));
+    else sdktest::placeAt(record, url, Value(CAPABILITY));
+  }
+  Value body = endsWith(op, ".list") ? vlist({record}) : record;
+  const std::string res = as_str(getp(getp(point, "transform"), "res"));
+  if (0 == res.compare(0, 6, "\`body.") && endsWith(res, "\`")) {
+    Value whole = vmap();
+    sdktest::placeAt(whole, res.substr(6, res.size() - 7), body);
+    body = whole;
+  }
+  return response(status, body, headers);
+}
+
+
+static void no_link_to_a_file_leaves_the_sdk() {
+  std::vector<Candidate> cands = candidates();
+  PointTarget linked = linkOp(cands);
+  if (0 > linked.target.index) {
+    std::cout << "clean: link skipped, no answer of this SDK hands out a link to a file" << std::endl;
+    std::cout << "clean: link swept 0 surface(s), 0 leak(s)" << std::endl;
+    return;
+  }
+  const Candidate& cand = cands[linked.target.index];
+
+  std::vector<Sink> sinks;
+  int kept = 0;
+
+  for (int status : {200, 404}) {
+    Scenario scenario{"link", [&](const std::string&, const Value&) {
+      return handed(cand.name, linked.point, status);
+    }};
+    for (const Variant& variant : variants()) {
+      auto sdk = makeSdk(scenario, &sinks, Value::undef());
+      drive(*sdk, cand, linked.target, variant.ctrl(), sinks);
+      sinks.push_back({"sdk:string", sdk->to_string()});
+      kept += capabilityKept(*sdk);
+    }
+  }
+
+  const Diagnosed found = diagnosed(sinks, capabilityLeaks);
+  std::cout << "clean: link swept " << found.swept << " surface(s), " << found.leaks << " leak(s)"
+            << std::endl;
+  ASSERT_EQ(found.leaks, 0, "a link to a file leaked through: " + found.leaked);
+  ASSERT_EQ(kept, 0, "a client kept what a link holds after its call");
+}
+
+
+static void the_sweep_can_see_a_link() {
+  std::vector<Candidate> cands = candidates();
+  PointTarget linked = linkOp(cands);
+  if (0 > linked.target.index) {
+    std::cout << NO_LINK << std::endl;
+    return;
+  }
+  const Candidate& cand = cands[linked.target.index];
+
+  std::vector<Sink> sinks;
+  Scenario scenario{"link", [&](const std::string&, const Value&) {
+    return handed(cand.name, linked.point, 200);
+  }};
+  auto sdk = makeSdk(scenario, &sinks, vmap({{"active", Value(false)}}));
+  drive(*sdk, cand, linked.target, vmap({{"explain", vmap()}}), sinks);
+  ASSERT_TRUE(0 < diagnosed(sinks, capabilityLeaks).leaks,
+              "with clean off, nothing showed the link: the sweep is blind");
 }
 
 
@@ -1352,10 +1600,22 @@ static Value capabilityFetch(const Far& far, const Slot& slot, std::vector<std::
 }
 
 
+// Asks each call, once it has its answer, whether it hides the plain words.
+class PlainFeature : public BaseFeature {
+public:
+  std::vector<std::string>* seen;
+  explicit PlainFeature(std::vector<std::string>* seen_) : BaseFeature("plain", "0.0.1", true), seen(seen_) {}
+  void preResponse(CtxPtr ctx) override {
+    seen->push_back(as_str(ctx->utility->clean(ctx, Value(plainWords()))));
+  }
+};
+
+
 // A live client, as a transfer's redirect is followed only live; the other
 // origin is one a write may follow to when listed.
 static std::shared_ptr<${ProjectName}SDK> capabilitySdk(std::vector<Sink>* sinks, bool listed,
-                                                    const Value& fetch, const Value& cleanopts) {
+                                                    const Value& fetch, const Value& cleanopts,
+                                                    FeaturePtr extra = nullptr) {
   Value feature = diagnostics(sinks);
   map_put(feature, "binary", vmap({{"active", Value(false)},
     {"hosts", listed ? vlist({Value(CAP_HOST)}) : vlist()}}));
@@ -1377,6 +1637,7 @@ static std::shared_ptr<${ProjectName}SDK> capabilitySdk(std::vector<Sink>* sinks
     throw std::runtime_error("clean harness: the live client could not be constructed: " + e->msg);
   }
   sdk->getRootCtx()->utility->featureAdd(sdk->getRootCtx(), std::make_shared<CaptureFeature>(sinks));
+  if (extra) sdk->getRootCtx()->utility->featureAdd(sdk->getRootCtx(), extra);
   return sdk;
 }
 
@@ -1431,6 +1692,8 @@ static void no_capability_url_leaves_the_sdk() {
 
   std::vector<Sink> sinks;
   std::vector<std::string> hops;
+  std::vector<std::string> seen;
+  int kept = 0;
   std::map<std::string, SdkErrorPtr> errors;
 
   for (const Slot& slot : slots) {
@@ -1441,9 +1704,11 @@ static void no_capability_url_leaves_the_sdk() {
         for (const Variant& variant : variants()) {
           std::string key = slot.way + "/" + slot.slot + "/" + (listed ? "listed" : "unlisted") + "/" +
             far.name + "/" + variant.name;
-          auto sdk = capabilitySdk(&sinks, listed, capabilityFetch(far, slot, &hops), Value::undef());
+          auto sdk = capabilitySdk(&sinks, listed, capabilityFetch(far, slot, &hops), Value::undef(),
+                                   std::make_shared<PlainFeature>(&seen));
           SdkErrorPtr err = transfer(*sdk, slot, variant.ctrl(), sinks);
           if (err) errors[key] = err;
+          kept += capabilityKept(*sdk);
         }
       }
     }
@@ -1465,6 +1730,17 @@ static void no_capability_url_leaves_the_sdk() {
             << " leak(s)" << std::endl;
 
   ASSERT_EQ(leakcount, 0, "a capability URL leaked through: " + leaked);
+
+  // The URL is a secret of its call: the client keeps none of it, and the
+  // plain words beside its signature stay readable.
+  const auto hides = [](const std::string& text) { return plainWords() != text; };
+  const auto hid = std::count_if(seen.begin(), seen.end(), hides);
+  std::cout << "clean: capability left " << kept << " value(s) with the client, hid plain words in "
+            << hid << " call(s)" << std::endl;
+  ASSERT_EQ(kept, 0, "a client kept what a capability URL holds after its call");
+  ASSERT_TRUE(!seen.empty(), "no call was asked what it hides");
+  ASSERT_TRUE(0 == hid, "a call hides plain words: " +
+              (0 == hid ? std::string() : *std::find_if(seen.begin(), seen.end(), hides)));
 
   // The positive half: the redirect was followed, and what was refused says so.
   bool reached = false;
@@ -1514,6 +1790,10 @@ int main() {
   T_RUN(the_sweep_can_see_a_body);
   T_RUN(no_response_of_bytes_leaves_the_sdk);
   T_RUN(the_sweep_can_see_a_response);
+  T_RUN(no_field_of_an_answer_leaves_the_sdk);
+  T_RUN(the_sweep_can_see_a_field);
+  T_RUN(no_link_to_a_file_leaves_the_sdk);
+  T_RUN(the_sweep_can_see_a_link);
   T_RUN(no_capability_url_leaves_the_sdk);
   T_RUN(the_sweep_can_see_a_capability_url);
   return sdktest::summary("clean_test");

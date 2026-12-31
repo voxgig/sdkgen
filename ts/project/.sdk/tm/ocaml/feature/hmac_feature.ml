@@ -239,7 +239,7 @@ let make () : feature =
         | Map _ as format ->
           (* The signature's header is masked by its name, as a credential header is. *)
           let header = text format "header" in
-          (if not (sensitive_key ctx.c_cleancfg (Some header)) then
+          (if not (clean_key ctx header) then
              match getp ctx.c_cleancfg "keys" with
              | List r -> r := !r @ [Str (normkey header)]
              | _ -> ());

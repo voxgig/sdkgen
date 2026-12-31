@@ -1204,7 +1204,12 @@ static Entity* api_save_resume(void* feature, BinaryCall* hcall, const char* pat
   Context* ctx = ent_ctx(hcall);
   Entity* e = hcall->entity;
   char* match = binary_match_json(v_own(e->vt->matchv(e, NULL)));
-  *err = f->resume->check(ctx, token, e->vt->get_name(e), match, hcall->slot);
+  // The entity's own context, for what its record hands out is masked in a token.
+  CtxSpec own;
+  memset(&own, 0, sizeof(own));
+  own.entity = e;
+  *err = f->resume->check(make_context_util(own, ctx), token, e->vt->get_name(e), match,
+    hcall->slot);
   free(match);
   if (NULL != *err) return NULL;
   char* file = v_text(f->fs->target(ctx, path, fopt_bool(opts, "overwrite", false), err));

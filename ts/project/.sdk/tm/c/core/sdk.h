@@ -618,6 +618,7 @@ struct Point {
   // The operation's declared servers, which the request goes to the first of
   // unless the caller gave a base: origins of the API for this point alone.
   voxgig_value* servers;
+  voxgig_value* links;
 };
 
 Point* point_new(voxgig_value* altmap);
@@ -879,6 +880,9 @@ typedef struct EntityVT {
   const BinarySessionDef* session;
   BinarySessionState** (*session_state)(Entity*);
   void (*end)(Entity*); // entity_free
+  // The record itself, borrowed: `data` copies it, and runs a hook that can
+  // clean in its turn. NULL where the entity holds none.
+  voxgig_value* (*held_data)(Entity*);
 } EntityVT;
 
 // An entity is its maker's to free, and one an operation resolves to is the
@@ -1204,6 +1208,8 @@ char* clean_str(Context* ctx, const char* val); // returns malloc'd
 // or straight against the clean registry a feature holds.
 void clean_add_util(Context* ctx, const char* value);
 void clean_add_cfg(voxgig_value* cleancfg, const char* value);
+// Register a value that is a secret of the context's call, with which it ends.
+void clean_add_call_util(Context* ctx, const char* value);
 bool clean_key_util(Context* ctx, const char* key);
 bool clean_secret_util(Context* ctx, const char* key, const char* value);
 voxgig_value* clean_cfg(voxgig_value* cleancfg, voxgig_value* val);
@@ -1446,8 +1452,11 @@ bool transfer_carries_file(Context* ctx);
 // whatever fetch sends it.
 bool transfer_governed(Context* ctx);
 PNError* transfer_redirect_refused(Context* ctx, int64_t status, const char* why);
-// Registers a URL on another origin with clean: whole, host and path, its
-// query and each query value.
+// What a capability URL holds that is a secret, each part given to `add`: the
+// whole of it, its host, path and query, its query, and each value there that
+// may be one.
+void transfer_capability_forms(Context* ctx, const char* url,
+                               void (*add)(Context* ctx, const char* form));
 void transfer_register_capability(Context* ctx, const char* url);
 // A Location an answer gives on another origin than the request's is a
 // capability from the moment the answer arrives; a same-origin one is not.

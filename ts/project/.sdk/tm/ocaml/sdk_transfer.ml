@@ -10,22 +10,39 @@ let cross_origin (a : url_parts) (b : url_parts) : bool =
   let at = Sdk_origin.origin_of (site_of a) in
   at = "" || at <> Sdk_origin.origin_of (site_of b)
 
-(* A capability URL on another origin is a secret from the moment it is seen:
- * the whole of it, host with path and query, the query, and each value. *)
+(* The shortest text in a URL's query that is taken for a secret by its length. *)
+let secret_length = 16
+
+let media_type = ["application/"; "audio/"; "font/"; "image/"; "message/"; "model/"; "multipart/"; "text/"; "video/"]
+
+(* By its name, or as text too long for a word. A signed URL states plain values
+ * too, such as `host` and `3600`, which a mask would hide wherever they occur. *)
+let secret_value (ctx : ctx) (name : string) (value : string) : bool =
+  Sdk_clean.clean_key ctx name
+  || (secret_length <= Sdk_clean.characters value
+      && not (String.exists (String.contains " \t\n\011\012\r") value)
+      && not (List.exists (fun prefix -> String.starts_with ~prefix value) media_type))
+
+(* What a capability URL holds that is a secret: the whole of it, its query, and
+ * each value there that may be one. *)
+let capability_forms (ctx : ctx) (url : string) (p : url_parts) : string list =
+  let (route, mark, _) = part_url p.u_rest in
+  let host = List.hd (List.rev (String.split_on_char '@' p.u_host)) in
+  let query = if mark = "" then "" else String.sub mark 1 (String.length mark - 1) in
+  (* As a form gives it: a plus sign is a space. *)
+  let decoded text = pct_decode (String.map (fun c -> if c = '+' then ' ' else c) text) in
+  let secret pair = match String.index_opt pair '=' with
+    | None -> None
+    | Some at ->
+      let value = decoded (String.sub pair (at + 1) (String.length pair - at - 1)) in
+      if secret_value ctx (decoded (String.sub pair 0 at)) value then Some value else None in
+  url :: (host ^ route ^ if query = "" then "" else mark)
+  :: (if query = "" then [] else query :: List.filter_map secret (String.split_on_char '&' query))
+
+(* A capability URL on another origin is a secret of this call from the moment
+ * it is seen. *)
 let register_capability (ctx : ctx) (url : string) (p : url_parts) : unit =
-  let add v = if v <> "" then (cu ctx).u_clean_add ctx v in
-  add url;
-  add (p.u_host ^ p.u_rest);
-  match String.index_opt p.u_rest '?' with
-  | Some i ->
-    let q = String.sub p.u_rest (i + 1) (String.length p.u_rest - i - 1) in
-    let q = List.hd (String.split_on_char '#' q) in
-    add q;
-    List.iter (fun pair ->
-        match String.index_opt pair '=' with
-        | Some j -> add (String.sub pair (j + 1) (String.length pair - j - 1))
-        | None -> ()) (String.split_on_char '&' q)
-  | None -> ()
+  List.iter ((cu ctx).u_clean_add_call ctx) (capability_forms ctx url p)
 
 (* A Location an answer gives on another origin than the request's names a
  * resource there, such as an upload session: a capability from the moment

@@ -627,6 +627,21 @@ let () =
            ("no lifetime", make_texted ~headers:[("cache-control", Str "no-store")] {|"x"|}, 0);
            (* How long values are shows only once they are read. *)
            ("values over the bound", make_response 200 (Str (String.make 99 'x')), 1)]);
+    test "cache.asks_each_time_for_an_answer_that_hands_out_a_link" (fun () ->
+        let link n = Printf.sprintf "https://files.example.test/e1?sig=%d" n in
+        let (srv, calls) = recording_server
+            ~reply:(fun n _ -> (make_texted (shown (jo [("url", Str (link n))])), None)) () in
+        let (h, store) = cached srv [] in
+        let load point = get_str_d (op h ~path:"/episode/e1/audio-link" ~point ()).or_data "url" "" in
+        let linked = jo [("links", ja [jo [("url", Str "url"); ("slot", Str "audio"); ("dir", Str "read")]])] in
+        check_str "the first link" (load linked) (link 1);
+        check_str "a stored link was handed out" (load linked) (link 2);
+        check_vnum "passed by" (getp (track h "cache") "bypass") 2.;
+        check_int "total" store.ca_size 0;
+        (* Another point's answer is stored as before. *)
+        let stored = load (empty_map ()) in
+        check_str "another point's answer" (load (empty_map ())) stored;
+        check_int "requests" (List.length !calls) 3);
     test "cache.a_max_of_zero_or_below_stores_nothing" (fun () ->
         List.iter (fun bound ->
             let (srv, _) = recording_server ~reply:(fun n _ -> (make_texted (Printf.sprintf "\"%d\"" n), None)) () in

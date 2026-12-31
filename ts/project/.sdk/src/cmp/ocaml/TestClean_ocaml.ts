@@ -134,6 +134,9 @@ let content = "CANARY-CONTENT-b7n3v9x1c5"
 (* The marker a response of bytes carries, as a transport hands it on. *)
 let response_marker = "CANARY-RESPONSE-k2m8q4w6z0"
 
+(* A secret that the SDK is never told of, which only its field's name gives away. *)
+let field_marker = "CANARY-FIELD-h4g7j2k9l1"
+
 (* Every value this SDK accepts as a raw body: a Str holding the bytes. *)
 let carriers : (string * (unit -> value)) list = [ ("Str", (fun () -> Str content)) ]
 
@@ -200,12 +203,14 @@ let response ?(headers = []) (status : int) (data : value) : value =
   jo [("status", vint_of status); ("statusText", Str (if status < 400 then "OK" else "ERR"));
       ("headers", h); ("body", Str (jsonify data)); ("json", json_thunk data)]
 
-(* A response of bytes under the type it declares, as a transport hands on
- * a body it could not read as JSON. *)
-let bytes_response (status : int) (ctype : string) : value =
+(* A response under the type it declares, as a transport hands one on: read
+ * into text, and marked where it did not read as JSON. *)
+let text_response ?(json = Noval) (status : int) (ctype : string) (text : string) : value =
   jo [("status", vint_of status); ("statusText", Str (if status < 400 then "OK" else "ERR"));
-      ("headers", jo [("content-type", Str ctype)]); ("body", Str response_marker);
-      ("json", json_thunk Noval); ("unreadable", Bool true)]
+      ("headers", jo [("content-type", Str ctype)]); ("body", Str text);
+      ("json", json_thunk json); ("unreadable", Bool (is_noval json))]
+
+let bytes_response (status : int) (ctype : string) : value = text_response status ctype response_marker
 
 type scenario = { s_name : string; s_respond : string -> value -> value }
 
@@ -452,25 +457,33 @@ let point_args (point : value) : string list =
     | _ -> [] in
   List.sort_uniq compare (named (getp (getp point "args") "params") @ named (getp (getp point "select") "exist"))
 
-(* The first write with a point that sends a raw body the model marks binary,
- * with all that a call on that point needs filled in; with it, the action that
- * selects the point and the media type it declares. *)
-let binary_op () : (target * value * value) option =
+(* The first operation with a point that is wanted, with all that a call on
+ * that point needs filled in, and that point. *)
+let point_op (wanted : string -> value -> bool) : (target * value) option =
   let plain = construct (credential (empty_map ())) in
-  let writes = List.filter (fun c ->
-      List.exists (fun op -> ends_with_s c.c_name ("." ^ op)) ["create"; "patch"; "update"]) candidates in
   first_some (fun c ->
-      first_some (fun point ->
-          let body = getp point "body" in
-          match getp body "kind", getp body "binary" with
-          | Str "raw", Bool true ->
-            Some ({ t_cand = c; t_params = point_args point }, getp (getp point "select") "$action", getp body "media")
-          | _ -> None)
-        (op_points plain c)) writes
+      Option.map (fun point -> ({ t_cand = c; t_params = point_args point }, point))
+        (List.find_opt (wanted c.c_name) (op_points plain c))) candidates
 
-(* What a binary call passes beside its path parameters. *)
-let binary_data (action : value) (body : value) : (string * value) list =
-  ("$body", body) :: (match action with Noval | Null -> [] | a -> [("$action", a)])
+let action_of (point : value) : value = getp (getp point "select") "$action"
+
+(* The first write that sends a raw body the model marks binary; with it, the
+ * action that selects the point and the media type it declares. *)
+let binary_op () : (target * value * value) option =
+  let sends name point =
+    List.exists (ends_with_s name) [".create"; ".patch"; ".update"]
+    && getp (getp point "body") "kind" = Str "raw" && getp (getp point "body") "binary" = Bool true in
+  Option.map (fun (target, point) -> (target, action_of point, getp (getp point "body") "media")) (point_op sends)
+
+(* One whose answer hands out a link to a file. *)
+let link_op () : (target * value) option =
+  point_op (fun _ point -> match getp point "links" with List _ -> true | _ -> false)
+
+(* What a call passes beside its path parameters. *)
+let action_data (action : value) : (string * value) list =
+  match action with Noval | Null -> [] | a -> [("$action", a)]
+
+let binary_data (action : value) (body : value) : (string * value) list = ("$body", body) :: action_data action
 
 let drive ?(data = []) (sdk : sdk_client) (t : target) (ctrl : value) (sinks : sinks) : exn option =
   (* A caller may keep the record it passed rather than read ctrl.explain. *)
@@ -855,16 +868,142 @@ let () =
       check "with clean off, nothing showed the response: the sweep is blind"
         (List.exists (fun (_, t) -> content_leaks ~marker:response_marker t <> []) !sinks))
 
+(* Each text states the canary in a field that a cleaned structure masks by
+ * name; of those that are JSON, what they say. *)
+let answers : (string * string * string * value) list =
+  let quoted = "{\\\\\\"password\\\\\\":\\\\\\"" ^ field_marker ^ "\\\\\\"}" in
+  let said name v = jo [("id", Str "i1"); (name, v)] in
+  [ ("json", "application/json",
+     "{ \\"id\\":\\"i1\\", \\"access_token\\" : \\"" ^ field_marker ^ "\\", \\"size\\": 12345678901234567890 }",
+     said "access_token" (Str field_marker));
+    ("nested", "application/json", "{\\"id\\":\\"i1\\",\\"note\\":\\"" ^ quoted ^ "\\"}",
+     said "note" (Str ("{\\"password\\":\\"" ^ field_marker ^ "\\"}")));
+    ("events", "text/event-stream",
+     "data: {\\"token\\":\\"" ^ field_marker ^ "\\"}\\n\\ndata: {\\"id\\":\\"i1\\"}\\n", Noval);
+    ("lines", "application/json", "{\\"id\\":\\"i1\\"}\\n{\\"apikey\\":\\"" ^ field_marker ^ "\\"}\\n", Noval);
+    ("cut", "application/json", "{\\"id\\":\\"i1\\",\\"access_token\\":\\"" ^ field_marker, Noval) ]
+
+(* How many surfaces were swept, and which of them show what is looked for. The
+ * entity that a call resolves to is the caller's data, not a diagnostic. *)
+let diagnosed (sinks : sinks) (found : string -> string list) : int * string list =
+  let left = List.filter (fun (name, _) -> not (String.starts_with ~prefix:"result:" name)) !sinks in
+  (List.length left, List.filter_map (fun (name, text) -> match found text with
+       | [] -> None
+       | forms -> Some (name ^ " [" ^ String.concat ", " forms ^ "]")) left)
+
+(* A client whose every answer is this one. *)
+let answering ?(cleanopts = []) (answer : value) (sinks : sinks) : sdk_client =
+  make_sdk { s_name = "answer"; s_respond = (fun _ _ -> answer) } sinks cleanopts
+
+let () =
+  test "clean.no_field_of_an_answer_leaves_the_sdk_in_its_text" (fun () ->
+      match usable_op ~data:true () with
+      | None -> Printf.printf "SKIP clean.no_field_of_an_answer_leaves_the_sdk_in_its_text: %s\\n%!" no_answer
+      | Some target ->
+      let sinks : sinks = ref [] in
+      let texts = ref [] in
+      List.iter (fun (name, ctype, text, json) ->
+          List.iter (fun status ->
+              List.iter (fun (vname, mkctrl) ->
+                  let ctrl = mkctrl () in
+                  ignore (drive (answering (text_response ~json status ctype text) sinks) target ctrl sinks);
+                  texts := ((name, status, vname), getpath_s ctrl "explain.result.text") :: !texts) variants)
+            [200; 404]) answers;
+      let (swept, leaked) = diagnosed sinks (content_leaks ~marker:field_marker) in
+      Printf.printf "clean: answer swept %d surface(s), %d leak(s)\\n%!" swept (List.length leaked);
+      if leaked <> [] then failwith ("a field of an answer leaked through: " ^ String.concat "; " leaked);
+      (* The rest of the text is kept as the server wrote it. *)
+      let (_, _, text, _) = List.hd answers in
+      List.iter (fun key ->
+          check_vstr "the text of the explain record" (List.assoc key !texts)
+            (str_replace_all text field_marker mask))
+        [("json", 200, "explain"); ("json", 200, "nothrow"); ("json", 404, "explain"); ("json", 404, "nothrow")])
+
+let () =
+  test "clean.the_sweep_can_see_a_field" (fun () ->
+      match usable_op ~data:true () with
+      | None -> Printf.printf "SKIP clean.the_sweep_can_see_a_field: %s\\n%!" no_answer
+      | Some target ->
+      List.iter (fun (name, ctype, text, json) ->
+          let sinks : sinks = ref [] in
+          let sdk = answering ~cleanopts:[("active", Bool false)] (text_response ~json 404 ctype text) sinks in
+          ignore (drive sdk target (jo [("explain", empty_map ())]) sinks);
+          let (_, leaked) = diagnosed sinks (content_leaks ~marker:field_marker) in
+          check (name ^ ": with clean off, nothing showed the field: the sweep is blind") (leaked <> []))
+        answers)
+
+(* What a signed URL states beside its signature, which no mask may hide. *)
+let plain_words = ["host"; "3600"; "application/x-canary-plain"; "attachment; filename=plain.bin"]
+
 (* A capability URL: another origin's presigned address, with a marker in
  * its path and in a query value. *)
 let cap_host = "files.example.net"
 let cap_path = "CANARY-CAPPATH-r6t1y8u3i5"
 let cap_sig = "CANARY-CAPSIG-o2p7a4s9d3"
-let capability = "https://" ^ cap_host ^ "/" ^ cap_path ^ "/object.bin?sig=" ^ cap_sig ^ "&x=1"
+let capability =
+  "https://" ^ cap_host ^ "/" ^ cap_path ^ "/object.bin?sig=" ^ cap_sig
+  ^ String.concat "" (List.mapi (fun i word -> "&x" ^ string_of_int i ^ "=" ^ escurl_s word) plain_words)
 
 let capability_leaks (text : string) : string list =
   List.filter (fun f -> substr_contains text f)
     (List.sort_uniq compare (List.concat_map (fun v -> [v; base64_encode v; escurl_s v]) [cap_path; cap_sig]))
+
+(* How many of the texts a client masks are ones that the capability URL holds. *)
+let capability_kept (sdk : sdk_client) : int =
+  let values = match sdk.cl_rootctx with Some ctx -> str_values (getp ctx.c_cleancfg "values") | None -> [] in
+  List.length (List.filter (fun v -> List.exists (fun text -> substr_contains text v) (capability :: plain_words)) values)
+
+(* An answer that holds the link wherever the point says one stands, in the
+ * record its response transform takes. *)
+let handed (target : target) (point : value) (status : int) : value =
+  let record = jo [("id", Str "i1")] in
+  let rest text prefix = String.sub text (String.length prefix) (String.length text - String.length prefix) in
+  (* Another URL than the record's, which its mask would hide. *)
+  let other = str_replace_all capability cap_host "other.example.net" in
+  let headers = List.filter_map (fun link -> match getp link "url" with
+      | Str url when starts_with url "header:" -> Some (rest url "header:", other)
+      | Str url -> place record url (Str capability); None
+      | _ -> None) (match getp point "links" with List r -> !r | _ -> []) in
+  let body = if ends_with_s target.t_cand.c_name ".list" then lst [record] else record in
+  let body = match getpath_s point "transform.res" with
+    | Str res when starts_with res "\`body." ->
+      let whole = empty_map () in
+      place whole (String.sub res 6 (String.length res - 7)) body;
+      whole
+    | _ -> body in
+  response ~headers status body
+
+let () =
+  test "clean.no_link_to_a_file_leaves_the_sdk" (fun () ->
+      match link_op () with
+      | None ->
+        print_endline "clean: link skipped, no answer of this SDK hands out a link to a file";
+        print_endline "clean: link swept 0 surface(s), 0 leak(s)"
+      | Some (target, point) ->
+      let sinks : sinks = ref [] in
+      let kept = ref 0 in
+      List.iter (fun status ->
+          List.iter (fun (_, mkctrl) ->
+              let sdk = answering (handed target point status) sinks in
+              ignore (drive ~data:(action_data (action_of point)) sdk target (mkctrl ()) sinks);
+              value_forms sinks "sdk" (client_to_value sdk);
+              kept := !kept + capability_kept sdk) variants) [200; 404];
+      let (swept, leaked) = diagnosed sinks capability_leaks in
+      Printf.printf "clean: link swept %d surface(s), %d leak(s)\\n%!" swept (List.length leaked);
+      if leaked <> [] then failwith ("a link to a file leaked through: " ^ String.concat "; " leaked);
+      check_int "a client kept what a link holds after its call" !kept 0)
+
+let () =
+  test "clean.the_sweep_can_see_a_link" (fun () ->
+      match link_op () with
+      | None ->
+        print_endline "SKIP clean.the_sweep_can_see_a_link: no answer of this SDK hands out a link to a file; nothing to sweep"
+      | Some (target, point) ->
+      let sinks : sinks = ref [] in
+      let sdk = answering ~cleanopts:[("active", Bool false)] (handed target point 200) sinks in
+      ignore (drive ~data:(action_data (action_of point)) sdk target (jo [("explain", empty_map ())]) sinks);
+      let (_, leaked) = diagnosed sinks capability_leaks in
+      check "with clean off, nothing showed the link: the sweep is blind" (leaked <> []))
 
 (* A slot's read or write, with the path parameters of its point. *)
 type slot = { sl_entity : string; sl_name : string; sl_way : string;
@@ -943,9 +1082,17 @@ let scripted_fetch (far : string -> slot -> value) (s : slot) (hops : string lis
             ("headers", jo [("location", Str capability)]);
             ("body", Str ""); ("json", json_thunk Noval)])
 
+(* Asks each call, once it has its answer, whether it hides the plain words. *)
+let plain_feature (seen : string list ref) : feature =
+  { f_name = "plain"; f_version = "0.0.1"; f_active = true; f_options = Noval;
+    f_init = (fun _ _ -> ());
+    f_hook = (fun name ctx ->
+        if name = "PreResponse" then
+          seen := vstring (clean_util ctx (Str (String.concat " " plain_words))) :: !seen) }
+
 (* A live client, as a transfer's redirect is followed only live; the other
  * origin is one a write may follow to when listed. *)
-let capability_sdk ?(cleanopts = []) (sinks : sinks) (listed : bool) (fetch : value) : sdk_client =
+let capability_sdk ?(cleanopts = []) ?(extra = []) (sinks : sinks) (listed : bool) (fetch : value) : sdk_client =
   let feature = diagnostics sinks in
   setp feature "binary" (jo [("active", Bool false);
                              ("hosts", ja (if listed then [Str cap_host] else []))]);
@@ -956,7 +1103,7 @@ let capability_sdk ?(cleanopts = []) (sinks : sinks) (listed : bool) (fetch : va
       ("base", Str "https://api.example.test");
       ("feature", feature); ("clean", clean);
       ("system", jo [("fetch", fetch)])]))) in
-  client.cl_features <- client.cl_features @ [capture_feature sinks];
+  client.cl_features <- client.cl_features @ [capture_feature sinks] @ extra;
   client
 
 let transfer (sdk : sdk_client) (s : slot) (ctrl : value) (sinks : sinks) : exn option =
@@ -993,7 +1140,7 @@ let () =
         Printf.printf "SKIP clean.no_capability_url_leaves_the_sdk: %s\\n%!" no_slot
       | slots ->
       let sinks : sinks = ref [] in
-      let hops = ref [] and errors = ref [] in
+      let hops = ref [] and errors = ref [] and seen = ref [] and kept = ref 0 in
       List.iter (fun s ->
           (* A write follows to another origin only where its host is listed. *)
           List.iter (fun listed ->
@@ -1001,10 +1148,11 @@ let () =
                   List.iter (fun (vname, mkctrl) ->
                       let key = String.concat "/" [s.sl_way; s.sl_name;
                                                    (if listed then "listed" else "unlisted"); fname; vname] in
-                      let sdk = capability_sdk sinks listed (scripted_fetch far s hops) in
-                      match transfer sdk s (mkctrl ()) sinks with
-                      | Some e -> errors := (key, e) :: !errors
-                      | None -> ()) variants) far_answers)
+                      let sdk = capability_sdk ~extra:[plain_feature seen] sinks listed (scripted_fetch far s hops) in
+                      (match transfer sdk s (mkctrl ()) sinks with
+                       | Some e -> errors := (key, e) :: !errors
+                       | None -> ());
+                      kept := !kept + capability_kept sdk) variants) far_answers)
             (if s.sl_way = "write" then [true; false] else [false])) slots;
       let leaked = List.filter (fun (_, text) -> capability_leaks text <> []) !sinks in
       Printf.printf "clean: capability swept %d surface(s), %d leak(s)\\n%!" (List.length !sinks) (List.length leaked);
@@ -1012,6 +1160,14 @@ let () =
         failwith ("a capability URL leaked through: "
                   ^ String.concat "; " (List.map (fun (n, t) ->
                       n ^ " [" ^ String.concat ", " (capability_leaks t) ^ "]") leaked));
+      (* The URL is a secret of its call: the client keeps none of it, and the
+       * plain words beside its signature stay readable. *)
+      let hid = List.filter (fun text -> text <> String.concat " " plain_words) !seen in
+      Printf.printf "clean: capability left %d value(s) with the client, hid plain words in %d call(s)\\n%!"
+        !kept (List.length hid);
+      check_int "a client kept what a capability URL holds after its call" !kept 0;
+      check "no call was asked what it hides" (!seen <> []);
+      check ("a call hides plain words: " ^ String.concat "; " hid) (hid = []);
       (* The positive half: the redirect was followed, and what was refused says so. *)
       check "no transfer reached the other origin: the sweep followed nothing" (List.mem capability !hops);
       List.iter (fun s ->

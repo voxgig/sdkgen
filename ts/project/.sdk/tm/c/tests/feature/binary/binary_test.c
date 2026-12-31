@@ -4758,6 +4758,44 @@ static bool h26_on_error(void) {
   return true;
 }
 
+// The token an error carries masks a link that its match holds.
+static bool linked_match(void) {
+  script_reset();
+  char* dir = tmpdir();
+  char file[512];
+  snprintf(file, sizeof(file), "%s/a.bin", dir);
+  ProjectNameSDK* sdk = scripted(s_cut_then_rest, cmap(1, "attempts", v_int(1)), NULL);
+  voxgig_value* config = map_copied(sdk->rootctx->config);
+  voxgig_value* entities = map_copied(getp(config, "entity"));
+  voxgig_value* entity = map_copied(getp(entities, READ0->entity));
+  setp(entity, "links", clist(1, v_str("at")));
+  setp(entities, READ0->entity, entity);
+  setp(config, "entity", entities);
+  sdk->rootctx->config = config;
+
+  Entity* e = NULL;
+  BinaryHandle h = handle(sdk, READ0, &e);
+  voxgig_value* matched = held_by(READ0);
+  setp(matched, "at", v_str("https://files.test/a?sig=1"));
+  e->vt->data(e, matched);
+  e->vt->matchv(e, matched);
+  PNError* err = NULL;
+  binary_handle_save(&h, file, cmap(1, "keepPartial", v_bool(true)), NULL, &err);
+  BinaryResumeToken* resume = NULL == err ? NULL : binary_resume_token_copy(err->resume);
+  bool masked = NULL != resume && NULL != strstr(resume->match, "\"at\":\"[redacted]\"");
+  PNError* again = NULL;
+  if (NULL != resume) binary_handle_save_resume(&h, file, resume, NULL, NULL, &again);
+  bool whole = file_is(file, FULL, RSIZE);
+  bool kept = NULL != resume;
+  binary_resume_token_free(resume);
+  rmtree(dir);
+  EXPECT(kept, "no token on the error");
+  EXPECT(masked, "the link stands in the token's match");
+  EXPECT(NULL == again, again->msg);
+  EXPECT(whole, "the resumed file is not whole");
+  return true;
+}
+
 // Every answer the loop leaves behind is let go once: a cut one before the
 // rest is asked for, a refused continuation as it fails, an aborted one
 // where the signal stopped it.
@@ -5763,6 +5801,7 @@ static int SOTHER = -1;
 static int SOTHER_PORT = 0;
 static char SBASE[64];
 static char SOTHERBASE[64];
+#define SESSION_SIGNED "q8Zt4LmW2xYb"
 static pthread_t STHREAD;
 
 static int SESSION_RAN = 0;
@@ -5889,8 +5928,9 @@ static void serve_session(int c) {
     snprintf(n->dialect, sizeof(n->dialect), "%s", dialect);
     char made[16];
     snprintf(made, sizeof(made), "%s", n->id);
-    snprintf(n->location, sizeof(n->location), "%s%.160s/%s",
-      0 == strcmp(fault, "elsewhere") ? SOTHERBASE : "", url, made);
+    bool away = 0 == strcmp(fault, "elsewhere");
+    snprintf(n->location, sizeof(n->location), "%s%.140s/%s%s", away ? SOTHERBASE : "", url, made,
+      away ? "?signature=" SESSION_SIGNED : "");
     snprintf(head, sizeof(head), "content-type: application/json\r\nlocation: %s\r\n%s",
       n->location, own);
     snprintf(json, sizeof(json), "{\"id\":\"%s\",\"size\":%lld,\"offset\":0}", n->id,
@@ -6322,6 +6362,17 @@ static bool sx_refused(const SessionRef* ref) {
   return all;
 }
 
+// A client of a session masks its URL in every form that says where it is.
+static bool masks_session(ProjectNameSDK* sdk, const char* url) {
+  const char* forms[] = { url, url + strlen("http://"), "signature=" SESSION_SIGNED, SESSION_SIGNED };
+  for (size_t i = 0; i < sizeof(forms) / sizeof(forms[0]); i++) {
+    if (v_str_eq(clean_util(sdk->rootctx, v_str(forms[i])), "[redacted]")) continue;
+    snprintf(WHYBUF, sizeof(WHYBUF), "a client shows %s", forms[i]);
+    return false;
+  }
+  return true;
+}
+
 static bool sx_elsewhere(const SessionRef* ref) {
   ProjectNameSDK* sdk = sclient(SBASE, NULL, NULL);
   session_fault("elsewhere");
@@ -6342,6 +6393,7 @@ static bool sx_elsewhere(const SessionRef* ref) {
   entity_session_send(e, binary_bytes(content, SESSION_SIZE, NULL, NULL), NULL, NULL, &err);
   free(content);
   EXPECT(masked, "the create's Location was not a secret before token()");
+  EXPECT(masks_session(sdk, told), WHYBUF);
   EXPECT_CODE(err, "binary_redirect_refused");
   BinarySessionToken* t = entity_session_token(e, &err);
   bool other = NULL != t && NULL != t->url && 0 == strncmp(t->url, SOTHERBASE, strlen(SOTHERBASE));
@@ -6349,9 +6401,16 @@ static bool sx_elsewhere(const SessionRef* ref) {
     cmap(1, "url", v_str(NULL == t->url ? "" : t->url))), NULL);
   bool url_masked = NULL != shown && NULL != t->url && NULL == strstr(shown, t->url);
   free(shown);
+  bool whole = other && 0 == strcmp(told, t->url);
+  ProjectNameSDK* later = sclient(SBASE, cmap(1, "hosts", clist(1, v_str("localhost"))), NULL);
+  PNError* rerr = NULL;
+  entity_session_resume(sdk_entity(later, ref->entity, NULL), t, &rerr);
   binary_session_token_free(t);
   EXPECT(other, "the token's url is not the other origin's");
   EXPECT(url_masked, "the token's url is not a secret");
+  EXPECT(whole, "the token's url is not the one the create named");
+  EXPECT(NULL == rerr, rerr->msg);
+  EXPECT(masks_session(later, told), WHYBUF);
   return true;
 }
 
@@ -7879,6 +7938,8 @@ int main(void) {
       h25_swapped);
     hard("H26: a failed save's token is on its error, and a later save of the slot keeps it",
       h26_on_error);
+    hard("a link that a token's match holds is masked on the error, and the token still resumes",
+      linked_match);
     hard("H44: a write that fails partway through a chunk keeps the partial its token resumes",
       h44_rolled_back);
     hard("H44: a partial that cannot be rolled back is not kept", h44_not_kept);

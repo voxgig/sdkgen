@@ -878,8 +878,11 @@ private:
     allowed(call);
     if (token) {
       if (!resumePlugin) throw missing(call, "resume", "save() with a resume token");
-      resumePlugin->check(entCtx(call), *token, call.entity->getName(),
-        BinaryResumeToken::matchOf(call.entity->match()), call.slot);
+      const auto match = BinaryResumeToken::matchOf(call.entity->match());
+      // The token an error carries is a cleaned copy, its match too.
+      auto cleaned = match;
+      for (auto& kv : cleaned) kv.second = as_str(util::clean(call.entity->context(), Value(kv.second)));
+      resumePlugin->check(entCtx(call), *token, call.entity->getName(), match, cleaned, call.slot);
     }
     bool overwrite = is_true(getp(opts, "overwrite"));
     std::string file = fsPlugin->target(entCtx(call), path, overwrite);

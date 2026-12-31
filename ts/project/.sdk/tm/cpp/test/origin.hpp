@@ -26,6 +26,16 @@ inline const std::string OPT = "OPTION-canary-o5h3j7";
 inline const std::string COOKIE = "COOKIE-canary-c2m8l6";
 inline const std::string HSECRET = "HMAC-secret-s6v4p9";
 inline const std::string STATED = "STATED-canary-l1k5m3";
+inline const std::string CAPSIG = "CAPSIG-p9o8i7u6y5";
+inline const std::string CAPKEY = "CAPKEY-q1w2e3/20261230/eu-west-1/s3/request";
+inline const std::string CAPTOKEN = "captok-7";
+
+// As a store signs a download, plain values beside the secret ones.
+inline const std::string SIGNED = "/file?X-Amz-Algorithm=HMAC-SHA256"
+  "&X-Amz-Credential=CAPKEY-q1w2e3%2F20261230%2Feu-west-1%2Fs3%2Frequest&X-Amz-Expires=3600"
+  "&X-Amz-SignedHeaders=host&X-Amz-Security-Token=captok-7&X-Amz-Signature=CAPSIG-p9o8i7u6y5"
+  "&response-content-type=application%2Foctet-stream"
+  "&response-content-disposition=attachment%3B%20filename%3Dtalk.wav";
 
 inline const std::vector<std::string> CREDENTIAL_NAMES = {"authorization", "cookie", "x-api-key", "x-hmac"};
 
@@ -208,6 +218,8 @@ private:
     if ("/up" == path) return movedTo(307, DECLARED + "/landed");
     if ("/up-other" == path) return movedTo(307, OTHERHOST + "/landed");
     if ("/away-back" == path) return movedTo(307, OTHERHOST + "/back");
+    if ("/signed" == path) return movedTo(302, OTHERHOST + SIGNED);
+    if ("/created" == path) return answerOf(201, textMap({{"id", "c1"}}), "location", OTHERHOST + SIGNED);
     return "/home" == path || "/ok" == path || moved.empty() ? okReply() : movedTo(307, moved);
   }
 
@@ -383,6 +395,9 @@ struct Stack {
   Answer bare(const CtxPtr& on, const std::string& url, const Value& given) const {
     return answered([&] { return util::bareRequest(on, url, given); });
   }
+
+  // What the client masks in every call.
+  std::vector<std::string> kept() const { return util::cleanStrings(util::cleanValues(rootctx->cleancfg)); }
 
   // The signatures made so far: on the requests handed to the check, and on hops.
   int signatures() const { return *made_; }

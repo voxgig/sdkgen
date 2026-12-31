@@ -1035,6 +1035,40 @@ static void test_cache_hands_on_unread_what_it_will_not_store(void) {
   }
 }
 
+static voxgig_value* rep_linked(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)ud; (void)fd; (void)ctx; *e = NULL;
+  char text[64];
+  snprintf(text, sizeof(text), "{\"url\":\"https://files.example.test/e1?sig=%d\"}", (int)n);
+  return fh_texted(text, v_undef());
+}
+
+static const char* link_of(FhHarness* h, voxgig_value* point) {
+  FhOpSpec o = op_load_path("/episode/e1/audio-link");
+  o.point = point;
+  return get_str(fh_op(h, o).data, "url");
+}
+
+static void test_cache_asks_each_time_for_an_answer_that_hands_out_a_link(void) {
+  if (!fh_present("cache")) return;
+  voxgig_value* calls;
+  Fetcher* srv = fh_recorder(rep_linked, NULL, &calls);
+  Feature* f = feature_cache_new();
+  FhFeat feats[] = {{f, v_undef()}};
+  FhHarness h = fh_make(srv, feats, 1);
+  voxgig_value* linked = cmap(1, "links", clist(1,
+    cmap(3, "url", v_str("url"), "slot", v_str("audio"), "dir", v_str("read"))));
+  CHECK_STR_EQ(link_of(&h, linked), "https://files.example.test/e1?sig=1", "cache link: the first");
+  CHECK_STR_EQ(link_of(&h, linked), "https://files.example.test/e1?sig=2",
+               "cache link: a stored link was handed out");
+  CHECK_INT_EQ(fh_track_int(f, "bypass"), 2, "cache link: passed by");
+  CHECK_INT_EQ(fh_track_int(f, "size"), 0, "cache link: total");
+
+  // Another point's answer is stored as before.
+  const char* stored = link_of(&h, v_map());
+  CHECK_STR_EQ(link_of(&h, v_map()), stored, "cache link: another point's answer");
+  CHECK_INT_EQ(rec_count(calls), 3, "cache link: requests");
+}
+
 static int sized(const char* path) {
   return 0 == strcmp(path, "/large") ? 90 : 0 == strcmp(path, "/over") ? 101 : 40;
 }
@@ -3691,6 +3725,7 @@ int main(void) {
   RUN(test_cache_keeps_what_a_wrapper_beneath_it_changed);
   RUN(test_cache_a_miss_takes_the_value_the_transport_read_and_reads_no_text);
   RUN(test_cache_hands_on_unread_what_it_will_not_store);
+  RUN(test_cache_asks_each_time_for_an_answer_that_hands_out_a_link);
   RUN(test_cache_a_max_of_zero_or_below_stores_nothing);
   RUN(test_cache_bounds_the_text_of_the_store);
   RUN(test_cache_an_entry_gives_its_text_back);

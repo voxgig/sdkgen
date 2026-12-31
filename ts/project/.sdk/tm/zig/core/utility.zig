@@ -28,6 +28,7 @@ const codec = @import("../utility/codec/index.zig");
 const option = @import("../utility/option.zig");
 const origin_mod = @import("../utility/origin.zig");
 
+const Allocator = std.mem.Allocator;
 const Value = h.Value;
 const Context = ctxmod.Context;
 const CtxSpec = ctxmod.CtxSpec;
@@ -107,6 +108,10 @@ pub const Utility = struct {
     pub fn clean_add(self: *Utility, ctx: *Context, value: []const u8) void {
         _ = self;
         clean_add_util(ctx, value);
+    }
+    pub fn clean_add_call(self: *Utility, ctx: *Context, value: []const u8) void {
+        _ = self;
+        clean_add_call_util(ctx, value);
     }
     pub fn clean_key(self: *Utility, ctx: *Context, key: []const u8) bool {
         _ = self;
@@ -201,18 +206,53 @@ pub const Utility = struct {
 // `values` list is MUTABLE: features register secrets after make_options.
 
 const CLEAN_MAXDEPTH: usize = 32;
+// How deep JSON is followed inside JSON strings. Each level is written back
+// with its escapes escaped, so one more level can double the text.
+const CLEAN_MAXNEST: usize = 8;
 const CLEAN_CIRCULAR = "[circular]";
 // The key of what stands in for a body of bytes; its value is the kind.
 const CLEAN_BINARY_KEY = "binary$";
+const CLEAN_MASK = "[redacted]";
+// The search of a text for held links stays linear while no link holds more
+// URLs than this.
+const MOST_URLS: usize = 8;
+
+// The letters that escape a character in a JSON string, and what each says.
+const CLEAN_ESCAPES = "\"\\/bfnrt";
+const CLEAN_CONTROLS = "\"\\/\x08\x0c\n\r\t";
 
 const CleanCfg = struct {
     active: bool,
     keys: Value,
-    values: Value,
+    // Longest first.
+    values: []const Value,
     mask: []const u8,
-    hint: i64,
-    min: i64,
+    hint: usize,
+    min: usize,
+    links: ?CleanLinks = null,
+    // For what one clean needs itself, which ends with it.
+    tmp: Allocator,
 };
+
+const CleanNames = std.array_hash_map.String(void);
+
+// The links that a call holds, in every form each travels in: the URLs sorted,
+// each with the place of the longest other that it begins with, and the ones
+// that name no host, which are told by standing alone.
+const CleanLinks = struct {
+    urls: []const []const u8,
+    inner: []const ?usize,
+    alone: CleanNames,
+};
+
+// What stands in a text from one place to another, and what to write there.
+const CleanSpan = struct {
+    from: usize,
+    to: usize,
+    clear: []const u8,
+};
+
+const CleanSpans = std.ArrayList(CleanSpan);
 
 // The live bodies of this call that are bytes, each with its type. A
 // response read as text does not say how many bytes it was, so is unsized.
@@ -222,13 +262,16 @@ const CleanBinary = struct {
     sized: [3]bool,
 };
 
-fn clean_normkey(key: []const u8) []const u8 {
-    var out: std.ArrayList(u8) = .empty;
+fn clean_arena() std.heap.ArenaAllocator {
+    return std.heap.ArenaAllocator.init(std.heap.page_allocator);
+}
+
+fn clean_normkey(alloc: Allocator, key: []const u8) Allocator.Error![]const u8 {
+    var out = try std.ArrayList(u8).initCapacity(alloc, key.len);
     for (key) |c| {
-        if (c == '-' or c == '_') continue;
-        out.append(h.A(), std.ascii.toLower(c)) catch {};
+        if (c != '-' and c != '_') out.appendAssumeCapacity(std.ascii.toLower(c));
     }
-    return out.toOwnedSlice(h.A()) catch key;
+    return out.items;
 }
 
 fn clean_count(v: Value, dflt: i64) i64 {
@@ -246,7 +289,7 @@ pub fn make_clean_config(cleanopts: Value) Value {
     if (names == .array) {
         for (names.array.data.items) |k| {
             if (k != .string) continue;
-            const nk = clean_normkey(k.string);
+            const nk = clean_normkey(h.A(), k.string) catch continue;
             if (nk.len != 0) keys.array.append(h.vstr(nk)) catch {};
         }
     }
@@ -256,7 +299,7 @@ pub fn make_clean_config(cleanopts: Value) Value {
     };
     const mask: []const u8 = switch (h.getp(cleanopts, "mask")) {
         .string => |s| s,
-        else => "[redacted]",
+        else => CLEAN_MASK,
     };
     return h.jo(&.{
         .{ "active", h.vbool(active) },
@@ -291,33 +334,217 @@ fn clean_config(ctx: *Context) Value {
     return make_clean_config(block);
 }
 
-fn clean_view(cfg: Value) CleanCfg {
+fn clean_active(cfg: Value) bool {
+    return h.get_bool(cfg, "active") orelse true;
+}
+
+fn clean_min(cfg: Value) usize {
+    return @intCast(@max(1, h.get_i64(cfg, "min") orelse 4));
+}
+
+fn clean_view(cfg: Value, tmp: Allocator) CleanCfg {
+    const values = h.getp(cfg, "values");
     return .{
-        .active = h.get_bool(cfg, "active") orelse true,
+        .active = clean_active(cfg),
         .keys = h.getp(cfg, "keys"),
-        .values = h.getp(cfg, "values"),
-        .mask = h.get_str(cfg, "mask") orelse "[redacted]",
-        .hint = h.get_i64(cfg, "hint") orelse 0,
-        .min = @max(1, h.get_i64(cfg, "min") orelse 4),
+        .values = if (values == .array) values.array.data.items else &.{},
+        .mask = h.get_str(cfg, "mask") orelse CLEAN_MASK,
+        .hint = @intCast(@max(0, h.get_i64(cfg, "hint") orelse 0)),
+        .min = clean_min(cfg),
+        .tmp = tmp,
     };
 }
 
-fn clean_base64(text: []const u8) []const u8 {
-    const enc = std.base64.standard.Encoder;
-    const buf = h.A().alloc(u8, enc.calcSize(text.len)) catch return "";
-    return enc.encode(buf, text);
+// The client's registry, and what this call alone masks beside it.
+fn clean_call_config(ctx: *Context, cfg: Value, tmp: Allocator) Allocator.Error!CleanCfg {
+    var c = clean_view(cfg, tmp);
+    const own = ctx.out_val("clean");
+    if (own == .array) {
+        const all = try std.mem.concat(tmp, Value, &.{ c.values, own.array.data.items });
+        std.mem.sort(Value, all, {}, clean_longer_first);
+        c.values = all;
+    }
+    c.links = try clean_call_links(ctx, c);
+    return c;
 }
 
-fn clean_json_escape(text: []const u8) []const u8 {
-    const quoted = h.jsonify_compact(h.vstr(text));
-    if (quoted.len >= 2 and quoted[0] == '"' and quoted[quoted.len - 1] == '"') {
-        return quoted[1 .. quoted.len - 1];
+// The model says where a link may stand: its name need not tell a capability.
+// None is registered, for a list holds many, and an entity keeps its own.
+fn clean_call_links(ctx: *Context, c: CleanCfg) Allocator.Error!?CleanLinks {
+    const entity = ctx.entity orelse return null;
+    const paths = h.getp(h.getp(h.getp(ctx.config, "entity"), entity.get_name()), "links");
+    if (paths != .array) return null;
+
+    var found: CleanNames = .empty;
+    var fields: std.ArrayList([]const u8) = .empty;
+    for (paths.array.data.items) |path| {
+        if (path != .string) continue;
+        if (!std.mem.startsWith(u8, path.string, "header:")) {
+            try fields.append(c.tmp, path.string);
+        } else if (ctx.response) |response| {
+            try clean_link_add(c, &found, body_header(response.headers, path.string[7..]));
+        }
     }
-    return text;
+
+    const body = if (ctx.result) |result| result.body else h.vnull();
+    const resdata = if (ctx.result) |result| result.resdata else h.vnull();
+    var text = if (ctx.result) |result| result.text else h.vnull();
+    // The set grows as it is walked, and takes each value once.
+    var nodes: std.array_hash_map.Auto(usize, Value) = .empty;
+    for ([_]Value{ entity.held_data(), ctx.reqdata, body, resdata }) |node| try clean_node_add(c, &nodes, node);
+    var i: usize = 0;
+    while (i < nodes.count()) : (i += 1) {
+        const node = nodes.values()[i];
+        if (node == .array) {
+            for (node.array.data.items) |sub| try clean_node_add(c, &nodes, sub);
+            continue;
+        }
+        for (fields.items) |path| {
+            var at = node;
+            var names = std.mem.splitScalar(u8, path, '.');
+            while (names.next()) |name| at = if (at == .object) at.object.get(name) orelse h.vnull() else h.vnull();
+            if (at == .string) try clean_link_add(c, &found, at.string);
+        }
+        var it = node.object.iterator();
+        while (it.next()) |kv| try clean_node_add(c, &nodes, kv.value_ptr.*);
+    }
+
+    // An answer already read has its text on the response before a result is made.
+    if (ctx.response) |response| {
+        const ctype = body_header(response.headers, "content-type");
+        if (text == .null and !is_binary_response(ctx.point, ctype)) text = response.body;
+    }
+    // An event stream, or an answer that did not parse, has its fields there alone.
+    if (text == .string and (body == .null or h.getp(body, RAW_BODY) != .null)) {
+        var names: CleanNames = .empty;
+        for (fields.items) |path| {
+            try names.put(c.tmp, if (std.mem.lastIndexOfScalar(u8, path, '.')) |dot| path[dot + 1 ..] else path, {});
+        }
+        for (try clean_field_texts(c.tmp, text.string, names)) |held| try clean_link_add(c, &found, held);
+    }
+
+    var held: CleanNames = .empty;
+    var alone: CleanNames = .empty;
+    for (found.keys()) |link| {
+        for (try clean_forms(c.tmp, link)) |form| {
+            try (if (clean_found_by_url(form)) &held else &alone).put(c.tmp, form, {});
+        }
+    }
+    if (0 == held.count() + alone.count()) return null;
+    const urls = held.keys();
+    return .{ .urls = urls, .inner = try clean_sort_links(c.tmp, urls), .alone = alone };
+}
+
+fn clean_link_add(c: CleanCfg, links: *CleanNames, link: []const u8) Allocator.Error!void {
+    if (c.min <= link.len and null != std.mem.indexOfAny(u8, link, "/?")) try links.put(c.tmp, link, {});
+}
+
+fn clean_node_add(c: CleanCfg, nodes: *std.array_hash_map.Auto(usize, Value), node: Value) Allocator.Error!void {
+    const id = switch (node) {
+        .object => |m| @intFromPtr(m),
+        .array => |l| @intFromPtr(l),
+        else => return,
+    };
+    try nodes.put(c.tmp, id, node);
+}
+
+// Whether a text holds a form of a link where a URL begins in it.
+fn clean_found_by_url(form: []const u8) bool {
+    if (!clean_starts_url(form)) return false;
+    var urls: usize = 0;
+    var start = clean_url_start(form, 0);
+    while (start) |at| : (start = clean_url_start(form, at + 1)) {
+        urls += 1;
+        if (MOST_URLS < urls) return false;
+    }
+    return true;
+}
+
+// Whether a URL begins a text, its scheme in any case: as it stands,
+// percent-encoded or in base64.
+fn clean_starts_url(text: []const u8) bool {
+    if (std.ascii.startsWithIgnoreCase(text, "http")) {
+        const rest = text[if (std.ascii.startsWithIgnoreCase(text[4..], "s")) 5 else 4..];
+        return std.mem.startsWith(u8, rest, "://") or std.ascii.startsWithIgnoreCase(rest, "%3a%2f%2f");
+    }
+    if (text.len < 9) return false;
+    for ([_][]const u8{ "as", "hf", "r", "0u", "cu" }, text[0..5]) |any, c| {
+        if (null == std.mem.indexOfScalar(u8, any, std.ascii.toLower(c))) return false;
+    }
+    for ([_][]const u8{ "dovl", "hm6ly", "fm6ly" }) |rest| {
+        if (std.ascii.startsWithIgnoreCase(text[5..], rest)) return true;
+    }
+    return false;
+}
+
+fn clean_url_start(text: []const u8, from: usize) ?usize {
+    for (text[from..], from..) |c, at| {
+        switch (c) {
+            'H', 'h', 'A', 'a', 'S', 's' => if (clean_starts_url(text[at..])) return at,
+            else => {},
+        }
+    }
+    return null;
+}
+
+// In order, what one URL begins with stands before it, so the nearest before it
+// that it begins with is the longest.
+fn clean_sort_links(tmp: Allocator, urls: [][]const u8) Allocator.Error![]const ?usize {
+    const inner = try tmp.alloc(?usize, urls.len);
+    std.mem.sort([]const u8, urls, {}, keyLessThan);
+    for (urls, inner, 0..) |url, *longest, i| {
+        var at: ?usize = if (0 == i) null else i - 1;
+        while (at) |j| : (at = inner[j]) {
+            if (std.mem.startsWith(u8, url, urls[j])) break;
+        }
+        longest.* = at;
+    }
+    return inner;
+}
+
+// The longest URL held that a text begins with. Each one that it does begins
+// the last of them sorted before the text as well.
+fn clean_link_at(links: CleanLinks, text: []const u8) ?[]const u8 {
+    var low: usize = 0;
+    var end = links.urls.len;
+    while (low < end) {
+        const mid = low + (end - low) / 2;
+        if (std.mem.order(u8, links.urls[mid], text) == .gt) end = mid else low = mid + 1;
+    }
+    if (0 == low) return null;
+    const last = links.urls[low - 1];
+    const same = std.mem.indexOfDiff(u8, last, text) orelse last.len;
+    var at: ?usize = low - 1;
+    while (at) |i| : (at = links.inner[i]) {
+        if (links.urls[i].len <= same) return links.urls[i];
+    }
+    return null;
+}
+
+fn clean_base64(alloc: Allocator, text: []const u8) Allocator.Error![]const u8 {
+    const enc = std.base64.standard.Encoder;
+    return enc.encode(try alloc.alloc(u8, enc.calcSize(text.len)), text);
+}
+
+// The encoded forms a value travels in.
+fn clean_forms(alloc: Allocator, value: []const u8) Allocator.Error![]const []const u8 {
+    const quoted = try clean_quote(alloc, value);
+    var out: std.ArrayList([]const u8) = .empty;
+    for ([_][]const u8{
+        value,
+        try clean_base64(alloc, value),
+        try vs.escurl(alloc, value),
+        quoted[1 .. quoted.len - 1],
+    }) |form| {
+        const known = for (out.items) |held| {
+            if (std.mem.eql(u8, held, form)) break true;
+        } else 0 == form.len;
+        if (!known) try out.append(alloc, form);
+    }
+    return out.items;
 }
 
 fn clean_values_has(values: Value, s: []const u8) bool {
-    if (values != .array) return false;
     for (values.array.data.items) |v| {
         if (v == .string and std.mem.eql(u8, v.string, s)) return true;
     }
@@ -330,54 +557,351 @@ fn clean_longer_first(_: void, a: Value, b: Value) bool {
     return al > bl;
 }
 
+fn clean_register(values: Value, min: usize, value: []const u8) void {
+    if (values != .array or value.len < min) return;
+    var work = clean_arena();
+    defer work.deinit();
+    const held = values.array.data.items.len;
+    for (clean_forms(work.allocator(), value) catch return) |form| {
+        if (form.len < min or clean_values_has(values, form)) continue;
+        values.array.append(h.vstr(h.A().dupe(u8, form) catch continue)) catch {};
+    }
+    if (held < values.array.data.items.len) {
+        std.mem.sort(Value, values.array.data.items, {}, clean_longer_first);
+    }
+}
+
 // Register a value with the encoded forms it travels in.
 pub fn clean_add_cfg(cfg: Value, value: []const u8) void {
-    const c = clean_view(cfg);
-    if (c.values != .array) return;
-    if (@as(i64, @intCast(value.len)) < c.min) return;
-    const forms = [_][]const u8{ value, clean_base64(value), h.esc_url(value), clean_json_escape(value) };
-    var changed = false;
-    for (forms) |form| {
-        if (form.len == 0 or @as(i64, @intCast(form.len)) < c.min) continue;
-        if (clean_values_has(c.values, form)) continue;
-        c.values.array.append(h.vstr(form)) catch {};
-        changed = true;
-    }
-    if (changed) std.mem.sort(Value, c.values.array.data.items, {}, clean_longer_first);
+    clean_register(h.getp(cfg, "values"), clean_min(cfg), value);
 }
 
 pub fn clean_add_util(ctx: *Context, value: []const u8) void {
     clean_add_cfg(clean_config(ctx), value);
 }
 
-fn clean_mask_value(c: CleanCfg, value: []const u8) []const u8 {
-    if (0 < c.hint and @as(i64, @intCast(value.len)) > 2 * c.hint) {
-        const keep: usize = @intCast(c.hint);
-        return fmt("{s}{s}", .{ c.mask, value[value.len - keep ..] });
+// For a value that is a secret of this call alone, which ends with it: a
+// client that kept each would hold and search more with every download.
+pub fn clean_add_call_util(ctx: *Context, value: []const u8) void {
+    if (ctx.out_val("clean") != .array) ctx.out_set("clean", .{ .val = h.olist() });
+    clean_register(ctx.out_val("clean"), clean_min(clean_config(ctx)), value);
+}
+
+// Not a byte of a character's middle.
+fn clean_begins(byte: u8) bool {
+    return 0x80 != byte & 0xC0;
+}
+
+pub fn clean_characters(text: []const u8) usize {
+    var count: usize = 0;
+    for (text) |byte| count += @intFromBool(clean_begins(byte));
+    return count;
+}
+
+fn clean_mask_value(alloc: Allocator, c: CleanCfg, value: []const u8) Allocator.Error![]const u8 {
+    if (0 == c.hint or clean_characters(value) <= 2 * c.hint) return c.mask;
+    var at = value.len;
+    var left = c.hint;
+    while (0 < left) {
+        at -= 1;
+        left -= @intFromBool(clean_begins(value[at]));
     }
-    return c.mask;
+    return std.mem.concat(alloc, u8, &.{ c.mask, value[at..] });
 }
 
 pub fn clean_cfg_string(cfg: Value, text: []const u8) []const u8 {
-    return clean_string(clean_view(cfg), text);
+    var work = clean_arena();
+    defer work.deinit();
+    return clean_string(clean_view(cfg, work.allocator()), text);
 }
 
+// A text as it may leave, which outlives the clean.
 fn clean_string(c: CleanCfg, text: []const u8) []const u8 {
-    var out = text;
-    if (c.values != .array) return out;
-    for (c.values.array.data.items) |v| {
-        if (v != .string or v.string.len == 0) continue;
-        if (std.mem.indexOf(u8, out, v.string) != null) {
-            out = std.mem.replaceOwned(u8, h.A(), out, v.string, clean_mask_value(c, v.string)) catch out;
-        }
+    const out = clean_text(c, text, 0) catch return c.mask;
+    return if (out.ptr == text.ptr) text else h.A().dupe(u8, out) catch c.mask;
+}
+
+fn clean_text(c: CleanCfg, text: []const u8, nest: usize) Allocator.Error![]const u8 {
+    if (c.links) |links| {
+        if (links.alone.contains(text)) return clean_mask_value(c.tmp, c, text);
+    }
+    var spans: CleanSpans = .empty;
+    try clean_field_spans(c, text, nest, &spans);
+    try clean_link_spans(c, text, &spans);
+    var out = try clean_mask_spans(c, text, &spans);
+    for (c.values) |v| {
+        if (v != .string or 0 == v.string.len or null == std.mem.indexOf(u8, out, v.string)) continue;
+        out = try std.mem.replaceOwned(u8, c.tmp, out, v.string, try clean_mask_value(c.tmp, c, v.string));
     }
     return out;
+}
+
+fn clean_span_before(_: void, a: CleanSpan, b: CleanSpan) bool {
+    return a.from < b.from or (a.from == b.from and b.to < a.to);
+}
+
+// The secrets of a text are masked at once: a mask could hide a name or a link
+// from the next search. A registered value that holds a field, as a key file
+// does, is masked whole.
+fn clean_mask_spans(c: CleanCfg, text: []const u8, spans: *CleanSpans) Allocator.Error![]const u8 {
+    if (0 == spans.items.len) return text;
+
+    for (c.values) |v| {
+        if (v != .string or 0 == v.string.len) continue;
+        var start = std.mem.indexOf(u8, text, v.string);
+        while (start) |from| : (start = std.mem.indexOfPos(u8, text, from + v.string.len, v.string)) {
+            try spans.append(c.tmp, .{
+                .from = from,
+                .to = from + v.string.len,
+                .clear = try clean_mask_value(c.tmp, c, v.string),
+            });
+        }
+    }
+
+    var out: std.ArrayList(u8) = .empty;
+    var last: CleanSpan = .{ .from = 0, .to = 0, .clear = "" };
+    std.mem.sort(CleanSpan, spans.items, {}, clean_span_before);
+    for (spans.items) |span| {
+        if (last.to <= span.from) {
+            try out.appendSlice(c.tmp, last.clear);
+            try out.appendSlice(c.tmp, text[last.to..span.from]);
+            last = span;
+        } else if (last.to < span.to) {
+            last = .{ .from = last.from, .to = span.to, .clear = c.mask };
+        }
+    }
+    try out.appendSlice(c.tmp, last.clear);
+    try out.appendSlice(c.tmp, text[last.to..]);
+    return out.items;
+}
+
+fn clean_link_spans(c: CleanCfg, text: []const u8, spans: *CleanSpans) Allocator.Error!void {
+    const links = c.links orelse return;
+    var start = if (0 == links.urls.len) null else clean_url_start(text, 0);
+    while (start) |at| : (start = clean_url_start(text, at + 1)) {
+        const link = clean_link_at(links, text[at..]) orelse continue;
+        try spans.append(c.tmp, .{ .from = at, .to = at + link.len, .clear = try clean_mask_value(c.tmp, c, link) });
+    }
+}
+
+// JSON inside a text: what stands under a sensitive name, and each string that
+// holds JSON or a link in turn. A text need not begin where a string does, so
+// each quote may open one: every second quote belongs to the same reading,
+// which masks a value within another once.
+fn clean_field_spans(c: CleanCfg, text: []const u8, nest: usize, spans: *CleanSpans) Allocator.Error!void {
+    var named: std.StringHashMapUnmanaged(bool) = .empty;
+    var masked = [_]usize{ 0, 0 };
+    var reading: usize = 0;
+    var next: usize = 0;
+    var start = std.mem.indexOfScalar(u8, text, '"');
+    while (start) |at| : (start = std.mem.indexOfScalarPos(u8, text, @max(at + 1, next - 1), '"')) {
+        next = clean_string_end(text, at);
+        const token = text[at..next];
+        const from = clean_field_value(text, next);
+        if (null != from and masked[reading] <= from.?) {
+            const name = try named.getOrPut(c.tmp, token);
+            if (!name.found_existing) name.value_ptr.* = clean_sensitive_key(c, try clean_unquote(c.tmp, token));
+            if (name.value_ptr.*) {
+                const to = clean_value_end(text, from.?);
+                masked[reading] = to;
+                const value = text[from.?..to];
+                if (0 < value.len and !std.mem.eql(u8, value, "null")) {
+                    const said = try clean_unquote(c.tmp, value);
+                    const clear = if (said) |text_| try clean_mask_value(c.tmp, c, text_) else c.mask;
+                    try spans.append(c.tmp, .{ .from = from.?, .to = to, .clear = try clean_quote(c.tmp, clear) });
+                }
+            }
+        }
+        const held = if (clean_is_escaped(token)) try clean_unquote_cut(c.tmp, token) else null;
+        if (held) |said| {
+            const clear = if (nest < CLEAN_MAXNEST) try clean_text(c, said, nest + 1) else c.mask;
+            if (!std.mem.eql(u8, said, clear)) {
+                try spans.append(c.tmp, .{ .from = at, .to = next, .clear = try clean_quote(c.tmp, clear) });
+            }
+        }
+        const link = clean_between(token);
+        if (c.links != null and c.links.?.alone.contains(link)) {
+            const clear = try clean_mask_value(c.tmp, c, link);
+            try spans.append(c.tmp, .{ .from = at + 1, .to = at + 1 + link.len, .clear = clear });
+        }
+        reading = 1 - reading;
+    }
+}
+
+// Whether an escape in a JSON string can hide what it says from a search of
+// the text.
+fn clean_is_escaped(token: []const u8) bool {
+    var start = std.mem.indexOfScalar(u8, token, '\\');
+    while (start) |at| : (start = std.mem.indexOfScalarPos(u8, token, at + 1, '\\')) {
+        if (at + 1 < token.len and null != std.mem.indexOfScalar(u8, "\"/u\\", token[at + 1])) return true;
+    }
+    return false;
+}
+
+// Where the value of a JSON field begins, for a name that ends at `end`.
+fn clean_field_value(text: []const u8, end: usize) ?usize {
+    const colon = clean_past_space(text, end);
+    return if (colon < text.len and ':' == text[colon]) clean_past_space(text, colon + 1) else null;
+}
+
+// What a text states, as JSON does, for each field of these names, however it
+// spells them.
+fn clean_field_texts(tmp: Allocator, text: []const u8, names: CleanNames) Allocator.Error![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var next: usize = 0;
+    var start = std.mem.indexOfScalar(u8, text, '"');
+    while (start) |at| : (start = std.mem.indexOfScalarPos(u8, text, @max(at + 1, next - 1), '"')) {
+        next = clean_string_end(text, at);
+        const from = clean_field_value(text, next) orelse continue;
+        if (from == text.len or '"' != text[from]) continue;
+        const name = try clean_unquote(tmp, text[at..next]) orelse continue;
+        if (!names.contains(name)) continue;
+        const said = text[from..clean_string_end(text, from)];
+        if (try clean_unquote_cut(tmp, said)) |held| try out.append(tmp, held);
+    }
+    return out.items;
+}
+
+fn clean_past_space(text: []const u8, from: usize) usize {
+    var at = from;
+    while (at < text.len and text[at] <= ' ') at += 1;
+    return at;
+}
+
+// Past the JSON string that begins at `at`.
+fn clean_string_end(text: []const u8, at: usize) usize {
+    var i = at + 1;
+    while (i < text.len) : (i += 1) {
+        if ('\\' == text[i]) i += 1 else if ('"' == text[i]) return i + 1;
+    }
+    return text.len;
+}
+
+// Past the JSON value that begins at `at`, a list or a map whole.
+fn clean_value_end(text: []const u8, at: usize) usize {
+    var depth: usize = 0;
+    var i = at;
+    while (i < text.len) : (i += 1) {
+        switch (text[i]) {
+            '"' => {
+                i = clean_string_end(text, i) - 1;
+                if (0 == depth) return i + 1;
+            },
+            '{', '[' => depth += 1,
+            '}', ']' => {
+                if (0 == depth) return i;
+                depth -= 1;
+                if (0 == depth) return i + 1;
+            },
+            0...' ', ',' => if (0 == depth) return i,
+            else => {},
+        }
+    }
+    return text.len;
+}
+
+// What a JSON string says; null where the text is no whole one.
+fn clean_unquote(tmp: Allocator, token: []const u8) Allocator.Error!?[]const u8 {
+    if (token.len < 2 or '"' != token[0] or '"' != token[token.len - 1]) return null;
+    return clean_unescape(tmp, token[1 .. token.len - 1]);
+}
+
+// What stands between a string's quotes, the last of which a cut text lacks.
+fn clean_between(token: []const u8) []const u8 {
+    return token[1..if (1 < token.len and '"' == token[token.len - 1]) token.len - 1 else token.len];
+}
+
+// As clean_unquote, for a string that may run past the end of its text.
+fn clean_unquote_cut(tmp: Allocator, token: []const u8) Allocator.Error!?[]const u8 {
+    if (try clean_unquote(tmp, token)) |said| return said;
+    if (try clean_unescape(tmp, token[1..])) |said| return said;
+    return clean_unescape(tmp, clean_uncut(token)[1..]);
+}
+
+// A text without the escape that its end cuts short.
+fn clean_uncut(text: []const u8) []const u8 {
+    const at = std.mem.lastIndexOfScalar(u8, text, '\\') orelse return text;
+    const rest = text[at + 1 ..];
+    if (4 < rest.len or (0 < rest.len and 'u' != std.ascii.toLower(rest[0]))) return text;
+    for (rest[@min(1, rest.len)..]) |c| {
+        if (!std.ascii.isHex(c)) return text;
+    }
+    return text[0..at];
+}
+
+// What stands between the quotes of a JSON string, as it says it; null where
+// it is no JSON. Half of a surrogate pair stays, as the bytes UTF-8 would give
+// it, so that clean_quote can write it back.
+fn clean_unescape(tmp: Allocator, body: []const u8) Allocator.Error!?[]const u8 {
+    if (null == std.mem.indexOfScalar(u8, body, '\\')) return body;
+    var out: std.ArrayList(u8) = .empty;
+    var from: usize = 0;
+    var at: usize = 0;
+    while (at < body.len) : (at += 1) {
+        if (body[at] < ' ' or '"' == body[at]) return null;
+        if ('\\' != body[at]) continue;
+        try out.appendSlice(tmp, body[from..at]);
+        const rest = body[at + 1 ..];
+        if (0 == rest.len) return null;
+        if (std.mem.indexOfScalar(u8, CLEAN_ESCAPES, rest[0])) |i| {
+            try out.append(tmp, CLEAN_CONTROLS[i]);
+            at += 1;
+        } else {
+            var code = clean_escaped_code(rest) orelse return null;
+            at += 5;
+            const low = if (0xD800 == code & 0xFC00 and std.mem.startsWith(u8, rest[5..], "\\")) clean_escaped_code(rest[6..]) else null;
+            if (null != low and 0xDC00 == low.? & 0xFC00) {
+                code = 0x10000 + ((code & 0x3FF) << 10) + (low.? & 0x3FF);
+                at += 6;
+            }
+            var bytes: [4]u8 = undefined;
+            try out.appendSlice(tmp, bytes[0 .. std.unicode.wtf8Encode(code, &bytes) catch unreachable]);
+        }
+        from = at + 1;
+    }
+    try out.appendSlice(tmp, body[from..]);
+    return out.items;
+}
+
+// The code that `u` and its digits stand for, where a text begins with them.
+fn clean_escaped_code(text: []const u8) ?u21 {
+    if (text.len < 5 or 'u' != text[0]) return null;
+    var code: u21 = 0;
+    for (text[1..5]) |c| code = code << 4 | (std.fmt.charToDigit(c, 16) catch return null);
+    return code;
+}
+
+// A JSON string as JSON.stringify writes it.
+fn clean_quote(alloc: Allocator, text: []const u8) Allocator.Error![]const u8 {
+    var out = try std.ArrayList(u8).initCapacity(alloc, text.len + 2);
+    out.appendAssumeCapacity('"');
+    var from: usize = 0;
+    var at: usize = 0;
+    while (at < text.len) : (at += 1) {
+        const c = text[at];
+        const half = 0xED == c and at + 2 < text.len and 0xA0 == text[at + 1] & 0xE0;
+        if (' ' <= c and '"' != c and '\\' != c and !half) continue;
+        try out.appendSlice(alloc, text[from..at]);
+        if (std.mem.indexOfScalar(u8, CLEAN_CONTROLS, c)) |i| {
+            try out.appendSlice(alloc, &.{ '\\', CLEAN_ESCAPES[i] });
+        } else if (half) {
+            const code = @as(u16, 0xD000) | @as(u16, text[at + 1] & 0x3F) << 6 | (text[at + 2] & 0x3F);
+            try out.print(alloc, "\\u{x:0>4}", .{code});
+            at += 2;
+        } else {
+            try out.print(alloc, "\\u{x:0>4}", .{c});
+        }
+        from = at + 1;
+    }
+    try out.appendSlice(alloc, text[from..]);
+    try out.append(alloc, '"');
+    return out.items;
 }
 
 fn clean_sensitive_key(c: CleanCfg, key: ?[]const u8) bool {
     const k = key orelse return false;
     if (c.keys != .array) return false;
-    const nk = clean_normkey(k);
+    const nk = clean_normkey(c.tmp, k) catch return true;
     for (c.keys.array.data.items) |kv| {
         if (kv == .string and kv.string.len != 0 and std.mem.indexOf(u8, nk, kv.string) != null) return true;
     }
@@ -404,7 +928,7 @@ fn clean_name(c: CleanCfg, out: Value, key: []const u8) []const u8 {
 // The request body of a point the model marks binary, and a response body
 // that is bytes. A string shorter than the registry accepts is not told
 // from ordinary text.
-fn clean_binary_body(ctx: *Context) ?CleanBinary {
+fn clean_binary_body(ctx: *Context, c: CleanCfg) ?CleanBinary {
     var bin = CleanBinary{ .live = .{ h.vnull(), h.vnull(), h.vnull() }, .media = .{ null, null, null }, .sized = .{ true, true, false } };
     const body = h.getp(ctx.point, "body");
     if (is_raw_request(ctx.point) and is_true(h.getp(body, "binary"))) {
@@ -440,10 +964,9 @@ fn clean_binary_body(ctx: *Context) ?CleanBinary {
             bin.media[2] = if (ctype.len == 0) null else ctype;
         }
     }
-    const min = clean_view(clean_config(ctx)).min;
     var any = false;
     for (&bin.live) |*at| {
-        if (at.* != .string or @as(i64, @intCast(at.string.len)) < min) at.* = h.vnull() else any = true;
+        if (at.* != .string or at.string.len < c.min) at.* = h.vnull() else any = true;
     }
     return if (any) bin else null;
 }
@@ -469,7 +992,7 @@ fn clean_snapshot(c: CleanCfg, bin: ?CleanBinary, val: Value, key: ?[]const u8, 
     switch (val) {
         .null => return val,
         .string => |s| {
-            if (clean_sensitive_key(c, key)) return h.vstr(clean_mask_value(c, s));
+            if (clean_sensitive_key(c, key)) return h.vstr(clean_mask_value(h.A(), c, s) catch c.mask);
             return clean_describe_binary(bin, s) orelse h.vstr(clean_string(c, s));
         },
         .function => return h.vnull(),
@@ -478,7 +1001,7 @@ fn clean_snapshot(c: CleanCfg, bin: ?CleanBinary, val: Value, key: ?[]const u8, 
             const id = @intFromPtr(m);
             if (CLEAN_MAXDEPTH <= depth or clean_seen(seen.items, id)) return h.vstr(CLEAN_CIRCULAR);
             if (clean_sensitive_key(c, key)) return h.vstr(c.mask);
-            seen.append(h.A(), id) catch {};
+            seen.append(c.tmp, id) catch return h.vstr(c.mask);
             defer _ = seen.pop();
             const out = h.omap();
             var it = m.iterator();
@@ -493,7 +1016,7 @@ fn clean_snapshot(c: CleanCfg, bin: ?CleanBinary, val: Value, key: ?[]const u8, 
             const id = @intFromPtr(l);
             if (CLEAN_MAXDEPTH <= depth or clean_seen(seen.items, id)) return h.vstr(CLEAN_CIRCULAR);
             if (clean_sensitive_key(c, key)) return h.vstr(c.mask);
-            seen.append(h.A(), id) catch {};
+            seen.append(c.tmp, id) catch return h.vstr(c.mask);
             defer _ = seen.pop();
             const out = h.olist();
             for (l.data.items) |item| {
@@ -505,48 +1028,58 @@ fn clean_snapshot(c: CleanCfg, bin: ?CleanBinary, val: Value, key: ?[]const u8, 
 }
 
 pub fn clean_util(ctx: *Context, val: Value) Value {
-    const c = clean_view(clean_config(ctx));
-    if (!c.active) return val;
+    const cfg = clean_config(ctx);
+    if (!clean_active(cfg)) return val;
+    var work = clean_arena();
+    defer work.deinit();
+    const c = clean_call_config(ctx, cfg, work.allocator()) catch return h.vstr(CLEAN_MASK);
     // A string on its own stays a string, whatever a point sends.
     if (val == .string) return h.vstr(clean_string(c, val.string));
     var seen: std.ArrayList(usize) = .empty;
-    return clean_snapshot(c, clean_binary_body(ctx), val, null, 0, &seen);
+    return clean_snapshot(c, clean_binary_body(ctx, c), val, null, 0, &seen);
 }
 
 pub fn clean_str_util(ctx: *Context, val: []const u8) []const u8 {
-    const c = clean_view(clean_config(ctx));
-    if (!c.active) return val;
-    return clean_string(c, val);
+    const cfg = clean_config(ctx);
+    if (!clean_active(cfg)) return val;
+    var work = clean_arena();
+    defer work.deinit();
+    return clean_string(clean_call_config(ctx, cfg, work.allocator()) catch return CLEAN_MASK, val);
 }
 
 pub fn clean_key_util(ctx: *Context, key: []const u8) bool {
-    return clean_sensitive_key(clean_view(clean_config(ctx)), key);
+    var work = clean_arena();
+    defer work.deinit();
+    return clean_sensitive_key(clean_view(clean_config(ctx), work.allocator()), key);
 }
 
-// Whether a named value is a secret: by its name, or by a registered value it
-// holds. Answered with clean off too: a redirect asks, not a diagnostic.
+// Whether a named value is a secret: by its name, or since clean would mask
+// what it holds. Answered with clean off too: a redirect asks, not a diagnostic.
 pub fn clean_secret_util(ctx: *Context, key: []const u8, value: []const u8) bool {
-    const c = clean_view(clean_config(ctx));
+    var work = clean_arena();
+    defer work.deinit();
+    const c = clean_call_config(ctx, clean_config(ctx), work.allocator()) catch return true;
     if (clean_sensitive_key(c, key)) return true;
-    if (c.values != .array) return false;
-    for (c.values.array.data.items) |v| {
-        if (v == .string and 0 < v.string.len and null != std.mem.indexOf(u8, value, v.string)) return true;
-    }
-    return false;
+    return !std.mem.eql(u8, value, clean_text(c, value, 0) catch return true);
 }
 
 // Every scalar under a sensitive name, at any depth and of any shape, is
 // registered: a credential mistyped as a map or a number is still a
 // credential.
 pub fn clean_add_sensitive_cfg(cfg: Value, val: Value) void {
-    var seen: std.ArrayList(usize) = .empty;
-    clean_add_sensitive_in(cfg, clean_view(cfg), val, false, 0, &seen);
+    clean_register_in(cfg, val, false);
 }
 
 // A value an option record marks secret, registered whatever its keys are named.
 pub fn clean_add_secret_cfg(cfg: Value, val: Value) void {
+    clean_register_in(cfg, val, true);
+}
+
+fn clean_register_in(cfg: Value, val: Value, under: bool) void {
+    var work = clean_arena();
+    defer work.deinit();
     var seen: std.ArrayList(usize) = .empty;
-    clean_add_sensitive_in(cfg, clean_view(cfg), val, true, 0, &seen);
+    clean_add_sensitive_in(cfg, clean_view(cfg, work.allocator()), val, under, 0, &seen);
 }
 
 pub fn clean_add_sensitive_util(ctx: *Context, val: Value) void {
@@ -565,7 +1098,7 @@ fn clean_add_sensitive_in(cfg: Value, c: CleanCfg, val: Value, under: bool, dept
         .object => |m| {
             const id = @intFromPtr(m);
             if (clean_seen(seen.items, id)) return;
-            seen.append(h.A(), id) catch {};
+            seen.append(c.tmp, id) catch {};
             var it = m.iterator();
             while (it.next()) |kv| {
                 const sub = under or clean_sensitive_key(c, kv.key_ptr.*);
@@ -575,7 +1108,7 @@ fn clean_add_sensitive_in(cfg: Value, c: CleanCfg, val: Value, under: bool, dept
         .array => |l| {
             const id = @intFromPtr(l);
             if (clean_seen(seen.items, id)) return;
-            seen.append(h.A(), id) catch {};
+            seen.append(c.tmp, id) catch {};
             for (l.data.items) |item| clean_add_sensitive_in(cfg, c, item, under, depth + 1, seen);
         },
         else => {},
@@ -693,11 +1226,9 @@ pub fn make_error_util(ctx: *Context) E!Value {
 }
 
 fn clean_token(ctx: *Context, token: control_mod.ResumeToken) control_mod.ResumeToken {
-    const pairs = h.A().alloc(control_mod.MatchPair, token.match.len) catch unreachable;
-    for (token.match, 0..) |m, i| pairs[i] = .{ .key = clean_str_util(ctx, m.key), .value = clean_str_util(ctx, m.value) };
     return .{
         .entity = clean_str_util(ctx, token.entity),
-        .match = pairs,
+        .match = clean_match(ctx, token.match),
         .slot = clean_str_util(ctx, token.slot),
         .part = clean_str_util(ctx, token.part),
         .offset = token.offset,
@@ -705,6 +1236,13 @@ fn clean_token(ctx: *Context, token: control_mod.ResumeToken) control_mod.Resume
         .etag = clean_str_util(ctx, token.etag),
         .sha256 = clean_str_util(ctx, token.sha256),
     };
+}
+
+// The match of a resume token, as an error carries it.
+pub fn clean_match(ctx: *Context, match: []const control_mod.MatchPair) []control_mod.MatchPair {
+    const pairs = h.A().alloc(control_mod.MatchPair, match.len) catch unreachable;
+    for (match, pairs) |m, *p| p.* = .{ .key = clean_str_util(ctx, m.key), .value = clean_str_util(ctx, m.value) };
+    return pairs;
 }
 
 // ============================================================================
@@ -3572,7 +4110,7 @@ fn suppliedHops(ctx: *Context, fetch: Value, fullurl: []const u8, fetchdef: Valu
 
 /// The one way to send a request to another origin: bare, with the headers
 /// given and nothing of the client's. A credential among them is the link's
-/// own, sent as stated and masked from then on. A body that streams is a
+/// own, sent as stated and masked for its call. A body that streams is a
 /// function, as make_fetch_def gives one, beside a `reopen` where it has one.
 pub fn bare_request(ctx: *Context, url: []const u8, given: Value) E!Value {
     const headers = h.omap();
@@ -3612,7 +4150,7 @@ pub fn bare_request(ctx: *Context, url: []const u8, given: Value) E!Value {
 
 // The whole value, and the token after a scheme word.
 fn add_stated(ctx: *Context, value: []const u8) void {
-    clean_add_util(ctx, value);
+    clean_add_call_util(ctx, value);
     const text = std.mem.trim(u8, value, &std.ascii.whitespace);
     const end = std.mem.indexOfAny(u8, text, &std.ascii.whitespace) orelse return;
     const token = std.mem.trimStart(u8, text[end..], &std.ascii.whitespace);
@@ -3620,7 +4158,7 @@ fn add_stated(ctx: *Context, value: []const u8) void {
     for (text[0..end]) |c| {
         if (!std.ascii.isAlphanumeric(c) and null == std.mem.indexOfScalar(u8, "_.+-", c)) return;
     }
-    clean_add_util(ctx, token);
+    clean_add_call_util(ctx, token);
 }
 
 // A GET-only live run refuses any other method before it is sent. The error

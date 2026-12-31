@@ -108,7 +108,7 @@ Value supplyHops(CtxPtr ctx, const std::string& fullurl, const Value& fetchdef,
 
 // The whole value, and the token after a scheme word.
 void addStated(const CtxPtr& ctx, const std::string& value) {
-  cleanAdd(ctx, Value(value));
+  cleanAddCall(ctx, Value(value));
   const std::string text = trimmed(value);
   const std::string scheme = text.substr(0, text.find_first_of(" \t\r\n"));
   const std::string token = trimmed(text.substr(scheme.size()));
@@ -117,7 +117,7 @@ void addStated(const CtxPtr& ctx, const std::string& value) {
       return ascii::alnum(c) || std::string::npos != std::string("_.+-").find(c);
     });
   if (word && !token.empty() && std::string::npos == token.find_first_of(" \t\r\n")) {
-    cleanAdd(ctx, Value(token));
+    cleanAddCall(ctx, Value(token));
   }
 }
 
@@ -125,7 +125,7 @@ void addStated(const CtxPtr& ctx, const std::string& value) {
 
 // The one way to send a request to another origin: bare, with the headers
 // given and nothing of the client's. A credential among them is the link's
-// own, sent as stated and masked from then on. A body that streams is a
+// own, sent as stated and masked for its call. A body that streams is a
 // function, as makeFetchDef gives one, beside a `reopen` where it has one.
 Value bareRequest(CtxPtr ctx, const std::string& url, const Value& given) {
   Value headers = vmap();

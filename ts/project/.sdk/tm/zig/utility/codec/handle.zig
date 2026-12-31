@@ -211,6 +211,7 @@ pub fn BinaryHandle(comptime Ent: type) type {
             const run = h.A().create(Run) catch unreachable;
             run.* = .{ .entity = self.entity, .op = (if (read) def.read else def.write) orelse "update" };
             return .{
+                .ctx = self.entity.entctx orelse unreachable,
                 .infos = &self.entity.binary_info,
                 .tokens = &self.entity.binary_tokens,
                 .matched = matchedOf(self.entity.mtch),

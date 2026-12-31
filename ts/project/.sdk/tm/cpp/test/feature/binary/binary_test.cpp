@@ -3049,6 +3049,28 @@ void h26Token() {
   expect((std::vector<std::string>{ "a.bin", "b.bin" }) == entries(s.dir), "the directory");
 }
 
+// The token an error carries masks a link that its match holds.
+void linkedMatch() {
+  Scratch s;
+  auto sdk = scripted([](int call, const std::string&, const Value&) {
+    return 0 == call ? cutAt(7000) : restFrom(7000);
+  }, vmap({ { "attempts", Value(1) } }));
+  Value config = vs::clone(sdk->rootctx->config);
+  map_put(getp(getp(config, "entity"), READ0->entity), "links", vlist({ Value("at") }));
+  sdk->rootctx->config = config;
+  SdkEntityPtr ent = entityOf(sdk, *READ0);
+  Value matched = held(*READ0);
+  map_put(matched, "at", Value("https://files.test/a?sig=1"));
+  ent->data(matched);
+  ent->match(matched);
+  auto h = binaryHandle(ent, READ0->slot.empty() ? std::nullopt : std::optional<std::string>(READ0->slot));
+  SdkErrorPtr err = refused([&]() { h.save(s.dir + "/a.bin", keepOpts()); });
+  expect(err && err->resume, "no token on the error: " + said(err));
+  expect("[redacted]" == err->resume->match["at"], "the link in the token's match: " + err->resume->match["at"]);
+  h.saveResume(s.dir + "/a.bin", *err->resume);
+  expect(readFile(s.dir + "/a.bin") == rfull(), "the resumed file differs");
+}
+
 // Every answer the loop leaves behind is let go once: a cut one before the
 // rest is asked for, a refused continuation as it fails, an aborted one
 // where the signal stopped it.
@@ -4195,6 +4217,7 @@ std::vector<Patch> PATCHES;
 int OFFSET_READS = 0;
 const std::string SESSION_BASE = "http://127.0.0.1:1";
 const std::string ELSEWHERE = "http://localhost:9";
+const std::string SESSION_SIGNED = "q8Zt4LmW2xYb";
 
 Value sessionListener(const std::string& url, const Value& def) {
   Req r = reqOf(url, def);
@@ -4210,7 +4233,8 @@ Value sessionListener(const std::string& url, const Value& def) {
   if ("POST" == r.method) {
     Value spec = vs::parse_json(bodyOf(r.body));
     std::string id = "s" + std::to_string(KEPT.size());
-    std::string location = ("elsewhere" == SFAULT ? ELSEWHERE : std::string()) + r.path + "/" + id;
+    std::string location = r.path + "/" + id;
+    if ("elsewhere" == SFAULT) location = ELSEWHERE + location + "?signature=" + SESSION_SIGNED;
     int64_t size = getp(spec, "size").is_number() ? static_cast<int64_t>(getp(spec, "size").as_double()) : 0;
     KEPT[id] = Upload{ size, std::string(), dialect, location };
     Value h = own();
@@ -4308,6 +4332,14 @@ SdkEntityPtr opened(const std::shared_ptr<ProjectNameSDK>& sdk, const SessionRef
   SdkEntityPtr ent = sdk->entityByName(ref.entity);
   ent->create(vmap({ { "size", Value(size) } }), Value::undef());
   return ent;
+}
+
+// A client of a session masks its URL in every form that says where it is.
+void masksSession(const std::shared_ptr<ProjectNameSDK>& sdk, const std::string& url) {
+  for (const std::string& form : { url, url.substr(std::string("http://").size()),
+                                   "signature=" + SESSION_SIGNED, SESSION_SIGNED }) {
+    expect(Value("[redacted]") == util::clean(sdk->rootctx, Value(form)), "a client shows " + form);
+  }
 }
 
 std::string storedOf(const SdkEntityPtr& ent) {
@@ -4590,11 +4622,16 @@ void sessionCases() {
     std::string told = KEPT[as_str(getp(ent->data(), "id"))].location;
     expect(!contains(vs::jsonify(util::clean(sdk->rootctx, vmap({ { "told", Value(told) } })), 0), told),
       "the create's Location was not a secret");
+    masksSession(sdk, told);
     expectCode(refused([&]() { sess(ent)->send(binary::bytes(sessionContent(7))); }), "binary_redirect_refused");
     std::string url = sess(ent)->token().url;
     expect(0 == url.compare(0, ELSEWHERE.size(), ELSEWHERE), "the token's url: " + url);
     expect(!contains(vs::jsonify(util::clean(sdk->rootctx, vmap({ { "url", Value(url) } })), 0), url),
       "the token's url was not a secret");
+    expect(told == url, "the token's url: " + url);
+    auto later = listening(vmap({ { "hosts", vlist({ Value("localhost") }) } }));
+    sess(later->entityByName(ref.entity))->resume(sess(ent)->token());
+    masksSession(later, told);
   });
 
   addSession("write: false refuses before any request", [](const SessionRef& ref) {
@@ -5167,6 +5204,7 @@ void hardCases() {
         hard("H25: a kept partial that is a link, has another name, or other content is refused", h25Refused);
         hard("H25: a partial swapped for a link while it is written is never moved into place", h25Swapped);
         hard("H26: a failed save's token is on its error, and a later save of the slot keeps it", h26Token);
+        hard("a link that a token's match holds is masked on the error, and the token still resumes", linkedMatch);
 #if !defined(_WIN32)
         hard("H44: a write that fails partway through a chunk keeps the partial its token resumes",
           h44RolledBack);

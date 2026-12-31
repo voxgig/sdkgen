@@ -13,7 +13,7 @@ use RUSTCRATE::core::helpers::{get_str, getp, ja, jo, setp, to_map, vfn};
 use RUSTCRATE::core::schema::optspec;
 use RUSTCRATE::utility::voxgigstruct as vs;
 use RUSTCRATE::{
-    bytes_value, new as new_sdk, test_sdk, BaseFeature, BinarySource, Context, CtxSpec, Feature,
+    bytes_value, new as new_sdk, test_sdk, BaseFeature, BinarySource, Context, CtxSpec, Entity, Feature,
     FeatureRef, Operation, ParamDef, ProjectNameError, ProjectNameSDK, SdkResult, Sources, Spec,
     Utility, Value,
 };
@@ -1845,4 +1845,107 @@ fn primary_clean_binary() {
         let val = if Value::str("spec$") == args[1] { spec } else { args[1].clone() };
         Ok(utility.clean(&ctx, &val))
     });
+}
+
+// The entity of a call, which holds a record as its own does.
+struct Held(Value);
+
+impl Entity for Held {
+    fn get_name(&self) -> String {
+        "file".to_string()
+    }
+    fn make(&self) -> Rc<dyn Entity> {
+        Rc::new(Held(Value::Noval))
+    }
+    fn data(&self, _args: Option<&Value>) -> Value {
+        panic!("clean reads the record without a copy or a hook")
+    }
+    fn matchv(&self, _args: Option<&Value>) -> Value {
+        Value::Noval
+    }
+    fn mark_deleted(&self) {}
+    fn deleted(&self) -> bool {
+        false
+    }
+    fn held_data(&self) -> Option<Value> {
+        Some(self.0.clone())
+    }
+}
+
+// The clean settings a case is written for, whatever this project sets.
+fn cleaning() -> Value {
+    let keys = ["key", "secret", "token", "refresh", "password", "passwd", "authorization", "cookie",
+        "credential", "signature"];
+    jo(vec![
+        ("active", Value::Bool(true)),
+        ("hint", Value::Num(0.0)),
+        ("keys", ja(keys.iter().map(|key| Value::str(*key)).collect())),
+        ("mask", Value::str("[redacted]")),
+        ("min", Value::Num(4.0)),
+    ])
+}
+
+// A call that holds what a case says it does: its client's clean settings,
+// the places of its entity's links, the entity's data, and the answer.
+fn holding(held: &Value, entity: &Rc<dyn Entity>) -> Rc<Context> {
+    let settings = cleaning();
+    if let Value::Map(given) = getp(held, "clean") {
+        for (key, val) in given.borrow().iter() {
+            setp(&settings, key, val.clone());
+        }
+    }
+    let client = test_sdk(Value::Noval, at_path(&jo(vec![("clean", settings)])));
+    let ctx = make_ctx_from_map(
+        &jo(vec![
+            ("config", jo(vec![("entity", jo(vec![("file", jo(vec![("links", getp(held, "links"))]))]))])),
+            ("reqdata", getp(held, "reqdata")),
+            ("response", getp(held, "response")),
+            ("result", getp(held, "result")),
+        ]),
+        &client,
+        &client.get_utility(),
+    );
+    *ctx.cleancfg.borrow_mut() = client.get_root_ctx().cleancfg.borrow().clone();
+    *ctx.entity.borrow_mut() = Some(Rc::downgrade(entity));
+    ctx
+}
+
+fn clean_kind(kind: &str) {
+    runcodec("clean", kind, None, |args| {
+        let entity: Rc<dyn Entity> = Rc::new(Held(getp(&args[0], "data")));
+        let ctx = holding(&args[0], &entity);
+        Ok(ctx.util().clean(&ctx, &getp(&args[0], "value")))
+    });
+}
+
+#[test]
+fn primary_clean_text() {
+    clean_kind("text");
+}
+
+#[test]
+fn primary_clean_link() {
+    clean_kind("link");
+}
+
+// A context outlives its entity, which it holds weakly, as that of a stream does.
+#[test]
+fn primary_clean_link_once_its_entity_is_gone() {
+    let link = |name: &str| Value::str(format!("https://files.example.test/{}?sig=aB3x9", name));
+    let record = |name: &str| jo(vec![("url", link(name))]);
+    let entity: Rc<dyn Entity> = Rc::new(Held(Value::Noval));
+    let ctx = holding(
+        &jo(vec![
+            ("links", ja(vec![Value::str("url")])),
+            ("result", jo(vec![("body", record("answered"))])),
+        ]),
+        &entity,
+    );
+    *ctx.data.borrow_mut() = record("held");
+    *ctx.op.borrow_mut() = Rc::new(Operation::new(&jo(vec![("entity", Value::str("file"))])));
+    drop(entity);
+    assert!(ctx.entity().is_none());
+    for name in ["answered", "held"] {
+        assert_eq!(Value::str("[redacted]"), ctx.util().clean(&ctx, &link(name)));
+    }
 }

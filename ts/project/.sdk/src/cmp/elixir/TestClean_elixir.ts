@@ -165,6 +165,9 @@ defmodule ${Name}.CleanTest do
   # The marker a response of bytes carries, as the transport hands it on.
   @response "CANARY-RESPONSE-k2m8q4w6z0"
 
+  # A secret that the SDK is never told of, which only its field's name gives away.
+  @field "CANARY-FIELD-h4g7j2k9l1"
+
   # Every value this SDK accepts as a raw body: a binary, as text and as
   # bytes that are not text, which print as a list of byte values.
   defp carriers, do: [{"string", @content}, {"bytes", <<137>> <> @content}]
@@ -286,16 +289,17 @@ defmodule ${Name}.CleanTest do
     ])
   end
 
-  # A response of bytes under the type it declares, as the transport hands
-  # on a body it could not read as JSON.
-  defp bytes_response(status, type) do
+  # A response under the type it declares, as the transport hands one on: read
+  # into text, and marked where it did not read as JSON. Bytes unless the
+  # caller says what it holds.
+  defp text_response(status, type, text \\\\ @response, readable \\\\ false) do
     S.jm([
       "status", status,
       "statusText", if(status < 400, do: "OK", else: "ERR"),
       "headers", S.jm(["content-type", type]),
-      "body", @response,
-      "json", fn -> nil end,
-      "unreadable", true
+      "body", text,
+      "json", fn -> if(readable, do: ${Name}.Json.parse(text)) end,
+      "unreadable", not readable
     ])
   end
 
@@ -475,29 +479,35 @@ ${candidates(Name, entity, model)}
     end)
   end
 
-  # The first write with a point that sends a raw body the model marks binary,
-  # with all that a call on that point needs filled in.
-  defp binary_op do
+  # The first operation with a point that is wanted, with all that a call on
+  # that point needs filled in, and that point.
+  defp point_op(wanted) do
     plain = construct(credential(S.jm([])))
 
-    writes =
-      Enum.filter(candidates(), fn {name, _acc, _op, _params} ->
-        List.last(String.split(name, ".")) in ["create", "patch", "update"]
-      end)
-
-    Enum.find_value(writes, fn {name, acc, op, _params} ->
+    Enum.find_value(candidates(), fn {name, acc, op, _params} ->
       Enum.find_value(op_points(plain, name), fn {_i, point} ->
-        body = S.getprop(point, "body")
-
-        if S.getprop(body, "kind") == "raw" and S.getprop(body, "binary") == true do
+        if wanted.(name, point) do
           match = Map.new(point_args(point))
           action = S.getprop(S.getprop(point, "select"), "$action")
           match = if action != nil, do: Map.put(match, "$action", action), else: match
-          {{name, acc, op, match}, S.getprop(body, "media")}
+          {{name, acc, op, match}, point}
         end
       end)
     end)
   end
+
+  # The first write that sends a raw body the model marks binary.
+  defp binary_op do
+    point_op(fn name, point ->
+      body = S.getprop(point, "body")
+
+      String.ends_with?(name, [".create", ".patch", ".update"]) and S.getprop(body, "kind") == "raw" and
+        S.getprop(body, "binary") == true
+    end)
+  end
+
+  # One whose answer hands out a link to a file.
+  defp link_op, do: point_op(fn _name, point -> S.islist(S.getprop(point, "links")) end)
 
   # A feature that raises from inside the pipeline, quoting the request it
   # saw: an error make_error never handled.
@@ -594,6 +604,15 @@ ${candidates(Name, entity, model)}
     err
   end
 
+  # What a call may ask for: to raise, to explain itself, or to return its error.
+  defp variants do
+    [
+      {"throw", fn -> S.jm([]) end},
+      {"explain", fn -> S.jm(["explain", S.jm([])]) end},
+      {"nothrow", fn -> S.jm(["throw", false, "explain", S.jm([])]) end}
+    ]
+  end
+
   @no_target "no operation of this SDK completes against a plain 200; nothing to sweep"
 
   # ExUnit has no runtime skip, so a sweep with nothing to drive says so.
@@ -614,15 +633,9 @@ ${candidates(Name, entity, model)}
   defp sweep(target) do
     sinks = new_sinks()
 
-    variants = [
-      {"throw", fn -> S.jm([]) end},
-      {"explain", fn -> S.jm(["explain", S.jm([])]) end},
-      {"nothrow", fn -> S.jm(["throw", false, "explain", S.jm([])]) end}
-    ]
-
     {errors, explains} =
       Enum.reduce(scenarios(), {%{}, %{}}, fn {sname, respond}, acc ->
-        Enum.reduce(variants, acc, fn {vname, mkctrl}, {errors, explains} ->
+        Enum.reduce(variants(), acc, fn {vname, mkctrl}, {errors, explains} ->
           sdk = make_sdk(respond, sinks, [])
           ctrl = mkctrl.()
           err = drive(sdk, target, ctrl, sinks)
@@ -931,14 +944,14 @@ ${candidates(Name, entity, model)}
   test "no body of bytes leaves the SDK in any form" do
     case binary_op() do
       nil -> skip_body("no body of bytes leaves the SDK in any form")
-      {target, media} -> sweep_content(target, media)
+      {target, point} -> sweep_content(target, S.getpath(point, "body.media"))
     end
   end
 
   test "the sweep can see a body: clean switched off shows the bytes" do
     case binary_op() do
       nil -> skip_body("the sweep can see a body")
-      {target, _media} -> sweep_content_blind(target)
+      {target, _point} -> sweep_content_blind(target)
     end
   end
 
@@ -948,15 +961,9 @@ ${candidates(Name, entity, model)}
     sinks = new_sinks()
     sent = S.jm([])
 
-    variants = [
-      {"throw", fn -> S.jm([]) end},
-      {"explain", fn -> S.jm(["explain", S.jm([])]) end},
-      {"nothrow", fn -> S.jm(["throw", false, "explain", S.jm([])]) end}
-    ]
-
     {errors, explains} =
       for {cname, body} <- carriers(), {sname, respond} <- Enum.take(scenarios(), 4),
-          {vname, mkctrl} <- variants, reduce: {%{}, %{}} do
+          {vname, mkctrl} <- variants(), reduce: {%{}, %{}} do
         {errors, explains} ->
           key = cname <> "/" <> sname <> "/" <> vname
 
@@ -1032,16 +1039,10 @@ ${candidates(Name, entity, model)}
   defp sweep_response(target) do
     sinks = new_sinks()
 
-    variants = [
-      {"throw", fn -> S.jm([]) end},
-      {"explain", fn -> S.jm(["explain", S.jm([])]) end},
-      {"nothrow", fn -> S.jm(["throw", false, "explain", S.jm([])]) end}
-    ]
-
     errors =
-      for status <- [200, 404, 500], {vname, mkctrl} <- variants, reduce: %{} do
+      for status <- [200, 404, 500], {vname, mkctrl} <- variants(), reduce: %{} do
         errors ->
-          sdk = make_sdk(fn _url, _fd -> {bytes_response(status, "audio/wav"), nil} end, sinks, [])
+          sdk = make_sdk(fn _url, _fd -> {text_response(status, "audio/wav"), nil} end, sinks, [])
           err = drive(sdk, target, mkctrl.(), sinks)
           add(sinks, forms("sdk", sdk))
           if err != nil, do: Map.put(errors, "#{status}/" <> vname, err), else: errors
@@ -1069,7 +1070,7 @@ ${candidates(Name, entity, model)}
 
   defp sweep_response_blind(target) do
     sinks = new_sinks()
-    respond = fn _url, _fd -> {bytes_response(200, "audio/wav"), nil} end
+    respond = fn _url, _fd -> {text_response(200, "audio/wav"), nil} end
     err = drive(make_sdk(respond, sinks, [{"active", false}]), target, S.jm([]), sinks)
     assert err != nil, "a response of bytes must fail the operation"
 
@@ -1077,17 +1078,168 @@ ${candidates(Name, entity, model)}
            "with clean off, nothing showed the response: the sweep is blind"
   end
 
+  # Each text states the canary in a field that a cleaned structure masks by
+  # name; the last value says whether it reads as JSON.
+  defp answers do
+    [
+      {"json", "application/json",
+       ~s({ "id":"i1", "access_token" : "#{@field}", "size": 12345678901234567890 }), true},
+      {"nested", "application/json", ~s({"id":"i1","note":"{\\\\"password\\\\":\\\\"#{@field}\\\\"}"}), true},
+      {"events", "text/event-stream", ~s(data: {"token":"#{@field}"}\\n\\ndata: {"id":"i1"}\\n), false},
+      {"lines", "application/json", ~s({"id":"i1"}\\n{"apikey":"#{@field}"}\\n), false},
+      {"cut", "application/json", ~s({"id":"i1","access_token":"#{@field}), false}
+    ]
+  end
+
+  # How many surfaces were swept, and which of them show what is looked for.
+  # The entity that a call resolves to is the caller's data, not a diagnostic.
+  defp diagnosed(sinks, found) do
+    left = Enum.reject(sink_list(sinks), &String.starts_with?(&1.name, ["result:", "result.data:"]))
+    leaked = for s <- left, forms = found.(s.text), forms != [], do: s.name <> " [" <> Enum.join(forms, ", ") <> "]"
+    {length(left), leaked}
+  end
+
+  test "no field of an answer leaves the SDK in its text" do
+    case usable_op(true) do
+      nil -> IO.puts("SKIP no field of an answer leaves the SDK in its text: " <> @no_answer)
+      target -> sweep_answers(target)
+    end
+  end
+
+  test "the sweep can see a field: clean switched off shows it" do
+    case usable_op(true) do
+      nil -> IO.puts("SKIP the sweep can see a field: " <> @no_answer)
+      target -> sweep_answers_blind(target)
+    end
+  end
+
+  defp sweep_answers(target) do
+    sinks = new_sinks()
+
+    texts =
+      for {name, type, text, readable} <- answers(), status <- [200, 404],
+          {vname, mkctrl} <- variants(), into: %{} do
+        sdk = make_sdk(fn _url, _fd -> {text_response(status, type, text, readable), nil} end, sinks, [])
+        ctrl = mkctrl.()
+        drive(sdk, target, ctrl, sinks)
+        {"#{name}/#{status}/#{vname}", S.getpath(ctrl, "explain.result.text")}
+      end
+
+    {swept, leaked} = diagnosed(sinks, &content_leaks(&1, @field))
+    IO.puts("clean: answer swept #{swept} surface(s), #{length(leaked)} leak(s)")
+    assert leaked == [], "a field of an answer leaked through: " <> Enum.join(leaked, "; ")
+
+    # The rest of the text is kept as the server wrote it.
+    [{"json", _type, text, _readable} | _] = answers()
+
+    for status <- [200, 404], vname <- ["explain", "nothrow"] do
+      assert texts["json/#{status}/#{vname}"] == String.replace(text, @field, @mask)
+    end
+  end
+
+  defp sweep_answers_blind(target) do
+    for {name, type, text, readable} <- answers() do
+      sinks = new_sinks()
+      respond = fn _url, _fd -> {text_response(404, type, text, readable), nil} end
+      drive(make_sdk(respond, sinks, [{"active", false}]), target, S.jm(["explain", S.jm([])]), sinks)
+      {_swept, leaked} = diagnosed(sinks, &content_leaks(&1, @field))
+      assert leaked != [], name <> ": with clean off, nothing showed the field: the sweep is blind"
+    end
+  end
+
   # A capability URL: another origin's presigned address, with a marker in
   # its path and in a query value.
   @cap_host "files.example.net"
   @cap_path "CANARY-CAPPATH-r6t1y8u3i5"
   @cap_sig "CANARY-CAPSIG-o2p7a4s9d3"
-  @capability "https://#{@cap_host}/#{@cap_path}/object.bin?sig=#{@cap_sig}&x=1"
+
+  # What a signed URL states beside its signature, which no mask may hide.
+  @plain ["host", "3600", "application/x-canary-plain", "attachment; filename=plain.bin"]
+  @capability "https://#{@cap_host}/#{@cap_path}/object.bin?sig=#{@cap_sig}" <>
+                Enum.map_join(Enum.with_index(@plain), fn {word, i} -> "&x#{i}=" <> S.escurl(word) end)
 
   defp capability_leaks(text) do
     Enum.flat_map([@cap_path, @cap_sig], fn v -> [v, Base.encode64(v), S.escurl(v)] end)
     |> Enum.uniq()
     |> Enum.filter(&String.contains?(text, &1))
+  end
+
+  # How many of the texts a client masks are ones that the capability URL holds.
+  defp capability_kept(sdk) do
+    values = S.getprop(S.getprop(${Name}.get_root_ctx(sdk), "cleancfg"), "values")
+    Enum.count(values, fn text -> Enum.any?([@capability | @plain], &String.contains?(&1, text)) end)
+  end
+
+  # An answer that holds the link wherever the point says one stands, in the
+  # record its response transform takes.
+  defp handed({name, _acc, _op, _match}, point, status) do
+    record = S.jm(["id", "i1"])
+
+    headers =
+      Enum.flat_map(H.entries(S.getprop(point, "links")), fn {_i, link} ->
+        case S.getprop(link, "url") do
+          # Another URL than the record's, which its mask would hide.
+          "header:" <> header ->
+            [{header, String.replace(@capability, @cap_host, "other.example.net")}]
+
+          path ->
+            S.setpath(record, path, @capability)
+            []
+        end
+      end)
+
+    answer = if String.ends_with?(name, ".list"), do: S.jt([record]), else: record
+
+    case Regex.run(~r/^\`body\\.(.+)\`$/, to_string(S.getpath(point, "transform.res"))) do
+      [_res, at] ->
+        body = S.jm([])
+        S.setpath(body, at, answer)
+        response(status, body, headers)
+
+      nil ->
+        response(status, answer, headers)
+    end
+  end
+
+  test "no link to a file leaves the SDK in any form" do
+    case link_op() do
+      nil ->
+        IO.puts("clean: link skipped, no answer of this SDK hands out a link to a file")
+        IO.puts("clean: link swept 0 surface(s), 0 leak(s)")
+      {target, point} -> sweep_links(target, point)
+    end
+  end
+
+  test "the sweep can see a link: clean switched off shows it" do
+    case link_op() do
+      nil -> IO.puts("SKIP the sweep can see a link: no answer of this SDK hands out a link to a file; nothing to sweep")
+      {target, point} -> sweep_links_blind(target, point)
+    end
+  end
+
+  defp sweep_links(target, point) do
+    sinks = new_sinks()
+
+    kept =
+      for status <- [200, 404], {_vname, mkctrl} <- variants() do
+        sdk = make_sdk(fn _url, _fd -> {handed(target, point, status), nil} end, sinks, [])
+        drive(sdk, target, mkctrl.(), sinks)
+        add(sinks, forms("sdk", sdk))
+        capability_kept(sdk)
+      end
+
+    {swept, leaked} = diagnosed(sinks, &capability_leaks/1)
+    IO.puts("clean: link swept #{swept} surface(s), #{length(leaked)} leak(s)")
+    assert leaked == [], "a link to a file leaked through: " <> Enum.join(leaked, "; ")
+    assert Enum.sum(kept) == 0, "a client kept what a link holds after its call"
+  end
+
+  defp sweep_links_blind(target, point) do
+    sinks = new_sinks()
+    sdk = make_sdk(fn _url, _fd -> {handed(target, point, 200), nil} end, sinks, [{"active", false}])
+    drive(sdk, target, S.jm(["explain", S.jm([])]), sinks)
+    {_swept, leaked} = diagnosed(sinks, &capability_leaks/1)
+    assert leaked != [], "with clean off, nothing showed the link: the sweep is blind"
   end
 
   # Every transfer this SDK can make: a slot's read and a slot's write, by
@@ -1200,9 +1352,21 @@ ${candidates(Name, entity, model)}
     end
   end
 
+  # Asks each call, once it has its answer, whether it hides the plain words.
+  defp plain_feature(seen) do
+    S.jm([
+      "name", "plain", "version", "0.0.1", "active", true, "options", S.jm([]),
+      "init", fn _ctx, _opts -> nil end,
+      "PreResponse", fn ctx ->
+        add(seen, [${Name}.Utility.clean(ctx, Enum.join(@plain, " "))])
+        nil
+      end
+    ])
+  end
+
   # A live client, as a transfer's redirect is followed only live; the other
   # origin is one a write may follow to when listed.
-  defp capability_sdk(sinks, listed, fetch, cleanopts \\\\ []) do
+  defp capability_sdk(sinks, listed, fetch, cleanopts, extra \\\\ []) do
     feature = diagnostics(sinks)
     S.setprop(feature, "binary", S.jm(["active", false, "hosts", S.jt(if(listed, do: [@cap_host], else: []))]))
     # Live, a signing scheme is refused without its feature.
@@ -1215,7 +1379,7 @@ ${candidates(Name, entity, model)}
         S.jm([
           "base", "https://api.example.test",
           "feature", feature,
-          "extend", S.jt([capture_feature(sinks)]),
+          "extend", S.jt([capture_feature(sinks) | extra]),
           "clean", clean,
           "system", S.jm(["fetch", fetch])
         ]),
@@ -1273,23 +1437,18 @@ ${candidates(Name, entity, model)}
   defp sweep_capability(slots) do
     sinks = new_sinks()
     {:ok, hops} = Agent.start_link(fn -> [] end)
+    seen = new_sinks()
 
-    variants = [
-      {"throw", fn -> S.jm([]) end},
-      {"explain", fn -> S.jm(["explain", S.jm([])]) end},
-      {"nothrow", fn -> S.jm(["throw", false, "explain", S.jm([])]) end}
-    ]
-
-    errors =
+    {errors, kept} =
       for slot <- slots,
           # A write follows to another origin only where its host is listed.
           listed <- if(slot.way == "write", do: [true, false], else: [false]),
-          {fname, far} <- far_answers(), {vname, mkctrl} <- variants, reduce: %{} do
-        errors ->
+          {fname, far} <- far_answers(), {vname, mkctrl} <- variants(), reduce: {%{}, 0} do
+        {errors, kept} ->
           key = Enum.join([slot.way, slot.slot, if(listed, do: "listed", else: "unlisted"), fname, vname], "/")
-          sdk = capability_sdk(sinks, listed, scripted_fetch(far, slot, hops))
+          sdk = capability_sdk(sinks, listed, scripted_fetch(far, slot, hops), [], [plain_feature(seen)])
           err = transfer(sdk, slot, mkctrl.(), sinks)
-          if err != nil, do: Map.put(errors, key, err), else: errors
+          {if(err != nil, do: Map.put(errors, key, err), else: errors), kept + capability_kept(sdk)}
       end
 
     all = sink_list(sinks)
@@ -1300,6 +1459,15 @@ ${candidates(Name, entity, model)}
     assert leaked == [],
            "a capability URL leaked through: " <>
              Enum.map_join(leaked, "; ", fn s -> s.name <> " [" <> Enum.join(capability_leaks(s.text), ", ") <> "]" end)
+
+    # The URL is a secret of its call: the client keeps none of it, and the
+    # plain words beside its signature stay readable.
+    asked = sink_list(seen)
+    hid = Enum.reject(asked, &(&1 == Enum.join(@plain, " ")))
+    IO.puts("clean: capability left #{kept} value(s) with the client, hid plain words in #{length(hid)} call(s)")
+    assert kept == 0, "a client kept what a capability URL holds after its call"
+    assert asked != [], "no call was asked what it hides"
+    assert hid == [], "a call hides plain words: " <> Enum.join(hid, "; ")
 
     # The positive half: the redirect was followed, and what was refused says so.
     assert @capability in Agent.get(hops, & &1), "no transfer reached the other origin: the sweep followed nothing"

@@ -108,9 +108,6 @@ function render(spec: {
   const { Name, ident, auth, features, candidates, handled, skips } = spec
 
   const capability = handled ? capabilityCode(Name, ident) : `// This SDK ships no binary handle: no slot moves bytes.
-static void build_cap_forms(void) {
-}
-
 static void capability_sweep(void) {
   printf("clean: capability skipped, this SDK declares no binary slot\\n");
   printf("clean: capability swept 0 surface(s), 0 leak(s)\\n");
@@ -186,6 +183,9 @@ static const char* CONTENT = "CANARY-CONTENT-b7n3v9x1c5";
 // The marker a response of bytes carries, as the default transport hands
 // such a body on: read into text, and marked unreadable.
 static const char* RESPONSE = "CANARY-RESPONSE-k2m8q4w6z0";
+
+// A secret that the SDK is never told of, which only its field's name gives away.
+#define FIELD "CANARY-FIELD-h4g7j2k9l1"
 
 // The sweep's own encoders: a leak of an encoded form must not hide behind
 // the SDK's encoder.
@@ -290,6 +290,7 @@ typedef struct {
 
 static Marker CONTENT_FORMS;
 static Marker RESPONSE_FORMS;
+static Marker FIELD_FORMS;
 
 static void build_marker(Marker* m, const char* text) {
   size_t n = strlen(text);
@@ -307,6 +308,7 @@ static void build_marker(Marker* m, const char* text) {
 static void build_content_forms(void) {
   build_marker(&CONTENT_FORMS, CONTENT);
   build_marker(&RESPONSE_FORMS, RESPONSE);
+  build_marker(&FIELD_FORMS, FIELD);
 }
 
 typedef struct {
@@ -441,9 +443,11 @@ static const FeatureVT STREAMOK_VT = {
   streamok_name, capture_active, capture_add_options, capture_init, streamok_hook, NULL,
 };
 
-// SC_BYTES plus a status answers with that status and a body of bytes.
-enum { SC_OK = 0, SC_NOTFOUND, SC_SERVER, SC_TRANSPORT, SC_NOTJSON, SC_COUNT, SC_BYTES = 1000 };
+// SC_BYTES plus a status answers with that status and a body of bytes, and
+// SC_HANDED with what HANDED holds.
+enum { SC_OK = 0, SC_NOTFOUND, SC_SERVER, SC_TRANSPORT, SC_NOTJSON, SC_COUNT, SC_HANDED, SC_BYTES = 1000 };
 static const char* SC_NAMES[] = { "ok", "notfound", "server", "transport", "notjson" };
+static voxgig_value* HANDED = NULL;
 
 static voxgig_value* response(int status, voxgig_value* data, const char* hk, const char* hv) {
   voxgig_value* headers = cmap(1, "content-type", v_str("application/json"));
@@ -456,15 +460,21 @@ static voxgig_value* response(int status, voxgig_value* data, const char* hk, co
     "json", json_thunk(data));
 }
 
-// A response of bytes under the type it declares.
-static voxgig_value* bytes_response(int status, const char* type) {
+// A response under the type it declares, as the default transport hands one
+// on: read into text, and marked where it did not read as JSON.
+static voxgig_value* text_response(int status, const char* type, const char* text) {
+  voxgig_value* data = json_parse(text);
   return cmap(6,
     "status", v_num((double)status),
     "statusText", v_str(status < 400 ? "OK" : "ERR"),
     "headers", cmap(1, "content-type", v_str(type)),
-    "body", v_str(RESPONSE),
-    "json", json_thunk(v_undef()),
-    "unreadable", v_bool(true));
+    "body", v_str(text),
+    "json", json_thunk(data),
+    "unreadable", v_bool(v_is_noval(data)));
+}
+
+static voxgig_value* bytes_response(int status, const char* type) {
+  return text_response(status, type, RESPONSE);
 }
 
 static voxgig_value* respond(int sc, const char* url) {
@@ -477,6 +487,8 @@ static voxgig_value* respond(int sc, const char* url) {
       return response(404, cmap(1, "error", v_str("no such record")), NULL, NULL);
     case SC_SERVER:
       return response(500, cmap(1, "error", v_str("boom")), NULL, NULL);
+    case SC_HANDED:
+      return v_share(HANDED);
     case SC_TRANSPORT: {
       char msg[2048];
       snprintf(msg, sizeof(msg), "socket hang up (URL was: \\"%s\\")", url);
@@ -636,6 +648,7 @@ ${table}
 };
 
 typedef struct {
+  const char* name;
   Drive fn;
   Streamer stream;
   voxgig_value* mtch;
@@ -684,6 +697,7 @@ static bool usable_op(bool data, Target* target) {
       voxgig_value* out = NULL;
       PNError* err = CANDIDATES[i].fn(plain, voxgig_clone(tries[t]), NULL, &out, NULL);
       if (!err) {
+        target->name = CANDIDATES[i].name;
         target->fn = CANDIDATES[i].fn;
         target->stream = CANDIDATES[i].stream;
         target->mtch = tries[t];
@@ -713,33 +727,43 @@ static voxgig_value* call_match(voxgig_value* point) {
   return mtch;
 }
 
-// The first write with a point that sends a raw body the model marks binary,
-// with every path parameter of that point filled in, and the media type the
-// point declares.
-static bool binary_op(Target* target, const char** media) {
+// The first operation with a point that is wanted, with every path parameter
+// of that point filled in, and that point.
+static bool point_op(Target* target, bool (*wanted)(voxgig_value*, const char*), voxgig_value** point) {
   ${Name}SDK* plain = ${ident}_sdk_new(offline(canaried(false, NULL)), NULL);
   for (size_t i = 0; CANDIDATES[i].name; i++) {
     const char* op = "";
     voxgig_value* points = op_points(plain, CANDIDATES[i].name, &op);
-    if (!v_is_list(points) || (strcmp(op, "create") && strcmp(op, "patch") && strcmp(op, "update"))) continue;
+    if (!v_is_list(points)) continue;
     voxgig_list* pl = voxgig_as_list(points);
     for (size_t p = 0; p < pl->len; p++) {
-      voxgig_value* body = getp(pl->items[p], "body");
-      bool binary = false;
-      if (!v_str_eq(getp(body, "kind"), "raw") || !get_bool(body, "binary", &binary) || !binary) {
-        continue;
-      }
+      if (!wanted(pl->items[p], op)) continue;
       voxgig_value* mtch = call_match(pl->items[p]);
       voxgig_value* action = getp(getp(pl->items[p], "select"), "$action");
       if (!v_is_noval(action) && !v_is_null(action)) setp(mtch, "$action", action);
+      target->name = CANDIDATES[i].name;
       target->fn = CANDIDATES[i].fn;
       target->stream = CANDIDATES[i].stream;
       target->mtch = mtch;
-      *media = get_str(body, "media");
+      *point = pl->items[p];
       return true;
     }
   }
   return false;
+}
+
+// A write that sends a raw body the model marks binary.
+static bool sends_bytes(voxgig_value* point, const char* op) {
+  if (strcmp(op, "create") && strcmp(op, "patch") && strcmp(op, "update")) return false;
+  voxgig_value* body = getp(point, "body");
+  bool binary = false;
+  return v_str_eq(getp(body, "kind"), "raw") && get_bool(body, "binary", &binary) && binary;
+}
+
+// One whose answer hands out a link to a file.
+static bool hands_link(voxgig_value* point, const char* op) {
+  (void)op;
+  return v_is_list(getp(point, "links"));
 }
 
 // With a raw body beside the match, when one is given.
@@ -896,9 +920,9 @@ static void content_sweep(Target* op, const char* media) {
 // Run whether or not the credential sweep found an operation to drive.
 static void sweep_content(void) {
   Target binary;
-  const char* media = NULL;
-  if (binary_op(&binary, &media)) {
-    content_sweep(&binary, media);
+  voxgig_value* point = NULL;
+  if (point_op(&binary, sends_bytes, &point)) {
+    content_sweep(&binary, get_str(getp(point, "body"), "media"));
   } else {
     CHECK('\\0' != NO_BODY[0], "a write of this SDK sends a binary body, and no accessor reaches it");
     printf("SKIP: %s\\n", NO_BODY);
@@ -963,10 +987,224 @@ static void response_sweep(Target* op) {
         "with clean off a carried response of bytes stays");
 }
 
-static void sweep_response(void) {
+typedef struct {
+  const char* name;
+  const char* type;
+  const char* text;
+} Answer;
+
+// Each text states the canary in a field that a cleaned structure masks by name.
+static const Answer ANSWERS[] = {
+  { "json", "application/json",
+    "{ \\"id\\":\\"i1\\", \\"access_token\\" : \\"" FIELD "\\", \\"size\\": 12345678901234567890 }" },
+  { "nested", "application/json",
+    "{\\"id\\":\\"i1\\",\\"note\\":\\"{\\\\\\"password\\\\\\":\\\\\\"" FIELD "\\\\\\"}\\"}" },
+  { "events", "text/event-stream",
+    "data: {\\"token\\":\\"" FIELD "\\"}\\n\\ndata: {\\"id\\":\\"i1\\"}\\n" },
+  { "lines", "application/json",
+    "{\\"id\\":\\"i1\\"}\\n{\\"apikey\\":\\"" FIELD "\\"}\\n" },
+  { "cut", "application/json", "{\\"id\\":\\"i1\\",\\"access_token\\":\\"" FIELD },
+};
+static const size_t NANSWERS = sizeof(ANSWERS) / sizeof(ANSWERS[0]);
+
+// The three ways a caller asks for its diagnostics.
+static voxgig_value* variant_ctrl(int variant) {
+  if (0 == variant) return NULL;
+  if (1 == variant) return cmap(1, "explain", v_map());
+  return cmap(2, "throw", v_bool(false), "explain", v_map());
+}
+
+typedef struct {
+  size_t swept;
+  size_t leaks;
+} Diagnosed;
+
+// How many surfaces were swept, and how many of them show what is looked for,
+// each named where it is a leak. The entity that a call resolves to is the
+// caller's data, not a diagnostic.
+static Diagnosed diagnosed(size_t first, size_t (*shows)(const char*, char*, size_t), const char* leak) {
+  Diagnosed out = { 0, 0 };
+  char found[512];
+  for (size_t i = first; i < NSINKS; i++) {
+    if (0 == strcmp(SINKS[i].name, "result")) continue;
+    out.swept++;
+    if (!shows(SINKS[i].text, found, sizeof(found))) continue;
+    out.leaks++;
+    if (leak) fprintf(stderr, "%s leaked through: %s [%s]\\n", leak, SINKS[i].name, found);
+  }
+  return out;
+}
+
+static size_t field_leaks(const char* text, char* found, size_t cap) {
+  return content_leaks(&FIELD_FORMS, text, found, cap);
+}
+
+// The fourth sweep: a secret that only a field's name gives away, in the text
+// of an answer, every surface searched for it, then the control.
+static void answer_sweep(Target* op) {
+  static const int STATUS[2] = { 200, 404 };
+  size_t first = NSINKS;
+
+  // The rest of the text is kept as the server wrote it.
+  const char* text = ANSWERS[0].text;
+  const char* at = strstr(text, FIELD);
+  char kept[256];
+  snprintf(kept, sizeof(kept), "%.*s%s%s", (int)(at - text), text, MASK, at + strlen(FIELD));
+
+  for (size_t a = 0; a < NANSWERS; a++) {
+    for (int s = 0; s < 2; s++) {
+      for (int variant = 0; variant < 3; variant++) {
+        voxgig_value* ctrl = variant_ctrl(variant);
+        HANDED = text_response(STATUS[s], ANSWERS[a].type, ANSWERS[a].text);
+        drive(make_sdk(SC_HANDED, NULL, NULL), op, ctrl);
+        if (0 == a && NULL != ctrl) {
+          CHECK_STR_EQ(get_str(getp(getp(ctrl, "explain"), "result"), "text"), kept,
+                       "the text of the explain record");
+        }
+      }
+    }
+  }
+
+  Diagnosed found = diagnosed(first, field_leaks, "a field of an answer");
+  printf("clean: answer swept %zu surface(s), %zu leak(s)\\n", found.swept, found.leaks);
+  CHECK(0 == found.leaks, "a field of an answer leaked (see above)");
+
+  for (size_t a = 0; a < NANSWERS; a++) {
+    size_t before = NSINKS;
+    HANDED = text_response(404, ANSWERS[a].type, ANSWERS[a].text);
+    drive(make_sdk(SC_HANDED, cmap(1, "active", v_bool(false)), NULL), op, variant_ctrl(1));
+    char label[128];
+    snprintf(label, sizeof(label), "%s: with clean off, nothing showed the field: the sweep is blind",
+             ANSWERS[a].name);
+    CHECK(0 < diagnosed(before, field_leaks, NULL).leaks, label);
+  }
+}
+
+// A capability URL: another origin's presigned address, with a marker in its
+// path and in a query value.
+#define CAP_HOST "files.example.net"
+#define CAP_PATH "CANARY-CAPPATH-r6t1y8u3i5"
+#define CAP_SIG "CANARY-CAPSIG-o2p7a4s9d3"
+static char CAPABILITY[512];
+
+// What a signed URL states beside its signature, which no mask may hide.
+static const char* PLAIN[] = { "host", "3600", "application/x-canary-plain", "attachment; filename=plain.bin" };
+static const size_t NPLAIN = sizeof(PLAIN) / sizeof(PLAIN[0]);
+
+static const char* CAP_FORMS[6];
+
+static void build_cap_forms(void) {
+  size_t n = (size_t)snprintf(CAPABILITY, sizeof(CAPABILITY), "https://%s/%s/object.bin?sig=%s",
+                              CAP_HOST, CAP_PATH, CAP_SIG);
+  for (size_t i = 0; i < NPLAIN; i++) {
+    n += (size_t)snprintf(CAPABILITY + n, sizeof(CAPABILITY) - n, "&x%zu=%s", i, pct(PLAIN[i]));
+  }
+  const char* markers[2] = { CAP_PATH, CAP_SIG };
+  for (int i = 0; i < 2; i++) {
+    CAP_FORMS[3 * i] = markers[i];
+    CAP_FORMS[3 * i + 1] = b64(markers[i]);
+    CAP_FORMS[3 * i + 2] = pct(markers[i]);
+  }
+}
+
+static size_t cap_leaks(const char* text, char* found, size_t cap) {
+  size_t n = 0;
+  found[0] = '\\0';
+  for (size_t i = 0; i < 6; i++) {
+    if (strstr(text, CAP_FORMS[i])) {
+      if (n) strncat(found, ", ", cap - strlen(found) - 1);
+      strncat(found, CAP_FORMS[i], cap - strlen(found) - 1);
+      n++;
+    }
+  }
+  return n;
+}
+
+// How many of the texts a client masks are ones that the capability URL holds.
+static size_t cap_kept(${Name}SDK* sdk) {
+  voxgig_list* values = voxgig_as_list(clean_values(getp(sdk_get_root_ctx(sdk)->cleancfg, "values")));
+  size_t kept = 0;
+  for (size_t i = 0; i < values->len; i++) {
+    const char* value = voxgig_as_string(values->items[i]);
+    bool holds = NULL != strstr(CAPABILITY, value);
+    for (size_t p = 0; !holds && p < NPLAIN; p++) holds = NULL != strstr(PLAIN[p], value);
+    if (holds) kept++;
+  }
+  return kept;
+}
+
+// An answer that holds the link wherever the point says one stands, in the
+// record its response transform takes.
+static voxgig_value* handed(const char* op, voxgig_value* point, int status) {
+  voxgig_value* record = cmap(1, "id", v_str("i1"));
+  voxgig_value* headers = v_map();
+  // Another URL than the record's, which its mask would hide.
+  char other[sizeof(CAPABILITY)];
+  snprintf(other, sizeof(other), "https://other.example.net%s", CAPABILITY + strlen("https://" CAP_HOST));
+  voxgig_list* links = voxgig_as_list(getp(point, "links"));
+  for (size_t i = 0; i < links->len; i++) {
+    const char* url = get_str(links->items[i], "url");
+    if (0 == strncmp(url, "header:", 7)) setp(headers, url + 7, v_str(other));
+    else place(record, url, v_str(CAPABILITY), false);
+  }
+  voxgig_value* body = ends_with(op, ".list") ? clist(1, record) : record;
+  const char* res = get_str(getp(point, "transform"), "res");
+  if (NULL != res && 0 == strncmp(res, "\`body.", 6) && ends_with(res, "\`")) {
+    char path[256];
+    snprintf(path, sizeof(path), "%.*s", (int)(strlen(res) - 7), res + 6);
+    voxgig_value* whole = v_map();
+    place(whole, path, body, false);
+    body = whole;
+  }
+  voxgig_value* out = response(status, body, NULL, NULL);
+  voxgig_map* named = voxgig_as_map(headers);
+  for (size_t i = 0; i < named->len; i++) {
+    setp(getp(out, "headers"), named->entries[i].key, v_share(named->entries[i].value));
+  }
+  return out;
+}
+
+// The fifth sweep: an answer that hands out a link to a file, every surface
+// searched for its markers, then the control.
+static void link_sweep(void) {
+  static const int STATUS[2] = { 200, 404 };
+  Target linked;
+  voxgig_value* point = NULL;
+  if (!point_op(&linked, hands_link, &point)) {
+    printf("clean: link skipped, no answer of this SDK hands out a link to a file\\n");
+    printf("clean: link swept 0 surface(s), 0 leak(s)\\n");
+    return;
+  }
+
+  size_t first = NSINKS;
+  size_t kept = 0;
+  for (int s = 0; s < 2; s++) {
+    for (int variant = 0; variant < 3; variant++) {
+      ${Name}SDK* sdk = make_sdk(SC_HANDED, NULL, NULL);
+      HANDED = handed(linked.name, point, STATUS[s]);
+      drive(sdk, &linked, variant_ctrl(variant));
+      kept += cap_kept(sdk);
+    }
+  }
+
+  Diagnosed found = diagnosed(first, cap_leaks, "a link to a file");
+  printf("clean: link swept %zu surface(s), %zu leak(s)\\n", found.swept, found.leaks);
+  CHECK(0 == found.leaks, "a link to a file leaked (see above)");
+  CHECK_INT_EQ(kept, 0, "a client kept what a link holds after its call");
+
+  size_t before = NSINKS;
+  HANDED = handed(linked.name, point, 200);
+  drive(make_sdk(SC_HANDED, cmap(1, "active", v_bool(false)), NULL), &linked, variant_ctrl(1));
+  CHECK(0 < diagnosed(before, cap_leaks, NULL).leaks,
+        "with clean off, nothing showed the link: the sweep is blind");
+}
+
+// The sweeps of what an operation is answered, which need one that the SDK reads.
+static void sweep_answers(void) {
   Target answering;
   if (usable_op(true, &answering)) {
     response_sweep(&answering);
+    answer_sweep(&answering);
   } else {
     printf("SKIP: %s\\n", NO_ANSWER);
   }
@@ -981,6 +1219,7 @@ ${capability}int main(void) {
   if (!usable_op(false, &target)) {
     printf("SKIP: no operation of this SDK completes against a plain 200; nothing to sweep\\n");
     sweep_content();
+    link_sweep();
     capability_sweep();
     TEST_SUMMARY("clean_test");
   }
@@ -1274,8 +1513,11 @@ ${capability}int main(void) {
   // No body of bytes leaves the SDK in any form.
   sweep_content();
 
-  // Nor a response of bytes.
-  sweep_response();
+  // Nor a response of bytes, nor a field of an answer in its text.
+  sweep_answers();
+
+  // Nor a link that an answer hands out.
+  link_sweep();
 
   // Nor a capability URL a transfer was redirected to.
   capability_sweep();
@@ -1288,38 +1530,7 @@ ${capability}int main(void) {
 
 // The capability canary, for an SDK that ships the binary handle.
 function capabilityCode(Name: string, ident: string): string {
-  return `// A capability URL: another origin's presigned address, with a marker in its
-// path and in a query value.
-#define CAP_HOST "files.example.net"
-#define CAP_PATH "CANARY-CAPPATH-r6t1y8u3i5"
-#define CAP_SIG "CANARY-CAPSIG-o2p7a4s9d3"
-static const char* CAPABILITY = "https://" CAP_HOST "/" CAP_PATH "/object.bin?sig=" CAP_SIG "&x=1";
-
-static const char* CAP_FORMS[6];
-
-static void build_cap_forms(void) {
-  const char* markers[2] = { CAP_PATH, CAP_SIG };
-  for (int i = 0; i < 2; i++) {
-    CAP_FORMS[3 * i] = markers[i];
-    CAP_FORMS[3 * i + 1] = b64(markers[i]);
-    CAP_FORMS[3 * i + 2] = pct(markers[i]);
-  }
-}
-
-static size_t cap_leaks(const char* text, char* found, size_t cap) {
-  size_t n = 0;
-  found[0] = '\\0';
-  for (size_t i = 0; i < 6; i++) {
-    if (strstr(text, CAP_FORMS[i])) {
-      if (n) strncat(found, ", ", cap - strlen(found) - 1);
-      strncat(found, CAP_FORMS[i], cap - strlen(found) - 1);
-      n++;
-    }
-  }
-  return n;
-}
-
-// Every transfer this SDK can make, from its config: a slot's read and a
+  return `// Every transfer this SDK can make, from its config: a slot's read and a
 // slot's write.
 typedef struct {
   const char* entity;
@@ -1440,11 +1651,37 @@ static voxgig_value* capability_fn(void* ud, voxgig_value* args) {
     "url", v_str(url));
 }
 
+// Asks each call, once it has its answer, whether it hides the plain words.
+static size_t PLAIN_SEEN = 0;
+static size_t PLAIN_HID = 0;
+
+static const char* plain_name(Feature* f) { (void)f; return "plain"; }
+static void plain_hook(Feature* f, const char* name, Context* ctx) {
+  (void)f;
+  if (0 != strcmp(name, "PreResponse")) return;
+  char words[256] = "";
+  for (size_t i = 0; i < NPLAIN; i++) {
+    size_t n = strlen(words);
+    snprintf(words + n, sizeof(words) - n, "%s%s", 0 == i ? "" : " ", PLAIN[i]);
+  }
+  char* shown = clean_str(ctx, words);
+  PLAIN_SEEN++;
+  if (0 != strcmp(shown, words)) {
+    PLAIN_HID++;
+    fprintf(stderr, "a call hides plain words: %s\\n", shown);
+  }
+  free(shown);
+}
+
+static const FeatureVT PLAIN_VT = {
+  plain_name, capture_active, capture_add_options, capture_init, plain_hook, NULL,
+};
+
 // A live client, built the ordinary way: a transfer's redirect is followed
 // only on the SDK's own transport. The other origin is one a write may
 // follow to when listed.
 static ${Name}SDK* capability_sdk(int far, const CapSlot* slot, bool listed,
-    voxgig_value* cleanopts) {
+    voxgig_value* cleanopts, Feature* extra) {
   CapScript* s = (CapScript*)calloc(1, sizeof(CapScript));
   s->far = far;
   s->slot = slot;
@@ -1463,7 +1700,7 @@ static ${Name}SDK* capability_sdk(int far, const CapSlot* slot, bool listed,
     fprintf(stderr, "the capability client was refused: %s\\n", err ? err->msg : "");
     exit(1);
   }
-  extend(sdk, NULL);
+  extend(sdk, extra);
   return sdk;
 }
 
@@ -1495,7 +1732,7 @@ static PNError* transfer(${Name}SDK* sdk, const CapSlot* slot, voxgig_value* ctr
   return err;
 }
 
-// The fourth sweep: every slot's transfer redirected to a capability URL on
+// The last sweep: every slot's transfer redirected to a capability URL on
 // another origin, every surface searched for its markers, then the control.
 static void capability_sweep(void) {
   binary_slots();
@@ -1505,6 +1742,7 @@ static void capability_sweep(void) {
     return;
   }
   size_t first = NSINKS;
+  size_t kept = 0;
   CAP_REACHED = false;
   for (size_t i = 0; i < NCAP; i++) {
     const CapSlot* slot = &CAP_SLOTS[i];
@@ -1516,7 +1754,11 @@ static void capability_sweep(void) {
           voxgig_value* ctrl = NULL;
           if (1 == variant) ctrl = cmap(1, "explain", v_map());
           if (2 == variant) ctrl = cmap(2, "throw", v_bool(false), "explain", v_map());
-          PNError* err = transfer(capability_sdk(far, slot, listed, NULL), slot, ctrl);
+          Feature* plain = (Feature*)calloc(1, sizeof(CaptureFeature));
+          plain->vt = &PLAIN_VT;
+          ${Name}SDK* sdk = capability_sdk(far, slot, listed, NULL, plain);
+          PNError* err = transfer(sdk, slot, ctrl);
+          kept += cap_kept(sdk);
           if (!slot->read && !listed && FAR_OK == far && 0 == variant) {
             char label[256];
             snprintf(label, sizeof(label), "an unlisted write of %s/%s must refuse the redirect",
@@ -1540,11 +1782,19 @@ static void capability_sweep(void) {
   CHECK(0 == nleaks, "a capability URL leaked (see above)");
   CHECK(CAP_REACHED, "no transfer reached the other origin: the sweep followed nothing");
 
+  // The URL is a secret of its call: the client keeps none of it, and the
+  // plain words beside its signature stay readable.
+  printf("clean: capability left %zu value(s) with the client, hid plain words in %zu call(s)\\n",
+         kept, PLAIN_HID);
+  CHECK_INT_EQ(kept, 0, "a client kept what a capability URL holds after its call");
+  CHECK(0 < PLAIN_SEEN, "no call was asked what it hides");
+  CHECK(0 == PLAIN_HID, "a call hides plain words (see above)");
+
   // The negative control: with clean switched off the markers MUST show, or
   // the sweep is blind.
   size_t before = NSINKS;
   PNError* rawerr = transfer(capability_sdk(FAR_TRANSPORT, &CAP_SLOTS[0], true,
-                                            cmap(1, "active", v_bool(false))),
+                                            cmap(1, "active", v_bool(false)), NULL),
                              &CAP_SLOTS[0], cmap(1, "explain", v_map()));
   CHECK(rawerr != NULL, "a transport failure at the other origin must fail the transfer");
   size_t shown = 0;

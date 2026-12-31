@@ -13,6 +13,9 @@ defmodule ProjectName.Transfer do
   @loopback ["127.0.0.1", "[::1]", "::1", "localhost"]
   @idempotent ["GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"]
 
+  # The shortest text in a URL's query that is taken for a secret by its length.
+  @secret_length 16
+
   # The transfer record a request carries: the fetch definition's mark, else
   # the call's own.
   def of(ctx, fetchdef \\ nil) do
@@ -294,18 +297,37 @@ defmodule ProjectName.Transfer do
     end
   end
 
-  # A capability URL on another origin is a secret from the moment it is
-  # seen: the whole of it, and what its query carries.
-  def register_capability(ctx, url) do
+  # What a capability URL holds that is a secret: the whole of it, its query,
+  # and each value there that may be one.
+  def capability_forms(ctx, url) do
     uri = URI.parse(url)
     query = uri.query || ""
-    add = fn v -> if is_binary(v) and v != "", do: ProjectName.Utility.clean_add(ctx, v) end
-    add.(url)
-    add.(to_string(uri.host) <> port_part(uri) <> to_string(uri.path) <> if(query == "", do: "", else: "?" <> query))
-    add.(query)
-    if query != "", do: Enum.each(URI.decode_query(query), fn {_, v} -> add.(v) end)
-    :ok
+    place = to_string(uri.host) <> port_part(uri) <> to_string(uri.path)
+    pairs = for pair <- String.split(query, "&"), do: pair |> String.split("=", parts: 2) |> Enum.map(&decoded/1)
+    values = for [name, value] <- pairs, secret_value?(ctx, name, value), do: value
+    if query == "", do: [url, place], else: [url, place <> "?" <> query, query | values]
   end
+
+  # As a form gives it: a plus sign is a space.
+  defp decoded(text) do
+    URI.decode_www_form(text)
+  rescue
+    ArgumentError -> text
+  end
+
+  # By its name, or as text too long for a word. A signed URL states plain
+  # values too, such as `host` and `3600`, which a mask would hide wherever they
+  # occur.
+  defp secret_value?(ctx, name, value) do
+    ProjectName.Utility.clean_secret(ctx, name, "") or
+      (String.length(value) >= @secret_length and not String.match?(value, ~r/\s/) and
+         not String.match?(value, ~r/\A(application|audio|font|image|message|model|multipart|text|video)\//))
+  end
+
+  # A capability URL on another origin is a secret of this call from the moment
+  # it is seen.
+  def register_capability(ctx, url),
+    do: Enum.each(capability_forms(ctx, url), &ProjectName.Utility.clean_add_call(ctx, &1))
 
   # A Location an answer gives on another origin than the request's names a
   # resource there, such as an upload session: a capability from the moment

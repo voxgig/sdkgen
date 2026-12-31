@@ -27,7 +27,7 @@ use crate::utility::binary::{
     aborted, cut_utf8, io_error, max_buffer, plugin_inactive, sdk_error, stream_failed, BinaryCall,
     BinaryExt, BinaryReadStream, BinarySource, SessionCall, Sink, SlotInfos,
 };
-use crate::utility::clean::clean_cfg;
+use crate::utility::clean::clean_str;
 use crate::utility::media::{body_bytes, RAW_BODY};
 use crate::utility::option::{feature_path, path};
 use crate::utility::transfer::{
@@ -442,7 +442,6 @@ impl BinaryFeature {
             active: true,
             core: Rc::new(BinaryCore {
                 options: RefCell::new(Value::Noval),
-                cleancfg: RefCell::new(Value::Noval),
                 plugins: plugin::plugins(),
             }),
         }
@@ -466,7 +465,6 @@ impl Feature for BinaryFeature {
 
     fn init(&mut self, ctx: &Rc<Context>, options: &Value) {
         *self.core.options.borrow_mut() = options.clone();
-        *self.core.cleancfg.borrow_mut() = ctx.cleancfg.borrow().clone();
         self.active = fopt_bool(options, "active", false);
         if self.active {
             if let Some(client) = ctx.client() {
@@ -608,7 +606,6 @@ pub struct Expect {
 
 pub struct BinaryCore {
     options: RefCell<Value>,
-    cleancfg: RefCell<Value>,
     plugins: Plugins,
 }
 
@@ -1223,10 +1220,9 @@ impl BinaryExt for BinaryCore {
             (None, _, _) => None,
             (Some(token), Some(plugin), Some(owner)) => {
                 // The token an error carries is a cleaned copy, its match too.
-                let block = self.cleancfg.borrow().clone();
-                let clean = |text: &String| match clean_cfg(&block, &Value::str(text.clone())) {
-                    Value::Str(cleaned) => cleaned,
-                    _ => text.clone(),
+                let clean = |text: &String| match &call.ctx {
+                    Some(ctx) => clean_str(ctx, text),
+                    None => text.clone(),
                 };
                 let cleaned = owner.matched.iter().map(|(k, v)| (clean(k), clean(v))).collect();
                 Some(plugin.check(token, owner, &cleaned, &call.slot)?)

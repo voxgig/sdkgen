@@ -609,7 +609,9 @@ inline SdkEntityPtr send(const Env& env, const BinarySessionCall& call, BinarySo
 }
 
 inline void capability(const CtxPtr& ctx, const BinarySessionToken& token) {
-  if (!token.url.empty()) util::cleanAdd(ctx, Value(token.url));
+  if (!token.url.empty()) {
+    for (const auto& form : util::capabilityForms(ctx, token.url)) util::cleanAdd(ctx, Value(form));
+  }
   for (const auto& kv : token.match) util::cleanAdd(ctx, Value(kv.second));
 }
 
@@ -695,7 +697,14 @@ inline void done(const CtxPtr& ctx) {
   BinarySessionState& state = entity->binarySession;
   state.origin = util::originOf(url);
   std::string location = util::headerValue(ctx->result->headers, "location");
-  if (!location.empty()) state.location = util::joinUrl(url, location);
+  if (location.empty()) return;
+  state.location = util::joinUrl(url, location);
+  // The session keeps this URL, so its mask outlives the call that met it.
+  if (!state.location.empty() && !util::sameOrigin(state.origin, state.location)) {
+    BinarySessionToken at;
+    at.url = state.location;
+    capability(ctx, at);
+  }
 }
 
 // The record a session run's answer leaves for the driver.

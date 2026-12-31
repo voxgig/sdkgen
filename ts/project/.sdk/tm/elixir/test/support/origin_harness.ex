@@ -19,10 +19,22 @@ defmodule ProjectName.OriginHarness do
   @cookie "COOKIE-canary-c2m8l6"
   @secret "HMAC-secret-s6v4p9"
 
+  @capsig "CAPSIG-p9o8i7u6y5"
+  @capkey "CAPKEY-q1w2e3/20261230/eu-west-1/s3/request"
+  @captoken "captok-7"
+
+  # As a store signs a download, plain values beside the secret ones.
+  @signed "/file?X-Amz-Algorithm=HMAC-SHA256" <>
+            "&X-Amz-Credential=CAPKEY-q1w2e3%2F20261230%2Feu-west-1%2Fs3%2Frequest&X-Amz-Expires=3600" <>
+            "&X-Amz-SignedHeaders=host&X-Amz-Security-Token=captok-7&X-Amz-Signature=CAPSIG-p9o8i7u6y5" <>
+            "&response-content-type=application%2Foctet-stream" <>
+            "&response-content-disposition=attachment%3B%20filename%3Dtalk.wav"
+
   def bearer, do: @bearer
   def refreshed, do: @refreshed
   def opt, do: @opt
   def cookie, do: @cookie
+  def capability, do: [@capsig, @capkey, @captoken]
 
   # A test in a struct scope, which frees every client the test builds.
   defmacro scoped(name, do: body) do
@@ -72,6 +84,7 @@ defmodule ProjectName.OriginHarness do
   def declared, do: world(:declared)
   def otherhost, do: world(:otherhost)
   def landed, do: declared() <> "/landed"
+  def signed, do: otherhost() <> @signed
 
   # What arrived at a server, or at both, in order.
   def arrivals(at \\ nil), do: Enum.filter(world(:arrivals), &(at in [nil, &1.at]))
@@ -172,6 +185,8 @@ defmodule ProjectName.OriginHarness do
   defp api_reply("/up", _, world), do: moved_to(307, world.declared <> "/landed")
   defp api_reply("/up-other", _, world), do: moved_to(307, world.otherhost <> "/landed")
   defp api_reply("/away-back", _, world), do: moved_to(307, world.otherhost <> "/back")
+  defp api_reply("/signed", _, world), do: moved_to(302, world.otherhost <> @signed)
+  defp api_reply("/created", _, world), do: {201, [{"location", world.otherhost <> @signed}], ~s({"id":"c1"})}
   defp api_reply(path, _, world) when path in ["/home", "/ok"] or world.moved == nil, do: ok_reply()
   defp api_reply(_, _, world), do: moved_to(307, world.moved)
 
@@ -321,6 +336,9 @@ defmodule ProjectName.OriginHarness do
   # An API request on a point, as the pipeline hands one to the transport.
   def asked(stack, url, point \\ nil),
     do: Utility.fetcher(called(stack.rootctx, point), url, S.jm(["method", "GET", "headers", api_headers()]))
+
+  # What the client masks in every call.
+  def kept(stack), do: S.getprop(S.getprop(stack.rootctx, "cleancfg"), "values")
 
   def signatures(stack) do
     Enum.find_value(S.getprop(stack.client, "features"), 0, fn feature ->

@@ -27,6 +27,16 @@
 #define COOKIE "COOKIE-canary-c2m8l6"
 #define HSECRET "HMAC-secret-s6v4p9"
 #define STATED "STATED-canary-l1k5m3"
+#define CAPSIG "CAPSIG-p9o8i7u6y5"
+#define CAPKEY "CAPKEY-q1w2e3/20261230/eu-west-1/s3/request"
+#define CAPTOKEN "captok-7"
+
+// As a store signs a download, plain values beside the secret ones.
+#define SIGNED "/file?X-Amz-Algorithm=HMAC-SHA256"                                   \
+  "&X-Amz-Credential=CAPKEY-q1w2e3%2F20261230%2Feu-west-1%2Fs3%2Frequest"            \
+  "&X-Amz-Expires=3600&X-Amz-SignedHeaders=host&X-Amz-Security-Token=captok-7"       \
+  "&X-Amz-Signature=CAPSIG-p9o8i7u6y5&response-content-type=application%2Foctet-stream" \
+  "&response-content-disposition=attachment%3B%20filename%3Dtalk.wav"
 
 // The options that hold the signing key here: every SDK has them, and nothing
 // these cases send reads them.
@@ -138,6 +148,10 @@ FH Reply api_reply(voxgig_value* sent, const char* path) {
   if (same_text(path, "/up")) return moved_to(307, textf("%s/landed", DECLARED));
   if (same_text(path, "/up-other")) return moved_to(307, textf("%s/landed", OTHERHOST));
   if (same_text(path, "/away-back")) return moved_to(307, textf("%s/back", OTHERHOST));
+  if (same_text(path, "/signed")) return moved_to(302, textf("%s%s", OTHERHOST, SIGNED));
+  if (same_text(path, "/created")) {
+    return (Reply){ 201, textf("Location: %s%s\r\n", OTHERHOST, SIGNED), "{\"id\":\"c1\"}" };
+  }
   bool stays = same_text(path, "/home") || same_text(path, "/ok") || '\0' == WORLD->moved[0];
   return stays ? OK_REPLY : moved_to(307, WORLD->moved);
 }
@@ -491,6 +505,9 @@ FH Context* called(Context* rootctx, voxgig_value* point) {
 }
 
 FH Context* call_of(Stack stack) { return called(stack.rootctx, NULL); }
+
+// What the client masks in every call.
+FH const char* kept(Stack stack) { return voxgig_jsonify(getp(stack.rootctx->cleancfg, "values"), NULL); }
 
 // An API request on a point, as the pipeline hands one to the transport.
 FH Answer asked(Stack stack, voxgig_value* point, const char* url) {

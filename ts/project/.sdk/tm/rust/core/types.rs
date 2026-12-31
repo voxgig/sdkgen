@@ -79,6 +79,17 @@ pub trait Entity {
     fn mark_deleted(&self);
     fn deleted(&self) -> bool;
 
+    // The record as the entity holds it, for the SDK's own use: `data` copies
+    // it, and runs a hook that can clean in its turn.
+    fn held_data(&self) -> Option<Value> {
+        None
+    }
+
+    // The context that each of its calls begins from.
+    fn context(&self) -> Option<Rc<Context>> {
+        None
+    }
+
     // The client's active binary feature, which a binary handle delegates to.
     fn binary_ext(&self) -> Option<Rc<dyn crate::utility::binary::BinaryExt>> {
         None

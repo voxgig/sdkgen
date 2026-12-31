@@ -4030,6 +4030,25 @@ fn resume_hardening_cases(read: &Slot) -> Vec<(String, Box<dyn Fn() -> R>)> {
     }));
 
     let (rd, k0) = (read.clone(), kit.clone());
+    add("a link that a token's match holds is masked on the error, and the token still resumes", Box::new(move || {
+        let kit = k0.clone();
+        let (cl, _) = streamed_via(o(vec![("attempts", n(1))]), move |_, _, n| {
+            if 1 == n { kit.cut(7000, vec![]) } else { kit.rest(7000, vec![], None) }
+        });
+        let config = make_config();
+        setp(&getpath(&["entity", &rd.entity], &config), "links", ja(vec![Value::str("at")]));
+        *cl.get_root_ctx().config.borrow_mut() = config;
+        let matched = held_by(&rd);
+        setp(&matched, "at", Value::str("https://files.test/a?sig=1"));
+        let h = (ent_with(&cl, &rd, matched).handle.expect("an entity with a binary slot"))(&rd.slot);
+        let file = path_of(&tmpdir(), "a.bin");
+        let token = refused(h.save(&file, keep(), BinaryCtrl::default()))?.resume.ok_or("no token on the error")?;
+        eq(token.matched.get("at").map(String::as_str), Some("[redacted]"), "the link in the token's match")?;
+        h.save_resume(&file, &token, Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+        eq(std::fs::read(&file).unwrap_or_default() == rfull(), true, "the whole file")
+    }));
+
+    let (rd, k0) = (read.clone(), kit.clone());
     add("H44: a write that fails partway through a chunk keeps the partial its token resumes", Box::new(move || {
         let dir = tmpdir();
         let file = path_of(&dir, "w.bin");
@@ -4226,6 +4245,8 @@ fn resume_hardening_cases(read: &Slot) -> Vec<(String, Box<dyn Fn() -> R>)> {
 // lock, as it arrives and before it answers a byte.
 
 const SESSION_SIZE: usize = 5000;
+
+const SESSION_SIGNED: &str = "q8Zt4LmW2xYb";
 
 fn session_content(seed: usize) -> Vec<u8> {
     (0..SESSION_SIZE).map(|i| ((i * 13 + seed) & 255) as u8).collect()
@@ -4433,7 +4454,11 @@ fn session_serve(stream: TcpStream, net: &SessNet) -> std::io::Result<()> {
         let size = match getp(&spec, "size") { Value::Num(n) => n as usize, _ => 0 };
         let mut s = net.state.lock().unwrap();
         let id = format!("s{}", s.kept.len());
-        let location = if "elsewhere" == fault { format!("{}{}/{}", other, url, id) } else { format!("{}/{}", url, id) };
+        let location = if "elsewhere" == fault {
+            format!("{}{}/{}?signature={}", other, url, id, SESSION_SIGNED)
+        } else {
+            format!("{}/{}", url, id)
+        };
         s.kept.push((id.clone(), SessKept { size, bytes: Vec::new(), dialect: dialect.clone(), location: location.clone() }));
         drop_lock(s);
         let mut hs = vec![json.clone(), h("location", &location)];
@@ -4914,11 +4939,22 @@ fn session_cases(net: &SessNet, found: &[SessionRef]) -> Vec<SessionCase> {
         let cleaned = |v: &str| RUSTCRATE::utility::voxgigstruct::jsonify(
             &cl.get_utility().clean(&ctx, &jo(vec![("v", Value::str(v))])), None);
         check(!told.is_empty() && !cleaned(&told).contains(&told), "the create's Location was not masked")?;
+        let masked = |own: &codec_entities::Client| {
+            let signed = format!("signature={}", SESSION_SIGNED);
+            let forms = [told.as_str(), told.trim_start_matches("http://"), &signed, SESSION_SIGNED];
+            let seen = own.get_utility().clean(&own.get_root_ctx(), &ja(forms.map(Value::str).to_vec()));
+            eq(seen, ja(vec![Value::str("[redacted]"); forms.len()]), "the forms of the session's URL")
+        };
+        masked(&cl)?;
         eq(code(ent.send(bytes_src(session_content(7)), Value::Noval, BinaryCtrl::default())).as_str(),
             "binary_redirect_refused", "send")?;
         let url = ent.token().map_err(|e| e.msg)?.url.unwrap_or_default();
         check(url.starts_with(&nt.state.lock().unwrap().other), &url)?;
-        check(!cleaned(&url).contains(&url), "the token's URL was not masked")
+        check(!cleaned(&url).contains(&url), "the token's URL was not masked")?;
+        eq(url, told.clone(), "the token's URL")?;
+        let later = client_at(&nt.base, o(vec![("hosts", ja(vec![Value::str("localhost")]))]), Value::Noval);
+        session_of(&later, r).resume(&ent.token().map_err(|e| e.msg)?).map_err(|e| e.msg)?;
+        masked(&later)
     }));
 
     let nt = net.clone();

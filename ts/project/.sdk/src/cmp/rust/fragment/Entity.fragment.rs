@@ -73,6 +73,14 @@ impl Entity for EntyClass {
         *self.deleted.borrow()
     }
 
+    fn held_data(&self) -> Option<Value> {
+        Some(self.data.borrow().clone())
+    }
+
+    fn context(&self) -> Option<Rc<Context>> {
+        Some(self.ent_ctx())
+    }
+
     fn make(&self) -> Rc<dyn Entity> {
         EntyClass::new(&self.client, self.clone_opts()) as Rc<dyn Entity>
     }

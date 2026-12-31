@@ -589,7 +589,6 @@ fn letGo(response: *Response) void {
 
 pub const Core = struct {
     options: Value = .{ .null = {} },
-    cleancfg: Value = .{ .null = {} },
     plugins: Plugins = .{},
     ext: binary.BinaryExt = undefined,
 
@@ -602,11 +601,8 @@ pub const Core = struct {
     }
 
     // The token an error carries is a cleaned copy, its match too.
-    fn cleanedMatch(self: *Core, call: BinaryCall) []const control.MatchPair {
-        const pairs = h.A().alloc(control.MatchPair, call.matched.len) catch unreachable;
-        for (call.matched, pairs) |m, *p| {
-            p.* = .{ .key = utility.clean_cfg_string(self.cleancfg, m.key), .value = utility.clean_cfg_string(self.cleancfg, m.value) };
-        }
+    fn cleanedMatch(call: BinaryCall) []const control.MatchPair {
+        const pairs = utility.clean_match(call.ctx, call.matched);
         control.sortPairs(pairs);
         return pairs;
     }
@@ -1028,7 +1024,7 @@ fn save(core: *Core, call: BinaryCall, path: []const u8, resume_: ?*const Resume
     if (!core.allows(call.direction)) return denied(call.direction);
     const from: ?*ResumeToken = if (resume_) |given| blk: {
         const plugin = core.plugins.@"resume" orelse return binary.plugin_inactive("save() with a resume token", "resume");
-        break :blk switch (plugin.check(given, call, core.cleanedMatch(call))) {
+        break :blk switch (plugin.check(given, call, Core.cleanedMatch(call))) {
             .err => |e| return e,
             .ok => |tok| tok,
         };
@@ -1193,7 +1189,6 @@ pub const BinaryFeature = struct {
     fn vinit(p: *anyopaque, ctx: *Context, options: Value) void {
         const self = self_of(p);
         self.core.options = options;
-        self.core.cleancfg = ctx.cleancfg;
         self.active = sup.fopt_bool(options, "active", false);
         if (self.active) {
             if (ctx.client) |client| client.binaryExt = &self.core.ext;

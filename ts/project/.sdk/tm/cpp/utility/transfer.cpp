@@ -157,34 +157,26 @@ std::string percentDecoded(const std::string& s) {
   return out;
 }
 
-// A capability URL on another origin is a secret from the moment it is
-// seen: the whole of it, and what its query carries.
+// The shortest text in a URL's query that is taken for a secret by its length.
+constexpr std::size_t SECRET_LENGTH = 16;
+
+constexpr const char* MEDIA_TYPE[] = {
+  "application/", "audio/", "font/", "image/", "message/", "model/", "multipart/", "text/", "video/",
+};
+
+// By its name, or as text too long for a word. A signed URL states plain values
+// too, such as `host` and `3600`, which a mask would hide wherever they occur.
+bool secretValue(const CtxPtr& ctx, const std::string& name, const std::string& value) {
+  return cleanKey(ctx, Value(name)) || (SECRET_LENGTH <= characters(value) &&
+    std::none_of(value.begin(), value.end(), ascii::space) &&
+    std::none_of(std::begin(MEDIA_TYPE), std::end(MEDIA_TYPE),
+      [&value](const char* kind) { return 0 == value.rfind(kind, 0); }));
+}
+
+// A capability URL on another origin is a secret of this call from the moment
+// it is seen.
 void registerCapability(const CtxPtr& ctx, const std::string& url) {
-  cleanAdd(ctx, Value(url));
-  std::size_t sep = url.find("://");
-  if (std::string::npos == sep) return;
-  std::string rest = url.substr(sep + 3);
-  std::size_t alen = std::min(rest.find_first_of("/?#"), rest.size());
-  std::size_t at = rest.substr(0, alen).rfind('@');
-  std::string tail = std::string::npos == at ? rest : rest.substr(at + 1);
-  tail = tail.substr(0, tail.find('#'));
-  cleanAdd(ctx, Value(tail));
-  std::size_t q = tail.find('?');
-  if (std::string::npos == q || q + 1 == tail.size()) return;
-  std::string query = tail.substr(q + 1);
-  cleanAdd(ctx, Value(query));
-  std::size_t from = 0;
-  while (from <= query.size()) {
-    std::size_t amp = query.find('&', from);
-    std::string pair = query.substr(from, std::string::npos == amp ? std::string::npos : amp - from);
-    std::size_t eq = pair.find('=');
-    if (std::string::npos != eq) {
-      std::string v = percentDecoded(pair.substr(eq + 1));
-      if (!v.empty()) cleanAdd(ctx, Value(v));
-    }
-    if (std::string::npos == amp) break;
-    from = amp + 1;
-  }
+  for (const std::string& form : capabilityForms(ctx, url)) cleanAddCall(ctx, Value(form));
 }
 
 // A request whose body was built from a binary source.
@@ -586,6 +578,30 @@ std::string joinUrl(const std::string& base, const std::string& location) {
   for (const auto& seg : segs) out += "/" + seg;
   if (trailing || segs.empty()) out += "/";
   return out + lquery;
+}
+
+// What a capability URL holds that is a secret: the whole of it, its query, and
+// each value there that may be one.
+std::vector<std::string> capabilityForms(const CtxPtr& ctx, const std::string& url) {
+  const std::size_t sep = url.find("://");
+  std::string rest = std::string::npos == sep ? url : url.substr(sep + 3);
+  rest = rest.substr(0, rest.find('#'));
+  const std::size_t at = rest.substr(0, rest.find_first_of("/?")).rfind('@');
+  if (std::string::npos != at) rest = rest.substr(at + 1);
+  std::vector<std::string> forms{ url, rest };
+  const std::size_t mark = rest.find('?');
+  if (std::string::npos == mark) return forms;
+  const std::string query = rest.substr(mark + 1);
+  forms.push_back(query);
+  for (std::size_t from = 0; from < query.size();) {
+    const std::size_t end = std::min(query.find('&', from), query.size());
+    const std::string pair = query.substr(from, end - from);
+    const std::size_t eq = std::min(pair.find('='), pair.size());
+    const std::string value = percentDecoded(pair.substr(std::min(eq + 1, pair.size())));
+    if (secretValue(ctx, percentDecoded(pair.substr(0, eq)), value)) forms.push_back(value);
+    from = end + 1;
+  }
+  return forms;
 }
 
 // A Location an answer gives on another origin than the request's names a

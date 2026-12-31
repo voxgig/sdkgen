@@ -71,6 +71,11 @@ impl Utility {
         u::clean::clean_add(ctx, value)
     }
 
+    /// Register a secret value of this call alone, which ends with it.
+    pub fn clean_add_call(&self, ctx: &Rc<Context>, value: &str) {
+        u::clean::clean_add_call(ctx, value)
+    }
+
     pub fn clean_key(&self, ctx: &Rc<Context>, key: &str) -> bool {
         u::clean::clean_key(ctx, key)
     }

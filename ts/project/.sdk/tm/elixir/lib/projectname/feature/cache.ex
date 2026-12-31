@@ -55,6 +55,12 @@ defmodule ProjectName.Feature.Cache do
     methods = opt_list(S.getprop(opts, "methods"), ["GET"])
 
     cond do
+      # A link to a file is good for a while, and may be good once: a stored one
+      # would answer the call that asks for a fresh one.
+      method in methods and S.getprop(S.getprop(ctx, "point"), "links") != nil ->
+        track(f, "bypass")
+        inner.(ctx, url, fetchdef)
+
       method in methods ->
         lookup(f, opts, method, ctx, url, fetchdef, inner)
 

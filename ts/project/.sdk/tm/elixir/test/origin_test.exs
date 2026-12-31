@@ -318,6 +318,55 @@ defmodule ProjectName.OriginTest do
     assert Utility.clean_secret(ctx, "x-note", token)
     cleaned = Utility.clean(ctx, S.jm(["note", "the token is " <> @stated]))
     refute String.contains?(S.getprop(cleaned, "note"), @stated)
+    refute Utility.clean_secret(OH.called(stack.rootctx), "x-note", token), "a later call masks it"
+    refute Enum.any?(OH.kept(stack), &String.contains?(&1, @stated)), "the client keeps it"
+  end
+
+  # A file read as it arrives.
+  defp reading, do: S.jm(["slot", "body", "direction", "read"])
+
+  scoped "a redirect names a capability of its call alone" do
+    stack = signer()
+    kept = OH.kept(stack)
+    seen = Enum.join(["CAPSIG"] ++ OH.capability() ++ [OH.signed()], " ")
+    hidden = "CAPSIG [redacted] [redacted] [redacted] [redacted]"
+    plain = "host 3600 application/octet-stream attachment; filename=talk.wav"
+
+    download = OH.called(stack.rootctx)
+    fetchdef = S.jm(["method", "GET", "headers", OH.api_headers(), "transfer", reading()])
+    assert status(Utility.fetcher(download, OH.api() <> "/signed", fetchdef)) == 200
+    only(OH.arrivals(:other), "the redirect")
+    assert Utility.clean(download, seen) == hidden
+    assert Utility.clean(download, plain) == plain
+
+    # An answer that names a resource there, as the create of an upload session does.
+    create = OH.called(stack.rootctx, S.jm([]))
+    spec = ProjectName.Spec.new(S.jm(["base", OH.api(), "path", "created", "method", "POST"]))
+    S.setprop(create, "spec", spec)
+    assert status(Utility.make_request(create)) == 201
+    assert Utility.clean(create, seen) == hidden
+    assert Utility.clean(create, plain) == plain
+
+    assert OH.kept(stack) == kept, "the client keeps what a redirect names"
+    assert Utility.clean(OH.called(stack.rootctx), seen) == seen
+  end
+
+  # An attempt under a deadline runs in a process of its own.
+  scoped "a secret that a timed attempt registers stays with its call" do
+    unless lacking?(["timeout"]) do
+      secret = "ATTEMPT-canary-t5v8n2"
+
+      registers = fn ctx, _url, _fetchdef ->
+        Utility.clean_add_call(ctx, secret)
+        {FH.make_response(200, S.jm([]), S.jm(["content-type", "application/json"])), nil}
+      end
+
+      stack = OH.stack([{"timeout", %{"ms" => 5000}}], transport: registers)
+      ctx = OH.called(stack.rootctx)
+      assert status(Utility.fetcher(ctx, OH.api() <> "/ok", stated("GET", %{}))) == 200
+      assert Utility.clean(ctx, secret) == "[redacted]"
+      assert Utility.clean(OH.called(stack.rootctx), secret) == secret
+    end
   end
 
   scoped "a hop of a bare request is never signed" do
@@ -559,12 +608,10 @@ defmodule ProjectName.OriginTest do
 
   # A whole answer, a raw one and a file read as it arrives.
   scoped "every answer names the URL that gave it" do
-    reading = S.jm(["slot", "body", "direction", "read"])
-
     for {label, point, transfer} <- [
           {"whole", S.jm([]), nil},
           {"raw", S.jm(["response", S.jm(["kind", "raw"])]), nil},
-          {"a file", S.jm([]), reading}
+          {"a file", S.jm([]), reading()}
         ],
         {path, landed} <- [{"/up-other", OH.otherhost() <> "/landed"}, {"/ok", OH.api() <> "/ok"}] do
       ctx = OH.called(OH.stack().rootctx, point, if(transfer, do: S.jm(["transfer", transfer])))

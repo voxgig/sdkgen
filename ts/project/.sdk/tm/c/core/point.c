@@ -54,6 +54,8 @@ Point* point_new(voxgig_value* altmap) {
   p->relations = getp(altmap, "relations");
   voxgig_value* servers = getp(altmap, "servers");
   p->servers = voxgig_is_list(servers) ? servers : voxgig_new_undef();
+  voxgig_value* links = getp(altmap, "links");
+  p->links = voxgig_is_list(links) ? links : voxgig_new_undef();
 
   return p;
 }
