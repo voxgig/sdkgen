@@ -2720,7 +2720,7 @@ final class FeaturePagingTest: XCTestCase {
     XCTAssertNil(pg.entries["foreign"], "a declared server's link was not followed")
     XCTAssertEqual(.bool(true), pg.entries["hasMore"])
     _ = h.op(FhOpSpec(op: "list", path: "/widget", point: point, ctrl: ctrl))
-    XCTAssertEqual(["http://api.test/widget?page=1", "https://files.api.test/v1/widget?after=b3"],
+    XCTAssertEqual(["http://api.test/widget", "https://files.api.test/v1/widget?after=b3"],
       [rec.url(0), rec.url(1)])
     XCTAssertEqual(.bool(false), pg.entries["hasMore"])
 
@@ -2749,7 +2749,7 @@ final class FeaturePagingTest: XCTestCase {
     _ = h.op(FhOpSpec(op: "list", path: "/widget", point: point, ctrl: ctrl))
     XCTAssertEqual(.string("https://files.api.test/v1/widget?after=c4"), pg.entries["next"])
     _ = h.op(FhOpSpec(op: "list", path: "/widget", point: point, ctrl: ctrl))
-    XCTAssertEqual(["http://api.test/widget?page=1", "https://files.api.test/v1/widget?after=b3",
+    XCTAssertEqual(["http://api.test/widget", "https://files.api.test/v1/widget?after=b3",
                     "https://files.api.test/v1/widget?after=c4"], [rec.url(0), rec.url(1), rec.url(2)])
     XCTAssertEqual(.bool(false), pg.entries["hasMore"])
   }

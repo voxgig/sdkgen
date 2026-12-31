@@ -637,7 +637,7 @@
              (t/is-nil (mget paging "foreign") "a declared server's link was not followed")
              (t/is-eq (mget paging "hasMore") true "more")
              (step h paging (node FILES))
-             (t/is-eq (mapv #(vs/getprop % "url") @calls) ["http://api.test/widget?page=1" link] "each request")
+             (t/is-eq (mapv #(vs/getprop % "url") @calls) ["http://api.test/widget" link] "each request")
              (t/is-eq (mget paging "hasMore") false "the end")
              (let [[server _] (recording-server linked)
                    alone (vs/jm)]
@@ -658,7 +658,7 @@
              (t/is-eq (mget paging "next") "https://files.api.test/v1/widget?after=c4" "the second link")
              (step)
              (t/is-eq (mapv #(vs/getprop % "url") @calls)
-                      ["http://api.test/widget?page=1" "https://files.api.test/v1/widget?after=b3"
+                      ["http://api.test/widget" "https://files.api.test/v1/widget?after=b3"
                        "https://files.api.test/v1/widget?after=c4"] "each request")
              (t/is-eq (mget paging "hasMore") false "the end"))))
 

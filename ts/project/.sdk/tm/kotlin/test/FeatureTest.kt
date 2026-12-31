@@ -2523,7 +2523,7 @@ class FeatureTest {
     assertNull(pg["foreign"], "a declared server's link was not followed")
     assertEquals(true, pg["hasMore"])
     h.op(fhOp("list").path("/widget").ctrl(ctrl).point(point))
-    assertEquals(listOf("http://api.test/widget?page=1", "https://files.api.test/v1/widget?after=b3"),
+    assertEquals(listOf("http://api.test/widget", "https://files.api.test/v1/widget?after=b3"),
       listOf(rec.url(0), rec.url(1)))
     assertEquals(false, pg["hasMore"])
 
@@ -2553,7 +2553,7 @@ class FeatureTest {
     h.op(fhOp("list").path("/widget").ctrl(ctrl).point(point))
     assertEquals("https://files.api.test/v1/widget?after=c4", pg["next"])
     h.op(fhOp("list").path("/widget").ctrl(ctrl).point(point))
-    assertEquals(listOf("http://api.test/widget?page=1", "https://files.api.test/v1/widget?after=b3",
+    assertEquals(listOf("http://api.test/widget", "https://files.api.test/v1/widget?after=b3",
       "https://files.api.test/v1/widget?after=c4"), listOf(rec.url(0), rec.url(1), rec.url(2)))
     assertEquals(false, pg["hasMore"])
   }

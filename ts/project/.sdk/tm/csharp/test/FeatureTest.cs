@@ -3492,7 +3492,7 @@ public class FeaturePagingTest
         Assert.Null(pg.GetValueOrDefault("foreign"));
         Assert.Equal(true, pg["hasMore"]);
         h.Op(new FhOpSpec { Op = "list", Path = "/widget", Ctrl = ctrl, Point = point });
-        Assert.Equal(new List<string> { "http://api.test/widget?page=1", "https://files.api.test/v1/widget?after=b3" },
+        Assert.Equal(new List<string> { "http://api.test/widget", "https://files.api.test/v1/widget?after=b3" },
             new List<string> { rec.Url(0), rec.Url(1) });
         Assert.Equal(false, pg["hasMore"]);
 
@@ -3527,7 +3527,7 @@ public class FeaturePagingTest
         h.Op(new FhOpSpec { Op = "list", Path = "/widget", Ctrl = ctrl, Point = point });
         Assert.Equal(new List<string>
         {
-            "http://api.test/widget?page=1", "https://files.api.test/v1/widget?after=b3",
+            "http://api.test/widget", "https://files.api.test/v1/widget?after=b3",
             "https://files.api.test/v1/widget?after=c4",
         }, new List<string> { rec.Url(0), rec.Url(1), rec.Url(2) });
         Assert.Equal(false, pg["hasMore"]);

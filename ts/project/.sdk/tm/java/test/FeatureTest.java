@@ -2661,7 +2661,7 @@ public class FeatureTest {
     assertNull(pg.get("foreign"), "a declared server's link was not followed");
     assertEquals(true, pg.get("hasMore"));
     h.op(fhOp("list").path("/widget").ctrl(ctrl).point(point));
-    assertEquals(List.of("http://api.test/widget?page=1", "https://files.api.test/v1/widget?after=b3"),
+    assertEquals(List.of("http://api.test/widget", "https://files.api.test/v1/widget?after=b3"),
         List.of(rec.url(0), rec.url(1)));
     assertEquals(false, pg.get("hasMore"));
 
@@ -2691,7 +2691,7 @@ public class FeatureTest {
     h.op(fhOp("list").path("/widget").ctrl(ctrl).point(point));
     assertEquals("https://files.api.test/v1/widget?after=c4", pg.get("next"));
     h.op(fhOp("list").path("/widget").ctrl(ctrl).point(point));
-    assertEquals(List.of("http://api.test/widget?page=1", "https://files.api.test/v1/widget?after=b3",
+    assertEquals(List.of("http://api.test/widget", "https://files.api.test/v1/widget?after=b3",
         "https://files.api.test/v1/widget?after=c4"), List.of(rec.url(0), rec.url(1), rec.url(2)));
     assertEquals(false, pg.get("hasMore"));
   }

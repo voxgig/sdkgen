@@ -1683,7 +1683,7 @@ object SdkTestMain {
     eq("paging.declaredServer.followed", null, pg.get("foreign"))
     eq("paging.declaredServer.more", B(true), pg.get("hasMore"))
     h.op(fhOp("list").withPath("/widget").withCtrl(ctrl).withPoint(point))
-    eq("paging.declaredServer.urls", "http://api.test/widget?page=1 | https://files.api.test/v1/widget?after=b3",
+    eq("paging.declaredServer.urls", "http://api.test/widget | https://files.api.test/v1/widget?after=b3",
       (0 until rec.calls.size).map(rec.url).mkString(" | "))
     eq("paging.declaredServer.end", B(false), pg.get("hasMore"))
 
@@ -1710,7 +1710,7 @@ object SdkTestMain {
     h.op(fhOp("list").withPath("/widget").withCtrl(ctrl).withPoint(point))
     eq("paging.followedServer.next", "https://files.api.test/v1/widget?after=c4", pg.get("next"))
     h.op(fhOp("list").withPath("/widget").withCtrl(ctrl).withPoint(point))
-    eq("paging.followedServer.urls", "http://api.test/widget?page=1 | https://files.api.test/v1/widget?after=b3" +
+    eq("paging.followedServer.urls", "http://api.test/widget | https://files.api.test/v1/widget?after=b3" +
       " | https://files.api.test/v1/widget?after=c4", (0 until rec.calls.size).map(rec.url).mkString(" | "))
     eq("paging.followedServer.end", B(false), pg.get("hasMore"))
   }
