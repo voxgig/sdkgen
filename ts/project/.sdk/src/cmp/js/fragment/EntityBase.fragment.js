@@ -1,12 +1,45 @@
 
 const { inspect } = require('node:util')
-const { sourceIn } = require('./utility/BinaryUtility')
+const { BinarySourceBase, binary, isSource, sourceIn } = require('./utility/BinaryUtility')
+const { isRawValue, isStream } = require('./utility/MediaUtility')
 const { sentForm } = require('./utility/PlainUtility')
 
 
-// A copy describes a file source, which a call has to refuse.
-function matchCopy(struct, match) {
-  return null == sourceIn(match) ? struct.clone(match) : match
+function isFile(val) {
+  return isSource(val) || isRawValue(val)
+}
+
+
+function holdsFile(struct, val) {
+  return isFile(val) || (struct.isnode(val) &&
+    Object.values(val).some((item) => holdsFile(struct, item)))
+}
+
+
+// A copy of a match, but for its files, each of which is what `file` gives.
+function matchCopy(struct, val, file) {
+  if (isFile(val)) {
+    return file(val)
+  }
+  if (!holdsFile(struct, val)) {
+    return struct.clone(val)
+  }
+  return struct.islist(val) ? val.map((item) => matchCopy(struct, item, file)) :
+    Object.fromEntries(Object.entries(val).map(([name, item]) =>
+      [name, matchCopy(struct, item, file)]))
+}
+
+
+// The entity holds a file as it came, for a call to send.
+function asGiven(file) {
+  return file
+}
+
+
+// A reader gets what a file is, never its content.
+function described(file) {
+  return file instanceof BinarySourceBase ? file.toJSON() :
+    isStream(file) ? { binary$: 'stream' } : binary.bytes(file).toJSON()
 }
 
 
@@ -45,7 +78,7 @@ class ProjectNameEntityBase {
     this._utility = client._rootctx.utility
     this._data = {}
     this._deleted = false
-    this._match = matchCopy(this._utility.struct, sentForm(match))
+    this._match = matchCopy(this._utility.struct, sentForm(match), asGiven)
 
     const makeContext = this._utility.makeContext
 
@@ -115,12 +148,12 @@ class ProjectNameEntityBase {
     const featureHook = this._utility.featureHook
 
     if (null != match) {
-      this._match = matchCopy(struct, sentForm(match, match))
+      this._match = matchCopy(struct, sentForm(match, match), asGiven)
       featureHook(this._entctx, 'SetMatch')
     }
 
     featureHook(this._entctx, 'GetMatch')
-    let out = struct.clone(this._match)
+    let out = matchCopy(struct, this._match, described)
 
     return out
   }

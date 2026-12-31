@@ -1,6 +1,6 @@
 const { RAW_BODY } = require('../MediaUtility')
 
-/** @typedef {{ action: string, read?: string, write?: string }} BinarySlotDef */
+/** @typedef {{ action: string, read?: string, write?: string, omit?: string[] }} BinarySlotDef */
 /** @typedef {Record<string, any>} HandleControl */
 /** @typedef {Record<string, any>} HandleOptions */
 /**
@@ -15,7 +15,8 @@ const { RAW_BODY } = require('../MediaUtility')
 // `{ entity, slot, op, select, direction }`. A slot, as the entity component
 // derived it from the model, is the action whose points move its bytes ('' for
 // the entity's own) and the operations that read and write them:
-// `{ action, read?, write? }`.
+// `{ action, read?, write?, omit? }`. A read that is no load sends the
+// entity's match as its data, less the names in `omit`.
 class BinaryHandle {
   #entity
   #slot
@@ -44,7 +45,7 @@ class BinaryHandle {
    * @returns {Promise<Uint8Array>}
    */
   async bytes(opts, ctrl) {
-    const call = this.#call('read')
+    const call = this.#call('read', opts)
     const feature = this.#feature()
     if (null != feature) {
       return feature.bytes(call, opts, ctrl)
@@ -84,7 +85,7 @@ class BinaryHandle {
    * @returns {Promise<any>}
    */
   async stream(opts, ctrl) {
-    return this.#feature('stream').stream(this.#call('read'), opts, ctrl)
+    return this.#feature('stream').stream(this.#call('read', opts), opts, ctrl)
   }
 
   /**
@@ -93,7 +94,7 @@ class BinaryHandle {
    * @returns {Promise<any>}
    */
   async open(opts, ctrl) {
-    return this.#feature('open').stream(this.#call('read'), opts, ctrl)
+    return this.#feature('open').stream(this.#call('read', opts), opts, ctrl)
   }
 
   // The body copied into a WritableStream or a callback; resolves to the entity.
@@ -104,7 +105,7 @@ class BinaryHandle {
    * @returns {Promise<any>}
    */
   async pipe(sink, opts, ctrl) {
-    return this.#feature('pipe').pipe(this.#call('read'), sink, opts, ctrl)
+    return this.#feature('pipe').pipe(this.#call('read', opts), sink, opts, ctrl)
   }
 
   // The body written to the caller's path; resolves to the entity.
@@ -115,7 +116,7 @@ class BinaryHandle {
    * @returns {Promise<any>}
    */
   async save(path, opts, ctrl) {
-    return this.#feature('save').save(this.#call('read'), path, opts, ctrl)
+    return this.#feature('save').save(this.#call('read', opts), path, opts, ctrl)
   }
 
   // Under the server's name, once made safe; resolves to the entity.
@@ -126,7 +127,7 @@ class BinaryHandle {
    * @returns {Promise<any>}
    */
   async saveInto(dir, opts, ctrl) {
-    return this.#feature('saveInto').saveInto(this.#call('read'), dir, opts, ctrl)
+    return this.#feature('saveInto').saveInto(this.#call('read', opts), dir, opts, ctrl)
   }
 
   // What the server said of the last completed transfer of this slot.
@@ -157,16 +158,52 @@ class BinaryHandle {
 
   /**
    * @param {'read' | 'write'} way
+   * @param {HandleOptions} [opts]
    * @returns {BinaryCall}
    */
-  #call(way) {
+  #call(way, opts) {
     const def = this.#direction(way)
+    const op = /** @type {string} */ (def[way])
+    const sends = 'read' === way && 'load' !== op
+    if (sends) {
+      this.#whole(op, opts)
+    }
     return {
       entity: this.#entity,
       slot: this.#slot,
-      op: /** @type {string} */ (def[way]),
-      select: '' === def.action ? {} : { $action: def.action },
+      op,
+      select: {
+        ...(sends ? this.#held(def.omit) : {}),
+        ...('' === def.action ? {} : { $action: def.action }),
+      },
       direction: way,
+    }
+  }
+
+  // The entity's match as it holds it, its files among them.
+  /**
+   * @param {string[]} [omit]
+   * @returns {Record<string, any>}
+   */
+  #held(omit = []) {
+    return Object.fromEntries(Object.entries(this.#entity._match || {})
+      .filter(([name]) => '$action' !== name && !omit.includes(name)))
+  }
+
+  // Only a GET answers part of a file: any other read is asked for all of it.
+  /**
+   * @param {string} op
+   * @param {HandleOptions} [opts]
+   * @returns {void}
+   */
+  #whole(op, opts) {
+    const [code, what] = null != opts?.range ? ['binary_range_invalid', 'range'] :
+      null != opts?.resume ? ['binary_resume_invalid', 'resume token'] :
+        true === opts?.keepPartial ? ['binary_resume_invalid', 'keepPartial'] : []
+    if (null != code) {
+      throw this.#error(code, 'The binary slot "' + this.#slot + '" of entity "' +
+        this.#entity.name + '" takes no ' + what + ': its operation "' + op +
+        '" reads the file in one piece.')
     }
   }
 

@@ -6,7 +6,7 @@ import {
   File, Content,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, opActions, entityMatchItems, entityCollection } from '@voxgig/sdkgen'
+import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, opActions, entityMatchItems, entityMatchOpen, entityCollection } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -27,19 +27,33 @@ function propKey(name: string): string {
 }
 
 
+function valueType(name: string, type: any): string {
+  return '$body' === name ? RAW : canonToType(type, LANG)
+}
+
+
 function member(it: any): string {
-  return `${propKey(it.name)}${it.optional ? '?' : ''}: ${'$body' === it.name ? RAW : canonToType(it.type, LANG)}
+  return `${propKey(it.name)}${it.optional ? '?' : ''}: ${valueType(it.name, it.type)}
 `
 }
 
 
-// Whether a request type of the entity's names the SDK's own class of file content.
+// A text is one of the types of a file's content.
+function matchType(it: any): string {
+  const types: string[] = [...new Set<string>(it.types.map((t: any) => valueType(it.name, t)))]
+  const file = types.find((t) => t.includes(SOURCE))
+  return types.filter((t) => t === file || !file?.split(' | ').includes(t)).join(' | ')
+}
+
+
+// Whether a type of the entity's names the SDK's own class of file content.
 function namesSource(ent: any): boolean {
-  return ['create', 'update', 'patch'].some((opname: string) => {
-    const { items, actions } = opTypeShape(ent, opname)
-    return actions.some((shape: any) => shape.raw) ||
-      items.some((it: any) => member(it).includes(SOURCE))
-  })
+  return entityMatchItems(ent).some((it: any) => matchType(it).includes(SOURCE)) ||
+    ['create', 'update', 'patch'].some((opname: string) => {
+      const { items, actions } = opTypeShape(ent, opname)
+      return actions.some((shape: any) => shape.raw) ||
+        items.some((it: any) => member(it).includes(SOURCE))
+    })
 }
 
 
@@ -90,12 +104,11 @@ ${entityList.some(namesSource) ? `import type { ${SOURCE} } from './utility/Bina
 // another argument of a route that a binary handle calls.
 export interface ${tsMatchTypeName(ent, entityCollection(model))} {
 `)
-      entityMatchItems(ent).forEach((it: any) => {
-        const types = [...new Set(it.types.map((t: any) => canonToType(t, LANG)))]
-        Content(`  ${propKey(it.name)}?: ${types.join(' | ')}
-`)
-      })
-      Content(`}
+      entityMatchItems(ent).forEach((it: any) => Content(`  ${propKey(it.name)}?: ${matchType(it)}
+`))
+      Content(`${entityMatchOpen(ent) ? `  // The API's definition names no field of a body that a binary handle sends.
+  [name: string]: any
+` : ''}}
 
 `)
 

@@ -151,10 +151,11 @@ const SLOT_CHUNK = 65536
 // body whose binary fields each fill a slot. A raw binary write is a slot's
 // when named by its action, or unnamed beside the entity's unnamed read;
 // any other is the operation's own body, and a record call like any other.
-function slotKind(point: any, opname: string, loads: any[]): 'read' | 'write' | 'parts' | undefined {
+// A point that takes and answers bytes moves them the way its handle asks.
+function slotKind(point: any, opname: string, loads: any[], way?: string): 'read' | 'write' | 'parts' | undefined {
   const writes = 'create' === opname || 'update' === opname || 'patch' === opname
   const rawBinary = (side: any) => 'raw' === side?.kind && true === side.binary
-  if ('load' === opname && rawBinary(point?.response)) {
+  if ('write' !== way && rawBinary(point?.response)) {
     return 'read'
   }
   if (writes && rawBinary(point?.body) && (null != point?.select?.$action ||
@@ -485,7 +486,8 @@ class TestFeature extends BaseFeature {
         getprop(setprop(entity, op.entity, {}), op.entity)
 
       const slotkind = slotKind(ctx.point, op.name,
-        struct.getpath(ctx.config, ['entity', op.entity, 'op', 'load', 'points']) || [])
+        struct.getpath(ctx.config, ['entity', op.entity, 'op', 'load', 'points']) || [],
+        ctx.transfer?.direction)
       if ('read' === slotkind || 'write' === slotkind) {
         return self._slotAnswer(ctx, op, entmap, _fetchdef, slotkind, respond)
       }

@@ -303,8 +303,8 @@ class BinaryFeature extends BaseFeature {
   // transfer of this feature's also gets its headers.
   PreRequest(ctx) {
     const transfer = ctx.transfer
-    const way = this._moves(ctx)
-    if (null != way && false === this._options[way]) {
+    const way = this._moves(ctx).find((way) => false === this._options[way])
+    if (null != way) {
       ctx.out.request = this._denied(ctx, way)
       return
     }
@@ -488,18 +488,18 @@ class BinaryFeature extends BaseFeature {
     return call.entity
   }
 
+  // The ways a call moves bytes: a read may send a file too.
   _moves(ctx) {
-    const point = ctx.point
-    if ('raw' === point?.response?.kind && true === point.response.binary &&
-      null != ctx.transfer) {
-      return 'read'
+    const { response, body } = ctx.point || {}
+    const bytes = (side) => 'raw' === side?.kind && true === side.binary
+    const ways = []
+    if (bytes(response) && 'read' === ctx.transfer?.direction) {
+      ways.push('read')
     }
-    const body = point?.body
-    if (('raw' === body?.kind && true === body.binary) ||
-      0 < Object.keys(ctx.sources || {}).length) {
-      return 'write'
+    if (bytes(body) || 0 < Object.keys(ctx.sources || {}).length) {
+      ways.push('write')
     }
-    return undefined
+    return ways
   }
 
   _denied(ctx, way) {
@@ -627,9 +627,10 @@ class BinaryFeature extends BaseFeature {
       throw err
     }
 
-    // A sink that can be kept is resumed through, where the plugin is.
+    // A sink that can be kept is resumed through, where the plugin is. The
+    // rest of a file is asked for by a load alone.
     const resume = this._plugins.resume
-    if (null != resume && 'function' === typeof out.keep) {
+    if (null != resume && 'load' === ctx.op?.name && 'function' === typeof out.keep) {
       await chunks.return(undefined)
       return resume.receive(this, RESUME_ENV, ctx, response, transfer, expect, out)
     }

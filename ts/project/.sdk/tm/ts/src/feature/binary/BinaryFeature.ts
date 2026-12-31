@@ -326,8 +326,8 @@ class BinaryFeature extends BaseFeature {
   // transfer of this feature's also gets its headers.
   PreRequest(this: any, ctx: any): void {
     const transfer = ctx.transfer
-    const way = this._moves(ctx)
-    if (null != way && false === this._options[way]) {
+    const way = this._moves(ctx).find((way: string) => false === this._options[way])
+    if (null != way) {
       ctx.out.request = this._denied(ctx, way)
       return
     }
@@ -519,18 +519,18 @@ class BinaryFeature extends BaseFeature {
   }
 
 
-  _moves(ctx: any): 'read' | 'write' | undefined {
-    const point = ctx.point
-    if ('raw' === point?.response?.kind && true === point.response.binary &&
-      null != ctx.transfer) {
-      return 'read'
+  // The ways a call moves bytes: a read may send a file too.
+  _moves(ctx: any): ('read' | 'write')[] {
+    const { response, body } = ctx.point || {}
+    const bytes = (side: any) => 'raw' === side?.kind && true === side.binary
+    const ways: ('read' | 'write')[] = []
+    if (bytes(response) && 'read' === ctx.transfer?.direction) {
+      ways.push('read')
     }
-    const body = point?.body
-    if (('raw' === body?.kind && true === body.binary) ||
-      0 < Object.keys(ctx.sources || {}).length) {
-      return 'write'
+    if (bytes(body) || 0 < Object.keys(ctx.sources || {}).length) {
+      ways.push('write')
     }
-    return undefined
+    return ways
   }
 
 
@@ -666,9 +666,10 @@ class BinaryFeature extends BaseFeature {
       throw err
     }
 
-    // A sink that can be kept is resumed through, where the plugin is.
+    // A sink that can be kept is resumed through, where the plugin is. The
+    // rest of a file is asked for by a load alone.
     const resume = this._plugins.resume
-    if (null != resume && 'function' === typeof (out as any).keep) {
+    if (null != resume && 'load' === ctx.op?.name && 'function' === typeof (out as any).keep) {
       await chunks.return(undefined)
       return resume.receive(this, RESUME_ENV, ctx, response, transfer, expect, out)
     }

@@ -40,6 +40,7 @@ const Entity = cmp(function Entity(props: any) {
     action: slot.action,
     ...(null == slot.read ? {} : { read: slot.read }),
     ...(null == slot.write ? {} : { write: slot.write }),
+    ...(null == slot.omit ? {} : { omit: slot.omit }),
   }]))
   const named = slots.map((slot: any) => slot.name).filter((name: string) => '' !== name)
   const slotDoc = 0 === named.length ? '' :

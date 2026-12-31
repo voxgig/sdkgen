@@ -9,7 +9,8 @@ import {
   Utility
 } from './utility/Utility'
 
-import { sourceIn } from './utility/BinaryUtility'
+import { BinarySourceBase, binary, isSource, sourceIn } from './utility/BinaryUtility'
+import { isRawValue, isStream } from './utility/MediaUtility'
 import { sentForm } from './utility/PlainUtility'
 
 import type {
@@ -17,9 +18,41 @@ import type {
 } from './types'
 
 
-// A copy describes a file source, which a call has to refuse.
-function matchCopy(struct: any, match: any): any {
-  return null == sourceIn(match) ? struct.clone(match) : match
+function isFile(val: any): boolean {
+  return isSource(val) || isRawValue(val)
+}
+
+
+function holdsFile(struct: any, val: any): boolean {
+  return isFile(val) || (struct.isnode(val) &&
+    Object.values(val).some((item) => holdsFile(struct, item)))
+}
+
+
+// A copy of a match, but for its files, each of which is what `file` gives.
+function matchCopy(struct: any, val: any, file: (file: any) => any): any {
+  if (isFile(val)) {
+    return file(val)
+  }
+  if (!holdsFile(struct, val)) {
+    return struct.clone(val)
+  }
+  return struct.islist(val) ? val.map((item: any) => matchCopy(struct, item, file)) :
+    Object.fromEntries(Object.entries(val).map(([name, item]) =>
+      [name, matchCopy(struct, item, file)]))
+}
+
+
+// The entity holds a file as it came, for a call to send.
+function asGiven(file: any): any {
+  return file
+}
+
+
+// A reader gets what a file is, never its content.
+function described(file: any): any {
+  return file instanceof BinarySourceBase ? file.toJSON() :
+    isStream(file) ? { binary$: 'stream' } : binary.bytes(file).toJSON()
 }
 
 
@@ -61,7 +94,7 @@ class ProjectNameEntityBase<D = any, M = Partial<D>> {
     // The client's own utility, as every context of the client holds it.
     this._utility = client._rootctx.utility
     this._data = {}
-    this._match = matchCopy(this._utility.struct, sentForm(match))
+    this._match = matchCopy(this._utility.struct, sentForm(match), asGiven)
     this._deleted = false
 
     const makeContext = this._utility.makeContext
@@ -130,12 +163,12 @@ class ProjectNameEntityBase<D = any, M = Partial<D>> {
     const featureHook = this._utility.featureHook
 
     if (null != match) {
-      this._match = matchCopy(struct, sentForm(match, match))
+      this._match = matchCopy(struct, sentForm(match, match), asGiven)
       featureHook(this._entctx, 'SetMatch')
     }
 
     featureHook(this._entctx, 'GetMatch')
-    let out = struct.clone(this._match)
+    let out = matchCopy(struct, this._match, described)
 
     return out
   }

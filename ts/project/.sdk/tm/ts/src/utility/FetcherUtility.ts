@@ -139,7 +139,7 @@ async function followRedirects(
         registerCapability(ctx, to)
       }
       const resent = null == body ? { body, spent: false } : resendBody(def)
-      const why = hopRefusal(ctx, transfer, def, new URL(url), to) ??
+      const why = hopRefusal(ctx, transfer, { ...def, body }, new URL(url), to) ??
         (resent.spent ? 'its body, a stream, cannot be sent again' : undefined)
       if (null != why) {
         return unfollowed(why)

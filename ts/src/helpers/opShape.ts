@@ -95,14 +95,17 @@ function entityActions(entity: any): { op: string, action: string, path: string 
 }
 
 
+// `omit` holds the names of the entity's match that its read leaves out of the call.
 type BinarySlot = {
   name: string
   action: string
   read?: string
   write?: string
+  omit?: string[]
 }
 
 
+const SLOT_READERS = ['load', 'create', 'update', 'patch', 'remove']
 const SLOT_WRITERS = ['update', 'patch', 'create']
 
 
@@ -118,15 +121,18 @@ function pointAction(pt: any): string {
 }
 
 
-// A slot is an action whose active points answer or take bytes; the entity's
-// own bytes, by its plain load, are the unnamed slot ''.
+// A slot is an action whose active points answer or take bytes; the bytes that a
+// plain operation answers are the unnamed slot ''. A load reads a slot before any
+// operation that sends data.
 function entitySlots(entity: any): BinarySlot[] {
   const slots: Record<string, BinarySlot> = {}
 
-  for (const pt of binaryPoints(entity, 'load', 'rs')) {
-    const action = pointAction(pt)
-    slots[action] = slots[action] || { name: action, action }
-    slots[action].read = 'load'
+  for (const opname of SLOT_READERS) {
+    for (const pt of binaryPoints(entity, opname, 'rs')) {
+      const action = pointAction(pt)
+      slots[action] = slots[action] || { name: action, action }
+      slots[action].read = slots[action].read || opname
+    }
   }
 
   for (const opname of SLOT_WRITERS) {
@@ -140,7 +146,30 @@ function entitySlots(entity: any): BinarySlot[] {
     }
   }
 
-  return Object.keys(slots).sort().map((key) => slots[key])
+  return Object.keys(slots).sort().map((key) => {
+    const omit = sendsData(slots[key]) ? strayId(entity, slotPoints(entity, slots[key], 'read')) : []
+    return 0 === omit.length ? slots[key] : { ...slots[key], omit }
+  })
+}
+
+
+// The slot's read is no load: it sends the entity's match as its data.
+function sendsData(slot: BinarySlot): boolean {
+  return null != slot.read && 'load' !== slot.read
+}
+
+
+// The entity's id, by the name of its parameter and of its field, where no endpoint
+// takes it as an argument or a field of a body it describes. A match keeps the id
+// of a record that was loaded before.
+function strayId(entity: any, points: any[]): string[] {
+  const names = [...new Set<string>([entity?.id?.name, entity?.id?.field].filter((name) => null != name))]
+  const describes = (pt: any): boolean => declaresNoBody(pt) || Array.isArray(pt.bf) ||
+    0 < (pt.rb?.fields || []).length
+  const holds = (pt: any, name: string): boolean => (pt.bf || []).includes(name) ||
+    (pt.rb?.fields || []).some((part: any) => name === part.name) ||
+    Object.values(activeArgs(pt.g)).flat().some((arg: any) => name === arg.n)
+  return names.filter((name) => points.every((pt: any) => describes(pt) && !holds(pt, name)))
 }
 
 
@@ -1094,6 +1123,19 @@ function handlePoints(ent: any): any[] {
 }
 
 
+// What the match holds for a read that sends it as its data: each name of the body, whose
+// type the model knows only where the record has a field of that name, and a file.
+function sentByRead(ent: any): { name: string, type: any }[] {
+  const fields = ent?.fields ? each(ent.fields) : []
+  return entitySlots(ent).filter(sendsData).flatMap((slot) => slotPoints(ent, slot, 'read')
+    .flatMap((pt: any) => [
+      ...rawItems(onlyPoint(ent, String(slot.read), pt), String(slot.read)),
+      ...[...declaredFields(pt, fields) ?? []]
+        .map(([name, field]) => ({ name, type: isFilePart(pt, name) ? BINARY : field?.t ?? ANY })),
+    ]))
+}
+
+
 // What an entity's match holds: each field of its record, then each path
 // parameter of a point of its operations, then what else a handle's endpoint
 // takes, with every type any of them is given.
@@ -1128,7 +1170,16 @@ function entityMatchItems(ent: any): { name: string, types: any[] }[] {
     ...CARRIED.flatMap((kind) => g[kind] || []).filter((p: any) => !isCredentialArg(p)),
   ].forEach((p: any) => add(p?.n, p?.t)))
 
+  sentByRead(ent).forEach((it) => add(it.name, it.type))
+
   return out
+}
+
+
+// Whether a read sends a body whose names the definition leaves to the caller.
+function entityMatchOpen(ent: any): boolean {
+  return entitySlots(ent).filter(sendsData)
+    .some((slot) => slotPoints(ent, slot, 'read').some(openBody))
 }
 
 
@@ -1581,6 +1632,7 @@ export {
   opActions,
   entityActions,
   entitySlots,
+  sendsData,
   slotPoints,
   handlePoints,
   slotMedia,
@@ -1606,6 +1658,7 @@ export {
   entityClassName,
   entityClassNames,
   entityMatchItems,
+  entityMatchOpen,
   entityTypeCollisions,
   warnEntityTypeCollisions,
   ungeneratedOps,

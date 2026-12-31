@@ -216,7 +216,9 @@ class BodyPlan {
     const plan = this
     const parts = this.parts
     const attempt = ++this.#attempt
-    const transfer = (ctx as any).transfer
+    // A read counts the file that comes, never the body it sends.
+    const given = (ctx as any).transfer
+    const transfer = 'read' === given?.direction ? undefined : given
     let at = 0
     let reader: AsyncIterator<Uint8Array> | undefined = undefined
     if (null != transfer) {
