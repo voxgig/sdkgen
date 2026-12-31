@@ -166,10 +166,10 @@ public class CodecTest
         return out_;
     }
 
-    // Headers that state a transfer's length, range or condition. A value of a
+    // Headers that state a transfer's length, coding, range or condition. A value of a
     // test's own there would spoil it, so a point that requires one goes without.
     private static readonly string[] TransferHeaders =
-        { "accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range" };
+        { "accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range", "transfer-encoding" };
 
     // What a call on the point must carry: its path parameters, and the
     // fields its selector requires to exist.

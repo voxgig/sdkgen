@@ -124,10 +124,10 @@ local function session(accessor)
 end
 
 
--- Headers that state a transfer's length, range or condition. A value of a
+-- Headers that state a transfer's length, coding, range or condition. A value of a
 -- test's own there would spoil it, so a point that requires one goes without.
 local TRANSFER_HEADERS = { ["accept-encoding"] = true, ["content-length"] = true, ["if-match"] = true,
-  ["if-none-match"] = true, ["if-range"] = true, range = true }
+  ["if-none-match"] = true, ["if-range"] = true, range = true, ["transfer-encoding"] = true }
 
 
 -- What a call on a point must give: each path parameter, and each field its

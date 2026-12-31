@@ -229,8 +229,8 @@ let client ?(opts = []) ?(sdk = []) () : sdk_client =
 
 let arg_kinds = ["query"; "header"; "cookie"]
 
-(* Headers that state a transfer's length, range or condition. *)
-let transfer_headers = ["accept-encoding"; "content-length"; "if-match"; "if-none-match"; "if-range"; "range"]
+(* Headers that state a transfer's length, coding, range or condition. *)
+let transfer_headers = ["accept-encoding"; "content-length"; "if-match"; "if-none-match"; "if-range"; "range"; "transfer-encoding"]
 
 (* Headers that the client, a transfer, or a feature that is on, sends by itself. *)
 let set_headers =

@@ -91,10 +91,10 @@ class CodecTest {
   private fun session(accessor: Method): Boolean =
     accessor.invoke(probe, *arrayOf<Any?>(null)) is BinaryDelegate.SessionEntity
 
-  // Headers that state a transfer's length, range or condition. A value of a
+  // Headers that state a transfer's length, coding, range or condition. A value of a
   // test's own there would spoil it, so a point that requires one goes without.
   private val transferHeaders =
-    listOf("accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range")
+    listOf("accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range", "transfer-encoding")
 
   // The match and data a call on the point needs: its path parameters and the
   // fields its selector requires.

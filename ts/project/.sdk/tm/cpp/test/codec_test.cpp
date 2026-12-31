@@ -197,10 +197,10 @@ void report(bool ok, const std::string& label, const std::string& why = "") {
   }
 }
 
-// Headers that state a transfer's length, range or condition. A value of a
+// Headers that state a transfer's length, coding, range or condition. A value of a
 // test's own there would spoil it, so a point that requires one goes without.
 const std::vector<std::string> TRANSFER_HEADERS = { "accept-encoding", "content-length", "if-match",
-  "if-none-match", "if-range", "range" };
+  "if-none-match", "if-range", "range", "transfer-encoding" };
 
 // What a call on the point must carry: its path parameters, and the fields
 // its selector requires.

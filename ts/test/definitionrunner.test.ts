@@ -154,8 +154,7 @@ describe('definition runner', () => {
     // A path may write a query of its own, filled as its other placeholders are.
     test(lang + ': the query a path writes itself is compared beside its route', async () => {
       const load = { ...point([], []), op: 'load', path: '/things/{thing_id}/pic?key={API_KEY}&size=full',
-        args: [{ name: 'id', wire: 'thing_id', value: 't1' }, { name: 'api_key', wire: 'API_KEY', value: 'k 1' }],
-        query: ['key', 'size'] }
+        args: [{ name: 'id', wire: 'thing_id', value: 't1' }, { name: 'api_key', wire: 'API_KEY', value: 'k 1' }] }
       const sent = (url: string) => run(loadSdk(url, {}), load)
       await doesNotReject(sent('/things/t1/pic?key=k%201&size=full'))
       await doesNotReject(sent('/things/t1/pic?size=full&key=k+1'))
@@ -163,6 +162,10 @@ describe('definition runner', () => {
       await rejects(sent('/things/t1/pic?key=k%201'), /the query of the path: size/)
       await rejects(sent('/things/t2/pic?key=k%201&size=full'), /route/)
       await rejects(sent('/things/t1/pic?key=k%201&size=full&v=1'), /query parameter not in the definition: v/)
+
+      const named = { ...load, path: '/things?{by}=1', args: [{ name: 'by', wire: 'by', value: 'size' }] }
+      await doesNotReject(run(loadSdk('/things?size=1', {}), named))
+      await rejects(run(loadSdk('/things?by=1', {}), named), /the query of the path: size/)
     })
 
     test(lang + ': an id that is a list is compared by its items', async () => {

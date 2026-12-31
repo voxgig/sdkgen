@@ -104,9 +104,9 @@ fn keys(v: Value) []const []const u8 {
     return out.items;
 }
 
-// Headers that state a transfer's length, range or condition. A value of a
+// Headers that state a transfer's length, coding, range or condition. A value of a
 // test's own there would spoil it, so a point that requires one goes without.
-const TRANSFER_HEADERS = [_][]const u8{ "accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range" };
+const TRANSFER_HEADERS = [_][]const u8{ "accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range", "transfer-encoding" };
 
 fn ofTransfer(arg: Value) bool {
     const wire = h.get_str(arg, "orig") orelse h.get_str(arg, "name") orelse return false;

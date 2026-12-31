@@ -507,9 +507,9 @@ std::shared_ptr<ProjectNameSDK> client(const Value& opts = Value::undef(),
   return keep.back();
 }
 
-// Headers that state a transfer's length, range or condition.
+// Headers that state a transfer's length, coding, range or condition.
 const std::set<std::string> TRANSFER_HEADERS = { "accept-encoding", "content-length", "if-match",
-  "if-none-match", "if-range", "range" };
+  "if-none-match", "if-range", "range", "transfer-encoding" };
 
 // Headers that the client, a transfer, or a feature that is on, sends by itself.
 const std::set<std::string>& setHeaders() {

@@ -139,10 +139,10 @@
 (defn- named [list]
   (filterv string? (map #(if (string? %) % (vs/getprop % "name")) (if (vs/islist list) (vec list) []))))
 
-;; Headers that state a transfer's length, range or condition. A value of a
+;; Headers that state a transfer's length, coding, range or condition. A value of a
 ;; test's own there would spoil it, so a point that requires one goes without.
 (def ^:private TRANSFER-HEADERS
-  #{"accept-encoding" "content-length" "if-match" "if-none-match" "if-range" "range"})
+  #{"accept-encoding" "content-length" "if-match" "if-none-match" "if-range" "range" "transfer-encoding"})
 
 ;; A value for each path parameter a point names and each field its selector
 ;; requires; every call on a point is given these.

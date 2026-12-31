@@ -149,9 +149,9 @@ let named (list : value) : string list =
   | List r -> List.filter_map (function Str n -> Some n | p -> (match getp p "name" with Str n -> Some n | _ -> None)) !r
   | _ -> []
 
-(* Headers that state a transfer's length, range or condition. A value of a
+(* Headers that state a transfer's length, coding, range or condition. A value of a
    test's own there would spoil it, so a point that requires one goes without. *)
-let transfer_headers = ["accept-encoding"; "content-length"; "if-match"; "if-none-match"; "if-range"; "range"]
+let transfer_headers = ["accept-encoding"; "content-length"; "if-match"; "if-none-match"; "if-range"; "range"; "transfer-encoding"]
 
 (* A value for each path parameter a point names and each field its selector
    requires; every call on a point is given these. *)

@@ -3973,8 +3973,8 @@ fn tH38() !void {
 // it keeps what each request carried of them.
 const KINDS = [_][]const u8{ "query", "header", "cookie" };
 
-// Headers that state a transfer's length, range or condition.
-const TRANSFER_HEADERS = [_][]const u8{ "accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range" };
+// Headers that state a transfer's length, coding, range or condition.
+const TRANSFER_HEADERS = [_][]const u8{ "accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range", "transfer-encoding" };
 
 // Others that a transfer, or a feature that is on, sends by itself.
 const SET_HEADERS = [_][]const u8{

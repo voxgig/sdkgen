@@ -60,8 +60,8 @@ my %PLUGINS = map { ($_ => 1) } @{ ProjectNameSDK->new(ProjectNameTestRunner::at
   'base' => 'http://127.0.0.1:1', 'auth' => { 'active' => 0 },
   feature => { binary => { active => $JTRUE } } }))->{_binary}->plugins };
 sub has { $PLUGINS{ $_[0] } ? 1 : 0 }
-# Headers that state a transfer's length, range or condition.
-my %TRANSFER_HEADERS = map { ($_ => 1) } qw(accept-encoding content-length if-match if-none-match if-range range);
+# Headers that state a transfer's length, coding, range or condition.
+my %TRANSFER_HEADERS = map { ($_ => 1) } qw(accept-encoding content-length if-match if-none-match if-range range transfer-encoding);
 # Headers that the client, a transfer, or a feature that is on, sends by itself.
 my %SET_HEADERS = (%TRANSFER_HEADERS, map { (lc($_) => 1) } qw(accept content-digest content-type cookie
   idempotency-key repr-digest traceparent user-agent x-client-id x-request-id x-span-id x-trace-id),

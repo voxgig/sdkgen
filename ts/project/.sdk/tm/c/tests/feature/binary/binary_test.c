@@ -300,10 +300,10 @@ static voxgig_value* params(voxgig_value* point) {
   return out;
 }
 
-// Headers that state a transfer's length, range or condition.
+// Headers that state a transfer's length, coding, range or condition.
 static bool is_transfer(const char* header) {
   static const char* const TRANSFER[] = { "accept-encoding", "content-length", "if-match",
-    "if-none-match", "if-range", "range", NULL };
+    "if-none-match", "if-range", "range", "transfer-encoding", NULL };
   bool set = false;
   for (size_t i = 0; NULL != TRANSFER[i]; i++) set = set || 0 == ascii_casecmp(TRANSFER[i], header);
   return set;

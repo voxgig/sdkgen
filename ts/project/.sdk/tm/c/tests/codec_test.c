@@ -372,11 +372,11 @@ static const char* str_of(voxgig_value* m, const char* k) {
 }
 
 // The wire name of a header the point declares by this name, where it states a
-// transfer's length, range or condition. A value of a test's own there would
+// transfer's length, coding, range or condition. A value of a test's own there would
 // spoil it, so a point that requires one goes without.
 static const char* transfer_wire(voxgig_value* point, const char* name) {
   static const char* const HEADERS[] = { "accept-encoding", "content-length", "if-match",
-    "if-none-match", "if-range", "range", NULL };
+    "if-none-match", "if-range", "range", "transfer-encoding", NULL };
   voxgig_value* args = getp(getp(point, "args"), "header");
   voxgig_list* al = voxgig_is_list(args) ? voxgig_as_list(args) : NULL;
   for (size_t i = 0; NULL != al && i < al->len; i++) {

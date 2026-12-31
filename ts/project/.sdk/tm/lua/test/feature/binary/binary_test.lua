@@ -307,9 +307,9 @@ local function params(point)
 end
 
 
--- Headers that state a transfer's length, range or condition.
+-- Headers that state a transfer's length, coding, range or condition.
 local TRANSFER_HEADERS = { ["accept-encoding"] = true, ["content-length"] = true, ["if-match"] = true,
-  ["if-none-match"] = true, ["if-range"] = true, range = true }
+  ["if-none-match"] = true, ["if-range"] = true, range = true, ["transfer-encoding"] = true }
 
 -- Headers that the client, a transfer, or a feature that is on, sends by itself.
 local SET_HEADERS = {}

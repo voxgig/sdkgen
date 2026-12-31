@@ -54,9 +54,9 @@ def _session(accessor):
     return getattr(getattr(PROBE, accessor)(), "BINARY_SESSION", None) is not None
 
 
-# Headers that state a transfer's length, range or condition. A value of a
+# Headers that state a transfer's length, coding, range or condition. A value of a
 # test's own there would spoil it, so a point that requires one goes without.
-TRANSFER_HEADERS = ("accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range")
+TRANSFER_HEADERS = ("accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range", "transfer-encoding")
 
 LEFT = []
 

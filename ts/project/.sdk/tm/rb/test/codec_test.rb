@@ -77,9 +77,9 @@ class ProjectNameCodecTest < Minitest::Test
     out
   end
 
-  # Headers that state a transfer's length, range or condition. A value of a
+  # Headers that state a transfer's length, coding, range or condition. A value of a
   # test's own there would spoil it, so a point that requires one goes without.
-  TRANSFER_HEADERS = %w[accept-encoding content-length if-match if-none-match if-range range].freeze
+  TRANSFER_HEADERS = %w[accept-encoding content-length if-match if-none-match if-range range transfer-encoding].freeze
 
   # A value for each path parameter a point names, and each field its
   # selector requires.

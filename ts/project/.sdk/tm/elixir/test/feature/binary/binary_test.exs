@@ -37,8 +37,8 @@ defmodule ProjectName.BinaryTestSlots do
 
   @kinds ["query", "header", "cookie"]
 
-  # Headers that state a transfer's length, range or condition.
-  @transfer_headers ["accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range"]
+  # Headers that state a transfer's length, coding, range or condition.
+  @transfer_headers ["accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range", "transfer-encoding"]
 
   # Headers that a transfer, or a feature that is on, sends by itself; the
   # client sends its config's own.

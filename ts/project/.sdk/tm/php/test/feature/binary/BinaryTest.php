@@ -1177,9 +1177,9 @@ class BinaryTest extends TestCase
     // arguments of its endpoint from the entity's match. The transport is
     // scripted: it keeps what each request carried of them.
 
-    // Headers that state a transfer's length, range or condition.
+    // Headers that state a transfer's length, coding, range or condition.
     private const TRANSFER_HEADERS = ['accept-encoding', 'content-length', 'if-match', 'if-none-match',
-        'if-range', 'range'];
+        'if-range', 'range', 'transfer-encoding'];
     // Headers that a transfer, or a feature that is on, sends by itself.
     private const SET_HEADERS = [...self::TRANSFER_HEADERS, 'accept', 'content-digest', 'content-type', 'cookie',
         'idempotency-key', 'repr-digest', 'traceparent', 'user-agent', 'x-client-id', 'x-request-id',

@@ -16,9 +16,9 @@ import org.junit.jupiter.api.Assertions.assertNotNull
 import KOTLINPACKAGE.core.ProjectNameSDK
 import KOTLINPACKAGE.core.Response
 
-// Headers that state a transfer's length, range or condition.
+// Headers that state a transfer's length, coding, range or condition.
 private val TRANSFER_HEADERS = listOf("accept-encoding", "content-length", "if-match", "if-none-match",
-  "if-range", "range")
+  "if-range", "range", "transfer-encoding")
 
 // Headers that a transfer, or a feature that is on, sends by itself.
 private val SENT_HEADERS = TRANSFER_HEADERS + listOf("accept", "content-digest", "content-type", "cookie",

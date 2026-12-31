@@ -47,9 +47,9 @@ sub is_session {
   return $PROBE->$accessor()->can('resume') ? 1 : 0;
 }
 
-# Headers that state a transfer's length, range or condition. A value of a
+# Headers that state a transfer's length, coding, range or condition. A value of a
 # test's own there would spoil it, so a point that requires one goes without.
-my %TRANSFER_HEADERS = map { ($_ => 1) } qw(accept-encoding content-length if-match if-none-match if-range range);
+my %TRANSFER_HEADERS = map { ($_ => 1) } qw(accept-encoding content-length if-match if-none-match if-range range transfer-encoding);
 
 # What a call on a point must give: each path parameter, and each field its
 # selector requires.

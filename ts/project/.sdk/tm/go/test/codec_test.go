@@ -128,10 +128,10 @@ func codecBinary(t *testing.T, ent sdk.ProjectNameEntityBase, slot string) codec
 
 var codecParamRe = regexp.MustCompile(`^\{(.+)\}$`)
 
-// Headers that state a transfer's length, range or condition. A value of a
+// Headers that state a transfer's length, coding, range or condition. A value of a
 // test's own there would spoil it, so a point that requires one goes without.
 var codecTransferHeaders = []string{"accept-encoding", "content-length", "if-match", "if-none-match",
-	"if-range", "range"}
+	"if-range", "range", "transfer-encoding"}
 
 // A value for each path parameter a point names, and each field its
 // selector requires.

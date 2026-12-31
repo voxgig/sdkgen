@@ -150,8 +150,8 @@ def _slots():
     return {way: [slot for slot in found if _reached(slot)] for way, found in out.items()}
 
 
-# Headers that state a transfer's length, range or condition.
-TRANSFER_HEADERS = ("accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range")
+# Headers that state a transfer's length, coding, range or condition.
+TRANSFER_HEADERS = ("accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range", "transfer-encoding")
 
 
 # Whether a call reaches a slot's endpoint without a transfer header, for which the

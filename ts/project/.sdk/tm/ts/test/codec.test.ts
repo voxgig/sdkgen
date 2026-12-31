@@ -45,10 +45,10 @@ function accessors(client: any): Record<string, string> {
 }
 
 
-// Headers that state a transfer's length, range or condition. A value of a
+// Headers that state a transfer's length, coding, range or condition. A value of a
 // test's own there would spoil it, so a point that requires one goes without.
 const TRANSFER_HEADERS = ['accept-encoding', 'content-length', 'if-match', 'if-none-match', 'if-range',
-  'range']
+  'range', 'transfer-encoding']
 
 
 // The transfer header a call must give to reach an endpoint. The suite has no value for

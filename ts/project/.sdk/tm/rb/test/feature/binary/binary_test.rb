@@ -63,8 +63,8 @@ class ProjectNameBinaryTest < Minitest::Test
 
   PROBE = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://127.0.0.1:1", "auth" => { "active" => false } }))
   CONFIG = ProjectNameConfig.shared_config
-  # Headers that state a transfer's length, range or condition.
-  TRANSFER_HEADERS = %w[accept-encoding content-length if-match if-none-match if-range range].freeze
+  # Headers that state a transfer's length, coding, range or condition.
+  TRANSFER_HEADERS = %w[accept-encoding content-length if-match if-none-match if-range range transfer-encoding].freeze
   # Headers that the client, a transfer, or a feature that is on, sends by itself.
   SET_HEADERS = (TRANSFER_HEADERS + %w[accept content-digest content-type cookie idempotency-key repr-digest
     traceparent user-agent x-client-id x-request-id x-span-id x-trace-id] +

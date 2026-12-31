@@ -1454,9 +1454,9 @@ fn binary_slots_move_through_the_store() {
 // scripted: it keeps what each request carried of them.
 const KINDS: [&str; 3] = ["query", "header", "cookie"];
 
-// Headers that state a transfer's length, range or condition.
+// Headers that state a transfer's length, coding, range or condition.
 fn is_transfer(header: &str) -> bool {
-    ["accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range"]
+    ["accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range", "transfer-encoding"]
         .contains(&header.to_lowercase().as_str())
 }
 

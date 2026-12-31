@@ -73,8 +73,7 @@ function definitionPlan(ctx$) {
                 const ownNames = credentialArgs(point.g);
                 const given = ownNames.some((name) => needs.includes(name));
                 const left = given ? [] : ownNames;
-                // A header argument is sent too, and must arrive as a header under
-                // the definition's name, never in the query.
+                // A header argument is sent too, under the definition's name, never in the query.
                 const headers = (point.g?.header || [])
                     .filter((arg) => false !== arg.a && !left.includes(arg.n) &&
                     'content-type' !== String(arg.or || arg.n).toLowerCase())
@@ -150,7 +149,7 @@ function definitionPlan(ctx$) {
                     ...(null == rawBody ? {} : { rawBody }),
                     ...((0, media_1.declaresNoBody)(point) && !declaresBody(facts) ? { noBody: true } : {}),
                     ...(null == slot ? {} : { slot }),
-                    query: params.filter((p) => 'query' === p?.in).map((p) => p.name).concat(pathQueryNames(point.o)),
+                    query: params.filter((p) => 'query' === p?.in).map((p) => p.name),
                     queryArgs,
                     ...(0 === bodyArgs.length ? {} : { bodyArgs }),
                     auth: unchecked || given ? null : credentialSets(facts, schemes, own),
@@ -195,10 +194,6 @@ function pathPlaceholders(point) {
 function scalar(value) {
     return 'string' === typeof value ? value.trim().replace(/\s*[\r\n]\s*/g, ' ') :
         'number' === typeof value ? value : undefined;
-}
-function pathQueryNames(path) {
-    const [, own] = String(path).split('?');
-    return [...new URLSearchParams(own ?? '').keys()];
 }
 function successResponse(responses) {
     if (null == responses || 'object' !== typeof responses)

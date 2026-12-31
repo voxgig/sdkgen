@@ -228,10 +228,10 @@ final class CodecTest: XCTestCase {
     return Data(("file:" + name).utf8) + Data([0x00, 0xFF, 0x0D, 0x0A, 0x2D, 0x2D])
   }
 
-  // Headers that state a transfer's length, range or condition. A value of a
+  // Headers that state a transfer's length, coding, range or condition. A value of a
   // test's own there would spoil it, so a point that requires one goes without.
   static let transferHeaders: Set<String> =
-    ["accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range"]
+    ["accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range", "transfer-encoding"]
 
   // What a call on a point needs: a value for each path parameter and each
   // field its selector requires (the match); with its action, the data.

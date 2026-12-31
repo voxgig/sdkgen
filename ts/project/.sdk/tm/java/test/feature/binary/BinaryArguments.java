@@ -39,9 +39,9 @@ final class BinaryArguments {
   // Cases run and failed.
   static final int[] TALLY = {0, 0};
 
-  // Headers that state a transfer's length, range or condition.
+  // Headers that state a transfer's length, coding, range or condition.
   private static final List<String> TRANSFER_HEADERS = List.of("accept-encoding",
-      "content-length", "if-match", "if-none-match", "if-range", "range");
+      "content-length", "if-match", "if-none-match", "if-range", "range", "transfer-encoding");
 
   // Headers that the client, a transfer, or a feature that is on, sends by itself.
   private static final List<String> SET_HEADERS = Stream.of(TRANSFER_HEADERS,

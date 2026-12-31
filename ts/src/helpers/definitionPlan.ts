@@ -120,8 +120,7 @@ function definitionPlan(ctx$: any): DefinitionPoint[] {
         const given = ownNames.some((name) => needs.includes(name))
         const left = given ? [] : ownNames
 
-        // A header argument is sent too, and must arrive as a header under
-        // the definition's name, never in the query.
+        // A header argument is sent too, under the definition's name, never in the query.
         const headers = (point.g?.header || [])
           .filter((arg: any) => false !== arg.a && !left.includes(arg.n) &&
             'content-type' !== String(arg.or || arg.n).toLowerCase())
@@ -202,7 +201,7 @@ function definitionPlan(ctx$: any): DefinitionPoint[] {
           ...(null == rawBody ? {} : { rawBody }),
           ...(declaresNoBody(point) && !declaresBody(facts) ? { noBody: true as const } : {}),
           ...(null == slot ? {} : { slot }),
-          query: params.filter((p: any) => 'query' === p?.in).map((p: any) => p.name).concat(pathQueryNames(point.o)),
+          query: params.filter((p: any) => 'query' === p?.in).map((p: any) => p.name),
           queryArgs,
           ...(0 === bodyArgs.length ? {} : { bodyArgs }),
           auth: unchecked || given ? null : credentialSets(facts, schemes, own),
@@ -251,12 +250,6 @@ function pathPlaceholders(point: any): Record<string, string> {
 function scalar(value: any): any {
   return 'string' === typeof value ? value.trim().replace(/\s*[\r\n]\s*/g, ' ') :
     'number' === typeof value ? value : undefined
-}
-
-
-function pathQueryNames(path: any): string[] {
-  const [, own] = String(path).split('?')
-  return [...new URLSearchParams(own ?? '').keys()]
 }
 
 

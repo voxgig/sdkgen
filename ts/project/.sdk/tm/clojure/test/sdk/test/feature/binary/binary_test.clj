@@ -1988,9 +1988,9 @@
 
 (def ^:private KINDS ["query" "header" "cookie"])
 
-;; Headers that state a transfer's length, range or condition.
+;; Headers that state a transfer's length, coding, range or condition.
 (def ^:private TRANSFER-HEADERS
-  #{"accept-encoding" "content-length" "if-match" "if-none-match" "if-range" "range"})
+  #{"accept-encoding" "content-length" "if-match" "if-none-match" "if-range" "range" "transfer-encoding"})
 
 ;; Headers that the client, a transfer, or a feature that is on, sends by itself.
 (def ^:private SET-HEADERS

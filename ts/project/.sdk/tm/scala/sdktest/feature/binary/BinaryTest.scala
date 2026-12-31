@@ -2978,9 +2978,9 @@ object SdkBinaryTestMain {
 
   private val KINDS = Seq("query", "header", "cookie")
 
-  // Headers that state a transfer's length, range or condition.
+  // Headers that state a transfer's length, coding, range or condition.
   private lazy val TRANSFERHEADERS =
-    Set("accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range")
+    Set("accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range", "transfer-encoding")
 
   // Headers that the client, a transfer, or a feature that is on, sends by itself.
   private lazy val SETHEADERS = TRANSFERHEADERS ++ Set("accept", "content-digest", "content-type", "cookie",

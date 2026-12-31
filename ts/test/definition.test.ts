@@ -307,30 +307,22 @@ describe('definitionPlan', () => {
     deepStrictEqual(list.cookies, [{ name: 'session_id', wire: 'SESSIONID', value: 's-1' }])
   })
 
-  test('the names of the query a path writes itself are declared', () => {
+  test('an argument in the query that a path writes itself keeps its wire name', () => {
     const path = '/uploads/{upload_id}/pic?key={API_KEY}&size=full'
     const def = { ...DEF, paths: { [path]: { get: {
-      parameters: [
-        { in: 'path', name: 'upload_id', required: true, schema: { type: 'string' } },
-        { in: 'path', name: 'API_KEY', required: true, schema: { type: 'string' } },
-        { in: 'query', name: 'v', schema: { type: 'string' } },
-      ],
+      parameters: ['upload_id', 'API_KEY'].map((name) => ({ in: 'path', name, required: true, schema: { type: 'string' } })),
       responses: { '200': { content: { 'application/json': { example: { id: 'up_1' } } } } },
     } } } }
     const model = { main: { kit: { entity: { upload: {
       name: 'upload', id: { field: 'id', name: 'id' }, op: { load: { points: [{
         m: 'GET', o: path, q: { exist: ['id', 'api_key'] },
-        g: {
-          params: [{ n: 'id', or: 'upload_id' }, { n: 'api_key', or: 'API_KEY' }],
-          query: [{ n: 'v', or: 'v' }],
-        },
+        g: { params: [{ n: 'id', or: 'upload_id' }, { n: 'api_key', or: 'API_KEY' }] },
       }] } },
     } } } } }
     const [load] = definitionPlan({ model, meta: { apidef: {
       operation: (m: string, o: string) => operationFacts(def, { m, o }),
     } } })
     deepStrictEqual(load.args.map((arg: any) => arg.wire), ['upload_id', 'API_KEY'])
-    deepStrictEqual(load.query, ['v', 'key', 'size'])
   })
 
   // A query parameter may share its call name with a cookie: the SDK sends
