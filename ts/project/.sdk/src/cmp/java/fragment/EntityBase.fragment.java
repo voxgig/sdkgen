@@ -115,6 +115,11 @@ public abstract class EntityBase implements SdkEntity {
   }
 
   @Override
+  public Object heldData() {
+    return this.data;
+  }
+
+  @Override
   public Object match(Object... args) {
     if (args.length > 0 && args[0] != null) {
       Map<String, Object> m = Helpers.toMapAny(Struct.clone(args[0]));

@@ -2,7 +2,7 @@ package SCALAPACKAGE.core
 
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 import java.util.concurrent.{ConcurrentHashMap, ThreadLocalRandom}
-import SCALAPACKAGE.utility.Plain
+import SCALAPACKAGE.utility.{Links, Plain}
 import SCALAPACKAGE.utility.struct.Struct
 
 // Per-operation context threaded through the pipeline and feature hooks.
@@ -25,6 +25,8 @@ class Context(ctxmap: JMap[String, Object], basectx: Context) extends Cloneable 
   var optable: Array[Object] = null
   // The clean registry, beside the options rather than in them.
   var cleancfg: Object = null
+  // The links a call held when it was copied for work that may outlive it.
+  var links: Links = null
   var opmap: JMap[String, Operation] = null
   var response: Response = null
   var result: Result = null

@@ -82,6 +82,8 @@ public abstract class ProjectNameEntityBase : IEntity
 
     public string GetName() => name;
 
+    object? IEntity.HeldData() => data;
+
     internal ProjectNameSDK GetClient() => client;
 
     internal Context SessionContext() => entctx;

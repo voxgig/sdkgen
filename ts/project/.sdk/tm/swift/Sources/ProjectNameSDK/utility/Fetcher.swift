@@ -585,7 +585,7 @@ func fetcherUtil(_ ctx: Context, _ fullurl: String, _ fetchdef: VMap) throws -> 
 
 // The one way to send a request to another origin: bare, with the headers
 // given and nothing of the client's. A credential among them is the link's
-// own, sent as stated and masked from then on.
+// own, sent as stated and masked for its call.
 func bareRequest(_ ctx: Context, _ url: String, _ spec: VMap? = nil) throws -> Value {
   let headers = VMap()
   for (name, value) in gp(spec, "headers").asMap?.entries ?? [:] {
@@ -620,7 +620,7 @@ private let schemeToken = try! NSRegularExpression(pattern: "^[A-Za-z][A-Za-z0-9
 
 // The whole value, and the token after a scheme word.
 private func stated(_ ctx: Context, _ value: String) {
-  guard let add = ctx.utility?.cleanAdd else {
+  guard let add = ctx.utility?.cleanAddCall else {
     return
   }
   add(ctx, .string(value))

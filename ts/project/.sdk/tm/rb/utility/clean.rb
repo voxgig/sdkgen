@@ -38,6 +38,10 @@ module ProjectNameUtilities
     # URLs than this.
     MOST_URLS = 8
 
+    # How many JSON strings deep a text is searched: each doubles the backslashes
+    # of what it holds.
+    MAXNEST = 8
+
     # An escape in a JSON string, both halves of a surrogate pair in one; and
     # what no such string holds between its quotes.
     ESCAPE = /\\(?:u(?:[dD][89abAB]\h\h\\u[dD][c-fC-F]\h\h|\h{4})|["\\\/bfnrt])?|[\x00-\x1f"]/.freeze
@@ -171,8 +175,13 @@ module ProjectNameUtilities
         end
       end
 
-      # An event stream, or an answer that did not parse, has its fields there alone.
+      # An answer already read has its text on the response before a result is made.
       text = result&.text
+      if text.nil? && (response = ctx.response).respond_to?(:body)
+        type = ProjectNameUtilities.header_value(response.headers, "content-type")
+        text = response.body unless ProjectNameUtilities.binary_response?(ctx.point, type)
+      end
+      # An event stream, or an answer that did not parse, has its fields there alone.
       if text.is_a?(String) && (body.nil? || (body.is_a?(Hash) && !body[RAW_BODY].nil?))
         field_texts(text.b, fields.map { |names| names.last.b }).each(&add)
       end
@@ -328,12 +337,13 @@ module ProjectNameUtilities
     # characters, and no text is refused for how it is encoded.
     # @param cfg [Hash]
     # @param text [String]
+    # @param nest [Integer]
     # @return [String]
-    def self.clean_string(cfg, text)
+    def self.clean_string(cfg, text, nest = 0)
       bytes = text.b
       links = cfg["links"]
       return mask_bytes(cfg, bytes).force_encoding(text.encoding) if links && links["alone"].key?(bytes)
-      spans = bytes.include?('"') ? field_spans(cfg, bytes) : []
+      spans = bytes.include?('"') ? field_spans(cfg, bytes, nest) : []
       spans.concat(link_spans(cfg, links, bytes)) if links
       out = mask_spans(cfg, bytes, spans)
       cfg["values"].each do |value|
@@ -397,8 +407,9 @@ module ProjectNameUtilities
     # reading, which masks a value within another once.
     # @param cfg [Hash]
     # @param text [String]
+    # @param nest [Integer]
     # @return [Array<Array>]
-    def self.field_spans(cfg, text)
+    def self.field_spans(cfg, text, nest)
       spans = []
       named = Hash.new do |names, token|
         name = unquote(token)
@@ -421,8 +432,10 @@ module ProjectNameUtilities
           end
         end
         held = token.match?(ESCAPED) ? unquote_cut(token) : nil
-        clear = held.nil? ? nil : clean_string(cfg, held)
-        spans << [at, ends, quote(clear)] unless held == clear
+        unless held.nil?
+          clear = nest < MAXNEST ? clean_string(cfg, held, nest + 1) : cfg["mask"].b
+          spans << [at, ends, quote(clear)] unless held == clear
+        end
         link = alone.empty? ? "" : between(token)
         spans << [at + 1, at + 1 + link.bytesize, mask_bytes(cfg, link)] if alone.key?(link)
         reading = 1 - reading

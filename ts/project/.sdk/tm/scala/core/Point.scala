@@ -24,6 +24,7 @@ class Point(pointmap: JMap[String, Object]) {
   // unless the caller gave a base: origins of the API for this point alone.
   // Each is a map of url, template and variables.
   var servers: JList[Object] = null
+  var links: JList[Object] = null
 
   locally {
     Struct.getprop(pointmap, "args") match { case m: JMap[_, _] => args = m.asInstanceOf[JMap[String, Object]]; case _ => }
@@ -49,5 +50,6 @@ class Point(pointmap: JMap[String, Object]) {
     Struct.getprop(pointmap, "transform") match { case m: JMap[_, _] => transform = m.asInstanceOf[JMap[String, Object]]; case _ => }
     Struct.getprop(pointmap, "fields") match { case l: JList[_] => fields = l.asInstanceOf[JList[Object]]; case _ => }
     Struct.getprop(pointmap, "servers") match { case l: JList[_] => servers = l.asInstanceOf[JList[Object]]; case _ => }
+    Struct.getprop(pointmap, "links") match { case l: JList[_] => links = l.asInstanceOf[JList[Object]]; case _ => }
   }
 }

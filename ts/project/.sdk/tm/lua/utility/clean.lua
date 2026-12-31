@@ -29,6 +29,10 @@ local URL_START = {
 -- URLs than this.
 local MOST_URLS = 8
 
+-- How many JSON strings deep a text is searched: each doubles the backslashes
+-- of what it holds.
+local MAXNEST = 8
+
 local BACKSLASH, COLON, QUOTE = string.byte('\\:"', 1, 3)
 
 -- What a JSON string escapes, and by its letter what an escape says.
@@ -553,15 +557,21 @@ local function call_links(ctx, min)
     end
   end
 
+  -- An answer already read has its text on the response before a result is made.
+  local body, text = result.body, result.text
+  local response = type(ctx.response) == "table" and ctx.response or {}
+  local ctype = media.header_value(response.headers, "content-type")
+  if text == nil and not media.is_binary_response(ctx.point, ctype) then
+    text = response.body
+  end
   -- An event stream, or an answer that did not parse, has its fields there alone.
-  local body = result.body
-  if type(result.text) == "string"
+  if type(text) == "string"
     and (body == nil or (type(body) == "table" and body[media.RAW_BODY] ~= nil)) then
     local last = {}
     for _, names in ipairs(fields) do
       last[names[#names]] = true
     end
-    for _, link in ipairs(field_texts(result.text, last)) do
+    for _, link in ipairs(field_texts(text, last)) do
       add(link)
     end
   end
@@ -619,7 +629,7 @@ local clean_string
 -- holds JSON or a link in turn. A text need not begin where a string does, so
 -- each quote may open one: every second quote belongs to the same reading,
 -- which masks a value within another once.
-local function field_spans(cfg, text)
+local function field_spans(cfg, text, nest)
   local spans, named = {}, {}
   local alone = cfg.links ~= nil and cfg.links.alone or nil
   local masked, reading = { 1, 1 }, 1
@@ -643,7 +653,7 @@ local function field_spans(cfg, text)
       end
     end
     local held = string.find(token, ESCAPED) and unquote_cut(token) or nil
-    local clear = held and clean_string(cfg, held)
+    local clear = held and (nest < MAXNEST and clean_string(cfg, held, nest + 1) or cfg.mask)
     if held ~= clear then
       spans[#spans + 1] = { from = at, to = ends, clear = quote(clear) }
     end
@@ -702,11 +712,11 @@ local function mask_spans(cfg, text, spans)
 end
 
 
-function clean_string(cfg, text)
+function clean_string(cfg, text, nest)
   if cfg.links ~= nil and cfg.links.alone[text] then
     return mask_value(cfg, text)
   end
-  local spans = string.find(text, '"', 1, true) and field_spans(cfg, text) or {}
+  local spans = string.find(text, '"', 1, true) and field_spans(cfg, text, nest or 0) or {}
   if cfg.links ~= nil then
     link_spans(cfg, text, spans)
   end

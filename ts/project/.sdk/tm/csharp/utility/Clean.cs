@@ -7,7 +7,7 @@ using System.Collections;
 using System.Globalization;
 using System.Reflection;
 using System.Text;
-using System.Text.Json;
+using System.Text.RegularExpressions;
 
 using Voxgig.Struct;
 
@@ -26,12 +26,48 @@ public sealed class CleanConfig
     public string Mask = "[redacted]";
     public int Hint;
     public int Min = 4;
+    // The links of the call this is for, which no client's registry holds.
+    internal CleanLinks Links = CleanLinks.None;
     internal readonly object Registering = new();
+}
+
+// The links that a call holds, in every form each travels in: the URLs sorted,
+// each with the place of the longest other that it begins with, and the ones
+// that name no host, which are told by standing alone.
+internal sealed class CleanLinks
+{
+    public static readonly CleanLinks None = new(new(), new());
+
+    public readonly List<string> Urls;
+    public readonly int[] Inner;
+    public readonly HashSet<string> Alone;
+
+    public CleanLinks(List<string> urls, HashSet<string> alone)
+    {
+        Urls = urls;
+        Urls.Sort(string.CompareOrdinal);
+        Inner = new int[Urls.Count];
+        Alone = alone;
+        for (var i = 0; i < Inner.Length; i++)
+        {
+            var at = i - 1;
+            while (-1 < at && !Urls[i].StartsWith(Urls[at], StringComparison.Ordinal))
+            {
+                at = Inner[at];
+            }
+            Inner[i] = at;
+        }
+    }
 }
 
 public static partial class SdkUtility
 {
     private const int CleanMaxDepth = 32;
+
+    // How deep JSON inside JSON strings is read: each level that is written back
+    // doubles the backslashes inside it.
+    private const int CleanMaxNest = 8;
+
     private const string CleanCircular = "[circular]";
 
     // The key of what stands in for a body of bytes; its value is the kind.
@@ -49,10 +85,28 @@ public static partial class SdkUtility
         public bool Sized;
     }
 
-    private static readonly JsonSerializerOptions CleanJsonOpts = new()
-    {
-        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-    };
+    // An escape that can hide what a JSON string says from a search of the text.
+    private static readonly Regex CleanEscaped = new(@"\\[""/u\\]", RegexOptions.CultureInvariant);
+
+    // An escape that the end of a text cuts short.
+    private static readonly Regex CleanCut = new(@"\\(u[0-9a-fA-F]{0,3})?\z", RegexOptions.CultureInvariant);
+
+    // Where a URL begins in a text, its scheme in any case: as it stands,
+    // percent-encoded or in base64.
+    private static readonly Regex CleanUrlStart = new(
+        @"\G(?:https?(?:://|%3A%2F%2F)|[as][hf]r[0u][cu](?:[hf]m6ly|dovl))",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    // The search of a text for held links stays linear while no link holds more
+    // URLs than this.
+    private const int CleanMostUrls = 8;
+
+    // The letters that escape a character in a JSON string, and what each says.
+    private const string CleanEscapes = "\"\\/bfnrt";
+    private const string CleanControls = "\"\\/\b\f\n\r\t";
+
+    // What stands in a text from one place to another, and what to write there.
+    private readonly record struct CleanSpan(int From, int To, string Clear);
 
     private static string CleanNormKey(string key)
     {
@@ -117,6 +171,162 @@ public static partial class SdkUtility
         return MakeCleanConfig(CleanDefaults());
     }
 
+    // The client's registry, and what this call alone masks beside it.
+    private static CleanConfig CleanCallConfig(Context? ctx)
+    {
+        var cfg = CleanConfigOf(ctx);
+        var own = CleanOwn(ctx);
+        var links = CleanCallLinks(ctx, cfg.Min);
+        if (0 == own.Count && links == CleanLinks.None)
+        {
+            return cfg;
+        }
+        return new CleanConfig
+        {
+            Active = cfg.Active,
+            Keys = cfg.Keys,
+            Values = CleanLongestFirst(Volatile.Read(ref cfg.Values).Concat(own)),
+            Mask = cfg.Mask,
+            Hint = cfg.Hint,
+            Min = cfg.Min,
+            Links = links,
+        };
+    }
+
+    private static List<string> CleanOwn(Context? ctx)
+    {
+        return ctx?.Out?.GetValueOrDefault("clean") as List<string> ?? new List<string>();
+    }
+
+    // The links a call holds, for a copy of it: an attempt that outlives its
+    // deadline must not walk records its caller may change.
+    internal static CleanLinks CleanCallLinks(Context? ctx)
+    {
+        return CleanCallLinks(ctx, CleanConfigOf(ctx).Min);
+    }
+
+    // The model says where a link may stand: its name need not tell a capability.
+    // None is registered, for a list holds many, and an entity keeps its own.
+    private static CleanLinks CleanCallLinks(Context? ctx, int min)
+    {
+        if (ctx?.Links != null)
+        {
+            return ctx.Links;
+        }
+        if (ctx?.Entity == null || StructUtils.GetProp(StructUtils.GetProp(
+            StructUtils.GetProp(ctx.Config, "entity"), ctx.Entity.GetName()), "links") is not IList paths)
+        {
+            return CleanLinks.None;
+        }
+
+        var met = new HashSet<string>();
+        var held = new HashSet<string>();
+        var alone = new HashSet<string>();
+        void Add(object? val)
+        {
+            if (val is string link && min <= link.Length &&
+                (link.Contains('/') || link.Contains('?')) && met.Add(link))
+            {
+                foreach (var form in CleanForms(link))
+                {
+                    var starts = CleanUrlStarts(form);
+                    (starts.Contains(0) && starts.Count <= CleanMostUrls ? held : alone).Add(form);
+                }
+            }
+        }
+
+        var fields = new List<string[]>();
+        foreach (var path in paths.OfType<string>())
+        {
+            if (path.StartsWith("header:", StringComparison.Ordinal))
+            {
+                Add(Response.HeaderValue(ctx.Response?.Headers, path.Substring(7)));
+            }
+            else
+            {
+                fields.Add(path.Split('.'));
+            }
+        }
+
+        // The list grows as it is walked, and takes each map and list once.
+        var nodes = new List<object>();
+        var walked = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        void Walk(object? val)
+        {
+            if (val is IDictionary or IList and not byte[] && walked.Add(val))
+            {
+                nodes.Add(val);
+            }
+        }
+        var result = ctx.Result;
+        Walk(ctx.Entity.HeldData());
+        Walk(ctx.Reqdata);
+        Walk(result?.Body);
+        foreach (var record in result?.Resdata as IList ?? new[] { result?.Resdata })
+        {
+            Walk(record is IEntity entity ? entity.HeldData() : record);
+        }
+        for (var i = 0; i < nodes.Count; i++)
+        {
+            if (nodes[i] is IDictionary map)
+            {
+                foreach (var path in fields)
+                {
+                    Add(path.Aggregate((object?)map, (at, name) => StructUtils.GetProp(at, name)));
+                }
+                foreach (var val in map.Values)
+                {
+                    Walk(val);
+                }
+            }
+            else
+            {
+                foreach (var val in (IList)nodes[i])
+                {
+                    Walk(val);
+                }
+            }
+        }
+
+        // An answer already read has its text on the response before a result is made.
+        var type = Response.HeaderValue(ctx.Response?.Headers, "content-type");
+        var read = Response.IsBinary(ctx.Point, type) ? null : ctx.Response?.Body;
+        // An event stream, or an answer that did not parse, has its fields there alone.
+        if ((result?.Text ?? read) is string text &&
+            (result?.Body == null || StructUtils.GetProp(result.Body, RawBody) != null))
+        {
+            CleanFieldTexts(text, fields.Select(path => path[^1]).ToHashSet()).ForEach(Add);
+        }
+
+        return 0 == held.Count && 0 == alone.Count ? CleanLinks.None : new CleanLinks(held.ToList(), alone);
+    }
+
+    // The longest URL held that a text goes on with from a place, or null. Each
+    // one that it does begins the last of them sorted before the text as well.
+    private static string? CleanLinkAt(CleanLinks links, string text, int from)
+    {
+        var rest = text.AsSpan(from);
+        var at = -1;
+        for (var end = links.Urls.Count; at + 1 < end;)
+        {
+            var mid = (at + 1 + end) >>> 1;
+            if (links.Urls[mid].AsSpan().SequenceCompareTo(rest) <= 0)
+            {
+                at = mid;
+            }
+            else
+            {
+                end = mid;
+            }
+        }
+        var same = at < 0 ? 0 : rest.CommonPrefixLength(links.Urls[at]);
+        while (-1 < at && same < links.Urls[at].Length)
+        {
+            at = links.Inner[at];
+        }
+        return at < 0 ? null : links.Urls[at];
+    }
+
     // The encoded forms a value travels in.
     private static List<string> CleanForms(string value)
     {
@@ -129,14 +339,16 @@ public static partial class SdkUtility
             }
         }
         try { Add(Convert.ToBase64String(Encoding.UTF8.GetBytes(value))); } catch (Exception) { }
-        try { Add(Uri.EscapeDataString(value)); } catch (Exception) { }
-        try
-        {
-            var quoted = JsonSerializer.Serialize(value, CleanJsonOpts);
-            Add(quoted.Substring(1, quoted.Length - 2));
-        }
-        catch (Exception) { }
+        try { Add(StructUtils.EscUrl(value)); } catch (Exception) { }
+        Add(CleanBetween(CleanQuote(value)));
         return out_;
+    }
+
+    // Longest first, so a prefix of one value cannot break another; a sort in
+    // place would not keep the order of values of one length.
+    private static List<string> CleanLongestFirst(IEnumerable<string> values)
+    {
+        return values.OrderByDescending(value => value.Length).ToList();
     }
 
     internal static void CleanAddUtil(Context ctx, object? value)
@@ -144,24 +356,38 @@ public static partial class SdkUtility
         CleanRegister(CleanConfigOf(ctx), value);
     }
 
-    private static void CleanRegister(CleanConfig cfg, object? value)
+    // For a value that is a secret of this call alone, which ends with it: a
+    // client that kept each would hold and search more with every download. The
+    // list is made anew, since an attempt under a timeout has a copy of `Out`.
+    internal static void CleanAddCallUtil(Context ctx, object? value)
     {
-        if (value is not string s || s.Length < cfg.Min)
+        var cfg = CleanConfigOf(ctx);
+        if (ctx?.Out == null)
         {
+            CleanRegister(cfg, value);
             return;
         }
+        ctx.Out["clean"] = CleanRegister(CleanOwn(ctx), cfg.Min, value);
+    }
+
+    private static void CleanRegister(CleanConfig cfg, object? value)
+    {
         lock (cfg.Registering)
         {
-            var added = CleanForms(s).Where(f => f.Length >= cfg.Min && !cfg.Values.Contains(f)).ToList();
-            if (0 == added.Count)
-            {
-                return;
-            }
-            var values = new List<string>(cfg.Values);
-            values.AddRange(added);
-            values.Sort((a, b) => b.Length.CompareTo(a.Length));
-            Volatile.Write(ref cfg.Values, values);
+            Volatile.Write(ref cfg.Values, CleanRegister(cfg.Values, cfg.Min, value));
         }
+    }
+
+    // The values with a secret's forms among them, or the same list where it
+    // holds them all.
+    private static List<string> CleanRegister(List<string> held, int min, object? value)
+    {
+        if (value is not string s || s.Length < min)
+        {
+            return held;
+        }
+        var added = CleanForms(s).Where(f => f.Length >= min && !held.Contains(f)).ToList();
+        return 0 == added.Count ? held : CleanLongestFirst(held.Concat(added));
     }
 
     private static string CleanMaskValue(CleanConfig cfg, string value)
@@ -173,9 +399,18 @@ public static partial class SdkUtility
         return cfg.Mask;
     }
 
-    private static string CleanString(CleanConfig cfg, string text)
+    private static string CleanString(CleanConfig cfg, string text, int nest = 0)
     {
-        var out_ = text;
+        if (cfg.Links.Alone.Contains(text))
+        {
+            return CleanMaskValue(cfg, text);
+        }
+        var spans = CleanFieldSpans(cfg, text, nest);
+        if (0 < cfg.Links.Urls.Count)
+        {
+            spans.AddRange(CleanLinkSpans(cfg, text));
+        }
+        var out_ = CleanMaskSpans(cfg, text, spans);
         foreach (var value in Volatile.Read(ref cfg.Values))
         {
             if (out_.Contains(value))
@@ -184,6 +419,327 @@ public static partial class SdkUtility
             }
         }
         return out_;
+    }
+
+    // The secrets of a text are masked at once: a mask could hide a name or a
+    // link from the next search. A registered value that holds a field, as a key
+    // file does, is masked whole.
+    private static string CleanMaskSpans(CleanConfig cfg, string text, List<CleanSpan> spans)
+    {
+        if (0 == spans.Count)
+        {
+            return text;
+        }
+
+        foreach (var value in Volatile.Read(ref cfg.Values))
+        {
+            for (var from = text.IndexOf(value, StringComparison.Ordinal); -1 < from;
+                from = text.IndexOf(value, from + value.Length, StringComparison.Ordinal))
+            {
+                spans.Add(new CleanSpan(from, from + value.Length, CleanMaskValue(cfg, value)));
+            }
+        }
+
+        var out_ = new StringBuilder();
+        var last = new CleanSpan(0, 0, "");
+        foreach (var span in spans.OrderBy(span => span.From).ThenByDescending(span => span.To))
+        {
+            if (last.To <= span.From)
+            {
+                out_.Append(last.Clear).Append(text, last.To, span.From - last.To);
+                last = span;
+            }
+            else if (last.To < span.To)
+            {
+                last = new CleanSpan(last.From, span.To, cfg.Mask);
+            }
+        }
+        return out_.Append(last.Clear).Append(text, last.To, text.Length - last.To).ToString();
+    }
+
+    private static List<int> CleanUrlStarts(string text)
+    {
+        var starts = new List<int>();
+        for (var at = 0; at < text.Length; at++)
+        {
+            var start = CleanMayStart(text, at) ? CleanUrlStart.Match(text, at) : Match.Empty;
+            if (start.Success)
+            {
+                starts.Add(at);
+                at += start.Length - 1;
+            }
+        }
+        return starts;
+    }
+
+    private static List<CleanSpan> CleanLinkSpans(CleanConfig cfg, string text)
+    {
+        var spans = new List<CleanSpan>();
+        foreach (var at in CleanUrlStarts(text))
+        {
+            var link = CleanLinkAt(cfg.Links, text, at);
+            if (link != null)
+            {
+                spans.Add(new CleanSpan(at, at + link.Length, CleanMaskValue(cfg, link)));
+            }
+        }
+        return spans;
+    }
+
+    // Whether the letters at a place can begin a URL: to try the pattern at every
+    // place would take most of the time of a clean.
+    private static bool CleanMayStart(string text, int at)
+    {
+        var next = at + 1 < text.Length ? text[at + 1] : ' ';
+        return text[at] switch
+        {
+            'h' or 'H' => next is 't' or 'T',
+            'a' or 'A' or 's' or 'S' => next is 'h' or 'H' or 'f' or 'F',
+            _ => false,
+        };
+    }
+
+    // JSON inside a text: what stands under a sensitive name, and each string
+    // that holds JSON or a link in turn. A text need not begin where a string
+    // does, so each quote may open one: every second quote belongs to the same
+    // reading, which masks a value within another once.
+    private static List<CleanSpan> CleanFieldSpans(CleanConfig cfg, string text, int nest)
+    {
+        var spans = new List<CleanSpan>();
+        var named = new Dictionary<string, bool>();
+        var masked = new[] { 0, 0 };
+        var alone = cfg.Links.Alone;
+        int next;
+        var reading = 0;
+        for (var at = text.IndexOf('"'); -1 < at; at = text.IndexOf('"', Math.Max(at + 1, next - 1)))
+        {
+            next = CleanStringEnd(text, at);
+            var token = text.Substring(at, next - at);
+            var from = CleanFieldValue(text, next);
+            if (masked[reading] <= from)
+            {
+                if (!named.TryGetValue(token, out var secret))
+                {
+                    named[token] = secret = CleanSensitiveKey(cfg, CleanUnquote(token));
+                }
+                if (secret)
+                {
+                    var to = masked[reading] = CleanValueEnd(text, from);
+                    var value = text.Substring(from, to - from);
+                    if (value is not ("" or "null"))
+                    {
+                        spans.Add(new CleanSpan(from, to, CleanQuote(
+                            CleanUnquote(value) is { } said ? CleanMaskValue(cfg, said) : cfg.Mask)));
+                    }
+                }
+            }
+            if (CleanEscaped.IsMatch(token) && CleanUnquoteCut(token) is { } held)
+            {
+                var clear = nest < CleanMaxNest ? CleanString(cfg, held, nest + 1) : cfg.Mask;
+                if (held != clear)
+                {
+                    spans.Add(new CleanSpan(at, next, CleanQuote(clear)));
+                }
+            }
+            if (0 < alone.Count && CleanBetween(token) is var link && alone.Contains(link))
+            {
+                spans.Add(new CleanSpan(at + 1, at + 1 + link.Length, CleanMaskValue(cfg, link)));
+            }
+            reading = 1 - reading;
+        }
+        return spans;
+    }
+
+    // Where the value of a JSON field begins, for a name that ends at `end`; -1
+    // where no value follows it.
+    private static int CleanFieldValue(string text, int end)
+    {
+        var colon = CleanPastSpace(text, end);
+        return colon < text.Length && ':' == text[colon] ? CleanPastSpace(text, colon + 1) : -1;
+    }
+
+    // What a text states, as JSON does, for each field of these names, however
+    // it spells them.
+    private static List<string?> CleanFieldTexts(string text, HashSet<string> names)
+    {
+        var out_ = new List<string?>();
+        int next;
+        for (var at = text.IndexOf('"'); -1 < at; at = text.IndexOf('"', Math.Max(at + 1, next - 1)))
+        {
+            next = CleanStringEnd(text, at);
+            var from = CleanFieldValue(text, next);
+            if (-1 < from && from < text.Length && '"' == text[from] &&
+                CleanUnquote(text.Substring(at, next - at)) is { } name && names.Contains(name))
+            {
+                out_.Add(CleanUnquoteCut(text.Substring(from, CleanStringEnd(text, from) - from)));
+            }
+        }
+        return out_;
+    }
+
+    private static int CleanPastSpace(string text, int at)
+    {
+        while (at < text.Length && text[at] <= ' ')
+        {
+            at++;
+        }
+        return at;
+    }
+
+    // Past the JSON string that begins at `at`.
+    private static int CleanStringEnd(string text, int at)
+    {
+        for (var i = at + 1; i < text.Length; i++)
+        {
+            if ('\\' == text[i])
+            {
+                i++;
+            }
+            else if ('"' == text[i])
+            {
+                return i + 1;
+            }
+        }
+        return text.Length;
+    }
+
+    // Past the JSON value that begins at `at`, a list or a map whole.
+    private static int CleanValueEnd(string text, int at)
+    {
+        var depth = 0;
+        for (var i = at; i < text.Length; i++)
+        {
+            var c = text[i];
+            if ('"' == c)
+            {
+                i = CleanStringEnd(text, i) - 1;
+                if (0 == depth)
+                {
+                    return i + 1;
+                }
+            }
+            else if (c is '{' or '[')
+            {
+                depth++;
+            }
+            else if (c is '}' or ']')
+            {
+                if (0 == depth)
+                {
+                    return i;
+                }
+                if (0 == --depth)
+                {
+                    return i + 1;
+                }
+            }
+            else if (0 == depth && c is ',' or <= ' ')
+            {
+                return i;
+            }
+        }
+        return text.Length;
+    }
+
+    // What a JSON string says; null where the text is no whole one.
+    private static string? CleanUnquote(string token)
+    {
+        var end = token.Length - 1;
+        if (end < 1 || '"' != token[0] || '"' != token[end])
+        {
+            return null;
+        }
+        if (!token.Contains('\\'))
+        {
+            return token.Substring(1, end - 1);
+        }
+        var out_ = new StringBuilder(end);
+        for (var i = 1; i < end; i++)
+        {
+            var c = token[i];
+            if (c is < ' ' or '"')
+            {
+                return null;
+            }
+            if ('\\' != c)
+            {
+                out_.Append(c);
+                continue;
+            }
+            c = token[++i];
+            var at = i < end ? CleanEscapes.IndexOf(c) : -1;
+            if (-1 < at)
+            {
+                out_.Append(CleanControls[at]);
+                continue;
+            }
+            var code = 'u' == c ? CleanEscapedCode(token, i + 1) : -1;
+            if (code < 0)
+            {
+                return null;
+            }
+            out_.Append((char)code);
+            i += 4;
+        }
+        return out_.ToString();
+    }
+
+    // The code that the hex digits at `at` stand for; -1 where the string ends,
+    // or another character stands, before the fourth.
+    private static int CleanEscapedCode(string token, int at)
+    {
+        var code = 0;
+        for (var i = at; i < at + 4; i++)
+        {
+            if (!char.IsAsciiHexDigit(token[i]))
+            {
+                return -1;
+            }
+            code = 16 * code + Convert.ToInt32(token[i].ToString(), 16);
+        }
+        return code;
+    }
+
+    // As JSON.stringify writes a string: a JsonSerializer escapes more, and in
+    // upper case.
+    private static string CleanQuote(string text)
+    {
+        var out_ = new StringBuilder(text.Length + 2).Append('"');
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            var at = '/' == c ? -1 : CleanControls.IndexOf(c);
+            if (-1 < at)
+            {
+                out_.Append('\\').Append(CleanEscapes[at]);
+            }
+            else if (char.IsSurrogatePair(text, i))
+            {
+                out_.Append(c).Append(text[++i]);
+            }
+            else if (c < ' ' || char.IsSurrogate(c))
+            {
+                out_.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
+            }
+            else
+            {
+                out_.Append(c);
+            }
+        }
+        return out_.Append('"').ToString();
+    }
+
+    // What stands between a string's quotes, the last of which a cut text lacks.
+    private static string CleanBetween(string token)
+    {
+        return token[1..(1 < token.Length && token.EndsWith('"') ? ^1 : ^0)];
+    }
+
+    // As CleanUnquote, for a string that may run past the end of its text.
+    private static string? CleanUnquoteCut(string token)
+    {
+        return CleanUnquote(token) ?? CleanUnquote(token + '"') ??
+            CleanUnquote(CleanCut.Replace(token, "") + '"');
     }
 
     private static bool CleanSensitiveKey(CleanConfig cfg, object? key)
@@ -484,12 +1040,11 @@ public static partial class SdkUtility
     // The SDK's own error is cleaned in place, since it is about to be thrown.
     internal static object? CleanUtil(Context ctx, object? val)
     {
-        var cfg = CleanConfigOf(ctx);
-
-        if (!cfg.Active)
+        if (!CleanConfigOf(ctx).Active)
         {
             return val;
         }
+        var cfg = CleanCallConfig(ctx);
 
         if (val is string s)
         {
@@ -583,12 +1138,11 @@ public static partial class SdkUtility
         }
     }
 
-    // Whether a named value is a secret: by its name, or by a registered value
-    // it holds. Answered with clean off too: a redirect asks, not a diagnostic.
+    // Whether a named value is a secret: by its name, or by what it holds.
+    // Answered with clean off too: a redirect asks, not a diagnostic.
     internal static bool CleanSecretUtil(Context? ctx, object? key, object? value)
     {
-        var cfg = CleanConfigOf(ctx);
-        return CleanSensitiveKey(cfg, key) ||
-            (value is string text && Volatile.Read(ref cfg.Values).Any(held => text.Contains(held)));
+        var cfg = CleanCallConfig(ctx);
+        return CleanSensitiveKey(cfg, key) || (value is string text && text != CleanString(cfg, text));
     }
 }

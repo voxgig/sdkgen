@@ -1049,7 +1049,8 @@ class CleanTest extends TestCase
         $headers = [];
         foreach ($target['point']['links'] as $link) {
             if (str_starts_with($link['url'], 'header:')) {
-                $headers[substr($link['url'], 7)] = self::CAPABILITY;
+                // Another URL than the record's, which its mask would hide.
+                $headers[substr($link['url'], 7)] = str_replace(self::CAP_HOST, 'other.example.net', self::CAPABILITY);
             } else {
                 ${Name}TestRunner::place($record, $link['url'], self::CAPABILITY);
             }

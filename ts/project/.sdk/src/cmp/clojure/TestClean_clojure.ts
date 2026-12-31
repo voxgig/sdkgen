@@ -138,6 +138,9 @@ function render(model: any, entity: any[], auth: {
 ;; The marker a response of bytes carries, as the transport hands it on.
 (def RESPONSE "CANARY-RESPONSE-k2m8q4w6z0")
 
+;; A secret that the SDK is never told of, which only its field's name gives away.
+(def FIELD "CANARY-FIELD-h4g7j2k9l1")
+
 ;; Every value this SDK accepts as a raw body. An InputStream is read into
 ;; bytes before the request is built, so its size is known as well.
 (def CARRIERS
@@ -208,12 +211,15 @@ function render(model: any, entity: any[], auth: {
     (vs/jm "status" status "statusText" (if (< status 400) "OK" "ERR")
            "headers" h "body" (vs/jsonify data) "json" (fn [] data))))
 
-;; A response of bytes under the type it declares, as the transport hands
-;; on a body it could not read as JSON.
-(defn- bytes-response [status ctype]
-  (vs/jm "status" status "statusText" (if (< status 400) "OK" "ERR")
-         "headers" (vs/jm "content-type" ctype) "body" RESPONSE
-         "json" (fn [] nil) "unreadable" true))
+;; A response under the type it declares, as the transport hands one on: read
+;; into text, and marked where that is not JSON.
+(defn- text-response [status ctype text]
+  (let [[data unreadable] (try [(core/read-json text) false] (catch Exception _ [nil true]))]
+    (vs/jm "status" status "statusText" (if (< status 400) "OK" "ERR")
+           "headers" (vs/jm "content-type" ctype) "body" text
+           "json" (fn [] data) "unreadable" unreadable)))
+
+(defn- bytes-response [status ctype] (text-response status ctype RESPONSE))
 
 (def SCENARIOS
   [{:name "ok"
@@ -348,30 +354,39 @@ ${candidates(entity)}
                   [{} (into {} (map (fn [p] [p "p1"]) (:params c)))]))
           (if data (remove #(contains? RAW-ANSWERS (:name %)) CANDIDATES) CANDIDATES))))
 
-;; The first write with a point that sends a raw body the model marks binary,
-;; with all that a call on that point needs filled in: each path parameter,
-;; and each field its selector requires.
-(defn- binary-op []
+;; The first operation with a point that is wanted, with all that a call on
+;; that point needs filled in: each path parameter, and each field its selector
+;; requires.
+(defn- point-op [wanted]
   (let [plain (construct (t/credential (:credential CANARY)))]
     (some (fn [c]
-            (when (contains? #{"create" "patch" "update"} (subs (:name c) (inc (str/last-index-of (:name c) "."))))
+            (let [op (subs (:name c) (inc (str/last-index-of (:name c) ".")))]
               (some (fn [point]
-                      (let [body (when (vs/ismap point) (vs/getprop point "body"))]
-                        (when (and (vs/ismap body) (= "raw" (vs/getprop body "kind"))
-                                   (true? (vs/getprop body "binary")))
-                          (let [params (vs/getprop (vs/getprop point "args") "params")
-                                exist (vs/getprop (vs/getprop point "select") "exist")
-                                action (vs/getprop (vs/getprop point "select") "$action")
-                                match (into {} (keep (fn [p]
-                                                       (let [n (if (string? p) p (vs/getprop p "name"))]
-                                                         (when (string? n) [n "p1"])))
-                                                     (mapcat (fn [l] (when (vs/islist l) (vec l)))
-                                                             [params exist])))]
-                            (assoc c
-                                   :match (cond-> match (some? action) (assoc "$action" action))
-                                   :media (vs/getprop body "media"))))))
+                      (when (and (vs/ismap point) (wanted point op))
+                        (let [params (vs/getprop (vs/getprop point "args") "params")
+                              exist (vs/getprop (vs/getprop point "select") "exist")
+                              action (vs/getprop (vs/getprop point "select") "$action")
+                              match (into {} (keep (fn [p]
+                                                     (let [n (if (string? p) p (vs/getprop p "name"))]
+                                                       (when (string? n) [n "p1"])))
+                                                   (mapcat (fn [l] (when (vs/islist l) (vec l)))
+                                                           [params exist])))]
+                          (assoc c
+                                 :match (cond-> match (some? action) (assoc "$action" action))
+                                 :point point))))
                     (op-points plain c))))
-          CANDIDATES)))
+          (sort-by :name CANDIDATES))))
+
+;; A write that sends a raw body the model marks binary.
+(defn- binary-op []
+  (point-op (fn [point op]
+              (let [body (vs/getprop point "body")]
+                (and (contains? #{"create" "patch" "update"} op)
+                     (vs/ismap body) (= "raw" (vs/getprop body "kind"))
+                     (true? (vs/getprop body "binary")))))))
+
+;; One whose answer hands out a link to a file.
+(defn- link-op [] (point-op (fn [point _] (vs/islist (vs/getprop point "links")))))
 
 ;; A feature that throws from inside the pipeline, quoting the request it
 ;; saw: an error make-error never handled.
@@ -433,11 +448,34 @@ ${candidates(entity)}
 (def CAP-HOST "files.example.net")
 (def CAP-PATH "CANARY-CAPPATH-r6t1y8u3i5")
 (def CAP-SIG "CANARY-CAPSIG-o2p7a4s9d3")
-(def CAPABILITY (str "https://" CAP-HOST "/" CAP-PATH "/object.bin?sig=" CAP-SIG "&x=1"))
+;; What a signed URL states beside its signature, which no mask may hide.
+(def PLAIN ["host" "3600" "application/x-canary-plain" "attachment; filename=plain.bin"])
+(def CAPABILITY (str "https://" CAP-HOST "/" CAP-PATH "/object.bin?sig=" CAP-SIG
+                     (str/join (map-indexed (fn [i word] (str "&x" i "=" (vs/escurl word))) PLAIN))))
 
 (def CAP-FORMS (vec (mapcat (fn [v] [v (b64 v) (vs/escurl v)]) [CAP-PATH CAP-SIG])))
 
 (defn- capability-leaks [^String text] (filterv (fn [^String f] (.contains text f)) CAP-FORMS))
+
+;; The texts a client masks that are ones the capability URL holds.
+(defn- kept [sdk]
+  (let [values (vs/getprop (core/oget (core/client-root-ctx sdk) :cleancfg) "values")]
+    (filterv (fn [value] (some #(str/includes? % value) (cons CAPABILITY PLAIN))) values)))
+
+;; An answer that holds the link wherever the point says one stands, in the
+;; record its response transform takes.
+(defn- handed [target status]
+  (let [point (:point target)
+        places (map #(str (vs/getprop % "url")) (vs/getprop point "links"))
+        header? #(str/starts-with? % "header:")
+        record (vs/jm "id" "i1")
+        answer (if (str/ends-with? (:name target) ".list") (vs/jt record) record)
+        [_ part] (re-matches #"\`body\\.(.+)\`" (str (vs/getpath point "transform.res")))]
+    (doseq [path (remove header? places)] (t/place record path CAPABILITY))
+    (response status (if part (t/place (vs/jm) part answer) answer)
+              ;; Another URL than the record's, which its mask would hide.
+              (let [other (str/replace CAPABILITY CAP-HOST "other.example.net")]
+                (into {} (map (fn [path] [(core/lower (subs path 7)) other]) (filter header? places)))))))
 
 ;; Every transfer this SDK can make: a slot's read and a slot's write, by the
 ;; table the generator writes on each entity namespace, with each path
@@ -519,9 +557,15 @@ ${candidates(entity)}
                 "headers" (vs/jm "location" CAPABILITY)
                 "json" (fn [] nil) "body" "" "bytes" (fn [] (byte-array 0)) "unreadable" false) nil]))))
 
+;; Asks each call, once it has its answer, whether it hides the plain words.
+(defn- plain-feature [seen]
+  (atom {:name "plain" :active true :version "0.0.1" :_options nil
+         "init" (fn [_ctx _opts] nil)
+         "PreResponse" (fn [ctx] (swap! seen conj (core/ucall ctx :clean (str/join " " PLAIN))))}))
+
 ;; A live client, as a transfer's redirect is followed only live; the other
 ;; origin is one a write may follow to when listed.
-(defn- capability-sdk [sinks listed fetch cleanopts]
+(defn- capability-sdk [sinks listed fetch cleanopts & extra]
   (let [feature (diagnostics sinks)]
     (.put ^java.util.Map feature "binary"
           (vs/jm "active" false "hosts" (apply vs/jt (if listed [CAP-HOST] []))))
@@ -529,7 +573,7 @@ ${candidates(entity)}
     (when @SIGNS (.put ^java.util.Map feature "hmac" (vs/jm "active" true)))
     (t/extended-client (keyed-opts "base" "https://api.example.test"
                               "feature" feature
-                              "extend" (vs/jt (capture-feature sinks))
+                              "extend" (apply vs/jt (capture-feature sinks) extra)
                               "clean" (clean-opts cleanopts)
                               "system" (vs/jm "fetch" fetch)))))
 
@@ -556,6 +600,21 @@ ${candidates(entity)}
 (def ^:private NO-SLOT "no slot of this SDK moves bytes; nothing to sweep")
 
 (def ^:private NO-TARGET "no operation of this SDK completes against a plain 200; nothing to sweep")
+(def ^:private NO-LINK "no answer of this SDK hands out a link to a file; nothing to sweep")
+
+;; Each text states the canary in a field that a cleaned structure masks by name.
+(def ANSWERS
+  {"json" ["application/json"
+           (str "{ \\"id\\":\\"i1\\", \\"access_token\\" : \\"" FIELD "\\", \\"size\\": 12345678901234567890 }")]
+   "nested" ["application/json" (vs/jsonify (vs/jm "id" "i1" "note" (vs/jsonify (vs/jm "password" FIELD))))]
+   "events" ["text/event-stream" (str "data: {\\"token\\":\\"" FIELD "\\"}\\n\\ndata: {\\"id\\":\\"i1\\"}\\n")]
+   "lines" ["application/json" (str "{\\"id\\":\\"i1\\"}\\n{\\"apikey\\":\\"" FIELD "\\"}\\n")]
+   "cut" ["application/json" (str "{\\"id\\":\\"i1\\",\\"access_token\\":\\"" FIELD)]})
+
+(defn- ctrls [] [(vs/jm) (vs/jm "explain" (vs/jm)) (vs/jm "throw" false "explain" (vs/jm))])
+
+;; The entity that a call resolves to is the caller's data, not a diagnostic.
+(defn- without-result [sinks] (remove #(str/starts-with? (:name %) "result:") sinks))
 
 ;; Generated: why no body of bytes is swept, "" where a write sends one, and why
 ;; no answer is.
@@ -816,8 +875,9 @@ ${candidates(entity)}
                      (str "a body of bytes leaked through: "
                           (str/join "; " (map (fn [s] (str (:name s) " [" (str/join ", " (content-leaks (:text s))) "]"))
                                               leaked)))))
-          (let [desc (vs/jm "binary$" "bytes" "size" (alength ^bytes (content-bytes)))]
-            (when (some? (:media target)) (.put ^java.util.Map desc "type" (:media target)))
+          (let [desc (vs/jm "binary$" "bytes" "size" (alength ^bytes (content-bytes)))
+                media (vs/getpath (:point target) "body.media")]
+            (when (some? media) (.put ^java.util.Map desc "type" media))
             (doseq [carrier CARRIERS]
               (let [cname (:name carrier)
                     body (get @sent (str cname "/notfound/throw"))
@@ -890,6 +950,71 @@ ${candidates(entity)}
                      "with clean off, nothing showed the response: the sweep is blind"))
         (println (str "SKIP clean-the-sweep-can-see-a-response: " NO-ANSWER)))))
 
+  (t/run-check rec "clean-no-field-of-an-answer-leaves-the-sdk-in-its-text"
+    (fn []
+      (if-let [target (usable-op true)]
+        (let [sinks (atom []) texts (atom {})]
+          (doseq [[name [ctype text]] ANSWERS status [200 404] ctrl (ctrls)]
+            (let [scenario {:name name :respond (fn [_url _fd] [(text-response status ctype text) nil])}]
+              (drive (make-sdk scenario sinks nil) target ctrl sinks)
+              (when-let [shown (vs/getpath ctrl "explain.result.text")]
+                (swap! texts assoc (str name "/" status) shown))))
+          (let [left (without-result @sinks)
+                found (fn [s] (content-leaks (:text s) FIELD))
+                leaked (filterv (comp seq found) left)]
+            (println (str "clean: answer swept " (count left) " surface(s), " (count leaked) " leak(s)"))
+            (t/is-eq (count leaked) 0
+                     (str "a field of an answer leaked through: "
+                          (str/join "; " (map (fn [s] (str (:name s) " [" (str/join ", " (found s)) "]")) leaked)))))
+          ;; The rest of the text is kept as the server wrote it.
+          (doseq [status [200 404]]
+            (t/is-eq (get @texts (str "json/" status)) (str/replace (second (ANSWERS "json")) FIELD MASK)
+                     (str status ": the text of the answer"))))
+        (println (str "SKIP clean-no-field-of-an-answer-leaves-the-sdk-in-its-text: " NO-ANSWER)))))
+
+  (t/run-check rec "clean-the-sweep-can-see-a-field"
+    (fn []
+      (if-let [target (usable-op true)]
+        (doseq [[name [ctype text]] ANSWERS]
+          (let [sinks (atom [])
+                scenario {:name name :respond (fn [_url _fd] [(text-response 404 ctype text) nil])}]
+            (drive (make-sdk scenario sinks {"active" false}) target (vs/jm "explain" (vs/jm)) sinks)
+            (t/is-true (some (fn [s] (seq (content-leaks (:text s) FIELD))) @sinks)
+                       (str name ": with clean off, nothing showed the field: the sweep is blind"))))
+        (println (str "SKIP clean-the-sweep-can-see-a-field: " NO-ANSWER)))))
+
+  (t/run-check rec "clean-no-link-to-a-file-leaves-the-sdk"
+    (fn []
+      (if-let [target (link-op)]
+        (let [sinks (atom []) held (atom [])]
+          (doseq [status [200 404] ctrl (ctrls)]
+            (let [scenario {:name "link" :respond (fn [_url _fd] [(handed target status) nil])}
+                  sdk (make-sdk scenario sinks nil)]
+              (drive sdk target ctrl sinks)
+              (swap! sinks into (forms "sdk" sdk))
+              (swap! held into (kept sdk))))
+          (let [left (without-result @sinks)
+                leaked (filterv (fn [s] (seq (capability-leaks (:text s)))) left)]
+            (println (str "clean: link swept " (count left) " surface(s), " (count leaked) " leak(s)"))
+            (t/is-eq (count leaked) 0
+                     (str "a link to a file leaked through: "
+                          (str/join "; " (map (fn [s] (str (:name s) " [" (str/join ", " (capability-leaks (:text s))) "]"))
+                                              leaked))))
+            (t/is-eq @held [] "a client kept what a link holds after its call")))
+        (do (println "clean: link skipped, no answer of this SDK hands out a link to a file")
+            (println "clean: link swept 0 surface(s), 0 leak(s)")
+            (println (str "SKIP clean-no-link-to-a-file-leaves-the-sdk: " NO-LINK))))))
+
+  (t/run-check rec "clean-the-sweep-can-see-a-link"
+    (fn []
+      (if-let [target (link-op)]
+        (let [sinks (atom [])
+              scenario {:name "link" :respond (fn [_url _fd] [(handed target 200) nil])}]
+          (drive (make-sdk scenario sinks {"active" false}) target (vs/jm "explain" (vs/jm)) sinks)
+          (t/is-true (some (fn [s] (seq (capability-leaks (:text s)))) (without-result @sinks))
+                     "with clean off, nothing showed the link: the sweep is blind"))
+        (println (str "SKIP clean-the-sweep-can-see-a-link: " NO-LINK)))))
+
   (t/run-check rec "clean-no-capability-url-leaves-the-sdk"
     (fn []
       (let [slots (binary-slots)]
@@ -897,7 +1022,7 @@ ${candidates(entity)}
           (do (println "clean: capability skipped, this SDK declares no binary slot")
               (println "clean: capability swept 0 surface(s), 0 leak(s)")
               (println (str "SKIP clean-no-capability-url-leaves-the-sdk: " NO-SLOT)))
-          (let [sinks (atom []) hops (atom []) errors (atom {})]
+          (let [sinks (atom []) hops (atom []) errors (atom {}) seen (atom []) held (atom [])]
             (doseq [slot slots
                     ;; A write follows to another origin only where its host is listed.
                     listed (if (= "write" (:way slot)) [true false] [false])
@@ -906,8 +1031,9 @@ ${candidates(entity)}
                              {:name "explain" :ctrl (fn [] (vs/jm "explain" (vs/jm)))}
                              {:name "nothrow" :ctrl (fn [] (vs/jm "throw" false "explain" (vs/jm)))}]]
               (let [key (str/join "/" [(:way slot) (:slot slot) (if listed "listed" "unlisted") (:name far) (:name variant)])
-                    sdk (capability-sdk sinks listed (scripted-fetch far slot hops) nil)
+                    sdk (capability-sdk sinks listed (scripted-fetch far slot hops) nil (plain-feature seen))
                     err (transfer sdk slot ((:ctrl variant)) sinks)]
+                (swap! held into (kept sdk))
                 (when err (swap! errors assoc key err))))
             (let [leaked (filterv (fn [s] (seq (capability-leaks (:text s)))) @sinks)]
               (println (str "clean: capability swept " (count @sinks) " surface(s), " (count leaked) " leak(s)"))
@@ -915,6 +1041,14 @@ ${candidates(entity)}
                        (str "a capability URL leaked through: "
                             (str/join "; " (map (fn [s] (str (:name s) " [" (str/join ", " (capability-leaks (:text s))) "]"))
                                                 leaked)))))
+            ;; The URL is a secret of its call: the client keeps none of it, and the
+            ;; plain words beside its signature stay readable.
+            (let [hid (filterv #(not= (str/join " " PLAIN) %) @seen)]
+              (println (str "clean: capability left " (count @held) " value(s) with the client, hid plain words in "
+                            (count hid) " call(s)"))
+              (t/is-eq @held [] "a client kept what a capability URL holds after its call")
+              (t/is-true (pos? (count @seen)) "no call was asked what it hides")
+              (t/is-eq hid [] "a call hides plain words"))
             ;; The positive half: the redirect was followed, and what was refused says so.
             (t/is-true (boolean (some #(= CAPABILITY %) @hops))
                        "no transfer reached the other origin: the sweep followed nothing")

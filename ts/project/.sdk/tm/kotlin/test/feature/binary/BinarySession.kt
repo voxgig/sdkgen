@@ -32,6 +32,8 @@ import KOTLINPACKAGE.utility.struct.Struct
 
 private const val SESSION_SIZE = 5000
 
+private const val SESSION_SIGNED = "q8Zt4LmW2xYb"
+
 private fun sessionContent(seed: Int): ByteArray =
   ByteArray(SESSION_SIZE) { i -> ((i * 13 + seed) and 255).toByte() }
 
@@ -288,7 +290,7 @@ internal class BinarySessionCases(private val t: BinaryTest, private val arguer:
         val location: String
         synchronized(plan) {
           made = "s" + plan.kept.size
-          location = if ("elsewhere" == fault) "$other$url/$made" else "$url/$made"
+          location = if ("elsewhere" == fault) "$other$url/$made?signature=$SESSION_SIGNED" else "$url/$made"
           plan.kept[made] = Kept(size, dialect ?: "", location)
         }
         respond(one, 201, json + own + mapOf("location" to location),
@@ -626,10 +628,16 @@ internal class BinarySessionCases(private val t: BinaryTest, private val arguer:
       planned { fault = null }
       val told = synchronized(plan) { plan.kept[(ent.data() as Map<String, Any?>)["id"]]!!.location }
       assertTrue(!cleaned(sdk, mapOf("told" to told)).contains(told), told)
+      val forms = listOf(told, told.removePrefix("http://"), "signature=$SESSION_SIGNED", SESSION_SIGNED)
+      val hidden = Struct.jsonify(forms.map { "[redacted]" })
+      assertEquals(hidden, cleaned(sdk, forms))
       assertEquals("binary_redirect_refused", refused { ent.send(sessionContent(7)) }.code)
       val url = ent.token()["url"].toString()
       assertTrue(url.startsWith(other), url)
       assertTrue(!cleaned(sdk, mapOf("url" to url)).contains(url), url)
+      val later = at(base, mapOf("hosts" to listOf("localhost")))
+      entity(later, ref).resume(ent.token())
+      assertEquals(hidden, cleaned(later, forms))
     }
 
     add("write: false refuses before any request") {

@@ -1014,6 +1014,13 @@ public class CodecTest {
                 opts.put("headers", headers);
                 ProjectNameSDK client =
                     new ProjectNameSDK(RunnerSupport.atPath(RunnerSupport.signed(opts)));
+                Utility utility = client.getRootCtx().utility;
+                Utility.FetcherFn sent = utility.fetcher;
+                Context[] call = new Context[1];
+                utility.fetcher = (ctx, url, fetchdef) -> {
+                  call[0] = ctx;
+                  return sent.fetch(ctx, url, fetchdef);
+                };
                 SdkEntity ent = (SdkEntity) accessor.invoke(client, new Object[] {null});
                 ent.data(params(point));
                 ent.match(params(point));
@@ -1026,10 +1033,9 @@ public class CodecTest {
                       null, ctrl);
                   assertEquals("FAR-BYTES", new String(got, StandardCharsets.UTF_8));
                   assertEquals(List.of("api", "other"), wheres());
-                  Object masked = client.getUtility().clean.apply(client.getRootCtx(),
-                      "at " + CAPABILITY);
+                  Object masked = client.getUtility().clean.apply(call[0], "at " + CAPABILITY);
                   assertFalse(String.valueOf(masked).contains(CAPABILITY),
-                      "the Location's query was not registered as a secret");
+                      "the call did not mask the link");
                   bare();
                   followedHops++;
                 }

@@ -33,6 +33,9 @@ class ProjectNameClean
     // The search of a text for held links stays linear while no link holds more URLs than this.
     private const MOST_URLS = 8;
 
+    // How many JSON strings deep a text is searched: each doubles the backslashes of what it holds.
+    private const MAXNEST = 8;
+
     // What no JSON string holds between its quotes.
     private const NO_JSON = '~\\\\(?:["\\\\/bfnrt]|u[0-9a-fA-F]{4})(*SKIP)(*FAIL)|[\x00-\x1f"\\\\]~';
 
@@ -370,8 +373,11 @@ class ProjectNameClean
             }
         }
 
+        // An answer already read has its text on the response before a result is made.
+        $type = ProjectNameMedia::headerValue($ctx->response?->headers, 'content-type');
+        $read = ProjectNameMedia::isBinaryResponse($ctx->point, $type) ? null : $ctx->response?->body;
+        $text = $ctx->result?->text ?? $read;
         // An event stream, or an answer that did not parse, has its fields there alone.
-        $text = $ctx->result?->text;
         if (is_string($text) && (null === $body || (is_array($body) && isset($body[ProjectNameMedia::RAW_BODY])))) {
             $names = array_map(fn (string $path): string => array_slice(explode('.', $path), -1)[0], $fields);
             foreach (self::field_texts($text, $names) as $link) {
@@ -471,13 +477,13 @@ class ProjectNameClean
         return $cfg->mask;
     }
 
-    private static function clean_string(\stdClass $cfg, string $text): string
+    private static function clean_string(\stdClass $cfg, string $text, int $nest = 0): string
     {
         $links = $cfg->links ?? null;
         if (isset($links['alone'][$text])) {
             return self::mask_value($cfg, $text);
         }
-        $fields = self::field_spans($cfg, $text);
+        $fields = self::field_spans($cfg, $text, $nest);
         $out = self::mask_spans($cfg, $text,
             null === $links ? $fields : array_merge($fields, self::link_spans($cfg, $links, $text)));
         foreach ($cfg->values as $value) {
@@ -537,7 +543,7 @@ class ProjectNameClean
     // holds JSON or a link in turn. A text need not begin where a string does, so
     // each quote may open one: every second quote belongs to the same reading,
     // which masks a value within another once.
-    private static function field_spans(\stdClass $cfg, string $text): array
+    private static function field_spans(\stdClass $cfg, string $text, int $nest): array
     {
         $spans = [];
         $named = [];
@@ -561,7 +567,8 @@ class ProjectNameClean
                 }
             }
             $held = 1 === preg_match(self::ESCAPED, $token) ? self::unquote_cut($token) : null;
-            $clear = null === $held ? null : self::clean_string($cfg, $held);
+            $clear = null === $held ? null
+                : ($nest < self::MAXNEST ? self::clean_string($cfg, $held, $nest + 1) : $cfg->mask);
             if ($held !== $clear) {
                 $spans[] = [$at, $next, self::quote($clear)];
             }

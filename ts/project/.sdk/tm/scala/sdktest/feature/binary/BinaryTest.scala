@@ -3276,6 +3276,8 @@ object SdkBinaryTestMain {
 
   private val SSIZE = 5000
 
+  private val SSIGNED = "q8Zt4LmW2xYb"
+
   final case class SessionRef(entity: String, path: String, dialect: String)
 
   private final class SKept(val id: String, val size: Long, val dialect: String, val location: String) {
@@ -3450,7 +3452,8 @@ object SdkBinaryTestMain {
         val spec = Helpers.toMapAny(SCALAPACKAGE.utility.Json.parse(new String(body, StandardCharsets.UTF_8)))
         val k = SKEPT.synchronized {
           val made = "s" + SKEPT.size
-          val location = (if ("elsewhere" == planned) sother else "") + url + "/" + made
+          val location = if ("elsewhere" == planned) sother + url + "/" + made + "?signature=" + SSIGNED
+            else url + "/" + made
           val one = new SKept(made, spec.get("size").asInstanceOf[Number].longValue, dialect, location)
           SKEPT.put(made, one)
           one
@@ -3811,10 +3814,16 @@ object SdkBinaryTestMain {
       plan(null)
       val told = SKEPT.synchronized(SKEPT.get(String.valueOf(Helpers.toMapAny(ent.data()).get("id"))).location)
       check(!masked(sdk, om("told" -> told)).contains(told), told)
+      val forms = java.util.List.of(told, told.stripPrefix("http://"), "signature=" + SSIGNED, SSIGNED)
+      val hidden = SCALAPACKAGE.utility.struct.Struct.jsonify(java.util.Collections.nCopies(4, "[redacted]"))
+      same("created", hidden, masked(sdk, forms))
       same("code", "binary_redirect_refused", refused(send(ent, sessionContent(7))).code)
       val url = String.valueOf(stoken(ent).get("url"))
       check(url.startsWith(sother), url)
       check(!masked(sdk, om("url" -> url)).contains(url), url)
+      val later = sclientOf(sbase, om("hosts" -> java.util.List.of("localhost")))
+      sresume(entity(later, ref.entity), stoken(ent))
+      same("resumed", hidden, masked(later, forms))
     }
 
     add("write: false refuses before any request") { ref =>

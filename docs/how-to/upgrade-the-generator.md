@@ -8721,7 +8721,7 @@ authority in `tls.ca`.
 Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
 part that names your project:
 
-### Expect a `go`, `py`, `php`, `rb`, `lua`, or `perl` client to mask an answer's text and its links
+### Expect a `go`, `py`, `php`, `rb`, `lua`, `perl`, `java`, `kotlin`, `scala`, `csharp`, `swift`, or `clojure` client to mask an answer's text and its links
 
 These clients now mask what `ts` and `js` mask, wherever it leaves the client:
 
@@ -8751,6 +8751,16 @@ They also find a link in an event stream, or in an answer that is not valid
 JSON, under a field name that the text writes with JSON escapes, as Python's
 `json.dumps` writes every letter outside ASCII. Earlier `ts` and `js` clients
 showed such a link.
+
+They follow JSON inside JSON strings eight strings deep, and mask a string
+with an escape inside the eighth whole. Earlier `ts` and `js` clients had no
+such limit, and each string doubled what they wrote: an answer of 3.8 KB that
+held a token 26 strings deep became 400 MB, and one of 4.4 KB made the masking
+fail.
+
+In a `perl` client, a name in `clean.keys` that has a letter outside ASCII now
+matches a field of an answer however the program and the answer write that
+letter.
 
 ### Expect a `ts` or `js` download to wait for a file that is not ready
 

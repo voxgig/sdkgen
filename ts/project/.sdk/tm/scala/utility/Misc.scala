@@ -3,7 +3,9 @@ package SCALAPACKAGE.utility
 import java.io.{InputStream, PrintWriter, Reader, StringWriter}
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
-import java.util.{ArrayList, Base64, IdentityHashMap, LinkedHashMap, List => JList, Map => JMap}
+import java.util.{ArrayList, Base64, Collections, HashMap, HashSet, HexFormat, IdentityHashMap, LinkedHashMap,
+  List => JList, Map => JMap, Set => JSet}
+import java.util.regex.Pattern
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.utility.struct.Struct
 
@@ -12,16 +14,27 @@ object MakeContext {
     new Context(ctxmap, basectx)
 }
 
+// The links that a call holds, in every form each travels in: the URLs sorted,
+// each with the place of the longest other that it begins with, and the ones
+// that name no host, which are told by standing alone.
+final class Links private[utility] (private[utility] val urls: Array[String],
+  private[utility] val inner: Array[Int], private[utility] val alone: JSet[String])
+
 // The derived clean block: built by makeOptions from the raw input, grown by
 // cleanAdd for as long as the client lives (features register later).
 final class CleanConfig(
   val active: Boolean,
   @volatile var keys: List[String],
-  val values: ArrayList[String],
+  // Replaced under this object's lock: requests on other threads clean while
+  // one registers.
+  @volatile var values: List[String],
   val mask: String,
   val hint: Int,
   val min: Int,
 ) {
+  // What one call holds beside the registry; see callConfig.
+  private[utility] var links: Links = Clean.NoLinks
+
   // The options map this sits in can itself be printed; the registry never is.
   override def toString: String = "CleanConfig(active=" + active + ")"
 }
@@ -31,11 +44,40 @@ final class CleanConfig(
 // docs/explanation/secret-redaction.md.
 object Clean {
   private val MAXDEPTH = 32
+
+  // How deep JSON inside JSON strings is read: each level that is written back
+  // doubles the backslashes inside it.
+  private val MAXNEST = 8
+
   private val CIRCULAR = "[circular]"
   private val DROP = new Object()
 
   // The key of what stands in for a body of bytes; its value is the kind.
   private val BINARY = "binary$"
+
+  // An escape that can hide what a JSON string says from a search of the text.
+  private val ESCAPED = Pattern.compile("""\\["/u\\]""")
+
+  // An escape that the end of a text cuts short.
+  private val CUT = Pattern.compile("""\\(u[0-9a-f]{0,3})?\z""", Pattern.CASE_INSENSITIVE)
+
+  // Where a URL begins in a text, its scheme in any case: as it stands,
+  // percent-encoded or in base64.
+  private val URL_START = Pattern.compile(
+    "https?(?:://|%3A%2F%2F)|[as][hf]r[0u][cu](?:[hf]m6ly|dovl)", Pattern.CASE_INSENSITIVE)
+
+  // The search of a text for held links stays linear while no link holds more
+  // URLs than this.
+  private val MOST_URLS = 8
+
+  // The letters that escape a character in a JSON string, and what each says.
+  private val ESCAPES = "\"\\/bfnrt"
+  private val CONTROLS = "\"\\/\b\f\n\r\t"
+
+  private[utility] val NoLinks = new Links(Array[String](), Array[Int](), JSet.of())
+
+  // What stands in a text from one place to another, and what to write there.
+  private final class Span(val from: Int, val to: Int, val clear: String)
 
   // A live body of this call that is bytes, and its type. A response read as
   // text does not say how many bytes it was, so it is not sized.
@@ -81,7 +123,7 @@ object Clean {
     new CleanConfig(
       java.lang.Boolean.FALSE != get("active"),
       cleanKeys(get("keys")),
-      new ArrayList[String](),
+      Nil,
       get("mask") match { case s: String => s; case _ => "[redacted]" },
       count(get("hint"), 0),
       Math.max(1, count(get("min"), 4)),
@@ -96,6 +138,151 @@ object Clean {
       case _ =>
     }
     makeCleanConfig(cleanDefaults())
+  }
+
+  // The client's registry, and what this call alone masks beside it.
+  private def callConfig(ctx: Context): CleanConfig = {
+    val cfg = cleanConfig(ctx)
+    val held = own(ctx)
+    val links = callLinks(ctx, cfg.min)
+    if (held.isEmpty && (links eq NoLinks)) return cfg
+    val call = new CleanConfig(cfg.active, cfg.keys, longestFirst(cfg.values ++ held), cfg.mask, cfg.hint, cfg.min)
+    call.links = links
+    call
+  }
+
+  private def own(ctx: Context): List[String] =
+    (if (ctx == null || ctx.out == null) null else ctx.out.get("clean")) match {
+      case held: List[_] => held.asInstanceOf[List[String]]
+      case _ => Nil
+    }
+
+  // The links a call holds, for a copy of it: work that goes on past its limit
+  // must not walk records its caller may change.
+  def callLinks(ctx: Context): Links = callLinks(ctx, cleanConfig(ctx).min)
+
+  // The model says where a link may stand: its name need not tell a capability.
+  // None is registered, for a list holds many, and an entity keeps its own.
+  private def callLinks(ctx: Context, min: Int): Links = {
+    if (ctx == null) return NoLinks
+    if (ctx.links != null) return ctx.links
+    if (ctx.entity == null) return NoLinks
+    val paths = Struct.getpath(ctx.config, JList.of("entity", ctx.entity.getName(), "links")) match {
+      case l: JList[_] => l
+      case _ => return NoLinks
+    }
+
+    val met = new HashSet[String]()
+    val held = new HashSet[String]()
+    val alone = new HashSet[String]()
+    def add(v: Object): Unit = v match {
+      case link: String if min <= link.length && (0 <= link.indexOf('/') || 0 <= link.indexOf('?')) && met.add(link) =>
+        for (form <- forms(link)) {
+          val starts = urlStarts(form)
+          (if (starts.headOption.contains(0) && starts.size <= MOST_URLS) held else alone).add(form)
+        }
+      case _ =>
+    }
+
+    val fields = new ArrayList[Array[String]]()
+    paths.forEach { p =>
+      val path = String.valueOf(p)
+      if (path.startsWith("header:")) {
+        add(Response.headerValue(if (ctx.response == null) null else ctx.response.headers, path.substring(7)))
+      }
+      else fields.add(path.split("\\.", -1))
+    }
+
+    // The list grows as it is walked, and takes each map and list once.
+    val nodes = new ArrayList[Object]()
+    val walked = Collections.newSetFromMap(new IdentityHashMap[Object, java.lang.Boolean]())
+    def walk(v: Object): Unit = v match {
+      case _: JMap[_, _] | _: JList[_] => if (walked.add(v)) nodes.add(v)
+      case _ =>
+    }
+    def walkRecord(v: Object): Unit = v match {
+      case e: Entity => walk(e.heldData())
+      case _ => walk(v)
+    }
+    walk(ctx.entity.heldData())
+    walk(ctx.reqdata)
+    val result = ctx.result
+    if (result != null) {
+      walk(result.body)
+      result.resdata match {
+        case l: JList[_] => l.asInstanceOf[JList[Object]].forEach(walkRecord(_))
+        case one => walkRecord(one)
+      }
+    }
+    var i = 0
+    while (i < nodes.size) {
+      val node = nodes.get(i)
+      i += 1
+      node match {
+        case m: JMap[_, _] =>
+          fields.forEach { path =>
+            var at: Object = m
+            for (name <- path) at = Struct.getprop(at, name, null)
+            add(at)
+          }
+          m.asInstanceOf[JMap[Object, Object]].values().forEach(walk(_))
+        case l: JList[_] => l.asInstanceOf[JList[Object]].forEach(walk(_))
+        case _ =>
+      }
+    }
+
+    // An answer already read has its text on the response before a result is made.
+    val response = ctx.response
+    val ctype = Response.headerValue(if (response == null) null else response.headers, "content-type")
+    val read = if (response == null || Response.isBinaryResponse(ctx.point, ctype)) null else response.body
+    val body = if (result == null) null else result.body
+    // An event stream, or an answer that did not parse, has its fields there alone.
+    (if (result == null || result.text == null) read else result.text) match {
+      case text: String if body == null || Struct.getprop(body, Media.RawBody, null) != null =>
+        val names = new HashSet[String]()
+        fields.forEach(path => names.add(path.last))
+        fieldTexts(text, names).foreach(add)
+      case _ =>
+    }
+
+    if (held.isEmpty && alone.isEmpty) NoLinks else sortLinks(held, alone)
+  }
+
+  private def sortLinks(held: JSet[String], alone: JSet[String]): Links = {
+    val urls = held.toArray(new Array[String](0)).sorted
+    val inner = new Array[Int](urls.length)
+    for (i <- urls.indices) {
+      var at = i - 1
+      while (-1 < at && !urls(i).startsWith(urls(at))) at = inner(at)
+      inner(i) = at
+    }
+    new Links(urls, inner, alone)
+  }
+
+  // The longest URL held that a text goes on with from a place, or null. Each
+  // one that it does begins the last of them sorted before the text as well.
+  private def linkAt(links: Links, text: String, from: Int): String = {
+    var at = -1
+    var end = links.urls.length
+    while (at + 1 < end) {
+      val mid = (at + 1 + end) >>> 1
+      val url = links.urls(mid)
+      val met = same(url, text, from)
+      if (met == url.length || (from + met < text.length && url.charAt(met) < text.charAt(from + met))) at = mid
+      else end = mid
+    }
+    val met = if (at < 0) 0 else same(links.urls(at), text, from)
+    while (-1 < at && met < links.urls(at).length) at = links.inner(at)
+    if (at < 0) null else links.urls(at)
+  }
+
+  // How much of a URL a text goes on with, compared where it stands: the rest
+  // of the text would be a copy.
+  private def same(url: String, text: String, from: Int): Int = {
+    val end = Math.min(url.length, text.length - from)
+    var at = 0
+    while (at < end && url.charAt(at) == text.charAt(from + at)) at += 1
+    at
   }
 
   // encodeURIComponent, byte for byte: URLEncoder differs on space and `~!'()*`.
@@ -120,46 +307,273 @@ object Clean {
     catch { case _: RuntimeException => }
     try add(percentEncode(value))
     catch { case _: RuntimeException => }
-    try {
-      val j = Struct.jsonify(value)
-      if (j.length >= 2) add(j.substring(1, j.length - 1))
-    }
-    catch { case _: RuntimeException => }
+    add(between(quote(value)))
     out.toArray(new Array[String](0)).toList
   }
 
-  private[utility] def registerValue(cfg: CleanConfig, value: Object): Unit = value match {
-    case s: String if s.length >= cfg.min =>
-      cfg.synchronized {
-        var changed = false
-        for (form <- forms(s)) {
-          if (form.length >= cfg.min && !cfg.values.contains(form)) {
-            cfg.values.add(form)
-            changed = true
-          }
-        }
-        if (changed) cfg.values.sort(new java.util.Comparator[String] {
-          def compare(a: String, b: String): Int = Integer.compare(b.length, a.length)
-        })
-      }
-    case _ =>
+  // Longest first, so a prefix of one value cannot break another.
+  private def longestFirst(values: List[String]): List[String] = values.sortBy(-_.length)
+
+  private def register(held: List[String], min: Int, value: Object): List[String] = value match {
+    case s: String if min <= s.length =>
+      val met = forms(s).filter(form => min <= form.length && !held.contains(form))
+      if (met.isEmpty) held else longestFirst(held ++ met)
+    case _ => held
   }
 
+  private[utility] def registerValue(cfg: CleanConfig, value: Object): Unit =
+    cfg.synchronized { cfg.values = register(cfg.values, cfg.min, value) }
+
   def cleanAdd(ctx: Context, value: Object): Unit = registerValue(cleanConfig(ctx), value)
+
+  // For a value that is a secret of this call alone, which ends with it: a
+  // client that kept each would hold and search more with every download. The
+  // list is made anew, since work that may outlive the call has a copy of `out`.
+  def cleanAddCall(ctx: Context, value: Object): Unit =
+    if (ctx == null || ctx.out == null) cleanAdd(ctx, value)
+    else ctx.out.put("clean", register(own(ctx), cleanConfig(ctx).min, value))
 
   private def maskValue(cfg: CleanConfig, value: String): String =
     if (0 < cfg.hint && value.length > 2 * cfg.hint) cfg.mask + value.substring(value.length - cfg.hint)
     else cfg.mask
 
-  private def cleanString(cfg: CleanConfig, text: String): String = {
-    val values = cfg.synchronized { new ArrayList[String](cfg.values) }
-    var out = text
-    val it = values.iterator()
+  private def cleanString(cfg: CleanConfig, text: String, nest: Int = 0): String = {
+    if (cfg.links.alone.contains(text)) return maskValue(cfg, text)
+    val spans = fieldSpans(cfg, text, nest)
+    if (0 < cfg.links.urls.length) linkSpans(cfg, text, spans)
+    var out = maskSpans(cfg, text, spans)
+    for (value <- cfg.values) if (out.contains(value)) out = out.replace(value, maskValue(cfg, value))
+    out
+  }
+
+  // The secrets of a text are masked at once: a mask could hide a name or a
+  // link from the next search. A registered value that holds a field, as a key
+  // file does, is masked whole.
+  private def maskSpans(cfg: CleanConfig, text: String, spans: ArrayList[Span]): String = {
+    if (spans.isEmpty) return text
+
+    for (value <- cfg.values) {
+      var from = text.indexOf(value)
+      while (-1 < from) {
+        spans.add(new Span(from, from + value.length, maskValue(cfg, value)))
+        from = text.indexOf(value, from + value.length)
+      }
+    }
+    spans.sort((a, b) => if (a.from == b.from) Integer.compare(b.to, a.to) else Integer.compare(a.from, b.from))
+
+    val out = new java.lang.StringBuilder()
+    var last = new Span(0, 0, "")
+    val it = spans.iterator()
     while (it.hasNext) {
-      val v = it.next()
-      if (out.contains(v)) out = out.replace(v, maskValue(cfg, v))
+      val span = it.next()
+      if (last.to <= span.from) {
+        out.append(last.clear).append(text, last.to, span.from)
+        last = span
+      }
+      else if (last.to < span.to) last = new Span(last.from, span.to, cfg.mask)
+    }
+    out.append(last.clear).append(text, last.to, text.length).toString
+  }
+
+  private def urlStarts(text: String): Vector[Int] = {
+    val starts = Vector.newBuilder[Int]
+    val start = URL_START.matcher(text)
+    var at = 0
+    while (at < text.length) {
+      if (mayStart(text, at) && start.region(at, text.length).lookingAt()) {
+        starts += at
+        at = start.end
+      }
+      else at += 1
+    }
+    starts.result()
+  }
+
+  private def linkSpans(cfg: CleanConfig, text: String, spans: ArrayList[Span]): Unit =
+    for (at <- urlStarts(text)) {
+      val link = linkAt(cfg.links, text, at)
+      if (link != null) spans.add(new Span(at, at + link.length, maskValue(cfg, link)))
+    }
+
+  // Whether the letters at a place can begin a URL: to try the pattern at every
+  // place would take half the time of a clean.
+  private def mayStart(text: String, at: Int): Boolean = {
+    val next = if (at + 1 < text.length) text.charAt(at + 1) else ' '
+    text.charAt(at) match {
+      case 'h' | 'H' => 't' == next || 'T' == next
+      case 'a' | 'A' | 's' | 'S' => 'h' == next || 'H' == next || 'f' == next || 'F' == next
+      case _ => false
+    }
+  }
+
+  // JSON inside a text: what stands under a sensitive name, and each string
+  // that holds JSON or a link in turn. A text need not begin where a string
+  // does, so each quote may open one: every second quote belongs to the same
+  // reading, which masks a value within another once.
+  private def fieldSpans(cfg: CleanConfig, text: String, nest: Int): ArrayList[Span] = {
+    val spans = new ArrayList[Span]()
+    val named = new HashMap[String, java.lang.Boolean]()
+    val alone = cfg.links.alone
+    val masked = Array(0, 0)
+    var reading = 0
+    var at = text.indexOf('"')
+    while (-1 < at) {
+      val next = stringEnd(text, at)
+      val token = text.substring(at, next)
+      val from = fieldValue(text, next)
+      if (masked(reading) <= from && named.computeIfAbsent(token, t => sensitiveKey(cfg, unquote(t)))) {
+        val to = valueEnd(text, from)
+        masked(reading) = to
+        val value = text.substring(from, to)
+        if ("" != value && "null" != value) {
+          val held = unquote(value)
+          spans.add(new Span(from, to, quote(if (held == null) cfg.mask else maskValue(cfg, held))))
+        }
+      }
+      val held = if (ESCAPED.matcher(token).find()) unquoteCut(token) else null
+      if (held != null) {
+        val clear = if (nest < MAXNEST) cleanString(cfg, held, nest + 1) else cfg.mask
+        if (held != clear) spans.add(new Span(at, next, quote(clear)))
+      }
+      if (!alone.isEmpty) {
+        val link = between(token)
+        if (alone.contains(link)) spans.add(new Span(at + 1, at + 1 + link.length, maskValue(cfg, link)))
+      }
+      reading = 1 - reading
+      at = text.indexOf('"', Math.max(at + 1, next - 1))
+    }
+    spans
+  }
+
+  // Where the value of a JSON field begins, for a name that ends at `end`; -1
+  // where no value follows it.
+  private def fieldValue(text: String, end: Int): Int = {
+    val colon = pastSpace(text, end)
+    if (colon < text.length && ':' == text.charAt(colon)) pastSpace(text, colon + 1) else -1
+  }
+
+  // What a text states, as JSON does, for each field of these names, however it
+  // spells them.
+  private def fieldTexts(text: String, names: HashSet[String]): List[String] = {
+    var out = List[String]()
+    var at = text.indexOf('"')
+    while (-1 < at) {
+      val next = stringEnd(text, at)
+      val from = fieldValue(text, next)
+      if (-1 < from && from < text.length && '"' == text.charAt(from) &&
+          names.contains(unquote(text.substring(at, next)))) {
+        out = unquoteCut(text.substring(from, stringEnd(text, from))) :: out
+      }
+      at = text.indexOf('"', Math.max(at + 1, next - 1))
     }
     out
+  }
+
+  private def pastSpace(text: String, at: Int): Int = {
+    var past = at
+    while (past < text.length && text.charAt(past) <= ' ') past += 1
+    past
+  }
+
+  // Past the JSON string that begins at `at`.
+  private def stringEnd(text: String, at: Int): Int = {
+    var i = at + 1
+    while (i < text.length) {
+      val c = text.charAt(i)
+      i += 1
+      if ('"' == c) return i
+      if ('\\' == c) i += 1
+    }
+    text.length
+  }
+
+  // Past the JSON value that begins at `at`, a list or a map whole.
+  private def valueEnd(text: String, at: Int): Int = {
+    var depth = 0
+    var i = at
+    while (i < text.length) {
+      val c = text.charAt(i)
+      if ('"' == c) {
+        i = stringEnd(text, i)
+        if (0 == depth) return i
+      }
+      else {
+        if ('{' == c || '[' == c) depth += 1
+        else if ('}' == c || ']' == c) {
+          if (0 == depth) return i
+          depth -= 1
+          if (0 == depth) return i + 1
+        }
+        else if (0 == depth && (',' == c || c <= ' ')) return i
+        i += 1
+      }
+    }
+    text.length
+  }
+
+  // What a JSON string says; null where the text is no whole one. The SDK's
+  // own reader takes escapes that JSON has not.
+  private def unquote(token: String): String = {
+    val end = token.length - 1
+    if (end < 1 || '"' != token.charAt(0) || '"' != token.charAt(end)) return null
+    if (token.indexOf('\\') < 0) return token.substring(1, end)
+    val out = new java.lang.StringBuilder(end)
+    var i = 1
+    while (i < end) {
+      val c = token.charAt(i)
+      i += 1
+      if (c < ' ' || '"' == c) return null
+      if ('\\' != c) out.append(c)
+      else {
+        if (end <= i) return null
+        val escape = token.charAt(i)
+        i += 1
+        val at = ESCAPES.indexOf(escape)
+        if (-1 < at) out.append(CONTROLS.charAt(at))
+        else {
+          val code = if ('u' == escape) escapedCode(token, i) else -1
+          if (code < 0) return null
+          out.append(code.toChar)
+          i += 4
+        }
+      }
+    }
+    out.toString
+  }
+
+  // The code that the hex digits at `at` stand for; -1 where the string ends,
+  // or another character stands, before the fourth.
+  private def escapedCode(token: String, at: Int): Int = {
+    var code = 0
+    var i = at
+    while (0 <= code && i < at + 4) {
+      val digit = token.charAt(i)
+      code = if (HexFormat.isHexDigit(digit)) 16 * code + HexFormat.fromHexDigit(digit) else -1
+      i += 1
+    }
+    code
+  }
+
+  // As JSON.stringify writes a string, which Struct.jsonify does but for half
+  // of a surrogate pair.
+  private def quote(text: String): String = {
+    val out = new java.lang.StringBuilder()
+    Struct.jsonify(text).codePoints().forEach { c =>
+      if (0xD800 <= c && c <= 0xDFFF) out.append('\\').append('u').append(Integer.toHexString(c))
+      else out.appendCodePoint(c)
+    }
+    out.toString
+  }
+
+  // What stands between a string's quotes, the last of which a cut text lacks.
+  private def between(token: String): String = token.drop(1).stripSuffix("\"")
+
+  // As unquote, for a string that may run past the end of its text.
+  private def unquoteCut(token: String): String = {
+    val whole = unquote(token)
+    if (whole != null) return whole
+    val closed = unquote(token + '"')
+    if (closed != null) closed else unquote(CUT.matcher(token).replaceFirst("") + '"')
   }
 
   private def sensitiveKey(cfg: CleanConfig, key: Object): Boolean = {
@@ -451,7 +865,8 @@ object Clean {
     if (out eq DROP) null else out
   }
 
-  def clean(ctx: Context, v: Object): Object = cleanWith(cleanConfig(ctx), v, ctx)
+  def clean(ctx: Context, v: Object): Object =
+    if (cleanConfig(ctx).active) cleanWith(callConfig(ctx), v, ctx) else v
 
   def cleanKey(ctx: Context, key: Object): Boolean = sensitiveKey(cleanConfig(ctx), key)
 
@@ -528,19 +943,14 @@ object Clean {
     fetchdef
   }
 
-  // Whether a named value is a secret: by its name, or by a registered value
-  // it holds. Answered with clean off too: a redirect asks, not a diagnostic.
+  // Whether a named value is a secret: by its name, or by one that clean finds
+  // in it. Answered with clean off too: a redirect asks, not a diagnostic.
   def cleanSecret(ctx: Context, key: Object, value: Object): Boolean = {
-    val cfg = cleanConfig(ctx)
-    if (sensitiveKey(cfg, key)) return true
-    value match {
-      case text: String =>
-        val values = cfg.synchronized { new ArrayList[String](cfg.values) }
-        val it = values.iterator()
-        while (it.hasNext) if (text.contains(it.next())) return true
-        false
+    val cfg = callConfig(ctx)
+    sensitiveKey(cfg, key) || (value match {
+      case text: String => text != cleanString(cfg, text)
       case _ => false
-    }
+    })
   }
 }
 

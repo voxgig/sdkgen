@@ -3,6 +3,7 @@ package KOTLINPACKAGE.core
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ThreadLocalRandom
 
+import KOTLINPACKAGE.utility.Links
 import KOTLINPACKAGE.utility.nameMap
 import KOTLINPACKAGE.utility.plainRecord
 import KOTLINPACKAGE.utility.struct.Struct
@@ -29,6 +30,8 @@ class Context(ctxmap: MutableMap<String, Any?>?, basectx: Context?) : Cloneable 
   var optable: Array<Any?>? = null
   // The clean registry, beside the options rather than in them.
   var cleancfg: Any? = null
+  // The links a call held when it was copied for work that may outlive it.
+  internal var links: Links? = null
   var opmap: MutableMap<String, Operation>? = null
   var response: Response? = null
   var result: Result? = null

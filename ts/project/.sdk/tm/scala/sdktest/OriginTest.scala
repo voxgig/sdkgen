@@ -5,15 +5,15 @@
 
 import java.io.ByteArrayInputStream
 import java.lang.reflect.{InvocationTargetException, Method, Modifier}
-import java.net.InetSocketAddress
+import java.net.{InetSocketAddress, URLEncoder}
 import java.nio.charset.StandardCharsets
 import java.util.{ArrayList, Collections, HashMap, LinkedHashMap, List => JList, Map => JMap, TreeMap}
 import java.util.function.{BiFunction, Supplier}
 
 import com.sun.net.httpserver.{HttpExchange, HttpServer}
 
-import SCALAPACKAGE.core.{Config, Context, FetcherFn, Point, ProjectNameSDK, SdkEntity, SdkError}
-import SCALAPACKAGE.utility.{Fetcher, MakePoint, OptionUtility, Origin}
+import SCALAPACKAGE.core.{Config, Context, FetcherFn, Point, ProjectNameSDK, SdkEntity, SdkError, Spec}
+import SCALAPACKAGE.utility.{CleanConfig, Fetcher, MakePoint, OptionUtility, Origin}
 import SCALAPACKAGE.utility.struct.Struct
 
 object SdkOriginTestMain {
@@ -24,6 +24,15 @@ object SdkOriginTestMain {
   private val COOKIE = "COOKIE-canary-c2m8l6"
   private val STATED = "STATED-canary-l1k5m3"
   private val SECRET = "SECRET-canary-s9p4v1"
+  private val CAPSIG = "CAPSIG-p9o8i7u6y5"
+  private val CAPKEY = "CAPKEY-q1w2e3/20261230/eu-west-1/s3/request"
+  private val CAPTOKEN = "captok-7"
+  // As a store signs a download, plain values beside the secret ones.
+  private val SIGNED = "/file?X-Amz-Algorithm=HMAC-SHA256&X-Amz-Credential=" +
+    URLEncoder.encode(CAPKEY, StandardCharsets.UTF_8) +
+    "&X-Amz-Expires=3600&X-Amz-SignedHeaders=host&X-Amz-Security-Token=" + CAPTOKEN +
+    "&X-Amz-Signature=" + CAPSIG + "&response-content-type=application%2Foctet-stream" +
+    "&response-content-disposition=attachment%3B%20filename%3Dtalk.wav"
   // Under a name no scheme places its credential in.
   private val CRUMB = "origin-probe=" + COOKIE
 
@@ -65,6 +74,7 @@ object SdkOriginTestMain {
         if ("api" == where) {
           if ("/up" == path || "declared" == route) declared + "/landed"
           else if ("/up-other" == path || "elsewhere" == route) otherhost + "/landed"
+          else if ("/signed" == path) otherhost + SIGNED
           else null
         }
         else if ("/hop" == path) otherhost + "/landed"
@@ -78,7 +88,10 @@ object SdkOriginTestMain {
         val out = "{}".getBytes(StandardCharsets.UTF_8)
         val head = "HEAD" == ex.getRequestMethod
         ex.getResponseHeaders.set("content-type", "application/json")
-        ex.sendResponseHeaders(if ("/denied" == path) 403 else 200, if (head) -1 else out.length.toLong)
+        val created = "/created" == path
+        if (created) ex.getResponseHeaders.set("location", otherhost + SIGNED)
+        ex.sendResponseHeaders(if ("/denied" == path) 403 else if (created) 201 else 200,
+          if (head) -1 else out.length.toLong)
         if (!head) {
           val os = ex.getResponseBody
           try os.write(out) finally os.close()
@@ -122,6 +135,10 @@ object SdkOriginTestMain {
     if (point != null) ctxmap.put("point", point)
     client.getUtility().makeContext(ctxmap, client.getRootCtx())
   }
+
+  // What the client masks in every call.
+  private def kept(client: ProjectNameSDK): List[String] =
+    client.getRootCtx().cleancfg.asInstanceOf[CleanConfig].values
 
   private def status(res: Object): Int = Struct.getprop(res, "status", null) match {
     case n: Number => n.intValue
@@ -233,6 +250,17 @@ object SdkOriginTestMain {
     check(cx.utility.cleanSecret(cx, "x-note", "Token " + STATED), "the stated credential is not masked")
     check(!String.valueOf(cx.utility.clean(cx, om("note" -> ("the token is " + STATED)))).contains(STATED),
       "the stated token is not masked")
+  }
+
+  def bareRequestACredentialTheLinkStatesEndsWithItsCall(): Unit = {
+    val one = client(om("auth" -> off()))
+    val before = kept(one)
+    val cx = ctxOf(one, null)
+    same(200, status(Fetcher.bareRequest(cx, declared + "/landed",
+      om("method" -> "GET", "headers" -> om("authorization" -> ("Token " + STATED))))))
+    check(cx.utility.cleanSecret(cx, "x-note", "Token " + STATED), "the call does not mask it")
+    check(!cx.utility.cleanSecret(ctxOf(one, null), "x-note", "Token " + STATED), "a later call masks it")
+    same(before, kept(one), "the client keeps it")
   }
 
   def bareRequestARedirectedOneKeepsItsCredentialOnItsOwnOrigin(): Unit = {
@@ -384,6 +412,32 @@ object SdkOriginTestMain {
       }
       same(OPT, landed.head.headers.get("x-opt"), path)
     }
+  }
+
+  def redirectWhatOneNamesIsMaskedForItsCallAndTheClientKeepsNone(): Unit = {
+    arrivals.clear()
+    val one = client()
+    val before = kept(one)
+    val seen = List("CAPSIG", CAPSIG, CAPKEY, CAPTOKEN, otherhost + SIGNED).mkString(" ")
+    val plain = "host 3600 application/octet-stream attachment; filename=talk.wav"
+
+    val download = ctxOf(one, null)
+    same(200, status(download.utility.fetcher(download, apibase + "/signed", om("method" -> "GET",
+      "headers" -> apiHeaders(), "transfer" -> om("slot" -> "file", "direction" -> "read")))))
+    same(1, at("other").size)
+
+    // An answer that names a resource there, as the create of an upload session does.
+    val create = ctxOf(one, om())
+    create.spec = new Spec(om("base" -> apibase, "path" -> "created", "method" -> "POST"))
+    same(201, create.utility.makeRequest(create).status)
+
+    for (call <- List(download, create)) {
+      same("CAPSIG" + " [redacted]" * 4, call.utility.clean(call, seen))
+      same(plain, call.utility.clean(call, plain))
+    }
+    val later = ctxOf(one, null)
+    same(seen, later.utility.clean(later, seen), "a later call masks it")
+    same(before, kept(one), "the client keeps it")
   }
 
   def redirectTheAnswerNamesTheUrlItCameFrom(): Unit = {
@@ -892,6 +946,8 @@ object SdkOriginTestMain {
         (() => bareRequestAnotherOriginIsSentNothingOfTheClients()),
       "bareRequestACredentialTheLinkStatesIsSentAsStatedAndMaskedFromThenOn" ->
         (() => bareRequestACredentialTheLinkStatesIsSentAsStatedAndMaskedFromThenOn()),
+      "bareRequestACredentialTheLinkStatesEndsWithItsCall" ->
+        (() => bareRequestACredentialTheLinkStatesEndsWithItsCall()),
       "bareRequestARedirectedOneKeepsItsCredentialOnItsOwnOrigin" ->
         (() => bareRequestARedirectedOneKeepsItsCredentialOnItsOwnOrigin()),
       "bareRequestAStreamBodyReachesAnotherOriginWithItsBytes" ->
@@ -904,6 +960,8 @@ object SdkOriginTestMain {
         (() => redirectAHopToTheServerThePointDeclaresKeepsTheCredential()),
       "redirectTheSamePathAtAnotherHostOrFromAPointThatDeclaresNoServerCarriesNone" ->
         (() => redirectTheSamePathAtAnotherHostOrFromAPointThatDeclaresNoServerCarriesNone()),
+      "redirectWhatOneNamesIsMaskedForItsCallAndTheClientKeepsNone" ->
+        (() => redirectWhatOneNamesIsMaskedForItsCallAndTheClientKeepsNone()),
       "redirectTheAnswerNamesTheUrlItCameFrom" -> (() => redirectTheAnswerNamesTheUrlItCameFrom()),
       "pointCarriesTheServersItDeclares" -> (() => pointCarriesTheServersItDeclares()),
       "apiOriginWithoutABaseNeitherTheBaseNorARelativeServerNamesAnOrigin" ->

@@ -1190,7 +1190,7 @@ for my $kind (qw(text link)) {
   });
 }
 
-# A value is found whether it, or the text, holds characters or their bytes.
+# A value or a name is found whether it, or the text, holds characters or their bytes.
 {
   my $characters = "cl\x{e9}-\x{65e5}\x{672c}";
   utf8::encode(my $bytes = $characters);
@@ -1200,6 +1200,37 @@ for my $kind (qw(text link)) {
     is($utility->{clean}->($ctx, "the $held{$_} told"), 'the [redacted] told',
       "clean: a value of $value in a text of $_") for sort keys %held;
   }
+  my $link = 'https://files.test/e1?sig=aB3xYz';
+  for my $name (sort keys %held) {
+    for my $key (sort keys %held) {
+      my $handed = holding({ links => ["file.$held{$name}"], result => { body => { file => { $held{$key} => $link } } } });
+      is($utility->{clean}->($handed, "GET $link failed"), 'GET [redacted] failed',
+        "clean: a link under a name of $key that the model writes in $name");
+      my $masked = $utility->{clean}->(holding({ clean => { keys => [$held{$name}] } }), { $held{$key} => 'v-1' });
+      is_deeply([values %$masked], ['[redacted]'], "clean: a field of $key under a name set in $name");
+    }
+  }
+}
+
+# A name is found in either case of its letters, in each way that a string can hold them.
+{
+  my $forms = sub {
+    my ($plain) = @_;
+    utf8::upgrade(my $characters = $plain);
+    utf8::encode(my $bytes = $plain);
+    return { 'characters' => $characters, 'plain characters' => $plain, 'bytes' => $bytes };
+  };
+  my $told = sub {
+    my ($name, $key) = @_;
+    return $utility->{clean}->(holding({ clean => { keys => [$name] } }), { $key => 'v-1' });
+  };
+  my ($names, $keys) = ($forms->("cl\x{e9}"), $forms->("CL\x{c9}"));
+  for my $name (sort keys %$names) {
+    is_deeply([values %{ $told->($names->{$name}, $keys->{$_}) }], ['[redacted]'],
+      "clean: a field of $_ in capitals under a name set in $name") for sort keys %$keys;
+  }
+  my ($set, $met) = map { $forms->($_)->{characters} } "\x{c3}\x{a9}", "\x{e3}\x{a9}";
+  is_deeply([values %{ $told->($set, $met) }], ['[redacted]'], 'clean: a name of characters is not decoded again');
 }
 
 

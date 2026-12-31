@@ -884,7 +884,8 @@ def _handed(target, point, status):
     headers = {}
     for link in point["links"]:
         if link["url"].startswith("header:"):
-            headers[link["url"][len("header:"):].lower()] = CAPABILITY
+            # Another URL than the record's, which its mask would hide.
+            headers[link["url"][len("header:"):].lower()] = CAPABILITY.replace(CAP_HOST, "other.example.net")
         else:
             place(record, link["url"], CAPABILITY)
     body = [record] if "list" == target[1] else record

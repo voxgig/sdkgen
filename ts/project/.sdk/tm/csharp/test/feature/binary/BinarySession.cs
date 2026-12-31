@@ -21,6 +21,8 @@ public partial class BinaryTest
 {
     private const int SessionSize = 5000;
 
+    private const string SessionSigned = "q8Zt4LmW2xYb";
+
     private sealed record SessionRef(string Entity, MethodInfo Accessor, string Path, string Dialect);
 
     private sealed class Kept
@@ -397,7 +399,8 @@ public partial class BinaryTest
                     var size = JsonDocument.Parse(0 == body.Length ? "{}" : Encoding.UTF8.GetString(body)).RootElement
                         .GetProperty("size").GetInt64();
                     var made = "s" + Kept.Count;
-                    var location = ("elsewhere" == fault ? Other : "") + url + "/" + made;
+                    var location = "elsewhere" == fault
+                        ? Other + url + "/" + made + "?signature=" + SessionSigned : url + "/" + made;
                     Kept[made] = new Kept { Id = made, Size = size, Dialect = dialect ?? "", Location = location };
                     Answer(stream, 201, new List<(string, string)> { json, ("location", location) }.Concat(own).ToList(),
                         Map(("id", made), ("size", size), ("offset", 0)));
@@ -854,11 +857,21 @@ public partial class BinaryTest
             var told = net.Location(IdOf(ent));
             Check(!Text(sdk.GetUtility().Clean(sdk.GetRootCtx(), Map(("told", told)))).Contains(told),
                 "the create's Location was not a secret before Token()");
+            var forms = new List<object?>
+            {
+                told, told.Substring("http://".Length), "signature=" + SessionSigned, SessionSigned,
+            };
+            var hidden = Text(forms.Select(_ => "[redacted]"));
+            string Shown(ProjectNameSDK client) => Text(client.GetUtility().Clean(client.GetRootCtx(), forms));
+            Check(hidden == Shown(sdk), Shown(sdk));
             var err = Refused(() => Sess(ent).Send(SessionContent(7)));
             Check("binary_redirect_refused" == err.Code, err.Code);
             var url = Sess(ent).Token()["url"] as string ?? "";
             Check(url.StartsWith(net.Other, StringComparison.Ordinal), url);
             Check(!Text(sdk.GetUtility().Clean(sdk.GetRootCtx(), Map(("url", url)))).Contains(url), "the URL was kept");
+            var later = SessionClient(net.Base, Map(("hosts", new List<object?> { "localhost" })));
+            Sess(SessionEntity(later, ref_)).Resume(Sess(ent).Token());
+            Check(hidden == Shown(later), Shown(later));
         });
 
         Add("write: false refuses before any request", ref_ =>

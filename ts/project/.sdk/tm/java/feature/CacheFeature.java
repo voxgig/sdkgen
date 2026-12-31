@@ -127,6 +127,13 @@ public class CacheFeature extends BaseFeature {
       }
     }
 
+    // A link to a file is good for a while, and may be good once: a stored one
+    // would answer the call that asks for a fresh one.
+    if (ctx.point != null && ctx.point.get("links") != null) {
+      bypassed();
+      return inner.fetch(ctx, url, fetchdef);
+    }
+
     String key = method + " " + url + " " + digest(ctx, fetchdef.get("headers"));
     long now = FeatureOptions.foptNow(this.options).getAsLong();
 

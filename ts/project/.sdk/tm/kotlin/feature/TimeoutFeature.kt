@@ -12,6 +12,7 @@ import KOTLINPACKAGE.core.FetcherFn
 import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.utility.ResultBody
+import KOTLINPACKAGE.utility.callLinks
 import KOTLINPACKAGE.utility.release
 
 // Per-request timeout. Wraps the active transport and races each attempt, its
@@ -118,6 +119,7 @@ class TimeoutFeature : BaseFeature("timeout", "0.0.1", true) {
 
     init {
       this.ctx.out = mine(live.out)
+      this.ctx.links = callLinks(live)
       this.ctx.ctrl = live.ctrl.clone()
       this.ctx.ctrl.explain = live.ctrl.explain?.let { mine(it) }
       val headers = Helpers.toMapAny(fetchdef["headers"])

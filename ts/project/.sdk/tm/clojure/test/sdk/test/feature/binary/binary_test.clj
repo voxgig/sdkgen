@@ -2553,6 +2553,8 @@
 
 (def ^:private SESSION-SIZE 5000)
 
+(def ^:private SESSION-SIGNED "q8Zt4LmW2xYb")
+
 (defn- session-content ^bytes [seed]
   (let [b (byte-array SESSION-SIZE)]
     (dotimes [i SESSION-SIZE] (aset-byte b i (unchecked-byte (bit-and (+ (* i 13) seed) 255))))
@@ -2661,7 +2663,9 @@
                                   (= "POST" method)
                                   (let [size (long (get (core/json-parse (String. ^bytes body "UTF-8")) "size"))
                                         sid (str "s" (count @(:kept net)))
-                                        location (str (if (= "elsewhere" fault) @(:other net) "") url "/" sid)]
+                                        location (if (= "elsewhere" fault)
+                                                   (str @(:other net) url "/" sid "?signature=" SESSION-SIGNED)
+                                                   (str url "/" sid))]
                                     (swap! (:kept net) assoc sid {:size size :bytes (byte-array 0) :dialect dialect :location location})
                                     [201 (merge {"content-type" "application/json" "location" location} own)
                                      {"id" sid "size" size "offset" 0}])
@@ -2953,12 +2957,18 @@
           (reset! (:fault net) "elsewhere")
           (let [ent (opened c ref)
                 _ (reset! (:fault net) nil)
-                told (:location (get @(:kept net) (s-id ent)))]
+                told (:location (get @(:kept net) (s-id ent)))
+                forms (vs/jt told (str/replace-first told "http://" "") (str "signature=" SESSION-SIGNED) SESSION-SIGNED)
+                hidden (vs/jsonify (apply vs/jt (repeat 4 "[redacted]")) (vs/jm "indent" 0))]
             (t/is-false (str/includes? (cleaned c (jmap [["told" told]])) told) "the Location before token()")
+            (t/is-eq (cleaned c forms) hidden "each form of it")
             (t/is-eq (:code (refused #(s-send ref ent (session-content 7)))) "binary_redirect_refused" "code")
             (let [url (get (s-token ref ent) "url")]
               (t/is-true (str/starts-with? (str url) @(:other net)) (str url))
-              (t/is-false (str/includes? (cleaned c (jmap [["url" url]])) url) "the token's URL")))))]
+              (t/is-false (str/includes? (cleaned c (jmap [["url" url]])) url) "the token's URL"))
+            (let [later (client [["hosts" (vs/jt "localhost")]])]
+              (s-resume ref (s-make later ref) (s-token ref ent))
+              (t/is-eq (cleaned later forms) hidden "each form of it, in a client that resumes the session")))))]
 
      ["write: false refuses before any request"
       (fn [ref]

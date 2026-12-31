@@ -39,6 +39,9 @@ const URL_START = /https?(?::\/\/|%3A%2F%2F)|[as][hf]r[0u][cu](?:[hf]m6ly|dovl)/
 // The search of a text for held links stays linear while no link holds more URLs than this.
 const MOST_URLS = 8
 
+// How many JSON strings deep a text is searched: each doubles the backslashes of what it holds.
+const MAXNEST = 8
+
 
 /**
  * @param {any} key
@@ -151,8 +154,12 @@ function callLinks(ctx, min) {
     else fields.push(path.split('.'))
   }
 
+  // An answer already read has its text on the response before a result is made.
+  const { point, response } = ctx
+  const read = isBinaryResponse(point, headerValue(response?.headers, 'content-type')) ? undefined : response?.body
+  const { body, resdata, text = read } = ctx.result || {}
+
   // The set grows as it is walked, and takes each value once.
-  const { body, resdata, text } = ctx.result || {}
   const nodes = new Set([ctx.entity._data, ctx.reqdata, body,
     ...(Array.isArray(resdata) ? resdata : [resdata]).map((record) => record?._data ?? record)])
   for (const node of nodes) {
@@ -327,13 +334,14 @@ function maskValue(cfg, value) {
 /**
  * @param {CleanConfig} cfg
  * @param {string} text
+ * @param {number} [nest]
  * @returns {string}
  */
-function cleanString(cfg, text) {
+function cleanString(cfg, text, nest = 0) {
   if (true === cfg.links?.alone.has(text)) {
     return maskValue(cfg, text)
   }
-  const fields = fieldSpans(cfg, text)
+  const fields = fieldSpans(cfg, text, nest)
   let out = maskSpans(cfg, text, null == cfg.links ? fields : fields.concat(linkSpans(cfg, cfg.links, text)))
   for (const value of cfg.values) {
     if (out.includes(value)) {
@@ -406,9 +414,10 @@ function linkSpans(cfg, links, text) {
 /**
  * @param {CleanConfig} cfg
  * @param {string} text
+ * @param {number} nest
  * @returns {Span[]}
  */
-function fieldSpans(cfg, text) {
+function fieldSpans(cfg, text, nest) {
   /** @type {Span[]} */
   const spans = []
   /** @type {Map<string, boolean>} */
@@ -436,7 +445,7 @@ function fieldSpans(cfg, text) {
       }
     }
     const held = ESCAPED.test(token) ? unquoteCut(token) : undefined
-    const clear = undefined === held ? held : cleanString(cfg, held)
+    const clear = undefined === held ? held : nest < MAXNEST ? cleanString(cfg, held, nest + 1) : cfg.mask
     if (held !== clear) {
       spans.push({ from: at, to: next, clear: JSON.stringify(clear) })
     }

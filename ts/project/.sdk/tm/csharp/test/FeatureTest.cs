@@ -1718,6 +1718,36 @@ public class FeatureCacheTest
         Assert.Equal(2, f.Bypass);
     }
 
+    [Fact]
+    public void TheAnswerOfAPointThatHandsOutALinkToAFileIsAskedForEachTime()
+    {
+        if (Fh.SkipWithout("cache")) return;
+        var rec = new FhRecorder
+        {
+            Reply = (n, _) => Fh.Texted("{\"url\":\"https://files.example.test/e1?sig=" + n + "\"}"),
+        };
+        var f = new CacheFeature();
+        var h = Fh.Make(rec.Fetch, (f, null));
+        FhOpResult Read(params object?[] links) => h.Op(new FhOpSpec
+        {
+            Op = "load",
+            Path = "/episode/e1/audio-link",
+            Point = 0 == links.Length ? new() : new() { ["links"] = links.ToList() },
+        });
+        var link = new Dictionary<string, object?> { ["url"] = "url", ["slot"] = "audio", ["dir"] = "read" };
+        foreach (var n in new[] { 1, 2 })
+        {
+            Assert.Equal(new Dictionary<string, object?> { ["url"] = "https://files.example.test/e1?sig=" + n },
+                Read(link).Data);
+        }
+        Assert.Equal((2, 0L), (f.Bypass, f.Size));
+
+        // Another point's answer is stored as before.
+        Read();
+        Read();
+        Assert.Equal(3, rec.Calls.Count);
+    }
+
     // The answer a replay stands in for, its body unread, is let go once; one
     // read by its json, or passed by unread for another type, is not.
     [Fact]

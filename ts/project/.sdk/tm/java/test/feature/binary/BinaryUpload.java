@@ -52,6 +52,8 @@ final class BinaryUpload {
 
   private static final int SIZE = 5000;
 
+  private static final String SIGNED = "q8Zt4LmW2xYb";
+
   record Ref(String entity, Method accessor, String path, String dialect) {}
 
   private static final class Kept {
@@ -316,7 +318,8 @@ final class BinaryUpload {
         Kept k;
         synchronized (KEPT) {
           String made = "s" + KEPT.size();
-          location = ("elsewhere".equals(planned) ? other : "") + url + "/" + made;
+          location = "elsewhere".equals(planned)
+              ? other + url + "/" + made + "?signature=" + SIGNED : url + "/" + made;
           k = new Kept(made, ((Number) ((Map<String, Object>) spec).get("size")).longValue(),
               dialect, location);
           KEPT.put(made, k);
@@ -890,11 +893,17 @@ final class BinaryUpload {
         told = KEPT.get(String.valueOf(((Map<String, Object>) ent.data()).get("id"))).location;
       }
       assertFalse(masked(sdk, Map.of("told", told)).contains(told), told);
+      List<Object> forms = List.of(told, told.substring("http://".length()), "signature=" + SIGNED, SIGNED);
+      String hidden = Struct.jsonify(Collections.nCopies(forms.size(), "[redacted]"));
+      assertEquals(hidden, masked(sdk, forms));
       assertEquals("binary_redirect_refused",
           BinaryTest.refused(() -> send(ent, content(7), null, null)).code);
       String url = String.valueOf(token(ent).get("url"));
       assertTrue(url.startsWith(other), url);
       assertFalse(masked(sdk, Map.of("url", url)).contains(url), url);
+      ProjectNameSDK later = client(opts("hosts", List.of("localhost")));
+      resume(entity(later, ref), token(ent));
+      assertEquals(hidden, masked(later, forms));
     }));
 
     cases.add(new RefCase("write: false refuses before any request", (ref) -> {

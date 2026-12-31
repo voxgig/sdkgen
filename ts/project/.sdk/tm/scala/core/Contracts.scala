@@ -8,6 +8,9 @@ trait Entity {
   def make(): Entity
   def data(args: Object*): Object
   def matchArgs(args: Object*): Object
+  // The record as it is held, for the SDK's own use: no hook runs, and nothing
+  // is copied.
+  def heldData(): Object = null
 }
 
 // The full CRUD entity contract of the ProjectName SDK. Every generated

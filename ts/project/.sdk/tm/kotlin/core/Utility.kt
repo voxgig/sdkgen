@@ -20,6 +20,7 @@ class Utility private constructor(register: Boolean) {
 
   lateinit var clean: (Context, Any?) -> Any?
   lateinit var cleanAdd: (Context, Any?) -> Unit
+  lateinit var cleanAddCall: (Context, Any?) -> Unit
   lateinit var cleanSecret: (Context, Any?, Any?) -> Boolean
   lateinit var done: (Context) -> Any?
   lateinit var makeError: (Context, RuntimeException?) -> Any?
@@ -70,6 +71,7 @@ class Utility private constructor(register: Boolean) {
 
     u.clean = this.clean
     u.cleanAdd = this.cleanAdd
+    u.cleanAddCall = this.cleanAddCall
     u.cleanSecret = this.cleanSecret
     u.done = this.done
     u.makeError = this.makeError

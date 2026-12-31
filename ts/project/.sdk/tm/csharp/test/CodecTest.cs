@@ -1401,6 +1401,7 @@ public class CodecTest
         var carried = Config().GetValueOrDefault("feature") as Dictionary<string, object?>;
         var retrying = null != carried && null != carried.GetValueOrDefault("retry");
         ProjectNameSDK? last = null;
+        Context? call = null;
         ProjectNameEntityBase Entity(MethodInfo accessor, Dictionary<string, object?> point, string want,
             List<object?>? hosts = null)
         {
@@ -1427,6 +1428,13 @@ public class CodecTest
             }
             options["feature"] = feature;
             last = new ProjectNameSDK(TestRunner.AtPath(TestRunner.Signed(options)));
+            var utility = last.GetRootCtx().Utility!;
+            var sent = utility.Fetcher;
+            utility.Fetcher = (ctx, url, def) =>
+            {
+                call = ctx;
+                return sent(ctx, url, def);
+            };
             var ent = (ProjectNameEntityBase)accessor.Invoke(last, new object?[] { null })!;
             ent.Data(Params(point));
             ent.Match(Params(point));
@@ -1449,9 +1457,9 @@ public class CodecTest
                     Assert.Equal("FAR-BYTES", Latin1.GetString((byte[])Call(handle, "Bytes", null, ctrl)!));
                     Assert.Equal(new[] { "api", "other" }, Where());
                     Bare();
-                    var quoted = last!.GetUtility().Clean(last.GetRootCtx(),
+                    var quoted = last!.GetUtility().Clean(call!,
                         "redirected to " + otherBase + "/far?sig=" + Capability + "&x=1") as string ?? "";
-                    Assert.DoesNotContain(Capability, quoted);
+                    Assert.False(quoted.Contains(Capability), "the call did not mask the link");
                     followed++;
 
                     Clear();

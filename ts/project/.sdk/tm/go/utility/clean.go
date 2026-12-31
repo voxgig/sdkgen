@@ -55,6 +55,10 @@ const cleanLongestStart = len("https%3A%2F%2F")
 // more URLs than this.
 const cleanMostURLs = 8
 
+// How many JSON strings deep a text is searched: each doubles the backslashes
+// of what it holds.
+const cleanMaxNest = 8
+
 // The derived clean block makeOptions builds, shared by every context of a
 // client. Unlike the ts reference it is appended to from any goroutine
 // (prepareAuth registers per request), so the registry is locked.
@@ -584,10 +588,20 @@ func callLinks(ctx *core.Context, min int) *cleanLinks {
 		}
 	}
 
+	// An answer already read has its text on the response before a result is made.
+	text, body := "", any(nil)
+	if response := ctx.Response; nil != response &&
+		!core.IsBinaryResponse(ctx.Point, core.HeaderValue(response.Headers, "content-type")) {
+		text, _ = response.Body.(string)
+	}
 	walk(cleanHeld(ctx.Entity, ctx.Data))
 	walk(ctx.Reqdata)
 	if result := ctx.Result; nil != result {
-		walk(result.Body)
+		body = result.Body
+		if "" != result.Text {
+			text = result.Text
+		}
+		walk(body)
 		records, many := result.Resdata.([]any)
 		if !many {
 			records = []any{result.Resdata}
@@ -595,15 +609,15 @@ func callLinks(ctx *core.Context, min int) *cleanLinks {
 		for _, record := range records {
 			walk(cleanHeld(record, record))
 		}
-		// An event stream, or an answer that did not parse, has its fields there alone.
-		if nil == result.Body || nil != core.ToMapAny(result.Body)[rawBodyKey] {
-			names := map[string]bool{}
-			for _, path := range fields {
-				names[path[len(path)-1]] = true
-			}
-			for _, link := range fieldTexts(result.Text, names) {
-				add(link)
-			}
+	}
+	// An event stream, or an answer that did not parse, has its fields there alone.
+	if nil == body || nil != core.ToMapAny(body)[rawBodyKey] {
+		names := map[string]bool{}
+		for _, path := range fields {
+			names[path[len(path)-1]] = true
+		}
+		for _, link := range fieldTexts(text, names) {
+			add(link)
 		}
 	}
 
@@ -693,10 +707,14 @@ func (c *cleaner) maskValue(value string) string {
 }
 
 func (c *cleaner) cleanString(text string) string {
+	return c.cleanNested(text, 0)
+}
+
+func (c *cleaner) cleanNested(text string, nest int) string {
 	if nil != c.links && c.links.alone[text] {
 		return c.maskValue(text)
 	}
-	spans := c.fieldSpans(text)
+	spans := c.fieldSpans(text, nest)
 	if nil != c.links {
 		spans = append(spans, c.linkSpans(text)...)
 	}
@@ -780,7 +798,7 @@ func startsURL(text string) bool {
 // holds JSON or a link in turn. A text need not begin where a string does, so
 // each quote may open one: every second quote belongs to the same reading,
 // which masks a value within another once.
-func (c *cleaner) fieldSpans(text string) []cleanSpan {
+func (c *cleaner) fieldSpans(text string, nest int) []cleanSpan {
 	spans := []cleanSpan{}
 	named := map[string]bool{}
 	masked := [2]int{}
@@ -809,7 +827,11 @@ func (c *cleaner) fieldSpans(text string) []cleanSpan {
 		}
 		if cleanEscaped.MatchString(token) {
 			if held, whole := unquoteCut(token); whole {
-				if clear := c.cleanString(held); held != clear {
+				clear := c.cfg.mask
+				if nest < cleanMaxNest {
+					clear = c.cleanNested(held, nest+1)
+				}
+				if held != clear {
 					spans = append(spans, cleanSpan{at, next, quote(clear)})
 				}
 			}

@@ -16,6 +16,7 @@ import java.util.function.BiFunction
 import java.util.function.Supplier
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
@@ -430,7 +431,10 @@ class ConcurrencyTest {
     val sent = CountDownLatch(1)
     val released = CountDownLatch(1)
     private val ended = CountDownLatch(1)
-    private var call: Context? = null
+    // What the call does first, and what the attempt does last.
+    var start: (Context) -> Unit = {}
+    var late: (Context) -> Unit = {}
+    var call: Context? = null
     private val mark = "x-held"
 
     override fun init(ctx: Context, options: MutableMap<String, Any?>) {
@@ -443,10 +447,13 @@ class ConcurrencyTest {
           inner(own, url, fetchdef)
         } finally {
           written(own, fetchdef["headers"]).forEach { it!![mark] = "1" }
+          late(own)
           ended.countDown()
         }
       }
     }
+
+    override fun prePoint(ctx: Context) = start(ctx)
 
     // The caller comes here with its own call once it has an answer or has
     // given up, and goes on once the attempt is sent, unless that is held.
@@ -531,6 +538,44 @@ class ConcurrencyTest {
     held.released.countDown()
     heldList(held, accessor, 60000)
     assertEquals(3, held.marks(), "of the 3 writes of an attempt taken in time")
+  }
+
+  // Has a call's entity hand out a link to a file as its url, as a model says it.
+  private fun linked(ctx: Context) {
+    val name = ctx.entity!!.name
+    val entities = LinkedHashMap(Helpers.toMapAny(ctx.config!!["entity"])!!)
+    entities[name] = Helpers.toMapAny(entities[name])!! + ("links" to listOf("url"))
+    ctx.config = LinkedHashMap(ctx.config!!).also { it["entity"] = entities }
+  }
+
+  // An attempt the deadline gave up on masks the links its call held when it
+  // started, whatever the caller does with its entity since. What the attempt
+  // is told for itself stays with it.
+  @Test
+  fun concurrentAbandonedAttemptKeepsItsSecretsToItself() {
+    val accessor = heldLister("feature.timeout.ms")
+    repeat(abandonedRounds) { round ->
+      val link = "https://files.example.test/e1?sig=" + addedSecret(round, 0, 0)
+      val known = addedSecret(round, 1, 0)
+      val told = addedSecret(round, 2, 0)
+      val shown = mutableListOf<Any?>()
+      val held = HeldFeature(1 == round % 2)
+      held.start = { ctx ->
+        linked(ctx)
+        ctx.entity!!.data(linkedMapOf<String, Any?>("url" to link))
+        ctx.utility!!.cleanAddCall(ctx, known)
+      }
+      held.late = { ctx ->
+        ctx.utility!!.cleanAddCall(ctx, told)
+        shown.add(ctx.utility!!.clean(ctx, "$known $told $link"))
+      }
+      heldList(held, accessor, 5)
+      val call = held.call!!
+      call.entity!!.data(linkedMapOf<String, Any?>("id" to "e2"))
+      held.land()
+      assertEquals(listOf<Any?>("[redacted] [redacted] [redacted]"), shown, "the attempt shows")
+      assertFalse(call.utility!!.cleanSecret(call, "x-note", told), "the caller masks what the attempt was told")
+    }
   }
 
   // The attempts the client's cost feature charged, at a price of 1 each: those
