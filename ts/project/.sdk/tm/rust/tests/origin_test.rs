@@ -22,7 +22,7 @@ use RUSTCRATE::utility::origin::{
 use RUSTCRATE::utility::voxgigstruct as vs;
 use RUSTCRATE::{
     test_sdk, BinarySource, Context, CtxSpec, Entity, FetcherFn, OutVal, Point, ProjectNameError,
-    ProjectNameSDK, Value,
+    ProjectNameSDK, Spec, Value,
 };
 
 fn text(value: impl Into<String>) -> Value {
@@ -88,6 +88,14 @@ fn origin_a_point_carries_the_servers_it_declares() {
     let point = Point::new(&jo(vec![("servers", servers.clone())]));
     assert_eq!(servers, point.servers);
     assert_eq!(Value::Noval, Point::new(&Value::empty_map()).servers);
+}
+
+#[test]
+fn origin_a_point_carries_the_links_its_answer_hands_out() {
+    let link = jo(vec![("url", text("url")), ("slot", text("audio")), ("dir", text("read"))]);
+    let links = ja(vec![link]);
+    assert_eq!(links, Point::new(&jo(vec![("links", links.clone())])).links);
+    assert_eq!(Value::Noval, Point::new(&Value::empty_map()).links);
 }
 
 // --- the origins of the API -----------------------------------------------------
@@ -390,6 +398,45 @@ fn origin_a_stated_credential_is_sent_as_stated_and_masked() {
     let note = jo(vec![("note", text(format!("the token is {}", STATED)))]);
     let cleaned = get_str(&stack.utility.clean(&ctx, &note), "note").unwrap_or_default();
     assert!(!cleaned.is_empty() && !cleaned.contains(STATED), "{}", cleaned);
+
+    assert!(!stack.utility.clean_secret(&stack.ctx(Value::Noval), "x-note", &token), "a later call masks it");
+    let kept = stack.kept().join("\n");
+    assert!(!kept.contains(STATED), "the client keeps it: {}", kept);
+}
+
+#[test]
+fn origin_a_redirect_names_a_capability_of_its_call_alone() {
+    let world = World::new();
+    let stack = Stack::new(&world, Case::default());
+    let kept = stack.kept();
+    let seen = format!("CAPSIG {} {} {} {}{}", CAPSIG, CAPKEY, CAPTOKEN, world.otherhost, SIGNED);
+    let hidden = format!("CAPSIG{}", " [redacted]".repeat(4));
+    let plain = "host 3600 application/octet-stream attachment; filename=talk.wav";
+    let shows = |ctx: &Rc<Context>, given: &str, expected: &str| {
+        assert_eq!(text(expected), stack.utility.clean(ctx, &text(given)));
+    };
+
+    let spec = CtxSpec {
+        transfer: Some(Rc::new(RefCell::new(Transfer::new("file", "read")))),
+        ..Default::default()
+    };
+    let download = stack.utility.make_context(spec, Some(&stack.rootctx));
+    let answer = stack.utility.fetch(&download, &format!("{}/signed", world.api), &sent_as("GET", api_headers()));
+    assert_eq!((200, 1), (status_of(&answer), world.at("other").len()));
+    shows(&download, &seen, &hidden);
+    shows(&download, plain, plain);
+
+    // An answer that names a resource there, as the create of an upload session does.
+    let create = stack.ctx(Value::empty_map());
+    let asked = vec![("base", text(&world.api)), ("path", text("created")), ("method", text("POST"))];
+    *create.spec.borrow_mut() = Some(Rc::new(RefCell::new(Spec::new(&jo(asked)))));
+    let response = stack.utility.make_request(&create).expect("an answer");
+    assert_eq!(201, response.borrow().status);
+    shows(&create, &seen, &hidden);
+    shows(&create, plain, plain);
+
+    assert_eq!(kept, stack.kept(), "the client keeps what a redirect names");
+    shows(&stack.ctx(Value::Noval), &seen, &seen);
 }
 
 #[test]

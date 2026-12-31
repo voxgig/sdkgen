@@ -12,6 +12,7 @@ use crate::core::error::ProjectNameError;
 use crate::core::helpers::{get_str, getp, jo};
 use crate::core::response::header_value;
 use crate::utility::binary::{io_error, sdk_error};
+use crate::utility::clean::{clean_add_call, clean_key};
 use crate::utility::option::{feature_option, feature_options};
 use crate::utility::voxgigstruct::Value;
 
@@ -19,6 +20,13 @@ pub const TRANSFER_CONNECT: u64 = 10000;
 pub const TRANSFER_IDLE: u64 = 30000;
 
 const LOOPBACK: [&str; 3] = ["127.0.0.1", "[::1]", "localhost"];
+
+// The shortest text in a URL's query that is taken for a secret by its length.
+const SECRET_LENGTH: usize = 16;
+
+const MEDIA_TYPE: [&str; 9] = [
+    "application/", "audio/", "font/", "image/", "message/", "model/", "multipart/", "text/", "video/",
+];
 
 const IDEMPOTENT: [&str; 6] = ["GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"];
 
@@ -425,26 +433,41 @@ pub fn redirect_refused(ctx: &Context, status: u16, why: &str) -> ProjectNameErr
     )
 }
 
-// A capability URL on another origin is a secret from the moment it is
-// seen: the whole of it, and what its query carries.
-pub fn register_capability(ctx: &Rc<Context>, url: &str) {
-    let add = |v: &str| {
-        if !v.is_empty() {
-            crate::utility::clean::clean_add(ctx, v)
-        }
-    };
-    add(url);
-    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+// What a capability URL holds that is a secret: the whole of it, its query, and
+// each value there that may be one.
+pub fn capability_forms(ctx: &Rc<Context>, url: &str) -> Vec<String> {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     let rest = &rest[..rest.find('#').unwrap_or(rest.len())];
-    add(rest);
+    let host = rest[..rest.find(['/', '?']).unwrap_or(rest.len())].rfind('@').map_or(0, |at| at + 1);
+    let mut forms = vec![url.to_string(), rest[host..].to_string()];
     if let Some((_, query)) = rest.split_once('?') {
-        add(query);
+        forms.push(query.to_string());
         for pair in query.split('&') {
-            let value = pair.split_once('=').map(|(_, v)| v).unwrap_or("");
-            add(value);
-            add(&percent_decode(value));
+            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            let value = percent_decode(value);
+            if secret_value(ctx, &percent_decode(name), &value) {
+                forms.push(value);
+            }
         }
     }
+    forms
+}
+
+// A capability URL on another origin is a secret of this call from the moment
+// it is seen.
+pub fn register_capability(ctx: &Rc<Context>, url: &str) {
+    for form in capability_forms(ctx, url) {
+        clean_add_call(ctx, &form);
+    }
+}
+
+// By its name, or as text too long for a word. A signed URL states plain values
+// too, such as `host` and `3600`, which a mask would hide wherever they occur.
+fn secret_value(ctx: &Rc<Context>, name: &str, value: &str) -> bool {
+    clean_key(ctx, name)
+        || (SECRET_LENGTH <= value.chars().count()
+            && !value.contains(char::is_whitespace)
+            && !MEDIA_TYPE.iter().any(|kind| value.starts_with(kind)))
 }
 
 // A URL as its parts: what an origin check reads.

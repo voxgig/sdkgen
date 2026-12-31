@@ -184,6 +184,7 @@ use ${rustcrate}::core::schema::OPTION;
 use ${rustcrate}::core::response::Response;
 use ${rustcrate}::core::types::OutVal;
 use ${rustcrate}::utility::clean;
+use ${rustcrate}::utility::jsonparse::json_parse;
 use ${rustcrate}::utility::option::walk;
 use ${rustcrate}::utility::voxgigstruct as vs;
 use ${rustcrate}::{
@@ -253,6 +254,9 @@ const CONTENT: &str = "CANARY-CONTENT-b7n3v9x1c5";
 // The marker a response of bytes carries, as the default transport hands
 // such a body on: read into text, and marked unreadable.
 const RESPONSE: &str = "CANARY-RESPONSE-k2m8q4w6z0";
+
+// A secret that the SDK is never told of, which only its field's name gives away.
+const FIELD: &str = "CANARY-FIELD-h4g7j2k9l1";
 
 // Every value this SDK accepts as a raw body.
 const CARRIERS: [&str; 2] = ["bytes", "string"];
@@ -467,16 +471,22 @@ fn response(status: i64, data: Value, headers: &[(&str, &str)]) -> Value {
     ])
 }
 
-// A response of bytes under the type it declares.
-fn bytes_response(status: i64, ctype: &str) -> Value {
+// A response under the type it declares, as the default transport hands one
+// on: read into text, and marked where it did not read as JSON.
+fn text_response(status: i64, ctype: &str, text: &str) -> Value {
+    let data = json_parse(text);
     jo(vec![
         ("status", Value::Num(status as f64)),
         ("statusText", Value::str(if status < 400 { "OK" } else { "ERR" })),
         ("headers", jo(vec![("content-type", Value::str(ctype))])),
-        ("body", Value::str(RESPONSE)),
-        ("json", json_thunk(Value::Noval)),
-        ("unreadable", Value::Bool(true)),
+        ("body", Value::str(text)),
+        ("unreadable", Value::Bool(data.is_err())),
+        ("json", json_thunk(data.unwrap_or(Value::Noval))),
     ])
+}
+
+fn bytes_response(status: i64, ctype: &str) -> Value {
+    text_response(status, ctype, RESPONSE)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -700,6 +710,7 @@ ${table}
 
 #[derive(Clone)]
 struct Target {
+    name: &'static str,
     drive: Drive,
     stream: Stream,
     mtch: Value,
@@ -711,14 +722,14 @@ fn usable_op() -> Option<Target> {
     let plain = construct(with_credential(false, vec![
         ("system", jo(vec![("fetch", transport(Scenario::Ok))])),
     ]));
-    for (_name, drive, stream, params) in CANDIDATES {
+    for (name, drive, stream, params) in CANDIDATES {
         let filled = Value::empty_map();
         for p in params.iter() {
             setp(&filled, p, Value::str("p1"));
         }
         for mtch in [Value::empty_map(), filled] {
             if drive(&plain, vs::clone(&mtch), Value::Noval).0.is_ok() {
-                return Some(Target { drive: *drive, stream: *stream, mtch });
+                return Some(Target { name: *name, drive: *drive, stream: *stream, mtch });
             }
         }
     }
@@ -730,6 +741,8 @@ const NOTHING_TO_SWEEP: &str =
 
 const NO_BINARY_BODY: &str =
     "SKIP: no operation of this SDK sends a binary body; nothing to sweep";
+
+const NO_LINK: &str = "SKIP: no answer of this SDK hands out a link to a file; nothing to sweep";
 
 // What a call on a point needs: its path parameters, and the fields its
 // selector requires.
@@ -752,10 +765,9 @@ fn call_args(point: &Value) -> Value {
     mtch
 }
 
-// The first operation with a point that sends a raw body the model marks
-// binary, with all that a call on that point needs filled in, and the media
-// type the point declares.
-fn binary_op() -> Option<(Target, Value)> {
+// The first operation with a point that is wanted, with all that a call on
+// that point needs filled in, and that point.
+fn point_op(wanted: impl Fn(&Value) -> bool) -> Option<(Target, Value)> {
     let plain = construct(with_credential(false, vec![]));
     let entities = getp(&plain.get_root_ctx().config.borrow(), "entity");
     for (name, drive, stream, _params) in CANDIDATES {
@@ -767,8 +779,7 @@ fn binary_op() -> Option<(Target, Value)> {
             continue;
         };
         for point in points.borrow().iter() {
-            let body = getp(point, "body");
-            if getp(&body, "kind") != Value::str("raw") || getp(&body, "binary") != Value::Bool(true) {
+            if !wanted(point) {
                 continue;
             }
             let mtch = call_args(point);
@@ -776,10 +787,25 @@ fn binary_op() -> Option<(Target, Value)> {
             if !action.is_nullish() {
                 setp(&mtch, "$action", action);
             }
-            return Some((Target { drive: *drive, stream: *stream, mtch }, getp(&body, "media")));
+            return Some((Target { name: *name, drive: *drive, stream: *stream, mtch }, point.clone()));
         }
     }
     None
+}
+
+// One that sends a raw body the model marks binary, and the media type the
+// point declares.
+fn binary_op() -> Option<(Target, Value)> {
+    let (target, point) = point_op(|point| {
+        let body = getp(point, "body");
+        getp(&body, "kind") == Value::str("raw") && getp(&body, "binary") == Value::Bool(true)
+    })?;
+    Some((target, getp(&getp(&point, "body"), "media")))
+}
+
+// One whose answer hands out a link to a file.
+fn link_op() -> Option<(Target, Value)> {
+    point_op(|point| matches!(getp(point, "links"), Value::List(_)))
 }
 
 fn same_node(a: &Value, b: &Value) -> bool {
@@ -1490,14 +1516,106 @@ fn clean_describes_a_response_of_bytes_a_hook_carries() {
     ]);
     assert_eq!(carried("audio/wav", true, bytes_value(RESPONSE.as_bytes())), sized);
 }
+
+// Each text states the canary in a field that a cleaned structure masks by name.
+fn answers() -> Vec<(&'static str, &'static str, String)> {
+    vec![
+        ("json", "application/json",
+            format!(r#"{{ "id":"i1", "access_token" : "{}", "size": 12345678901234567890 }}"#, FIELD)),
+        ("nested", "application/json", format!(r#"{{"id":"i1","note":"{{\\"password\\":\\"{}\\"}}"}}"#, FIELD)),
+        ("events", "text/event-stream", format!("data: {{\\"token\\":\\"{}\\"}}\\n\\ndata: {{\\"id\\":\\"i1\\"}}\\n", FIELD)),
+        ("lines", "application/json", format!("{{\\"id\\":\\"i1\\"}}\\n{{\\"apikey\\":\\"{}\\"}}\\n", FIELD)),
+        ("cut", "application/json", format!(r#"{{"id":"i1","access_token":"{}"#, FIELD)),
+    ]
+}
+
+// The three ways a caller asks for its diagnostics.
+fn ctrls() -> [Value; 3] {
+    [
+        Value::empty_map(),
+        jo(vec![("explain", Value::empty_map())]),
+        jo(vec![("throw", Value::Bool(false)), ("explain", Value::empty_map())]),
+    ]
+}
+
+// How many surfaces were swept, and which of them show what is looked for. The
+// entity that a call resolves to is the caller's data, not a diagnostic.
+fn diagnosed(sinks: &Sinks, found: impl Fn(&str) -> Vec<String>) -> (usize, Vec<String>) {
+    let sinks = sinks.borrow();
+    let left = sinks.iter().filter(|s| !s.name.starts_with("result:"));
+    let leaked = left.clone().map(|s| (&s.name, found(&s.text))).filter(|(_, found)| !found.is_empty());
+    let leaked = leaked.map(|(name, found)| format!("{} [{}]", name, found.join(", "))).collect();
+    (left.count(), leaked)
+}
+
+fn field_leaks(text: &str) -> Vec<String> {
+    content_leaks(text, FIELD).into_iter().map(String::from).collect()
+}
+
+#[test]
+fn clean_no_field_of_an_answer_leaves_the_sdk_in_its_text() {
+    let Some(target) = usable_op() else {
+        println!("{}", NOTHING_TO_SWEEP);
+        return;
+    };
+
+    let sinks: Sinks = Rc::new(RefCell::new(Vec::new()));
+    let mut texts: Vec<(String, Value)> = Vec::new();
+
+    for (name, ctype, text) in answers() {
+        for status in [200, 404] {
+            for ctrl in ctrls() {
+                let text = text.clone();
+                let fetch = vfn(move |_| text_response(status, ctype, &text));
+                let sdk = make_sdk_fetch(fetch, &sinks, None, Vec::new(), None);
+                drive(&sdk, &target, ctrl.clone(), &sinks);
+                texts.push((format!("{}/{}", name, status), getpath(&["explain", "result", "text"], &ctrl)));
+            }
+        }
+    }
+
+    let (swept, leaked) = diagnosed(&sinks, field_leaks);
+    println!("clean: answer swept {} surface(s), {} leak(s)", swept, leaked.len());
+    assert!(leaked.is_empty(), "a field of an answer leaked through: {}", leaked.join("; "));
+
+    // The rest of the text is kept as the server wrote it.
+    let kept = Value::str(answers()[0].2.replace(FIELD, MASK));
+    for key in ["json/200", "json/404"] {
+        let explained: Vec<&Value> = texts.iter().filter(|(k, _)| k == key).skip(1).map(|(_, t)| t).collect();
+        assert_eq!(vec![&kept, &kept], explained, "{}: the text of the explain record", key);
+    }
+}
+
+#[test]
+fn clean_the_sweep_can_see_a_field() {
+    let Some(target) = usable_op() else {
+        println!("{}", NOTHING_TO_SWEEP);
+        return;
+    };
+
+    for (name, ctype, text) in answers() {
+        let sinks: Sinks = Rc::new(RefCell::new(Vec::new()));
+        let fetch = vfn(move |_| text_response(404, ctype, &text));
+        let off = Some(jo(vec![("active", Value::Bool(false))]));
+        let sdk = make_sdk_fetch(fetch, &sinks, off, Vec::new(), None);
+        drive(&sdk, &target, jo(vec![("explain", Value::empty_map())]), &sinks);
+        let (_, leaked) = diagnosed(&sinks, field_leaks);
+        assert!(!leaked.is_empty(), "{}: with clean off, nothing showed the field: the sweep is blind", name);
+    }
+}
+
 // A capability URL: another origin's presigned address, with a marker in its
 // path and in a query value.
 const CAP_HOST: &str = "files.example.net";
 const CAP_PATH: &str = "CANARY-CAPPATH-r6t1y8u3i5";
 const CAP_SIG: &str = "CANARY-CAPSIG-o2p7a4s9d3";
 
+// What a signed URL states beside its signature, which no mask may hide.
+const PLAIN: [&str; 4] = ["host", "3600", "application/x-canary-plain", "attachment; filename=plain.bin"];
+
 fn capability() -> String {
-    format!("https://{}/{}/object.bin?sig={}&x=1", CAP_HOST, CAP_PATH, CAP_SIG)
+    let plain: String = PLAIN.iter().enumerate().map(|(i, word)| format!("&x{}={}", i, pct(word))).collect();
+    format!("https://{}/{}/object.bin?sig={}{}", CAP_HOST, CAP_PATH, CAP_SIG, plain)
 }
 
 const NO_SLOT: &str = "SKIP: no slot of this SDK moves bytes; nothing to sweep";
@@ -1512,6 +1630,87 @@ fn cap_leaks(text: &str) -> Vec<String> {
         }
     }
     found
+}
+
+// How many of the texts a client masks are ones that the capability URL holds.
+fn cap_kept(sdk: &Rc<${Name}SDK>) -> usize {
+    let cap = capability();
+    let holds = |text: &str| cap.contains(text) || PLAIN.iter().any(|word| word.contains(text));
+    let values = clean::clean_values(&getp(&sdk.get_root_ctx().cleancfg.borrow(), "values"));
+    values.iter().filter(|value| holds(value)).count()
+}
+
+// An answer that holds the link wherever the point says one stands, in the
+// record its response transform takes.
+fn handed(target: &Target, point: &Value, status: i64) -> Value {
+    let cap = capability();
+    let record = jo(vec![("id", Value::str("i1"))]);
+    let mut headers: Vec<(String, &str)> = Vec::new();
+    if let Value::List(links) = getp(point, "links") {
+        for link in links.borrow().iter() {
+            let url = getp(link, "url").as_str().unwrap_or("").to_string();
+            match url.strip_prefix("header:") {
+                Some(name) => headers.push((name.to_lowercase(), &cap)),
+                None => place(&record, &url, Value::str(&cap), false),
+            }
+        }
+    }
+    let mut body = if target.name.ends_with(".list") { Value::list(vec![record]) } else { record };
+    if let Value::Str(res) = getpath(&["transform", "res"], point) {
+        if let Some(part) = res.strip_prefix("\`body.").and_then(|part| part.strip_suffix('\`')) {
+            let whole = Value::empty_map();
+            place(&whole, part, body, false);
+            body = whole;
+        }
+    }
+    let headers: Vec<(&str, &str)> = headers.iter().map(|(name, cap)| (name.as_str(), *cap)).collect();
+    response(status, body, &headers)
+}
+
+#[test]
+fn clean_no_link_to_a_file_leaves_the_sdk_in_any_form() {
+    let Some((target, point)) = link_op() else {
+        println!("clean: link skipped, no answer of this SDK hands out a link to a file");
+        println!("clean: link swept 0 surface(s), 0 leak(s)");
+        return;
+    };
+
+    let sinks: Sinks = Rc::new(RefCell::new(Vec::new()));
+    let mut kept = 0;
+
+    for status in [200, 404] {
+        for ctrl in ctrls() {
+            let (to, at) = (target.clone(), point.clone());
+            let fetch = vfn(move |_| handed(&to, &at, status));
+            let sdk = make_sdk_fetch(fetch, &sinks, None, Vec::new(), None);
+            drive(&sdk, &target, ctrl, &sinks);
+            push(&sinks, "sdk:debug", format!("{:?}", sdk));
+            push(&sinks, "sdk:display", format!("{}", sdk));
+            kept += cap_kept(&sdk);
+        }
+    }
+
+    let (swept, leaked) = diagnosed(&sinks, cap_leaks);
+    println!("clean: link swept {} surface(s), {} leak(s)", swept, leaked.len());
+    assert!(leaked.is_empty(), "a link to a file leaked through: {}", leaked.join("; "));
+    assert_eq!(0, kept, "a client kept what a link holds after its call");
+}
+
+#[test]
+fn clean_the_sweep_can_see_a_link() {
+    let Some((target, point)) = link_op() else {
+        println!("{}", NO_LINK);
+        return;
+    };
+
+    let sinks: Sinks = Rc::new(RefCell::new(Vec::new()));
+    let to = target.clone();
+    let fetch = vfn(move |_| handed(&to, &point, 200));
+    let off = Some(jo(vec![("active", Value::Bool(false))]));
+    let sdk = make_sdk_fetch(fetch, &sinks, off, Vec::new(), None);
+    drive(&sdk, &target, jo(vec![("explain", Value::empty_map())]), &sinks);
+    let (_, leaked) = diagnosed(&sinks, cap_leaks);
+    assert!(!leaked.is_empty(), "with clean off, nothing showed the link: the sweep is blind");
 }
 
 type Transfer = fn(&Rc<${Name}SDK>, Value, Value) -> (Result<Value, ${Name}Error>, Value);
@@ -1635,9 +1834,32 @@ fn cap_fetch(far: Far, way: &str, media: Value, hops: Rc<RefCell<Vec<String>>>) 
     })
 }
 
+// Asks each call, once it has its answer, whether it hides the plain words.
+struct PlainFeature {
+    seen: Rc<RefCell<Vec<String>>>,
+}
+
+impl Feature for PlainFeature {
+    fn name(&self) -> String {
+        "plain".to_string()
+    }
+    fn active(&self) -> bool {
+        true
+    }
+    fn pre_response(&mut self, ctx: &Rc<Context>) {
+        self.seen.borrow_mut().push(clean::clean_str(ctx, &PLAIN.join(" ")));
+    }
+}
+
 // A live client, as a transfer's redirect is followed only live; the other
 // origin is one a write may follow to when listed.
-fn capability_sdk(fetch: Value, sinks: &Sinks, listed: bool, cleanopts: Option<Value>) -> Rc<${Name}SDK> {
+fn capability_sdk(
+    fetch: Value,
+    sinks: &Sinks,
+    listed: bool,
+    cleanopts: Option<Value>,
+    extra: Vec<FeatureRef>,
+) -> Rc<${Name}SDK> {
     let opts = sweep_options(fetch, sinks, cleanopts, None);
     setp(&opts, "base", Value::str("https://api.example.test"));
     let hosts = Value::list(if listed { vec![Value::str(CAP_HOST)] } else { Vec::new() });
@@ -1647,7 +1869,7 @@ fn capability_sdk(fetch: Value, sinks: &Sinks, listed: bool, cleanopts: Option<V
         setp(&getp(&opts, "feature"), "hmac", jo(vec![("active", Value::Bool(true))]));
     }
     let sdk = construct_live(opts);
-    extend(&sdk, sinks, Vec::new());
+    extend(&sdk, sinks, extra);
     sdk
 }
 
@@ -1697,6 +1919,8 @@ fn clean_no_capability_url_leaves_the_sdk_in_any_form() {
     let sinks: Sinks = Rc::new(RefCell::new(Vec::new()));
     let hops: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     let mut errors: Vec<(String, ${Name}Error)> = Vec::new();
+    let seen: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let mut kept = 0;
 
     for slot in SLOTS {
         let (mtch, media) = slot_point(slot.0, slot.3, slot.1, slot.2);
@@ -1713,10 +1937,12 @@ fn clean_no_capability_url_leaves_the_sdk_in_any_form() {
                     let key = format!("{}/{}/{}/{}/{}/{}", slot.0, slot.1, slot.2,
                         if *listed { "listed" } else { "unlisted" }, far.name(), variant);
                     let fetch = cap_fetch(far, slot.2, media.clone(), hops.clone());
-                    let sdk = capability_sdk(fetch, &sinks, *listed, None);
+                    let plain: FeatureRef = Rc::new(RefCell::new(PlainFeature { seen: seen.clone() }));
+                    let sdk = capability_sdk(fetch, &sinks, *listed, None, vec![plain]);
                     if let Some(err) = cap_transfer(&sdk, slot, &mtch, ctrl, &sinks) {
                         errors.push((key, err));
                     }
+                    kept += cap_kept(&sdk);
                 }
             }
         }
@@ -1743,6 +1969,19 @@ fn clean_no_capability_url_leaves_the_sdk_in_any_form() {
 
     assert!(leaked.is_empty(), "a capability URL leaked through: {}", leaked.join("; "));
 
+    // The URL is a secret of its call: the client keeps none of it, and the
+    // plain words beside its signature stay readable.
+    let seen = seen.borrow();
+    let hid: Vec<&String> = seen.iter().filter(|text| PLAIN.join(" ") != **text).collect();
+    println!(
+        "clean: capability left {} value(s) with the client, hid plain words in {} call(s)",
+        kept,
+        hid.len()
+    );
+    assert_eq!(0, kept, "a client kept what a capability URL holds after its call");
+    assert!(!seen.is_empty(), "no call was asked what it hides");
+    assert!(hid.is_empty(), "a call hides plain words: {}", hid[0]);
+
     // The positive half: the redirect was followed, and what was refused says so.
     let cap = capability();
     assert!(
@@ -1766,7 +2005,8 @@ fn clean_the_sweep_can_see_a_capability_url() {
     let sinks: Sinks = Rc::new(RefCell::new(Vec::new()));
     let (mtch, media) = slot_point(slot.0, slot.3, slot.1, slot.2);
     let fetch = cap_fetch(Far::Transport, slot.2, media, Rc::new(RefCell::new(Vec::new())));
-    let sdk = capability_sdk(fetch, &sinks, true, Some(jo(vec![("active", Value::Bool(false))])));
+    let off = Some(jo(vec![("active", Value::Bool(false))]));
+    let sdk = capability_sdk(fetch, &sinks, true, off, Vec::new());
     let err = cap_transfer(&sdk, slot, &mtch, jo(vec![("explain", Value::empty_map())]), &sinks);
     assert!(err.is_some(), "a transport failure at the other origin must fail the transfer");
     let leaked = sinks.borrow().iter().filter(|s| !cap_leaks(&s.text).is_empty()).count();

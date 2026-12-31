@@ -8,6 +8,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use RUSTCRATE::core::helpers::{ja, vfn};
+use RUSTCRATE::utility::clean::clean_values;
 use RUSTCRATE::utility::fetcher::fetcher_util;
 use RUSTCRATE::utility::origin::bare_guard;
 
@@ -21,6 +22,16 @@ pub const OPT: &str = "OPTION-canary-o5h3j7";
 pub const COOKIE: &str = "COOKIE-canary-c2m8l6";
 pub const HSECRET: &str = "HMAC-secret-s6v4p9";
 pub const STATED: &str = "STATED-canary-l1k5m3";
+pub const CAPSIG: &str = "CAPSIG-p9o8i7u6y5";
+pub const CAPKEY: &str = "CAPKEY-q1w2e3/20261230/eu-west-1/s3/request";
+pub const CAPTOKEN: &str = "captok-7";
+
+/// As a store signs a download, plain values beside the secret ones.
+pub const SIGNED: &str = "/file?X-Amz-Algorithm=HMAC-SHA256\
+    &X-Amz-Credential=CAPKEY-q1w2e3%2F20261230%2Feu-west-1%2Fs3%2Frequest&X-Amz-Expires=3600\
+    &X-Amz-SignedHeaders=host&X-Amz-Security-Token=captok-7&X-Amz-Signature=CAPSIG-p9o8i7u6y5\
+    &response-content-type=application%2Foctet-stream\
+    &response-content-disposition=attachment%3B%20filename%3Dtalk.wav";
 
 const CREDENTIAL_NAMES: [&str; 4] = ["authorization", "cookie", "x-api-key", "x-hmac"];
 
@@ -272,6 +283,12 @@ fn api_reply(seen: &mut Seen, arrival: &Arrival, declared: &str, otherhost: &str
         "/up" => Reply::moved(307, format!("{}/landed", declared)),
         "/up-other" => Reply::moved(307, format!("{}/landed", otherhost)),
         "/away-back" => Reply::moved(307, format!("{}/back", otherhost)),
+        "/signed" => Reply::moved(302, format!("{}{}", otherhost, SIGNED)),
+        "/created" => {
+            let mut reply = Reply::json(201, r#"{"id":"c1"}"#);
+            reply.headers.push(("Location", format!("{}{}", otherhost, SIGNED)));
+            reply
+        }
         "/home" | "/ok" => ok(),
         _ if !seen.moved.is_empty() => Reply::moved(307, seen.moved.clone()),
         _ => ok(),
@@ -386,6 +403,11 @@ impl Stack {
     pub fn get(&self, point: Value, url: &str) -> Result<Value, ProjectNameError> {
         let def = jo(vec![("method", Value::str("GET")), ("headers", api_headers())]);
         self.utility.fetch(&self.ctx(point), url, &def)
+    }
+
+    /// What the client masks in every call.
+    pub fn kept(&self) -> Vec<String> {
+        clean_values(&getp(&self.rootctx.cleancfg.borrow(), "values"))
     }
 
     pub fn signed(&self) -> i64 {

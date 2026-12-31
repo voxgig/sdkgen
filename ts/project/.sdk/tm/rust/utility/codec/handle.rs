@@ -198,6 +198,7 @@ impl<E: ProjectNameEntityBase + 'static> BinaryHandle<E> {
         let run = |select: Value, ctrl: Value, opwith: OpWith| self.run(def, way, select, ctrl, opwith);
         let matched = || crate::utility::binary::match_text(&self.entity.matchv(None));
         let call = BinaryCall {
+            ctx: self.entity.context(),
             infos: self.entity.binary_info().unwrap_or_default(),
             entity_name: self.entity.get_name(),
             matched: &matched,

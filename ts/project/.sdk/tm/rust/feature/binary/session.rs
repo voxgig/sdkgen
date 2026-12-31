@@ -23,7 +23,9 @@ use crate::utility::clean::{base64_encode, clean_add};
 use crate::utility::media::RAW_BODY;
 use crate::utility::origin::{api_origin, server_url};
 use crate::utility::param::list_items;
-use crate::utility::transfer::{join_url, numeric_option, transfer_hosts, url_parts, HeaderInt};
+use crate::utility::transfer::{
+    capability_forms, cross_origin, join_url, numeric_option, transfer_hosts, url_parts, HeaderInt,
+};
 use crate::utility::voxgigstruct::Value;
 
 type Res<T> = Result<T, ProjectNameError>;
@@ -633,10 +635,17 @@ fn verify(ctx: &Rc<Context>, state: &Rc<RefCell<SessionState>>, cursor: &CursorR
 
 fn capability(ctx: &Rc<Context>, token: &SessionToken) {
     if let Some(url) = &token.url {
-        clean_add(ctx, url);
+        session_capability(ctx, url);
     }
     for value in token.matched.values() {
         clean_add(ctx, value);
+    }
+}
+
+// The session keeps its URL, so the URL's mask outlives the call that met it.
+fn session_capability(ctx: &Rc<Context>, url: &str) {
+    for form in capability_forms(ctx, url) {
+        clean_add(ctx, &form);
     }
 }
 
@@ -736,6 +745,9 @@ pub(super) fn done(ctx: &Rc<Context>) {
     state.origin = Some(from.origin());
     if !location.is_empty() {
         state.location = join_url(&url, &location);
+        if let Some(at) = state.location.as_ref().filter(|at| cross_origin(&url, at)) {
+            session_capability(ctx, at);
+        }
     }
 }
 
