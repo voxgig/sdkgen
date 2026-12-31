@@ -109,10 +109,16 @@ defmodule ProjectName.PrimaryUtilityTest do
 
     S.setprop(ctx, "config", S.getprop(rootctx, "config"))
 
-    if Keyword.get(opts, :client, false), do: S.setprop(ctx, "client", sdk)
+    # Options of its own would hide those of its client, the set it chose among them.
+    cond do
+      Keyword.get(opts, :client, false) ->
+        S.setprop(ctx, "client", sdk)
 
-    if S.getprop(ctx, "options") == nil do
-      S.setprop(ctx, "options", Keyword.get(opts, :options) || S.getprop(rootctx, "options"))
+      S.getprop(ctx, "options") == nil ->
+        S.setprop(ctx, "options", Keyword.get(opts, :options) || S.getprop(rootctx, "options"))
+
+      true ->
+        nil
     end
 
     # A context starts with no step output; a case may set some, such as the auth step's mark.
