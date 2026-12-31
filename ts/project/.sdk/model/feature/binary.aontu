@@ -271,6 +271,16 @@ main: kit: feature: binary: {
       def: ts: { binarySessionGoogle: 'src/feature/binary/plugin/session-google/GooglePlugin.ts' }
       def: js: { binarySessionGoogle: 'src/feature/binary/plugin/session-google/GooglePlugin.js' }
     }
+
+    'session-parts': {
+      title: 'Upload sessions in parts: numbered parts, and an operation that completes them'
+      needs: {}
+      path: [
+        'src/feature/binary/plugin/session-parts/'
+      ]
+      def: ts: { binarySessionParts: 'src/feature/binary/plugin/session-parts/PartsPlugin.ts' }
+      def: js: { binarySessionParts: 'src/feature/binary/plugin/session-parts/PartsPlugin.js' }
+    }
   }
 
   hook: {

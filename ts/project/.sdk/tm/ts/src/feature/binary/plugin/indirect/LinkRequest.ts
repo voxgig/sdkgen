@@ -4,9 +4,7 @@ import { setMessage } from '../../../../utility/CleanUtility'
 import { bareRequest } from '../../../../utility/FetcherUtility'
 import { abortError } from '../../../../utility/MakeRequestUtility'
 import { headerValue } from '../../../../utility/MediaUtility'
-import {
-  DERIVED, OPTION, allows, featureOption, option,
-} from '../../../../utility/OptionUtility'
+import { DERIVED, OPTION, allows, option } from '../../../../utility/OptionUtility'
 import { apiOrigin } from '../../../../utility/OriginUtility'
 import { nameMap } from '../../../../utility/PlainUtility'
 import { dropHeaders, ownNames } from '../../../../utility/PrepareHeadersUtility'
@@ -14,6 +12,7 @@ import { answerDetail } from '../../../../utility/ResultBodyUtility'
 import {
   linkRefusal, registerCapability, registerLocation, registerStated,
 } from '../../../../utility/TransferUtility'
+import { keyHeader } from '../../BinarySession'
 
 
 // A number this large is a time, in milliseconds or seconds: a smaller one is
@@ -85,11 +84,6 @@ function endOf(stated: any): { at: number, lasting: boolean } | undefined {
   const at = new Date(null != count ? (EPOCH_MS <= count ? count : 1000 * count) :
     null == local ? text : local[1] + 'T' + local[2] + 'Z').getTime()
   return Number.isNaN(at) ? undefined : { at, lasting: false }
-}
-
-
-function keyHeader(ctx: any): string {
-  return String(featureOption(ctx, 'idempotency', 'header') || 'Idempotency-Key')
 }
 
 
@@ -240,7 +234,6 @@ export {
   failed,
   headerTexts,
   hookless,
-  keyHeader,
   noted,
   parsed,
 }

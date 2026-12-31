@@ -3003,6 +3003,8 @@ function makeModel(
     'fixture model did not compile: ' +
     errs.map((e: any) => `[${e.why}] ${e.msg}`).join(' | '))
 
+  Object.values<any>(model.main.kit.entity ?? {}).filter(({ session }) => 'parts' === session?.dialect)
+    .forEach(({ session }) => { delete session.append })
   prepare?.(model)
   bindTargets(model, STAGE)
   return applyFacts(model)

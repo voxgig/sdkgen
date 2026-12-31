@@ -18,9 +18,21 @@ function hasher(algorithm) {
 }
 
 
+// A hash that an upload in parts states, by its name in the model. SHA-1 and MD5
+// are for an API that asks for one, and verify no file.
+function checksum(name) {
+  const hash = createHash(name)
+  return {
+    update: (chunk) => { hash.update(chunk) },
+    digest: (hex = false) => hash.copy().digest(hex ? 'hex' : 'base64'),
+  }
+}
+
+
 const binaryDigest = {
   name: 'digest',
   hasher,
+  checksum,
 }
 
 

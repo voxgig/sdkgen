@@ -18,6 +18,7 @@ const LEFT_OUT_LINES = [
   'binary: link skipped, this SDK does not have the indirect plugin active',
   'binary: linked sessions skipped, this SDK declares no slot that such a session writes',
   'binary: linked sessions skipped, this SDK does not have the indirect plugin active',
+  'binary: uploads in parts skipped, this SDK declares no upload in parts',
   'binary: origins skipped, this SDK declares no binary slot',
   'binary: origins has no read slot to follow',
   'binary: origins has no write slot to refuse',
@@ -36,6 +37,7 @@ const LEFT_OUT_UNDRIVEN = new RegExp('^codec: skipped, the suite sends what a wr
 // The lines a suite prints that say how much it ran, and one per case.
 const TALLY_LINES = [
   /^(binary|codec|clean): ([a-z]+ ){0,2}ran \d+ case\(s\), \d+ failed$/,
+  /^binary: uploads in parts ran \d+ case\(s\), \d+ failed$/,
   /^clean: ((content|response|answer|link|capability) )?swept \d+ surface\(s\), \d+ leak\(s\)(: no transport follows a redirect here)?$/,
   /^clean: capability left \d+ value\(s\) with the client, hid plain words in \d+ call\(s\)$/,
   /^clean: \d+ other credential record\(s\) carried a canary(: \S.*)?$/,

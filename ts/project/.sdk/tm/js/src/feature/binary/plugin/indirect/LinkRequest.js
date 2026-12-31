@@ -4,9 +4,7 @@ const { setMessage } = require('../../../../utility/CleanUtility')
 const { bareRequest } = require('../../../../utility/FetcherUtility')
 const { abortError } = require('../../../../utility/MakeRequestUtility')
 const { headerValue } = require('../../../../utility/MediaUtility')
-const {
-  DERIVED, OPTION, allows, featureOption, option,
-} = require('../../../../utility/OptionUtility')
+const { DERIVED, OPTION, allows, option } = require('../../../../utility/OptionUtility')
 const { apiOrigin } = require('../../../../utility/OriginUtility')
 const { nameMap } = require('../../../../utility/PlainUtility')
 const { dropHeaders, ownNames } = require('../../../../utility/PrepareHeadersUtility')
@@ -14,6 +12,7 @@ const { answerDetail } = require('../../../../utility/ResultBodyUtility')
 const {
   linkRefusal, registerCapability, registerLocation, registerStated,
 } = require('../../../../utility/TransferUtility')
+const { keyHeader } = require('../../BinarySession')
 
 
 // A number this large is a time, in milliseconds or seconds: a smaller one is
@@ -56,11 +55,6 @@ function endOf(stated) {
   const at = new Date(null != count ? (EPOCH_MS <= count ? count : 1000 * count) :
     null == local ? text : local[1] + 'T' + local[2] + 'Z').getTime()
   return Number.isNaN(at) ? undefined : { at, lasting: false }
-}
-
-
-function keyHeader(ctx) {
-  return String(featureOption(ctx, 'idempotency', 'header') || 'Idempotency-Key')
 }
 
 
@@ -204,7 +198,6 @@ module.exports = {
   failed,
   headerTexts,
   hookless,
-  keyHeader,
   noted,
   parsed,
 }

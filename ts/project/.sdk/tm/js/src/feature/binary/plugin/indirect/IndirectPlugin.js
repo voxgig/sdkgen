@@ -12,15 +12,14 @@ const { nameMap } = require('../../../../utility/PlainUtility')
 const { dropHeaders } = require('../../../../utility/PrepareHeadersUtility')
 const { randomHex } = require('../../../../utility/RandomUtility')
 const { cancelBody, numericOption, registerCapability } = require('../../../../utility/TransferUtility')
-const { sessionPlugin, whole } = require('../../BinarySession')
 const {
-  admit, answered, ask, directAllowed, endOf, failed, headerTexts, hookless, keyHeader, noted,
-  parsed,
+  ATTEMPTS, HEADER, copyOf, innerCtrl, keyHeader, sessionPlugin, valueAt, whole,
+} = require('../../BinarySession')
+const {
+  admit, answered, ask, directAllowed, endOf, failed, headerTexts, hookless, noted, parsed,
 } = require('./LinkRequest')
 const { LinkWay, abandon, resumed, sessionDialect, tokenLink } = require('./LinkSession')
 
-
-const ATTEMPTS = 5
 
 // This near its end, a link that has been used, or that a record held, is
 // asked for again.
@@ -36,9 +35,6 @@ const METHODS = { read: ['GET'], write: ['PUT', 'POST', 'PATCH'] }
 
 const FORM_FILE = 'file'
 
-// Begins the path of a part that stands in a header of the answer.
-const HEADER = 'header:'
-
 // A URL, or a path from the root of its server: any other text is relative to
 // the path of the answer that it stands in.
 const ROOTED = /^\s*(?:[a-z][a-z0-9+.-]*:)?[/\\]/i
@@ -47,17 +43,6 @@ const OCTET_MEDIA = 'application/octet-stream'
 
 const HEX = { 64: 'sha-256', 128: 'sha-512' }
 const BASE64 = { 43: 'sha-256', 86: 'sha-512' }
-
-
-// The value a part's path names, in an answer's record or among its headers.
-function valueAt(path, record, headers) {
-  if ('string' !== typeof path || '' === path) {
-    return undefined
-  }
-  return path.startsWith(HEADER) ?
-    headerValue(headers, path.slice(HEADER.length).toLowerCase()) || undefined :
-    path.split('.').reduce((at, name) => at?.[name], record)
-}
 
 
 // Undefined where the link states no field, and names none for the file.
@@ -248,16 +233,8 @@ class LinkCall {
     }
     const { op, action } = link.fact.complete
     const ctx = entity._entctx
-    const { clone } = entity._utility.struct
-    const told = entity.make()
-    told._data = clone(entity._data)
-    told._match = clone(entity._match)
-
-    const { accept: _accept, explain: _explain, progress: _progress, ...passed } = ctrl || {}
-    if (null != passed.headers) {
-      passed.headers = { ...nameMap(passed.headers) }
-      dropHeaders(passed.headers, [keyHeader(ctx).toLowerCase()])
-    }
+    const told = copyOf(entity)
+    const passed = innerCtrl(ctx, ctrl)
     await told[op]({ ...(null == action ? {} : { $action: action }), ...link.completes }, passed)
 
     const field = ctx.config?.entity?.[entity.name]?.id?.field
@@ -302,9 +279,14 @@ class LinkCall {
 
 
   // Whether asking again changes nothing at the API: an action hands out
-  // links, and a plain load reads.
+  // links, and a plain load reads. A part's operation is asked for each part.
   #asks() {
-    return !this.#plain() || 'load' === this.#call.op
+    return this.#parts() || !this.#plain() || 'load' === this.#call.op
+  }
+
+
+  #parts() {
+    return true === this.#call.parts
   }
 
 
@@ -335,7 +317,7 @@ class LinkCall {
   // is empty.
   #before(ctx) {
     const token = this.#token
-    if ((null == token && !this.#plain()) || null != ctx.out.request) {
+    if ((null == token && (this.#parts() || !this.#plain())) || null != ctx.out.request) {
       return
     }
     const transfer = this.#transfer
@@ -383,8 +365,9 @@ class LinkCall {
       }
       else {
         await this.#move(ctx)
-        // The answer to a plain load is the entity's record.
-        kept = !this.#held && this.#plain() && 'load' === ctx.op.name
+        // The answer to a plain load is the entity's record, and that to a
+        // part's operation the part's.
+        kept = !this.#held && (this.#parts() || (this.#plain() && 'load' === ctx.op.name))
       }
     }
     finally {

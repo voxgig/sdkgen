@@ -1157,6 +1157,159 @@ main: kit: flow: BasicHaulFlow: {
 `
 
 
+type EndpointText = { action?: string, args?: string[], more?: string, res?: string }
+
+// An endpoint by its path, in which `{id<crate_id}` is a parameter that the model
+// gives another name than the path does, as `header:digest<Digest` is among `args`.
+function endpoint(method: string, path: string, { action, args = [], more = '', res = 'body' }: EndpointText = {}):
+  string {
+  const parts = path.slice(1).split('/')
+    .map((part) => ({ lit: part, names: /^\{(\w+)(?:<(\w+))?\}$/.exec(part)?.slice(1) }))
+  const params = parts.filter(({ names }) => null != names).map(({ names }) => ({ kind: 'params', names: names! }))
+  const all = [...params, ...args.map((arg) => {
+    const [, kind, name, wire] = /^(\w+):([^<?]+)(?:<([^?]+))?/.exec(arg)!
+    return { kind, names: [name, wire], open: arg.endsWith('?') }
+  })].map((arg: any) => ({ ...arg, name: arg.names[0], wire: arg.names[1] ?? arg.names[0], open: true === arg.open }))
+  const text = ['params', 'query', 'header'].map((kind) => [kind, all.filter((arg) => kind === arg.kind)] as const)
+    .filter(([, list]) => 0 < list.length)
+    .map(([kind, list]) => `${kind}: [ ${list.map(({ name, wire, open }) =>
+      `{ k: "${kind.replace(/s$/, '')}", n: "${name}", or: "${wire}", r: ${!open}, t: "\`$STRING\`" }`).join(' ')} ]`)
+  const exist = all.filter(({ open }) => !open).map(({ name }) => JSON.stringify(name)).sort()
+  return `{
+    g: { ${text.join(', ')} }
+    m: "${method}", o: "/${parts.map(({ lit, names }) => null == names ? lit : `{${names[1] ?? names[0]}}`).join('/')}"
+    s: [${parts.map(({ lit, names }) => null == names ? `{ lit: "${lit}" }` : `{ var: "${names[0]}" }`).join(', ')}]
+    q: { ${null == action ? '' : `"$action": "${action}", `}exist: [${exist.join(', ')}] }
+    t: { req: "\`reqdata\`", res: "\`${res}\`" }
+    ${more}
+  }`
+}
+
+
+// An entity by its fields, `size:INTEGER` for one that is not text.
+function entityText(name: string, fields: string[], ops: Record<string, string[]>, session = ''): string {
+  const flow = 'Basic' + name.split('_').map((part) => part[0].toUpperCase() + part.slice(1)).join('') + 'Flow'
+  return `
+main: kit: entity: ${name}: {
+  alias: field: {}
+  name: "${name}"
+  id: { field: "id", name: "id" }
+  ${session}
+  fields: {
+    ${fields.map((field) => field.split(':')).map(([n, type = 'STRING']) =>
+      `"${n}": { h: '${n}', n: "${n}", r: false, t: "\`$${type}\`" }`).join('\n    ')}
+  }
+  op: {
+    ${Object.entries(ops).map(([op, points]) => `${op}: { name: "${op}", points: [ ${points.join('\n')} ] }`).join('\n    ')}
+  }
+}
+
+main: kit: flow: ${flow}: { entity: "${name}", kind: "basic", name: "${flow}", step: [] }
+`
+}
+
+
+const RAW_PART = 'rb: { kind: "raw", media: "application/octet-stream", binary: true }'
+
+// Uploads in parts, in each shape: `crate` states the range and the hash of each
+// part, and an operation of its own puts them together; `batch` sends each in a
+// form; those of `bundle` and `relay` go to a link, which a create and a read hand
+// out; and the last part completes a `tape`. The installed schema asks a session
+// for the append that apidef writes for no such one: makeModel takes it out.
+const PARTS_SESSION_MODEL = [
+  entityText('crate', ['id', 'name', 'part_size:INTEGER', 'size:INTEGER'], {
+    create: [
+      endpoint('POST', '/crate', { more: 'bf: ["name", "size"], br: ["size"]' }),
+      endpoint('POST', '/crate/{id<crate_id}/commit', { action: 'commit', args: ['header:digest<Digest'],
+        more: 'bf: ["parts"], br: ["parts"]' }),
+    ],
+    load: [endpoint('GET', '/crate/{id<crate_id}')],
+    update: [endpoint('PUT', '/crate/{id<crate_id}', { args: ['header:content-range<Content-Range', 'header:digest<Digest'],
+      more: RAW_PART, res: 'body.part' })],
+    remove: [endpoint('DELETE', '/crate/{id<crate_id}')],
+  }, `session: { dialect: "parts", append: ""
+    part: { op: "update", fields: { "content-range": "{range}", digest: "sha={sha1}" } }
+    complete: { op: "create", action: "commit", fields: { digest: "sha={sha1}" }, list: "parts" }
+    abort: { op: "remove" }
+    held: { entity: "crate_part", op: "list", fields: { crate_id: "id" } }
+    size: { part: "part_size" } }`),
+  entityText('crate_part', ['part_id', 'offset:INTEGER', 'size:INTEGER', 'sha1'], {
+    list: [endpoint('GET', '/crate/{crate_id}/part', { args: ['query:limit?', 'query:offset?'], res: 'body.entries' })],
+  }),
+
+  entityText('batch', ['id', 'filename', 'bytes:INTEGER', 'status'], {
+    create: [
+      endpoint('POST', '/batch', { more: 'bf: ["bytes", "filename"], br: ["bytes", "filename"]' }),
+      endpoint('POST', '/batch/{id<batch_id}/complete', { action: 'complete',
+        more: 'bf: ["slice_ids"], br: ["slice_ids"]' }),
+      endpoint('POST', '/batch/{id<batch_id}/cancel', { action: 'cancel' }),
+    ],
+  }, `session: { dialect: "parts", append: ""
+    part: { entity: "slice", op: "create", fields: { batch_id: "id" } }
+    complete: { op: "create", action: "complete", list: "slice_ids", item: "id" }
+    abort: { op: "create", action: "cancel" }
+    size: { max: 67108864 } }`),
+  entityText('slice', ['id', 'batch_id'], {
+    create: [endpoint('POST', '/batch/{batch_id}/slice', {
+      more: 'rb: { kind: "multipart", media: "multipart/form-data", fields: [ { name: "data", binary: true, required: true } ] }' })],
+  }),
+
+  entityText('bundle', ['id', 'film_id', 'part_size:INTEGER', 'size:INTEGER'], {
+    create: [endpoint('POST', '/bundle', { more: 'bf: ["film_id", "size"], br: ["film_id", "size"]' })],
+    load: [endpoint('GET', '/bundle/{id<bundle_id}')],
+    remove: [endpoint('DELETE', '/bundle/{id<bundle_id}')],
+  }, `session: { dialect: "parts", append: ""
+    part: { entity: "piece", op: "create", fields: { bundle_id: "id", id: "{number}", size: "{size}" } }
+    complete: { entity: "film", op: "create", fields: { bundle_id: "id" }
+      list: "parts", item: { part_number: "{number}", etag: "header:etag" } }
+    abort: { op: "remove" }
+    held: { entity: "piece", op: "list", fields: { bundle_id: "id" } }
+    size: { part: "part_size" }
+    slot: { entity: "film", action: "reel" } }`),
+  entityText('piece', ['id', 'part_number:INTEGER', 'etag', 'size:INTEGER', 'upload_url', 'expires_at'], {
+    create: [endpoint('POST', '/bundle/{bundle_id}/piece/{id<part_number}', { more: 'bf: ["size"], br: ["size"]\n' +
+      '    bn: { link: [ { url: "upload_url", slot: "", dir: "write", expires: "expires_at" } ] }' })],
+    list: [endpoint('GET', '/bundle/{bundle_id}/piece')],
+  }),
+  entityText('film', ['id', 'title'], {
+    create: [
+      endpoint('POST', '/bundle/{bundle_id}/complete', { more: 'bf: ["film_id", "parts"], br: ["film_id", "parts"]' }),
+      endpoint('POST', '/film', { more: 'bf: ["title"], br: ["title"]' }),
+    ],
+    load: [
+      endpoint('GET', '/film/{id}'),
+      endpoint('GET', '/film/{id}/reel', { action: 'reel',
+        more: 'rs: { kind: "raw", media: "application/octet-stream", binary: true }' }),
+    ],
+    update: [endpoint('PUT', '/film/{id}/reel', { action: 'reel', more: RAW_PART })],
+  }),
+
+  entityText('relay', ['id', 'depot_id', 'size:INTEGER', 'ticket:OBJECT'], {
+    create: [
+      endpoint('POST', '/depot/{depot_id}/relay', { more: 'bf: ["size"], br: false' }),
+      endpoint('POST', '/depot/{depot_id}/relay/{id<relay_id}/finish', { action: 'finish', args: ['query:ticket'],
+        more: 'bf: ["etags"], br: ["etags"]' }),
+    ],
+    load: [endpoint('GET', '/depot/{depot_id}/relay/{id<relay_id}')],
+    remove: [endpoint('DELETE', '/depot/{depot_id}/relay/{id<relay_id}')],
+  }, `session: { dialect: "parts", append: ""
+    part: { entity: "gate", op: "load", first: 0, fields: { ticket: "ticket.id", no: "{number}" } }
+    complete: { op: "create", action: "finish", fields: { ticket: "ticket.id" }, list: "etags", item: "header:etag" }
+    abort: { op: "remove" }
+    size: { part: "ticket.chunk" } }`),
+  entityText('gate', ['no:INTEGER', 'upload_url', 'expires_at'], {
+    load: [endpoint('GET', '/depot/{depot_id}/ticket/{ticket}/gate/{no}', {
+      more: 'bn: { link: [ { url: "upload_url", slot: "", dir: "write", expires: "expires_at" } ] }' })],
+  }),
+
+  entityText('tape', ['id', 'size:INTEGER'], {
+    create: [endpoint('POST', '/tape', { more: 'bf: ["size"], br: false' })],
+    load: [endpoint('GET', '/tape/{id}')],
+    update: [endpoint('PATCH', '/tape/{id}', { args: ['header:content-range<Content-Range'], more: RAW_PART })],
+  }, 'session: { dialect: "parts", append: "", part: { op: "update", fields: { "content-range": "{range}" } } }'),
+].join('')
+
+
 export {
   APP_SESSION_MODEL,
   CODEC_CASES,
@@ -1167,5 +1320,6 @@ export {
   KEPT_MODEL,
   LEDGER_MODEL,
   LINK_SESSION_MODEL,
+  PARTS_SESSION_MODEL,
   SESSION_MODEL,
 }

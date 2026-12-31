@@ -8,7 +8,7 @@ import { DERIVED, OPTION, allows, isMap, option } from '../../../../utility/Opti
 import { boundedText } from '../../../../utility/ResultBodyUtility'
 import { cancelBody, capabilityForms, sameMatch } from '../../../../utility/TransferUtility'
 import {
-  DIGEST, TOKEN, conflict, headerMap, sessionPlugin, unfit, whole,
+  DIGEST, PARTS, REFUSAL, TOKEN, conflict, headerMap, sessionPlugin, unfit, whole,
 } from '../../BinarySession'
 import {
   LinkAt, LinkFact, admit, answered, ask, directAllowed, endOf, failed, headerTexts, hookless,
@@ -24,9 +24,6 @@ const ANSWER_MAX = 65536
 // What a session that is no more answers a request to end it. A 499 is the
 // answer of one that has just been cancelled.
 const ENDED = [404, 410, 499]
-
-// The SDK's own refusals, which another append would meet again.
-const REFUSAL = /^(binary|cost|fetch|hmac|spec|url)_/
 
 
 // A link that opens an upload session, as one call uses it.
@@ -52,6 +49,16 @@ type SessionToken = {
 function invalid(ctx: any, why: string): Error {
   return ctx.error('binary_resume_invalid', 'The resume token does not fit this upload: ' +
     why + '.')
+}
+
+
+// How the upload session that an entity is ends, by the operation that its API has for it.
+function ending(ctx: any, token: any): string {
+  const { dialect, abort } = ctx.config.entity?.[token?.entity]?.session ?? {}
+  return PARTS !== dialect ? 'call its remove() to end it' :
+    null == abort ? 'its API has no operation that gives it up' :
+      'call its ' + abort.op + '(' + (null == abort.action ? '' : '{ $action: \'' + abort.action + '\' }') +
+        ') to give it up'
 }
 
 
@@ -388,7 +395,7 @@ async function abandon(root: any, given: any, ctrl?: any): Promise<void> {
     if (false === feature._options.write) {
       throw feature._denied(ctx, 'write')
     }
-    const token = slotToken(ctx, given, 'call its remove() to end it')
+    const token = slotToken(ctx, given, ending(ctx, given))
     const { fact, point } = handedBy(ctx, token)
     ctx.point = point
     const link = tokenLink({ ...token, url: tokenUrl(ctx, token).href }, fact,

@@ -1608,7 +1608,8 @@ function sessions(): SessionRef[] {
     let dialect = ''
     try { dialect = client('http://127.0.0.1:1')[accessor]().token().dialect } catch (_e) { }
     const create = (CONFIG.entity[ename].op?.create?.points || [])[0]
-    if (null == create || '' === dialect) continue
+    // An upload in parts has a suite of its own.
+    if (null == create || ['', 'parts'].includes(dialect)) continue
     out.push({ entity: ename, accessor, path: '/' + create.parts.join('/'), dialect })
   }
   return out

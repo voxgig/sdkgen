@@ -443,6 +443,7 @@ export {
   listen,
   needs,
   partials,
+  place,
   PLUGINS,
   PROBE,
   probing,
