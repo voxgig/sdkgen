@@ -796,7 +796,7 @@ tm/go/test/omni/omni.go e352bc323de5
 tm/go/test/omni/util.go 7f827091a81f
 tm/go/test/omniresolver_test.go fc716e3b1001
 tm/go/test/omnismoke_test.go 5e50937ee9ef
-tm/go/test/origin_test.go f276e6f40d6e
+tm/go/test/origin_test.go f0d5141894f2
 tm/go/test/pipeline_test.go ca64cf60b20f
 tm/go/test/plain_test.go cc13f4331c46
 tm/go/test/primary_utility_test.go b0fd7521f168
@@ -1372,7 +1372,7 @@ tm/lua/test/filecontent_test.lua 83c86f2157d5
 tm/lua/test/netsim_test.lua abc04fbdf816
 tm/lua/test/omni.lua 6505ba1de1da
 tm/lua/test/omni_smoke_test.lua f889b585f462
-tm/lua/test/origin_test.lua 97f3642f5b7e
+tm/lua/test/origin_test.lua 510dcf1c21ef
 tm/lua/test/pipeline_test.lua 104721237735
 tm/lua/test/primary_utility_test.lua 8488212aca92
 tm/lua/test/runner.lua 37cce5ee6189
@@ -1612,7 +1612,7 @@ tm/perl/t/filecontent.t 17e89ad97d9b
 tm/perl/t/netsim.t 3913cac84075
 tm/perl/t/omni.pm 9dc7e1c80539
 tm/perl/t/omni_smoke.t 5b5284fad82f
-tm/perl/t/origin.t 626cce317f95
+tm/perl/t/origin.t 10e9206c031f
 tm/perl/t/pipeline.t cc8779e3a432
 tm/perl/t/primary_utility.t 794becc3fb7f
 tm/perl/t/runner.pm 92874fa0d623
@@ -1736,7 +1736,7 @@ tm/php/test/FileContentTest.php dc06f07d556f
 tm/php/test/NetsimTest.php c5deda9e727e
 tm/php/test/Omni.php d7f82c29bdf2
 tm/php/test/OmniSmokeTest.php cad939a73897
-tm/php/test/OriginTest.php a72ca7948bea
+tm/php/test/OriginTest.php 0ce438f1e9e6
 tm/php/test/PipelineTest.php 0a73034ef0d6
 tm/php/test/PrimaryUtilityTest.php 9300ad9aeab7
 tm/php/test/Runner.php c1872fb31f85
@@ -1914,7 +1914,7 @@ tm/py/test/test_feature_corpus.py 28de9c531453
 tm/py/test/test_filecontent.py 73d331536504
 tm/py/test/test_netsim.py 1dec2387377c
 tm/py/test/test_omni_smoke.py abeaa5fc717b
-tm/py/test/test_origin.py dd34dcf998fd
+tm/py/test/test_origin.py 64c7e018665d
 tm/py/test/test_pipeline.py bc4523234f00
 tm/py/test/test_primary_utility.py 5302a6eb4eaa
 tm/py/test/test_shared_config.py a27f4d032620
@@ -2019,7 +2019,7 @@ tm/rb/test/filecontent_test.rb 4e1044d07246
 tm/rb/test/netsim_test.rb e96a2be4181c
 tm/rb/test/omni.rb 048321855200
 tm/rb/test/omni_smoke_test.rb b39afea20e26
-tm/rb/test/origin_test.rb 10a78d2e6442
+tm/rb/test/origin_test.rb c260b3bd46e5
 tm/rb/test/pipeline_test.rb 883f5a20396d
 tm/rb/test/primary_utility_test.rb 465bd1cb9600
 tm/rb/test/runner.rb 131590ab56bf

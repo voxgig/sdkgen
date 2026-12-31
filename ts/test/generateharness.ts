@@ -2350,9 +2350,9 @@ main: kit: flow: BasicBoxFlow: {
 
 // Shapes that real definitions declare, one to an entity: a record that is made and then read
 // as a page, a text body beside a read, creates that the rest of a call chooses between, a file
-// read at a route of no record, a path parameter with the name of a secret, and an upload whose
-// calls each need a header or a query argument, one of them a field of the record, and whose
-// second file has a slash in its name.
+// read at a route of no record, a path parameter with the name of a secret, a load at the API's
+// root, and an upload whose calls each need a header or a query argument, one of them a field
+// of the record, and whose second file has a slash in its name.
 const DECLARED_SHAPES = (() => {
   type More = { action?: string, asks?: string[], header?: string, query?: string, sides?: string }
   const arg = (kind: string, name: string) =>
@@ -2367,7 +2367,7 @@ const DECLARED_SHAPES = (() => {
         header: [ ${header.map((n) => arg('header', n)).join(' ')} ]
         query: [ ${query.map((n) => arg('query', n)).join(' ')} ] }
       m: "${method}", o: "${path}"
-      s: [ ${path.slice(1).split('/').map((part) => part.startsWith('{') ?
+      s: [ ${path.split('/').filter((part) => '' !== part).map((part) => part.startsWith('{') ?
       `{ var: "${part.slice(1, -1)}" }` : `{ lit: "${part}" }`).join(' ')} ]
       q: { ${null == more.action ? '' : `"$action": "${more.action}", `}exist: ${
       JSON.stringify([...params, ...header, ...query, ...(more.asks ?? [])].sort())} }
@@ -2430,6 +2430,8 @@ main: kit: flow: File${cap(name)}Flow: { entity: "${name}", kind: "file", name: 
 `) + entity('flag', { project_key: 'STRING' }, {
     create: [point('POST /project/{project_key}/flag')],
     load: [point('GET /project/{project_key}/flag/{id}')],
+  }) + entity('health', {}, {
+    load: [point('GET /')],
   }) + entity('member', { project_id: 'STRING', user_id: 'STRING' }, {
     create: [point('POST /project/{project_id}/member', { asks: ['user_id'] }), point('POST /user/{user_id}/member')],
   }) + entity('receipt', { folder: 'STRING' }, {
