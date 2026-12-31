@@ -1,6 +1,6 @@
 import {
   cmp, File, Folder, Content,
-  codecsUsed,
+  codecsUsed, linkedSlotOptions,
 } from '@voxgig/sdkgen'
 
 
@@ -10,7 +10,7 @@ const CodecIndex = cmp(function CodecIndex(props: any) {
   const { model } = props.ctx$
   const { target } = props
 
-  const used = codecsUsed(model, { links: ['read', 'write'] })
+  const used = codecsUsed(model, linkedSlotOptions(model, target))
 
   const imports: string[] = []
   const entries: string[] = []

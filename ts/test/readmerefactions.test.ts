@@ -4,7 +4,7 @@ import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 import {
   actionEntities, bundledLanguage, bundledTargets, docsRoot, entityOnly, generateFiles, makeModel, matchSlotModel,
 } from './generateharness'
-import { INDIRECT_MODEL } from './codeccases'
+import { INDIRECT_MODEL, LINK_SESSION_MODEL } from './codeccases'
 
 
 const KIT = 'kit'
@@ -127,6 +127,19 @@ describe('the actions section of each REFERENCE', () => {
         'a link to a file. To write the file, use the entity\'s slot `' + slot + '`: see Files below.'))
       deepStrictEqual(writes, ['js', 'ts'], action)
     }
+  })
+
+
+  test('says so of an action that answers with a link to an upload session, where the target speaks its dialect', async () => {
+    const files = await generateFiles(makeModel(targets, undefined, LINK_SESSION_MODEL + ['indirect', 'session-graph']
+      .map((name) => `\nmain: kit: feature: binary: plugin: '${name}': active: true`).join(''), ['test', 'log', 'binary']),
+    docsRoot({ nodes: [] }))
+    for (const [action, to, slot] of [['film_session', 'an upload session', 'film'], ['content_session', 'a file', 'content']]) {
+      deepStrictEqual(targets.filter((target) => files[target + '/REFERENCE.md'].includes('`' + action + '` answers with ' +
+        'a link to ' + to + '. To write the file, use the entity\'s slot `' + slot + '`: see Files below.')), ['js', 'ts'], action)
+    }
+    // Google's plugin is off.
+    ok(!targets.some((target) => files[target + '/REFERENCE.md'].includes('`sound_session` answers with')))
   })
 
 

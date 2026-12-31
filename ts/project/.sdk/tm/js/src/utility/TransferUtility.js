@@ -471,6 +471,22 @@ function linkRefusal(ctx, from, to) {
 }
 
 
+// Whether a token's match is the call's. The token that an error carries is a
+// cleaned copy, its match too.
+/**
+ * @param {Context} ctx
+ * @param {any} held
+ * @param {any} match
+ * @returns {boolean}
+ */
+function sameMatch(ctx, held, match) {
+  const sorted = (/** @type {any} */ value) => JSON.stringify(value || {}, (_key, part) =>
+    null != part && 'object' === typeof part && !Array.isArray(part) ?
+      Object.fromEntries(Object.entries(part).sort(([a], [b]) => a < b ? -1 : 1)) : part)
+  return [match, ctx.utility.clean(ctx, match || {})].map(sorted).includes(sorted(held))
+}
+
+
 /**
  * @param {Context} ctx
  * @param {number} status
@@ -944,6 +960,7 @@ module.exports = {
   registerStated,
   replayed,
   resendBody,
+  sameMatch,
   timedTransfer,
   transferHosts,
   transferLimits,

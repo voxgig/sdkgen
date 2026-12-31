@@ -12,7 +12,7 @@ import { ReadmeFeatures } from '../dist/cmp/ReadmeFeatures.js'
 import { ReadmeRefSession } from '../dist/cmp/ReadmeFiles.js'
 
 import { bundledLanguage, makeModel } from './generateharness'
-import { CODEC_MODEL, INDIRECT_MODEL, LEDGER_MODEL, SESSION_MODEL } from './codeccases'
+import { CODEC_MODEL, INDIRECT_MODEL, LEDGER_MODEL, LINK_SESSION_MODEL, SESSION_MODEL } from './codeccases'
 
 
 const PLUGINS = ['digest', 'fs', 'stream']
@@ -439,6 +439,115 @@ describe('readme files', () => {
       const features = await render(model, () => ReadmeFeatures({ target }))
       ok(features.includes('`Artwork`, `Episode` and `Reel` keep file content'), name + ':\n' + features)
     }
+  })
+
+
+  const DIALECT_PLUGINS = ['session-google', 'session-graph', 'session-rufh', 'session-tus']
+
+  const UPLOADING: any = {
+    ...LINKING,
+    methods: { ...LINKING.methods, token: { name: 'TOKEN', sig: 'token-sig', returns: 'R|token', desc: 'token-desc' } },
+    upload: { resume: 'RESUME-OPT', abort: 'ABORT(token)', far: 'FAR-SESSION', example: 'UPLOAD-EXAMPLE' },
+  }
+
+  const hauled = (plugins: string[], extra = '') => {
+    const model = makeModel(['ts'], undefined, withPlugins(plugins, LINK_SESSION_MODEL + extra), ['test', 'log', 'binary'])
+    const target = model.main.kit.target.ts
+    const flat = async (what: any, lang: any) =>
+      (await render(model, () => what({ target, entity: entity(model, 'haul'), lang }))).replace(/\s+/g, ' ')
+    return { target, model, reference: (lang: any) => flat(ReadmeRefFiles, lang),
+      readme: (lang: any) => flat(ReadmeEntityFiles, lang) }
+  }
+
+  const RULE = 'Without that option PUT writes only to a session that holds nothing yet: one with bytes in it is ' +
+    'refused with `binary_session_conflict`.'
+
+
+  test('a slot written in an upload session says in whose protocol, and how its upload goes on', async () => {
+    const { model, target, reference, readme } = hauled(['fs', 'indirect', 'resume', ...DIALECT_PLUGINS])
+    deepStrictEqual((fileMethods(model, target) as any).sessions, ['tus', 'ietf', 'graph', 'google'])
+
+    const ref = await reference(UPLOADING)
+    for (const row of [
+      '| `content` | `load` | `update`; above the size bound, `update` (action `content_session`), by a link or in an ' +
+        'upload session | `application/octet-stream` | 2097152 |',
+      '| `draft` | | `load`, in an upload session |', '| `intake` | | `create`, in an upload session |',
+      '| `film` | `load`, by a link | `create` (action `film_session`), in an upload session |',
+      '| `sound` | | `create` (action `sound_session`), in an upload session |']) {
+      ok(ref.includes(row), row + '\n' + ref)
+    }
+    const said = ['The slots `content`, `draft`, `film`, `intake` and `sound` are written in an upload session ' +
+      '(`content` where the file is above the size bound): an operation answers with the URL of the session, and the ' +
+      'handle sends the file there in appends, in the same call. ' +
+      'The session of `content` and `film` is in the protocol of Microsoft Graph. ' +
+      'The session of `draft` is in the protocol of the IETF draft "Resumable Uploads for HTTP". ' +
+      'The session of `intake` is in the protocol of `tus` 1.0.0. The session of `sound` is in the protocol of Google. ' +
+      'For `content`, a URL in the answer that takes the whole file comes first. After a failed append the handle asks ' +
+      'the session how much it holds and goes on from there, as often as the feature\'s `session.attempts` option allows. ' +
+      'Where the upload fails for good, TOKEN answers what takes it up again: PUT with it as the RESUME-OPT option, ' +
+      'from this client or another, sends the rest of the same file to the same session. ABORT(token) ends the session ' +
+      'instead. The token holds the URL of the session, which is a secret. ' + RULE,
+    'The slot `content` is written by a link where the file is above the size bound: an operation answers with a URL ' +
+      'that takes the file',
+    'After it uploads `film`, the handle calls `update` (action `film_done`), which ends the upload.',
+    'The handle asks for another link to a file where one is refused',
+    'The link of `intake` is only in the record that its operation answered with',
+    'too, except `link()`. Where the URL is an upload session\'s, FAR-SESSION names the protocol: `tus` (`tus` 1.0.0), ' +
+      '`ietf` (the IETF draft "Resumable Uploads for HTTP"), `graph` (Microsoft Graph) or `google` (Google).']
+    for (const one of said) {
+      strictEqual(ref.split(one).length, 2, one + '\n' + ref)
+    }
+    ok(ref.includes('Write a slot: ```zz WRITE-EXAMPLE ``` '), ref)
+    ok(ref.includes('Write a slot in an upload session: ```zz UPLOAD-EXAMPLE ``` '), ref)
+    ok(ref.includes('| `token-sig` | `R\\|token` | token-desc |'), ref)
+
+    const short = await readme(UPLOADING)
+    strictEqual(short.split(said[0]).length, 2, short)
+    ok(short.includes('Write a slot in an upload session: ```zz UPLOAD-EXAMPLE ``` [REFERENCE.md]'), short)
+
+    // The example that a slot's write shows already is not shown again.
+    for (const page of [reference, readme]) {
+      const once = await page({ ...UPLOADING, read: undefined, write: 'UPLOAD-EXAMPLE' })
+      strictEqual(once.split('UPLOAD-EXAMPLE').length, 2, once)
+    }
+  })
+
+
+  test('a slot\'s token has its row without the resume plugin, which alone resumes a download', async () => {
+    const without = await hauled(['fs', 'indirect', 'session-graph']).reference({ ...RESUMING, ...UPLOADING })
+    ok(without.includes('| `token-sig` | `R\\|token` | token-desc |'), without)
+    ok(without.includes('INFO and TOKEN answer nothing'), without)
+    ok(!/RESUME-EXAMPLE|KEEP/.test(without), without)
+    const resumes = await hauled(['fs', 'indirect', 'resume', 'session-graph']).reference({ ...RESUMING, ...UPLOADING })
+    ok(resumes.includes('RESUME-EXAMPLE') && resumes.includes('KEEP'), resumes)
+    strictEqual(resumes.split('| `token-sig` |').length, 2, resumes)
+  })
+
+
+  test('nothing is said of an upload session in a dialect whose plugin is off, nor without a target\'s words', async () => {
+    const graph = hauled(['fs', 'indirect', 'session-graph'])
+    deepStrictEqual((fileMethods(graph.model, graph.target) as any).sessions, ['graph'])
+    const only = await graph.reference(UPLOADING) + await graph.readme(UPLOADING)
+    ok(only.includes('The slots `content` and `film` are written in an upload session'), only)
+    ok(only.includes('The session is in the protocol of Microsoft Graph.'), only)
+    ok(only.includes('FAR-SESSION names the protocol: `graph` (Microsoft Graph).'), only)
+    ok(!/Google|IETF|tus|draft|intake|sound/.test(only), only)
+
+    for (const plugins of [['fs', 'indirect'], ['fs', ...DIALECT_PLUGINS]]) {
+      const { model, target, reference, readme } = hauled(plugins)
+      ok(0 === ((fileMethods(model, target) as any).sessions ?? []).length, plugins.join())
+      const none = await reference(UPLOADING) + await readme(UPLOADING)
+      ok(none.includes('| `content` |') && !/upload session|UPLOAD-EXAMPLE|RESUME-OPT|ABORT|TOKEN|token-sig/.test(none),
+        plugins.join() + ':\n' + none)
+    }
+    const { upload: _upload, ...wordless } = UPLOADING
+    const { reference, readme } = graph
+    ok(!/protocol|RESUME-OPT|token-sig/.test(await reference(wordless) + await readme(wordless)))
+
+    const model = makeModel(['ts'], undefined, withPlugins(['fs', 'indirect'], INDIRECT_MODEL), ['test', 'log', 'binary'])
+    const clip = await render(model, () =>
+      ReadmeRefFiles({ target: model.main.kit.target.ts, entity: entity(model, 'clip'), lang: UPLOADING }))
+    ok(clip.replace(/\s+/g, ' ').includes('The handle asks for another link where one is refused'), clip)
   })
 
 

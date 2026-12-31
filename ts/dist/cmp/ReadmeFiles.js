@@ -3,6 +3,8 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.ReadmeFeatureFiles = exports.ReadmeEntityFiles = exports.ReadmeRefSession = exports.ReadmeRefFiles = void 0;
 exports.byLink = byLink;
 exports.fileMethods = fileMethods;
+exports.slotsInSession = slotsInSession;
+exports.toFile = toFile;
 const jostraca_1 = require("jostraca");
 const component_1 = require("../helpers/component");
 const types_1 = require("../types");
@@ -21,23 +23,14 @@ const PLUGIN_METHODS = {
 };
 // The ways in which a handle moves a slot's bytes by a link.
 const LINK_WAYS = ['read', 'write'];
-// The plugin that speaks each session dialect, and how prose names it.
-const SESSION_DIALECT = {
-    tus: { plugin: 'session-tus', name: '`tus` 1.0.0' },
-    ietf: { plugin: 'session-rufh', name: 'the IETF draft "Resumable Uploads for HTTP"' },
-};
-// Whether a target's SDK ships a plugin, which names its source there by target.
-function shipsPlugin(plugin, target) {
-    const def = plugin?.def ?? {};
-    return 0 === Object.keys(def).length || null != def[target?.origname || target?.name];
-}
 // The handle methods a target's SDK carries: the two of core, then what the
 // binary feature and the plugins the project turned on add. `links` holds the
-// ways in which its handles move bytes by a link, where they do.
+// ways in which its handles move bytes by a link, where they do, and `sessions`
+// the dialects in which a link can open an upload session for them.
 function fileMethods(model, target) {
     const feature = (0, FeatureDocs_1.featureDocs)(model, target).some((f) => 'binary' === f.name);
     const active = !feature ? {} : (0, types_1.getModelPath)(model, `main.${types_1.KIT}.feature.binary.plugin`, { required: false }) || {};
-    const plugins = Object.keys(active).filter((name) => shipsPlugin(active[name], target)).sort();
+    const plugins = Object.keys(active).filter((name) => (0, opShape_1.shipsPlugin)(active[name], target)).sort();
     const methods = [...CORE_METHODS];
     if (feature) {
         methods.push('info');
@@ -45,7 +38,12 @@ function fileMethods(model, target) {
             methods.push(...(PLUGIN_METHODS[plugin] || []));
         }
     }
-    return { feature, plugins, methods, ...(plugins.includes('indirect') ? { links: LINK_WAYS } : {}) };
+    return {
+        feature, plugins, methods, ...(!plugins.includes('indirect') ? {} : {
+            links: LINK_WAYS,
+            sessions: [...opShape_1.SESSION_DIALECT].filter(([, { plugin }]) => plugins.includes(plugin)).map(([dialect]) => dialect),
+        }),
+    };
 }
 // Whether a slot's bytes move one way by a link: all of them, or, beside a
 // direct write with a bound, those above it.
@@ -56,19 +54,32 @@ function callCell(call) {
     return (0, doctext_1.codeCell)(call.op) + (null == call.action || '' === call.action ? '' :
         ' (action ' + (0, doctext_1.codeCell)(call.action) + ')');
 }
-function movesBy(slot, way) {
-    const link = byLink(slot, way) ? callCell(slot.link[way]) + ', by a link' : '';
+// Whether the link that moves a slot's bytes takes or gives the file itself: one that
+// opens an upload session comes after it.
+function toFile(entity, slot, way) {
+    return byLink(slot, way) && null == (0, opShape_1.linkFact)(entity, slot, way)?.session;
+}
+function movesBy(entity, slot, way) {
+    const how = [...(toFile(entity, slot, way) ? ['by a link'] : []),
+        ...(0 < slotsInSession([slot]).length && 'write' === way ? ['in an upload session'] : [])];
+    const link = byLink(slot, way) ? callCell(slot.link[way]) + ', ' + how.join(' or ') : '';
     return null == slot[way] ? link :
         '`' + slot[way] + '`' + ('' === link ? '' : '; above the size bound, ' + link);
 }
 // The slots a handle moves one way, by an operation that takes the bytes or by a link.
 function slotsMoved(slots, way) {
-    return slots.filter((slot) => '' !== movesBy(slot, way));
+    return slots.filter((slot) => null != slot[way] || byLink(slot, way));
 }
 // Names already in code spans, listed as prose.
 function codeListOf(names) {
+    return joinedBy('and', names);
+}
+function orListOf(names) {
+    return joinedBy('or', names);
+}
+function joinedBy(word, names) {
     return names.length < 2 ? names.join('') :
-        names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1];
+        names.slice(0, -1).join(', ') + ' ' + word + ' ' + names[names.length - 1];
 }
 function slotName(name) {
     return '' === name ? '(unnamed)' : '`' + name + '`';
@@ -123,8 +134,15 @@ function slotsAre(slots) {
     return (1 === slots.length ? 'The slot ' : 'The slots ') + slotNames(slots) +
         (1 === slots.length ? ' is' : ' are');
 }
+// Of the slots that a link writes, those with a direct write as well.
+function overBound(written) {
+    const over = written.filter((slot) => null != slot.write);
+    return 0 === over.length ? '' :
+        over.length === written.length ? ' where the file is above the size bound' :
+            ` (${slotNames(over)} where the file is above the size bound)`;
+}
 // What a handle does where an operation answers with a link to the bytes.
-function linkNote(entity, slots, lang) {
+function linkNote(entity, slots, lang, sessions = []) {
     const read = slots.filter((slot) => byLink(slot, 'read'));
     const written = slots.filter((slot) => byLink(slot, 'write'));
     const ways = [...read.map((slot) => ({ slot, way: 'read' })),
@@ -132,34 +150,77 @@ function linkNote(entity, slots, lang) {
     if (0 === ways.length) {
         return '';
     }
-    const held = ways.filter(({ slot, way }) => !askable(slot.link[way]));
-    const over = written.filter((slot) => null != slot.write);
-    const told = written.map((slot) => ({ slot, call: (0, opShape_1.linkFact)(entity, slot, 'write')?.complete }))
-        .filter(({ call }) => null != call?.op);
+    const whole = written.filter((slot) => toFile(entity, slot, 'write'));
+    const opened = slotsInSession(slots);
+    const ended = endNote(entity, opened.filter((slot) => !whole.includes(slot)));
+    const asked = ways.filter(({ slot, way }) => askable(slot.link[way]));
+    const held = ways.filter((it) => !asked.includes(it));
+    const renewed = asked.filter(({ slot, way }) => toFile(entity, slot, way));
+    const spoken = null == lang.upload ? [] : sessions
+        .map((dialect) => (0, doctext_1.codeCell)(dialect) + ' (' + opShape_1.SESSION_DIALECT.get(dialect).name + ')');
     return `${0 === read.length ? '' : `${slotsAre(read)} read by a link: an operation answers with the URL of
 the file, often at another host, and the handle downloads the file from there
 in the same call.
 
-`}${0 === written.length ? '' : `${slotsAre(written)} written by a link${0 === over.length ? '' :
-        over.length === written.length ? ' where the file is above the size bound' :
-            ` (${slotNames(over)} where the file is above the size bound)`}: an operation
+`}${0 === whole.length ? '' : `${slotsAre(whole)} written by a link${overBound(whole)}: an operation
 answers with a URL that takes the file, and the handle uploads the file there in the
 same call, with the method, the headers and the form fields that the link states.
-${told.map(({ slot, call }) => `After it uploads ${slotName(slot.name)}, the handle calls ${callCell(call)},
-which ends the upload. A program that uploads the file itself makes both calls itself:
-the one that answers with the link, and this one.
-`).join('')}
-`}A host that is not one of the API's gets neither the client's headers nor its
+${endNote(entity, whole)}
+`}${sessionNote(entity, opened, lang)}${'' === ended ? '' : ended + '\n'}A host that is not one of the API's gets neither the client's headers nor its
 credential, and nothing it answers becomes a record.
-${held.length === ways.length ? '' : `The handle asks for another link where one is refused, or where one from an earlier
-answer is about to expire. The entity's match gives the operation its path, query and
+${0 === asked.length ? '' : `${0 === renewed.length ? '' : `The handle asks for another link${renewed.length === asked.length ? '' : ' to a file'} where one is refused, or where one from an earlier
+answer is about to expire. `}The entity's match gives the operation its path, query and
 header arguments; what else the operation takes goes in the call's \`args\` option, a
 plain object.
 `}${0 === held.length ? '' : `The link of ${codeListOf([...new Set(held.map(({ slot }) => slotName(slot.name)))])} is only in the record that its operation answered with,
 so the handle asks for no other.
 `}${null == lang.far ? '' : `For a file at a URL that you hold, ${lang.far} has these methods
-too, except \`link()\`.${null == lang.farOptions ? '' : ' ' + lang.farOptions}
+too, except \`link()\`.${null == lang.farOptions ? '' : ' ' + lang.farOptions}${0 === spoken.length ? '' : ` Where the URL is an upload session's, ${lang.upload.far}
+names the protocol: ${orListOf(spoken)}.`}
 `}
+`;
+}
+// The slots that a handle writes in an upload session at a link.
+function slotsInSession(slots) {
+    return slots.filter((slot) => byLink(slot, 'write') && null != slot.link.write.session);
+}
+// The operation that the handle calls once a slot's file is uploaded.
+function endNote(entity, written) {
+    return written.map((slot) => ({ slot, call: (0, opShape_1.linkFact)(entity, slot, 'write')?.complete }))
+        .filter(({ call }) => null != call?.op)
+        .map(({ slot, call }) => `After it uploads ${slotName(slot.name)}, the handle calls ${callCell(call)},
+which ends the upload. A program that uploads the file itself makes both calls itself:
+the one that answers with the link, and this one.
+`).join('');
+}
+// Whose protocol each session is in, and how an upload that failed goes on.
+function sessionNote(entity, opened, lang) {
+    if (0 === opened.length || null == lang.upload) {
+        return '';
+    }
+    const put = lang.methods.put.name;
+    const { resume, abort } = lang.upload;
+    const either = opened.filter((slot) => toFile(entity, slot, 'write'));
+    const spoken = {};
+    for (const slot of opened) {
+        const name = orListOf(slot.link.write.session.map((dialect) => opShape_1.SESSION_DIALECT.get(dialect).name));
+        spoken[name] = [...(spoken[name] ?? []), slot];
+    }
+    return `${slotsAre(opened)} written in an upload session${overBound(opened)}: an operation
+answers with the URL of the session, and the handle sends the file there in appends, in
+the same call.
+${Object.entries(spoken).map(([name, by]) => `The session${by.length === opened.length ? '' : ' of ' + slotNames(by)} is in the protocol of ${name}.
+`).join('')}${0 === either.length ? '' : `For ${slotNames(either)}, a URL in the answer that takes the whole file comes first.
+`}After a failed append the handle asks the session how much it holds and goes on from
+there, as often as the feature's \`session.attempts\` option allows.
+
+Where the upload fails for good, ${lang.methods.token.name} answers what takes it up again: ${put} with
+it as the ${resume} option, from this client or another, sends the rest of the same
+file to the same session. ${abort} ends the session instead. The
+token holds the URL of the session, which is a secret.
+Without that option ${put} writes only to a session that holds nothing yet: one with
+bytes in it is refused with \`binary_session_conflict\`.
+
 `;
 }
 // The sections of an entity's REFERENCE entry on its files: its slots, or
@@ -176,11 +237,11 @@ const ReadmeRefCarried = (0, component_1.cmp)(function ReadmeRefCarried(props) {
     if (0 === carried.length) {
         return;
     }
-    const { links } = fileMethods(props.ctx$.model, props.target);
+    const { links, sessions } = fileMethods(props.ctx$.model, props.target);
     (0, jostraca_1.Content)(`### Headers and cookies
 
 Pass each of these beside the operation's other arguments, under the name in
-the first column. The request sends it as the header or cookie named.${0 === (0, opShape_1.carriedItems)((0, opShape_1.handlePoints)(props.entity, { links })).length ? '' : `
+the first column. The request sends it as the header or cookie named.${0 === (0, opShape_1.carriedItems)((0, opShape_1.handlePoints)(props.entity, { links, sessions })).length ? '' : `
 A slot's handle, or an upload session, takes it from the entity's match.`}
 
 | Argument | Sent as | Operations | Required |
@@ -201,8 +262,8 @@ A slot's handle, or an upload session, takes it from the entity's match.`}
 const ReadmeRefSlots = (0, component_1.cmp)(function ReadmeRefSlots(props) {
     const { target, entity, ctx$ } = props;
     const lang = props.lang;
-    const { feature, plugins, methods, links } = fileMethods(ctx$.model, target);
-    const slots = (0, opShape_1.entitySlots)(entity, { links });
+    const { feature, plugins, methods, links, sessions } = fileMethods(ctx$.model, target);
+    const slots = (0, opShape_1.entitySlots)(entity, { links, sessions });
     if (0 === slots.length || !(0, codec_1.atTier)(target, 'encoded')) {
         return;
     }
@@ -220,17 +281,19 @@ hook and every active feature applies to it. ${HANDLE_ARGS}
 | --- | --- | --- | --- |${bounded ? ' --- |' : ''}
 `);
     for (const r of rows) {
-        (0, jostraca_1.Content)(`| ${slotName(r.slot.name)} | ${movesBy(r.slot, 'read')} | ${movesBy(r.slot, 'write')} | ${slotMediaCell(r.media)} |${bounded ? ' ' + (r.media.max ?? '') + ' |' : ''}
+        (0, jostraca_1.Content)(`| ${slotName(r.slot.name)} | ${movesBy(entity, r.slot, 'read')} | ${movesBy(entity, r.slot, 'write')} | ${slotMediaCell(r.media)} |${bounded ? ' ' + (r.media.max ?? '') + ' |' : ''}
 `);
     }
-    const note = linkNote(entity, slots, lang);
+    const note = linkNote(entity, slots, lang, sessions);
     (0, jostraca_1.Content)(`
 ${note}#### Handle methods
 
 | Method | Resolves to | Description |
 | --- | --- | --- |
 `);
-    const shown = methods.filter((key) => null != lang.methods[key] && ('link' !== key || '' !== note));
+    const opened = null == lang.upload ? [] : slotsInSession(slots);
+    const kept = 0 === opened.length || methods.includes('token') ? methods : [...methods, 'token'];
+    const shown = kept.filter((key) => null != lang.methods[key] && ('link' !== key || '' !== note));
     for (const key of shown) {
         methodRow(lang.methods[key]);
     }
@@ -262,10 +325,24 @@ ${lang.write}
 
 ${slotNote(entity, slots, 'write')}`);
     }
-    if (shown.includes('save') && shown.includes('token') && null != lang.resumeOption && reads) {
+    uploadExample(opened, lang, lang.write);
+    if (shown.includes('save') && plugins.includes('resume') && shown.includes('token') &&
+        null != lang.resumeOption && reads) {
         ReadmeRefResume({ lang });
     }
 });
+// Not where the section has shown the same example already.
+function uploadExample(opened, lang, before) {
+    if (0 < opened.length && null != lang.upload?.example && before !== lang.upload.example) {
+        (0, jostraca_1.Content)(`Write a slot in an upload session:
+
+\`\`\`${lang.fence}
+${lang.upload.example}
+\`\`\`
+
+`);
+    }
+}
 function methodRow(m) {
     (0, jostraca_1.Content)(`| ${(0, doctext_1.codeCell)(m.sig)} | ${(0, doctext_1.codeCell)(m.returns)} | ${m.desc} |
 `);
@@ -305,7 +382,7 @@ const ReadmeRefSession = (0, component_1.cmp)(function ReadmeRefSession(props) {
     const { target, entity, ctx$ } = props;
     const lang = props.lang;
     const session = (0, opShape_1.entitySession)(entity);
-    const dialect = null == session ? undefined : SESSION_DIALECT[session.dialect];
+    const dialect = null == session ? undefined : opShape_1.SESSION_DIALECT.get(session.dialect);
     if (null == lang.session || null == dialect || !(0, codec_1.atTier)(target, 'encoded') ||
         !fileMethods(ctx$.model, target).plugins.includes(dialect.plugin)) {
         return;
@@ -350,7 +427,8 @@ exports.ReadmeRefSession = ReadmeRefSession;
 const ReadmeEntityFiles = (0, component_1.cmp)(function ReadmeEntityFiles(props) {
     const { target, entity, ctx$ } = props;
     const lang = props.lang;
-    const slots = (0, opShape_1.entitySlots)(entity, { links: fileMethods(ctx$.model, target).links });
+    const { links, sessions } = fileMethods(ctx$.model, target);
+    const slots = (0, opShape_1.entitySlots)(entity, { links, sessions });
     if (0 === slots.length || !(0, codec_1.atTier)(target, 'encoded')) {
         return;
     }
@@ -380,8 +458,11 @@ ${example}
 `);
     }
     const note = null == example ? '' : slotNote(entity, slots, reads ? 'read' : 'write');
+    const opened = slotsInSession(slots);
     (0, jostraca_1.Content)(`
-${note}[REFERENCE.md](REFERENCE.md) lists every method of the handle.
+${note}${sessionNote(entity, opened, lang)}`);
+    uploadExample(opened, lang, example);
+    (0, jostraca_1.Content)(`[REFERENCE.md](REFERENCE.md) lists every method of the handle.
 
 `);
 });
@@ -390,10 +471,10 @@ exports.ReadmeEntityFiles = ReadmeEntityFiles;
 const ReadmeFeatureFiles = (0, component_1.cmp)(function ReadmeFeatureFiles(props) {
     const { ctx$, target } = props;
     const entities = (0, types_1.getModelPath)(ctx$.model, `main.${types_1.KIT}.entity`, { required: false }) || {};
-    const { links } = fileMethods(ctx$.model, target);
+    const { links, sessions } = fileMethods(ctx$.model, target);
     const holders = Object.keys(entities).sort()
         .map((key) => entities[key])
-        .filter((e) => null != e && false !== e.active && 0 < (0, opShape_1.entitySlots)(e, { links }).length)
+        .filter((e) => null != e && false !== e.active && 0 < (0, opShape_1.entitySlots)(e, { links, sessions }).length)
         .map((e) => e.Name || (0, jostraca_1.camelify)(e.name));
     if (0 === holders.length) {
         return;

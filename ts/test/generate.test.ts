@@ -28,7 +28,7 @@ import {
 } from './generateharness'
 import { PAYCONEX_SECURITY } from './hmacvectors'
 import { supersededPaths } from '../dist/action/doctor.js'
-import { CODEC_MODEL, FILE_ALONE_MODEL, INDIRECT_MODEL, SESSION_MODEL } from './codeccases'
+import { CODEC_MODEL, FILE_ALONE_MODEL, INDIRECT_MODEL, LINK_SESSION_MODEL, SESSION_MODEL } from './codeccases'
 import { optionUtility } from './featureharness'
 import { test } from './testpart'
 
@@ -647,6 +647,43 @@ describe('generate', () => {
     ok(ts.includes('binary(slot: "audio" | "cover" | "export" | "poster" | "preview")'), 'ts: the clip has other slots')
     const { 'js/src/entity/ClipEntity.js': js } = await generate(['js'], undefined, INDIRECT_MODEL)
     ok(js.includes('@param {"audio" | "cover" | "export" | "poster" | "preview"} slot'), 'js: the clip has other slots')
+  })
+
+
+  test('an upload session at a link makes a slot in a target that speaks its dialect, and in no other', async () => {
+    const plugins = ['indirect', 'session-google', 'session-graph', 'session-rufh', 'session-tus']
+    const model = LINK_SESSION_MODEL +
+      plugins.map((name) => `\nmain: kit: feature: binary: plugin: '${name}': active: true`).join('')
+    const features = ['test', 'log', 'binary']
+    const { plugin } = makeModel(['ts'], undefined, model, features).main[KIT].feature.binary
+    const slots = ['annex', 'content', 'draft', 'film', 'intake', 'peek', 'sound']
+    for (const target of sdkTargets()) {
+      const files = filesFor(await generate([target], undefined, model, undefined, features), target)
+      const said = files.filter(([path]) => path.endsWith('/REFERENCE.md')).map(([, text]) => text).join('\n')
+      const speaks = null != plugin['session-graph'].def[target]
+      strictEqual(speaks, null != plugin['session-google'].def[target], target)
+      // Neither a dialect that no SDK knows nor one stated of a read makes one.
+      deepStrictEqual({
+        source: ['graph', 'google'].filter((name) => files.some(([path]) => path.includes('/session-' + name + '/'))),
+        slots: slots.filter((name) => said.includes('\n| `' + name + '` | ')),
+      }, speaks ? { source: ['graph', 'google'], slots: ['content', 'draft', 'film', 'intake', 'sound'] } :
+        { source: [], slots: ['content'] }, target)
+      const words = ['Microsoft Graph', 'of Google', '`tus` 1.0.0', 'Resumable Uploads for HTTP', '{ resume: token }',
+        'binary.abort(token)', 'binary_session_conflict']
+      for (const page of ['README.md', 'REFERENCE.md']) {
+        const text = files.find(([path]) => target + '/' + page === path)![1]
+        deepStrictEqual(words.filter((word) => text.includes(word)), speaks ? words : [], target + ' ' + page)
+      }
+    }
+    // A slot is there whether the plugin is on or off, which its put() says, but not in an
+    // SDK without the feature, whose model names the plugin.
+    for (const [given, type] of [[features, '"content" | "draft" | "film" | "intake" | "sound"'],
+      [undefined, '"content" | "film"']] as [string[] | undefined, string][]) {
+      const { 'ts/src/entity/HaulEntity.ts': ts } = await generate(['ts'], undefined, LINK_SESSION_MODEL, undefined, given)
+      ok(ts.includes('binary(slot: ' + type + ')'), 'ts: the haul has other slots than ' + type)
+      const { 'js/src/entity/HaulEntity.js': js } = await generate(['js'], undefined, LINK_SESSION_MODEL, undefined, given)
+      ok(js.includes('@param {' + type + '} slot'), 'js: the haul has other slots than ' + type)
+    }
   })
 
 

@@ -368,6 +368,36 @@ function textAnswer(status, statusText, text) {
 }
 
 
+function jsonAnswer(status, headers, json) {
+  return {
+    status,
+    statusText: '',
+    headers: answerHeaders({
+      ...(undefined === json ? {} : { 'content-type': 'application/json' }), ...headers,
+    }),
+    body: undefined === json ? undefined : JSON.stringify(json),
+    json: async () => json,
+  }
+}
+
+
+function joined(chunks, size) {
+  const out = new Uint8Array(size)
+  let at = 0
+  for (const chunk of chunks) {
+    out.set(chunk, at)
+    at += chunk.length
+  }
+  return out
+}
+
+
+// The key of the slot that a link of the mock's names.
+function slotAt(url) {
+  return JSON.stringify(url.pathname.slice(1).split('/').map(decodeURIComponent))
+}
+
+
 // When a link ends, as an answer states it there: how many seconds are left
 // where the name says so, else a time, as a number where the field holds one.
 function endStated(path, type, at) {
@@ -414,6 +444,8 @@ class TestFeature extends BaseFeature {
   _client
   _options
   _bytes = new Map()
+  // By URL. Null where the session was ended.
+  _uploads = new Map()
   _secret = mintId()
 
 
@@ -421,6 +453,7 @@ class TestFeature extends BaseFeature {
     this._client = ctx.client
     this._options = options
     this._bytes = new Map()
+    this._uploads = new Map()
     this._seedSlots(this._options.binary)
 
     const struct = ctx.utility.struct
@@ -852,14 +885,16 @@ class TestFeature extends BaseFeature {
     for (const record of [answer].flat()) {
       for (const { url, slot, dir, expires, session, fields, complete } of ctx.point.links) {
         const key = this._slotKey(ctx.op.entity, getprop(record, 'id'), slot)
-        if (null != session || (null == actionOf(ctx.point) &&
-          (null != getpath(record, url) || ('read' === dir && !this._bytes.has(key))))) {
+        const opens = null != session
+        if ((opens && ('write' !== dir || null == ctx.client._binary?._spoken(session))) ||
+          (null == actionOf(ctx.point) &&
+            (null != getpath(record, url) || ('read' === dir && !this._bytes.has(key))))) {
           continue
         }
         const at = Date.now() + LINK_LASTS
         const put = (path, value) => path.startsWith('header:') ?
           headers[path.slice(7).toLowerCase()] = String(value) : setpath(record, path, value)
-        put(url, await this._minted(key, dir, at))
+        put(url, await this._minted(key, session ?? dir, at, opens ? mintId() : ''))
         if (null != expires) {
           const type = getpath(ctx.config, ['entity', ctx.op.entity, 'fields'])
             ?.find((field) => expires === field.name)?.type
@@ -879,12 +914,13 @@ class TestFeature extends BaseFeature {
   }
 
 
-  // The link to a slot, in one direction, until a time: signed, as storage
-  // signs one.
-  async _minted(key, dir, at) {
+  // The link to a slot, for a direction or a kind of upload session, until a
+  // time: signed, as storage signs one. Each session has a name of its own.
+  async _minted(key, use, at, upload) {
     const path = '/' + JSON.parse(key).map(encodeURIComponent).join('/')
-    const sum = await digestOf('SHA-256', seedBytes([this._secret, dir, path, at].join(' ')))
-    return LINK_ORIGIN + path + '?expires=' + at + '&signature=' + hexOf(sum.subarray(0, 16))
+    const sum = await digestOf('SHA-256', seedBytes([this._secret, use, path, at, upload].join(' ')))
+    return LINK_ORIGIN + path + '?' + ('' === upload ? '' : 'upload=' + upload + '&') +
+      'expires=' + at + '&signature=' + hexOf(sum.subarray(0, 16))
   }
 
 
@@ -892,15 +928,18 @@ class TestFeature extends BaseFeature {
   // it was signed for, one that an answer held for the slot of its call, and
   // one that the caller gave for what was put there.
   async _linkAnswer(ctx, url, fetchdef) {
-    const fact = transferOf(ctx, fetchdef)?.link
+    const { link: fact, size } = transferOf(ctx, fetchdef) ?? {}
+    if (null != fact?.session) {
+      return this._sessionAnswer(ctx, url, fetchdef, fact.session, size)
+    }
     const writes = 'GET' !== (fetchdef?.method ?? 'GET')
     let key = null == ctx.entity ? url :
       this._slotKey(ctx.op.entity, (ctx.result?.resdata ?? ctx.entity._data)?.id, fact?.slot)
     if (url.startsWith(LINK_ORIGIN)) {
       const at = new URL(url)
       const ends = Number(at.searchParams.get('expires'))
-      key = JSON.stringify(at.pathname.slice(1).split('/').map(decodeURIComponent))
-      if (url !== await this._minted(key, writes ? 'write' : 'read', ends)) {
+      key = slotAt(at)
+      if (url !== await this._minted(key, writes ? 'write' : 'read', ends, '')) {
         return textAnswer(403, 'Forbidden', 'The signature does not match.')
       }
       if (ends <= Date.now()) {
@@ -913,6 +952,49 @@ class TestFeature extends BaseFeature {
     const stored = this._bytes.get(key)
     return null == stored ? textAnswer(404, S_NOT_FOUND, 'The link names no file.') :
       this._readAnswer(ctx, await this._tagged(stored), fetchdef?.headers || {}, fact?.media)
+  }
+
+
+  // What the far end of an upload session answers, at a URL that the mock handed
+  // out for one: the plugin of its dialect reads the request and words the answer.
+  // The slot gets its file once the whole size is here.
+  async _sessionAnswer(ctx, url, fetchdef, dialect, size) {
+    const { signals, far } = ctx.client._binary._spoken(dialect)
+    const at = new URL(url)
+    const ends = Number(at.searchParams.get('expires'))
+    const named = at.searchParams.get('upload')
+    const upload = this._uploads.has(url) ? this._uploads.get(url) : { chunks: [], held: 0 }
+    if (null == upload || !named || !url.startsWith(LINK_ORIGIN) || ends <= Date.now() ||
+      url !== await this._minted(slotAt(at), dialect, ends, named)) {
+      return textAnswer(404, S_NOT_FOUND, 'The URL names no upload session.')
+    }
+
+    const key = slotAt(at)
+    const { phase, offset } = far.asked(String(fetchdef.method), fetchdef.headers)
+    this._uploads.set(url, 'abandon' === phase ? null : upload)
+    if ('append' === phase && !upload.complete) {
+      const data = await bodyBytes(fetchdef.body)
+      if (offset !== upload.held) {
+        return textAnswer(409, 'Conflict', 'The session holds ' + upload.held + ' bytes.')
+      }
+      upload.chunks.push(data)
+      upload.held += data.length
+    }
+    if (!upload.complete && size === upload.held && ('append' === phase || !signals)) {
+      upload.complete = true
+      this._bytes.set(key, await this._tagged({
+        data: joined(upload.chunks, size), type: 'application/octet-stream', untyped: true,
+      }))
+      upload.chunks = []
+    }
+
+    const [entity, id] = JSON.parse(key)
+    const { status, headers, json } = far.answer({
+      phase, offset: upload.held, size, complete: true === upload.complete,
+      expires: new Date(ends).toISOString(),
+      record: ctx.utility.struct.clone(this._options.entity[entity]?.[id]),
+    })
+    return jsonAnswer(status, headers || {}, json)
   }
 
 

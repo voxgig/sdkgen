@@ -17,7 +17,8 @@ import {
 } from '../dist/sdkgen.js'
 import { fillFileSteps, leftWrites, warnLeftWrites } from '../dist/helpers/flowGuard.js'
 import {
-  actionUses, carriedUses, exampleReach, handlePoints, ownRoute, slotCall, slotPoints
+  SESSION_DIALECT, actionUses, carriedUses, entitySession, exampleReach, handlePoints, linkFact, linkedSlotOptions,
+  ownRoute, slotCall, slotPoints
 } from '../dist/helpers/opShape.js'
 import { targetOrigins, resolvesBundled, resolveSource, BUNDLED } from '../dist/action/resolve.js'
 
@@ -1968,6 +1969,63 @@ describe('entitySlots: the files of an entity that an answer hands out links to'
     deepStrictEqual(entitySlots(ent, both), [])
   })
 
+  test('a write link that opens an upload session is one where its dialect is asked for, behind one to the file', () => {
+    const opens = (session: string, more: any = {}) => link('take', 'write', { session, ...more })
+    const asks = { ...both, sessions: ['graph', 'tus'] }
+    const slots = (links: any[], opts: any = asks) => entitySlots(entity({ create: [pt('ask', links)] }), opts)
+    const found = (session: string[]) =>
+      [{ name: 'take', action: 'take', link: { write: { op: 'create', action: 'ask', session } } }]
+    deepStrictEqual(slots([opens('graph')]), found(['graph']))
+    deepStrictEqual(slots([opens('graph'), opens('other'), opens('tus'), opens('graph')]), found(['graph', 'tus']))
+    for (const [links, opts] of [
+      [[opens('google')]], [[opens('other')]], [[opens('')]], [[link('take', 'read', { session: 'graph' })]],
+      [[opens('graph')], both], [[opens('graph')], { sessions: ['graph'] }],
+      [[opens('graph')], { links: ['read'], sessions: ['graph'] }],
+    ] as [any[], any?][]) {
+      deepStrictEqual(slots(links, opts), [], JSON.stringify([links, opts]))
+    }
+
+    const file = link('take', 'write', { url: 'file_url' })
+    deepStrictEqual(slots([opens('tus'), file]), found(['tus']))
+    const fact = (ent: any) => linkFact(ent, entitySlots(ent, asks)[0], 'write')
+    strictEqual(fact(entity({ create: [pt('ask', [opens('tus'), file])] })), file)
+    strictEqual(fact(entity({ create: [pt('ask', [opens('tus')]), pt('ask', [file])] })), file)
+    // Whatever operation answers with it: this one writes in no session.
+    const far = entity({ create: [pt('ask', [opens('tus')])], list: [pt(null, [file])] })
+    deepStrictEqual(entitySlots(far, asks), entitySlots(far, both))
+    deepStrictEqual([entitySlots(far, asks)[0].link, fact(far)], [{ write: { op: 'list', action: '' } }, file])
+  })
+
+  test('the write that a session goes beside keeps its bound, and the operation that opens one its arguments', () => {
+    const arg = (n: string) => ({ k: 'param', n, or: n, r: true, t: '`$STRING`' })
+    const opens = pt('ask', [link('take', 'write', { session: 'graph' })], { g: { params: [arg('id')] } })
+    const ent = entity({ create: [opens], update: [pt('take', undefined, { rb: BIN, bn: { max: 900 } })] })
+    const [one] = entitySlots(ent, { ...both, sessions: ['graph'] })
+    deepStrictEqual(one, { name: 'take', action: 'take', write: 'update', max: 900,
+      link: { write: { op: 'create', action: 'ask', session: ['graph'] } } })
+    deepStrictEqual(slotCall(ent, one, 'write'), { op: 'update', points: ent.op.update.points })
+    deepStrictEqual(slotCall(ent, { ...one, write: undefined }, 'write'), { op: 'create', points: [opens] })
+    deepStrictEqual(slotMatchItems(ent, { ...one, write: undefined }, 'write').map((it: any) => it.name), ['id'])
+  })
+
+  test('a target speaks each dialect that the model has a plugin with a source for there, on or off', () => {
+    const plugin = {
+      'session-graph': { active: false, def: { go: {}, py: {} } }, 'session-google': { def: { py: {} } },
+      'session-tus': { active: true, def: { go: {} } }, other: { def: { go: {} } },
+    }
+    const spoken = (target: any, model: any = { main: { kit: { feature: { binary: { name: 'binary', plugin } } } } }) =>
+      linkedSlotOptions(model, target)
+    deepStrictEqual(spoken({ name: 'go' }), { links: ['read', 'write'], sessions: ['tus', 'graph'] })
+    deepStrictEqual(spoken({ name: 'go2', origname: 'go' }).sessions, ['tus', 'graph'])
+    deepStrictEqual(spoken({ name: 'rb' }).sessions, [])
+    deepStrictEqual(spoken({ name: 'go' }, { main: { kit: {} } }).sessions, [])
+    // Of these, an entity's own operations can be two.
+    deepStrictEqual([...SESSION_DIALECT].filter(([, one]) => one.entity).map(([name]) => name), ['tus', 'ietf'])
+    for (const dialect of ['graph', 'google']) {
+      strictEqual(entitySession({ session: { dialect, append: 'update' }, op: { update: {} } }), undefined)
+    }
+  })
+
   test('its media type is the link\'s, and its codec ships only where it is asked for', () => {
     const ent = entity({ load: [pt('cover_link', [link('cover', 'read', { media: 'image/*' })])] })
     deepStrictEqual(slotMedia(ent, slot(ent, 'cover')), { read: 'image/*' })
@@ -1987,6 +2045,7 @@ describe('entitySlots: the files of an entity that an answer hands out links to'
     for (const [links, extra, opts] of [
       [[link('take', 'write', { send: { method: 'POST' } })]], [[link('take', 'read', { fields: 'fields' })]],
       [[link('take', 'write', { fields: 'fields', session: 'tus' })]], [[fields], { a: false }],
+      [[link('take', 'write', { fields: 'fields', session: 'tus' })], {}, { ...both, sessions: ['tus'] }],
       [[fields], {}, {}], [[fields], {}, { links: ['read'] }],
     ] as [any[], any?, any?][]) {
       strictEqual(form(links, extra, opts), false, JSON.stringify([links, extra, opts]))

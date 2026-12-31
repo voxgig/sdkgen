@@ -67,7 +67,7 @@ import { ReadmeRefServers } from './cmp/ReadmeRefServers'
 import { ReadmeRefValues } from './cmp/ReadmeRefValues'
 import { ReadmeRefOptions, optionDocs } from './cmp/ReadmeRefOptions'
 import type { OptionDoc } from './cmp/ReadmeRefOptions'
-import { ReadmeRefFiles, ReadmeEntityFiles, fileMethods } from './cmp/ReadmeFiles'
+import { ReadmeRefFiles, ReadmeEntityFiles, fileMethods, slotsInSession } from './cmp/ReadmeFiles'
 import { activationNote, featureDocs } from './cmp/FeatureDocs'
 import type { FeatureDoc } from './cmp/FeatureDocs'
 import { FeatureHook } from './cmp/FeatureHook'
@@ -119,7 +119,7 @@ import {
   warnIdleRequired,
 } from './helpers/optspec'
 import { fileContentDigest } from './helpers/fileFlow'
-import { OP_SUFFIX, opTypeName, opParams, opTypeParams, activeArgs, entitySession, opReachable, opReachableAt, opReadsRecord, opNeedsAction, opNeedsHandle, ownPoint, opActions, actionUses, entityActions, entitySlots, slotMedia, modelCodecs, cleanSkips, entityPath, directRoute, opRequestShape, opTypeShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityMatchItems, entityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeCall, routeDirectPath } from './helpers/opShape'
+import { OP_SUFFIX, opTypeName, opParams, opTypeParams, activeArgs, entitySession, opReachable, opReachableAt, opReadsRecord, opNeedsAction, opNeedsHandle, ownPoint, opActions, actionUses, entityActions, entitySlots, linkedSlotOptions, slotMedia, modelCodecs, cleanSkips, entityPath, directRoute, opRequestShape, opTypeShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityMatchItems, entityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeCall, routeDirectPath } from './helpers/opShape'
 import { constructorNames, entityItemsPhrase, entityOpPhrase, entityCacheField, entityNames, matchTypeNames, memberNames, prefixLeadingDigit, safeNames, typeNames } from './helpers/naming'
 import type { MatchTypeRule } from './helpers/naming'
 import { omittedMembers } from './helpers/omitted'
@@ -1249,6 +1249,7 @@ export {
   ReadmeRefFiles,
   ReadmeEntityFiles,
   fileMethods,
+  slotsInSession,
   FeatureHook,
   registerComponent,
   resolvedFor,
@@ -1356,6 +1357,7 @@ export {
   entityActions,
   actionUses,
   entitySlots,
+  linkedSlotOptions,
   slotMedia,
   modelCodecs,
   cleanSkips,
