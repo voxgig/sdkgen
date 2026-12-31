@@ -7039,7 +7039,7 @@ function routedEntity(name: string, routes: Record<string, string>): string {
   const op = Object.entries(routes).map(([opname, sent]) => {
     const [method, target, field] = sent.split(' ')
     const [path, query] = target.split('?')
-    const parts = path.split('/').slice(1)
+    const parts = path.split('/').filter((part) => '' !== part)
     const args = [
       !parts.includes('{id}') ? [] :
         'params: [{ k: "param", n: "id", or: "id", r: true, t: "`$STRING`", ex: "s01" }]',
@@ -7171,17 +7171,29 @@ const MIXED_MODEL = routedEntity('atlas', { list: 'POST /atlas/search cursor' })
   routedEntity('comet', { list: 'GET /comet', create: 'POST /comet', update: 'PUT /comet/{id}' }) +
   routedEntity('dune', { list: 'GET /dune' })
 
+// A write drops from a cache what is at its path, below it, and at its parent.
+// The write to /atlas/new keeps what it read at the root, and the one to /comet
+// drops both reads that come first, at the root and at /comet/beacon.
+const APART_MODEL = routedEntity('atlas', { list: 'GET /', create: 'POST /atlas/new' }) +
+  routedEntity('dune', { list: 'GET /dune' })
+const MEETING_MODEL = APART_MODEL + routedEntity('beacon', { list: 'GET /comet/beacon' }) +
+  routedEntity('comet', {
+    list: 'GET /comet', create: 'POST /comet', patch: 'PATCH /comet/{id}/state', update: 'PUT /comet/{id}',
+  })
+
 describe('the feature corpus drives operations the features of a case act on', () => {
 
   let tmp = ''
   const composes = (kase: any, name: string) => kase.feature.some((f: any) => name === f.name)
   const undriven = (kase: any) => /#(ACTION|ALT)\b/.test(JSON.stringify(kase))
+  const paired = (kase: any) => /#(READ|WRITE|ITEM|OTHER)\b/.test(JSON.stringify(kase))
 
   before(() => {
     tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-actson-'))
-    const feature = Object.fromEntries(['cache', 'cost', 'paging']
-      .map((name) => [name, CORPUS_FIXTURE.feature[name]]))
-    for (const model of ['writes', 'mixed']) {
+    const acting = ['cache', 'cost', 'paging'], pairing = ['cache', 'idempotency']
+    for (const [model, names] of Object.entries(
+      { writes: acting, mixed: acting, apart: pairing, meeting: pairing })) {
+      const feature = Object.fromEntries(names.map((name) => [name, CORPUS_FIXTURE.feature[name]]))
       const testdir = Path.join(tmp, model, '.sdk', 'test')
       Fs.mkdirSync(testdir, { recursive: true })
       Fs.writeFileSync(Path.join(testdir, 'test.json'), JSON.stringify({ feature }, null, 2))
@@ -7227,6 +7239,32 @@ describe('the feature corpus drives operations the features of a case act on', (
           ranOf(t, lane.target, out, name,
             CORPUS_FIXTURE.feature[name].basic.set.filter((c: any) => !undriven(c)))
         }
+      })
+
+    test(lane.target + ': a cache case drives a read and a write whose paths meet as the case says',
+      async (t) => {
+        const out = await corpusOutput(t, lane, Path.join(tmp, 'meeting', lane.target), MEETING_MODEL)
+        if (null == out) return
+
+        for (const name of ['cache', 'idempotency']) {
+          ranOf(t, lane.target, out, name, CORPUS_FIXTURE.feature[name].basic.set)
+        }
+      })
+
+    test(lane.target + ': where no write drops a read of its entity, a cache case that needs one skips',
+      async (t) => {
+        const out = await corpusOutput(t, lane, Path.join(tmp, 'apart', lane.target), APART_MODEL)
+        if (null == out) return
+
+        const cases = CORPUS_FIXTURE.feature.cache.basic.set
+        ok(cases.some(paired), 'no cache case of the corpus drives a read and a write')
+        ranOf(t, lane.target, out, 'cache', cases.filter((c: any) => !paired(c)))
+        for (const kase of cases.filter(paired)) {
+          ok(out.replaceAll('\\"', '"').includes('skip "' + kase.name + '": needs a read and a write ' +
+            'of one entity that drops it from a cache, this SDK offers none'),
+            lane.target + ': the runner did not skip "' + kase.name + '":\n' + tail(out))
+        }
+        ranOf(t, lane.target, out, 'idempotency', CORPUS_FIXTURE.feature.idempotency.basic.set)
       })
   }
 })

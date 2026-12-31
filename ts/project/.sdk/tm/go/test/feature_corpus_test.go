@@ -35,6 +35,7 @@ type fcOp struct {
 	key      string // "<entity>.<op>", how features attribute it
 	accessor string // the client method returning the entity
 	method   string
+	path     string // where its request went, for an operation of a pair
 }
 
 // fcFetcher builds a scripted transport from a case's `res` list. Responses
@@ -469,22 +470,27 @@ func fcInvokeArgs(client *sdk.ProjectNameSDK, op fcOp, args map[string]any, ctrl
 	return fmt.Errorf("no entity accessor for %s", op.accessor)
 }
 
-// fcMethodSent is the method of the request an operation sends against a plain
-// 200 with no feature active; "" where the call does not complete.
-func fcMethodSent(cand fcOp, args map[string]any) string {
+// fcRequestSent is the method and the path of the request an operation sends
+// against a plain 200 with no feature active; "" where the call does not
+// complete.
+func fcRequestSent(cand fcOp, args map[string]any) (string, string) {
 	sent := &fcSent{}
 	err := fcInvokeArgs(fcClientSent(map[string]any{}, sent), cand, args, map[string]any{})
 	if err != nil || len(sent.got) == 0 {
-		return ""
+		return "", ""
 	}
-	return sent.got[0].method
+	path := sent.url[0]
+	if end := strings.IndexAny(path, "?#"); end >= 0 {
+		path = path[:end]
+	}
+	return sent.got[0].method, strings.TrimRight(path, "/")
 }
 
 // fcUsableOps picks operations by DRIVING them. Declared operations are not
 // all callable with no arguments (a required path parameter, a body), and a
 // case failing for that reason would read as a feature defect. So would one
 // driving an op that a feature of the case does not act on.
-func fcUsableOps(want int, acts fcActs) []fcOp {
+func fcUsableOps(want int, acts fcActs, fits func(cand fcOp, path string) bool) []fcOp {
 	picked := []fcOp{}
 	each := func(lists [][]string, val string) bool {
 		return !slices.ContainsFunc(lists, func(list []string) bool { return !slices.Contains(list, val) })
@@ -500,8 +506,8 @@ func fcUsableOps(want int, acts fcActs) []fcOp {
 		if acts.whole && !fcAnswersWhole(probe, cand) {
 			continue
 		}
-		method := fcMethodSent(cand, map[string]any{})
-		if method == "" || !each(acts.methods, method) {
+		method, path := fcRequestSent(cand, map[string]any{})
+		if method == "" || !each(acts.methods, method) || (fits != nil && !fits(cand, path)) {
 			continue
 		}
 		picked = append(picked, cand)
@@ -600,66 +606,87 @@ func fcActingOps(found map[string][]fcOp, features ...string) []fcOp {
 	acts := fcActsOn(features)
 	key := fmt.Sprintf("%q %q %t %t", acts.ops, acts.methods, acts.numbered, acts.whole)
 	if _, done := found[key]; !done {
-		found[key] = fcUsableOps(2, acts)
+		found[key] = fcUsableOps(2, acts, nil)
 	}
 	return found[key]
 }
 
-// fcUsablePair finds a read and a write of one entity (#READ, #WRITE), a read
-// being sent as a GET and a write as anything else.
-func fcUsablePair() (fcOp, fcOp, bool) {
-	reads := map[string]fcOp{}
-	writes := map[string]fcOp{}
-	for _, cand := range fcCandidates(fcClient(map[string]any{})) {
-		role := ""
-		switch strings.ToLower(cand.method) {
-		case "list", "load":
-			role = "read"
-		case "create", "update", "patch", "remove":
-			role = "write"
-		}
-		seen := reads
-		if role == "write" {
-			seen = writes
-		}
-		if _, done := seen[cand.accessor]; role == "" || done {
-			continue
-		}
-		method := fcMethodSent(cand, map[string]any{})
-		if method == "" || (role == "read") != (method == "GET") {
-			continue
-		}
-		seen[cand.accessor] = cand
-		read, okr := reads[cand.accessor]
-		write, okw := writes[cand.accessor]
-		if okr && okw {
-			return read, write, true
-		}
-	}
-	return fcOp{}, fcOp{}, false
+// fcDrops says whether a write to one path drops what a cache holds of
+// another: the same path, one below it, or its parent.
+func fcDrops(write, path string) bool {
+	return path == write || strings.HasPrefix(path, write+"/") ||
+		path == write[:max(0, strings.LastIndex(write, "/"))]
 }
 
-// fcUsableItem finds a write of one entity (#ITEM) that completes when driven
-// with fcItemArgs.
-func fcUsableItem(entity string) (fcOp, bool) {
+// fcPair is a read and a write of one entity (#READ, #WRITE), a read being
+// sent as a GET and a write as anything else; item is a write of the same
+// entity driven with fcItemArgs (#ITEM). In a case with a cache, each write
+// drops the read.
+type fcPair struct {
+	read, write fcOp
+	item        *fcOp
+}
+
+func fcUsablePair(cached bool) *fcPair {
+	reads := []fcOp{}
+	for _, cand := range fcCandidates(fcClient(map[string]any{})) {
+		reading := cand.method == "List" || cand.method == "Load"
+		own := func(r fcOp) bool { return r.accessor == cand.accessor }
+		if !reading && !slices.ContainsFunc(reads, own) {
+			continue
+		}
+		method, path := fcRequestSent(cand, map[string]any{})
+		if method == "" || reading != (method == "GET") {
+			continue
+		}
+		cand.path = path
+		if reading {
+			reads = append(reads, cand)
+			continue
+		}
+		at := slices.IndexFunc(reads, func(r fcOp) bool {
+			return own(r) && (!cached || fcDrops(path, r.path))
+		})
+		if at >= 0 {
+			return &fcPair{read: reads[at], write: cand, item: fcUsableItem(reads[at], cached)}
+		}
+	}
+	return nil
+}
+
+func fcUsableItem(read fcOp, cached bool) *fcOp {
 	for _, cand := range fcCandidates(fcClient(map[string]any{})) {
 		switch strings.ToLower(cand.method) {
 		case "update", "patch", "remove":
 		default:
 			continue
 		}
-		if cand.accessor != entity {
+		if cand.accessor != read.accessor {
 			continue
 		}
-		if method := fcMethodSent(cand, fcItemArgs()); method != "" && method != "GET" {
-			return cand, true
+		method, path := fcRequestSent(cand, fcItemArgs())
+		if method != "" && method != "GET" && (!cached || fcDrops(path, read.path)) {
+			return &cand
 		}
 	}
-	return fcOp{}, false
+	return nil
 }
 
 func fcItemArgs() map[string]any {
 	return map[string]any{"id": "corpus-item"}
+}
+
+// fcUsableOther finds #OTHER: an operation of another entity, one that every
+// feature of the case acts on. In a case with a cache, the write of the pair
+// drops nothing of it.
+func fcUsableOther(pair *fcPair, acts fcActs, cached bool) *fcOp {
+	found := fcUsableOps(1, acts, func(cand fcOp, path string) bool {
+		return cand.accessor != pair.read.accessor && !(cached && fcDrops(pair.write.path, path))
+	})
+	if len(found) == 0 {
+		return nil
+	}
+	return &found[0]
 }
 
 // fcPoints reads an operation's endpoints from the client's config.
@@ -2044,12 +2071,7 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 	found := map[string][]fcOp{}
 	ops := fcActingOps(found)
 	have := map[string]bool{}
-	pairRead, pairWrite, paired := fcUsablePair()
-	var pairItem fcOp
-	hasItem := false
-	if paired {
-		pairItem, hasItem = fcUsableItem(pairRead.accessor)
-	}
+	pairs := map[bool]*fcPair{}
 
 	actionOp, actionName, hasAction := fcUsableAction()
 	altOp, altAccept, hasAlt := fcUsableAlt()
@@ -2124,7 +2146,8 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 				}
 
 				need := fcTokensUsed(kase)
-				acting := fcActingOps(found, append([]string{name}, fcFeaturesOf(kase)...)...)
+				features := append([]string{name}, fcFeaturesOf(kase)...)
+				acting := fcActingOps(found, features...)
 				if need > len(acting) {
 					t.Logf("skip %q: needs %d operation(s) its features act on, this SDK offers %d",
 						kase["name"], need, len(acting))
@@ -2134,17 +2157,29 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 				encoded, _ := json.Marshal(kase)
 				wantsPair := strings.Contains(string(encoded), "#READ") || strings.Contains(string(encoded), "#WRITE") ||
 					strings.Contains(string(encoded), "#ITEM") || strings.Contains(string(encoded), "#OTHER")
-				if wantsPair && !paired {
-					t.Logf("skip %q: needs a read and a write of one entity, this SDK offers none",
-						kase["name"])
-					continue
+				var pair *fcPair
+				var other *fcOp
+				if wantsPair {
+					cached, dropping := slices.Contains(features, "cache"), ""
+					if cached {
+						dropping = " that drops it from a cache"
+					}
+					if _, done := pairs[cached]; !done {
+						pairs[cached] = fcUsablePair(cached)
+					}
+					if pair = pairs[cached]; pair == nil {
+						t.Logf("skip %q: needs a read and a write of one entity%s, this SDK offers none",
+							kase["name"], dropping)
+						continue
+					}
+					if strings.Contains(string(encoded), "#OTHER") {
+						other = fcUsableOther(pair, fcActsOn(features), cached)
+					}
 				}
-				at := slices.IndexFunc(acting, func(o fcOp) bool { return o.accessor != pairRead.accessor })
-				hasOther := paired && at >= 0
 
 				schemes := fcSchemeTokens(probe, kase["format"])
 				drivable := map[string]bool{
-					"#ITEM": hasItem, "#OTHER": hasOther,
+					"#ITEM": pair != nil && pair.item != nil, "#OTHER": other != nil,
 					"#ACTION": hasAction, "#ACTNAME": hasAction, "#ALT": hasAlt, "#ACCEPT": hasAlt,
 				}
 				for _, tok := range fcSchemeTokenNames {
@@ -2177,14 +2212,14 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 				for i := 0; i < need; i++ {
 					tokens[fmt.Sprintf("#OP%d", i+1)] = acting[i].key
 				}
-				if wantsPair {
-					tokens["#READ"] = pairRead.key
-					tokens["#WRITE"] = pairWrite.key
-					if hasItem {
-						tokens["#ITEM"] = pairItem.key
+				if pair != nil {
+					tokens["#READ"] = pair.read.key
+					tokens["#WRITE"] = pair.write.key
+					if pair.item != nil {
+						tokens["#ITEM"] = pair.item.key
 					}
-					if hasOther {
-						tokens["#OTHER"] = acting[at].key
+					if other != nil {
+						tokens["#OTHER"] = other.key
 					}
 				}
 				if hasAction {
@@ -2204,11 +2239,11 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 				for _, o := range append(append([]fcOp{}, ops...), acting...) {
 					byKey[o.key] = o
 				}
-				if paired {
-					byKey[pairRead.key] = pairRead
-					byKey[pairWrite.key] = pairWrite
-					if hasItem {
-						byKey[pairItem.key] = pairItem
+				if pair != nil {
+					for _, o := range []*fcOp{&pair.read, &pair.write, pair.item, other} {
+						if o != nil {
+							byKey[o.key] = *o
+						}
 					}
 				}
 				if hasAction {

@@ -212,25 +212,35 @@ class FeatureCorpusTest < Minitest::Test
     client.public_send(op["accessor"]).public_send(op["op"], (args || {}).dup, ctrl)
   end
 
-  # The method of the request an operation sends against a plain 200 with no
-  # feature active; nil where the call does not complete.
-  def method_sent(cand, args = nil)
+  # The method and the path of the request an operation sends against a plain
+  # 200 with no feature active; nil where the call does not complete.
+  def request_sent(cand, args = nil)
+    sent = []
     got = []
     begin
-      invoke(build_client({}, [], [], got), cand, {}, args)
+      invoke(build_client({}, sent, [], got), cand, {}, args)
     rescue StandardError
       return nil
     end
-    got.empty? ? nil : got[0]["method"]
+    got.empty? ? nil : [got[0]["method"], sent[0].to_s[/\A[^?#]*/].sub(%r{/+\z}, "")]
+  end
+
+  # Whether a write to one path drops what a cache holds of another: the same
+  # path, one below it, or its parent.
+  def drops?(write, path)
+    path == write || path.start_with?("#{write}/") || path == write.rpartition("/")[0]
   end
 
   ITEM_ARGS = { "id" => "corpus-item" }.freeze
 
-  # A write of one entity (#ITEM) that completes when driven with ITEM_ARGS.
-  def usable_item(accessor)
+  # A write of the read's entity (#ITEM) that completes when driven with
+  # ITEM_ARGS. In a case with a cache, it drops the read.
+  def usable_item(read, cached)
     candidates(build_client({})).each do |cand|
-      next unless cand["accessor"] == accessor && %w[update patch remove].include?(cand["op"])
-      return cand unless [nil, "GET"].include?(method_sent(cand, ITEM_ARGS))
+      next unless cand["accessor"] == read["accessor"] && %w[update patch remove].include?(cand["op"])
+
+      method, path = request_sent(cand, ITEM_ARGS)
+      return cand if ![nil, "GET"].include?(method) && (!cached || drops?(path, read["path"]))
     end
     nil
   end
@@ -247,8 +257,9 @@ class FeatureCorpusTest < Minitest::Test
       next if acts["numbered"] && !pages_by_number?(probe, cand)
       next if acts["whole"] && !answers_whole?(probe, cand)
 
-      method = method_sent(cand)
+      method, path = request_sent(cand)
       next if method.nil? || !acts["methods"].all? { |methods| methods.include?(method) }
+      next if block_given? && !yield(cand, path)
 
       picked << cand
       break if picked.length >= want
@@ -260,21 +271,35 @@ class FeatureCorpusTest < Minitest::Test
   WRITE_OPS = ["create", "update", "patch", "remove"].freeze
 
   # A read and a write of one entity (#READ, #WRITE), a read being sent as a
-  # GET and a write as anything else.
-  def usable_pair
-    found = {}
+  # GET and a write as anything else. In a case with a cache, the write drops
+  # the read.
+  def usable_pair(cached)
+    reads = []
     candidates(build_client({})).each do |cand|
-      role = READ_OPS.include?(cand["op"]) ? "read" : (WRITE_OPS.include?(cand["op"]) ? "write" : nil)
-      seen = (found[cand["accessor"]] ||= {})
-      next if role.nil? || seen.key?(role)
+      reading = READ_OPS.include?(cand["op"])
+      own = reads.select { |r| r["accessor"] == cand["accessor"] }
+      next unless reading || (!own.empty? && WRITE_OPS.include?(cand["op"]))
 
-      method = method_sent(cand)
-      next if method.nil? || (role == "read") != (method == "GET")
+      method, path = request_sent(cand)
+      next if method.nil? || reading != (method == "GET")
 
-      seen[role] = cand
-      return seen if seen.key?("read") && seen.key?("write")
+      op = cand.merge("path" => path)
+      if reading
+        reads << op
+        next
+      end
+      read = own.find { |r| !cached || drops?(path, r["path"]) }
+      return { "read" => read, "write" => op, "item" => usable_item(read, cached) } unless read.nil?
     end
     nil
+  end
+
+  # #OTHER: an operation of another entity, one that every feature of the case
+  # acts on. In a case with a cache, the write of the pair drops nothing of it.
+  def usable_other(pair, acts, cached)
+    usable_ops(1, acts) do |cand, path|
+      cand["accessor"] != pair["read"]["accessor"] && !(cached && drops?(pair["write"]["path"], path))
+    end.first
   end
 
   # An operation's endpoints, read from the client's config.
@@ -1083,10 +1108,7 @@ class FeatureCorpusTest < Minitest::Test
       end
 
       by_key = {}
-      pair = usable_pair
-      pair&.each_value { |o| by_key[o["key"]] = o }
-      item = pair && usable_item(pair["read"]["accessor"])
-      by_key[item["key"]] = item unless item.nil?
+      pairs = {}
       action = usable_action
       alt = usable_alt
       [action, alt].compact.each { |found| by_key[found[0]["key"]] = found[0] }
@@ -1110,7 +1132,8 @@ class FeatureCorpusTest < Minitest::Test
           next
         end
         need = tokens_used(raw)
-        ops = acting_ops(name, *features_of(raw))
+        features = [name, *features_of(raw)]
+        ops = acting_ops(*features)
         ops.each { |o| by_key[o["key"]] = o }
         if need > ops.length
           puts "skip \"#{raw['name']}\": needs #{need} operation(s) its features act on, " \
@@ -1118,12 +1141,21 @@ class FeatureCorpusTest < Minitest::Test
           next
         end
 
-        paired = JSON.generate(raw).match?(/#(READ|WRITE|ITEM|OTHER)\b/)
-        if paired && pair.nil?
-          puts "skip \"#{raw['name']}\": needs a read and a write of one entity, this SDK offers none"
-          next
+        cached = features.include?("cache")
+        pair = nil
+        roles = JSON.generate(raw).scan(/#(?:READ|WRITE|ITEM|OTHER)\b/)
+        unless roles.empty?
+          pairs[cached] = usable_pair(cached) unless pairs.key?(cached)
+          pair = pairs[cached]
+          if pair.nil?
+            puts "skip \"#{raw['name']}\": needs a read and a write of one entity" \
+                 "#{' that drops it from a cache' if cached}, this SDK offers none"
+            next
+          end
         end
-        other = pair && ops.find { |o| o["accessor"] != pair["read"]["accessor"] }
+        item = pair && pair["item"]
+        other = roles.include?("#OTHER") ? usable_other(pair, acts_on(features), cached) : nil
+        [*pair&.values, other].compact.each { |o| by_key[o["key"]] = o }
         schemes = scheme_tokens(probe, raw["format"])
         lacking = ([["#ITEM", item], ["#OTHER", other], ["#ACTION", action], ["#ACTNAME", action],
                     ["#ALT", alt], ["#ACCEPT", alt]] + SCHEME_TOKENS.map { |tok| [tok, schemes[tok]] }).find do |tok, op|
@@ -1154,7 +1186,7 @@ class FeatureCorpusTest < Minitest::Test
 
         tokens = {}
         need.times { |i| tokens["#OP#{i + 1}"] = ops[i]["key"] }
-        if paired
+        unless pair.nil?
           tokens["#READ"] = pair["read"]["key"]
           tokens["#WRITE"] = pair["write"]["key"]
           tokens["#ITEM"] = item["key"] unless item.nil?
