@@ -1609,8 +1609,22 @@ static voxgig_value* ring(void) {
   return out;
 }
 
-static bool holds_itself(voxgig_value* val) {
-  return voxgig_is_map(val) && val == getp(val, "self");
+// The entity's copy has a mark where the value meets itself.
+static bool ends_there(voxgig_value* val) {
+  voxgig_value* mark = getp(val, "self");
+  return voxgig_is_sentinel(mark) && 0 == strcmp("circular", voxgig_as_sentinel(mark)->name);
+}
+
+// Maps that all hold one another, along more ways than a walk could take.
+static voxgig_value* linked(int count) {
+  voxgig_list* maps = voxgig_as_list(v_list());
+  for (int i = 0; i < count; i++) voxgig_list_push(maps, v_map());
+  for (int i = 0; i < count; i++) {
+    voxgig_value* all = v_list();
+    for (int k = 0; k < count; k++) voxgig_list_push(voxgig_as_list(all), voxgig_retain(maps->items[k]));
+    setp(maps->items[i], "all", all);
+  }
+  return maps->items[0];
 }
 
 static voxgig_value* nested(int levels) {
@@ -1650,7 +1664,7 @@ static void test_a_value_that_holds_itself_an_entity_keeps_it(void) {
   voxgig_value* given = ring();
   for (size_t i = 0; i < names->len; i++) {
     Entity* e = sdk_entity(PL_CLIENT, names->entries[i].key, given);
-    CHECK(holds_itself(e->vt->matchv(e, NULL)), names->entries[i].key);
+    CHECK(ends_there(e->vt->matchv(e, NULL)), names->entries[i].key);
     for (int k = 0; k < 2; k++) {
       voxgig_value* (*hold)(Entity*, voxgig_value*) = 0 == k ? e->vt->data : e->vt->matchv;
       voxgig_value* handed = hold(e, given);
@@ -1658,9 +1672,10 @@ static void test_a_value_that_holds_itself_an_entity_keeps_it(void) {
       setp(handed, "mine", v_bool(true));
       voxgig_value* again = hold(e, NULL);
       voxgig_map_erase(voxgig_as_map(given), "late");
-      CHECK(holds_itself(handed) && holds_itself(again) && 2 == voxgig_map_len(voxgig_as_map(again)),
+      CHECK(ends_there(handed) && ends_there(again) && 2 == voxgig_map_len(voxgig_as_map(again)),
         0 == k ? "circular: data" : "circular: match");
     }
+    CHECK(given == getp(given, "self") && 2 == voxgig_map_len(voxgig_as_map(given)), "circular: the given value");
     entity_free(e);
   }
 }
@@ -1726,7 +1741,7 @@ static void test_a_value_that_holds_itself_what_is_written_of_it_ends(void) {
     if (NULL == e) continue;
     voxgig_value* explain = cmap(1, "mine", ring());
     PNError* err = NULL;
-    op_call(e, OP_SINGLE[i], cmap(2, "id", v_str("i1"), "more", ring()), cmap(1, "explain", explain), &err);
+    op_call(e, OP_SINGLE[i], cmap(2, "id", v_str("i1"), "more", linked(40)), cmap(1, "explain", explain), &err);
     const char* written[] = { NULL == err ? NULL : pn_error_str(err), voxgig_jsonify(explain, NULL), d->text };
     const char* what[] = { "circular: the error", "circular: the explain record", "circular: the context" };
     for (int k = 0; k < 3; k++) CHECK(NULL != written[k] && NULL != strstr(written[k], "circular"), what[k]);

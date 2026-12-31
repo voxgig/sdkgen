@@ -2045,6 +2045,18 @@ func plHoldsItself(val any) bool {
 	return nil != self && reflect.ValueOf(ring).Pointer() == reflect.ValueOf(self).Pointer()
 }
 
+// Maps that all hold one another, along more ways than a walk could take.
+func plLinked(count int) any {
+	maps := make([]any, count)
+	for i := range maps {
+		maps[i] = map[string]any{}
+	}
+	for _, one := range maps {
+		one.(map[string]any)["all"] = append([]any{}, maps...)
+	}
+	return maps[0]
+}
+
 // A value a number of levels deep, and how deep one is.
 func plNested(levels int) any {
 	var out any = "end"
@@ -2151,7 +2163,7 @@ func TestPipelineValueThatHoldsItself(t *testing.T) {
 		t.Run("what-is-written-of-it-ends-"+op, func(t *testing.T) {
 			d, call, ent := driven(t)
 			explain := map[string]any{"mine": plRing()}
-			failed := call(ent, map[string]any{"id": "i1", "more": plRing()}, map[string]any{"explain": explain})
+			failed := call(ent, map[string]any{"id": "i1", "more": plLinked(40)}, map[string]any{"explain": explain})
 			for name, written := range map[string]any{"error": failed, "explain": explain, "context": d.ctx} {
 				if text, err := json.Marshal(written); nil != err || !strings.Contains(string(text), "circular") {
 					t.Errorf("%s: %s %v", name, text, err)

@@ -39,9 +39,8 @@ static bool suspect(const voxgig_value* v, int levels) {
 typedef struct met {
   voxgig_value* node; // A map or a list
   voxgig_value* made; // Its copy
-  size_t held;        // The references to it that the walk has met
   bool open;          // The walk is within it
-  bool live;          // Somebody else holds it, or what holds it
+  bool cut;           // Its copy has a mark
 } met;
 
 typedef struct walk {
@@ -49,8 +48,7 @@ typedef struct walk {
   size_t len;
   size_t* slots; // Where each node is, one up; 0 in an empty one
   size_t cap;    // How many slots, a power of two
-  bool cut;
-  bool ring;
+  size_t marks;  // How many the copy has so far
 } walk;
 
 static size_t* slot_of(const walk* w, const voxgig_value* v) {
@@ -96,15 +94,18 @@ static voxgig_value* item_of(const voxgig_value* v, size_t i) {
 
 // ---- copies ---------------------------------------------------------------
 
+// A part that has a mark is written once, so a value whose maps all hold one
+// another stays small.
 static voxgig_value* copied(walk* w, voxgig_value* v) {
   if (!voxgig_is_node(v)) return voxgig_clone(v);
   bool before;
   size_t at = meet(w, v, &before);
   if (before) {
-    bool open = w->nodes[at].open;
-    if (open) w->ring = true;
-    return open && w->cut ? voxgig_new_sentinel(&CIRCULAR) : voxgig_retain(w->nodes[at].made);
+    if (!w->nodes[at].open && !w->nodes[at].cut) return voxgig_retain(w->nodes[at].made);
+    w->marks++;
+    return voxgig_new_sentinel(&CIRCULAR);
   }
+  size_t marks = w->marks;
   voxgig_value* out = voxgig_is_map(v) ? voxgig_new_map() : voxgig_new_list();
   w->nodes[at].made = out;
   w->nodes[at].open = true;
@@ -118,26 +119,22 @@ static voxgig_value* copied(walk* w, voxgig_value* v) {
     }
   }
   w->nodes[at].open = false;
+  w->nodes[at].cut = marks < w->marks;
   return out;
 }
 
-static void copy_keep(voxgig_value* copy);
-
+// It ends where the value meets itself, as no count of references would ever
+// free a copy that held itself.
 voxgig_value* ring_copy(voxgig_value* v) {
   if (!suspect(v, RING_DEPTH)) return v_own(voxgig_clone(v));
   walk w = {0};
-  voxgig_value* out = copied(&w, v);
+  voxgig_value* out = v_own(copied(&w, v));
   forget(&w);
-  if (w.ring) copy_keep(out);
-  return v_own(out);
+  return out;
 }
 
 voxgig_value* ring_cut(voxgig_value* v) {
-  if (!suspect(v, RING_DEPTH)) return v;
-  walk w = {.cut = true};
-  voxgig_value* out = v_own(copied(&w, v));
-  forget(&w);
-  return w.ring ? out : v;
+  return NULL == ring_at(v) ? v : ring_copy(v);
 }
 
 // ---- the place --------------------------------------------------------------
@@ -173,90 +170,4 @@ const char* ring_at(voxgig_value* v) {
   char* at = place(&w, v);
   forget(&w);
   return v_text(at);
-}
-
-// ---- what no count of references frees --------------------------------------
-
-// The copies that hold themselves, each with a reference of this list's own,
-// looked through each time their number doubles.
-static _Thread_local struct {
-  voxgig_value** items;
-  size_t len;
-  size_t cap;
-  size_t sweep;
-} copies;
-
-static void count(walk* w, voxgig_value* v) {
-  if (!voxgig_is_node(v)) return;
-  bool before;
-  size_t at = meet(w, v, &before);
-  w->nodes[at].held++;
-  for (size_t i = 0; !before && i < size_of(v); i++) count(w, item_of(v, i));
-}
-
-static void keep_alive(walk* w, voxgig_value* v) {
-  if (!voxgig_is_node(v)) return;
-  met* node = &w->nodes[*slot_of(w, v) - 1];
-  if (node->live) return;
-  node->live = true;
-  for (size_t i = 0; i < size_of(v); i++) keep_alive(w, item_of(v, i));
-}
-
-// Frees each copy, from this one on, that nothing but the copies themselves
-// and this list hold a part of.
-static void sweep(size_t from) {
-  walk w = {0};
-  for (size_t i = from; i < copies.len; i++) count(&w, copies.items[i]);
-  for (size_t i = 0; i < w.len; i++) {
-    if (w.nodes[i].held < w.nodes[i].node->refcount) keep_alive(&w, w.nodes[i].node);
-  }
-  for (size_t i = 0; i < w.len; i++) {
-    if (!w.nodes[i].live) voxgig_retain(w.nodes[i].node);
-  }
-  size_t len = from;
-  for (size_t i = from; i < copies.len; i++) {
-    voxgig_value* copy = copies.items[i];
-    if (w.nodes[*slot_of(&w, copy) - 1].live) copies.items[len++] = copy;
-    else voxgig_release(copy);
-  }
-  copies.len = len;
-  for (size_t i = 0; i < w.len; i++) {
-    voxgig_value* node = w.nodes[i].node;
-    if (w.nodes[i].live) continue;
-    if (voxgig_is_map(node)) voxgig_map_clear(voxgig_as_map(node));
-    else voxgig_list_clear(voxgig_as_list(node));
-  }
-  for (size_t i = 0; i < w.len; i++) {
-    if (!w.nodes[i].live) voxgig_release(w.nodes[i].node);
-  }
-  forget(&w);
-}
-
-void ring_sweep(void) {
-  if (0 < copies.len) sweep(0);
-  copies.sweep = 8 + 2 * copies.len;
-  if (0 < copies.len) return;
-  free(copies.items);
-  copies.items = NULL;
-  copies.cap = 0;
-}
-
-static void copy_keep(voxgig_value* copy) {
-  if (copies.sweep <= copies.len) ring_sweep();
-  if (copies.len == copies.cap) {
-    copies.cap = 0 == copies.cap ? 16 : 2 * copies.cap;
-    copies.items = (voxgig_value**)realloc(copies.items, copies.cap * sizeof(voxgig_value*));
-  }
-  copies.items[copies.len++] = voxgig_retain(copy);
-}
-
-void ring_free(const voxgig_value* copy) {
-  for (size_t i = copies.len; i-- > 0;) {
-    if (copy != copies.items[i]) continue;
-    voxgig_value* last = copies.items[copies.len - 1];
-    copies.items[copies.len - 1] = copies.items[i];
-    copies.items[i] = last;
-    sweep(copies.len - 1);
-    return;
-  }
 }

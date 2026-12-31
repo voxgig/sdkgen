@@ -982,7 +982,7 @@ static PNError* receive(BinaryTransfer* t, Context* ctx, Response* response) {
   // A sink that can be kept is resumed through, where the plugin is.
   if (NULL != c->f->resume && NULL != sink.keep) {
     Entity* e = c->hcall->entity;
-    char* match = binary_match_json(ring_cut(v_own(e->vt->matchv(e, NULL))));
+    char* match = binary_match_json(v_own(e->vt->matchv(e, NULL)));
     BinaryResumeEnv env = {
       c, e->vt->get_name(e), match, c->f->options, NULL != c->f->digest,
       env_expect, offered_digest, env_hasher, keep_token, drop_token,
@@ -1203,7 +1203,7 @@ static Entity* api_save_resume(void* feature, BinaryCall* hcall, const char* pat
   }
   Context* ctx = ent_ctx(hcall);
   Entity* e = hcall->entity;
-  char* match = binary_match_json(ring_cut(v_own(e->vt->matchv(e, NULL))));
+  char* match = binary_match_json(v_own(e->vt->matchv(e, NULL)));
   *err = f->resume->check(ctx, token, e->vt->get_name(e), match, hcall->slot);
   free(match);
   if (NULL != *err) return NULL;

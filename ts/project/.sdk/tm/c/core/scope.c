@@ -125,7 +125,7 @@ static _Thread_local struct {
   size_t sweep;
 } held;
 
-static void closure_sweep(void) {
+void scope_sweep(void) {
   size_t len = 0;
   for (size_t i = 0; i < held.len; i++) {
     if (!closure_free(held.items[i])) held.items[len++] = held.items[i];
@@ -138,13 +138,8 @@ static void closure_sweep(void) {
   held.cap = 0;
 }
 
-void scope_sweep(void) {
-  closure_sweep();
-  ring_sweep();
-}
-
 static void closure_hold(closure* c) {
-  if (held.sweep <= held.len) closure_sweep();
+  if (held.sweep <= held.len) scope_sweep();
   if (held.len == held.cap) {
     held.cap = 0 == held.cap ? 16 : 2 * held.cap;
     held.items = (closure**)resized(held.items, held.cap * sizeof(closure*));

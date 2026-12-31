@@ -46,11 +46,7 @@ void entity_end(Entity* e) {
   if (NULL != client->binary && NULL != client->binary->forget) {
     client->binary->forget(client->binary->feature, e);
   }
-  const voxgig_value* data = self->data;
-  const voxgig_value* mtch = self->mtch;
   scope_end(self->memory);
-  ring_free(data);
-  ring_free(mtch);
   free(self);
   projectname_sdk_free(client);
 }
