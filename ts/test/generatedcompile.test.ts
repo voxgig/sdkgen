@@ -58,7 +58,7 @@ import {
   mediaFailures, mediaPrinted, mediaRaised, mediaRaises, mediaRecord,
 } from './mediaprobes'
 import { FOLLOW_CASES, FOLLOW_FEATURES, FOLLOW_MODEL } from './followcases'
-import { LINK_CASES } from './linkcases'
+import { LINK_CASES, LINK_SESSION_CASES } from './linkcases'
 import { ALLOW_OUTCOMES, ALLOW_PROBES, allowOutcomes } from './allowprobes'
 import { TLS_EOF_LUA_PROBE, TLS_EOF_SERVER, TLS_PROBE, TLS_SERVER } from './tlsprobes'
 import { TLS_CASES, TLS_PIN_PROBES, tlsOutcomes } from './tlspinprobes'
@@ -7134,16 +7134,29 @@ describe('the binary corpus section runs from a generated SDK', () => {
 })
 
 
-// The cases of a file that goes by a link, by their section of the corpus.
-const LINK_SETS: Record<string, any[]> = { link: LINK_CASES }
+// The cases of a file that goes by a link, or in a session at one, by their section
+// of the corpus.
+const LINK_SETS: Record<string, any[]> = { link: LINK_CASES, session: LINK_SESSION_CASES }
 
 // The targets with a runner of those cases, each run by the command of its row.
 const LINK_CORPUS_LANES: CorpusLane[] = [
   {
     ...CORPUS_LANES.find((lane) => 'ts' === lane.target)!,
     runner: 'test/feature/binary/LinkCorpus.test.ts',
-    command: () => Fs.existsSync(TSC) ? { bin: process.execPath, env: nestedTestEnv(),
-      args: ['--test', '--test-reporter=tap', Path.join('dist-test', 'feature', 'binary', 'LinkCorpus.test.js')] } : null,
+    command: () => Fs.existsSync(TSC) ? {
+      bin: process.execPath,
+      args: ['--test', '--test-reporter=tap', Path.join('dist-test', 'feature', 'binary', 'LinkCorpus.test.js')],
+      env: nestedTestEnv(),
+    } : null,
+  },
+  {
+    ...CORPUS_LANES.find((lane) => 'js' === lane.target)!,
+    runner: 'test/feature/binary/LinkCorpus.test.js',
+    command: () => ({
+      bin: process.execPath,
+      args: ['--test', '--test-reporter=tap', Path.join('test', 'feature', 'binary', 'LinkCorpus.test.js')],
+      env: nestedTestEnv(),
+    }),
   },
 ]
 

@@ -4,14 +4,14 @@ import { deepStrictEqual, ok } from 'node:assert'
 import Fs from 'node:fs'
 import Path from 'node:path'
 
-import { LINK_CASES } from './linkcases'
+import { LINK_CASES, LINK_SESSION_CASES } from './linkcases'
 
 
 const PKG = Path.resolve(__dirname, '..')
 
-const SETS: Record<string, any[]> = { link: LINK_CASES }
+const SETS: Record<string, any[]> = { link: LINK_CASES, session: LINK_SESSION_CASES }
 
-const TARGETS = ['ts']
+const TARGETS = ['ts', 'js']
 
 const runner = (target: string) => Fs.readFileSync(Path.join(PKG, 'project', '.sdk', 'tm', target,
   'test', 'feature', 'binary', 'LinkCorpus.test.' + target), 'utf8')
@@ -54,7 +54,8 @@ function unknown(kase: any): string[] {
     if (null == node || 'object' !== typeof node) return
     for (const [key, value] of Object.entries<any>(node)) {
       if (!FORM[part].includes(key)) out.push(part + '.' + key)
-      if ('fact' !== part && null != VALUES[key] && !VALUES[key].includes(value)) out.push(part + '.' + key + ' ' + value)
+      const known = 'fact' === part ? undefined : VALUES[key]
+      if (null != known && !known.includes(value)) out.push(part + '.' + key + ' ' + value)
     }
   }
   held('case', kase);
