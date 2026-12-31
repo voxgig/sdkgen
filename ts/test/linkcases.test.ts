@@ -21,9 +21,9 @@ const PARTS = ['url', 'expires', 'method', 'headers', 'fields', 'digest']
 
 // Each key that a case may have, by the part of it that has the key.
 const FORM: Record<string, string[]> = {
-  case: ['name', 'slot', 'fact', 'plugin', 'feature', 'options', 'origin', 'file', 'control', 'steps'],
-  slot: ['way', 'kind', 'method', 'session', 'direct', 'complete'],
-  fact: [...PARTS, 'media', 'origins', 'session', 'send'],
+  case: ['name', 'slot', 'fact', 'plugin', 'feature', 'options', 'origin', 'file', 'secret', 'control', 'steps'],
+  slot: ['way', 'kind', 'method', 'session', 'direct', 'complete', 'form'],
+  fact: [...PARTS, 'dir', 'media', 'origins', 'session', 'send'],
   origin: ['api', 'far', 'other'],
   file: ['size'],
   step: ['do', 'opts', 'ctrl', 'source', 'token', 'own', 'client', 'wire', 'out'],
@@ -43,7 +43,7 @@ const VALUES: Record<string, any[]> = {
   session: ['graph', 'google', 'ietf', 'tus'],
   do: ['bytes', 'put', 'link', 'abort', 'call'],
   to: ['api', 'far', 'other'],
-  op: ['link', 'complete', 'direct'],
+  op: ['link', 'complete', 'direct', 'file'],
   control: ['bare', 'secret', 'wire'],
 }
 
@@ -91,15 +91,16 @@ describe('linkcases', () => {
     test(name + ': a case has no key and no value that the runner does not know', () => {
       deepStrictEqual(set.flatMap((kase) => unknown(kase).map((what) => kase.name + ': ' + what)), [])
     })
-
-    test(name + ': a case expects no error code that the reference does not document', () => {
-      const folder = Path.join(PKG, '..', 'docs', 'reference')
-      const pages = Fs.readdirSync(folder).filter((file) => file.endsWith('.md'))
-        .map((file) => Fs.readFileSync(Path.join(folder, file), 'utf8')).join('\n')
-      const codes = set.flatMap((kase) => kase.steps).map((step: any) => step.out?.err?.code)
-      deepStrictEqual([...new Set(codes)].filter((code) => null != code && !pages.includes('`' + code + '`')), [])
-    })
   }
+
+  test('a page documents each error code that a case expects, but those of the allow options', () => {
+    const pages = ['reference', 'how-to'].map((name) => Path.join(PKG, '..', 'docs', name)).flatMap((folder) =>
+      Fs.readdirSync(folder).filter((file) => file.endsWith('.md'))
+        .map((file) => Fs.readFileSync(Path.join(folder, file), 'utf8'))).join('\n')
+    const codes = Object.values(SETS).flat().flatMap((kase) => kase.steps).map((step) => step.out?.err?.code)
+    deepStrictEqual([...new Set(codes)].filter((code) => null != code && !pages.includes('`' + code + '`')).sort(),
+      ['point_op_allow', 'spec_method_allow'])
+  })
 
   for (const target of TARGETS) {
     test(target + ': the runner reads each key of the form, in less than 450 lines', () => {

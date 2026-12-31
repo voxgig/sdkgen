@@ -9,7 +9,7 @@ import {
   SDK, TEST_JSON_FILE, filled, finishes, place, translated, turnedOn,
 } from '../../utility/index'
 import {
-  basic, CANARY, CONFIG, credentialed, directOps, featured, has, held, kept, linkSlots, needs, quoted,
+  basic, CANARY, CONFIG, credentialed, directOps, featured, has, held, kept, linkSlots, needs, PROBE, quoted,
   SECRETS, signature, stating,
 } from './BinarySupport'
 import type { LinkSlot } from './BinarySupport'
@@ -19,43 +19,31 @@ import type { LinkSlot } from './BinarySupport'
 // one sent in an upload session at such a link. Each is a conversation: calls on a
 // slot's handle, and for each the requests that it sends, with their answers.
 
-type Got = { url: string, method: string, headers: Record<string, string>, body: Buffer }
-
-// A case as it runs, on a slot of this SDK: what its steps have left so far, the
-// requests that the step at hand has yet to send, and all that is wrong.
+// A case as it runs, on a slot of this SDK, with what the model is to say of its links.
 type World = {
-  kase: any, ref: LinkSlot,
+  kase: any, ref: LinkSlot, facts: any[],
   client?: any, ent?: any, handle?: any, token?: any,
   // How many links the API has handed out, and the URL of the last.
   links: number, url: string,
-  wire: any[],
-  // Which step it is, and which request of the step.
-  at: [number, number],
+  // What a step has yet to send, and the number of the step and of its request.
+  wire: any[], at: [number, number],
   lines: string[], found: string[],
 }
 
 
-const SECTIONS = (() => {
-  try {
-    const corpus = JSON.parse(readFileSync(join(__dirname, '..', '..', TEST_JSON_FILE), 'utf8'))
-    return corpus.feature?.binary ?? {}
-  }
-  catch (_e) { return {} }
-})()
+const CASES = JSON.parse(readFileSync(join(__dirname, '..', '..', TEST_JSON_FILE), 'utf8')).feature?.binary ?? {}
 
-// The plugin that speaks each kind of upload session.
-const SPEAKS: Record<string, string> = {
+const SESSION_PLUGIN: Record<string, string> = {
   graph: 'session-graph', google: 'session-google', ietf: 'session-rufh', tus: 'session-tus',
 }
 
-const SLOTS = linkSlots(Object.keys(SPEAKS))
+const SLOTS = linkSlots(Object.keys(SESSION_PLUGIN))
 
 const ORIGIN = {
   api: 'https://api.example.test', far: 'https://files.example.test', other: 'https://other.example.test',
 }
 
-// The headers that a transport adds by itself.
-const ADDED = ['accept', 'accept-encoding', 'connection', 'content-length', 'host', 'user-agent']
+const TRANSPORT_HEADERS = ['accept', 'accept-encoding', 'connection', 'content-length', 'host', 'user-agent']
 
 // The client's own secrets, and what the signature of every link begins with.
 const COOKIE = 'sid-w5Nc8Jd2'
@@ -65,8 +53,7 @@ const STEM = signature(0).slice(0, -1)
 // The bytes of a case's file, over and over.
 const BLOCK = Buffer.from(Array.from({ length: 65536 }, (_v, i) => (i * 7 + (i >> 8)) & 255))
 
-// The forms in which a link states its end.
-const TIME: Record<string, (at: number) => any> = {
+const TIME_AS: Record<string, (at: number) => any> = {
   iso: (at) => new Date(at).toISOString(),
   seconds: (at) => at / 1000,
   millis: (at) => at,
@@ -76,33 +63,43 @@ const TIME: Record<string, (at: number) => any> = {
 }
 
 
-// `#FAR` stands for an origin, `#SIG1` for the signature of the first link, and
-// `{ in: 60 }` for a time so many seconds from `now`.
-function filledIn(node: any, now: number, origin: any): any {
+// What the words of a case stand for: `#FAR` for an origin and `#FARHOST` for its host,
+// `#SLOTOP` for the key of the slot's own operation, `#LINKOP` for that of the one that
+// hands its link out, and `#ENDOP` for that of the one that completes a write.
+function wordsOf(ref: LinkSlot, origin: Record<string, string>): Record<string, string> {
+  const words: Record<string, string> = {}
+  for (const [name, url] of Object.entries(origin)) {
+    words[name.toUpperCase()] = url
+    words[name.toUpperCase() + 'HOST'] = new URL(url).hostname
+  }
+  const key = (op: string, action?: string) => ref.entity + '.' + op + (action ? ':' + action : '')
+  const writes = ['create', 'update', 'patch'].includes(ref.op) ? ref.op : 'update'
+  words.SLOTOP = key('read' === ref.way ? 'load' : writes, ref.slot)
+  words.LINKOP = key(ref.op, ref.point.select?.$action)
+  words.ENDOP = key(ref.complete?.op, ref.complete?.action)
+  return words
+}
+
+
+// A case with each word replaced, as `#SIG1` by the signature of the first link, and
+// `{ in: 60 }` by a time so many seconds from `now`.
+function filledIn(node: any, now: number, words: Record<string, string>): any {
   if ('string' === typeof node) {
-    return node.replace(/#(API|FAR|OTHER)/g, (_m, name) => origin[name.toLowerCase()])
-      .replace(/#SIG(\d)/g, (_m, n) => signature(Number(n)))
+    return node.replace(/#([A-Z]+)(\d?)/g, (text, word, n) =>
+      'SIG' === word ? signature(Number(n)) : words[word] ?? text)
   }
-  if (null == node || 'object' !== typeof node) {
-    return node
-  }
-  if (Array.isArray(node)) {
-    return node.map((one) => filledIn(one, now, origin))
-  }
-  return null != node.in ? TIME[node.as ?? 'iso'](now + 1000 * node.in) :
-    Object.fromEntries(Object.entries(node).map(([name, value]) => [name, filledIn(value, now, origin)]))
+  if (null == node || 'object' !== typeof node) return node
+  if (Array.isArray(node)) return node.map((one) => filledIn(one, now, words))
+  return null != node.in ? TIME_AS[node.as ?? 'iso'](now + 1000 * node.in) : Object.fromEntries(
+    Object.entries(node).map(([name, value]) => [filledIn(name, now, words), filledIn(value, now, words)]))
 }
 
 
 // Bytes as a case writes them: a text, JSON, or a part of its file, `from` where
 // and how many, else to the file's end.
 function bytesOf({ kase }: World, body: any): Buffer {
-  if (null == body || 'string' === typeof body) {
-    return Buffer.from(body ?? '')
-  }
-  if (undefined !== body.json) {
-    return Buffer.from(JSON.stringify(body.json))
-  }
+  if (null == body || 'string' === typeof body) return Buffer.from(body ?? '')
+  if (undefined !== body.json) return Buffer.from(JSON.stringify(body.json))
   const from = body.from ?? 0
   const end = null == body.size ? kase.file.size : from + body.size
   return Buffer.concat(Array(Math.ceil(end / BLOCK.length)).fill(BLOCK)).subarray(from, end)
@@ -112,9 +109,7 @@ function bytesOf({ kase }: World, body: any): Buffer {
 // How a value differs from what a case says of it, if anything: a map names only
 // what the case is about, null is nothing, and `#ANY` is anything else.
 function differs(got: any, want: any, at: string): string[] {
-  if (undefined === want) {
-    return []
-  }
+  if (undefined === want) return []
   if (null != want && 'object' === typeof want) {
     return Object.keys(want).flatMap((name) => differs(got?.[name], want[name], at + '.' + name))
   }
@@ -143,33 +138,28 @@ function note({ found, at }: World, kind: string, what: string): void {
 
 // The point that a request to the API calls: that of the operation which hands
 // the link out, which completes a write, or which moves the slot's bytes itself.
-function pointOf({ ref }: World, op = 'link'): any {
-  const { entity, slot, way, point, complete } = ref
-  if ('link' === op) {
-    return point
-  }
-  const [name, action] = 'complete' === op ? [complete.op, complete.action] :
-    [directOps(entity, slot, way)[0], slot]
-  return CONFIG.entity[entity].op[name].points
+function pointOf({ entity, slot, way, point, complete }: LinkSlot, which = 'link'): any {
+  const { op, action } = 'complete' === which ? complete : { op: directOps(entity, slot, way)[0], action: slot }
+  return 'link' === which ? point : CONFIG.entity[entity].op[op].points
     .find((one: any) => (action ?? '') === (one.select?.$action ?? ''))
 }
 
 
 // What the API answers with a record: the case's own, and in it each part of a
 // link where the model says that it stands, as the operation's answer holds it.
-function recordOf(world: World, point: any, { link, record: given, status }: any): any {
+function recordOf(world: World, point: any, { link, record: given, status }: any, from: string): any {
   const { kase, ref } = world
   const record: any = { ...('record' === ref.kind ? {} : needs(point).match), id: 'p1', ...given }
   const headers: any = { 'content-type': 'application/json' }
   if (null != link) {
     world.links += 1
     const parts = { url: kase.origin.far + '/files/take?sig=' + signature(world.links), ...link }
-    world.url = parts.url
+    world.url = URL.canParse(parts.url, from) ? new URL(parts.url, from).href : ''
     const put = (path: any, value: any) => {
       if ('string' !== typeof path || null == value) return
       path.startsWith('header:') ? headers[path.slice(7)] = value : place(record, path, value)
     }
-    const [{ complete, ...fact }] = ref.point.links
+    const { complete, ...fact } = world.facts[0]
     Object.keys(parts).forEach((name) => put(fact[name], parts[name]))
     Object.values(complete?.fields ?? {}).forEach((path) => put(path, link.part))
   }
@@ -183,12 +173,13 @@ function recordOf(world: World, point: any, { link, record: given, status }: any
 // Holds a request against the one that the case expects. One to an origin that is
 // not the API's carries nothing of the client's, and no header that neither the
 // case names nor a transport adds.
-function checkRequest(world: World, want: any, got: Got): void {
+function checkRequest(world: World, want: any, got: any): void {
   const wrong = (what: string) => note(world, 'wire', what)
-  if ('api' === want.to && null == want.url) {
-    const { method, parts } = pointOf(world, want.op)
-    const path = got.url.split('?')[0].slice(world.kase.origin.api.length + 1).split('/')
-    if (!got.url.startsWith(world.kase.origin.api + '/') || path.length !== parts.length ||
+  const { api } = world.kase.origin
+  if ('api' === want.to && null == want.url && 'file' !== want.op) {
+    const { method, parts } = pointOf(world.ref, want.op)
+    const path = got.url.split('?')[0].slice(api.length + 1).split('/')
+    if (!got.url.startsWith(api + '/') || path.length !== parts.length ||
       parts.some((part: string, i: number) => !part.startsWith('{') && part !== path[i])) {
       wrong('it goes to ' + got.url + ', not to ' + parts.join('/'))
     }
@@ -199,6 +190,10 @@ function checkRequest(world: World, want: any, got: Got): void {
   }
   differs(got.headers, want.headers, 'its header').forEach(wrong)
 
+  const { 'content-length': length } = got.headers
+  if (null != length && length !== String(got.body.length)) {
+    wrong('it states a length of ' + length + ', and has ' + got.body.length)
+  }
   const bare = want.bare ?? 'api' !== want.to
   const body = want.body ?? (bare ? '' : '#ANY')
   if ('#ANY' !== body && !got.body.equals(bytesOf(world, body))) {
@@ -209,7 +204,7 @@ function checkRequest(world: World, want: any, got: Got): void {
   if (!bare) {
     return differs(got.headers, { 'x-canary': CANARY }, 'its header').forEach(wrong)
   }
-  const named = [...ADDED, ...Object.keys(want.headers ?? {})]
+  const named = [...TRANSPORT_HEADERS, ...Object.keys(want.headers ?? {})]
   Object.keys(got.headers).filter((name) => !named.includes(name))
     .forEach((name) => note(world, 'bare', 'it has a header that no one stated: ' + name))
   misses(all, { lacks: [...OWN, CANARY] }, 'it').forEach((what) => note(world, 'bare', what))
@@ -221,22 +216,19 @@ function checkRequest(world: World, want: any, got: Got): void {
 async function answer(world: World, url: any, def: any): Promise<any> {
   world.at[1] += 1
   const { req, res = {} } = world.wire.shift() ?? {}
-  const got: Got = {
-    url: String(url), method: String(def.method || 'GET').toUpperCase(),
-    headers: Object.fromEntries(Object.entries(def.headers || {})
-      .map(([name, value]) => [name.toLowerCase(), String(value)])),
-    body: Buffer.from(await new Response(def.body).arrayBuffer()),
-  }
-  if ('bare' === world.kase.control) got.headers['x-added'] = CANARY
+  const headers = Object.fromEntries(Object.entries(def.headers || {})
+    .map(([name, value]) => [name.toLowerCase(), String(value)]))
+  const got = { url: String(url), method: String(def.method || 'GET').toUpperCase(), headers,
+    body: Buffer.from(await new Response(def.body).arrayBuffer()) }
+  if ('bare' === world.kase.control) headers['x-added'] = CANARY
   if (null == req) {
     note(world, 'wire', 'it is one more than the case has: ' + got.method + ' ' + got.url)
     throw new Error('the case answers no such request')
   }
   checkRequest(world, req, got)
-  if (true === res.lost) {
-    throw new Error('the connection was lost')
-  }
-  const said = null == res.link && null == res.record ? res : recordOf(world, pointOf(world, req.op), res)
+  if (true === res.lost) throw new Error('the connection was lost')
+  const said = null == res.link && null == res.record ? res :
+    recordOf(world, pointOf(world.ref, req.op), res, got.url)
   const body: any = bytesOf(world, said.body)
   return new Response(0 === body.length ? null : body, { status: said.status ?? 200, headers: said.headers })
 }
@@ -248,11 +240,16 @@ function openClient(world: World, how: any): void {
   const { kase, ref, lines, token } = world
   const line = (...said: any[]) => { lines.push(JSON.stringify(said)) }
   const logger = { trace: line, debug: line, info: line, warn: line, error: line, fatal: line }
-  const feature = [...(how.feature ?? kase.feature ?? []),
-    ...(featured('log') ? [{ name: 'log', active: true, logger }] : [])]
+  // In test mode a mock holds a record of the slot's entity, and a file in the slot.
+  const at = (one: any) => ({ [ref.entity]: { p1: one } })
+  const mocked = ({ file, ...one }: any) => ({ ...one, entity: at(needs(ref.point).match),
+    binary: null == file ? {} : at({ [ref.slot || '$body']:
+      { type: file.type, data: new Uint8Array(bytesOf(world, file.body)) } }) })
+  const feature = (how.feature ?? kase.feature ?? []).map((one: any) => 'test' === one.name ? mocked(one) : one)
+  if (featured('log')) feature.push({ name: 'log', active: true, logger })
   // What the project starts for every client would add to the requests of a case.
   const started = Object.keys(CONFIG.feature || {})
-    .filter((name) => turnedOn({}, name) && !feature.some((one) => name === one.name))
+    .filter((name) => turnedOn({}, name) && !feature.some((one: any) => name === one.name))
   world.client = new (SDK as any)(filled(translated({
     base: kase.origin.api, path: { prefix: '', suffix: '' },
     system: { fetch: (url: any, def: any) => answer(world, url, def) },
@@ -261,9 +258,6 @@ function openClient(world: World, how: any): void {
     feature: [...feature, ...started.map((name) => ({ name, active: false }))],
   })))
   world.handle = undefined
-  if (null == ref) {
-    return
-  }
   // The entity is one that names its record: that of a token, where there is one.
   world.ent = world.client[ref.accessor]()
   if (null != token) {
@@ -276,19 +270,19 @@ function openClient(world: World, how: any): void {
 }
 
 
-// The handle that a step calls: a link of the caller's own, or the slot by its
-// link alone, but where the case is about one that an operation writes as well.
+// The handle that a step calls: a link of the caller's own, by default the last, or the
+// slot by its link alone, but where the case is about one that an operation writes as well.
 function handleOf(world: World, step: any): any {
-  const { kase, ref, client, ent } = world
+  const { kase, ref, facts, client, ent } = world
   if (null != step.own) {
-    const { url, ...opts } = step.own
+    const { url = world.url, ...opts } = step.own
     world.url = url
     return client.binary.link(url, opts)
   }
   const { entity, slot, op, point, way } = ref
   const { session, direct } = kase.slot
   const link = { op, action: point.select?.$action ?? '', ...(null == session ? {} : { session: [session] }) }
-  const def = { action: slot, link: { [way]: link },
+  const def = { action: slot, link: Object.fromEntries(facts.map(({ dir }) => [dir, link])),
     ...(null == direct ? {} : { [way]: directOps(entity, slot, way)[0], max: direct }) }
   const made = '' === slot ? ent.binary() : ent.binary(slot)
   return new made.constructor(ent, { [slot]: def }, slot)
@@ -330,21 +324,22 @@ async function runStep(world: World, step: any): Promise<void> {
     openClient(world, step.client ?? {})
   }
   const ctrl: any = { explain: {}, ...step.ctrl }
-  const { got, thrown } = await finishes(called(world, step, ctrl)).then(
-    (got: any) => ({ got, thrown: undefined }), (thrown: any) => ({ got: undefined, thrown }))
-  const err = thrown ?? ctrl.err
-  if (0 < world.wire.length) {
-    note(world, 'wire', world.wire.length + ' more were to follow')
-  }
+  let got: any
+  try { got = await finishes(called(world, step, ctrl)) }
+  catch (err) { ctrl.err = err }
+  const { err, explain } = ctrl
+  if (0 < world.wire.length) note(world, 'wire', world.wire.length + ' more were to follow')
+  world.url = 'link' === step.do && null != got ? got.url : world.url
   const token = world.handle?.token()
   world.token = token ?? world.token
   checkOut(world, step.out ?? {}, got, err, token)
 
   // A token's own URL is all that shows a link.
-  const shown = { error: null == err ? '' : quoted(err), explain: JSON.stringify(ctrl.explain),
+  const lacks = [...OWN, STEM, ...(world.kase.secret ?? [])]
+  const shown = { error: null == err ? '' : quoted(err), explain: JSON.stringify(explain),
     log: world.lines.join('\n'), token: JSON.stringify({ ...token, url: '' }), feature: kept(world.client) }
   for (const [name, text] of Object.entries(shown)) {
-    misses(text, { lacks: [...OWN, STEM] }, 'its ' + name).forEach((what) => note(world, 'secret', what))
+    misses(text, { lacks }, 'its ' + name).forEach((what) => note(world, 'secret', what))
   }
 }
 
@@ -359,7 +354,7 @@ function checkOut(world: World, out: any, got: any, err: any, token: any): void 
     ...differs(got, out.link, 'the link'),
     ...differs(token, out.token, 'the token'),
     ...differs(world.handle?.info(), out.info, 'info'),
-    ...differs(world.ent?.data(), out.record, 'the record'),
+    ...differs(world.ent.data(), out.record, 'the record'),
   ]
   if (undefined !== out.bytes && !bytesOf(world, out.bytes).equals(Buffer.from(got ?? ''))) {
     wrong.push('the ' + got?.length + ' byte(s) read are not ' + JSON.stringify(out.bytes))
@@ -371,39 +366,40 @@ function checkOut(world: World, out: any, got: any, err: any, token: any): void 
 // The slot that a case runs on: the first of its kind, by default of one whose
 // link can be asked for again, and which no operation moves the bytes of.
 function slotOf(want: any): LinkSlot | undefined {
+  // A link's form takes the encoder that only an SDK with such a body has.
+  const forms = 'function' === typeof PROBE._rootctx.utility.codec?.multipart
   return SLOTS.find(({ entity, slot, way, kind, point, complete }) => want.way === way &&
     (null == want.kind ? 'record' !== kind : want.kind === kind) &&
     (null == want.method || want.method === point.method) &&
     (null != want.direct) === (0 < directOps(entity, slot, way).length) &&
-    (true !== want.complete || null != complete))
+    (true !== want.complete || null != complete) && (true !== want.form || forms))
 }
 
 
-// What a case needs and this SDK does not have.
 function missing({ slot, plugin = [], feature = [], options = {}, steps }: any): string | undefined {
   const clients = [{ feature, options }, ...steps.map((step: any) => step.client ?? {})]
-  const plugins = ['indirect', ...plugin, ...(null == slot?.session ? [] : [SPEAKS[slot.session]])]
-  const features = clients.flatMap((one: any) => (one.feature ?? []).map((it: any) => it.name))
+  const plugins = ['indirect', SESSION_PLUGIN[slot.session] ?? 'indirect', ...plugin]
+  const features = clients.flatMap((one: any) => one.feature ?? []).map((one: any) => one.name)
   const ids = clients.flatMap((one: any) => Object.keys(one.options ?? {}))
   return plugins.find((name) => !has(name)) ?? features.find((name) => !featured(name)) ??
     ids.find((id) => null != OPTION[id]?.retired) ??
-    (null == slot || null != slotOf(slot) ? undefined : 'a slot like ' + JSON.stringify(slot))
+    (null == slotOf(slot) ? 'a slot like ' + JSON.stringify(slot) : undefined)
 }
 
 
 async function runCase(raw: any): Promise<string[]> {
   const origin = { ...ORIGIN, ...raw.origin }
-  const kase = { ...filledIn(raw, 1000 * Math.ceil(Date.now() / 1000), origin), origin }
-  const ref = slotOf(kase.slot ?? {}) as LinkSlot
-  const world: World = { kase, ref, links: 0, url: '', wire: [], at: [0, 0], lines: [], found: [] }
+  const ref = slotOf(raw.slot) as LinkSlot
+  const now = 1000 * Math.ceil(Date.now() / 1000)
+  const kase = { ...filledIn(raw, now, wordsOf(ref, origin)), origin }
   const facts = [kase.fact ?? {}].flat().map((fact: any) => ({
-    url: 'link.href', slot: ref?.slot, dir: ref?.way, session: kase.slot?.session,
-    complete: true === kase.slot?.complete ? ref.complete : undefined, ...fact,
+    url: 'link.href', slot: ref.slot, dir: ref.way, session: kase.slot.session,
+    complete: true === kase.slot.complete ? ref.complete : undefined, ...fact,
   }))
-  const run = async () => {
+  const world: World = { kase, ref, facts, links: 0, url: '', wire: [], at: [0, 0], lines: [], found: [] }
+  await stating(ref, facts, async () => {
     for (const step of kase.steps) await runStep(world, step)
-  }
-  await (null == ref ? run() : stating(ref, facts, run))
+  })
 
   // A case that a check must find something in, and no other check anything.
   const other = world.found.filter((what) => !what.startsWith(kase.control + ': '))
@@ -416,11 +412,10 @@ describe('LinkCorpus', () => {
   for (const name of ['link', 'session']) {
     test(name, async (t) => {
       const section = 'feature.binary.' + name
-      if (null == SECTIONS[name]) {
-        t.diagnostic(section + ': no such section in this project\'s corpus')
-        return t.skip('this project\'s test.json has no ' + section + ' section')
+      if (null == CASES[name]) {
+        return t.skip(section + ': no such section in this project\'s corpus')
       }
-      const cases: any[] = SECTIONS[name].set
+      const cases: any[] = CASES[name].set
       ok(0 < cases?.length, 'corpus section ' + section + ' holds ZERO cases')
 
       const failed: string[] = []
@@ -435,12 +430,9 @@ describe('LinkCorpus', () => {
         const found = await runCase(kase).catch((err) => ['threw: ' + String(err?.stack ?? err)])
         failed.push(...found.map((what) => kase.name + ': ' + what))
       }
-      if (0 === ran) {
-        t.diagnostic(section + ': inert (this SDK can drive none of its cases)')
-        return t.skip('this SDK can drive no ' + section + ' case')
-      }
       t.diagnostic(section + ': ran ' + ran + ' of ' + cases.length + ' case(s)')
       deepStrictEqual(failed, [], section + ': ' + failed.length + ' finding(s)')
+      return 0 < ran ? undefined : t.skip(section + ': inert (this SDK can drive none of its cases)')
     })
   }
 })
