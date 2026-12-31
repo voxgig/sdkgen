@@ -113,6 +113,25 @@ function recordOf(ctx) {
 }
 
 
+// Merges what a call gives into a stored record. A list takes the stored one's
+// place, where struct's merge joins the two item by item.
+function takeOver(struct, held, given) {
+  const clear = (had, sent) => {
+    for (const [key, val] of struct.items(sent)) {
+      const old = struct.getprop(had, key)
+      if (struct.islist(val) && struct.islist(old)) {
+        struct.setprop(had, key, [])
+      }
+      else if (struct.ismap(val) && struct.ismap(old)) {
+        clear(old, val)
+      }
+    }
+  }
+  clear(held, given)
+  return struct.merge([held, given])
+}
+
+
 function actionOf(point) {
   return point?.select?.$action
 }
@@ -519,7 +538,7 @@ class TestFeature extends BaseFeature {
           return respond(404, undefined, { statusText: S_NOT_FOUND })
         }
         else {
-          merge([ent, recordOf(ctx)])
+          takeOver(struct, ent, recordOf(ctx))
           delprop(ent, '$KEY')
           const out = clone(ent)
           return 'parts' === slotkind ?
@@ -546,7 +565,7 @@ class TestFeature extends BaseFeature {
         }
 
         const held = null == actionOf(ctx.point) ? undefined : getprop(entmap, id)
-        const ent = null == held ? clone(recordOf(ctx)) : merge([held, recordOf(ctx)])
+        const ent = null == held ? clone(recordOf(ctx)) : takeOver(struct, held, recordOf(ctx))
         setprop(ent, 'id', id)
         for (const idField of ownIdFields(ctx.config, struct.getpath, getprop(op, 'entity'))) {
           if (null == getprop(ent, idField)) {

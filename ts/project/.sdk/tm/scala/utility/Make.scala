@@ -735,7 +735,8 @@ object MakeUrl {
     val isList = Struct.islist(v)
     val isMap = Struct.ismap(v)
     if (!isList && !isMap) return Seq(escText(key) + "=" + escText(v))
-    val arg = Param.queryArg(ctx.point, key)
+    // A name that a followed link repeats goes out as the link has it.
+    val arg = if (ctx.spec.followed) null else Param.queryArg(ctx.point, key)
     val style = Struct.getprop(arg, "style") match {
       case s: String => s
       case _ => "form"

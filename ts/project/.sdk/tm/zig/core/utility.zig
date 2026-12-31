@@ -1228,7 +1228,8 @@ pub fn make_url_util(ctx: *Context) E![]const u8 {
             const key = kv.key_ptr.*;
             const val = kv.value_ptr.*;
             if (!h.is_noval(val)) {
-                for (query_pairs(ctx.point, key, val)) |pair| {
+                // A name that a followed link repeats goes out as the link has it.
+                for (query_pairs(if (spec.followed) h.vnull() else ctx.point, key, val)) |pair| {
                     url = fmt("{s}{s}{s}", .{ url, qsep, pair });
                     qsep = "&";
                 }

@@ -119,7 +119,8 @@ def escaped(val: Any) -> str:
 def _query_pairs(ctx: ProjectNameContext, key: str, val: Any) -> list[str]:
     if not vs.islist(val) and not vs.ismap(val):
         return [escaped(key) + "=" + escaped(val)]
-    arg = query_arg(ctx.point, key)
+    # A name that a followed link repeats goes out as the link has it.
+    arg = {} if getattr(ctx.spec, "followed", False) else query_arg(ctx.point, key)
     style_val = arg.get("style")
     style = style_val if isinstance(style_val, str) else "form"
     explode = arg.get("explode") if isinstance(arg.get("explode"), bool) else "form" == style

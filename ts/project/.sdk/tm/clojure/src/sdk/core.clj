@@ -2418,7 +2418,8 @@
                 (doseq [item (or (vs/items (oget spec :query)) [])]
                   (let [k (vs/getprop item 0) v (vs/getprop item 1)]
                     (when (and (some? v) (string? k))
-                      (doseq [pair (query-pairs point k v)]
+                      ;; A name that a followed link repeats goes out as the link has it.
+                      (doseq [pair (query-pairs (when-not (oget spec :followed) point) k v)]
                         (reset! url (str @url @qsep pair))
                         (reset! qsep "&"))
                       (when-not (or handled (contains? authquery k))

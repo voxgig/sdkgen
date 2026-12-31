@@ -2033,7 +2033,7 @@ public class PipelineTest {
       Object args = Struct.getprop(point, "args", null);
       if (1 == Struct.size(points) && 1 == Struct.size(Struct.getprop(args, "params", null))
           && "id".equals(Struct.getpath(args, "params.0.name")) && null == Struct.getprop(args, "query", null)
-          && !Boolean.TRUE.equals(Struct.getpath(point, "response.binary"))) {
+          && !"raw".equals(Struct.getpath(point, "response.kind"))) {
         ProjectNameSDK client = ProjectNameSDK.testSDK(
             fhMap("entity", fhMap(ent.getName(), fhMap("r1", fhMap("id", "r1"), "r2", fhMap("id", "r2")))), null);
         Entity held = plEntities(client).stream().filter((one) -> ent.getName().equals(one.getName())).findFirst().get();

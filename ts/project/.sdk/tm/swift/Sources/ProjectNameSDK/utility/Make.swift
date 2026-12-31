@@ -491,7 +491,9 @@ private func queryPairs(_ ctx: Context, _ key: String, _ val: Value) -> [String]
   if !isList && !isMap {
     return [escKey(key) + "=" + escVal(val)]
   }
-  let args = gpath(ctx.point, "args", "query").asList?.items ?? []
+  // A name that a followed link repeats goes out as the link has it.
+  let followed = ctx.spec?.followed ?? false
+  let args = followed ? [] : gpath(ctx.point, "args", "query").asList?.items ?? []
   let arg = args.first { gp($0, "orig").asString == key }
     ?? args.first { gp($0, "name").asString == key }
     ?? .noval

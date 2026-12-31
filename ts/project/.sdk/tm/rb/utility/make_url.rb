@@ -114,7 +114,9 @@ module ProjectNameUtilities
     islist = ProjectNameStruct.islist(val)
     ismap = ProjectNameStruct.ismap(val)
     return [esc.(key) + "=" + esc.(val)] unless islist || ismap
-    arg = ProjectNameUtilities.query_arg(ctx.point, key)
+    # A name that a followed link repeats goes out as the link has it.
+    followed = ctx.spec.respond_to?(:followed) && ctx.spec.followed
+    arg = followed ? nil : ProjectNameUtilities.query_arg(ctx.point, key)
     style = ProjectNameStruct.getprop(arg, "style")
     style = "form" unless style.is_a?(String)
     explode = ProjectNameStruct.getprop(arg, "explode")

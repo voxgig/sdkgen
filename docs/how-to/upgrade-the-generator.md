@@ -8528,6 +8528,10 @@ page or two. It now goes on to the last page, so a program that walks such a lis
 send more requests and read more records than before. The same holds for a list whose
 answer gives the next link under a name with a dot, such as `@odata.nextLink`.
 
+A next link that repeats a name in its query, such as `?type=a&type=b`, is now followed
+with each value. Before, the request for the next page carried the last one alone, so the
+server filtered the later pages by that value.
+
 The options `param.cursor`, `param.page`, `param.limit`, and `start` have no default
 any more. One that your project or your program sets still wins over the model, for
 every endpoint. If you set one only because your API uses another name, you can leave
@@ -8611,6 +8615,18 @@ the files that your program uploaded before, too.
 
 An object of a class that shows no field but has a `toString()` of its own was left out
 of a query. It now goes out as its text there, as it does in a path.
+
+### Expect a list to replace the stored one in test mode
+
+This part is for tests that run a client in test mode, where the `test` feature answers.
+
+An `update` or `patch` that gives a list now replaces the list of the stored record. The
+mock joined the two item by item before: with `['a', 'b', 'c']` stored,
+`update({ id: 'p1', tags: ['x'] })` left `['x', 'b', 'c']`, and `tags: []` changed
+nothing. The same holds for a list inside a map, and for a `create` whose action names a
+stored record. Maps are still merged name by name.
+
+A test that expects the joined list now fails. Let it expect the list that the call gives.
 
 ## The Python SDK sends with the standard library
 

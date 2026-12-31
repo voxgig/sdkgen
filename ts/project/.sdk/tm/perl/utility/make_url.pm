@@ -117,7 +117,8 @@ sub _make_url_query_pairs {
   my ($ctx, $key, $val) = @_;
   my $islist = Voxgig::Struct::islist($val);
   return (_make_url_esc($key) . '=' . _make_url_esc($val)) unless is_plain_node($val);
-  my $arg = query_arg($ctx->{point}, $key);
+  # A name that a followed link repeats goes out as the link has it.
+  my $arg = $ctx->{spec}{followed} ? undef : query_arg($ctx->{point}, $key);
   my $style = defined $arg ? ProjectNameHelpers::gp($arg, 'style') : undef;
   $style = 'form' unless defined $style && !ref $style;
   my $explode = defined $arg ? ProjectNameHelpers::gp($arg, 'explode') : undef;

@@ -505,7 +505,8 @@ class PagingFeature extends BaseFeature {
 
 
   // The request goes to the link's path and query, on its base's origin
-  // unless the link names another of the API's.
+  // unless the link names another of the API's. A name that the link repeats
+  // holds a list.
   _follow(spec, next) {
     const link = this._split(next)
     const origin = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i.exec(String(spec.base || ''))
@@ -513,7 +514,13 @@ class PagingFeature extends BaseFeature {
 
     const query = {}
     for (const [key, val] of link.query) {
-      query[key] = val
+      const held = Object.prototype.hasOwnProperty.call(query, key) ? query[key] : undefined
+      if (Array.isArray(held)) {
+        held.push(val)
+      }
+      else {
+        query[key] = undefined === held ? val : [held, val]
+      }
     }
     for (const key of (spec.authquery || [])) {
       query[key] = spec.query[key]

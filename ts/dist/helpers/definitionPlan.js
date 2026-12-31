@@ -161,7 +161,7 @@ function definitionPlan(ctx$) {
                     ...(null == slot ? {} : { slot }),
                     ...(reads ? { reads: true } : {}),
                     ...(0 === body.length ? {} : { body }),
-                    query: params.filter((p) => 'query' === p?.in).map((p) => p.name),
+                    query: params.filter((p) => 'query' === p?.in).map((p) => p.name).concat(pathQueryNames(point.o)),
                     queryArgs,
                     ...(0 === bodyArgs.length ? {} : { bodyArgs }),
                     auth: unchecked || given ? null : credentialSets(facts, schemes, own),
@@ -217,8 +217,14 @@ function pathPlaceholders(point) {
     });
     return out;
 }
+// An argument's example, on one line, since no header holds a break.
 function scalar(value) {
-    return 'string' === typeof value || 'number' === typeof value ? value : undefined;
+    return 'string' === typeof value ? value.trim().replace(/\s*[\r\n]\s*/g, ' ') :
+        'number' === typeof value ? value : undefined;
+}
+function pathQueryNames(path) {
+    const [, own] = String(path).split('?');
+    return [...new URLSearchParams(own ?? '').keys()];
 }
 function successResponse(responses) {
     if (null == responses || 'object' !== typeof responses)

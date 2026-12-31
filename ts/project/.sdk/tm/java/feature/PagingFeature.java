@@ -762,13 +762,16 @@ public class PagingFeature extends BaseFeature {
   }
 
   // The request goes to the link's path and query, on its base's origin
-  // unless the link names another of the API's.
+  // unless the link names another of the API's. A name that the link repeats
+  // holds a list.
   static void follow(Spec spec, String next) {
     Split split = split(next);
-    Map<String, Object> query = new LinkedHashMap<>();
+    Map<String, List<Object>> named = new LinkedHashMap<>();
     for (String[] pair : split.query()) {
-      query.put(pair[0], pair[1]);
+      named.computeIfAbsent(pair[0], (key) -> new ArrayList<>()).add(pair[1]);
     }
+    Map<String, Object> query = new LinkedHashMap<>();
+    named.forEach((key, vals) -> query.put(key, vals.size() == 1 ? vals.get(0) : vals));
     if (spec.authquery != null) {
       for (String key : spec.authquery) {
         query.put(key, spec.query.get(key));

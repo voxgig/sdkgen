@@ -693,11 +693,17 @@ private:
     return {rest.substr(0, mark), query};
   }
 
-  // The request goes to the link's path and query, on the SDK's own origin.
+  // The request goes to the link's path and query, on the SDK's own origin. A
+  // name that the link repeats holds a list.
   static void follow(SpecPtr spec, const std::string& next) {
     const auto [path, pairs] = split(next);
     Value query = vmap();
-    for (const auto& pair : pairs) map_put(query, pair.first, Value(pair.second));
+    for (const auto& pair : pairs) {
+      const Value held = getp(query, pair.first);
+      const Value text(pair.second);
+      if (held.is_list()) held.as_list()->push_back(text);
+      else map_put(query, pair.first, is_nullish(held) ? text : vlist({held, text}));
+    }
     for (const auto& key : spec->authquery) map_put(query, key, getp(spec->query, key));
 
     spec->base = originOf(spec->base);

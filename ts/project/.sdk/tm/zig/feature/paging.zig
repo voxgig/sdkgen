@@ -191,11 +191,20 @@ fn split(text: []const u8) Split {
     return .{ .path = path, .pairs = pairs.items };
 }
 
-// The request goes to the link's path and query, on the SDK's own origin.
+// The request goes to the link's path and query, on the SDK's own origin. A
+// name that the link repeats holds a list.
 fn follow(sp: *Spec, next: []const u8) void {
     const link = split(next);
     const query = h.omap();
-    for (link.pairs) |pair| h.setp(query, pair[0], h.vstr(pair[1]));
+    for (link.pairs) |pair| {
+        const held = h.getp(query, pair[0]);
+        const text = h.vstr(pair[1]);
+        if (held == .array) {
+            held.array.append(text) catch {};
+        } else {
+            h.setp(query, pair[0], if (h.is_noval(held)) text else h.ja(&.{ held, text }));
+        }
+    }
     for (sp.authquery) |key| {
         h.setp(query, key, h.getp(sp.query, key));
     }

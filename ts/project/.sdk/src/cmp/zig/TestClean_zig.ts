@@ -1,4 +1,5 @@
 import {
+  cleanSkips,
   cmp,
   configDefinition,
   each,
@@ -74,7 +75,8 @@ const TestClean = cmp(function TestClean(props: any) {
       }
     })
 
-  File({ name: 'clean_test.' + target.ext }, () => Content(render(auth, candidates, transfers)))
+  File({ name: 'clean_test.' + target.ext }, () =>
+    Content(render(auth, candidates, transfers, cleanSkips(model))))
 })
 
 
@@ -189,7 +191,8 @@ fn transfer_${i}(client: *sdk.SDK, ctrl: Value) Moved {
 
 function render(auth: {
   suppressed: boolean, where: string, name: string, basic: boolean
-}, candidates: Candidate[], transfers: Transfer[]): string {
+}, candidates: Candidate[], transfers: Transfer[],
+  skips: { body: string, raw: string[], answer: string }): string {
   return `// The canary sweep: every credential slot holds a distinctive value, every
 // diagnostic feature this SDK ships is switched on with a capturing sink, a
 // real operation runs through every outcome, and every string that leaves
@@ -691,10 +694,31 @@ const CANDIDATES = [_]CandidateDef{${candidates.map((c) => '\n    .{ .name = ' +
 
 const Target = struct { run: Candidate, stream: Streamer, mtch: Value };
 
+// The points a candidate's operation has in a client's config.
+fn opPoints(client: *sdk.SDK, name: []const u8) []const Value {
+    const dot = std.mem.indexOfScalar(u8, name, '.') orelse return &.{};
+    const entity = h.getp(h.getp(client.get_root_ctx().config, "entity"), name[0..dot]);
+    const points = h.getp(h.getp(h.getp(entity, "op"), name[dot + 1 ..]), "points");
+    if (points != .array) return &.{};
+    return points.array.data.items;
+}
+
+// Generated: the operations that answer a plain call with text or bytes.
+const RAW_ANSWERS = [_][]const u8{${skips.raw.map((name) => ' ' + zigstr(name)).join(',')}${0 < skips.raw.length ? ' ' : ''}};
+
+fn answersRaw(name: []const u8) bool {
+    for (RAW_ANSWERS) |raw| {
+        if (std.mem.eql(u8, raw, name)) return true;
+    }
+    return false;
+}
+
 // The first operation that completes against a plain 200: with no
 // arguments, else with every path parameter its points declare filled in.
-fn usableOp() ?Target {
+// With data asked for, the first whose answer the SDK reads.
+fn usableOp(data: bool) ?Target {
     for (CANDIDATES) |cand| {
+        if (data and answersRaw(cand.name)) continue;
         const filled = h.omap();
         for (cand.params) |p| h.setp(filled, p, h.vstr("p1"));
         for ([_]Value{ h.omap(), filled }) |mtch| {
@@ -711,22 +735,38 @@ fn usableOp() ?Target {
 
 const NOTHING_TO_SWEEP = "SKIP: no operation of this SDK completes against a plain 200; nothing to sweep\\n";
 
-const NO_BINARY_BODY = "SKIP: no operation of this SDK sends a binary body; nothing to sweep\\n";
+// Generated: why no body of bytes is swept, "" where a write sends one, and
+// why no answer is.
+const NO_BODY = ${zigstr(skips.body)};
+const NO_ANSWER = ${zigstr(skips.answer)};
+
+// Skips a sweep of a body of bytes, where no write sends one.
+fn skipBody() anyerror!void {
+    if (0 == NO_BODY.len) {
+        std.debug.print("a write of this SDK sends a binary body, and no accessor reaches it\\n", .{});
+        return error.TestUnexpectedResult;
+    }
+    std.debug.print("SKIP: {s}\\n", .{NO_BODY});
+    return error.SkipZigTest;
+}
 
 const BinaryTarget = struct { target: Target, media: Value };
 
-// The first operation with a point that sends a raw body the model marks
-// binary, with every path parameter of that point filled in, and the media
-// type the point declares.
+fn isWrite(name: []const u8) bool {
+    for ([_][]const u8{ ".create", ".patch", ".update" }) |suffix| {
+        if (std.mem.endsWith(u8, name, suffix)) return true;
+    }
+    return false;
+}
+
+// The first write with a point that sends a raw body the model marks binary,
+// with every path parameter of that point filled in, and the media type the
+// point declares.
 fn binaryOp() ?BinaryTarget {
     const plain = sdk.SDK.new(fh.at_path(credential(offline(h.omap()), false))).ok;
-    const entities = h.getp(plain.get_root_ctx().config, "entity");
     for (CANDIDATES) |cand| {
-        const dot = std.mem.indexOfScalar(u8, cand.name, '.') orelse continue;
-        const ops = h.getp(h.getp(entities, cand.name[0..dot]), "op");
-        const points = h.getp(h.getp(ops, cand.name[dot + 1 ..]), "points");
-        if (points != .array) continue;
-        for (points.array.data.items) |point| {
+        if (!isWrite(cand.name)) continue;
+        for (opPoints(plain, cand.name)) |point| {
             const body = h.getp(point, "body");
             const kind = h.get_str(body, "kind") orelse continue;
             if (!std.mem.eql(u8, kind, "raw") or !(h.get_bool(body, "binary") orelse false)) continue;
@@ -989,7 +1029,7 @@ fn transfer(client: *sdk.SDK, def: TransferDef, ctrl: Value, sinks: *Sinks) ?*sd
 }
 
 test "clean: no credential leaves the SDK in any form" {
-    const target = usableOp() orelse {
+    const target = usableOp(false) orelse {
         std.debug.print(NOTHING_TO_SWEEP, .{});
         return error.SkipZigTest;
     };
@@ -1140,7 +1180,7 @@ test "clean: no credential leaves the SDK in any form" {
 }
 
 test "clean: the sweep can see a leak: clean switched off shows the credential" {
-    const target = usableOp() orelse {
+    const target = usableOp(false) orelse {
         std.debug.print(NOTHING_TO_SWEEP, .{});
         return error.SkipZigTest;
     };
@@ -1159,12 +1199,15 @@ test "clean: the sweep can see a leak: clean switched off shows the credential" 
     if (!AUTH.suppressed and !signs()) {
         const text = h.jsonify_compact(err.?.spec);
         const basic = base64_std(fmt("{s}:{s}", .{ CANARY_CREDENTIAL, CANARY_SECRET }));
-        var record = false;
-        for (canaryRecords()) |r| {
-            if (std.mem.indexOf(u8, text, r.value) != null) record = true;
+        // Of two schemes that share a name, only the later one's value goes out.
+        var given = false;
+        for ([_][]const u8{ CANARY_CREDENTIAL, CANARY_SECRET, basic }) |v| {
+            if (std.mem.indexOf(u8, text, v) != null) given = true;
         }
-        try testing.expect(std.mem.indexOf(u8, text, CANARY_CREDENTIAL) != null or record or
-            std.mem.indexOf(u8, text, basic) != null);
+        for (canaryRecords()) |r| {
+            if (std.mem.indexOf(u8, text, r.value) != null) given = true;
+        }
+        try testing.expect(given);
     }
 
     // Explaining a failure must not cost it its error.
@@ -1281,10 +1324,7 @@ test "clean: a feature's name is read as a name" {
 }
 
 test "clean: no body of bytes leaves the SDK in any form" {
-    const binary = binaryOp() orelse {
-        std.debug.print(NO_BINARY_BODY, .{});
-        return error.SkipZigTest;
-    };
+    const binary = binaryOp() orelse return skipBody();
 
     var sinks = Sinks{};
     var handed: Value = vnull();
@@ -1336,10 +1376,7 @@ test "clean: no body of bytes leaves the SDK in any form" {
 }
 
 test "clean: the sweep can see a body: clean switched off shows the bytes" {
-    const binary = binaryOp() orelse {
-        std.debug.print(NO_BINARY_BODY, .{});
-        return error.SkipZigTest;
-    };
+    const binary = binaryOp() orelse return skipBody();
 
     var sinks = Sinks{};
     const client = makeSdk(.notfound, &sinks, false, null);
@@ -1354,8 +1391,8 @@ test "clean: the sweep can see a body: clean switched off shows the bytes" {
 }
 
 test "clean: no response of bytes leaves the SDK in any form" {
-    const target = usableOp() orelse {
-        std.debug.print(NOTHING_TO_SWEEP, .{});
+    const target = usableOp(true) orelse {
+        std.debug.print("SKIP: {s}\\n", .{NO_ANSWER});
         return error.SkipZigTest;
     };
 
@@ -1395,8 +1432,8 @@ test "clean: no response of bytes leaves the SDK in any form" {
 }
 
 test "clean: the sweep can see a response: clean switched off shows the bytes" {
-    const target = usableOp() orelse {
-        std.debug.print(NOTHING_TO_SWEEP, .{});
+    const target = usableOp(true) orelse {
+        std.debug.print("SKIP: {s}\\n", .{NO_ANSWER});
         return error.SkipZigTest;
     };
 

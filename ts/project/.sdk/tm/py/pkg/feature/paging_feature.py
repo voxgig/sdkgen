@@ -74,10 +74,17 @@ def _split(url):
     return path, query
 
 
-# The request goes to the link's path and query, on the SDK's own origin.
+# The request goes to the link's path and query, on the SDK's own origin. A
+# name that the link repeats holds a list.
 def _follow(spec, nxt):
     path, pairs = _split(nxt)
-    query = dict(pairs)
+    query: dict = {}
+    for key, val in pairs:
+        held = query.get(key)
+        if isinstance(held, list):
+            held.append(val)
+        else:
+            query[key] = val if held is None else [held, val]
     for key in (spec.authquery or []):
         query[key] = spec.query.get(key)
 

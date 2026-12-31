@@ -109,7 +109,10 @@ defmodule ProjectName.MakeUrl do
             if val != nil and is_binary(key) do
               if not handled and key not in authquery, do: S.setprop(resmatch, key, val)
 
-              Enum.reduce(query_pairs(point, key, val), {acc, qsep}, fn pair, {sofar, sep} ->
+              # A name that a followed link repeats goes out as the link has it.
+              declared = if followed, do: nil, else: point
+
+              Enum.reduce(query_pairs(declared, key, val), {acc, qsep}, fn pair, {sofar, sep} ->
                 {sofar <> sep <> pair, "&"}
               end)
             else

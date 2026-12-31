@@ -154,7 +154,9 @@ pub fn make_url_util(ctx: &Rc<Context>) -> Result<String, ProjectNameError> {
             .collect();
         for (key, val) in entries {
             if !val.is_noval() && !val.is_null() {
-                for pair in query_pairs(&point, &key, &val) {
+                // A name that a followed link repeats goes out as the link has it.
+                let declared = if followed { &Value::Noval } else { &point };
+                for pair in query_pairs(declared, &key, &val) {
                     url.push_str(qsep);
                     url.push_str(&pair);
                     qsep = "&";

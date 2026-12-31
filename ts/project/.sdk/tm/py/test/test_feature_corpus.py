@@ -256,31 +256,40 @@ def _invoke(client, op, ctrl, args=None):
     return getattr(ent, op["op"])(dict(args or {}), ctrl)
 
 
-def _method_sent(cand, args=None):
-    """The method of the request an operation sends against a plain 200 with no
-    feature active; None where the call does not complete."""
-    got = []
+def _request_sent(cand, args=None):
+    """The method and the path of the request an operation sends against a
+    plain 200 with no feature active; None for both where the call does not
+    complete."""
+    sent, got = [], []
     try:
-        _invoke(_client({}, None, None, got), cand, {}, args)
+        _invoke(_client({}, sent, None, got), cand, {}, args)
     except Exception:
-        return None
-    return got[0]["method"] if got else None
+        return None, None
+    return (got[0]["method"], re.split(r"[?#]", sent[0])[0].rstrip("/")) if got else (None, None)
+
+
+def _drops(write, path):
+    """Whether a write to one path drops what a cache holds of another: the
+    same path, one below it, or its parent."""
+    return path == write or path.startswith(write + "/") or path == write.rpartition("/")[0]
 
 
 ITEM_ARGS = {"id": "corpus-item"}
 
 
-def _usable_item(accessor):
-    """A write of one entity (#ITEM) that completes when driven with ITEM_ARGS."""
+def _usable_item(read, cached):
+    """A write of the read's entity (#ITEM) that completes when driven with
+    ITEM_ARGS. In a case with a cache, it drops the read."""
     for cand in _candidates(_client({})):
-        if cand["accessor"] != accessor or cand["op"] not in ("update", "patch", "remove"):
+        if cand["accessor"] != read["accessor"] or cand["op"] not in ("update", "patch", "remove"):
             continue
-        if _method_sent(cand, ITEM_ARGS) not in (None, "GET"):
+        method, path = _request_sent(cand, ITEM_ARGS)
+        if method not in (None, "GET") and (not cached or _drops(path, read["path"])):
             return cand
     return None
 
 
-def _usable_ops(want, acts):
+def _usable_ops(want, acts, fits=None):
     """Pick operations by DRIVING them.
 
     Declared operations are not all callable with no arguments (a required
@@ -298,8 +307,10 @@ def _usable_ops(want, acts):
             continue
         if whole and not _answers_whole(probe, cand):
             continue
-        method = _method_sent(cand)
+        method, path = _request_sent(cand)
         if method is None or not all(method in named for named in methods):
+            continue
+        if fits is not None and not fits(cand, path):
             continue
         picked.append(cand)
         if len(picked) >= want:
@@ -311,22 +322,36 @@ READ_OPS = ("list", "load")
 WRITE_OPS = ("create", "update", "patch", "remove")
 
 
-def _usable_pair():
+def _usable_pair(cached):
     """A read and a write of one entity (#READ, #WRITE), a read being sent as
-    a GET and a write as anything else."""
-    found = {}
+    a GET and a write as anything else. In a case with a cache, the write
+    drops the read."""
+    reads = []
     for cand in _candidates(_client({})):
-        role = "read" if cand["op"] in READ_OPS else "write" if cand["op"] in WRITE_OPS else None
-        seen = found.setdefault(cand["accessor"], {})
-        if role is None or role in seen:
+        reading = cand["op"] in READ_OPS
+        own = [r for r in reads if r["accessor"] == cand["accessor"]]
+        if not reading and (not own or cand["op"] not in WRITE_OPS):
             continue
-        method = _method_sent(cand)
-        if method is None or (role == "read") != (method == "GET"):
+        method, path = _request_sent(cand)
+        if method is None or reading != (method == "GET"):
             continue
-        seen[role] = cand
-        if "read" in seen and "write" in seen:
-            return seen
+        op = dict(cand, path=path)
+        if reading:
+            reads.append(op)
+            continue
+        read = next((r for r in own if not cached or _drops(path, r["path"])), None)
+        if read is not None:
+            return {"read": read, "write": op, "item": _usable_item(read, cached)}
     return None
+
+
+def _usable_other(pair, acts, cached):
+    """#OTHER: an operation of another entity, one that every feature of the
+    case acts on. In a case with a cache, the write of the pair drops nothing
+    of it."""
+    found = _usable_ops(1, acts, lambda cand, path: cand["accessor"] != pair["read"]["accessor"]
+                        and not (cached and _drops(pair["write"]["path"], path)))
+    return found[0] if found else None
 
 
 def _points(client, op):
@@ -1220,13 +1245,7 @@ class TestFeatureCorpus:
             return
 
         by_key = {}
-        pair = _usable_pair()
-        if pair is not None:
-            by_key[pair["read"]["key"]] = pair["read"]
-            by_key[pair["write"]["key"]] = pair["write"]
-            pair["item"] = _usable_item(pair["read"]["accessor"])
-            if pair["item"] is not None:
-                by_key[pair["item"]["key"]] = pair["item"]
+        pairs = {}
         action = _usable_action()
         alt = _usable_alt()
         for found in (action, alt):
@@ -1252,21 +1271,26 @@ class TestFeatureCorpus:
                 print('skip "{}": needs {}, which this SDK does not have'.format(raw.get("name"), unmet))
                 continue
             need = _tokens_used(raw)
-            ops = _acting_ops(name, *_features_of(raw))
+            features = [name, *_features_of(raw)]
+            ops = _acting_ops(*features)
             by_key.update((o["key"], o) for o in ops)
             if need > len(ops):
                 print('skip "{}": needs {} operation(s) its features act on, this SDK offers {}'.format(
                     raw.get("name"), need, len(ops)))
                 continue
 
-            paired = re.search(r"#(READ|WRITE|ITEM|OTHER)\b", json.dumps(raw)) is not None
-            if paired and pair is None:
-                print('skip "{}": needs a read and a write of one entity, this SDK offers none'.format(
-                    raw.get("name")))
-                continue
-            if pair is not None:
-                pair["other"] = next(
-                    (o for o in ops if o["accessor"] != pair["read"]["accessor"]), None)
+            cached, pair = "cache" in features, None
+            roles = re.findall(r"#(?:READ|WRITE|ITEM|OTHER)\b", json.dumps(raw))
+            if roles:
+                if cached not in pairs:
+                    pairs[cached] = _usable_pair(cached)
+                if pairs[cached] is None:
+                    print('skip "{}": needs a read and a write of one entity{}, this SDK offers none'.format(
+                        raw.get("name"), " that drops it from a cache" if cached else ""))
+                    continue
+                pair = dict(pairs[cached], other=_usable_other(
+                    pairs[cached], _acts_on(features), cached) if "#OTHER" in roles else None)
+                by_key.update((o["key"], o) for o in pair.values() if o is not None)
             schemes = _scheme_tokens(probe, raw.get("format"))
             lacking = next((tok for tok, found in (
                 ("#ITEM", pair and pair["item"]), ("#OTHER", pair and pair["other"]),
@@ -1296,7 +1320,7 @@ class TestFeatureCorpus:
             tokens = {}
             for i in range(need):
                 tokens["#OP{}".format(i + 1)] = ops[i]["key"]
-            if paired:
+            if pair is not None:
                 tokens["#READ"] = pair["read"]["key"]
                 tokens["#WRITE"] = pair["write"]["key"]
                 for tok, role in (("#ITEM", "item"), ("#OTHER", "other")):

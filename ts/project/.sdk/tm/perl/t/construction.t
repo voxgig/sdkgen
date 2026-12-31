@@ -205,10 +205,11 @@ SKIP: {
   my $named = join(' and ', @BOUND) . (1 < @BOUND ? ' options' : ' option');
   refused({}, 'auth_required', 'no credential', "set the $named", $AUTHOFF);
   if (1 < @BOUND) {
-    refused(holding([$BOUND[0]], 'k1'), 'auth_required', 'the first alone', "set the $BOUND[1] option,");
+    my $others = join(' and ', @BOUND[1 .. $#BOUND]) . (2 < @BOUND ? ' options' : ' option');
+    refused(holding([$BOUND[0]], 'k1'), 'auth_required', 'the first alone', "set the $others,");
     my $empty = holding([$BOUND[0]], 'k1');
     ProjectNameTestRunner::place($empty, $BOUND[1], '');
-    refused($empty, 'auth_required', 'an empty second', "set the $BOUND[1] option,");
+    refused($empty, 'auth_required', 'an empty second', "set the $others,");
   }
   refused({ 'feature' => { 'secrets' => { 'active' => 0 } } }, 'auth_required', 'secrets off');
   refused({ 'feature' => { 'station' => { 'active' => 0 } } }, 'auth_required', 'station off');
@@ -765,6 +766,20 @@ SKIP: {
 }
 
 
+# What an unauthorized answer says where the first set lacks these options, and
+# the feature that would place a credential for one of its schemes.
+sub unset {
+  my @names = @_;
+  my $listed = 1 < @names ? join(', ', @names[0 .. $#names - 1]) . " and $names[-1]" : $names[0];
+  my $said = ": the $listed" . (1 < @names ? ' options are' : ' option is') . ' not set';
+  my %lacks = map { ($_ => 1) } @names;
+  for my $scheme (grep { defined $_->{feature} } schemes_of($FIRST)) {
+    next unless grep { $lacks{ id_path($_) } } ProjectNameTestRunner::slot_ids($scheme);
+    return $said . (1 < @names ? ', and' : ' and') . " the $scheme->{feature} feature is not active";
+  }
+  return $said;
+}
+
 # The keyless client's request answered 401, through the steps an operation
 # takes from its point to its response: the error names the options the
 # scheme takes that the client has not set, and only those. With auth
@@ -782,16 +797,12 @@ SKIP: {
 
   my $bare = 'request: 401: Unauthorized';
   my $named = join(' and ', @$needs);
-  my $unset = sub {
-    my @names = @_;
-    return ': the ' . join(' and ', @names) . (1 < @names ? ' options are' : ' option is') . ' not set';
-  };
   if (!@$credential) {
-    is($answer->({}), !@$needs ? $bare : $bare . $unset->(@$needs), 'keyless 401: the error names the options')
+    is($answer->({}), !@$needs ? $bare : $bare . unset(@$needs), 'keyless 401: the error names the options')
       and note('keyless: 401 names ' . (!@$needs ? 'no option' : $named));
     if (1 < @$needs) {
       my @set = @$needs[1 .. $#$needs];
-      is($answer->(holding(\@set, 'k1')), $bare . $unset->($needs->[0]),
+      is($answer->(holding(\@set, 'k1')), $bare . unset($needs->[0]),
         'keyless 401: the error names only the options not set')
         and note('keyless: 401 with ' . join(' and ', @set) . ' set names ' . $needs->[0]);
     }
@@ -1090,9 +1101,31 @@ sub formed {
   return '' eq $prefix ? $value : "$prefix $value";
 }
 
+# Whether both schemes send under one name in one place.
+sub alike {
+  my ($one, $two) = map {
+    my ($where, $name) = place_of($_);
+    "$where:" . ('header' eq $where ? lc $name : $name);
+  } @_;
+  return $one eq $two;
+}
+
+# Where among these schemes of a set those are whose credential goes out: of
+# those alike, the last.
+sub sending {
+  my @schemes = @_;
+  return grep { my $i = $_; !grep { alike($schemes[$i], $schemes[$_]) } $i + 1 .. $#schemes } 0 .. $#schemes;
+}
+
+# The schemes of a set that no other scheme of it is alike to.
+sub unshared {
+  my @schemes = schemes_of($_[0]);
+  return grep { my $own = $_; !grep { $own != $_ && alike($own, $_) } @schemes } @schemes;
+}
+
 # With no feature placing it, each scheme of a set of several sends its own
 # options where the API declares it, whether the set is named or chosen by
-# its values.
+# its values. Of schemes that share a place the last one's credential is there.
 SKIP: {
   my %placing = map { ($_ => 1) } qw(apikey bearer basic);
   my @several = grep { 1 < scheme_count($_) && !grep { !$placing{ $_->{kind} // '' } } schemes_of($_) } @SETS;
@@ -1107,7 +1140,7 @@ SKIP: {
     push @ways, $keys if $set->{name} eq (chose($keys)->{auth}{scheme} // '');
     for my $options (@ways) {
       my (undef, $wire) = directly(quietly($options));
-      for my $i (0 .. $#schemes) {
+      for my $i (sending(@schemes)) {
         my $value = 'basic' eq ($schemes[$i]{kind} // '')
           ? MIME::Base64::encode_base64("$own[$i][0]:$own[$i][1]", '') : $own[$i][0];
         is(carried($wire, $schemes[$i]), formed($schemes[$i], $value), "sets: '$set->{name}' places $schemes[$i]{name}")
@@ -1123,15 +1156,6 @@ SKIP: {
 
 # The schemes of a set that place a credential, where a signer signs.
 sub placers { return grep { 'hmac' ne ($_->{kind} // '') } schemes_of($_[0]) }
-
-# Whether both schemes send under one name in one place.
-sub alike {
-  my ($one, $two) = map {
-    my ($where, $name) = place_of($_);
-    "$where:" . ('header' eq $where ? lc $name : $name);
-  } @_;
-  return $one eq $two;
-}
 
 # A value as the cleaned copies show it.
 sub cleaned {
@@ -1232,13 +1256,13 @@ SKIP: {
 }
 
 
-# In a set of several, what the caller sets stands in for the scheme it names
+# In a set of several, what the caller sets stands in for the one scheme it names
 # and goes out beside the credentials of the others. Under the first set's
 # name it gives way to another set, and goes out where that one sends nothing.
 SKIP: {
   my %placing = map { ($_ => 1) } qw(apikey bearer basic);
   my @raw = grep { !@{ listed($_, 'credential') // [] } && !grep { !$placing{ $_->{kind} // '' } } schemes_of($_) } @SETS;
-  my @several = grep { 1 < scheme_count($_) } @raw;
+  my @several = grep { my $set = $_; 1 < scheme_count($set) && grep { defined } unshared($set) } @raw;
   my @first = placers($FIRST);
   my $named = sub { my ($scheme) = @_; return scalar grep { alike($scheme, $_) } @first };
   my @others = !@first ? () : grep { $_ != $FIRST && !grep { $named->($_) } schemes_of($_) } @raw;
@@ -1252,7 +1276,7 @@ SKIP: {
   };
   my ($beside, $dropped, $kept) = (0, 0, 0);
   for my $set (@several) {
-    for my $scheme (schemes_of($set)) {
+    for my $scheme (unshared($set)) {
       my @rest = grep { $_ != $scheme } schemes_of($set);
       my $keys = { map { %{ ProjectNameTestRunner::credential('SETKEY01', undef, $_) } } @rest };
       for my $way (ways($scheme, 'CALLER01')) {

@@ -4,7 +4,8 @@
 import { KIT } from '@voxgig/apidef'
 
 import { isIfMatch } from './opExample'
-import { carriedItems, opPointAt, opReachable, opReachableAt } from './opShape'
+import { activeArgs, carriedItems, opPointAt, opReachable, opReachableAt, ownPoint, selectablePoints } from './opShape'
+import { pointParts } from './pointPath'
 import { pointSelect } from './sentArg'
 
 
@@ -134,63 +135,125 @@ function guardFlowSteps(model: any, log?: any, dropped?: Set<string>): Unreachab
 }
 
 
-// A file flow's step names its point by action, so it gives all that the point
-// requires, where the definition reader wrote its path parameters alone. If-Match
-// takes `*`, which refuses the first write of a file: that step is left out, and
-// a read is compared only with what the flow wrote. A flow that moves nothing is off.
+// A file flow's step names its point by action, so it gives all that the point requires,
+// where the definition reader wrote path parameters alone: an argument keeps the value a
+// step before gave it, and a write takes a field from the record it made (`flow.asked`).
+// If-Match takes `*`, which refuses the first write of a file: that step is left out, as is
+// a write that finds its record by what no step stored. A flow that moves nothing is off.
 function fillFileSteps(kit: any): void {
   for (const flow of (Object.values(kit?.flow ?? {}) as any[]).filter((flow) => 'file' === flow?.kind)) {
-    const steps = (Object.values(flow.step ?? {}) as any[]).filter((step) => Array.isArray(step?.f))
+    const ent = kit.entity?.[flow.entity]
+    const steps = (Object.values(flow.step ?? {}) as any[]).filter((step) => null != step)
+    const fields = (Object.values(ent?.fields ?? {}) as any[]).map((field) => field?.n)
+      .filter((name) => 'id' !== name)
     const held = new Map<string, any>()
-    for (const step of steps) {
-      const op = 'create' === step.o ? undefined : kit.entity?.[flow.entity]?.op?.[step.o]
-      step.f = step.f.map((file: any) => {
-        const slot = String(file?.field ?? file?.action ?? '')
-        const given = step.m ?? {}
-        const point = opPointAt(op, Object.keys(given), String(file?.action ?? ''))
-        const lacking: string[] = (pointSelect(point)?.exist ?? []).filter((name: string) => null == given[name])
-        const tag = carriedItems([point]).find((it) => isIfMatch(it) && lacking.includes(it.name))?.name
+    const values: Record<string, any> = {}
+    const asked: Record<string, any> = {}
+    let record: string[] = []
+    let made: string[] = []
 
-        if (null != tag && 'put' === file?.dir && 'field' !== file.via && !held.has(slot)) {
+    for (const step of steps.filter((step) => false !== step.a)) {
+      const creates = 'create' === step.o
+      const op = ent?.op?.[step.o]
+      record = creates ? fields : record
+      const own = STORES.includes(step.o) && 'load' !== step.o ? record : []
+
+      const files: any[] = Array.isArray(step.f) ? step.f : []
+      const moved = (0 < files.length ? files : [{}]).map((file: any) => {
+        const slot = String(file.field ?? file.action ?? '')
+        const given = [...Object.keys(step.m ?? {}), ...own]
+        const point = opPointAt(op, given, String(file.action ?? ''))
+        const asks: string[] = pointSelect(point)?.exist ?? []
+        const lacking = asks.filter((name) => !given.includes(name))
+        const value = (name: string) => values[name] ?? ('id' === name ? flow.entity : name) + '01'
+        for (const name of asks.filter((name) => own.includes(name) && null == step.m?.[name])) {
+          asked[name] = value(name)
+        }
+        const tag = creates ? undefined :
+          carriedItems([point]).find((it) => isIfMatch(it) && lacking.includes(it.name))?.name
+
+        if (null != tag && 'put' === file.dir && 'field' !== file.via && !held.has(slot)) {
           step.a = false
           step.untagged = true
         }
         else if (0 < lacking.length) {
-          step.m = { ...given, ...Object.fromEntries(lacking.map((name) => [name, tag === name ? '*' : name + '01'])) }
+          step.m = { ...step.m, ...Object.fromEntries(lacking.map((name) => [name, tag === name ? '*' : value(name)])) }
         }
 
-        if ('put' === file?.dir && false !== step.a) {
+        // A text body runs live only, so the mock looks for no record.
+        const unheld = 'put' !== file.dir || 'slot' === file.via || 'text' === file.content || creates ? [] :
+          requiredQuery(op).filter((name) => null != step.m?.[name] && ![...record, ...made].includes(name))
+        if (0 < unheld.length) {
+          step.a = false
+          step.unheld = unheld
+        }
+
+        if ('put' === file.dir && false !== step.a) {
           held.set(slot, file.seed)
         }
-        if ('get' !== file?.dir || held.get(slot) === file.seed) {
+        // The mock answers a read whose path names no record by the first one it holds.
+        const first = 'get' === file.dir && 'slot' === file.via && null != point &&
+          !pointParts(point).some((part) => /^\{[^{}\/]+\}$/.test(part))
+        if ('get' !== file.dir || (!first && held.get(slot) === file.seed)) {
           return file
         }
         const { size: _size, seed: _seed, ...read } = file
-        return read
+        return first ? { ...read, first } : read
       })
+
+      if (0 < files.length) {
+        step.f = moved
+      }
+      Object.assign(values, step.m)
+      made = creates ? Object.keys(step.m ?? {}) : made
     }
-    if (steps.every((step) => false === step.a)) {
+
+    if (0 < Object.keys(asked).length) {
+      flow.asked = asked
+    }
+    if (steps.every((step) => !Array.isArray(step.f) || false === step.a)) {
       flow.active = false
     }
   }
 }
 
 
-// The writes that `fillFileSteps` left out: no generated test makes them.
-function warnUntaggedWrites(model: any, log: any): string[] {
-  const flows = model?.main?.[KIT]?.flow ?? {}
-  const left = Object.keys(flows).sort().flatMap((name) =>
-    (Object.values(flows[name]?.step ?? {}) as any[]).flatMap((step, i) =>
-      true === step?.untagged ? [name + '#' + i + ' (' + step.o + ')'] : []))
+// The query arguments by which the mock finds the record that an operation's call names.
+function requiredQuery(op: any): string[] {
+  return (activeArgs(ownPoint(selectablePoints(op))?.g).query ?? [])
+    .filter((arg: any) => true === arg.r && 'id' !== arg.n).map((arg: any) => arg.n)
+}
 
-  if (0 < left.length) {
-    log?.warn?.({
-      point: 'flow-step-untagged', steps: left,
-      note: 'flow step(s) ' + left.join(', ') + ' switched off: the endpoint requires If-Match, ' +
-        'and no step before stores the file whose entity tag it would give. No generated test writes that file.',
-    })
-  }
-  return left
+
+// Why `fillFileSteps` left a write out, by the mark it gave the step.
+const LEFT_OUT: Record<string, (step: any) => string> = {
+  untagged: () => 'its endpoint requires If-Match, and no step before stores the file whose entity tag it would give',
+  unheld: (step) => 'its endpoint finds the record by ' + step.unheld.join(' and ') + ', which no step before stores',
+}
+
+
+// The writes a file flow's test leaves out, as it prints them.
+function leftWrites(flow: any): string[] {
+  return (Object.values(flow?.step ?? {}) as any[]).flatMap((step) =>
+    Object.keys(LEFT_OUT).filter((mark) => null != step?.[mark])
+      .map((mark) => step.o + ' left out: ' + LEFT_OUT[mark](step)))
+}
+
+
+function warnLeftWrites(model: any, log: any): string[] {
+  const flows = model?.main?.[KIT]?.flow ?? {}
+  return Object.keys(LEFT_OUT).flatMap((mark) => {
+    const left = Object.keys(flows).sort().flatMap((name) => (Object.values(flows[name]?.step ?? {}) as any[])
+      .flatMap((step, i) => null == step?.[mark] ? [] : [[name + '#' + i + ' (' + step.o + ')', LEFT_OUT[mark](step)]]))
+    if (0 < left.length) {
+      log?.warn?.({
+        point: 'flow-step-' + mark, steps: left.map(([at]) => at),
+        note: 'flow step(s) switched off, so no generated test writes that file: ' +
+          left.map((it) => it.join(': ')).join('; ') + '.',
+      })
+    }
+    return left.map(([at]) => at)
+  })
 }
 
 
@@ -201,5 +264,6 @@ export type {
 export {
   fillFileSteps,
   guardFlowSteps,
-  warnUntaggedWrites,
+  leftWrites,
+  warnLeftWrites,
 }

@@ -356,12 +356,19 @@ generator computes from the same rule, and the test prints
 that moves text runs live only and is counted in `M`. Pinned by the file
 flow lane of `ts/test/generatedcompile.test.ts`.
 
+Each step of the flow, the closing `remove` included, gives every argument that
+its endpoint requires, a header or a query parameter as well as a path parameter,
+with the value an earlier step gave it. Where an argument of a write is also a
+field of the entity, the record the flow created gives it.
+
 A step gives an endpoint that requires `If-Match` the value `*`, which names
 whatever file is there. Where the flow has stored no file before a write, a
 server refuses that value, so every target's test leaves the write out, and the
-read after it checks only that content arrives. A flow that is left with nothing
-to move is switched off, and no test is generated for it. Generation warns of
-each write it leaves out, as `flow-step-untagged`.
+read after it checks only that content arrives. A write is left out as well where
+its endpoint finds the record by a query parameter that the record does not hold.
+The test prints each write it leaves out, with the reason. A flow that is left
+with nothing to move is switched off, and no test is generated for it. Generation
+warns of each write it leaves out, as `flow-step-untagged` or `flow-step-unheld`.
 
 ## `.aontu` / aontu syntax primer
 

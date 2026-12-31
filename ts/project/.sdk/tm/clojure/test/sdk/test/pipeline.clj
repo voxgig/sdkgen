@@ -345,7 +345,7 @@
      ["inside its gzip data" "Content-Encoding: gzip" (half gzip) false]
      ["inside its deflate data" "Content-Encoding: deflate" (half deflate) false]]))
 
-(defn- text-checks [chk]
+(defn- ending-checks [chk]
   (chk "an-answer-that-breaks-off-is-an-error"
        (fn [] (let [title (apply str (repeat 100 "one "))
                     lines (apply str (repeat 40 "data: one\n\n"))
@@ -1817,7 +1817,7 @@
                     (t/is-eq (vs/getprop (core/oget (core/oget ctx :result) :body) "id") "e1"
                              "the record of the error"))))
       (event-checks chk)
-      (text-checks chk)
+      (ending-checks chk)
       (path-checks chk)
       (passed-checks chk)
       (text-checks chk)

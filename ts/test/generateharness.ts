@@ -2348,6 +2348,119 @@ main: kit: flow: BasicBoxFlow: {
 })()
 
 
+// Shapes that real definitions declare, one to an entity: a record that is made and then read
+// as a page, a text body beside a read, creates that the rest of a call chooses between, a file
+// read at a route of no record, a path parameter with the name of a secret, a load at the API's
+// root, and an upload whose calls each need a header or a query argument, one of them a field
+// of the record, and whose second file has a slash in its name.
+const DECLARED_SHAPES = (() => {
+  type More = { action?: string, asks?: string[], header?: string, query?: string, sides?: string }
+  const arg = (kind: string, name: string) =>
+    `{ k: "${kind}", n: "${name}", or: "${name}", r: true, t: "\`$STRING\`" }`
+  const point = (at: string, more: More = {}) => {
+    const [method, path] = at.split(' ')
+    const params = [...path.matchAll(/\{(\w+)\}/g)].map((m) => m[1])
+    const header = null == more.header ? [] : [more.header]
+    const query = null == more.query ? [] : [more.query]
+    return `{
+      g: { params: [ ${params.map((n) => arg('param', n)).join(' ')} ]
+        header: [ ${header.map((n) => arg('header', n)).join(' ')} ]
+        query: [ ${query.map((n) => arg('query', n)).join(' ')} ] }
+      m: "${method}", o: "${path}"
+      s: [ ${path.split('/').filter((part) => '' !== part).map((part) => part.startsWith('{') ?
+      `{ var: "${part.slice(1, -1)}" }` : `{ lit: "${part}" }`).join(' ')} ]
+      q: { ${null == more.action ? '' : `"$action": "${more.action}", `}exist: ${
+      JSON.stringify([...params, ...header, ...query, ...(more.asks ?? [])].sort())} }
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+      ${more.sides ?? 'rs: { kind: "json", media: "application/json" }'}
+    }`
+  }
+  const cap = (name: string) => name.split('_').map((w) => w[0].toUpperCase() + w.slice(1)).join('')
+  const entity = (name: string, fields: Record<string, string>, op: Record<string, string[]>, file = '') => `
+main: kit: entity: ${name}: {
+  alias: field: {}
+  name: "${name}"
+  id: { field: "id", name: "id" }
+  fields: {
+${Object.entries({ id: 'STRING', title: 'STRING', ...fields }).map(([n, type]) =>
+    `    "${n}": { h: "${cap(n)}", n: "${n}", r: ${'id' === n}, t: "\`$${type}\`" }`).join('\n')}
+  }
+  op: {
+${Object.entries(op).map(([opname, points]) =>
+    `    ${opname}: { name: "${opname}", points: [ ${points.join(' ')} ] }`).join('\n')}
+  }
+}
+
+main: kit: flow: Basic${cap(name)}Flow: { entity: "${name}", kind: "basic", name: "Basic${cap(name)}Flow", step: [] }
+${'' === file ? '' : `
+main: kit: flow: File${cap(name)}Flow: { entity: "${name}", kind: "file", name: "File${cap(name)}Flow", step: [${file}] }
+`}`
+
+  const text = 'rb: { kind: "raw", media: "text/plain", binary: true }'
+  const bytes = (media: string) => `rs: { kind: "raw", media: "${media}", binary: true }`
+  const key = { header: 'apikey' }
+  const scan = '{ name: "scan", binary: true, media: "image/png" }'
+  const form = (...fields: string[]) =>
+    `rb: { kind: "multipart", media: "multipart/form-data", fields: [ { name: "title" } ${fields.join(' ')} ] }`
+  return entity('about_page', {}, {
+    create: [
+      point('POST /about_page/import', { action: 'import', sides: form('{ name: "page", binary: true }') }),
+      point('POST /about_page'),
+    ],
+    load: [point('GET /about_page/{id}', { sides: 'rs: { kind: "raw", media: "text/html" }' })],
+  }, `
+  { o: "create", i: { ref: "about_page_ref01" } }
+  { o: "load", i: { ref: "about_page_ref01", suffix: "_tf0" }, m: { id: "about_page01" }
+    f: [ { via: "body", action: "", dir: "get", content: "text" } ] }
+`) + entity('access_note', {}, {
+    create: [point('POST /access_note')],
+    list: [point('GET /access_note')],
+    load: [point('GET /access_note/{id}', { sides: text })],
+    remove: [point('DELETE /access_note/{id}', { sides: text })],
+  }) + entity('batch', { rows: 'ARRAY', template_id: 'STRING' }, {
+    create: [point('POST /template/{template_id}/batch', { asks: ['rows'] }), point('POST /batch')],
+  }) + entity('bridge', {}, {
+    create: [point('POST /bridge')],
+    load: [point('GET /bridge/download', { sides: bytes('application/zip') })],
+  }, `
+  { o: "create", i: { ref: "bridge_ref01" } }
+  { o: "create", i: { ref: "bridge_ref01", suffix: "_tf0" } }
+  { o: "load", i: { ref: "bridge_ref01", suffix: "_tf1" }
+    f: [ { via: "slot", action: "", dir: "get", content: "bytes" } ] }
+`) + entity('flag', { project_key: 'STRING' }, {
+    create: [point('POST /project/{project_key}/flag')],
+    load: [point('GET /project/{project_key}/flag/{id}')],
+  }) + entity('health', {}, {
+    load: [point('GET /')],
+  }) + entity('member', { project_id: 'STRING', user_id: 'STRING' }, {
+    create: [point('POST /project/{project_id}/member', { asks: ['user_id'] }), point('POST /user/{user_id}/member')],
+  }) + entity('receipt', { folder: 'STRING' }, {
+    create: [
+      point('POST /receipt', {
+        ...key, query: 'part', sides: form(scan, '{ name: "Page/Plan file", binary: true }'),
+      }),
+      point('POST /receipt/check', { ...key, query: 'folder', action: 'check', sides: form(scan) }),
+    ],
+    load: [
+      point('GET /receipt/{id}/scan', { ...key, action: 'scan', sides: bytes('image/png') }),
+      point('GET /receipt/{id}', key),
+    ],
+    update: [point('PUT /receipt', { ...key, query: 'part', sides: form(scan) })],
+    remove: [point('DELETE /receipt/{id}', key)],
+  }, `
+  { o: "create", i: { ref: "receipt_ref01" }
+    f: [ { via: "field", action: "", field: "scan", dir: "put", content: "bytes", size: 512, seed: 1 } ] }
+  { o: "load", i: { ref: "receipt_ref01", suffix: "_tf0" }, m: { id: "receipt01" }
+    f: [ { via: "slot", action: "scan", dir: "get", content: "bytes", size: 512, seed: 1 } ] }
+  { o: "update", i: { ref: "receipt_ref01", suffix: "_tf1" }
+    f: [ { via: "field", action: "", field: "scan", dir: "put", content: "bytes", size: 512, seed: 2 } ] }
+  { o: "create", i: { ref: "receipt_ref01", suffix: "_tf2" }
+    f: [ { via: "field", action: "check", field: "scan", dir: "put", content: "bytes", size: 512, seed: 3 } ] }
+  { o: "remove", i: { ref: "receipt_ref01", suffix: "_rm0" }, m: { id: "receipt01" } }
+`)
+})()
+
+
 // The fixture's own entities made inactive, but those kept, beside the given source.
 function entityOnly(source: string, ...kept: string[]): string {
   return source + [...API_MODEL.matchAll(/^main: kit: entity: (\w+): \{$/gm)].map((m) => m[1])
@@ -3761,6 +3874,7 @@ export {
   GRAPHQL_ENTITY,
   GRAPHQL_RECORD,
   KEYED_RECORD,
+  DECLARED_SHAPES,
   entityOnly,
   entityTestData,
   FOLD_ENTITY,

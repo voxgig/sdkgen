@@ -162,7 +162,8 @@ public final class MakeUrl {
       pairs.add(escText(key) + "=" + escText(val));
       return pairs;
     }
-    Object arg = Param.queryArg(ctx.point, key);
+    // A name that a followed link repeats goes out as the link has it.
+    Object arg = ctx.spec.followed ? null : Param.queryArg(ctx.point, key);
     Object style = Struct.getprop(arg, "style");
     String styleName = style instanceof String ? (String) style : "form";
     Object flag = Struct.getprop(arg, "explode");

@@ -1085,10 +1085,10 @@ function runner.keyed(opts, kinds)
   return out
 end
 
--- Why a test of where the credential goes skips: no scheme places one where
--- the client signs, or each that does encodes the key a raw case sends as given.
-runner.UNKEYED = "a client of these options signs, and this SDK declares no scheme " ..
-  "placing a credential where its primary does"
+-- Why a test of where the credential goes skips: no scheme places one alone where
+-- the client signs or sends several, or each encodes the key a raw case sends as given.
+runner.UNKEYED = "a client of these options signs or sends several credentials, and this SDK declares no scheme " ..
+  "placing one alone where its primary does"
 
 runner.UNRAW = "this SDK declares no scheme sending a key as given where its primary " ..
   "places one"
@@ -1162,26 +1162,33 @@ function runner.needed_args(point)
   return out
 end
 
--- The calls of a client that can reach the API, each to be run with what its
--- endpoint needs. An operation the config declares and no accessor answers is
--- an error. The accessors are methods of the class, the client's metatable:
--- its __index is a function that hides the options.
-function runner.calls(client)
-  local found = {}
+-- The client's accessor of each entity, by the entity's name. They are methods
+-- of the class, the client's metatable: its __index is a function that hides
+-- the options.
+function runner.accessors(client)
+  local out = {}
   for name, method in pairs(getmetatable(client)) do
     if type(name) == "string" and name:match("^[A-Z]") and type(method) == "function" then
       local ok, ent = pcall(method, client)
-      if ok and type(ent) == "table" and ent.get_name ~= nil then found[ent:get_name()] = method end
+      if ok and type(ent) == "table" and ent.get_name ~= nil then out[ent:get_name()] = name end
     end
   end
+  return out
+end
+
+-- The calls of a client that can reach the API, each to be run with what its
+-- endpoint needs. An operation the config declares and no accessor answers is
+-- an error.
+function runner.calls(client)
+  local found = runner.accessors(client)
   local out = {}
   for _, one in ipairs(runner.askable()) do
     local accessor = found[one.entity]
-    if accessor == nil or type(accessor(client)[one.op]) ~= "function" then
+    if accessor == nil or type(client[accessor](client)[one.op]) ~= "function" then
       error("no accessor of this client answers " .. one.entity .. "." .. one.op, 0)
     end
     out[#out + 1] = function()
-      local ent = accessor(client)
+      local ent = client[accessor](client)
       return ent[one.op](ent, runner.needed_args(one.point))
     end
   end
