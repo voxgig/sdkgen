@@ -7,7 +7,7 @@ type CodecTier = typeof CODEC_TIERS[number];
 declare function codecTier(target: any): CodecTier;
 declare function atTier(target: any, tier: CodecTier): boolean;
 declare function codecsUsed(model: any, opts?: SlotOptions): Record<CodecName, boolean>;
-declare function codecSuite(model: any): boolean;
+declare function codecSuite(model: any, opts?: SlotOptions): boolean;
 declare function codecExcludes(model: any, opts?: SlotOptions): RegExp[];
 export type { CodecName, CodecTier, };
 export { CODECS, CODEC_DIR, CODEC_TIERS, atTier, codecExcludes, codecSuite, codecTier, codecsUsed, };

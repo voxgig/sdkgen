@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.SESSION_DIALECT = exports.OP_SUFFIX = exports.CANON_OP_ORDER = void 0;
+exports.SESSION_OPS = exports.SESSION_DIALECT = exports.PARTS_PLUGIN = exports.MODEL_META = exports.OP_SUFFIX = exports.CANON_OP_ORDER = void 0;
 exports.answersBytes = answersBytes;
 exports.bodyFieldNames = bodyFieldNames;
 exports.bodyIfGiven = bodyIfGiven;
@@ -35,6 +35,8 @@ exports.entityActions = entityActions;
 exports.entitySlots = entitySlots;
 exports.linkFact = linkFact;
 exports.linkedSlotOptions = linkedSlotOptions;
+exports.isParts = isParts;
+exports.warnSessionsOff = warnSessionsOff;
 exports.shipsPlugin = shipsPlugin;
 exports.slotCall = slotCall;
 exports.slotLinks = slotLinks;
@@ -216,8 +218,10 @@ function slotCall(entity, slot, way) {
         { op: slot.link?.[way]?.op, points: slotLinkPoints(entity, slot, way) };
 }
 function slotBound(entity, slot, ways) {
-    const bounds = ways.flatMap((way) => slotPoints(entity, slot, way)).map((pt) => pt?.bn?.max)
-        .filter((max) => Number.isSafeInteger(max) && 0 <= max);
+    return leastBound(ways.flatMap((way) => slotPoints(entity, slot, way)));
+}
+function leastBound(points) {
+    const bounds = points.map((pt) => pt?.bn?.max).filter((max) => Number.isSafeInteger(max) && 0 <= max);
     return 0 === bounds.length ? undefined : Math.min(...bounds);
 }
 // The media types a slot's points declare, or its links, and the smallest size
@@ -270,9 +274,9 @@ function modelCodecs(model, opts = {}) {
 }
 // A raw request body needs no codec source: the transport sends it as given.
 // A session's raw bodies are its driver's, so they keep no codec suite.
-function modelRawBody(model) {
+function modelRawBody(model, opts = {}) {
     return activeEntities(model).some((entity) => {
-        const session = null != entitySession(entity);
+        const session = null != entitySession(entity, opts);
         return activePoints(entity)
             .some((pt) => ('raw' === pt?.rb?.kind && !session) || 'raw' === pt?.rs?.kind);
     });
@@ -499,31 +503,179 @@ const SESSION_DIALECT = new Map([
     ['google', { plugin: 'session-google', name: 'Google' }],
 ]);
 exports.SESSION_DIALECT = SESSION_DIALECT;
+// The dialect of an entity whose session names an operation that takes a part, and no append.
+const PARTS = 'parts';
+const PARTS_PLUGIN = 'session-parts';
+exports.PARTS_PLUGIN = PARTS_PLUGIN;
 // Whether a target's SDK ships a plugin, which names its source there by target.
 function shipsPlugin(plugin, target) {
     const def = plugin?.def ?? {};
     return 0 === Object.keys(def).length || null != def[target?.origname || target?.name];
 }
-// For a target whose handles move bytes by a link: a session counts where its plugin has a source.
+// What a target's entities and handles do with a file: a session counts where its plugin has a source.
 function linkedSlotOptions(model, target) {
     const plugins = (0, apidef_1.getModelPath)(model, `main.${apidef_1.KIT}.feature.binary.plugin`, { required: false, only_active: false }) || {};
+    const ships = (plugin) => null != plugins[plugin] && shipsPlugin(plugins[plugin], target);
     return {
         links: SLOT_WAYS,
-        sessions: [...SESSION_DIALECT].filter(([, { plugin }]) => null != plugins[plugin] && shipsPlugin(plugins[plugin], target)).map(([dialect]) => dialect),
+        sessions: [...SESSION_DIALECT].filter(([, { plugin }]) => ships(plugin)).map(([dialect]) => dialect),
+        ...(ships(PARTS_PLUGIN) ? { parts: entityCollection(model) } : {}),
     };
 }
-// The upload session an entity is, by its model fact; undefined when it is
-// switched off, in a dialect no plugin speaks, or lacks its append.
-function entitySession(entity) {
+function entitySession(entity, opts = {}) {
     const session = entity?.session;
     const ops = entity?.op || {};
-    if (null == session || false === session.active ||
-        true !== SESSION_DIALECT.get(session.dialect)?.entity || null == ops[session.append]) {
+    if (null == session || false === session.active) {
+        return undefined;
+    }
+    if (PARTS === session.dialect) {
+        return null == opts.parts ? undefined : resolveParts(entity, opts.parts).session;
+    }
+    if (true !== SESSION_DIALECT.get(session.dialect)?.entity || null == ops[session.append]) {
         return undefined;
     }
     const offset = 'string' === typeof session.offset && null != ops[session.offset] ?
         session.offset : 'load';
     return { dialect: session.dialect, append: session.append, offset };
+}
+// The operations that a session in parts names.
+const SESSION_OPS = ['part', 'complete', 'abort', 'held'];
+exports.SESSION_OPS = SESSION_OPS;
+function isParts(session) {
+    return PARTS === session.dialect;
+}
+// The session with each operation resolved, else what keeps the entity from being one: an
+// operation that the model lacks or has switched off, or one that takes no bytes.
+function resolveParts(entity, entities) {
+    const { session } = entity;
+    const off = [];
+    const ops = {};
+    let limit;
+    for (const name of SESSION_OPS.filter((one) => 'part' === one || null != session[one])) {
+        const named = session[name] ?? {};
+        const owner = sessionOwner(entity, entities, named);
+        const points = sessionPoints(owner, named);
+        const bytes = partBytes(points);
+        if (0 === points.length || ('part' === name && null == bytes)) {
+            off.push((named.entity ?? entity.name) + '.' + (named.op ?? name) +
+                (null == named.action ? '' : ':' + named.action));
+            continue;
+        }
+        ops[name] = sessionOp(entity, owner, named, points);
+        if ('part' === name) {
+            Object.assign(ops.part, null == named.first ? {} : { first: named.first }, { bytes });
+            limit = leastBound(points);
+        }
+        if ('complete' === name && null != named.list) {
+            ops.complete.list = named.list;
+            Object.assign(ops.complete, null == named.item ? {} :
+                { item: 'string' === typeof named.item ? named.item : ownEntries(named.item) });
+        }
+    }
+    if (0 < off.length) {
+        return { off };
+    }
+    const size = ownEntries(session.size);
+    if (null != limit) {
+        size.max = Math.min(limit, size.max ?? limit);
+    }
+    return {
+        off,
+        session: {
+            dialect: PARTS, ...ops,
+            ...(0 === Object.keys(size).length ? {} : { size }),
+            ...(null == session.slot ? {} : { slot: ownEntries(session.slot) }),
+            ...(0 === sessionPoints(entity, { op: 'load' }).length ? {} : { loads: true }),
+        },
+    };
+}
+function sessionOwner(entity, entities, { entity: name }) {
+    return null == name || entity.name === name ? entity :
+        Object.values(entities ?? {}).find((one) => name === one?.name);
+}
+// Its own key never goes to another entity, where the name means that one's.
+function sessionOp(entity, owner, { op, action, fields: values }, points) {
+    const fields = ownEntries(values);
+    const own = owner === entity ? [] : [entity.id?.name ?? 'id'];
+    const args = [...new Set(points.flatMap(pointArgs).map((arg) => arg.n))]
+        .filter((name) => null != name && null == fields[name] && !own.includes(name));
+    const text = Object.keys(fields).filter((name) => COUNTED.test(fields[name]) &&
+        'STRING' === (0, canonType_1.canonScalarKey)(inputType(owner, op, points, name)));
+    return {
+        ...(owner === entity ? {} : { entity: owner.name, accessor: owner.Name }),
+        op,
+        ...(null == action ? {} : { action }),
+        ...(0 === args.length ? {} : { args }),
+        ...(0 === Object.keys(fields).length ? {} : { fields }),
+        ...(0 === text.length ? {} : { text }),
+    };
+}
+// The values in braces that are sent as a number where nothing stands around them.
+const COUNTED = /^\{(?:number|offset|size)\}$/;
+// What a model's node carries beside its own entries.
+const MODEL_META = ['index$', 'key$', 'val$'];
+exports.MODEL_META = MODEL_META;
+function ownEntries(map) {
+    return Object.fromEntries(Object.entries(map ?? {}).filter(([key]) => !MODEL_META.includes(key)));
+}
+// An endpoint's arguments but for the client's own credential.
+function pointArgs(pt) {
+    return Object.values(activeArgs(pt?.g)).flat().filter((arg) => !(0, sentArg_1.isCredentialArg)(arg));
+}
+// The active endpoints of an operation that a session names, of its action alone; where some
+// take all that the session gives, only those, since an operation can have another beside them.
+function sessionPoints(owner, { op, action, fields, list }) {
+    const has = owner?.op?.[op];
+    if (null == has || false === owner.active || false === has.active) {
+        return [];
+    }
+    const points = (0, jostraca_1.each)(has.points || []).filter((pt) => false !== pt?.a && (action ?? '') === pointAction(pt));
+    const given = [...Object.keys(ownEntries(fields)), ...(null == list ? [] : [list])];
+    const own = owner.fields ? (0, jostraca_1.each)(owner.fields) : [];
+    const taking = points.filter((pt) => {
+        const takes = [...pointArgs(pt).map((arg) => arg.n), ...bodyFieldNames(pt, own)];
+        return given.every((name) => takes.includes(name));
+    });
+    return 0 < taking.length ? taking : points;
+}
+function partBytes(points) {
+    const takes = points.map((pt) => {
+        const files = (pt.rb?.fields || []).filter((field) => true === field.binary);
+        const link = slotLinks(pt).find(({ dir }) => 'write' === dir);
+        return 'raw' === pt.rb?.kind && true === pt.rb.binary ? { kind: 'raw' } :
+            'multipart' === pt.rb?.kind && 1 === files.length ? { kind: 'form', field: files[0].name } :
+                null == link ? undefined : { kind: 'link', slot: link.slot };
+    });
+    return takes.find((one) => null != one);
+}
+// The type the model gives an operation's argument, or else the field of its body.
+function inputType(ent, opname, points, name) {
+    const arg = points.flatMap(pointArgs).find((one) => name === one.n);
+    const field = (0, jostraca_1.each)(ent.fields || {}).find((one) => name === one?.n);
+    return arg?.t ?? field?.op?.[opname]?.type ?? field?.t;
+}
+// The sessions in parts that an active target could send, but for what the model has switched off.
+function sessionsOff(model) {
+    const targets = Object.values((0, apidef_1.getModelPath)(model, `main.${apidef_1.KIT}.target`, { required: false }) || {});
+    const parts = targets.map((target) => linkedSlotOptions(model, target).parts).find((one) => null != one);
+    return null == parts ? [] : activeEntities(model)
+        .filter(({ session }) => PARTS === session?.dialect && false !== session.active)
+        .map((entity) => ({ entity: entity.name, off: resolveParts(entity, parts).off }))
+        .filter(({ off }) => 0 < off.length);
+}
+function warnSessionsOff(model, log) {
+    const found = sessionsOff(model);
+    if (0 < found.length && log?.warn) {
+        log.warn({
+            point: 'entity-session-off', sessions: found,
+            note: 'upload session(s) in parts that the SDK does not send, because the model has switched off an ' +
+                'operation that the session names, or its entity, or has none that takes the bytes: ' +
+                found.map(({ entity, off }) => `${entity} (${off.join(', ')})`).join('; ') +
+                '. The entity has its own operations alone. Switch the operation on again, or name another in ' +
+                'the guide (.sdk/model/guide/guide.aontu) under entity: <name>: session',
+        });
+    }
+    return found;
 }
 // A point's arguments by kind, less those the model switches off (`a: false`).
 function activeArgs(g) {
@@ -1046,12 +1198,22 @@ function entityIdField(ent) {
 }
 // The endpoints a slot's handle or an upload session's send calls.
 function handlePoints(ent, opts = {}) {
-    const session = entitySession(ent);
+    const session = entitySession(ent, opts);
     return [
         ...entitySlots(ent, opts).flatMap((slot) => SLOT_WAYS.flatMap((way) => [...slotPoints(ent, slot, way), ...slotLinkPoints(ent, slot, way)])),
-        ...(null == session ? [] : [session.offset, session.append]
-            .flatMap((opname) => selectablePoints(ent.op[opname])).filter((pt) => false !== pt?.a)),
+        ...(null == session ? [] : isParts(session) ? partsPoints(ent, session, opts.parts) :
+            [session.offset, session.append]
+                .flatMap((opname) => selectablePoints(ent.op[opname])).filter((pt) => false !== pt?.a)),
     ];
+}
+// The endpoints that send() calls for an upload in parts, each with the arguments it leaves to
+// the caller.
+function partsPoints(ent, session, entities) {
+    return [session.part, session.complete, session.held].flatMap((one) => null == one ? [] :
+        sessionPoints(sessionOwner(ent, entities, one), one).map((pt) => ({
+            ...pt, g: Object.fromEntries(Object.entries(activeArgs(pt.g))
+                .map(([kind, args]) => [kind, args.filter((arg) => one.args?.includes(arg.n))])),
+        })));
 }
 // What an entity's match holds: each field of its record, then each path
 // parameter of a point of its operations, then what else a handle's endpoint
@@ -1079,7 +1241,7 @@ function entityMatchItems(ent, opts = {}) {
         .forEach((pt) => (activeArgs(pt?.g).params || [])
         .forEach((p) => add(p?.n, p?.t))));
     handlePoints(ent, opts).map((pt) => activeArgs(pt?.g)).forEach((g) => [
-        ...(g.query || []),
+        ...(g.params || []), ...(g.query || []),
         ...CARRIED.flatMap((kind) => g[kind] || []).filter((p) => !(0, sentArg_1.isCredentialArg)(p)),
     ].forEach((p) => add(p?.n, p?.t)));
     return out;

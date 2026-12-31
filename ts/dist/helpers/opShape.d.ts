@@ -40,6 +40,7 @@ type BinarySlot = {
 type SlotOptions = {
     links?: readonly SlotWay[];
     sessions?: readonly string[];
+    parts?: any;
 };
 declare function slotLinks(pt: any, sessions?: readonly string[]): {
     url: string;
@@ -65,7 +66,7 @@ declare function modelCodecs(model: any, opts?: SlotOptions): {
     raw: boolean;
     slots: boolean;
 };
-declare function modelRawBody(model: any): boolean;
+declare function modelRawBody(model: any, opts?: SlotOptions): boolean;
 declare function cleanSkips(model: any): {
     body: string;
     raw: string[];
@@ -106,13 +107,70 @@ declare const SESSION_DIALECT: ReadonlyMap<string, {
     name: string;
     entity?: boolean;
 }>;
+declare const PARTS_PLUGIN = "session-parts";
 declare function shipsPlugin(plugin: any, target: any): boolean;
 declare function linkedSlotOptions(model: any, target: any): SlotOptions;
-declare function entitySession(entity: any): {
+type AppendSession = {
     dialect: string;
     append: string;
     offset: string;
-} | undefined;
+};
+type EntitySession = AppendSession | PartsSession;
+declare function entitySession(entity: any): AppendSession | undefined;
+declare function entitySession(entity: any, opts: SlotOptions): EntitySession | undefined;
+declare const SESSION_OPS: readonly ['part', 'complete', 'abort', 'held'];
+type SessionOp = {
+    entity?: string;
+    accessor?: string;
+    op: string;
+    action?: string;
+    args?: string[];
+    fields?: Record<string, string>;
+    text?: string[];
+};
+type PartBytes = {
+    kind: 'raw';
+} | {
+    kind: 'form';
+    field: string;
+} | {
+    kind: 'link';
+    slot: string;
+};
+type PartSize = {
+    part?: number | string;
+    total?: string;
+    min?: number;
+    max?: number;
+    multiple?: number;
+    count?: number;
+};
+type PartsSession = {
+    dialect: 'parts';
+    part: SessionOp & {
+        first?: number;
+        bytes: PartBytes;
+    };
+    complete?: SessionOp & {
+        list?: string;
+        item?: any;
+    };
+    abort?: SessionOp;
+    held?: SessionOp;
+    size?: PartSize;
+    slot?: {
+        entity: string;
+        action: string;
+    };
+    loads?: boolean;
+};
+declare function isParts(session: EntitySession): session is PartsSession;
+declare const MODEL_META: string[];
+type SessionOff = {
+    entity: string;
+    off: string[];
+};
+declare function warnSessionsOff(model: any, log: any): SessionOff[];
 declare function activeArgs(g: any): Record<string, any[]>;
 declare function pointRequires(pt: any): string[];
 declare function carriedItems(points: any[]): OpShapeItem[];
@@ -198,5 +256,5 @@ declare function pickExampleEntity(entity: any): {
 };
 declare function entityDataIdField(ent: any): string | null;
 declare function entityRecordIdField(ent: any): string;
-export { CANON_OP_ORDER, OP_SUFFIX, answersBytes, bodyFieldNames, bodyIfGiven, matchBodyFields, withMore, carriedItems, carriedUses, actionUses, deriveEntityNames, entityCollection, opTypeName, opParams, opTypeParams, selectablePoints, pointRequires, activeArgs, entitySession, opReachable, filePointAt, opReachableAt, opReadsRecord, routeParams, routeCall, routeDirectPath, opNeedsHandle, opNeedsAction, namedActions, ownPoint, ownRoute, opActions, entityActions, entitySlots, linkFact, linkedSlotOptions, SESSION_DIALECT, shipsPlugin, slotCall, slotLinks, slotPoints, handlePoints, slotMedia, modelCodecs, modelRawBody, cleanSkips, entityPath, directRoute, opRequestShape, opTakes, opTypeShape, pointRequestShape, exampleReach, exampleRequired, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, generatedOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityClassNames, entityMatchItems, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, };
-export type { ActionUse, BinarySlot, DirectRoute, OpShapeItem, SlotOptions, SlotWay, UngeneratedOp, };
+export { CANON_OP_ORDER, OP_SUFFIX, answersBytes, bodyFieldNames, bodyIfGiven, matchBodyFields, withMore, carriedItems, carriedUses, actionUses, deriveEntityNames, entityCollection, opTypeName, opParams, opTypeParams, selectablePoints, pointRequires, activeArgs, entitySession, opReachable, filePointAt, opReachableAt, opReadsRecord, routeParams, routeCall, routeDirectPath, opNeedsHandle, opNeedsAction, namedActions, ownPoint, ownRoute, opActions, entityActions, entitySlots, linkFact, linkedSlotOptions, MODEL_META, PARTS_PLUGIN, SESSION_DIALECT, SESSION_OPS, isParts, warnSessionsOff, shipsPlugin, slotCall, slotLinks, slotPoints, handlePoints, slotMedia, modelCodecs, modelRawBody, cleanSkips, entityPath, directRoute, opRequestShape, opTakes, opTypeShape, pointRequestShape, exampleReach, exampleRequired, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, generatedOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityClassNames, entityMatchItems, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, };
+export type { ActionUse, BinarySlot, DirectRoute, EntitySession, OpShapeItem, PartsSession, SlotOptions, SlotWay, UngeneratedOp, };

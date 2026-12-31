@@ -32,15 +32,15 @@ function codecsUsed(model, opts = {}) {
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // Whether the SDK ships the codec suite: a codec it uses, or a raw body,
 // sent or answered.
-function codecSuite(model) {
+function codecSuite(model, opts = {}) {
     const used = codecsUsed(model);
-    return CODECS.some((name) => used[name]) || (0, opShape_1.modelRawBody)(model);
+    return CODECS.some((name) => used[name]) || (0, opShape_1.modelRawBody)(model, opts);
 }
 // The codec sources a model does not use, and the suite where codecSuite says no.
 function codecExcludes(model, opts = {}) {
     const used = codecsUsed(model, opts);
     const out = CODECS.filter((name) => !used[name]).map((name) => new RegExp('(^|/)' + CODEC_DIR + '/' + esc(name) + '([_-]?codec)?(\\.[^/.]+)+$', 'i'));
-    if (!codecSuite(model)) {
+    if (!codecSuite(model, opts)) {
         out.push(/(^|\/)(test_?codec|codec[._-]?test)(\.[^/.]+)+$/i);
     }
     return out;
