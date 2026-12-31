@@ -48,6 +48,10 @@ const FILE = Buffer.concat(Array.from({ length: 90 }, (_v, i) =>
   createHash('sha256').update('block ' + i).digest())).subarray(0, SIZE)
 
 const HASHES = ['md5', 'sha1', 'sha256', 'sha512']
+// Whether the API's own signature holds a hash of the body. A form is sent as a
+// stream, which such a signer refuses.
+const SIGNER: any = CONFIG.schemes?.[0]?.hmac ?? {}
+const SIGNS = [SIGNER.sign, SIGNER.value].some((part) => String(part).includes('bodyhash'))
 const VALUES = ['number', 'offset', 'size', 'range', ...HASHES, ...HASHES.map((name) => name + ':hex')]
 
 // What the operation that completes an upload answers, where it is another entity's.
@@ -95,6 +99,7 @@ const completes = () => null != facts().complete
 const lists = () => null != facts().complete?.list
 const holds = () => null != facts().held
 const linked = () => 'link' === facts().part.bytes.kind
+const formed = () => 'form' === facts().part.bytes.kind
 const stated = () => [facts().part.fields, facts().complete?.item, facts().complete?.fields].flatMap(textsOf)
 const hashed = () => stated().some((text) => HASHES.some((name) => text.includes('{' + name)))
 const ranged = () => stated().some((text) => text.includes('{range}'))
@@ -375,6 +380,8 @@ const opened = async (sdk: any): Promise<any> => {
 // A client that sends nothing again by itself, beside what an upload does.
 const plainly = (opts: any = {}, more: any = {}): any => client(base, opts, more, unretried())
 const once = (more: any = {}): any => plainly({ session: { attempts: 1 } }, more)
+// The client's credential, but where a signer would refuse the parts.
+const authed = (over: any = {}): any => SIGNS && formed() ? { headers: credentialed().headers, ...over } : credentialed(over)
 
 // What answers the bytes of a part, the storage or the API, and what a completion.
 const atPart = (say: (n: number, usual: () => Said, req: Arrived) => Said | undefined): Plan => linked() ?
@@ -476,7 +483,7 @@ describe('binary: uploads in parts', { skip: lacking('uploads in parts', OFF) },
 
 
   add('a file goes in parts, and send() answers what completes it', async () => {
-    const ent = await opened(client(base, {}, credentialed()))
+    const ent = await opened(client(base, {}, authed()))
     const data = ent.data()
     resolved(ent, await ent.send(FILE), data)
     deepStrictEqual([roles(), sizes(), gets.length], [flow(), [PART, PART, 600], linked() ? 3 : 0])
@@ -491,6 +498,12 @@ describe('binary: uploads in parts', { skip: lacking('uploads in parts', OFF) },
     // The storage is told nothing of the API's.
     gets.forEach((req) => deepStrictEqual([strange(req, ['content-length', 'content-type']), carries(req)], [[], []]))
   })
+
+  add('a signature that holds a hash of the body refuses a part in a form before any request', async () => {
+    const ent = await opened(client(base, {}, credentialed(), turnedOn({ hmac: {} })))
+    strictEqual((await refused(ent.send(FILE))).code, 'hmac_body')
+    deepStrictEqual([roles(), ent.token().offset], [[], 0])
+  }, () => SIGNS && formed())
 
   add('a file of one part, and one without a byte', async () => {
     for (const size of [700, PART, 0]) {
@@ -777,7 +790,7 @@ describe('binary: uploads in parts', { skip: lacking('uploads in parts', OFF) },
       await (await opened(sdk)).send(source)
       deepStrictEqual(sizes(), [PART, PART, 600])
       ok(FILE.equals(arrived()))
-      if ('form' === facts().part.bytes.kind && 'take.wav' === source.name) {
+      if (formed() && 'take.wav' === source.name) {
         ok(asked.slice(0, 3).every(({ req }) => req.body.includes('filename="take.wav"')))
       }
     }
@@ -1158,7 +1171,8 @@ describe('binary: uploads in parts', { skip: lacking('uploads in parts', OFF) },
       [filed(writes(part)), filed(writes(part), 'error'), filed(writes(part)), filed(writes(part)),
         ...(completes() ? [filed(complete)] : [])])
     const { count, err, bytes } = sdk._metrics.ops[keyed(writes(part))]
-    deepStrictEqual([count, err, bytes.written], [4, 1, SIZE])
+    // A part that the API refused was sent as well.
+    deepStrictEqual([count, err, bytes.written], [4, 1, SIZE + PART])
   }, () => featured('metrics') && featured('audit'))
 
   // Clients that name some operations, and refuse any other.
@@ -1218,7 +1232,7 @@ describe('binary: uploads in parts', { skip: lacking('uploads in parts', OFF) },
   add('an upload goes beside the features that hold or shape a request', async () => {
     const all = ['audit', 'cache', 'clienttrack', 'cost', 'debug', 'idempotency', 'metrics', 'paging', 'ratelimit',
       'retry', 'streaming', 'telemetry', 'timeout', 'validate']
-    const ent = await opened(client(base, {}, credentialed(), turnedOn({ validate: { response: true } }, all)))
+    const ent = await opened(client(base, {}, authed(), turnedOn({ validate: { response: true } }, all)))
     const data = ent.data()
     resolved(ent, await ent.send(FILE), data)
     deepStrictEqual([roles(), sizes()], [flow(), [PART, PART, 600]])
@@ -1238,7 +1252,7 @@ describe('binary: uploads in parts', { skip: lacking('uploads in parts', OFF) },
       await stating({ size: { part: cut } }, async () => {
         const outs: any[] = []
         const extend = [probing((step, ctx) => { if ('PreDone' === step) outs.push(ctx.out) })]
-        const sdk = client(base, {}, credentialed({ extend }))
+        const sdk = client(base, {}, authed({ extend }))
         const ent = await opened(sdk)
         outs.length = 0
         file = FILE.subarray(0, count * cut)
