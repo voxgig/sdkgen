@@ -797,11 +797,14 @@ class BinaryLink {
   #ctx: any
   #url: URL
   #opts: LinkOptions
+  #ends: number | undefined
 
   constructor(ctx: Context, url: any, opts: LinkOptions = {}) {
     this.#ctx = (ctx as any).utility.makeContext({ opname: 'direct' }, ctx)
     this.#url = urlOf(this.#ctx, url, parsed(String(option(ctx, OPTION.base) ?? '')))
     this.#opts = { ...opts }
+    // A number of seconds counts from here, not from each call.
+    this.#ends = endOf(this.#opts.expires)?.at
     registerCapability(this.#ctx, this.#url)
   }
 
@@ -860,11 +863,10 @@ class BinaryLink {
   // The link as a call uses it, one past the end its caller stated refused.
   // The method given is that of a write.
   _link(ctx: any, dir: string): Link {
-    const { method, type, headers, digest, expires } = this.#opts
-    const ends = endOf(expires)
-    if (null != ends && ends.at <= Date.now()) {
+    const { method, type, headers, digest } = this.#opts
+    if (null != this.#ends && this.#ends <= Date.now()) {
       throw ctx.error('binary_link_expired', 'The link to the file ended at ' +
-        new Date(ends.at).toISOString() + '.')
+        new Date(this.#ends).toISOString() + '.')
     }
     return {
       url: this.#url,

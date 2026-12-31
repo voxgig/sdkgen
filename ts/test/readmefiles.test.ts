@@ -382,7 +382,7 @@ describe('readme files', () => {
     ok(flat.includes('read by a link: an operation answers with the URL of the file'), out)
     ok(flat.includes('The link of `preview` is only in the record that its operation answered with'), out)
     ok(flat.includes('For a file at a URL that you hold, FAR(url) has these methods too, except `link()`.'), out)
-    ok(flat.includes('as every method does for a slot moved by a link'), out)
+    ok(flat.includes('fails with `binary_feature_inactive`, as BYTES and PUT do for a slot moved by a link.'), out)
 
     const read = await render(model, () => ReadmeEntityFiles({ target, entity: entity(model, 'clip'), lang: LINKING }))
     ok(read.includes('in its binary slots `audio`, `cover`, `export`, `poster` and `preview`.'), read)

@@ -2210,6 +2210,9 @@ describe('binary: link', { skip: lacking('link', OFF) }, () => {
     ok(FILE.equals(Buffer.from(await sdk.binary.link(url, { type: media() }).bytes())))
     strictEqual(await code({ expires: new Date(Date.now() - 1000) }), 'binary_link_expired')
     ok(FILE.equals(Buffer.from(await sdk.binary.link(url, { expires: inFuture(1000) }).bytes())))
+    const brief = sdk.binary.link(url, { expires: 0.05 })
+    await new Promise((done) => setTimeout(done, 80))
+    strictEqual((await refused(brief.bytes())).code, 'binary_link_expired')
     if (has('digest')) {
       strictEqual(await code({ digest: '0'.repeat(64) }), 'binary_digest_mismatch')
       const by = sdk.binary.link(url, { digest: SHA256.toString('hex') })

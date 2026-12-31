@@ -90,7 +90,7 @@ function coreSentence(lang, feature, token, linked, buffer) {
             'and refuses a range, ' + m.put.name + ' sends its source without conditions, ' +
             codeListOf(quiet) + (1 === quiet.length ? ' answers' : ' answer') + ' nothing, and every ' +
             'other method fails with `binary_feature_inactive`' +
-            (linked ? ', as every method does for a slot moved by a link' : '') + '.' :
+            (linked ? ', as ' + m.bytes.name + ' and ' + m.put.name + ' do for a slot moved by a link' : '') + '.' :
         m.bytes.name + ' reads the whole content into memory' + (null == buffer ? '' :
             ', within the client\'s `' + buffer + '` option') + ', and ' + m.put.name +
             ' sends content held in memory.';
