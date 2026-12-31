@@ -573,6 +573,11 @@ class TestFeature extends BaseFeature {
       const entmap = getprop(entity, op.entity) ??
         getprop(setprop(entity, op.entity, {}), op.entity)
 
+      const told = self._partsFar(ctx)?.answer(self, ctx, _fetchdef, respond)
+      if (null != told) {
+        return told
+      }
+
       const slotkind = slotKind(ctx.point, op.name,
         struct.getpath(ctx.config, ['entity', op.entity, 'op', 'load', 'points']) || [])
       if ('read' === slotkind || 'write' === slotkind) {
@@ -650,6 +655,7 @@ class TestFeature extends BaseFeature {
           }
         }
 
+        self._partsFar(ctx)?.opened(self, ctx, ent)
         setprop(entmap, id, ent)
         delprop(ent, '$KEY')
         const out = clone(ent)
@@ -886,6 +892,12 @@ class TestFeature extends BaseFeature {
   }
 
 
+  // The far end of uploads in parts, where this SDK has their plugin.
+  _partsFar(ctx: any): any {
+    return ctx.client?._binary?._plugins['session-parts']?.far
+  }
+
+
   // Puts a link into the record, or its headers, for each slot the point names,
   // and with one to write by what its form and its completion take. An action's
   // is always new. Any other record keeps the one it states, and has none for
@@ -958,7 +970,7 @@ class TestFeature extends BaseFeature {
       }
     }
     if (writes) {
-      return this._linkTakes(key, fact?.send?.file, fetchdef)
+      return this._linkTakes(ctx, key, fact?.send?.file, fetchdef)
     }
     const stored = this._bytes.get(key)
     return null == stored ? textAnswer(404, S_NOT_FOUND, 'The link names no file.') :
@@ -1010,20 +1022,29 @@ class TestFeature extends BaseFeature {
   }
 
 
-  // Keeps the file that a write at a link carries: its body, or that part of a form.
-  async _linkTakes(key: string, field: string | undefined, fetchdef: any): Promise<any> {
+  // The file that a write carries: its body, or that part of a form.
+  async _fileSent(fetchdef: any, field?: string): Promise<{ data: Uint8Array, type?: string } | undefined> {
     const sent = headerValue(fetchdef.headers, 'content-type').trim()
     const body = await bodyBytes(fetchdef.body)
-    const file = !/^multipart\/form-data/i.test(sent) ? { data: body, type: sent } :
+    return !/^multipart\/form-data/i.test(sent) ? { data: body, type: sent } :
       multipartParts(body, sent)?.find((part) => (field || 'file') === part.name)
+  }
+
+
+  // Keeps the file that a write at a link carries, or the part of one.
+  async _linkTakes(ctx: any, key: string, field: string | undefined, fetchdef: any): Promise<any> {
+    const file = await this._fileSent(fetchdef, field)
     if (null == file) {
       return textAnswer(400, 'Bad Request', 'The form holds no file.')
     }
     const stored = await this._tagged({
       data: file.data, type: file.type || 'application/octet-stream',
     })
-    this._bytes.set(key, stored)
-    return bytesAnswer(200, 'OK', { etag: stored.etag as string })
+    const headers = await this._partsFar(ctx)?.takes(this, ctx, stored)
+    if (null == headers) {
+      this._bytes.set(key, stored)
+    }
+    return bytesAnswer(200, 'OK', { etag: stored.etag as string, ...headers })
   }
 
 
