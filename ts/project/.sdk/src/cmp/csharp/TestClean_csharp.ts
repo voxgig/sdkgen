@@ -1463,7 +1463,8 @@ ${candidateLines}
             var at = (string)StructUtils.GetProp(link, "url")!;
             if (at.StartsWith("header:", StringComparison.Ordinal))
             {
-                headers[at.Substring(7)] = Capability;
+                // Another URL than the record's, which its mask would hide.
+                headers[at.Substring(7)] = Capability.Replace(CapHost, "other.example.net");
             }
             else
             {

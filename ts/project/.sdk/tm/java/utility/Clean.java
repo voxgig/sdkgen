@@ -246,12 +246,18 @@ public final class Clean {
       }
     }
 
+    // An answer already read has its text on the response before a result is made.
+    Response response = ctx.response;
+    String type = Response.headerValue(response == null ? null : response.headers, "content-type");
+    Object read = response == null || Response.isBinaryResponse(ctx.point, type) ? null
+        : response.body;
+    Object body = result == null ? null : result.body;
     // An event stream, or an answer that did not parse, has its fields there alone.
-    if (result != null && result.text != null && (result.body == null
-        || Struct.getprop(result.body, Media.RAW_BODY, null) != null)) {
+    if ((result == null || result.text == null ? read : result.text) instanceof String text
+        && (body == null || Struct.getprop(body, Media.RAW_BODY, null) != null)) {
       Set<String> names = new HashSet<>();
       fields.forEach((path) -> names.add(path[path.length - 1]));
-      fieldTexts(result.text, names).forEach(add);
+      fieldTexts(text, names).forEach(add);
     }
 
     return held.isEmpty() && alone.isEmpty() ? NO_LINKS : sortLinks(held, alone);

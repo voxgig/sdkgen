@@ -1444,7 +1444,9 @@ ${candidateLines}
     for link in gp(target.point, "links").asList?.items ?? [] {
       let at = gp(link, "url").asString ?? ""
       if at.hasPrefix("header:") {
-        headers.append((String(at.dropFirst("header:".count)), capability))
+        // Another URL than the record's, which its mask would hide.
+        headers.append((String(at.dropFirst("header:".count)),
+          capability.replacingOccurrences(of: capHost, with: "other.example.net")))
       } else {
         SdkRunner.place(record, at, .string(capability))
       }

@@ -231,12 +231,18 @@ object Clean {
       }
     }
 
+    // An answer already read has its text on the response before a result is made.
+    val response = ctx.response
+    val ctype = Response.headerValue(if (response == null) null else response.headers, "content-type")
+    val read = if (response == null || Response.isBinaryResponse(ctx.point, ctype)) null else response.body
+    val body = if (result == null) null else result.body
     // An event stream, or an answer that did not parse, has its fields there alone.
-    if (result != null && result.text != null &&
-        (result.body == null || Struct.getprop(result.body, Media.RawBody, null) != null)) {
-      val names = new HashSet[String]()
-      fields.forEach(path => names.add(path.last))
-      fieldTexts(result.text, names).foreach(add)
+    (if (result == null || result.text == null) read else result.text) match {
+      case text: String if body == null || Struct.getprop(body, Media.RawBody, null) != null =>
+        val names = new HashSet[String]()
+        fields.forEach(path => names.add(path.last))
+        fieldTexts(text, names).foreach(add)
+      case _ =>
     }
 
     if (held.isEmpty && alone.isEmpty) NoLinks else sortLinks(held, alone)
