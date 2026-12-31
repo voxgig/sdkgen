@@ -131,12 +131,13 @@ const probing = (note: (step: string) => void): any => Object.assign(new BaseFea
     'PreUnexpected'].map((step) => [step, () => { note(step) }])),
 })
 
-// A feature that adds a header to every request, below the rule of a bare one.
-const adding = (): any => Object.assign(new BaseFeature(), { name: 'adding', active: true, init(ctx: any) {
-  const inner = ctx.utility.fetcher
-  ctx.utility.fetcher = (c: any, url: string, def: any) =>
-    inner(c, url, { ...def, headers: { ...def.headers, 'x-added': CANARY } })
-} })
+// The client, its transport wrapped to add a header to every request.
+const adding = (sdk: any): any => {
+  const inner = sdk._utility.fetcher
+  sdk._utility.fetcher = (ctx: any, url: string, def: any) =>
+    inner(ctx, url, { ...def, headers: { ...def.headers, 'x-added': CANARY } })
+  return sdk
+}
 
 
 // A request sent on by a proxy that is reached over plain http.
@@ -855,13 +856,7 @@ describe('binary: indirect', {
   })
 
   add('a wrapper that adds a header to every request makes each leg fail', async () => {
-    const adding: any = new BaseFeature()
-    Object.assign(adding, { name: 'adding', active: true, init(ctx: any) {
-      const inner = ctx.utility.fetcher
-      ctx.utility.fetcher = (c: any, url: string, def: any) =>
-        inner(c, url, { ...def, headers: { ...def.headers, 'x-added': CANARY } })
-    } })
-    const { h } = await holding(client(base, {}, { extend: [adding] }, { adding: { active: true } }))
+    const { h } = await holding(adding(client(base)))
     strictEqual((await refused(h.bytes())).code, 'binary_link_refused')
     strictEqual(gets.length, 0)
   })
@@ -1022,12 +1017,7 @@ describe('binary: indirect', {
       const { h } = await holding(client(base, {}, {}, turnedOn({ retry: quick })))
       ok(FILE.equals(Buffer.from(await h.bytes())))
       deepStrictEqual([asked.length, gets.length], [asks(), 2])
-      const adding: any = Object.assign(new BaseFeature(), { name: 'adding', active: true, init(ctx: any) {
-        const inner = ctx.utility.fetcher
-        ctx.utility.fetcher = (c: any, url: string, def: any) =>
-          inner(c, url, { ...def, headers: { ...def.headers, 'x-added': CANARY } })
-      } })
-      const sdk = client(base, {}, { extend: [adding] }, { ...turnedOn({ retry: quick }), adding: { active: true } })
+      const sdk = adding(client(base, {}, {}, turnedOn({ retry: quick })))
       strictEqual((await refused((await holding(sdk)).h.bytes())).code, 'binary_link_refused')
       strictEqual(sdk._retry?.attempts ?? 0, 0)
     })
@@ -1558,8 +1548,8 @@ describe('binary: indirect', {
     put('a source that fails as it is sent fails the call with its own error', async () => {
       // A transport may say only that it failed.
       const vague = (url: any, def: any) => fetch(url, def).catch(() => { throw new TypeError('fetch failed') })
-      for (const system of [{}, { fetch: vague }]) {
-        const sdk = client(base, {}, { system }, unretried())
+      for (const seam of [{}, { system: { fetch: vague } }]) {
+        const sdk = client(base, {}, seam, unretried())
         const { h } = await holding(sdk)
         const failing = new ReadableStream({ start: (c) => { c.enqueue(new Uint8Array(9)) },
           pull: (c) => { c.error(new Error('the tape broke')) } })
@@ -1767,7 +1757,7 @@ describe('binary: indirect', {
   })
 
   put('a wrapper that adds a header to every request makes each file\'s request fail', async () => {
-    const { h } = await holding(client(base, {}, { extend: [adding()] }, { adding: { active: true } }))
+    const { h } = await holding(adding(client(base)))
     strictEqual((await refused(h.put(FILE))).code, 'binary_link_refused')
     strictEqual(gets.length, 0)
   })

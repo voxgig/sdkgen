@@ -4,7 +4,7 @@ const Fs = require('node:fs')
 const Os = require('node:os')
 const Path = require('node:path')
 const { ProjectNameSDK } = require('../../..')
-const { atPath } = require('../../utility/index')
+const { atPath, extendedClient } = require('../../utility/index')
 
 
 // What the suites of the binary feature share.
@@ -79,10 +79,10 @@ function lacking(block, why) {
 
 // The listener finds a file by its route, to which a project may add a prefix.
 function client(base, opts = {}, sdkopts = {}, feature = {}) {
-  return new ProjectNameSDK(atPath({
+  return extendedClient({
     base, auth: { active: false }, path: { prefix: '', suffix: '' }, ...sdkopts,
     feature: { ...sdkopts.feature, binary: { active: true, ...opts }, ...feature },
-  }))
+  })
 }
 
 

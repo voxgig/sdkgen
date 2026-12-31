@@ -2642,7 +2642,7 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
       for (const [status, said] of [[202, undefined], [202, ''], [202, '-5'], [202, '1e3'],
         [202, 'soon'], [503, '0']]) {
         const s = readied(1, said, status)
-        const err = await refused(handle(via(s.fetch), read).h.bytes())
+        const err = await refused(handle(via(s.fetch, {}, once), read).h.bytes())
         deepStrictEqual([err.code, err.status, s.calls.length], ['request_status', status, 1],
           status + ' ' + said)
       }

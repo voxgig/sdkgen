@@ -128,6 +128,11 @@ function headerInteger(headers, name) {
 
 
 // RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else null.
+/**
+ * @param {string} value
+ * @param {number} now
+ * @returns {number | null}
+ */
 function retryAfterMs(value, now) {
   const s = value.replace(/^[ \t]+|[ \t]+$/g, '')
   if (/^[0-9]+$/.test(s)) {
