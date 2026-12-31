@@ -552,13 +552,6 @@ func fcAt(node any, path ...string) any {
 // page number and keeps the parts of a page where the cases of `paging` script
 // them.
 func fcPagesByNumber(client *sdk.ProjectNameSDK, op fcOp) bool {
-	named := func(role string) string {
-		if name, _ := fcAt(sdk.SharedConfig(), "feature", "paging", "options", "param", role).(string); name != "" {
-			return name
-		}
-		return role
-	}
-	page, cursor := named("page"), named("cursor")
 	for _, point := range fcPoints(client, op) {
 		at := func(part string) string {
 			path, _ := fcAt(point, "transform", "page", part).(string)
@@ -574,8 +567,8 @@ func fcPagesByNumber(client *sdk.ProjectNameSDK, op fcOp) bool {
 		if fcAt(point, "kind") == "graphql" || at("cursor") != "" ||
 			!slices.Contains([]string{"", "body.next"}, at("next")) ||
 			!slices.Contains([]string{"", "body.has_more"}, at("more")) ||
-			slices.Contains(body, any(page)) || slices.Contains(body, any(cursor)) ||
-			(inQuery(cursor) && !inQuery(page)) {
+			slices.Contains(body, any("page")) || slices.Contains(body, any("cursor")) ||
+			(inQuery("cursor") && !inQuery("page")) {
 			return false
 		}
 	}
@@ -762,6 +755,24 @@ func fcSinks(node any, sunk *fcSunk) any {
 		return out
 	}
 	return node
+}
+
+// fcFromPageOne gives the cases of `paging` the usual names of the page and the
+// cursor, and page 1 as the first. A model or a project can set others.
+func fcFromPageOne(features any) any {
+	list, _ := features.([]any)
+	for _, item := range list {
+		entry, _ := item.(map[string]any)
+		if fcAt(entry, "name") != "paging" {
+			continue
+		}
+		for key, val := range map[string]any{"start": 1, "param": map[string]any{"page": "page", "cursor": "cursor"}} {
+			if _, set := entry[key]; !set {
+				entry[key] = val
+			}
+		}
+	}
+	return features
 }
 
 // fcRefusal checks a `refused` case: construction fails, naming the text.
@@ -1925,7 +1936,7 @@ func fcRunCase(t *testing.T, resolved map[string]any, byKey map[string]fcOp, fea
 	sent := &fcSent{}
 	sunk := &fcSunk{}
 	xsent := &fcSent{}
-	resolved["feature"] = fcSinks(resolved["feature"], sunk)
+	resolved["feature"] = fcFromPageOne(fcSinks(resolved["feature"], sunk))
 	exchange, _ := resolved["exchange"].(map[string]any)
 	if nil != exchange {
 		options := map[string]any{}

@@ -511,6 +511,17 @@ class FeatureCorpusTest extends TestCase
         return $node;
     }
 
+    /**
+     * The cases of `paging` name the page and the cursor in their usual way and
+     * start at page 1. A model or a project can name them otherwise.
+     */
+    private static function fromPageOne($features)
+    {
+        $usual = ['start' => 1, 'param' => ['page' => 'page', 'cursor' => 'cursor']];
+        return !is_array($features) ? $features : array_map(
+            fn($item) => 'paging' === ($item['name'] ?? null) ? $item + $usual : $item, $features);
+    }
+
     /** A `refused` case builds no client: construction fails, naming the text. */
     private function refusal(array $kase, string $label): void
     {
@@ -1055,9 +1066,6 @@ class FeatureCorpusTest extends TestCase
      */
     private static function pagesByNumber($client, array $op): bool
     {
-        $param = ProjectNameConfig::shared_config()['feature']['paging']['options']['param'] ?? [];
-        $page = $param['page'] ?? 'page';
-        $cursor = $param['cursor'] ?? 'cursor';
         foreach (self::pointsOf($client, $op) as $point) {
             $form = $point['transform']['page'] ?? [];
             $at = static fn($part) => str_replace('`', '', (string) ($form[$part] ?? ''));
@@ -1069,8 +1077,8 @@ class FeatureCorpusTest extends TestCase
             $numbered = 'graphql' !== ($point['kind'] ?? null) && '' === $at('cursor')
                 && in_array($at('next'), ['', 'body.next'], true)
                 && in_array($at('more'), ['', 'body.has_more'], true)
-                && !in_array($page, $body, true) && !in_array($cursor, $body, true)
-                && (in_array($page, $query, true) || !in_array($cursor, $query, true));
+                && !in_array('page', $body, true) && !in_array('cursor', $body, true)
+                && (in_array('page', $query, true) || !in_array('cursor', $query, true));
             if (!$numbered) {
                 return false;
             }
@@ -1422,7 +1430,7 @@ class FeatureCorpusTest extends TestCase
         $sunk = [];
         $xsent = [];
         $xgot = [];
-        $kase['feature'] = self::sinks($kase['feature'] ?? null, $sunk);
+        $kase['feature'] = self::fromPageOne(self::sinks($kase['feature'] ?? null, $sunk));
         if (isset($kase['exchange'])) {
             $kase['options'] = is_array($kase['options'] ?? null) ? $kase['options'] : [];
             self::place($kase['options'], self::pathOf('system.fetch'),

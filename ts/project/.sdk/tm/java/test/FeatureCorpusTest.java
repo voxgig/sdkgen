@@ -539,9 +539,6 @@ public class FeatureCorpusTest {
    * keeps the parts of a page where the cases of `paging` script them.
    */
   private static boolean pagesByNumber(ProjectNameSDK client, Op op) {
-    Object param = nodeAt(Config.sharedConfig(), "feature", "paging", "options", "param");
-    Object page = java.util.Objects.requireNonNullElse(nodeAt(param, "page"), "page");
-    Object cursor = java.util.Objects.requireNonNullElse(nodeAt(param, "cursor"), "cursor");
     for (Object point : pointsOf(client, op)) {
       Object form = nodeAt(point, "transform", "page");
       java.util.function.Function<String, String> at = (part) ->
@@ -558,8 +555,8 @@ public class FeatureCorpusTest {
       if ("graphql".equals(nodeAt(point, "kind")) || !at.apply("cursor").isEmpty()
           || !List.of("", "body.next").contains(at.apply("next"))
           || !List.of("", "body.has_more").contains(at.apply("more"))
-          || body.contains(page) || body.contains(cursor)
-          || (query.contains(cursor) && !query.contains(page))) {
+          || body.contains("page") || body.contains("cursor")
+          || (query.contains("cursor") && !query.contains("page"))) {
         return false;
       }
     }
@@ -724,6 +721,23 @@ public class FeatureCorpusTest {
       return out;
     }
     return node;
+  }
+
+  /**
+   * The cases of `paging` name the page and the cursor in their usual way and
+   * start at page 1. A model or a project can name them otherwise.
+   */
+  private static Object fromPageOne(Object features) {
+    if (features instanceof List) {
+      for (Object item : (List<Object>) features) {
+        Map<String, Object> entry = mapOrNull(item);
+        if (null != entry && "paging".equals(entry.get("name"))) {
+          entry.putIfAbsent("start", 1);
+          entry.putIfAbsent("param", new LinkedHashMap<>(Map.of("page", "page", "cursor", "cursor")));
+        }
+      }
+    }
+    return features;
   }
 
   /** A `refused` case builds no client: construction fails, naming the text. */
@@ -1686,7 +1700,7 @@ public class FeatureCorpusTest {
     List<Object> sunk = java.util.Collections.synchronizedList(new ArrayList<>());
     List<String> xsent = java.util.Collections.synchronizedList(new ArrayList<>());
     List<Map<String, Object>> xgot = java.util.Collections.synchronizedList(new ArrayList<>());
-    kase.put("feature", sinks(kase.get("feature"), sunk));
+    kase.put("feature", fromPageOne(sinks(kase.get("feature"), sunk)));
     Map<String, Object> exchange = mapOrNull(kase.get("exchange"));
     if (null != exchange) {
       Map<String, Object> options = new LinkedHashMap<>();

@@ -6,8 +6,8 @@
 # header, X-Page/X-Next-Page/X-Total-Count headers, or next/cursor/
 # nextCursor/hasMore fields in the body (snake_case forms too) - and records
 # them on result.paging and the caller's ctrl paging. A per-call ctrl paging value (page or cursor) takes
-# priority. Parameter names ("pageParam", "limitParam", "cursorParam"),
-# "startPage" (default 1) and page size ("limit") are configurable.
+# priority. Parameter names ("pageParam", "limitParam", "cursorParam") and the
+# first page ("startPage") are the model's where no option sets them.
 
 require 'uri'
 require_relative 'base_feature'
@@ -50,10 +50,6 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
     return if spec.nil?
     spec.query = {} if spec.query.nil?
 
-    page_param = @options["pageParam"] || "page"
-    limit_param = @options["limitParam"] || "limit"
-    cursor_param = @options["cursorParam"] || "cursor"
-
     # A per-call cursor/page from ctrl takes priority (used by auto-iteration).
     paging = {}
     if ctx.ctrl && ctx.ctrl.respond_to?(:paging) && ctx.ctrl.paging.is_a?(Hash)
@@ -73,21 +69,21 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
 
     case part
     when "cursor"
-      _place(ctx, cursor_param)[cursor_param] = paging["cursor"]
+      name = _name(ctx.point, part)
+      _place(ctx, name)[name] = paging["cursor"]
     when "next"
       ctx.out["paging"] = { "origin" => ProjectNameUtilities.origin_of(spec.base.to_s) }
       _follow(spec, paging["next"])
     else
       # A record written back by PreResult holds the page just fetched as
       # "page" and the one to fetch as "nextPage", so nextPage wins.
+      page_param = _name(ctx.point, "nextPage")
       page = paging["nextPage"].nil? ? paging["page"] : paging["nextPage"]
-      if page.nil? && !_by_cursor?(ctx.point, cursor_param, page_param)
-        page = @options["startPage"] || 1
-      end
+      page = _first(ctx.point) if page.nil?
       _fill(ctx, page_param, page)
     end
 
-    _fill(ctx, limit_param, @options["limit"])
+    _fill(ctx, _name(ctx.point, "limit"), @options["limit"])
   end
 
   # Relay pagination: the cursor is the `after` variable (or whatever the
@@ -275,10 +271,17 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
     form.is_a?(Hash) ? form : {}
   end
 
-  # What the answer holds at a path the model writes between backticks.
+  # What the answer holds at a path the model writes between backticks. The
+  # last name can hold dots, as `@odata.nextLink` does.
   def _at(result, path)
     return nil unless path.is_a?(String)
-    ProjectNameStruct.getpath({ "headers" => result.headers, "body" => result.body }, path.delete("`"))
+    held = { "headers" => result.headers, "body" => result.body }
+    rest = path.delete("`")
+    while ProjectNameStruct.getprop(held, rest).nil? && rest.include?(".")
+      name, rest = rest.split(".", 2)
+      held = ProjectNameStruct.getprop(held, name)
+    end
+    ProjectNameStruct.getprop(held, rest)
   end
 
   # A last page often holds blank text where the others hold a cursor.
@@ -350,11 +353,23 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
     "graphql" == ProjectNameStruct.getprop(point, "kind")
   end
 
-  # The name a cursor or a page number travels under.
+  # What a route calls a part: an option's name for it, else the model's.
   def _name(point, part)
-    return @options["pageParam"] || "page" if "nextPage" == part
-    return @options["afterVar"] || "after" if _graphql?(point)
-    @options["cursorParam"] || "cursor"
+    return @options["afterVar"] || "after" if "cursor" == part && _graphql?(point)
+    kind = "nextPage" == part ? "page" : part
+    @options["#{kind}Param"] || (_form(point)["param"] || {})[kind] || kind
+  end
+
+  def _start(point)
+    @options["startPage"] || _form(point)["start"] || 1
+  end
+
+  # The number that asks for the first page, where the route declares one or an
+  # option does. Else none, as a server may refuse what it does not declare.
+  def _first(point)
+    cursor = !_form(point)["cursor"].nil? || _declares?(point, _name(point, "cursor"))
+    set = !@options["pageParam"].nil? || !@options["startPage"].nil?
+    _start(point) if _declares?(point, _name(point, "nextPage")) || (set && !cursor)
   end
 
   # Whether a part holds what the request just answered was asked for with.
@@ -403,7 +418,7 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
       vals = form[part].nil? ? names.map { |name| held[name] } : [_at(ctx.result, form[part])]
       vals.map { |val| _whole(val) }.find { |val| !val.nil? }
     end
-    asked = after - (@options["startPage"] || 1)
+    asked = after - _start(ctx.point)
     pages = count.("pages", PAGING_PAGES)
     return asked < pages unless pages.nil?
     size = count.("size", PAGING_SIZES) || 0
@@ -416,7 +431,7 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
     spec = ctx.spec
     url = spec&.url
     return false unless url.is_a?(String) && !url.empty?
-    limit_param = @options["limitParam"] || "limit"
+    limit_param = _name(ctx.point, "limit")
     home = ctx.out["paging"].is_a?(Hash) ? ctx.out["paging"]["origin"].to_s : ""
     home = ProjectNameUtilities.origin_of(url) if home.empty?
     sent, nxt = [url, link].map do |text|
@@ -458,13 +473,6 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
     _in_body?(point, name) || args.any? do |arg|
       name == ProjectNameStruct.getprop(arg, "name") || name == ProjectNameStruct.getprop(arg, "orig")
     end
-  end
-
-  # A route that takes or answers a cursor and declares no page number starts
-  # without one, since its server may refuse a parameter it does not declare.
-  def _by_cursor?(point, cursor_param, page_param)
-    !_declares?(point, page_param) &&
-      (!_form(point)["cursor"].nil? || _declares?(point, cursor_param))
   end
 
   PAGING_ORIGIN = %r{\A[a-z][a-z0-9+.-]*://[^/?#]*}i

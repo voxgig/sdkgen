@@ -49,10 +49,6 @@ class PagingFeature extends BaseFeature {
       spec.query = {}
     }
 
-    const pageParam = this._options.pageParam || 'page'
-    const limitParam = this._options.limitParam || 'limit'
-    const cursorParam = this._options.cursorParam || 'cursor'
-
     const paging = (ctx.ctrl && ctx.ctrl.paging) || {}
 
     // GraphQL pages through the variables, which spec.body already holds.
@@ -65,7 +61,8 @@ class PagingFeature extends BaseFeature {
     const part = this._order(point).find((part: string) => 'next' === part ? linked : null != paging[part])
 
     if ('cursor' === part) {
-      this._place(ctx, cursorParam)[cursorParam] = paging.cursor
+      const name = this._name(point, part)
+      this._place(ctx, name)[name] = paging.cursor
     }
     else if ('next' === part) {
       ctx.out.paging = { origin: originOf(String(spec.base || '')) }
@@ -74,12 +71,11 @@ class PagingFeature extends BaseFeature {
     else {
       // A record written back by PreResult holds the page just fetched as
       // `page` and the one to fetch as `nextPage`, so nextPage wins.
-      this._fill(ctx, pageParam, null != paging.nextPage ? paging.nextPage :
-        null != paging.page ? paging.page :
-          this._byCursor(point, cursorParam, pageParam) ? undefined : (this._options.startPage ?? 1))
+      const pageParam = this._name(point, 'nextPage')
+      this._fill(ctx, pageParam, paging.nextPage ?? paging.page ?? this._first(point))
     }
 
-    this._fill(ctx, limitParam, this._options.limit)
+    this._fill(ctx, this._name(point, 'limit'), this._options.limit)
   }
 
 
@@ -214,10 +210,18 @@ class PagingFeature extends BaseFeature {
   }
 
 
-  // What the answer holds at a path the model writes between backticks.
+  // What the answer holds at a path the model writes between backticks. The last
+  // name can hold dots, as `@odata.nextLink` does.
   _at(this: any, ctx: any, path: any): any {
-    return 'string' !== typeof path ? undefined :
-      ctx.utility.struct.getpath(ctx.result, path.replace(/`/g, ''))
+    if ('string' !== typeof path) { return undefined }
+    const { getprop } = ctx.utility.struct
+    let held: any = ctx.result
+    let rest = path.replace(/`/g, '')
+    for (let at = rest.indexOf('.'); null == getprop(held, rest) && 0 <= at; at = rest.indexOf('.')) {
+      held = getprop(held, rest.slice(0, at))
+      rest = rest.slice(at + 1)
+    }
+    return getprop(held, rest)
   }
 
 
@@ -298,9 +302,16 @@ class PagingFeature extends BaseFeature {
   }
 
 
+  // What a route calls a part: an option's name for it, else the model's.
   _name(this: any, point: any, part: string): string {
-    return 'nextPage' === part ? this._options.pageParam || 'page' :
-      'graphql' === point?.kind ? this._options.afterVar || 'after' : this._options.cursorParam || 'cursor'
+    if ('cursor' === part && 'graphql' === point?.kind) { return this._options.afterVar || 'after' }
+    const kind = 'nextPage' === part ? 'page' : part
+    return this._options[kind + 'Param'] || (this._form(point).param || {})[kind] || kind
+  }
+
+
+  _start(this: any, point: any): number {
+    return this._options.startPage ?? this._form(point).start ?? 1
   }
 
 
@@ -329,8 +340,7 @@ class PagingFeature extends BaseFeature {
   }
 
 
-  // Whether the counts in an answer leave a page after this one: the number of
-  // pages, else a page's size and the total.
+  // Whether the counts in an answer, pages before size and total, leave one more.
   _counts(this: any, ctx: any, paging: any): boolean {
     const { headers, body } = ctx.result
     const form = this._form(ctx.point)
@@ -347,7 +357,7 @@ class PagingFeature extends BaseFeature {
       const val = vals.find((val) => this._whole(val))
       return null == val ? undefined : Number(val)
     }
-    const asked = after - (this._options.startPage ?? 1)
+    const asked = after - this._start(ctx.point)
     const pages = count('pages', PAGES)
     const size = count('size', SIZES) ?? 0
     return null == pages ? 0 < size && asked * size < (paging.totalCount ?? 0) : asked < pages
@@ -359,7 +369,7 @@ class PagingFeature extends BaseFeature {
   _repeats(this: any, ctx: any, link: string): boolean {
     const url = ctx.spec?.url
     if ('string' !== typeof url || '' === url) { return false }
-    const limitParam = this._options.limitParam || 'limit'
+    const limitParam = this._name(ctx.point, 'limit')
     const home = ctx.out.paging?.origin || originOf(url)
     const [sent, next] = [url, link].map((text) => {
       const { path, query } = this._split(text)
@@ -402,11 +412,14 @@ class PagingFeature extends BaseFeature {
   }
 
 
-  // A route that takes or answers a cursor and declares no page number starts
-  // without one, since its server may refuse a parameter it does not declare.
-  _byCursor(this: any, point: any, cursorParam: string, pageParam: string): boolean {
-    return !this._declares(point, pageParam) &&
-      (null != this._form(point).cursor || this._declares(point, cursorParam))
+  // The number that asks for the first page, where the route declares one or an
+  // option does. Else none, as a server may refuse what it does not declare.
+  _first(this: any, point: any): number | undefined {
+    const { pageParam, startPage } = this._options
+    const declares = (part: string) => this._declares(point, this._name(point, part))
+    const cursor = null != this._form(point).cursor || declares('cursor')
+    const set = null != pageParam || null != startPage
+    return declares('nextPage') || (set && !cursor) ? this._start(point) : undefined
   }
 
 

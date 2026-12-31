@@ -5,8 +5,8 @@
 // `next`/`cursor`/`nextCursor`/`hasMore` fields in the body (snake_case
 // forms too) - and records them on `ctx.result.paging` and `ctrl.paging`. A per-call cursor/page from ctrl takes
 // priority (used by auto-iteration). Parameter names (`pageParam`,
-// `limitParam`, `cursorParam`), the page size (`limit`) and the start page
-// (`startPage`, default 1) are configurable.
+// `limitParam`, `cursorParam`) and the start page (`startPage`) are the
+// model's where no option sets them.
 
 import Foundation
 
@@ -60,10 +60,6 @@ public final class PagingFeature: BaseFeature {
       return
     }
 
-    let pageParam = foptStr(options, "pageParam", "page")
-    let limitParam = foptStr(options, "limitParam", "limit")
-    let cursorParam = foptStr(options, "cursorParam", "cursor")
-
     // A per-call cursor/page from ctrl takes priority (auto-iteration).
     let paging = ctx.ctrl.paging
 
@@ -80,23 +76,23 @@ public final class PagingFeature: BaseFeature {
     let part = order(ctx.point).first { "next" == $0 ? linked : !isNil(gp(paging, $0)) }
 
     if "cursor" == part {
-      PagingFeature.place(ctx, cursorParam).entries[cursorParam] = gp(paging, "cursor")
+      let name = param(ctx.point, "cursor")
+      PagingFeature.place(ctx, name).entries[name] = gp(paging, "cursor")
     } else if "next" == part {
       ctx.out["paging"] = vm(("origin", .string(originOf(spec.base))))
       PagingFeature.follow(spec, link)
     } else {
       // A record written back by preResult holds the page just fetched as
       // "page" and the one to fetch as "nextPage", so nextPage wins.
+      let pageParam = param(ctx.point, "nextPage")
       var page = gp(paging, "nextPage")
       if isNil(page) { page = gp(paging, "page") }
-      if isNil(page) && !PagingFeature.byCursor(ctx.point, cursorParam, pageParam) {
-        page = .int(Int64(foptInt(options, "startPage", 1)))
-      }
+      if isNil(page), let number = first(ctx.point) { page = .int(number) }
       PagingFeature.fill(ctx, pageParam, page)
     }
 
     if !isNil(fopt(options, "limit")) {
-      PagingFeature.fill(ctx, limitParam, .int(Int64(foptInt(options, "limit", 0))))
+      PagingFeature.fill(ctx, param(ctx.point, "limit"), .int(Int64(foptInt(options, "limit", 0))))
     }
   }
 
@@ -296,10 +292,17 @@ public final class PagingFeature: BaseFeature {
   // Where the model says a list on this point puts the parts of a page.
   static func form(_ point: VMap?) -> VMap? { gpath(point, "transform", "page").asMap }
 
-  // What a value holds at a path, which the model writes between backticks.
+  // What a value holds at a path, which the model writes between backticks. The
+  // last name can hold dots, as `@odata.nextLink` does.
   static func at(_ val: Value, _ path: Value) -> Value {
     guard let path = path.asString, !path.isEmpty else { return .noval }
-    return getpath(val, .string(path.replacingOccurrences(of: "`", with: "")))
+    var held = val
+    var rest = path.replacingOccurrences(of: "`", with: "")
+    while isNil(gp(held, rest)), let dot = rest.firstIndex(of: ".") {
+      held = gp(held, String(rest[..<dot]))
+      rest = String(rest[rest.index(after: dot)...])
+    }
+    return gp(held, rest)
   }
 
   static func graphql(_ point: VMap?) -> Bool { "graphql" == gp(point, "kind").asString }
@@ -359,11 +362,28 @@ public final class PagingFeature: BaseFeature {
       && !PagingFeature.declares(point, param(point, "cursor"))
   }
 
-  // The name a cursor or a page number travels under.
+  // What a route calls a part: an option's name for it, else the model's.
   private func param(_ point: VMap?, _ part: String) -> String {
-    if "nextPage" == part { return foptStr(options, "pageParam", "page") }
-    return PagingFeature.graphql(point) ? foptStr(options, "afterVar", "after")
-      : foptStr(options, "cursorParam", "cursor")
+    if "cursor" == part && PagingFeature.graphql(point) {
+      return foptStr(options, "afterVar", "after")
+    }
+    let kind = "nextPage" == part ? "page" : part
+    let names = foptMap(PagingFeature.form(point), "param")
+    return foptStr(options, kind + "Param", foptStr(names, kind, kind))
+  }
+
+  private func start(_ point: VMap?) -> Int64 {
+    Int64(foptInt(options, "startPage", foptInt(PagingFeature.form(point), "start", 1)))
+  }
+
+  // The number that asks for the first page, where the route declares one or an
+  // option does. Else none, as a server may refuse what it does not declare.
+  private func first(_ point: VMap?) -> Int64? {
+    let cursor = !isNil(gp(PagingFeature.form(point), "cursor"))
+      || PagingFeature.declares(point, param(point, "cursor"))
+    let set = !isNil(fopt(options, "pageParam")) || !isNil(fopt(options, "startPage"))
+    let asks = PagingFeature.declares(point, param(point, "nextPage")) || (set && !cursor)
+    return asks ? start(point) : nil
   }
 
   // The parts a route can be asked with, best first. A link holds its own
@@ -436,7 +456,7 @@ public final class PagingFeature: BaseFeature {
       if !isNil(path) { return PagingFeature.whole(PagingFeature.at(answer, path)) }
       return names.lazy.compactMap { PagingFeature.whole(gp(body, $0)) }.first
     }
-    let asked = after - Int64(foptInt(options, "startPage", 1))
+    let asked = after - start(ctx.point)
     if let pages = count("pages", PagingFeature.pages) { return asked < pages }
     let size = count("size", PagingFeature.sizes) ?? 0
     let total = PagingFeature.numOf(gp(paging, "totalCount")) ?? 0
@@ -454,19 +474,20 @@ public final class PagingFeature: BaseFeature {
   private func repeats(_ ctx: Context, _ link: String) -> Bool {
     guard let spec = ctx.spec, !spec.url.isEmpty else { return false }
     let home = self.home(ctx).isEmpty ? originOf(spec.url) : self.home(ctx)
-    return own(spec, spec.url, home) == own(spec, link, home)
+    return own(ctx, spec.url, home) == own(ctx, link, home)
   }
 
   // A URL's path and its query in order, without the credential and with the
   // page size a followed link is given, and its origin.
-  private func own(_ spec: Spec, _ text: String, _ home: String) -> [String] {
+  private func own(_ ctx: Context, _ text: String, _ home: String) -> [String] {
+    let auth = ctx.spec?.authquery ?? []
     let (path, query) = PagingFeature.split(text)
-    let limitParam = foptStr(options, "limitParam", "limit")
+    let limitParam = param(ctx.point, "limit")
     var pairs = query
     if !isNil(fopt(options, "limit")) && !query.contains(where: { limitParam == $0.0 }) {
       pairs.append((limitParam, String(foptInt(options, "limit", 0))))
     }
-    let kept = pairs.filter { !spec.authquery.contains($0.0) }.map { $0.0 + "=" + $0.1 }
+    let kept = pairs.filter { !auth.contains($0.0) }.map { $0.0 + "=" + $0.1 }
     let origin = originOf(text)
     return kept.sorted() + [String(path.drop(while: { "/" == $0 })), origin.isEmpty ? home : origin]
   }
@@ -501,13 +522,6 @@ public final class PagingFeature: BaseFeature {
     return inBody(point, name) || (query + vars).contains {
       name == gp($0, "name").asString || name == gp($0, "orig").asString
     }
-  }
-
-  // A route that takes or answers a cursor and declares no page number starts
-  // without one, since its server may refuse a parameter it does not declare.
-  static func byCursor(_ point: VMap?, _ cursorParam: String, _ pageParam: String) -> Bool {
-    !declares(point, pageParam)
-      && (!isNil(gp(form(point), "cursor")) || declares(point, cursorParam))
   }
 
   private static let originPrefix = try! NSRegularExpression(

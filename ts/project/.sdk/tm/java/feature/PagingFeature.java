@@ -27,8 +27,8 @@ import JAVAPACKAGE.utility.struct.Struct;
 // `next`/`cursor`/`nextCursor`/`hasMore` fields in the body (snake_case
 // forms too) — and records them on `ctx.result.paging` and `ctrl.paging`. A per-call cursor/page from ctrl takes
 // priority (used by auto-iteration). Parameter names (`pageParam`,
-// `limitParam`, `cursorParam`), the page size (`limit`) and the start page
-// (`startPage`, default 1) are configurable.
+// `limitParam`, `cursorParam`) and the start page (`startPage`) are the
+// model's where no option sets them.
 @SuppressWarnings({"unchecked"})
 public class PagingFeature extends BaseFeature {
 
@@ -80,10 +80,6 @@ public class PagingFeature extends BaseFeature {
       spec.query = new LinkedHashMap<>();
     }
 
-    String pageParam = FeatureOptions.foptStr(this.options, "pageParam", "page");
-    String limitParam = FeatureOptions.foptStr(this.options, "limitParam", "limit");
-    String cursorParam = FeatureOptions.foptStr(this.options, "cursorParam", "cursor");
-
     // A per-call cursor/page from ctrl takes priority (auto-iteration).
     Map<String, Object> paging = ctx.ctrl == null ? null : ctx.ctrl.paging;
     if (paging == null) {
@@ -107,7 +103,8 @@ public class PagingFeature extends BaseFeature {
     }
 
     if ("cursor".equals(part)) {
-      place(ctx, cursorParam).put(cursorParam, paging.get("cursor"));
+      String name = name(ctx.point, part);
+      place(ctx, name).put(name, paging.get("cursor"));
     }
     else if ("next".equals(part)) {
       Map<String, Object> followed = new LinkedHashMap<>();
@@ -118,18 +115,19 @@ public class PagingFeature extends BaseFeature {
     else {
       // A record written back by preResult holds the page just fetched as
       // "page" and the one to fetch as "nextPage", so nextPage wins.
+      String pageParam = name(ctx.point, "nextPage");
       Object page = paging.get("nextPage");
       if (page == null) {
         page = paging.get("page");
       }
-      if (page == null && !byCursor(ctx.point, cursorParam, pageParam)) {
-        page = FeatureOptions.foptInt(this.options, "startPage", 1);
+      if (page == null) {
+        page = first(ctx.point);
       }
       fill(ctx, pageParam, page);
     }
 
     if (this.options.get("limit") != null) {
-      fill(ctx, limitParam, FeatureOptions.foptInt(this.options, "limit", 0));
+      fill(ctx, name(ctx.point, "limit"), FeatureOptions.foptInt(this.options, "limit", 0));
     }
   }
 
@@ -382,13 +380,28 @@ public class PagingFeature extends BaseFeature {
     return declared;
   }
 
-  // The name a cursor or a page number travels under.
+  // What a route calls a part: an option's name for it, else the model's.
   private String name(Map<String, Object> point, String part) {
-    if ("nextPage".equals(part)) {
-      return FeatureOptions.foptStr(this.options, "pageParam", "page");
+    if ("cursor".equals(part) && graphql(point)) {
+      return FeatureOptions.foptStr(this.options, "afterVar", "after");
     }
-    return graphql(point) ? FeatureOptions.foptStr(this.options, "afterVar", "after")
-        : FeatureOptions.foptStr(this.options, "cursorParam", "cursor");
+    String kind = "nextPage".equals(part) ? "page" : part;
+    Map<String, Object> param = FeatureOptions.foptMap(form(point), "param");
+    return FeatureOptions.foptStr(this.options, kind + "Param",
+        FeatureOptions.foptStr(param, kind, kind));
+  }
+
+  private int start(Map<String, Object> point) {
+    return FeatureOptions.foptInt(this.options, "startPage",
+        FeatureOptions.foptInt(form(point), "start", 1));
+  }
+
+  // The number that asks for the first page, where the route declares one or an
+  // option does. Else none, as a server may refuse what it does not declare.
+  private Integer first(Map<String, Object> point) {
+    boolean cursor = form(point).get("cursor") != null || declares(point, name(point, "cursor"));
+    boolean set = this.options.get("pageParam") != null || this.options.get("startPage") != null;
+    return declares(point, name(point, "nextPage")) || (set && !cursor) ? start(point) : null;
   }
 
   // Whether a part holds what the request just answered was asked for with.
@@ -441,7 +454,7 @@ public class PagingFeature extends BaseFeature {
         || FeatureOptions.fheaderHas(ctx.result.headers, "x-next-page")) {
       return false;
     }
-    long asked = after - FeatureOptions.foptInt(this.options, "startPage", 1);
+    long asked = after - start(ctx.point);
     Number pages = count(ctx, "pages", PAGES);
     if (pages != null) {
       return asked < pages.longValue();
@@ -493,13 +506,14 @@ public class PagingFeature extends BaseFeature {
       return false;
     }
     String home = home(ctx).isEmpty() ? Origin.originOf(ctx.spec.url) : home(ctx);
-    return own(ctx.spec, link, home).equals(own(ctx.spec, ctx.spec.url, home));
+    return own(ctx, link, home).equals(own(ctx, ctx.spec.url, home));
   }
 
-  private List<String> own(Spec spec, String text, String home) {
+  private List<String> own(Context ctx, String text, String home) {
+    Spec spec = ctx.spec;
     Split split = split(text);
     List<String[]> query = split.query();
-    String limitParam = FeatureOptions.foptStr(this.options, "limitParam", "limit");
+    String limitParam = name(ctx.point, "limit");
     if (this.options.get("limit") != null
         && query.stream().noneMatch((pair) -> limitParam.equals(pair[0]))) {
       query.add(new String[] {limitParam, "" + FeatureOptions.foptInt(this.options, "limit", 0)});
@@ -523,7 +537,8 @@ public class PagingFeature extends BaseFeature {
     return form instanceof Map ? (Map<String, Object>) form : Map.of();
   }
 
-  // What the answer holds at a path the model writes between backticks.
+  // What the answer holds at a path the model writes between backticks. The
+  // last name can hold dots, as `@odata.nextLink` does.
   static Object at(Result result, Object path) {
     if (!(path instanceof String)) {
       return null;
@@ -531,7 +546,14 @@ public class PagingFeature extends BaseFeature {
     Map<String, Object> answer = new LinkedHashMap<>();
     answer.put("headers", result.headers);
     answer.put("body", result.body);
-    return held(answer, ((String) path).replace("`", ""));
+    Object held = answer;
+    String rest = ((String) path).replace("`", "");
+    while (Struct.getprop(held, rest, null) == null && rest.contains(".")) {
+      int dot = rest.indexOf('.');
+      held = Struct.getprop(held, rest.substring(0, dot), null);
+      rest = rest.substring(dot + 1);
+    }
+    return Struct.getprop(held, rest, null);
   }
 
   // What a value holds at a path. The struct library answers a stored null
@@ -630,13 +652,6 @@ public class PagingFeature extends BaseFeature {
       }
     }
     return inBody(point, name);
-  }
-
-  // A route that takes or answers a cursor and declares no page number starts
-  // without one, since its server may refuse a parameter it does not declare.
-  static boolean byCursor(Map<String, Object> point, String cursorParam, String pageParam) {
-    return !declares(point, pageParam)
-        && (form(point).get("cursor") != null || declares(point, cursorParam));
   }
 
   private static final Pattern ORIGIN =

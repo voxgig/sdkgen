@@ -343,6 +343,14 @@ class FeatureCorpusTest < Minitest::Test
     end
   end
 
+  # The cases of `paging` name the page and the cursor in their usual way and start
+  # at page 1. A model or a project can name them otherwise, so the options do.
+  def from_page_one(features)
+    return features unless features.is_a?(Array)
+    usual = { "start" => 1, "param" => { "page" => "page", "cursor" => "cursor" } }
+    features.map { |item| item.is_a?(Hash) && item["name"] == "paging" ? usual.merge(item) : item }
+  end
+
   # A `refused` case builds no client: construction fails, naming the text.
   def refusal(kase, label)
     begin
@@ -724,9 +732,6 @@ class FeatureCorpusTest < Minitest::Test
   # Whether every endpoint of an operation is asked for by page number and
   # keeps the parts of a page where the cases of `paging` script them.
   def pages_by_number?(client, op)
-    param = ProjectNameConfig.shared_config.dig("feature", "paging", "options", "param") || {}
-    page = param["page"] || "page"
-    cursor = param["cursor"] || "cursor"
     points_of(client, op).all? do |point|
       form = point.dig("transform", "page") || {}
       at = ->(part) { form[part].to_s.delete("`") }
@@ -734,8 +739,8 @@ class FeatureCorpusTest < Minitest::Test
       body = point["fields"] || []
       point["kind"] != "graphql" && at.("cursor").empty? &&
         ["", "body.next"].include?(at.("next")) && ["", "body.has_more"].include?(at.("more")) &&
-        !body.include?(page) && !body.include?(cursor) &&
-        (query.include?(page) || !query.include?(cursor))
+        !body.include?("page") && !body.include?("cursor") &&
+        (query.include?("page") || !query.include?("cursor"))
     end
   end
 
@@ -997,8 +1002,8 @@ class FeatureCorpusTest < Minitest::Test
     unless kase["exchange"].nil?
       place(options, path_of("system.fetch"), exchange_fetch(kase["exchange"]["res"], xsent, xgot))
     end
-    client = build_client(kase.merge("feature" => sinks(kase["feature"], sunk), "options" => options),
-                          sent, times, got)
+    client = build_client(kase.merge("feature" => from_page_one(sinks(kase["feature"], sunk)),
+                                     "options" => options), sent, times, got)
     schemes = declared_schemes(client)
 
     # A case-level ctrl is one control object every step shares.

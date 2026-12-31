@@ -447,6 +447,16 @@ sub sinks {
 }
 
 
+# The cases of `paging` name the page and the cursor in their usual way and start
+# at page 1. A model or a project can name them otherwise, so the options do.
+sub from_page_one {
+  my ($features) = @_;
+  return $features unless ref $features eq 'ARRAY';
+  my %usual = (start => 1, param => { page => 'page', cursor => 'cursor' });
+  return [ map { ref $_ eq 'HASH' && 'paging' eq ($_->{name} // '') ? { %usual, %$_ } : $_ } @$features ];
+}
+
+
 # A `refused` case builds no client: construction fails, naming the text.
 sub refusal {
   my ($kase, $label) = @_;
@@ -918,8 +928,8 @@ sub run_case {
   my $options = { %{ $kase->{options} || {} } };
   place($options, path_of('system.fetch'), exchange_fetch($kase->{exchange}{res}, $xsent, $xgot))
     if Voxgig::Struct::ismap($kase->{exchange});
-  my $client = build_client({ %$kase, options => $options, feature => sinks($kase->{feature}, $sunk) },
-    $sent, \@at, $got);
+  my $client = build_client({ %$kase, options => $options,
+    feature => from_page_one(sinks($kase->{feature}, $sunk)) }, $sent, \@at, $got);
   my $schemes = declared_schemes($client);
 
   # A case-level ctrl is one control object every step shares.
@@ -992,10 +1002,6 @@ sub acts_on {
 # the parts of a page where the cases of `paging` script them.
 sub pages_by_number {
   my ($client, $op) = @_;
-  my $options = ProjectNameConfig::make_config()->{feature}{paging}{options} || {};
-  my $param = $options->{param} || {};
-  my $page = $param->{page} || 'page';
-  my $cursor = $param->{cursor} || 'cursor';
   for my $point (points_of($client, $op)) {
     my $form = ($point->{transform} || {})->{page} || {};
     my %at = map { my $at = $form->{$_} // ''; $at =~ s/`//g; ($_ => $at) } qw(cursor next more);
@@ -1003,7 +1009,7 @@ sub pages_by_number {
     my %body = map { $_ => 1 } @{ $point->{fields} || [] };
     return 0 unless 'graphql' ne ($point->{kind} // '') && '' eq $at{cursor}
       && $at{next} =~ /\A(?:body\.next)?\z/ && $at{more} =~ /\A(?:body\.has_more)?\z/
-      && !$body{$page} && !$body{$cursor} && ($query{$page} || !$query{$cursor});
+      && !$body{page} && !$body{cursor} && ($query{page} || !$query{cursor});
   }
   return 1;
 }

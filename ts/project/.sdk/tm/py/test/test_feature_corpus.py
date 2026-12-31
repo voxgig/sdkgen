@@ -391,6 +391,16 @@ def _sinks(node, sunk):
     return node
 
 
+def _from_page_one(features):
+    """The cases of `paging` name the page and the cursor in their usual way and
+    start at page 1. A model or a project can name them otherwise."""
+    if not isinstance(features, list):
+        return features
+    usual = {"start": 1, "param": {"page": "page", "cursor": "cursor"}}
+    return [{**usual, **item} if isinstance(item, dict) and "paging" == item.get("name") else item
+            for item in features]
+
+
 def _refusal(kase, label):
     """A `refused` case builds no client: construction fails, naming the text."""
     try:
@@ -762,10 +772,6 @@ def _acts_on(features):
 def _pages_by_number(client, op):
     """Whether every endpoint of an operation is asked for by page number and
     keeps the parts of a page where the cases of `paging` script them."""
-    param = (shared_config()["feature"]["paging"].get("options") or {}).get("param") or {}
-    page = param.get("page") or "page"
-    cursor = param.get("cursor") or "cursor"
-
     def numbered(point):
         form = (point.get("transform") or {}).get("page") or {}
         at = {part: str(form.get(part) or "").replace("`", "") for part in ("cursor", "next", "more")}
@@ -774,8 +780,8 @@ def _pages_by_number(client, op):
         body = point.get("fields") or []
         return (point.get("kind") != "graphql" and at["cursor"] == ""
                 and at["next"] in ("", "body.next") and at["more"] in ("", "body.has_more")
-                and page not in body and cursor not in body
-                and (page in query or cursor not in query))
+                and "page" not in body and "cursor" not in body
+                and ("page" in query or "cursor" not in query))
 
     return all(numbered(point) for point in _points(client, op))
 
@@ -1080,7 +1086,8 @@ def _run_case(kase, by_key, feature=None):
     options = dict(kase.get("options") or {})
     if kase.get("exchange") is not None:
         place(options, path_of("system.fetch"), _exchange_fetch(kase["exchange"].get("res"), xsent, xgot))
-    client = _client(dict(kase, feature=_sinks(kase.get("feature"), sunk), options=options), sent, at, got)
+    features = _from_page_one(_sinks(kase.get("feature"), sunk))
+    client = _client(dict(kase, feature=features, options=options), sent, at, got)
     schemes = _declared_schemes(client)
 
     # A case-level ctrl is one control object every step shares.

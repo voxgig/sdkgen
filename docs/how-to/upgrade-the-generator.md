@@ -8499,6 +8499,49 @@ The [`cache` feature](../reference/features.md#cache) no longer stores such an
 answer: the client asks the API each time, and counts a `bypass`. A stored link
 may have run out by the time it is used.
 
+## Upgrade to 5.14.0
+
+### Expect `paging` to ask under the names an endpoint declares
+
+This part is for a project that uses the `paging` feature.
+
+The first request of a list now carries a page number only where the query or the
+body of its endpoint declares one. Before, every list that takes no cursor was sent
+`page=1`, and a server that checks its parameters refused the call. This holds for a
+model from any apidef.
+
+From 11.10.0 on, apidef records in the model what an endpoint calls its cursor, its
+page number, and its page size, and whether it counts its pages from zero. With such
+a model, the feature asks that way:
+
+| The endpoint declares | Asked before | Asked now |
+| --- | --- | --- |
+| A cursor named `pageToken` | `?cursor=t1` | `?pageToken=t1` |
+| A page number named `pageNumber`, from zero | `?page=1` | `?pageNumber=0` |
+| A page size named `pageSize`, where you set `limit: 50` | `?limit=50` | `?pageSize=50` |
+
+A server that ignored those names sent its first page again, so a walk ended after a
+page or two. It now goes on to the last page, so a program that walks such a list can
+send more requests and read more records than before. The same holds for a list whose
+answer gives the next link under a name with a dot, such as `@odata.nextLink`.
+
+The options `param.cursor`, `param.page`, `param.limit`, and `start` have no default
+any more. One that your project or your program sets still wins over the model, for
+every endpoint. If you set one only because your API uses another name, you can leave
+it out once apidef 11.10.0 has written your model.
+
+Look for these in your project:
+
+- A server that needs a page number which its definition leaves out. Set `start: 1`,
+  and the first request of every list that takes no cursor carries `page=1` again.
+- A program, a hook, or a feature of your own that reads one of the four options from
+  `client.options()`. It finds a value there only where one is set.
+- A test that expects `page=1` on the first request of a list that declares no page
+  number. Remove that expectation.
+
+[The `paging` reference](../reference/features.md#paging) says which names and which
+first page a request takes.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests

@@ -243,9 +243,6 @@ function actsOn(client: any, features: string[]): Acts {
 // Whether every endpoint of an operation is asked for by page number and
 // keeps the parts of a page where the cases of `paging` script them.
 function pagesByNumber(client: any, ref: OpRef): boolean {
-  const param = client._rootctx.config.feature.paging.options?.param || {}
-  const page = param.page || 'page'
-  const cursor = param.cursor || 'cursor'
   return pointsOf(client, ref).every((pt: any) => {
     const form = pt?.transform?.page || {}
     const at = (part: string) => String(form[part] ?? '').replace(/`/g, '')
@@ -253,8 +250,8 @@ function pagesByNumber(client: any, ref: OpRef): boolean {
     const body = pt?.fields || []
     return 'graphql' !== pt?.kind && '' === at('cursor') &&
       ['', 'body.next'].includes(at('next')) && ['', 'body.has_more'].includes(at('more')) &&
-      !body.includes(page) && !body.includes(cursor) &&
-      (query.includes(page) || !query.includes(cursor))
+      !body.includes('page') && !body.includes('cursor') &&
+      (query.includes('page') || !query.includes('cursor'))
   })
 }
 
@@ -505,6 +502,15 @@ function sinks(node: any, sunk: any[]): any {
     return out
   }
   return node
+}
+
+
+// The cases of `paging` name the page and the cursor in their usual way and start
+// at page 1. A model or a project can name them otherwise, so the options do.
+function fromPageOne(features: any): any {
+  return !Array.isArray(features) ? features :
+    features.map((item: any) => 'paging' === item?.name ?
+      { start: 1, param: { page: 'page', cursor: 'cursor' }, ...item } : item)
 }
 
 
@@ -905,7 +911,7 @@ async function runCase(kase: any, byKey: Record<string, OpRef>, feature?: string
   if (null != kase.exchange) {
     place(options, pathOf('system.fetch'), exchangeFetch(kase.exchange.res, xsent, xgot))
   }
-  const client = makeClient({ res: kase.res, feature: sinks(kase.feature, sunk), options },
+  const client = makeClient({ res: kase.res, feature: fromPageOne(sinks(kase.feature, sunk)), options },
     sent, at, got)
   const schemes = declaredSchemes(client)
 

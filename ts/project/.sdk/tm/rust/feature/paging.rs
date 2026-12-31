@@ -41,13 +41,6 @@ pub struct PagingFeature {
     pub last: Value,
 }
 
-// The model records connection/cursor/more as dot paths; core::getpath takes
-// pre-split segments.
-fn getpath_dotted(path: &str, store: &Value) -> Value {
-    let segs: Vec<&str> = path.split('.').collect();
-    getpath(&segs, store)
-}
-
 impl PagingFeature {
     pub fn new() -> PagingFeature {
         PagingFeature {
@@ -158,15 +151,32 @@ impl PagingFeature {
         declared.into_iter().chain(loose).collect()
     }
 
-    // The name a cursor or a page number travels under.
+    // What a route calls a part: an option's name for it, else the model's.
     fn param(&self, point: &Value, part: &str) -> String {
-        if "nextPage" == part {
-            return fopt_str(&self.options, "pageParam", "page");
-        }
-        if graphql(point) {
+        if "cursor" == part && graphql(point) {
             return fopt_str(&self.options, "afterVar", "after");
         }
-        fopt_str(&self.options, "cursorParam", "cursor")
+        let kind = if "nextPage" == part { "page" } else { part };
+        let named = fopt_str(&getp(&form(point), "param"), kind, kind);
+        fopt_str(&self.options, &format!("{}Param", kind), &named)
+    }
+
+    fn start(&self, point: &Value) -> i64 {
+        fopt_int(&self.options, "startPage", fopt_int(&form(point), "start", 1))
+    }
+
+    // The number that asks for the first page, where the route declares one or
+    // an option does. Else none, as a server may refuse what it does not declare.
+    fn first(&self, point: &Value) -> Value {
+        let cursor = !getp(&form(point), "cursor").is_nullish()
+            || declares(point, &self.param(point, "cursor"));
+        let set = ["pageParam", "startPage"]
+            .iter()
+            .any(|name| !getp(&self.options, name).is_nullish());
+        if declares(point, &self.param(point, "nextPage")) || (set && !cursor) {
+            return Value::Num(self.start(point) as f64);
+        }
+        Value::Noval
     }
 
     // Whether a part holds what the request just answered was asked for with.
@@ -226,7 +236,7 @@ impl PagingFeature {
             }
             names.iter().find_map(|name| whole(&getp(&body, name)))
         };
-        let asked = after - fopt_int(&self.options, "startPage", 1);
+        let asked = after - self.start(&ctx.point.borrow());
         if let Some(pages) = count("pages", &PAGES) {
             return asked < pages;
         }
@@ -257,7 +267,7 @@ impl PagingFeature {
             Some(spec) => (spec.borrow().url.clone(), spec.borrow().authquery.clone()),
             None => return false,
         };
-        let limit_param = fopt_str(&self.options, "limitParam", "limit");
+        let limit_param = self.param(&ctx.point.borrow(), "limit");
         let own = |text: &str| -> (String, Vec<(String, String)>) {
             let (path, mut query) = split(text);
             if !getp(&self.options, "limit").is_nullish()
@@ -443,12 +453,16 @@ fn form(point: &Value) -> Value {
     getpath(&["transform", "page"], point)
 }
 
-// What the answer holds at a path the model writes between backticks.
+// What the answer holds at a path the model writes between backticks. The last
+// name can hold dots, as `@odata.nextLink` does.
 fn at(answer: &Value, path: Value) -> Value {
-    match path.as_str() {
-        Some(p) if !p.is_empty() => getpath_dotted(&p.replace('`', ""), answer),
-        _ => Value::Noval,
+    let path = path.as_str().unwrap_or("").replace('`', "");
+    let (mut held, mut rest) = (answer.clone(), path.as_str());
+    while let (true, Some((name, beneath))) = (getp(&held, rest).is_nullish(), rest.split_once('.')) {
+        held = getp(&held, name);
+        rest = beneath;
     }
+    getp(&held, rest)
 }
 
 fn graphql(point: &Value) -> bool {
@@ -554,13 +568,6 @@ fn declares(point: &Value, name: &str) -> bool {
             }
             _ => false,
         })
-}
-
-// A route that takes or answers a cursor and declares no page number starts
-// without one, since its server may refuse a parameter it does not declare.
-fn by_cursor(point: &Value, cursor_param: &str, page_param: &str) -> bool {
-    !declares(point, page_param)
-        && (!getp(&form(point), "cursor").is_nullish() || declares(point, cursor_param))
 }
 
 // The length of a URL's scheme and authority, when it has them.
@@ -782,10 +789,6 @@ impl Feature for PagingFeature {
             None => return,
         };
 
-        let page_param = fopt_str(&self.options, "pageParam", "page");
-        let limit_param = fopt_str(&self.options, "limitParam", "limit");
-        let cursor_param = fopt_str(&self.options, "cursorParam", "cursor");
-
         // A per-call cursor/page from ctrl takes priority (auto-iteration).
         let paging = ctx.ctrl.borrow().borrow().paging.clone();
 
@@ -808,25 +811,27 @@ impl Feature for PagingFeature {
         });
 
         if Some("cursor") == part {
-            setp(&place(&spec, &point, &cursor_param), &cursor_param, getp(&paging, "cursor"));
+            let name = self.param(&point, "cursor");
+            setp(&place(&spec, &point, &name), &name, getp(&paging, "cursor"));
         } else if let (Some("next"), Some(link)) = (part, linked) {
             follow(&spec, link);
         } else {
             // A record written back by pre_result holds the page just fetched
             // as "page" and the one to fetch as "nextPage", so nextPage wins.
+            let page_param = self.param(&point, "nextPage");
             let mut page = getp(&paging, "nextPage");
             if page.is_nullish() {
                 page = getp(&paging, "page");
             }
-            if page.is_nullish() && !by_cursor(&point, &cursor_param, &page_param) {
-                page = Value::Num(fopt_int(&self.options, "startPage", 1) as f64);
+            if page.is_nullish() {
+                page = self.first(&point);
             }
             fill(&spec, &point, &page_param, page);
         }
 
         if !getp(&self.options, "limit").is_noval() {
             let limit = Value::Num(fopt_int(&self.options, "limit", 0) as f64);
-            fill(&spec, &point, &limit_param, limit);
+            fill(&spec, &point, &self.param(&point, "limit"), limit);
         }
     }
 
