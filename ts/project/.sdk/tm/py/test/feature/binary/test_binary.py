@@ -115,12 +115,13 @@ def _raw_binary(side):
 
 
 # The slots, as the generator defines them: an action's (or the entity's own)
-# raw binary load, and its raw binary upload by update, patch or create. An
-# unnamed upload beside no unnamed load is no slot: it is a session's append,
+# raw binary load, and where no load answers it, the first other operation that
+# does makes it; and its raw binary upload by update, patch or create. An
+# unnamed upload beside no unnamed read is no slot: it is a session's append,
 # or a plain operation's body.
 def _slots():
     acc = _accessors(PROBE)
-    out = {"read": [], "write": [], "multipart": []}
+    out = {"read": [], "made": [], "write": [], "multipart": []}
     entities = CONFIG.get("entity") or {}
     for ename in sorted(entities):
         accessor = acc.get(ename)
@@ -131,20 +132,23 @@ def _slots():
         def one(opname, point):
             return {"entity": ename, "accessor": accessor, "slot": _action(point) or "", "op": opname,
                     "point": point}
-        reads = [one("load", p) for p in _points(ops, "load") if _raw_binary(p.get("response"))]
-        out["read"].extend(reads)
-        named = set(r["slot"] for r in reads)
+        readers = {}
+        for opname in ("load", "create", "update", "patch", "remove"):
+            for point in _points(ops, opname):
+                if _raw_binary(point.get("response")) and \
+                        opname == readers.setdefault(_action(point) or "", opname):
+                    out["read" if "load" == opname else "made"].append(one(opname, point))
         for opname in ("update", "patch", "create"):
             for point in _points(ops, opname):
                 slot = _action(point) or ""
-                if _raw_binary(point.get("body")) and slot not in [
+                if _raw_binary(point.get("body")) and not _raw_binary(point.get("response")) and slot not in [
                         w["slot"] for w in out["write"] if w["entity"] == ename] and \
-                        ("" != slot or "" in named):
+                        ("" != slot or "" in readers):
                     out["write"].append(one(opname, point))
         for opname in ("create", "patch", "update"):
             for point in _points(ops, opname):
                 rb = point.get("body") or {}
-                if "multipart" == rb.get("kind") and any(
+                if "multipart" == rb.get("kind") and not _raw_binary(point.get("response")) and any(
                         f.get("binary") is True for f in rb.get("fields") or []):
                     out["multipart"].append(one(opname, point))
     return {way: [slot for slot in found if _reached(slot)] for way, found in out.items()}
@@ -314,10 +318,16 @@ def _plain(fullurl, fetchdef, body=None):
         conn.close()
 
 
+# The whole body of a fetch definition, read where it is a stream.
+def _body_of(fetchdef):
+    body = fetchdef.get("body")
+    return b"".join(iter(lambda: body.read(65536), b"")) if callable(getattr(body, "read", None)) else body
+
+
 # A transport that answers with the listener's headers and fewer bytes than
 # they declare, as a reader: the response stream of the transport contract.
 def _short_fetch(fullurl, fetchdef):
-    status, reason, headers, body = _plain(fullurl, fetchdef)
+    status, reason, headers, body = _plain(fullurl, fetchdef, _body_of(fetchdef))
     return {
         "status": status, "statusText": reason, "headers": headers,
         "stream": io.BytesIO(body[:-1]),
@@ -331,10 +341,7 @@ class _Recording:
 
     def fetch(self, fullurl, fetchdef):
         self.defs.append(fetchdef)
-        body = fetchdef.get("body")
-        if callable(getattr(body, "read", None)):
-            body = b"".join(iter(lambda: body.read(65536), b""))
-        status, reason, headers, raw = _plain(fullurl, fetchdef, body)
+        status, reason, headers, raw = _plain(fullurl, fetchdef, _body_of(fetchdef))
         text = raw.decode("utf-8", errors="replace")
         return {"status": status, "statusText": reason, "headers": headers,
                 "json": lambda: json.loads(text), "body": text}, None
@@ -801,6 +808,164 @@ def _write_cases(slot):
     return out
 
 
+MARK = "MADE-BODY-q7w8"
+
+
+# What a read that sends data is given for its body: a value for its file or its first
+# part, its bytes or text, or a name of JSON, each holding MARK. Nothing where the suite
+# has no value.
+def _marked(sdk, slot):
+    point = slot["point"]
+    body = point.get("body") or {}
+    kind = body.get("kind")
+    if kind in ("multipart", "form"):
+        fields = body.get("fields") or []
+        field = next((f for f in fields if f.get("binary") is True), fields[0] if fields else None)
+        if field is None:
+            return {}
+        value = MARK
+        if field.get("binary") is True and has("fs"):
+            file = os.path.join(_tmpdir(), "part.bin")
+            with open(file, "w") as f:
+                f.write(MARK)
+            value = sdk.binary.path(file)
+        elif field.get("binary") is True:
+            value = sdk.binary.bytes(MARK.encode(), {"name": "part.bin"})
+        return {field["name"]: [value] if field.get("list") is True else value}
+    if "raw" == kind:
+        return {"$body": sdk.binary.bytes(MARK.encode()) if body.get("binary") is True else MARK}
+    return {} if "none" == kind or "remove" == slot["op"] or \
+        "`reqdata`" != (point.get("transform") or {}).get("req") else {"binary_note": MARK}
+
+
+# A slot that no load reads: the call sends what the entity's match holds, and its file
+# comes back in one piece.
+def _made_cases(slot):
+    point = slot["point"]
+    url = _url(point)
+    body = point.get("body") or {}
+    out = []
+
+    def add(name):
+        def wrap(fn):
+            out.append((_label(slot) + ": " + name, fn))
+            return fn
+        return wrap
+
+    def shown(ent):
+        return json.dumps([ent.data_get(), ent.match_get()], default=str)
+
+    @add("bytes() sends what the match holds, and leaves the entity as it was")
+    def _(net):
+        sdk = _client(net.base)
+        ent, h = _handle(sdk, slot)
+        args = _slot_args(point)
+        given = _marked(sdk, slot)
+        ent.match_set({**_held(slot), **{arg["name"]: arg["value"] for arg in args}, **given})
+        before = shown(ent)
+        for sent in (0, 1):
+            assert net.file(url) == h.bytes()
+            at = net.arrivals[sent]
+            assert (point.get("method"), url, None) == (at["method"], at["url"], at["headers"].get("range"))
+            assert _expected(args) == _carried(at["to"], at["headers"], args)
+            assert (MARK.encode() in at["body"]) == (0 < len(given)), at["body"]
+            if "multipart" == body.get("kind") and any(f.get("binary") is True for f in body["fields"]):
+                assert b'filename="part.bin"' in at["body"], at["body"]
+                assert MARK not in before, before
+        assert before == shown(ent)
+        info = h.info()
+        assert (SIZE, '"v2"', "take.bin") == (info["size"], info["etag"], info["name"])
+        assert has("digest") == (info.get("digest") or {}).get("verified")
+
+        if "raw" == body.get("kind") and body.get("binary") is True:
+            assert h.put(sdk.binary.bytes(MARK.encode())) is ent
+            assert MARK.encode() == net.arrivals[2]["body"]
+
+    @add("args go out with one call, over what the match holds")
+    def _(net):
+        sdk = _client(net.base)
+        ent, h = _handle(sdk, slot)
+        args = _marked(sdk, slot)
+        ent.match_set({**_held(slot), **{name: "held-u3" for name in args}})
+        for opts in ({"args": args}, None):
+            h.bytes(opts)
+            assert (MARK.encode() in net.arrivals[-1]["body"]) == (opts is not None and 0 < len(args))
+        ent.match_set({})
+        h.bytes({"args": _held(slot)})
+        assert {} == ent.match_get()
+        for bad in ("held-u3", [1], 7):
+            _refused(lambda: h.bytes({"args": bad}), "request_args_invalid")
+        assert 3 == len(net.arrivals)
+
+    @add("what it sends goes to the server its operation declares")
+    def _(net):
+        servers = point.get("servers")
+        point["servers"] = [{"url": net.base}]
+        try:
+            sdk = _client("")
+            ent, h = _handle(sdk, slot)
+            ent.match_set({**_held(slot), **_marked(sdk, slot)})
+            assert net.file(url) == h.bytes()
+            assert 1 == len(net.arrivals)
+        finally:
+            point.pop("servers")
+            if servers is not None:
+                point["servers"] = servers
+
+    @add("a range, a resume token and a partial file to keep are refused before any request")
+    def _(net):
+        _ent, h = _handle(_client(net.base), slot)
+        for opts, code in (({"range": {"start": 0, "length": 4}}, "binary_range_invalid"),
+                           ({"resume": {}}, "binary_resume_invalid"),
+                           ({"keepPartial": True}, "binary_resume_invalid")):
+            err = _refused(lambda: h.bytes(opts), code)
+            assert '"' + slot["op"] + '" reads the file in one piece' in str(err), str(err)
+        assert 0 == len(net.arrivals)
+
+    @add("a download that breaks is asked for once, and leaves nothing")
+    def _(net):
+        directory = _tmpdir()
+        _ent, h = _handle(_client(net.base, None, {"system": {"fetch": _short_fetch}}), slot)
+        err = _refused(lambda: h.save(os.path.join(directory, "x.bin")) if has("fs") else h.bytes(),
+                       "binary_truncated")
+        assert getattr(err, "resume", None) is None
+        assert 1 == len(net.arrivals)
+        assert [] == os.listdir(directory)
+
+    @add("ifMatch and ifNoneMatch go out as headers")
+    def _(net):
+        _ent, h = _handle(_client(net.base), slot)
+        assert 412 == _refused(lambda: h.bytes({"ifMatch": '"other"'})).status
+        assert 412 == _refused(lambda: h.bytes({"ifNoneMatch": "*"})).status
+        h.bytes({"ifMatch": ETAG})
+        assert ETAG == net.arrivals[2]["headers"].get("if-match")
+
+    @add("read: false refuses before any request")
+    def _(net):
+        _ent, h = _handle(_client(net.base, {"read": False}), slot)
+        _refused(lambda: h.bytes(), "binary_denied")
+        assert 0 == len(net.arrivals)
+
+    if has("stream") or has("fs"):
+        @add("every other way to read gives the same file")
+        def _(net):
+            ent, h = _handle(_client(net.base), slot)
+            if has("stream"):
+                assert net.file(url) == b"".join(h.stream())
+                into = io.BytesIO()
+                assert h.pipe(into) is ent
+                assert net.file(url) == into.getvalue()
+            if has("fs"):
+                directory = _tmpdir()
+                assert h.save(os.path.join(directory, "x.bin")) is ent
+                h.save_into(directory)
+                for name in ("x.bin", "take.bin"):
+                    with open(os.path.join(directory, name), "rb") as f:
+                        assert net.file(url) == f.read()
+
+    return out
+
+
 def _multipart_cases(slot):
     field = next(f for f in slot["point"]["body"]["fields"] if f.get("binary") is True)
     content = ("part\u0000\u00ff" + _label(slot)).encode("latin-1")
@@ -828,9 +993,13 @@ FOUND = _slots()
 
 # An SDK built with every feature need not declare a binary slot; the binary
 # lane requires the `ran` line, so a skip there still fails it.
-NOSLOT = not (FOUND["read"] or FOUND["write"] or FOUND["multipart"])
+NOSLOT = not any(FOUND.values())
 slotted = pytest.mark.skipif(NOSLOT, reason="this SDK declares no binary slot")
-READ = False if FOUND["read"] else "this SDK declares no binary slot to read"
+READ = False if FOUND["read"] else "this SDK declares no binary slot that a load reads" if FOUND["made"] else \
+    "this SDK declares no binary slot to read"
+# What the cases lack that need a load, an upload or a form with a file.
+ANY = READ if not (FOUND["read"] or FOUND["write"] or FOUND["multipart"]) else False
+moved = pytest.mark.skipif(bool(ANY), reason=ANY or "")
 
 
 # A block that needs what this SDK lacks is left out, and says so once, with
@@ -842,6 +1011,7 @@ def _lacking(block, why):
     return why
 
 CASES = [c for s in FOUND["read"] for c in _read_cases(s)] + \
+    [c for s in FOUND["made"] for c in _made_cases(s)] + \
     [c for s in FOUND["write"] for c in _write_cases(s)] + \
     [c for s in FOUND["multipart"] for c in _multipart_cases(s)]
 
@@ -854,6 +1024,7 @@ class _Net:
         self.arrivals = []
         self.files = {}
         self.points = {}
+        self.made = {(s["point"].get("method"), _url(s["point"])): s["point"] for s in FOUND["made"]}
         self.stopping = threading.Event()
 
     def set_fault(self, fault, name=None):
@@ -895,21 +1066,24 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             body = self.rfile.read(length) if 0 < length else b""
         url = self.path.split("?")[0]
         headers = {k.lower(): v for k, v in self.headers.items()}
-        NET.arrivals.append({"method": self.command, "url": url, "headers": headers, "body": body})
+        NET.arrivals.append({"method": self.command, "url": url, "to": NET.base + self.path,
+                             "headers": headers, "body": body})
         fault, name = NET.fault, NET.name
+        made = None if "GET" == self.command else NET.made.get((self.command, url))
 
         if "GET" != self.command:
             if (headers.get("if-match") is not None and ETAG != headers.get("if-match")) or \
                     "*" == headers.get("if-none-match"):
                 return self._send(412, {"content-type": "application/json"}, b'{"error":"precondition"}')
-            return self._send(200, {"content-type": "application/json", "etag": '"v2"'}, b'{"id":"p1"}')
+            if made is None:
+                return self._send(200, {"content-type": "application/json", "etag": '"v2"'}, b'{"id":"p1"}')
 
         file = NET.file(url)
-        media = ((NET.points.get(url) or {}).get("response") or {}).get("media") or \
+        media = ((made or NET.points.get(url) or {}).get("response") or {}).get("media") or \
             "application/octet-stream"
         out = {
             "content-type": "text/html" if "wrongtype" == fault else media,
-            "etag": ETAG,
+            "etag": ETAG if made is None else '"v2"',
             "accept-ranges": "bytes",
             "content-disposition": 'attachment; filename="' + re.sub(r'(["\\])', r"\\\1", name) + '"'
             if re.fullmatch(r"[\x20-\x7e]*", name) else
@@ -1059,21 +1233,26 @@ def _store_cases():
             return fn
         return wrap
 
-    for slot in FOUND["read"]:
+    for slot in FOUND["read"] + FOUND["made"]:
         @add(slot, "bytes() reads the seeded slot, verified where it can be")
         def _(slot=slot):
-            _ent, h = _handle(_store_client(slot), slot)
+            sdk = _store_client(slot)
+            _ent, h = _handle(sdk, slot)
+            records = next(f for f in sdk.features if "test" == f.name).options["entity"]
+            before = json.dumps(records, sort_keys=True)
             assert _store_seed(slot) == h.bytes()
+            assert before == json.dumps(records, sort_keys=True)
             info = h.info()
             assert STORE_SIZE == info["size"] and 34 == len(info["etag"])
             assert has("digest") == (info.get("digest") or {}).get("verified")
 
-        @add(slot, "bytes() reads a range of each form")
-        def _(slot=slot):
-            _ent, h = _handle(_store_client(slot), slot)
-            assert _store_seed(slot)[10:15] == h.bytes({"range": {"start": 10, "length": 5}})
-            assert {"start": 10, "end": 14, "total": STORE_SIZE} == h.info()["range"]
-            assert _store_seed(slot)[-4:] == h.bytes({"range": {"last": 4}})
+        if "load" == slot["op"]:
+            @add(slot, "bytes() reads a range of each form")
+            def _(slot=slot):
+                _ent, h = _handle(_store_client(slot), slot)
+                assert _store_seed(slot)[10:15] == h.bytes({"range": {"start": 10, "length": 5}})
+                assert {"start": 10, "end": 14, "total": STORE_SIZE} == h.info()["range"]
+                assert _store_seed(slot)[-4:] == h.bytes({"range": {"last": 4}})
 
         @add(slot, "ifMatch reads the version named, and refuses another")
         def _(slot=slot):
@@ -1110,7 +1289,7 @@ def _store_cases():
                     assert _store_seed(slot) == f.read()
 
     for slot in FOUND["write"]:
-        read = next((r for r in FOUND["read"] if r["entity"] == slot["entity"] and
+        read = next((r for r in FOUND["read"] + FOUND["made"] if r["entity"] == slot["entity"] and
                      r["slot"] == slot["slot"]), None)
         if read is None:
             continue
@@ -1180,7 +1359,7 @@ def _store_cases():
 
 
 STORE_CASES = _store_cases()
-if not NOSLOT and not _lacking("store", READ) and not STORE_CASES:
+if not NOSLOT and not _lacking("store", not FOUND["made"] and READ) and not STORE_CASES:
     _say("binary: store ran 0 case(s), 0 failed")
 
 
@@ -1192,7 +1371,7 @@ def store():
 
 @slotted
 def test_this_sdk_has_a_slot_to_store():
-    assert 0 < len(STORE_CASES) or not FOUND["read"], "no binary slot was found"
+    assert 0 < len(STORE_CASES) or not FOUND["read"] + FOUND["made"], "no binary slot was found"
 
 
 @slotted
@@ -1209,9 +1388,10 @@ def test_binary_store(store, name, run):
 # The slots whose endpoint takes an argument outside its path, where no other
 # endpoint of the operation serves the slot.
 ARGUED = [(slot, _slot_args(slot["point"])) for slot in FOUND["read"] + FOUND["write"]
-          if _slot_args(slot["point"]) and [slot["slot"]] == [
-              _action(p) or "" for p in _points(CONFIG["entity"][slot["entity"]]["op"], slot["op"])
-              if slot["slot"] == (_action(p) or "")]]
+          if _slot_args(slot["point"]) and 1 == len([
+              p for p in _points(CONFIG["entity"][slot["entity"]]["op"], slot["op"])
+              if slot["slot"] == (_action(p) or "") and
+              _raw_binary(p.get("response" if "load" == slot["op"] else "body"))])]
 ARGUMENTS = {"ran": 0, "failed": 0}
 
 
@@ -1337,6 +1517,16 @@ def _argument_cases():
                 del match[needed[-1]["name"]]
                 sent, _ent, _h, send = opened(slot, args, match)
                 _refused(send, "point_no_match")
+                assert [] == sent
+
+        route = [m.group(1) for m in (re.fullmatch(r"\{(.+)\}", str(part))
+                                      for part in slot["point"].get("parts") or []) if m is not None][-1:]
+        if route and 1 < len(_points(points, slot["op"])):
+            @add("a path argument the match lacks is named before a request")
+            def _():
+                sent, _ent, _h, send = opened(slot, args, {
+                    name: val for name, val in matching(args).items() if name not in route})
+                assert route[0] in str(_refused(send, "point_no_match"))
                 assert [] == sent
 
         plain = next((p for p in _points(points, "load") if _action(p) is None and
@@ -3232,14 +3422,18 @@ def hardening():
 
 
 HARDENING_CASES = _hardening_cases(None)
+if not NOSLOT:
+    _lacking("hardening", ANY)
 
 
 @slotted
+@moved
 def test_this_sdk_has_a_slot_to_harden():
     assert 0 < len(HARDENING_CASES), "no binary slot was found"
 
 
 @slotted
+@moved
 @pytest.mark.parametrize("name", [c[0] for c in HARDENING_CASES])
 def test_binary_hardening(hardening, name):
     run = next(c[1] for c in _hardening_cases(hardening["base"]) if c[0] == name)
@@ -3329,14 +3523,18 @@ def transport():
 
 
 TRANSPORT_CASES = _transport_cases(None, None)
+if not NOSLOT:
+    _lacking("transport", ANY)
 
 
 @slotted
+@moved
 def test_this_sdk_has_a_slot_to_send_over_the_wire():
     assert 0 < len(TRANSPORT_CASES), "no binary slot was found"
 
 
 @slotted
+@moved
 @pytest.mark.parametrize("name", [c[0] for c in TRANSPORT_CASES])
 def test_binary_transport(transport, name):
     run = next(c[1] for c in _transport_cases(*transport["bases"]) if c[0] == name)

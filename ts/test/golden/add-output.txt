@@ -1839,7 +1839,7 @@ src/cmp/py/ReadmeTopHowto_py.ts c2abfcdd8a97
 src/cmp/py/ReadmeTopQuick_py.ts c39756024f68
 src/cmp/py/ReadmeTopTest_py.ts 2a9a1dfdf195
 src/cmp/py/Schema_py.ts 63e0d9cba053
-src/cmp/py/TestClean_py.ts 81a6d72f7014
+src/cmp/py/TestClean_py.ts cf7c6c9b26b5
 src/cmp/py/TestDirect_py.ts e6ce3249c86a
 src/cmp/py/TestEntity_py.ts 66c347c41523
 src/cmp/py/Test_py.ts 637c586815a4
@@ -1890,7 +1890,7 @@ tm/py/pkg/utility/make_context.py 05aa638d104a
 tm/py/pkg/utility/make_error.py 4b1382bc6a50
 tm/py/pkg/utility/make_fetch_def.py 0d82dee0131d
 tm/py/pkg/utility/make_options.py 74fc6b53ee79
-tm/py/pkg/utility/make_point.py 377bac1170ca
+tm/py/pkg/utility/make_point.py 924dea1744f4
 tm/py/pkg/utility/make_request.py 6b3b4cfb0fb5
 tm/py/pkg/utility/make_response.py 6fc497b9fa5c
 tm/py/pkg/utility/make_result.py ee675e7690df
@@ -1927,7 +1927,7 @@ tm/py/test/feature_harness.py 983af696aee7
 tm/py/test/omni.py 0d5abfefe941
 tm/py/test/runner.py 34b8300a7c7f
 tm/py/test/sdk-test-control.json ea9bf9046c8a
-tm/py/test/test_codec.py 1d1f3c5dda1a
+tm/py/test/test_codec.py 819d706b80e9
 tm/py/test/test_concurrency.py 9eb2b07f06a7
 tm/py/test/test_construction.py 4e2a6f76c5e9
 tm/py/test/test_feature.py 6c93104662b3

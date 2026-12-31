@@ -483,9 +483,14 @@ def _usable_op(data=False):
     return None
 
 
+def _raw_binary(side):
+    return "raw" == (side or {}).get("kind") and side.get("binary") is True
+
+
 # The first write with a point that sends a raw body the model marks binary,
-# with all that a call on that point needs filled in and its action named; and
-# the media type the point declares.
+# with all that a call on that point needs filled in and its action named, and
+# whether it answers bytes, so that its slot is what calls it; and the media
+# type the point declares.
 def _binary_op():
     client = _construct(credential(CANARY["credential"]))
     entities = (client.get_root_ctx().config or {}).get("entity") or {}
@@ -498,13 +503,13 @@ def _binary_op():
                 continue
             for point in (opdefs.get(op) or {}).get("points") or []:
                 body = (point or {}).get("body") or {}
-                if "raw" != body.get("kind") or body.get("binary") is not True:
+                if not _raw_binary(body):
                     continue
                 match = _call_args(point)
                 action = ((point or {}).get("select") or {}).get("$action")
                 if action is not None:
                     match["$action"] = action
-                return (accessor, op, match), body.get("media")
+                return (accessor, op, match, _raw_binary(point.get("response"))), body.get("media")
     return None
 
 
@@ -517,7 +522,7 @@ def _skip_body():
 def _with_body(target, body):
     match = dict(target[2])
     match["$body"] = body
-    return (target[0], target[1], match)
+    return (target[0], target[1], match, *target[3:])
 
 
 # A capability URL: another origin's presigned address, with a marker in its
@@ -537,8 +542,9 @@ def _capability_leaks(text):
 
 
 # Every transfer this SDK can make: a slot's read and a slot's write, a slot
-# as the generator defines it. An unnamed upload beside no unnamed load is no
-# slot: it is a session's append, or a plain operation's body.
+# as the generator defines it, with the status that sends it to another origin.
+# An unnamed upload beside no unnamed read is no slot: it is a session's append,
+# or a plain operation's body.
 def _binary_slots():
     client = _construct(credential(CANARY["credential"]))
     entities = (client.get_root_ctx().config or {}).get("entity") or {}
@@ -549,27 +555,23 @@ def _binary_slots():
         if not callable(getattr(ent, "binary", None)):
             continue
         opdefs = (entities.get(name) or {}).get("op") or {}
-        reads, writes = set(), set()
-        for op in ["load", "update", "patch", "create"]:
+        taken = {"read": set(), "write": set()}
+        for way, op in [("read", op) for op in ("load", "create", "update", "patch", "remove")] + \\
+                [("write", op) for op in ("update", "patch", "create")]:
             for point in (opdefs.get(op) or {}).get("points") or []:
-                if False is (point or {}).get("active"):
-                    continue
-                res = (point or {}).get("response") or {}
-                body = (point or {}).get("body") or {}
+                side = (point or {}).get("response" if "read" == way else "body")
                 slot = ((point or {}).get("select") or {}).get("$action") or ""
-                read = "load" == op and "raw" == res.get("kind") and res.get("binary") is True and \\
-                    slot not in reads
-                write = "load" != op and "raw" == body.get("kind") and body.get("binary") is True and \\
-                    slot not in writes and ("" != slot or "" in reads)
-                if not read and not write:
+                if False is (point or {}).get("active") or not _raw_binary(side) or slot in taken[way] or \\
+                        ("write" == way and "" == slot and "" not in taken["read"]):
                     continue
-                (reads if read else writes).add(slot)
+                taken[way].add(slot)
                 out.append({
                     "accessor": accessor,
                     "slot": slot,
-                    "way": "read" if read else "write",
+                    "way": way,
+                    "hop": 307 if "write" == way else 302 if "load" == op else 303,
                     "match": _call_args(point),
-                    "media": res.get("media") if read else body.get("media"),
+                    "media": side.get("media"),
                 })
     return out
 
@@ -660,8 +662,7 @@ class _ScriptedConnection:
             for _chunk in body:
                 pass
         if not url.startswith("https://" + CAP_HOST + "/"):
-            status = 302 if "GET" == method.upper() else 307
-            self._raw = _wire(status, "Redirect", {"location": CAPABILITY})
+            self._raw = _wire(self._slot["hop"], "Redirect", {"location": CAPABILITY})
             return
         self._raw = self._far(url, self._slot)
 
@@ -798,7 +799,13 @@ def _drive(sdk, target, ctrl, sinks):
     out = None
     err = None
     try:
-        out = getattr(entity, target[1])(dict(target[2]), ctrl)
+        if any(target[3:]):
+            given = dict(target[2])
+            action = given.pop("$action", None)
+            entity.match_set(given)
+            out = (entity.binary() if action is None else entity.binary(action)).bytes(None, ctrl)
+        else:
+            out = getattr(entity, target[1])(dict(target[2]), ctrl)
     except Exception as e:
         err = e
     if err is not None:

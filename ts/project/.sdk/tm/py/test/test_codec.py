@@ -17,7 +17,7 @@ from urllib.parse import unquote_to_bytes
 import pytest
 
 from projectname_sdk import ProjectNameSDK
-from test.runner import at_home, at_path, credential, signed
+from test.runner import at_home, at_path, credential, signed, signs
 
 
 PROBE = ProjectNameSDK(at_path({"base": "http://127.0.0.1:1", "auth": {"active": False}}))
@@ -62,13 +62,21 @@ LEFT = []
 
 WRITES = ("create", "update", "patch")
 
+# The operations that may read a slot, in the order the generator asks them.
+READERS = ("load", "create", "update", "patch", "remove")
+
 
 def _label(ename, opname, point):
     return ename + "." + opname + ("" if _action(point) is None else ":" + _action(point))
 
 
+# An endpoint that answers bytes is read through its slot: its plain call is refused.
+def _reads_slot(ops, opname, point):
+    return _raw_binary(point.get("response")) and opname == _readers(ops).get(_action(point) or "")
+
+
 # Every endpoint whose body or answer is no JSON, and whether the suite drives it: it
-# sends the body of a write and reads the answer of a load.
+# sends the body of a write, and reads the answer of a load or a slot.
 def _coded():
     out = []
     for ename, entcfg in sorted((CONFIG.get("entity") or {}).items()):
@@ -79,6 +87,7 @@ def _coded():
                 answers = "raw" == (point.get("response") or {}).get("kind")
                 if sends or answers:
                     out.append((_label(ename, opname, point),
+                                _reads_slot(ops, opname, point) if _raw_binary(point.get("response")) else
                                 (sends and opname in WRITES) or (answers and "load" == opname)))
     return out
 
@@ -129,22 +138,44 @@ def _raw_binary(side):
     return "raw" == (side or {}).get("kind") and (side or {}).get("binary") is True
 
 
+# The operation that reads each slot, by the slot's action: the first that may.
+def _readers(ops):
+    out = {}
+    for opname in READERS:
+        for point in _points(ops, opname):
+            if _raw_binary(point.get("response")):
+                out.setdefault(_action(point) or "", opname)
+    return out
+
+
 # An entity's slots as the generator defines them: by action, the raw binary
-# load that reads it and the raw binary upload that writes it, with its
-# operation. An unnamed upload beside no unnamed load is no slot: it is a
+# answer that reads it and the raw binary upload that writes it, each with its
+# operation. An unnamed upload beside no unnamed read is no slot: it is a
 # session's append, or a plain operation's body.
 def _entity_slots(ops):
-    reads, writes = {}, {}
-    for point in _points(ops, "load"):
-        if _raw_binary(point.get("response")):
-            reads.setdefault(_action(point) or "", point)
+    readers, reads, writes = _readers(ops), {}, {}
+    for slot, opname in readers.items():
+        for point in _points(ops, opname):
+            if _raw_binary(point.get("response")) and slot == (_action(point) or "") and \
+                    not _left_out(ops, opname, point):
+                reads.setdefault(slot, (opname, point))
     for opname in ("update", "patch", "create"):
         for point in _points(ops, opname):
             slot = _action(point) or ""
-            if _raw_binary(point.get("body")) and slot not in writes and ("" != slot or "" in reads):
+            if _raw_binary(point.get("body")) and slot not in writes and ("" != slot or "" in readers):
                 writes[slot] = (opname, point)
-    return ({slot: point for slot, point in reads.items() if not _left_out(ops, "load", point)},
-            {slot: write for slot, write in writes.items() if not _left_out(ops, *write)})
+    return reads, {slot: write for slot, write in writes.items() if not _left_out(ops, *write)}
+
+
+# The last path argument that every endpoint of a slot asks for, where its operation has
+# others: a call without it reaches none of them.
+def _lacked_arg(points, point, moves):
+    def names(one):
+        return [m.group(1) for m in (re.fullmatch(r"\{(.+)\}", str(part)) for part in one.get("parts") or [])
+                if m is not None]
+    own = [one for one in points if moves(one) and _action(one) == _action(point)]
+    shared = [name for name in names(point) if all(name in names(one) for one in own)]
+    return shared[-1] if 1 < len(points) and shared else None
 
 
 # The load a created record is read back by: no action, and a record rather
@@ -158,14 +189,12 @@ def _plain_load(ops):
 
 
 def _is_slot(table, point):
-    found = table.get(_action(point) or "")
-    return found is not None and (found[1] if isinstance(found, tuple) else found) is point
+    return table.get(_action(point) or "", (None, None))[1] is point
 
 
-# Whether the entity has the point's slot: one by its action, or its own file's by a plain load.
+# Whether the entity has the point's slot: one by its action, or its own file's by a plain read.
 def _has_slot(ops, point):
-    return _action(point) is not None or any(
-        _action(load) is None and _raw_binary(load.get("response")) for load in _points(ops, "load"))
+    return _action(point) is not None or "" in _readers(ops)
 
 
 def _action(point):
@@ -256,6 +285,41 @@ def _op(ent, opname, args):
     return getattr(ent, opname)(args)
 
 
+def _arrived_as(body, arrived, expect):
+    if "form" == body["kind"]:
+        assert arrived["headers"].get("content-type") == body.get("media")
+        assert _sent(_form(arrived["body"]), expect) == expect
+    else:
+        assert _sent(_multipart(arrived), expect) == expect
+
+
+# What a slot's read is given for its body beside its path, and the check of what arrives: a
+# value for each part it declares, its bytes or text, or one name of JSON.
+def _filled(client, opname, point, label):
+    body = point.get("body") or {}
+    kind = body.get("kind")
+    if kind in ("form", "multipart"):
+        data, expect = _plan(client, body)
+        return data, lambda arrived: _arrived_as(body, arrived, expect)
+    if "raw" == kind:
+        text = 'text "' + label + '"\n'
+        given = client.binary.bytes(_content(label), {"type": body.get("media")}) \
+            if body.get("binary") is True else text
+
+        def check(arrived):
+            assert arrived["body"] == (_content(label) if body.get("binary") is True else text.encode("utf-8"))
+            assert arrived["headers"].get("content-type") == body.get("media")
+        return {"$body": given}, check
+    if "none" == kind or opname not in WRITES or "`reqdata`" != (point.get("transform") or {}).get("req"):
+        def empty(arrived):
+            assert "none" != kind or b"" == arrived["body"]
+        return {}, empty
+
+    def noted(arrived):
+        assert 'v"' + label == json.loads(arrived["body"]).get("codec_note")
+    return {"codec_note": 'v"' + label}, noted
+
+
 def _cases():
     out = []
     acc = _accessors(PROBE)
@@ -281,24 +345,39 @@ def _cases():
                         _say("codec: " + label + " left out, its endpoint requires " + header)
                     continue
 
-                if rb.get("kind") in ("form", "multipart") and writes:
+                made = "load" != opname and _raw_binary(rs)
+                if made and not _reads_slot(ops, opname, point):
+                    continue
+
+                if made:
+                    def run(client, net, accessor=accessor, opname=opname, point=point, label=label, rs=rs):
+                        data, check = _filled(client, opname, point, label)
+                        ent = getattr(client, accessor)()
+                        ent.match_set({**_params(point), **data})
+                        net.answer(rs.get("media"), _content(label))
+                        assert _content(label) == _binary(ent, _action(point) or "").bytes()
+                        check(net.arrived())
+                        with pytest.raises(Exception) as refused:
+                            _op(ent, opname, {**_params(point), **_select(point),
+                                              **_filled(client, opname, point, label)[0]})
+                        assert "binary_sink_required" == getattr(refused.value, "code", None)
+                        assert 1 == len(net.arrivals)
+                    out.append((label + " sends what the match holds, and reads its answer through a slot", run))
+
+                if not made and rb.get("kind") in ("form", "multipart") and writes:
                     def run(client, net, accessor=accessor, opname=opname, point=point, rb=rb):
                         data, expect = _plan(client, rb)
                         net.answer("application/json", b'{"id":"p1"}')
                         _op(getattr(client, accessor)(), opname,
                             {**_params(point), **_select(point), **data})
-                        arrived = net.arrived()
-                        if "form" == rb["kind"]:
-                            assert arrived["headers"].get("content-type") == rb.get("media")
-                            assert _sent(_form(arrived["body"]), expect) == expect
-                        else:
-                            assert _sent(_multipart(arrived), expect) == expect
+                        _arrived_as(rb, net.arrived(), expect)
                     out.append((label + " sends a " + rb["kind"] + " body", run))
 
                 # An upload session's append is its driver's, not a slot.
-                if "raw" == rb.get("kind") and writes and not _session(accessor):
+                slot = _is_slot(slot_writes, point)
+                if "raw" == rb.get("kind") and writes and (slot or not made) and not _session(accessor):
                     def run(client, net, accessor=accessor, opname=opname, point=point, rb=rb,
-                            label=label, slot=_is_slot(slot_writes, point)):
+                            label=label, slot=slot):
                         net.answer("application/json", b'{"id":"p1"}')
                         ent = getattr(client, accessor)()
                         ent.data_set(_params(point))
@@ -321,23 +400,49 @@ def _cases():
                     out.append((label + " sends a raw " + kind + " body", run))
 
                 if "raw" == rb.get("kind") and writes:
-                    def run(client, net, accessor=accessor, opname=opname, point=point):
+                    def run(client, net, accessor=accessor, opname=opname, point=point, made=made, rs=rs):
                         bounded = ProjectNameSDK(at_path({"base": at_home(client.options).get("base"),
                                                           "auth": {"active": False},
                                                           "limit": {"buffer": 1024}}))
-                        net.answer("application/json", b'{"id":"p1"}')
+                        net.answer(*((rs.get("media"), b"MADE") if made else ("application/json", b'{"id":"p1"}')))
                         ent = getattr(bounded, accessor)()
                         ent.data_set(_params(point))
+
+                        def send(stream):
+                            if not made:
+                                return _op(ent, opname, {**_params(point), **_select(point), "$body": stream})
+                            ent.match_set({**_params(point), "$body": stream})
+                            return _binary(ent, _action(point) or "").bytes()
                         stream = _Counting(64)
                         with pytest.raises(Exception) as refused:
-                            _op(ent, opname, {**_params(point), **_select(point), "$body": stream})
+                            send(stream)
                         assert "binary_too_large" == getattr(refused.value, "code", None)
                         assert "client.binary.stream(" in str(refused.value)
                         assert stream.reads <= 4 and stream.closed
                         assert 0 == len(net.arrivals)
-                        _op(ent, opname, {**_params(point), **_select(point), "$body": _Counting(2)})
+                        send(_Counting(2))
                         assert 1024 == len(net.arrived()["body"])
                     out.append((label + " refuses a bare stream past limit.buffer, read no further", run))
+
+                lacked = {
+                    "read": _raw_binary(rs) and _lacked_arg(
+                        _points(ops, opname), point, lambda one: _raw_binary(one.get("response"))),
+                    "write": slot and not _session(accessor) and _lacked_arg(
+                        _points(ops, opname), point, lambda one: _raw_binary(one.get("body"))),
+                }
+                for way, name in [(way, name) for way, name in lacked.items() if name]:
+                    def run(client, net, accessor=accessor, point=point, rb=rb, label=label, way=way, name=name):
+                        ent = getattr(client, accessor)()
+                        ent.match_set({k: v for k, v in _params(point).items() if k != name})
+                        handle = _binary(ent, _action(point) or "")
+                        with pytest.raises(Exception) as refused:
+                            handle.bytes() if "read" == way else handle.put(
+                                client.binary.bytes(_content(label), {"type": rb.get("media")}))
+                        assert "point_no_match" == getattr(refused.value, "code", None)
+                        assert name in str(refused.value)
+                        assert 0 == len(net.arrivals)
+                    out.append((label + " names the path argument that a " + way +
+                                " of its slot lacks, and asks for nothing", run))
 
                 if "raw" == rs.get("kind") and "load" == opname:
                     def run(client, net, accessor=accessor, point=point, rs=rs, label=label):
@@ -425,7 +530,7 @@ def _store_cases(acc, entities):
             out.append((ename + ": data_set() refuses a binary source, and keeps the record it had", run))
 
         for slot in sorted(reads):
-            point = reads[slot]
+            reader, point = reads[slot]
 
             def run(client, net, ename=ename, accessor=accessor, point=point, slot=slot):
                 _c, ent = _offline(ename, accessor, point)
@@ -453,6 +558,9 @@ def _store_cases(acc, entities):
                 desc = _store(tclient).slots()[ename]["p1"][slot]
                 assert ["etag", "size", "type"] == sorted(desc) and len(data) == desc["size"]
             out.append((ename + "." + opname + ': slot "' + slot + '" round-trips offline, outside the record', run))
+
+            if "load" != reader:
+                continue
 
             def run(client, net, ename=ename, accessor=accessor, rpoint=point, wpoint=wpoint, slot=slot):
                 _mock_table(ename, accessor, slot, rpoint, wpoint)
@@ -485,7 +593,8 @@ def _store_cases(acc, entities):
 
         for point in (ops.get("create") or {}).get("points") or []:
             rb = point.get("body") or {}
-            if "multipart" != rb.get("kind") or _left_out(ops, "create", point):
+            if "multipart" != rb.get("kind") or _raw_binary(point.get("response")) or \
+                    _left_out(ops, "create", point):
                 continue
 
             def run(client, net, ename=ename, accessor=accessor, point=point):
@@ -513,7 +622,7 @@ def _store_cases(acc, entities):
                     continue
 
                 def run(client, net, ename=ename, accessor=accessor, point=point, name=name,
-                        field=field, readpoint=reads[name]):
+                        field=field, readpoint=reads[name][1]):
                     tclient = ProjectNameSDK.test({"entity": {ename: {}}})
                     data = _content("part " + name)
                     ent = getattr(tclient, accessor)()
@@ -669,7 +778,7 @@ def test_this_sdk_has_a_point_to_drive():
               not any(name.startswith(label + " ") for name, _run in CASES)]
     assert [] == missed, "no case drives these"
     if not any(driven for _name, driven in coded):
-        pytest.skip("the suite sends what a write sends and reads what a load reads, so it drives none of " +
+        pytest.skip("the suite sends what a write sends and reads what a load or a slot reads, so it drives none of " +
                     ", ".join(label for label, _driven in coded))
 
 
@@ -721,15 +830,14 @@ def _origin_handler(origins, where):
             path = self.path.split("?")[0]
             with origins.lock:
                 origins.arrivals.append({"where": where, "path": path, "url": self.path,
-                                         "body": body,
+                                         "method": self.command, "body": body,
                                          "headers": {k.lower(): v for k, v in self.headers.items()}})
             # A slot's own path is sent to the other origin, as a store's
-            # signed URL would be.
+            # signed URL would be, with the status the case asks for.
             hop = {"/dl-out": (302, origins.far + "/file?sig=" + CAPABILITY + "&x=1"),
                    "/dl-in": (302, "/file"), "/up-out": (307, origins.far + "/up"),
                    "/up-in": (307, "/up-landed"), "/up-landed": None, "/file": None}.get(
-                path, (302 if "GET" == self.command else 307,
-                       origins.far + "/far?sig=" + CAPABILITY))
+                path, (int(self.headers.get("x-hop") or 302), origins.far + "/far?sig=" + CAPABILITY))
             if "api" == where and hop is not None:
                 self.send_response(hop[0])
                 self.send_header("location", hop[1])
@@ -819,7 +927,7 @@ def test_binary_origins():
         _say("binary: origins skipped, this SDK declares no binary slot",
              "binary: origins refused 0 redirect(s), followed 0, leaked 0 credential(s)")
     lack = [why for way, why in (("read", "no read slot to follow"), ("write", "no write slot to refuse"))
-            if not any(way == s[3] for s in slots)]
+            if not any(way == s[4] for s in slots)]
     if slots and lack:
         _say("binary: origins has " + " and ".join(lack))
     counts = {"refused": 0, "followed": 0, "leaked": 0}
@@ -962,6 +1070,8 @@ def _fetcher_origins(origins, api, counts):
         assert refused == (why is not None), (transfer, src, dst, why)
 
 
+# The raw binary slots, read and written, that another origin can be tried with. A read
+# that sends data is tried by a 303, which drops its body, and by a 307, which keeps it.
 def _origin_slots():
     probe = ProjectNameSDK(at_path({"base": "http://127.0.0.1:1", "auth": {"active": False}}))
     acc = _accessors(probe)
@@ -971,41 +1081,51 @@ def _origin_slots():
             continue
         ops = CONFIG["entity"][ename].get("op") or {}
         reads, writes = _entity_slots(ops)
-        for opname in ("load", "update", "patch", "create"):
+        for opname in ("load", "update", "patch", "create", "remove"):
             for point in _points(ops, opname):
-                if "load" == opname and _is_slot(reads, point):
-                    slots.append((acc[ename], _action(point) or "", point, "read"))
-                elif "load" != opname and _is_slot(writes, point):
-                    slots.append((acc[ename], _action(point) or "", point, "write"))
+                slot = (acc[ename], _action(point) or "", opname, point)
+                if _is_slot(reads, point) and opname == reads[slot[1]][0]:
+                    slots.append((*slot, "read", 302 if "load" == opname else 303))
+                    if "load" != opname and _filled(probe, opname, point, "origin")[0]:
+                        slots.append((*slot, "send", 307))
+                if "load" != opname and _is_slot(writes, point):
+                    slots.append((*slot, "write", 307))
     return slots
 
 
 def _handle_origins(origins, api, counts, slots):
-    for accessor, slot, point, way in slots:
+    for accessor, slot, opname, point, way, hop in slots:
         origins.arrivals.clear()
-        want = (point.get("response") or {}).get("media") if "read" == way else "application/json"
-        client = ProjectNameSDK(at_path(signed({"base": api,
-                                                **credential(ORIGIN_SECRET, ORIGIN_SECRET),
-                                                "clean": {"values": [ORIGIN_SECRET]},
-                                                "headers": {"authorization": "Bearer " + ORIGIN_SECRET,
-                                                            "x-want": want},
-                                                "feature": RETRY})))
+        want = "application/json" if "write" == way else (point.get("response") or {}).get("media")
+        opts = {"base": api, **credential(ORIGIN_SECRET, ORIGIN_SECRET),
+                "clean": {"values": [ORIGIN_SECRET]},
+                "headers": {"authorization": "Bearer " + ORIGIN_SECRET, "x-want": want, "x-hop": str(hop)},
+                "feature": RETRY}
+        # A signer refuses a form it cannot hash, so there the header is the credential.
+        unsigned = "multipart" == (point.get("body") or {}).get("kind") and signs(opts)
+        client = ProjectNameSDK(at_path({**opts, "auth": {"active": False}} if unsigned else signed(opts)))
         ent = getattr(client, accessor)()
         ent.data_set(_params(point))
-        ent.match_set(_params(point))
+        ent.match_set({**_params(point), **({} if "write" == way or "load" == opname else
+                                            _filled(client, opname, point, "origin")[0])})
         handle = _binary(ent, slot)
         explain = {}
         if "read" == way:
             got = handle.bytes(None, {"explain": explain})
             assert b"FAR-BYTES" == got
-            assert ["api", "other"] == [a["where"] for a in origins.landed()]
-            assert _carries(origins.landed()[0])
+            landed = origins.landed()
+            assert ["api", "other"] == [a["where"] for a in landed]
+            assert ("GET", b"") == (landed[1]["method"], landed[1]["body"])
+            assert _carries(landed[0])
             _no_leak(origins, counts)
             counts["followed"] += 1
             continue
         with pytest.raises(Exception) as refused:
-            handle.put(client.binary.bytes(b"UP", {"type": (point.get("body") or {}).get("media")}),
-                       None, {"explain": explain})
+            if "send" == way:
+                handle.bytes(None, {"explain": explain})
+            else:
+                handle.put(client.binary.bytes(b"UP", {"type": (point.get("body") or {}).get("media")}),
+                           None, {"explain": explain})
         assert "binary_redirect_refused" == getattr(refused.value, "code", None), refused.value
         assert ["api"] == [a["where"] for a in origins.landed()]
         assert explain, "the explain record is empty"
@@ -1103,16 +1223,17 @@ def test_binary_limits():
 
 
 # Without the binary feature, a slot's bytes() holds the same type, identity
-# and length rules as the feature, through the same functions.
+# and length rules as the feature, through the same functions. A load's comes first.
 def _core_read():
     acc = _accessors(PROBE)
+    found = []
     for ename in sorted(CONFIG.get("entity") or {}):
         if acc.get(ename) is None or _session(acc[ename]):
             continue
-        ops = CONFIG["entity"][ename].get("op") or {}
-        for point in _points(ops, "load"):
-            if _raw_binary(point.get("response")) and not _left_out(ops, "load", point):
-                return acc[ename], point
+        reads, _writes = _entity_slots(CONFIG["entity"][ename].get("op") or {})
+        found += [(opname, acc[ename], point) for opname, point in reads.values()]
+    for _op_, accessor, point in sorted(found, key=lambda it: "load" != it[0])[:1]:
+        return accessor, point
     return None, None
 
 

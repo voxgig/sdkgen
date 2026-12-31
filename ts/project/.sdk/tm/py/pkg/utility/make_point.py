@@ -114,6 +114,19 @@ def _absent(ctx: ProjectNameContext, reqselector: Any, selector: Any,
     return missing
 
 
+# A handle's call chooses only among the points that move its file.
+def _eligible(ctx: ProjectNameContext) -> list[dict[str, Any]]:
+    transfer = getattr(ctx.ctrl, "transfer", None) if ctx.ctrl is not None else None
+    way = (transfer or {}).get("direction")
+    if way is None or transfer.get("session") is not None:
+        return ctx.op.points
+
+    def moved(point):
+        side = vs.getprop(point, "response" if "read" == way else "body")
+        return "raw" == vs.getprop(side, "kind") and vs.getprop(side, "binary") is True
+    return [point for point in ctx.op.points if moved(point)]
+
+
 # Once the point is known, a body of bytes it answers is refused and the
 # sources its binary fields carry are lifted out of the data.
 def make_point_util(ctx: ProjectNameContext) -> tuple[dict[str, Any] | None, Any]:
@@ -151,6 +164,8 @@ def _select_point(ctx: ProjectNameContext) -> tuple[dict[str, Any] | None, Any]:
         return None, ctx.make_error("point_no_points",
             'Operation "' + op.name + '" has no endpoint definitions.')
 
+    points = _eligible(ctx)
+
     if op.input == "data":
         reqselector = ctx.reqdata
         selector = ctx.data
@@ -169,8 +184,7 @@ def _select_point(ctx: ProjectNameContext) -> tuple[dict[str, Any] | None, Any]:
         # closely; the first of equals.
         point = None
         best = -1
-        for i in range(len(op.points)):
-            cand = op.points[i]
+        for cand in points:
             select_def = to_map(vs.getprop(cand, "select"))
             found = True
 
@@ -208,7 +222,7 @@ def _select_point(ctx: ProjectNameContext) -> tuple[dict[str, Any] | None, Any]:
             req_action = vs.getprop(reqselector, "$action") \
                 if reqselector is not None else None
             if req_action is not None:
-                acting = [cand for cand in op.points
+                acting = [cand for cand in points
                           if req_action == vs.getprop(vs.getprop(cand, "select"), "$action")]
                 if 0 == len(acting):
                     return None, ctx.make_error("point_action_invalid",
@@ -221,7 +235,7 @@ def _select_point(ctx: ProjectNameContext) -> tuple[dict[str, Any] | None, Any]:
 
             # A call without an action falls back to a point without one, as
             # generation does, and only to a route the call can fill.
-            plain = [cand for cand in op.points
+            plain = [cand for cand in points
                      if vs.getprop(to_map(vs.getprop(cand, "select")), "$action") is None]
             if 0 == len(plain):
                 return None, ctx.make_error("point_action_required",
