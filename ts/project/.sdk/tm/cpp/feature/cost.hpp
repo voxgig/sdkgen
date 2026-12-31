@@ -35,6 +35,7 @@
 
 #include "../core/types.hpp"
 #include "../utility/op_key.hpp"
+#include "../utility/origin.hpp"
 #include "base.hpp"
 #include "options.hpp"
 
@@ -97,6 +98,8 @@ public:
     auto inner = ctx->utility->fetcher;
     ctx->utility->fetcher = [this, inner](CtxPtr ctx2, const std::string& url,
                                           const Value& fetchdef) -> Value {
+      // A request to another origin is not the API's to charge.
+      if (util::bareOf(ctx2, url, fetchdef)) return inner(ctx2, url, fetchdef);
       return charge(ctx2, url, fetchdef, inner);
     };
   }
@@ -188,7 +191,7 @@ private:
       // here, as one that got no answer. It names the source only where no
       // other did.
       const std::string source = p->source;
-      for (; 0 < p->open; p->open--) tally(ctx, *p, Value::undef());
+      for (; 0 < p->open; p->open--) tally(ctx, *p, Value::undef(), "");
       if ("none" != source) p->source = source;
     }
 
@@ -317,7 +320,7 @@ private:
       std::lock_guard<std::mutex> hold(lock);
       if (!p->closed) {
         p->open--;
-        tally(ctx, *p, res);
+        tally(ctx, *p, res, url);
       }
     }
 
@@ -334,9 +337,9 @@ private:
 
   // Adds one attempt, priced by its answer where one was read; runs under the
   // lock.
-  void tally(const CtxPtr& ctx, Pending& p, const Value& res) {
+  void tally(const CtxPtr& ctx, Pending& p, const Value& res, const std::string& url) {
     std::string source = "none";
-    double amount = price(ctx, res, source);
+    double amount = price(ctx, res, url, source);
 
     // Accumulated here, committed once at preDone. Adding each attempt to the
     // running total and then subtracting it again when a body figure
@@ -355,11 +358,15 @@ private:
     total.attempts++;
   }
 
-  // Price one attempt: a reported header figure, else the rate table, else
-  // the flat unit.
-  double price(CtxPtr ctx, const Value& res, std::string& source) {
+  // Price one attempt: a header figure the API reported, else the rate table,
+  // else the flat unit. A redirect can leave the answer with another origin; one
+  // with no origin, which a transport given relative URLs reports, is the API's.
+  double price(CtxPtr ctx, const Value& res, const std::string& url, std::string& source) {
+    const std::string answered = as_str(getp(res, "url"));
+    const std::string& at = answered.empty() ? url : answered;
+    const bool foreign = !util::originOf(at).empty() && !util::apiOrigin(ctx, at);
     std::string header = fopt::foptStr(options, "header", "");
-    if (!header.empty()) {
+    if (!header.empty() && !foreign) {
       std::string raw = fopt::fresHeader(res, header);
       double n = 0.0;
       if (readNumber(raw, n)) {

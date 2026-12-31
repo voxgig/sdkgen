@@ -75,7 +75,7 @@ public final class PrepareHeaders {
   }
 
   // An argument that the entity's match holds gives way to the call's own headers.
-  private static List<Param.CallArg> carriedArgs(Context ctx, String kind) {
+  static List<Param.CallArg> carriedArgs(Context ctx, String kind) {
     Map<String, Object> headers = ownHeaders(ctx);
     List<String> own = new ArrayList<>();
     headers.keySet().forEach((name) -> own.add(placed("header", name)));
@@ -154,7 +154,7 @@ public final class PrepareHeaders {
     return ctrl;
   }
 
-  private static Map<String, Object> ownHeaders(Context ctx) {
+  static Map<String, Object> ownHeaders(Context ctx) {
     return copied(ctx.ctrl == null ? null : Plain.headerMap(ctx.ctrl.headers));
   }
 

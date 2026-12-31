@@ -8,6 +8,7 @@ import json
 from numbers import Number
 import re
 import threading
+from types import ModuleType
 from urllib.parse import quote
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
@@ -492,8 +493,9 @@ def _sensitive_key(cfg: dict[str, Any], key: Any) -> bool:
     return False
 
 
+# A class and a module are code as a function is, and hold no data of a request.
 def _is_function(val: Any) -> bool:
-    return callable(val) and not isinstance(val, type)
+    return callable(val) or isinstance(val, ModuleType)
 
 
 # The request body of a point the model marks binary, and a response body

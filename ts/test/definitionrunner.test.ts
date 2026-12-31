@@ -1,5 +1,5 @@
 import { test, describe } from 'node:test'
-import { rejects, doesNotReject } from 'node:assert'
+import { rejects, doesNotReject, strictEqual } from 'node:assert'
 
 import { readFileSync } from 'node:fs'
 import Path from 'node:path'
@@ -87,6 +87,16 @@ describe('definition runner', () => {
   const impls: Record<string, any> = {
     ts: loadRunner('ts').runDefinitionPoint,
     js: loadRunner('js').runDefinitionPoint,
+  }
+
+  for (const lang of ['ts', 'js'] as const) {
+    test(lang + ': an error that has an id is not the record an answer holds', () => {
+      const { recordOf } = loadRunner(lang)
+      const report = { id: 'r1' }
+      strictEqual(recordOf({ status: 'done', report }, 'id', 'report'), report)
+      strictEqual(recordOf({ status: 'failed', error: { id: 'e1' } }, 'id', 'report'), null)
+      strictEqual(recordOf({ status: 'done', report, error: { id: 'e1' } }, 'id', 'report'), report)
+    })
   }
 
   for (const [lang, run] of Object.entries(impls)) {

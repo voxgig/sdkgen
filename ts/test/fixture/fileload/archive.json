@@ -3,7 +3,7 @@
  "info": {
   "title": "Archive",
   "version": "1.0.0",
-  "description": "What public APIs do and a small example leaves out: the one plain load that takes no argument answers a file, a file goes up and a text comes back without an argument, and another file is kept below two parents."
+  "description": "What public APIs do and a small example leaves out: the one plain load that takes no argument answers a file, a file goes up and a text comes back without an argument, another file is kept below two parents, a record's file is all that can be loaded of it, an export names none of the records that the API makes, and a file that one operation makes is replaced by another."
  },
  "servers": [
   {
@@ -110,6 +110,60 @@
        "text/plain": {
         "schema": {
          "type": "string"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/crates": {
+   "get": {
+    "operationId": "listCrates",
+    "tags": [
+     "crates"
+    ],
+    "responses": {
+     "200": {
+      "description": "The crates",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/Crate"
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/crates/{crateId}/label": {
+   "get": {
+    "operationId": "getCrateLabel",
+    "tags": [
+     "crates"
+    ],
+    "parameters": [
+     {
+      "name": "crateId",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The crate's label",
+      "content": {
+       "application/octet-stream": {
+        "schema": {
+         "type": "string",
+         "format": "binary"
         }
        }
       }
@@ -314,6 +368,179 @@
      }
     }
    }
+  },
+  "/scrolls": {
+   "get": {
+    "operationId": "listScrolls",
+    "tags": [
+     "scrolls"
+    ],
+    "responses": {
+     "200": {
+      "description": "The scrolls",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/Scroll"
+         }
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "operationId": "createScroll",
+    "tags": [
+     "scrolls"
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Scroll"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "The new scroll",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Scroll"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/scrolls/export": {
+   "get": {
+    "operationId": "exportScrolls",
+    "tags": [
+     "scrolls"
+    ],
+    "responses": {
+     "200": {
+      "description": "The scrolls as one file",
+      "content": {
+       "application/octet-stream": {
+        "schema": {
+         "type": "string",
+         "format": "binary"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/stamps": {
+   "post": {
+    "operationId": "createStamp",
+    "tags": [
+     "stamps"
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/octet-stream": {
+       "schema": {
+        "type": "string",
+        "format": "binary"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "The new stamp",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Stamp"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/stamps/{stampId}": {
+   "get": {
+    "operationId": "getStamp",
+    "tags": [
+     "stamps"
+    ],
+    "parameters": [
+     {
+      "name": "stampId",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The stamp's file",
+      "content": {
+       "application/octet-stream": {
+        "schema": {
+         "type": "string",
+         "format": "binary"
+        }
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "operationId": "replaceStamp",
+    "tags": [
+     "stamps"
+    ],
+    "parameters": [
+     {
+      "name": "stampId",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/octet-stream": {
+       "schema": {
+        "type": "string",
+        "format": "binary"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The stamp",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Stamp"
+        }
+       }
+      }
+     }
+    }
+   }
   }
  },
  "components": {
@@ -336,7 +563,40 @@
      }
     }
    },
+   "Crate": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     }
+    }
+   },
    "Paper": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     }
+    }
+   },
+   "Scroll": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     }
+    }
+   },
+   "Stamp": {
     "type": "object",
     "properties": {
      "id": {

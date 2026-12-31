@@ -49,6 +49,9 @@ defmodule ProjectName.SecretsTest do
   @keyless if(nil == ProjectName.Omni.keyed(nil), do: ProjectName.Omni.unkeyed())
   if @keyless, do: IO.puts("SKIP secrets: " <> @keyless)
 
+  @uncalled if(ProjectName.Omni.askable() == [], do: ProjectName.Omni.uncalled())
+  if @uncalled, do: IO.puts("SKIP secrets entity path: " <> @uncalled)
+
   @envprefix "PROJECTENV_TEST_SECRETS_"
   @base "http://raw.test/api"
 
@@ -227,7 +230,7 @@ defmodule ProjectName.SecretsTest do
     ProjectName.new(keyed(opts))
   end
 
-  defp allowed, do: S.jt(["direct", "graphql", "list", "load"])
+  defp allowed, do: S.jt(["direct", "graphql", "list", "load", "create", "update", "patch", "remove"])
 
   # The feature switched off, whatever the project's model says.
   defp inactive, do: S.jm(["secrets", S.jm(["active", false])])
@@ -624,45 +627,42 @@ defmodule ProjectName.SecretsTest do
     # the seam. Resolution is at the transport for both, so one rule covers
     # them; this proves it rather than assuming it.
     #
-    # The entity is discovered from the SDK's own config rather than named,
-    # because this file is a TEMPLATE: it ships to every project, and no
-    # project's entity names are known here.
+    # The op is read off the SDK's own config rather than named, because this
+    # file is a TEMPLATE: it ships to every project, and no project's entity
+    # names are known here.
+    if @uncalled, do: @tag(skip: @uncalled)
+
     test "active: a provider ERROR fails an ENTITY op rather than sending" do
       r = recorder()
       client = sdk(r, [{"feature", secrets([{"providers", providers([broken()])}])}])
 
-      case list_op(client) do
-        nil ->
-          # An SDK with no listable entity has no entity path to exercise.
-          IO.puts("SKIP entity path: this SDK has no list op callable without a match")
+      # The op FAILS - that is the point - and by default an entity op
+      # raises rather than returning its error, so the refusal is caught
+      # here and matched on the PROVIDER'S OWN message. An unrelated
+      # failure (a blocked op, a missing route) must not stand in for
+      # fail-closed.
+      message = drive(client, &(api(r) != [] or &1 =~ "vault unreachable"))
 
-        op ->
-          # The op FAILS - that is the point - and by default an entity op
-          # raises rather than returning its error, so the refusal is caught
-          # here and matched on the PROVIDER'S OWN message. An unrelated
-          # failure (a blocked op, a missing route) must not stand in for
-          # fail-closed.
-          assert opfail(op) =~ "vault unreachable",
-                 "the entity op did not fail with the provider's own error: " <> opfail(op)
+      assert api(r) == [],
+             "an entity op must not go out unauthenticated because a provider" <>
+               " broke, but one reached the transport: " <> wire(r)
 
-          assert api(r) == [],
-                 "an entity op must not go out unauthenticated because a provider" <>
-                   " broke, but one reached the transport: " <> wire(r)
+      assert message =~ "vault unreachable",
+             "the entity op did not fail with the provider's own error: " <> message
 
-          c = recorder()
-          control = sdk(c, [{"feature", secrets([{"providers", providers([working()])}])}])
+      c = recorder()
+      control = sdk(c, [{"feature", secrets([{"providers", providers([working()])}])}])
 
-          # The control op itself may fail on the stub's response shape -
-          # irrelevant here. What matters is that the request reached the
-          # transport carrying the resolved credential.
-          opfail(list_op(control))
+      # The control op itself may fail on the stub's response shape -
+      # irrelevant here. What matters is that the request reached the
+      # transport carrying the resolved credential.
+      drive(control, fn _ -> api(c) != [] end)
 
-          assert length(api(c)) == 1,
-                 "the control entity op never reached system.fetch, so this test" <>
-                   " cannot observe a request going out at all"
+      assert length(api(c)) == 1,
+             "the control entity op never reached system.fetch, so this test" <>
+               " cannot observe a request going out at all"
 
-          auth_is(hd(api(c)), "RAWKEY01")
-      end
+      auth_is(hd(api(c)), "RAWKEY01")
     end
 
     # A MALFORMED chain entry is a refusal, not a shorter chain. `providers:
@@ -708,15 +708,12 @@ defmodule ProjectName.SecretsTest do
       assert S.getprop(gql, "ok") == false, "graphql() went out on a malformed chain"
       assert err_message(gql) =~ "not a provider or a provider spec"
 
-      case list_op(client) do
-        nil ->
-          # An SDK with no listable entity has no entity path to exercise;
-          # the two raw paths above still hold the rule.
-          IO.puts("SKIP entity path: this SDK has no list op callable without a match")
+      # Without an operation the two raw paths above still hold the rule.
+      if ProjectName.Omni.askable() != [] do
+        message = drive(client, &(api(r) != [] or &1 =~ "not a provider or a provider spec"))
 
-        op ->
-          assert opfail(op) =~ "not a provider or a provider spec",
-                 "the entity op did not fail with sekreto's own refusal: " <> opfail(op)
+        assert message =~ "not a provider or a provider spec",
+               "the entity op did not fail with sekreto's own refusal: " <> message
       end
 
       assert api(r) == [],
@@ -2015,45 +2012,36 @@ defmodule ProjectName.SecretsTest do
     if @noauth, do: @describetag(skip: @noauth)
     if @keyless, do: @describetag(skip: @keyless)
 
+    if @uncalled, do: @tag(skip: @uncalled)
+
     test "reads bare with the feature active" do
       refused = fn env, fextra, statuses ->
         Enum.each(env, fn {k, v} -> System.put_env(@envprefix <> k, v) end)
         r = recorder(%{api: statuses})
         client = sdk(r, [{"feature", envchain(fextra)}])
-        op = list_op(client) || entity_op(client, "load")
-
-        if op == nil,
-          do: IO.puts("SKIP secrets refusal: this SDK has no list or load op callable without a match")
-
-        msg = if op == nil, do: nil, else: opfail(op)
+        msg = drive(client, fn _ -> api(r) != [] end)
         Enum.each(env, fn {k, _v} -> System.delete_env(@envprefix <> k) end)
 
-        if msg != nil do
-          assert msg =~ ~r/request: 401: [^:]*$/, "expected a bare message, got: " <> msg
-        end
-
-        {r, msg != nil}
+        assert msg =~ ~r/request: 401: [^:]*$/, "expected a bare message, got: " <> msg
+        r
       end
 
-      {r, ran} = refused.([{@credkey, "BAREKEY01"}], [], [401])
-      if ran, do: auth_is(hd(api(r)), "BAREKEY01")
-      resolved = if ran, do: 1, else: 0
+      r = refused.([{@credkey, "BAREKEY01"}], [], [401])
+      auth_is(hd(api(r)), "BAREKEY01")
+      resolved = 1
 
-      {r, ran} =
+      r =
         refused.([{"REFRESH_TOKEN", "BAREREFRESH01"}],
           [{"name", "refresh_token"}, {"exchange", S.jm(["active", true])}], [401, 401])
 
-      if ran do
-        assert length(token(r)) == 2, "expected the first refresh and one on the refusal"
-        assert length(api(r)) == 2, "expected the request to be retried once"
-        auth_is(Enum.at(api(r), 1), "ACCESS02")
-      end
+      assert length(token(r)) == 2, "expected the first refresh and one on the refusal"
+      assert length(api(r)) == 2, "expected the request to be retried once"
+      auth_is(Enum.at(api(r), 1), "ACCESS02")
+      refreshed = 1
 
-      refreshed = if ran, do: 1, else: 0
-
-      {r, ran} = refused.([], [], [401])
-      if ran, do: assert(hd(api(r)).auth == nil, "nothing resolved, yet a credential went out")
-      none = if ran, do: 1, else: 0
+      r = refused.([], [], [401])
+      assert hd(api(r)).auth == nil, "nothing resolved, yet a credential went out"
+      none = 1
 
       IO.puts(
         "\nsecrets: 401 bare with a resolved credential: #{resolved}, " <>
@@ -2672,56 +2660,14 @@ defmodule ProjectName.SecretsTest do
 
   # ---- template helpers ----------------------------------------------------
 
-  # A callable `list` op for SOME entity this SDK generates, or nil.
-  #
-  # SEARCH for a usable op rather than taking the first entity and hoping: an
-  # API's first entity by name need not have a `list`, and a template cannot
-  # know which does.
-  defp list_op(client), do: entity_op(client, "list")
-
-  # nil only where the config gives no entity that op without a match: one it
-  # declares that no entity module answers fails, so a broken search cannot
-  # read as an SDK without the op.
-  defp entity_op(client, opname) do
-    ents = S.getprop(ProjectName.Config.make_config(), "entity")
-    op = String.to_atom(opname)
-
-    names =
-      if S.ismap(ents) do
-        Enum.filter(S.keysof(ents), fn name ->
-          S.ismap(S.getpath(ents, name <> ".op." <> opname)) and
-            unrouted?(S.getpath(ents, name <> ".op." <> opname <> ".points"))
-        end)
-      else
-        []
-      end
-
-    found =
-      Enum.find_value(names, fn name ->
-        ent = ProjectName.Omni.entity(client, name)
-        mod = S.getprop(ent, "_module")
-
-        if mod != nil and Code.ensure_loaded?(mod) and function_exported?(mod, op, 3) do
-          fn -> apply(mod, op, [ent, nil, nil]) end
-        end
-      end)
-
-    if names != [] and found == nil do
-      flunk("the config gives " <> Enum.join(names, ", ") <> " a " <> opname <>
-              " op, but no entity module answers it")
-    end
-
-    found
-  end
-
-  # An op called with no match can take only a route naming no path parameter.
-  # The config holds struct lists, which `is_list` never matches.
-  defp unrouted?(points) do
-    S.islist(points) and
-      Enum.any?(ProjectName.Helpers.entries(points), fn {_i, pt} ->
-        params = S.getpath(pt, "args.params")
-        not S.islist(params) or S.size(params) == 0
-      end)
+  # Run the SDK's own calls until `stop` holds of the last one's failure
+  # message, and answer with that message. A call may fail before the
+  # transport, which is why several may need running.
+  defp drive(client, stop) do
+    Enum.find_value(ProjectName.Omni.calls(client), fn call ->
+      message = opfail(call)
+      if stop.(message), do: message
+    end) || flunk("no entity operation reached the transport or the refusal - nothing to assert on")
   end
 
   # Run an entity op and answer with its failure MESSAGE ("" when it

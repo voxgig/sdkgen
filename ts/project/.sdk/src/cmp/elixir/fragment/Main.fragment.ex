@@ -108,8 +108,12 @@ defmodule ProjectName do
         {_, i} -> i + 1
       end
 
+    # Base features init first, then the check of a bare request wraps their
+    # transport, then signers, wherever they sit in the order, then the rest.
     {inner, outer} = Enum.split(others, at)
-    Enum.each(inner ++ signers ++ outer, fn fe -> Utility.feature_init(rootctx, fe) end)
+    Enum.each(inner, fn fe -> Utility.feature_init(rootctx, fe) end)
+    S.setprop(utility, "fetcher", ProjectName.Origin.bare_guard(S.getprop(utility, "fetcher")))
+    Enum.each(signers ++ outer, fn fe -> Utility.feature_init(rootctx, fe) end)
     Utility.feature_hook(rootctx, "PostConstruct")
 
     client

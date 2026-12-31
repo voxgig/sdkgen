@@ -273,6 +273,10 @@ sub label { return PipelineLabel->new('text' => $_[0]) }
 sub jsoned { return Voxgig::Struct::jsonify($_[0], { 'indent' => 0 }) }
 sub coded { my ($err) = @_; return "$err->{code}: $err->{msg}" }
 
+# A refusal of a value that has no text, and what an error says from there on.
+sub no_text { my ($at, $kind) = @_; return qq(request_param_encode: the value of "$at" has no text ($kind)) }
+sub refusal { my ($err) = @_; return ref $err ? coded($err) =~ s/: \K.*?(?=the value)//r : $err }
+
 for my $case (
   [day(), $DAY], [PipelineDay->new('nanosecond' => 250_000_000), '2026-01-02T03:04:05.250Z'],
   [PipelineDay->new('floating' => 1), '2026-01-02T03:04:05'], [midnight(), '2026-01-02T00:00:00Z'],
@@ -377,10 +381,6 @@ sub linked {
     'a call passes: a body is refused where an object gives a new one of its kind each time');
   is(ProjectNameUtilities::source_in($linked), undef, 'a call passes: values that hold each other hold no file source');
   cmp_ok(time - $start, '<', 5, 'a call passes: each of many values that hold each other is read once');
-  my @list = (1);
-  push @list, \@list;
-  is(ProjectNameUtilities::header_text('x', \@list), '1,a circular reference',
-    'a call passes: a list that holds itself, as a header');
 }
 
 {
@@ -424,7 +424,8 @@ sub passed_record {
   my ($data, $kind, $req) = @_;
   my $ctx = make_ctx(opname => 'create');
   $ctx->{op} = ProjectNameOperation->new({ 'name' => 'create', 'entity' => 'x', 'input' => 'data' });
-  $ctx->{point} = { 'method' => 'POST', 'parts' => ['x'], 'body' => { 'kind' => $kind // 'json', 'field' => [] },
+  $ctx->{point} = { 'method' => 'POST', 'parts' => ['x'],
+    'body' => { 'kind' => $kind // 'json', 'field' => [], 'fields' => [{ 'name' => 'file', 'binary' => Voxgig::Struct::JTRUE() }] },
     'transform' => { 'req' => $req // '`reqdata`', 'res' => '`body`' } };
   $ctx->{reqdata} = ProjectNameUtilities::record($data);
   $ctx->{spec} = spec_of('base' => 'http://h', 'path' => 'x', 'method' => 'POST');
@@ -445,15 +446,58 @@ for my $req ('`reqdata`', { 'home' => '`reqdata.home`', 'list' => '`reqdata.list
 }
 
 SKIP: {
-  skip 'a call passes: this SDK sends no form', 2 unless ref $utility->{codec}{form} eq 'CODE';
+  skip 'a call passes: this SDK sends no form', 1 unless ref $utility->{codec}{form} eq 'CODE';
   is(passed_record({ 'at' => day(), 'cost' => label('5 EUR'), 'n' => Math::BigInt->new('12345678901234567890123'),
     'on' => \1 }, 'form') =~ s/\+/%20/gr,
     'at=2026-01-02T03%3A04%3A05%2B09%3A00&cost=5%20EUR&n=12345678901234567890123&on=true',
     'a call passes: a form field keeps a value\'s text');
-  is(passed_record({ 'v' => [1, \'text'] }, 'form'),
-    'request_body_encode: request body: the value of "v.1" has no JSON form (SCALAR)',
-    'a call passes: a form field refuses a value without one');
 }
+
+subtest 'a call passes: a form field takes a list or a map as JSON text, and refuses what has no form' => sub {
+  plan skip_all => 'this SDK sends no form' unless ref $utility->{codec}{form} eq 'CODE';
+  my $around = {};
+  $around->{self} = $around;
+  for my $name (qw(v file)) {
+    my $texts = join '&', map { "$name=" . ProjectNameUtilities::form_escape($_) } '{"a":["5 EUR"]}', '["a",2]', 'b';
+    is(passed_record({ $name => [{ 'a' => [label('5 EUR')] }, ['a', 2], 'b'] }, 'form'), $texts, "$name takes them");
+    for my $case ([[1, \'text'], '.1', 'SCALAR'], [qr/a/, '', 'Regexp'], [$around, '.self', 'a circular reference'],
+      [[[$around]], '.0.0.self', 'a circular reference'], [{ 'call' => sub { 1 } }, '.call', 'CODE']) {
+      my ($val, $at, $kind) = @$case;
+      is(passed_record({ $name => $val }, 'form'),
+        "request_body_encode: request body: the value of \"$name$at\" has no JSON form ($kind)", "$name$at is refused");
+    }
+  }
+  like(passed_record({ 'file' => sub { 1 } }, 'form'), qr/\Abinary_source_refused: /, 'a stream is no form\'s');
+};
+
+subtest 'a call passes: a file of a multipart body is taken or refused as a whole body is' => sub {
+  plan skip_all => 'this SDK sends no multipart' unless ref $utility->{codec}{multipart} eq 'CODE';
+  my $parts = sub {
+    my $sent = passed_record({ 'file' => $_[0] }, 'multipart');
+    return $sent unless $sent =~ /\A--/;
+    my @parts = split /\r\n--/, $sent;
+    return [map { (split /\r\n\r\n/, $_, 2)[1] } @parts[0 .. $#parts - 1]];
+  };
+  my $file = ProjectNameBinary->bytes('hi');
+  for my $case (['hi', 'hi'], ["\xff", "\xff"], [$file, 'hi'], [7, '7'], [2.5, '2.5'], [JSON::PP::true(), 'true'],
+    [Math::BigInt->new('12345678901234567890123'), '12345678901234567890123'], [label('hi'), 'hi'],
+    [{ 'a' => [1] }, '{"a":[1]}'], [PipelineShown->new, '{"shown":true}'], [['a', undef, 2], 'a', '2']) {
+    my ($val, @want) = @$case;
+    is_deeply($parts->($val), \@want, "it takes $want[0]");
+  }
+  for my $case (\*STDIN, PipelineReader->new('left' => ['a']), sub { undef }, ['a', sub { undef }]) {
+    is($parts->($case), 'binary_feature_inactive: The multipart field "file" holds a stream, which needs the '
+      . 'binary feature: pass bytes or a source.', 'a ' . (ref $case) . ' is a stream');
+  }
+  for my $case ([qr/a/, '', 'Regexp'], [\'a', '', 'SCALAR'], [Math::BigInt->bnan, '', 'Math::BigInt'],
+    [['a', qr/a/], '.1', 'Regexp'], [{ 'of' => \*STDIN }, '.of', 'GLOB']) {
+    my ($val, $at, $kind) = @$case;
+    is($parts->($val), "request_body_encode: request body: the value of \"file$at\" has no JSON form ($kind)",
+      "file$at is refused, a $kind");
+  }
+  is(passed_record({ 'v' => \*STDIN }, 'multipart'),
+    'request_body_encode: request body: the value of "v" has no JSON form (GLOB)', 'a field that is no file takes no stream');
+};
 
 SKIP: {
   my $ran = sub {
@@ -463,7 +507,10 @@ SKIP: {
       'entity' => $ent, %given }, undef);
     $ctx->{op} = ProjectNameOperation->new({ 'name' => $op, 'entity' => $ent->get_name, 'input' => 'data' });
     my ($res, $err) = $sdk->get_root_ctx->{utility}{fetcher}->($ctx, '', {});
-    return defined $err ? coded($err) : $res->{json}->();
+    return coded($err) if defined $err;
+    my $record = $res->{json}->();
+    # The mock answers the key under the API's own name for it as well.
+    return { map { ($_ => $record->{$_}) } grep { $_ eq 'id' || $record->{$_} ne $record->{id} } keys %$record };
   };
   my $first = an_entity(ProjectNameSDK->test);
   skip 'a call passes: this SDK has no entity', 4 unless defined $first;
@@ -673,6 +720,108 @@ for my $case (
   is($ASKED, undef, 'a call passes: and is not sent');
   eval { $ASKING->prepare($args) };
   is(coded($@), "request_args_invalid: raw request: $said", 'a call passes: and so does prepare');
+}
+
+# The cookie header of a call that gives one cookie argument.
+sub cookie_of {
+  my ($name, $given) = @_;
+  my $ctx = $utility->{make_context}->({ 'opname' => 'load', 'client' => $client, 'utility' => $utility,
+    'point' => { 'args' => { 'cookie' => [{ 'name' => $name, 'orig' => $name, 'kind' => 'cookie' }] } } }, undef);
+  $ctx->{reqmatch} = { $name => $given };
+  return $utility->{prepare_headers}->($ctx)->{cookie};
+}
+
+# Perl's own text for these is Inf and NaN.
+for my $case ([9**9**9, 'Infinity'], [-9**9**9, '-Infinity'], [9**9**9 - 9**9**9, 'NaN'], ['Inf', 'Inf']) {
+  my ($given, $text) = @$case;
+  my $out = asked([{ 'path' => 'x/{id}', 'params' => { 'id' => $given }, 'query' => { 'q' => [$given, 1] },
+    'headers' => { 'x-a' => $given } }]);
+  is_deeply([$out->[1] =~ s{.*/x/}{}r, $out->[2], cookie_of('sid', $given)], ["$text?q=$text&q=1", $text, "sid=$text"],
+    "a call passes: $text goes out as JavaScript writes it");
+}
+
+# What has no text, with where in it that is and what the error calls it.
+sub without_text {
+  my ($ring, $listed, $source) = ({ 'n' => 1 }, [1], ProjectNameBinary->bytes('hi'));
+  $ring->{self} = $ring;
+  push @$listed, $listed;
+  return ([sub { 1 }, '', 'CODE'], [\'text', '', 'SCALAR'], [qr/a/, '', 'Regexp'], [\*STDIN, '', 'GLOB'],
+    [(bless \(my $held = 'text'), 'PipelineHome'), '', 'PipelineHome'], [Math::BigInt->bnan, '', 'Math::BigInt'],
+    [$ring, '.self', 'a circular reference'], [$listed, '.1', 'a circular reference'], [[1, sub { 1 }], '.1', 'CODE'],
+    [{ 'a' => qr/a/ }, '.a', 'Regexp'], [[$ring], '.0.self', 'a circular reference'],
+    [{ 'a' => [{ 'b' => \'text' }] }, '.a.0.b', 'SCALAR'], [$source, '', 'BinarySource'],
+    [[PipelineHome->new('k' => $source)], '.0.k', 'BinarySource']);
+}
+
+for my $case (without_text()) {
+  my ($val, $at, $kind) = @$case;
+  $ASKED = undef;
+  for my $args ({ 'path' => 'x/{v}', 'params' => { 'v' => $val } }, { 'path' => 'x', 'query' => { 'q' => 1, 'v' => $val } },
+    { 'path' => 'x', 'headers' => { 'v' => $val } }, { 'path' => 'x', 'ctrl' => { 'headers' => { 'v' => $val } } }) {
+    my $where = join ' and ', grep { 'path' ne $_ } sort keys %$args;
+    my $res = $ASKING->direct($args);
+    is_deeply([$res->{ok}, refusal($res->{err})], [0, no_text("v$at", $kind)],
+      "a call passes: a raw request refuses v$at, a $kind, in its $where");
+    eval { $ASKING->prepare($args) };
+    is(refusal($@), no_text("v$at", $kind), 'a call passes: and so does prepare');
+  }
+  is($ASKED, undef, 'a call passes: and nothing is sent');
+}
+
+{
+  my $held = qq({"d":"$DAY","n":null,"t":"a\\"b, c"});
+  for my $case (
+    [{ 'a' => { 'b' => 1 } }, ['a', '{"b":1}'], [['a', '{"b":1}']]],
+    [[{ 'a' => 1 }, 2], ['{"a":1}', '2'], [['q', '{"a":1}'], ['q', '2']]],
+    [[[1, 2], PipelineSet->new('members' => [3])], ['[1,2]', '[3]'], [['q', '[1,2]'], ['q', '[3]']]],
+    [{ 'a' => [1, 2.5] }, ['a', '[1,2.5]'], [['a', '[1,2.5]']]],
+    [[[], {}], ['[]', '{}'], [['q', '[]'], ['q', '{}']]],
+    [[{ 't' => 'a"b, c', 'n' => undef, 'd' => day() }], [$held], [['q', $held]]],
+    [PipelineHome->new('a' => [{ 'n' => label('5 EUR') }]), ['a', '[{"n":"5 EUR"}]'], [['a', '[{"n":"5 EUR"}]']]],
+    [[label('5 EUR'), 2], ['5 EUR', '2'], [['q', '5 EUR'], ['q', '2']]],
+    [{ 'a' => label('5 EUR') }, ['a', '5 EUR'], [['a', '5 EUR']]],
+  ) {
+    my ($given, $items, $query) = @$case;
+    my $pairs = join '&', map { "$_->[0]=" . ProjectNameHelpers::escurl($_->[1]) } @$query;
+    my $out = asked([{ 'path' => 'x/{id}', 'params' => { 'id' => $given }, 'query' => { 'q' => $given },
+      'headers' => { 'x-a' => $given } }]);
+    is_deeply([$out->[1] =~ s{.*/x/}{}r, $out->[2], cookie_of('q', $given)],
+      [join(',', map { ProjectNameHelpers::escurl($_) } @$items) . "?$pairs", join(',', @$items), $pairs =~ s/&/; /gr],
+      'a call passes: a list or a map inside another goes out as its JSON text: ' . join(',', @$items));
+  }
+}
+
+{
+  # The query of a request whose one argument is declared so, or the refusal.
+  my $query = sub {
+    my ($val, %arg) = @_;
+    my $ctx = make_ctx();
+    $ctx->{point} = { 'args' => { 'query' => [{ 'name' => 'q', 'orig' => 'q', %arg }] } };
+    $ctx->{spec} = spec_of('base' => 'http://h', 'path' => 'a', 'query' => { 'q' => $val });
+    my ($fetchdef, $err) = $utility->{make_fetch_def}->($ctx);
+    return defined $err ? refusal($err) : $fetchdef->{url} =~ s/\A[^?]*\?//r;
+  };
+  my ($one, $two) = map { ProjectNameHelpers::escurl($_) } '{"b":1}', '[1,2]';
+  my $given = { 'a' => { 'b' => 1 }, 'c' => [1, 2] };
+  my %plain = ('explode' => Voxgig::Struct::JFALSE());
+  for my $case ([[500, 1000], '500,1000'], [PipelineSet->new('members' => ['Brand', 'a, b']), 'Brand,a, b'],
+    [[1, undef, JSON::PP::true()], '1,true'], [[label('5 EUR'), day()], "5 EUR,$DAY"], [{ 'b' => 1 }, '{"b":1}'],
+    [[label('5 EUR'), { 'b' => 1 }], '["5 EUR",{"b":1}]'], [[[1], 2], '[[1],2]'], [undef, '']) {
+    my ($val, $text) = @$case;
+    is($query->({ 'a' => $val, 'z' => 1 }, 'style' => 'deepObject'),
+      'q%5Ba%5D=' . ProjectNameHelpers::escurl($text) . '&q%5Bz%5D=1', "a call passes: under deepObject, $text");
+  }
+  is($query->({ 'a' => $_, 'z' => 1 }, 'style' => 'deepObject'), 'q%5Bz%5D=1',
+    'a call passes: a list without an item is not sent under deepObject') for [], [undef];
+  is($query->({ 'a' => [1, sub { 1 }] }, 'style' => 'deepObject'), no_text('q.a.1', 'CODE'),
+    'a call passes: an item without a text is refused under deepObject');
+  is($query->($given, 'style' => 'form', %plain), "q=a,$one,c,$two", 'a call passes: so under form, not exploded');
+  is($query->($given), "a=$one&c=$two", 'a call passes: so with no style declared');
+  for my $case (['form', ','], ['spaceDelimited', '%20'], ['pipeDelimited', '%7C'], ['tabDelimited', '%09']) {
+    my ($style, $between) = @$case;
+    is($query->([{ 'b' => 1 }, [1, 2], 3], 'style' => $style, %plain), 'q=' . join($between, $one, $two, 3),
+      "a call passes: so a list under $style");
+  }
 }
 
 for my $no (JSON::PP::false(), Voxgig::Struct::JFALSE(), 0) {
@@ -1852,7 +2001,8 @@ for my $op (sort keys %SINGLE) {
       my $label = "a $op of values that hold each other" . ($hooked ? ', which a hook gives it' : '');
       my $start = time;
       my $said = eval { $ent->$op($hooked ? {} : linked()); 1 } ? 'sent' : coded($@);
-      like(@{ $sdk->{sent} } . " $said", !$hooked && $op =~ /load|remove/ ? qr/\A1 sent\z/
+      like(@{ $sdk->{sent} } . " $said", !$hooked && $op =~ /load|remove/
+          ? qr/\A0 request_param_encode: .*the value of "near\.0" has no text \(a circular reference\)/
           : qr/\A0 request_body_encode: .*the value of "near\.0" has no JSON form \(a circular reference\)/,
         "a call passes: $label");
       cmp_ok(time - $start, '<', 5, "a call passes: $label, comes back at once");
@@ -1867,6 +2017,8 @@ for my $case (
   ['load', 'PreRequest', sub { $_[0]{spec}{params} = $_[1]; $_[0]{spec}{path} .= '/{v}/{w}' },
     '/2026-01-02T03%3A04%3A05Z/1,true'],
   ['load', 'PreSpec', sub { $_[0]{ctrl}{headers} = $_[1] }, 'headers: 2026-01-02T03:04:05Z 1,true'],
+  # The SDK's own transport writes the text of these.
+  ['load', 'PreRequest', sub { $_[0]{spec}{headers} = $_[1] }, 'headers: '],
 ) {
   SKIP: {
     my ($op, $stage, $put, $sent) = @$case;
@@ -1884,11 +2036,62 @@ for my $case (
     $held = { 'v' => linked(), 'w' => 1 };
     my $start = time;
     my $said = eval { $ent->$op({}, { 'explain' => { 'on' => 1 } }); 1 } ? 'sent' : coded($@);
-    my $refused = qr/\Arequest_body_encode: .*"v\.near\.0" has no JSON form \(a circular reference\)/;
-    like($said, 'create' eq $op ? $refused : qr/\Asent\z/,
+    is($said =~ s/: \K.*?(?=the value)//r, 'create' ne $op ? no_text('v.near.0', 'a circular reference')
+        : 'request_body_encode: the value of "v.near.0" has no JSON form (a circular reference)',
       "a call passes: values that hold each other, which a hook sets for a $op at $stage");
     cmp_ok(time - $start, '<', 5, "a call passes: they come back at once");
   }
+}
+
+for my $op (sort keys %SINGLE) {
+  subtest "a call passes: a $op refuses a value that has no text, under the name the call gives the argument" => sub {
+    my $sdk = driven(\%ONE_PATH);
+    my $ent = an_entity($sdk->{client}, $op);
+    plan skip_all => "this SDK has no entity with a $op" unless defined $ent;
+    my $declared = sub { return [{ 'name' => $_[0], 'orig' => "X-$_[0]" }] };
+    $sdk->{hooks}{PrePoint} = sub {
+      my $point = $_[0]{out}{point};
+      @$point{qw(parts args)} = (['a', '{id}'], { 'params' => [{ 'name' => 'id', 'orig' => 'id' }],
+        'query' => $declared->('filter'), 'header' => $declared->('trace'), 'cookie' => $declared->('sid') });
+    };
+    my $raised = sub { my ($by, @args) = @_; return eval { $by->$op(@args); 1 } ? 'sent' : $@ };
+    for my $case (without_text()) {
+      my ($val, $at, $kind) = @$case;
+      for my $name (qw(id filter trace sid)) {
+        my $err = $raised->($ent, { 'id' => 'i1', $name => $val });
+        # A source given as an argument is refused earlier, as one in any field that is not binary.
+        is(refusal($err), no_text("$name$at", $kind), "$name$at, a $kind")
+          unless 'BinarySource' eq $kind && ref $err && 'binary_source_refused' eq $err->{code};
+      }
+      is(refusal($raised->($ent, { 'id' => 'i1' }, { 'headers' => { 'x-a' => $val } })), no_text("x-a$at", $kind),
+        "a header of the call, a $kind");
+      for my $place (qw(params query headers)) {
+        $sdk->{hooks}{PreRequest} = sub { $_[0]{spec}{$place} = { %{ $_[0]{spec}{$place} }, 'v' => $val } };
+        is(refusal($raised->($ent, { 'id' => 'i1' })), no_text("v$at", $kind), "what a hook puts in the $place, a $kind");
+      }
+      delete $sdk->{hooks}{PreRequest};
+      my $held = an_entity($sdk->{client}, $op);
+      $held->match_set({ 'id' => $val });
+      ok(ref $held->match_get, "the entity's own match holds a $kind");
+      is(refusal($raised->($held, {})), no_text("id$at", $kind), 'and a call that takes it is refused');
+    }
+    is_deeply($sdk->{sent}, [], 'nothing is sent');
+  };
+}
+
+for my $op (qw(load remove)) {
+  subtest "a call passes: test mode refuses it too, and retry does not repeat a $op" => sub {
+    my @waits;
+    my $has = ProjectNameConfig::shared_config()->{feature};
+    my $sdk = driven(\%ONE_PATH, 'feature' => { 'test' => { 'active' => 1 },
+      'cache' => { 'active' => defined $has->{cache} ? 1 : 0 },
+      'retry' => { 'active' => defined $has->{retry} ? 1 : 0, 'sleep' => sub { push @waits, $_[0] } } });
+    my $ent = an_entity($sdk->{client}, $op);
+    plan skip_all => "this SDK has no entity with a $op" unless defined $ent;
+    my $said = eval { $ent->$op({ 'q' => sub { 1 } }); 1 } ? 'answered' : refusal($@);
+    is($said, no_text('q', 'CODE'), 'it is refused');
+    is_deeply(\@waits, [], 'and not again');
+  };
 }
 
 for my $active (1, 0) {

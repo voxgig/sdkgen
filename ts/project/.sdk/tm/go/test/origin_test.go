@@ -293,14 +293,14 @@ func ooMake(t *testing.T, w *ooWorld, spec ooSpec) *ooStack {
 	// require, and on in the table the features read.
 	options := map[string]any{
 		"base":    w.api,
-		"headers": map[string]any{"x-opt": ooOPT, "cookie": "sid=" + ooCOOKIE},
+		"headers": map[string]any{"x-opt": ooOPT, "cookie": "origin-probe=" + ooCOOKIE},
 		"feature": fmap,
 		"auth":    map[string]any{"active": nil != fmap["secrets"]},
 	}
 	for k, v := range spec.options {
 		options[k] = v
 	}
-	client, err := sdk.NewProjectNameSDK(atPath(options))
+	client, err := sdk.NewProjectNameSDK(atPath(testsupport.Signed(options)))
 	if nil != err {
 		t.Fatal(err)
 	}
@@ -326,7 +326,7 @@ func ooMake(t *testing.T, w *ooWorld, spec ooSpec) *ooStack {
 
 	rootctx := utility.MakeContext(map[string]any{"client": client, "utility": utility,
 		"optable": table}, client.GetRootCtx())
-	for _, value := range []string{ooKEY, ooHSECRET, "sid=" + ooCOOKIE} {
+	for _, value := range []string{ooKEY, ooHSECRET, "origin-probe=" + ooCOOKIE} {
 		utility.CleanAdd(rootctx, value)
 	}
 	for _, feature := range spec.features {
@@ -382,7 +382,7 @@ func ooAPIHeaders() map[string]any {
 		"authorization": "Bearer " + ooBEARER,
 		"x-api-key":     ooKEY,
 		"x-opt":         ooOPT,
-		"cookie":        "sid=" + ooCOOKIE,
+		"cookie":        "origin-probe=" + ooCOOKIE,
 	}
 }
 
@@ -1258,7 +1258,7 @@ func TestOriginRedirectDeclared(t *testing.T) {
 		t.Fatalf("landed: %v", landed)
 	}
 	for name, value := range map[string]string{"authorization": "Bearer " + ooBEARER, "x-api-key": ooKEY,
-		"cookie": "sid=" + ooCOOKIE, "x-opt": ooOPT} {
+		"cookie": "origin-probe=" + ooCOOKIE, "x-opt": ooOPT} {
 		if value != landed[0].headers[name] {
 			t.Errorf("%s: %q", name, landed[0].headers[name])
 		}
@@ -1514,7 +1514,7 @@ func ooEntity(t *testing.T, options map[string]any, servers []any) (*sdk.Project
 // The options of a client holding a credential its scheme sends as given,
 // where this SDK declares one; else its auth is off.
 func ooCredentialed(w *ooWorld, over map[string]any) (map[string]any, bool) {
-	options := map[string]any{"headers": map[string]any{"x-opt": ooOPT, "cookie": "sid=" + ooCOOKIE},
+	options := map[string]any{"headers": map[string]any{"x-opt": ooOPT, "cookie": "origin-probe=" + ooCOOKIE},
 		"auth": map[string]any{"active": false}}
 	keyed := false
 	if 0 < len(testsupport.Sets()) {
@@ -1532,10 +1532,22 @@ func ooCredentialed(w *ooWorld, over map[string]any) (map[string]any, bool) {
 	return options, keyed
 }
 
+// Whether this SDK's credential is itself a header named Cookie, which the API
+// is then sent in place of the options'.
+func ooReplaced() bool {
+	scheme := testsupport.SchemeOf(testsupport.Keyed(credential(ooBEARER), testsupport.Raw...))
+	auth, _ := scheme["auth"].(map[string]any)
+	name, _ := auth["name"].(string)
+	return "query" != auth["in"] && "cookie" != auth["in"] && strings.EqualFold("cookie", name)
+}
+
 // The caller's own cookie, beside which the SDK may place its credential's.
 func ooCookieHeld(arrival ooArrival) bool {
+	if ooReplaced() {
+		return true
+	}
 	for _, one := range strings.Split(arrival.headers["cookie"], "; ") {
-		if "sid="+ooCOOKIE == one {
+		if "origin-probe="+ooCOOKIE == one {
 			return true
 		}
 	}

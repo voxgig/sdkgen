@@ -339,11 +339,14 @@ static const char* paging_link(voxgig_value* val, const char* mode) {
   return paging_is_link(next, mode) ? voxgig_as_string(next) : NULL;
 }
 
-static bool paging_foreign(const char* link, const char* base) {
-  size_t n = paging_origin_len(link);
-  if (n == 0) return false;
-  size_t b = paging_origin_len(base ? base : "");
-  return n != b || ascii_ncasecmp(link, base, n) != 0;
+static bool paging_foreign(Context* ctx, const char* link) {
+  return 0 < paging_origin_len(link) && !api_origin(ctx, link, NULL);
+}
+
+// The operation's own origin, on a request that followed a link; else "".
+static const char* paging_home(Context* ctx) {
+  const char* origin = get_str(ctx_out_extra_get(ctx, "paging"), "origin");
+  return origin ? origin : "";
 }
 
 static char* paging_unescape(const char* text, size_t len) {
@@ -424,19 +427,24 @@ static char* paging_remove_dots(const char* path) {
 }
 
 // RFC 3986 reference resolution against the URL of the request that returned
-// the link, by hand: C has no resolver. A link on that URL's origin comes back
-// as its path and query; an absolute link is left as it is. The caller frees.
-static char* paging_resolve(const char* link, const char* url) {
+// the link, by hand: C has no resolver. A link on the operation's own origin,
+// which a followed request passes as own, comes back as its path and query, any
+// other whole; an absolute link is left as it is. The caller frees.
+static char* paging_resolve(const char* link, const char* url, const char* own) {
   if (!url || !url[0] || paging_has_scheme(link)) return paging_copy(link, strlen(link));
   size_t ln = strcspn(link, "#");
   size_t on = paging_origin_len(url);
-  if (ln >= 2 && link[0] == '/' && link[1] == '/') {
-    size_t sn = on ? strcspn(url, ":") + 1 : 0;
-    char* out = (char*)malloc(sn + ln + 1);
-    memcpy(out, url, sn);
-    memcpy(out + sn, link, ln);
-    out[sn + ln] = 0;
-    return out;
+  char* to = paging_copy(url, on);
+  bool named = ln >= 2 && link[0] == '/' && link[1] == '/';
+  if (named) {
+    size_t sn = on ? strcspn(url, ":") + 1 : 5;
+    size_t hn = 2 + strcspn(link + 2, "/?#");
+    to = (char*)realloc(to, sn + hn + 1);
+    memcpy(to, on ? url : "http:", sn);
+    memcpy(to + sn, link, hn);
+    to[sn + hn] = 0;
+    link += hn;
+    ln -= hn;
   }
   const char* from = url + on;
   size_t fn = strcspn(from, "#");
@@ -449,7 +457,7 @@ static char* paging_resolve(const char* link, const char* url) {
     qn = ln - rp - 1;
   }
   char* path;
-  if (rp == 0) {
+  if (rp == 0 && !named) {
     path = paging_copy(from, bp);
     if (!q && bp < fn) {
       q = from + bp + 1;
@@ -457,7 +465,7 @@ static char* paging_resolve(const char* link, const char* url) {
     }
   } else {
     size_t dn = 0;
-    if (link[0] != '/') {
+    if (!named && link[0] != '/') {
       for (size_t k = bp; k > 0; k--) {
         if (from[k - 1] == '/') {
           dn = k;
@@ -472,9 +480,13 @@ static char* paging_resolve(const char* link, const char* url) {
     path = paging_remove_dots(merged);
     free(merged);
   }
-  size_t size = strlen(path) + qn + 3;
+  const char* at = v_text(origin_of(on && own[0] ? own : url));
+  if (0 == strcmp(at, v_text(origin_of(to)))) to[0] = 0;
+  size_t size = strlen(to) + strlen(path) + qn + 3;
   char* out = (char*)malloc(size);
-  snprintf(out, size, "%s%s%s%.*s", '/' == path[0] ? "" : "/", path, q ? "?" : "", (int)qn, q ? q : "");
+  snprintf(out, size, "%s%s%s%s%.*s", to, '/' == path[0] ? "" : "/", path, q ? "?" : "", (int)qn,
+    q ? q : "");
+  free(to);
   free(path);
   return out;
 }
@@ -509,7 +521,8 @@ static voxgig_value* paging_split(const char* text, const char** path, size_t* p
   return query;
 }
 
-// The request goes to the link's path and query, on the SDK's own origin.
+// The request goes to the link's path and query, on its base's origin unless
+// the link names another of the API's.
 static void paging_follow(Spec* spec, const char* next) {
   const char* path;
   size_t pathlen;
@@ -528,7 +541,13 @@ static void paging_follow(Spec* spec, const char* next) {
     }
   }
 
-  paging_set_str(&spec->base, spec->base, paging_origin_len(spec->base));
+  char* other = origin_of(next);
+  if ('\0' == other[0] || transfer_same_origin(next, spec->base)) {
+    paging_set_str(&spec->base, spec->base, paging_origin_len(spec->base));
+  } else {
+    paging_set_str(&spec->base, other, strlen(other));
+  }
+  free(other);
   paging_set_str(&spec->prefix, "", 0);
   paging_set_str(&spec->path, path, pathlen);
   paging_set_str(&spec->suffix, "", 0);
@@ -568,9 +587,10 @@ static int paging_cmp(const void* a, const void* b) {
   return strcmp(*(char* const*)a, *(char* const*)b);
 }
 
-// The pairs of a URL's query in order, then its path, without the credential and
-// with the page size a followed link is given.
-static void paging_own(PagingFeature* pf, Spec* spec, const char* text, voxgig_strvec* own) {
+// The pairs of a URL's query in order, without the credential and with the page
+// size a followed link is given, then its path and its origin.
+static void paging_own(PagingFeature* pf, Spec* spec, const char* text, const char* unnamed,
+                       voxgig_strvec* own) {
   const char* path;
   size_t pathlen;
   voxgig_list* pairs = voxgig_as_list(paging_split(text, &path, &pathlen));
@@ -602,14 +622,19 @@ static void paging_own(PagingFeature* pf, Spec* spec, const char* text, voxgig_s
     pathlen--;
   }
   voxgig_strvec_push_n(own, path, pathlen);
+  char* origin = origin_of(text);
+  voxgig_strvec_push(own, origin[0] ? origin : unnamed);
+  free(origin);
 }
 
 // Whether following a link would send the request just answered once more.
 static bool paging_repeats(PagingFeature* pf, Context* ctx, const char* link) {
   if (!ctx->spec || !ctx->spec->url || '\0' == ctx->spec->url[0]) return false;
+  const char* held = paging_home(ctx);
+  const char* origin = held[0] ? held : v_text(origin_of(ctx->spec->url));
   voxgig_strvec was, now;
-  paging_own(pf, ctx->spec, ctx->spec->url, &was);
-  paging_own(pf, ctx->spec, link, &now);
+  paging_own(pf, ctx->spec, ctx->spec->url, origin, &was);
+  paging_own(pf, ctx->spec, link, origin, &now);
   bool same = was.len == now.len;
   for (size_t i = 0; same && i < was.len; i++) same = 0 == strcmp(was.data[i], now.data[i]);
   voxgig_strvec_free(&was);
@@ -738,7 +763,7 @@ static void paging_pre_request(PagingFeature* pf, Context* ctx) {
   }
 
   const char* linked = get_str(paging, "next");
-  if (linked && paging_foreign(linked, ctx->spec->base)) linked = NULL;
+  if (linked && paging_foreign(ctx, linked)) linked = NULL;
   PagingOrder order = paging_order(pf, ctx->point);
   const char* part = "";
   for (size_t i = order.n; 0 < i; i--) {
@@ -749,6 +774,8 @@ static void paging_pre_request(PagingFeature* pf, Context* ctx) {
   if (0 == strcmp(part, "cursor")) {
     setp(paging_place(ctx, cursor_param), cursor_param, getp(paging, "cursor"));
   } else if (0 == strcmp(part, "next")) {
+    const char* origin = v_text(origin_of(ctx->spec->base));
+    ctx_out_extra_set(ctx, "paging", cmap(1, "origin", v_str(origin)));
     paging_follow(ctx->spec, linked);
   } else {
     // A record written back by pre_result holds the page just fetched as
@@ -857,17 +884,16 @@ static void paging_read(PagingFeature* pf, Context* ctx, bool empty) {
     explicit_more = paging_flag(getp(body, "hasMore"), explicit_more);
   }
 
-  // A link to another origin is recorded, never followed, and ends the walk.
-  voxgig_value* given = ctx->spec ? NULL : option_value(ctx, option_entry("base"));
-  const char* base = ctx->spec ? ctx->spec->base
-    : voxgig_is_string(given) ? voxgig_as_string(given) : NULL;
+  // A link to an origin that is not the API's is recorded, never followed, and
+  // ends the walk.
   if (ctx->spec && voxgig_is_string(getp(paging, "next"))) {
-    char* resolved = paging_resolve(voxgig_as_string(getp(paging, "next")), ctx->spec->url);
+    char* resolved = paging_resolve(voxgig_as_string(getp(paging, "next")), ctx->spec->url,
+      paging_home(ctx));
     setp(paging, "next", v_str(resolved));
     free(resolved);
   }
   voxgig_value* link = getp(paging, "next");
-  if (voxgig_is_string(link) && paging_foreign(voxgig_as_string(link), base)) {
+  if (voxgig_is_string(link) && paging_foreign(ctx, voxgig_as_string(link))) {
     setp(paging, "foreign", link);
     setp(paging, "next", v_undef());
   }

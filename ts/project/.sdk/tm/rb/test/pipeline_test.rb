@@ -718,6 +718,10 @@ class PipelineTest < Minitest::Test
   end
 
   # A list with a text of its own.
+  # As a Tempfile, whose class has a method for each of the file it hands on to.
+  class Handed < DelegateClass(StringIO)
+  end
+
   class Tags < SimpleDelegator
     def to_s
       join("-")
@@ -800,6 +804,15 @@ class PipelineTest < Minitest::Test
     assert_includes sent[1], "request body: the value #{said}"
   end
 
+  # The code and the text of an error, less what names the call.
+  def refusal(err)
+    [err.code, err.message[/the value of .*/m]]
+  end
+
+  def no_text(place, kind)
+    ["request_param_encode", "the value of \"#{place}\" has no text (#{kind})"]
+  end
+
   def test_passed_a_body_of_them_is_written_as_json_and_a_text_goes_as_it_is
     [
       [{ at: DAY, kind: :open, days: 1..3 }, %({"at":"#{DAY_TEXT}","kind":"open","days":[1,2,3]})],
@@ -865,12 +878,15 @@ class PipelineTest < Minitest::Test
     define_method("test_passed_values_that_hold_each_other_are_read_at_once_by_a_#{op}#{"_a_hook_gives_them" if hooked}") do
       sdk = Driven.new(ONE_PATH)
       ent = an_entity(sdk.client, op)
-      next of_linked { |maps| ent.public_send(op, maps) } if !hooked && %w[load remove].include?(op)
       err = of_linked do |maps|
         sdk.hooks["PreRequest"] = ->(ctx) { ctx.spec.body = maps } if hooked
         assert_raises(ProjectNameError) { ent.public_send(op, hooked ? {} : maps) }
       end
-      assert_unsendable 'of "near.0" has no JSON form (a circular reference)', [err.code, err.message]
+      if !hooked && %w[load remove].include?(op)
+        assert_equal no_text("near.0", "a circular reference"), refusal(err)
+      else
+        assert_unsendable 'of "near.0" has no JSON form (a circular reference)', [err.code, err.message]
+      end
       assert_empty sdk.sent
     end
   end
@@ -879,7 +895,9 @@ class PipelineTest < Minitest::Test
    ["load", "PreSpec", ["reqmatch"], "?v=2026-01-02T03%3A04%3A00Z&w=1&w=2"],
    ["load", "PreRequest", %w[spec query], "?v=2026-01-02T03%3A04%3A00Z&w=1&w=2"],
    ["load", "PreRequest", %w[spec params], "/2026-01-02T03%3A04%3A00Z/1,2"],
-   ["load", "PreSpec", %w[ctrl headers], " 2026-01-02T03:04:00Z 1,2"]].each do |op, stage, place, sent|
+   ["load", "PreSpec", %w[ctrl headers], " 2026-01-02T03:04:00Z 1,2"],
+   # The SDK's own transport writes the text of these.
+   ["load", "PreRequest", %w[spec headers], ""]].each do |op, stage, place, sent|
     define_method("test_passed_what_a_hook_sets_as_#{place.join("_")}_is_read_as_what_a_call_passes") do
       sdk = Driven.new(ONE_PATH)
       ent = an_entity(sdk.client, op)
@@ -892,15 +910,12 @@ class PipelineTest < Minitest::Test
       url, fetchdef = sdk.asked
       assert_includes [url, fetchdef["body"], *fetchdef["headers"].values_at("v", "w")].join(" "), sent
 
-      said = of_linked do |maps|
+      err = of_linked do |maps|
         held = { "v" => maps, "w" => 1 }
-        ent.public_send(op, {}, { "explain" => { "on" => true } })
-        nil
-      rescue ProjectNameError => e
-        [e.code, e.message]
+        assert_raises(ProjectNameError) { ent.public_send(op, {}, { "explain" => { "on" => true } }) }
       end
-      next assert_nil(said) unless "create" == op
-      assert_unsendable 'of "v.near.0" has no JSON form (a circular reference)', said
+      next assert_equal(no_text("v.near.0", "a circular reference"), refusal(err)) unless "create" == op
+      assert_unsendable 'of "v.near.0" has no JSON form (a circular reference)', [err.code, err.message]
     end
   end
 
@@ -936,7 +951,7 @@ class PipelineTest < Minitest::Test
     ctx = make_ctx(opname: "create")
     ctx.op = ProjectNameOperation.new({ "name" => "create", "entity" => "x", "input" => "data" })
     ctx.point = { "method" => "POST", "parts" => ["x"], "transform" => { "req" => "`reqdata`", "res" => "`body`" },
-                  "body" => { "kind" => kind, "field" => [] } }
+                  "body" => { "kind" => kind, "field" => [], "fields" => [{ "name" => "file", "binary" => true }] } }
     ctx.reqdata = ProjectNameUtilities.record(data)
     ctx.spec = spec_of("method" => "POST", "base" => "http://h", "path" => "x")
     body = @utility.prepare_body.call(ctx)
@@ -955,7 +970,46 @@ class PipelineTest < Minitest::Test
     skip "this SDK sends no form" if (@utility.codec || {})["form"].nil?
     assert_equal "at=2026-01-02T03%3A04%3A05%2B09%3A00&cost=5%20EUR",
       passed_record({ cost: Money.new, at: DAY }, "form").to_s.gsub("+", "%20")
-    assert_unsendable 'of "v.1" has no JSON form (Object)', passed_record({ "v" => [1, Object.new] }, "form")
+    given = [{ a: Money.new }, ["a", 2], "b"]
+    text = given.map { |item| URI.encode_www_form_component(item.is_a?(String) ? item : passed_body(item)) }
+    around = { "n" => 1 }
+    around["self"] = around
+    %w[v file].each do |name|
+      assert_equal text.map { |item| "#{name}=#{item}" }.join("&"), passed_record({ name => given }, "form")
+      [[[1, Object.new], ".1", "Object"], [Object.new, "", "Object"], [around, ".self", "a circular reference"],
+       [[[around]], ".0.0.self", "a circular reference"], [{ "call" => -> {} }, ".call", "Proc"]].each do |val, at, kind|
+        assert_unsendable "of \"#{name}#{at}\" has no JSON form (#{kind})", passed_record({ name => val }, "form")
+      end
+    end
+  end
+
+  def test_passed_a_file_in_a_multipart_is_taken_or_refused_as_a_whole_body_is
+    skip "this SDK sends no multipart" if (@utility.codec || {})["multipart"].nil?
+    parts = lambda do |val|
+      sent = passed_record({ file: val }, "multipart")
+      sent.is_a?(Array) ? sent : sent.split("\r\n--")[0..-2].map { |part| part.split("\r\n\r\n", 2)[1] }
+    end
+    pieces = Enumerator.new { |out| out << "h" << "i" }
+    [["hi", "hi"], ["hi".b, "hi"], [@client.binary.bytes("hi"), "hi"], [7, "7"], [true, "true"], [:low, "low"],
+     [{ a: [1] }, '{"a":[1]}'], [Money.new, '{"amount":5}'], [["a", nil, 2], "a", "2"]].each do |val, *want|
+      assert_equal want, parts.call(val)
+    end
+    [StringIO.new("hi"), Pathname.new(__FILE__), pieces, ["a", pieces], [].each].each do |val|
+      code, text = parts.call(val)
+      assert_equal "binary_feature_inactive", code, val.inspect
+      assert_includes text, '"file" holds a stream, which needs the binary feature: pass bytes or a source.'
+    end
+    [[Object.new, "", "Object"], [/a/, "", "Regexp"], [-> {}, "", "Proc"], [["a", /a/], ".1", "Regexp"],
+     [{ "of" => StringIO.new }, ".of", "StringIO"]].each do |val, at, kind|
+      assert_unsendable "of \"file#{at}\" has no JSON form (#{kind})", parts.call(val)
+    end
+    assert_unsendable 'of "v" has no JSON form (StringIO)', passed_record({ v: StringIO.new("hi") }, "multipart")
+  end
+
+  def test_passed_a_value_in_pieces_is_a_list_in_any_other_field
+    skip "this SDK sends no form" if (@utility.codec || {})["form"].nil?
+    assert_equal "v=a&v=b", passed_record({ v: Enumerator.new { |out| out << "a" << "b" } }, "form")
+    assert_equal "binary_source_refused", passed_record({ file: Enumerator.new { |out| out << "a" } }, "form")[0]
   end
 
   def test_passed_test_mode_keeps_a_record_as_a_server_reads_it
@@ -1130,7 +1184,7 @@ class PipelineTest < Minitest::Test
   def test_passed_a_cookie_argument_goes_out_as_text_whatever_the_call_or_a_hook_gives
     [["a b", "sid=a%20b"], [DAY, "sid=2026-01-02T03%3A04%3A05%2B09%3A00"], [Set[1, nil, :low], "sid=1; sid=null; sid=low"],
      [Names.new({ b: 2.5, a: true }), "a=true; b=2.5"], ["\u00e9".encode("ISO-8859-1"), "sid=%C3%A9"], [[], nil],
-     [nil, nil]].each do |given, text|
+     [nil, nil], [Money.new, "sid=5%20EUR"], [Tags.new(%w[a b]), "sid=a-b"]].each do |given, text|
       ctx = make_ctx
       ctx.reqmatch = { "sid" => given }
       ctx.point = { "args" => { "cookie" => [{ "name" => "sid", "orig" => "sid", "kind" => "cookie" }] } }
@@ -1162,6 +1216,151 @@ class PipelineTest < Minitest::Test
       assert_equal "sid=#{sent}", @utility.prepare_headers.call(ctx)["cookie"]
       assert_equal text, ProjectNameUtilities.item_text(given), "a form"
     end
+  end
+
+  def test_passed_a_number_that_is_not_finite_goes_out_as_javascript_writes_it
+    [[Float::NAN, "NaN"], [Float::INFINITY, "Infinity"], [-Float::INFINITY, "-Infinity"]].each do |given, text|
+      _, url, header = asked({ path: "x/{id}", params: { id: given }, query: { q: given }, headers: { "x-a" => [given, 1] } })
+      assert_equal ["x/#{text}?q=#{text}", "#{text},1"], [url[/x\/.*/], header]
+    end
+  end
+
+  # What has no text, with where in it that is and what the error calls it.
+  def without_text
+    ring = { "n" => 1 }
+    ring["self"] = ring
+    listed = []
+    listed << listed
+    source = @client.binary.bytes("hi")
+    [
+      [-> { 1 }, "", "Proc"], [method(:puts), "", "Method"], [Object.new, "", "Object"], [Object, "", "Class"],
+      [Thread.current, "", "Thread"], [StringIO.new("hi"), "", "StringIO"], [Handed.new(StringIO.new("hi")), "", "PipelineTest::Handed"],
+      [ring, ".self", "a circular reference"],
+      [listed, ".0", "a circular reference"], [[1, -> {}], ".1", "Proc"], [{ a: Object.new }, ".a", "Object"],
+      [[ring], ".0.self", "a circular reference"], [{ "a" => [{ b: Object.new }] }, ".a.0.b", "Object"],
+      [{ "a" => { "b" => "\xff" } }, ".a.b", "binary String"], [[[1r / 2]], ".0.0", "Rational"],
+      [source, "", "BinarySource"], [[Names.new({ k: source })], ".0.k", "BinarySource"],
+    ]
+  end
+
+  def test_passed_a_raw_request_refuses_a_value_that_has_no_text_and_names_its_place
+    calls = 0
+    fetch = ->(_url, _fetchdef) { (calls += 1) && [resp_map, nil] }
+    client = ProjectNameSDK.new(asked_options({ "system" => { "fetch" => fetch } }))
+    without_text.each do |val, at, kind|
+      [{ path: "x/{v}", params: { v: val } }, { path: "x", query: { q: 1, v: val } }, { path: "x", headers: { v: val } },
+       { path: "x", ctrl: { headers: { v: val } } }].each do |args|
+        res = client.direct(args)
+        assert_equal [false, no_text("v#{at}", kind)], [res["ok"], refusal(res["err"])]
+        assert_equal no_text("v#{at}", kind), refusal(assert_raises(ProjectNameError) { client.prepare(args) })
+      end
+    end
+    assert_equal 0, calls
+  end
+
+  SINGLE_OPS = %w[load create update patch remove].freeze
+
+  SINGLE_OPS.each do |op|
+    define_method("test_passed_so_does_a_#{op}_under_the_name_the_call_gives_the_argument") do
+      sdk = Driven.new(ONE_PATH)
+      declared = ->(name) { [{ "name" => name, "orig" => "X-#{name}" }] }
+      sdk.hooks["PrePoint"] = lambda do |ctx|
+        ctx.out["point"].merge!("parts" => ["a", "{id}"], "args" => { "params" => [{ "name" => "id", "orig" => "id" }],
+          "query" => declared.("filter"), "header" => declared.("trace"), "cookie" => declared.("sid") })
+      end
+      ent = an_entity(sdk.client, op)
+      without_text.each do |val, at, kind|
+        refused = lambda do |name, args, ctrl = {}|
+          err = assert_raises(ProjectNameError) { ent.public_send(op, args, ctrl) }
+          # A source given as an argument is refused earlier, as one in any field that is not binary.
+          next if "BinarySource" == kind && "binary_source_refused" == err.code
+          assert_equal no_text("#{name}#{at}", kind), refusal(err)
+        end
+        %w[id filter trace sid].each { |name| refused.(name, { "id" => "i1", name => val }) }
+        refused.("x-a", { "id" => "i1" }, { "headers" => { "x-a" => val } })
+        %w[params query headers].each do |place|
+          sdk.hooks["PreRequest"] = ->(ctx) { ctx.spec.public_send("#{place}=", ctx.spec.public_send(place).merge("v" => val)) }
+          refused.("v", { "id" => "i1" })
+        end
+        sdk.hooks.delete("PreRequest")
+        held = an_entity(sdk.client, op)
+        held.match_set({ "id" => val })
+        refute_nil held.match_get
+        assert_equal no_text("id#{at}", kind), refusal(assert_raises(ProjectNameError) { held.public_send(op, {}) })
+      end
+      assert_empty sdk.sent
+    end
+  end
+
+  %w[load remove].each do |op|
+    define_method("test_passed_test_mode_refuses_it_too_and_retry_does_not_repeat_a_#{op}") do
+      waits = []
+      known = ProjectNameConfig.shared_config["feature"]
+      sdk = Driven.new(ONE_PATH, { "feature" => {
+        "test" => { "active" => true }, "cache" => { "active" => known.key?("cache") },
+        "retry" => { "active" => known.key?("retry"), "sleep" => ->(ms) { waits << ms } } } })
+      ent = an_entity(sdk.client, op)
+      err = assert_raises(ProjectNameError) { ent.public_send(op, { "q" => -> {} }) }
+      assert_equal no_text("q", "Proc"), refusal(err)
+      assert_empty waits
+    end
+  end
+
+  def test_passed_a_list_or_a_map_inside_another_goes_out_as_its_json_text
+    held = '{"t":"a\\"b, c","n":null,"d":"' + DAY_TEXT + '"}'
+    [
+      [{ a: { b: 1 } }, ["a", '{"b":1}'], [["a", '{"b":1}']]],
+      [[{ a: 1 }, 2], ['{"a":1}', "2"], [["q", '{"a":1}'], ["q", "2"]]],
+      [[Set[1, 2], [3]], ["[1,2]", "[3]"], [["q", "[1,2]"], ["q", "[3]"]]],
+      [{ a: [1, 2] }, ["a", "[1,2]"], [["a", "[1,2]"]]],
+      [[[], {}], ["[]", "{}"], [["q", "[]"], ["q", "{}"]]],
+      [[{ t: 'a"b, c', n: nil, d: DAY }], [held], [["q", held]]],
+      [Names.new({ a: [{ n: Money.new }] }), ["a", '[{"n":{"amount":5}}]'], [["a", '[{"n":{"amount":5}}]']]],
+      [[Money.new, 2], ["5 EUR", "2"], [["q", "5 EUR"], ["q", "2"]]],
+      [{ a: Money.new }, ["a", "5 EUR"], [["a", "5 EUR"]]],
+    ].each do |given, items, query|
+      esc = ->(text) { ProjectNameStruct.escurl(text) }
+      pairs = query.map { |name, text| "#{name}=#{esc.(text)}" }
+      _, url, header = asked({ path: "x/{id}", params: { id: given }, query: { q: given }, headers: { "x-a" => given } })
+      assert_equal ["x/#{items.map(&esc).join(",")}?#{pairs.join("&")}", items.join(",")], [url[/x\/.*/], header]
+      ctx = make_ctx
+      ctx.reqmatch = { "q" => given }
+      ctx.point = { "args" => { "cookie" => [{ "name" => "q", "orig" => "q", "kind" => "cookie" }] } }
+      assert_equal pairs.join("; "), @utility.prepare_headers.call(ctx)["cookie"]
+    end
+  end
+
+  # The query of a request whose one argument is declared so, or the error's message.
+  def query_of(val, arg = {})
+    ctx = make_ctx
+    ctx.point = { "args" => { "query" => [{ "name" => "q", "orig" => "q" }.merge(arg)] } }
+    ctx.spec = spec_of("base" => "http://h", "path" => "a", "query" => { "q" => val })
+    fetchdef, err = @utility.make_fetch_def.call(ctx)
+    err.nil? ? fetchdef["url"].split("?", 2)[1] : refusal(err)[1]
+  end
+
+  def test_passed_it_does_so_under_every_style_of_a_query
+    one, two = ['{"b":1}', "[1,2]"].map { |text| ProjectNameStruct.escurl(text) }
+    given = { "a" => { "b" => 1 }, "c" => [1, 2] }
+    assert_equal "q=a,#{one},c,#{two}", query_of(given, { "style" => "form", "explode" => false })
+    assert_equal "a=#{one}&c=#{two}", query_of(given)
+    [["form", ","], ["spaceDelimited", "%20"], ["pipeDelimited", "%7C"], ["tabDelimited", "%09"]].each do |style, sep|
+      assert_equal "q=" + [one, two, "3"].join(sep),
+        query_of([{ "b" => 1 }, [1, 2], 3], { "style" => style, "explode" => false })
+    end
+  end
+
+  def test_passed_under_deep_object_a_list_of_plain_values_in_a_map_is_its_items
+    deep = { "style" => "deepObject" }
+    [
+      [[500, 1000], "500,1000"], [Set["Brand", "a, b"], "Brand,a, b"], [[1, nil, true], "1,true"],
+      [[Money.new, DAY], "5 EUR,#{DAY_TEXT}"], [{ b: 1 }, '{"b":1}'], [[Money.new, { b: 1 }], '[{"amount":5},{"b":1}]'],
+      [[[1], 2], "[[1],2]"], [nil, ""],
+    ].each do |val, text|
+      assert_equal "q%5Ba%5D=#{ProjectNameStruct.escurl(text)}&q%5Bz%5D=1", query_of({ a: val, z: 1 }, deep)
+    end
+    [[], [nil]].each { |none| assert_equal "q%5Bz%5D=1", query_of({ a: none, z: 1 }, deep) }
+    assert_equal 'the value of "q.a.1" has no text (Proc)', query_of({ a: [1, -> {}] }, deep)
   end
 
   def test_passed_a_number_that_is_a_credential_is_a_secret_in_each_of_its_texts
@@ -1224,7 +1423,9 @@ class PipelineTest < Minitest::Test
     ctx.reqmatch = { "id" => Money.new }
     res, err = ctx.utility.fetcher.call(ctx, "", {})
     assert_nil err
-    assert_equal({ "id" => "5 EUR", "at" => DAY_TEXT }, res["json"].call)
+    # The mock answers the key under the API's own name for it as well.
+    record = res["json"].call.reject { |field, val| "id" != field && "5 EUR" == val }
+    assert_equal({ "id" => "5 EUR", "at" => DAY_TEXT }, record)
   end
 
 

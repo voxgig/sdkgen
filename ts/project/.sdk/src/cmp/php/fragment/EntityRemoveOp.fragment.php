@@ -11,7 +11,7 @@ require_once __DIR__ . '/../core/Helpers.php';
      * @return EntyClass The removed EntityName entity, marked as deleted; throws
      *   ProjectNameError on failure.
      */
-    public function remove(?array $reqmatch = null, $ctrl = null): mixed
+    public function remove(array|object|null $reqmatch = null, $ctrl = null): mixed
     {
         $utility = $this->_utility;
         $ctx = ($utility->make_context)([

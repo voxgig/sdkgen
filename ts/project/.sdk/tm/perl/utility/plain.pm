@@ -256,6 +256,34 @@ sub simple_items {
     @{ Voxgig::Struct::keysof($val) };
 }
 
+# Whether a value is a list that holds no list or map.
+# (Any $val) -> Bool
+sub is_flat {
+  my ($val) = @_;
+  return is_plain_node($val) && Voxgig::Struct::islist($val) && !grep { is_plain_node($_) } @$val;
+}
+
+# Where the first value in an argument that has no text is, and what it is: an item
+# goes out by its own, what is deeper as JSON. In a deepObject's map, so does an
+# item of a flat list. A number object may have a text and no JSON form.
+# (Any $val, ArrayRef[Str] $path, Bool $item, Bool $deep) -> (ArrayRef[Str] $place, Str $kind)|()
+sub textless {
+  my ($val, $path, $item, $deep) = @_;
+  $val = plain($val) unless $item;
+  return if _is_number($val) && "$val" !~ /\A[-+]?(?:nan|inf)/i;
+  if ($item || is_source($val) || !is_plain_node($val)) {
+    my (undef, $found) = _written($val, @$path);
+    return $found ? @$found : ();
+  }
+  my $islist = Voxgig::Struct::islist($val);
+  for my $name ($islist ? 0 .. $#$val : @{ Voxgig::Struct::keysof($val) }) {
+    my $held = $islist ? $val->[$name] : $val->{$name};
+    my @found = textless($held, [@$path, $name], !($deep && !$islist && is_flat($held)));
+    return @found if @found;
+  }
+  return;
+}
+
 # Names with their values, from any form that holds them: a hash, an object based
 # on one, or a list of pairs, flat or nested. Undef for anything else.
 # (Any $val) -> HashRef|undef
@@ -300,12 +328,16 @@ sub _pairs_map {
 }
 
 # The names and values of a call's own headers, each as the text that goes out. An
-# undef stays, since it drops the client's header of its name.
+# undef stays, since it drops the client's header of its name, and so does a value
+# with no text, for the call to refuse.
 # (Any $val) -> HashRef|undef
 sub header_map {
   my $map = name_map($_[0]);
   return $map unless defined $map && grep { defined && !_is_text($_) } values %$map;
-  return { map { $_ => ProjectNameHelpers::given($map->{$_}) ? header_text($_, $map->{$_}) : $map->{$_} } keys %$map };
+  return { map {
+    my $given = $map->{$_};
+    ($_ => ProjectNameHelpers::given($given) && !textless($given, []) ? header_text($_, $given) : $given)
+  } keys %$map };
 }
 
 # (Str $name, Any $val) -> Str
@@ -408,6 +440,17 @@ sub sent_body {
 # A body's JSON text. The second answer names the first value without a form.
 # (Any $body, Str @path) -> (Str|undef, Str|undef)
 sub json_body {
+  my ($text, $found) = _written(@_);
+  return ($text, undef) unless $found;
+  my ($place, $kind) = @$found;
+  return (undef, 'request body: the value' . (@$place ? ' of "' . join('.', @$place) . '"' : '')
+    . " has no JSON form ($kind)");
+}
+
+# A value's JSON text, or the place of the first that JSON has no form for, and
+# what it is.
+# (Any $body, Str @path) -> (Str|undef, [ArrayRef[Str], Str]|undef)
+sub _written {
   my ($body, @path) = @_;
   my $walk = { body => 1, depth => 0, loops => 0, path => \@path };
   my $val = ref $body ? _plain_in($body, $walk) : $body;
@@ -426,8 +469,7 @@ sub _json_in {
 
   my $path = $walk->{path};
   if (is_source($val) || !is_plain_node($val)) {
-    $walk->{refused} = 'request body: the value' . (@$path ? ' of "' . join('.', @$path) . '"' : '')
-      . ' has no JSON form (' . _type($val) . ')';
+    $walk->{refused} = [$path, _type($val)];
     return 'null';
   }
   my $listed = Voxgig::Struct::islist($val);
@@ -443,18 +485,25 @@ sub _json_in {
   return $listed ? "[$text]" : "{$text}";
 }
 
-# Names the first field of a form that holds a value without a text, or undef. A
-# file or a stream is the encoder's to refuse.
-# (HashRef @fields) -> Str|undef
+# Whether a value can be read a single time, and so not be a part as it is.
+# (Any $val) -> Bool
+sub read_once {
+  my ($val) = @_;
+  return 'CODE' eq ref $val || is_stream_value($val) ? 1 : 0;
+}
+
+# Names the first field of a form that holds a value without a text, or undef. In
+# place of a file, one that can be read once is the encoder's to refuse.
+# (HashRef $fields, Bool $files) -> Str|undef
 sub form_refusal {
-  my %fields = map { Voxgig::Struct::ismap($_) ? %$_ : () } @_;
-  for my $name (sort keys %fields) {
-    my $val = plain($fields{$name});
+  my ($fields, $files) = @_;
+  for my $name (Voxgig::Struct::ismap($fields) ? sort keys %$fields : ()) {
+    my $val = plain($fields->{$name});
     my $listed = Voxgig::Struct::islist($val);
     my @items = $listed ? @$val : ($val);
     for my $at (0 .. $#items) {
       my $item = $items[$at];
-      next if !ref $item || is_source($item) || is_stream_value($item) || defined _own_text($item);
+      next if !ref $item || is_source($item) || ($files ? read_once($item) : defined _own_text($item));
       my (undef, $refused) = json_body($item, $name, $listed ? $at : ());
       return $refused if defined $refused;
     }

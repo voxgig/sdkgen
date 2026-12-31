@@ -351,7 +351,7 @@ static bool same(voxgig_value* a, voxgig_value* b) {
   return v_eq(a, b);
 }
 
-// snapshot captures the response as a re-readable map: { status: num,
+// snapshot captures the response as a re-readable map: { url: str, status: num,
 // statusText: str, headers: <lowercased map>, empty: bool, text?: str,
 // data?: <values> }, and the body of this answer in *own. It has the text where
 // reading it gives what the answer's json gave, else a copy of those values too.
@@ -370,9 +370,11 @@ static voxgig_value* snapshot(voxgig_value* res, voxgig_value** own) {
   int64_t status = 0;
   fres_status(res, &status); // unwrap_or(0)
   const char* stext = get_str(res, "statusText");
+  const char* url = get_str(res, "url");
 
   bool full = response_has_body(res);
-  voxgig_value* snap = cmap(4,
+  voxgig_value* snap = cmap(5,
+    "url", v_str(url ? url : ""),
     "status", v_num((double)status),
     "statusText", v_str(stext ? stext : ""),
     "headers", headers,
@@ -424,12 +426,15 @@ static voxgig_value* replay(voxgig_value* snap, voxgig_value* data) {
   voxgig_value* text = getp(snap, "text");
   bool empty = false;
   get_bool(snap, "empty", &empty);
-  return cmap(5,
+  voxgig_value* out = cmap(5,
     "status", v_num((double)status),
     "statusText", v_str(stext ? stext : ""),
     "body", empty ? v_null() : voxgig_is_string(text) ? v_share(text) : clist(1, v_str("not-used")),
     "json", json_thunk(data),
     "headers", headers);
+  const char* url = get_str(snap, "url");
+  if (url && url[0] != '\0') setp(out, "url", v_str(url));
+  return out;
 }
 
 // The oldest entries go first.
@@ -455,6 +460,9 @@ static voxgig_value* through(Fetcher* self, Context* ctx, const char* url,
   CacheState* st = (CacheState*)self->state;
   voxgig_value* options = st->options;
   CacheTrack* track = st->track;
+
+  // A request to another origin is not the API's to keep.
+  if (NULL != bare_of(ctx, url, fetchdef)) return fetcher_call(st->inner, ctx, url, fetchdef, err);
 
   const char* mraw = get_str(fetchdef, "method");
   char* method = (mraw && mraw[0] != '\0') ? str_upper(mraw) : strdup("GET");

@@ -289,11 +289,11 @@ class ProjectNameOriginTest < Minitest::Test
     # require, and on in the table the features read.
     options = {
       "base" => bases["api"],
-      "headers" => { "x-opt" => OPT, "cookie" => "sid=#{COOKIE}" },
+      "headers" => { "x-opt" => OPT, "cookie" => "origin-probe=#{COOKIE}" },
       "feature" => fmap,
       "auth" => { "active" => fmap.key?("secrets") },
     }.merge(options)
-    client = ProjectNameSDK.new(ProjectNameTestRunner.at_path(options))
+    client = ProjectNameSDK.new(ProjectNameTestRunner.at_path(ProjectNameTestRunner.signed(options)))
     utility = client.get_utility
     utility.fetcher = ProjectNameUtilities.bare_guard(base || ProjectNameUtilities::Fetcher)
 
@@ -308,7 +308,7 @@ class ProjectNameOriginTest < Minitest::Test
     table[ProjectNameUtilities::OPTION["key.secret"]["slot"]] = HSECRET
 
     rootctx = utility.make_context.call({ "client" => client, "utility" => utility, "optable" => table }, root)
-    [KEY, HSECRET, "sid=#{COOKIE}"].each { |value| utility.clean_add.call(rootctx, value) }
+    [KEY, HSECRET, "origin-probe=#{COOKIE}"].each { |value| utility.clean_add.call(rootctx, value) }
     made = Stack.new(client, utility, rootctx)
     features.each do |name, fopts|
       made.feature(name).init(rootctx, { "active" => true }.merge(fopts || {}))
@@ -319,7 +319,7 @@ class ProjectNameOriginTest < Minitest::Test
 
   # What the pipeline gives an API request before the transport.
   def self.api_headers
-    { "authorization" => "Bearer #{BEARER}", "x-api-key" => KEY, "x-opt" => OPT, "cookie" => "sid=#{COOKIE}" }
+    { "authorization" => "Bearer #{BEARER}", "x-api-key" => KEY, "x-opt" => OPT, "cookie" => "origin-probe=#{COOKIE}" }
   end
 
   def self.stated_headers
@@ -1055,7 +1055,7 @@ class ProjectNameOriginTest < Minitest::Test
   # The options of a client holding a credential its scheme sends as given,
   # where this SDK declares one; else its auth is off.
   def self.credentialed(over = {})
-    options = { "headers" => { "x-opt" => OPT, "cookie" => "sid=#{COOKIE}" }, "auth" => { "active" => false } }
+    options = { "headers" => { "x-opt" => OPT, "cookie" => "origin-probe=#{COOKIE}" }, "auth" => { "active" => false } }
     keyed = false
     unless (ProjectNameConfig.shared_config["sets"] || []).empty?
       opts = ProjectNameTestRunner.keyed(ProjectNameTestRunner.credential(BEARER), ProjectNameTestRunner::RAW)
@@ -1067,9 +1067,17 @@ class ProjectNameOriginTest < Minitest::Test
     [options.merge(over), keyed]
   end
 
+  # Whether this SDK's credential is itself a header named Cookie, which the API
+  # is then sent in place of the options'.
+  def self.replaced
+    keyed = ProjectNameTestRunner.keyed(ProjectNameTestRunner.credential(BEARER), ProjectNameTestRunner::RAW)
+    auth = (ProjectNameTestRunner.scheme_of(keyed) || {})["auth"] || {}
+    !%w[query cookie].include?(auth["in"]) && "cookie" == auth["name"].to_s.downcase
+  end
+
   # The caller's own cookie, beside which the SDK may place its credential's.
   def self.cookie_held(arrival)
-    (arrival["headers"]["cookie"] || "").split("; ").include?("sid=#{COOKIE}")
+    replaced || (arrival["headers"]["cookie"] || "").split("; ").include?("origin-probe=#{COOKIE}")
   end
 
   def skip_unkeyed(keyed)

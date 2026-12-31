@@ -49,8 +49,9 @@ local function prepare_headers_util(ctx)
   -- percent-encoded, replacing a same-named cookie the caller's headers send.
   local pairs_, names = {}, {}
   for _, arg in ipairs(helpers.carried_args(ctx, "cookie")) do
-    if type(arg.val) == "table" and not vs.islist(arg.val) then
-      for _, entry in ipairs(plainmod.entries(arg.val)) do
+    local val = plainmod.sent_form(arg.val)
+    if type(val) == "table" and not vs.islist(val) then
+      for _, entry in ipairs(plainmod.entries(val)) do
         names[#names + 1] = vs.escurl(entry[1])
       end
     else

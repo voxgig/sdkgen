@@ -1,4 +1,5 @@
 
+import { deriveEntityNames, opTypeName, opTypeShape } from '@voxgig/sdkgen'
 import type { Language, OptionPairs } from '@voxgig/sdkgen'
 
 
@@ -54,6 +55,27 @@ function jsObject(pairs: OptionPairs, indent?: string, step: string = '  '): str
   return '{' + pairs.map(([k, v, note]) => (null == note ? '' : '\n' + inner + '// ' + note) +
     '\n' + inner + jsKey(k) + ': ' + (Array.isArray(v) ? jsObject(v, inner, step) : v) + ',')
     .join('') + '\n' + indent + '}'
+}
+
+
+// What a call that selects an action of `opname` takes: only an entity's own
+// type can end as this name does.
+function jsActionTypeName(ent: any, opname: string, entityColl: any): string {
+  const held = deriveEntityNames(entityColl).map((e: any) => e.Name)
+  const name = opTypeName(ent.Name, opname).replace(/(?:Data|Match)$/, 'Action')
+  let safe = name
+  for (let n = 2; held.includes(safe); n++) {
+    safe = name + n
+  }
+  return safe
+}
+
+
+// The types an operation's argument takes: the plain call's, and its actions'
+// where the plain call may ask for more than they do.
+function jsRequestTypes(ent: any, opname: string, entityColl: any): string[] {
+  return [opTypeName(ent.Name, opname), ...(0 < opTypeShape(ent, opname).actions.length ?
+    [jsActionTypeName(ent, opname, entityColl)] : [])]
 }
 
 
@@ -117,6 +139,8 @@ const LANG: Language = {
 
 export {
   LANG,
+  jsActionTypeName,
+  jsRequestTypes,
   jsProp,
   jsOptProp,
   jsKey,

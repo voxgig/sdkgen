@@ -6735,9 +6735,10 @@ its place.
 The `paging` feature follows a link to one of those servers, where the walk
 used to end with the link recorded as `foreign`. A model that an apidef older
 than 11.0.0 built declares no such servers, and the client generated from it
-behaves as before. The other targets still send every operation to the
-client's base; the clients of six of them go to the declared server from
-[5.12.0](#upgrade-to-5120), and of six more from [5.13.0](#upgrade-to-5130).
+behaves as before. The other bundled targets sent every operation to the
+client's base for longer: the clients of six of them go to the declared server
+from [5.12.0](#upgrade-to-5120), of six more from [5.13.0](#upgrade-to-5130),
+and of the last six from [5.14.0](#upgrade-to-5140).
 
 ### Expect a `ts` or `js` client to keep its credential on a redirect to an operation's server
 
@@ -8267,6 +8268,189 @@ from one of those instead.
 Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
 part that names your project:
 
+### Expect a list or a map inside another as its JSON text
+
+An argument can be a list or a map that holds another one, such as
+`{ a: { b: 1 } }` or `[['x', 'y']]`. The inner one went out as the text that the
+language or the SDK prints for it, which no server can read back. In every target
+it now goes out as its JSON text, in a path, a query, a header, and a cookie:
+
+| Target | The inner map before | The inner list before |
+| --- | --- | --- |
+| `js`, `ts` | `[object Object]` | `x,y` |
+| `py` | `{'b': 1}` | `['x', 'y']` |
+| `rb` | `{"b"=>1}` | `["x", "y"]` |
+| `ocaml`, in a query | `[object Object]` | `x,y` |
+| Every other target | `{b:1}` | `[x,y]` |
+| Every target now | `{"b":1}` | `["x","y"]` |
+
+A list or a map of plain values goes out as before. If a server of yours takes such
+a printed text apart, let it read JSON instead.
+
+One list differs. Where the API declares a query parameter as a `deepObject`, a list
+of plain values under one of its names goes out as its items, with commas between
+them: `{ hp: [500, 1000] }` for the argument `range` sends `range[hp]=500,1000`. In
+`js`, `ts`, and `ocaml` it did so before. Every other target sent the text of the
+list, such as `[500,1000]`, so a program that passes such a list sends another text
+now. In every target, a null item is left out, and an empty list sends nothing for
+its name.
+
+### Expect a call to fail for a value that has no text
+
+This part is for the targets whose calls take values of any type: `ts`, `js`,
+`py`, `rb`, `php`, `perl`, `lua`, `go`, `java`, `kotlin`, `scala`, `csharp`,
+`clojure`, and `elixir`.
+
+A function, an open file, or an object without a text of its own went out in a path,
+a query, a header, or a cookie as whatever the language prints for it. So
+`client.Pet().load({ id: () => 1 })` asked for `/pet/()%20%3D%3E%201` in JavaScript,
+and for a text such as `/pet/%3Cfunction%3E` in several other targets. The call now
+fails before it sends anything, with the code `request_param_encode`. The error names
+the place of the value and its type:
+
+```text
+the value of "id" has no text (Function)
+```
+
+Deeper in an argument, the place reads `filter.a.0`. A map that holds itself has no
+text either. A raw request refuses such a value as well, and so does a call that
+takes it from the entity's match, from the headers of its control, or from a hook. The
+`retry` feature doesn't repeat the call.
+
+Look for these in your program:
+
+- A method given without its call, such as `pet.id` for `pet.id()`.
+- An argument that the API ignores, such as a callback among the filters of a
+  `list`. Leave it out.
+- An object of a class of your own that has no text, as an id or in a header. Pass
+  its text, or give the class one, such as a `toString` in Java or a `__str__` in
+  Python.
+- Bytes in `java`, `kotlin`, `scala`, and `clojure`, which went out as a text such as
+  `[B@707f7052`. Pass the text that they hold.
+- A number that is not finite. In `go`, `php`, and `csharp` it fails the call, as it
+  does in a body. In the other targets it goes out as JavaScript writes it, such as
+  `NaN` and `Infinity`, where `py` sent `nan` and `inf`, `perl` sent `Inf`, and `lua`
+  sent `null`.
+
+### Expect the text of a type of your own in Go and C#
+
+In a path, a header, and a cookie, these two targets sent the fields of an object
+that has a text of its own. An id that is an object with the field `Value` asked for
+`/pet/Value,r1`. The object now goes out as its text, as in the other targets, so the
+call asks for `/pet/r1`. A body still holds its fields, and a query parameter sends
+them too where the object is its whole value. Test mode finds the record that such an
+id names, and the `validate` feature and the client's `params` option take it.
+
+- In `go`, this is a struct or an array whose type has a `String() string` method,
+  and neither `MarshalJSON` nor `MarshalText`.
+- In `csharp`, it is an object whose type, or one it derives from, declares a
+  `ToString()`. The one that the compiler writes for a record doesn't count.
+
+If a hook or a feature of your own reads such an argument, it now finds the object
+itself, where it found a map of the fields. A program that passes `id.String()` or
+`id.ToString()` works as before.
+
+### Expect numbers and addresses of .NET as their text in C#
+
+A `BigInteger` inside an object of a class of your own went out as its properties,
+such as `IsEven` and `Sign`. It now goes out as its digits. An `IPAddress`, an
+`IPNetwork`, and an `IPEndPoint` go out as their text, and a `TimeZoneInfo` as its
+id, in a body as well. As an id, an `IPAddress` asked for
+`/pet/__STRINGIFY_FAILED__`.
+
+### Give a file of a multipart body as text, bytes, or a source
+
+In place of a file, most targets took a value that holds none of its content, and no
+error said so. A Java `File` or `Path` uploaded the text `null`, a PHP `SplFileInfo`
+uploaded `{}`, and a Python `Path` uploaded its own name in quotes. In `js` and `ts`,
+a function uploaded its source, also where it was the whole body of the request.
+
+Such a call now fails with the code `request_body_encode`, and the error names the
+field and the type of the value, such as `the value of "file" has no JSON form
+(java.io.File)`. Pass the content instead: see [Send a record with its
+file](./move-files.md#send-a-record-with-its-file). Look at the files that your
+program uploaded before, too.
+
+A stream in place of a file needs the `binary` feature, as before. In a field that
+takes no file, a stream failed with the code `binary_source_refused`. In every target
+of the part on [a value that has no text](#expect-a-call-to-fail-for-a-value-that-has-no-text)
+but `js` and `ts`, it now fails with `request_body_encode`.
+
+### Expect a native number as its digits in Swift
+
+A `Value` can carry a native value of Swift, as `Value.nat(price)` does. A number of a
+type that the SDK didn't know, such as a `Decimal`, a `Float`, or a `UInt64`, went out
+as the text `<function>`. It now goes out as its digits. Another native value given as
+a whole raw body, such as a `URL`, sent a request without a body. The call now fails
+with the code `request_body_encode`.
+
+### Expect a call to reach the endpoint that asks for more
+
+One operation can have two endpoints that a call satisfies at once, where one of
+them requires everything that the other does and more. Such a `load`, `list`, or
+`remove` went to the endpoint with more parameters in its path, even when the call
+gave what only the other one asks for. It now goes to the one that asks for more.
+
+An accounting API, for example, deletes a payment with
+`DELETE /apps/{app_id}/payments/{id}`, and undoes the match of a payment and an
+invoice with `DELETE /apps/{app_id}/reconcile`, which requires an `id` and a `type`
+in its query. The call `client.Payment().remove({ app_id, id, type })` deleted the
+payment. It now undoes the match.
+
+Few APIs have such a pair: a search through 2,636 public definitions found four, in
+three of them. To see whether yours does, search the SDK's generated configuration,
+such as `src/Config.js`, for `unless`. If a program of yours calls such an operation
+with the further argument and means the other endpoint, leave that argument out.
+
+The rule also covers a record's identity. A call can name a record by `id` or by the
+field that holds its identity. An inventory API, for example, reads the stock of an
+item with `GET /inventories/{sku}` and with `GET /inventory`, which requires a `sku`
+in its query. The call `client.Inventory().load({ sku: 'A1' })` went to the first, and
+no call reached the second. It now goes to the second, and `load({ id: 'A1' })` goes
+to the first. The `update` of that API has the same two endpoints and follows the same
+rule. One of the 2,636 definitions has such a pair. If a program of yours names such a
+record by its field and means the endpoint that holds it in its path, use `id`.
+
+### Read a null as `nil` in the test mode of a Lua SDK
+
+In test mode, a null that a seed or a call holds read back as a table. It now reads
+back as `nil`, as it does from a server, and an `update` that sends a null clears the
+field. A test that compared such a field with a table has to look for `nil`.
+
+### Take an object where a class overrides a PHP operation
+
+A PHP operation now takes one of the SDK's typed models, such as a `PetCreateData`,
+beside an array. Its documents said so before, but the call failed with a
+`TypeError`. A member of the model that is unset is left out of the request. One
+inside a record went out as null before.
+
+If a class of your own extends an entity class and overrides one of its operations,
+give the first parameter the type `array|object|null` as well. PHP refuses a method
+that takes less than the one it overrides.
+
+A header whose value is an empty text, or blanks alone, now goes out with an empty
+value, as it does in the other languages. A PHP SDK left it out.
+
+### Name a custom action in a type-checked JavaScript program
+
+The declared request of an operation refused `$action`, so a JavaScript program that
+is type-checked could not call a custom action, though the documents show that call.
+The type now takes the names of the operation's actions, and any further name beside
+one. A call that the type took before still compiles.
+
+### Expect the custom actions in `SKILL.md`
+
+The skill file, which a coding agent reads first, said nothing of custom actions, and
+said of an entity that has nothing else that it has no operation. It now lists each
+entity's actions beneath its operations, and says how a call asks for one. In that
+file and in each `README.md`, the route beside an operation is now the one that a
+plain call takes. Some named an endpoint that only an action reaches.
+
+The first example of a `README.md` now takes the first entity that has an operation.
+Where the API has custom actions alone, it says so and names one. If your project or a
+package holds a `ReadmeQuick` component of its own, let it read the entity from the
+fact `main.kit.fact.quick.readme.entity` in place of the first active one.
+
 ### Expect a `java`, `kotlin`, `scala`, `csharp`, `swift`, or `clojure` operation to go to the server it declares
 
 These clients now follow the rule that `ts` and `js` have followed since
@@ -8315,6 +8499,48 @@ them there.
 The [`cache` feature](../reference/features.md#cache) no longer stores such an
 answer: the client asks the API each time, and counts a `bypass`. A stored link
 may have run out by the time it is used.
+
+## Upgrade to 5.14.0
+
+Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
+part that names your project:
+
+### Expect a `c`, `cpp`, `zig`, `ocaml`, `elixir`, or `rust` operation to go to the server it declares
+
+These clients now follow the rule that `ts` and `js` have followed since
+[5.7.0](#expect-a-ts-or-js-operation-to-go-to-the-server-it-declares), and the
+other bundled targets since [5.12.0](#upgrade-to-5120) and
+[5.13.0](#upgrade-to-5130). An operation whose definition declares servers of
+its own goes to the first of them, where it used to go to the client's base. A
+client that sets `base` still sends every operation there, and a model that an
+apidef older than 11.0.0 built declares no such servers.
+
+The `server.variable` option fills the variables of that server's URL by name,
+as it fills those of the base URL. A call that leaves one without a value
+fails with `server_var_required`, naming the variable, and a client in test
+mode puts `test-` and the variable's name in its place.
+
+The `paging` feature follows a link to one of those servers, where the walk
+used to end with the link recorded as `foreign`. An upload session that was
+opened on one of them resumes there from its token.
+
+### Expect a `c`, `cpp`, `zig`, `ocaml`, `elixir`, or `rust` client to keep its credential on a redirect to an operation's server
+
+The servers an operation declares are now origins of the API for its requests
+in these clients too, as in `ts` and `js` since
+[5.7.0](#expect-a-ts-or-js-client-to-keep-its-credential-on-a-redirect-to-an-operations-server).
+A hop from the client's base to one of them, from one of them to the base, or
+between two of them keeps the credential, and the `hmac` feature signs it
+again. A hop to any other origin goes without the credential as before. A
+`direct()` call counts the client's base, or, on a client without one, the
+origin of the URL it was given.
+
+### Expect `cost` to read a price only from the API's answer in a `c`, `cpp`, `zig`, `ocaml`, `elixir`, or `rust` SDK
+
+The `cost` feature no longer reads the response header that `header` names
+from an answer on another origin than the API's. An attempt that a redirect
+took to another origin is priced by the rate table, else by `unit`, as `ts`
+and `js` have priced it since 5.7.0.
 
 ## The Python SDK sends with the standard library
 

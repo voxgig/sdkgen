@@ -35,9 +35,10 @@ const SWIFT_SDK_TYPES = new Set<string>([
 // modules that the SDK's sources and tests name. An entity's type of that name
 // takes its place in the whole module.
 const SWIFT_STD_TYPES = new Set<string>([
-  'Any', 'AnyIterator', 'AnyObject', 'Array', 'AsyncStream', 'Bool',
+  'Any', 'AnyIterator', 'AnyObject', 'Array', 'AsyncStream',
+  'BinaryFloatingPoint', 'BinaryInteger', 'Bool',
   'Character', 'CharacterSet', 'CustomDebugStringConvertible',
-  'CustomReflectable', 'CustomStringConvertible', 'Data', 'Date',
+  'CustomReflectable', 'CustomStringConvertible', 'Data', 'Date', 'Decimal',
   'Definition', 'DispatchGroup', 'DispatchQueue', 'DispatchSemaphore',
   'DispatchTime', 'Double', 'Equatable', 'Error',
   'ExpressibleByDictionaryLiteral', 'FileHandle', 'FileManager', 'Hashable',

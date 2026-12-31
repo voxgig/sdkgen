@@ -306,8 +306,12 @@ ${setBefore(model)}### ${(0, facts_1.fact)(leadTarget, 'title')}
             LeadQuick['ReadmeTopQuick']({ target: leadTarget });
         }
         const said = (0, utility_1.quickCredential)(model, 'top');
+        const linked = (0, facts_1.fact)(leadTarget, 'docs').readme;
         (0, jostraca_1.Content)(`
-${'' === said ? '' : said + '\n\n'}${(0, facts_1.fact)(leadTarget, 'docs').readme ?
+${'' === said ? '' : said + '\n\n'}${!(0, facts_1.fact)(model.main[types_1.KIT], 'quick').top.actions ? '' :
+            'Each endpoint of this API is an action, which a call asks for by name.' + (linked ?
+                `\n[REFERENCE.md](${leadTarget.name}/REFERENCE.md) lists them for each entity and shows a call.` : '') +
+                '\n\n'}${linked ?
             `See the [${(0, facts_1.fact)(leadTarget, 'title')} README](${leadTarget.name}/README.md) for the full guide.` : ''}
 
 `);

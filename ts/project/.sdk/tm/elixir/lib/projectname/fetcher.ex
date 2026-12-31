@@ -3,13 +3,20 @@
 defmodule ProjectName.Fetcher do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Context, Media, Plain, ResultBody, Transfer, Utility}
+  alias ProjectName.{Context, Media, Origin, Plain, ResultBody, Transfer, Utility}
   alias ProjectName.Option, as: O
 
   @default_user_agent "PROJECTUSERAGENT"
 
   @spec fetcher_impl(Utility.vmap(), binary(), Utility.vmap()) :: Utility.pair(term())
   def fetcher_impl(ctx, fullurl, fetchdef) do
+    case Origin.bare_checked(ctx, fullurl, fetchdef) do
+      {nil, refused} -> {nil, refused}
+      {checked, _} -> fetch(ctx, fullurl, checked)
+    end
+  end
+
+  defp fetch(ctx, fullurl, fetchdef) do
     client = S.getprop(ctx, "client")
     mode = S.getprop(client, "mode")
 
@@ -112,7 +119,7 @@ defmodule ProjectName.Fetcher do
   defp body_refusal(ctx, fetchdef) do
     body = S.getprop(fetchdef, "body")
 
-    if body != nil and not is_binary(body) and Enumerable.impl_for(body) == nil,
+    if body != nil and not is_binary(body) and not is_list(body) and not Plain.chunks?(body),
       do: {nil, Context.make_error(ctx, "request_body_encode", Plain.refusal_of(body))}
   end
 
@@ -140,10 +147,10 @@ defmodule ProjectName.Fetcher do
       end
 
     case hop do
-      nil -> {res, err}
+      nil -> {if(hops > 0, do: answered_by(res, url), else: res), err}
       {:refused, refusal} -> {nil, refusal}
       {next, nextdef} ->
-        left = left or origin_of(next) != origin_of(url)
+        left = left or leaves_api?(ctx, url, next)
 
         getonly_refusal(ctx, next, nextdef) ||
           case resign(ctx, left, next, nextdef) do
@@ -153,12 +160,26 @@ defmodule ProjectName.Fetcher do
     end
   end
 
+  # An answer after a hop names the URL that gave it, where the fetch did not.
+  defp answered_by(res, url) do
+    if S.ismap(res) and H.strv(S.getprop(res, "url")) == "",
+      do: S.setprop(H.without(res, "url"), "url", url),
+      else: res
+  end
+
+  # A credential crosses origins only between two of the API's own.
+  defp leaves_api?(ctx, url, next) do
+    not Transfer.same_origin?(url, next) and
+      not (Origin.api_origin?(ctx, url) and Origin.api_origin?(ctx, next))
+  end
+
   # A signature covers one request, so a hop is signed afresh while the chain
-  # is on its first origin; once it has left, no hop is signed.
+  # stays on the API's origins; once it has left them, no hop is signed, and a
+  # bare request never is.
   defp resign(ctx, left, next, nextdef) do
     signer = S.getprop(S.getprop(ctx, "client"), "_signer")
 
-    if not left and S.isfunc(signer),
+    if not left and not Origin.bare?(nextdef) and S.isfunc(signer),
       do: signer.(ctx, next, nextdef),
       else: {nextdef, nil}
   end
@@ -166,8 +187,8 @@ defmodule ProjectName.Fetcher do
   # An answer that shows its fetch followed a redirect: marked so, or from
   # another origin than the one asked.
   defp followed_itself?(url, res) do
-    final = S.getprop(res, "url")
-    S.getprop(res, "redirected") == true or (is_binary(final) and final != "" and origin_of(final) != origin_of(url))
+    final = H.strv(S.getprop(res, "url"))
+    S.getprop(res, "redirected") == true or (final not in ["", url] and not Transfer.same_origin?(final, url))
   end
 
   # The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
@@ -350,8 +371,8 @@ defmodule ProjectName.Fetcher do
       filed and toget and status != 303 -> refuse.("it would send the request again without its file")
 
       true ->
-        cross = origin_of(next) != origin_of(url)
-        if cross, do: ProjectName.Transfer.register_capability(ctx, next)
+        if not Transfer.same_origin?(url, next), do: ProjectName.Transfer.register_capability(ctx, next)
+        leaves = leaves_api?(ctx, url, next)
         why = ProjectName.Transfer.hop_refusal(ctx, transfer, fetchdef, url, next)
         body = if toget, do: nil, else: S.getprop(fetchdef, "body")
         reopen = S.getprop(fetchdef, "reopen")
@@ -371,7 +392,7 @@ defmodule ProjectName.Fetcher do
             Enum.each(H.entries(H.or_(S.getprop(fetchdef, "headers"), S.jm([]))), fn {name, value} ->
               dropped =
                 (toget and String.starts_with?(String.downcase(to_string(name)), "content-")) or
-                  (cross and credential?(ctx, name, value))
+                  (leaves and credential?(ctx, name, value))
 
               if not dropped, do: S.setprop(headers, name, value)
             end)
@@ -407,7 +428,8 @@ defmodule ProjectName.Fetcher do
     if next != nil do
       # A POST answered by a 301, 302 or 303 becomes a GET without its body.
       toget = method == "POST" and status in [301, 302, 303]
-      cross = origin_of(next) != origin_of(url)
+      cross = not Transfer.same_origin?(url, next)
+      leaves = leaves_api?(ctx, url, next)
       body = if toget, do: nil, else: S.getprop(fetchdef, "body")
       reopen = S.getprop(fetchdef, "reopen")
       # A streamed body is sent again only from its reopen, never read twice.
@@ -423,7 +445,7 @@ defmodule ProjectName.Fetcher do
         Enum.each(H.entries(H.or_(S.getprop(fetchdef, "headers"), S.jm([]))), fn {name, value} ->
           dropped =
             (toget and String.starts_with?(String.downcase(to_string(name)), "content-")) or
-              (cross and credential?(ctx, name, value))
+              (leaves and credential?(ctx, name, value))
 
           if not dropped, do: S.setprop(headers, name, value)
         end)
@@ -448,15 +470,52 @@ defmodule ProjectName.Fetcher do
     _ -> nil
   end
 
-  defp origin_of(url) do
-    uri = URI.parse(url)
-    {String.downcase(to_string(uri.scheme)), String.downcase(to_string(uri.host)), uri.port}
-  end
-
   # What another origin is not sent: the names every client drops, and
   # whatever the SDK holds as a secret, by its name or by its value.
   defp credential?(ctx, name, value) do
-    String.downcase(to_string(name)) in @credential_headers or Utility.clean_secret(ctx, name, value) == true
+    String.downcase(to_string(name)) in @credential_headers or
+      Utility.clean_secret(ctx, name, Plain.header_text(name, value)) == true
+  end
+
+  # The one way to send a request to another origin: bare, with the headers
+  # given and nothing of the client's. A credential among them is the link's
+  # own, sent as stated and masked from then on.
+  @spec bare_request(Utility.vmap(), binary(), Utility.vmap() | nil) :: Utility.pair(term())
+  def bare_request(ctx, url, given \\ nil) do
+    headers = S.jm([])
+
+    Enum.each(H.entries(Plain.named(H.get_ctx_prop(given, "headers"))), fn {name, value} ->
+      text = if value == nil, do: "null", else: Plain.header_text(name, value)
+      if credential?(ctx, name, text), do: add_stated(ctx, text)
+      S.setprop(headers, String.downcase(name, :ascii), text)
+    end)
+
+    method = given |> H.get_ctx_prop("method") |> to_string() |> H.str_or("GET") |> String.upcase(:ascii)
+    fetchdef = S.jm(["method", method, "headers", headers, "credentials", "omit"])
+
+    for key <- ["body", "reopen", "signal", "transfer"], (value = H.get_ctx_prop(given, key)) != nil,
+        do: S.setprop(fetchdef, key, value)
+
+    # A wrapper that rebuilds the definition finds the record on the call.
+    record = S.getprop(Origin.mark_bare(url, fetchdef), "bare")
+    out = S.getprop(ctx, "out")
+    S.setprop(out, "bare", Origin.bare_calls(ctx) ++ [record])
+
+    try do
+      Utility.fetcher(ctx, url, fetchdef)
+    after
+      S.setprop(out, "bare", List.delete(Origin.bare_calls(ctx), record))
+    end
+  end
+
+  # The whole value, and the token after a scheme word.
+  defp add_stated(ctx, value) do
+    Utility.clean_add(ctx, value)
+
+    case Regex.run(~r/\A[A-Za-z][\w.+-]*\s+(\S+)\z/, String.trim(value)) do
+      [_, token] -> Utility.clean_add(ctx, token)
+      nil -> :ok
+    end
   end
 
   # Verification is on whatever the runtime's default: OTP before 26 sent an
@@ -491,8 +550,12 @@ defmodule ProjectName.Fetcher do
       end
 
     case tls do
-      {:error, msg} -> {nil, msg}
-      {:ok, ssl} -> send_once(ctx, fullurl, fetchdef, ssl, httpc_profile(trust))
+      {:error, msg} ->
+        {nil, msg}
+
+      {:ok, ssl} ->
+        {res, err} = send_once(ctx, fullurl, fetchdef, ssl, httpc_profile(trust))
+        {answered_by(res, fullurl), err}
     end
   end
 
@@ -525,6 +588,8 @@ defmodule ProjectName.Fetcher do
 
     headers_node = H.or_(S.getprop(fetchdef, "headers"), S.jm([]))
 
+    bare = Origin.bare?(fetchdef)
+
     has_ua =
       Enum.any?(H.entries(headers_node), fn {k, _v} -> String.downcase(to_string(k)) == "user-agent" end)
 
@@ -533,11 +598,13 @@ defmodule ProjectName.Fetcher do
     content_type? = fn {k, _v} -> String.downcase(to_string(k)) == "content-type" end
 
     # :httpc takes a body's content type beside the headers, not among them, and
-    # leaves an empty one out where the body is empty too.
+    # leaves an empty one out where the body is empty too. Any other body needs
+    # one: a bare request's, which states none, is bytes.
     ctype =
       case Enum.find(H.entries(headers_node), content_type?) do
         {k, v} -> Plain.header_text(k, v)
-        nil -> if body == "", do: "", else: "application/json"
+        nil when body == "" -> ""
+        nil -> if bare, do: "application/octet-stream", else: "application/json"
       end
 
     pairs =
@@ -551,10 +618,10 @@ defmodule ProjectName.Fetcher do
       end
 
     hlist =
-      if has_ua, do: hlist0, else: [{~c"User-Agent", String.to_charlist(@default_user_agent)} | hlist0]
+      if has_ua or bare, do: hlist0, else: [{~c"User-Agent", String.to_charlist(@default_user_agent)} | hlist0]
 
     # The default User-Agent is recorded with the headers the request sent.
-    if not has_ua, do: S.setprop(headers_node, "user-agent", @default_user_agent)
+    if not has_ua and not bare, do: S.setprop(headers_node, "user-agent", @default_user_agent)
 
     url = String.to_charlist(fullurl)
     failure = if is_struct(body, ProjectName.BodyStream), do: body.failure, else: S.jm([])

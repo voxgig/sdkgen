@@ -27,7 +27,7 @@ from projectname_sdk.utility.origin import api_origin, bare_guard, is_bare, mark
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 from test.feature_harness import make_response
-from test.runner import RAW, UNRAW, at_home, at_path, credential, keyed, path_of
+from test.runner import RAW, UNRAW, at_home, at_path, credential, keyed, path_of, scheme_of, signed
 
 
 KEY = "APIKEY-canary-k4f8w2"
@@ -278,7 +278,7 @@ def stack(world, features=(), send=None, wrap=None, transport=None, over=None,
     # require, and on in the table the features read.
     options = {
         "base": world.api,
-        "headers": {"x-opt": OPT, "cookie": "sid=" + COOKIE},
+        "headers": {"x-opt": OPT, "cookie": "origin-probe=" + COOKIE},
         "feature": fmap,
         "auth": {"active": "secrets" in fmap},
     }
@@ -286,7 +286,7 @@ def stack(world, features=(), send=None, wrap=None, transport=None, over=None,
         from projectname_sdk.utility.requests_fetch import requests_fetch
         options["system"] = {"fetch": requests_fetch}
     options.update(over or {})
-    client = ProjectNameSDK(at_path(options))
+    client = ProjectNameSDK(at_path(signed(options)))
     utility = client.get_utility()
     utility.fetcher = bare_guard(fetcher_util if send is None else send)
     table = list(client.get_root_ctx().optable)
@@ -299,7 +299,7 @@ def stack(world, features=(), send=None, wrap=None, transport=None, over=None,
     table[OPTION["key.secret"]["slot"]] = HSECRET
     rootctx = utility.make_context({"client": client, "utility": utility, "optable": table},
                                    client.get_root_ctx())
-    for value in [KEY, HSECRET, "sid=" + COOKIE]:
+    for value in [KEY, HSECRET, "origin-probe=" + COOKIE]:
         utility.clean_add(rootctx, value)
     for name, _ in features:
         for made in client.features:
@@ -313,7 +313,7 @@ def stack(world, features=(), send=None, wrap=None, transport=None, over=None,
 # What the pipeline gives an API request before the transport.
 def api_headers():
     return {"authorization": "Bearer " + BEARER, "x-api-key": KEY, "x-opt": OPT,
-            "cookie": "sid=" + COOKIE}
+            "cookie": "origin-probe=" + COOKIE}
 
 
 def stated_headers():
@@ -909,7 +909,7 @@ def test_redirect_declared(world, transport):
     assert 1 == len(landed)
     assert world.declared == landed[0]["origin"]
     for name, value in {"authorization": "Bearer " + BEARER, "x-api-key": KEY,
-                        "cookie": "sid=" + COOKIE, "x-opt": OPT}.items():
+                        "cookie": "origin-probe=" + COOKIE, "x-opt": OPT}.items():
         assert value == landed[0]["headers"].get(name), name
 
 
@@ -1050,7 +1050,7 @@ def entity(options, servers=None):
 # The options of a client holding a credential its scheme sends as given,
 # where this SDK declares one; else its auth is off.
 def credentialed(over=None):
-    options = {"headers": {"x-opt": OPT, "cookie": "sid=" + COOKIE}, "auth": {"active": False}}
+    options = {"headers": {"x-opt": OPT, "cookie": "origin-probe=" + COOKIE}, "auth": {"active": False}}
     found = False
     if shared_config().get("sets"):
         opts = keyed(credential(BEARER), RAW)
@@ -1078,9 +1078,16 @@ def header_held(arrival):
     return any(BEARER in one for one in arrival["headers"].values())
 
 
+# Whether this SDK's credential is itself a header named Cookie, which the API
+# is then sent in place of the options'.
+def replaced():
+    auth = (scheme_of(keyed(credential(BEARER), RAW)) or {}).get("auth") or {}
+    return auth.get("in") not in ("query", "cookie") and "cookie" == str(auth.get("name")).lower()
+
+
 # The caller's own cookie, beside which the SDK may place its credential's.
 def cookie_held(arrival):
-    return "sid=" + COOKIE in arrival["headers"].get("cookie", "").split("; ")
+    return replaced() or "origin-probe=" + COOKIE in arrival["headers"].get("cookie", "").split("; ")
 
 
 def test_client_redirect_declared(world):

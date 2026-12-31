@@ -7,6 +7,34 @@
 #include <stdlib.h>
 #include <string.h>
 
+// An operation that declares servers goes to the first, unless the caller gave
+// a base; any other goes to the client's base.
+static voxgig_value* spec_base(Context* ctx, PNError** err) {
+  voxgig_value* servers = getp(ctx->point, "servers");
+  voxgig_list* sl = voxgig_is_list(servers) ? voxgig_as_list(servers) : NULL;
+  voxgig_value* first = NULL == sl || 0 == sl->len ? NULL : sl->items[0];
+  voxgig_value* given = getp(option_value(ctx, DERIVED.server), "base");
+  if (v_is_noval(first) || v_is_null(first) || !voxgig_is_bool(given) || voxgig_as_bool(given)) {
+    return option_value(ctx, option_entry("base"));
+  }
+  voxgig_value* filled = server_url(ctx, first);
+  voxgig_list* missing = voxgig_as_list(getp(filled, "missing"));
+  if (0 == missing->len) return getp(filled, "url");
+  const char* declared = get_str(first, "template");
+  if (NULL == declared || '\0' == declared[0]) declared = get_str(first, "url");
+  const char* fmt = "The server variable '%s' is required: operation \"%s\" is sent to %s, which has"
+    " no default for it. Pass it in the SDK option %s.";
+  const char* name = voxgig_as_string(missing->items[0]);
+  const char* opname = NULL == ctx->op ? "" : ctx->op->name;
+  const char* path = option_path("server.variable");
+  size_t len = strlen(fmt) + strlen(name) + strlen(opname) + strlen(declared) + strlen(path) + 1;
+  char* msg = (char*)malloc(len);
+  snprintf(msg, len, fmt, name, opname, declared, path);
+  *err = context_make_error(ctx, "server_var_required", msg);
+  free(msg);
+  return NULL;
+}
+
 Spec* make_spec_util(Context* ctx, PNError** err) {
   *err = NULL;
 
@@ -25,8 +53,11 @@ Spec* make_spec_util(Context* ctx, PNError** err) {
 
   voxgig_value* point = ctx->point;
 
+  voxgig_value* base = spec_base(ctx, err);
+  if (*err) return NULL;
+
   voxgig_value* specmap = voxgig_new_map();
-  setp(specmap, "base", option_value(ctx, option_entry("base")));
+  setp(specmap, "base", base);
   setp(specmap, "prefix", option_value(ctx, option_entry("path.prefix")));
   setp(specmap, "suffix", option_value(ctx, option_entry("path.suffix")));
   setp(specmap, "parts", getp(point, "parts"));

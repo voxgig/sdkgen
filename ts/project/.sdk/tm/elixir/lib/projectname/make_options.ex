@@ -416,11 +416,20 @@ defmodule ProjectName.MakeOptions do
         # Held in the table, outside the heap.
         "set" => if(set == nil or authoff, do: nil, else: S.keep(S.clone(set))),
         "allowmethod" => O.allow_set(read(opts, "allow.method")),
-        "allowop" => O.allow_set(read(opts, "allow.op"))
+        "allowop" => O.allow_set(read(opts, "allow.op")),
+        "server" => %{"base" => H.strv(read(given, "base")) != "", "variable" => O.texts(own_variables(given))}
       })
     )
 
     opts
+  end
+
+  # The caller's own variables, else the option's own default; never the base
+  # URL's.
+  defp own_variables(given) do
+    entry = O.entry("server.variable")
+    raw = read(given, "server.variable")
+    if raw == nil and entry["active"] == true, do: H.deep(entry["default"]), else: Plain.name_map(raw)
   end
 
   # A key naming a real utility member REPLACES it; anything else is attached

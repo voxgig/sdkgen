@@ -45,7 +45,10 @@ describe('the section of each REFERENCE on the values a call takes', () => {
       const said = text.replace(/\s+/g, ' ')
       for (const words of ['ISO 8601', '| a list |', '`request_body_encode`', '`request_args_invalid`',
         'takes its headers, its query and its path parameters from ', 'It takes the query as text too.',
-        'In a path or a header, a list goes out as its items with commas between them, and ']) {
+        'In a path or a header, a list goes out as its items with commas between them, and ',
+        ' inside another goes out as its JSON text, such as `{"a":1}`, in a query and a cookie too.',
+        'as a `deepObject`, a list of plain values under one of its names goes out as its items.',
+        'fails a call with the code `request_param_encode`']) {
         ok(said.includes(words), target + ' does not say: ' + words + '\n' + text)
       }
       const rows = text.split('\n').filter((line) => line.startsWith('|'))

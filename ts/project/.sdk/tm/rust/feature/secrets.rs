@@ -21,6 +21,7 @@ use crate::utility::option::{
     config_option, declared_set, entry, feature_option, feature_path, held_option, option, path,
     slot_id,
 };
+use crate::utility::origin::bare_of;
 use crate::utility::prepare_headers::{
     drop_caller, drop_headers, own_names, register_query, scheme_names, sent_cookies, set_cookies,
 };
@@ -770,6 +771,9 @@ fn transport(
     fetchdef: &Value,
     inner: &FetcherFn,
 ) -> Result<Value, ProjectNameError> {
+    if bare_of(ctx, url, fetchdef).is_some() {
+        return inner(ctx, url, fetchdef);
+    }
     let own = own_names(ctx);
     let (owned, alone, exchanging) = {
         let s = state.borrow();

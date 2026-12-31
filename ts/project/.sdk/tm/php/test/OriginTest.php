@@ -447,11 +447,11 @@ class OriginTest extends TestCase
         // require, and on in the table the features read.
         $options = array_merge([
             'base' => self::$bases['api'],
-            'headers' => ['x-opt' => self::OPT, 'cookie' => 'sid=' . self::COOKIE],
+            'headers' => ['x-opt' => self::OPT, 'cookie' => 'origin-probe=' . self::COOKIE],
             'feature' => $fmap,
             'auth' => ['active' => array_key_exists('secrets', $fmap)],
         ], $options);
-        $client = new ProjectNameSDK(ProjectNameTestRunner::atPath($options));
+        $client = new ProjectNameSDK(ProjectNameTestRunner::atPath(ProjectNameTestRunner::signed($options)));
         $utility = $client->get_utility();
         $utility->fetcher = ProjectNameOrigin::bareGuard($base ?? [ProjectNameFetcher::class, 'call']);
 
@@ -466,7 +466,7 @@ class OriginTest extends TestCase
 
         $rootctx = ($utility->make_context)(['client' => $client, 'utility' => $utility, 'optable' => $table],
             $client->get_root_ctx());
-        foreach ([self::KEY, self::HSECRET, 'sid=' . self::COOKIE] as $value) {
+        foreach ([self::KEY, self::HSECRET, 'origin-probe=' . self::COOKIE] as $value) {
             ($utility->clean_add)($rootctx, $value);
         }
         $stack = new Stack($client, $utility, $rootctx);
@@ -483,7 +483,7 @@ class OriginTest extends TestCase
     private static function apiHeaders(): array
     {
         return ['authorization' => 'Bearer ' . self::BEARER, 'x-api-key' => self::KEY, 'x-opt' => self::OPT,
-            'cookie' => 'sid=' . self::COOKIE];
+            'cookie' => 'origin-probe=' . self::COOKIE];
     }
 
     private static function statedHeaders(): array
@@ -1303,7 +1303,7 @@ class OriginTest extends TestCase
     // where this SDK declares one; else its auth is off.
     private static function credentialed(array $over = []): array
     {
-        $options = ['headers' => ['x-opt' => self::OPT, 'cookie' => 'sid=' . self::COOKIE],
+        $options = ['headers' => ['x-opt' => self::OPT, 'cookie' => 'origin-probe=' . self::COOKIE],
             'auth' => ['active' => false]];
         $keyed = false;
         if ([] !== (ProjectNameConfig::shared_config()['sets'] ?? [])) {
@@ -1317,10 +1317,21 @@ class OriginTest extends TestCase
         return [array_merge($options, $over), $keyed];
     }
 
+    // Whether this SDK's credential is itself a header named Cookie, which the
+    // API is then sent in place of the options'.
+    private static function replaced(): bool
+    {
+        $keyed = ProjectNameTestRunner::keyed(ProjectNameTestRunner::credential(self::BEARER),
+            ProjectNameTestRunner::RAW);
+        $auth = ProjectNameTestRunner::schemeOf($keyed)['auth'] ?? [];
+        return !in_array($auth['in'] ?? 'header', ['query', 'cookie'], true)
+            && 'cookie' === strtolower($auth['name'] ?? '');
+    }
+
     // The caller's own cookie, beside which the SDK may place its credential's.
     private static function cookieHeld(array $arrival): bool
     {
-        return in_array('sid=' . self::COOKIE, explode('; ', $arrival['headers']['cookie'] ?? ''), true);
+        return self::replaced() || in_array('origin-probe=' . self::COOKIE, explode('; ', $arrival['headers']['cookie'] ?? ''), true);
     }
 
     private function skipUnkeyed(bool $keyed): void

@@ -41,9 +41,14 @@ static voxgig_map* map_of(voxgig_value* val) {
   return voxgig_is_map(val) ? voxgig_as_map(val) : NULL;
 }
 
+char* wire_text(voxgig_value* val) {
+  if (!voxgig_isnode(val)) return voxgig_stringify(val, -1);
+  return voxgig_jsonify(val, cmap(1, "indent", v_int(0)));
+}
+
 // A value's text, percent-encoded, as a new string.
 static char* esc_text(voxgig_value* val) {
-  char* text = voxgig_stringify(val, -1);
+  char* text = wire_text(val);
   char* out = voxgig_escurl(voxgig_new_string(text));
   free(text);
   return out;
@@ -51,7 +56,7 @@ static char* esc_text(voxgig_value* val) {
 
 static void push_item(voxgig_strvec* out, voxgig_value* val) {
   if (!given(val)) return;
-  char* text = voxgig_stringify(val, -1);
+  char* text = wire_text(val);
   voxgig_strvec_push(out, text);
   free(text);
 }
@@ -490,7 +495,7 @@ voxgig_strvec drop_caller(Context* ctx, voxgig_value* headers, const voxgig_strv
 static void register_value(Context* ctx, const voxgig_strvec* names, const char* where, const char* name,
                            voxgig_value* val) {
   if (!given(val) || !names_hold(names, where, name)) return;
-  char* text = voxgig_stringify(val, -1);
+  char* text = wire_text(val);
   clean_add_util(ctx, text);
   free(text);
 }

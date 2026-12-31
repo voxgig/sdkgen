@@ -45,6 +45,10 @@ ${null == parent ? '' : `  relations: ancestors: [[{ kind: "param", entity: path
 `
 }
 
+// The same entity, each of whose endpoints is an action.
+const acting = (name: string, ops: string[]): string =>
+  entity(name, ops).replace(/ m: "/g, () => ' q: { "$action": "act" }, m: "')
+
 const doc = (name: string): string | undefined => DOC_MODELS.find(([n]) => name === n)![1]
 
 
@@ -72,6 +76,26 @@ describe('the entity the root README\'s examples call', () => {
 
   for (const [name, extra, key, calls] of CASES) {
     test(name, () => deepStrictEqual(chosen(extra), [key, calls]))
+  }
+})
+
+
+describe('the entity a target README\'s tutorial calls', () => {
+  const chosen = (extra: string): [string, string[], boolean] => {
+    const { top, readme } = fact(makeModel(['ts'], undefined, entityOnly(extra)).main[KIT], 'quick')
+    strictEqual(top.actions, readme.actions)
+    return [readme.entity, readme.calls.map((c: any) => c.entity + '.' + c.op), readme.actions]
+  }
+
+  const CASES: [string, string, string, string[], boolean][] = [
+    ['the first with an operation, past one with actions alone',
+      acting('acid', ['list']) + entity('base', ['remove']) + entity('cell', ['list']), 'base', ['base.remove'], false],
+    ['the first one, where the API has actions alone', acting('acid', ['load']) + acting('base', ['create']), 'acid', [], true],
+    ['the first one, where nothing can be called', entity('acid', []) + entity('base', []), 'acid', [], false],
+  ]
+
+  for (const [name, extra, key, calls, actions] of CASES) {
+    test(name, () => deepStrictEqual(chosen(extra), [key, calls, actions]))
   }
 })
 
@@ -127,6 +151,27 @@ describe('every root README quick start calls an operation', () => {
   test('the list of the first entity that has one, where the first only creates', async () => {
     const shown = await blocks(doc('create-first'))
     deepStrictEqual(Object.keys(shown).filter((t) => !calls(shown[t], 'list') || !/console/i.test(shown[t])), [])
+  })
+
+  // Each language's tutorial once took the first entity, whatever it had.
+  test('and each tutorial one, past an entity with actions alone', async () => {
+    const found = await docs(makeModel(TARGETS, undefined, entityOnly(acting('acid', ['list']) + entity('base', ['list', 'load']))))
+    const missing = TARGETS.filter((t: string) => {
+      const text = /\n## Tutorial: [\s\S]*?(?=\n## )/.exec(found[t + '/README.md'])![0]
+      return !calls(text, 'list') || !calls(text, 'load') || !/base/i.test(text) || /acid/i.test(text) ||
+        !text.includes('creating a client, listing entities, and loading a specific record')
+    })
+    deepStrictEqual(missing, [])
+  })
+
+  test('and says so where the API has actions alone', async () => {
+    const found = await docs(makeModel(TARGETS, undefined, entityOnly(acting('acid', ['list']) + acting('base', ['create']))))
+    const lead = 'Each endpoint of this API is an action, which a call asks for by name.\n'
+    const silent = TARGETS.filter((t: string) => !found[t + '/README.md'].includes(lead +
+      '[REFERENCE.md](REFERENCE.md) lists them for each entity and shows a call.\n'))
+    deepStrictEqual(silent, [])
+    ok(/\n## Quickstart\n[\s\S]*?Each endpoint of this API is an action, which a call asks for by name\.\n\[REFERENCE\.md\]\(\w+\/REFERENCE\.md\) lists them[\s\S]*?\n## /
+      .test(found['README.md']), found['README.md'].slice(0, 3000))
   })
 
   for (const op of ['create', 'update', 'patch', 'remove']) {

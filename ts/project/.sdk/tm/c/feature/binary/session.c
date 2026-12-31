@@ -112,20 +112,29 @@ static bool code_is(PNError* err, const char* code) {
 
 // ---- origins --------------------------------------------------------------------
 
-static char* api_origin(Context* ctx) {
-  char origin[300];
-  voxgig_value* base = option_value(ctx, option_entry("base"));
-  return voxgig_is_string(base) && transfer_origin(voxgig_as_string(base), origin, sizeof(origin))
-    ? strdup(origin) : NULL;
+static size_t listed(voxgig_value* val) { return voxgig_is_list(val) ? voxgig_as_list(val)->len : 0; }
+
+// The URL is on an origin the entity's operations go to: the client's base, or
+// a server that one of them declares.
+static bool own_origin(Context* ctx, const char* entity, const char* url) {
+  voxgig_value* origins = v_list();
+  voxgig_value* ops = getp(getp(getp(ctx->config, "entity"), entity), "op");
+  for (size_t i = 0; voxgig_is_map(ops) && i < voxgig_as_map(ops)->len; i++) {
+    voxgig_value* points = getp(voxgig_as_map(ops)->entries[i].value, "points");
+    for (size_t p = 0; p < listed(points); p++) {
+      voxgig_value* servers = getp(voxgig_as_list(points)->items[p], "servers");
+      for (size_t s = 0; s < listed(servers); s++) {
+        voxgig_value* filled = server_url(ctx, voxgig_as_list(servers)->items[s]);
+        voxgig_list_push(voxgig_as_list(origins), getp(filled, "url"));
+      }
+    }
+  }
+  return api_origin(ctx, url, cmap(1, "origins", origins));
 }
 
 // The API's own origin, or a host the hosts option names.
-static bool reachable(Context* ctx, const char* origin, const char* url) {
-  char at[300];
-  if (NULL != origin && transfer_origin(url, at, sizeof(at)) && 0 == strcmp(at, origin)) {
-    return true;
-  }
-  return transfer_host_listed(ctx, url);
+static bool reachable(Context* ctx, bool own, const char* url) {
+  return own || transfer_host_listed(ctx, url);
 }
 
 static bool http_url(const char* url) {
@@ -765,7 +774,8 @@ Entity* binary_session_send(const BinarySessionHost* host, Entity* e, BinarySour
     return NULL;
   }
   BinarySessionState* state = state_of(e);
-  if (NULL != state->location && !reachable(ctx, state->origin, state->location)) {
+  if (NULL != state->location &&
+      !reachable(ctx, transfer_same_origin(state->origin, state->location), state->location)) {
     *err = context_make_error(ctx, "binary_redirect_refused", "The upload session is on another "
       "origin, which no append reaches unless the binary feature's hosts option names it.");
     return NULL;
@@ -862,14 +872,12 @@ Entity* binary_session_resume(const BinarySessionHost* host, Entity* e,
     *err = invalid(ctx, "holds a digest that is not a SHA-256 value");
     return NULL;
   }
-  char* origin = api_origin(ctx);
   if (NULL != token->url) {
     const char* why = !http_url(token->url) ? "holds a session URL that is not http or https" :
       has_userinfo(token->url) ? "holds a session URL with credentials in it" :
-      !reachable(ctx, origin, token->url) ?
+      !reachable(ctx, own_origin(ctx, token->entity, token->url), token->url) ?
         "holds a session URL on an origin this client does not reach" : NULL;
     if (NULL != why) {
-      free(origin);
       *err = invalid(ctx, why);
       return NULL;
     }
@@ -885,7 +893,7 @@ Entity* binary_session_resume(const BinarySessionHost* host, Entity* e,
   set_text(&state->sha256, token->sha256);
   set_text(&state->location, token->url);
   free(state->origin);
-  state->origin = origin;
+  state->origin = origin_of(token->url);
   state->resumed = true;
   return next;
 }
@@ -900,8 +908,8 @@ void binary_session_done(Context* ctx) {
     return;
   }
   BinarySessionState* state = state_of(e);
-  char origin[300];
-  if (transfer_origin(ctx->spec->url, origin, sizeof(origin))) set_text(&state->origin, origin);
+  free(state->origin);
+  state->origin = origin_of(ctx->spec->url);
   const char* location = response_header(ctx->result->headers, "location");
   if (NULL != location && '\0' != location[0]) {
     free(state->location);

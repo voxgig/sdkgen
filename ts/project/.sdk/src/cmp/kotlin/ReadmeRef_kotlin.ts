@@ -194,7 +194,7 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
         ['an array, a `Set`, a `Sequence`, a `Pair` or another collection', 'a list'],
         ['a map whose keys are not text', 'an object, with each key as text'],
         ['a `UInt` or another unsigned number', 'a number'],
-        ['an object with a `toString` method of its own, in a path, a query or a header', 'its text'],
+        ['an object with a `toString` method of its own, in a path, a query, a header or a cookie', 'its text'],
       ],
       formless: 'an object of a data class',
       direct: '`direct()`',

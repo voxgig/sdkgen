@@ -444,11 +444,11 @@ local function stack(features, opts)
   -- require, and on in the table the features read.
   local options = with({
     base = bases().api,
-    headers = { ["x-opt"] = OPT, cookie = "sid=" .. COOKIE },
+    headers = { ["x-opt"] = OPT, cookie = "origin-probe=" .. COOKIE },
     feature = fmap,
     auth = { active = fmap.secrets ~= nil },
   }, opts.options or {})
-  local client = sdk.new(runner.at_path(options))
+  local client = sdk.new(runner.at_path(runner.signed(options)))
   local utility = client:get_utility()
   utility.fetcher = originmod.bare_guard(opts.base or fetchermod.fetcher)
 
@@ -462,7 +462,7 @@ local function stack(features, opts)
   optable[optionmod.OPTION["key.secret"].slot] = HSECRET
 
   local rootctx = utility.make_context({ client = client, utility = utility, optable = optable }, root)
-  for _, value in ipairs({ KEY, HSECRET, "sid=" .. COOKIE }) do
+  for _, value in ipairs({ KEY, HSECRET, "origin-probe=" .. COOKIE }) do
     utility.clean_add(rootctx, value)
   end
   local made = setmetatable({ client = client, utility = utility, rootctx = rootctx }, Stack)
@@ -478,7 +478,7 @@ end
 -- What the pipeline gives an API request before the transport.
 local function api_headers()
   return { authorization = "Bearer " .. BEARER, ["x-api-key"] = KEY, ["x-opt"] = OPT,
-    cookie = "sid=" .. COOKIE }
+    cookie = "origin-probe=" .. COOKIE }
 end
 
 local function stated_headers()
@@ -737,7 +737,7 @@ end
 -- The options of a client holding a credential its scheme sends as given,
 -- where this SDK declares one; else its auth is off.
 local function credentialed(over)
-  local options = { headers = { ["x-opt"] = OPT, cookie = "sid=" .. COOKIE }, auth = { active = false } }
+  local options = { headers = { ["x-opt"] = OPT, cookie = "origin-probe=" .. COOKIE }, auth = { active = false } }
   local keyed = false
   if type(CONFIG.sets) == "table" and #CONFIG.sets > 0 then
     local opts = runner.keyed(runner.credential(BEARER), runner.RAW)
@@ -749,10 +749,19 @@ local function credentialed(over)
   return with(options, over or {}), keyed
 end
 
+-- Whether this SDK's credential is itself a header named Cookie, which the API
+-- is then sent in place of the options'.
+local function replaced()
+  local scheme = runner.scheme_of(runner.keyed(runner.credential(BEARER), runner.RAW))
+  local auth = (scheme or {}).auth or {}
+  return auth["in"] ~= "query" and auth["in"] ~= "cookie" and ascii.lower(auth.name or "") == "cookie"
+end
+
 -- The caller's own cookie, beside which the SDK may place its credential's.
 local function cookie_held(arrival)
-  local own = "; sid=" .. COOKIE .. ";"
-  return string.find("; " .. (arrival.headers["cookie"] or "") .. ";", own, 1, true) ~= nil
+  local own = "; origin-probe=" .. COOKIE .. ";"
+  return replaced()
+    or string.find("; " .. (arrival.headers["cookie"] or "") .. ";", own, 1, true) ~= nil
 end
 
 -- Where the SDK places its credential in a header, a redirect carries it.

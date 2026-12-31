@@ -70,7 +70,7 @@ public static partial class SdkUtility
                 var re = new Regex("\\{" + StructUtils.EscRe(key) + "\\}");
                 url = re.Replace(url, text);
                 tail = re.Replace(tail, text);
-                resmatch[key] = val;
+                resmatch[key] = SentForm(val);
             }
         }
 
@@ -144,6 +144,8 @@ public static partial class SdkUtility
 
     // A query value as its parameter's style and explode send it, where
     // OpenAPI's default is form and exploded. An empty list or map sends nothing.
+    // A list in a deepObject's map goes out as its items, unless one of them is
+    // a list or a map.
     private static List<string> QueryPairs(Context ctx, string key, object val)
     {
         var isList = StructUtils.IsList(val);
@@ -152,21 +154,7 @@ public static partial class SdkUtility
         {
             return new List<string> { EscText(key) + "=" + EscText(val) };
         }
-        object? arg = null;
-        if (ctx.Point != null &&
-            StructUtils.GetPath(ctx.Point, StructUtils.Jt("args", "query")) is List<object?> ql)
-        {
-            foreach (var field in new[] { "orig", "name" })
-            {
-                foreach (var qd in ql)
-                {
-                    if (arg == null && StructUtils.GetProp(qd, field) is string wire && wire == key)
-                    {
-                        arg = qd;
-                    }
-                }
-            }
-        }
+        var arg = QueryArg(ctx.Point, key);
         var style = StructUtils.GetProp(arg, "style") as string ?? "form";
         var explode = StructUtils.GetProp(arg, "explode") is bool flag ? flag : "form" == style;
         var pairs = new List<string>();
@@ -177,7 +165,11 @@ public static partial class SdkUtility
             var v = item[1];
             if (isMap && "deepObject" == style)
             {
-                pairs.Add(EscText(key + "[" + k + "]") + "=" + EscText(v));
+                var held = IsFlat(v) ? SimpleItems(v) : new List<object?> { v };
+                if (0 < held.Count)
+                {
+                    pairs.Add(EscText(key + "[" + k + "]") + "=" + string.Join("%2C", held.Select(EscText)));
+                }
             }
             else if (explode)
             {

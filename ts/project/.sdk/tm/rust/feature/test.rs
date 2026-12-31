@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::{getp, getpath, ja, jo, json_thunk, rand_int, setp, to_map};
+use crate::core::helpers::{getp, getpath, jo, json_thunk, rand_int, setp, to_map};
 use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::*;
 use crate::utility::binary::wire_text;

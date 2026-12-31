@@ -1,6 +1,6 @@
 
 import { Context } from '../types'
-import { islist, ismap, items as itemsOf } from './StructUtility'
+import { isFlat, partUrl, queryArg, simpleItems, wireText } from './PlainUtility'
 
 
 function makeUrl(ctx: Context): Error | string {
@@ -53,7 +53,7 @@ function makeUrl(ctx: Context): Error | string {
     const sent = simpleItems(val)
     if (0 < sent.length) {
       // A whole . or .. is a dot segment, which moves the request to another route.
-      const text = sent.map((item) => escurl(item)).join(',')
+      const text = sent.map((item) => escurl(wireText(item))).join(',')
       if ('.' === text || '..' === text) {
         return ctx.error('url_param_invalid', 'URL path parameter ' + key + ' cannot be "' + text + '".')
       }
@@ -95,71 +95,38 @@ function makeUrl(ctx: Context): Error | string {
 }
 
 
-// A URL's or a path's route, its query with the ?, and its fragment with the #.
-function partUrl(url: string): string[] {
-  return (/^([^?#]*)(\??[^#]*)(.*)$/s.exec(url) as string[]).slice(1)
-}
-
-
 const QUERY_DELIMITER: Record<string, string> = {
   spaceDelimited: '%20', pipeDelimited: '%7C', tabDelimited: '%09',
 }
 
 
-// Whether a path and a header take an object's own text: not a date's, nor a collection's.
-function hasText(val: any): boolean {
-  if (null == val || 'object' !== typeof val || 'function' !== typeof val.toString ||
-    'function' === typeof val.toISOString) {
-    return false
-  }
-  let owner = val
-  while (null != owner && !Object.prototype.hasOwnProperty.call(owner, 'toString')) {
-    owner = Object.getPrototypeOf(owner)
-  }
-  // Object's own ends the chain in any realm, and Array's is itself an array.
-  return null != owner && null != Object.getPrototypeOf(owner) && !Array.isArray(owner) &&
-    (ArrayBuffer.isView(val) || 'function' !== typeof val[Symbol.iterator] || 'function' !== typeof val.toJSON)
-}
-
-
-// The simple style of a path or a header: a list's items, or a map's names and values in turn.
-function simpleItems(val: any): any[] {
-  const given = (item: any) => null != item
-  if (hasText(val)) {
-    return [val]
-  }
-  return ismap(val) ? itemsOf(val).filter(([, item]: [string, any]) => given(item)).flat() :
-    (islist(val) ? val : [val]).filter(given)
-}
-
-
 // A query value as its parameter's style and explode send it, where OpenAPI's
-// default is form and exploded. An empty list or map sends nothing.
+// default is form and exploded. An empty list or map sends nothing. A list in a
+// deepObject's map goes out as its items, unless one of them is a list or a map.
 function queryPairs(ctx: Context, key: string, val: any): string[] {
   const struct = ctx.utility.struct
   const { escurl, items, islist, ismap } = struct
+  const esc = (v: any) => escurl(null == v ? '' : wireText(v))
   if (!islist(val) && !ismap(val)) {
-    return [escurl(key) + '=' + escurl(val)]
+    return [escurl(key) + '=' + esc(val)]
   }
-  const args: any[] = struct.getpath(ctx.point, 'args.query') || []
-  const arg = args.find((a: any) => key === a?.orig) ?? args.find((a: any) => key === a?.name)
+  const arg = queryArg(ctx.point, key)
   const style = 'string' === typeof arg?.style ? arg.style : 'form'
   const explode = 'boolean' === typeof arg?.explode ? arg.explode : 'form' === style
   const entries = items(val)
   if (ismap(val) && 'deepObject' === style) {
-    return entries.map(([k, v]: [string, any]) => escurl(key + '[' + k + ']') + '=' + escurl(v))
+    return entries.map(([k, v]: [string, any]) => (
+      { name: escurl(key + '[' + k + ']'), held: isFlat(v) ? simpleItems(v) : [v] }))
+      .filter(({ held }: any) => 0 < held.length).map(({ name, held }: any) => name + '=' + held.map(esc).join('%2C'))
   }
   if (explode) {
-    return entries.map(([k, v]: [string, any]) => escurl(islist(val) ? key : k) + '=' + escurl(v))
+    return entries.map(([k, v]: [string, any]) => escurl(islist(val) ? key : k) + '=' + esc(v))
   }
-  const parts = entries.flatMap(([k, v]: [string, any]) => islist(val) ? [escurl(v)] : [escurl(k), escurl(v)])
+  const parts = entries.flatMap(([k, v]: [string, any]) => islist(val) ? [esc(v)] : [escurl(k), esc(v)])
   return 0 === parts.length ? [] : [escurl(key) + '=' + parts.join(QUERY_DELIMITER[style] ?? ',')]
 }
 
 
 export {
-  hasText,
   makeUrl,
-  partUrl,
-  simpleItems,
 }

@@ -382,15 +382,18 @@ ts/
 
 Each `SKILL.md` follows the [Agent Skills](https://agentskills.io/specification)
 format: `name` and `description` front matter, then how to install the SDK
-and build its test client, and every entity with its operations and routes.
+and build its test client, and every entity with its operations, the route
+that a plain call of each one takes, its actions, and the slots that hold its
+files.
 The root one covers every SDK target, and each target's own covers its
 language, and ships in its package where the manifest lists the files that
 ship. A coding agent that uses the API reads it; the agent guides beside
 it are for maintainers of the SDK. Its rules follow the targets it covers:
 where a target's operations return a plain value rather than an entity
 instance, as the language pack's `lean` does, the skill and the README's
-agent prompt say so, and an SDK whose entities carry no operation is told
-to reach its routes through the client's direct method. The agent guide
+agent prompt say so. Where the SDK has actions, a rule says how a call asks
+for one, and where no entity can be called, one sends the reader to the
+client's direct method. The agent guide
 phase writes both, so `main.kit.target.<t>.phase.agentguide.active: false`
 turns the target's skill off with its guide.
 

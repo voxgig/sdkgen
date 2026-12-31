@@ -52,10 +52,10 @@ public static partial class SdkUtility
             type = source.Type;
         }
 
-        if (content is Stream)
+        if (IsRead(content))
         {
             throw ctx.MakeError("binary_feature_inactive", "The multipart field \"" + name +
-                "\" holds a stream, which needs the binary feature: pass bytes, a Blob or a source.");
+                "\" holds a stream, which needs the binary feature: pass bytes or a source.");
         }
 
         return new Part(name, filename, type ?? field.GetValueOrDefault("media") as string ?? OctetMedia,

@@ -8,7 +8,7 @@ import java.util.{ArrayList, IdentityHashMap, LinkedHashMap, List => JList, Map 
 import scala.concurrent.duration.FiniteDuration
 import scala.jdk.CollectionConverters._
 
-import SCALAPACKAGE.core.{BinarySource, Entity}
+import SCALAPACKAGE.core.{BinarySource, BinarySourceBase, Entity, Helpers}
 import SCALAPACKAGE.utility.struct.Struct
 
 object Plain {
@@ -53,12 +53,15 @@ object Plain {
     def leave(value: Object): Object = { formless = true; value }
   }
 
-  // The toString that Object has says nothing of a value, nor does the one the
-  // compiler gives a case class, its name with its members.
+  // The toString that Object has says nothing of a value, nor does a function's,
+  // or the one the compiler gives a case class, its name with its members.
   private def hasText(value: Object): Boolean = value match {
+    case _: BinarySourceBase => false
+    case _ if (value eq Loop) || Binary.isBytes(value) || Binary.isStream(value) => false
     case parts: Product =>
       isSmall(parts) && value.toString != parts.productIterator.mkString(parts.productPrefix + "(", ",", ")")
-    case _ => value.getClass.getMethod("toString").getDeclaringClass != classOf[Object]
+    case _ => value.getClass.getMethod("toString").getDeclaringClass != classOf[Object] &&
+      !value.toString.matches("<function[0-9]+>")
   }
 
   // Whether a text of every member ends, and soon.
@@ -237,13 +240,15 @@ object Plain {
   }
 
   /** The names and values of a call's own headers, each value as the text that
-    * goes out. A null stays, since it drops the client's header of its name.
+    * goes out. A null stays, since it drops the client's header of its name, and
+    * so does a value without a text, for the call to refuse.
     */
   def headerMap(value: Any): JMap[String, Object] = {
     val held = nameMap(value)
     if (held == null) return null
     val out = new LinkedHashMap[String, Object]()
-    held.forEach((name, item) => out.put(name, if (item == null) null else headerText(name, item)))
+    held.forEach((name, item) =>
+      out.put(name, if (item == null || textless(item, name, false) != null) item else headerText(name, item)))
     out
   }
 
@@ -251,9 +256,13 @@ object Plain {
     MakeUrl.simpleItems(value).map(wireText)
       .mkString(if ("cookie".equalsIgnoreCase(name)) "; " else ",")
 
-  /** The text that goes out. */
+  /** The text that goes out: a value's own, or the JSON text of a list or a map. */
   def wireText(value: Object): String = value match {
     case num: java.lang.Number => numberText(num)
+    case _: JMap[_, _] | _: JList[_] =>
+      val walk = new Walk(null)
+      val form = plainIn(value, walk)
+      if (walk.formless) "" else Struct.jsonify(form, java.util.Map.of("indent", 0))
     case _ => Struct.stringify(value)
   }
 
@@ -267,7 +276,8 @@ object Plain {
         if (0 == dec.signum || -6 < point && point <= 21) dec.toPlainString else text
       case _ =>
         val value = if (num.isInstanceOf[java.lang.Float]) num.toString.toDouble else num.doubleValue
-        if (text.matches("-?[0-9]+") || !java.lang.Double.isFinite(value)) text else Struct.jsonify(value)
+        if (!java.lang.Double.isFinite(value)) num.toString
+        else if (text.matches("-?[0-9]+")) text else Struct.jsonify(value)
     }
   }
 
@@ -311,8 +321,53 @@ object Plain {
   }
 
   def formless(value: Object, at: String = ""): String =
-    "request body: the value" + (if (at.isEmpty) "" else " of \"" + at + "\"") + " has no JSON form (" +
-      (if (value eq Loop) Loop.toString else value.getClass.getTypeName) + ")"
+    "request body: the value" + (if (at.isEmpty) "" else " of \"" + at + "\"") + " has no JSON form (" + kindOf(value) + ")"
+
+  private def kindOf(value: Object): String = if (value eq Loop) Loop.toString else value.getClass.getTypeName
+
+  /** What of an argument a path, a query, a header or a cookie has no text for,
+    * in the words of the call's refusal. Null where it has one for all of it. An
+    * item goes out by its own text, what is deeper as JSON. In a deepObject's
+    * map, so does an item of a flat list.
+    */
+  def textless(passed: Object, name: String, deep: Boolean): String = {
+    val value = plain(passed)
+    def found(item: Object, at: String): String =
+      if (deep && value.isInstanceOf[JMap[_, _]] && isFlat(item)) textless(item, at, false) else textlessItem(item, at)
+    namedItems(value) match {
+      case null => textlessItem(value, name)
+      case items => items.iterator.map { case (key, item) => found(item, name + "." + key) }.find(_ != null).orNull
+    }
+  }
+
+  /** Whether a value is a list that holds no list or map. */
+  def isFlat(value: Object): Boolean = value match {
+    case list: JList[_] => !list.toArray.exists(item => item.isInstanceOf[JList[_]] || item.isInstanceOf[JMap[_, _]])
+    case _ => false
+  }
+
+  private def textlessItem(value: Object, at: String): String =
+    if (!hasForm(value) && hasText(value)) null
+    else firstFormless(bodyForm(value), at) match {
+      case Some((place, found)) => "the value of \"" + place + "\" has no text (" + kindOf(found) + ")"
+      case None => null
+    }
+
+  // The items of a list or a map, by the positions or the names they have in it.
+  private def namedItems(value: Object): Seq[(String, Object)] = value match {
+    case list: JList[_] => list.toArray.toSeq.zipWithIndex.map { case (item, i) => (i.toString, item) }
+    case map: JMap[_, _] =>
+      map.asInstanceOf[JMap[Object, Object]].asScala.toSeq.map { case (name, item) => (String.valueOf(name), item) }
+    case _ => null
+  }
+
+  // The first value that JSON has no form for, by its place.
+  private def firstFormless(value: Object, at: String): Option[(String, Object)] = namedItems(value) match {
+    case null => if (isScalar(value)) None else Some((at, value))
+    case items =>
+      items.iterator.map { case (name, item) => firstFormless(item, if (at.isEmpty) name else at + "." + name) }
+        .find(_.isDefined).flatten
+  }
 
   /** A body's JSON text, or a value that JSON has no form for as a whole, which
     * is the transport's to send where the body is not declared to be JSON. An
@@ -331,15 +386,26 @@ object Plain {
   private def hasForm(value: Object): Boolean =
     isScalar(value) || value.isInstanceOf[JMap[_, _]] || value.isInstanceOf[JList[_]]
 
-  private def refuseFormless(value: Object, at: String): Unit = {
-    def item(name: Any, each: Object): Unit =
-      refuseFormless(each, if (at.isEmpty) String.valueOf(name) else at + "." + name)
-    value match {
-      case list: JList[_] =>
-        list.asScala.zipWithIndex.foreach { case (each, i) => item(i, each.asInstanceOf[Object]) }
-      case map: JMap[_, _] =>
-        map.asInstanceOf[JMap[Object, Object]].forEach((name, each) => item(name, each))
-      case _ => if (!isScalar(value)) throw new IllegalArgumentException(formless(value, at))
+  private def refuseFormless(value: Object, at: String): Unit = firstFormless(value, at) match {
+    case Some((place, found)) => throw new IllegalArgumentException(formless(found, place))
+    case None =>
+  }
+
+  /** The fields of a form or a multipart body, or its files, as the values JSON
+    * has. A file may hold a stream, which is its encoder's to refuse or to send.
+    * An IllegalArgumentException names the first value JSON has no form for.
+    */
+  def formFields(passed: Object, files: Boolean): JMap[String, Object] = {
+    val fields = Helpers.toMapAny(bodyForm(passed))
+    if (fields == null) return new LinkedHashMap[String, Object]()
+    def refuse(item: Object, at: String): Unit = item match {
+      case _: BinarySourceBase =>
+      case _ => if (!Binary.isBytes(item) && !(files && Binary.isStream(item))) refuseFormless(item, at)
     }
+    for ((name, value) <- namedItems(fields)) value match {
+      case list: JList[_] => namedItems(list).foreach { case (i, item) => refuse(item, name + "." + i) }
+      case _ => refuse(value, name)
+    }
+    fields
   }
 }

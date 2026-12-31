@@ -231,7 +231,7 @@ class ProjectNameValidateFeature < ProjectNameBaseFeature
     end
     return value.to_h if ProjectNameUtilities.source?(value)
     return { "binary$" => "bytes", "size" => value.bytesize } if value.is_a?(String)
-    return { "binary$" => "stream" } if ProjectNameUtilities.stream?(value)
+    return { "binary$" => "stream" } if ProjectNameUtilities.read_once?(value)
     nil
   end
 

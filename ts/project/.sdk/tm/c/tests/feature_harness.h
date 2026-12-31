@@ -223,7 +223,13 @@ typedef struct {
 // reach what make_options does with them, such as registering a secret.
 FH FhHarness fh_make_opts(voxgig_value* sdkopts, Fetcher* server, FhFeat* feats,
                           size_t nfeats) {
-  ProjectNameSDK* client = test_sdk(NULL, at_path(sdkopts));
+  // The client's base is the origin its requests go to, as ts's harness has it.
+  voxgig_value* given = cmap(1, "base", v_str("http://api.test"));
+  voxgig_map* own = voxgig_is_map(sdkopts) ? voxgig_as_map(sdkopts) : NULL;
+  for (size_t i = 0; own && i < own->len; i++) {
+    setp(given, own->entries[i].key, own->entries[i].value);
+  }
+  ProjectNameSDK* client = test_sdk(NULL, at_path(given));
   client->features_len = 0; // clear the config-driven features
 
   Utility* utility = sdk_get_utility(client);

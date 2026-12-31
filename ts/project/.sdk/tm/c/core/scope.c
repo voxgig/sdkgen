@@ -517,15 +517,18 @@ voxgig_value* text_thunk(voxgig_value* text, voxgig_value* data) {
 
 voxgig_value* json_thunk(voxgig_value* data) { return text_thunk(NULL, data); }
 
+void* v_closure_of(voxgig_value* f, v_simple_fn fn) {
+  if (!voxgig_is_func(f) || closure_run != f->as.fn.fn.inj) return NULL;
+  const closure* c = (const closure*)f->as.fn.ud;
+  return fn == c->fn ? c->ud : NULL;
+}
+
 // One who took the value may have changed it, so not once it is taken.
 bool text_unread(voxgig_value* answer) {
   if (!voxgig_is_map(answer)) return false;
   voxgig_value* json = voxgig_map_get(voxgig_as_map(answer), "json");
-  if (!voxgig_is_func(json) || closure_run != json->as.fn.fn.inj) return false;
-  const closure* c = (const closure*)json->as.fn.ud;
-  if (thunk_run != c->fn) return false;
-  const thunk* t = (const thunk*)c->ud;
-  return NULL != t->text && !t->taken &&
+  const thunk* t = (const thunk*)v_closure_of(json, thunk_run);
+  return NULL != t && NULL != t->text && !t->taken &&
          t->text == voxgig_map_get(voxgig_as_map(answer), "body");
 }
 
@@ -691,6 +694,9 @@ V_OUT(handle_arg, (Context* ctx, voxgig_value* point, const char* kind, voxgig_v
       (ctx, point, kind, arg))
 V_OUT(map_copied, (voxgig_value* val), (val))
 V_OUT(direct_ctrl, (voxgig_value* fetchargs), (fetchargs))
+V_OUT(link_origins, (voxgig_value* link), (link))
+V_OUT(server_url, (Context* ctx, voxgig_value* server), (ctx, server))
+V_OUT(bare_of, (Context* ctx, const char* url, voxgig_value* fetchdef), (ctx, url, fetchdef))
 V_OUT(media_declared, (voxgig_value* point), (point))
 V_OUT(media_raw_body, (voxgig_value* reqdata), (reqdata))
 V_OUT(binary_names, (voxgig_value* point), (point))
@@ -705,6 +711,7 @@ V_OUT(fopt_list, (voxgig_value* options, const char* key), (options, key))
 V_OUT(fheader_get, (voxgig_value* headers, const char* name), (headers, name))
 V_OUT(feature_track, (Feature* f), (f))
 
+V_GIVE(mark_bare, (const char* url, voxgig_value* fetchdef), (url, fetchdef))
 V_GIVE(param_util, (Context* ctx, const ParamDef* paramdef), (ctx, paramdef))
 V_GIVE(prepare_headers_util, (Context* ctx), (ctx))
 V_GIVE(prepare_params_util, (Context* ctx), (ctx))
@@ -721,6 +728,10 @@ V_GIVE_ERR(http_fetch, (Context* ctx, const char* url, voxgig_value* fetchdef, P
            (ctx, url, fetchdef, &failed))
 V_GIVE_ERR(utility_fetch, (Utility* u, Context* ctx, const char* url, voxgig_value* fetchdef,
                            PNError** err), (u, ctx, url, fetchdef, &failed))
+V_GIVE_ERR(bare_checked, (Context* ctx, const char* url, voxgig_value* fetchdef, PNError** err),
+           (ctx, url, fetchdef, &failed))
+V_GIVE_ERR(bare_request, (Context* ctx, const char* url, voxgig_value* given, PNError** err),
+           (ctx, url, given, &failed))
 V_GIVE_ERR(done_util, (Context* ctx, PNError** err), (ctx, &failed))
 V_GIVE_ERR(direct_args, (Context* ctx, voxgig_value* passed, PNError** err), (ctx, passed, &failed))
 V_GIVE_ERR(make_fetch_def_util, (Context* ctx, PNError** err), (ctx, &failed))
@@ -736,6 +747,8 @@ V_ERROR(unreadable_body, (Context* ctx, int64_t status, voxgig_value* headers, v
         (ctx, status, headers, text, sent, failed))
 V_ERROR(fetcher_getonly_refusal, (Context* ctx, const char* fullurl, const char* method),
         (ctx, fullurl, method))
+V_ERROR(bare_refusal, (Context* ctx, const char* url, voxgig_value* fetchdef, voxgig_value* bare),
+        (ctx, url, fetchdef, bare))
 V_ERROR(body_plan_open, (BodyPlan* plan, Context* ctx), (plan, ctx))
 V_ERROR(result_too_large, (Context* ctx, const char* code, size_t max, long long declared),
         (ctx, code, max, declared))

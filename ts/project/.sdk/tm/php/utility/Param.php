@@ -100,6 +100,21 @@ class ProjectNameParam
         return self::absent($val) ? null : ProjectNamePlain::plain($val);
     }
 
+    // The name a call gives an argument: the model's, unless only the other is given.
+    /**
+     * @param ProjectNameContext $ctx
+     * @param string $name
+     * @param string $other
+     * @return string
+     */
+    public static function givenName(ProjectNameContext $ctx, string $name, string $other): string
+    {
+        $gives = static fn (string $key): bool => [] !== array_filter(
+            [$ctx->reqmatch, $ctx->reqdata, $ctx->match, $ctx->data],
+            static fn (mixed $bag): bool => !self::absent(\Voxgig\Struct\Struct::getprop($bag, $key)));
+        return '' === $other || $gives($name) || !$gives($other) ? $name : $other;
+    }
+
     // The client's params option for a parameter, under the model's name for
     // it, else the API's.
     /**
@@ -245,6 +260,19 @@ class ProjectNameParam
     {
         $defs = $point ? \Voxgig\Struct\Struct::getpath($point, 'args.' . $kind) : null;
         return is_array($defs) ? $defs : [];
+    }
+
+    // The query parameter of a name: the one sent under it, else the one the model calls so.
+    public static function queryArg(mixed $point, string $name): mixed
+    {
+        foreach (['orig', 'name'] as $field) {
+            foreach (self::declaredArgs($point, 'query') as $arg) {
+                if ($name === \Voxgig\Struct\Struct::getprop($arg, $field)) {
+                    return $arg;
+                }
+            }
+        }
+        return null;
     }
 
     // Whether a binary handle, or an upload session, makes the call.

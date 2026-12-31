@@ -22,6 +22,11 @@ Value allowOp(const Value& options) {
   return allowSet(optionWalk(options, optionPath("allow.op")));
 }
 
+// A base the caller gave wins over a point's servers; its variables fill theirs.
+Value serverGiven(const Value& options) {
+  return vmap({ { "base", Value(true) }, { "variable", optionRead(options, OPTION("server.variable")) } });
+}
+
 std::string text(const Value& v) { return v.is_string() ? v.as_string() : std::string(); }
 
 // Built in place once, so the pointers into its own vectors stay valid.
@@ -70,8 +75,8 @@ struct Registry {
     std::sort(entries.begin(), entries.end(),
               [](const OptionEntry& a, const OptionEntry& b) { return a.slot < b.slot; });
 
-    const char* names[] = {"featureorder", "testmode", "set", "allowmethod", "allowop"};
-    for (size_t i = 0; i < 5; i++) {
+    const char* names[] = {"featureorder", "testmode", "set", "allowmethod", "allowop", "server"};
+    for (size_t i = 0; i < 6; i++) {
       OptionEntry slot;
       slot.id = names[i];
       slot.slot = entries.size() + i;
@@ -80,6 +85,7 @@ struct Registry {
     }
     derived[3].derive = allowMethod;
     derived[4].derive = allowOp;
+    derived[5].derive = serverGiven;
 
     for (const auto& entry : entries) {
       order.push_back(&entry);
@@ -87,7 +93,7 @@ struct Registry {
       if (!entry.feature.empty() && !entry.key.empty()) byFeature[entry.feature].push_back(&entry);
       if (entry.active) at[entry.path] = &entry;
     }
-    derivedEntries = {&derived[0], &derived[1], &derived[2], &derived[3], &derived[4]};
+    derivedEntries = {&derived[0], &derived[1], &derived[2], &derived[3], &derived[4], &derived[5]};
   }
 };
 
@@ -335,6 +341,7 @@ Value makeOptionTable(const Value& opts, const OptionDerived& derived) {
   list->push_back(derived.set);
   list->push_back(derived.allowmethod);
   list->push_back(derived.allowop);
+  list->push_back(derived.server);
   return table;
 }
 

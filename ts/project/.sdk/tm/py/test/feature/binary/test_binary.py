@@ -802,8 +802,6 @@ def _write_cases(slot):
 
 
 def _multipart_cases(slot):
-    if not has("fs") and not has("stream"):
-        return []
     field = next(f for f in slot["point"]["body"]["fields"] if f.get("binary") is True)
     content = ("part\u0000\u00ff" + _label(slot)).encode("latin-1")
 
@@ -814,14 +812,16 @@ def _multipart_cases(slot):
             with open(file, "wb") as f:
                 f.write(content)
             src = sdk.binary.path(file, {"type": "application/octet-stream"})
-        else:
+        elif has("stream"):
             src = sdk.binary.stream(iter([content]), {"name": "part.bin"})
+        else:
+            src = sdk.binary.bytes(content, {"name": "part.bin"})
         getattr(getattr(sdk, slot["accessor"])(), slot["op"])(_call(slot["point"], {field["name"]: src}))
         body = net.arrivals[0]["body"]
         assert b'filename="part.bin"' in body, body
         assert content in body, body
 
-    return [(_label(slot) + ": a multipart body streams its file part", run)]
+    return [(_label(slot) + ": a multipart body carries its file part", run)]
 
 
 FOUND = _slots()

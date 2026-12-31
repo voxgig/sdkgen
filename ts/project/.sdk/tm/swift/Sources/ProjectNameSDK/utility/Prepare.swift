@@ -147,7 +147,7 @@ func prepareHeadersUtil(_ ctx: Context) -> VMap {
 // The form style of a cookie parameter: a list repeats the name, a map sends
 // its own keys, and every value is percent-encoded.
 private func cookiePair(_ wire: String, _ val: Value) -> String {
-  let esc = { (v: Value) in escurl(.string(stringify(v))) }
+  let esc = { (v: Value) in escurl(.string(wireText(v))) }
   var pairs: [String] = []
   if let items = val.asList?.items {
     for item in items { pairs.append(wire + "=" + esc(item)) }
@@ -311,7 +311,7 @@ func dropCaller(_ ctx: Context?, _ headers: VMap, _ own: [String], _ lacking: [V
 private func registerNamed(_ ctx: Context, _ names: [String], _ at: String, _ name: String, _ values: Value...) {
   if names.contains(placed(at, name)) {
     for val in values where !isNil(val) {
-      ctx.utility!.cleanAdd(ctx, .string(stringify(val)))
+      ctx.utility!.cleanAdd(ctx, .string(wireText(val)))
     }
   }
 }
@@ -478,7 +478,14 @@ private func encodeBody(_ ctx: Context, _ kind: String, _ data: Value) throws ->
     throw ctx.makeError("body_codec_missing", "This SDK was generated without a \(kind) encoder.")
   }
 
-  let encoded = try encode(ctx, data, ctx.sources ?? VMap())
+  let files = ctx.sources ?? VMap()
+  for (name, file) in files.entries {
+    for (i, item) in (file.asList?.items ?? [file]).enumerated() {
+      try refuseFormless(ctx, item, file.isList ? name + "." + String(i) : name)
+    }
+  }
+
+  let encoded = try encode(ctx, data, files)
 
   if let headers = ctx.spec?.headers {
     for k in headers.entries.keys where k.lowercased() == "content-type" {

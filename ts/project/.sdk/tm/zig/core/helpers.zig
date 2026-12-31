@@ -108,6 +108,12 @@ pub fn scalar_str(v: Value) []const u8 {
     };
 }
 
+// The text a value goes out as in a URL, a header or a cookie: its own, or the
+// JSON text of a list or a map.
+pub fn wire_text(v: Value) []const u8 {
+    return if (v == .array or v == .object) jsonify_compact(v) else scalar_str(v);
+}
+
 // A double as JavaScript writes it: an exponent only below 0.000001 and from
 // 1e21 on.
 pub fn float_str(f: f64) []const u8 {

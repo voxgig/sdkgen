@@ -472,58 +472,24 @@ fn contains(text: []const u8, needle: []const u8) bool {
 // ---- the entity driver ----------------------------------------------------
 
 const Drive = struct {
-    ran: bool,
     ok: bool,
     msg: []const u8,
 };
 
-/// Drive one REAL generated entity op through the pipeline. The client's
-/// entity accessors are `pub fn <name>(self: *SDK, entopts: Value) *Ent`;
-/// found by comptime reflection (the zig spelling of go's reflect-based
-/// driver), and the first entity whose model op map declares `load` or
-/// `list` is driven. `ran == false` means this SDK has no such entity.
-fn drive_entity(client: *sdk.SDK) Drive {
-    // Enough for the loop below where the API has thousands of entities.
-    @setEvalBranchQuota(100_000);
-    const cfg = sdk.make_config();
-    const info = @typeInfo(sdk.SDK).@"struct";
-
-    inline for (info.decls) |d| {
-        const F = @TypeOf(@field(sdk.SDK, d.name));
-        const fi = @typeInfo(F);
-        if (fi == .@"fn") {
-            const params = fi.@"fn".params;
-            if (params.len == 2 and params[0].type == *sdk.SDK and params[1].type == Value) {
-                if (fi.@"fn".return_type) |R| {
-                    if (@typeInfo(R) == .pointer and @typeInfo(@typeInfo(R).pointer.child) == .@"struct" and
-                        @hasDecl(@typeInfo(R).pointer.child, "load"))
-                    {
-                        const ent = @field(sdk.SDK, d.name)(client, vnull());
-                        const ops = h.getpath(&.{ "entity", ent.name, "op" }, cfg);
-                        // A call whose route it cannot fill is refused before
-                        // the chain is consulted, so the next entity is tried.
-                        if (h.getp(ops, "load") == .object) {
-                            const res = ent.load(h.jo(&.{.{ "id", h.vstr("s01") }}), vnull());
-                            switch (res) {
-                                .err => |e| if (!refusedBeforeChain(e.code))
-                                    return .{ .ran = true, .ok = false, .msg = e.msg },
-                                .ok => return .{ .ran = true, .ok = true, .msg = "" },
-                            }
-                        } else if (h.getp(ops, "list") == .object) {
-                            const res = ent.list(h.omap(), vnull());
-                            switch (res) {
-                                .err => |e| if (!refusedBeforeChain(e.code))
-                                    return .{ .ran = true, .ok = false, .msg = e.msg },
-                                .ok => return .{ .ran = true, .ok = true, .msg = "" },
-                            }
-                        }
-                    }
-                }
-            }
-        }
+/// Drive the REAL generated entity ops, read off the config because no
+/// entity's name is known to a TEMPLATE, until one gets past its route: a
+/// call refused before the chain is consulted says nothing of the chain.
+fn drive_entity(client: *sdk.SDK) !Drive {
+    const calls = try fh.calls(client);
+    if (0 == calls.len) return setSkip(fh.UNCALLED);
+    var last: []const u8 = "";
+    for (calls) |call| {
+        const e = call.run(client) orelse return .{ .ok = true, .msg = "" };
+        if (!refusedBeforeChain(e.code)) return .{ .ok = false, .msg = e.msg };
+        last = e.msg;
     }
-
-    return .{ .ran = false, .ok = false, .msg = "" };
+    std.debug.print("no entity operation got past its route - nothing to assert on: {s}\n", .{last});
+    return error.TestUnexpectedResult;
 }
 
 fn direct_at(client: *sdk.SDK, path: []const u8) Value {
@@ -566,8 +532,7 @@ test "secrets active: the credential option still wins over the chain" {
     const chain = Scripted.new("CHAINKEY01", null);
     const client = secrets_client(w, with_cred(h.omap(), "OPTKEY01", null), secrets_opts(h.ja(&.{chain.fn_val()}), vnull()));
 
-    const drove = drive_entity(client);
-    if (!drove.ran) return error.SkipZigTest;
+    const drove = try drive_entity(client);
     try testing.expect(drove.ok);
     try testing.expect(w.api().len == 1);
     try credential_is(w.api()[0].auth, "OPTKEY01");
@@ -596,8 +561,7 @@ test "secrets active: an omitted credential option defers to the chain at the tr
     try testing.expectEqualStrings("", sf.credential());
     try testing.expect(chain.asked == 0);
 
-    const drove = drive_entity(client);
-    if (!drove.ran) return error.SkipZigTest;
+    const drove = try drive_entity(client);
     try testing.expect(drove.ok);
     try credential_is(w.api()[0].auth, "CHAINKEY02");
     try testing.expectEqualStrings("CHAINKEY02", sf.credential());
@@ -647,8 +611,7 @@ test "secrets active: a miss everywhere leaves the header off" {
     const w = Wire.new();
     const chain = Scripted.new(null, null);
     const client = secrets_client(w, h.omap(), secrets_opts(h.ja(&.{chain.fn_val()}), vnull()));
-    const drove = drive_entity(client);
-    if (!drove.ran) return error.SkipZigTest;
+    const drove = try drive_entity(client);
     try testing.expect(drove.ok);
     try testing.expect(chain.asked == 1);
     // A MISS falls through: the request still goes out, unauthenticated.
@@ -662,8 +625,7 @@ test "secrets active: a provider ERROR fails the entity op and nothing reaches t
     // CONTROL FIRST, so the zero below is known to be observable at all.
     const control = Wire.new();
     const good = secrets_client(control, h.omap(), secrets_opts(h.ja(&.{Scripted.new("GOODKEY01", null).fn_val()}), vnull()));
-    const cdrove = drive_entity(good);
-    if (!cdrove.ran) return error.SkipZigTest;
+    const cdrove = try drive_entity(good);
     try testing.expect(cdrove.ok);
     try testing.expect(control.api().len == 1);
     try credential_is(control.api()[0].auth, "GOODKEY01");
@@ -672,8 +634,7 @@ test "secrets active: a provider ERROR fails the entity op and nothing reaches t
     const w = Wire.new();
     const broken = Scripted.new(null, "vault unreachable");
     const client = secrets_client(w, h.omap(), secrets_opts(h.ja(&.{broken.fn_val()}), vnull()));
-    const drove = drive_entity(client);
-    try testing.expect(drove.ran);
+    const drove = try drive_entity(client);
     try testing.expect(!drove.ok);
     try testing.expect(broken.asked == 1);
     // The PROVIDER'S OWN message, and ZERO requests on the wire.
@@ -753,11 +714,9 @@ test "secrets active: a malformed providers entry fails closed, never dropped" {
     try testing.expect(w.api().len == 0);
 
     // And the entity pipeline.
-    const drove = drive_entity(client);
-    if (drove.ran) {
-        try testing.expect(!drove.ok);
-        try testing.expect(contains(drove.msg, notaprovider));
-    }
+    const drove = try drive_entity(client);
+    try testing.expect(!drove.ok);
+    try testing.expect(contains(drove.msg, notaprovider));
     try testing.expect(w.api().len == 0);
 }
 
@@ -2008,8 +1967,7 @@ test "secrets active: a refusal reads bare with the feature active" {
 
     var w = Wire.new();
     w.apistatus = &.{401};
-    var drove = drive_entity(secrets_client(w, h.omap(), secrets_opts(h.ja(&.{Scripted.new("BAREKEY01", null).fn_val()}), vnull())));
-    if (!drove.ran) return error.SkipZigTest;
+    var drove = try drive_entity(secrets_client(w, h.omap(), secrets_opts(h.ja(&.{Scripted.new("BAREKEY01", null).fn_val()}), vnull())));
     if (!bare(drove.msg)) std.debug.print("expected a bare message, got: {s}\n", .{drove.msg});
     try testing.expect(!drove.ok and bare(drove.msg));
     try credential_is(w.api()[0].auth, "BAREKEY01");
@@ -2017,7 +1975,7 @@ test "secrets active: a refusal reads bare with the feature active" {
 
     w = Wire.new();
     w.apistatus = &.{ 401, 401 };
-    drove = drive_entity(secrets_client(w, h.omap(), exchange_opts(h.ja(&.{Scripted.new("BAREREFRESH01", null).fn_val()}), vnull())));
+    drove = try drive_entity(secrets_client(w, h.omap(), exchange_opts(h.ja(&.{Scripted.new("BAREREFRESH01", null).fn_val()}), vnull())));
     if (!bare(drove.msg)) std.debug.print("expected a bare message, got: {s}\n", .{drove.msg});
     try testing.expect(!drove.ok and bare(drove.msg));
     try testing.expect(w.token_calls() == 2);
@@ -2027,7 +1985,7 @@ test "secrets active: a refusal reads bare with the feature active" {
 
     w = Wire.new();
     w.apistatus = &.{401};
-    drove = drive_entity(secrets_client(w, h.omap(), secrets_opts(h.ja(&.{Scripted.new(null, null).fn_val()}), vnull())));
+    drove = try drive_entity(secrets_client(w, h.omap(), secrets_opts(h.ja(&.{Scripted.new(null, null).fn_val()}), vnull())));
     if (!bare(drove.msg)) std.debug.print("expected a bare message, got: {s}\n", .{drove.msg});
     try testing.expect(!drove.ok and bare(drove.msg));
     try testing.expect(w.api()[0].auth == null);
@@ -2172,7 +2130,7 @@ test "secrets active: what the client sets gives way to a credential the client 
 
 // ---- sets ---------------------------------------------------------------------
 
-// A set test whose set this SDK lacks skips, saying so by name.
+// A test of what this SDK lacks skips, saying so by name.
 fn setSkip(why: []const u8) error{SkipZigTest} {
     std.debug.print("\n  SKIP secrets: {s}\n", .{why});
     return error.SkipZigTest;

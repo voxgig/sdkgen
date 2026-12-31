@@ -85,6 +85,16 @@ type harness = {
   h_rootctx : ctx;
 }
 
+(* `netsim` is a test-only network simulator implemented in Sdk_features, not a
+   model feature, so it never appears in the generated config and has_feature
+   rejects it. Construct it directly: without this every netsim-driven test
+   (retry backoff, timeout, and the metrics/telemetry/audit error paths)
+   silently runs against an unsimulated transport and sees a plain 200. *)
+let feature_named (name : string) : feature option =
+  if name = "netsim" then Some (Sdk_features.netsim_feature ())
+  else if has_feature name then Some (Sdk_config.make_feature name)
+  else None
+
 (* `options`, when given, are client options from make_options, which every op
    context reads; `cleancfg` is the clean registry it fills beside them. *)
 let make_client ?(server : server option) ?(mode = "test") ?(base = "http://api.test")
@@ -108,17 +118,7 @@ let make_client ?(server : server option) ?(mode = "test") ?(base = "http://api.
   (match cleancfg with Map _ -> rootctx.c_cleancfg <- cleancfg | _ -> ());
   client.cl_rootctx <- Some rootctx;
   List.iter (fun (name, opts) ->
-      (* `netsim` is a test-only network simulator implemented in
-         Sdk_features, not a model feature, so it never appears in the
-         generated config and has_feature rejects it. Construct it directly:
-         without this every netsim-driven test (retry backoff, timeout,
-         and the metrics/telemetry/audit error paths) silently runs against
-         an unsimulated transport and sees a plain 200. *)
-      let ftr =
-        if name = "netsim" then Some (Sdk_features.netsim_feature ())
-        else if has_feature name then Some (Sdk_config.make_feature name)
-        else None in
-      match ftr with
+      match feature_named name with
       | None -> ()
       | Some ftr ->
         let fopts = jo [("active", Bool true)] in

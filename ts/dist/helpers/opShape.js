@@ -25,7 +25,9 @@ exports.routeParams = routeParams;
 exports.routeDirectPath = routeDirectPath;
 exports.opNeedsHandle = opNeedsHandle;
 exports.opNeedsAction = opNeedsAction;
+exports.namedActions = namedActions;
 exports.ownPoint = ownPoint;
+exports.ownRoute = ownRoute;
 exports.opActions = opActions;
 exports.entityActions = entityActions;
 exports.entitySlots = entitySlots;
@@ -208,11 +210,17 @@ function modelRawBody(model) {
             .some((pt) => ('raw' === pt?.rb?.kind && !session) || 'raw' === pt?.rs?.kind);
     });
 }
-// The path of an entity's first plain endpoint, else of its first action's.
-function entityPath(entity) {
-    const points = CANON_OP_ORDER.flatMap((op) => (0, jostraca_1.each)(entity?.op?.[op]?.points || []))
+// An operation's plain endpoint that is the entity's own, else its first action's.
+function ownRoute(op, opname) {
+    const points = (0, jostraca_1.each)(op?.points || [])
         .filter((pt) => false !== pt?.a && null != pt?.o && '' !== pt.o);
-    return String((points.find((pt) => '' === pointAction(pt)) ?? points[0])?.o ?? '');
+    const plain = points.filter((pt) => '' === pointAction(pt));
+    return 0 < plain.length ? ownPoint(plain, 'create' === opname) : points[0];
+}
+// The path of the entity's first plain operation, else of its first action.
+function entityPath(entity) {
+    const routes = CANON_OP_ORDER.map((op) => ownRoute(entity?.op?.[op], op)).filter((pt) => null != pt);
+    return String((routes.find((pt) => '' === pointAction(pt)) ?? routes[0])?.o ?? '');
 }
 const PLACEHOLDER_ROUTE = { path: '/api/resource/{id}', method: 'GET', param: 'id' };
 // A direct() example's route, with one placeholder named as its path names it
@@ -499,6 +507,10 @@ function actionUses(ent) {
         };
     })
         .sort((a, b) => a.action < b.action ? -1 : a.action > b.action ? 1 : 0));
+}
+// The actions that a call asks for by name: one that moves a whole file is called through its slot.
+function namedActions(ent) {
+    return actionUses(ent).filter((use) => 'whole' !== use.file);
 }
 // The names that the endpoint's own body requires (`br`, or a form's flags), where the model
 // says it.

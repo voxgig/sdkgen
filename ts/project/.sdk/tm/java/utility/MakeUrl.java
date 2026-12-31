@@ -153,8 +153,8 @@ public final class MakeUrl {
   }
 
   // A query value as its parameter's style and explode send it, where OpenAPI's
-  // default is form and exploded. An empty list or map sends nothing.
-  @SuppressWarnings("unchecked")
+  // default is form and exploded. An empty list or map sends nothing. A list in a
+  // deepObject's map goes out as its items, unless one of them is a list or a map.
   private static List<String> queryPairs(Context ctx, String key, Object val) {
     boolean isList = Struct.islist(val);
     boolean isMap = Struct.ismap(val);
@@ -163,17 +163,7 @@ public final class MakeUrl {
       pairs.add(escText(key) + "=" + escText(val));
       return pairs;
     }
-    Object arg = null;
-    Object ql = null == ctx.point ? null : Struct.getpath(ctx.point, List.of("args", "query"));
-    if (ql instanceof List) {
-      for (String field : List.of("orig", "name")) {
-        for (Object qd : (List<Object>) ql) {
-          if (null == arg && key.equals(Struct.getprop(qd, field))) {
-            arg = qd;
-          }
-        }
-      }
-    }
+    Object arg = Param.queryArg(ctx.point, key);
     Object style = Struct.getprop(arg, "style");
     String styleName = style instanceof String ? (String) style : "form";
     Object flag = Struct.getprop(arg, "explode");
@@ -183,7 +173,11 @@ public final class MakeUrl {
       String k = item.get(0) instanceof String ? (String) item.get(0) : "";
       Object v = item.get(1);
       if (isMap && "deepObject".equals(styleName)) {
-        pairs.add(escText(key + "[" + k + "]") + "=" + escText(v));
+        List<Object> held = Plain.isFlat(v) ? simpleItems(v) : Arrays.asList(v);
+        if (!held.isEmpty()) {
+          pairs.add(escText(key + "[" + k + "]") + "="
+              + held.stream().map(MakeUrl::escText).collect(Collectors.joining("%2C")));
+        }
       } else if (explode) {
         pairs.add(escText(isList ? key : k) + "=" + escText(v));
       } else if (isList) {

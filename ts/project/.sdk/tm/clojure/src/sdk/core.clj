@@ -1019,6 +1019,12 @@
         defs (when (vs/ismap args) (vs/getprop args kind))]
     (if (vs/islist defs) (vec defs) [])))
 
+;; The query parameter of a name: the one sent under it, else the one the model calls so.
+(defn- query-arg [point name]
+  (let [args (declared-args point "query")]
+    (or (first (filter #(= name (vs/getprop % "orig")) args))
+        (first (filter #(= name (vs/getprop % "name")) args)))))
+
 ;; What the entity's match holds for an argument of a call through a handle, by
 ;; its name or the name it is sent by, unless that is another argument's name.
 (defn- held-arg [ctx point arg]
@@ -1791,9 +1797,14 @@
   a multipart boundary is the encoder's alone to choose."
   [ctx kind data]
   (let [encode (get (uget ctx :codec) kind)
-        encoded (if (fn? encode)
-                  (encode ctx data (or (oget ctx :sources) {}))
-                  (ctx-error ctx "body_codec_missing" (str "This SDK was generated without a " kind " encoder.")))
+        parts (try
+                [(binary/form-fields data false) (or (binary/form-fields (oget ctx :sources) true) {})]
+                (catch IllegalArgumentException err (ctx-error ctx "request_body_encode" (.getMessage err))))
+        encoded (cond
+                  (not (fn? encode))
+                  (ctx-error ctx "body_codec_missing" (str "This SDK was generated without a " kind " encoder."))
+                  (sdk-error? parts) parts
+                  :else (encode ctx (first parts) (second parts)))
         headers (some-> (oget ctx :spec) (oget :headers))]
     (if (sdk-error? encoded)
       encoded
@@ -1999,6 +2010,13 @@
                                (declared-args point kind)))
                        ["query" "header" "cookie"])))))
 
+;; Whether the call gives what another point asks for beyond all this one does.
+(defn- point-outdone? [ctx reqselector point]
+  (let [others (vs/getprop (vs/getprop point "select") "unless")]
+    (boolean (and (vs/islist others)
+                  (some (fn [names] (every? #(point-has? ctx reqselector nil point (str %)) (vec names)))
+                        (vec others))))))
+
 ;; How many of a point's path parameters the call's own argument names, under
 ;; the parameter's name or the point's alias for it.
 (defn- point-named [reqselector point]
@@ -2082,7 +2100,7 @@
                       (let [ra (vs/getprop reqselector "$action")
                             sa (vs/getprop select-def "$action")]
                         (when (not= ra sa) (reset! found false))))
-                    @found))
+                    (and @found (not (point-outdone? ctx reqselector p)))))
                 ;; How many path segments a point has, and whether its path
                 ;; ends in a parameter. A record route ends in the record's
                 ;; identifier (/boards/{id}); a cross-reference that also
@@ -2303,22 +2321,22 @@
   {"spaceDelimited" "%20" "pipeDelimited" "%7C" "tabDelimited" "%09"})
 
 ;; A query value as its parameter's style and explode send it, where OpenAPI's
-;; default is form and exploded. An empty list or map sends nothing.
+;; default is form and exploded. An empty list or map sends nothing. A list in a
+;; deepObject's map goes out as its items, unless one of them is a list or a map.
 (defn- query-pairs [point k v]
   (let [esc (fn [x] (if (nil? x) "" (vs/escurl (plain/wire-text x))))]
     (if-not (or (vs/islist v) (vs/ismap v))
       [(str (vs/escurl k) "=" (esc v))]
-      (let [args (when point (vs/getprop point "args"))
-            defs (when (vs/ismap args) (vs/getprop args "query"))
-            defs (if (vs/islist defs) (seq defs) [])
-            arg (or (first (filter #(= k (vs/getprop % "orig")) defs))
-                    (first (filter #(= k (vs/getprop % "name")) defs)))
+      (let [arg (query-arg point k)
             style (let [s (vs/getprop arg "style")] (if (string? s) s "form"))
             explode (let [e (vs/getprop arg "explode")] (if (boolean? e) e (= "form" style)))
             entries (map (fn [item] [(vs/getprop item 0) (vs/getprop item 1)]) (or (vs/items v) []))]
         (cond
           (and (vs/ismap v) (= "deepObject" style))
-          (vec (for [[ik iv] entries] (str (vs/escurl (str k "[" ik "]")) "=" (esc iv))))
+          (vec (for [[ik iv] entries
+                     :let [held (if (plain/flat? iv) (plain/simple-items iv) [iv])]
+                     :when (seq held)]
+                 (str (vs/escurl (str k "[" ik "]")) "=" (str/join "%2C" (map esc held)))))
           explode
           (vec (for [[ik iv] entries] (str (vs/escurl (if (vs/islist v) k ik)) "=" (esc iv))))
           :else
@@ -2406,6 +2424,26 @@
 
 (declare plan-body)
 
+;; The name a call gives an argument: the model's, unless only the other is given.
+(defn- given-name [ctx name other]
+  (let [gives? (fn [key] (some #(some? (vs/getprop (oget ctx %) key)) [:reqmatch :reqdata :match :data]))]
+    (if (and (seq other) (not (gives? name)) (gives? other)) other name)))
+
+;; What the URL or a header has no text for, by the name its call gives it, or
+;; nil. A GraphQL operation's parameters travel in its body.
+(defn- refused-text [ctx spec]
+  (let [point (oget ctx :point)
+        each (fn [held] (vs/items (plain/named held)))]
+    (some (fn [[name val deep]] (plain/textless val [name] deep))
+          (concat
+           (when-not (= "graphql" (vs/getprop point "kind"))
+             (for [[name val] (each (oget spec :params))] [(given-name ctx name (param-alias point name)) val]))
+           (for [[wire val] (each (oget spec :query))
+                 :let [arg (query-arg point wire) name (vs/getprop arg "name")]]
+             [(given-name ctx (if (string? name) name wire) wire) val (= "deepObject" (vs/getprop arg "style"))])
+           (for [kind ["header" "cookie"] [name _ val] (carried-args ctx kind)] [name val])
+           (mapcat each [(own-headers ctx) (oget spec :headers)])))))
+
 ;; A server may refuse a content type without a body. None does for a GET or a
 ;; HEAD, which keep the client's, and a call that passes a type itself keeps it.
 (defn- drop-unused-type! [ctx spec]
@@ -2424,7 +2462,12 @@
           (oset! spec :step "prepare")
           ;; A hook may have set these.
           (doseq [part [:params :query]] (oset! spec part (plain-map (oget spec part))))
-          (let [[url err] (ucall ctx :make-url)]
+          (let [refused (refused-text ctx spec)
+                [url err] (if refused
+                            ;; The error holds a copy of the headers, which one that holds itself would never end.
+                            (do (oset! spec :headers (plain-map (oget spec :headers)))
+                                [nil (ctx-error ctx "request_param_encode" refused)])
+                            (ucall ctx :make-url))]
             (if err [nil err]
                 (do
                   (oset! spec :url url)

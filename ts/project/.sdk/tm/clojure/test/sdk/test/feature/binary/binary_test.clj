@@ -515,21 +515,22 @@
                  (t/is-true (str/includes? (:msg e) "stream plugin") (:msg e)))))]))))
 
 (defn- multipart-case [has slot]
-  (when (or (has "fs") (has "stream"))
-    (let [content (latin1 (str "part\u0000\u00ff" (label slot)))]
-      [[(str (label slot) ": a multipart body streams its file part")
-        (fn [net base]
-          (let [c (sdk base)
-                src (if (has "fs")
-                      (let [f (str (tmpdir) "/part.bin")]
-                        (java.nio.file.Files/write (.toPath (io/file f)) content (make-array java.nio.file.OpenOption 0))
-                        (client/binary-path c f {:type "application/octet-stream"}))
-                      (client/binary-stream c [content] {:name "part.bin"}))
-                ent ((ens (:entity slot) "make") c nil)]
-            ((ens (:entity slot) (:op slot)) ent (jmap (concat (params slot) (select slot) [[(:field slot) src]])) nil)
-            (let [text (String. ^bytes (:body (first (arrivals net))) "ISO-8859-1")]
-              (t/is-true (str/includes? text "filename=\"part.bin\"") text)
-              (t/is-true (str/includes? text (String. content "ISO-8859-1")) "content"))))]])))
+  (let [content (latin1 (str "part\u0000\u00ff" (label slot)))]
+    [[(str (label slot) ": a multipart body carries its file part")
+      (fn [net base]
+        (let [c (sdk base)
+              src (cond
+                    (has "fs")
+                    (let [f (str (tmpdir) "/part.bin")]
+                      (java.nio.file.Files/write (.toPath (io/file f)) content (make-array java.nio.file.OpenOption 0))
+                      (client/binary-path c f {:type "application/octet-stream"}))
+                    (has "stream") (client/binary-stream c [content] {:name "part.bin"})
+                    :else (binary/bytes content {:name "part.bin"}))
+              ent ((ens (:entity slot) "make") c nil)]
+          ((ens (:entity slot) (:op slot)) ent (jmap (concat (params slot) (select slot) [[(:field slot) src]])) nil)
+          (let [text (String. ^bytes (:body (first (arrivals net))) "ISO-8859-1")]
+            (t/is-true (str/includes? text "filename=\"part.bin\"") text)
+            (t/is-true (str/includes? text (String. content "ISO-8859-1")) "content"))))]]))
 
 ;; ---- the listener -------------------------------------------------------------
 

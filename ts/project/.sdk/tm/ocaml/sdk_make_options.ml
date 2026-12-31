@@ -158,6 +158,13 @@ let valued (opts : value) (cfgopts : value) (id : string option) : bool =
     let v = match read opts one with Noval | Null -> read cfgopts one | v -> v in
     (match v with Str s -> s <> "" | _ -> false)
 
+(* The caller's own variables, else the option's own default; never the base URL's. *)
+let own_variables (options : value) : value =
+  let e = Sdk_option.entry "server.variable" in
+  match Sdk_option.walk options e.oe_keys with
+  | Noval -> if e.oe_active then e.oe_default else Noval
+  | own -> own
+
 (* A scheme has what it sends with: every slot's credential, or for a kind
    that refreshes its token, the token or what refreshes it. *)
 let scheme_met (scheme : value) (value : string option -> bool) : bool =
@@ -629,5 +636,7 @@ let make_options_util (ctx : ctx) : value =
                            ~featureorder:feature_order ~testmode
                            ~set:(match set with Map _ when not auth_off -> clone set | _ -> Noval)
                            ~allowmethod:(Sdk_option.allow_set (read opts "allow.method"))
-                           ~allowop:(Sdk_option.allow_set (read opts "allow.op")));
+                           ~allowop:(Sdk_option.allow_set (read opts "allow.op"))
+                           ~server:(jo [("base", Bool (valued options Noval (Some "base")));
+                                        ("variable", clone (own_variables options))]));
   opts

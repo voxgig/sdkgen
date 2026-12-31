@@ -5,7 +5,7 @@ from __future__ import annotations
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core import helpers
 from projectname_sdk.core.binary_source import source_at
-from projectname_sdk.utility.plain import json_number, plain, record, wire_text
+from projectname_sdk.utility.plain import json_number, match_form, plain, record, wire_text
 # #TypeImports
 # #BinaryImport
 
@@ -36,7 +36,7 @@ class EntyClass:
         self._entopts = entopts
         self._data = {}
         self._deleted = False
-        self._match = vs.clone(plain(match, wire_text))
+        self._match = match_form(match)
 
         self._entctx = self._utility.make_context({
             "entity": self,
@@ -87,12 +87,12 @@ class EntyClass:
 
     def match_set(self, args: Optional[EntyMatchType] = None):
         if args is not None:
-            self._match = helpers.to_map(vs.clone(plain(record(args), wire_text))) or {}
+            self._match = helpers.to_map(match_form(record(args))) or {}
             self._utility.feature_hook(self._entctx, "SetMatch")
 
     def match_get(self) -> EntyMatchType:
         self._utility.feature_hook(self._entctx, "GetMatch")
-        return vs.clone(self._match)
+        return vs.clone(plain(self._match, wire_text, True))
 
     # What another record that holds this entity sends for it.
     def to_json(self):

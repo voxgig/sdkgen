@@ -56,7 +56,7 @@ class EntyClass
         $this->_utility = $client->get_root_ctx()->utility;
         $this->_entopts = $entopts;
         $this->_data = [];
-        $this->_match = [] === $match ? [] : Struct::clone(ProjectNamePlain::sentForm($match));
+        $this->_match = [] === $match ? [] : ProjectNamePlain::matchCopy($match);
 
         $this->_entctx = ($this->_utility->make_context)([
             "entity" => $this,
@@ -163,7 +163,7 @@ class EntyClass
     public function match_set($args): void
     {
         if (null !== $args) {
-            $this->_match = Struct::clone(ProjectNamePlain::sentForm(ProjectNamePlain::record($args)) ?? []);
+            $this->_match = ProjectNamePlain::matchCopy($args);
             ($this->_utility->feature_hook)($this->_entctx, "SetMatch");
         }
     }
