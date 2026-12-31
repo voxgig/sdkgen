@@ -114,7 +114,7 @@ describe('heldwords: a suite\'s platform lines are accepted by name', () => {
   })
 
   test('a codec suite that drives none of the coded points names them', () => {
-    const none = 'the suite sends what a write sends and reads what a load reads, so it drives none of'
+    const none = 'the suite sends what a write sends and reads what a load or a slot reads, so it drives none of'
     for (const t of TARGETS) {
       ok(held(t, 'codec: skipped, ' + none + ' quote.create:verify, quote.load'), t)
       ok(!held(t, 'codec: skipped, ' + none), t + ' accepted a line that names no point')
