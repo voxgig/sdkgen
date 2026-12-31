@@ -9,7 +9,7 @@ import Fs from 'node:fs'
 import Path from 'node:path'
 
 import { BaseFeature, ProjectNameSDK } from '../../..'
-import { atPath } from '../../utility/index'
+import { atPath, finishes } from '../../utility/index'
 import {
   accessors, client, CONFIG, featured, handle, has, held, lacking, needs, partials, PROBE,
   recording, refused, SET_HEADERS, sha, tmpdir, TRANSFER_HEADERS,
@@ -2892,6 +2892,28 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
         const { ent, h } = handle(via(s.fetch), write)
         strictEqual(await h.put(new Uint8Array(FILE)), ent)
         deepStrictEqual([s.calls.length, h.info().status], [1, 202])
+      })
+
+      add('a stream given as it is ends with the call, and none of it is sent', async () => {
+        for (const ahead of [true, false]) {
+          const s = scripted(() => answer(200, { 'content-type': 'application/json' }, '{}'))
+          const stop = new AbortController()
+          if (ahead) stop.abort(new Error('enough'))
+          const seen = { pulls: 0, cancelled: false }
+          const tape = new ReadableStream({
+            pull(c) {
+              seen.pulls++
+              if (1 === seen.pulls) return c.enqueue(new Uint8Array(8))
+              setImmediate(() => stop.abort(new Error('enough')))
+              return new Promise(() => undefined)
+            },
+            cancel() { seen.cancelled = true },
+          }, { highWaterMark: 0 })
+          const put = handle(via(s.fetch), write).h.put(tape, undefined, { signal: stop.signal })
+          const err = await refused(finishes(put))
+          deepStrictEqual([err.code, err.cause?.message, s.calls.length], ['request_aborted', 'enough', 0])
+          deepStrictEqual(seen, ahead ? { pulls: 0, cancelled: false } : { pulls: 2, cancelled: true })
+        }
       })
 
       add('H15: an upload answered early releases its stream source', async () => {

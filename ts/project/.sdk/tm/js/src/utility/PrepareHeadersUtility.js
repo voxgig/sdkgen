@@ -232,10 +232,10 @@ function namesIn(headers, query, path) {
 }
 
 
-// The names a call passes itself: in its headers, in the header and cookie
-// arguments its operation declares, and in the query of a direct call or of the
-// path. A query argument gives way to the client's credential: the types name
-// it, so a call may pass a placeholder there.
+// The names a call passes itself: in its headers, its declared header and
+// cookie arguments, the query of a direct call or of the path, and the headers
+// that its link states. A query argument gives way to the client's credential:
+// the types name it, so a call may pass a placeholder there.
 /**
  * @param {Context} ctx
  * @returns {string[]}
@@ -250,6 +250,7 @@ function ownNames(ctx) {
     ...given('header').map((arg) => placed('header', arg.wire)),
     ...cookieNames(cookieKeep(cookies.join(';'), [])),
     ...namesIn(headerMap(ctx.ctrl?.headers), direct?.query, direct?.path ?? point?.orig),
+    ...namesIn(direct?.headers, undefined, undefined),
   ]
 }
 

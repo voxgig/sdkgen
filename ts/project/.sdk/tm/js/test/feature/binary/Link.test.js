@@ -5,7 +5,7 @@ const { createHash } = require('node:crypto')
 const Fs = require('node:fs')
 const Path = require('node:path')
 const { BaseFeature, ProjectNameSDK } = require('../../..')
-const { atHome, atPath, credential, keyed, place: setAt } = require('../../utility/index')
+const { atHome, atPath, credential, finishes, keyed, place: setAt } = require('../../utility/index')
 const {
   accessors, client, CONFIG, featured, handle, has, lacking, needs, partials, PROBE, refused, tmpdir,
 } = require('./BinarySupport')
@@ -790,6 +790,36 @@ describe('binary: indirect', {
     strictEqual(own[0].headers.range, 'bytes=0-' + (SIZE - 1))
   })
 
+  add('a link relative to the path of its answer is read there, each time', async () => {
+    let answered = ''
+    const taken = []
+    plan = { link: () => ({ url: 'take.bin' }), api: (req) => {
+      const { pathname } = new URL(req.url, base)
+      if (!pathname.endsWith('/take.bin')) {
+        answered = pathname
+        return undefined
+      }
+      taken.push([pathname, new URL('take.bin', base + answered).pathname])
+      return file(req)
+    } }
+    const { ent, h } = await holding(client(base))
+    const routed = current.point.parts.some((part) => String(part).startsWith('{'))
+    if ('record' === current.kind && routed) {
+      // What the operation answered says nothing of the route it was asked at.
+      const err = await refused(h.bytes())
+      strictEqual(err.code, 'binary_link_refused', err.message)
+      strictEqual(asked.length, 0)
+      ent.data({ ...ent.data(), ...needs(current.point).match })
+    }
+    if ('load' === current.kind) await ent.load(ent.match())
+    ok(FILE.equals(Buffer.from(await h.bytes())))
+    ok(FILE.equals(Buffer.from(await h.bytes())))
+    strictEqual(taken.length, 2)
+    taken.forEach(([at, expected]) => strictEqual(at, expected))
+    // A record may come from a list, which has another URL: each read asks for its own link.
+    strictEqual(asked.length - taken.length, { action: 2, load: 3, record: 0 }[current.kind])
+  })
+
   add('a redirect back to the API from another origin gains nothing', async () => {
     plan = { far: (_req, n) => 1 === n ? { status: 302, headers: { location: base + '/files/back' } } : undefined }
     const { h } = await holding(client(base, {}, { headers: { 'x-canary': CANARY } }))
@@ -926,6 +956,37 @@ describe('binary: indirect', {
         deepStrictEqual([bought(), asked.length], [1, 5])
       }
       gets.forEach((req) => deepStrictEqual([strange(req), carries(req)], [[], []]))
+    })
+
+    add('a link\'s own credential is sent as it states it, and its refusal buys no token', async () => {
+      const token = { headers: { 'content-type': 'application/json' },
+        body: '{"access_token":"' + SECRETS[2] + '"}' }
+      const sdk = client(base, {}, keyed(held({ refresh: 'cred-w8Vz4Cs6' })), turnedOn({ secrets: {
+        exchange: { active: true, url: base + '/token', statuses: [401, 403] },
+      } }))
+      // Where the client's own credential goes, a link's may as well.
+      plan = { api: () => ({ headers: { 'content-type': 'application/json' }, body: '{}' }) }
+      await sdk.direct({ path: '/take' })
+      const [sent] = asked
+      const theirs = (text) =>
+        [basic, SECRETS[0], SECRETS[1]].reduce((at, secret) => at.replaceAll(secret, 'cred-x9Kd2Lm5'), text)
+      const headers = Object.fromEntries(Object.entries(sent.headers)
+        .map(([name, value]) => [name, String(value), theirs(String(value))])
+        .filter(([, value, stated]) => value !== stated).map(([name, , stated]) => [name, stated]))
+      ok(theirs(sent.url) !== sent.url || 0 < Object.keys(headers).length)
+      const taken = () => asked.filter((req) => req.url.startsWith('/take'))
+      plan = { link: () => ({ url: base + theirs(sent.url), headers }), api: (req) => '/token' === req.url ? token :
+        req.url.startsWith('/take') ? { status: 401 } : undefined }
+      const { h } = await holding(sdk)
+      asked.length = 0
+      strictEqual((await refused(h.bytes())).code, 'binary_link_expired')
+      deepStrictEqual([asked.filter((req) => '/token' === req.url).length, taken().length],
+        [0, 'record' === current.kind ? 1 : 2])
+      for (const req of taken()) {
+        strictEqual(req.url, theirs(sent.url))
+        Object.keys(headers).forEach((name) => strictEqual(req.headers[name], headers[name]))
+        deepStrictEqual(carries(req).filter((secret) => CANARY !== secret), [])
+      }
     })
   }
 
@@ -1740,6 +1801,27 @@ describe('binary: indirect', {
     const { h } = await holding(sdk)
     strictEqual((await refused(h.put(sdk.binary.stream(tape), undefined, { signal: end.signal }))).code,
       'request_aborted')
+  })
+
+  put('a stream given as it is ends with the call, however long it stalls', async () => {
+    const seen = { pulls: 0, cancelled: 0 }
+    const stop = new AbortController()
+    const stalls = () => new ReadableStream({
+      pull: () => {
+        seen.pulls += 1
+        setImmediate(() => stop.abort(new Error('enough')))
+        return new Promise(() => undefined)
+      },
+      cancel: () => { seen.cancelled += 1 },
+    }, { highWaterMark: 0 })
+    const { h } = await holding(client(base))
+    // The second is given up on before a byte of it is read.
+    for (const pulls of [1, 1]) {
+      const err = await refused(finishes(h.put(stalls(), undefined, { signal: stop.signal })))
+      deepStrictEqual([err.code, err.cause?.message], ['request_aborted', 'enough'])
+      deepStrictEqual(seen, { pulls, cancelled: 1 })
+    }
+    strictEqual(asked.length + gets.length, 0)
   })
 
 

@@ -2721,6 +2721,14 @@ was given as a number of seconds, is asked for again. The record of a `create`
 or an `update` may be the only place that holds one: such a link is never
 asked for again, and a condition fails with `binary_link_refused`.
 
+A link may be relative to the URL of the answer that holds it. One that starts
+with `/` is used as any other. One such as `take.bin` is relative to the path
+too, so a link in the record the entity holds is asked for again: the record
+may be one of a list, whose URL differs. After a `create` or an `update` the
+SDK makes the URL of that operation again from what the entity holds. Where an
+argument of its route is missing there, the call fails with
+`binary_link_refused`.
+
 **A refused link.** An answer from `400` to `499` at the link's URL, other
 than `413`, `416`, and `429`, makes the SDK ask for a new link and try that
 one, for a write only where its source can be read again. A second such answer
@@ -2782,9 +2790,10 @@ the method of the request at the link as well as the operation's. The deadline
 of `timeout` holds the request for the link, while `connect` and `idle` hold
 the file. The idempotency key goes with the request for the link alone, and a
 link asked for again goes under a new key. A `401` at another origin buys no
-new token from `secrets`. A fetch wrapper of your own that adds a header to
-every request makes a request to another origin fail with
-`binary_link_refused`: that request goes as it was built, or not at all.
+new token from `secrets`, nor does one to a link that states a credential of
+its own. A fetch wrapper of your own that adds a header to every request makes
+a request to another origin fail with `binary_link_refused`: that request goes
+as it was built, or not at all.
 
 ### Upload sessions
 

@@ -46,7 +46,7 @@ async function makeRequest(ctx) {
 
     // A source's stream is never buffered.
     if (isStream(fetchdef.body) && !(spec.body instanceof BodyPlan)) {
-      fetchdef.body = await streamBytes(ctx, fetchdef.body)
+      fetchdef.body = await streamBytes(ctx, fetchdef.body, fetchdef.signal)
       delete fetchdef.duplex
     }
 
@@ -105,11 +105,12 @@ async function makeRequest(ctx) {
 /**
  * @param {Context} ctx
  * @param {any} stream
+ * @param {any} [signal]
  * @returns {Promise<Uint8Array>}
  */
-async function streamBytes(ctx, stream) {
+async function streamBytes(ctx, stream, signal) {
   const max = maxBuffer(ctx)
-  const bytes = await readStreamWithin(stream, max)
+  const bytes = await readStreamWithin(stream, max, signal)
   if (null == bytes) {
     throw ctx.error('binary_too_large', 'A stream given as the body is read into memory ' +
       'before it is sent, and this one is longer than ' + OPTION['limit.buffer'].path +

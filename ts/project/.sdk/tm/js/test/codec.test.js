@@ -5,7 +5,7 @@ const { createServer } = require('node:http')
 
 
 const { ProjectNameSDK } = require('..')
-const { atHome, atPath, credential, signed } = require('./utility/index')
+const { atHome, atPath, credential, finishes, signed } = require('./utility/index')
 
 
 // Every form, multipart and raw point this SDK has, driven through a real
@@ -278,6 +278,26 @@ function cases() {
               await ent[opname]({ ...data,
                 $body: (async function* () { yield new Uint8Array(1024) })() })
               strictEqual(net.arrived().body.length, 1024)
+            },
+          })
+          out.push({
+            name: label + ' gives up on a bare stream that stalls as the call is given up on',
+            run: async (client, net) => {
+              const { match, data } = needs(point)
+              const ent = client[accessor]()
+              ent.data(match)
+              ent.match(match)
+              const stop = new AbortController()
+              const stream = (async function* () {
+                yield new Uint8Array(8)
+                setImmediate(() => stop.abort(new Error('enough')))
+                await new Promise(() => undefined)
+              })()
+              let refused
+              try { await finishes(ent[opname]({ ...data, $body: stream }, { signal: stop.signal })) }
+              catch (err) { refused = err }
+              deepStrictEqual([refused?.code, refused?.cause?.message], ['request_aborted', 'enough'])
+              try { net.arrived(); ok(false, 'the body was sent') } catch (e) { ok(/nothing arrived/.test(e.message)) }
             },
           })
         }
