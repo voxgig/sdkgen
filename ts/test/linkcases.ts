@@ -334,7 +334,7 @@ const rules = (allowed: string[]): any => ({ name: 'rbac', active: true, deny: f
 const ruled = (...ops: string[]): any => ({ name: 'rbac', active: true, deny: true, permissions: ['any'],
   rules: Object.fromEntries(ops.map((op) => [op, 'any'])) })
 
-// A slot whose own operation is not the one that hands out its link.
+// A slot whose own operation has another key than the one that hands out its link.
 const APART = { slot: { kind: 'action', apart: true } }
 
 // A new token that the API's refusal of the client's credential would ask for.
@@ -525,6 +525,11 @@ const shared = (way: Way): Case[] => {
       one('allow.op refuses a call where it names the operation of ' + name + ' alone', [
         fail([], { code: 'point_op_allow' }),
       ], { ...APART, options: { 'allow.op': ops } })),
+
+    one('a call is refused where allow.op, or the rules, name another operation alone', [
+      fail([], { code: 'point_op_allow' }, { client: { options: { 'allow.op': ['other.load'] } } }),
+      fail([], { code: 'rbac_denied' }, { client: { feature: [binary(), ruled('other.load')] } }),
+    ]),
 
     one('allow.op lets a call through where it names its operations', [
       go([ask(), at_()]),
@@ -723,6 +728,15 @@ const ending = (part: any, res: any = { record: { title: 'finished' } }, req: an
 
 const COMPLETED = { slot: { complete: true } }
 
+// What the operation that ends an upload takes, by what the model says of it.
+const COMPLETES: [string, any, any][] = [
+  ['its action, and each field that the answer states', { action: 'take_done', fields: { ref: 'part_id', tag: 'tag' } },
+    { $action: 'take_done', ref: 'part-1', tag: null }],
+  ['its action, where it takes no field', { action: 'take_done' }, { $action: 'take_done' }],
+  ['a field alone, where it is no action', { fields: { ref: 'part_id' } }, { $action: null, ref: 'part-1' }],
+  ['nothing, where it takes nothing', {}, '#ANY'],
+]
+
 
 const OWN_WRITES: Case[] = [
 
@@ -872,9 +886,22 @@ const OWN_WRITES: Case[] = [
     failing('write', [ask({ part: 'part-1' }), send(refusal(500))], { code: 'binary_link_failed', status: 500 }),
   ], COMPLETED),
 
-  write('link() completes nothing', [
-    { do: 'link', wire: [ask({ part: 'part-1' })], out: { link: { url: at(1) } } },
+  write('link() completes nothing, and says what does', [
+    { do: 'link', wire: [ask({ part: 'part-1' })], out: { link: { url: at(1), complete: '#ANY' } } },
   ], COMPLETED),
+
+  ...COMPLETES.map(([name, complete, given]) => write('link() gives what ends the upload: ' + name, [
+    { do: 'link', wire: [{ ...ask(), res: { link: {}, record: { part_id: 'part-1' } } }],
+      out: { link: { complete: given } } },
+  ], { fact: { complete: { op: 'update', ...complete } } })),
+
+  write('link() gives nothing that ends an upload where the model names no operation for it', [
+    { do: 'link', wire: [ask({ part: 'part-1' })], out: { link: { complete: null } } },
+  ]),
+
+  read('link() gives nothing that ends an upload with a link to read by, whatever the model says', [
+    { do: 'link', wire: [ask({ part: 'part-1' })], out: { link: { complete: null } } },
+  ], { fact: { complete: { op: 'update', action: 'take_done' } } }),
 
   write('a completion that fails is the error of the call', [
     step('write', [ask({ part: 'part-1' }), send(), ending('part-1', { status: 409 })], {
@@ -934,6 +961,11 @@ const BESIDE: Case[] = [
 const TOKEN = { binary$: 'session', entity: 'other', slot: '', dialect: 'tus', match: {}, size: 9, offset: 3 }
 
 const WRONG_WAY: Case[] = [
+
+  read('one key that names a slot and its link lets a call through, and the call is counted once under it', [
+    step('read', [ask(), get()], { out: { kept: { metrics: { ops: { '#SLOTOP': { count: 1, ok: 1 } } } } } }),
+  ], { slot: { kind: 'action', apart: false }, options: { 'allow.op': ['#SLOTOP'] },
+    feature: [binary(), ruled('#SLOTOP'), { name: 'metrics', active: true }] }),
 
   ...WAYS.map((way) => kase(way, 'link() gives all that a link of the caller\'s own needs', [
     { do: 'link', wire: [ask()] },
@@ -1087,6 +1119,7 @@ const MOCKED: Case[] = [
   ], { ...FORM, feature: [binary(), mock()] }),
 
   write('in test mode the operation that completes a write is given what it takes', [
+    { do: 'link', wire: [], out: { link: { complete: '#ANY' } } },
     step('write', [], { out: { info: { size: SIZE } } }),
   ], { ...COMPLETED, feature: [binary(), mock()] }),
 
@@ -2002,8 +2035,9 @@ const common = (t: Talk, session: string): Case[] => {
     one('link() gives the URL of the session and its kind, and no method', [
       { do: 'link', wire: [ask({ expires: { in: 3600 }, headers: { 'X-Ref': 'r1' }, fields: { key: 'k1' } })],
         out: { link: { url: at(1), session, headers: { 'x-ref': 'r1' }, expires: { in: 3600 },
-          method: null, fields: null, file: null } } },
-    ], { fact: { expires: 'link.until', headers: 'link.headers', fields: 'link.fields', send: { file: 'file' } } }),
+          method: null, fields: null, file: null, complete: { $action: 'take_done' } } } },
+    ], { fact: { expires: 'link.until', headers: 'link.headers', fields: 'link.fields', send: { file: 'file' },
+      complete: { op: 'update', action: 'take_done' } } }),
 
     one('a link to the file goes before one to a session, but for a token', [
       put([{ ...ask(), res: { link: {}, record: { link: { single: '#FAR/files/single' } } } },

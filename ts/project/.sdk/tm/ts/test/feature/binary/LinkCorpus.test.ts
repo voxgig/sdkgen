@@ -246,8 +246,7 @@ function openClient(world: World, how: any): void {
   // In test mode a mock holds a record of the slot's entity, and a file in the slot.
   const at = (one: any) => ({ [ref.entity]: { p1: one } })
   const mocked = ({ file, record, ...one }: any) => ({ ...one, entity: at({ ...needs(ref.point).match, ...record }),
-    binary: null == file ? {} : at({ [ref.slot || '$body']:
-      { type: file.type, data: new Uint8Array(bytesOf(world, file.body)) } }) })
+    binary: null == file ? {} : at({ [ref.slot || '$body']: { type: file.type, data: bytesOf(world, file.body) } }) })
   const feature = (how.feature ?? kase.feature ?? []).map((one: any) => 'test' === one.name ? mocked(one) : one)
   if (featured('log')) feature.push({ name: 'log', active: true, logger })
   // What the project starts for every client would add to the requests of a case.
@@ -371,8 +370,8 @@ function checkOut(world: World, out: any, got: any, err: any, token: any): void 
 
 
 // The slot that a case runs on: the first of its kind, by default of one whose link can
-// be asked for again, which no operation moves the bytes of. With `apart`, its own
-// operation has another key than the one that hands out its link.
+// be asked for again, which no operation moves the bytes of. `apart` says whether its
+// own operation has another key than the one that hands out its link.
 function slotOf(want: any): LinkSlot | undefined {
   // A link's form takes the encoder that only an SDK with such a body has.
   const forms = 'function' === typeof PROBE._rootctx.utility.codec?.multipart
@@ -381,7 +380,7 @@ function slotOf(want: any): LinkSlot | undefined {
     (null == want.method || want.method === ref.point.method) &&
     (null != want.direct) === (0 < directOps(ref.entity, ref.slot, ref.way).length) &&
     (true !== want.complete || null != ref.complete) && (true !== want.form || forms) &&
-    (true !== want.apart || wordsOf(ref, {}).SLOTOP !== wordsOf(ref, {}).LINKOP))
+    (null == want.apart || want.apart === (wordsOf(ref, {}).SLOTOP !== wordsOf(ref, {}).LINKOP)))
 }
 
 

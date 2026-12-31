@@ -23,7 +23,7 @@ const PARTS = ['url', 'expires', 'method', 'headers', 'fields', 'digest']
 const FORM: Record<string, string[]> = {
   case: ['name', 'slot', 'fact', 'plugin', 'feature', 'options', 'origin', 'file', 'secret', 'control', 'steps'],
   slot: ['way', 'kind', 'method', 'session', 'direct', 'complete', 'form', 'apart'],
-  fact: [...PARTS, 'dir', 'media', 'origins', 'session', 'send'],
+  fact: [...PARTS, 'dir', 'media', 'origins', 'session', 'send', 'complete'],
   origin: ['api', 'far', 'other'],
   file: ['size'],
   step: ['do', 'opts', 'ctrl', 'source', 'token', 'own', 'client', 'wire', 'out'],
