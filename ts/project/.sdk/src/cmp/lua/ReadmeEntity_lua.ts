@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, canonToType, canonKey, canonScalarKey, entityIdField, safeVarName, exampleVarName, entityOps, listMatchArg, matchExampleItems, litString, requestExampleItems, fact, entityListVar, entitySlots, ReadmeEntityActions, ReadmeEntityFiles } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonToType, canonKey, canonScalarKey, entityIdField, safeVarName, exampleVarName, entityOps, listMatchArg, matchExampleItems, litString, requestExampleItems, fact, entityListVar, fileEntities, ReadmeEntityActions, ReadmeEntityFiles } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -55,8 +55,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
 
 `)
 
-  // The README shows one entity's files: the first that has a slot.
-  const filer = publishedEntities.find((e: any) => 0 < entitySlots(e).length)
+  const filers = fileEntities(publishedEntities)
 
   publishedEntities.map((entity: any) => {
     const opnames = entityOps(entity)
@@ -169,7 +168,7 @@ local ${eVar}, err = client:${entity.Name}():create({
 `)
     }
 
-    if (entity === filer) {
+    if (filers.includes(entity)) {
       ReadmeEntityFiles({ target, entity, lang: fileLang(model, entity, target) })
     }
   })

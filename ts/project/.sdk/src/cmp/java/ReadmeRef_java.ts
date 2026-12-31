@@ -255,6 +255,7 @@ SdkEntity ${eVar} = client.${accessor}(null);
         target,
         entity: ent,
         words: bodyWords,
+        handle: fileLang(model, ent, target).handle,
         call: (op: string, args: any[]) => {
           const items = javaMapItems(args)
           const map = javaMap(items.length)

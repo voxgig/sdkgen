@@ -254,6 +254,7 @@ var ${eVar} = client.${csharpAccessor(ent.Name)}();
         target,
         entity: ent,
         words: bodyWords,
+        handle: fileLang(model, ent, target).handle,
         call: (op: string, args: any[]) => {
           const call = `client.${csharpAccessor(ent.Name)}().${op.charAt(0).toUpperCase() + op.slice(1)}(new Dictionary<string, object?>
 {

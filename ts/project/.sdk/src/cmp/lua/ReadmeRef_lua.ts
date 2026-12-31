@@ -260,6 +260,7 @@ local ${eVar} = client:${ent.Name}(nil)
         target,
         entity: ent,
         words: bodyWords,
+        handle: fileLang(model, ent, target).handle,
         call: (op: string, args: any[]) =>
           `local ${'list' === op ? 'results' : 'result'}, err = client:${ent.Name}():${op}({
 ${args.map((it) => `  ${luaKey(it.name)} = ${luaLit(it.type, it.text)},\n`).join('')}})`,

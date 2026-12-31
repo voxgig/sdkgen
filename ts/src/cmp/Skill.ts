@@ -5,7 +5,7 @@ import { cmp } from '../helpers/component'
 import { KIT, getModelPath } from '../types'
 import { atTier } from '../helpers/codec'
 import { fact } from '../helpers/facts'
-import { CANON_OP_ORDER, entityOps, entitySlots, namedActions, ownRoute } from '../helpers/opShape'
+import { CANON_OP_ORDER, entityOps, entitySlots, namedActions, ownRoute, sendsData } from '../helpers/opShape'
 import { apiName, repoInfo } from '../helpers/packageMeta'
 import { seriesList, wrapText } from '../helpers/text'
 import { hasDirect, hasEntityOp, returnsEntity, setupItems, titles } from './ReadmeAgentSetup'
@@ -79,9 +79,9 @@ function actionItems(ent: any): string[] {
 }
 
 
-// The names of an entity's slots, the unnamed one's empty, where an SDK moves files.
-function slotNames(ent: any, sdks: any[]): string[] {
-  return sdks.some((t: any) => atTier(t, 'encoded')) ? entitySlots(ent).map((slot) => slot.name) : []
+// An entity's slots, where an SDK moves files.
+function movedSlots(ent: any, sdks: any[]): ReturnType<typeof entitySlots> {
+  return sdks.some((t: any) => atTier(t, 'encoded')) ? entitySlots(ent) : []
 }
 
 
@@ -142,7 +142,7 @@ ${setupItems(model, sdks, ' at ' + tagsUrl).map((s, i) =>
 
     const graphql = graphqlApi(model)
     const acts = entities.some((e: any) => 0 < actionItems(e).length)
-    const files = entities.some((e: any) => 0 < slotNames(e, sdks).length)
+    const files = entities.flatMap((e: any) => movedSlots(e, sdks))
     const called = hasEntityOp(model) || acts
     const listed = entities.some((e: any) => entityOps(e).includes('list') ||
       namedActions(e).some((use) => 'list' === use.op))
@@ -151,11 +151,13 @@ ${setupItems(model, sdks, ' at ' + tagsUrl).map((s, i) =>
       ...(called ? [resultRule(model, sdks, listed)] : []),
       ...(acts ? ['An action is an endpoint that a call uses only when it asks for it by name: pass ' +
         'the name as `$action` to its operation, beside the arguments that REFERENCE.md gives for it.'] : []),
-      ...(files ? ["A file stays out of its entity's data: the entity's binary handle reads and " +
-        'writes it, as REFERENCE.md shows under Files.'] : []),
+      ...(0 < files.length ? ["A file stays out of its entity's data: the entity's binary handle reads and " +
+        'writes it, as REFERENCE.md shows under Files.' + (!files.some(sendsData) ? '' :
+        " Where another operation than `load` answers the file, the entity's match holds what that operation " +
+        'sends.')] : []),
       'The test client answers from an in-memory mock, with no network and no credentials, ' +
         'so a first test needs neither.',
-      directRule(called || files, sdks, directless, graphql),
+      directRule(called || 0 < files.length, sdks, directless, graphql),
     ]
     Content(`## Rules
 
@@ -171,7 +173,7 @@ ${rules.map((rule) => wrapText(rule, 72, '- ', '  ')).join('\n')}
         const desc = fact(ent, 'desc').inline
         const ops = entityOps(ent)
         const actions = actionItems(ent)
-        const slots = slotNames(ent, sdks)
+        const slots = movedSlots(ent, sdks).map((slot) => slot.name)
         Content(`### ${ent.Name}
 
 ${'' === desc ? '' : desc + '\n\n'}`)

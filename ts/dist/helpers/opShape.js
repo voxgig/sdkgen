@@ -32,6 +32,7 @@ exports.opActions = opActions;
 exports.entityActions = entityActions;
 exports.entitySlots = entitySlots;
 exports.sendsData = sendsData;
+exports.slotSends = slotSends;
 exports.slotPoints = slotPoints;
 exports.handlePoints = handlePoints;
 exports.slotMedia = slotMedia;
@@ -934,16 +935,21 @@ function handlePoints(ent) {
             .flatMap((opname) => selectablePoints(ent.op[opname])).filter((pt) => false !== pt?.a)),
     ];
 }
-// What the match holds for a read that sends it as its data: each name of the body, whose
-// type the model knows only where the record has a field of that name, and a file.
-function sentByRead(ent) {
+// What a slot's read sends in its body: the raw body's content, else each name the model has
+// for it, whose type is known only where the record has a field of that name, or for a file.
+function slotSends(ent, slot) {
     const fields = ent?.fields ? (0, jostraca_1.each)(ent.fields) : [];
-    return entitySlots(ent).filter(sendsData).flatMap((slot) => slotPoints(ent, slot, 'read')
-        .flatMap((pt) => [
-        ...rawItems(onlyPoint(ent, String(slot.read), pt), String(slot.read)),
-        ...[...declaredFields(pt, fields) ?? []]
-            .map(([name, field]) => ({ name, type: isFilePart(pt, name) ? BINARY : field?.t ?? ANY })),
-    ]));
+    const opname = String(slot.read);
+    return !sendsData(slot) ? [] : slotPoints(ent, slot, 'read').flatMap((pt) => [
+        ...rawItems(onlyPoint(ent, opname, pt), opname).map((it) => ({ ...it, in: 'body', ...(BINARY === it.type ? { file: 'one' } : {}) })),
+        ...[...declaredFields(pt, fields) ?? []].map(([name, field]) => {
+            const file = isFilePart(pt, name) ? 'one' :
+                (pt.rb?.fields || []).some((part) => name === part.name && true === part.binary) ? 'list' : undefined;
+            return {
+                name, optional: true, type: 'one' === file ? BINARY : field?.t ?? ANY, ...(null == file ? {} : { file }),
+            };
+        }),
+    ]);
 }
 // What an entity's match holds: each field of its record, then each path
 // parameter of a point of its operations, then what else a handle's endpoint
@@ -974,7 +980,7 @@ function entityMatchItems(ent) {
         ...(g.query || []),
         ...CARRIED.flatMap((kind) => g[kind] || []).filter((p) => !(0, sentArg_1.isCredentialArg)(p)),
     ].forEach((p) => add(p?.n, p?.t)));
-    sentByRead(ent).forEach((it) => add(it.name, it.type));
+    entitySlots(ent).flatMap((slot) => slotSends(ent, slot)).forEach((it) => add(it.name, it.type));
     return out;
 }
 // Whether a read sends a body whose names the definition leaves to the caller.

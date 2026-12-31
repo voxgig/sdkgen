@@ -265,6 +265,7 @@ val ${eVar} = client.${accessor}(null)
         target,
         entity: ent,
         words: bodyWords,
+        handle: fileLang(model, ent, target).handle,
         call: (op: string, args: any[]) => {
           const arg = `mutableMapOf<String, Any?>(
 ${args.map((it) => `    ${kotlinString(it.name)} to ${kotlinLit(it.type, it.text)}`).join(',\n')}

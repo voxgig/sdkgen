@@ -266,6 +266,7 @@ my $${eVar} = $client->${ent.Name};
         target,
         entity: ent,
         words: bodyWords,
+        handle: fileLang(model, ent, target).handle,
         call: (op: string, args: any[]) =>
           `my $${'list' === op ? 'results' : 'result'} = $client->${ent.Name}->${op}({
 ${args.map((it) => `    ${perlStringLiteral(it.name)} => ${perlLit(it.type, it.text)},\n`).join('')}});`,

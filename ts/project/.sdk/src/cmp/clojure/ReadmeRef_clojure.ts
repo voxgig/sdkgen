@@ -266,6 +266,7 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
         target,
         entity: ent,
         words: bodyWords,
+        handle: fileLang(model, ent, target).handle,
         call: (op: string, args: any[]) => {
           const list = 'list' === op
           return `(def ${list ? 'results' : 'result'}

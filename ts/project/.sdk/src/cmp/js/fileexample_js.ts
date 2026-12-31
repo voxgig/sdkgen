@@ -2,7 +2,7 @@
 import {
   fileExampleText, entitySlots, slotMedia, fileCallItems, slotMatchItems, sessionMatchItems,
   fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession, fact,
-  optionPath,
+  optionPath, sendsData,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -21,11 +21,15 @@ const LOCALS = ['client', 'content', 'err', 'handle', 'head', 'info', 'token']
 type Item = { name: string, code: string }
 
 
+const FILE = 'client.binary.bytes(new Uint8Array([1, 2, 3, 4]), { name: \'example.bin\' })'
+
+
 // What a file example passes, each with the literal the example writes for it.
 function exampleItems(ent: any, items: any[]): Item[] {
   return items.map((it: any) => ({
     name: it.name,
-    code: exampleLiteral(it.type, fileExampleText(ent, it)),
+    code: null == it.file ? exampleLiteral(it.type, fileExampleText(ent, it)) :
+      'list' === it.file ? '[' + FILE + ']' : FILE,
   }))
 }
 
@@ -57,7 +61,8 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     'const ' + eVar + ' = client.' + ent.Name + '()\n' +
     eVar + '.match(' + objectLiteral(exampleItems(ent, slotMatchItems(ent, slot, way))) + ')\n\n'
 
-  const reader = slots.find((s: any) => null != s.read)
+  const reader = slots.find((s: any) => null != s.read && !sendsData(s))
+  const maker = slots.find(sendsData)
   const writer = slots.find((s: any) => null != s.write)
 
   const read = null == reader ? undefined : opened + matched(reader, 'read') +
@@ -66,6 +71,9 @@ function fileLang(model: any, ent: any, target: any): FileLang {
       'const head = await handle.bytes({ range: { start: 0, length: 4 } })\n' +
       'const info = handle.info()' :
       'const content = await ' + handle(reader.name) + '.bytes()')
+
+  const made = null == maker ? undefined : opened + matched(maker, 'read') +
+    'const content = await ' + handle(maker.name) + '.bytes()'
 
   const writeType = null == writer ? undefined : slotMedia(ent, writer).write
   const write = null == writer ? undefined : opened + matched(writer, 'write') +
@@ -93,6 +101,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
       ', and a `progress` callback called with `{ slot, direction, count, total, attempt, ' +
       'restarted }` at most every 100 ms and once at the end.' : '.'),
     read,
+    made,
     write,
     resumeOption: { keep: '`keepPartial: true`', resume: '`resume`', error: '`err.resume`' },
     resume,
@@ -103,10 +112,10 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         name: '`bytes()`',
         sig: 'bytes(opts?: object, ctrl?: object)',
         returns: 'Promise<Uint8Array>',
-        desc: feature ?
+        desc: feature && (null != reader || null == maker) ?
           'The content, whole or one `range` (`{ start, length }` or `{ last }`)' + within +
           '. Options: `range`, `acceptWhole`, `ifMatch`.' :
-          'The whole content' + within + '.',
+          'The whole content' + within + '.' + (feature ? ' Option: `ifMatch`.' : ''),
       },
       put: {
         name: '`put()`',

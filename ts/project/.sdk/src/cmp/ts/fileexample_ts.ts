@@ -2,7 +2,7 @@
 import {
   fileExampleText, entitySlots, slotMedia, fileCallItems, slotMatchItems, sessionMatchItems,
   fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession, fact,
-  optionPath,
+  optionPath, sendsData,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -21,9 +21,16 @@ const LOCALS = ['client', 'content', 'err', 'handle', 'head', 'info', 'token']
 type Item = { name: string, code: string, value: any }
 
 
-// What a file example passes, each with the literal the example writes for it.
+const FILE = 'client.binary.bytes(new Uint8Array([1, 2, 3, 4]), { name: \'example.bin\' })'
+
+
+// What a file example passes, each with the literal the example writes for it. A record
+// holds the value of each but a file.
 function exampleItems(ent: any, items: any[]): Item[] {
   return items.map((it: any) => {
+    if (null != it.file) {
+      return { name: it.name, code: 'list' === it.file ? '[' + FILE + ']' : FILE, value: undefined }
+    }
     const code = exampleLiteral(it.type, fileExampleText(ent, it))
     const value = /^'.*'$/.test(code) ? code.slice(1, -1) : JSON.parse(code)
     return { name: it.name, code, value }
@@ -58,7 +65,8 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     'const ' + eVar + ' = client.' + ent.Name + '()\n' +
     eVar + '.match(' + objectLiteral(exampleItems(ent, slotMatchItems(ent, slot, way))) + ')\n\n'
 
-  const reader = slots.find((s: any) => null != s.read)
+  const reader = slots.find((s: any) => null != s.read && !sendsData(s))
+  const maker = slots.find(sendsData)
   const writer = slots.find((s: any) => null != s.write)
 
   const read = null == reader ? undefined : opened + matched(reader, 'read') +
@@ -67,6 +75,9 @@ function fileLang(model: any, ent: any, target: any): FileLang {
       'const head = await handle.bytes({ range: { start: 0, length: 4 } })\n' +
       'const info = handle.info()' :
       'const content = await ' + handle(reader.name) + '.bytes()')
+
+  const made = null == maker ? undefined : opened + matched(maker, 'read') +
+    'const content = await ' + handle(maker.name) + '.bytes()'
 
   const writeType = null == writer ? undefined : slotMedia(ent, writer).write
   const write = null == writer ? undefined : opened + matched(writer, 'write') +
@@ -94,6 +105,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
       ', and a `progress` callback called with `{ slot, direction, count, total, attempt, ' +
       'restarted }` at most every 100 ms and once at the end.' : '.'),
     read,
+    made,
     write,
     resumeOption: { keep: '`keepPartial: true`', resume: '`resume`', error: '`err.resume`' },
     resume,
@@ -104,10 +116,10 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         name: '`bytes()`',
         sig: 'bytes(opts?: object, ctrl?: object)',
         returns: 'Promise<Uint8Array>',
-        desc: feature ?
+        desc: feature && (null != reader || null == maker) ?
           'The content, whole or one `range` (`{ start, length }` or `{ last }`)' + within +
           '. Options: `range`, `acceptWhole`, `ifMatch`.' :
-          'The whole content' + within + '.',
+          'The whole content' + within + '.' + (feature ? ' Option: `ifMatch`.' : ''),
       },
       put: {
         name: '`put()`',
@@ -229,11 +241,11 @@ function attempts(model: any): number {
 }
 
 
-// What the examples read, for the test that runs them: each entity with a
-// slot gets a record under every value they pass, whichever of them is its
-// id, and each slot holds content of the media type it answers. Where
-// a download resumes, the mock cuts the first save's every attempt short, so
-// its example has a token to resume from.
+// What the examples read, for the test that runs them: each entity with a slot gets a record
+// under every value they pass, whichever of them is its id, and each slot holds content of the
+// media type it answers. Where a download resumes, the mock cuts the first save's every attempt
+// short, so its example has a token to resume from. A file that no load answers does not
+// resume, and is shorter than the cut.
 function fileSeed(model: any, entities: any[], target: any): {
   entity: Record<string, any>, binary: Record<string, any>, net?: Record<string, any>
 } {
@@ -251,14 +263,12 @@ function fileSeed(model: any, entities: any[], target: any): {
     const record: Record<string, any> = {}
     const held: Record<string, any> = {}
     for (const s of slots) {
-      if (null != s.write) {
-        exampleItems(ent, slotMatchItems(ent, s, 'write')).forEach((it) => { record[it.name] = it.value })
-      }
-      if (null != s.read) {
-        exampleItems(ent, slotMatchItems(ent, s, 'read')).forEach((it) => { record[it.name] = it.value })
-      }
+      const given = (['write', 'read'] as const)
+        .flatMap((way) => null == s[way] ? [] : slotMatchItems(ent, s, way))
+        .filter((it: any) => null == it.file)
+      exampleItems(ent, given).forEach((it) => { record[it.name] = it.value })
       held['' === s.name ? '$body' : s.name] = {
-        data: content,
+        data: sendsData(s) ? content.slice(0, 7) : content,
         type: slotMedia(ent, s).read || 'application/octet-stream',
       }
     }

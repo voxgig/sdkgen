@@ -245,6 +245,7 @@ auto ${acc} = client->${acc}();
         target,
         entity: ent,
         words: bodyWords,
+        handle: fileLang(model, ent, target).handle,
         call: (op: string, args: any[]) => {
           const arg = `vmap({
 ${args.map((it) => `    {"${cppEscape(it.name)}", ${cppLit(it.type, it.text)}},\n`).join('')}})`

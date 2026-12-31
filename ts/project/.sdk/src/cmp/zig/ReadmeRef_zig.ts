@@ -257,6 +257,7 @@ const ${eVar} = client.${method}(h.vnull());
         target,
         entity: ent,
         words: bodyWords,
+        handle: fileLang(model, ent, target).handle,
         call: (op: string, args: any[]) => {
           const print = 'std.debug.print("{s}\\n", .{h.stringify(result.asEntity().data(null))})'
           return `switch (client.${method}(h.vnull()).${op}(h.jo(&.{

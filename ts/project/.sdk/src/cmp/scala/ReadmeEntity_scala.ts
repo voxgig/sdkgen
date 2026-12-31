@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, canonToType, canonKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact, entitySlots, ReadmeEntityActions, ReadmeEntityFiles } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonToType, canonKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact, fileEntities, ReadmeEntityActions, ReadmeEntityFiles } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -45,7 +45,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
 
 `)
 
-  const filer = publishedEntities.find((e: any) => 0 < entitySlots(e).length)
+  const filers = fileEntities(publishedEntities)
 
   publishedEntities.map((entity: any) => {
     const opnames = entityOps(entity)
@@ -162,7 +162,7 @@ val ${eVar} = client.${accessor}(null).create(${createMap.open}
 `)
     }
 
-    if (entity === filer) {
+    if (filers.includes(entity)) {
       ReadmeEntityFiles({ target, entity, lang: fileLang(model, entity, target) })
     }
   })

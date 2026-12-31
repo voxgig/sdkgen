@@ -251,6 +251,7 @@ let ${fn} = Sdk_client.${fn} client Noval
         target,
         entity: ent,
         words: bodyWords,
+        handle: fileLang(model, ent, target).handle,
         call: (op: string, args: any[]) => {
           const call = `(Sdk_client.${fn} client Noval).e_${op} (jo [
 ${args.map((it) => `    ("${ocamlString(it.name)}", ${ocamlLit(it.type, it.text)});\n`).join('')}]) Noval`

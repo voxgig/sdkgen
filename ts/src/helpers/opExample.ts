@@ -2,7 +2,7 @@ import { each } from 'jostraca'
 import { canonScalarKey } from './canonType'
 import {
   activeArgs, bodyFieldNames, entityDataIdField, entityIdField, entitySession, exampleReach, exampleRequired, opParams,
-  opRequestShape, ownPoint, selectablePoints, slotPoints, withMore,
+  opRequestShape, ownPoint, selectablePoints, slotPoints, slotSends, withMore,
 } from './opShape'
 import type { BinarySlot, OpShapeItem } from './opShape'
 import { isCredentialArg } from './sentArg'
@@ -101,12 +101,20 @@ function fileCallItems(ent: any, op: string, idF: string | null = entityIdField(
 
 
 // What a slot's example gives its entity's match, which holds every argument that the slot's
-// own endpoint requires, wherever it is sent.
+// own endpoint requires, wherever it is sent. A read that sends a body gives some of it.
 function slotMatchItems(ent: any, slot: BinarySlot, way: 'read' | 'write'): OpShapeItem[] {
   const op = String(slot[way])
-  return fileCallItems({
+  const items = fileCallItems({
     ...ent, op: { ...ent.op, [op]: { ...ent.op[op], points: slotPoints(ent, slot, way) } },
   }, op, entityIdField(ent))
+  const sent = 'read' === way ? slotSends(ent, slot) : []
+  const files = sent.filter((it) => null != it.file)
+  const some = sent.some((it) => items.some((have) => it.name === have.name)) ? [] :
+    [...files, ...sent].slice(0, 1)
+  return withMore(items, some.map((it) => ({ ...it, optional: false }))).map((it) => {
+    const file = files.find((sends) => it.name === sends.name)
+    return null == file ? it : { ...it, type: file.type, file: file.file }
+  })
 }
 
 
@@ -129,7 +137,7 @@ function isIfMatch(it: OpShapeItem): boolean {
 
 // The text a file example gives an argument: the entity's id, `*` for If-Match, or its own name.
 function fileExampleText(ent: any, it: OpShapeItem): string {
-  return it.name === entityIdField(ent) ? ent.name + '_id' : isIfMatch(it) ? '*' : it.name
+  return it.name === entityIdField(ent) ? ent.name + '_id' : isIfMatch(it) ? '*' : it.name.replace(/^\$/, '')
 }
 
 

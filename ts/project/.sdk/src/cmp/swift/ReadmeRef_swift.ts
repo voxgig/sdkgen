@@ -249,6 +249,7 @@ let ${eVar} = client.${accessor}()
         target,
         entity: ent,
         words: bodyWords,
+        handle: fileLang(model, ent, target).handle,
         call: (op: string, args: any[]) => {
           const arg = `VMap([
 ${args.map((it) => `    (${swiftString(it.name)}, ${swiftLit(it.type, it.text)})`).join(',\n')}

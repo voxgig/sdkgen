@@ -294,6 +294,7 @@ const ${eVar} = client.${ent.Name}()
         target,
         entity: ent,
         words: bodyWords,
+        handle: fileLang(model, ent, target).handle,
         call: (op: string, args: any[]) =>
           `const ${'list' === op ? 'results' : 'result'} = await client.${ent.Name}().${op}({
 ${args.map((it) => `  ${jsKey(it.name)}: ${exampleLiteral(it.type, it.text)},\n`).join('')}})`,

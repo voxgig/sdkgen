@@ -103,12 +103,20 @@ function fileCallItems(ent, op, idF = (0, opShape_1.entityIdField)(ent)) {
         .sort((a, b) => Number(idF === b.name) - Number(idF === a.name));
 }
 // What a slot's example gives its entity's match, which holds every argument that the slot's
-// own endpoint requires, wherever it is sent.
+// own endpoint requires, wherever it is sent. A read that sends a body gives some of it.
 function slotMatchItems(ent, slot, way) {
     const op = String(slot[way]);
-    return fileCallItems({
+    const items = fileCallItems({
         ...ent, op: { ...ent.op, [op]: { ...ent.op[op], points: (0, opShape_1.slotPoints)(ent, slot, way) } },
     }, op, (0, opShape_1.entityIdField)(ent));
+    const sent = 'read' === way ? (0, opShape_1.slotSends)(ent, slot) : [];
+    const files = sent.filter((it) => null != it.file);
+    const some = sent.some((it) => items.some((have) => it.name === have.name)) ? [] :
+        [...files, ...sent].slice(0, 1);
+    return (0, opShape_1.withMore)(items, some.map((it) => ({ ...it, optional: false }))).map((it) => {
+        const file = files.find((sends) => it.name === sends.name);
+        return null == file ? it : { ...it, type: file.type, file: file.file };
+    });
 }
 // What an upload session's example gives its entity's match: each argument its send requires,
 // but for the path, which the record its create answered fills.
@@ -125,7 +133,7 @@ function isIfMatch(it) {
 }
 // The text a file example gives an argument: the entity's id, `*` for If-Match, or its own name.
 function fileExampleText(ent, it) {
-    return it.name === (0, opShape_1.entityIdField)(ent) ? ent.name + '_id' : isIfMatch(it) ? '*' : it.name;
+    return it.name === (0, opShape_1.entityIdField)(ent) ? ent.name + '_id' : isIfMatch(it) ? '*' : it.name.replace(/^\$/, '');
 }
 function matchArg(language, ent, op, idF, idLit) {
     const items = requiredItems(ent, op);

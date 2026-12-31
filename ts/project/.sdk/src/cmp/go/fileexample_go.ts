@@ -1,7 +1,7 @@
 import {
   fileExampleText, entitySlots, slotMedia, fileCallItems, slotMatchItems, sessionMatchItems, litString,
   entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName, camelify,
-  fact, optionPath,
+  fact, optionPath, sendsData,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -275,11 +275,11 @@ function attempts(model: any): number {
 }
 
 
-// What the examples read, for the test that runs them: each entity with a
-// slot gets a record under every value they pass, whichever of them is its
-// id, and each slot holds content of the media type it answers. Where
-// a download resumes, the mock cuts the first save's every attempt short, so
-// its example has a token to resume from.
+// What the examples read, for the test that runs them: each entity with a slot gets a record
+// under every value they pass, whichever of them is its id, and each slot holds content of the
+// media type it answers. Where a download resumes, the mock cuts the first save's every attempt
+// short, so its example has a token to resume from. A file that no load answers does not
+// resume, and is shorter than the cut.
 function fileSeed(model: any, entities: any[], target: any): {
   entity: Record<string, any>, binary: Record<string, any>, net?: Record<string, any>
 } {
@@ -297,14 +297,12 @@ function fileSeed(model: any, entities: any[], target: any): {
     const record: Record<string, any> = {}
     const held: Record<string, any> = {}
     for (const s of slots) {
-      if (null != s.write) {
-        exampleItems(ent, slotMatchItems(ent, s, 'write')).forEach((it) => { record[it.name] = it.value })
-      }
-      if (null != s.read) {
-        exampleItems(ent, slotMatchItems(ent, s, 'read')).forEach((it) => { record[it.name] = it.value })
-      }
+      const given = (['write', 'read'] as const)
+        .flatMap((way) => null == s[way] ? [] : slotMatchItems(ent, s, way))
+        .filter((it: any) => null == it.file)
+      exampleItems(ent, given).forEach((it) => { record[it.name] = it.value })
       held['' === s.name ? '$body' : s.name] = {
-        data: content,
+        data: sendsData(s) ? content.slice(0, 7) : content,
         type: slotMedia(ent, s).read || 'application/octet-stream',
       }
     }

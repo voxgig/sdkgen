@@ -249,6 +249,7 @@ let ${eVar} = client.${method}(Value::Noval);
         target,
         entity: ent,
         words: bodyWords,
+        handle: fileLang(model, ent, target).handle,
         call: (op: string, args: any[]) => {
           const arg = `jo(vec![
 ${args.map((it) => `    (${JSON.stringify(it.name)}, ${rustLit(it.type, it.text)}),\n`).join('')}])`

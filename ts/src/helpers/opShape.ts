@@ -68,6 +68,7 @@ type OpShapeItem = {
   in?: 'body' | 'header' | 'cookie'
   wire?: string         // a header's or cookie's own name
   credential?: true     // the client's own, which no example asks a caller for
+  file?: 'one' | 'list' // takes the content of a file, or of several
 }
 
 
@@ -1123,16 +1124,22 @@ function handlePoints(ent: any): any[] {
 }
 
 
-// What the match holds for a read that sends it as its data: each name of the body, whose
-// type the model knows only where the record has a field of that name, and a file.
-function sentByRead(ent: any): { name: string, type: any }[] {
+// What a slot's read sends in its body: the raw body's content, else each name the model has
+// for it, whose type is known only where the record has a field of that name, or for a file.
+function slotSends(ent: any, slot: BinarySlot): OpShapeItem[] {
   const fields = ent?.fields ? each(ent.fields) : []
-  return entitySlots(ent).filter(sendsData).flatMap((slot) => slotPoints(ent, slot, 'read')
-    .flatMap((pt: any) => [
-      ...rawItems(onlyPoint(ent, String(slot.read), pt), String(slot.read)),
-      ...[...declaredFields(pt, fields) ?? []]
-        .map(([name, field]) => ({ name, type: isFilePart(pt, name) ? BINARY : field?.t ?? ANY })),
-    ]))
+  const opname = String(slot.read)
+  return !sendsData(slot) ? [] : slotPoints(ent, slot, 'read').flatMap((pt: any) => [
+    ...rawItems(onlyPoint(ent, opname, pt), opname).map((it): OpShapeItem =>
+      ({ ...it, in: 'body', ...(BINARY === it.type ? { file: 'one' } : {}) })),
+    ...[...declaredFields(pt, fields) ?? []].map(([name, field]): OpShapeItem => {
+      const file = isFilePart(pt, name) ? 'one' :
+        (pt.rb?.fields || []).some((part: any) => name === part.name && true === part.binary) ? 'list' : undefined
+      return {
+        name, optional: true, type: 'one' === file ? BINARY : field?.t ?? ANY, ...(null == file ? {} : { file }),
+      }
+    }),
+  ])
 }
 
 
@@ -1170,7 +1177,7 @@ function entityMatchItems(ent: any): { name: string, types: any[] }[] {
     ...CARRIED.flatMap((kind) => g[kind] || []).filter((p: any) => !isCredentialArg(p)),
   ].forEach((p: any) => add(p?.n, p?.t)))
 
-  sentByRead(ent).forEach((it) => add(it.name, it.type))
+  entitySlots(ent).flatMap((slot) => slotSends(ent, slot)).forEach((it) => add(it.name, it.type))
 
   return out
 }
@@ -1633,6 +1640,7 @@ export {
   entityActions,
   entitySlots,
   sendsData,
+  slotSends,
   slotPoints,
   handlePoints,
   slotMedia,

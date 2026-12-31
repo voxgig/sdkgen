@@ -14,6 +14,7 @@ type FileLang = {
     methods: Record<FileMethod, FileMethodDoc> & Partial<Record<ResumeMethod, FileMethodDoc>>;
     control?: string;
     read?: string;
+    made?: string;
     write?: string;
     resumeOption?: {
         keep: string;
@@ -30,9 +31,10 @@ declare function fileMethods(model: any, target: any): {
     plugins: string[];
     methods: (FileMethod | ResumeMethod)[];
 };
+declare function fileEntities(entities: any[]): any[];
 declare const ReadmeRefFiles: import("jostraca").Component<any, never, never>;
 declare const ReadmeRefSession: import("jostraca").Component<any, never, never>;
 declare const ReadmeEntityFiles: import("jostraca").Component<any, never, never>;
 declare const ReadmeFeatureFiles: import("jostraca").Component<any, never, never>;
 export type { FileLang, FileMethod, FileMethodDoc, ResumeMethod, SessionMethod, };
-export { ReadmeRefFiles, ReadmeRefSession, ReadmeEntityFiles, ReadmeFeatureFiles, fileMethods, };
+export { ReadmeRefFiles, ReadmeRefSession, ReadmeEntityFiles, ReadmeFeatureFiles, fileEntities, fileMethods, };

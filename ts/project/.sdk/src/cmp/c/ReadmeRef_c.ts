@@ -241,6 +241,7 @@ Entity* ${evar} = ${acc}(client, NULL);
         target,
         entity: ent,
         words: bodyWords,
+        handle: fileLang(model, ent, target).handle,
         call: (op: string, args: any[]) => {
           const list = 'list' === op
           return `Entity* ${evar} = ${acc}(client, NULL);

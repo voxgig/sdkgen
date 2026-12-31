@@ -259,6 +259,7 @@ ${eVar} = client.${pyAccessor(ent.Name)}()
         target,
         entity: ent,
         words: bodyWords,
+        handle: fileLang(model, ent, target).handle,
         call: (op: string, args: any[]) => {
           const arg = `{
 ${args.map((it) => `    ${litString(LANG, it.name)}: ${pyLit(it.type, it.text)},\n`).join('')}}`
