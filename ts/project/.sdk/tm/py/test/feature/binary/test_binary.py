@@ -3352,6 +3352,7 @@ def test_binary_transport(transport, name):
 # session driver in its dialect, against a listener that serves both dialects
 # by path and misbehaves when a case asks it to.
 SESSION_SIZE = 5000
+SESSION_SIGNED = "q8Zt4LmW2xYb"
 SESSION = {"ran": 0, "failed": 0}
 
 
@@ -3459,7 +3460,8 @@ class _SessionHandler(http.server.BaseHTTPRequestHandler):
             spec = json.loads(body.decode("utf-8") or "{}")
             with SNET.lock:
                 sid = "s" + str(len(KEPT))
-                location = (SNET.other if "elsewhere" == fault else "") + url + "/" + sid
+                location = SNET.other + url + "/" + sid + "?signature=" + SESSION_SIGNED \
+                    if "elsewhere" == fault else url + "/" + sid
                 KEPT[sid] = {"id": sid, "size": int(spec.get("size")), "bytes": b"",
                              "dialect": dialect, "location": location}
             return self._json(201, dict(own, location=location), {"id": sid, "size": int(spec.get("size")),
@@ -3805,10 +3807,20 @@ def _session_cases():
         SNET.set_fault(None)
         told = KEPT[ent.data_get()["id"]]["location"]
         assert told not in _cleaned(sdk, {"told": told})
+
+        def masked(own):
+            forms = [told, told[len("http://"):], "signature=" + SESSION_SIGNED, SESSION_SIGNED]
+            assert ["[redacted]"] * 4 == json.loads(_cleaned(own, forms))
+
+        masked(sdk)
         _refused(lambda: ent.send(_session_content(7)), "binary_redirect_refused")
         url = ent.token()["url"]
         assert url.startswith(SNET.other), url
         assert url not in _cleaned(sdk, {"url": url})
+        assert told == url
+        later = _client(SNET.base, {"hosts": ["localhost"]})
+        getattr(later, ref["accessor"])().resume(ent.token())
+        masked(later)
 
     @add("write: false refuses before any request")
     def _(ref):

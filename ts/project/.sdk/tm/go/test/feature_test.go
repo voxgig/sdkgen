@@ -1143,6 +1143,32 @@ func TestFeatureCache(t *testing.T) {
 		}
 	})
 
+	t.Run("the-answer-of-a-point-that-hands-out-a-link-to-a-file-is-asked-for-each-time", func(t *testing.T) {
+		rec := &fhRecorder{reply: func(n int, _ map[string]any) (any, error) {
+			return fhTexted(fmt.Sprintf(`{"url":"https://files.example.test/e1?sig=%d"}`, n)), nil
+		}}
+		f := feat.NewCacheFeature()
+		h := fhMake(rec.fetch, fhF(f, nil))
+		load := func(point map[string]any) any {
+			got := h.op(fhOpSpec{op: "load", path: "/episode/e1/audio-link", point: point}).data
+			data, _ := got.(map[string]any)
+			return data["url"]
+		}
+		linked := map[string]any{"links": []any{map[string]any{"url": "url", "slot": "audio", "dir": "read"}}}
+		if first, again := load(linked), load(linked); "https://files.example.test/e1?sig=1" != first ||
+			"https://files.example.test/e1?sig=2" != again {
+			t.Errorf("a stored link was handed out: %v, then %v", first, again)
+		}
+		if 0 != len(fhCacheEntries(f)) || 2 != f.Bypass {
+			t.Errorf("%d entries, %d bypasses", len(fhCacheEntries(f)), f.Bypass)
+		}
+
+		// Another point's answer is stored as before.
+		if first, again := load(map[string]any{}), load(map[string]any{}); first != again || 3 != len(rec.calls) {
+			t.Errorf("not stored: %v, then %v in %d calls", first, again, len(rec.calls))
+		}
+	})
+
 	t.Run("an-answer-the-replay-stands-in-for-its-body-unread-is-let-go-once", func(t *testing.T) {
 		shapes := map[string]func(*fhLetGo) map[string]any{
 			"no reader": func(body *fhLetGo) map[string]any {

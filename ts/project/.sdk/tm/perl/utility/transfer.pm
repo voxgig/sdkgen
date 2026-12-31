@@ -26,6 +26,11 @@ our $TRANSFER_IDLE = 30000;
 my @LOOPBACK = ('127.0.0.1', '[::1]', 'localhost');
 my @IDEMPOTENT = qw(GET HEAD OPTIONS PUT DELETE TRACE);
 
+# The shortest text in a URL's query that is taken for a secret by its length.
+my $SECRET_LENGTH = 16;
+
+my $MEDIA_TYPE = qr{\A(?:application|audio|font|image|message|model|multipart|text|video)/};
+
 # The fetch definitions already under a transfer's limits, by identity.
 Hash::Util::FieldHash::fieldhash(my %TIMED);
 
@@ -254,27 +259,45 @@ sub _unescape {
   return $s;
 }
 
-# A capability URL on another origin is a secret from the moment it is
-# seen: the whole of it, and what its query carries.
+# What a capability URL holds that is a secret: the whole of it, its query, and
+# each value there that may be one.
+# (ProjectNameContext $ctx, Str $url) -> List of Str
+sub capability_forms {
+  my ($ctx, $url) = @_;
+  my $u = parse_url($url);
+  return "$url" unless $u;
+  my $query = $u->{query} // '';
+  my ($rawhost) = "$url" =~ m{\A[^:]*://([^/?#]*)};
+  my @forms = ("$url", ($rawhost // $u->{host}) . $u->{path} . ('' eq $query ? '' : "?$query"));
+  return @forms if '' eq $query;
+  push @forms, $query;
+  for my $pair (split /&/, $query) {
+    my ($name, $value) = map { _unescape($_) } split /=/, $pair, 2;
+    push @forms, $value if '' ne ($value // '') && secret_value($ctx, $name, $value);
+  }
+  return @forms;
+}
+
+# A capability URL on another origin is a secret of this call from the moment it
+# is seen.
 # (ProjectNameContext $ctx, Str $url) -> undef
 sub register_capability {
   my ($ctx, $url) = @_;
-  my $add = ref $ctx && $ctx->{utility} ? $ctx->{utility}{clean_add} : undef;
+  my $add = ref $ctx && $ctx->{utility} ? $ctx->{utility}{clean_add_call} : undef;
   return unless ref $add eq 'CODE';
-  my $u = parse_url($url);
-  return unless $u;
-  $add->($ctx, "$url");
-  my $query = defined $u->{query} && length $u->{query} ? '?' . $u->{query} : '';
-  my ($rawhost) = "$url" =~ m{\A[^:]*://([^/?#]*)};
-  $add->($ctx, ($rawhost // $u->{host}) . $u->{path} . $query);
-  if ('' ne $query) {
-    $add->($ctx, $u->{query});
-    for my $pair (split /&/, $u->{query}) {
-      my (undef, $value) = split /=/, $pair, 2;
-      $add->($ctx, _unescape($value)) if defined $value && length $value;
-    }
-  }
+  $add->($ctx, $_) for capability_forms($ctx, $url);
   return;
+}
+
+# By its name, or as text too long for a word. A signed URL states plain values
+# too, such as `host` and `3600`, which a mask would hide wherever they occur.
+# (ProjectNameContext $ctx, Str $name, Str $value) -> Bool
+sub secret_value {
+  my ($ctx, $name, $value) = @_;
+  my $secret = $ctx->{utility}{clean_secret};
+  return 1 if ref $secret eq 'CODE' && $secret->($ctx, $name, '');
+  utf8::decode($value);
+  return $SECRET_LENGTH <= length $value && $value !~ /\s/ && $value !~ $MEDIA_TYPE ? 1 : 0;
 }
 
 # A Location an answer gives on another origin than the request's names a

@@ -530,7 +530,7 @@ async function fetcher(ctx, fullurl, fetchdef) {
 
 // The one way to send a request to another origin: bare, with the headers
 // given and nothing of the client's. A credential among them is the link's
-// own, sent as stated and masked from then on.
+// own, sent as stated and masked for its call.
 /**
  * @param {Context} ctx
  * @param {string} url

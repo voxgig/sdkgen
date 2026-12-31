@@ -838,6 +838,25 @@ class FeatureTest < Minitest::Test
     assert_equal 2, h.track(:@_cache)["bypass"]
   end
 
+  def test_cache_asks_each_time_for_the_answer_of_a_point_that_hands_out_a_link_to_a_file
+    skip_unless_feature("cache")
+    server, calls = H.recording_server do |n, _fd|
+      [H.make_texted(%({"url":"https://files.example.test/e1?sig=#{n}"})), nil]
+    end
+    h = harness([fspec("cache", "ttl" => 10000)], server: server)
+    load = ->(point) { h.op(path: "/episode/e1/audio-link", point: point)["data"]["url"] }
+
+    linked = { "links" => [{ "url" => "url", "slot" => "audio", "dir" => "read" }] }
+    assert_equal "https://files.example.test/e1?sig=1", load.call(linked)
+    assert_equal "https://files.example.test/e1?sig=2", load.call(linked)
+    assert_equal({ "hit" => 0, "miss" => 0, "bypass" => 2 }, h.track(:@_cache))
+    assert_empty h.feature("cache").instance_variable_get(:@store)
+
+    # Another point's answer is stored as before.
+    assert_equal load.call({}), load.call({})
+    assert_equal 3, calls.length
+  end
+
   def test_cache_each_answer_has_a_body_of_its_own
     skip_unless_feature("cache")
     text = '{"id":"w1","list":[1,{"deep":true}],"whole":3,"part":1.5,"none":null,"empty":[],"bare":{}}'

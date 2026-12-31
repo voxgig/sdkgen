@@ -12,6 +12,9 @@ module ProjectNameUtilities
   TRANSFER_IDLE = 30000
   TRANSFER_LOOPBACK = ["127.0.0.1", "[::1]", "::1", "localhost"].freeze
   TRANSFER_IDEMPOTENT = ["GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"].freeze
+  # The shortest text in a URL's query that is taken for a secret by its length.
+  TRANSFER_SECRET_LENGTH = 16
+  TRANSFER_MEDIA_TYPE = %r{\A(?:application|audio|font|image|message|model|multipart|text|video)/}.freeze
 
   # The transfer record a request carries: the fetch definition's mark, else
   # the call's own.
@@ -229,22 +232,41 @@ module ProjectNameUtilities
     { "slot" => transfer["slot"].to_s, "direction" => transfer["direction"].to_s, "bytes" => bytes }
   end
 
-  # A capability URL on another origin is a secret from the moment it is
-  # seen: the whole of it, and what its query carries.
+  # What a capability URL holds that is a secret: the whole of it, its query,
+  # and each value there that may be one.
+  # @param ctx [ProjectNameContext]
+  # @param uri [URI::Generic]
+  # @return [Array<String>]
+  def self.capability_forms(ctx, uri)
+    at = "#{uri.port == uri.default_port ? uri.host : "#{uri.host}:#{uri.port}"}#{uri.path}"
+    return [uri.to_s, at] if uri.query.nil? || uri.query.empty?
+    [uri.to_s, "#{at}?#{uri.query}", uri.query] + URI.decode_www_form(uri.query)
+      .select { |name, value| secret_value?(ctx, name, value) }.map(&:last)
+  end
+
+  # A capability URL on another origin is a secret of this call from the moment
+  # it is seen.
   # @param ctx [ProjectNameContext]
   # @param uri [URI::Generic]
   # @return [void]
   def self.register_capability(ctx, uri)
-    add = ctx.respond_to?(:utility) && ctx.utility ? ctx.utility.clean_add : nil
+    add = ctx.respond_to?(:utility) && ctx.utility ? ctx.utility.clean_add_call : nil
     return unless add.respond_to?(:call)
-    add.call(ctx, uri.to_s)
-    hostport = uri.port == uri.default_port ? uri.host : "#{uri.host}:#{uri.port}"
-    add.call(ctx, "#{hostport}#{uri.path}#{uri.query.nil? ? '' : '?' + uri.query}")
-    return if uri.query.nil? || uri.query.empty?
-    add.call(ctx, uri.query)
-    URI.decode_www_form(uri.query).each { |_k, v| add.call(ctx, v) }
-  rescue ArgumentError
-    nil
+    capability_forms(ctx, uri).each { |form| add.call(ctx, form) }
+  end
+
+  # By its name, or as text too long for a word. A signed URL states plain
+  # values too, such as `host` and `3600`, which a mask would hide wherever they
+  # occur.
+  # @param ctx [ProjectNameContext]
+  # @param name [String]
+  # @param value [String]
+  # @return [Boolean]
+  def self.secret_value?(ctx, name, value)
+    secret = ctx.utility.clean_secret
+    (secret.respond_to?(:call) && secret.call(ctx, name, "") == true) ||
+      (TRANSFER_SECRET_LENGTH <= value.length && !value.match?(/[[:space:]]/) &&
+        !value.match?(TRANSFER_MEDIA_TYPE))
   end
 
   # A Location an answer gives on another origin than the request's names a

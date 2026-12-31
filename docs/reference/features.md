@@ -881,11 +881,12 @@ stored: it passes through, so the operation raises the same
 `response_content_type` or `response_json_invalid` error it raises without
 the cache, or gives the text of an event stream.
 
-In `ts` and `js`, an operation whose answer hands out a link to a file, as
+In `ts`, `js`, `go`, `py`, `php`, `rb`, `lua`, and `perl`, an operation whose
+answer hands out a link to a file, as
 [`bn.link`](./model.md#files-what-a-project-declares-and-reads) in the model
 says, goes to the API each time and counts as a `bypass`. Such a link is good
-for a while, and perhaps for one use, so a stored one would answer the call that
-asks for a new one.
+for a while, and perhaps for one use, so a stored one would answer the call
+that asks for a new one.
 
 The store is bounded twice, by its number of entries (`max`) and by the
 text of the bodies it holds (`size.max`). An answer that would pass either

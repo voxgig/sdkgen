@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -1235,7 +1236,58 @@ func TestPrimaryUtility(t *testing.T) {
 			return utility.Clean(ctx, codecSourced(client, args[1])), nil
 		})
 	})
+
+	// The clean settings a case is written for, whatever this project sets.
+	cleaning := map[string]any{
+		"active": true,
+		"hint":   0,
+		"keys": []any{"key", "secret", "token", "refresh", "password", "passwd", "authorization", "cookie",
+			"credential", "signature"},
+		"mask": "[redacted]",
+		"min":  4,
+	}
+
+	// A call that holds what a case says it does: its client's clean settings,
+	// the places of its entity's links, the entity's data, and the answer.
+	holding := func(held map[string]any) *sdk.Context {
+		settings := maps.Clone(cleaning)
+		maps.Copy(settings, core.ToMapAny(held["clean"]))
+		ctx := &sdk.Context{
+			CleanCfg: sdk.TestSDK(nil, translated(map[string]any{"clean": settings})).GetRootCtx().CleanCfg,
+			Reqdata:  core.ToMapAny(held["reqdata"]),
+			Out:      map[string]any{},
+			Config:   map[string]any{"entity": map[string]any{"file": map[string]any{"links": held["links"]}}},
+			Entity:   &testHeldEntity{data: held["data"]},
+		}
+		if result := core.ToMapAny(held["result"]); nil != result {
+			ctx.Result = sdk.NewResult(result)
+			ctx.Result.Text, _ = result["text"].(string)
+		}
+		if response := core.ToMapAny(held["response"]); nil != response {
+			ctx.Response = sdk.NewResponse(response)
+		}
+		return ctx
+	}
+
+	for _, kind := range []string{"text", "link"} {
+		kind := kind
+		t.Run("clean-"+kind, func(t *testing.T) {
+			runcodec(t, "clean", kind, true, func(args ...any) (any, error) {
+				held := core.ToMapAny(args[0])
+				return utility.Clean(holding(held), held["value"]), nil
+			})
+		})
+	}
 }
+
+// Helper: an entity that holds a record, as a call's own does
+type testHeldEntity struct {
+	sdk.Entity
+	data any
+}
+
+func (e *testHeldEntity) GetName() string { return "file" }
+func (e *testHeldEntity) HeldData() any   { return e.data }
 
 // Helper: test hook feature for featureHook test
 type testHookFeature struct {

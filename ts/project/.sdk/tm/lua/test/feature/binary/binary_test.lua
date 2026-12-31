@@ -3845,7 +3845,7 @@ end)
 -- next case's fault.
 local SESSION_LISTENER = [==[
 local socket = require("socket")
-local CTL = arg[1]
+local CTL, SIGNED = arg[1], arg[2]
 local routes = dofile(CTL .. "/routes")
 local function hex(s) return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
 local function dialect_of(url)
@@ -3930,7 +3930,10 @@ while true do
       if method == "POST" then
         local nid = "s" .. count
         count = count + 1
-        local location = (fault == "elsewhere" and ("http://localhost:" .. port) or "") .. url .. "/" .. nid
+        local location = url .. "/" .. nid
+        if fault == "elsewhere" then
+          location = "http://localhost:" .. port .. location .. "?signature=" .. SIGNED
+        end
         kept[nid] = { size = tonumber(body:match('"size"%s*:%s*(%d+)')) or 0, bytes = "", dialect = dialect }
         spew(CTL .. "/" .. nid .. ".bin", "")
         send(201, own({ ["content-type"] = json, location = location }), record(nid, kept[nid]))
@@ -3989,6 +3992,7 @@ end
 
 
 local SESSION_SIZE = 5000
+local SESSION_SIGNED = "q8Zt4LmW2xYb"
 
 local function session_content(seed)
   local out = {}
@@ -4271,13 +4275,25 @@ describe("binary: session", function()
     local ent = opened(c, ref)
     set_fault()
     local other = "http://localhost:" .. port
-    local told = other .. ref.path .. "/" .. tostring(ent:data_get().id)
+    local told = other .. ref.path .. "/" .. tostring(ent:data_get().id) .. "?signature=" .. SESSION_SIGNED
     local clean = c:get_utility().clean
     assert.is_nil(tostring(clean(c:get_root_ctx(), { told = told }).told):find(told, 1, true))
+    local function masked(own)
+      local forms = { told, told:sub(#"http://" + 1), "signature=" .. SESSION_SIGNED, SESSION_SIGNED }
+      for _, form in ipairs(forms) do
+        assert.are.equal("[redacted]", clean(own:get_root_ctx(), form), form)
+      end
+    end
+    masked(c)
     refuses("binary_redirect_refused", function() return ent:send(session_content(7)) end)
-    local url = assert(ent:token()).url
+    local token = assert(ent:token())
+    local url = token.url
     assert.are.equal(other, url:sub(1, #other), url)
     assert.is_nil(tostring(clean(c:get_root_ctx(), { url = url }).url):find(url, 1, true))
+    assert.are.equal(told, url)
+    local later = client(base, { hosts = { "localhost" } })
+    assert(later[ref.accessor](later):resume(token))
+    masked(later)
   end, true)
 
   add("write: false refuses before any request", function(ref)
@@ -4763,7 +4779,7 @@ describe("binary: session", function()
     set_fault()
     spew(ctl .. "/log", "")
     spew(ctl .. "/listener.lua", SESSION_LISTENER)
-    proc = assert(io.popen(interpreter() .. " " .. ctl .. "/listener.lua " .. ctl, "r"))
+    proc = assert(io.popen(interpreter() .. " " .. ctl .. "/listener.lua " .. ctl .. " " .. SESSION_SIGNED, "r"))
     port = proc:read("*l")
     base = "http://127.0.0.1:" .. tostring(port)
   end)

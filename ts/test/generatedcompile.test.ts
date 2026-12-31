@@ -12847,13 +12847,13 @@ const CLEAN_RESPONSE_LINE = /clean: response swept (\d+) surface\(s\), (\d+) lea
 const CLEAN_ANSWER_LINE = /clean: answer swept (\d+) surface\(s\), (\d+) leak\(s\)/
 
 // The targets that mask it.
-const ANSWER_TARGETS = ['js', 'ts']
+const ANSWER_TARGETS = ['go', 'js', 'lua', 'perl', 'php', 'py', 'rb', 'ts']
 
 // An answer that hands out a signed link to a file.
 const CLEAN_LINK_LINE = /clean: link swept (\d+) surface\(s\), (\d+) leak\(s\)/
 
 // The targets that mask it.
-const LINK_TARGETS = ['js', 'ts']
+const LINK_TARGETS = ['go', 'js', 'lua', 'perl', 'php', 'py', 'rb', 'ts']
 
 // The fourth: a capability URL, the Location of a redirect to another origin.
 // A sweep whose transport cannot run where it is follows no redirect and
@@ -12869,7 +12869,7 @@ const CLEAN_CAPABILITY_LEFT_LINE =
   /clean: capability left (\d+) value\(s\) with the client, hid plain words in (\d+) call\(s\)/
 
 // The targets whose client keeps nothing of a capability URL.
-const CAPABILITY_CALL_TARGETS = ['js', 'ts']
+const CAPABILITY_CALL_TARGETS = ['go', 'js', 'lua', 'perl', 'php', 'py', 'rb', 'ts']
 
 // The targets whose transport is a library a machine may lack: only their
 // sweep may say that it had no redirect to follow.
@@ -25562,6 +25562,38 @@ function projectTestFiles(model: any, corpus: string | null): Record<string, str
 }
 
 
+// Links that hold as many URLs as a text is searched for, and one more, which is masked where it stands alone.
+const MANY_URLS_CASES = [[8, 'GET [redacted] failed'], [9, null]].flatMap(([urls, sentence]: any[]) => {
+  const url = 'https://a.test/?next='.repeat(urls) + 'x'
+  const held = { links: ['url'], data: {}, result: { body: [{ url }], text: JSON.stringify([{ url }]) } }
+  return [['GET ' + url + ' failed', sentence], [url, '[redacted]'], [{ note: url }, { note: '[redacted]' }]]
+    .map(([value, out]) => ({ name: urls + ' URLs in a link: ' + JSON.stringify(value).slice(0, 9), in: { ...held, value }, out: out ?? value }))
+})
+
+
+// A field that holds a link, by its name and as a text can write that name.
+const SPELLED_NAME_CASES = [['url', '\\u0075rl'], ['lien/privé', 'lien\\/priv\\u00E9'], ['lien/privé', 'lien/privé']].map(([name, spelled]) => {
+  const link = 'https://files.test/e1?sig=aB3xYz'
+  const text = 'data: {"id":"e1","' + spelled + '" : "' + link + '"}\n\n'
+  return {
+    name: 'a link under a name written ' + spelled,
+    in: { links: [name], result: { text }, value: { text, note: 'GET ' + link + ' failed' } },
+    out: { text: text.replace(link, '[redacted]'), note: 'GET [redacted] failed' },
+  }
+})
+
+
+// The shared set takes these cases once create-sdkgen pins a generator that passes them.
+const LINK_CASES = [...MANY_URLS_CASES, ...SPELLED_NAME_CASES]
+
+
+function withLinkCases(corpus: string, cases: any[]): string {
+  const { primary, ...others } = JSON.parse(corpus)
+  const set = [...primary.clean.link?.set ?? [], ...cases]
+  return JSON.stringify({ ...others, primary: { ...primary, clean: { ...primary.clean, link: { set } } } }, null, 2)
+}
+
+
 // Every project file a generated test reads by a path into `.sdk/test/`.
 function projectReads(files: Record<string, string>): string[] {
   const reads = new Set<string>()
@@ -25810,8 +25842,11 @@ async function wholeSuite(
   const sdkroot = Path.join(project, lane.target)
   try {
     await generateTo(lane.target, sdkroot, model, features, { top: true, api })
-    materialise(projectTestFiles(
-      makeModel([lane.target], undefined, model, features, undefined, api), corpus), project)
+    const files = projectTestFiles(makeModel([lane.target], undefined, model, features, undefined, api), corpus)
+    if (LINK_TARGETS.includes(lane.target)) {
+      files['.sdk/test/test.json'] = withLinkCases(files['.sdk/test/test.json'], LINK_CASES)
+    }
+    materialise(files, project)
     const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
     ok(null == notready, lane.target + ': ' + notready)
 

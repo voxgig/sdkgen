@@ -971,7 +971,11 @@ func sessionCapability(ctx *core.Context, token map[string]any) {
 		return
 	}
 	if text, ok := token["url"].(string); ok && "" != text {
-		ctx.Utility.CleanAdd(ctx, text)
+		if at, err := url.Parse(text); nil == err {
+			for _, form := range utility.CapabilityForms(ctx, at) {
+				ctx.Utility.CleanAdd(ctx, form)
+			}
+		}
 	}
 	match, _ := token["match"].(map[string]any)
 	for _, v := range match {
@@ -998,6 +1002,10 @@ func (f *BinaryFeature) sessionDone(ctx *core.Context) {
 	if location := core.HeaderValue(ctx.Result.Headers, "location"); "" != location {
 		if to, err := from.Parse(location); nil == err {
 			state.location = to.String()
+			// The session keeps this URL, so its mask outlives the call that met it.
+			if originOf(to) != state.origin {
+				sessionCapability(ctx, map[string]any{"url": state.location})
+			}
 		}
 	}
 }

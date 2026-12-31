@@ -3,6 +3,7 @@ package entity
 import (
 	"encoding/json"
 	"fmt"
+	"sync"
 
 	"GOMODULE/core"
 
@@ -18,6 +19,7 @@ type entityBase struct {
 	utility  *core.Utility
 	entopts  map[string]any
 	data     any
+	held     sync.Mutex // for data where another goroutine reads it: a stream's, or a late attempt's
 	match    map[string]any
 	entctx   *core.Context
 	deleted  bool
@@ -102,6 +104,20 @@ func (e *entityBase) MarshalJSON() ([]byte, error) {
 	return json.Marshal(out)
 }
 
+// HeldData is the record as it is held, for the SDK's own use: no hook runs,
+// and nothing is copied.
+func (e *entityBase) HeldData() any {
+	e.held.Lock()
+	defer e.held.Unlock()
+	return e.data
+}
+
+func (e *entityBase) hold(data any) {
+	e.held.Lock()
+	defer e.held.Unlock()
+	e.data = data
+}
+
 func (e *entityBase) MarkDeleted() {
 	e.deleted = true
 }
@@ -146,7 +162,7 @@ func (e *entityBase) Data(args ...any) any {
 				"Data() in \""+at+"\": a record never holds one. Send it with the operation that "+
 				"declares the field, or with entity.Binary(slot).Put()."))
 		}
-		e.data = vs.Clone(args[0])
+		e.hold(vs.Clone(args[0]))
 		e.utility.FeatureHook(e.entctx, "SetData")
 	}
 
@@ -425,10 +441,11 @@ func (e *entityBase) storeMatch(ctx *core.Context) {
 
 func (e *entityBase) storeData(ctx *core.Context) {
 	if ctx.Result != nil && ctx.Result.Resdata != nil {
-		e.data = map[string]any{}
-		if data := core.ToMapAny(ctx.Result.Resdata); data != nil {
-			e.data = data
+		data := core.ToMapAny(ctx.Result.Resdata)
+		if data == nil {
+			data = map[string]any{}
 		}
+		e.hold(data)
 	}
 }
 

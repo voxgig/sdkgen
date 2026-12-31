@@ -169,7 +169,7 @@ func apart(ctx *core.Context, fetchdef map[string]any) (*core.Context, map[strin
 
 	own, sent := *ctx, map[string]any{}
 	maps.Copy(sent, fetchdef)
-	own.Out = mine(ctx.Out)
+	own.Out, own.Links = mine(ctx.Out), utility.CallLinks(ctx)
 	if ctx.Ctrl != nil {
 		ctrl := *ctx.Ctrl
 		ctrl.Explain = mine(ctrl.Explain)

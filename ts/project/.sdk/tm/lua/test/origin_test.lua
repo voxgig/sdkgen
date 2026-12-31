@@ -20,6 +20,16 @@ local OPT = "OPTION-canary-o5h3j7"
 local COOKIE = "COOKIE-canary-c2m8l6"
 local HSECRET = "HMAC-secret-s6v4p9"
 local STATED = "STATED-canary-l1k5m3"
+local CAPSIG = "CAPSIG-p9o8i7u6y5"
+local CAPKEY = "CAPKEY-q1w2e3/20261230/eu-west-1/s3/request"
+local CAPTOKEN = "captok-7"
+
+-- As a store signs a download, plain values beside the secret ones.
+local SIGNED_LINK = "/file?X-Amz-Algorithm=HMAC-SHA256" ..
+  "&X-Amz-Credential=CAPKEY-q1w2e3%2F20261230%2Feu-west-1%2Fs3%2Frequest&X-Amz-Expires=3600" ..
+  "&X-Amz-SignedHeaders=host&X-Amz-Security-Token=" .. CAPTOKEN .. "&X-Amz-Signature=" .. CAPSIG ..
+  "&response-content-type=application%2Foctet-stream" ..
+  "&response-content-disposition=attachment%3B%20filename%3Dtalk.wav"
 
 local CREDENTIAL_NAMES = { "authorization", "cookie", "x-api-key", "x-hmac" }
 
@@ -119,6 +129,11 @@ local function route(where, full, headers)
       return 307, { location = OTHERHOST .. "/landed" }, ""
     elseif path == "/away-back" then
       return 307, { location = OTHERHOST .. "/back" }, ""
+    elseif path == "/signed" then
+      return 302, { location = OTHERHOST .. SIGNED_LINK }, ""
+    elseif path == "/created" then
+      typed.location = OTHERHOST .. SIGNED_LINK
+      return 201, typed, '{"id":"c1"}'
     elseif path == "/home" or path == "/ok" or state.move == "" then
       return 200, typed, '{"ok":true}'
     end
@@ -215,8 +230,8 @@ local function listeners()
   local lua = arg ~= nil and first < 0 and arg[first] or "lua"
   local script = os.tmpname()
   local f = assert(io.open(script, "w"))
-  f:write(string.format("package.path = %q\npackage.cpath = %q\nlocal REFRESHED = %q\n",
-    package.path, package.cpath, REFRESHED), SERVER)
+  f:write(string.format("package.path = %q\npackage.cpath = %q\nlocal REFRESHED = %q\nlocal SIGNED_LINK = %q\n",
+    package.path, package.cpath, REFRESHED, SIGNED_LINK), SERVER)
   f:close()
   local child = assert(io.popen(string.format("%q %q", lua, script)))
   local aport, oport = string.match(assert(child:read("*l"), "the listeners did not start"),
@@ -1014,7 +1029,7 @@ describe("origin", function()
       end
     end)
 
-    it("sends a credential the link states, and masks it from then on", function()
+    it("sends a credential the link states, and masks it for that call", function()
       local s, why = stack({ { "hmac" } })
       if skipped(why) then return end
       local c = s:ctx()
@@ -1031,6 +1046,11 @@ describe("origin", function()
       assert.is_true(s.utility.clean_secret(c, "x-note", "Token " .. STATED), "the stated credential is not masked")
       local cleaned = json.encode(s.utility.clean(c, { note = "the token is " .. STATED }))
       assert.is_nil(string.find(cleaned, STATED, 1, true))
+      assert.is_false(s.utility.clean_secret(s:ctx(), "x-note", "Token " .. STATED),
+        "a later call masks what this one stated")
+      for _, value in ipairs(s.rootctx.cleancfg.values) do
+        assert.is_nil(string.find(value, STATED, 1, true), "the client kept the stated credential")
+      end
     end)
 
     it("follows another origin's redirects bare, and drops the stated credential leaving it", function()
@@ -1281,6 +1301,35 @@ describe("origin", function()
         assert.are.equal("omit", seen[1].credentials)
       end)
     end
+  end)
+
+
+  it("masks the URL an answer names elsewhere for that call, and no plain word of it", function()
+    local s = stack({})
+    local kept = copy(s.rootctx.cleancfg.values)
+    local seen = table.concat({ "CAPSIG", CAPSIG, CAPKEY, CAPTOKEN, bases().otherhost .. SIGNED_LINK }, " ")
+    local hidden = "CAPSIG" .. string.rep(" [redacted]", 4)
+    local plain = "host 3600 application/octet-stream attachment; filename=talk.wav"
+
+    local download = s:ctx()
+    local res, err = s.utility.fetcher(download, bases().api .. "/signed", { method = "GET",
+      headers = api_headers(), transfer = { slot = "file", direction = "read" } })
+    ok("signed", res, err)
+    assert.are.equal(1, #at("other"))
+    assert.are.equal(hidden, s.utility.clean(download, seen))
+    assert.are.equal(plain, s.utility.clean(download, plain))
+
+    -- An answer that names a resource there, as the create of an upload session does.
+    local create = s:ctx({})
+    create.spec = require("core.spec").new({ base = bases().api, path = "created", method = "POST" })
+    create.result = require("core.result").new({})
+    local response, failed = s.utility.make_request(create)
+    ok("created", response, failed, 201)
+    assert.are.equal(hidden, s.utility.clean(create, seen))
+    assert.are.equal(plain, s.utility.clean(create, plain))
+
+    assert.are.same(kept, s.rootctx.cleancfg.values)
+    assert.are.equal(seen, s.utility.clean(s:ctx(), seen))
   end)
 
 

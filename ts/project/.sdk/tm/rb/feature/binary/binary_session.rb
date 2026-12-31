@@ -271,7 +271,11 @@ class ProjectNameBinarySessions
     from = URI.parse(ctx.spec&.url.to_s)
     state["origin"] = ProjectNameUtilities.transfer_origin(from)
     location = ProjectNameUtilities.header_value(result.headers, "location")
-    state["location"] = from.merge(location).to_s unless location.empty?
+    return if location.empty?
+    at = from.merge(location)
+    state["location"] = at.to_s
+    # The session keeps this URL, so its mask outlives the call that met it.
+    capability(ctx, { "url" => at.to_s }) if ProjectNameUtilities.transfer_origin(at) != state["origin"]
   rescue URI::Error, ArgumentError
     nil
   end
@@ -569,7 +573,9 @@ class ProjectNameBinarySessions
   def capability(ctx, token)
     add = ctx.respond_to?(:utility) && ctx.utility ? ctx.utility.clean_add : nil
     return unless add.respond_to?(:call)
-    add.call(ctx, token["url"]) unless token["url"].nil?
+    unless token["url"].nil?
+      ProjectNameUtilities.capability_forms(ctx, URI.parse(token["url"])).each { |form| add.call(ctx, form) }
+    end
     (token["match"] || {}).each_value { |value| add.call(ctx, value) if value.is_a?(String) }
   end
 
