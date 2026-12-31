@@ -8587,6 +8587,31 @@ Look for these in your project:
 - A server of your own that reads the JSON text of such a field, or such a list under
   its bare name. Let it read the brackets, or take the style out of its definition.
 
+### Pass what a promise, a response, or an open file gives in `js` and `ts`
+
+JavaScript shows some objects as empty: a promise, a `Response` of `fetch`, or the
+`FileHandle` that `fs.promises.open()` gives. A call sent such a value as if it held
+nothing, and no error said so:
+
+- In place of a file, a `Response` uploaded the text `{}`, and a `FileHandle` a few
+  fields of its own.
+- A promise given without `await` went out as `{}` in a JSON body. As the match of a
+  `list`, it asked for every record. As the arguments of `direct()`, it asked for the
+  root of the server.
+
+The call now fails before it sends anything. The code is `request_body_encode` for a
+value in a body or in place of a file, `request_args_invalid` for an argument of
+`direct()`, and `request_param_encode` elsewhere. The error names the value and its
+type, such as `the value of "file" has no JSON form (Response)`. A stream or an
+`ArrayBuffer` inside a JSON body fails in the same way. In place of a file, so does an
+object of a class that shows no field.
+
+Pass the content itself: `await response.blob()`, or `await handle.readFile()`. Look at
+the files that your program uploaded before, too.
+
+An object of a class that shows no field but has a `toString()` of its own was left out
+of a query. It now goes out as its text there, as it does in a path.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests

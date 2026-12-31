@@ -1318,6 +1318,11 @@ describe('pipeline:what a call passes', () => {
       [file, 'the value has no JSON form (BinarySource)'],
       [() => 1, 'the value has no JSON form (Function)'],
       [Symbol('x'), 'the value has no JSON form (Symbol)'],
+      [{ name: Promise.resolve('hi') }, 'the value of "name" has no JSON form (Promise)'],
+      [{ list: [new globalThis.Response('hi')] }, 'the value of "list.0" has no JSON form (Response)'],
+      [{ s: new Blob(['hi']).stream() }, 'the value of "s" has no JSON form (ReadableStream)'],
+      [{ b: new ArrayBuffer(1) }, 'the value of "b" has no JSON form (ArrayBuffer)'],
+      [new globalThis.Response('hi'), 'the value has no JSON form (Response)'],
     ] as [any, string][]) {
       const refused = sent(body)
       deepStrictEqual([refused.code, refused.message.includes(want)], ['request_body_encode', true], want)
@@ -1459,6 +1464,8 @@ describe('pipeline:what a call passes', () => {
 
   // Such are the numbers of other libraries, whose JSON may be hex or a map.
   class Own { constructor(readonly low: number | bigint) { } toString() { return String(this.low) } }
+  class Hidden { #low: number; constructor(low: number) { this.#low = low } toString() { return String(this.#low) } }
+  class Handle { readFile() { return 1 } }
   class Hexed extends Own { toJSON() { return this.low.toString(16) } }
   class Typed extends Own { toJSON() { return { hex: this.low.toString(16) } } }
   class Digits extends Array { toString() { return [...this].join('') } }
@@ -1468,7 +1475,7 @@ describe('pipeline:what a call passes', () => {
     const forms: [any, string, string, string][] = [
       [new Own(123), '123', 'low=123', '{"low":123}'], [new Hexed(123), '123', 'q=123', '"7b"'],
       [new Typed(123), '123', 'hex=7b', '{"hex":"7b"}'], [Digits.from([1, 2, 3]), '123', 'q=1&q=2&q=3', '[1,2,3]'],
-      [new Own(7n), '7', 'low=7', '{"low":7}'],
+      [new Own(7n), '7', 'low=7', '{"low":7}'], [new Hidden(7), '7', 'q=7', '{}'],
       [new Day(), DAY, 'q=' + encodeURIComponent(DAY), '"' + DAY + '"'],
       [Buffer.from('ab'), 'ab', '0=97&1=98', '{"type":"Buffer","data":[97,98]}'],
       [new URLSearchParams('a=1&b=2'), 'a=1&b=2', 'a=1&b=2', '{"a":"1","b":"2"}'],
@@ -1558,6 +1565,7 @@ describe('pipeline:what a call passes', () => {
       [ring, '.self', 'a circular reference'], [list, '.0', 'a circular reference'],
       [[1, () => 1], '.1', 'Function'], [{ a: Symbol('s') }, '.a', 'Symbol'], [[ring], '.0.self', 'a circular reference'],
       [{ a: [{ b: () => 1 }] }, '.a.0.b', 'Function'], [new Set([new Map([['k', binary.bytes('hi')]])]), '.0.k', 'BinarySource'],
+      [Promise.resolve(1), '', 'Promise'], [{ a: [new globalThis.Response('hi')] }, '.a.0', 'Response'],
     ]
   }
 
@@ -1614,6 +1622,22 @@ describe('pipeline:what a call passes', () => {
           await rejects(sdk.run(op, { id: 'i1' }), refused('v'))
         }
         sdk.hooks = {}
+      }
+    }
+    deepStrictEqual(sdk.sent, [])
+  })
+
+  test('a whole argument given without its await is refused by name', async (t) => {
+    const sdk = driven('{}', { transform: { req: '`reqdata`' } })
+    if (0 === sdk.ops.length) { return t.skip('this SDK has no such operation') }
+    for (const op of sdk.ops) {
+      const whole = ['create', 'update', 'patch'].includes(op) ? 'data' : 'match'
+      for (const [name, args] of [[whole, [Promise.resolve({ id: 'i1' })]],
+        ['headers', [{ id: 'i1' }, { headers: Promise.resolve({ 'x-a': 'one' }) }]]] as [string, any[]][]) {
+        await rejects(sdk.run(op, ...args), (err) => {
+          deepStrictEqual(refusal(err), ['request_param_encode', `the value of "${name}" has no text (Promise)`], op)
+          return true
+        })
       }
     }
     deepStrictEqual(sdk.sent, [])
@@ -1765,7 +1789,9 @@ describe('pipeline:what a call passes', () => {
       deepStrictEqual([files.file.slice(0, 2), files.file[2] === bytes], [['{"a":1}', 'c'], true], op)
       for (const [name, val, at, kind = 'a circular reference'] of [['m', loop, '.self'], ['l', [1, loop], '.1.self'],
         ['l', [[loop]], '.0.0.self'], ['file', loop, '.self'], ['file', () => 1, '', 'Function'],
-        ['file', ['c', Symbol('x')], '.1', 'Symbol']] as any[][]) {
+        ['file', ['c', Symbol('x')], '.1', 'Symbol'], ['m', { a: Promise.resolve(1) }, '.a', 'Promise'],
+        ['file', new globalThis.Response('hi'), '', 'Response'], ['file', new Handle(), '', 'Handle'],
+        ['file', new Hidden(1), '', 'Hidden']] as any[][]) {
         await rejects(sdk.run(op, { [name as string]: val }), (err: any) => {
           deepStrictEqual([err.code, err.message.replace(/^.*(?=the value)/s, '')],
             ['request_body_encode', `the value of "${name}${at}" has no JSON form (${kind})`], op)
@@ -1787,7 +1813,7 @@ describe('pipeline:what a call passes', () => {
 
   test('a direct call refuses an argument that holds no names', async () => {
     for (const args of ['x', [1], { path: 'x', headers: 'X-A: 1' }, { path: 'x', query: 5 },
-      { path: 'x', params: ['id'] }]) {
+      { path: 'x', params: ['id'] }, Promise.resolve({ path: 'x' }), { path: 'x', headers: Promise.resolve({ 'x-a': 'one' }) }]) {
       strictEqual(await asked(args), 'request_args_invalid')
     }
   })
