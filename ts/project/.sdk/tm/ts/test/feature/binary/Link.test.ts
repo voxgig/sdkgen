@@ -1264,7 +1264,8 @@ describe('binary: indirect', {
       [{ action: calls, load: 1, record: 0 }[current.kind], calls])
     'load' === current.kind ? ok(held !== JSON.stringify(ent.data()), 'the record is the answer') :
       strictEqual(JSON.stringify(ent.data()), held, 'the record is untouched')
-    gets.forEach((req) => deepStrictEqual([strange(req, SENT), carries(req)], [[], []]))
+    gets.forEach((req) => deepStrictEqual([strange(req, SENT), carries(req),
+      'identity' === req.headers['accept-encoding']], [[], [], false]))
   })
 
   put('what is no file, or was sent before, is refused before a link is asked for', async () => {
@@ -1313,6 +1314,14 @@ describe('binary: indirect', {
       await (await holding(client(base))).h.put(source)
       const { headers } = last(gets)
       deepStrictEqual([headers['content-type'], headers['x-kind']], [type, send?.headers['x-kind']])
+    }
+  })
+
+  put('the length sent is the file\'s own, whatever the link states', async () => {
+    for (const length of [SIZE, 9]) {
+      plan = { link: () => ({ headers: { 'Content-Length': String(length) } }) }
+      await (await holding(client(base))).h.put(FILE)
+      deepStrictEqual([last(gets).headers['content-length'], FILE.equals(last(gets).body)], [String(SIZE), true])
     }
   })
 
@@ -1442,14 +1451,43 @@ describe('binary: indirect', {
     })
 
     put('a source that fails as it is sent fails the call with its own error', async () => {
-      const sdk = client(base, {}, {}, unretried())
+      // A transport may say only that it failed.
+      const vague = (url: any, def: any) => fetch(url, def).catch(() => { throw new TypeError('fetch failed') })
+      for (const system of [{}, { fetch: vague }]) {
+        const sdk = client(base, {}, { system }, unretried())
+        const { h } = await holding(sdk)
+        const failing = new ReadableStream({ start: (c) => { c.enqueue(new Uint8Array(9)) },
+          pull: (c) => { c.error(new Error('the tape broke')) } })
+        const broken = await refused(h.put(sdk.binary.stream(failing)))
+        deepStrictEqual([broken.code, broken.cause?.message], ['binary_source_refused', 'the tape broke'])
+        const short = await refused(h.put(sdk.binary.stream(flowing(), { size: SIZE + 9 })))
+        deepStrictEqual([short.code, short.status], ['binary_source_refused', -1], short.message)
+      }
+    })
+  }
+
+  if (has('fs')) {
+    put('a file that a request left half read is closed', async () => {
+      const system = { fetch: async (url: any, def: any) => {
+        if (!String(url).startsWith(far)) return fetch(url, def)
+        await def.body.getReader().read()
+        return new Response('')
+      } }
+      const sdk = client(base, {}, { system })
       const { h } = await holding(sdk)
-      const failing = new ReadableStream({ start: (c) => { c.enqueue(new Uint8Array(9)) },
-        pull: (c) => { c.error(new Error('the tape broke')) } })
-      const broken = await refused(h.put(sdk.binary.stream(failing)))
-      deepStrictEqual([broken.code, broken.cause?.message], ['binary_source_refused', 'the tape broke'])
-      const short = await refused(h.put(sdk.binary.stream(flowing(), { size: SIZE + 9 })))
-      deepStrictEqual([short.code, short.status], ['binary_source_refused', -1], short.message)
+      const path = onDisk()
+      Fs.writeFileSync(path, Buffer.alloc(1 << 20))
+      const source = sdk.binary.path(path)
+      const open = source.open.bind(source)
+      let closed = 0
+      source.open = (ctx: any) => {
+        const chunks = open(ctx)[Symbol.asyncIterator]()
+        const end = chunks.return.bind(chunks)
+        chunks.return = (value: any) => { closed++; return end(value) }
+        return chunks
+      }
+      await h.put(source)
+      strictEqual(closed, 1)
     })
   }
 
@@ -1673,6 +1711,15 @@ describe('binary: indirect', {
     plan = { far: () => { stop.abort(new Error('changed my mind')); return { wait: 200 } } }
     const err = await refused((await holding(client(base))).h.put(FILE, undefined, { signal: stop.signal }))
     deepStrictEqual([err.code, gets.length], ['request_aborted', 1])
+    if (!has('stream')) return
+    // A source that ends with the call does not say why it failed.
+    const end = new AbortController()
+    const tape = new ReadableStream({ pull: (c) => { end.abort(); c.error(new Error('the tape broke')) } },
+      { highWaterMark: 0 })
+    const sdk = client(base)
+    const { h } = await holding(sdk)
+    strictEqual((await refused(h.put(sdk.binary.stream(tape), undefined, { signal: end.signal }))).code,
+      'request_aborted')
   })
 
 
@@ -1992,6 +2039,14 @@ describe('binary: indirect', {
   }
 
 
+  end('in test mode the answer that holds the link holds what the end takes', async () => {
+    const ent = await offline()[current.accessor]()[current.op]({ ...needs(current.point).data, ...seeded })
+    const { part } = (Array.isArray(ent) ? ent[0] : ent).data().link
+    const none = 0 === Object.keys(current.complete.fields || {}).length
+    strictEqual(typeof part, none ? 'undefined' : 'string')
+  })
+
+
   // Test mode: the mock keeps what is put at a link.
   const stored = (sdk: any) => sdk._features.find((one: any) => 'test' === one.name)
     .slots()[current.entity]?.p1?.[current.slot]
@@ -2088,9 +2143,18 @@ describe('binary: indirect', {
         deepStrictEqual([await goes(6, '€€'), await goes(5, '€€')], ['direct', 'link'])
         if (has('fs')) strictEqual(await goes(SIZE - 1, sdk.binary.path(onDisk())), 'link')
         if (has('stream')) strictEqual(await goes(1, sdk.binary.stream(flowing())), 'direct')
-        // A handle with its own operation alone, or a plugin that is off, has no other way.
-        strictEqual((await refused(handle(client(base, { active: false }), slot).h.link('write'))).code,
-          'binary_feature_inactive')
+        // A file that states no type has its own operation's, by the link too.
+        const { media: declared } = CONFIG.entity[slot.entity].op[direct[0]].points.find((point: any) =>
+          'raw' === point.body?.kind && slot.slot === (point.select?.$action ?? '')).body
+        slot.point.links = [{ url: slot.point.links[0].url, slot: slot.slot, dir: 'write', media: 'audio/other' }]
+        await goes(0, FILE)
+        strictEqual(gets[0].headers['content-type'], /^[^*]+$/.test(declared ?? '') ? declared : 'audio/other')
+        // Where the feature is off there is no other way.
+        const off = client(base, { active: false })
+        cleared()
+        await within(handle(off, slot), 0).put(FILE)
+        deepStrictEqual([asked.length, FILE.equals(asked[0].body), gets.length], [1, true, 0])
+        strictEqual((await refused(handle(off, slot).h.link('write'))).code, 'binary_feature_inactive')
       })
     })
   }
