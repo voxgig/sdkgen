@@ -73,6 +73,20 @@ sub _unfilled {
   return @missing;
 }
 
+# A handle's call chooses only among the points that move its file.
+sub _eligible {
+  my ($ctx) = @_;
+  my $transfer = through_handle($ctx) ? $ctx->{ctrl}{transfer} : {};
+  my $way = $transfer->{direction};
+  my @points = @{ $ctx->{op}{points} };
+  return @points if !defined $way || defined $transfer->{session};
+  return grep {
+    my $moved = ProjectNameHelpers::gp($_, 'read' eq $way ? 'response' : 'body');
+    'raw' eq (ProjectNameHelpers::gp($moved, 'kind') // '')
+      && ProjectNameHelpers::is_true(ProjectNameHelpers::gp($moved, 'binary'));
+  } @points;
+}
+
 sub _point_params {
   my ($point) = @_;
   my $params = ProjectNameHelpers::gpath($point, 'args.params');
@@ -164,6 +178,7 @@ sub _select_point {
       "Operation \"$op->{name}\" has no endpoint definitions."));
   }
 
+  my @points = _eligible($ctx);
   my $reqselector = ('data' eq $op->{input}) ? $ctx->{reqdata} : $ctx->{reqmatch};
   my $selector = ('data' eq $op->{input}) ? $ctx->{data} : $ctx->{match};
 
@@ -179,7 +194,7 @@ sub _select_point {
     # closely; the first of equals.
     my $point;
     my $best = -1;
-    for my $p (@{ $op->{points} }) {
+    for my $p (@points) {
       my $select_def = ProjectNameHelpers::to_map(ProjectNameHelpers::gp($p, 'select'));
       my $found = 1;
 
@@ -225,7 +240,7 @@ sub _select_point {
       my @acting = defined $unmatched_action ? grep {
         ProjectNameHelpers::eqv($unmatched_action,
           ProjectNameHelpers::gp(ProjectNameHelpers::gp($_, 'select'), '$action'))
-      } @{ $op->{points} } : ();
+      } @points : ();
       if (@acting) {
         my @missing;
         for my $cand (@acting) {
@@ -252,7 +267,7 @@ sub _select_point {
       my @plain = grep {
         !defined ProjectNameHelpers::gp(
           ProjectNameHelpers::to_map(ProjectNameHelpers::gp($_, 'select')), '$action')
-      } @{ $op->{points} };
+      } @points;
       unless (@plain) {
         return (undef, $ctx->make_error('point_action_required',
           'Operation "' . $op->{name} .

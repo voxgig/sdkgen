@@ -32,11 +32,17 @@ function perlValue(type: any, placeholder: string): { code: string, value: any }
 }
 
 
+const FOUR_BYTES = '"\\x01\\x02\\x03\\x04"'
+
+const FILE = '$client->binary->bytes(' + FOUR_BYTES + ", { 'name' => 'example.bin' })"
+
+
 // What a file example passes, each with its value.
 function exampleItems(ent: any, items: any[]): Item[] {
   return items.map((it: any) => ({
     name: it.name,
-    ...perlValue(it.type, fileExampleText(ent, it)),
+    ...(null == it.file ? perlValue(it.type, fileExampleText(ent, it)) :
+      { code: 'list' === it.file ? '[' + FILE + ']' : FILE, value: undefined }),
   }))
 }
 
@@ -69,7 +75,8 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     'my ' + eVar + ' = ' + accessor + ';\n' +
     eVar + '->match_set(' + hashLiteral(exampleItems(ent, slotMatchItems(ent, slot, way))) + ');\n\n'
 
-  const reader = slots.find((s: any) => null != s.read)
+  const reader = slots.find((s: any) => null != s.read && !sendsData(s))
+  const maker = slots.find(sendsData)
   const writer = slots.find((s: any) => null != s.write)
 
   const read = null == reader ? undefined : opened + matched(reader, 'read') +
@@ -79,9 +86,12 @@ function fileLang(model: any, ent: any, target: any): FileLang {
       'my $info = $handle->info;' :
       'my $content = ' + handle(reader.name) + '->bytes;')
 
+  const made = null == maker ? undefined : opened + matched(maker, 'read') +
+    'my $content = ' + handle(maker.name) + '->bytes;'
+
   const writeType = null == writer ? undefined : slotMedia(ent, writer).write
   const write = null == writer ? undefined : opened + matched(writer, 'write') +
-    handle(writer.name) + '->put($client->binary->bytes("\\x01\\x02\\x03\\x04"' +
+    handle(writer.name) + '->put($client->binary->bytes(' + FOUR_BYTES +
     (null == writeType ? '' : ", { 'type' => " + perlStringLiteral(writeType) + ' }') + ')' +
     (feature && digest ? ", { 'digest' => 'sha-256' }" : '') + ');'
 
@@ -103,6 +113,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         '; and a `progress` coderef, called with a hashref of `slot`, `direction`, `count`, ' +
         '`total`, `attempt` and `restarted` at most every 100 ms and once at the end.' : '.'),
     read,
+    made,
     write,
     resumeOption: { keep: "`'keepPartial' => 1`", resume: '`resume`', error: '`$err->{resume}`' },
     resume,
@@ -113,10 +124,10 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         name: '`bytes`',
         sig: 'bytes($opts, $ctrl)',
         returns: 'string',
-        desc: feature ?
+        desc: feature && (null != reader || null == maker) ?
           'The content as a byte string, whole or one `range` (`{ start, length }` or ' +
           '`{ last }`)' + within + '. Options: `range`, `acceptWhole`, `ifMatch`.' :
-          'The whole content as a byte string' + within + '.',
+          'The whole content as a byte string' + within + '.' + (feature ? ' Option: `ifMatch`.' : ''),
       },
       put: {
         name: '`put`',
@@ -220,7 +231,7 @@ function sessionExample(ent: any, eVar: string, accessor: string,
     .map((it) => 'size' === it.name ? { ...it, code: '4', value: 4 } : it)
   const held = exampleItems(ent, sessionMatchItems(ent))
   return opened +
-    'my $content = $client->binary->bytes("\\x01\\x02\\x03\\x04");\n' +
+    'my $content = $client->binary->bytes(' + FOUR_BYTES + ');\n' +
     'my ' + eVar + ' = ' + accessor + '->create(' + hashLiteral(items) + ');\n' +
     (0 === held.length ? '' : eVar + '->match_set(' + hashLiteral(held) + ');\n') + '\n' +
     'eval { ' + eVar + '->send($content) };\n' +

@@ -347,7 +347,7 @@ sub follow_redirects {
     if ($transfer) {
       register_capability($ctx, $next) if $cross;
       my ($resent, $spent) = defined $body ? resend_body($def) : (undef, 0);
-      my $why = hop_refusal($ctx, $transfer, $def, $url, $next)
+      my $why = hop_refusal($ctx, $transfer, { %$def, body => $body }, $url, $next)
         // ($spent ? 'its body, a stream, cannot be sent again' : undef);
       return $unfollowed->($why) if defined $why;
       $body = $resent;

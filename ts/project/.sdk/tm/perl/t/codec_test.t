@@ -78,6 +78,49 @@ my @LEFT;
 
 my %WRITES = map { ($_ => 1) } qw(create update patch);
 
+# The operations that may read a slot, in the order the generator asks them.
+my @READERS = qw(load create update patch remove);
+
+sub slot_of {
+  my ($point) = @_;
+  return action_of($point) // '';
+}
+
+sub points {
+  my ($ops, $opname) = @_;
+  return @{ ($ops->{$opname} || {})->{points} || [] };
+}
+
+# The operation that reads each slot, by the slot's name: the first that may.
+sub readers {
+  my ($ops) = @_;
+  my %out;
+  for my $opname (@READERS) {
+    raw_binary($_->{response}) and $out{ slot_of($_) } //= $opname for points($ops, $opname);
+  }
+  return \%out;
+}
+
+# An endpoint that answers bytes is read through its slot: its plain call is refused.
+sub reads_slot {
+  my ($ops, $opname, $point) = @_;
+  return raw_binary($point->{response}) && $opname eq (readers($ops)->{ slot_of($point) } // '') ? 1 : 0;
+}
+
+# The first endpoint that reads each slot, with its operation.
+sub slot_reads {
+  my ($ops) = @_;
+  my $readers = readers($ops);
+  my %out;
+  for my $slot (keys %$readers) {
+    my $opname = $readers->{$slot};
+    my ($point) = grep { raw_binary($_->{response}) && $slot eq slot_of($_)
+      && !defined transfer_header($ops, $opname, $_) } points($ops, $opname);
+    $out{$slot} = [$opname, $point] if defined $point;
+  }
+  return \%out;
+}
+
 sub label_of {
   my ($ename, $opname, $point) = @_;
   my $action = action_of($point);
@@ -90,7 +133,7 @@ sub is_coded {
 }
 
 # Every endpoint whose body or answer is no JSON, and whether the suite drives it: it
-# sends the body of a write and reads the answer of a load.
+# sends the body of a write, and reads the answer of a load or a slot.
 sub coded {
   my @out;
   for my $ename (sort keys %{ $CONFIG->{entity} }) {
@@ -98,8 +141,9 @@ sub coded {
     for my $opname (sort keys %$ops) {
       for my $point (@{ $ops->{$opname}{points} || [] }) {
         my ($sends, $answers) = map { is_coded($_) } @$point{qw(body response)};
-        push @out, [label_of($ename, $opname, $point),
-          ($sends && $WRITES{$opname}) || ($answers && 'load' eq $opname) ? 1 : 0] if $sends || $answers;
+        my $driven = raw_binary($point->{response}) ? reads_slot($ops, $opname, $point)
+          : ($sends && $WRITES{$opname}) || ($answers && 'load' eq $opname);
+        push @out, [label_of($ename, $opname, $point), $driven ? 1 : 0] if $sends || $answers;
       }
     }
   }
@@ -125,29 +169,35 @@ sub raw_binary {
   return ref $side eq 'HASH' && 'raw' eq ($side->{kind} // '') && $side->{binary} ? 1 : 0;
 }
 
-# Whether the entity has the point's slot: one by its action, or its own file's by a plain load.
+# Whether the entity has the point's slot: one by its action, or its own file's by a plain read.
 sub has_slot {
   my ($ops, $point) = @_;
-  return 1 if defined action_of($point);
-  return scalar grep { !defined action_of($_) && raw_binary($_->{response}) }
-    @{ ($ops->{load} || {})->{points} || [] };
+  return defined action_of($point) || defined readers($ops)->{''} ? 1 : 0;
 }
 
-# Whether a point moves a slot's bytes, as the generator defines a slot: a raw
-# binary load is a read; a raw binary update, patch or create a write, an
-# unnamed one only beside an unnamed read, and by the first of those
-# operations that writes it.
-sub is_slot {
+# Whether a point writes a slot's bytes, as the generator defines a slot: a raw
+# binary update, patch or create, an unnamed one only beside an unnamed read, by
+# the first of those operations that writes it.
+sub writes_slot {
   my ($ops, $opname, $point) = @_;
-  my $name = action_of($point) // '';
-  return raw_binary($point->{response}) if 'load' eq $opname;
-  return 0 unless raw_binary($point->{body}) && has_slot($ops, $point);
+  return 0 unless $WRITES{$opname} && raw_binary($point->{body}) && has_slot($ops, $point);
   for my $writer (qw(update patch create)) {
-    for my $p (@{ ($ops->{$writer} || {})->{points} || [] }) {
-      return $writer eq $opname ? 1 : 0 if raw_binary($p->{body}) && $name eq (action_of($p) // '');
+    for my $p (points($ops, $writer)) {
+      return $writer eq $opname ? 1 : 0 if raw_binary($p->{body}) && slot_of($point) eq slot_of($p);
     }
   }
   return 0;
+}
+
+# The last path argument that every endpoint of a slot asks for, where its operation has
+# others: a call without it reaches none of them.
+sub lacked_arg {
+  my ($points, $point, $side) = @_;
+  my $names = sub { map { ($_ // '') =~ /\A\{(.+)\}\z/ ? $1 : () } @{ $_[0]{parts} || [] } };
+  my @own = grep { raw_binary($_->{$side}) && slot_of($_) eq slot_of($point) } @$points;
+  return undef if 2 > @$points;
+  my @shared = grep { my $name = $_; @own == grep { grep { $name eq $_ } $names->($_) } @own } $names->($point);
+  return $shared[-1];
 }
 
 sub select_of {
@@ -230,6 +280,56 @@ sub form_pairs {
       split /=/, $_, 2;
     { name => $n, value => $v // '' }
   } grep { length } split /&/, $text;
+}
+
+sub arrived_as {
+  my ($body, $arrived, $expect, $label) = @_;
+  my %want = map { ($_->{name} => 1) } @$expect;
+  if ('form' eq $body->{kind}) {
+    same($arrived->{headers}{'content-type'}, $body->{media}, "$label: content type");
+    same([grep { $want{ $_->{name} } } form_pairs($arrived->{body})],
+      [map { { name => $_->{name}, value => $_->{value} } } @$expect], "$label: form pairs");
+  }
+  else {
+    same([grep { $want{ $_->{name} } } multipart_parts($arrived)], $expect, "$label: multipart parts");
+  }
+}
+
+# What a slot's read is given for its body beside its path, and the check of what arrives: a
+# value for each part it declares, its bytes or text, or one name of JSON.
+sub filled {
+  my ($client, $opname, $point, $label) = @_;
+  my $body = $point->{body} || {};
+  my $kind = $body->{kind} // '';
+  if ($kind =~ /\A(?:form|multipart)\z/) {
+    my ($data, $expect) = plan_for($client, $body);
+    return ($data, sub { arrived_as($body, $_[0], $expect, $label) });
+  }
+  if ('raw' eq $kind) {
+    my $binary = truthy($body->{binary});
+    my $text = "text \"$label\"\n";
+    my $given = $binary ? $client->binary->bytes(content($label), { type => $body->{media} }) : $text;
+    return ({ '$body' => $given }, sub {
+      same([$_[0]{body}, $_[0]{headers}{'content-type'}], [$binary ? content($label) : $text, $body->{media}],
+        "$label: the body arrives");
+    });
+  }
+  return ({}, sub { same($_[0]{body}, '', "$label: no body") if 'none' eq $kind })
+    if 'none' eq $kind || !$WRITES{$opname} || '`reqdata`' ne (($point->{transform} || {})->{req} // '');
+  return ({ codec_note => "v\"$label" }, sub {
+    same(JSON::PP->new->decode($_[0]{body})->{codec_note}, "v\"$label", "$label: the JSON arrives");
+  });
+}
+
+# What a call dies with, and its code.
+sub refusal {
+  my ($run) = @_;
+  return eval { $run->(); 1 } ? undef : $@;
+}
+
+sub code_of {
+  my ($err) = @_;
+  return Scalar::Util::blessed($err) ? $err->code : $err // 'no error';
 }
 
 # One listener per request: a child that answers one connection with the
@@ -320,31 +420,38 @@ sub cases {
           next;
         }
 
-        if (ref $rb eq 'HASH' && $writes && ($rb->{kind} // '') =~ /\A(?:form|multipart)\z/) {
+        my $made = 'load' ne $opname && raw_binary($rs);
+        next if $made && !reads_slot($ops, $opname, $point);
+
+        if ($made) {
+          push @out, { name => "$label sends what the match holds, and reads its answer through a slot", run => sub {
+            my $net = serve({ type => $rs->{media}, body => content($label) });
+            my $client = client_for($net);
+            my ($data, $check) = filled($client, $opname, $point, $label);
+            my $ent = $client->$accessor();
+            $ent->match_set({ %{ params($point) }, %$data });
+            same($ent->binary($action)->bytes, content($label), "$label: the bytes");
+            $check->($net->{arrived}->());
+            my ($again) = filled($client, $opname, $point, $label);
+            same(code_of(refusal(sub { $ent->$opname({ %{ params($point) }, %{ select_of($point) }, %$again }) })),
+              'binary_sink_required', "$label: the plain operation is refused");
+          } };
+        }
+
+        if (ref $rb eq 'HASH' && $writes && !$made && ($rb->{kind} // '') =~ /\A(?:form|multipart)\z/) {
           push @out, { name => "$label sends a $rb->{kind} body", run => sub {
             my $net = serve({ body => '{"id":"p1"}' });
             my $client = client_for($net);
             my ($data, $expect) = plan_for($client, $rb);
             $client->$accessor()->$opname({ %{ params($point) }, %{ select_of($point) }, %$data });
-            my $arrived = $net->{arrived}->();
-            my %want = map { ($_->{name} => 1) } @$expect;
-            if ('form' eq $rb->{kind}) {
-              same($arrived->{headers}{'content-type'}, $rb->{media}, "$label: content type");
-              same([grep { $want{ $_->{name} } } form_pairs($arrived->{body})],
-                [map { { name => $_->{name}, value => $_->{value} } } @$expect],
-                "$label: form pairs");
-            }
-            else {
-              same([grep { $want{ $_->{name} } } multipart_parts($arrived)], $expect,
-                "$label: multipart parts");
-            }
+            arrived_as($rb, $net->{arrived}->(), $expect, $label);
           } };
         }
 
         my $binary = ref $rb eq 'HASH' && truthy($rb->{binary});
-        my $slot = $binary && is_slot($ops, $opname, $point);
+        my $slot = $binary && writes_slot($ops, $opname, $point);
         # Beside no slot, an upload session's append is its driver's.
-        if (ref $rb eq 'HASH' && $writes && 'raw' eq ($rb->{kind} // '')
+        if (ref $rb eq 'HASH' && $writes && 'raw' eq ($rb->{kind} // '') && ($slot || !$made)
           && ($slot || !$binary || !is_session($accessor))) {
           push @out, { name => "$label sends a raw " . ($binary ? 'binary' : 'text') . ' body',
             run => sub {
@@ -380,23 +487,45 @@ sub cases {
               { base => 'http://127.0.0.1:1', auth => { active => 0 }, limit => { buffer => 1024 } }));
             my $pulled = 0;
             my $stream = sub { return undef if 64 <= $pulled; $pulled++; "\x00" x 512 };
-            my $ent = $client->$accessor();
-            $ent->data_set(params($point));
-            $ent->match_set(params($point));
-            my $refused = eval { $ent->$opname({ %{ params($point) }, %{ select_of($point) },
-              '$body' => $stream }); 1 } ? undef : $@;
-            same(Scalar::Util::blessed($refused) ? $refused->code : "$refused", 'binary_too_large',
-              "$label: refused");
+            my $send = sub {
+              my ($via, $given) = @_;
+              my $ent = $via->$accessor();
+              $ent->data_set(params($point));
+              $ent->match_set({ %{ params($point) }, ($made ? ('$body' => $given) : ()) });
+              $made ? $ent->binary($action)->bytes
+                : $ent->$opname({ %{ params($point) }, %{ select_of($point) }, '$body' => $given });
+            };
+            my $refused = refusal(sub { $send->($client, $stream) });
+            same(code_of($refused), 'binary_too_large', "$label: refused");
             ok("$refused" =~ /binary->stream\(/, "$label: names the stream constructor");
             ok($pulled <= 4, "$label: read no further than the bound ($pulled)");
 
-            my $net = serve({ body => '{"id":"p1"}' });
-            my $sent = client_for($net)->$accessor();
-            $sent->data_set(params($point));
-            $sent->match_set(params($point));
+            my $net = serve($made ? { type => $rs->{media}, body => 'MADE' } : { body => '{"id":"p1"}' });
             my @once = ("\x01" x 1024);
-            $sent->$opname({ %{ params($point) }, %{ select_of($point) }, '$body' => sub { shift @once } });
+            $send->(client_for($net), sub { shift @once });
             same(length($net->{arrived}->()->{body}), 1024, "$label: a stream within the bound is sent");
+          } };
+        }
+
+        my %lacked = (read => raw_binary($rs) ? lacked_arg([points($ops, $opname)], $point, 'response') : undef,
+          write => $slot && !is_session($accessor) ? lacked_arg([points($ops, $opname)], $point, 'body') : undef);
+        for my $way (grep { defined $lacked{$_} } sort keys %lacked) {
+          my $name = $lacked{$way};
+          push @out, { name => "$label names the path argument that a $way of its slot lacks, and asks for nothing",
+            run => sub {
+            my $sent = 0;
+            my $client = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ base => 'http://api.test',
+              auth => { active => 0 }, system => { fetch => sub { $sent++; return (undef, 'sent') } } }));
+            my $ent = $client->$accessor();
+            my %given = %{ params($point) };
+            delete $given{$name};
+            $ent->match_set(\%given);
+            my $handle = $ent->binary($action);
+            my $refused = refusal(sub { 'read' eq $way ? $handle->bytes
+              : $handle->put($client->binary->bytes(content($label), { type => $rb->{media} })) });
+            same(code_of($refused), 'point_no_match', "$label: refused");
+            ok("$refused" =~ /\Q$name\E/, "$label: names $name");
+            same($sent, 0, "$label: nothing asked for");
           } };
         }
 
@@ -600,13 +729,8 @@ sub store_cases {
     my $accessor = $acc->{$ename};
     next unless defined $accessor;
     my $ops = $CONFIG->{entity}{$ename}{op} || {};
-    my %reads;
-    for my $point (@{ ($ops->{load} || {})->{points} || [] }) {
-      my $rs = $point->{response};
-      $reads{ action_of($point) // '' } = $point
-        if ref $rs eq 'HASH' && 'raw' eq ($rs->{kind} // '') && truthy($rs->{binary})
-          && !defined transfer_header($ops, 'load', $point);
-    }
+    my $found = slot_reads($ops);
+    my %reads = map { ($_ => $found->{$_}[1]) } keys %$found;
 
     if (%reads) {
       push @out, { name => "$ename: data_set() refuses a binary source, and keeps the record it had",
@@ -703,7 +827,7 @@ sub store_cases {
             same($test->slots->{$ename} // {}, {}, "$ename: no bytes kept");
           } };
         }
-        if ('multipart' eq ($rb->{kind} // '') && 'create' eq $opname) {
+        if ('multipart' eq ($rb->{kind} // '') && 'create' eq $opname && !raw_binary($point->{response})) {
           for my $field (grep { truthy($_->{binary}) } @{ $rb->{fields} || [] }) {
             next unless $reads{ $field->{name} };
             push @out, { name => "$ename.create: multipart field \"$field->{name}\" fills its slot offline",
@@ -734,7 +858,7 @@ note($_->[1]) for @LEFT;
 subtest 'this SDK has a point to drive' => sub {
   my @coded = coded();
   my @driven = map { $_->[0] } grep { $_->[1] } @coded;
-  plan skip_all => 'the suite sends what a write sends and reads what a load reads, so it drives none of ' .
+  plan skip_all => 'the suite sends what a write sends and reads what a load or a slot reads, so it drives none of ' .
     join(', ', map { $_->[0] } @coded) if @coded && !@driven;
   ok(0 < @coded, 'a form, multipart or raw point was found');
   my %left = map { ($_->[0] => 1) } @LEFT;
@@ -943,7 +1067,7 @@ sub drain {
     return reply(307, { Location => '/up-landed' }) if '/up-in' eq $path;
     return reply(200, { 'Content-Type' => 'application/octet-stream' }, 'BYTES')
       if $path =~ m{\A/(?:file|up-landed)\z};
-    return reply('GET' eq $req->{method} ? 302 : 307, { Location => "$otherbase/far?sig=$CAPABILITY" });
+    return reply($req->{headers}{'x-hop'}, { Location => "$otherbase/far?sig=$CAPABILITY" });
   });
   my $wheres = sub {
     [map { $_->{where} } sort { ($a->{where} eq 'api' ? 0 : 1) <=> ($b->{where} eq 'api' ? 0 : 1) }
@@ -993,18 +1117,23 @@ sub drain {
     $tally{refused}++;
   };
 
+  # The slots that another origin can be tried with. A read that sends data is tried
+  # by a 303, which drops its body, and by a 307, which keeps it.
   my @slots;
   my $acc = accessors($PROBE);
   for my $ename (sort keys %{ $CONFIG->{entity} }) {
     next unless defined $acc->{$ename};
     my $ops = $CONFIG->{entity}{$ename}{op} || {};
-    for my $opname (qw(load update patch create)) {
-      for my $point (@{ ($ops->{$opname} || {})->{points} || [] }) {
+    for my $opname (qw(load update patch create remove)) {
+      for my $point (points($ops, $opname)) {
         next if defined transfer_header($ops, $opname, $point);
-        my $read = 'load' eq $opname && is_slot($ops, $opname, $point);
-        my $write = 'load' ne $opname && is_slot($ops, $opname, $point);
-        push @slots, { accessor => $acc->{$ename}, slot => action_of($point) // '', point => $point,
-          way => ($read ? 'read' : 'write') } if $read || $write;
+        my %slot = (accessor => $acc->{$ename}, slot => slot_of($point), op => $opname, point => $point);
+        if (reads_slot($ops, $opname, $point)) {
+          push @slots, { %slot, way => 'read', hop => 'load' eq $opname ? 302 : 303 };
+          push @slots, { %slot, way => 'send', hop => 307 }
+            if 'load' ne $opname && %{ (filled($PROBE, $opname, $point, 'origin'))[0] };
+        }
+        push @slots, { %slot, way => 'write', hop => 307 } if writes_slot($ops, $opname, $point);
       }
     }
   }
@@ -1013,32 +1142,39 @@ sub drain {
     pass('this SDK has a slot to send to another origin');
   }
 
+  my %outcome = (read => 'a download follows to another origin, bare',
+    send => 'a download that sends a body never follows to another origin',
+    write => 'an upload never follows to another origin');
   for my $s (@slots) {
-    my ($accessor, $slot, $point, $way) = @$s{qw(accessor slot point way)};
-    subtest "$accessor slot \"$slot\": " . ('read' eq $way ? 'a download follows to another origin, bare'
-      : 'an upload never follows to another origin') => sub {
+    my ($accessor, $slot, $op, $point, $way) = @$s{qw(accessor slot op point way)};
+    subtest "$accessor slot \"$slot\": $outcome{$way}" => sub {
       $clear->();
-      my $want = 'read' eq $way ? $point->{response}{media} : 'application/json';
-      my $client = ProjectNameSDK->new(ProjectNameTestRunner::at_path(ProjectNameTestRunner::signed({
-        base => $api->{base}, %{ ProjectNameTestRunner::credential($SECRET, $SECRET) },
+      my $want = 'write' eq $way ? 'application/json' : $point->{response}{media};
+      my $given = { base => $api->{base}, %{ ProjectNameTestRunner::credential($SECRET, $SECRET) },
         clean => { values => [$SECRET] },
-        headers => { authorization => "Bearer $SECRET", 'x-want' => $want } })));
+        headers => { authorization => "Bearer $SECRET", 'x-want' => $want, 'x-hop' => "$s->{hop}" } };
+      # A signer refuses a form it cannot hash, so there the header is the credential.
+      my $unsigned = 'multipart' eq (($point->{body} || {})->{kind} // '') && ProjectNameTestRunner::signs($given);
+      my $client = ProjectNameSDK->new(ProjectNameTestRunner::at_path(
+        $unsigned ? { %$given, auth => { active => 0 } } : ProjectNameTestRunner::signed($given)));
       my $ent = $client->$accessor();
       $ent->data_set(params($point));
-      $ent->match_set(params($point));
+      $ent->match_set({ %{ params($point) },
+        %{ 'write' eq $way || 'load' eq $op ? {} : (filled($client, $op, $point, 'origin'))[0] } });
       my $handle = $ent->binary('' eq $slot ? undef : $slot);
       my $explain = {};
       if ('read' eq $way) {
         same($handle->bytes(undef, { explain => $explain }), 'FAR-BYTES', 'the far bytes');
         same($wheres->(), ['api', 'other'], 'both origins reached');
+        same([@{ $other->{arrived}->()->[0] }{qw(method body)}], ['GET', ''], 'the hop asks, and sends nothing');
         ok($carries->($api->{arrived}->()->[0]), 'the API got the credential');
         $bare->();
         $tally{followed}++;
       }
       else {
-        my $err = eval { $handle->put($client->binary->bytes('UP', { type => $point->{body}{media} }),
-          undef, { explain => $explain }); 1 } ? undef : $@;
-        $refused->($err, 'put', qr/an upload never follows/);
+        my $err = refusal(sub { 'send' eq $way ? $handle->bytes(undef, { explain => $explain })
+          : $handle->put($client->binary->bytes('UP', { type => $point->{body}{media} }), undef, { explain => $explain }) });
+        $refused->($err, $way, qr/an upload never follows/);
         same($wheres->(), ['api'], 'only the API reached');
         ok(ref $explain->{err}, 'the explain record holds the error');
         ok(JSON::PP->new->allow_blessed->convert_blessed->allow_unknown->encode($explain) !~ /\Q$CAPABILITY\E/,
@@ -1231,17 +1367,14 @@ sub drain {
 # coding, its type and its length, by the functions the feature uses.
 subtest 'codec: core read: H31: the core read refuses a coded answer, another type and a short body' => sub {
   my $acc = accessors($PROBE);
-  my $read;
+  my @reads;
   for my $ename (sort keys %{ $CONFIG->{entity} }) {
     next unless defined $acc->{$ename};
-    my $ops = $CONFIG->{entity}{$ename}{op} || {};
-    for my $point (@{ ($ops->{load} || {})->{points} || [] }) {
-      my $rs = $point->{response};
-      $read //= { accessor => $acc->{$ename}, point => $point }
-        if ref $rs eq 'HASH' && 'raw' eq ($rs->{kind} // '') && $rs->{binary}
-          && !defined transfer_header($ops, 'load', $point);
-    }
+    my $found = slot_reads($CONFIG->{entity}{$ename}{op} || {});
+    push @reads, map { { accessor => $acc->{$ename}, op => $found->{$_}[0], point => $found->{$_}[1] } } sort keys %$found;
   }
+  # A load's comes first.
+  my ($read) = ((grep { 'load' eq $_->{op} } @reads), @reads);
   return plan skip_all => 'this SDK has no binary read' unless $read;
   my $FILE = 'CORE-' . ('c' x 95);
   my $media = $read->{point}{response}{media};

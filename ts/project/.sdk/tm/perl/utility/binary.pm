@@ -193,7 +193,9 @@ sub spent {
 sub open {
   my ($self, $ctx) = @_;
   my @parts = @{ $self->{parts} };
-  my $transfer = $ctx->{transfer};
+  # A read counts the file that comes, never the body it sends.
+  my $transfer = ref $ctx->{transfer} eq 'HASH' && 'read' eq ($ctx->{transfer}{direction} // '')
+    ? undef : $ctx->{transfer};
   if (ref $transfer eq 'HASH') {
     $transfer->{attempt} = ($transfer->{attempt} || 0) + 1;
     $transfer->{count} = 0;

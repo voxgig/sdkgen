@@ -16,7 +16,8 @@ require(Cwd::abs_path("$__dir/../media.pm"));
 # `{ entity, slot, op, select, direction }`. A slot, as the entity component
 # derived it from the model, is the action whose points move its bytes ('' for
 # the entity's own) and the operations that read and write them:
-# `{ action, read?, write? }`.
+# `{ action, read?, write?, omit? }`. A read that is no load sends the entity's
+# match as its data, less the names in `omit`.
 package ProjectNameBinaryHandle;
 
 sub new {
@@ -34,7 +35,7 @@ sub name { $_[0]->{slot} }
 # The whole body, or one range of it, within maxBuffer.
 sub bytes {
   my ($self, $opts, $ctrl) = @_;
-  my $call = $self->_call('read');
+  my $call = $self->_call('read', $opts);
   my $feature = $self->_feature;
   return $feature->bytes($call, $opts, $ctrl) if $feature;
   die $self->_inactive('read a range') if ref $opts eq 'HASH' && defined $opts->{range};
@@ -61,30 +62,30 @@ sub put {
 # chunk, undef at the end.
 sub stream {
   my ($self, $opts, $ctrl) = @_;
-  return $self->_feature('stream')->stream($self->_call('read'), $opts, $ctrl);
+  return $self->_feature('stream')->stream($self->_call('read', $opts), $opts, $ctrl);
 }
 
 sub open {
   my ($self, $opts, $ctrl) = @_;
-  return $self->_feature('open')->stream($self->_call('read'), $opts, $ctrl);
+  return $self->_feature('open')->stream($self->_call('read', $opts), $opts, $ctrl);
 }
 
 # The body copied into a filehandle or a callback; answers the entity.
 sub pipe {
   my ($self, $sink, $opts, $ctrl) = @_;
-  return $self->_feature('pipe')->pipe($self->_call('read'), $sink, $opts, $ctrl);
+  return $self->_feature('pipe')->pipe($self->_call('read', $opts), $sink, $opts, $ctrl);
 }
 
 # The body written to the caller's path; answers the entity.
 sub save {
   my ($self, $path, $opts, $ctrl) = @_;
-  return $self->_feature('save')->save($self->_call('read'), $path, $opts, $ctrl);
+  return $self->_feature('save')->save($self->_call('read', $opts), $path, $opts, $ctrl);
 }
 
 # Under the server's name, once made safe; answers the entity.
 sub saveInto {
   my ($self, $dir, $opts, $ctrl) = @_;
-  return $self->_feature('saveInto')->saveInto($self->_call('read'), $dir, $opts, $ctrl);
+  return $self->_feature('saveInto')->saveInto($self->_call('read', $opts), $dir, $opts, $ctrl);
 }
 
 # What the server said of the last completed transfer of this slot.
@@ -112,15 +113,49 @@ sub _feature {
 }
 
 sub _call {
-  my ($self, $way) = @_;
+  my ($self, $way, $opts) = @_;
   my $def = $self->_direction($way);
+  my $op = $def->{$way};
+  my $select = {};
+  if ('read' eq $way && 'load' ne $op) {
+    my %given = 'HASH' eq ref $opts ? %$opts : ();
+    $self->_whole($op, \%given);
+    $select = $self->_data($op, $def->{omit} || [], $given{args});
+  }
+  $select->{'$action'} = $def->{action} if '' ne $def->{action};
   return {
     entity => $self->{entity},
     slot => $self->{slot},
-    op => $def->{$way},
-    select => ('' eq $def->{action} ? {} : { '$action' => $def->{action} }),
+    op => $op,
+    select => $select,
     direction => $way,
   };
+}
+
+# The data of a read that sends some: the entity's match as it holds it, its
+# files among them, and over it what this one call adds.
+sub _data {
+  my ($self, $op, $omit, $args) = @_;
+  my $added = defined $args ? ProjectNameUtilities::record($args) : {};
+  die $self->_error('request_args_invalid', 'The args option holds names with their values: '
+    . "the fields that the operation \"$op\" takes.") unless Voxgig::Struct::ismap($added);
+  my $held = $self->{entity}{_match};
+  my %left = map { ($_ => 1) } @$omit;
+  my $data = Voxgig::Struct::jm(map { ($_ => $held->{$_}) } grep { !$left{$_} } keys %$held);
+  $data->{$_} = $added->{$_} for keys %$added;
+  delete $data->{'$action'};
+  return $data;
+}
+
+# Only a GET answers part of a file: any other read is asked for all of it.
+sub _whole {
+  my ($self, $op, $given) = @_;
+  my $what = defined $given->{range} ? 'range' : defined $given->{resume} ? 'resume token'
+    : ProjectNameHelpers::is_true($given->{keepPartial}) ? 'keepPartial' : undef;
+  return unless defined $what;
+  die $self->_error('range' eq $what ? 'binary_range_invalid' : 'binary_resume_invalid',
+    "The binary slot \"$self->{slot}\" of entity \"" . $self->{entity}->get_name . "\" takes no "
+    . "$what: its operation \"$op\" reads the file in one piece.");
 }
 
 sub _known {

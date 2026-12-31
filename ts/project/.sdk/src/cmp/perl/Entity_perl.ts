@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, camelify, names,
   File, Folder, Fragment,
-  entityClassName, entityCollection, entitySlots, entitySession,
+  entityClassName, entityCollection, entitySlots, entitySession, entityMatchFiles, sendsData,
 } from '@voxgig/sdkgen'
 
 import {
@@ -37,7 +37,12 @@ const Entity = cmp(function Entity(props: any) {
   const q = (v: string) => "'" + v.replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'"
   const slotDefs = slots.map((slot: any) => '  ' + q(slot.name) + ' => { action => ' +
     q(slot.action) + (null == slot.read ? '' : ', read => ' + q(slot.read)) +
-    (null == slot.write ? '' : ', write => ' + q(slot.write)) + ' },').join('\n')
+    (null == slot.write ? '' : ', write => ' + q(slot.write)) +
+    (null == slot.omit ? '' : ', omit => [' + slot.omit.map(q).join(', ') + ']') + ' },').join('\n')
+  const matchrep = !slots.some(sendsData) ? {} : {
+    'Voxgig::Struct::clone($self->{_match})': model.const.Name + 'Utilities::shown_match(' +
+      ['$self->{_match}', ...entityMatchFiles(entity).map(q)].join(', ') + ')',
+  }
   const named = slots.filter((slot: any) => '' !== slot.name).map((slot: any) => slot.name)
 
   const binaryImport = 0 === slots.length ? '' :
@@ -109,6 +114,7 @@ sub _binary_session {
         from: ff + 'Entity.fragment.pm',
         replace: {
           ...entrep,
+          ...matchrep,
           ProjectName: model.const.Name,
           EntityName: entity.Name,
           entityname: entity.name,

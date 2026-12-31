@@ -213,6 +213,14 @@ sub through_handle {
   return ref $ctx->{ctrl} && defined $ctx->{ctrl}{transfer} ? 1 : 0;
 }
 
+# Whether a handle's read sends the entity's match as its data: any but a load.
+# (ProjectNameContext $ctx) -> Bool
+sub sends_match {
+  my ($ctx) = @_;
+  return through_handle($ctx) && 'read' eq ($ctx->{ctrl}{transfer}{direction} // '')
+    && 'load' ne $ctx->{op}{name} ? 1 : 0;
+}
+
 # What the entity's match holds for an argument of a call through a handle, by
 # its name or the name it is sent by, unless that is another argument's name.
 # (ProjectNameContext $ctx, HashRef|undef $point, HashRef $arg) -> Any

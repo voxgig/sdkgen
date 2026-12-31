@@ -365,6 +365,30 @@ sub record {
   return defined $map ? plain($map) : undef;
 }
 
+# What a reader gets of a match that a handle sends as a call's data: what a file
+# or a whole body in it is, never its content.
+# (HashRef $match, Str @files) -> HashRef
+sub shown_match {
+  my ($match, @files) = @_;
+  my $out = Voxgig::Struct::clone($match);
+  my %held = map { ($_ => 1) } @files, $ProjectNameUtilities::RAW_BODY;
+  $out->{$_} = _shown($out->{$_}, $held{$_}) for keys %$out;
+  return $out;
+}
+
+# (Any $val, Bool $file) -> Any
+sub _shown {
+  my ($val, $file) = @_;
+  return $file && defined $val ? { 'binary$' => 'bytes', size => length ProjectNameBinary::to_bytes($val) } : $val
+    unless ref $val;
+  return $val->TO_JSON if is_source($val);
+  return { 'binary$' => 'stream' } if read_once($val);
+  return $val unless is_plain_node($val);
+  return [map { _shown($_, $file) } @$val] if Voxgig::Struct::islist($val);
+  $val->{$_} = _shown($val->{$_}) for keys %$val;
+  return $val;
+}
+
 # A raw request's arguments as the pipeline reads them, given as a hash, an
 # object or a list: its headers, query and params as hashes, and its method and
 # path as text. A query given as text joins the path. The second answer refuses

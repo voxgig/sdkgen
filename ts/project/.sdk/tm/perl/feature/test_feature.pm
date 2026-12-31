@@ -81,23 +81,26 @@ our @ISA = ('ProjectNameBaseFeature');
 
 my $SLOT_CHUNK = 65536;
 
+my @SLOT_READERS = qw(load create update patch remove);
+
 # What a point moves: bytes out of a slot, bytes into one, or a multipart body
 # whose binary fields each fill a slot. An unnamed raw write is a slot's only
-# beside an unnamed read among the entity's load points; else it is the
-# operation's own body, and its bytes are not kept.
+# beside an unnamed read among `$reads`, the entity's points; else it is the
+# operation's own body, and its bytes are not kept. A point that takes and
+# answers bytes moves them the way its handle asks.
 sub slot_kind {
-  my ($point, $opname, $loads) = @_;
+  my ($point, $opname, $reads, $way) = @_;
   my $writes = grep { $_ eq $opname } qw(create update patch);
-  my $res = ProjectNameHelpers::gp($point, 'response');
   my $body = ProjectNameHelpers::gp($point, 'body');
   my $true = sub { ProjectNameHelpers::is_true($_[0]) };
-  return 'read' if 'load' eq $opname && 'raw' eq (ProjectNameHelpers::gp($res, 'kind') // '')
-    && $true->(ProjectNameHelpers::gp($res, 'binary'));
-  if ($writes && 'raw' eq (ProjectNameHelpers::gp($body, 'kind') // '')
-    && $true->(ProjectNameHelpers::gp($body, 'binary'))) {
+  my $bytes = sub {
+    my $side = ProjectNameHelpers::gp(@_);
+    return 'raw' eq (ProjectNameHelpers::gp($side, 'kind') // '') && $true->(ProjectNameHelpers::gp($side, 'binary'));
+  };
+  return 'read' if 'write' ne ($way // '') && $bytes->($point, 'response');
+  if ($writes && $bytes->($point, 'body')) {
     my $named = sub { defined ProjectNameHelpers::gp(ProjectNameHelpers::gp($_[0], 'select'), '$action') };
-    return 'write' if $named->($point) || grep { !$named->($_) && 'read' eq (slot_kind($_, 'load') // '') }
-      (Voxgig::Struct::islist($loads) ? @$loads : ());
+    return 'write' if $named->($point) || grep { !$named->($_) && $bytes->($_, 'response') } @$reads;
     return undef;
   }
   if ($writes && 'multipart' eq (ProjectNameHelpers::gp($body, 'kind') // '')) {
@@ -355,8 +358,11 @@ sub init {
       $entity->{ $op->{entity} } = $entmap;
     }
 
-    my $slotkind = slot_kind($fctx->{point}, $op->{name},
-      ProjectNameHelpers::gpath($fctx->{config}, ['entity', $op->{entity}, 'op', 'load', 'points']));
+    my @reads = map {
+      my $points = ProjectNameHelpers::gpath($fctx->{config}, ['entity', $op->{entity}, 'op', $_, 'points']);
+      Voxgig::Struct::islist($points) ? @$points : ();
+    } @SLOT_READERS;
+    my $slotkind = slot_kind($fctx->{point}, $op->{name}, \@reads, ($fctx->{transfer} || {})->{direction});
     return $test_self->_slot_answer($fctx, $op, $entmap, $_fetchdef, $slotkind, $respond)
       if defined $slotkind && ('read' eq $slotkind || 'write' eq $slotkind);
 

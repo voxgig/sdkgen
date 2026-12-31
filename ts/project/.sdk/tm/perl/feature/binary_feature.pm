@@ -143,8 +143,8 @@ sub _option_off {
 sub PreRequest {
   my ($self, $ctx) = @_;
   my $transfer = $ctx->{transfer};
-  my $way = _moves($ctx);
-  if (defined $way && $self->_option_off($way)) {
+  my ($way) = grep { $self->_option_off($_) } _moves($ctx);
+  if (defined $way) {
     $ctx->{out}{request} = $self->_denied($ctx, $way);
     return;
   }
@@ -317,18 +317,17 @@ sub _sent {
   return;
 }
 
+# The ways a call moves bytes: a read may send a file too.
 sub _moves {
   my ($ctx) = @_;
-  my $point = $ctx->{point};
-  my $response = ProjectNameHelpers::gp($point, 'response');
-  return 'read' if 'raw' eq (ProjectNameHelpers::gp($response, 'kind') // '')
-    && ProjectNameHelpers::is_true(ProjectNameHelpers::gp($response, 'binary'))
-    && defined $ctx->{transfer};
-  my $body = ProjectNameHelpers::gp($point, 'body');
-  return 'write' if ('raw' eq (ProjectNameHelpers::gp($body, 'kind') // '')
-    && ProjectNameHelpers::is_true(ProjectNameHelpers::gp($body, 'binary')))
-    || (ref $ctx->{sources} eq 'HASH' && %{ $ctx->{sources} });
-  return undef;
+  my $raw = sub {
+    my $side = ProjectNameHelpers::gp($ctx->{point}, $_[0]);
+    return 'raw' eq (ProjectNameHelpers::gp($side, 'kind') // '')
+      && ProjectNameHelpers::is_true(ProjectNameHelpers::gp($side, 'binary'));
+  };
+  my $way = ref $ctx->{transfer} eq 'HASH' ? $ctx->{transfer}{direction} // '' : '';
+  my $sent = $raw->('body') || (ref $ctx->{sources} eq 'HASH' && %{ $ctx->{sources} });
+  return ('read' eq $way && $raw->('response') ? 'read' : (), $sent ? 'write' : ());
 }
 
 sub _denied {
@@ -453,8 +452,9 @@ sub _receive {
     die $err;
   }
 
-  # A sink that can be kept is resumed through, where the plugin is.
-  my $resume = $self->{plugins}{resume};
+  # A sink that can be kept is resumed through, where the plugin is. The rest
+  # of a file is asked for by a load alone.
+  my $resume = 'load' eq ($ctx->{op}{name} // '') ? $self->{plugins}{resume} : undef;
   return $resume->{receive}->($self, $RESUME_ENV, $ctx, $response, $transfer, $expect, $out)
     if $resume && ref $out->{keep} eq 'CODE';
 

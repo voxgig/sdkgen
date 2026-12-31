@@ -98,7 +98,8 @@ $REGISTRY{make_url} = sub {
     }
   }
 
-  $result->{resmatch} = $resmatch;
+  # A read that sends the match leaves it as it was.
+  $result->{resmatch} = $resmatch unless sends_match($ctx);
   return ($url . $fragment, undef);
 };
 
