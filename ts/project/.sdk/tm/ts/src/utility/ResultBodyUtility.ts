@@ -470,6 +470,7 @@ function copyValue(val: any): any {
 export {
   answerDetail,
   bodyError,
+  boundedText,
   cancel,
   copyValue,
   eventRecord,

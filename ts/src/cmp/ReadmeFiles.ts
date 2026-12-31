@@ -5,7 +5,8 @@ import { KIT, getModelPath } from '../types'
 import { atTier } from '../helpers/codec'
 import { codeCell } from '../helpers/doctext'
 import {
-  carriedItems, carriedUses, entitySession, entitySlots, handlePoints, linkFact, slotMedia,
+  SESSION_DIALECT, carriedItems, carriedUses, entitySession, entitySlots, handlePoints, linkFact,
+  shipsPlugin, slotMedia,
 } from '../helpers/opShape'
 import type { BinarySlot, OpShapeItem, SlotWay } from '../helpers/opShape'
 import { fileCallItems, isIfMatch, sessionMatchItems, slotMatchItems } from '../helpers/opExample'
@@ -65,25 +66,14 @@ const PLUGIN_METHODS: Record<string, (FileMethod | PluginMethod)[]> = {
 // The ways in which a handle moves a slot's bytes by a link.
 const LINK_WAYS: SlotWay[] = ['read', 'write']
 
-// The plugin that speaks each session dialect, and how prose names it.
-const SESSION_DIALECT: Record<string, { plugin: string, name: string }> = {
-  tus: { plugin: 'session-tus', name: '`tus` 1.0.0' },
-  ietf: { plugin: 'session-rufh', name: 'the IETF draft "Resumable Uploads for HTTP"' },
-}
-
-
-// Whether a target's SDK ships a plugin, which names its source there by target.
-function shipsPlugin(plugin: any, target: any): boolean {
-  const def = plugin?.def ?? {}
-  return 0 === Object.keys(def).length || null != def[target?.origname || target?.name]
-}
-
 
 // The handle methods a target's SDK carries: the two of core, then what the
 // binary feature and the plugins the project turned on add. `links` holds the
-// ways in which its handles move bytes by a link, where they do.
+// ways in which its handles move bytes by a link, where they do, and `sessions`
+// the dialects in which a link can open an upload session for them.
 function fileMethods(model: any, target: any): {
-  feature: boolean, plugins: string[], methods: (FileMethod | PluginMethod)[], links?: SlotWay[]
+  feature: boolean, plugins: string[], methods: (FileMethod | PluginMethod)[], links?: SlotWay[],
+  sessions?: string[]
 } {
   const feature = featureDocs(model, target).some((f: any) => 'binary' === f.name)
   const active: any = !feature ? {} : getModelPath(model,
@@ -96,7 +86,12 @@ function fileMethods(model: any, target: any): {
       methods.push(...(PLUGIN_METHODS[plugin] || []))
     }
   }
-  return { feature, plugins, methods, ...(plugins.includes('indirect') ? { links: LINK_WAYS } : {}) }
+  return {
+    feature, plugins, methods, ...(!plugins.includes('indirect') ? {} : {
+      links: LINK_WAYS,
+      sessions: [...SESSION_DIALECT].filter(([, { plugin }]) => plugins.includes(plugin)).map(([dialect]) => dialect),
+    }),
+  }
 }
 
 
@@ -262,13 +257,13 @@ const ReadmeRefCarried = cmp(function ReadmeRefCarried(props: any) {
   if (0 === carried.length) {
     return
   }
-  const { links } = fileMethods(props.ctx$.model, props.target)
+  const { links, sessions } = fileMethods(props.ctx$.model, props.target)
 
   Content(`### Headers and cookies
 
 Pass each of these beside the operation's other arguments, under the name in
 the first column. The request sends it as the header or cookie named.${
-  0 === carriedItems(handlePoints(props.entity, { links })).length ? '' : `
+  0 === carriedItems(handlePoints(props.entity, { links, sessions })).length ? '' : `
 A slot's handle, or an upload session, takes it from the entity's match.`}
 
 | Argument | Sent as | Operations | Required |
@@ -293,8 +288,8 @@ A slot's handle, or an upload session, takes it from the entity's match.`}
 const ReadmeRefSlots = cmp(function ReadmeRefSlots(props: any) {
   const { target, entity, ctx$ } = props
   const lang: FileLang = props.lang
-  const { feature, plugins, methods, links } = fileMethods(ctx$.model, target)
-  const slots = entitySlots(entity, { links })
+  const { feature, plugins, methods, links, sessions } = fileMethods(ctx$.model, target)
+  const slots = entitySlots(entity, { links, sessions })
 
   if (0 === slots.length || !atTier(target, 'encoded')) {
     return
@@ -419,7 +414,7 @@ const ReadmeRefSession = cmp(function ReadmeRefSession(props: any) {
   const { target, entity, ctx$ } = props
   const lang: FileLang = props.lang
   const session = entitySession(entity)
-  const dialect = null == session ? undefined : SESSION_DIALECT[session.dialect]
+  const dialect = null == session ? undefined : SESSION_DIALECT.get(session.dialect)
 
   if (null == lang.session || null == dialect || !atTier(target, 'encoded') ||
     !fileMethods(ctx$.model, target).plugins.includes(dialect.plugin)) {
@@ -471,7 +466,8 @@ ${tagNote([...fileCallItems(entity, 'create'), ...sessionMatchItems(entity)])}`)
 const ReadmeEntityFiles = cmp(function ReadmeEntityFiles(props: any) {
   const { target, entity, ctx$ } = props
   const lang: FileLang = props.lang
-  const slots = entitySlots(entity, { links: fileMethods(ctx$.model, target).links })
+  const { links, sessions } = fileMethods(ctx$.model, target)
+  const slots = entitySlots(entity, { links, sessions })
 
   if (0 === slots.length || !atTier(target, 'encoded')) {
     return
@@ -517,10 +513,10 @@ ${note}[REFERENCE.md](REFERENCE.md) lists every method of the handle.
 const ReadmeFeatureFiles = cmp(function ReadmeFeatureFiles(props: any) {
   const { ctx$, target } = props
   const entities: any = getModelPath(ctx$.model, `main.${KIT}.entity`, { required: false }) || {}
-  const { links } = fileMethods(ctx$.model, target)
+  const { links, sessions } = fileMethods(ctx$.model, target)
   const holders = Object.keys(entities).sort()
     .map((key: string) => entities[key])
-    .filter((e: any) => null != e && false !== e.active && 0 < entitySlots(e, { links }).length)
+    .filter((e: any) => null != e && false !== e.active && 0 < entitySlots(e, { links, sessions }).length)
     .map((e: any) => e.Name || camelify(e.name))
 
   if (0 === holders.length) {

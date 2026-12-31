@@ -42,21 +42,42 @@ function limitOf(headers) {
 }
 
 
+const offsetOf = (headers) => integerOf(headers, 'upload-offset')
+
+const sizeOf = (headers) => integerOf(headers, 'upload-length')
+
+const offsetHeaders = () => ({ 'upload-draft-interop-version': INTEROP_VERSION })
+
+
+const appendHeaders = (offset, _length, last) => ({
+  'upload-draft-interop-version': INTEROP_VERSION,
+  'upload-offset': String(offset),
+  'upload-complete': last ? '?1' : '?0',
+  'content-type': APPEND_TYPE,
+})
+
+
 const binarySessionRufh = {
   name: 'session-rufh',
   dialect: 'ietf',
   revision: REVISION,
-  offsetHeaders: () => ({ 'upload-draft-interop-version': INTEROP_VERSION }),
-  appendHeaders: (offset, _length, last) => ({
-    'upload-draft-interop-version': INTEROP_VERSION,
-    'upload-offset': String(offset),
-    'upload-complete': last ? '?1' : '?0',
-    'content-type': APPEND_TYPE,
-  }),
-  offsetOf: (headers) => integerOf(headers, 'upload-offset'),
-  sizeOf: (headers) => integerOf(headers, 'upload-length'),
+  offsetHeaders,
+  appendHeaders,
+  offsetOf,
+  sizeOf,
   limitOf,
   completeOf,
+  link: {
+    signals: true,
+    offset: () => ({ method: 'HEAD', headers: offsetHeaders() }),
+    append: (offset, length, _size, last) =>
+      ({ method: 'PATCH', headers: appendHeaders(offset, length, last) }),
+    abandon: () => ({ method: 'DELETE', headers: offsetHeaders() }),
+    told: ({ headers }) => ({
+      offset: offsetOf(headers), size: sizeOf(headers), limit: limitOf(headers),
+      complete: completeOf(headers),
+    }),
+  },
 }
 
 

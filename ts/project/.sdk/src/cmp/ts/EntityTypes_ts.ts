@@ -6,7 +6,7 @@ import {
   File, Content,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, opActions, entityMatchItems, entityCollection } from '@voxgig/sdkgen'
+import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, opActions, entityMatchItems, entityCollection, linkedSlotOptions } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -45,6 +45,7 @@ function namesSource(ent: any): boolean {
 
 const EntityTypes = cmp(function EntityTypes(props: any) {
   const { model, log } = props.ctx$
+  const { target } = props
 
   const entity = getModelPath(model, `main.${KIT}.entity`, { only_active: false, required: false })
   // Every entity, active or not: a Root scaffolded before create-sdkgen
@@ -90,7 +91,7 @@ ${entityList.some(namesSource) ? `import type { ${SOURCE} } from './utility/Bina
 // another argument of a route that a binary handle calls.
 export interface ${tsMatchTypeName(ent, entityCollection(model))} {
 `)
-      entityMatchItems(ent, { links: ['read', 'write'] }).forEach((it: any) => {
+      entityMatchItems(ent, linkedSlotOptions(model, target)).forEach((it: any) => {
         const types = [...new Set(it.types.map((t: any) => canonToType(t, LANG)))]
         Content(`  ${propKey(it.name)}?: ${types.join(' | ')}
 `)

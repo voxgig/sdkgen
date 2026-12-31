@@ -1,44 +1,25 @@
 import { test, describe, before, after, mock } from 'node:test'
 import { ok, deepStrictEqual, strictEqual } from 'node:assert'
 
-import { createServer, request } from 'node:http'
+import { request } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { createHash } from 'node:crypto'
 import Fs from 'node:fs'
 import Path from 'node:path'
 
 import { BaseFeature, ProjectNameSDK } from '../../..'
-import { atHome, atPath, credential, finishes, keyed, place as setAt } from '../../utility/index'
+import { atPath, finishes, keyed } from '../../utility/index'
 import {
-  accessors, client, CONFIG, featured, handle, has, lacking, needs, partials, PROBE, refused, tmpdir,
+  adding, AUTH, BARE, basic, CANARY, carries, client, CONFIG, counting as countingFrom, credentialed as held,
+  directly, directOps, featured, handed, handle, has, holding as holds, inFuture, kept, label, lacking, linkSlots,
+  listen, needs, partials, PROBE, probing, quoted, refused, SECRETS, signature, stating, strange, tmpdir, turnedOn,
 } from './BinarySupport'
-import type { Slot } from './BinarySupport'
+import type { Arrived, Kind, Link, LinkSlot, Said } from './BinarySupport'
 
 
 // Every slot that a link moves, against a listener for the API, whose answers
 // state the links, and one for another origin, which holds the files and records
 // every request. The slots come from the client's own config, so no case names an entity.
-
-// How a slot's link is come by: an action hands one out at each call, a load
-// answers the record that states one, and what a create or an update answered
-// is the only record that will.
-type Kind = 'action' | 'load' | 'record'
-
-// `complete` is the operation that ends a write, as the model states it.
-type LinkSlot = Slot & { way: string, kind: Kind, complete?: any }
-
-type Arrived = { method: string, url: string, headers: Record<string, any>, body: Buffer }
-
-// An answer: `cut` ends its body early, `stall` leaves it open, and `wait` is
-// how long it takes to come.
-type Said = {
-  status?: number, headers?: Record<string, any>, body?: any, cut?: number, stall?: number, wait?: number
-}
-
-type Link = {
-  url?: any, until?: any, method?: any, headers?: Record<string, any>, digest?: any,
-  fields?: Record<string, any>, part?: any
-}
 
 type Plan = {
   // The parts of the nth link handed out, over those of a link that works.
@@ -49,67 +30,15 @@ type Plan = {
 }
 
 
-const OPS = ['load', 'list', 'create', 'update', 'patch', 'remove']
-
 const SIZE = 70000
 const ETAG = '"v1"'
 const FILE = Buffer.from(Array.from({ length: SIZE }, (_v, i) => (i * 7) & 255))
 const SHA256 = createHash('sha256').update(FILE).digest()
 const SHA512 = createHash('sha512').update(FILE).digest()
 
-// Each link's own signature, a secret by its length.
-const signature = (n: number) => 'Zq8tLmW2xYb4Rk0c' + n
-const CANARY = 'canary-t7Yh3Kq9'
-
-// What a transport sends by itself, with what a file is asked for by.
-const BARE = ['accept', 'accept-encoding', 'accept-language', 'connection', 'host', 'sec-fetch-mode',
-  'user-agent']
-
 // Where the suite's own links stand, so that a case can state every part.
 const STATED = { url: 'link.href', expires: 'link.until', method: 'link.method', headers: 'link.headers',
   digest: 'link.sha256' }
-
-
-// The slots, as the generator makes them: each link a point states, by its slot
-// and direction, an action's first, then a plain load's, then a plain create's.
-function linkSlots(): LinkSlot[] {
-  const acc = accessors(PROBE)
-  const out: LinkSlot[] = []
-  for (const entity of Object.keys(CONFIG.entity).sort()) {
-    const accessor = acc[entity]
-    const ops = CONFIG.entity[entity].op || {}
-    if (null == accessor) continue
-    const found: (LinkSlot & { rank: number })[] = []
-    for (const op of OPS) {
-      for (const point of ops[op]?.points || []) {
-        const plain = null == point.select?.$action
-        const kind: Kind = !plain ? 'action' : 'load' === op ? 'load' : 'record'
-        const rank = !plain ? 0 : 'load' === op ? 1 : 'create' === op ? 2 : 3
-        for (const { slot, dir: way, session, complete } of point.links || []) {
-          if (null == session) found.push({ entity, accessor, slot, op, point, way, kind, complete, rank })
-        }
-      }
-    }
-    for (const { rank, ...one } of found.sort((a, b) => a.rank - b.rank)) {
-      if (!out.some((o) => o.entity === entity && o.slot === one.slot && o.way === one.way)) {
-        out.push(one)
-      }
-    }
-  }
-  return out
-}
-
-
-// The operations that move the slot's bytes themselves.
-function directOps(entity: string, slot: string, way: string): string[] {
-  return ('read' === way ? ['load'] : ['create', 'update', 'patch']).filter((op) =>
-    (CONFIG.entity[entity].op?.[op]?.points || []).some((point: any) => {
-      const moved = 'read' === way ? point.response : point.body
-      return 'raw' === moved?.kind && true === moved.binary && slot === (point.select?.$action ?? '')
-    }))
-}
-
-const directly = (entity: string, slot: string, way: string) => 0 < directOps(entity, slot, way).length
 
 
 // The parts of a form that a request carries, in their order.
@@ -121,22 +50,6 @@ function formParts(req: Arrived): { name: string, type?: string, body: Buffer }[
     return { name: String(/name="([^"]*)"/.exec(head)?.[1]), type: /content-type: (.*)/i.exec(head)?.[1],
       body: Buffer.from(part.slice(at + 4, -2), 'latin1') }
   })
-}
-
-
-// A feature that notes each step of the pipeline.
-const probing = (note: (step: string) => void): any => Object.assign(new BaseFeature(), {
-  name: 'probe', active: true,
-  ...Object.fromEntries(['PrePoint', 'PreSpec', 'PreRequest', 'PreResponse', 'PreResult', 'PreDone',
-    'PreUnexpected'].map((step) => [step, () => { note(step) }])),
-})
-
-// The client, its transport wrapped to add a header to every request.
-const adding = (sdk: any): any => {
-  const inner = sdk._utility.fetcher
-  sdk._utility.fetcher = (ctx: any, url: string, def: any) =>
-    inner(ctx, url, { ...def, headers: { ...def.headers, 'x-added': CANARY } })
-  return sdk
 }
 
 
@@ -156,15 +69,6 @@ function proxied(proxy: string, url: string, def: any): Promise<any> {
   })
 }
 
-
-function place(into: any, path: string, value: any): void {
-  const names = path.split('.')
-  const last = names.pop() as string
-  names.reduce((at: any, name) => at[name] = at[name] ?? {}, into)[last] = value
-}
-
-
-const label = (slot: LinkSlot) => slot.entity + '.' + slot.op + ('' === slot.slot ? '' : ':' + slot.slot)
 
 const SLOTS = linkSlots()
 const READS = SLOTS.filter(({ entity, slot, way }) => 'read' === way && !directly(entity, slot, way))
@@ -187,17 +91,6 @@ const asked: Arrived[] = []
 const own: Arrived[] = []
 const gets: Arrived[] = []
 
-const say = (res: any, said: Said) => {
-  const body = null == said.body ? Buffer.alloc(0) :
-    Buffer.isBuffer(said.body) ? said.body : Buffer.from(String(said.body))
-  const given = said.cut ?? said.stall
-  res.writeHead(said.status ?? 200, { 'content-length': body.byteLength, ...said.headers })
-  if (null == given) {
-    return res.end(body)
-  }
-  res.write(body.subarray(0, given), () => null == said.stall && setImmediate(() => res.destroy()))
-}
-
 // The type the slot's link declares, made one: `image/*` is an image.
 const media = () => String(current?.point.links[0].media ?? 'application/octet-stream')
   .replace('*/*', 'application/octet-stream').replace('/*', '/x-test')
@@ -216,48 +109,7 @@ const file = (req: Arrived, over: Record<string, any> = {}): Said => {
 // What a file is answered by, or what stored one.
 const moved = (req: Arrived): Said => 'GET' === req.method ? file(req) : { headers: { etag: ETAG } }
 
-// What an answer that hands out a link holds: each part where the point's
-// link says it stands, in the record that the response transform takes.
-const handed = (point: any, link: Link): Said => {
-  const fact = point.links[0]
-  // What an entity comes from need not say every argument its operation took.
-  const record: any = { ...('record' === current.kind ? {} : needs(point).match), id: 'p1' }
-  const headers: Record<string, any> = { 'content-type': 'application/json' }
-  const put = (path: any, value: any) => {
-    if ('string' !== typeof path || undefined === value) return
-    path.startsWith('header:') ? headers[path.slice(7)] = value : place(record, path, value)
-  }
-  put(fact.url, link.url)
-  put(fact.expires, link.until)
-  put(fact.method, link.method)
-  put(fact.digest, link.digest)
-  put(fact.fields, link.fields)
-  put(fact.headers, link.headers)
-  Object.values(fact.complete?.fields || {}).forEach((path) => put(path, link.part ?? 'part'))
-  if (null != fact.headers && 'object' === typeof fact.headers) {
-    Object.values(fact.headers).forEach((path, i) => put(path, 'h' + i))
-  }
-  const at = /^`body\.(.+)`$/.exec(point.transform?.res)?.[1]
-  const answer = 'list' === current.op ? [record] : record
-  const body: any = null == at ? answer : {}
-  if (null != at) place(body, at, answer)
-  return { headers, body: JSON.stringify(body) }
-}
-
 const link = (n: number): Link => ({ url: far + '/files/take?sig=' + signature(n), ...plan.link?.(n) })
-
-const listen = (host: string, answer: (req: Arrived) => Said) => new Promise<any>((resolve) => {
-  const server = createServer((req, res) => {
-    const chunks: Buffer[] = []
-    req.on('data', (c: Buffer) => chunks.push(c))
-    req.on('end', () => {
-      const said = answer({ method: String(req.method), url: String(req.url), headers: req.headers,
-        body: Buffer.concat(chunks) })
-      null == said.wait ? say(res, said) : setTimeout(() => say(res, said), said.wait)
-    })
-  })
-  server.listen(0, host, () => resolve(server))
-})
 
 before(async () => {
   api = await listen('127.0.0.1', (req) => {
@@ -266,7 +118,7 @@ before(async () => {
       return moved(req)
     }
     asked.push(req)
-    return plan.api?.(req, asked.length) ?? (null != current ? handed(current.point, link(++links)) :
+    return plan.api?.(req, asked.length) ?? (null != current ? handed(current, link(++links)) :
       { headers: { 'content-type': 'application/json' }, body: '{}' })
   })
   elsewhere = await listen('localhost', (req) => {
@@ -285,18 +137,18 @@ after(async () => {
 })
 
 
-// The handle of an entity that has what the slot's link comes from: what the
-// operation needs, or the record that a call of it answered.
+// The handle of an entity that has what the slot's link comes from. The call
+// that answered its record is no part of a case.
 const holding = async (sdk: any, slot: LinkSlot = current, more: any = {}) => {
-  if ('record' !== slot.kind) {
-    return handle(sdk, slot)
-  }
-  const { data } = needs(slot.point)
-  const answered = await sdk[slot.accessor]()[slot.op]({ ...data, ...more })
-  const ent = Array.isArray(answered) ? answered[0] : answered
-  asked.length = 0
-  return { ent, h: '' === slot.slot ? ent.binary() : ent.binary(slot.slot) }
+  const both = await holds(sdk, slot, more)
+  if ('record' === slot.kind) asked.length = 0
+  return both
 }
+
+const counting = (block: string) => countingFrom(block, () => {
+  links = asked.length = own.length = gets.length = 0
+  plan = {}
+})
 
 const saved = async (h: any, opts?: any, ctrl?: any): Promise<{ dir: string, path: string }> => {
   const dir = tmpdir()
@@ -307,59 +159,12 @@ const saved = async (h: any, opts?: any, ctrl?: any): Promise<{ dir: string, pat
 
 const sigs = () => gets.map((req) => /sig=\w*?(\d+)$/.exec(req.url)?.[1]).join(',')
 
-// The headers of a request that a bare one does not have.
-const strange = (req: Arrived, but: string[] = []) =>
-  Object.keys(req.headers).filter((name) => ![...BARE, ...but].includes(name))
-
-const quoted = (err: any) => [String(err.message), String(err.stack), JSON.stringify(err)].join('\n')
-
-const inFuture = (ms: number) => new Date(Date.now() + ms).toISOString()
-
 // A time in nanoseconds, which no Date holds.
 const BEYOND = 1767139200000000000
 
 const asks = () => 'record' === current.kind ? 0 : 1
 
 const UNREADY: Said = { status: 202, headers: { 'retry-after': '0' } }
-
-
-// The credential the client's scheme sends, as the scheme places it.
-const AUTH = null != atHome(CONFIG.options)?.auth
-const SECRETS = ['cred-t5Rw8Zp1', 'cred-u6Sx9Aq2', 'cred-bought-m3Nj7', CANARY]
-const held = (extra: any = {}) => {
-  const opts: any = AUTH ? credential(SECRETS[0], SECRETS[1]) : {}
-  if (AUTH) setAt(opts, 'auth.active', true)
-  return { ...opts, headers: { 'x-canary': CANARY, cookie: 'sid=' + CANARY }, ...extra }
-}
-const basic = Buffer.from(SECRETS[0] + ':' + SECRETS[1]).toString('base64')
-const carries = (req: Arrived) => [...SECRETS, basic]
-  .filter((secret) => (req.url + JSON.stringify(req.headers) + req.body).includes(secret))
-const turnedOn = (over: Record<string, any> = {}, names: string[] = Object.keys(over)) =>
-  Object.fromEntries(names.filter(featured).map((name) => [name, { active: true, ...over[name] }]))
-
-// What a feature keeps, and what a link call is filed under.
-const kept = (sdk: any) => JSON.stringify(['_audit', '_cache', '_clienttrack', '_cost', '_debug',
-  '_idempotency', '_metrics', '_proxy', '_rbac', '_retry', '_telemetry'].map((name) => sdk[name]))
-
-
-// Counts the cases of a block, and says at its end how many ran.
-function counting(block: string): (run: () => Promise<void>) => Promise<void> {
-  let ran = 0
-  let failed = 0
-  after(() => console.log('binary: ' + block + ' ran ' + ran + ' case(s), ' + failed + ' failed'))
-  return async (run) => {
-    ran++
-    links = asked.length = own.length = gets.length = 0
-    plan = {}
-    try {
-      await run()
-    }
-    catch (err) {
-      failed++
-      throw err
-    }
-  }
-}
 
 
 describe('binary: indirect', {
@@ -920,7 +725,7 @@ describe('binary: indirect', {
     current.point.links = [{ ...fact, url: 'link.part', session: { dialect: 'offset' } }, fact]
     const { h } = await holding(client(base))
     plan = { api: () => {
-      const said = handed({ ...current.point, links: [fact] }, link(++links))
+      const said = handed({ ...current, point: { ...current.point, links: [fact] } }, link(++links))
       return { ...said, body: said.body.replace('"link":{', '"link":{"part":"' + far + '/part",') }
     } }
     ok(FILE.equals(Buffer.from(await h.bytes())))
@@ -1029,7 +834,7 @@ describe('binary: indirect', {
       plan = { far: (req) => ({ ...file(req), wait: 400 }) }
       ok(FILE.equals(Buffer.from(await (await holding(client(base, {}, {}, opts))).h.bytes())))
       if ('record' !== current.kind) {
-        plan = { api: () => ({ ...handed(current.point, link(1)), wait: 400 }) }
+        plan = { api: () => ({ ...handed(current, link(1)), wait: 400 }) }
         const err = await refused((await holding(client(base, {}, {}, opts))).h.bytes())
         deepStrictEqual([err.code, gets.length], ['timeout', 1])
       }
@@ -1133,7 +938,7 @@ describe('binary: indirect', {
     const answers: Record<string, Said> = {}
     const honours = (req: Arrived) => {
       const key = String(req.headers['idempotency-key'])
-      return answers[key] = answers[key] ?? handed(current.point, link(++links))
+      return answers[key] = answers[key] ?? handed(current, link(++links))
     }
     const { h } = await holding(client(base, {}, {}, turnedOn({ idempotency: {} })))
     const keyedByFeature = featured('idempotency') && 'GET' !== current.point.method
@@ -1171,7 +976,7 @@ describe('binary: indirect', {
       const seen: Arrived[] = []
       const hop = await listen('127.0.0.1', (req) => {
         seen.push(req)
-        return req.url.startsWith(far) ? file(req) : handed(current.point, link(++links))
+        return req.url.startsWith(far) ? file(req) : handed(current, link(++links))
       })
       try {
         const at = 'http://puser:pw-e2Hc7Dv5@127.0.0.1:' + (hop.address() as AddressInfo).port
@@ -1993,7 +1798,7 @@ describe('binary: indirect', {
       const seen: Arrived[] = []
       const hop = await listen('127.0.0.1', (req) => {
         seen.push(req)
-        return req.url.startsWith(far) ? moved(req) : handed(current.point, link(++links))
+        return req.url.startsWith(far) ? moved(req) : handed(current, link(++links))
       })
       try {
         const at = 'http://puser:pw-e2Hc7Dv5@127.0.0.1:' + (hop.address() as AddressInfo).port
@@ -2279,8 +2084,9 @@ describe('binary: indirect', {
   drive(WRITES.filter(({ complete }) => null != complete), ENDS, true)
 
 
+  const sessions = linkSlots(['graph', 'google', 'tus', 'ietf'])
   for (const { entity, slot, op, ...one } of SLOTS) {
-    const named = SLOTS.filter((other) => entity === other.entity && slot === other.slot)
+    const named = sessions.filter((other) => entity === other.entity && slot === other.slot)
     if (op !== named[0].op) continue
     for (const way of ['read', 'write']) {
       if (named.some((other) => way === other.way)) continue
@@ -2355,23 +2161,9 @@ describe('binary: indirect', {
 
   // Runs a case with the slot's link stated where the case can state each part.
   async function driven(slot: LinkSlot, facts: any, run: () => Promise<void>): Promise<void> {
-    const entity = CONFIG.entity[slot.entity]
-    const kept = { point: slot.point.links, entity: entity.links }
     current = slot
-    if (null != facts) {
-      slot.point.links = [facts]
-      entity.links = [...(entity.links || []), facts.url]
-    }
-    else {
-      slot.point.links = slot.point.links.filter((one: any) => slot.slot === one.slot && slot.way === one.dir)
-    }
-    try {
-      await counted(run)
-    }
-    finally {
-      slot.point.links = kept.point
-      entity.links = kept.entity
-    }
+    await stating(slot, null != facts ? [facts] : slot.point.links.filter((one: any) =>
+      slot.slot === one.slot && slot.way === one.dir && null == one.session), () => counted(run))
   }
 })
 

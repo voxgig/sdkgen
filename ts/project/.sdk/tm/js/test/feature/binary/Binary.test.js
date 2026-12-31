@@ -9,7 +9,7 @@ const { BaseFeature, ProjectNameSDK } = require('../../..')
 const { atPath, finishes } = require('../../utility/index')
 const {
   accessors, client, CONFIG, featured, handle, has, held, lacking, needs, partials, PROBE,
-  recording, refused, SET_HEADERS, sha, tmpdir, TRANSFER_HEADERS,
+  recording, refused, SET_HEADERS, sha, tmpdir, TRANSFER_HEADERS, unretried,
 } = require('./BinarySupport')
 
 
@@ -2031,6 +2031,47 @@ describe('binary: session', {
     strictEqual(s.patches, 3)
   })
 
+  // One append is refused; what the session is asked after that depends on the refusal.
+  const refusing = async (ref, opts, status, after) => {
+    const s = scriptedSession(ref, {
+      append: (s) => 1 !== s.patches ? undefined :
+        { status, headers: null == after ? {} : { 'retry-after': after }, body: {} },
+    })
+    const { ent } = await scriptedOpen(ref, s, { ...opts, session: { chunk: 1000 } }, SESSION_SIZE,
+      { feature: unretried() })
+    return { s, ent }
+  }
+
+  add('a refusal\'s time to wait passes, but for no longer than a stall may', async (ref) => {
+    const waited = async (opts, status, after) => {
+      const { s, ent } = await refusing(ref, opts, status, after)
+      const from = Date.now()
+      await ent.send(sessionContent(19))
+      deepStrictEqual([s.bytes.equals(sessionContent(19)), s.patches, s.reads], [true, 6, 2])
+      return Date.now() - from
+    }
+    for (const status of [429, 503]) {
+      const brief = await waited({ idle: 300 }, status, '60')
+      ok(290 <= brief && brief < 20000, String(brief))
+      const second = await waited({}, status, '1')
+      ok(990 <= second && second < 20000, String(second))
+    }
+    ok(await waited({}, 500, '60') < 20000)
+    ok(await waited({}, 503) < 20000)
+  })
+
+  add('a send given up on as it waits ends at once', async (ref) => {
+    const { s, ent } = await refusing(ref, {}, 503, '20')
+    const stop = new AbortController()
+    const from = Date.now()
+    const sending = ent.send(sessionContent(19), undefined, { signal: stop.signal })
+    setTimeout(() => stop.abort(new Error('changed my mind')), 50)
+    const err = await refused(sending)
+    deepStrictEqual([err.code, err.cause?.message, s.patches, s.reads],
+      ['request_aborted', 'changed my mind', 1, 1])
+    ok(Date.now() - from < 15000)
+  })
+
   add('H32: an empty source completes the session the dialect\'s way', async (ref) => {
     const s = scriptedSession(ref)
     const { ent } = await scriptedOpen(ref, s, {}, 0)
@@ -2349,6 +2390,18 @@ describe('binary: session', {
     await ent.send(sessionContent(25))
     strictEqual(s.patches, 1)
     deepStrictEqual(s.bytes, sessionContent(25))
+  })
+
+  add('a size that neither the source nor the session says is asked for', async (ref) => {
+    if (!has('stream')) return
+    const s = scriptedSession(ref, {
+      read: () => ({ status: 200, headers: { 'upload-offset': '0' }, body: { id: 's1', offset: 0 } }),
+    })
+    const { sdk, ent } = await scriptedOpen(ref, s)
+    const err = await refused(ent.send(sdk.binary.stream(callerStream(20).stream)))
+    strictEqual(err.code, 'binary_source_refused')
+    ok(err.message.includes('send() needs the size'), err.message)
+    strictEqual(s.patches, 0)
   })
 
   add('a source in a field the operation does not declare binary is refused, unsent', async (ref) => {

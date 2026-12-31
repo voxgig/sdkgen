@@ -183,6 +183,8 @@ type FarOptions = {
   type?: string
   digest?: string
   expires?: string | number
+  // The kind of upload session that the URL opens: graph, google, tus or ietf.
+  session?: string
 }
 
 
@@ -191,12 +193,14 @@ type BinarySources = {
   stream: (stream: any, opts?: SourceOptions & { size?: number }) => BinarySourceBase
   path: (path: string, opts?: SourceOptions) => BinarySourceBase
   link: (url: string, opts?: FarOptions) => BinaryFar
+  // Ends the upload session that a slot's token names, with what it holds.
+  abort: (token: any, ctrl?: MoveOptions) => Promise<void>
 }
 
 
-// A client's source constructors, and the file at a link. Those beyond bytes
-// belong to a plugin of the binary feature, reached through the client while
-// it is active.
+// A client's source constructors, the file at a link, and the end of an upload
+// session. Those beyond bytes belong to a plugin of the binary feature,
+// reached through the client while it is active.
 function makeBinary(client: any): BinarySources {
   const make = (plugin: string, kind: string, args: any[]) => {
     const source = client._binary?.source?.(kind)
@@ -211,6 +215,7 @@ function makeBinary(client: any): BinarySources {
     stream: (stream: any, opts?: any) => make('stream plugin', 'stream', [stream, opts]),
     path: (path: string, opts?: any) => make('fs plugin', 'path', [path, opts]),
     link: (url: string, opts?: any) => make('indirect plugin', 'link', [url, opts]),
+    abort: async (token: any, ctrl?: any) => make('indirect plugin', 'abort', [token, ctrl]),
   }
 }
 

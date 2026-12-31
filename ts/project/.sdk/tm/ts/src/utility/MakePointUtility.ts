@@ -192,36 +192,42 @@ function selectPoint(ctx: Context): Point | Error {
     const matched = -1 < best
 
     if (!matched) {
+      // A link that a record or a token holds needs no request, so no route.
+      const held = ctx.transfer?.held
+
       if (null != reqselector.$action) {
         const acting = points.filter((cand: any) => reqselector.$action === cand.select?.$action)
         if (0 === acting.length) {
           return ctx.error('point_action_invalid', 'Operation "' + op.name +
             '" action "' + reqselector.$action + '" is not valid.')
         }
-        return ctx.error('point_no_match', 'Operation "' + op.name + '" action "' +
-          reqselector.$action + '" has no endpoint whose required fields are all given (missing: ' +
-          absent(ctx, reqselector, selector, acting).join(', ') + ').')
+        if (!held) {
+          return ctx.error('point_no_match', 'Operation "' + op.name + '" action "' +
+            reqselector.$action + '" has no endpoint whose required fields are all given (missing: ' +
+            absent(ctx, reqselector, selector, acting).join(', ') + ').')
+        }
+        point = acting[0]
       }
+      else {
+        // A call without an action falls back to a point without one, as
+        // generation does, and only to a route the call can fill.
+        const plain = points.filter((cand: any) => null == cand.select?.$action)
 
-      // A call without an action falls back to a point without one, as
-      // generation does, and only to a route the call can fill.
-      const plain = points.filter((cand: any) => null == cand.select?.$action)
+        if (0 === plain.length) {
+          return ctx.error('point_action_required', 'Operation "' + op.name +
+            '" has only action endpoints; pass $action to choose one.')
+        }
 
-      if (0 === plain.length) {
-        return ctx.error('point_action_required', 'Operation "' + op.name +
-          '" has only action endpoints; pass $action to choose one.')
+        const fillable = plain.filter((cand: any) => held || 0 === unfilled(ctx, cand).length)
+
+        if (0 === fillable.length) {
+          return ctx.error('point_no_match', 'Operation "' + op.name +
+            '" has no endpoint whose path parameters are all given (missing: ' +
+            unfilled(ctx, ownPoint(plain)).join(', ') + ').')
+        }
+
+        point = ownPoint(fillable)
       }
-
-      // A link that the entity's record holds needs no request, so no route.
-      const fillable = plain.filter((cand: any) => ctx.transfer?.held || 0 === unfilled(ctx, cand).length)
-
-      if (0 === fillable.length) {
-        return ctx.error('point_no_match', 'Operation "' + op.name +
-          '" has no endpoint whose path parameters are all given (missing: ' +
-          unfilled(ctx, ownPoint(plain)).join(', ') + ').')
-      }
-
-      point = ownPoint(fillable)
     }
 
     if (

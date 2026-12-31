@@ -85,7 +85,8 @@ import {
 } from './optionprobes'
 import { LOAD_LIVE, LOAD_PROBES, loadOutcomes } from './loadprobes'
 import {
-  APP_SESSION_MODEL, CODEC_MODEL, DEEP_MODEL, FILE_ALONE_MODEL, INDIRECT_MODEL, KEPT_MODEL, LEDGER_MODEL, SESSION_MODEL,
+  APP_SESSION_MODEL, CODEC_MODEL, DEEP_MODEL, FILE_ALONE_MODEL, INDIRECT_MODEL, KEPT_MODEL, LEDGER_MODEL,
+  LINK_SESSION_MODEL, SESSION_MODEL,
 } from './codeccases'
 import {
   OBSERVE_EXPECT, OBSERVE_MODEL, OBSERVE_PROBES, observeOutcomes, w3cFailures,
@@ -22301,17 +22302,23 @@ const SESSION_PLUGINS = ['session-rufh', 'session-tus']
 const INDIRECT_LINES = [/binary: indirect ran (\d+) case\(s\), (\d+) failed/,
   /binary: link ran (\d+) case\(s\), (\d+) failed/]
 
+// A slot written in an upload session at a URL that an answer hands out.
+const LINK_SESSION_LINE = /binary: linked sessions ran (\d+) case\(s\), (\d+) failed/
+
 // The targets whose handles move a file by a link that an API hands out: their
 // lanes' model holds such links and turns the plugin on.
 const INDIRECT_TARGETS = ['js', 'ts']
 
+// The plugins of the dialects that only a link's upload session speaks.
+const LINK_SESSION_PLUGINS = ['session-google', 'session-graph']
+
 const lanePlugins = (target: string) => [...BINARY_PLUGINS,
   ...(SESSION_TARGETS.includes(target) ? SESSION_PLUGINS : []),
-  ...(INDIRECT_TARGETS.includes(target) ? ['indirect'] : [])]
+  ...(INDIRECT_TARGETS.includes(target) ? ['indirect', ...LINK_SESSION_PLUGINS] : [])]
 
 const laneModel = (target: string, plugins = lanePlugins(target)) =>
   binaryModel(plugins, SESSION_TARGETS.includes(target)) +
-  (INDIRECT_TARGETS.includes(target) ? '\n' + INDIRECT_MODEL : '')
+  (INDIRECT_TARGETS.includes(target) ? '\n' + INDIRECT_MODEL + '\n' + LINK_SESSION_MODEL : '')
 
 // Go cannot run the JavaScript probe: the same calls, in Go, against
 // the generated SDK without the feature. GOMODULE is the SDK's module path.
@@ -22911,7 +22918,7 @@ const BINARY_LANES: BinaryLane[] = [
     },
     command: () => Fs.existsSync(TSC) ? {
       bin: process.execPath,
-      args: ['--test', '--test-reporter=tap', ...['Binary', 'Link'].map((name) =>
+      args: ['--test', '--test-reporter=tap', ...['Binary', 'Link', 'LinkSession'].map((name) =>
         Path.join('dist-test', 'feature', 'binary', name + '.test.js'))],
       env: nestedTestEnv(),
     } : null,
@@ -22930,7 +22937,7 @@ const BINARY_LANES: BinaryLane[] = [
     },
     command: () => ({
       bin: process.execPath,
-      args: ['--test', '--test-reporter=tap', ...['Binary', 'Link'].map((name) =>
+      args: ['--test', '--test-reporter=tap', ...['Binary', 'Link', 'LinkSession'].map((name) =>
         Path.join('test', 'feature', 'binary', name + '.test.js'))],
       env: nestedTestEnv(),
     }),
@@ -23573,7 +23580,7 @@ const HMAC_INACTIVE = /hmac_inactive|the hmac feature that signs is not active/
 
 
 function indirectVerdict(target: string, ran: Run): void {
-  for (const pattern of INDIRECT_LINES) {
+  for (const pattern of [...INDIRECT_LINES, LINK_SESSION_LINE]) {
     const line = ran.out.match(pattern)
     ok(null != line, 'the ' + target + ' binary suite printed no ' + pattern + ':\n' + tail(ran.out))
     ok(0 < Number(line![1]), 'the ' + target + ' binary suite ran nothing: ' + line![0])

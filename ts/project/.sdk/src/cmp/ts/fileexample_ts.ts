@@ -39,8 +39,8 @@ function objectLiteral(items: Item[]): string {
 
 // The entity's files as this target's reference and README show them.
 function fileLang(model: any, ent: any, target: any): FileLang {
-  const { feature, plugins, links } = fileMethods(model, target)
-  const slots = entitySlots(ent, { links })
+  const { feature, plugins, links, sessions } = fileMethods(model, target)
+  const slots = entitySlots(ent, { links, sessions })
   const eVar = fileExampleVarName(ent.name, LANG, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const handle = (slot: string) => eVar + '.binary(' + ('' === slot ? '' : '\'' + slot + '\'') + ')'
@@ -271,12 +271,12 @@ function fileSeed(model: any, entities: any[], target: any): {
 } {
   const entity: Record<string, any> = {}
   const binary: Record<string, any> = {}
-  const { plugins, links } = fileMethods(model, target)
+  const { plugins, links, sessions } = fileMethods(model, target)
   const resumes = plugins.includes('fs') && plugins.includes('resume')
   const content = resumes ? 'Example file content, long enough to break and resume a download.' :
     'Example file content.'
   for (const ent of entities) {
-    const slots = entitySlots(ent, { links })
+    const slots = entitySlots(ent, { links, sessions })
     if (0 === slots.length) {
       continue
     }

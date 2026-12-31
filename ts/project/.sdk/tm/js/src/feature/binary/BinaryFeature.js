@@ -246,6 +246,7 @@ class BinaryFeature extends BaseFeature {
   _mine = new WeakSet()
   _info = new WeakMap()
   _tokens = new WeakMap()
+  _open = new Map()
   _sessions = new BinarySessions(this)
 
   init(ctx, options) {
@@ -264,8 +265,11 @@ class BinaryFeature extends BaseFeature {
     }
   }
 
-  // A source constructor of an active plugin, for the client's `binary`.
+  // What an active plugin adds to the client's `binary`.
   source(kind) {
+    if ('abort' === kind) {
+      return this._plugins.indirect?.abort
+    }
     const plugin = 'stream' === kind ? this._plugins.stream :
       'path' === kind ? this._plugins.fs :
         'link' === kind ? this._plugins.indirect : undefined
@@ -273,24 +277,55 @@ class BinaryFeature extends BaseFeature {
   }
 
   token(entity, slot) {
-    const token = this._tokens.get(entity)?.get(slot)
-    return null == token ? undefined : JSON.parse(JSON.stringify(token))
+    const { kept, own } = this._tokens.get(entity)?.get(slot) ?? {}
+    return null == kept?.token ? undefined : JSON.parse(JSON.stringify({ ...kept.token, ...own }))
   }
 
 
   // The slot's last kept partial, a convenience: the call that kept it also
   // has it on its error.
-  _keepToken(entity, slot, token) {
+  _keepToken(entity, slot, token, kept = {}, own = {}) {
+    kept.token = token
     const slots = this._tokens.get(entity) ?? new Map()
-    slots.set(slot, token)
+    slots.set(slot, { kept, own })
     this._tokens.set(entity, slots)
+  }
+
+
+  // An upload session's token, which its URL alone finds again. One that is
+  // `begun`, so of bytes that this call has not sent, gives way to any that is
+  // there, which may hold their digest. A holder that no slot has any more is let
+  // go as the next session opens.
+  _keepSession(entity, slot, token, begun = false) {
+    let kept = this._open.get(token.url)?.deref()
+    if (null == kept) {
+      for (const [url, held] of this._open) {
+        if (null == held.deref()) {
+          this._open.delete(url)
+        }
+      }
+      kept = {}
+      this._open.set(token.url, new WeakRef(kept))
+    }
+    const { entity: name, match, completes } = token
+    this._keepToken(entity, slot, begun && null != kept.token ? kept.token : token, kept,
+      { entity: name, slot, match, completes })
+  }
+
+
+  _dropSession(url) {
+    const kept = this._open.get(url)?.deref()
+    if (null != kept) {
+      kept.token = undefined
+    }
+    this._open.delete(url)
   }
 
 
   // A call forgets the slot's token only when it is that call's own partial.
   _dropToken(entity, slot, part) {
     const slots = this._tokens.get(entity)
-    if (null != slots && slots.get(slot)?.part === part) {
+    if (null != slots && slots.get(slot)?.kept.token?.part === part) {
       slots.delete(slot)
     }
   }
@@ -597,7 +632,6 @@ class BinaryFeature extends BaseFeature {
   // to wait. A GET is then sent again, after `idle` at the latest, and in one call
   // fewer times than `attempts`.
   async _ready(ctx, transfer, method, ask) {
-    const { idle } = transferLimits(ctx)
     const attempts = numericOption(this._options.attempts, ATTEMPTS, 1)
     for (; ;) {
       const response = await ask()
@@ -609,11 +643,18 @@ class BinaryFeature extends BaseFeature {
       }
       transfer.waits = waits
       await cancelBody(response)
-      let timer
-      await this._untilAbort(new Promise((resolve) => {
-        timer = setTimeout(resolve, Math.min(wait, 0 < idle ? idle : MAX_TIMER, MAX_TIMER))
-      }), ctx.ctrl?.signal, () => clearTimeout(timer))
+      await this._pause(ctx, wait, ctx.ctrl?.signal)
     }
+  }
+
+
+  // Waits as long as an answer asks, after `idle` at the latest.
+  async _pause(ctx, wait, signal) {
+    const { idle } = transferLimits(ctx)
+    let timer
+    await this._untilAbort(new Promise((resolve) => {
+      timer = setTimeout(resolve, Math.min(wait, 0 < idle ? idle : MAX_TIMER, MAX_TIMER))
+    }), signal, () => clearTimeout(timer))
   }
 
 

@@ -1,7 +1,7 @@
 import type { Context } from '../../../../types'
 
 import {
-  answeredFile, bodyFailure, capabilityForms, contentCoding, contentRange, numericOption,
+  answeredFile, bodyFailure, capabilityForms, contentCoding, contentRange, numericOption, sameMatch,
 } from '../../../../utility/TransferUtility'
 import { featurePath } from '../../../../utility/OptionUtility'
 
@@ -51,12 +51,6 @@ function continues(env: any, res: any, offset: number, total: number | undefined
 }
 
 
-function sorted(value: any): string {
-  return JSON.stringify(value, (_k, v) => null != v && 'object' === typeof v && !Array.isArray(v) ?
-    Object.keys(v).sort().reduce((o: any, k) => { o[k] = v[k]; return o }, {}) : v)
-}
-
-
 function invalid(ctx: Context, why: string): Error {
   return ctx.error('binary_resume_invalid', 'The resume token does not fit this download: ' + why + '.')
 }
@@ -90,9 +84,7 @@ function check(ctx: Context, token: any,
   if (token.entity !== call.entity || token.slot !== call.slot) {
     throw invalid(ctx, 'it is for another entity or slot')
   }
-  // The token an error carries is a cleaned copy, its match too.
-  const matches = [call.match || {}, ctx.utility.clean(ctx, call.match || {})].map(sorted)
-  if (!matches.includes(sorted(token.match || {}))) {
+  if (!sameMatch(ctx, token.match, call.match)) {
     throw invalid(ctx, 'it is for another record')
   }
   if (!sameLink(ctx, token.url, call.url)) {

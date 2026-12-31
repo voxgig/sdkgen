@@ -1,26 +1,25 @@
 import type { Context } from '../../../../types'
+import type { SessionState } from '../../BinarySession'
 
 import { Response } from '../../../../Response'
 import { Result } from '../../../../Result'
 import {
   BinarySource, BinarySourceBase, BodyPlan, asSource,
 } from '../../../../utility/BinaryUtility'
-import { setMessage } from '../../../../utility/CleanUtility'
-import { bareRequest } from '../../../../utility/FetcherUtility'
 import { planBody } from '../../../../utility/MakeFetchDefUtility'
-import { abortError, streamBytes } from '../../../../utility/MakeRequestUtility'
+import { streamBytes } from '../../../../utility/MakeRequestUtility'
 import { headerValue, isStream } from '../../../../utility/MediaUtility'
-import {
-  DERIVED, OPTION, allows, featureOption, isMap, option,
-} from '../../../../utility/OptionUtility'
-import { apiOrigin } from '../../../../utility/OriginUtility'
+import { OPTION, isMap, option } from '../../../../utility/OptionUtility'
 import { nameMap } from '../../../../utility/PlainUtility'
-import { dropHeaders, ownNames } from '../../../../utility/PrepareHeadersUtility'
+import { dropHeaders } from '../../../../utility/PrepareHeadersUtility'
 import { randomHex } from '../../../../utility/RandomUtility'
-import { answerDetail } from '../../../../utility/ResultBodyUtility'
+import { cancelBody, numericOption, registerCapability } from '../../../../utility/TransferUtility'
+import { sessionPlugin, whole } from '../../BinarySession'
 import {
-  cancelBody, linkRefusal, numericOption, registerCapability, registerLocation, registerStated,
-} from '../../../../utility/TransferUtility'
+  LinkFact, admit, answered, ask, directAllowed, endOf, failed, headerTexts, hookless,
+  keyHeader, noted, parsed,
+} from './LinkRequest'
+import { LinkWay, SessionToken, abandon, resumed, sessionDialect, tokenLink } from './LinkSession'
 
 
 const ATTEMPTS = 5
@@ -28,11 +27,6 @@ const ATTEMPTS = 5
 // This near its end, a link that has been used, or that a record held, is
 // asked for again.
 const MARGIN = 60000
-
-// A number this large is a time, in milliseconds or seconds: a smaller one is
-// how long the link lasts.
-const EPOCH_MS = 1e12
-const EPOCH_S = 1e9
 
 // Another link would be answered the same: too large, a wrong range, too often.
 const STANDING = [413, 416, 429]
@@ -57,23 +51,6 @@ const HEX: Record<number, string> = { 64: 'sha-256', 128: 'sha-512' }
 const BASE64: Record<number, string> = { 43: 'sha-256', 86: 'sha-512' }
 
 
-// What the model says of a link: where in an answer each of its parts stands.
-type LinkFact = {
-  url: string
-  slot: string
-  dir: string
-  expires?: string
-  method?: string
-  headers?: string | Record<string, string>
-  fields?: string
-  digest?: string
-  media?: string
-  origins?: string[]
-  session?: any
-  send?: { method?: string, headers?: Record<string, string>, file?: string }
-  complete?: { op: string, action?: string, fields?: Record<string, string> }
-}
-
 // The form that a link takes its file in: the fields it states, then the file.
 type LinkForm = { fields: Record<string, any>, file: string }
 
@@ -83,13 +60,14 @@ type Link = {
   from?: URL
   relative?: boolean
   fact: LinkFact
-  method: string
+  // That of a file's one request. An upload session's have their own.
+  method?: string
   headers: Record<string, string>
   form?: LinkForm
   // What the operation that ends a write takes from the link's answer.
   completes?: Record<string, any>
   digest?: { algorithm: string, value: string }
-  ends?: { at: number, lasting: boolean }
+  ends?: { at: number, lasting?: boolean }
   used: boolean
 }
 
@@ -99,6 +77,7 @@ type LinkOptions = {
   type?: string
   digest?: string
   expires?: any
+  session?: string
 }
 
 
@@ -113,39 +92,12 @@ function valueAt(path: any, record: any, headers: any): any {
 }
 
 
-function headerTexts(given: any): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const [name, value] of Object.entries(nameMap(given) || {})) {
-    if (null != value) {
-      out[name.toLowerCase()] = String(value)
-    }
-  }
-  return out
-}
-
-
 // Undefined where the link states no field, and names none for the file.
 function formOf(stated: any, named?: string): LinkForm | undefined {
   const file = named || FORM_FILE
   const fields = Object.fromEntries(Object.entries(nameMap(stated) || {})
     .filter(([name, value]) => null != value && file !== name))
   return null == named && 0 === Object.keys(fields).length ? undefined : { fields, file }
-}
-
-
-// When a link ends: at a time, one without an offset taken as UTC, or after
-// a number of seconds from now. Undefined where the text is neither, or is a
-// time that no Date holds.
-function endOf(stated: any): { at: number, lasting: boolean } | undefined {
-  const text = String(stated ?? '').trim()
-  const count = /^\d+(\.\d+)?$/.test(text) ? Number(text) : undefined
-  if (null != count && count < EPOCH_S) {
-    return { at: Date.now() + 1000 * count, lasting: true }
-  }
-  const local = /^(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d(?::\d\d(?:\.\d+)?)?)$/.exec(text)
-  const at = new Date(null != count ? (EPOCH_MS <= count ? count : 1000 * count) :
-    null == local ? text : local[1] + 'T' + local[2] + 'Z').getTime()
-  return Number.isNaN(at) ? undefined : { at, lasting: false }
 }
 
 
@@ -168,7 +120,8 @@ function digestOf(stated: any): { algorithm: string, value: string } | undefined
 
 
 // One call by a link: the operation that hands the link out, and within its
-// run the leg, the request at the link's URL.
+// run the leg, the request at the link's URL, or the requests of the upload
+// session that it opens.
 class LinkCall {
   #feature: any
   #call: any
@@ -179,6 +132,10 @@ class LinkCall {
   #held = false
   #links = 0
   #legs = 0
+  // What a write was given for an upload session: its options, and the token of
+  // one that it takes up again.
+  #opts: any
+  #token?: SessionToken
 
   constructor(feature: any, call: any, transfer: Record<string, any>, peek = false) {
     this.#feature = feature
@@ -197,7 +154,9 @@ class LinkCall {
     const transfer = this.#transfer
     transfer.source = await this.#sourceOf(source, opts?.digest, ctrl?.signal)
     transfer.total = transfer.source?.size
+    this.#opts = opts
     try {
+      this.#sessions()
       await this.run(opts, ctrl)
     }
     finally {
@@ -238,6 +197,46 @@ class LinkCall {
   }
 
 
+  // What the upload sessions that this call may open ask of it, checked before
+  // any request: a file that none of its links takes is refused at once.
+  #sessions(): void {
+    const { entity, slot, op, select } = this.#call
+    const points = entity instanceof BinaryLink ? [{ links: [entity._fact('write')] }] :
+      (entity._entctx.config?.entity?.[entity.name]?.op?.[op]?.points || []).filter((point: any) =>
+        (select.$action ?? '') === (point.select?.$action ?? ''))
+    const stated = () => points.flatMap((point: any) => this.#facts(point))
+    if (null != this.#opts?.resume) {
+      const dialects = stated().map((fact: LinkFact) => fact.session).filter((it: any) => null != it)
+      this.#token = resumed(entity._entctx, this.#opts.resume, { entity, slot, dialects })
+    }
+    let refusal: any
+    for (const fact of stated()) {
+      try {
+        if (null != fact.session) {
+          this.#dialect(fact)
+        }
+        return
+      }
+      catch (err) {
+        refusal = refusal ?? err
+      }
+    }
+    if (null != refusal) {
+      throw refusal
+    }
+  }
+
+
+  #dialect(fact: LinkFact): any {
+    return sessionDialect(this.#feature, this.#call, fact, this.#transfer.source, this.#size())
+  }
+
+
+  #size(): number | undefined {
+    return [this.#opts?.size, this.#transfer.source?.size, this.#token?.size].find((n) => whole(n))
+  }
+
+
   // The run of the link's own operation, which the leg is a part of.
   async #operate(opts?: any, ctrl?: any): Promise<void> {
     const { entity, op, select, filed } = this.#call
@@ -249,26 +248,35 @@ class LinkCall {
     const transfer = this.#transfer
     transfer.via = 'link'
     transfer.filed = filed
-    transfer.held = !this.#asks()
+    transfer.held = null != this.#token || !this.#asks()
     transfer.linking = (point: any) => 0 < this.#facts(point).length
     transfer.before = (ctx: Context) => this.#before(ctx)
     transfer.answered = (ctx: Context) => this.#answered(ctx)
     transfer.again = (ctx: Context, headers: any) => this.#fetch(ctx, this.#asking(headers))
     const passed: any = { ...(ctrl || {}), transfer }
     await entity[op]({ ...args, ...select }, passed)
-    if (this.#writes() && !this.#peek && null == passed.err) {
-      await this.#complete(ctrl)
+    if (this.#writes() && !this.#peek && null == passed.err && await this.#complete(ctrl)) {
+      this.#ended()
+    }
+  }
+
+
+  // A session that has done all it was opened for leaves no token.
+  #ended(): void {
+    if (null != this.#link?.fact.session) {
+      this.#feature._dropSession(this.#link.url.href)
     }
   }
 
 
   // The operation that tells the API its bytes have arrived, as any other call
-  // of it. The entity takes the answer only where that is its own record.
-  async #complete(ctrl: any): Promise<void> {
+  // of it: false where that fails without a throw. The entity takes the answer
+  // only where that is its own record.
+  async #complete(ctrl: any): Promise<boolean> {
     const { entity } = this.#call
     const link = this.#link
     if (null == link?.fact.complete) {
-      return
+      return true
     }
     const { op, action } = link.fact.complete
     const ctx = entity._entctx
@@ -290,6 +298,7 @@ class LinkCall {
       entity._data = told._data
       entity._match = told._match
     }
+    return null == passed.err
   }
 
 
@@ -299,39 +308,18 @@ class LinkCall {
     const transfer = this.#transfer
     const link: BinaryLink = this.#call.entity
     const root = link._entctx.client._rootctx
-    if (!allows(option(root, DERIVED.allowop), 'direct')) {
-      throw new Error('ProjectNameSDK: direct: operation not allowed by' +
-        ' SDK option ' + OPTION['allow.op'].path + ' value: "' +
-        option(root, OPTION['allow.op']) + '"')
-    }
-    const ctx: any = root.utility.makeContext({
-      opname: 'direct', ctrl: { ...(ctrl || {}), transfer },
-    }, root)
-    ctx.result = new Result({})
-    transfer.via = 'link'
+    directAllowed(root)
     transfer.owner = link
     transfer.again = (at: Context, headers: any) => this.#fetch(at, this.#asking(headers))
-    try {
+    await hookless(root, ctrl, transfer, async (ctx: any) => {
       if (null != transfer.ifMatch || null != transfer.ifNoneMatch) {
         throw ctx.error('binary_link_refused', 'ifMatch and ifNoneMatch go with the request ' +
           'for a link, and none is asked for here.')
       }
-      this.#take(link._link(ctx, this.#call.direction))
+      this.#take(link._link(ctx, this.#call.direction, null != this.#token))
       await this.#move(ctx)
-      ctx.result.ok = true
-    }
-    catch (thrown: any) {
-      const err = abortError(ctx, thrown)
-      const prefix = 'ProjectNameSDK: direct: '
-      if (!String(err?.message).startsWith(prefix)) {
-        setMessage(err, prefix + err?.message)
-      }
-      err.status = ctx.result.status
-      ctx.ctrl.err = ctx.utility.clean(ctx, err)
-      if (false !== ctx.ctrl.throw) {
-        throw ctx.ctrl.err
-      }
-    }
+      this.#ended()
+    })
   }
 
 
@@ -374,14 +362,16 @@ class LinkCall {
   }
 
 
-  // Before the operation's request: the entity's record may hold the link.
-  // Then nothing is asked, and the answer the steps after it read is empty.
+  // Before the operation's request: the entity's record may hold the link, and
+  // a token does. Then nothing is asked, and the answer the steps after it read
+  // is empty.
   #before(ctx: any): void {
-    if (!this.#plain() || null != ctx.out.request) {
+    const token = this.#token
+    if ((null == token && !this.#plain()) || null != ctx.out.request) {
       return
     }
     const transfer = this.#transfer
-    const asks = this.#asks()
+    const asks = null == token && this.#asks()
     if (null != transfer.ifMatch || null != transfer.ifNoneMatch) {
       if (!asks) {
         ctx.out.request = ctx.error('binary_link_refused', 'ifMatch and ifNoneMatch go with the ' +
@@ -390,8 +380,11 @@ class LinkCall {
       return
     }
     try {
-      const read = (from: string) => this.#read(ctx, ctx.entity._data, undefined, from)
-      const link = read(String(ctx.spec.base))
+      const base = String(ctx.spec.base)
+      const read = (from: string) => null != token ?
+        { ...tokenLink(token, this.#facts(ctx.point)[0], parsed(base)), used: false } as Link :
+        this.#read(ctx, ctx.entity._data, undefined, from)
+      const link = read(base)
       // Which answer a record came from is not known: a list's has another URL.
       if (asks && (null == link || link.relative || !fresh(link, ctx.entity._data))) {
         return
@@ -439,6 +432,9 @@ class LinkCall {
   async #move(ctx: any): Promise<void> {
     const transfer = this.#transfer
     try {
+      if (null != this.#link!.fact.session) {
+        return await this.#session(ctx)
+      }
       const response = await this.#fetch(ctx, this.#asking())
       if (this.#writes()) {
         await cancelBody(response)
@@ -451,6 +447,35 @@ class LinkCall {
     }
     finally {
       transfer.leg = false
+    }
+  }
+
+
+  // The file goes to an upload session in appends. All of them are this one
+  // transfer, and one that fails for good leaves the slot its token.
+  async #session(ctx: any): Promise<void> {
+    const feature = this.#feature
+    const transfer = this.#transfer
+    const token = this.#token
+    const link = this.#link!
+    const way = new LinkWay(feature, ctx, this.#call, link, this.#dialect(link.fact), this.#size(), token)
+    const state: SessionState = null == token ? {} :
+      { size: token.size, offset: token.offset, sha256: token.sha256, resumed: true }
+    transfer.link = link.fact
+    transfer.leg = true
+    try {
+      await feature._sessions.drive(way, state, transfer.source, transfer, this.#opts, ctx.ctrl)
+    }
+    catch (err: any) {
+      ctx.result.status = err?.status ?? -1
+      if (null != state.refused || 'binary_session_expired' === err?.code) {
+        this.#ended()
+      }
+      throw err
+    }
+    feature._stored(transfer, way.last)
+    if (undefined !== way.answer) {
+      transfer.info.answer = way.answer
     }
   }
 
@@ -480,11 +505,18 @@ class LinkCall {
   }
 
 
-  // The links a point states for this slot, in this direction.
+  // The links a point states for this slot, in this direction: to the file,
+  // then to an upload session that the SDK knows. A token goes by one of its own
+  // kind alone.
   #facts(point: any): LinkFact[] {
     const { slot, direction } = this.#call
-    return (point?.links || []).filter((fact: LinkFact) =>
-      slot === fact.slot && direction === fact.dir && null == fact.session)
+    const facts = (point?.links || []).filter((fact: LinkFact) =>
+      slot === fact.slot && direction === fact.dir)
+    const session = facts.filter((fact: LinkFact) =>
+      this.#writes() && null != sessionPlugin(fact.session))
+    return null != this.#token ?
+      session.filter((fact: LinkFact) => this.#token!.dialect === fact.session) :
+      [...facts.filter((fact: LinkFact) => null == fact.session), ...session]
   }
 
 
@@ -499,14 +531,16 @@ class LinkCall {
       const each = (paths: any) => Object.fromEntries(Object.entries(paths || {})
         .map(([name, path]) => [name, stated(path)]).filter(([, value]) => null != value))
       const base = parsed(from)
-      const form = this.#writes() ? formOf(stated(fact.fields), fact.send?.file) : undefined
+      const form = this.#writes() && null == fact.session ?
+        formOf(stated(fact.fields), fact.send?.file) : undefined
       return {
         url: urlOf(ctx, url, base),
         from: base,
         relative: !ROOTED.test(String(url)),
         fact,
-        method: String(stated(fact.method) || fact.send?.method ||
-          (!this.#writes() ? 'GET' : null == form ? 'PUT' : 'POST')).toUpperCase(),
+        method: null != fact.session ? undefined :
+          String(stated(fact.method) || fact.send?.method ||
+            (!this.#writes() ? 'GET' : null == form ? 'PUT' : 'POST')).toUpperCase(),
         headers: {
           ...headerTexts(fact.send?.headers),
           ...headerTexts('string' === typeof fact.headers ? stated(fact.headers) : each(fact.headers)),
@@ -585,11 +619,11 @@ class LinkCall {
         await this.#renew(ctx)
         continue
       }
-      const detail = ' (' + await answerDetail(ctx, response) + ').'
       throw GONE.includes(status) ?
-        ctx.error('binary_link_expired', 'The link to the file is no longer accepted' + detail) :
-        ctx.error('binary_link_failed', 'The file could not be ' + (writes ? 'written' : 'read') +
-          ' by its link' + detail)
+        await failed(ctx, response, 'The link to the file is no longer accepted',
+          'binary_link_expired') :
+        await failed(ctx, response, 'The file could not be ' + (writes ? 'written' : 'read') +
+          ' by its link')
     }
   }
 
@@ -597,54 +631,32 @@ class LinkCall {
   async #leg(ctx: any, headers: Record<string, string>): Promise<any> {
     const link = this.#link!
     const transfer = this.#transfer
-    const { url, fact, from, method } = link
+    const method = String(link.method)
     const writes = this.#writes()
-    registerCapability(ctx, url)
-    registerStated(ctx, link.headers)
-    registerStated(ctx, link.form?.fields)
-
     const moving = METHODS[this.#call.direction]
-    const why = linkRefusal(ctx, from, url) ?? (moving.includes(method) ? undefined :
+    admit(ctx, link, method, moving.includes(method) ? undefined :
       'it is for a ' + method + ', and a file is ' + (writes ? 'written' : 'read') + ' with ' +
       moving.join(' or '))
-    if (null != why) {
-      throw ctx.error('binary_link_refused', 'The file transfer does not use its link: ' + why + '.')
-    }
-    if (!allows(option(ctx, DERIVED.allowmethod), method)) {
-      throw ctx.error('spec_method_allow', 'Method "' + method + '" not allowed by SDK option ' +
-        OPTION['allow.method'].path + ' value: "' + option(ctx, OPTION['allow.method']) + '"')
-    }
-
-    const signal = ctx.ctrl?.signal
-    if (true === signal?.aborted) {
-      throw signal.reason
-    }
 
     link.used = true
     this.#legs += 1
-    transfer.link = fact
+    transfer.link = link.fact
     transfer.leg = true
     ctx.result.status = -1
 
     let plan: BodyPlan | undefined
     let response: any
     try {
-      const sent = { method, signal, transfer, headers: { ...link.headers, ...headers } }
+      const sent = { method, signal: ctx.ctrl?.signal, transfer,
+        headers: { ...link.headers, ...headers } }
       if (writes) {
         plan = this.#load(ctx, link, sent)
       }
       else {
         transfer.attempt = this.#legs
       }
-      response = await this.#feature._ready(ctx, transfer, method, () =>
-        apiOrigin(ctx, url.href, fact) ? this.#own(ctx, url, sent) :
-          bareRequest(ctx, url.href, sent))
-      if (null == response) {
-        throw ctx.error('request_no_response', 'response: undefined')
-      }
-      if (response instanceof Error) {
-        throw response
-      }
+      response = answered(ctx,
+        await this.#feature._ready(ctx, transfer, method, () => ask(ctx, link, sent)))
     }
     catch (err) {
       // A source that failed as it was read says why; the transport names itself.
@@ -656,11 +668,7 @@ class LinkCall {
     if (writes && null == plan) {
       transfer.count = transfer.total
     }
-    registerLocation(ctx, url.href, response)
-    const { status, statusText } = response
-    Object.assign(ctx.result, { status, statusText })
-    // Without its body, which is the file's.
-    ctx.response = new Response({ status, statusText, headers: response.headers })
+    noted(ctx, link, response)
     return response
   }
 
@@ -705,39 +713,6 @@ class LinkCall {
     return [direct?.body.media, fact.media]
       .find((media) => 'string' === typeof media && '' !== media && !media.includes('*'))
   }
-
-
-  // A leg at one of the API's origins, with what direct() sends there.
-  async #own(ctx: any, url: URL, given: Record<string, any>): Promise<any> {
-    const { client, utility } = ctx
-    const path = url.pathname + url.search.replace(/[{}]/g, encodeURIComponent)
-    const own = utility.makeContext({
-      opname: 'direct', ctrl: { headers: ctx.ctrl?.headers, signal: ctx.ctrl?.signal },
-    }, client._rootctx)
-    own.out.direct = { path, headers: given.headers }
-    const sent = utility.prepareHeaders(own)
-    dropHeaders(sent, [keyHeader(ctx).toLowerCase()])
-    if (!this.#writes() && '' === headerValue(sent, 'accept')) {
-      sent.accept = this.#transfer.media
-    }
-    own.spec = {
-      base: url.origin, path, followed: true, method: given.method, params: {}, query: {},
-      headers: sent, step: 'start',
-    }
-    await client._secrets?.PreSpec(own)
-    const spec = utility.prepareAuth(own)
-    if (spec instanceof Error) {
-      throw spec
-    }
-    const def = utility.makeFetchDef(own)
-    if (def instanceof Error) {
-      throw def
-    }
-    dropHeaders(def.headers, Object.keys(given.headers))
-    this.#transfer.names = ownNames(own)
-    return utility.fetcher(ctx, def.url,
-      { ...def, ...given, headers: { ...def.headers, ...given.headers } })
-  }
 }
 
 
@@ -758,16 +733,6 @@ function encodeForm(ctx: any, form: LinkForm, source: BinarySourceBase, media?: 
     throw encoded
   }
   return encoded
-}
-
-
-function parsed(url: string): URL | undefined {
-  try {
-    return new URL(url)
-  }
-  catch (_e) {
-    return undefined
-  }
 }
 
 
@@ -797,16 +762,13 @@ function due(link: Link): boolean {
 
 
 function shown(link: Link): Record<string, any> {
+  const { session } = link.fact
   return {
-    url: link.url.href, method: link.method, headers: { ...link.headers },
+    url: link.url.href, ...(null == session ? { method: link.method } : { session }),
+    headers: { ...link.headers },
     ...(null == link.form ? {} : { fields: { ...link.form.fields }, file: link.form.file }),
     ...(null == link.ends ? {} : { expires: new Date(link.ends.at).toISOString() }),
   }
-}
-
-
-function keyHeader(ctx: any): string {
-  return String(featureOption(ctx, 'idempotency', 'header') || 'Idempotency-Key')
 }
 
 
@@ -839,6 +801,10 @@ class BinaryLink {
     this.#ctx = (ctx as any).utility.makeContext({ opname: 'direct' }, ctx)
     this.#url = urlOf(this.#ctx, url, parsed(String(option(ctx, OPTION.base) ?? '')))
     this.#opts = { ...opts }
+    if (null != this.#opts.session && null == sessionPlugin(this.#opts.session)) {
+      throw this.#ctx.error('binary_link_refused', 'The session option of client.binary.link() ' +
+        'names no upload session that this SDK knows.')
+    }
     // A number of seconds counts from here, not from each call.
     this.#ends = endOf(this.#opts.expires)?.at
     registerCapability(this.#ctx, this.#url)
@@ -896,21 +862,32 @@ class BinaryLink {
     return this.#url.href
   }
 
-  // The link as a call uses it, one past the end its caller stated refused.
-  // The method given is that of a write.
-  _link(ctx: any, dir: string): Link {
-    const { method, type, headers, digest } = this.#opts
-    if (null != this.#ends && this.#ends <= Date.now()) {
+  _fact(dir: string): LinkFact {
+    const { type, session } = this.#opts
+    return { url: '', slot: '', dir, media: type, ...(null == session ? {} : { session }) }
+  }
+
+  // The link as a call uses it, one past the end its caller stated refused: an
+  // upload that is taken up again goes by the end in its token. The method
+  // given is that of a write.
+  _link(ctx: any, dir: string, resumes: boolean): Link {
+    const { method, headers, digest, session } = this.#opts
+    if (null != session && 'read' === dir) {
+      throw ctx.error('binary_link_refused', 'The file transfer does not use its link: it opens ' +
+        'an upload session, which is written and never read.')
+    }
+    if (!resumes && null != this.#ends && this.#ends <= Date.now()) {
       throw ctx.error('binary_link_expired', 'The link to the file ended at ' +
         new Date(this.#ends).toISOString() + '.')
     }
     return {
       url: this.#url,
       from: parsed(String(option(ctx, OPTION.base) ?? '')),
-      fact: { url: '', slot: '', dir, media: type },
+      fact: this._fact(dir),
       method: 'read' === dir ? 'GET' : String(method || 'PUT').toUpperCase(),
       headers: headerTexts(headers),
       digest: digestOf(digest),
+      ends: null == session || null == this.#ends ? undefined : { at: this.#ends },
       used: false,
     }
   }
@@ -940,6 +917,7 @@ const binaryIndirect = {
   // The link as data; no byte moves.
   show: (feature: any, call: any, opts: any, ctrl: any, transfer: Record<string, any>) =>
     new LinkCall(feature, call, transfer, true).run(opts, ctrl),
+  abort: abandon,
 }
 
 

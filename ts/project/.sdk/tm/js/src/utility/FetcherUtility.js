@@ -569,10 +569,10 @@ async function bareRequest(ctx, url, spec = {}) {
   /** @type {any[]} */
   const calls = out.bare = Array.isArray(out.bare) ? out.bare : []
   calls.push(record)
-  // What bareOf asks once this has returned.
+  // What bareOf asks once this has returned: the last request to each URL.
   /** @type {any[]} */
-  const sent = out.bared = Array.isArray(out.bared) ? out.bared : []
-  sent.push(record)
+  const sent = Array.isArray(out.bared) ? out.bared : []
+  out.bared = [...sent.filter((it) => url !== it.url), record]
   try {
     return await ctx.utility.fetcher(ctx, url, fetchdef)
   }

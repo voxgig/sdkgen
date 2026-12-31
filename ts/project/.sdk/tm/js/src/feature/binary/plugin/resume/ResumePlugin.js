@@ -1,5 +1,5 @@
 const {
-  answeredFile, bodyFailure, capabilityForms, contentCoding, contentRange, numericOption,
+  answeredFile, bodyFailure, capabilityForms, contentCoding, contentRange, numericOption, sameMatch,
 } = require('../../../../utility/TransferUtility')
 const { featurePath } = require('../../../../utility/OptionUtility')
 
@@ -30,12 +30,6 @@ function continues(env, res, offset, total, etag) {
   }
   const end = total ?? range.total ?? range.last + 1
   return (null == total || range.total === total) && range.last === end - 1 ? end : undefined
-}
-
-
-function sorted(value) {
-  return JSON.stringify(value, (_k, v) => null != v && 'object' === typeof v && !Array.isArray(v) ?
-    Object.keys(v).sort().reduce((o, k) => { o[k] = v[k]; return o }, {}) : v)
 }
 
 
@@ -71,9 +65,7 @@ function check(ctx, token, call) {
   if (token.entity !== call.entity || token.slot !== call.slot) {
     throw invalid(ctx, 'it is for another entity or slot')
   }
-  // The token an error carries is a cleaned copy, its match too.
-  const matches = [call.match || {}, ctx.utility.clean(ctx, call.match || {})].map(sorted)
-  if (!matches.includes(sorted(token.match || {}))) {
+  if (!sameMatch(ctx, token.match, call.match)) {
     throw invalid(ctx, 'it is for another record')
   }
   if (!sameLink(ctx, token.url, call.url)) {

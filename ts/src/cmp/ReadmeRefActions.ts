@@ -70,8 +70,8 @@ ${call(shown.op, [{ name: '$action', type: '`$STRING`', text: shown.action }, ..
   const files = atTier(target, 'encoded')
   const slots = !files ? [] :
     entitySlots(entity).filter((slot) => '' !== slot.action).map((slot) => `\`${slot.action}\``)
-  const { links = [] } = fileMethods(ctx$.model, target)
-  const linking = (!files ? [] : entitySlots(entity, { links })).flatMap((slot) =>
+  const { links = [], sessions } = fileMethods(ctx$.model, target)
+  const linking = (!files ? [] : entitySlots(entity, { links, sessions })).flatMap((slot) =>
     links.filter((way) => byLink(slot, way) && '' !== slot.link![way]!.action)
       .map((way) => ({ way, slot: slot.name, action: slot.link![way]!.action })))
   Content(`${0 === slots.length ? '' : `

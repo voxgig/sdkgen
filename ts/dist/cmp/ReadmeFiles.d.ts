@@ -35,6 +35,7 @@ declare function fileMethods(model: any, target: any): {
     plugins: string[];
     methods: (FileMethod | PluginMethod)[];
     links?: SlotWay[];
+    sessions?: string[];
 };
 declare function byLink(slot: BinarySlot, way: SlotWay): boolean;
 declare const ReadmeRefFiles: import("jostraca").Component<any, never, never>;

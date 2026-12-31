@@ -21,23 +21,14 @@ const PLUGIN_METHODS = {
 };
 // The ways in which a handle moves a slot's bytes by a link.
 const LINK_WAYS = ['read', 'write'];
-// The plugin that speaks each session dialect, and how prose names it.
-const SESSION_DIALECT = {
-    tus: { plugin: 'session-tus', name: '`tus` 1.0.0' },
-    ietf: { plugin: 'session-rufh', name: 'the IETF draft "Resumable Uploads for HTTP"' },
-};
-// Whether a target's SDK ships a plugin, which names its source there by target.
-function shipsPlugin(plugin, target) {
-    const def = plugin?.def ?? {};
-    return 0 === Object.keys(def).length || null != def[target?.origname || target?.name];
-}
 // The handle methods a target's SDK carries: the two of core, then what the
 // binary feature and the plugins the project turned on add. `links` holds the
-// ways in which its handles move bytes by a link, where they do.
+// ways in which its handles move bytes by a link, where they do, and `sessions`
+// the dialects in which a link can open an upload session for them.
 function fileMethods(model, target) {
     const feature = (0, FeatureDocs_1.featureDocs)(model, target).some((f) => 'binary' === f.name);
     const active = !feature ? {} : (0, types_1.getModelPath)(model, `main.${types_1.KIT}.feature.binary.plugin`, { required: false }) || {};
-    const plugins = Object.keys(active).filter((name) => shipsPlugin(active[name], target)).sort();
+    const plugins = Object.keys(active).filter((name) => (0, opShape_1.shipsPlugin)(active[name], target)).sort();
     const methods = [...CORE_METHODS];
     if (feature) {
         methods.push('info');
@@ -45,7 +36,12 @@ function fileMethods(model, target) {
             methods.push(...(PLUGIN_METHODS[plugin] || []));
         }
     }
-    return { feature, plugins, methods, ...(plugins.includes('indirect') ? { links: LINK_WAYS } : {}) };
+    return {
+        feature, plugins, methods, ...(!plugins.includes('indirect') ? {} : {
+            links: LINK_WAYS,
+            sessions: [...opShape_1.SESSION_DIALECT].filter(([, { plugin }]) => plugins.includes(plugin)).map(([dialect]) => dialect),
+        }),
+    };
 }
 // Whether a slot's bytes move one way by a link: all of them, or, beside a
 // direct write with a bound, those above it.
@@ -176,11 +172,11 @@ const ReadmeRefCarried = (0, component_1.cmp)(function ReadmeRefCarried(props) {
     if (0 === carried.length) {
         return;
     }
-    const { links } = fileMethods(props.ctx$.model, props.target);
+    const { links, sessions } = fileMethods(props.ctx$.model, props.target);
     (0, jostraca_1.Content)(`### Headers and cookies
 
 Pass each of these beside the operation's other arguments, under the name in
-the first column. The request sends it as the header or cookie named.${0 === (0, opShape_1.carriedItems)((0, opShape_1.handlePoints)(props.entity, { links })).length ? '' : `
+the first column. The request sends it as the header or cookie named.${0 === (0, opShape_1.carriedItems)((0, opShape_1.handlePoints)(props.entity, { links, sessions })).length ? '' : `
 A slot's handle, or an upload session, takes it from the entity's match.`}
 
 | Argument | Sent as | Operations | Required |
@@ -201,8 +197,8 @@ A slot's handle, or an upload session, takes it from the entity's match.`}
 const ReadmeRefSlots = (0, component_1.cmp)(function ReadmeRefSlots(props) {
     const { target, entity, ctx$ } = props;
     const lang = props.lang;
-    const { feature, plugins, methods, links } = fileMethods(ctx$.model, target);
-    const slots = (0, opShape_1.entitySlots)(entity, { links });
+    const { feature, plugins, methods, links, sessions } = fileMethods(ctx$.model, target);
+    const slots = (0, opShape_1.entitySlots)(entity, { links, sessions });
     if (0 === slots.length || !(0, codec_1.atTier)(target, 'encoded')) {
         return;
     }
@@ -305,7 +301,7 @@ const ReadmeRefSession = (0, component_1.cmp)(function ReadmeRefSession(props) {
     const { target, entity, ctx$ } = props;
     const lang = props.lang;
     const session = (0, opShape_1.entitySession)(entity);
-    const dialect = null == session ? undefined : SESSION_DIALECT[session.dialect];
+    const dialect = null == session ? undefined : opShape_1.SESSION_DIALECT.get(session.dialect);
     if (null == lang.session || null == dialect || !(0, codec_1.atTier)(target, 'encoded') ||
         !fileMethods(ctx$.model, target).plugins.includes(dialect.plugin)) {
         return;
@@ -350,7 +346,8 @@ exports.ReadmeRefSession = ReadmeRefSession;
 const ReadmeEntityFiles = (0, component_1.cmp)(function ReadmeEntityFiles(props) {
     const { target, entity, ctx$ } = props;
     const lang = props.lang;
-    const slots = (0, opShape_1.entitySlots)(entity, { links: fileMethods(ctx$.model, target).links });
+    const { links, sessions } = fileMethods(ctx$.model, target);
+    const slots = (0, opShape_1.entitySlots)(entity, { links, sessions });
     if (0 === slots.length || !(0, codec_1.atTier)(target, 'encoded')) {
         return;
     }
@@ -390,10 +387,10 @@ exports.ReadmeEntityFiles = ReadmeEntityFiles;
 const ReadmeFeatureFiles = (0, component_1.cmp)(function ReadmeFeatureFiles(props) {
     const { ctx$, target } = props;
     const entities = (0, types_1.getModelPath)(ctx$.model, `main.${types_1.KIT}.entity`, { required: false }) || {};
-    const { links } = fileMethods(ctx$.model, target);
+    const { links, sessions } = fileMethods(ctx$.model, target);
     const holders = Object.keys(entities).sort()
         .map((key) => entities[key])
-        .filter((e) => null != e && false !== e.active && 0 < (0, opShape_1.entitySlots)(e, { links }).length)
+        .filter((e) => null != e && false !== e.active && 0 < (0, opShape_1.entitySlots)(e, { links, sessions }).length)
         .map((e) => e.Name || (0, jostraca_1.camelify)(e.name));
     if (0 === holders.length) {
         return;

@@ -251,6 +251,26 @@ main: kit: feature: binary: {
       def: cpp: { binarySessionRufhPlugin: 'feature/binary/plugin/session-rufh/RufhPlugin.hpp' }
       def: swift: { 'BinaryPlugin.sessionRufh': 'Sources/ProjectNameSDK/feature/binary/plugin/session-rufh/RufhPlugin.swift' }
     }
+
+    'session-graph': {
+      title: 'Upload sessions of Microsoft Graph, at a URL that it hands out'
+      needs: {}
+      path: [
+        'src/feature/binary/plugin/session-graph/'
+      ]
+      def: ts: { binarySessionGraph: 'src/feature/binary/plugin/session-graph/GraphPlugin.ts' }
+      def: js: { binarySessionGraph: 'src/feature/binary/plugin/session-graph/GraphPlugin.js' }
+    }
+
+    'session-google': {
+      title: 'Resumable uploads of Google, at a URL that it hands out'
+      needs: {}
+      path: [
+        'src/feature/binary/plugin/session-google/'
+      ]
+      def: ts: { binarySessionGoogle: 'src/feature/binary/plugin/session-google/GooglePlugin.ts' }
+      def: js: { binarySessionGoogle: 'src/feature/binary/plugin/session-google/GooglePlugin.js' }
+    }
   }
 
   hook: {
