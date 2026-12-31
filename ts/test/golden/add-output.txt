@@ -118,7 +118,7 @@ tm/c/utility/make_request.c 2b26bf30f13e
 tm/c/utility/make_response.c b95f23c92469
 tm/c/utility/make_result.c 0e06f45aa576
 tm/c/utility/make_spec.c 446fe1ab2852
-tm/c/utility/make_url.c 3824744a6dee
+tm/c/utility/make_url.c 25eeb0c08d99
 tm/c/utility/media.c 50bf6b506fcd
 tm/c/utility/op_key.c 1489183e7f20
 tm/c/utility/option.c d300730e2b1f
@@ -182,7 +182,7 @@ src/cmp/clojure/ReadmeTopTest_clojure.ts d89c5dc12893
 src/cmp/clojure/Schema_clojure.ts fe9fde55efe0
 src/cmp/clojure/TestClean_clojure.ts 9aba0e7b5005
 src/cmp/clojure/TestDirect_clojure.ts f0c4b0595cde
-src/cmp/clojure/TestEntity_clojure.ts 97ce61f53632
+src/cmp/clojure/TestEntity_clojure.ts b37169ecc0fe
 src/cmp/clojure/Test_clojure.ts 1c37e88012c9
 src/cmp/clojure/Wording_clojure.ts 8f3a36f00693
 src/cmp/clojure/featureextra_clojure.ts 3f5a9057e134
@@ -269,11 +269,11 @@ tm/clojure/src/feature/timeout/.gitkeep e3b0c44298fc
 tm/clojure/src/feature/validate/.gitkeep e3b0c44298fc
 tm/clojure/src/sdk/binary.clj ced056238f5f
 tm/clojure/src/sdk/client.clj 63b2591491ae
-tm/clojure/src/sdk/codec/form.clj 69ceb7c35238
+tm/clojure/src/sdk/codec/form.clj a4a9119f9088
 tm/clojure/src/sdk/codec/handle.clj bfab9fd2d0bb
 tm/clojure/src/sdk/codec/multipart.clj 00fcf3faf5ab
 tm/clojure/src/sdk/codec/raw.clj 603b57a95454
-tm/clojure/src/sdk/core.clj e33f03a96ce9
+tm/clojure/src/sdk/core.clj fb52825ce169
 tm/clojure/src/sdk/features.clj c5a518310d50
 tm/clojure/src/sdk/make_options.clj a039d4c68d1d
 tm/clojure/src/sdk/option.clj e60610624518
@@ -420,7 +420,7 @@ tm/cpp/utility/make_result.cpp c2cd6215536d
 tm/cpp/utility/make_result.hpp 899697e6c23c
 tm/cpp/utility/make_spec.cpp 8888d238b84a
 tm/cpp/utility/make_spec.hpp 73610106c7b8
-tm/cpp/utility/make_url.cpp 540e1d583c57
+tm/cpp/utility/make_url.cpp 0b453dc67795
 tm/cpp/utility/make_url.hpp 94f215b4c485
 tm/cpp/utility/media.cpp dd43626b78a1
 tm/cpp/utility/media.hpp 9c3d22b20fd1
@@ -567,7 +567,7 @@ tm/csharp/utility/MakeRequest.cs 5dfabedb56d0
 tm/csharp/utility/MakeResponse.cs 86cf8db8ebd2
 tm/csharp/utility/MakeResult.cs 0b5b57e3d2c3
 tm/csharp/utility/MakeSpec.cs 99fc6b98f835
-tm/csharp/utility/MakeUrl.cs af5a2de658d0
+tm/csharp/utility/MakeUrl.cs b1d18c6c5fac
 tm/csharp/utility/Media.cs 324fe13cdc37
 tm/csharp/utility/OpKey.cs aa72b764ae2f
 tm/csharp/utility/Option.cs a99f90451033
@@ -587,7 +587,7 @@ tm/csharp/utility/ResultHeaders.cs e593a27709b5
 tm/csharp/utility/Transfer.cs 9dd27037b367
 tm/csharp/utility/TransformRequest.cs 816e4c685880
 tm/csharp/utility/TransformResponse.cs 2cdb732f954c
-tm/csharp/utility/codec/FormCodec.cs 32e3ef4378ee
+tm/csharp/utility/codec/FormCodec.cs 46ae9f57b0ab
 tm/csharp/utility/codec/HandleCodec.cs 0163688e17ba
 tm/csharp/utility/codec/MultipartCodec.cs 9d108d3c0925
 tm/csharp/utility/codec/RawCodec.cs 50dd1d992bd8
@@ -625,7 +625,7 @@ src/cmp/elixir/ReadmeTopTest_elixir.ts 53f8adcecb3c
 src/cmp/elixir/Schema_elixir.ts 877088e6f279
 src/cmp/elixir/TestClean_elixir.ts ea9957912524
 src/cmp/elixir/TestDirect_elixir.ts bf0faa8ad372
-src/cmp/elixir/TestEntity_elixir.ts 61ae9ad12e19
+src/cmp/elixir/TestEntity_elixir.ts b26c3798cd55
 src/cmp/elixir/TestHeap_elixir.ts e73712438ec1
 src/cmp/elixir/Test_elixir.ts 040d2a29b389
 src/cmp/elixir/Wording_elixir.ts 32a62710a3de
@@ -645,7 +645,7 @@ src/cmp/elixir/utility_elixir.ts 31b9babd399e
 tm/elixir/Makefile 411daea82111
 tm/elixir/lib/projectname/binary.ex 7de61ef61384
 tm/elixir/lib/projectname/clean.ex 95665424a8f2
-tm/elixir/lib/projectname/codec/form.ex ba5793313dd4
+tm/elixir/lib/projectname/codec/form.ex 33d4e01fcb37
 tm/elixir/lib/projectname/codec/handle.ex 3e2f81d8bb27
 tm/elixir/lib/projectname/codec/multipart.ex aed2e7ba3cf8
 tm/elixir/lib/projectname/codec/raw.ex b508d47caa55
@@ -672,7 +672,7 @@ tm/elixir/lib/projectname/make_request.ex 0454cb1bb421
 tm/elixir/lib/projectname/make_response.ex cece2f009f62
 tm/elixir/lib/projectname/make_result.ex a20bdadf178e
 tm/elixir/lib/projectname/make_spec.ex 87f0c4214e51
-tm/elixir/lib/projectname/make_url.ex 82505912e4b1
+tm/elixir/lib/projectname/make_url.ex f456e565cc7a
 tm/elixir/lib/projectname/media.ex 903a72c04906
 tm/elixir/lib/projectname/op_key.ex 5a989f43fd0a
 tm/elixir/lib/projectname/option.ex d82c44b1cdd3
@@ -695,7 +695,7 @@ tm/elixir/lib/utility/struct/voxgig_struct.ex 47ac9ffd6939
 tm/elixir/src/feature/README.md 7a6d4b091ddd
 tm/elixir/src/feature/base/.gitkeep e3b0c44298fc
 tm/elixir/src/feature/test/.gitkeep e3b0c44298fc
-tm/elixir/test/codec_test.exs a6dfa54b00a8
+tm/elixir/test/codec_test.exs eb8f76ceafe7
 tm/elixir/test/concurrency_test.exs 43bfbdc2afb0
 tm/elixir/test/construction_test.exs 6a2f93eef8f5
 tm/elixir/test/feature_test.exs f38a79d4d34a
@@ -709,7 +709,7 @@ tm/elixir/test/stream_test.exs ae76cd01945f
 tm/elixir/test/struct_corpus_test.exs 5ea52e33f7f4
 tm/elixir/test/support/feature_harness.ex 8ea73509fee0
 tm/elixir/test/support/file_content.ex b9361a359837
-tm/elixir/test/support/omni.ex 58c8044a121f
+tm/elixir/test/support/omni.ex 15476836cde5
 tm/elixir/test/test_helper.exs b086ec47f0c6
 tm/elixir/test/vendor/omni/json.ex 46d659af4b41
 tm/elixir/test/vendor/omni/runner.ex 1e98279d9d72
@@ -812,7 +812,7 @@ tm/go/test/testsupport/testsupport.go 1888b41c5dee
 tm/go/test/testsupport_test.go 72db4684f58d
 tm/go/utility/binary.go faa248f602e4
 tm/go/utility/clean.go 89863e9aca05
-tm/go/utility/codec/form_codec.go e58b4324ae4e
+tm/go/utility/codec/form_codec.go 5578325be54e
 tm/go/utility/codec/handle_codec.go 6d240abd5293
 tm/go/utility/codec/multipart_codec.go a91c72b5e668
 tm/go/utility/codec/raw_codec.go 5af44dc18bd9
@@ -831,7 +831,7 @@ tm/go/utility/make_request.go 947548c634f6
 tm/go/utility/make_response.go 57ad84a7b3be
 tm/go/utility/make_result.go 14a9ef2f5b73
 tm/go/utility/make_spec.go e96d5504a408
-tm/go/utility/make_url.go 594124ac0092
+tm/go/utility/make_url.go 43c01327a7af
 tm/go/utility/media.go cfbb54c60019
 tm/go/utility/op_key.go 71546d09b817
 tm/go/utility/origin.go 71457da58d02
@@ -1001,7 +1001,7 @@ tm/java/utility/MakeRequest.java 4ccf68ba305d
 tm/java/utility/MakeResponse.java bce6807c2f70
 tm/java/utility/MakeResult.java 4dd36dacaeb1
 tm/java/utility/MakeSpec.java 2a6e5eb6d641
-tm/java/utility/MakeUrl.java 327dd5ea9015
+tm/java/utility/MakeUrl.java d779570085de
 tm/java/utility/Media.java 18814bd96de9
 tm/java/utility/OpKey.java cd57df2c68eb
 tm/java/utility/Option.java 03f6c7190412
@@ -1021,7 +1021,7 @@ tm/java/utility/ResultHeaders.java 9fab31e3503b
 tm/java/utility/Transfer.java 5374422cdb3d
 tm/java/utility/TransformRequest.java 5522b40a862b
 tm/java/utility/TransformResponse.java 342dd1702956
-tm/java/utility/codec/FormCodec.java 36c51f6b780c
+tm/java/utility/codec/FormCodec.java fe76fc73a700
 tm/java/utility/codec/HandleCodec.java f29dc866b997
 tm/java/utility/codec/MultipartCodec.java 6df9dc475e2a
 tm/java/utility/codec/RawCodec.java c82791c982d6
@@ -1114,7 +1114,7 @@ tm/js/src/utility/MakeRequestUtility.js 2d307907a1ff
 tm/js/src/utility/MakeResponseUtility.js 643560d88b96
 tm/js/src/utility/MakeResultUtility.js b0df1fbc1b9e
 tm/js/src/utility/MakeSpecUtility.js 5437cad1ed25
-tm/js/src/utility/MakeUrlUtility.js eda01232ffb5
+tm/js/src/utility/MakeUrlUtility.js d2f66645c6a3
 tm/js/src/utility/MediaUtility.js f13d77c78bc0
 tm/js/src/utility/OpKeyUtility.js 675160be785a
 tm/js/src/utility/OptionUtility.js 1a806df03363
@@ -1285,7 +1285,7 @@ tm/kotlin/utility/MakeRequest.kt 1bcbe47b942b
 tm/kotlin/utility/MakeResponse.kt 4dedf6097917
 tm/kotlin/utility/MakeResult.kt d4bf0c60b53f
 tm/kotlin/utility/MakeSpec.kt ffdaddb80fe0
-tm/kotlin/utility/MakeUrl.kt b87aae4dc827
+tm/kotlin/utility/MakeUrl.kt 1bc55e1b69c7
 tm/kotlin/utility/Media.kt d1e0afff3414
 tm/kotlin/utility/OpKey.kt c0f8da588e2b
 tm/kotlin/utility/Option.kt 4a4e669926b3
@@ -1305,7 +1305,7 @@ tm/kotlin/utility/ResultHeaders.kt 5cc805973db8
 tm/kotlin/utility/Transfer.kt e260436a69f0
 tm/kotlin/utility/TransformRequest.kt 28f2a29d7499
 tm/kotlin/utility/TransformResponse.kt a1076459d776
-tm/kotlin/utility/codec/FormCodec.kt f7b0715d65ca
+tm/kotlin/utility/codec/FormCodec.kt 11c587f69dec
 tm/kotlin/utility/codec/HandleCodec.kt f03c8aeb147f
 tm/kotlin/utility/codec/MultipartCodec.kt f9065a5d5e2c
 tm/kotlin/utility/codec/RawCodec.kt a1c918789ac5
@@ -1395,7 +1395,7 @@ tm/lua/utility/ascii.lua 84cdfc5e1c6c
 tm/lua/utility/binary.lua 87637684cebd
 tm/lua/utility/clean.lua 4753a24c1075
 tm/lua/utility/clean_explain.lua 3be1c500a8c5
-tm/lua/utility/codec/form.lua b5747050ace7
+tm/lua/utility/codec/form.lua a33077850825
 tm/lua/utility/codec/handle.lua 47812488acb2
 tm/lua/utility/codec/multipart.lua 77869fe5a569
 tm/lua/utility/codec/raw.lua 50f486d06c59
@@ -1415,7 +1415,7 @@ tm/lua/utility/make_request.lua 9a1e4900ed84
 tm/lua/utility/make_response.lua 3da76d967ae6
 tm/lua/utility/make_result.lua 4bf6d8ddab3b
 tm/lua/utility/make_spec.lua 5f6b6e8b43fc
-tm/lua/utility/make_url.lua 9337d662b6c2
+tm/lua/utility/make_url.lua 63d1be66d8e1
 tm/lua/utility/media.lua 3baca05f45df
 tm/lua/utility/op_key.lua 04ceb0af3295
 tm/lua/utility/option.lua 0f340efc6996
@@ -1475,7 +1475,7 @@ src/cmp/ocaml/Schema_ocaml.ts 5e0c30e4729c
 src/cmp/ocaml/SdkError_ocaml.ts 677f11abc4e2
 src/cmp/ocaml/TestClean_ocaml.ts 6949c0b67e7a
 src/cmp/ocaml/TestDirect_ocaml.ts d03232835473
-src/cmp/ocaml/TestEntity_ocaml.ts 5ad12316623f
+src/cmp/ocaml/TestEntity_ocaml.ts 3023a844c523
 src/cmp/ocaml/Test_ocaml.ts 97451223ef72
 src/cmp/ocaml/Wording_ocaml.ts 8e78daa51f38
 src/cmp/ocaml/fileexample_ocaml.ts 0ab86d1d6934
@@ -1483,7 +1483,7 @@ src/cmp/ocaml/fragment/RunOp.fragment.ml 33a6bf390644
 src/cmp/ocaml/tsconfig.json 720a3f229019
 src/cmp/ocaml/utility_ocaml.ts ef4b8f796629
 tm/ocaml/Makefile fabc2f6a06ae
-tm/ocaml/codec/form_codec.ml 2bee82b460e6
+tm/ocaml/codec/form_codec.ml f50e28656226
 tm/ocaml/codec/handle_codec.ml 66fcd79eb3ec
 tm/ocaml/codec/multipart_codec.ml bc633d8ece8b
 tm/ocaml/codec/raw_codec.ml 3e02cbcf5a3d
@@ -1507,7 +1507,7 @@ tm/ocaml/sdk_make_request.ml 665ca9bad410
 tm/ocaml/sdk_make_response.ml a0b54a5f3c54
 tm/ocaml/sdk_make_result.ml 8fb48e8e4fd3
 tm/ocaml/sdk_make_spec.ml ed631931b25c
-tm/ocaml/sdk_make_url.ml 942bdfb5b9fd
+tm/ocaml/sdk_make_url.ml cad8fb86f041
 tm/ocaml/sdk_media.ml 1f015284b541
 tm/ocaml/sdk_op_key.ml 28f3bb8b58c6
 tm/ocaml/sdk_option.ml 6cb58b4eb713
@@ -1634,7 +1634,7 @@ tm/perl/t/vendor/omni/Voxgig/Omni/Runner.pm f74dd4c61f27
 tm/perl/t/vendor/omni/Voxgig/Omni/Util.pm 55ca57849b89
 tm/perl/utility/binary.pm 5ff8193cb528
 tm/perl/utility/clean.pm 0475a0cb58f5
-tm/perl/utility/codec/form.pm 785815d12557
+tm/perl/utility/codec/form.pm 26874063747f
 tm/perl/utility/codec/handle.pm 6b466461922b
 tm/perl/utility/codec/multipart.pm 339a2bf732a1
 tm/perl/utility/codec/raw.pm ebd9d5dc2662
@@ -1653,7 +1653,7 @@ tm/perl/utility/make_request.pm 9839c92806b4
 tm/perl/utility/make_response.pm 59d1ebd61353
 tm/perl/utility/make_result.pm 95cf45b704eb
 tm/perl/utility/make_spec.pm 104650bcdbc0
-tm/perl/utility/make_url.pm 2ded5dcf0900
+tm/perl/utility/make_url.pm 73e9d0e88696
 tm/perl/utility/media.pm cd238fe1a7d9
 tm/perl/utility/op_key.pm 3f511ddd2ebe
 tm/perl/utility/option.pm f3fddac210fa
@@ -1736,7 +1736,7 @@ tm/php/feature/TestFeature.php d3f79bdb96f0
 tm/php/src/feature/README.md 74fc01b8a34f
 tm/php/src/feature/base/.gitkeep e3b0c44298fc
 tm/php/src/feature/test/.gitkeep e3b0c44298fc
-tm/php/test/CodecTest.php 5917b5d7e4e9
+tm/php/test/CodecTest.php fd3d0eea9dea
 tm/php/test/ConstructionTest.php 17f485a7cf7e
 tm/php/test/FeatureCorpusTest.php eb8983072418
 tm/php/test/FeatureTest.php 8efff4931aa1
@@ -1747,7 +1747,7 @@ tm/php/test/OmniSmokeTest.php cad939a73897
 tm/php/test/OriginTest.php 0ce438f1e9e6
 tm/php/test/PipelineTest.php 15a1df92838e
 tm/php/test/PrimaryUtilityTest.php 9300ad9aeab7
-tm/php/test/Runner.php c1872fb31f85
+tm/php/test/Runner.php ec4701c3065d
 tm/php/test/StructUtilityTest.php cc1147675c82
 tm/php/test/TransferTest.php b7b6b7b42ce7
 tm/php/test/sdk-test-control.json 0ef7278caec2
@@ -1770,7 +1770,7 @@ tm/php/utility/MakeRequest.php 9c38e355d6d9
 tm/php/utility/MakeResponse.php df7020149617
 tm/php/utility/MakeResult.php 4ff27145e096
 tm/php/utility/MakeSpec.php e9e0b90e74f0
-tm/php/utility/MakeUrl.php 9d81bd19bedf
+tm/php/utility/MakeUrl.php 2420c4736f1f
 tm/php/utility/Media.php 0e63fa4566ac
 tm/php/utility/OpKey.php d635980d9ee9
 tm/php/utility/Option.php 7d153d67285b
@@ -1790,7 +1790,7 @@ tm/php/utility/ResultHeaders.php a5ab7101e632
 tm/php/utility/Transfer.php 520898a96d8c
 tm/php/utility/TransformRequest.php e69bec67d01e
 tm/php/utility/TransformResponse.php 732fc615321b
-tm/php/utility/codec/FormCodec.php d71a4192a22c
+tm/php/utility/codec/FormCodec.php 1df70ffac1ff
 tm/php/utility/codec/HandleCodec.php c2069d2d1193
 tm/php/utility/codec/MultipartCodec.php 17e2d26fdf96
 tm/php/utility/codec/RawCodec.php 741b56d1b017
@@ -1863,7 +1863,7 @@ tm/py/pkg/feature/test_feature.py 6dc3c4549f97
 tm/py/pkg/utility/__init__.py e3b0c44298fc
 tm/py/pkg/utility/binary.py ca13ddd6dde5
 tm/py/pkg/utility/clean.py b7d4b24db7c8
-tm/py/pkg/utility/codec/form_codec.py 0c01d1e007e4
+tm/py/pkg/utility/codec/form_codec.py 3095e93f5405
 tm/py/pkg/utility/codec/handle_codec.py 3c9cf608f37a
 tm/py/pkg/utility/codec/multipart_codec.py d38d40ee251a
 tm/py/pkg/utility/codec/raw_codec.py b03f33866a64
@@ -1882,7 +1882,7 @@ tm/py/pkg/utility/make_request.py 6b3b4cfb0fb5
 tm/py/pkg/utility/make_response.py 6fc497b9fa5c
 tm/py/pkg/utility/make_result.py ee675e7690df
 tm/py/pkg/utility/make_spec.py 80b123ac4c82
-tm/py/pkg/utility/make_url.py f5dd1dd7b92f
+tm/py/pkg/utility/make_url.py a1eed65b8bff
 tm/py/pkg/utility/media.py 1d6a40f3fbc7
 tm/py/pkg/utility/op_key.py eeecd3d2136d
 tm/py/pkg/utility/option.py 6df64a5c37dc
@@ -2039,7 +2039,7 @@ tm/rb/test/vendor/omni/util.rb 4ec098183e88
 tm/rb/test/vendor/omni/voxgig_omni.rb d3d7a414f663
 tm/rb/utility/binary.rb 3846ce2de5c8
 tm/rb/utility/clean.rb 87d8d4bf1fa0
-tm/rb/utility/codec/form_codec.rb 1d5ec2e7062a
+tm/rb/utility/codec/form_codec.rb 4bcd66e59c43
 tm/rb/utility/codec/handle_codec.rb 96d8b72d31b9
 tm/rb/utility/codec/multipart_codec.rb d57f2e03f02f
 tm/rb/utility/codec/raw_codec.rb c09fae61064e
@@ -2058,7 +2058,7 @@ tm/rb/utility/make_request.rb 0a4f67a0e1b2
 tm/rb/utility/make_response.rb 76b03558312e
 tm/rb/utility/make_result.rb 4f658827795e
 tm/rb/utility/make_spec.rb ce77b0d3e78d
-tm/rb/utility/make_url.rb 0bf7036d0aba
+tm/rb/utility/make_url.rb 670fbf4712ab
 tm/rb/utility/media.rb 77f5f71d2d77
 tm/rb/utility/op_key.rb 7e33c0851930
 tm/rb/utility/option.rb 552e3245f306
@@ -2171,7 +2171,7 @@ tm/rust/tests/vendor/omni/runner.rs 0a2af1b6811c
 tm/rust/tests/vendor/omni/util.rs d628aa640c8b
 tm/rust/utility/binary.rs 57773dfa7e11
 tm/rust/utility/clean.rs d105b0fae30b
-tm/rust/utility/codec/form.rs a3a61defd98f
+tm/rust/utility/codec/form.rs f8a56bc77b00
 tm/rust/utility/codec/handle.rs 1101f4f47837
 tm/rust/utility/codec/multipart.rs ff1dd0b47e61
 tm/rust/utility/codec/raw.rs 5addfaea3d44
@@ -2191,7 +2191,7 @@ tm/rust/utility/make_request.rs baf36ea28f5f
 tm/rust/utility/make_response.rs 87ae886eda3b
 tm/rust/utility/make_result.rs 46b897f1d682
 tm/rust/utility/make_spec.rs 265f63c1cb2d
-tm/rust/utility/make_url.rs eca69ee22990
+tm/rust/utility/make_url.rs 9920ce0ed14e
 tm/rust/utility/media.rs f00d3487fd84
 tm/rust/utility/mod.rs 6b5eeb53c54e
 tm/rust/utility/op_key.rs 044aed1a7805
@@ -2394,7 +2394,7 @@ tm/scala/utility/FeatureUtils.scala a0bcdd4c33c4
 tm/scala/utility/Fetcher.scala 965637dc87b9
 tm/scala/utility/Graphql.scala aa3cf3f73b7e
 tm/scala/utility/Json.java dd5c2c0f42a2
-tm/scala/utility/Make.scala bd3eda8b3326
+tm/scala/utility/Make.scala 6a20ee51a9dd
 tm/scala/utility/MakeOptions.scala 3205538a464f
 tm/scala/utility/MakeSpec.scala bdf2a432ad2d
 tm/scala/utility/Media.scala f6752f4334cf
@@ -2408,7 +2408,7 @@ tm/scala/utility/Results.scala d2f920948e25
 tm/scala/utility/StructUtility.scala 2dc27377f838
 tm/scala/utility/Transfer.scala c52c4c299b8d
 tm/scala/utility/Transform.scala 4afd27c6fa56
-tm/scala/utility/codec/FormCodec.scala 97fb0d1c1fa1
+tm/scala/utility/codec/FormCodec.scala 3c63f6715aeb
 tm/scala/utility/codec/HandleCodec.scala 603aea4da45d
 tm/scala/utility/codec/MultipartCodec.scala ac482fca8bd6
 tm/scala/utility/codec/RawCodec.scala 3cb2a0b405b5
@@ -2500,7 +2500,7 @@ tm/swift/Sources/ProjectNameSDK/utility/Feature.swift 78d446cfdf72
 tm/swift/Sources/ProjectNameSDK/utility/Fetcher.swift 935d6b43ce3e
 tm/swift/Sources/ProjectNameSDK/utility/Graphql.swift 6f458f6f318a
 tm/swift/Sources/ProjectNameSDK/utility/HashUtility.swift e9d02371aff3
-tm/swift/Sources/ProjectNameSDK/utility/Make.swift 4ab432e108eb
+tm/swift/Sources/ProjectNameSDK/utility/Make.swift 71601d939d6d
 tm/swift/Sources/ProjectNameSDK/utility/MakeError.swift f89a13ab705a
 tm/swift/Sources/ProjectNameSDK/utility/MakeOptions.swift 84b2f091564b
 tm/swift/Sources/ProjectNameSDK/utility/Media.swift 6e4a58269ee8
@@ -2511,7 +2511,7 @@ tm/swift/Sources/ProjectNameSDK/utility/Prepare.swift 391d0b80b10a
 tm/swift/Sources/ProjectNameSDK/utility/Register.swift 759b5cf9141a
 tm/swift/Sources/ProjectNameSDK/utility/ResultUtil.swift 4d062f0fb015
 tm/swift/Sources/ProjectNameSDK/utility/Transfer.swift f6e3cb6de4ae
-tm/swift/Sources/ProjectNameSDK/utility/codec/FormCodec.swift 54e4e90c9641
+tm/swift/Sources/ProjectNameSDK/utility/codec/FormCodec.swift 2095baf1565e
 tm/swift/Sources/ProjectNameSDK/utility/codec/HandleCodec.swift f40dadc08401
 tm/swift/Sources/ProjectNameSDK/utility/codec/MultipartCodec.swift 0152ffb4127e
 tm/swift/Sources/ProjectNameSDK/utility/codec/RawCodec.swift bd539cfaa087
@@ -2628,7 +2628,7 @@ tm/ts/src/utility/MakeRequestUtility.ts 04b5e7e4bd1d
 tm/ts/src/utility/MakeResponseUtility.ts 0048e08c5db1
 tm/ts/src/utility/MakeResultUtility.ts 12ba4647d7b9
 tm/ts/src/utility/MakeSpecUtility.ts 8cd4f01b8055
-tm/ts/src/utility/MakeUrlUtility.ts 0c117e22fdd4
+tm/ts/src/utility/MakeUrlUtility.ts 963dcd3077c5
 tm/ts/src/utility/MediaUtility.ts 7d84c2455609
 tm/ts/src/utility/OpKeyUtility.ts 7ec327b4367d
 tm/ts/src/utility/OptionUtility.ts 31a99a66c5ed
@@ -2718,7 +2718,7 @@ src/cmp/zig/Schema_zig.ts 1b8ca79de827
 src/cmp/zig/TestClean_zig.ts b408b7555c29
 src/cmp/zig/TestCodec_zig.ts 10f561b36789
 src/cmp/zig/TestDirect_zig.ts 17033f9704bc
-src/cmp/zig/TestEntity_zig.ts 3c7d87ac5d64
+src/cmp/zig/TestEntity_zig.ts fc1313ede13c
 src/cmp/zig/Test_zig.ts 2517d7073c0a
 src/cmp/zig/Wording_zig.ts ad7f584ddc9c
 src/cmp/zig/fileexample_zig.ts fb6c91748d5f
@@ -2749,7 +2749,7 @@ tm/zig/core/result.zig f35f462eeeec
 tm/zig/core/spec.zig 361b857bf854
 tm/zig/core/transfer.zig 491b5d807ad6
 tm/zig/core/types.zig 1fcfc70b4645
-tm/zig/core/utility.zig 2180239aebc9
+tm/zig/core/utility.zig c070afa8626b
 tm/zig/feature/audit.zig c038bb89f5ce
 tm/zig/feature/base.zig ca0fa806bb43
 tm/zig/feature/binary.zig 1a13f4df4357

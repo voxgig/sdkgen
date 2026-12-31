@@ -60,8 +60,8 @@ def make_url_util(ctx: ProjectNameContext) -> tuple[str, Exception | None]:
             sent = simple_items(val)
             if 0 < len(sent) and isinstance(key, str):
                 text = ",".join(map(escaped, sent))
-                # A whole . or .. is a dot segment, which moves the request to another route.
-                if text in (".", ".."):
+                # A whole . or .. in the route is a dot segment, which moves the request to another one.
+                if text in (".", "..") and "{" + key + "}" in url:
                     return "", ctx.make_error("url_param_invalid",
                         "URL path parameter " + key + " cannot be \"" + text + "\".")
                 url = url.replace("{" + key + "}", text)

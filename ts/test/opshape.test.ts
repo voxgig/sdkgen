@@ -8,7 +8,7 @@ import Path from 'node:path'
 
 import {
   opRequestShape, opTypeName, OP_SUFFIX, entityClassName, pickExampleEntity,
-  opReachable, opNeedsAction, opNeedsHandle, entityOps, introOps, guardFlowSteps, ungeneratedOps, warnUngeneratedOps,
+  opReachable, opReadsRecord, opNeedsAction, opNeedsHandle, entityOps, introOps, guardFlowSteps, ungeneratedOps, warnUngeneratedOps,
   entityIdField, pointPlaceholders, requiredItems, matchArg, requestExampleItems, dataArg,
   entitySlots, modelCodecs, codecExcludes, codecSuite, fileContentDigest, activeArgs, opParams, routeDirectPath,
   opTypeShape, opTypeParams, entityOpSpec, canonToSpec, invalidRequest, listMatchArg, matchExampleItems,
@@ -1108,6 +1108,16 @@ describe('opReachable — the route makePoint would take', () => {
     strictEqual(opReachable({ points: [pt('/planet/{id}')] }, ['id']), true)
     strictEqual(opReachable({ points: [pt('/planet/{id}')] }, []), false)
     strictEqual(opReachable({ points: [pt('/signal/strong', 'strong')] }, []), false)
+  })
+
+  test('only a route that answers a record gives one to read', () => {
+    const at = (rs: any, action?: string) => ({ points: [{ ...pt('/page/{id}', action), rs }] })
+    strictEqual(opReadsRecord(at({ kind: 'json', media: 'application/json' }), ['id']), true)
+    strictEqual(opReadsRecord(at(undefined), ['id']), true)
+    strictEqual(opReadsRecord(at({ kind: 'raw', media: 'text/html' }), ['id']), false)
+    strictEqual(opReadsRecord(at({ kind: 'raw', media: 'image/png', binary: true }), ['id']), false)
+    strictEqual(opReadsRecord(at({ kind: 'json' }, 'scan'), ['id']), false)
+    strictEqual(opReadsRecord(at({ kind: 'json' }), []), false)
   })
 
   test('otherwise only a point without an action, and one the call fills', () => {

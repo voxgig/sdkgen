@@ -61,10 +61,10 @@ $REGISTRY{make_url} = sub {
       if (@sent && defined $key && !ref $key) {
         my $placeholder = '{' . $key . '}';
         my $text = join(',', @sent);
-        # A whole . or .. is a dot segment, which moves the request to another route.
+        # A whole . or .. in the route is a dot segment, which moves the request to another one.
         return ('', $ctx->make_error('url_param_invalid',
           'URL path parameter ' . $key . ' cannot be "' . $text . '".'))
-          if '.' eq $text || '..' eq $text;
+          if -1 != index($url, $placeholder) && ('.' eq $text || '..' eq $text);
         my $encoded = join(',', map { ProjectNameHelpers::escurl($_) } @sent);
         s/\Q$placeholder\E/$encoded/g for $url, $tail;
         $resmatch->{$key} = $val;

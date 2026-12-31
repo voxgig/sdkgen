@@ -20,6 +20,7 @@ import {
   invalidRequest,
   leftWrites,
   opReachable,
+  opReadsRecord,
 } from '@voxgig/sdkgen'
 
 import { elixirAccessor } from './Language_elixir'
@@ -52,7 +53,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const ops: any = entity.op || {}
   const hasLoad = opReachable(ops.load, ['id'])
   const hasList = opReachable(ops.list, [])
-  const hasCreate = opReachable(ops.create, ['name']) && !createsFile(entity)
+  const hasCreate = opReadsRecord(ops.create, ['name']) && !createsFile(entity)
 
   const fixture = `${props.ctx$.stdrep.SDKREL}/.sdk/test/entity/${ename}/${EName}TestData.json`
   const bad = invalidRequest(entity)
@@ -127,8 +128,8 @@ ${0 < head.length ? '\n' + head.join('\n') + '\n' : ''}
       ent = ${Name}.${accessor}(sdk)
       loaded = ${Name}.Entity.${EName}.load(ent, S.jm(["id", id]))
       rec = ${Name}.EntityBase.data_get(loaded)
-      assert S.ismap(rec)
-      assert S.getprop(rec, "id") == id
+      assert S.ismap(rec)${opReadsRecord(ops.load, ['id']) ? `
+      assert S.getprop(rec, "id") == id` : ''}
     end
   end
 `)

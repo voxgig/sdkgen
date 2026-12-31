@@ -634,6 +634,15 @@ describe('makeUrl', () => {
           'https://api.test/notes/' + id)
       }
     })
+
+    // A GraphQL call sends its arguments as variables, and a client's params option may
+    // hold one that this route does not take.
+    test(lang + ': a parameter that the route does not hold may be a dot', () => {
+      for (const id of ['.', '..']) {
+        deepStrictEqual(makeUrl(uctx('/graphql', { path: 'graphql', params: { id } })), 'https://api.test/graphql')
+        deepStrictEqual(makeUrl(uctx('/x', { path: 'x?q={id}', params: { id } })), 'https://api.test/x?q=' + id)
+      }
+    })
   }
 
 
@@ -715,7 +724,7 @@ describe('makeUrl', () => {
       const src = readFileSync(Path.join(TM, rel), 'utf8')
       const at = src.indexOf(def)
       ok(-1 !== at, lang + ': no makeUrl definition in ' + rel)
-      if (!src.slice(at, at + 5000).includes('url_param_missing')) {
+      if (!src.slice(at, at + 6000).includes('url_param_missing')) {
         missing.push(lang)
       }
     }
@@ -729,7 +738,7 @@ describe('makeUrl', () => {
       const src = readFileSync(Path.join(TM, rel), 'utf8')
       const at = src.indexOf(def)
       ok(-1 !== at, lang + ': no makeUrl definition in ' + rel)
-      if (!src.slice(at, at + 5000).includes('url_param_invalid')) {
+      if (!src.slice(at, at + 6000).includes('url_param_invalid')) {
         missing.push(lang)
       }
     }

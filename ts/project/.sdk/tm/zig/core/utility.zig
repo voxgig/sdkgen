@@ -1196,11 +1196,12 @@ pub fn make_url_util(ctx: *Context) E![]const u8 {
             const key = kv.key_ptr.*;
             const val = kv.value_ptr.*;
             if (esc_items(val, ",")) |text| {
-                // A whole . or .. is a dot segment, which moves the request to another route.
-                if (std.mem.eql(u8, text, ".") or std.mem.eql(u8, text, "..")) {
+                // A whole . or .. in the route is a dot segment, which moves the request to another one.
+                const needle = fmt("{{{s}}}", .{key});
+                const dotted = std.mem.eql(u8, text, ".") or std.mem.eql(u8, text, "..");
+                if (dotted and std.mem.indexOf(u8, url, needle) != null) {
                     return ctx.fail("url_param_invalid", fmt("URL path parameter {s} cannot be \"{s}\".", .{ key, text }));
                 }
-                const needle = fmt("{{{s}}}", .{key});
                 url = std.mem.replaceOwned(u8, h.A(), url, needle, text) catch url;
                 tail = std.mem.replaceOwned(u8, h.A(), tail, needle, text) catch tail;
                 h.setp(resmatch, key, val);

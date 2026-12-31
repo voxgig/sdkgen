@@ -1259,8 +1259,9 @@ defmodule ProjectName.BinaryStoreTest do
     assert @found.reads != [], "no slot answers bytes"
   end
 
-  for {name, slot} <- @cases do
-    test "#{slot.entity}:#{slot.slot}: #{name}", %{tally: tally} do
+  for {title, {name, slot}} <-
+        ProjectName.Omni.titled(@cases, fn {name, slot} -> "#{slot.entity}:#{slot.slot}: #{name}" end) do
+    test title, %{tally: tally} do
       Agent.update(tally, &%{&1 | ran: &1.ran + 1})
       run(unquote(name), unquote(Macro.escape(slot)))
       Agent.update(tally, &%{&1 | passed: &1.passed + 1})

@@ -117,7 +117,7 @@ defmodule ProjectName.CodecTest do
   alias Voxgig.Struct, as: S
   alias ProjectName.{Binary, BinaryHandle}
 
-  # Each case: {label, kind, entity, opname, action}, read from the config as
+  # Each case: {label, kind, entity, opname, {action, at}}, read from the config as
   # this file compiles; the config's nodes do not outlive the compiler.
   @cases (fn ->
             alias ProjectName.Helpers, as: H
@@ -129,7 +129,7 @@ defmodule ProjectName.CodecTest do
 
             for {ename, ent} <- sorted.(S.getprop(ProjectName.Config.make_config(), "entity")),
                 {opname, _} <- sorted.(S.getprop(ent, "op")),
-                point <- ProjectName.CodecSlots.reachable(ent, opname),
+                {point, at} <- Enum.with_index(ProjectName.CodecSlots.reachable(ent, opname)),
                 {kind, side} <- [encoded: "body", rawsend: "body", bare: "body", rawread: "response"],
                 code <- [S.getprop(S.getprop(point, side), "kind")],
                 (kind == :encoded and code in ["form", "multipart"] and opname in writes) or
@@ -145,7 +145,7 @@ defmodule ProjectName.CodecTest do
                      not ProjectName.CodecSlots.slot?(ename, "write", opname, action),
                    do: :rawbody, else: kind
 
-              {label, kind, ename, opname, action}
+              {label, kind, ename, opname, {action, at}}
             end
           end).() ++
             (fn ->
@@ -156,6 +156,7 @@ defmodule ProjectName.CodecTest do
                ents = fn node -> if S.isnode(node), do: H.entries(node), else: [] end
                sorted = fn node -> Enum.sort_by(ents.(node), &elem(&1, 0)) end
                points = &ProjectName.CodecSlots.reachable/2
+               placed = &Enum.with_index(points.(&1, &2))
                bin? = fn node, kind -> S.getprop(node, "kind") == kind and S.getprop(node, "binary") == true end
                slot = fn point -> S.getprop(S.getprop(point, "select"), "$action") end
 
@@ -163,27 +164,27 @@ defmodule ProjectName.CodecTest do
                  reads = for p <- points.(ent, "load"), bin?.(S.getprop(p, "response"), "raw"), do: slot.(p) || ""
 
                  writes =
-                   for opname <- ["create", "update", "patch"], p <- points.(ent, opname),
+                   for opname <- ["create", "update", "patch"], {p, at} <- placed.(ent, opname),
                        bin?.(S.getprop(p, "body"), "raw"), (slot.(p) || "") in reads,
                        ProjectName.CodecSlots.slot?(ename, "write", opname, slot.(p)),
                        do: {ename <> "." <> opname <> ": slot \"" <> (slot.(p) || "") <> "\" round-trips offline",
-                         :store_write, ename, opname, slot.(p)}
+                         :store_write, ename, opname, {slot.(p), at}}
 
                  parts =
-                   for p <- points.(ent, "create"), S.getprop(S.getprop(p, "body"), "kind") == "multipart",
+                   for {p, at} <- placed.(ent, "create"), S.getprop(S.getprop(p, "body"), "kind") == "multipart",
                        {_, field} <- ents.(S.getprop(S.getprop(p, "body"), "fields")),
                        S.getprop(field, "binary") == true, S.getprop(field, "name") in reads,
                        do: {ename <> ".create: multipart field \"" <> S.getprop(field, "name") <> "\" fills its slot offline",
-                         :store_parts, ename, "create", S.getprop(field, "name")}
+                         :store_parts, ename, "create", {S.getprop(field, "name"), at}}
 
                  # A raw binary body that is no slot is the operation's own: in
                  # test mode the operation answers its record, and no bytes are kept.
                  plain =
                    for opname <- ["create", "update", "patch"], not ProjectName.CodecSlots.session?(ename),
-                       p <- points.(ent, opname), bin?.(S.getprop(p, "body"), "raw"),
+                       {p, at} <- placed.(ent, opname), bin?.(S.getprop(p, "body"), "raw"),
                        not Map.has_key?(ProjectName.CodecSlots.slots(ename), slot.(p) || ""),
                        do: {ename <> "." <> opname <> ": a plain raw binary body answers a record offline",
-                         :store_plain, ename, opname, slot.(p)}
+                         :store_plain, ename, opname, {slot.(p), at}}
 
                  # A record created where nothing was seeded is read back by
                  # the entity's plain load, where it has one.
@@ -242,8 +243,9 @@ defmodule ProjectName.CodecTest do
     end
   end
 
-  for {label, kind, ename, opname, action} <- @cases do
-    test "#{label} #{kind}", %{net: net, base: base} do
+  for {title, {label, kind, ename, opname, action}} <-
+        ProjectName.Omni.titled(@cases, fn {label, kind, _, _, _} -> "#{label} #{kind}" end) do
+    test title, %{net: net, base: base} do
       Agent.update(net, &%{&1 | answer: %{}, arrivals: [], ran: &1.ran + 1})
 
       run(unquote(kind), unquote(ename), unquote(opname), unquote(action), unquote(label), net, base)
@@ -255,11 +257,15 @@ defmodule ProjectName.CodecTest do
 
   defp entries(node), do: if(S.isnode(node), do: ProjectName.Helpers.entries(node), else: [])
 
-  defp point_of(ename, opname, action) do
+  defp points_of(ename, opname) do
     S.getpath(ProjectName.Config.shared_config(), "entity." <> ename)
     |> ProjectName.CodecSlots.reachable(opname)
-    |> Enum.find(&(S.getprop(S.getprop(&1, "select"), "$action") == action))
   end
+
+  defp point_at(ename, opname, at), do: Enum.at(points_of(ename, opname), at)
+
+  defp point_of(ename, opname, action),
+    do: Enum.find(points_of(ename, opname), &(S.getprop(S.getprop(&1, "select"), "$action") == action))
 
   defp entity(base, ename) do
     client = ProjectName.new(ProjectName.Omni.at_path(S.jm(["base", base, "auth", ProjectName.Omni.auth_off()])))
@@ -318,8 +324,8 @@ defmodule ProjectName.CodecTest do
     end)
   end
 
-  defp run(:encoded, ename, opname, action, _label, net, base) do
-    point = point_of(ename, opname, action)
+  defp run(:encoded, ename, opname, {action, at}, _label, net, base) do
+    point = point_at(ename, opname, at)
     rb = S.getprop(point, "body")
     {data, expect} = plan(rb)
     answer(net, "application/json", ~s({"id":"p1"}))
@@ -339,8 +345,8 @@ defmodule ProjectName.CodecTest do
     assert Enum.filter(got, &(elem(&1, 0) in names)) == expect
   end
 
-  defp run(:rawsend, ename, opname, action, label, net, base) do
-    point = point_of(ename, opname, action)
+  defp run(:rawsend, ename, opname, {action, at}, label, net, base) do
+    point = point_at(ename, opname, at)
     rb = S.getprop(point, "body")
     answer(net, "application/json", ~s({"id":"p1"}))
     {ent, mod} = entity(base, ename)
@@ -360,8 +366,8 @@ defmodule ProjectName.CodecTest do
     assert header(arrived(net), "content-type") == S.getprop(rb, "media")
   end
 
-  defp run(:rawbody, ename, opname, action, label, net, base) do
-    point = point_of(ename, opname, action)
+  defp run(:rawbody, ename, opname, {action, at}, label, net, base) do
+    point = point_at(ename, opname, at)
     media = S.getprop(S.getprop(point, "body"), "media")
     answer(net, "application/json", ~s({"id":"p1"}))
     {ent, mod} = entity(base, ename)
@@ -372,8 +378,8 @@ defmodule ProjectName.CodecTest do
     assert header(arrived(net), "content-type") == media
   end
 
-  defp run(:rawread, ename, opname, action, label, net, base) do
-    point = point_of(ename, opname, action)
+  defp run(:rawread, ename, opname, {action, at}, label, net, base) do
+    point = point_at(ename, opname, at)
     rs = S.getprop(point, "response")
     {ent, mod} = entity(base, ename)
     apply(mod, :data_set, [ent, jmap(params(point))])
@@ -395,8 +401,8 @@ defmodule ProjectName.CodecTest do
     end
   end
 
-  defp run(:bare, ename, opname, action, _label, net, base) do
-    point = point_of(ename, opname, action)
+  defp run(:bare, ename, opname, {action, at}, _label, net, base) do
+    point = point_at(ename, opname, at)
     small = ProjectName.new(ProjectName.Omni.at_path(S.jm(["base", base, "auth", ProjectName.Omni.auth_off(), "limit", S.jm(["buffer", 1024])])))
     {ent, mod} = entity_of(small, ename)
     mod.data_set(ent, jmap(params(point)))
@@ -439,8 +445,8 @@ defmodule ProjectName.CodecTest do
     assert BinaryHandle.bytes(handle(mod, ent, action)) == seed
   end
 
-  defp run(:store_write, ename, opname, action, _label, _net, _base) do
-    point = point_of(ename, opname, action)
+  defp run(:store_write, ename, opname, {action, at}, _label, _net, _base) do
+    point = point_at(ename, opname, at)
     slot = action || ""
     {client, ent, mod} = offline(ename, point)
     mod.match_set(ent, jmap(params(point_of(ename, "load", action)) ++ params(point)))
@@ -454,8 +460,8 @@ defmodule ProjectName.CodecTest do
     assert S.getprop(store, "size") == byte_size(bytes)
   end
 
-  defp run(:store_plain, ename, opname, action, _label, _net, _base) do
-    point = point_of(ename, opname, action)
+  defp run(:store_plain, ename, opname, {action, at}, _label, _net, _base) do
+    point = point_at(ename, opname, at)
     match = params(point)
     client = ProjectName.test(ProjectName.Helpers.deep(%{"entity" => %{ename => %{"p1" => Map.new(match)}}}))
     {ent, mod} = entity_of(client, ename)
@@ -475,11 +481,8 @@ defmodule ProjectName.CodecTest do
     assert kept == nil or S.size(kept) == 0, "the bytes were kept"
   end
 
-  defp run(:store_parts, ename, _opname, field, _label, _net, _base) do
-    point =
-      S.getpath(ProjectName.Config.shared_config(), "entity." <> ename)
-      |> ProjectName.CodecSlots.reachable("create")
-      |> Enum.find(&(S.getprop(S.getprop(&1, "body"), "kind") == "multipart"))
+  defp run(:store_parts, ename, opname, {field, at}, _label, _net, _base) do
+    point = point_at(ename, opname, at)
 
     media =
       entries(S.getprop(S.getprop(point, "body"), "fields"))
@@ -489,7 +492,8 @@ defmodule ProjectName.CodecTest do
     client = ProjectName.test(ProjectName.Helpers.deep(%{"entity" => %{ename => %{}}}))
     {ent, mod} = entity_of(client, ename)
     bytes = content("part " <> field)
-    mod.create(ent, jmap(params(point) ++ [{field, Binary.bytes(bytes, type: media)}]))
+    action = S.getprop(S.getprop(point, "select"), "$action")
+    mod.create(ent, jmap(params(point) ++ select(action) ++ [{field, Binary.bytes(bytes, type: media)}]))
     made = mod.data_get(ent)
     refute S.jsonify(made) =~ "part ", "the bytes reached the record"
 
@@ -718,11 +722,13 @@ defmodule ProjectName.CodecOriginsTest do
     assert @slots != [], "no binary slot was found"
   end
 
-  for slot <- @slots do
-    test "#{slot.entity} slot \"#{slot.action || ""}\": " <>
-           if(slot.way == :read, do: "a download follows to another origin, bare",
-             else: "an upload never follows to another origin"),
-         %{net: net, api: api} do
+  for {title, slot} <-
+        ProjectName.Omni.titled(@slots, fn slot ->
+          "#{slot.entity} slot \"#{slot.action || ""}\": " <>
+            if(slot.way == :read, do: "a download follows to another origin, bare",
+              else: "an upload never follows to another origin")
+        end) do
+    test title, %{net: net, api: api} do
       slot = unquote(Macro.escape(slot))
       want = if slot.way == :read, do: slot.media, else: "application/json"
       client = client(api, [{"x-want", want}])

@@ -15,6 +15,7 @@ import {
   invalidRequest,
   leftWrites,
   opReachable,
+  opReadsRecord,
 } from '@voxgig/sdkgen'
 
 import { ocamlString } from './utility_ocaml'
@@ -81,7 +82,7 @@ let () =
       let loaded_data = loaded.e_data_get () in
       check "load data is a map" (ismap loaded_data);
 `)
-        if (hasId) {
+        if (hasId && opReadsRecord(entity.op?.load, ['id'])) {
           Content(`      check_vstr "load id" (getp loaded_data "id") "${ocamlString(id)}";
 `)
         }
