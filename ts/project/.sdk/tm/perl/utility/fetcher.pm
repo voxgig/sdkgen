@@ -432,7 +432,8 @@ sub _send_once {
     $hdrs{'Content-Length'} = 0;
   }
 
-  my %new_args = (max_redirect => 0);
+  # Stated, as HTTP::Tiny before 0.083 verifies no certificate unasked.
+  my %new_args = (max_redirect => 0, verify_SSL => 1);
   # Both keys: HTTP::Tiny lets the environment override its generic proxy.
   $new_args{http_proxy} = $new_args{https_proxy} = "$fetchdef->{proxy}"
     if defined $fetchdef->{proxy} && !ref $fetchdef->{proxy}
@@ -442,10 +443,7 @@ sub _send_once {
     if defined $fetchdef->{timeout} && !ref $fetchdef->{timeout}
       && $fetchdef->{timeout} =~ /\A\d+(?:\.\d+)?\z/ && $fetchdef->{timeout} > 0;
 
-  if ($trust) {
-    $new_args{verify_SSL} = 1;
-    $new_args{SSL_options} = _tls_options($trust);
-  }
+  $new_args{SSL_options} = _tls_options($trust) if $trust;
 
   my $transfer = $fetchdef->{transfer};
   my $download = ref $transfer eq 'HASH' && 'read' eq ($transfer->{direction} // '');

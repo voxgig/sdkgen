@@ -8568,6 +8568,15 @@ link where the model names one, unless the seeded record states its own. A
 request that a transport wrapper sends again after `timeout` gave up on it still
 counts as a bare one, and goes to another origin unsigned.
 
+### Expect a `perl` SDK to verify every certificate
+
+On a Perl older than 5.38, whose `HTTP::Tiny` is older than 0.083, a `perl`
+SDK sent an `https://` request without verifying the server's certificate,
+unless `tls` was set. It now verifies one on every version. A server with a
+certificate that the platform doesn't trust, such as a self-signed one, is
+refused there from now on: name the certificate in `tls.fingerprint` or its
+authority in `tls.ca`.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests
