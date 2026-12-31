@@ -259,9 +259,8 @@ fn call_links(ctx: &Context, min: usize) -> Option<Links> {
     // An event stream, or an answer that did not parse, has its fields there alone.
     let unread = |body: &Value| body.is_nullish() || !getp(body, RAW_BODY).is_nullish();
     if let Some(Value::Str(text)) = result.as_ref().filter(|r| unread(&r.body)).map(|r| &r.text) {
-        for name in fields.iter().filter_map(|path| path.last()) {
-            field_texts(text, name).iter().for_each(|link| add(link));
-        }
+        let names: Vec<&[u8]> = fields.iter().filter_map(|path| path.last()).map(|name| name.as_bytes()).collect();
+        field_texts(text.as_bytes(), &names).iter().for_each(|link| add(link));
     }
 
     if held.is_empty() && alone.is_empty() {
@@ -539,7 +538,7 @@ fn field_spans(cfg: &CleanConfig, text: &[u8]) -> Vec<Span> {
     let mut named: HashMap<&[u8], bool> = HashMap::new();
     let mut masked = [0, 0];
     let (mut reading, mut rest) = (0, 0);
-    while let Some(at) = text[rest..].iter().position(|c| b'"' == *c).map(|found| rest + found) {
+    while let Some(at) = next_quote(text, rest) {
         let next = string_end(text, at);
         let token = &text[at..next];
         if let Some(from) = field_value(text, next).filter(|from| masked[reading] <= *from) {
@@ -583,21 +582,25 @@ fn field_value(text: &[u8], end: usize) -> Option<usize> {
     (Some(&b':') == text.get(colon)).then(|| past_space(text, colon + 1))
 }
 
-// What a text states, as JSON does, for each field of a name.
-fn field_texts(text: &str, name: &str) -> Vec<Vec<u8>> {
-    let token = as_text(quote(name.as_bytes()));
+// What a text states, as JSON does, for each field of these names, however it
+// spells them.
+fn field_texts(text: &[u8], names: &[&[u8]]) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
-    let mut at = 0;
-    while let Some(found) = text[at..].find(&token) {
-        at += found;
-        let from = field_value(text.as_bytes(), at + token.len()).unwrap_or(text.len());
-        if text[from..].starts_with('"') {
-            let end = string_end(text.as_bytes(), from);
-            out.extend(unquote_cut(&text.as_bytes()[from..end]).map(Cow::into_owned));
+    let mut rest = 0;
+    while let Some(at) = next_quote(text, rest) {
+        let next = string_end(text, at);
+        if let Some(from) = field_value(text, next).filter(|from| text[*from..].starts_with(b"\"")) {
+            if unquote(&text[at..next]).map_or(false, |name| names.contains(&&*name)) {
+                out.extend(unquote_cut(&text[from..string_end(text, from)]).map(Cow::into_owned));
+            }
         }
-        at += 1;
+        rest = next.max(at + 2) - 1;
     }
     out
+}
+
+fn next_quote(text: &[u8], from: usize) -> Option<usize> {
+    text[from..].iter().position(|c| b'"' == *c).map(|found| from + found)
 }
 
 fn past_space(text: &[u8], at: usize) -> usize {
