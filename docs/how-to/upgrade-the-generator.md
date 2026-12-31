@@ -8842,6 +8842,10 @@ A link that opens a session has no `method`, since no single request sends the
 file. So `method` is now optional in the TypeScript type of what `link()`
 resolves to, and code that needs a string has to check it.
 
+Where an operation of the API ends an upload, what `link('write')` resolves to
+now also has `complete`: the argument to call that operation with once the
+file is at the link.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests

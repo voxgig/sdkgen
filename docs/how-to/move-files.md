@@ -489,12 +489,21 @@ headers and no credential. A link that has run out is asked for again, once.
 To let a browser or another process move the file, ask for the link alone:
 
 ```ts
-const { url, method, headers } = await cover.link('write', { args: { size: image.length } })
+const { url, method, headers, complete } = await cover.link('write', { args: { size: image.length } })
 ```
 
 Keep the URL as you keep a password, since whoever holds it can use it. An API
 that wants to hear of a finished upload has an operation for that, which
-`put()` calls for you. After `link('write')`, call it yourself.
+`put()` calls for you. After `link('write')`, call it yourself once the file
+is there. `complete` holds what it takes, and is missing where the API has no
+such operation:
+
+```ts
+if (null != complete) await episode.update(complete)
+```
+
+The operation can be a `create` or a `patch` as well: the Files section of the
+entity in `REFERENCE.md` names it.
 
 A program that already holds a URL moves the file with the same methods:
 
