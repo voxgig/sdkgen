@@ -14,7 +14,6 @@
 #include <optional>
 #include <string>
 
-#include "../../../../utility/clean.hpp"
 #include "../../BinaryFeature.hpp"
 
 namespace sdk {
@@ -74,11 +73,9 @@ inline bool sha256Form(const std::string& text) {
 
 // A token the caller kept, checked against the call that would use it.
 inline void check(const CtxPtr& ctx, const BinaryResumeToken& token, const std::string& entity,
-                  const std::map<std::string, std::string>& match, const std::string& slot) {
+                  const std::map<std::string, std::string>& match,
+                  const std::map<std::string, std::string>& cleaned, const std::string& slot) {
   if (token.entity != entity || token.slot != slot) throw invalid(ctx, "it is for another entity or slot");
-  // The token an error carries is a cleaned copy, its match too.
-  std::map<std::string, std::string> cleaned = match;
-  for (auto& kv : cleaned) kv.second = util::cleanString(util::cleanConfig(ctx), kv.second);
   if (token.match != match && token.match != cleaned) throw invalid(ctx, "it is for another record");
   if (!strong(token.etag)) throw invalid(ctx, "it holds no strong validator");
   if (token.offset < 1 || token.size <= token.offset) throw invalid(ctx, "its offset is not within its size");

@@ -830,6 +830,30 @@ static void cache_handsOnUnreadWhatItWillNotStore() {
   }
 }
 
+static void cache_asksEachTimeForAnAnswerThatHandsOutALink() {
+  if (!have({"cache"})) return;
+  auto rec = std::make_shared<FhRecorder>();
+  rec->reply = [](int n, const Value&) {
+    return fhTexted("{\"url\":\"https://files.example.test/e1?sig=" + std::to_string(n) + "\"}", Value::undef());
+  };
+  auto f = std::make_shared<CacheFeature>();
+  auto h = fhMake(serverOf(rec), {FF(f, Value::undef())});
+  const auto load = [&h](const Value& point) {
+    return as_str(getp(h->op(fhOp("load").setPath("/episode/e1/audio-link").setPoint(point)).data, "url"));
+  };
+  const Value linked = fhMap({{"links", vlist({fhMap({
+    {"url", Value("url")}, {"slot", Value("audio")}, {"dir", Value("read")}})})}});
+  ASSERT_EQ(load(linked), "https://files.example.test/e1?sig=1", "the first link");
+  ASSERT_EQ(load(linked), "https://files.example.test/e1?sig=2", "a stored link was handed out");
+  ASSERT_EQ(f->bypass, 2, "passed by");
+  ASSERT_EQ((int)f->size, 0, "total");
+
+  // Another point's answer is stored as before.
+  const std::string stored = load(vmap());
+  ASSERT_EQ(load(vmap()), stored, "another point's answer");
+  ASSERT_EQ((int)rec->calls.size(), 3, "requests");
+}
+
 static void cache_aMaxOfZeroOrBelowStoresNothing() {
   if (!have({"cache"})) return;
   for (int max : {0, -1}) {
@@ -3001,6 +3025,7 @@ int main() {
   T_RUN(cache_valuesComeBackAsTheTransportGaveThem);
   T_RUN(cache_keepsWhatAWrapperBeneathItChanged);
   T_RUN(cache_handsOnUnreadWhatItWillNotStore);
+  T_RUN(cache_asksEachTimeForAnAnswerThatHandsOutALink);
   T_RUN(cache_aMaxOfZeroOrBelowStoresNothing);
   T_RUN(cache_boundsTheTextOfTheStore);
   T_RUN(cache_anEntryGivesItsTextBack);

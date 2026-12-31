@@ -118,6 +118,7 @@ void register_all(Utility& u);
 
 // Utilities the inline code below calls, compiled into libsdk.a.
 namespace util {
+struct CleanLinks;
 const OptionEntry* OPTION(const std::string& id);
 const OptionDerivedEntries& DERIVED();
 Value option(const CtxPtr& ctx, const OptionEntry* entry);
@@ -939,6 +940,7 @@ public:
   // The operation's declared servers, which the request goes to the first of
   // unless the caller gave a base: origins of the API for this point alone.
   Value servers;
+  Value links;
 
   explicit Point(const Value& m) {
     args = getp(m, "args");
@@ -968,6 +970,8 @@ public:
     if (!transform.is_map()) transform = vmap();
     servers = getp(m, "servers");
     if (!servers.is_list()) servers = Value::undef();
+    links = getp(m, "links");
+    if (!links.is_list()) links = Value::undef();
   }
 };
 
@@ -1013,6 +1017,13 @@ public:
   // longer a live record.
   virtual void markDeleted() = 0;
   virtual bool deleted() = 0;
+
+  // The record as the entity holds it, for the SDK's own use: `data` copies
+  // it, and runs a hook that can clean in its turn.
+  virtual Value heldData() { return Value::undef(); }
+
+  // Ends with the entity, so a context that outlives it can tell.
+  const std::shared_ptr<void> life = std::make_shared<char>();
 };
 
 // ---- Feature contract -------------------------------------------------
@@ -1130,7 +1141,10 @@ public:
   Value match = Value::undef();
   Value reqmatch = Value::undef();
   Entity* entity = nullptr;
+  std::weak_ptr<void> entityLife;
   Value shared = Value::undef();
+  // The links that the call held when an attempt took a copy of it, else null.
+  std::shared_ptr<const util::CleanLinks> links;
 
   // The sources the call was given, never inherited.
   std::shared_ptr<const BinarySources> given;
@@ -1173,6 +1187,7 @@ class Utility {
 public:
   std::function<Value(CtxPtr, const Value&)> clean;
   std::function<void(CtxPtr, const Value&)> cleanAdd;
+  std::function<void(CtxPtr, const Value&)> cleanAddCall;
   std::function<void(CtxPtr)> cleanExplain;
   std::function<Value(CtxPtr)> done;
   std::function<Value(CtxPtr, SdkErrorPtr)> makeError;
@@ -1235,6 +1250,7 @@ public:
     auto u = std::shared_ptr<Utility>(new Utility(NoRegister{}));
     u->clean = clean;
     u->cleanAdd = cleanAdd;
+    u->cleanAddCall = cleanAddCall;
     u->cleanExplain = cleanExplain;
     u->done = done;
     u->makeError = makeError;
@@ -1374,6 +1390,8 @@ public:
   virtual std::vector<BinarySlotDef> binarySlots() const { return {}; }
   // The client the entity is bound to.
   virtual SdkClient* sdkClient() { return nullptr; }
+  // The context that each of its calls begins from.
+  virtual CtxPtr context() { return nullptr; }
   // What the last completed transfer of each slot recorded: it lives exactly
   // as long as the entity.
   std::map<std::string, BinaryInfo> binaryInfo;
@@ -1480,6 +1498,8 @@ public:
   std::string getName() override { return name_; }
 
   SdkClient* sdkClient() override { return client; }
+  CtxPtr context() override { return entctx; }
+  Value heldData() override { return data_; }
 
   void markDeleted() override { deleted_ = true; }
   bool deleted() override { return deleted_; }
@@ -1585,7 +1605,12 @@ inline Context::Context(const CtxSpec& cs, const CtxPtr& basectx) {
 
   // Entity
   entity = cs.entity;
-  if (!entity && basectx) entity = basectx->entity;
+  if (entity) {
+    entityLife = entity->life;
+  } else if (basectx) {
+    entity = basectx->entity;
+    entityLife = basectx->entityLife;
+  }
 
   // Shared
   if (cs.shared.is_map()) shared = cs.shared;

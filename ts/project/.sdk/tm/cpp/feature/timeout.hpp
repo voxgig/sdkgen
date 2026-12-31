@@ -67,6 +67,8 @@ private:
 
     Apart(const CtxPtr& live_, const Value& def)
         : ctx(std::make_shared<Context>(*live_)), fetchdef(copy(def)), live(live_) {
+      // Read here: past the deadline the call's records are its caller's again.
+      ctx->links = util::callLinks(live);
       if (live->ctrl) {
         ctx->ctrl = std::make_shared<Control>(*live->ctrl);
         ctx->ctrl->explain = mine(live->ctrl->explain);

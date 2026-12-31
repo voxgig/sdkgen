@@ -643,21 +643,32 @@ public:
   const bool early;
   const LatchPtr sent = std::make_shared<Latch>();
   const LatchPtr released = std::make_shared<Latch>();
+  const LatchPtr ended = std::make_shared<Latch>();
+  // Run on the caller's own call as it starts, and on the attempt's as it ends.
+  std::function<void(const CtxPtr&)> begun;
+  std::function<void(const CtxPtr&)> late;
+  SdkEntityPtr entity;
+  CtxPtr call;
 
   explicit HeldFeature(bool early_) : BaseFeature("held", "0.0.1", true), early(early_) {}
 
   void init(CtxPtr ctx, const Value&) override {
     auto inner = ctx->utility->fetcher;
-    ctx->utility->fetcher = [inner, early = early, released = released, ended = ended](
+    ctx->utility->fetcher = [inner, early = early, released = released, ended = ended, late = late](
                                 CtxPtr own, const std::string& url, const Value& fetchdef) -> Value {
       if (early) released->wait();
       Value res = inner(own, url, fetchdef);
       own->out.extra[HELD_MARK] = Value(true);
       map_put(own->ctrl->explain, HELD_MARK, Value(true));
       map_put(getp(fetchdef, "headers"), HELD_MARK, Value(true));
+      if (late) late(own);
       ended->open();
       return res;
     };
+  }
+
+  void prePoint(CtxPtr ctx) override {
+    if (begun) begun(ctx);
   }
 
   // The caller comes here with its own call once it has an answer or has given
@@ -683,10 +694,6 @@ public:
     ended->wait();
     return call->ctrl->err && "timeout" == call->ctrl->err->code;
   }
-
-private:
-  const LatchPtr ended = std::make_shared<Latch>();
-  CtxPtr call;
 };
 
 // Lists once on a new client whose attempt held holds, and returns the client.
@@ -710,8 +717,8 @@ static std::shared_ptr<ProjectNameSDK> heldList(const std::shared_ptr<HeldFeatur
     base.utility->featureAdd(root, f);
     f->init(root, vmap({{"active", Value(true)}, {"ms", Value(ms)}, {"unit", Value(1)}}));
   }
-  client->entityByName(entity)->list(
-    vmap(), vmap({{"explain", vmap()}, {"throw", Value(false)}}));
+  held->entity = client->entityByName(entity);
+  held->entity->list(vmap(), vmap({{"explain", vmap()}, {"throw", Value(false)}}));
   return client;
 }
 
@@ -745,6 +752,49 @@ static void concurrent_abandoned_attempt_leaves_its_call_alone() {
   held->released->open();
   auto client = heldList(held, entity, 60000);
   ASSERT_EQ(3, held->marks(), "of the 3 writes of an attempt taken in time");
+}
+
+// An attempt the deadline gave up on masks the links its call held when it
+// started, whatever the caller does with its entity since. What the attempt is
+// told for itself stays with it.
+static void concurrent_abandoned_attempt_keeps_its_secrets() {
+  std::string entity = heldLister();
+  if (entity.empty()) {
+    std::cout << "concurrency_test: secrets: skipped, no entity of this SDK lists\n";
+    return;
+  }
+  int shown = 0;
+  int known = 0;
+  for (int round = 0; round < ABANDONED_ROUNDS; round++) {
+    const std::string link = "https://files.example.test/e1?sig=" + addedSecret("held", round, 0);
+    const std::string told = addedSecret("held", round, 1);
+    auto seen = std::make_shared<Value>();
+    auto held = std::make_shared<HeldFeature>(1 == round % 2);
+    held->begun = [link, round](const CtxPtr& ctx) {
+      Value config = vs::clone(ctx->config);
+      map_put(getp(getp(config, "entity"), ctx->entity->getName()), "links", vlist({Value("url")}));
+      ctx->config = config;
+      ctx->entity->data(vmap({{"url", Value(link)}}));
+      ctx->utility->cleanAddCall(ctx, Value(addedSecret("held", round, 2)));
+    };
+    held->late = [link, told, seen](const CtxPtr& ctx) {
+      ctx->utility->cleanAddCall(ctx, Value(told));
+      *seen = ctx->utility->clean(ctx, Value(told + " " + link));
+    };
+    auto client = heldList(held, entity, 5);
+
+    const CtxPtr call = held->call;
+    held->entity->data(vmap({{"id", Value("e2")}}));
+    held->released->open();
+    // Registered and read as the attempt does both, for a race detector to judge.
+    call->utility->cleanAddCall(call, Value(addedSecret("held", round, 3)));
+    call->utility->clean(call, Value(link));
+    held->ended->wait();
+    shown += !(Value("[redacted] [redacted]") == *seen);
+    known += util::cleanSecret(call, Value("x-note"), told);
+  }
+  ASSERT_EQ(shown, 0, "abandoned attempt(s) that showed a secret of their call");
+  ASSERT_EQ(known, 0, "caller(s) that mask what an abandoned attempt was told");
 }
 
 #if __has_include("../feature/cost.hpp")
@@ -1022,6 +1072,7 @@ int main() {
   T_RUN(concurrent_features);
 #if __has_include("../feature/timeout.hpp")
   T_RUN(concurrent_abandoned_attempt_leaves_its_call_alone);
+  T_RUN(concurrent_abandoned_attempt_keeps_its_secrets);
 #if __has_include("../feature/cost.hpp")
   T_RUN(concurrent_abandoned_attempt_is_charged_to_its_operation);
 #endif

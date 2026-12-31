@@ -86,6 +86,12 @@ static void a_point_carries_the_servers_it_declares() {
   ASSERT_TRUE(Point(vmap()).servers.is_undef(), "none where it declares none");
 }
 
+static void a_point_carries_the_links_its_answer_hands_out() {
+  const Value list = listOf({textMap({{"url", "url"}, {"slot", "audio"}, {"dir", "read"}})});
+  ASSERT_EQ_VAL(Point(vmap({{"links", list}})).links, list, "the links its answer hands out");
+  ASSERT_TRUE(Point(vmap()).links.is_undef(), "none where it hands out none");
+}
+
 // --- the origins of the API ----------------------------------------------------
 
 // A client of these options, each where this SDK sets it.
@@ -359,6 +365,39 @@ static void a_stated_credential_is_sent_as_stated_and_masked() {
   const Value note = vmap({{"note", Value("the token is " + STATED)}});
   const std::string cleaned = as_str(getp(stack.utility->clean(ctx, note), "note"));
   ASSERT_TRUE(!cleaned.empty() && !within(cleaned, STATED), cleaned);
+
+  ASSERT_FALSE(util::cleanSecret(stack.ctx(), Value("x-note"), token), "a later call masks it");
+  ASSERT_FALSE(within(joined(stack.kept()), STATED), "the client keeps it: " + joined(stack.kept()));
+}
+
+static void shows(const Stack& stack, const CtxPtr& ctx, const std::string& given,
+                  const std::string& expected) {
+  ASSERT_EQ_VAL(stack.utility->clean(ctx, Value(given)), Value(expected), given);
+}
+
+static void a_redirect_names_a_capability_of_its_call_alone() {
+  World world;
+  const Stack stack = signer(world);
+  const std::string kept = joined(stack.kept());
+  const std::string seen = "CAPSIG " + CAPSIG + " " + CAPKEY + " " + CAPTOKEN + " " + OTHERHOST + SIGNED;
+  const std::string hidden = "CAPSIG [redacted] [redacted] [redacted] [redacted]";
+  const std::string plain = "host 3600 application/octet-stream attachment; filename=talk.wav";
+
+  const CtxPtr download = stack.filed();
+  ASSERT_EQ(stack.get(download, API + "/signed").status(), 200, "the download");
+  ASSERT_EQ(sized(world.at("other")), 1, "arrivals at the other");
+  shows(stack, download, seen, hidden);
+  shows(stack, download, plain, plain);
+
+  // An answer that names a resource there, as the create of an upload session does.
+  const CtxPtr create = stack.ctx(vmap());
+  create->spec = std::make_shared<Spec>(textMap({{"base", API}, {"path", "created"}, {"method", "POST"}}));
+  ASSERT_EQ(stack.utility->makeRequest(create)->status, 201, "the create");
+  shows(stack, create, seen, hidden);
+  shows(stack, create, plain, plain);
+
+  ASSERT_EQ(joined(stack.kept()), kept, "the client keeps what a redirect names");
+  shows(stack, stack.ctx(), seen, seen);
 }
 
 static void a_hop_of_a_bare_request_is_never_signed() {
@@ -1015,6 +1054,7 @@ static void a_bare_request_is_found_by_its_definition_or_by_its_call() {
 
 int main() {
   T_RUN(a_point_carries_the_servers_it_declares);
+  T_RUN(a_point_carries_the_links_its_answer_hands_out);
   T_RUN(the_clients_base_is_the_apis);
   T_RUN(a_url_that_a_fetch_could_read_another_way_names_no_origin);
   T_RUN(a_declared_server_is_the_apis_for_its_point_alone);
@@ -1030,6 +1070,7 @@ int main() {
   T_RUN(control_the_api_gets_every_credential);
   T_RUN(another_origin_gets_nothing_of_the_clients);
   T_RUN(a_stated_credential_is_sent_as_stated_and_masked);
+  T_RUN(a_redirect_names_a_capability_of_its_call_alone);
   T_RUN(a_hop_of_a_bare_request_is_never_signed);
   T_RUN(a_wrapper_that_changes_a_bare_requests_headers_fails_it);
   T_RUN(a_wrapper_that_moves_a_bare_request_fails_it);

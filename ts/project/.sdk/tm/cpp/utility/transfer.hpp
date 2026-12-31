@@ -83,6 +83,7 @@ bool sameOrigin(const std::string& a, const std::string& b);
 std::vector<std::string> transferHosts(const CtxPtr& ctx);
 SdkErrorPtr redirectRefused(const CtxPtr& ctx, int status, const std::string& why);
 std::string joinUrl(const std::string& base, const std::string& location);
+std::vector<std::string> capabilityForms(const CtxPtr& ctx, const std::string& url);
 void registerLocation(const CtxPtr& ctx, const std::string& requested, const Value& res);
 bool governed(const CtxPtr& ctx, const Value& fetchdef);
 bool isCredential(const CtxPtr& ctx, const std::string& name, const Value& value);

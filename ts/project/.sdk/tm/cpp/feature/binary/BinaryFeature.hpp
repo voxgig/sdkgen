@@ -128,7 +128,8 @@ struct BinaryPlugin {
   // resume: a token checked against the call, and a save()'s receive step,
   // which takes the sink.
   std::function<void(const CtxPtr&, const BinaryResumeToken& token, const std::string& entity,
-                     const std::map<std::string, std::string>& match, const std::string& slot)> check;
+                     const std::map<std::string, std::string>& match,
+                     const std::map<std::string, std::string>& cleaned, const std::string& slot)> check;
   std::function<void(const BinaryResumeEnv&, const CtxPtr&, const ResponsePtr&, BinaryTransfer&,
                      const BinaryExpect&, BinarySink&)> receive;
 };

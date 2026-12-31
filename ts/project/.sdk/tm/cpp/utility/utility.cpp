@@ -5,6 +5,7 @@ namespace sdk {
 void register_all(Utility& u) {
   u.clean = util::clean;
   u.cleanAdd = static_cast<void (*)(CtxPtr, const Value&)>(util::cleanAdd);
+  u.cleanAddCall = util::cleanAddCall;
   u.cleanExplain = util::cleanExplain;
   u.done = util::done;
   u.makeError = util::makeError;
