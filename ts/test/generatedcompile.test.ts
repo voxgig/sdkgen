@@ -23511,10 +23511,9 @@ const APP_EPISODE = 'g: { params: [' +
 
 const APP_EPISODE_PATH = '{ lit: "api" }, { lit: "show" }, { var: "show_id" }, { lit: "episode" }, { var: "id" }'
 
-// The audio behind the example app's links, as apidef models its definition,
-// but for the direct routes, which would go before a link. What ends the upload
-// is for a project's guide to state.
-const APP_LINK_MODEL = `
+// The example app's episode, as apidef models its definition, with the points
+// that a test needs beside its plain load.
+const appEpisode = (load: string, create: string, plugins: string) => `
 main: kit: entity: episode: {
   alias: field: {}
   name: "episode"
@@ -23534,7 +23533,19 @@ main: kit: entity: episode: {
         m: "GET", o: "/api/show/{show_id}/episode/{episode_id}", s: [${APP_EPISODE_PATH}]
         q: { exist: ["id", "show_id"] }
         t: { req: "\`reqdata\`", res: "\`body\`" }
-      }
+      }${load}
+    ] }
+    create: { name: "create", points: [${create}
+    ] }
+  }
+}
+main: kit: flow: BasicEpisodeFlow: { entity: "episode", kind: "basic", name: "BasicEpisodeFlow", step: [] }
+main: kit: feature: binary: plugin: { fs: active: true, digest: active: true, resume: active: true, indirect: active: true${plugins} }
+`
+
+// The audio behind the example app's links, but for the direct routes, which
+// would go before a link. What ends the upload is for a project's guide to state.
+const APP_LINK_MODEL = appEpisode(`
       {
         ${APP_EPISODE}
         m: "GET", o: "/api/show/{show_id}/episode/{episode_id}/audio-download-link"
@@ -23542,9 +23553,7 @@ main: kit: entity: episode: {
         q: { "$action": "audio_download_link", exist: ["id", "show_id"] }
         t: { req: "\`reqdata\`", res: "\`body\`" }
         bn: { link: [ { url: "url", slot: "audio", dir: "read", expires: "expires_at", digest: "sha256" } ] }
-      }
-    ] }
-    create: { name: "create", points: [
+      }`, `
       {
         ${APP_EPISODE}
         m: "POST", o: "/api/show/{show_id}/episode/{episode_id}/audio-upload-link"
@@ -23563,13 +23572,41 @@ main: kit: entity: episode: {
         q: { "$action": "audio_upload_complete", exist: ["id", "show_id"] }
         bf: ["upload_id"], br: ["upload_id"]
         t: { req: "\`reqdata\`", res: "\`body\`" }
-      }
-    ] }
-  }
+      }`, '')
+
+// The storage's upload sessions, each in a vendor's way with what that vendor
+// asks of an append. A slot has one writer, so each way has a model of its own.
+const APP_SESSIONS = [
+  { dialect: 'graph', route: 'audio-session', grain: 327680,
+    link: 'url: "uploadUrl", expires: "expirationDateTime"' },
+  { dialect: 'google', route: 'audio-resumable', grain: 262144, link: 'url: "header:location"' },
+]
+
+const appSessionLinkModel = ({ dialect, route, link }: typeof APP_SESSIONS[number]) => appEpisode('', `
+      {
+        ${APP_EPISODE}
+        m: "POST", o: "/api/show/{show_id}/episode/{episode_id}/${route}"
+        s: [${APP_EPISODE_PATH}, { lit: "${route}" }]
+        q: { "$action": "${route.replace('-', '_')}", exist: ["id", "show_id"] }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+        bn: { link: [ { ${link}, slot: "audio", dir: "write", session: "${dialect}" } ] }
+      }`, `, 'session-${dialect}': active: true`)
+
+
+// Whether a transfer's error shows the signed URL, where the storage refuses each
+// request with the URL that it was asked at.
+async function showsUrl(app: any, run: (options: any) => Promise<any>, code: string, clean: boolean): Promise<boolean> {
+  app.faults.clear()
+  const refused = { fault: 'wrongtype', status: 403, type: 'text/plain', match: { origin: 'second' } }
+  const system = { fetch: (url: any, def: any) => {
+    if (String(url).startsWith(app.secondBase)) app.faults.arm({ ...refused, body: String(url) })
+    return fetch(url, def)
+  } }
+  const err: any = await run({ system, clean: { active: clean } }).then(() => undefined, (failed: any) => failed)
+  deepStrictEqual([err?.code, err?.status], [code, 403])
+  const { signature } = app.second.requests.at(-1).query
+  return (String(err.stack) + JSON.stringify(err)).includes(signature)
 }
-main: kit: flow: BasicEpisodeFlow: { entity: "episode", kind: "basic", name: "BasicEpisodeFlow", step: [] }
-main: kit: feature: binary: plugin: { fs: active: true, digest: active: true, resume: active: true, indirect: active: true }
-`
 
 
 // A storage with rules of its own: it signs its URLs, refuses an Authorization
@@ -23587,14 +23624,13 @@ describe('a file moves by a link to the example app\'s storage', () => {
       const app = await helpers.start({ config: { faults: true }, second: true })
       try {
         const SDK = await sdkClass(target, Path.join(tmp, target), APP_LINK_MODEL)
-        const audio = (options?: any) => {
+        const audio = (binary?: any, options?: any) => {
           const ent = new SDK({ base: app.base, headers: { authorization: 'Bearer ' + helpers.TOKEN },
-            feature: { binary: { active: true, ...options } } }).Episode()
+            feature: { binary: { active: true, ...binary } }, ...options }).Episode()
           ent.data({ show_id: 'studio', id: 'pilot' })
           return ent.binary('audio')
         }
         const arm = (fault: any) => armFault(app, { ...fault, match: { ...fault.match, origin: 'second' } })
-        const { requests } = app.second
         const crossed: any[] = []
         // The requests that each other origin got since this was asked last.
         const got = () => [app.second, app.third].map((origin: any) => {
@@ -23616,13 +23652,7 @@ describe('a file moves by a link to the example app\'s storage', () => {
         }
 
         await arm({ fault: 'status', status: 403, count: 2 })
-        await rejects(audio().bytes(), (err: any) => {
-          strictEqual(err.code, 'binary_link_expired')
-          strictEqual(err.status, 403)
-          const { signature } = requests.at(-1).query
-          ok(!(String(err.stack) + JSON.stringify(err)).includes(signature), 'the error shows the signed URL')
-          return true
-        })
+        await rejects(audio().bytes(), { code: 'binary_link_expired', status: 403 })
         got()
 
         await armFault(app, { fault: 'notready', retryAfter: 0, match: { path: PILOT_AUDIO + '-download-link' } })
@@ -23662,8 +23692,105 @@ describe('a file moves by a link to the example app\'s storage', () => {
 
         deepStrictEqual(await firedFaults(app), ['status', 'status', 'status', 'status', 'notready', 'notready',
           'cut', 'corrupt', 'redirect', 'redirect', 'redirect'])
+        const shown = (clean: boolean) => showsUrl(app, (options) => audio({}, options).bytes(), 'binary_link_expired', clean)
+        deepStrictEqual([await shown(true), await shown(false)], [false, true])
+        got()
         ok(12 < crossed.length)
         deepStrictEqual(crossed.filter((r: any) => 'authorization' in r.headers), [])
+      }
+      finally {
+        await app.close()
+        Fs.rmSync(tmp, { recursive: true, force: true })
+      }
+    })
+  }
+})
+
+
+// The same storage takes a large file in appends, and holds each vendor's rules
+// for them: the grain, the total, one append after another.
+describe('a file goes in an upload session to the example app\'s storage', () => {
+
+  for (const target of INDIRECT_TARGETS) for (const way of APP_SESSIONS) {
+    test(target + ': a ' + way.dialect + ' session at the example app\'s storage takes a file past its faults', async (t) => {
+      const helpers = await exampleApp(t)
+      if (null == helpers) return
+      if ('ts' === target && !Fs.existsSync(TSC)) {
+        return t.skip('no usable ts toolchain here (the local typescript)')
+      }
+      const tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-applinksession-'))
+      const app = await helpers.start({ config: { faults: true }, second: true })
+      try {
+        const SDK = await sdkClass(target, Path.join(tmp, target), appSessionLinkModel(way))
+        const size = 3 * way.grain - 1000
+        const file = (seed: number) => helpers.wavFile(size, seed)
+        const range = (at: number) =>
+          `bytes ${at * way.grain}-${Math.min((at + 1) * way.grain, size) - 1}/${size}`
+        const rangeOf = (headers: any) => String(headers['content-range'] ?? '')
+        const appends = () => app.second.requests.map((r: any) => rangeOf(r.headers))
+          .filter((one: string) => /^bytes \d/.test(one))
+
+        // Calls back with the number of each append before it goes out.
+        const client = (before: (append: number) => void = () => { }, options?: any) => {
+          let sent = 0
+          return new SDK({
+            base: app.base, headers: { authorization: 'Bearer ' + helpers.TOKEN },
+            system: { fetch: (url: any, def: any) => {
+              if (/^bytes \d/.test(rangeOf(def.headers))) before(++sent)
+              return fetch(url, def)
+            } },
+            feature: { binary: { active: true, session: { chunk: 1000 } } }, ...options,
+          })
+        }
+        const audio = (sdk: any) => {
+          const ent = sdk.Episode()
+          ent.data({ show_id: 'studio', id: 'pilot' })
+          return ent.binary('audio')
+        }
+        const arrived = async (seed: number) => ok((await pilotAudio(app)).equals(file(seed)), seed + ': the file differs')
+
+        const whole = audio(client())
+        await whole.put(file(1))
+        await arrived(1)
+        deepStrictEqual(appends(), [0, 1, 2].map(range))
+        deepStrictEqual([whole.info().answer.id, whole.info().answer.audio.size, whole.token()],
+          ['pilot', size, undefined])
+
+        app.second.requests.length = 0
+        const fail = (append: number) => 2 === append &&
+          app.faults.arm({ fault: 'status', status: 503, match: { method: 'PUT', origin: 'second' } })
+        await audio(client(fail)).put(file(2))
+        await arrived(2)
+        deepStrictEqual(appends(), [0, 1, 1, 2].map(range))
+
+        const stopped = async (seed: number) => {
+          const stop = new AbortController()
+          const slot = audio(client((append) => 3 === append && stop.abort()))
+          await rejects(slot.put(file(seed), undefined, { signal: stop.signal }))
+          return JSON.parse(JSON.stringify(slot.token()))
+        }
+        const token = await stopped(3)
+        deepStrictEqual([token.slot, token.size, token.offset], ['audio', size, 2 * way.grain])
+        await arrived(2)
+        app.second.requests.length = 0
+        const later = client().Episode()
+        later.match(token.match)
+        await later.binary(token.slot).put(file(3), { resume: token })
+        await arrived(3)
+        deepStrictEqual(appends(), [range(2)])
+
+        const left = await stopped(4)
+        const open = app.ctx.sessions.count()
+        await client().binary.abort(left)
+        strictEqual(app.ctx.sessions.count(), open - 1)
+        await rejects(audio(client()).put(file(4), { resume: left }), { code: 'binary_session_expired' })
+        await arrived(3)
+
+        const shown = (clean: boolean) =>
+          showsUrl(app, (options) => audio(client(undefined, options)).put(file(5)), 'binary_link_failed', clean)
+        deepStrictEqual([await shown(true), await shown(false)], [false, true])
+        deepStrictEqual(app.second.requests.filter((r: any) => 'authorization' in r.headers), [])
+        strictEqual(app.third.requests.length, 0)
       }
       finally {
         await app.close()
