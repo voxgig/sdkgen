@@ -1468,6 +1468,18 @@ func madeCases(s slot) []kase {
 		}
 	})
 
+	add("progress counts the file that comes, not the body that goes out", func(t *testing.T, net *listener) {
+		client := newClient(t, net.base, nil, nil)
+		ent, h := handleOf(t, client, s)
+		ent.Match(merged(heldBy(s), marked(t, client, s)))
+		var last map[string]any
+		_, err := h.Bytes(bg(), nil, map[string]any{"progress": func(p map[string]any) { last = p }})
+		if nil != err || fmt.Sprint(last) != fmt.Sprint(map[string]any{"slot": s.slot, "direction": "read",
+			"count": int64(size), "total": int64(size), "attempt": 1, "restarted": false}) {
+			t.Fatalf("%v, last progress %v", err, last)
+		}
+	})
+
 	add("ifMatch and ifNoneMatch go out as headers", func(t *testing.T, net *listener) {
 		_, h := handleOf(t, newClient(t, net.base, nil, nil), s)
 		for _, opts := range []map[string]any{{"ifMatch": `"other"`}, {"ifNoneMatch": "*"}} {

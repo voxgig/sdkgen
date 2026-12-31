@@ -779,6 +779,16 @@ function madeCases(slot: Slot): BinaryCase[] {
     deepStrictEqual(Fs.readdirSync(dir), [])
   })
 
+  add('progress counts the file that comes, not the body that goes out', async (net, base) => {
+    const sdk = client(base)
+    const { ent, h } = handle(sdk, slot)
+    ent.match({ ...held(slot), ...marked(sdk, slot) })
+    const seen: any[] = []
+    await h.bytes(undefined, { progress: (p: any) => seen.push(p) })
+    deepStrictEqual(seen[seen.length - 1], { slot: slot.slot, direction: 'read', count: SIZE,
+      total: SIZE, attempt: 1, restarted: false })
+  })
+
   add('ifMatch and ifNoneMatch go out as headers', async (net, base) => {
     const { h } = handle(client(base), slot)
     strictEqual((await refused(h.bytes({ ifMatch: '"other"' }))).status, 412)

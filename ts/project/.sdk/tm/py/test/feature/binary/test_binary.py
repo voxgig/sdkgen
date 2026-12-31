@@ -933,6 +933,16 @@ def _made_cases(slot):
         assert 1 == len(net.arrivals)
         assert [] == os.listdir(directory)
 
+    @add("progress counts the file that comes, not the body that goes out")
+    def _(net):
+        seen = []
+        sdk = _client(net.base)
+        ent, h = _handle(sdk, slot)
+        ent.match_set({**_held(slot), **_marked(sdk, slot)})
+        h.bytes(None, {"progress": seen.append})
+        assert {"slot": slot["slot"], "direction": "read", "count": SIZE, "total": SIZE,
+                "attempt": 1, "restarted": False} == seen[-1]
+
     @add("ifMatch and ifNoneMatch go out as headers")
     def _(net):
         _ent, h = _handle(_client(net.base), slot)
