@@ -38,7 +38,7 @@ import scala.collection.mutable.ListBuffer
 
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.feature._
-import SCALAPACKAGE.utility.{Json, OptionUtility}
+import SCALAPACKAGE.utility.{Fetcher, Json, OptionUtility}
 
 object SecretsTestMain {
 
@@ -1013,6 +1013,38 @@ object SecretsTestMain {
       "the caller sees the successful retry, got " + res)
   }
 
+  // A bare request to another origin carries nothing the feature resolves or
+  // refreshes, and a refusal from there refreshes nothing.
+  private def testExchangeRefusalElsewhere(): Unit = {
+    val w = new Wire()
+    w.apistatus = List(403, 200, 403)
+
+    val client = secretsClient(w, "allow" -> jmap("op" -> jlist("direct")),
+      "feature" -> exchangeOpts("statuses" -> jlist(Integer.valueOf(401), Integer.valueOf(403))))
+    client.direct(jmap("path" -> "/thing"))
+
+    eqi("exchange.elsewhere.own", 2, w.token().length)
+    if (2 <= w.api().length) credentialIs("exchange.elsewhere.retry", w.authof(w.api()(1)), "ACCESS02")
+
+    val ctx = client.getUtility().makeContext(jmap("opname" -> "load"), client.getRootCtx())
+    val res = Fetcher.bareRequest(ctx, "http://elsewhere.test/denied",
+      jmap("headers" -> jmap("Range" -> "bytes=0-9")))
+    eqs("exchange.elsewhere.status", "403",
+      res match { case m: JMap[_, _] => String.valueOf(m.get("status")); case _ => String.valueOf(res) })
+    eqi("exchange.elsewhere.refreshed", 2, w.token().length)
+    eqi("exchange.elsewhere.sent", 3, w.api().length)
+    if (3 <= w.api().length) {
+      val bare = w.api()(2)
+      check("exchange.elsewhere.bare", !w.hasauth(bare), "a credential went to another origin: " + w.report())
+      eqs("exchange.elsewhere.stated", "bytes=0-9", String.valueOf(bare.get("values")),
+        "another origin was sent more than was stated")
+      for (secret <- List("REFRESH01", "ACCESS01", "ACCESS02")) {
+        check("exchange.elsewhere.url", !String.valueOf(bare.get("url")).contains(secret),
+          secret + " went to another origin")
+      }
+    }
+  }
+
   private def testExchangeRetryPaired(): Unit = {
     val w = new Wire()
     w.apistatus = List(401, 200)
@@ -1099,6 +1131,105 @@ object SecretsTestMain {
       credentialIs("exchange.expiry.token", w.authof(w.api()(1)), "ACCESS0" + w.token().length)
     }
     println("secrets: refresh grant renewed " + renewed + " token(s) on expiry")
+  }
+
+  // The wire's transport, its token answers holding what `more` gives for the
+  // body of the request too, or refusing it where that is null.
+  private def answering(w: Wire)(more: String => JMap[String, Object]): BiFunction[String, JMap[String, Object], Object] =
+    (url, fetchdef) => {
+      val res = w.fetch.apply(url, fetchdef).asInstanceOf[JMap[String, Object]]
+      if (url.endsWith("/auth/token")) {
+        val extra = more(String.valueOf(fetchdef.get("body")))
+        val body = new LinkedHashMap[String, Object](
+          res.get("json").asInstanceOf[Supplier[Object]].get().asInstanceOf[JMap[String, Object]])
+        if (null == extra) res.put("status", java.lang.Integer.valueOf(401)) else body.putAll(extra)
+        val json: Supplier[Object] = () => body
+        res.put("json", json)
+      }
+      res
+    }
+
+  // A new refresh token an answer gives is the one sent next, until the store
+  // changes its own.
+  private def testExchangeRotated(): Unit = {
+    var held = 0
+    var uncached = 0
+    var changed = 0
+    var kept = 0
+
+    for (cache <- List(true, false)) {
+      // An endpoint that takes each refresh token once, and answers with the next.
+      var store = "REFRESH01"
+      var takes = store
+      val sent = ListBuffer.empty[String]
+      val w = new Wire()
+      w.apistatus = List(401, 200, 401, 200, 401, 200)
+      val fetch = answering(w) { body =>
+        val token = Json.parse(body) match {
+          case m: JMap[_, _] => String.valueOf(m.get("refresh_token"))
+          case _ => ""
+        }
+        sent += token
+        if (takes != token) null
+        else {
+          takes = "ROTATED0" + sent.length
+          jmap("refresh_token" -> takes)
+        }
+      }
+      val client = secretsClient(w,
+        "allow" -> jmap("op" -> jlist("direct")),
+        "system" -> jmap("fetch" -> fetch),
+        "feature" -> secretsOpts(
+          jlist(new CodeProvider(name => if ("refresh_token" == name) Some(store) else None)),
+          "name" -> "refresh_token",
+          "cache" -> java.lang.Boolean.valueOf(cache),
+          "exchange" -> jmap("active" -> java.lang.Boolean.TRUE)))
+      def took(path: String): Boolean = java.lang.Boolean.TRUE == client.direct(jmap("path" -> path)).get("ok")
+
+      val name = "exchange.rotated.cache:" + cache
+      for (path <- List("/one", "/two")) {
+        val ok = took(path)
+        check(name + path, ok, "refused, having sent " + sent)
+        if (ok && cache) held += 1
+        if (ok && !cache) uncached += 1
+      }
+      eqs(name + ".sent", "REFRESH01, ROTATED01, ROTATED02", sent.mkString(", "))
+
+      val said = String.valueOf(client.getUtility().clean(client.getRootCtx(), "sent ROTATED01, then ROTATED02"))
+      check(name + ".clean", !said.contains("ROTATED0"), "the clean registry lacks a new refresh token: " + said)
+
+      if (!cache) {
+        store = "REFRESH02"
+        takes = store
+        val ok = took("/three")
+        check(name + ".store", ok, "refused a changed store's token, having sent " + sent)
+        eqs(name + ".store.sent", "REFRESH02", sent.lift(3).getOrElse(""))
+        if (ok) changed += 1
+      }
+    }
+
+    // What each kind of request sends next, by what the answer holds.
+    for ((request, answer, next) <- List(
+      ("refresh", jmap("refresh" -> "NEXT01"), "NEXT01"),
+      ("refreshToken", jmap("refreshToken" -> "NEXT01", "refresh_token" -> "OTHER01"), "NEXT01"),
+      ("refreshToken", jmap("refresh_token" -> "NEXT01"), "NEXT01"),
+      ("refresh_token", jmap("refresh_token" -> ""), "REFRESH01"),
+      ("api_key", jmap("api_key" -> "OTHER01", "refresh_token" -> "OTHER01"), "REFRESH01"),
+    )) {
+      val w = new Wire()
+      w.apistatus = List(401, 200)
+      secretsClient(w,
+        "allow" -> jmap("op" -> jlist("direct")),
+        "system" -> jmap("fetch" -> answering(w)(_ => answer)),
+        "feature" -> exchangeOpts("request" -> request)).direct(jmap("path" -> "/thing"))
+      val bodies = w.token().map(call => String.valueOf(call.get("body"))).mkString(" then ")
+      val expected = "{\"" + request + "\":\"REFRESH01\"} then {\"" + request + "\":\"" + next + "\"}"
+      eqs("exchange.rotated." + request, expected, bodies, "answered " + answer)
+      if (expected == bodies && "REFRESH01" == next) kept += 1
+    }
+
+    println("secrets: rotated refresh tokens: sent next " + held + " of 2, with cache off " + uncached +
+      " of 2, a changed store's " + changed + " of 1, another kind's kept " + kept + " of 2")
   }
 
   // exchange.url is the token endpoint and path is not read, and a client
@@ -2483,6 +2614,7 @@ object SecretsTestMain {
       "exchangeRefreshesAndRetries" -> testExchangeRefreshesAndRetries,
       "exchangeOneRefreshManyRequests" -> testExchangeOneRefreshManyRequests,
       "exchangeRenewsOnExpiry" -> testExchangeRenewsOnExpiry,
+      "exchangeRotated" -> testExchangeRotated,
       "exchangeUrl" -> testExchangeUrl,
       "exchangeBodyIsJson" -> testExchangeBodyIsJson,
       "exchangeExplicitRefreshWins" -> testExchangeExplicitRefreshWins,
@@ -2495,6 +2627,7 @@ object SecretsTestMain {
       "exchangeTestMode" -> testExchangeTestMode,
       "resolvedKeyPaired" -> testResolvedKeyPaired,
       "exchangeRetryPaired" -> testExchangeRetryPaired,
+      "exchangeRefusalElsewhere" -> testExchangeRefusalElsewhere,
       "exchangeRePlacedAsPrepareAuth" -> testExchangeRePlacedAsPrepareAuth,
       "clientCredentialsGrant" -> testClientCredentialsGrant,
       "refusalReadsBare" -> testRefusalReadsBare,

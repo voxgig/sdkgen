@@ -25,6 +25,7 @@ import JAVAPACKAGE.utility.Fetcher;
 import JAVAPACKAGE.utility.MakeUrl;
 import JAVAPACKAGE.utility.Media;
 import JAVAPACKAGE.utility.Option;
+import JAVAPACKAGE.utility.Origin;
 import JAVAPACKAGE.utility.PrepareHeaders;
 import JAVAPACKAGE.utility.struct.Struct;
 import JAVAPACKAGE.feature.secrets.plugin.Definition;
@@ -115,9 +116,11 @@ public class SecretsFeature extends BaseFeature {
   // to lives on its options.
   private Context rootctx;
 
-  // Exchange state: null config when off; the refresh credential the chain
-  // resolved, or the client grant's pair; the single in-flight refresh.
+  // Exchange state: null config when off; the refresh token the chain gave
+  // last and the one to send, which an exchange can replace, or the client
+  // grant's pair, each guarded by `lock`.
   private SecretsExchange exchange;
+  private String stored = "";
   private String refresh = "";
   private String clientid = "";
   private String clientsecret = "";
@@ -139,6 +142,11 @@ public class SecretsFeature extends BaseFeature {
   private final Object lock = new Object();
   private SecretsCall resolving;
   private SecretsRefresh refreshing;
+
+  // How many refreshes have ended, and the last of them: a request that found
+  // it needed a token before a refresh ended takes that refresh's result.
+  private int refreshed;
+  private SecretsRefresh last;
 
   // The RESOLVED credential, injected into each request at the transport
   // seam. Guarded by `lock`; see WHERE THE CREDENTIAL LIVES above.
@@ -178,10 +186,15 @@ public class SecretsFeature extends BaseFeature {
     RuntimeException err;
   }
 
+  // One refresh: its result, and with a token its renewal time, the refresh
+  // token it sent and, where the endpoint gave one, the one to send next.
   private static final class SecretsRefresh {
     final CountDownLatch done = new CountDownLatch(1);
     String token;
     RuntimeException err;
+    long renewat;
+    String sent;
+    String next;
   }
 
   // init is sync by feature contract: build the chain, never look anything
@@ -451,6 +464,12 @@ public class SecretsFeature extends BaseFeature {
   private Object transport(Context ctx, String url, Map<String, Object> fetchdef,
       Utility.FetcherFn inner) {
 
+    // A bare request carries nothing of the client's: no credential is
+    // resolved, placed or refreshed for it.
+    if (null != Origin.bareOf(ctx, url, fetchdef)) {
+      return inner.fetch(ctx, url, fetchdef);
+    }
+
     // Fail-closed, at the ONE seam every wire path crosses. Entity ops,
     // direct(), graphql() and the exchange retries all come through this
     // wrapper, so resolving HERE is what gives the raw paths - which run
@@ -480,7 +499,8 @@ public class SecretsFeature extends BaseFeature {
     // instead (see `cred` and `held`), so the wrapper writes them here - same
     // construction, same suppression rules - and the shared options map
     // stays untouched.
-    url = place(own, url, fetchdef);
+    String token = credential();
+    url = place(own, url, fetchdef, token);
     PrepareHeaders.registerQuery(this.rootctx, url, null);
 
     // A refusal of the call's own credential is not one of an expired token.
@@ -488,7 +508,7 @@ public class SecretsFeature extends BaseFeature {
       return inner.fetch(ctx, url, fetchdef);
     }
 
-    return withrefresh(ctx, url, fetchdef, inner);
+    return withrefresh(ctx, url, fetchdef, inner, token);
   }
 
   // resolve runs one resolution, shared by every concurrent caller. A
@@ -535,14 +555,20 @@ public class SecretsFeature extends BaseFeature {
     catch (RuntimeException e) {
       err = e;
     }
-
-    synchronized (this.lock) {
-      call.err = err;
-      if (err != null || !this.cache || !hit) {
-        this.resolving = null;
-      }
+    catch (Throwable e) {
+      // An Error ends the resolution too, or its waiters would wait forever.
+      err = new Sekreto.SekretoError("secrets: the resolution ended without a result");
+      throw e;
     }
-    call.done.countDown();
+    finally {
+      synchronized (this.lock) {
+        call.err = err;
+        if (err != null || !this.cache || !hit) {
+          this.resolving = null;
+        }
+      }
+      call.done.countDown();
+    }
 
     if (err != null) {
       throw err;
@@ -581,8 +607,10 @@ public class SecretsFeature extends BaseFeature {
     if (this.exchange != null && GRANT_CLIENT.equals(this.exchange.grant)) {
       String id = secret(this.clientnames[0]);
       String key = secret(this.clientnames[1]);
-      this.clientid = id == null ? "" : id;
-      this.clientsecret = key == null ? "" : key;
+      synchronized (this.lock) {
+        this.clientid = id == null ? "" : id;
+        this.clientsecret = key == null ? "" : key;
+      }
       return hold() && hit;
     }
 
@@ -607,8 +635,15 @@ public class SecretsFeature extends BaseFeature {
     // Exchanging: what the chain resolved is the REFRESH token, kept for
     // every later refresh. A miss is not fatal here - the credential the
     // caller set may already be a usable access token, and the API is what
-    // gets to say whether it does.
-    this.refresh = found == null ? "" : found;
+    // gets to say whether it does. A chain that answers as before leaves the
+    // token an exchange gave in place of this one.
+    String stored = found == null ? "" : found;
+    synchronized (this.lock) {
+      if (!stored.equals(this.stored)) {
+        this.stored = stored;
+        this.refresh = stored;
+      }
+    }
 
     return hold() && hit;
   }
@@ -622,24 +657,24 @@ public class SecretsFeature extends BaseFeature {
   }
 
   private boolean hold() {
-    String given = credential();
-    if ("".equals(given) && null != this.tokenid) {
-      // A starting access token supplied as the OPTION.
-      Object raw = Option.option(this.rootctx, Option.OPTION.get(this.tokenid));
-      given = raw instanceof String ? (String) raw : "";
-      synchronized (this.lock) {
+    // A starting access token supplied as the OPTION.
+    Object raw = null == this.tokenid ? null
+        : Option.option(this.rootctx, Option.OPTION.get(this.tokenid));
+    int seen;
+    synchronized (this.lock) {
+      if ("".equals(this.cred) && raw instanceof String given) {
         this.cred = given;
       }
+      if (!"".equals(this.cred)) {
+        // A token is held. Spend it: if it is stale the API answers with an
+        // expiry status and the transport wrapper refreshes it, which is the
+        // same path expiry takes anyway.
+        return true;
+      }
+      seen = this.refreshed;
     }
 
-    if (!"".equals(given)) {
-      // A starting access token was supplied. Spend it: if it is stale the
-      // API answers with an expiry status and the transport wrapper refreshes
-      // it, which is the same path expiry takes anyway.
-      return true;
-    }
-
-    refreshNow();
+    refreshNow(seen);
 
     return true;
   }
@@ -649,14 +684,16 @@ public class SecretsFeature extends BaseFeature {
   // refresh on a refusal does.
   private void renew() {
     long at;
+    int seen;
     synchronized (this.lock) {
       at = this.renewat;
+      seen = this.refreshed;
     }
     if (0 == at || System.currentTimeMillis() < at) {
       return;
     }
     try {
-      refreshNow();
+      refreshNow(seen);
     }
     catch (RuntimeException err) {
       return;
@@ -671,8 +708,11 @@ public class SecretsFeature extends BaseFeature {
   // a header or the cookie IN PLACE on the fetchdef, or the query of the URL
   // sent again. Rebuilt the way prepareAuth builds it, from the same options
   // auth name and prefix, so the two cannot drift.
+  //
+  // `used` is the token the request carries, which is what tells a stale
+  // refusal apart from a fresh one.
   private Object withrefresh(Context ctx, String url, Map<String, Object> fetchdef,
-      Utility.FetcherFn inner) {
+      Utility.FetcherFn inner, String used) {
 
     // A refusal of an unauthenticated request is not an expired token, and
     // retrying would transmit the credential that auth off withholds.
@@ -684,23 +724,23 @@ public class SecretsFeature extends BaseFeature {
     int attempt = 0;
 
     while (true) {
-      // The credential THIS attempt goes out with, captured before it
-      // leaves: it is what tells a stale refusal apart from a fresh one.
-      String used = credential();
-
       Object res = inner.fetch(ctx, url, fetchdef);
 
       if (attempt >= max || !spent(res)) {
         return res;
       }
 
-      // Another request may have refreshed a token while this one was in
-      // flight. Concurrent expiries share the in-flight refresh, but
-      // STAGGERED ones do not - so use what is current before refreshing: a
-      // second exchange for a token that is already fresh is wasted, and
-      // on a provider that invalidates the previous credential on issuance
-      // it breaks the first request's own retry.
-      String current = credential();
+      // Another request may have refreshed a token since this one's was
+      // placed: use what is current before refreshing. A second exchange for
+      // a token that is already fresh is wasted, and on a provider that
+      // invalidates the previous credential on issuance it breaks the first
+      // request's own retry.
+      String current;
+      int seen;
+      synchronized (this.lock) {
+        current = this.cred;
+        seen = this.refreshed;
+      }
       String token;
 
       if (!"".equals(current) && !current.equals(used)) {
@@ -708,7 +748,7 @@ public class SecretsFeature extends BaseFeature {
       }
       else {
         try {
-          token = refreshNow();
+          token = refreshNow(seen);
         }
         catch (RuntimeException err) {
           // The refresh failed: answer with the API's own refusal rather
@@ -720,6 +760,7 @@ public class SecretsFeature extends BaseFeature {
 
       Fetcher.release(res);
       url = reauth(url, fetchdef, token);
+      used = token;
 
       attempt++;
     }
@@ -740,10 +781,10 @@ public class SecretsFeature extends BaseFeature {
 
   // Writes what the chain resolved into THIS request, where prepareAuth
   // placed each scheme's credential, over what the caller set under a scheme's
-  // name and beside what the call passes: the token held for the scheme it
-  // goes to, each other scheme's record. The hmac feature reads a signing
-  // scheme's records itself, beneath this wrapper.
-  private String place(List<String> own, String url, Map<String, Object> fetchdef) {
+  // name and beside what the call passes: `token` for the scheme it goes to,
+  // each other scheme's record. The hmac feature reads a signing scheme's
+  // records itself, beneath this wrapper.
+  private String place(List<String> own, String url, Map<String, Object> fetchdef, String token) {
     boolean signing = Boolean.TRUE.equals(Option.featureOption(this.rootctx, "hmac", "active"));
     String[] tokens = new String[this.schemes.size()];
     List<Map<String, Object>> lacking = new ArrayList<>();
@@ -756,7 +797,7 @@ public class SecretsFeature extends BaseFeature {
         continue;
       }
       if (i == this.targetat) {
-        tokens[i] = credential();
+        tokens[i] = token;
       }
       else if (!signs) {
         tokens[i] = credential(Option.slotId(scheme, null));
@@ -883,10 +924,11 @@ public class SecretsFeature extends BaseFeature {
     return pair;
   }
 
-  // refresh an access token by the exchange's grant. Concurrent callers share
-  // the ONE in-flight refresh; the slot is cleared once settled, so the
-  // next expiry refreshes the token rather than replaying this result.
-  private String refreshNow() {
+  // refresh an access token by the exchange's grant, one refresh at a time. A
+  // request that needs a token while a refresh runs takes its token or its
+  // error, and so does one that found it needed a token (when `seen`
+  // refreshes had ended) before a refresh ended.
+  private String refreshNow(int seen) {
     // TEST MODE REFRESHES NOTHING. The test feature replaces the transport so
     // no request leaves the process; an exchange here would be the one HTTP
     // call it could not stop, and it would need a live token endpoint for a
@@ -909,6 +951,9 @@ public class SecretsFeature extends BaseFeature {
       if (this.refreshing != null) {
         b = this.refreshing;
       }
+      else if (this.refreshed != seen) {
+        b = this.last;
+      }
       else {
         b = new SecretsRefresh();
         this.refreshing = b;
@@ -924,32 +969,38 @@ public class SecretsFeature extends BaseFeature {
       return b.token;
     }
 
-    String token = null;
-    RuntimeException err = null;
     try {
-      token = refreshonce();
-      register(token);
+      refreshonce(b);
     }
     catch (RuntimeException e) {
-      err = e;
+      b.err = e;
     }
-
-    synchronized (this.lock) {
-      b.token = token;
-      b.err = err;
-      this.refreshing = null;
-      if (err == null) {
-        // Publish HERE, before the waiters wake: one writer, under the
-        // lock - waiters consume the returned value.
-        this.cred = token;
+    catch (Throwable e) {
+      // An Error ends the refresh too, or its waiters would wait forever.
+      b.err = new Sekreto.SekretoError("secrets: the token refresh ended without a result");
+      throw e;
+    }
+    finally {
+      synchronized (this.lock) {
+        this.refreshing = null;
+        this.last = b;
+        this.refreshed++;
+        if (b.err == null) {
+          this.cred = b.token;
+          this.renewat = b.renewat;
+          // Not in place of one the store gave since the exchange began.
+          if (b.next != null && b.sent.equals(this.refresh)) {
+            this.refresh = b.next;
+          }
+        }
       }
+      b.done.countDown();
     }
-    b.done.countDown();
 
-    if (err != null) {
-      throw err;
+    if (b.err != null) {
+      throw b.err;
     }
-    return token;
+    return b.token;
   }
 
   // Every value this feature resolves or refreshes is a secret the SDK handles,
@@ -961,15 +1012,23 @@ public class SecretsFeature extends BaseFeature {
     }
   }
 
-  private String refreshonce() {
+  private void refreshonce(SecretsRefresh b) {
     SecretsExchange x = this.exchange;
     boolean client = GRANT_CLIENT.equals(x.grant);
+    String refresh;
+    String clientid;
+    String clientsecret;
+    synchronized (this.lock) {
+      refresh = this.refresh;
+      clientid = this.clientid;
+      clientsecret = this.clientsecret;
+    }
 
     // Each named by the option the caller sets it with.
     if (client) {
       String[][] held = {
-        {this.clientid, this.clientnames[0], seatPath("id", "exchange.clientid")},
-        {this.clientsecret, this.clientnames[1], seatPath("secret", "exchange.clientsecret")},
+        {clientid, this.clientnames[0], seatPath("id", "exchange.clientid")},
+        {clientsecret, this.clientnames[1], seatPath("secret", "exchange.clientsecret")},
       };
       for (String[] h : held) {
         if ("".equals(h[0])) {
@@ -979,7 +1038,7 @@ public class SecretsFeature extends BaseFeature {
         }
       }
     }
-    else if ("".equals(this.refresh)) {
+    else if ("".equals(refresh)) {
       boolean both = !this.secretname.isEmpty() && !this.secretname.equals(this.refreshname);
       throw new Sekreto.SekretoError(
           "secrets: no refresh token: the provider chain has no '" + this.refreshname
@@ -1005,12 +1064,12 @@ public class SecretsFeature extends BaseFeature {
     // configured request-field name) carrying a quote, backslash or
     // newline must arrive as that literal value, not as malformed JSON.
     Map<String, Object> payload = new LinkedHashMap<>();
-    payload.put(x.request, this.refresh);
+    payload.put(x.request, refresh);
 
     Map<String, Object> headers = new LinkedHashMap<>();
     if (client) {
       headers.put("content-type", "application/x-www-form-urlencoded");
-      headers.put("authorization", "Basic " + clientpair());
+      headers.put("authorization", "Basic " + clientpair(clientid, clientsecret));
     }
     else {
       headers.put("content-type", "application/json");
@@ -1076,12 +1135,28 @@ public class SecretsFeature extends BaseFeature {
           "secrets: token exchange returned no '" + x.response + "' field from " + url);
     }
 
-    long renewal = expiry(((Map<String, Object>) body).get("expires_in"));
-    synchronized (this.lock) {
-      this.renewat = renewal;
-    }
+    register(token);
+    b.token = token;
+    b.renewat = expiry(((Map<String, Object>) body).get("expires_in"));
 
-    return token;
+    // The endpoint may refuse the token sent from now on, or revoke both.
+    b.sent = refresh;
+    b.next = client ? null : reissued(x, (Map<String, Object>) body);
+    register(b.next);
+  }
+
+  // The refresh token an answer gives in place of the one sent, by the name
+  // that one had, else `refresh_token`. An exchange can also send a key or a
+  // password, which it is asked with again whatever the answer holds.
+  private static String reissued(SecretsExchange x, Map<String, Object> body) {
+    if (x.request.toLowerCase(Locale.ROOT).contains("refresh")) {
+      for (String name : List.of(x.request, "refresh_token")) {
+        if (!name.equals(x.response) && body.get(name) instanceof String next && !next.isEmpty()) {
+          return next;
+        }
+      }
+    }
+    return null;
   }
 
   // Where a caller sets what refreshes a token: the option a slot of the scheme
@@ -1093,9 +1168,9 @@ public class SecretsFeature extends BaseFeature {
   }
 
   // RFC 6749 section 2.3.1: each half form-encoded before the pair is joined.
-  private String clientpair() {
+  private String clientpair(String clientid, String clientsecret) {
     String pair = Base64.getEncoder().encodeToString(
-        (formPart(this.clientid) + ":" + formPart(this.clientsecret))
+        (formPart(clientid) + ":" + formPart(clientsecret))
             .getBytes(StandardCharsets.UTF_8));
     register(pair);
     return pair;

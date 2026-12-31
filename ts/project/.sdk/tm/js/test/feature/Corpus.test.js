@@ -267,9 +267,6 @@ function actsOn(client, features) {
 // Whether every endpoint of an operation is asked for by page number and
 // keeps the parts of a page where the cases of `paging` script them.
 function pagesByNumber(client, ref) {
-  const param = client._rootctx.config.feature.paging.options?.param || {}
-  const page = param.page || 'page'
-  const cursor = param.cursor || 'cursor'
   return pointsOf(client, ref).every((pt) => {
     const form = pt?.transform?.page || {}
     const at = (part) => String(form[part] ?? '').replace(/`/g, '')
@@ -277,8 +274,8 @@ function pagesByNumber(client, ref) {
     const body = pt?.fields || []
     return 'graphql' !== pt?.kind && '' === at('cursor') &&
       ['', 'body.next'].includes(at('next')) && ['', 'body.has_more'].includes(at('more')) &&
-      !body.includes(page) && !body.includes(cursor) &&
-      (query.includes(page) || !query.includes(cursor))
+      !body.includes('page') && !body.includes('cursor') &&
+      (query.includes('page') || !query.includes('cursor'))
   })
 }
 
@@ -349,12 +346,13 @@ function pointsOf(client, ref) {
 }
 
 
-// #ACTION and #ACTNAME: an operation with an action every endpoint carrying
-// it needs a field for, read from the config rather than driven.
+// #ACTION and #ACTNAME: an operation with an action every endpoint carrying it
+// needs a field for. An operation's only endpoint is taken without that check.
 function usableAction() {
   const probe = makeClient({})
   for (const cand of candidates(probe)) {
     const points = pointsOf(probe, cand)
+    if (2 > points.length) { continue }
     const name = points.map((pt) => pt?.select?.$action).find((act) =>
       'string' === typeof act && '' !== act && points.every((pt) =>
         act !== pt?.select?.$action || 0 < (pt?.select?.exist?.length || 0)))
@@ -546,6 +544,15 @@ function sinks(node, sunk) {
     return out
   }
   return node
+}
+
+
+// The cases of `paging` name the page and the cursor in their usual way and start
+// at page 1. A model or a project can name them otherwise, so the options do.
+function fromPageOne(features) {
+  return !Array.isArray(features) ? features :
+    features.map((item) => 'paging' === item?.name ?
+      { start: 1, param: { page: 'page', cursor: 'cursor' }, ...item } : item)
 }
 
 
@@ -762,9 +769,9 @@ function inert(t, section) {
 }
 
 
-// A binary slot the corpus can drive: the first read slot, by entity then
-// slot name, whose entity can also write one. `#SLOT1` names it, and `#MEDIA`
-// is the media type its read declares.
+// The slot the corpus drives: the first read slot, by entity then slot name,
+// that its entity can also write, neither way needing an argument outside its
+// path. `#SLOT1` names it, and `#MEDIA` is the media type its read declares.
 function slotFor(client) {
   const entities = client._rootctx.config.entity || {}
   const accessor = {}
@@ -776,19 +783,28 @@ function slotFor(client) {
     const points = (name) => (ops[name]?.points || [])
     const reads = points('load').filter((pt) => 'raw' === pt.response?.kind && true === pt.response.binary)
     const writes = ['update', 'patch', 'create'].flatMap(points)
-      .filter((pt) => 'raw' === pt.body?.kind && true === pt.body.binary).map(slotOf)
-    const read = reads.sort((a, b) => slotOf(a).localeCompare(slotOf(b)))
-      .find((pt) => writes.includes(slotOf(pt)))
-    if (null != read) {
-      const params = {}
-      for (const part of read.parts || []) {
-        const m = /^\{(.+)\}$/.exec(String(part))
-        if (null != m) { params[m[1]] = 'p1' }
-      }
-      return { accessor: accessor[entity], slot: slotOf(read), media: String(read.response.media), params }
+      .filter((pt) => 'raw' === pt.body?.kind && true === pt.body.binary)
+    for (const slot of [...new Set(reads.map(slotOf))].sort()) {
+      const [read, write] = [reads, writes].map((pts) => pts.filter((pt) => slot === slotOf(pt)))
+      const params = pathParams([...read, ...write])
+      if (0 === write.length || null == params) { continue }
+      return { accessor: accessor[entity], slot, media: String(read[0].response.media), params }
     }
   }
   return undefined
+}
+
+
+// A value for each parameter in the paths of some endpoints; undefined where
+// one of them needs an argument besides, which no case gives.
+function pathParams(points) {
+  const params = {}
+  for (const point of points) {
+    const names = (point.parts || []).flatMap((part) => /^\{(.+)\}$/.exec(String(part))?.[1] ?? [])
+    if (!(point.select?.exist || []).every((name) => names.includes(name))) { return undefined }
+    for (const name of names) { params[name] = 'p1' }
+  }
+  return params
 }
 
 
@@ -938,7 +954,7 @@ async function runCase(kase, byKey, feature) {
   if (null != kase.exchange) {
     place(options, pathOf('system.fetch'), exchangeFetch(kase.exchange.res, xsent, xgot))
   }
-  const client = makeClient({ res: kase.res, feature: sinks(kase.feature, sunk), options },
+  const client = makeClient({ res: kase.res, feature: fromPageOne(sinks(kase.feature, sunk)), options },
     sent, at, got)
   const schemes = declaredSchemes(client)
 

@@ -878,7 +878,7 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any, method: s
         .expect("create")
         .data(None);
     assert!(!getp(&record, ${rid(entity)}).is_noval(), "expected the created record's identity");
-    own.push(record.clone());
+    own.push(getp(&record, "id"));
     moved += ${files.length};`)
       return
     }
@@ -973,26 +973,22 @@ ${created ? '    #[allow(unused_assignments)]\n' : ''}    let mut record = Value
     };
     let first = |a: Value, b: Value| if a.is_noval() { b } else { a };
 
-    // Offline, a read of content the flow did not write reads what the mock is seeded
-    // with: under the record it names, or the first by key, and under each the flow made.
+    // Offline, a read of content the flow did not write reads what the mock is
+    // seeded with, under the record it names, or with no id under each there is.
     let seed = |own: &[Value], m: &Value, slot: &str| {
-        let idof = |v: &Value| match getp(v, "id") {
-            Value::Noval | Value::Null => None,
-            id => Some(vs::stringify(&id, None, false)),
+        let ids = match getp(m, "id") {
+            Value::Noval | Value::Null => {
+                let mut held = vs::keysof_vec(&getpath(&["existing", "${entity.name}"], &setup.data));
+                held.extend(own.iter().map(|id| vs::stringify(id, None, false)));
+                held
+            }
+            id => vec![vs::stringify(&id, None, false)],
         };
-        let named = idof(m).or_else(|| {
-            vs::keysof_vec(&getpath(&["existing", "${entity.name}"], &setup.data)).into_iter().next()
-        });
         let key = if slot.is_empty() { "$body" } else { slot };
-        let held = jo(vec![]);
-        for id in named.into_iter().chain(own.iter().filter_map(idof)) {
-            let content = Value::list(file_content_bytes(64, 0).into_iter().map(|b| Value::Num(b as f64)).collect());
-            setp(&held, &id, jo(vec![(key, content)]));
-        }
-        ${rustcrate}::core::helpers::call_vfn(
-            &getp(&client.get_utility().custom.borrow(), "testSeedSlots"),
-            &jo(vec![("${entity.name}", held)]),
-        );
+        let content = Value::list(file_content_bytes(64, 0).into_iter().map(|b| Value::Num(b as f64)).collect());
+        let held = ids.iter().map(|id| (id.as_str(), jo(vec![(key, content.clone())]))).collect();
+        let seeds = jo(vec![("${entity.name}", jo(held))]);
+        ${rustcrate}::core::helpers::call_vfn(&getp(&client.get_utility().custom.borrow(), "testSeedSlots"), &seeds);
     };
 ${lines.join('\n')}
 

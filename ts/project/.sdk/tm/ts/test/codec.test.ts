@@ -139,7 +139,7 @@ function slotsOf(ename: string): Record<string, SlotDef> {
       const name = point.select?.$action ?? ''
       if ('' === name && null == slots['']) continue
       slots[name] = slots[name] || { name, write: [] }
-      slots[name].write.push({ op, point })
+      if (slots[name].write.every((w) => op === w.op)) slots[name].write.push({ op, point })
     }
   }
   return slots
@@ -171,6 +171,11 @@ function plan(client: any, body: any): { data: Record<string, any>, expect: Expe
         { name: '/local/dir/' + name + '.bin', type })
       expect.push('form' === body.kind ? { name, value: content(name).toString('latin1') } :
         { name, file: content(name), filename: name.split(/[\\/]/).pop() + '.bin', type })
+    }
+    else if ('deepObject' === field.style) {
+      data[name] = true === field.list ? ['a', 'b c'] : { a: 'b c', d: [{ e: ['f'] }] }
+      expect.push(...(true === field.list ? [{ name: name + '[]', value: 'a' }, { name: name + '[]', value: 'b c' }] :
+        [{ name: name + '[a]', value: 'b c' }, { name: name + '[d][0][e][]', value: 'f' }]))
     }
     else if (true === field.list) {
       data[name] = ['a', 'b c']
@@ -451,7 +456,7 @@ function storeCases(acc: Record<string, string>): CodecCase[] {
         }
         // A raw binary body that is no slot is the operation's own: in test
         // mode the operation answers its record, and no bytes are kept.
-        if ('raw' === rb?.kind && true === rb.binary && !isSlotWrite(ename, point) &&
+        if ('raw' === rb?.kind && true === rb.binary && null == slotsOf(ename)[slot] &&
           'function' !== typeof PROBE[accessor]().send) {
           out.push({
             name: ename + '.' + opname + ': a plain raw binary body answers a record offline',

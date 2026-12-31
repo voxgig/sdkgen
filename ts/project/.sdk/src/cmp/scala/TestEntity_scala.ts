@@ -277,23 +277,20 @@ ${setup}
         ent
       }
 
-      // A read of content the flow did not write reads what the mock is seeded with:
-      // under the record it names, or the first by key, and under each the flow made.
+      // A read of content the flow did not write reads what the mock is seeded
+      // with, under the record it names, or with no id under each there is.
       def seed(m: JMap[String, Object], slot: String): Unit = {
-        val keys = Struct.keysof(Struct.getpath(entityData, "existing.${entity.name}"))
-        val first: Object = if (null != m.get("id") || keys.isEmpty) m.get("id") else keys.get(0)
-        val held = om()
-        for (id <- first :: own if null != id) {
-          held.put(String.valueOf(id),
-            om((if ("" == slot) "$body" else slot) -> SdkTestSupport.fileContent("bytes", 64, 0)))
-        }
+        val ids: Seq[Object] = if (null != m.get("id")) Seq(m.get("id")) else
+          Struct.keysof(Struct.getpath(entityData, "existing.${entity.name}")).toArray.toSeq ++ own
+        val seeds = ids.map(id => String.valueOf(id) ->
+          om((if ("" == slot) "$body" else slot) -> SdkTestSupport.fileContent("bytes", 64, 0)))
         client.features.toArray.collectFirst { case t: ${pkg}.feature.TestFeature => t }.foreach(
-          _.seedSlots(om(${JSON.stringify(entity.name)} -> held)))
+          _.seedSlots(om(${JSON.stringify(entity.name)} -> om(seeds*))))
       }
 ${lines.join('\n')}
 
 ${leftWrites(flow).map((text) => `      println(${JSON.stringify('file: ' + flow.name + ' ' + text)})\n`).join('')}      println("file: ${flow.name} moved " + moved + " transfer(s), " + offline + " left to a live run")
-      rep.check("${entity.name}.file.moved", 0 < moved + offline, "the flow has no content to move")
+      rep.check("${entity.name}.file.moved", 0 < moved + offline, "the flow holds no transfer")
     }
   }
 `

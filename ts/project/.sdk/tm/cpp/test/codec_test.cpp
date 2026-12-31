@@ -279,17 +279,22 @@ Value callData(const Value& point) {
   return data;
 }
 
-// A slot is the generator's (the entity's own table): a load point answering
-// bytes, or the write point of a slot of the same name.
+// The point's slot in the entity's own table, the generator's.
+std::optional<BinarySlotDef> slotOf(const std::string& ename, const Value& point) {
+  std::string action = actionOf(point).value_or("");
+  for (const auto& def : CLIENT->entityByName(ename)->binarySlots()) {
+    if (def.action == action) return def;
+  }
+  return std::nullopt;
+}
+
+// A load point answering bytes, or the write point of a slot of the same name.
 bool isSlot(const std::string& ename, const std::string& op, const Value& point) {
   bool read = "load" == op;
   Value side = getp(point, read ? "response" : "body");
   if ("raw" != as_str(getp(side, "kind")) || !is_true(getp(side, "binary"))) return false;
-  std::string action = actionOf(point).value_or("");
-  for (const auto& def : CLIENT->entityByName(ename)->binarySlots()) {
-    if (def.action == action && (read ? "load" == def.read : op == def.write)) return true;
-  }
-  return false;
+  auto def = slotOf(ename, point);
+  return def && op == (read ? def->read : def->write);
 }
 
 SdkEntityPtr fresh(const std::string& ename, const Value& point) {
@@ -333,6 +338,14 @@ void encodedCase(const std::string& ename, const std::string& op, const Value& p
           p.type = *type;
         }
         expect.push_back(p);
+      } else if ("deepObject" == as_str(getp(field, "style"))) {
+        const Value list = vlist({ Value("a"), Value("b c") });
+        const Value map = vmap({ { "a", Value("b c") },
+          { "d", vlist({ vmap({ { "e", vlist({ Value("f") }) } }) }) } });
+        const bool listed = is_true(getp(field, "list"));
+        map_put(data, name, listed ? list : map);
+        expect.push_back(listed ? textPart(name + "[]", "a") : textPart(name + "[a]", "b c"));
+        expect.push_back(listed ? textPart(name + "[]", "b c") : textPart(name + "[d][0][e][]", "f"));
       } else if (is_true(getp(field, "list"))) {
         map_put(data, name, vlist({ Value("a"), Value("b c") }));
         expect.push_back(textPart(name, "a"));
@@ -989,7 +1002,7 @@ int main() {
             // On a session entity a raw write that is no slot is the
             // session's append, its driver's.
             if (!session || isSlot(ename, op, point)) rawSendCase(ename, op, point, label);
-            if (!session && !isSlot(ename, op, point) && is_true(getp(getp(point, "body"), "binary"))) {
+            if (!session && !slotOf(ename, point) && is_true(getp(getp(point, "body"), "binary"))) {
               plainCase(ename, op, point, label);
             }
             bareStreamCase(ename, op, point, label);

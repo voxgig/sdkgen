@@ -134,7 +134,8 @@ public class CostFeature : BaseFeature
 
         var inner = ctx.Utility!.Fetcher;
 
-        ctx.Utility.Fetcher = (ctx2, url, fetchdef) => Charge(ctx2, url, fetchdef, inner);
+        ctx.Utility.Fetcher = (ctx2, url, fetchdef) => null != SdkUtility.BareOf(ctx2, url, fetchdef)
+            ? inner(ctx2, url, fetchdef) : Charge(ctx2, url, fetchdef, inner);
     }
 
     // Budget gate. Runs before endpoint resolution, so a refused call costs
@@ -225,7 +226,7 @@ public class CostFeature : BaseFeature
             if (!pending.Closed)
             {
                 pending.Open--;
-                Tally(ctx, pending, res);
+                Tally(ctx, pending, res, url);
             }
         }
 
@@ -244,9 +245,9 @@ public class CostFeature : BaseFeature
 
     // Adds one attempt, priced by its answer where one was read; runs under
     // the lock.
-    private void Tally(Context ctx, CostPending pending, object? res)
+    private void Tally(Context ctx, CostPending pending, object? res, string? url)
     {
-        var (amount, source) = Price(ctx, res);
+        var (amount, source) = Price(ctx, res, url);
 
         pending.Attempts++;
 
@@ -321,7 +322,7 @@ public class CostFeature : BaseFeature
             var source = pending.Source;
             for (; pending.Open > 0; pending.Open--)
             {
-                Tally(ctx, pending, null);
+                Tally(ctx, pending, null, null);
             }
             if ("none" != source)
             {
@@ -441,12 +442,17 @@ public class CostFeature : BaseFeature
         }
     }
 
-    // Price one attempt: a reported header figure, else the rate table,
-    // else the flat unit.
-    private (double, string) Price(Context ctx, object? res)
+    // Price one attempt: a header figure the API reported, else the rate
+    // table, else the flat unit. A redirect can leave the answer with another
+    // origin; one with no origin, which a transport given relative URLs
+    // reports, is the API's.
+    private (double, string) Price(Context ctx, object? res, string? url)
     {
         var header = FoptStr(_options, "header", "");
-        if (header != "")
+        var answered = res is Dictionary<string, object?> rm && rm.GetValueOrDefault("url") is string { Length: > 0 } landed
+            ? landed : url;
+        var foreign = null != answered && "" != SdkUtility.OriginOf(answered) && !SdkUtility.ApiOrigin(ctx, answered);
+        if (header != "" && !foreign)
         {
             var (v, has) = HeaderNum(res, header);
             if (has)

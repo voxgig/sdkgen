@@ -108,15 +108,20 @@ public class ProjectNameSDK
             }
         }
 
-        // A signer wraps the base transport wherever it sits in the order: it
-        // inits after the last base feature and before every wrapping one.
+        // Base features init first, then the check of a bare request wraps their
+        // transport, then signers, wherever they sit in the order, then the rest.
         var cfgfeature = global::ProjectNameSdk.Helpers.ToMapAny(global::Voxgig.Struct.StructUtils.GetProp(config, "feature"));
         object? Role(BaseFeature feat) => global::Voxgig.Struct.StructUtils.GetProp(
             global::Voxgig.Struct.StructUtils.GetProp(cfgfeature, feat.GetName()), "transport");
         var rest = Features.Where(f => !"sign".Equals(Role(f))).ToList();
         var at = rest.FindLastIndex(f => "base".Equals(Role(f))) + 1;
         var signers = Features.Where(f => "sign".Equals(Role(f))).ToList();
-        foreach (var f in rest.Take(at).Concat(signers).Concat(rest.Skip(at)).ToList())
+        foreach (var f in rest.Take(at).ToList())
+        {
+            _utility.FeatureInit(_rootctx, f);
+        }
+        _utility.Fetcher = global::ProjectNameSdk.Util.SdkUtility.BareGuard(_utility.Fetcher);
+        foreach (var f in signers.Concat(rest.Skip(at)).ToList())
         {
             _utility.FeatureInit(_rootctx, f);
         }

@@ -552,11 +552,12 @@ Rules:
   client's default request headers for that call alone) and `wait`
   (milliseconds slept before it); a scripted response may carry `delay`
   (milliseconds before it answers, cut short by the signal where the target
-  cancels a request in flight). `#ACTION` is an operation with an action whose
-  endpoints each need a field, and `#ACTNAME` that action's name; `#ALT` is an
-  operation whose one endpoint declares a response type beside its first, and
-  `#ACCEPT` that type. Both are read from the client's config, and the two
-  names are values, not operations. A callback option is written `#SINK`, or
+  cancels a request in flight). `#ACTION` is an operation of several endpoints
+  with an action whose endpoints each need a field, and `#ACTNAME` that
+  action's name; an operation's only endpoint is taken without a look at its
+  fields. `#ALT` is an operation whose one endpoint declares a response type
+  beside its first, and `#ACCEPT` that type. Both are read from the client's
+  config, and the two names are values, not operations. A callback option is written `#SINK`, or
   `#FAILSINK` for one that fails on every call: the runner passes a function
   that keeps what it is called with, and the case's `sink` lists those values.
   A case with `refused` builds no client: construction must fail with an error
@@ -584,7 +585,16 @@ Rules:
   scripts the token endpoint a feature reaches through `system.fetch`, and
   an `extend` entry in a case's options becomes a feature of that name whose
   stages do nothing, so the `station` exemption is an option case. All
-  eight runners read these credential fields and tokens.
+  eight runners read these credential fields and tokens. A case of the
+  `binary` section makes one call on a file slot's handle, `slot: { call,
+  opts, source, ctrl }` with `call` as `bytes` or `put`. The slot is
+  `#SLOT1`: the first, by entity and then by name, that its entity both reads
+  and writes and whose endpoints need no argument outside their path, since no
+  case gives one. `#MEDIA` is the type its read declares. A `res` may state
+  its body as `{ repeat, times }`, and `out` names what was read (`bytes`),
+  what the handle records (`info`), the code or `status:N` it failed with
+  (`err`), and the last request or how many were sent (`sent`). The section
+  skips, by name, on an SDK with no such slot.
   A section that runs but defers part
   of its subject says so with `partial:`, not `basic: pending:`. `ts`, `js`,
   `go`, `py`, `rb`, `php`, `perl` and `java` have runners; the other targets
@@ -986,9 +996,13 @@ test data under `.sdk/test/entity/` and the compiled corpus, without which
 the flow and corpus tests fail for the scratch project rather than the SDK.
 The last two need `SDKGEN_WHOLE_SUITES=1` (the nightly sets it), and the
 whole suites a corpus (`SDKGEN_CORPUS`, else a `create-sdkgen` sibling);
-without one they skip, by name. A new SDK target needs a row in
-`WHOLE_SUITE_LANES`, and a new `fullset` declaration one in `FULLSET_LANES`:
-guard tests fail until it has.
+without one they skip, by name. A whole suite runs on five APIs: the
+fixture's, the same with its options moved, a GraphQL one, one whose records
+are keyed by another name than `id`, and one where a load answers a file and
+a create sends one, which a generated test that drives any `load` or `create`
+it finds must pass by. A new SDK target needs a row in `WHOLE_SUITE_LANES`,
+and a new `fullset` declaration one in `FULLSET_LANES`: guard tests fail
+until it has.
 
 ### Pull-request CI runs the suite in shards
 
@@ -1396,7 +1410,16 @@ emitted broken source reached the fleet unchallenged.
   and the credential that a link states for itself. A client that registered
   those kept each one for good, and searched for them all whenever it cleaned
   anything. ts and js do this; the other targets still register them with the
-  client.
+  client. A string that holds JSON is masked by field name as well, by
+  `fieldSpans` in ts and js: the text of an answer is kept beside the body
+  parsed from it, and a field that is masked in the one must not show in the
+  other. The other targets still mask a text by registered values alone. A link
+  to a file that an answer hands out (`bn.link`; `links` in the generated config)
+  is a secret whose name need not say so. ts and js look the links up in the
+  call's own records whenever they clean (`callLinks`) and register none, since a
+  list holds many. What a text holds to mask is found in the text as it came, and
+  masked at once (`maskSpans`): masked one kind after another, the first mask
+  hides what the next looks for.
 - **A body of bytes is DESCRIBED in a cleaned copy, never copied (ADR-006).**
   `clean` used to copy one like any other value, so a failed upload carried
   its file into the error, the explain record, the context a hook serialises
@@ -1445,7 +1468,8 @@ emitted broken source reached the fleet unchallenged.
 - **A file is not the cache's to read, and `stream()` sends no body.** The
   `cache` feature decides from the declared media type before it touches a
   body: one that declares a type other than JSON is passed on as the
-  transport returned it, the same value, unread and unstored. Each target's
+  transport returned it, the same value, unread and unstored. In ts and js it
+  asks each time where the answer hands out a link to a file, too. Each target's
   `stream()` once attached a caller's `body` to the request under `body$`
   with a marker, and documented an upload that nothing sent;
   `ts/test/streamclaim.test.ts` fails on any line that names either again.

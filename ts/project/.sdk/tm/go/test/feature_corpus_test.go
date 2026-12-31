@@ -558,13 +558,6 @@ func fcAt(node any, path ...string) any {
 // page number and keeps the parts of a page where the cases of `paging` script
 // them.
 func fcPagesByNumber(client *sdk.ProjectNameSDK, op fcOp) bool {
-	named := func(role string) string {
-		if name, _ := fcAt(sdk.SharedConfig(), "feature", "paging", "options", "param", role).(string); name != "" {
-			return name
-		}
-		return role
-	}
-	page, cursor := named("page"), named("cursor")
 	for _, point := range fcPoints(client, op) {
 		at := func(part string) string {
 			path, _ := fcAt(point, "transform", "page", part).(string)
@@ -580,8 +573,8 @@ func fcPagesByNumber(client *sdk.ProjectNameSDK, op fcOp) bool {
 		if fcAt(point, "kind") == "graphql" || at("cursor") != "" ||
 			!slices.Contains([]string{"", "body.next"}, at("next")) ||
 			!slices.Contains([]string{"", "body.has_more"}, at("more")) ||
-			slices.Contains(body, any(page)) || slices.Contains(body, any(cursor)) ||
-			(inQuery(cursor) && !inQuery(page)) {
+			slices.Contains(body, any("page")) || slices.Contains(body, any("cursor")) ||
+			(inQuery("cursor") && !inQuery("page")) {
 			return false
 		}
 	}
@@ -705,12 +698,15 @@ func fcAction(point any) (string, []any) {
 }
 
 // fcUsableAction finds #ACTION and #ACTNAME: an operation with an action
-// every endpoint carrying it needs a field for, read from the config rather
-// than driven.
+// every endpoint carrying it needs a field for. An operation's only endpoint
+// is taken without that check.
 func fcUsableAction() (fcOp, string, bool) {
 	probe := fcClient(map[string]any{})
 	for _, cand := range fcCandidates(probe) {
 		points := fcPoints(probe, cand)
+		if len(points) < 2 {
+			continue
+		}
 		for _, pt := range points {
 			name, _ := fcAction(pt)
 			every := name != ""
@@ -789,6 +785,24 @@ func fcSinks(node any, sunk *fcSunk) any {
 		return out
 	}
 	return node
+}
+
+// fcFromPageOne gives the cases of `paging` the usual names of the page and the
+// cursor, and page 1 as the first. A model or a project can set others.
+func fcFromPageOne(features any) any {
+	list, _ := features.([]any)
+	for _, item := range list {
+		entry, _ := item.(map[string]any)
+		if fcAt(entry, "name") != "paging" {
+			continue
+		}
+		for key, val := range map[string]any{"start": 1, "param": map[string]any{"page": "page", "cursor": "cursor"}} {
+			if _, set := entry[key]; !set {
+				entry[key] = val
+			}
+		}
+	}
+	return features
 }
 
 // fcRefusal checks a `refused` case: construction fails, naming the text.
@@ -1284,9 +1298,9 @@ func fcMember(actual any, key string) (any, bool) {
 	return nil, false
 }
 
-// A binary slot the corpus can drive: the first read slot, by entity then
-// slot name, whose entity can also write one. `#SLOT1` names it, and `#MEDIA`
-// is the media type its read declares.
+// The slot the corpus drives: the first read slot, by entity then slot name,
+// that its entity can also write, neither way needing an argument outside its
+// path. `#SLOT1` names it, and `#MEDIA` is the media type its read declares.
 type fcSlotRef struct {
 	entity string
 	slot   string
@@ -1347,38 +1361,60 @@ func fcSlotFor(client *sdk.ProjectNameSDK) *fcSlotRef {
 		}
 		entity, _ := entities[name].(map[string]any)
 		ops, _ := entity["op"].(map[string]any)
-		writes := map[string]bool{}
+		reads, writes := map[string][]map[string]any{}, map[string][]map[string]any{}
+		for _, pt := range fcOpPoints(ops, "load") {
+			if fcRawBinary(pt["response"]) {
+				reads[fcSlotOf(pt)] = append(reads[fcSlotOf(pt)], pt)
+			}
+		}
 		for _, opname := range []string{"update", "patch", "create"} {
 			for _, pt := range fcOpPoints(ops, opname) {
 				if fcRawBinary(pt["body"]) {
-					writes[fcSlotOf(pt)] = true
+					writes[fcSlotOf(pt)] = append(writes[fcSlotOf(pt)], pt)
 				}
 			}
 		}
-		reads := []map[string]any{}
-		for _, pt := range fcOpPoints(ops, "load") {
-			if fcRawBinary(pt["response"]) {
-				reads = append(reads, pt)
-			}
+		slots := []string{}
+		for slot := range reads {
+			slots = append(slots, slot)
 		}
-		sort.SliceStable(reads, func(i, j int) bool { return fcSlotOf(reads[i]) < fcSlotOf(reads[j]) })
-		for _, read := range reads {
-			if !writes[fcSlotOf(read)] {
+		sort.Strings(slots)
+		for _, slot := range slots {
+			read, write := reads[slot], writes[slot]
+			params := fcPathParams(append(append([]map[string]any{}, read...), write...))
+			if 0 == len(write) || nil == params {
 				continue
 			}
-			params := map[string]any{}
-			parts, _ := read["parts"].([]any)
-			for _, part := range parts {
-				if m := fcParamRe.FindStringSubmatch(fmt.Sprint(part)); nil != m {
-					params[m[1]] = "p1"
-				}
-			}
-			response, _ := read["response"].(map[string]any)
-			return &fcSlotRef{entity: name, slot: fcSlotOf(read),
+			response, _ := read[0]["response"].(map[string]any)
+			return &fcSlotRef{entity: name, slot: slot,
 				media: fmt.Sprint(response["media"]), params: params}
 		}
 	}
 	return nil
+}
+
+// A value for each parameter in the paths of some endpoints; nil where one of
+// them needs an argument besides, which no case gives.
+func fcPathParams(points []map[string]any) map[string]any {
+	params := map[string]any{}
+	for _, point := range points {
+		names := map[string]bool{}
+		parts, _ := point["parts"].([]any)
+		for _, part := range parts {
+			if m := fcParamRe.FindStringSubmatch(fmt.Sprint(part)); nil != m {
+				names[m[1]] = true
+				params[m[1]] = "p1"
+			}
+		}
+		sel, _ := point["select"].(map[string]any)
+		exist, _ := sel["exist"].([]any)
+		for _, name := range exist {
+			if !names[fmt.Sprint(name)] {
+				return nil
+			}
+		}
+	}
+	return params
 }
 
 // The text a case states as a string or as a repeat rule.
@@ -1952,7 +1988,7 @@ func fcRunCase(t *testing.T, resolved map[string]any, byKey map[string]fcOp, fea
 	sent := &fcSent{}
 	sunk := &fcSunk{}
 	xsent := &fcSent{}
-	resolved["feature"] = fcSinks(resolved["feature"], sunk)
+	resolved["feature"] = fcFromPageOne(fcSinks(resolved["feature"], sunk))
 	exchange, _ := resolved["exchange"].(map[string]any)
 	if nil != exchange {
 		options := map[string]any{}

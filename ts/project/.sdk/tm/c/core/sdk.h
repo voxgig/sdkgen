@@ -1250,6 +1250,8 @@ voxgig_strvec simple_items(voxgig_value* val);
 // The text a value goes out as in a URL, a header or a cookie, malloc'd: its
 // own, or the JSON text of a list or a map.
 char* wire_text(voxgig_value* val);
+bool is_flat(voxgig_value* val); // whether it is a list that holds no list or map
+voxgig_value* deep_pairs(const char* name, voxgig_value* val); // list of [name, val]
 char* header_text(const char* name, voxgig_value* val); // malloc'd
 voxgig_value* map_copied(voxgig_value* val);
 voxgig_value* direct_ctrl(voxgig_value* fetchargs);
@@ -1404,7 +1406,7 @@ size_t transfer_cut_utf8(const char* text, size_t max);
 // The binary feature's clock: its `now` option, else the process clock.
 int64_t transfer_now(Context* ctx);
 PNError* transfer_timeout_error(Context* ctx, const char* kind, int64_t ms);
-// The timeout feature's deadline lapsed.
+// A request outlived the limit its definition sets.
 PNError* request_timeout_error(Context* ctx, int64_t ms);
 // Why a transfer may not take a redirect hop from one URL to another, or
 // NULL. A static string.

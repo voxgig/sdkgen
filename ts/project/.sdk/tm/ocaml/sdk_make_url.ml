@@ -18,14 +18,17 @@ let esc_items (delimiter : string) (v : value) : string option =
   | [] -> None
   | items -> Some (String.concat delimiter (List.map escurl_s items))
 
-(* Whether a value is a list that holds no list or map. *)
-let is_flat (v : value) : bool = match v with
-  | List items -> not (List.exists isnode !items)
-  | _ -> false
+(* What a name of a deepObject's map holds: a list of plain values is one text,
+ * with commas, and a null an empty one. *)
+let deep_held (v : value) : value =
+  if is_nullish v then Str ""
+  else if not (Sdk_binary.is_flat v) then v
+  else match simple_items v with
+    | [] -> Noval
+    | texts -> Str (String.concat "," texts)
 
 (* A query value as its parameter's style and explode send it, where OpenAPI's
- * default is form and exploded. An empty list or map sends nothing. A list in a
- * deepObject's map goes out as its items, unless one of them is a list or a map. *)
+ * default is form and exploded. An empty list or map sends nothing. *)
 let query_pairs (point : value) (key : string) (v : value) : string list =
   let esc x = escurl_s (if isnode x then wire_text x else vstring x) in
   let entries = match v with
@@ -43,12 +46,13 @@ let query_pairs (point : value) (key : string) (v : value) : string list =
       | None -> (match declared "name" with Some a -> a | None -> Noval) in
     let style = match getp arg "style" with Str s -> s | _ -> "form" in
     let explode = match getp arg "explode" with Bool b -> b | _ -> style = "form" in
-    let is_map = match v with Map _ -> true | _ -> false in
     let name k = match k with Some k -> k | None -> key in
-    if is_map && style = "deepObject" then
-      List.filter_map (fun (k, x) ->
-          let sent = if is_flat x then esc_items "%2C" x else Some (esc x) in
-          Option.map (fun text -> escurl_s (key ^ "[" ^ name k ^ "]") ^ "=" ^ text) sent) entries
+    if style = "deepObject" then
+      List.concat_map (fun (at, x) ->
+          List.map (fun (at, x) -> escurl_s at ^ "=" ^ esc x) (Sdk_binary.deep_pairs at x))
+        (match v with
+         | Map _ -> List.map (fun (k, x) -> (key ^ "[" ^ name k ^ "]", deep_held x)) entries
+         | _ -> [(key, v)])
     else if explode then
       List.map (fun (k, x) -> escurl_s (name k) ^ "=" ^ esc x) entries
     else

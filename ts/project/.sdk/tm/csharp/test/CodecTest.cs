@@ -393,6 +393,15 @@ public class CodecTest
                     : new Expect(name, Text(Content(name)),
                         name.Substring(name.LastIndexOfAny(new[] { '/', '\\' }) + 1) + ".bin", type, true));
             }
+            else if ("deepObject".Equals(field.GetValueOrDefault("style")))
+            {
+                var list = field.GetValueOrDefault("list") is true;
+                var inner = new List<object?> { new Dictionary<string, object?> { ["e"] = new List<object?> { "f" } } };
+                data[name] = list ? new List<object?> { "a", "b c" }
+                    : new Dictionary<string, object?> { ["a"] = "b c", ["d"] = inner };
+                expect.Add(new Expect(name + (list ? "[]" : "[a]"), list ? "a" : "b c"));
+                expect.Add(new Expect(name + (list ? "[]" : "[d][0][e][]"), list ? "b c" : "f"));
+            }
             else if (field.GetValueOrDefault("list") is true)
             {
                 data[name] = new List<object?> { "a", "b c" };
@@ -499,7 +508,7 @@ public class CodecTest
             var session = accessor.Invoke(probe, new object?[] { null }) is IBinarySession;
             var ops = (entities[ename] as Dictionary<string, object?>)?.GetValueOrDefault("op")
                 as Dictionary<string, object?> ?? new Dictionary<string, object?>();
-            var written = EntitySlots(ops).Where(s => s.Write != null).Select(s => s.Name).ToHashSet();
+            var writers = EntitySlots(ops).Where(s => s.Write != null).ToDictionary(s => s.Name, s => s.WriteOp);
 
             foreach (var opname in ops.Keys.OrderBy(k => k, StringComparer.Ordinal))
             {
@@ -544,7 +553,7 @@ public class CodecTest
                     }
 
                     var rawBinary = "raw" == rbkind && rb!.GetValueOrDefault("binary") is true;
-                    var slotted = rawBinary && written.Contains(action ?? "");
+                    var slotted = rawBinary && writers.GetValueOrDefault(action ?? "") == opname;
 
                     // An upload session's append is its driver's, not a slot.
                     if ("raw" == rbkind && writes && !(session && rawBinary && !slotted))
@@ -744,7 +753,8 @@ public class CodecTest
             foreach (var opname in new[] { "create", "update", "patch" })
             {
                 foreach (var point in PointsOf(ops, opname).Where(p => RawBinary(p, "body") &&
-                    !slots.Any(s => s.Write == p) && !plainSession && TransferHeader(ops, opname, p) == null))
+                    !slots.Any(s => s.Name == (ActionOf(p) ?? "")) && !plainSession &&
+                    TransferHeader(ops, opname, p) == null))
                 {
                     cases.Add(new CodecCase(ename + "." + opname + ": a plain raw binary body is answered as the " +
                         "operation offline", net =>

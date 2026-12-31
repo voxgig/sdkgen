@@ -577,23 +577,21 @@ ${writes ? `    if _live and os.getenv(${lit(LIVE_GETONLY_ENV)}) == "TRUE" then
       return (sha.sha256(data):gsub(".", function(c) return string.format("%02x", c:byte()) end))
     end
 
-    -- Offline, a read of content the flow did not write reads what the mock is seeded
-    -- with: under the record it names, or the first by key, and under each the flow made.
+    -- Offline, a read of content the flow did not write reads what the mock is
+    -- seeded with, under the record it names, or with no id under each there is.
     local function seed(match, slot)
-      local first = match.id
-      if first == nil then
-        first = vs.keysof(vs.getpath(setup.data, "existing.${entity.name}"))[1]
+      local ids = { match.id }
+      if match.id == nil then
+        ids = vs.keysof(vs.getpath(setup.data, "existing.${entity.name}"))
+        for _, id in ipairs(own) do ids[#ids + 1] = id end
       end
-      local held = {}
-      local function hold(id)
-        held[tostring(id)] = {
-          [slot == "" and "$body" or slot] = runner.file_content("bytes", 64, 0) }
+      local seeds = {}
+      for _, id in ipairs(ids) do
+        seeds[tostring(id)] = { [slot == "" and "$body" or slot] = runner.file_content("bytes", 64, 0) }
       end
-      if first ~= nil then hold(first) end
-      for _, id in ipairs(own) do hold(id) end
       for _, f in ipairs(client.features or {}) do
         if f.name == "test" then
-          f:_seed_slots({ [${lit(entity.name)}] = held })
+          f:_seed_slots({ [${lit(entity.name)}] = seeds })
         end
       end
     end

@@ -582,6 +582,28 @@ internal class BinarySessionCases(private val t: BinaryTest, private val arguer:
       assertArrayEquals(sessionContent(6), synchronized(plan) { plan.kept[id]!!.bytes.toByteArray() })
     }
 
+    add("a token on the server its operations declare resumes there") {
+      val ops = t.sub((t.config()["entity"] as Map<String, Any?>)[ref.entity], "op").values
+      val points = ops.flatMap { (it as Map<String, Any?>)["points"] as List<MutableMap<String, Any?>> }
+      val held = points.map { it.put("servers", listOf(mapOf("url" to base))) }
+      try {
+        val own = { at("", chunk(2000, 1)) }
+        val ent = opened(own(), ref)
+        planned { fault = "drop" }
+        assertNotNull(refused { ent.send(sessionContent(10)) })
+        val token = KOTLINPACKAGE.utility.Json.parse(Struct.jsonify(ent.token())) as Map<String, Any?>
+        assertTrue(token["url"].toString().startsWith(base), token.toString())
+        val again = entity(own(), ref).resume(token) as BinaryDelegate.SessionEntity
+        again.send(sessionContent(10))
+        val id = (token["match"] as Map<String, Any?>)["id"]
+        assertArrayEquals(sessionContent(10), synchronized(plan) { plan.kept[id]!!.bytes.toByteArray() })
+        assertEquals("binary_resume_invalid",
+          refused { entity(own(), ref).resume(token + ("url" to other + "/x")) }.code)
+      } finally {
+        points.forEachIndexed { i, point -> held[i]?.let { point["servers"] = it } ?: point.remove("servers") }
+      }
+    }
+
     add("a token for another entity, or none, is refused") {
       val ent = entity(at(base), ref)
       for (token in listOf(null,

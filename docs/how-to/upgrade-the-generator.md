@@ -6737,7 +6737,7 @@ used to end with the link recorded as `foreign`. A model that an apidef older
 than 11.0.0 built declares no such servers, and the client generated from it
 behaves as before. The other targets still send every operation to the
 client's base; the clients of six of them go to the declared server from
-[5.12.0](#upgrade-to-5120).
+[5.12.0](#upgrade-to-5120), and of six more from [5.13.0](#upgrade-to-5130).
 
 ### Expect a `ts` or `js` client to keep its credential on a redirect to an operation's server
 
@@ -8102,6 +8102,75 @@ The private names in the code changed with it, such as `_refreshnow` in
 TypeScript. An SDK that keeps an edited copy of the feature takes them in the
 merge that `package update` makes.
 
+### Expect a new refresh token to take the old one's place
+
+With `exchange.active` and the default grant, the `secrets` feature sends a
+refresh token to a token endpoint. Some endpoints answer with a new refresh token
+beside the access token. The SDK dropped the new one and sent the first one
+again, so an endpoint that takes each refresh token once refused the second
+refresh. The SDK now sends the new one at its next refresh.
+
+The SDK holds the new token in memory, and writes it to no store. If your
+endpoint refuses a refresh token once its successor has been used, look at two
+cases:
+
+- **Several processes start from one stored refresh token.** The first of them to
+  use a new token ends the stored one for the others. Give each process a refresh
+  token of its own.
+- **A program restarts.** Its store still holds the first token. Store each new
+  one as the endpoint returns it: every answer of the endpoint passes through a
+  `system.fetch` of your own.
+
+In Clojure, Elixir, Perl and Ruby, the `timeout` feature also stopped a refresh
+with the call that was making it, so the new refresh token was lost and every
+later call failed. The refresh now goes on, as in the other languages, and the
+calls after it use what it brings. It ends after 30 seconds at the latest, or
+after the limit you set where that is longer. Two things follow:
+
+- **Ruby:** with `timeout` active, a refresh runs on a thread of its own. A
+  `system.fetch` that reads a value local to the calling thread does not find it
+  there.
+- **Perl:** the call fails once the refresh has ended, so it can last longer than
+  the limit you set.
+
+An exchange that sends another kind of credential, such as an API key in the
+field `api_key`, sends the same value each time, as before. The
+[features reference](../reference/features.md#secrets) says which field of the
+answer the SDK reads.
+
+### Expect calls at once to share one refresh
+
+Calls that run at once on one client, and that need a new access token, now share
+one refresh: its token where it succeeds, and its error where it fails. What
+differed before depended on the language:
+
+| Target | Before |
+| --- | --- |
+| `py` | Each call refreshed a token of its own. |
+| `clojure` | The calls waited for one another, and each then refreshed a token of its own. For a client's first token, each did so only where the refresh before it had failed. |
+| `cpp`, `rb`, `scala` | The calls waited for one another. Where the refresh failed, each of them tried again. |
+| `cpp`, `scala` | A call that needed no new token waited as well. |
+| `csharp`, `elixir`, `go`, `java`, `js`, `kotlin`, `ocaml`, `swift`, `ts` | A call could refresh again right after another call had. |
+
+If a test of yours counts the requests to the token endpoint while calls run at
+once, expect fewer.
+
+### Find the limit of a refresh in the fetch definition
+
+The feature gives a refresh 30 seconds. In `c`, `cpp`, `ocaml`, and `zig`, it did
+not tell a `system.fetch` of yours. The fetch definition of a refresh now holds
+`timeout` there too, in milliseconds, and in OCaml in seconds. A `system.fetch`
+that does not read it works as before.
+
+### Expect your own alarm to ring during a Perl call
+
+A Perl process has one alarm. A call with the `timeout` feature active, and any
+file transfer, used to cancel the alarm that your program had set, so it never
+rang. It now rings at its time, during the call or after it, and the call keeps
+its own limit. If your program guards a call with `alarm`, it now gets the stop
+it asked for. An alarm that has no handler ends the program, as it does anywhere
+else in Perl.
+
 ### Expect a number or a boolean to go out as its text
 
 A body can be a number or a boolean where its endpoint declares a type other than
@@ -8162,6 +8231,42 @@ an entry for the API's host in the machine's `netrc` file used to replace the
 `Authorization` the SDK sends, so the API received the file's credential. The
 SDK's own now goes out. The entry still supplies one to a request that has
 none.
+
+### Expect a `ts` or `js` client to mask a signed link for its own call alone
+
+A redirect of a file transfer can name a signed link on another origin. The
+call that met the link masks it in its errors, explain records, and logs, as
+before. The client no longer keeps it afterwards. It used to hold about 14
+strings for each such link and to search for all of them whenever it cleaned
+anything, so a client that moved many files grew and slowed.
+
+A plain word in the link's query, such as `host` or `3600`, is no longer masked
+wherever it occurs. [Secret redaction](../explanation/secret-redaction.md#two-layers)
+says which values of the query are. If a hook of yours keeps such a link and
+writes it to a log in a later call, mask it there.
+
+### Expect a `ts` or `js` client to mask the fields of an answer in its text
+
+A result keeps the answer of the server twice: parsed, as `body`, and as the
+`text` it came in. A field whose name `clean.keys` covers, such as
+`access_token`, was masked in `body` and shown in `text`, in each of these:
+
+- `explain.result.text`
+- `err.result.text`
+- the lines that the `log` feature writes
+
+These clients now mask the field in the text as well. The name decides, as it
+does in `body`: `nextPageToken` and `total_tokens` hold `token`, so their values
+are masked too. The data of an entity, `result.text` as a hook reads it inside
+the pipeline, and what `direct()` returns are not masked. If a program of yours
+reads such a field out of `err.result.text` or `explain.result.text`, read it
+from one of those instead.
+
+## Upgrade to 5.13.0
+
+Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
+part that names your project:
+
 ### Expect a list or a map inside another as its JSON text
 
 An argument can be a list or a map that holds another one, such as
@@ -8296,6 +8401,15 @@ three of them. To see whether yours does, search the SDK's generated configurati
 such as `src/Config.js`, for `unless`. If a program of yours calls such an operation
 with the further argument and means the other endpoint, leave that argument out.
 
+The rule also covers a record's identity. A call can name a record by `id` or by the
+field that holds its identity. An inventory API, for example, reads the stock of an
+item with `GET /inventories/{sku}` and with `GET /inventory`, which requires a `sku`
+in its query. The call `client.Inventory().load({ sku: 'A1' })` went to the first, and
+no call reached the second. It now goes to the second, and `load({ id: 'A1' })` goes
+to the first. The `update` of that API has the same two endpoints and follows the same
+rule. One of the 2,636 definitions has such a pair. If a program of yours names such a
+record by its field and means the endpoint that holds it in its path, use `id`.
+
 ### Read a null as `nil` in the test mode of a Lua SDK
 
 In test mode, a null that a seed or a call holds read back as a table. It now reads
@@ -8336,18 +8450,142 @@ Where the API has custom actions alone, it says so and names one. If your projec
 package holds a `ReadmeQuick` component of its own, let it read the entity from the
 fact `main.kit.fact.quick.readme.entity` in place of the first active one.
 
-### Expect a `ts` or `js` client to mask a signed link for its own call alone
+### Expect a `java`, `kotlin`, `scala`, `csharp`, `swift`, or `clojure` operation to go to the server it declares
 
-A redirect of a file transfer can name a signed link on another origin. The
-call that met the link masks it in its errors, explain records, and logs, as
-before. The client no longer keeps it afterwards. It used to hold about 14
-strings for each such link and to search for all of them whenever it cleaned
-anything, so a client that moved many files grew and slowed.
+These clients now follow the rule that `ts` and `js` have followed since
+[5.7.0](#expect-a-ts-or-js-operation-to-go-to-the-server-it-declares), and
+`go`, `py`, `php`, `rb`, `lua`, and `perl` since [5.12.0](#upgrade-to-5120).
+An operation whose definition declares servers of its own goes to the first of
+them, where it used to go to the client's base. A client that sets `base`
+still sends every operation there, and a model that an apidef older than
+11.0.0 built declares no such servers.
 
-A plain word in the link's query, such as `host` or `3600`, is no longer masked
-wherever it occurs. [Secret redaction](../explanation/secret-redaction.md#two-layers)
-says which values of the query are. If a hook of yours keeps such a link and
-writes it to a log in a later call, mask it there.
+The `server.variable` option fills the variables of that server's URL by name,
+as it fills those of the base URL. A call that leaves one without a value
+fails with `server_var_required`, naming the variable, and a client in test
+mode puts `test-` and the variable's name in its place.
+
+The `paging` feature follows a link to one of those servers, where the walk
+used to end with the link recorded as `foreign`. An upload session that was
+opened on one of them resumes there from its token.
+
+### Expect a `java`, `kotlin`, `scala`, `csharp`, `swift`, or `clojure` client to keep its credential on a redirect to an operation's server
+
+The servers an operation declares are now origins of the API for its requests
+in these clients too, as in `ts` and `js` since
+[5.7.0](#expect-a-ts-or-js-client-to-keep-its-credential-on-a-redirect-to-an-operations-server).
+A hop from the client's base to one of them, from one of them to the base, or
+between two of them keeps the credential, and the `hmac` feature signs it
+again. A hop to any other origin goes without the credential as before. A
+`direct()` call counts the client's base, or, on a client without one, the
+origin of the URL it was given.
+
+### Expect `cost` to read a price only from the API's answer in a `java`, `kotlin`, `scala`, `csharp`, `swift`, or `clojure` SDK
+
+The `cost` feature no longer reads the response header that `header` names
+from an answer on another origin than the API's. An attempt that a redirect
+took to another origin is priced by the rate table, else by `unit`, as `ts`
+and `js` have priced it since 5.7.0.
+
+### Expect a `ts` or `js` client to mask the links to a file that an answer hands out
+
+An API can answer with a signed link: the URL to send a file to, or to read one
+from. apidef records where such a link stands, as `bn.link`, from 11.9.0. Once a
+project builds its model with it, these clients mask the links in their errors,
+explain records, and logs. The data of the entity holds them as before, so read
+them there.
+
+The [`cache` feature](../reference/features.md#cache) no longer stores such an
+answer: the client asks the API each time, and counts a `bypass`. A stored link
+may have run out by the time it is used.
+
+## Upgrade to 5.14.0
+
+Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
+part that names your project:
+
+### Expect `paging` to ask under the names an endpoint declares
+
+This part is for a project that uses the `paging` feature.
+
+The first request of a list now carries a page number only where the query or the
+body of its endpoint declares one. Before, every list that takes no cursor was sent
+`page=1`, and a server that checks its parameters refused the call. This holds for a
+model from any apidef.
+
+From 11.10.0 on, apidef records in the model what an endpoint calls its cursor, its
+page number, and its page size, and whether it counts its pages from zero. With such
+a model, the feature asks that way:
+
+| The endpoint declares | Asked before | Asked now |
+| --- | --- | --- |
+| A cursor named `pageToken` | `?cursor=t1` | `?pageToken=t1` |
+| A page number named `pageNumber`, from zero | `?page=1` | `?pageNumber=0` |
+| A page size named `pageSize`, where you set `limit: 50` | `?limit=50` | `?pageSize=50` |
+
+A server that ignored those names sent its first page again, so a walk ended after a
+page or two. It now goes on to the last page, so a program that walks such a list can
+send more requests and read more records than before. The same holds for a list whose
+answer gives the next link under a name with a dot, such as `@odata.nextLink`.
+
+The options `param.cursor`, `param.page`, `param.limit`, and `start` have no default
+any more. One that your project or your program sets still wins over the model, for
+every endpoint. If you set one only because your API uses another name, you can leave
+it out once apidef 11.10.0 has written your model.
+
+Look for these in your project:
+
+- A server that needs a page number which its definition leaves out. Set `start: 1`,
+  and the first request of every list that takes no cursor carries `page=1` again.
+- A program, a hook, or a feature of your own that reads one of the four options from
+  `client.options()`. It finds a value there only where one is set.
+- A test that expects `page=1` on the first request of a list that declares no page
+  number. Remove that expectation.
+
+[The `paging` reference](../reference/features.md#paging) says which names and which
+first page a request takes.
+
+### Expect a form field and a query list in brackets
+
+Some APIs, such as Stripe's, read nested values in brackets: `metadata[plan]=gold`,
+`expand[]=customer`. Their definitions declare the style `deepObject` for this, on a
+query parameter or in the `encoding` of a form. An SDK followed that style only for a
+map of plain values in a query. Everything else went out in a way that such a server
+can't read. In every bundled target it now goes out in brackets, shown here for a value
+of `q` and without the percent-encoding:
+
+| Value | Where | Before | Now |
+| --- | --- | --- | --- |
+| `['x', 'y']` | query and body | `q=x&q=y` | `q[]=x&q[]=y` |
+| `[{ a: 1 }, { a: 2 }]` | query and body | `q={"a":1}&q={"a":2}` | `q[0][a]=1&q[1][a]=2` |
+| `{ a: 1 }` | body | `q={"a":1}` | `q[a]=1` |
+| `{ a: { b: 1 } }` | body | `q={"a":{"b":1}}` | `q[a][b]=1` |
+| `{ a: { b: 1 } }` | query | `q[a]={"b":1}` | `q[a][b]=1` |
+
+A body here is a form or a multipart body, which holds each pair as a part of its own.
+A query list that declares `explode: false` went out as `q=x,y` before. One list stays
+as it was: a list of plain values under a name of a query parameter's map goes out with
+commas, as in `range[hp]=500,1000`. [Values in
+brackets](../reference/model.md#values-in-brackets) gives the whole rule.
+
+A null or an empty map inside such a value sends nothing now. The JSON text held both
+before, and a query list sent `q=` for a null. An empty text goes out: `{ plan: '' }`
+for `metadata` is `metadata[plan]=`, which is how a call to Stripe clears a value.
+
+To see whether your API declares the style, search `.sdk/model/entity` for
+`deepObject`. A model that an apidef before 11.8.0 wrote has it for query parameters
+alone. Move to 11.8.0 or later and regenerate the project to have it for the fields of
+a body.
+
+Look for these in your project:
+
+- A test, a mock, or a recorded request that holds the old text of such a value. Give
+  it the new text.
+- A program that worked around the old text, with a name such as
+  `{ 'metadata[plan]': 'gold' }`, or with JSON text that it wrote itself. Both go out
+  as before, so the program works on. It can now pass the map or the list.
+- A server of your own that reads the JSON text of such a field, or such a list under
+  its bare name. Let it read the brackets, or take the style out of its definition.
 
 ## The Python SDK sends with the standard library
 

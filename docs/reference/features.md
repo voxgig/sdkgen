@@ -384,15 +384,15 @@ A credential stays on the API's origins. A hop that changes origin goes
 without the `authorization`, `cookie` and `proxy-authorization` headers, and
 without any header the SDK holds as a secret: one whose name `clean.keys`
 covers, such as `x-api-key`, or one whose value holds a registered secret.
-This does not depend on `clean.active`. In `ts`, `js`, `go`, `py`, `php`,
-`rb`, `lua`, and `perl` a hop between two of the API's origins keeps those
-headers. They are the client's base and the servers the operation declares for
-itself; a `direct()` call counts the client's base, or, on a client without
-one, the origin of the URL it was given. A request body is not sent on to
-another origin either: a `307` or `308` that points a `PUT` elsewhere is the
-answer, and the body goes nowhere. A hop on the same origin keeps every
-header. In `go` the `Referer` header its client adds, which names the URL the
-request came from, is dropped on a hop to another origin too.
+This does not depend on `clean.active`. In every bundled target but `c`,
+`cpp`, `zig`, `ocaml`, `elixir`, and `rust` a hop between two of the API's
+origins keeps those headers. They are the client's base and the servers the
+operation declares for itself; a `direct()` call counts the client's base, or,
+on a client without one, the origin of the URL it was given. A request body is
+not sent on to another origin either: a `307` or `308` that points a `PUT`
+elsewhere is the answer, and the body goes nowhere. A hop on the same origin
+keeps every header. In `go` the `Referer` header its client adds, which names
+the URL the request came from, is dropped on a hop to another origin too.
 
 In `ts` and `js` this holds outside a browser, where the SDK follows a
 redirect itself. A browser does not show a script where a redirect points,
@@ -744,6 +744,16 @@ each attempt runs on a thread of its own, it works on a copy of the call: what
 it writes there, such as the `netsim` entry of `explain`, reaches the call only
 where its answer arrived in time.
 
+The deadline does not stop a refresh of the [`secrets`](#secrets) feature. A
+call whose deadline passes during one fails with the same `timeout` error, and
+the refresh goes on: its endpoint may have taken the refresh token already, and
+gives the next one only in its answer. The calls after it use what the refresh
+brings. In `c`, `lua`, `ocaml`, `perl`, `php`, `py`, `rust` and `zig`, where the
+refresh runs on the thread of the call, the call fails once the refresh has
+ended, and in the other targets at the deadline. In `ts`, `js` and `py`, the
+deadline starts once the feature has its token, so it covers the refresh that
+follows a refusal, and not the first one or a renewal: the call waits for those.
+
 **Seam:** transport wrapper. No pipeline hooks.
 
 | Option | Default | Meaning |
@@ -778,6 +788,11 @@ In `perl` an alarm ends the request. Windows has none, so there the fetch
 definition carries `timeout`, the milliseconds the whole request has, and
 `deadline`, the reading of `Time::HiRes::time()` at which they end. The SDK's
 own transport holds every wait to it but the lookup of the host name.
+
+A Perl process has one alarm, and the feature leaves an application its own. An
+alarm that the application has set rings at its time, during a call or after it,
+and what its handler throws ends the request as it would without the feature. A
+file transfer, which has the limits below, leaves it alone in the same way.
 
 **A file transfer has no deadline.** In `ts` and `js` a request that moves
 a binary slot's bytes is bounded instead by two limits, whether `timeout`
@@ -842,6 +857,12 @@ responses to cacheable methods are stored. A body that is not JSON is never
 stored: it passes through, so the operation raises the same
 `response_content_type` or `response_json_invalid` error it raises without
 the cache, or gives the text of an event stream.
+
+In `ts` and `js`, an operation whose answer hands out a link to a file, as
+[`bn.link`](./model.md#files-what-a-project-declares-and-reads) in the model
+says, goes to the API each time and counts as a `bypass`. Such a link is good
+for a while, and perhaps for one use, so a stored one would answer the call that
+asks for a new one.
 
 The store is bounded twice, by its number of entries (`max`) and by the
 text of the bodies it holds (`size.max`). An answer that would pass either
@@ -1222,10 +1243,10 @@ attributes the running total to the operation's
 The price of an attempt comes from the first source that answers:
 
 1. **A response header** — `header` names it, `price` converts the reported
-   figure to money. Read per attempt, and in `ts`, `js`, `go`, `py`, `php`,
-   `rb`, `lua`, and `perl` never from an answer on another origin than the
-   [API's](#redirects-are-followed), so a redirect elsewhere cannot set the
-   price.
+   figure to money. Read per attempt, and in every bundled target but `c`,
+   `cpp`, `zig`, `ocaml`, `elixir`, and `rust` never from an answer on another
+   origin than the [API's](#redirects-are-followed), so a redirect elsewhere
+   cannot set the price.
 2. **The rate table** — `rates`, looked up by the
    [operation keys](#operation-keys), most specific first, as
    [`rbac`](#rbac) looks up its rules.
@@ -1412,9 +1433,12 @@ the way back, reads whatever pagination signal the server actually sent
 and normalises it onto `result.paging`, so calling code does not have to
 know which convention this API picked.
 
-Each name goes into the request body where the operation's endpoint declares
-a body field of that name, as a search sent as a `POST` can, and into the
-query otherwise.
+The cursor, the page number, and the page size go out under the names that the
+model records for the endpoint, and as `cursor`, `page`, and `limit` where it
+records none. The options `param.cursor`, `param.page`, and `param.limit` each
+set a name in place of the model's. A name goes into the request body where the
+operation's endpoint declares a body field of that name, as a search sent as a
+`POST` can, and into the query otherwise.
 
 Signals understood:
 
@@ -1463,6 +1487,27 @@ body. Each other part is read under the usual names. So where `cursor` is that
 of the page at hand, and the last answer leaves `next_cursor` out, the guide
 names the place of the next one, as ``cursor: "`body.next_cursor`"``.
 
+A name in a place can hold dots, as in ``next: "`body.@odata.nextLink`"``. The
+feature reads the whole rest of a place as one name first. Where the answer holds
+nothing under it, the name ends at the first dot, and the rest is read beneath it.
+
+The same `page` record says how the endpoint is asked for a page. apidef writes
+that from 11.10.0 on, where the definition gives a parameter another name than
+`cursor`, `page`, or `limit`, or counts its pages from zero:
+
+| Key | Holds |
+| --- | --- |
+| `param.cursor` | The name of the parameter that takes the cursor. |
+| `param.page` | The name of the parameter that takes the page number. |
+| `param.limit` | The name of the parameter that takes the page size. |
+| `start` | The number of the first page, where it is not 1. |
+
+The project's guide sets each of these as well:
+
+```
+guide: entity: file: path: "/files": op: list: transform: page: param: cursor: 'pageToken'
+```
+
 Normalised result:
 `{ page, totalCount, nextPage, next, cursor, foreign, hasMore, unreachable }`.
 
@@ -1485,17 +1530,17 @@ value of the option.
 A relative link is resolved against the URL of the request that returned it,
 by the rules of RFC 3986: `?page=2` keeps that request's path, `items?page=2`
 replaces its last segment, and the record holds the result as a path and
-query. In `ts`, `js`, `go`, `py`, `php`, `rb`, `lua`, and `perl`, where that
-request had followed a link to another of the API's servers than the one the
-operation is sent to, the record holds the whole URL, so the next page is
-asked of the same server.
+query. In every bundled target but `c`, `cpp`, `zig`, `ocaml`, `elixir`, and
+`rust`, where that request had followed a link to another of the API's servers
+than the one the operation is sent to, the record holds the whole URL, so the
+next page is asked of the same server.
 
 A link to another origin than the SDK's `base` is never followed: the record
 holds it as `foreign`. Where the answer gives nothing else to ask with,
 `hasMore` is false, so the walk ends there and the caller can see where the
-server pointed. In `ts`, `js`, `go`, `py`, `php`, `rb`, `lua`, and `perl` a
-link to one of the servers the operation declares for itself is followed as
-well, on that server.
+server pointed. In every bundled target but `c`, `cpp`, `zig`, `ocaml`,
+`elixir`, and `rust` a link to one of the servers the operation declares for
+itself is followed as well, on that server.
 
 The request keeps the link's path as the server wrote it, with any double
 slash in it. Where `base` names no host, as `/api` does in a web page, the URL
@@ -1530,9 +1575,9 @@ one asked for, if the endpoint declares a page number.
 Some answers state how many pages or records there are and name no next page.
 Where the endpoint declares a page number and the request asked with one, the
 feature counts. `nextPage` is then the page after the one asked for, as long as
-the pages asked for so far, from `start` on, are fewer than the page count. In an
-answer without a page count, they must hold fewer records than the total, at the
-page size that the answer states. The page size that the request asked for is
+the pages asked for so far, from the first one on, are fewer than the page count.
+In an answer without a page count, they must hold fewer records than the total, at
+the page size that the answer states. The page size that the request asked for is
 not used, because a server can send fewer records than that. A page without
 records ends the walk, whatever the count says.
 
@@ -1549,20 +1594,26 @@ Where the answer says that another page exists and nothing new can ask for it,
 the caller can tell that the server holds more. A walk that ends at a `foreign`
 link sets it as well. No other record holds the key.
 
-A call with no such record asks for the `start` page, unless its endpoint
-pages by a cursor. That is an endpoint that declares no page number, and
-either declares the cursor's name in its query or its body, or has its cursor
-recorded by the model. Such a call sends no page number.
+A call with no such record asks for the first page. It sends that page's number
+where the endpoint declares a page number, in its query or its body: the `start`
+option, else the `start` that the model records, else 1. Where the endpoint
+declares none, the call sends none, because a server can refuse a parameter that
+its API does not declare.
+
+A definition can leave out a page number that its server needs. Set `start` or
+`param.page`, and the first call sends the number there too, unless the endpoint
+takes a cursor: it declares the cursor's name, or the model records the place of
+its cursor.
 
 **Seam:** `PreRequest`, `PreResult`, `PreDone`.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
-| `param.page` | `'page'` | Query parameter or body field for the page number. |
-| `param.limit` | `'limit'` | Query parameter or body field for the page size. |
-| `param.cursor` | `'cursor'` | Query parameter or body field for a cursor. |
-| `start` | `1` | First page number. Set `0` where the API counts its pages from zero. |
+| `param.page` | unset | Query parameter or body field for the page number. Unset, the name that the model records, else `page`. |
+| `param.limit` | unset | Query parameter or body field for the page size. Unset, the name that the model records, else `limit`. |
+| `param.cursor` | unset | Query parameter or body field for a cursor. Unset, the name that the model records, else `cursor`. |
+| `start` | unset | First page number. Unset, the one that the model records, else `1`. |
 | `next` | `'auto'` | How a body `next` is read: `'auto'`, `'cursor'` or `'url'`. |
 | `limit` | unset | Page size to send. Omitted entirely when unset. |
 | `ops` | `['list']` | Operation names treated as list operations. An empty list names none, so nothing is paged. |
@@ -2040,6 +2091,26 @@ sent, so the API is not asked to refuse one first. A response in
 token in place for the API to judge. Without `expires_in` a token is
 replaced only on a refusal. Both grants renew this way.
 
+An endpoint can answer a refresh with a new refresh token, and refuse the old
+one from then on. The feature sends the new one at its next refresh. It reads
+the field of the answer that `exchange.request` names, else `refresh_token`,
+and only where the name in `exchange.request` holds `refresh`: an exchange
+that sends an API key or a password under a name of its own sends the same
+value each time. The feature holds the new refresh token in memory alone,
+masked like every other secret, and writes it to no store. So a client that is
+made later starts from the token its chain resolves, and an application that
+has to keep the new one across a restart reads it from the endpoint's answer in
+a `system.fetch` of its own. A store whose value changes wins: with `cache` off
+the chain is asked on every call, and a token other than the one it gave last
+takes the place of the one held.
+
+An application that ends a call itself, for example with `Timeout.timeout` in
+Ruby or with `alarm` in Perl, can end the refresh that the call is making, and
+the new refresh token is then lost. Set the limit with the [`timeout`](#timeout)
+feature instead, which lets a refresh finish. In Ruby, the refresh then runs on a
+thread of its own, so a `system.fetch` that carries it finds none of the calling
+thread's local values.
+
 By default the exchange follows no redirect. A `3xx` from the token
 endpoint is a failed exchange, reported as `secrets: token exchange failed:
 307 from <url>`, and nothing is sent to its `Location`, whichever origin
@@ -2071,8 +2142,13 @@ supply carries the refresh unguarded, as it carries every other request. `cpp`,
 `zig` and `ocaml` are the deliberate exception: their core ships no HTTP
 client, so the refresh goes out through the vendored sekreto client, which only
 the GET-only guard is applied before. The refresh has its own 30-second limit;
-the timeout feature's wrappers do not see it. In `cpp`, `zig` and `ocaml` the
-vendored client's own 10-second limit applies instead. A vault provider's own
+the timeout feature's wrappers do not see it. A `system.fetch` you supply finds
+that limit in the fetch definition. With `timeout` active, `clojure`, `elixir`,
+`perl` and `rb` hold a `system.fetch` that does not read it to the same 30
+seconds, or to the `ms` of `timeout` where that is longer. Elsewhere a refresh
+lasts as long as the `system.fetch` that carries it, and the calls that need its
+token wait for it. In `cpp`, `zig` and `ocaml` the vendored client's own
+10-second limit applies instead. A vault provider's own
 requests meet the same guard: the feature hands it to sekreto, which asks it
 before each request a provider sends, so a GET-only run refuses a provider's
 login or other POST with `fetch_getonly_block` before anything is sent, and
@@ -2273,7 +2349,7 @@ rather than hidden.
 | `exchange.path` | `'auth/token'` | Token endpoint, RELATIVE to `base`. Not read when `exchange.url` is set. |
 | `exchange.url` | `''` | Token endpoint on another host, an absolute `http` or `https` URL, used in place of `exchange.path`. Construction refuses any other value. |
 | `exchange.method` | `'POST'` | |
-| `exchange.request` | `'refresh_token'` | JSON field the refresh credential is sent in, under the refresh grant. |
+| `exchange.request` | `'refresh_token'` | JSON field the refresh credential is sent in, under the refresh grant. Where its name holds `refresh`, a new refresh token is read from the same field of the answer, else from `refresh_token`. |
 | `exchange.response` | `'access_token'` | JSON field the access token comes back in. |
 | `exchange.statuses` | `[401]` | Statuses meaning "your access token is spent". |
 | `exchange.retries` | `1` | Refreshes and retries per request. One: a second refusal on a token refreshed moments ago is a real failure. |
@@ -2284,7 +2360,7 @@ of the options, beside the credential, and not under `feature.secrets`:
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `refresh` | `''` | An explicit refresh token, given in code. First in the chain, so it wins. The credential option cannot serve here: with an exchange configured it means "an access token already held". |
+| `refresh` | `''` | An explicit refresh token, given in code. First in the chain, so it wins, until the endpoint answers with a new one. The credential option cannot serve here: with an exchange configured it means "an access token already held". |
 | `client.id` | `''` | The client id of the client-credentials grant, given in code. First in the chain, so it wins over a `client.id` a provider holds. |
 | `client.secret` | `''` | The client secret of the client-credentials grant, given in code. First in the chain, so it wins over a `client.secret` a provider holds. |
 | `client.scope` | `''` | The `scope` the client-credentials grant asks for, sent only when set. |
@@ -2318,13 +2394,17 @@ const client = new MyapiSDK({
 
 **Notes.** A provider ERROR (an unreachable vault, bad credentials) fails the
 operation rather than falling through to an unauthenticated request —
-sekreto's miss-vs-error rule. Concurrent operations share the single
-in-flight lookup and the single in-flight token refresh, so four calls at
-once do not open four token requests. In TEST MODE nothing is refreshed: the
-credential becomes the deterministic `test-<response-field>`, the same answer
-`makeOptions` gives a required server variable, so offline suites need no
-token endpoint. `sdk.secrets()` returns the live `Sekreto` for arbitrary
-lookups and redaction.
+sekreto's miss-vs-error rule. Calls at once share one lookup and one token
+refresh, with its token or its error, so four of them do not open four token
+requests. A call that the API refuses for its token takes the one that another
+call's refresh has brought since, and refreshes only where there is none. A
+call that needs no refresh is not held up while one runs. Neither a provider
+nor a `system.fetch` that carries the refresh can make a request on the same
+client: that request would wait for the refresh, and the refresh for it. In
+TEST MODE nothing is refreshed: the credential becomes the deterministic
+`test-<response-field>`, the same answer `makeOptions` gives a required server
+variable, so offline suites need no token endpoint. `sdk.secrets()` returns the
+live `Sekreto` for arbitrary lookups and redaction.
 
 In `c`, sekreto frees what it looked up with the client, not with the call. With
 `cache` off, each call adds about 60 bytes to what the client holds. A client
@@ -2979,14 +3059,15 @@ meet, since they sign with SHA-256 alone.
 **Redirects.** Where the SDK follows a redirect itself, it signs each hop
 again, with a new nonce and timestamp, over the hop's own method, path, and
 body, but only while every request of the chain is on the first request's
-origin, or in `ts`, `js`, `go`, `py`, `php`, `rb`, `lua`, and `perl` on the
-[API's origins](#redirects-are-followed). A hop off them goes unsigned and
-without credentials, and so does every later hop, even one that comes back.
-Where the hop never reaches the SDK, nothing signs it again: it is sent with
-the signature of the request that drew it, and an API that verifies it refuses
-the hop. That is so in a browser, which follows a redirect without showing it
-to the SDK, and in `cpp`, `ocaml`, and `zig`, whose requests go through the
-fetch the client is given, which follows redirects on its own.
+origin, or in every bundled target but `c`, `cpp`, `zig`, `ocaml`, `elixir`,
+and `rust` on the [API's origins](#redirects-are-followed). A hop off them
+goes unsigned and without credentials, and so does every later hop, even one
+that comes back. Where the hop never reaches the SDK, nothing signs it again:
+it is sent with the signature of the request that drew it, and an API that
+verifies it refuses the hop. That is so in a browser, which follows a redirect
+without showing it to the SDK, and in `cpp`, `ocaml`, and `zig`, whose
+requests go through the fetch the client is given, which follows redirects on
+its own.
 
 **Applicability:** `needs: { sign: true }`. Every bundled target provides
 `sign`; the language pack's targets gain it when the pack is updated, and

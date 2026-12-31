@@ -450,12 +450,12 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
         lines.push(`  $at->(${match})->${handle(file)}->put(${source(file)});`)
       }
       else if ('put' === file.dir && 'text' === file.content) {
-        lines.push(`  $at->(${match})->${step.o}({ %{ ${match} },${select(file)} '$body' => ${source(file)} }, undef)
+        lines.push(`  $at->(${match})->${step.o}({ %{ +${match} },${select(file)} '$body' => ${source(file)} }, undef)
     if $setup->{live};`)
       }
       else if ('put' === file.dir) {
         const key = 'field' === file.via ? perlLit(file.field) : "'$body'"
-        lines.push(`  $at->(${match})->${step.o}({ %{ ${match} },${select(file)} ${key} => ${source(file)} }, undef);`)
+        lines.push(`  $at->(${match})->${step.o}({ %{ +${match} },${select(file)} ${key} => ${source(file)} }, undef);`)
       }
       else if ('slot' === file.via) {
         if (null == file.size) {
@@ -469,7 +469,7 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
       else {
         const got = '$got' + sfx
         lines.push(`  if ($setup->{live}) {
-    my ${got} = $at->(${match})->load({ %{ ${match} },${select(file)} }, undef)->data_get->{'$body'};
+    my ${got} = $at->(${match})->load({ %{ +${match} },${select(file)} }, undef)->data_get->{'$body'};
     ${null == file.size ? `ok(defined ${got} && !ref ${got} && 0 < length ${got}, '${label}: text arrives');` :
           `is(${got}, ${content(file)}, '${label}: the text read back');
     my $raw${sfx} = ${got};
@@ -518,16 +518,17 @@ ${writes ? `  if ($_live && ($ENV{${LIVE_GETONLY_ENV}} // '') eq 'TRUE') {
     return $ent;
   };
 
-  # Offline, a read of content the flow did not write reads what the mock is seeded
-  # with: under the record it names, or the first by key, and under each the flow made.
+  # Offline, a read of content the flow did not write reads what the mock is
+  # seeded with, under the record it names, or with no id under each there is.
   my $seed = sub {
     my ($match, $slot) = @_;
     my ($test) = grep { 'test' eq $_->get_name } @{ $client->{features} || [] };
     my $existing = ${N}Helpers::gpath($setup->{data}, 'existing.${entity.name}');
-    my ($first) = sort keys %{ ref $existing eq 'HASH' ? $existing : {} };
-    my %content = (('' eq $slot ? '$body' : $slot) => ${N}TestRunner::file_content('bytes', 64, 0));
-    my %held = map { ($_ => { %content }) } grep { defined } $match->{id} // $first, @own;
-    $test->_seed_slots({ ${perlLit(entity.name)} => \\%held }) if $test;
+    my @ids = defined $match->{id} ? ($match->{id}) :
+      (keys %{ ref $existing eq 'HASH' ? $existing : {} }, @own);
+    my %seeds = map { ($_ => {
+      ('' eq $slot ? '$body' : $slot) => ${N}TestRunner::file_content('bytes', 64, 0) }) } @ids;
+    $test->_seed_slots({ ${perlLit(entity.name)} => \\%seeds }) if $test;
   };
 ${lines.join('\n')}
 

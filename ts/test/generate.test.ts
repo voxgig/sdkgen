@@ -24,7 +24,7 @@ import {
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, REQUIRED_OPTIONS,
   offFeature, generateFiles, withoutGoColumns,
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
-  bundledLanguage, largeModel, wideModel, WIDE_WIDTHS, TS_CONFIG_LITERAL, AUTH_REQUIRED, featureOptionRows,
+  bundledLanguage, largeModel, wideModel, WIDE_WIDTHS, TS_CONFIG_LITERAL, AUTH_REQUIRED, featureOptionRows, apiSource,
 } from './generateharness'
 import { PAYCONEX_SECURITY } from './hmacvectors'
 import { supersededPaths } from '../dist/action/doctor.js'
@@ -2676,6 +2676,85 @@ main: kit: feature: station: {
       }
     }
     deepStrictEqual(gaps, [])
+  })
+
+
+  // Test mode takes a file only for a record that is there, so a smoke create
+  // that sends the entity's own file would end in a 404.
+  test('clojure, elixir: no smoke create for an entity whose create sends its own file', async () => {
+    const out = await generate(['clojure', 'elixir'], undefined, CODEC_MODEL + `
+main: kit: entity: artwork: op: create: {
+  name: "create"
+  points: [ {
+    g: {}, m: "POST", o: "/artwork", s: [{ lit: "artwork" }]
+    rb: { kind: "raw", media: "image/png", binary: true }
+    t: { req: "\`reqdata\`", res: "\`body\`" }
+  } ]
+}
+`)
+    const smoked: Record<string, (entity: string) => boolean> = {
+      clojure: (entity) => out['clojure/test/sdk/gentest.clj'].includes('"gen-smoke-' + entity + '"'),
+      elixir: (entity) => out['elixir/test/' + entity + '_entity_test.exs'].includes('create then read back'),
+    }
+    for (const [target, has] of Object.entries(smoked)) {
+      deepStrictEqual(['episode', 'artwork'].map(has), [true, false], target)
+    }
+  })
+
+
+  // Test mode keeps a file under a record that is there, found by its parents
+  // too. A create that sends a file makes none, and a read that names none
+  // answers from the first by key, which can be the one the flow has just made.
+  test('a file flow finds the records its files are kept under, in every target that writes one', async () => {
+    const targets = allTargets().filter((t) => !NON_SDK_TARGETS.includes(t))
+    const tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-fileflow-'))
+    let source = ''
+    try {
+      source = await apiSource(tmp, { dir: 'fileload', file: 'archive.json', slug: 'archive' })
+    }
+    finally {
+      Fs.rmSync(tmp, { recursive: true, force: true })
+    }
+    const out = await generateFiles(
+      makeModel(targets, undefined, undefined, undefined, undefined, source), makeRoot())
+    const written = (target: string, flow: string) => filesFor(out, target)
+      .map(([, text]) => text).filter((text) => text.includes(flow)).join('\n')
+
+    const held: [string, RegExp][] = [
+      ['FileReportFlow', /"entity".*"report01"/],
+      ['FilePaperFlow', /"entity".*"paper01".*"box01".*"room01"/],
+    ]
+    for (const target of ['c', 'cpp', 'ocaml']) {
+      for (const [flow, record] of held) {
+        ok(record.test(written(target, flow)), target + ': ' + flow + ' has no record to keep its file under')
+      }
+    }
+
+    // How each flow keeps the id of a record it made, and what a read without an id is given.
+    const seeded: Record<string, [string, string]> = {
+      ts: ['own.push(record.id)', 'existing.scroll ?? {}), ...own]'],
+      js: ['own.push(record.id)', 'existing.scroll ?? {}), ...own]'],
+      go: ['own = append(own, fmt.Sprint(record["id"]))', '"existing.scroll")), own...)'],
+      py: ['own.append(record.get("id"))', '"existing.scroll")), *own]'],
+      php: ['$own[] = $record["id"] ?? null;', '"existing.scroll")) ?? []), ...$own]'],
+      rb: ['own << record["id"]', '"existing.scroll")) + own'],
+      perl: ['push @own, $record->{id};', '$existing : {} }, @own);'],
+      lua: ['own[#own + 1] = record.id', 'for _, id in ipairs(own) do ids[#ids + 1] = id end'],
+      java: ['own.add(record.get("id"));', '"scroll", null, own, "export");'],
+      kotlin: ['own.add(record["id"])', '"scroll", null, own, "export")'],
+      scala: ['own = own :+ record.get("id")', '"existing.scroll")).toArray.toSeq ++ own'],
+      csharp: ['own.Add(StructUtils.GetProp(record, "id"));', '"existing.scroll")), .. own]'],
+      clojure: ['(swap! own conj (vs/getprop record "id"))', '"existing.scroll")) @own)'],
+      elixir: ['S.setprop(own, S.size(own), S.getprop(record, "id"))', 'S.keysof(existing) ++ H.elements(own)'],
+      rust: ['own.push(getp(&record, "id"));', 'held.extend(own.iter()'],
+      c: ['voxgig_list_push(voxgig_as_list(own), getp(record, "id"));', 'ff_seed("scroll", v_map(), own, "export")'],
+      cpp: ['own.as_list()->push_back(getp(record, "id"));', 'ff::seed("scroll", vmap(), own, "export")'],
+      ocaml: ['own := getp !record "id" :: !own;', '| None -> !own in'],
+    }
+    deepStrictEqual(targets.filter((t) => {
+      const flow = written(t, 'FileScrollFlow')
+      return !seeded[t]?.every((text) => flow.includes(text))
+    }).sort(), ['swift', 'zig'])
   })
 
 

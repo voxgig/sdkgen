@@ -79,6 +79,15 @@ takes the one that requires more, even where its path holds fewer parameters. So
 `remove({ id: 'p1', type: 'invoice' })` reaches `/reconcile?id=p1&type=invoice`,
 the only one of the two that takes a `type`.
 
+The same holds where the other endpoint asks for the record's identity under the
+name of its field. A record that keeps its identity in `sku` can be named by `id` or
+by `sku`, so either reaches `/inventories/{sku}`. If the operation also has an
+endpoint `/inventory` that requires a `sku` in its query, `load({ sku: 'A1' })`
+reaches `/inventory?sku=A1`, and `load({ id: 'A1' })` reaches `/inventories/A1`. A
+`create`, `update`, or `patch` follows this rule only where the model lists the
+fields of the endpoint's body and the argument is none of them, since its other
+arguments are the record's.
+
 A call without `$action` that satisfies no endpoint takes the entity's
 own endpoint among those it can fill; when none can be filled, it fails
 with `point_no_match`, naming the missing path parameters. A call that names
@@ -124,8 +133,11 @@ a `list` fails instead, since a stream is no list of records. A call reaches
 the result through its control's `explain` record (`explain.result`), and
 a failed call through the error's `result`. Both are cleaned copies:
 cleaning masks a credential in the text and describes a body of bytes
-rather than copying it. A transport that offers no text, such as the
-`test` feature's mock, leaves `text` unset in every target. A raw text
+rather than copying it. In `ts` and `js` it also masks the fields that a
+[sensitive name](./secret-redaction.md#two-layers) covers in the text, and the
+links to a file that the model says the answer hands out, as it does in `body`,
+and leaves the rest of the text verbatim. A transport that offers no text, such
+as the `test` feature's mock, leaves `text` unset in every target. A raw text
 endpoint is the one exception: its codec reads the body itself, so even
 in test mode its `text` is the text it keeps under `$body`.
 

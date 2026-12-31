@@ -1082,7 +1082,38 @@ describe('binary: store', { skip: SKIP || lacking('store', READ) }, () => {
         })()))
         deepStrictEqual(Buffer.from(await h.bytes()), content)
       })
+
+      add(slot, 'put() of a source that reads from the same client stores it whole', async () => {
+        const sdk = offline(read)
+        const h = stored(sdk)
+        const other = stored(sdk)
+        await h.put(sdk.binary.stream((async function* () {
+          yield await other.bytes()
+          yield content
+        })()))
+        deepStrictEqual(Buffer.from(await h.bytes()), Buffer.concat([seeded(read), content]))
+      })
     }
+  }
+
+  for (const slot of has('stream') ? found.multipart : []) {
+    const field = slot.point.body.fields.find((f) => true === f.binary)
+
+    add(slot, 'a file part whose source writes with the same client is stored whole', async () => {
+      const sdk = ProjectNameSDK.test({
+        entity: { [slot.entity]: { p1: needs(slot.point).match } },
+      }, atPath({ feature: { binary: { active: true } } }))
+      const write = (chunks) => sdk[slot.accessor]()[slot.op](
+        { ...needs(slot.point).data, [field.name]: sdk.binary.stream(chunks, { name: 'part.bin' }) })
+
+      const ent = await write((async function* () {
+        yield Buffer.from('whole ')
+        await write((async function* () { yield Buffer.from('other') })())
+        yield Buffer.from('part')
+      })())
+      const store = sdk._features.find((f) => 'test' === f.name).slots()
+      strictEqual(store[slot.entity][ent.data().id][field.name].size, 10)
+    })
   }
 
   after(() => {

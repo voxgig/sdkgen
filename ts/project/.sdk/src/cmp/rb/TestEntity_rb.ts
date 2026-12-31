@@ -547,14 +547,15 @@ ${writes ? `    if _live && ENV[${JSON.stringify(LIVE_GETONLY_ENV)}] == "TRUE"
     # The model's digest of what a read must return, independent of file_content.
     sha256 = ->(data) { Digest::SHA256.hexdigest(data) }
 
-    # Offline, a read of content the flow did not write reads what the mock is seeded
-    # with: under the record it names, or the first by key, and under each the flow made.
+    # Offline, a read of content the flow did not write reads what the mock is
+    # seeded with, under the record it names, or with no id under each there is.
     seed = lambda do |match, slot|
       mock = client.features.find { |f| f.get_name == "test" }
-      first = Vs.keysof(Vs.getpath(setup[:data], "existing.${entity.name}")).first
-      content = { (slot == "" ? "$body" : slot) => Runner.file_content("bytes", 64, 0) }
-      ids = [match["id"].nil? ? first : match["id"], *own].compact
-      mock.seed_slots({ ${JSON.stringify(entity.name)} => ids.to_h { |id| [id.to_s, content] } })
+      ids = [match["id"]]
+      ids = Vs.keysof(Vs.getpath(setup[:data], "existing.${entity.name}")) + own if match["id"].nil?
+      mock.seed_slots({ ${JSON.stringify(entity.name)} => ids.to_h { |id|
+        [id.to_s, { (slot == "" ? "$body" : slot) => Runner.file_content("bytes", 64, 0) }]
+      } })
     end
 ${lines.join('\n')}
 

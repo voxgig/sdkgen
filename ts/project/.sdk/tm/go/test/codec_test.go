@@ -346,6 +346,15 @@ func codecPlan(client *sdk.ProjectNameSDK, body map[string]any) (map[string]any,
 				expect = append(expect, codecPart{name: name, value: string(codecContent(name)),
 					file: true, filename: codecBase(name) + ".bin", mtype: mtype})
 			}
+		} else if "deepObject" == field["style"] {
+			if true == field["list"] {
+				data[name] = []any{"a", "b c"}
+				expect = append(expect, codecPart{name: name + "[]", value: "a"}, codecPart{name: name + "[]", value: "b c"})
+			} else {
+				data[name] = map[string]any{"a": "b c", "d": []any{map[string]any{"e": []any{"f"}}}}
+				expect = append(expect, codecPart{name: name + "[a]", value: "b c"},
+					codecPart{name: name + "[d][0][e][]", value: "f"})
+			}
 		} else if true == field["list"] {
 			data[name] = []any{"a", "b c"}
 			expect = append(expect, codecPart{name: name, value: "a"}, codecPart{name: name, value: "b c"})
@@ -927,9 +936,7 @@ func codecStoreCases(probe *sdk.ProjectNameSDK, acc map[string]string, entities 
 				}
 				// A raw binary body that is no slot is the operation's own: in test
 				// mode the operation answers its record, and no bytes are kept.
-				if codecRawBinary(rb) && !(nil != writes[slot] &&
-					reflect.ValueOf(writes[slot]).Pointer() == reflect.ValueOf(point).Pointer()) &&
-					!codecSession(probe, accessor) {
+				if _, held := writes[slot]; codecRawBinary(rb) && !held && !codecSession(probe, accessor) {
 					point, opname := point, opname
 					out = append(out, codecCase{
 						name: ename + "." + opname + ": a plain raw binary body answers a record offline",

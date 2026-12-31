@@ -315,12 +315,13 @@ class FeatureCorpusTest < Minitest::Test
     [select["$action"], select["exist"] || []]
   end
 
-  # #ACTION and #ACTNAME: an operation with an action every endpoint carrying
-  # it needs a field for, read from the config rather than driven.
+  # #ACTION and #ACTNAME: an operation with an action every endpoint carrying it
+  # needs a field for. An operation's only endpoint is taken without that check.
   def usable_action
     probe = build_client({})
     candidates(probe).each do |cand|
       points = points_of(probe, cand)
+      next if points.length < 2
       points.each do |point|
         name = action_of(point)[0]
         next unless name.is_a?(String) && !name.empty?
@@ -366,6 +367,14 @@ class FeatureCorpusTest < Minitest::Test
     else
       node
     end
+  end
+
+  # The cases of `paging` name the page and the cursor in their usual way and start
+  # at page 1. A model or a project can name them otherwise, so the options do.
+  def from_page_one(features)
+    return features unless features.is_a?(Array)
+    usual = { "start" => 1, "param" => { "page" => "page", "cursor" => "cursor" } }
+    features.map { |item| item.is_a?(Hash) && item["name"] == "paging" ? usual.merge(item) : item }
   end
 
   # A `refused` case builds no client: construction fails, naming the text.
@@ -749,9 +758,6 @@ class FeatureCorpusTest < Minitest::Test
   # Whether every endpoint of an operation is asked for by page number and
   # keeps the parts of a page where the cases of `paging` script them.
   def pages_by_number?(client, op)
-    param = ProjectNameConfig.shared_config.dig("feature", "paging", "options", "param") || {}
-    page = param["page"] || "page"
-    cursor = param["cursor"] || "cursor"
     points_of(client, op).all? do |point|
       form = point.dig("transform", "page") || {}
       at = ->(part) { form[part].to_s.delete("`") }
@@ -759,8 +765,8 @@ class FeatureCorpusTest < Minitest::Test
       body = point["fields"] || []
       point["kind"] != "graphql" && at.("cursor").empty? &&
         ["", "body.next"].include?(at.("next")) && ["", "body.has_more"].include?(at.("more")) &&
-        !body.include?(page) && !body.include?(cursor) &&
-        (query.include?(page) || !query.include?(cursor))
+        !body.include?("page") && !body.include?("cursor") &&
+        (query.include?("page") || !query.include?("cursor"))
     end
   end
 
@@ -840,9 +846,9 @@ class FeatureCorpusTest < Minitest::Test
     puts "#{section}: inert (this SDK can drive none of its cases)"
   end
 
-  # A binary slot the corpus can drive: the first read slot, by entity then
-  # slot name, whose entity can also write one. `#SLOT1` names it, and
-  # `#MEDIA` is the media type its read declares.
+  # The slot the corpus drives: the first read slot, by entity then slot name,
+  # that its entity can also write, neither way needing an argument outside its
+  # path. `#SLOT1` names it, and `#MEDIA` is the media type its read declares.
   def slot_for(client)
     entities = ProjectNameConfig.shared_config["entity"] || {}
     accessor = {}
@@ -855,18 +861,25 @@ class FeatureCorpusTest < Minitest::Test
       reads = points.call("load").select { |pt| (pt["response"] || {})["kind"] == "raw" && (pt["response"] || {})["binary"] == true }
       writes = %w[update patch create].flat_map { |n| points.call(n) }
         .select { |pt| (pt["body"] || {})["kind"] == "raw" && (pt["body"] || {})["binary"] == true }
-        .map { |pt| slot_of.call(pt) }
-      read = reads.sort_by { |pt| slot_of.call(pt) }.find { |pt| writes.include?(slot_of.call(pt)) }
-      next if read.nil?
-      params = {}
-      (read["parts"] || []).each do |part|
-        m = /\A\{(.+)\}\z/.match(part.to_s)
-        params[m[1]] = "p1" unless m.nil?
+      reads.map(&slot_of).uniq.sort.each do |slot|
+        read, write = [reads, writes].map { |pts| pts.select { |pt| slot_of.call(pt) == slot } }
+        params = path_params(read + write)
+        next if write.empty? || params.nil?
+        return { "accessor" => accessor[entity], "slot" => slot,
+                 "media" => read[0]["response"]["media"].to_s, "params" => params }
       end
-      return { "accessor" => accessor[entity], "slot" => slot_of.call(read),
-               "media" => read["response"]["media"].to_s, "params" => params }
     end
     nil
+  end
+
+  # A value for each parameter in the paths of some endpoints; nil where one of
+  # them needs an argument besides, which no case gives.
+  def path_params(points)
+    points.reduce({}) do |params, pt|
+      names = (pt["parts"] || []).filter_map { |part| part.to_s[/\A\{(.+)\}\z/, 1] }
+      return nil unless (((pt["select"] || {})["exist"] || []) - names).empty?
+      params.merge(names.to_h { |name| [name, "p1"] })
+    end
   end
 
   # The text a case states as a string or as a repeat rule.
@@ -1022,8 +1035,8 @@ class FeatureCorpusTest < Minitest::Test
     unless kase["exchange"].nil?
       place(options, path_of("system.fetch"), exchange_fetch(kase["exchange"]["res"], xsent, xgot))
     end
-    client = build_client(kase.merge("feature" => sinks(kase["feature"], sunk), "options" => options),
-                          sent, times, got)
+    client = build_client(kase.merge("feature" => from_page_one(sinks(kase["feature"], sunk)),
+                                     "options" => options), sent, times, got)
     schemes = declared_schemes(client)
 
     # A case-level ctrl is one control object every step shares.

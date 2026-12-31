@@ -5,7 +5,9 @@ import {
   cmp,
   Content,
   buildIdNames,
+  each,
   entityRecordIdField,
+  entitySlots,
   fileContentDigest,
   flowSteps,
   leftWrites,
@@ -24,12 +26,21 @@ function fileFlowOf(model: any, entity: any): any {
 }
 
 
+// Whether a plain create sends the entity's own file, for which test mode asks
+// that the record be there.
+function createsFile(entity: any): boolean {
+  return entitySlots(entity).some((slot: any) => '' === slot.name) &&
+    each(entity.op?.create?.points || [])
+      .some((pt: any) => null == pt.q?.['$action'] && true === pt.rb?.binary)
+}
+
+
 const TestEntity = cmp(function TestEntity(props: any) {
   const e = props.entity
 
   // Each smoke call passes only what it shows, so a bare call must reach a
   // route: a name for create, nothing for list.
-  const hasCreate = opReachable(e.op?.create, ['name'])
+  const hasCreate = opReachable(e.op?.create, ['name']) && !createsFile(e)
   const hasList = opReachable(e.op?.list, [])
 
   // Accessor existence.
@@ -256,17 +267,19 @@ ${body.map((line) => '               ' + line).join('\n')})`)
                  sha256 (fn [^bytes data]
                           (apply str (map #(format "%02x" (bit-and % 0xff))
                                           (.digest (java.security.MessageDigest/getInstance "SHA-256") data))))
-                 ;; A read of content the flow did not write reads what the mock is seeded with:
-                 ;; under the record it names, or the first by key, and under each the flow made.
+                 ;; A read of content the flow did not write reads what the mock is seeded
+                 ;; with, under the record it names, or with no id under each there is.
                  seed (fn [pairs slot]
                         (let [f (some #(when (= "test" (core/feature-get-name %)) %) @(core/client-features sdk))
-                              named (or (second (first (filter #(= "id" (first %)) pairs)))
-                                        (first (vs/keysof (vs/getpath fixture ${ex('existing.' + entity.name)}))))
-                              held (vs/jm)]
-                          (doseq [id (cons named @own) :when (some? id)]
-                            (.put ^java.util.Map held (str id)
-                                  (vs/jm (if (= "" slot) "$body" slot) (fc/content "bytes" 64 0))))
-                          ((get @f "seed-slots") (vs/jm ${ex(entity.name)} held))))]
+                              id (second (first (filter #(= "id" (first %)) pairs)))
+                              ids (if (some? id) [id]
+                                    (concat (vs/keysof (vs/getpath fixture ${ex('existing.' + entity.name)})) @own))]
+                          ((get @f "seed-slots")
+                           (vs/jm ${ex(entity.name)}
+                                  (apply vs/jm (mapcat (fn [each]
+                                                         [(str each) (vs/jm (if (= "" slot) "$body" slot)
+                                                                            (fc/content "bytes" 64 0))])
+                                                       ids))))))]
 ${lines.join('\n')}
 ${leftWrites(flow).map((text) => `             (println ${ex('file: ' + flow.name + ' ' + text)})\n`).join('')}             (println (str "file: ${flow.name} moved " @moved " transfer(s), " @offline " left to a live run"))))))
 `

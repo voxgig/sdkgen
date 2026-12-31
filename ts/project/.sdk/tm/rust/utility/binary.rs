@@ -6,6 +6,7 @@ use crate::core::context::Context;
 use crate::core::control::{tick, BinaryCtrl, Transfer, TransferInfo};
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{get_str, getp, jo, setp};
+use crate::utility::clean::node_ptr;
 use crate::utility::media::{body_bytes, RAW_BODY};
 use crate::utility::option::{entry, option, path, walk};
 use crate::utility::voxgigstruct as vs;
@@ -664,20 +665,29 @@ fn number_text(n: f64) -> String {
 pub fn wire_text(value: &Value) -> String {
     match value {
         Value::Num(n) if n.is_finite() => number_text(*n),
-        Value::List(_) | Value::Map(_) if !is_endless(value, 0) => item_text(value),
+        // The text stringify gives for one, which it reaches by going too deep.
+        Value::List(_) | Value::Map(_) if is_endless(value, &mut Vec::new()) => "__STRINGIFY_FAILED__".to_string(),
+        Value::List(_) | Value::Map(_) => item_text(value),
         other => vs::stringify(other, None, false),
     }
 }
 
 // Whether a value holds itself, which the JSON writer would never end.
-fn is_endless(value: &Value, depth: usize) -> bool {
-    let deeper = |item: &Value| is_endless(item, depth + 1);
-    1000 < depth
-        || match value {
-            Value::List(list) => list.borrow().iter().any(deeper),
-            Value::Map(map) => map.borrow().values().any(deeper),
-            _ => false,
-        }
+fn is_endless(value: &Value, within: &mut Vec<usize>) -> bool {
+    let Some(ptr) = node_ptr(value) else {
+        return false;
+    };
+    if within.contains(&ptr) {
+        return true;
+    }
+    within.push(ptr);
+    let endless = match value {
+        Value::List(list) => list.borrow().iter().any(|item| is_endless(item, within)),
+        Value::Map(map) => map.borrow().values().any(|item| is_endless(item, within)),
+        _ => false,
+    };
+    within.pop();
+    endless
 }
 
 // A plain value as the text of a form pair or a multipart part.
@@ -701,6 +711,35 @@ pub struct BodyItem {
     pub field: Value,
     pub value: ItemValue,
     pub binary: bool,
+}
+
+// Whether a value is a list that holds no list or map.
+pub(crate) fn is_flat(val: &Value) -> bool {
+    matches!(val, Value::List(list) if !list.borrow().iter().any(vs::is_node))
+}
+
+// A map's values by their names, in its order, or a list's items by their positions.
+pub(crate) fn entries(value: &Value) -> Vec<(String, Value)> {
+    match value {
+        Value::Map(map) => map.borrow().iter().map(|(name, item)| (name.clone(), item.clone())).collect(),
+        Value::List(list) => list.borrow().iter().enumerate().map(|(at, item)| (at.to_string(), item.clone())).collect(),
+        _ => Vec::new(),
+    }
+}
+
+// A value as the pairs that brackets send: a map's under each name, a list's
+// under [] where every item is plain, else under its position. A null sends
+// nothing, nor does a function, and a value that holds itself stays one.
+pub(crate) fn deep_pairs(name: &str, value: &Value) -> Vec<(String, Value)> {
+    if value.is_nullish() || matches!(value, Value::Func(_)) {
+        return Vec::new();
+    }
+    if !vs::is_node(value) || is_endless(value, &mut Vec::new()) {
+        return vec![(name.to_string(), value.clone())];
+    }
+    let flat = is_flat(value);
+    let inner = |at: &str| if flat { format!("{name}[]") } else { format!("{name}[{at}]") };
+    entries(value).iter().flat_map(|(at, item)| deep_pairs(&inner(at), item)).collect()
 }
 
 // The values a form or multipart body carries, in wire order: the fields the
@@ -735,7 +774,9 @@ pub fn body_items(body: &Value, data: &Value, lifted: &[(String, Lifted)]) -> Ve
             .cloned()
             .unwrap_or_else(|| jo(vec![("name", Value::str(name.clone()))]));
         let binary = getp(&field, "binary") == Value::Bool(true);
-        let item = |value| BodyItem { name: name.clone(), field: field.clone(), value, binary };
+        let deep = get_str(&field, "style").as_deref() == Some("deepObject");
+        let named = |name: &str, value| BodyItem { name: name.to_string(), field: field.clone(), value, binary };
+        let item = |value| named(&name, value);
         // ts has a byte type, so an array there always repeats its field. Here
         // bytes are a list of byte values, which a file field sends as one file.
         let content = |v: Value| {
@@ -755,7 +796,9 @@ pub fn body_items(body: &Value, data: &Value, lifted: &[(String, Lifted)]) -> Ve
             })
             .collect();
         if !sources.is_empty() {
-            items.extend(sources.into_iter().map(|s| item(ItemValue::Source(s.clone()))));
+            let many = 1 < sources.len() || getp(&field, "list") == Value::Bool(true);
+            let at = if deep && many { format!("{name}[]") } else { name.clone() };
+            items.extend(sources.into_iter().map(|s| named(&at, ItemValue::Source(s.clone()))));
             continue;
         }
 
@@ -770,6 +813,9 @@ pub fn body_items(body: &Value, data: &Value, lifted: &[(String, Lifted)]) -> Ve
 
         match content(value) {
             ItemValue::Data(Value::Noval | Value::Null) => {}
+            ItemValue::Data(value) if deep => {
+                items.extend(deep_pairs(&name, &value).into_iter().map(|(at, v)| named(&at, content(v))));
+            }
             ItemValue::Data(Value::List(l)) => {
                 let present: Vec<Value> =
                     l.borrow().iter().filter(|v| !v.is_nullish()).cloned().collect();

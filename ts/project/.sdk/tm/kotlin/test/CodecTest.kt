@@ -237,6 +237,12 @@ class CodecTest {
         expect.add(if (form) Expect(name, value = latin1(content(name)))
         else Expect(name, file = latin1(content(name)),
           filename = name.substring(name.lastIndexOfAny(charArrayOf('/', '\\')) + 1) + ".bin", type = type))
+      } else if ("deepObject" == field["style"]) {
+        val list = true == field["list"]
+        data[name] = if (list) listOf("a", "b c")
+          else linkedMapOf("a" to "b c", "d" to listOf(linkedMapOf("e" to listOf("f"))))
+        expect.add(Expect(name + (if (list) "[]" else "[a]"), value = if (list) "a" else "b c"))
+        expect.add(Expect(name + (if (list) "[]" else "[d][0][e][]"), value = if (list) "b c" else "f"))
       } else if (true == field["list"]) {
         data[name] = listOf("a", "b c")
         expect.add(Expect(name, value = "a"))
@@ -557,7 +563,7 @@ class CodecTest {
           }
           // A raw binary body that is no slot is the operation's own: in test
           // mode the operation answers its record, and no bytes are kept.
-          if (rawBinary(rb) && !writesSlot(ops, opname, point) && !session(accessor)) {
+          if (rawBinary(rb) && slot !in slots(ops) && !session(accessor)) {
             out.add(Case("$ename.$opname: a plain raw binary body answers a record offline") { _ ->
               val sdk = offline(nest(ename, nest("p1", params(point))), null)
               val ent = entity(sdk)

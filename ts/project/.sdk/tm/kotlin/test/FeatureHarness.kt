@@ -349,7 +349,10 @@ object FeatureHarness {
     server: FetcherFn?,
     vararg features: FhFeature,
   ): FhHarness {
-    val client = ProjectNameSDK.testSDK(null, sdkopts?.let { RunnerSupport.atPath(it) })
+    // The client's base is the harness's own, the origin its requests go to.
+    val opts = linkedMapOf<String, Any?>("base" to "http://api.test")
+    sdkopts?.let { opts.putAll(it) }
+    val client = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(opts))
     client.features = mutableListOf()
 
     val utility = client.getUtility()

@@ -1098,19 +1098,17 @@ ${writes ? `        if live and os.environ.get(${JSON.stringify(LIVE_GETONLY_ENV
             ent.match_set(match)
             return ent
 ${unsized ? `
-        # Offline, a read of content the flow did not write reads what the mock is seeded
-        # with: under the record it names, or the first by key, and under each the flow made.
+        # Offline, a read of content the flow did not write reads what the mock is
+        # seeded with, under the record it names, or with no id under each there is.
         own = []
 
         def seed(match, slot):
-            keys = vs.keysof(vs.getpath(setup["data"], "existing.${entity.name}"))
-            first = keys[0] if keys else None
-            sids = [first if match.get("id") is None else match["id"], *own]
+            ids = [match["id"]] if match.get("id") is not None else [
+                *vs.keysof(vs.getpath(setup["data"], "existing.${entity.name}")), *own]
             for feature in client.features:
                 if callable(getattr(feature, "seed_slots", None)):
-                    feature.seed_slots({${JSON.stringify(entity.name)}: {
-                        str(sid): {slot or "$body": runner.file_content("bytes", 64, 0)}
-                        for sid in sids if sid is not None}})
+                    feature.seed_slots({${JSON.stringify(entity.name)}: {str(sid): {
+                        slot or "$body": runner.file_content("bytes", 64, 0)} for sid in ids}})
 ` : ''}${lines.join('\n')}
 
 ${leftWrites(flow).map((text) => `        print(${JSON.stringify('file: ' + flow.name + ' ' + text)})\n`).join('')}        print("file: ${flow.name} moved " + str(moved) + " transfer(s), " + str(offline) +

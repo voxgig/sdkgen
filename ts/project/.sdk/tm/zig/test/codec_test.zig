@@ -214,6 +214,16 @@ fn plan(body: Value) Plan {
                 .filename = std.fmt.allocPrint(A(), "{s}.bin", .{baseName(name)}) catch "",
                 .ty = ty,
             }) catch {};
+        } else if (eql(h.get_str(field, "style") orelse "", "deepObject")) {
+            const many = h.getp(field, "list") == .bool and h.getp(field, "list").bool;
+            const inner = h.ja(&.{h.jo(&.{.{ "e", h.ja(&.{h.vstr("f")}) }})});
+            const texts: [2][]const u8 = if (many) .{ "a", "b c" } else .{ "b c", "f" };
+            const ends: [2][]const u8 = if (many) .{ "[]", "[]" } else .{ "[a]", "[d][0][e][]" };
+            h.setp(data, name, if (many) h.ja(&.{ h.vstr("a"), h.vstr("b c") }) else h.jo(&.{ .{ "a", h.vstr("b c") }, .{ "d", inner } }));
+            for (texts, ends) |text, end| {
+                const at = std.fmt.allocPrint(A(), "{s}{s}", .{ name, end }) catch "";
+                expect.append(A(), .{ .name = at, .value = text }) catch {};
+            }
         } else if (h.getp(field, "list") == .bool and h.getp(field, "list").bool) {
             h.setp(data, name, h.ja(&.{ h.vstr("a"), h.vstr("b c") }));
             expect.append(A(), .{ .name = name, .value = "a" }) catch {};
@@ -585,17 +595,21 @@ fn rawBinary(side: Value) bool {
     return eql(h.get_str(side, "kind") orelse "", "raw") and isTrue(h.getp(side, "binary"));
 }
 
-// A slot is the generator's (the entity's own table): a load point answering
-// bytes, or the write point of a slot of the same name.
+// The point's slot in the entity's own table, the generator's.
+fn slotOf(ename: []const u8, point: Value) ?ents.SlotInfo {
+    const e = ents.entity(client(), ename) orelse return null;
+    for (e.slots) |s| {
+        if (eql(s.name, action(point) orelse "")) return s;
+    }
+    return null;
+}
+
+// A load point answering bytes, or the write point of a slot of the same name.
 fn slotted(ename: []const u8, opname: []const u8, point: Value) bool {
     const load = eql(opname, "load");
-    if (!rawBinary(h.getp(point, if (load) "response" else "body"))) return false;
-    const e = ents.entity(client(), ename) orelse return false;
-    const name = action(point) orelse "";
-    for (e.slots) |s| {
-        if (eql(s.name, name) and (if (load) s.read else eql(s.writer, opname))) return true;
-    }
-    return false;
+    const s = slotOf(ename, point) orelse return false;
+    return rawBinary(h.getp(point, if (load) "response" else "body")) and
+        (if (load) s.read else eql(s.writer, opname));
 }
 
 fn labelOf(ename: []const u8, opname: []const u8, point: Value) []const u8 {
@@ -674,7 +688,7 @@ fn cases(left: *std.ArrayList(LeftOut)) []const Case {
                 }
                 // On a session entity a raw write that is no slot is the
                 // session's append, its driver's.
-                if (writes and !isSession(ename) and rawBinary(h.getp(point, "body")) and !slotted(ename, opname, point)) {
+                if (writes and !isSession(ename) and rawBinary(h.getp(point, "body")) and slotOf(ename, point) == null) {
                     var c = base;
                     c.kind = .store_plain;
                     c.name = std.fmt.allocPrint(A(), "{s}: a plain raw binary body answers a record offline", .{label}) catch "";

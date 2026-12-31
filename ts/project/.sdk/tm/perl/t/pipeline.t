@@ -421,11 +421,12 @@ subtest 'a GraphQL variable is the call\'s, else the entity\'s own, and else it 
 
 # What an operation sends for a record: the body, or the code and the text of its error.
 sub passed_record {
-  my ($data, $kind, $req) = @_;
+  my ($data, $kind, $req, %field) = @_;
   my $ctx = make_ctx(opname => 'create');
   $ctx->{op} = ProjectNameOperation->new({ 'name' => 'create', 'entity' => 'x', 'input' => 'data' });
   $ctx->{point} = { 'method' => 'POST', 'parts' => ['x'],
-    'body' => { 'kind' => $kind // 'json', 'field' => [], 'fields' => [{ 'name' => 'file', 'binary' => Voxgig::Struct::JTRUE() }] },
+    'body' => { 'kind' => $kind // 'json', 'field' => [],
+      'fields' => [{ 'name' => 'file', 'binary' => Voxgig::Struct::JTRUE(), %field }, { 'name' => 'q', %field }] },
     'transform' => { 'req' => $req // '`reqdata`', 'res' => '`body`' } };
   $ctx->{reqdata} = ProjectNameUtilities::record($data);
   $ctx->{spec} = spec_of('base' => 'http://h', 'path' => 'x', 'method' => 'POST');
@@ -805,8 +806,7 @@ for my $case (without_text()) {
   my $given = { 'a' => { 'b' => 1 }, 'c' => [1, 2] };
   my %plain = ('explode' => Voxgig::Struct::JFALSE());
   for my $case ([[500, 1000], '500,1000'], [PipelineSet->new('members' => ['Brand', 'a, b']), 'Brand,a, b'],
-    [[1, undef, JSON::PP::true()], '1,true'], [[label('5 EUR'), day()], "5 EUR,$DAY"], [{ 'b' => 1 }, '{"b":1}'],
-    [[label('5 EUR'), { 'b' => 1 }], '["5 EUR",{"b":1}]'], [[[1], 2], '[[1],2]'], [undef, '']) {
+    [[1, undef, JSON::PP::true()], '1,true'], [[label('5 EUR'), day()], "5 EUR,$DAY"], [undef, '']) {
     my ($val, $text) = @$case;
     is($query->({ 'a' => $val, 'z' => 1 }, 'style' => 'deepObject'),
       'q%5Ba%5D=' . ProjectNameHelpers::escurl($text) . '&q%5Bz%5D=1', "a call passes: under deepObject, $text");
@@ -815,6 +815,48 @@ for my $case (without_text()) {
     'a call passes: a list without an item is not sent under deepObject') for [], [undef];
   is($query->({ 'a' => [1, sub { 1 }] }, 'style' => 'deepObject'), no_text('q.a.1', 'CODE'),
     'a call passes: an item without a text is refused under deepObject');
+
+  # A value, the pairs that a form and a multipart body send for it, and a query's where they differ.
+  for my $case (['x y', 'q=x y'], [{ 'b' => 1, 'c d' => 'x y' }, 'q[b]=1&q[c d]=x y'],
+    [{ 'b' => { 'd' => { 'e' => JSON::PP::true() }, 'c' => 2 } }, 'q[b][c]=2&q[b][d][e]=true'],
+    [['x y', 2, JSON::PP::true()], 'q[]=x y&q[]=2&q[]=true'],
+    [[{ 'b' => 'p', 'c' => 2 }, { 'b' => 'r' }], 'q[0][b]=p&q[0][c]=2&q[1][b]=r'],
+    [[1, { 'b' => 2 }, 'c'], 'q[0]=1&q[1][b]=2&q[2]=c'],
+    [[[1, 2], PipelineSet->new('members' => [3])], 'q[0][]=1&q[0][]=2&q[1][]=3'],
+    [{ 'b' => [1, 'x y'] }, 'q[b][]=1&q[b][]=x y', 'q[b]=1,x y'],
+    [{ 'b' => { 'c' => [1, 2] } }, 'q[b][c][]=1&q[b][c][]=2'],
+    [{ 'b' => [{ 'c' => 1, 'd' => [2, 3] }, 4] }, 'q[b][0][c]=1&q[b][0][d][]=2&q[b][0][d][]=3&q[b][1]=4'],
+    [{ 'b' => [[1], 2] }, 'q[b][0][]=1&q[b][1]=2'], [[undef, 1], 'q[]=1'],
+    [[undef, { 'b' => 1, 'c' => undef }], 'q[1][b]=1'],
+    [{ 'b' => undef, 'c' => { 'd' => undef }, 'e' => [undef] }, '', 'q[b]='], [{}, ''], [[], ''],
+    [{ 'b' => {}, 'c' => [], 'd' => [{}] }, ''], [{ 'b' => '', 'c' => [''] }, 'q[b]=&q[c][]=', 'q[b]=&q[c]='],
+    [{ 'b' => day(), 'c' => [{ 'd' => 2 ** 53 }] }, "q[b]=$DAY&q[c][0][d]=9007199254740992"],
+    [{ 'b' => label('5 EUR'), 'c' => [{ 'd' => PipelineHome->new('e' => 1) }] }, 'q[b]=5 EUR&q[c][0][d][e]=1']) {
+    my ($val, $sent, $asked) = @$case;
+    $asked //= $sent;
+    my $pairs = sub { my ($esc, $text) = @_; return $text =~ s/([^=&]+)/$esc->($1)/ger };
+    is($query->($val, 'style' => 'deepObject', @$_), $pairs->(\&ProjectNameHelpers::escurl, $asked) || 'http://h/a',
+      "a call passes: under deepObject a query is $asked") for [], [%plain];
+    is(passed_record({ 'q' => $val }, 'form', undef, 'style' => 'deepObject'),
+      $pairs->(\&ProjectNameUtilities::form_escape, $sent), "a call passes: and a form is $sent")
+      if ref $utility->{codec}{form} eq 'CODE';
+    next unless ref $utility->{codec}{multipart} eq 'CODE';
+    my $body = passed_record({ 'q' => $val }, 'multipart', undef, 'style' => 'deepObject');
+    my ($edge) = $body =~ /\A(--.*?)(?:--)?\r\n/;
+    is($body, join('', map { my ($name, $part) = split /=/, $_, 2;
+      "$edge\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$part\r\n" } split /&/, $sent) . "$edge--\r\n",
+      "a call passes: and a multipart body is $sent, each a part");
+  }
+  is($query->({ 'a' => [{ 'b' => sub { 1 } }] }, 'style' => 'deepObject'), no_text('q.a.0.b', 'CODE'),
+    'a call passes: a value in brackets without a text is refused with its place');
+  for my $kind (grep { ref $utility->{codec}{$_} eq 'CODE' } qw(form multipart)) {
+    for my $case ([{ 'q' => [{ 'b' => \'x' }] }, 'q.0.b', 'SCALAR'],
+      [{ 'file' => { 'b' => ProjectNameBinary->bytes('x') } }, 'file.b', 'BinarySource']) {
+      my ($data, $at, $what) = @$case;
+      is(passed_record($data, $kind, undef, 'style' => 'deepObject'),
+        "request_body_encode: request body: the value of \"$at\" has no JSON form ($what)", "$at is refused in a $kind");
+    }
+  }
   is($query->($given, 'style' => 'form', %plain), "q=a,$one,c,$two", 'a call passes: so under form, not exploded');
   is($query->($given), "a=$one&c=$two", 'a call passes: so with no style declared');
   for my $case (['form', ','], ['spaceDelimited', '%20'], ['pipeDelimited', '%7C'], ['tabDelimited', '%09']) {

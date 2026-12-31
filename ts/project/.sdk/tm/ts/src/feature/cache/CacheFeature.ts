@@ -64,6 +64,13 @@ class CacheFeature extends BaseFeature {
       }
     }
 
+    // A link to a file is good for a while, and may be good once: a stored one
+    // would answer the call that asks for a fresh one.
+    if (null != ctx?.point?.links) {
+      this._track('bypass')
+      return inner(ctx, url, fetchdef)
+    }
+
     const key = method + ' ' + url + ' ' + await this._digest(ctx, fetchdef && fetchdef.headers)
     const now = this._now()
     const hit = this._store.get(key)

@@ -1051,6 +1051,156 @@ sub exchange_sdk {
   clear_env();
 }
 
+# An endpoint that takes each refresh token once, and answers with the next.
+sub rotating {
+  my $stub = counting_fetch('apistatus' => [401, 200, 401, 200, 401, 200]);
+  my $out = { %$stub, 'sent' => [], 'takes' => 'REFRESH01' };
+  $out->{fetch} = sub {
+    my ($url, $fetchdef) = @_;
+    my ($res, $err) = $stub->{fetch}->($url, $fetchdef);
+    return ($res, $err) unless $stub->{istoken}->($url);
+    my $token = Voxgig::Struct::parse_json($fetchdef->{body})->{refresh_token};
+    push @{ $out->{sent} }, $token;
+    return ({ 'status' => 401, 'statusText' => 'ERR', 'headers' => {},
+      'json' => sub { {} }, 'body' => '{}' }, undef) if $token ne $out->{takes};
+    $out->{takes} = 'ROTATED0' . @{ $out->{sent} };
+    my $body = { %{ $res->{json}->() }, 'refresh_token' => $out->{takes} };
+    return ({ %$res, 'json' => sub { $body } }, undef);
+  };
+  return $out;
+}
+
+# A new refresh token an answer gives is the one sent next, until the store
+# changes its own.
+{
+  clear_env();
+
+  my %seen = ('held' => 0, 'uncached' => 0, 'changed' => 0, 'kept' => 0);
+  for my $cache (1, 0) {
+    $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
+    my $stub = rotating();
+    my $sdk = secrets_sdk($stub, envchain('name' => 'refresh_token', 'cache' => $cache,
+      'exchange' => { 'active' => 1 }), { 'base' => $XBASE });
+    for my $path ('/one', '/two') {
+      ok($sdk->direct({ 'path' => $path })->{ok}, "exchange: $path is answered, cache $cache")
+        or diag("sent @{ $stub->{sent} }");
+    }
+    $seen{$cache ? 'held' : 'uncached'} += 2 if is_deeply($stub->{sent},
+      ['REFRESH01', 'ROTATED01', 'ROTATED02'],
+      "exchange: each new refresh token is the one sent next, cache $cache");
+    ok(registered($sdk, $_), "exchange: the clean registry holds $_") for qw(ROTATED01 ROTATED02);
+
+    if (!$cache) {
+      $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = $stub->{takes} = 'REFRESH02';
+      ok($sdk->direct({ 'path' => '/three' })->{ok}, 'exchange: a changed store is answered')
+        or diag("sent @{ $stub->{sent} }");
+      $seen{changed}++ if is($stub->{sent}[3], 'REFRESH02',
+        'exchange: a refresh token the store changed is the one sent next');
+    }
+  }
+  $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
+
+  # What each kind of request sends next, by what the answer holds.
+  for my $kind (
+    ['refresh', { 'refresh' => 'NEXT01' }, 'NEXT01'],
+    ['refreshToken', { 'refreshToken' => 'NEXT01', 'refresh_token' => 'OTHER01' }, 'NEXT01'],
+    ['refreshToken', { 'refresh_token' => 'NEXT01' }, 'NEXT01'],
+    ['refresh_token', { 'refresh_token' => '' }, 'REFRESH01'],
+    ['api_key', { 'api_key' => 'OTHER01', 'refresh_token' => 'OTHER01' }, 'REFRESH01'],
+  ) {
+    my ($request, $answer, $next) = @$kind;
+    my $stub = counting_fetch('apistatus' => [401, 200]);
+    my $fetch = $stub->{fetch};
+    $stub->{fetch} = sub {
+      my ($res, $err) = $fetch->(@_);
+      return ($res, $err) unless $stub->{istoken}->($_[0]);
+      my $body = { %{ $res->{json}->() }, %$answer };
+      return ({ %$res, 'json' => sub { $body } }, $err);
+    };
+    exchange_sdk($stub, { 'request' => $request })->direct({ 'path' => '/thing' });
+    my $right = is_deeply(
+      [map { Voxgig::Struct::parse_json($_->{body}) } @{ token_calls($stub) }],
+      [{ $request => 'REFRESH01' }, { $request => $next }],
+      "exchange: $request answered " . shown($answer) . " sends $next next");
+    $seen{kept}++ if $right && 'REFRESH01' eq $next;
+  }
+
+  print STDERR "secrets: rotated refresh tokens: sent next $seen{held} of 2, with cache off "
+    . "$seen{uncached} of 2, a changed store's $seen{changed} of 1, another kind's kept "
+    . "$seen{kept} of 2\n";
+  clear_env();
+}
+
+# A call's time limit and a refresh. The endpoint takes each refresh token
+# once, and answers its first request after `slow` seconds.
+SKIP: {
+  skip('this SDK lacks the timeout feature', 12)
+    unless ProjectNameConfig::make_config()->{feature}{timeout};
+
+  my $limited = sub {
+    my ($ms, $slow, $stub, $exchange) = @_;
+    clear_env();
+    $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
+    $stub ||= rotating();
+    my $fetch = $stub->{fetch};
+    $stub->{fetch} = sub {
+      my @answer = $fetch->(@_);
+      Time::HiRes::sleep($slow) if 1 == @{ token_calls($stub) } && $_[0] =~ m{/auth/token\z};
+      return @answer;
+    };
+    my $sdk = live_sdk($stub, { 'base' => $XBASE, 'feature' => {
+      'secrets' => { 'active' => 1, %{ envchain('name' => 'refresh_token',
+        'exchange' => { 'active' => 1, %{ $exchange || {} } }) } },
+      'timeout' => { 'active' => 1, 'ms' => $ms },
+    } });
+    return ($stub, sub { $sdk->direct({ 'path' => '/thing' }) });
+  };
+
+  # Passing as the refresh runs, it ends the call once the refresh has ended,
+  # and the refresh token the answer gives is the one sent next.
+  my ($stub, $call) = $limited->(200, 0.4);
+  my $stopped = $call->();
+  like("$stopped->{err}", qr/timeout of 200ms/, 'exchange: a refresh past the limit ends its call');
+  is(scalar @{ api_calls($stub) }, 0, 'exchange: and the call sends no request');
+  my $after = $call->();
+  ok($after->{ok}, 'exchange: the call after it is answered') or diag("sent @{ $stub->{sent} }");
+  is_deeply($stub->{sent}, ['REFRESH01', 'ROTATED01'],
+    'exchange: the refresh token its answer gave is the one sent next');
+  print STDERR 'secrets: stopped: ' . ($after->{ok} ? 1 : 0) . " of 1 requests answered after a call's "
+    . 'limit stopped it refreshing, ' . @{ $stub->{sent} } . " refresh token(s) sent once each\n";
+
+  # A refresh its endpoint never answers ends at a limit of its own.
+  local $ProjectNameSecretsFeature::REFRESH_LIMIT = 0.2;
+  ($stub, $call) = $limited->(50, 60);
+  my $began = Time::HiRes::time();
+  my $unanswered = $call->();
+  my $took = Time::HiRes::time() - $began;
+  my $ended = ok(!$unanswered->{ok} && 0.2 <= $took && $took < 5,
+    "exchange: a refresh without an answer ends: $took seconds for 0.2") || 0;
+  print STDERR 'secrets: unanswered: ' . $ended
+    . " of 1 requests ended with a refresh that got no answer\n";
+  is(scalar @{ api_calls($stub) }, 0, 'exchange: and the call sends no request without a token');
+
+  # A call that has longer gives its refresh as long.
+  ($stub, $call) = $limited->(5000, 0.5);
+  $after = $call->();
+  ok($after->{ok}, 'exchange: a refresh has the time of its call') or diag("$after->{err}");
+  is_deeply($stub->{sent}, ['REFRESH01', 'ROTATED01'], 'exchange: whose answer is not lost');
+
+  # The limit waits for a token of the client's own too, and then holds.
+  $ProjectNameSecretsFeature::REFRESH_LIMIT = 5;
+  ($stub, $call) = $limited->(200, 0.4, counting_fetch(), { 'grant' => 'client_credentials' });
+  local $ENV{$ENVPREFIX . 'CLIENT_ID'} = 'CLIENT01';
+  local $ENV{$ENVPREFIX . 'CLIENT_SECRET'} = 'SECRET01';
+  $stopped = $call->();
+  like("$stopped->{err}", qr/timeout of 200ms/, 'exchange: a client grant past the limit ends its call');
+  is(scalar @{ api_calls($stub) }, 0, 'exchange: which sends no request');
+  $after = $call->();
+  ok($after->{ok}, 'exchange: the call after it is answered') or diag("$after->{err}");
+  is(scalar @{ token_calls($stub) }, 1, 'exchange: with the token that was refreshed');
+  clear_env();
+}
+
 # exchange.url is the token endpoint and path is not read, and a client cannot
 # be built with a url that is not absolute http(s).
 {

@@ -658,28 +658,22 @@ ${writes ? `        if (setup.Live && Environment.GetEnvironmentVariable(${lit(L
         static string Sha256(byte[] data) =>
             Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)).ToLowerInvariant();
 
-        // Offline, a read of content the flow did not write reads what the mock is seeded
-        // with: under the record it names, or the first by key, and under each the flow made.
+        // Offline, a read of content the flow did not write reads what the mock is
+        // seeded with, under the record it names, or with no id under each there is.
         void Seed(Dictionary<string, object?> match, string slot)
         {
-            object? first = match.GetValueOrDefault("id") ??
-                StructUtils.KeysOf(StructUtils.GetPath(setup.Data, "existing.${entity.name}")).FirstOrDefault();
-            var held = new Dictionary<string, object?>();
-            foreach (var id in own.Append(first))
+            var seeds = new Dictionary<string, object?>();
+            foreach (var id in match.GetValueOrDefault("id") is { } named ? new object?[] { named } :
+                [.. StructUtils.KeysOf(StructUtils.GetPath(setup.Data, "existing.${entity.name}")), .. own])
             {
-                if (null != id)
-                {
-                    held[Convert.ToString(id, System.Globalization.CultureInfo.InvariantCulture) ?? ""] =
-                        new Dictionary<string, object?>
-                        {
-                            ["" == slot ? "$body" : slot] = TestRunner.FileContent("bytes", 64, 0),
-                        };
-                }
+                seeds[Convert.ToString(id, System.Globalization.CultureInfo.InvariantCulture) ?? ""] =
+                    new Dictionary<string, object?>
+                    {
+                        ["" == slot ? "$body" : slot] = TestRunner.FileContent("bytes", 64, 0),
+                    };
             }
-            client.Features.OfType<TestFeature>().FirstOrDefault()?.SeedSlots(new Dictionary<string, object?>
-            {
-                [${lit(entity.name)}] = held,
-            });
+            client.Features.OfType<TestFeature>().FirstOrDefault()?.SeedSlots(
+                new Dictionary<string, object?> { [${lit(entity.name)}] = seeds });
         }
 ${lines.join('\n')}
 

@@ -82,7 +82,9 @@ import {
   OPTION_EXPECT, OPTION_FEATURES, OPTION_MODEL, OPTION_PROBES, optionOutcomes,
 } from './optionprobes'
 import { LOAD_LIVE, LOAD_PROBES, loadOutcomes } from './loadprobes'
-import { APP_SESSION_MODEL, CODEC_MODEL, FILE_ALONE_MODEL, KEPT_MODEL, LEDGER_MODEL, SESSION_MODEL } from './codeccases'
+import {
+  APP_SESSION_MODEL, CODEC_MODEL, DEEP_MODEL, FILE_ALONE_MODEL, KEPT_MODEL, LEDGER_MODEL, SESSION_MODEL,
+} from './codeccases'
 import {
   OBSERVE_EXPECT, OBSERVE_MODEL, OBSERVE_PROBES, observeOutcomes, w3cFailures,
 } from './observeprobes'
@@ -3068,6 +3070,8 @@ describe('auth off', () => {
     authOff('js', probe.out, 'option')
     clientGrant('js', probe.out)
     refreshExpiry('js', probe.out)
+    refreshRotated('js', probe.out)
+    carriedToken('js', probe.out)
     exchangeUrl('js', probe.out)
     refusalBare('js', probe.out)
     ownCredential('js', probe.out)
@@ -3163,6 +3167,7 @@ describe('auth off', () => {
     authOff('lua', out, 'option')
     clientGrant('lua', out)
     refreshExpiry('lua', out)
+    refreshRotated('lua', out)
     exchangeUrl('lua', out)
     refusalBare('lua', out)
     ownCredential('lua', out)
@@ -3232,6 +3237,7 @@ describe('auth off', () => {
     authOff('rb', probe.out, 'option')
     clientGrant('rb', probe.out)
     refreshExpiry('rb', probe.out)
+    refreshRotated('rb', probe.out)
     exchangeUrl('rb', probe.out)
     refusalBare('rb', probe.out)
     ownCredential('rb', probe.out)
@@ -3343,6 +3349,7 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
     authOff('c', out, 'option')
     clientGrant('c', out)
     refreshExpiry('c', out)
+    refreshRotated('c', out)
     exchangeUrl('c', out)
     refusalBare('c', out)
     ownCredential('c', out)
@@ -3948,7 +3955,7 @@ int main(void) {
     const sdkroot = Path.join(tmp, 'perl-secrets')
     await generateTo('perl', sdkroot,
       SECRETS_MODEL,
-      ['test', 'log', 'secrets'])
+      ['test', 'log', 'secrets', 'timeout'])
 
     // The shipped suite must actually be there: `perl <path>` on a missing
     // file IS an error, but a lane whose runner moved would then fail for
@@ -3991,6 +3998,10 @@ int main(void) {
     authOff('perl', probe.out, 'option')
     clientGrant('perl', probe.out)
     refreshExpiry('perl', probe.out)
+    refreshRotated('perl', probe.out)
+    for (const line of STOPPED_LINES) {
+      ok(line.test(probe.out), 'perl: the secrets suite did not print ' + line + ':\n' + tail(probe.out))
+    }
     exchangeUrl('perl', probe.out)
     refusalBare('perl', probe.out)
     ownCredential('perl', probe.out)
@@ -4064,6 +4075,7 @@ int main(void) {
     authOff('zig', out, 'option')
     clientGrant('zig', out)
     refreshExpiry('zig', out)
+    refreshRotated('zig', out)
     exchangeUrl('zig', out)
     refusalBare('zig', out)
     ownCredential('zig', out)
@@ -4139,6 +4151,7 @@ int main(void) {
     authOff('swift', probe.out, 'option')
     clientGrant('swift', probe.out)
     refreshExpiry('swift', probe.out)
+    refreshRotated('swift', probe.out)
     exchangeUrl('swift', probe.out)
     refusalBare('swift', probe.out)
     ownCredential('swift', probe.out)
@@ -4297,6 +4310,7 @@ func TestTypesProbe(t *testing.T) {
     authOff('csharp', probe.out, 'option')
     clientGrant('csharp', probe.out)
     refreshExpiry('csharp', probe.out)
+    refreshRotated('csharp', probe.out)
     exchangeUrl('csharp', probe.out)
     refusalBare('csharp', probe.out)
     ownCredential('csharp', probe.out)
@@ -4352,6 +4366,7 @@ func TestTypesProbe(t *testing.T) {
     authOff('cpp', out, 'option')
     clientGrant('cpp', out)
     refreshExpiry('cpp', out)
+    refreshRotated('cpp', out)
     exchangeUrl('cpp', out)
     refusalBare('cpp', out)
     ownCredential('cpp', out)
@@ -4876,6 +4891,7 @@ echo get_class($client->ContactsField(null)), ' ',
     authOff('clojure', probe.out, 'option')
     clientGrant('clojure', probe.out)
     refreshExpiry('clojure', probe.out)
+    refreshRotated('clojure', probe.out)
     exchangeUrl('clojure', probe.out)
     refusalBare('clojure', probe.out)
     ownCredential('clojure', probe.out)
@@ -4947,6 +4963,7 @@ echo get_class($client->ContactsField(null)), ' ',
     authOff('ocaml', out, 'option')
     clientGrant('ocaml', out)
     refreshExpiry('ocaml', out)
+    refreshRotated('ocaml', out)
     exchangeUrl('ocaml', out)
     refusalBare('ocaml', out)
     ownCredential('ocaml', out)
@@ -5141,6 +5158,37 @@ function refreshExpiry(target: string, out: string) {
   ok(null != line, target + ': the secrets suite did not say what its refresh grant ' +
     'renewed on expiry:\n' + tail(out))
   ok(0 < Number(line![1]), target + ': a refresh-grant token past its expires_in was not renewed')
+}
+
+
+// Each secrets suite refreshes at an endpoint that takes each refresh token
+// once and answers with the next, and says how often the next one was sent, with
+// caching on and off, how often a store's changed token took its place, and how
+// often an exchange that sends another kind of secret sent the same one again.
+const ROTATED_LINE = new RegExp('secrets: rotated refresh tokens: sent next ([1-9]\\d*) of \\1, ' +
+  "with cache off ([1-9]\\d*) of \\2, a changed store's ([1-9]\\d*) of \\3, " +
+  "another kind's kept ([1-9]\\d*) of \\4")
+
+function refreshRotated(target: string, out: string) {
+  ok(ROTATED_LINE.test(out), target + ': the secrets suite did not send each new refresh token ' +
+    'an endpoint gave:\n' + tail(out))
+}
+
+
+// The secrets suites of these targets hold a request between its auth step and
+// its send while another refreshes the token, and have one refused at each step
+// around the end of a refresh. The threaded targets' concurrency suites say the
+// same of requests on threads of their own (REFRESH_LINES).
+const CARRIED_LINES = [
+  /secrets: a request refused on the token it carried took the one refreshed since: 1 exchange\(s\)/,
+  /secrets: a refusal at [1-9]\d* step\(s\) around the end of a refresh took its token/,
+]
+const CARRIED_TARGETS = ['ts', 'js']
+
+function carriedToken(target: string, out: string) {
+  for (const line of CARRIED_TARGETS.includes(target) ? CARRIED_LINES : []) {
+    ok(line.test(out), target + ': the secrets suite did not report (' + line.source + '):\n' + tail(out))
+  }
 }
 
 
@@ -5539,6 +5587,7 @@ describe('the elixir secrets feature runs from a generated SDK', () => {
     authOff('elixir', out, 'option')
     clientGrant('elixir', out)
     refreshExpiry('elixir', out)
+    refreshRotated('elixir', out)
     exchangeUrl('elixir', out)
     refusalBare('elixir', out)
     ownCredential('elixir', out)
@@ -5568,6 +5617,7 @@ const HEAP_LINES = [
   /heap: results: \d+ rounds of \d+ calls: \d+ row\(s\) held by results, \d+ by the clients, \d+ dropped by them, 0 by nothing; unscoped control, \d+ rounds: [1-9]\d* by nothing$/m,
   /heap: own scopes: \d+ rounds of reads left 0 row\(s\); with writes, \d+ row\(s\) the clients hold, \d+ dropped by them, 0 by nothing$/m,
   /heap: records: rows per call \(kept\+dropped\): audit [\d.+]+, .*debug [\d.+]+, .*telemetry [\d.+]+, audit max 5 [\d.+]+, debug max 5 [\d.+]+, telemetry max 5 [\d.+]+$/m,
+  /heap: values registered to be masked: (\d+) of \1 masked, 0 row\(s\) left$/m,
   /heap: a client returned from a scope: (\d+) of \1 operations$/m,
   /heap: cold caches filled in a scope, then a second client: (\d+) of \1 operations$/m,
   /heap: lazy fills: 2 of 2 operations, each in a scope of its own$/m,
@@ -5896,6 +5946,8 @@ describe('a secrets suite asserts auth off for an SDK that places no credential'
         authOff(lane.target, out, 'option')
         clientGrant(lane.target, out)
         refreshExpiry(lane.target, out)
+        refreshRotated(lane.target, out)
+        carriedToken(lane.target, out)
         exchangeUrl(lane.target, out)
         ok(null == lane.basic || lane.basic.test(out),
           lane.target + ': the run did not print ' + lane.basic + ':\n' + tail(out))
@@ -6066,6 +6118,8 @@ describe('a secrets suite places the key by the scheme it pins where the primary
         authOff(lane.target, out, 'option')
         clientGrant(lane.target, out)
         refreshExpiry(lane.target, out)
+        refreshRotated(lane.target, out)
+        carriedToken(lane.target, out)
         exchangeUrl(lane.target, out)
         refusalBare(lane.target, out)
         replaced(lane.target, out, 'header')
@@ -6992,8 +7046,16 @@ describe('the feature corpus runs from a generated SDK', () => {
 // The targets whose corpus runner drives the binary section.
 const BINCORPUS_TARGETS = ['go', 'java', 'js', 'perl', 'php', 'py', 'rb', 'ts']
 
-// The binary section runs where the SDK has the feature and a slot: generated
-// from the codec model, with that section alone.
+// The codec model's slots, and before them by name two that no case can drive:
+// the read of the one requires a header, and the write of the other.
+const bincorpusModel = () => CODEC_MODEL + ['acorn', 'agate'].map((name) => shapeEntity(name,
+  shapePoints('load', shapePoint(name, 'GET', '', ''),
+    shapePoint(name, 'GET', 'scan', 'acorn' === name ? 'X-Lang' : '', 'rs')) +
+  shapePoints('update', shapePoint(name, 'PATCH', '', ''),
+    shapePoint(name, 'PUT', 'scan', 'agate' === name ? 'X-Lang' : '', 'rb')))).join('')
+
+// The binary section runs where the SDK has the feature and a slot that a case
+// can drive, with that section alone.
 describe('the binary corpus section runs from a generated SDK', () => {
 
   let tmp = ''
@@ -7014,7 +7076,7 @@ describe('the binary corpus section runs from a generated SDK', () => {
     test(target + ': the binary corpus section executes against the generated client', async (t) => {
       const lane = CORPUS_LANES.find((l) => target === l.target)!
       const sdkroot = Path.join(tmp, target)
-      const files = await generateTo(target, sdkroot, CODEC_MODEL, ['test', 'log', 'binary'])
+      const files = await generateTo(target, sdkroot, bincorpusModel(), ['test', 'log', 'binary'])
       ok(null != files[lane.runner], target + ': no corpus runner')
       const cmd = lane.command()
       if (null == cmd) return t.skip('no usable ' + target + ' toolchain here (' + lane.needs + ')')
@@ -7602,7 +7664,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'java',
     needs: 'java and maven',
-    tests: 15,
+    tests: 18,
     command: () => maven(['-Dtest=HmacFeatureTest']),
     tally: (out) => {
       const line = /Tests run: (\d+), Failures: 0, Errors: 0, Skipped: (\d+), .* in [\w.]*\.HmacFeatureTest$/m
@@ -7685,7 +7747,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
   {
     target: 'kotlin',
     runner: 'test/feature/hmac/HmacTest.kt',
-    tests: 15,
+    tests: 18,
     needs: 'gradle (which resolves the Kotlin plugin from the network)',
     command: () => gradleTest('*.HmacTest'),
     passed: (out) => counted(out,
@@ -7695,7 +7757,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
   {
     target: 'csharp',
     runner: 'test/feature/hmac/HmacFeatureTest.cs',
-    tests: 15,
+    tests: 18,
     needs: 'dotnet',
     prepare: (sdkroot) => CLEAN_LANES.find((l) => 'csharp' === l.target)!.prepare!(sdkroot),
     command: () => {
@@ -7714,7 +7776,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
   {
     target: 'scala',
     runner: 'sdktest/feature/hmac/HmacTestMain.scala',
-    tests: 15,
+    tests: 18,
     needs: 'scala-cli (which resolves the Scala compiler from the network)',
     command: () => {
       const scalacli = toolchain('scala-cli')
@@ -7726,7 +7788,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
   {
     target: 'clojure',
     runner: 'test/sdk/test/feature/hmac.clj',
-    tests: 15,
+    tests: 18,
     needs: 'the clojure CLI (`clojure`)',
     // The runner has no entry point for one suite, so it runs the SDK's own
     // suites and counts this one's checks.
@@ -7843,7 +7905,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
     target: 'swift',
     runner: 'Tests/DemoSdkTests/feature/hmac/HmacFeatureTest.swift',
     needs: 'swift',
-    tests: 15,
+    tests: 18,
     command: () => {
       const swift = toolchain('swift')
       return null == swift ? null
@@ -12669,6 +12731,18 @@ const CLEAN_CONTENT_LINE = /clean: content swept (\d+) surface\(s\), (\d+) leak\
 // The third: the same search, for a response of bytes.
 const CLEAN_RESPONSE_LINE = /clean: response swept (\d+) surface\(s\), (\d+) leak\(s\)/
 
+// An answer whose text states a secret that only its field's name gives away.
+const CLEAN_ANSWER_LINE = /clean: answer swept (\d+) surface\(s\), (\d+) leak\(s\)/
+
+// The targets that mask it.
+const ANSWER_TARGETS = ['js', 'ts']
+
+// An answer that hands out a signed link to a file.
+const CLEAN_LINK_LINE = /clean: link swept (\d+) surface\(s\), (\d+) leak\(s\)/
+
+// The targets that mask it.
+const LINK_TARGETS = ['js', 'ts']
+
 // The fourth: a capability URL, the Location of a redirect to another origin.
 // A sweep whose transport cannot run where it is follows no redirect and
 // says so.
@@ -12744,6 +12818,55 @@ main: kit: flow: BasicScanFlow: {
   entity: "scan", kind: "basic", name: "BasicScanFlow"
   step: [
     { o: "load", i: { ref: "scan_ref01", srcdatavar: "scan_ref01_data", suffix: "_dt0" } }
+  ]
+}
+`
+
+// An answer that hands out links to a file, as apidef records them on a point:
+// every SDK is built with them in its config.
+const CLEAN_LINK = `
+main: kit: entity: tape: {
+  alias: field: {}
+  name: "tape"
+  id: { field: "id", name: "id" }
+  field: {
+    id:     { name: "id",     kind: "field", type: "\`$STRING\`", required: true }
+    source: { name: "source", kind: "field", type: "\`$OBJECT\`" }
+  }
+  fields: {
+    "id":     { h: 'Id',     n: "id",     r: true,  t: "\`$STRING\`" }
+    "source": { h: 'Source', n: "source", r: false, t: "\`$OBJECT\`" }
+  }
+  op: load: {
+    name: "load"
+    points: [
+      {
+        g: { params: [
+          { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "t01" }
+        ] }
+        m: "GET", o: "/tape/{id}", s: [{ lit: "tape" }, { var: "id" }]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      }
+      {
+        g: { params: [
+          { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "t01" }
+        ] }
+        m: "GET", o: "/tape/{id}/audio-link", s: [{ lit: "tape" }, { var: "id" }, { lit: "audio-link" }]
+        q: { "$action": "audio_link", exist: ["id"] }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+        bn: { link: [
+          { url: "source.href", slot: "audio", dir: "read", expires: "source.until", origins: ["https://files.example.net"] }
+          { url: "header:location", slot: "cover", dir: "read" }
+        ] }
+      }
+    ]
+  }
+}
+
+main: kit: flow: BasicTapeFlow: {
+  entity: "tape", kind: "basic", name: "BasicTapeFlow"
+  step: [
+    { o: "load", i: { ref: "tape_ref01", srcdatavar: "tape_ref01_data", suffix: "_dt0" } }
   ]
 }
 `
@@ -13294,6 +13417,24 @@ async function cleanSweep(t: any, lane: CleanLane, sdkroot: string, model: strin
   strictEqual(Number(answered![2]), 0,
     'the ' + lane.target + ' sweep found a response of bytes that left the SDK')
 
+  if (ANSWER_TARGETS.includes(lane.target)) {
+    const answer = ran.out.match(CLEAN_ANSWER_LINE)
+    ok(null != answer, 'the ' + lane.target + ' sweep did not report a search ' +
+      'for a field of an answer:\n' + tail(ran.out))
+    ok(0 < Number(answer![1]), 'the ' + lane.target + ' sweep searched no answer')
+    strictEqual(Number(answer![2]), 0,
+      'the ' + lane.target + ' sweep found a field of an answer that left the SDK')
+  }
+
+  if (LINK_TARGETS.includes(lane.target) && model.includes(CLEAN_LINK)) {
+    const link = ran.out.match(CLEAN_LINK_LINE)
+    ok(null != link, 'the ' + lane.target + ' sweep did not report a search ' +
+      'for a link to a file:\n' + tail(ran.out))
+    ok(0 < Number(link![1]), 'the ' + lane.target + ' sweep was handed no link')
+    strictEqual(Number(link![2]), 0,
+      'the ' + lane.target + ' sweep found a link to a file that left the SDK')
+  }
+
   if (CAPABILITY_TARGETS.includes(lane.target)) {
     const capability = ran.out.match(CLEAN_CAPABILITY_LINE)
     ok(null != capability, 'the ' + lane.target + ' sweep did not report a search ' +
@@ -13346,7 +13487,7 @@ describe('the canary sweep runs from a generated SDK', () => {
             (null == auth.features ? '' : '-bare'))
           const shaped = true === auth.mixed && SHAPE_TARGETS.includes(lane.target)
           const out = await cleanSweep(t, lane, sdkroot,
-            auth.extra + CLEAN_BINARY + (shaped ? CLEAN_MIXED : ''),
+            auth.extra + CLEAN_BINARY + CLEAN_LINK + (shaped ? CLEAN_MIXED : ''),
             shaped ? [...CLEAN_FEATURES, 'binary'] : auth.features ?? CLEAN_FEATURES,
             auth.name + ' auth')
           if (null != out && null != auth.unkeyed && CLEAN_STREAMED.includes(lane.target)) {
@@ -13933,6 +14074,26 @@ const BASIC_AUTH_MODEL = `
 main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'Authorization' }
 `
 
+// A credential the client places, which the secrets feature refreshes.
+const PLACED_AUTH_MODEL = 'main: kit: config: auth: active: true\n'
+
+// Requests at once that need a token share one refresh: the first requests,
+// requests refused for their token, requests made while one is refreshed, and
+// requests past the token's life.
+const REFRESH_LINES = [
+  /\brefresh: ([1-9]\d*) of \1 first requests shared 1 failed refresh\(s\)\s*$/m,
+  /\brefusal: ([1-9]\d*) of \1 refused requests shared 1 refresh\(s\)\s*$/m,
+  /\bplacement: ([1-9]\d*) of \1 requests made while a token was refreshed shared 1 refresh\(s\)\s*$/m,
+  /\brenewal: ([1-9]\d*) of \1 requests past their token's life shared 1 refresh\(s\)\s*$/m,
+]
+
+// Where a call's time limit interrupts it, the refresh it was making goes on,
+// and one that is never answered ends at a limit of its own.
+const STOPPED_LINES = [
+  /\bstopped: ([1-9]\d*) of \1 requests answered after a call's limit stopped it refreshing, 2 refresh token\(s\) sent once each\s*$/m,
+  /\bunanswered: ([1-9]\d*) of \1 requests ended with a refresh that got no answer\s*$/m,
+]
+
 const CPP_CONCURRENCY_LANE: ConcurrencyLane = {
   target: 'cpp',
   runner: 'test/concurrency_test.cpp',
@@ -13950,10 +14111,12 @@ const CPP_CONCURRENCY_LANE: ConcurrencyLane = {
   },
   every: true,
   ran: [
-    /concurrency_test: 9 tests, 14 checks, 0 failures/,
+    /concurrency_test: 15 tests, 30 checks, 0 failures/,
     /concurrency_test: ([1-9]\d*) of \1 requests carried the Basic pair/,
     /concurrency_test: test mode: ([1-9]\d*) of \1 loads of \w+ succeeded/,
     /concurrency_test: features: ran ([1-9]\d*) of \1$/m,
+    ...REFRESH_LINES,
+    /\bwaiting: 1 of 1 requests needing no refresh answered while one ran\s*$/m,
     ABANDONED_WRITES,
     ABANDONED_COST,
   ],
@@ -13979,8 +14142,8 @@ const OCAML_CONCURRENCY_LANE: ConcurrencyLane = {
     /^test mode: kept ([1-9]\d*) of \1 records$/m,
     /^cache: max 0 answered 2 of 2 requests$/m,
     /^signing: ([1-9]\d*) signing clients signed ([1-9]\d*) and resolved \2 of \2 requests and refreshed 0 token\(s\); \1 refreshing clients refreshed \1 token\(s\)$/m,
-    /^refresh: ([1-9]\d*) of \1 first requests shared 1 failed refresh\(s\)$/m,
-    /concurrency_test: 8 passed, 0 failed/,
+    ...REFRESH_LINES,
+    /concurrency_test: 11 passed, 0 failed/,
   ],
   unsupported: /Cannot find file .*threads\.cma/,
 }
@@ -14006,6 +14169,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       }
     },
     every: true,
+    extra: PLACED_AUTH_MODEL,
     ran: [
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentFirstRequestsSucceed\b/m,
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentResolutionsShareOneCachedOperation\b/m,
@@ -14015,8 +14179,9 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentFeatures\b/m,
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentAbandonedAttemptLeavesItsCallAlone\b/m,
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentAbandonedAttemptIsChargedToItsOperation\b/m,
-      /^\s*Total tests: 8\b/m,
+      /^\s*Total tests: 12\b/m,
       /^\s*features: ran ([1-9]\d*) of \1\s*$/m,
+      ...REFRESH_LINES,
       ABANDONED_WRITES,
       ABANDONED_COST,
     ],
@@ -14031,6 +14196,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     },
     exec: goConcurrency,
     every: true,
+    extra: PLACED_AUTH_MODEL,
     ran: [
       /^--- PASS: TestConcurrentFirstRequests /m,
       /^--- PASS: TestConcurrentOperationResolution /m,
@@ -14043,6 +14209,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /^--- PASS: TestConcurrentAbandonedAttempt /m,
       /^--- PASS: TestConcurrentAbandonedCost /m,
       /: features: ran ([1-9]\d*) of \1$/m,
+      ...REFRESH_LINES,
       ABANDONED_WRITES,
       ABANDONED_COST,
     ],
@@ -14061,9 +14228,11 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       }
     },
     every: true,
+    extra: PLACED_AUTH_MODEL,
     ran: [
-      /Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: .* in [\w.]*\.ConcurrencyTest$/m,
+      /Tests run: 12, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: .* in [\w.]*\.ConcurrencyTest$/m,
       /^features: ran ([1-9]\d*) of \1$/m,
+      ...REFRESH_LINES,
       ABANDONED_WRITES,
       ABANDONED_COST,
     ],
@@ -14080,9 +14249,11 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
         : { bin: gradle, args: ['--console=plain', 'test', '--tests', '*ConcurrencyTest*'] }
     },
     every: true,
+    extra: PLACED_AUTH_MODEL,
     ran: [
-      /<testsuite name="[^"]*ConcurrencyTest" tests="8" skipped="0" failures="0" errors="0"/,
+      /<testsuite name="[^"]*ConcurrencyTest" tests="12" skipped="0" failures="0" errors="0"/,
       /^\s*features: ran ([1-9]\d*) of \1$/m,
+      ...REFRESH_LINES,
       ABANDONED_WRITES,
       ABANDONED_COST,
     ],
@@ -14104,11 +14275,14 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
         : { bin: scalacli, args: ['run', '.', '--main-class', 'SdkConcurrencyTestMain'] }
     },
     every: true,
+    extra: PLACED_AUTH_MODEL,
     // The concurrency checks, and the shared config check that ends every
     // report.
     ran: [
-      /CONCURRENCY PASS 10 {2}FAIL 0/,
+      /CONCURRENCY PASS 15 {2}FAIL 0/,
       /^features: ran ([1-9]\d*) of \1$/m,
+      ...REFRESH_LINES,
+      /^waiting: 1 of 1 requests needing no refresh answered while one ran$/m,
       ABANDONED_WRITES,
       ABANDONED_COST,
     ],
@@ -14123,7 +14297,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     extra: undefined,
     exec: cppConcurrencyPlain,
     ran: [
-      /concurrency_test: 9 tests, 14 checks, 0 failures/,
+      /concurrency_test: 15 tests, 14 checks, 0 failures/,
       /concurrency_test: 0 of [1-9]\d* requests carried the Basic pair/,
       /concurrency_test: test mode: ([1-9]\d*) of \1 loads of \w+ succeeded/,
       /concurrency_test: features: ran ([1-9]\d*) of \1$/m,
@@ -14139,6 +14313,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     // -rP shows what a passing test printed, the features line among it.
     command: () => pytest(['test/test_concurrency.py', '-v', '-rP', '-p', 'no:cacheprovider']),
     every: true,
+    extra: PLACED_AUTH_MODEL,
     ran: [
       /::test_concurrent_resolutions_share_one_cached_operation PASSED/,
       /::test_concurrent_registration_keeps_every_secret_masked PASSED/,
@@ -14146,6 +14321,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /::test_concurrent_features_count_each_request_once PASSED/,
       /::test_concurrent_test_mode_requests_succeed PASSED/,
       /^features: ran ([1-9]\d*) of \1$/m,
+      ...REFRESH_LINES,
     ],
   },
   {
@@ -14154,6 +14330,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     needs: 'ruby with minitest',
     command: () => minitest(['test/concurrency_test.rb', '-v']),
     every: true,
+    extra: PLACED_AUTH_MODEL,
     ran: [
       /ConcurrencyTest#test_concurrent_resolutions_share_one_cached_operation = [\d.]+ s = \./,
       /ConcurrencyTest#test_concurrent_registration_keeps_every_secret_masked = [\d.]+ s = \./,
@@ -14162,7 +14339,10 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /ConcurrencyTest#test_concurrent_features_count_each_request_once = [^=]*[\d.]+ s = \./,
       /ConcurrencyTest#test_concurrent_test_mode_requests_succeed = [\d.]+ s = \./,
       /^features: ran ([1-9]\d*) of \1$/m,
-      /^5 runs, \d+ assertions, 0 failures, 0 errors, 0 skips$/m,
+      ...REFRESH_LINES,
+      /\bwaiting: 1 of 1 requests needing no refresh answered while one ran\s*$/m,
+      ...STOPPED_LINES,
+      /^15 runs, \d+ assertions, 0 failures, 0 errors, 0 skips$/m,
     ],
   },
   {
@@ -14175,9 +14355,13 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       return null == clj ? null : { bin: clj, args: ['-M:test', '--sdk-only'] }
     },
     every: true,
+    extra: PLACED_AUTH_MODEL,
     ran: [
-      /^concurrency: 7 check\(s\), 0 failed$/m,
+      /^concurrency: 16 check\(s\), 0 failed$/m,
       /^features: ran ([1-9]\d*) of \1$/m,
+      ...REFRESH_LINES,
+      /^waiting: 1 of 1 requests needing no refresh answered while one ran$/m,
+      ...STOPPED_LINES,
       ABANDONED_WRITES,
       ABANDONED_COST,
     ],
@@ -14213,11 +14397,12 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       // ExUnit's trace prints a test's name and then what the test prints.
       /\bfeatures: ran ([1-9]\d*) of \1$/m,
       /\bsigning: ([1-9]\d*) signing clients signed ([1-9]\d*) of \2 requests and refreshed 0 token\(s\); \1 refreshing clients refreshed \1 token\(s\)$/m,
-      /\brefresh: ([1-9]\d*) of \1 first requests shared 1 failed refresh\(s\)$/m,
+      ...REFRESH_LINES,
+      ...STOPPED_LINES,
       /\block: the server outlived its starter's application$/m,
       ABANDONED_WRITES,
       ABANDONED_COST,
-      exunitPassed('9'),
+      exunitPassed('15'),
     ],
   },
   {
@@ -14236,13 +14421,15 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
         : { bin: swift, args: ['test', '-j', '2', '--skip-build', '--filter', 'ConcurrencyTest'] }
     },
     every: true,
+    extra: PLACED_AUTH_MODEL,
     ran: [
       /Test Case '[^']*testConcurrentFeaturesCountEachRequestOnce[^']*' passed/,
       /Test Case '[^']*testConcurrentTestModeRequestsSucceed[^']*' passed/,
       /^features: ran ([1-9]\d*) of \1$/m,
+      ...REFRESH_LINES,
       ABANDONED_WRITES,
       ABANDONED_COST,
-      /Executed 7 tests, with 0 failures/,
+      /Executed 11 tests, with 0 failures/,
     ],
   },
   OCAML_CONCURRENCY_LANE,
@@ -14260,7 +14447,10 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /^cache: skipped, this SDK lacks the cache feature$/m,
       /^signing: skipped, this SDK lacks the hmac or the secrets feature$/m,
       /^refresh: skipped, this SDK lacks the secrets feature$/m,
-      /concurrency_test: 8 passed, 0 failed/,
+      /^refusal: skipped, this SDK lacks the secrets feature$/m,
+      /^placement: skipped, this SDK lacks the secrets feature$/m,
+      /^renewal: skipped, this SDK lacks the secrets feature$/m,
+      /concurrency_test: 11 passed, 0 failed/,
     ],
   },
 ]
@@ -15809,6 +15999,8 @@ describe('the secrets suite runs from a generated SDK', () => {
       authOff(lane.target, ran.out, 'option')
       clientGrant(lane.target, ran.out)
       refreshExpiry(lane.target, ran.out)
+      refreshRotated(lane.target, ran.out)
+      carriedToken(lane.target, ran.out)
       exchangeUrl(lane.target, ran.out)
       refusalBare(lane.target, ran.out)
       ownCredential(lane.target, ran.out)
@@ -21404,7 +21596,7 @@ describe('the body codecs run from a generated SDK', () => {
       const sdkroot = Path.join(tmp, lane.target)
       // A session entity's raw append is not a slot: the suite must pass beside one.
       const sessions = SESSION_TARGETS.includes(lane.target)
-      const files = await generateTo(lane.target, sdkroot, CODEC_MODEL + '\n' + KEPT_MODEL +
+      const files = await generateTo(lane.target, sdkroot, CODEC_MODEL + '\n' + KEPT_MODEL + '\n' + DEEP_MODEL +
         (sessions ? '\n' + SESSION_MODEL : '') + mixed(lane.target) + '\n' + SHAPE_BADGE)
 
       ok(null != files[lane.runner], 'the codec suite was not generated into the SDK: expected ' +
@@ -21863,6 +22055,8 @@ type BinaryLane = {
   feature?: string | RegExp
   // Core files a name scan would mistake for the feature's.
   core?: RegExp
+  // The cases the suite runs for any API, such as those of a transfer's limits.
+  always?: number
 }
 
 // Whether a generated file is the binary feature's own source.
@@ -22604,6 +22798,7 @@ const BINARY_LANES: BinaryLane[] = [
     target: 'ocaml',
     runner: 'test/feature/binary/binary_test.ml',
     needs: 'ocamlc with its unix library, and make',
+    always: 7,
     prepare: (sdkroot) => {
       const built = run(toolchain('make')!, ['OCAMLC=' + toolchain('ocamlc'), 'build'], sdkroot)
       return built.ok ? null : 'the generated SDK does not type-check:\n' + tail(built.out)
@@ -25315,10 +25510,11 @@ describe('a project\'s test files are where its generated tests read them', () =
 
 
 // The lane's SDK in a FULL project, its model the secrets model and `extra`
-// unless `model` is another, and the last run of its whole suite; undefined
-// where the lane skipped.
+// unless `model` is another, over the fixture's API unless `api` is another,
+// and the last run of its whole suite; undefined where the lane skipped.
 async function wholeSuite(
   t: any, lane: WholeLane, tmp: string, extra = '', model = SECRETS_MODEL + extra, features = EVERY_FEATURE,
+  api?: string,
 ): Promise<Run | undefined> {
   if (!WHOLE_SUITES) return t.skip('a nightly lane: ' + WHOLE_SUITES_OFF)
   const corpus = projectCorpus()
@@ -25334,9 +25530,9 @@ async function wholeSuite(
   const project = Path.join(tmp, lane.target)
   const sdkroot = Path.join(project, lane.target)
   try {
-    await generateTo(lane.target, sdkroot, model, features, { top: true })
+    await generateTo(lane.target, sdkroot, model, features, { top: true, api })
     materialise(projectTestFiles(
-      makeModel([lane.target], undefined, model, features), corpus), project)
+      makeModel([lane.target], undefined, model, features, undefined, api), corpus), project)
     const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
     ok(null == notready, lane.target + ': ' + notready)
 
@@ -26664,7 +26860,8 @@ describe('a generated suite finds what to call where every load and list needs a
 
       const out = binarySuiteOut(t, lane, sdkroot)
       if (undefined === out) return
-      strictEqual(binaryCases(out), 1, lane.target + ': the binary suite did not send the form\'s file:\n' + tail(out))
+      strictEqual(binaryCases(out), 1 + (lane.always ?? 0),
+        lane.target + ': the binary suite did not send the form\'s file:\n' + tail(out))
       removeTree(sdkroot)
     })
   }
@@ -26909,6 +27106,137 @@ describe('a route that needs escaping compiles in every target\'s generated test
       }
     })
   }
+})
+
+
+// Here only a file loads without an argument, so the origin suite skips, by
+// name, each case that needs a plain load without one.
+describe('the generated tests of an API whose one load without an argument answers a file', () => {
+
+  const NO_PLAIN_LOAD = /this SDK has no entity whose load takes no path parameter/
+
+  type FileLoadLane = {
+    target: string,
+    needs: string,
+    command: () => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null,
+    passed: RegExp,
+    skipped: RegExp,
+  }
+
+  const lanes: FileLoadLane[] = [
+    {
+      target: 'go',
+      needs: 'go',
+      command: () => {
+        const go = toolchain('go')
+        return null == go ? null : { bin: go, args: ['test', './test/', '-count=1', '-v', '-run', '^TestOrigin'] }
+      },
+      passed: /^--- PASS: TestOrigin/m,
+      skipped: NO_PLAIN_LOAD,
+    },
+    {
+      target: 'py',
+      needs: 'python3 with pytest',
+      command: () => pytest(['-rs', Path.join('test', 'test_origin.py')]),
+      passed: /[1-9]\d* passed/,
+      skipped: NO_PLAIN_LOAD,
+    },
+    {
+      target: 'php',
+      needs: 'php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)',
+      command: () => phpunitViaComposer([Path.join('test', 'OriginTest.php')]),
+      passed: /^Tests: [1-9]\d*, Assertions: [1-9]/m,
+      // PHPUnit's options for the reasons differ by version.
+      skipped: /Skipped: [1-9]/,
+    },
+    {
+      target: 'rb',
+      needs: 'ruby with minitest',
+      command: () => minitest([Path.join('test', 'origin_test.rb'), '-v']),
+      passed: /[1-9]\d* runs, [1-9]\d* assertions, 0 failures, 0 errors/,
+      skipped: NO_PLAIN_LOAD,
+    },
+    {
+      target: 'lua',
+      needs: 'busted',
+      command: () => busted([Path.join('test', 'origin_test.lua')]),
+      passed: /[1-9]\d* successes/,
+      skipped: NO_PLAIN_LOAD,
+    },
+    {
+      target: 'perl',
+      needs: 'perl with Test::More',
+      command: () => {
+        const perl = toolchain('perl')
+        return null == perl || !probeOk(perl, ['-MTest::More', '-e', '1'])
+          ? null
+          : { bin: perl, args: ['-Ilib', Path.join('t', 'origin.t')] }
+      },
+      passed: /origin: ran [1-9]\d* case/,
+      skipped: NO_PLAIN_LOAD,
+    },
+  ]
+
+  let tmp = ''
+  let api: Promise<string> | undefined
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-fileload-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  const archiveApi = (): Promise<string> =>
+    api = api ?? apiSource(Path.join(tmp, 'def'), { dir: 'fileload', file: 'archive.json', slug: 'archive' })
+
+  // The target's SDK, in a project that holds what its entity tests read.
+  const archive = async (target: string): Promise<string> => {
+    const source = await archiveApi()
+    const project = Path.join(tmp, target)
+    const root = Path.join(project, target)
+    await generateTo(target, root, undefined, undefined, { api: source })
+    materialise(projectTestFiles(
+      makeModel([target], undefined, undefined, undefined, undefined, source), null), project)
+    return root
+  }
+
+  for (const lane of lanes) {
+    test(lane.target + ': the origin suite passes where no plain load goes without an argument', async (t) => {
+      const cmd = lane.command()
+      if (null == cmd) return t.skip(lane.target + ': needs ' + lane.needs)
+      const root = await archive(lane.target)
+      const res = run(cmd.bin, cmd.args, root, cmd.env)
+      if (res.timedOut) return t.skip(lane.target + ': ' + res.out)
+      ok(res.ok, lane.target + ': the origin suite failed:\n' + failedTail(res.out))
+      ok(lane.passed.test(res.out), lane.target + ': the origin suite ran no case:\n' + tail(res.out))
+      ok(lane.skipped.test(res.out), lane.target + ': no case was skipped for want of a plain load:\n' + tail(res.out))
+      removeTree(root)
+    })
+  }
+
+  for (const lane of WHOLE_SUITE_LANES) {
+    test(lane.target + ': make test passes where a load answers a file and a create sends one', async (t) => {
+      const ran = await wholeSuite(t, { ...lane, twice: false }, Path.join(tmp, 'whole'), '', '', EVERY_FEATURE,
+        await archiveApi())
+      if (null == ran) return
+      ok(null == lane.ran || lane.ran.test(ran.out), lane.target + ': the suite ran no test:\n' + tail(ran.out))
+    })
+  }
+
+  test('perl: the tests of a file sent or loaded without an argument, and of one below parents, pass', async (t) => {
+    const perl = toolchain('perl')
+    if (null == perl || !probeOk(perl, ['-MTest::More', '-e', '1'])) return t.skip('perl: needs perl with Test::More')
+    const root = await archive('perl')
+    for (const file of ['t/asset_entity.t', 't/report_entity.t', 't/paper_entity.t', 't/codec_test.t']) {
+      const res = run(perl, ['-Ilib', file], root)
+      if (res.timedOut) return t.skip('perl: ' + res.out)
+      ok(res.ok && !/^not ok/m.test(res.out) && /^ok \d+/m.test(res.out),
+        'perl: ' + file + ' failed:\n' + failedTail(res.out))
+    }
+    removeTree(root)
+  })
 })
 
 

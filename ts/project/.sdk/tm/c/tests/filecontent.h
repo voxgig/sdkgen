@@ -60,15 +60,16 @@ static inline Entity* ff_at(ProjectNameSDK* sdk, const char* name, voxgig_value*
   return e;
 }
 
-// What the mock serves for a slot the flow did not write: 64 bytes of the
-// content rule, under the record the binding names and under each the flow made.
-static inline voxgig_value* ff_seed(const char* entity, voxgig_value* match, voxgig_value* made,
+// What the mock serves for a slot the flow did not write: 64 bytes of the content
+// rule, under the record the binding names, or with no id under each there is.
+static inline voxgig_value* ff_seed(const char* entity, voxgig_value* match, voxgig_value* own,
                                     const char* slot) {
-  voxgig_list* own = voxgig_as_list(made);
+  voxgig_value* named = getp(match, "id");
+  voxgig_list* ids = voxgig_as_list(voxgig_is_string(named) ? clist(1, named) : own);
   voxgig_value* held = v_map();
   uint8_t* c = file_content("bytes", 64, 0);
-  for (size_t i = 0; i <= own->len; i++) {
-    voxgig_value* id = i < own->len ? own->items[i] : getp(match, "id");
+  for (size_t i = 0; i < ids->len; i++) {
+    voxgig_value* id = ids->items[i];
     if (!voxgig_is_string(id)) continue;
     setp(held, voxgig_as_string(id), cmap(1, '\0' == slot[0] ? "$body" : slot,
       voxgig_new_string_n((const char*)c, 64)));

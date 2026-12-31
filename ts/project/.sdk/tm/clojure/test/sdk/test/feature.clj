@@ -209,25 +209,25 @@
     "urls" ["/w"] "paging" {"cursor" "c9" "hasMore" false}}
    {"name" "a total" "page" {"total" "body.meta.count"}
     "res" {"meta" {"count" 240}}
-    "urls" ["/w?page=1"] "paging" {"totalCount" 240 "hasMore" false}}
+    "urls" ["/w"] "paging" {"totalCount" 240 "hasMore" false}}
    {"name" "a total the header states" "page" {"total" "body.meta.count"}
     "headers" {"x-total-count" "5"} "res" {"meta" {"count" 240}}
-    "urls" ["/w?page=1"] "paging" {"totalCount" 5 "hasMore" false}}
+    "urls" ["/w"] "paging" {"totalCount" 5 "hasMore" false}}
    {"name" "a relative next link at another path" "page" {"next" "body.links.next"}
     "options" {"next" "url"} "res" {"links" {"next" "?after=2"}}
-    "urls" ["/w?page=1" "/w?after=2"] "paging" {"next" "/w?after=2" "hasMore" true}}
+    "urls" ["/w" "/w?after=2"] "paging" {"next" "/w?after=2" "hasMore" true}}
    {"name" "a route that takes a cursor" "query" ["cursor"]
     "res" {} "urls" ["/w"] "paging" {"hasMore" false}}
    {"name" "a route that takes a cursor and a page number" "query" ["cursor" "page"]
     "res" {} "urls" ["/w?page=1"] "paging" {"hasMore" false}}
    {"name" "a blank cursor"
     "answers" [{"res" {"next_cursor" "c2"}} {"res" {"next_cursor" " "}}]
-    "urls" ["/w?page=1" "/w?cursor=c2"]
+    "urls" ["/w" "/w?cursor=c2"]
     "paging" {"cursor" nil "hasMore" false "unreachable" nil}}
    {"name" "a blank header"
     "answers" [{"res" {} "headers" {"x-next-page" "2"}}
       {"res" {} "headers" {"x-next-page" "" "x-total-count" ""}}]
-    "urls" ["/w?page=1" "/w?page=2"]
+    "urls" ["/w" "/w?page=2"]
     "paging" {"nextPage" nil "totalCount" nil "hasMore" false}}
    {"name" "a cursor of 0" "query" ["cursor"]
     "answers" [{"res" {"next_cursor" 7}} {"res" {"next_cursor" 0}}]
@@ -235,10 +235,10 @@
    {"name" "a next page of 0"
     "answers" [{"res" {} "headers" {"x-next-page" "2"}}
       {"res" {} "headers" {"x-next-page" "0"}}]
-    "urls" ["/w?page=1" "/w?page=2"] "paging" {"nextPage" nil "hasMore" false}}
+    "urls" ["/w" "/w?page=2"] "paging" {"nextPage" nil "hasMore" false}}
    {"name" "a next page of false"
     "answers" [{"res" {"next_page" 2}} {"res" {"next_page" false}}]
-    "urls" ["/w?page=1" "/w?page=2"] "paging" {"nextPage" nil "hasMore" false}}
+    "urls" ["/w" "/w?page=2"] "paging" {"nextPage" nil "hasMore" false}}
    {"name" "more pages by their number" "query" ["page"]
     "answers" [{"res" {"has_more" true}} {"res" {"has_more" true}}
       {"res" {"has_more" false}}]
@@ -250,19 +250,19 @@
     "bodies" [{"page" 1} {"page" 2}]}
    {"name" "more pages and nothing to ask with"
     "answers" [{"res" {"has_more" true}}]
-    "urls" ["/w?page=1"]
+    "urls" ["/w"]
     "paging" {"nextPage" nil "hasMore" false "unreachable" true}}
-   {"name" "a link to the page just asked for" "options" {"limit" 5}
+   {"name" "a link to the page just asked for" "query" ["page"] "options" {"limit" 5}
     "answers" [{"res" {"next" "/w?page=1"}}]
     "urls" ["/w?limit=5&page=1"]
     "paging" {"next" "/w?page=1" "hasMore" false "unreachable" true}}
-   {"name" "the page number just asked for"
+   {"name" "the page number just asked for" "query" ["page"]
     "answers" [{"res" {"next_page" 2}} {"res" {"next_page" 2}}]
     "urls" ["/w?page=1" "/w?page=2"]
     "paging" {"nextPage" 2 "hasMore" false "unreachable" true}}
    {"name" "a cursor that comes back"
     "answers" [{"res" {"next_cursor" "c2"}} {"res" {"next_cursor" "c2"}}]
-    "urls" ["/w?page=1" "/w?cursor=c2"]
+    "urls" ["/w" "/w?cursor=c2"]
     "paging" {"cursor" "c2" "hasMore" false "unreachable" true}}
    {"name" "a scroll until a page is empty" "query" ["cursor"]
     "page" {"cursor" "headers.x-cursor"}
@@ -285,21 +285,21 @@
     "urls" ["/w?page=1" "/w?page=2"] "paging" {"hasMore" false}}
    {"name" "a cursor beside an empty next cursor"
     "answers" [{"res" {"cursor" "c1" "next_cursor" nil}}]
-    "urls" ["/w?page=1"] "paging" {"cursor" nil "hasMore" false}}
+    "urls" ["/w"] "paging" {"cursor" nil "hasMore" false}}
    {"name" "a link to another origin"
     "answers" [{"res" {"next" "https://other.test/w?page=2"}}]
-    "urls" ["/w?page=1"]
+    "urls" ["/w"]
     "paging" {"next" nil "foreign" "https://other.test/w?page=2"
       "hasMore" false "unreachable" true}}
    {"name" "a URL for the next page"
     "answers" [{"res" {"next_page" "http://api.test/w?page=2"}} {"res" {"next_page" nil}}]
-    "urls" ["/w?page=1" "/w?page=2"] "paging" {"next" nil "nextPage" nil "hasMore" false}}
+    "urls" ["/w" "/w?page=2"] "paging" {"next" nil "nextPage" nil "hasMore" false}}
    {"name" "a path for the next page"
     "answers" [{"res" {"nextPage" "/w?after=2"}} {"res" {"nextPage" ""}}]
-    "urls" ["/w?page=1" "/w?after=2"] "paging" {"next" nil "nextPage" nil "hasMore" false}}
+    "urls" ["/w" "/w?after=2"] "paging" {"next" nil "nextPage" nil "hasMore" false}}
    {"name" "a page number where a next is a link" "options" {"next" "url"}
     "answers" [{"res" {"next_page" "2"}} {"res" {}}]
-    "urls" ["/w?page=1" "/w?page=2"] "paging" {"next" nil "hasMore" false}}
+    "urls" ["/w" "/w?page=2"] "paging" {"next" nil "hasMore" false}}
    {"name" "a next that is a page number" "query" ["page"]
     "answers" [{"res" {"next" 2}} {"res" {"next" "3"}} {"res" {"next" nil}}]
     "urls" ["/w?page=1" "/w?page=2" "/w?page=3"]
@@ -316,11 +316,11 @@
    {"name" "a link inside a next"
     "answers" [{"res" {"next" {"href" "?after=2"}}} {"res" {"next" {"url" "/w?after=3"}}}
       {"res" {"next" {"page" 4}}}]
-    "urls" ["/w?page=1" "/w?after=2" "/w?after=3"]
+    "urls" ["/w" "/w?after=2" "/w?after=3"]
     "paging" {"next" nil "cursor" nil "hasMore" false}}
    {"name" "a link inside an object at another path" "page" {"next" "body._links.next"}
     "answers" [{"res" {"_links" {"next" {"href" "?page=2"}}}} {"res" {"_links" {}}}]
-    "urls" ["/w?page=1" "/w?page=2"] "paging" {"next" nil "cursor" nil "hasMore" false}}
+    "urls" ["/w" "/w?page=2"] "paging" {"next" nil "cursor" nil "hasMore" false}}
    {"name" "a next that is a flag" "query" ["page"]
     "answers" [{"res" {"next" true}} {"res" {"next" false}}]
     "urls" ["/w?page=1" "/w?page=2"] "paging" {"cursor" nil "nextPage" nil "hasMore" false}}
@@ -386,7 +386,7 @@
     "urls" ["/w?page=1"] "paging" {"nextPage" nil "hasMore" false "unreachable" nil}}
    {"name" "a page count on a route that takes no page"
     "answers" [{"res" {"totalPages" 3}}]
-    "urls" ["/w?page=1"] "paging" {"nextPage" nil "hasMore" false "unreachable" nil}}
+    "urls" ["/w"] "paging" {"nextPage" nil "hasMore" false "unreachable" nil}}
    {"name" "a page count from page 0" "page" {"pages" "headers.x-pages"} "query" ["page"]
     "options" {"startPage" 0} "answers" [{"res" [1 2] "headers" {"x-pages" "3"}}
       {"res" [3 4] "headers" {"x-pages" "3"}} {"res" [5] "headers" {"x-pages" "3"}}]
@@ -396,6 +396,33 @@
     "answers" [{"res" [1 2] "headers" {"x-next-page" "1"}}
       {"res" [3 4] "headers" {"x-next-page" "2"}} {"res" [5] "headers" {"x-next-page" ""}}]
     "urls" ["/w?page=0" "/w?page=1" "/w?page=2"] "paging" {"nextPage" nil "hasMore" false}}
+   {"name" "a cursor under the name the model records" "query" ["marker"]
+    "page" {"cursor" "body.next_marker" "param" {"cursor" "marker"}}
+    "answers" [{"res" {"next_marker" "m2"}} {"res" {"next_marker" ""}}]
+    "urls" ["/w" "/w?marker=m2"] "paging" {"cursor" nil "hasMore" false}}
+   {"name" "a page number and a size under the names the model records" "options" {"limit" 2}
+    "query" ["pageNumber" "perPage"] "page" {"param" {"page" "pageNumber" "limit" "perPage"} "start" 0}
+    "answers" [{"res" {"totalPages" 2}} {"res" {"totalPages" 2}}]
+    "urls" ["/w?pageNumber=0&perPage=2" "/w?pageNumber=1&perPage=2"]
+    "paging" {"nextPage" nil "hasMore" false "unreachable" nil}}
+   {"name" "a name an option sets over the one the model records" "query" ["after" "marker"]
+    "options" {"cursorParam" "after"} "page" {"cursor" "body.next_marker" "param" {"cursor" "marker"}}
+    "answers" [{"res" {"next_marker" "m2"}} {"res" {"next_marker" nil}}]
+    "urls" ["/w" "/w?after=m2"] "paging" {"cursor" nil "hasMore" false}}
+   {"name" "a first page an option sets over the one the model records" "query" ["page"]
+    "options" {"startPage" 1} "page" {"start" 0} "answers" [{"res" {"totalPages" 1}}]
+    "urls" ["/w?page=1"] "paging" {"nextPage" nil "hasMore" false "unreachable" nil}}
+   {"name" "a place whose name holds a dot" "page" {"next" "body.@odata.nextLink"}
+    "answers" [{"res" {"@odata.nextLink" "http://api.test/w?skip=2"}} {"res" {}}]
+    "urls" ["/w" "/w?skip=2"] "paging" {"next" nil "hasMore" false}}
+   {"name" "a place inside another whose name holds a dot" "page" {"cursor" "body.meta.next.id"}
+    "query" ["cursor"] "answers" [{"res" {"meta" {"next.id" "c2"}}} {"res" {"meta" {}}}]
+    "urls" ["/w" "/w?cursor=c2"] "paging" {"cursor" nil "hasMore" false}}
+   {"name" "a first page an option sets on a route that declares no page" "options" {"startPage" 1}
+    "answers" [{"res" {"next_page" 2}} {"res" {}}]
+    "urls" ["/w?page=1" "/w?page=2"] "paging" {"nextPage" nil "hasMore" false}}
+   {"name" "a first page an option sets on a route that takes a cursor" "options" {"startPage" 1}
+    "query" ["cursor"] "answers" [{"res" {}}] "urls" ["/w"] "paging" {"cursor" nil "hasMore" false}}
    {"name" "GraphQL cursors" "vars" ["after"] "body" {"query" "q"}
     "answers" [{"res" {"data" {"w" {"pageInfo" {"endCursor" "c2" "hasNextPage" true}}}}}
       {"res" {"data" {"w" {"pageInfo" {"endCursor" "c3" "hasNextPage" false}}}}}]
@@ -415,7 +442,8 @@
 
 ;; A point as the generated config writes it.
 (defn- http-point [c]
-  (let [page (into {} (map (fn [[part path]] [part (str "`" path "`")]) (get c "page")))
+  (let [quoted #(if (string? %) (str "`" % "`") %)
+        page (into {} (map (fn [[part held]] [part (quoted held)]) (get c "page")))
         point {"kind" "http" "method" "GET"
                "args" {"query" (mapv (fn [n] {"name" n "orig" n "kind" "query"}) (get c "query"))}
                "transform" (cond-> {"res" "`body.items`"} (seq page) (assoc "page" page))}
@@ -425,15 +453,18 @@
 (defn- paging-point [c]
   (if-let [names (get c "vars")] (graphql-point names) (http-point c)))
 
+;; A route that declares the number of a page.
+(defn- numbered [] (http-point {"query" ["page"]}))
+
 ;; The documented hasMore loop, one request per page.
 (defn- paging-walk [reply & opts]
   (let [[server calls] (recording-server (fn [n _fd] [(reply n) nil]))
         h (make-harness [(apply fspec "paging" opts)] :server server)
         paging (vs/jm)
-        ctrl (vs/jm "paging" paging)]
-    (h-op h :opname "list" :path "/w" :ctrl ctrl)
-    (while (and (= true (mget paging "hasMore")) (< (count @calls) 4))
-      (h-op h :opname "list" :path "/w" :ctrl ctrl))
+        ctrl (vs/jm "paging" paging)
+        ask #(h-op h :opname "list" :path "/w" :point (numbered) :ctrl ctrl)]
+    (ask)
+    (while (and (= true (mget paging "hasMore")) (< (count @calls) 4)) (ask))
     [(mapv #(str (vs/getprop % "url")) @calls) paging]))
 
 ;; What a feature that lists its records on the client keeps of them: the
@@ -581,6 +612,150 @@
 (defn- sha256-b64 [^String data]
   (.encodeToString (java.util.Base64/getEncoder)
                    (.digest (java.security.MessageDigest/getInstance "SHA-256") (.getBytes data "ISO-8859-1"))))
+
+(defn- origin-ctx [h point]
+  (doto (core/make-context (vs/jm "opname" "load") (:rootctx h)) (core/oset! :point point)))
+
+;; As a transport that followed a redirect reports the answer: with the URL it
+;; came from.
+(defn- landed [url cost]
+  (doto (make-response 200 (vs/jm "ok" true) (vs/jm "x-cost" (str cost)))
+    (cond-> url (vs/setprop "url" url))))
+
+(def ^:private FILES {"servers" [{"url" "https://files.api.test/v1"}]})
+
+(defn- origin-checks [check]
+  (check "paging-a-link-to-a-server-the-operation-declares-is-followed-there" "paging"
+         (fn []
+           (let [link "https://files.api.test/v1/widget?after=b3"
+                 linked (fn [n _] [(make-response 200 (vs/jt n) (when (= 1 n) (vs/jm "link" (str "<" link ">; rel=\"next\"")))) nil])
+                 [server calls] (recording-server linked)
+                 h (make-harness [(fspec "paging")] :server server)
+                 paging (vs/jm)
+                 step #(h-op % :opname "list" :path "/widget" :ctrl (vs/jm "paging" %2) :point %3)]
+             (step h paging (node FILES))
+             (t/is-nil (mget paging "foreign") "a declared server's link was not followed")
+             (t/is-eq (mget paging "hasMore") true "more")
+             (step h paging (node FILES))
+             (t/is-eq (mapv #(vs/getprop % "url") @calls) ["http://api.test/widget" link] "each request")
+             (t/is-eq (mget paging "hasMore") false "the end")
+             (let [[server _] (recording-server linked)
+                   alone (vs/jm)]
+               (step (make-harness [(fspec "paging")] :server server) alone nil)
+               (t/is-eq (mget alone "foreign") link "no server declared")
+               (t/is-eq (mget alone "hasMore") false "no server declared: more")))))
+
+  (check "paging-a-path-in-a-link-from-a-declared-server-it-followed-stays-on-that-server" "paging"
+         (fn []
+           (let [links ["https://files.api.test/v1/widget?after=b3" "/v1/widget?after=c4"]
+                 [server calls] (recording-server
+                                 (fn [n _] [(make-response 200 (vs/jt n) (when-let [l (get links (dec n))]
+                                                                           (vs/jm "link" (str "<" l ">; rel=\"next\"")))) nil]))
+                 h (make-harness [(fspec "paging")] :server server)
+                 paging (vs/jm)
+                 step #(h-op h :opname "list" :path "/widget" :ctrl (vs/jm "paging" paging) :point (node FILES))]
+             (step) (step)
+             (t/is-eq (mget paging "next") "https://files.api.test/v1/widget?after=c4" "the second link")
+             (step)
+             (t/is-eq (mapv #(vs/getprop % "url") @calls)
+                      ["http://api.test/widget" "https://files.api.test/v1/widget?after=b3"
+                       "https://files.api.test/v1/widget?after=c4"] "each request")
+             (t/is-eq (mget paging "hasMore") false "the end"))))
+
+  (check "origin-cost-ratelimit-and-cache-leave-a-bare-request-out-of-what-they-count" "cost"
+         (fn []
+           (when (and (present? "ratelimit") (present? "cache"))
+             (let [sent (atom [])
+                   c (make-clock)
+                   h (make-harness [(fspec "cost" "header" "x-cost")
+                                    (fspec "ratelimit" "rate" 1 "burst" 3 "now" (clock-now c) "sleep" (clock-sleeper c))
+                                    (fspec "cache" "ttl" 10000)]
+                                   :server (fn [_ url fetchdef]
+                                             (swap! sent conj (str (if (core/bare? fetchdef) "bare " "api ") url))
+                                             [(landed nil 5) nil]))
+                   file "http://files.elsewhere.test/file"
+                   throttled #(or (mget (h-track h "_ratelimit") "throttled") 0)
+                   tally #(or (mget (h-track h "_cache") %) 0)
+                   cost #(h-track h "_cost")]
+               (dotimes [_ 4]
+                 (let [[res err] (core/bare-request (origin-ctx h nil) file (vs/jm "method" "GET"))]
+                   (t/is-nil err "error")
+                   (t/is-eq (vs/getprop res "status") 200 "status")))
+               (t/is-eq @sent (vec (repeat 4 (str "bare " file))) "bare requests")
+               (t/is-eq (mget (mget (cost) "total") "attempts") 0 "attempts")
+               (t/is-nil (mget (cost) "last") "last")
+               (t/is-eq [(throttled) (tally "hit") (tally "miss")] [0 0 0] "throttled, hits and misses")
+               (dotimes [_ 4]
+                 ((core/oget (:utility h) :fetcher) (origin-ctx h nil) "http://api.test/ok" (vs/jm "method" "GET" "headers" (vs/jm))))
+               (t/is-eq (subvec @sent 4) ["api http://api.test/ok"] "the API's requests")
+               (t/is-eq (mget (mget (cost) "total") "attempts") 1 "attempts")
+               (t/is-eq (mget (mget (cost) "last") "source") "header" "source")
+               (t/is-eq [(tally "hit") (tally "miss")] [3 1] "hits and misses")))))
+
+  (check "origin-ratelimit-paces-the-api's-requests-alone" "ratelimit"
+         (fn []
+           (let [c (make-clock)
+                 h (make-harness [(fspec "ratelimit" "rate" 1 "burst" 3 "now" (clock-now c) "sleep" (clock-sleeper c))]
+                                 :server (fn [_ _ _] [(landed nil 0) nil]))
+                 throttled #(or (mget (h-track h "_ratelimit") "throttled") 0)]
+             (dotimes [_ 4]
+               (core/bare-request (origin-ctx h nil) "http://files.elsewhere.test/file" (vs/jm "method" "GET")))
+             (t/is-eq (throttled) 0 "bare requests")
+             (dotimes [_ 4]
+               ((core/oget (:utility h) :fetcher) (origin-ctx h nil) "http://api.test/ok" (vs/jm "method" "GET" "headers" (vs/jm))))
+             (t/is-eq (throttled) 1 "the API's"))))
+
+  (check "origin-every-feature-that-wraps-the-transport-passes-a-bare-request-on-untouched" nil
+         (fn []
+           (doseq [spec [(fspec "cache") (fspec "cost" "header" "x-cost") (fspec "netsim")
+                         (fspec "proxy" "url" "http://proxy.example.test:3128") (fspec "ratelimit" "rate" 100)
+                         (fspec "retry") (fspec "timeout" "ms" 5000)]
+                   :let [name (get spec "name")]
+                   :when (present? name)]
+             (let [sent (atom [])
+                   h (make-harness [spec] :server (fn [_ _ fetchdef] (swap! sent conj fetchdef)
+                                                    [(make-response 403 (vs/jm) nil) nil]))
+                   [res err] (core/bare-request (origin-ctx h nil) "http://files.elsewhere.test/denied"
+                                                (vs/jm "method" "GET" "headers" (vs/jm "content-type" "application/octet-stream"
+                                                                                       "range" "bytes=0-9")))]
+               (t/is-nil err name)
+               (t/is-eq (vs/getprop res "status") 403 name)
+               (t/is-eq (count @sent) 1 (str name ": requests"))
+               (t/is-eq (into {} (vs/getprop (first @sent) "headers"))
+                        {"content-type" "application/octet-stream" "range" "bytes=0-9"} name)
+               (t/is-true (core/bare? (first @sent)) name)))))
+
+  (check "origin-cost-reads-a-price-only-from-an-answer-on-the-api's-origins" "cost"
+         (fn []
+           (doseq [[url point source] [["http://api.test/landed" FILES "header"]
+                                       ["https://files.api.test/landed" FILES "header"]
+                                       ["https://elsewhere.test/landed" FILES "unit"]
+                                       ["https://files.api.test/landed" {} "unit"]]]
+             (let [h (make-harness [(fspec "cost" "header" "x-cost" "unit" 1)] :server (fn [_ _ _] [(landed url 5) nil]))]
+               ((core/oget (:utility h) :fetcher) (origin-ctx h (node point)) "http://api.test/up"
+                (vs/jm "method" "GET" "headers" (vs/jm)))
+               (t/is-eq (mget (mget (h-track h "_cost") "last") "source") source (str url " " point))))))
+
+  (check "origin-cost-reads-a-price-from-an-answer-that-names-no-origin" "cost"
+         (fn []
+           (doseq [base ["" "http://api.test"]]
+             (let [h (make-harness [(fspec "cost" "header" "x-cost" "unit" 1)] :base base
+                                   :server (fn [_ _ _] [(landed nil 5) nil]))]
+               ((core/oget (:utility h) :fetcher) (origin-ctx h nil) "/widget/w1" (vs/jm "method" "GET" "headers" (vs/jm)))
+               (t/is-eq (mget (mget (h-track h "_cost") "last") "source") "header" (str "base " base))))))
+
+  (check "origin-behind-the-cache-cost-still-reads-no-price-from-an-answer-another-origin-gave" "cost"
+         (fn []
+           (when (present? "cache")
+             (let [h (make-harness [(fspec "cache" "ttl" 10000) (fspec "cost" "header" "x-cost" "unit" 1)]
+                                   :server (fn [_ _ _] [(landed "https://elsewhere.test/landed" 5) nil]))]
+               (doseq [round ["stored" "replayed"]]
+                 (let [[res _] ((core/oget (:utility h) :fetcher) (origin-ctx h nil) "http://api.test/up-other"
+                                (vs/jm "method" "GET" "headers" (vs/jm)))]
+                   (t/is-eq (vs/getprop res "status") 200 round)
+                   (t/is-eq (vs/getprop res "url") "https://elsewhere.test/landed" round)
+                   (t/is-eq (mget (mget (h-track h "_cost") "last") "source") "unit" round)))
+               (t/is-eq (mget (h-track h "_cache") "hit") 1 "hits"))))))
 
 (defn- file-transfer-checks [check]
   (check "retry-sends-a-stream-again-only-from-its-reopen" "retry"
@@ -1762,7 +1937,7 @@
                                         (fn [_n _fd] [(make-response 200 (vs/jm "items" (vs/jt 1 2))
                                                                      (vs/jm "x-next-page" "2" "x-total-count" "5" "link" "</w?page=2>; rel=\"next\"")) nil]))
                         h (make-harness [(fspec "paging" "limit" 2)] :server server)
-                        res (h-op h :opname "list" :path "/w")]
+                        res (h-op h :opname "list" :path "/w" :point (numbered))]
                     (t/is-true (boolean (re-find #"[?&]page=1(&|$)" (str (vs/getprop (nth @calls 0) "url")))) "page=1")
                     (t/is-true (boolean (re-find #"[?&]limit=2(&|$)" (str (vs/getprop (nth @calls 0) "url")))) "limit=2")
                     (let [paging (core/oget (get res "result") :paging)]
@@ -1828,7 +2003,7 @@
     (check "paging-non-list-not-paged" "paging"
            (fn [] (let [[server calls] (recording-server nil)
                         h (make-harness [(fspec "paging")] :server server)
-                        res (h-op h :path "/w/1")]
+                        res (h-op h :path "/w/1" :point (numbered))]
                     (t/is-false (boolean (re-find #"[?&]page=" (str (vs/getprop (nth @calls 0) "url")))) "no page")
                     (t/is-nil (core/oget (get res "result") :paging) "no paging"))))
 
@@ -1903,5 +2078,6 @@
                       (t/is-eq (get (h-op h :path "/w") "ok") true "2 (cache hit)")
                       (t/is-eq (mget (h-track h "_netsim") "calls") 1 "1 netsim call")))))
 
+    (origin-checks check)
     (file-transfer-checks check)
     nil))

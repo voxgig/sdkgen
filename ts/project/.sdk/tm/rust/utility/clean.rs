@@ -267,7 +267,7 @@ fn sensitive_key(cfg: &CleanConfig, key: Option<&str>) -> bool {
     cfg.keys.iter().any(|k| nk.contains(k.as_str()))
 }
 
-fn node_ptr(val: &Value) -> Option<usize> {
+pub(crate) fn node_ptr(val: &Value) -> Option<usize> {
     match val {
         Value::List(l) => Some(Rc::as_ptr(l) as *const () as usize),
         Value::Map(m) => Some(Rc::as_ptr(m) as *const () as usize),

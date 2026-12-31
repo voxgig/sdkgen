@@ -224,21 +224,27 @@ let left_out () : (string * string) list =
         (List.sort compare (keysof ops)))
     (List.sort compare (keysof entities))
 
+let raw_binary (side : value) : bool = getp side "kind" = Str "raw" && getp side "binary" = Bool true
+
+let config_points (ename : string) (op : string) : value list =
+  let ops = getp (getp (getp (Sdk_config.make_config ()) "entity") ename) "op" in
+  match getp (getp ops op) "points" with List r -> !r | _ -> []
+
+let has_slot (ename : string) (point : value) : bool =
+  action point <> None
+  || List.exists (fun p -> raw_binary (getp p "response") && action p = None) (config_points ename "load")
+
 (* Whether a point of op moves the bytes of the slot named by its action, as
    the generator derives slots: a load point answering raw bytes is a read; a
    create, update or patch point taking raw bytes is the slot's write when op
    is the first of update, patch and create to have one, and an unnamed one
    only beside an unnamed read. Every block reads slots here. *)
 let slot_of (ename : string) (op : string) (point : value) : bool =
-  let raw side = getp side "kind" = Str "raw" && getp side "binary" = Bool true in
-  let ops = getp (getp (getp (Sdk_config.make_config ()) "entity") ename) "op" in
-  let points o = match getp (getp ops o) "points" with List r -> !r | _ -> [] in
-  let name = action point in
-  if op = "load" then raw (getp point "response")
-  else raw (getp point "body")
-       && List.find_opt (fun o -> List.exists (fun p -> raw (getp p "body") && action p = name) (points o))
+  if op = "load" then raw_binary (getp point "response")
+  else raw_binary (getp point "body") && has_slot ename point
+       && List.find_opt (fun o ->
+              List.exists (fun p -> raw_binary (getp p "body") && action p = action point) (config_points ename o))
             ["update"; "patch"; "create"] = Some op
-       && (name <> None || List.exists (fun p -> raw (getp p "response") && action p = None) (points "load"))
 
 let select (point : value) : (string * value) list =
   match action point with Some a -> [("$action", Str a)] | None -> []
@@ -274,6 +280,13 @@ let plan (body : value) =
          expect @ [if form then EValue (n, content n)
                    else EFile (n, content n, base_name n ^ ".bin", Option.value type_ ~default:"")])
       end
+      else if getp f "style" = Str "deepObject" then
+        if getp f "list" = Bool true then
+          (data @ [(n, ja [Str "a"; Str "b c"])], sources,
+           expect @ [EValue (n ^ "[]", "a"); EValue (n ^ "[]", "b c")])
+        else
+          (data @ [(n, jo [("a", Str "b c"); ("d", ja [jo [("e", ja [Str "f"])]])])], sources,
+           expect @ [EValue (n ^ "[a]", "b c"); EValue (n ^ "[d][0][e][]", "f")])
       else if getp f "list" = Bool true then
         (data @ [(n, ja [Str "a"; Str "b c"])], sources,
          expect @ [EValue (n, "a"); EValue (n, "b c")])
@@ -536,7 +549,7 @@ let file_cases (base : string) (port : int) : (string * (unit -> unit)) list =
         List.iter (fun op ->
             List.iter (fun point ->
                 let rb = getp point "body" in
-                if getp rb "kind" = Str "raw" && getp rb "binary" = Bool true && not (slot_of ename op point) then
+                if raw_binary rb && not (has_slot ename point) then
                   add (ename ^ "." ^ op ^ ": a plain raw binary body answers a record offline") (fun () ->
                       let match_ = params point in
                       let cl = test_client (jo [("entity", jo [(ename, jo [("p1", jo match_)])])]) Noval in

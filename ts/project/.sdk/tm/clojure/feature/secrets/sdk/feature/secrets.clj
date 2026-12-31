@@ -64,6 +64,9 @@
 
 (def ^:private REDIRECT-MAX 5)
 
+;; The fewest milliseconds a refresh has where the timeout feature limits a call.
+(def ^:private REFRESH-LIMIT 30000)
+
 (def ^:private GRANT-CLIENT "client_credentials")
 
 ;; An env store holds these as CLIENT_ID and CLIENT_SECRET.
@@ -168,10 +171,30 @@
 
 
 ;; ---------------------------------------------------------------------------
-;; Feature state.
+;; Feature state. A resolution and a refresh are each shared: a request that
+;; needs one while it runs waits for it and takes its result, its error
+;; included. Nothing is held while one runs; what it learned is published in
+;; one swap.
 ;; ---------------------------------------------------------------------------
 
 (defn- st [fa k] (clojure.core/get (deref fa) k))
+
+
+;; The end of a call others share: what work gives, or its error. One that an
+;; interrupt ended, as the timeout feature's does, is no answer to the others,
+;; and the first of them to find it so does the work again.
+(defn- attempt [work]
+  (try (work)
+       (catch Throwable e
+         {:err e :again (or (instance? InterruptedException e) (.isInterrupted (Thread/currentThread)))})))
+
+;; What a shared call ended with. An interrupt ends the wait, as it ends a
+;; request.
+(defn- outcome [call]
+  (try @call
+       (catch InterruptedException _
+         (.interrupt (Thread/currentThread))
+         {:err (sekreto/sekretoerror "secrets: interrupted while resolving")})))
 
 ;; A vault provider's own requests meet the GET-only guard too: its refusal
 ;; is the SDK's own error, which sekreto throws as it is.
@@ -283,8 +306,8 @@
 
 
 ;; RFC 6749 §2.3.1: each half form-encoded before the pair is joined.
-(defn- clientpair! [fa]
-  (let [joined (str (form-part (st fa :clientid)) ":" (form-part (st fa :clientsecret)))
+(defn- clientpair! [fa clientid clientsecret]
+  (let [joined (str (form-part clientid) ":" (form-part clientsecret))
         pair (.encodeToString (java.util.Base64/getEncoder) (.getBytes joined "UTF-8"))]
     (register! fa pair)
     pair))
@@ -295,9 +318,19 @@
        (when (seq (:scope x)) (str "&scope=" (form-part (:scope x))))))
 
 
+;; The refresh token an answer gives in place of the one sent, by the name
+;; that one had, else `refresh_token`. An exchange can also send a key or a
+;; password, which it is asked with again whatever the answer holds.
+(defn- reissued [x answer]
+  (when (str/includes? (core/lower (:request x)) "refresh")
+    (some (fn [k] (when (not= k (:response x)) (text (vs/getprop answer k))))
+          [(:request x) "refresh_token"])))
+
+
+;; One exchange: the token, its renewal time, the refresh token it sent and,
+;; where the endpoint gave one, the one to send next.
 (defn- refresh-once [fa]
-  (let [x (st fa :exchange)
-        refresh (st fa :refresh)]
+  (let [{x :exchange :keys [refresh clientid clientsecret]} @fa]
 
     ;; Each named by the option the caller sets it with.
     (let [target (st fa :target)
@@ -307,8 +340,8 @@
                    (or (when id (:path (core/OPTION id))) (core/feature-path "secrets" key))))
           [idname secretname] (st fa :clientnames)]
       (if (:client x)
-        (doseq [[held secret-name at] [[(st fa :clientid) idname (path "id" "exchange.clientid")]
-                                       [(st fa :clientsecret) secretname (path "secret" "exchange.clientsecret")]]]
+        (doseq [[held secret-name at] [[clientid idname (path "id" "exchange.clientid")]
+                                       [clientsecret secretname (path "secret" "exchange.clientsecret")]]]
           (when (or (nil? held) (= "" held))
             (throw (sekreto/sekretoerror
                     (str "secrets: no client credentials: the provider chain has no '"
@@ -343,7 +376,7 @@
           fetchdef (vs/jm "method" (:method x)
                           "headers" (if (:client x)
                                       (vs/jm "content-type" "application/x-www-form-urlencoded"
-                                             "authorization" (str "Basic " (clientpair! fa)))
+                                             "authorization" (str "Basic " (clientpair! fa clientid clientsecret)))
                                       (vs/jm "content-type" "application/json"))
                           "body" body
                           "redirect" "manual"
@@ -386,14 +419,38 @@
                     (str "secrets: token exchange returned no '" (:response x)
                          "' field from " url))))
           (register! fa token)
-          (swap! fa assoc :renewat (expiry (vs/getprop parsed "expires_in")))
-          token)))))
+          ;; The endpoint may refuse the token sent from now on, or revoke both.
+          (let [next (when-not (:client x) (reissued x parsed))]
+            (register! fa next)
+            {:token token :renewat (expiry (vs/getprop parsed "expires_in"))
+             :sent refresh :next next}))))))
 
 
-;; Refresh an access token with the refresh token. Concurrent callers share the
-;; ONE in-flight refresh (the refresh monitor), so four operations expiring at
-;; once open one token request rather than four.
-(defn- refresh-now [fa]
+;; Runs the work on a thread of its own. The agents' pool, whose threads the
+;; calls that wait for it may hold, can have none left.
+(defn- on-thread ^Thread [work]
+  (doto (Thread. ^Runnable (bound-fn [] (work)) "secrets-refresh")
+    (.setDaemon true)
+    (.start)))
+
+
+;; A supplied fetch may never answer, and every later call waits for this one.
+(defn- refresh-limited [fa]
+  (let [limit (st fa :refreshlimit)
+        ended (promise)
+        thread (on-thread #(deliver ended (attempt (fn [] (refresh-once fa)))))
+        {:keys [err] :as got} (deref ended limit nil)]
+    (when (nil? got)
+      (.interrupt thread)
+      (throw (sekreto/sekretoerror (str "secrets: token exchange failed: no answer in " limit "ms"))))
+    (if err (throw err) got)))
+
+
+;; Refresh an access token and publish it, one refresh at a time. A request
+;; that needs a token while a refresh runs takes its token or its error, and
+;; so does one that found it needed a token (when `seen` refreshes had ended)
+;; before a refresh ended.
+(defn- refresh-now [fa seen]
   ;; TEST MODE REFRESHES NOTHING. The test feature replaces the transport so no
   ;; request leaves the process; an exchange here would be the one HTTP
   ;; call it could not stop, and it would need a live token endpoint for a
@@ -404,12 +461,34 @@
     (let [token (str "test-" (:response (st fa :exchange)))]
       (swap! fa assoc :cred token)
       token)
-    (locking (st fa :refreshlock)
-      (let [token (refresh-once fa)]
-        ;; Published under the monitor: the refreshing thread is the only
-        ;; writer, so a burst of expired requests cannot race it.
-        (swap! fa assoc :cred token)
-        token))))
+    (let [mine (promise)
+          s (swap! fa (fn [s]
+                        (if (or (:refreshing s) (not= seen (:refreshed s))) s (assoc s :refreshing mine))))
+          shared (or (:refreshing s) (:last s))
+          starts (identical? mine shared)
+          run (fn [work]
+                (let [got (attempt #(work fa))]
+                  (swap! fa (fn [s]
+                              (cond-> (assoc s :refreshing nil)
+                                (not (:again got)) (assoc :last mine :refreshed (inc (:refreshed s)))
+                                (:token got) (assoc :cred (:token got) :renewat (:renewat got))
+                                ;; Not in place of one the store gave since the exchange began.
+                                (and (:next got) (= (:sent got) (:refresh s))) (assoc :refresh (:next got)))))
+                  (deliver mine got)))]
+      (when starts
+        ;; The timeout feature interrupts a call's thread, and an endpoint that
+        ;; has taken a refresh token gives the next one only in the answer that
+        ;; call would not read: there the refresh has a thread of its own.
+        (if (st fa :refreshlimit)
+          (try (on-thread #(run refresh-limited))
+               ;; No thread to be had.
+               (catch Throwable e (run (fn [_] (throw e)))))
+          (run refresh-once)))
+      (let [{:keys [token err again]} (outcome shared)]
+        (cond
+          (and again (not starts)) (recur fa seen)
+          err (throw err)
+          :else token)))))
 
 
 ;; ---------------------------------------------------------------------------
@@ -424,21 +503,14 @@
 
 
 (defn- hold! [fa]
-  (let [held (credential fa)
+  (let [id (st fa :tokenid)
         ;; A starting access token supplied as the scheme's credential option.
-        cred (if (seq held)
-               held
-               (let [id (st fa :tokenid)
-                     k (when id (core/option (st fa :rootctx) (core/OPTION id)))]
-                 (if (string? k) k "")))]
-    (swap! fa assoc :cred cred)
-    (cond
-      (seq cred) true
-
-      :else
-      ;; No starting access token: refresh now. A failure here is a
-      ;; failure of the operation - fail closed.
-      (do (refresh-now fa) true))))
+        starting (when id (text (core/option (st fa :rootctx) (core/OPTION id))))
+        {:keys [cred refreshed]} (swap! fa (fn [s] (if (and starting (= "" (:cred s))) (assoc s :cred starting) s)))]
+    ;; None held: refresh now. A failure here is a failure of the operation -
+    ;; fail closed.
+    (when (= "" cred) (refresh-now fa refreshed))
+    true))
 
 
 ;; Resolve once, answering whether a credential came out of it. That
@@ -473,13 +545,15 @@
         ;; for every later refresh, asked by its record's id and else by the
         ;; credential's name. A miss is not fatal - the credential the caller
         ;; set may already be a usable access token, and the API is what gets
-        ;; to say whether it does.
+        ;; to say whether it does. A chain that answers as before leaves the
+        ;; token an exchange gave in place of this one.
         :else
         (let [named (st fa :secretname)
               asked (st fa :refreshname)
-              found (or (secret! fa s asked)
-                        (when (and (not= "" named) (not= named asked)) (secret! fa s named)))]
-          (swap! fa assoc :refresh (or found ""))
+              stored (or (secret! fa s asked)
+                         (when (and (not= "" named) (not= named asked)) (secret! fa s named))
+                         "")]
+          (swap! fa (fn [s] (if (= stored (:stored s)) s (assoc s :stored stored :refresh stored))))
           (and (hold! fa) hit))))
     false))
 
@@ -500,18 +574,18 @@
 ;; picked up for the life of the client. `cache` is about caching a HIT; it
 ;; was never a promise to keep saying no.
 (defn- resolve! [fa]
-  (if-let [e (st fa :initerr)]
-    e
-    (locking (st fa :lock)
-      (if (and (st fa :cache) (st fa :resolved))
-        nil
-        (try
-          (let [hit (resolve-once fa)]
-            (swap! fa assoc :resolved (boolean hit)))
-          nil
-          (catch Throwable e
-            (swap! fa assoc :resolved false)
-            e))))))
+  (or (st fa :initerr)
+      (let [mine (promise)
+            {shared :resolving :keys [resolved]}
+            (swap! fa (fn [s] (if (or (:resolved s) (:resolving s)) s (assoc s :resolving mine))))
+            starts (identical? mine shared)]
+        (when starts
+          (let [got (attempt (fn [] {:hit (resolve-once fa)}))]
+            (swap! fa (fn [s] (assoc s :resolving nil :resolved (boolean (and (:cache s) (:hit got))))))
+            (deliver mine got)))
+        (when-not resolved
+          (let [{:keys [err again]} (outcome shared)]
+            (if (and again (not starts)) (recur fa) err))))))
 
 
 ;; ---------------------------------------------------------------------------
@@ -573,49 +647,46 @@
 
 
 ;; Refresh the token and try the request again when the API says the current one
-;; is spent.
-(defn- with-refresh [fa ctx url fetchdef inner]
+;; is spent. `placed` is the token the request carries, which is what tells a
+;; stale refusal apart from a fresh one.
+(defn- with-refresh [fa ctx url fetchdef inner placed]
   ;; A refusal of an unauthenticated request is not an expired token, and
   ;; retrying would transmit the credential that auth off withholds.
   (if (not (authon? fa))
     (inner ctx url fetchdef)
     (let [max (:retries (st fa :exchange))]
       (loop [attempt 0
-             url url]
-        ;; The credential THIS attempt goes out with, captured before it
-        ;; leaves: it is what tells a stale refusal apart from a fresh one.
-        (let [used (credential fa)
-              [res err] (inner ctx url fetchdef)]
+             url url
+             used placed]
+        (let [[res err] (inner ctx url fetchdef)]
           (if (or (some? err) (>= attempt max) (not (spent? fa res)))
             [res err]
-            ;; Another request may have refreshed a token while this one was
-            ;; in flight. Concurrent expiries share the in-flight refresh,
-            ;; but STAGGERED ones do not - so use what is current before
-            ;; refreshing: a second exchange for a token that is already fresh
-            ;; is wasted, and on a provider that invalidates the previous
-            ;; credential on issuance it breaks the first request's own
-            ;; retry.
-            (let [current (credential fa)
+            ;; Another request may have refreshed a token since this one's was
+            ;; placed: use what is current before refreshing. A second exchange
+            ;; for a token that is already fresh is wasted, and on a provider
+            ;; that invalidates the previous credential on issuance it breaks
+            ;; the first request's own retry.
+            (let [{current :cred seen :refreshed} @fa
                   token (if (and (seq current) (not= current used))
                           current
                           ;; The refresh failed: answer with the API's own
                           ;; refusal rather than this one. The caller asked
                           ;; for data, and the refusal is the more useful of
                           ;; the two - the exchange error is a symptom.
-                          (try (refresh-now fa) (catch Throwable _ nil)))]
+                          (try (refresh-now fa seen) (catch Throwable _ nil)))]
               (if (nil? token)
                 [res err]
                 (do (core/cancel-body res)
-                    (recur (inc attempt) (reauth! fa url fetchdef token)))))))))))
+                    (recur (inc attempt) (reauth! fa url fetchdef token) token))))))))))
 
 
 ;; Replaces a token past the life its refresh stated. A failed refresh
 ;; leaves the token held for the API to judge, as a failed refresh on a
 ;; refusal does.
 (defn- renew! [fa]
-  (let [at (st fa :renewat)]
+  (let [{at :renewat seen :refreshed} @fa]
     (when (and at (>= (System/currentTimeMillis) at))
-      (try (refresh-now fa) (catch Throwable _ nil)))))
+      (try (refresh-now fa seen) (catch Throwable _ nil)))))
 
 
 ;; Whether a call passes a scheme's credential itself.
@@ -626,16 +697,17 @@
 ;; Each credential of the set the chain or the exchange holds goes where
 ;; u-prepare-auth placed the scheme's option, over what the caller set under a
 ;; scheme's name and beside what the call passes: that step runs before this
-;; seam and reads the options, and what is held here never lands in them. A
-;; signing scheme's keys are the signer's.
-(defn- place! [fa own url fetchdef]
+;; seam and reads the options, and what is held here never lands in them. The
+;; scheme a refreshed token goes to is given `token`. A signing scheme's keys
+;; are the signer's.
+(defn- place! [fa own url fetchdef token]
   (let [root (st fa :rootctx)
         signing (true? (core/feature-option root "hmac" "active"))
         [tokens lacking]
         (reduce (fn [[tokens lacking] scheme]
                   (let [signs (= "hmac" (vs/getprop scheme "kind"))
                         held (cond signs nil
-                                   (identical? scheme (st fa :target)) (credential fa)
+                                   (identical? scheme (st fa :target)) token
                                    :else (credential fa (core/slot-id scheme)))]
                     (cond
                       (or (and signs signing) (owns? fa scheme own)) [tokens lacking]
@@ -653,14 +725,17 @@
   ;; resolving HERE is what gives the raw paths - which run no feature
   ;; hooks at all - the same credential the entity pipeline gets. A
   ;; provider ERROR refuses the request with the provider's own message,
-  ;; and never an unauthenticated send.
-  (let [own (core/own-names ctx)
+  ;; and never an unauthenticated send. A bare request carries nothing of the
+  ;; client's: no credential is resolved, placed or refreshed for it.
+  (let [bare (some? (core/bare-of ctx url fetchdef))
+        own (core/own-names ctx)
         owned (owns? fa (st fa :target) own)
         ;; A call that passes the client's one credential itself needs nothing
         ;; resolved or refreshed for it.
         alone (and owned (st fa :lone) (nil? (st fa :initerr)))
-        failed (when-not alone (resolve! fa))]
+        failed (when-not (or bare alone) (resolve! fa))]
     (cond
+      bare (inner ctx url fetchdef)
       alone (do (core/register-query! (st fa :rootctx) url)
                 (inner ctx url fetchdef))
       (core/sdk-error? (core/ex->sdk failed)) [nil (core/ex->sdk failed)]
@@ -669,12 +744,13 @@
       :else
       (do
         (renew! fa)
-        (let [url (if (authon? fa) (place! fa own url fetchdef) url)]
+        (let [token (credential fa)
+              url (if (authon? fa) (place! fa own url fetchdef token) url)]
           (core/register-query! (st fa :rootctx) url)
           ;; A refusal of the call's own credential is not one of an expired token.
           (if (or owned (nil? (st fa :exchange)))
             (inner ctx url fetchdef)
-            (with-refresh fa ctx url fetchdef inner)))))))
+            (with-refresh fa ctx url fetchdef inner token)))))))
 
 
 ;; ---------------------------------------------------------------------------
@@ -720,7 +796,10 @@
              :target target
              :schemes schemes
              :lone (= 1 (count schemes))
-             :tokenid (core/slot-id target)))
+             :tokenid (core/slot-id target)
+             :refreshlimit (when (true? (core/feature-option ctx "timeout" "active"))
+                             (let [ms (or (core/feature-option ctx "timeout" "ms") 30000)]
+                               (when (pos? ms) (long (max REFRESH-LIMIT ms)))))))
 
     (when (st fa :active)
       (let [{:keys [target schemes lone tokenid]} @fa
@@ -850,9 +929,14 @@
                    :plugins (vec (or plugins []))
                    :secretname "" :refreshname "" :clientnames [CLIENT-ID CLIENT-SECRET]
                    :cache true :sek nil
-                   :exchange nil :refresh "" :clientid "" :clientsecret "" :renewat nil
-                   :cred "" :initerr nil :resolved false
-                   :lock (Object.) :refreshlock (Object.)}
+                   ;; The refresh token the chain gave last and the one to
+                   ;; send, which an exchange can replace.
+                   :exchange nil :stored "" :refresh ""
+                   :clientid "" :clientsecret "" :renewat nil
+                   :cred "" :initerr nil :resolved false :resolving nil
+                   ;; How many refreshes have ended, and the last of them. The
+                   ;; limit is nil where the timeout feature limits no call.
+                   :refreshing nil :refreshed 0 :last nil :refreshlimit nil}
                   :meta {:type ::secrets})]
      (swap! fa assoc
             "init" (fn [ctx options] (init! fa ctx options))

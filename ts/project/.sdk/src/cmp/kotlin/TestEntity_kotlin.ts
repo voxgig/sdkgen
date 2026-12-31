@@ -923,8 +923,7 @@ function fileFlowTest(model: any, entity: any, flow: any, pkg: string, accessor:
       else if ('slot' === file.via) {
         if (null == file.size) {
           lines.push(`    if (!setup.live) {
-      fileSeed(client, setup.data, ${lit(entity.name)}, ${true === file.first ? 'null' : match + '["id"]'}, own,
-        ${lit(file.action ?? '')})
+      fileSeed(client, setup.data, ${lit(entity.name)}, ${true === file.first ? 'null' : match + '["id"]'}, own, ${lit(file.action ?? '')})
     }`)
         }
         lines.push(`    val ${got} = at(${match}).${handle(file)}.bytes()`)
@@ -989,20 +988,19 @@ ${lines.join('\n')}
 ${leftWrites(flow).map((text) => `    println(${lit('file: ' + flow.name + ' ' + text)})\n`).join('')}    println("file: ${flow.name} moved " + moved + " transfer(s), " + offline + " left to a live run")
   }
 
-  // Offline, a read of content the flow did not write reads what the mock is seeded
-  // with: under the record it names, or the first by key, and under each the flow made.
+  // Offline, a read of content the flow did not write reads what the mock is
+  // seeded with, under the record it names, or with no id under each there is.
   private fun fileSeed(client: ${pkg}.core.${model.const.Name}SDK, data: Any?, entity: String, id: Any?,
       own: List<Any?>, slot: String) {
-    val first = id ?: Struct.keysof(Struct.getpath(data, "existing." + entity)).firstOrNull()
-    val held = linkedMapOf<String, Any?>()
-    for (key in (own + first).filterNotNull()) {
-      held[key.toString()] = linkedMapOf<String, Any?>((if ("" == slot) "\\$body" else slot) to
+    val ids = if (null != id) listOf(id) else Struct.keysof(Struct.getpath(data, "existing." + entity)) + own
+    val seeds = ids.associate {
+      it.toString() to linkedMapOf<String, Any?>((if ("" == slot) "\\$body" else slot) to
         RunnerSupport.fileContent("bytes", 64, 0))
     }
     for (feature in client.features) {
       if ("test" == feature.name) {
         feature.javaClass.getMethod("seedSlots", Any::class.java).invoke(feature,
-          linkedMapOf<String, Any?>(entity to held))
+          linkedMapOf<String, Any?>(entity to seeds))
       }
     }
   }

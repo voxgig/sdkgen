@@ -130,6 +130,16 @@ describe('heldwords: a suite\'s platform lines are accepted by name', () => {
     deepStrictEqual(heldLines('lua', 'Pending -> test/codec_test.lua @ 1033\n\n' + name + '\n').strange, [name])
   })
 
+  test('a line is held past the colour codes a runner puts before it', () => {
+    // How zig's build runner heads a step's output when CLICOLOR_FORCE is set.
+    const out = '\x1b[2mtest-binary\n\x1b(0mq\x1b(B run test\x1b[31m w\n' +
+      '\x1b[0mbinary: scan.load left out, its endpoint requires Range\nbinary: ran 3 case(s), 0 failed\n'
+    deepStrictEqual(heldLines('zig', out).lines, [
+      'binary: scan.load left out, its endpoint requires Range',
+      'binary: ran 3 case(s), 0 failed',
+    ])
+  })
+
   test('a run keeps the lines it held and names the strange ones', () => {
     const out = [
       'binary: ran 3 case(s), 0 failed',

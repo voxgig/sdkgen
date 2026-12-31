@@ -92,7 +92,7 @@ class ProjectNamePlain
         return $out;
     }
 
-    // An item goes out by its own text.
+    // An item goes out by its own text, and in brackets so does what is deeper.
     private static function queryValue(mixed $val, bool $deep): mixed
     {
         $own = self::hasText($val);
@@ -103,11 +103,8 @@ class ProjectNamePlain
         if (!is_array($held)) {
             return $own ? (string)$val : $held;
         }
-        $text = static fn (mixed $item): mixed =>
-            is_object($item) && self::goesAsText($item) ? (string)$item : self::bodyForm($item);
-        $deep = $deep && !array_is_list($held);
-        return array_map(static fn (mixed $item): mixed =>
-            $deep && self::isFlat($item) ? array_map($text, $item) : $text($item), $held);
+        return array_map(static fn (mixed $item): mixed => is_object($item) && self::goesAsText($item) ? (string)$item :
+            ($deep ? self::sentForm($item) : self::bodyForm($item)), $held);
     }
 
     // Whether a list holds no list or map, but for objects with a text of their own.
@@ -379,7 +376,7 @@ class ProjectNamePlain
         if (is_bool($val)) {
             return $val ? 'true' : 'false';
         }
-        if (is_float($val) && is_finite($val)) {
+        if (is_float($val)) {
             return self::numberText($val);
         }
         if ($val instanceof \SplFileInfo) {
@@ -393,14 +390,16 @@ class ProjectNamePlain
     }
 
     // Where the first value in an argument that has no text is, and what it is:
-    // an item goes out by its own, what is deeper as JSON.
+    // an item goes out by its own, what is deeper as JSON, and in brackets by its
+    // own too.
     /**
      * @param mixed $val
      * @param list<int|string> $path
      * @param bool $whole
+     * @param bool $deep
      * @return ?array{0: list<int|string>, 1: string}
      */
-    public static function textless(mixed $val, array $path, bool $whole = true): ?array
+    public static function textless(mixed $val, array $path, bool $whole = true, bool $deep = false): ?array
     {
         $val = $whole ? self::plain($val) : $val;
         if (is_string($val) || (is_object($val) && self::goesAsText($val))) {
@@ -408,7 +407,7 @@ class ProjectNamePlain
         }
         if ($whole && (is_array($val) || (is_object($val) && !self::hollow($val)))) {
             foreach (\Voxgig\Struct\Struct::items($val) as [$name, $item]) {
-                $found = self::textless($item, [...$path, $name], false);
+                $found = self::textless($item, [...$path, $name], $deep, $deep);
                 if (null !== $found) {
                     return $found;
                 }
@@ -420,9 +419,13 @@ class ProjectNamePlain
     }
 
     // A number as JavaScript writes it: an exponent only below 0.000001 and from
-    // 1e21 on. PHP's own text has fewer digits than JSON's.
+    // 1e21 on. PHP's own text has fewer digits than JSON's, and PHP 8.5 warns of a
+    // NAN that it turns into text.
     private static function numberText(float $num): string
     {
+        if (!is_finite($num)) {
+            return is_nan($num) ? 'NAN' : ($num < 0 ? '-INF' : 'INF');
+        }
         [$text, $exp] = explode('e', json_encode(abs($num)) . 'e0');
         [$whole, $part] = explode('.', $text . '.');
         $digits = ltrim($whole . $part, '0');
@@ -706,21 +709,24 @@ class ProjectNamePlain
         return is_resource($val) || self::pieces($val);
     }
 
-    // A form's fields, each item of a list a text, a number, a file or JSON. An
-    // error names the first value JSON has no form for.
+    // A form's fields, each item of a list a text, a number, a file or JSON, or
+    // what it holds in a field that goes out in brackets. An error names the first
+    // value JSON has no form for.
     /**
      * @param mixed $data
+     * @param list<string> $deep the names of the fields in brackets
      * @param bool $files whether they stand in place of files
      * @return array<mixed>|\InvalidArgumentException
      */
-    public static function formData(mixed $data, bool $files = false): array|\InvalidArgumentException
+    public static function formData(mixed $data, array $deep, bool $files = false): array|\InvalidArgumentException
     {
         $out = [];
         foreach (is_array($data) ? $data : [] as $name => $val) {
             $listed = is_array($val) && array_is_list($val);
             $items = [];
             foreach ($listed ? $val : [$val] as $at => $item) {
-                $items[] = self::formItem($item, $listed ? [$name, $at] : [$name], $files);
+                $items[] = self::formItem($item, $listed ? [$name, $at] : [$name], $files,
+                    in_array((string)$name, $deep, true));
                 if (end($items) instanceof \InvalidArgumentException) {
                     return end($items);
                 }
@@ -730,14 +736,15 @@ class ProjectNamePlain
         return $out;
     }
 
-    private static function formItem(mixed $val, array $path, bool $file): mixed
+    private static function formItem(mixed $val, array $path, bool $file, bool $deep): mixed
     {
         if (null === $val || (is_scalar($val) && !(is_float($val) && !is_finite($val))) ||
             ProjectNameBinaryUtility::isSource($val) || ($file && self::readOnce($val))) {
             return $val;
         }
         $form = self::bodyForm($val);
-        return is_string($form) && !($val instanceof \JsonSerializable) ? $form : self::jsonText($form, $path);
+        $text = is_string($form) && !($val instanceof \JsonSerializable) ? $form : self::jsonText($form, $path);
+        return $deep && is_string($text) && !is_scalar($form) ? self::copied($form) : $text;
     }
 
     private static function jsonText(mixed $body, array $path): string|\InvalidArgumentException
@@ -789,7 +796,7 @@ class ProjectNamePlain
             return self::isText($val) ? null : [[], 'binary string'];
         }
         if (is_float($val)) {
-            return is_finite($val) ? null : [[], 'float ' . $val];
+            return is_finite($val) ? null : [[], 'float ' . self::numberText($val)];
         }
         if (ProjectNameLoop::Mark === $val) {
             return [[], $val->value];

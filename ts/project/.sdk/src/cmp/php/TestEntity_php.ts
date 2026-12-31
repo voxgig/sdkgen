@@ -563,21 +563,18 @@ ${writes ? `        if ($_live && getenv(${lit(LIVE_GETONLY_ENV)}) === "TRUE") {
             return $ent;
         };
 
-        // Offline, a read of content the flow did not write reads what the mock is seeded
-        // with: under the record it names, or the first by key, and under each the flow made.
+        // Offline, a read of content the flow did not write reads what the mock is
+        // seeded with, under the record it names, or with no id under each there is.
         $seed = function (array $match, string $slot) use ($client, $setup, &$own): void {
-            $keys = array_map('strval', array_keys(Helpers::to_map(
-                Vs::getpath($setup["data"], "existing.${entity.name}")) ?? []));
-            sort($keys, SORT_STRING);
-            $held = [];
-            foreach ([$match["id"] ?? $keys[0] ?? null, ...$own] as $id) {
-                if (null !== $id) {
-                    $held[(string)$id] = ["" === $slot ? '$body' : $slot => Runner::file_content("bytes", 64, 0)];
-                }
+            $ids = isset($match["id"]) ? [$match["id"]] : [...array_keys(Helpers::to_map(
+                Vs::getpath($setup["data"], "existing.${entity.name}")) ?? []), ...$own];
+            $seeds = [];
+            foreach ($ids as $id) {
+                $seeds[(string)$id] = ["" === $slot ? '$body' : $slot => Runner::file_content("bytes", 64, 0)];
             }
             foreach ($client->features as $mock) {
                 if ("test" === $mock->get_name()) {
-                    $mock->seedSlots([${lit(entity.name)} => $held]);
+                    $mock->seedSlots([${lit(entity.name)} => $seeds]);
                 }
             }
         };

@@ -23,10 +23,12 @@ defmodule ProjectName.CodecSlots do
   end
 
   # Whether a point of op moves the bytes of slot action, as a read or a write.
-  def slot?(ename, way, opname, action) do
+  def slot?(ename, way, opname, action), do: Map.get(Map.get(slots(ename), action || "", %{}), way) == opname
+
+  # An entity's slots by name, the generator's own table.
+  def slots(ename) do
     mod = module(ename)
-    table = if mod != nil and function_exported?(mod, :binary_slots, 0), do: mod.binary_slots(), else: %{}
-    Map.get(Map.get(table, action || "", %{}), way) == opname
+    if mod != nil and function_exported?(mod, :binary_slots, 0), do: mod.binary_slots(), else: %{}
   end
 
   # Headers that state a transfer's length, range or condition. A value of a
@@ -179,7 +181,7 @@ defmodule ProjectName.CodecTest do
                  plain =
                    for opname <- ["create", "update", "patch"], not ProjectName.CodecSlots.session?(ename),
                        p <- points.(ent, opname), bin?.(S.getprop(p, "body"), "raw"),
-                       not ProjectName.CodecSlots.slot?(ename, "write", opname, slot.(p)),
+                       not Map.has_key?(ProjectName.CodecSlots.slots(ename), slot.(p) || ""),
                        do: {ename <> "." <> opname <> ": a plain raw binary body answers a record offline",
                          :store_plain, ename, opname, slot.(p)}
 
@@ -296,6 +298,13 @@ defmodule ProjectName.CodecTest do
            expect ++
              [if(form, do: {name, content(name)},
                 else: {name, content(name), List.last(String.split(name, ["/", "\\"])) <> ".bin", type})]}
+
+        S.getprop(field, "style") == "deepObject" and S.getprop(field, "list") == true ->
+          {data ++ [{name, S.jt(["a", "b c"])}], expect ++ [{name <> "[]", "a"}, {name <> "[]", "b c"}]}
+
+        S.getprop(field, "style") == "deepObject" ->
+          {data ++ [{name, S.jm(["a", "b c", "d", S.jt([S.jm(["e", S.jt(["f"])])])])}],
+           expect ++ [{name <> "[a]", "b c"}, {name <> "[d][0][e][]", "f"}]}
 
         S.getprop(field, "list") == true ->
           {data ++ [{name, S.jt(["a", "b c"])}], expect ++ [{name, "a"}, {name, "b c"}]}

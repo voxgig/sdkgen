@@ -471,14 +471,17 @@ class FeatureCorpusTest extends TestCase
     }
 
     /**
-     * #ACTION and #ACTNAME: an operation with an action every endpoint
-     * carrying it needs a field for, read from the config rather than driven.
+     * #ACTION and #ACTNAME: an operation with an action every endpoint carrying it
+     * needs a field for. An operation's only endpoint is taken without that check.
      */
     private static function usableAction(): ?array
     {
         $probe = self::buildClient([]);
         foreach (self::candidates($probe) as $cand) {
             $points = self::pointsOf($probe, $cand);
+            if (2 > count($points)) {
+                continue;
+            }
             foreach ($points as $point) {
                 $name = self::actionOf($point)[0];
                 if (!is_string($name) || '' === $name) {
@@ -545,6 +548,17 @@ class FeatureCorpusTest extends TestCase
             return $out;
         }
         return $node;
+    }
+
+    /**
+     * The cases of `paging` name the page and the cursor in their usual way and
+     * start at page 1. A model or a project can name them otherwise.
+     */
+    private static function fromPageOne($features)
+    {
+        $usual = ['start' => 1, 'param' => ['page' => 'page', 'cursor' => 'cursor']];
+        return !is_array($features) ? $features : array_map(
+            fn($item) => 'paging' === ($item['name'] ?? null) ? $item + $usual : $item, $features);
     }
 
     /** A `refused` case builds no client: construction fails, naming the text. */
@@ -1091,9 +1105,6 @@ class FeatureCorpusTest extends TestCase
      */
     private static function pagesByNumber($client, array $op): bool
     {
-        $param = ProjectNameConfig::shared_config()['feature']['paging']['options']['param'] ?? [];
-        $page = $param['page'] ?? 'page';
-        $cursor = $param['cursor'] ?? 'cursor';
         foreach (self::pointsOf($client, $op) as $point) {
             $form = $point['transform']['page'] ?? [];
             $at = static fn($part) => str_replace('`', '', (string) ($form[$part] ?? ''));
@@ -1105,8 +1116,8 @@ class FeatureCorpusTest extends TestCase
             $numbered = 'graphql' !== ($point['kind'] ?? null) && '' === $at('cursor')
                 && in_array($at('next'), ['', 'body.next'], true)
                 && in_array($at('more'), ['', 'body.has_more'], true)
-                && !in_array($page, $body, true) && !in_array($cursor, $body, true)
-                && (in_array($page, $query, true) || !in_array($cursor, $query, true));
+                && !in_array('page', $body, true) && !in_array('cursor', $body, true)
+                && (in_array('page', $query, true) || !in_array('cursor', $query, true));
             if (!$numbered) {
                 return false;
             }
@@ -1220,9 +1231,10 @@ class FeatureCorpusTest extends TestCase
     }
 
     /**
-     * A binary slot the corpus can drive: the first read slot, by entity then
-     * slot name, whose entity can also write one. `#SLOT1` names it, and
-     * `#MEDIA` is the media type its read declares.
+     * The slot the corpus drives: the first read slot, by entity then slot
+     * name, that its entity can also write, neither way needing an argument
+     * outside its path. `#SLOT1` names it, and `#MEDIA` is the media type its
+     * read declares.
      */
     private static function slotFor($client): ?array
     {
@@ -1252,28 +1264,49 @@ class FeatureCorpusTest extends TestCase
             foreach (['update', 'patch', 'create'] as $name) {
                 foreach ($points($name) as $pt) {
                     if ('raw' === ($pt['body']['kind'] ?? null) && true === ($pt['body']['binary'] ?? null)) {
-                        $writes[] = $slotOf($pt);
+                        $writes[] = $pt;
                     }
                 }
             }
-            usort($reads, function ($a, $b) use ($slotOf) {
-                return strcmp($slotOf($a), $slotOf($b));
-            });
-            foreach ($reads as $read) {
-                if (!in_array($slotOf($read), $writes, true)) {
+            $slots = array_unique(array_map($slotOf, $reads));
+            sort($slots, SORT_STRING);
+            foreach ($slots as $slot) {
+                $ofSlot = function ($pt) use ($slotOf, $slot): bool {
+                    return $slot === $slotOf($pt);
+                };
+                $read = array_values(array_filter($reads, $ofSlot));
+                $write = array_values(array_filter($writes, $ofSlot));
+                $params = self::pathParams(array_merge($read, $write));
+                if ([] === $write || null === $params) {
                     continue;
                 }
-                $params = [];
-                foreach ($read['parts'] ?? [] as $part) {
-                    if (1 === preg_match('/^\{(.+)\}$/', (string)$part, $m)) {
-                        $params[$m[1]] = 'p1';
-                    }
-                }
-                return ['accessor' => $accessor[$entity], 'slot' => $slotOf($read),
-                    'media' => (string)($read['response']['media'] ?? ''), 'params' => $params];
+                return ['accessor' => $accessor[$entity], 'slot' => $slot,
+                    'media' => (string)($read[0]['response']['media'] ?? ''), 'params' => $params];
             }
         }
         return null;
+    }
+
+    /**
+     * A value for each parameter in the paths of some endpoints; null where one
+     * of them needs an argument besides, which no case gives.
+     */
+    private static function pathParams(array $points): ?array
+    {
+        $params = [];
+        foreach ($points as $pt) {
+            $names = [];
+            foreach ($pt['parts'] ?? [] as $part) {
+                if (1 === preg_match('/^\{(.+)\}$/', (string)$part, $m)) {
+                    $names[$m[1]] = 'p1';
+                }
+            }
+            if ([] !== array_diff($pt['select']['exist'] ?? [], array_keys($names))) {
+                return null;
+            }
+            $params = $names + $params;
+        }
+        return $params;
     }
 
     /** The text a case states as a string or as a repeat rule. */
@@ -1458,7 +1491,7 @@ class FeatureCorpusTest extends TestCase
         $sunk = [];
         $xsent = [];
         $xgot = [];
-        $kase['feature'] = self::sinks($kase['feature'] ?? null, $sunk);
+        $kase['feature'] = self::fromPageOne(self::sinks($kase['feature'] ?? null, $sunk));
         if (isset($kase['exchange'])) {
             $kase['options'] = is_array($kase['options'] ?? null) ? $kase['options'] : [];
             self::place($kase['options'], self::pathOf('system.fetch'),

@@ -309,24 +309,22 @@ int main() { return ${suite}::suite(); }
 function fileFlowCase(ProjectName: string, livevar: string, evar: string, entity: any,
   flow: any): string {
   const steps: any[] = (flowSteps(flow) as any[]).filter((step: any) => false !== step.a)
-  const created = steps.some((step: any) => 'create' === step.o)
+  // Test mode keeps a file under a record that is there: a create that sends the entity's own makes none.
+  const created = steps.some((step: any) => 'create' === step.o &&
+    !(step.f || []).some((file: any) => 'slot' === file.via))
   const idf = entityRecordIdField(entity)
   const q = (v: any) => JSON.stringify(String(v))
   // No fixture fills the record here, so the create gives the fields that its writes require.
   const binding = (step: any) => Object.entries({ ...('create' === step.o ? flow.asked : {}), ...step.m })
     .filter(([k]) => !k.endsWith('$'))
 
-  // A step that names no id addresses the entity's one record, seeded as `lone`; a read
-  // whose path names no record, the first one the mock holds.
+  // A step that names no record addresses the entity's one record: the created one, or `lone`.
   const lone = entity.name + '01'
   const seeds: Record<string, Record<string, any>> = {}
   for (const step of created ? [] : steps) {
-    const m = Object.fromEntries(binding(step))
-    const id = String(m.id ?? lone)
-    seeds[id] = { ...(seeds[id] || {}), ...m, id }
+    const m: Record<string, any> = { id: lone, ...Object.fromEntries(binding(step)) }
+    seeds[String(m.id)] = { ...(seeds[String(m.id)] || {}), ...m, [idf]: m.id }
   }
-  const seedid = (step: any, file: any) => true === file.first ? Object.keys(seeds).sort()[0] :
-    created || null != step.m?.id ? undefined : lone
   const record = (m: Record<string, any>) =>
     `vmap({${Object.entries(m).map(([k, v]) => `{${q(k)}, Value(${q(v)})}`).join(', ')}})`
   const seeded = Object.entries(seeds)
@@ -395,8 +393,7 @@ ${'' === (file.action ?? '') ? '' : `    map_put(data, "$action", Value(${q(file
         const sized = null != file.size
         lines.push(`  {
     Value m = ${match};
-${sized ? '' : `    if (seeder) seeder->seedSlots(ff::seed(${q(entity.name)}, ${null != seedid(step, file) ?
-  `vmap({{"id", Value(${q(seedid(step, file))})}})` : true === file.first ? 'vmap()' : 'm'}, own, ${q(file.action ?? '')}));\n`}    std::vector<uint8_t> raw = binaryHandle(ff::at(fsdk, ${q(entity.name)}, record, m), ${slot(file)}).bytes();
+${sized ? '' : `    if (seeder) seeder->seedSlots(ff::seed(${q(entity.name)}, ${true === file.first ? 'vmap()' : 'm'}, own, ${q(file.action ?? '')}));\n`}    std::vector<uint8_t> raw = binaryHandle(ff::at(fsdk, ${q(entity.name)}, record, m), ${slot(file)}).bytes();
     std::string got(raw.begin(), raw.end());
 ${sized ? `    ASSERT_TRUE(got == ${content(file)}, "file: the content read is what the flow wrote");
     ASSERT_EQ(ff::fileSha256(got), std::string(${q(fileContentDigest(file.content, file.size, file.seed))}),
@@ -421,14 +418,14 @@ static void ${evar}_entity_file() {
     if (auto t = std::dynamic_pointer_cast<TestFeature>(f)) seeder = t;
   }
   Value record = vmap();
-  Value own = vlist();
+  Value own = vlist({${seeded.map(([id]) => `Value(${q(id)})`).join(', ')}});
   int moved = 0;
   int offline = 0;
 ${lines.join('\n')}
   (void)record;
 ${leftWrites(flow).map((text) => `  std::cout << ${q('file: ' + flow.name + ' ' + text)} << "\\n";\n`).join('')}  std::cout << "file: ${flow.name} moved " << moved << " transfer(s), " << offline
             << " left to a live run\\n";
-  ASSERT_TRUE(0 < moved + offline, "file: the flow has content to move");
+  ASSERT_TRUE(0 < moved + offline, "file: the flow holds a transfer");
 }
 `
 }

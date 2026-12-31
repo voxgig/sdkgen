@@ -341,6 +341,13 @@ public class CodecTest {
             : new Expect(name, null, latin1(content(name)),
                 name.substring(Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\')) + 1) + ".bin", type));
       }
+      else if ("deepObject".equals(field.get("style"))) {
+        boolean list = Boolean.TRUE.equals(field.get("list"));
+        data.put(name, list ? List.of("a", "b c")
+            : new TreeMap<>(Map.of("a", "b c", "d", List.of(Map.of("e", List.of("f"))))));
+        expect.add(new Expect(name + (list ? "[]" : "[a]"), list ? "a" : "b c", null, null, null));
+        expect.add(new Expect(name + (list ? "[]" : "[d][0][e][]"), list ? "b c" : "f", null, null, null));
+      }
       else if (Boolean.TRUE.equals(field.get("list"))) {
         data.put(name, List.of("a", "b c"));
         expect.add(new Expect(name, "a", null, null, null));
@@ -748,7 +755,7 @@ public class CodecTest {
           }
           // A raw binary body that is no slot is the operation's own: in test
           // mode the operation answers its record, and no bytes are kept.
-          if (rawBinary(rb) && !writesSlot(ops, opname, point) && !isSession(accessor)) {
+          if (rawBinary(rb) && !slots(ops).containsKey(slot) && !isSession(accessor)) {
             out.add(new Case(ename + "." + opname
                 + ": a plain raw binary body answers a record offline", (client) -> {
                   ProjectNameSDK sdk = offline(nest(ename, nest("p1", params(point))), null);

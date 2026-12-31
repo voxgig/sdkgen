@@ -1313,6 +1313,91 @@ describe("secrets", function()
       print("\nsecrets: refresh grant renewed " .. renewed .. " token(s) on expiry")
     end)
 
+    -- An endpoint that takes each refresh token once, and answers with the next.
+    local function rotating()
+      local w = make_wire({ apistatus = { 401, 200, 401, 200, 401, 200 } })
+      local out = { sent = {}, takes = "REFRESH01" }
+      function out.fetch(url, fetchdef)
+        local res, err = w.fetch(url, fetchdef)
+        if url:sub(-#"/auth/token") ~= "/auth/token" then
+          return res, err
+        end
+        local token = require("dkjson").decode(fetchdef.body).refresh_token
+        out.sent[#out.sent + 1] = token
+        if token ~= out.takes then
+          return { status = 401, statusText = "ERR", headers = {}, json = function() return {} end }, nil
+        end
+        out.takes = "ROTATED0" .. #out.sent
+        local body = spread(res.json(), { refresh_token = out.takes })
+        return spread(res, { json = function() return body end }), nil
+      end
+      return out
+    end
+
+    it("a new refresh token an answer gives is the one sent next, until the store changes its own",
+      function()
+      local seen = { held = 0, uncached = 0, changed = 0, kept = 0 }
+      local stored = "REFRESH01"
+      local store = custom_provider(function(name)
+        return name == "refresh_token" and stored or nil
+      end, "changing")
+
+      for _, cache in ipairs({ true, false }) do
+        stored = "REFRESH01"
+        local w = rotating()
+        local client = exchange_client(w, { providers = { store }, cache = cache })
+        for _, path in ipairs({ "/one", "/two" }) do
+          local res = client:direct({ path = path })
+          assert.is_true(res.ok, path .. ", cache " .. tostring(cache) .. ": sent " ..
+            table.concat(w.sent, " "))
+        end
+        assert.are.same({ "REFRESH01", "ROTATED01", "ROTATED02" }, w.sent, "cache " .. tostring(cache))
+        local leg = cache and "held" or "uncached"
+        seen[leg] = seen[leg] + 2
+
+        local rootctx = secrets_feature_of(client)._rootctx
+        local said = rootctx.utility.clean(rootctx, "sent ROTATED01, then ROTATED02")
+        assert.is_nil(said:find("ROTATED0", 1, true),
+          "the clean registry lacks a new refresh token: " .. said)
+
+        if not cache then
+          stored, w.takes = "REFRESH02", "REFRESH02"
+          local res = client:direct({ path = "/three" })
+          assert.is_true(res.ok, "a changed store: sent " .. table.concat(w.sent, " "))
+          assert.are.equal("REFRESH02", w.sent[4])
+          seen.changed = seen.changed + 1
+        end
+      end
+
+      -- What each kind of request sends next, by what the answer holds.
+      for _, kind in ipairs({
+        { "refresh", { refresh = "NEXT01" }, "NEXT01" },
+        { "refreshToken", { refreshToken = "NEXT01", refresh_token = "OTHER01" }, "NEXT01" },
+        { "refreshToken", { refresh_token = "NEXT01" }, "NEXT01" },
+        { "refresh_token", { refresh_token = "" }, "REFRESH01" },
+        { "api_key", { api_key = "OTHER01", refresh_token = "OTHER01" }, "REFRESH01" },
+      }) do
+        local request, answer, next = table.unpack(kind)
+        local w = make_wire({ apistatus = { 401, 200 } })
+        local fetch = w.fetch
+        w.fetch = function(url, fetchdef)
+          local res, err = fetch(url, fetchdef)
+          local body = spread(res.json(), answer)
+          return spread(res, { json = function() return body end }), err
+        end
+        exchange_client(w, { exchange = { active = true, request = request } }):direct({ path = "/thing" })
+        local sent = {}
+        for i, t in ipairs(w.token()) do sent[i] = require("dkjson").decode(t.body) end
+        assert.are.same({ { [request] = "REFRESH01" }, { [request] = next } }, sent,
+          request .. " answered " .. shown(answer))
+        seen.kept = seen.kept + (next == "REFRESH01" and 1 or 0)
+      end
+
+      print("\nsecrets: rotated refresh tokens: sent next " .. seen.held .. " of 2, with cache off " ..
+        seen.uncached .. " of 2, a changed store's " .. seen.changed .. " of 1, another kind's kept " ..
+        seen.kept .. " of 2")
+    end)
+
     it("exchange.url is the token endpoint and path is not read, and construction refuses a url that is not absolute http(s)",
       function()
       local url = "https://auth.example.com/auth/token"

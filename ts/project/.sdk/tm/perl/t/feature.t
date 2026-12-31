@@ -770,6 +770,154 @@ if (has_feature('timeout')) {
         . join(', ', map { "$_ $released{$_}" } sort keys %released) . ' time(s)');
   }
 
+  # The process has one alarm. One that the application set goes on through a
+  # call: when it is due, the call's limit, how long the answer takes, and
+  # whether the transport ignores alarms.
+  SKIP: {
+    require Time::HiRes;
+    skip('no alarm here', 29) unless $ProjectNameUtilities::ALARM;
+    my $rang;
+    my $guarded = sub {
+      my ($due, $ms, $takes, $deaf) = @_;
+      my $h = harness([fspec('timeout', 'ms' => $ms)], server => sub {
+        local $SIG{ALRM} = 'IGNORE' if $deaf;
+        my $ends = Time::HiRes::time() + $takes;
+        # Time::HiRes::sleep goes on for up to a second after a signal.
+        while (0 < (my $wait = $ends - Time::HiRes::time())) { select(undef, undef, undef, $wait) }
+        return (make_response(200, { 'ok' => 1 }), undef);
+      });
+      $rang = 0;
+      my $began = Time::HiRes::time();
+      Time::HiRes::alarm($due);
+      my $res = eval { $h->op };
+      my $died = $@;
+      my $took = Time::HiRes::time() - $began;
+      my $left = Time::HiRes::alarm(0);
+      return ($res ? $res->{ok} ? 'ok' : $res->{error}{code} : $died, $left, $took);
+    };
+    my $says = 'timeout, an alarm of the application:';
+    local $SIG{ALRM} = sub { $rang++ };
+
+    my ($end, $left, $took) = $guarded->(20, 5000, 0);
+    is($end, 'ok', "$says an answer in time passes");
+    ok(15 < $left && $left <= 20, "$says it goes on after the call: $left of 20 seconds left");
+
+    ($end, $left) = $guarded->(20, 50, 5);
+    is($end, 'timeout', "$says the call has its own limit");
+    ok(15 < $left && $left < 20, "$says it goes on after that limit: $left of 20 seconds left");
+    is($rang, 0, "$says it did not ring before it was due");
+
+    ($end, $left, $took) = $guarded->(0.1, 400, 5);
+    is("$end $rang", 'timeout 1', "$says it rings in the call where it is due first, and the limit holds");
+    ok(0.4 <= $took && $took < 4, "$says that limit is no earlier and no later: $took seconds for 0.4");
+
+    ($end) = $guarded->(0.05, 5000, 0.2, 1);
+    is("$end $rang", 'ok 1', "$says one that fell due unheard rings after the call");
+
+    for my $deaf (0, 1) {
+      local $SIG{ALRM} = sub { $rang++; die "theirs\n" };
+      ($end, $left, $took) = $guarded->(0.1, $deaf ? 50 : 5000, $deaf ? 0.2 : 10, $deaf);
+      is("$end$rang", "theirs\n1", "$says its handler can end the call" . ($deaf ? ', past the limit too' : ''));
+      ok($took < 4, "$says at its own time: $took seconds") unless $deaf;
+    }
+
+    {
+      local $SIG{ALRM} = sub { $rang++; Time::HiRes::alarm(0.1) };
+      ($end, $left) = $guarded->(0.1, 5000, 0.55);
+      is($end, 'ok', "$says one its handler sets again leaves the limit alone");
+      ok(3 <= $rang && 0 < $left, "$says and rings on, in the call and after it: $rang times, $left seconds left");
+    }
+
+    {
+      my $again;
+      $again = sub { $rang++; $SIG{ALRM} = $again; Time::HiRes::alarm(0.1) };
+      local $SIG{ALRM} = $again;
+      ($end, $left, $took) = $guarded->(0.1, 350, 5);
+      is($end, 'timeout', "$says the limit holds where its handler sets itself anew");
+      ok(0.35 <= $took && $took < 4, "$says at the limit: $took seconds for 0.35");
+      undef $again;
+    }
+
+    {
+      my $second = sub { $rang += 10 };
+      local $SIG{ALRM} = sub { $rang++; $SIG{ALRM} = $second };
+      ($end) = $guarded->(0.05, 5000, 0.2);
+      is("$end $rang", 'ok 1', "$says its handler may set another");
+      is($SIG{ALRM}, $second, "$says which stands after the call");
+    }
+
+    {
+      local $SIG{ALRM} = 'IGNORE';
+      ($end) = $guarded->(0.05, 5000, 0.2);
+      is("$end $SIG{ALRM}", 'ok IGNORE', "$says one it ignores ends nothing");
+    }
+
+    {
+      no warnings 'once';
+      local *main::their_alarm = sub { $rang++ };
+      local $SIG{ALRM} = 'their_alarm';
+      ($end) = $guarded->(0.05, 5000, 0.2);
+      is("$end $rang", 'ok 1', "$says a handler set by its name");
+    }
+
+    # In a fetch of its own, the application may guard a call of another client.
+    for my $due (0.1, 20) {
+      my $h = harness([fspec('timeout', 'ms' => 5000)], server => sub {
+        local $SIG{ALRM} = sub { $rang++ };
+        ($end, $left) = $guarded->($due, 400, 1 < $due ? 0 : 5);
+        return (make_response(200, { 'ok' => 1 }), undef);
+      });
+      my $res = $h->op;
+      is("$end $rang", 1 < $due ? 'ok 0' : 'timeout 1', "$says one set in a callback, due in $due, rings as due");
+      ok(1 < $due ? 15 < $left && $left <= 20 : $res->{ok}, "$says and leaves both calls alone: $left seconds left");
+    }
+
+    {
+      my $h = harness([fspec('timeout', 'ms' => 300)], server => sub {
+        {
+          local $SIG{ALRM} = 'IGNORE';
+          harness([fspec('timeout', 'ms' => 5000)])->op;
+        }
+        my $ends = Time::HiRes::time() + 5;
+        while (0 < (my $wait = $ends - Time::HiRes::time())) { select(undef, undef, undef, $wait) }
+        return (make_response(200, { 'ok' => 1 }), undef);
+      });
+      my $began = Time::HiRes::time();
+      $h->op;
+      $took = Time::HiRes::time() - $began;
+      ok($took < 4, "$says a call in a callback leaves the limit around it: $took seconds for 0.3");
+    }
+
+    # A refresh of the secrets feature may outlive the limit of its call.
+    for my $dies (0, 1) {
+      local $SIG{ALRM} = sub { $rang++; die "theirs\n" if $dies };
+      $rang = 0;
+      my $ends = Time::HiRes::time() + 0.3;
+      my $refresh = sub { while (0 < (my $wait = $ends - Time::HiRes::time())) { select(undef, undef, undef, $wait) } };
+      Time::HiRes::alarm(0.15);
+      my $timely = eval {
+        ProjectNameUtilities::alarmed(50, { ring => sub { die "limit\n" } }, sub {
+          ProjectNameUtilities::alarmed(5000, { ring => sub { die "no answer\n" } }, $refresh, 1);
+        });
+      };
+      $end = defined $timely ? $timely ? 'in time' : 'past the limit' : $@;
+      is("$end $rang", $dies ? "theirs\n 1" : 'past the limit 1',
+        "$says it rings in a refresh that outlives the limit, " . ($dies ? 'and ends it' : 'which goes on'));
+      ok($dies ? Time::HiRes::time() < $ends : Time::HiRes::time() >= $ends, "$says at its time");
+    }
+
+    my $pid = fork();
+    skip('no fork', 1) unless defined $pid;
+    if (0 == $pid) {
+      local $SIG{ALRM} = 'DEFAULT';
+      $guarded->(0.05, 5000, 5);
+      require POSIX;
+      POSIX::_exit(0);
+    }
+    waitpid($pid, 0);
+    is($? & 127, 14, "$says one without a handler ends the program");
+  }
+
   # The server answers /quick. It is never done with the others: /still says
   # nothing, /half stops inside its body, and /slow drips it.
   SKIP: {
@@ -820,7 +968,7 @@ if (has_feature('timeout')) {
     };
     for my $alarm ("the platform's alarm", 'no alarm') {
       no warnings qw(once prototype redefine);
-      local *Time::HiRes::ualarm = sub { die "no alarm\n" } if 'no alarm' eq $alarm;
+      local $ProjectNameUtilities::ALARM = 0 if 'no alarm' eq $alarm;
       my ($quick) = $call->('quick', 5000);
       ok($quick->{ok}, "timeout, $alarm: an answer in time passes")
         or diag($quick->{err});
@@ -2064,25 +2212,25 @@ my $PAGING_CASES = <<'JSON';
     "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
   {"name": "a total", "page": {"total": "body.meta.count"},
     "res": {"meta": {"count": 240}},
-    "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+    "urls": ["/w"], "paging": {"totalCount": 240, "hasMore": false}},
   {"name": "a total the header states", "page": {"total": "body.meta.count"},
     "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
-    "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+    "urls": ["/w"], "paging": {"totalCount": 5, "hasMore": false}},
   {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
     "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
-    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+    "urls": ["/w", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
   {"name": "a route that takes a cursor", "query": ["cursor"],
     "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
   {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
     "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}},
   {"name": "a blank cursor",
     "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": " "}}],
-    "urls": ["/w?page=1", "/w?cursor=c2"],
+    "urls": ["/w", "/w?cursor=c2"],
     "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
   {"name": "a blank header",
     "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
       {"res": {}, "headers": {"x-next-page": "", "x-total-count": ""}}],
-    "urls": ["/w?page=1", "/w?page=2"],
+    "urls": ["/w", "/w?page=2"],
     "paging": {"nextPage": null, "totalCount": null, "hasMore": false}},
   {"name": "a cursor of 0", "query": ["cursor"],
     "answers": [{"res": {"next_cursor": 7}}, {"res": {"next_cursor": 0}}],
@@ -2090,10 +2238,10 @@ my $PAGING_CASES = <<'JSON';
   {"name": "a next page of 0",
     "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
       {"res": {}, "headers": {"x-next-page": "0"}}],
-    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+    "urls": ["/w", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
   {"name": "a next page of false",
     "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": false}}],
-    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+    "urls": ["/w", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
   {"name": "more pages by their number", "query": ["page"],
     "answers": [{"res": {"has_more": true}}, {"res": {"has_more": true}},
       {"res": {"has_more": false}}],
@@ -2105,19 +2253,19 @@ my $PAGING_CASES = <<'JSON';
     "bodies": [{"page": 1}, {"page": 2}]},
   {"name": "more pages and nothing to ask with",
     "answers": [{"res": {"has_more": true}}],
-    "urls": ["/w?page=1"],
+    "urls": ["/w"],
     "paging": {"nextPage": null, "hasMore": false, "unreachable": true}},
-  {"name": "a link to the page just asked for", "options": {"limit": 5},
+  {"name": "a link to the page just asked for", "query": ["page"], "options": {"limit": 5},
     "answers": [{"res": {"next": "/w?page=1"}}],
     "urls": ["/w?limit=5&page=1"],
     "paging": {"next": "/w?page=1", "hasMore": false, "unreachable": true}},
-  {"name": "the page number just asked for",
+  {"name": "the page number just asked for", "query": ["page"],
     "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": 2}}],
     "urls": ["/w?page=1", "/w?page=2"],
     "paging": {"nextPage": 2, "hasMore": false, "unreachable": true}},
   {"name": "a cursor that comes back",
     "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": "c2"}}],
-    "urls": ["/w?page=1", "/w?cursor=c2"],
+    "urls": ["/w", "/w?cursor=c2"],
     "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}},
   {"name": "a scroll until a page is empty", "query": ["cursor"],
     "page": {"cursor": "headers.x-cursor"},
@@ -2140,21 +2288,21 @@ my $PAGING_CASES = <<'JSON';
     "urls": ["/w?page=1", "/w?page=2"], "paging": {"hasMore": false}},
   {"name": "a cursor beside an empty next cursor",
     "answers": [{"res": {"cursor": "c1", "next_cursor": null}}],
-    "urls": ["/w?page=1"], "paging": {"cursor": null, "hasMore": false}},
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
   {"name": "a link to another origin",
     "answers": [{"res": {"next": "https://other.test/w?page=2"}}],
-    "urls": ["/w?page=1"],
+    "urls": ["/w"],
     "paging": {"next": null, "foreign": "https://other.test/w?page=2",
       "hasMore": false, "unreachable": true}},
   {"name": "a URL for the next page",
     "answers": [{"res": {"next_page": "http://api.test/w?page=2"}}, {"res": {"next_page": null}}],
-    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+    "urls": ["/w", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
   {"name": "a path for the next page",
     "answers": [{"res": {"nextPage": "/w?after=2"}}, {"res": {"nextPage": ""}}],
-    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+    "urls": ["/w", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
   {"name": "a page number where a next is a link", "options": {"next": "url"},
     "answers": [{"res": {"next_page": "2"}}, {"res": {}}],
-    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
+    "urls": ["/w", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
   {"name": "a next that is a page number", "query": ["page"],
     "answers": [{"res": {"next": 2}}, {"res": {"next": "3"}}, {"res": {"next": null}}],
     "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
@@ -2171,11 +2319,11 @@ my $PAGING_CASES = <<'JSON';
   {"name": "a link inside a next",
     "answers": [{"res": {"next": {"href": "?after=2"}}}, {"res": {"next": {"url": "/w?after=3"}}},
       {"res": {"next": {"page": 4}}}],
-    "urls": ["/w?page=1", "/w?after=2", "/w?after=3"],
+    "urls": ["/w", "/w?after=2", "/w?after=3"],
     "paging": {"next": null, "cursor": null, "hasMore": false}},
   {"name": "a link inside an object at another path", "page": {"next": "body._links.next"},
     "answers": [{"res": {"_links": {"next": {"href": "?page=2"}}}}, {"res": {"_links": {}}}],
-    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
+    "urls": ["/w", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
   {"name": "a next that is a flag", "query": ["page"],
     "answers": [{"res": {"next": true}}, {"res": {"next": false}}],
     "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
@@ -2242,7 +2390,7 @@ my $PAGING_CASES = <<'JSON';
     "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
   {"name": "a page count on a route that takes no page",
     "answers": [{"res": {"totalPages": 3}}],
-    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+    "urls": ["/w"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
   {"name": "a page count from page 0", "page": {"pages": "headers.x-pages"}, "query": ["page"],
     "options": {"startPage": 0}, "answers": [{"res": [1, 2], "headers": {"x-pages": "3"}},
       {"res": [3, 4], "headers": {"x-pages": "3"}}, {"res": [5], "headers": {"x-pages": "3"}}],
@@ -2252,6 +2400,33 @@ my $PAGING_CASES = <<'JSON';
     "answers": [{"res": [1, 2], "headers": {"x-next-page": "1"}},
       {"res": [3, 4], "headers": {"x-next-page": "2"}}, {"res": [5], "headers": {"x-next-page": ""}}],
     "urls": ["/w?page=0", "/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "a cursor under the name the model records", "query": ["marker"],
+    "page": {"cursor": "body.next_marker", "param": {"cursor": "marker"}},
+    "answers": [{"res": {"next_marker": "m2"}}, {"res": {"next_marker": ""}}],
+    "urls": ["/w", "/w?marker=m2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a page number and a size under the names the model records", "options": {"limit": 2},
+    "query": ["pageNumber", "perPage"], "page": {"param": {"page": "pageNumber", "limit": "perPage"}, "start": 0},
+    "answers": [{"res": {"totalPages": 2}}, {"res": {"totalPages": 2}}],
+    "urls": ["/w?pageNumber=0&perPage=2", "/w?pageNumber=1&perPage=2"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a name an option sets over the one the model records", "query": ["after", "marker"],
+    "options": {"cursorParam": "after"}, "page": {"cursor": "body.next_marker", "param": {"cursor": "marker"}},
+    "answers": [{"res": {"next_marker": "m2"}}, {"res": {"next_marker": null}}],
+    "urls": ["/w", "/w?after=m2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a first page an option sets over the one the model records", "query": ["page"],
+    "options": {"startPage": 1}, "page": {"start": 0}, "answers": [{"res": {"totalPages": 1}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a place whose name holds a dot", "page": {"next": "body.@odata.nextLink"},
+    "answers": [{"res": {"@odata.nextLink": "http://api.test/w?skip=2"}}, {"res": {}}],
+    "urls": ["/w", "/w?skip=2"], "paging": {"next": null, "hasMore": false}},
+  {"name": "a place inside another whose name holds a dot", "page": {"cursor": "body.meta.next.id"},
+    "query": ["cursor"], "answers": [{"res": {"meta": {"next.id": "c2"}}}, {"res": {"meta": {}}}],
+    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a first page an option sets on a route that declares no page", "options": {"startPage": 1},
+    "answers": [{"res": {"next_page": 2}}, {"res": {}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "a first page an option sets on a route that takes a cursor", "options": {"startPage": 1},
+    "query": ["cursor"], "answers": [{"res": {}}], "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
   {"name": "GraphQL cursors", "vars": ["after"], "body": {"query": "q"},
     "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}},
       {"res": {"data": {"w": {"pageInfo": {"endCursor": "c3", "hasNextPage": false}}}}}],
@@ -2273,13 +2448,16 @@ sub paging_point {
     'vars' => [ map { +{ 'name' => $_ } } @{ $case->{vars} } ],
     'page' => { 'connpath' => 'data.w', 'cursor' => 'pageInfo.endCursor', 'more' => 'pageInfo.hasNextPage' },
   } } if $case->{vars};
-  my $page = $case->{page};
+  my $page = { %{ $case->{page} || {} } };
+  for my $held (values %$page) {
+    $held = "`$held`" if Voxgig::Struct::T_string() & Voxgig::Struct::typify($held);
+  }
   my $point = {
     'kind' => 'http', 'method' => 'GET',
     'args' => { 'query' => [ map { +{ 'name' => $_, 'orig' => $_, 'kind' => 'query' } } @{ $case->{query} || [] } ] },
     'transform' => {
       'res' => '`body.items`',
-      $page ? ('page' => { map { $_ => "`$page->{$_}`" } keys %$page }) : (),
+      %$page ? ('page' => $page) : (),
     },
   };
   return $case->{fields} ? { %$point, 'method' => 'POST', 'fields' => $case->{fields} } : $point;
@@ -2320,7 +2498,7 @@ if (has_feature('paging')) {
       }), undef);
     });
     my $h = harness([fspec('paging', 'limit' => 2)], server => $server);
-    my $res = $h->op('opname' => 'list', 'path' => '/w');
+    my $res = $h->op('opname' => 'list', 'path' => '/w', 'point' => paging_point({ 'query' => ['page'] }));
     like($calls->[0]{url}, qr/[?&]page=1(&|$)/, 'paging stamps page');
     like($calls->[0]{url}, qr/[?&]limit=2(&|$)/, 'paging stamps limit');
     my $paging = $res->{result}{paging};
@@ -2345,7 +2523,7 @@ if (has_feature('paging')) {
   {
     my ($server, $calls) = recording_server();
     my $h = harness([fspec('paging')], server => $server);
-    my $res = $h->op('path' => '/w/1');
+    my $res = $h->op('path' => '/w/1', 'point' => paging_point({ 'query' => ['page'] }));
     unlike($calls->[0]{url}, qr/[?&]page=/, 'paging non-list op not paged (url)');
     ok(!defined $res->{result}{paging}, 'paging non-list op not paged (result)');
   }
@@ -2363,7 +2541,7 @@ if (has_feature('paging')) {
     ok(!defined $pg->{foreign}, 'the link is not foreign');
     ok($pg->{hasMore}, 'more after the first page');
     $h->op('opname' => 'list', 'path' => '/widget', 'ctrl' => { 'paging' => $pg }, 'point' => $point);
-    is_deeply([map { $_->{url} } @$calls], ['http://api.test/widget?page=1', $link],
+    is_deeply([map { $_->{url} } @$calls], ['http://api.test/widget', $link],
       'the second page is asked of the declared server');
     ok(!$pg->{hasMore}, 'no more after the second page');
 
@@ -2390,7 +2568,7 @@ if (has_feature('paging')) {
     $h->op('opname' => 'list', 'path' => '/widget', 'ctrl' => { 'paging' => $pg }, 'point' => $point);
     is($pg->{next}, 'https://files.api.test/v1/widget?after=c4', 'the relative link stays on the server');
     $h->op('opname' => 'list', 'path' => '/widget', 'ctrl' => { 'paging' => $pg }, 'point' => $point);
-    is_deeply([map { $_->{url} } @$calls], ['http://api.test/widget?page=1',
+    is_deeply([map { $_->{url} } @$calls], ['http://api.test/widget',
       'https://files.api.test/v1/widget?after=b3', 'https://files.api.test/v1/widget?after=c4'],
       'every page after the first is asked of the server');
     ok(!$pg->{hasMore}, 'no more after the third page');

@@ -87,8 +87,10 @@ import JAVAPACKAGE.feature.StreamingFeature;
 import JAVAPACKAGE.feature.TelemetryFeature;
 import JAVAPACKAGE.feature.TimeoutFeature;
 import JAVAPACKAGE.feature.ValidateFeature;
+import JAVAPACKAGE.utility.Fetcher;
 import JAVAPACKAGE.utility.Json;
 import JAVAPACKAGE.utility.Media;
+import JAVAPACKAGE.utility.Origin;
 import JAVAPACKAGE.utility.struct.Struct;
 
 @SuppressWarnings({"unchecked"})
@@ -2244,25 +2246,25 @@ public class FeatureTest {
           "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
         {"name": "a total", "page": {"total": "body.meta.count"},
           "res": {"meta": {"count": 240}},
-          "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+          "urls": ["/w"], "paging": {"totalCount": 240, "hasMore": false}},
         {"name": "a total the header states", "page": {"total": "body.meta.count"},
           "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
-          "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+          "urls": ["/w"], "paging": {"totalCount": 5, "hasMore": false}},
         {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
           "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
-          "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+          "urls": ["/w", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
         {"name": "a route that takes a cursor", "query": ["cursor"],
           "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
         {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
           "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}},
         {"name": "a blank cursor",
           "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": " "}}],
-          "urls": ["/w?page=1", "/w?cursor=c2"],
+          "urls": ["/w", "/w?cursor=c2"],
           "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
         {"name": "a blank header",
           "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
             {"res": {}, "headers": {"x-next-page": "", "x-total-count": ""}}],
-          "urls": ["/w?page=1", "/w?page=2"],
+          "urls": ["/w", "/w?page=2"],
           "paging": {"nextPage": null, "totalCount": null, "hasMore": false}},
         {"name": "a cursor of 0", "query": ["cursor"],
           "answers": [{"res": {"next_cursor": 7}}, {"res": {"next_cursor": 0}}],
@@ -2270,10 +2272,10 @@ public class FeatureTest {
         {"name": "a next page of 0",
           "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
             {"res": {}, "headers": {"x-next-page": "0"}}],
-          "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+          "urls": ["/w", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
         {"name": "a next page of false",
           "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": false}}],
-          "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+          "urls": ["/w", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
         {"name": "more pages by their number", "query": ["page"],
           "answers": [{"res": {"has_more": true}}, {"res": {"has_more": true}},
             {"res": {"has_more": false}}],
@@ -2285,19 +2287,19 @@ public class FeatureTest {
           "bodies": [{"page": 1}, {"page": 2}]},
         {"name": "more pages and nothing to ask with",
           "answers": [{"res": {"has_more": true}}],
-          "urls": ["/w?page=1"],
+          "urls": ["/w"],
           "paging": {"nextPage": null, "hasMore": false, "unreachable": true}},
-        {"name": "a link to the page just asked for", "options": {"limit": 5},
+        {"name": "a link to the page just asked for", "query": ["page"], "options": {"limit": 5},
           "answers": [{"res": {"next": "/w?page=1"}}],
           "urls": ["/w?limit=5&page=1"],
           "paging": {"next": "/w?page=1", "hasMore": false, "unreachable": true}},
-        {"name": "the page number just asked for",
+        {"name": "the page number just asked for", "query": ["page"],
           "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": 2}}],
           "urls": ["/w?page=1", "/w?page=2"],
           "paging": {"nextPage": 2, "hasMore": false, "unreachable": true}},
         {"name": "a cursor that comes back",
           "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": "c2"}}],
-          "urls": ["/w?page=1", "/w?cursor=c2"],
+          "urls": ["/w", "/w?cursor=c2"],
           "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}},
         {"name": "a scroll until a page is empty", "query": ["cursor"],
           "page": {"cursor": "headers.x-cursor"},
@@ -2320,21 +2322,21 @@ public class FeatureTest {
           "urls": ["/w?page=1", "/w?page=2"], "paging": {"hasMore": false}},
         {"name": "a cursor beside an empty next cursor",
           "answers": [{"res": {"cursor": "c1", "next_cursor": null}}],
-          "urls": ["/w?page=1"], "paging": {"cursor": null, "hasMore": false}},
+          "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
         {"name": "a link to another origin",
           "answers": [{"res": {"next": "https://other.test/w?page=2"}}],
-          "urls": ["/w?page=1"],
+          "urls": ["/w"],
           "paging": {"next": null, "foreign": "https://other.test/w?page=2",
             "hasMore": false, "unreachable": true}},
         {"name": "a URL for the next page",
           "answers": [{"res": {"next_page": "http://api.test/w?page=2"}}, {"res": {"next_page": null}}],
-          "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+          "urls": ["/w", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
         {"name": "a path for the next page",
           "answers": [{"res": {"nextPage": "/w?after=2"}}, {"res": {"nextPage": ""}}],
-          "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+          "urls": ["/w", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
         {"name": "a page number where a next is a link", "options": {"next": "url"},
           "answers": [{"res": {"next_page": "2"}}, {"res": {}}],
-          "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
+          "urls": ["/w", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
         {"name": "a next that is a page number", "query": ["page"],
           "answers": [{"res": {"next": 2}}, {"res": {"next": "3"}}, {"res": {"next": null}}],
           "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
@@ -2351,11 +2353,11 @@ public class FeatureTest {
         {"name": "a link inside a next",
           "answers": [{"res": {"next": {"href": "?after=2"}}}, {"res": {"next": {"url": "/w?after=3"}}},
             {"res": {"next": {"page": 4}}}],
-          "urls": ["/w?page=1", "/w?after=2", "/w?after=3"],
+          "urls": ["/w", "/w?after=2", "/w?after=3"],
           "paging": {"next": null, "cursor": null, "hasMore": false}},
         {"name": "a link inside an object at another path", "page": {"next": "body._links.next"},
           "answers": [{"res": {"_links": {"next": {"href": "?page=2"}}}}, {"res": {"_links": {}}}],
-          "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
+          "urls": ["/w", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
         {"name": "a next that is a flag", "query": ["page"],
           "answers": [{"res": {"next": true}}, {"res": {"next": false}}],
           "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
@@ -2422,7 +2424,7 @@ public class FeatureTest {
           "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
         {"name": "a page count on a route that takes no page",
           "answers": [{"res": {"totalPages": 3}}],
-          "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+          "urls": ["/w"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
         {"name": "a page count from page 0", "page": {"pages": "headers.x-pages"}, "query": ["page"],
           "options": {"startPage": 0}, "answers": [{"res": [1, 2], "headers": {"x-pages": "3"}},
             {"res": [3, 4], "headers": {"x-pages": "3"}}, {"res": [5], "headers": {"x-pages": "3"}}],
@@ -2432,6 +2434,33 @@ public class FeatureTest {
           "answers": [{"res": [1, 2], "headers": {"x-next-page": "1"}},
             {"res": [3, 4], "headers": {"x-next-page": "2"}}, {"res": [5], "headers": {"x-next-page": ""}}],
           "urls": ["/w?page=0", "/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+        {"name": "a cursor under the name the model records", "query": ["marker"],
+          "page": {"cursor": "body.next_marker", "param": {"cursor": "marker"}},
+          "answers": [{"res": {"next_marker": "m2"}}, {"res": {"next_marker": ""}}],
+          "urls": ["/w", "/w?marker=m2"], "paging": {"cursor": null, "hasMore": false}},
+        {"name": "a page number and a size under the names the model records", "options": {"limit": 2},
+          "query": ["pageNumber", "perPage"], "page": {"param": {"page": "pageNumber", "limit": "perPage"}, "start": 0},
+          "answers": [{"res": {"totalPages": 2}}, {"res": {"totalPages": 2}}],
+          "urls": ["/w?pageNumber=0&perPage=2", "/w?pageNumber=1&perPage=2"],
+          "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+        {"name": "a name an option sets over the one the model records", "query": ["after", "marker"],
+          "options": {"cursorParam": "after"}, "page": {"cursor": "body.next_marker", "param": {"cursor": "marker"}},
+          "answers": [{"res": {"next_marker": "m2"}}, {"res": {"next_marker": null}}],
+          "urls": ["/w", "/w?after=m2"], "paging": {"cursor": null, "hasMore": false}},
+        {"name": "a first page an option sets over the one the model records", "query": ["page"],
+          "options": {"startPage": 1}, "page": {"start": 0}, "answers": [{"res": {"totalPages": 1}}],
+          "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+        {"name": "a place whose name holds a dot", "page": {"next": "body.@odata.nextLink"},
+          "answers": [{"res": {"@odata.nextLink": "http://api.test/w?skip=2"}}, {"res": {}}],
+          "urls": ["/w", "/w?skip=2"], "paging": {"next": null, "hasMore": false}},
+        {"name": "a place inside another whose name holds a dot", "page": {"cursor": "body.meta.next.id"},
+          "query": ["cursor"], "answers": [{"res": {"meta": {"next.id": "c2"}}}, {"res": {"meta": {}}}],
+          "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": null, "hasMore": false}},
+        {"name": "a first page an option sets on a route that declares no page", "options": {"startPage": 1},
+          "answers": [{"res": {"next_page": 2}}, {"res": {}}],
+          "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+        {"name": "a first page an option sets on a route that takes a cursor", "options": {"startPage": 1},
+          "query": ["cursor"], "answers": [{"res": {}}], "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
         {"name": "GraphQL cursors", "vars": ["after"], "body": {"query": "q"},
           "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}},
             {"res": {"data": {"w": {"pageInfo": {"endCursor": "c3", "hasNextPage": false}}}}}],
@@ -2457,7 +2486,8 @@ public class FeatureTest {
     Map<String, Object> transform = fhMap("res", "`body.items`");
     if (c.get("page") instanceof Map<?, ?> page) {
       Map<String, Object> parts = new LinkedHashMap<>();
-      page.forEach((part, path) -> parts.put((String) part, "`" + path + "`"));
+      page.forEach((part, held) ->
+          parts.put((String) part, held instanceof String ? "`" + held + "`" : held));
       transform.put("page", parts);
     }
     List<Object> query = new ArrayList<>();
@@ -2471,6 +2501,10 @@ public class FeatureTest {
       point.put("fields", c.get("fields"));
     }
     return point;
+  }
+
+  private static Map<String, Object> numbered() {
+    return pagingPoint(fhMap("query", List.of("page")));
   }
 
   @Test
@@ -2526,7 +2560,7 @@ public class FeatureTest {
     };
     PagingFeature f = new PagingFeature();
     FhHarness h = fhMake(rec::fetch, fhF(f, fhMap("limit", 2)));
-    FhOpResult res = h.op(fhOp("list").path("/w"));
+    FhOpResult res = h.op(fhOp("list").path("/w").point(numbered()));
     assertTrue(rec.url(0).contains("page=1"), "expected page=1 stamped: " + rec.url(0));
     assertTrue(rec.url(0).contains("limit=2"), "expected limit=2 stamped: " + rec.url(0));
     Map<String, Object> paging = res.result.paging;
@@ -2597,7 +2631,7 @@ public class FeatureTest {
     assumeFeatures("paging");
     FhRecorder rec = new FhRecorder();
     FhHarness h = fhMake(rec::fetch, fhF(new PagingFeature(), null));
-    h.op(fhOp("load").path("/w/1"));
+    h.op(fhOp("load").path("/w/1").point(numbered()));
     assertFalse(rec.url(0).contains("page="), "expected no page param: " + rec.url(0));
   }
 
@@ -2606,9 +2640,213 @@ public class FeatureTest {
     assumeFeatures("paging");
     FhRecorder rec = new FhRecorder();
     FhHarness h = fhMake(rec::fetch, fhF(new PagingFeature(), fhMap("active", false)));
-    h.op(fhOp("list").path("/w"));
+    h.op(fhOp("list").path("/w").point(numbered()));
     assertFalse(rec.url(0).contains("page="),
         "inactive paging must not stamp: " + rec.url(0));
+  }
+
+  @Test
+  public void paging_aLinkToAServerTheOperationDeclaresIsFollowedThere() {
+    assumeFeatures("paging");
+    Map<String, Object> point = fhMap("servers", List.of(fhMap("url", "https://files.api.test/v1")));
+    FhRecorder rec = new FhRecorder();
+    rec.reply = (n, fetchdef) -> 1 == n
+        ? fhResponse(200, List.of(1),
+            fhMap("link", "<https://files.api.test/v1/widget?after=b3>; rel=\"next\""))
+        : fhResponse(200, List.of(2), null);
+    FhHarness h = fhMake(rec::fetch, fhF(new PagingFeature(), null));
+    Map<String, Object> pg = new LinkedHashMap<>();
+    Map<String, Object> ctrl = fhMap("paging", pg);
+    h.op(fhOp("list").path("/widget").ctrl(ctrl).point(point));
+    assertNull(pg.get("foreign"), "a declared server's link was not followed");
+    assertEquals(true, pg.get("hasMore"));
+    h.op(fhOp("list").path("/widget").ctrl(ctrl).point(point));
+    assertEquals(List.of("http://api.test/widget", "https://files.api.test/v1/widget?after=b3"),
+        List.of(rec.url(0), rec.url(1)));
+    assertEquals(false, pg.get("hasMore"));
+
+    FhRecorder other = new FhRecorder();
+    other.reply = (n, fetchdef) -> fhResponse(200, List.of(1),
+        fhMap("link", "<https://files.api.test/v1/widget?after=b3>; rel=\"next\""));
+    FhHarness without = fhMake(other::fetch, fhF(new PagingFeature(), null));
+    Map<String, Object> alone = new LinkedHashMap<>();
+    without.op(fhOp("list").path("/widget").ctrl(fhMap("paging", alone)));
+    assertEquals("https://files.api.test/v1/widget?after=b3", alone.get("foreign"));
+    assertEquals(false, alone.get("hasMore"));
+  }
+
+  @Test
+  public void paging_aPathInALinkFromADeclaredServerItFollowedStaysOnThatServer() {
+    assumeFeatures("paging");
+    Map<String, Object> point = fhMap("servers", List.of(fhMap("url", "https://files.api.test/v1")));
+    List<String> links = List.of("<https://files.api.test/v1/widget?after=b3>; rel=\"next\"",
+        "</v1/widget?after=c4>; rel=\"next\"");
+    FhRecorder rec = new FhRecorder();
+    rec.reply = (n, fetchdef) -> fhResponse(200, List.of(n),
+        n <= links.size() ? fhMap("link", links.get(n - 1)) : null);
+    FhHarness h = fhMake(rec::fetch, fhF(new PagingFeature(), null));
+    Map<String, Object> pg = new LinkedHashMap<>();
+    Map<String, Object> ctrl = fhMap("paging", pg);
+    h.op(fhOp("list").path("/widget").ctrl(ctrl).point(point));
+    h.op(fhOp("list").path("/widget").ctrl(ctrl).point(point));
+    assertEquals("https://files.api.test/v1/widget?after=c4", pg.get("next"));
+    h.op(fhOp("list").path("/widget").ctrl(ctrl).point(point));
+    assertEquals(List.of("http://api.test/widget", "https://files.api.test/v1/widget?after=b3",
+        "https://files.api.test/v1/widget?after=c4"), List.of(rec.url(0), rec.url(1), rec.url(2)));
+    assertEquals(false, pg.get("hasMore"));
+  }
+
+  // --- requests to other origins -----------------------------------------------
+
+  static Context call(FhHarness h, Map<String, Object> point) {
+    Context ctx = h.utility.makeContext.apply(fhMap("opname", "load"), h.rootctx);
+    ctx.point = point;
+    return ctx;
+  }
+
+  // As a transport that followed a redirect reports the answer: with the URL
+  // it came from.
+  static Map<String, Object> landed(String url, Object cost) {
+    Map<String, Object> res = fhResponse(200, fhMap("ok", true), fhMap("x-cost", String.valueOf(cost)));
+    if (null != url) {
+      res.put("url", url);
+    }
+    return res;
+  }
+
+  @Test
+  public void origin_costRatelimitAndCacheLeaveABareRequestOutOfWhatTheyCount() {
+    assumeFeatures("cost", "ratelimit", "cache");
+    List<String> sent = Collections.synchronizedList(new ArrayList<>());
+    FhClock clock = new FhClock();
+    CostFeature cost = new CostFeature();
+    RatelimitFeature ratelimit = new RatelimitFeature();
+    CacheFeature cache = new CacheFeature();
+    FhHarness h = fhMake((ctx, url, fetchdef) -> {
+      sent.add((Origin.isBare(fetchdef) ? "bare " : "api ") + url);
+      return landed(null, 5);
+    },
+        fhF(cost, fhMap("header", "x-cost")),
+        fhF(ratelimit, fhMap("rate", 1, "burst", 3,
+            "now", (LongSupplier) clock::now, "sleep", (IntConsumer) clock::sleep)),
+        fhF(cache, fhMap("ttl", 10000)));
+
+    for (int i = 0; i < 4; i++) {
+      Object res = Fetcher.bareRequest(call(h, null), "http://files.elsewhere.test/file",
+          fhMap("method", "GET"));
+      assertEquals(200, ((Map<String, Object>) res).get("status"));
+    }
+    assertEquals(Collections.nCopies(4, "bare http://files.elsewhere.test/file"), List.copyOf(sent));
+    assertEquals(0, cost.total.attempts);
+    assertNull(cost.last);
+    assertEquals(0, ratelimit.throttled);
+    assertEquals(0, cache.hit + cache.miss);
+
+    for (int i = 0; i < 4; i++) {
+      h.utility.fetcher.fetch(call(h, null), "http://api.test/ok",
+          fhMap("method", "GET", "headers", fhMap()));
+    }
+    assertEquals(List.of("api http://api.test/ok"), List.copyOf(sent).subList(4, sent.size()));
+    assertEquals(1, cost.total.attempts);
+    assertEquals("header", cost.last.get("source"));
+    assertEquals(3, cache.hit);
+    assertEquals(1, cache.miss);
+  }
+
+  @Test
+  public void origin_ratelimitPacesTheApisRequestsAlone() {
+    assumeFeatures("ratelimit");
+    FhClock clock = new FhClock();
+    RatelimitFeature ratelimit = new RatelimitFeature();
+    FhHarness h = fhMake((ctx, url, fetchdef) -> landed(null, 0),
+        fhF(ratelimit, fhMap("rate", 1, "burst", 3,
+            "now", (LongSupplier) clock::now, "sleep", (IntConsumer) clock::sleep)));
+    for (int i = 0; i < 4; i++) {
+      Fetcher.bareRequest(call(h, null), "http://files.elsewhere.test/file", fhMap("method", "GET"));
+    }
+    assertEquals(0, ratelimit.throttled);
+    for (int i = 0; i < 4; i++) {
+      h.utility.fetcher.fetch(call(h, null), "http://api.test/ok",
+          fhMap("method", "GET", "headers", fhMap()));
+    }
+    assertEquals(1, ratelimit.throttled);
+  }
+
+  @Test
+  public void origin_everyFeatureThatWrapsTheTransportPassesABareRequestOnUntouched() {
+    Map<String, Supplier<FhFeature>> features = new LinkedHashMap<>();
+    features.put("cache", () -> fhF(new CacheFeature(), null));
+    features.put("cost", () -> fhF(new CostFeature(), fhMap("header", "x-cost")));
+    features.put("netsim", () -> fhF(new NetsimFeature(), null));
+    features.put("proxy", () -> fhF(new ProxyFeature(), fhMap("url", "http://proxy.example.test:3128")));
+    features.put("ratelimit", () -> fhF(new RatelimitFeature(), fhMap("rate", 100)));
+    features.put("retry", () -> fhF(new RetryFeature(), null));
+    features.put("timeout", () -> fhF(new TimeoutFeature(), fhMap("ms", 5000)));
+    for (Map.Entry<String, Supplier<FhFeature>> feature : features.entrySet()) {
+      assumeFeatures(feature.getKey());
+      List<Map<String, Object>> sent = Collections.synchronizedList(new ArrayList<>());
+      FhHarness h = fhMake((ctx, url, fetchdef) -> {
+        sent.add(fhMap("url", url, "def", fetchdef));
+        return fhResponse(403, fhMap(), null);
+      }, feature.getValue().get());
+      Map<String, Object> stated = fhMap("content-type", "application/octet-stream", "range", "bytes=0-9");
+      Object res = Fetcher.bareRequest(call(h, null), "http://files.elsewhere.test/denied",
+          fhMap("method", "GET", "headers", new LinkedHashMap<>(stated)));
+      assertEquals(403, ((Map<String, Object>) res).get("status"), feature.getKey());
+      assertEquals(1, sent.size(), feature.getKey() + ": sent " + sent.size() + " times");
+      Map<String, Object> def = (Map<String, Object>) sent.get(0).get("def");
+      assertEquals(stated, def.get("headers"), feature.getKey());
+      assertTrue(Origin.isBare(def), feature.getKey());
+    }
+  }
+
+  @Test
+  public void origin_costReadsAPriceOnlyFromAnAnswerOnTheApisOrigins() {
+    assumeFeatures("cost");
+    Map<String, Object> point = fhMap("servers", List.of(fhMap("url", "https://files.api.test/v1")));
+    List<Object[]> cases = List.of(
+        new Object[] {"http://api.test/landed", point, "header"},
+        new Object[] {"https://files.api.test/landed", point, "header"},
+        new Object[] {"https://elsewhere.test/landed", point, "unit"},
+        new Object[] {"https://files.api.test/landed", fhMap(), "unit"});
+    for (Object[] c : cases) {
+      CostFeature cost = new CostFeature();
+      FhHarness h = fhMake((ctx, url, fetchdef) -> landed((String) c[0], 5),
+          fhF(cost, fhMap("header", "x-cost", "unit", 1)));
+      h.utility.fetcher.fetch(call(h, (Map<String, Object>) c[1]), "http://api.test/up",
+          fhMap("method", "GET", "headers", fhMap()));
+      assertEquals(c[2], cost.last.get("source"), c[0] + " " + c[1]);
+    }
+  }
+
+  @Test
+  public void origin_costReadsAPriceFromAnAnswerThatNamesNoOrigin() {
+    assumeFeatures("cost");
+    for (String base : List.of("", "http://api.test")) {
+      CostFeature cost = new CostFeature();
+      FhHarness h = fhMakeWith(fhMap("base", base), (ctx, url, fetchdef) -> landed(null, 5),
+          fhF(cost, fhMap("header", "x-cost", "unit", 1)));
+      h.utility.fetcher.fetch(call(h, null), "/widget/w1", fhMap("method", "GET", "headers", fhMap()));
+      assertEquals("header", cost.last.get("source"), base);
+    }
+  }
+
+  @Test
+  public void origin_behindTheCacheCostStillReadsNoPriceFromAnAnswerAnotherOriginGave() {
+    assumeFeatures("cost", "cache");
+    CostFeature cost = new CostFeature();
+    CacheFeature cache = new CacheFeature();
+    FhHarness h = fhMake((ctx, url, fetchdef) -> landed("https://elsewhere.test/landed", 5),
+        fhF(cache, fhMap("ttl", 10000)),
+        fhF(cost, fhMap("header", "x-cost", "unit", 1)));
+    for (String round : List.of("stored", "replayed")) {
+      Object res = h.utility.fetcher.fetch(call(h, null), "http://api.test/up-other",
+          fhMap("method", "GET", "headers", fhMap()));
+      assertEquals(200, ((Map<String, Object>) res).get("status"), round);
+      assertEquals("https://elsewhere.test/landed", ((Map<String, Object>) res).get("url"), round);
+      assertEquals("unit", cost.last.get("source"), round);
+    }
+    assertEquals(1, cache.hit);
   }
 
   // --- streaming ------------------------------------------------------------------

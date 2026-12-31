@@ -425,11 +425,12 @@ sub action_of {
 
 
 # #ACTION and #ACTNAME: an operation with an action every endpoint carrying it
-# needs a field for, read from the config rather than driven.
+# needs a field for. An operation's only endpoint is taken without that check.
 sub usable_action {
   my $probe = build_client({});
   for my $cand (candidates($probe)) {
     my @points = points_of($probe, $cand);
+    next if 2 > @points;
     for my $point (@points) {
       my ($name) = action_of($point);
       next unless defined $name && !ref $name && length $name;
@@ -476,6 +477,16 @@ sub sinks {
   return [ map { sinks($_, $sunk) } @$node ] if ref $node eq 'ARRAY';
   return { map { $_ => sinks($node->{$_}, $sunk) } keys %$node } if ref $node eq 'HASH';
   return $node;
+}
+
+
+# The cases of `paging` name the page and the cursor in their usual way and start
+# at page 1. A model or a project can name them otherwise, so the options do.
+sub from_page_one {
+  my ($features) = @_;
+  return $features unless ref $features eq 'ARRAY';
+  my %usual = (start => 1, param => { page => 'page', cursor => 'cursor' });
+  return [ map { ref $_ eq 'HASH' && 'paging' eq ($_->{name} // '') ? { %usual, %$_ } : $_ } @$features ];
 }
 
 
@@ -950,8 +961,8 @@ sub run_case {
   my $options = { %{ $kase->{options} || {} } };
   place($options, path_of('system.fetch'), exchange_fetch($kase->{exchange}{res}, $xsent, $xgot))
     if Voxgig::Struct::ismap($kase->{exchange});
-  my $client = build_client({ %$kase, options => $options, feature => sinks($kase->{feature}, $sunk) },
-    $sent, \@at, $got);
+  my $client = build_client({ %$kase, options => $options,
+    feature => from_page_one(sinks($kase->{feature}, $sunk)) }, $sent, \@at, $got);
   my $schemes = declared_schemes($client);
 
   # A case-level ctrl is one control object every step shares.
@@ -1024,10 +1035,6 @@ sub acts_on {
 # the parts of a page where the cases of `paging` script them.
 sub pages_by_number {
   my ($client, $op) = @_;
-  my $options = ProjectNameConfig::make_config()->{feature}{paging}{options} || {};
-  my $param = $options->{param} || {};
-  my $page = $param->{page} || 'page';
-  my $cursor = $param->{cursor} || 'cursor';
   for my $point (points_of($client, $op)) {
     my $form = ($point->{transform} || {})->{page} || {};
     my %at = map { my $at = $form->{$_} // ''; $at =~ s/`//g; ($_ => $at) } qw(cursor next more);
@@ -1035,7 +1042,7 @@ sub pages_by_number {
     my %body = map { $_ => 1 } @{ $point->{fields} || [] };
     return 0 unless 'graphql' ne ($point->{kind} // '') && '' eq $at{cursor}
       && $at{next} =~ /\A(?:body\.next)?\z/ && $at{more} =~ /\A(?:body\.has_more)?\z/
-      && !$body{$page} && !$body{$cursor} && ($query{$page} || !$query{$cursor});
+      && !$body{page} && !$body{cursor} && ($query{page} || !$query{cursor});
   }
   return 1;
 }
@@ -1126,9 +1133,9 @@ sub inert {
 }
 
 
-# A binary slot the corpus can drive: the first read slot, by entity then
-# slot name, whose entity can also write one. `#SLOT1` names it, and `#MEDIA`
-# is the media type its read declares.
+# The slot the corpus drives: the first read slot, by entity then slot name,
+# that its entity can also write, neither way needing an argument outside its
+# path. `#SLOT1` names it, and `#MEDIA` is the media type its read declares.
 sub slot_for {
   my ($client) = @_;
   my $entities = ProjectNameConfig::make_config()->{entity} || {};
@@ -1151,19 +1158,32 @@ sub slot_for {
     my $ops = $entities->{$entity}{op} || {};
     my $points = sub { my $op = $ops->{ $_[0] }; return @{ (ref $op eq 'HASH' ? $op->{points} : undef) || [] } };
     my @reads = grep { $binary->($_->{response}) } $points->('load');
-    my %writes = map { $slot_of->($_) => 1 }
-      grep { $binary->($_->{body}) } map { $points->($_) } qw(update patch create);
-    my ($read) = grep { $writes{ $slot_of->($_) } }
-      sort { $slot_of->($a) cmp $slot_of->($b) } @reads;
-    next unless defined $read;
-    my %params;
-    for my $part (@{ $read->{parts} || [] }) {
-      $params{$1} = 'p1' if defined $part && "$part" =~ /\A\{(.+)\}\z/;
+    my @writes = grep { $binary->($_->{body}) } map { $points->($_) } qw(update patch create);
+    my %slots = map { $slot_of->($_) => 1 } @reads;
+    for my $slot (sort keys %slots) {
+      my @read = grep { $slot eq $slot_of->($_) } @reads;
+      my @write = grep { $slot eq $slot_of->($_) } @writes;
+      my $params = path_params(@read, @write);
+      next unless @write && defined $params;
+      return { accessor => $accessor{$entity}, slot => $slot,
+        media => '' . ($read[0]{response}{media} // ''), params => $params };
     }
-    return { accessor => $accessor{$entity}, slot => $slot_of->($read),
-      media => '' . ($read->{response}{media} // ''), params => \%params };
   }
   return undef;
+}
+
+
+# A value for each parameter in the paths of some endpoints; undef where one of
+# them needs an argument besides, which no case gives.
+sub path_params {
+  my %params;
+  for my $pt (@_) {
+    my %names = map { defined $_ && "$_" =~ /\A\{(.+)\}\z/ ? ($1 => 'p1') : () } @{ $pt->{parts} || [] };
+    my $exist = ref $pt->{select} eq 'HASH' ? $pt->{select}{exist} : undef;
+    return undef if grep { !exists $names{$_} } @{ $exist || [] };
+    %params = (%params, %names);
+  }
+  return \%params;
 }
 
 

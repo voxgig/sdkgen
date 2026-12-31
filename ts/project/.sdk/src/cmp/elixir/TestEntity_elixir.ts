@@ -11,8 +11,10 @@ import {
   File,
   buildIdNames,
   cmp,
+  each,
   entityCollection,
   entityRecordIdField,
+  entitySlots,
   fileContentDigest,
   flowSteps,
   invalidRequest,
@@ -21,6 +23,15 @@ import {
 } from '@voxgig/sdkgen'
 
 import { elixirAccessor } from './Language_elixir'
+
+
+// Whether a plain create sends the entity's own file, for which test mode asks
+// that the record be there.
+function createsFile(entity: any): boolean {
+  return entitySlots(entity).some((slot: any) => '' === slot.name) &&
+    each(entity.op?.create?.points || [])
+      .some((pt: any) => null == pt.q?.['$action'] && true === pt.rb?.binary)
+}
 
 
 // Emit a per-entity ExUnit test that drives the real op pipeline against the
@@ -41,7 +52,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const ops: any = entity.op || {}
   const hasLoad = opReachable(ops.load, ['id'])
   const hasList = opReachable(ops.list, [])
-  const hasCreate = opReachable(ops.create, ['name'])
+  const hasCreate = opReachable(ops.create, ['name']) && !createsFile(entity)
 
   const fixture = `${props.ctx$.stdrep.SDKREL}/.sdk/test/entity/${ename}/${EName}TestData.json`
   const bad = invalidRequest(entity)
@@ -383,20 +394,18 @@ ${uses('sha256.(') ? `
     # The model's digest of what a read must return, independent of FileContent.
     sha256 = fn data -> Base.encode16(:crypto.hash(:sha256, data), case: :lower) end
 ` : ''}${unsized ? `
-    # A read of content the flow did not write reads what the mock is seeded with:
-    # under the record it names, or the first by key, and under each the flow made.
+    # A read of content the flow did not write reads what the mock is seeded
+    # with, under the record it names, or with no id under each there is.
     own = S.jt([])
 
     seed = fn pairs, slot ->
       test = Enum.find(S.getprop(sdk, "features"), &(S.getprop(&1, "name") == "test"))
-      named = Enum.find_value(pairs, fn {k, v} -> if k == "id", do: v end) ||
-        List.first(S.keysof(H.or_(S.getpath(fixture(), ${ex('existing.' + entity.name)}), S.jm([]))))
+      id = Enum.find_value(pairs, fn {k, v} -> if k == "id", do: v end)
+      existing = H.or_(S.getpath(fixture(), ${ex('existing.' + entity.name)}), S.jm([]))
+      ids = if id, do: [id], else: S.keysof(existing) ++ H.elements(own)
       key = if slot == "", do: "$body", else: slot
-      held =
-        for id <- [named | H.elements(own)], id != nil, into: %{} do
-          {to_string(id), %{key => FileContent.content("bytes", 64, 0)}}
-        end
-      S.getprop(test, "seed_slots").(H.deep(%{${ex(entity.name)} => held}))
+      seeds = Map.new(ids, &{&1, %{key => FileContent.content("bytes", 64, 0)}})
+      S.getprop(test, "seed_slots").(H.deep(%{${ex(entity.name)} => seeds}))
     end
 ` : ''}${body}
 

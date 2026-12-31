@@ -16,7 +16,7 @@ import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Result;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Spec;
-import JAVAPACKAGE.utility.Option;
+import JAVAPACKAGE.utility.Origin;
 import JAVAPACKAGE.utility.Plain;
 import JAVAPACKAGE.utility.struct.Struct;
 
@@ -27,8 +27,8 @@ import JAVAPACKAGE.utility.struct.Struct;
 // `next`/`cursor`/`nextCursor`/`hasMore` fields in the body (snake_case
 // forms too) — and records them on `ctx.result.paging` and `ctrl.paging`. A per-call cursor/page from ctrl takes
 // priority (used by auto-iteration). Parameter names (`pageParam`,
-// `limitParam`, `cursorParam`), the page size (`limit`) and the start page
-// (`startPage`, default 1) are configurable.
+// `limitParam`, `cursorParam`) and the start page (`startPage`) are the
+// model's where no option sets them.
 @SuppressWarnings({"unchecked"})
 public class PagingFeature extends BaseFeature {
 
@@ -80,10 +80,6 @@ public class PagingFeature extends BaseFeature {
       spec.query = new LinkedHashMap<>();
     }
 
-    String pageParam = FeatureOptions.foptStr(this.options, "pageParam", "page");
-    String limitParam = FeatureOptions.foptStr(this.options, "limitParam", "limit");
-    String cursorParam = FeatureOptions.foptStr(this.options, "cursorParam", "cursor");
-
     // A per-call cursor/page from ctrl takes priority (auto-iteration).
     Map<String, Object> paging = ctx.ctrl == null ? null : ctx.ctrl.paging;
     if (paging == null) {
@@ -98,7 +94,7 @@ public class PagingFeature extends BaseFeature {
       return;
     }
 
-    String linked = paging.get("next") instanceof String link && !foreign(link, spec.base) ? link : null;
+    String linked = paging.get("next") instanceof String link && !foreign(ctx, link) ? link : null;
     String part = "";
     for (String each : order(ctx.point)) {
       if (part.isEmpty() && ("next".equals(each) ? linked : paging.get(each)) != null) {
@@ -107,26 +103,31 @@ public class PagingFeature extends BaseFeature {
     }
 
     if ("cursor".equals(part)) {
-      place(ctx, cursorParam).put(cursorParam, paging.get("cursor"));
+      String name = name(ctx.point, part);
+      place(ctx, name).put(name, paging.get("cursor"));
     }
     else if ("next".equals(part)) {
+      Map<String, Object> followed = new LinkedHashMap<>();
+      followed.put("origin", Origin.originOf(spec.base == null ? "" : spec.base));
+      ctx.out.put("paging", followed);
       follow(spec, linked);
     }
     else {
       // A record written back by preResult holds the page just fetched as
       // "page" and the one to fetch as "nextPage", so nextPage wins.
+      String pageParam = name(ctx.point, "nextPage");
       Object page = paging.get("nextPage");
       if (page == null) {
         page = paging.get("page");
       }
-      if (page == null && !byCursor(ctx.point, cursorParam, pageParam)) {
-        page = FeatureOptions.foptInt(this.options, "startPage", 1);
+      if (page == null) {
+        page = first(ctx.point);
       }
       fill(ctx, pageParam, page);
     }
 
     if (this.options.get("limit") != null) {
-      fill(ctx, limitParam, FeatureOptions.foptInt(this.options, "limit", 0));
+      fill(ctx, name(ctx.point, "limit"), FeatureOptions.foptInt(this.options, "limit", 0));
     }
   }
 
@@ -287,13 +288,12 @@ public class PagingFeature extends BaseFeature {
       explicitMore = flag(bm.get("hasMore"), flag(bm.get("has_more"), explicitMore));
     }
 
-    // A link to another origin is recorded, never followed, and ends the walk.
-    Object own = ctx.spec != null ? ctx.spec.base : Option.option(ctx, Option.OPTION.get("base"));
-    String base = own instanceof String ? (String) own : "";
+    // A link to an origin that is not the API's is recorded, never followed,
+    // and ends the walk.
     if (paging.get("next") instanceof String && ctx.spec != null) {
-      paging.put("next", resolve((String) paging.get("next"), ctx.spec.url));
+      paging.put("next", resolve((String) paging.get("next"), ctx.spec.url, home(ctx)));
     }
-    if (paging.get("next") instanceof String && foreign((String) paging.get("next"), base)) {
+    if (paging.get("next") instanceof String && foreign(ctx, (String) paging.get("next"))) {
       paging.put("foreign", paging.remove("next"));
     }
 
@@ -380,13 +380,28 @@ public class PagingFeature extends BaseFeature {
     return declared;
   }
 
-  // The name a cursor or a page number travels under.
+  // What a route calls a part: an option's name for it, else the model's.
   private String name(Map<String, Object> point, String part) {
-    if ("nextPage".equals(part)) {
-      return FeatureOptions.foptStr(this.options, "pageParam", "page");
+    if ("cursor".equals(part) && graphql(point)) {
+      return FeatureOptions.foptStr(this.options, "afterVar", "after");
     }
-    return graphql(point) ? FeatureOptions.foptStr(this.options, "afterVar", "after")
-        : FeatureOptions.foptStr(this.options, "cursorParam", "cursor");
+    String kind = "nextPage".equals(part) ? "page" : part;
+    Map<String, Object> param = FeatureOptions.foptMap(form(point), "param");
+    return FeatureOptions.foptStr(this.options, kind + "Param",
+        FeatureOptions.foptStr(param, kind, kind));
+  }
+
+  private int start(Map<String, Object> point) {
+    return FeatureOptions.foptInt(this.options, "startPage",
+        FeatureOptions.foptInt(form(point), "start", 1));
+  }
+
+  // The number that asks for the first page, where the route declares one or an
+  // option does. Else none, as a server may refuse what it does not declare.
+  private Integer first(Map<String, Object> point) {
+    boolean cursor = form(point).get("cursor") != null || declares(point, name(point, "cursor"));
+    boolean set = this.options.get("pageParam") != null || this.options.get("startPage") != null;
+    return declares(point, name(point, "nextPage")) || (set && !cursor) ? start(point) : null;
   }
 
   // Whether a part holds what the request just answered was asked for with.
@@ -439,7 +454,7 @@ public class PagingFeature extends BaseFeature {
         || FeatureOptions.fheaderHas(ctx.result.headers, "x-next-page")) {
       return false;
     }
-    long asked = after - FeatureOptions.foptInt(this.options, "startPage", 1);
+    long asked = after - start(ctx.point);
     Number pages = count(ctx, "pages", PAGES);
     if (pages != null) {
       return asked < pages.longValue();
@@ -477,17 +492,28 @@ public class PagingFeature extends BaseFeature {
         && declares(point, name(point, "nextPage")) && !declares(point, name(point, "cursor"));
   }
 
-  // Whether following a link would send the request just answered once more,
-  // with the credential and the page size a followed link is given.
-  private boolean repeats(Context ctx, String link) {
-    return ctx.spec != null && ctx.spec.url != null && !ctx.spec.url.isEmpty()
-        && own(ctx.spec, link).equals(own(ctx.spec, ctx.spec.url));
+  // The operation's own origin, on a request that followed a link.
+  private static String home(Context ctx) {
+    return ctx.out.get("paging") instanceof Map<?, ?> followed
+        && followed.get("origin") instanceof String origin ? origin : "";
   }
 
-  private List<String> own(Spec spec, String text) {
+  // Whether following a link would send the request just answered once more,
+  // with the credential and the page size a followed link is given. One that
+  // names no origin is on the base's own.
+  private boolean repeats(Context ctx, String link) {
+    if (ctx.spec == null || ctx.spec.url == null || ctx.spec.url.isEmpty()) {
+      return false;
+    }
+    String home = home(ctx).isEmpty() ? Origin.originOf(ctx.spec.url) : home(ctx);
+    return own(ctx, link, home).equals(own(ctx, ctx.spec.url, home));
+  }
+
+  private List<String> own(Context ctx, String text, String home) {
+    Spec spec = ctx.spec;
     Split split = split(text);
     List<String[]> query = split.query();
-    String limitParam = FeatureOptions.foptStr(this.options, "limitParam", "limit");
+    String limitParam = name(ctx.point, "limit");
     if (this.options.get("limit") != null
         && query.stream().noneMatch((pair) -> limitParam.equals(pair[0]))) {
       query.add(new String[] {limitParam, "" + FeatureOptions.foptInt(this.options, "limit", 0)});
@@ -500,6 +526,8 @@ public class PagingFeature extends BaseFeature {
     }
     out.sort(null);
     out.add(split.path().replaceFirst("^/+", ""));
+    String origin = Origin.originOf(text);
+    out.add(origin.isEmpty() ? home : origin);
     return out;
   }
 
@@ -509,7 +537,8 @@ public class PagingFeature extends BaseFeature {
     return form instanceof Map ? (Map<String, Object>) form : Map.of();
   }
 
-  // What the answer holds at a path the model writes between backticks.
+  // What the answer holds at a path the model writes between backticks. The
+  // last name can hold dots, as `@odata.nextLink` does.
   static Object at(Result result, Object path) {
     if (!(path instanceof String)) {
       return null;
@@ -517,7 +546,14 @@ public class PagingFeature extends BaseFeature {
     Map<String, Object> answer = new LinkedHashMap<>();
     answer.put("headers", result.headers);
     answer.put("body", result.body);
-    return held(answer, ((String) path).replace("`", ""));
+    Object held = answer;
+    String rest = ((String) path).replace("`", "");
+    while (Struct.getprop(held, rest, null) == null && rest.contains(".")) {
+      int dot = rest.indexOf('.');
+      held = Struct.getprop(held, rest.substring(0, dot), null);
+      rest = rest.substring(dot + 1);
+    }
+    return Struct.getprop(held, rest, null);
   }
 
   // What a value holds at a path. The struct library answers a stored null
@@ -618,13 +654,6 @@ public class PagingFeature extends BaseFeature {
     return inBody(point, name);
   }
 
-  // A route that takes or answers a cursor and declares no page number starts
-  // without one, since its server may refuse a parameter it does not declare.
-  static boolean byCursor(Map<String, Object> point, String cursorParam, String pageParam) {
-    return !declares(point, pageParam)
-        && (form(point).get("cursor") != null || declares(point, cursorParam));
-  }
-
   private static final Pattern ORIGIN =
       Pattern.compile("^[a-z][a-z0-9+.-]*://[^/?#]*", Pattern.CASE_INSENSITIVE);
 
@@ -643,9 +672,8 @@ public class PagingFeature extends BaseFeature {
     return m.find() ? m.group().toLowerCase(java.util.Locale.ROOT) : "";
   }
 
-  static boolean foreign(String link, String base) {
-    String origin = origin(link);
-    return !origin.isEmpty() && !origin.equals(origin(base));
+  static boolean foreign(Context ctx, String link) {
+    return !origin(link).isEmpty() && !Origin.apiOrigin(ctx, link);
   }
 
   private static final Pattern SCHEME =
@@ -653,9 +681,10 @@ public class PagingFeature extends BaseFeature {
 
   // RFC 3986 reference resolution against the URL of the request that
   // returned the link, by hand: java.net.URI resolves a query-only reference
-  // by RFC 2396 and drops the last path segment. A link on that URL's origin
-  // comes back as its path and query; an absolute link is left as it is.
-  static String resolve(String link, String url) {
+  // by RFC 2396 and drops the last path segment. A link on the operation's
+  // own origin, which a followed request passes as own, comes back as its
+  // path and query, any other whole; an absolute link is left as it is.
+  static String resolve(String link, String url, String own) {
     if (url == null || url.isEmpty() || SCHEME.matcher(link).find()) {
       return link;
     }
@@ -684,7 +713,8 @@ public class PagingFeature extends BaseFeature {
     if (!path.startsWith("/")) {
       path = "/" + path;
     }
-    return query == null ? path : path + "?" + query;
+    String out = query == null ? path : path + "?" + query;
+    return origin.isEmpty() || own.isEmpty() || own.equals(Origin.originOf(url)) ? out : origin + out;
   }
 
   // RFC 3986 section 5.2.4.
@@ -731,7 +761,8 @@ public class PagingFeature extends BaseFeature {
     return new Split(mark < 0 ? rest : rest.substring(0, mark), query);
   }
 
-  // The request goes to the link's path and query, on the SDK's own origin.
+  // The request goes to the link's path and query, on its base's origin
+  // unless the link names another of the API's.
   static void follow(Spec spec, String next) {
     Split split = split(next);
     Map<String, Object> query = new LinkedHashMap<>();
@@ -744,8 +775,11 @@ public class PagingFeature extends BaseFeature {
       }
     }
 
-    Matcher origin = ORIGIN.matcher(spec.base == null ? "" : spec.base);
-    spec.base = origin.find() ? origin.group() : "";
+    String base = spec.base == null ? "" : spec.base;
+    String other = Origin.originOf(next);
+    Matcher origin = ORIGIN.matcher(base);
+    spec.base = !other.isEmpty() && !other.equals(Origin.originOf(base)) ? other
+        : origin.find() ? origin.group() : "";
     spec.prefix = "";
     spec.path = split.path();
     spec.suffix = "";

@@ -12,6 +12,7 @@ require "digest"
 require "pathname"
 require "zlib"
 require "stringio"
+require "timeout"
 require "tmpdir"
 require "fileutils"
 require_relative "../../../ProjectName_sdk"
@@ -1015,7 +1016,37 @@ class ProjectNameBinaryStoreTest < Minitest::Test
           h.put(sdk.binary.stream([content.byteslice(0, 3), content.byteslice(3..)]))
           t.assert_equal content, h.bytes
         end)
+        add.call(slot, "put() of a source that reads from the same client stores it whole", lambda do |t|
+          sdk = offline(read)
+          h = stored.call(sdk)
+          copied = Enumerator.new do |y|
+            y << stored.call(sdk).bytes
+            y << content
+          end
+          Timeout.timeout(20) { h.put(sdk.binary.stream(copied)) }
+          t.assert_equal seeded(read) + content, h.bytes
+        end)
       end
+    end
+
+    (T.has?("stream") && !T::FOUND["read"].empty? ? T::FOUND["multipart"] : []).each do |slot|
+      field = slot["point"]["body"]["fields"].find { |f| f["binary"] == true }["name"]
+      add.call(slot, "a file part whose source writes with the same client is stored whole", lambda do |t|
+        sdk = ProjectNameSDK.test({ "entity" => { slot["entity"] => { "p1" => T.params(slot["point"]) } } },
+          ProjectNameTestRunner.at_path({ "feature" => { "binary" => { "active" => true } } }))
+        write = lambda do |chunks|
+          src = sdk.binary.stream(chunks, { "name" => "part.bin" })
+          sdk.public_send(slot["accessor"]).public_send(slot["op"], T.call_args(slot["point"], field => src))
+        end
+        copied = Enumerator.new do |y|
+          y << "whole "
+          write.call(["other"])
+          y << "part"
+        end
+        made = Timeout.timeout(20) { write.call(copied) }
+        store = sdk.features.find { |f| f.get_name == "test" }.slots
+        t.assert_equal 10, store[slot["entity"]][made.data_get["id"]][field]["size"]
+      end)
     end
     out
   end

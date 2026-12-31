@@ -282,6 +282,13 @@ object SdkCodecTestMain {
           else Expect(name, text(content(name)),
             name.substring(name.lastIndexWhere(c => '/' == c || '\\' == c) + 1) + ".bin", mediaType, true))
       }
+      else if ("deepObject" == field.get("style")) {
+        val list = java.lang.Boolean.TRUE == field.get("list")
+        data.put(name, if (list) java.util.List.of("a", "b c")
+          else om("a" -> "b c", "d" -> java.util.List.of(om("e" -> java.util.List.of("f")))))
+        expect += Expect(name + (if (list) "[]" else "[a]"), if (list) "a" else "b c")
+        expect += Expect(name + (if (list) "[]" else "[d][0][e][]"), if (list) "b c" else "f")
+      }
       else if (java.lang.Boolean.TRUE == field.get("list")) {
         data.put(name, java.util.List.of("a", "b c"))
         expect += Expect(name, "a")
@@ -442,7 +449,7 @@ object SdkCodecTestMain {
 
         // A raw binary body that is no slot is the operation's own: in test
         // mode the operation answers its record, and no bytes are kept.
-        if (rawBinary(rb) && writes && !writesSlot(ops, opname, point) &&
+        if (rawBinary(rb) && writes && !slots(ops).contains(Option(actionOf(point)).getOrElse("")) &&
             !session(accessor.invoke(probe, Seq[Object](null)*))) {
           out += CodecCase(ename + "." + opname + ": a plain raw binary body answers a record offline", _ => {
             val c = ProjectNameSDK.testSDK(om("entity" -> om(ename -> om("p1" -> params(point)))), null)
