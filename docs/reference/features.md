@@ -442,7 +442,7 @@ A `Location` on another origin, such as a signed storage link, is a secret
 from the moment the SDK reads it: the URL, its query, and each secret value
 in that query are masked in every error, explain record, and log of the call.
 [Secret redaction](../explanation/secret-redaction.md) says which values
-those are, and how long a client keeps them. A request that is not a file
+those are, and how long each stays masked. A request that is not a file
 transfer keeps the earlier rule unchanged.
 
 The rule holds whatever fetch sends the transfer. With a supplied

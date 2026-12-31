@@ -64,7 +64,9 @@ A name matches when the field name, lower-cased with `-` and `_` removed,
 contains it: `key` covers `apikey`, `x-api-key` and `idempotency-key`;
 `token` covers `private-token`, `access_token` and `refresh_token`; `cookie`
 covers `set-cookie`. This is what masks a session token in a response
-header the SDK never issued.
+header the SDK never issued. In `c`, `cpp`, `lua`, `ocaml`, `php`, and `zig`
+only the letters from A to Z are lower-cased, so there the key `clé` covers
+`clé_api` and not `CLÉ_API`.
 
 A field can also sit in a text: a result keeps the answer of the server as
 `text` beside the `body` parsed from it. This layer reads the JSON inside a
