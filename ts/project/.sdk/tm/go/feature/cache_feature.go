@@ -121,6 +121,15 @@ func (f *CacheFeature) through(ctx *core.Context, url string, fetchdef map[strin
 		return res, err
 	}
 
+	// A link to a file is good for a while, and may be good once: a stored one
+	// would answer the call that asks for a fresh one.
+	if ctx != nil && ctx.Point["links"] != nil {
+		f.mu.Lock()
+		f.Bypass++
+		f.mu.Unlock()
+		return inner(ctx, url, fetchdef)
+	}
+
 	key := method + " " + url + " " + f.digest(ctx, fetchdef["headers"])
 	now := foptNow(f.options)()
 

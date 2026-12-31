@@ -49,6 +49,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -123,6 +124,9 @@ const cleanContent = "CANARY-CONTENT-b7n3v9x1c5"
 // the body on: read into text.
 const cleanResponseMark = "CANARY-RESPONSE-k2m8q4w6z0"
 
+// A secret that the SDK is never told of, which only its field's name gives away.
+const cleanField = "CANARY-FIELD-h4g7j2k9l1"
+
 // A reader whose state is exported: what a walk into it would copy.
 type cleanOpenReader struct {
 	Data []byte
@@ -177,6 +181,8 @@ func cleanBytesForms(marker string) [][2]string {
 var cleanContentForms = cleanBytesForms(cleanContent)
 
 var cleanResponseForms = cleanBytesForms(cleanResponseMark)
+
+var cleanFieldForms = cleanBytesForms(cleanField)
 
 type cleanSink struct {
 	name string
@@ -378,23 +384,29 @@ func cleanResponse(status int, data any, headers map[string]any) map[string]any 
 	}
 }
 
-// A response of bytes under the type it declares, as the default transport
-// hands one on: read into text, and marked as not read as JSON.
-func cleanBytesScenario(status int, ctype string) cleanScenario {
+// A response under the type it declares, as the default transport hands one
+// on: read into text, and marked where it did not read as JSON.
+func cleanTextScenario(name string, status int, ctype string, text string) cleanScenario {
 	statusText := "OK"
 	if status >= 400 {
 		statusText = "ERR"
 	}
-	return cleanScenario{"bytes", func(string, map[string]any) (any, error) {
+	return cleanScenario{name, func(string, map[string]any) (any, error) {
+		var data any
+		unreadable := nil != json.Unmarshal([]byte(text), &data)
 		return map[string]any{
 			"status":     status,
 			"statusText": statusText,
 			"headers":    map[string]any{"content-type": ctype},
-			"json":       (func() any)(func() any { return nil }),
-			"body":       cleanResponseMark,
-			"unreadable": true,
+			"json":       (func() any)(func() any { return data }),
+			"body":       text,
+			"unreadable": unreadable,
 		}, nil
 	}}
+}
+
+func cleanBytesScenario(status int, ctype string) cleanScenario {
+	return cleanTextScenario("bytes", status, ctype, cleanResponseMark)
 }
 
 var cleanScenarios = []cleanScenario{
@@ -673,10 +685,9 @@ func cleanUsableOp() (cleanOp, bool) {
 	return cleanOp{}, false
 }
 
-// The first operation with a point that sends a raw body the model marks
-// binary, with all that a call on that point needs filled in and its action
-// named; and the media type the point declares.
-func cleanBinaryOp() (cleanOp, string, bool) {
+// The first operation with a point that is wanted, with all that a call on
+// that point needs filled in and its action named; and that point.
+func cleanPointOp(wanted func(point map[string]any) bool) (cleanOp, map[string]any, bool) {
 	probe := cleanNew(credential(cleanCanary["credential"]))
 	entities := core.ToMapAny(probe.GetRootCtx().Config["entity"])
 
@@ -701,20 +712,37 @@ func cleanBinaryOp() (cleanOp, string, bool) {
 			points, _ := core.ToMapAny(opdefs[opname])["points"].([]any)
 			for _, p := range points {
 				point := core.ToMapAny(p)
-				body := core.ToMapAny(point["body"])
-				if "raw" != body["kind"] || true != body["binary"] {
+				if !wanted(point) {
 					continue
 				}
 				match := cleanCallArgs(point)
 				if action := core.ToMapAny(point["select"])["$action"]; action != nil {
 					match["$action"] = action
 				}
-				media, _ := body["media"].(string)
-				return cleanOp{accessor: accessor, method: method, match: match}, media, true
+				return cleanOp{accessor: accessor, method: method, match: match}, point, true
 			}
 		}
 	}
-	return cleanOp{}, "", false
+	return cleanOp{}, nil, false
+}
+
+// One that sends a raw body the model marks binary; and the media type the
+// point declares.
+func cleanBinaryOp() (cleanOp, string, bool) {
+	op, point, found := cleanPointOp(func(point map[string]any) bool {
+		body := core.ToMapAny(point["body"])
+		return "raw" == body["kind"] && true == body["binary"]
+	})
+	media, _ := core.ToMapAny(point["body"])["media"].(string)
+	return op, media, found
+}
+
+// One whose answer hands out a link to a file.
+func cleanLinkOp() (cleanOp, map[string]any, bool) {
+	return cleanPointOp(func(point map[string]any) bool {
+		_, hands := point["links"].([]any)
+		return hands
+	})
 }
 
 func cleanWithBody(op cleanOp, body any) cleanOp {
@@ -742,6 +770,8 @@ func cleanDrive(client *sdk.${Name}SDK, op cleanOp, ctrl map[string]any, sinks *
 	explain, ok := ctrl["explain"].(map[string]any)
 	if ok {
 		*sinks = append(*sinks, cleanSurfaces("explain", explain)...)
+		// By itself too: a print of the record shows a pointer in it as an address.
+		*sinks = append(*sinks, cleanSurfaces("explain.result", explain["result"])...)
 	}
 	if held != nil && reflect.ValueOf(held).Pointer() != reflect.ValueOf(explain).Pointer() {
 		*sinks = append(*sinks, cleanSurfaces("explain:held", held)...)
@@ -832,6 +862,8 @@ func cleanCatch(name string, sinks *[]cleanSink, fn func() error) (err error) {
 const cleanNoOp = "no operation of this SDK completes against a plain 200; nothing to sweep"
 
 const cleanNoBinary = "no operation of this SDK sends a binary body; nothing to sweep"
+
+const cleanNoLink = "no answer of this SDK hands out a link to a file; nothing to sweep"
 
 var cleanVariants = []struct {
 	name string
@@ -1438,12 +1470,113 @@ func TestCleanResponseSensitivity(t *testing.T) {
 	}
 }
 
+// Each text states the canary in a field that a cleaned structure masks by name.
+var cleanAnswers = []struct{ name, ctype, text string }{
+	{"json", "application/json",
+		\`{ "id":"i1", "access_token" : "\` + cleanField + \`", "size": 12345678901234567890 }\`},
+	{"nested", "application/json", \`{"id":"i1","note":"{\\"password\\":\\"\` + cleanField + \`\\"}"}\`},
+	{"events", "text/event-stream", "data: {\\"token\\":\\"" + cleanField + "\\"}\\n\\ndata: {\\"id\\":\\"i1\\"}\\n"},
+	{"lines", "application/json", "{\\"id\\":\\"i1\\"}\\n{\\"apikey\\":\\"" + cleanField + "\\"}\\n"},
+	{"cut", "application/json", \`{"id":"i1","access_token":"\` + cleanField},
+}
+
+// The entity that a call resolves to is the caller's data, not a diagnostic.
+func cleanDiagnostics(sinks []cleanSink) []cleanSink {
+	left := []cleanSink{}
+	for _, s := range sinks {
+		if !strings.HasPrefix(s.name, "result:") {
+			left = append(left, s)
+		}
+	}
+	return left
+}
+
+func TestCleanAnswerSweep(t *testing.T) {
+	defer cleanHarness(t)
+	op, found := cleanUsableOp()
+	if !found {
+		t.Skip(cleanNoOp)
+	}
+
+	sinks := []cleanSink{}
+	texts := map[string]any{}
+
+	for _, answer := range cleanAnswers {
+		for _, status := range []int{200, 404} {
+			for _, variant := range cleanVariants {
+				scenario := cleanTextScenario(answer.name, status, answer.ctype, answer.text)
+				ctrl := variant.ctrl()
+				cleanDrive(cleanMakeSdk(scenario, &sinks, nil), op, ctrl, &sinks)
+				if result := core.ToMapAny(core.ToMapAny(ctrl["explain"])["result"]); nil != result {
+					texts[answer.name+"/"+strconv.Itoa(status)] = result["text"]
+				}
+			}
+		}
+	}
+
+	left := cleanDiagnostics(sinks)
+	leaked := []string{}
+	for _, s := range left {
+		if found := cleanContentLeaks(s.text, cleanFieldForms); 0 < len(found) {
+			leaked = append(leaked, s.name+" ["+strings.Join(found, ", ")+"]")
+		}
+	}
+
+	fmt.Printf("clean: answer swept %d surface(s), %d leak(s)\\n", len(left), len(leaked))
+
+	if 0 < len(leaked) {
+		t.Fatalf("a field of an answer leaked through: %s", strings.Join(leaked, "; "))
+	}
+
+	// The rest of the text is kept as the server wrote it.
+	for _, status := range []string{"200", "404"} {
+		want := strings.Replace(cleanAnswers[0].text, cleanField, cleanMask, 1)
+		if got := texts["json/"+status]; want != got {
+			t.Errorf("%s: the text kept: expected %s, got %v", status, want, got)
+		}
+	}
+}
+
+func TestCleanAnswerSensitivity(t *testing.T) {
+	defer cleanHarness(t)
+	op, found := cleanUsableOp()
+	if !found {
+		t.Skip(cleanNoOp)
+	}
+
+	for _, answer := range cleanAnswers {
+		sinks := []cleanSink{}
+		scenario := cleanTextScenario(answer.name, 404, answer.ctype, answer.text)
+		client := cleanMakeSdk(scenario, &sinks, map[string]any{"active": false})
+		cleanDrive(client, op, map[string]any{"explain": map[string]any{}}, &sinks)
+		leaked := 0
+		for _, s := range sinks {
+			if 0 < len(cleanContentLeaks(s.text, cleanFieldForms)) {
+				leaked++
+			}
+		}
+		if leaked == 0 {
+			t.Errorf("%s: with clean off, nothing showed the field: the sweep is blind", answer.name)
+		}
+	}
+}
+
 // A capability URL: another origin's presigned address, with a marker in its
 // path and in a query value.
 const cleanCapHost = "files.example.net"
 const cleanCapPath = "CANARY-CAPPATH-r6t1y8u3i5"
 const cleanCapSig = "CANARY-CAPSIG-o2p7a4s9d3"
-const cleanCapability = "https://" + cleanCapHost + "/" + cleanCapPath + "/object.bin?sig=" + cleanCapSig + "&x=1"
+
+// What a signed URL states beside its signature, which no mask may hide.
+var cleanPlain = []string{"host", "3600", "application/x-canary-plain", "attachment; filename=plain.bin"}
+
+var cleanCapability = func() string {
+	href := "https://" + cleanCapHost + "/" + cleanCapPath + "/object.bin?sig=" + cleanCapSig
+	for i, word := range cleanPlain {
+		href += "&x" + strconv.Itoa(i) + "=" + strings.ReplaceAll(url.QueryEscape(word), "+", "%20")
+	}
+	return href
+}()
 
 const cleanNoSlot = "no slot of this SDK moves bytes; nothing to sweep"
 
@@ -1463,6 +1596,111 @@ func cleanCapLeaks(text string) []string {
 		}
 	}
 	return found
+}
+
+// How many of the texts a client masks are ones that the capability URL holds.
+func cleanKept(client *sdk.${Name}SDK) int {
+	kept := 0
+	values := reflect.ValueOf(client.GetRootCtx().CleanCfg).Elem().FieldByName("values")
+	for i := 0; i < values.Len(); i++ {
+		for _, held := range append([]string{cleanCapability}, cleanPlain...) {
+			if strings.Contains(held, values.Index(i).String()) {
+				kept++
+				break
+			}
+		}
+	}
+	return kept
+}
+
+// A response transform that takes a part of the body.
+var cleanBodyPart = regexp.MustCompile("^\`body\\\\.(.+)\`$")
+
+// An answer that holds the link wherever the point says one stands, in the
+// record its response transform takes.
+func cleanLinkScenario(op cleanOp, point map[string]any, status int) cleanScenario {
+	return cleanScenario{"link", func(string, map[string]any) (any, error) {
+		record, headers := map[string]any{"id": "i1"}, map[string]any{}
+		for _, link := range point["links"].([]any) {
+			at, _ := core.ToMapAny(link)["url"].(string)
+			if name, header := strings.CutPrefix(at, "header:"); header {
+				headers[strings.ToLower(name)] = cleanCapability
+			} else {
+				place(record, at, cleanCapability)
+			}
+		}
+		var body any = record
+		if "List" == op.method {
+			body = []any{record}
+		}
+		res, _ := core.ToMapAny(point["transform"])["res"].(string)
+		if part := cleanBodyPart.FindStringSubmatch(res); nil != part {
+			whole := map[string]any{}
+			place(whole, part[1], body)
+			body = whole
+		}
+		return cleanResponse(status, body, headers), nil
+	}}
+}
+
+func TestCleanLinkSweep(t *testing.T) {
+	defer cleanHarness(t)
+	op, point, found := cleanLinkOp()
+	if !found {
+		fmt.Println("clean: link skipped, no answer of this SDK hands out a link to a file")
+		fmt.Println("clean: link swept 0 surface(s), 0 leak(s)")
+		t.Skip(cleanNoLink)
+	}
+
+	sinks := []cleanSink{}
+	kept := 0
+
+	for _, status := range []int{200, 404} {
+		for _, variant := range cleanVariants {
+			client := cleanMakeSdk(cleanLinkScenario(op, point, status), &sinks, nil)
+			cleanDrive(client, op, variant.ctrl(), &sinks)
+			sinks = append(sinks, cleanSurfaces("sdk", client)...)
+			kept += cleanKept(client)
+		}
+	}
+
+	left := cleanDiagnostics(sinks)
+	leaked := []string{}
+	for _, s := range left {
+		if found := cleanCapLeaks(s.text); 0 < len(found) {
+			leaked = append(leaked, s.name+" ["+strings.Join(found, ", ")+"]")
+		}
+	}
+
+	fmt.Printf("clean: link swept %d surface(s), %d leak(s)\\n", len(left), len(leaked))
+
+	if 0 < len(leaked) {
+		t.Fatalf("a link to a file leaked through: %s", strings.Join(leaked, "; "))
+	}
+	if 0 != kept {
+		t.Errorf("a client kept %d value(s) of what a link holds after its call", kept)
+	}
+}
+
+func TestCleanLinkSensitivity(t *testing.T) {
+	defer cleanHarness(t)
+	op, point, found := cleanLinkOp()
+	if !found {
+		t.Skip(cleanNoLink)
+	}
+
+	sinks := []cleanSink{}
+	client := cleanMakeSdk(cleanLinkScenario(op, point, 200), &sinks, map[string]any{"active": false})
+	cleanDrive(client, op, map[string]any{"explain": map[string]any{}}, &sinks)
+	leaked := 0
+	for _, s := range cleanDiagnostics(sinks) {
+		if 0 < len(cleanCapLeaks(s.text)) {
+			leaked++
+		}
+	}
+	if leaked == 0 {
+		t.Error("with clean off, nothing showed the link: the sweep is blind")
+	}
 }
 
 // Every transfer this SDK can make: a slot's read and a slot's write, a slot
@@ -1636,10 +1874,29 @@ func cleanWithTransport(rt http.RoundTripper, fn func() error) error {
 	return fn()
 }
 
+// Asks each call, once it has its answer, whether it hides the plain words.
+type cleanPlainWords struct {
+	sdk.BaseFeature
+	seen *[]string
+}
+
+func newCleanPlainWords(seen *[]string) *cleanPlainWords {
+	return &cleanPlainWords{
+		BaseFeature: sdk.BaseFeature{Version: "0.0.1", Name: "plain", Active: true},
+		seen:        seen,
+	}
+}
+
+func (f *cleanPlainWords) PreResponse(ctx *sdk.Context) {
+	text, _ := ctx.Utility.Clean(ctx, strings.Join(cleanPlain, " ")).(string)
+	*f.seen = append(*f.seen, text)
+}
+
 // A live client, as a transfer's redirect is followed only live; the other
 // origin is one a write may follow to when listed.
-func cleanCapabilitySdk(sinks *[]cleanSink, listed bool, cleanopts map[string]any) *sdk.${Name}SDK {
-	opts := cleanOptions(cleanScenarios[0], sinks, cleanopts)
+func cleanCapabilitySdk(sinks *[]cleanSink, listed bool, cleanopts map[string]any,
+	extra ...any) *sdk.${Name}SDK {
+	opts := cleanOptions(cleanScenarios[0], sinks, cleanopts, extra...)
 	delete(opts, "utility")
 	opts["base"] = "https://api.example.test"
 	hosts := []any{}
@@ -1721,6 +1978,8 @@ func TestCleanCapabilitySweep(t *testing.T) {
 	sinks := []cleanSink{}
 	hops := []string{}
 	errs := map[string]error{}
+	seen := []string{}
+	kept := 0
 
 	for _, slot := range slots {
 		// A write follows to another origin only where its host is listed.
@@ -1738,7 +1997,10 @@ func TestCleanCapabilitySweep(t *testing.T) {
 					key := slot.way + "/" + slot.slot + "/" + listing + "/" + far.name + "/" + variant.name
 					rt := &cleanCapTransport{far: far, slot: slot, hops: &hops}
 					err := cleanWithTransport(rt, func() error {
-						return cleanTransfer(cleanCapabilitySdk(&sinks, listed, nil), slot, variant.ctrl(), &sinks)
+						client := cleanCapabilitySdk(&sinks, listed, nil, newCleanPlainWords(&seen))
+						failed := cleanTransfer(client, slot, variant.ctrl(), &sinks)
+						kept += cleanKept(client)
+						return failed
 					})
 					if err != nil {
 						errs[key] = err
@@ -1759,6 +2021,26 @@ func TestCleanCapabilitySweep(t *testing.T) {
 
 	if 0 < len(leaked) {
 		t.Fatalf("a capability URL leaked through: %s", strings.Join(leaked, "; "))
+	}
+
+	// The URL is a secret of its call: the client keeps none of it, and the
+	// plain words beside its signature stay readable.
+	hid := []string{}
+	for _, text := range seen {
+		if strings.Join(cleanPlain, " ") != text {
+			hid = append(hid, text)
+		}
+	}
+	fmt.Printf("clean: capability left %d value(s) with the client, hid plain words in %d call(s)\\n",
+		kept, len(hid))
+	if 0 != kept {
+		t.Errorf("a client kept %d value(s) of what a capability URL holds after its call", kept)
+	}
+	if 0 == len(seen) {
+		t.Error("no call was asked what it hides")
+	}
+	if 0 != len(hid) {
+		t.Errorf("a call hides plain words: %s", hid[0])
 	}
 
 	// The positive half: the redirect was followed, and what was refused says so.

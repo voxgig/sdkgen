@@ -3,11 +3,15 @@ package utility
 import (
 	"context"
 	"io"
+	"maps"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"GOMODULE/core"
 )
@@ -18,6 +22,11 @@ const transferConnect = 10000
 const transferIdle = 30000
 
 var loopbackHosts = []string{"127.0.0.1", "[::1]", "::1", "localhost"}
+
+// The shortest text in a URL's query that is taken for a secret by its length.
+const secretLength = 16
+
+var mediaType = regexp.MustCompile(`^(application|audio|font|image|message|model|multipart|text|video)/`)
 
 // The transfer record a request carries: the fetch definition's mark, else
 // the call's own.
@@ -53,31 +62,47 @@ func isUpload(transfer *core.Transfer, fetchdef map[string]any) bool {
 	return (nil != transfer && "write" == transfer.Direction) || nil != fetchdef["body"]
 }
 
-// A capability URL on another origin is a secret from the moment it is
-// seen: the whole of it, and what its query carries.
+// CapabilityForms is what a capability URL holds that is a secret: the whole
+// of it, its query, and each value there that may be one.
+func CapabilityForms(ctx *core.Context, to *url.URL) []string {
+	if "" == to.RawQuery {
+		return []string{to.String(), to.Host + to.EscapedPath()}
+	}
+	forms := []string{to.String(), to.Host + to.EscapedPath() + "?" + to.RawQuery, to.RawQuery}
+	for _, pair := range strings.Split(to.RawQuery, "&") {
+		name, value, _ := strings.Cut(pair, "=")
+		if value = queryText(value); secretValue(ctx, queryText(name), value) {
+			forms = append(forms, value)
+		}
+	}
+	return forms
+}
+
+// url.Query drops a pair that holds a `;` or an escape that is none.
+func queryText(text string) string {
+	if out, err := url.QueryUnescape(text); nil == err {
+		return out
+	}
+	return text
+}
+
+// A capability URL on another origin is a secret of this call from the moment
+// it is seen.
 func registerCapability(ctx *core.Context, to *url.URL) {
-	if nil == ctx || nil == ctx.Utility || nil == ctx.Utility.CleanAdd {
+	if nil == ctx || nil == ctx.Utility || nil == ctx.Utility.CleanAddCall {
 		return
 	}
-	add := func(value string) {
-		if "" != value {
-			ctx.Utility.CleanAdd(ctx, value)
-		}
+	for _, form := range CapabilityForms(ctx, to) {
+		ctx.Utility.CleanAddCall(ctx, form)
 	}
-	add(to.String())
-	search := ""
-	if "" != to.RawQuery {
-		search = "?" + to.RawQuery
-	}
-	add(to.Host + to.EscapedPath() + search)
-	if "" != to.RawQuery {
-		add(to.RawQuery)
-		for _, values := range to.Query() {
-			for _, value := range values {
-				add(value)
-			}
-		}
-	}
+}
+
+// By its name, or as text too long for a word. A signed URL states plain values
+// too, such as `host` and `3600`, which a mask would hide wherever they occur.
+func secretValue(ctx *core.Context, name string, value string) bool {
+	return (nil != ctx.Utility.CleanSecret && ctx.Utility.CleanSecret(ctx, name, "")) ||
+		(secretLength <= utf8.RuneCountInString(value) && strings.IndexFunc(value, unicode.IsSpace) < 0 &&
+			!mediaType.MatchString(value))
 }
 
 // A Location an answer gives on another origin than the request's names a
@@ -282,10 +307,10 @@ func (r *tickingReader) Close() error {
 // the response body waits on the network. Each expiry aborts the exchange
 // and fails it with `timeout`.
 func timedTransfer(ctx *core.Context, fetchdef map[string]any,
-	send func(def map[string]any) (any, error)) (any, error) {
+	send func(ctx *core.Context, def map[string]any) (any, error)) (any, error) {
 	connect, idle := transferLimits(ctx)
 	if true == fetchdef["timed"] || (connect <= 0 && idle <= 0) {
-		return send(fetchdef)
+		return send(ctx, fetchdef)
 	}
 
 	parent := context.Background()
@@ -314,6 +339,11 @@ func timedTransfer(ctx *core.Context, fetchdef map[string]any,
 		def["reopen"] = func() io.Reader { return &tickingReader{inner: reopen(), timer: t} }
 	}
 
+	// Past a limit the exchange can go on beside its call, so what it writes
+	// there is its own until the call takes its answer.
+	own := *ctx
+	own.Out, own.Links = maps.Clone(ctx.Out), CallLinks(ctx)
+
 	type landed struct {
 		res any
 		err error
@@ -324,7 +354,7 @@ func timedTransfer(ctx *core.Context, fetchdef map[string]any,
 	gone := false
 	t.arm("connect")
 	go func() {
-		res, err := send(def)
+		res, err := send(&own, def)
 		mu.Lock()
 		defer mu.Unlock()
 		if gone {
@@ -353,6 +383,9 @@ func timedTransfer(ctx *core.Context, fetchdef map[string]any,
 		release()
 		CancelBody(got.res)
 		return nil, expired
+	}
+	if nil != ctx.Out {
+		maps.Copy(ctx.Out, own.Out)
 	}
 	if nil != got.err {
 		release()
