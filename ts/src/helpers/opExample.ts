@@ -2,9 +2,9 @@ import { each } from 'jostraca'
 import { canonScalarKey } from './canonType'
 import {
   activeArgs, bodyFieldNames, entityDataIdField, entityIdField, entitySession, exampleReach, exampleRequired, opParams,
-  opRequestShape, ownPoint, selectablePoints, slotPoints, slotSends, withMore,
+  opRequestShape, ownPoint, selectablePoints, slotCall, slotSends, withMore,
 } from './opShape'
-import type { BinarySlot, OpShapeItem } from './opShape'
+import type { BinarySlot, OpShapeItem, SlotWay } from './opShape'
 import { isCredentialArg } from './sentArg'
 import { pointSegments, pointTerminalParam } from './pointPath'
 import { entityListVar, exampleVarName } from './naming'
@@ -102,11 +102,9 @@ function fileCallItems(ent: any, op: string, idF: string | null = entityIdField(
 
 // What a slot's example gives its entity's match, which holds every argument that the slot's
 // own endpoint requires, wherever it is sent. A read that sends a body gives some of it.
-function slotMatchItems(ent: any, slot: BinarySlot, way: 'read' | 'write'): OpShapeItem[] {
-  const op = String(slot[way])
-  const items = fileCallItems({
-    ...ent, op: { ...ent.op, [op]: { ...ent.op[op], points: slotPoints(ent, slot, way) } },
-  }, op, entityIdField(ent))
+function slotMatchItems(ent: any, slot: BinarySlot, way: SlotWay): OpShapeItem[] {
+  const args = slotArgsItems(ent, slot, way).map((it) => it.name)
+  const items = slotCallItems(ent, slot, way).filter((it) => !args.includes(it.name))
   const sent = 'read' === way ? slotSends(ent, slot) : []
   const files = sent.filter((it) => null != it.file)
   const some = sent.some((it) => items.some((have) => it.name === have.name)) ? [] :
@@ -115,6 +113,24 @@ function slotMatchItems(ent: any, slot: BinarySlot, way: 'read' | 'write'): OpSh
     const file = files.find((sends) => it.name === sends.name)
     return null == file ? it : { ...it, type: file.type, file: file.file }
   })
+}
+
+
+// What it gives as `args`: what the operation that hands out the link requires in its body.
+function slotArgsItems(ent: any, slot: BinarySlot, way: SlotWay): OpShapeItem[] {
+  if (null != slot[way]) {
+    return []
+  }
+  const placed = slotCall(ent, slot, way).points.map((pt: any) => activeArgs(pt?.g))
+    .flatMap((g) => [...(g.params || []), ...(g.query || [])]).map((arg: any) => arg.n)
+  return slotCallItems(ent, slot, way).filter((it) => !outside(it) && !placed.includes(it.name))
+}
+
+
+function slotCallItems(ent: any, slot: BinarySlot, way: SlotWay): OpShapeItem[] {
+  const { op = '', points } = slotCall(ent, slot, way)
+  return fileCallItems({ ...ent, op: { ...ent.op, [op]: { ...ent.op?.[op], points } } }, op,
+    entityIdField(ent))
 }
 
 
@@ -413,6 +429,7 @@ export {
   matchExampleItems,
   fileCallItems,
   slotMatchItems,
+  slotArgsItems,
   sessionMatchItems,
   fileExampleText,
   isIfMatch,

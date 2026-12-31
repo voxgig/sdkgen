@@ -232,6 +232,9 @@ function route(where: string, full: string, headers: any): [number, Record<strin
     if ('/away-back' === url) {
       return [307, { location: otherhost + '/back' }, '']
     }
+    if ('/planet/denied' === url) {
+      return [403, json, '{"title":"Denied"}']
+    }
     if ('/planet/declared' === url) {
       return [307, { location: declared + '/planet/landed' }, '']
     }
@@ -989,6 +992,152 @@ describe('otherorigin: the redirect loop asks apiOrigin', () => {
 })
 
 
+// A handle call by a link sends the request that asks for the link and, within
+// the same call, the request at the link's URL, the leg.
+describe('otherorigin: the requests of a call by a link', () => {
+  const DAY = 86400000
+
+  for (const lang of LANGS) {
+    const linked = (s: Stack, link: any, over: any = {}): any => {
+      const ctx = s.ctx()
+      ctx.ctrl.transfer = { via: 'link', leg: true, direction: 'read', link, ...over }
+      return ctx
+    }
+
+    test(lang + ': an attempt the timeout gave up on is still bare when a wrapper rebuilds it late', async () => {
+      arrivals.length = 0
+      const s = stack(lang, { features: [{ name: 'hmac' }] })
+      const signer = s.utility.fetcher
+      const late: Promise<any>[] = []
+      s.utility.fetcher = (ctx: any, url: string, def: any) => {
+        const sent = new Promise((resolve) => setTimeout(resolve, 60))
+          .then(() => signer(ctx, url, { method: def.method, headers: { ...def.headers } }))
+        late.push(sent)
+        return sent
+      }
+      const timeout = new (featureClass(lang, 'timeout'))()
+      timeout.init(s.rootctx, { active: true, ms: 5 })
+      const ctx = s.ctx()
+      const res: any = await s.core.bareRequest(ctx, declared + '/landed', { method: 'GET', headers: { range: 'bytes=0-9' } })
+      assert.equal(res.code, 'timeout')
+      assert.deepEqual(ctx.out.bare, [])
+      assert.equal(at('other').length, 0)
+      await Promise.all(late)
+      assert.equal(at('other').length, 1)
+      assert.deepEqual(leaked(at('other')[0]), [])
+      assert.equal(s.client._hmac.signed, 0, 'a request to another origin was signed')
+      assert.equal(at('other')[0].headers.range, 'bytes=0-9')
+    })
+
+    test(lang + ': a rebuilt request is held to the latest bare one for its URL', async () => {
+      const wrap = (inner: any) => async (ctx: any, url: string, def: any) =>
+        inner(ctx, url, { method: def.method, headers: { ...def.headers } })
+      arrivals.length = 0
+      const s = stack(lang, { wrap })
+      const ctx = s.ctx()
+      for (const headers of [{}, { range: 'bytes=4-', 'if-range': '"v1"' }]) {
+        const res: any = await s.core.bareRequest(ctx, declared + '/landed', { method: 'GET', headers })
+        assert.equal(res.status, 200, res?.message)
+      }
+      assert.deepEqual(at('other').map((a) => a.headers.range), [undefined, 'bytes=4-'])
+    })
+
+    test(lang + ': after a bare leg, one to an origin only the link declares is the API\'s', async () => {
+      const send = async (s: Stack, ctx: any): Promise<any> =>
+        s.utility.fetcher(ctx, declared + '/landed', { method: 'GET', headers: apiHeaders(), transfer: ctx.ctrl.transfer })
+      arrivals.length = 0
+      const s = stack(lang, { features: [{ name: 'hmac' }] })
+      const ctx = linked(s, { origins: [declared] })
+      const first: any = await s.core.bareRequest(ctx, otherhost + '/denied', { method: 'GET' })
+      assert.equal(first.status, 403)
+      const second = await send(s, ctx)
+      assert.equal(second.status, 200, second?.message)
+      assert.deepEqual(at('other').map((a) => a.origin + ' ' + (null == a.headers['x-hmac'] ? '-' : 'signed')),
+        [otherhost + ' -', declared + ' signed'])
+
+      arrivals.length = 0
+      const t = stack(lang, { features: [{ name: 'hmac' }] })
+      const undeclared = linked(t, {})
+      await t.core.bareRequest(undeclared, otherhost + '/denied', { method: 'GET' })
+      const refused = await send(t, undeclared)
+      assert.equal(refused.code, 'binary_link_refused')
+      assert.deepEqual(at('other').map((a) => a.origin), [otherhost])
+    })
+
+    test(lang + ': a redirect of a leg keeps the credential between the API\'s origins and the link\'s', async () => {
+      const cases: [any, string | undefined][] = [
+        [{ origins: [declared] }, 'Bearer ' + BEARER], [{ origins: [otherhost] }, undefined], [{}, undefined]]
+      for (const [link, sent] of cases) {
+        arrivals.length = 0
+        const s = stack(lang)
+        const ctx = linked(s, link)
+        const res: any = await s.core.fetcher(ctx, declared + '/back',
+          { method: 'GET', headers: apiHeaders(), transfer: ctx.ctrl.transfer })
+        assert.equal(res.status, 200, res?.message)
+        assert.deepEqual(at('api').map((a) => a.url), ['/home'])
+        assert.equal(at('api')[0].headers.authorization, sent, JSON.stringify(link))
+      }
+    })
+
+    test(lang + ': the request for a link is no file transfer, also once a wrapper has rebuilt it', async () => {
+      const { transferOf, transferMoved } = utilityModule(lang, 'TransferUtility')
+      const s = stack(lang)
+      const asking = linked(s, undefined, { leg: false, slot: 'audio', count: 4 })
+      assert.equal(transferOf(asking), undefined)
+      assert.equal(transferOf(asking, { method: 'POST' }), undefined)
+      assert.deepEqual(transferMoved(asking), { slot: 'audio', direction: 'read', via: 'link', bytes: 4 })
+      const leg = linked(s, {}, { slot: 'audio' })
+      assert.equal(transferOf(leg, { method: 'GET' }), leg.ctrl.transfer)
+      const direct = s.ctx()
+      direct.ctrl.transfer = { direction: 'read', slot: 'audio', count: 4 }
+      assert.equal(transferOf(direct), direct.ctrl.transfer)
+      assert.deepEqual(transferMoved(direct), { slot: 'audio', direction: 'read', bytes: 4 })
+
+      // Without a transfer the deadline of the timeout feature holds the request.
+      const slow = async () => new Promise((resolve) => setTimeout(() => resolve(new Response('{}')), DAY).unref())
+      const t = stack(lang, { base: slow, features: [{ name: 'timeout', options: { ms: 10 } }] })
+      const res: any = await t.utility.fetcher(linked(t, undefined, { leg: false }), apibase + '/ok', { method: 'GET' })
+      assert.equal(res.code, 'timeout')
+    })
+
+    test(lang + ': where a link may lead a file transfer', () => {
+      const { linkRefusal } = utilityModule(lang, 'TransferUtility')
+      const why = (hosts: string[], from: string | undefined, to: string): string | undefined =>
+        linkRefusal(stack(lang, { options: { feature: { binary: { hosts } } } }).ctx(),
+          null == from ? undefined : new URL(from), new URL(to))
+      const API = 'https://api.example.test/v1/link'
+      const LOCAL = 'http://127.0.0.1:8080/link'
+      const passes: [string[], string | undefined, string][] = [
+        [[], API, 'https://api.example.test/file'], [[], API, 'https://files.example.test/f?sig=1'],
+        [[], LOCAL, 'http://127.0.0.1:8080/file'], [[], LOCAL, 'http://localhost:9000/file'],
+        [[], undefined, 'https://files.example.test/f'], [['files.example.test'], API, 'https://files.example.test/f'],
+        [['files.example.test'], API, 'https://api.example.test/file'],
+        [['minio.example.test'], 'http://api.example.test/link', 'http://minio.example.test/f'],
+        [['minio.example.test:9000'], 'http://api.example.test/link', 'http://minio.example.test:9000/f'],
+      ]
+      for (const [hosts, from, to] of passes) {
+        assert.equal(why(hosts, from, to), undefined, from + ' -> ' + to + ' ' + hosts)
+      }
+      const refused: [string[], string | undefined, string, RegExp][] = [
+        [[], API, 'ftp://files.example.test/f', /leaves http and https/],
+        [[], API, 'file:///etc/passwd', /leaves http and https/],
+        [[], API, 'http://api.example.test/file', /leaves https for http/],
+        [['files.example.test'], API, 'http://files.example.test/f', /leaves https for http/],
+        [[], 'http://api.example.test/link', 'http://files.example.test/f', /only over https/],
+        [[], LOCAL, 'http://files.example.test/f', /only over https/],
+        [[], undefined, 'http://127.0.0.1/f', /only over https/],
+        [[], API, 'https://user@files.example.test/f', /user name or a password/],
+        [[], API, 'https://user:pw@api.example.test/f', /user name or a password/],
+        [['files.example.test'], API, 'https://other.example.test/f', /hosts option/],
+      ]
+      for (const [hosts, from, to, reason] of refused) {
+        assert.match(String(why(hosts, from, to)), reason, from + ' -> ' + to + ' ' + hosts)
+      }
+    })
+  }
+})
+
+
 // The existing paths to another origin, through a client generated and
 // loaded as a consumer's is: an absolute URL given to direct(), and a
 // redirect an operation is answered with.
@@ -1048,6 +1197,27 @@ describe('otherorigin: what a generated client sends to another origin', () => {
       assert.equal(at('other').length, 0)
       assert.deepEqual(at('api').map((a) => a.url), ['/' + otherhost.replace('//', '/') + '/direct'])
     })
+
+    test(lang + ': a call goes on from its answer where its transfer says how, and fails with what that reports',
+      async () => {
+        const client = new SDK[lang]({ token: BEARER, base: apibase, headers: headers() })
+        const seen: any[] = []
+        const load = (id: string, then: (ctx: any) => any) => client.Planet().load({ id }, { transfer: {
+          via: 'link', answered: async (ctx: any) => {
+            await new Promise((resolve) => setTimeout(resolve, 5))
+            seen.push([id, ctx.result.status, ctx.result.ok, ctx.result.body])
+            await then(ctx)
+          } } })
+        const planet = await load('plain', () => undefined)
+        assert.equal(planet.data().ok, true)
+        assert.deepEqual(seen, [['plain', 200, false, { ok: true }]])
+        await assert.rejects(load('reported', (ctx) => {
+          ctx.result.err = ctx.error('leg_failed', 'the leg failed')
+        }), (err: any) => 'leg_failed' === err.code)
+        await assert.rejects(load('thrown', () => { throw new Error('the leg threw') }), /the leg threw/)
+        await assert.rejects(load('denied', () => undefined), (err: any) => 403 === err.status)
+        assert.deepEqual(seen.map(([id]) => id), ['plain', 'reported', 'thrown'])
+      })
 
     test(lang + ': an operation redirected to its point\'s declared server carries the credential', async () => {
       arrivals.length = 0

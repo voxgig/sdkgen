@@ -281,7 +281,8 @@ class BinaryFeature extends BaseFeature {
   // A source constructor of an active plugin, for the client's `binary`.
   source(kind: string): any {
     const plugin = 'stream' === kind ? this._plugins.stream :
-      'path' === kind ? this._plugins.fs : undefined
+      'path' === kind ? this._plugins.fs :
+        'link' === kind ? this._plugins.indirect : undefined
     return plugin?.source
   }
 
@@ -323,7 +324,8 @@ class BinaryFeature extends BaseFeature {
 
 
   // A plain operation that moves bytes is held to the switches too; a
-  // transfer of this feature's also gets its headers.
+  // transfer of this feature's also gets its headers. By a link, those of the
+  // file are the leg's, and this request is only the one that asks for it.
   PreRequest(this: any, ctx: any): void {
     const transfer = ctx.transfer
     const way = this._moves(ctx).find((way: string) => false === this._options[way])
@@ -350,15 +352,12 @@ class BinaryFeature extends BaseFeature {
       set(name, value)
     }
 
-    if ('read' === transfer.direction) {
-      if (null != transfer.range) {
-        set('range', rangeHeader(transfer.range))
-      }
-      if (false !== this._options.identity) {
-        set('accept-encoding', 'identity')
-      }
-      if (null != transfer.ifRange) {
-        set('if-range', transfer.ifRange)
+    if ('link' === transfer.via) {
+      transfer.before(ctx)
+    }
+    else if ('read' === transfer.direction) {
+      for (const [name, value] of Object.entries(this._fileHeaders(transfer))) {
+        set(name, value)
       }
     }
     else if (null != transfer.reprDigest) {
@@ -374,18 +373,33 @@ class BinaryFeature extends BaseFeature {
   }
 
 
-  // What an upload's answer says of the stored version.
+  // What a request for a file asks of it: a part, unchanged, uncoded.
+  _fileHeaders(transfer: Record<string, any>): Record<string, string> {
+    return {
+      ...(null == transfer.range ? {} : { range: rangeHeader(transfer.range) }),
+      ...(false === this._options.identity ? {} : { 'accept-encoding': 'identity' }),
+      ...(null == transfer.ifRange ? {} : { 'if-range': transfer.ifRange }),
+    }
+  }
+
+
   PreDone(this: any, ctx: any): void {
     const transfer = ctx.transfer
     sessionAnswer(transfer, ctx.result?.headers)
     this._sessions.done(ctx)
-    if (null == transfer || !this._mine.has(transfer) || 'write' !== transfer.direction) {
+    if (null == transfer || !this._mine.has(transfer) || 'write' !== transfer.direction ||
+      'link' === transfer.via) {
       return
     }
     sent(transfer)
-    const headers = ctx.result?.headers
-    const info: Record<string, any> = { status: ctx.result?.status, size: transfer.count }
-    const etag = headerValue(headers, 'etag')
+    this._stored(transfer, ctx.result)
+  }
+
+
+  // What an upload's answer says of the stored version.
+  _stored(transfer: Record<string, any>, answer: any): void {
+    const info: Record<string, any> = { status: answer?.status, size: transfer.count }
+    const etag = headerValue(answer?.headers, 'etag')
     if ('' !== etag) {
       info.etag = etag
     }
@@ -404,6 +418,15 @@ class BinaryFeature extends BaseFeature {
       }
     }, 'memory')
     return transfer.bytes ?? new Uint8Array(0)
+  }
+
+
+  // Where a slot's bytes move, as its link states it; none of them moves.
+  async link(call: any, opts?: any, ctrl?: any): Promise<any> {
+    this._allowed(call)
+    const transfer = this._transfer(call, opts, ctrl)
+    await this._plugins.indirect.show(this, call, opts, ctrl, transfer)
+    return transfer.stated
   }
 
 
@@ -454,7 +477,7 @@ class BinaryFeature extends BaseFeature {
     }
     const plugin = this._plugin(call, 'resume', 'save() with a resume token')
     const token = plugin.check(call.entity._entctx, opts.resume, {
-      entity: call.entity.name, match: call.entity.match(), slot: call.slot,
+      entity: call.entity.name, match: call.entity.match(), slot: call.slot, url: call.entity._url,
     })
     return {
       token,
@@ -503,6 +526,11 @@ class BinaryFeature extends BaseFeature {
   async put(call: any, source: any, opts?: any, ctrl?: any): Promise<any> {
     this._allowed(call)
     const transfer = this._transfer(call, opts, ctrl)
+    if (null != call.filed) {
+      await this._plugins.indirect.write(this, call, source, opts, ctrl, transfer)
+      this._finish(call, transfer)
+      return call.entity
+    }
     transfer.total = isSource(source) ? (source as any).size :
       isBytes(source) ? toBytes(source).byteLength : undefined
 
@@ -614,7 +642,12 @@ class BinaryFeature extends BaseFeature {
     transfer.receive = (ctx: Context, response: any) =>
       this._receive(ctx, response, transfer, sink, mode)
 
-    await call.entity[call.op](call.select, { ...(ctrl || {}), transfer })
+    if (null != call.filed) {
+      await this._plugins.indirect.read(this, call, opts, ctrl, transfer)
+    }
+    else {
+      await call.entity[call.op](call.select, { ...(ctrl || {}), transfer })
+    }
 
     if ('defer' !== mode) {
       this._finish(call, transfer)
@@ -666,10 +699,11 @@ class BinaryFeature extends BaseFeature {
       throw err
     }
 
-    // A sink that can be kept is resumed through, where the plugin is. The
-    // rest of a file is asked for by a load alone.
+    // A sink that can be kept is resumed through, where the plugin is. Only a
+    // load or a link is asked for the rest of a file.
     const resume = this._plugins.resume
-    if (null != resume && 'load' === ctx.op?.name && 'function' === typeof (out as any).keep) {
+    const partial = 'load' === ctx.op?.name || 'link' === transfer.via
+    if (null != resume && partial && 'function' === typeof (out as any).keep) {
       await chunks.return(undefined)
       return resume.receive(this, RESUME_ENV, ctx, response, transfer, expect, out)
     }
@@ -702,7 +736,7 @@ class BinaryFeature extends BaseFeature {
       throw ctx.error('request_status', 'request: ' + status + ': ' + (response?.statusText ?? ''))
     }
 
-    const type = answeredFile(ctx, headers, false !== this._options.identity)
+    const type = answeredFile(ctx, headers, false !== this._options.identity, transfer.media)
     const encoded = '' !== contentCoding(headers)
     info.type = type
 
@@ -758,9 +792,11 @@ class BinaryFeature extends BaseFeature {
         ' bytes exceeds ' + OPTION['limit.buffer'].path + ' (' + max + ' bytes)')
     }
 
-    const offered = 206 === status ? undefined : headerValue(headers, 'repr-digest')
-    const named = offeredDigest(headerValue(headers, 'content-digest')) ??
-      (null == offered ? undefined : offeredDigest(offered))
+    // Of the whole file: what its link states, and a Repr-Digest.
+    const whole = 200 === status
+    const named = (whole ? transfer.digest : undefined) ??
+      offeredDigest(headerValue(headers, 'content-digest')) ??
+      (whole ? offeredDigest(headerValue(headers, 'repr-digest')) : undefined)
     // Both digest fields cover the coded bytes (RFC 9530), and a coded answer
     // reaches the SDK decoded: neither can be compared.
     const digest = encoded ? undefined : named

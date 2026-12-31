@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, canonToType, entityIdField, safeVarName, exampleVarName, entityOps, listMatchArg, matchExampleItems, requestExampleItems, fact, fileEntities, ReadmeEntityActions, ReadmeEntityFiles, entityListVar } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonToType, entityIdField, safeVarName, exampleVarName, entityOps, listMatchArg, matchExampleItems, requestExampleItems, fact, fileEntities, fileMethods, ReadmeEntityActions, ReadmeEntityFiles, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -41,7 +41,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
 
 `)
 
-  const filers = fileEntities(publishedEntities)
+  const filers = fileEntities(publishedEntities, { links: fileMethods(model, target).links })
 
   publishedEntities.map((entity: any) => {
     const opnames = entityOps(entity)

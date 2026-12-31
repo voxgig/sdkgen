@@ -9,6 +9,7 @@ import { bodyNote } from '../helpers/media'
 import { actionUses, entitySlots, namedActions, sendsData } from '../helpers/opShape'
 import { targetLanguage } from '../helpers/targetLanguage'
 import { codeList } from './FeatureDocs'
+import { byLink, fileMethods } from './ReadmeFiles'
 
 
 // An entity's actions, inside its REFERENCE entry, with a call of one. `call` writes that
@@ -30,7 +31,8 @@ const ReadmeRefActions = cmp(function ReadmeRefActions(props: any) {
   const bodies = uses.map((use) => use.body).filter((body) => null != body)
 
   // An operation refuses an answer that is a file: a slot's handle runs it.
-  const slots = atTier(target, 'encoded') ? entitySlots(entity).filter((slot) => '' !== slot.action) : []
+  const files = atTier(target, 'encoded')
+  const slots = files ? entitySlots(entity).filter((slot) => '' !== slot.action) : []
   const ran = null == handle ? [] : slots.filter(sendsData)
   const ranBy = (use: (typeof uses)[number]) => 'whole' !== use.file ? undefined :
     ran.find((slot) => use.action === slot.action && use.op === slot.read)
@@ -80,12 +82,19 @@ ${call(shown.op, [{ name: '$action', type: '`$STRING`', text: shown.action }, ..
   }
 
   const moved = slots.filter((slot) => !ran.includes(slot)).map((slot) => `\`${slot.action}\``)
+  const { links = [] } = fileMethods(ctx$.model, target)
+  const linking = (!files ? [] : entitySlots(entity, { links })).flatMap((slot) =>
+    links.filter((way) => byLink(slot, way) && '' !== slot.link![way]!.action)
+      .map((way) => ({ way, slot: slot.name, action: slot.link![way]!.action })))
   Content(`${0 === moved.length ? '' : `
 To move the file of ${moved.join(' or ')}, use the slot of its name: see Files below.
 `}${0 === ran.length || alone ? '' : '\n' + wrapText(codeList(ran.map((slot) => slot.action)) + (1 === ran.length ?
     ' answers a file: give its arguments to the entity\'s match, and read the file' :
     ' answer files: give an action\'s arguments to the entity\'s match, and read its file') +
-    ' through the handle that the table names. See Files below.') + '\n'}
+    ' through the handle that the table names. See Files below.') + '\n'}${linking.map(({ way, slot, action }) => `
+${codeCell(action)} answers with a link to a file. To ${way} the file, use the entity's ${
+    '' === slot ? 'unnamed slot' : `slot ${codeCell(slot)}`}: see Files below.
+`).join('')}
 ${notes.join('')}The API definition gives the type of each argument and says what else an action
 takes. An action's answer need not be a record of this entity.
 

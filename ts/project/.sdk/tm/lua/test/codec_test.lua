@@ -638,7 +638,7 @@ local function store_cases(acc)
     end
 
     -- A raw binary body that is no slot is the operation's own: in test mode
-    -- the operation answers its record, and no bytes are kept.
+    -- it answers as declared, a record or text, and no bytes are kept.
     for _, opname in ipairs({ "create", "update", "patch" }) do
       for _, point in ipairs(accessor ~= nil and reachable(ename, opname) or {}) do
         local rb = point.body
@@ -657,7 +657,9 @@ local function store_cases(acc)
             assert.is_nil(err)
             assert.are.equal(ent, got)
             local record = ent:data_get()
-            assert.is_not_nil(record.id, "the record has no id")
+            if (point.response or {}).kind ~= "raw" then
+              assert.is_not_nil(record.id, "the record has no id")
+            end
             assert.is_nil(require("dkjson").encode(record):find("plain ", 1, true), "the bytes reached the record")
             for _, f in ipairs(client.features) do
               if f.name == "test" then assert.are.same({}, f:slots()[ename] or {}) end

@@ -12,11 +12,13 @@ import {
   entityIdField, pointPlaceholders, requiredItems, matchArg, requestExampleItems, dataArg,
   entitySlots, modelCodecs, codecExcludes, codecSuite, fileContentDigest, activeArgs, opParams, routeDirectPath,
   opTypeShape, opTypeParams, entityOpSpec, canonToSpec, invalidRequest, listMatchArg, matchExampleItems,
-  entityMatchItems, entityMatchOpen, sendsData, applyFacts, seededList, fileCallItems, slotMatchItems, sessionMatchItems, slotMedia,
+  entityMatchItems, entityMatchOpen, sendsData, applyFacts, seededList, fileCallItems, slotArgsItems, slotMatchItems, sessionMatchItems, slotMedia,
   fileExampleText, entityPath, routeParams, routeCall, cleanSkips,
 } from '../dist/sdkgen.js'
 import { fillFileSteps, leftWrites, warnLeftWrites } from '../dist/helpers/flowGuard.js'
-import { actionUses, carriedUses, exampleReach, handlePoints, ownRoute, slotPoints, slotSends } from '../dist/helpers/opShape.js'
+import {
+  actionUses, carriedUses, exampleReach, handlePoints, ownRoute, slotCall, slotPoints, slotSends
+} from '../dist/helpers/opShape.js'
 import { targetOrigins, resolvesBundled, resolveSource, BUNDLED } from '../dist/action/resolve.js'
 
 import { bundledLanguage, bundledModule, makeStampedModel } from './generateharness'
@@ -1541,6 +1543,26 @@ describe('fillFileSteps — a file step gives what its endpoint requires', () =>
     deepStrictEqual(found.flow.FileMoonFlow.step[0].m, { kind: 'kind01' })
   })
 
+  test('a step is completed from the endpoint that moves its file, beside the record\'s own', () => {
+    const record = whole('/moon/{id}', ['id'])
+    const chart = whole('/moon/{id}/chart/{format}', ['format', 'id'])
+    const raw = { kind: 'raw', media: 'image/png', binary: true }
+    const json = { kind: 'json', media: 'application/json' }
+    const form = { kind: 'multipart', fields: [{ name: 'art', binary: true }] }
+    const plain = { via: 'slot', action: '', dir: 'get', content: 'bytes', size: 8, seed: 1 }
+    const kit = flowOf({
+      create: { points: [whole('/moon', [])] },
+      load: { points: [{ ...chart, rs: raw }, { ...record, rs: json }] },
+      update: { points: [{ ...record, rb: json }, { ...chart, rb: raw }] },
+      patch: { points: [{ ...record, rb: json }, { ...chart, rb: form }] },
+    }, [{ o: 'create' },
+      ...[['update', { ...plain, dir: 'put' }], ['load', plain], ['patch', put(2, { via: 'field', action: '', field: 'art' })]]
+        .map(([o, file]) => ({ o, m: { id: 'moon01' }, f: [file] })),
+    ])
+    deepStrictEqual(kit.flow.FileMoonFlow.step.slice(1).map((step) => [step.o, step.a, step.m]),
+      ['update', 'load', 'patch'].map((o) => [o, undefined, { id: 'moon01', format: 'format01' }]))
+  })
+
   test('a read whose path names no record compares nothing', () => {
     const read = { via: 'slot', action: 'art', dir: 'get', content: 'bytes', size: 8, seed: 1 }
     const steps = (path: string) => flowOf({
@@ -1953,6 +1975,112 @@ describe('entitySlots: the bytes of an entity, by action', () => {
       },
     }), [])
     deepStrictEqual(entitySlots({}), [])
+  })
+})
+
+
+describe('entitySlots: the files of an entity that an answer hands out links to', () => {
+  const BIN = { kind: 'raw', media: 'audio/wav', binary: true }
+  const link = (slot: string, dir: string, more: any = {}) => ({ url: 'url', slot, dir, ...more })
+  const pt = (action: string | null, links: any, extra: any = {}) => ({
+    ...(null == action ? {} : { q: { $action: action } }), bn: { link: links }, ...extra })
+  const entity = (op: Record<string, any[]>): any =>
+    ({ op: Object.fromEntries(Object.entries(op).map(([name, points]) => [name, { name, points }])) })
+  const both = { links: ['read', 'write'] } as const
+  const slot = (ent: any, name: string) => entitySlots(ent, both).find((one: any) => name === one.name)!
+
+  test('they are slots only for a target that asks for them, in the ways it asks for', () => {
+    const ent = entity({ load: [pt(null, [link('cover', 'read')])], create: [pt('send', [link('audio', 'write')])] })
+    deepStrictEqual(entitySlots(ent), [])
+    deepStrictEqual(entitySlots(ent, { links: ['read'] }),
+      [{ name: 'cover', action: 'cover', link: { read: { op: 'load', action: '' } } }])
+    deepStrictEqual(entitySlots(ent, both), [
+      { name: 'audio', action: 'audio', link: { write: { op: 'create', action: 'send' } } },
+      { name: 'cover', action: 'cover', link: { read: { op: 'load', action: '' } } },
+    ])
+  })
+
+  test('any operation hands one out: an action before a load, a load before a create, a create before the rest', () => {
+    const one = (action: string | null) => [pt(action, [link('take', 'read')])]
+    const from = (op: Record<string, any[]>) => slot(entity(op), 'take').link!.read
+    const op = { list: one(null), update: one(null), load: one(null), create: [...one(null), ...one('ask')] }
+    deepStrictEqual(from(op), { op: 'create', action: 'ask' })
+    deepStrictEqual(from({ ...op, create: one(null) }), { op: 'load', action: '' })
+    deepStrictEqual(from({ ...op, load: [], create: one(null) }), { op: 'create', action: '' })
+    deepStrictEqual(from({ update: op.update, list: op.list }), { op: 'list', action: '' })
+  })
+
+  test('the unnamed slot takes one, and a slot that an operation moves keeps it, with the bound on its write', () => {
+    const ent = entity({
+      load: [pt(null, [link('', 'read')]), pt('audio', undefined, { rs: BIN })],
+      update: [pt('audio', undefined, { rb: BIN, bn: { max: 900 } }), pt('audio', undefined, { rb: BIN, bn: { max: 500 } })],
+      create: [pt('audio_link', [link('audio', 'write'), link('audio', 'read')])],
+    })
+    deepStrictEqual(entitySlots(ent, both), [
+      { name: '', action: '', link: { read: { op: 'load', action: '' } } },
+      { name: 'audio', action: 'audio', read: 'load', write: 'update', max: 500, link: {
+        write: { op: 'create', action: 'audio_link' }, read: { op: 'create', action: 'audio_link' } } },
+    ])
+    const [point] = ent.op.create.points
+    deepStrictEqual(slotCall(ent, slot(ent, 'audio'), 'write'), { op: 'update', points: ent.op.update.points })
+    deepStrictEqual(slotCall(ent, slot(ent, ''), 'read'), { op: 'load', points: [ent.op.load.points[0]] })
+    deepStrictEqual(handlePoints(ent, both),
+      [ent.op.load.points[0], ent.op.load.points[1], point, ...ent.op.update.points, point])
+  })
+
+  test('a link that takes a file in appends, one with no place or way, and one switched off are none', () => {
+    const ent = entity({ load: [
+      pt('a', [link('a', 'read')], { a: false }), pt('b', [link('b', 'write', { session: 'tus' })]),
+      pt('c', [{ slot: 'c', dir: 'read' }, link('c', 'both'), { url: 'url', dir: 'read' }]), pt('d', 'url'),
+    ], update: [pt('e', [link('e', 'read')])] })
+    ent.op.update.active = false
+    deepStrictEqual(entitySlots(ent, both), [])
+  })
+
+  test('its media type is the link\'s, and its codec ships only where it is asked for', () => {
+    const ent = entity({ load: [pt('cover_link', [link('cover', 'read', { media: 'image/*' })])] })
+    deepStrictEqual(slotMedia(ent, slot(ent, 'cover')), { read: 'image/*' })
+    const model = { main: { kit: { entity: { e: { name: 'e', active: true, ...ent } } } } }
+    const kept = (opts?: any) => !codecExcludes(model, opts)
+      .some((re: RegExp) => re.test('src/utility/codec/HandleCodec.ts'))
+    deepStrictEqual([modelCodecs(model).slots, modelCodecs(model, both).slots], [false, true])
+    deepStrictEqual([kept(), kept(both)], [false, true])
+  })
+
+  test('a link that takes its file in a form needs the encoder of one, where such links are asked for', () => {
+    const form = (links: any[], extra: any = {}, opts: any = both) => modelCodecs({ main: { kit: { entity: {
+      e: { name: 'e', active: true, ...entity({ update: [pt('send', links, extra)] }) } } } } }, opts).multipart
+    const fields = link('take', 'write', { fields: 'fields' })
+    const named = link('take', 'write', { send: { file: 'content' } })
+    deepStrictEqual([form([fields]), form([named]), form([link('other', 'read'), named])], [true, true, true])
+    for (const [links, extra, opts] of [
+      [[link('take', 'write', { send: { method: 'POST' } })]], [[link('take', 'read', { fields: 'fields' })]],
+      [[link('take', 'write', { fields: 'fields', session: 'tus' })]], [[fields], { a: false }],
+      [[fields], {}, {}], [[fields], {}, { links: ['read'] }],
+    ] as [any[], any?, any?][]) {
+      strictEqual(form(links, extra, opts), false, JSON.stringify([links, extra, opts]))
+    }
+    const model = { main: { kit: { entity: { e: { name: 'e', active: true, ...entity({ update: [pt('send', [fields])] }) } } } } }
+    const kept = (opts?: any) => !codecExcludes(model, opts)
+      .some((re: RegExp) => re.test('src/utility/codec/MultipartCodec.ts'))
+    deepStrictEqual([kept(), kept(both)], [false, true])
+  })
+
+  test('its operation takes its own arguments from the match, and what goes in its body as args', () => {
+    const arg = (k: string, n: string, r = true) => ({ k, n, or: n, r, t: '`$STRING`' })
+    const ent: any = { Name: 'Clip', name: 'clip', id: { field: 'id', name: 'id' },
+      fields: { id: { n: 'id', t: '`$STRING`' }, title: { n: 'title', t: '`$STRING`' } },
+      ...entity({ update: [pt('export_link', [link('export', 'read')], {
+        m: 'POST', o: '/clip/{id}/export', s: [{ lit: 'clip' }, { var: 'id' }, { lit: 'export' }],
+        g: { params: [arg('param', 'id')], query: [arg('query', 'size')], header: [arg('header', 'x_region')] },
+        q: { $action: 'export_link', exist: ['id', 'size', 'x_region'] }, bf: ['title', 'note'], br: ['title'] })] }) }
+    const names = (items: any[]) => items.map((it: any) => it.name)
+    const one = slot(ent, 'export')
+    deepStrictEqual(names(slotMatchItems(ent, one, 'read')), ['id', 'size', 'x_region'])
+    deepStrictEqual(names(slotArgsItems(ent, one, 'read')), ['title'])
+    deepStrictEqual(slotArgsItems(ent, { name: 'export', action: 'export', read: 'load' }, 'read'), [])
+    deepStrictEqual(names(entityMatchItems(ent, both)), ['id', 'title', 'size', 'x_region'])
+    deepStrictEqual(names(entityMatchItems(ent)), ['id', 'title'])
   })
 })
 

@@ -69,7 +69,7 @@ const Main = cmp(async function Main(props: any) {
       ...srcFeatureExcludes(model),
       ...inactiveFeatureExcludes(props.ctx$, target),
       ...pluginExcludes(model),
-      ...codecExcludes(model),
+      ...codecExcludes(model, { links: ['read', 'write'] }),
       TEST_CONTROL_EXCLUDE,
     ],
     replace: {

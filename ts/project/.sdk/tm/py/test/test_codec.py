@@ -459,7 +459,7 @@ def _store_cases(acc, entities):
             out.append((ename + ': slot "' + slot + '" answers each range and condition at the mock transport', run))
 
         # A raw binary body that is no slot is the operation's own: in test
-        # mode the operation answers its record, and no bytes are kept.
+        # mode it answers as declared, a record or text, and no bytes are kept.
         for opname in ("create", "update", "patch"):
             for point in _points(ops, opname):
                 if not _raw_binary(point.get("body")) or _has_slot(ops, point) or \
@@ -476,7 +476,9 @@ def _store_cases(acc, entities):
                         _content("plain " + opname), {"type": (point.get("body") or {}).get("media")})})
                     assert got is ent
                     record = ent.data_get()
-                    assert isinstance(record, dict) and record.get("id") is not None, record
+                    assert isinstance(record, dict), record
+                    if "raw" != (point.get("response") or {}).get("kind"):
+                        assert record.get("id") is not None, record
                     assert "plain " not in json.dumps(record, default=str)
                     assert {} == (_store(tclient).slots().get(ename) or {})
                 out.append((ename + "." + opname + ": a plain raw binary body answers a record offline", run))
@@ -496,7 +498,7 @@ def _store_cases(acc, entities):
             out.append((ename + ".create: a source in a field that is not binary is refused before validate", run))
 
             load = _plain_load(ops)
-            if load is not None:
+            if load is not None and "raw" != (point.get("response") or {}).get("kind"):
                 def run(client, net, accessor=accessor, point=point, load=load):
                     ent = getattr(ProjectNameSDK.test(), accessor)()
                     carried = {k: v for k, v in _params(load).items() if k != "id"}

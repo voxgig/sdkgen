@@ -202,9 +202,8 @@ function directParams(ctx, path, params) {
 
 
 // The arguments a point declares in one location, query or header, each with
-// the name it travels under and the value this call passes in its match or
-// else its data. The entity's stored match gives one only to a call through a
-// binary handle, which takes none of its own; no stored data gives one.
+// the name it travels under and the value that the call passes, else, for a
+// call through a binary handle, what the entity's match holds.
 /**
  * @param {Context} ctx
  * @param {string} kind
@@ -230,13 +229,14 @@ function callArgs(ctx, kind) {
 }
 
 
-// Whether a handle's read sends the entity's match as its data: any but a load.
+// Whether a handle's read sends the entity's match, which it leaves as it was: any but a load, or by a link.
 /**
  * @param {Context} ctx
  * @returns {boolean}
  */
 function sendsMatch(ctx) {
-  return 'read' === ctx.ctrl?.transfer?.direction && 'load' !== ctx.op?.name
+  const transfer = ctx.ctrl?.transfer
+  return 'read' === transfer?.direction && null == transfer.via && 'load' !== ctx.op?.name
 }
 
 

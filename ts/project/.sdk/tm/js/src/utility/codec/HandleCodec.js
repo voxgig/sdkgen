@@ -1,23 +1,33 @@
+const { asSource } = require('../BinaryUtility')
 const { RAW_BODY } = require('../MediaUtility')
 const { isMap } = require('../OptionUtility')
 
-/** @typedef {{ action: string, read?: string, write?: string, omit?: string[] }} BinarySlotDef */
+/** @typedef {{ op: string, action: string }} BinaryLinkDef */
+/**
+ * @typedef {{ action: string, read?: string, write?: string, omit?: string[], max?: number,
+ *   link?: { read?: BinaryLinkDef, write?: BinaryLinkDef } }} BinarySlotDef
+ */
+// Where a slot's bytes move, as an answer states it. Those of a write go in
+// a form where it has `file`: after its fields, as the part of that name.
+/**
+ * @typedef {{ url: string, method: string, headers: Record<string, string>,
+ *   fields?: Record<string, any>, file?: string, expires?: string }} BinaryLinkInfo
+ */
 /** @typedef {Record<string, any>} HandleControl */
 /** @typedef {Record<string, any>} HandleOptions */
 /**
  * @typedef {{ entity: any, slot: string, op: string, select: Record<string, any>,
- *   direction: 'read' | 'write' }} BinaryCall
+ *   direction: 'read' | 'write', filed?: { op: string, action: string } }} BinaryCall
  */
 
 
 // An entity's named bytes. Each call is one run of the entity's own
 // operation on the slot's point. In core only whole, in-memory bodies move;
-// with the binary feature active, every call is the feature's, given
-// `{ entity, slot, op, select, direction }`. A slot, as the entity component
-// derived it from the model, is the action whose points move its bytes ('' for
-// the entity's own) and the operations that read and write them:
-// `{ action, read?, write?, omit? }`. A read that is no load sends the
-// entity's match as its data, less the names in `omit`.
+// with the binary feature active, every call is the feature's. A slot is the
+// action whose points move its bytes ('' for the entity's own), the operations
+// that read and write them, the most bytes that write takes, and, by
+// direction, the operation that hands out a link to them. A read that is no
+// load sends the entity's match as its data, less the names in `omit`.
 class BinaryHandle {
   #entity
   #slot
@@ -68,7 +78,7 @@ class BinaryHandle {
    * @returns {Promise<any>}
    */
   async put(source, opts, ctrl) {
-    const call = this.#call('write')
+    const call = this.#call('write', opts, source)
     const feature = this.#feature()
     if (null != feature) {
       return feature.put(call, source, opts, ctrl)
@@ -77,6 +87,19 @@ class BinaryHandle {
     await this.#entity[call.op]({ ...call.select, [RAW_BODY]: source },
       { ...(ctrl || {}), transfer })
     return this.#entity
+  }
+
+  // Where the slot's bytes move, for a caller that moves them itself: a
+  // capability, so a secret. The entity's record is left as it is.
+  /**
+   * @param {'read' | 'write'} way
+   * @param {HandleOptions} [opts]
+   * @param {HandleControl} [ctrl]
+   * @returns {Promise<BinaryLinkInfo>}
+   */
+  async link(way, opts, ctrl) {
+    const call = this.#linked(way)
+    return this.#feature().link(call, opts, ctrl)
   }
 
   // The body as it arrives, at constant memory.
@@ -152,7 +175,9 @@ class BinaryHandle {
   #feature(what) {
     const feature = this.#entity._client?._binary
     if (null == feature && null != what) {
-      throw this.#inactive(what)
+      const def = this.#def
+      throw null != def && null == def.read && null != def.link?.read ?
+        this.#unlinked('read') : this.#inactive(what)
     }
     return feature
   }
@@ -160,23 +185,71 @@ class BinaryHandle {
   /**
    * @param {'read' | 'write'} way
    * @param {HandleOptions} [opts]
+   * @param {any} [source]
    * @returns {BinaryCall}
    */
-  #call(way, opts) {
-    const def = this.#direction(way)
-    const op = /** @type {string} */ (def[way])
-    const sends = 'read' === way && 'load' !== op
-    if (sends) {
-      this.#whole(op, opts)
+  #call(way, opts, source) {
+    const def = this.#known()
+    if (null != def.link?.[way] && (null == def[way] || this.#over(def, source))) {
+      return this.#linked(way)
     }
+    const op = /** @type {string} */ (this.#direction(way)[way])
+    if ('write' === way || 'load' === op) {
+      return this.#of(way, op, def.action)
+    }
+    this.#whole(op, opts)
+    return this.#of(way, op, def.action, this.#data(op, def.omit, opts?.args))
+  }
+
+  // More than the direct write takes, which goes by the link where this SDK can.
+  /**
+   * @param {BinarySlotDef} def
+   * @param {any} source
+   * @returns {boolean}
+   */
+  #over(def, source) {
+    return null != def.max && def.max < (asSource(source)?.size ?? 0) && this.#links()
+  }
+
+  /** @returns {boolean} */
+  #links() {
+    return 'function' === typeof this.#feature()?.source?.('link')
+  }
+
+  // The call that gets the slot's link, filed as the one it stands for.
+  /**
+   * @param {'read' | 'write'} way
+   * @returns {BinaryCall}
+   */
+  #linked(way) {
+    const def = this.#known()
+    const link = def.link?.[way]
+    if (null == link) {
+      throw this.#refused(way, ' by a link.')
+    }
+    if (!this.#links()) {
+      throw this.#unlinked(way)
+    }
+    const writes = ['create', 'update', 'patch'].includes(link.op) ? link.op : 'update'
+    return {
+      ...this.#of(way, link.op, link.action),
+      filed: { op: def[way] ?? ('read' === way ? 'load' : writes), action: this.#slot },
+    }
+  }
+
+  /**
+   * @param {'read' | 'write'} way
+   * @param {string} op
+   * @param {string} action
+   * @param {Record<string, any>} [data]
+   * @returns {BinaryCall}
+   */
+  #of(way, op, action, data) {
     return {
       entity: this.#entity,
       slot: this.#slot,
       op,
-      select: {
-        ...(sends ? this.#data(op, def.omit, opts?.args) : {}),
-        ...('' === def.action ? {} : { $action: def.action }),
-      },
+      select: { ...data, ...('' === action ? {} : { $action: action }) },
       direction: way,
     }
   }
@@ -232,11 +305,31 @@ class BinaryHandle {
   #direction(way) {
     const def = this.#known()
     if (null == def[way]) {
-      throw this.#error('binary_slot_direction', 'The binary slot "' + this.#slot +
-        '" of entity "' + this.#entity.name + '" cannot be ' +
-        ('read' === way ? 'read' : 'written') + '.')
+      throw this.#refused(way, '.')
     }
     return def
+  }
+
+  /**
+   * @param {string} way
+   * @param {string} why
+   * @returns {Error}
+   */
+  #refused(way, why) {
+    return this.#error('binary_slot_direction', 'The binary slot "' + this.#slot +
+      '" of entity "' + this.#entity.name + '" cannot be ' +
+      ('read' === way ? 'read' : 'written') + why)
+  }
+
+  /**
+   * @param {string} way
+   * @returns {Error}
+   */
+  #unlinked(way) {
+    return this.#error('binary_feature_inactive', 'The binary slot "' + this.#slot +
+      '" of entity "' + this.#entity.name + '" is ' + ('read' === way ? 'read' : 'written') +
+      ' by a link: that needs the binary feature\'s indirect plugin, which this SDK does not ' +
+      'have active.')
   }
 
   /**

@@ -2348,11 +2348,11 @@ main: kit: flow: BasicBoxFlow: {
 })()
 
 
-// Shapes that real definitions declare, one to an entity: a record made and then read as a page,
-// a text body beside a read, creates that the rest of a call chooses between, forms among them, a
-// file read at a route of no record, writes and a plain load that answer text, a path parameter
-// named as a secret, a load at the API's root, and an upload whose calls each need a header or a
-// query argument, one of them a field of the record, and whose second file has a slash in its name.
+// Shapes that real definitions declare, one to an entity: an action alone, a record made and then read as a
+// page, a create that only an action reaches, a text body beside a read, creates that a call's fields choose
+// between, one with a file in a form, a file read at a route of no record, or of more than its id, writes that
+// answer text, one of them to a raw body, a path parameter named as a secret beside fields that differ in case
+// alone, a load at the API's root, and an upload whose calls each need a header or a query argument.
 const DECLARED_SHAPES = (() => {
   type More = { action?: string, asks?: string[], header?: string, query?: string, sides?: string }
   const arg = (kind: string, name: string) =>
@@ -2401,10 +2401,13 @@ main: kit: flow: File${cap(name)}Flow: { entity: "${name}", kind: "file", name: 
   const said = { sides: 'rs: { kind: "raw", media: "text/plain" }' }
   const key = { header: 'apikey' }
   const scan = '{ name: "scan", binary: true, media: "image/png" }'
-  const form = (...fields: string[]) =>
-    `rb: { kind: "multipart", media: "multipart/form-data", fields: [ { name: "title" } ${fields.join(' ')} ] }`
-  const post = `rb: { kind: "form", media: "application/x-www-form-urlencoded", fields: [ { name: "title" } ] }`
-  return entity('about_page', {}, {
+  const encoded = (kind: string, media: string) => (...fields: string[]) =>
+    `rb: { kind: "${kind}", media: "${media}", fields: [ { name: "title" } ${fields.join(' ')} ] }`
+  const form = encoded('multipart', 'multipart/form-data')
+  const post = encoded('form', 'application/x-www-form-urlencoded')
+  return entity('abode_history', {}, {
+    load: [point('GET /abode/{id}/history', { action: 'history' })],
+  }) + entity('about_page', {}, {
     create: [
       point('POST /about_page/import', { action: 'import', sides: form('{ name: "page", binary: true }') }),
       point('POST /about_page'),
@@ -2414,7 +2417,13 @@ main: kit: flow: File${cap(name)}Flow: { entity: "${name}", kind: "file", name: 
   { o: "create", i: { ref: "about_page_ref01" } }
   { o: "load", i: { ref: "about_page_ref01", suffix: "_tf0" }, m: { id: "about_page01" }
     f: [ { via: "body", action: "", dir: "get", content: "text" } ] }
-`) + entity('access_note', {}, {
+`) + entity('absence', {}, {
+    create: [point('POST /absence/{id}/approve', { action: 'approve' })],
+    list: [point('GET /absence')],
+    load: [point('GET /absence/{id}')],
+    patch: [point('PATCH /absence/{id}')],
+    remove: [point('DELETE /absence/{id}')],
+  }) + entity('access_note', {}, {
     create: [point('POST /access_note')],
     list: [point('GET /access_note')],
     load: [point('GET /access_note/{id}', { sides: text })],
@@ -2434,16 +2443,33 @@ main: kit: flow: File${cap(name)}Flow: { entity: "${name}", kind: "file", name: 
     load: [point('GET /cipher/key', said)],
     update: [point('PUT /cipher/{id}', said)],
     remove: [point('DELETE /cipher/{id}', said)],
-  }) + entity('flag', { project_key: 'STRING' }, {
+  }) + entity('deed', {}, {
+    create: [
+      point('POST /deed', said),
+      point('POST /deed/scan', { action: 'scan', sides: form(scan) + '\n' + said.sides }),
+    ],
+    load: [point('GET /deed/{id}')],
+  }) + entity('flag', { project_key: 'STRING', Label: 'STRING', label: 'STRING' }, {
     create: [point('POST /project/{project_key}/flag')],
     load: [point('GET /project/{project_key}/flag/{id}')],
   }) + entity('health', {}, {
     load: [point('GET /')],
   }) + entity('letter', { sender_id: 'STRING' }, {
-    create: [point('POST /sender/{sender_id}/letter', { sides: post }), point('POST /letter', { sides: post })],
+    create: [
+      point('POST /sender/{sender_id}/letter', { sides: post() }),
+      point('POST /letter', { sides: post('{ name: "photo", binary: true }') }),
+    ],
   }) + entity('member', { project_id: 'STRING', user_id: 'STRING' }, {
     create: [point('POST /project/{project_id}/member', { asks: ['user_id'] }), point('POST /user/{user_id}/member')],
-  }) + entity('receipt', { folder: 'STRING' }, {
+  }) + entity('poster', {}, {
+    load: [
+      point('GET /poster/{id}/render/{format}', { sides: bytes('image/png') }),
+      point('GET /poster/{id}'),
+    ],
+  }, `
+  { o: "load", i: { ref: "poster_ref01", suffix: "_tf0" }, m: { id: "poster01" }
+    f: [ { via: "slot", action: "", dir: "get", content: "bytes" } ] }
+`) + entity('receipt', { folder: 'STRING' }, {
     create: [
       point('POST /receipt', {
         ...key, query: 'part', sides: form(scan, '{ name: "Page/Plan file", binary: true }'),
@@ -2466,7 +2492,9 @@ main: kit: flow: File${cap(name)}Flow: { entity: "${name}", kind: "file", name: 
   { o: "create", i: { ref: "receipt_ref01", suffix: "_tf2" }
     f: [ { via: "field", action: "check", field: "scan", dir: "put", content: "bytes", size: 512, seed: 3 } ] }
   { o: "remove", i: { ref: "receipt_ref01", suffix: "_rm0" }, m: { id: "receipt01" } }
-`)
+`) + entity('seal', { weight: 'INTEGER' }, {
+    create: [point('POST /vault/{vault_id}/seal', { sides: text + '\n' + said.sides })],
+  })
 })()
 
 
@@ -3522,6 +3550,13 @@ function wideModel(widths: number[]): string {
 }
 
 
+// Records whose fields differ in the case of their first letter, one to a width.
+function casedModel(widths: number[]): string {
+  return widths.map((fields, i) => crudEntity('cased' + String.fromCharCode(97 + i),
+    ['Data', 'data', ...Array.from({ length: fields }, (_, f) => 'f' + f)])).join('')
+}
+
+
 // Each JVM target's widest type that keeps its shape, beside one a field wider.
 // Each width is the fields beside the id.
 const WIDE_WIDTHS: Record<string, number[]> = {
@@ -3872,6 +3907,7 @@ export {
   withoutGoColumns,
   largeModel,
   wideModel,
+  casedModel,
   WIDE_WIDTHS,
   matchSlotModel,
   madeFileEntities,

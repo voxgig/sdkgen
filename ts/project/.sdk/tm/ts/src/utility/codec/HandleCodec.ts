@@ -1,16 +1,34 @@
+import { asSource } from '../BinaryUtility'
 import { RAW_BODY } from '../MediaUtility'
 import { isMap } from '../OptionUtility'
 
 
-// A slot the entity component derived from the model: the action whose
-// points move its bytes ('' for the entity's own), and the operations that
-// read and write them. A read that is no load sends the entity's match as its
-// data, less the names in `omit`.
+type BinaryLinkDef = { op: string, action: string }
+
+
+// The action whose points move a slot's bytes ('' for the entity's own), the
+// operations that read and write them, the most bytes that write takes, and,
+// by direction, the operation that hands out a link to them. A read that is no
+// load sends the entity's match as its data, less the names in `omit`.
 type BinarySlotDef = {
   action: string
   read?: string
   write?: string
   omit?: string[]
+  max?: number
+  link?: { read?: BinaryLinkDef, write?: BinaryLinkDef }
+}
+
+
+// Where a slot's bytes move, as an answer states it. Those of a write go in
+// a form where it has `file`: after its fields, as the part of that name.
+type BinaryLinkInfo = {
+  url: string
+  method: string
+  headers: Record<string, string>
+  fields?: Record<string, any>
+  file?: string
+  expires?: string
 }
 
 
@@ -25,6 +43,8 @@ type HandleCall = {
   op: string
   select: Record<string, any>
   direction: 'read' | 'write'
+  // Set where a link moves the bytes: the call that would move them directly.
+  filed?: { op: string, action: string }
 }
 
 
@@ -64,7 +84,7 @@ class BinaryHandle<E = any> {
 
   // Sends a source as the slot's body; resolves to the entity.
   async put(source: any, opts?: HandleOptions, ctrl?: HandleControl): Promise<E> {
-    const call = this.#call('write')
+    const call = this.#call('write', opts, source)
     const feature = this.#feature()
     if (null != feature) {
       return feature.put(call, source, opts, ctrl)
@@ -73,6 +93,14 @@ class BinaryHandle<E = any> {
     await this.#entity[call.op]({ ...call.select, [RAW_BODY]: source },
       { ...(ctrl || {}), transfer })
     return this.#entity
+  }
+
+  // Where the slot's bytes move, for a caller that moves them itself: a
+  // capability, so a secret. The entity's record is left as it is.
+  async link(way: 'read' | 'write', opts?: HandleOptions, ctrl?: HandleControl):
+    Promise<BinaryLinkInfo> {
+    const call = this.#linked(way)
+    return this.#feature().link(call, opts, ctrl)
   }
 
   // The body as it arrives, at constant memory.
@@ -114,26 +142,58 @@ class BinaryHandle<E = any> {
   #feature(what?: string): any {
     const feature = this.#entity._client?._binary
     if (null == feature && null != what) {
-      throw this.#inactive(what)
+      const def = this.#def
+      throw null != def && null == def.read && null != def.link?.read ?
+        this.#unlinked('read') : this.#inactive(what)
     }
     return feature
   }
 
-  #call(way: 'read' | 'write', opts?: HandleOptions): HandleCall {
-    const def = this.#direction(way)
-    const op = def[way] as string
-    const sends = 'read' === way && 'load' !== op
-    if (sends) {
-      this.#whole(op, opts)
+  #call(way: 'read' | 'write', opts?: HandleOptions, source?: any): HandleCall {
+    const def = this.#known()
+    if (null != def.link?.[way] && (null == def[way] || this.#over(def, source))) {
+      return this.#linked(way)
     }
+    const op = this.#direction(way)[way] as string
+    if ('write' === way || 'load' === op) {
+      return this.#of(way, op, def.action)
+    }
+    this.#whole(op, opts)
+    return this.#of(way, op, def.action, this.#data(op, def.omit, opts?.args))
+  }
+
+  // More than the direct write takes, which goes by the link where this SDK can.
+  #over(def: BinarySlotDef, source: any): boolean {
+    return null != def.max && def.max < (asSource(source)?.size ?? 0) && this.#links()
+  }
+
+  #links(): boolean {
+    return 'function' === typeof this.#feature()?.source?.('link')
+  }
+
+  // The call that gets the slot's link, filed as the one it stands for.
+  #linked(way: 'read' | 'write'): HandleCall {
+    const def = this.#known()
+    const link = def.link?.[way]
+    if (null == link) {
+      throw this.#refused(way, ' by a link.')
+    }
+    if (!this.#links()) {
+      throw this.#unlinked(way)
+    }
+    const writes = ['create', 'update', 'patch'].includes(link.op) ? link.op : 'update'
+    return {
+      ...this.#of(way, link.op, link.action),
+      filed: { op: def[way] ?? ('read' === way ? 'load' : writes), action: this.#slot },
+    }
+  }
+
+  #of(way: 'read' | 'write', op: string, action: string, data?: Record<string, any>): HandleCall {
     return {
       entity: this.#entity,
       slot: this.#slot,
       op,
-      select: {
-        ...(sends ? this.#data(op, def.omit, opts?.args) : {}),
-        ...('' === def.action ? {} : { $action: def.action }),
-      },
+      select: { ...data, ...('' === action ? {} : { $action: action }) },
       direction: way,
     }
   }
@@ -174,11 +234,22 @@ class BinaryHandle<E = any> {
   #direction(way: 'read' | 'write'): BinarySlotDef {
     const def = this.#known()
     if (null == def[way]) {
-      throw this.#error('binary_slot_direction', 'The binary slot "' + this.#slot +
-        '" of entity "' + this.#entity.name + '" cannot be ' +
-        ('read' === way ? 'read' : 'written') + '.')
+      throw this.#refused(way, '.')
     }
     return def
+  }
+
+  #refused(way: string, why: string): Error {
+    return this.#error('binary_slot_direction', 'The binary slot "' + this.#slot +
+      '" of entity "' + this.#entity.name + '" cannot be ' +
+      ('read' === way ? 'read' : 'written') + why)
+  }
+
+  #unlinked(way: string): Error {
+    return this.#error('binary_feature_inactive', 'The binary slot "' + this.#slot +
+      '" of entity "' + this.#entity.name + '" is ' + ('read' === way ? 'read' : 'written') +
+      ' by a link: that needs the binary feature\'s indirect plugin, which this SDK does not ' +
+      'have active.')
   }
 
   #inactive(what: string): Error {
@@ -199,6 +270,7 @@ export {
 }
 
 export type {
+  BinaryLinkInfo,
   BinarySlotDef,
   HandleCall,
 }

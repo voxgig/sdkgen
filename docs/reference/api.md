@@ -173,8 +173,12 @@ examples: `read` for a `load`, `made` for a read that sends data, and
 first lists the header and cookie arguments of the entity's operations, and
 says which of them a handle takes from the entity's match.
 `fileMethods(model, target)` answers which handle methods the target's SDK
-carries, as `{ feature, plugins, methods }`: the two of core, then what the
-`binary` feature and its active plugins add.
+carries, as `{ feature, plugins, methods, links }`: the two of core, then what
+the `binary` feature and its active plugins add. `links` is there where the
+target ships the active `indirect` plugin: the ways, `read` and `write`, in
+which a handle moves a file [by a link](./features.md#files-behind-a-link).
+`lang.far` and `lang.farOptions` then say how that language names a file at a
+URL that the program holds.
 
 #### `ReadmeRefFieldUse`
 
@@ -894,12 +898,22 @@ describes [the bodies themselves](./model.md#request-and-response-bodies).
 - **`slotMedia(entity, slot)`** — what a slot's points declare, as
   `{ read?, write?, max? }`: the media type it answers, the one it takes,
   and the smallest declared size bound.
+- **Slots behind a link** — `modelCodecs`, `codecsUsed`, `codecExcludes`,
+  `entitySlots` and `entityMatchItems` take `{ links }` as their last
+  argument, with the ways in which the target's SDK moves a file by a link:
+  pass the `links` of `fileMethods(model, target)`. The slots that a `bn.link`
+  names then count, and each holds the operation and the action that hand out
+  its link as `link.read` and `link.write`. Without the option they answer as
+  before.
 - **`slotMatchItems(ent, slot, way)`** — the members an example gives the
   entity's match before it calls the slot's handle, where `way` is `read` or
   `write`: the id, then each argument the slot's endpoint requires, in the
   path, the query, a header or a cookie. For a read that sends data, what its
   body requires follows, and `file` marks a member that takes the content of a
   file (`one`) or of several (`list`).
+  **`slotArgsItems(ent, slot, way)`** — what the same example gives in the
+  call's `args` option: where a link moves the slot's bytes, each field that
+  the operation which answers with the link requires in its body.
   **`sessionMatchItems(ent)`** — the same for the `send` of an upload
   session, without the path parameters, which the record that its `create`
   answered gives.

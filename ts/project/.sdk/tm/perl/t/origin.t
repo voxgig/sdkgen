@@ -1211,6 +1211,12 @@ case('direct() with an absolute URL and a base stays on the base origin', sub {
   is(scalar(at('api')), 1);
 });
 
+# Whether a redirect to another origin is followed: only a GET or a HEAD is, without a body.
+sub hops {
+  my ($arrival) = @_;
+  return '' eq $arrival->{body} && $arrival->{method} =~ /\A(?:GET|HEAD)\z/;
+}
+
 # Where the SDK places its credential in a header, a redirect carries it.
 sub header_held {
   my ($arrival) = @_;
@@ -1228,8 +1234,7 @@ case('an operation redirected to its point\'s declared server carries the creden
   my @got = at('other');
   plan skip_all => 'this SDK places its credential outside the headers, where a redirect\'s Location replaces it'
     if 1 != @api || !header_held($api[0]);
-  # A redirect to another origin carries no body, and so ends there.
-  return is(scalar @got, 0, $JSON->encode([all()])) if '' ne $api[0]{body};
+  return is(scalar @got, 0, $JSON->encode([all()])) if !hops($api[0]);
   is(scalar @got, 1);
   is($got[0]{origin} . $got[0]{url}, bases()->{declared} . '/landed');
   ok(header_held($got[0]), 'carried to the declared server');
@@ -1403,8 +1408,7 @@ for my $from (['from a declared server', 1], ['from the base', 0]) {
       my $err = $load->();
       ok(!defined $err, 'loaded') or diag(failed($err));
       my @got = at('other');
-      # A redirect to another origin carries no body, and so ends there.
-      return is(scalar @got, 0, $JSON->encode([all()])) if '' ne (at('api'))[0]{body};
+      return is(scalar @got, 0, $JSON->encode([all()])) if !hops((at('api'))[0]);
       is(scalar @got, 1, $JSON->encode([all()]));
       ok(!exists $got[0]{headers}{$_}, "carried no $_") for qw(authorization cookie);
       ok(!holds($got[0], $BEARER), 'carried no credential');

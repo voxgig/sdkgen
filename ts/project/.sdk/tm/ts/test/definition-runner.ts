@@ -249,7 +249,9 @@ async function runDefinitionPoint(
   }
   else if ('load' === point.op || 'create' === point.op || 'update' === point.op ||
     'patch' === point.op) {
-    const record = recordOf(point.sample, point.idField, point.entity)
+    // What an action loads, such as an account's balance, may only name its record.
+    const view = 'load' === point.op && null != point.action
+    const record = recordOf(point.sample, point.idField, view ? undefined : point.entity)
     if (null != record) {
       assert.deepEqual(result?.data?.()?.[point.idField], record[point.idField],
         'the entity does not hold the record the definition example returns')

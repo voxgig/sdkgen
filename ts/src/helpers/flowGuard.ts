@@ -4,7 +4,9 @@
 import { KIT } from '@voxgig/apidef'
 
 import { isIfMatch } from './opExample'
-import { activeArgs, answersBytes, carriedItems, opPointAt, opReachable, ownPoint, selectablePoints } from './opShape'
+import {
+  activeArgs, answersBytes, carriedItems, filePointAt, opReachable, opReachableAt, ownPoint, selectablePoints,
+} from './opShape'
 import { pointParts } from './pointPath'
 import { pointSelect } from './sentArg'
 
@@ -81,7 +83,8 @@ function guardFlowSteps(model: any, log?: any, dropped?: Set<string>): Unreachab
       const op = ent.op?.[step.o]
       const files: any[] = Array.isArray(step.f) ? step.f : []
       const reached = null != op && (0 < files.length ?
-        files.every((file: any) => fileReached(step, file, opPointAt(op, given, String(file?.action ?? '')))) :
+        files.every((file: any) => opReachableAt(op, given, String(file?.action ?? '')) &&
+          fileReached(step, file, filePointAt(op, given, file))) :
         opReachable(op, given))
       if (!reached) {
         step.a = false
@@ -139,7 +142,7 @@ function guardFlowSteps(model: any, log?: any, dropped?: Set<string>): Unreachab
 // A slot's step calls its handle, and any other the operation, as a create always does,
 // which takes no endpoint that answers a file.
 function fileReached(step: any, file: any, point: any): boolean {
-  return null != point && (!answersBytes(point) || ('slot' === file?.via && 'create' !== step.o))
+  return !answersBytes(point) || ('slot' === file.via && 'create' !== step.o)
 }
 
 
@@ -170,7 +173,7 @@ function fillFileSteps(kit: any): void {
       const moved = (0 < files.length ? files : [{}]).map((file: any) => {
         const slot = String(file.field ?? file.action ?? '')
         const given = [...Object.keys(step.m ?? {}), ...own]
-        const point = opPointAt(op, given, String(file.action ?? ''))
+        const point = filePointAt(op, given, file)
         const asks: string[] = pointSelect(point)?.exist ?? []
         const lacking = asks.filter((name) => !given.includes(name))
         const value = (name: string) => values[name] ?? ('id' === name ? flow.entity : name) + '01'

@@ -9,6 +9,7 @@ exports.sendsId = sendsId;
 exports.matchExampleItems = matchExampleItems;
 exports.fileCallItems = fileCallItems;
 exports.slotMatchItems = slotMatchItems;
+exports.slotArgsItems = slotArgsItems;
 exports.sessionMatchItems = sessionMatchItems;
 exports.fileExampleText = fileExampleText;
 exports.isIfMatch = isIfMatch;
@@ -105,10 +106,8 @@ function fileCallItems(ent, op, idF = (0, opShape_1.entityIdField)(ent)) {
 // What a slot's example gives its entity's match, which holds every argument that the slot's
 // own endpoint requires, wherever it is sent. A read that sends a body gives some of it.
 function slotMatchItems(ent, slot, way) {
-    const op = String(slot[way]);
-    const items = fileCallItems({
-        ...ent, op: { ...ent.op, [op]: { ...ent.op[op], points: (0, opShape_1.slotPoints)(ent, slot, way) } },
-    }, op, (0, opShape_1.entityIdField)(ent));
+    const args = slotArgsItems(ent, slot, way).map((it) => it.name);
+    const items = slotCallItems(ent, slot, way).filter((it) => !args.includes(it.name));
     const sent = 'read' === way ? (0, opShape_1.slotSends)(ent, slot) : [];
     const files = sent.filter((it) => null != it.file);
     const some = sent.some((it) => items.some((have) => it.name === have.name)) ? [] :
@@ -117,6 +116,19 @@ function slotMatchItems(ent, slot, way) {
         const file = files.find((sends) => it.name === sends.name);
         return null == file ? it : { ...it, type: file.type, file: file.file };
     });
+}
+// What it gives as `args`: what the operation that hands out the link requires in its body.
+function slotArgsItems(ent, slot, way) {
+    if (null != slot[way]) {
+        return [];
+    }
+    const placed = (0, opShape_1.slotCall)(ent, slot, way).points.map((pt) => (0, opShape_1.activeArgs)(pt?.g))
+        .flatMap((g) => [...(g.params || []), ...(g.query || [])]).map((arg) => arg.n);
+    return slotCallItems(ent, slot, way).filter((it) => !outside(it) && !placed.includes(it.name));
+}
+function slotCallItems(ent, slot, way) {
+    const { op = '', points } = (0, opShape_1.slotCall)(ent, slot, way);
+    return fileCallItems({ ...ent, op: { ...ent.op, [op]: { ...ent.op?.[op], points } } }, op, (0, opShape_1.entityIdField)(ent));
 }
 // What an upload session's example gives its entity's match: each argument its send requires,
 // but for the path, which the record its create answered fills.

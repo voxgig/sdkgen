@@ -11,6 +11,7 @@ const media_1 = require("../helpers/media");
 const opShape_1 = require("../helpers/opShape");
 const targetLanguage_1 = require("../helpers/targetLanguage");
 const FeatureDocs_1 = require("./FeatureDocs");
+const ReadmeFiles_1 = require("./ReadmeFiles");
 // An entity's actions, inside its REFERENCE entry, with a call of one. `call` writes that
 // call in the target's words, from its operation and its arguments: each has a name, a type
 // and the `text` that a value of a text type holds. `words`, where given, gives those of an
@@ -26,7 +27,8 @@ const ReadmeRefActions = (0, component_1.cmp)(function ReadmeRefActions(props) {
         .map((use) => (0, media_1.bodyNote)(entity.op[use.op], words(use.op), use.action));
     const bodies = uses.map((use) => use.body).filter((body) => null != body);
     // An operation refuses an answer that is a file: a slot's handle runs it.
-    const slots = (0, codec_1.atTier)(target, 'encoded') ? (0, opShape_1.entitySlots)(entity).filter((slot) => '' !== slot.action) : [];
+    const files = (0, codec_1.atTier)(target, 'encoded');
+    const slots = files ? (0, opShape_1.entitySlots)(entity).filter((slot) => '' !== slot.action) : [];
     const ran = null == handle ? [] : slots.filter(opShape_1.sendsData);
     const ranBy = (use) => 'whole' !== use.file ? undefined :
         ran.find((slot) => use.action === slot.action && use.op === slot.read);
@@ -70,12 +72,17 @@ ${call(shown.op, [{ name: '$action', type: '`$STRING`', text: shown.action }, ..
 `);
     }
     const moved = slots.filter((slot) => !ran.includes(slot)).map((slot) => `\`${slot.action}\``);
+    const { links = [] } = (0, ReadmeFiles_1.fileMethods)(ctx$.model, target);
+    const linking = (!files ? [] : (0, opShape_1.entitySlots)(entity, { links })).flatMap((slot) => links.filter((way) => (0, ReadmeFiles_1.byLink)(slot, way) && '' !== slot.link[way].action)
+        .map((way) => ({ way, slot: slot.name, action: slot.link[way].action })));
     (0, jostraca_1.Content)(`${0 === moved.length ? '' : `
 To move the file of ${moved.join(' or ')}, use the slot of its name: see Files below.
 `}${0 === ran.length || alone ? '' : '\n' + (0, text_1.wrapText)((0, FeatureDocs_1.codeList)(ran.map((slot) => slot.action)) + (1 === ran.length ?
         ' answers a file: give its arguments to the entity\'s match, and read the file' :
         ' answer files: give an action\'s arguments to the entity\'s match, and read its file') +
-        ' through the handle that the table names. See Files below.') + '\n'}
+        ' through the handle that the table names. See Files below.') + '\n'}${linking.map(({ way, slot, action }) => `
+${(0, doctext_1.codeCell)(action)} answers with a link to a file. To ${way} the file, use the entity's ${'' === slot ? 'unnamed slot' : `slot ${(0, doctext_1.codeCell)(slot)}`}: see Files below.
+`).join('')}
 ${notes.join('')}The API definition gives the type of each argument and says what else an action
 takes. An action's answer need not be a record of this entity.
 

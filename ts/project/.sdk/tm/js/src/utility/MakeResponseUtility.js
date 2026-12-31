@@ -50,6 +50,12 @@ async function makeResponse(ctx) {
 
     transformResponse(ctx)
 
+    // A transfer that goes on from what this answer holds, such as a link.
+    const answered = ctx.ctrl?.transfer?.answered
+    if (null == result.err && 'function' === typeof answered) {
+      await answered(ctx)
+    }
+
     if (null == result.err) {
       result.ok = true
     }

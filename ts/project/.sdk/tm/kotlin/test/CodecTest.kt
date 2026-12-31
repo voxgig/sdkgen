@@ -562,7 +562,7 @@ class CodecTest {
             })
           }
           // A raw binary body that is no slot is the operation's own: in test
-          // mode the operation answers its record, and no bytes are kept.
+          // mode it answers as declared, a record or text, and no bytes are kept.
           if (rawBinary(rb) && slot !in slots(ops) && !session(accessor)) {
             out.add(Case("$ename.$opname: a plain raw binary body answers a record offline") { _ ->
               val sdk = offline(nest(ename, nest("p1", params(point))), null)
@@ -578,7 +578,9 @@ class CodecTest {
                 data, null))
               val record = ent.data() as? Map<String, Any?>
               assertNotNull(record, "no record was answered")
-              assertNotNull(record!!["id"], "the record has no id: $record")
+              if ("raw" != (point["response"] as? Map<*, *>)?.get("kind")) {
+                assertNotNull(record!!["id"], "the record has no id: $record")
+              }
               assertFalse(record.toString().contains("plain "), "the bytes reached the record")
               val kept = store(sdk)[ename] as? Map<*, *>
               assertTrue(kept == null || kept.isEmpty(), "bytes were kept: $kept")

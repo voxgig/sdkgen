@@ -441,8 +441,8 @@ fn runStore(c: Case) !void {
     }
 }
 
-// A raw binary body that is no slot is the operation's own: in test mode the
-// operation answers its record, and no bytes are kept.
+// A raw binary body that is no slot is the operation's own: in test mode it
+// answers as declared, a record or text, and no bytes are kept.
 fn runPlain(c: Case) !void {
     const cl = storeClient(c.entity, c.point, h.vnull());
     const e = ents.entity(cl, c.entity) orelse return error.NoEntity;
@@ -457,7 +457,8 @@ fn runPlain(c: Case) !void {
         },
         .ok => |d| d,
     };
-    if (h.get_str(made, "id") == null) return error.NoRecord;
+    const text = eql(h.get_str(h.getp(c.point, "response"), "kind") orelse "", "raw");
+    if (!text and h.get_str(made, "id") == null) return error.NoRecord;
     if (std.mem.indexOf(u8, h.jsonify_compact(made), "file:") != null) return error.ContentInRecord;
     const view = h.call_vfn(h.getp(cl.get_utility().custom, "testSlots"), h.vnull());
     const kept = h.getp(view, c.entity);

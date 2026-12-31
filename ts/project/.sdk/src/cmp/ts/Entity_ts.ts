@@ -56,14 +56,9 @@ const Entity = cmp(function Entity(props: any) {
   const ff = Path.normalize(__dirname + '/../../../src/cmp/ts/fragment/')
 
   // The entity's binary slots, by name; '' is its own bytes, reached with no name.
-  const slots = entitySlots(entity)
+  const slots = entitySlots(entity, { links: ['read', 'write'] })
   const session = entitySession(entity)
-  const slotDefs = Object.fromEntries(slots.map((slot: any) => [slot.name, {
-    action: slot.action,
-    ...(null == slot.read ? {} : { read: slot.read }),
-    ...(null == slot.write ? {} : { write: slot.write }),
-    ...(null == slot.omit ? {} : { omit: slot.omit }),
-  }]))
+  const slotDefs = Object.fromEntries(slots.map(({ name, ...def }: any) => [name, def]))
   const named = slots.map((slot: any) => slot.name).filter((name: string) => '' !== name)
   const slotParam = 0 === named.length ? '' :
     'slot' + (named.length < slots.length ? '?' : '') + ': ' +

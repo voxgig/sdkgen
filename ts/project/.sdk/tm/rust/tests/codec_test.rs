@@ -790,9 +790,10 @@ fn store_cases(ename: &str, ops: &Value) -> Vec<Case> {
                     let src = BinarySource::bytes(content("plain"), None, media.as_deref());
                     let data = (e.op)(&opname, args(&point), Value::Noval,
                         OpWith::sources(vec![("$body".to_string(), src)])).expect("the operation");
-                    if "create" == opname {
+                    let text = Some("raw".to_string()) == get_str(&getp(&point, "response"), "kind");
+                    if !text && "create" == opname {
                         assert!(!getp(&data, "id").is_noval(), "create answered no record");
-                    } else {
+                    } else if !text {
                         for k in keys(&id) {
                             assert_eq!(getp(&data, &k), getp(&id, &k), "the record {} names", k);
                         }

@@ -682,7 +682,7 @@ sub store_cases {
           } };
         }
         # A raw binary body that is no slot is the operation's own: in test
-        # mode the operation answers its record, and no bytes are kept.
+        # mode it answers as declared, a record or text, and no bytes are kept.
         if ('raw' eq ($rb->{kind} // '') && truthy($rb->{binary}) && !has_slot($ops, $point)
           && !is_session($accessor)) {
           push @out, { name => "$ename.$opname: a plain raw binary body answers a record offline", run => sub {
@@ -696,7 +696,8 @@ sub store_cases {
               '$body' => $client->binary->bytes(content("plain $opname"), { type => $rb->{media} }) });
             same(Scalar::Util::refaddr($got), Scalar::Util::refaddr($ent), "$ename: the operation answers the entity");
             my $record = $ent->data_get;
-            ok(defined $record->{id}, "$ename: the record has an id");
+            ok(defined $record->{id}, "$ename: the record has an id")
+              unless 'raw' eq (($point->{response} || {})->{kind} // '');
             ok(Voxgig::Struct::jsonify($record) !~ /plain /, "$ename: the bytes stay out of the record");
             my ($test) = grep { 'test' eq $_->get_name } @{ $client->{features} };
             same($test->slots->{$ename} // {}, {}, "$ename: no bytes kept");

@@ -212,6 +212,17 @@ function multipart(arrived) {
 }
 
 
+// Form pairs, each value its bytes as latin1.
+function formPairs(arrived) {
+  const bytes = (text) => Buffer.from(text.replace(/\+/g, ' ')
+    .replace(/%([0-9a-f]{2})/gi, (_m, hex) => String.fromCharCode(parseInt(hex, 16))), 'latin1')
+  return arrived.body.toString('latin1').split('&').filter((pair) => '' !== pair).map((pair) => {
+    const at = (pair + '=').indexOf('=')
+    return { name: bytes(pair.slice(0, at)).toString('utf8'), value: bytes(pair.slice(at + 1)).toString('latin1') }
+  })
+}
+
+
 function decoded(parts) {
   return parts.map((p) => null == p.file ? { name: p.name, value: p.value } :
     { name: p.name, file: p.file.toString('latin1'), filename: p.filename, type: p.type })
@@ -221,10 +232,7 @@ function decoded(parts) {
 function arrivedAs(body, arrived, expect) {
   if ('form' === body.kind) {
     strictEqual(arrived.headers['content-type'], body.media)
-    const got = [...new URLSearchParams(arrived.body.toString('latin1'))]
-      .map(([name, value]) => ({ name, value }))
-    deepStrictEqual(got.filter((g) => expect.some((e) => e.name === g.name)),
-      expect.map((e) => ({ name: e.name, value: Buffer.from(e.value, 'latin1').toString('utf8') })))
+    deepStrictEqual(formPairs(arrived).filter((g) => expect.some((e) => e.name === g.name)), expect)
   }
   else {
     deepStrictEqual(decoded(multipart(arrived))
@@ -510,7 +518,7 @@ function storeCases(acc) {
           })
         }
         // A raw binary body that is no slot is the operation's own: in test
-        // mode the operation answers its record, and no bytes are kept.
+        // mode it answers as declared, a record or text, and no bytes are kept.
         if ('raw' === rb?.kind && true === rb.binary && null == slotsOf(ename)[slot] &&
           'function' !== typeof PROBE[accessor]().send) {
           out.push({
@@ -529,7 +537,7 @@ function storeCases(acc) {
               strictEqual(got, ent)
               const record = ent.data()
               ok(null != record && 'object' === typeof record, 'no record was answered')
-              ok(null != record.id, 'the record has no id: ' + JSON.stringify(record))
+              ok('raw' === point.response?.kind || null != record.id, 'the record has no id: ' + JSON.stringify(record))
               ok(!JSON.stringify(record).includes('plain '), 'the bytes reached the record')
               const store = client._features.find((f) => 'test' === f.name).slots()
               deepStrictEqual(store[ename] ?? {}, {})

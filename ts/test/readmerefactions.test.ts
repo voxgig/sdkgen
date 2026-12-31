@@ -4,6 +4,7 @@ import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 import {
   actionEntities, bundledLanguage, bundledTargets, docsRoot, entityOnly, generateFiles, madeFileEntities, makeModel, matchSlotModel,
 } from './generateharness'
+import { INDIRECT_MODEL } from './codeccases'
 
 
 const KIT = 'kit'
@@ -145,6 +146,21 @@ describe('the actions section of each REFERENCE', () => {
         'through the handle that the table names.'), target + ':\n' + Note.text)
       ok(!line(Note).includes('To move the file of') && /pin/.test(Note.code!) && !/poster/.test(Note.code!),
         target + ':\n' + Note.text)
+    }
+  })
+
+
+  test('says which slot takes the file that an action answers with a link to, where the target has the plugin', async () => {
+    const files = await generateFiles(makeModel(targets, undefined, INDIRECT_MODEL +
+      '\nmain: kit: feature: binary: plugin: indirect: active: true', ['test', 'log', 'binary']), docsRoot({ nodes: [] }))
+    const says = targets.filter((target) => files[target + '/REFERENCE.md'].includes('`poster_link` answers with a link ' +
+      'to a file. To read the file, use the entity\'s slot `poster`: see Files below.'))
+    const word = targets.filter((target) => /link to a file/.test(files[target + '/REFERENCE.md']))
+    deepStrictEqual([says, word], [['js', 'ts'], ['js', 'ts']])
+    for (const [action, slot] of [['audio_upload_link', 'audio'], ['master_upload_link', 'master']]) {
+      const writes = targets.filter((target) => files[target + '/REFERENCE.md'].includes('`' + action + '` answers with ' +
+        'a link to a file. To write the file, use the entity\'s slot `' + slot + '`: see Files below.'))
+      deepStrictEqual(writes, ['js', 'ts'], action)
     }
   })
 

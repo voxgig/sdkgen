@@ -1,6 +1,6 @@
 
 import {
-  fileExampleText, entitySlots, slotMedia, fileCallItems, slotMatchItems, sessionMatchItems,
+  fileExampleText, entitySlots, slotMedia, fileCallItems, slotMatchItems, slotArgsItems, sessionMatchItems,
   fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession, fact,
   optionPath, sendsData,
 } from '@voxgig/sdkgen'
@@ -42,8 +42,8 @@ function objectLiteral(items: Item[]): string {
 
 // The entity's files as this target's reference and README show them.
 function fileLang(model: any, ent: any, target: any): FileLang {
-  const { feature, plugins } = fileMethods(model, target)
-  const slots = entitySlots(ent)
+  const { feature, plugins, links } = fileMethods(model, target)
+  const slots = entitySlots(ent, { links })
   const eVar = fileExampleVarName(ent.name, LANG, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const handle = (slot: string) => eVar + '.binary(' + ('' === slot ? '' : '\'' + slot + '\'') + ')'
@@ -60,15 +60,22 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const matched = (slot: any, way: 'read' | 'write') =>
     'const ' + eVar + ' = client.' + ent.Name + '()\n' +
     eVar + '.match(' + objectLiteral(exampleItems(ent, slotMatchItems(ent, slot, way))) + ')\n\n'
+  // What the operation that answers with a slot's link takes besides the match.
+  const args = (slot: any, way: 'read' | 'write') => {
+    const items = exampleItems(ent, slotArgsItems(ent, slot, way))
+    return 0 === items.length ? [] : ['args: ' + objectLiteral(items)]
+  }
 
-  const reader = slots.find((s: any) => null != s.read && !sendsData(s))
+  const reader = slots.find((s: any) => !sendsData(s) && shows(s, 'read'))
   const maker = slots.find(sendsData)
-  const writer = slots.find((s: any) => null != s.write)
+  const writer = slots.find((s: any) => shows(s, 'write'))
+  const ranged = null == maker || slots.some((s: any) => !sendsData(s) && (null != s.read || null != s.link?.read))
 
   const read = null == reader ? undefined : opened + matched(reader, 'read') +
     (feature ?
       'const handle = ' + handle(reader.name) + '\n' +
-      'const head = await handle.bytes({ range: { start: 0, length: 4 } })\n' +
+      'const head = await handle.bytes({ ' +
+      ['range: { start: 0, length: 4 }', ...args(reader, 'read')].join(', ') + ' })\n' +
       'const info = handle.info()' :
       'const content = await ' + handle(reader.name) + '.bytes()')
 
@@ -76,19 +83,23 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     'const content = await ' + handle(maker.name) + '.bytes()'
 
   const writeType = null == writer ? undefined : slotMedia(ent, writer).write
+  const putOptions = null == writer ? [] : null == writer.write ? args(writer, 'write') :
+    feature && digest ? ['digest: \'sha-256\''] : []
   const write = null == writer ? undefined : opened + matched(writer, 'write') +
     'await ' + handle(writer.name) + '.put(client.binary.bytes(new Uint8Array([1, 2, 3, 4])' +
-    (null == writeType ? '' : ', { type: \'' + writeType + '\' }') + ')' +
-    (feature && digest ? ', { digest: \'sha-256\' }' : '') + ')'
+    (null == writeType || writeType.includes('*') ? '' : ', { type: \'' + writeType + '\' }') + ')' +
+    (0 === putOptions.length ? '' : ', { ' + putOptions.join(', ') + ' }') + ')'
 
   const resume = null == reader ? undefined : opened + matched(reader, 'read') +
     'const handle = ' + handle(reader.name) + '\n' +
     'try {\n' +
-    '  await handle.save(\'' + ent.name + '.bin\', { keepPartial: true })\n' +
+    '  await handle.save(\'' + ent.name + '.bin\', { ' +
+    ['keepPartial: true', ...args(reader, 'read')].join(', ') + ' })\n' +
     '}\n' +
     'catch (err) {\n' +
     '  if (null == err.resume) throw err\n' +
-    '  await handle.save(\'' + ent.name + '.bin\', { resume: err.resume })\n' +
+    '  await handle.save(\'' + ent.name + '.bin\', { ' +
+    ['resume: err.resume', ...args(reader, 'read')].join(', ') + ' })\n' +
     '}'
 
   const returns = 'Promise<' + cls + '>'
@@ -103,6 +114,10 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     read,
     made,
     write,
+    far: '`client.binary.link(url)`',
+    farOptions: 'A second argument takes `method`, an upload\'s own (`PUT` when absent), `headers`, ' +
+      'the file\'s media `type`, its `digest`, which a download verifies, and `expires`, the time ' +
+      'when the link ends.',
     resumeOption: { keep: '`keepPartial: true`', resume: '`resume`', error: '`err.resume`' },
     resume,
     session: sessionMethods(cls),
@@ -112,7 +127,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         name: '`bytes()`',
         sig: 'bytes(opts?: object, ctrl?: object)',
         returns: 'Promise<Uint8Array>',
-        desc: feature && (null != reader || null == maker) ?
+        desc: feature && ranged ?
           'The content, whole or one `range` (`{ start, length }` or `{ last }`)' + within +
           '. Options: `range`, `acceptWhole`, `ifMatch`.' :
           'The whole content' + within + '.' + (feature ? ' Option: `ifMatch`.' : ''),
@@ -123,7 +138,8 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         returns,
         desc: 'Sends a source as the content, and resolves to the entity.' + (feature ?
           ' Options: `ifMatch`, `ifNoneMatch`' + (digest ?
-            ', and `digest` (`\'sha-256\'` or `\'sha-512\'`).' : '.') : ''),
+            ', and `digest` (`\'sha-256\'` or `\'sha-512\'`)' + (slots.some((s: any) => null != s.link?.write) ?
+              ', which an upload by a link refuses.' : '.') : '.') : ''),
       },
       info: {
         name: '`info()`',
@@ -173,8 +189,25 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         desc: 'The resume token of this slot\'s last download kept partial, as plain data, ' +
           'if any.',
       },
+      link: {
+        name: '`link()`',
+        sig: 'link(way: \'read\' | \'write\', opts?: object, ctrl?: object)',
+        returns: 'Promise<{ url, method, headers, fields?, file?, expires? }>',
+        desc: 'The link to a slot that is moved by one, for a program that moves the bytes ' +
+          'itself: `expires` is an ISO time, where the API states one. A form that takes the ' +
+          'file has `fields`, and in `file` the name of the part that holds it. No byte moves, ' +
+          'and the link is a secret. Option: `args`.',
+      },
     },
   }
+}
+
+
+// Whether an example can move a slot's bytes: not where only a record that an operation
+// answered with before holds the link.
+function shows(slot: any, way: 'read' | 'write'): boolean {
+  const link = slot.link?.[way]
+  return null != slot[way] || (null != link && ('' !== link.action || 'load' === link.op))
 }
 
 

@@ -4,7 +4,7 @@ import { Context, Point } from '../types'
 import { bytesRefused, liftSources } from './BinaryUtility'
 import { handleArg, paramValue } from './ParamUtility'
 import { DERIVED, OPTION, allows, option } from './OptionUtility'
-import { opAction, opKeys } from './OpKeyUtility'
+import { opKeys, opsHeld } from './OpKeyUtility'
 
 
 function terminalParam(point: Point): boolean {
@@ -126,10 +126,11 @@ function selectPoint(ctx: Context): Point | Error {
   const op = ctx.op
 
   const allowop = option(ctx, DERIVED.allowop)
-  if (!opKeys(ctx).some((key: string) => allows(allowop, key))) {
-    const action = opAction(ctx)
-    return ctx.error('point_op_allow', 'Operation "' + op.name +
-      (null == action ? '' : ':' + action) +
+  const barred = opsHeld(ctx).find((held) =>
+    !opKeys(ctx, held).some((key: string) => allows(allowop, key)))
+  if (null != barred) {
+    return ctx.error('point_op_allow', 'Operation "' + barred.op +
+      (null == barred.action ? '' : ':' + barred.action) +
       '" not allowed by SDK option ' + OPTION['allow.op'].path + ' value: "' +
       option(ctx, OPTION['allow.op']) + '"')
   }
@@ -139,23 +140,26 @@ function selectPoint(ctx: Context): Point | Error {
       'Operation "' + op.name + '" has no endpoint definitions.')
   }
 
+  const linking = ctx.transfer?.linking
+  const points: Point[] = null == linking ? op.points : op.points.filter(linking)
+
   // Operation argument has priority, but also look in current data or match.
   const reqselector = getprop(ctx, 'req' + op.input)
   const selector = getprop(ctx, op.input)
 
   // A lone point still needs the call's action to agree with its own; the
   // selection below refuses a mismatch either way.
-  if (1 === op.points.length &&
-    sameAction(getprop(reqselector, '$action'), getprop(op.points[0].select, '$action'))) {
-    ctx.point = op.points[0]
+  if (1 === points.length &&
+    sameAction(getprop(reqselector, '$action'), getprop(points[0].select, '$action'))) {
+    ctx.point = points[0]
   }
   else {
     // Of the points the call satisfies, the one whose path it names most
     // closely; the first of equals.
     let point
     let best = -1
-    for (let i = 0; i < op.points.length; i++) {
-      const cand = op.points[i]
+    for (let i = 0; i < points.length; i++) {
+      const cand = points[i]
       const select = cand.select
       let found = true
 
@@ -189,7 +193,7 @@ function selectPoint(ctx: Context): Point | Error {
 
     if (!matched) {
       if (null != reqselector.$action) {
-        const acting = op.points.filter((cand: any) => reqselector.$action === cand.select?.$action)
+        const acting = points.filter((cand: any) => reqselector.$action === cand.select?.$action)
         if (0 === acting.length) {
           return ctx.error('point_action_invalid', 'Operation "' + op.name +
             '" action "' + reqselector.$action + '" is not valid.')
@@ -201,14 +205,15 @@ function selectPoint(ctx: Context): Point | Error {
 
       // A call without an action falls back to a point without one, as
       // generation does, and only to a route the call can fill.
-      const plain = op.points.filter((cand: any) => null == cand.select?.$action)
+      const plain = points.filter((cand: any) => null == cand.select?.$action)
 
       if (0 === plain.length) {
         return ctx.error('point_action_required', 'Operation "' + op.name +
           '" has only action endpoints; pass $action to choose one.')
       }
 
-      const fillable = plain.filter((cand: any) => 0 === unfilled(ctx, cand).length)
+      // A link that the entity's record holds needs no request, so no route.
+      const fillable = plain.filter((cand: any) => ctx.transfer?.held || 0 === unfilled(ctx, cand).length)
 
       if (0 === fillable.length) {
         return ctx.error('point_no_match', 'Operation "' + op.name +

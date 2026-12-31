@@ -858,11 +858,13 @@ static void redirecting_to(const char* url) {
   snprintf(WORLD->moved, sizeof(WORLD->moved), "%s", url);
 }
 
-// Whether the API's one arrival has a body: a redirect to another origin
-// carries none, and so ends there.
-static bool ends_with_its_body(voxgig_value* first) {
-  if ('\0' == field(first, "body")[0]) return false;
-  CHECK_INT_EQ(sized(arrivals("other")), 0, "a redirect of a request with a body");
+// Whether a redirect of this request to another origin ends at the API: only a
+// GET or a HEAD follows one, without a body.
+static bool stays(voxgig_value* first) {
+  const char* method = field(first, "method");
+  const bool followed = same_text(method, "GET") || same_text(method, "HEAD");
+  if (followed && '\0' == field(first, "body")[0]) return false;
+  CHECK_INT_EQ(sized(arrivals("other")), 0, "a redirect that is not followed");
   return true;
 }
 
@@ -877,7 +879,7 @@ static void a_clients_redirect_to_a_declared_server_keeps_its_credential(void) {
   redirecting_to(LANDED);
   loaded(given.options, name, clist(1, server_at(DECLARED)));
   voxgig_value* first = only("the request", arrivals("api"));
-  if (ends_with_its_body(first)) return;
+  if (stays(first)) return;
   if (!header_holds(first, BEARER)) {
     skipped("this SDK places its credential outside the headers, where a redirect's Location replaces it");
     return;
@@ -1043,7 +1045,7 @@ static void a_clients_redirect_elsewhere_drops_its_credential(void) {
     world_fresh();
     redirecting_to(declares ? textf("%s/landed", OTHERHOST) : LANDED);
     loaded(based().options, name, declares ? clist(1, server_at(DECLARED)) : NULL);
-    if (ends_with_its_body(only("the request", arrivals("api")))) continue;
+    if (stays(only("the request", arrivals("api")))) continue;
     voxgig_value* sent = only(WORLD->moved, arrivals("other"));
     for (int i = 0; i < 2; i++) CHECK_STR_EQ(header(sent, names[i]), "", names[i]);
     CHECK(!holds(sent, BEARER), WORLD->moved);

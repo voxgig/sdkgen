@@ -701,7 +701,9 @@ final class CodecTest: XCTestCase {
         return (gp(ops.entries[opname] ?? .noval, "points").asList?.items ?? []).compactMap { $0.asMap }
           .filter { transferHeader(ops, opname, $0) == nil }
       }
-      if let plainCreate = points("create").first(where: { action($0) == nil && isNil(gp($0, "body")) }),
+      if let plainCreate = points("create").first(where: {
+          action($0) == nil && isNil(gp($0, "body")) && gpath($0, "response", "kind").asString != "raw"
+        }),
         let plainLoad = points("load").first(where: {
           action($0) == nil && gpath($0, "response", "kind").asString != "raw" && gp($0, "active").asBool != false
         })
@@ -885,7 +887,7 @@ final class CodecTest: XCTestCase {
             })
           }
           // A raw binary body that is no slot is the operation's own: in test
-          // mode the operation answers its record, and no bytes are kept.
+          // mode it answers as declared, a record or text, and no bytes are kept.
           if rawBinary(gp(point, "body")) && !isSlotWrite(ops, point) && !session(make) {
             out.append(Case(name: ename + "." + opname + ": a plain raw binary body answers a record offline") { _ in
               let client = try ProjectNameSDK.testSDK(
@@ -899,7 +901,8 @@ final class CodecTest: XCTestCase {
               let got = try op(ent, opname, merge(needsData(point), vm(("$body", .nat(source)))))
               try check((got.asNative as? ProjectNameEntityBase) === ent, opname + " did not resolve to the entity")
               let record = ent.data(nil)
-              try check(!isNil(gp(record, "id")), "the record has no id: " + jsonify(record, indent: 0))
+              try check(gpath(point, "response", "kind").asString == "raw" || !isNil(gp(record, "id")),
+                "the record has no id: " + jsonify(record, indent: 0))
               try check(!jsonify(record, indent: 0).contains("plain "), "the bytes reached the record")
               let store = client.features.compactMap { $0 as? TestFeature }.first?.slots()
               try check(gp(store, ename).asMap?.entries.isEmpty ?? true,

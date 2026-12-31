@@ -68,7 +68,8 @@ function guardFlowSteps(model, log, dropped) {
             const op = ent.op?.[step.o];
             const files = Array.isArray(step.f) ? step.f : [];
             const reached = null != op && (0 < files.length ?
-                files.every((file) => fileReached(step, file, (0, opShape_1.opPointAt)(op, given, String(file?.action ?? '')))) :
+                files.every((file) => (0, opShape_1.opReachableAt)(op, given, String(file?.action ?? '')) &&
+                    fileReached(step, file, (0, opShape_1.filePointAt)(op, given, file))) :
                 (0, opShape_1.opReachable)(op, given));
             if (!reached) {
                 step.a = false;
@@ -119,7 +120,7 @@ function guardFlowSteps(model, log, dropped) {
 // A slot's step calls its handle, and any other the operation, as a create always does,
 // which takes no endpoint that answers a file.
 function fileReached(step, file, point) {
-    return null != point && (!(0, opShape_1.answersBytes)(point) || ('slot' === file?.via && 'create' !== step.o));
+    return !(0, opShape_1.answersBytes)(point) || ('slot' === file.via && 'create' !== step.o);
 }
 // A file flow's step names its point by action, so it gives all that the point requires,
 // where the definition reader wrote path parameters alone: an argument keeps the value a
@@ -146,7 +147,7 @@ function fillFileSteps(kit) {
             const moved = (0 < files.length ? files : [{}]).map((file) => {
                 const slot = String(file.field ?? file.action ?? '');
                 const given = [...Object.keys(step.m ?? {}), ...own];
-                const point = (0, opShape_1.opPointAt)(op, given, String(file.action ?? ''));
+                const point = (0, opShape_1.filePointAt)(op, given, file);
                 const asks = (0, sentArg_1.pointSelect)(point)?.exist ?? [];
                 const lacking = asks.filter((name) => !given.includes(name));
                 const value = (name) => values[name] ?? ('id' === name ? flow.entity : name) + '01';

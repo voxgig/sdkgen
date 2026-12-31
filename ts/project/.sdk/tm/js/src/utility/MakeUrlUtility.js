@@ -90,7 +90,6 @@ function makeUrl(ctx) {
     }
   }
 
-  // A read that sends the match leaves it as it was.
   if (!sendsMatch(ctx)) {
     result.resmatch = resmatch
   }

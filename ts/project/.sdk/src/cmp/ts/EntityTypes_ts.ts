@@ -104,7 +104,8 @@ ${entityList.some(namesSource) ? `import type { ${SOURCE} } from './utility/Bina
 // another argument of a route that a binary handle calls.
 export interface ${tsMatchTypeName(ent, entityCollection(model))} {
 `)
-      entityMatchItems(ent).forEach((it: any) => Content(`  ${propKey(it.name)}?: ${matchType(it)}
+      entityMatchItems(ent, { links: ['read', 'write'] }).forEach((it: any) =>
+        Content(`  ${propKey(it.name)}?: ${matchType(it)}
 `))
       Content(`${entityMatchOpen(ent) ? `  // The API's definition names no field of a body that a binary handle sends.
   [name: string]: any

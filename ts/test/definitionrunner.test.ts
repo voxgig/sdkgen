@@ -172,6 +172,16 @@ describe('definition runner', () => {
       await rejects(run(loadSdk('/things', {}), load), /the entity does not hold the record/)
     })
 
+    test(lang + ': what an action loads beside the record it names is not that record', async () => {
+      const load = { ...point([], []), op: 'load', path: '/things' }
+      const chart = { thing: { id: 't1' }, points: [[1, 2]] }
+      const alone = { thing: { id: 't1' }, status: 'ok' }
+      const wrong = /the entity does not hold the record/
+      await doesNotReject(run(loadSdk('/things', chart), { ...load, action: 'chart', sample: chart }))
+      await rejects(run(loadSdk('/things', chart), { ...load, sample: chart }), wrong)
+      await rejects(run(loadSdk('/things', alone), { ...load, action: 'chart', sample: alone }), wrong)
+    })
+
     // A header the request body declares too goes out in both, with one value.
     test(lang + ': an argument the request body declares is checked in the body too', async () => {
       const create = { ...point([{ name: 'locale', wire: 'X-Locale', value: 'en' }], []),
