@@ -6,6 +6,7 @@ import { KIT } from '@voxgig/apidef'
 import { docTexts } from './doctext'
 import { factRulesFile } from './shipped'
 import { CANON_OP_ORDER } from './opShape'
+import { activePoints, opBodies } from './media'
 import { diagramHref, hasPackageName, mainPackage, packageName, registryState, repoInfo } from './packageMeta'
 import { legacyConsumer, legacyProjectPackages } from './targetLanguage'
 import { SdkGenError, isAuthActive } from '../utility'
@@ -671,14 +672,11 @@ function sharedOps(entity: any, ops: Record<string, string[]>): boolean {
 function deepObjects(entity: any): { query: boolean, field: boolean } {
   const active = (map: any): any[] =>
     Object.values(mapOr(map)).filter((one: any) => isMap(one) && false !== one.active)
-  const points: any[] = active(entity).flatMap((ent: any) => active(ent.op))
-    .flatMap((op: any) => Object.values(op.points ?? {}))
-    .filter((pt: any) => isMap(pt) && false !== pt.a && 'graphql' !== pt.k)
+  const ops = active(entity).flatMap((ent: any) => active(ent.op))
   const deep = (one: any) => 'deepObject' === one?.style && false !== one.a
   return {
-    query: points.some((pt: any) => Object.values(pt.g?.query ?? {}).some(deep)),
-    field: points.some((pt: any) => ['form', 'multipart'].includes(pt.rb?.kind) &&
-      Object.values(pt.rb.fields ?? {}).some(deep)),
+    query: ops.flatMap(activePoints).some((pt: any) => Object.values(pt.g?.query ?? {}).some(deep)),
+    field: ops.flatMap(opBodies).some((body: any) => Object.values(body.fields ?? {}).some(deep)),
   }
 }
 

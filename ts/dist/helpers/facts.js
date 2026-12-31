@@ -19,6 +19,7 @@ const apidef_1 = require("@voxgig/apidef");
 const doctext_1 = require("./doctext");
 const shipped_1 = require("./shipped");
 const opShape_1 = require("./opShape");
+const media_1 = require("./media");
 const packageMeta_1 = require("./packageMeta");
 const targetLanguage_1 = require("./targetLanguage");
 const utility_1 = require("../utility");
@@ -538,14 +539,11 @@ function sharedOps(entity, ops) {
 // or a field of its form or multipart body.
 function deepObjects(entity) {
     const active = (map) => Object.values(mapOr(map)).filter((one) => isMap(one) && false !== one.active);
-    const points = active(entity).flatMap((ent) => active(ent.op))
-        .flatMap((op) => Object.values(op.points ?? {}))
-        .filter((pt) => isMap(pt) && false !== pt.a && 'graphql' !== pt.k);
+    const ops = active(entity).flatMap((ent) => active(ent.op));
     const deep = (one) => 'deepObject' === one?.style && false !== one.a;
     return {
-        query: points.some((pt) => Object.values(pt.g?.query ?? {}).some(deep)),
-        field: points.some((pt) => ['form', 'multipart'].includes(pt.rb?.kind) &&
-            Object.values(pt.rb.fields ?? {}).some(deep)),
+        query: ops.flatMap(media_1.activePoints).some((pt) => Object.values(pt.g?.query ?? {}).some(deep)),
+        field: ops.flatMap(media_1.opBodies).some((body) => Object.values(body.fields ?? {}).some(deep)),
     };
 }
 // The tag before a version: `<prefix>/v`, else `v` for the tree's one npm
