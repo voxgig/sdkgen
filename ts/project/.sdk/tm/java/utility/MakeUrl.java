@@ -73,9 +73,9 @@ public final class MakeUrl {
       Object val = item.get(1);
       List<Object> sent = simpleItems(val);
       if (!sent.isEmpty()) {
-        // A whole . or .. is a dot segment, which moves the request to another route.
+        // A whole . or .. in the route is a dot segment, which moves the request to another one.
         String text = sent.stream().map(MakeUrl::escText).collect(Collectors.joining(","));
-        if (".".equals(text) || "..".equals(text)) {
+        if (url.contains("{" + key + "}") && (".".equals(text) || "..".equals(text))) {
           throw ctx.makeError("url_param_invalid",
               "URL path parameter " + key + " cannot be \"" + text + "\".");
         }

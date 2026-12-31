@@ -657,9 +657,9 @@ object MakeUrl {
       val v = item.get(1)
       val sent = simpleItems(v)
       if (sent.nonEmpty) {
-        // A whole . or .. is a dot segment, which moves the request to another route.
+        // A whole . or .. in the route is a dot segment, which moves the request to another one.
         val text = sent.map(each => escText(each)).mkString(",")
-        if (text == "." || text == "..") {
+        if (url.contains("{" + key + "}") && (text == "." || text == "..")) {
           throw ctx.makeError("url_param_invalid", "URL path parameter " + key + " cannot be \"" + text + "\".")
         }
         val placeholder = "\\{" + Struct.escre(key) + "\\}"

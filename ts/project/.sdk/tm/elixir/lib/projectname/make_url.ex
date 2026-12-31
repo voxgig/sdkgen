@@ -71,11 +71,11 @@ defmodule ProjectName.MakeUrl do
               texts = Enum.map(Plain.simple_items(val), &Plain.wire_text/1), texts != [],
               do: {key, val, texts}
 
-        # A whole . or .. is a dot segment, which moves the request to another route.
+        # A whole . or .. in the route is a dot segment, which moves the request to another one.
         dot =
           Enum.find_value(given, fn {key, _val, texts} ->
             text = Enum.join(texts, ",")
-            if text in [".", ".."], do: {key, text}
+            if text in [".", ".."] and String.contains?(url0, "{" <> key <> "}"), do: {key, text}
           end)
 
         {url1, tail} =

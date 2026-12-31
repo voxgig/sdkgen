@@ -128,9 +128,9 @@ std::string makeUrl(CtxPtr ctx) {
     std::vector<std::string> sent = simpleItems(val);
     if (!sent.empty()) {
       std::transform(sent.begin(), sent.end(), sent.begin(), escKey);
-      // A whole . or .. is a dot segment, which moves the request to another route.
+      // A whole . or .. in the route is a dot segment, which moves the request to another one.
       const std::string fill = joined(sent, ",");
-      if ("." == fill || ".." == fill) {
+      if (std::string::npos != url.find("{" + key + "}") && ("." == fill || ".." == fill)) {
         throw ctx->makeError("url_param_invalid", "URL path parameter " + key + " cannot be \"" + fill + "\".");
       }
       url = replace_all(url, "{" + key + "}", fill);
