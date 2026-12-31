@@ -3296,6 +3296,7 @@ class ProjectNameBinarySessionTest < Minitest::Test
   T = ProjectNameBinaryTest
   A = ProjectNameBinaryArgumentsTest
   SIZE = 5000
+  SIGNED = "q8Zt4LmW2xYb"
 
   @@ran = 0
   @@failed = 0
@@ -3370,7 +3371,7 @@ class ProjectNameBinarySessionTest < Minitest::Test
     if method == "POST"
       spec = JSON.parse(body.empty? ? "{}" : body)
       id = "s#{KEPT.size}"
-      location = fault == "elsewhere" ? OTHER + url + "/" + id : url + "/" + id
+      location = fault == "elsewhere" ? OTHER + url + "/" + id + "?signature=" + SIGNED : url + "/" + id
       KEPT[id] = { "id" => id, "size" => spec["size"].to_i, "bytes" => "".b, "dialect" => dialect.to_s,
         "location" => location }
       return [201, { "location" => location }.merge(own), { "id" => id, "size" => KEPT[id]["size"], "offset" => 0 }]
@@ -3768,10 +3769,19 @@ class ProjectNameBinarySessionTest < Minitest::Test
     told = LOCK.synchronize { KEPT[ent.data_get["id"]]["location"] }
     clean = sdk.get_utility.clean
     t.refute_includes JSON.generate(clean.call(sdk.get_root_ctx, { "told" => told })), told
+    masked = lambda do |own|
+      forms = [told, told.delete_prefix("http://"), "signature=#{SIGNED}", SIGNED]
+      t.assert_equal ["[redacted]"] * 4, clean.call(own.get_root_ctx, forms)
+    end
+    masked.call(sdk)
     t.assert_equal "binary_redirect_refused", refused { ent.send(content(7)) }.code
     url = ent.token["url"]
     t.assert url.start_with?(OTHER), url
     t.refute_includes JSON.generate(clean.call(sdk.get_root_ctx, { "url" => url })), url
+    t.assert_equal told, url
+    later = client(BASE, { "hosts" => ["localhost"] })
+    later.public_send(ref["accessor"]).resume(ent.token)
+    masked.call(later)
   end
 
   add("write: false refuses before any request") do |t, ref|

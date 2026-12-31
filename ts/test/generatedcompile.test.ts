@@ -12598,13 +12598,13 @@ const CLEAN_RESPONSE_LINE = /clean: response swept (\d+) surface\(s\), (\d+) lea
 const CLEAN_ANSWER_LINE = /clean: answer swept (\d+) surface\(s\), (\d+) leak\(s\)/
 
 // The targets that mask it.
-const ANSWER_TARGETS = ['go', 'js', 'php', 'py', 'ts']
+const ANSWER_TARGETS = ['go', 'js', 'php', 'py', 'rb', 'ts']
 
 // An answer that hands out a signed link to a file.
 const CLEAN_LINK_LINE = /clean: link swept (\d+) surface\(s\), (\d+) leak\(s\)/
 
 // The targets that mask it.
-const LINK_TARGETS = ['go', 'js', 'php', 'py', 'ts']
+const LINK_TARGETS = ['go', 'js', 'php', 'py', 'rb', 'ts']
 
 // The fourth: a capability URL, the Location of a redirect to another origin.
 // A sweep whose transport cannot run where it is follows no redirect and
@@ -12620,7 +12620,7 @@ const CLEAN_CAPABILITY_LEFT_LINE =
   /clean: capability left (\d+) value\(s\) with the client, hid plain words in (\d+) call\(s\)/
 
 // The targets whose client keeps nothing of a capability URL.
-const CAPABILITY_CALL_TARGETS = ['go', 'js', 'php', 'py', 'ts']
+const CAPABILITY_CALL_TARGETS = ['go', 'js', 'php', 'py', 'rb', 'ts']
 
 // The targets whose transport is a library a machine may lack: only their
 // sweep may say that it had no redirect to follow.

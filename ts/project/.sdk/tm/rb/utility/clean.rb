@@ -11,8 +11,9 @@ module ProjectNameUtilities
   # explain record, the serialised context, and whatever a feature emits.
   # Two layers: every registered secret VALUE (and its encoded forms) is
   # replaced wherever it appears in a string, and every value under a
-  # sensitive KEY name is masked whatever it holds. Inside the pipeline data
-  # stays raw, so a hook can still read the header it must add to.
+  # sensitive KEY name is masked whatever it holds, in the JSON a string
+  # holds as well. Inside the pipeline data stays raw, so a hook can still
+  # read the header it must add to.
   module CleanSupport
     MAXDEPTH = 32
     CIRCULAR = "[circular]"
@@ -22,6 +23,33 @@ module ProjectNameUtilities
 
     # The key of what stands in for a body of bytes; its value is the kind.
     BINARY = "binary$"
+
+    # The escapes that a JSON string may hide a name, a value or a link behind.
+    ESCAPED = /\\["\/u\\]/.freeze
+
+    # An escape that the end of a text cuts short.
+    CUT = /\\(?:u\h{0,3})?\z/i.freeze
+
+    # Where a URL begins in a text, its scheme in any case: as it stands,
+    # percent-encoded or in base64.
+    URL_START = %r{https?(?:://|%3A%2F%2F)|[as][hf]r[0u][cu](?:[hf]m6ly|dovl)}i.freeze
+
+    # An escape in a JSON string, both halves of a surrogate pair in one; and
+    # what no such string holds between its quotes.
+    ESCAPE = /\\(?:u(?:[dD][89abAB]\h\h\\u[dD][c-fC-F]\h\h|\h{4})|["\\\/bfnrt])?|[\x00-\x1f"]/.freeze
+
+    # What a JSON string escapes, half of a surrogate pair among it.
+    UNSAFE = /[\x00-\x1f"\\]|\xED[\xA0-\xBF][\x80-\xBF]/n.freeze
+
+    ESCAPES = { '"' => '\"', "\\" => "\\\\", "\b" => '\b', "\f" => '\f', "\n" => '\n', "\r" => '\r',
+                "\t" => '\t' }.freeze
+    SAID = ESCAPES.invert.merge('\/' => "/").freeze
+
+    QUOTE, COLON, BACKSLASH, SPACE = "\":\\ ".bytes
+
+    # What ends a value that is no list or map, and what matters in one that is.
+    VALUE = /[\x00-\x20",\[\]{}]/.freeze
+    NESTED = /"|[\[{]+|[\]}]+/.freeze
 
     # @param key [Object]
     # @return [String]
@@ -72,6 +100,118 @@ module ProjectNameUtilities
       make_config(defaults)
     end
 
+    # What one clean masks: beside the client's, the values that are secret to
+    # its call alone, and the links that the call's records hold.
+    # @param ctx [ProjectNameContext, #cleancfg]
+    # @return [Hash]
+    def self.call_config(ctx)
+      cfg = config(ctx)
+      own = ctx.respond_to?(:out) ? ctx.out["clean"] : nil
+      links = call_links(ctx, cfg["min"])
+      return cfg if own.nil? && links.nil?
+      cfg.merge("values" => longest_first(cfg["values"] + (own || [])), "links" => links)
+    end
+
+    # The model says where a link may stand: its name need not tell a
+    # capability. None is registered, for a list holds many, and an entity
+    # keeps its own. The URLs come sorted, each with the place of the longest
+    # other that it begins with; the forms that name no host are told by
+    # standing alone.
+    # @param ctx [ProjectNameContext, #cleancfg]
+    # @param min [Integer]
+    # @return [Hash, nil]
+    def self.call_links(ctx, min)
+      entity = ctx.respond_to?(:entity) ? ctx.entity : nil
+      return nil unless entity.respond_to?(:get_name) && ctx.config.is_a?(Hash)
+      paths = ctx.config.dig("entity", entity.get_name, "links")
+      return nil unless paths.is_a?(Array)
+
+      met = {}
+      held = {}
+      alone = {}
+      add = lambda do |link|
+        return unless link.is_a?(String) && min <= link.length && link.b.match?(%r{[/?]}) && !met.key?(link.b)
+        met[link.b] = true
+        forms(link.dup.force_encoding(Encoding::UTF_8)).each do |form|
+          (form.b.start_with?(URL_START) ? held : alone)[form.b] = true
+        end
+      end
+
+      fields = []
+      paths.each do |path|
+        if path.start_with?("header:")
+          headers = ctx.response.respond_to?(:headers) ? ctx.response.headers : nil
+          add.call(ProjectNameUtilities.header_value(headers, path.delete_prefix("header:").downcase))
+        else
+          fields << path.split(".")
+        end
+      end
+
+      # Each value is read once, by identity: a record may hold itself.
+      result = ctx.result
+      body = result&.body
+      resdata = result&.resdata
+      nodes = [entity, ctx.reqdata, body, *(resdata.is_a?(Array) ? resdata : [resdata])]
+      read = {}.compare_by_identity
+      until nodes.empty?
+        node = nodes.pop
+        node = node.instance_variable_get(:@_data) if node.respond_to?(:get_name)
+        next unless (node.is_a?(Hash) || node.is_a?(Array)) && !read.key?(node)
+        read[node] = true
+        if node.is_a?(Hash)
+          fields.each { |names| add.call(names.reduce(node) { |at, name| at.is_a?(Hash) ? at[name] : nil }) }
+          nodes.concat(node.values)
+        else
+          nodes.concat(node)
+        end
+      end
+
+      # An event stream, or an answer that did not parse, has its fields there alone.
+      text = result&.text
+      if text.is_a?(String) && (body.nil? || (body.is_a?(Hash) && !body[RAW_BODY].nil?))
+        fields.each { |names| field_texts(text.b, names.last).each(&add) }
+      end
+
+      return nil if held.empty? && alone.empty?
+      sort_links(held.keys).merge("alone" => alone)
+    end
+
+    # @param urls [Array<String>]
+    # @return [Hash]
+    def self.sort_links(urls)
+      urls = urls.sort
+      inner = []
+      urls.each_with_index do |url, i|
+        at = i - 1
+        at = inner[at] while -1 < at && !url.start_with?(urls[at])
+        inner << at
+      end
+      { "urls" => urls, "inner" => inner }
+    end
+
+    # The longest URL held that a text begins with at a place. Each one that it
+    # does begins the last of them sorted before the text as well. A slice
+    # copies, so the text is read only as far as a URL held still follows it.
+    # @param links [Hash]
+    # @param text [String]
+    # @param start [Integer]
+    # @return [String, nil]
+    def self.link_at(links, text, start)
+      urls = links["urls"]
+      at = 0
+      size = 64
+      head = text.byteslice(start, size)
+      loop do
+        at = (at...urls.size).bsearch { |i| urls[i] > head } || urls.size
+        break if head.bytesize < size || urls.size <= at || !urls[at].start_with?(head)
+        size *= 2
+        head = text.byteslice(start, size)
+      end
+      at -= 1
+      at = links["inner"][at] while -1 < at && !head.start_with?(urls[at])
+      -1 < at ? urls[at] : nil
+    end
+
     # @param id [String]
     # @return [String]
     def self.option_path(id)
@@ -93,11 +233,13 @@ module ProjectNameUtilities
       }
     end
 
+    PCT = (0..255).to_h { |byte| [byte.chr, format("%%%02X", byte)] }.freeze
+
     # encodeURIComponent, byte for byte: the form a query credential travels in.
     # @param value [String]
     # @return [String]
     def self.pct(value)
-      value.gsub(/[^A-Za-z0-9\-_.!~*'()]/) { |c| c.bytes.map { |b| format("%%%02X", b) }.join }
+      value.b.gsub(/[^A-Za-z0-9\-_.!~*'()]/, PCT)
     end
 
     # The encoded forms a value travels in: Basic and Bearer both carry
@@ -117,23 +259,46 @@ module ProjectNameUtilities
       out
     end
 
+    # Longest first, so a prefix of one value cannot break another.
+    # @param values [Array<String>]
+    # @return [Array<String>]
+    def self.longest_first(values)
+      values.sort_by { |v| -v.length }
+    end
+
     # Requests on other threads clean while one registers, so a registration
     # publishes a new list and never changes a published one.
     REGISTERING = Mutex.new
 
-    # Register a secret value. Idempotent; shorter than `min` is not a secret
-    # the SDK can mask without blanking ordinary text.
+    # The values with one more secret among them, as bytes. Idempotent; shorter
+    # than `min` is not a secret the SDK can mask without blanking ordinary text.
+    # @param values [Array<String>]
+    # @param min [Integer]
+    # @param value [Object]
+    # @return [Array<String>]
+    def self.register(values, min, value)
+      return values unless value.is_a?(String) && value.length >= min
+      added = forms(value).select { |form| form.length >= min }.map(&:b) - values
+      added.empty? ? values : longest_first(values + added)
+    end
+
     # @param ctx [ProjectNameContext, #cleancfg]
     # @param value [Object]
     # @return [void]
     def self.add(ctx, value)
       cfg = config(ctx)
-      return unless value.is_a?(String) && value.length >= cfg["min"]
-      REGISTERING.synchronize do
-        values = cfg["values"]
-        added = forms(value).reject { |form| form.length < cfg["min"] || values.include?(form) }
-        cfg["values"] = (values + added).sort_by { |v| -v.length } unless added.empty?
-      end
+      REGISTERING.synchronize { cfg["values"] = register(cfg["values"], cfg["min"], value) }
+      nil
+    end
+
+    # For a value that is a secret of this call alone, which ends with it: a
+    # client that kept each would hold and search more with every download.
+    # @param ctx [ProjectNameContext, #cleancfg]
+    # @param value [Object]
+    # @return [void]
+    def self.add_call(ctx, value)
+      return add(ctx, value) unless ctx.respond_to?(:out)
+      ctx.out["clean"] = register(ctx.out["clean"] || [], config(ctx)["min"], value)
       nil
     end
 
@@ -146,17 +311,236 @@ module ProjectNameUtilities
       cfg["mask"]
     end
 
+    # As mask_value, for bytes out of a text.
+    # @param cfg [Hash]
+    # @param bytes [String]
+    # @return [String]
+    def self.mask_bytes(cfg, bytes)
+      mask_value(cfg, characters(bytes)).b
+    end
+
+    # Read as bytes, so that a place in the text is found without counting its
+    # characters, and no text is refused for how it is encoded.
     # @param cfg [Hash]
     # @param text [String]
     # @return [String]
     def self.clean_string(cfg, text)
-      out = text
+      bytes = text.b
+      links = cfg["links"]
+      return mask_bytes(cfg, bytes).force_encoding(text.encoding) if links && links["alone"].key?(bytes)
+      spans = bytes.include?('"') ? field_spans(cfg, bytes) : []
+      spans.concat(link_spans(cfg, links, bytes)) if links
+      out = mask_spans(cfg, bytes, spans)
       cfg["values"].each do |value|
         next unless out.include?(value)
-        masked = mask_value(cfg, value)
+        masked = mask_bytes(cfg, value)
         out = out.gsub(value) { masked }
       end
+      out.equal?(bytes) ? text : out.force_encoding(text.encoding)
+    end
+
+    # The secrets of a text are masked at once: a mask could hide a name or a
+    # link from the next search. A registered value that holds a field, as a key
+    # file does, is masked whole. A span is where it stands, from one place to
+    # another, and what to write there.
+    # @param cfg [Hash]
+    # @param text [String]
+    # @param spans [Array<Array>]
+    # @return [String]
+    def self.mask_spans(cfg, text, spans)
+      return text if spans.empty?
+
+      cfg["values"].each do |value|
+        at = text.index(value)
+        until at.nil?
+          spans << [at, at + value.bytesize, mask_bytes(cfg, value)]
+          at = text.index(value, at + value.bytesize)
+        end
+      end
+
+      out = "".b
+      last = [0, 0, ""]
+      # Of two that stand in one place, the first found is written.
+      spans.sort_by.with_index { |(from, to, _), i| [from, -to, i] }.each do |span|
+        if last[1] <= span[0]
+          out << last[2] << text.byteslice(last[1], span[0] - last[1])
+          last = span
+        elsif last[1] < span[1]
+          last = [last[0], span[1], cfg["mask"].b]
+        end
+      end
+      out << last[2] << text.byteslice(last[1], text.bytesize)
+    end
+
+    # @param cfg [Hash]
+    # @param links [Hash]
+    # @param text [String]
+    # @return [Array<Array>]
+    def self.link_spans(cfg, links, text)
+      spans = []
+      text.scan(URL_START) do
+        at = $~.begin(0)
+        link = link_at(links, text, at)
+        spans << [at, at + link.bytesize, mask_bytes(cfg, link)] unless link.nil?
+      end
+      spans
+    end
+
+    # JSON inside a text: what stands under a sensitive name, and each string
+    # that holds JSON or a link in turn. A text need not begin where a string
+    # does, so each quote may open one: every second quote belongs to the same
+    # reading, which masks a value within another once.
+    # @param cfg [Hash]
+    # @param text [String]
+    # @return [Array<Array>]
+    def self.field_spans(cfg, text)
+      spans = []
+      named = Hash.new do |names, token|
+        name = unquote(token)
+        names[token] = !name.nil? && sensitive_key?(cfg, characters(name))
+      end
+      alone = cfg["links"] ? cfg["links"]["alone"] : {}
+      masked = [0, 0]
+      reading = 0
+      at = text.index('"')
+      until at.nil?
+        ends = string_end(text, at)
+        token = text.byteslice(at, ends - at)
+        start = field_value(text, ends)
+        if masked[reading] <= start && named[token]
+          to = masked[reading] = value_end(text, start)
+          value = text.byteslice(start, to - start)
+          unless value.empty? || "null" == value
+            held = unquote(value)
+            spans << [start, to, quote(held.nil? ? cfg["mask"].b : mask_bytes(cfg, held))]
+          end
+        end
+        held = token.match?(ESCAPED) ? unquote_cut(token) : nil
+        clear = held.nil? ? nil : clean_string(cfg, held)
+        spans << [at, ends, quote(clear)] unless held == clear
+        link = alone.empty? ? "" : between(token)
+        spans << [at + 1, at + 1 + link.bytesize, mask_bytes(cfg, link)] if alone.key?(link)
+        reading = 1 - reading
+        at = text.index('"', [at + 1, ends - 1].max)
+      end
+      spans
+    end
+
+    # Where the value of a JSON field begins, for a name that ends at a place;
+    # -1 where no value follows it.
+    # @param text [String]
+    # @param at [Integer]
+    # @return [Integer]
+    def self.field_value(text, at)
+      colon = past_space(text, at)
+      COLON == text.getbyte(colon) ? past_space(text, colon + 1) : -1
+    end
+
+    # @param text [String]
+    # @param at [Integer]
+    # @return [Integer]
+    def self.past_space(text, at)
+      return at if (text.getbyte(at) || SPACE) > SPACE
+      text.index(/[^\x00-\x20]/, at) || text.bytesize
+    end
+
+    # What a text states, as JSON does, for each field of a name.
+    # @param text [String]
+    # @param name [String]
+    # @return [Array<String, nil>]
+    def self.field_texts(text, name)
+      token = quote(name.b)
+      out = []
+      at = text.index(token)
+      until at.nil?
+        start = field_value(text, at + token.bytesize)
+        if -1 < start && QUOTE == text.getbyte(start)
+          out << unquote_cut(text.byteslice(start, string_end(text, start) - start))
+        end
+        at = text.index(token, at + 1)
+      end
       out
+    end
+
+    # Past the JSON string that begins at a place: a quote ends it unless an odd
+    # run of backslashes stands before that quote.
+    # @param text [String]
+    # @param at [Integer]
+    # @return [Integer]
+    def self.string_end(text, at)
+      while (at = text.index('"', at + 1))
+        return at + 1 if BACKSLASH != text.getbyte(at - 1) || (at - text.rindex(/[^\\]/, at - 1)).odd?
+      end
+      text.bytesize
+    end
+
+    # Past the JSON value that begins at a place, a list or a map whole.
+    # @param text [String]
+    # @param at [Integer]
+    # @return [Integer]
+    def self.value_end(text, at)
+      depth = 0
+      while (at = text.index(depth.zero? ? VALUE : NESTED, at))
+        run = $~[0]
+        if '"' == run
+          at = string_end(text, at)
+          return at if depth.zero?
+        elsif run.start_with?("[", "{")
+          depth += run.bytesize
+          at += run.bytesize
+        elsif depth <= run.bytesize
+          return at + depth
+        else
+          depth -= run.bytesize
+          at += run.bytesize
+        end
+      end
+      text.bytesize
+    end
+
+    # What a JSON string says; nil where the text is no whole one. By hand, as
+    # JSON.parse takes escapes that JSON has not, and refuses half of a
+    # surrogate pair.
+    # @param token [String]
+    # @return [String, nil]
+    def self.unquote(token)
+      return nil unless 1 < token.bytesize && token.start_with?('"') && token.end_with?('"')
+      inside = token.byteslice(1, token.bytesize - 2)
+      return inside unless inside.include?("\\")
+      inside.gsub(ESCAPE) do |found|
+        next SAID[found] if SAID.key?(found)
+        return nil unless found.start_with?('\u')
+        high, low = found.delete_prefix('\u').split('\u').map(&:hex)
+        [low.nil? ? high : 0x10000 + ((high - 0xD800) << 10) + low - 0xDC00].pack("U").b
+      end
+    end
+
+    # A JSON string as JSON.stringify writes it.
+    # @param text [String]
+    # @return [String]
+    def self.quote(text)
+      '"' + text.gsub(UNSAFE) { |found| ESCAPES[found] || format('\u%04x', found.unpack1("U")) } + '"'
+    end
+
+    # What stands between a string's quotes, the last of which a cut text lacks.
+    # @param token [String]
+    # @return [String]
+    def self.between(token)
+      token.byteslice(1...(1 < token.bytesize && token.end_with?('"') ? -1 : nil))
+    end
+
+    # As unquote, for a string that may run past the end of its text.
+    # @param token [String]
+    # @return [String, nil]
+    def self.unquote_cut(token)
+      unquote(token) || unquote(token + '"') || unquote(token.sub(CUT, "") + '"')
+    end
+
+    # Bytes out of a text, as the characters they stand for.
+    # @param bytes [String]
+    # @return [String]
+    def self.characters(bytes)
+      bytes.dup.force_encoding(Encoding::UTF_8).scrub
     end
 
     # @param cfg [Hash]
@@ -407,9 +791,9 @@ module ProjectNameUtilities
     # @param val [Object]
     # @return [Object]
     def self.clean(ctx, val)
-      cfg = config(ctx)
+      return val if config(ctx)["active"] == false
 
-      return val if cfg["active"] == false
+      cfg = call_config(ctx)
 
       return clean_string(cfg, val) if val.is_a?(String)
 
@@ -528,16 +912,15 @@ module ProjectNameUtilities
       sensitive_key?(config(ctx), key)
     end
 
-    # Whether a named value is a secret: by its name, or by a registered value
-    # it holds. Answered with clean off too: a redirect asks, not a diagnostic.
+    # Whether a named value is a secret: by its name, or by what in it a clean
+    # would mask. Answered with clean off too: a redirect asks, not a diagnostic.
     # @param ctx [ProjectNameContext, #cleancfg]
     # @param key [Object]
     # @param value [Object]
     # @return [Boolean]
     def self.secret?(ctx, key, value)
-      cfg = config(ctx)
-      sensitive_key?(cfg, key) ||
-        (value.is_a?(String) && cfg["values"].any? { |v| value.include?(v) })
+      cfg = call_config(ctx)
+      sensitive_key?(cfg, key) || (value.is_a?(String) && clean_string(cfg, value) != value)
     end
   end
 
@@ -550,6 +933,11 @@ module ProjectNameUtilities
   # @param value [Object]
   # @return [void]
   CleanAdd = ->(ctx, value) { CleanSupport.add(ctx, value) }
+
+  # @param ctx [ProjectNameContext, #cleancfg]
+  # @param value [Object]
+  # @return [void]
+  CleanAddCall = ->(ctx, value) { CleanSupport.add_call(ctx, value) }
 
   # @param ctx [ProjectNameContext, #cleancfg]
   # @param key [Object]
