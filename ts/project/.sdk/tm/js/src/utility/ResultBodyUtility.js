@@ -166,7 +166,7 @@ function answerOver(platform, res, body) {
 // them go at once. A source that failed meanwhile says why the answer ended.
 /**
  * @param {any} res
- * @param {import('./BinaryUtility').BodyPlan} plan
+ * @param {InstanceType<typeof import('./BinaryUtility').BodyPlan>} plan
  * @returns {any}
  */
 function onceRead(res, plan) {
