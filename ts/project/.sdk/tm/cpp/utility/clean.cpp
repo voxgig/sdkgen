@@ -348,11 +348,11 @@ bool startsUrl(std::string_view text) {
   };
   const auto begins = [text](std::size_t at, std::string_view start) {
     return at + start.size() <= text.size() && std::equal(start.begin(), start.end(), text.begin() + at,
-      [](char want, char c) { return want == ascii::lower(c); });
+      [](char want, char c) { return ascii::lower(want) == ascii::lower(c); });
   };
   if (begins(0, "http")) {
     const std::size_t rest = among(4, "s") ? 5 : 4;
-    return begins(rest, "://") || begins(rest, "%3a%2f%2f");
+    return begins(rest, "://") || begins(rest, "%3A%2F%2F");
   }
   return among(0, "as") && among(1, "hf") && among(2, "r") && among(3, "0u") && among(4, "cu") &&
     (begins(5, "dovl") || (among(5, "hf") && begins(6, "m6ly")));

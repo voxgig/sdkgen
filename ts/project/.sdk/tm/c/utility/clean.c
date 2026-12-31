@@ -568,7 +568,7 @@ static bool starts_url(const char* text, size_t n) {
   if (0 == ascii_ncasecmp(text, "http", 4)) {
     size_t rest = 4 + ('s' == ascii_lower((unsigned char)text[4]));
     return (rest + 3 <= n && 0 == memcmp(text + rest, "://", 3)) ||
-      (rest + 9 <= n && 0 == ascii_ncasecmp(text + rest, "%3a%2f%2f", 9));
+      (rest + 9 <= n && 0 == ascii_ncasecmp(text + rest, "%3A%2F%2F", 9));
   }
   static const char* const BASE64[] = { "as", "hf", "r", "0u", "cu" };
   for (size_t i = 0; i < 5; i++) {
