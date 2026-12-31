@@ -23,7 +23,8 @@ const { RAW_BODY, isStream } = require('../../utility/MediaUtility')
 //   outbound (PreSpec)  the payload the caller asked to send, against
 //                       `spec.op[<opname>]` — the operation's request shape,
 //                       which is the SAME partiality policy that decides what
-//                       the generated `<Name>CreateData` type requires.
+//                       the generated `<Name>CreateData` type requires — or
+//                       for a call of an action, that action's own.
 //   inbound  (PreDone)  each record the operation returned, against
 //                       `spec.data` — the entity's own field types.
 //
@@ -84,8 +85,7 @@ class ValidateFeature extends BaseFeature {
     }
 
     const opname = (ctx.op && ctx.op.name) || ''
-    const spec = this._entitySpec(ctx)
-    const opspec = spec && spec.op ? spec.op[opname] : null
+    const opspec = this._opSpec(ctx, opname)
 
     if (null == opspec) {
       return
@@ -222,6 +222,16 @@ class ValidateFeature extends BaseFeature {
       }
     }
     return sent
+  }
+
+
+  // An operation's spec, and for a call that selects an action what that
+  // action's own route takes laid over it.
+  _opSpec(ctx, opname) {
+    const spec = this._entitySpec(ctx)
+    const plain = spec?.op?.[opname]
+    const own = spec?.action?.[opname]?.[ctx.point?.select?.$action]
+    return null == plain || null == own ? plain : { ...plain, ...own }
   }
 
 

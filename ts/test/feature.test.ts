@@ -3106,6 +3106,35 @@ describe('feature:validate', () => {
     strictEqual(res.ok, true)
   })
 
+  test('an action is held to what its own route takes', async () => {
+    const own = {
+      size: [T('NOF'), { min: 1 }, T('INTEGER'), T('NIL')],
+      reason: T('ANY'),
+      id: [T('NOF'), { min: 1 }, T('STRING'), [T('EXACT'), ''], T('NIL')],
+      shelf: [T('NOF'), { min: 1 }, T('STRING'), [T('EXACT'), '']],
+    }
+    const spec = { widget: { ...WIDGET, action: { create: { publish: own } } } }
+    const h = withSpec(makeClient({
+      features: [{ name: 'validate', options: { strict: true } }],
+    }), spec)
+    const publish = async (data: any) => (await h.op({
+      op: 'create', reqdata: { $action: 'publish', ...data }, point: { select: { $action: 'publish' } },
+    }))
+
+    strictEqual((await publish({ shelf: 's1', reason: 'ready' })).ok, true, 'the plain id is not asked for')
+    const missing = await publish({ reason: 'ready' })
+    strictEqual(missing.error.code, 'validate_failed')
+    ok(/shelf/.test(missing.error.message), missing.error.message)
+    strictEqual((await publish({ shelf: 's1', size: 'two' })).ok, false, 'a field of the record keeps its type')
+    strictEqual((await publish({ shelf: 's1', other: 1 })).ok, false, 'strict still refuses an unknown key')
+
+    // The plain call, and an action that takes what the plain one does.
+    strictEqual((await h.op({ op: 'create', data: { size: 2 } })).ok, false)
+    strictEqual((await h.op({
+      op: 'create', data: { id: 'w1' }, reqdata: { $action: 'copy' }, point: { select: { $action: 'copy' } },
+    })).ok, true)
+  })
+
   test('an undeclared key passes, because the record spec is open', async () => {
     const h = withSpec(makeClient({ features: [{ name: 'validate', options: {} }] }))
     const res = await h.op({ op: 'create', data: { id: 'w1', notInTheSpec: true } })
