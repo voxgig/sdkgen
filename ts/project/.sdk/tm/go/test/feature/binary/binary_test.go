@@ -2167,9 +2167,16 @@ func TestBinaryStore(t *testing.T) {
 			}
 			for _, f := range client.Features {
 				if store, ok := f.(interface{ Slots() map[string]any }); ok {
-					id := at(made.(sdk.ProjectNameEntityBase).Data(), "id")
-					kept := at(at(at(store.Slots(), s.entity), id), binaryField(s))
-					if "10" != fmt.Sprint(at(kept, "size")) {
+					kept, _ := at(store.Slots(), s.entity).(map[string]any)
+					id := fmt.Sprint(at(made.(sdk.ProjectNameEntityBase).Data(), "id"))
+					whole := false
+					for key, record := range kept {
+						// An answer that is text names no record: its file is found by its size.
+						if key == id || "raw" == vsGet(s.point, "response", "kind") {
+							whole = whole || "10" == fmt.Sprint(at(at(record, binaryField(s)), "size"))
+						}
+					}
+					if !whole {
 						t.Fatalf("stored %v, not the 10 bytes", kept)
 					}
 				}

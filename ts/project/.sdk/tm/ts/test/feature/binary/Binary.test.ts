@@ -1226,8 +1226,10 @@ describe('binary: store', { skip: SKIP || lacking('store', MADE ? false : READ) 
         await write((async function* () { yield Buffer.from('other') })())
         yield Buffer.from('part')
       })())
-      const store = sdk._features.find((f: any) => 'test' === f.name).slots()
-      strictEqual(store[slot.entity][ent.data().id][field.name].size, 10)
+      const kept = sdk._features.find((f: any) => 'test' === f.name).slots()[slot.entity]
+      // An answer that is text names no record: its file is found by its size.
+      const records: any[] = 'raw' === slot.point.response?.kind ? Object.values(kept) : [kept[ent.data().id]]
+      ok(records.some((record) => 10 === record[field.name]?.size), JSON.stringify(kept))
     })
   }
 

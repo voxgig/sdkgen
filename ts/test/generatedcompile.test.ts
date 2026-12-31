@@ -26583,6 +26583,20 @@ const SHAPE_DOC = shapeEntity('doc', shapeLoad('doc', 'd01', `
       } ]
     }`)
 
+// A record made from a form that holds a file. The answer is text, so it names none.
+const SHAPE_SLIP = shapeEntity('slip', `
+    create: {
+      name: "create"
+      points: [ {
+        g: {}, m: "POST", o: "/slip", s: [{ lit: "slip" }]
+        rb: { kind: "multipart", media: "multipart/form-data", fields: [
+          { name: "label" } { name: "scan", binary: true, media: "image/png" }
+        ] }
+        rs: { kind: "raw", media: "text/plain" }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }`)
+
 const shapeArg = (kind: string, name: string, required: boolean, type = 'STRING') =>
   `{ k: "${kind}", n: "${name}", or: "${name}", r: ${required}, t: "\`$${type}\`" }`
 
@@ -27010,7 +27024,7 @@ const shapePlugins = (names: string[]) =>
 
 // The other shapes at once, beside a lane's own model: for a target whose
 // suites take any shape, every run of its lanes then holds them.
-const MIXED = [CLEAN_BINARY, SHAPE_POSTER, SHAPE_COVER, SHAPE_MEMO, SHAPE_DROP, SHAPE_DOC,
+const MIXED = [CLEAN_BINARY, SHAPE_POSTER, SHAPE_COVER, SHAPE_MEMO, SHAPE_DROP, SHAPE_DOC, SHAPE_SLIP,
   madeFileEntities()].join('\n')
 
 const mixed = (target: string) => SHAPE_TARGETS.includes(target) ? '\n' + MIXED : ''

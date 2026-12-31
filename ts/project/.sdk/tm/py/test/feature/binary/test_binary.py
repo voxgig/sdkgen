@@ -1352,8 +1352,11 @@ def _store_cases():
                 write([b"other"])
                 yield b"part"
             got = _in_time(lambda: write(copied()))
-            store = next(f for f in sdk.features if "test" == f.name).slots()
-            assert 10 == store[slot["entity"]][got.data_get()["id"]][field]["size"]
+            kept = next(f for f in sdk.features if "test" == f.name).slots()[slot["entity"]]
+            # An answer that is text names no record: its file is found by its size.
+            named = "raw" != (slot["point"].get("response") or {}).get("kind")
+            records = [kept[got.data_get()["id"]]] if named else kept.values()
+            assert any(10 == (record.get(field) or {}).get("size") for record in records), kept
 
     return out
 
