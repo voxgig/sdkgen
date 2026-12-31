@@ -704,6 +704,11 @@ extension Utility {
 }
 
 private let cleanMaxDepth = 32
+
+// How deep JSON inside JSON strings is read: each level that is written back
+// doubles the backslashes inside it.
+private let cleanMaxNest = 8
+
 private let cleanCircular = "[circular]"
 
 // The key of what stands in for a body of bytes; its value is the kind.
@@ -1044,11 +1049,11 @@ private func cleanString(_ cfg: Utility.CleanConfig, _ text: String) -> String {
   return clear == bytes ? text : String(decoding: clear, as: UTF8.self)
 }
 
-private func cleanText(_ cfg: Utility.CleanConfig, _ text: [UInt8]) -> [UInt8] {
+private func cleanText(_ cfg: Utility.CleanConfig, _ text: [UInt8], _ nest: Int = 0) -> [UInt8] {
   if cfg.links.alone.contains(text[...]) {
     return cleanMaskText(cfg, text)
   }
-  var out = cleanMaskSpans(cfg, text, cleanFieldSpans(cfg, text) + cleanLinkSpans(cfg, text))
+  var out = cleanMaskSpans(cfg, text, cleanFieldSpans(cfg, text, nest) + cleanLinkSpans(cfg, text))
   for value in cfg.secrets {
     let spans = cleanValueSpans(cfg, out, value)
     out = cleanWithSpans(cfg, out, spans)
@@ -1143,7 +1148,9 @@ private func cleanSmall(_ byte: UInt8) -> UInt8 {
 // holds JSON or a link in turn. A text need not begin where a string does, so
 // each quote may open one: every second quote belongs to the same reading,
 // which masks a value within another once.
-private func cleanFieldSpans(_ cfg: Utility.CleanConfig, _ text: [UInt8]) -> [Utility.CleanSpan] {
+private func cleanFieldSpans(
+  _ cfg: Utility.CleanConfig, _ text: [UInt8], _ nest: Int
+) -> [Utility.CleanSpan] {
   var spans: [Utility.CleanSpan] = []
   var named: [ArraySlice<UInt8>: Bool] = [:]
   let alone = cfg.links.alone
@@ -1167,7 +1174,7 @@ private func cleanFieldSpans(_ cfg: Utility.CleanConfig, _ text: [UInt8]) -> [Ut
       }
     }
     if cleanEscaped(token), let held = cleanUnquoteCut(token) {
-      let clear = cleanText(cfg, held)
+      let clear = nest < cleanMaxNest ? cleanText(cfg, held, nest + 1) : Array(cfg.mask.utf8)
       if held != clear {
         spans.append(Utility.CleanSpan(from: at, to: next, clear: cleanQuote(clear)))
       }

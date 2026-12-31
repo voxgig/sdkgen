@@ -63,6 +63,11 @@ internal sealed class CleanLinks
 public static partial class SdkUtility
 {
     private const int CleanMaxDepth = 32;
+
+    // How deep JSON inside JSON strings is read: each level that is written back
+    // doubles the backslashes inside it.
+    private const int CleanMaxNest = 8;
+
     private const string CleanCircular = "[circular]";
 
     // The key of what stands in for a body of bytes; its value is the kind.
@@ -391,13 +396,13 @@ public static partial class SdkUtility
         return cfg.Mask;
     }
 
-    private static string CleanString(CleanConfig cfg, string text)
+    private static string CleanString(CleanConfig cfg, string text, int nest = 0)
     {
         if (cfg.Links.Alone.Contains(text))
         {
             return CleanMaskValue(cfg, text);
         }
-        var spans = CleanFieldSpans(cfg, text);
+        var spans = CleanFieldSpans(cfg, text, nest);
         if (0 < cfg.Links.Urls.Count)
         {
             spans.AddRange(CleanLinkSpans(cfg, text));
@@ -495,7 +500,7 @@ public static partial class SdkUtility
     // that holds JSON or a link in turn. A text need not begin where a string
     // does, so each quote may open one: every second quote belongs to the same
     // reading, which masks a value within another once.
-    private static List<CleanSpan> CleanFieldSpans(CleanConfig cfg, string text)
+    private static List<CleanSpan> CleanFieldSpans(CleanConfig cfg, string text, int nest)
     {
         var spans = new List<CleanSpan>();
         var named = new Dictionary<string, bool>();
@@ -527,7 +532,7 @@ public static partial class SdkUtility
             }
             if (CleanEscaped.IsMatch(token) && CleanUnquoteCut(token) is { } held)
             {
-                var clear = CleanString(cfg, held);
+                var clear = nest < CleanMaxNest ? CleanString(cfg, held, nest + 1) : cfg.Mask;
                 if (held != clear)
                 {
                     spans.Add(new CleanSpan(at, next, CleanQuote(clear)));

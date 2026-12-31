@@ -44,6 +44,11 @@ final class CleanConfig(
 // docs/explanation/secret-redaction.md.
 object Clean {
   private val MAXDEPTH = 32
+
+  // How deep JSON inside JSON strings is read: each level that is written back
+  // doubles the backslashes inside it.
+  private val MAXNEST = 8
+
   private val CIRCULAR = "[circular]"
   private val DROP = new Object()
 
@@ -326,9 +331,9 @@ object Clean {
     if (0 < cfg.hint && value.length > 2 * cfg.hint) cfg.mask + value.substring(value.length - cfg.hint)
     else cfg.mask
 
-  private def cleanString(cfg: CleanConfig, text: String): String = {
+  private def cleanString(cfg: CleanConfig, text: String, nest: Int = 0): String = {
     if (cfg.links.alone.contains(text)) return maskValue(cfg, text)
-    val spans = fieldSpans(cfg, text)
+    val spans = fieldSpans(cfg, text, nest)
     if (0 < cfg.links.urls.length) linkSpans(cfg, text, spans)
     var out = maskSpans(cfg, text, spans)
     for (value <- cfg.values) if (out.contains(value)) out = out.replace(value, maskValue(cfg, value))
@@ -399,7 +404,7 @@ object Clean {
   // that holds JSON or a link in turn. A text need not begin where a string
   // does, so each quote may open one: every second quote belongs to the same
   // reading, which masks a value within another once.
-  private def fieldSpans(cfg: CleanConfig, text: String): ArrayList[Span] = {
+  private def fieldSpans(cfg: CleanConfig, text: String, nest: Int): ArrayList[Span] = {
     val spans = new ArrayList[Span]()
     val named = new HashMap[String, java.lang.Boolean]()
     val alone = cfg.links.alone
@@ -421,7 +426,7 @@ object Clean {
       }
       val held = if (ESCAPED.matcher(token).find()) unquoteCut(token) else null
       if (held != null) {
-        val clear = cleanString(cfg, held)
+        val clear = if (nest < MAXNEST) cleanString(cfg, held, nest + 1) else cfg.mask
         if (held != clear) spans.add(new Span(at, next, quote(clear)))
       }
       if (!alone.isEmpty) {

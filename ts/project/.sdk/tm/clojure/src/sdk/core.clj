@@ -587,6 +587,11 @@
 ;; ---------------------------------------------------------------------------
 
 (def ^:private CLEAN-MAXDEPTH 32)
+
+;; How deep JSON inside JSON strings is read: each level that is written back
+;; doubles the backslashes inside it.
+(def ^:private CLEAN-MAXNEST 8)
+
 (def ^:private CLEAN-CIRCULAR "[circular]")
 (def ^:private DROP (Object.))
 
@@ -854,7 +859,7 @@
 ;; holds JSON or a link in turn. A text need not begin where a string does, so
 ;; each quote may open one: every second quote belongs to the same reading,
 ;; which masks a value within another once.
-(defn- field-spans [cfg ^java.util.Set alone ^String text]
+(defn- field-spans [cfg ^java.util.Set alone ^String text nest]
   (let [spans (java.util.ArrayList.)
         named (java.util.HashMap.)
         secret? (fn [token]
@@ -875,7 +880,9 @@
                 (let [held (unquoted value)]
                   (.add spans (Span. from to (quoted (if held (mask-value cfg held) (str (mget cfg "mask"))))))))))
           (when-let [held (when (re-find ESCAPED token) (unquoted-cut token))]
-            (let [clear (clean-string cfg held)]
+            (let [clear (if (< nest CLEAN-MAXNEST)
+                          (clean-string cfg held (inc nest))
+                          (str (mget cfg "mask")))]
               (when-not (= held clear) (.add spans (Span. at next (quoted clear))))))
           (when-not (.isEmpty alone)
             (let [link (between token)]
@@ -970,18 +977,20 @@
              (.length text))
       (.toString out))))
 
-(defn- clean-string [cfg ^String text]
-  (let [^Links links (or (mget cfg "links") NO-LINKS)
-        ^java.util.Set alone (.-alone links)]
-    (if (.contains alone text)
-      (mask-value cfg text)
-      (let [^java.util.List spans (field-spans cfg alone text)]
-        (when (pos? (alength ^objects (.-urls links)))
-          (.addAll spans (link-spans cfg links text)))
-        (reduce (fn [^String out ^String value]
-                  (if (.contains out value) (str/replace out value (mask-value cfg value)) out))
-                (mask-spans cfg text spans)
-                (registered cfg))))))
+(defn- clean-string
+  ([cfg text] (clean-string cfg text 0))
+  ([cfg ^String text nest]
+   (let [^Links links (or (mget cfg "links") NO-LINKS)
+         ^java.util.Set alone (.-alone links)]
+     (if (.contains alone text)
+       (mask-value cfg text)
+       (let [^java.util.List spans (field-spans cfg alone text nest)]
+         (when (pos? (alength ^objects (.-urls links)))
+           (.addAll spans (link-spans cfg links text)))
+         (reduce (fn [^String out ^String value]
+                   (if (.contains out value) (str/replace out value (mask-value cfg value)) out))
+                 (mask-spans cfg text spans)
+                 (registered cfg)))))))
 
 ;; Every scalar under a sensitive name, at any depth and of any shape: a
 ;; credential mistyped as a map or a number is still a credential, and the
