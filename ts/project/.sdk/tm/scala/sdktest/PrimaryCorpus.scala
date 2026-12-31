@@ -395,6 +395,45 @@ object PrimaryCorpus {
       }
       toValue(u.clean(c, target))
     }
+
+    for (kind <- Seq("text", "link")) {
+      runcodec("clean", kind, null, sdk) { (c, args) =>
+        val held = argAt(args, 0)
+        toValue(u.clean(holding(c, held), toJava(vget(held, "value"))))
+      }
+    }
+  }
+
+  // The clean settings a case is written for, whatever this project sets.
+  private val Cleaning = JMap.of[String, Object](
+    "active", java.lang.Boolean.TRUE,
+    "hint", Integer.valueOf(0),
+    "keys", JList.of("key", "secret", "token", "refresh", "password", "passwd", "authorization", "cookie",
+      "credential", "signature"),
+    "mask", "[redacted]",
+    "min", Integer.valueOf(4),
+  )
+
+  private final class HeldEntity(held: Object) extends Entity {
+    def getName(): String = "file"
+    def make(): Entity = new HeldEntity(held)
+    def data(args: Object*): Object = null
+    def matchArgs(args: Object*): Object = null
+    override def heldData(): Object = held
+  }
+
+  // A call that holds what a case says it does: its client's clean settings,
+  // the places of its entity's links, the entity's data, and the answer.
+  private def holding(ctx: Context, held: Value): Context = {
+    val clean = new LinkedHashMap[String, Object](Cleaning)
+    clean.putAll(jmap(vget(held, "clean")))
+    ctx.cleancfg = ProjectNameSDK.testSDK(null,
+      SdkTestSupport.translated(JMap.of("clean", clean))).getRootCtx().cleancfg
+    val file = new LinkedHashMap[String, Object]()
+    file.put("links", toJava(vget(held, "links")))
+    ctx.config = JMap.of("entity", JMap.of("file", file))
+    ctx.entity = new HeldEntity(toJava(vget(held, "data")))
+    ctx
   }
 
   // What a case that gives no option expects: this SDK's own defaults, which
