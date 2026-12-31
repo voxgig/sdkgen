@@ -8714,8 +8714,9 @@ const pdf = await client.Invoice({ id: 'i1', locale: 'en' }).binary('render').by
 ```
 
 The read runs the endpoint's own operation once, and sends the entity's match as its
-data. [Ask for a file with data](./move-files.md#ask-for-a-file-with-data) shows what a
-value of the match becomes, how to send a file with it, and what such a read refuses.
+data, with what the call's own `args` option adds.
+[Ask for a file with data](./move-files.md#ask-for-a-file-with-data) shows what a value
+of the match becomes, how to send a file with it, and what such a read refuses.
 
 Nothing that worked before changes. In a regenerated SDK of such an API you find:
 
@@ -8729,6 +8730,25 @@ Nothing that worked before changes. In a regenerated SDK of such an API you find
 The generated suites test the new read against a local server. If your API has no such
 endpoint, your entities, types, and documents stay as they are. Only the copied runtime
 files and the suites differ.
+
+### Give a file's handle every argument of its path
+
+This part is for a project whose entity has its record and its file in one operation,
+such as a `load` that has both `GET /poster/{id}` and `GET /poster/{id}/render/{format}`.
+
+A handle that lacked an argument of the file's path took the record's endpoint, in every
+bundled target. `client.Poster({ id: 'p1' }).binary().bytes()` asked for the record, and
+gave you an empty file and no error. A `put()` in that place was refused with
+`binary_source_refused`.
+
+A handle's call takes only the endpoints that move its file now. Without the argument it
+fails before any request with `point_no_match`, and the error names what is missing. If
+your program gets this error after the update, it read empty files before. Give the
+entity the argument:
+
+```ts
+const png = await client.Poster({ id: 'p1', format: 'png' }).binary().bytes()
+```
 
 ## The Python SDK sends with the standard library
 

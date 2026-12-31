@@ -176,6 +176,24 @@ function absent(ctx, reqselector, selector, points) {
 }
 
 
+// A handle's call chooses only among the points that hand out its link or move its file.
+/**
+ * @param {Context} ctx
+ * @returns {Point[]}
+ */
+function eligible(ctx) {
+  const { direction, linking, session } = ctx.transfer || {}
+  const points = ctx.op.points
+  if (null != linking) {
+    return points.filter(linking)
+  }
+  return null == direction || null != session ? points : points.filter((/** @type {any} */ point) => {
+    const moved = 'read' === direction ? point.response : point.body
+    return 'raw' === moved?.kind && true === moved.binary
+  })
+}
+
+
 // Once the point is known, a body of bytes it answers is refused and the
 // sources its binary fields carry are lifted out of the data.
 /**
@@ -218,9 +236,7 @@ function selectPoint(ctx) {
       'Operation "' + op.name + '" has no endpoint definitions.')
   }
 
-  const linking = ctx.transfer?.linking
-  /** @type {Point[]} */
-  const points = null == linking ? op.points : op.points.filter(linking)
+  const points = eligible(ctx)
 
   // Operation argument has priority, but also look in current data or match.
   const reqselector = getprop(ctx, 'req' + op.input)
@@ -228,9 +244,10 @@ function selectPoint(ctx) {
 
   // A lone point still needs the call's action to agree with its own; the
   // selection below refuses a mismatch either way.
-  if (1 === points.length &&
-    sameAction(getprop(reqselector, '$action'), getprop(points[0].select, '$action'))) {
-    ctx.point = points[0]
+  const lone = null == ctx.transfer?.linking ? op.points : points
+  if (1 === lone.length &&
+    sameAction(getprop(reqselector, '$action'), getprop(lone[0].select, '$action'))) {
+    ctx.point = lone[0]
   }
   else {
     // Of the points the call satisfies, the one whose path it names most

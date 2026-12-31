@@ -1119,7 +1119,7 @@ tm/js/src/utility/MakeContextUtility.js 85aaaf7549a1
 tm/js/src/utility/MakeErrorUtility.js 20fdebded025
 tm/js/src/utility/MakeFetchDefUtility.js 7ff131845d92
 tm/js/src/utility/MakeOptionsUtility.js e1c40dc4b447
-tm/js/src/utility/MakePointUtility.js 45e3c4128f21
+tm/js/src/utility/MakePointUtility.js a7cf157d627a
 tm/js/src/utility/MakeRequestUtility.js 10d4113e7027
 tm/js/src/utility/MakeResponseUtility.js 514aa14fba12
 tm/js/src/utility/MakeResultUtility.js b0df1fbc1b9e
@@ -1152,7 +1152,7 @@ tm/js/src/utility/codec/HandleCodec.js ce4af7c029d5
 tm/js/src/utility/codec/MultipartCodec.js e6b1a42e2261
 tm/js/src/utility/codec/RawCodec.js d7402aa5a2be
 tm/js/test/README.md e621bcce9282
-tm/js/test/codec.test.js 0da624ce3503
+tm/js/test/codec.test.js 157b09567392
 tm/js/test/construction.test.js ab7df06c6e35
 tm/js/test/definition-runner.js 2172939ccbc1
 tm/js/test/exists.test.js ba7655664d5c
@@ -2639,7 +2639,7 @@ tm/ts/src/utility/MakeContextUtility.ts 67ca07cfaa14
 tm/ts/src/utility/MakeErrorUtility.ts d97cd55e7381
 tm/ts/src/utility/MakeFetchDefUtility.ts c30c865ebea1
 tm/ts/src/utility/MakeOptionsUtility.ts 5ad6461b9167
-tm/ts/src/utility/MakePointUtility.ts 015be3e05aa2
+tm/ts/src/utility/MakePointUtility.ts ed060f8e8f37
 tm/ts/src/utility/MakeRequestUtility.ts f0ad5c6afe27
 tm/ts/src/utility/MakeResponseUtility.ts 68a704b5e8d4
 tm/ts/src/utility/MakeResultUtility.ts 12ba4647d7b9
@@ -2672,7 +2672,7 @@ tm/ts/src/utility/codec/HandleCodec.ts 8b07800cfd05
 tm/ts/src/utility/codec/MultipartCodec.ts 5f11a2c0b162
 tm/ts/src/utility/codec/RawCodec.ts 97fb7017286c
 tm/ts/test/README.md 087d364e7b4f
-tm/ts/test/codec.test.ts a2ae0468901c
+tm/ts/test/codec.test.ts 402168d99392
 tm/ts/test/construction.test.ts d9a40fdd8cf6
 tm/ts/test/definition-runner.ts 938e8dcd7ac3
 tm/ts/test/exists.test.ts 0b0e94cf2d76

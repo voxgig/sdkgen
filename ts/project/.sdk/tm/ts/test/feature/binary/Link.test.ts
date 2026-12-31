@@ -102,7 +102,8 @@ function linkSlots(): LinkSlot[] {
 
 // The operations that move the slot's bytes themselves.
 function directOps(entity: string, slot: string, way: string): string[] {
-  return ('read' === way ? ['load'] : ['create', 'update', 'patch']).filter((op) =>
+  const ops = 'read' === way ? ['load', 'create', 'update', 'patch', 'remove'] : ['create', 'update', 'patch']
+  return ops.filter((op) =>
     (CONFIG.entity[entity].op?.[op]?.points || []).some((point: any) => {
       const moved = 'read' === way ? point.response : point.body
       return 'raw' === moved?.kind && true === moved.binary && slot === (point.select?.$action ?? '')

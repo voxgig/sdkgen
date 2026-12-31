@@ -26666,6 +26666,23 @@ const SHAPE_BADGE = shapeEntity('badge', `
     }`)
 
 
+// A file at a route that asks for one argument more than that of its record, in the same
+// operation: a call for the file that lacks it would reach the record.
+const shapeCover = (method: string, bytes = '') => `
+        {
+          g: { params: [ ${shapeId('v01')}${bytes && ' ' + shapeArg('param', 'format', true)} ]
+            query: [ ${bytes && shapeArg('query', 'scale', false, 'INTEGER')} ] }
+          m: "${method}", o: "/cover/{id}${bytes && '/image/{format}'}"
+          s: [{ lit: "cover" }, { var: "id" }${bytes && ', { lit: "image" }, { var: "format" }'}]
+          q: { exist: [${bytes && '"format", '}"id"] }
+          ${bytes && `${bytes}: { kind: "raw", media: "image/png", binary: true }`}
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }`
+
+const SHAPE_COVER = shapeEntity('cover', shapePoints('load', shapeCover('GET', 'rs'), shapeCover('GET')) +
+  shapePoints('update', shapeCover('PUT', 'rb'), shapeCover('PUT')))
+
+
 // Coded points of which a codec suite drives none: it sends the body of a write, and reads
 // the answer of a load or of a slot.
 const SHAPE_QUOTE = shapeEntity('quote', `
@@ -26899,7 +26916,8 @@ const shapePlugins = (names: string[]) =>
 
 // The other shapes at once, beside a lane's own model: for a target whose
 // suites take any shape, every run of its lanes then holds them.
-const MIXED = [CLEAN_BINARY, SHAPE_POSTER, SHAPE_MEMO, SHAPE_DROP, SHAPE_DOC, madeFileEntities()].join('\n')
+const MIXED = [CLEAN_BINARY, SHAPE_POSTER, SHAPE_COVER, SHAPE_MEMO, SHAPE_DROP, SHAPE_DOC,
+  madeFileEntities()].join('\n')
 
 const mixed = (target: string) => SHAPE_TARGETS.includes(target) ? '\n' + MIXED : ''
 

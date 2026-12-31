@@ -2683,11 +2683,16 @@ first of these that has a value gives it:
 | query | the entity's match, the client's `params` option |
 | header, cookie | the headers in the call's control, the entity's match, the client's `headers` option |
 
-An argument no source gives is left out. Where a named slot shares its
-operation with other endpoints, a call that lacks a required argument fails
-with `point_no_match` before any request. A header or cookie argument stands in
+An argument no source gives is left out. A header or cookie argument stands in
 for a credential the client sends under the same name, and a query argument
 gives way to it, as an argument that a `load` passes does.
+
+A handle's call picks among the endpoints of its operation that move the slot's
+file, never one that answers the entity's record. A call that lacks an argument
+of the file's path fails before any request with `point_no_match` or
+`url_param_missing`, and the error names the argument. So does the call of a
+named slot that lacks another required argument, where its operation has several
+endpoints.
 
 A call leaves the match as it was, so the next one sends the same arguments
 until `match()` replaces them. A `save()` that asks again for the rest of a

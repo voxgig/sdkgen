@@ -67,6 +67,10 @@ function answersBytes(point) {
   return 'raw' === point.response?.kind && true === point.response.binary
 }
 
+function sendsBytes(point) {
+  return 'raw' === point.body?.kind && true === point.body.binary
+}
+
 function readsSlot(ename, opname, point) {
   return answersBytes(point) && opname === slotsOf(ename)[point.select?.$action ?? '']?.op
 }
@@ -148,6 +152,17 @@ function slotsOf(ename) {
 
 function isSlotWrite(ename, point) {
   return (slotsOf(ename)[point.select?.$action ?? '']?.write || []).some((w) => w.point === point)
+}
+
+
+// The last path argument that every endpoint of a slot asks for, where its operation has
+// others: a call without it reaches none of them.
+function lackedArg(points, point, moves) {
+  const names = (one) => (one.parts || [])
+    .flatMap((part) => /^\{(.+)\}$/.exec(String(part))?.[1] ?? [])
+  const own = points.filter((one) => moves(one) && point.select?.$action === one.select?.$action)
+  return 1 === points.length ? undefined :
+    names(point).filter((name) => own.every((one) => names(one).includes(name))).pop()
 }
 
 
@@ -330,7 +345,7 @@ function cases() {
 
         // An upload session's append is its driver's, not a slot. A raw binary
         // body that is no slot is the operation's own, sent as `$body`.
-        const slot = 'raw' === rb?.kind && true === rb.binary && isSlotWrite(ename, point)
+        const slot = sendsBytes(point) && isSlotWrite(ename, point)
         if ('raw' === rb?.kind && WRITES.includes(opname) && (!made || slot) &&
           'function' !== typeof PROBE[accessor]().send) {
           out.push({
@@ -394,6 +409,32 @@ function cases() {
                 { type: 'application/json', body: JSON.stringify({ id: 'p1' }) })
               await send((async function* () { yield new Uint8Array(1024) })())
               strictEqual(net.arrived().body.length, 1024)
+            },
+          })
+        }
+
+        const lacked = {
+          read: answersBytes(point) ? lackedArg(ops[opname].points, point, answersBytes) : undefined,
+          write: slot && 'function' !== typeof PROBE[accessor]().send ?
+            lackedArg(ops[opname].points, point, sendsBytes) : undefined,
+        }
+        for (const [way, name] of Object.entries(lacked).filter(([, name]) => null != name)) {
+          out.push({
+            name: label + ' names the path argument that a ' + way + ' of its slot lacks, and asks for nothing',
+            run: async (client, net) => {
+              const { [name]: _left, ...match } = needs(point).match
+              const ent = client[accessor]()
+              ent.match(match)
+              const handle = ent.binary(action)
+              let refused
+              try {
+                await ('read' === way ? handle.bytes() : handle.put(client.binary.bytes(
+                  new Uint8Array(content(label)), { type: rb.media })))
+              }
+              catch (err) { refused = err }
+              strictEqual(refused?.code, 'point_no_match')
+              ok(refused.message.includes(name), refused.message)
+              strictEqual(net.count(), 0)
             },
           })
         }

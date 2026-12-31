@@ -134,6 +134,11 @@ function argNames(point) {
 }
 
 
+function pathNames(point) {
+  return (point.parts || []).flatMap((part) => /^\{(.+)\}$/.exec(String(part))?.[1] ?? [])
+}
+
+
 // What a request carries under any name of these arguments, and what it is to.
 function carried(url, headers, args) {
   const out = []
@@ -849,7 +854,8 @@ const ANY = 0 < SLOTS.read.length + SLOTS.write.length + SLOTS.multipart.length 
 const ARGUED = [...SLOTS.read, ...SLOTS.write]
   .map((slot) => ({ slot, args: slotArgs(slot.point) }))
   .filter(({ slot, args }) => 0 < args.length && 1 === CONFIG.entity[slot.entity].op[slot.op].points
-    .filter((point) => slot.slot === (point.select?.$action ?? '')).length)
+    .filter((point) => slot.slot === (point.select?.$action ?? '') &&
+      ('load' === slot.op ? answersBytes(point) : 'raw' === point.body?.kind && true === point.body.binary)).length)
 
 
 describe('binary', { skip: SKIP || lacking('', MADE ? false : ANY) }, () => {
@@ -1321,6 +1327,16 @@ describe('binary: arguments', { skip: SKIP || lacking('arguments', 0 < ARGUED.le
         const { sent, send } = opened(argued, match)
         strictEqual((await refused(send())).code, 'point_no_match')
         deepStrictEqual(sent, [])
+      })
+    }
+
+    const route = 1 === points.length ? undefined : pathNames(slot.point).pop()
+    if (null != route) {
+      add('a path argument the match lacks is named before a request', async () => {
+        const { [route]: _left, ...match } = matching(args)
+        const { sent, send } = opened(argued, match)
+        const err = await refused(send())
+        deepStrictEqual([err.code, err.message.includes(route), sent], ['point_no_match', true, []])
       })
     }
 
