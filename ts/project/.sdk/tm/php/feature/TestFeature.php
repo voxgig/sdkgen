@@ -756,7 +756,8 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
             }
             return true;
         };
-        return array_values(array_filter($entmap, fn($ent) => is_array($ent) && $means($ent)));
+        // An item that is no record holds none of the names a call asks by.
+        return array_values(array_filter($entmap, fn($ent) => $means(is_array($ent) ? $ent : [])));
     }
 
     // What the route a call took requires, as text, by name.
