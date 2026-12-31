@@ -457,8 +457,18 @@ describe('binary: linked sessions', { skip: lacking('linked sessions', OFF) }, (
     deepStrictEqual([gets.map(said), asked.length, h.token()], [[reading(), ...appends(step())], 0, undefined])
   })
 
-  add('a token that is not this upload\'s is refused before a request', async () => {
+  add('a stream that does not know its size goes on by the one in its token', async () => {
+    if (!has('stream')) return
     const { token } = await stopped()
+    cleared()
+    const sdk = client(base, chunked())
+    await again(sdk, token).put(sdk.binary.stream(new Blob([new Uint8Array(FILE)]).stream()), { resume: token })
+    deepStrictEqual([gets.map(said), asked.length], [[reading(), ...appends(step())], 0])
+    ok(FILE.equals(holds().bytes))
+  })
+
+  add('a token that is not this upload\'s is refused before a request', async () => {
+    const { h, token } = await stopped()
     cleared()
     const sdk = client(base)
     const { url, ...unplaced } = token
@@ -480,9 +490,10 @@ describe('binary: linked sessions', { skip: lacking('linked sessions', OFF) }, (
     }
     const entity = await refused(again(sdk, token).put(FILE, { resume: with_({ slot: undefined }) }))
     ok(entity.message.includes('resume()'), entity.message)
-    const err = await refused(again(sdk, token).put(FILE, { resume: with_({ expires: inFuture(-1000) }) }))
-    strictEqual(err.code, 'binary_session_expired')
-    deepStrictEqual([asked.length, gets.length], [0, 0])
+    // One past its end leaves the slot that kept it as well.
+    strictEqual(h.token().url, url)
+    const err = await refused(h.put(FILE, { resume: with_({ expires: inFuture(-1000) }) }))
+    deepStrictEqual([err.code, h.token(), asked.length, gets.length], ['binary_session_expired', undefined, 0, 0])
   })
 
   add('a source that is not the file a session holds is refused before an append', async () => {
@@ -741,6 +752,18 @@ describe('binary: linked sessions', { skip: lacking('linked sessions', OFF) }, (
     deepStrictEqual([h.token(), next.h.token()], [undefined, undefined])
   })
 
+  add('the offset is the lowest start of the ranges that a session names, in whatever order', async () => {
+    plan = { far: (req, _n, held) => {
+      const { status = 200 } = speak(held, req)
+      return held.done ? json(status, ITEM) :
+        json(status, { nextExpectedRanges: [(SIZE - 1) + '-', held.bytes.byteLength + '-' + (SIZE - 2)] })
+    } }
+    const { h } = await opened(client(base, chunked()))
+    await h.put(FILE)
+    deepStrictEqual([gets.map(said), h.info()], [[reading(), ...appends()], stored()])
+    ok(FILE.equals(holds().bytes))
+  }, { of: ['graph'] })
+
   add('an offset that cannot be read, or that no upload of this size has, is refused', async () => {
     const odd = {
       graph: [json(200, {}), json(200, { nextExpectedRanges: ['x'] }), { status: 200, body: 'fine' },
@@ -780,6 +803,56 @@ describe('binary: linked sessions', { skip: lacking('linked sessions', OFF) }, (
       deepStrictEqual([h.info(), answer], [rest, ITEM])
     }
   }, { of: ['graph', 'google', 'ietf'] })
+
+  add('what the last answer holds is data where it is JSON, by its type and by itself', async () => {
+    const json_ = JSON.stringify(ITEM)
+    for (const [type, body, answer] of [['text/plain', json_], ['application/json', 'fine'], [undefined, json_, ITEM]]) {
+      cleared()
+      plan = { far: (req, n, held) => {
+        if (4 !== n) return undefined
+        const { status, headers } = speak(held, req)
+        const { 'content-type': _type, ...rest } = headers
+        return { status, headers: { ...rest, ...(null == type ? {} : { 'content-type': type }) }, body }
+      } }
+      const { h } = await opened(client(base, chunked()))
+      await h.put(FILE)
+      const { answer: _answer, ...rest } = stored()
+      deepStrictEqual(h.info(), { ...rest, ...(null == answer ? {} : { answer }) }, String(type))
+    }
+  }, { of: ['graph', 'google', 'ietf'] })
+
+  add('the body of an answer that says all in its headers is let go', async () => {
+    let given = 0
+    const left = new Set()
+    const talks = async (url, def) => {
+      const res = await fetch(url, def)
+      if (!url.startsWith(far) || null != res.headers.get('content-type')) return res
+      const one = ++given
+      left.add(one)
+      const body = new ReadableStream({ pull: (c) => c.enqueue(new Uint8Array(9000)), cancel: () => { left.delete(one) } })
+      return { status: res.status, ok: res.ok, headers: res.headers, body }
+    }
+    const sdk = client(base, chunked(), { system: { fetch: talks } })
+    const { h } = await opened(sdk)
+    let token
+    await h.put(FILE, undefined, { progress: () => { token = token ?? h.token() } })
+    // The platform's fetch leaves out the length that google asks of a request to end it.
+    if ('google' !== dialect) await sdk.binary.abort(token)
+    for (let i = 0; i < 100 && 0 < left.size; i++) await new Promise((resolve) => setImmediate(resolve))
+    // Not the last append where its answer holds a record, as it does but in tus.
+    deepStrictEqual([gets.length, given, [...left]],
+      'google' === dialect ? [4, 3, []] : [5, 'tus' === dialect ? 5 : 4, []])
+  }, { of: ['google', 'ietf', 'tus'] })
+
+  add('an upload that its target refused, whole as it is, is not sent again and leaves no token', async () => {
+    plan = { far: (req, n, held) => 4 === n ? { ...speak(held, req), status: 422 } : undefined }
+    const { h } = await opened(client(base, chunked()))
+    const tokens = []
+    const err = await refused(h.put(FILE, undefined, { progress: () => tokens.push(h.token()) }))
+    deepStrictEqual([err.code, err.status, gets.map(said), h.token()],
+      ['binary_link_failed', 422, [reading(), ...appends()], undefined])
+    ok(tokens.some((token) => null != token) && holds().done)
+  }, { of: ['ietf'] })
 
 
   add('an answer to a refusal asks for a time to pass, which does, but for no longer than a stall may', async () => {
@@ -1802,6 +1875,23 @@ describe('binary: linked sessions', { skip: lacking('linked sessions', OFF) }, (
       cleared()
       strictEqual((await refused(h.put(FILE, { resume: { binary$: 'session' } }))).code, 'binary_resume_invalid')
       deepStrictEqual([asked.length, gets.length], [0, 0])
+    }))
+  }
+
+  for (const slot of linkSlots().filter((one) => 'read' === one.way).slice(0, 1)) {
+    test(label(slot) + ': a link that opens a session is none to a file that is read', () => counted(async () => {
+      const facts = CONFIG.entity[slot.entity].op[slot.op].points.flatMap((point) => point.links ?? [])
+        .filter((one) => slot.slot === one.slot && 'read' === one.dir)
+      facts.forEach((one) => { one.session = 'graph' })
+      try {
+        const { h } = await holding(client(base), slot)
+        // Without a link to it no endpoint of the operation is one for this slot.
+        const none = null == slot.point.select?.$action ? 'point_action_required' : 'point_action_invalid'
+        deepStrictEqual([(await refused(h.bytes())).code, gets.length], [none, 0])
+      }
+      finally {
+        facts.forEach((one) => { delete one.session })
+      }
     }))
   }
 })

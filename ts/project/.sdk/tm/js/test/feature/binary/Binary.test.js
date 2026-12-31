@@ -2401,6 +2401,14 @@ describe('binary: session', {
     deepStrictEqual(s.bytes, sessionContent(25))
   })
 
+  add('resume() takes no token of a slot, whose file goes to another session', async (ref) => {
+    const ent = client('http://api.test')[ref.accessor]()
+    for (const slot of ['', 'content']) {
+      throws(() => ent.resume({ binary$: 'session', entity: ref.entity, dialect: ref.dialect, match: { id: 's1' },
+        offset: 0, size: 10, slot }), { code: 'binary_resume_invalid' }, slot)
+    }
+  })
+
   add('a size that neither the source nor the session says is asked for', async (ref) => {
     if (!has('stream')) return
     const s = scriptedSession(ref, {
