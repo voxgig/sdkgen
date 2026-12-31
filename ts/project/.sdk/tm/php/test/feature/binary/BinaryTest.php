@@ -3634,6 +3634,7 @@ class BinaryTest extends TestCase
     // when a case asks it to, and against a scripted system.fetch.
 
     private const SSIZE = 5000;
+    private const SESSION_SIGNED = 'q8Zt4LmW2xYb';
 
     private static int $sessionRan = 0;
     private static int $sessionFailed = 0;
@@ -3655,6 +3656,7 @@ class BinaryTest extends TestCase
             explode(':', stream_socket_get_name($far, false))[1] . "\n");
         fflush(STDOUT);
         $other = 'http://localhost:' . explode(':', stream_socket_get_name($far, false))[1];
+        $signed = $argv[2];
         $fault = null;
         $kept = [];
         $patches = [];
@@ -3753,7 +3755,8 @@ class BinaryTest extends TestCase
             if ('POST' === $method) {
                 $spec = json_decode('' === $body ? '{}' : $body, true);
                 $id = 's' . count($kept);
-                $location = ('elsewhere' === $planned ? $other : '') . $url . '/' . $id;
+                $location = 'elsewhere' === $planned ? $other . $url . '/' . $id . '?signature=' . $signed :
+                    $url . '/' . $id;
                 $kept[$id] = ['size' => (int)($spec['size'] ?? 0), 'bytes' => '', 'dialect' => (string)$dialect,
                     'location' => $location];
                 $reply($sock, 201, ['location' => $location] + $own, ['id' => $id, 'size' => $kept[$id]['size'],
@@ -3878,8 +3881,8 @@ class BinaryTest extends TestCase
             return;
         }
         $found = array_map(fn ($f) => ['path' => $f['path'], 'dialect' => $f['dialect']], self::sessions());
-        self::$sessionProc = proc_open([PHP_BINARY, '-r', self::SESSION_SERVER, '--', json_encode($found)],
-            [0 => ['pipe', 'r'], 1 => ['pipe', 'w']], self::$sessionPipes);
+        self::$sessionProc = proc_open([PHP_BINARY, '-r', self::SESSION_SERVER, '--', json_encode($found),
+            self::SESSION_SIGNED], [0 => ['pipe', 'r'], 1 => ['pipe', 'w']], self::$sessionPipes);
         [$port, $far] = explode(' ', trim((string)fgets(self::$sessionPipes[1])));
         self::$sessionBase = 'http://127.0.0.1:' . $port;
         self::$sessionOther = 'http://localhost:' . $far;
@@ -4279,11 +4282,19 @@ class BinaryTest extends TestCase
                 $told = self::held()['kept'][$ent->data_get()['id']]['location'];
                 $this->assertStringStartsWith(self::$sessionOther, $told);
                 $this->assertStringNotContainsString($told, self::cleaned($sdk, ['told' => $told]));
+                $masked = fn (ProjectNameSDK $own) => $this->assertSame(array_fill(0, 4, '[redacted]'),
+                    json_decode(self::cleaned($own, [$told, substr($told, strlen('http://')),
+                        'signature=' . self::SESSION_SIGNED, self::SESSION_SIGNED])));
+                $masked($sdk);
                 $this->assertSame('binary_redirect_refused',
                     self::refused(fn () => $ent->send(self::content(7)))->sdk_code);
                 $url = $ent->token()['url'];
                 $this->assertStringStartsWith(self::$sessionOther, $url);
                 $this->assertStringNotContainsString($url, self::cleaned($sdk, ['url' => $url]));
+                $this->assertSame($told, $url);
+                $later = self::sclient($base, ['hosts' => ['localhost']]);
+                $later->$accessor()->resume($ent->token());
+                $masked($later);
                 return;
 
             case 'write: false refuses before any request':

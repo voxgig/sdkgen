@@ -20,6 +20,16 @@ class ProjectNameOriginTest < Minitest::Test
   COOKIE = "COOKIE-canary-c2m8l6"
   HSECRET = "HMAC-secret-s6v4p9"
   STATED = "STATED-canary-l1k5m3"
+  CAPSIG = "CAPSIG-p9o8i7u6y5"
+  CAPKEY = "CAPKEY-q1w2e3/20261230/eu-west-1/s3/request"
+  CAPTOKEN = "captok-7"
+
+  # As a store signs a download, plain values beside the secret ones.
+  SIGNED_LINK = "/file?X-Amz-Algorithm=HMAC-SHA256" \
+    "&X-Amz-Credential=CAPKEY-q1w2e3%2F20261230%2Feu-west-1%2Fs3%2Frequest&X-Amz-Expires=3600" \
+    "&X-Amz-SignedHeaders=host&X-Amz-Security-Token=#{CAPTOKEN}&X-Amz-Signature=#{CAPSIG}" \
+    "&response-content-type=application%2Foctet-stream" \
+    "&response-content-disposition=attachment%3B%20filename%3Dtalk.wav"
 
   CREDENTIAL_NAMES = %w[authorization cookie x-api-key x-hmac].freeze
 
@@ -165,6 +175,9 @@ class ProjectNameOriginTest < Minitest::Test
       when "/up" then return [307, { "location" => "#{bases["declared"]}/landed" }, ""]
       when "/up-other" then return [307, { "location" => "#{bases["otherhost"]}/landed" }, ""]
       when "/away-back" then return [307, { "location" => "#{bases["otherhost"]}/back" }, ""]
+      when "/signed" then return [302, { "location" => bases["otherhost"] + SIGNED_LINK }, ""]
+      when "/created"
+        return [201, json.merge("location" => bases["otherhost"] + SIGNED_LINK), '{"id":"c1"}']
       when "/home", "/ok" then return [200, json, '{"ok":true}']
       end
       move = HELD.synchronize { STATE["move"] }
@@ -567,6 +580,39 @@ class ProjectNameOriginTest < Minitest::Test
     refute other[0]["headers"].key?("x-hmac")
     assert s.utility.clean_secret.call(c, "x-note", "Token #{STATED}"), "the stated credential is not masked"
     refute_includes JSON.generate(s.utility.clean.call(c, { "note" => "the token is #{STATED}" })), STATED
+    refute s.utility.clean_secret.call(s.ctx, "x-note", "Token #{STATED}"), "a later call masks what this one stated"
+    assert_empty s.rootctx.cleancfg["values"].select { |value| value.include?(STATED) },
+      "the client kept the stated credential"
+  end
+
+  def test_redirect_named
+    s = stack
+    kept = s.rootctx.cleancfg["values"].dup
+    seen = ["CAPSIG", CAPSIG, CAPKEY, CAPTOKEN, bases["otherhost"] + SIGNED_LINK].join(" ")
+    hidden = "CAPSIG" + " [redacted]" * 4
+    plain = "host 3600 application/octet-stream attachment; filename=talk.wav"
+
+    download = s.ctx
+    res, err = s.utility.fetcher.call(download, "#{bases["api"]}/signed", {
+      "method" => "GET", "headers" => self.class.api_headers,
+      "transfer" => { "slot" => "file", "direction" => "read" } })
+    ok("signed", res, err)
+    assert_equal 1, at("other").length
+    assert_equal hidden, s.utility.clean.call(download, seen)
+    assert_equal plain, s.utility.clean.call(download, plain)
+
+    # An answer that names a resource there, as the create of an upload session does.
+    create = s.ctx({})
+    create.spec = ProjectNameSpec.new({ "base" => bases["api"], "path" => "created", "method" => "POST" })
+    create.result = ProjectNameResult.new({})
+    response, err = s.utility.make_request.call(create)
+    assert_nil err
+    assert_equal 201, response.status
+    assert_equal hidden, s.utility.clean.call(create, seen)
+    assert_equal plain, s.utility.clean.call(create, plain)
+
+    assert_equal kept, s.rootctx.cleancfg["values"]
+    assert_equal seen, s.utility.clean.call(s.ctx, seen)
   end
 
   def test_bare_redirected

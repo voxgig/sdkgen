@@ -13,11 +13,14 @@ import threading
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import MappingProxyType
+from urllib.parse import quote
 
 import pytest
 
 from projectname_sdk import ProjectNameSDK
 from projectname_sdk.config import shared_config
+from projectname_sdk.core.result import ProjectNameResult
+from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.utility.fetcher import bare_request, fetcher_util
 from projectname_sdk.utility.option import DERIVED, OPTION
 from projectname_sdk.utility.origin import (
@@ -36,6 +39,15 @@ OPT = "OPTION-canary-o5h3j7"
 COOKIE = "COOKIE-canary-c2m8l6"
 HSECRET = "HMAC-secret-s6v4p9"
 STATED = "STATED-canary-l1k5m3"
+CAPSIG = "CAPSIG-p9o8i7u6y5"
+CAPKEY = "CAPKEY-q1w2e3/20261230/eu-west-1/s3/request"
+CAPTOKEN = "captok-7"
+
+# As a store signs a download, plain values beside the secret ones.
+SIGNED_LINK = "/file?X-Amz-Algorithm=HMAC-SHA256&X-Amz-Credential=" + quote(CAPKEY, safe="") + \
+    "&X-Amz-Expires=3600&X-Amz-SignedHeaders=host&X-Amz-Security-Token=" + CAPTOKEN + \
+    "&X-Amz-Signature=" + CAPSIG + "&response-content-type=application%2Foctet-stream" + \
+    "&response-content-disposition=attachment%3B%20filename%3Dtalk.wav"
 
 CREDENTIAL_NAMES = ["authorization", "cookie", "x-api-key", "x-hmac"]
 
@@ -153,6 +165,10 @@ class World:
                 return 307, {"location": self.otherhost + "/landed"}, ""
             if "/away-back" == url:
                 return 307, {"location": self.otherhost + "/back"}, ""
+            if "/signed" == url:
+                return 302, {"location": self.otherhost + SIGNED_LINK}, ""
+            if "/created" == url:
+                return 201, dict(json_type, location=self.otherhost + SIGNED_LINK), '{"id":"c1"}'
             if url in ("/home", "/ok"):
                 return 200, json_type, '{"ok":true}'
             if "" != self.move:
@@ -551,6 +567,36 @@ def test_bare_stated(world):
     assert "x-hmac" not in other[0]["headers"]
     assert s.utility.clean_secret(ctx, "x-note", "Token " + STATED) is True
     assert STATED not in repr(s.utility.clean(ctx, {"note": "the token is " + STATED}))
+    assert s.utility.clean_secret(s.ctx(), "x-note", "Token " + STATED) is False
+    assert [] == [value for value in s.rootctx.cleancfg["values"] if STATED in value]
+
+
+def test_redirect_named(world):
+    s = stack(world)
+    kept = list(s.rootctx.cleancfg["values"])
+    seen = "CAPSIG " + " ".join([CAPSIG, CAPKEY, CAPTOKEN, world.otherhost + SIGNED_LINK])
+    hidden = "CAPSIG" + " [redacted]" * 4
+    plain = "host 3600 application/octet-stream attachment; filename=talk.wav"
+
+    download = s.ctx()
+    res, err = s.utility.fetcher(download, world.api + "/signed", {
+        "method": "GET", "headers": api_headers(), "transfer": {"slot": "file", "direction": "read"}})
+    assert err is None and 200 == status(res), repr((res, err))
+    assert 1 == len(world.at("other"))
+    assert hidden == s.utility.clean(download, seen)
+    assert plain == s.utility.clean(download, plain)
+
+    # An answer that names a resource there, as the create of an upload session does.
+    create = s.ctx({})
+    create.spec = ProjectNameSpec({"base": world.api, "path": "created", "method": "POST"})
+    create.result = ProjectNameResult({})
+    response, err = s.utility.make_request(create)
+    assert err is None and 201 == response.status, repr((response, err))
+    assert hidden == s.utility.clean(create, seen)
+    assert plain == s.utility.clean(create, plain)
+
+    assert kept == s.rootctx.cleancfg["values"]
+    assert seen == s.utility.clean(s.ctx(), seen)
 
 
 @pytest.mark.parametrize("transport", TRANSPORTS)

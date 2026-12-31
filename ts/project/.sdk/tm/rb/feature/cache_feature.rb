@@ -67,6 +67,13 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
       end
     end
 
+    # A link to a file is good for a while, and may be good once: a stored one
+    # would answer the call that asks for a fresh one.
+    if ctx.point.is_a?(Hash) && !ctx.point["links"].nil?
+      _track("bypass")
+      return inner.call(ctx, url, fetchdef)
+    end
+
     headers = fetchdef.is_a?(Hash) ? fetchdef["headers"] : nil
     key = "#{method} #{url} #{_digest(ctx, headers)}"
     now = _now

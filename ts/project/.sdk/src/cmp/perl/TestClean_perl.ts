@@ -116,12 +116,18 @@ my $CONTENT = 'CANARY-CONTENT-b7n3v9x1c5';
 # The marker a response of bytes carries.
 my $RESPONSE = 'CANARY-RESPONSE-k2m8q4w6z0';
 
+# A secret that the SDK is never told of, which only its field's name gives away.
+my $FIELD = 'CANARY-FIELD-h4g7j2k9l1';
+
 # A capability URL: another origin's presigned address, with a marker in its
 # path and in a query value.
 my $CAP_HOST = 'files.example.net';
 my $CAP_PATH = 'CANARY-CAPPATH-r6t1y8u3i5';
 my $CAP_SIG = 'CANARY-CAPSIG-o2p7a4s9d3';
-my $CAPABILITY = "https://$CAP_HOST/$CAP_PATH/object.bin?sig=$CAP_SIG&x=1";
+# What a signed URL states beside its signature, which no mask may hide.
+my @PLAIN = ('host', '3600', 'application/x-canary-plain', 'attachment; filename=plain.bin');
+my $CAPABILITY = "https://$CAP_HOST/$CAP_PATH/object.bin?sig=$CAP_SIG&x0=host&x1=3600"
+  . '&x2=application%2Fx-canary-plain&x3=attachment%3B%20filename%3Dplain.bin';
 
 my $CONTENT_FILE = File::Temp->new;
 print {$CONTENT_FILE} $CONTENT;
@@ -143,6 +149,16 @@ my @CARRIERS = (
 # encoded is null rather than a die.
 my $JSON = JSON::PP->new->canonical->convert_blessed->allow_blessed->allow_unknown;
 
+# Each text states the canary in a field that a cleaned structure masks by name.
+my @ANSWERS = (
+  ['json', 'application/json', qq({ "id":"i1", "access_token" : "$FIELD", "size": 12345678901234567890 })],
+  ['nested', 'application/json',
+    $JSON->encode({ 'id' => 'i1', 'note' => $JSON->encode({ 'password' => $FIELD }) })],
+  ['events', 'text/event-stream', qq(data: {"token":"$FIELD"}\\n\\ndata: {"id":"i1"}\\n)],
+  ['lines', 'application/json', qq({"id":"i1"}\\n{"apikey":"$FIELD"}\\n)],
+  ['cut', 'application/json', qq({"id":"i1","access_token":"$FIELD)],
+);
+
 # Header maps keep the caller's spelling; the assertion should not care.
 sub header {
   my ($map, $name) = @_;
@@ -162,6 +178,13 @@ sub capability_leaks {
   my ($text) = @_;
   return grep { index($text, $_) >= 0 }
     map { ($_, MIME::Base64::encode_base64($_, ''), pct($_)) } ($CAP_PATH, $CAP_SIG);
+}
+
+# How many of the texts a client masks are ones that the capability URL holds.
+sub kept {
+  my ($client) = @_;
+  return scalar grep { my $value = $_; grep { index($_, $value) >= 0 } $CAPABILITY, @PLAIN }
+    @{ $client->get_root_ctx->{cleancfg}{values} };
 }
 
 # The forms bytes travel in once copied: a string prints as its text, and a
@@ -239,17 +262,21 @@ sub response {
   };
 }
 
-# The marker under the type the response declares, as the default transport
-# hands on a body it could not parse.
-sub unread_response {
-  my ($status, $type) = @_;
+# A response under the type it declares, as the default transport hands one on:
+# read into text, and marked where it did not read as JSON. Bytes unless the
+# caller says what it holds.
+sub text_response {
+  my ($status, $type, $text) = @_;
+  $text //= $RESPONSE;
+  my $data;
+  my $read = eval { $data = Voxgig::Struct::parse_json($text); 1 };
   return {
     'status' => $status,
     'statusText' => ($status < 400 ? 'OK' : 'ERR'),
     'headers' => { 'content-type' => $type },
-    'json' => sub { undef },
-    'body' => "$RESPONSE",
-    'unreadable' => 1,
+    'json' => sub { $data },
+    'body' => $text,
+    'unreadable' => ($read ? 0 : 1),
   };
 }
 
@@ -280,6 +307,28 @@ sub unread_response {
     my $err = $ctx->{ctrl}{err};
     push @{ $s->{sinks} }, main::forms('ctrl.err@PreUnexpected', $err)
       if Scalar::Util::blessed($err) && $err->isa('${Name}Error');
+    return;
+  }
+}
+
+# Asks each call, once it has its answer, whether it hides the plain words.
+{
+  package ${Name}CleanPlainFeature;
+  our @ISA = ('${Name}BaseFeature');
+
+  sub new {
+    my ($class, $seen) = @_;
+    my $self = ${Name}BaseFeature::new($class);
+    $self->{name} = 'plain';
+    $self->{version} = '0.0.1';
+    $self->{active} = 1;
+    $self->{seen} = $seen;
+    return $self;
+  }
+
+  sub PreResponse {
+    my ($s, $ctx) = @_;
+    push @{ $s->{seen} }, $ctx->{utility}{clean}->($ctx, join(' ', @PLAIN));
     return;
   }
 }
@@ -629,9 +678,10 @@ sub usable_op {
   return undef;
 }
 
-# The first operation with a point that sends a raw body the model marks
-# binary, with every path parameter of that point filled in.
-sub binary_op {
+# The first operation with a point that is wanted, with all that a call on that
+# point needs filled in, and that point.
+sub point_op {
+  my ($wanted) = @_;
   my $plain = construct(${Name}TestRunner::credential($CANARY{credential}));
   my %found = accessors($plain);
   my $entities = ${Name}Config::shared_config()->{entity} || {};
@@ -642,17 +692,53 @@ sub binary_op {
       next unless $plain->$accessor()->can($op);
       my $points = ref $ops->{$op} eq 'HASH' ? $ops->{$op}{points} : undef;
       for my $point (ref $points eq 'ARRAY' ? @$points : ()) {
-        my $body = ref $point eq 'HASH' ? $point->{body} : undef;
-        next unless ref $body eq 'HASH' && defined $body->{kind} && 'raw' eq $body->{kind}
-          && ${Name}Helpers::is_true($body->{binary});
+        next unless ref $point eq 'HASH' && $wanted->($point);
         my %match = %{ given($point) };
         my $action = ref $point->{select} eq 'HASH' ? $point->{select}{'$action'} : undef;
         $match{'$action'} = $action if defined $action;
-        return { 'accessor' => $accessor, 'op' => $op, 'match' => \\%match, 'media' => $body->{media} };
+        return { 'accessor' => $accessor, 'op' => $op, 'match' => \\%match, 'point' => $point };
       }
     }
   }
   return undef;
+}
+
+# One that sends a raw body the model marks binary.
+sub binary_op {
+  return point_op(sub {
+    my $body = $_[0]{body};
+    return ref $body eq 'HASH' && 'raw' eq ($body->{kind} // '') && ${Name}Helpers::is_true($body->{binary});
+  });
+}
+
+# One whose answer hands out a link to a file.
+sub link_op {
+  return point_op(sub { return 'ARRAY' eq ref $_[0]{links} });
+}
+
+# An answer that holds the link wherever the point says one stands, in the
+# record its response transform takes.
+sub handed {
+  my ($op, $status) = @_;
+  my ($body, %headers) = ({ 'id' => 'i1' });
+  for my $link (@{ $op->{point}{links} }) {
+    my ($header) = $link->{url} =~ /\\Aheader:(.*)\\z/s;
+    if (defined $header) { $headers{$header} = $CAPABILITY }
+    else { ${Name}TestRunner::place($body, $link->{url}, $CAPABILITY) }
+  }
+  $body = [$body] if 'list' eq $op->{op};
+  my ($at) = (($op->{point}{transform} || {})->{res} // '') =~ /\\A\`body\\.(.+)\`\\z/s;
+  if (defined $at) {
+    my $whole = {};
+    ${Name}TestRunner::place($whole, $at, $body);
+    $body = $whole;
+  }
+  return response($status, $body, \\%headers);
+}
+
+# The entity that a call resolves to is the caller's data, not a diagnostic.
+sub diagnostic {
+  return grep { 0 != index($_->{name}, 'result:') } @_;
 }
 
 # What a call on a point must give: each path parameter, and each field its
@@ -780,7 +866,7 @@ sub with_transport {
 # A live client, as a transfer's redirect is followed only live; the other
 # origin is one a write may follow to when listed.
 sub capability_sdk {
-  my ($sinks, $listed, $cleanopts) = @_;
+  my ($sinks, $listed, $cleanopts, $extra) = @_;
   my $feature = diagnostics($sinks);
   $feature->{binary} = { 'active' => 0, 'hosts' => ($listed ? [$CAP_HOST] : []) };
   # Live, a signing scheme is refused without its feature.
@@ -789,7 +875,7 @@ sub capability_sdk {
     'base' => 'https://api.example.test',
     %{ ${Name}TestRunner::credential($CANARY{credential}, $CANARY{secret}) },
     'feature' => $feature,
-    'extend' => [ ${Name}CleanCaptureFeature->new($sinks) ],
+    'extend' => [ ${Name}CleanCaptureFeature->new($sinks), @{ $extra || [] } ],
     'clean' => { 'values' => [@VALUES], %{ $cleanopts || {} } },
   }) };
   die "clean harness: the client could not be constructed, so nothing was swept: $@"
@@ -824,9 +910,10 @@ sub transfer {
 
 my $target = usable_op();
 my $binary = binary_op();
+my $linked = link_op();
 my @SLOTS = binary_slots();
 plan skip_all => 'no operation of this SDK completes against a plain 200; nothing to sweep'
-  unless defined $target || defined $binary || @SLOTS;
+  unless defined $target || defined $binary || defined $linked || @SLOTS;
 
 SKIP: {
   skip 'no operation of this SDK completes against a plain 200; nothing to sweep', 1
@@ -1165,8 +1252,9 @@ SKIP: {
   # The positive half: where the body was, what describes it now is. A
   # filehandle is read into the spec before the first attempt, so there it
   # is bytes.
-  my $desc = { 'binary$' => 'bytes', 'size' => length($CONTENT), 'type' => $binary->{media} };
-  my $stream = { 'binary$' => 'stream', 'type' => $binary->{media} };
+  my $media = $binary->{point}{body}{media};
+  my $desc = { 'binary$' => 'bytes', 'size' => length($CONTENT), 'type' => $media };
+  my $stream = { 'binary$' => 'stream', 'type' => $media };
   for my $carrier (@CARRIERS) {
     my $cname = $carrier->[0];
     my $key = "$cname/notfound/throw";
@@ -1228,7 +1316,7 @@ SKIP: {
   for my $status (200, 404, 500) {
     for my $variant (@VARIANTS) {
       my ($vname, $make_ctrl) = @$variant;
-      my $scenario = [ 'bytes', sub { return (unread_response($status, 'audio/wav'), undef) } ];
+      my $scenario = [ 'bytes', sub { return (text_response($status, 'audio/wav'), undef) } ];
       my $sdk = make_sdk($scenario, \\@sinks);
       my $err = drive($sdk, $target, $make_ctrl->(), \\@sinks);
       $errors{"$status/$vname"} = $err if defined $err;
@@ -1260,11 +1348,106 @@ SKIP: {
     unless defined $target;
 
   my @sinks;
-  my $scenario = [ 'bytes', sub { return (unread_response(200, 'audio/wav'), undef) } ];
+  my $scenario = [ 'bytes', sub { return (text_response(200, 'audio/wav'), undef) } ];
   my $err = drive(make_sdk($scenario, \\@sinks, { 'active' => 0 }), $target, {}, \\@sinks);
   ok(defined $err, 'clean off: a response of bytes still fails the operation');
   my @leaked = grep { content_leaks($_->{text}, $RESPONSE) } @sinks;
   ok(scalar(@leaked) > 0, 'with clean off, the response shows: the sweep is not blind');
+}
+
+# No field of an answer leaves the SDK in its text.
+SKIP: {
+  skip 'no operation of this SDK completes against a plain 200; nothing to sweep', 1
+    unless defined $target;
+
+  my (@sinks, %texts);
+
+  for my $answer (@ANSWERS) {
+    my ($aname, @answer) = @$answer;
+    for my $status (200, 404) {
+      for my $variant (@VARIANTS) {
+        my $sdk = make_sdk([ $aname, sub { return (text_response($status, @answer), undef) } ], \\@sinks);
+        my $ctrl = $variant->[1]->();
+        drive($sdk, $target, $ctrl, \\@sinks);
+        my $result = ($ctrl->{explain} || {})->{result};
+        $texts{"$aname/$status"} = $result->{text} if defined $result;
+      }
+    }
+  }
+
+  my @left = diagnostic(@sinks);
+  my @leaked = grep { @{ $_->{found} } }
+    map { { 'name' => $_->{name}, 'found' => [ content_leaks($_->{text}, $FIELD) ] } } @left;
+
+  note(sprintf('clean: answer swept %d surface(s), %d leak(s)', scalar(@left), scalar(@leaked)));
+
+  my %named;
+  is(scalar(@leaked), 0, 'no field of an answer leaves the SDK in its text')
+    or diag('a field of an answer leaked through: ' . join('; ', grep { !$named{$_}++ }
+      map { "$_->{name} [" . join(', ', @{ $_->{found} }) . ']' } @leaked));
+
+  my $masked = $ANSWERS[0][2] =~ s/$FIELD/$MASK/r;
+  is($texts{"json/$_"}, $masked, "$_: the rest of the text is kept as the server wrote it") for 200, 404;
+}
+
+# The sweep can see a field: clean switched off shows it.
+SKIP: {
+  skip 'no operation of this SDK completes against a plain 200; nothing to sweep', 1
+    unless defined $target;
+
+  for my $answer (@ANSWERS) {
+    my ($aname, @answer) = @$answer;
+    my @sinks;
+    my $sdk = make_sdk([ $aname, sub { return (text_response(404, @answer), undef) } ], \\@sinks,
+      { 'active' => 0 });
+    drive($sdk, $target, { 'explain' => {} }, \\@sinks);
+    my @leaked = grep { content_leaks($_->{text}, $FIELD) } @sinks;
+    ok(scalar(@leaked) > 0, "$aname: with clean off, the field shows: the sweep is not blind");
+  }
+}
+
+# No link to a file leaves the SDK in any form.
+unless (defined $linked) {
+  note('clean: link skipped, no answer of this SDK hands out a link to a file');
+  note('clean: link swept 0 surface(s), 0 leak(s)');
+}
+SKIP: {
+  skip 'no answer of this SDK hands out a link to a file; nothing to sweep', 1 unless defined $linked;
+
+  my @sinks;
+  my $held = 0;
+
+  for my $status (200, 404) {
+    for my $variant (@VARIANTS) {
+      my $sdk = make_sdk([ 'link', sub { return (handed($linked, $status), undef) } ], \\@sinks);
+      drive($sdk, $linked, $variant->[1]->(), \\@sinks);
+      push @sinks, forms('sdk', $sdk);
+      $held += kept($sdk);
+    }
+  }
+
+  my @left = diagnostic(@sinks);
+  my @leaked = grep { @{ $_->{found} } }
+    map { { 'name' => $_->{name}, 'found' => [ capability_leaks($_->{text}) ] } } @left;
+
+  note(sprintf('clean: link swept %d surface(s), %d leak(s)', scalar(@left), scalar(@leaked)));
+
+  my %named;
+  is(scalar(@leaked), 0, 'no link to a file leaves the SDK in any form')
+    or diag('a link to a file leaked through: ' . join('; ', grep { !$named{$_}++ }
+      map { "$_->{name} [" . join(', ', @{ $_->{found} }) . ']' } @leaked));
+  is($held, 0, 'the client keeps nothing that a link holds after its call');
+}
+
+# The sweep can see a link: clean switched off shows it.
+SKIP: {
+  skip 'no answer of this SDK hands out a link to a file; nothing to sweep', 1 unless defined $linked;
+
+  my @sinks;
+  my $sdk = make_sdk([ 'link', sub { return (handed($linked, 200), undef) } ], \\@sinks, { 'active' => 0 });
+  drive($sdk, $linked, { 'explain' => {} }, \\@sinks);
+  my @leaked = grep { capability_leaks($_->{text}) } diagnostic(@sinks);
+  ok(scalar(@leaked) > 0, 'with clean off, the link shows: the sweep is not blind');
 }
 
 # No capability URL leaves the SDK in any form.
@@ -1275,7 +1458,8 @@ unless (@SLOTS) {
 SKIP: {
   skip 'no slot of this SDK moves bytes; nothing to sweep', 1 unless @SLOTS;
 
-  my (@sinks, @hops, %errors);
+  my (@sinks, @seen, @hops, %errors);
+  my $held = 0;
   for my $slot (@SLOTS) {
     # A write follows to another origin only where its host is listed.
     for my $listed ('write' eq $slot->{way} ? (1, 0) : (0)) {
@@ -1283,10 +1467,12 @@ SKIP: {
         for my $variant (@VARIANTS) {
           my ($vname, $make_ctrl) = @$variant;
           my $key = join('/', $slot->{way}, $slot->{slot}, ($listed ? 'listed' : 'unlisted'), $far, $vname);
+          my $sdk = capability_sdk(\\@sinks, $listed, undef, [ ${Name}CleanPlainFeature->new(\\@seen) ]);
           my $err = with_transport($far, $slot, \\@hops, sub {
-            transfer(capability_sdk(\\@sinks, $listed), $slot, $make_ctrl->(), \\@sinks);
+            transfer($sdk, $slot, $make_ctrl->(), \\@sinks);
           });
           $errors{$key} = $err if defined $err;
+          $held += kept($sdk);
         }
       }
     }
@@ -1301,6 +1487,15 @@ SKIP: {
   is(scalar(@leaked), 0, 'no capability URL leaves the SDK in any form')
     or diag('a capability URL leaked through: ' . join('; ', grep { !$named{$_}++ }
       map { "$_->{name} [" . join(', ', @{ $_->{found} }) . ']' } @leaked));
+
+  # The URL is a secret of its call: the client keeps none of it, and the plain
+  # words beside its signature stay readable.
+  my @hid = grep { $_ ne join(' ', @PLAIN) } @seen;
+  note(sprintf('clean: capability left %d value(s) with the client, hid plain words in %d call(s)',
+    $held, scalar(@hid)));
+  is($held, 0, 'the client keeps nothing that a capability URL holds after its call');
+  ok(scalar(@seen) > 0, 'a call was asked what it hides');
+  is_deeply(\\@hid, [], 'no call hides plain words');
 
   # The positive half: the redirect was followed, and what was refused says so.
   ok((grep { $_ eq $CAPABILITY } @hops) ? 1 : 0, 'a transfer reached the other origin')

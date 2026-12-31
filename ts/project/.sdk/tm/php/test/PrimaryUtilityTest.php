@@ -1288,6 +1288,60 @@ class PrimaryUtilityTest extends TestCase
         });
     }
 
+    // The clean settings a case is written for, whatever this project sets.
+    private const CLEANING = [
+        'active' => true,
+        'hint' => 0,
+        'keys' => ['key', 'secret', 'token', 'refresh', 'password', 'passwd', 'authorization', 'cookie',
+            'credential', 'signature'],
+        'mask' => '[redacted]',
+        'min' => 4,
+    ];
+
+    // A call that holds what a case says it does: its client's clean settings,
+    // the places of its entity's links, the entity's data, and the answer.
+    private static function holding(array $held): ProjectNameContext
+    {
+        $settings = Runner::translated(['clean' => ($held['clean'] ?? []) + self::CLEANING]);
+        $entity = new class ($held['data'] ?? null) {
+            public function __construct(private mixed $data)
+            {
+            }
+
+            public function get_name(): string
+            {
+                return 'file';
+            }
+
+            public function _data(): mixed
+            {
+                return $this->data;
+            }
+        };
+        return new ProjectNameContext([
+            'cleancfg' => ProjectNameSDK::test(null, $settings)->get_root_ctx()->cleancfg,
+            'reqdata' => $held['reqdata'] ?? null,
+            'result' => is_array($held['result'] ?? null) ? new ProjectNameResult($held['result']) : null,
+            'response' => is_array($held['response'] ?? null) ? new ProjectNameResponse($held['response']) : null,
+            'config' => ['entity' => ['file' => ['links' => $held['links'] ?? null]]],
+            'entity' => $entity,
+        ], null);
+    }
+
+    public static function cleanKinds(): array
+    {
+        return ['text' => ['text'], 'link' => ['link']];
+    }
+
+    /** @dataProvider cleanKinds */
+    #[\PHPUnit\Framework\Attributes\DataProvider('cleanKinds')]
+    public function test_clean(string $kind): void
+    {
+        $clean = self::client()->get_utility()->clean;
+
+        $this->runcodec('clean', $kind, null, fn (array $held) => $clean(self::holding($held), $held['value']));
+    }
+
 
     // === Test: resultHeaders-basic ===
 

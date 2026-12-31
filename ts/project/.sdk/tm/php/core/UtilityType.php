@@ -7,6 +7,7 @@ class ProjectNameUtility
 {
     public mixed $clean = null;
     public mixed $clean_add = null;
+    public mixed $clean_add_call = null;
     public mixed $clean_secret = null;
     public mixed $clean_explain = null;
     public mixed $done = null;

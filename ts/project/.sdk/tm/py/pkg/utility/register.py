@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from projectname_sdk.core.utility_type import ProjectNameUtility
 
-from projectname_sdk.utility.clean import clean_util, clean_add_util, clean_secret_util
+from projectname_sdk.utility.clean import (
+    clean_util, clean_add_util, clean_add_call_util, clean_secret_util)
 from projectname_sdk.utility.done import done_util, clean_explain_util
 from projectname_sdk.utility.make_error import make_error_util
 from projectname_sdk.utility.feature_add import feature_add_util
@@ -40,6 +41,7 @@ from projectname_sdk.utility.codec import CODEC
 def register_all(u: ProjectNameUtility) -> None:
     u.clean = clean_util
     u.clean_add = clean_add_util
+    u.clean_add_call = clean_add_call_util
     u.clean_secret = clean_secret_util
     u.clean_explain = clean_explain_util
     u.done = done_util

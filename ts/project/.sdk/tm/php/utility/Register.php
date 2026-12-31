@@ -39,6 +39,7 @@ require_once __DIR__ . '/codec/Index.php';
 ProjectNameUtility::setRegistrar(function (ProjectNameUtility $u): void {
     $u->clean = [ProjectNameClean::class, 'call'];
     $u->clean_add = [ProjectNameClean::class, 'add'];
+    $u->clean_add_call = [ProjectNameClean::class, 'add_call'];
     $u->clean_secret = [ProjectNameClean::class, 'secret'];
     $u->clean_explain = [ProjectNameDone::class, 'clean_explain'];
     $u->done = [ProjectNameDone::class, 'call'];

@@ -87,6 +87,13 @@ sub through {
     return @out;
   }
 
+  # A link to a file is good for a while, and may be good once: a stored one
+  # would answer the call that asks for a fresh one.
+  if (defined ProjectNameHelpers::gp($ctx->{point}, 'links')) {
+    $self->_track('bypass');
+    return $inner->($ctx, $url, $fetchdef);
+  }
+
   my $headers = Voxgig::Struct::ismap($fetchdef) ? $fetchdef->{headers} : undef;
   my $key = "$method $url " . $self->_digest($ctx, $headers);
   my $now = $self->_now;

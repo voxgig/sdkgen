@@ -405,6 +405,57 @@ describe("PrimaryUtility", function()
     assert.is_not_nil(cleaned, "cleaned should not be nil")
   end)
 
+  -- The clean settings a case is written for, whatever this project sets.
+  local CLEANING = {
+    active = true, hint = 0, mask = "[redacted]", min = 4,
+    keys = { "key", "secret", "token", "refresh", "password", "passwd", "authorization", "cookie",
+      "credential", "signature" },
+  }
+
+  -- What a client with those settings masks, and a case's own over them. A
+  -- client is slow to build, so cases of the same settings share one.
+  local registries = {}
+  local function registry(given)
+    local key = require("dkjson").encode(given)
+    if registries[key] == nil then
+      local cleaning = {}
+      for _, settings in ipairs({ CLEANING, given }) do
+        for k, v in pairs(settings) do cleaning[k] = v end
+      end
+      registries[key] = sdk.test(nil, testrunner.translated({ clean = cleaning })):get_root_ctx().cleancfg
+    end
+    return registries[key]
+  end
+
+  -- A call that holds what a case says it does: its client's clean settings,
+  -- the places of its entity's links, the entity's data, and the answer.
+  local function holding(held)
+    local ctx = Context.new({
+      cleancfg = registry(held.clean or {}),
+      config = { entity = { file = { links = held.links } } },
+      entity = { _data = held.data, get_name = function() return "file" end },
+      result = held.result ~= nil and Result.new(held.result) or nil,
+      response = held.response ~= nil and Response.new(held.response) or nil,
+    })
+    ctx.reqdata = held.reqdata
+    return ctx
+  end
+
+  for _, kind in ipairs({ "text", "link" }) do
+    it("clean-" .. kind, function()
+      local section = get_spec(spec, "clean", kind)
+      if section == nil then
+        pending("this project's test.json has no clean." .. kind .. " section")
+        return
+      end
+      assert(type(section.set) == "table" and 0 < #section.set,
+        "test corpus section 'clean." .. kind .. "' is EMPTY")
+      runset(section, function(held)
+        return utility.clean(holding(held), held.value)
+      end)
+    end)
+  end
+
 
   it("done-basic", function()
     runsection("done", function(cin)

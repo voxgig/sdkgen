@@ -58,6 +58,7 @@ local sdk = require("${model.name}_sdk")
 local runner = require("test.runner")
 local BaseFeature = require("${luaPackage(model)}.feature.base_feature")
 local ascii = require("${luaPackage(model)}.utility.ascii")
+local media = require("${luaPackage(model)}.utility.media")
 
 
 -- Generated: the credential's wire placement is fixed when the SDK is built.
@@ -158,6 +159,23 @@ local CONTENT = "CANARY-CONTENT-b7n3v9x1c5"
 
 -- The marker a response of bytes carries, as the transport hands it on.
 local RESPONSE = "CANARY-RESPONSE-k2m8q4w6z0"
+
+-- A secret that the SDK is never told of, which only its field's name gives away.
+local FIELD = "CANARY-FIELD-h4g7j2k9l1"
+
+-- Each text states it in a field that a cleaned structure masks by name.
+local ANSWERS = {
+  { name = "json", media = "application/json",
+    text = '{ "id":"i1", "access_token" : "' .. FIELD .. '", "size": 12345678901234567890 }' },
+  { name = "nested", media = "application/json",
+    text = '{"id":"i1","note":"{\\\\"password\\\\":\\\\"' .. FIELD .. '\\\\"}"}' },
+  { name = "events", media = "text/event-stream",
+    text = 'data: {"token":"' .. FIELD .. '"}\\n\\ndata: {"id":"i1"}\\n' },
+  { name = "lines", media = "application/json",
+    text = '{"id":"i1"}\\n{"apikey":"' .. FIELD .. '"}\\n' },
+  { name = "cut", media = "application/json",
+    text = '{"id":"i1","access_token":"' .. FIELD },
+}
 
 -- Every value this SDK accepts as a raw body: a string, of bytes or text.
 local CARRIERS = {
@@ -322,6 +340,28 @@ function CaptureFeature:PreResponse(ctx) self.keep("PreResponse", ctx) end
 function CaptureFeature:PreUnexpected(ctx) self.keep("PreUnexpected", ctx) end
 
 
+-- What a signed URL states beside its signature, which no mask may hide.
+local PLAIN = { "host", "3600", "application/x-canary-plain", "attachment; filename=plain.bin" }
+
+
+-- Asks each call, once it has its answer, whether it hides the plain words.
+local PlainFeature = {}
+PlainFeature.__index = PlainFeature
+setmetatable(PlainFeature, { __index = BaseFeature })
+
+function PlainFeature.new(seen)
+  local self = setmetatable(BaseFeature.new(), PlainFeature)
+  self.name = "plain"
+  self.version = "0.0.1"
+  self.active = true
+  self.ask = function(ctx) seen[#seen + 1] = ctx.utility.clean(ctx, table.concat(PLAIN, " ")) end
+  return self
+end
+
+function PlainFeature:init(_ctx, _options) end
+function PlainFeature:PreResponse(ctx) self.ask(ctx) end
+
+
 -- A feature that raises from inside the pipeline, quoting the request it
 -- saw: an error make_error never handled. The unexpected variant raises
 -- from PreUnexpected instead, which fires inside make_error.
@@ -446,18 +486,29 @@ local function response(status, data, headers)
 end
 
 
--- A response of bytes under the type it declares, as the transport hands
--- on a body it could not read as JSON.
-local function bytes_response(status, ctype)
+-- A response under the type it declares, as the transport hands one on: read
+-- into text, and marked where it did not read as JSON. Bytes unless the caller
+-- says what it holds.
+local function text_response(status, ctype, text)
+  text = text or RESPONSE
+  local data, unreadable = media.read_json(text)
   return {
     status = status,
     statusText = status < 400 and "OK" or "ERR",
     headers = { ["content-type"] = ctype },
-    json = function() return nil end,
-    body = RESPONSE,
-    unreadable = true,
+    json = function() return data end,
+    body = text,
+    unreadable = unreadable,
   }, nil
 end
+
+
+-- What a call may ask of its error: to raise it, and to explain the call.
+local VARIANTS = {
+  { name = "throw", ctrl = function() return {} end },
+  { name = "explain", ctrl = function() return { explain = {} } end },
+  { name = "nothrow", ctrl = function() return { throw = false, explain = {} } end },
+}
 
 
 local SCENARIOS = {
@@ -700,8 +751,6 @@ local function usable_op()
 end
 
 
--- The first operation with a point that sends a raw body the model marks
--- binary, with every path parameter of that point filled in.
 -- What a call on a point must give: each path parameter, and each field its
 -- selector requires.
 local function given(point)
@@ -720,7 +769,9 @@ local function given(point)
 end
 
 
-local function binary_op()
+-- The first operation with a point that is wanted, with all that a call on that
+-- point needs filled in, and that point.
+local function point_op(wanted)
   local plain = construct(runner.credential(CANARY.credential))
   local config = require("${luaPackage(model)}.config_shared")()
   local entities = type(config.entity) == "table" and config.entity or {}
@@ -747,22 +798,34 @@ local function binary_op()
       for _, op in ipairs(ops) do
         local points = type(opdefs[op]) == "table" and opdefs[op].points or nil
         for _, point in ipairs(type(points) == "table" and points or {}) do
-          local body = type(point) == "table" and point.body or nil
-          if type(body) == "table" and body.kind == "raw" and body.binary == true
-            and type(inst[op]) == "function"
-          then
+          if type(point) == "table" and wanted(point) and type(inst[op]) == "function" then
             local match = given(point)
             local action = type(point.select) == "table" and point.select["$action"] or nil
             if action ~= nil then
               match["$action"] = action
             end
-            return { accessor = accessor, op = op, match = match, media = body.media }
+            return { accessor = accessor, op = op, match = match, point = point }
           end
         end
       end
     end
   end
   return nil
+end
+
+
+-- One that sends a raw body the model marks binary.
+local function binary_op()
+  return point_op(function(point)
+    local body = point.body
+    return type(body) == "table" and body.kind == "raw" and body.binary == true
+  end)
+end
+
+
+-- One whose answer hands out a link to a file.
+local function link_op()
+  return point_op(function(point) return type(point.links) == "table" end)
 end
 
 
@@ -802,7 +865,8 @@ end
 local CAP_HOST = "files.example.net"
 local CAP_PATH = "CANARY-CAPPATH-r6t1y8u3i5"
 local CAP_SIG = "CANARY-CAPSIG-o2p7a4s9d3"
-local CAPABILITY = "https://" .. CAP_HOST .. "/" .. CAP_PATH .. "/object.bin?sig=" .. CAP_SIG .. "&x=1"
+local CAPABILITY = "https://" .. CAP_HOST .. "/" .. CAP_PATH .. "/object.bin?sig=" .. CAP_SIG ..
+  "&x0=host&x1=3600&x2=application%2Fx-canary-plain&x3=attachment%3B%20filename%3Dplain.bin"
 
 local CAP_FORMS = {}
 for _, v in ipairs({ CAP_PATH, CAP_SIG }) do
@@ -819,6 +883,57 @@ local function capability_leaks(text)
     end
   end
   return found
+end
+
+
+-- How many of the texts a client masks are ones that the capability URL holds.
+local function kept(client)
+  local count = 0
+  for _, value in ipairs(client:get_root_ctx().cleancfg.values) do
+    local held = string.find(CAPABILITY, value, 1, true) ~= nil
+    for _, word in ipairs(PLAIN) do
+      held = held or string.find(word, value, 1, true) ~= nil
+    end
+    count = count + (held and 1 or 0)
+  end
+  return count
+end
+
+
+-- An answer that holds the link wherever the point says one stands, in the
+-- record its response transform takes.
+local function handed(target, status)
+  local body, headers = { id = "i1" }, {}
+  for _, link in ipairs(target.point.links) do
+    local name = string.match(link.url, "^header:(.*)$")
+    if name ~= nil then
+      headers[name] = CAPABILITY
+    else
+      runner.place(body, link.url, CAPABILITY)
+    end
+  end
+  if target.op == "list" then
+    body = { body }
+  end
+  local at = string.match(tostring((target.point.transform or {}).res), "^\`body%.(.+)\`$")
+  if at ~= nil then
+    local whole = {}
+    runner.place(whole, at, body)
+    body = whole
+  end
+  return response(status, body, headers)
+end
+
+
+-- The entity that a call resolves to is the caller's data, not a diagnostic.
+local function diagnostic(sinks)
+  local out = {}
+  for _, s in ipairs(sinks) do
+    if string.find(s.name, "^result:") == nil then
+      out[#out + 1] = s
+    end
+  end
+  return out
 end
 
 
@@ -1005,7 +1120,7 @@ end
 
 -- A live client, as a transfer's redirect is followed only live; the other
 -- origin is one a write may follow to when listed.
-local function capability_sdk(sinks, listed, cleanopts)
+local function capability_sdk(sinks, listed, cleanopts, extra)
   local feature = diagnostics(sinks)
   -- An empty table is a map to the option check, so no host is no option.
   feature.binary = { active = false }
@@ -1020,11 +1135,13 @@ local function capability_sdk(sinks, listed, cleanopts)
   for k, v in pairs(cleanopts or {}) do
     clean[k] = v
   end
+  local extend = { CaptureFeature.new(sinks) }
+  append(extend, extra or {})
   local ok, client = pcall(runner.extended_client, spread({
     base = "https://api.example.test",
   }, runner.credential(CANARY.credential, CANARY.secret), {
     feature = feature,
-    extend = { CaptureFeature.new(sinks) },
+    extend = extend,
     clean = clean,
   }))
   if not ok then
@@ -1083,11 +1200,7 @@ describe("clean", function()
     local explains = {}
 
     for _, scenario in ipairs(SCENARIOS) do
-      for _, variant in ipairs({
-        { name = "throw", ctrl = function() return {} end },
-        { name = "explain", ctrl = function() return { explain = {} } end },
-        { name = "nothrow", ctrl = function() return { throw = false, explain = {} } end },
-      }) do
+      for _, variant in ipairs(VARIANTS) do
         local client = make_sdk(scenario, sinks)
         local ctrl = variant.ctrl()
         local err = drive(client, target, ctrl, sinks)
@@ -1355,11 +1468,7 @@ describe("clean", function()
     for _, carrier in ipairs(CARRIERS) do
       for index = 1, 4 do
         local scenario = SCENARIOS[index]
-        for _, variant in ipairs({
-          { name = "throw", ctrl = function() return {} end },
-          { name = "explain", ctrl = function() return { explain = {} } end },
-          { name = "nothrow", ctrl = function() return { throw = false, explain = {} } end },
-        }) do
+        for _, variant in ipairs(VARIANTS) do
           local key = carrier.name .. "/" .. scenario.name .. "/" .. variant.name
           -- The transport is where the bytes are meant to arrive, whole.
           local seen = { name = scenario.name, respond = function(url, fetchdef)
@@ -1399,7 +1508,7 @@ describe("clean", function()
     end
 
     -- The positive half: where the body was, what describes it now is.
-    local desc = { ["binary$"] = "bytes", size = #CONTENT, type = target.media }
+    local desc = { ["binary$"] = "bytes", size = #CONTENT, type = target.point.body.media }
     for _, carrier in ipairs(CARRIERS) do
       local failed = errors[carrier.name .. "/notfound/throw"]
       assert.is_not_nil(failed, carrier.name .. ": the 404 scenario must fail")
@@ -1446,13 +1555,9 @@ describe("clean", function()
     local errors = {}
 
     for _, status in ipairs({ 200, 404, 500 }) do
-      for _, variant in ipairs({
-        { name = "throw", ctrl = function() return {} end },
-        { name = "explain", ctrl = function() return { explain = {} } end },
-        { name = "nothrow", ctrl = function() return { throw = false, explain = {} } end },
-      }) do
+      for _, variant in ipairs(VARIANTS) do
         local scenario = { name = "bytes", respond = function()
-          return bytes_response(status, "audio/wav")
+          return text_response(status, "audio/wav")
         end }
         local client = make_sdk(scenario, sinks)
         local err = drive(client, target, variant.ctrl(), sinks)
@@ -1493,7 +1598,7 @@ describe("clean", function()
 
     local sinks = {}
     local scenario = { name = "bytes", respond = function()
-      return bytes_response(200, "audio/wav")
+      return text_response(200, "audio/wav")
     end }
     local err = drive(make_sdk(scenario, sinks, { active = false }), target, {}, sinks)
     assert.is_not_nil(err, "a response of bytes must fail the operation")
@@ -1506,6 +1611,142 @@ describe("clean", function()
     end
     assert.is_true(0 < seen, "with clean off, nothing showed the response: the sweep is blind")
   end)
+
+
+  it("no field of an answer leaves the SDK in its text", function()
+    local target = usable_op()
+    if target == nil then
+      pending("no operation of this SDK completes against a plain 200; nothing to sweep")
+      return
+    end
+
+    local sinks = {}
+    local texts = {}
+
+    for _, answer in ipairs(ANSWERS) do
+      for _, status in ipairs({ 200, 404 }) do
+        for _, variant in ipairs(VARIANTS) do
+          local client = make_sdk({ name = answer.name, respond = function()
+            return text_response(status, answer.media, answer.text)
+          end }, sinks)
+          local ctrl = variant.ctrl()
+          drive(client, target, ctrl, sinks)
+          local result = (ctrl.explain or {}).result
+          if result ~= nil then
+            texts[answer.name .. "/" .. status] = result.text
+          end
+        end
+      end
+    end
+
+    local left = diagnostic(sinks)
+    local leaked = {}
+    for _, s in ipairs(left) do
+      local found = content_leaks(s.text, FIELD)
+      if 0 < #found then
+        leaked[#leaked + 1] = s.name .. " [" .. table.concat(found, ", ") .. "]"
+      end
+    end
+
+    say("clean: answer swept " .. #left .. " surface(s), " .. #leaked .. " leak(s)")
+
+    assert.are.equal(0, #leaked, "a field of an answer leaked through: " .. table.concat(leaked, "; "))
+
+    -- The rest of the text is kept as the server wrote it.
+    local at, upto = string.find(ANSWERS[1].text, FIELD, 1, true)
+    local masked = string.sub(ANSWERS[1].text, 1, at - 1) .. MASK .. string.sub(ANSWERS[1].text, upto + 1)
+    for _, status in ipairs({ 200, 404 }) do
+      assert.are.equal(masked, texts["json/" .. status])
+    end
+  end)
+
+
+  it("the sweep can see a field: clean switched off shows it", function()
+    local target = usable_op()
+    if target == nil then
+      pending("no operation of this SDK completes against a plain 200; nothing to sweep")
+      return
+    end
+
+    for _, answer in ipairs(ANSWERS) do
+      local sinks = {}
+      local client = make_sdk({ name = answer.name, respond = function()
+        return text_response(404, answer.media, answer.text)
+      end }, sinks, { active = false })
+      drive(client, target, { explain = {} }, sinks)
+
+      local seen = 0
+      for _, s in ipairs(sinks) do
+        if 0 < #content_leaks(s.text, FIELD) then
+          seen = seen + 1
+        end
+      end
+      assert.is_true(0 < seen, answer.name .. ": with clean off, nothing showed the field: the sweep is blind")
+    end
+  end)
+
+
+  it("no link to a file leaves the SDK in any form", function()
+    local target = link_op()
+    if target == nil then
+      say("clean: link skipped, no answer of this SDK hands out a link to a file")
+      say("clean: link swept 0 surface(s), 0 leak(s)")
+      pending("no answer of this SDK hands out a link to a file; nothing to sweep")
+      return
+    end
+
+    local sinks = {}
+    local held = 0
+
+    for _, status in ipairs({ 200, 404 }) do
+      for _, variant in ipairs(VARIANTS) do
+        local client = make_sdk({ name = "link", respond = function()
+          return handed(target, status)
+        end }, sinks)
+        drive(client, target, variant.ctrl(), sinks)
+        append(sinks, surfaces("sdk", client))
+        held = held + kept(client)
+      end
+    end
+
+    local left = diagnostic(sinks)
+    local leaked = {}
+    for _, s in ipairs(left) do
+      local found = capability_leaks(s.text)
+      if 0 < #found then
+        leaked[#leaked + 1] = s.name .. " [" .. table.concat(found, ", ") .. "]"
+      end
+    end
+
+    say("clean: link swept " .. #left .. " surface(s), " .. #leaked .. " leak(s)")
+
+    assert.are.equal(0, #leaked, "a link to a file leaked through: " .. table.concat(leaked, "; "))
+    assert.are.equal(0, held, "a client kept what a link holds after its call")
+  end)
+
+
+  it("the sweep can see a link: clean switched off shows it", function()
+    local target = link_op()
+    if target == nil then
+      pending("no answer of this SDK hands out a link to a file; nothing to sweep")
+      return
+    end
+
+    local sinks = {}
+    local client = make_sdk({ name = "link", respond = function()
+      return handed(target, 200)
+    end }, sinks, { active = false })
+    drive(client, target, { explain = {} }, sinks)
+
+    local seen = 0
+    for _, s in ipairs(diagnostic(sinks)) do
+      if 0 < #capability_leaks(s.text) then
+        seen = seen + 1
+      end
+    end
+    assert.is_true(0 < seen, "with clean off, nothing showed the link: the sweep is blind")
+  end)
+
 
   it("no capability URL leaves the SDK in any form", function()
     local slots = binary_slots()
@@ -1522,26 +1763,26 @@ describe("clean", function()
     end
 
     local sinks = {}
+    local seen = {}
     local hops = {}
     local errors = {}
+    local held = 0
 
     for _, slot in ipairs(slots) do
       -- A write follows to another origin only where its host is listed.
       for _, listed in ipairs(slot.way == "write" and { true, false } or { false }) do
         for _, far in ipairs(FAR) do
-          for _, variant in ipairs({
-            { name = "throw", ctrl = function() return {} end },
-            { name = "explain", ctrl = function() return { explain = {} } end },
-            { name = "nothrow", ctrl = function() return { throw = false, explain = {} } end },
-          }) do
+          for _, variant in ipairs(VARIANTS) do
             local key = slot.way .. "/" .. slot.slot .. "/" .. (listed and "listed" or "unlisted") ..
               "/" .. far.name .. "/" .. variant.name
+            local client = capability_sdk(sinks, listed, nil, { PlainFeature.new(seen) })
             local err = with_transport(far, slot, hops, function()
-              return transfer(capability_sdk(sinks, listed), slot, variant.ctrl(), sinks)
+              return transfer(client, slot, variant.ctrl(), sinks)
             end)
             if err ~= nil then
               errors[key] = err
             end
+            held = held + kept(client)
           end
         end
       end
@@ -1558,6 +1799,20 @@ describe("clean", function()
     say("clean: capability swept " .. #sinks .. " surface(s), " .. #leaked .. " leak(s)")
 
     assert.are.equal(0, #leaked, "a capability URL leaked through: " .. table.concat(leaked, "; "))
+
+    -- The URL is a secret of its call: the client keeps none of it, and the
+    -- plain words beside its signature stay readable.
+    local hid = {}
+    for _, text in ipairs(seen) do
+      if text ~= table.concat(PLAIN, " ") then
+        hid[#hid + 1] = text
+      end
+    end
+    say("clean: capability left " .. held .. " value(s) with the client, hid plain words in " ..
+      #hid .. " call(s)")
+    assert.are.equal(0, held, "a client kept what a capability URL holds after its call")
+    assert.is_true(0 < #seen, "no call was asked what it hides")
+    assert.are.same({}, hid, "a call hides plain words")
 
     -- The positive half: the redirect was followed, and what was refused says so.
     local reached = false

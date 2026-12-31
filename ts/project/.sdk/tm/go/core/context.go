@@ -25,6 +25,7 @@ type Context struct {
 	Options  map[string]any // Go cannot guard it; the root context's is a copy, so no write reaches a request
 	Optable  []any          // the option table make-options builds; read it through Option
 	CleanCfg any            // the clean registry, beside the options rather than in them
+	Links    any            // the links a call held when it was copied for work that may outlive it
 	Opmap    map[string]*Operation
 	Opmu     *sync.Mutex
 	Response *Response

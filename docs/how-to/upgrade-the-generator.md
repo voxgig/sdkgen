@@ -8592,6 +8592,32 @@ certificate that the platform doesn't trust, such as a self-signed one, is
 refused there from now on: name the certificate in `tls.fingerprint` or its
 authority in `tls.ca`.
 
+### Expect a `go`, `py`, `php`, `rb`, `lua`, or `perl` client to mask an answer's text and its links
+
+These clients now mask what `ts` and `js` mask, wherever it leaves the client:
+
+- A field whose name `clean.keys` covers, such as `access_token`, in the text of
+  an answer as well as in the body parsed from it. The
+  [part for `ts` and `js`](#expect-a-ts-or-js-client-to-mask-the-fields-of-an-answer-in-its-text)
+  names the places where it showed.
+- A signed link that a redirect names,
+  [for its own call alone](#expect-a-ts-or-js-client-to-mask-a-signed-link-for-its-own-call-alone).
+  The client no longer keeps the link, or masks a plain word of its query
+  wherever that word occurs.
+- A link to a file that an answer hands out, where
+  [the model says that it stands](#expect-a-ts-or-js-client-to-mask-the-links-to-a-file-that-an-answer-hands-out).
+  The `cache` feature stores no such answer.
+
+The data of an entity and what `direct()` returns are not masked. If a program
+of yours reads such a field or link out of an error, an explain record, or a
+log, read it from there instead.
+
+Every client that masks such links, `ts` and `js` among them, now masks a link
+that holds more than eight URLs only where it is the whole value. Inside a
+sentence such a link shows. A link that repeats `https://` made the search for
+it take a time that grew with the square of the text's length: 3.8 seconds for
+130 KB in a `js` client.
+
 ### Expect a `ts` or `js` download to wait for a file that is not ready
 
 A download that the API answers with `202` and a `Retry-After` header used to

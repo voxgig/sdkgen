@@ -3,8 +3,10 @@
 from __future__ import annotations
 from typing import Any, Iterable
 import base64
+from bisect import bisect_right
 import json
 from numbers import Number
+import re
 import threading
 from types import ModuleType
 from urllib.parse import quote
@@ -31,6 +33,31 @@ _DROP = object()
 
 # The key of what stands in for a body of bytes; its value is the kind.
 _BINARY = "binary$"
+
+# An escape that can hide what a JSON string says from a search of the text.
+_ESCAPED = re.compile(r'\\["/u\\]')
+
+# An escape that the end of a text cuts short.
+_CUT = re.compile(r"\\(u[0-9a-f]{0,3})?\Z", re.IGNORECASE | re.ASCII)
+
+# Where a URL begins, its scheme in any case: as it stands, percent-encoded or
+# in base64.
+_URL_START = re.compile(r"https?(?:://|%3A%2F%2F)|[as][hf]r[0u][cu](?:[hf]m6ly|dovl)",
+                        re.IGNORECASE | re.ASCII)
+
+# The search of a text for held links stays linear while no link holds more
+# URLs than this.
+_MOST_URLS = 8
+
+# What stands between a name and its value.
+_COLON = re.compile(r"[\x00-\x20]*:[\x00-\x20]*")
+
+# What to stop at in a value, and within one that is a list or a map.
+_VALUE = re.compile(r'[\x00-\x20",\[\]{}]')
+_NESTED = re.compile(r'"|[\[{]+|[\]}]+')
+
+# Half of a surrogate pair, which JSON.stringify escapes and UTF-8 refuses.
+_SURROGATE = re.compile("[\ud800-\udfff]")
 
 
 def _normkey(key: Any) -> str:
@@ -77,6 +104,107 @@ def _clean_config(ctx: Any) -> dict[str, Any]:
     return make_clean_config(clean_defaults())
 
 
+# The client's registry, and what this call alone masks beside it.
+def _call_config(ctx: Any) -> dict[str, Any]:
+    cfg = _clean_config(ctx)
+    own = _prop(_prop(ctx, "out"), "clean")
+    links = _call_links(ctx, cfg["min"])
+    if own is None and links is None:
+        return cfg
+    return {**cfg, "values": _longest_first(cfg["values"] + (own or [])), "links": links}
+
+
+# The model says where a link may stand: its name need not tell a capability.
+# None is registered, for a list holds many, and an entity keeps its own. The
+# URLs come sorted, each with the place of the longest other that it begins
+# with; the forms that name no host are told by standing alone.
+def _call_links(ctx: Any, least: int) -> dict[str, Any] | None:
+    entity = _prop(ctx, "entity")
+    if entity is None:
+        return None
+    paths = _prop(_prop(_prop(_prop(ctx, "config"), "entity"), entity.get_name()), "links")
+    if not isinstance(paths, list):
+        return None
+
+    met: set[str] = set()
+    held: set[str] = set()
+    alone: set[str] = set()
+
+    def add(link: Any) -> None:
+        if isinstance(link, str) and least <= len(link) and link not in met and \
+                ("/" in link or "?" in link):
+            met.add(link)
+            for form in _forms(link):
+                (held if _URL_START.match(form) and len(_URL_START.findall(form)) <= _MOST_URLS
+                 else alone).add(form)
+
+    fields = []
+    for path in paths:
+        if path.startswith("header:"):
+            add(header_value(_prop(_prop(ctx, "response"), "headers"), path[7:].lower()))
+        else:
+            fields.append(path.split("."))
+
+    # The list grows as it is walked, and each value in it is read once.
+    result = _prop(ctx, "result")
+    body, resdata, text = [_prop(result, name) for name in ("body", "resdata", "text")]
+    nodes = [_prop(entity, "_data"), _prop(ctx, "reqdata"), body]
+    nodes += [getattr(record, "_data", record)
+              for record in (resdata if isinstance(resdata, list) else [resdata])]
+    read = set()
+    for node in nodes:
+        if not isinstance(node, (dict, list, tuple)) or id(node) in read:
+            continue
+        read.add(id(node))
+        if isinstance(node, dict):
+            for names in fields:
+                val: Any = node
+                for name in names:
+                    val = val.get(name) if isinstance(val, dict) else None
+                add(val)
+            nodes += list(node.values())
+        else:
+            nodes += node
+
+    # An event stream, or an answer that did not parse, has its fields there alone.
+    if isinstance(text, str) and (body is None or _prop(body, RAW_BODY) is not None):
+        for names in fields:
+            for link in _field_texts(text, names[-1]):
+                add(link)
+
+    if not held and not alone:
+        return None
+    return {**_sort_links(sorted(held)), "alone": alone}
+
+
+def _sort_links(urls: list[str]) -> dict[str, Any]:
+    inner: list[int] = []
+    for i, url in enumerate(urls):
+        at = i - 1
+        while -1 < at and not url.startswith(urls[at]):
+            at = inner[at]
+        inner.append(at)
+    return {"urls": urls, "inner": inner}
+
+
+# The longest URL held that a text begins with at a place. Each one that it
+# does begins the last of them sorted before the text as well. A slice copies,
+# so the text is read only as far as a URL held still follows it.
+def _link_at(links: dict[str, Any], text: str, start: int) -> str | None:
+    urls, inner = links["urls"], links["inner"]
+    at, size = 0, 64
+    while True:
+        head = text[start:start + size]
+        at = bisect_right(urls, head, at)
+        if len(head) < size or len(urls) <= at or not urls[at].startswith(head):
+            break
+        size *= 2
+    at -= 1
+    while -1 < at and not head.startswith(urls[at]):
+        at = inner[at]
+    return urls[at] if -1 < at else None
+
+
 def make_clean_config(cleanopts: Any) -> dict[str, Any]:
     opts = cleanopts if isinstance(cleanopts, dict) else {}
     mask = opts.get("mask")
@@ -115,6 +243,11 @@ def _forms(value: str) -> list[str]:
     return out
 
 
+# Longest first, so a prefix of one value cannot break another.
+def _longest_first(values: list[str]) -> list[str]:
+    return sorted(values, key=len, reverse=True)
+
+
 # Requests on other threads clean while one registers, so a registration
 # publishes a new list and never changes a published one.
 _REGISTERING = threading.Lock()
@@ -122,16 +255,27 @@ _REGISTERING = threading.Lock()
 
 # Register a secret value. Idempotent; shorter than `min` is not a secret
 # the SDK can mask without blanking ordinary text.
+def _register(values: list[str], least: int, value: Any) -> list[str]:
+    if not isinstance(value, str) or len(value) < least:
+        return values
+    added = [form for form in _forms(value) if least <= len(form) and form not in values]
+    return _longest_first(values + added) if added else values
+
+
 def clean_add_util(ctx: Any, value: Any) -> None:
     cfg = _clean_config(ctx)
-    if not isinstance(value, str) or len(value) < cfg["min"]:
-        return
     with _REGISTERING:
-        values = cfg["values"]
-        added = [form for form in _forms(value)
-                 if len(form) >= cfg["min"] and form not in values]
-        if added:
-            cfg["values"] = sorted(values + added, key=len, reverse=True)
+        cfg["values"] = _register(cfg["values"], cfg["min"], value)
+
+
+# For a value that is a secret of this call alone, which ends with it: a
+# client that kept each would hold and search more with every download.
+def clean_add_call_util(ctx: Any, value: Any) -> None:
+    out = _prop(ctx, "out")
+    if out is None:
+        clean_add_util(ctx, value)
+    else:
+        out["clean"] = _register(out.get("clean") or [], _clean_config(ctx)["min"], value)
 
 
 # Every scalar under a sensitive name, at any depth and of any shape: a
@@ -168,11 +312,180 @@ def _mask_value(cfg: dict[str, Any], value: str) -> str:
 
 
 def _clean_string(cfg: dict[str, Any], text: str) -> str:
-    out = text
+    links = cfg.get("links")
+    if links is not None and text in links["alone"]:
+        return _mask_value(cfg, text)
+    spans = _field_spans(cfg, text)
+    if links is not None:
+        spans += _link_spans(cfg, links, text)
+    out = _mask_spans(cfg, text, spans)
     for value in cfg["values"]:
         if value in out:
             out = out.replace(value, _mask_value(cfg, value))
     return out
+
+
+# What stands in a text from one place to another, and what to write there.
+_Span = tuple[int, int, str]
+
+
+# The secrets of a text are masked at once: a mask could hide a name or a link
+# from the next search. A registered value that holds a field, as a key file
+# does, is masked whole.
+def _mask_spans(cfg: dict[str, Any], text: str, spans: list[_Span]) -> str:
+    if not spans:
+        return text
+
+    for value in cfg["values"]:
+        at = text.find(value)
+        while -1 < at:
+            spans.append((at, at + len(value), _mask_value(cfg, value)))
+            at = text.find(value, at + len(value))
+
+    out: list[str] = []
+    last: _Span = (0, 0, "")
+    for span in sorted(spans, key=lambda s: (s[0], -s[1])):
+        if last[1] <= span[0]:
+            out += [last[2], text[last[1]:span[0]]]
+            last = span
+        elif last[1] < span[1]:
+            last = (last[0], span[1], cfg["mask"])
+    return "".join(out) + last[2] + text[last[1]:]
+
+
+def _link_spans(cfg: dict[str, Any], links: dict[str, Any], text: str) -> list[_Span]:
+    spans: list[_Span] = []
+    for found in _URL_START.finditer(text):
+        link = _link_at(links, text, found.start())
+        if link is not None:
+            spans.append((found.start(), found.start() + len(link), _mask_value(cfg, link)))
+    return spans
+
+
+# JSON inside a text: what stands under a sensitive name, and each string that
+# holds JSON or a link in turn. A text need not begin where a string does, so
+# each quote may open one: every second quote belongs to the same reading,
+# which masks a value within another once.
+def _field_spans(cfg: dict[str, Any], text: str) -> list[_Span]:
+    spans: list[_Span] = []
+    named: dict[str, bool] = {}
+    links = cfg.get("links")
+    alone = None if links is None else links["alone"]
+    masked = [0, 0]
+    reading = 0
+    at = text.find('"')
+    while -1 < at:
+        end = _string_end(text, at)
+        token = text[at:end]
+        start = _field_value(text, end)
+        if masked[reading] <= start:
+            secret = named.get(token)
+            if secret is None:
+                secret = named[token] = _sensitive_key(cfg, _unquote(token))
+            if secret:
+                to = masked[reading] = _value_end(text, start)
+                if text[start:to] not in ("", "null"):
+                    held = _unquote(text[start:to])
+                    spans.append((start, to, _quote(
+                        cfg["mask"] if held is None else _mask_value(cfg, held))))
+        held = _unquote_cut(token) if _ESCAPED.search(token) else None
+        if held is not None:
+            clear = _clean_string(cfg, held)
+            if held != clear:
+                spans.append((at, end, _quote(clear)))
+        link = _between(token) if alone else ""
+        if alone and link in alone:
+            spans.append((at + 1, at + 1 + len(link), _mask_value(cfg, link)))
+        reading = 1 - reading
+        at = text.find('"', max(at + 1, end - 1))
+    return spans
+
+
+# Where the value of a JSON field begins, for a name that ends at `end`; -1
+# where no value follows it.
+def _field_value(text: str, end: int) -> int:
+    colon = _COLON.match(text, end)
+    return -1 if colon is None else colon.end()
+
+
+# What a text states, as JSON does, for each field of a name.
+def _field_texts(text: str, name: str) -> list[str | None]:
+    token = _quote(name)
+    out: list[str | None] = []
+    at = text.find(token)
+    while -1 < at:
+        start = _field_value(text, at + len(token))
+        if -1 < start and text.startswith('"', start):
+            out.append(_unquote_cut(text[start:_string_end(text, start)]))
+        at = text.find(token, at + 1)
+    return out
+
+
+# Past the JSON string that begins at `at`: a quote ends it unless an odd run
+# of backslashes stands before that quote.
+def _string_end(text: str, at: int) -> int:
+    start = at + 1
+    while True:
+        end = text.find('"', start)
+        if end < 0:
+            return len(text)
+        if "\\" != text[end - 1]:
+            return end + 1
+        part = text[start:end]
+        if 0 == (len(part) - len(part.rstrip("\\"))) % 2:
+            return end + 1
+        start = end + 1
+
+
+# Past the JSON value that begins at `at`, a list or a map whole.
+def _value_end(text: str, at: int) -> int:
+    depth = 0
+    while True:
+        found = (_NESTED if 0 < depth else _VALUE).search(text, at)
+        if found is None:
+            return len(text)
+        at = found.end()
+        if '"' == found[0]:
+            at = _string_end(text, found.start())
+            if 0 == depth:
+                return at
+        elif found[0][0] in "[{":
+            depth += len(found[0])
+        elif depth <= len(found[0]):
+            return found.start() + depth
+        else:
+            depth -= len(found[0])
+
+
+# What a JSON string says; None where the text is no whole one.
+def _unquote(token: str) -> str | None:
+    if len(token) < 2 or not token.startswith('"') or not token.endswith('"'):
+        return None
+    if "\\" not in token:
+        return token[1:-1]
+    try:
+        return str(json.loads(token))
+    except ValueError:
+        return None
+
+
+# A JSON string as JSON.stringify writes it.
+def _quote(text: str) -> str:
+    return _SURROGATE.sub(lambda half: "\\u%04x" % ord(half[0]), json.dumps(text, ensure_ascii=False))
+
+
+# What stands between a string's quotes, the last of which a cut text lacks.
+def _between(token: str) -> str:
+    return token[1:-1] if 1 < len(token) and token.endswith('"') else token[1:]
+
+
+# As _unquote, for a string that may run past the end of its text.
+def _unquote_cut(token: str) -> str | None:
+    for whole in (token, token + '"', _CUT.sub("", token) + '"'):
+        held = _unquote(whole)
+        if held is not None:
+            return held
+    return None
 
 
 def _sensitive_key(cfg: dict[str, Any], key: Any) -> bool:
@@ -379,10 +692,10 @@ def _clean_exception(cfg: dict[str, Any], binary: list[dict[str, Any]], err: Bas
 # Clean a value on its way out. A string is redacted; an exception is
 # redacted in place; anything else comes back as a masked plain-data copy.
 def clean_util(ctx: Any, val: Any) -> Any:
-    cfg = _clean_config(ctx)
-
-    if cfg["active"] is False:
+    if _clean_config(ctx)["active"] is False:
         return val
+
+    cfg = _call_config(ctx)
 
     if isinstance(val, str):
         return _clean_string(cfg, val)
@@ -402,10 +715,8 @@ def clean_key(ctx: Any, key: Any) -> bool:
     return _sensitive_key(_clean_config(ctx), key)
 
 
-# Whether a named value is a secret: by its name, or by a registered value
-# it holds. Answered with clean off too: a redirect asks, not a diagnostic.
+# Whether a named value is a secret: by its name, or since clean would mask
+# what it holds. Answered with clean off too: a redirect asks, not a diagnostic.
 def clean_secret_util(ctx: Any, key: Any, value: Any) -> bool:
-    cfg = _clean_config(ctx)
-    if _sensitive_key(cfg, key):
-        return True
-    return isinstance(value, str) and any(v in value for v in cfg["values"])
+    return clean_key(ctx, key) or \
+        (isinstance(value, str) and value != _clean_string(_call_config(ctx), value))

@@ -270,6 +270,13 @@ function CacheFeature:_through(ctx, fullurl, fetchdef, inner)
     return table.unpack(out, 2, out.n)
   end
 
+  -- A link to a file is good for a while, and may be good once: a stored one
+  -- would answer the call that asks for a fresh one.
+  if type(ctx.point) == "table" and ctx.point.links ~= nil then
+    self:_track("bypass")
+    return inner(ctx, fullurl, fetchdef)
+  end
+
   local headers = fetchdef ~= nil and fetchdef["headers"] or nil
   local key = method .. " " .. fullurl .. " " .. self:_digest(ctx, headers)
   local now = self:_now()

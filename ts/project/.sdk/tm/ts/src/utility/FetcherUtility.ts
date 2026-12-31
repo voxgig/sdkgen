@@ -454,7 +454,7 @@ async function fetcher(
 
 // The one way to send a request to another origin: bare, with the headers
 // given and nothing of the client's. A credential among them is the link's
-// own, sent as stated and masked from then on.
+// own, sent as stated and masked for its call.
 async function bareRequest(ctx: Context, url: string, spec: {
   method?: string, headers?: Record<string, any>, body?: any, signal?: any, transfer?: any, reopen?: any,
 } = {}): Promise<Response | Error> {

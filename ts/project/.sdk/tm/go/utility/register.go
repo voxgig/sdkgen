@@ -12,6 +12,7 @@ func init() {
 func registerAll(u *core.Utility) {
 	u.Clean = cleanUtil
 	u.CleanAdd = cleanAddUtil
+	u.CleanAddCall = cleanAddCallUtil
 	u.CleanSecret = cleanSecretUtil
 	u.CleanExplain = cleanExplain
 	u.Done = doneUtil
@@ -80,6 +81,11 @@ func overrideUtil(u *core.Utility, key string, val any) bool {
 	case "cleanAdd":
 		if fn, ok := val.(func(ctx *core.Context, val any)); ok {
 			u.CleanAdd = fn
+			return true
+		}
+	case "cleanAddCall":
+		if fn, ok := val.(func(ctx *core.Context, val any)); ok {
+			u.CleanAddCall = fn
 			return true
 		}
 	case "cleanSecret":

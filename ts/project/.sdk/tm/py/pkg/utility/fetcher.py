@@ -997,36 +997,36 @@ def fetcher_util(ctx: ProjectNameContext, fullurl: str,
 
     sys_fetch = option(ctx, OPTION["system.fetch"])
 
-    def fetch(target: str, fdef: dict[str, Any]) -> Any:
-        if sys_fetch is None:
-            return _default_http_fetch(target, fdef, ctx, fullurl)
-        if callable(sys_fetch):
-            sending = _SENDING.set(ctx)
-            try:
-                return sys_fetch(target, fdef)
-            finally:
-                _SENDING.reset(sending)
-        return None, ctx.make_error("fetch_invalid",
-                                    OPTION["system.fetch"]["path"] + " is not a valid function")
-
     # A transfer, or a request carrying a file, is held to the hop rule
     # whatever fetch sends it; a supplied fetch is asked not to follow.
     follows = _governed(ctx, fetchdef) and fetchdef.get("redirect") in (None, "follow")
 
-    def send(fdef: dict[str, Any]) -> Any:
+    def send(ctx: ProjectNameContext, fdef: dict[str, Any]) -> Any:
+        def fetch(target: str, fdef: dict[str, Any]) -> Any:
+            if sys_fetch is None:
+                return _default_http_fetch(target, fdef, ctx, fullurl)
+            if callable(sys_fetch):
+                sending = _SENDING.set(ctx)
+                try:
+                    return sys_fetch(target, fdef)
+                finally:
+                    _SENDING.reset(sending)
+            return None, ctx.make_error("fetch_invalid",
+                                        OPTION["system.fetch"]["path"] + " is not a valid function")
+
         if follows:
             return _follow_redirects(ctx, fetch, fullurl, fdef)
         return fetch(fullurl, fdef)
 
     if transfer_of(ctx, fetchdef) is None:
-        out: tuple[dict[str, Any] | None, Any] = send(fetchdef)
+        out: tuple[dict[str, Any] | None, Any] = send(ctx, fetchdef)
         return out
     return watch_signal(fetchdef.get("signal"), *timed_transfer(ctx, fetchdef, send))
 
 
 # The one way to send a request to another origin: bare, with the headers
 # given and nothing of the client's. A credential among them is the link's
-# own, sent as stated and masked from then on.
+# own, sent as stated and masked for this call.
 def bare_request(ctx: ProjectNameContext, url: str,
                  spec: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, Any]:
     spec = spec if isinstance(spec, dict) else {}
@@ -1062,7 +1062,7 @@ _SCHEME_TOKEN = re.compile(r"^[A-Za-z][\w.+-]*\s+(\S+)$", re.ASCII)
 
 # The whole value, and the token after a scheme word.
 def _stated(ctx: Any, value: str) -> None:
-    add = getattr(getattr(ctx, "utility", None), "clean_add", None)
+    add = getattr(getattr(ctx, "utility", None), "clean_add_call", None)
     if not callable(add):
         return
     add(ctx, value)

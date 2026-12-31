@@ -32,6 +32,8 @@ import (
 
 const sessionSize = 5000
 
+const sessionSigned = "q8Zt4LmW2xYb"
+
 type sessionRef struct {
 	entity   string
 	accessor string
@@ -316,7 +318,7 @@ func (l *sessionListener) serve(w http.ResponseWriter, r *http.Request) {
 		nid := "s" + strconv.Itoa(len(l.kept))
 		location := u + "/" + nid
 		if "elsewhere" == fault {
-			location = l.other + location
+			location = l.other + location + "?signature=" + sessionSigned
 		}
 		l.kept[nid] = &keptSession{id: nid, size: int(size), dialect: dialect, location: location}
 		sessionReply(w, 201, with(map[string]string{"location": location}),
@@ -884,6 +886,17 @@ func sessionCases() []sessionCase {
 		if strings.Contains(fmt.Sprint(ctx.Utility.Clean(ctx, map[string]any{"told": told})), told) {
 			t.Fatal("the create's Location is not a secret")
 		}
+		masked := func(own *sdk.ProjectNameSDK) {
+			t.Helper()
+			forms := []any{told, strings.TrimPrefix(told, "http://"), "signature=" + sessionSigned, sessionSigned}
+			at := own.GetRootCtx()
+			for i, seen := range at.Utility.Clean(at, forms).([]any) {
+				if "[redacted]" != seen {
+					t.Errorf("the client shows form %d of the session's URL: %v", i, seen)
+				}
+			}
+		}
+		masked(client)
 		_, err := ent.send(sessionContent(7), nil, nil)
 		refused(t, err, "binary_redirect_refused")
 		token, _ := ent.token()
@@ -894,6 +907,14 @@ func sessionCases() []sessionCase {
 		if strings.Contains(fmt.Sprint(ctx.Utility.Clean(ctx, map[string]any{"url": u})), u) {
 			t.Fatal("the token's url is not a secret")
 		}
+		if u != told {
+			t.Fatalf("the token's url: %s", u)
+		}
+		later := newClient(t, base, map[string]any{"hosts": []any{"localhost"}}, nil)
+		if _, err := sessionOf(entityOf(later, ref.accessor)).resume(token); nil != err {
+			t.Fatal(err)
+		}
+		masked(later)
 	})
 
 	add("write: false refuses before any request", func(t *testing.T, ref sessionRef, net *sessionListener, base string) {

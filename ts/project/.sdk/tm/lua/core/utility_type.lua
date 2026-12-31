@@ -11,6 +11,7 @@ function Utility.new()
   -- All utility functions are set by the register module
   self.clean = nil
   self.clean_add = nil
+  self.clean_add_call = nil
   self.clean_secret = nil
   self.clean_explain = nil
   self.done = nil
