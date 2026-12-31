@@ -6580,10 +6580,9 @@ describe('a client chooses, refuses and marks by the set of schemes it sends', (
             tail(out))
         }
 
-        // A target whose feature source cannot be trimmed ships this suite in an SDK without the feature too.
+        // scala and clojure build every feature's suite, whatever the model holds.
         const carried = model.features.includes('secrets')
-        if (null != model.secrets && (carried ||
-          false === makeModel([target]).main.kit.target[target].feature.trim)) {
+        if (null != model.secrets && (carried || ['scala', 'clojure'].includes(target))) {
           const sout = secretsSuiteOut(t, secrets, sdkroot, model.name)
           if (null == sout) return
           const skipped = otherSkips(target, sout, sdkroot)
