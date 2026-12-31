@@ -58,6 +58,7 @@ import {
   mediaFailures, mediaPrinted, mediaRaised, mediaRaises, mediaRecord,
 } from './mediaprobes'
 import { FOLLOW_CASES, FOLLOW_FEATURES, FOLLOW_MODEL } from './followcases'
+import { LINK_CASES } from './linkcases'
 import { ALLOW_OUTCOMES, ALLOW_PROBES, allowOutcomes } from './allowprobes'
 import { TLS_EOF_LUA_PROBE, TLS_EOF_SERVER, TLS_PROBE, TLS_SERVER } from './tlsprobes'
 import { TLS_CASES, TLS_PIN_PROBES, tlsOutcomes } from './tlspinprobes'
@@ -7128,6 +7129,66 @@ describe('the binary corpus section runs from a generated SDK', () => {
       ok(null != counted, target + ': the runner did not run feature.binary:\n' + tail(ran.out))
       strictEqual(Number(counted![1]), BINARY_CASES.length, counted![0])
       strictEqual(Number(counted![2]), BINARY_CASES.length, counted![0])
+    })
+  }
+})
+
+
+// The cases of a file that goes by a link, by their section of the corpus.
+const LINK_SETS: Record<string, any[]> = { link: LINK_CASES }
+
+// The targets with a runner of those cases, each run by the command of its row.
+const LINK_CORPUS_LANES: CorpusLane[] = [
+  {
+    ...CORPUS_LANES.find((lane) => 'ts' === lane.target)!,
+    runner: 'test/feature/binary/LinkCorpus.test.ts',
+    command: () => Fs.existsSync(TSC) ? { bin: process.execPath, env: nestedTestEnv(),
+      args: ['--test', '--test-reporter=tap', Path.join('dist-test', 'feature', 'binary', 'LinkCorpus.test.js')] } : null,
+  },
+]
+
+describe('the link sections of the corpus run from a generated SDK', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-linkcorpus-'))
+    const testdir = Path.join(tmp, '.sdk', 'test')
+    Fs.mkdirSync(testdir, { recursive: true })
+    const sets = Object.entries({ basic: BINARY_CASES, ...LINK_SETS }).map(([name, set]) => [name, { set }])
+    Fs.writeFileSync(Path.join(testdir, 'test.json'),
+      JSON.stringify({ feature: { binary: Object.fromEntries(sets) } }, inKeyOrder, 2))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const lane of LINK_CORPUS_LANES) {
+    const { target } = lane
+    test(target + ': every case of a link runs against the generated client', async (t) => {
+      const sdkroot = Path.join(tmp, target)
+      const files = await generateTo(target, sdkroot, SECRETS_MODEL + '\n' + laneModel(target), EVERY_FEATURE)
+      ok(null != files[lane.runner], target + ': no runner of the link cases')
+      const cmd = lane.command()
+      if (null == cmd) return t.skip('no usable ' + target + ' toolchain here (' + lane.needs + ')')
+      const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+      ok(null == notready, target + ': ' + notready)
+      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+      ok(ran.ok, target + ': the link cases FAILED:\n' + failedTail(ran.out))
+      for (const [name, set] of Object.entries(LINK_SETS)) {
+        const counted = ran.out.match(ranLine('binary\\.' + name))
+        ok(null != counted, target + ': the runner did not run feature.binary.' + name + ':\n' + tail(ran.out))
+        t.diagnostic(target + ': ' + counted![0])
+        strictEqual(Number(counted![1]), set.length, counted![0])
+        strictEqual(Number(counted![2]), set.length, counted![0])
+      }
+
+      // The runner of the binary section reads its own cases alone.
+      const basic = CORPUS_LANES.find((one) => target === one.target)!.command()!
+      const beside = run(basic.bin, basic.args, sdkroot, basic.env)
+      ok(beside.ok && ranLine('binary').test(beside.out),
+        target + ': the corpus runner fails beside the link cases:\n' + failedTail(beside.out))
     })
   }
 })

@@ -1,0 +1,117 @@
+import { test, describe } from 'node:test'
+import { deepStrictEqual, ok } from 'node:assert'
+
+import Fs from 'node:fs'
+import Path from 'node:path'
+
+import { LINK_CASES } from './linkcases'
+
+
+const PKG = Path.resolve(__dirname, '..')
+
+const SETS: Record<string, any[]> = { link: LINK_CASES }
+
+const TARGETS = ['ts']
+
+const runner = (target: string) => Fs.readFileSync(Path.join(PKG, 'project', '.sdk', 'tm', target,
+  'test', 'feature', 'binary', 'LinkCorpus.test.' + target), 'utf8')
+
+// What a link's fact in the model says stands somewhere in an answer, and more.
+const PARTS = ['url', 'expires', 'method', 'headers', 'fields', 'digest']
+
+// Each key that a case may have, by the part of it that has the key.
+const FORM: Record<string, string[]> = {
+  case: ['name', 'slot', 'fact', 'plugin', 'feature', 'options', 'origin', 'file', 'control', 'steps'],
+  slot: ['way', 'kind', 'method', 'session', 'direct', 'complete'],
+  fact: [...PARTS, 'media', 'origins', 'session', 'send'],
+  origin: ['api', 'far', 'other'],
+  file: ['size'],
+  step: ['do', 'opts', 'ctrl', 'source', 'token', 'own', 'client', 'wire', 'out'],
+  client: ['options', 'feature'],
+  wire: ['req', 'res'],
+  req: ['to', 'op', 'url', 'bare', 'method', 'headers', 'body', 'has', 'lacks'],
+  res: ['link', 'record', 'status', 'headers', 'body', 'lost'],
+  link: [...PARTS, 'part'],
+  out: ['err', 'bytes', 'info', 'token', 'link', 'record'],
+  err: ['code', 'status', 'has', 'lacks'],
+}
+
+// What the parts of a case are, and the values that a key takes.
+const VALUES: Record<string, any[]> = {
+  way: ['read', 'write'],
+  kind: ['action', 'load', 'record'],
+  session: ['graph', 'google', 'ietf', 'tus'],
+  do: ['bytes', 'put', 'link', 'abort', 'call'],
+  to: ['api', 'far', 'other'],
+  op: ['link', 'complete', 'direct'],
+  control: ['bare', 'secret', 'wire'],
+}
+
+
+function unknown(kase: any): string[] {
+  const out: string[] = []
+  const held = (part: string, node: any) => {
+    if (null == node || 'object' !== typeof node) return
+    for (const [key, value] of Object.entries<any>(node)) {
+      if (!FORM[part].includes(key)) out.push(part + '.' + key)
+      if ('fact' !== part && null != VALUES[key] && !VALUES[key].includes(value)) out.push(part + '.' + key + ' ' + value)
+    }
+  }
+  held('case', kase);
+  ['slot', 'origin', 'file'].forEach((part) => held(part, kase[part]));
+  [kase.fact].flat().forEach((fact) => held('fact', fact))
+  for (const step of kase.steps) {
+    held('step', step)
+    held('client', step.client)
+    held('out', step.out)
+    held('err', step.out?.err)
+    for (const { req, res, ...more } of step.wire ?? []) {
+      held('wire', more)
+      held('req', req)
+      held('res', res)
+      held('link', res?.link)
+    }
+  }
+  return out
+}
+
+
+describe('linkcases', () => {
+
+  for (const [name, set] of Object.entries(SETS)) {
+
+    test(name + ': the cases are data, each with a name of its own', () => {
+      const text = JSON.stringify(set)
+      deepStrictEqual(JSON.parse(text), set)
+      ok(!text.includes('\\u0000'), 'a case holds a U+0000')
+      const names = set.map((kase) => kase.name)
+      deepStrictEqual(names.filter((one, i) => i !== names.indexOf(one)), [])
+    })
+
+    test(name + ': a case has no key and no value that the runner does not know', () => {
+      deepStrictEqual(set.flatMap((kase) => unknown(kase).map((what) => kase.name + ': ' + what)), [])
+    })
+
+    test(name + ': a case expects no error code that the reference does not document', () => {
+      const folder = Path.join(PKG, '..', 'docs', 'reference')
+      const pages = Fs.readdirSync(folder).filter((file) => file.endsWith('.md'))
+        .map((file) => Fs.readFileSync(Path.join(folder, file), 'utf8')).join('\n')
+      const codes = set.flatMap((kase) => kase.steps).map((step: any) => step.out?.err?.code)
+      deepStrictEqual([...new Set(codes)].filter((code) => null != code && !pages.includes('`' + code + '`')), [])
+    })
+  }
+
+  for (const target of TARGETS) {
+    test(target + ': the runner reads each key of the form, in less than 450 lines', () => {
+      const source = runner(target)
+      const keys = Object.values(FORM).flat().filter((key) => !FORM.fact.includes(key))
+      deepStrictEqual(keys.filter((key) => !new RegExp('\\b' + key + '\\b').test(source)), [])
+      ok(source.split('\n').length < 450, 'the runner is ' + source.split('\n').length + ' lines')
+    })
+  }
+
+  test('each kind of check has a case that it must find something in', () => {
+    const controls = Object.values(SETS).flat().map((kase) => kase.control).filter((one) => null != one)
+    deepStrictEqual([...new Set(controls)].sort(), [...VALUES.control].sort())
+  })
+})
