@@ -39,7 +39,9 @@ file. In `ts` and `js`, a file
 [behind a link](../reference/features.md#files-behind-a-link) is a second
 request of the run that asked for the link: it goes out once that answer has
 been read, between `PreResponse` and `PreResult`, so the last two stages see
-the finished transfer.
+the finished transfer. A large file that goes to an
+[upload session at its link](../reference/features.md#an-upload-session-at-a-link)
+takes several requests there.
 
 A caller can cancel an operation through its control's `signal`, in the
 idiom of each target: an `AbortSignal` in `ts` and `js`, a

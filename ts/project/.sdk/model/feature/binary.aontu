@@ -299,6 +299,6 @@ main: kit: feature: binary: option: {
   attempts: desc: 'Attempts of one `save()` with the `resume` plugin, the first included.'
   restart: desc: 'Whether a file that changed between attempts restarts from zero, where false fails with `binary_changed`.'
   'session.chunk': desc: 'The bytes an upload session sends per append, lowered to a maximum the server declares.'
-  'session.attempts': desc: 'The appends of an upload session that may fail in a row before `send()` gives up.'
+  'session.attempts': desc: 'The appends of an upload session that may fail in a row before the upload gives up.'
   now: desc: 'A clock to use in place of the system\'s.'
 }
