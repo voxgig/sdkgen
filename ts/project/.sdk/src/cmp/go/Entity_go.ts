@@ -62,11 +62,9 @@ const Entity = cmp(function Entity(props: any) {
     (null == slot.write ? '' : `, Write: ${JSON.stringify(slot.write)}`) +
     (null == slot.omit ? '' : `, Omit: []string{${slot.omit.map((name: string) => JSON.stringify(name)).join(', ')}}`) +
     '}'])
-  // Only an entity with a slot that sends data has its slots in columns.
-  const slotTable = sends ? goEntries(slotRows, '\t') :
-    slotRows.map(([name, value]) => `\t${name}: ${value},\n`).join('')
+  const slotTable = goEntries(slotRows, '\t')
   const constNames = named.map((name: string) => `${cls}Binary${camelify(name)}`)
-  const constWidth = sends ? Math.max(...constNames.map((name) => name.length)) : 0
+  const constWidth = Math.max(0, ...constNames.map((name) => name.length))
   const slotConsts = named.map((name: string, i: number) =>
     `\t${constNames[i].padEnd(constWidth)} = ${JSON.stringify(name)}`).join('\n')
   const slotParam = 0 === named.length ? '' : named.length < slots.length ? 'slot ...string' :

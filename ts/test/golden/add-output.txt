@@ -736,7 +736,7 @@ src/cmp/go/Config_go.ts e4526ad5adfa
 src/cmp/go/EntityBase_go.ts eb07d50f8572
 src/cmp/go/EntityOperation_go.ts 76a52d6224f2
 src/cmp/go/EntityTypes_go.ts 7d15badd61dc
-src/cmp/go/Entity_go.ts 7d914e78ae92
+src/cmp/go/Entity_go.ts 2c8c4b10e198
 src/cmp/go/Gitignore_go.ts 93490d4fab7a
 src/cmp/go/Language_go.ts 949948dba5d9
 src/cmp/go/MainEntity_go.ts a9cedc8e4fe0
