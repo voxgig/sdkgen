@@ -1,7 +1,8 @@
 import { deepStrictEqual, notStrictEqual, ok, strictEqual } from 'node:assert'
 import { after, before, beforeEach, describe, test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { gunzipSync } from 'node:zlib'
-import { collect } from '../../src/content/content.js'
+import { BufferContent, collect } from '../../src/content/content.js'
 import { generatePng } from '../../src/content/png.js'
 import { GeneratedWav } from '../../src/content/wav.js'
 import { arm, bytesOf, rawRequest, reprOf, type Running, start, TOKEN, wavFile } from '../helpers.js'
@@ -9,6 +10,8 @@ import { arm, bytesOf, rawRequest, reprOf, type Running, start, TOKEN, wavFile }
 const PILOT = '/api/show/studio/episode/pilot/audio'
 const ART = '/api/show/studio/artwork'
 const PILOT_SIZE = 1048620
+
+const altered = (url: string) => url.replace(/signature=.*$/, 'signature=0')
 
 describe('fault arming is off unless the environment allows it', () => {
   let app: Running
@@ -97,6 +100,8 @@ describe('faults', () => {
       ['a count of zero', { fault: 'cut', count: 0 }],
       ['a relative match path', { fault: 'cut', match: { path: 'api/show' } }],
       ['an unknown match key', { fault: 'cut', match: { query: 'x' } }],
+      ['an unknown origin', { fault: 'cut', match: { origin: 'third' } }],
+      ['a fault of the second origin without it', { fault: 'partlost' }],
     ] as const) {
       test(`${label} is refused`, async () => {
         const res = await arm(app, body as any)
@@ -105,10 +110,17 @@ describe('faults', () => {
       })
     }
 
-    test('a redirect to the second origin needs one', async () => {
+    test('a fault that names another origin needs it running', async () => {
       const lone = await start({ config: { faults: true } })
       try {
-        strictEqual((await arm(lone, { fault: 'redirect', to: 'second' })).status, 400)
+        for (const body of [
+          { fault: 'redirect', to: 'second' },
+          { fault: 'redirect', to: 'third' },
+          { fault: 'status', match: { origin: 'second' } },
+          { fault: 'partlost', match: { origin: 'second' } },
+        ]) {
+          strictEqual((await arm(lone, body)).status, 400)
+        }
         strictEqual((await arm(lone, { fault: 'redirect', to: 'same' })).status, 201)
       } finally {
         await lone.close()
@@ -443,5 +455,160 @@ describe('faults', () => {
     await own.close()
     ok((await pending).closed)
     ok(Date.now() - t0 < 2000)
+  })
+
+  describe('at the second origin', () => {
+    const LINK = '/api/show/studio/episode/pilot/audio-download-link'
+    const firedAt = async () => (await (await fetch(`${app.base}/debug/fault`)).json()).fired
+    const armAt = (body: Record<string, unknown>) =>
+      arm(app, { ...body, match: { ...(body.match as object), origin: 'second' } })
+    const linkTo = async () => (await (await app.call(LINK)).json()).url as string
+    const openParts = async () => {
+      const res = await app.call('/api/multipart', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ show_id: 'studio', episode_id: 'longform', size: 100 }),
+      })
+      strictEqual(res.status, 201)
+      return `/api/multipart/${(await res.json()).id}`
+    }
+    const partAt = async (path: string) =>
+      (await (await app.call(`${path}/part/1`, { method: 'POST' })).json()).upload_url as string
+    const store = (url: string, redirect: RequestRedirect = 'follow') =>
+      fetch(url, { method: 'PUT', redirect, body: new Uint8Array(wavFile(100)) })
+
+    test('a fault fires at the origin that it names, and only there', async () => {
+      const url = await linkTo()
+      await armAt({ fault: 'status', status: 403, count: 2 })
+      strictEqual((await app.call(LINK)).status, 200)
+      strictEqual((await fetch(altered(url))).status, 403)
+      for (const status of [403, 403, 200]) strictEqual((await fetch(url)).status, status)
+      const { pathname: path } = new URL(url)
+      deepStrictEqual(
+        (await firedAt()).map(({ id: _, ...fired }: any) => fired),
+        [1, 2].map(() => ({ fault: 'status', method: 'GET', path, origin: 'second' })),
+      )
+      await arm(app, { fault: 'status', status: 500 })
+      strictEqual((await fetch(url)).status, 200)
+    })
+
+    test('only the storage has faults there', async () => {
+      await armAt({ fault: 'status' })
+      const id = app.second!.put(new BufferContent(Buffer.from('abc'), 'audio/wav'))
+      strictEqual((await fetch(`${app.secondBase}/files/${id}`)).status, 200)
+      strictEqual((await fetch(`${app.secondBase}/debug/requests`)).status, 200)
+      strictEqual((await fetch(await linkTo())).status, 503)
+    })
+
+    test('a download by a link is cut, altered, or answered by a page', async () => {
+      const url = await linkTo()
+      const { pathname, search } = new URL(url)
+      const path = pathname + search
+      const headers = { authorization: undefined }
+      await armAt({ fault: 'cut', after: 10 })
+      const cut = await rawRequest(app.secondBase!, { method: 'GET', path, headers })
+      strictEqual(cut.headers['content-length'], String(PILOT_SIZE))
+      ok(cut.body.equals(pilot.subarray(0, 10)))
+
+      await armAt({ fault: 'corrupt', at: 5 })
+      const corrupt = await bytesOf(await fetch(url))
+      strictEqual(corrupt[5], pilot[5] ^ 0xff)
+
+      await armAt({ fault: 'wrongtype' })
+      strictEqual((await fetch(url)).headers.get('content-type'), 'text/html')
+
+      await armAt({ fault: 'stall', after: 10, ms: 300 })
+      const stalled = await rawRequest(app.secondBase!, { method: 'GET', path, headers }, 3000)
+      ok(stalled.closed)
+      ok(stalled.body.equals(pilot.subarray(0, 10)))
+    })
+
+    test('redirect: a download goes to the same URL at the third origin', async () => {
+      const url = await linkTo()
+      await armAt({ fault: 'redirect', to: 'third', status: 302 })
+      const res = await fetch(url, { redirect: 'manual' })
+      strictEqual(res.status, 302)
+      strictEqual(res.headers.get('location'), url.replace(app.secondBase!, app.thirdBase!))
+
+      await armAt({ fault: 'redirect', to: 'third', status: 302 })
+      ok((await bytesOf(await fetch(url))).equals(pilot))
+    })
+
+    test('redirect: a part goes to the third origin with its body, and still arrives', async () => {
+      const path = await openParts()
+      const url = await partAt(path)
+      await armAt({ fault: 'redirect', to: 'third', match: { method: 'PUT' } })
+      const first = await store(url, 'manual')
+      strictEqual(first.status, 307)
+      const stored = await store(first.headers.get('location')!)
+      strictEqual(stored.status, 200)
+      const etag = stored.headers.get('etag')
+      deepStrictEqual(await (await app.call(`${path}/part`)).json(), [{ part_number: 1, etag, size: 100 }])
+      strictEqual((await app.call(path, { method: 'DELETE' })).status, 204)
+    })
+
+    test('redirect: a request to the API lands at the third origin as well', async () => {
+      await arm(app, { fault: 'redirect', match: { path: ART }, to: 'third' })
+      const res = await app.call(ART)
+      ok(res.url.startsWith(`${app.thirdBase}/files/`))
+      ok((await bytesOf(res)).equals(png))
+    })
+
+    test('partlost: a part is acknowledged and forgotten', async () => {
+      const path = await openParts()
+      const url = await partAt(path)
+      await armAt({ fault: 'partlost' })
+      const lost = await store(url)
+      strictEqual(lost.status, 200)
+      const parts = [{ part_number: 1, etag: lost.headers.get('etag') }]
+      const complete = () =>
+        app.call(`${path}/complete`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ parts }),
+        })
+      const refused = await complete()
+      strictEqual(refused.status, 400)
+      strictEqual((await refused.json()).message, 'Parts are missing: 1')
+      strictEqual((await store(url)).headers.get('etag'), parts[0].etag)
+      strictEqual((await complete()).status, 200)
+    })
+
+    test('status: a session answers it to an append and keeps its bytes', async () => {
+      const res = await app.call('/api/show/studio/episode/longform/audio-session', { method: 'POST' })
+      const { uploadUrl } = await res.json()
+      const append = () =>
+        fetch(uploadUrl, {
+          method: 'PUT',
+          headers: { 'content-range': 'bytes 0-99/100' },
+          body: new Uint8Array(wavFile(100)),
+        })
+      await armAt({ fault: 'status', status: 503, retryAfter: 1, match: { method: 'PUT' } })
+      const refused = await append()
+      deepStrictEqual([refused.status, refused.headers.get('retry-after')], [503, '1'])
+      deepStrictEqual((await (await fetch(uploadUrl)).json()).nextExpectedRanges, ['0-'])
+      strictEqual((await append()).status, 201)
+    })
+
+    test('a held connection there does not outlive the server', async () => {
+      const own = await start({ config: { faults: true }, second: true })
+      const { url } = await (await own.call(LINK)).json()
+      await arm(own, { fault: 'stallread', match: { origin: 'second' } })
+      const waiting = fetch(url).then(
+        () => 'answered',
+        () => 'dropped',
+      )
+      while (0 === (await (await fetch(`${own.base}/debug/fault`)).json()).fired.length) await sleep(5)
+      await own.close()
+      strictEqual(await waiting, 'dropped')
+    })
+  })
+
+  test('notready: a download is answered 202 with Retry-After, and then served', async () => {
+    await arm(app, { fault: 'notready', match: { path: PILOT }, retryAfter: 2 })
+    const res = await app.call(PILOT)
+    deepStrictEqual([res.status, res.headers.get('retry-after')], [202, '2'])
+    deepStrictEqual(await res.json(), { state: 'pending' })
+    ok((await bytesOf(await app.call(PILOT))).equals(pilot))
   })
 })

@@ -1,10 +1,11 @@
 import type { Config } from './config.js'
 import { notFound } from './errors.js'
+import { ExpiringStore } from './store/ExpiringStore.js'
 import { EpisodeStore, ShowStore } from './store/RecordStore.js'
 import { SlotStore, slotKey } from './store/SlotStore.js'
 import { UploadStore } from './store/UploadStore.js'
 import type { Intercept } from './transfer.js'
-import type { Episode, EpisodeView, Show, ShowView } from './types.js'
+import type { Episode, EpisodeView, Multipart, Show, ShowView, StorageSession } from './types.js'
 
 export interface AppContext {
   config: Config
@@ -12,16 +13,21 @@ export interface AppContext {
   episodes: EpisodeStore
   slots: SlotStore
   uploads: UploadStore
+  multiparts: ExpiringStore<Multipart>
+  sessions: ExpiringStore<StorageSession>
   intercept: Intercept
 }
 
 export function makeContext(config: Config, intercept: Intercept = {}): AppContext {
+  const slots = new SlotStore()
   return {
     config,
     shows: new ShowStore(),
     episodes: new EpisodeStore(),
-    slots: new SlotStore(),
+    slots,
     uploads: new UploadStore(config.limits.sessionTtlMs),
+    multiparts: new ExpiringStore((id) => slots.deletePrefix(slotKey('multipart', id, ''))),
+    sessions: new ExpiringStore(),
     intercept,
   }
 }
@@ -58,7 +64,10 @@ export function findEpisode(ctx: AppContext, showId: string, id: string): Episod
 export function removeEpisode(ctx: AppContext, episode: Episode): void {
   ctx.episodes.delete(episode.show_id, episode.id)
   ctx.slots.deletePrefix(slotKey('episode', episode.id, ''))
+  ctx.slots.deletePrefix(slotKey('incoming', episode.id, ''))
   ctx.uploads.deleteWhere((u) => u.episode_id === episode.id)
+  ctx.multiparts.deleteWhere((m) => m.episode_id === episode.id)
+  ctx.sessions.deleteWhere((s) => s.episode_id === episode.id)
 }
 
 export function removeShow(ctx: AppContext, show: Show): void {

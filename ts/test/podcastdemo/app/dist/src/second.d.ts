@@ -1,4 +1,5 @@
 import { type FastifyInstance } from 'fastify';
+import type { Config } from './config.js';
 import { type Content } from './content/content.js';
 export interface RecordedRequest {
     method: string;
@@ -13,7 +14,4 @@ export interface SecondOrigin {
     put(content: Content): string;
     url(path: string): string;
 }
-export declare function buildSecond(options: {
-    logLevel: string;
-    maxBody: number;
-}): SecondOrigin;
+export declare function buildSecond({ logLevel, limits }: Config): SecondOrigin;

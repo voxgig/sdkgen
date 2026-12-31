@@ -29,6 +29,21 @@ export function composeIntercepts(...all) {
             },
     };
 }
+// Has an intercept see the requests of a server or a plugin that `only` admits.
+export function addIntercept(fastify, { request: early, answer }, only = () => true) {
+    if (early) {
+        fastify.addHook('onRequest', async (request, reply) => {
+            if (only(request) && (await early(request, reply)))
+                return reply;
+        });
+    }
+    if (answer) {
+        fastify.addHook('preHandler', async (request, reply) => {
+            if (only(request) && (await answer(request, reply)))
+                return reply;
+        });
+    }
+}
 function displayType(type) {
     return type.startsWith('text/') ? `${type}; charset=utf-8` : type;
 }
@@ -43,8 +58,9 @@ export function planDownload(method, headers, slot, options) {
     const full = {
         ...base,
         'content-type': displayType(info.type),
-        'repr-digest': info.digest,
     };
+    if (false !== options.digest)
+        full['repr-digest'] = info.digest;
     if (options.ranges)
         full['accept-ranges'] = 'bytes';
     if (options.disposition)

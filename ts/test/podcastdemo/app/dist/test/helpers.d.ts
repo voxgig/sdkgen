@@ -6,6 +6,7 @@ type Init = Omit<RequestInit, 'body'> & {
 export interface Running extends PodcastApp {
     base: string;
     secondBase?: string;
+    thirdBase?: string;
     call(path: string, init?: Init): Promise<Response>;
     close(): Promise<void>;
 }
@@ -30,7 +31,7 @@ export interface RawResult {
 export declare function rawRequest(base: string, request: {
     method: string;
     path: string;
-    headers?: Record<string, string>;
+    headers?: Record<string, string | undefined>;
     body?: Buffer;
 }, waitMs?: number): Promise<RawResult>;
 export declare function arm(app: Running, body: Record<string, unknown>): Promise<Response>;
