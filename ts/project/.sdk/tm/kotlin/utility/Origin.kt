@@ -145,6 +145,11 @@ fun markBare(url: String, fetchdef: MutableMap<String, Any?>): MutableMap<String
 
 fun isBare(fetchdef: Any?): Boolean = (fetchdef as? Map<*, *>)?.get("bare") is Map<*, *>
 
+// The client's own tls trust judges the API's origins, and where a request that
+// is not bare began, as its credentials went there.
+fun trustHolds(ctx: Context?, url: String, first: String, fetchdef: Any?): Boolean =
+  (!isBare(fetchdef) && originOf(first) == originOf(url)) || apiOrigin(ctx, url)
+
 // The record of a bare request: its definition's, else its call's for the URL.
 // While a call has one on its way, a request to neither its URL nor one of the
 // API's origins is that request with its URL changed.

@@ -163,6 +163,31 @@ defmodule ProjectName.OriginTest do
     end
   end
 
+  # --- the origins that the client's own tls trust judges ------------------------
+
+  scoped "the tls trust holds there, and where a request that is not bare began" do
+    {api, files} = {@base <> "/x", "https://files.example.test/f"}
+    moved = "https://eu.example.test/x"
+    bare = Origin.mark_bare(files, S.jm([]))
+    own = reaching(@base)
+    declared = reaching(@base, point: OH.servers([OH.server_at("https://files.example.test")]))
+
+    for {ctx, url, first, fetchdef, held} <- [
+          {own, api, api, nil, true},
+          {own, files, api, nil, false},
+          {own, "http://api.example.test/x", api, nil, false},
+          # A chain that comes back, and a server that the operation declares.
+          {own, api, files, nil, true},
+          {declared, files, api, nil, true},
+          # A request that a feature sent elsewhere, credentials and all.
+          {own, moved, moved, nil, true},
+          {own, files, moved, nil, false},
+          {own, files, files, bare, false},
+          {own, api, files, bare, true}
+        ],
+        do: assert(Origin.trust_holds?(ctx, url, first, fetchdef) == held, "#{url} after #{first}")
+  end
+
   # --- a declared server as the client reaches it --------------------------------
 
   defp templated(url, template, variables),

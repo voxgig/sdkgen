@@ -17,7 +17,7 @@ use RUSTCRATE::utility::binary::{BodyPlan, PlanPart, SourceContent};
 use RUSTCRATE::utility::fetcher::bare_request;
 use RUSTCRATE::utility::option::{entry, path, walk};
 use RUSTCRATE::utility::origin::{
-    api_origin, bare_calls, bare_of, is_bare, link_origins, mark_bare, origin_of, server_url,
+    api_origin, bare_calls, bare_of, is_bare, link_origins, mark_bare, origin_of, server_url, trust_holds,
 };
 use RUSTCRATE::utility::voxgigstruct as vs;
 use RUSTCRATE::{
@@ -204,6 +204,35 @@ fn origin_a_direct_calls_url_is_the_apis_without_a_base() {
         assert_eq!(owns, api_origin(&ctx, "https://files.example.test/elsewhere", &Value::Noval));
         let api = "https://api.example.test/elsewhere";
         assert_eq!(!owns, api_origin(&ctx, api, &Value::Noval));
+    }
+}
+
+// --- the origins that the client's own tls trust judges --------------------------
+
+#[test]
+fn origin_the_tls_trust_holds_there_and_where_a_request_that_is_not_bare_began() {
+    let base = "https://api.example.test";
+    let (api, files) = ("https://api.example.test/x", "https://files.example.test/f");
+    let moved = "https://eu.example.test/x";
+    let plain = Value::empty_map();
+    let bare = Value::empty_map();
+    mark_bare(files, &bare);
+    let own = reaching(base, vec![], Value::Noval);
+    let declared = reaching(base, vec![], servers(vec![server("https://files.example.test")]));
+    for (ctx, url, first, def, held) in [
+        (&own, api, api, &plain, true),
+        (&own, files, api, &plain, false),
+        (&own, "http://api.example.test/x", api, &plain, false),
+        // A chain that comes back, and a server that the operation declares.
+        (&own, api, files, &plain, true),
+        (&declared, files, api, &plain, true),
+        // A request that a feature sent elsewhere, credentials and all.
+        (&own, moved, moved, &plain, true),
+        (&own, files, moved, &plain, false),
+        (&own, files, files, &bare, false),
+        (&own, api, files, &bare, true),
+    ] {
+        assert_eq!(held, trust_holds(ctx, url, first, def), "{} after {}", url, first);
     }
 }
 

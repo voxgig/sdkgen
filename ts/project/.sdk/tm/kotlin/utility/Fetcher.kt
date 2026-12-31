@@ -207,8 +207,9 @@ internal fun followRedirects(
 ): MutableMap<String, Any?> {
   val trust = tlsTrust(ctx)
   @Suppress("UNCHECKED_CAST")
-  return followRedirects(ctx, fullurl, fetchdef) { url, def -> fetchOnce(ctx, url, def, trust) }
-    as MutableMap<String, Any?>
+  return followRedirects(ctx, fullurl, fetchdef) { url, def ->
+    fetchOnce(ctx, url, def, trust?.takeIf { trustHolds(ctx, url, fullurl, def) })
+  } as MutableMap<String, Any?>
 }
 
 private val FILE_REDIRECT = listOf(301, 302, 307, 308)

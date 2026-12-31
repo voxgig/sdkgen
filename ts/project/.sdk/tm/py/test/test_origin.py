@@ -20,7 +20,8 @@ from projectname_sdk import ProjectNameSDK
 from projectname_sdk.config import shared_config
 from projectname_sdk.utility.fetcher import bare_request, fetcher_util
 from projectname_sdk.utility.option import DERIVED, OPTION
-from projectname_sdk.utility.origin import api_origin, bare_guard, is_bare, mark_bare, server_url
+from projectname_sdk.utility.origin import (
+    api_origin, bare_guard, is_bare, mark_bare, server_url, trust_holds)
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 from test.feature_harness import make_response
@@ -377,6 +378,23 @@ def test_api_origin_direct_without_base(world):
     bctx = based.ctx()
     bctx.out["direct"] = {"path": world.otherhost + "/direct", "query": {}}
     assert api_origin(bctx, world.otherhost + "/elsewhere") is False
+
+
+def test_trust_holds(world):
+    s = stack(world, over={"base": "https://api.example.test"})
+    api, files, moved = ("https://api.example.test/x", "https://files.example.test/f",
+                         "https://eu.example.test/x")
+    bare = mark_bare(files, {"headers": {}})
+    declared = {"servers": [{"url": "https://files.example.test"}]}
+    for url, first, fetchdef, point, held in [
+            (api, api, {}, None, True), (files, api, {}, None, False),
+            ("http://api.example.test/x", api, {}, None, False),
+            # A chain that comes back, and a server that the operation declares.
+            (api, files, {}, None, True), (files, api, {}, declared, True),
+            # A request that a feature sent elsewhere, credentials and all.
+            (moved, moved, {}, None, True), (files, moved, {}, None, False),
+            (files, files, bare, None, False), (api, files, bare, None, True)]:
+        assert trust_holds(s.ctx(point), url, first, fetchdef) is held, (url, first, fetchdef, point)
 
 
 # --- a server a point declares, as the client reaches it -------------------------

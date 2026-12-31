@@ -42,8 +42,10 @@ import KOTLINPACKAGE.utility.bareOf
 import KOTLINPACKAGE.utility.bareRequest
 import KOTLINPACKAGE.utility.fetcher
 import KOTLINPACKAGE.utility.makePoint
+import KOTLINPACKAGE.utility.markBare
 import KOTLINPACKAGE.utility.serverUrl
 import KOTLINPACKAGE.utility.struct.Struct
+import KOTLINPACKAGE.utility.trustHolds
 
 @Suppress("UNCHECKED_CAST")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -518,6 +520,31 @@ class OriginTest {
     val based = live(map("base", apibase))
     based.out["direct"] = map("path", "$otherhost/direct", "query", map())
     assertFalse(apiOrigin(based, "$otherhost/elsewhere"))
+  }
+
+  @Test
+  fun trustHolds_atTheApisOriginsAndWhereARequestThatIsNotBareBegan() {
+    val client = open(map("base", "https://api.example.test"))
+    val api = "https://api.example.test/x"
+    val files = "https://files.example.test/f"
+    val moved = "https://eu.example.test/x"
+    val bare = markBare(files, map("headers", map()))
+    val declared = map("servers", listOf(map("url", "https://files.example.test")))
+    val holds = { url: String, first: String, def: Any?, point: MutableMap<String, Any?>? ->
+      trustHolds(ctx(client, point), url, first, def)
+    }
+    assertEquals(
+      listOf(true, false, false, true, true, true, false, false, true),
+      listOf(
+        holds(api, api, map(), null), holds(files, api, map(), null),
+        holds("http://api.example.test/x", api, map(), null),
+        // A chain that comes back, and a server that the operation declares.
+        holds(api, files, map(), null), holds(files, api, map(), declared),
+        // A request that a feature sent elsewhere, credentials and all.
+        holds(moved, moved, map(), null), holds(files, moved, map(), null),
+        holds(files, files, bare, null), holds(api, files, bare, null),
+      ),
+    )
   }
 
   // --- a server a point declares, as the client reaches it --------------------

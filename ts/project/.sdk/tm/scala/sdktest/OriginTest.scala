@@ -433,6 +433,24 @@ object SdkOriginTestMain {
     check(!Origin.apiOrigin(based, otherhost + "/elsewhere"), "a direct call's origin beside a base")
   }
 
+  def trustHoldsAtTheApisOriginsAndWhereARequestThatIsNotBareBegan(): Unit = {
+    val client = open(om("base" -> "https://api.example.test"))
+    val api = "https://api.example.test/x"
+    val files = "https://files.example.test/f"
+    val moved = "https://eu.example.test/x"
+    val bare = Origin.markBare(files, om("headers" -> om()))
+    val declared = om("servers" -> jl(om("url" -> "https://files.example.test")))
+    for ((url, first, fetchdef, point, held) <- List(
+        (api, api, om(), null, true), (files, api, om(), null, false),
+        ("http://api.example.test/x", api, om(), null, false),
+        // A chain that comes back, and a server that the operation declares.
+        (api, files, om(), null, true), (files, api, om(), declared, true),
+        // A request that a feature sent elsewhere, credentials and all.
+        (moved, moved, om(), null, true), (files, moved, om(), null, false),
+        (files, files, bare, null, false), (api, files, bare, null, true)))
+      check(held == Origin.trustHolds(ctxOf(client, point), url, first, fetchdef), url + " after " + first)
+  }
+
   // --- a server a point declares, as the client reaches it --------------------
 
   private def server(): JMap[String, Object] = om("url" -> "https://eu.files.example.test/v1",
@@ -892,6 +910,8 @@ object SdkOriginTestMain {
         (() => apiOriginWithoutABaseNeitherTheBaseNorARelativeServerNamesAnOrigin()),
       "apiOriginWithoutABaseTheUrlADirectCallWasGivenNamesOne" ->
         (() => apiOriginWithoutABaseTheUrlADirectCallWasGivenNamesOne()),
+      "trustHoldsAtTheApisOriginsAndWhereARequestThatIsNotBareBegan" ->
+        (() => trustHoldsAtTheApisOriginsAndWhereARequestThatIsNotBareBegan()),
       "serverUrlEachVariableTakesTheServerOptionsValueByItsNameElseItsDefault" ->
         (() => serverUrlEachVariableTakesTheServerOptionsValueByItsNameElseItsDefault()),
       "serverUrlAVariableWithNeitherIsMissingAndAStandInInTestMode" ->

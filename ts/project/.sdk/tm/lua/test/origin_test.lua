@@ -856,6 +856,26 @@ describe("origin", function()
       assert.is_false(originmod.api_origin(based, bases().otherhost .. "/elsewhere"),
         "with a base, the URL direct() was given is the API's")
     end)
+
+    it("holds the tls trust there, and where a request that is not bare began", function()
+      local s = stack({}, { options = { base = "https://api.example.test" } })
+      local api, files, moved = "https://api.example.test/x", "https://files.example.test/f",
+        "https://eu.example.test/x"
+      local bare = originmod.mark_bare(files, { headers = {} })
+      local declared = { servers = { { url = "https://files.example.test" } } }
+      for i, row in ipairs({
+        { api, api, {}, nil, true }, { files, api, {}, nil, false },
+        { "http://api.example.test/x", api, {}, nil, false },
+        -- A chain that comes back, and a server that the operation declares.
+        { api, files, {}, nil, true }, { files, api, {}, declared, true },
+        -- A request that a feature sent elsewhere, credentials and all.
+        { moved, moved, {}, nil, true }, { files, moved, {}, nil, false },
+        { files, files, bare, nil, false }, { api, files, bare, nil, true },
+      }) do
+        assert.are.equal(row[5], originmod.trust_holds(s:ctx(row[4]), row[1], row[2], row[3]),
+          "row " .. i .. ": " .. row[1] .. " after " .. row[2])
+      end
+    end)
   end)
 
 

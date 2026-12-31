@@ -572,6 +572,27 @@ class OriginTest extends TestCase
             'with a base, the URL direct() was given is the API\'s');
     }
 
+    public function testTrustHolds(): void
+    {
+        $s = $this->stack(options: ['base' => 'https://api.example.test']);
+        [$api, $files, $moved] = ['https://api.example.test/x', 'https://files.example.test/f',
+            'https://eu.example.test/x'];
+        $bare = ProjectNameOrigin::markBare($files, ['headers' => []]);
+        $declared = ['servers' => [['url' => 'https://files.example.test']]];
+        foreach ([
+            [$api, $api, [], null, true], [$files, $api, [], null, false],
+            ['http://api.example.test/x', $api, [], null, false],
+            // A chain that comes back, and a server that the operation declares.
+            [$api, $files, [], null, true], [$files, $api, [], $declared, true],
+            // A request that a feature sent elsewhere, credentials and all.
+            [$moved, $moved, [], null, true], [$files, $moved, [], null, false],
+            [$files, $files, $bare, null, false], [$api, $files, $bare, null, true],
+        ] as $i => [$url, $first, $def, $point, $held]) {
+            $this->assertSame($held, ProjectNameOrigin::trustHolds($s->ctx($point), $url, $first, $def),
+                'row ' . $i . ': ' . $url . ' after ' . $first);
+        }
+    }
+
     // --- a server a point declares, as the client reaches it ----------------------
 
     private function serverUrl(Stack $s, array $server, string $url, string ...$missing): void

@@ -15,6 +15,7 @@ local OPTION = optionmod.OPTION
 local origin_of = originmod.origin_of
 local api_origin = originmod.api_origin
 local is_bare = originmod.is_bare
+local trust_holds = originmod.trust_holds
 
 local getonly_refusal = require("utility.getonly")
 
@@ -717,8 +718,8 @@ end
 -- or where a body would go to another origin, the 3xx is the answer. Another
 -- origin is not sent the credentials unless both are the API's own. A
 -- governed request always says "manual": follow_redirects decides its hops,
--- around whatever fetch is used.
-local function default_http_fetch(ctx, fullurl, fetchdef)
+-- around whatever fetch is used. `first` is where its chain began.
+local function default_http_fetch(ctx, fullurl, fetchdef, first)
   local trust, untrusted = tls.trust(option(ctx, OPTION["tls.fingerprint"]),
     option(ctx, OPTION["tls.ca"]))
   if untrusted ~= nil then
@@ -754,7 +755,8 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
       end
       fetchdef = signed
     end
-    local res, err = send_once(url, fetchdef, trust, type(ctx) == "table" and function(status, headers)
+    local held = trust ~= nil and trust_holds(ctx, url, first, fetchdef) and trust or nil
+    local res, err = send_once(url, fetchdef, held, type(ctx) == "table" and function(status, headers)
       return response_body.text_bound(ctx, status, headers)
     end or nil)
     -- Each answer names the URL that gave it, which the cost feature checks
@@ -965,7 +967,7 @@ local function fetcher_util(ctx, fullurl, fetchdef)
     if sys_fetch ~= nil then
       return sys_fetch(url, def)
     end
-    return default_http_fetch(ctx, url, def)
+    return default_http_fetch(ctx, url, def, fullurl)
   end
   -- A transfer, or a request carrying a file, is held to the hop rule
   -- whatever fetch sends it.
