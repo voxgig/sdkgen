@@ -2351,8 +2351,8 @@ main: kit: flow: BasicBoxFlow: {
 // Shapes that real definitions declare, one to an entity: an action alone, a record made and then read as a
 // page, a create that only an action reaches, a text body beside a read, creates that a call's fields choose
 // between, one with a file in a form, a file read at a route of no record, or of more than its id, writes that
-// answer text, one of them to a raw body, a path parameter named as a secret beside fields that differ in case
-// alone, a load at the API's root, and an upload whose calls each need a header or a query argument.
+// answer text, a raw body with such an answer or a record's, a path parameter named as a secret beside fields
+// that differ in case alone, a load at the API's root, and an upload that needs a header or a query argument.
 const DECLARED_SHAPES = (() => {
   type More = { action?: string, asks?: string[], header?: string, query?: string, sides?: string }
   const arg = (kind: string, name: string) =>
@@ -2494,6 +2494,10 @@ main: kit: flow: File${cap(name)}Flow: { entity: "${name}", kind: "file", name: 
   { o: "remove", i: { ref: "receipt_ref01", suffix: "_rm0" }, m: { id: "receipt01" } }
 `) + entity('seal', { weight: 'INTEGER' }, {
     create: [point('POST /vault/{vault_id}/seal', { sides: text + '\n' + said.sides })],
+  }) + entity('ticket', { expires: 'INTEGER' }, {
+    create: [point('POST /ticket', { query: 'callback', sides: `
+      rb: { kind: "raw", media: "application/jwt", binary: true }
+      rs: { kind: "json", media: "application/json" }` })],
   })
 })()
 

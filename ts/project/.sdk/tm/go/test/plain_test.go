@@ -1151,16 +1151,17 @@ func TestPlainAFileOfAMultipartIsTakenOrRefusedAsAWholeBodyIs(t *testing.T) {
 
 // pnTaken tells whether a point's request takes one of the names a call gives. A raw body
 // holds none, so an argument has to. A GraphQL request takes what the variables of its
-// document do, one of which may be the whole call.
+// document do, and one that names nothing takes the whole call.
 func pnTaken(point map[string]any, names []string) bool {
 	given := func(path string, key string) bool {
 		items, _ := vs.GetPath(point, path).([]any)
 		return slices.ContainsFunc(items, func(item any) bool {
 			name, _ := core.ToMapAny(item)[key].(string)
-			return "" == name || slices.Contains(names, name)
+			return slices.Contains(names, name)
 		})
 	}
 	if nil != point["graphql"] {
+		names = append(names, "")
 		return given("graphql.vars", "from")
 	}
 	return "raw" != vs.GetPath(point, "body.kind") || given("args.params", "name") ||
@@ -1183,10 +1184,10 @@ func TestPlainTypedCallKeepsALargeId(t *testing.T) {
 				"json": func() any { return map[string]any{} }}, nil
 		}}}))
 	utility := client.GetRootCtx().Utility
-	hook := utility.FeatureHook
-	utility.FeatureHook = func(ctx *sdk.Context, name string) {
+	fetcher := utility.Fetcher
+	utility.Fetcher = func(ctx *sdk.Context, url string, fetchdef map[string]any) (any, error) {
 		point = ctx.Point
-		hook(ctx, name)
+		return fetcher(ctx, url, fetchdef)
 	}
 	ran := 0
 	for _, ent := range plEntities(client) {
