@@ -670,11 +670,12 @@ def _slot_kind(config, entity, point, opname, way=None):
 
 
 def _unnamed_read(config, entity):
-    points = vs.getpath(config, ["entity", entity, "op", "load", "points"])
+    points = [p for name in ("load", "create", "update", "patch", "remove")
+              for p in vs.getpath(config, ["entity", entity, "op", name, "points"]) or []]
     return any(isinstance(p, dict) and p.get("active") is not False and
                not (p.get("select") or {}).get("$action") and
                (p.get("response") or {}).get("kind") == "raw" and
-               (p.get("response") or {}).get("binary") is True for p in points or [])
+               (p.get("response") or {}).get("binary") is True for p in points)
 
 
 def _binary_fields(point):

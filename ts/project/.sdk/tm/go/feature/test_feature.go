@@ -684,13 +684,15 @@ func slotKind(config map[string]any, entity string, point map[string]any, opname
 }
 
 func unnamedRead(config map[string]any, entity string) bool {
-	points, _ := vs.GetPath(config, []any{"entity", entity, "op", "load", "points"}).([]any)
-	for _, p := range points {
-		pm, _ := p.(map[string]any)
-		action, _ := vs.GetPath(pm, []any{"select", "$action"}).(string)
-		if "" == action && false != pm["active"] && "raw" == vs.GetPath(pm, []any{"response", "kind"}) &&
-			true == vs.GetPath(pm, []any{"response", "binary"}) {
-			return true
+	for _, name := range []string{"load", "create", "update", "patch", "remove"} {
+		points, _ := vs.GetPath(config, []any{"entity", entity, "op", name, "points"}).([]any)
+		for _, p := range points {
+			pm, _ := p.(map[string]any)
+			action, _ := vs.GetPath(pm, []any{"select", "$action"}).(string)
+			if "" == action && false != pm["active"] && "raw" == vs.GetPath(pm, []any{"response", "kind"}) &&
+				true == vs.GetPath(pm, []any{"response", "binary"}) {
+				return true
+			}
 		}
 	}
 	return false

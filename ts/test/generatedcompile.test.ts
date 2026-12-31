@@ -26597,6 +26597,27 @@ const SHAPE_SLIP = shapeEntity('slip', `
       } ]
     }`)
 
+// Bytes that a create makes from a record's fields and an update takes as they
+// are: an unnamed slot that no load reads.
+const SHAPE_MURAL = shapeEntity('mural', `
+    create: {
+      name: "create"
+      points: [ {
+        g: {}, m: "POST", o: "/mural", s: [{ lit: "mural" }], bf: ["label"], br: ["label"]
+        rs: { kind: "raw", media: "image/png", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+    update: {
+      name: "update"
+      points: [ {
+        g: { params: [ ${shapeId('u01')} ] }
+        m: "PUT", o: "/mural/{id}", s: [{ lit: "mural" }, { var: "id" }]
+        rb: { kind: "raw", media: "image/png", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }`)
+
 const shapeArg = (kind: string, name: string, required: boolean, type = 'STRING') =>
   `{ k: "${kind}", n: "${name}", or: "${name}", r: ${required}, t: "\`$${type}\`" }`
 
@@ -27025,7 +27046,7 @@ const shapePlugins = (names: string[]) =>
 // The other shapes at once, beside a lane's own model: for a target whose
 // suites take any shape, every run of its lanes then holds them.
 const MIXED = [CLEAN_BINARY, SHAPE_POSTER, SHAPE_COVER, SHAPE_MEMO, SHAPE_DROP, SHAPE_DOC, SHAPE_SLIP,
-  madeFileEntities()].join('\n')
+  SHAPE_MURAL, madeFileEntities()].join('\n')
 
 const mixed = (target: string) => SHAPE_TARGETS.includes(target) ? '\n' + MIXED : ''
 
