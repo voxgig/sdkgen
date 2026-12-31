@@ -1450,6 +1450,23 @@ void mockTable(const Slot& s) {
   expect(404 == mock(bare, s, "load", vmap({ { "if-match", Value("*") } })).status, "never written, if-match *");
 }
 
+// A file's slot as test mode describes it: that of the record the call answered
+// or, where the answer is text and names none, the first of its size.
+Value filledSlot(const std::shared_ptr<ProjectNameSDK>& sdk, const Slot& p, const SdkEntityPtr& made,
+    int64_t size) {
+  Value held = getp(testFeature(sdk)->slots(), p.entity);
+  if ("raw" != as_str(getp(getp(p.point, "response"), "kind"))) {
+    return getp(getp(held, as_str(getp(made->data(), "id"))), p.field);
+  }
+  if (held.is_map()) {
+    for (const auto& kv : *held.as_map()) {
+      Value slot = getp(kv.second, p.field);
+      if (slot.is_map() && size == getp(slot, "size").as_int()) return slot;
+    }
+  }
+  return Value::undef();
+}
+
 void partsCase(const Slot& p) {
   if ("create" != p.op) return;
   store(p.entity, "a multipart create fills the field's slot", [&]() {
@@ -1462,8 +1479,7 @@ void partsCase(const Slot& p) {
     map_put(data, "title", Value("t"));
     e->createWith(data, BinarySources{ { p.field, binary::bytes(content, std::nullopt,
       std::string("image/png")) } }, Value::undef());
-    std::string id = as_str(getp(e->data(), "id"));
-    Value slot = getp(getp(getp(testFeature(sdk)->slots(), p.entity), id), p.field);
+    Value slot = filledSlot(sdk, p, e, 5);
     expect(slot.is_map() && 5 == getp(slot, "size").as_int() && "image/png" == as_str(getp(slot, "type")),
       "the field's slot: " + vs::jsonify(testFeature(sdk)->slots(), 0));
     expect(std::string::npos == vs::jsonify(e->data(), 0).find("PART"), "the record holds the part");
@@ -1514,8 +1530,7 @@ void partSourceCase(const Slot& p) {
         return "part";
       });
     });
-    std::string id = as_str(getp(made->data(), "id"));
-    Value slot = getp(getp(getp(testFeature(sdk)->slots(), p.entity), id), p.field);
+    Value slot = filledSlot(sdk, p, made, 10);
     expect(slot.is_map() && 10 == getp(slot, "size").as_int(),
       "the field's slot: " + vs::jsonify(testFeature(sdk)->slots(), 0));
   });
