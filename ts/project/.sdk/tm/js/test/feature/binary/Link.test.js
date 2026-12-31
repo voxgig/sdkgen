@@ -8,8 +8,8 @@ const { BaseFeature, ProjectNameSDK } = require('../../..')
 const { atPath, finishes, keyed } = require('../../utility/index')
 const {
   adding, AUTH, BARE, basic, CANARY, carries, client, CONFIG, counting: countingFrom,
-  credentialed: held, directly, directOps, featured, handed, handle, has, holding: holds, inFuture,
-  kept, label, lacking, linkSlots, listen, needs, partials, PROBE, probing, quoted, refused,
+  credentialed: held, directly, directOps, directWays, featured, handed, handle, has, holding: holds,
+  inFuture, kept, label, lacking, linkSlots, listen, needs, partials, PROBE, probing, quoted, refused,
   SECRETS, signature, stating, strange, tmpdir, turnedOn,
 } = require('./BinarySupport')
 
@@ -91,9 +91,11 @@ const asked = []
 const own = []
 const gets = []
 
-// The type the slot's link declares, made one: `image/*` is an image.
-const media = () => String(current?.point.links[0].media ?? 'application/octet-stream')
+// A type that a file can have, of one that is declared: `image/*` is an image.
+const typed = (media) => String(media ?? 'application/octet-stream')
   .replace('*/*', 'application/octet-stream').replace('/*', '/x-test')
+
+const media = () => typed(current?.point.links[0].media)
 
 const file = (req, over = {}) => {
   const headers = { 'content-type': media(), etag: ETAG,
@@ -2036,14 +2038,15 @@ describe('binary: indirect', {
 
     test(label(slot) + ': in test mode a file put by the link is the one that is read', () => counted(async () => {
       const read = SLOTS.find((one) => slot.entity === one.entity && slot.slot === one.slot && 'read' === one.way)
+      const [declared] = directWays(slot.entity, slot.slot, 'read')
       current = read ?? slot
-      const type = media()
+      const type = null == declared ? media() : typed(declared.media)
       current = slot
       const sdk = offline()
       const both = await holding(sdk, slot, seeded)
       strictEqual(await within(both, 0).put(sdk.binary.bytes('another take', { type })), both.ent)
       deepStrictEqual([stored(sdk).size, stored(sdk).type], [12, type])
-      if (null != read || directly(slot.entity, slot.slot, 'read')) {
+      if (null != read || null != declared) {
         strictEqual(Buffer.from(await both.h.bytes()).toString(), 'another take')
       }
     }))
@@ -2063,8 +2066,7 @@ describe('binary: indirect', {
         if (has('fs')) strictEqual(await goes(SIZE - 1, sdk.binary.path(onDisk())), 'link')
         if (has('stream')) strictEqual(await goes(1, sdk.binary.stream(flowing())), 'direct')
         // A file that states no type has its own operation's, by the link too.
-        const { media: declared } = CONFIG.entity[slot.entity].op[direct[0]].points.find((point) =>
-          'raw' === point.body?.kind && slot.slot === (point.select?.$action ?? '')).body
+        const [{ media: declared }] = directWays(slot.entity, slot.slot, 'write')
         slot.point.links = [{ url: slot.point.links[0].url, slot: slot.slot, dir: 'write', media: 'audio/other' }]
         await goes(0, FILE)
         strictEqual(gets[0].headers['content-type'], /^[^*]+$/.test(declared ?? '') ? declared : 'audio/other')

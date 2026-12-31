@@ -995,7 +995,7 @@ main: kit: entity: reel: {
           ${CLIP_ID}
           m: "GET", o: "/reel/{id}/master", s: [{ lit: "reel" }, { var: "id" }, { lit: "master" }]
           q: { "$action": "master", exist: ["id"] }
-          rs: { kind: "raw", media: "application/octet-stream", binary: true }
+          rs: { kind: "raw", media: "video/mp4", binary: true }
           t: { req: "\`reqdata\`", res: "\`body\`" }
         }
       ]
@@ -1007,7 +1007,7 @@ main: kit: entity: reel: {
           ${CLIP_ID}
           m: "PUT", o: "/reel/{id}/master", s: [{ lit: "reel" }, { var: "id" }, { lit: "master" }]
           q: { "$action": "master", exist: ["id"] }
-          rb: { kind: "raw", media: "application/octet-stream", binary: true }
+          rb: { kind: "raw", media: "video/mp4", binary: true }
           bn: { max: 2097152 }
           t: { req: "\`reqdata\`", res: "\`body\`" }
         }

@@ -417,7 +417,7 @@ describe('readme files', () => {
 
     const reel = (await files('reel')).replace(/\s+/g, ' ')
     ok(reel.includes('| `master` | `load` | `update`; above the size bound, `update` (action `master_upload_link`), ' +
-      'by a link | `application/octet-stream` | 2097152 |'), reel)
+      'by a link | `video/mp4` | 2097152 |'), reel)
     ok(reel.includes('The slot `master` is written by a link where the file is above the size bound: an operation'), reel)
     ok(!/read by a link|After it uploads|moved by a link|only in the record/.test(reel), reel)
     ok(reel.includes('| `link-sig` |'), reel)
