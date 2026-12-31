@@ -1199,6 +1199,26 @@ class FeatureTest extends TestCase
         $this->assertSame(2, $h->client->_cache['bypass']);
     }
 
+    public function test_cache_asks_each_time_for_the_answer_of_a_point_that_hands_out_a_link_to_a_file(): void
+    {
+        $this->needs('cache');
+        $rec = new FtRecorder(fn (int $n) =>
+            FtHarness::texted('{"url":"https://files.example.test/e1?sig=' . $n . '"}'));
+        $h = new FtHarness([['name' => 'cache', 'options' => ['ttl' => 10000]]], $rec->server());
+        $load = fn (array $point): string => $h->op(['op' => 'load', 'path' => '/episode/e1/audio-link',
+            'point' => $point])['data']['url'];
+
+        $linked = ['links' => [['url' => 'url', 'slot' => 'audio', 'dir' => 'read']]];
+        $this->assertSame('https://files.example.test/e1?sig=1', $load($linked));
+        $this->assertSame('https://files.example.test/e1?sig=2', $load($linked));
+        $this->assertSame(['hit' => 0, 'miss' => 0, 'bypass' => 2], $h->client->_cache);
+        $this->assertCount(0, self::held($h, 'store'));
+
+        // Another point's answer is stored as before.
+        $this->assertSame($load([]), $load([]));
+        $this->assertCount(3, $rec->calls);
+    }
+
     public function test_cache_an_answer_the_replay_stands_in_for_its_body_unread_is_let_go_once(): void
     {
         $this->needs('cache');

@@ -22,8 +22,10 @@ use ProjectNameError;
 use ProjectNameFetcher;
 use ProjectNameOption;
 use ProjectNameOrigin;
+use ProjectNameResult;
 use ProjectNameSchema;
 use ProjectNameSDK;
+use ProjectNameSpec;
 use ProjectNameTestRunner;
 use ProjectNameUtility;
 
@@ -86,6 +88,16 @@ class OriginTest extends TestCase
     private const COOKIE = 'COOKIE-canary-c2m8l6';
     private const HSECRET = 'HMAC-secret-s6v4p9';
     private const STATED = 'STATED-canary-l1k5m3';
+    private const CAPSIG = 'CAPSIG-p9o8i7u6y5';
+    private const CAPKEY = 'CAPKEY-q1w2e3/20261230/eu-west-1/s3/request';
+    private const CAPTOKEN = 'captok-7';
+
+    // As a store signs a download, plain values beside the secret ones.
+    private const SIGNED_LINK = '/file?X-Amz-Algorithm=HMAC-SHA256' .
+        '&X-Amz-Credential=CAPKEY-q1w2e3%2F20261230%2Feu-west-1%2Fs3%2Frequest&X-Amz-Expires=3600' .
+        '&X-Amz-SignedHeaders=host&X-Amz-Security-Token=' . self::CAPTOKEN . '&X-Amz-Signature=' . self::CAPSIG .
+        '&response-content-type=application%2Foctet-stream' .
+        '&response-content-disposition=attachment%3B%20filename%3Dtalk.wav';
 
     private const CREDENTIAL_NAMES = ['authorization', 'cookie', 'x-api-key', 'x-hmac'];
 
@@ -129,10 +141,11 @@ class OriginTest extends TestCase
     private static int $acks = 0;
 
     // Each request is printed before it is answered. The token the API sells
-    // is the one argument; a line on stdin resets the state or sets where the
-    // API sends what no route of its own answers, and is acknowledged.
+    // and the link a store signs are the arguments; a line on stdin resets the
+    // state or sets where the API sends what no route of its own answers, and
+    // is acknowledged.
     private const SERVER = <<<'SERVER'
-        $refreshed = $argv[1];
+        [, $refreshed, $signed] = $argv;
         $api = stream_socket_server('tcp://127.0.0.1:0');
         $other = stream_socket_server('tcp://127.0.0.1:0');
         $port = fn ($s) => (int)explode(':', stream_socket_get_name($s, false))[1];
@@ -146,7 +159,9 @@ class OriginTest extends TestCase
         $guarded = 0;
         $move = '';
         $acks = 0;
-        $route = function (string $where, string $full, array $headers) use ($bases, $refreshed, &$guarded, &$move): array {
+        $route = function (string $where, string $full, array $headers) use (
+            $bases, $refreshed, $signed, &$guarded, &$move
+        ): array {
             $path = explode('?', $full)[0];
             $json = ['content-type' => 'application/json'];
             $holds = fn (string $value) => str_contains($full, $value) ||
@@ -165,6 +180,10 @@ class OriginTest extends TestCase
                         return [307, ['location' => $bases['otherhost'] . '/landed'], ''];
                     case '/away-back':
                         return [307, ['location' => $bases['otherhost'] . '/back'], ''];
+                    case '/signed':
+                        return [302, ['location' => $bases['otherhost'] . $signed], ''];
+                    case '/created':
+                        return [201, $json + ['location' => $bases['otherhost'] . $signed], '{"id":"c1"}'];
                     case '/home':
                     case '/ok':
                         return [200, $json, '{"ok":true}'];
@@ -282,7 +301,7 @@ class OriginTest extends TestCase
         if (!function_exists('proc_open')) {
             return;
         }
-        self::$proc = proc_open([PHP_BINARY, '-r', self::SERVER, self::REFRESHED],
+        self::$proc = proc_open([PHP_BINARY, '-r', self::SERVER, self::REFRESHED, self::SIGNED_LINK],
             [0 => ['pipe', 'r'], 1 => ['pipe', 'w']], self::$pipes);
         self::$bases = json_decode((string)fgets(self::$pipes[1]), true);
         stream_set_blocking(self::$pipes[1], false);
@@ -737,6 +756,42 @@ class OriginTest extends TestCase
             'the stated credential is not masked');
         $this->assertStringNotContainsString(self::STATED,
             json_encode(($s->utility->clean)($ctx, ['note' => 'the token is ' . self::STATED])));
+        $this->assertFalse(($s->utility->clean_secret)($s->ctx(), 'x-note', 'Token ' . self::STATED),
+            'a later call masks what this one stated');
+        $this->assertSame([], array_filter($s->rootctx->cleancfg->values,
+            fn (string $value): bool => str_contains($value, self::STATED)), 'the client kept the stated credential');
+    }
+
+    public function testRedirectNamed(): void
+    {
+        $s = $this->stack();
+        $kept = $s->rootctx->cleancfg->values;
+        $seen = implode(' ', ['CAPSIG', self::CAPSIG, self::CAPKEY, self::CAPTOKEN,
+            self::$bases['otherhost'] . self::SIGNED_LINK]);
+        $hidden = 'CAPSIG' . str_repeat(' [redacted]', 4);
+        $plain = 'host 3600 application/octet-stream attachment; filename=talk.wav';
+
+        $download = $s->ctx();
+        [$res, $err] = ($s->utility->fetcher)($download, self::$bases['api'] . '/signed', ['method' => 'GET',
+            'headers' => self::apiHeaders(),
+            'transfer' => new \ArrayObject(['slot' => 'file', 'direction' => 'read'])]);
+        $this->ok('signed', $res, $err);
+        $this->assertCount(1, $this->arrived('other'));
+        $this->assertSame($hidden, ($s->utility->clean)($download, $seen));
+        $this->assertSame($plain, ($s->utility->clean)($download, $plain));
+
+        // An answer that names a resource there, as the create of an upload session does.
+        $create = $s->ctx([]);
+        $create->spec = new ProjectNameSpec(['base' => self::$bases['api'], 'path' => 'created', 'method' => 'POST']);
+        $create->result = new ProjectNameResult([]);
+        [$response, $err] = ($s->utility->make_request)($create);
+        $this->assertNull($err);
+        $this->assertSame(201, $response->status);
+        $this->assertSame($hidden, ($s->utility->clean)($create, $seen));
+        $this->assertSame($plain, ($s->utility->clean)($create, $plain));
+
+        $this->assertSame($kept, $s->rootctx->cleancfg->values);
+        $this->assertSame($seen, ($s->utility->clean)($s->ctx(), $seen));
     }
 
     public function testBareRedirected(): void

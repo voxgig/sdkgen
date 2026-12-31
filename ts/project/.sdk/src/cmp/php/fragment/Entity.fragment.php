@@ -80,6 +80,12 @@ class EntyClass
 
     // #SessionDriver
 
+    // The record itself, for the pipeline to read: no copy, and no hook.
+    public function _data(): mixed
+    {
+        return $this->_data;
+    }
+
     // What print_r shows: the record, cleaned. The client and utility this
     // instance holds print every feature's state through their closures,
     // credentials included.

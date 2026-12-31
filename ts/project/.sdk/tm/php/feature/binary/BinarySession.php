@@ -155,6 +155,10 @@ class ProjectNameBinarySessions
             $at = ProjectNameFetcher::resolveLocation($url, $location);
             if (null !== $at) {
                 $state['location'] = $at;
+                // The session keeps this URL, so its mask outlives the call that met it.
+                if (ProjectNameTransfer::origin($at) !== $state['origin']) {
+                    self::capability($ctx, ['url' => $at]);
+                }
             }
         }
     }
@@ -501,7 +505,9 @@ class ProjectNameBinarySessions
             return;
         }
         if (is_string($token['url'] ?? null)) {
-            $add($ctx, $token['url']);
+            foreach (ProjectNameTransfer::capabilityForms($ctx, $token['url']) as $form) {
+                $add($ctx, $form);
+            }
         }
         foreach (is_array($token['match'] ?? null) ? $token['match'] : [] as $value) {
             if (is_string($value)) {

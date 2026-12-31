@@ -85,13 +85,19 @@ class CleanTest extends TestCase
     // The marker a response of bytes carries.
     private const RESPONSE = 'CANARY-RESPONSE-k2m8q4w6z0';
 
+    // A secret that the SDK is never told of, which only its field's name gives away.
+    private const FIELD = 'CANARY-FIELD-h4g7j2k9l1';
+
     // A capability URL: another origin's presigned address, with a marker in
     // its path and in a query value.
     private const CAP_HOST = 'files.example.net';
     private const CAP_PATH = 'CANARY-CAPPATH-r6t1y8u3i5';
     private const CAP_SIG = 'CANARY-CAPSIG-o2p7a4s9d3';
+    // What a signed URL states beside its signature, which no mask may hide.
+    private const PLAIN = ['host', '3600', 'application/x-canary-plain', 'attachment; filename=plain.bin'];
     private const CAPABILITY = 'https://' . self::CAP_HOST . '/' . self::CAP_PATH . '/object.bin?sig=' .
-        self::CAP_SIG . '&x=1';
+        self::CAP_SIG . '&x0=host&x1=3600&x2=application%2Fx-canary-plain' .
+        '&x3=attachment%3B%20filename%3Dplain.bin';
 
     // Every form a canary can travel in.
     private static function forms(): array
@@ -186,6 +192,14 @@ class CleanTest extends TestCase
         return $found;
     }
 
+    // How many of the texts a client masks are ones that the capability URL holds.
+    private static function kept(object $sdk): int
+    {
+        return count(array_filter($sdk->get_root_ctx()->cleancfg->values, fn (string $value): bool =>
+            [] !== array_filter([self::CAPABILITY, ...self::PLAIN],
+                fn (string $held): bool => str_contains($held, $value))));
+    }
+
     // The forms bytes travel in once copied: a string prints as its text,
     // and a dump of one shows its byte values (which print_r and var_export
     // key by index), hex or base64.
@@ -260,17 +274,19 @@ class CleanTest extends TestCase
         ];
     }
 
-    // The marker under the type the response declares, as the default
-    // transport hands on a body it could not parse.
-    private static function unread_response(int $status, string $type): array
+    // A response under the type it declares, as the default transport hands one
+    // on: read into text, and marked where it did not read as JSON. Bytes unless
+    // the caller says what it holds.
+    private static function text_response(int $status, string $type, string $text = self::RESPONSE): array
     {
+        $data = json_decode($text, true);
         return [
             'status' => $status,
             'statusText' => $status < 400 ? 'OK' : 'ERR',
             'headers' => ['content-type' => $type],
-            'json' => function () { return null; },
-            'body' => self::RESPONSE,
-            'unreadable' => true,
+            'json' => function () use ($data) { return $data; },
+            'body' => $text,
+            'unreadable' => JSON_ERROR_NONE !== json_last_error(),
         ];
     }
 
@@ -373,6 +389,25 @@ class CleanTest extends TestCase
                 if ($ctx->ctrl->err instanceof ${Name}Error) {
                     $this->take('ctrl.err@PreUnexpected', $ctx->ctrl->err);
                 }
+            }
+        };
+    }
+
+    // Asks each call, once it has its answer, whether it hides the plain words.
+    private static function plain_feature(\\ArrayObject $seen): ${Name}BaseFeature
+    {
+        return new class ($seen, implode(' ', self::PLAIN)) extends ${Name}BaseFeature {
+            public function __construct(private \\ArrayObject $seen, private string $words)
+            {
+                parent::__construct();
+                $this->name = 'plain';
+                $this->version = '0.0.1';
+                $this->active = true;
+            }
+
+            public function PreResponse(${Name}Context $ctx): void
+            {
+                $this->seen[] = ($ctx->utility->clean)($ctx, $this->words);
             }
         };
     }
@@ -699,9 +734,9 @@ class CleanTest extends TestCase
         return null;
     }
 
-    // The first operation with a point that sends a raw body the model marks
-    // binary, with every path parameter of that point filled in.
-    private static function binary_op(): ?array
+    // The first operation with a point that is wanted, with every path
+    // parameter of that point filled in and its action named; and that point.
+    private static function point_op(callable $wanted): ?array
     {
         $plain = self::construct(self::credential(self::CANARY['credential']));
         $entities = ${Name}Config::shared_config()['entity'] ?? [];
@@ -713,21 +748,31 @@ class CleanTest extends TestCase
                     continue;
                 }
                 foreach ((array)($opdef['points'] ?? []) as $point) {
-                    $body = $point['body'] ?? null;
-                    if (!is_array($body) || 'raw' !== ($body['kind'] ?? null)
-                        || true !== ($body['binary'] ?? null)) {
+                    if (!$wanted($point)) {
                         continue;
                     }
                     $match = self::given($point);
                     if (null !== ($point['select']['$action'] ?? null)) {
                         $match['$action'] = $point['select']['$action'];
                     }
-                    return ['accessor' => $accessor, 'op' => (string)$op, 'match' => $match,
-                        'media' => $body['media'] ?? null];
+                    return ['accessor' => $accessor, 'op' => (string)$op, 'match' => $match, 'point' => $point];
                 }
             }
         }
         return null;
+    }
+
+    // One that sends a raw body the model marks binary.
+    private static function binary_op(): ?array
+    {
+        return self::point_op(fn (array $point): bool => is_array($point['body'] ?? null)
+            && 'raw' === ($point['body']['kind'] ?? null) && true === ($point['body']['binary'] ?? null));
+    }
+
+    // One whose answer hands out a link to a file.
+    private static function link_op(): ?array
+    {
+        return self::point_op(fn (array $point): bool => is_array($point['links'] ?? null));
     }
 
     // Every value this SDK accepts as a raw body. A stream is read once, so
@@ -842,7 +887,7 @@ class CleanTest extends TestCase
     // through the scripted exchange; the other origin is one a write may
     // follow to when listed.
     private static function capability_sdk(
-        \\ArrayObject $sinks, bool $listed, callable $fetch, ?array $cleanopts = null
+        \\ArrayObject $sinks, bool $listed, callable $fetch, ?array $cleanopts = null, array $extra = []
     ): array
     {
         $feature = self::diagnostics($sinks);
@@ -857,7 +902,7 @@ class CleanTest extends TestCase
                 self::CANARY['secret']) + [
                 'base' => 'https://api.example.test',
                 'feature' => $feature,
-                'extend' => [$watcher],
+                'extend' => [$watcher, ...$extra],
                 'clean' => array_merge(['values' => self::values()], $cleanopts ?? []),
                 'system' => ['fetch' => $fetch],
             ]);
@@ -958,6 +1003,48 @@ class CleanTest extends TestCase
         }
 
         return [$err, $explain];
+    }
+
+    // Each text states the canary in a field that a cleaned structure masks by name.
+    private static function answers(): array
+    {
+        return [
+            'json' => ['application/json',
+                '{ "id":"i1", "access_token" : "' . self::FIELD . '", "size": 12345678901234567890 }'],
+            'nested' => ['application/json',
+                json_encode(['id' => 'i1', 'note' => json_encode(['password' => self::FIELD])])],
+            'events' => ['text/event-stream', 'data: {"token":"' . self::FIELD . "\\"}\\n\\ndata: {\\"id\\":\\"i1\\"}\\n"],
+            'lines' => ['application/json', "{\\"id\\":\\"i1\\"}\\n{\\"apikey\\":\\"" . self::FIELD . "\\"}\\n"],
+            'cut' => ['application/json', '{"id":"i1","access_token":"' . self::FIELD],
+        ];
+    }
+
+    // An answer that holds the link wherever the point says one stands, in the
+    // record its response transform takes.
+    private static function handed(array $target, int $status): array
+    {
+        $record = ['id' => 'i1'];
+        $headers = [];
+        foreach ($target['point']['links'] as $link) {
+            if (str_starts_with($link['url'], 'header:')) {
+                $headers[substr($link['url'], 7)] = self::CAPABILITY;
+            } else {
+                ${Name}TestRunner::place($record, $link['url'], self::CAPABILITY);
+            }
+        }
+        $body = 'list' === $target['op'] ? [$record] : $record;
+        if (1 === preg_match('/^\`body\\.(.+)\`\\z/', (string)($target['point']['transform']['res'] ?? ''), $at)) {
+            $whole = [];
+            ${Name}TestRunner::place($whole, $at[1], $body);
+            $body = $whole;
+        }
+        return self::response($status, $body, $headers);
+    }
+
+    // The entity that a call resolves to is the caller's data, not a diagnostic.
+    private static function diagnostic(\\ArrayObject $sinks): array
+    {
+        return array_filter($sinks->getArrayCopy(), fn (array $s): bool => !str_starts_with($s['name'], 'result:'));
     }
 
     public function test_no_credential_leaves_the_sdk_in_any_form(): void
@@ -1374,8 +1461,9 @@ class CleanTest extends TestCase
             // The positive half: where the body was, what describes it now
             // is. A stream is read into the spec before the first attempt, so
             // there it is bytes.
-            $desc = ['binary$' => 'bytes', 'size' => strlen(self::CONTENT), 'type' => $target['media']];
-            $stream = ['binary$' => 'stream', 'type' => $target['media']];
+            $media = $target['point']['body']['media'] ?? null;
+            $desc = ['binary$' => 'bytes', 'size' => strlen(self::CONTENT), 'type' => $media];
+            $stream = ['binary$' => 'stream', 'type' => $media];
             foreach (array_keys($carriers) as $carrier) {
                 $failed = $errors[$carrier . '/notfound/throw'] ?? null;
                 $this->assertInstanceOf(${Name}Error::class, $failed, $carrier . ': the 404 scenario must throw');
@@ -1469,7 +1557,7 @@ class CleanTest extends TestCase
         foreach ([200, 404, 500] as $status) {
             foreach (self::VARIANTS as $vname => $ctrl) {
                 $respond = fn (string $_url, array $_fetchdef): array =>
-                    [self::unread_response($status, 'audio/wav'), null];
+                    [self::text_response($status, 'audio/wav'), null];
                 [$sdk, $watcher] = self::make_sdk($respond, $sinks);
                 [$err, $_explain] = self::drive($sdk, $watcher, $target, $ctrl, $sinks);
                 if (null !== $err) {
@@ -1517,7 +1605,7 @@ class CleanTest extends TestCase
 
         $sinks = new \\ArrayObject();
         $respond = fn (string $_url, array $_fetchdef): array =>
-            [self::unread_response(200, 'audio/wav'), null];
+            [self::text_response(200, 'audio/wav'), null];
         [$sdk, $watcher] = self::make_sdk($respond, $sinks, ['active' => false]);
         [$err, $_explain] = self::drive($sdk, $watcher, $target, [], $sinks);
         $this->assertNotNull($err, 'a response of bytes must fail the operation');
@@ -1529,6 +1617,148 @@ class CleanTest extends TestCase
             }
         }
         $this->assertGreaterThan(0, $leaked, 'with clean off, nothing showed the response: the sweep is blind');
+    }
+
+    public function test_no_field_of_an_answer_leaves_the_sdk_in_its_text(): void
+    {
+        $this->with_trace_args(fn () => $this->answer_sweep());
+    }
+
+    private function answer_sweep(): void
+    {
+        $target = self::usable_op();
+        if (null === $target) {
+            $this->markTestSkipped('no operation of this SDK completes against a plain 200; nothing to sweep');
+        }
+
+        $sinks = new \\ArrayObject();
+        $texts = [];
+
+        foreach (self::answers() as $name => $answer) {
+            foreach ([200, 404] as $status) {
+                foreach (self::VARIANTS as $ctrl) {
+                    [$sdk, $watcher] = self::make_sdk(fn (string $_url, array $_fetchdef): array =>
+                        [self::text_response($status, ...$answer), null], $sinks);
+                    [$_err, $explain] = self::drive($sdk, $watcher, $target, $ctrl, $sinks);
+                    if (isset($explain['result'])) {
+                        $texts[$name . '/' . $status] = self::header($explain['result'], 'text');
+                    }
+                }
+            }
+        }
+
+        $left = self::diagnostic($sinks);
+        $leaked = [];
+        foreach ($left as $s) {
+            $found = self::content_leaks($s['text'], self::FIELD);
+            if (0 < count($found)) {
+                $leaked[] = $s['name'] . ' [' . implode(', ', $found) . ']';
+            }
+        }
+
+        // The one line the generator's compile lane reads.
+        fwrite(STDERR, sprintf("clean: answer swept %d surface(s), %d leak(s)\\n",
+            count($left), count($leaked)));
+
+        $this->assertSame(0, count($leaked),
+            'a field of an answer leaked through: ' . implode('; ', array_unique($leaked)));
+
+        // The rest of the text is kept as the server wrote it.
+        foreach ([200, 404] as $status) {
+            $this->assertSame(str_replace(self::FIELD, self::MASK, self::answers()['json'][1]),
+                $texts['json/' . $status] ?? null);
+        }
+    }
+
+    public function test_the_sweep_can_see_a_field_with_clean_switched_off(): void
+    {
+        $this->without_trace_args(fn () => $this->answer_control());
+    }
+
+    private function answer_control(): void
+    {
+        $target = self::usable_op();
+        if (null === $target) {
+            $this->markTestSkipped('no operation of this SDK completes against a plain 200; nothing to sweep');
+        }
+
+        foreach (self::answers() as $name => $answer) {
+            $sinks = new \\ArrayObject();
+            [$sdk, $watcher] = self::make_sdk(fn (string $_url, array $_fetchdef): array =>
+                [self::text_response(404, ...$answer), null], $sinks, ['active' => false]);
+            self::drive($sdk, $watcher, $target, ['explain' => ['on' => true]], $sinks);
+            $shown = array_filter($sinks->getArrayCopy(),
+                fn (array $s): bool => [] !== self::content_leaks($s['text'], self::FIELD));
+            $this->assertNotSame([], $shown, $name . ': with clean off, nothing showed the field: the sweep is blind');
+        }
+    }
+
+    public function test_no_link_to_a_file_leaves_the_sdk_in_any_form(): void
+    {
+        $this->with_trace_args(fn () => $this->link_sweep());
+    }
+
+    private function link_sweep(): void
+    {
+        $target = self::link_op();
+        if (null === $target) {
+            fwrite(STDERR, "clean: link skipped, no answer of this SDK hands out a link to a file\\n");
+            fwrite(STDERR, "clean: link swept 0 surface(s), 0 leak(s)\\n");
+            $this->markTestSkipped('no answer of this SDK hands out a link to a file; nothing to sweep');
+        }
+
+        $sinks = new \\ArrayObject();
+        $kept = 0;
+
+        foreach ([200, 404] as $status) {
+            foreach (self::VARIANTS as $ctrl) {
+                [$sdk, $watcher] = self::make_sdk(fn (string $_url, array $_fetchdef): array =>
+                    [self::handed($target, $status), null], $sinks);
+                self::drive($sdk, $watcher, $target, $ctrl, $sinks);
+                foreach (self::surfaces('sdk', $sdk) as $s) {
+                    $sinks[] = $s;
+                }
+                $kept += self::kept($sdk);
+            }
+        }
+
+        $left = self::diagnostic($sinks);
+        $leaked = [];
+        foreach ($left as $s) {
+            $found = self::capability_leaks($s['text']);
+            if (0 < count($found)) {
+                $leaked[] = $s['name'] . ' [' . implode(', ', $found) . ']';
+            }
+        }
+
+        // The one line the generator's compile lane reads.
+        fwrite(STDERR, sprintf("clean: link swept %d surface(s), %d leak(s)\\n",
+            count($left), count($leaked)));
+
+        $this->assertSame(0, count($leaked),
+            'a link to a file leaked through: ' . implode('; ', array_unique($leaked)));
+        $this->assertSame(0, $kept, 'a client kept what a link holds after its call');
+    }
+
+    public function test_the_sweep_can_see_a_link_with_clean_switched_off(): void
+    {
+        $this->without_trace_args(fn () => $this->link_control());
+    }
+
+    private function link_control(): void
+    {
+        $target = self::link_op();
+        if (null === $target) {
+            $this->markTestSkipped('no answer of this SDK hands out a link to a file; nothing to sweep');
+        }
+
+        $sinks = new \\ArrayObject();
+        [$sdk, $watcher] = self::make_sdk(fn (string $_url, array $_fetchdef): array =>
+            [self::handed($target, 200), null], $sinks, ['active' => false]);
+        self::drive($sdk, $watcher, $target, ['explain' => ['on' => true]], $sinks);
+        $shown = array_filter(self::diagnostic($sinks),
+            fn (array $s): bool => [] !== self::capability_leaks($s['text']));
+        $this->assertNotSame([], $shown, 'with clean off, nothing showed the link: the sweep is blind');
     }
 
     public function test_no_capability_url_leaves_the_sdk_in_any_form(): void
@@ -1546,8 +1776,10 @@ class CleanTest extends TestCase
         }
 
         $sinks = new \\ArrayObject();
+        $seen = new \\ArrayObject();
         $hops = [];
         $errors = [];
+        $kept = 0;
 
         foreach ($slots as $slot) {
             // A write follows to another origin only where its host is listed.
@@ -1556,8 +1788,10 @@ class CleanTest extends TestCase
                     foreach (self::VARIANTS as $vname => $ctrl) {
                         $key = $slot['way'] . '/' . $slot['slot'] . '/' . ($listed ? 'listed' : 'unlisted') .
                             '/' . $far . '/' . $vname;
-                        [$sdk, $watcher] = self::capability_sdk($sinks, $listed, self::far_fetch($far, $slot, $hops));
+                        [$sdk, $watcher] = self::capability_sdk($sinks, $listed, self::far_fetch($far, $slot, $hops),
+                            null, [self::plain_feature($seen)]);
                         $err = self::transfer($sdk, $watcher, $slot, $ctrl, $sinks);
+                        $kept += self::kept($sdk);
                         if (null !== $err) {
                             $errors[$key] = $err;
                         }
@@ -1580,6 +1814,16 @@ class CleanTest extends TestCase
 
         $this->assertSame(0, count($leaked),
             'a capability URL leaked through: ' . implode('; ', array_unique($leaked)));
+
+        // The URL is a secret of its call: the client keeps none of it, and the
+        // plain words beside its signature stay readable.
+        $hid = array_values(array_filter($seen->getArrayCopy(),
+            fn (string $text): bool => implode(' ', self::PLAIN) !== $text));
+        fwrite(STDERR, sprintf("clean: capability left %d value(s) with the client, hid plain words in %d call(s)\\n",
+            $kept, count($hid)));
+        $this->assertSame(0, $kept, 'a client kept what a capability URL holds after its call');
+        $this->assertGreaterThan(0, count($seen), 'no call was asked what it hides');
+        $this->assertSame([], $hid, 'a call hides plain words');
 
         // The positive half: the redirect was followed, and what was refused says so.
         $this->assertContains(self::CAPABILITY, $hops, 'no transfer reached the other origin: the sweep followed nothing');
