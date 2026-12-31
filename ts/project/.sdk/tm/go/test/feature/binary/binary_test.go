@@ -1484,7 +1484,7 @@ func madeCases(s slot) []kase {
 		}
 	})
 
-	if "multipart" == body["kind"] || "raw" == body["kind"] {
+	if fields, _ := body["fields"].([]any); "raw" == body["kind"] || ("multipart" == body["kind"] && 0 < len(fields)) {
 		add("an answer that starts before its request has ended cuts neither, and a source that fails then says why", func(t *testing.T, _ *listener) {
 			content := strings.Repeat(mark, 500000)
 			var got atomic.Int64

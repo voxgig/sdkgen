@@ -869,7 +869,8 @@ def _made_cases(slot):
             assert (point.get("method"), url, None) == (at["method"], at["url"], at["headers"].get("range"))
             assert _expected(args) == _carried(at["to"], at["headers"], args)
             assert (MARK.encode() in at["body"]) == (0 < len(given)), at["body"]
-            if "multipart" == body.get("kind") and any(f.get("binary") is True for f in body["fields"]):
+            if "multipart" == body.get("kind") and any(
+                    f.get("binary") is True for f in body.get("fields") or []):
                 assert b'filename="part.bin"' in at["body"], at["body"]
                 assert MARK not in before, before
         assert before == shown(ent)

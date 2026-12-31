@@ -26621,6 +26621,19 @@ const SHAPE_MURAL = shapeEntity('mural', `
 const shapeArg = (kind: string, name: string, required: boolean, type = 'STRING') =>
   `{ k: "${kind}", n: "${name}", or: "${name}", r: ${required}, t: "\`$${type}\`" }`
 
+// Bytes that a create makes from a form whose fields the definition leaves out.
+const SHAPE_THUMB = shapeEntity('thumb', `
+    create: {
+      name: "create"
+      points: [ {
+        g: { query: [ ${shapeArg('query', 'width', true, 'INTEGER')} ] }
+        m: "POST", o: "/thumb", s: [{ lit: "thumb" }], q: { exist: ["width"] }
+        rb: { kind: "multipart", media: "multipart/form-data" }
+        rs: { kind: "raw", media: "image/png", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }`)
+
 // Slots that take what a suite has no value of its own for: an argument by the
 // name of another, or of a header a transfer sends, one that is no plain value,
 // one the client sends by itself, and one that a log masks. Each endpoint of
@@ -27046,7 +27059,7 @@ const shapePlugins = (names: string[]) =>
 // The other shapes at once, beside a lane's own model: for a target whose
 // suites take any shape, every run of its lanes then holds them.
 const MIXED = [CLEAN_BINARY, SHAPE_POSTER, SHAPE_COVER, SHAPE_MEMO, SHAPE_DROP, SHAPE_DOC, SHAPE_SLIP,
-  SHAPE_MURAL, madeFileEntities()].join('\n')
+  SHAPE_MURAL, SHAPE_THUMB, madeFileEntities()].join('\n')
 
 const mixed = (target: string) => SHAPE_TARGETS.includes(target) ? '\n' + MIXED : ''
 

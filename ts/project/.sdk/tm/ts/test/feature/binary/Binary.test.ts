@@ -787,7 +787,7 @@ function madeCases(slot: Slot): BinaryCase[] {
     strictEqual(net.arrivals[2].headers['if-match'], ETAG)
   })
 
-  if (['multipart', 'raw'].includes(point.body?.kind)) {
+  if ('raw' === point.body?.kind || ('multipart' === point.body?.kind && 0 < (point.body.fields || []).length)) {
     add('an answer that starts before its request has ended cuts neither, and a source that fails then says why', async () => {
       const content = MARK.repeat(500000)
       let got = 0
