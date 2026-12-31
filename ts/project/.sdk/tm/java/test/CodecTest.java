@@ -754,7 +754,7 @@ public class CodecTest {
                 }));
           }
           // A raw binary body that is no slot is the operation's own: in test
-          // mode the operation answers its record, and no bytes are kept.
+          // mode it answers as declared, a record or text, and no bytes are kept.
           if (rawBinary(rb) && !slots(ops).containsKey(slot) && !isSession(accessor)) {
             out.add(new Case(ename + "." + opname
                 + ": a plain raw binary body answers a record offline", (client) -> {
@@ -772,7 +772,10 @@ public class CodecTest {
                       null));
                   Map<String, Object> record = (Map<String, Object>) ent.data();
                   assertNotNull(record, "no record was answered");
-                  assertNotNull(record.get("id"), "the record has no id: " + record);
+                  Map<String, Object> rs = (Map<String, Object>) point.get("response");
+                  if (rs == null || !"raw".equals(rs.get("kind"))) {
+                    assertNotNull(record.get("id"), "the record has no id: " + record);
+                  }
                   assertFalse(String.valueOf(record).contains("plain "), "the bytes reached the record");
                   Object kept = ((Map<String, Object>) store(sdk)).get(ename);
                   assertTrue(kept == null || ((Map<String, Object>) kept).isEmpty(),

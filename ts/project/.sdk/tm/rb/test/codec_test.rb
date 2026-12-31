@@ -286,8 +286,8 @@ class ProjectNameCodecTest < Minitest::Test
               names = expect.map { |e| e["name"] }
               if rb["kind"] == "form"
                 t.assert_equal rb["media"], arrived["headers"]["content-type"]
-                got = URI.decode_www_form(arrived["body"].dup.force_encoding("UTF-8"))
-                  .map { |n, v| { "name" => n, "value" => v.b } }
+                got = URI.decode_www_form(arrived["body"], Encoding::BINARY)
+                  .map { |n, v| { "name" => n.dup.force_encoding("UTF-8"), "value" => v } }
                 t.assert_equal expect, got.select { |g| names.include?(g["name"]) }
               else
                 t.assert_equal expect, multipart(arrived).select { |g| names.include?(g["name"]) }
@@ -426,7 +426,7 @@ class ProjectNameCodecTest < Minitest::Test
       end
 
       # A raw binary body that is no slot is the operation's own: in test mode
-      # the operation answers its record, and no bytes are kept.
+      # it answers as declared, a record or text, and no bytes are kept.
       %w[create update patch].each do |opname|
         points(ops, opname).each do |point|
           next if !raw_binary?(point["body"]) || has_slot?(ops, point) || session?(accessor) ||
@@ -443,7 +443,7 @@ class ProjectNameCodecTest < Minitest::Test
             t.assert_same ent, got
             record = ent.data_get
             t.assert_kind_of Hash, record
-            t.refute_nil record["id"], record.inspect
+            t.refute_nil record["id"], record.inspect unless "raw" == (point["response"] || {})["kind"]
             t.refute_includes JSON.generate(record), "plain "
             t.assert_equal({}, client.features.find { |f| f.get_name == "test" }.slots[ename] || {})
           end]

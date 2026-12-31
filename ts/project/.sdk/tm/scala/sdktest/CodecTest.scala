@@ -448,7 +448,7 @@ object SdkCodecTestMain {
         }
 
         // A raw binary body that is no slot is the operation's own: in test
-        // mode the operation answers its record, and no bytes are kept.
+        // mode it answers as declared, a record or text, and no bytes are kept.
         if (rawBinary(rb) && writes && !slots(ops).contains(Option(actionOf(point)).getOrElse("")) &&
             !session(accessor.invoke(probe, Seq[Object](null)*))) {
           out += CodecCase(ename + "." + opname + ": a plain raw binary body answers a record offline", _ => {
@@ -463,7 +463,7 @@ object SdkCodecTestMain {
             check(got eq ent, opname + " did not resolve to the entity")
             val record = mapOf(ent.data())
             check(record != null, "no record was answered")
-            check(record.get("id") != null, "the record has no id: " + record)
+            check((rs != null && "raw" == rs.get("kind")) || record.get("id") != null, "the record has no id: " + record)
             check(!String.valueOf(record).contains("plain "), "the bytes reached the record")
             val kept = c.features.toArray.toSeq.collectFirst { case t: SCALAPACKAGE.feature.TestFeature => t }
               .map(t => mapOf(t.slots()).get(ename)).orNull
@@ -1308,15 +1308,15 @@ object CodecJoins {
         same("missing record", I(404), I(status(call(missing, wop, wpoint, om(), "x".getBytes))))
       },
     )
-    // The first point of an op with no action; for a load, a record rather than bytes or text.
+    // The first point of an op that has no action and answers a record rather than bytes or text.
     def plainPoint(n: String, opname: String): JMap[String, Object] = {
       val ops = Helpers.toMapAny(Helpers.toMapAny(entities.get(n)).get("op"))
       SdkCodecTestMain.reachable(n, ops, opname).find { p =>
         java.lang.Boolean.FALSE != p.get("active") &&
           (Helpers.toMapAny(p.get("select")) match { case null => true; case sel => sel.get("$action") == null }) &&
-          (opname != "load" || (Helpers.toMapAny(p.get("response")) match {
+          (Helpers.toMapAny(p.get("response")) match {
             case null => true
-            case rs => "raw" != rs.get("kind") }))
+            case rs => "raw" != rs.get("kind") })
       }.orNull
     }
     val creatable = entities.keySet().toArray(Array.empty[String]).sorted.find { n =>
