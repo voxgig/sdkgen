@@ -56,17 +56,16 @@ URL, a later apidef also writes `template`, the URL before the defaults went
 in. `configDefinition` gives such a point `servers`, each with its `url`, its
 `template` where it has one and, where it declares any, `variables` mapping
 each name to its default. Every target's generated config carries it, and the
-clients of every bundled target but `c`, `cpp`, `zig`, `ocaml`, `elixir`, and
-`rust` read it. They send the operation to the first server unless the caller
-sets `base`. Each variable of its `template`, else of its `url`, takes the
-value of the `server.variable` option under the variable's name, else its
-default; a call that leaves one without a value fails with
+client of every bundled target sends the operation to the first server unless
+the caller sets `base`. Each variable of its `template`, else of its `url`,
+takes the value of the `server.variable` option under the variable's name,
+else its default; a call that leaves one without a value fails with
 `server_var_required`. A variable that opens the URL stands for its origin, so
 a value that names no scheme and is not a path gets `https://`, as apidef
-gives it. The other targets send the operation to the client's base. In the
-targets that read it each server is also one of the API's origins for that
-operation's requests, so a redirect between it and the base's origin keeps the
-credential.
+gives it. The language pack's targets send the operation to the client's base
+until the pack is updated. In the bundled targets each server is also one of
+the API's origins for that operation's requests, so a redirect between it and
+the base's origin keeps the credential.
 
 An operation itself takes `active: false` to leave it out of the SDK, as in
 `main: kit: entity: planet: op: remove: active: false`. Generation removes such
@@ -1556,7 +1555,7 @@ id except where the [records](#mainkitoptionid) say otherwise.
 | `test.active` | Test mode: the `test` feature's mock transport answers every request, unless the caller sets `feature.test.active` itself. |
 | `clean` | Redaction of everything the SDK emits: `active`, the lists `keys` and `values`, `mask`, and the integers `hint` and `min`. See [secret redaction](../explanation/secret-redaction.md). |
 | `server.name` | The name of a server the API declares, whose URL becomes the base. A named server's own variables keep their defaults. A `base` option wins over a name, and an unknown name is refused with `server_unknown`, listing the names. |
-| `server.variable` | Values for the variables of a templated base URL, keyed by variable name. In every bundled target but `c`, `cpp`, `zig`, `ocaml`, `elixir`, and `rust` it also fills, by name, the variables of the server an operation declares. |
+| `server.variable` | Values for the variables of a templated base URL, keyed by variable name. In every bundled target it also fills, by name, the variables of the server an operation declares. |
 | `limit.buffer` | The most bytes a response body read into memory may hold: a raw text body, an event stream, or the bytes of a binary handle's `bytes()`. Checked against the declared length first and against the count while reading. 16 MiB. Some targets check an event stream only once it has ended: see [Event streams](#event-streams). |
 | `tls.fingerprint`, `tls.ca` | What the default transport trusts over TLS, for a service with a self-signed certificate. `fingerprint` pins the SHA-256 of the server's certificate, as hex, bare or colon-paired, with an optional `sha256:`: that certificate stands in for the trust store, and its name and dates are still checked. `ca` is PEM text, the only authority trusted. With both set, both must hold. Verification is never switched off, and no byte of a request is sent before the certificate passes. A supplied `system.fetch` makes its own decision. See [TLS trust by target](#tls-trust-by-target). |
 

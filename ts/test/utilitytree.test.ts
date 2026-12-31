@@ -59,7 +59,6 @@ const LAYOUT: Record<string, Layout> = {
 
 const allBut = (...has: string[]) => UTILITIES.filter((name) => !has.includes(name))
 
-const ORIGIN = 'the origin rule, apiOrigin and the bare mark, is in ts and js first'
 const PLAIN = 'its value type is closed, so every value of a call has a JSON form'
 const RANDOM = 'random hex digits come from a function of the helpers or the feature options'
 
@@ -76,17 +75,17 @@ const PENDING: Record<string, { missing: string[], reason: string }> = {
   swift: { missing: allBut('Binary', 'Fetcher', 'Graphql', 'MakeError', 'MakeOptions', 'Media',
     'OpKey', 'Option', 'Origin', 'PrepareAuth', 'Transfer'),
     reason: 'grouped: Feature.swift, Make.swift, Prepare.swift and ResultUtil.swift' },
-  zig: { missing: allBut('MakeOptions', 'Option', 'PrepareAuth'),
+  zig: { missing: allBut('MakeOptions', 'Option', 'Origin', 'PrepareAuth'),
     reason: 'the pipeline beyond the option utilities is one file, core/utility.zig' },
   go: { missing: ['Option', 'Plain', 'Random'],
     reason: 'the accessors are in core/option.go, where templates call them; ' +
       'moving them waits for 5.0.0; core/plain.go reads the values of a call, ' +
       'since the context calls it; and ' + RANDOM },
-  ...Object.fromEntries(['csharp', 'java', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb'].map((target) =>
+  ...Object.fromEntries(['csharp', 'elixir', 'java', 'kotlin', 'lua', 'perl', 'php', 'py',
+    'rb'].map((target) =>
     [target, { missing: ['Random'], reason: RANDOM }])),
-  elixir: { missing: ['Origin', 'Random'], reason: ORIGIN + '; and ' + RANDOM },
   ...Object.fromEntries(['c', 'cpp', 'ocaml', 'rust'].map((target) =>
-    [target, { missing: ['Origin', 'Plain', 'Random'], reason: ORIGIN + '; ' + PLAIN + '; and ' + RANDOM }])),
+    [target, { missing: ['Plain', 'Random'], reason: PLAIN + '; and ' + RANDOM }])),
 }
 
 

@@ -10,6 +10,7 @@
 const std = @import("std");
 const sdk = @import("sdk");
 const fh = @import("fh.zig");
+const sim = @import("origin.zig");
 const h = sdk.h;
 const Value = sdk.Value;
 const testing = std.testing;
@@ -2582,15 +2583,21 @@ fn pagingWalk(reply: fh.ReplyFn, want: []const []const u8) !void {
 }
 
 fn pagingWalkWith(reply: fh.ReplyFn, options: Value, want: []const []const u8) !Value {
+    return pagingWalkAt(reply, options, vnull(), want);
+}
+
+// The operation takes a page number and declares the servers of the point given.
+fn pagingWalkAt(reply: fh.ReplyFn, options: Value, point: Value, want: []const []const u8) !Value {
     const rec = fh.Recorder.new(reply);
     const f = sdk.PagingFeature.make();
     const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = options }});
     const paging = h.omap();
     const ctrl = h.jo(&.{.{ "paging", paging }});
-    const point = try numberedPoint();
-    _ = hh.op(.{ .op = "list", .path = "/w", .point = point, .ctrl = ctrl });
+    const asked = try numberedPoint();
+    if (!h.is_noval(point)) h.setp(asked, "servers", h.getp(point, "servers"));
+    _ = hh.op(.{ .op = "list", .path = "/w", .point = asked, .ctrl = ctrl });
     while (h.veq(h.getp(paging, "hasMore"), h.vbool(true)) and rec.calls.items.len < 4) {
-        _ = hh.op(.{ .op = "list", .path = "/w", .point = point, .ctrl = ctrl });
+        _ = hh.op(.{ .op = "list", .path = "/w", .point = asked, .ctrl = ctrl });
     }
     try testing.expectEqual(want.len, rec.calls.items.len);
     for (want, 0..) |url, i| try testing.expectEqualStrings(url, fh.rec_url(rec, i));
@@ -2602,6 +2609,47 @@ test "feature paging: a link to another origin ends the walk" {
     if (!fh.fh_present(&.{"paging"})) return;
     const paging = try pagingWalkWith(replyForeignLink, vnull(), &.{"http://api.test/w?page=1"});
     try testing.expect(h.veq(h.getp(paging, "foreign"), h.vstr("https://elsewhere.test/w?after=b3")));
+}
+
+// A page that links to each of these in turn, then to nothing.
+fn linking(comptime links: []const []const u8) fh.ReplyFn {
+    return struct {
+        fn reply(n: i64, _: *sdk.Context, _: Value) fh.E!Value {
+            const at: usize = @intCast(n - 1);
+            if (links.len <= at) return fh.fh_response(200, h.ja(&.{}), vnull());
+            const link = std.fmt.allocPrint(h.A(), "<{s}>; rel=\"next\"", .{links[at]}) catch "";
+            return fh.fh_response(200, h.ja(&.{}), h.jo(&.{.{ "link", h.vstr(link) }}));
+        }
+    }.reply;
+}
+
+fn filesServer(comptime path: []const u8) Value {
+    return h.jo(&.{.{ "servers", h.ja(&.{h.jo(&.{.{ "url", h.vstr("https://files.api.test" ++ path) }})}) }});
+}
+
+test "feature paging: a link to a server the operation declares is followed there" {
+    if (!fh.fh_present(&.{"paging"})) return;
+    const next = "https://files.api.test/v1/w?after=b3";
+    const declared = try pagingWalkAt(linking(&.{next}), vnull(), filesServer("/v1"), &.{ "http://api.test/w?page=1", next });
+    try testing.expect(h.is_noval(h.getp(declared, "foreign")));
+    const without = try pagingWalkWith(linking(&.{next}), vnull(), &.{"http://api.test/w?page=1"});
+    try testing.expect(h.veq(h.getp(without, "foreign"), h.vstr(next)));
+}
+
+test "feature paging: one path on two of the servers is two requests" {
+    if (!fh.fh_present(&.{"paging"})) return;
+    const again = "https://files.api.test/w?page=1";
+    const paging = try pagingWalkAt(linking(&.{ again, again, again }), vnull(), filesServer(""), &.{ "http://api.test/w?page=1", again });
+    try testing.expect(h.veq(h.getp(paging, "unreachable"), h.vbool(true)));
+}
+
+test "feature paging: a path in a link from a declared server it followed stays on that server" {
+    if (!fh.fh_present(&.{"paging"})) return;
+    _ = try pagingWalkAt(linking(&.{ "https://files.api.test/v1/w?after=b3", "/v1/w?after=c4" }), vnull(), filesServer("/v1"), &.{
+        "http://api.test/w?page=1",
+        "https://files.api.test/v1/w?after=b3",
+        "https://files.api.test/v1/w?after=c4",
+    });
 }
 
 test "feature paging: next cursor sends a value starting with a slash as the cursor" {
@@ -3331,4 +3379,112 @@ test "feature lift: a source in a field that is not binary is refused" {
         return;
     };
     return error.NotRefused;
+}
+
+// --- the origins of the API ----------------------------------------------------
+
+// A transport that prices itself, and marks each call as bare or the API's.
+const Marked = struct {
+    sent: std.ArrayList([]const u8) = .empty,
+
+    fn call(ptr: *anyopaque, ctx: *sdk.Context, _: []const u8, def: Value) fh.E!Value {
+        const self: *Marked = @ptrCast(@alignCast(ptr));
+        self.sent.append(h.A(), if (sdk.origin.is_bare(def)) "bare" else "api") catch {};
+        return sim.priced(0, ctx, def);
+    }
+};
+
+test "feature cost, ratelimit and cache leave a bare request out of what they count" {
+    if (!fh.fh_present(&.{ "cost", "ratelimit", "cache" })) return;
+    const costed = sdk.CostFeature.make();
+    const limited = sdk.RatelimitFeature.make();
+    const cached = sdk.CacheFeature.make();
+    const cost = @as(*sdk.CostFeature, @ptrCast(@alignCast(costed.ptr))).track;
+    const rate = @as(*sdk.RatelimitFeature, @ptrCast(@alignCast(limited.ptr))).track;
+    const cache = @as(*sdk.CacheFeature, @ptrCast(@alignCast(cached.ptr))).track;
+    var marked: Marked = .{};
+    const stack = sim.Stack.new(sim.World.new(), .{
+        .features = &.{
+            .{ .feat = costed, .options = h.jo(&.{.{ "header", h.vstr("x-cost") }}) },
+            .{ .feat = limited, .options = h.jo(&.{ .{ "rate", h.vnum(100) }, .{ "burst", h.vnum(3) } }) },
+            .{ .feat = cached, .options = h.jo(&.{.{ "ttl", h.vnum(10000) }}) },
+        },
+        .transport = .{ .ctx = @ptrCast(&marked), .call = Marked.call },
+    });
+    for (0..2) |_| {
+        const given = h.jo(&.{.{ "method", h.vstr("GET") }});
+        try testing.expectEqual(200, stack.bare(stack.ctx(vnull()), sim.DECLARED ++ "/file", given).status());
+    }
+    try testing.expectEqualStrings("bare bare", try std.mem.join(h.A(), " ", marked.sent.items));
+    try testing.expectEqual(0, cost.total.attempts);
+    try testing.expect(cost.last == .null);
+    try testing.expectEqual(3, rate.tokens);
+    try testing.expectEqual(0, cache.miss + cache.hit);
+    for (0..2) |_| {
+        try testing.expectEqual(200, stack.get(stack.ctx(vnull()), sim.API ++ "/ok").status());
+    }
+    try testing.expectEqualStrings("bare bare api", try std.mem.join(h.A(), " ", marked.sent.items));
+    try testing.expectEqual(1, cost.total.attempts);
+    try testing.expectEqualStrings("header", h.get_str(cost.last, "source") orelse "");
+    try testing.expect(rate.tokens < 3);
+    try testing.expectEqual(1, cache.miss);
+    try testing.expectEqual(1, cache.hit);
+}
+
+fn pricing() fh.FeatSpec {
+    return .{ .feat = sdk.CostFeature.make(), .options = h.jo(&.{ .{ "header", h.vstr("x-cost") }, .{ "unit", h.vnum(1) } }) };
+}
+
+fn pricedBy(cost: fh.FeatSpec) []const u8 {
+    const cf: *sdk.CostFeature = @ptrCast(@alignCast(cost.feat.ptr));
+    return h.get_str(cf.track.last, "source") orelse "";
+}
+
+test "feature cost: reads a price only from an answer on the API's origins" {
+    if (!fh.fh_present(&.{"cost"})) return;
+    const Hop = struct { url: []const u8, point: Value, source: []const u8 };
+    for ([_]Hop{
+        .{ .url = sim.API ++ "/up", .point = sim.declaring(sim.DECLARED), .source = "header" },
+        .{ .url = sim.API ++ "/up-other", .point = sim.declaring(sim.DECLARED), .source = "unit" },
+        .{ .url = sim.API ++ "/up", .point = h.omap(), .source = "unit" },
+    }) |hop| {
+        const cost = pricing();
+        const stack = sim.Stack.new(sim.World.new(), .{ .features = &.{cost} });
+        try testing.expectEqual(200, stack.get(stack.filed(hop.point), hop.url).status());
+        try testing.expectEqualStrings(hop.source, pricedBy(cost));
+    }
+}
+
+test "feature cost: reads a price from an answer that names no origin" {
+    if (!fh.fh_present(&.{"cost"})) return;
+    for ([_][]const u8{ "", sim.API }) |base| {
+        const cost = pricing();
+        const stack = sim.Stack.new(sim.World.new(), .{
+            .features = &.{cost},
+            .transport = fh.Recorder.new(sim.priced).fetcher(),
+            .options = h.jo(&.{.{ "base", h.vstr(base) }}),
+        });
+        try testing.expectEqual(200, stack.get(stack.ctx(vnull()), "/planet/p01").status());
+        try testing.expectEqualStrings("header", pricedBy(cost));
+    }
+}
+
+test "feature cost: behind the cache it reads no price from another origin's answer" {
+    if (!fh.fh_present(&.{ "cache", "cost" })) return;
+    const cached = sdk.CacheFeature.make();
+    const cost = pricing();
+    const stack = sim.Stack.new(sim.World.new(), .{ .features = &.{
+        .{ .feat = cached, .options = h.jo(&.{.{ "ttl", h.vnum(10000) }}) },
+        cost,
+    } });
+    for ([_][]const u8{ "stored", "replayed" }) |round| {
+        errdefer std.debug.print("in {s}\n", .{round});
+        const answer = stack.get(stack.filed(sim.declaring(sim.DECLARED)), sim.API ++ "/up-other");
+        try testing.expectEqual(200, answer.status());
+        try testing.expectEqualStrings(sim.OTHERHOST ++ "/landed", h.get_str(answer.value, "url") orelse "");
+        try testing.expectEqualStrings("unit", pricedBy(cost));
+    }
+    const track = @as(*sdk.CacheFeature, @ptrCast(@alignCast(cached.ptr))).track;
+    try testing.expectEqual(1, track.miss);
+    try testing.expectEqual(1, track.hit);
 }

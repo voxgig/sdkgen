@@ -1580,13 +1580,16 @@ let () =
         let pg = match r.or_result with Some x -> x.rt_paging | None -> Noval in
         check_vstr "cursor" (getp pg "cursor") "abc";
         check "hasMore" (getp pg "hasMore" = Bool true));
-    (* The documented hasMore loop, one request per page. *)
-    let walk ?(options = empty_map ()) reply =
+    (* The documented hasMore loop, one request per page, of an operation that
+     * takes a page number and declares the servers given. *)
+    let walk ?(options = empty_map ()) ?servers reply =
       let (srv, calls) = recording_server ~reply:(fun n _ -> (reply n, None)) () in
       let h = make_client ~server:srv [("paging", options)] in
       let paging = empty_map () in
       let ctrl = jo [("paging", paging)] in
-      let ask () = ignore (op h ~op:"list" ~path:"/w" ~point:numbered ~ctrl ()) in
+      let point = http_point (jo [("query", ja [Str "page"])]) in
+      Option.iter (setp point "servers") servers;
+      let ask () = ignore (op h ~op:"list" ~path:"/w" ~point ~ctrl ()) in
       ask ();
       while getp paging "hasMore" = Bool true && List.length !calls < 4 do ask () done;
       (List.map (fun c -> vs_str (getp c "url")) !calls, paging) in
@@ -1638,6 +1641,35 @@ let () =
         check "requests" (urls = ["http://api.test/w?page=1"]);
         check "hasMore" (getp pg "hasMore" = Bool false);
         check_vstr "foreign" (getp pg "foreign") "https://elsewhere.test/w?after=b3");
+    (* A walk whose pages link to each of these in turn, then to nothing. *)
+    let link_walk ?server links =
+      let servers = Option.map (fun url -> ja [jo [("url", Str url)]]) server in
+      walk ?servers (fun n ->
+          let headers = match List.nth_opt links (n - 1) with
+            | Some link -> [("link", Str ("<" ^ link ^ ">; rel=\"next\""))]
+            | None -> [] in
+          make_response ~headers 200 (ja [])) in
+    test "paging.a_link_to_a_server_the_operation_declares_is_followed_there" (fun () ->
+        let link = "https://files.api.test/v1/w?after=b3" in
+        let (urls, pg) = link_walk ~server:"https://files.api.test/v1" [link] in
+        check "requests" (urls = ["http://api.test/w?page=1"; link]);
+        check "hasMore" (getp pg "hasMore" = Bool false);
+        check "foreign" (is_nullish (getp pg "foreign"));
+        let (urls, pg) = link_walk [link] in
+        check "requests of an operation that declares none" (urls = ["http://api.test/w?page=1"]);
+        check "hasMore of an operation that declares none" (getp pg "hasMore" = Bool false);
+        check_vstr "foreign to an operation that declares none" (getp pg "foreign") link);
+    test "paging.one_path_on_two_of_the_servers_is_two_requests" (fun () ->
+        let again = "https://files.api.test/w?page=1" in
+        let (urls, pg) = link_walk ~server:"https://files.api.test" [again; again; again] in
+        check "requests" (urls = ["http://api.test/w?page=1"; again]);
+        check "hasMore" (getp pg "hasMore" = Bool false);
+        check "unreachable" (getp pg "unreachable" = Bool true));
+    test "paging.a_path_in_a_link_from_a_declared_server_it_followed_stays_on_that_server" (fun () ->
+        let link = "https://files.api.test/v1/w?after=b3" in
+        let (urls, pg) = link_walk ~server:"https://files.api.test/v1" [link; "/v1/w?after=c4"] in
+        check "requests" (urls = ["http://api.test/w?page=1"; link; "https://files.api.test/v1/w?after=c4"]);
+        check "hasMore" (getp pg "hasMore" = Bool false));
     test "paging.cursor_mode_sends_a_slash_cursor" (fun () ->
         let (urls, pg) = walk ~options:(jo [("next", Str "cursor")])
             (fun n -> make_response 200 (jo [("next", nth_or [Str "/c3"] n Null)])) in
@@ -1765,4 +1797,76 @@ let () =
         let h = make_client [("netsim", jo [("failEvery", Num 2.)]); ("cache", jo [("ttl", Num 10000.)])] in
         check "1ok" (op h ~op:"load" ~path:"/w" ()).or_ok;
         check "2ok" (op h ~op:"load" ~path:"/w" ()).or_ok;
-        check_vnum "netsim calls" (getp (track h "netsim") "calls") 1.)
+        check_vnum "netsim calls" (getp (track h "netsim") "calls") 1.);
+
+  (* ---------------- the origins of the API ---------------- *)
+  if fh_present "cost" && fh_present "ratelimit" && fh_present "cache" then
+    test "origin.cost_ratelimit_and_cache_leave_a_bare_request_out_of_what_they_count" (fun () ->
+        (* Prices itself, and notes each request as bare or the API's. *)
+        let sent = ref [] in
+        let server _ _ fd =
+          sent := !sent @ [if Sdk_origin.is_bare fd then "bare" else "api"];
+          (make_response ~headers:[("x-cost", Str "5")] 200 (empty_map ()), None) in
+        let c = make_clock () in
+        let h = make_client ~server [
+            ("cost", jo [("header", Str "x-cost")]);
+            ("ratelimit", jo [("rate", Num 1.); ("burst", Num 3.); ("now", clock_now_fn c); ("sleep", clock_sleep_fn c)]);
+            ("cache", jo [("ttl", Num 10000.)])] in
+        for _ = 1 to 2 do
+          let ctx = Sdk_runtime.make_context_impl
+              { (Sdk_runtime.default_ctxspec ()) with cs_opname = Some "load" } (Some h.h_rootctx) in
+          let (res, _) = Sdk_runtime.bare_request ctx "https://files.test/file" (jo [("method", Str "GET")]) in
+          check_int "the bare request" (to_int (getp res "status")) 200
+        done;
+        let cost = track h "cost" and counted name key = getp (track h name) key in
+        check_vnum "attempts on another origin" (getpath_s cost "total.attempts") 0.;
+        check "a price of another origin's" (is_nullish (getp cost "last"));
+        check "the cache" (is_nullish (track h "cache"));
+
+        let load n = ignore (op h ~path:("/w/" ^ string_of_int n) ()) in
+        load 1;
+        check_vstr "its price" (getpath_s cost "last.source") "header";
+        load 1;
+        check "the requests" (!sent = ["bare"; "bare"; "api"]);
+        check_vnum "attempts" (getpath_s cost "total.attempts") 1.;
+        check_vnum "a miss" (counted "cache" "miss") 1.;
+        check_vnum "a hit" (counted "cache" "hit") 1.;
+
+        (* The bucket holds three, so what is left of it shows what was taken. *)
+        load 2;
+        load 3;
+        check "the bucket" (is_nullish (track h "ratelimit"));
+        load 4;
+        check_vnum "throttled" (counted "ratelimit" "throttled") 1.);
+
+  if fh_present "cost" then begin
+    (* Prices itself, and names the URL that gave it where the case has one. *)
+    let priced ?url () : server = fun _ _ _ ->
+      let res = make_response ~headers:[("x-cost", Str "5")] 200 (empty_map ()) in
+      Option.iter (fun url -> setp res "url" (Str url)) url;
+      (res, None) in
+    let pricing = ("cost", jo [("header", Str "x-cost"); ("unit", Num 1.)]) in
+    let declaring = jo [("servers", ja [jo [("url", Str "https://files.test/v1")]])] in
+    (* The source of the price of a load on this point. *)
+    let priced_by ?point h =
+      check "the load" (op h ~path:"/planet/p01" ?point ()).or_ok;
+      vs_str (getpath_s (track h "cost") "last.source") in
+    test "origin.cost_reads_a_price_only_from_an_answer_on_the_apis_origins" (fun () ->
+        List.iter (fun (url, point, source) ->
+            check_str url (priced_by ?point (make_client ~server:(priced ~url ()) [pricing])) source)
+          [("https://files.test/landed", Some declaring, "header");
+           ("https://elsewhere.test/landed", Some declaring, "unit");
+           ("https://files.test/landed", None, "unit")]);
+    test "origin.cost_reads_a_price_from_an_answer_that_names_no_origin" (fun () ->
+        (* A transport given a relative URL, which its answer does not name either. *)
+        List.iter (fun base ->
+            let h = make_client ~server:(priced ()) ~base [pricing] in
+            check_str ("a base of " ^ base) (priced_by { h with h_base = "" }) "header") [""; "http://api.test"]);
+    if fh_present "cache" then
+      test "origin.cost_behind_the_cache_reads_no_price_from_another_origins_answer" (fun () ->
+          let server = priced ~url:"https://elsewhere.test/landed" () in
+          let h = make_client ~server [("cache", jo [("ttl", Num 10000.)]); pricing] in
+          List.iter (fun round -> check_str round (priced_by ~point:declaring h) "unit") ["stored"; "replayed"];
+          check_vnum "a miss" (getp (track h "cache") "miss") 1.;
+          check_vnum "a hit" (getp (track h "cache") "hit") 1.)
+  end

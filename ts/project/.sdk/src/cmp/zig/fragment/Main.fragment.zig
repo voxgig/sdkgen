@@ -12,6 +12,7 @@ const config = @import("config.zig");
 const binary = @import("binary.zig");
 const transfer_mod = @import("transfer.zig");
 const option = @import("../utility/option.zig");
+const origin_mod = @import("../utility/origin.zig");
 
 const Value = h.Value;
 const E = errmod.E;
@@ -161,8 +162,8 @@ pub const ProjectNameSDK = struct {
             if (!present and extActive(rootctx, f)) sdk.sdkUtility.feature_add(rootctx, f);
         }
 
-        // A signer wraps the base transport wherever it sits in the order: it
-        // inits after the last base feature and before every wrapping one.
+        // Base features init first, then the check of a bare request wraps their
+        // transport, then signers, wherever they sit in the order, then the rest.
         var snap: std.ArrayList(Feature) = .empty;
         var signers: std.ArrayList(Feature) = .empty;
         var at: usize = 0;
@@ -175,8 +176,10 @@ pub const ProjectNameSDK = struct {
             snap.append(h.A(), f) catch {};
             if (role == .string and std.mem.eql(u8, role.string, "base")) at = snap.items.len;
         }
-        snap.insertSlice(h.A(), at, signers.items) catch {};
-        for (snap.items) |f| sdk.sdkUtility.feature_init(rootctx, f);
+        for (snap.items[0..at]) |f| sdk.sdkUtility.feature_init(rootctx, f);
+        sdk.sdkUtility.fetcher = origin_mod.bare_guard(sdk.sdkUtility.fetcher);
+        for (signers.items) |f| sdk.sdkUtility.feature_init(rootctx, f);
+        for (snap.items[at..]) |f| sdk.sdkUtility.feature_init(rootctx, f);
 
         sdk.sdkUtility.feature_hook(rootctx, "PostConstruct");
 

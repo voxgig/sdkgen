@@ -348,10 +348,10 @@ sub stack {
   }
   # Auth is off where no feature supplies the credential, which this SDK may
   # require, and on in the table the features read.
-  my $options = { base => bases()->{api}, headers => { 'x-opt' => $OPT, cookie => "sid=$COOKIE" },
+  my $options = { base => bases()->{api}, headers => { 'x-opt' => $OPT, cookie => "origin-probe=$COOKIE" },
     feature => \%fmap, ($fmap{secrets} ? () : (auth => { active => Voxgig::Struct::JFALSE() })),
     %{ $o{options} || {} } };
-  my $client = ProjectNameSDK->new(ProjectNameTestRunner::at_path($options));
+  my $client = ProjectNameSDK->new(ProjectNameTestRunner::at_path(ProjectNameTestRunner::signed($options)));
   my $utility = $client->get_utility;
   $utility->{fetcher} = ProjectNameUtilities::bare_guard($o{base} // $ProjectNameUtilities::REGISTRY{fetcher});
 
@@ -367,7 +367,7 @@ sub stack {
 
   my $rootctx = $utility->{make_context}->({ client => $client, utility => $utility, optable => \@table },
     $root);
-  $utility->{clean_add}->($rootctx, $_) for $KEY, $HSECRET, "sid=$COOKIE";
+  $utility->{clean_add}->($rootctx, $_) for $KEY, $HSECRET, "origin-probe=$COOKIE";
   my $s = { client => $client, utility => $utility, rootctx => $rootctx };
   for my $entry (@$features) {
     my ($name, $fopts) = @$entry;
@@ -385,7 +385,7 @@ sub ctx {
 # What the pipeline gives an API request before the transport.
 sub api_headers {
   return { authorization => "Bearer $BEARER", 'x-api-key' => $KEY, 'x-opt' => $OPT,
-    cookie => "sid=$COOKIE" };
+    cookie => "origin-probe=$COOKIE" };
 }
 
 sub stated_headers {
@@ -1143,7 +1143,7 @@ sub entity {
 # where this SDK declares one; else its auth is off.
 sub credentialed {
   my (%over) = @_;
-  my $options = { headers => { 'x-opt' => $OPT, cookie => "sid=$COOKIE" },
+  my $options = { headers => { 'x-opt' => $OPT, cookie => "origin-probe=$COOKIE" },
     auth => { active => Voxgig::Struct::JFALSE() } };
   my $keyed = 0;
   if (@{ $CONFIG->{sets} || [] }) {
@@ -1157,10 +1157,20 @@ sub credentialed {
   return ({ %$options, %over }, $keyed);
 }
 
+# Whether this SDK's credential is itself a header named Cookie, which the API
+# is then sent in place of the options'.
+sub replaced {
+  my $keyed = ProjectNameTestRunner::keyed(ProjectNameTestRunner::credential($BEARER),
+    ProjectNameTestRunner::RAW());
+  my $auth = (ProjectNameTestRunner::scheme_of($keyed) || {})->{auth} || {};
+  return ($auth->{in} // '') !~ /\A(?:query|cookie)\z/ && 'cookie' eq lc($auth->{name} // '');
+}
+
 # The caller's own cookie, beside which the SDK may place its credential's.
 sub cookie_held {
   my ($arrival) = @_;
-  return scalar grep { "sid=$COOKIE" eq $_ } split /; /, $arrival->{headers}{cookie} // '';
+  return 1 if replaced();
+  return scalar grep { "origin-probe=$COOKIE" eq $_ } split /; /, $arrival->{headers}{cookie} // '';
 }
 
 sub skip_unkeyed {

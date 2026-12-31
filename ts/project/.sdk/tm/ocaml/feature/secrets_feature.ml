@@ -741,6 +741,7 @@ let make ?(plugins : Defs.definition list = [])
    * through here, so resolving HERE is what gives the raw paths - which run
    * no feature hooks - the same credential the entity pipeline gets. *)
   let transport fctx url fetchdef inner : (value * sdk_error option) =
+    if Sdk_origin.bare_of fctx url fetchdef <> None then inner fctx url fetchdef else
     match !initerr with
     | Some msg ->
       count "refusals";

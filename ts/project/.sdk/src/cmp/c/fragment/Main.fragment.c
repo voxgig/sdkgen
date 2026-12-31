@@ -58,8 +58,8 @@ static bool sdk_build(ProjectNameSDK* sdk, voxgig_value* options, PNError** err)
     }
   }
 
-  // A signer wraps the base transport wherever it sits in the order: it
-  // inits after the last base feature and before every wrapping one.
+  // Base features init first, then the check of a bare request wraps their
+  // transport, then signers, wherever they sit in the order, then the rest.
   size_t n = sdk->features_len;
   Feature** ordered = (Feature**)malloc(sizeof(Feature*) * (n + 1));
   size_t at = 0;
@@ -78,9 +78,9 @@ static bool sdk_build(ProjectNameSDK* sdk, voxgig_value* options, PNError** err)
       sdk->features[i]->vt->name(sdk->features[i])), "transport");
     if (NULL != role && 0 == strcmp("sign", role)) ordered[s++] = sdk->features[i];
   }
-  for (size_t i = 0; i < n; i++) {
-    feature_init_util(rootctx, ordered[i]);
-  }
+  for (size_t i = 0; i < at; i++) feature_init_util(rootctx, ordered[i]);
+  sdk->utility->fetcher = bare_guard(sdk->utility->fetcher);
+  for (size_t i = at; i < n; i++) feature_init_util(rootctx, ordered[i]);
   free(ordered);
 
   feature_hook_util(rootctx, "PostConstruct");

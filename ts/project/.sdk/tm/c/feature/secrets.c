@@ -1035,6 +1035,7 @@ static voxgig_value* secrets_fetch(Fetcher* self, Context* ctx, const char* url,
   SecretsState* st = (SecretsState*)self->state;
   SecretsFeature* f = st->f;
   *err = NULL;
+  if (NULL != bare_of(ctx, url, fetchdef)) return fetcher_call(st->inner, ctx, url, fetchdef, err);
 
   // FAIL-CLOSED, at the ONE seam every wire path crosses. Entity ops,
   // sdk_direct, sdk_graphql and the exchange retries all come through
