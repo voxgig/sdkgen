@@ -864,13 +864,13 @@ public final class Fetcher {
 
   // The whole value, and the token after a scheme word.
   private static void stated(Context ctx, String value) {
-    if (ctx.utility == null || ctx.utility.cleanAdd == null) {
+    if (ctx.utility == null || ctx.utility.cleanAddCall == null) {
       return;
     }
-    ctx.utility.cleanAdd.apply(ctx, value);
+    ctx.utility.cleanAddCall.apply(ctx, value);
     Matcher token = SCHEME_TOKEN.matcher(value.trim());
     if (token.matches()) {
-      ctx.utility.cleanAdd.apply(ctx, token.group(1));
+      ctx.utility.cleanAddCall.apply(ctx, token.group(1));
     }
   }
 }

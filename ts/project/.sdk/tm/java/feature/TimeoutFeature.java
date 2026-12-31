@@ -15,6 +15,7 @@ import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Utility;
+import JAVAPACKAGE.utility.Clean;
 import JAVAPACKAGE.utility.Fetcher;
 import JAVAPACKAGE.utility.ResultBody;
 
@@ -139,6 +140,7 @@ public class TimeoutFeature extends BaseFeature {
       this.ctx = live.clone();
       this.fetchdef = new LinkedHashMap<>(fetchdef);
       this.ctx.out = mine(live.out);
+      this.ctx.links = Clean.callLinks(live);
       if (live.ctrl != null) {
         this.ctx.ctrl = live.ctrl.clone();
         this.ctx.ctrl.explain = mine(live.ctrl.explain);

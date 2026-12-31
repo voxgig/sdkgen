@@ -3,6 +3,8 @@ package JAVAPACKAGE.utility;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -15,6 +17,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.IntConsumer;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.SdkError;
@@ -31,6 +34,13 @@ public final class Transfer {
   private static final long IDLE = 30000;
 
   private static final List<String> LOOPBACK = List.of("127.0.0.1", "[::1]", "::1", "localhost");
+
+  // The shortest text in a URL's query that is taken for a secret by its length.
+  private static final int SECRET_LENGTH = 16;
+
+  private static final Pattern MEDIA_TYPE = Pattern.compile(
+      "^(application|audio|font|image|message|model|multipart|text|video)/");
+  private static final Pattern SPACE = Pattern.compile("\\s", Pattern.UNICODE_CHARACTER_CLASS);
 
   private static final List<String> IDEMPOTENT =
       List.of("GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE");
@@ -301,29 +311,47 @@ public final class Transfer {
     return ctx != null && ctx.sources != null && !ctx.sources.isEmpty();
   }
 
-  // A capability URL on another origin is a secret from the moment it is
-  // seen: the whole of it, and what its query carries.
-  static void registerCapability(Context ctx, URI url) {
-    if (ctx == null || ctx.utility == null || ctx.utility.cleanAdd == null) {
-      return;
-    }
-    ctx.utility.cleanAdd.apply(ctx, url.toString());
-    String path = url.getRawPath() == null ? "" : url.getRawPath();
+  // What a capability URL holds that is a secret: the whole of it, its query,
+  // and each value there that may be one.
+  public static List<String> capabilityForms(Context ctx, URI url) {
+    List<String> forms = new ArrayList<>(List.of(url.toString(),
+        url.getRawSchemeSpecificPart().replaceFirst("^//([^/?]*@)?", "")));
     String query = url.getRawQuery();
-    ctx.utility.cleanAdd.apply(ctx, url.getRawAuthority() + path
-        + (query == null ? "" : "?" + query));
     if (query != null && !query.isEmpty()) {
-      ctx.utility.cleanAdd.apply(ctx, query);
+      forms.add(query);
       for (String pair : query.split("&")) {
-        int eq = pair.indexOf('=');
-        String value = eq < 0 ? "" : pair.substring(eq + 1);
-        if (!value.isEmpty()) {
-          ctx.utility.cleanAdd.apply(ctx, value);
-          ctx.utility.cleanAdd.apply(ctx,
-              java.net.URLDecoder.decode(value, java.nio.charset.StandardCharsets.UTF_8));
+        String[] field = pair.split("=", 2);
+        String value = field.length < 2 ? "" : decoded(field[1]);
+        if (secretValue(ctx, decoded(field[0]), value)) {
+          forms.add(value);
         }
       }
     }
+    return forms;
+  }
+
+  private static String decoded(String text) {
+    return URLDecoder.decode(text, StandardCharsets.UTF_8);
+  }
+
+  // A capability URL on another origin is a secret of this call from the
+  // moment it is seen.
+  static void registerCapability(Context ctx, URI url) {
+    if (ctx == null || ctx.utility == null || ctx.utility.cleanAddCall == null) {
+      return;
+    }
+    for (String form : capabilityForms(ctx, url)) {
+      ctx.utility.cleanAddCall.apply(ctx, form);
+    }
+  }
+
+  // By its name, or as text too long for a word. A signed URL states plain
+  // values too, such as `host` and `3600`, which a mask would hide wherever
+  // they occur.
+  private static boolean secretValue(Context ctx, String name, String value) {
+    return (ctx.utility.cleanSecret != null && ctx.utility.cleanSecret.apply(ctx, name, ""))
+        || (SECRET_LENGTH <= value.length() && !SPACE.matcher(value).find()
+            && !MEDIA_TYPE.matcher(value).find());
   }
 
   // A Location an answer gives on another origin than the request's names a

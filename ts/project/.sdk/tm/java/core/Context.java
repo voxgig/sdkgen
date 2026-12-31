@@ -31,6 +31,8 @@ public class Context implements Cloneable {
   public Object[] optable;
   // The clean registry, beside the options rather than in them.
   public Map<String, Object> cleancfg;
+  // The links a call held when it was copied for work that may outlive it.
+  public Object links;
   public Map<String, Operation> opmap;
   public Response response;
   public Result result;
