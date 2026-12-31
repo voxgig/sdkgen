@@ -8505,6 +8505,130 @@ may have run out by the time it is used.
 Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
 part that names your project:
 
+### Expect `paging` to ask under the names an endpoint declares
+
+This part is for a project that uses the `paging` feature.
+
+The first request of a list now carries a page number only where the query or the
+body of its endpoint declares one. Before, every list that takes no cursor was sent
+`page=1`, and a server that checks its parameters refused the call. This holds for a
+model from any apidef.
+
+From 11.10.0 on, apidef records in the model what an endpoint calls its cursor, its
+page number, and its page size, and whether it counts its pages from zero. With such
+a model, the feature asks that way:
+
+| The endpoint declares | Asked before | Asked now |
+| --- | --- | --- |
+| A cursor named `pageToken` | `?cursor=t1` | `?pageToken=t1` |
+| A page number named `pageNumber`, from zero | `?page=1` | `?pageNumber=0` |
+| A page size named `pageSize`, where you set `limit: 50` | `?limit=50` | `?pageSize=50` |
+
+A server that ignored those names sent its first page again, so a walk ended after a
+page or two. It now goes on to the last page, so a program that walks such a list can
+send more requests and read more records than before. The same holds for a list whose
+answer gives the next link under a name with a dot, such as `@odata.nextLink`.
+
+A next link that repeats a name in its query, such as `?type=a&type=b`, is now followed
+with each value. Before, the request for the next page carried the last one alone, so the
+server filtered the later pages by that value.
+
+The options `param.cursor`, `param.page`, `param.limit`, and `start` have no default
+any more. One that your project or your program sets still wins over the model, for
+every endpoint. If you set one only because your API uses another name, you can leave
+it out once apidef 11.10.0 has written your model.
+
+Look for these in your project:
+
+- A server that needs a page number which its definition leaves out. Set `start: 1`,
+  and the first request of every list that takes no cursor carries `page=1` again.
+- A program, a hook, or a feature of your own that reads one of the four options from
+  `client.options()`. It finds a value there only where one is set.
+- A test that expects `page=1` on the first request of a list that declares no page
+  number. Remove that expectation.
+
+[The `paging` reference](../reference/features.md#paging) says which names and which
+first page a request takes.
+
+### Expect a form field and a query list in brackets
+
+Some APIs, such as Stripe's, read nested values in brackets: `metadata[plan]=gold`,
+`expand[]=customer`. Their definitions declare the style `deepObject` for this, on a
+query parameter or in the `encoding` of a form. An SDK followed that style only for a
+map of plain values in a query. Everything else went out in a way that such a server
+can't read. In every bundled target it now goes out in brackets, shown here for a value
+of `q` and without the percent-encoding:
+
+| Value | Where | Before | Now |
+| --- | --- | --- | --- |
+| `['x', 'y']` | query and body | `q=x&q=y` | `q[]=x&q[]=y` |
+| `[{ a: 1 }, { a: 2 }]` | query and body | `q={"a":1}&q={"a":2}` | `q[0][a]=1&q[1][a]=2` |
+| `{ a: 1 }` | body | `q={"a":1}` | `q[a]=1` |
+| `{ a: { b: 1 } }` | body | `q={"a":{"b":1}}` | `q[a][b]=1` |
+| `{ a: { b: 1 } }` | query | `q[a]={"b":1}` | `q[a][b]=1` |
+
+A body here is a form or a multipart body, which holds each pair as a part of its own.
+A query list that declares `explode: false` went out as `q=x,y` before. One list stays
+as it was: a list of plain values under a name of a query parameter's map goes out with
+commas, as in `range[hp]=500,1000`. [Values in
+brackets](../reference/model.md#values-in-brackets) gives the whole rule.
+
+A null or an empty map inside such a value sends nothing now. The JSON text held both
+before, and a query list sent `q=` for a null. An empty text goes out: `{ plan: '' }`
+for `metadata` is `metadata[plan]=`, which is how a call to Stripe clears a value.
+
+To see whether your API declares the style, search `.sdk/model/entity` for
+`deepObject`. A model that an apidef before 11.8.0 wrote has it for query parameters
+alone. Move to 11.8.0 or later and regenerate the project to have it for the fields of
+a body.
+
+Look for these in your project:
+
+- A test, a mock, or a recorded request that holds the old text of such a value. Give
+  it the new text.
+- A program that worked around the old text, with a name such as
+  `{ 'metadata[plan]': 'gold' }`, or with JSON text that it wrote itself. Both go out
+  as before, so the program works on. It can now pass the map or the list.
+- A server of your own that reads the JSON text of such a field, or such a list under
+  its bare name. Let it read the brackets, or take the style out of its definition.
+
+### Pass what a promise, a response, or an open file gives in `js` and `ts`
+
+JavaScript shows some objects as empty: a promise, a `Response` of `fetch`, or the
+`FileHandle` that `fs.promises.open()` gives. A call sent such a value as if it held
+nothing, and no error said so:
+
+- In place of a file, a `Response` uploaded the text `{}`, and a `FileHandle` a few
+  fields of its own.
+- A promise given without `await` went out as `{}` in a JSON body. As the match of a
+  `list`, it asked for every record. As the arguments of `direct()`, it asked for the
+  root of the server.
+
+The call now fails before it sends anything. The code is `request_body_encode` for a
+value in a body or in place of a file, `request_args_invalid` for an argument of
+`direct()`, and `request_param_encode` elsewhere. The error names the value and its
+type, such as `the value of "file" has no JSON form (Response)`. A stream or an
+`ArrayBuffer` inside a JSON body fails in the same way. In place of a file, so does an
+object of a class that shows no field.
+
+Pass the content itself: `await response.blob()`, or `await handle.readFile()`. Look at
+the files that your program uploaded before, too.
+
+An object of a class that shows no field but has a `toString()` of its own was left out
+of a query. It now goes out as its text there, as it does in a path.
+
+### Expect a list to replace the stored one in test mode
+
+This part is for tests that run a client in test mode, where the `test` feature answers.
+
+An `update` or `patch` that gives a list now replaces the list of the stored record. The
+mock joined the two item by item before: with `['a', 'b', 'c']` stored,
+`update({ id: 'p1', tags: ['x'] })` left `['x', 'b', 'c']`, and `tags: []` changed
+nothing. The same holds for a list inside a map, and for a `create` whose action names a
+stored record. Maps are still merged name by name.
+
+A test that expects the joined list now fails. Let it expect the list that the call gives.
+
 ### Expect a `c`, `cpp`, `zig`, `ocaml`, `elixir`, or `rust` operation to go to the server it declares
 
 These clients now follow the rule that `ts` and `js` have followed since

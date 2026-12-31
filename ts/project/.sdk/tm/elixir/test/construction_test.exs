@@ -63,6 +63,25 @@ defmodule ProjectName.ConstructionTest do
     assert nil == resolver(station.(false))
   end
 
+  # What an unauthorized answer says where the first set lacks these options, and
+  # the feature that would place a credential for one of its schemes.
+  defp unset(names) do
+    many = length(names) > 1
+    named = if many, do: Enum.join(Enum.drop(names, -1), ", ") <> " and " <> List.last(names), else: Enum.join(names)
+
+    feature =
+      Omni.schemes_of(first_set())
+      |> Enum.filter(fn scheme -> Enum.any?(Omni.slot_ids(scheme), &(O.path(&1) in names)) end)
+      |> Enum.find_value(&S.getprop(&1, "feature"))
+
+    needs =
+      if is_binary(feature),
+        do: if(many, do: ", and", else: " and") <> " the " <> feature <> " feature is not active",
+        else: ""
+
+    ": the " <> named <> if(many, do: " options are", else: " option is") <> " not set" <> needs
+  end
+
   # The keyless client's request answered 401, through the steps an operation
   # takes from its point to its response: the error names the options the
   # scheme takes that the client has not set, and only those. With auth
@@ -77,11 +96,6 @@ defmodule ProjectName.ConstructionTest do
     bare = "request: 401: Unauthorized"
     named = Enum.join(needs, " and ")
 
-    unset = fn names ->
-      ": the " <> Enum.join(names, " and ") <>
-        if(length(names) > 1, do: " options are", else: " option is") <> " not set"
-    end
-
     cond do
       first_signs?() ->
         IO.puts("keyless: skipped, the first scheme signs, which the hmac feature does")
@@ -94,13 +108,13 @@ defmodule ProjectName.ConstructionTest do
 
       true ->
         if [] == credential do
-          assert answer.([]) == if([] == needs, do: bare, else: bare <> unset.(needs))
+          assert answer.([]) == if([] == needs, do: bare, else: bare <> unset(needs))
 
           IO.puts("keyless: 401 names " <> if([] == needs, do: "no option", else: named))
 
           if length(needs) > 1 do
             others = tl(needs)
-            assert bare <> unset.([hd(needs)]) == answer.(for(path <- others, do: {Omni.home_of(path), "k1"}))
+            assert bare <> unset([hd(needs)]) == answer.(for(path <- others, do: {Omni.home_of(path), "k1"}))
             IO.puts("keyless: 401 with " <> Enum.join(others, " and ") <> " set names " <> hd(needs))
           end
         end
@@ -1017,9 +1031,20 @@ defmodule ProjectName.ConstructionTest do
   # Whether each scheme of a set places a credential.
   defp places_each?(set), do: Enum.all?(Omni.schemes_of(set), &(S.getprop(&1, "kind") in ["apikey", "bearer", "basic"]))
 
+  # The schemes of a set whose credential goes out, each with its index: of
+  # those that send under one name in one place, the last.
+  defp sending(schemes) do
+    schemes
+    |> Enum.with_index()
+    |> Enum.reject(fn {scheme, i} -> Omni.shares_name?([scheme], Enum.drop(schemes, i + 1)) end)
+  end
+
+  # Whether another scheme of a set sends under the name of the one at this index.
+  defp shared?(schemes, at), do: Omni.shares_name?([Enum.at(schemes, at)], List.delete_at(schemes, at))
+
   # With no feature placing it, each scheme of a set of several sends its own
   # options where the API declares it, whether the set is named or chosen by
-  # its values.
+  # its values. Of schemes that share a place the last one's credential is there.
   test "construction sets: a set of several schemes places each credential where its scheme declares it" do
     several = Enum.filter(Omni.sets(), &(length(Omni.schemes_of(&1)) > 1 and places_each?(&1)))
 
@@ -1043,7 +1068,8 @@ defmodule ProjectName.ConstructionTest do
           Enum.reduce(ways, count, fn options, count ->
             wire = directly(quietly(options)).wire
 
-            Enum.reduce(Enum.zip(schemes, own), count, fn {scheme, {key, pass}}, count ->
+            Enum.reduce(sending(schemes), count, fn {scheme, i}, count ->
+              {key, pass} = Enum.at(own, i)
               value = if "basic" == S.getprop(scheme, "kind"), do: Base.encode64(key <> ":" <> pass), else: key
 
               assert formed(scheme, value) == carried(wire, scheme),
@@ -1161,13 +1187,19 @@ defmodule ProjectName.ConstructionTest do
       else: Enum.reverse(Omni.ways(scheme, value))
   end
 
-  # In a set of several, what the caller sets stands in for the scheme it names
+  # In a set of several, what the caller sets stands in for the one scheme it names
   # and goes out beside the credentials of the others. Under the first set's
   # name it gives way to another set, and goes out where that one sends nothing.
   test "construction sets: what a caller sets beside a set" do
     first = Omni.placers(first_set())
     raw = Enum.filter(Omni.sets(), &(set_credential(&1) == [] and places_each?(&1)))
-    several = Enum.filter(raw, &(length(Omni.schemes_of(&1)) > 1))
+
+    several =
+      Enum.filter(raw, fn set ->
+        schemes = Omni.schemes_of(set)
+        length(schemes) > 1 and Enum.any?(0..(length(schemes) - 1), &(not shared?(schemes, &1)))
+      end)
+
     others = Enum.reject(raw, &(first == [] or Omni.shares_name?(first, Omni.schemes_of(&1))))
 
     why = if several ++ others == [], do: "no set of this SDK leaves a name for the caller to set", else: resolved()
@@ -1184,6 +1216,7 @@ defmodule ProjectName.ConstructionTest do
       beside =
         for set <- several,
             {scheme, at} <- Enum.with_index(Omni.schemes_of(set)),
+            not shared?(Omni.schemes_of(set), at),
             way <- Omni.ways(scheme, "CALLER01") do
           rest = List.delete_at(Omni.schemes_of(set), at)
           ids = Enum.flat_map(rest, &Omni.slot_ids/1)

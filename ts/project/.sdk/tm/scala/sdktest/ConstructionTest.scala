@@ -143,6 +143,15 @@ object SdkConstructionTestMain {
     whereOf(one) == whereOf(two) && (if ("header" == whereOf(one)) sentAs(one).equalsIgnoreCase(sentAs(two))
       else sentAs(one) == sentAs(two))
 
+  // The schemes of a set whose credential goes out, each with its index: of
+  // those alike, the last.
+  private def sending(schemes: List[JMap[String, Object]]): List[(JMap[String, Object], Int)] =
+    schemes.zipWithIndex.filter { case (scheme, i) => !schemes.drop(i + 1).exists(other => alike(scheme, other)) }
+
+  // The schemes of a set that no other scheme of it is alike to.
+  private def unshared(schemes: List[JMap[String, Object]]): List[JMap[String, Object]] =
+    schemes.filter(scheme => !schemes.exists(other => (scheme ne other) && alike(scheme, other)))
+
   // A value that went out as a credential is one the cleaned copies mask.
   private def registered(sdk: ProjectNameSDK, value: String): Boolean =
     !String.valueOf(sdk.getUtility().clean(sdk.getRootCtx(), value)).contains(value)
@@ -299,6 +308,19 @@ object SdkConstructionTestMain {
     if (rep.failures.isEmpty) println("keyless: sent 1 request, no credential")
   }
 
+  // What an unauthorized answer says where the first set lacks these options, and
+  // the feature that would place a credential for one of its schemes.
+  private def unset(names: List[String]): String = {
+    val many = 1 < names.size
+    val listed = if (many) names.init.mkString(", ") + " and " + names.last else names.mkString
+    val lacking = schemesOf(FIRST).filter(x => SdkTestSupport.slotIds(x).exists(id => names.contains(idPath(id))))
+    val feature = lacking.map(x => x.get("feature")).collectFirst { case name: String => name }
+    ": the " + listed + (if (many) " options are" else " option is") + " not set" + (feature match {
+      case Some(name) => (if (many) ", and" else " and") + " the " + name + " feature is not active"
+      case None => ""
+    })
+  }
+
   // The keyless client's request answered 401, through the steps an operation
   // takes from its point to its response: the error names the options the
   // scheme takes that the client has not set, and only those. With auth
@@ -336,8 +358,6 @@ object SdkConstructionTestMain {
     rep.scope("keyless.401") {
       val bare = "request: 401: Unauthorized"
       val named = needs.mkString(" and ")
-      val unset = (names: List[String]) =>
-        ": the " + names.mkString(" and ") + (if (1 < names.size) " options are" else " option is") + " not set"
       if (credential.isEmpty) {
         said("keyless.401.names", if (needs.isEmpty) bare else bare + unset(needs), answer(om()),
           "keyless: 401 names " + (if (needs.isEmpty) "no option" else named))
@@ -1300,7 +1320,7 @@ object SdkConstructionTestMain {
 
   // With no feature placing it, each scheme of a set of several sends its own
   // options where the API declares it, whether the set is named or chosen by
-  // its values.
+  // its values. Of schemes that share a place the last one's credential is there.
   private def setPlaced(rep: SdkTestReport): Unit = {
     val several = SETS.filter(s => 1 < schemesOf(s).size &&
       schemesOf(s).forall(x => List("apikey", "bearer", "basic").contains(kindOf(x))))
@@ -1322,7 +1342,7 @@ object SdkConstructionTestMain {
           (if (nameOf(set) == chosenSet(keys)) List(keys) else Nil)
         for (options <- ways) {
           val wire = directly(rep, quietly(options))._2
-          for ((scheme, i) <- schemes.zipWithIndex) {
+          for ((scheme, i) <- sending(schemes)) {
             val value = if ("basic" == kindOf(scheme))
               Base64.getEncoder.encodeToString((own(i)(0) + ":" + own(i)(1)).getBytes(StandardCharsets.UTF_8))
             else own(i)(0)
@@ -1340,14 +1360,14 @@ object SdkConstructionTestMain {
     }
   }
 
-  // In a set of several, what the caller sets stands in for the scheme it names
+  // In a set of several, what the caller sets stands in for the one scheme it names
   // and goes out beside the credentials of the others. Under the first set's
   // name it gives way to another set, and goes out where that one sends nothing.
   private def setCaller(rep: SdkTestReport): Unit = {
     val firsts = placers(FIRST)
     val placing = SETS.filter(s => strings(s.get("credential")).isEmpty &&
       schemesOf(s).forall(x => List("apikey", "bearer", "basic").contains(kindOf(x))))
-    val several = placing.filter(s => 1 < schemesOf(s).size)
+    val several = placing.filter(s => 1 < schemesOf(s).size && unshared(schemesOf(s)).nonEmpty)
     val others = placing.filter(s => (s ne FIRST) && firsts.nonEmpty &&
       !schemesOf(s).exists(x => firsts.exists(one => alike(one, x))))
     if (several.isEmpty && others.isEmpty) {
@@ -1365,7 +1385,7 @@ object SdkConstructionTestMain {
     var dropped = 0
     var kept = 0
     rep.scope("sets.caller") {
-      for (set <- several; scheme <- schemesOf(set)) {
+      for (set <- several; scheme <- unshared(schemesOf(set))) {
         val rest = schemesOf(set).filter(x => x ne scheme)
         val keys = om()
         rest.foreach(x => keys.putAll(SdkTestSupport.credential("SETKEY01", null, x)))

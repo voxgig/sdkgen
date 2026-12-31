@@ -2348,6 +2348,160 @@ main: kit: flow: BasicBoxFlow: {
 })()
 
 
+// Shapes that real definitions declare, one to an entity: an action alone, a record made and then read as a
+// page, a create that only an action reaches, a text body beside a read, creates that a call's fields choose
+// between, one with a file in a form, a file read at a route of no record, or of more than its id, writes that
+// answer text, a raw body with such an answer or a record's, a path parameter named as a secret beside fields
+// that differ in case alone, a load at the API's root, and an upload that needs a header or a query argument.
+const DECLARED_SHAPES = (() => {
+  type More = { action?: string, asks?: string[], header?: string, query?: string, sides?: string }
+  const arg = (kind: string, name: string) =>
+    `{ k: "${kind}", n: "${name}", or: "${name}", r: true, t: "\`$STRING\`" }`
+  const point = (at: string, more: More = {}) => {
+    const [method, path] = at.split(' ')
+    const params = [...path.matchAll(/\{(\w+)\}/g)].map((m) => m[1])
+    const header = null == more.header ? [] : [more.header]
+    const query = null == more.query ? [] : [more.query]
+    return `{
+      g: { params: [ ${params.map((n) => arg('param', n)).join(' ')} ]
+        header: [ ${header.map((n) => arg('header', n)).join(' ')} ]
+        query: [ ${query.map((n) => arg('query', n)).join(' ')} ] }
+      m: "${method}", o: "${path}"
+      s: [ ${path.split('/').filter((part) => '' !== part).map((part) => part.startsWith('{') ?
+      `{ var: "${part.slice(1, -1)}" }` : `{ lit: "${part}" }`).join(' ')} ]
+      q: { ${null == more.action ? '' : `"$action": "${more.action}", `}exist: ${
+      JSON.stringify([...params, ...header, ...query, ...(more.asks ?? [])].sort())} }
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+      ${more.sides ?? 'rs: { kind: "json", media: "application/json" }'}
+    }`
+  }
+  const cap = (name: string) => name.split('_').map((w) => w[0].toUpperCase() + w.slice(1)).join('')
+  const entity = (name: string, fields: Record<string, string>, op: Record<string, string[]>, file = '') => `
+main: kit: entity: ${name}: {
+  alias: field: {}
+  name: "${name}"
+  id: { field: "id", name: "id" }
+  fields: {
+${Object.entries({ id: 'STRING', title: 'STRING', ...fields }).map(([n, type]) =>
+    `    "${n}": { h: "${cap(n)}", n: "${n}", r: ${'id' === n}, t: "\`$${type}\`" }`).join('\n')}
+  }
+  op: {
+${Object.entries(op).map(([opname, points]) =>
+    `    ${opname}: { name: "${opname}", points: [ ${points.join(' ')} ] }`).join('\n')}
+  }
+}
+
+main: kit: flow: Basic${cap(name)}Flow: { entity: "${name}", kind: "basic", name: "Basic${cap(name)}Flow", step: [] }
+${'' === file ? '' : `
+main: kit: flow: File${cap(name)}Flow: { entity: "${name}", kind: "file", name: "File${cap(name)}Flow", step: [${file}] }
+`}`
+
+  const text = 'rb: { kind: "raw", media: "text/plain", binary: true }'
+  const bytes = (media: string) => `rs: { kind: "raw", media: "${media}", binary: true }`
+  const said = { sides: 'rs: { kind: "raw", media: "text/plain" }' }
+  const key = { header: 'apikey' }
+  const scan = '{ name: "scan", binary: true, media: "image/png" }'
+  const encoded = (kind: string, media: string) => (...fields: string[]) =>
+    `rb: { kind: "${kind}", media: "${media}", fields: [ { name: "title" } ${fields.join(' ')} ] }`
+  const form = encoded('multipart', 'multipart/form-data')
+  const post = encoded('form', 'application/x-www-form-urlencoded')
+  return entity('abode_history', {}, {
+    load: [point('GET /abode/{id}/history', { action: 'history' })],
+  }) + entity('about_page', {}, {
+    create: [
+      point('POST /about_page/import', { action: 'import', sides: form('{ name: "page", binary: true }') }),
+      point('POST /about_page'),
+    ],
+    load: [point('GET /about_page/{id}', { sides: 'rs: { kind: "raw", media: "text/html" }' })],
+  }, `
+  { o: "create", i: { ref: "about_page_ref01" } }
+  { o: "load", i: { ref: "about_page_ref01", suffix: "_tf0" }, m: { id: "about_page01" }
+    f: [ { via: "body", action: "", dir: "get", content: "text" } ] }
+`) + entity('absence', {}, {
+    create: [point('POST /absence/{id}/approve', { action: 'approve' })],
+    list: [point('GET /absence')],
+    load: [point('GET /absence/{id}')],
+    patch: [point('PATCH /absence/{id}')],
+    remove: [point('DELETE /absence/{id}')],
+  }) + entity('access_note', {}, {
+    create: [point('POST /access_note')],
+    list: [point('GET /access_note')],
+    load: [point('GET /access_note/{id}', { sides: text })],
+    remove: [point('DELETE /access_note/{id}', { sides: text })],
+  }) + entity('batch', { rows: 'ARRAY', template_id: 'STRING' }, {
+    create: [point('POST /template/{template_id}/batch', { asks: ['rows'] }), point('POST /batch')],
+  }) + entity('bridge', {}, {
+    create: [point('POST /bridge')],
+    load: [point('GET /bridge/download', { sides: bytes('application/zip') })],
+  }, `
+  { o: "create", i: { ref: "bridge_ref01" } }
+  { o: "create", i: { ref: "bridge_ref01", suffix: "_tf0" } }
+  { o: "load", i: { ref: "bridge_ref01", suffix: "_tf1" }
+    f: [ { via: "slot", action: "", dir: "get", content: "bytes" } ] }
+`) + entity('cipher', {}, {
+    create: [point('POST /cipher', said)],
+    load: [point('GET /cipher/key', said)],
+    update: [point('PUT /cipher/{id}', said)],
+    remove: [point('DELETE /cipher/{id}', said)],
+  }) + entity('deed', {}, {
+    create: [
+      point('POST /deed', said),
+      point('POST /deed/scan', { action: 'scan', sides: form(scan) + '\n' + said.sides }),
+    ],
+    load: [point('GET /deed/{id}')],
+  }) + entity('flag', { project_key: 'STRING', Label: 'STRING', label: 'STRING' }, {
+    create: [point('POST /project/{project_key}/flag')],
+    load: [point('GET /project/{project_key}/flag/{id}')],
+  }) + entity('health', {}, {
+    load: [point('GET /')],
+  }) + entity('letter', { sender_id: 'STRING' }, {
+    create: [
+      point('POST /sender/{sender_id}/letter', { sides: post() }),
+      point('POST /letter', { sides: post('{ name: "photo", binary: true }') }),
+    ],
+  }) + entity('member', { project_id: 'STRING', user_id: 'STRING' }, {
+    create: [point('POST /project/{project_id}/member', { asks: ['user_id'] }), point('POST /user/{user_id}/member')],
+  }) + entity('poster', {}, {
+    load: [
+      point('GET /poster/{id}/render/{format}', { sides: bytes('image/png') }),
+      point('GET /poster/{id}'),
+    ],
+  }, `
+  { o: "load", i: { ref: "poster_ref01", suffix: "_tf0" }, m: { id: "poster01" }
+    f: [ { via: "slot", action: "", dir: "get", content: "bytes" } ] }
+`) + entity('receipt', { folder: 'STRING' }, {
+    create: [
+      point('POST /receipt', {
+        ...key, query: 'part', sides: form(scan, '{ name: "Page/Plan file", binary: true }'),
+      }),
+      point('POST /receipt/check', { ...key, query: 'folder', action: 'check', sides: form(scan) }),
+    ],
+    load: [
+      point('GET /receipt/{id}/scan', { ...key, action: 'scan', sides: bytes('image/png') }),
+      point('GET /receipt/{id}', key),
+    ],
+    update: [point('PUT /receipt', { ...key, query: 'part', sides: form(scan) })],
+    remove: [point('DELETE /receipt/{id}', key)],
+  }, `
+  { o: "create", i: { ref: "receipt_ref01" }
+    f: [ { via: "field", action: "", field: "scan", dir: "put", content: "bytes", size: 512, seed: 1 } ] }
+  { o: "load", i: { ref: "receipt_ref01", suffix: "_tf0" }, m: { id: "receipt01" }
+    f: [ { via: "slot", action: "scan", dir: "get", content: "bytes", size: 512, seed: 1 } ] }
+  { o: "update", i: { ref: "receipt_ref01", suffix: "_tf1" }
+    f: [ { via: "field", action: "", field: "scan", dir: "put", content: "bytes", size: 512, seed: 2 } ] }
+  { o: "create", i: { ref: "receipt_ref01", suffix: "_tf2" }
+    f: [ { via: "field", action: "check", field: "scan", dir: "put", content: "bytes", size: 512, seed: 3 } ] }
+  { o: "remove", i: { ref: "receipt_ref01", suffix: "_rm0" }, m: { id: "receipt01" } }
+`) + entity('seal', { weight: 'INTEGER' }, {
+    create: [point('POST /vault/{vault_id}/seal', { sides: text + '\n' + said.sides })],
+  }) + entity('ticket', { expires: 'INTEGER' }, {
+    create: [point('POST /ticket', { query: 'callback', sides: `
+      rb: { kind: "raw", media: "application/jwt", binary: true }
+      rs: { kind: "json", media: "application/json" }` })],
+  })
+})()
+
+
 // The fixture's own entities made inactive, but those kept, beside the given source.
 function entityOnly(source: string, ...kept: string[]): string {
   return source + [...API_MODEL.matchAll(/^main: kit: entity: (\w+): \{$/gm)].map((m) => m[1])
@@ -3400,6 +3554,13 @@ function wideModel(widths: number[]): string {
 }
 
 
+// Records whose fields differ in the case of their first letter, one to a width.
+function casedModel(widths: number[]): string {
+  return widths.map((fields, i) => crudEntity('cased' + String.fromCharCode(97 + i),
+    ['Data', 'data', ...Array.from({ length: fields }, (_, f) => 'f' + f)])).join('')
+}
+
+
 // Each JVM target's widest type that keeps its shape, beside one a field wider.
 // Each width is the fields beside the id.
 const WIDE_WIDTHS: Record<string, number[]> = {
@@ -3699,6 +3860,7 @@ export {
   withoutGoColumns,
   largeModel,
   wideModel,
+  casedModel,
   WIDE_WIDTHS,
   matchSlotModel,
   actionEntities,
@@ -3761,6 +3923,7 @@ export {
   GRAPHQL_ENTITY,
   GRAPHQL_RECORD,
   KEYED_RECORD,
+  DECLARED_SHAPES,
   entityOnly,
   entityTestData,
   FOLD_ENTITY,

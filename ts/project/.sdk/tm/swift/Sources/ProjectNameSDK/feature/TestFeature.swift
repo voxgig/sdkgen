@@ -147,6 +147,25 @@ private func testRecord(_ reqdata: VMap) -> VMap {
   return out
 }
 
+// Merges what a call gives into a stored record. A list takes the stored one's
+// place, where struct's merge joins the two item by item.
+private func testTakeOver(_ held: Value, _ given: Value) -> Value {
+  testClearLists(held, given)
+  return merge(.list(VList([held, given])))
+}
+
+private func testClearLists(_ held: Value, _ given: Value) {
+  guard let had = held.asMap, let sent = given.asMap else { return }
+  for (key, val) in sent.entries {
+    let old = gp(had, key)
+    if val.isList && old.isList {
+      had.entries[key] = .list(VList())
+    } else {
+      testClearLists(old, val)
+    }
+  }
+}
+
 // The stored records a call means. The route it took may ask for more than the
 // one testBuildArgs reads, or take it from the entity. Most seeds name no
 // parent, so that rules out only a record that holds another value.
@@ -599,7 +618,7 @@ public final class TestFeature: BaseFeature {
           return nil
         }
         if ent.isMap {
-          _ = merge(.list(VList([ent, .map(testRecord(ctx2.reqdata))])))
+          _ = testTakeOver(ent, .map(testRecord(ctx2.reqdata)))
         }
         _ = try? delprop(ent, .string("$KEY"))
         if slotkind == "parts" {
@@ -631,7 +650,7 @@ public final class TestFeature: BaseFeature {
         }
         let made = clone(.map(testRecord(ctx2.reqdata)))
         let stored: Value = nil == testActionOf(ctx2.point) ? .noval : gp(entmap, wireText(id))
-        let ent = stored.isMap ? merge(.list(VList([stored, made]))) : made
+        let ent = stored.isMap ? testTakeOver(stored, made) : made
         if let entm = ent.asMap {
           entm.entries["id"] = id
           for idField in testOwnIdFields(ctx2.config, op.entity) where isNil(gp(entm, idField)) {

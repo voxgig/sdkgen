@@ -1,6 +1,6 @@
 import {
-  flowSteps, opReachable, fact, fileContentDigest, hasLiveScenarios, entityClassName,
-  entityCollection, routeParams, routeDirectPath,
+  flowSteps, leftWrites, opReachable, fact, fileContentDigest, hasLiveScenarios, entityClassName,
+  entityCollection, routeCall, routeParams, routeDirectPath,
 } from '@voxgig/sdkgen'
 import { flowOwnIdParams, flowRemoveChecked } from '@voxgig/sdkgen'
 
@@ -101,8 +101,8 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const strict = liveStrict(model, target.name)
   const strictConst = entity.name + 'EntityLiveStrict'
 
-  // fmt is only used by the TextFieldMark Update branch — omit the import
-  // when no step needs it, otherwise Go's strict unused-import check fails.
+  // A basic flow uses fmt in the TextFieldMark Update branch alone — omit the
+  // import when nothing needs it, otherwise Go's strict unused-import check fails.
   const needsFmt = allSteps.some((s: any) =>
     ('update' === s.o || 'patch' === s.o) &&
     s.i.textfield &&
@@ -126,7 +126,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
 
     Content(`package sdktest
 
-import (${dofile ? '\n\t"context"' : ''}${needsFmt || dofile ? '\n\t"fmt"' : ''}${needsOs ? '\n\t"os"' : ''}${needsStrings ? '\n\t"strings"' : ''}
+import (${dofile ? '\n\t"context"' : ''}${needsFmt || /\bfmt\./.test(othertests) ? '\n\t"fmt"' : ''}${needsOs ? '\n\t"os"' : ''}${needsStrings ? '\n\t"strings"' : ''}
 	"testing"
 
 	sdk "${gomodule}"${needsCore ? `\n\t"${gomodule}/core"` : ''}${dofile ? `\n\tsdkentity "${gomodule}/entity"` : ''}${needsVs ? `
@@ -1024,7 +1024,8 @@ function validateTest(model: Model, entity: ModelEntity): string {
 // The entity's file flow: each step moves content the model describes by
 // size and seed, through the slot's handle, a binary field, or the raw body,
 // and a read compares with what the flow wrote and with the digest the
-// generator computed. Steps switched off are left out, as in a basic flow.
+// generator computed. Steps switched off are left out, as in a basic flow, and a
+// write among them is named.
 function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
   const Name = entity.Name
   const cls = entityClassName(entity, entityCollection(model))
@@ -1082,7 +1083,8 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
 		record = core.ToMapAny(entityData(${create}Result))
 		if record == nil || record[${rec}] == nil {
 			t.Fatalf("expected the created record to have an identity: %v", record)
-		}
+		}${unsized ? `
+		own = append(own, fmt.Sprint(record["id"]))` : ''}
 		moved += ${files.length}`)
       return
     }
@@ -1116,7 +1118,7 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
       else if ('slot' === file.via) {
         if (null == file.size) {
           lines.push(`		if !setup.live {
-			seed(${match}, ${JSON.stringify(file.action ?? '')})
+			seed(${true === file.first ? 'map[string]any{}' : match}, ${JSON.stringify(file.action ?? '')})
 		}`)
         }
         lines.push(`		${got}, err := at(${match}).${handle(file)}.Bytes(context.Background(), nil, nil)
@@ -1218,14 +1220,14 @@ ${writes ? `		if live && os.Getenv(${JSON.stringify(LIVE_GETONLY_ENV)}) == "TRUE
 ${unsized ? `
 		// Offline, a read of content the flow did not write reads what the mock is
 		// seeded with, under the record it names, or with no id under each there is.
+		own := []string{}
 		seed := func(match map[string]any, slot string) {
 			if "" == slot {
 				slot = "$body"
 			}
 			ids := []string{fmt.Sprint(match["id"])}
 			if nil == match["id"] {
-				ids = ${created ? 'append(' : ''}vs.KeysOf(vs.GetPath(setup.data, "existing.${entity.name}"))${created ?
-    ', fmt.Sprint(record["id"]))' : ''}
+				ids = append(vs.KeysOf(vs.GetPath(setup.data, "existing.${entity.name}")), own...)
 			}
 			seeds := map[string]any{}
 			for _, id := range ids {
@@ -1239,33 +1241,38 @@ ${unsized ? `
 		}
 ` : ''}${lines.join('\n')}
 
-		fmt.Printf("file: ${flow.name} moved %d transfer(s), %d left to a live run\\n", moved, offline)
+${leftWrites(flow).map((text) => `		fmt.Println(${JSON.stringify('file: ' + flow.name + ' ' + text)})\n`).join('')}		fmt.Printf("file: ${flow.name} moved %d transfer(s), %d left to a live run\\n", moved, offline)
 	})
 `
 }
 
 
-// A create's path parameters are given on the entity, in the data, or by the
-// client's params option.
+// A create's path parameters are given on the entity, in the data or by the client's
+// params option; in the data alone where the rest of the call names another route's. A
+// parameter may have a secret's name, so the URL is read with cleaning off.
 function routeTest(model: Model, entity: ModelEntity): string {
   const params = routeParams((entity.op as any)?.create)
   if (0 === params.length) {
     return ''
   }
-  const given = params.map((p) => JSON.stringify(p.name) + ': ' + JSON.stringify(p.value)).join(', ')
+  const { rest, rivals } = routeCall((entity.op as any)?.create)
+  const literal = (args: { name: string, value: string | number }[]) => 'map[string]any{' +
+    args.map((p) => JSON.stringify(p.name) + ': ' + JSON.stringify(p.value)).join(', ') + '}'
   const shown = params.map((p) => JSON.stringify(String(p.value))).join(', ')
+  const open = 0 === rivals.length
   return `
 	t.Run("create-route", func(t *testing.T) {
-		client := sdk.TestSDK(nil, nil)
-		given := func() map[string]any {
-			return map[string]any{${given}}
-		}
-		dflt := sdk.TestSDK(nil, atPath(map[string]any{"params": given()}))
+		clean := map[string]any{"active": false}
+		client := sdk.TestSDK(nil, atPath(map[string]any{"clean": clean}))
+${open ? `		dflt := sdk.TestSDK(nil, atPath(map[string]any{"clean": clean, "params": ${literal(params)}}))` :
+      `		fmt.Println("create-route: ${entity.name}.create takes its route parameters from the data alone, as another route takes ${rivals.join(' and ')}")`}
 		for i, call := range []struct {
 			ent  core.${model.const.Name}EntityBase
 			data map[string]any
-		}{{client.${goAccessor(entity.Name)}(given()), map[string]any{}}, {client.${goAccessor(entity.Name)}(nil), given()},
-			{dflt.${goAccessor(entity.Name)}(nil), map[string]any{}}} {
+		}{
+			{client.${goAccessor(entity.Name)}(nil), ${literal([...params, ...rest])}},
+${open ? `			{client.${goAccessor(entity.Name)}(${literal(params)}), ${literal(rest)}},
+			{dflt.${goAccessor(entity.Name)}(nil), ${literal(rest)}},\n` : ''}		} {
 			explain := map[string]any{}
 			if _, err := call.ent.Create(call.data, map[string]any{"explain": explain}); err != nil {
 				t.Fatalf("create %d: %v", i, err)

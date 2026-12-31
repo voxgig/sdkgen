@@ -989,10 +989,10 @@ final class OriginTest: XCTestCase {
   private static var found: [Bool: Op?] = [:]
 
   // An operation of this SDK that the API answers with no arguments, or one
-  // that also sends no body, found by driving each in turn, since no case
-  // names an entity.
-  private func usable(_ bodiless: Bool) -> Op? {
-    if let found = OriginTest.found[bodiless] {
+  // whose redirect this SDK follows, found by driving each in turn, since no
+  // case names an entity.
+  private func usable(_ followed: Bool) -> Op? {
+    if let found = OriginTest.found[followed] {
       return found
     }
     defer { OriginTest.api.clear() }
@@ -1005,13 +1005,13 @@ final class OriginTest: XCTestCase {
           continue
         }
         let got = OriginTest.api.seen
-        if 1 == got.count && (!bodiless || got[0].body.isEmpty) {
+        if 1 == got.count && (!followed || hops(got[0])) {
           usable = op
           break search
         }
       }
     }
-    OriginTest.found[bodiless] = .some(usable)
+    OriginTest.found[followed] = .some(usable)
     return usable
   }
 
@@ -1022,11 +1022,14 @@ final class OriginTest: XCTestCase {
     return op
   }
 
-  // A redirect to another origin is not followed with a body, which every
-  // operation of a GraphQL API sends.
+  // Whether a redirect to another origin is followed: only a GET or a HEAD is, without a body.
+  private func hops(_ arrival: OriginArrival) -> Bool {
+    arrival.body.isEmpty && ["GET", "HEAD"].contains(arrival.method)
+  }
+
   private func hopping() throws -> Op {
     guard let op = usable(true) else {
-      throw XCTSkip("no operation of this SDK completes with no arguments and sends no body")
+      throw XCTSkip("no operation of this SDK completes with no arguments and is a GET")
     }
     return op
   }

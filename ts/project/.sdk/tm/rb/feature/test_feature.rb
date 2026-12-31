@@ -37,6 +37,24 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     ProjectNameUtilities.plain(ctx.reqdata.except("$body", "$action").merge(sent), true)
   end
 
+  # Merges what a call gives into a stored record. A list takes the stored one's
+  # place, where struct's merge joins the two item by item.
+  def self.take_over(held, given)
+    clear_lists(held, given)
+    ProjectNameStruct.merge([held, given])
+  end
+
+  def self.clear_lists(held, given)
+    given.each do |key, val|
+      had = held[key]
+      if val.is_a?(Array) && had.is_a?(Array)
+        held[key] = []
+      elsif val.is_a?(Hash) && had.is_a?(Hash)
+        clear_lists(had, val)
+      end
+    end
+  end
+
   # The entity's declared identity field (`entity.id.field`), where it names
   # one other than the `id` every record already carries.
   def self.declared_id_field(config, entity_name)
@@ -190,7 +208,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         return respond.call(404, nil, { "statusText" => "Not found" }) unless ent
         return nil if slotkind == "parts" && data.nil?
         if ent.is_a?(Hash) && fctx.reqdata.is_a?(Hash)
-          ProjectNameStruct.merge([ent, ProjectNameTestFeature.record(fctx)])
+          ProjectNameTestFeature.take_over(ent, ProjectNameTestFeature.record(fctx))
         end
         ProjectNameStruct.delprop(ent, "$KEY")
         out = ProjectNameStruct.clone(ent)
@@ -218,7 +236,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         ent = ProjectNameStruct.clone(ProjectNameTestFeature.record(fctx))
         if ent.is_a?(Hash)
           held = ProjectNameTestFeature.action_of(fctx.point) && ProjectNameStruct.getprop(entmap, id)
-          ent = ProjectNameStruct.merge([held, ent]) if held.is_a?(Hash)
+          ent = ProjectNameTestFeature.take_over(held, ent) if held.is_a?(Hash)
           ent["id"] = id
           ProjectNameTestFeature.own_id_fields(fctx.config, op.entity).each do |id_field|
             ent[id_field] = id if ent[id_field].nil?

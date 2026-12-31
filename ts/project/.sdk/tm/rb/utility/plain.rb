@@ -409,8 +409,7 @@ module ProjectNameUtilities
   end
 
   # Where the first value in an argument that has no text is, and what it is: an
-  # item goes out by its own, what is deeper as JSON. In a deepObject's map, so
-  # does an item of a flat list.
+  # item goes out by its own, what is deeper as JSON, and in brackets by its own too.
   # @param val [Object]
   # @param path [Array<String>]
   # @param whole [Boolean]
@@ -426,7 +425,7 @@ module ProjectNameUtilities
       return kind.nil? ? nil : [path + place, kind]
     end
     pairs_of(val).each do |name, item|
-      found = textless(item, path + [name.to_s], deep && val.is_a?(Hash) && flat?(item))
+      found = textless(item, path + [name.to_s], deep, deep)
       return found unless found.nil?
     end
     nil

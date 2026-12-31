@@ -783,10 +783,10 @@ sub keyed {
   return $out;
 }
 
-# Why a test of where the credential goes skips: no scheme places one where
-# the client signs, or each that does encodes the key a raw case sends as given.
-use constant UNKEYED => 'a client of these options signs, and this SDK declares no scheme '
-  . 'placing a credential where its primary does';
+# Why a test of where the credential goes skips: no scheme places one alone where
+# the client signs or sends several, or each encodes the key a raw case sends as given.
+use constant UNKEYED => 'a client of these options signs or sends several credentials, and this SDK declares no scheme '
+  . 'placing one alone where its primary does';
 
 use constant UNRAW => 'this SDK declares no scheme sending a key as given where its primary '
   . 'places one';
@@ -847,10 +847,8 @@ sub needed_args {
   return \%args;
 }
 
-# The calls of a client that can reach the API, each to be run with what its
-# endpoint needs. An operation the config declares and no accessor answers is
-# an error.
-sub calls {
+# The client's accessor of each entity, by the entity's name.
+sub accessors {
   my ($client) = @_;
   my %found;
   no strict 'refs';
@@ -860,10 +858,18 @@ sub calls {
     next unless Scalar::Util::blessed($ent) && $ent->can('get_name');
     $found{ $ent->get_name // '' } = $sym;
   }
-  use strict 'refs';
+  return \%found;
+}
+
+# The calls of a client that can reach the API, each to be run with what its
+# endpoint needs. An operation the config declares and no accessor answers is
+# an error.
+sub calls {
+  my ($client) = @_;
+  my $found = accessors($client);
   return map {
     my ($entity, $op, $point) = @$_;
-    my $accessor = $found{$entity};
+    my $accessor = $found->{$entity};
     die "no accessor of this client answers $entity.$op\n"
       unless defined $accessor && $client->$accessor()->can($op);
     sub { return $client->$accessor()->$op(needed_args($point)) };

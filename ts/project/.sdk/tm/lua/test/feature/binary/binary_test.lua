@@ -289,19 +289,6 @@ local function sha(alg, body)
 end
 
 
-local function accessors(client)
-  local out = {}
-  for name in pairs(CONFIG.entity) do
-    local accessor = name:gsub("_(%l)", ascii.upper):gsub("^%l", ascii.upper)
-    local ok, ent = pcall(function() return client[accessor](client) end)
-    if ok and type(ent) == "table" and ent.get_name ~= nil and ent:get_name() == name then
-      out[name] = accessor
-    end
-  end
-  return out
-end
-
-
 -- What a call on a point must give: each path parameter, and each field its
 -- selector requires.
 local function params(point)
@@ -447,7 +434,7 @@ end
 
 -- Each slot's points, and every multipart point with a binary field.
 local function slots()
-  local acc = accessors(PROBE)
+  local acc = runner.accessors(PROBE)
   local out = { read = {}, write = {}, multipart = {} }
   for _, ename in ipairs(sorted(CONFIG.entity)) do
     local accessor = acc[ename]
@@ -495,7 +482,7 @@ local FOUND = slots()
 -- slot, an upload session is still driven.
 local NO_SLOT = 0 == #FOUND.read + #FOUND.write + #FOUND.multipart
 local NOTHING = NO_SLOT
-for _, accessor in pairs(accessors(PROBE)) do
+for _, accessor in pairs(runner.accessors(PROBE)) do
   NOTHING = NOTHING and not is_session(accessor)
 end
 if NOTHING then
@@ -4011,7 +3998,7 @@ end
 
 
 local function sessions()
-  local acc = accessors(PROBE)
+  local acc = runner.accessors(PROBE)
   local out = {}
   for _, ename in ipairs(sorted(CONFIG.entity)) do
     local accessor = acc[ename]

@@ -1341,6 +1341,12 @@ class OriginTest extends TestCase
         $this->assertCount(1, $this->arrived('api'));
     }
 
+    // Whether a redirect to another origin is followed: only a GET or a HEAD is, without a body.
+    private static function hops(array $arrival): bool
+    {
+        return '' === $arrival['body'] && in_array($arrival['method'], ['GET', 'HEAD'], true);
+    }
+
     // Where the SDK places its credential in a header, a redirect carries it.
     private static function headerHeld(array $arrival): bool
     {
@@ -1360,8 +1366,7 @@ class OriginTest extends TestCase
             $this->markTestSkipped("this SDK places its credential outside the headers, where a redirect's " .
                 'Location replaces it');
         }
-        // A redirect to another origin carries no body, and so ends there.
-        if ('' !== $api[0]['body']) {
+        if (!self::hops($api[0])) {
             $this->assertCount(0, $got, json_encode($this->all()));
             return;
         }
@@ -1421,11 +1426,17 @@ class OriginTest extends TestCase
         return [] === $own ? [] : self::variables($own);
     }
 
-    // An operation with no route of its own, as a GraphQL one has none, arrives at
-    // "/", and at a server's own path without that slash.
-    private static function ownRoute(array $arrival): string
+    // The method a load goes out by, and the path it adds to its server's own:
+    // none for a GraphQL one.
+    private function ownRoute(): array
     {
-        return '/' === $arrival['url'] ? '' : $arrival['url'];
+        [, $control] = $this->entity(['base' => self::$bases['api'] . '/control']);
+        $err = $control();
+        $this->assertNull($err, self::failed($err));
+        $arrival = $this->arrived('api')[0];
+        $this->assertStringStartsWith('/control', $arrival['url']);
+        $this->reset();
+        return [$arrival['method'], substr($arrival['url'], strlen('/control'))];
     }
 
     private function sent(): array
@@ -1443,18 +1454,13 @@ class OriginTest extends TestCase
 
     public function testClientServerVariable(): void
     {
-        [, $control] = $this->entity(['base' => self::$bases['api']]);
-        $err = $control();
-        $this->assertNull($err, self::failed($err));
-        $arrival = $this->arrived('api')[0];
-        $this->reset();
+        [$method, $route] = $this->ownRoute();
 
         $servers = [['url' => self::$bases['declared'] . '/{ver}', 'variables' => ['ver' => '']]];
         [, $load] = $this->entity(self::baseless(['ver' => 'v9']), $servers);
         $err = $load();
         $this->assertNull($err, self::failed($err));
-        $this->assertSame([$arrival['method'] . ' ' . self::$bases['declared'] . '/v9' . self::ownRoute($arrival)],
-            $this->sent());
+        $this->assertSame([$method . ' ' . self::$bases['declared'] . '/v9' . $route], $this->sent());
 
         $this->reset();
         [, $load] = $this->entity(self::baseless(), $servers);
@@ -1478,15 +1484,10 @@ class OriginTest extends TestCase
         $changed['server.variable']['default'] = ['zone' => 'z1'];
         $records->setValue(null, $changed);
         try {
-            [, $control] = $this->entity(['base' => self::$bases['api']]);
-            $err = $control();
-            $this->assertNull($err, self::failed($err));
-            $arrival = $this->arrived('api')[0];
-            $at = fn (string $zone) => [$arrival['method'] . ' ' . self::$bases['declared'] . '/' . $zone .
-                self::ownRoute($arrival)];
+            [$method, $route] = $this->ownRoute();
+            $at = fn (string $zone) => [$method . ' ' . self::$bases['declared'] . '/' . $zone . $route];
             $servers = [['url' => self::$bases['declared'] . '/{zone}', 'variables' => ['zone' => '']]];
 
-            $this->reset();
             [, $load] = $this->entity([], $servers);
             $err = $load();
             $this->assertNull($err, self::failed($err));
@@ -1559,8 +1560,7 @@ class OriginTest extends TestCase
         $err = $load();
         $this->assertNull($err, self::failed($err));
         $got = $this->arrived('other');
-        // A redirect to another origin carries no body, and so ends there.
-        if ('' !== $this->arrived('api')[0]['body']) {
+        if (!self::hops($this->arrived('api')[0])) {
             $this->assertCount(0, $got, json_encode($this->all()));
             return;
         }

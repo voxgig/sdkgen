@@ -64,9 +64,9 @@ func makeUrlUtil(ctx *core.Context) (string, error) {
 			sent = append(sent, vs.EscUrl(core.WireText(part)))
 		}
 		if 0 < len(sent) {
-			// A whole . or .. is a dot segment, which moves the request to another route.
+			// A whole . or .. in the route is a dot segment, which moves the request to another one.
 			text := strings.Join(sent, ",")
-			if text == "." || text == ".." {
+			if strings.Contains(url, "{"+key+"}") && (text == "." || text == "..") {
 				return "", ctx.MakeError("url_param_invalid",
 					"URL path parameter "+key+" cannot be \""+text+"\".")
 			}
@@ -141,14 +141,18 @@ func escQuery(val any) string {
 }
 
 // A query value as its parameter's style and explode send it, where OpenAPI's
-// default is form and exploded. An empty list or map sends nothing. A list in a
-// deepObject's map goes out as its items, unless one of them is a list or a map.
+// default is form and exploded. An empty list or map sends nothing.
 func queryPairs(ctx *core.Context, key string, val any) []string {
 	isList, isMap := vs.IsList(val) && !core.IsBytes(val), vs.IsMap(val)
 	if !isList && !isMap {
 		return []string{escQuery(key) + "=" + escQuery(val)}
 	}
-	arg := core.QueryArg(ctx.Point, key)
+	// A name that a followed link repeats goes out as the link has it.
+	point := ctx.Point
+	if ctx.Spec.Followed {
+		point = nil
+	}
+	arg := core.QueryArg(point, key)
 	style, ok := vs.GetProp(arg, "style").(string)
 	if !ok {
 		style = "form"
@@ -159,22 +163,22 @@ func queryPairs(ctx *core.Context, key string, val any) []string {
 	}
 	pairs := []string{}
 	parts := []string{}
+	if "deepObject" == style {
+		held := []core.DeepPair{{Name: key, Value: val}}
+		if isMap {
+			held = deepHeld(key, val)
+		}
+		for _, item := range held {
+			for _, pair := range core.DeepPairs(item.Name, item.Value) {
+				pairs = append(pairs, escQuery(pair.Name)+"="+escQuery(pair.Value))
+			}
+		}
+		return pairs
+	}
 	for _, item := range vs.Items(val) {
 		k, _ := item[0].(string)
 		v := item[1]
 		switch {
-		case isMap && "deepObject" == style:
-			held := []any{v}
-			if core.IsFlat(v) {
-				held = core.SimpleItems(v)
-			}
-			texts := []string{}
-			for _, one := range held {
-				texts = append(texts, escQuery(one))
-			}
-			if 0 < len(texts) {
-				pairs = append(pairs, escQuery(key+"["+k+"]")+"="+strings.Join(texts, "%2C"))
-			}
 		case explode && isList:
 			pairs = append(pairs, escQuery(key)+"="+escQuery(v))
 		case explode:
@@ -193,4 +197,28 @@ func queryPairs(ctx *core.Context, key string, val any) []string {
 		pairs = append(pairs, escQuery(key)+"="+strings.Join(parts, delim))
 	}
 	return pairs
+}
+
+// What each name of a deepObject's map holds: a list of plain values is one text,
+// with commas, and a nil an empty one.
+func deepHeld(key string, val any) []core.DeepPair {
+	held := []core.DeepPair{}
+	for _, item := range vs.Items(val) {
+		name, _ := item[0].(string)
+		v := item[1]
+		if core.IsFlat(v) {
+			texts := []string{}
+			for _, one := range core.SimpleItems(v) {
+				texts = append(texts, core.WireText(one))
+			}
+			if 0 == len(texts) {
+				continue
+			}
+			v = strings.Join(texts, ",")
+		} else if nil == v {
+			v = ""
+		}
+		held = append(held, core.DeepPair{Name: key + "[" + name + "]", Value: v})
+	}
+	return held
 }

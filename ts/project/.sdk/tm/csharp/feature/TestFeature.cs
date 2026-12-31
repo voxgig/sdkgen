@@ -208,7 +208,7 @@ public class TestFeature : BaseFeature
                 }
                 if (ent is Dictionary<string, object?> && ctx2.Reqdata != null)
                 {
-                    StructUtils.Merge(new List<object?> { ent, Record(ctx2) });
+                    TakeOver(ent, Record(ctx2));
                 }
                 StructUtils.DelProp(ent, "$KEY");
                 var outval = StructUtils.Clone(ent);
@@ -247,7 +247,7 @@ public class TestFeature : BaseFeature
                 if (ActionOf(ctx2.Point) != null &&
                     StructUtils.GetProp(entmap, id) is Dictionary<string, object?> stored)
                 {
-                    ent = StructUtils.Merge(new List<object?> { stored, ent });
+                    ent = TakeOver(stored, ent);
                 }
                 if (ent is Dictionary<string, object?> entm)
                 {
@@ -946,6 +946,34 @@ public class TestFeature : BaseFeature
             .Select(arg => StructUtils.GetProp(arg, "name") as string).ToHashSet();
         return ctx.Reqdata.Where(kv => "$body" != kv.Key && "$action" != kv.Key).ToDictionary(kv => kv.Key,
             kv => named.Contains(kv.Key) ? SdkUtility.SentForm(kv.Value) : SdkUtility.BodyForm(kv.Value));
+    }
+
+    // Merges what a call gives into a stored record. A list takes the stored one's
+    // place, where struct's merge joins the two item by item.
+    private static object? TakeOver(object? held, object? given)
+    {
+        ClearLists(held, given);
+        return StructUtils.Merge(new List<object?> { held, given });
+    }
+
+    private static void ClearLists(object? held, object? given)
+    {
+        if (given is not Dictionary<string, object?> sent)
+        {
+            return;
+        }
+        foreach (var (key, val) in sent)
+        {
+            var old = StructUtils.GetProp(held, key);
+            if (StructUtils.IsList(val) && StructUtils.IsList(old))
+            {
+                StructUtils.SetProp(held, key, new List<object?>());
+            }
+            else if (StructUtils.IsMap(old))
+            {
+                ClearLists(old, val);
+            }
+        }
     }
 
     // The key a list's response transform

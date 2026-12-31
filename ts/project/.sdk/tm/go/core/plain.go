@@ -118,10 +118,12 @@ func QueryArg(point map[string]any, name string) any {
 // IsFlat is whether a list holds no list or map, but for values with a text of
 // their own.
 func IsFlat(val any) bool {
-	return vs.IsList(val) && !IsBytes(val) && !HasText(val) &&
-		!slices.ContainsFunc(vs.Items(val), func(item [2]any) bool {
-			return vs.IsNode(item[1]) && !IsBytes(item[1]) && !HasText(item[1])
-		})
+	return vs.IsList(val) && holdsItems(val) &&
+		!slices.ContainsFunc(vs.Items(val), func(item [2]any) bool { return holdsItems(item[1]) })
+}
+
+func holdsItems(val any) bool {
+	return vs.IsNode(val) && !IsBytes(val) && !HasText(val)
 }
 
 func queryValue(val any, deep bool) any {
@@ -133,7 +135,7 @@ func queryValue(val any, deep bool) any {
 		val = held
 	}
 	item := func(val any) any {
-		if HasText(val) {
+		if deep || HasText(val) {
 			return SentForm(val)
 		}
 		return BodyForm(val)
@@ -142,11 +144,7 @@ func queryValue(val any, deep bool) any {
 	case map[string]any:
 		out := make(map[string]any, len(items))
 		for name, val := range items {
-			if deep && IsFlat(val) {
-				out[name] = queryValue(val, false)
-			} else {
-				out[name] = item(val)
-			}
+			out[name] = item(val)
 		}
 		return out
 	case []any:
@@ -772,25 +770,23 @@ func FormRefusal(fields map[string]any, files bool) error {
 
 // Textless is the first value in an argument that has no text, its kind and
 // its place; "" where each has one. An item goes out by its own text, what is
-// deeper as JSON. In a deepObject's map, so does an item of a flat list.
+// deeper as JSON, or under a deepObject by its own as well.
 func Textless(val any, deep bool) (string, []string) {
+	inner := textlessItem
+	if deep {
+		inner = func(val any) (string, []string) { return Textless(val, true) }
+	}
 	switch v := Plain(val).(type) {
 	case map[string]any:
 		for _, name := range vs.KeysOf(v) {
-			kind, at := "", []string(nil)
-			if deep && IsFlat(v[name]) {
-				kind, at = Textless(v[name], false)
-			} else {
-				kind, at = textlessItem(v[name])
-			}
-			if "" != kind {
+			if kind, at := inner(v[name]); "" != kind {
 				return kind, append([]string{name}, at...)
 			}
 		}
 		return "", nil
 	case []any:
 		for i, item := range v {
-			if kind, at := textlessItem(item); "" != kind {
+			if kind, at := inner(item); "" != kind {
 				return kind, append([]string{strconv.Itoa(i)}, at...)
 			}
 		}

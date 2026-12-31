@@ -657,9 +657,9 @@ object MakeUrl {
       val v = item.get(1)
       val sent = simpleItems(v)
       if (sent.nonEmpty) {
-        // A whole . or .. is a dot segment, which moves the request to another route.
+        // A whole . or .. in the route is a dot segment, which moves the request to another one.
         val text = sent.map(each => escText(each)).mkString(",")
-        if (text == "." || text == "..") {
+        if (url.contains("{" + key + "}") && (text == "." || text == "..")) {
           throw ctx.makeError("url_param_invalid", "URL path parameter " + key + " cannot be \"" + text + "\".")
         }
         val placeholder = "\\{" + Struct.escre(key) + "\\}"
@@ -719,14 +719,24 @@ object MakeUrl {
 
   private def escText(v: Object): String = if (v == null) "" else Struct.escurl(Plain.wireText(v))
 
+  // What a name of a deepObject's map holds: a list of plain values is one text,
+  // with commas, and a null an empty one.
+  private def deepHeld(v: Object): Object = v match {
+    case null => ""
+    case _ if Plain.isFlat(v) =>
+      val items = simpleItems(v)
+      if (items.isEmpty) null else items.map(Plain.wireText).mkString(",")
+    case _ => v
+  }
+
   // A query value as its parameter's style and explode send it, where OpenAPI's
-  // default is form and exploded. An empty list or map sends nothing. A list in a
-  // deepObject's map goes out as its items, unless one of them is a list or a map.
+  // default is form and exploded. An empty list or map sends nothing.
   private def queryPairs(ctx: Context, key: String, v: Object): Seq[String] = {
     val isList = Struct.islist(v)
     val isMap = Struct.ismap(v)
     if (!isList && !isMap) return Seq(escText(key) + "=" + escText(v))
-    val arg = Param.queryArg(ctx.point, key)
+    // A name that a followed link repeats goes out as the link has it.
+    val arg = if (ctx.spec.followed) null else Param.queryArg(ctx.point, key)
     val style = Struct.getprop(arg, "style") match {
       case s: String => s
       case _ => "form"
@@ -735,6 +745,14 @@ object MakeUrl {
       case b: java.lang.Boolean => b.booleanValue
       case _ => "form" == style
     }
+    if ("deepObject" == style) {
+      val held =
+        if (isList) Binary.deepPairs(key, v)
+        else Struct.items(v).asScala.toSeq.flatMap { item =>
+          Binary.deepPairs(key + "[" + item.get(0) + "]", deepHeld(item.get(1)))
+        }
+      return held.map { case (name, item) => escText(name) + "=" + escText(item) }
+    }
     val pairs = scala.collection.mutable.ArrayBuffer[String]()
     val parts = scala.collection.mutable.ArrayBuffer[String]()
     val it = Struct.items(v).iterator()
@@ -742,11 +760,7 @@ object MakeUrl {
       val item = it.next()
       val k = item.get(0) match { case s: String => s; case _ => "" }
       val iv = item.get(1)
-      if (isMap && "deepObject" == style) {
-        val held = if (Plain.isFlat(iv)) simpleItems(iv) else Seq(iv)
-        if (held.nonEmpty) pairs += escText(key + "[" + k + "]") + "=" + held.map(one => escText(one)).mkString("%2C")
-      }
-      else if (explode) pairs += escText(if (isList) key else k) + "=" + escText(iv)
+      if (explode) pairs += escText(if (isList) key else k) + "=" + escText(iv)
       else if (isList) parts += escText(iv)
       else {
         parts += escText(k)

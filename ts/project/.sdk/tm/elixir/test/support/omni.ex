@@ -110,6 +110,21 @@ defmodule ProjectName.Omni do
   def cases, do: Process.get(@counter, 0)
   defp tally, do: Process.put(@counter, Process.get(@counter, 0) + 1)
 
+  # --- test names -----------------------------------------------------------
+  #
+  # Each case with its test's name. ExUnit refuses a name it holds already, and
+  # two endpoints of one operation give one, so the second gets a number.
+  def titled(cases, name) do
+    {out, _} =
+      Enum.map_reduce(cases, %{}, fn kase, seen ->
+        text = name.(kase)
+        n = Map.get(seen, text, 0) + 1
+        {{if(n == 1, do: text, else: "#{text} (#{n})"), kase}, Map.put(seen, text, n)}
+      end)
+
+    out
+  end
+
   # --- a client that places a key ------------------------------------------
   #
   # Whether a client of these options would sign: its set holds a scheme the
@@ -125,12 +140,12 @@ defmodule ProjectName.Omni do
 
   def raw, do: @raw
 
-  # Why a test of where the credential goes skips: no scheme places one where
-  # the client signs, or each that does encodes the key a raw case sends as given.
+  # Why a test of where the credential goes skips: no scheme places one alone where
+  # the client signs or sends several, or each encodes the key a raw case sends as given.
   def unkeyed,
     do:
-      "a client of these options signs, and this SDK declares no scheme " <>
-        "placing a credential where its primary does"
+      "a client of these options signs or sends several credentials, and this SDK declares no scheme " <>
+        "placing one alone where its primary does"
 
   def unraw,
     do: "this SDK declares no scheme sending a key as given where its primary places one"

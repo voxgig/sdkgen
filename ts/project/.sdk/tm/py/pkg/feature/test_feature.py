@@ -112,6 +112,21 @@ def _record(ctx):
             for k, v in reqdata.items() if k not in ("$body", "$action")}
 
 
+# Merges what a call gives into a stored record. A list takes the stored one's
+# place, where struct's merge joins the two item by item.
+def _take_over(held, given):
+    def clear(had, sent):
+        for key, val in sent.items():
+            old = had.get(key)
+            if vs.islist(val) and vs.islist(old):
+                had[key] = []
+            elif isinstance(val, dict) and isinstance(old, dict):
+                clear(old, val)
+
+    clear(held, given)
+    return vs.merge([held, given])
+
+
 class ProjectNameTestFeature(ProjectNameBaseFeature):
     def __init__(self):
         super().__init__()
@@ -229,7 +244,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 if slotkind == "parts" and data is None:
                     return None
                 if isinstance(ent, dict) and isinstance(fctx.reqdata, dict):
-                    vs.merge([ent, _record(fctx)])
+                    _take_over(ent, _record(fctx))
                 vs.delprop(ent, "$KEY")
                 out = vs.clone(ent)
                 if slotkind == "parts":
@@ -262,7 +277,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 if isinstance(ent, dict):
                     held = None if _action_of(fctx.point) is None else vs.getprop(entmap, eid)
                     if isinstance(held, dict):
-                        ent = vs.merge([held, ent])
+                        ent = _take_over(held, ent)
                     ent["id"] = eid
                     for id_field in _own_id_fields(fctx.config, op.entity):
                         if ent.get(id_field) is None:

@@ -263,7 +263,7 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 				return nil
 			}
 			if _, ok := ent.(map[string]any); ok && ctx.Reqdata != nil {
-				vs.Merge([]any{ent, testRecord(ctx)})
+				takeOver(ent, testRecord(ctx))
 			}
 			vs.DelProp(ent, "$KEY")
 			out := vs.Clone(ent)
@@ -297,7 +297,7 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 
 			ent := vs.Clone(testRecord(ctx))
 			if held, ok := vs.GetProp(entmap, id).(map[string]any); ok && nil != actionOf(ctx.Point) {
-				ent = vs.Merge([]any{held, ent})
+				ent = takeOver(held, ent)
 			}
 			if entm, ok := ent.(map[string]any); ok {
 				entm["id"] = id
@@ -452,6 +452,25 @@ func ownPoints(points any) []any {
 		return all
 	}
 	return own
+}
+
+// takeOver merges what a call gives into a stored record. A list takes the
+// stored one's place, where struct's merge joins the two item by item.
+func takeOver(held any, given any) any {
+	clearLists(held, given)
+	return vs.Merge([]any{held, given})
+}
+
+func clearLists(held any, given any) {
+	for _, item := range vs.Items(given) {
+		key, val := item[0], item[1]
+		old := vs.GetProp(held, key)
+		if vs.IsList(val) && vs.IsList(old) {
+			vs.SetProp(held, key, []any{})
+		} else if vs.IsMap(val) && vs.IsMap(old) {
+			clearLists(old, val)
+		}
+	}
 }
 
 // The record the mock keeps: the request data without `$body`, which only the

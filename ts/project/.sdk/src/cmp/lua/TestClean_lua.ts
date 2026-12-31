@@ -2,6 +2,7 @@ import {
   cmp,
   File,
   Content,
+  cleanSkips,
   fact,
 } from '@voxgig/sdkgen'
 
@@ -26,7 +27,8 @@ const TestClean = cmp(function TestClean(props: any) {
     basic: authFact.basic,
   }
 
-  File({ name: 'clean_test.' + target.ext }, () => Content(render(model, auth)))
+  File({ name: 'clean_test.' + target.ext }, () =>
+    Content(render(model, auth, cleanSkips(model))))
 })
 
 
@@ -42,7 +44,7 @@ function luastr(s: string): string {
 
 function render(model: any, auth: {
   suppressed: boolean, where: string, name: string, basic: boolean
-}): string {
+}, skips: { body: string, raw: string[], answer: string }): string {
   return `-- ${model.const.Name} SDK clean test
 --
 -- The canary sweep: every credential slot holds a distinctive value, every
@@ -67,6 +69,14 @@ local AUTH = {
   name = ${luastr(auth.name)},
   basic = ${luabool(auth.basic)},
 }
+
+-- Generated: why no body of bytes is swept, "" where a write sends one, and why
+-- no answer is.
+local NO_BODY = ${luastr(skips.body)}
+local NO_ANSWER = ${luastr(skips.answer)}
+
+-- Generated: the operations that answer a plain call with text or bytes.
+local RAW_ANSWERS = {${skips.raw.map((name) => '[' + luastr(name) + '] = true').join(', ')}}
 
 local CANARY = {
   credential = "CANARY-APIKEY-k9x2m7q4p1",
@@ -644,7 +654,8 @@ end
 
 -- The first operation that completes against a plain 200: with no
 -- arguments, else with every path parameter its points declare filled in.
-local function usable_op()
+-- With data asked for, the first whose answer the SDK reads.
+local function usable_op(data)
   local plain = construct(spread(runner.credential(CANARY.credential), {
     utility = { fetcher = function() return response(200, { id = "i1" }) end },
   }))
@@ -673,9 +684,9 @@ local function usable_op()
         return (rank[a] or 2) < (rank[b] or 2) or ((rank[a] or 2) == (rank[b] or 2) and a < b)
       end)
       for _, op in ipairs(ops) do
-        if type(inst[op]) == "function" then
+        local opdef = entities[inst:get_name()].op[op]
+        if type(inst[op]) == "function" and not (data and RAW_ANSWERS[inst:get_name() .. "." .. op]) then
           local filled = {}
-          local opdef = entities[inst:get_name()].op[op]
           local points = type(opdef) == "table" and opdef.points or nil
           for _, point in ipairs(type(points) == "table" and points or {}) do
             local params = type(point) == "table" and type(point.args) == "table"
@@ -700,8 +711,6 @@ local function usable_op()
 end
 
 
--- The first operation with a point that sends a raw body the model marks
--- binary, with every path parameter of that point filled in.
 -- What a call on a point must give: each path parameter, and each field its
 -- selector requires.
 local function given(point)
@@ -720,6 +729,8 @@ local function given(point)
 end
 
 
+-- The first write with a point that sends a raw body the model marks binary,
+-- with every path parameter of that point filled in.
 local function binary_op()
   local plain = construct(runner.credential(CANARY.credential))
   local config = require("${luaPackage(model)}.config_shared")()
@@ -739,12 +750,7 @@ local function binary_op()
       and type(entities[inst:get_name()]) == "table"
     then
       local opdefs = entities[inst:get_name()].op or {}
-      local ops = {}
-      for op in pairs(opdefs) do
-        ops[#ops + 1] = op
-      end
-      table.sort(ops, ascii.less)
-      for _, op in ipairs(ops) do
+      for _, op in ipairs({ "create", "patch", "update" }) do
         local points = type(opdefs[op]) == "table" and opdefs[op].points or nil
         for _, point in ipairs(type(points) == "table" and points or {}) do
           local body = type(point) == "table" and point.body or nil
@@ -763,6 +769,13 @@ local function binary_op()
     end
   end
   return nil
+end
+
+
+-- Skips a sweep of a body of bytes, where no write sends one.
+local function skip_body()
+  assert.are_not.equal("", NO_BODY, "a write of this SDK sends a binary body, and no accessor reaches it")
+  pending(NO_BODY)
 end
 
 
@@ -1275,14 +1288,14 @@ describe("clean", function()
 
     if not AUTH.suppressed and not signs() then
       local text = tojson(err.spec)
-      local recorded = false
-      for _, record in ipairs(RECORDS) do
-        if string.find(text, record[2], 1, true) ~= nil then recorded = true end
+      -- Of two schemes that share a name, only the later one's value goes out.
+      local given = { CANARY.credential, CANARY.secret, base64(CANARY.credential .. ":" .. CANARY.secret) }
+      for _, record in ipairs(RECORDS) do given[#given + 1] = record[2] end
+      local carried = false
+      for _, value in ipairs(given) do
+        carried = carried or string.find(text, value, 1, true) ~= nil
       end
-      assert.is_true(
-        string.find(text, CANARY.credential, 1, true) ~= nil or recorded
-          or string.find(text, base64(CANARY.credential .. ":" .. CANARY.secret), 1, true) ~= nil,
-        "the raw spec should carry the credential when clean is off")
+      assert.is_true(carried, "the raw spec should carry the credential when clean is off")
     end
   end)
 
@@ -1343,7 +1356,7 @@ describe("clean", function()
   it("no body of bytes leaves the SDK in any form", function()
     local target = binary_op()
     if target == nil then
-      pending("no operation of this SDK sends a binary body; nothing to sweep")
+      skip_body()
       return
     end
 
@@ -1413,7 +1426,7 @@ describe("clean", function()
   it("the sweep can see a body: clean switched off shows the bytes", function()
     local target = binary_op()
     if target == nil then
-      pending("no operation of this SDK sends a binary body; nothing to sweep")
+      skip_body()
       return
     end
 
@@ -1436,9 +1449,9 @@ describe("clean", function()
 
 
   it("no response of bytes leaves the SDK in any form", function()
-    local target = usable_op()
+    local target = usable_op(true)
     if target == nil then
-      pending("no operation of this SDK completes against a plain 200; nothing to sweep")
+      pending(NO_ANSWER)
       return
     end
 
@@ -1485,9 +1498,9 @@ describe("clean", function()
 
 
   it("the sweep can see a response: clean switched off shows the bytes", function()
-    local target = usable_op()
+    local target = usable_op(true)
     if target == nil then
-      pending("no operation of this SDK completes against a plain 200; nothing to sweep")
+      pending(NO_ANSWER)
       return
     end
 

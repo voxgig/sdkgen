@@ -1318,25 +1318,25 @@ object SdkTestMain {
         "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
       {"name": "a total", "page": {"total": "body.meta.count"},
         "res": {"meta": {"count": 240}},
-        "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+        "urls": ["/w"], "paging": {"totalCount": 240, "hasMore": false}},
       {"name": "a total the header states", "page": {"total": "body.meta.count"},
         "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
-        "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+        "urls": ["/w"], "paging": {"totalCount": 5, "hasMore": false}},
       {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
         "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
-        "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+        "urls": ["/w", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
       {"name": "a route that takes a cursor", "query": ["cursor"],
         "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
       {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
         "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}},
       {"name": "a blank cursor",
         "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": " "}}],
-        "urls": ["/w?page=1", "/w?cursor=c2"],
+        "urls": ["/w", "/w?cursor=c2"],
         "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
       {"name": "a blank header",
         "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
           {"res": {}, "headers": {"x-next-page": "", "x-total-count": ""}}],
-        "urls": ["/w?page=1", "/w?page=2"],
+        "urls": ["/w", "/w?page=2"],
         "paging": {"nextPage": null, "totalCount": null, "hasMore": false}},
       {"name": "a cursor of 0", "query": ["cursor"],
         "answers": [{"res": {"next_cursor": 7}}, {"res": {"next_cursor": 0}}],
@@ -1344,10 +1344,10 @@ object SdkTestMain {
       {"name": "a next page of 0",
         "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
           {"res": {}, "headers": {"x-next-page": "0"}}],
-        "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+        "urls": ["/w", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
       {"name": "a next page of false",
         "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": false}}],
-        "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+        "urls": ["/w", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
       {"name": "more pages by their number", "query": ["page"],
         "answers": [{"res": {"has_more": true}}, {"res": {"has_more": true}},
           {"res": {"has_more": false}}],
@@ -1359,19 +1359,19 @@ object SdkTestMain {
         "bodies": [{"page": 1}, {"page": 2}]},
       {"name": "more pages and nothing to ask with",
         "answers": [{"res": {"has_more": true}}],
-        "urls": ["/w?page=1"],
+        "urls": ["/w"],
         "paging": {"nextPage": null, "hasMore": false, "unreachable": true}},
-      {"name": "a link to the page just asked for", "options": {"limit": 5},
+      {"name": "a link to the page just asked for", "query": ["page"], "options": {"limit": 5},
         "answers": [{"res": {"next": "/w?page=1"}}],
         "urls": ["/w?limit=5&page=1"],
         "paging": {"next": "/w?page=1", "hasMore": false, "unreachable": true}},
-      {"name": "the page number just asked for",
+      {"name": "the page number just asked for", "query": ["page"],
         "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": 2}}],
         "urls": ["/w?page=1", "/w?page=2"],
         "paging": {"nextPage": 2, "hasMore": false, "unreachable": true}},
       {"name": "a cursor that comes back",
         "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": "c2"}}],
-        "urls": ["/w?page=1", "/w?cursor=c2"],
+        "urls": ["/w", "/w?cursor=c2"],
         "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}},
       {"name": "a scroll until a page is empty", "query": ["cursor"],
         "page": {"cursor": "headers.x-cursor"},
@@ -1394,21 +1394,21 @@ object SdkTestMain {
         "urls": ["/w?page=1", "/w?page=2"], "paging": {"hasMore": false}},
       {"name": "a cursor beside an empty next cursor",
         "answers": [{"res": {"cursor": "c1", "next_cursor": null}}],
-        "urls": ["/w?page=1"], "paging": {"cursor": null, "hasMore": false}},
+        "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
       {"name": "a link to another origin",
         "answers": [{"res": {"next": "https://other.test/w?page=2"}}],
-        "urls": ["/w?page=1"],
+        "urls": ["/w"],
         "paging": {"next": null, "foreign": "https://other.test/w?page=2",
           "hasMore": false, "unreachable": true}},
       {"name": "a URL for the next page",
         "answers": [{"res": {"next_page": "http://api.test/w?page=2"}}, {"res": {"next_page": null}}],
-        "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+        "urls": ["/w", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
       {"name": "a path for the next page",
         "answers": [{"res": {"nextPage": "/w?after=2"}}, {"res": {"nextPage": ""}}],
-        "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+        "urls": ["/w", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
       {"name": "a page number where a next is a link", "options": {"next": "url"},
         "answers": [{"res": {"next_page": "2"}}, {"res": {}}],
-        "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
+        "urls": ["/w", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
       {"name": "a next that is a page number", "query": ["page"],
         "answers": [{"res": {"next": 2}}, {"res": {"next": "3"}}, {"res": {"next": null}}],
         "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
@@ -1425,11 +1425,11 @@ object SdkTestMain {
       {"name": "a link inside a next",
         "answers": [{"res": {"next": {"href": "?after=2"}}}, {"res": {"next": {"url": "/w?after=3"}}},
           {"res": {"next": {"page": 4}}}],
-        "urls": ["/w?page=1", "/w?after=2", "/w?after=3"],
+        "urls": ["/w", "/w?after=2", "/w?after=3"],
         "paging": {"next": null, "cursor": null, "hasMore": false}},
       {"name": "a link inside an object at another path", "page": {"next": "body._links.next"},
         "answers": [{"res": {"_links": {"next": {"href": "?page=2"}}}}, {"res": {"_links": {}}}],
-        "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
+        "urls": ["/w", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
       {"name": "a next that is a flag", "query": ["page"],
         "answers": [{"res": {"next": true}}, {"res": {"next": false}}],
         "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
@@ -1496,7 +1496,7 @@ object SdkTestMain {
         "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
       {"name": "a page count on a route that takes no page",
         "answers": [{"res": {"totalPages": 3}}],
-        "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+        "urls": ["/w"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
       {"name": "a page count from page 0", "page": {"pages": "headers.x-pages"}, "query": ["page"],
         "options": {"startPage": 0}, "answers": [{"res": [1, 2], "headers": {"x-pages": "3"}},
           {"res": [3, 4], "headers": {"x-pages": "3"}}, {"res": [5], "headers": {"x-pages": "3"}}],
@@ -1506,6 +1506,33 @@ object SdkTestMain {
         "answers": [{"res": [1, 2], "headers": {"x-next-page": "1"}},
           {"res": [3, 4], "headers": {"x-next-page": "2"}}, {"res": [5], "headers": {"x-next-page": ""}}],
         "urls": ["/w?page=0", "/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+      {"name": "a cursor under the name the model records", "query": ["marker"],
+        "page": {"cursor": "body.next_marker", "param": {"cursor": "marker"}},
+        "answers": [{"res": {"next_marker": "m2"}}, {"res": {"next_marker": ""}}],
+        "urls": ["/w", "/w?marker=m2"], "paging": {"cursor": null, "hasMore": false}},
+      {"name": "a page number and a size under the names the model records", "options": {"limit": 2},
+        "query": ["pageNumber", "perPage"], "page": {"param": {"page": "pageNumber", "limit": "perPage"}, "start": 0},
+        "answers": [{"res": {"totalPages": 2}}, {"res": {"totalPages": 2}}],
+        "urls": ["/w?pageNumber=0&perPage=2", "/w?pageNumber=1&perPage=2"],
+        "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+      {"name": "a name an option sets over the one the model records", "query": ["after", "marker"],
+        "options": {"cursorParam": "after"}, "page": {"cursor": "body.next_marker", "param": {"cursor": "marker"}},
+        "answers": [{"res": {"next_marker": "m2"}}, {"res": {"next_marker": null}}],
+        "urls": ["/w", "/w?after=m2"], "paging": {"cursor": null, "hasMore": false}},
+      {"name": "a first page an option sets over the one the model records", "query": ["page"],
+        "options": {"startPage": 1}, "page": {"start": 0}, "answers": [{"res": {"totalPages": 1}}],
+        "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+      {"name": "a place whose name holds a dot", "page": {"next": "body.@odata.nextLink"},
+        "answers": [{"res": {"@odata.nextLink": "http://api.test/w?skip=2"}}, {"res": {}}],
+        "urls": ["/w", "/w?skip=2"], "paging": {"next": null, "hasMore": false}},
+      {"name": "a place inside another whose name holds a dot", "page": {"cursor": "body.meta.next.id"},
+        "query": ["cursor"], "answers": [{"res": {"meta": {"next.id": "c2"}}}, {"res": {"meta": {}}}],
+        "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": null, "hasMore": false}},
+      {"name": "a first page an option sets on a route that declares no page", "options": {"startPage": 1},
+        "answers": [{"res": {"next_page": 2}}, {"res": {}}],
+        "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+      {"name": "a first page an option sets on a route that takes a cursor", "options": {"startPage": 1},
+        "query": ["cursor"], "answers": [{"res": {}}], "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
       {"name": "GraphQL cursors", "vars": ["after"], "body": {"query": "q"},
         "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}},
           {"res": {"data": {"w": {"pageInfo": {"endCursor": "c3", "hasNextPage": false}}}}}],
@@ -1532,7 +1559,10 @@ object SdkTestMain {
     val page = Helpers.toMapAny(c.get("page"))
     if (page != null) {
       val parts = om()
-      page.forEach((part, path) => parts.put(part, "`" + path + "`"))
+      page.forEach((part, held) => parts.put(part, held match {
+        case path: String => "`" + path + "`"
+        case _ => held
+      }))
       transform.put("page", parts)
     }
     val query = jl()
@@ -1548,6 +1578,8 @@ object SdkTestMain {
     }
     point
   }
+
+  private def numbered(): JMap[String, Object] = pagingPoint(om("query" -> jl("page")))
 
   private def testPaging(): Unit = {
     val cases = Json.parse(pagingCases).asInstanceOf[JList[JMap[String, Object]]]
@@ -1587,13 +1619,14 @@ object SdkTestMain {
         om("x-next-page" -> "2", "x-total-count" -> "5", "link" -> "</w?page=2>; rel=\"next\""))
       val f = new PagingFeature()
       val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(f, om("limit" -> I(2))))
-      val r = h.op(fhOp("list").withPath("/w"))
+      val r = h.op(fhOp("list").withPath("/w").withPoint(numbered()))
       check("paging.page1", rec.url(0).contains("page=1"), "url=" + rec.url(0))
       check("paging.limit2", rec.url(0).contains("limit=2"), "url=" + rec.url(0))
       eq("paging.nextPage", I(2), r.result.paging.get("nextPage")); eq("paging.total", I(5), r.result.paging.get("totalCount")); eq("paging.next", "/w?page=2", r.result.paging.get("next")) }
     { val rec = new FhRecorder()
       val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new PagingFeature(), null))
-      h.op(fhOp("load").withPath("/w/1")); check("paging.nonList", !rec.url(0).contains("page="), "url=" + rec.url(0)) }
+      h.op(fhOp("load").withPath("/w/1").withPoint(numbered()))
+      check("paging.nonList", !rec.url(0).contains("page="), "url=" + rec.url(0)) }
     { val rec = new FhRecorder()
       rec.reply = (n, fd) => fhResponse(200, om("nextCursor" -> "abc", "hasMore" -> B(true)), null)
       val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new PagingFeature(), null))
@@ -1602,7 +1635,8 @@ object SdkTestMain {
       eq("paging.bodyCursor", "abc", r.result.paging.get("cursor")); eq("paging.hasMore", B(true), r.result.paging.get("hasMore")) }
     { val rec = new FhRecorder()
       val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new PagingFeature(), om("active" -> B(false))))
-      h.op(fhOp("list").withPath("/w")); check("paging.inactive", !rec.url(0).contains("page="), "url=" + rec.url(0)) }
+      h.op(fhOp("list").withPath("/w").withPoint(numbered()))
+      check("paging.inactive", !rec.url(0).contains("page="), "url=" + rec.url(0)) }
 
     // The documented hasMore loop, one request per page.
     def walk(name: String, reply: Int => JMap[String, Object], want: Seq[String],
@@ -1612,8 +1646,9 @@ object SdkTestMain {
       val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new PagingFeature(), options))
       val paging = om()
       val ctrl = om("paging" -> paging)
-      h.op(fhOp("list").withPath("/w").withCtrl(ctrl))
-      while (B(true) == paging.get("hasMore") && rec.calls.size < 4) h.op(fhOp("list").withPath("/w").withCtrl(ctrl))
+      def page() = h.op(fhOp("list").withPath("/w").withPoint(numbered()).withCtrl(ctrl))
+      page()
+      while (B(true) == paging.get("hasMore") && rec.calls.size < 4) page()
       val urls = (0 until rec.calls.size).map(rec.url)
       check(name, urls == want, "urls=" + urls.mkString(" | "))
       eq(name + ".end", B(false), paging.get("hasMore"))
@@ -1648,7 +1683,7 @@ object SdkTestMain {
     eq("paging.declaredServer.followed", null, pg.get("foreign"))
     eq("paging.declaredServer.more", B(true), pg.get("hasMore"))
     h.op(fhOp("list").withPath("/widget").withCtrl(ctrl).withPoint(point))
-    eq("paging.declaredServer.urls", "http://api.test/widget?page=1 | https://files.api.test/v1/widget?after=b3",
+    eq("paging.declaredServer.urls", "http://api.test/widget | https://files.api.test/v1/widget?after=b3",
       (0 until rec.calls.size).map(rec.url).mkString(" | "))
     eq("paging.declaredServer.end", B(false), pg.get("hasMore"))
 
@@ -1675,7 +1710,7 @@ object SdkTestMain {
     h.op(fhOp("list").withPath("/widget").withCtrl(ctrl).withPoint(point))
     eq("paging.followedServer.next", "https://files.api.test/v1/widget?after=c4", pg.get("next"))
     h.op(fhOp("list").withPath("/widget").withCtrl(ctrl).withPoint(point))
-    eq("paging.followedServer.urls", "http://api.test/widget?page=1 | https://files.api.test/v1/widget?after=b3" +
+    eq("paging.followedServer.urls", "http://api.test/widget | https://files.api.test/v1/widget?after=b3" +
       " | https://files.api.test/v1/widget?after=c4", (0 until rec.calls.size).map(rec.url).mkString(" | "))
     eq("paging.followedServer.end", B(false), pg.get("hasMore"))
   }
@@ -3489,9 +3524,7 @@ object SdkTestMain {
 
   private def testPassedDeepObject(): Unit = {
     for ((value, text) <- Seq[(Any, String)]((Array(500, 1000), "500,1000"), (Set("Brand", "a, b"), "Brand,a, b"),
-        (List(1, null, true), "1,true"), (List(Id("r 2"), DAY), "r 2,2026-01-02T03:04:05Z"),
-        (Map("b" -> 1), "{\"b\":1}"), (List(Id("r"), Map("b" -> 2)), "[{\"value\":\"r\"},{\"b\":2}]"),
-        (List(List(1), 2), "[[1],2]"), (null, ""))) {
+        (List(1, null, true), "1,true"), (List(Id("r 2"), DAY), "r 2,2026-01-02T03:04:05Z"), (null, ""))) {
       eq("passed.deepObject", "q%5Ba%5D=" + Struct.escurl(text) + "&q%5Bz%5D=1",
         queryOf(om("a" -> value.asInstanceOf[Object], "z" -> I(1)), "deepObject", null))
     }
@@ -3617,12 +3650,12 @@ object SdkTestMain {
 
   // The record of a form or a multipart body that holds one field, or the
   // error's code and message. The definition declares the field named file binary.
-  private def passedRecord(kind: String, name: String, value: Any): String = {
+  private def passedRecord(kind: String, name: String, value: Any, style: String = null): String = {
     val client = ProjectNameSDK.testSDK()
     val ctx = client.getUtility().makeContext(om("opname" -> "create"), client.getRootCtx())
     ctx.op = new Operation(om("name" -> "create", "input" -> "data"))
     ctx.point = om("transform" -> om("req" -> "`reqdata`"), "body" -> om("kind" -> kind,
-      "fields" -> jl(om("name" -> "file", "binary" -> B(true)), om("name" -> "v"))))
+      "fields" -> jl(om("name" -> name, "binary" -> B("file" == name), "style" -> style))))
     ctx.reqdata = om(name -> value.asInstanceOf[Object])
     ctx.spec = new Spec(om("headers" -> om()))
     try {
@@ -3643,6 +3676,64 @@ object SdkTestMain {
   private def refusedField(label: String, said: String, at: String, kind: String): Unit =
     check(label, said.startsWith("request_body_encode ") &&
       said.endsWith("request body: the value of \"" + at + "\" has no JSON form (" + kind + ")"), said)
+
+  // Pairs with each name and value escaped.
+  private def escapedPairs(pairs: String): String =
+    "[^=&]+".r.replaceAllIn(pairs, part => java.util.regex.Matcher.quoteReplacement(Struct.escurl(part.matched)))
+
+  // A list or a map under deepObject goes out in brackets.
+  private def testPassedBrackets(): Unit = {
+    val codec = ProjectNameSDK.testSDK().getUtility().codec
+    val kinds = Seq("form", "multipart").filter(kind => codec.containsKey(kind))
+    // A value, the pairs that a form and a multipart body send for it, and a query's where they differ.
+    for ((value, body, asked) <- Seq[(Any, String, String)](
+        ("x y", "q=x y", null), (Map("b" -> 1, "c d" -> "x y"), "q[b]=1&q[c d]=x y", null),
+        (Map("b" -> Map("d" -> Map("e" -> true), "c" -> 2)), "q[b][d][e]=true&q[b][c]=2", null),
+        (List("x y", 2, false), "q[]=x y&q[]=2&q[]=false", null), (Array(1, 2), "q[]=1&q[]=2", null),
+        (List(Map("b" -> "p", "c" -> 2), Map("b" -> "r")), "q[0][b]=p&q[0][c]=2&q[1][b]=r", null),
+        (List(1, Map("b" -> 2), "c"), "q[0]=1&q[1][b]=2&q[2]=c", null),
+        (List(List(1, 2), List(3)), "q[0][]=1&q[0][]=2&q[1][]=3", null),
+        (Map("b" -> List(1, "x y")), "q[b][]=1&q[b][]=x y", "q[b]=1,x y"),
+        (Map("b" -> Map("c" -> List(1, 2))), "q[b][c][]=1&q[b][c][]=2", null),
+        (Map("b" -> List(Map("c" -> 1, "d" -> List(2, 3)), 4)),
+          "q[b][0][c]=1&q[b][0][d][]=2&q[b][0][d][]=3&q[b][1]=4", null),
+        (Map("b" -> List(List(1), 2)), "q[b][0][]=1&q[b][1]=2", null), (List(null, 1), "q[]=1", null),
+        (List(null, Map("b" -> 1, "c" -> null)), "q[1][b]=1", null),
+        (Map("b" -> null, "c" -> Map("d" -> null), "e" -> List(null)), "", "q[b]="),
+        (Map(), "", null), (Nil, "", null), (Map("b" -> Map(), "c" -> Nil, "d" -> List(Map())), "", null),
+        (Map("b" -> "", "c" -> List("")), "q[b]=&q[c][]=", "q[b]=&q[c]="),
+        (Map("b" -> DAY, "c" -> List(Map("d" -> 9007199254740993L))),
+          "q[b]=" + ISO + "&q[c][0][d]=9007199254740993", null),
+        (Map("b" -> Id("5"), "c" -> List(Id("6"), Map("d" -> Id("7")))),
+          "q[b][value]=5&q[c][0][value]=6&q[c][1][d][value]=7", "q[b]=5&q[c][0]=6&q[c][1][d]=7"))) {
+      val query = escapedPairs(if (asked == null) body else asked)
+      for (explode <- Seq[java.lang.Boolean](null, B(false))) {
+        eq("passed.brackets.query", if (query.isEmpty) "http://h/a" else query,
+          queryOf(value.asInstanceOf[Object], "deepObject", explode))
+      }
+      for (kind <- kinds) {
+        val said = passedRecord(kind, "q", value, "deepObject")
+        if ("form" == kind) eq("passed.brackets.form", escapedPairs(body).replace("%20", "+"), said)
+        else {
+          val edge = said.split("\r\n", 2)(0).stripSuffix(if (body.isEmpty) "--" else "")
+          val parts = body.split("&").toSeq.filter(_.nonEmpty).map { pair =>
+            val at = pair.indexOf("=")
+            edge + "\r\nContent-Disposition: form-data; name=\"" + pair.take(at) + "\"\r\n\r\n" + pair.drop(at + 1) + "\r\n"
+          }
+          eq("passed.brackets.multipart", parts.mkString + edge + "--\r\n", said)
+        }
+      }
+    }
+
+    val deep = List(Map("b" -> new Object()))
+    eq("passed.brackets.refused", noText("q.a.0.b", "java.lang.Object"), queryOf(om("a" -> deep), "deepObject", null))
+    val source = ProjectNameSDK.testSDK().binary.bytes(Array[Byte](1))
+    for (kind <- kinds) {
+      refusedField("passed.brackets.refused." + kind, passedRecord(kind, "q", deep, "deepObject"), "q.0.b", "java.lang.Object")
+      refusedField("passed.brackets.file." + kind, passedRecord(kind, "file", Map("b" -> source), "deepObject"), "file.b",
+        source.getClass.getTypeName)
+    }
+  }
 
   private def testPassedFormField(): Unit = if (!lacksCodec("passedFormField", "form")) {
     eq("passed.form", "v=%7B%22a%22%3A%7B%22value%22%3A%22r%22%7D%7D&v=%5B%22a%22%2C2%5D&v=b&v=5",
@@ -3723,7 +3814,8 @@ object SdkTestMain {
       val args = Struct.getprop(point, "args", null)
       1 == Struct.size(points) && 1 == Struct.size(Struct.getprop(args, "params", null)) &&
         "id" == Struct.getpath(args, "params.0.name") && null == Struct.getprop(args, "query", null) &&
-        java.lang.Boolean.TRUE != Struct.getpath(point, "response.binary")
+        null == Struct.getprop(Struct.getprop(point, "select", null), "$action", null) &&
+        "raw" != Struct.getpath(point, "response.kind")
     }
     if (named.isEmpty) println("passedOwnTextInTestMode: skipped, this SDK has no record loaded by its id alone")
     for (name <- named; id <- Seq[Object](Id("r2"), new Key("r2"))) {
@@ -4126,7 +4218,7 @@ object SdkTestMain {
       "passedGraphqlVariable" -> testPassedGraphqlVariable,
       "passedOwnTextInTestMode" -> testPassedOwnTextInTestMode,
       "passedNested" -> testPassedNested, "passedNestedStyles" -> testPassedNestedStyles,
-      "passedDeepObject" -> testPassedDeepObject,
+      "passedDeepObject" -> testPassedDeepObject, "passedBrackets" -> testPassedBrackets,
       "passedRawRefused" -> testPassedRawRefused, "passedRefused" -> testPassedRefused,
       "passedRefusedInTestMode" -> testPassedRefusedInTestMode, "passedFormField" -> testPassedFormField,
       "passedFile" -> testPassedFile,
