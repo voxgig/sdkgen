@@ -518,6 +518,7 @@ module.exports = {
   setOf,
   settingPath,
   signed,
+  signs,
   slotIds,
   translated,
   turnedOn,

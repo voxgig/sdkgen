@@ -516,6 +516,7 @@ export {
   setOf,
   settingPath,
   signed,
+  signs,
   slotIds,
   translated,
   turnedOn,

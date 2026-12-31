@@ -5,7 +5,7 @@ const { createServer } = require('node:http')
 
 
 const { ProjectNameSDK } = require('..')
-const { atHome, atPath, credential, signed } = require('./utility/index')
+const { atHome, atPath, credential, signed, signs } = require('./utility/index')
 
 
 // Every form, multipart and raw point this SDK has, driven through a real
@@ -761,9 +761,11 @@ describe('binary: origins', {
     test(accessor + ' slot "' + slot + '": ' + RULES[way], async () => {
       arrived.length = 0
       const want = 'write' === way ? 'application/json' : point.response.media
-      const client = new ProjectNameSDK(atPath(signed({ base: apibase, ...credential(SECRET, SECRET),
-        clean: { values: [SECRET] }, headers: { authorization: 'Bearer ' + SECRET, 'x-want': want,
-          'x-hop': String(hop) }, feature: retry })))
+      const opts = { base: apibase, ...credential(SECRET, SECRET), clean: { values: [SECRET] },
+        headers: { authorization: 'Bearer ' + SECRET, 'x-want': want, 'x-hop': String(hop) }, feature: retry }
+      // A signer refuses a form it cannot hash, so there the header is the credential.
+      const client = new ProjectNameSDK(atPath('multipart' === point.body?.kind && signs(opts) ?
+        { ...opts, auth: { active: false } } : signed(opts)))
       const { match } = needs(point)
       const ent = client[accessor]()
       ent.data(match)

@@ -3743,7 +3743,7 @@ main: kit: flow: ${flow}: { entity: "${name}", kind: "basic", name: "${flow}", s
 
 // Entities whose files an operation answers that takes data: `speech` from a record sent as JSON
 // beside arguments outside the body, `bill` by an action of each writing operation, one of them a
-// form with a file in it, `macro` from a file that is the whole body, and `parcel` from an endpoint
+// form with a file in it, `macro` from a file that is the whole body, and `trunk` from an endpoint
 // that takes no body and names the record by another argument than its id.
 function madeFileEntities(): string {
   const id = neededArg('param', 'id')
@@ -3784,8 +3784,8 @@ main: kit: flow: ${flow}: { entity: "${name}", kind: "basic", name: "${flow}", s
   }) + entity('macro', ['name'], {
     create: [neededPoint('POST /macro/run', 'run', [],
       { rb: { kind: 'raw', media: 'text/plain', binary: true }, ...file('text/plain') })],
-  }) + entity('parcel', ['id', 'title'], {
-    create: [neededPoint('POST /parcel/{parcel_id}/export', 'export', [neededArg('param', 'parcel_id')],
+  }) + entity('trunk', ['id', 'title'], {
+    create: [neededPoint('POST /trunk/{trunk_id}/pack', 'pack', [neededArg('param', 'trunk_id')],
       { nb: true, ...file('application/zip') })],
   })
 }
