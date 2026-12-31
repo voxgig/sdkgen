@@ -176,7 +176,7 @@ switch, and where it is not there is none.
 
 | Rule | Default | To relax it |
 | --- | --- | --- |
-| A credential goes to the API's origins and nowhere else: the client's base and, in every bundled target but `c`, `cpp`, `zig`, `ocaml`, `elixir`, and `rust`, the servers an operation declares for itself and the URL of a `direct()` call on a client without a base. A redirect to any other origin carries no authorization, cookie or secret-bearing header. | Always | Nothing relaxes it; `hosts` admits a host, never a credential. |
+| A credential goes to the API's origins and nowhere else: the client's base, the servers an operation declares for itself, and the URL of a `direct()` call on a client without a base. A redirect to any other origin carries no authorization, cookie or secret-bearing header. | Always | Nothing relaxes it; `hosts` admits a host, never a credential. |
 | An upload never follows a redirect to another origin, since a `307` or `308` would send the body there. | Refused | Name the host in the feature's `hosts`. |
 | A capability URL, such as a signed storage link a redirect names, is a secret from the moment the SDK reads it: the whole URL and the secret values in its query are masked. In `ts` and `js` a link that an answer hands out is one too, where the model says it stands. | Always | Only `clean.active: false`, which switches off all cleaning. |
 | File bytes never reach a diagnostic. An error, explain record, log, audit record or trace holds a description, `{ binary$, size, type }`, never the bytes or a source's path. | Always | Only `clean.active: false`. |
