@@ -177,6 +177,21 @@ const MULTIPART_OP = {
 }
 
 
+// The calls that read an entity's slots, or what they need, and pass no options.
+function unasked(source: string): string[] {
+  const readers = /(?<![\w.])(?:entitySlots|entityMatchItems|handlePoints|modelCodecs|codecsUsed|codecExcludes)\(/g
+  return [...source.matchAll(readers)].flatMap((m) => {
+    let depth = 1, end = m.index! + m[0].length, args = 1
+    for (; 0 < depth; end++) {
+      const c = source[end]
+      depth += '([{'.includes(c) ? 1 : ')]}'.includes(c) ? -1 : 0
+      args += ',' === c && 1 === depth ? 1 : 0
+    }
+    return 1 < args ? [] : [source.slice(m.index, end)]
+  })
+}
+
+
 describe('codec tier', () => {
 
   test('every target declares a tier the table knows', () => {
@@ -280,6 +295,17 @@ describe('codec tier', () => {
       ok(!named || atTier(TARGETS[t], 'resumable'), t + ': links below the resumable tier')
     })
   }
+
+  // A component that leaves the options out sees no slot that a link alone serves.
+  test('a target that moves a file by a link asks for such slots wherever its components read them', () => {
+    deepStrictEqual(unasked("entitySlots(entity).some((s) => f(s, 1)), codecsUsed(model, o)"), ['entitySlots(entity)'])
+    for (const t of Object.keys(BINARY_FEATURE.plugin[INDIRECT_PLUGIN].def)) {
+      const dir = Path.join(SDK, 'src', 'cmp', t)
+      const sources = walk(dir).filter((f) => f.endsWith('.ts')).map((f) => readFileSync(Path.join(dir, f), 'utf8'))
+      ok(sources.some((source) => source.includes('entitySlots(')), t + ': no component reads a slot')
+      deepStrictEqual(sources.flatMap(unasked), [], t)
+    }
+  })
 
   test('the targets that write a file in an upload session at a link, in a vendor\'s own dialect', () => {
     for (const name of LINK_SESSION_PLUGINS) {
