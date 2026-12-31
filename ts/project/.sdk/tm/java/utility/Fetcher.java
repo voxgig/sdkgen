@@ -824,7 +824,7 @@ public final class Fetcher {
 
   // The one way to send a request to another origin: bare, with the headers
   // given and nothing of the client's. A credential among them is the link's
-  // own, sent as stated and masked from then on.
+  // own, sent as stated and masked for its call.
   public static Object bareRequest(Context ctx, String url, Map<String, Object> spec) {
     Map<String, Object> given = null == spec ? Map.of() : spec;
     Map<String, Object> headers = new LinkedHashMap<>();
@@ -865,13 +865,13 @@ public final class Fetcher {
 
   // The whole value, and the token after a scheme word.
   private static void stated(Context ctx, String value) {
-    if (ctx.utility == null || ctx.utility.cleanAdd == null) {
+    if (ctx.utility == null || ctx.utility.cleanAddCall == null) {
       return;
     }
-    ctx.utility.cleanAdd.apply(ctx, value);
+    ctx.utility.cleanAddCall.apply(ctx, value);
     Matcher token = SCHEME_TOKEN.matcher(value.trim());
     if (token.matches()) {
-      ctx.utility.cleanAdd.apply(ctx, token.group(1));
+      ctx.utility.cleanAddCall.apply(ctx, token.group(1));
     }
   }
 }

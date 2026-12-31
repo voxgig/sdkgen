@@ -1277,6 +1277,29 @@ public class FeatureTest {
     assertEquals(2, f.bypass, "expected 2 bypasses");
   }
 
+  @Test
+  public void cache_theAnswerOfAPointThatHandsOutALinkToAFileIsAskedForEachTime() {
+    assumeFeatures("cache");
+    FhRecorder rec = new FhRecorder();
+    rec.reply = (n, fetchdef) ->
+        fhTexted("{\"url\":\"https://files.example.test/e1?sig=" + n + "\"}", null);
+    CacheFeature f = new CacheFeature();
+    FhHarness h = fhMake(rec::fetch, fhF(f, null));
+    Map<String, Object> linked =
+        fhMap("links", List.of(fhMap("url", "url", "slot", "audio", "dir", "read")));
+    for (int n = 1; n <= 2; n++) {
+      assertEquals(fhMap("url", "https://files.example.test/e1?sig=" + n),
+          h.op(fhOp("load").path("/episode/e1/audio-link").point(linked)).data);
+    }
+    assertEquals(Map.of(), held(f, "store"), "a link was stored");
+    assertEquals(2, f.bypass);
+
+    // Another point's answer is stored as before.
+    h.op(fhOp("load").path("/episode/e1/audio-link").point(fhMap()));
+    h.op(fhOp("load").path("/episode/e1/audio-link").point(fhMap()));
+    assertEquals(3, rec.calls.size());
+  }
+
   // The answer a replay stands in for, its body unread, is let go once; one
   // read by its json, or passed by unread for another type, is not.
   @Test

@@ -8,6 +8,7 @@ object Register {
   fun registerAll(u: Utility) {
     u.clean = ::clean
     u.cleanAdd = ::cleanAdd
+    u.cleanAddCall = ::cleanAddCall
     u.cleanSecret = ::cleanSecret
     u.done = ::done
     u.makeError = ::makeError

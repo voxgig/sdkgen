@@ -25,6 +25,7 @@ public class Point
     // unless the caller gave a base: origins of the API for this point alone.
     // Each is a map of url, template and variables.
     public List<object?>? Servers;
+    public List<object?>? Links;
 
     public Point(Dictionary<string, object?>? pointmap)
     {
@@ -79,6 +80,10 @@ public class Point
         if (StructUtils.GetProp(pointmap, "servers") is List<object?> sv)
         {
             Servers = sv;
+        }
+        if (StructUtils.GetProp(pointmap, "links") is List<object?> lk)
+        {
+            Links = lk;
         }
     }
 }

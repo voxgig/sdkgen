@@ -389,7 +389,8 @@ public static partial class SdkUtility
     // request carrying a file: each hop passes the transfer's rule and the
     // GET-only guard; a redirect the fetch followed itself is refused, and one
     // that leaves a file behind is never the answer.
-    private static object? FollowRedirects(Context? ctx, Func<string, Dictionary<string, object?>, object?> fetch,
+    private static object? FollowRedirects(Context ctx,
+        Func<Context, string, Dictionary<string, object?>, object?> fetch,
         string fullurl, Dictionary<string, object?> fetchdef)
     {
         var current = fullurl;
@@ -398,7 +399,7 @@ public static partial class SdkUtility
 
         for (var hops = 0; ; hops++)
         {
-            var got = fetch(current, def);
+            var got = fetch(ctx, current, def);
             if (got is not Dictionary<string, object?> res)
             {
                 return got;
@@ -742,18 +743,18 @@ public static partial class SdkUtility
 
         var sysFetch = SdkOption.Option(ctx, SdkOption.OPTION["system.fetch"]);
 
-        Func<string, Dictionary<string, object?>, object?> fetch;
+        Func<Context, string, Dictionary<string, object?>, object?> fetch;
         if (sysFetch == null)
         {
-            fetch = (url, def) => DefaultHttpFetch(url, def, ctx);
+            fetch = (ctx, url, def) => DefaultHttpFetch(url, def, ctx);
         }
         else if (sysFetch is Func<string, Dictionary<string, object?>, Dictionary<string, object?>> fetchFunc)
         {
-            fetch = (url, def) => fetchFunc(url, def);
+            fetch = (_, url, def) => fetchFunc(url, def);
         }
         else if (sysFetch is Func<string, Dictionary<string, object?>, object?> fetchFuncAny)
         {
-            fetch = (url, def) => fetchFuncAny(url, def);
+            fetch = (_, url, def) => fetchFuncAny(url, def);
         }
         else
         {
@@ -764,15 +765,15 @@ public static partial class SdkUtility
         // whatever fetch sends it; a supplied fetch is asked not to follow.
         var redirect = fetchdef.GetValueOrDefault("redirect") as string ?? "";
         var follows = Governed(ctx, fetchdef) && ("" == redirect || "follow" == redirect);
-        Func<Dictionary<string, object?>, object?> send = def =>
-            follows ? FollowRedirects(ctx, fetch, fullurl, def) : fetch(fullurl, def);
+        Func<Context, Dictionary<string, object?>, object?> send = (ctx, def) =>
+            follows ? FollowRedirects(ctx, fetch, fullurl, def) : fetch(ctx, fullurl, def);
 
-        return TransferOf(ctx, fetchdef) == null ? send(fetchdef) : TimedTransfer(ctx, fetchdef, send);
+        return TransferOf(ctx, fetchdef) == null ? send(ctx, fetchdef) : TimedTransfer(ctx, fetchdef, send);
     }
 
     // The one way to send a request to another origin: bare, with the headers
     // given and nothing of the client's. A credential among them is the link's
-    // own, sent as stated and masked from then on.
+    // own, sent as stated and masked for its call.
     public static object? BareRequest(Context ctx, string url, Dictionary<string, object?>? spec)
     {
         var given = spec ?? new Dictionary<string, object?>();
@@ -829,7 +830,7 @@ public static partial class SdkUtility
     // The whole value, and the token after a scheme word.
     private static void Stated(Context ctx, string value)
     {
-        if (ctx.Utility?.CleanAdd is not { } add)
+        if (ctx.Utility?.CleanAddCall is not { } add)
         {
             return;
         }

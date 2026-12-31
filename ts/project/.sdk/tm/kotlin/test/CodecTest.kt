@@ -28,6 +28,7 @@ import org.junit.jupiter.api.TestFactory
 import org.junit.jupiter.api.TestInstance
 
 import KOTLINPACKAGE.core.BinaryDelegate
+import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.ProjectNameSDK
 import KOTLINPACKAGE.core.SdkEntity
 import KOTLINPACKAGE.core.SdkError
@@ -756,6 +757,13 @@ class CodecTest {
               "headers" to linkedMapOf<String, Any?>("authorization" to "Bearer $secret",
                 "x-want" to (if (read) rs["media"] else "application/json"))))
             val client = ProjectNameSDK(RunnerSupport.atPath(RunnerSupport.signed(opts)))
+            val utility = client.getRootCtx().utility!!
+            val sent = utility.fetcher
+            var callctx: Context? = null
+            utility.fetcher = { ctx, url, fetchdef ->
+              callctx = ctx
+              sent(ctx, url, fetchdef)
+            }
             val ent = accessor.invoke(client, *arrayOf<Any?>(null)) as SdkEntity
             ent.data(params(point))
             ent.match(params(point))
@@ -767,9 +775,8 @@ class CodecTest {
                 as ByteArray
               assertEquals("FAR-BYTES", String(got, Charsets.UTF_8))
               assertEquals(listOf("api", "other"), wheres())
-              val masked = client.getUtility().clean(client.getRootCtx(), "at $capability")
-              assertFalse(masked.toString().contains(capability),
-                "the Location's query was not registered as a secret")
+              val masked = client.getUtility().clean(callctx!!, "at $capability")
+              assertFalse(masked.toString().contains(capability), "the call did not mask the link")
               bare()
               followedHops++
             } else {

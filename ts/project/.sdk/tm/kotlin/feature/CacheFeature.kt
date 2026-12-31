@@ -106,6 +106,13 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
       }
     }
 
+    // A link to a file is good for a while, and may be good once: a stored one
+    // would answer the call that asks for a fresh one.
+    if (ctx.point?.get("links") != null) {
+      bypassed()
+      return inner(ctx, url, fetchdef)
+    }
+
     val key = "$method $url " + digest(ctx, fetchdef["headers"])
     val now = FeatureOptions.foptNow(this.options).getAsLong()
 

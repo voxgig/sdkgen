@@ -1,7 +1,7 @@
 package SCALAPACKAGE.utility
 
 import java.io.InputStream
-import java.net.URI
+import java.net.{URI, URLDecoder}
 import java.nio.charset.StandardCharsets
 import java.util.{LinkedHashMap, List => JList, Map => JMap}
 import java.util.concurrent.{Callable, ExecutionException, Executors, Future, ThreadFactory, TimeUnit, TimeoutException}
@@ -17,6 +17,13 @@ object Transfer {
   val Idle: Long = 30000L
 
   private val Loopback = Set("127.0.0.1", "[::1]", "::1", "localhost")
+
+  // The shortest text in a URL's query that is taken for a secret by its length.
+  private val SecretLength = 16
+
+  private val Space = "(?U)\\s".r
+
+  private val MediaType = "^(application|audio|font|image|message|model|multipart|text|video)/".r
 
   private val Idempotent = Set("GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE")
 
@@ -237,26 +244,35 @@ object Transfer {
     (String.valueOf(transfer.getOrDefault("slot", "")), direction, bytes)
   }
 
-  // A capability URL on another origin is a secret from the moment it is
-  // seen: the whole of it, and what its query carries.
-  def registerCapability(ctx: Context, url: URI): Unit = {
-    if (ctx == null || ctx.utility == null || ctx.utility.cleanAdd == null) return
-    val add = ctx.utility.cleanAdd
-    add(ctx, url.toString)
+  // What a capability URL holds that is a secret: the whole of it, its query,
+  // and each value there that may be one.
+  def capabilityForms(ctx: Context, url: URI): List[String] = {
+    val whole = List(url.toString, url.getRawSchemeSpecificPart.replaceFirst("^//([^/?]*@)?", ""))
     val query = url.getRawQuery
-    val path = if (url.getRawPath == null) "" else url.getRawPath
-    add(ctx, url.getRawAuthority + path + (if (query == null) "" else "?" + query))
-    if (query != null && query.nonEmpty) {
-      add(ctx, query)
-      for (pair <- query.split("&")) {
-        val eq = pair.indexOf('=')
-        if (0 <= eq && eq + 1 < pair.length) {
-          add(ctx, pair.substring(eq + 1))
-          add(ctx, java.net.URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8))
-        }
-      }
+    if (query == null || query.isEmpty) return whole
+    val values = query.split("&").toList.flatMap { pair =>
+      val at = pair.indexOf('=')
+      val value = if (at < 0) "" else decoded(pair.substring(at + 1))
+      if (secretValue(ctx, decoded(if (at < 0) pair else pair.substring(0, at)), value)) Some(value) else None
     }
+    whole ++ (query :: values)
   }
+
+  private def decoded(text: String): String = URLDecoder.decode(text, StandardCharsets.UTF_8)
+
+  // A capability URL on another origin is a secret of this call from the
+  // moment it is seen.
+  def registerCapability(ctx: Context, url: URI): Unit = {
+    if (ctx == null || ctx.utility == null || ctx.utility.cleanAddCall == null) return
+    capabilityForms(ctx, url).foreach(ctx.utility.cleanAddCall(ctx, _))
+  }
+
+  // By its name, or as text too long for a word. A signed URL states plain
+  // values too, such as `host` and `3600`, which a mask would hide wherever
+  // they occur.
+  private def secretValue(ctx: Context, name: String, value: String): Boolean =
+    ctx.utility.cleanSecret(ctx, name, "") || (SecretLength <= value.length &&
+      Space.findFirstIn(value).isEmpty && MediaType.findFirstIn(value).isEmpty)
 
   // A Location an answer gives on another origin than the request's names a
   // resource there, such as an upload session: a capability from the moment
@@ -526,9 +542,10 @@ object Transfer {
   // The JDK transport does not show the connection, so connect ends at the
   // first request-body chunk read or the response headers. Each expiry
   // cancels the exchange and fails it with `timeout`.
-  def timed(ctx: Context, fetchdef: JMap[String, Object], send: JMap[String, Object] => Object): Object = {
+  def timed(ctx: Context, fetchdef: JMap[String, Object],
+      send: (Context, JMap[String, Object]) => Object): Object = {
     val (connect, idle) = limits(ctx)
-    if (fetchdef.isInstanceOf[TimedDef] || (connect <= 0 && idle <= 0)) return send(fetchdef)
+    if (fetchdef.isInstanceOf[TimedDef] || (connect <= 0 && idle <= 0)) return send(ctx, fetchdef)
 
     val clock = new Clock(ctx, connect, idle)
     val defn = new TimedDef(fetchdef)
@@ -543,6 +560,13 @@ object Transfer {
       case _ =>
     }
 
+    // Past a limit the exchange can go on beside its call, so what it writes
+    // there is its own until the call takes its answer.
+    val own = ctx.clone()
+    if (ctx.out != null) own.out = new LinkedHashMap[String, Object](ctx.out)
+    own.links = Clean.callLinks(ctx)
+    def keep(): Unit = if (ctx.out != null) ctx.out.putAll(own.out)
+
     // An answer that lands once the call has given up on it is let go, by
     // whichever of the two comes second.
     val lock = new Object
@@ -556,7 +580,7 @@ object Transfer {
     clock.arm("connect")
     val task: Future[Object] = pool.submit(new Callable[Object] {
       def call(): Object = {
-        val answer = send(defn)
+        val answer = send(own, defn)
         if (lock.synchronized { landed = answer; gone }) Fetcher.closeBody(answer)
         answer
       }
@@ -581,6 +605,7 @@ object Transfer {
           case _: TimeoutException =>
           case e: ExecutionException =>
             if (clock.expired != null) throw clock.expired
+            keep()
             e.getCause match {
               case r: RuntimeException => throw r
               case other => throw new RuntimeException(other)
@@ -589,6 +614,7 @@ object Transfer {
       }
     }
     if (clock.expired != null) abandon()
+    keep()
     clock.moved()
 
     res match {

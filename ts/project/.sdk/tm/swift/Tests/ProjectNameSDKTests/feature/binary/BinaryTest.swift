@@ -509,7 +509,8 @@ final class BinaryTest: XCTestCase {
         let spec = (try? JSON.parse(String(decoding: body, as: UTF8.self))) ?? .noval
         let size = Int(numericOption(gp(spec, "size"), 0))
         let id = "s\(uploads.count)"
-        let location = (fault == "elsewhere" ? elsewhere : "") + url + "/" + id
+        let location = fault == "elsewhere"
+          ? elsewhere + url + "/" + id + "?signature=" + BinaryTest.sessionSigned : url + "/" + id
         uploads[id] = Kept(size: size, bytes: Data(), dialect: dialect, location: location)
         lock.unlock()
         answer(conn, 201, json + [("location", location)] + own,
@@ -4756,6 +4757,8 @@ final class BinaryTest: XCTestCase {
 
   static let sessionSize = 5000
 
+  static let sessionSigned = "q8Zt4LmW2xYb"
+
   static func sessionContent(_ seed: Int) -> Data {
     return Data((0..<sessionSize).map { UInt8(truncatingIfNeeded: $0 * 13 + seed) })
   }
@@ -5123,12 +5126,20 @@ final class BinaryTest: XCTestCase {
       net.plant(nil)
       let told = net.upload(idOf(ent))?.location ?? ""
       try check(!told.isEmpty && !masked(sdk, ("told", .string(told))).contains(told), "the Location was not masked")
+      let bare = String(told.dropFirst("http://".count))
+      let forms = Value.list([told, bare, "signature=" + sessionSigned, sessionSigned].map { .string($0) })
+      let hidden = "{\"forms\":[\"[redacted]\",\"[redacted]\",\"[redacted]\",\"[redacted]\"]}"
+      try check(masked(sdk, ("forms", forms)) == hidden, masked(sdk, ("forms", forms)))
       let session = try sessionOf(ent)
       let err = refused { _ = try session.send(sessionContent(7), nil, nil) }
       try check(code(err) == "binary_redirect_refused", code(err))
       let url = try session.token().entries["url"]?.asString ?? ""
       try check(url == told, "token url " + url)
       try check(!masked(sdk, ("url", .string(url))).contains(url), "the token's URL was not masked")
+      let host = URLComponents(string: told)?.host ?? ""
+      let later = client(net, vm(("hosts", .list([.string(host)]))))
+      _ = try sessionOf(ref.make(later)).resume(session.token())
+      try check(masked(later, ("forms", forms)) == hidden, masked(later, ("forms", forms)))
     }
 
     add("write: false refuses before any request") { ref, net in

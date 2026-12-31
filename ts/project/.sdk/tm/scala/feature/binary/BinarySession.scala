@@ -60,7 +60,12 @@ final class BinarySessions(feature: BinaryFeature) {
     try {
       val from = new URI(ctx.spec.url)
       one.origin = Transfer.origin(from)
-      if (location.nonEmpty) one.location = from.resolve(location).toString
+      if (location.nonEmpty) {
+        val at = from.resolve(location)
+        one.location = at.toString
+        // The session keeps this URL, so its mask outlives the call that met it.
+        if (Transfer.origin(at) != one.origin) capability(ctx, JMap.of("url", one.location))
+      }
     }
     catch { case _: Exception => }
   }
@@ -480,7 +485,10 @@ object BinarySessions {
 
   private def capability(ctx: Context, token: JMap[String, Object]): Unit = {
     if (ctx == null || ctx.utility == null || ctx.utility.cleanAdd == null) return
-    if (token.get("url") != null) ctx.utility.cleanAdd(ctx, token.get("url"))
+    token.get("url") match {
+      case url: String => Transfer.capabilityForms(ctx, new URI(url)).foreach(ctx.utility.cleanAdd(ctx, _))
+      case _ =>
+    }
     asMap(token.get("match")).values().forEach {
       case s: String => ctx.utility.cleanAdd(ctx, s)
       case _ =>

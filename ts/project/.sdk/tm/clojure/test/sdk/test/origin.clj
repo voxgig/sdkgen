@@ -16,6 +16,15 @@
 (def ^:private COOKIE "COOKIE-canary-c2m8l6")
 (def ^:private STATED "STATED-canary-l1k5m3")
 (def ^:private SECRET "SECRET-canary-s9p4v1")
+(def ^:private CAPSIG "CAPSIG-p9o8i7u6y5")
+(def ^:private CAPKEY "CAPKEY-q1w2e3/20261230/eu-west-1/s3/request")
+(def ^:private CAPTOKEN "captok-7")
+;; As a store signs a download, plain values beside the secret ones.
+(def ^:private SIGNED
+  (str "/file?X-Amz-Algorithm=HMAC-SHA256&X-Amz-Credential=" (vs/escurl CAPKEY)
+       "&X-Amz-Expires=3600&X-Amz-SignedHeaders=host&X-Amz-Security-Token=" CAPTOKEN
+       "&X-Amz-Signature=" CAPSIG "&response-content-type=application%2Foctet-stream"
+       "&response-content-disposition=attachment%3B%20filename%3Dtalk.wav"))
 ;; Under a name no scheme places its credential in.
 (def ^:private CRUMB (str "origin-probe=" COOKIE))
 
@@ -31,7 +40,8 @@
   (let [location (if (= "api" where)
                    ;; An operation's path is the SDK's own, so a call names its redirect in a header.
                    (cond (or (= "/up" path) (= "declared" route)) (str @declared "/landed")
-                         (or (= "/up-other" path) (= "elsewhere" route)) (str @otherhost "/landed"))
+                         (or (= "/up-other" path) (= "elsewhere" route)) (str @otherhost "/landed")
+                         (= "/signed" path) (str @otherhost SIGNED))
                    (get {"/hop" (str @otherhost "/landed") "/hop-same" "/landed"} path))]
     (if location
       (do (.set (.getResponseHeaders ex) "location" location)
@@ -39,7 +49,8 @@
       (let [out (.getBytes "{}" "UTF-8")
             head (= "HEAD" (.getRequestMethod ex))]
         (.set (.getResponseHeaders ex) "content-type" "application/json")
-        (.sendResponseHeaders ex (if (= "/denied" path) 403 200) (if head -1 (alength out)))
+        (when (= "/created" path) (.set (.getResponseHeaders ex) "location" (str @otherhost SIGNED)))
+        (.sendResponseHeaders ex (get {"/denied" 403 "/created" 201} path 200) (if head -1 (alength out)))
         (when-not head
           (with-open [o (.getResponseBody ex)] (.write o out)))))))
 
@@ -84,6 +95,9 @@
 (defn- ctx-of [sdk point]
   (core/make-context (if point (vs/jm "opname" "load" "point" point) (vs/jm "opname" "load"))
                      (core/client-root-ctx sdk)))
+
+;; What the client masks in every call.
+(defn- kept [sdk] (vec (vs/getprop (core/oget (core/client-root-ctx sdk) :cleancfg) "values")))
 
 (defn- status [[res _]] (vs/getprop res "status"))
 
@@ -217,6 +231,19 @@
         (t/is-false (str/includes? (str (core/ucall ctx :clean (vs/jm "note" (str "the token is " STATED)))) STATED)
                     "a cleaned copy carries the stated token")))]
 
+   ["a credential the link states ends with its call"
+    (fn []
+      (let [sdk (client-of "auth" (vs/jm "active" false))
+            before (kept sdk)
+            note (str "Token " STATED)
+            ctx (ctx-of sdk nil)]
+        (t/is-eq (status (core/bare-request ctx (str @declared "/landed")
+                                            (vs/jm "method" "GET" "headers" (vs/jm "authorization" note))))
+                 200 "the other origin")
+        (t/is-true (core/ucall ctx :clean-secret "x-note" note) "masked once stated")
+        (t/is-false (core/ucall (ctx-of sdk nil) :clean-secret "x-note" note) "a later call masks it")
+        (t/is-eq (kept sdk) before "the client keeps it")))]
+
    ["a redirected bare request keeps its credential on its own origin"
     (fn []
       (reset! arrivals [])
@@ -341,7 +368,30 @@
             (t/is-eq (count landed) 1 path)
             (doseq [name ["authorization" "x-api-key" "cookie"]]
               (t/is-nil (get h name) (str path ": " name)))
-            (t/is-eq (get h "x-opt") OPT path)))))]])
+            (t/is-eq (get h "x-opt") OPT path)))))]
+
+   ["what a redirect names is masked for its call, and the client keeps none of it"
+    (fn []
+      (reset! arrivals [])
+      (let [sdk (client-of)
+            before (kept sdk)
+            seen (str/join " " ["CAPSIG" CAPSIG CAPKEY CAPTOKEN (str @otherhost SIGNED)])
+            plain "host 3600 application/octet-stream attachment; filename=talk.wav"
+            download (ctx-of sdk nil)
+            ;; An answer that names a resource there, as the create of an upload session does.
+            create (doto (ctx-of sdk (vs/jm))
+                     (core/oset! :spec (core/make-spec (vs/jm "base" @apibase "path" "created" "method" "POST"))))]
+        (t/is-eq (status ((core/uget download :fetcher) download (str @apibase "/signed")
+                          (vs/jm "method" "GET" "headers" (api-headers)
+                                 "transfer" (vs/jm "slot" "file" "direction" "read"))))
+                 200 "the download")
+        (t/is-eq (count (at "other")) 1 "one hop")
+        (t/is-eq (core/oget (first (core/ucall create :make-request)) :status) 201 "the create")
+        (doseq [call [download create]]
+          (t/is-eq (core/ucall call :clean seen) (str "CAPSIG" (str/join (repeat 4 " [redacted]"))) "a secret")
+          (t/is-eq (core/ucall call :clean plain) plain "a plain word"))
+        (t/is-eq (core/ucall (ctx-of sdk nil) :clean seen) seen "a later call masks it")
+        (t/is-eq (kept sdk) before "the client keeps it")))]])
 
 ;; A live client of no credential, which a project may require, and of a base
 ;; where none is given, since the API's own may name a variable.

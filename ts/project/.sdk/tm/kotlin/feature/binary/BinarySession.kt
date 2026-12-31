@@ -329,7 +329,12 @@ internal class BinarySessions(
       if (from.scheme == null || from.host == null) return
       state.origin = originOf(from)
       val location = KOTLINPACKAGE.core.Response.headerValue(result.headers, "location").trim()
-      if (location.isNotEmpty()) state.location = from.resolve(location).toString()
+      if (location.isNotEmpty()) {
+        val at = from.resolve(location)
+        state.location = at.toString()
+        // The session keeps this URL, so its mask outlives the call that met it.
+        if (originOf(at) != state.origin) capability(ctx, mapOf("url" to state.location))
+      }
     } catch (e: Exception) {
       // A Location that is not a URL names no session.
     }
@@ -614,7 +619,9 @@ internal class BinarySessions(
 
   private fun capability(ctx: Context, token: Map<String, Any?>) {
     val utility = ctx.utility ?: return
-    (token["url"] as? String)?.let { if (it.isNotEmpty()) utility.cleanAdd(ctx, it) }
+    (token["url"] as? String)?.let { url ->
+      Transfer.capabilityForms(ctx, URI(url)).forEach { utility.cleanAdd(ctx, it) }
+    }
     for (value in (token["match"] as? Map<String, Any?>)?.values ?: listOf()) {
       if (value is String && value.isNotEmpty()) utility.cleanAdd(ctx, value)
     }

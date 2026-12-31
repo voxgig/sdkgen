@@ -12,6 +12,10 @@ public interface IEntity
     object? Data(object? data = null);
     object? Match(object? match = null);
 
+    // The record as it is held, for the SDK's own use: no hook runs, and
+    // nothing is copied.
+    internal object? HeldData() => null;
+
     // Every operation resolves to the entity; Remove additionally marks it.
     // The instance keeps the data it held - a caller can still read what was
     // deleted - but it is no longer a live record.

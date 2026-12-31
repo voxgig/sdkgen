@@ -73,8 +73,10 @@ sub _dropped {
   return ref $v && Scalar::Util::refaddr($v) == Scalar::Util::refaddr($DROP) ? 1 : 0;
 }
 
-# A name as it is compared: in characters, which the names of the config are not.
+# A name as it is compared: in characters, which the names of the config are not,
+# and by Unicode's rules for a letter's case.
 sub normkey {
+  use feature 'unicode_strings';
   my ($key) = @_;
   my $k = lc characters("$key");
   $k =~ s/[-_]//g;
@@ -170,8 +172,13 @@ sub call_links {
     }
   }
 
-  # Each value is read once, by identity: a record may hold itself.
+  # An answer already read has its text on the response before a result is made.
   my ($body, $resdata, $text) = @{ $ctx->{result} || {} }{qw(body resdata text)};
+  my $response = ref $ctx->{response} ? $ctx->{response} : {};
+  my $type = ProjectNameUtilities::header_value($response->{headers}, 'content-type');
+  $text = $response->{body} unless defined $text || ProjectNameUtilities::is_binary_response($ctx->{point}, $type);
+
+  # Each value is read once, by identity: a record may hold itself.
   my @nodes = ($entity, $ctx->{reqdata}, $body, 'ARRAY' eq ref $resdata ? @$resdata : $resdata);
   my %read;
   while (@nodes) {
@@ -263,12 +270,12 @@ sub bytes_of {
   return $text;
 }
 
-# Bytes out of a text, as the characters they stand for.
-# (Str|undef $bytes) -> Str|undef
+# A text in characters: its bytes decoded, unless it holds characters already.
+# (Str|undef $text) -> Str|undef
 sub characters {
-  my ($bytes) = @_;
-  utf8::decode($bytes) if defined $bytes;
-  return $bytes;
+  my ($text) = @_;
+  utf8::decode($text) if defined $text && !utf8::is_utf8($text);
+  return $text;
 }
 
 # The bytes that stand for a value in a text: its characters as UTF-8, and as

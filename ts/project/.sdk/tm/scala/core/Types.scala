@@ -15,7 +15,8 @@ type FetcherFn = (Context, String, JMap[String, Object]) => Object
 // clean(ctx, val) -> val
 type CleanFn = (Context, Object) => Object
 
-// cleanAdd(ctx, value): registers a secret the SDK handles
+// cleanAdd(ctx, value): registers a secret the SDK handles, and cleanAddCall
+// one that ends with its call
 type CleanAddFn = (Context, Object) => Unit
 
 // cleanSecret(ctx, key, value): whether a named value is a secret

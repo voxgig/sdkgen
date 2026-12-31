@@ -128,7 +128,12 @@ public final class BinarySession {
       URI from = new URI(ctx.spec.url);
       state.origin = Transfer.origin(from);
       if (!location.isEmpty()) {
-        state.location = from.resolve(location).toString();
+        URI at = from.resolve(location);
+        state.location = at.toString();
+        // The session keeps this URL, so its mask outlives the call that met it.
+        if (!Transfer.origin(at).equals(state.origin)) {
+          capability(ctx, Map.of("url", state.location));
+        }
       }
     }
     catch (Exception err) {
@@ -650,7 +655,9 @@ public final class BinarySession {
       return;
     }
     if (token.get("url") != null) {
-      ctx.utility.cleanAdd.apply(ctx, token.get("url"));
+      for (String form : Transfer.capabilityForms(ctx, URI.create((String) token.get("url")))) {
+        ctx.utility.cleanAdd.apply(ctx, form);
+      }
     }
     for (Object value : asMap(token.get("match")).values()) {
       if (value instanceof String) {

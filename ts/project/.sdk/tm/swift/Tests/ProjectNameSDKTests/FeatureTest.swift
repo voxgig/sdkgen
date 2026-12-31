@@ -1402,6 +1402,27 @@ final class FeatureCacheTest: XCTestCase {
     }
   }
 
+  func testTheAnswerOfAPointThatHandsOutALinkToAFileIsAskedForEachTime() {
+    if Fh.skipWithout("cache") { return }
+    let rec = FhRecorder()
+    rec.reply = { n, _ in Fh.texted("{\"url\":\"https://files.example.test/e1?sig=\(n)\"}") }
+    let f = CacheFeature()
+    let h = Fh.make(rec.fetch, (f, nil))
+    let link = mapv(("url", .string("url")), ("slot", .string("audio")), ("dir", .string("read")))
+    let linked = vm(("links", .list([link])))
+    for n in 1...2 {
+      let answer = h.op(FhOpSpec(op: "load", path: "/episode/e1/audio-link", point: linked))
+      XCTAssertEqual(gp(answer.data, "url").asString, "https://files.example.test/e1?sig=\(n)")
+    }
+    XCTAssertEqual([f.bypass, f.size], [2, 0], "a link was stored")
+
+    // Another point's answer is stored as before.
+    for _ in 1...2 {
+      _ = h.op(FhOpSpec(op: "load", path: "/episode/e1/audio-link", point: VMap()))
+    }
+    XCTAssertEqual(rec.calls.count, 3)
+  }
+
   func testAMaxOfZeroOrBelowStoresNothing() {
     if Fh.skipWithout("cache") { return }
     for max in [0, -1] {

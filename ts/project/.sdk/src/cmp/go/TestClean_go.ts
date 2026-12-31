@@ -1649,7 +1649,8 @@ func cleanLinkScenario(op cleanOp, point map[string]any, status int) cleanScenar
 		for _, link := range point["links"].([]any) {
 			at, _ := core.ToMapAny(link)["url"].(string)
 			if name, header := strings.CutPrefix(at, "header:"); header {
-				headers[strings.ToLower(name)] = cleanCapability
+				// Another URL than the record's, which its mask would hide.
+				headers[strings.ToLower(name)] = strings.Replace(cleanCapability, cleanCapHost, "other.example.net", 1)
 			} else {
 				place(record, at, cleanCapability)
 			}

@@ -18,6 +18,7 @@ import java.io.OutputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.net.InetSocketAddress;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -45,6 +46,7 @@ import JAVAPACKAGE.core.OptionEntry;
 import JAVAPACKAGE.core.Point;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.SdkError;
+import JAVAPACKAGE.core.Spec;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.utility.Fetcher;
 import JAVAPACKAGE.utility.Option;
@@ -60,6 +62,15 @@ public class OriginTest {
   static final String COOKIE = "COOKIE-canary-c2m8l6";
   static final String STATED = "STATED-canary-l1k5m3";
   static final String SECRET = "SECRET-canary-s9p4v1";
+  static final String CAPSIG = "CAPSIG-p9o8i7u6y5";
+  static final String CAPKEY = "CAPKEY-q1w2e3/20261230/eu-west-1/s3/request";
+  static final String CAPTOKEN = "captok-7";
+  // As a store signs a download, plain values beside the secret ones.
+  static final String SIGNED = "/file?X-Amz-Algorithm=HMAC-SHA256&X-Amz-Credential="
+      + URLEncoder.encode(CAPKEY, StandardCharsets.UTF_8)
+      + "&X-Amz-Expires=3600&X-Amz-SignedHeaders=host&X-Amz-Security-Token=" + CAPTOKEN
+      + "&X-Amz-Signature=" + CAPSIG + "&response-content-type=application%2Foctet-stream"
+      + "&response-content-disposition=attachment%3B%20filename%3Dtalk.wav";
   // Under a name no scheme places its credential in.
   static final String CRUMB = "origin-probe=" + COOKIE;
 
@@ -99,7 +110,8 @@ public class OriginTest {
       String route = headers.getOrDefault("x-origin-route", "");
       String location = "api".equals(where)
           ? ("/up".equals(path) || "declared".equals(route) ? declared + "/landed"
-              : "/up-other".equals(path) || "elsewhere".equals(route) ? otherhost + "/landed" : null)
+              : "/up-other".equals(path) || "elsewhere".equals(route) ? otherhost + "/landed"
+              : "/signed".equals(path) ? otherhost + SIGNED : null)
           : ("/hop".equals(path) ? otherhost + "/landed"
               : "/hop-same".equals(path) ? "/landed" : null);
       if (null != location) {
@@ -111,7 +123,12 @@ public class OriginTest {
       byte[] out = "{}".getBytes(StandardCharsets.UTF_8);
       ex.getResponseHeaders().set("content-type", "application/json");
       boolean head = "HEAD".equals(ex.getRequestMethod());
-      ex.sendResponseHeaders("/denied".equals(path) ? 403 : 200, head ? -1 : out.length);
+      boolean created = "/created".equals(path);
+      if (created) {
+        ex.getResponseHeaders().set("location", otherhost + SIGNED);
+      }
+      ex.sendResponseHeaders("/denied".equals(path) ? 403 : created ? 201 : 200,
+          head ? -1 : out.length);
       if (!head) {
         try (OutputStream os = ex.getResponseBody()) {
           os.write(out);
@@ -180,6 +197,11 @@ public class OriginTest {
       ctxmap.put("point", point);
     }
     return client.getUtility().makeContext.apply(ctxmap, client.getRootCtx());
+  }
+
+  // What the client masks in every call.
+  static Object kept(ProjectNameSDK client) {
+    return client.getRootCtx().cleancfg.get("values");
   }
 
   static int status(Object res) {
@@ -326,6 +348,19 @@ public class OriginTest {
     assertTrue(ctx.utility.cleanSecret.apply(ctx, "x-note", "Token " + STATED));
     assertFalse(String.valueOf(ctx.utility.clean.apply(ctx, map("note", "the token is " + STATED)))
         .contains(STATED));
+  }
+
+  @Test
+  public void bareRequest_aCredentialTheLinkStatesEndsWithItsCall() {
+    ProjectNameSDK client = client(map("auth", map("active", false)));
+    Object kept = kept(client);
+    Context ctx = ctx(client, null);
+    assertEquals(200, status(Fetcher.bareRequest(ctx, declared + "/landed", map("method", "GET",
+        "headers", map("authorization", "Token " + STATED)))));
+    assertTrue(ctx.utility.cleanSecret.apply(ctx, "x-note", "Token " + STATED));
+    assertFalse(ctx.utility.cleanSecret.apply(ctx(client, null), "x-note", "Token " + STATED),
+        "a later call masks it");
+    assertEquals(kept, kept(client), "the client keeps it");
   }
 
   @Test
@@ -512,6 +547,34 @@ public class OriginTest {
       }
       assertEquals(OPT, landed.get(0).headers().get("x-opt"), (String) c[0]);
     }
+  }
+
+  @Test
+  public void redirect_whatOneNamesIsMaskedForItsCallAndTheClientKeepsNone() {
+    ARRIVALS.clear();
+    ProjectNameSDK client = client(null);
+    Object kept = kept(client);
+    String seen = "CAPSIG " + String.join(" ", CAPSIG, CAPKEY, CAPTOKEN, otherhost + SIGNED);
+    String plain = "host 3600 application/octet-stream attachment; filename=talk.wav";
+
+    Context download = ctx(client, null);
+    assertEquals(200, status(download.utility.fetcher.fetch(download, apibase + "/signed",
+        map("method", "GET", "headers", apiHeaders(),
+            "transfer", map("slot", "file", "direction", "read")))));
+    assertEquals(1, at("other").size());
+
+    // An answer that names a resource there, as the create of an upload session does.
+    Context create = ctx(client, map());
+    create.spec = new Spec(map("base", apibase, "path", "created", "method", "POST"));
+    assertEquals(201, create.utility.makeRequest.apply(create).status);
+
+    for (Context call : List.of(download, create)) {
+      assertEquals("CAPSIG" + " [redacted]".repeat(4), call.utility.clean.apply(call, seen));
+      assertEquals(plain, call.utility.clean.apply(call, plain));
+    }
+    Context later = ctx(client, null);
+    assertEquals(seen, later.utility.clean.apply(later, seen), "a later call masks it");
+    assertEquals(kept, kept(client), "the client keeps it");
   }
 
   @Test

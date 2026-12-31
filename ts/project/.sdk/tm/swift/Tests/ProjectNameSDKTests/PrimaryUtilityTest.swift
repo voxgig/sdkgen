@@ -157,6 +157,27 @@ final class PrimaryUtilityTest: XCTestCase {
     }
   }
 
+  // Run one named set of a section. A set a project's corpus has not pulled
+  // yet is skipped.
+  private func runset(
+    _ name: String, _ kind: String, _ subject: @escaping OmniResolver.Subject
+  ) throws {
+    let run = try PrimaryUtilityTest.primaryRun()
+    let held = run.spec.get([name, kind])
+    guard held.isMap else {
+      throw XCTSkip("\(name).\(kind): this project's test.json has no such set")
+    }
+    guard let count = held.setCount, 0 < count else {
+      return XCTFail("test corpus section \"\(name).\(kind)\" is EMPTY")
+    }
+    do {
+      try run.runset(held, subject)
+      print("ok primary.\(name).\(kind): \(count)/\(count)")
+    } catch {
+      XCTFail("primary.\(name).\(kind): \(OmniResolver.message(error))")
+    }
+  }
+
   // Where this SDK's prepareAuth puts the credential under `scheme` (the first
   // by default), probed once over empty headers and query. `pair` is the
   // `<scheme>=` lead-in of a cookie credential, which rides the header bag
@@ -259,6 +280,7 @@ final class PrimaryUtilityTest: XCTestCase {
 
   func testExists() {
     XCTAssertNotNil(utility.clean)
+    XCTAssertNotNil(utility.cleanAddCall)
     XCTAssertNotNil(utility.done)
     XCTAssertNotNil(utility.makeError)
     XCTAssertNotNil(utility.featureAdd)
@@ -295,6 +317,47 @@ final class PrimaryUtilityTest: XCTestCase {
     let cleaned = utility.clean(ctx, val)
     XCTAssertFalse(isNil(cleaned))
   }
+
+  // The clean settings a case is written for, whatever this project sets.
+  private static let cleaning = vm(
+    ("active", .bool(true)),
+    ("hint", .int(0)),
+    ("keys", .list(VList([
+      "key", "secret", "token", "refresh", "password", "passwd", "authorization", "cookie",
+      "credential", "signature",
+    ].map { .string($0) }))),
+    ("mask", .string("[redacted]")),
+    ("min", .int(4))
+  )
+
+  // A call that holds what a case says it does: its client's clean settings,
+  // the places of its entity's links, the entity's data, and the answer.
+  private func holding(_ held: VMap) throws -> (ctx: Context, entity: Entity) {
+    let clean = VMap(PrimaryUtilityTest.cleaning.entries)
+    for (name, value) in held.entries["clean"]?.asMap?.entries ?? [:] { clean.entries[name] = value }
+    let entity = ProjectNameEntityBase(client, nil, "file")
+    entity.data = held.entries["data"] ?? .noval
+    let ctx = SdkRunner.makeCtxFromMap(held, client, utility)
+    ctx.cleancfg = try ProjectNameSDK.testSDK(
+      nil, SdkRunner.translated(vm(("clean", .map(clean))))).getRootCtx().cleancfg
+    ctx.config = vm(("entity", .map(vm(("file", .map(vm(("links", held.entries["links"] ?? .noval))))))))
+    ctx.entity = entity
+    return (ctx, entity)
+  }
+
+  private func runclean(_ kind: String) throws {
+    try runset("clean", kind) { args in
+      let held = args[0].asMap ?? VMap()
+      let (ctx, entity) = try self.holding(held)
+      return withExtendedLifetime(entity) {
+        self.utility.clean(ctx, held.entries["value"] ?? .noval)
+      }
+    }
+  }
+
+  func testCleanText() throws { try runclean("text") }
+
+  func testCleanLink() throws { try runclean("link") }
 
   func testDoneBasic() {
     runsection("done") { args in

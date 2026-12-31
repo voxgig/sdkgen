@@ -245,6 +245,22 @@
     (sequential? node) (mapv #(retarget % cred) node)
     :else node))
 
+;; The clean settings a case is written for, whatever this project sets.
+(defn- cleaning []
+  (vs/jm "active" true "hint" 0 "mask" "[redacted]" "min" 4
+         "keys" (vs/jt "key" "secret" "token" "refresh" "password" "passwd" "authorization"
+                       "cookie" "credential" "signature")))
+
+;; A call that holds what a case says it does: its client's clean settings, the
+;; places of its entity's links, the entity's data, and the answer.
+(defn- holding [sdk ^Map held]
+  (let [clean (doto ^Map (cleaning) (.putAll (or (.get held "clean") {})))
+        root (client/get-root-ctx (client/test-sdk nil (t/translated (vs/jm "clean" clean))))]
+    (doto (corpus-ctx sdk (core/get-utility sdk) held)
+      (core/oset! :cleancfg (core/oget root :cleancfg))
+      (core/oset! :config (vs/jm "entity" (vs/jm "file" (vs/jm "links" (.get held "links")))))
+      (core/oset! :entity {:_data (atom (.get held "data")) :get-name (constantly "file")}))))
+
 (defn run-corpus
   "Drive every primary section of the shared corpus through this SDK.
 
@@ -390,6 +406,10 @@
                                            (vs/jm "op" (neutral op)))))
         (runset "makeError" sdk         (fn [c _ err] (first ((u :make-error) c err))))
         (runset "operator" sdk          (fn [_ m _2] (neutral (core/make-operation m))))
+        (doseq [kind ["text" "link"]]
+          (if-let [node (get-in primary ["clean" kind])]
+            (runset "clean" sdk (fn [_ held _2] ((u :clean) (holding sdk held) (vs/getprop held "value"))) node)
+            (println (str "PRIMARY-SKIP clean." kind " - this project's corpus has no such set"))))
         ;; The corpus names the parameter; param takes its record.
         (runset "param" sdk             (fn [c _ pd] ((u :param) c (if (string? pd) {:name pd} (core/param-def pd)))))
 

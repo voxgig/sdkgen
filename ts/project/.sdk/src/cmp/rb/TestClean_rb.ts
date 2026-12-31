@@ -554,7 +554,8 @@ class ${Name}CleanTest < Minitest::Test
     headers = {}
     target["point"]["links"].each do |link|
       if link["url"].start_with?("header:")
-        headers[link["url"].delete_prefix("header:")] = CAPABILITY
+        # Another URL than the record's, which its mask would hide.
+        headers[link["url"].delete_prefix("header:")] = CAPABILITY.sub(CAP_HOST, "other.example.net")
       else
         ${Name}TestRunner.place(record, link["url"], CAPABILITY)
       end

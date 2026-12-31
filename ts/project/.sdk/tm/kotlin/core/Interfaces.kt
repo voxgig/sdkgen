@@ -9,6 +9,10 @@ interface Entity {
   fun data(vararg args: Any?): Any?
 
   fun match(vararg args: Any?): Any?
+
+  // The record as it is held, for the SDK's own use: no hook runs, and nothing
+  // is copied.
+  fun heldData(): Any? = null
 }
 
 /**

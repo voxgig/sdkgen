@@ -706,7 +706,7 @@ private fun send(ctx: Context, system: BiFunction<String, MutableMap<String, Any
 
 // The one way to send a request to another origin: bare, with the headers
 // given and nothing of the client's. A credential among them is the link's
-// own, sent as stated and masked from then on.
+// own, sent as stated and masked for its call.
 fun bareRequest(ctx: Context, url: String, spec: Map<String, Any?>?): Any? {
   val given = spec ?: mapOf()
   val headers = linkedMapOf<String, Any?>()
@@ -742,6 +742,6 @@ private val SCHEME_TOKEN = Regex("^[A-Za-z][\\w.+-]*\\s+(\\S+)$")
 // The whole value, and the token after a scheme word.
 private fun stated(ctx: Context, value: String) {
   val utility = ctx.utility ?: return
-  utility.cleanAdd(ctx, value)
-  SCHEME_TOKEN.matchEntire(value.trim())?.let { utility.cleanAdd(ctx, it.groupValues[1]) }
+  utility.cleanAddCall(ctx, value)
+  SCHEME_TOKEN.matchEntire(value.trim())?.let { utility.cleanAddCall(ctx, it.groupValues[1]) }
 }

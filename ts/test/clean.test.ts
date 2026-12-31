@@ -411,6 +411,7 @@ describe('clean: a link to a file that an answer hands out', () => {
     { name: 'an event stream', parts: { result: { body: { $body: 'data: ' + JSON.stringify({ url: LINK }) + '\n\n' },
       text: 'data: ' + JSON.stringify({ url: LINK }) + '\n\n' } } },
     { name: 'an answer that is no JSON', parts: { result: { text: JSON.stringify({ url: LINK, id: 1 }).slice(0, -1) } } },
+    { name: 'an answer that no result is made of yet', parts: { response: { headers: {}, body: JSON.stringify({ url: LINK }) } } },
     { name: 'an answer that is no JSON, under a name written with an escape',
       parts: { result: { text: JSON.stringify({ url: LINK, id: 1 }).replace('url', '\\u0075rl').slice(0, -1) } } },
   ]
@@ -451,6 +452,15 @@ describe('clean: a link to a file that an answer hands out', () => {
         strictEqual(mod.clean(callOf(mod, { ...parts, entity: { name: 'note', _data: {} } }), text), text)
       })
     }
+
+    test(lang + ': the bytes of a file are not searched for one', () => {
+      const mod = load()
+      const read = (type: string, point?: any) => mod.clean(callOf(mod, {
+        point, response: { headers: { 'content-type': type }, body: JSON.stringify({ url: LINK }) } }), 'GET ' + LINK)
+      strictEqual(read('application/json'), 'GET ' + MASK)
+      strictEqual(read('image/png'), 'GET ' + LINK)
+      strictEqual(read('text/plain', { response: { binary: true } }), 'GET ' + LINK)
+    })
 
     test(lang + ': the client and the call register none, and a later call without it shows the text', () => {
       const mod = load()

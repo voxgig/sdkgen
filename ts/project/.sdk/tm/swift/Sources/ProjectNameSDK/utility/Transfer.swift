@@ -13,6 +13,13 @@ private let idempotentMethods: Set<String> = ["GET", "HEAD", "OPTIONS", "PUT", "
 
 private let nullBodyStatus: Set<Int64> = [101, 103, 204, 205, 304]
 
+// The shortest text in a URL's query that is taken for a secret by its length.
+private let secretLength = 16
+
+private let mediaTypes = [
+  "application/", "audio/", "font/", "image/", "message/", "model/", "multipart/", "text/", "video/",
+]
+
 // The transfer record a request carries: the fetch definition's mark, else
 // the call's own.
 func transferOf(_ ctx: Context?, _ fetchdef: VMap? = nil) -> VMap? {
@@ -262,24 +269,48 @@ func transferMoved(_ ctx: Context) -> (slot: String, direction: String, bytes: I
   return (slot: gp(transfer, "slot").asString ?? "", direction: direction, bytes: bytes, streamed: false)
 }
 
-// A capability URL on another origin is a secret from the moment it is
-// seen: the whole of it, and what its query carries.
-func registerCapability(_ ctx: Context?, _ url: String) {
-  guard let ctx = ctx, let add = ctx.utility?.cleanAdd, let parts = URLComponents(string: url) else {
-    return
+// What a capability URL holds that is a secret: the whole of it, its query,
+// and each value there that may be one.
+func capabilityForms(_ ctx: Context, _ url: String) -> [String] {
+  guard let parts = URLComponents(string: url) else {
+    return [url]
   }
-  add(ctx, .string(url))
   let host = (parts.host ?? "") + (parts.port.map { ":\($0)" } ?? "")
   let query = parts.percentEncodedQuery ?? ""
-  add(ctx, .string(host + parts.percentEncodedPath + (query.isEmpty ? "" : "?" + query)))
+  var forms = [url, host + parts.percentEncodedPath + (query.isEmpty ? "" : "?" + query)]
   if !query.isEmpty {
-    add(ctx, .string(query))
-    for item in parts.queryItems ?? [] {
-      if let value = item.value, !value.isEmpty {
-        add(ctx, .string(value))
+    forms.append(query)
+    for item in parts.percentEncodedQueryItems ?? [] {
+      let value = decoded(item.value ?? "")
+      if secretValue(ctx, decoded(item.name), value) {
+        forms.append(value)
       }
     }
   }
+  return forms
+}
+
+private func decoded(_ text: String) -> String {
+  let spaced = text.replacingOccurrences(of: "+", with: " ")
+  return spaced.removingPercentEncoding ?? spaced
+}
+
+// A capability URL on another origin is a secret of this call from the
+// moment it is seen.
+func registerCapability(_ ctx: Context?, _ url: String) {
+  guard let ctx = ctx, let add = ctx.utility?.cleanAddCall else {
+    return
+  }
+  capabilityForms(ctx, url).forEach { add(ctx, .string($0)) }
+}
+
+// By its name, or as text too long for a word. A signed URL states plain
+// values too, such as `host` and `3600`, which a mask would hide wherever
+// they occur.
+private func secretValue(_ ctx: Context, _ name: String, _ value: String) -> Bool {
+  return ctx.utility!.cleanSecret(ctx, name, .string("")) || (secretLength <= value.utf16.count
+    && !value.contains { $0.isWhitespace }
+    && !mediaTypes.contains { value.utf8.starts(with: $0.utf8) })
 }
 
 // A Location an answer gives on another origin than the request's names a

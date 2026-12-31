@@ -3,6 +3,7 @@ package KOTLINPACKAGE.utility
 import java.io.IOException
 import java.io.InputStream
 import java.net.URI
+import java.net.URLDecoder
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.ScheduledExecutorService
@@ -24,6 +25,12 @@ object Transfer {
   private const val IDLE = 30000L
 
   private val LOOPBACK = listOf("127.0.0.1", "[::1]", "::1", "localhost")
+
+  // The shortest text in a URL's query that is taken for a secret by its length.
+  private const val SECRET_LENGTH = 16
+
+  private val MEDIA_TYPE =
+    Regex("^(application|audio|font|image|message|model|multipart|text|video)/")
 
   private val IDEMPOTENT = listOf("GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE")
 
@@ -224,26 +231,40 @@ object Transfer {
 
   fun carriesFile(ctx: Context?): Boolean = ctx?.sources?.isNotEmpty() == true
 
-  // A capability URL on another origin is a secret from the moment it is
-  // seen: the whole of it, and what its query carries.
-  internal fun registerCapability(given: Context?, url: URI) {
-    val ctx = given ?: return
-    val utility = ctx.utility ?: return
-    utility.cleanAdd(ctx, url.toString())
+  // What a capability URL holds that is a secret: the whole of it, its query,
+  // and each value there that may be one.
+  internal fun capabilityForms(ctx: Context, url: URI): List<String> {
+    val forms = mutableListOf(url.toString(),
+      url.rawSchemeSpecificPart.replaceFirst(Regex("^//([^/?]*@)?"), ""))
     val query = url.rawQuery
-    utility.cleanAdd(ctx, url.rawAuthority + (url.rawPath ?: "") + (if (query == null) "" else "?$query"))
     if (!query.isNullOrEmpty()) {
-      utility.cleanAdd(ctx, query)
+      forms.add(query)
       for (pair in query.split("&")) {
-        val eq = pair.indexOf('=')
-        val value = if (eq < 0) "" else pair.substring(eq + 1)
-        if (value.isNotEmpty()) {
-          utility.cleanAdd(ctx, value)
-          utility.cleanAdd(ctx, java.net.URLDecoder.decode(value, Charsets.UTF_8))
+        val value = decoded(pair.substringAfter("=", ""))
+        if (secretValue(ctx, decoded(pair.substringBefore("=")), value)) {
+          forms.add(value)
         }
       }
     }
+    return forms
   }
+
+  private fun decoded(text: String): String = URLDecoder.decode(text, Charsets.UTF_8)
+
+  // A capability URL on another origin is a secret of this call from the
+  // moment it is seen.
+  internal fun registerCapability(given: Context?, url: URI) {
+    val ctx = given ?: return
+    val utility = ctx.utility ?: return
+    capabilityForms(ctx, url).forEach { utility.cleanAddCall(ctx, it) }
+  }
+
+  // By its name, or as text too long for a word. A signed URL states plain
+  // values too, such as `host` and `3600`, which a mask would hide wherever
+  // they occur.
+  private fun secretValue(ctx: Context, name: String, value: String): Boolean =
+    ctx.utility!!.cleanSecret(ctx, name, "") || (SECRET_LENGTH <= value.length &&
+      value.none { it.isWhitespace() } && !MEDIA_TYPE.containsMatchIn(value))
 
   // A Location an answer gives on another origin than the request's names a
   // resource there, such as an upload session: a capability from the moment

@@ -8,6 +8,7 @@ public class Utility
 {
     public Func<Context, object?, object?> Clean = null!;
     public Action<Context, object?> CleanAdd = null!;
+    public Action<Context, object?> CleanAddCall = null!;
     public Func<Context, object?, object?, bool> CleanSecret = null!;
     public Func<Context, object?> Done = null!;
     public Func<Context, Exception?, object?> MakeError = null!;
@@ -62,6 +63,7 @@ public class Utility
         {
             Clean = src.Clean,
             CleanAdd = src.CleanAdd,
+            CleanAddCall = src.CleanAddCall,
             CleanSecret = src.CleanSecret,
             Done = src.Done,
             MakeError = src.MakeError,

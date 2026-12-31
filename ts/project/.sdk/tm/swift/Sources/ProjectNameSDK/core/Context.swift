@@ -39,6 +39,8 @@ public final class Context {
   public var optable: [Value]?
   // The clean registry, beside the options rather than in them.
   public var cleancfg: Utility.CleanConfig?
+  // The links a call held when it was copied for work that may outlive it.
+  var links: Utility.CleanLinks?
   public var opmap: [String: Operation] = [:]
   public var response: Response?
   public var result: Result?
@@ -177,6 +179,7 @@ public final class Context {
     options = live.options
     optable = live.optable
     cleancfg = live.cleancfg
+    links = live.links
     opmap = live.opmap
     response = live.response
     result = live.result

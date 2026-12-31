@@ -353,7 +353,7 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     else {
       return
     }
-    SessionRun.located(entity, url, Response.headerValue(.map(result.headers), "location"))
+    SessionRun.located(ctx, entity, url, Response.headerValue(.map(result.headers), "location"))
   }
 
   // An answer's headers, plain, by lowercase name.

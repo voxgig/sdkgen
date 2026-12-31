@@ -5,7 +5,7 @@ import java.util.concurrent.{CompletableFuture, CompletionException, TimeUnit, T
 import java.util.concurrent.atomic.AtomicLong
 import java.util.function.Supplier
 import SCALAPACKAGE.core.{Context, FetcherFn, Helpers, SdkClient}
-import SCALAPACKAGE.utility.{Fetcher, ResultBody, Transfer}
+import SCALAPACKAGE.utility.{Clean, Fetcher, ResultBody, Transfer}
 
 // Per-request timeout: races each attempt, its answer's body included,
 // against a deadline.
@@ -32,7 +32,7 @@ class TimeoutFeature extends BaseFeature("timeout", "0.0.1", true) {
     // A file transfer is bounded by its connect and idle limits instead.
     if (Transfer.transferOf(ctx, fetchdef) != null) {
       return if ("test" == client.mode) inner(ctx, url, fetchdef)
-        else Transfer.timed(ctx, fetchdef, (d) => inner(ctx, url, d))
+        else Transfer.timed(ctx, fetchdef, (own, d) => inner(own, url, d))
     }
 
     val deadline = FeatureOptions.foptInt(this.options, "ms", 30000)
@@ -97,6 +97,7 @@ class TimeoutFeature extends BaseFeature("timeout", "0.0.1", true) {
     private val kept = new ArrayList[Runnable]()
 
     ctx.out = mine(live.out)
+    ctx.links = Clean.callLinks(live)
     if (live.ctrl != null) {
       ctx.ctrl = live.ctrl.clone()
       ctx.ctrl.explain = mine(live.ctrl.explain)

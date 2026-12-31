@@ -180,14 +180,16 @@ public sealed class OriginListeners : IDisposable
         var route = headers.GetValueOrDefault("x-origin-route") ?? "";
         var location = "api" == where
             ? ("/up" == path || "declared" == route ? Declared + "/landed"
-                : "/up-other" == path || "elsewhere" == route ? OtherHost + "/landed" : null)
+                : "/up-other" == path || "elsewhere" == route ? OtherHost + "/landed"
+                : "/signed" == path ? OtherHost + OriginTest.Signed : null)
             : ("/hop" == path ? OtherHost + "/landed" : "/hop-same" == path ? "/landed" : null);
         if (null != location)
         {
             Answer(stream, "api" == where ? 307 : 302, "location: " + location + "\r\n", Array.Empty<byte>());
             return;
         }
-        Answer(stream, "/denied" == path ? 403 : 200, "content-type: application/json\r\n",
+        var named = "/created" == path ? "location: " + OtherHost + OriginTest.Signed + "\r\n" : "";
+        Answer(stream, "/denied" == path ? 403 : "" != named ? 201 : 200, "content-type: application/json\r\n" + named,
             "HEAD" == method ? Array.Empty<byte>() : Encoding.UTF8.GetBytes("{}"));
     }
 
@@ -209,6 +211,14 @@ public class OriginTest : IClassFixture<OriginListeners>
     private const string Cookie = "COOKIE-canary-c2m8l6";
     private const string Stated = "STATED-canary-l1k5m3";
     private const string Secret = "SECRET-canary-s9p4v1";
+    private const string CapSig = "CAPSIG-p9o8i7u6y5";
+    private const string CapKey = "CAPKEY-q1w2e3/20261230/eu-west-1/s3/request";
+    private const string CapToken = "captok-7";
+    // As a store signs a download, plain values beside the secret ones.
+    internal static readonly string Signed = "/file?X-Amz-Algorithm=HMAC-SHA256&X-Amz-Credential=" +
+        Uri.EscapeDataString(CapKey) + "&X-Amz-Expires=3600&X-Amz-SignedHeaders=host&X-Amz-Security-Token=" +
+        CapToken + "&X-Amz-Signature=" + CapSig + "&response-content-type=application%2Foctet-stream" +
+        "&response-content-disposition=attachment%3B%20filename%3Dtalk.wav";
     // Under a name no scheme places its credential in.
     private const string Crumb = "origin-probe=" + Cookie;
 
@@ -267,6 +277,9 @@ public class OriginTest : IClassFixture<OriginListeners>
         }
         return client.GetUtility().MakeContext(ctxmap, client.GetRootCtx());
     }
+
+    // What the client masks in every call.
+    private static List<string> Kept(ProjectNameSDK client) => client.GetRootCtx().CleanCfg!.Values;
 
     private static Dictionary<string, object?> Servers(params string[] urls) =>
         Map("servers", urls.Select(url => (object?)Map("url", url)).ToList());
@@ -400,6 +413,19 @@ public class OriginTest : IClassFixture<OriginListeners>
 
         Assert.True(ctx.Utility.CleanSecret(ctx, "x-note", "Token " + Stated));
         Assert.DoesNotContain(Stated, StructUtils.Jsonify(ctx.Utility.Clean(ctx, Map("note", "the token is " + Stated))));
+    }
+
+    [Fact]
+    public void ACredentialTheLinkStatesEndsWithItsCall()
+    {
+        var client = Client(Map("auth", Off()));
+        var kept = Kept(client);
+        var ctx = Ctx(client, null);
+        Assert.Equal(200, Status(SdkUtility.BareRequest(ctx, _at.Declared + "/landed", Map("method", "GET",
+            "headers", Map("authorization", "Token " + Stated)))));
+        Assert.True(ctx.Utility!.CleanSecret(ctx, "x-note", "Token " + Stated));
+        Assert.False(ctx.Utility.CleanSecret(Ctx(client, null), "x-note", "Token " + Stated), "a later call masks it");
+        Assert.Equal(kept, Kept(client));
     }
 
     [Fact]
@@ -591,6 +617,46 @@ public class OriginTest : IClassFixture<OriginListeners>
             }
             Assert.Equal(Opt, landed.Headers.GetValueOrDefault("x-opt"));
         }
+    }
+
+    [Fact]
+    public void WhatARedirectNamesIsMaskedForItsCallAndTheClientKeepsNone()
+    {
+        _at.Clear();
+        var client = Client(null);
+        var kept = Kept(client);
+        var seen = string.Join(" ", "CAPSIG", CapSig, CapKey, CapToken, _at.OtherHost + Signed);
+        var plain = "host 3600 application/octet-stream attachment; filename=talk.wav";
+
+        var download = Ctx(client, null);
+        Assert.Equal(200, Status(download.Utility!.Fetcher(download, _at.ApiBase + "/signed", Map("method", "GET",
+            "headers", ApiHeaders(), "transfer", Map("slot", "file", "direction", "read")))));
+        Assert.Single(_at.At("other"));
+
+        // An answer that names a resource there, as the create of an upload session does.
+        var create = Ctx(client, Map());
+        create.Spec = new Spec(Map("base", _at.ApiBase, "path", "created", "method", "POST"));
+        Assert.Equal(201, create.Utility!.MakeRequest(create).Status);
+
+        foreach (var call in new[] { download, create })
+        {
+            Assert.Equal("CAPSIG [redacted] [redacted] [redacted] [redacted]", call.Utility!.Clean(call, seen));
+            Assert.Equal(plain, call.Utility.Clean(call, plain));
+        }
+        var later = Ctx(client, null);
+        Assert.Equal(seen, later.Utility!.Clean(later, seen));
+        Assert.Equal(kept, Kept(client));
+    }
+
+    // Uri decodes an escape that a server need not have written.
+    [Fact]
+    public void AUrlThatAnAnswerNamesIsMaskedAsItCame()
+    {
+        var ctx = Ctx(Client(null), null);
+        var query = "sig=%7E" + CapSig + "%2D1";
+        var named = _at.OtherHost + "/file%7E1?" + query;
+        SdkUtility.RegisterLocation(ctx, _at.ApiBase, Map("location", named));
+        Assert.Equal("[redacted] ?[redacted]", ctx.Utility!.Clean(ctx, named + " ?" + query));
     }
 
     [Fact]
