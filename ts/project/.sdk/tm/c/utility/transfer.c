@@ -387,7 +387,7 @@ static int hexval(char c) {
   return ascii_digit((unsigned char)c) ? c - '0' : ascii_lower((unsigned char)c) - 'a' + 10;
 }
 
-static void add_decoded(Context* ctx, const char* s, size_t n) {
+static char* percent_decoded(const char* s, size_t n) {
   char* out = (char*)malloc(n + 1);
   size_t o = 0;
   for (size_t i = 0; i < n; i++) {
@@ -400,14 +400,35 @@ static void add_decoded(Context* ctx, const char* s, size_t n) {
     }
   }
   out[o] = '\0';
-  if (0 < o) clean_add_util(ctx, out);
-  free(out);
+  return out;
 }
 
-// A capability URL on another origin is a secret from the moment it is
-// seen: the whole of it, and what its query carries.
-void transfer_register_capability(Context* ctx, const char* url) {
-  clean_add_util(ctx, url);
+// The shortest text in a URL's query that is taken for a secret by its length.
+#define SECRET_LENGTH 16
+
+static const char* const MEDIA_TYPE[] = {
+  "application/", "audio/", "font/", "image/", "message/", "model/", "multipart/", "text/",
+  "video/", NULL,
+};
+
+// By its name, or as text too long for a word. A signed URL states plain values
+// too, such as `host` and `3600`, which a mask would hide wherever they occur.
+static bool secret_value(Context* ctx, const char* name, const char* value) {
+  if (clean_key_util(ctx, name)) return true;
+  size_t characters = 0;
+  for (const char* c = value; '\0' != *c; c++) {
+    if (ascii_space((unsigned char)*c)) return false;
+    characters += 0x80 != (*c & 0xC0);
+  }
+  for (size_t i = 0; NULL != MEDIA_TYPE[i]; i++) {
+    if (0 == strncmp(value, MEDIA_TYPE[i], strlen(MEDIA_TYPE[i]))) return false;
+  }
+  return SECRET_LENGTH <= characters;
+}
+
+void transfer_capability_forms(Context* ctx, const char* url,
+                               void (*add)(Context* ctx, const char* form)) {
+  add(ctx, url);
   const char* sep = strstr(url, "://");
   if (NULL == sep) return;
   const char* auth = sep + 3;
@@ -421,19 +442,31 @@ void transfer_register_capability(Context* ctx, const char* url) {
   char* tail = (char*)malloc(rest + 1);
   memcpy(tail, host, rest);
   tail[rest] = '\0';
-  clean_add_util(ctx, tail);
+  add(ctx, tail);
   char* q = strchr(tail, '?');
   if (NULL != q && '\0' != q[1]) {
-    clean_add_util(ctx, q + 1);
+    add(ctx, q + 1);
     for (const char* p = q + 1; '\0' != *p;) {
       size_t len = strcspn(p, "&");
       const char* eq = memchr(p, '=', len);
-      if (NULL != eq) add_decoded(ctx, eq + 1, len - (size_t)(eq + 1 - p));
+      if (NULL != eq) {
+        char* name = percent_decoded(p, (size_t)(eq - p));
+        char* value = percent_decoded(eq + 1, len - (size_t)(eq + 1 - p));
+        if (secret_value(ctx, name, value)) add(ctx, value);
+        free(name);
+        free(value);
+      }
       p += len;
       if ('&' == *p) p++;
     }
   }
   free(tail);
+}
+
+// A capability URL on another origin is a secret of this call from the moment
+// it is seen.
+void transfer_register_capability(Context* ctx, const char* url) {
+  transfer_capability_forms(ctx, url, clean_add_call_util);
 }
 
 void transfer_register_location(Context* ctx, const char* requested, voxgig_value* headers) {

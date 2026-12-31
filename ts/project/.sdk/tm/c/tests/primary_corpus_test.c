@@ -24,8 +24,8 @@
  * makes `match: {ctx: {spec: {step: "reqform"}}}` resolve.
  *
  * NOT YET DRIVEN (the corpus carries them; no subject here yet): check,
- * clean, featureAdd, featureHook, featureInit, fetcher, makeFetchDef,
- * makeResult.
+ * clean's `basic` and `binary` groups, featureAdd, featureHook, featureInit,
+ * fetcher, makeFetchDef, makeResult.
  */
 
 #include "feature_harness.h" /* test_sdk + Fetcher helpers + ctest.h */
@@ -258,6 +258,19 @@ static int wanted(const char* name) {
   return 0;
 }
 
+static void drive(const char* name, omni_runpack* pack, omni_json* group, ProjectNameSDK* cl,
+                  ctxfn cf, argfn af) {
+  char* err = NULL;
+  psubj* p = (psubj*)omni_pool_alloc(POOL, sizeof(psubj));
+  p->cf = cf;
+  p->af = af;
+  p->cl = cl;
+
+  int failed = omni_runsetflags(pack, group, omnivx_flags(1, name),
+                                omnivx_rawsubject(POOL, primary_call, p), &err);
+  row_add(name, omnivx_setsize(group), failed, err);
+}
+
 /* A prep may choose the section's client, and answers -1 to skip it, saying
  * why. */
 typedef int (*prepfn)(omni_json* spec, omni_json* basic, ProjectNameSDK** cl, const char** why);
@@ -271,10 +284,8 @@ static void runset_with(const char* name, ctxfn cf, argfn af, prepfn prep) {
   size_t cases;
   char* err = NULL;
   const char* why = NULL;
-  int failed;
   int ready;
   ProjectNameSDK* cl;
-  psubj* p;
 
   if (!wanted(name)) return;
 
@@ -307,18 +318,31 @@ static void runset_with(const char* name, ctxfn cf, argfn af, prepfn prep) {
     return;
   }
 
-  p = (psubj*)omni_pool_alloc(POOL, sizeof(psubj));
-  p->cf = cf;
-  p->af = af;
-  p->cl = cl;
-
-  failed = omni_runsetflags(pack, basic, omnivx_flags(1, name),
-                            omnivx_rawsubject(POOL, primary_call, p), &err);
-  row_add(name, cases, failed, err);
+  drive(name, pack, basic, cl, cf, af);
 }
 
 static void runset(const char* name, ctxfn cf, argfn af) {
   runset_with(name, cf, af, NULL);
+}
+
+/* One further group of a section, which an older test.json does not hold. */
+static void rungroup(const char* name, const char* kind, argfn af) {
+  char label[64];
+  char* err = NULL;
+  snprintf(label, sizeof(label), "%s.%s", name, kind);
+  if (!wanted(label)) return;
+
+  omni_runpack* pack = omni_runner_run(RUNNER, name, NULL, &err);
+  omni_json* group = NULL == pack ? NULL : omni_set(pack, kind);
+  if (!omni_ismap(group)) {
+    printf("PRIMARY-SKIP %s - this project's test.json has no such section\n", label);
+    return;
+  }
+  if (0 == omnivx_setsize(group)) {
+    row_add(label, 0, 1, "corpus section is EMPTY - zero cases would run");
+    return;
+  }
+  drive(label, pack, group, SHARED, NULL, af);
 }
 
 /* ---- per-section subjects ----------------------------------------------- */
@@ -625,6 +649,50 @@ static voxgig_value* s_operator(voxgig_value* a, char** e) {
               "name", nm ? voxgig_retain(nm) : v_str("_"),
               "points", voxgig_is_list(pts) ? voxgig_retain(pts) : v_list());
 }
+
+/* The entity of a call, which holds a record as its own does. */
+typedef struct {
+  Entity base;
+  voxgig_value* record;
+} Held;
+
+static const char* held_name(Entity* e) {
+  (void)e;
+  return "file";
+}
+static voxgig_value* held_record(Entity* e) { return ((Held*)e)->record; }
+static const EntityVT HELD_VT = { .get_name = held_name, .held_data = held_record };
+
+/* The clean settings a case is written for, whatever this project sets. */
+static voxgig_value* cleaning(voxgig_value* given) {
+  voxgig_value* out = cmap(5,
+    "active", v_bool(true), "hint", v_int(0),
+    "keys", clist(10, v_str("key"), v_str("secret"), v_str("token"), v_str("refresh"),
+      v_str("password"), v_str("passwd"), v_str("authorization"), v_str("cookie"),
+      v_str("credential"), v_str("signature")),
+    "mask", v_str("[redacted]"), "min", v_int(4));
+  voxgig_map* m = voxgig_is_map(given) ? voxgig_as_map(given) : NULL;
+  for (size_t i = 0; NULL != m && i < m->len; i++) setp(out, m->entries[i].key, m->entries[i].value);
+  return out;
+}
+
+/* A call that holds what a case says it does: its client's clean settings, the
+ * places of its entity's links, the entity's data, and the answer. */
+static voxgig_value* s_clean(voxgig_value* a, char** e) {
+  (void)e;
+  voxgig_value* in = arg_at(a, 0);
+  ProjectNameSDK* client = test_sdk(NULL, at_path(cmap(1, "clean", cleaning(mget(in, "clean")))));
+  voxgig_value* links = cmap(1, "file", cmap(1, "links", mget(in, "links")));
+  Context* ctx = corpus_ctx(client, cmap(4,
+    "config", cmap(1, "entity", links), "reqdata", mget(in, "reqdata"),
+    "response", mget(in, "response"), "result", mget(in, "result")));
+  Held entity = { .base = { .vt = &HELD_VT }, .record = mget(in, "data") };
+  ctx->entity = &entity.base;
+  voxgig_value* out = clean_util(ctx, mget(in, "value"));
+  projectname_sdk_free(client);
+  return out;
+}
+
 /* What a case that gives no option expects: this SDK's own defaults, which
  * its project may set. */
 static voxgig_value* own_defaults(voxgig_value* out, voxgig_value* spec) {
@@ -740,6 +808,8 @@ int main(int argc, char** argv) {
   runset("makeContext", NULL, s_make_context);
   runset("makeOptions", NULL, s_make_options);
   runset("operator", NULL, s_operator);
+  rungroup("clean", "text", s_clean);
+  rungroup("clean", "link", s_clean);
 
   for (i = 0; i < NROWS; i++) {
     cases += ROWS[i].cases;

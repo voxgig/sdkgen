@@ -152,7 +152,7 @@ static bool has_userinfo(const char* url) {
 }
 
 static void capability(Context* ctx, const char* url, const char* match) {
-  if (NULL != url) clean_add_util(ctx, url);
+  if (NULL != url) transfer_capability_forms(ctx, url, clean_add_util);
   voxgig_value* m = NULL == match ? NULL : binary_json_scan(match, strlen(match));
   if (!voxgig_is_map(m)) return;
   voxgig_map* mm = voxgig_as_map(m);
@@ -914,5 +914,9 @@ void binary_session_done(Context* ctx) {
   if (NULL != location && '\0' != location[0]) {
     free(state->location);
     state->location = transfer_resolve_location(ctx->spec->url, location);
+    // The session keeps this URL, so its mask outlives the call that met it.
+    if (NULL != state->location && !transfer_same_origin(state->origin, state->location)) {
+      capability(ctx, state->location, NULL);
+    }
   }
 }

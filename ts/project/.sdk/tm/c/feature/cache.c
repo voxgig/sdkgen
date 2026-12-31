@@ -477,6 +477,14 @@ static voxgig_value* through(Fetcher* self, Context* ctx, const char* url,
     return passed;
   }
 
+  // A link to a file is good for a while, and may be good once: a stored one
+  // would answer the call that asks for a fresh one.
+  if (!v_is_noval(getp(ctx->point, "links"))) {
+    free(method);
+    track->bypass++;
+    return fetcher_call(st->inner, ctx, url, fetchdef, err);
+  }
+
   char* hdigest = digest(track->secret, ctx, getp(fetchdef, "headers"));
   size_t klen = strlen(method) + 1 + strlen(url) + 1 + strlen(hdigest) + 1;
   char* key = (char*)malloc(klen);

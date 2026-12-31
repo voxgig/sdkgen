@@ -34,6 +34,7 @@ Entity* entity_new(const EntityVT* vt, const char* name, ProjectNameSDK* client,
 const char* entity_get_name(Entity* e);
 Entity* entity_make(Entity* e);
 voxgig_value* entity_data(Entity* e, voxgig_value* args);
+voxgig_value* entity_held_data(Entity* e);
 voxgig_value* entity_matchv(Entity* e, voxgig_value* args);
 void entity_mark_deleted(Entity* e);
 bool entity_deleted(Entity* e);

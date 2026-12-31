@@ -362,7 +362,7 @@ static voxgig_value* supplied_hop(void* user, Context* ctx, const char* url, vox
 
 // The whole value, and the token after a scheme word.
 static void add_stated(Context* ctx, const char* value) {
-  clean_add_util(ctx, value);
+  clean_add_call_util(ctx, value);
   while (ascii_space((unsigned char)*value)) value++;
   size_t word = ascii_alpha((unsigned char)*value) ? 1 : 0;
   while (0 < word && (ascii_alnum((unsigned char)value[word]) ||
@@ -377,12 +377,12 @@ static void add_stated(Context* ctx, const char* value) {
   for (size_t i = 0; i < len; i++) {
     if (ascii_space((unsigned char)token[i])) return;
   }
-  clean_add_util(ctx, voxgig_as_string(voxgig_new_string_n(token, len)));
+  clean_add_call_util(ctx, voxgig_as_string(voxgig_new_string_n(token, len)));
 }
 
 // The one way to send a request to another origin: bare, with the headers
 // given and nothing of the client's. A credential among them is the link's
-// own, sent as stated and masked from then on. A body that streams is a
+// own, sent as stated and masked for its call. A body that streams is a
 // function, as make_fetch_def gives one, beside a `reopen` where it has one.
 voxgig_value* bare_request(Context* ctx, const char* url, voxgig_value* given, PNError** err) {
   *err = NULL;
