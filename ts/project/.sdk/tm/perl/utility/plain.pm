@@ -39,7 +39,7 @@ my $LOOP = Voxgig::Struct::_make_sentinel('a circular reference');
 # file slot takes, but in a body an object with a `read` is what it holds.
 # (Any $val, Bool $body) -> Any
 sub plain {
-  my ($val, $body) = @_;
+  my ($val, $body) = (handle_ref($_[0]), $_[1]);
   return ref $val ? _plain_in($val, { body => $body, depth => 0, loops => 0 }) : $val;
 }
 
@@ -57,10 +57,11 @@ sub own_bools {
 sub settled {
   my ($val, $levels) = @_;
   my $type = ref $val;
-  return 1 if '' eq $type || ($OWN{$type} && !_same($val, $LOOP));
+  return 'GLOB' ne ref \$val if '' eq $type;
+  return 1 if $OWN{$type} && !_same($val, $LOOP);
   $levels //= 4;
   return 0 if 0 == $levels || ('HASH' eq $type ? tied %$val : 'ARRAY' ne $type);
-  for my $item (grep { ref } 'HASH' eq $type ? values %$val : @$val) {
+  for my $item (grep { ref || 'GLOB' eq ref \$_ } 'HASH' eq $type ? values %$val : @$val) {
     return 0 unless settled($item, $levels - 1);
   }
   return 1;
@@ -71,7 +72,7 @@ sub settled {
 # outgrows what it was given. `odd` says that a value without a form was reached.
 # (Ref $val, HashRef $walk) -> Any
 sub _plain_in {
-  my ($val, $walk) = @_;
+  my ($val, $walk) = (handle_ref($_[0]), $_[1]);
   return $val if settled($val);
   my $addr = Scalar::Util::refaddr($val);
   my $met = $walk->{met}{$addr};
@@ -107,7 +108,7 @@ sub _plain_object {
 sub _plain_list {
   my ($val, $walk) = @_;
   my $out;
-  for my $at (grep { ref $val->[$_] } 0 .. $#$val) {
+  for my $at (grep { ref $val->[$_] || 'GLOB' eq ref \$val->[$_] } 0 .. $#$val) {
     my $form = _plain_in($val->[$at], $walk);
     ($out ||= [@$val])->[$at] = $form unless _same($form, $val->[$at]);
   }
@@ -122,7 +123,7 @@ sub _plain_map {
   my $tie = tied %$val;
   my @names = $tie ? keys %$val : sort keys %$val;
   my %news;
-  for my $name (grep { ref $val->{$_} } @names) {
+  for my $name (grep { ref $val->{$_} || 'GLOB' eq ref \$val->{$_} } @names) {
     my $form = _plain_in($val->{$name}, $walk);
     $news{$name} = $form unless _same($form, $val->{$name});
   }
@@ -372,7 +373,7 @@ sub record {
 # (Any @given) -> (HashRef, Str|undef)
 sub direct_args {
   my (@given) = @_;
-  my $given = 1 < @given && 0 == @given % 2 && defined $given[0] && !ref $given[0] ? { @given } : $given[0];
+  my $given = 1 < @given && 0 == @given % 2 && defined $given[0] && !ref $given[0] ? { @given } : handle_ref($given[0]);
   my $names = ProjectNameHelpers::given($given) ? held_map($given) : {};
   return ({}, 'raw request: takes a map of arguments, got ' . _type($given)) unless defined $names;
 
@@ -430,7 +431,7 @@ sub unknown_body {
 # whole. The second answer refuses one JSON has no form for.
 # (Any $body) -> (Any, Str|undef)
 sub sent_body {
-  my ($body) = @_;
+  my $body = handle_ref($_[0]);
   return ($body, undef) if !ref $body || 'CODE' eq ref $body
     || grep { $_ eq Scalar::Util::reftype($body) } qw(GLOB IO);
   my $next = chunk_reader($body);
@@ -451,7 +452,7 @@ sub json_body {
 # what it is.
 # (Any $body, Str @path) -> (Str|undef, [ArrayRef[Str], Str]|undef)
 sub _written {
-  my ($body, @path) = @_;
+  my ($body, @path) = (handle_ref(shift), @_);
   my $walk = { body => 1, depth => 0, loops => 0, path => \@path };
   my $val = ref $body ? _plain_in($body, $walk) : $body;
   my $text = $walk->{odd} ? _json_in($val, $walk) : Voxgig::Struct::jsonify($val, { indent => 0 });

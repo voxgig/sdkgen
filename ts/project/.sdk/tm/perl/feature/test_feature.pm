@@ -126,7 +126,7 @@ sub _seed_bytes {
 
 # The whole request body as bytes: the server reads what was sent.
 sub _body_bytes {
-  my ($body) = @_;
+  my $body = ProjectNameUtilities::handle_ref($_[0]);
   return '' unless defined $body;
   if (ref $body eq 'CODE') {
     my $out = '';

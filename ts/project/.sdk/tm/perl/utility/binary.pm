@@ -268,9 +268,16 @@ sub in_memory {
   return Scalar::Util::blessed($value) && $value->isa('ProjectNameBinarySource') ? 1 : 0;
 }
 
+# A bare handle, such as *STDIN, as the reference that any other handle is.
+# (Any $value) -> Any
+sub handle_ref {
+  my ($value) = @_;
+  return 'GLOB' eq ref \$value ? \*$value : $value;
+}
+
 # (Any $value) -> Bool
 sub is_stream_value {
-  my ($value) = @_;
+  my $value = handle_ref($_[0]);
   return 0 unless ref $value;
   my $type = Scalar::Util::reftype($value) // '';
   return 1 if 'GLOB' eq $type || 'IO' eq $type;

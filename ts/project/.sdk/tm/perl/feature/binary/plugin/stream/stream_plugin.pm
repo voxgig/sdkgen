@@ -23,6 +23,7 @@ our @ISA = ('ProjectNameBinarySourceBase');
 sub new {
   my ($class, $ctx, $stream, $opts) = @_;
   $opts = {} unless ref $opts eq 'HASH';
+  $stream = ProjectNameUtilities::handle_ref($stream);
   my $handle = ref $stream && Scalar::Util::openhandle($stream);
   die $ctx->make_error('binary_source_refused', 'binary->stream() takes a coderef answering '
     . 'the next chunk, or an open filehandle.') unless ref $stream eq 'CODE' || $handle;
@@ -165,7 +166,7 @@ sub _stream_flushed {
 
 # Where pipe() writes: a filehandle, or a coderef called per chunk.
 sub _stream_sink {
-  my ($ctx, $target) = @_;
+  my ($ctx, $target) = ($_[0], ProjectNameUtilities::handle_ref($_[1]));
   if (ref $target && (Scalar::Util::openhandle($target)
     || (Scalar::Util::blessed($target) && $target->can('print')))) {
     binmode($target) if Scalar::Util::openhandle($target);

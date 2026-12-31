@@ -692,6 +692,10 @@ sub read_cases {
       $h->pipe($fh);
       close $fh;
       is($written, file_for($url), 'the filehandle');
+      open(BINARY_OUT, '>', \my $bare) or die "open: $!";
+      $h->pipe(*BINARY_OUT);
+      close(BINARY_OUT);
+      is($bare, file_for($url), 'and a bare one');
     });
   }
   else {
@@ -936,6 +940,9 @@ sub write_cases {
       is($seen[0]{transfer}{direction}, 'write', 'direction');
       is($seen[0]{transfer}{slot}, $slot->{slot}, 'slot');
       ok(!exists $seen[0]{reopen}, 'no reopen');
+      open(BINARY_IN, '<', \$content) or die "open: $!";
+      $h->put($sdk->binary->stream(*BINARY_IN));
+      is($seen[1]{sent}, $content, 'the content of a bare filehandle');
     });
 
     $add->('a source that fails mid-send under its transfer limits reports its own error', sub {

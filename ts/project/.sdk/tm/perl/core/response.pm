@@ -28,6 +28,7 @@ sub new {
   my $jf = ProjectNameHelpers::gp($resmap, 'json');
   my $json_func = (ref $jf eq 'CODE') ? $jf : undef;
 
+  my $body = ProjectNameUtilities::handle_ref(ProjectNameHelpers::gp($resmap, 'body'));
   # An answer that names no body is read by its json alone.
   my $json_only = !defined $resmap->{body} && ProjectNameUtilities::has_body($resmap);
   # An HTTP failure stays the error where its json dies.
@@ -42,14 +43,13 @@ sub new {
     headers     => ProjectNameHelpers::gp($resmap, 'headers'),
     json_func   => $json_func,
     json_only   => ($json_only ? 1 : 0),
-    body        => ProjectNameHelpers::gp($resmap, 'body'),
+    body        => $body,
     err         => ProjectNameHelpers::gp($resmap, 'err'),
     # Set by a transport that could not read a non-blank body as JSON.
     unreadable  => (ProjectNameHelpers::gp($resmap, 'unreadable') ? 1 : 0),
     # A reader of the body, its headers readable before the first byte: a
     # coderef answering the next chunk, or a filehandle given as the body.
-    stream      => _reader(ProjectNameHelpers::gp($resmap, 'stream'),
-      ProjectNameHelpers::gp($resmap, 'body')),
+    stream      => _reader(ProjectNameHelpers::gp($resmap, 'stream'), $body),
     cancel      => (ref ProjectNameHelpers::gp($resmap, 'cancel') eq 'CODE'
       ? ProjectNameHelpers::gp($resmap, 'cancel') : undef),
   }, $class;

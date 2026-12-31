@@ -248,7 +248,7 @@ sub same_body {
 
 # A filehandle, open or closed, or an object that reads like one.
 sub is_stream {
-  my ($val) = @_;
+  my $val = ProjectNameUtilities::handle_ref($_[0]);
   return 0 unless ref $val;
   my $type = Scalar::Util::reftype($val) // '';
   return 1 if 'GLOB' eq $type || 'IO' eq $type;

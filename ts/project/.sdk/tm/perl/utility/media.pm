@@ -200,7 +200,7 @@ sub is_json_request {
 # transport decides. Anything else is JSON; the second answer says what cannot be.
 # (HashRef|undef $point, Any $body) -> (Any, Str|undef)
 sub request_body {
-  my ($point, $body) = @_;
+  my ($point, $body) = ($_[0], handle_ref($_[1]));
   return ($body, undef) if 'CODE' eq ref $body || is_stream_value($body);
   my $form = 'HASH' eq ref $body || 'ARRAY' eq ref $body ? $body : plain($body, 1);
   return json_body($form) if is_json_request($point);

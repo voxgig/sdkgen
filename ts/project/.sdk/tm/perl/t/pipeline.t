@@ -343,6 +343,12 @@ for my $case (
   is(passed_record({ '$body' => $pieces }, 'raw'), 'ab', 'a call passes: an operation reads one whole');
   is(passed_record({ '$body' => PipelineReader->new('left' => ['a', 'b']) }, 'raw'), 'ab',
     'a call passes: and an object with a read method');
+  open(PIPELINE_IN, '<', \'held') or die "open: $!";
+  is(ref passed_body(*PIPELINE_IN), 'GLOB', 'a call passes: a body given as a bare handle goes on as a handle');
+  is(ref ProjectNameResponse->new({ 'status' => 200, 'body' => *PIPELINE_IN })->{stream}, 'CODE',
+    'a call passes: an answer given as one is read in pieces');
+  is(passed_record({ '$body' => *PIPELINE_IN }, 'raw'), 'held', 'a call passes: and an operation reads one whole');
+  close(PIPELINE_IN);
 }
 
 # The first of forty maps that each hold them all. Read once for each way to
@@ -370,6 +376,8 @@ sub linked {
     [\%named, 'of "m00.near.0" has no JSON form (a circular reference)'],
     [{ 'list' => [$file] }, 'of "list.0" has no JSON form (BinarySource)'],
     [{ 'file' => \*STDIN }, 'of "file" has no JSON form (GLOB)'],
+    [{ 'files' => [{ 'v' => *STDIN }] }, 'of "files.0.v" has no JSON form (GLOB)'],
+    [{ 'list' => [1, *STDIN] }, 'of "list.1" has no JSON form (GLOB)'],
     [$file, 'has no JSON form (BinarySource)'],
   ) {
     my ($body, $said) = @$case;
@@ -486,12 +494,12 @@ subtest 'a call passes: a file of a multipart body is taken or refused as a whol
     my ($val, @want) = @$case;
     is_deeply($parts->($val), \@want, "it takes $want[0]");
   }
-  for my $case (\*STDIN, PipelineReader->new('left' => ['a']), sub { undef }, ['a', sub { undef }]) {
+  for my $case (\*STDIN, PipelineReader->new('left' => ['a']), sub { undef }, ['a', sub { undef }], ['a', *STDIN], *STDIN) {
     is($parts->($case), 'binary_feature_inactive: The multipart field "file" holds a stream, which needs the '
       . 'binary feature: pass bytes or a source.', 'a ' . (ref $case) . ' is a stream');
   }
   for my $case ([qr/a/, '', 'Regexp'], [\'a', '', 'SCALAR'], [Math::BigInt->bnan, '', 'Math::BigInt'],
-    [['a', qr/a/], '.1', 'Regexp'], [{ 'of' => \*STDIN }, '.of', 'GLOB']) {
+    [['a', qr/a/], '.1', 'Regexp'], [{ 'of' => \*STDIN }, '.of', 'GLOB'], [{ 'of' => *STDIN }, '.of', 'GLOB']) {
     my ($val, $at, $kind) = @$case;
     is($parts->($val), "request_body_encode: request body: the value of \"file$at\" has no JSON form ($kind)",
       "file$at is refused, a $kind");
@@ -747,7 +755,7 @@ sub without_text {
   $ring->{self} = $ring;
   push @$listed, $listed;
   return ([sub { 1 }, '', 'CODE'], [\'text', '', 'SCALAR'], [qr/a/, '', 'Regexp'], [\*STDIN, '', 'GLOB'],
-    [(bless \(my $held = 'text'), 'PipelineHome'), '', 'PipelineHome'], [Math::BigInt->bnan, '', 'Math::BigInt'],
+    [*STDIN, '', 'GLOB'], [(bless \(my $held = 'text'), 'PipelineHome'), '', 'PipelineHome'], [Math::BigInt->bnan, '', 'Math::BigInt'],
     [$ring, '.self', 'a circular reference'], [$listed, '.1', 'a circular reference'], [[1, sub { 1 }], '.1', 'CODE'],
     [{ 'a' => qr/a/ }, '.a', 'Regexp'], [[$ring], '.0.self', 'a circular reference'],
     [{ 'a' => [{ 'b' => \'text' }] }, '.a.0.b', 'SCALAR'], [$source, '', 'BinarySource'],

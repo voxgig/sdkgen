@@ -348,7 +348,7 @@ sub idempotent {
 
 # (Any $body) -> Bool
 sub is_stream_body {
-  my ($body) = @_;
+  my $body = handle_ref($_[0]);
   return 0 unless ref $body;
   return 1 if ref $body eq 'CODE' || Scalar::Util::openhandle($body);
   return Scalar::Util::blessed($body) && $body->can('read') ? 1 : 0;
