@@ -349,6 +349,18 @@ function opPointAt(op: any, given: string[], action: string): any {
 }
 
 
+// The point of a step's action that moves its file, even where the step gives less than its path.
+function filePointAt(op: any, given: string[], file: any): any {
+  const action = String(file.action ?? '')
+  const moves = (pt: any) => 'field' === file.via ?
+    (pt?.rb?.fields ?? []).some((field: any) => file.field === field?.name && true === field.binary) :
+    'raw' === ('get' === file.dir ? pt?.rs : pt?.rb)?.kind
+  const points = null == file.dir ? [] : (op?.points ? each(op.points) : [])
+    .filter((pt: any) => false !== pt?.a && action === pointAction(pt) && moves(pt))
+  return opPointAt({ points }, given, action) ?? points[0] ?? opPointAt(op, given, action)
+}
+
+
 function opReachableAt(op: any, given: string[], action: string): boolean {
   return null != opPointAt(op, given, action)
 }
@@ -1627,7 +1639,7 @@ export {
   activeArgs,
   entitySession,
   opReachable,
-  opPointAt,
+  filePointAt,
   opReachableAt,
   opReadsRecord,
   routeParams,

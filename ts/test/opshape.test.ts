@@ -1525,6 +1525,26 @@ describe('fillFileSteps — a file step gives what its endpoint requires', () =>
     deepStrictEqual(found.flow.FileMoonFlow.step[0].m, { kind: 'kind01' })
   })
 
+  test('a step is completed from the endpoint that moves its file, beside the record\'s own', () => {
+    const record = whole('/moon/{id}', ['id'])
+    const chart = whole('/moon/{id}/chart/{format}', ['format', 'id'])
+    const raw = { kind: 'raw', media: 'image/png', binary: true }
+    const json = { kind: 'json', media: 'application/json' }
+    const form = { kind: 'multipart', fields: [{ name: 'art', binary: true }] }
+    const plain = { via: 'slot', action: '', dir: 'get', content: 'bytes', size: 8, seed: 1 }
+    const kit = flowOf({
+      create: { points: [whole('/moon', [])] },
+      load: { points: [{ ...chart, rs: raw }, { ...record, rs: json }] },
+      update: { points: [{ ...record, rb: json }, { ...chart, rb: raw }] },
+      patch: { points: [{ ...record, rb: json }, { ...chart, rb: form }] },
+    }, [{ o: 'create' },
+      ...[['update', { ...plain, dir: 'put' }], ['load', plain], ['patch', put(2, { via: 'field', action: '', field: 'art' })]]
+        .map(([o, file]) => ({ o, m: { id: 'moon01' }, f: [file] })),
+    ])
+    deepStrictEqual(kit.flow.FileMoonFlow.step.slice(1).map((step) => [step.o, step.a, step.m]),
+      ['update', 'load', 'patch'].map((o) => [o, undefined, { id: 'moon01', format: 'format01' }]))
+  })
+
   test('a read whose path names no record compares nothing', () => {
     const read = { via: 'slot', action: 'art', dir: 'get', content: 'bytes', size: 8, seed: 1 }
     const steps = (path: string) => flowOf({

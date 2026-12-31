@@ -19,7 +19,7 @@ exports.pointRequires = pointRequires;
 exports.activeArgs = activeArgs;
 exports.entitySession = entitySession;
 exports.opReachable = opReachable;
-exports.opPointAt = opPointAt;
+exports.filePointAt = filePointAt;
 exports.opReachableAt = opReachableAt;
 exports.opReadsRecord = opReadsRecord;
 exports.routeParams = routeParams;
@@ -317,6 +317,16 @@ function opPointAt(op, given, action) {
     const have = new Set(given);
     return points.find((pt) => false !== pt?.a && action === pointAction(pt) &&
         (0, pointPath_1.pointPlaceholders)(pt).every((name) => have.has(name)));
+}
+// The point of a step's action that moves its file, even where the step gives less than its path.
+function filePointAt(op, given, file) {
+    const action = String(file.action ?? '');
+    const moves = (pt) => 'field' === file.via ?
+        (pt?.rb?.fields ?? []).some((field) => file.field === field?.name && true === field.binary) :
+        'raw' === ('get' === file.dir ? pt?.rs : pt?.rb)?.kind;
+    const points = null == file.dir ? [] : (op?.points ? (0, jostraca_1.each)(op.points) : [])
+        .filter((pt) => false !== pt?.a && action === pointAction(pt) && moves(pt));
+    return opPointAt({ points }, given, action) ?? points[0] ?? opPointAt(op, given, action);
 }
 function opReachableAt(op, given, action) {
     return null != opPointAt(op, given, action);
