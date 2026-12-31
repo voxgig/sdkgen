@@ -237,9 +237,9 @@ sub _signer {
 # a body would go to another origin, the 3xx is the answer. Another origin is
 # not sent the request's credentials unless both are the API's own. A
 # governed request always says "manual": follow_redirects decides its hops,
-# around whatever fetch is used.
+# around whatever fetch is used. `$first` is where its chain began.
 our $DefaultHttpFetch = sub {
-  my ($fullurl, $fetchdef, $ctx) = @_;
+  my ($fullurl, $fetchdef, $ctx, $first) = @_;
   $fetchdef = {} unless defined $fetchdef;
   if (ref $fetchdef->{body}) {
     my ($body, $refused) = sent_body($fetchdef->{body});
@@ -267,7 +267,8 @@ our $DefaultHttpFetch = sub {
       ($fetchdef, $refused) = $signer->($ctx, $url, $fetchdef);
       return (undef, $refused) if defined $refused;
     }
-    my ($res, $err) = _send_once($url, $fetchdef, $method, $trust,
+    my $held = $trust && trust_holds($ctx, $url, $first // $fullurl, $fetchdef) ? $trust : undef;
+    my ($res, $err) = _send_once($url, $fetchdef, $method, $held,
       $ctx ? sub { text_bound($ctx, @_) } : undef);
     # Each answer names the URL that gave it, which the cost feature checks
     # before it reads a price.
@@ -432,7 +433,8 @@ sub _send_once {
     $hdrs{'Content-Length'} = 0;
   }
 
-  my %new_args = (max_redirect => 0);
+  # Stated, as HTTP::Tiny before 0.083 verifies no certificate unasked.
+  my %new_args = (max_redirect => 0, verify_SSL => 1);
   # Both keys: HTTP::Tiny lets the environment override its generic proxy.
   $new_args{http_proxy} = $new_args{https_proxy} = "$fetchdef->{proxy}"
     if defined $fetchdef->{proxy} && !ref $fetchdef->{proxy}
@@ -442,10 +444,7 @@ sub _send_once {
     if defined $fetchdef->{timeout} && !ref $fetchdef->{timeout}
       && $fetchdef->{timeout} =~ /\A\d+(?:\.\d+)?\z/ && $fetchdef->{timeout} > 0;
 
-  if ($trust) {
-    $new_args{verify_SSL} = 1;
-    $new_args{SSL_options} = _tls_options($trust);
-  }
+  $new_args{SSL_options} = _tls_options($trust) if $trust;
 
   my $transfer = $fetchdef->{transfer};
   my $download = ref $transfer eq 'HASH' && 'read' eq ($transfer->{direction} // '');
@@ -736,7 +735,7 @@ $REGISTRY{fetcher} = sub {
 
   my $base = sub {
     my ($url, $def) = @_;
-    return defined $sys_fetch ? $sys_fetch->($url, $def) : $DefaultHttpFetch->($url, $def, $ctx);
+    return defined $sys_fetch ? $sys_fetch->($url, $def) : $DefaultHttpFetch->($url, $def, $ctx, $fullurl);
   };
   # A transfer, or a request carrying a file, is held to the hop rule
   # whatever fetch sends it.

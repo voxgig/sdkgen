@@ -547,6 +547,31 @@ func TestOriginApiDirectWithoutBase(t *testing.T) {
 	}
 }
 
+func TestOriginTrustHolds(t *testing.T) {
+	w := ooListen(t)
+	s := ooMake(t, w, ooSpec{options: map[string]any{"base": "https://api.example.test"}})
+	api, files, moved := "https://api.example.test/x", "https://files.example.test/f", "https://eu.example.test/x"
+	bare := util.MarkBare(files, map[string]any{"headers": map[string]any{}})
+	declared := map[string]any{"servers": []any{map[string]any{"url": "https://files.example.test"}}}
+	for i, row := range []struct {
+		url, first string
+		def, point map[string]any
+		held       bool
+	}{
+		{api, api, nil, nil, true}, {files, api, nil, nil, false},
+		{"http://api.example.test/x", api, nil, nil, false},
+		// A chain that comes back, and a server that the operation declares.
+		{api, files, nil, nil, true}, {files, api, nil, declared, true},
+		// A request that a feature sent elsewhere, credentials and all.
+		{moved, moved, nil, nil, true}, {files, moved, nil, nil, false},
+		{files, files, bare, nil, false}, {api, files, bare, nil, true},
+	} {
+		if held := util.TrustHolds(s.ctx(row.point), row.url, row.first, row.def); held != row.held {
+			t.Errorf("row %d: %s after %s: %v", i, row.url, row.first, held)
+		}
+	}
+}
+
 // --- a server a point declares, as the client reaches it -------------------------
 
 var ooFilesServer = map[string]any{
@@ -595,6 +620,9 @@ func TestOriginServerRelative(t *testing.T) {
 	s := ooMake(t, w, ooSpec{options: map[string]any{"base": "https://api.example.test/v2/"}})
 	ooServerUrl(t, s, map[string]any{"url": "/upload"}, "https://api.example.test/upload")
 	ooServerUrl(t, s, map[string]any{"url": "upload"}, "https://api.example.test/v2/upload")
+	ooServerUrl(t, s, map[string]any{"url": "/open?next=https://files.example.test/a"}, "https://api.example.test/open?next=https://files.example.test/a")
+	bare := ooMake(t, w, ooSpec{options: map[string]any{"base": "https://api.example.test/v2"}})
+	ooServerUrl(t, bare, map[string]any{"url": "?version=2"}, "https://api.example.test/v2?version=2")
 }
 
 func TestOriginServerOriginVariable(t *testing.T) {

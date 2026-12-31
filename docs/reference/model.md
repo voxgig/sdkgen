@@ -293,13 +293,13 @@ The task-first guide is [Move files with a generated SDK](../how-to/move-files.m
 
 | Key | Where | Meaning |
 | --- | --- | --- |
-| `rb`, `rs` with `kind: raw` and `binary: true` | a point | A body of bytes. An action whose points carry one is a slot of its entity; nothing else declares a slot. `entitySlots(entity)` derives them. |
-| `bn.max` | a binary point | The size bound the definition declares for the bytes. In generated code and documents, only a ts or js REFERENCE reads it, as the slot's size bound. |
+| `rb`, `rs` with `kind: raw` and `binary: true` | a point | A body of bytes. An action whose points carry one is a slot of its entity. In a `ts` or `js` SDK with the `indirect` plugin, the `slot` of a `bn.link` is one too. `entitySlots(entity)` derives them. |
+| `bn.max` | a binary point | The size bound the definition declares for the bytes. A `ts` or `js` REFERENCE gives it as the slot's size bound, and a `put()` of more bytes goes by the slot's [link](./features.md#files-behind-a-link), where it has one. |
 | `bn.field`, `bn.head` | a binary point | The record field holding the slot's metadata, and a `HEAD` declared on the route. Carried in the model; read by nothing in this release. |
-| `bn.link` | a point | The links to a file that the point's answer hands out. Each has `url`, where the link stands in the record: a field, a field of one object as `<object>.<field>`, or `header:` and the name of a response header. It has `dir`, `read` or `write`, and `slot`, the slot whose file it moves. apidef records them from 11.9.0. The generated config of every target lists them on the point and their places on the entity. `ts` and `js` [mask each link](../explanation/secret-redaction.md#two-layers) and [store no answer that holds one](./features.md#cache). Nothing moves a file by such a link in this release. |
+| `bn.link` | a point | The links to a file that the point's answer hands out. Each has `url`, where the link stands in the record: a field, a field of one object as `<object>.<field>`, or `header:` and the name of a response header. It has `dir`, `read` or `write`, and `slot`, the slot whose file it moves. apidef records them from 11.9.0. The generated config of every target lists them on the point and their places on the entity. `ts` and `js` [mask each link](../explanation/secret-redaction.md#two-layers) and [store no answer that holds one](./features.md#cache), and with the `indirect` plugin they [move files by it](./features.md#files-behind-a-link). What else a link states, such as its end, its method, and its headers, is in apidef's [guide reference](https://github.com/voxgig/apidef/blob/main/docs/reference/guide.md#links-to-a-file). A link with a `session` opens an upload session at its URL, which no SDK uses yet. |
 | `codec.tier` | `main.kit.target.<t>` | How far the target moves bodies that are not JSON; see the target table below. |
 | `provides.binary` | `main.kit.target.<t>` | The applicability tag the `binary` feature `needs`. A target that does not declare it gets none of the feature's source, and its documents never name the feature. `ts` and `js` declare it. |
-| `plugin.<p>.active` | `main.kit.feature.binary` | Turns on the `stream`, `fs` or `digest` plugin; each is `false` until the project sets it. An inactive plugin's files are not generated. |
+| `plugin.<p>.active` | `main.kit.feature.binary` | Turns on one [plugin of the feature](./features.md#binary), such as `stream`, `fs`, or `indirect`; each is `false` until the project sets it. An inactive plugin's files are not generated. |
 | `plugin.<p>.path` | `main.kit.feature.binary` | The plugin's folders in each target's template tree, which the trim drops when the plugin is inactive. |
 | `plugin.<p>.def.<lang>` | `main.kit.feature.binary` | The exported plugin object and its module, which the generated config lists for the feature. The feature reads its plugins from that list and imports no plugin file. |
 | `plugin.<p>.needs` | `main.kit.feature.binary` | What the plugin's files require of the platform: `fs` for `fs`, `crypto` for `digest`. Recorded; generation gates nothing on it in this release. |
@@ -1514,10 +1514,28 @@ id except where the [records](#mainkitoptionid) say otherwise.
 | `server.name` | The name of a server the API declares, whose URL becomes the base. A named server's own variables keep their defaults. A `base` option wins over a name, and an unknown name is refused with `server_unknown`, listing the names. |
 | `server.variable` | Values for the variables of a templated base URL, keyed by variable name. In every bundled target it also fills, by name, the variables of the server an operation declares. |
 | `limit.buffer` | The most bytes a response body read into memory may hold: a raw text body, an event stream, or the bytes of a binary handle's `bytes()`. Checked against the declared length first and against the count while reading. 16 MiB. Some targets check an event stream only once it has ended: see [Event streams](#event-streams). |
-| `tls.fingerprint`, `tls.ca` | What the default transport trusts over TLS, for a service with a self-signed certificate. `fingerprint` pins the SHA-256 of the server's certificate, as hex, bare or colon-paired, with an optional `sha256:`: that certificate stands in for the trust store, and its name and dates are still checked. `ca` is PEM text, the only authority trusted. With both set, both must hold. Verification is never switched off, and no byte of a request is sent before the certificate passes. A supplied `system.fetch` makes its own decision. See [TLS trust by target](#tls-trust-by-target). |
+| `tls.fingerprint`, `tls.ca` | What the default transport trusts over TLS, for a service with a self-signed certificate. `fingerprint` pins the SHA-256 of the server's certificate, as hex, bare or colon-paired, with an optional `sha256:`: that certificate stands in for the trust store, and its name and dates are still checked. `ca` is PEM text, the only authority trusted. With both set, both must hold. They judge the API's own origins alone: the platform's trust store verifies any other. Verification is never switched off, and no byte of a request is sent before the certificate passes. A supplied `system.fetch` makes its own decision. See [Where the TLS trust holds](#where-the-tls-trust-holds) and [TLS trust by target](#tls-trust-by-target). |
 
 `feature` holds each active feature's own options, assembled per target
 from the feature's records.
+
+### Where the TLS trust holds
+
+`tls.fingerprint` and `tls.ca` judge a server that the client's credentials
+go to:
+
+- at an origin of the API's: the client's base URL, and the servers that an
+  operation declares
+- at the origin that a request first goes to, where a feature of the project
+  rewrites its URL
+
+The platform's trust store verifies any other server, such as the file store
+that a redirect or a signed link leads to. A client that pins its API's own
+certificate can still download a file from a store with a public one.
+
+A store whose certificate comes from the authority in `tls.ca` needs that
+authority in the platform's trust store too, or a `system.fetch` that trusts
+it.
 
 ### TLS trust by target
 
@@ -1529,13 +1547,16 @@ Each SDK target's own transport honours `tls`, with these exceptions:
   asks no delegate about a server's certificate, so an `https://` request
   under `tls` is refused rather than sent on the default trust.
 - In the rust SDK a pinned certificate's dates are not checked, as `webpki`
-  anchors no chain at a leaf certificate.
+  anchors no chain at a leaf certificate. Its platform store is the set of
+  roots that `ureq` carries, not the system's.
 
 Where a client offers no pin of its own (py, php, elixir), the transport
 reads the certificate with a handshake that sends nothing, compares it with
-the pin, and then trusts exactly that certificate for the request. The c SDK
-also reads `<PROJ>_TLS_PIN` and `<PROJ>_CA_BUNDLE` from the
-environment where the option sets neither.
+the pin, and then trusts exactly that certificate for the request. The c and
+lua SDKs also read `<PROJ>_CA_BUNDLE` from the environment, a PEM file of
+roots that join the platform's, and the c SDK reads `<PROJ>_TLS_PIN`, a
+fingerprint. Both apply where the option sets neither, and the bundle also
+applies at any other origin than the API's.
 
 Through a proxy the go and py SDKs check the server's certificate against
 the host or IP address the request names, inside the proxy's tunnel. An

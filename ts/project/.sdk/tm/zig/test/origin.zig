@@ -188,7 +188,10 @@ pub const World = struct {
         if (std.mem.eql(u8, "/up", path)) return moved_to(307, DECLARED ++ "/landed");
         if (std.mem.eql(u8, "/up-other", path)) return moved_to(307, OTHERHOST ++ "/landed");
         if (std.mem.eql(u8, "/away-back", path)) return moved_to(307, OTHERHOST ++ "/back");
-        const own = std.mem.eql(u8, "/home", path) or std.mem.eql(u8, "/ok", path);
+        if (std.mem.eql(u8, "/files/next", path)) return moved_to(307, "/ok?next=https://files.example.test/a");
+        const again = std.mem.eql(u8, "/files/again", path);
+        if (again and null == std.mem.indexOfScalar(u8, sent.url, '?')) return moved_to(307, "?token=1");
+        const own = again or std.mem.eql(u8, "/home", path) or std.mem.eql(u8, "/ok", path);
         return if (own or 0 == self.moved.len) ok_reply() else moved_to(307, self.moved);
     }
 };

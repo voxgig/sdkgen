@@ -411,6 +411,25 @@ class ProjectNameOriginTest < Minitest::Test
       "with a base, the URL direct() was given is the API's"
   end
 
+  def test_trust_holds
+    s = stack(options: { "base" => "https://api.example.test" })
+    api, files, moved = "https://api.example.test/x", "https://files.example.test/f", "https://eu.example.test/x"
+    bare = ProjectNameUtilities.mark_bare(files, { "headers" => {} })
+    declared = { "servers" => [{ "url" => "https://files.example.test" }] }
+    [
+      [api, api, {}, nil, true], [files, api, {}, nil, false],
+      ["http://api.example.test/x", api, {}, nil, false],
+      # A chain that comes back, and a server that the operation declares.
+      [api, files, {}, nil, true], [files, api, {}, declared, true],
+      # A request that a feature sent elsewhere, credentials and all.
+      [moved, moved, {}, nil, true], [files, moved, {}, nil, false],
+      [files, files, bare, nil, false], [api, files, bare, nil, true],
+    ].each_with_index do |(url, first, fdef, point, held), i|
+      assert_equal held, ProjectNameUtilities.trust_holds?(s.ctx(point), url, first, fdef),
+        "row #{i}: #{url} after #{first}"
+    end
+  end
+
   # --- a server a point declares, as the client reaches it ----------------------
 
   def server_url(s, server, url, *missing)
@@ -441,6 +460,10 @@ class ProjectNameOriginTest < Minitest::Test
     s = stack(options: { "base" => "https://api.example.test/v2/" })
     server_url(s, { "url" => "/upload" }, "https://api.example.test/upload")
     server_url(s, { "url" => "upload" }, "https://api.example.test/v2/upload")
+    server_url(s, { "url" => "/open?next=https://files.example.test/a" },
+      "https://api.example.test/open?next=https://files.example.test/a")
+    bare = stack(options: { "base" => "https://api.example.test/v2" })
+    server_url(bare, { "url" => "?version=2" }, "https://api.example.test/v2?version=2")
   end
 
   def test_server_origin_variable

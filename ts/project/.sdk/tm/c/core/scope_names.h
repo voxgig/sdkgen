@@ -222,6 +222,8 @@
 #define fetcher_util scoped_fetcher_util
 #undef http_fetch
 #define http_fetch scoped_http_fetch
+#undef http_fetch_hop
+#define http_fetch_hop scoped_http_fetch_hop
 #undef utility_fetch
 #define utility_fetch scoped_utility_fetch
 #undef done_util

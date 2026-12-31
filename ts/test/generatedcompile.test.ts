@@ -11,6 +11,7 @@ import Os from 'node:os'
 import Path from 'node:path'
 import { spawn, spawnSync, ChildProcess } from 'node:child_process'
 import type { Readable } from 'node:stream'
+import { rootCertificates } from 'node:tls'
 
 import { memfs } from 'memfs'
 
@@ -60,6 +61,7 @@ import { FOLLOW_CASES, FOLLOW_FEATURES, FOLLOW_MODEL } from './followcases'
 import { ALLOW_OUTCOMES, ALLOW_PROBES, allowOutcomes } from './allowprobes'
 import { TLS_EOF_LUA_PROBE, TLS_EOF_SERVER, TLS_PROBE, TLS_SERVER } from './tlsprobes'
 import { TLS_CASES, TLS_PIN_PROBES, tlsOutcomes } from './tlspinprobes'
+import type { TlsCase } from './tlspinprobes'
 import { TLS_PROXY_CASES, TLS_PROXY_PROBES, TLS_PROXY_SERVER } from './tlsproxyprobes'
 import { ENVELOPE_CASES, ENVELOPE_EXPECT, ENVELOPE_PROBES, envelopeCounts } from './envelopeprobes'
 import { PROGRAMS, requestSource } from './requestharness'
@@ -82,7 +84,9 @@ import {
   OPTION_EXPECT, OPTION_FEATURES, OPTION_MODEL, OPTION_PROBES, optionOutcomes,
 } from './optionprobes'
 import { LOAD_LIVE, LOAD_PROBES, loadOutcomes } from './loadprobes'
-import { APP_SESSION_MODEL, CODEC_MODEL, FILE_ALONE_MODEL, KEPT_MODEL, LEDGER_MODEL, SESSION_MODEL } from './codeccases'
+import {
+  APP_SESSION_MODEL, CODEC_MODEL, FILE_ALONE_MODEL, INDIRECT_MODEL, KEPT_MODEL, LEDGER_MODEL, SESSION_MODEL,
+} from './codeccases'
 import {
   OBSERVE_EXPECT, OBSERVE_MODEL, OBSERVE_PROBES, observeOutcomes, w3cFailures,
 } from './observeprobes'
@@ -20049,13 +20053,15 @@ function mediaServer(dir: string): Promise<{ port: number, log: string, stop: ()
 }
 
 
-// A TLS server over the named certificate, logging what it reads.
-function tlsServer(dir: string, name: string): Promise<{ port: number, log: string, stop: () => void }> {
+// A TLS server over the named certificate, logging what it reads as `as`, and
+// redirecting the paths that `to` names.
+function tlsServer(dir: string, name: string, as = name, to: Record<string, string> = {}):
+  Promise<{ port: number, log: string, stop: () => void }> {
   const file = Path.join(dir, 'tls-server.cjs')
-  const log = Path.join(dir, name + '-requests.log')
+  const log = Path.join(dir, as + '-requests.log')
   Fs.writeFileSync(file, TLS_SERVER)
   const proc = spawn(process.execPath,
-    [file, Path.join(dir, name + '.pem'), Path.join(dir, name + '.key'), log],
+    [file, Path.join(dir, name + '.pem'), Path.join(dir, name + '.key'), log, JSON.stringify(to)],
     { stdio: ['ignore', 'pipe', 'inherit'] })
   return new Promise((resolve, reject) => {
     let seen = ''
@@ -20122,6 +20128,11 @@ const TLS_UNPINNED: Record<string, string> = {
   }),
 }
 
+// The targets to whose trust store no environment adds a certificate here, so
+// that they refuse the platform's: ureq carries its own roots, and an operating
+// system other than Linux keeps those of go, .NET and URLSession.
+const TLS_FIXED_ROOTS = ['rust', ...('linux' === process.platform ? [] : ['csharp', 'go', 'swift'])]
+
 // What a target's https needs beyond its toolchain.
 const TLS_READY: Record<string, () => string | null> = {
   lua: () => probeOk(mediaLua()!, ['-e', 'require "socket.http"; require "ssl.https"'])
@@ -20142,19 +20153,67 @@ function tlsCertsMissing(): string | null {
   return null == toolchain('openssl') ? 'no openssl to make a test certificate' : null
 }
 
-// Throwaway certificates for 127.0.0.1 and for another name, made once per directory.
+// The environment in which the platform's own trust store holds a certificate,
+// beside the roots that a build may need.
+function tlsPlatform(cert: string, target: string): NodeJS.ProcessEnv {
+  const dir = Path.join(Path.dirname(cert), 'store')
+  const bundle = Path.join(dir, 'roots.pem')
+  const store = Path.join(dir, 'roots.jks')
+  if (!Fs.existsSync(bundle)) {
+    Fs.mkdirSync(dir)
+    const roots = process.env.SSL_CERT_FILE
+    Fs.writeFileSync(Path.join(dir, 'platform.ini'), 'curl.cainfo="' + bundle + '"\n')
+    Fs.writeFileSync(bundle, [Fs.readFileSync(cert, 'utf8'), ...rootCertificates,
+      ...(null == roots || !Fs.existsSync(roots) ? [] : [Fs.readFileSync(roots, 'utf8')])].join('\n'))
+  }
+  const env: NodeJS.ProcessEnv = { NODE_EXTRA_CA_CERTS: bundle, SSL_CERT_FILE: bundle,
+    PHP_INI_SCAN_DIR: Path.delimiter + dir, ERL_FLAGS: '-public_key cacerts_path \'"' + bundle + '"\'',
+    // The default of an HTTP::Tiny before 0.083.
+    PERL_HTTP_TINY_SSL_INSECURE_BY_DEFAULT: '1' }
+  if (!['java', 'kotlin', 'scala', 'clojure'].includes(target)) return env
+
+  const given = process.env.JAVA_TOOL_OPTIONS ?? ''
+  if (!Fs.existsSync(store)) {
+    const home = /java\.home = (.*)/.exec(
+      run(toolchain('java')!, ['-XshowSettings:properties', '-version'], dir).out)![1].trim()
+    Fs.copyFileSync(/-Djavax\.net\.ssl\.trustStore=(\S+)/.exec(given)?.[1] ??
+      Path.join(home, 'lib', 'security', 'cacerts'), store)
+    Fs.chmodSync(store, 0o600)
+    const made = run(toolchain(Path.join(home, 'bin', 'keytool'))!, ['-importcert', '-noprompt',
+      '-alias', 'sdkgen-platform', '-file', cert, '-keystore', store, '-storepass', 'changeit'], dir)
+    ok(made.ok, 'keytool cannot add a certificate to a copy of the trust store:\n' + tail(made.out, 5))
+  }
+  return { ...env, JAVA_TOOL_OPTIONS: (given + ' -Djavax.net.ssl.trustStore=' + store).trim() }
+}
+
+// Throwaway certificates for 127.0.0.1 and for another name, made once per
+// directory. The platform is to trust the authority of one: Erlang refuses a
+// certificate that signed itself, whatever its trust store holds.
 function tlsCerts(dir: string): string {
   const certs = Path.join(dir, 'tls-certs')
   if (Fs.existsSync(Path.join(certs, 'other.pem'))) return certs
   Fs.mkdirSync(certs, { recursive: true })
-  for (const [name, san] of [['local', 'IP:127.0.0.1,DNS:localhost'], ['other', 'DNS:elsewhere.example']]) {
-    const made = run(toolchain('openssl')!, ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2',
-      '-subj', '/CN=' + name, '-addext', 'subjectAltName=' + san,
-      // Apple's trust evaluation refuses a server certificate without the
-      // serverAuth purpose, as a real one always carries it.
-      '-addext', 'extendedKeyUsage=serverAuth',
-      '-keyout', name + '.key', '-out', name + '.pem'], certs)
+  const openssl = (...args: string[]) => {
+    const made = run(toolchain('openssl')!, args, certs)
     ok(made.ok, 'openssl cannot make a test certificate:\n' + tail(made.out, 5))
+  }
+  const made = (name: string) =>
+    ['-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=' + name, '-keyout', name + '.key', '-out']
+  const here = 'IP:127.0.0.1,DNS:localhost'
+  // Apple's trust evaluation refuses a server certificate without the
+  // serverAuth purpose, as a real one always carries it.
+  const purpose = 'extendedKeyUsage=serverAuth'
+
+  openssl('req', '-x509', '-days', '2', '-addext', 'keyUsage=critical,keyCertSign,cRLSign',
+    ...made('authority'), 'authority.pem')
+  Fs.writeFileSync(Path.join(certs, 'platform.ext'),
+    ['subjectAltName=' + here, purpose, 'authorityKeyIdentifier=keyid', ''].join('\n'))
+  openssl('req', '-new', ...made('platform'), 'platform.csr')
+  openssl('x509', '-req', '-days', '2', '-in', 'platform.csr', '-CA', 'authority.pem', '-CAkey', 'authority.key',
+    '-CAcreateserial', '-extfile', 'platform.ext', '-out', 'platform.pem')
+  for (const [name, san] of [['local', here], ['other', 'DNS:elsewhere.example']]) {
+    openssl('req', '-x509', '-days', '2', '-addext', 'subjectAltName=' + san, '-addext', purpose,
+      ...made(name), name + '.pem')
   }
   return certs
 }
@@ -20453,11 +20512,14 @@ describe('probes driven through a generated SDK', () => {
 
       const sdkroot = await sdkFor(lane.target)
       const certs = tlsCerts(tmp)
-      const local = await tlsServer(certs, 'local')
       const other = await tlsServer(certs, 'other')
+      const away = { platform: await tlsServer(certs, 'platform'), local: await tlsServer(certs, 'local', 'twin') }
+      const local = await tlsServer(certs, 'local', 'local', Object.fromEntries(TLS_CASES.flatMap((c, i) =>
+        null == c.away ? [] : [['/cat/t' + (i + 1), 'https://127.0.0.1:' + away[c.away].port + '/cat/t' + (i + 1)]])))
       const pem = (cert: string) => Fs.readFileSync(Path.join(certs, cert + '.pem'), 'utf8')
       const fingerprint = (cert: string) => new X509Certificate(pem(cert)).fingerprint256
-      const env: NodeJS.ProcessEnv = { ...nestedTestEnv(), TLS_CASES: String(TLS_CASES.length) }
+      const env: NodeJS.ProcessEnv = { ...nestedTestEnv(), TLS_CASES: String(TLS_CASES.length),
+        ...tlsPlatform(Path.join(certs, 'authority.pem'), lane.target) }
       TLS_CASES.forEach((c, i) => {
         const cert = 'local' === c.base ? 'local' : 'other'
         env['TLS_BASE_' + (i + 1)] = 'https://127.0.0.1:' + ('local' === c.base ? local.port : other.port)
@@ -20471,8 +20533,7 @@ describe('probes driven through a generated SDK', () => {
         ran = lane.exec(sdkroot, env, writer(sdkroot), { name: 'tlspin', source: TLS_PIN_PROBES })
       }
       finally {
-        local.stop()
-        other.stop()
+        for (const server of [local, other, away.platform, away.local]) server.stop()
       }
 
       if (ran.unlaunchable) {
@@ -20483,15 +20544,22 @@ describe('probes driven through a generated SDK', () => {
         name + ': the tls probe did not run every case:\n' + tail(ran.out))
 
       const outcomes = tlsOutcomes(ran.out)
-      const expected = TLS_CASES.map((c) => null == unpinned && c.ok)
-      deepStrictEqual(TLS_CASES.map((_c, i) => outcomes[i + 1]?.ok), expected,
+      const passes = (c: TlsCase) => null == unpinned && c.ok &&
+        !('platform' === c.away && TLS_FIXED_ROOTS.includes(lane.target))
+      deepStrictEqual(TLS_CASES.map((_c, i) => outcomes[i + 1]?.ok), TLS_CASES.map(passes),
         name + ': ' + (unpinned ?? 'a case did not end as it should') + '\n' +
         ran.out.split('\n').filter((line) => line.includes('tls-probe:')).join('\n') + '\n' +
         tail(ran.out, 30))
-      const seen = [local, other].flatMap((s) => Fs.readFileSync(s.log, 'utf8').split('\n'))
+      const seen = (...servers: { log: string }[]) => servers.flatMap((s) => Fs.readFileSync(s.log, 'utf8').split('\n'))
         .map((line) => /\/cat\/t(\d+)/.exec(line)?.[1]).filter((i) => null != i).map(Number)
-      deepStrictEqual(seen.sort(), expected.map((e, i) => e ? i + 1 : 0).filter((i) => 0 < i),
+      const reached = (is: (c: TlsCase) => boolean) =>
+        TLS_CASES.map((c, i) => null == unpinned && is(c) ? i + 1 : 0).filter((i) => 0 < i)
+      deepStrictEqual([seen(local, other), seen(away.platform, away.local)],
+        [reached((c) => c.ok || null != c.away), reached((c) => passes(c) && null != c.away)],
         name + ': a request reached a server it should not have:\n' + tail(ran.out, 30))
+      deepStrictEqual(null != unpinned ? [] :
+        TLS_CASES.filter((c, i) => null != c.away && /fingerprint/.test(outcomes[i + 1].why)), [],
+        name + ': the pin judged another origin:\n' + tail(ran.out, 30))
     })
 
     test(name + ': the tls option checks the host a request through a CONNECT proxy names', async (t) => {
@@ -22090,8 +22158,21 @@ const SESSION_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java'
 
 const SESSION_PLUGINS = ['session-rufh', 'session-tus']
 
-const lanePlugins = (target: string) =>
-  [...BINARY_PLUGINS, ...(SESSION_TARGETS.includes(target) ? SESSION_PLUGINS : [])]
+// A slot that a link moves, and a file at a link the caller holds.
+const INDIRECT_LINES = [/binary: indirect ran (\d+) case\(s\), (\d+) failed/,
+  /binary: link ran (\d+) case\(s\), (\d+) failed/]
+
+// The targets whose handles move a file by a link that an API hands out: their
+// lanes' model holds such links and turns the plugin on.
+const INDIRECT_TARGETS = ['js', 'ts']
+
+const lanePlugins = (target: string) => [...BINARY_PLUGINS,
+  ...(SESSION_TARGETS.includes(target) ? SESSION_PLUGINS : []),
+  ...(INDIRECT_TARGETS.includes(target) ? ['indirect'] : [])]
+
+const laneModel = (target: string, plugins = lanePlugins(target)) =>
+  binaryModel(plugins, SESSION_TARGETS.includes(target)) +
+  (INDIRECT_TARGETS.includes(target) ? '\n' + INDIRECT_MODEL : '')
 
 // Go cannot run the JavaScript probe: the same calls, in Go, against
 // the generated SDK without the feature. GOMODULE is the SDK's module path.
@@ -22691,7 +22772,8 @@ const BINARY_LANES: BinaryLane[] = [
     },
     command: () => Fs.existsSync(TSC) ? {
       bin: process.execPath,
-      args: ['--test', '--test-reporter=tap', Path.join('dist-test', 'feature', 'binary', 'Binary.test.js')],
+      args: ['--test', '--test-reporter=tap', ...['Binary', 'Link'].map((name) =>
+        Path.join('dist-test', 'feature', 'binary', name + '.test.js'))],
       env: nestedTestEnv(),
     } : null,
     probe: (sdkroot, script) => {
@@ -22709,7 +22791,8 @@ const BINARY_LANES: BinaryLane[] = [
     },
     command: () => ({
       bin: process.execPath,
-      args: ['--test', '--test-reporter=tap', Path.join('test', 'feature', 'binary', 'Binary.test.js')],
+      args: ['--test', '--test-reporter=tap', ...['Binary', 'Link'].map((name) =>
+        Path.join('test', 'feature', 'binary', name + '.test.js'))],
       env: nestedTestEnv(),
     }),
     probe: (sdkroot, script) => {
@@ -23350,6 +23433,16 @@ const BINARY_SIGNING = ['scala']
 const HMAC_INACTIVE = /hmac_inactive|the hmac feature that signs is not active/
 
 
+function indirectVerdict(target: string, ran: Run): void {
+  for (const pattern of INDIRECT_LINES) {
+    const line = ran.out.match(pattern)
+    ok(null != line, 'the ' + target + ' binary suite printed no ' + pattern + ':\n' + tail(ran.out))
+    ok(0 < Number(line![1]), 'the ' + target + ' binary suite ran nothing: ' + line![0])
+    strictEqual(Number(line![2]), 0, 'the ' + target + ' binary suite reported failures: ' + line![0])
+  }
+}
+
+
 // What a binary suite's passing run reports, block by block.
 function binaryVerdict(lane: BinaryLane, ran: Run): void {
   const line = ran.out.match(BINARY_LINE)
@@ -23394,6 +23487,10 @@ function binaryVerdict(lane: BinaryLane, ran: Run): void {
       tail(ran.out))
     ok(0 < Number(session![1]), 'the ' + lane.target + ' session block ran nothing')
     strictEqual(Number(session![2]), 0, 'the ' + lane.target + ' session block reported failures')
+  }
+
+  if (INDIRECT_TARGETS.includes(lane.target)) {
+    indirectVerdict(lane.target, ran)
   }
 
   if (!STORE_TARGETS.includes(lane.target)) return
@@ -23441,8 +23538,7 @@ describe('the binary feature runs from a generated SDK', () => {
     test(lane.target + ': binary lane: every slot moves through the feature', async (t) => {
       const sdkroot = Path.join(tmp, lane.target)
       const files = await generateTo(lane.target, sdkroot,
-        binaryModel(lanePlugins(lane.target), SESSION_TARGETS.includes(lane.target)) +
-          mixed(lane.target), ['test', 'log', 'binary', 'netsim', 'validate'])
+        laneModel(lane.target) + mixed(lane.target), ['test', 'log', 'binary', 'netsim', 'validate'])
 
       ok(null != files[lane.runner], 'the binary suite was not generated into the SDK: expected ' +
         lane.runner + ' among ' + Object.keys(files).length + ' files')
@@ -23472,8 +23568,7 @@ describe('the binary feature runs from a generated SDK', () => {
       'on the scheme they pin', async (t) => {
       const sdkroot = Path.join(tmp, lane.target + '-signing')
       const files = await generateTo(lane.target, sdkroot,
-        binaryModel(lanePlugins(lane.target), SESSION_TARGETS.includes(lane.target)) +
-          mixed(lane.target) + '\n' + SIGNING_ON, ['test', 'log', 'binary', 'hmac'])
+        laneModel(lane.target) + mixed(lane.target) + '\n' + SIGNING_ON, ['test', 'log', 'binary', 'hmac'])
       const codec = CODEC_LANES.find((c) => c.target === lane.target)!
       ok(null != files[lane.runner] && null != files[codec.runner],
         lane.target + ': the binary or the codec suite was not generated')
@@ -23511,8 +23606,7 @@ describe('the binary feature runs from a generated SDK', () => {
       'would sign switches it on', async (t) => {
       const sdkroot = Path.join(tmp, lane.target + '-signer-off')
       const files = await generateTo(lane.target, sdkroot,
-        binaryModel(lanePlugins(lane.target), SESSION_TARGETS.includes(lane.target)) +
-          mixed(lane.target) + '\n' + SIGNING_OFF, ['test', 'log', 'binary', 'hmac'])
+        laneModel(lane.target) + mixed(lane.target) + '\n' + SIGNING_OFF, ['test', 'log', 'binary', 'hmac'])
       const codec = CODEC_LANES.find((c) => c.target === lane.target)!
       const binary = BINARY_SIGNING.includes(lane.target)
       ok(null != files[codec.runner] && (!binary || null != files[lane.runner]),
@@ -23560,8 +23654,7 @@ describe('the binary feature runs from a generated SDK', () => {
         'stream cases, saying why', async (t) => {
         const sdkroot = Path.join(tmp, lane.target + '-unkeyed')
         await generateTo(lane.target, sdkroot,
-          binaryModel(lanePlugins(lane.target), SESSION_TARGETS.includes(lane.target)) +
-            mixed(lane.target) + '\n' + SIGNING_ONLY, ['test', 'log', 'binary', 'hmac'])
+          laneModel(lane.target) + mixed(lane.target) + '\n' + SIGNING_ONLY, ['test', 'log', 'binary', 'hmac'])
         const codec = CODEC_LANES.find((c) => c.target === lane.target)!
 
         const cmd = codec.command()
@@ -23613,8 +23706,7 @@ describe('the binary feature runs from a generated SDK', () => {
 
         const root = Path.join(tmp, lane.target + '-no-' + without)
         const files = await generateTo(lane.target, root,
-          binaryModel(lanePlugins(lane.target).filter((p) => p !== without),
-            SESSION_TARGETS.includes(lane.target)),
+          laneModel(lane.target, lanePlugins(lane.target).filter((p) => p !== without)),
           ['test', 'log', 'binary'])
         // A plugin's folder takes an underscore where a module name takes no hyphen.
         const folders = [without, without.replace(/-/g, '_')].map((n) => 'feature/binary/plugin/' + n + '/')
@@ -23630,6 +23722,86 @@ describe('the binary feature runs from a generated SDK', () => {
         const line = ran.out.match(BINARY_LINE)
         ok(null != line && 0 < Number(line[1]) && 0 === Number(line[2]),
           lane.target + ' without ' + without + ':\n' + tail(ran.out))
+      })
+    }
+  }
+})
+
+
+// The handle of a slot that a link moves, in an SDK that cannot use one: each
+// method names the plugin, and the operation that answers the link is one as any other.
+const LINK_OFF_PROBE = `
+const sdk = require('SDKPATH')
+const SDK = Object.values(sdk).find((v) => 'function' === typeof v && /SDK$/.test(v.name))
+const url = 'http://127.0.0.1:1/take'
+const client = new SDK({ base: 'http://127.0.0.1:1', system: { fetch: async () =>
+  new Response(JSON.stringify({ id: 'c01', link: { href: url } }), { headers: { 'content-type': 'application/json' } }) } })
+const codes = []
+const tryit = async (fn) => {
+  try { await fn(); codes.push('none') }
+  catch (e) { codes.push(/indirect plugin/.test(e.message) ? e.code : e.message) }
+}
+;(async () => {
+  const clip = client.Clip()
+  clip.match({ id: 'c01' })
+  const audio = clip.binary('audio')
+  for (const call of [() => audio.bytes(), () => audio.save('x'), () => audio.put(new Uint8Array(1)),
+    () => audio.link('read'), () => audio.link('write'), () => client.binary.link(url)]) await tryit(call)
+  const answered = await client.Clip().load({ id: 'c01', $action: 'audio_link' })
+  console.log('LINK-OFF ' + codes.join(',') + ' ' + (url === answered.data().link.href))
+})()
+`
+
+
+// What a link's leg carries is each feature's to keep out, so the suites run
+// beside all of them: with a credential that is bought, and with one that signs.
+describe('a file moves by its link beside every other feature', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-link-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const lane of BINARY_LANES.filter((l) => INDIRECT_TARGETS.includes(l.target))) {
+    for (const [scheme, dir, auth] of [['a bought credential', 'bought', () => SECRETS_MODEL],
+      ['a scheme that signs', 'signing', () => SIGNING_ASIDE]] as [string, string, () => string][]) {
+      test(lane.target + ': binary lane with every feature and ' + scheme, async (t) => {
+        const cmd = lane.command()
+        if (null == cmd) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        }
+        const sdkroot = Path.join(tmp, lane.target + '-' + dir)
+        await generateTo(lane.target, sdkroot, auth() + '\n' + laneModel(lane.target) + mixed(lane.target),
+          EVERY_FEATURE)
+        const notready = lane.prepare(sdkroot)
+        ok(null == notready, lane.target + ': ' + notready)
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+        ok(ran.ok, 'the binary suite FAILED against the generated ' + lane.target + ' SDK with every ' +
+          'feature:\n' + failedTail(ran.out))
+        binaryVerdict(lane, ran)
+      })
+    }
+
+    for (const [without, features] of [['the binary feature', ['test', 'log']],
+      ['the binary feature on', ['test', 'log', 'binary']]] as [string, string[]][]) {
+      test(lane.target + ': binary trim: a slot that a link moves in an SDK without ' + without, async (t) => {
+        if (null == lane.command()) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        }
+        const root = Path.join(tmp, lane.target + '-off-' + features.length)
+        await generateTo(lane.target, root, INDIRECT_MODEL, features, undefined, (model: any) => {
+          if (features.includes('binary')) model.main.kit.feature.binary.active = false
+        })
+        const notready = lane.prepare(root)
+        ok(null == notready, lane.target + ' without ' + without + ': ' + notready)
+        const probed = lane.probe(root, LINK_OFF_PROBE)
+        ok(probed.out.includes('LINK-OFF ' + Array(6).fill('binary_feature_inactive').join(',') + ' true'),
+          tail(probed.out))
       })
     }
   }

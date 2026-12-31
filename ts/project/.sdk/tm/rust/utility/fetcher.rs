@@ -15,7 +15,7 @@ use crate::core::response::header_value;
 use crate::core::types::OutVal;
 use crate::utility::binary::BodyPlan;
 use crate::utility::option::{entry, feature_option, option, path};
-use crate::utility::origin::{api_origin, bare_calls, bare_checked, is_bare, mark_bare};
+use crate::utility::origin::{api_origin, bare_calls, bare_checked, is_bare, mark_bare, trust_holds};
 use crate::utility::prepare_headers::header_text;
 use crate::utility::transfer::{next_hop, redirect_refused, Hop, HopAsk};
 use crate::utility::voxgigstruct::Value;
@@ -26,7 +26,7 @@ use crate::utility::voxgigstruct::Value;
 // hop, so the hops are made in default_http_fetch.
 fn agent_for(
     fetchdef: &Value,
-    trust: &Option<TlsTrust>,
+    trust: Option<&TlsTrust>,
     limits: Option<(u64, u64)>,
 ) -> Result<ureq::Agent, ProjectNameError> {
     let proxy = get_str(fetchdef, "proxy").filter(|p| !p.is_empty());
@@ -37,7 +37,7 @@ fn agent_for(
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let key = (proxy.clone(), trust.as_ref().map(|t| (t.pin.clone(), t.ca.clone())), limits);
+    let key = (proxy.clone(), trust.map(|t| (t.pin.clone(), t.ca.clone())), limits);
     if let Some(agent) = agents.get(&key) {
         return Ok(agent.clone());
     }
@@ -344,7 +344,6 @@ fn default_http_fetch(
     let trust = tls_trust(ctx)?;
     let transfer = ctx.transfer();
     let limits = transfer.as_ref().map(|_| crate::utility::transfer::transfer_limits(ctx));
-    let agent = agent_for(fetchdef, &trust, limits)?;
     let manual = get_str(fetchdef, "redirect").as_deref() == Some("manual");
     let governed = crate::utility::transfer::governed(ctx);
 
@@ -389,6 +388,8 @@ fn default_http_fetch(
     });
 
     let resp = loop {
+        let held = trust.as_ref().filter(|_| trust_holds(ctx, &url, fullurl, fetchdef));
+        let agent = agent_for(fetchdef, held, limits)?;
         let mut req = agent.request(&method, &url);
         if let Some(until) = until {
             req = req.timeout(until.saturating_duration_since(Instant::now()));

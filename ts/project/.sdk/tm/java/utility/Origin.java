@@ -130,7 +130,7 @@ public final class Origin {
       if (null != from.getRawAuthority() && (null == from.getRawPath() || from.getRawPath().isEmpty())) {
         from = new URI(base + "/");
       }
-      return from.resolve(new URI(ref)).toString();
+      return Fetcher.resolveLocation(from, ref).toString();
     }
     catch (URISyntaxException | IllegalArgumentException e) {
       return ref;
@@ -191,6 +191,12 @@ public final class Origin {
 
   public static boolean isBare(Object fetchdef) {
     return fetchdef instanceof Map && ((Map<String, Object>) fetchdef).get("bare") instanceof Map;
+  }
+
+  // The client's own tls trust judges the API's origins, and where a request
+  // that is not bare began, as its credentials went there.
+  public static boolean trustHolds(Context ctx, String url, String first, Object fetchdef) {
+    return (!isBare(fetchdef) && originOf(first).equals(originOf(url))) || apiOrigin(ctx, url);
   }
 
   // The record of a bare request: its definition's, else its call's for the URL.

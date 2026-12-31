@@ -182,6 +182,11 @@ pub fn is_bare(fetchdef: &Value) -> bool {
     matches!(getp(fetchdef, "bare"), Value::Func(_))
 }
 
+/// The client's own tls trust judges the API's origins, and where a request that is not bare began.
+pub fn trust_holds(ctx: &Context, url: &str, first: &str, fetchdef: &Value) -> bool {
+    (!is_bare(fetchdef) && origin_of(first) == origin_of(url)) || api_origin(ctx, url, &Value::Noval)
+}
+
 /// The record of a bare request: its definition's, else its call's for the URL.
 /// While a call has one on its way, a request to neither its URL nor one of the
 /// API's origins is that request with its URL changed.

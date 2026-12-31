@@ -256,7 +256,8 @@ public static partial class SdkUtility
                 throw refused;
             }
 
-            var res = SendOnce(url, method, def, trust, ctx);
+            var own = trust != null && TrustHolds(ctx, url, fullurl, def);
+            var res = SendOnce(url, method, def, own ? trust : null, ctx);
             if (manual || RedirectMax <= hops || res["status"] is not int status ||
                 !RedirectStatus.Contains(status) ||
                 StructUtils.GetProp(res["headers"], "location") is not string location ||

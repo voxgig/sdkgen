@@ -784,7 +784,8 @@ module ProjectNameUtilities
       # Each answer names the URL that gave it, which the cost feature checks
       # before it reads a price.
       own = lambda do |url, fdef|
-        res, err = ProjectNameUtilities::DefaultHttpFetch.call(url, fdef, trust, limits, text_bound)
+        held = trust if trust && ProjectNameUtilities.trust_holds?(ctx, url, fullurl, fdef)
+        res, err = ProjectNameUtilities::DefaultHttpFetch.call(url, fdef, held, limits, text_bound)
         res["url"] = url if res.is_a?(Hash)
         [res, err]
       end

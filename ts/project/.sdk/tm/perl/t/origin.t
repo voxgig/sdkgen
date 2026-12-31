@@ -540,6 +540,26 @@ case('without a base, the URL a direct() call was given names one', sub {
     'with a base, the URL direct() was given is not the API\'s');
 });
 
+case('the tls trust holds there, and where a request that is not bare began', sub {
+  my $s = stack(options => { base => 'https://api.example.test' });
+  my ($api, $files, $moved) = ('https://api.example.test/x', 'https://files.example.test/f',
+    'https://eu.example.test/x');
+  my $bare = ProjectNameUtilities::mark_bare($files, { headers => {} });
+  my $declared = { servers => [{ url => 'https://files.example.test' }] };
+  for my $row (
+    [$api, $api, {}, undef, 1], [$files, $api, {}, undef, 0],
+    ['http://api.example.test/x', $api, {}, undef, 0],
+    # A chain that comes back, and a server that the operation declares.
+    [$api, $files, {}, undef, 1], [$files, $api, {}, $declared, 1],
+    # A request that a feature sent elsewhere, credentials and all.
+    [$moved, $moved, {}, undef, 1], [$files, $moved, {}, undef, 0],
+    [$files, $files, $bare, undef, 0], [$api, $files, $bare, undef, 1],
+  ) {
+    my ($url, $first, $def, $point, $held) = @$row;
+    is(ProjectNameUtilities::trust_holds(ctx($s, $point), $url, $first, $def), $held, "$url after $first");
+  }
+});
+
 
 # --- a server a point declares, as the client reaches it ----------------------
 
@@ -574,6 +594,10 @@ case('a relative server resolves against the base', sub {
   my $s = stack(options => { base => 'https://api.example.test/v2/' });
   server_url($s, { url => '/upload' }, 'https://api.example.test/upload');
   server_url($s, { url => 'upload' }, 'https://api.example.test/v2/upload');
+  server_url($s, { url => '/open?next=https://files.example.test/a' },
+    'https://api.example.test/open?next=https://files.example.test/a');
+  my $bare = stack(options => { base => 'https://api.example.test/v2' });
+  server_url($bare, { url => '?version=2' }, 'https://api.example.test/v2?version=2');
 });
 
 case('a variable that opens the URL is its origin, given https:// where its value names no scheme', sub {

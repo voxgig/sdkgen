@@ -191,6 +191,13 @@ func IsBare(fetchdef map[string]any) bool {
 	return nil != record
 }
 
+// TrustHolds reports whether the client's own tls trust judges a URL: at the
+// API's origins, and where a request that is not bare began, as its
+// credentials went there.
+func TrustHolds(ctx *core.Context, fullurl string, first string, fetchdef map[string]any) bool {
+	return (!IsBare(fetchdef) && originText(first) == originText(fullurl)) || ApiOrigin(ctx, fullurl, nil)
+}
+
 // BareOf is the record of a bare request: its definition's, else the one its
 // call holds for the URL. While a call has one on its way, a request to
 // neither its URL nor one of the API's origins is that request with its URL

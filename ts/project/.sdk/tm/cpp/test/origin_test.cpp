@@ -236,6 +236,9 @@ static void a_relative_server_is_read_against_the_base() {
   const Call call = reaching(BASE + "/v2/");
   reached(call, serverAt("/upload"), BASE + "/upload");
   reached(call, serverAt("upload"), BASE + "/v2/upload");
+  const std::string next = "/open?next=https://files.example.test/a";
+  reached(call, serverAt(next), BASE + next);
+  reached(reaching(BASE + "/v2"), serverAt("?version=2"), BASE + "/v2?version=2");
 }
 
 static void a_variable_that_opens_the_url_stands_for_its_origin() {

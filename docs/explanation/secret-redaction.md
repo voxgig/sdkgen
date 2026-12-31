@@ -52,8 +52,14 @@ something, and mask each one wherever it occurs: in the body, the text, and the
 headers of the answer, in what the entity holds, and in what a later call of
 that entity sends. The encoded forms are masked as well. Nothing is registered,
 so a list of a thousand records adds nothing to the client. The entity holds
-each link as the server sent it, since that is what the caller asked for. In the
-other targets such a link shows in what leaves the SDK, unless its field has a
+each link as the server sent it, since that is what the caller asked for. A
+link can also state headers and form fields for the request that moves the
+file. In the call that
+[moves it](../reference/features.md#files-behind-a-link) their values are
+masked too. A media type, a word of fewer than eight characters, and a number
+are masked there only where `clean.keys` covers the name. An answer that only
+lists the link shows every value whose name it does not cover. In the other
+targets such a link shows in what leaves the SDK, unless its field has a
 sensitive name.
 
 **The key-name layer.** `clean.keys` names fields whose values are masked

@@ -269,7 +269,8 @@ private func withoutCredentials(_ ctx: Context?, _ fetchdef: VMap) -> VMap {
 func defaultHttpFetch(_ fullurl: String, _ fetchdef: VMap, _ ctx: Context? = nil) throws -> Value {
   let trust = try tlsTrust(ctx)
   return try followRedirects(ctx, fullurl, fetchdef, true) { url, def in
-    try sendOnce(url, def, url.lowercased().hasPrefix("https:") ? trust : nil, ctx)
+    let held = nil != trust && url.lowercased().hasPrefix("https:") && trustHolds(ctx, url, fullurl, def)
+    return try sendOnce(url, def, held ? trust : nil, ctx)
   }
 }
 

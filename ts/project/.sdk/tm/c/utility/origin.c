@@ -274,6 +274,15 @@ bool is_bare(voxgig_value* fetchdef) {
   return bare;
 }
 
+bool trust_holds(Context* ctx, const char* url, const char* first, voxgig_value* fetchdef) {
+  char* began = origin_of(first);
+  char* origin = origin_of(url);
+  bool same = 0 == strcmp(began, origin);
+  free(began);
+  free(origin);
+  return (same && !is_bare(fetchdef)) || api_origin(ctx, url, NULL);
+}
+
 // The record of a bare request: its definition's, else its call's for the URL.
 // While a call has one on its way, a request to neither its URL nor one of the
 // API's origins is that request with its URL changed.
