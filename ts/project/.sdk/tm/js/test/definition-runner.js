@@ -20,7 +20,7 @@ const RAW_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0
 async function runDefinitionPoint(SDK, point, place = (opts) => opts) {
   const sent = []
   const body = null == point.sample ? null : JSON.stringify(point.sample)
-  const reads = null != point.slot && 'load' === point.op
+  const reads = readsSlot(point)
 
   const client = new SDK(place({
     ...credential(KEY, SECRET),
@@ -45,6 +45,11 @@ async function runDefinitionPoint(SDK, point, place = (opts) => opts) {
   for (const arg of point.args) input[arg.name] = arg.value
   for (const h of point.headers || []) input[h.name] = h.value
   for (const c of point.cookies || []) input[c.name] = c.value
+  for (const b of point.body || []) {
+    // Named, since a form's reader takes a part without a file name for text.
+    const file = null == b.file ? undefined : client.binary.bytes(RAW_BYTES, { name: 'sample' })
+    input[b.name] = null == b.file ? b.value : 'list' === b.file ? [file] : file
+  }
   if (null != point.action) input.$action = point.action
   if (null != point.rawBody) input.$body = rawSample(point)
 
@@ -162,6 +167,19 @@ async function runDefinitionPoint(SDK, point, place = (opts) => opts) {
       'a content type sent without a body: ' + type)
   }
 
+  // The body of a slot's read holds what the entity's match does, in the type it is sent as.
+  if (0 < (point.body || []).length) {
+    const held = await sentFields(init)
+    for (const { name, value, file } of point.body || []) {
+      if (null != file) {
+        assert.deepEqual(held[name], RAW_BYTES, 'file not sent in its field: ' + name)
+      }
+      else if (null == value || 'object' !== typeof value) {
+        assert.equal(String(held[name]), String(value), 'body field not sent: ' + name)
+      }
+    }
+  }
+
   // An argument the request body declares too goes out in the body as well.
   if (0 < (point.bodyArgs || []).length) {
     let sentBody
@@ -209,10 +227,30 @@ async function runDefinitionPoint(SDK, point, place = (opts) => opts) {
 // A point that answers bytes is refused by its operation and moved through
 // the slot's handle, which takes the arguments from the entity's match.
 async function throughSlot(client, entity, point, input) {
-  entity.match(Object.fromEntries(Object.entries(input).filter(([key]) => !key.startsWith('$'))))
+  const reads = readsSlot(point)
+  entity.match(Object.fromEntries(Object.entries(input)
+    .filter(([key]) => !key.startsWith('$') || (reads && '$body' === key))))
   const handle = entity.binary('' === point.slot ? undefined : point.slot)
-  return 'load' === point.op ? handle.bytes() :
+  return reads ? handle.bytes() :
     handle.put(client.binary.bytes(input.$body, { type: point.rawBody?.media[0] }))
+}
+
+
+function readsSlot(point) {
+  return null != point.slot && ('load' === point.op || true === point.reads)
+}
+
+
+// The fields that a body holds, read by its content type, with a file as its bytes.
+async function sentFields(init) {
+  const type = new Headers(init.headers).get('content-type') ?? ''
+  const sent = new Response(init.body, { headers: { 'content-type': type } })
+  if (isJson(type)) return await sent.json()
+  const held = {}
+  for (const [name, value] of await sent.formData()) {
+    held[name] ??= 'string' === typeof value ? value : Buffer.from(await value.arrayBuffer())
+  }
+  return held
 }
 
 

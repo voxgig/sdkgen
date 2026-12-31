@@ -44,6 +44,13 @@ type DefinitionPoint = {
     };
     noBody?: true;
     slot?: string;
+    reads?: true;
+    body?: BodyValue[];
+};
+type BodyValue = {
+    name: string;
+    value?: any;
+    file?: 'one' | 'list';
 };
 declare function definitionPlan(ctx$: any): DefinitionPoint[];
 declare function pointCredentials(ctx$: any, point: any): Credential[][];

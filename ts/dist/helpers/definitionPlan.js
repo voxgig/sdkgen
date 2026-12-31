@@ -4,6 +4,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.definitionPlan = definitionPlan;
 exports.pointCredentials = pointCredentials;
 const apidef_1 = require("@voxgig/apidef");
+const jostraca_1 = require("jostraca");
 const media_1 = require("./media");
 const opShape_1 = require("./opShape");
 const pointPath_1 = require("./pointPath");
@@ -121,6 +122,10 @@ function definitionPlan(ctx$) {
                 const rawBody = recorded && BODY_OPS.includes(op) ?
                     rawRequestBody(facts) : undefined;
                 const slot = byteSlot(op, point, slots, rawBody);
+                const reads = 'load' !== op && slots.some((s) => slot === s.action && op === s.read);
+                // Refused by its operation, and no slot's handle runs it.
+                if (null == slot && (0, opShape_1.answersBytes)(point))
+                    continue;
                 // Only a match has a query: a create, update or patch has one through a slot's handle alone.
                 const queryArgs = BODY_OPS.includes(op) && null == slot ? [] :
                     (point.g?.query || [])
@@ -135,6 +140,10 @@ function definitionPlan(ctx$) {
                         .concat((point.g?.query || []).map((a) => a.n)
                         .filter((name) => undefined !== selected[name])))]
                     .filter((name) => declared.includes(name));
+                const taken = [...Object.keys(selected), ...elsewhere,
+                    ...Object.values(point.g || {}).flat().map((arg) => arg?.n)];
+                const body = !reads || null != rawBody ? [] :
+                    bodyValues(facts, point, (0, jostraca_1.each)(entity.fields || []), taken);
                 plan.push({
                     entity: entity.name,
                     accessor: (0, apidef_1.nom)(entity, 'Name'),
@@ -150,6 +159,8 @@ function definitionPlan(ctx$) {
                     ...(null == rawBody ? {} : { rawBody }),
                     ...((0, media_1.declaresNoBody)(point) && !declaresBody(facts) ? { noBody: true } : {}),
                     ...(null == slot ? {} : { slot }),
+                    ...(reads ? { reads: true } : {}),
+                    ...(0 === body.length ? {} : { body }),
                     query: params.filter((p) => 'query' === p?.in).map((p) => p.name),
                     queryArgs,
                     ...(0 === bodyArgs.length ? {} : { bodyArgs }),
@@ -166,14 +177,29 @@ function definitionPlan(ctx$) {
     return plan;
 }
 // A point that answers bytes is refused by its operation; its slot's handle
-// moves them instead: a read for the load, a write for the slot's writer.
+// moves them instead: a read for the slot's reader, a write for its writer.
 function byteSlot(op, point, slots, rawBody) {
     if (!(0, opShape_1.answersBytes)(point))
         return undefined;
     const action = String(point.q?.$action ?? '');
     const slot = slots.find((s) => action === s.action);
-    const moves = 'load' === op ? 'load' === slot?.read : op === slot?.write && null != rawBody;
+    const moves = op === slot?.read || (op === slot?.write && null != rawBody);
     return moves ? action : undefined;
+}
+// What a slot's read sends as its body: each value the definition requires, else the first it
+// names. A name the point takes elsewhere is left out, and so is one that chooses another point.
+function bodyValues(facts, point, fields, taken) {
+    const schemas = bodySchemas(facts);
+    const props = new Map(schemas.flatMap((schema) => Object.entries(schema.properties || {})));
+    const files = new Map((point.rb?.fields || [])
+        .filter((f) => true === f.binary).map((f) => [f.name, f]));
+    const names = (0, opShape_1.bodyFieldNames)(point, fields).filter((name) => !taken.includes(name) &&
+        (files.has(name) || (props.has(name) && true !== props.get(name)?.readOnly)));
+    const required = names.filter((name) => true === files.get(name)?.required ||
+        schemas.some((schema) => (schema.required || []).includes?.(name)));
+    return (0 < required.length ? required : names.slice(0, 1)).map((name) => files.has(name) ?
+        { name, file: true === files.get(name).list ? 'list' : 'one' } :
+        { name, value: boundedSample(synthesize(props.get(name), 0)) ?? 'x' });
 }
 // The definition's name for each path parameter, keyed by the model's. The
 // model may rename a placeholder, but it keeps the placeholder's place in the
@@ -255,15 +281,26 @@ function rawRequestBody(facts) {
         text: types.every((t) => /^text\/|^application\/xml|\+xml/i.test(t.split(';')[0].trim())),
     };
 }
-// The top-level properties a JSON request body declares, an allOf's parts
-// included, less any that a declaration marks read-only.
-function bodyProperties(facts) {
+// The schemas that declare a request body's fields, an allOf's parts among them: of its JSON,
+// else, where `encoded` asks for it, of its form or multipart, which Swagger writes as parameters.
+function bodySchemas(facts, encoded = true) {
     const content = facts.requestBody?.content;
-    const schema = null != content && 'object' === typeof content ?
-        content[Object.keys(content).find((t) => /json/i.test(t)) ?? '']?.schema :
-        (facts.parameters || []).find((p) => 'body' === p?.in)?.schema;
-    const props = [schema, ...(Array.isArray(schema?.allOf) ? schema.allOf : [])]
-        .flatMap((part) => Object.entries(part?.properties || {}));
+    const types = null != content && 'object' === typeof content ? Object.keys(content) : [];
+    const type = types.find((t) => /json/i.test(t)) ??
+        (encoded ? types.find((t) => /form/i.test(t)) : undefined);
+    const params = facts.parameters || [];
+    const form = params.filter((p) => 'formData' === p?.in);
+    const schema = 0 < types.length ? content[type ?? '']?.schema :
+        params.find((p) => 'body' === p?.in)?.schema ?? (!encoded || 0 === form.length ? undefined : {
+            properties: Object.fromEntries(form.map((p) => [p.name, p])),
+            required: form.filter((p) => true === p.required).map((p) => p.name),
+        });
+    return [schema, ...(Array.isArray(schema?.allOf) ? schema.allOf : [])]
+        .filter((part) => null != part && 'object' === typeof part);
+}
+// The top-level properties a JSON request body declares, less any that a declaration marks read-only.
+function bodyProperties(facts) {
+    const props = bodySchemas(facts, false).flatMap((part) => Object.entries(part.properties || {}));
     const readOnly = new Set(props.filter(([, prop]) => true === prop?.readOnly)
         .map(([name]) => name));
     return props.map(([name]) => name).filter((name) => !readOnly.has(name));
