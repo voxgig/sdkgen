@@ -379,6 +379,10 @@ describe('readme files', () => {
     }
     ok(/^\| `cover` \|.*\| `image\/\*` \|$/m.test(out), out)
     ok(out.includes('| `link-sig` | `R\\|link` | link-desc |'), out)
+    const link = { ...LINKING.methods.link, sig: "link('a' | 'b')" }
+    const either = { ...LINKING, methods: { ...LINKING.methods, link } }
+    ok((await render(model, () => ReadmeRefFiles({ target, entity: entity(model, 'clip'), lang: either })))
+      .includes("| `link('a' \\| 'b')` | `R\\|link` | link-desc |"))
     ok(flat.includes('read by a link: an operation answers with the URL of the file'), out)
     ok(flat.includes('The link of `preview` is only in the record that its operation answered with'), out)
     ok(flat.includes('For a file at a URL that you hold, FAR(url) has these methods too, except `link()`.'), out)
