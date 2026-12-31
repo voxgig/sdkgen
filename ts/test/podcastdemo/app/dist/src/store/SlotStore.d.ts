@@ -4,12 +4,15 @@ export interface Slot {
     content: Content;
     info: FileInfo;
 }
-export declare function slotKey(kind: 'show' | 'episode', id: string, slot: string): string;
+type SlotKind = 'show' | 'episode' | 'incoming' | 'multipart';
+export declare function slotKey(kind: SlotKind, id: string, slot: string): string;
 export declare class SlotStore {
     private slots;
     put(key: string, content: Content, now?: Date): Promise<FileInfo>;
     get(key: string): Slot | undefined;
     info(key: string): FileInfo | undefined;
+    delete(key: string): boolean;
     deletePrefix(prefix: string): number;
     get count(): number;
 }
+export {};

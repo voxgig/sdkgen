@@ -2,6 +2,7 @@ import { deepStrictEqual, notStrictEqual, ok, strictEqual } from 'node:assert'
 import { describe, test } from 'node:test'
 import { BufferContent } from '../../src/content/content.js'
 import { escapeXml, renderFeed } from '../../src/feed.js'
+import { ExpiringStore } from '../../src/store/ExpiringStore.js'
 import { EpisodeStore, newId, ShowStore } from '../../src/store/RecordStore.js'
 import { SlotStore, slotKey } from '../../src/store/SlotStore.js'
 import { UploadStore } from '../../src/store/UploadStore.js'
@@ -98,6 +99,28 @@ describe('UploadStore', () => {
     notStrictEqual(uploads.get(u.id, 999), undefined)
     strictEqual(uploads.get(u.id, 1000), undefined)
     strictEqual(uploads.count(1000), 0)
+  })
+})
+
+describe('ExpiringStore', () => {
+  test('each record ends once, by its time or by a call', () => {
+    const ended: string[] = []
+    const store = new ExpiringStore<{ expires: number; kind?: string }>((id) => ended.push(id))
+    const [first, second, third] = [
+      store.add({ expires: 10 }),
+      store.add({ expires: 20, kind: 'a' }),
+      store.add({ expires: 20 }),
+    ]
+    deepStrictEqual([store.count(9), store.get(first, 9)?.expires], [3, 10])
+    strictEqual(store.get(first, 10), undefined)
+    deepStrictEqual([store.count(10), ended], [2, [first]])
+
+    store.get(third, 10)!.expires = 30
+    store.deleteWhere((item) => 'a' === item.kind)
+    deepStrictEqual([ended, store.delete(second)], [[first, second], false])
+    ok(store.get(third, 29))
+    ok(store.delete(third))
+    deepStrictEqual([ended, store.count(0)], [[first, second, third], 0])
   })
 })
 

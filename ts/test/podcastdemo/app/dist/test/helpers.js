@@ -9,15 +9,14 @@ export async function start(options = {}) {
     await app.fastify.listen({ host: '127.0.0.1', port: 0 });
     const { port } = app.fastify.server.address();
     const base = `http://127.0.0.1:${port}`;
-    let secondBase;
-    if (app.second) {
-        await app.second.fastify.listen({ host: '127.0.0.1', port: 0 });
-        secondBase = app.second.url('');
-    }
+    const others = [app.second, app.third].filter((o) => undefined !== o);
+    for (const other of others)
+        await other.fastify.listen({ host: '127.0.0.1', port: 0 });
     return {
         ...app,
         base,
-        secondBase,
+        secondBase: app.second?.url(''),
+        thirdBase: app.third?.url(''),
         call(path, init = {}) {
             const headers = new Headers(init.headers);
             if (!headers.has('authorization'))
@@ -27,7 +26,8 @@ export async function start(options = {}) {
         },
         async close() {
             await app.fastify.close();
-            await app.second?.fastify.close();
+            for (const other of others)
+                await other.fastify.close();
         },
     };
 }
@@ -56,7 +56,8 @@ export function multipart(parts, boundary = 'b0und4ry-' + Math.random().toString
     };
 }
 // One request over a bare socket, so a response that breaks HTTP can be seen
-// as it was sent. Collects until the server closes or `waitMs` passes.
+// as it was sent. Collects until the server closes or `waitMs` passes. A
+// header given as undefined is left out.
 export function rawRequest(base, request, waitMs = 2000) {
     const url = new URL(base);
     return new Promise((resolve, reject) => {
@@ -100,7 +101,8 @@ export function rawRequest(base, request, waitMs = 2000) {
         };
         const lines = [`${request.method} ${request.path} HTTP/1.1`];
         for (const [k, v] of Object.entries(headers))
-            lines.push(`${k}: ${v}`);
+            if (undefined !== v)
+                lines.push(`${k}: ${v}`);
         socket.write(lines.join('\r\n') + '\r\n\r\n');
         if (request.body)
             socket.write(request.body);

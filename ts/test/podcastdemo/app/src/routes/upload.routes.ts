@@ -1,8 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { BufferContent } from '../content/content.js'
-import { checkDigest, parseDigestField } from '../content/digest.js'
-import { WAV_TYPE } from '../content/wav.js'
-import { type AppContext, episodeSlot, findEpisode } from '../context.js'
+import { checkDigest } from '../content/digest.js'
+import { type AppContext, episodeSlot } from '../context.js'
 import {
   badRequest,
   HttpError,
@@ -10,41 +9,17 @@ import {
   preconditionFailed,
   requireType,
   tooLarge,
+  tooManyUploads,
 } from '../errors.js'
 import type { Upload, UploadSlot } from '../types.js'
-import { VTT_TYPE } from './episode.routes.js'
+import { checkSpec, isUploadSlot, openBody, type OpenSpec } from './open.js'
 
 export const TUS_VERSION = '1.0.0'
 export const OFFSET_TYPE = 'application/offset+octet-stream'
 
-const SLOT_TYPE: Record<UploadSlot, string> = { audio: WAV_TYPE, transcript: VTT_TYPE }
-
 type UploadParams = { Params: { upload_id: string } }
 
-const createBody = {
-  type: 'object',
-  required: ['show_id', 'episode_id', 'size'],
-  properties: {
-    show_id: { type: 'string' },
-    episode_id: { type: 'string' },
-    slot: { type: 'string', enum: ['audio', 'transcript'] },
-    size: { type: 'integer', minimum: 1 },
-    type: { type: 'string' },
-    digest: { type: 'string' },
-  },
-  additionalProperties: false,
-}
-
 export const TUS_EXTENSIONS = 'creation,expiration,termination'
-
-type OpenSpec = {
-  show_id: string
-  episode_id: string
-  size: number
-  slot?: UploadSlot
-  type?: string
-  digest?: string
-}
 
 const httpDate = (iso: string) => new Date(iso).toUTCString()
 
@@ -71,7 +46,6 @@ async function requireTus(request: FastifyRequest, reply: FastifyReply) {
 
 export default function uploadRoutes(ctx: AppContext) {
   const limits = ctx.config.limits
-  const slotLimit = (slot: UploadSlot) => ('audio' === slot ? limits.audio : limits.transcript)
 
   const findUpload = (id: string): Upload => {
     const upload = ctx.uploads.get(id)
@@ -80,29 +54,9 @@ export default function uploadRoutes(ctx: AppContext) {
   }
 
   const open = (spec: OpenSpec): Upload => {
-    const slot: UploadSlot = spec.slot ?? 'audio'
-    findEpisode(ctx, spec.show_id, spec.episode_id)
-    const type = spec.type ?? SLOT_TYPE[slot]
-    if (type !== SLOT_TYPE[slot]) {
-      throw badRequest(`The ${slot} slot takes ${SLOT_TYPE[slot]}, not ${type}`)
-    }
-    if (undefined !== spec.digest && null == parseDigestField(spec.digest)) {
-      throw badRequest('digest is malformed')
-    }
-    if (spec.size > slotLimit(slot)) {
-      throw tooLarge(`The ${slot} slot takes at most ${slotLimit(slot)} bytes`)
-    }
-    if (ctx.uploads.count() >= limits.sessions) {
-      throw new HttpError(429, 'TooManyRequests', 'Too many open upload sessions')
-    }
-    return ctx.uploads.create({
-      show_id: spec.show_id,
-      episode_id: spec.episode_id,
-      size: spec.size,
-      slot,
-      type,
-      ...(undefined === spec.digest ? {} : { digest: spec.digest }),
-    })
+    const checked = checkSpec(ctx, spec)
+    if (ctx.uploads.count() >= limits.sessions) throw tooManyUploads()
+    return ctx.uploads.create(checked)
   }
 
   return async (fastify: FastifyInstance) => {
@@ -118,7 +72,7 @@ export default function uploadRoutes(ctx: AppContext) {
       if (!meta.show_id || !meta.episode_id) {
         throw badRequest('Upload-Metadata must name show_id and episode_id')
       }
-      if (undefined !== meta.slot && !(meta.slot in SLOT_TYPE)) {
+      if (undefined !== meta.slot && !isUploadSlot(meta.slot)) {
         throw badRequest('Upload-Metadata slot must be audio or transcript')
       }
       const size = Number(length)
@@ -139,7 +93,7 @@ export default function uploadRoutes(ctx: AppContext) {
 
     fastify.post<{ Body: OpenSpec }>(
       '/api/upload',
-      { schema: { body: createBody }, onRequest: tusCreate },
+      { schema: { body: openBody }, onRequest: tusCreate },
       async (request, reply) => {
         const upload = open(request.body)
         return reply

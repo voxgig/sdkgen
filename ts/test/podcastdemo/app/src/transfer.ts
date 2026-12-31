@@ -1,5 +1,5 @@
 import type { Readable } from 'node:stream'
-import type { FastifyReply, FastifyRequest } from 'fastify'
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { ifRangeHolds, noneMatch, parseRange } from './content/conditional.js'
 import type { Slot } from './store/SlotStore.js'
 
@@ -7,6 +7,8 @@ export interface DownloadOptions {
   ranges: boolean
   conditional: boolean
   disposition?: string
+  // False where the origin states no digest of the file.
+  digest?: boolean
 }
 
 export interface Download {
@@ -67,6 +69,24 @@ export function composeIntercepts(...all: (Intercept | undefined)[]): Intercept 
   }
 }
 
+// Has an intercept see the requests of a server or a plugin that `only` admits.
+export function addIntercept(
+  fastify: FastifyInstance,
+  { request: early, answer }: Intercept,
+  only: (request: FastifyRequest) => boolean = () => true,
+): void {
+  if (early) {
+    fastify.addHook('onRequest', async (request, reply) => {
+      if (only(request) && (await early(request, reply))) return reply
+    })
+  }
+  if (answer) {
+    fastify.addHook('preHandler', async (request, reply) => {
+      if (only(request) && (await answer(request, reply))) return reply
+    })
+  }
+}
+
 function displayType(type: string): string {
   return type.startsWith('text/') ? `${type}; charset=utf-8` : type
 }
@@ -88,8 +108,8 @@ export function planDownload(
   const full: Record<string, string> = {
     ...base,
     'content-type': displayType(info.type),
-    'repr-digest': info.digest,
   }
+  if (false !== options.digest) full['repr-digest'] = info.digest
   if (options.ranges) full['accept-ranges'] = 'bytes'
   if (options.disposition) full['content-disposition'] = options.disposition
 

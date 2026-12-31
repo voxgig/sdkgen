@@ -10,6 +10,7 @@ type Init = Omit<RequestInit, 'body'> & { body?: BodyInit | Buffer | null }
 export interface Running extends PodcastApp {
   base: string
   secondBase?: string
+  thirdBase?: string
   call(path: string, init?: Init): Promise<Response>
   close(): Promise<void>
 }
@@ -20,15 +21,13 @@ export async function start(options: BuildOptions = {}): Promise<Running> {
   await app.fastify.listen({ host: '127.0.0.1', port: 0 })
   const { port } = app.fastify.server.address() as AddressInfo
   const base = `http://127.0.0.1:${port}`
-  let secondBase: string | undefined
-  if (app.second) {
-    await app.second.fastify.listen({ host: '127.0.0.1', port: 0 })
-    secondBase = app.second.url('')
-  }
+  const others = [app.second, app.third].filter((o) => undefined !== o)
+  for (const other of others) await other.fastify.listen({ host: '127.0.0.1', port: 0 })
   return {
     ...app,
     base,
-    secondBase,
+    secondBase: app.second?.url(''),
+    thirdBase: app.third?.url(''),
     call(path, init = {}) {
       const headers = new Headers(init.headers)
       if (!headers.has('authorization')) headers.set('authorization', `Bearer ${TOKEN}`)
@@ -37,7 +36,7 @@ export async function start(options: BuildOptions = {}): Promise<Running> {
     },
     async close() {
       await app.fastify.close()
-      await app.second?.fastify.close()
+      for (const other of others) await other.fastify.close()
     },
   }
 }
@@ -82,10 +81,16 @@ export interface RawResult {
 }
 
 // One request over a bare socket, so a response that breaks HTTP can be seen
-// as it was sent. Collects until the server closes or `waitMs` passes.
+// as it was sent. Collects until the server closes or `waitMs` passes. A
+// header given as undefined is left out.
 export function rawRequest(
   base: string,
-  request: { method: string; path: string; headers?: Record<string, string>; body?: Buffer },
+  request: {
+    method: string
+    path: string
+    headers?: Record<string, string | undefined>
+    body?: Buffer
+  },
   waitMs = 2000,
 ): Promise<RawResult> {
   const url = new URL(base)
@@ -127,7 +132,7 @@ export function rawRequest(
       ...request.headers,
     }
     const lines = [`${request.method} ${request.path} HTTP/1.1`]
-    for (const [k, v] of Object.entries(headers)) lines.push(`${k}: ${v}`)
+    for (const [k, v] of Object.entries(headers)) if (undefined !== v) lines.push(`${k}: ${v}`)
     socket.write(lines.join('\r\n') + '\r\n\r\n')
     if (request.body) socket.write(request.body)
   })

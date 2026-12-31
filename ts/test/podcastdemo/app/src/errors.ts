@@ -20,6 +20,9 @@ export const unsupportedType = (got: string | undefined, want: string) =>
 
 export const tooLarge = (message: string) => new HttpError(413, 'ContentTooLarge', message)
 
+export const tooManyUploads = () =>
+  new HttpError(429, 'TooManyRequests', 'Too many open upload sessions')
+
 export const preconditionFailed = (message: string, headers: Record<string, string> = {}) =>
   new HttpError(412, 'PreconditionFailed', message, headers)
 

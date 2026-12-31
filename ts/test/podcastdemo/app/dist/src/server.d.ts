@@ -16,6 +16,7 @@ export interface PodcastApp {
     fastify: FastifyInstance;
     ctx: AppContext;
     second?: SecondOrigin;
+    third?: SecondOrigin;
     faults?: FaultStore;
 }
 export declare function buildApp(options?: BuildOptions): Promise<PodcastApp>;

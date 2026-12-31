@@ -1,25 +1,10 @@
 import { BufferContent } from '../content/content.js';
-import { checkDigest, parseDigestField } from '../content/digest.js';
-import { WAV_TYPE } from '../content/wav.js';
-import { episodeSlot, findEpisode } from '../context.js';
-import { badRequest, HttpError, notFound, preconditionFailed, requireType, tooLarge, } from '../errors.js';
-import { VTT_TYPE } from './episode.routes.js';
+import { checkDigest } from '../content/digest.js';
+import { episodeSlot } from '../context.js';
+import { badRequest, HttpError, notFound, preconditionFailed, requireType, tooLarge, tooManyUploads, } from '../errors.js';
+import { checkSpec, isUploadSlot, openBody } from './open.js';
 export const TUS_VERSION = '1.0.0';
 export const OFFSET_TYPE = 'application/offset+octet-stream';
-const SLOT_TYPE = { audio: WAV_TYPE, transcript: VTT_TYPE };
-const createBody = {
-    type: 'object',
-    required: ['show_id', 'episode_id', 'size'],
-    properties: {
-        show_id: { type: 'string' },
-        episode_id: { type: 'string' },
-        slot: { type: 'string', enum: ['audio', 'transcript'] },
-        size: { type: 'integer', minimum: 1 },
-        type: { type: 'string' },
-        digest: { type: 'string' },
-    },
-    additionalProperties: false,
-};
 export const TUS_EXTENSIONS = 'creation,expiration,termination';
 const httpDate = (iso) => new Date(iso).toUTCString();
 // tus Upload-Metadata: comma-separated pairs of a key and a base64 value.
@@ -45,7 +30,6 @@ async function requireTus(request, reply) {
 }
 export default function uploadRoutes(ctx) {
     const limits = ctx.config.limits;
-    const slotLimit = (slot) => ('audio' === slot ? limits.audio : limits.transcript);
     const findUpload = (id) => {
         const upload = ctx.uploads.get(id);
         if (!upload)
@@ -53,29 +37,10 @@ export default function uploadRoutes(ctx) {
         return upload;
     };
     const open = (spec) => {
-        const slot = spec.slot ?? 'audio';
-        findEpisode(ctx, spec.show_id, spec.episode_id);
-        const type = spec.type ?? SLOT_TYPE[slot];
-        if (type !== SLOT_TYPE[slot]) {
-            throw badRequest(`The ${slot} slot takes ${SLOT_TYPE[slot]}, not ${type}`);
-        }
-        if (undefined !== spec.digest && null == parseDigestField(spec.digest)) {
-            throw badRequest('digest is malformed');
-        }
-        if (spec.size > slotLimit(slot)) {
-            throw tooLarge(`The ${slot} slot takes at most ${slotLimit(slot)} bytes`);
-        }
-        if (ctx.uploads.count() >= limits.sessions) {
-            throw new HttpError(429, 'TooManyRequests', 'Too many open upload sessions');
-        }
-        return ctx.uploads.create({
-            show_id: spec.show_id,
-            episode_id: spec.episode_id,
-            size: spec.size,
-            slot,
-            type,
-            ...(undefined === spec.digest ? {} : { digest: spec.digest }),
-        });
+        const checked = checkSpec(ctx, spec);
+        if (ctx.uploads.count() >= limits.sessions)
+            throw tooManyUploads();
+        return ctx.uploads.create(checked);
     };
     return async (fastify) => {
         // tus creation: an empty POST carrying Upload-Length and Upload-Metadata.
@@ -91,7 +56,7 @@ export default function uploadRoutes(ctx) {
             if (!meta.show_id || !meta.episode_id) {
                 throw badRequest('Upload-Metadata must name show_id and episode_id');
             }
-            if (undefined !== meta.slot && !(meta.slot in SLOT_TYPE)) {
+            if (undefined !== meta.slot && !isUploadSlot(meta.slot)) {
                 throw badRequest('Upload-Metadata slot must be audio or transcript');
             }
             const size = Number(length);
@@ -110,7 +75,7 @@ export default function uploadRoutes(ctx) {
                 .headers({ location: `/api/upload/${upload.id}`, 'upload-expires': httpDate(upload.expires) })
                 .send();
         };
-        fastify.post('/api/upload', { schema: { body: createBody }, onRequest: tusCreate }, async (request, reply) => {
+        fastify.post('/api/upload', { schema: { body: openBody }, onRequest: tusCreate }, async (request, reply) => {
             const upload = open(request.body);
             return reply
                 .code(201)

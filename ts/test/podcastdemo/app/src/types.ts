@@ -38,6 +38,31 @@ export interface Upload {
   expires: string
 }
 
+// An upload in parts. `expires` is a time in milliseconds, unlike an Upload's.
+export interface Multipart {
+  show_id: string
+  episode_id: string
+  slot: UploadSlot
+  size: number
+  type: string
+  digest?: string
+  expires: number
+}
+
+// An upload session at the storage, spoken to as Graph or Google has it.
+export interface StorageSession {
+  way: 'graph' | 'google'
+  key: string
+  type: string
+  episode_id: string
+  record: () => unknown
+  expires: number
+  size?: number
+  offset: number
+  chunks: Buffer[]
+  done: boolean
+}
+
 export interface ShowView extends Show {
   artwork?: FileInfo
 }

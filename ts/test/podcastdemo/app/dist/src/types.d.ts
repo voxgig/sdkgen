@@ -32,6 +32,27 @@ export interface Upload {
     complete: boolean;
     expires: string;
 }
+export interface Multipart {
+    show_id: string;
+    episode_id: string;
+    slot: UploadSlot;
+    size: number;
+    type: string;
+    digest?: string;
+    expires: number;
+}
+export interface StorageSession {
+    way: 'graph' | 'google';
+    key: string;
+    type: string;
+    episode_id: string;
+    record: () => unknown;
+    expires: number;
+    size?: number;
+    offset: number;
+    chunks: Buffer[];
+    done: boolean;
+}
 export interface ShowView extends Show {
     artwork?: FileInfo;
 }

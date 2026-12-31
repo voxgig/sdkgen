@@ -1,15 +1,18 @@
 import type { Config } from './config.js';
+import { ExpiringStore } from './store/ExpiringStore.js';
 import { EpisodeStore, ShowStore } from './store/RecordStore.js';
 import { SlotStore } from './store/SlotStore.js';
 import { UploadStore } from './store/UploadStore.js';
 import type { Intercept } from './transfer.js';
-import type { Episode, EpisodeView, Show, ShowView } from './types.js';
+import type { Episode, EpisodeView, Multipart, Show, ShowView, StorageSession } from './types.js';
 export interface AppContext {
     config: Config;
     shows: ShowStore;
     episodes: EpisodeStore;
     slots: SlotStore;
     uploads: UploadStore;
+    multiparts: ExpiringStore<Multipart>;
+    sessions: ExpiringStore<StorageSession>;
     intercept: Intercept;
 }
 export declare function makeContext(config: Config, intercept?: Intercept): AppContext;
