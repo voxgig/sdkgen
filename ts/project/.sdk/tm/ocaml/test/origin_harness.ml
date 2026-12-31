@@ -165,6 +165,8 @@ let api_reply (world : world) (sent : arrival) (path : string) : value =
   | "/up" -> moved_to 307 landed
   | "/up-other" -> moved_to 307 (otherhost ^ "/landed")
   | "/away-back" -> moved_to 307 (otherhost ^ "/back")
+  | "/files/again" -> if String.contains sent.url '?' then ok_reply () else moved_to 307 "?token=1"
+  | "/files/next" -> moved_to 307 "/ok?next=https://files.example.test/a"
   | "/home" | "/ok" -> ok_reply ()
   | _ -> if world.moved = "" then ok_reply () else moved_to 307 world.moved
 

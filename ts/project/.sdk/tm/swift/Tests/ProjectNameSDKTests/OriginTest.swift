@@ -710,6 +710,27 @@ final class OriginTest: XCTestCase {
     XCTAssertFalse(apiOrigin(based, OriginTest.otherhost + "/elsewhere"))
   }
 
+  func testTheTlsTrustHoldsThereAndWhereARequestThatIsNotBareBegan() throws {
+    let client = try open(vm(("base", .string("https://api.example.test"))))
+    let api = "https://api.example.test/x"
+    let files = "https://files.example.test/f"
+    let moved = "https://eu.example.test/x"
+    let bare = markBare(files, vm(("headers", .map(VMap()))))
+    let declared = servers("https://files.example.test")
+    let rows: [(String, String, VMap, VMap?, Bool)] = [
+      (api, api, VMap(), nil, true), (files, api, VMap(), nil, false),
+      ("http://api.example.test/x", api, VMap(), nil, false),
+      // A chain that comes back, and a server that the operation declares.
+      (api, files, VMap(), nil, true), (files, api, VMap(), declared, true),
+      // A request that a feature sent elsewhere, credentials and all.
+      (moved, moved, VMap(), nil, true), (files, moved, VMap(), nil, false),
+      (files, files, bare, nil, false), (api, files, bare, nil, true),
+    ]
+    for (url, first, fetchdef, point, held) in rows {
+      XCTAssertEqual(trustHolds(contextOf(client, point), url, first, fetchdef), held, url + " after " + first)
+    }
+  }
+
   // --- a server a point declares, as the client reaches it --------------------
 
   private func server() -> VMap {
@@ -754,6 +775,11 @@ final class OriginTest: XCTestCase {
       serverUrl(based, .map(vm(("url", .string("/upload"))))).url)
     XCTAssertEqual("https://api.example.test/v2/upload",
       serverUrl(based, .map(vm(("url", .string("upload"))))).url)
+    XCTAssertEqual("https://api.example.test/open?next=https://files.example.test/a",
+      serverUrl(based, .map(vm(("url", .string("/open?next=https://files.example.test/a"))))).url)
+    let bare = try live(vm(("base", .string("https://api.example.test/v2"))))
+    XCTAssertEqual("https://api.example.test/v2?version=2",
+      serverUrl(bare, .map(vm(("url", .string("?version=2"))))).url)
   }
 
   func testAVariableThatOpensTheUrlIsItsOriginGivenHttpsWhereItsValueNamesNoScheme() throws {

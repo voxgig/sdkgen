@@ -654,6 +654,31 @@ public class OriginTest : IClassFixture<OriginListeners>
         Assert.False(SdkUtility.ApiOrigin(based, _at.OtherHost + "/elsewhere"));
     }
 
+    [Fact]
+    public void TheTlsTrustHoldsThereAndWhereARequestThatIsNotBareBegan()
+    {
+        var client = Open(Map("base", "https://api.example.test"));
+        const string api = "https://api.example.test/x";
+        const string files = "https://files.example.test/f";
+        const string moved = "https://eu.example.test/x";
+        var bare = SdkUtility.MarkBare(files, Map("headers", Map()));
+        foreach (var (url, first, fetchdef, point, held) in
+            new (string, string, Dictionary<string, object?>, Dictionary<string, object?>?, bool)[]
+            {
+                (api, api, Map(), null, true), (files, api, Map(), null, false),
+                ("http://api.example.test/x", api, Map(), null, false),
+                // A chain that comes back, and a server that the operation declares.
+                (api, files, Map(), null, true), (files, api, Map(), Servers("https://files.example.test"), true),
+                // A request that a feature sent elsewhere, credentials and all.
+                (moved, moved, Map(), null, true), (files, moved, Map(), null, false),
+                (files, files, bare, null, false), (api, files, bare, null, true),
+            })
+        {
+            Assert.True(held == SdkUtility.TrustHolds(Ctx(client, point), url, first, fetchdef),
+                url + " after " + first);
+        }
+    }
+
     // --- a server a point declares, as the client reaches it --------------------
 
     private static readonly Dictionary<string, object?> ServerDef = Map("url", "https://eu.files.example.test/v1",
@@ -704,6 +729,10 @@ public class OriginTest : IClassFixture<OriginListeners>
         var based = Live(Map("base", "https://api.example.test/v2/"));
         Assert.Equal("https://api.example.test/upload", SdkUtility.ServerUrl(based, Map("url", "/upload")).Url);
         Assert.Equal("https://api.example.test/v2/upload", SdkUtility.ServerUrl(based, Map("url", "upload")).Url);
+        Assert.Equal("https://api.example.test/open?next=https://files.example.test/a",
+            SdkUtility.ServerUrl(based, Map("url", "/open?next=https://files.example.test/a")).Url);
+        Assert.Equal("https://api.example.test/v2?version=2",
+            SdkUtility.ServerUrl(Live(Map("base", "https://api.example.test/v2")), Map("url", "?version=2")).Url);
     }
 
     [Fact]

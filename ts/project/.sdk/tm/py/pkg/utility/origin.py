@@ -124,6 +124,12 @@ def is_bare(fetchdef: Any) -> bool:
     return isinstance(fetchdef, dict) and isinstance(fetchdef.get("bare"), BareRecord)
 
 
+# The client's own tls trust judges the API's origins, and where a request that
+# is not bare began, as its credentials went there.
+def trust_holds(ctx: Any, url: Any, first: Any, fetchdef: Any) -> bool:
+    return (not is_bare(fetchdef) and origin_of(first) == origin_of(url)) or api_origin(ctx, url)
+
+
 # The record of a bare request: its definition's, else its call's for the URL.
 # While a call has one on its way, a request to neither its URL nor one of the
 # API's origins is that request with its URL changed.

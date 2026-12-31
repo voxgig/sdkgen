@@ -162,6 +162,20 @@ function isBare(fetchdef) {
 }
 
 
+// The client's own `tls` trust judges the API's origins, and where a request that is not bare began.
+/**
+ * @param {Context} ctx
+ * @param {string} url
+ * @param {string} first
+ * @param {any} fetchdef
+ * @returns {boolean}
+ */
+function trustHolds(ctx, url, first, fetchdef) {
+  return (!isBare(fetchdef) && originOf(first) === originOf(url)) ||
+    apiOrigin(ctx, url, linkOf(ctx, fetchdef))
+}
+
+
 // The record of a bare request: its definition's, else its call's latest for
 // the URL, an ended one too: an attempt given up on can still come. One to
 // neither such a URL nor one of the API's origins is bare with its URL changed.
@@ -254,8 +268,7 @@ function bareChecked(ctx, url, fetchdef) {
 }
 
 
-// The check in front of the transport the client installed: its own, the
-// test feature's mock or a caller's fetcher.
+// The check in front of the transport the client installed: its own, the mock or a caller's fetcher.
 /**
  * @param {(ctx: Context, url: string, fetchdef: any) => Promise<any>} inner
  * @returns {(ctx: Context, url: string, fetchdef: any) => Promise<any>}
@@ -280,4 +293,5 @@ module.exports = {
   markBare,
   originOf,
   serverUrl,
+  trustHolds,
 }

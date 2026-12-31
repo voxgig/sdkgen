@@ -381,7 +381,26 @@
         (let [ctx (live (vs/jm "base" base))]
           (core/out-set! ctx "direct" (vs/jm "path" (str @otherhost "/direct") "query" (vs/jm)))
           (t/is-eq (core/api-origin ctx (str @otherhost "/elsewhere")) given? (str "base " base))
-          (t/is-eq (core/api-origin ctx (str @apibase "/elsewhere")) away? (str "base " base)))))]])
+          (t/is-eq (core/api-origin ctx (str @apibase "/elsewhere")) away? (str "base " base)))))]
+
+   ["the tls trust holds there, and where a request that is not bare began"
+    (fn []
+      (let [sdk (open (vs/jm "base" "https://api.example.test"))
+            api "https://api.example.test/x"
+            files "https://files.example.test/f"
+            moved "https://eu.example.test/x"
+            bare (core/mark-bare files (vs/jm "headers" (vs/jm)))]
+        (doseq [[url from fetchdef point held?]
+                [[api api (vs/jm) nil true] [files api (vs/jm) nil false]
+                 ["http://api.example.test/x" api (vs/jm) nil false]
+                 ;; A chain that comes back, and a server that the operation declares.
+                 [api files (vs/jm) nil true]
+                 [files api (vs/jm) (servers "https://files.example.test") true]
+                 ;; A request that a feature sent elsewhere, credentials and all.
+                 [moved moved (vs/jm) nil true] [files moved (vs/jm) nil false]
+                 [files files bare nil false] [api files bare nil true]]]
+          (t/is-eq (core/trust-holds? (ctx-of sdk point) url from fetchdef) held?
+                   (str url " after " from)))))]])
 
 (def ^:private SERVER
   {"url" "https://eu.files.example.test/v1" "template" "https://{region}.files.example.test/{version}"
@@ -414,9 +433,13 @@
 
    ["a relative server resolves against the base"
     (fn []
-      (let [ctx (live (vs/jm "base" "https://api.example.test/v2/"))]
+      (let [ctx (live (vs/jm "base" "https://api.example.test/v2/"))
+            bare (live (vs/jm "base" "https://api.example.test/v2"))]
         (t/is-eq (:url (core/server-url ctx {"url" "/upload"})) "https://api.example.test/upload" "rooted")
-        (t/is-eq (:url (core/server-url ctx {"url" "upload"})) "https://api.example.test/v2/upload" "relative")))]
+        (t/is-eq (:url (core/server-url ctx {"url" "upload"})) "https://api.example.test/v2/upload" "relative")
+        (t/is-eq (:url (core/server-url ctx {"url" "/open?next=https://files.example.test/a"}))
+                 "https://api.example.test/open?next=https://files.example.test/a" "a URL in its query")
+        (t/is-eq (:url (core/server-url bare {"url" "?version=2"})) "https://api.example.test/v2?version=2" "a query alone")))]
 
    ["a variable that opens the URL is its origin, given https where its value names no scheme"
     (fn []
