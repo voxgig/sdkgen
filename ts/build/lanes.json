@@ -619,15 +619,30 @@
     }
   },
   "js": {
-    "shards": 1,
+    "shards": 2,
     "weights": {
       "a GET-only run refuses the token exchange and a vault login before they are sent": 33,
+      "binary lane on a signing primary: the binary and codec suites run on the scheme they pin": 39,
+      "binary lane with every feature and a bought credential": 48,
+      "binary lane with every feature and a scheme that signs": 42,
+      "binary lane with every feature and options that moved": 55,
+      "binary lane: every slot moves through the feature": 39,
+      "binary trim: the digest plugin leaves nothing behind": 38,
+      "binary trim: the fs plugin leaves nothing behind": 38,
+      "binary trim: the indirect plugin leaves nothing behind": 14,
+      "binary trim: the resume plugin leaves nothing behind": 38,
+      "binary trim: the session-google plugin leaves nothing behind": 36,
+      "binary trim: the session-graph plugin leaves nothing behind": 33,
+      "binary trim: the session-rufh plugin leaves nothing behind": 36,
+      "binary trim: the session-tus plugin leaves nothing behind": 33,
+      "binary trim: the stream plugin leaves nothing behind": 38,
       "make test passes": 24,
       "make test passes against a client whose options moved": 44,
-      "make test passes for a GraphQL API": 16,
-      "make test passes for records keyed by another name than id": 17,
-      "make test passes where a load answers a file and a create sends one": 24,
-      "with no logging package installed": 25
+      "make test passes for a GraphQL API": 17,
+      "make test passes for records keyed by another name than id": 18,
+      "make test passes for shapes that real definitions declare": 26,
+      "make test passes where a load answers a file and a create sends one": 29,
+      "with no logging package installed": 26
     }
   },
   "kotlin": {
@@ -819,7 +834,7 @@
     }
   },
   "ocaml": {
-    "shards": 7,
+    "shards": 9,
     "weights": {
       "a GET-only run refuses the token exchange and a vault login before they are sent": 29,
       "a credential carried as a cookie": 102,
