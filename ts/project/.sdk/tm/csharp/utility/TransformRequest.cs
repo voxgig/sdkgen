@@ -20,7 +20,7 @@ public static partial class SdkUtility
         }
 
         // A hook may have set it.
-        ctx.Reqdata = Helpers.ToMapAny(Plain(ctx.Reqdata)) ?? new();
+        ctx.Reqdata = Helpers.ToMapAny(DataForm(ctx.Reqdata)) ?? new();
         var data = OmitKeys(ctx.Reqdata, RoutedArgNames(ctx));
 
         var transform = Helpers.ToMapAny(StructUtils.GetProp(point, "transform"));

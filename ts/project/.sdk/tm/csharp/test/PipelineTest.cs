@@ -2917,7 +2917,11 @@ public class PipelineTest
     private static string BodyOf(string kind, string name, object val, string? style = null)
     {
         var (client, utility) = PlClient(null);
-        var ctx = PlCtx(client, utility, null);
+        var ctx = utility.MakeContext(new()
+        {
+            ["opname"] = "create", ["client"] = client, ["utility"] = utility,
+            ["reqdata"] = new Dictionary<string, object?> { [name] = val },
+        }, client.GetRootCtx());
         ctx.Op = new Operation(new() { ["name"] = "create", ["input"] = "data" });
         ctx.Point = new Dictionary<string, object?>
         {
@@ -2932,7 +2936,6 @@ public class PipelineTest
                 },
             },
         };
-        ctx.Reqdata = (Dictionary<string, object?>)SdkUtility.PlainRecord(new Dictionary<string, object?> { [name] = val })!;
         ctx.Spec = ReqSpec();
         try
         {
@@ -3058,6 +3061,7 @@ public class PipelineTest
             ("hi", new[] { "hi" }), (new System.Text.StringBuilder("hi"), new[] { "hi" }), (text, new[] { "hi" }),
             (new ReadOnlyMemory<byte>(text), new[] { "hi" }), (BinarySource.Bytes(text), new[] { "hi" }),
             (new Memory<byte>(text), new[] { "hi" }), (new ArraySegment<byte>(text), new[] { "hi" }),
+            (new object[] { new ArraySegment<byte>(text, 1, 1), text }, new[] { "i", "hi" }),
             (new List<byte[]> { text, text }, new[] { "hi", "hi" }), (7, new[] { "7" }), (2.5, new[] { "2.5" }),
             (true, new[] { "true" }), (new { a = new[] { 1 } }, new[] { "{\"a\":[1]}" }),
             (new OwnKey { Low = 2 }, new[] { "{\"Low\":2}" }), (Day, new[] { "2026-01-02T03:04:05Z" }),
@@ -3086,6 +3090,20 @@ public class PipelineTest
         })
         {
             NoJsonForm(BodyOf("multipart", "file", val), "file" + at, kind);
+        }
+    }
+
+    [Fact]
+    public void PassedASegmentOfBytesInAJsonBodyIsItsNumbers()
+    {
+        var held = new ArraySegment<byte>(new byte[] { 0, 104, 105 }, 1, 2);
+        foreach (var op in new[] { "create", "update", "patch" })
+        {
+            var driven = new Driven("`body.items`", true);
+            if (driven.Run(op, new() { ["blob"] = held, ["of"] = new Dictionary<string, object?> { ["v"] = held } }) != null)
+            {
+                Assert.Equal("{\"blob\":[104,105],\"of\":{\"v\":[104,105]}}", driven.Asked["body"]);
+            }
         }
     }
 

@@ -81,6 +81,10 @@ public static partial class SdkUtility
     // The names and values of a record, whatever its own text.
     internal static object? PlainRecord(object? value) => PlainIn(value, new Walk(own => own, value));
 
+    // The data of a call, where a segment of bytes may be a file. In a JSON body
+    // it is a list of numbers, as .NET's writer gives it.
+    internal static object? DataForm(object? value) => PlainIn(value, new Walk(own => own, value) { Files = true });
+
     internal static object? BodyForm(object? value) => PlainIn(value, new Walk(null));
 
     // A value as the server that gets it in a path or a header reads it.
@@ -141,6 +145,7 @@ public static partial class SdkUtility
         internal readonly Func<object, object>? Own;
         // Read for its names, whatever its text.
         internal readonly object? Root;
+        internal bool Files;
         internal int Circles;
         internal bool Formless;
         internal bool Owned;
@@ -231,6 +236,8 @@ public static partial class SdkUtility
         }
         switch (value)
         {
+            case ArraySegment<byte> when walk.Files:
+                return value;
             case Dictionary<string, object?> map:
                 return PlainMap(map, walk);
             case List<object?> list:
@@ -653,18 +660,20 @@ public static partial class SdkUtility
     // An ArgumentException names the first value JSON has no form for.
     internal static Dictionary<string, object?> FormFields(object? given, bool files)
     {
-        var fields = Helpers.ToMapAny(BodyForm(given)) ?? new();
-        foreach (var (name, value) in fields)
+        var fields = new Dictionary<string, object?>();
+        foreach (var (name, value) in Helpers.ToMapAny(DataForm(given)) ?? new())
         {
             var list = IsBytes(value) ? null : value as IList;
             var items = list?.Cast<object?>().ToList() ?? new List<object?> { value };
             for (var i = 0; i < items.Count; i++)
             {
+                items[i] = IsBytes(items[i]) ? items[i] : BodyForm(items[i]);
                 if (!IsBytes(items[i]) && items[i] is not BinarySourceBase && !(files && IsRead(items[i])))
                 {
                     RefuseFormless(items[i], list == null ? name : name + "." + i);
                 }
             }
+            fields[name] = list == null ? items[0] : items;
         }
         return fields;
     }
