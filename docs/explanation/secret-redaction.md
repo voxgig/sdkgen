@@ -77,9 +77,11 @@ A field can also sit in a text: a result keeps the answer of the server as
 text and masks the same fields there, each where it stands, and the rest of
 the text stays as the server wrote it. That holds for an event stream, for a
 list of JSON lines, for JSON held in a JSON string, and for a text that is cut
-short. In the other targets only registered values are masked in a text, so an
-access token that the server sent under `access_token` shows in `text` where
-`body` masks it.
+short. JSON inside strings is followed eight strings deep. Inside the eighth,
+a string with an escape is masked whole, since each string that is written
+back doubles the backslashes inside it. In the other targets only registered
+values are masked in a text, so an access token that the server sent under
+`access_token` shows in `text` where `body` masks it.
 
 ## One choke point
 

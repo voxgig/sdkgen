@@ -48,6 +48,10 @@ my $URL_START = qr{https?(?:://|%3A%2F%2F)|[as][hf]r[0u][cu](?:[hf]m6ly|dovl)}i;
 # than this.
 my $MOST_URLS = 8;
 
+# How many JSON strings deep a text is searched: each doubles the backslashes of
+# what it holds.
+my $MAXNEST = 8;
+
 # An escape in a JSON string, both halves of a surrogate pair in one; and what
 # no such string holds between its quotes.
 my $ESCAPE = qr{\\(?:(["\\/bfnrt])|u([dD][89abAB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})
@@ -69,9 +73,10 @@ sub _dropped {
   return ref $v && Scalar::Util::refaddr($v) == Scalar::Util::refaddr($DROP) ? 1 : 0;
 }
 
+# A name as it is compared: in characters, which the names of the config are not.
 sub normkey {
   my ($key) = @_;
-  my $k = lc("$key");
+  my $k = lc characters("$key");
   $k =~ s/[-_]//g;
   return $k;
 }
@@ -153,14 +158,15 @@ sub call_links {
     }
   };
 
-  my @fields;
+  my (@fields, %named);
   for my $path (@$paths) {
     if (begins($path, 'header:')) {
       my $headers = ref $ctx->{response} ? $ctx->{response}{headers} : undef;
       $add->(ProjectNameUtilities::header_value($headers, lc substr($path, length 'header:')));
     }
     else {
-      push @fields, [ split /\./, $path ];
+      # The config holds a name as bytes, and an answer as characters.
+      push @fields, map { [ split /\./ ] } grep { !$named{$_}++ } bytes_of($path), characters($path);
     }
   }
 
@@ -344,18 +350,18 @@ sub mask_bytes {
 sub clean_string {
   my ($cfg, $text) = @_;
   my $bytes = bytes_of($text);
-  my $out = clean_bytes($cfg, $bytes);
+  my $out = clean_bytes($cfg, $bytes, 0);
   return $text if $out eq $bytes;
   utf8::decode($out) if utf8::is_utf8($text) || $bytes !~ /[^\x00-\x7f]/;
   return $out;
 }
 
-# (HashRef $cfg, Str $text) -> Str
+# (HashRef $cfg, Str $text, Int $nest) -> Str
 sub clean_bytes {
-  my ($cfg, $text) = @_;
+  my ($cfg, $text, $nest) = @_;
   my $links = $cfg->{links};
   return mask_bytes($cfg, $text) if $links && $links->{alone}{$text};
-  my @spans = index($text, '"') < 0 ? () : field_spans($cfg, \$text);
+  my @spans = index($text, '"') < 0 ? () : field_spans($cfg, \$text, $nest);
   push @spans, link_spans($cfg, $links, \$text) if $links;
   my $out = mask_spans($cfg, \$text, \@spans);
   for my $value (@{ $cfg->{values} }) {
@@ -416,9 +422,9 @@ sub link_spans {
 # holds JSON or a link in turn. A text need not begin where a string does, so
 # each quote may open one: every second quote belongs to the same reading,
 # which masks a value within another once.
-# (HashRef $cfg, ScalarRef $text) -> List of ArrayRef
+# (HashRef $cfg, ScalarRef $text, Int $nest) -> List of ArrayRef
 sub field_spans {
-  my ($cfg, $text) = @_;
+  my ($cfg, $text, $nest) = @_;
   my $alone = $cfg->{links} ? $cfg->{links}{alone} : {};
   my (@spans, %named);
   my @masked = (0, 0);
@@ -438,7 +444,8 @@ sub field_spans {
       }
     }
     my $held = $token =~ $ESCAPED ? unquote_cut($token) : undef;
-    my $clear = defined $held ? clean_bytes($cfg, $held) : undef;
+    my $clear = !defined $held ? undef
+      : $nest < $MAXNEST ? clean_bytes($cfg, $held, $nest + 1) : mask_bytes($cfg, '');
     push @spans, [$at, $next, quote($clear)] if defined $held && $held ne $clear;
     my $link = %$alone ? between($token) : '';
     push @spans, [$at + 1, $at + 1 + length $link, mask_bytes($cfg, $link)] if $alone->{$link};
