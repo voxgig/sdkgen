@@ -394,6 +394,7 @@ function Sessions:token(entity, def)
     offset = whole(state.offset) or 0,
     size = whole(state.size) or whole(record.size),
     url = state.location,
+    refused = state.refused,
   }
   if state.sha256 ~= nil and whole(state.offset) ~= nil then
     token.sha256 = state.sha256
@@ -433,6 +434,9 @@ function Sessions:resume(entity, def, token)
   if token.sha256 ~= nil and not (type(token.sha256) == "string"
       and string.match(token.sha256, DIGEST) ~= nil) then
     invalid("holds a digest that is not a SHA-256 value")
+  end
+  if token.refused ~= nil then
+    invalid("is of an upload that was refused: open a new one")
   end
   local url, origin = nil, nil
   if token.url ~= nil then
@@ -513,6 +517,10 @@ end
 
 function Sessions:_send(entity, def, dialect, state, cursor, opts, ctrl)
   local ctx = entity._entctx
+  if state.refused ~= nil then
+    raise(conflict(ctx, "ended with HTTP " .. string.format("%d", state.refused) ..
+      " and takes no more bytes: open a new one"))
+  end
   local options = type(self.feature.options.session) == "table" and self.feature.options.session or {}
   opts = type(opts) == "table" and opts or {}
   ctrl = type(ctrl) == "table" and ctrl or {}
@@ -575,7 +583,7 @@ function Sessions:_send(entity, def, dialect, state, cursor, opts, ctrl)
   local sent = offset
   local failures = 0
   local rewinds = 0
-  local complete = offset == size and (not signals or first.complete == true)
+  local complete = false
 
   -- An offset the server states: whole, within what was sent and the size;
   -- one behind what it acknowledged is a rewind, which no later success
@@ -597,6 +605,13 @@ function Sessions:_send(entity, def, dialect, state, cursor, opts, ctrl)
     acked = math.max(acked, told)
     return told
   end
+  -- The server's word completes an upload at its last byte, and refuses one before it.
+  local function judge(said)
+    if said == true and offset < size then
+      raise(conflict(ctx, "marked the upload complete before its last byte"))
+    end
+    complete = offset == size and (not signals or said == true)
+  end
   local function settle(at)
     offset = at
     state.offset = at
@@ -609,22 +624,28 @@ function Sessions:_send(entity, def, dialect, state, cursor, opts, ctrl)
   local function reread()
     local read = self:_offset(entity, def, dialect, ctrl)
     settle(stated(read.offset))
-    complete = offset == size and (not signals or read.complete == true)
+    judge(read.complete)
   end
+  judge(first.complete)
 
   while not complete do
     local length = math.min(chunk, size - offset)
     local finish = offset + length
     local final = finish == size
     sent = math.max(sent, finish)
-    local ok, answer = pcall(self._append, self, entity, def, dialect, cursor, offset, length,
-      size, ctrl)
+    local transfer = self:_transfer(dialect, "append", dialect.append_headers(offset, length, final))
+    local ok, err = pcall(self._append, self, entity, def, transfer, cursor, offset, length, ctrl)
+    local answer = transfer.session.answer or {}
     if not ok then
-      local err = answer
       if code_of(err) == "request_aborted" or Control.cancelled(signal) then
         raise(err)
       end
       local status = status_of(err)
+      -- The upload is whole, and what it was for refused it: no append changes that.
+      if 400 <= status and signals and dialect.complete_of(answer) == true then
+        state.refused = status
+        raise(err)
+      end
       if status == 404 or status == 410 then
         raise(gone(ctx, status))
       end
@@ -644,6 +665,10 @@ function Sessions:_send(entity, def, dialect, state, cursor, opts, ctrl)
       if signals then
         confirms = dialect.complete_of(answer)
       end
+      -- An answer that says only whether the upload is complete took the whole append.
+      if moved == nil and not toolong and not final and confirms ~= nil then
+        moved = finish
+      end
       local judged = true
       if moved == nil and not toolong then
         if not (signals and final) then
@@ -662,6 +687,9 @@ function Sessions:_send(entity, def, dialect, state, cursor, opts, ctrl)
       if judged then
         local was = offset
         settle(stated(moved, toolong))
+        if confirms == true then
+          judge(true)
+        end
         if final and offset == size then
           if not signals or confirms ~= false then
             complete = true
@@ -743,16 +771,13 @@ function Sessions:_offset(entity, def, dialect, ctrl)
 end
 
 
-function Sessions:_append(entity, def, dialect, cursor, offset, length, size, ctrl)
-  local transfer = self:_transfer(dialect, "append",
-    dialect.append_headers(offset, length, offset + length == size))
+function Sessions:_append(entity, def, transfer, cursor, offset, length, ctrl)
   transfer.total = length
   local _, err = entity[def.append](entity, { [media.RAW_BODY] = slice(cursor, offset, length) },
     with(ctrl, transfer))
   if err ~= nil then
     raise(err)
   end
-  return transfer.session.answer or {}
 end
 
 

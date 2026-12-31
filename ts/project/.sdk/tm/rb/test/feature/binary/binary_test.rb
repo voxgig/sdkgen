@@ -3394,7 +3394,7 @@ class ProjectNameBinarySessionTest < Minitest::Test
     if k["dialect"] == "tus" && (headers["tus-resumable"] != "1.0.0" || type != "application/offset+octet-stream")
       return [412, own, nil]
     end
-    if k["dialect"] == "ietf" && (headers["upload-draft-interop-version"] != "10" ||
+    if k["dialect"] == "ietf" && (headers["upload-draft-interop-version"] != "11" ||
         type != "application/partial-upload")
       return [400, {}, nil]
     end
@@ -3532,11 +3532,14 @@ class ProjectNameBinarySessionTest < Minitest::Test
   # dialect does, unless the case's script answers first.
   class Scripted
     attr_accessor :size, :bytes, :patches, :reads, :puts, :complete
+    attr_reader :asked
 
-    def initialize(ref, read: nil, append: nil)
+    def initialize(ref, read: nil, append: nil, location: nil)
       @ref = ref
       @read = read
       @append = append
+      @location = location
+      @asked = ""
       @size = 0
       @bytes = "".b
       @patches = 0
@@ -3576,7 +3579,9 @@ class ProjectNameBinarySessionTest < Minitest::Test
         if method == "POST"
           @size = JSON.parse(body.empty? ? "{}" : body)["size"].to_i
           @complete = tus? && @size.zero?
-          return say([201, { "location" => URI.parse(url).path + "/s1" }, { "id" => "s1", "size" => @size, "offset" => 0 }])
+          @asked = url
+          location = @location || "#{URI.parse(url).path}/s1"
+          return say([201, { "location" => location }, { "id" => "s1", "size" => @size, "offset" => 0 }])
         end
         if method == "GET"
           @reads += 1
@@ -3912,6 +3917,76 @@ class ProjectNameBinarySessionTest < Minitest::Test
     t.assert_equal content(18), confirmed.bytes
   end
 
+  add("H32: an IETF append answered with Upload-Complete alone took all it was sent") do |t, ref|
+    next unless ref["dialect"] == "ietf"
+    s = scripted(ref, append: lambda { |s, offset, body, last|
+      next nil if offset != s.bytes.bytesize
+      s.bytes << body
+      s.complete = last
+      [204, s.done(last)]
+    })
+    _sdk, ent = scripted_open(ref, s, { "session" => { "chunk" => 1000 } })
+    t.assert_same ent, ent.send(content(18))
+    t.assert_equal content(18), s.bytes
+    t.assert_equal [5, 1], [s.patches, s.reads]
+  end
+
+  add("H32: an IETF upload whose target refuses it is over") do |t, ref|
+    next unless ref["dialect"] == "ietf"
+    [[403, 1], [422, 5]].each do |status, at|
+      s = scripted(ref, append: lambda { |s, _offset, body, _last|
+        next nil if at != s.patches
+        s.bytes << body
+        s.complete = true
+        [status, s.done(true), { "message" => "refused" }]
+      })
+      sdk, ent = scripted_open(ref, s, { "session" => { "chunk" => 1000 } })
+      t.assert_equal status, refused { ent.send(content(18)) }.status
+      again = conflicted(t, "sent again") { ent.send(content(18)) }
+      t.assert_match(/ended with HTTP #{status}/, again.message)
+      t.assert_equal [at, 1], [s.patches, s.reads], "requests after #{status}"
+      token = JSON.parse(JSON.generate(ent.token))
+      t.assert_equal status, token["refused"]
+      t.assert_equal "binary_resume_invalid", refused { sdk.public_send(ref["accessor"]).resume(token) }.code
+    end
+  end
+
+  add("H32: an IETF upload that is complete before its last byte is refused") do |t, ref|
+    next unless ref["dialect"] == "ietf"
+    early = lambda do |patches, **script|
+      s = scripted(ref, **script)
+      _sdk, ent = scripted_open(ref, s, { "session" => { "chunk" => 1000 } })
+      t.assert_match(/before its last byte/, conflicted(t, "complete early") { ent.send(content(18)) }.message)
+      t.assert_equal [patches, 1], [s.patches, s.reads]
+    end
+    [{ "upload-offset" => "1000" }, {}].each do |stated|
+      early.call(1, append: ->(s, _offset, _body, _last) { [204, stated.merge(s.done(true))] })
+    end
+    early.call(0, read: lambda { |s|
+      [200, { "upload-offset" => "1000" }.merge(s.done(true)), { "id" => "s1", "size" => s.size, "offset" => 1000 }]
+    })
+  end
+
+  add("H32: a parameter on a header of the IETF dialect changes nothing") do |t, ref|
+    next unless ref["dialect"] == "ietf"
+    stated = lambda do |s|
+      { "upload-offset" => "#{s.bytes.bytesize};a=1", "upload-length" => "#{s.size};a",
+        "upload-complete" => (s.complete ? "?1" : "?0") + ';a="b;c"',
+        "upload-limit" => 'max-size=9000;a, max-append-size=2000;a="b"' }
+    end
+    s = scripted(ref, read: ->(s) { [200, stated.call(s), { "id" => "s1", "offset" => s.bytes.bytesize }] },
+      append: lambda { |s, offset, body, last|
+        next nil if offset != s.bytes.bytesize
+        s.bytes << body
+        s.complete = last
+        [204, stated.call(s)]
+      })
+    _sdk, ent = scripted_open(ref, s)
+    t.assert_same ent, ent.send(content(18))
+    t.assert_equal content(18), s.bytes
+    t.assert_equal [3, 1], [s.patches, s.reads]
+  end
+
   add("H33: a server that rewinds after every success fails within attempts") do |t, ref|
     s = scripted(ref, append: lambda { |s, offset, body, _last|
       next nil if 50 < s.patches
@@ -4057,6 +4132,12 @@ class ProjectNameBinarySessionTest < Minitest::Test
     ["http://api.test/upload/s1", "https://cdn.test/upload/s1"].each do |url|
       t.assert_equal url, ent.resume(token.call({ "url" => url })).token["url"]
     end
+  end
+
+  add("H39: a session whose Location is a query alone keeps the path of its create") do |t, ref|
+    s = scripted(ref, location: "?upload_id=s1")
+    _, ent = scripted_open(ref, s)
+    t.assert_equal "#{s.asked.split("?").first}?upload_id=s1", ent.token["url"]
   end
 
   add("H39: resume() makes the token's URL and record a secret of the client") do |t, ref|

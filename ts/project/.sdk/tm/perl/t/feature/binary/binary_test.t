@@ -3530,7 +3530,7 @@ sub sanswer {
     return (412, $own, '') if 'tus' eq $k->{dialect}
       && ('1.0.0' ne ($headers{'tus-resumable'} // '') || 'application/offset+octet-stream' ne $type);
     return (400, {}, '') if 'ietf' eq $k->{dialect}
-      && ('10' ne ($headers{'upload-draft-interop-version'} // '') || 'application/partial-upload' ne $type);
+      && ('11' ne ($headers{'upload-draft-interop-version'} // '') || 'application/partial-upload' ne $type);
     if ('advance' eq $fault) {
       $bytes .= substr($body, 0, 100);
       spew("$SCTL/$id.bin", $bytes);
@@ -3593,7 +3593,7 @@ sub body_of {
 sub scripted_session {
   my ($ref, $script) = @_;
   $script //= {};
-  my $s = { size => 0, bytes => '', patches => 0, reads => 0, puts => [], complete => 0 };
+  my $s = { size => 0, bytes => '', patches => 0, reads => 0, puts => [], complete => 0, asked => '' };
   my $say = sub {
     my ($said) = @_;
     my $text = defined $said->{body} ? $SJSON->encode($said->{body}) : '';
@@ -3612,7 +3612,8 @@ sub scripted_session {
       $s->{size} = 0 + (($SJSON->decode('' eq $body ? '{}' : $body))->{size} // 0);
       $s->{complete} = 'tus' eq $ref->{dialect} && 0 == $s->{size} ? 1 : 0;
       my ($path) = $url =~ m{\A[^:]+://[^/]+([^?]*)};
-      return ($say->({ status => 201, headers => { location => "$path/s1" },
+      $s->{asked} = $url;
+      return ($say->({ status => 201, headers => { location => $script->{location} // "$path/s1" },
         body => { id => 's1', size => $s->{size}, offset => 0 } }), undef);
     }
     if ('GET' eq $method) {
@@ -4041,6 +4042,98 @@ sub session_cases {
     ok($confirmed->{bytes} eq session_content(18), 'stored equal');
   });
 
+  $add->('H32: an IETF append answered with Upload-Complete alone took all it was sent', sub {
+    my ($ref) = @_;
+    return pass('tus states every offset') unless 'ietf' eq $ref->{dialect};
+    my $s = scripted_session($ref, { append => sub {
+      my ($s, $offset, $body, $last) = @_;
+      return undef if $offset != length $s->{bytes};
+      $s->{bytes} .= $body;
+      $s->{complete} = $last;
+      return { status => 204, headers => { ietf_done($ref, $last) } };
+    } });
+    my (undef, $ent) = scripted_open($ref, $s, { session => { chunk => 1000 } });
+    is($ent->send(session_content(18)), $ent, 'send() resolves to the entity');
+    ok($s->{bytes} eq session_content(18), 'stored equal');
+    is_deeply([$s->{patches}, $s->{reads}], [5, 1], 'five appends and one offset read');
+  });
+
+  $add->('H32: an IETF upload whose target refuses it is over', sub {
+    my ($ref) = @_;
+    return pass('tus has no word for it') unless 'ietf' eq $ref->{dialect};
+    for my $case ([403, 1], [422, 5]) {
+      my ($status, $at) = @$case;
+      my $s = scripted_session($ref, { append => sub {
+        my ($s, undef, $body) = @_;
+        return undef if $at != $s->{patches};
+        $s->{bytes} .= $body;
+        $s->{complete} = 1;
+        return { status => $status, headers => { ietf_done($ref, 1) }, body => { message => 'refused' } };
+      } });
+      my ($sdk, $ent) = scripted_open($ref, $s, { session => { chunk => 1000 } });
+      is(refused(sub { $ent->send(session_content(18)) })->{status}, $status, "the status is $status");
+      like(conflicted(sub { $ent->send(session_content(18)) }, 'sent again')->msg,
+        qr/ended with HTTP $status/, 'a second send says how the upload ended');
+      is_deeply([$s->{patches}, $s->{reads}], [$at, 1], "the requests up to $status");
+      my $token = $SJSON->decode($SJSON->encode($ent->token));
+      is($token->{refused}, $status, 'the token keeps it');
+      my $accessor = $ref->{accessor};
+      is(code_of(refused(sub { $sdk->$accessor()->resume($token) })), 'binary_resume_invalid',
+        'the token is not resumed');
+    }
+  });
+
+  $add->('H32: an IETF upload that is complete before its last byte is refused', sub {
+    my ($ref) = @_;
+    return pass('tus says complete by the offset') unless 'ietf' eq $ref->{dialect};
+    my $early = sub {
+      my ($patches, $script) = @_;
+      my $s = scripted_session($ref, $script);
+      my (undef, $ent) = scripted_open($ref, $s, { session => { chunk => 1000 } });
+      like(conflicted(sub { $ent->send(session_content(18)) }, 'complete early')->msg,
+        qr/before its last byte/, 'before its last byte');
+      is_deeply([$s->{patches}, $s->{reads}], [$patches, 1], "$patches appends and one offset read");
+    };
+    for my $stated ({ 'upload-offset' => '1000' }, {}) {
+      $early->(1, { append => sub {
+        return { status => 204, headers => { %$stated, ietf_done($ref, 1) } };
+      } });
+    }
+    $early->(0, { read => sub {
+      my ($s) = @_;
+      return { status => 200, headers => { 'upload-offset' => '1000', ietf_done($ref, 1) },
+        body => { id => 's1', size => $s->{size}, offset => 1000 } };
+    } });
+  });
+
+  $add->('H32: a parameter on a header of the IETF dialect changes nothing', sub {
+    my ($ref) = @_;
+    return pass('tus has no structured header') unless 'ietf' eq $ref->{dialect};
+    my $stated = sub {
+      my ($s) = @_;
+      return { 'upload-offset' => length($s->{bytes}) . ';a=1', 'upload-length' => "$s->{size};a",
+        'upload-complete' => ($s->{complete} ? '?1' : '?0') . ';a="b;c"',
+        'upload-limit' => 'max-size=9000;a, max-append-size=2000;a="b"' };
+    };
+    my $s = scripted_session($ref, {
+      read => sub {
+        my ($s) = @_;
+        return { status => 200, headers => $stated->($s), body => { id => 's1', offset => length $s->{bytes} } };
+      },
+      append => sub {
+        my ($s, $offset, $body, $last) = @_;
+        return undef if $offset != length $s->{bytes};
+        $s->{bytes} .= $body;
+        $s->{complete} = $last;
+        return { status => 204, headers => $stated->($s) };
+      },
+    });
+    my (undef, $ent) = scripted_open($ref, $s, {});
+    is($ent->send(session_content(18)), $ent, 'send() resolves to the entity');
+    ok($s->{bytes} eq session_content(18), 'stored equal');
+    is_deeply([$s->{patches}, $s->{reads}], [3, 1], 'three appends and one offset read');
+  });
+
   $add->('H33: a server that rewinds after every success fails within attempts', sub {
     my ($ref) = @_;
     my $s = scripted_session($ref, { append => sub {
@@ -4206,6 +4299,14 @@ sub session_cases {
     for my $url ('http://api.test/upload/s1', 'https://cdn.test/upload/s1') {
       is($ent->resume($token->({ url => $url }))->token->{url}, $url, $url);
     }
+  });
+
+  $add->('H39: a session whose Location is a query alone keeps the path of its create', sub {
+    my ($ref) = @_;
+    my $s = scripted_session($ref, { location => '?upload_id=s1' });
+    my (undef, $ent) = scripted_open($ref, $s);
+    my ($path) = split /\?/, $s->{asked};
+    is($ent->token->{url}, "$path?upload_id=s1", 'the token\'s URL');
   });
 
   $add->("H39: resume() makes the token's URL and record a secret of the client", sub {

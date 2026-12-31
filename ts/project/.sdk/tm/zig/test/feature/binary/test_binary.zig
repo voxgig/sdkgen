@@ -4722,7 +4722,7 @@ fn sessionFetch(_: *anyopaque, _: std.mem.Allocator, arg: Value) anyerror!Value 
     {
         return sanswer(dialect, 412, own, null);
     }
-    if (eql(k.dialect, "ietf") and (!eql(headerOf(headers, "upload-draft-interop-version") orelse "", "10") or
+    if (eql(k.dialect, "ietf") and (!eql(headerOf(headers, "upload-draft-interop-version") orelse "", "11") or
         !eql(ty, "application/partial-upload")))
     {
         return sanswer(dialect, 400, own, null);
@@ -5050,6 +5050,9 @@ const SS = struct {
     reads: usize = 0,
     puts: std.ArrayList([]const u8) = .empty,
     complete: bool = false,
+    location: ?[]const u8 = null,
+    asked: []const u8 = "",
+    refusal: i64 = 0,
     on_read: ?*const fn (s: *SS) ?Said = null,
     on_append: ?*const fn (s: *SS, offset: usize, body: []const u8, last: bool) ?Said = null,
 
@@ -5083,7 +5086,9 @@ const SS = struct {
         if (eql(method, "POST")) {
             self.size = sizeIn(body.items);
             self.complete = eql(self.dialect, "tus") and 0 == self.size;
-            return self.say(.{ .status = 201, .headers = &.{.{ "location", fmt("{s}/s1", .{url}) }}, .body = srecord("s1", self.size, 0) });
+            self.asked = A().dupe(u8, if (first == .string) first.string else "") catch "";
+            const location = self.location orelse fmt("{s}/s1", .{url});
+            return self.say(.{ .status = 201, .headers = &.{.{ "location", location }}, .body = srecord("s1", self.size, 0) });
         }
         if (eql(method, "GET")) {
             self.reads += 1;
@@ -5279,6 +5284,112 @@ fn sh32Ietf(ref: SessionRef) !void {
     try check(eql(confirmed.bytes.items, sessionContent(18)), "the stored bytes differ");
 }
 
+fn sh32Alone(ref: SessionRef) !void {
+    if (!eql(ref.dialect, "ietf")) return;
+    const s = scripted(ref);
+    s.on_append = struct {
+        fn f(self: *SS, offset: usize, body: []const u8, last: bool) ?Said {
+            if (offset != self.bytes.items.len) return null;
+            self.bytes.appendSlice(A(), body) catch {};
+            self.complete = last;
+            return .{ .status = 204, .headers = ietfDone(self.dialect, last) };
+        }
+    }.f;
+    const o = try scriptedOpen(ref, s, sopts(1000, null), SESSION_SIZE, h.vnull());
+    try sent(o.e, bytesSrc(sessionContent(18)), h.vnull(), .{});
+    try check(eql(s.bytes.items, sessionContent(18)), "the stored bytes differ");
+    try eqNum(s.patches, 5, "appends");
+    try eqNum(s.reads, 1, "offset reads");
+}
+
+fn sh32Refused(ref: SessionRef) !void {
+    if (!eql(ref.dialect, "ietf")) return;
+    for ([_]struct { i64, usize }{ .{ 403, 1 }, .{ 422, 5 } }) |pair| {
+        const s = scripted(ref);
+        s.refusal = pair[0];
+        s.on_append = struct {
+            fn f(self: *SS, _: usize, body: []const u8, _: bool) ?Said {
+                if (self.patches != @as(usize, if (403 == self.refusal) 1 else 5)) return null;
+                self.bytes.appendSlice(A(), body) catch {};
+                self.complete = true;
+                return .{ .status = self.refusal, .headers = ietfDone(self.dialect, true), .body = h.jo(&.{.{ "message", h.vstr("refused") }}) };
+            }
+        }.f;
+        const o = try scriptedOpen(ref, s, sopts(1000, null), SESSION_SIZE, h.vnull());
+        const x = try errOf(sendOf(o.e, bytesSrc(sessionContent(18)), h.vnull(), .{}));
+        try eqNum(x.status, pair[0], x.msg);
+        const again = try conflicted(sendOf(o.e, bytesSrc(sessionContent(18)), h.vnull(), .{}), "sent again");
+        try check(std.mem.indexOf(u8, again.msg, fmt("ended with HTTP {d}", .{pair[0]})) != null, again.msg);
+        try eqNum(s.patches, pair[1], "appends");
+        try eqNum(s.reads, 1, "offset reads");
+        const text = try (try tokenOfSession(o.e, A())).toJson(A());
+        try check(std.mem.indexOf(u8, text, fmt("\"refused\":{d}", .{pair[0]})) != null, text);
+        const back = try okOf(control.SessionToken.fromJson(A(), text));
+        try expectCode(resumed(try sentity(o.cl, ref), &back), "binary_resume_invalid", "a refused upload's token");
+    }
+}
+
+fn sh32Early(ref: SessionRef) !void {
+    if (!eql(ref.dialect, "ietf")) return;
+    const stated = scripted(ref);
+    stated.on_append = struct {
+        fn f(self: *SS, _: usize, _: []const u8, _: bool) ?Said {
+            return .{ .status = 204, .headers = cat(&.{.{ "upload-offset", "1000" }}, ietfDone(self.dialect, true)) };
+        }
+    }.f;
+    const alone = scripted(ref);
+    alone.on_append = struct {
+        fn f(self: *SS, _: usize, _: []const u8, _: bool) ?Said {
+            return .{ .status = 204, .headers = ietfDone(self.dialect, true) };
+        }
+    }.f;
+    const read = scripted(ref);
+    read.on_read = struct {
+        fn f(self: *SS) ?Said {
+            return .{ .status = 200, .headers = cat(&.{.{ "upload-offset", "1000" }}, ietfDone(self.dialect, true)), .body = srecord("s1", self.size, 1000) };
+        }
+    }.f;
+    for ([_]struct { *SS, usize }{ .{ stated, 1 }, .{ alone, 1 }, .{ read, 0 } }) |pair| {
+        const o = try scriptedOpen(ref, pair[0], sopts(1000, null), SESSION_SIZE, h.vnull());
+        const x = try conflicted(sendOf(o.e, bytesSrc(sessionContent(18)), h.vnull(), .{}), "complete early");
+        try check(std.mem.indexOf(u8, x.msg, "before its last byte") != null, x.msg);
+        try eqNum(pair[0].patches, pair[1], "appends");
+        try eqNum(pair[0].reads, 1, "offset reads");
+    }
+}
+
+fn withParameters(s: *SS) []const [2][]const u8 {
+    const out = A().alloc([2][]const u8, 4) catch unreachable;
+    out[0] = .{ "upload-offset", fmt("{d};a=1", .{s.bytes.items.len}) };
+    out[1] = .{ "upload-length", fmt("{d};a", .{s.size}) };
+    out[2] = .{ "upload-complete", if (s.complete) "?1;a=\"b;c\"" else "?0;a=\"b;c\"" };
+    out[3] = .{ "upload-limit", "max-size=9000;a, max-append-size=2000;a=\"b\"" };
+    return out;
+}
+
+fn sh32Parameters(ref: SessionRef) !void {
+    if (!eql(ref.dialect, "ietf")) return;
+    const s = scripted(ref);
+    s.on_read = struct {
+        fn f(self: *SS) ?Said {
+            return .{ .status = 200, .headers = withParameters(self), .body = h.jo(&.{.{ "id", h.vstr("s1") }}) };
+        }
+    }.f;
+    s.on_append = struct {
+        fn f(self: *SS, offset: usize, body: []const u8, last: bool) ?Said {
+            if (offset != self.bytes.items.len) return null;
+            self.bytes.appendSlice(A(), body) catch {};
+            self.complete = last;
+            return .{ .status = 204, .headers = withParameters(self) };
+        }
+    }.f;
+    const o = try scriptedOpen(ref, s, h.vnull(), SESSION_SIZE, h.vnull());
+    try sent(o.e, bytesSrc(sessionContent(18)), h.vnull(), .{});
+    try check(eql(s.bytes.items, sessionContent(18)), "the stored bytes differ");
+    try eqNum(s.patches, 3, "appends");
+    try eqNum(s.reads, 1, "offset reads");
+}
+
 fn sh33(ref: SessionRef) !void {
     const s = scripted(ref);
     s.on_append = struct {
@@ -5466,6 +5577,14 @@ fn sh39Refused(ref: SessionRef) !void {
     }
 }
 
+fn sh39Query(ref: SessionRef) !void {
+    const s = scripted(ref);
+    s.location = "?upload_id=s1";
+    const o = try scriptedOpen(ref, s, h.vnull(), SESSION_SIZE, h.vnull());
+    const path = s.asked[0 .. std.mem.indexOfScalar(u8, s.asked, '?') orelse s.asked.len];
+    try eqStr((try tokenOfSession(o.e, A())).url, fmt("{s}?upload_id=s1", .{path}), "the token's url");
+}
+
 fn sh39Secret(ref: SessionRef) !void {
     const cl = sclient(h.vnull());
     const url = BASE ++ "/upload/s1?sig=CAPSIG-r5t6y7u8i9";
@@ -5629,6 +5748,10 @@ const SESSION_CASES = [_]SCase{
     .{ .name = "H32: an append the server takes no bytes of is a failure", .run = sh32NoBytes },
     .{ .name = "H32: an empty source completes the session the dialect's way", .run = sh32Empty },
     .{ .name = "H32: the IETF upload ends only when the server says it is complete", .run = sh32Ietf },
+    .{ .name = "H32: an IETF append answered with Upload-Complete alone took all it was sent", .run = sh32Alone },
+    .{ .name = "H32: an IETF upload whose target refuses it is over", .run = sh32Refused },
+    .{ .name = "H32: an IETF upload that is complete before its last byte is refused", .run = sh32Early },
+    .{ .name = "H32: a parameter on a header of the IETF dialect changes nothing", .run = sh32Parameters },
     .{ .name = "H33: a server that rewinds after every success fails within attempts", .run = sh33 },
     .{ .name = "H22: a progress callback that throws, or rejects, changes nothing in send()", .run = sh22Send },
     .{ .name = "H22: a progress callback that throws does not cut a put()'s body", .run = sh22Put },
@@ -5636,6 +5759,7 @@ const SESSION_CASES = [_]SCase{
     .{ .name = "H36: a resumed session refuses a source of another size", .run = sh36Size },
     .{ .name = "H36: a resumed session refuses a source of other content, and takes its own", .run = sh36Content },
     .{ .name = "H39: a token naming credentials, another scheme or an unlisted origin is refused", .run = sh39Refused },
+    .{ .name = "H39: a session whose Location is a query alone keeps the path of its create", .run = sh39Query },
     .{ .name = "H39: resume() makes the token's URL and record a secret of the client", .run = sh39Secret },
     .{ .name = "H39: an append limit below the floor is refused; a limit of zero is none", .run = sh39Floor },
     .{ .name = "a chunk option of 0 takes the default chunk", .run = sChunkZero },

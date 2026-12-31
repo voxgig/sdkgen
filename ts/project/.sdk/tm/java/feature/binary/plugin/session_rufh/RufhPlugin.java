@@ -10,21 +10,22 @@ import JAVAPACKAGE.feature.BinaryFeature;
 import JAVAPACKAGE.utility.Transfer;
 
 /**
- * "Resumable Uploads for HTTP", pinned to draft-ietf-httpbis-resumable-upload-15
- * (interop version 10): appends carry Upload-Offset and Upload-Complete, the
+ * "Resumable Uploads for HTTP", pinned to draft-ietf-httpbis-resumable-upload-16
+ * (interop version 11): appends carry Upload-Offset and Upload-Complete, the
  * last one true, and a server's Upload-Limit max-append-size bounds each.
  */
 public final class RufhPlugin implements BinaryFeature.Dialect {
 
   public static final RufhPlugin PLUGIN = new RufhPlugin();
 
-  private static final String REVISION = "draft-ietf-httpbis-resumable-upload-15";
+  private static final String REVISION = "draft-ietf-httpbis-resumable-upload-16";
 
-  private static final String INTEROP_VERSION = "10";
+  private static final String INTEROP_VERSION = "11";
 
   private static final String APPEND_TYPE = "application/partial-upload";
 
-  private static final Pattern MAX_APPEND = Pattern.compile("^\\s*max-append-size\\s*=\\s*(\\d+)\\s*$");
+  private static final Pattern MAX_APPEND =
+      Pattern.compile("^\\s*max-append-size\\s*=\\s*(\\d+)\\s*(?:;.*)?$");
 
   private RufhPlugin() {}
 
@@ -59,14 +60,25 @@ public final class RufhPlugin implements BinaryFeature.Dialect {
     return out;
   }
 
+  // A header's value without the parameters a structured field may carry.
+  private static String bareItem(Map<String, String> headers, String name) {
+    String text = Response.headerValue(headers, name);
+    int cut = text.indexOf(';');
+    return (cut < 0 ? text : text.substring(0, cut)).trim();
+  }
+
+  private static long integerOf(Map<String, String> headers, String name) {
+    return Transfer.headerInteger(Map.of(name, bareItem(headers, name)), name);
+  }
+
   @Override
   public long offsetOf(Map<String, String> headers) {
-    return Transfer.headerInteger(headers, "upload-offset");
+    return integerOf(headers, "upload-offset");
   }
 
   @Override
   public long sizeOf(Map<String, String> headers) {
-    return Transfer.headerInteger(headers, "upload-length");
+    return integerOf(headers, "upload-length");
   }
 
   @Override
@@ -77,7 +89,7 @@ public final class RufhPlugin implements BinaryFeature.Dialect {
   // Upload-Complete is a structured boolean; anything else says nothing.
   @Override
   public Boolean completeOf(Map<String, String> headers) {
-    String text = Response.headerValue(headers, "upload-complete").trim();
+    String text = bareItem(headers, "upload-complete");
     return "?1".equals(text) ? Boolean.TRUE : "?0".equals(text) ? Boolean.FALSE : null;
   }
 

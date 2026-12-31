@@ -58,8 +58,10 @@ defmodule ProjectName.Transfer do
 
   # A numeric header: nil where it is not all digits, :unfit where it does
   # not fit a safe integer.
-  def header_integer(headers, name) do
-    v = String.trim(header(headers, name))
+  def header_integer(headers, name), do: integer_text(header(headers, name))
+
+  def integer_text(text) do
+    v = String.trim(text)
 
     cond do
       not Regex.match?(~r/^[0-9]+\z/, v) -> nil

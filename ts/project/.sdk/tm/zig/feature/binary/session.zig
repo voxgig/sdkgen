@@ -374,6 +374,7 @@ pub fn token(_: *anyopaque, call: SessionCall) SessionToken {
         .size = state.size orelse recordWhole(record, "size"),
         .url = state.location orelse "",
         .sha256 = if (state.offset != null) (state.sha256 orelse "") else "",
+        .refused = state.refused,
     };
     capability(call.ctx, tok.url, tok.match);
     return tok;
@@ -390,6 +391,7 @@ pub fn @"resume"(_: *anyopaque, call: SessionCall, given: *const SessionToken) ?
         if (size < tok.offset) return invalid("holds an offset past its size");
     }
     if (0 < tok.sha256.len and !digestForm(tok.sha256)) return invalid("holds a digest that is not a SHA-256 value");
+    if (tok.refused != null) return invalid("is of an upload that was refused: open a new one");
     if (0 < tok.url.len) {
         if (!httpUrl(tok.url)) return invalid("holds a session URL that is not http or https");
         if (userinfo(tok.url)) return invalid("holds a session URL with credentials in it");
@@ -423,8 +425,6 @@ fn lastCompletes(signals: bool, confirms: ?bool) bool {
 const First = struct { offset: u64, size: ?u64, limit: ?u64, complete: ?bool };
 
 const Read = union(enum) { ok: First, err: *SdkError };
-
-const Appended = union(enum) { ok: Value, err: *SdkError };
 
 // One send(): the loop's own state, beside what it was given.
 const Run = struct {
@@ -494,14 +494,12 @@ const Run = struct {
         } };
     }
 
-    fn append(self: *Run, length: u64) Appended {
+    fn append(self: *Run, t: *control.Transfer, length: u64) ?*SdkError {
         const body = self.cursor.slice(self.offset, length);
-        const t = self.transferOf("append", self.plugin.appendHeaders(self.offset, length, self.offset + length == self.size));
         t.total = length;
         const sources = h.A().alloc(binary.SourceEntry, 1) catch unreachable;
         sources[0] = .{ .name = binary.RAW_BODY, .source = body };
-        if (self.call.runOp(self.call.def.append, self.ctrl.ctrl, .{ .sources = sources, .transfer = t })) |e| return .{ .err = e };
-        return .{ .ok = t.session.?.answer };
+        return self.call.runOp(self.call.def.append, self.ctrl.ctrl, .{ .sources = sources, .transfer = t });
     }
 
     // An offset the server states: whole, within what was sent and the
@@ -532,6 +530,13 @@ const Run = struct {
         }
     }
 
+    // The server's word completes an upload at its last byte, and refuses one before it.
+    fn judge(self: *Run, said: ?bool) ?*SdkError {
+        if (said == true and self.offset < self.size) return conflict("marked the upload complete before its last byte");
+        self.complete = self.offset == self.size and (!self.signals or said == true);
+        return null;
+    }
+
     fn reread(self: *Run) ?*SdkError {
         const read = switch (self.readOffset()) {
             .err => |e| return e,
@@ -539,8 +544,7 @@ const Run = struct {
         };
         if (self.stated(read.offset)) |e| return e;
         self.settle(read.offset);
-        self.complete = self.offset == self.size and (!self.signals or read.complete == true);
-        return null;
+        return self.judge(read.complete);
     }
 
     // A source that can be read from its start must begin with the bytes the
@@ -566,6 +570,9 @@ const Run = struct {
 
     fn go(self: *Run, opts: Value) ?*SdkError {
         const state = self.call.state;
+        if (state.refused) |status| {
+            return conflict(fmt("ended with HTTP {d} and takes no more bytes: open a new one", .{status}));
+        }
         const first = switch (self.readOffset()) {
             .err => |e| return e,
             .ok => |r| r,
@@ -597,35 +604,42 @@ const Run = struct {
 
         self.acked = first.offset;
         self.sent = first.offset;
-        self.complete = first.offset == self.size and (!self.signals or first.complete == true);
+        if (self.judge(first.complete)) |e| return e;
 
         while (!self.complete) {
             const length = @min(self.chunk, self.size - self.offset);
             const end = self.offset + length;
             const final = end == self.size;
             self.sent = @max(self.sent, end);
-            const answer = switch (self.append(length)) {
-                .ok => |a| a,
-                .err => |e| {
-                    if (eql(e.code, "request_aborted") or self.cancelled()) return e;
-                    if (404 == e.status or 410 == e.status) return gone(e.status);
-                    if (!self.cursor.replayable) {
-                        self.cursor.failed = true;
-                        return if (eql(e.code, "binary_source_spent")) e else spent();
-                    }
-                    self.failures += 1;
-                    self.attempt += 1;
-                    if (self.attempts <= self.failures) return e;
-                    if (self.reread()) |x| return x;
-                    continue;
-                },
-            };
-
+            const t = self.transferOf("append", self.plugin.appendHeaders(self.offset, length, final));
+            const failed = self.append(t, length);
+            const answer = t.session.?.answer;
             const confirms: ?bool = if (self.plugin.completeOf) |f| f(answer) else null;
+            if (failed) |e| {
+                if (eql(e.code, "request_aborted") or self.cancelled()) return e;
+                // The upload is whole, and what it was for refused it: no append changes that.
+                if (400 <= e.status and confirms == true) {
+                    state.refused = e.status;
+                    return e;
+                }
+                if (404 == e.status or 410 == e.status) return gone(e.status);
+                if (!self.cursor.replayable) {
+                    self.cursor.failed = true;
+                    return if (eql(e.code, "binary_source_spent")) e else spent();
+                }
+                self.failures += 1;
+                self.attempt += 1;
+                if (self.attempts <= self.failures) return e;
+                if (self.reread()) |x| return x;
+                continue;
+            }
+
             const moved: u64 = switch (self.plugin.offsetOf(answer)) {
                 .unfit => return unfit(),
                 .value => |v| v,
                 .absent => blk: {
+                    // An answer that says only whether the upload is complete took the whole append.
+                    if (!final and confirms != null) break :blk end;
                     if (!(self.signals and final)) return conflict("answered an append without the offset it reached");
                     if (confirms != true) {
                         if (self.reread()) |x| return x;
@@ -638,6 +652,9 @@ const Run = struct {
             const was = self.offset;
             if (self.stated(moved)) |e| return e;
             self.settle(moved);
+            if (confirms == true) {
+                if (self.judge(confirms)) |e| return e;
+            }
             if (final and self.offset == self.size) {
                 if (lastCompletes(self.signals, confirms)) {
                     self.complete = true;

@@ -79,7 +79,7 @@ let state (ent : entity_obj) : session_state =
   | Some s -> s
   | None ->
     let s = { ss_location = None; ss_origin = None; ss_size = None; ss_offset = None;
-              ss_sha256 = None; ss_resumed = false } in
+              ss_sha256 = None; ss_resumed = false; ss_refused = None } in
     ent.e_sstate <- Some s;
     s
 
@@ -300,11 +300,9 @@ let read_offset (env : env) (ent : entity_obj) (def : session_def) (dialect : se
     r_limit = (match dialect.sp_limit_of with Some f -> f answer | None -> None);
     r_complete = complete_of dialect answer }
 
-let append (env : env) (ent : entity_obj) (def : session_def) (dialect : session_plugin) (c : cursor)
-    (offset : int) (length : int) (size : int) ctrl : (string * string) list =
-  let w = wire dialect "append" (dialect.sp_append_headers offset length (offset + length = size)) in
-  env.ev_run ent def.sd_append [(Sdk_binary.raw_body_key, slice c offset length)] w (Some length) ctrl;
-  w.w_answer
+let append (env : env) (ent : entity_obj) (def : session_def) (w : wire) (c : cursor)
+    (offset : int) (length : int) ctrl : unit =
+  env.ev_run ent def.sd_append [(Sdk_binary.raw_body_key, slice c offset length)] w (Some length) ctrl
 
 (* A source that can be read from its start must begin with the bytes the
  * session already holds, as far as a digest of them was kept. *)
@@ -323,6 +321,11 @@ let verify (st : session_state) (c : cursor) (offset : int) : unit =
 
 let loop (env : env) (ent : entity_obj) (def : session_def) (dialect : session_plugin)
     (st : session_state) (c : cursor) (opts : value) (ctrl : value) : unit =
+  (match st.ss_refused with
+   | Some status ->
+     raise (conflict ("ended with HTTP " ^ string_of_int status ^
+                      " and takes no more bytes: open a new one"))
+   | None -> ());
   let options = getp (env.ev_options ()) "session" in
   let attempts = Sdk_binary.numeric_option ~min:1 (getp options "attempts") attempts_default in
   let chunk = ref (Sdk_binary.numeric_option ~min:1 (getp opts "chunk")
@@ -378,8 +381,13 @@ let loop (env : env) (ent : entity_obj) (def : session_def) (dialect : session_p
   let sent = ref !offset in
   let failures = ref 0 in
   let rewinds = ref 0 in
-  let complete = ref (!offset = size && (not signals || first.r_complete = Some true)) in
+  let complete = ref false in
 
+  (* The server's word completes an upload at its last byte, and refuses one before it. *)
+  let judge said =
+    if said = Some true && !offset < size then
+      raise (conflict "marked the upload complete before its last byte");
+    complete := !offset = size && (not signals || said = Some true) in
   (* An offset the server states: within what was sent and the size; one
    * behind what it acknowledged is a rewind, which no later success forgives. *)
   let stated told =
@@ -402,17 +410,25 @@ let loop (env : env) (ent : entity_obj) (def : session_def) (dialect : session_p
   let reread () =
     let r = read_offset env ent def dialect ctrl in
     settled (stated r.r_offset);
-    complete := !offset = size && (not signals || r.r_complete = Some true) in
+    judge r.r_complete in
   let unconfirmed () = conflict "did not confirm the upload complete" in
+  judge first.r_complete;
 
   let step () =
     let length = min !chunk (size - !offset) in
-    let final = !offset + length = size in
-    sent := max !sent (!offset + length);
-    match append env ent def dialect c !offset length size ctrl with
+    let until = !offset + length in
+    let final = until = size in
+    sent := max !sent until;
+    let w = wire dialect "append" (dialect.sp_append_headers !offset length final) in
+    match append env ent def w c !offset length ctrl with
     | exception Sdk_error_exc e ->
       if e.err_code = "request_aborted" || cancelled ctrl then raise (Sdk_error_exc e);
       let status = status_of e in
+      (* The upload is whole, and what it was for refused it: no append changes that. *)
+      if 400 <= status && complete_of dialect w.w_answer = Some true then begin
+        st.ss_refused <- Some status;
+        raise (Sdk_error_exc e)
+      end;
       if status = 404 || status = 410 then raise (gone status);
       if open_at c = None then begin
         c.c_failed <- true;
@@ -422,11 +438,13 @@ let loop (env : env) (ent : entity_obj) (def : session_def) (dialect : session_p
       incr attempt;
       if attempts <= !failures then raise (Sdk_error_exc e);
       reread ()
-    | answer ->
-      let confirms = complete_of dialect answer in
-      let moved = match dialect.sp_offset_of answer with
+    | () ->
+      let confirms = complete_of dialect w.w_answer in
+      let moved = match dialect.sp_offset_of w.w_answer with
         | Unfit_int -> raise (unfit ())
         | Stated n -> Some n
+        (* An answer that says only whether the upload is complete took the whole append. *)
+        | Not_stated when not final && confirms <> None -> Some until
         | Not_stated ->
           if not (signals && final) then
             raise (conflict "answered an append without the offset it reached");
@@ -441,6 +459,7 @@ let loop (env : env) (ent : entity_obj) (def : session_def) (dialect : session_p
       | Some m ->
         let was = !offset in
         settled (stated m);
+        if confirms = Some true then judge confirms;
         if final && !offset = size then begin
           if last_confirms signals confirms then complete := true
           else begin
@@ -509,7 +528,8 @@ let token (ent : entity_obj) : session_token =
             sk_offset = Option.value st.ss_offset ~default:0;
             sk_size = (match st.ss_size with Some n -> Some n | None -> whole_of (getp record "size"));
             sk_url = st.ss_location;
-            sk_sha256 = (match st.ss_offset with Some _ -> st.ss_sha256 | None -> None) } in
+            sk_sha256 = (match st.ss_offset with Some _ -> st.ss_sha256 | None -> None);
+            sk_refused = st.ss_refused } in
   capability ent.e_entctx t.sk_url mtch;
   t
 
@@ -530,6 +550,7 @@ let resume (ent : entity_obj) (t : session_token) : entity_obj =
   (match t.sk_sha256 with
    | Some d when not (sha256_form d) -> raise (invalid "holds a digest that is not a SHA-256 value")
    | _ -> ());
+  if t.sk_refused <> None then raise (invalid "is of an upload that was refused: open a new one");
   (match t.sk_url with
    | None -> ()
    | Some u ->

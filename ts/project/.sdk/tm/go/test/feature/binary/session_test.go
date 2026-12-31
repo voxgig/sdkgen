@@ -350,7 +350,7 @@ func (l *sessionListener) serve(w http.ResponseWriter, r *http.Request) {
 		sessionReply(w, 412, own, nil)
 		return
 	}
-	if "ietf" == k.dialect && ("10" != r.Header.Get("Upload-Draft-Interop-Version") ||
+	if "ietf" == k.dialect && ("11" != r.Header.Get("Upload-Draft-Interop-Version") ||
 		"application/partial-upload" != mtype) {
 		sessionReply(w, 400, nil, nil)
 		return
@@ -394,6 +394,8 @@ type said struct {
 type sessionScript struct {
 	read   func(s *scriptedServer) *said
 	append func(s *scriptedServer, offset int, body []byte, last bool) *said
+	// The Location of the create, where the case states one.
+	location string
 }
 
 // A session server on system.fetch that keeps one upload and answers as its
@@ -408,6 +410,7 @@ type scriptedServer struct {
 	reads    int
 	puts     []string
 	complete bool
+	asked    string
 }
 
 func scriptedSession(ref sessionRef, script sessionScript) *scriptedServer {
@@ -483,8 +486,13 @@ func (s *scriptedServer) fetch(fullurl string, def map[string]any) (map[string]a
 		size, _ := spec["size"].(float64)
 		s.size = int(size)
 		s.complete = "tus" == s.ref.dialect && 0 == s.size
-		u, _ := url.Parse(fullurl)
-		return s.say(&said{status: 201, headers: map[string]string{"location": u.Path + "/s1"},
+		s.asked = fullurl
+		location := s.script.location
+		if "" == location {
+			u, _ := url.Parse(fullurl)
+			location = u.Path + "/s1"
+		}
+		return s.say(&said{status: 201, headers: map[string]string{"location": location},
 			body: map[string]any{"id": "s1", "size": s.size, "offset": 0}}), nil
 	}
 	if "GET" == method {
@@ -1147,6 +1155,128 @@ func sessionCases() []sessionCase {
 		}
 	})
 
+	add("H32: an IETF append answered with Upload-Complete alone took all it was sent", func(t *testing.T, ref sessionRef, _ *sessionListener, _ string) {
+		if "ietf" != ref.dialect {
+			return
+		}
+		s := scriptedSession(ref, sessionScript{append: func(s *scriptedServer, offset int, body []byte, last bool) *said {
+			if offset != len(s.bytes) {
+				return nil
+			}
+			s.bytes = append(s.bytes, body...)
+			s.complete = last
+			return &said{status: 204, headers: s.ietfDone(last)}
+		}})
+		_, ent := scriptedOpen(t, ref, s, chunked(1000), sessionSize)
+		if got, err := ent.send(sessionContent(18), nil, nil); nil != err || got != any(ent.ent) {
+			t.Fatalf("send: %v", err)
+		}
+		if patches, reads, held := s.state(); 5 != patches || 1 != reads || !bytes.Equal(held, sessionContent(18)) {
+			t.Fatalf("appends %d, reads %d, bytes %d", patches, reads, len(held))
+		}
+	})
+
+	add("H32: an IETF upload whose target refuses it is over", func(t *testing.T, ref sessionRef, _ *sessionListener, _ string) {
+		if "ietf" != ref.dialect {
+			return
+		}
+		for _, at := range []struct{ status, append int }{{403, 1}, {422, 5}} {
+			s := scriptedSession(ref, sessionScript{append: func(s *scriptedServer, _ int, body []byte, _ bool) *said {
+				if at.append != s.patches {
+					return nil
+				}
+				s.bytes = append(s.bytes, body...)
+				s.complete = true
+				return &said{status: at.status, headers: s.ietfDone(true), body: map[string]any{"message": "refused"}}
+			}})
+			client, ent := scriptedOpen(t, ref, s, chunked(1000), sessionSize)
+			if _, err := ent.send(sessionContent(18), nil, nil); at.status != statusOfErr(err) {
+				t.Fatalf("HTTP %d: %v", at.status, err)
+			}
+			_, err := ent.send(sessionContent(18), nil, nil)
+			if !strings.Contains(conflicted(t, err, "sent again").Error(), "ended with HTTP "+strconv.Itoa(at.status)) {
+				t.Fatal(err)
+			}
+			if patches, reads, _ := s.state(); at.append != patches || 1 != reads {
+				t.Fatalf("HTTP %d: appends %d, reads %d", at.status, patches, reads)
+			}
+			token, err := ent.token()
+			if nil != err {
+				t.Fatal(err)
+			}
+			if token = throughJSON(t, token); at.status != asInt(token["refused"]) {
+				t.Fatalf("token: %v", token)
+			}
+			_, err = sessionOf(entityOf(client, ref.accessor)).resume(token)
+			refused(t, err, "binary_resume_invalid")
+		}
+	})
+
+	add("H32: an IETF upload that is complete before its last byte is refused", func(t *testing.T, ref sessionRef, _ *sessionListener, _ string) {
+		if "ietf" != ref.dialect {
+			return
+		}
+		early := func(script sessionScript, appends int) {
+			s := scriptedSession(ref, script)
+			_, ent := scriptedOpen(t, ref, s, chunked(1000), sessionSize)
+			_, err := ent.send(sessionContent(18), nil, nil)
+			if !strings.Contains(conflicted(t, err, "complete early").Error(), "before its last byte") {
+				t.Fatal(err)
+			}
+			if patches, reads, _ := s.state(); appends != patches || 1 != reads {
+				t.Fatalf("appends %d, reads %d", patches, reads)
+			}
+		}
+		for _, offset := range []string{"1000", ""} {
+			early(sessionScript{append: func(s *scriptedServer, _ int, _ []byte, _ bool) *said {
+				headers := s.ietfDone(true)
+				if "" != offset {
+					headers["upload-offset"] = offset
+				}
+				return &said{status: 204, headers: headers}
+			}}, 1)
+		}
+		early(sessionScript{read: func(s *scriptedServer) *said {
+			headers := s.ietfDone(true)
+			headers["upload-offset"] = "1000"
+			return &said{status: 200, headers: headers,
+				body: map[string]any{"id": "s1", "size": s.size, "offset": 1000}}
+		}}, 0)
+	})
+
+	add("H32: a parameter on a header of the IETF dialect changes nothing", func(t *testing.T, ref sessionRef, _ *sessionListener, _ string) {
+		if "ietf" != ref.dialect {
+			return
+		}
+		stated := func(s *scriptedServer) map[string]string {
+			headers := s.ietfDone(s.complete)
+			headers["upload-complete"] += ";a=\"b;c\""
+			headers["upload-offset"] = strconv.Itoa(len(s.bytes)) + ";a=1"
+			headers["upload-length"] = strconv.Itoa(s.size) + ";a"
+			headers["upload-limit"] = "max-size=9000;a, max-append-size=2000;a=\"b\""
+			return headers
+		}
+		s := scriptedSession(ref, sessionScript{
+			read: func(s *scriptedServer) *said {
+				return &said{status: 200, headers: stated(s), body: map[string]any{"id": "s1", "offset": len(s.bytes)}}
+			},
+			append: func(s *scriptedServer, offset int, body []byte, last bool) *said {
+				if offset != len(s.bytes) {
+					return nil
+				}
+				s.bytes = append(s.bytes, body...)
+				s.complete = last
+				return &said{status: 204, headers: stated(s)}
+			}})
+		_, ent := scriptedOpen(t, ref, s, nil, sessionSize)
+		if _, err := ent.send(sessionContent(18), nil, nil); nil != err {
+			t.Fatal(err)
+		}
+		if patches, reads, held := s.state(); 3 != patches || 1 != reads || !bytes.Equal(held, sessionContent(18)) {
+			t.Fatalf("appends %d, reads %d, bytes %d", patches, reads, len(held))
+		}
+	})
+
 	add("H33: a server that rewinds after every success fails within attempts", func(t *testing.T, ref sessionRef, _ *sessionListener, _ string) {
 		s := scriptedSession(ref, sessionScript{append: func(s *scriptedServer, offset int, body []byte, _ bool) *said {
 			if 50 < s.patches {
@@ -1417,6 +1547,18 @@ func sessionCases() []sessionCase {
 			if again, _ := resumed.token(); u != again["url"] {
 				t.Fatalf("url: %v", again["url"])
 			}
+		}
+	})
+
+	add("H39: a session whose Location is a query alone keeps the path of its create", func(t *testing.T, ref sessionRef, _ *sessionListener, _ string) {
+		s := scriptedSession(ref, sessionScript{location: "?upload_id=s1"})
+		_, ent := scriptedOpen(t, ref, s, nil, sessionSize)
+		token, err := ent.token()
+		if nil != err {
+			t.Fatal(err)
+		}
+		if want := strings.SplitN(s.asked, "?", 2)[0] + "?upload_id=s1"; want != token["url"] {
+			t.Fatalf("the token's URL: got %v, want %s", token["url"], want)
 		}
 	})
 

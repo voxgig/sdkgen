@@ -75,7 +75,8 @@ type resume_token = {
 
 (* An upload session's token: plain data, never a value, and a capability.
  * `sk_match` names the record, by key; `sk_url` is the create's Location;
- * `sk_sha256` binds the bytes the server had acknowledged at `sk_offset`.
+ * `sk_sha256` binds the bytes the server had acknowledged at `sk_offset`;
+ * `sk_refused` is the status its target refused the upload with.
  * Its JSON form is Sdk_binary's. *)
 type session_token = {
   sk_entity : string;
@@ -85,6 +86,7 @@ type session_token = {
   sk_size : int option;
   sk_url : string option;
   sk_sha256 : string option;
+  sk_refused : int option;
 }
 
 (* What a session entity is, written on it by the generator: the marker a
@@ -104,6 +106,7 @@ type session_state = {
   mutable ss_offset : int option;
   mutable ss_sha256 : string option;
   mutable ss_resumed : bool;
+  mutable ss_refused : int option;
 }
 
 (* A header's whole number: absent, past this platform's integer, or stated. *)

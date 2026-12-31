@@ -86,6 +86,7 @@ pub struct SessionState {
     pub offset: Option<u64>,
     pub sha256: Option<String>,
     pub resumed: bool,
+    pub refused: Option<i64>,
 }
 
 pub type SessionCell = Rc<RefCell<SessionState>>;
@@ -103,6 +104,8 @@ pub struct SessionToken {
     pub size: Option<u64>,
     pub url: Option<String>,
     pub sha256: Option<String>,
+    // The status its target refused the finished upload with.
+    pub refused: Option<i64>,
 }
 
 impl SessionToken {
@@ -131,6 +134,9 @@ impl SessionToken {
         }
         if let Some(sha) = &self.sha256 {
             set("sha256", Value::str(sha.clone()));
+        }
+        if let Some(status) = self.refused {
+            set("refused", Value::Num(status as f64));
         }
         out
     }
@@ -191,6 +197,11 @@ impl SessionToken {
             size,
             url: text_of("url", "holds a session URL that is not http or https")?,
             sha256: text_of("sha256", "holds a digest that is not a SHA-256 value")?,
+            refused: match getp(&v, "refused") {
+                Value::Noval | Value::Null => None,
+                Value::Num(n) => Some(n as i64),
+                _ => return Err(invalid("is of an upload that was refused: open a new one")),
+            },
         })
     }
 }

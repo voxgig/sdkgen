@@ -4272,7 +4272,7 @@ Value sessionListener(const std::string& url, const Value& def) {
   if ("tus" == k.dialect && ("1.0.0" != hdr(r, "tus-resumable") || "application/offset+octet-stream" != type)) {
     return said(412, own());
   }
-  if ("ietf" == k.dialect && ("10" != hdr(r, "upload-draft-interop-version") ||
+  if ("ietf" == k.dialect && ("11" != hdr(r, "upload-draft-interop-version") ||
       "application/partial-upload" != type)) {
     return said(400, vmap());
   }
@@ -4377,6 +4377,8 @@ struct Scripted {
   int reads = 0;
   bool created = false;
   bool complete = false;
+  std::string location;
+  std::string asked;
   std::vector<std::string> puts;
   std::function<std::optional<Value>(Scripted&)> read;
   std::function<std::optional<Value>(Scripted&, int64_t offset, const std::string& body, bool last)> append;
@@ -4421,7 +4423,9 @@ Value scriptedFetch(const ScriptedPtr& s) {
       s->size = getp(spec, "size").is_number() ? static_cast<int64_t>(getp(spec, "size").as_double()) : 0;
       s->created = true;
       s->complete = "tus" == s->dialect && 0 == s->size;
-      return said(201, s->own(vmap({ { "location", Value(r.path + "/s1") } })), s->record());
+      s->asked = url;
+      std::string location = s->location.empty() ? r.path + "/s1" : s->location;
+      return said(201, s->own(vmap({ { "location", Value(location) } })), s->record());
     }
     if ("GET" == r.method) {
       s->reads++;
@@ -4784,6 +4788,105 @@ void sessionCases() {
     expect(confirmed->bytes == sessionContent(18), "the upload is not stored whole");
   });
 
+  addSession("H32: an IETF append answered with Upload-Complete alone took all it was sent", [](const SessionRef& ref) {
+    if ("ietf" != ref.dialect) return;
+    auto s = scriptedSession(ref);
+    s->append = [](Scripted& s, int64_t offset, const std::string& body, bool last) -> std::optional<Value> {
+      if (offset != static_cast<int64_t>(s.bytes.size())) return std::nullopt;
+      s.bytes += body;
+      s.complete = last;
+      return said(204, s.own(s.done(last)));
+    };
+    Open o = scriptedOpen(ref, s, chunked(1000));
+    expect(o.ent == sess(o.ent)->send(binary::bytes(sessionContent(18))), "send() did not resolve");
+    expect(s->bytes == sessionContent(18), "the upload is not stored whole");
+    expect(5 == s->patches && 1 == s->reads,
+      std::to_string(s->patches) + " appends, " + std::to_string(s->reads) + " reads");
+  });
+
+  addSession("H32: an IETF upload whose target refuses it is over", [](const SessionRef& ref) {
+    if ("ietf" != ref.dialect) return;
+    for (const auto& [status, nth] : std::vector<std::pair<int, int>>{ { 403, 1 }, { 422, 5 } }) {
+      int code = status, at = nth;
+      auto s = scriptedSession(ref);
+      s->append = [code, at](Scripted& s, int64_t, const std::string& body, bool) -> std::optional<Value> {
+        if (at != s.patches) return std::nullopt;
+        s.bytes += body;
+        s.complete = true;
+        return said(code, s.own(s.done(true)), vmap({ { "message", Value("refused") } }));
+      };
+      Open o = scriptedOpen(ref, s, chunked(1000));
+      auto send = [&]() { sess(o.ent)->send(binary::bytes(sessionContent(18))); };
+      SdkErrorPtr err = refused(send);
+      expect(err && code == err->status, err ? err->code + ": " + err->msg : std::string("none"));
+      SdkErrorPtr again = refused(send);
+      conflicted(again, "sent again");
+      expect(contains(again->msg, "ended with HTTP " + std::to_string(code)), again->msg);
+      expect(at == s->patches && 1 == s->reads,
+        std::to_string(s->patches) + " appends, " + std::to_string(s->reads) + " reads");
+      std::string json = sess(o.ent)->token().json();
+      expect(contains(json, "\"refused\":" + std::to_string(code)), json);
+      std::optional<BinarySessionToken> token = BinarySessionToken::parse(json);
+      expect(token.has_value(), "the token did not parse");
+      expectCode(refused([&]() { sess(o.sdk->entityByName(ref.entity))->resume(*token); }),
+        "binary_resume_invalid");
+    }
+  });
+
+  addSession("H32: an IETF upload that is complete before its last byte is refused", [](const SessionRef& ref) {
+    if ("ietf" != ref.dialect) return;
+    auto early = [&ref](const ScriptedPtr& s, int patches) {
+      Open o = scriptedOpen(ref, s, chunked(1000));
+      SdkErrorPtr err = refused([&]() { sess(o.ent)->send(binary::bytes(sessionContent(18))); });
+      conflicted(err, "complete early");
+      expect(contains(err->msg, "before its last byte"), err->msg);
+      expect(patches == s->patches && 1 == s->reads,
+        std::to_string(s->patches) + " appends, " + std::to_string(s->reads) + " reads");
+    };
+    for (bool stated : { true, false }) {
+      auto s = scriptedSession(ref);
+      s->append = [stated](Scripted& s, int64_t, const std::string&, bool) -> std::optional<Value> {
+        Value h = s.done(true);
+        if (stated) map_put(h, "upload-offset", Value("1000"));
+        return said(204, s.own(h));
+      };
+      early(s, 1);
+    }
+    auto s = scriptedSession(ref);
+    s->read = [](Scripted& s) -> std::optional<Value> {
+      Value h = s.done(true);
+      map_put(h, "upload-offset", Value("1000"));
+      return said(200, s.own(h),
+        vmap({ { "id", Value("s1") }, { "size", Value(s.size) }, { "offset", Value(1000) } }));
+    };
+    early(s, 0);
+  });
+
+  addSession("H32: a parameter on a header of the IETF dialect changes nothing", [](const SessionRef& ref) {
+    if ("ietf" != ref.dialect) return;
+    auto stated = [](const Scripted& s) {
+      return s.own(vmap({ { "upload-offset", Value(std::to_string(s.bytes.size()) + ";a=1") },
+        { "upload-length", Value(std::to_string(s.size) + ";a") },
+        { "upload-complete", Value(std::string(s.complete ? "?1" : "?0") + ";a=\"b;c\"") },
+        { "upload-limit", Value("max-size=9000;a, max-append-size=2000;a=\"b\"") } }));
+    };
+    auto s = scriptedSession(ref);
+    s->read = [stated](Scripted& s) -> std::optional<Value> {
+      return said(200, stated(s), vmap({ { "id", Value("s1") } }));
+    };
+    s->append = [stated](Scripted& s, int64_t offset, const std::string& body, bool last) -> std::optional<Value> {
+      if (offset != static_cast<int64_t>(s.bytes.size())) return std::nullopt;
+      s.bytes += body;
+      s.complete = last;
+      return said(204, stated(s));
+    };
+    Open o = scriptedOpen(ref, s);
+    expect(o.ent == sess(o.ent)->send(binary::bytes(sessionContent(18))), "send() did not resolve");
+    expect(s->bytes == sessionContent(18), "the upload is not stored whole");
+    expect(3 == s->patches && 1 == s->reads,
+      std::to_string(s->patches) + " appends, " + std::to_string(s->reads) + " reads");
+  });
+
   addSession("H33: a server that rewinds after every success fails within attempts", [](const SessionRef& ref) {
     auto s = scriptedSession(ref);
     s->append = [](Scripted& s, int64_t offset, const std::string& body, bool) -> std::optional<Value> {
@@ -4946,6 +5049,14 @@ void sessionCases() {
     for (const char* url : { "http://api.test/upload/s1", "https://cdn.test/upload/s1" }) {
       expect(url == sess(sess(ent)->resume(token(url)))->token().url, std::string("refused ") + url);
     }
+  });
+
+  addSession("H39: a session whose Location is a query alone keeps the path of its create", [](const SessionRef& ref) {
+    auto s = scriptedSession(ref);
+    s->location = "?upload_id=s1";
+    Open o = scriptedOpen(ref, s);
+    std::string url = sess(o.ent)->token().url;
+    expect(s->asked.substr(0, s->asked.find('?')) + "?upload_id=s1" == url, url);
   });
 
   addSession("H39: resume() makes the token's URL and record a secret of the client", [](const SessionRef& ref) {

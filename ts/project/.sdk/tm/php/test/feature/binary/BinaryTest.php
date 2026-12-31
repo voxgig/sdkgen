@@ -3788,7 +3788,7 @@ class BinaryTest extends TestCase
             if ('tus' === $k['dialect'] && ('1.0.0' !== ($headers['tus-resumable'] ?? null) ||
                 'application/offset+octet-stream' !== $type)) {
                 $reply($sock, 412, $own);
-            } elseif ('ietf' === $k['dialect'] && ('10' !== ($headers['upload-draft-interop-version'] ?? null) ||
+            } elseif ('ietf' === $k['dialect'] && ('11' !== ($headers['upload-draft-interop-version'] ?? null) ||
                 'application/partial-upload' !== $type)) {
                 $reply($sock, 400, []);
             } else {
@@ -3973,17 +3973,18 @@ class BinaryTest extends TestCase
     // A session server that keeps one upload and answers as its dialect
     // does, unless the case's script answers first. Its record is an
     // ArrayObject, so the script and the case see one state.
-    private static function scriptedSession(array $ref, ?callable $read = null, ?callable $append = null): \ArrayObject
+    private static function scriptedSession(array $ref, ?callable $read = null, ?callable $append = null,
+        ?string $location = null): \ArrayObject
     {
         $s = new \ArrayObject(['size' => 0, 'bytes' => '', 'patches' => 0, 'reads' => 0, 'puts' => [],
-            'complete' => false]);
+            'complete' => false, 'asked' => '']);
         $say = function (array $said) use ($ref): array {
             $headers = array_merge(['content-type' => 'application/json'],
                 'tus' === $ref['dialect'] ? ['tus-resumable' => '1.0.0'] : [], $said['headers'] ?? []);
             return self::answer($said['status'], $headers, array_key_exists('body', $said) ?
                 json_encode($said['body']) : null);
         };
-        $s['fetch'] = function (string $url, array $def) use ($s, $ref, $read, $append, $say): array {
+        $s['fetch'] = function (string $url, array $def) use ($s, $ref, $read, $append, $location, $say): array {
             try {
                 $method = strtoupper((string)($def['method'] ?? 'GET'));
                 $body = $def['body'] ?? '';
@@ -3992,7 +3993,9 @@ class BinaryTest extends TestCase
                 if ('POST' === $method) {
                     $s['size'] = (int)(json_decode('' === $body ? '{}' : $body, true)['size'] ?? 0);
                     $s['complete'] = 'tus' === $ref['dialect'] && 0 === $s['size'];
-                    return [$say(['status' => 201, 'headers' => ['location' => parse_url($url, PHP_URL_PATH) . '/s1'],
+                    $s['asked'] = $url;
+                    return [$say(['status' => 201,
+                        'headers' => ['location' => $location ?? parse_url($url, PHP_URL_PATH) . '/s1'],
                         'body' => ['id' => 's1', 'size' => $s['size'], 'offset' => 0]]), null];
                 }
                 if ('GET' === $method) {
@@ -4062,6 +4065,10 @@ class BinaryTest extends TestCase
         'H32: an append the server takes no bytes of is a failure',
         'H32: an empty source completes the session the dialect\'s way',
         'H32: the IETF upload ends only when the server says it is complete',
+        'H32: an IETF append answered with Upload-Complete alone took all it was sent',
+        'H32: an IETF upload whose target refuses it is over',
+        'H32: an IETF upload that is complete before its last byte is refused',
+        'H32: a parameter on a header of the IETF dialect changes nothing',
         'H33: a server that rewinds after every success fails within attempts',
         'H22: a progress callback that throws changes nothing in send()',
         'H22: a progress callback that throws does not cut a put()\'s body',
@@ -4069,6 +4076,7 @@ class BinaryTest extends TestCase
         'H36: a resumed session refuses a source of another size',
         'H36: a resumed session refuses a source of other content, and takes its own',
         'H39: a token naming credentials, another scheme or an unlisted origin is refused',
+        'H39: a session whose Location is a query alone keeps the path of its create',
         'H39: resume() makes the token\'s URL and record a secret of the client',
         'H39: an append limit below the floor is refused; a limit of zero is none',
         'a chunk option of 0 takes the default chunk',
@@ -4457,6 +4465,93 @@ class BinaryTest extends TestCase
                 $this->assertSame(self::content(18), $confirmed['bytes']);
                 return;
 
+            case 'H32: an IETF append answered with Upload-Complete alone took all it was sent':
+                if ('ietf' !== $ref['dialect']) {
+                    return;
+                }
+                $s = self::scriptedSession($ref, null, function ($s, $offset, $body, $last) use ($ref) {
+                    if ($offset !== strlen($s['bytes'])) {
+                        return null;
+                    }
+                    $s['bytes'] .= $body;
+                    $s['complete'] = $last;
+                    return ['status' => 204, 'headers' => self::ietfDone($ref, $last)];
+                });
+                [, $ent] = self::scriptedOpen($ref, $s, ['session' => ['chunk' => 1000]]);
+                $this->assertSame($ent, $ent->send(self::content(18)));
+                $this->assertSame(self::content(18), $s['bytes']);
+                $this->assertSame([5, 1], [$s['patches'], $s['reads']]);
+                return;
+
+            case 'H32: an IETF upload whose target refuses it is over':
+                if ('ietf' !== $ref['dialect']) {
+                    return;
+                }
+                foreach ([[403, 1], [422, 5]] as [$status, $at]) {
+                    $s = self::scriptedSession($ref, null, function ($s, $offset, $body) use ($ref, $status, $at) {
+                        if ($at !== $s['patches']) {
+                            return null;
+                        }
+                        $s['bytes'] .= $body;
+                        $s['complete'] = true;
+                        return ['status' => $status, 'headers' => self::ietfDone($ref, true),
+                            'body' => ['message' => 'refused']];
+                    });
+                    [$sdk, $ent] = self::scriptedOpen($ref, $s, ['session' => ['chunk' => 1000]]);
+                    $this->assertSame($status, self::refused(fn () => $ent->send(self::content(18)))->status);
+                    $again = $this->conflicted(fn () => $ent->send(self::content(18)), 'sent again');
+                    $this->assertStringContainsString("ended with HTTP {$status}", $again->getMessage());
+                    $this->assertSame([$at, 1], [$s['patches'], $s['reads']], "requests after {$status}");
+                    $token = json_decode((string)json_encode($ent->token()), true);
+                    $this->assertSame($status, $token['refused']);
+                    $this->assertSame('binary_resume_invalid',
+                        self::refused(fn () => $sdk->{$ref['accessor']}()->resume($token))->sdk_code);
+                }
+                return;
+
+            case 'H32: an IETF upload that is complete before its last byte is refused':
+                if ('ietf' !== $ref['dialect']) {
+                    return;
+                }
+                $early = function (int $patches, ?callable $read, ?callable $append) use ($ref): void {
+                    $s = self::scriptedSession($ref, $read, $append);
+                    [, $ent] = self::scriptedOpen($ref, $s, ['session' => ['chunk' => 1000]]);
+                    $err = $this->conflicted(fn () => $ent->send(self::content(18)), 'complete early');
+                    $this->assertStringContainsString('before its last byte', $err->getMessage());
+                    $this->assertSame([$patches, 1], [$s['patches'], $s['reads']]);
+                };
+                foreach ([['upload-offset' => '1000'], []] as $stated) {
+                    $early(1, null, fn () => ['status' => 204, 'headers' => $stated + self::ietfDone($ref, true)]);
+                }
+                $early(0, fn ($s) => ['status' => 200,
+                    'headers' => ['upload-offset' => '1000'] + self::ietfDone($ref, true),
+                    'body' => ['id' => 's1', 'size' => $s['size'], 'offset' => 1000]], null);
+                return;
+
+            case 'H32: a parameter on a header of the IETF dialect changes nothing':
+                if ('ietf' !== $ref['dialect']) {
+                    return;
+                }
+                $stated = fn ($s) => ['upload-offset' => strlen($s['bytes']) . ';a=1',
+                    'upload-length' => $s['size'] . ';a',
+                    'upload-complete' => ($s['complete'] ? '?1' : '?0') . ';a="b;c"',
+                    'upload-limit' => 'max-size=9000;a, max-append-size=2000;a="b"'];
+                $s = self::scriptedSession($ref, fn ($s) => ['status' => 200, 'headers' => $stated($s),
+                    'body' => ['id' => 's1', 'offset' => strlen($s['bytes'])]],
+                    function ($s, $offset, $body, $last) use ($stated) {
+                        if ($offset !== strlen($s['bytes'])) {
+                            return null;
+                        }
+                        $s['bytes'] .= $body;
+                        $s['complete'] = $last;
+                        return ['status' => 204, 'headers' => $stated($s)];
+                    });
+                [, $ent] = self::scriptedOpen($ref, $s);
+                $this->assertSame($ent, $ent->send(self::content(18)));
+                $this->assertSame(self::content(18), $s['bytes']);
+                $this->assertSame([3, 1], [$s['patches'], $s['reads']]);
+                return;
+
             case 'H33: a server that rewinds after every success fails within attempts':
                 $s = self::scriptedSession($ref, null, function ($s, $offset, $body) use ($ref) {
                     if (50 < $s['patches']) {
@@ -4607,6 +4702,12 @@ class BinaryTest extends TestCase
                 foreach (['http://api.test/upload/s1', 'https://cdn.test/upload/s1'] as $url) {
                     $this->assertSame($url, $ent->resume($token(['url' => $url]))->token()['url']);
                 }
+                return;
+
+            case 'H39: a session whose Location is a query alone keeps the path of its create':
+                $s = self::scriptedSession($ref, null, null, '?upload_id=s1');
+                [, $ent] = self::scriptedOpen($ref, $s);
+                $this->assertSame(explode('?', $s['asked'])[0] . '?upload_id=s1', $ent->token()['url']);
                 return;
 
             case 'H39: resume() makes the token\'s URL and record a secret of the client':

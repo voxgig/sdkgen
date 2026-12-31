@@ -85,6 +85,7 @@ type sessionState struct {
 	hasOffset bool
 	sha256    string
 	resumed   bool
+	refused   int
 }
 
 type sessionHolder interface {
@@ -532,6 +533,10 @@ func (f *BinaryFeature) SessionSend(gctx context.Context, entity core.ProjectNam
 func (f *BinaryFeature) sessionLoop(gctx context.Context, entity core.ProjectNameEntityBase,
 	ctx *core.Context, sd sessionDef, dialect sessionDialect, state *sessionState,
 	cursor *sourceCursor, opts, ctrl map[string]any) error {
+	if 0 != state.refused {
+		return sessionConflict(ctx, "ended with HTTP "+strconv.Itoa(state.refused)+
+			" and takes no more bytes: open a new one")
+	}
 	options, _ := f.options["session"].(map[string]any)
 	attempts := core.NumericOption(options["attempts"], sessionAttempts, 1)
 	chunk := core.NumericOption(opts["chunk"], core.NumericOption(options["chunk"], sessionChunk, 1), 1)
@@ -601,7 +606,7 @@ func (f *BinaryFeature) sessionLoop(gctx context.Context, entity core.ProjectNam
 	acked := offset
 	sent := offset
 	var failures, rewinds int64
-	complete := offset == size && (!hasSignals || (first.hasComplete && first.complete))
+	complete := false
 
 	// An offset the server states: whole, within what was sent and the size;
 	// one behind what it acknowledged is a rewind, which no later success
@@ -619,6 +624,14 @@ func (f *BinaryFeature) sessionLoop(gctx context.Context, entity core.ProjectNam
 		}
 		acked = max(acked, told)
 		return told, nil
+	}
+	// The server's word completes an upload at its last byte, and refuses one before it.
+	judge := func(said bool) error {
+		if said && offset < size {
+			return sessionConflict(ctx, "marked the upload complete before its last byte")
+		}
+		complete = offset == size && (!hasSignals || said)
+		return nil
 	}
 	settle := func(at int64) error {
 		offset = at
@@ -649,8 +662,10 @@ func (f *BinaryFeature) sessionLoop(gctx context.Context, entity core.ProjectNam
 		if err := settle(told); nil != err {
 			return err
 		}
-		complete = offset == size && (!hasSignals || (read.hasComplete && read.complete))
-		return nil
+		return judge(read.hasComplete && read.complete)
+	}
+	if err := judge(first.hasComplete && first.complete); nil != err {
+		return err
 	}
 
 	for !complete {
@@ -658,12 +673,20 @@ func (f *BinaryFeature) sessionLoop(gctx context.Context, entity core.ProjectNam
 		end := offset + length
 		final := end == size
 		sent = max(sent, end)
-		answer, err := f.sessionAppend(gctx, entity, sd, dialect, cursor, offset, length, size, ctrl)
-		if nil != err {
+		transfer := f.sessionTransfer(dialect, "append", dialect.AppendHeaders(offset, length, final))
+		if err := f.sessionAppend(gctx, entity, sd, transfer, cursor, offset, length, ctrl); nil != err {
 			if "request_aborted" == codeOf(err) || nil != gctx.Err() {
 				return err
 			}
-			if status := statusOf(err); 404 == status || 410 == status {
+			status := statusOf(err)
+			if hasSignals && 400 <= status {
+				// The upload is whole, and what it was for refused it: no append changes that.
+				if done, _ := signals.CompleteOf(transfer.Session.Answer); done {
+					state.refused = status
+					return err
+				}
+			}
+			if 404 == status || 410 == status {
 				return sessionGone(ctx, status)
 			}
 			if !cursor.replayable() {
@@ -684,6 +707,7 @@ func (f *BinaryFeature) sessionLoop(gctx context.Context, entity core.ProjectNam
 			continue
 		}
 
+		answer := transfer.Session.Answer
 		moved, said, fits := dialect.OffsetOf(answer)
 		if !fits {
 			return sessionUnfit(ctx)
@@ -691,6 +715,10 @@ func (f *BinaryFeature) sessionLoop(gctx context.Context, entity core.ProjectNam
 		confirms, confirmed := false, false
 		if hasSignals {
 			confirms, confirmed = signals.CompleteOf(answer)
+		}
+		// An answer that says only whether the upload is complete took the whole append.
+		if !said && !final && confirmed {
+			moved, said = end, true
 		}
 		if !said {
 			if !(hasSignals && final) {
@@ -714,6 +742,11 @@ func (f *BinaryFeature) sessionLoop(gctx context.Context, entity core.ProjectNam
 		}
 		if err := settle(told); nil != err {
 			return err
+		}
+		if confirms {
+			if err := judge(true); nil != err {
+				return err
+			}
 		}
 		if final && offset == size {
 			if lastConfirms(hasSignals, confirms, confirmed) {
@@ -833,18 +866,12 @@ func (f *BinaryFeature) sessionOffset(gctx context.Context, entity core.ProjectN
 }
 
 func (f *BinaryFeature) sessionAppend(gctx context.Context, entity core.ProjectNameEntityBase,
-	sd sessionDef, dialect sessionDialect, cursor *sourceCursor, offset int64, length int64,
-	size int64, ctrl map[string]any) (map[string]string, error) {
-	transfer := f.sessionTransfer(dialect, "append", dialect.AppendHeaders(offset, length, offset+length == size))
+	sd sessionDef, transfer *core.Transfer, cursor *sourceCursor, offset int64, length int64,
+	ctrl map[string]any) error {
 	transfer.Total, transfer.HasTotal = length, true
-	if _, err := core.RunBinaryOp(entity, sd.append, map[string]any{"$body": cursor.slice(offset, length)},
-		sessionControl(gctx, ctrl, transfer)); nil != err {
-		return nil, err
-	}
-	if nil == transfer.Session.Answer {
-		return map[string]string{}, nil
-	}
-	return transfer.Session.Answer, nil
+	_, err := core.RunBinaryOp(entity, sd.append, map[string]any{"$body": cursor.slice(offset, length)},
+		sessionControl(gctx, ctrl, transfer))
+	return err
 }
 
 // SessionToken is what resumes a session in another process: plain data,
@@ -880,6 +907,9 @@ func (f *BinaryFeature) SessionToken(entity core.ProjectNameEntityBase, ctx *cor
 	}
 	if "" != state.sha256 && state.hasOffset {
 		token["sha256"] = state.sha256
+	}
+	if 0 != state.refused {
+		token["refused"] = state.refused
 	}
 	sessionCapability(ctx, token)
 	return token, nil
@@ -928,6 +958,9 @@ func (f *BinaryFeature) SessionResume(entity core.ProjectNameEntityBase, ctx *co
 			return nil, invalid("holds a digest that is not a SHA-256 value")
 		}
 		digest = text
+	}
+	if nil != token["refused"] {
+		return nil, invalid("is of an upload that was refused: open a new one")
 	}
 	location, origin := "", ""
 	if raw, present := token["url"]; present && nil != raw {

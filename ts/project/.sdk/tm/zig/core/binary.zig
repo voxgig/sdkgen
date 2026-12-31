@@ -337,6 +337,7 @@ pub const SessionState = struct {
     offset: ?u64 = null,
     sha256: ?[]const u8 = null,
     resumed: bool = false,
+    refused: ?i64 = null,
 };
 
 // The call a session entity hands the feature: its record, its fact, its

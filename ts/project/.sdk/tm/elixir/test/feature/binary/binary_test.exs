@@ -4088,6 +4088,10 @@ defmodule ProjectName.BinarySessionTest do
     "H32: an append the server takes no bytes of is a failure",
     "H32: an empty source completes the session the dialect's way",
     "H32: the IETF upload ends only when the server says it is complete",
+    "H32: an IETF append answered with Upload-Complete alone took all it was sent",
+    "H32: an IETF upload whose target refuses it is over",
+    "H32: an IETF upload that is complete before its last byte is refused",
+    "H32: a parameter on a header of the IETF dialect changes nothing",
     "H33: a server that rewinds after every success fails within attempts",
     "H22: a progress callback that throws, or rejects, changes nothing in send()",
     "H22: a progress callback that throws does not cut a put()'s body",
@@ -4095,6 +4099,7 @@ defmodule ProjectName.BinarySessionTest do
     "H36: a resumed session refuses a source of another size",
     "H36: a resumed session refuses a source of other content, and takes its own",
     "H39: a token naming credentials, another scheme or an unlisted origin is refused",
+    "H39: a session whose Location is a query alone keeps the path of its create",
     "H39: resume() makes the token's URL and record a secret of the client",
     "H39: an append limit below the floor is refused; a limit of zero is none",
     "a chunk option of 0 takes the default chunk",
@@ -4272,7 +4277,7 @@ defmodule ProjectName.BinarySessionTest do
   # unless the case's script answers first: read.(s) gives an answer or nil;
   # append.(s, offset, body, last) gives {answer, s} or nil.
   defp scripted(ref, script \\ %{}) do
-    {:ok, agent} = Agent.start(fn -> %{size: 0, bytes: "", patches: 0, reads: 0, puts: [], complete: false} end)
+    {:ok, agent} = Agent.start(fn -> %{size: 0, bytes: "", patches: 0, reads: 0, puts: [], complete: false, asked: ""} end)
 
     fetch = fn url, fetchdef ->
       method = String.upcase(to_string(S.getprop(fetchdef, "method") || "GET"))
@@ -4284,8 +4289,9 @@ defmodule ProjectName.BinarySessionTest do
           case method do
             "POST" ->
               size = ProjectName.Transfer.plain(ProjectName.Json.parse(body))["size"]
-              s = %{s | size: size, complete: ref.dialect == "tus" and size == 0}
-              {{201, %{"location" => URI.parse(url).path <> "/s1"}, %{"id" => "s1", "size" => size, "offset" => 0}}, s}
+              s = %{s | size: size, complete: ref.dialect == "tus" and size == 0, asked: url}
+              location = script[:location] || URI.parse(url).path <> "/s1"
+              {{201, %{"location" => location}, %{"id" => "s1", "size" => size, "offset" => 0}}, s}
 
             "GET" ->
               s = %{s | reads: s.reads + 1}
@@ -4664,6 +4670,90 @@ defmodule ProjectName.BinarySessionTest do
     end
   end
 
+  defp run("H32: an IETF append answered with Upload-Complete alone took all it was sent", ref, _env) do
+    if ref.dialect == "ietf" do
+      {fetch, agent} =
+        scripted(ref, %{append: fn s, offset, body, last ->
+          if offset == byte_size(s.bytes),
+            do: {{204, ietf_done(ref, last), nil}, %{s | bytes: s.bytes <> body, complete: last}}
+        end})
+
+      {_, ent, mod} = scripted_open(ref, fetch, session(1000))
+      assert mod.send(ent, content(18)) == ent
+      s = seen(agent)
+      assert {s.bytes, s.patches, s.reads} == {content(18), 5, 1}
+    end
+  end
+
+  defp run("H32: an IETF upload whose target refuses it is over", ref, _env) do
+    if ref.dialect == "ietf" do
+      for {status, at} <- [{403, 1}, {422, 5}] do
+        {fetch, agent} =
+          scripted(ref, %{append: fn s, _o, body, _l ->
+            if s.patches == at,
+              do: {{status, ietf_done(ref, true), %{"message" => "refused"}}, %{s | bytes: s.bytes <> body, complete: true}}
+          end})
+
+        {sdk, ent, mod} = scripted_open(ref, fetch, session(1000))
+        err = refused(fn -> mod.send(ent, content(18)) end)
+        assert status(err) == status, err.msg
+        again = conflicted(fn -> mod.send(ent, content(18)) end, "sent again")
+        assert again.msg =~ "ended with HTTP #{status}"
+        s = seen(agent)
+        assert {s.patches, s.reads} == {at, 1}
+        token = through_json(mod.token(ent))
+        assert ProjectName.Transfer.plain(token)["refused"] == status
+        {other, omod} = entity(sdk, ref)
+        assert refused(fn -> omod.resume(other, token) end).code == "binary_resume_invalid"
+      end
+    end
+  end
+
+  defp run("H32: an IETF upload that is complete before its last byte is refused", ref, _env) do
+    if ref.dialect == "ietf" do
+      stated = Map.put(ietf_done(ref, true), "upload-offset", "1000")
+
+      for {script, patches} <- [
+            {%{append: fn s, _o, _b, _l -> {{204, stated, nil}, s} end}, 1},
+            {%{append: fn s, _o, _b, _l -> {{204, ietf_done(ref, true), nil}, s} end}, 1},
+            {%{read: fn s -> {200, stated, %{"id" => "s1", "size" => s.size, "offset" => 1000}} end}, 0}
+          ] do
+        {fetch, agent} = scripted(ref, script)
+        {_, ent, mod} = scripted_open(ref, fetch, session(1000))
+        err = conflicted(fn -> mod.send(ent, content(18)) end, "complete early")
+        assert err.msg =~ "before its last byte"
+        s = seen(agent)
+        assert {s.patches, s.reads} == {patches, 1}
+      end
+    end
+  end
+
+  defp run("H32: a parameter on a header of the IETF dialect changes nothing", ref, _env) do
+    if ref.dialect == "ietf" do
+      told = fn s ->
+        %{"upload-offset" => "#{byte_size(s.bytes)};a=1", "upload-length" => "#{s.size};a",
+          "upload-complete" => if(s.complete, do: "?1", else: "?0") <> ~s(;a="b;c"),
+          "upload-limit" => ~s(max-size=9000;a, max-append-size=2000;a="b")}
+      end
+
+      {fetch, agent} =
+        scripted(ref, %{
+          read: fn s -> {200, told.(s), %{"id" => "s1"}} end,
+          append: fn s, offset, body, last ->
+            if offset == byte_size(s.bytes) do
+              s = %{s | bytes: s.bytes <> body, complete: last}
+              {{204, told.(s), nil}, s}
+            end
+          end
+        })
+
+      {_, ent, mod} = scripted_open(ref, fetch)
+      assert mod.send(ent, content(18)) == ent
+      s = seen(agent)
+      assert {s.bytes, s.patches, s.reads} == {content(18), 3, 1}
+    end
+  end
+
   defp run("H33: a server that rewinds after every success fails within attempts", ref, _env) do
     {fetch, agent} =
       scripted(ref, %{append: fn s, offset, body, _l ->
@@ -4792,6 +4882,12 @@ defmodule ProjectName.BinarySessionTest do
     for url <- ["http://api.test/upload/s1", "https://cdn.test/upload/s1"] do
       assert mod.token(mod.resume(ent, token.(%{"url" => url})))["url"] == url
     end
+  end
+
+  defp run("H39: a session whose Location is a query alone keeps the path of its create", ref, _env) do
+    {fetch, agent} = scripted(ref, %{location: "?upload_id=s1"})
+    {_, ent, mod} = scripted_open(ref, fetch)
+    assert mod.token(ent)["url"] == hd(String.split(seen(agent).asked, "?")) <> "?upload_id=s1"
   end
 
   defp run("H39: resume() makes the token's URL and record a secret of the client", ref, _env) do
@@ -4974,7 +5070,7 @@ defmodule ProjectName.BinarySessionTest do
           k.dialect == "tus" and (headers["tus-resumable"] != "1.0.0" or type != "application/offset+octet-stream") ->
             {{412, own, nil}, s}
 
-          k.dialect == "ietf" and (headers["upload-draft-interop-version"] != "10" or type != "application/partial-upload") ->
+          k.dialect == "ietf" and (headers["upload-draft-interop-version"] != "11" or type != "application/partial-upload") ->
             {{400, [], nil}, s}
 
           offset != byte_size(k.bytes) ->

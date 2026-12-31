@@ -332,24 +332,21 @@ fn offset_read(call: &SessionCall, dialect: &Rc<dyn SessionPlugin>, ctrl: &Binar
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn append(
     call: &SessionCall,
-    dialect: &Rc<dyn SessionPlugin>,
+    t: &Rc<RefCell<Transfer>>,
     cursor: &CursorRef,
     offset: u64,
     length: u64,
-    size: u64,
     ctrl: &BinaryCtrl,
-) -> Res<SessionAnswer> {
+) -> Res<()> {
     let ty = cursor.borrow().source.ty.clone();
     let slice = SliceContent { cursor: cursor.clone(), start: offset, length };
     let body = BinarySource::from_content(Rc::new(slice), None, ty.as_deref());
-    let t = transfer(dialect, "append", dialect.append_headers(offset, length, offset + length == size), ctrl);
     t.borrow_mut().total = Some(length);
     let opwith = OpWith { sources: vec![(RAW_BODY.to_string(), body)], transfer: Some(t.clone()) };
     (call.run)(call.def.append, Value::empty_map(), ctrl.ctrl.clone(), opwith)?;
-    Ok(answered(&t))
+    Ok(())
 }
 
 // Every offset the server states after the first read: within what was sent
@@ -378,6 +375,14 @@ impl Judge {
         }
         self.acked = self.acked.max(told);
         Ok(told)
+    }
+
+    // The server's word completes an upload at its last byte, and refuses one before it.
+    fn completes(&self, at: u64, said: Option<bool>, signals: bool) -> Res<bool> {
+        if Some(true) == said && at < self.size {
+            return Err(conflict("marked the upload complete before its last byte"));
+        }
+        Ok(at == self.size && (!signals || Some(true) == said))
     }
 }
 
@@ -428,6 +433,9 @@ fn send_loop(
     ctrl: &BinaryCtrl,
 ) -> Res<()> {
     let ctx = &call.ctx;
+    if let Some(status) = call.state.borrow().refused {
+        return Err(conflict(&format!("ended with HTTP {} and takes no more bytes: open a new one", status)));
+    }
     let options = getp(&core.options.borrow(), "session");
     let attempts = numeric_option(&getp(&options, "attempts"), ATTEMPTS, 1);
     let mut chunk = numeric_option(&getp(opts, "chunk"), numeric_option(&getp(&options, "chunk"), CHUNK, 1), 1);
@@ -501,7 +509,7 @@ fn send_loop(
     let mut offset = first.offset;
     let mut judge = Judge { size, attempts, sent: offset, acked: offset, rewinds: 0 };
     let mut failures = 0u64;
-    let mut complete = offset == size && (!signals || Some(true) == first.complete);
+    let mut complete = judge.completes(offset, first.complete, signals)?;
 
     let settle = |at: u64| -> Res<()> {
         let mut c = cursor.borrow_mut();
@@ -521,36 +529,42 @@ fn send_loop(
         let last_append = end == size;
         judge.sent = judge.sent.max(end);
 
-        let answer = match append(call, dialect, cursor, offset, length, size, ctrl) {
-            Ok(answer) => answer,
-            Err(e) => {
-                if "request_aborted" == e.code || cancelled(ctrl) {
-                    return Err(e);
-                }
-                if 404 == e.status || 410 == e.status {
-                    return Err(gone(e.status));
-                }
-                if !cursor.borrow().replayable() {
-                    cursor.borrow_mut().failed = true;
-                    return Err(if "binary_source_spent" == e.code { e } else { spent() });
-                }
-                failures += 1;
-                attempt.set(attempt.get() + 1);
-                if attempts <= failures {
-                    return Err(e);
-                }
-                let read = offset_read(call, dialect, ctrl)?;
-                settle(judge.stated(read.offset)?)?;
-                offset = read.offset;
-                complete = offset == size && (!signals || Some(true) == read.complete);
-                continue;
+        let t = transfer(dialect, "append", dialect.append_headers(offset, length, last_append), ctrl);
+        if let Err(e) = append(call, &t, cursor, offset, length, ctrl) {
+            if "request_aborted" == e.code || cancelled(ctrl) {
+                return Err(e);
             }
-        };
+            // The upload is whole, and what it was for refused it: no append changes that.
+            if 400 <= e.status && signals && Some(true) == dialect.complete_of(&answered(&t)) {
+                state.borrow_mut().refused = Some(e.status);
+                return Err(e);
+            }
+            if 404 == e.status || 410 == e.status {
+                return Err(gone(e.status));
+            }
+            if !cursor.borrow().replayable() {
+                cursor.borrow_mut().failed = true;
+                return Err(if "binary_source_spent" == e.code { e } else { spent() });
+            }
+            failures += 1;
+            attempt.set(attempt.get() + 1);
+            if attempts <= failures {
+                return Err(e);
+            }
+            let read = offset_read(call, dialect, ctrl)?;
+            settle(judge.stated(read.offset)?)?;
+            offset = read.offset;
+            complete = judge.completes(offset, read.complete, signals)?;
+            continue;
+        }
 
+        let answer = answered(&t);
         let confirms = if signals { dialect.complete_of(&answer) } else { None };
         let moved = match dialect.offset_of(&answer) {
             HeaderInt::Unfit => return Err(unfit()),
             HeaderInt::Value(n) => n,
+            // An answer that says only whether the upload is complete took the whole append.
+            HeaderInt::Absent if !last_append && confirms.is_some() => end,
             HeaderInt::Absent => {
                 if !(signals && last_append) {
                     return Err(conflict("answered an append without the offset it reached"));
@@ -559,7 +573,7 @@ fn send_loop(
                     let read = offset_read(call, dialect, ctrl)?;
                     settle(judge.stated(read.offset)?)?;
                     offset = read.offset;
-                    if !(offset == size && Some(true) == read.complete) {
+                    if !judge.completes(offset, read.complete, signals)? {
                         return Err(conflict("did not confirm the upload complete"));
                     }
                     break;
@@ -570,6 +584,9 @@ fn send_loop(
         let was = offset;
         offset = judge.stated(moved)?;
         settle(offset)?;
+        if Some(true) == confirms {
+            complete = judge.completes(offset, confirms, signals)?;
+        }
         if last_append && offset == size {
             if last_confirms(signals, confirms) {
                 complete = true;
@@ -577,10 +594,10 @@ fn send_loop(
                 let read = offset_read(call, dialect, ctrl)?;
                 settle(judge.stated(read.offset)?)?;
                 offset = read.offset;
-                if !(offset == size && Some(true) == read.complete) {
+                complete = judge.completes(offset, read.complete, signals)?;
+                if !complete {
                     return Err(conflict("did not confirm the upload complete"));
                 }
-                complete = true;
             }
         } else if offset <= was {
             failures += 1;
@@ -673,6 +690,7 @@ pub(super) fn token(call: &SessionCall) -> SessionToken {
         size: state.size.or_else(|| whole(&getp(&record, "size"), 0.0)),
         url: state.location.clone(),
         sha256: state.sha256.clone().filter(|_| state.offset.is_some()),
+        refused: state.refused,
     };
     capability(&call.ctx, &token);
     token
@@ -693,6 +711,9 @@ pub(super) fn resume(call: &SessionCall, token: &SessionToken) -> Res<SessionSta
     }
     if token.sha256.as_deref().map_or(false, |d| !digest_form(d)) {
         return Err(invalid("holds a digest that is not a SHA-256 value"));
+    }
+    if token.refused.is_some() {
+        return Err(invalid("is of an upload that was refused: open a new one"));
     }
     let (mut location, mut origin) = (None, None);
     if let Some(url) = &token.url {
@@ -717,6 +738,7 @@ pub(super) fn resume(call: &SessionCall, token: &SessionToken) -> Res<SessionSta
         offset: Some(token.offset),
         sha256: token.sha256.clone(),
         resumed: true,
+        refused: None,
     })
 }
 

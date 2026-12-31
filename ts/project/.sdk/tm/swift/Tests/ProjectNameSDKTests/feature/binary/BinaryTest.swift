@@ -558,7 +558,7 @@ final class BinaryTest: XCTestCase {
         return
       }
       if held.dialect == "ietf" &&
-        (headers["upload-draft-interop-version"] != "10" || type != "application/partial-upload")
+        (headers["upload-draft-interop-version"] != "11" || type != "application/partial-upload")
       {
         lock.unlock()
         answer(conn, 400, [], Data())
@@ -4858,6 +4858,8 @@ final class BinaryTest: XCTestCase {
     var reads = 0
     var puts: [String] = []
     var complete = false
+    var location: String? = nil
+    var asked = ""
     var read: ((SessionScript) -> Value?)? = nil
     var append: ((SessionScript, Int, Data, Bool) -> Value?)? = nil
 
@@ -4909,8 +4911,9 @@ final class BinaryTest: XCTestCase {
         let spec = (try? JSON.parse(String(decoding: body, as: UTF8.self))) ?? .noval
         size = Int(numericOption(gp(spec, "size"), 0))
         complete = dialect == "tus" && 0 == size
+        asked = url
         let path = URLComponents(string: url)?.path ?? ""
-        return say(201, [("location", path + "/s1")], record(0))
+        return say(201, [("location", location ?? path + "/s1")], record(0))
       }
       if method == "GET" {
         reads += 1
@@ -5299,6 +5302,99 @@ final class BinaryTest: XCTestCase {
       try check(confirmed.bytes == sessionContent(18), "held \(confirmed.bytes.count)")
     }
 
+    add("H32: an IETF append answered with Upload-Complete alone took all it was sent") { ref, _ in
+      if ref.dialect != "ietf" {
+        return
+      }
+      let s = SessionScript(ref.dialect)
+      s.append = { s, offset, body, last in
+        if offset != s.bytes.count {
+          return nil
+        }
+        s.bytes.append(body)
+        s.complete = last
+        return s.say(204, s.done(last))
+      }
+      let opened = try scriptedOpen(ref, s, sessionOpts(("chunk", .int(1000))))
+      try check(try sessionOf(opened.ent).send(sessionContent(18), nil, nil) === opened.ent, "not the entity")
+      try check(s.bytes == sessionContent(18), "held \(s.bytes.count)")
+      try check(s.patches == 5 && s.reads == 1, "appends \(s.patches), offset reads \(s.reads)")
+    }
+
+    add("H32: an IETF upload whose target refuses it is over") { ref, _ in
+      if ref.dialect != "ietf" {
+        return
+      }
+      for (status, nth) in [(403, 1), (422, 5)] {
+        let s = SessionScript(ref.dialect)
+        s.append = { s, _, body, _ in
+          if nth != s.patches {
+            return nil
+          }
+          s.bytes.append(body)
+          s.complete = true
+          return s.say(status, s.done(true), "{\"message\":\"refused\"}")
+        }
+        let opened = try scriptedOpen(ref, s, sessionOpts(("chunk", .int(1000))))
+        let session = try sessionOf(opened.ent)
+        let err = refused { _ = try session.send(sessionContent(18), nil, nil) }
+        try check(err?.status == status, "\(status): \(String(describing: err))")
+        let again = try conflicted({ _ = try session.send(sessionContent(18), nil, nil) }, "sent again")
+        try check(again.message.contains("ended with HTTP \(status)"), again.message)
+        try check(s.patches == nth && s.reads == 1, "appends \(s.patches), offset reads \(s.reads)")
+        let token = try viaJson(try session.token())
+        try check(numericOption(gp(token, "refused"), 0) == Int64(status), "\(gp(token, "refused"))")
+        let resumed = refused { _ = try sessionOf(ref.make(opened.sdk)).resume(token) }
+        try check(resumed?.code == "binary_resume_invalid", "resume: \(String(describing: resumed))")
+      }
+    }
+
+    add("H32: an IETF upload that is complete before its last byte is refused") { ref, _ in
+      if ref.dialect != "ietf" {
+        return
+      }
+      func early(_ patches: Int, _ s: SessionScript) throws {
+        let opened = try scriptedOpen(ref, s, sessionOpts(("chunk", .int(1000))))
+        let err = try conflicted({ _ = try sessionOf(opened.ent).send(sessionContent(18), nil, nil) }, "complete early")
+        try check(err.message.contains("before its last byte"), err.message)
+        try check(s.patches == patches && s.reads == 1, "appends \(s.patches), offset reads \(s.reads)")
+      }
+      let offsets: [[(String, String)]] = [[("upload-offset", "1000")], []]
+      for stated in offsets {
+        let s = SessionScript(ref.dialect)
+        s.append = { s, _, _, _ in s.say(204, stated + s.done(true)) }
+        try early(1, s)
+      }
+      let read = SessionScript(ref.dialect)
+      read.read = { s in s.say(200, [("upload-offset", "1000")] + s.done(true), s.record(1000)) }
+      try early(0, read)
+    }
+
+    add("H32: a parameter on a header of the IETF dialect changes nothing") { ref, _ in
+      if ref.dialect != "ietf" {
+        return
+      }
+      func stated(_ s: SessionScript) -> [(String, String)] {
+        return [("upload-offset", "\(s.bytes.count);a=1"), ("upload-length", "\(s.size);a"),
+          ("upload-complete", (s.complete ? "?1" : "?0") + ";a=\"b;c\""),
+          ("upload-limit", "max-size=9000;a, max-append-size=2000;a=\"b\"")]
+      }
+      let s = SessionScript(ref.dialect)
+      s.read = { s in s.say(200, stated(s), "{\"id\":\"s1\",\"offset\":\(s.bytes.count)}") }
+      s.append = { s, offset, body, last in
+        if offset != s.bytes.count {
+          return nil
+        }
+        s.bytes.append(body)
+        s.complete = last
+        return s.say(204, stated(s))
+      }
+      let opened = try scriptedOpen(ref, s)
+      try check(try sessionOf(opened.ent).send(sessionContent(18), nil, nil) === opened.ent, "not the entity")
+      try check(s.bytes == sessionContent(18), "held \(s.bytes.count)")
+      try check(s.patches == 3 && s.reads == 1, "appends \(s.patches), offset reads \(s.reads)")
+    }
+
     add("H33: a server that rewinds after every success fails within attempts") { ref, _ in
       let s = SessionScript(ref.dialect)
       s.append = { s, offset, body, _ in
@@ -5484,6 +5580,14 @@ final class BinaryTest: XCTestCase {
         let resumed = try sessionOf(try session.resume(token(("url", .string(url)))))
         try check(try resumed.token().entries["url"] == .string(url), url)
       }
+    }
+
+    add("H39: a session whose Location is a query alone keeps the path of its create") { ref, _ in
+      let s = SessionScript(ref.dialect)
+      s.location = "?upload_id=s1"
+      let opened = try scriptedOpen(ref, s)
+      let url = gp(try sessionOf(opened.ent).token(), "url").asString ?? ""
+      try check(url == s.asked.components(separatedBy: "?")[0] + "?upload_id=s1", "\(url), asked at \(s.asked)")
     }
 
     add("H39: resume() makes the token's URL and record a secret of the client") { ref, _ in

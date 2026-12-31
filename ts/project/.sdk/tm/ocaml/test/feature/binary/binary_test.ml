@@ -2910,7 +2910,7 @@ let fault_transport_cases (r : slot) =
 (* ---- upload sessions: every session entity, driven by send() ----
    The listener is a system.fetch in memory that serves both dialects by
    path (tus 1.0.0, and the IETF draft "Resumable Uploads for HTTP",
-   revision 15) and misbehaves per case: drops the connection mid-append,
+   revision 16) and misbehaves per case: drops the connection mid-append,
    moves the offset on, expires the session, or puts it on another origin.
    A scripted fetch answers one call at a time and reads a case's fault as
    the call arrives, so there is no window between cases. A connection
@@ -3038,7 +3038,7 @@ let listener = Func (fun _ args _ _ ->
           let offset = match int_of_string_opt (hv "upload-offset") with Some n -> n | None -> -1 in
           if k.k_dialect = "tus" && (hv "tus-resumable" <> "1.0.0" || ctype <> "application/offset+octet-stream") then
             say 412 [] None
-          else if k.k_dialect = "ietf" && (hv "upload-draft-interop-version" <> "10" || ctype <> "application/partial-upload") then
+          else if k.k_dialect = "ietf" && (hv "upload-draft-interop-version" <> "11" || ctype <> "application/partial-upload") then
             say 400 [] None
           else begin
             if fault = "advance" then begin
@@ -3132,12 +3132,14 @@ let masks_session (cl : sdk_client) (url : string) : unit =
 type sserver = {
   mutable v_size : int; mutable v_bytes : string; mutable v_patches : int; mutable v_reads : int;
   mutable v_puts : string list; mutable v_complete : bool; mutable v_fetch : value;
+  mutable v_asked : string;
 }
 
 type said = { st : int; hs : (string * string) list; bd : string option }
 
-let scripted_session ?read ?append (r : sref) : sserver =
-  let s = { v_size = 0; v_bytes = ""; v_patches = 0; v_reads = 0; v_puts = []; v_complete = false; v_fetch = Noval } in
+let scripted_session ?read ?append ?location (r : sref) : sserver =
+  let s = { v_size = 0; v_bytes = ""; v_patches = 0; v_reads = 0; v_puts = []; v_complete = false;
+            v_fetch = Noval; v_asked = "" } in
   let ietf_done d = if r.r_dialect = "ietf" then [("upload-complete", if d then "?1" else "?0")] else [] in
   let out (x : said) = say ~dialect:r.r_dialect x.st x.hs x.bd in
   s.v_fetch <- Func (fun _ args _ _ ->
@@ -3151,7 +3153,9 @@ let scripted_session ?read ?append (r : sref) : sserver =
         s.v_size <- (match getp (Sdk_json.json_read (if body = "" then "{}" else body)) "size" with
             | Num n -> int_of_float n | _ -> 0);
         s.v_complete <- r.r_dialect = "tus" && 0 = s.v_size;
-        out { st = 201; hs = [("location", path_only url ^ "/s1")]; bd = Some (record_text "s1" s.v_size 0) }
+        s.v_asked <- url;
+        out { st = 201; hs = [("location", Option.value location ~default:(path_only url ^ "/s1"))];
+              bd = Some (record_text "s1" s.v_size 0) }
       end
       else if meth = "GET" then begin
         s.v_reads <- s.v_reads + 1;
@@ -3308,7 +3312,7 @@ let session_cases (refs : sref list) (write : slot option) : (string * (unit -> 
   add "a token for another entity, or none, is refused" (fun r ->
       let ent = entity_of (session_client listener) r in
       let record = { sk_entity = r.r_entity; sk_dialect = r.r_dialect; sk_match = []; sk_offset = 0;
-                     sk_size = None; sk_url = None; sk_sha256 = None } in
+                     sk_size = None; sk_url = None; sk_sha256 = None; sk_refused = None } in
       List.iter (fun (what, f) -> check_eq what (code f) "binary_resume_invalid")
         [("null", (fun () -> Sdk_binary.session_resume ent (Sdk_binary.session_token_of_value Null)));
          ("another entity", (fun () -> Sdk_binary.session_resume ent { record with sk_entity = "other" }));
@@ -3466,6 +3470,84 @@ let session_cases (refs : sref list) (write : slot option) : (string * (unit -> 
         check "stored" (confirmed.v_bytes = session_content 18)
       end);
 
+  add "H32: an IETF append answered with Upload-Complete alone took all it was sent" (fun r ->
+      if r.r_dialect = "ietf" then begin
+        let s = scripted_session r ~append:(fun s offset body last ->
+            if offset <> String.length s.v_bytes then None
+            else begin
+              s.v_bytes <- s.v_bytes ^ body;
+              s.v_complete <- last;
+              Some { st = 204; hs = ietf_done r last; bd = None }
+            end) in
+        let (_, ent) = scripted_open ~opts:(chunked 1000) r s in
+        check "resolves to the entity" (send ent (bytes_of (session_content 18)) == ent);
+        check "stored" (s.v_bytes = session_content 18);
+        check_eq "appends" (string_of_int s.v_patches) "5";
+        check_eq "reads" (string_of_int s.v_reads) "1"
+      end);
+
+  add "H32: an IETF upload whose target refuses it is over" (fun r ->
+      if r.r_dialect = "ietf" then
+        List.iter (fun (status, at) ->
+            let s = scripted_session r ~append:(fun s _ body _ ->
+                if s.v_patches <> at then None
+                else begin
+                  s.v_bytes <- s.v_bytes ^ body;
+                  s.v_complete <- true;
+                  Some { st = status; hs = ietf_done r true; bd = Some "{\"message\":\"refused\"}" }
+                end) in
+            let (cl, ent) = scripted_open ~opts:(chunked 1000) r s in
+            let e = refused (fun () -> send ent (bytes_of (session_content 18))) in
+            check_eq e.err_msg (string_of_int (err_status e)) (string_of_int status);
+            let again = conflicted "sent again" (fun () -> send ent (bytes_of (session_content 18))) in
+            check again.err_msg (contains again.err_msg ("ended with HTTP " ^ string_of_int status));
+            check_eq "appends" (string_of_int s.v_patches) (string_of_int at);
+            check_eq "reads" (string_of_int s.v_reads) "1";
+            let json = Sdk_binary.session_token_json (Sdk_binary.session_token_of ent) in
+            check json (contains json ("\"refused\":" ^ string_of_int status));
+            check_eq "a refused upload's token"
+              (code (fun () -> Sdk_binary.session_resume (entity_of cl r) (Sdk_binary.session_token_of_json json)))
+              "binary_resume_invalid")
+          [(403, 1); (422, 5)]);
+
+  add "H32: an IETF upload that is complete before its last byte is refused" (fun r ->
+      if r.r_dialect = "ietf" then
+        List.iter (fun (what, s, patches) ->
+            let (_, ent) = scripted_open ~opts:(chunked 1000) r s in
+            let e = conflicted what (fun () -> send ent (bytes_of (session_content 18))) in
+            check e.err_msg (contains e.err_msg "before its last byte");
+            check_eq (what ^ ": appends") (string_of_int s.v_patches) (string_of_int patches);
+            check_eq (what ^ ": reads") (string_of_int s.v_reads) "1")
+          [("an append's answer with an offset", scripted_session r ~append:(fun _ _ _ _ ->
+               Some { st = 204; hs = ("upload-offset", "1000") :: ietf_done r true; bd = None }), 1);
+           ("an append's answer without one", scripted_session r ~append:(fun _ _ _ _ ->
+               Some { st = 204; hs = ietf_done r true; bd = None }), 1);
+           ("an offset read", scripted_session r ~read:(fun s ->
+               Some { st = 200; hs = ("upload-offset", "1000") :: ietf_done r true;
+                      bd = Some (record_text "s1" s.v_size 1000) }), 0)]);
+
+  add "H32: a parameter on a header of the IETF dialect changes nothing" (fun r ->
+      if r.r_dialect = "ietf" then begin
+        let told s = [("upload-offset", string_of_int (String.length s.v_bytes) ^ ";a=1");
+                      ("upload-length", string_of_int s.v_size ^ ";a");
+                      ("upload-complete", (if s.v_complete then "?1" else "?0") ^ ";a=\"b;c\"");
+                      ("upload-limit", "max-size=9000;a, max-append-size=2000;a=\"b\"")] in
+        let s = scripted_session r
+            ~read:(fun s -> Some { st = 200; hs = told s; bd = Some "{\"id\":\"s1\"}" })
+            ~append:(fun s offset body last ->
+                if offset <> String.length s.v_bytes then None
+                else begin
+                  s.v_bytes <- s.v_bytes ^ body;
+                  s.v_complete <- last;
+                  Some { st = 204; hs = told s; bd = None }
+                end) in
+        let (_, ent) = scripted_open r s in
+        check "resolves to the entity" (send ent (bytes_of (session_content 18)) == ent);
+        check "stored" (s.v_bytes = session_content 18);
+        check_eq "appends" (string_of_int s.v_patches) "3";
+        check_eq "reads" (string_of_int s.v_reads) "1"
+      end);
+
   add "H33: a server that rewinds after every success fails within attempts" (fun r ->
       let s = scripted_session r ~append:(fun s offset body _ ->
           if 50 < s.v_patches then None
@@ -3577,7 +3659,7 @@ let session_cases (refs : sref list) (write : slot option) : (string * (unit -> 
 
   add "H39: a token naming credentials, another scheme or an unlisted origin is refused" (fun r ->
       let token = { sk_entity = r.r_entity; sk_dialect = r.r_dialect; sk_match = [("id", "s1")];
-                    sk_offset = 0; sk_size = Some 10; sk_url = None; sk_sha256 = None } in
+                    sk_offset = 0; sk_size = Some 10; sk_url = None; sk_sha256 = None; sk_refused = None } in
       let ent = entity_of (session_client ~opts:[("hosts", ja [Str "cdn.test"])] listener) r in
       List.iter (fun (what, t) ->
           let e = refused (fun () -> Sdk_binary.session_resume ent t) in
@@ -3597,13 +3679,19 @@ let session_cases (refs : sref list) (write : slot option) : (string * (unit -> 
           check url ((Sdk_binary.session_token_of next).sk_url = Some url))
         ["http://api.test/upload/s1"; "https://cdn.test/upload/s1"]);
 
+  add "H39: a session whose Location is a query alone keeps the path of its create" (fun r ->
+      let s = scripted_session r ~location:"?upload_id=s1" in
+      let (_, ent) = scripted_open r s in
+      let url = Option.value (Sdk_binary.session_token_of ent).sk_url ~default:"" in
+      check_eq "the token's URL" url (List.hd (String.split_on_char '?' s.v_asked) ^ "?upload_id=s1"));
+
   add "H39: resume() makes the token's URL and record a secret of the client" (fun r ->
       let cl = session_client listener in
       let url = "http://api.test/upload/s1?sig=CAPSIG-r5t6y7u8i9" in
       let id = "CAPID-o9i8u7y6t5" in
       ignore (Sdk_binary.session_resume (entity_of cl r)
                 { sk_entity = r.r_entity; sk_dialect = r.r_dialect; sk_match = [("id", id)];
-                  sk_offset = 0; sk_size = None; sk_url = Some url; sk_sha256 = None });
+                  sk_offset = 0; sk_size = None; sk_url = Some url; sk_sha256 = None; sk_refused = None });
       let seen = match cl.cl_rootctx with
         | Some root -> jsonify (cl.cl_utility.u_clean root (jo [("url", Str url); ("id", Str id)]))
         | None -> url in

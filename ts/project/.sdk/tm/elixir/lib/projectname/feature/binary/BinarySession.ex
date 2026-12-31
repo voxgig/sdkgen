@@ -146,6 +146,7 @@ defmodule ProjectName.BinarySession do
       |> put_if("size", size)
       |> put_if("url", st[:location])
       |> put_if("sha256", if(whole?(st[:offset]), do: st[:sha256]))
+      |> put_if("refused", st[:refused])
 
     capability(entctx(ent), token)
     token
@@ -179,6 +180,9 @@ defmodule ProjectName.BinarySession do
 
       t["sha256"] != nil and not (is_binary(t["sha256"]) and Regex.match?(@digest, t["sha256"])) ->
         raise invalid.("holds a digest that is not a SHA-256 value")
+
+      t["refused"] != nil ->
+        raise invalid.("is of an upload that was refused: open a new one")
 
       true ->
         :ok
@@ -307,6 +311,10 @@ defmodule ProjectName.BinarySession do
     src = Agent.get(cursor, & &1.src)
     st = state(ent)
 
+    if st[:refused] != nil do
+      raise conflict(ctx, "ended with HTTP #{st[:refused]} and takes no more bytes: open a new one")
+    end
+
     s = %{ctx: ctx, ent: ent, def: def, dialect: dialect, cursor: cursor, ctrl: bare(ctrl), signals: signals,
       progress: Feature.ctrl_get(ctrl, "progress"), signal: Feature.ctrl_get(ctrl, "signal"), attempts: attempts,
       attempt: 1, last: nil, size: nil, offset: 0}
@@ -349,9 +357,9 @@ defmodule ProjectName.BinarySession do
 
     s =
       Map.merge(s, %{size: size, chunk: chunk, offset: first.offset, acked: first.offset, sent: first.offset,
-        failures: 0, rewinds: 0, complete: first.offset == size and (not signals or first.complete == true)})
+        failures: 0, rewinds: 0, complete: false})
 
-    report(loop(s), true)
+    report(loop(judge(s, first.complete)), true)
     ent
   end
 
@@ -394,18 +402,32 @@ defmodule ProjectName.BinarySession do
     length = min(s.chunk, s.size - s.offset)
     final = s.offset + length == s.size
     s = %{s | sent: max(s.sent, s.offset + length)}
-
-    case append(s, length) do
-      {:ok, answer} -> answered(s, answer, final)
-      {:error, err} -> failed(s, err)
-    end
+    t = transfer(s.dialect, "append", s.dialect.append_headers.(s.offset, length, final))
+    err = append(s, t, length)
+    answer = answer_of(t)
+    confirms = if s.signals, do: s.dialect.complete_of.(answer)
+    if err == nil, do: answered(s, answer, confirms, s.offset + length, final), else: failed(s, err, confirms)
   end
 
-  defp failed(s, err) do
+  # The server's word completes an upload at its last byte, and refuses one before it.
+  defp judge(s, said) do
+    if said == true and s.offset < s.size do
+      raise conflict(s.ctx, "marked the upload complete before its last byte")
+    end
+
+    %{s | complete: s.offset == s.size and (not s.signals or said == true)}
+  end
+
+  defp failed(s, err, confirms) do
     status = status_of(err)
 
     cond do
       code_of(err) == "request_aborted" or ProjectName.Feature.cancelled?(s.signal) ->
+        raise err
+
+      # The upload is whole, and what it was for refused it: no append changes that.
+      status >= 400 and confirms == true ->
+        put_state(s.ent, refused: status)
         raise err
 
       status in [404, 410] ->
@@ -422,9 +444,10 @@ defmodule ProjectName.BinarySession do
     end
   end
 
-  defp answered(s, answer, final) do
-    moved = s.dialect.offset_of.(answer)
-    confirms = if s.signals, do: s.dialect.complete_of.(answer)
+  defp answered(s, answer, confirms, until, final) do
+    told = s.dialect.offset_of.(answer)
+    # An answer that says only whether the upload is complete took the whole append.
+    moved = if told == nil and not final and confirms != nil, do: until, else: told
 
     cond do
       moved == nil and not (s.signals and final) ->
@@ -438,6 +461,7 @@ defmodule ProjectName.BinarySession do
       true ->
         was = s.offset
         s = settle_at(stated(s, moved || s.size))
+        s = if confirms == true, do: judge(s, true), else: s
 
         cond do
           final and s.offset == s.size ->
@@ -493,8 +517,7 @@ defmodule ProjectName.BinarySession do
 
   defp reread(s) do
     read = read_offset(s)
-    s = settle_at(stated(s, read.offset))
-    %{s | complete: s.offset == s.size and (not s.signals or read.complete == true)}
+    judge(settle_at(stated(s, read.offset)), read.complete)
   end
 
   # A source that can be read from its start must begin with the bytes the
@@ -555,9 +578,9 @@ defmodule ProjectName.BinarySession do
     }
   end
 
-  defp append(s, length) do
+  # The error the append ended with, or nil; what it was answered is on `t`.
+  defp append(s, t, length) do
     src = Agent.get(s.cursor, & &1.src)
-    t = transfer(s.dialect, "append", s.dialect.append_headers.(s.offset, length, s.offset + length == s.size))
     S.setprop(t, "total", length)
 
     body = %BinarySource{kind: "slice", size: length, type: src.type, replayable: src.replayable,
@@ -565,9 +588,9 @@ defmodule ProjectName.BinarySession do
 
     try do
       call(s, s.def["append"], S.jm(["$body", body]), t)
-      {:ok, answer_of(t)}
+      nil
     rescue
-      e -> {:error, e}
+      e -> e
     end
   end
 

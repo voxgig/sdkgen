@@ -29,6 +29,7 @@ struct BinarySessionState {
   int64_t offset; // -1: none yet
   char* sha256;
   bool resumed;
+  int refused;    // 0: not refused
 };
 
 static Context* ctx_of(Entity* e) {
@@ -468,7 +469,8 @@ static PNError* read_offset(const BinarySessionHost* host, Entity* e, const Bina
   return NULL;
 }
 
-// One append of [offset, offset + length): the answer's headers into answer.
+// One append of [offset, offset + length): the answer's headers into answer,
+// a refusal's too.
 static PNError* append(const BinarySessionHost* host, Entity* e, const BinarySessionDef* def,
                        const BinaryPlugin* dialect, Cursor* c, int64_t offset, int64_t length,
                        int64_t size, voxgig_value* ctrl, BinaryHeaders* answer) {
@@ -481,10 +483,8 @@ static PNError* append(const BinarySessionHost* host, Entity* e, const BinarySes
   body.source.reader = &slice->base;
   PNError* err = NULL;
   run_named(e, def->append, &body, run_ctrl(ctrl, &t), &err);
-  if (NULL == err) {
-    *answer = t.session_answer;
-    memset(&t.session_answer, 0, sizeof(t.session_answer));
-  }
+  *answer = t.session_answer;
+  memset(&t.session_answer, 0, sizeof(t.session_answer));
   transfer_done(&t);
   slice_destroy(&slice->base);
   return err;
@@ -603,14 +603,22 @@ static PNError* settle(Loop* l, int64_t at) {
   return err;
 }
 
+// The server's word completes an upload at its last byte, and refuses one before it.
+static PNError* judge(Loop* l, int said) {
+  if (1 == said && l->offset < l->size) {
+    return conflict(l->ctx, "marked the upload complete before its last byte");
+  }
+  l->complete = l->offset == l->size && (!l->signals || 1 == said);
+  return NULL;
+}
+
 static PNError* reread(Loop* l) {
   OffsetRead read;
   PNError* err = read_offset(l->host, l->e, l->def, l->dialect, l->ctrl, &read);
   int64_t at = 0;
   if (NULL == err) err = stated(l, TRANSFER_INT_VALUE, read.offset, &at);
   if (NULL == err) err = settle(l, at);
-  if (NULL == err) l->complete = l->offset == l->size && (!l->signals || 1 == read.complete);
-  return err;
+  return NULL == err ? judge(l, read.complete) : err;
 }
 
 static bool cancelled(PNError* err, voxgig_value* ctrl) {
@@ -628,8 +636,17 @@ static PNError* turn(Loop* l) {
   BinaryHeaders answer = { NULL, 0 };
   PNError* err = append(l->host, l->e, l->def, l->dialect, l->c, l->offset, length, size, l->ctrl,
     &answer);
+  int64_t moved = 0;
+  int told = l->dialect->offset_of(&answer, &moved);
+  int confirms = l->signals ? l->dialect->complete_of(&answer) : -1;
+  binary_headers_clear(&answer);
   if (NULL != err) {
     if (cancelled(err, l->ctrl)) return err;
+    // The upload is whole, and what it was for refused it: no append changes that.
+    if (400 <= err->status && 1 == confirms) {
+      l->state->refused = err->status;
+      return err;
+    }
     if (404 == err->status || 410 == err->status) return gone(ctx, err->status);
     if (!replayable(l->c)) {
       l->c->failed = true;
@@ -640,26 +657,24 @@ static PNError* turn(Loop* l) {
     return l->attempts <= l->failures ? err : reread(l);
   }
 
-  int64_t moved = 0;
-  int told = l->dialect->offset_of(&answer, &moved);
-  int confirms = l->signals ? l->dialect->complete_of(&answer) : -1;
-  binary_headers_clear(&answer);
   if (TRANSFER_INT_ABSENT == told) {
-    if (!(l->signals && final)) {
+    if (-1 == confirms && !(l->signals && final)) {
       return conflict(ctx, "answered an append without the offset it reached");
     }
-    if (1 != confirms) {
+    if (final && 1 != confirms) {
       err = reread(l);
       if (NULL != err) return err;
       return l->complete ? NULL : conflict(ctx, "did not confirm the upload complete");
     }
+    // An answer that says only whether the upload is complete took the whole append.
     told = TRANSFER_INT_VALUE;
-    moved = size;
+    moved = end;
   }
   int64_t was = l->offset;
   int64_t at = 0;
   err = stated(l, told, moved, &at);
   if (NULL == err) err = settle(l, at);
+  if (NULL == err && 1 == confirms) err = judge(l, confirms);
   if (NULL != err) return err;
   if (final && l->offset == size) {
     if (!l->signals || 0 != confirms) {
@@ -685,6 +700,12 @@ static PNError* loop(const BinarySessionHost* host, Entity* e, const BinarySessi
                      const BinaryPlugin* dialect, BinarySessionState* state, Cursor* c,
                      voxgig_value* opts, voxgig_value* ctrl) {
   Context* ctx = ctx_of(e);
+  if (0 != state->refused) {
+    char why[96];
+    snprintf(why, sizeof(why), "ended with HTTP %d and takes no more bytes: open a new one",
+      state->refused);
+    return conflict(ctx, why);
+  }
   voxgig_value* options = getp(host->options, "session");
   int64_t attempts = transfer_numeric_option(getp(options, "attempts"), ATTEMPTS, 1);
   int64_t chunk = transfer_numeric_option(getp(opts, "chunk"),
@@ -736,7 +757,7 @@ static PNError* loop(const BinarySessionHost* host, Entity* e, const BinarySessi
 
   Loop l = { host, e, def, dialect, state, c, ctrl, ctx, size, first.offset, first.offset,
     first.offset, attempts, 0, NULL != dialect->complete_of, false, chunk, 0, rep };
-  l.complete = l.offset == size && (!l.signals || 1 == first.complete);
+  err = judge(&l, first.complete);
 
   while (!l.complete && NULL == err) {
     v_scope* step = scope_step();
@@ -818,6 +839,7 @@ BinarySessionToken* binary_session_token(const BinarySessionHost* host, Entity* 
   t->size = 0 <= state->size ? state->size : whole(getp(record, "size"), &n) ? n : -1;
   if (NULL != state->location) t->url = strdup(state->location);
   if (NULL != state->sha256 && 0 <= state->offset) t->sha256 = strdup(state->sha256);
+  t->refused = state->refused;
   capability(ctx_of(e), t->url, t->match);
   return t;
 }
@@ -870,6 +892,10 @@ Entity* binary_session_resume(const BinarySessionHost* host, Entity* e,
   }
   if (NULL != token->sha256 && !sha256_form(token->sha256)) {
     *err = invalid(ctx, "holds a digest that is not a SHA-256 value");
+    return NULL;
+  }
+  if (0 != token->refused) {
+    *err = invalid(ctx, "is of an upload that was refused: open a new one");
     return NULL;
   }
   if (NULL != token->url) {

@@ -231,11 +231,10 @@ Short, and only where one decides something below.
 - **Resumable upload.** tus 1.0.0 is stable and deployed: `HEAD` reads
   `Upload-Offset`, `PATCH` appends at it as
   `application/offset+octet-stream`. The IETF's "Resumable Uploads for
-  HTTP" grew out of tus and is **still an Internet-Draft**: revision 15,
-  November 2026, expiring 6 May 2027. It uses `Upload-Complete`,
-  `Upload-Offset`, a 104 interim response and
-  `application/partial-upload`. Its field set has changed between
-  revisions.
+  HTTP" grew out of tus and is **still an Internet-Draft**: revision 16,
+  November 2026, expiring 27 May 2027. It uses `Upload-Complete`,
+  `Upload-Offset`, a 104 interim response and `application/partial-upload`.
+  Its field set has changed between revisions.
 - **Other generators.** Stainless-generated SDKs take an `Uploadable` and
   ship a `toFile` helper; Speakeasy and Fern stream uploads and downloads.
   The search found none that documents resumable transfer generated from a
@@ -1292,8 +1291,8 @@ goes wrong.
 
 ## 15. Sources
 
-- IETF, *Resumable Uploads for HTTP*, draft 15, November 2026:
-  <https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-resumable-upload-15>
+- IETF, *Resumable Uploads for HTTP*, draft 16, November 2026:
+  <https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-resumable-upload-16>
 - tus, *Standardizing Resumable Uploads with the IETF*:
   <https://tus.io/blog/2023/08/09/resumable-uploads-ietf>
 - RFC 9110, HTTP Semantics (ranges, conditional requests); RFC 9530,

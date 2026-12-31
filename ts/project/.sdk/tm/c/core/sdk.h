@@ -387,7 +387,7 @@ typedef struct BinarySessionState BinarySessionState;
 // An upload session's token: plain data, a capability. Every string is
 // malloc'd and owned by the token; match is the record's match as JSON text,
 // keys sorted, scalar values only. size -1: not known; url and sha256 NULL:
-// none.
+// none; refused the status its target refused the upload with, else 0.
 typedef struct BinarySessionToken {
   char* entity;
   char* dialect;
@@ -396,6 +396,7 @@ typedef struct BinarySessionToken {
   int64_t size;
   char* url;
   char* sha256;
+  int refused;
 } BinarySessionToken;
 BinarySessionToken* binary_session_token_copy(const BinarySessionToken* t);
 void binary_session_token_free(BinarySessionToken* t);
