@@ -175,8 +175,13 @@ module ProjectNameUtilities
         end
       end
 
-      # An event stream, or an answer that did not parse, has its fields there alone.
+      # An answer already read has its text on the response before a result is made.
       text = result&.text
+      if text.nil? && (response = ctx.response).respond_to?(:body)
+        type = ProjectNameUtilities.header_value(response.headers, "content-type")
+        text = response.body unless ProjectNameUtilities.binary_response?(ctx.point, type)
+      end
+      # An event stream, or an answer that did not parse, has its fields there alone.
       if text.is_a?(String) && (body.nil? || (body.is_a?(Hash) && !body[RAW_BODY].nil?))
         field_texts(text.b, fields.map { |names| names.last.b }).each(&add)
       end

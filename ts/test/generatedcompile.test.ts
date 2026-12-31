@@ -25588,6 +25588,18 @@ const SPELLED_NAME_CASES = [['url', '\\u0075rl'], ['lien/privé', 'lien\\/priv\\
 })
 
 
+// An answer that is read before a result is made of it: its text is searched for a link, and a file's bytes are not.
+const READ_ANSWER_CASES = [['application/json', '[redacted]'], ['image/png', null]].map(([type, masked]) => {
+  const link = 'https://files.test/e1?sig=aB3xYz'
+  const response = { status: 200, headers: { 'content-type': type }, body: JSON.stringify({ id: 'e1', url: link }) }
+  return {
+    name: 'a link in an answer of type ' + type + ' that no result is made of yet',
+    in: { links: ['url'], response, value: 'GET ' + link + ' failed' },
+    out: 'GET ' + (masked ?? link) + ' failed',
+  }
+})
+
+
 // A sensitive field in JSON strings, one in the other, as deep as a text is searched and deeper.
 const NESTED_CASES = [8, 9, 16].map((depth) => {
   const escaped = (text: string) => '"' + text.replace(/\\/g, '\\u005c').replace(/"/g, '\\u0022') + '"'
@@ -25601,7 +25613,7 @@ const NESTED_CASES = [8, 9, 16].map((depth) => {
 
 
 // The shared sets take these cases once create-sdkgen pins a generator that passes them.
-const CLEAN_CASES: Record<string, any[]> = { text: NESTED_CASES, link: [...MANY_URLS_CASES, ...SPELLED_NAME_CASES] }
+const CLEAN_CASES: Record<string, any[]> = { text: NESTED_CASES, link: [...MANY_URLS_CASES, ...SPELLED_NAME_CASES, ...READ_ANSWER_CASES] }
 
 
 function withCleanCases(corpus: string, sets: string[]): string {

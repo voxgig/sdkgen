@@ -588,10 +588,20 @@ func callLinks(ctx *core.Context, min int) *cleanLinks {
 		}
 	}
 
+	// An answer already read has its text on the response before a result is made.
+	text, body := "", any(nil)
+	if response := ctx.Response; nil != response &&
+		!core.IsBinaryResponse(ctx.Point, core.HeaderValue(response.Headers, "content-type")) {
+		text, _ = response.Body.(string)
+	}
 	walk(cleanHeld(ctx.Entity, ctx.Data))
 	walk(ctx.Reqdata)
 	if result := ctx.Result; nil != result {
-		walk(result.Body)
+		body = result.Body
+		if "" != result.Text {
+			text = result.Text
+		}
+		walk(body)
 		records, many := result.Resdata.([]any)
 		if !many {
 			records = []any{result.Resdata}
@@ -599,15 +609,15 @@ func callLinks(ctx *core.Context, min int) *cleanLinks {
 		for _, record := range records {
 			walk(cleanHeld(record, record))
 		}
-		// An event stream, or an answer that did not parse, has its fields there alone.
-		if nil == result.Body || nil != core.ToMapAny(result.Body)[rawBodyKey] {
-			names := map[string]bool{}
-			for _, path := range fields {
-				names[path[len(path)-1]] = true
-			}
-			for _, link := range fieldTexts(result.Text, names) {
-				add(link)
-			}
+	}
+	// An event stream, or an answer that did not parse, has its fields there alone.
+	if nil == body || nil != core.ToMapAny(body)[rawBodyKey] {
+		names := map[string]bool{}
+		for _, path := range fields {
+			names[path[len(path)-1]] = true
+		}
+		for _, link := range fieldTexts(text, names) {
+			add(link)
 		}
 	}
 
