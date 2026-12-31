@@ -322,6 +322,24 @@ function Sessions:driver(entity, def)
 end
 
 
+local function capability(ctx, token)
+  local add = type(ctx.utility) == "table" and ctx.utility.clean_add or nil
+  if type(add) ~= "function" then
+    return
+  end
+  if token.url ~= nil then
+    for _, form in ipairs(xfer.capability_forms(ctx, token.url)) do
+      add(ctx, form)
+    end
+  end
+  for _, value in pairs(type(token.match) == "table" and token.match or {}) do
+    if type(value) == "string" then
+      add(ctx, value)
+    end
+  end
+end
+
+
 -- A create of a session entity says where the session is.
 function Sessions:done(ctx)
   local entity = ctx.entity
@@ -340,21 +358,10 @@ function Sessions:done(ctx)
   local location = media.header_value(result.headers, "location")
   if location ~= "" then
     state.location = xfer.resolve_url(url, location)
-  end
-end
-
-
-local function capability(ctx, token)
-  local add = type(ctx.utility) == "table" and ctx.utility.clean_add or nil
-  if type(add) ~= "function" then
-    return
-  end
-  if token.url ~= nil then
-    add(ctx, token.url)
-  end
-  for _, value in pairs(type(token.match) == "table" and token.match or {}) do
-    if type(value) == "string" then
-      add(ctx, value)
+    local at = state.location ~= nil and xfer.parse_url(state.location) or nil
+    -- The session keeps this URL, so its mask outlives the call that met it.
+    if at ~= nil and xfer.url_origin(at) ~= state.origin then
+      capability(ctx, { url = state.location })
     end
   end
 end

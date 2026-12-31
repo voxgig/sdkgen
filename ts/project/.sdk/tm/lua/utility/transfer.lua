@@ -13,6 +13,13 @@ M.CONNECT = 10000
 M.IDLE = 30000
 
 local LOOPBACK = { ["127.0.0.1"] = true, ["[::1]"] = true, ["::1"] = true, localhost = true }
+
+-- The shortest text in a URL's query that is taken for a secret by its length.
+local SECRET_LENGTH = 16
+
+local MEDIA_TYPE = { application = true, audio = true, font = true, image = true, message = true,
+  model = true, multipart = true, text = true, video = true }
+
 local IDEMPOTENT = { GET = true, HEAD = true, OPTIONS = true, PUT = true, DELETE = true, TRACE = true }
 
 -- The limits a fetch definition is sent under, by identity.
@@ -356,28 +363,53 @@ local function unescape(s)
 end
 
 
--- A capability URL on another origin is a secret from the moment it is
--- seen: the whole of it, and what its query carries.
+-- By its name, or as text too long for a word. A signed URL states plain values
+-- too, such as `host` and `3600`, which a mask would hide wherever they occur.
+local function secret_value(ctx, name, value)
+  local secret = ctx.utility.clean_secret
+  return type(secret) == "function" and secret(ctx, name, "") == true
+    or (SECRET_LENGTH <= (utf8.len(value) or #value) and not string.find(value, "[ \t-\r]")
+      and not MEDIA_TYPE[string.match(value, "^(%l+)/")])
+end
+
+
+-- What a capability URL holds that is a secret: the whole of it, its query, and
+-- each value there that may be one.
+---@param ctx ProjectNameContext
+---@param u string
+---@return string[]
+function M.capability_forms(ctx, u)
+  local parsed = M.parse_url(u)
+  if parsed == nil then
+    return { u }
+  end
+  local at = (string.match(u, "^[^:]*://([^/?#]*)") or parsed.host) .. parsed.path
+  if parsed.query == nil or parsed.query == "" then
+    return { u, at }
+  end
+  local forms = { u, at .. "?" .. parsed.query, parsed.query }
+  for pair in string.gmatch(parsed.query, "[^&]+") do
+    local name, value = string.match(pair, "^([^=]*)=(.*)$")
+    value = value ~= nil and unescape(value) or ""
+    if value ~= "" and secret_value(ctx, unescape(name), value) then
+      forms[#forms + 1] = value
+    end
+  end
+  return forms
+end
+
+
+-- A capability URL on another origin is a secret of this call from the moment
+-- it is seen.
 ---@param ctx ProjectNameContext
 ---@param u string
 function M.register_capability(ctx, u)
-  local add = type(ctx) == "table" and type(ctx.utility) == "table" and ctx.utility.clean_add or nil
-  local parsed = M.parse_url(u)
-  if type(add) ~= "function" or parsed == nil then
+  local add = type(ctx) == "table" and type(ctx.utility) == "table" and ctx.utility.clean_add_call or nil
+  if type(add) ~= "function" then
     return
   end
-  add(ctx, tostring(u))
-  local query = (parsed.query ~= nil and parsed.query ~= "") and ("?" .. parsed.query) or ""
-  local rawhost = string.match(tostring(u), "^[^:]*://([^/?#]*)") or parsed.host
-  add(ctx, rawhost .. parsed.path .. query)
-  if query ~= "" then
-    add(ctx, parsed.query)
-    for pair in string.gmatch(parsed.query, "[^&]+") do
-      local value = string.match(pair, "^[^=]*=(.*)$")
-      if value ~= nil and value ~= "" then
-        add(ctx, unescape(value))
-      end
-    end
+  for _, form in ipairs(M.capability_forms(ctx, tostring(u))) do
+    add(ctx, form)
   end
 end
 

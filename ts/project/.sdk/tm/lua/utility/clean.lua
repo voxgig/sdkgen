@@ -16,6 +16,30 @@ local CIRCULAR = "[circular]"
 -- The key of what stands in for a body of bytes; its value is the kind.
 local BINARY = "binary$"
 
+-- An escape that can hide what a JSON string says from a search of the text.
+local ESCAPED = '\\["/u\\]'
+
+-- Where a URL begins in a text in small letters: as it stands,
+-- percent-encoded or in base64.
+local URL_START = {
+  "https?://", "https?%%3a%%2f%%2f", "[as][hf]r[0u][cu][hf]m6ly", "[as][hf]r[0u][cu]dovl",
+}
+
+local BACKSLASH, COLON, QUOTE = string.byte('\\:"', 1, 3)
+
+-- What a JSON string escapes, and by its letter what an escape says.
+local ESCAPES = {
+  ['"'] = '\\"', ["\\"] = "\\\\", ["\b"] = "\\b", ["\f"] = "\\f", ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t",
+}
+local SAID = { ["/"] = "/" }
+for char, escape in pairs(ESCAPES) do
+  SAID[string.sub(escape, 2)] = char
+end
+for b = 0, 31 do
+  local char = string.char(b)
+  ESCAPES[char] = ESCAPES[char] or string.format("\\u%04x", b)
+end
+
 -- The schema's own default, for a context that reaches clean before any
 -- options exist (the raw template tree has no generated schema to read).
 local DEFAULT_KEYS = {
@@ -23,39 +47,20 @@ local DEFAULT_KEYS = {
   "credential", "signature",
 }
 
-local B64_ALPHABET =
-  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+local B64 = {}
+for char in string.gmatch("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", ".") do
+  B64[#B64 + 1] = char
+end
 
 
 local function base64(text)
   local out = {}
-  local size = #text
-  local index = 1
-
-  while index <= size do
-    local rest = size - index + 1
-    local a = string.byte(text, index)
-    local b = string.byte(text, index + 1) or 0
-    local c = string.byte(text, index + 2) or 0
-    local word = (a << 16) | (b << 8) | c
-
-    local chunk = {}
-    for shift = 18, 0, -6 do
-      local at = (word >> shift) & 0x3f
-      chunk[#chunk + 1] = string.sub(B64_ALPHABET, at + 1, at + 1)
-    end
-
-    if rest == 1 then
-      chunk[3] = "="
-      chunk[4] = "="
-    elseif rest == 2 then
-      chunk[4] = "="
-    end
-
-    out[#out + 1] = table.concat(chunk)
-    index = index + 3
+  for index = 1, #text, 3 do
+    local a, b, c = string.byte(text, index, index + 2)
+    local word = a << 16 | (b or 0) << 8 | (c or 0)
+    out[#out + 1] = B64[(word >> 18) + 1] .. B64[(word >> 12 & 63) + 1] ..
+      (b and B64[(word >> 6 & 63) + 1] or "=") .. (c and B64[(word & 63) + 1] or "=")
   end
-
   return table.concat(out)
 end
 
@@ -176,6 +181,13 @@ local function contains(list, value)
 end
 
 
+-- Longest first, so a prefix of one value cannot break another.
+local function longest_first(values)
+  table.sort(values, function(a, b) return #a > #b end)
+  return values
+end
+
+
 -- The encoded forms a value travels in.
 local function forms(value)
   local out = { value }
@@ -188,23 +200,43 @@ local function forms(value)
 end
 
 
+local function register(values, min, value)
+  if type(value) ~= "string" or #value < min then
+    return
+  end
+  local held = #values
+  for _, form in ipairs(forms(value)) do
+    if #form >= min and not contains(values, form) then
+      values[#values + 1] = form
+    end
+  end
+  if held < #values then
+    longest_first(values)
+  end
+end
+
+
 ---@param ctx ProjectNameContext?
 ---@param value any
 local function clean_add_util(ctx, value)
   local cfg = clean_config(ctx)
-  if type(value) ~= "string" or #value < cfg.min then
+  register(cfg.values, cfg.min, value)
+end
+
+
+-- For a value that is a secret of this call alone, which ends with it: a
+-- client that kept each would hold and search more with every download.
+---@param ctx ProjectNameContext?
+---@param value any
+local function clean_add_call_util(ctx, value)
+  local cfg = clean_config(ctx)
+  local out = type(ctx) == "table" and ctx.out or nil
+  if type(out) ~= "table" then
+    register(cfg.values, cfg.min, value)
     return
   end
-  local changed = false
-  for _, form in ipairs(forms(value)) do
-    if #form >= cfg.min and not contains(cfg.values, form) then
-      cfg.values[#cfg.values + 1] = form
-      changed = true
-    end
-  end
-  if changed then
-    table.sort(cfg.values, function(a, b) return #a > #b end)
-  end
+  out.clean = out.clean or {}
+  register(out.clean, cfg.min, value)
 end
 
 
@@ -233,17 +265,6 @@ local function replace_all(text, needle, repl)
 end
 
 
-local function clean_string(cfg, text)
-  local out = text
-  for _, value in ipairs(cfg.values) do
-    if string.find(out, value, 1, true) ~= nil then
-      out = replace_all(out, value, mask_value(cfg, value))
-    end
-  end
-  return out
-end
-
-
 local function sensitive_key(cfg, key)
   if key == nil or type(key) == "number" then
     return false
@@ -255,6 +276,439 @@ local function sensitive_key(cfg, key)
     end
   end
   return false
+end
+
+
+-- A JSON string as JSON.stringify writes it: the json library escapes more.
+local function quote(text)
+  text = string.gsub(text, '[\0-\31"\\]', ESCAPES)
+  -- Half of a surrogate pair has no text of its own.
+  text = string.gsub(text, "\237([\160-\191])([\128-\191])", function(a, b)
+    return string.format("\\u%04x", 0xD000 | (string.byte(a) & 63) << 6 | string.byte(b) & 63)
+  end)
+  return '"' .. text .. '"'
+end
+
+
+-- Both halves of a surrogate pair, each written as a character of its own.
+local function joined(pair)
+  local _, a, b, _, c, d = string.byte(pair, 1, 6)
+  return utf8.char(0x10000 + ((a & 15) << 16 | (b & 63) << 10 | (c & 15) << 6 | d & 63))
+end
+
+
+-- What a JSON string says; nil where the text is no whole one. By hand, as
+-- the json library takes escapes that JSON has not.
+local function unquote(token)
+  local inside = string.match(token, '^"(.*)"$')
+  if inside == nil or not string.find(inside, "\\", 1, true) then
+    return inside
+  end
+  local whole = not string.find(inside, "[\0-\31]")
+  local said = string.gsub(inside, "\\(.?)(%x?%x?%x?%x?)", function(letter, hex)
+    if letter == "u" and #hex == 4 then
+      return utf8.char(tonumber(hex, 16))
+    end
+    whole = whole and SAID[letter] ~= nil
+    return whole and SAID[letter] .. hex or nil
+  end)
+  if string.find(said, "\237", 1, true) then
+    said = string.gsub(said, "\237[\160-\175][\128-\191]\237[\176-\191][\128-\191]", joined)
+  end
+  return whole and said or nil
+end
+
+
+-- As unquote, for a string that may run past the end of its text.
+local function unquote_cut(token)
+  local said = unquote(token) or unquote(token .. '"')
+  if said ~= nil then
+    return said
+  end
+  local kept, cut = string.gsub(token, "\\$", "")
+  if cut == 0 then
+    kept = string.gsub(token, "\\[uU]%x?%x?%x?$", "")
+  end
+  return unquote(kept .. '"')
+end
+
+
+-- What stands between a string's quotes, the last of which a cut text lacks.
+local function between(token)
+  return string.sub(token, 2, 1 < #token and string.byte(token, -1) == QUOTE and -2 or -1)
+end
+
+
+-- A place in a text is where something begins, or the one past its end.
+local function past_space(text, at)
+  return string.find(text, "[^\0-\32]", at) or #text + 1
+end
+
+
+-- Where the value of a JSON field begins, for a name that ends at a place;
+-- nil where no value follows it.
+local function field_value(text, at)
+  local colon = past_space(text, at)
+  return string.byte(text, colon) == COLON and past_space(text, colon + 1) or nil
+end
+
+
+-- Past the JSON string that begins at a place.
+local function string_end(text, at)
+  at = string.find(text, '["\\]', at + 1)
+  while at ~= nil and string.byte(text, at) == BACKSLASH do
+    at = string.find(text, '["\\]', at + 2)
+  end
+  return (at or #text) + 1
+end
+
+
+-- Past the JSON value that begins at a place, a list or a map whole.
+local function value_end(text, at)
+  local depth = 0
+  at = string.find(text, '[\0-\32",%[%]{}]', at)
+  while at ~= nil do
+    local char = string.sub(text, at, at)
+    if char == '"' then
+      at = string_end(text, at)
+    elseif char == "{" or char == "[" then
+      depth, at = depth + 1, at + 1
+    elseif depth == 0 then
+      return at
+    else
+      depth, at = depth - 1, at + 1
+    end
+    if depth == 0 then
+      return at
+    end
+    at = string.find(text, '["%[%]{}]', at)
+  end
+  return #text + 1
+end
+
+
+-- What a text states, as JSON does, for each field of a name.
+local function field_texts(text, name)
+  local token = quote(name)
+  local out = {}
+  local at, last = string.find(text, token, 1, true)
+  while at ~= nil do
+    local from = field_value(text, last + 1)
+    if from ~= nil and string.byte(text, from) == QUOTE then
+      out[#out + 1] = unquote_cut(string.sub(text, from, string_end(text, from) - 1))
+    end
+    at, last = string.find(text, token, at + 1, true)
+  end
+  return out
+end
+
+
+-- How much of its start a text shares with what begins at a place of another.
+-- In steps that grow and then narrow: a step for each byte is slow here.
+local function shared(text, other, at)
+  local most = math.min(#text, #other - at + 1)
+  local same, step, grows = 0, 16, true
+  while same < most and 0 < step do
+    if string.sub(text, same + 1, same + step) == string.sub(other, at + same, at + same + step - 1) then
+      same = same + step
+    else
+      grows = false
+    end
+    step = grows and step * 2 or step // 2
+  end
+  return math.min(same, most)
+end
+
+
+-- Whether a text comes no later than what begins at a place of another, by its
+-- bytes: `<=` follows the locale.
+local function sorted(text, other, at)
+  local same = shared(text, other, at)
+  return same == #text or (string.byte(text, same + 1) < (string.byte(other, at + same) or -1))
+end
+
+
+local function sort_links(urls)
+  table.sort(urls, function(a, b) return a ~= b and sorted(a, b, 1) end)
+  local inner = {}
+  for i, url in ipairs(urls) do
+    local at = i - 1
+    while 0 < at and string.sub(url, 1, #urls[at]) ~= urls[at] do
+      at = inner[at]
+    end
+    inner[i] = at
+  end
+  return { urls = urls, inner = inner }
+end
+
+
+-- The longest URL held that begins at a place of a text. Each one that does
+-- begins the last of them sorted before the text from there as well.
+local function link_at(links, text, start)
+  local urls = links.urls
+  local at, past = 0, #urls + 1
+  while at + 1 < past do
+    local mid = (at + past) // 2
+    if sorted(urls[mid], text, start) then
+      at = mid
+    else
+      past = mid
+    end
+  end
+  local same = 0 < at and shared(urls[at], text, start) or 0
+  while 0 < at and same < #urls[at] do
+    at = links.inner[at]
+  end
+  return urls[at]
+end
+
+
+local function begins_url(form)
+  local head = ascii.lower(string.sub(form, 1, 14))
+  for _, start in ipairs(URL_START) do
+    if string.find(head, start) == 1 then
+      return true
+    end
+  end
+  return false
+end
+
+
+-- The model says where a link may stand: its name need not tell a capability.
+-- None is registered, for a list holds many, and an entity keeps its own. The
+-- URLs come sorted, each with the place of the longest other that it begins
+-- with; the forms that name no host are told by standing alone.
+local function call_links(ctx, min)
+  local entity = type(ctx) == "table" and ctx.entity or nil
+  if type(entity) ~= "table" or type(entity.get_name) ~= "function" then
+    return nil
+  end
+  local paths = vs.getprop(vs.getprop(vs.getprop(ctx.config, "entity"), entity:get_name()), "links")
+  if type(paths) ~= "table" then
+    return nil
+  end
+
+  local met, urls, alone = {}, {}, {}
+  local function add(link)
+    if type(link) ~= "string" or #link < min or met[link] or not string.find(link, "[/?]") then
+      return
+    end
+    met[link] = true
+    for _, form in ipairs(forms(link)) do
+      if not begins_url(form) then
+        alone[form] = true
+      elseif not urls[form] then
+        urls[form] = true
+        urls[#urls + 1] = form
+      end
+    end
+  end
+
+  local fields = {}
+  for _, path in ipairs(paths) do
+    local header = string.match(path, "^header:(.*)$")
+    if header ~= nil then
+      add(media.header_value(type(ctx.response) == "table" and ctx.response.headers or nil, ascii.lower(header)))
+    else
+      local names = {}
+      for name in string.gmatch(path, "[^.]+") do
+        names[#names + 1] = name
+      end
+      fields[#fields + 1] = names
+    end
+  end
+
+  -- Each value is read once: a record may hold itself.
+  local nodes = {}
+  local function reach(node)
+    if type(node) == "table" and type(node.get_name) == "function" then
+      node = node._data
+    end
+    if type(node) == "table" and not nodes[node] then
+      nodes[node] = true
+      nodes[#nodes + 1] = node
+    end
+  end
+  local result = type(ctx.result) == "table" and ctx.result or {}
+  reach(entity)
+  reach(ctx.reqdata)
+  reach(result.body)
+  reach(result.resdata)
+  for _, node in ipairs(nodes) do
+    for _, names in ipairs(fields) do
+      local at = node
+      for _, name in ipairs(names) do
+        at = type(at) == "table" and at[name] or nil
+      end
+      add(at)
+    end
+    for _, sub in pairs(node) do
+      reach(sub)
+    end
+  end
+
+  -- An event stream, or an answer that did not parse, has its fields there alone.
+  local body = result.body
+  if type(result.text) == "string"
+    and (body == nil or (type(body) == "table" and body[media.RAW_BODY] ~= nil)) then
+    for _, names in ipairs(fields) do
+      for _, link in ipairs(field_texts(result.text, names[#names])) do
+        add(link)
+      end
+    end
+  end
+
+  if #urls == 0 and next(alone) == nil then
+    return nil
+  end
+  local links = sort_links(urls)
+  links.alone = alone
+  return links
+end
+
+
+-- The client's registry, and what this call alone masks beside it.
+local function call_config(ctx)
+  local cfg = clean_config(ctx)
+  local own = type(ctx) == "table" and type(ctx.out) == "table" and ctx.out.clean or nil
+  local links = call_links(ctx, cfg.min)
+  if own == nil and links == nil then
+    return cfg
+  end
+  local out = {}
+  for k, v in pairs(cfg) do
+    out[k] = v
+  end
+  out.values = table.move(cfg.values, 1, #cfg.values, 1, {})
+  if own ~= nil then
+    table.move(own, 1, #own, #out.values + 1, out.values)
+  end
+  longest_first(out.values)
+  out.links = links
+  return out
+end
+
+
+local function link_spans(cfg, text, spans)
+  local lower = ascii.lower(text)
+  for _, start in ipairs(URL_START) do
+    local at, last = string.find(lower, start)
+    while at ~= nil do
+      local link = link_at(cfg.links, text, at)
+      if link ~= nil then
+        spans[#spans + 1] = { from = at, to = at + #link, clear = mask_value(cfg, link) }
+      end
+      at, last = string.find(lower, start, last + 1)
+    end
+  end
+end
+
+
+local clean_string
+
+
+-- JSON inside a text: what stands under a sensitive name, and each string that
+-- holds JSON or a link in turn. A text need not begin where a string does, so
+-- each quote may open one: every second quote belongs to the same reading,
+-- which masks a value within another once.
+local function field_spans(cfg, text)
+  local spans, named = {}, {}
+  local alone = cfg.links ~= nil and cfg.links.alone or nil
+  local masked, reading = { 1, 1 }, 1
+  local at = string.find(text, '"', 1, true)
+  while at ~= nil do
+    local ends = string_end(text, at)
+    local token = string.sub(text, at, ends - 1)
+    local from = field_value(text, ends)
+    if from ~= nil and masked[reading] <= from then
+      if named[token] == nil then
+        named[token] = sensitive_key(cfg, unquote(token))
+      end
+      if named[token] then
+        local to = value_end(text, from)
+        masked[reading] = to
+        local value = string.sub(text, from, to - 1)
+        if value ~= "" and value ~= "null" then
+          local held = unquote(value)
+          spans[#spans + 1] = { from = from, to = to, clear = quote(held and mask_value(cfg, held) or cfg.mask) }
+        end
+      end
+    end
+    local held = string.find(token, ESCAPED) and unquote_cut(token) or nil
+    local clear = held and clean_string(cfg, held)
+    if held ~= clear then
+      spans[#spans + 1] = { from = at, to = ends, clear = quote(clear) }
+    end
+    local link = alone ~= nil and between(token) or nil
+    if link ~= nil and alone[link] then
+      spans[#spans + 1] = { from = at + 1, to = at + 1 + #link, clear = mask_value(cfg, link) }
+    end
+    reading = 3 - reading
+    at = string.find(text, '"', math.max(at + 1, ends - 1), true)
+  end
+  return spans
+end
+
+
+-- The secrets of a text are masked at once: a mask could hide a name or a link
+-- from the next search. A registered value that holds a field, as a key file
+-- does, is masked whole.
+local function mask_spans(cfg, text, spans)
+  if #spans == 0 then
+    return text
+  end
+
+  for _, value in ipairs(cfg.values) do
+    local from, last = string.find(text, value, 1, true)
+    while from ~= nil do
+      spans[#spans + 1] = { from = from, to = last + 1, clear = mask_value(cfg, value) }
+      from, last = string.find(text, value, last + 1, true)
+    end
+  end
+
+  -- Of two that stand in one place, the first found is written.
+  for i, span in ipairs(spans) do
+    span.found = i
+  end
+  table.sort(spans, function(a, b)
+    if a.from ~= b.from then
+      return a.from < b.from
+    end
+    return b.to < a.to or (a.to == b.to and a.found < b.found)
+  end)
+
+  local out = {}
+  local last = { from = 1, to = 1, clear = "" }
+  for _, span in ipairs(spans) do
+    if last.to <= span.from then
+      out[#out + 1] = last.clear
+      out[#out + 1] = string.sub(text, last.to, span.from - 1)
+      last = span
+    elseif last.to < span.to then
+      last = { from = last.from, to = span.to, clear = cfg.mask }
+    end
+  end
+  out[#out + 1] = last.clear
+  out[#out + 1] = string.sub(text, last.to)
+  return table.concat(out)
+end
+
+
+function clean_string(cfg, text)
+  if cfg.links ~= nil and cfg.links.alone[text] then
+    return mask_value(cfg, text)
+  end
+  local spans = string.find(text, '"', 1, true) and field_spans(cfg, text) or {}
+  if cfg.links ~= nil then
+    link_spans(cfg, text, spans)
+  end
+  local out = mask_spans(cfg, text, spans)
+  for _, value in ipairs(cfg.values) do
+    if string.find(out, value, 1, true) ~= nil then
+      out = replace_all(out, value, mask_value(cfg, value))
+    end
+  end
+  return out
 end
 
 
@@ -437,11 +891,11 @@ end
 ---@param val any
 ---@return any
 local function clean_util(ctx, val)
-  local cfg = clean_config(ctx)
-
-  if cfg.active == false then
+  if clean_config(ctx).active == false then
     return val
   end
+
+  local cfg = call_config(ctx)
 
   if type(val) == "string" then
     return clean_string(cfg, val)
@@ -518,25 +972,15 @@ local function clean_add_sensitive_util(ctx, val, under, depth, seen, parent)
 end
 
 
--- Whether a named value is a secret: by its name, or by a registered value
--- it holds. Answered with clean off too: a redirect asks, not a diagnostic.
+-- Whether a named value is a secret: by its name, or since clean would mask
+-- what it holds. Answered with clean off too: a redirect asks, not a diagnostic.
 ---@param ctx ProjectNameContext?
 ---@param key any
 ---@param value any
 ---@return boolean
 local function clean_secret_util(ctx, key, value)
-  local cfg = clean_config(ctx)
-  if sensitive_key(cfg, key) then
-    return true
-  end
-  if type(value) == "string" then
-    for _, v in ipairs(cfg.values) do
-      if string.find(value, v, 1, true) ~= nil then
-        return true
-      end
-    end
-  end
-  return false
+  local cfg = call_config(ctx)
+  return sensitive_key(cfg, key) or (type(value) == "string" and value ~= clean_string(cfg, value))
 end
 
 
@@ -544,6 +988,7 @@ return {
   base64 = base64,
   clean = clean_util,
   clean_add = clean_add_util,
+  clean_add_call = clean_add_call_util,
   clean_add_sensitive = clean_add_sensitive_util,
   clean_defaults = clean_defaults,
   clean_key = clean_key_util,
