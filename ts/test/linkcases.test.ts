@@ -11,10 +11,11 @@ const PKG = Path.resolve(__dirname, '..')
 
 const SETS: Record<string, any[]> = { link: LINK_CASES, session: LINK_SESSION_CASES }
 
-const TARGETS = ['ts', 'js']
-
-const runner = (target: string) => Fs.readFileSync(Path.join(PKG, 'project', '.sdk', 'tm', target,
-  'test', 'feature', 'binary', 'LinkCorpus.test.' + target), 'utf8')
+// What a target's runner is made of: what it has in common with others, and its own part.
+const RUNNERS: Record<string, string[]> = {
+  ts: ['test/feature/binary/CorpusSupport.ts', 'test/feature/binary/LinkCorpus.test.ts'],
+  js: ['test/feature/binary/CorpusSupport.js', 'test/feature/binary/LinkCorpus.test.js'],
+}
 
 // What a link's fact in the model says stands somewhere in an answer, and more.
 const PARTS = ['url', 'expires', 'method', 'headers', 'fields', 'digest']
@@ -107,12 +108,13 @@ describe('linkcases', () => {
       ['point_op_allow', 'spec_method_allow'])
   })
 
-  for (const target of TARGETS) {
-    test(target + ': the runner reads each key of the form, in less than 450 lines', () => {
-      const source = runner(target)
+  for (const [target, files] of Object.entries(RUNNERS)) {
+    test(target + ': the runner reads each key of the form, in less than 350 lines a file', () => {
+      const sources = files.map((file) => Fs.readFileSync(
+        Path.join(PKG, 'project', '.sdk', 'tm', target, ...file.split('/')), 'utf8'))
       const keys = Object.values(FORM).flat().filter((key) => !FORM.fact.includes(key))
-      deepStrictEqual(keys.filter((key) => !new RegExp('\\b' + key + '\\b').test(source)), [])
-      ok(source.split('\n').length < 450, 'the runner is ' + source.split('\n').length + ' lines')
+      deepStrictEqual(keys.filter((key) => !new RegExp('\\b' + key + '\\b').test(sources.join('\n'))), [])
+      deepStrictEqual(sources.map((source) => source.split('\n').length).filter((length) => 350 <= length), [])
     })
   }
 
