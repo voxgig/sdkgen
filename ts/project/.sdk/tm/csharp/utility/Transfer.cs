@@ -16,6 +16,12 @@ public static partial class SdkUtility
 
     private static readonly string[] Loopback = { "127.0.0.1", "[::1]", "::1", "localhost" };
 
+    // The shortest text in a URL's query that is taken for a secret by its length.
+    private const int SecretLength = 16;
+
+    private static readonly Regex MediaTypeStart = new(
+        "^(application|audio|font|image|message|model|multipart|text|video)/", RegexOptions.CultureInvariant);
+
     private static readonly string[] Idempotent = { "GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE" };
 
     private static readonly int[] NullBodyStatus = { 101, 103, 204, 205, 304 };
@@ -383,29 +389,51 @@ public static partial class SdkUtility
         return (transfer.GetValueOrDefault("slot") as string ?? "", direction, bytes, false);
     }
 
-    // A capability URL on another origin is a secret from the moment it is
-    // seen: the whole of it, and what its query carries.
-    internal static void RegisterCapability(Context? ctx, Uri url)
+    // What a capability URL holds that is a secret: the whole of it, its query,
+    // and each value there that may be one. Uri decodes some escapes, such as
+    // `%7E`, so the text that a server wrote counts as well.
+    internal static List<string> CapabilityForms(Context ctx, Uri url)
     {
-        if (ctx?.Utility?.CleanAdd is not { } add)
-        {
-            return;
-        }
-        add(ctx, url.AbsoluteUri);
-        add(ctx, url.Authority + url.AbsolutePath + url.Query);
+        static string Said(string text) => Uri.UnescapeDataString(text.Replace('+', ' '));
+
+        var came = url.OriginalString;
+        var forms = new List<string> { url.AbsoluteUri, url.Authority + url.AbsolutePath + url.Query, came };
         if (url.Query.Length > 1)
         {
             var query = url.Query.Substring(1);
-            add(ctx, query);
+            forms.Add(query);
+            forms.Add(came.Split('#')[0].Split('?', 2)[^1]);
             foreach (var pair in query.Split('&'))
             {
-                var at = pair.IndexOf('=');
-                if (0 <= at && at + 1 < pair.Length)
+                var field = pair.Split('=', 2);
+                var value = field.Length < 2 ? "" : Said(field[1]);
+                if (SecretValue(ctx, Said(field[0]), value))
                 {
-                    add(ctx, Uri.UnescapeDataString(pair.Substring(at + 1).Replace('+', ' ')));
+                    forms.Add(value);
                 }
             }
         }
+        return forms;
+    }
+
+    // A capability URL on another origin is a secret of this call from the
+    // moment it is seen.
+    internal static void RegisterCapability(Context? ctx, Uri url)
+    {
+        if (ctx?.Utility?.CleanAddCall is not { } add)
+        {
+            return;
+        }
+        CapabilityForms(ctx, url).ForEach(form => add(ctx, form));
+    }
+
+    // By its name, or as text too long for a word. A signed URL states plain
+    // values too, such as `host` and `3600`, which a mask would hide wherever
+    // they occur.
+    private static bool SecretValue(Context ctx, string name, string value)
+    {
+        return ctx.Utility!.CleanSecret(ctx, name, "") || (SecretLength <= value.Length &&
+            !value.Any(char.IsWhiteSpace) && !MediaTypeStart.IsMatch(value));
     }
 
     // A Location an answer gives on another origin than the request's names a
@@ -520,12 +548,12 @@ public static partial class SdkUtility
     // included. An expiry cancels the exchange and fails it with `timeout`.
     // HttpClient's own deadline is not used for a transfer.
     internal static object? TimedTransfer(Context ctx, Dictionary<string, object?> fetchdef,
-        Func<Dictionary<string, object?>, object?> send)
+        Func<Context, Dictionary<string, object?>, object?> send)
     {
         var (connect, idle) = TransferLimits(ctx);
         if (Timed.TryGetValue(fetchdef, out _) || (0 >= connect && 0 >= idle))
         {
-            return send(fetchdef);
+            return send(ctx, fetchdef);
         }
 
         var watch = new TransferWatch(ctx, connect, idle,
@@ -545,11 +573,17 @@ public static partial class SdkUtility
         }
         Timed.AddOrUpdate(def, true);
 
+        // Past a limit the exchange can go on beside its call, so what it writes
+        // there is its own until the call takes its answer.
+        var own = ctx.Copy();
+        own.Out = new Dictionary<string, object?>(ctx.Out, ctx.Out.Comparer);
+        own.Links = CleanCallLinks(ctx);
+
         watch.Arm("connect");
         object? res;
         try
         {
-            var task = Task.Run(() => send(def));
+            var task = Task.Run(() => send(own, def));
             Task.WaitAny(task, watch.Lapse);
             if (watch.Expired != null)
             {
@@ -557,6 +591,10 @@ public static partial class SdkUtility
                 task.ContinueWith(t => Release(t.Result), TaskContinuationOptions.OnlyOnRanToCompletion);
                 watch.Settle();
                 throw watch.Expired;
+            }
+            foreach (var (name, value) in own.Out)
+            {
+                ctx.Out[name] = value;
             }
             res = task.GetAwaiter().GetResult();
         }

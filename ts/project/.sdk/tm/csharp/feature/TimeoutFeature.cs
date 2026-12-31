@@ -49,7 +49,7 @@ public class TimeoutFeature : BaseFeature
         // A file transfer is bounded by its connect and idle limits instead.
         if (SdkUtility.TransferOf(ctx, fetchdef) != null)
         {
-            return SdkUtility.TimedTransfer(ctx, fetchdef, def => inner(ctx, url, def));
+            return SdkUtility.TimedTransfer(ctx, fetchdef, (own, def) => inner(own, url, def));
         }
 
         var ms = FoptInt(_options, "ms", 30000);
@@ -131,6 +131,7 @@ public class TimeoutFeature : BaseFeature
             Ctx = live.Copy();
             Fetchdef = new Dictionary<string, object?>(fetchdef, fetchdef.Comparer);
             Ctx.Out = Mine(live.Out);
+            Ctx.Links = SdkUtility.CleanCallLinks(live);
             if (live.Ctrl != null)
             {
                 Ctx.Ctrl = live.Ctrl.Copy();

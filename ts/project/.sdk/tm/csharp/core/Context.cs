@@ -27,6 +27,8 @@ public class Context
     public object?[]? Optable;
     // The clean registry, beside the options rather than in them.
     public ProjectNameSdk.Util.CleanConfig? CleanCfg;
+    // The links a call held when it was copied for work that may outlive it.
+    internal CleanLinks? Links;
     public ConcurrentDictionary<string, Operation> Opmap;
     public Response? Response;
     public Result? Result;
