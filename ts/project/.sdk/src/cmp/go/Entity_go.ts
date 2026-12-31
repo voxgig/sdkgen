@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, each, camelify, names,
   File, Content, Folder, Fragment, Line, FeatureHook, Slot,
-  entityClassName, entityCollection, entitySlots, entitySession,
+  entityClassName, entityCollection, entitySlots, linkedSlotOptions, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -51,7 +51,7 @@ const Entity = cmp(function Entity(props: any) {
   const stdImports = (reads('json') ? '\t"encoding/json"\n' : '') + (reads('fmt') ? '\t"fmt"\n' : '')
 
   // The entity's binary slots, by name; '' is its own bytes, reached with no name.
-  const slots = entitySlots(entity)
+  const slots = entitySlots(entity, linkedSlotOptions(model, target))
   const named = slots.map((slot: any) => slot.name).filter((name: string) => '' !== name)
   const slotsVar = 'binarySlots' + cls
   const slotTable = slots.map((slot: any) =>
