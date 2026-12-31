@@ -30,9 +30,11 @@ const FORM: Record<string, string[]> = {
   client: ['options', 'feature'],
   wire: ['req', 'res'],
   req: ['to', 'op', 'url', 'bare', 'method', 'headers', 'body', 'has', 'lacks'],
-  res: ['link', 'record', 'status', 'headers', 'body', 'lost'],
+  res: ['link', 'record', 'status', 'headers', 'body', 'lost', 'delay'],
   link: [...PARTS, 'part'],
-  out: ['err', 'bytes', 'info', 'token', 'link', 'record'],
+  // Bytes as a case writes them, wherever it does.
+  body: ['json', 'pad', 'from', 'size', 'type'],
+  out: ['err', 'bytes', 'info', 'token', 'link', 'record', 'kept', 'took'],
   err: ['code', 'status', 'has', 'lacks'],
 }
 
@@ -65,12 +67,14 @@ function unknown(kase: any): string[] {
     held('step', step)
     held('client', step.client)
     held('out', step.out)
-    held('err', step.out?.err)
+    held('err', step.out?.err);
+    [step.source, step.out?.bytes].forEach((bytes) => held('body', bytes))
     for (const { req, res, ...more } of step.wire ?? []) {
       held('wire', more)
       held('req', req)
       held('res', res)
-      held('link', res?.link)
+      held('link', res?.link);
+      [req?.body, res?.body].forEach((bytes) => held('body', bytes))
     }
   }
   return out

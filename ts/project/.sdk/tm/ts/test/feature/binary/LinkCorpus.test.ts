@@ -3,6 +3,7 @@ import { deepStrictEqual, ok } from 'node:assert'
 
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 
 import { OPTION } from '../../../dist/Schema'
 import {
@@ -95,11 +96,11 @@ function filledIn(node: any, now: number, words: Record<string, string>): any {
 }
 
 
-// Bytes as a case writes them: a text, JSON, or a part of its file, `from` where
-// and how many, else to the file's end.
+// Bytes as a case writes them: a text, JSON after `pad` spaces, or a part of its file,
+// `from` where and how many, else to the file's end.
 function bytesOf({ kase }: World, body: any): Buffer {
   if (null == body || 'string' === typeof body) return Buffer.from(body ?? '')
-  if (undefined !== body.json) return Buffer.from(JSON.stringify(body.json))
+  if (undefined !== body.json) return Buffer.from(' '.repeat(body.pad ?? 0) + JSON.stringify(body.json))
   const from = body.from ?? 0
   const end = null == body.size ? kase.file.size : from + body.size
   return Buffer.concat(Array(Math.ceil(end / BLOCK.length)).fill(BLOCK)).subarray(from, end)
@@ -226,6 +227,8 @@ async function answer(world: World, url: any, def: any): Promise<any> {
     throw new Error('the case answers no such request')
   }
   checkRequest(world, req, got)
+  // A late answer comes to no call that has been given up on.
+  if (null != res.delay) await sleep(res.delay, null, { signal: def.signal }).catch(() => { throw def.signal.reason })
   if (true === res.lost) throw new Error('the connection was lost')
   const said = null == res.link && null == res.record ? res :
     recordOf(world, pointOf(world.ref, req.op), res, got.url)
@@ -242,7 +245,7 @@ function openClient(world: World, how: any): void {
   const logger = { trace: line, debug: line, info: line, warn: line, error: line, fatal: line }
   // In test mode a mock holds a record of the slot's entity, and a file in the slot.
   const at = (one: any) => ({ [ref.entity]: { p1: one } })
-  const mocked = ({ file, ...one }: any) => ({ ...one, entity: at(needs(ref.point).match),
+  const mocked = ({ file, record, ...one }: any) => ({ ...one, entity: at({ ...needs(ref.point).match, ...record }),
     binary: null == file ? {} : at({ [ref.slot || '$body']:
       { type: file.type, data: new Uint8Array(bytesOf(world, file.body)) } }) })
   const feature = (how.feature ?? kase.feature ?? []).map((one: any) => 'test' === one.name ? mocked(one) : one)
@@ -324,11 +327,14 @@ async function runStep(world: World, step: any): Promise<void> {
     openClient(world, step.client ?? {})
   }
   const ctrl: any = { explain: {}, ...step.ctrl }
+  const began = Date.now()
   let got: any
   try { got = await finishes(called(world, step, ctrl)) }
   catch (err) { ctrl.err = err }
+  const took = Date.now() - began
   const { err, explain } = ctrl
   if (0 < world.wire.length) note(world, 'wire', world.wire.length + ' more were to follow')
+  if (took < (step.out?.took ?? 0)) note(world, 'out', 'it took no more than ' + took + ' ms')
   world.url = 'link' === step.do && null != got ? got.url : world.url
   const token = world.handle?.token()
   world.token = token ?? world.token
@@ -355,6 +361,7 @@ function checkOut(world: World, out: any, got: any, err: any, token: any): void 
     ...differs(token, out.token, 'the token'),
     ...differs(world.handle?.info(), out.info, 'info'),
     ...differs(world.ent.data(), out.record, 'the record'),
+    ...Object.keys(out.kept ?? {}).flatMap((name) => differs(world.client['_' + name], out.kept[name], name)),
   ]
   if (undefined !== out.bytes && !bytesOf(world, out.bytes).equals(Buffer.from(got ?? ''))) {
     wrong.push('the ' + got?.length + ' byte(s) read are not ' + JSON.stringify(out.bytes))

@@ -235,6 +235,11 @@ const HELD_READS: Case[] = [
       failing('read', [ask(), get(res)], { code: 'binary_too_large' }),
     ], { options: { 'limit.buffer': 1000 } })),
 
+  ...[['an action', 'action', 'is not valid'], ['a load', 'load', 'has only action endpoints']].map(
+    ([name, kind, why]) => read('the upload session that ' + name + ' hands out is no link to a file that is read', [
+      failing('read', [], { status: -1, has: [why] }),
+    ], { slot: { kind }, fact: { session: 'tus' } })),
+
   read('a redirect to another origin is followed over https, and is as bare there', [
     step('read', [ask(), get({ status: 302, headers: { location: '#OTHER/take' } }),
       get(file(), { to: 'other', url: '#OTHER/take' })]),
@@ -280,6 +285,24 @@ const QUICK = { name: 'retry', active: true, delay: { min: 1, max: 2 } }
 // A price of 1 for each request that a call pays for, and what may be spent.
 const budget = (most: number): any => ({ name: 'cost', active: true, unit: 1, budget: most, overrun: 'deny' })
 
+const VALIDATE = { name: 'validate', active: true }
+
+// Limits that an answer which comes `late` is past: of a file, and of an operation.
+const LIMITS = { connect: 30, idle: 30 }
+
+const DEADLINE = { name: 'timeout', active: true, ms: 30 }
+
+const SLOW = { code: 'timeout', status: -1 }
+
+const late = (it: any): any => ({ ...it, res: { ...it.res, delay: 60 } })
+
+// What each feature that counts calls holds of one, `moved` being the bytes of its file.
+const counted = (moved: any, status = 200): [string, any, any][] => [
+  ['metrics', {}, { ops: { '#SLOTOP': { count: 1, ok: 1, bytes: moved, via: { link: 1 } }, '#LINKOP': null } }],
+  ['audit', {}, { records: [{ via: 'link', bytes: moved.read + moved.written, outcome: 'ok', status }, null] }],
+  ['cost', { unit: 1 }, { ops: { '#SLOTOP': { calls: 1, amount: 1 }, '#LINKOP': null }, total: { attempts: 1 } }],
+]
+
 const rules = (allowed: string[]): any => ({ name: 'rbac', active: true, deny: false, permissions: allowed,
   rules: { '#SLOTOP': 'file', '#LINKOP': 'link' } })
 
@@ -297,6 +320,8 @@ const shared = (way: Way): Case[] => {
   const again = (status = 403) => at_(refusal(status, 'not today'))
   const moved_ = (n: number) => ({ status: 307, headers: { location: '/files/' + n } })
   const elsewhere = { status: 307, headers: { location: '#OTHER/take' } }
+  const bytes = 'read' === way ? { read: SIZE, written: 0 } : { read: 0, written: SIZE }
+  const priced = 'read' === way ? file({ 'x-price': '4' }) : stored({ headers: { 'x-price': '4' } })
   return [
 
     one('a condition goes with the request for the link, and not to the file', [
@@ -389,6 +414,22 @@ const shared = (way: Way): Case[] => {
       fail([ask(), at_({ lost: true })], { status: -1 }),
     ]),
 
+    one('connect and idle hold the request for the file', [
+      fail([ask(), late(at_())], SLOW),
+    ], { feature: [binary(LIMITS)] }),
+
+    one('connect and idle do not hold the request for the link', [
+      { do: 'link', wire: [late(ask())], out: { link: { url: at(1) } } },
+    ], { feature: [binary(LIMITS)] }),
+
+    one('the deadline of timeout holds the request for the link', [
+      fail([late(ask())], SLOW),
+    ], { slot: { kind: 'action' }, feature: [binary(), DEADLINE] }),
+
+    one('the deadline of timeout does not hold the request for the file', [
+      go([late(at_())], { own: { url: HELD } }),
+    ], { feature: [binary(), DEADLINE] }),
+
     one('link() gives the link as data, and moves nothing', [
       { do: 'link', wire: [ask({ expires: { in: 3600 }, headers: { 'X-Ref': REF } })], out: { link: {
         url: at(1), method: 'read' === way ? 'GET' : 'PUT', headers: { 'x-ref': REF }, expires: { in: 3600 },
@@ -442,6 +483,10 @@ const shared = (way: Way): Case[] => {
       go([ask(), at_()]),
     ], { fact: { origins: ['#OTHER'] } }),
 
+    one('a new link at an origin that the model declares is asked as the API is, after one that was not', [
+      go([ask(), again(), ask({ url: '#OTHER/files/take?sig=#SIG2' }), at_(undefined, { to: 'other', bare: false })]),
+    ], { fact: { origins: ['#OTHER'] } }),
+
     one('a link relative to the API is asked as the API is', [
       go([ask({ url: '/files/take?sig=#SIG1' }), at_(undefined, { to: 'api', op: 'file' })]),
     ]),
@@ -466,6 +511,11 @@ const shared = (way: Way): Case[] => {
       go([ask(), at_(elsewhere), at_(undefined, { to: 'other', url: '#OTHER/take' })]),
     ], { feature: [binary({ hosts: ['#FARHOST', '#OTHERHOST'] })] }),
 
+    one('a redirect from one origin that the model declares to another keeps what the client sends to the API', [
+      go([ask(), at_(elsewhere, { bare: false, headers: { cookie: '#ANY' } }),
+        at_(undefined, { to: 'other', url: '#OTHER/take', bare: false, headers: { cookie: '#ANY' } })]),
+    ], { fact: { origins: ['#FAR', '#OTHER'] }, feature: [binary({ hosts: ['#FARHOST', '#OTHERHOST'] })] }),
+
     one('a redirect to the API gains nothing of the API\'s', [
       go([ask(), at_({ status: 307, headers: { location: '#API/files/back' } }),
         at_(undefined, { to: 'api', url: '#API/files/back', bare: true })]),
@@ -484,6 +534,10 @@ const shared = (way: Way): Case[] => {
       fail([ask({ headers: { 'x-ref': REF } }), at_(refusal(500, 'no such object: ' + at(1) + ' ' + REF),
         { headers: { 'x-ref': REF } })], { status: 500, has: ['no such object'] }),
     ], { fact: { headers: 'link.headers' }, secret: [REF, '/files/take?sig'] }),
+
+    one('a header that a link states as a number is sent as its digits', [
+      go([ask({ headers: { 'x-part': 7 } }), at_(undefined, { headers: { 'x-part': '7' } })]),
+    ], { fact: { headers: 'link.headers' } }),
 
     one('a number that a link states is hidden only under a name that says it is a secret', [
       fail([ask({ headers: { 'x-size': '10485760', 'x-time': '1767139200.25', 'x-token': '4815162342' } }),
@@ -506,6 +560,11 @@ const shared = (way: Way): Case[] => {
       go([ask(), at_(refusal(500))], { ctrl: { throw: false }, out: { info: null } }),
     ]),
 
+    one('validate checks no field of a call that uses the link of a record, since it asks nothing', [
+      { do: 'call', wire: [ask()] },
+      go([at_()]),
+    ], { slot: { kind: 'record' }, feature: [binary(), VALIDATE] }),
+
     one('a request at a link that fails is sent again', [
       go([ask(), at_(refusal(503)), at_()]),
     ], { feature: [binary(), QUICK] }),
@@ -514,6 +573,21 @@ const shared = (way: Way): Case[] => {
       go([ask(), at_()]),
       fail([], { code: 'cost_budget' }),
     ], { slot: { kind: 'action' }, feature: [binary(), budget(1)] }),
+
+    ...[['at an origin that the model declares counts', ['#FAR'], 4], ['at any other does not', [], 0]].map(
+      ([name, origins, reported]) => one('a price that the answer for a file states ' + name, [
+        go([ask(), at_(priced, { bare: 0 === reported })], { out: { kept: { cost: { total: { reported } } } } }),
+      ], { fact: { origins }, feature: [binary(), { name: 'cost', active: true, price: 1, header: 'x-price' }] })),
+
+    ...counted(bytes).map(([name, options, kept]) => one(name + ' counts a call once, as the slot\'s own operation', [
+      go([ask(), at_()], { out: { kept: { [name]: kept } } }),
+    ], { slot: { kind: 'action' }, feature: [binary(), { name, active: true, ...options }] })),
+
+    one('audit holds a call whose file fails as one that failed, by the status of the far end', [
+      go([ask(), at_(refusal(500))], { out: {
+        err: { status: 500 }, kept: { audit: { records: [{ outcome: 'error', status: 500 }, null] } },
+      } }),
+    ], { feature: [binary(), { name: 'audit', active: true }] }),
 
     one('a link that is asked for again goes under a key of its own', [
       go([ask({}, { headers: { 'idempotency-key': 'mine' } }), again(),
@@ -582,6 +656,10 @@ const OWN_WRITES: Case[] = [
     step('write', [ask(), send(stored(), { body: '' })], { source: '', out: { info: { size: 0 } } }),
   ]),
 
+  write('a file is sent without a word of what a read would ask', [
+    step('write', [ask(), send(stored(), { headers: { accept: null, 'accept-encoding': null, range: null } })]),
+  ]),
+
   write('the digest option is refused, since it would send a header', [
     failing('write', [], { code: 'binary_link_refused', has: ['digest'] }, { opts: { digest: 'sha-256' } }),
   ]),
@@ -620,6 +698,11 @@ const OWN_WRITES: Case[] = [
   write('a field of the name that the file has is left out of the form', [
     step('write', [ask({ fields: { ...FIELDS, file: 'left out' } }),
       form(FILE_FORM, stored(), { lacks: ['left out'] })], { source: 'take five' }),
+  ], FORM),
+
+  write('a field that a link states as a number is sent as its digits', [
+    step('write', [ask({ fields: { key: 'take/1', part: 7 } }),
+      form(['name="key"', 'take/1', 'name="part"', '\r\n\r\n7\r\n', 'name="file"'])], { source: 'take five' }),
   ], FORM),
 
   write('the model names the file of the form', [
@@ -743,6 +826,10 @@ const BESIDE: Case[] = [
     step('write', [ask(), send()]),
   ], { slot: { direct: SIZE - 1 } }),
 
+  write('a file of any size goes to the operation where the binary feature is off', [
+    step('write', [{ req: { to: 'api', op: 'direct', body: {} }, res: { status: 204 } }]),
+  ], { slot: { direct: SIZE - 1 }, feature: [binary({ active: false })] }),
+
   write('a text is measured by its bytes', [
     step('write', [{ req: { to: 'api', op: 'direct', body: '\u20ac\u20ac' }, res: { status: 204 } }],
       { source: '\u20ac\u20ac' }),
@@ -755,6 +842,10 @@ const BESIDE: Case[] = [
 ]
 
 
+// A token of an upload session, as a program that has kept one may give it to any slot.
+const TOKEN = { binary$: 'session', entity: 'other', slot: '', dialect: 'tus', match: {},
+  url: at(1), size: 9, offset: 3 }
+
 const WRONG_WAY: Case[] = [
 
   ...WAYS.map((way) => kase(way, 'link() gives all that a link of the caller\'s own needs', [
@@ -762,8 +853,14 @@ const WRONG_WAY: Case[] = [
     step(way, [leg(way)], { own: {} }),
   ])),
 
-  read('a slot that a link only reads is not written', [
+  read('a slot that a link only reads is not written, nor by a token', [
     failing('write', [], { code: 'binary_slot_direction' }),
+    failing('write', [], { code: 'binary_slot_direction' }, { token: TOKEN }),
+  ]),
+
+  write('a slot that is not written in an upload session takes no token of one', [
+    failing('write', [], { code: 'binary_resume_invalid', has: ['not written in an upload session'] },
+      { token: TOKEN }),
   ]),
 
   write('a slot that a link only writes is not read', [
@@ -787,8 +884,8 @@ const own = (way: Way, name: string, given: any, wire: any[], err?: any, { over,
   ], more)
 
 // A mock in place of the network, which holds the entity's record and a file in the slot.
-const mock = (type?: string, body: any = {}): any =>
-  ({ name: 'test', active: true, ...(null == type ? {} : { file: { type, body } }) })
+const mock = (type?: string, record?: any): any => ({ name: 'test', active: true,
+  ...(null == type ? {} : { file: { type, body: {} } }), ...(null == record ? {} : { record }) })
 
 const OWN_LINKS: Case[] = [
 
@@ -869,16 +966,51 @@ const MOCKED: Case[] = [
     failing('read', [], { status: 404 }),
   ], { slot: { kind: 'action' }, feature: [binary(), mock()] }),
 
+  read('in test mode a record has a link where the slot holds a file', [
+    { do: 'call', out: { record: { link: { href: '#ANY' } } } },
+    step('read', []),
+  ], { slot: { kind: 'load' }, feature: [binary(), mock('audio/wav')] }),
+
+  read('in test mode a record has no link where the slot holds nothing', [
+    { do: 'call', out: { record: { link: null } } },
+    failing('read', [], { code: 'binary_link_missing' }),
+  ], { slot: { kind: 'load' }, feature: [binary(), mock()] }),
+
+  read('in test mode a record has no link that opens an upload session for a slot that is read', [
+    { do: 'call', out: { record: { link: null } } },
+  ], { slot: { kind: 'load' }, fact: { session: 'tus' }, feature: [binary(), mock('audio/wav')] }),
+
+  read('in test mode a record keeps the link that it states, and the slot\'s file is read there', [
+    { do: 'call', out: { record: { link: { href: HELD } } } },
+    step('read', []),
+  ], { slot: { kind: 'load' }, feature: [binary(), mock('audio/wav', { link: { href: HELD } })] }),
+
+  write('in test mode a record has no link of a kind that the SDK does not know', [
+    { do: 'call', out: { record: { link: { href: '#ANY', part: null } } } },
+  ], { slot: { kind: 'load' }, fact: [{ url: 'link.part', session: 'offset' }, { url: 'link.href' }],
+    feature: [binary(), mock()] }),
+
+  write('in test mode the link of a form states a field of it', [
+    { do: 'link', out: { link: { method: 'POST', fields: { key: '#ANY' }, file: 'file' } } },
+  ], { ...FORM, feature: [binary(), mock()] }),
+
+  write('in test mode the operation that completes a write is given what it takes', [
+    step('write', [], { out: { info: { size: SIZE } } }),
+  ], { ...COMPLETED, feature: [binary(), mock()] }),
+
   write('in test mode the file that a link takes is the one that is read', [
     step('write', [], { source: 'another take', out: { info: { size: 12 } } }),
     { do: 'bytes', out: { bytes: 'another take' } },
   ], { feature: [binary(), mock()], fact: [{ url: 'link.put', dir: 'write' }, { url: 'link.get', dir: 'read' }] }),
 
-  write('in test mode a form is kept as its file', [
-    step('write', [], { source: 'another take' }),
-    { do: 'bytes', out: { bytes: 'another take' } },
-  ], { slot: { form: true }, feature: [binary(), mock()],
-    fact: [{ url: 'link.put', dir: 'write', fields: 'link.fields' }, { url: 'link.get', dir: 'read' }] }),
+  ...[['file', undefined], ['the name that the model gives', { file: 'document' }]].map(([name, sent]) =>
+    write('in test mode a form is kept as its file, which it holds as ' + name, [
+      step('write', [], { source: 'another take' }),
+      { do: 'bytes', out: { bytes: 'another take' } },
+    ], { slot: { form: true }, feature: [binary(), mock()], fact: [
+      { url: 'link.put', dir: 'write', fields: 'link.fields', ...(null == sent ? {} : { send: sent }) },
+      { url: 'link.get', dir: 'read' },
+    ] })),
 
   write('in test mode a link to write by is not one to read by', [
     { do: 'link', wire: [], out: { link: { url: '#ANY', method: 'PUT' } } },
@@ -1130,6 +1262,10 @@ const UNENDED_TOKENS: [any, string][] = [
 ]
 
 
+// Of a slot that is written in a session of the mock's, and read by a link to its file.
+const MOCK_FACTS = [{ url: 'link.put', dir: 'write' }, { url: 'link.get', dir: 'read', session: null }]
+
+
 // What each dialect is held to.
 const spoken = (session: string): Case[] => {
   const { d, share, reads, appends, first, second, last, ends, one, put, fail, abort, stopped, goesOn, begun } =
@@ -1225,8 +1361,7 @@ const spoken = (session: string): Case[] => {
       put([], { out: { token: null, info: { size: LARGE, status: d.info.status,
         answer: ['google', 'graph'].includes(session) ? { id: 'p1' } : null } } }),
       { do: 'bytes', out: { bytes: {} } },
-    ], { feature: [chunked(), mock()],
-      fact: [{ url: 'link.put', dir: 'write' }, { url: 'link.get', dir: 'read', session: null }] }),
+    ], { feature: [chunked(), mock()], fact: MOCK_FACTS }),
 
     one('in test mode a session of the mock\'s takes one file, and that in a session alone', [
       { do: 'link', out: { link: { url: '#ANY', session, expires: '#ANY' } } },
@@ -1241,7 +1376,8 @@ const spoken = (session: string): Case[] => {
 
 
 // Rules that some dialects have in common, each by its own answers.
-const alike = ({ d, share, reads, appends, first, second, last, one, put, fail }: Talk, session: string) => {
+const alike = (t: Talk, session: string) => {
+  const { d, share, reads, append, appends, first, second, last, one, put, fail } = t
   const small = talk(session, 6)
   const DONE = { info: { size: LARGE, ...d.info }, token: null }
   // What a read of the session shows to be there is as good as an answer that says so.
@@ -1288,17 +1424,43 @@ const alike = ({ d, share, reads, appends, first, second, last, one, put, fail }
         conflict('did not confirm the upload complete')),
     ]),
 
-    answered: (): Case => one('the JSON of the last answer is data where its type says so, or where it has none', [
-      ...[['application/problem+json', ITEM], [null, ITEM], ['text/plain', null]].map(([type, answer]) =>
-        put([ask(), small.reads(), small.append(0, 6, saying(d.done(6), { 'content-type': type }))],
-          { source: { size: 6 }, out: { info: { answer } } })),
-      put([ask(), small.reads(), small.append(0, 6, { ...d.done(6), body: 'fine' })],
-        { source: { size: 6 }, out: { info: { answer: null } } }),
+    answered: (): Case[] => [
+
+      one('the JSON of the last answer is data where its type says so, or where it has none', [
+        ...[['application/problem+json', ITEM], [null, ITEM], ['text/plain', null]].map(([type, answer]) =>
+          put([ask(), small.reads(), small.append(0, 6, saying(d.done(6), { 'content-type': type }))],
+            { source: { size: 6 }, out: { info: { answer } } })),
+        put([ask(), small.reads(), small.append(0, 6, { ...d.done(6), body: 'fine' })],
+          { source: { size: 6 }, out: { info: { answer: null } } }),
+      ]),
+
+      one('of an answer no more than 64 KiB are read', [
+        ...[[60000, ITEM], [70000, null]].map(([pad, answer]) =>
+          put([ask(), small.reads(), small.append(0, 6, { ...d.done(6), body: { json: ITEM, pad } })],
+            { source: { size: 6 }, out: { info: { size: 6, answer } } })),
+      ]),
+
+    ],
+
+    // The last bytes went to the session, and it says that it has them and no more.
+    told: (): Case => one('a session that has the whole file is told that this is all by an append of no bytes', [
+      put([ask(), reads(), first(), second(), last(refusal(500)), reads(LARGE), append(LARGE, LARGE)], { out: DONE }),
+      fail([ask(), reads(), first(), second(), last(refusal(500)), reads(LARGE), append(LARGE, LARGE, refusal(404))],
+        gone(404, true), { out: { token: null } }),
     ]),
 
-    empty: (wire: any[], info: any = {}): Case => one('an empty file is there once the session says so', [
-      put([ask(), ...wire], { source: '', out: { info: { size: 0, ...info }, token: null } }),
-    ]),
+    empty: (wire: any[], info: any = {}): Case[] => [
+
+      one('an empty file is there once the session says so', [
+        put([ask(), ...wire], { source: '', out: { info: { size: 0, ...info }, token: null } }),
+      ]),
+
+      one('in test mode an empty file is there once the session says so', [
+        put([], { source: '', out: { info: { size: 0, status: 200 }, token: null } }),
+        { do: 'bytes', out: { bytes: '' } },
+      ], { feature: [chunked(), mock()], fact: MOCK_FACTS }),
+
+    ],
 
   }
 }
@@ -1331,7 +1493,7 @@ const tus = (t: Talk): Case[] => {
 
     found(),
 
-    empty([nothing.reads()], { status: 200 }),
+    ...empty([nothing.reads()], { status: 200 }),
 
     one('a session of another size than the file is refused before an append', [
       fail([ask(), reads(0, d.has(0, LARGE + 5))], { code: 'binary_source_refused', has: ['do not agree'] },
@@ -1350,9 +1512,10 @@ const tus = (t: Talk): Case[] => {
 
 const ietf = (t: Talk): Case[] => {
   const { d, share, reads, appends, first, second, last, one, put, fail } = t
-  const { partly, unread, sizes, found, early, unconfirmed, answered, empty } = alike(t, 'ietf')
+  const { partly, unread, sizes, found, early, unconfirmed, answered, told, empty } = alike(t, 'ietf')
   const nothing = talk('ietf', 0)
   const small = talk('ietf', 6)
+  const DONE = { info: { size: LARGE, ...d.info }, token: null }
   const limited = (limit: string, res: any): any => saying(res, { 'upload-limit': limit })
   return [
 
@@ -1379,7 +1542,19 @@ const ietf = (t: Talk): Case[] => {
         { source: { size: 6 } }),
     ]),
 
-    found(), early(saying(d.takes(share, LARGE), { 'upload-complete': '?1' })), unconfirmed(), answered(),
+    one('an answer with an offset that cannot be read is as good as lost, though it calls the upload complete', [
+      put([ask(), reads(), first(saying(d.takes(share, LARGE), {
+        'upload-offset': '9'.repeat(20), 'upload-complete': '?1' })), reads(share), second(), last()], { out: DONE }),
+    ]),
+
+    one('a header that the session answers may have parameters, which say nothing', [
+      put([ask(),
+        reads(0, limited('max-append-size=327680;x=1', saying(d.has(0, LARGE), { 'upload-offset': '0;x=1' }))),
+        first(saying(d.takes(share, LARGE), { 'upload-offset': share + ' ; x', 'upload-complete': '?0;x=1' })),
+        second(), last(saying(d.done(LARGE), { 'upload-complete': '?1;x' }))], { out: DONE }),
+    ]),
+
+    found(), early(saying(d.takes(share, LARGE), { 'upload-complete': '?1' })), unconfirmed(), told(), ...answered(),
 
     one('a refusal that calls the upload complete is the error of the call, and leaves no token', [
       fail([ask(), reads(), first(), second(), last(saying(refusal(422, 'not the file\'s digest'),
@@ -1387,7 +1562,7 @@ const ietf = (t: Talk): Case[] => {
         { out: { token: null } }),
     ]),
 
-    empty([nothing.reads(), nothing.append(0, 0)], { status: 200 }),
+    ...empty([nothing.reads(), nothing.append(0, 0)], { status: 200 }),
 
     one('a session of another size than the file is refused before an append', [
       fail([ask(), reads(0, saying(d.has(0, LARGE), { 'upload-length': String(LARGE + 5) }))],
@@ -1400,7 +1575,7 @@ const ietf = (t: Talk): Case[] => {
 
 const google = (t: Talk): Case[] => {
   const { d, share, reads, appends, first, one, put, fail } = t
-  const { partly, unread, sizes, found, early, unconfirmed, answered, empty } = alike(t, 'google')
+  const { partly, unread, sizes, found, early, unconfirmed, answered, told, empty } = alike(t, 'google')
   const nothing = talk('google', 0)
   return [
 
@@ -1411,9 +1586,9 @@ const google = (t: Talk): Case[] => {
 
     ...sizes(WHOLE_SHARES, 2 * share + 5, 2 * share, share, share + 1),
 
-    found(), early(json(201, ITEM)), unconfirmed(), answered(),
+    found(), early(json(201, ITEM)), unconfirmed(), told(), ...answered(),
 
-    empty([nothing.reads(0, d.whole(0))], { status: 200 }),
+    ...empty([nothing.reads(0, d.whole(0))], { status: 200 }),
 
     one('an empty file goes in a request without a range where the session lacks it', [
       put([ask(), nothing.reads(), nothing.append(0, 0)], { source: '', out: { info: { size: 0, status: 200 } } }),
@@ -1445,7 +1620,7 @@ const graph = (t: Talk): Case[] => {
 
     ...sizes(WHOLE_SHARES, 2 * share - 5, share, share, share + 1),
 
-    early(json(201, ITEM)), answered(),
+    early(json(201, ITEM)), ...answered(),
 
     one('an upload whose last answer is lost may have arrived where the session is gone', [
       fail([ask(), reads(), first(), second(), last({ lost: true }), reads(LARGE, d.whole(LARGE))], gone(404, true),
@@ -1481,11 +1656,14 @@ const common = (t: Talk, session: string): Case[] => {
   const DONE = { info: { size: LARGE, ...d.info }, token: null }
   const ACTION = { slot: { kind: 'action' } }
   const text = talk(session, 6)
-  const whole = (link?: any): any => put([ask(link), reads(), first(), second(), last()], { out: DONE })
+  const whole = (link?: any, out?: any): any =>
+    put([ask(link), reads(), first(), second(), last()], { out: { ...DONE, ...out } })
   const only = (...ops: string[]): any => ({ client: { options: { 'allow.op': ops } } })
   const ruled = (...ops: string[]): any => ({ client: { feature: [chunked(), { name: 'rbac', active: true, deny: true,
     permissions: ['any'], rules: Object.fromEntries(ops.map((op) => [op, 'any'])) }] } })
   const mine = { url: HELD, session }
+  // A session of the mock's, which a client that may not append leaves as it is.
+  const UNAPPENDED = { feature: [chunked(), mock()], options: { 'allow.method': ['POST', 'GET', 'DELETE'] } }
   const halted = (over: any): any =>
     fail([reads(), first(), second(refusal(500, 'gone: ' + HELD))], failure(500, ': direct: ', 'gone: '), over)
   const KIND = { 'x-kind': 'take' }
@@ -1573,9 +1751,25 @@ const common = (t: Talk, session: string): Case[] => {
         ({ req, res: saying(res, { 'retry-after': '30' }) }))], { out: DONE }),
     ]),
 
-    one('a time to wait in a refusal is held to the limit of idle', [
-      put([ask(), reads(), first(saying(refusal(503), { 'retry-after': '3600' })), reads(), ...appends()]),
-    ], { feature: [chunked({}, { idle: 50 })] }),
+    ...[429, 503].map((status) => one('the time to wait that a refusal of ' + status + ' names passes, up to idle', [
+      put([ask(), text.reads(), text.append(0, 6, saying(refusal(status), { 'retry-after': '3600' })), text.reads(),
+        text.append(0, 6)], { source: { size: 6 }, out: { token: null, took: 90 } }),
+    ], { feature: [chunked({}, { idle: 100 })] })),
+
+    one('a time to wait in any other refusal holds nothing up', [
+      put([ask(), reads(), first(saying(refusal(500), { 'retry-after': '3600' })), reads(), ...appends()],
+        { out: DONE }),
+    ]),
+
+    one('a session that does not answer in time is given up on', [
+      fail([ask(), late(reads())], { ...SLOW, has: ['connect timeout'] }, { out: { token: null } }),
+      fail([ask(), reads(), late(first())], { ...SLOW, has: ['idle timeout'] },
+        { client: { feature: [chunked({ attempts: 1 }, { idle: 30 })] }, out: { token: { offset: 0 } } }),
+    ], { feature: [chunked({ attempts: 1 }, { connect: 30 })] }),
+
+    one('the deadline of timeout does not hold a session', [
+      put([late(reads()), first(), late(second()), last()], { own: mine, out: DONE }),
+    ], { feature: [chunked(), DEADLINE] }),
 
     one('a session that is gone once the last bytes were sent to it may have the file', [
       fail([ask(), reads(), first(), second(), last(refusal(500)), reads(0, refusal(404))], gone(404, true),
@@ -1619,6 +1813,12 @@ const common = (t: Talk, session: string): Case[] => {
       stopped(),
       fail([reads(share)], invalid('first ' + share + ' bytes differ'),
         { token: {}, source: { from: 8, size: LARGE }, out: { token: { offset: share } } }),
+    ], ONCE),
+
+    one('the URL of a session stays hidden in what the client says later', [
+      stopped(),
+      { do: 'call', wire: [{ req: { to: 'api' }, res: refusal(500, 'no more of ' + at(1)) }],
+        out: { err: { code: 'request_status', status: 500 } } },
     ], ONCE),
 
     one('a token past its end is refused, and the slot forgets it', [
@@ -1736,9 +1936,21 @@ const common = (t: Talk, session: string): Case[] => {
       begun(), goesOn(), whole(), fail([], { code: 'cost_budget' }),
     ], { ...ACTION, feature: [chunked(), budget(2)] }),
 
+    one('validate checks no field of an upload that goes on, since it asks nothing', [
+      stopped(),
+      goesOn({ client: { feature: [chunked(), VALIDATE] }, out: DONE }),
+    ], { ...ACTION, ...ONCE }),
+
     one('the features that watch a call add nothing to the requests of a session', [
       whole(), whole(),
     ], { ...ACTION, feature: [chunked(), ...WATCHING] }),
+
+    ...counted({ read: 0, written: LARGE }, d.info.status).slice(0, 2).map(([name, options, kept]) =>
+      one(name + ' counts an upload once, with all of its bytes, as it does one that goes on', [
+        whole(undefined, { kept: { [name]: kept } }),
+        stopped(),
+        goesOn({ client: 'new', out: { kept: { [name]: kept } } }),
+      ], { ...ACTION, feature: [chunked({ attempts: 1 }), { name, active: true, ...options }] })),
 
     one('a completion that fails without a throw leaves the token as well', [
       put([ask({ part: 'part-1' }), reads(), ...appends(), ending('part-1', { status: 409 })],
@@ -1765,6 +1977,13 @@ const common = (t: Talk, session: string): Case[] => {
       fail([], { code: 'binary_session_expired', has: ['ended at'] }, { own: mine, token: { expires: { in: -1 } } }),
     ]),
 
+    one('a token is one of the handle that gives it, whichever began the session', [
+      stopped(),
+      fail([reads(share)], conflict('held ' + share + ' bytes'),
+        { own: { url: at(1), session }, out: { token: { entity: 'link', slot: '', ...upTo(share) } } }),
+      goesOn({ own: { url: at(1), session }, out: DONE }),
+    ], ONCE),
+
     one('a session of the caller\'s own is ended where allow.op lets direct() through', [
       halted({ own: mine }),
       abort([], { ...only('none'), out: { err: { has: ['direct: operation not allowed'] } } }),
@@ -1779,6 +1998,22 @@ const common = (t: Talk, session: string): Case[] => {
       fail([], { code: 'binary_link_refused', has: ['ifMatch'] }, { own: mine, opts: { ifMatch: '"r1"' } }),
       { do: 'bytes', own: mine, wire: [], out: { err: { code: 'binary_link_refused', has: ['never read'] } } },
     ]),
+
+    one('in test mode a URL that the mock did not hand out is one of no session', [
+      fail([], gone(404), { own: { session,
+        url: 'https://files.test.invalid/files/p1/take?upload=u1&expires=9999999999999&signature=1' } }),
+    ], { feature: [chunked(), mock()] }),
+
+    one('in test mode a session is handed out with what the operation that completes it takes', [
+      fail([], { code: 'spec_method_allow' }, { out: { token: { completes: '#ANY' } } }),
+    ], { slot: { method: 'POST', complete: true }, ...UNAPPENDED }),
+
+    one('in test mode a session that abort() has ended is gone', [
+      { do: 'link', out: { link: { url: '#ANY', session } } },
+      fail([], { code: 'spec_method_allow' }, { own: { session }, out: { token: { offset: 0 } } }),
+      abort([], { out: { token: null } }),
+      fail([], gone(404), { own: { session } }),
+    ], { slot: { method: 'POST' }, ...UNAPPENDED }),
 
     one('a session of the caller\'s own is of a kind that the SDK knows', [
       ...['parts', '', 'constructor', {}, 1].map((kind) =>
