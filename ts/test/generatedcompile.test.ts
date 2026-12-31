@@ -23807,6 +23807,169 @@ describe('a file goes in an upload session to the example app\'s storage', () =>
 })
 
 
+// An entity of the example app, with the parts of its model that a test needs.
+const appEntity = (name: string, fields: string[], op: string, more = ''): string => {
+  const Name = name[0].toUpperCase() + name.slice(1)
+  const each = (of: (field: string) => string) => fields.map(of).join('\n    ')
+  return `
+main: kit: entity: ${name}: {
+  alias: field: {}
+  name: "${name}"
+  id: { field: "id", name: "id" }
+  field: {
+    ${each((n) => `${n}: { name: "${n}", kind: "field", type: "\`$STRING\`" }`)}
+  }
+  fields: {
+    ${each((n) => `"${n}": { h: "${n}", n: "${n}", r: false, t: "\`$STRING\`" }`)}
+  }
+  op: {${op}
+  }${more}
+}
+main: kit: flow: Basic${Name}Flow: { entity: "${name}", kind: "basic", name: "Basic${Name}Flow", step: [] }
+`
+}
+
+// An endpoint whose path holds a multipart upload's own id under a name.
+const appMultipart = (method: string, tail: string, id: string, more = '', part = '') => `
+      {
+        g: { params: [
+          { k: "param", n: "${id}", or: "multipart_id", r: true, t: "\`$STRING\`" }${part}
+        ] }
+        m: "${method}", o: "/api/multipart/{multipart_id}${tail}"
+        s: [{ lit: "api" }, { lit: "multipart" }, { var: "${id}" }${tail.split('/').slice(1).map((one) =>
+          one.startsWith('{') ? ', { var: "id" }' : `, { lit: "${one}" }`).join('')}]
+        q: { exist: [${'' === part ? '' : '"id", '}"${id}"] }
+        t: { req: "\`reqdata\`", res: "\`body\`" }${more}
+      }`
+
+const APP_PART_NUMBER = '\n          { k: "param", n: "id", or: "part_number", r: true, t: "`$INTEGER`" }'
+
+// An upload in parts, as apidef models the example app's: the storage takes each
+// part by a link of its own, and the API joins them into the episode's audio.
+const APP_PARTS_MODEL = appEpisode('', appMultipart('POST', '/complete', 'multipart_id', `
+        bf: ["parts"], br: ["parts"]`), ", 'session-parts': active: true") +
+  appEntity('multipart', ['id', 'show_id', 'episode_id', 'slot', 'type', 'digest', 'size', 'part_size', 'expires_at'], `
+    create: { name: "create", points: [
+      {
+        g: {}, m: "POST", o: "/api/multipart", s: [{ lit: "api" }, { lit: "multipart" }]
+        bf: ["show_id", "episode_id", "slot", "type", "digest", "size"], br: ["show_id", "episode_id", "size"]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      }
+    ] }
+    load: { name: "load", points: [${appMultipart('GET', '', 'id')}
+    ] }
+    remove: { name: "remove", points: [${appMultipart('DELETE', '', 'id')}
+    ] }`, `
+  session: {
+    active: true, dialect: "parts", append: ""
+    part: { entity: "part", op: "create", fields: { multipart_id: "id", id: "{number}" } }
+    complete: { entity: "episode", op: "create", fields: { multipart_id: "id" }, list: "parts",
+      item: { part_number: "{number}", etag: "header:etag" } }
+    abort: { op: "remove" }
+    held: { entity: "part", op: "list", fields: { multipart_id: "id" } }
+    size: { part: "part_size" }
+  }`) +
+  appEntity('part', ['id', 'part_number', 'etag', 'size', 'upload_url', 'expires_at'], `
+    create: { name: "create", points: [${appMultipart('POST', '/part/{part_number}', 'multipart_id', `
+        bn: { link: [ { url: "upload_url", slot: "", dir: "write", expires: "expires_at" } ] }`, APP_PART_NUMBER)}
+    ] }
+    list: { name: "list", points: [${appMultipart('GET', '/part', 'multipart_id')}
+    ] }`)
+
+
+// The storage takes a file in parts, each by a link of its own, and loses one that
+// it has acknowledged where the app is told to.
+describe('a file goes in parts to the example app\'s storage', () => {
+
+  for (const target of INDIRECT_TARGETS) {
+    test(target + ': an upload in parts at the example app\'s storage takes a file past its faults', async (t) => {
+      const helpers = await exampleApp(t)
+      if (null == helpers) return
+      if ('ts' === target && !Fs.existsSync(TSC)) {
+        return t.skip('no usable ts toolchain here (the local typescript)')
+      }
+      const tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-appparts-'))
+      const part = 100000
+      const app = await helpers.start({ config: { faults: true, limits: { partSize: part } }, second: true })
+      try {
+        const SDK = await sdkClass(target, Path.join(tmp, target), APP_PARTS_MODEL)
+        const size = 2 * part + 500
+        const file = (seed: number) => helpers.wavFile(size, seed)
+        const puts = () => app.second.requests.filter((r: any) => 'PUT' === r.method)
+          .map((r: any) => Number(r.path.split('/').at(-1)))
+
+        // Calls back with the number of each request to the storage before it goes out.
+        const client = (before: (sent: number) => void = () => { }, options?: any) => {
+          let sent = 0
+          return new SDK({
+            base: app.base, headers: { authorization: 'Bearer ' + helpers.TOKEN },
+            system: { fetch: (url: any, def: any) => {
+              if (String(url).startsWith(app.secondBase)) before(++sent)
+              return fetch(url, def)
+            } },
+            feature: { binary: { active: true } }, ...options,
+          })
+        }
+        const opened = async (sdk: any) => {
+          const upload = sdk.Multipart()
+          await upload.create({ show_id: 'studio', episode_id: 'pilot', size })
+          app.second.requests.length = 0
+          return upload
+        }
+        const arrived = async (seed: number) => ok((await pilotAudio(app)).equals(file(seed)), seed + ': the file differs')
+        const armed = (fault: any, at = 2) => (sent: number) => at === sent &&
+          app.faults.arm({ match: { method: 'PUT', origin: 'second' }, ...fault })
+
+        const whole = await opened(client())
+        const episode = await whole.send(file(1))
+        await arrived(1)
+        deepStrictEqual(puts(), [1, 2, 3])
+        deepStrictEqual([episode.data().id, episode.data().audio.size, whole.data().size], ['pilot', size, size])
+
+        await (await opened(client(armed({ fault: 'status', status: 503 })))).send(file(2))
+        await arrived(2)
+        deepStrictEqual(puts(), [1, 2, 2, 3])
+
+        await (await opened(client(armed({ fault: 'partlost' })))).send(file(3))
+        await arrived(3)
+        deepStrictEqual(puts(), [1, 2, 3, 2])
+
+        const stopped = async (seed: number) => {
+          const stop = new AbortController()
+          const upload = await opened(client((sent) => 3 === sent && stop.abort()))
+          await rejects(upload.send(file(seed), undefined, { signal: stop.signal }))
+          return JSON.parse(JSON.stringify(upload.token()))
+        }
+        const token = await stopped(4)
+        deepStrictEqual([token.entity, token.dialect, token.size, token.offset], ['multipart', 'parts', size, 2 * part])
+        await arrived(3)
+        app.second.requests.length = 0
+        await client().Multipart().resume(token).send(file(4))
+        await arrived(4)
+        deepStrictEqual(puts(), [3])
+
+        const left = await stopped(5)
+        await client().Multipart().remove(left.match)
+        strictEqual(app.ctx.multiparts.count(), 0)
+        await rejects(client().Multipart().resume(left).send(file(5)), { code: 'binary_session_expired' })
+        await arrived(4)
+
+        const shown = (clean: boolean) => showsUrl(app, async (options) =>
+          (await opened(client(undefined, { ...options, feature: { binary: { active: true, session: { attempts: 1 } } } })))
+            .send(file(6)), 'binary_link_expired', clean)
+        deepStrictEqual([await shown(true), await shown(false)], [false, true])
+        deepStrictEqual(app.second.requests.filter((r: any) => 'authorization' in r.headers), [])
+        strictEqual(app.third.requests.length, 0)
+      }
+      finally {
+        await app.close()
+        Fs.rmSync(tmp, { recursive: true, force: true })
+      }
+    })
+  }
+})
+
+
 // The real example app, in process, when its dependencies are installed: a
 // generated ts SDK opens an upload session there and sends a file through
 // it, past a failed append the app is armed to answer, and the file the app
