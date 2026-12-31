@@ -8,6 +8,11 @@
 // declared argument name.
 const RAW_BODY = '$body'
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+const IMF_FIXDATE =
+  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) ([A-Z][a-z]{2}) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/
+
 
 // A body's text as the JSON parser takes it, without a byte-order mark at its start.
 /**
@@ -119,6 +124,28 @@ function headerInteger(headers, name) {
   }
   const n = Number(text)
   return Number.isSafeInteger(n) ? n : null
+}
+
+
+// RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else null.
+/**
+ * @param {string} value
+ * @param {number} now
+ * @returns {number | null}
+ */
+function retryAfterMs(value, now) {
+  const s = value.replace(/^[ \t]+|[ \t]+$/g, '')
+  if (/^[0-9]+$/.test(s)) {
+    return Number(s) * 1000
+  }
+  const m = IMF_FIXDATE.exec(s)
+  const month = null == m ? -1 : MONTHS.indexOf(m[2])
+  if (null == m || month < 0 || +m[1] < 1 || 31 < +m[1] ||
+    23 < +m[4] || 59 < +m[5] || 60 < +m[6]) {
+    return null
+  }
+  const at = Date.UTC(+m[3], month, +m[1], +m[4], +m[5], +m[6])
+  return Math.max(0, at - now)
 }
 
 
@@ -257,30 +284,54 @@ async function readStream(stream) {
 }
 
 
-// As readStream, but undefined once past `max` bytes, read no further.
+// As readStream, but undefined once past `max` bytes, read no further. Once the
+// signal aborts it fails with that reason, however long the stream stalls.
 /**
  * @param {any} stream
  * @param {number} max
+ * @param {any} [signal]
  * @returns {Promise<Uint8Array | undefined>}
  */
-async function readStreamWithin(stream, max) {
+async function readStreamWithin(stream, max, signal) {
+  if (true === signal?.aborted) {
+    throw signal.reason
+  }
   const chunks = []
   let count = 0
   const reader = 'undefined' !== typeof ReadableStream && stream instanceof ReadableStream ?
     stream.getReader() : undefined
   const iterator = null == reader ? stream[Symbol.asyncIterator]() : undefined
-  for (; ;) {
-    const { done, value } = null != reader ? await reader.read() : await iterator.next()
-    if (done) {
-      break
+  const stop = async () => null != reader ? reader.cancel() : iterator.return?.()
+
+  /** @type {(reason: any) => void} */
+  let fail = () => undefined
+  const read = () => new Promise((resolve, reject) => {
+    fail = reject
+    Promise.resolve(null != reader ? reader.read() : iterator.next()).then(resolve, reject)
+  })
+  const abort = () => {
+    // In this order: a cancelled reader answers its pending read as the end.
+    fail(signal.reason)
+    stop().catch(() => undefined)
+  }
+  signal?.addEventListener('abort', abort, { once: true })
+  try {
+    for (; ;) {
+      const { done, value } = await read()
+      if (done) {
+        break
+      }
+      const chunk = chunkBytes(value)
+      count += chunk.byteLength
+      if (max < count) {
+        await stop()
+        return undefined
+      }
+      chunks.push(chunk)
     }
-    const chunk = chunkBytes(value)
-    count += chunk.byteLength
-    if (max < count) {
-      await (null != reader ? reader.cancel() : iterator.return?.())
-      return undefined
-    }
-    chunks.push(chunk)
+  }
+  finally {
+    signal?.removeEventListener('abort', abort)
   }
 
   const out = new Uint8Array(count)
@@ -353,4 +404,5 @@ module.exports = {
   rawBody,
   readStream,
   readStreamWithin,
+  retryAfterMs,
 }
