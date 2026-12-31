@@ -29,6 +29,11 @@ import KOTLINPACKAGE.utility.struct.Struct
 // docs/explanation/secret-redaction.md.
 
 private const val MAXDEPTH = 32
+
+// How deep JSON inside JSON strings is read: each level that is written back
+// doubles the backslashes inside it.
+private const val MAXNEST = 8
+
 private const val CIRCULAR = "[circular]"
 
 // The key of what stands in for a body of bytes; its value is the kind.
@@ -400,11 +405,11 @@ private fun maskValue(cfg: CleanConfig, value: String): String {
   return cfg.mask
 }
 
-private fun cleanString(cfg: CleanConfig, text: String): String {
+private fun cleanString(cfg: CleanConfig, text: String, nest: Int = 0): String {
   if (text in cfg.links.alone) {
     return maskValue(cfg, text)
   }
-  val spans = fieldSpans(cfg, text)
+  val spans = fieldSpans(cfg, text, nest)
   if (cfg.links.urls.isNotEmpty()) {
     spans.addAll(linkSpans(cfg, text))
   }
@@ -477,7 +482,7 @@ private fun mayStart(text: String, at: Int): Boolean {
 // holds JSON or a link in turn. A text need not begin where a string does, so
 // each quote may open one: every second quote belongs to the same reading,
 // which masks a value within another once.
-private fun fieldSpans(cfg: CleanConfig, text: String): MutableList<Span> {
+private fun fieldSpans(cfg: CleanConfig, text: String, nest: Int): MutableList<Span> {
   val spans = mutableListOf<Span>()
   val named = hashMapOf<String, Boolean>()
   val alone = cfg.links.alone
@@ -498,7 +503,7 @@ private fun fieldSpans(cfg: CleanConfig, text: String): MutableList<Span> {
       }
     }
     val held = if (ESCAPED.containsMatchIn(token)) unquoteCut(token) else null
-    val clear = held?.let { cleanString(cfg, it) }
+    val clear = held?.let { if (nest < MAXNEST) cleanString(cfg, it, nest + 1) else cfg.mask }
     if (clear != null && held != clear) {
       spans.add(Span(at, next, quote(clear)))
     }

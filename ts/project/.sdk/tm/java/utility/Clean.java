@@ -59,6 +59,11 @@ import JAVAPACKAGE.utility.struct.Struct;
 public final class Clean {
 
   private static final int MAXDEPTH = 32;
+
+  // How deep JSON inside JSON strings is read: each level that is written back
+  // doubles the backslashes inside it.
+  private static final int MAXNEST = 8;
+
   private static final String CIRCULAR = "[circular]";
   private static final String DEFAULT_MASK = "[redacted]";
 
@@ -541,11 +546,15 @@ public final class Clean {
   }
 
   static String cleanString(Map<String, Object> cfg, String text) {
+    return cleanString(cfg, text, 0);
+  }
+
+  private static String cleanString(Map<String, Object> cfg, String text, int nest) {
     Links links = links(cfg);
     if (links.alone().contains(text)) {
       return maskValue(cfg, text);
     }
-    List<Span> spans = fieldSpans(cfg, links, text);
+    List<Span> spans = fieldSpans(cfg, links, text, nest);
     if (!links.urls().isEmpty()) {
       spans.addAll(linkSpans(cfg, links, text));
     }
@@ -626,7 +635,8 @@ public final class Clean {
   // that holds JSON or a link in turn. A text need not begin where a string
   // does, so each quote may open one: every second quote belongs to the same
   // reading, which masks a value within another once.
-  private static List<Span> fieldSpans(Map<String, Object> cfg, Links links, String text) {
+  private static List<Span> fieldSpans(Map<String, Object> cfg, Links links, String text,
+      int nest) {
     List<Span> spans = new ArrayList<>();
     Map<String, Boolean> named = new HashMap<>();
     int[] masked = {0, 0};
@@ -649,7 +659,7 @@ public final class Clean {
       }
       String held = ESCAPED.matcher(token).find() ? unquoteCut(token) : null;
       if (held != null) {
-        String clear = cleanString(cfg, held);
+        String clear = nest < MAXNEST ? cleanString(cfg, held, nest + 1) : mask(cfg);
         if (!held.equals(clear)) {
           spans.add(new Span(at, next, quote(clear)));
         }
