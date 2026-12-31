@@ -411,6 +411,8 @@ describe('clean: a link to a file that an answer hands out', () => {
     { name: 'an event stream', parts: { result: { body: { $body: 'data: ' + JSON.stringify({ url: LINK }) + '\n\n' },
       text: 'data: ' + JSON.stringify({ url: LINK }) + '\n\n' } } },
     { name: 'an answer that is no JSON', parts: { result: { text: JSON.stringify({ url: LINK, id: 1 }).slice(0, -1) } } },
+    { name: 'an answer that is no JSON, under a name written with an escape',
+      parts: { result: { text: JSON.stringify({ url: LINK, id: 1 }).replace('url', '\\u0075rl').slice(0, -1) } } },
   ]
 
   const TEXTS: { name: string, text: string, want: string }[] = [

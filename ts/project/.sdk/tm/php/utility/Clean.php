@@ -373,11 +373,9 @@ class ProjectNameClean
         // An event stream, or an answer that did not parse, has its fields there alone.
         $text = $ctx->result?->text;
         if (is_string($text) && (null === $body || (is_array($body) && isset($body[ProjectNameMedia::RAW_BODY])))) {
-            foreach ($fields as $path) {
-                $names = explode('.', $path);
-                foreach (self::field_texts($text, end($names)) as $link) {
-                    $add($link);
-                }
+            $names = array_map(fn (string $path): string => array_slice(explode('.', $path), -1)[0], $fields);
+            foreach (self::field_texts($text, $names) as $link) {
+                $add($link);
             }
         }
 
@@ -584,14 +582,16 @@ class ProjectNameClean
         return ':' === ($text[$colon] ?? '') ? self::past_space($text, $colon + 1) : -1;
     }
 
-    // What a text states, as JSON does, for each field of a name.
-    private static function field_texts(string $text, string $name): array
+    // What a text states, as JSON does, for each field of these names, however
+    // it spells them.
+    private static function field_texts(string $text, array $names): array
     {
-        $token = self::quote($name);
         $out = [];
-        for ($at = strpos($text, $token); false !== $at; $at = strpos($text, $token, $at + 1)) {
-            $from = self::field_value($text, $at + strlen($token));
-            if (-1 < $from && '"' === ($text[$from] ?? '')) {
+        for ($at = strpos($text, '"'); false !== $at; $at = strpos($text, '"', max($at + 1, $next - 1))) {
+            $next = self::string_end($text, $at);
+            $from = self::field_value($text, $next);
+            if (-1 < $from && '"' === ($text[$from] ?? '')
+                && in_array(self::unquote(substr($text, $at, $next - $at)), $names, true)) {
                 $out[] = self::unquote_cut(substr($text, $from, self::string_end($text, $from) - $from));
             }
         }

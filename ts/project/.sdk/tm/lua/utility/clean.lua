@@ -391,17 +391,18 @@ local function value_end(text, at)
 end
 
 
--- What a text states, as JSON does, for each field of a name.
-local function field_texts(text, name)
-  local token = quote(name)
+-- What a text states, as JSON does, for each field of these names, however it
+-- spells them.
+local function field_texts(text, names)
   local out = {}
-  local at, last = string.find(text, token, 1, true)
+  local at = string.find(text, '"', 1, true)
   while at ~= nil do
-    local from = field_value(text, last + 1)
-    if from ~= nil and string.byte(text, from) == QUOTE then
+    local ends = string_end(text, at)
+    local from = field_value(text, ends)
+    if from ~= nil and string.byte(text, from) == QUOTE and names[unquote(string.sub(text, at, ends - 1))] then
       out[#out + 1] = unquote_cut(string.sub(text, from, string_end(text, from) - 1))
     end
-    at, last = string.find(text, token, at + 1, true)
+    at = string.find(text, '"', math.max(at + 1, ends - 1), true)
   end
   return out
 end
@@ -556,10 +557,12 @@ local function call_links(ctx, min)
   local body = result.body
   if type(result.text) == "string"
     and (body == nil or (type(body) == "table" and body[media.RAW_BODY] ~= nil)) then
+    local last = {}
     for _, names in ipairs(fields) do
-      for _, link in ipairs(field_texts(result.text, names[#names])) do
-        add(link)
-      end
+      last[names[#names]] = true
+    end
+    for _, link in ipairs(field_texts(result.text, last)) do
+      add(link)
     end
   end
 
