@@ -220,12 +220,13 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         name: '`link()`',
         sig: 'link(way: \'read\' | \'write\', opts?: object, ctrl?: object)',
         returns: 'Promise<{ url, method' + (0 === opens.length ? '' : '?, session?') +
-          ', headers, fields?, file?, expires? }>',
+          ', headers, fields?, file?, expires?, complete? }>',
         desc: 'The link to read or to write the slot by, for a program that moves the bytes ' +
           'itself: `expires` is an ISO time, where the API states one. A form that takes the ' +
           'file has `fields`, and in `file` the name of the part that holds it. ' +
           (0 === opens.length ? '' : 'Where the link opens an upload session, `session` names its ' +
-            'protocol and there is no `method`. ') + 'No byte moves, and the link is a secret. Option: `args`.',
+            'protocol and there is no `method`. ') + 'Where an operation ends the upload, `complete` holds ' +
+          'what it takes. No byte moves, and the link is a secret. Option: `args`.',
       },
     },
   }

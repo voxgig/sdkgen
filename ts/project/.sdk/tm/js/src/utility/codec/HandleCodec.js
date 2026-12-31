@@ -11,7 +11,7 @@ const { RAW_BODY } = require('../MediaUtility')
 // a form where it has `file`: after its fields, as the part of that name.
 /**
  * @typedef {{ url: string, method?: string, session?: string, headers: Record<string, string>,
- *   fields?: Record<string, any>, file?: string, expires?: string }} BinaryLinkInfo
+ *   fields?: Record<string, any>, file?: string, expires?: string, complete?: Record<string, any> }} BinaryLinkInfo
  */
 /** @typedef {Record<string, any>} HandleControl */
 /** @typedef {Record<string, any>} HandleOptions */

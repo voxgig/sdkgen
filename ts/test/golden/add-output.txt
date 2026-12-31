@@ -1076,7 +1076,7 @@ src/cmp/js/TestLive_js.ts c6282b16f6fc
 src/cmp/js/TestMain_js.ts 8b45d4d8db1a
 src/cmp/js/Test_js.ts 212a62b03e50
 src/cmp/js/Wording_js.ts 19c38aef34e8
-src/cmp/js/fileexample_js.ts f4744e96982d
+src/cmp/js/fileexample_js.ts 344e5f98187c
 src/cmp/js/fragment/Config.data.fragment.js 538019a213dd
 src/cmp/js/fragment/Config.fragment.js 913fc90a06ca
 src/cmp/js/fragment/Direct.test.fragment.js dd18adf0ba10
@@ -1148,7 +1148,7 @@ tm/js/src/utility/TransformRequestUtility.js 8859bbf6ec65
 tm/js/src/utility/TransformResponseUtility.js 8b13daf2caab
 tm/js/src/utility/Utility.js c1117e46debe
 tm/js/src/utility/codec/FormCodec.js 4abe9781c737
-tm/js/src/utility/codec/HandleCodec.js e6c3932a6174
+tm/js/src/utility/codec/HandleCodec.js 013999a8e3c9
 tm/js/src/utility/codec/MultipartCodec.js e6b1a42e2261
 tm/js/src/utility/codec/RawCodec.js d7402aa5a2be
 tm/js/test/README.md e621bcce9282
@@ -2595,7 +2595,7 @@ src/cmp/ts/TestLive_ts.ts c397a3ab3b8d
 src/cmp/ts/TestMain_ts.ts 8b45d4d8db1a
 src/cmp/ts/Test_ts.ts e5c125bcc0dd
 src/cmp/ts/Wording_ts.ts f26359b62cac
-src/cmp/ts/fileexample_ts.ts 4b959b0656b0
+src/cmp/ts/fileexample_ts.ts 6dddbcb96210
 src/cmp/ts/fragment/Config.data.fragment.ts 074818a17765
 src/cmp/ts/fragment/Config.fragment.ts e74268151c6e
 src/cmp/ts/fragment/Direct.test.fragment.ts 67fdd13e5495
@@ -2668,7 +2668,7 @@ tm/ts/src/utility/TransformRequestUtility.ts c387dd957cd7
 tm/ts/src/utility/TransformResponseUtility.ts 873238e3e426
 tm/ts/src/utility/Utility.ts ced6f05b1e27
 tm/ts/src/utility/codec/FormCodec.ts e7330a16d504
-tm/ts/src/utility/codec/HandleCodec.ts 82ca1e2267ed
+tm/ts/src/utility/codec/HandleCodec.ts 97e5552eeaf6
 tm/ts/src/utility/codec/MultipartCodec.ts 5f11a2c0b162
 tm/ts/src/utility/codec/RawCodec.ts 97fb7017286c
 tm/ts/test/README.md 087d364e7b4f

@@ -1912,6 +1912,20 @@ describe('binary: indirect', {
     strictEqual(endings().length, 0)
   })
 
+  end('link() gives what the operation that ends the upload takes, and ends nothing', async () => {
+    plan = ended({ id: 'p1' })
+    const { ent, h } = await holding(client(base))
+    const { op, action, fields } = current.complete
+    const named = Object.keys(fields || {})
+    const { complete } = await h.link('write')
+    deepStrictEqual(complete, { ...(null == action ? {} : { $action: action }),
+      ...Object.fromEntries(named.map((name) => [name, 'part-1'])) })
+    strictEqual(endings().length, 0)
+    if (null == action) return
+    await ent[op](complete)
+    deepStrictEqual([endings().length, gets.length], [0 < named.length ? 1 : 0, 0])
+  })
+
   end('an end that fails, fails the call with its own error', async () => {
     plan = ended({ reason: 'no such part' }, { status: 409 })
     const { ent, h } = await holding(client(base, {}, {}, unretried()))

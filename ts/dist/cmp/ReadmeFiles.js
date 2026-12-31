@@ -150,7 +150,8 @@ function besideNote(entity, slots, lang) {
         return '';
     }
     const ends = endCalls(entity, beside('write'))
-        .map(({ slot, call }) => `Once ${slotName(slot.name)} is uploaded by its link, call ${callCell(call)}, which ends the upload.
+        .map(({ slot, call }) => `Once ${slotName(slot.name)} is uploaded by its link, call ${callCell(call)} with what
+the \`complete\` of the link holds, which ends the upload.
 `);
     return `Operations also answer with ${codeListOf(links)}. The handle moves
 those bytes directly, and ${lang.methods.link.name} resolves to the link, for a program that hands the
@@ -211,8 +212,8 @@ function endCalls(entity, written) {
 function endNote(entity, written) {
     return endCalls(entity, written)
         .map(({ slot, call }) => `After it uploads ${slotName(slot.name)}, the handle calls ${callCell(call)},
-which ends the upload. A program that uploads the file itself makes both calls itself:
-the one that answers with the link, and this one.
+which ends the upload. A program that uploads the file itself makes that call, with
+what the \`complete\` of the link holds.
 `).join('');
 }
 // Whose protocol each session is in, and how an upload that failed goes on.
