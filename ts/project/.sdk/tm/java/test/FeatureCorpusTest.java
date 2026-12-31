@@ -539,9 +539,6 @@ public class FeatureCorpusTest {
    * keeps the parts of a page where the cases of `paging` script them.
    */
   private static boolean pagesByNumber(ProjectNameSDK client, Op op) {
-    Object param = nodeAt(Config.sharedConfig(), "feature", "paging", "options", "param");
-    Object page = java.util.Objects.requireNonNullElse(nodeAt(param, "page"), "page");
-    Object cursor = java.util.Objects.requireNonNullElse(nodeAt(param, "cursor"), "cursor");
     for (Object point : pointsOf(client, op)) {
       Object form = nodeAt(point, "transform", "page");
       java.util.function.Function<String, String> at = (part) ->
@@ -558,8 +555,8 @@ public class FeatureCorpusTest {
       if ("graphql".equals(nodeAt(point, "kind")) || !at.apply("cursor").isEmpty()
           || !List.of("", "body.next").contains(at.apply("next"))
           || !List.of("", "body.has_more").contains(at.apply("more"))
-          || body.contains(page) || body.contains(cursor)
-          || (query.contains(cursor) && !query.contains(page))) {
+          || body.contains("page") || body.contains("cursor")
+          || (query.contains("cursor") && !query.contains("page"))) {
         return false;
       }
     }
@@ -727,8 +724,8 @@ public class FeatureCorpusTest {
   }
 
   /**
-   * The cases of `paging` start at page 1, whose number the feature sends to an
-   * endpoint that declares none only where an option sets it.
+   * The cases of `paging` name the page and the cursor in their usual way and
+   * start at page 1. A model or a project can name them otherwise.
    */
   private static Object fromPageOne(Object features) {
     if (features instanceof List) {
@@ -736,6 +733,7 @@ public class FeatureCorpusTest {
         Map<String, Object> entry = mapOrNull(item);
         if (null != entry && "paging".equals(entry.get("name"))) {
           entry.putIfAbsent("start", 1);
+          entry.putIfAbsent("param", new LinkedHashMap<>(Map.of("page", "page", "cursor", "cursor")));
         }
       }
     }

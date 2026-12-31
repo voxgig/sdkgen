@@ -2014,7 +2014,7 @@ describe('feature', () => {
     test('non-list op is not paged', async () => {
       const rec = recordingServer()
       const h = makeClient({ features: [{ name: 'paging' }], server: rec.server })
-      await h.op({ op: 'load', path: '/w/1' })
+      await h.op({ op: 'load', path: '/w/1', point: pagingPoint({ query: ['page'] }) })
       ok(!/[?&]page=/.test(rec.calls[0].url))
     })
   })

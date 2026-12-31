@@ -392,11 +392,12 @@ def _sinks(node, sunk):
 
 
 def _from_page_one(features):
-    """The cases of `paging` start at page 1, whose number the feature sends to
-    an endpoint that declares none only where an option sets it."""
+    """The cases of `paging` name the page and the cursor in their usual way and
+    start at page 1. A model or a project can name them otherwise."""
     if not isinstance(features, list):
         return features
-    return [{"start": 1, **item} if isinstance(item, dict) and "paging" == item.get("name") else item
+    usual = {"start": 1, "param": {"page": "page", "cursor": "cursor"}}
+    return [{**usual, **item} if isinstance(item, dict) and "paging" == item.get("name") else item
             for item in features]
 
 
@@ -771,10 +772,6 @@ def _acts_on(features):
 def _pages_by_number(client, op):
     """Whether every endpoint of an operation is asked for by page number and
     keeps the parts of a page where the cases of `paging` script them."""
-    param = (shared_config()["feature"]["paging"].get("options") or {}).get("param") or {}
-    page = param.get("page") or "page"
-    cursor = param.get("cursor") or "cursor"
-
     def numbered(point):
         form = (point.get("transform") or {}).get("page") or {}
         at = {part: str(form.get(part) or "").replace("`", "") for part in ("cursor", "next", "more")}
@@ -783,8 +780,8 @@ def _pages_by_number(client, op):
         body = point.get("fields") or []
         return (point.get("kind") != "graphql" and at["cursor"] == ""
                 and at["next"] in ("", "body.next") and at["more"] in ("", "body.has_more")
-                and page not in body and cursor not in body
-                and (page in query or cursor not in query))
+                and "page" not in body and "cursor" not in body
+                and ("page" in query or "cursor" not in query))
 
     return all(numbered(point) for point in _points(client, op))
 

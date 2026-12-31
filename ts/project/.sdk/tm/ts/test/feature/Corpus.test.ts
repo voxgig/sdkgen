@@ -243,9 +243,6 @@ function actsOn(client: any, features: string[]): Acts {
 // Whether every endpoint of an operation is asked for by page number and
 // keeps the parts of a page where the cases of `paging` script them.
 function pagesByNumber(client: any, ref: OpRef): boolean {
-  const param = client._rootctx.config.feature.paging.options?.param || {}
-  const page = param.page || 'page'
-  const cursor = param.cursor || 'cursor'
   return pointsOf(client, ref).every((pt: any) => {
     const form = pt?.transform?.page || {}
     const at = (part: string) => String(form[part] ?? '').replace(/`/g, '')
@@ -253,8 +250,8 @@ function pagesByNumber(client: any, ref: OpRef): boolean {
     const body = pt?.fields || []
     return 'graphql' !== pt?.kind && '' === at('cursor') &&
       ['', 'body.next'].includes(at('next')) && ['', 'body.has_more'].includes(at('more')) &&
-      !body.includes(page) && !body.includes(cursor) &&
-      (query.includes(page) || !query.includes(cursor))
+      !body.includes('page') && !body.includes('cursor') &&
+      (query.includes('page') || !query.includes('cursor'))
   })
 }
 
@@ -508,11 +505,12 @@ function sinks(node: any, sunk: any[]): any {
 }
 
 
-// The cases of `paging` start at page 1, whose number the feature sends to an
-// endpoint that declares none only where an option sets it.
+// The cases of `paging` name the page and the cursor in their usual way and start
+// at page 1. A model or a project can name them otherwise, so the options do.
 function fromPageOne(features: any): any {
   return !Array.isArray(features) ? features :
-    features.map((item: any) => 'paging' === item?.name ? { start: 1, ...item } : item)
+    features.map((item: any) => 'paging' === item?.name ?
+      { start: 1, param: { page: 'page', cursor: 'cursor' }, ...item } : item)
 }
 
 

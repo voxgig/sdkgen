@@ -447,12 +447,13 @@ sub sinks {
 }
 
 
-# The cases of `paging` start at page 1, whose number the feature sends to an
-# endpoint that declares none only where an option sets it.
+# The cases of `paging` name the page and the cursor in their usual way and start
+# at page 1. A model or a project can name them otherwise, so the options do.
 sub from_page_one {
   my ($features) = @_;
   return $features unless ref $features eq 'ARRAY';
-  return [ map { ref $_ eq 'HASH' && 'paging' eq ($_->{name} // '') ? { start => 1, %$_ } : $_ } @$features ];
+  my %usual = (start => 1, param => { page => 'page', cursor => 'cursor' });
+  return [ map { ref $_ eq 'HASH' && 'paging' eq ($_->{name} // '') ? { %usual, %$_ } : $_ } @$features ];
 }
 
 
@@ -1001,10 +1002,6 @@ sub acts_on {
 # the parts of a page where the cases of `paging` script them.
 sub pages_by_number {
   my ($client, $op) = @_;
-  my $options = ProjectNameConfig::make_config()->{feature}{paging}{options} || {};
-  my $param = $options->{param} || {};
-  my $page = $param->{page} || 'page';
-  my $cursor = $param->{cursor} || 'cursor';
   for my $point (points_of($client, $op)) {
     my $form = ($point->{transform} || {})->{page} || {};
     my %at = map { my $at = $form->{$_} // ''; $at =~ s/`//g; ($_ => $at) } qw(cursor next more);
@@ -1012,7 +1009,7 @@ sub pages_by_number {
     my %body = map { $_ => 1 } @{ $point->{fields} || [] };
     return 0 unless 'graphql' ne ($point->{kind} // '') && '' eq $at{cursor}
       && $at{next} =~ /\A(?:body\.next)?\z/ && $at{more} =~ /\A(?:body\.has_more)?\z/
-      && !$body{$page} && !$body{$cursor} && ($query{$page} || !$query{$cursor});
+      && !$body{page} && !$body{cursor} && ($query{page} || !$query{cursor});
   }
   return 1;
 }
