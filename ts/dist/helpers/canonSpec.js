@@ -161,32 +161,50 @@ function entityDataSpec(ent) {
     }
     return spec;
 }
+function itemSpec(it) {
+    return null == it.in ? canonToSpec(it.type, it.optional) : S_ANY;
+}
 function entityOpSpec(ent, opname) {
     // The content of a raw body never reaches validation.
     const items = (0, opShape_1.opTypeShape)(ent, opname).items.filter((it) => media_1.RAW_BODY !== it.name);
     if (0 === items.length) {
         return null;
     }
-    const spec = { [S_OPEN]: true };
-    for (const it of items) {
-        spec[it.name] = null == it.in ? canonToSpec(it.type, it.optional) : S_ANY;
-    }
-    return spec;
+    return Object.fromEntries([[S_OPEN, true], ...items.map((it) => [it.name, itemSpec(it)])]);
 }
-// Every spec one entity needs at runtime: its record shape, and one per op it
-// declares. An entity with no fields and no ops yields `{ data: {$OPEN} }`,
-// which validates everything — the honest answer for a model that says
-// nothing, and cheaper for the runtime than a missing-key branch.
+// What each action of an op takes otherwise than the plain call does: the
+// runtime lays it over the op's spec.
+function entityActionSpecs(ent, opname, opspec) {
+    const { items, actions } = (0, opShape_1.opTypeShape)(ent, opname);
+    const plain = new Map(items.filter((it) => media_1.RAW_BODY !== it.name).map((it) => [it.name, it]));
+    const specs = actions.map(({ action, items: own }) => {
+        // An action's own body names its fields, and leaves their types to the record's.
+        const takes = [...[...plain.values()].map((it) => ({ ...it, optional: true })),
+            ...own.filter((it) => 'body' !== it.in || !plain.has(it.name))];
+        const spec = Object.fromEntries(takes.map((it) => [it.name, itemSpec(it)]));
+        return [action, Object.fromEntries(Object.entries(spec)
+                .filter(([name, val]) => JSON.stringify(val) !== JSON.stringify(opspec[name])))];
+    });
+    return Object.fromEntries(specs.filter(([_action, spec]) => 0 < Object.keys(spec).length));
+}
+// Every spec one entity needs at runtime. An entity with no fields and no ops
+// yields `{ data: {$OPEN} }`, which validates everything — the honest answer
+// for a model that says nothing, and cheaper for the runtime than a branch.
 function entitySpecs(ent) {
     const op = {};
+    const action = {};
     const ops = (ent && ent.op) || {};
     for (const opname of Object.keys(ops).sort()) {
         const opspec = entityOpSpec(ent, opname);
         if (null != opspec) {
             op[opname] = opspec;
+            const own = entityActionSpecs(ent, opname, opspec);
+            if (0 < Object.keys(own).length) {
+                action[opname] = own;
+            }
         }
     }
-    return { data: entityDataSpec(ent), op };
+    return { data: entityDataSpec(ent), op, ...(0 < Object.keys(action).length ? { action } : {}) };
 }
 // Records a test can seed for the validate feature to check on a list
 // response: one the entity's record spec admits, and one with a declared

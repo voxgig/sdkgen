@@ -9,10 +9,12 @@ declare function oneUnionPaths(spec: any, path?: string): string[];
 declare function canonToSpec(type: unknown, optional?: boolean): any;
 declare function entityDataSpec(ent: any): Record<string, any>;
 declare function entityOpSpec(ent: any, opname: string): Record<string, any> | null;
-declare function entitySpecs(ent: any): {
+type EntitySpecs = {
     data: Record<string, any>;
     op: Record<string, any>;
+    action?: Record<string, Record<string, Record<string, any>>>;
 };
+declare function entitySpecs(ent: any): EntitySpecs;
 type ValidateSeeds = {
     valid: Record<string, string | number>;
     invalid: Record<string, string | number> | null;

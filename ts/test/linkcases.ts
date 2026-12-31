@@ -660,6 +660,10 @@ const shared = (way: Way): Case[] => {
       go([at_()]),
     ], { slot: { kind: 'record' }, feature: [binary(), VALIDATE] }),
 
+    one('validate asks of an action what its own route needs, and not what the plain operation does', [
+      go([ask(), at_()]),
+    ], { slot: { kind: 'action', ...('write' === way ? { method: 'POST' } : {}) }, feature: [binary(), VALIDATE] }),
+
     one('a request at a link that fails is sent again', [
       go([ask(), at_(refusal(503)), at_()]),
     ], { feature: [binary(), QUICK] }),

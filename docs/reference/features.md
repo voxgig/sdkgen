@@ -2504,6 +2504,13 @@ request shape: the same policy that decides what the generated
 `PreDone`, each returned record is checked against the entity's own field
 types.
 
+A call that selects an action with `$action` is held to what that action's
+own route takes, so it needs no field that only the plain operation needs,
+and `strict` knows the fields of its own body. A `put()` on a file's handle
+is such a call wherever the file has a route of its own. This holds in `ts`
+and `js`. The other targets still ask an action for what the plain operation
+needs.
+
 **Seam:** `PreSpec`, `PreDone`.
 
 | Option | Default | Meaning |
