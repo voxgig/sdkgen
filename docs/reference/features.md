@@ -1250,7 +1250,9 @@ for one slot in one direction. An action's answer holds a new one each time. A
 record keeps a link that it was seeded with, and gets none for a slot with
 nothing to read. A request at such a link is answered from the byte store, so
 a file put by a link is read from its slot, and a link that was altered or has
-ended is refused with `403`. What a test puts at a URL of its own, through
+ended is refused with `403`. A client whose [`hosts`](#binary) names any host
+names `files.test.invalid` as well, or the call fails with
+`binary_link_refused`. What a test puts at a URL of its own, through
 `client.binary.link(url)`, is read back from that URL, and `slots()` does not
 list it.
 
