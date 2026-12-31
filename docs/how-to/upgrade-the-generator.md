@@ -8542,6 +8542,32 @@ from an answer on another origin than the API's. An attempt that a redirect
 took to another origin is priced by the rate table, else by `unit`, as `ts`
 and `js` have priced it since 5.7.0.
 
+### Move files that your API hands out links to, in a `ts` or `js` SDK
+
+An API can answer with a link to a file, such as a signed URL at a storage
+service, in place of the file. A `ts` or `js` handle now downloads the file
+from such a link and uploads a file to one, in one call. It takes a plugin of
+the `binary` feature, off until the project turns it on:
+
+```aontu
+main: kit: feature: binary: plugin: indirect: active: true
+```
+
+apidef records the links from 11.9.0. From 11.10.0 a guide can also state the
+operation that ends an upload, the way to send a file to a link, and the media
+type of the file. A slot whose file stands behind a link joins the entity's
+Files table in `REFERENCE.md` with the next generation.
+[Move a file behind a link](./move-files.md#move-a-file-behind-a-link) shows
+the calls, and [Files behind a link](../reference/features.md#files-behind-a-link)
+gives the rules.
+
+Without the plugin, three things differ. A handle has a method `link()`, which
+fails with `binary_slot_direction` or `binary_feature_inactive`, so a class of
+yours that implements the handle's type needs it too. In test mode, an answer holds a
+link where the model names one, unless the seeded record states its own. A
+request that a transport wrapper sends again after `timeout` gave up on it still
+counts as a bare one, and goes to another origin unsigned.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests

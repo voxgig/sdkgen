@@ -8,6 +8,7 @@ import {
   bodyForm, headerText, jsonBody, nameMap, plainRecord, queryArg, queryForm, textless,
 } from './PlainUtility'
 import { carriedArgs, dropHeaders, ownNames, placed } from './PrepareHeadersUtility'
+import { transferOf } from './TransferUtility'
 
 
 function makeFetchDef(ctx: Context): Record<string, any> | Error {
@@ -59,12 +60,13 @@ function makeFetchDef(ctx: Context): Record<string, any> | Error {
     fetchdef.signal = ctx.ctrl.signal
   }
 
-  if (null != ctx.transfer) {
-    fetchdef.transfer = ctx.transfer
+  const transfer = transferOf(ctx)
+  if (null != transfer) {
+    fetchdef.transfer = transfer
   }
 
   // The core read, without the binary feature, asks for the bytes as stored.
-  if ('read' === ctx.transfer?.direction && 'function' !== typeof ctx.transfer.receive) {
+  if ('read' === transfer?.direction && 'function' !== typeof transfer.receive) {
     const headers: Record<string, any> = {}
     for (const [name, value] of Object.entries(fetchdef.headers || {})) {
       if ('accept-encoding' !== name.toLowerCase()) {
@@ -166,5 +168,6 @@ function planBody(ctx: Context, plan: BodyPlan, fetchdef: any) {
 
 
 export {
-  makeFetchDef
+  makeFetchDef,
+  planBody,
 }

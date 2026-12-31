@@ -25,8 +25,8 @@ function codecTier(target) {
 function atTier(target, tier) {
     return CODEC_TIERS.indexOf(codecTier(target)) >= CODEC_TIERS.indexOf(tier);
 }
-function codecsUsed(model) {
-    const used = (0, opShape_1.modelCodecs)(model);
+function codecsUsed(model, opts = {}) {
+    const used = (0, opShape_1.modelCodecs)(model, opts);
     return { form: used.form, multipart: used.multipart, raw: used.raw, handle: used.slots };
 }
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -37,8 +37,8 @@ function codecSuite(model) {
     return CODECS.some((name) => used[name]) || (0, opShape_1.modelRawBody)(model);
 }
 // The codec sources a model does not use, and the suite where codecSuite says no.
-function codecExcludes(model) {
-    const used = codecsUsed(model);
+function codecExcludes(model, opts = {}) {
+    const used = codecsUsed(model, opts);
     const out = CODECS.filter((name) => !used[name]).map((name) => new RegExp('(^|/)' + CODEC_DIR + '/' + esc(name) + '([_-]?codec)?(\\.[^/.]+)+$', 'i'));
     if (!codecSuite(model)) {
         out.push(/(^|\/)(test_?codec|codec[._-]?test)(\.[^/.]+)+$/i);

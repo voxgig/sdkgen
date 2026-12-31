@@ -30,8 +30,16 @@ returned to the caller (the exact shape is language-idiomatic — a tuple
 in Python, a second return value in Go/Ruby/Lua, an exception elsewhere).
 A failed operation fires **`PreUnexpected`** once. **`PreDone`** still runs
 when a hook refuses the call, a step fails or a hook throws, last, as a
-`finally` does. The [hooks reference](../reference/hooks.md) lists what
-each stage can read.
+`finally` does. The [hooks reference](../reference/hooks.md) lists what each
+stage can read.
+
+One run can send more than one request. `retry` sends one again beneath the
+pipeline, and a download with the `resume` plugin asks for the rest of its
+file. In `ts` and `js`, a file
+[behind a link](../reference/features.md#files-behind-a-link) is a second
+request of the run that asked for the link: it goes out once that answer has
+been read, between `PreResponse` and `PreResult`, so the last two stages see
+the finished transfer.
 
 A caller can cancel an operation through its control's `signal`, in the
 idiom of each target: an `AbortSignal` in `ts` and `js`, a

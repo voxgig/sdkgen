@@ -90,7 +90,7 @@ ${entityList.some(namesSource) ? `import type { ${SOURCE} } from './utility/Bina
 // another argument of a route that a binary handle calls.
 export interface ${tsMatchTypeName(ent, entityCollection(model))} {
 `)
-      entityMatchItems(ent).forEach((it: any) => {
+      entityMatchItems(ent, { links: ['read', 'write'] }).forEach((it: any) => {
         const types = [...new Set(it.types.map((t: any) => canonToType(t, LANG)))]
         Content(`  ${propKey(it.name)}?: ${types.join(' | ')}
 `)

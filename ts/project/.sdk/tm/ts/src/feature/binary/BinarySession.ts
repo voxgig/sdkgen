@@ -1,6 +1,6 @@
 import type { Context } from '../../types'
 
-import { BinarySourceBase, isBlob, isBytes, toBytes } from '../../utility/BinaryUtility'
+import { BinarySourceBase, asSource, toBytes } from '../../utility/BinaryUtility'
 import { RAW_BODY, headerValue } from '../../utility/MediaUtility'
 import { capabilityForms, numericOption, transferHosts } from '../../utility/TransferUtility'
 import { apiOrigin, serverUrl } from '../../utility/OriginUtility'
@@ -236,18 +236,6 @@ function spent(ctx: any): Error {
 }
 
 
-// Bytes, a Blob or a string as a source that reads from an offset.
-function asSource(entity: any, source: any): any {
-  if (source instanceof BinarySourceBase) {
-    return source
-  }
-  if (isBlob(source) || isBytes(source) || 'string' === typeof source) {
-    return entity._client.binary.bytes(source)
-  }
-  return undefined
-}
-
-
 // The URL is on an origin the entity's operations go to: the client's base, or
 // a server that one of them declares.
 function ownOrigin(ctx: any, entity: string, url: URL): boolean {
@@ -418,7 +406,7 @@ class BinarySessions {
     const state = this.state(entity)
     this.#origins(ctx, state)
 
-    const src = asSource(entity, source)
+    const src: any = asSource(source)
     if (null == src || 'function' !== typeof src.openAt) {
       throw ctx.error('binary_source_refused', 'send() takes bytes, a Blob, a string or a ' +
         'source built by client.binary.')
