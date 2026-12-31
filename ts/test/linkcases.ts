@@ -311,14 +311,15 @@ const budget = (most: number): any => ({ name: 'cost', active: true, unit: 1, bu
 
 const VALIDATE = { name: 'validate', active: true }
 
-// Limits that an answer which comes `late` is past: of a file, and of an operation.
-const LIMITS = { connect: 30, idle: 30 }
+// Limits that an answer which comes `late` is past, of a file and of an operation: long
+// enough for what a slow machine does of its own in a call that is to stay within one.
+const LIMITS = { connect: 100, idle: 100 }
 
-const DEADLINE = { name: 'timeout', active: true, ms: 30 }
+const DEADLINE = { name: 'timeout', active: true, ms: 100 }
 
 const SLOW = { code: 'timeout', status: -1 }
 
-const late = (it: any): any => ({ ...it, res: { ...it.res, delay: 60 } })
+const late = (it: any): any => ({ ...it, res: { ...it.res, delay: 250 } })
 
 // What each feature that counts calls holds of one, `moved` being the bytes of its file.
 const counted = (moved: any, status = 200): [string, any, any][] => [
@@ -930,7 +931,10 @@ const OWN_WRITES: Case[] = [
 ]
 
 
-// A slot that an operation writes too takes a file up to a size by that.
+// A slot that an operation writes too takes a file up to a size by that. The operation
+// states the type of the file, for its link as well.
+const BY_SLOT = { headers: { 'content-type': '#ANY' } }
+
 const BESIDE: Case[] = [
 
   write('a file of the size that the operation takes goes to it', [
@@ -938,7 +942,7 @@ const BESIDE: Case[] = [
   ], { slot: { direct: SIZE } }),
 
   write('a larger file goes by the link', [
-    step('write', [ask(), send()]),
+    step('write', [ask(), send(stored(), BY_SLOT)]),
   ], { slot: { direct: SIZE - 1 } }),
 
   write('a file of any size goes to the operation where the binary feature is off', [
@@ -951,7 +955,7 @@ const BESIDE: Case[] = [
   ], { slot: { direct: 6 } }),
 
   write('a text of more bytes than letters goes by the link', [
-    step('write', [ask(), send(stored(), { body: '\u20ac\u20ac' })], { source: '\u20ac\u20ac' }),
+    step('write', [ask(), send(stored(), { ...BY_SLOT, body: '\u20ac\u20ac' })], { source: '\u20ac\u20ac' }),
   ], { slot: { direct: 5 } }),
 
 ]
@@ -1890,8 +1894,8 @@ const common = (t: Talk, session: string): Case[] => {
 
     ...[429, 503].map((status) => one('the time to wait that a refusal of ' + status + ' names passes, up to idle', [
       put([ask(), text.reads(), text.append(0, 6, saying(refusal(status), { 'retry-after': '3600' })), text.reads(),
-        text.append(0, 6)], { source: { size: 6 }, out: { token: null, took: 90 } }),
-    ], { feature: [chunked({}, { idle: 100 })] })),
+        text.append(0, 6)], { source: { size: 6 }, out: { token: null, took: 190 } }),
+    ], { feature: [chunked({}, { idle: 200 })] })),
 
     one('a time to wait in any other refusal holds nothing up', [
       put([ask(), reads(), first(saying(refusal(500), { 'retry-after': '3600' })), reads(), ...appends()],
@@ -1901,8 +1905,8 @@ const common = (t: Talk, session: string): Case[] => {
     one('a session that does not answer in time is given up on', [
       fail([ask(), late(reads())], { ...SLOW, has: ['connect timeout'] }, { out: { token: null } }),
       fail([ask(), reads(), late(first())], { ...SLOW, has: ['idle timeout'] },
-        { client: { feature: [chunked({ attempts: 1 }, { idle: 30 })] }, out: { token: { offset: 0 } } }),
-    ], { feature: [chunked({ attempts: 1 }, { connect: 30 })] }),
+        { client: { feature: [chunked({ attempts: 1 }, { idle: 100 })] }, out: { token: { offset: 0 } } }),
+    ], { feature: [chunked({ attempts: 1 }, { connect: 100 })] }),
 
     one('the deadline of timeout does not hold a session', [
       put([late(reads()), first(), late(second()), last()], { own: mine, out: DONE }),
