@@ -295,6 +295,7 @@
     "opRawBody",
     "opReachable",
     "opReachableAt",
+    "opReadsRecord",
     "opRequestBody",
     "opRequestShape",
     "opTypeName",

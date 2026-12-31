@@ -354,6 +354,12 @@ function opReachableAt(op: any, given: string[], action: string): boolean {
 }
 
 
+// Whether that plain call answers a record, and not a page of text or a file.
+function opReadsRecord(op: any, given: string[]): boolean {
+  return opReachable(op, given) && 'raw' !== opPointAt(op, given, '')?.rs?.kind
+}
+
+
 // An operation's first plain route, when its path is all a call needs to reach it.
 function routePoint(op: any): any {
   const pt = selectablePoints(op).find((p: any) => null == p?.q?.['$action'] && !answersBytes(p))
@@ -1623,6 +1629,7 @@ export {
   opReachable,
   opPointAt,
   opReachableAt,
+  opReadsRecord,
   routeParams,
   routeCall,
   routeDirectPath,

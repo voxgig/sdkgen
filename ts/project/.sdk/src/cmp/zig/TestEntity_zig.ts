@@ -1,5 +1,5 @@
 
-import { cmp, Content, entitySlots, invalidRequest, opReachable } from '@voxgig/sdkgen'
+import { cmp, Content, entitySlots, invalidRequest, opReachable, opReadsRecord } from '@voxgig/sdkgen'
 
 import { zigElems } from './utility_zig'
 import { zigAccessor } from './Language_zig'
@@ -45,7 +45,8 @@ test "${method}_load_smoke" {
             // '*entity.<name>.<Name>Entity'"), so no generated zig SDK with a
             // loadable entity could build its own test suite.
             const rec = ent.asEntity().data(null);
-            try std.testing.expect(std.mem.eql(u8, h.get_str(rec, "id") orelse "", "t01"));
+            try std.testing.expect(${opReadsRecord(ops.load, ['id']) ?
+      'std.mem.eql(u8, h.get_str(rec, "id") orelse "", "t01")' : 'rec == .object'});
         },
         .err => |er| {
             std.debug.print("${method} load failed: {s}\\n", .{er.msg});

@@ -20,6 +20,7 @@ import {
   invalidRequest,
   leftWrites,
   opReachable,
+  opReadsRecord,
 } from '@voxgig/sdkgen'
 
 import { elixirAccessor } from './Language_elixir'
@@ -127,8 +128,8 @@ ${0 < head.length ? '\n' + head.join('\n') + '\n' : ''}
       ent = ${Name}.${accessor}(sdk)
       loaded = ${Name}.Entity.${EName}.load(ent, S.jm(["id", id]))
       rec = ${Name}.EntityBase.data_get(loaded)
-      assert S.ismap(rec)
-      assert S.getprop(rec, "id") == id
+      assert S.ismap(rec)${opReadsRecord(ops.load, ['id']) ? `
+      assert S.getprop(rec, "id") == id` : ''}
     end
   end
 `)

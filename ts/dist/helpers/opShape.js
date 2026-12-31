@@ -21,6 +21,7 @@ exports.entitySession = entitySession;
 exports.opReachable = opReachable;
 exports.opPointAt = opPointAt;
 exports.opReachableAt = opReachableAt;
+exports.opReadsRecord = opReadsRecord;
 exports.routeParams = routeParams;
 exports.routeCall = routeCall;
 exports.routeDirectPath = routeDirectPath;
@@ -319,6 +320,10 @@ function opPointAt(op, given, action) {
 }
 function opReachableAt(op, given, action) {
     return null != opPointAt(op, given, action);
+}
+// Whether that plain call answers a record, and not a page of text or a file.
+function opReadsRecord(op, given) {
+    return opReachable(op, given) && 'raw' !== opPointAt(op, given, '')?.rs?.kind;
 }
 // An operation's first plain route, when its path is all a call needs to reach it.
 function routePoint(op) {

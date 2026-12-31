@@ -625,7 +625,7 @@ src/cmp/elixir/ReadmeTopTest_elixir.ts 53f8adcecb3c
 src/cmp/elixir/Schema_elixir.ts 877088e6f279
 src/cmp/elixir/TestClean_elixir.ts ea9957912524
 src/cmp/elixir/TestDirect_elixir.ts bf0faa8ad372
-src/cmp/elixir/TestEntity_elixir.ts 61ae9ad12e19
+src/cmp/elixir/TestEntity_elixir.ts b60298112ddd
 src/cmp/elixir/TestHeap_elixir.ts e73712438ec1
 src/cmp/elixir/Test_elixir.ts 040d2a29b389
 src/cmp/elixir/Wording_elixir.ts 32a62710a3de
@@ -1475,7 +1475,7 @@ src/cmp/ocaml/Schema_ocaml.ts 5e0c30e4729c
 src/cmp/ocaml/SdkError_ocaml.ts 677f11abc4e2
 src/cmp/ocaml/TestClean_ocaml.ts 6949c0b67e7a
 src/cmp/ocaml/TestDirect_ocaml.ts d03232835473
-src/cmp/ocaml/TestEntity_ocaml.ts 5ad12316623f
+src/cmp/ocaml/TestEntity_ocaml.ts 3023a844c523
 src/cmp/ocaml/Test_ocaml.ts 97451223ef72
 src/cmp/ocaml/Wording_ocaml.ts 8e78daa51f38
 src/cmp/ocaml/fileexample_ocaml.ts 0ab86d1d6934
@@ -2718,7 +2718,7 @@ src/cmp/zig/Schema_zig.ts 1b8ca79de827
 src/cmp/zig/TestClean_zig.ts b408b7555c29
 src/cmp/zig/TestCodec_zig.ts 10f561b36789
 src/cmp/zig/TestDirect_zig.ts 17033f9704bc
-src/cmp/zig/TestEntity_zig.ts 3c7d87ac5d64
+src/cmp/zig/TestEntity_zig.ts fc1313ede13c
 src/cmp/zig/Test_zig.ts 2517d7073c0a
 src/cmp/zig/Wording_zig.ts ad7f584ddc9c
 src/cmp/zig/fileexample_zig.ts fb6c91748d5f
