@@ -71,7 +71,14 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
   # The names of a route's path parameters, in order.
   def self.path_params(point)
     parts = ProjectNameStruct.getprop(point, "parts")
-    (parts.is_a?(Array) ? parts : []).map { |part| part.to_s[/\A\{([^{}\/]+)\}\z/, 1] }.compact
+    (parts.is_a?(Array) ? parts : []).flat_map { |part| ProjectNameUtilities.path_names(part) }
+  end
+
+  # The parameter each part of a path starts with, where it starts with one.
+  def self.lead_params(point)
+    parts = ProjectNameStruct.getprop(point, "parts")
+    (parts.is_a?(Array) ? parts : []).select { |part| part.to_s.start_with?("{") }
+      .filter_map { |part| ProjectNameUtilities.path_names(part).first }
   end
 
   # The parameter the entity's own route ends in, else the one query parameter
@@ -87,7 +94,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
       best = (canonical.empty? ? points : canonical).each_with_index
         .min_by { |pt, i| [terminal.call(pt) ? 0 : 1, (pt["parts"] || []).length, i] }&.first
       next if best.nil?
-      names = path_params(best)
+      names = lead_params(best)
       return names.last if terminal.call(best) && !names.empty?
       query = ProjectNameStruct.getpath(best, ["args", "query"])
       reqd = (query.is_a?(Array) ? query : []).select { |arg| true == arg["reqd"] }

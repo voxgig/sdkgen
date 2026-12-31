@@ -908,8 +908,7 @@ def _raw_binary(part):
 def _path_params(points):
     params = {}
     for point in points:
-        found = [re.match(r"^\{(.+)\}$", str(part)) for part in point.get("parts") or []]
-        names = [m.group(1) for m in found if m is not None]
+        names = re.findall(r"\{([^{}/]+)\}", "/".join(map(str, point.get("parts") or [])))
         if any(name not in names for name in (point.get("select") or {}).get("exist") or []):
             return None
         params.update((name, "p1") for name in names)

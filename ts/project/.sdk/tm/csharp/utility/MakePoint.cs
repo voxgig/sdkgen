@@ -1,7 +1,5 @@
 // ProjectName SDK utility: makePoint - endpoint resolution.
 
-using System.Text.RegularExpressions;
-
 using Voxgig.Struct;
 
 namespace ProjectNameSdk.Util;
@@ -62,9 +60,8 @@ public static partial class SdkUtility
         }
         foreach (var part in parts)
         {
-            foreach (Match found in PlaceholderRe.Matches(part as string ?? ""))
+            foreach (var name in PathNames(part))
             {
-                var name = found.Value.Substring(1, found.Length - 2);
                 if (ParamValue(ctx, point, name) == null)
                 {
                     missing.Add(name);

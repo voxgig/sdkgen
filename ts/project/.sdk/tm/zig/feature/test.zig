@@ -130,7 +130,7 @@ fn routeIdField(config: Value, entname: []const u8) []const u8 {
     for ([_][]const u8{ "load", "remove", "update", "patch" }) |opname| {
         const best = pick_point(h.getpath(&.{ "entity", entname, "op", opname, "points" }, config));
         if (best != .object) continue;
-        const names = store.pathParams(best);
+        const names = store.leadParams(best);
         if (0 < names.len and point_terminal(best)) return names[names.len - 1];
 
         const reqd = reqd_names(best, "query").array.data.items;

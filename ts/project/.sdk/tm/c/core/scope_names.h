@@ -168,6 +168,8 @@
 #define param_default scoped_param_default
 #undef direct_args
 #define direct_args scoped_direct_args
+#undef path_names
+#define path_names scoped_path_names
 #undef direct_params
 #define direct_params scoped_direct_params
 #undef call_args

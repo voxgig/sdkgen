@@ -1391,7 +1391,7 @@ func ooLoad(client *sdk.ProjectNameSDK) (string, map[string]any) {
 		params := false
 		for _, part := range parts {
 			text, _ := part.(string)
-			params = params || strings.HasPrefix(text, "{")
+			params = params || strings.Contains(text, "{")
 		}
 		if !params {
 			return name, point

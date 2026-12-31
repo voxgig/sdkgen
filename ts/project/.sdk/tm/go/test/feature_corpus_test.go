@@ -1315,7 +1315,7 @@ type fcBinaryHandle interface {
 	Info() (map[string]any, error)
 }
 
-var fcParamRe = regexp.MustCompile(`^\{(.+)\}$`)
+var fcParamRe = regexp.MustCompile(`\{([^{}/]+)\}`)
 
 func fcOpPoints(ops map[string]any, name string) []map[string]any {
 	op, _ := ops[name].(map[string]any)
@@ -1401,7 +1401,7 @@ func fcPathParams(points []map[string]any) map[string]any {
 		names := map[string]bool{}
 		parts, _ := point["parts"].([]any)
 		for _, part := range parts {
-			if m := fcParamRe.FindStringSubmatch(fmt.Sprint(part)); nil != m {
+			for _, m := range fcParamRe.FindAllStringSubmatch(fmt.Sprint(part), -1) {
 				names[m[1]] = true
 				params[m[1]] = "p1"
 			}

@@ -172,6 +172,10 @@ public static partial class SdkUtility
         return ParamDefault(ctx, name);
     }
 
+    // The names of the {name} placeholders in a text, in order.
+    internal static List<string> PathNames(object? text) =>
+        PlaceholderRe.Matches(text as string ?? "").Select(found => found.Value[1..^1]).ToList();
+
     // A direct call's path parameters: the call's own, and the client's params
     // option for each other placeholder its path names.
     internal static Dictionary<string, object?> DirectParams(
@@ -181,9 +185,8 @@ public static partial class SdkUtility
             ? new Dictionary<string, object?>()
             : new Dictionary<string, object?>(given);
 
-        foreach (System.Text.RegularExpressions.Match found in PlaceholderRe.Matches(path))
+        foreach (var name in PathNames(path))
         {
-            var name = found.Value[1..^1];
             if (!result.TryGetValue(name, out var have) || have == null)
             {
                 var val = DirectDefault(ctx, name);

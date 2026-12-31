@@ -7,7 +7,7 @@ const Path = require('node:path')
 const { BaseFeature, ProjectNameSDK } = require('../../..')
 const { atHome, atPath, credential, keyed, place: setAt } = require('../../utility/index')
 const {
-  accessors, client, CONFIG, featured, handle, has, lacking, needs, partials, PROBE, refused, tmpdir,
+  accessors, client, CONFIG, featured, handle, has, lacking, needs, partials, PROBE, refused, tmpdir, urlOf,
 } = require('./BinarySupport')
 
 
@@ -1939,8 +1939,7 @@ describe('binary: indirect', {
     const { op, action, fields } = current.complete
     const point = CONFIG.entity[current.entity].op[op].points
       .find((one) => (action ?? null) === (one.select?.$action ?? null))
-    const path = '/' + point.parts.map((part) => /^\{/.test(part) ? 'p1' : part).join('/')
-    deepStrictEqual([endings()[0].method, endings()[0].url.split('?')[0]], [point.method, path])
+    deepStrictEqual([endings()[0].method, endings()[0].url.split('?')[0]], [point.method, urlOf(point)])
     for (const name of Object.keys(fields)) {
       ok((endings()[0].url + endings()[0].body).includes(name), name)
     }

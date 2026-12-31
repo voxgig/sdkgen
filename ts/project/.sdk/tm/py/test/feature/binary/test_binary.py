@@ -75,10 +75,8 @@ def _accessors(client):
 # selector requires.
 def _params(point):
     out = {}
-    for part in point.get("parts") or []:
-        m = re.fullmatch(r"\{(.+)\}", str(part))
-        if m is not None:
-            out[m.group(1)] = "p1"
+    for name in re.findall(r"\{([^{}/]+)\}", "/".join(map(str, point.get("parts") or []))):
+        out[name] = "p1"
     for param in (point.get("args") or {}).get("params") or []:
         if isinstance(param, dict) and isinstance(param.get("name"), str):
             out[param["name"]] = "p1"
@@ -94,7 +92,8 @@ def _call(point, extra=None):
 
 
 def _url(point):
-    return "/" + "/".join("p1" if str(p).startswith("{") else str(p) for p in point.get("parts") or [])
+    path = re.sub(r"\{[^{}/]+\}", "p1", "/".join(map(str, point.get("parts") or [])))
+    return "/" + re.split(r"[?#]", path)[0]
 
 
 def _action(point):
@@ -1101,6 +1100,27 @@ def _store_cases():
                 _ent, h = _handle(_store_client(slot, {"type": mtype}), slot)
                 assert _store_seed(slot) == h.bytes(), mtype
                 assert answered == h.info()["type"], mtype
+
+        if any("{" in str(part) for part in slot["point"].get("parts") or []):
+            @add(slot, "each record that the path names answers its own file")
+            def _(slot=slot):
+                def at(key):
+                    return dict.fromkeys(_held(slot), key)
+
+                name = slot["slot"] or "$body"
+                sdk = ProjectNameSDK.test({
+                    "entity": {slot["entity"]: {"p1": at("p1"), "p2": at("p2")}},
+                    "binary": {slot["entity"]: {"p1": {name: [1]}, "p2": {name: [2]}}},
+                }, at_path({"feature": {"binary": {"active": True}}}))
+
+                def read(key):
+                    ent, h = _handle(sdk, slot)
+                    ent.data_set(at(key))
+                    ent.match_set(at(key))
+                    return h.bytes()
+
+                assert [b"\x01", b"\x02"] == [read("p1"), read("p2")]
+                assert 404 == _refused(lambda: read("p3")).status
 
         if has("stream"):
             @add(slot, "stream() and pipe() read the slot")

@@ -16,7 +16,7 @@ module ProjectNameUtilities
   def self.unfilled_params(ctx, point)
     parts = ProjectNameStruct.getprop(point, "parts")
     return [] unless parts.is_a?(Array)
-    parts.join("/").scan(/\{([^{}\/]+)\}/).flatten.select { |name| param_value(ctx, point, name).nil? }
+    path_names(parts.join("/")).select { |name| param_value(ctx, point, name).nil? }
   end
 
   # @param point [Hash]

@@ -128,7 +128,7 @@ private func testRouteIdField(_ config: VMap?, _ entityName: String) -> String {
   var fallback: String? = nil
   for opname in ["load", "remove", "update", "patch"] {
     guard let best = testOwnPoint(gpath(config, "entity", entityName, "op", opname, "points")) else { continue }
-    let names = testPathParams(best.asMap)
+    let names = testLeadParams(best.asMap)
     if testTerminal(best), let last = names.last { return last }
     let reqd = testReqdNames(best, "query")
     if 1 == reqd.count { return reqd[0] }
@@ -310,13 +310,14 @@ private func testSlotKind(_ point: VMap?, _ opname: String, _ loads: [Value]) ->
 }
 
 private func testPathParams(_ point: VMap?) -> [String] {
+  return (gp(point, "parts").asList?.items ?? []).flatMap { pathNames($0.asString ?? "") }
+}
+
+// The parameter each part of a path starts with, where it starts with one.
+private func testLeadParams(_ point: VMap?) -> [String] {
   return (gp(point, "parts").asList?.items ?? []).compactMap { part -> String? in
-    guard let text = part.asString, text.hasPrefix("{"), text.hasSuffix("}"), 2 < text.count,
-      !text.dropFirst().dropLast().contains(where: { $0 == "{" || $0 == "}" || $0 == "/" })
-    else {
-      return nil
-    }
-    return String(text.dropFirst().dropLast())
+    guard let text = part.asString, text.hasPrefix("{") else { return nil }
+    return pathNames(text).first
   }
 }
 

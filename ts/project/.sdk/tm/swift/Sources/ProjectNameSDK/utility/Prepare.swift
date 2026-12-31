@@ -677,8 +677,7 @@ func directArgs(_ ctx: Context, _ given: VMap?) throws -> VMap {
 func directParams(_ ctx: Context, _ path: String, _ params: VMap?) -> VMap {
   let out = VMap(params?.entries ?? [:])
 
-  for placeholder in pathPlaceholders(path) {
-    let name = String(placeholder.dropFirst().dropLast())
+  for name in pathNames(path) {
     if isNil(out.entries[name] ?? .noval) {
       let val = directDefault(ctx, name)
       if !isNil(val) { out.entries[name] = val }

@@ -561,8 +561,21 @@ private:
     if (!parts.is_list()) return names;
     for (const auto& part : *parts.as_list()) {
       if (!part.is_string()) continue;
-      const std::string& p = part.as_string();
-      if (3 <= p.size() && '{' == p.front() && '}' == p.back()) names.push_back(p.substr(1, p.size() - 2));
+      const std::vector<std::string> found = util::pathNames(part.as_string());
+      names.insert(names.end(), found.begin(), found.end());
+    }
+    return names;
+  }
+
+  // The parameter each part of a path starts with, where it starts with one.
+  static std::vector<std::string> leadParams(const Value& point) {
+    std::vector<std::string> names;
+    Value parts = getp(point, "parts");
+    if (!parts.is_list()) return names;
+    for (const auto& part : *parts.as_list()) {
+      if (!part.is_string() || 0 != part.as_string().rfind("{", 0)) continue;
+      const std::vector<std::string> found = util::pathNames(part.as_string());
+      if (!found.empty()) names.push_back(found[0]);
     }
     return names;
   }
@@ -574,7 +587,7 @@ private:
     std::string fallback;
     for (const char* opname : {"load", "remove", "update", "patch"}) {
       Value best = pickPoint(Struct::getpath(config, {"entity", entityName, "op", opname, "points"}));
-      std::vector<std::string> names = pathParams(best);
+      std::vector<std::string> names = leadParams(best);
       if (pointTerminal(best) && !names.empty()) return names.back();
       std::vector<std::string> reqd = reqdNames(best, {"query"});
       if (1 == reqd.size()) return reqd[0];

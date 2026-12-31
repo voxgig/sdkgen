@@ -233,10 +233,7 @@ class ProjectNameBinaryTest < Minitest::Test
   # selector requires.
   def self.params(point)
     out = {}
-    (point["parts"] || []).each do |part|
-      m = part.to_s.match(/\A\{(.+)\}\z/)
-      out[m[1]] = "p1" unless m.nil?
-    end
+    (point["parts"] || []).join("/").scan(/\{([^{}\/]+)\}/).flatten.each { |name| out[name] = "p1" }
     ((point["args"] || {})["params"] || []).each do |param|
       out[param["name"]] = "p1" if param.is_a?(Hash) && param["name"].is_a?(String)
     end
@@ -265,7 +262,7 @@ class ProjectNameBinaryTest < Minitest::Test
   end
 
   def self.url_of(point)
-    "/" + (point["parts"] || []).map { |p| p.to_s.start_with?("{") ? "p1" : p }.join("/")
+    "/" + (point["parts"] || []).join("/").gsub(/\{[^{}\/]+\}/, "p1")[/\A[^?#]*/]
   end
 
   def self.accessors
@@ -970,6 +967,24 @@ class ProjectNameBinaryStoreTest < Minitest::Test
           t.assert_equal answered, h.info["type"], type.to_s
         end
       end)
+      if (slot["point"]["parts"] || []).any? { |part| part.to_s.include?("{") }
+        add.call(slot, "each record that the path names answers its own file", lambda do |t|
+          at = ->(key) { T.held(slot).transform_values { key } }
+          name = slot["slot"].empty? ? "$body" : slot["slot"]
+          sdk = ProjectNameSDK.test({
+            "entity" => { slot["entity"] => { "p1" => at.call("p1"), "p2" => at.call("p2") } },
+            "binary" => { slot["entity"] => { "p1" => { name => [1] }, "p2" => { name => [2] } } }
+          }, ProjectNameTestRunner.at_path({ "feature" => { "binary" => { "active" => true } } }))
+          read = lambda do |key|
+            ent, h = T.handle(sdk, slot)
+            ent.data_set(at.call(key))
+            ent.match_set(at.call(key))
+            h.bytes
+          end
+          t.assert_equal [[1], [2]], [read.call("p1").bytes, read.call("p2").bytes]
+          t.assert_equal 404, T.refused { read.call("p3") }.status
+        end)
+      end
       if T.has?("stream")
         add.call(slot, "stream() and pipe() read the slot", lambda do |t|
           _, h = T.handle(offline(slot), slot)

@@ -146,11 +146,15 @@ local function slot_kind(point, opname, loads)
 end
 
 local function path_params(point)
+  return helpers.path_names(table.concat(vs.getprop(point, "parts") or {}, "/"))
+end
+
+-- The parameter each part of a path starts with, where it starts with one.
+local function lead_params(point)
   local out = {}
   for _, part in ipairs(vs.getprop(point, "parts") or {}) do
-    local name = type(part) == "string" and string.match(part, "^{([^{}/]+)}$") or nil
-    if name ~= nil then
-      out[#out + 1] = name
+    if string.sub(part, 1, 1) == "{" then
+      out[#out + 1] = helpers.path_names(part)[1]
     end
   end
   return out
@@ -180,7 +184,7 @@ local function route_id_field(config, entity_name)
         best, depth, terminal = pt, ptdepth, ptterm
       end
     end
-    local names = path_params(best)
+    local names = lead_params(best)
     if terminal and #names > 0 then
       return names[#names]
     end

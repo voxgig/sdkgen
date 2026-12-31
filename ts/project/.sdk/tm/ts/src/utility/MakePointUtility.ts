@@ -2,7 +2,7 @@
 import { Context, Point } from '../types'
 
 import { bytesRefused, liftSources } from './BinaryUtility'
-import { handleArg, paramValue } from './ParamUtility'
+import { handleArg, paramValue, pathNames } from './ParamUtility'
 import { DERIVED, OPTION, allows, option } from './OptionUtility'
 import { opKeys, opsHeld } from './OpKeyUtility'
 
@@ -36,18 +36,10 @@ function sameAction(called: any, declared: any): boolean {
 }
 
 
-// The path parameters of a point that neither the call nor the entity gives a
-// value for, looked up as prepareParams looks them up.
+// A point's path parameters for which prepareParams finds no value.
 function unfilled(ctx: Context, point: Point): string[] {
-  const missing: string[] = []
-
-  for (const [, name] of (point.parts || []).join('/').matchAll(/\{([^{}\/]+)\}/g)) {
-    if (null == paramValue(ctx, point, name)) {
-      missing.push(name)
-    }
-  }
-
-  return missing
+  return pathNames((point.parts || []).join('/'))
+    .filter((name) => null == paramValue(ctx, point, name))
 }
 
 

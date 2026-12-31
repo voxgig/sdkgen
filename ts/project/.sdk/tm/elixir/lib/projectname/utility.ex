@@ -212,6 +212,7 @@ defmodule ProjectName.Utility do
   defdelegate param_impl(ctx, paramdef), to: Param
   defdelegate param_value(ctx, point, key), to: Param
   defdelegate param_default(ctx, name, orig \\ nil), to: Param
+  defdelegate path_names(text), to: Param
   defdelegate direct_params(ctx, path, params), to: Param
   defdelegate call_args(ctx, kind), to: Param
   defdelegate declared_args(point, kind), to: Param

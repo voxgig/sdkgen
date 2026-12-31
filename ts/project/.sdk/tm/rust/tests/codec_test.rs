@@ -145,9 +145,9 @@ const TRANSFER_HEADERS: [&str; 7] =
 fn params(point: &Value) -> Value {
     let out = Value::empty_map();
     for part in strs(&getp(point, "parts")) {
-        if let Value::Str(s) = part {
-            if s.starts_with('{') && s.ends_with('}') && 2 < s.len() {
-                setp(&out, &s[1..s.len() - 1], Value::str("p1"));
+        for piece in part.as_str().unwrap_or("").split('{').skip(1) {
+            if let Some((name, _)) = piece.split_once('}') {
+                setp(&out, name, Value::str("p1"));
             }
         }
     }

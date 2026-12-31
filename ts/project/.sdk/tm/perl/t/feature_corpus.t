@@ -1178,7 +1178,7 @@ sub slot_for {
 sub path_params {
   my %params;
   for my $pt (@_) {
-    my %names = map { defined $_ && "$_" =~ /\A\{(.+)\}\z/ ? ($1 => 'p1') : () } @{ $pt->{parts} || [] };
+    my %names = map { ($_ => 'p1') } join('/', @{ $pt->{parts} || [] }) =~ /\{([^{}\/]+)\}/g;
     my $exist = ref $pt->{select} eq 'HASH' ? $pt->{select}{exist} : undef;
     return undef if grep { !exists $names{$_} } @{ $exist || [] };
     %params = (%params, %names);

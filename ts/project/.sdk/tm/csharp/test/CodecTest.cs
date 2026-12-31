@@ -178,8 +178,7 @@ public class CodecTest
         var out_ = new Dictionary<string, object?>();
         foreach (var part in point.GetValueOrDefault("parts") as List<object?> ?? new List<object?>())
         {
-            var m = Regex.Match(part as string ?? "", "^\\{(.+)\\}$");
-            if (m.Success)
+            foreach (Match m in Regex.Matches(part as string ?? "", "\\{([^{}/]+)\\}"))
             {
                 out_[m.Groups[1].Value] = "p1";
             }

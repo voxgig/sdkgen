@@ -184,9 +184,11 @@ function pathPlaceholders(point) {
     if (orig.length !== segments.length)
         return out;
     segments.forEach((seg, i) => {
-        const m = /^\{([^}]+)\}$/.exec(orig[i]);
-        if (null != seg.var && null != m)
-            out[seg.var] = m[1];
+        const names = null == seg.var ? (0, pointPath_1.pathNames)(seg.lit) : [seg.var];
+        const wires = (0, pointPath_1.pathNames)(orig[i]);
+        if (names.length === wires.length) {
+            names.forEach((name, n) => out[name] = wires[n]);
+        }
     });
     return out;
 }

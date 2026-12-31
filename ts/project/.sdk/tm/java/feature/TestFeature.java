@@ -90,17 +90,23 @@ public class TestFeature extends BaseFeature {
     return out;
   }
 
-  private static final java.util.regex.Pattern PATH_PARAM =
-      java.util.regex.Pattern.compile("^\\{([^{}/]+)\\}$");
-
   // The names of a route's path parameters, in order.
   private static List<String> pathParams(Object point) {
     List<String> names = new ArrayList<>();
     Object parts = Struct.getprop(point, "parts", null);
     for (Object part : parts instanceof List ? (List<Object>) parts : List.of()) {
-      java.util.regex.Matcher m = PATH_PARAM.matcher(String.valueOf(part));
-      if (m.matches()) {
-        names.add(m.group(1));
+      names.addAll(Param.pathNames(part));
+    }
+    return names;
+  }
+
+  // The parameter each part of a path starts with, where it starts with one.
+  private static List<String> leadParams(Object point) {
+    List<String> names = new ArrayList<>();
+    Object parts = Struct.getprop(point, "parts", null);
+    for (Object part : parts instanceof List ? (List<Object>) parts : List.of()) {
+      if (String.valueOf(part).startsWith("{")) {
+        Param.pathNames(part).stream().limit(1).forEach(names::add);
       }
     }
     return names;
@@ -157,7 +163,7 @@ public class TestFeature extends BaseFeature {
       if (best == null) {
         continue;
       }
-      List<String> names = pathParams(best);
+      List<String> names = leadParams(best);
       if (pointTerminalParam(best) && !names.isEmpty()) {
         return names.get(names.size() - 1);
       }

@@ -6,7 +6,7 @@ import {
 } from './opShape'
 import type { BinarySlot, OpShapeItem, SlotWay } from './opShape'
 import { isCredentialArg } from './sentArg'
-import { pointSegments, pointTerminalParam } from './pointPath'
+import { pointLeadParams, pointTerminalParam } from './pointPath'
 import { entityListVar, exampleVarName } from './naming'
 import { stringLiteral } from './sourcestring'
 import type { Language } from './language'
@@ -276,8 +276,7 @@ function isNumeric(type: any): boolean {
 // seeded record's key: the last in a path that ends in one, the only query parameter
 // required, or else the last in a path that ends in a literal.
 function ownRouteParam(ent: any): string | undefined {
-  const lastInPath = (pt: any): string | undefined =>
-    pointSegments(pt).map((seg) => seg.var).filter((name) => null != name).pop()
+  const lastInPath = (pt: any): string | undefined => pointLeadParams(pt).pop()
   const own = ['load', 'remove', 'update', 'patch'].map((op) =>
     ownPoint(selectablePoints(ent?.op?.[op]).filter((pt: any) => false !== pt?.a)))
 

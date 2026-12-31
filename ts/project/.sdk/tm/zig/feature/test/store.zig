@@ -7,6 +7,7 @@ const h = @import("../../core/helpers.zig");
 const err = @import("../../core/error.zig");
 const ctxmod = @import("../../core/context.zig");
 const transfer = @import("../../core/transfer.zig");
+const utilmod = @import("../../core/utility.zig");
 
 const Value = h.Value;
 const Context = ctxmod.Context;
@@ -89,9 +90,21 @@ pub fn pathParams(point: Value) []const []const u8 {
     const parts = h.getp(point, "parts");
     if (parts == .array) {
         for (parts.array.data.items) |p| {
-            if (p != .string) continue;
-            const s = p.string;
-            if (2 < s.len and s[0] == '{' and s[s.len - 1] == '}') out.append(h.A(), s[1 .. s.len - 1]) catch {};
+            if (p == .string) out.appendSlice(h.A(), utilmod.path_names(p.string)) catch {};
+        }
+    }
+    return out.items;
+}
+
+// The parameter each part of a path starts with, where it starts with one.
+pub fn leadParams(point: Value) []const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    const parts = h.getp(point, "parts");
+    if (parts == .array) {
+        for (parts.array.data.items) |p| {
+            if (p != .string or !std.mem.startsWith(u8, p.string, "{")) continue;
+            const names = utilmod.path_names(p.string);
+            if (0 < names.len) out.append(h.A(), names[0]) catch {};
         }
     }
     return out.items;

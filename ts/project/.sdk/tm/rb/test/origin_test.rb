@@ -979,7 +979,7 @@ class ProjectNameOriginTest < Minitest::Test
       points = ProjectNameTestRunner.walk(entities, "#{name}.op.load.points") || []
       next unless points.is_a?(Array) && 1 == points.length
       next if points[0].dig("select", "$action") || points[0].dig("response", "binary")
-      params = (points[0]["parts"] || []).select { |part| part.is_a?(String) && part.start_with?("{") }
+      params = (points[0]["parts"] || []).select { |part| part.is_a?(String) && part.include?("{") }
       return [name, points[0]] if params.empty?
     end
     nil

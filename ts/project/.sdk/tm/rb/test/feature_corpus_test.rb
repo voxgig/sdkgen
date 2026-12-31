@@ -876,7 +876,7 @@ class FeatureCorpusTest < Minitest::Test
   # them needs an argument besides, which no case gives.
   def path_params(points)
     points.reduce({}) do |params, pt|
-      names = (pt["parts"] || []).filter_map { |part| part.to_s[/\A\{(.+)\}\z/, 1] }
+      names = (pt["parts"] || []).join("/").scan(/\{([^{}\/]+)\}/).flatten
       return nil unless (((pt["select"] || {})["exist"] || []) - names).empty?
       params.merge(names.to_h { |name| [name, "p1"] })
     end

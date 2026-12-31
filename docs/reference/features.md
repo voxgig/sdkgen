@@ -1131,7 +1131,8 @@ as `{ customer: {...} }`. It also seeds each record under the entity's real
 identifier as the API names it, not a hardcoded `id`, so an API keyed on
 `record_id` behaves like itself. Where the entity's own endpoint names its
 parameter otherwise, as `/nova/{nova_id}` does, a record that is seeded or
-created without `nova_id` holds its key there as well.
+created without `nova_id` holds its key there as well. That is so for `code`
+too where the path goes on after it, as in `/track/{code}.json`.
 
 A `load`, `list` or `remove` answers only the seeded records that match the
 call on `id` and on each parameter the operation's route requires, in its
@@ -1222,13 +1223,14 @@ range with `416`, ignores any other range, and drops a range whose
 and refuses a write with `412`; `If-Match` that does not match refuses
 either with `412`. A write that sends a SHA-256 or SHA-512 `repr-digest`
 that does not match its bytes is answered with `400`. A slot never written,
-or of a missing record, answers `404`. A slot whose route has no path
-parameter belongs to the entity's one record: the record with the first key
-in sorted order where several are seeded, and none where none is, so a read
-or a write then answers `404`. A text raw point is unchanged: it
-travels as a string under `$body`. A binary raw body that is not a slot's,
-on an entity whose own `load` answers a record, is answered as the
-operation it is: a `create` makes a record, an `update` or `patch` changes
+or of a missing record, answers `404`. A path parameter names the record
+wherever in the path it stands, as `id` does in `/media/{id}.mp3`. A slot
+whose route has no path parameter belongs to the entity's one record: the
+record with the first key in sorted order where several are seeded, and none
+where none is, so a read or a write then answers `404`. A text raw point is
+unchanged: it travels as a string under `$body`. A binary raw body that is
+not a slot's, on an entity whose own `load` answers a record, is answered as
+the operation it is: a `create` makes a record, an `update` or `patch` changes
 one, and the bytes are not kept.
 
 A seeded slot's content is a string, sent as its UTF-8, bytes, a list of

@@ -269,12 +269,8 @@ class CodecTest extends TestCase
     // its selector requires.
     private static function params(array $point): array
     {
-        $out = [];
-        foreach ($point['parts'] ?? [] as $part) {
-            if (preg_match('/^\{(.+)\}$/', (string)$part, $m)) {
-                $out[$m[1]] = 'p1';
-            }
-        }
+        preg_match_all('/\{([^{}\/]+)\}/', implode('/', $point['parts'] ?? []), $found);
+        $out = array_fill_keys($found[1], 'p1');
         foreach ($point['select']['exist'] ?? [] as $name) {
             $out[(string)$name] ??= 'p1';
         }

@@ -197,6 +197,17 @@ class ProjectNameParam
         return self::paramDefault($ctx, $name);
     }
 
+    // The names of the {name} placeholders in a text, in order.
+    /**
+     * @param string $text
+     * @return list<string>
+     */
+    public static function pathNames(string $text): array
+    {
+        preg_match_all('/\{([^{}\/]+)\}/', $text, $found);
+        return $found[1];
+    }
+
     // A direct call's path parameters: the call's own, and the client's params
     // option for each other placeholder its path names.
     /**
@@ -209,8 +220,7 @@ class ProjectNameParam
     {
         $out = $params ?? [];
 
-        preg_match_all('/\{([^{}\/]+)\}/', $path, $found);
-        foreach ($found[1] as $name) {
+        foreach (self::pathNames($path) as $name) {
             if (self::absent($out[$name] ?? null)) {
                 $val = self::directDefault($ctx, $name);
                 if (null !== $val) {

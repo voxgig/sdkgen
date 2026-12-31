@@ -1553,8 +1553,8 @@ public class FeatureCorpusTest {
       Map<String, Object> names = new LinkedHashMap<>();
       Object parts = point.get("parts");
       for (Object part : parts instanceof List ? (List<Object>) parts : List.of()) {
-        Matcher m = Pattern.compile("^\\{(.+)\\}$").matcher(String.valueOf(part));
-        if (m.matches()) {
+        Matcher m = Pattern.compile("\\{([^{}/]+)\\}").matcher(String.valueOf(part));
+        while (m.find()) {
           names.put(m.group(1), "p1");
         }
       }

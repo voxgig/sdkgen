@@ -269,9 +269,9 @@ fn keys(val: &Value) -> Vec<String> {
 fn params(point: &Value) -> Value {
     let out = Value::empty_map();
     for part in strs(&getp(point, "parts")) {
-        if let Value::Str(s) = part {
-            if s.starts_with('{') && s.ends_with('}') && 2 < s.len() {
-                setp(&out, &s[1..s.len() - 1], Value::str("p1"));
+        for piece in part.as_str().unwrap_or("").split('{').skip(1) {
+            if let Some((name, _)) = piece.split_once('}') {
+                setp(&out, name, Value::str("p1"));
             }
         }
     }
@@ -293,13 +293,14 @@ fn params(point: &Value) -> Value {
 fn url_of(point: &Value) -> String {
     let parts: Vec<String> = strs(&getp(point, "parts"))
         .iter()
-        .map(|p| match p {
-            Value::Str(s) if s.starts_with('{') => "p1".to_string(),
-            Value::Str(s) => s.clone(),
-            _ => String::new(),
-        })
+        .map(|p| p.as_str().unwrap_or("").to_string())
         .collect();
-    format!("/{}", parts.join("/"))
+    let mut path = format!("/{}", parts.join("/"));
+    while let Some((before, rest)) = path.split_once('{') {
+        let (_, after) = rest.split_once('}').unwrap_or((rest, ""));
+        path = format!("{before}p1{after}");
+    }
+    path.split(|c: char| '?' == c || '#' == c).next().unwrap_or("").to_string()
 }
 
 #[derive(Clone)]
@@ -1358,6 +1359,34 @@ fn store_cases(found: &Found) -> Vec<StoreCase> {
             }
             Ok(())
         }));
+        if strs(&getp(&s.point, "parts")).iter().any(|part| part.as_str().unwrap_or("").contains('{')) {
+            let sl = s.clone();
+            add(s, "each record that the path names answers its own file", Box::new(move || {
+                let at = |key: &str| {
+                    let out = held_by(&sl);
+                    for name in keys(&out) {
+                        setp(&out, &name, Value::str(key));
+                    }
+                    out
+                };
+                let file = if sl.slot.is_empty() { "$body" } else { sl.slot.as_str() };
+                let testopts = jo(vec![
+                    ("entity", jo(vec![(sl.entity.as_str(), jo(vec![("p1", at("p1")), ("p2", at("p2"))]))])),
+                    ("binary", jo(vec![(sl.entity.as_str(), jo(vec![
+                        ("p1", jo(vec![(file, Value::str("one"))])),
+                        ("p2", jo(vec![(file, Value::str("two"))])),
+                    ]))])),
+                ]);
+                let client = RUSTCRATE::test_sdk(testopts, common::at_path(&jo(vec![("feature", jo(vec![("binary", jo(vec![("active", Value::Bool(true))]))]))])));
+                let read = |key: &str| {
+                    let e = ent_with(&client, &sl, at(key));
+                    (e.handle.as_ref().expect("an entity with a binary slot"))(&sl.slot).bytes(Value::Noval, BinaryCtrl::default())
+                };
+                eq(read("p1").map_err(|e| e.msg)?, b"one".to_vec(), "the first record")?;
+                eq(read("p2").map_err(|e| e.msg)?, b"two".to_vec(), "the second record")?;
+                eq(refused(read("p3"))?.status, 404, "no such record")
+            }));
+        }
         let sl = s.clone();
         add(s, "bytes() reads a range of each form", Box::new(move || {
             let h = handle(&offline(&sl, None), &sl);

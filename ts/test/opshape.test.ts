@@ -1618,7 +1618,7 @@ describe('fillFileSteps — a file step gives what its endpoint requires', () =>
     }, [{ o: 'create', f: [put(1, { via: 'field', action: '', field: 'art' })] },
       { o: 'load', m: { id: 'moon01', planet: 'planet01' }, f: [read] }]).flow.FileMoonFlow.step
     deepStrictEqual(steps('/moon/art')[1].f, [{ via: 'slot', action: 'art', dir: 'get', content: 'bytes', first: true }])
-    for (const path of ['/moon/{id}/art', '/planet/{planet}/art']) {
+    for (const path of ['/moon/{id}/art', '/planet/{planet}/art', '/moon/{id}.png', '/planet/at-{planet}/art']) {
       deepStrictEqual(steps(path)[1].f, [read], path)
     }
   })

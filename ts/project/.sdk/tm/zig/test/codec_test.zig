@@ -122,8 +122,12 @@ fn params(point: Value) Value {
     const out = h.omap();
     for (items(h.getp(point, "parts"))) |part| {
         if (part != .string) continue;
-        const s = part.string;
-        if (2 < s.len and s[0] == '{' and s[s.len - 1] == '}') h.setp(out, s[1 .. s.len - 1], h.vstr("p1"));
+        var pieces = std.mem.splitScalar(u8, part.string, '{');
+        _ = pieces.first();
+        while (pieces.next()) |piece| {
+            const end = std.mem.indexOfScalar(u8, piece, '}') orelse continue;
+            h.setp(out, piece[0..end], h.vstr("p1"));
+        }
     }
     for (items(h.getp(h.getp(point, "select"), "exist"))) |f| {
         if (f == .string and h.getp(out, f.string) == .null) h.setp(out, f.string, h.vstr("p1"));

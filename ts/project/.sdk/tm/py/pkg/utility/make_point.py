@@ -2,20 +2,16 @@
 
 from __future__ import annotations
 from typing import TYPE_CHECKING, Any
-import re
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.helpers import to_map
-from projectname_sdk.utility.param import _param_alias, declared_args, handle_arg, param_value
+from projectname_sdk.utility.param import _param_alias, declared_args, handle_arg, param_value, path_names
 from projectname_sdk.utility.option import DERIVED, OPTION, allows, listed, option
 from projectname_sdk.utility.op_key import op_action, op_keys
 from projectname_sdk.utility.binary import bytes_refused, lift_sources
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
-
-
-_PATH_PARAM = re.compile(r"\{([^{}/]+)\}")
 
 
 def _parts_len(point: dict[str, Any]) -> int:
@@ -53,13 +49,9 @@ def _own_point(points: list[dict[str, Any]]) -> dict[str, Any]:
 def _unfilled(ctx: ProjectNameContext, point: dict[str, Any]) -> list[str]:
     # The path parameters of a point that neither the call nor the entity
     # gives a value for, looked up as prepare_params looks them up.
-    missing: list[str] = []
     parts = vs.getprop(point, "parts")
-    for part in (parts if isinstance(parts, list) else []):
-        for name in _PATH_PARAM.findall(str(part)):
-            if param_value(ctx, point, name) is None:
-                missing.append(name)
-    return missing
+    return [name for part in (parts if isinstance(parts, list) else [])
+            for name in path_names(str(part)) if param_value(ctx, point, name) is None]
 
 
 def _path_params(point: dict[str, Any]) -> list[str]:

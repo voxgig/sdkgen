@@ -12,7 +12,7 @@ from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.binary_source import is_stream, join_pieces, read_once
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.utility.transfer import body_faults, declared_type, essence
-from projectname_sdk.utility.param import param_value
+from projectname_sdk.utility.param import param_value, path_names
 from projectname_sdk.utility.plain import attributes, plain, sent_form, wire_text
 
 
@@ -48,6 +48,17 @@ def _own_id_fields(config, entity_name):
     return [f for i, f in enumerate(fields) if f not in (None, "id") and i == fields.index(f)]
 
 
+# The names of a route's path parameters, in order.
+def _path_params(point):
+    return [name for part in vs.getprop(point, "parts") or [] for name in path_names(str(part))]
+
+
+# The parameter each part of a path starts with, where it starts with one.
+def _lead_params(point):
+    return [name for part in vs.getprop(point, "parts") or [] if str(part).startswith("{")
+            for name in path_names(str(part))[:1]]
+
+
 # The parameter the entity's own route ends in, else the one query parameter
 # it requires. A route that ends in a literal gives its last parameter, where
 # no operation has a better answer.
@@ -60,7 +71,7 @@ def _route_id_field(config, entity_name):
         if not routes:
             continue
         parts, point = min(routes, key=lambda r: (not (r[0] and r[0][-1].startswith("{")), len(r[0])))
-        names = [m.group(1) for m in map(_PATH_PARAM.match, parts) if m is not None]
+        names = _lead_params(point)
         if names and parts[-1].startswith("{"):
             return names[-1]
         reqd = [q for q in vs.getpath(point, ["args", "query"]) or [] if q.get("reqd") is True]
@@ -353,11 +364,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
     # The record a slot point names by its path parameters. A point with none
     # names the entity's one record: the first by key, where more are held.
     def _slot_record(self, ctx, op, entmap):
-        args = {}
-        for part in vs.getprop(ctx.point, "parts") or []:
-            m = _PATH_PARAM.match(str(part))
-            if m is not None:
-                args[m.group(1)] = param_value(ctx, ctx.point, m.group(1))
+        args = {name: param_value(ctx, ctx.point, name) for name in _path_params(ctx.point)}
         if not args:
             keys = vs.keysof(entmap)
             ent = vs.getprop(entmap, keys[0]) if keys else None
@@ -642,7 +649,6 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
         return q
 
 
-_PATH_PARAM = re.compile(r"^\{([^{}/]+)\}$")
 _BOUNDARY = re.compile(r'boundary=(?:"([^"]+)"|([^;\s]+))', re.I)
 _PART_NAME = re.compile(r'^content-disposition:[^\r\n]*;\s*name="([^"]*)"', re.I | re.M)
 _PART_TYPE = re.compile(r"^content-type:\s*([^\r\n]*)$", re.I | re.M)

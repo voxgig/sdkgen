@@ -211,8 +211,10 @@ Value params(const Value& point) {
     for (const auto& p : *parts.as_list()) {
       if (!p.is_string()) continue;
       const std::string& s = p.as_string();
-      if (2 < s.size() && '{' == s.front() && '}' == s.back()) {
-        map_put(out, s.substr(1, s.size() - 2), Value("p1"));
+      for (std::size_t at = s.find('{'); std::string::npos != at; at = s.find('{', at + 1)) {
+        const std::size_t end = s.find('}', at);
+        if (std::string::npos == end) break;
+        map_put(out, s.substr(at + 1, end - at - 1), Value("p1"));
       }
     }
   }

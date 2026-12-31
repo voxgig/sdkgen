@@ -12,6 +12,7 @@ use crate::core::error::ProjectNameError;
 use crate::core::helpers::{get_str, getp, jo, json_thunk, setp};
 use crate::core::response::header_value;
 use crate::utility::clean::base64_encode;
+use crate::utility::make_url::path_names;
 use crate::utility::media::{body_bytes, RAW_BODY};
 use crate::utility::transfer::{declared_type, essence};
 use crate::utility::voxgigstruct::Value;
@@ -90,21 +91,32 @@ pub fn binary_fields(point: &Value) -> Vec<String> {
     }
 }
 
-// The names of a point's path parameters.
-pub fn path_params(point: &Value) -> Vec<String> {
+fn part_texts(point: &Value) -> Vec<String> {
     match getp(point, "parts") {
         Value::List(l) => l
             .borrow()
             .iter()
             .filter_map(|p| match p {
-                Value::Str(s) if s.len() > 2 && s.starts_with('{') && s.ends_with('}') => {
-                    Some(s[1..s.len() - 1].to_string())
-                }
+                Value::Str(s) => Some(s.to_string()),
                 _ => None,
             })
             .collect(),
         _ => Vec::new(),
     }
+}
+
+// The names of a point's path parameters.
+pub fn path_params(point: &Value) -> Vec<String> {
+    part_texts(point).iter().flat_map(|part| path_names(part)).collect()
+}
+
+// The parameter each part of a path starts with, where it starts with one.
+pub fn lead_params(point: &Value) -> Vec<String> {
+    part_texts(point)
+        .iter()
+        .filter(|part| part.starts_with('{'))
+        .filter_map(|part| path_names(part).into_iter().next())
+        .collect()
 }
 
 fn sha(algo: &'static ring::digest::Algorithm, data: &[u8]) -> Vec<u8> {

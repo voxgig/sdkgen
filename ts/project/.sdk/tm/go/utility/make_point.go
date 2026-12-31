@@ -51,8 +51,7 @@ func unfilledParams(ctx *core.Context, point map[string]any) []string {
 	parts, _ := vs.GetProp(point, "parts").([]any)
 	for _, part := range parts {
 		text, _ := part.(string)
-		for _, found := range placeholderRe.FindAllString(text, -1) {
-			name := found[1 : len(found)-1]
+		for _, name := range PathNames(text) {
 			if nil == ParamValue(ctx, point, name) {
 				missing = append(missing, name)
 			}

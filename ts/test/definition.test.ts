@@ -140,6 +140,26 @@ describe('definitionPlan', () => {
     deepStrictEqual(load.args, [{ name: 'id', wire: 'campaignId', value: 'cmp_1' }])
   })
 
+  test('two placeholders in one part of a path are each paired by position', () => {
+    const def = { ...DEF, paths: { '/campaigns/{campaignId}{fileExtension}': {
+      parameters: [{ in: 'path', name: 'campaignId', required: true, example: 'cmp_1' },
+        { in: 'path', name: 'fileExtension', required: true, example: '.json' }],
+      get: { responses: { '200': { content: { 'application/json': { example: { id: 'cmp_1' } } } } } },
+    } } }
+    const model = { main: { kit: { entity: { campaign: {
+      name: 'campaign', id: { field: 'id', name: 'id' },
+      op: { load: { points: [{ m: 'GET', o: '/campaigns/{campaignId}{fileExtension}',
+        q: { exist: ['file_extension', 'id'] },
+        s: [{ lit: 'campaigns' }, { lit: '{id}{file_extension}' }],
+        g: { params: [{ n: 'file_extension', or: 'file_extension' }, { n: 'id', or: 'campaign_id' }] } }] } },
+    } } } } }
+    const [load] = definitionPlan({ model, meta: { apidef: {
+      operation: (m: string, o: string) => operationFacts(def, { m, o }),
+    } } })
+    deepStrictEqual(load.args, [{ name: 'file_extension', wire: 'fileExtension', value: '.json' },
+      { name: 'id', wire: 'campaignId', value: 'cmp_1' }])
+  })
+
   // Lob's uploads, where a list point selected by `campaign_id` sits beside
   // one selected by nothing. The latter's test leaves `campaign_id` out.
   const uploads = (listOp: any) => {

@@ -1263,6 +1263,7 @@ voxgig_value* param_value(Context* ctx, voxgig_value* point, const char* key);
 const char* param_alias(voxgig_value* point, const char* key); // NULL when none
 voxgig_value* param_default(Context* ctx, const char* name, const char* orig); // orig may be NULL
 voxgig_value* direct_args(Context* ctx, voxgig_value* passed, PNError** err);
+voxgig_value* path_names(const char* text); // of the {name} placeholders in a text, in order
 voxgig_value* direct_params(Context* ctx, const char* path, voxgig_value* params);
 voxgig_value* call_args(Context* ctx, const char* kind); // list of [name, wire, val, held]
 bool through_handle(Context* ctx); // whether an entity's binary handle makes the call

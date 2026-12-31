@@ -1124,7 +1124,7 @@ sub load_point {
     my $points = ProjectNameTestRunner::walk($entities, "$name.op.load.points");
     next unless ref $points eq 'ARRAY' && 1 == @$points;
     next if ($points->[0]{select} || {})->{'$action'} || ($points->[0]{response} || {})->{binary};
-    my @params = grep { defined $_ && !ref $_ && /\A\{/ } @{ $points->[0]{parts} || [] };
+    my @params = grep { defined $_ && !ref $_ && /\{/ } @{ $points->[0]{parts} || [] };
     return ($name, $points->[0]) unless @params;
   }
   return;

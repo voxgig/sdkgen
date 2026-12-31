@@ -219,7 +219,12 @@
 
 ;; The names of a route's path parameters, in order.
 (defn- path-params [point]
-  (keep #(second (re-matches #"^\{([^{}/]+)\}$" (str %))) (items-of (vs/getprop point "parts"))))
+  (mapcat core/path-names (items-of (vs/getprop point "parts"))))
+
+;; The parameter each part of a path starts with, where it starts with one.
+(defn- lead-params [point]
+  (keep #(when (str/starts-with? (str %) "{") (first (core/path-names %)))
+        (items-of (vs/getprop point "parts"))))
 
 ;; The parameter the entity's own route ends in, else the one query parameter
 ;; it requires. A route that ends in a literal gives its last parameter, where
@@ -230,9 +235,9 @@
         own (fn [point]
               (let [reqd (reqd-names point "query")]
                 (cond
-                  (and (point-terminal? point) (seq (path-params point))) (last (path-params point))
+                  (and (point-terminal? point) (seq (lead-params point))) (last (lead-params point))
                   (= 1 (count reqd)) (first reqd))))]
-    (or (some own routes) (some #(last (path-params %)) routes) "id")))
+    (or (some own routes) (some #(last (lead-params %)) routes) "id")))
 
 ;; The keys besides `id` a record is found by: declared field, then route
 ;; parameter.

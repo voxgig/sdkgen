@@ -192,7 +192,7 @@ func accessors(client *sdk.ProjectNameSDK) map[string]string {
 	return out
 }
 
-var paramRe = regexp.MustCompile(`^\{(.+)\}$`)
+var paramRe = regexp.MustCompile(`\{([^{}/]+)\}`)
 
 // What a call on the point needs: its path parameters, and the fields its
 // selector requires.
@@ -200,7 +200,7 @@ func params(point map[string]any) map[string]any {
 	out := map[string]any{}
 	parts, _ := point["parts"].([]any)
 	for _, part := range parts {
-		if m := paramRe.FindStringSubmatch(fmt.Sprint(part)); nil != m {
+		for _, m := range paramRe.FindAllStringSubmatch(fmt.Sprint(part), -1) {
 			out[m[1]] = "p1"
 		}
 	}
@@ -255,13 +255,11 @@ func pointURL(point map[string]any) string {
 	parts, _ := point["parts"].([]any)
 	segs := []string{}
 	for _, part := range parts {
-		text := fmt.Sprint(part)
-		if strings.HasPrefix(text, "{") {
-			text = "p1"
-		}
-		segs = append(segs, text)
+		segs = append(segs, paramRe.ReplaceAllString(fmt.Sprint(part), "p1"))
 	}
-	return "/" + strings.Join(segs, "/")
+	path, _, _ := strings.Cut("/"+strings.Join(segs, "/"), "#")
+	path, _, _ = strings.Cut(path, "?")
+	return path
 }
 
 func action(point map[string]any) string {
@@ -1647,6 +1645,43 @@ func TestBinaryStore(t *testing.T) {
 				}
 			}
 		})
+
+		if parts, _ := s.point["parts"].([]any); strings.Contains(fmt.Sprint(parts...), "{") {
+			add(s, "each record that the path names answers its own file", func(t *testing.T) {
+				at := func(key string) map[string]any {
+					out := heldBy(s)
+					for name := range out {
+						out[name] = key
+					}
+					return out
+				}
+				file := s.slot
+				if "" == file {
+					file = "$body"
+				}
+				client := sdk.TestSDK(map[string]any{
+					"entity": map[string]any{s.entity: map[string]any{"p1": at("p1"), "p2": at("p2")}},
+					"binary": map[string]any{s.entity: map[string]any{
+						"p1": map[string]any{file: "one"}, "p2": map[string]any{file: "two"}}},
+				}, atPath(map[string]any{"feature": map[string]any{"binary": map[string]any{"active": true}}}))
+				read := func(key string) (string, error) {
+					ent, h := handleOf(t, client, s)
+					ent.Data(at(key))
+					ent.Match(at(key))
+					got, err := h.Bytes(bg(), nil, nil)
+					return string(got), err
+				}
+				for key, want := range map[string]string{"p1": "one", "p2": "two"} {
+					if got, err := read(key); nil != err || want != got {
+						t.Fatalf("%s answers %q, %v", key, got, err)
+					}
+				}
+				_, err := read("p3")
+				if perr, ok := err.(*sdk.ProjectNameError); !ok || 404 != perr.Status {
+					t.Fatalf("expected a 404, got %v", err)
+				}
+			})
+		}
 
 		if has["stream"] {
 			add(s, "Stream() and Pipe() read the slot", func(t *testing.T) {

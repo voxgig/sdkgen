@@ -4,7 +4,7 @@ import {
   liveStrict, liveStrictNote, liveFlowNeeds, liveIdentity, guardFlowSteps,
   liveRepeatsId, liveLoadComparesId, liveUnrouted,
   liveIdKey, liveExampleIds, liveArgs, liveQueryExamples, liveRouteExamples, liveStepExamples,
-  flowLoadRoute, flowLoadReadsRecord, flowRemoveChecked, liveFlowRoutes, liveEntity, liveGetOnly, liveExcludedLines, liveExcludedSummary, LIVE_GETONLY_ENV,
+  flowLoadRoute, flowLoadReadsRecord, flowOwnIdParams, flowRemoveChecked, liveFlowRoutes, liveEntity, liveGetOnly, liveExcludedLines, liveExcludedSummary, LIVE_GETONLY_ENV,
   liveDirectGetOnly, liveFlowPlan, liveGates, directPoint,
 } from '../dist/sdkgen'
 
@@ -199,6 +199,18 @@ test('a load of a record passes by an endpoint that answers a file, which its sl
   })
   const read = { o: 'load', m: {}, f: [{ via: 'slot', action: '', dir: 'get' }] }
   assert.equal(flowLoadRoute(job, read)?.route, 'GET /jobs/{id}/{key}')
+})
+
+test('a step binds the record\'s own id by the parameter that ends its route, or that its last part starts with', () => {
+  const own = (path: string, m: any) => flowOwnIdParams({ name: 'track', op: { load: { points: [route(path, [], [],
+    { s: path.slice(1).split('/').map((part) => /^\{\w+\}$/.test(part) ? { var: part.slice(1, -1) } : { lit: part }) },
+  )] } } }, { o: 'load', m })
+  const bound = { album_id: 'album01', code: 'code01' }
+  assert.deepEqual(own('/album/{album_id}/track/{code}', bound), ['code'])
+  assert.deepEqual(own('/album/{album_id}/track/{code}.json', bound), ['code'])
+  assert.deepEqual(own('/album/{album_id}/track/{code}.{album_id}', bound), ['code'])
+  assert.deepEqual(own('/album/{album_id}/track/at-{code}', bound), [])
+  assert.deepEqual(own('/album/{album_id}/track/{code}.json', { album_id: 'album01' }), [])
 })
 
 test('a removal is checked by a load only where the load answers a record', () => {

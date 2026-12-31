@@ -71,8 +71,6 @@ object MakeError {
 }
 
 object MakePoint {
-  private val PathParam = "\\{([^{}/]+)\\}".r
-
   // A terminal parameter marks a record route (/boards/{id}); a
   // cross-reference ends in the relationship's name (/posts/{id}/author).
   // Failing that, the shallower path wins. The same rule runs at generation
@@ -117,8 +115,7 @@ object MakePoint {
         while (it.hasNext) {
           it.next() match {
             case text: String =>
-              for (found <- PathParam.findAllMatchIn(text)) {
-                val name = found.group(1)
+              for (name <- Param.pathNames(text)) {
                 if (Param.paramValue(ctx, point, name) == null) missing += name
               }
             case _ =>

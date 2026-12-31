@@ -366,8 +366,10 @@ static Value routeMatch(const Value& point) {
   for (const auto& part : *parts.as_list()) {
     if (!part.is_string()) continue;
     const std::string& p = part.as_string();
-    if (2 < p.size() && '{' == p.front() && '}' == p.back()) {
-      map_put(out, p.substr(1, p.size() - 2), Value(std::string("c1")));
+    for (std::size_t at = p.find('{'); std::string::npos != at; at = p.find('{', at + 1)) {
+      const std::size_t end = p.find('}', at);
+      if (std::string::npos == end) break;
+      map_put(out, p.substr(at + 1, end - at - 1), Value(std::string("c1")));
     }
   }
   return out;

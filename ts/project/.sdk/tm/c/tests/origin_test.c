@@ -756,7 +756,7 @@ static bool plain(voxgig_value* point) {
   if (!v_is_noval(getp(getp(point, "select"), "$action"))) return false;
   voxgig_value* parts = getp(point, "parts");
   for (int i = 0; v_is_list(parts) && i < sized(parts); i++) {
-    if (voxgig_is_string(item(parts, i)) && '{' == voxgig_as_string(item(parts, i))[0]) return false;
+    if (voxgig_is_string(item(parts, i)) && NULL != strchr(voxgig_as_string(item(parts, i)), '{')) return false;
   }
   return true;
 }

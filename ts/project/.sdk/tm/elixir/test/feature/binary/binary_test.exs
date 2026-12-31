@@ -304,7 +304,7 @@ defmodule ProjectName.BinaryFeatureTest do
                   slot: action || "",
                   action: action,
                   parts: parts,
-                  url: "/" <> Enum.map_join(parts, "/", &if(String.starts_with?(&1, "{"), do: "p1", else: &1)),
+                  url: "/" <> hd(String.split(String.replace(Enum.join(parts, "/"), ~r/\{[^{}\/]+\}/, "p1"), ["?", "#"])),
                   args: ProjectName.BinaryTestSlots.args(point),
                   held: ProjectName.BinaryTestSlots.held(ename, opname, point),
                   needs: ProjectName.BinaryTestSlots.transfer_header(ename, opname, point),
@@ -1204,6 +1204,7 @@ defmodule ProjectName.BinaryStoreTest do
                 %{entity: ename, way: way, action: action, slot: action || "",
                   held: ProjectName.BinaryTestSlots.held(ename, opname, point),
                   media: S.getprop(S.getprop(point, if(way == :read, do: "response", else: "body")), "media"),
+                  named: Enum.any?(ents.(S.getprop(point, "parts")), fn {_, part} -> String.contains?(part, "{") end),
                   types: types.(S.getprop(point, "response"))}
               end
 
@@ -1231,6 +1232,7 @@ defmodule ProjectName.BinaryStoreTest do
               c <- ["bytes reads the seed", "bytes reads a range", "bytes is conditional",
                     "a seeded digest that does not match",
                     "a type that its read does not declare, or none, is answered as the one it does"] ++
+                     if(s.named, do: ["each record that the path names answers its own file"], else: []) ++
                      if("stream" in @plugins, do: ["stream and pipe read the seed"], else: []) ++
                      if("fs" in @plugins, do: ["save writes the seed"], else: []),
               do: {c, s}) ++
@@ -1338,6 +1340,28 @@ defmodule ProjectName.BinaryStoreTest do
       assert BinaryHandle.bytes(h) == seed(slot)
       assert BinaryHandle.info(h)["type"] == answered
     end
+  end
+
+  defp run("each record that the path names answers its own file", slot) do
+    key = if slot.slot == "", do: "$body", else: slot.slot
+
+    client =
+      ProjectName.test(
+        ProjectName.Helpers.deep(%{
+          "entity" => %{slot.entity => Map.new(["p1", "p2"], fn id -> {id, Map.new(slot.held, &{&1, id})} end)},
+          "binary" => %{slot.entity => %{"p1" => %{key => "one"}, "p2" => %{key => "two"}}}}),
+        ProjectName.Omni.at_path(S.jm(["feature", S.jm(["binary", S.jm(["active", true])])])))
+
+    read = fn id ->
+      {_, ent, mod, h} = offline(slot, client)
+      mod.data_set(ent, S.jm(Enum.flat_map(slot.held, &[&1, id])))
+      mod.match_set(ent, S.jm(Enum.flat_map(slot.held, &[&1, id])))
+      BinaryHandle.bytes(h)
+    end
+
+    assert read.("p1") == "one"
+    assert read.("p2") == "two"
+    assert ProjectName.Error.status(refused(fn -> read.("p3") end)) == 404
   end
 
   defp run("stream and pipe read the seed", slot) do

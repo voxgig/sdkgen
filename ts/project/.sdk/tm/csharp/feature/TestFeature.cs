@@ -419,22 +419,13 @@ public class TestFeature : BaseFeature
             true.Equals(StructUtils.GetPath(p, StructUtils.Jt("response", "binary"))));
     }
 
-    private static List<string> PathParams(Dictionary<string, object?>? point)
-    {
-        var names = new List<string>();
-        if (StructUtils.GetProp(point, "parts") is List<object?> parts)
-        {
-            foreach (var part in parts)
-            {
-                var m = System.Text.RegularExpressions.Regex.Match(part as string ?? "", "^\\{([^{}/]+)\\}$");
-                if (m.Success)
-                {
-                    names.Add(m.Groups[1].Value);
-                }
-            }
-        }
-        return names;
-    }
+    private static List<string> PathParams(object? point) =>
+        Items(StructUtils.GetProp(point, "parts")).SelectMany(part => SdkUtility.PathNames(part)).ToList();
+
+    // The parameter each part of a path starts with, where it starts with one.
+    private static List<string> LeadParams(object? point) =>
+        Items(StructUtils.GetProp(point, "parts")).OfType<string>().Where(part => part.StartsWith('{'))
+            .SelectMany(part => SdkUtility.PathNames(part).Take(1)).ToList();
 
     private static byte[] SeedBytes(object? value)
     {
@@ -921,7 +912,7 @@ public class TestFeature : BaseFeature
         {
             var best = OwnPoint(StructUtils.GetPath(config,
                 StructUtils.Jt("entity", entityName ?? "", "op", opname, "points")));
-            var names = PathParams(best as Dictionary<string, object?>);
+            var names = LeadParams(best);
             if (Terminal(best) && names.Count > 0)
             {
                 return names[^1];

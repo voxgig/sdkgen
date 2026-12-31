@@ -800,7 +800,7 @@ function slotFor(client) {
 function pathParams(points) {
   const params = {}
   for (const point of points) {
-    const names = (point.parts || []).flatMap((part) => /^\{(.+)\}$/.exec(String(part))?.[1] ?? [])
+    const names = [...(point.parts || []).join('/').matchAll(/\{([^{}\/]+)\}/g)].map((found) => found[1])
     if (!(point.select?.exist || []).every((name) => names.includes(name))) { return undefined }
     for (const name of names) { params[name] = 'p1' }
   }

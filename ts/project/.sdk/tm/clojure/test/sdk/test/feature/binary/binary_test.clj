@@ -65,7 +65,7 @@
                         fields (let [f (vs/getprop rb "fields")] (if (vs/islist f) (vec f) []))
                         file (some #(when (true? (vs/getprop % "binary")) %) fields)]]
               {:entity ename :op opname :slot (or action "") :action action :parts parts :args (args point) :point point
-               :url (str "/" (str/join "/" (map #(if (str/starts-with? % "{") "p1" %) parts)))
+               :url (str "/" (first (str/split (str/replace (str/join "/" parts) #"\{[^{}/]+\}" "p1") #"[?#]")))
                :read (and (= "load" opname) (= "raw" (vs/getprop rs "kind")) (true? (vs/getprop rs "binary"))
                           (slot? ename "read" opname action))
                :write (and (#{"update" "patch" "create"} opname) (= "raw" (vs/getprop rb "kind")) (true? (vs/getprop rb "binary"))
@@ -760,6 +760,20 @@
                                 (t/is-eq (:code (refused #(handle-bytes h))) "binary_digest_mismatch" "mismatch")
                                 (do (t/is-true (same? (handle-bytes h) (seed-of slot)) "the seed")
                                     (t/is-eq (get-in (handle-info h) ["digest" "verified"]) false "unverified")))))]]
+                   (when (some #(str/includes? (str %) "{") (vs/getprop (:point slot) "parts"))
+                     [["each record that the path names answers its own file"
+                       (fn [] (let [at (fn [id] (jmap (map (fn [[nm _]] [nm id]) (held-by slot))))
+                                    file (if (= "" (:slot slot)) "$body" (:slot slot))
+                                    c (client/test-sdk
+                                       (vs/jm "entity" (vs/jm (:entity slot) (vs/jm "p1" (at "p1") "p2" (at "p2")))
+                                              "binary" (vs/jm (:entity slot) (vs/jm "p1" (vs/jm file "one") "p2" (vs/jm file "two"))))
+                                       (t/at-path (vs/jm "feature" (vs/jm "binary" (vs/jm "active" true)))))
+                                    text-of (fn [id] (let [[ent h] (handle-of c slot (at id))]
+                                                       ((:data-set ent) (at id))
+                                                       (String. ^bytes (handle-bytes h) "UTF-8")))]
+                                (t/is-eq (text-of "p1") "one" "the first record")
+                                (t/is-eq (text-of "p2") "two" "the second record")
+                                (t/is-eq (:status (refused #(text-of "p3"))) 404 "no such record")))]])
                    (when (has "stream")
                      [["stream() and pipe() read the seed"
                        (fn [] (let [[_ _ h] (offline slot)

@@ -169,7 +169,7 @@ function fillFileSteps(kit) {
                 }
                 // The mock answers a read whose path names no record by the first one it holds.
                 const first = 'get' === file.dir && 'slot' === file.via && null != point &&
-                    !(0, pointPath_1.pointParts)(point).some((part) => /^\{[^{}\/]+\}$/.test(part));
+                    0 === (0, pointPath_1.pointPlaceholders)(point).length;
                 if ('get' !== file.dir || (!first && held.get(slot) === file.seed)) {
                     return file;
                 }

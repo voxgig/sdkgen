@@ -1,5 +1,5 @@
 const { bytesRefused, liftSources } = require('./BinaryUtility')
-const { handleArg, paramValue } = require('./ParamUtility')
+const { handleArg, paramValue, pathNames } = require('./ParamUtility')
 const { DERIVED, OPTION, allows, option } = require('./OptionUtility')
 const { opKeys, opsHeld } = require('./OpKeyUtility')
 
@@ -71,23 +71,15 @@ function sameAction(called, declared) {
 }
 
 
-// The path parameters of a point that neither the call nor the entity gives a
-// value for, looked up as prepareParams looks them up.
+// A point's path parameters for which prepareParams finds no value.
 /**
  * @param {Context} ctx
  * @param {Point} point
  * @returns {string[]}
  */
 function unfilled(ctx, point) {
-  const missing = []
-
-  for (const [, name] of (point.parts || []).join('/').matchAll(/\{([^{}\/]+)\}/g)) {
-    if (null == paramValue(ctx, point, name)) {
-      missing.push(name)
-    }
-  }
-
-  return missing
+  return pathNames((point.parts || []).join('/'))
+    .filter((name) => null == paramValue(ctx, point, name))
 }
 
 

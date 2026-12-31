@@ -134,8 +134,8 @@ public class CodecTest {
     Object parts = point.get("parts");
     if (parts instanceof List) {
       for (Object part : (List<Object>) parts) {
-        Matcher m = Pattern.compile("^\\{(.+)\\}$").matcher(String.valueOf(part));
-        if (m.matches()) {
+        Matcher m = Pattern.compile("\\{([^{}/]+)\\}").matcher(String.valueOf(part));
+        while (m.find()) {
           out.put(m.group(1), "p1");
         }
       }

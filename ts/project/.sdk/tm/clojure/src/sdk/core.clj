@@ -1519,6 +1519,12 @@
                     (get (model-names (oget ctx :config)) name))]
     (if found (first found) (param-default ctx name))))
 
+(defn path-names
+  "The names of the {name} placeholders in a text, in order. text: a string,
+  or nil."
+  [text]
+  (mapv second (re-seq #"\{([^{}/]+)\}" (if (string? text) text ""))))
+
 (defn direct-params
   "A direct call's path parameters: the call's own, and the client's params
   option for each other placeholder its path names. ctx: the context atom;
@@ -1526,7 +1532,7 @@
   [ctx path params]
   (let [out (vs/jm)]
     (when (vs/ismap params) (.putAll ^java.util.Map out ^java.util.Map params))
-    (doseq [[_ name] (re-seq #"\{([^{}/]+)\}" (if (string? path) path ""))]
+    (doseq [name (path-names path)]
       (when (nil? (vs/getprop out name))
         (let [v (direct-default ctx name)]
           (when (some? v) (.put ^java.util.Map out name v)))))
@@ -2034,8 +2040,7 @@
   (let [parts (vs/getprop point "parts")]
     (if (vs/islist parts)
       (vec (for [part (vec parts)
-                 :when (string? part)
-                 [_ pname] (re-seq #"\{([^{}/]+)\}" part)
+                 pname (path-names part)
                  :when (nil? (param-value ctx point pname))]
              pname))
       [])))

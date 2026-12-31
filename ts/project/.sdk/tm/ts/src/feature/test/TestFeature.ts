@@ -5,7 +5,7 @@ import type { ProjectNameSDK } from '../../ProjectNameSDK'
 import { BaseFeature } from '../base/BaseFeature'
 import { RAW_BODY, headerValue, isStream, readStream } from '../../utility/MediaUtility'
 import { bodyFaults, declaredType, essence, transferOf } from '../../utility/TransferUtility'
-import { paramValue } from '../../utility/ParamUtility'
+import { paramValue, pathNames } from '../../utility/ParamUtility'
 import { bodyForm, sentForm, wireText } from '../../utility/PlainUtility'
 
 
@@ -64,7 +64,8 @@ function routeIdField(config: any, getpath: any, entityName: string): string {
     }
     const parts: string[] = (best && best.parts) || []
     const lastPart = 0 < parts.length ? String(parts[parts.length - 1]) : ''
-    if (lastPart.startsWith('{')) return lastPart.slice(1, -1)
+    const lead = leadParams(best)
+    if (lastPart.startsWith('{') && 0 < lead.length) return lead[lead.length - 1]
 
     // No path param at all (or the route ends in a literal, e.g.
     // /orgs/{org}/private-registries/public-key): a single required QUERY
@@ -76,14 +77,8 @@ function routeIdField(config: any, getpath: any, entityName: string): string {
 
     // The last path parameter of a literal-terminal route is remembered as
     // a LAST RESORT, but not returned yet — see below.
-    if ('' === fallback) {
-      for (let i = parts.length - 1; 0 <= i; i--) {
-        const part = String(parts[i])
-        if (part.startsWith('{')) {
-          fallback = part.slice(1, -1)
-          break
-        }
-      }
+    if ('' === fallback && 0 < lead.length) {
+      fallback = lead[lead.length - 1]
     }
   }
 
@@ -193,9 +188,14 @@ function slotKind(point: any, opname: string, loads: any[]): 'read' | 'write' | 
 
 
 function pathParams(point: any): string[] {
-  return (point?.parts || [])
-    .map((part: any) => /^\{([^{}\/]+)\}$/.exec(String(part))?.[1])
-    .filter((name: any) => null != name)
+  return pathNames((point?.parts || []).join('/'))
+}
+
+
+// The parameter each part of a path starts with, where it starts with one.
+function leadParams(point: any): string[] {
+  return (point?.parts || []).filter((part: any) => String(part).startsWith('{'))
+    .flatMap((part: any) => pathNames(part).slice(0, 1))
 }
 
 

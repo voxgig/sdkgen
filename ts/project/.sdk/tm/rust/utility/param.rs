@@ -5,7 +5,7 @@ use std::rc::Rc;
 use crate::core::context::Context;
 use crate::core::helpers::{get_str, getp, setp, to_map};
 use crate::core::types::ParamDef;
-use crate::utility::make_url::{part_url, placeholders};
+use crate::utility::make_url::{part_url, path_names};
 use crate::utility::option::{entry, kind_of, option};
 use crate::utility::prepare_headers::copied;
 use crate::utility::voxgigstruct::value::VMap;
@@ -218,13 +218,12 @@ pub fn direct_params(ctx: &Rc<Context>, path: &str, params: &Value) -> Value {
         }
     }
 
-    for placeholder in placeholders(path) {
-        let name = &placeholder[1..placeholder.len() - 1];
-        let have = getp(&out, name);
+    for name in path_names(path) {
+        let have = getp(&out, &name);
         if have.is_noval() || have.is_null() {
-            let val = direct_default(ctx, name);
+            let val = direct_default(ctx, &name);
             if !val.is_noval() && !val.is_null() {
-                setp(&out, name, val);
+                setp(&out, &name, val);
             }
         }
     }

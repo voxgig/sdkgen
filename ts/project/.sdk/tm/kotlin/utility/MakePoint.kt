@@ -26,8 +26,6 @@ private fun terminalParam(point: Map<String, Any?>?): Boolean {
   return last is String && last.startsWith("{")
 }
 
-private val PATH_PARAM = Regex("\\{([^{}/]+)\\}")
-
 private fun ownPoint(points: List<MutableMap<String, Any?>>): MutableMap<String, Any?> {
   var best = points[0]
   for (cand in points) {
@@ -48,15 +46,7 @@ private fun ownPoint(points: List<MutableMap<String, Any?>>): MutableMap<String,
 // a value for, looked up as param looks them up.
 private fun unfilledParams(ctx: Context, point: Map<String, Any?>?): List<String> {
   val parts = Struct.getprop(point, "parts") as? List<*> ?: return emptyList()
-  val missing = mutableListOf<String>()
-  for (part in parts) {
-    for (found in PATH_PARAM.findAll(part as? String ?: "")) {
-      if (paramValue(ctx, point, found.groupValues[1]) == null) {
-        missing.add(found.groupValues[1])
-      }
-    }
-  }
-  return missing
+  return parts.flatMap { pathNames(it) }.filter { paramValue(ctx, point, it) == null }
 }
 
 // Whether the call or its entity holds a select.exist key of a point: one of

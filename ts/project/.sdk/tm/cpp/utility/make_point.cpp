@@ -57,11 +57,7 @@ std::vector<std::string> unfilled(CtxPtr ctx, const Value& point) {
   if (!parts.is_list()) return missing;
   for (const auto& part : *parts.as_list()) {
     if (!part.is_string()) continue;
-    const std::string& text = part.as_string();
-    for (size_t at = text.find('{'); std::string::npos != at; at = text.find('{', at + 1)) {
-      size_t end = text.find_first_of("{}/", at + 1);
-      if (std::string::npos == end || '}' != text[end] || at + 1 == end) continue;
-      std::string name = text.substr(at + 1, end - at - 1);
+    for (const std::string& name : pathNames(part.as_string())) {
       if (is_nullish(paramValue(ctx, point, name))) missing.push_back(name);
     }
   }

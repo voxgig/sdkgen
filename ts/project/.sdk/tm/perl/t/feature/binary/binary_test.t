@@ -91,10 +91,7 @@ sub accessors {
 # selector requires.
 sub params {
   my ($point) = @_;
-  my %out;
-  for my $part (@{ $point->{parts} || [] }) {
-    $out{$1} = 'p1' if defined $part && !ref $part && $part =~ /\A\{(.+)\}\z/;
-  }
+  my %out = map { ($_ => 'p1') } join('/', @{ $point->{parts} || [] }) =~ /\{([^{}\/]+)\}/g;
   my $exist = ref $point->{select} eq 'HASH' ? $point->{select}{exist} : undef;
   $out{$_} //= 'p1' for ref $exist eq 'ARRAY' ? @$exist : ();
   return \%out;
@@ -107,7 +104,9 @@ sub action_of {
 
 sub url_of {
   my ($point) = @_;
-  return '/' . join('/', map { /\A\{/ ? 'p1' : $_ } @{ $point->{parts} || [] });
+  my $path = join('/', @{ $point->{parts} || [] });
+  $path =~ s/\{[^{}\/]+\}/p1/g;
+  return '/' . $path =~ s/[?#].*//sr;
 }
 
 # An entity's slots, as the generator defines them: a raw binary load is a
@@ -1088,6 +1087,24 @@ sub store_cases {
         is($h->info->{type}, $case->[1], 'the type answered for ' . ($case->[0] // 'none'));
       }
     });
+
+    $add->('each record that the path names answers its own file', sub {
+      my $at = sub { my ($key) = @_; return { map { ($_ => $key) } keys %{ held($slot) } } };
+      my $file = '' eq $slot->{slot} ? '$body' : $slot->{slot};
+      my $sdk = ProjectNameSDK->test({
+        entity => { $slot->{entity} => { map { ($_ => $at->($_)) } 'p1', 'p2' } },
+        binary => { $slot->{entity} => { p1 => { $file => [1] }, p2 => { $file => [2] } } },
+      }, ProjectNameTestRunner::at_path({ feature => { binary => { active => $JTRUE } } }));
+      my $read = sub {
+        my ($key) = @_;
+        my ($ent, $h) = handle($sdk, $slot);
+        $ent->data_set($at->($key));
+        $ent->match_set($at->($key));
+        return $h->bytes;
+      };
+      is_deeply([map { ord $read->($_) } 'p1', 'p2'], [1, 2], 'each file');
+      is(refused(sub { $read->('p3') })->{status}, 404, 'no such record');
+    }) if grep { /\{/ } @{ $slot->{point}{parts} || [] };
 
     $add->('bytes() reads ranges', sub {
       my (undef, undef, $h) = $offline->();

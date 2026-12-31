@@ -139,6 +139,13 @@ module ProjectNameUtilities
     param_default(ctx, name)
   end
 
+  # The names of the {name} placeholders in a text, in order.
+  # @param text [Object]
+  # @return [Array<String>]
+  def self.path_names(text)
+    text.to_s.scan(/\{([^{}\/]+)\}/).flatten
+  end
+
   # A direct call's path parameters: the call's own, and the client's params
   # option for each other placeholder its path names.
   # @param ctx [ProjectNameContext]
@@ -148,7 +155,7 @@ module ProjectNameUtilities
   def self.direct_params(ctx, path, params)
     out = (params || {}).dup
 
-    path.to_s.scan(/\{([^{}\/]+)\}/).each do |(name)|
+    path_names(path).each do |name|
       next unless out[name].nil?
       val = direct_default(ctx, name)
       out[name] = val unless val.nil?

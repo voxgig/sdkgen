@@ -328,6 +328,25 @@ for (const lang of ['ts', 'js']) describe(lang + ': feature:test what a call is 
     strictEqual((await call('load', { reqmatch: { box: 'b1', page: 'other' } })).data.name, 'two')
     strictEqual((await call('load', { reqmatch: { box: 'b1', page: 'w2' } })).status, 404)
   })
+
+
+  test('a record made is found by the name its own route gives it, where the part goes on', async () => {
+    const named = { points: [{ parts: ['widget', '{code}.json'],
+      args: { params: [{ name: 'code', reqd: true }], query: [] } }] }
+    const call = makeMock({ widget: { w1: { name: 'one' }, w2: { code: 'c2', name: 'two' } } }, undefined,
+      widget({ load: named, remove: named, create: route() }), lang)
+    const loaded = (code: string) => call('load', { reqmatch: { code } })
+
+    strictEqual((await loaded('w1')).data.name, 'one')
+    strictEqual((await loaded('c2')).data.name, 'two')
+    strictEqual((await loaded('w9')).status, 404)
+
+    const made = (await call('create', { reqdata: { name: 'three' } })).data
+    deepStrictEqual(Object.keys(made).sort(), ['code', 'id', 'name'])
+    strictEqual((await loaded(made.code)).data.name, 'three')
+    strictEqual((await call('remove', { reqmatch: { code: made.code } })).status, 200)
+    strictEqual((await loaded(made.code)).status, 404)
+  })
 })
 
 
@@ -348,21 +367,20 @@ const SINGLE = {
   },
 }
 
-function makeSlotMock(lang: string, options: any) {
+function makeSlotMock(lang: string, options: any, config: any = SINGLE) {
   const client: any = { _mode: 'live' }
   const utility: any = { struct, fetcher: undefined, param: () => undefined }
-  const config = SINGLE
   const TestFeature = loadFeature('test', lang)
   const f = new TestFeature()
   f.init({ client, utility, config }, { active: true, ...options })
 
-  return async function call(opname: string, body?: string) {
-    const point = config.entity.banner.op[opname as 'load' | 'update'].points[0]
+  return async function call(opname: string, body?: string, reqmatch: any = {}) {
+    const point = config.entity.banner.op[opname].points[0]
     const ctx: any = {
       client, utility, config, ctrl: {}, point,
       op: { name: opname, entity: 'banner', alias: {} },
       entity: { name: 'banner' },
-      reqdata: {}, reqmatch: {}, match: {}, data: {},
+      reqdata: {}, reqmatch, match: {}, data: {},
     }
     const fetchdef = null == body ? {} : { body, headers: { 'content-type': 'image/png' } }
     const res = await utility.fetcher(ctx, 'http://api.test/banner', fetchdef)
@@ -418,6 +436,25 @@ for (const lang of ['ts', 'js']) describe(lang + ': feature:test a slot point wi
     strictEqual((await call('update', 'again')).status, 200)
     strictEqual((await call('load')).bytes, 'again')
     deepStrictEqual(Object.keys((await call('load')).slots.banner).sort(), ['p1', 'p2'])
+  })
+})
+
+
+for (const lang of ['ts', 'js']) describe(lang + ': feature:test a slot point that names its record', () => {
+
+  test('wherever in the path the name stands, each record answers its own file', async () => {
+    const response = { kind: 'raw', media: 'image/png', binary: true }
+    for (const parts of [['banner', '{id}'], ['banner', '{id}.png'], ['banner', 'at-{id}'], ['banner', 'png?of={id}']]) {
+      const call = makeSlotMock(lang, { entity: { banner: { p1: {}, p2: {} } },
+        binary: { banner: { p1: { $body: 'one' }, p2: { $body: 'two' } } } },
+      { entity: { banner: { name: 'banner', op: { load: { points: [
+        { parts, args: { params: [{ name: 'id', reqd: true }], query: [] }, response }] } } } } })
+      const said = parts.join('/')
+
+      strictEqual((await call('load', undefined, { id: 'p1' })).bytes, 'one', said)
+      strictEqual((await call('load', undefined, { id: 'p2' })).bytes, 'two', said)
+      strictEqual((await call('load', undefined, { id: 'p9' })).status, 404, said)
+    }
   })
 })
 
@@ -499,6 +536,16 @@ describe('feature:test parity', () => {
     test(target + ': a number and its text find the same record', () => {
       ok(TEXT.test(Fs.readFileSync(Path.join(TM, target, rel), 'utf8')),
         target + ': the mock no longer finds a record by a numeric id (' + rel + ')')
+    })
+
+    // What a call must fill and what the mock finds a record by cannot part.
+    test(target + ': the mock reads the names of a path through the target\'s own reader', () => {
+      const src = [rel, STORE[target]].filter((file) => null != file)
+        .map((file) => Fs.readFileSync(Path.join(TM, target, file), 'utf8')).join('\n')
+      const read = (src.match(/path[-_]?names\b/gi) || []).length
+      const lead = (src.match(/lead[-_]?params\b/gi) || []).length
+      ok(2 <= read && 2 <= lead, target + ': a file route or a record route reads its names another way (' +
+        read + ' and ' + lead + ' mentions)')
     })
 
     // The check a transport refuses an answer's type by, so the two cannot part.

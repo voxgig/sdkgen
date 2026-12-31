@@ -731,7 +731,7 @@ fn loadable() error{SkipZigTest}![]const u8 {
         if (binary == .bool and binary.bool) continue;
         const parts = h.getp(point, "parts");
         const given = if (parts == .array) for (parts.array.data.items) |part| {
-            if (part == .string and std.mem.startsWith(u8, part.string, "{")) break true;
+            if (part == .string and null != std.mem.indexOfScalar(u8, part.string, '{')) break true;
         } else false else false;
         if (!given and (null == found or std.mem.lessThan(u8, entity.k, found.?))) found = entity.k;
     }

@@ -975,7 +975,7 @@ def load_point(client):
         point = points[0]
         if (point.get("select") or {}).get("$action") or (point.get("response") or {}).get("binary"):
             continue
-        if not any(str(part).startswith("{") for part in point.get("parts") or []):
+        if not any("{" in str(part) for part in point.get("parts") or []):
             return name, point
     return None, None
 

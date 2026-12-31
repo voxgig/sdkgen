@@ -682,7 +682,7 @@ static std::string loadable() {
     const Value parts = getp(point, "parts");
     const bool given = parts.is_list() &&
       std::any_of(parts.as_list()->begin(), parts.as_list()->end(),
-                  [](const Value& part) { return 0 == as_str(part).compare(0, 1, "{"); });
+                  [](const Value& part) { return std::string::npos != as_str(part).find('{'); });
     if (!given && (found.empty() || entity.first < found)) found = entity.first;
   }
   if (found.empty()) skipped("this SDK has no entity whose load takes no path parameter");

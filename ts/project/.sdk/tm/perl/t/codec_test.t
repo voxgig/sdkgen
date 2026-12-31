@@ -55,10 +55,7 @@ my %TRANSFER_HEADERS = map { ($_ => 1) } qw(accept-encoding content-length if-ma
 # selector requires.
 sub params {
   my ($point) = @_;
-  my %out;
-  for my $part (@{ $point->{parts} || [] }) {
-    $out{$1} = 'p1' if defined $part && !ref $part && $part =~ /\A\{(.+)\}\z/;
-  }
+  my %out = map { ($_ => 'p1') } join('/', @{ $point->{parts} || [] }) =~ /\{([^{}\/]+)\}/g;
   my $exist = ref $point->{select} eq 'HASH' ? $point->{select}{exist} : undef;
   $out{$_} //= 'p1' for ref $exist eq 'ARRAY' ? @$exist : ();
   my $headers = ref $point->{args} eq 'HASH' ? $point->{args}{header} : undef;
@@ -583,7 +580,7 @@ sub mock_store_case {
       $hook->{add} = {};
       # A route with no path parameter names the one record held, so a
       # record not held is written through a client that holds none.
-      my $owner = (grep { /\A\{/ } @{ $write->{parts} || [] }) ? $none : $mock->({ entity => { $ename => {} } });
+      my $owner = (grep { /\{/ } @{ $write->{parts} || [] }) ? $none : $mock->({ entity => { $ename => {} } });
       my $gone = $owner->$accessor();
       $gone->match_set({ id => 'gone', map { ($_ => 'gone') } keys %{ params($write) } });
       eval { $gone->binary('' eq $slot ? undef : $slot)->put($owner->binary->bytes('x')) };

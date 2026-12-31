@@ -286,6 +286,18 @@ local function direct_default(ctx, name)
 end
 
 
+-- The names of the {name} placeholders in a text, in order.
+---@param text any
+---@return string[]
+function helpers.path_names(text)
+  local names = {}
+  for name in (type(text) == "string" and text or ""):gmatch("{([^{}/]+)}") do
+    names[#names + 1] = name
+  end
+  return names
+end
+
+
 -- A direct call's path parameters: the call's own, and the client's params
 -- option for each other placeholder its path names.
 ---@param ctx ProjectNameContext
@@ -298,7 +310,7 @@ function helpers.direct_params(ctx, path, params)
     out[key] = val
   end
 
-  for name in string.gmatch(type(path) == "string" and path or "", "{([^{}/]+)}") do
+  for _, name in ipairs(helpers.path_names(path)) do
     if out[name] == nil then
       local val = direct_default(ctx, name)
       if val ~= nil then

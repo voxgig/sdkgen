@@ -5,7 +5,7 @@ import { KIT, nom } from '@voxgig/apidef'
 import { declaresNoBody } from './media'
 import { CANON_OP_ORDER, answersBytes, entityCollection, entitySlots } from './opShape'
 import type { BinarySlot } from './opShape'
-import { pointSegments } from './pointPath'
+import { pathNames, pointSegments } from './pointPath'
 import { pointSelect } from './sentArg'
 import { pointFacts } from './resolved'
 import { isAuthSuppressed, resolveAuthIn, resolveAuthName, resolveAuthScheme } from '../utility'
@@ -239,8 +239,11 @@ function pathPlaceholders(point: any): Record<string, string> {
   const out: Record<string, string> = {}
   if (orig.length !== segments.length) return out
   segments.forEach((seg: any, i: number) => {
-    const m = /^\{([^}]+)\}$/.exec(orig[i])
-    if (null != seg.var && null != m) out[seg.var] = m[1]
+    const names = null == seg.var ? pathNames(seg.lit) : [seg.var]
+    const wires = pathNames(orig[i])
+    if (names.length === wires.length) {
+      names.forEach((name, n) => out[name] = wires[n])
+    }
   })
   return out
 }

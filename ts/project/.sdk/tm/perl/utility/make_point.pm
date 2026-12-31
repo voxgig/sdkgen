@@ -64,8 +64,7 @@ sub _unfilled {
   my ($ctx, $point) = @_;
   my $parts = ProjectNameHelpers::gp($point, 'parts');
   return () unless Voxgig::Struct::islist($parts);
-  return grep { !defined param_value($ctx, $point, $_) }
-    map { /\{([^{}\/]+)\}/g } grep { defined $_ && !ref $_ } @$parts;
+  return grep { !defined param_value($ctx, $point, $_) } map { path_names($_) } @$parts;
 }
 
 sub _point_params {

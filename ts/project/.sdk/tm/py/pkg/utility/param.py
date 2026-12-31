@@ -131,13 +131,18 @@ def _direct_default(ctx: ProjectNameContext, name: str) -> Any:
     return param_default(ctx, name)
 
 
+# The names of the {name} placeholders in a text, in order.
+def path_names(text: Any) -> list[str]:
+    return re.findall(r"\{([^{}/]+)\}", text if isinstance(text, str) else "")
+
+
 # A direct call's path parameters: the call's own, and the client's params
 # option for each other placeholder its path names.
 def direct_params(ctx: ProjectNameContext, path: str,
                   params: dict[str, Any] | None) -> dict[str, Any]:
     out = dict(params or {})
 
-    for name in re.findall(r"\{([^{}/]+)\}", path if isinstance(path, str) else ""):
+    for name in path_names(path):
         if out.get(name) is None:
             val = _direct_default(ctx, name)
             if val is not None:

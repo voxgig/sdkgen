@@ -127,7 +127,7 @@ func codecBinary(t *testing.T, ent sdk.ProjectNameEntityBase, slot string) codec
 	return handle
 }
 
-var codecParamRe = regexp.MustCompile(`^\{(.+)\}$`)
+var codecParamRe = regexp.MustCompile(`\{([^{}/]+)\}`)
 
 // Headers that state a transfer's length, coding, range or condition. A value of a
 // test's own there would spoil it, so a point that requires one goes without.
@@ -140,7 +140,7 @@ func codecParams(point map[string]any) map[string]any {
 	out := map[string]any{}
 	parts, _ := point["parts"].([]any)
 	for _, part := range parts {
-		if m := codecParamRe.FindStringSubmatch(fmt.Sprint(part)); nil != m {
+		for _, m := range codecParamRe.FindAllStringSubmatch(fmt.Sprint(part), -1) {
 			out[m[1]] = "p1"
 		}
 	}

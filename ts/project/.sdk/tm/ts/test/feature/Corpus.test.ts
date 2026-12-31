@@ -796,7 +796,7 @@ function slotFor(client: any): SlotRef | undefined {
 function pathParams(points: any[]): Record<string, string> | undefined {
   const params: Record<string, string> = {}
   for (const point of points) {
-    const names = (point.parts || []).flatMap((part: any) => /^\{(.+)\}$/.exec(String(part))?.[1] ?? [])
+    const names = [...(point.parts || []).join('/').matchAll(/\{([^{}\/]+)\}/g)].map((found) => found[1])
     if (!(point.select?.exist || []).every((name: any) => names.includes(name))) { return undefined }
     for (const name of names) { params[name] = 'p1' }
   }

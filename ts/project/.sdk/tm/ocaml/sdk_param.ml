@@ -121,6 +121,10 @@ let placeholders (s : string) : string list =
   in
   scan 0 []
 
+(* Their names, without the braces. *)
+let path_names (s : string) : string list =
+  List.map (fun found -> String.sub found 1 (String.length found - 2)) (placeholders s)
+
 (* A model-names table beside the config it came from. *)
 let model_names_memo : (omap * (string * string list) list) option ref = ref None
 
@@ -202,13 +206,12 @@ let direct_params (ctx : ctx) (path : string) (params : value) : value =
   (match params with
    | Map _ -> List.iter (fun k -> setp out k (getp params k)) (keysof params)
    | _ -> ());
-  List.iter (fun ph ->
-      let name = String.sub ph 1 (String.length ph - 2) in
+  List.iter (fun name ->
       match getp out name with
       | Noval | Null ->
         (match direct_default ctx name with
          | Noval | Null -> ()
          | v -> setp out name v)
       | _ -> ())
-    (placeholders path);
+    (path_names path);
   out

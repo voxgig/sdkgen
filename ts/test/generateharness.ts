@@ -2528,7 +2528,26 @@ main: kit: flow: File${cap(name)}Flow: { entity: "${name}", kind: "file", name: 
     create: [point('POST /ticket', { query: 'callback', sides: `
       rb: { kind: "raw", media: "application/jwt", binary: true }
       rs: { kind: "json", media: "application/json" }` })],
-  })
+  }) + entity('track', { album_id: 'STRING' }, {
+    create: [point('POST /album/{album_id}/track')],
+    load: [point('GET /album/{album_id}/track/{code}.json')],
+    remove: [point('DELETE /album/{album_id}/track/{code}.json')],
+  }, '', `
+  { o: "create", i: { ref: "track_ref01" }, m: { album_id: "album01" } }
+  { o: "load", i: { ref: "track_ref01", srcdatavar: "track_ref01_data", suffix: "_dt0" }
+    m: { album_id: "album01", code: "track01" } }
+  { o: "remove", i: { ref: "track_ref01", suffix: "_rm0" }, m: { album_id: "album01", code: "track01" } }
+`) + entity('tune', {}, {
+    load: [
+      point('GET /tune/{id}/take/{name}.{format}', { action: 'take', sides: bytes('audio/wav') }),
+      point('GET /tune/{id}.mp3', { sides: bytes('audio/mpeg') }),
+    ],
+  }, `
+  { o: "load", i: { ref: "tune_ref01", suffix: "_tf0" }, m: { id: "tune01" }
+    f: [ { via: "slot", action: "", dir: "get", content: "bytes" } ] }
+  { o: "load", i: { ref: "tune_ref01", suffix: "_tf1" }, m: { id: "tune01", name: "name01", format: "format01" }
+    f: [ { via: "slot", action: "take", dir: "get", content: "bytes" } ] }
+`)
 })()
 
 

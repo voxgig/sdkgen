@@ -7,7 +7,7 @@ import { isIfMatch } from './opExample'
 import {
   activeArgs, carriedItems, filePointAt, opReachable, opReachableAt, ownPoint, selectablePoints,
 } from './opShape'
-import { pointParts } from './pointPath'
+import { pointPlaceholders } from './pointPath'
 import { pointSelect } from './sentArg'
 
 
@@ -196,7 +196,7 @@ function fillFileSteps(kit: any): void {
         }
         // The mock answers a read whose path names no record by the first one it holds.
         const first = 'get' === file.dir && 'slot' === file.via && null != point &&
-          !pointParts(point).some((part) => /^\{[^{}\/]+\}$/.test(part))
+          0 === pointPlaceholders(point).length
         if ('get' !== file.dir || (!first && held.get(slot) === file.seed)) {
           return file
         }

@@ -662,12 +662,13 @@ object TestFeature {
     else null
   }
 
-  def pathParams(point: Object): Seq[String] = Struct.getprop(point, "parts") match {
-    case l: JList[_] => l.toArray.toSeq.collect {
-      case s: String if s.startsWith("{") && s.endsWith("}") && 2 < s.length => s.substring(1, s.length - 1)
-    }
-    case _ => Nil
-  }
+  def pathParams(point: Object): Seq[String] =
+    items(Struct.getprop(point, "parts")).flatMap(part => Param.pathNames(part))
+
+  // The parameter each part of a path starts with, where it starts with one.
+  private def leadParams(point: Object): Seq[String] =
+    items(Struct.getprop(point, "parts")).filter(part => String.valueOf(part).startsWith("{"))
+      .flatMap(part => Param.pathNames(part).headOption)
 
   private def items(value: Object): Seq[Object] = value match {
     case l: JList[_] => l.asInstanceOf[JList[Object]].toArray.toSeq
@@ -705,11 +706,11 @@ object TestFeature {
     }
     val own = routes.flatMap { point =>
       val reqd = reqdNames(point, "query")
-      if (terminal(point) && pathParams(point).nonEmpty) pathParams(point).lastOption
+      if (terminal(point) && leadParams(point).nonEmpty) leadParams(point).lastOption
       else if (1 == reqd.size) reqd.headOption
       else None
     }
-    own.headOption.orElse(routes.flatMap(point => pathParams(point).lastOption).headOption).getOrElse("id")
+    own.headOption.orElse(routes.flatMap(point => leadParams(point).lastOption).headOption).getOrElse("id")
   }
 
   def seedBytes(value: Object): Array[Byte] = value match {

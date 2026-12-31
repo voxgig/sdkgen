@@ -128,9 +128,8 @@ object SdkCodecTestMain {
   // fields its selector requires.
   def params(point: JMap[String, Object]): JMap[String, Object] = {
     val out = new LinkedHashMap[String, Object]()
-    listOf(point.get("parts")).foreach {
-      case s: String if s.startsWith("{") && s.endsWith("}") => out.put(s.substring(1, s.length - 1), "p1")
-      case _ =>
+    for (part <- listOf(point.get("parts")); m <- "\\{([^{}/]+)\\}".r.findAllMatchIn(String.valueOf(part))) {
+      out.put(m.group(1), "p1")
     }
     mapOf(point.get("select")) match {
       case null =>

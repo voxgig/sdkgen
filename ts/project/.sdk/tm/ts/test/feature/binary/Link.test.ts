@@ -10,7 +10,7 @@ import Path from 'node:path'
 import { BaseFeature, ProjectNameSDK } from '../../..'
 import { atHome, atPath, credential, keyed, place as setAt } from '../../utility/index'
 import {
-  accessors, client, CONFIG, featured, handle, has, lacking, needs, partials, PROBE, refused, tmpdir,
+  accessors, client, CONFIG, featured, handle, has, lacking, needs, partials, PROBE, refused, tmpdir, urlOf,
 } from './BinarySupport'
 import type { Slot } from './BinarySupport'
 
@@ -1963,8 +1963,7 @@ describe('binary: indirect', {
     const { op, action, fields } = current.complete
     const point = CONFIG.entity[current.entity].op[op].points
       .find((one: any) => (action ?? null) === (one.select?.$action ?? null))
-    const path = '/' + point.parts.map((part: string) => /^\{/.test(part) ? 'p1' : part).join('/')
-    deepStrictEqual([endings()[0].method, endings()[0].url.split('?')[0]], [point.method, path])
+    deepStrictEqual([endings()[0].method, endings()[0].url.split('?')[0]], [point.method, urlOf(point)])
     for (const name of Object.keys(fields)) {
       ok((endings()[0].url + endings()[0].body).includes(name), name)
     }

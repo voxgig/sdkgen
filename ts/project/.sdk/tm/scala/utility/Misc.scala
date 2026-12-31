@@ -671,14 +671,19 @@ object Param {
 
   private val Placeholder = "\\{([^{}/]+)\\}".r
 
+  // The names of the {name} placeholders in a text, in order.
+  def pathNames(text: Object): Seq[String] = text match {
+    case s: String => Placeholder.findAllMatchIn(s).map(_.group(1)).toList
+    case _ => Nil
+  }
+
   // A direct call's path parameters: the call's own, and the client's params
   // option for each other placeholder its path names.
   def directParams(ctx: Context, path: String, params: JMap[String, Object]): JMap[String, Object] = {
     val out = new LinkedHashMap[String, Object]()
     if (params != null) out.putAll(params)
 
-    for (found <- Placeholder.findAllMatchIn(if (path == null) "" else path)) {
-      val name = found.group(1)
+    for (name <- pathNames(path)) {
       if (out.get(name) == null) {
         val v = directDefault(ctx, name)
         if (v != null) out.put(name, v)

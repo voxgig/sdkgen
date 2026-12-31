@@ -238,8 +238,8 @@ final class CodecTest: XCTestCase {
   static func needs(_ point: VMap) -> VMap {
     let out = VMap()
     for part in gp(point, "parts").asList?.items ?? [] {
-      if let text = part.asString, text.hasPrefix("{"), text.hasSuffix("}"), 2 < text.count {
-        out.entries[String(text.dropFirst().dropLast())] = .string("p1")
+      for piece in (part.asString ?? "").components(separatedBy: "{").dropFirst() {
+        if let end = piece.firstIndex(of: "}") { out.entries[String(piece[..<end])] = .string("p1") }
       }
     }
     for arg in gpath(point, "args", "params").asList?.items ?? [] {

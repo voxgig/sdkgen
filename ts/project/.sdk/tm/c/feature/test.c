@@ -379,23 +379,34 @@ static const char* declared_id_field(voxgig_value* config, const char* entname) 
   return ('\0' == f[0] || 0 == strcmp(f, "id")) ? NULL : f;
 }
 
+static const char* part_text(voxgig_value* part) {
+  return voxgig_is_string(part) ? voxgig_as_string(part) : "";
+}
+
 // The names of a route's path parameters, in order.
 static voxgig_value* path_params(voxgig_value* point) {
-  voxgig_value* names = v_list();
+  voxgig_value* out = v_list();
   voxgig_value* parts = getp(point, "parts");
-  if (!voxgig_is_list(parts)) return names;
-  voxgig_list* pl = voxgig_as_list(parts);
-  for (size_t i = 0; i < pl->len; i++) {
-    if (!voxgig_is_string(pl->items[i])) continue;
-    const char* part = voxgig_as_string(pl->items[i]);
-    size_t n = strlen(part);
-    if (n < 3 || '{' != part[0] || '}' != part[n - 1]) continue;
-    char* name = strdup(part + 1);
-    name[n - 2] = '\0';
-    voxgig_list_push(voxgig_as_list(names), v_str(name));
-    free(name);
+  for (size_t i = 0; voxgig_is_list(parts) && i < voxgig_as_list(parts)->len; i++) {
+    voxgig_list* names = voxgig_as_list(path_names(part_text(voxgig_as_list(parts)->items[i])));
+    for (size_t n = 0; n < names->len; n++) {
+      voxgig_list_push(voxgig_as_list(out), v_share(names->items[n]));
+    }
   }
-  return names;
+  return out;
+}
+
+// The parameter each part of a path starts with, where it starts with one.
+static voxgig_value* lead_params(voxgig_value* point) {
+  voxgig_value* out = v_list();
+  voxgig_value* parts = getp(point, "parts");
+  for (size_t i = 0; voxgig_is_list(parts) && i < voxgig_as_list(parts)->len; i++) {
+    const char* text = part_text(voxgig_as_list(parts)->items[i]);
+    voxgig_list* names = voxgig_as_list(path_names(text));
+    if ('{' != text[0] || 0 == names->len) continue;
+    voxgig_list_push(voxgig_as_list(out), v_share(names->items[0]));
+  }
+  return out;
 }
 
 // The parameter the entity's own route ends in, else the one query parameter
@@ -409,7 +420,7 @@ static voxgig_value* route_id_field(voxgig_value* config, const char* entname) {
     voxgig_value* points = getpath_c(config, keys);
     if (!voxgig_is_list(points)) continue;
     voxgig_value* best = pick_point(points);
-    voxgig_value* names = path_params(best);
+    voxgig_value* names = lead_params(best);
     size_t count = voxgig_as_list(names)->len;
     voxgig_value* last = 0 < count ? voxgig_as_list(names)->items[count - 1] : NULL;
     if (NULL != last && point_terminal(best)) return last;

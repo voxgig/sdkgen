@@ -294,18 +294,14 @@ object SdkBinaryTestMain {
   }
 
   private def urlOf(point: JMap[String, Object]): String =
-    "/" + listOf(point.get("parts")).map {
-      case s: String if s.startsWith("{") => "p1"
-      case s => String.valueOf(s)
-    }.mkString("/")
+    ("/" + listOf(point.get("parts")).mkString("/")).replaceAll("\\{[^{}/]+\\}", "p1").split("[?#]", 2)(0)
 
   // The match and data a call on the point needs: its path parameters and the
   // fields its selector requires.
   private def params(point: JMap[String, Object]): JMap[String, Object] = {
     val out = new LinkedHashMap[String, Object]()
-    listOf(point.get("parts")).foreach {
-      case s: String if s.startsWith("{") && s.endsWith("}") => out.put(s.substring(1, s.length - 1), "p1")
-      case _ =>
+    for (part <- listOf(point.get("parts")); m <- "\\{([^{}/]+)\\}".r.findAllMatchIn(String.valueOf(part))) {
+      out.put(m.group(1), "p1")
     }
     listOf(prop(point.get("select"), "exist")).foreach(key => out.putIfAbsent(String.valueOf(key), "p1"))
     out
@@ -1043,6 +1039,23 @@ object SdkBinaryTestMain {
         same(mediaType + " type", answered, info(h).get("type"))
       }
     }
+    if (listOf(slot.point.get("parts")).exists(part => String.valueOf(part).contains("{")))
+      add("S13 each record that the path names answers its own file") {
+        def at(key: String): JMap[String, Object] = {
+          val out = new LinkedHashMap[String, Object]()
+          held(slot).keySet().toArray(Array.empty[String]).foreach(name => out.put(name, key))
+          out
+        }
+        val file = if ("" == slot.slot) "$body" else slot.slot
+        val sdk = ProjectNameSDK.testSDK(om(
+          "entity" -> om(slot.entity -> om("p1" -> at("p1"), "p2" -> at("p2"))),
+          "binary" -> om(slot.entity -> om("p1" -> om(file -> "one"), "p2" -> om(file -> "two")))),
+          SdkTestSupport.atPath(om("feature" -> om("binary" -> om("active" -> B(true))))))
+        def read(key: String): String = new String(bytes(handle(sdk, slot, at(key))._2), "UTF-8")
+        same("the first record", "one", read("p1"))
+        same("the second record", "two", read("p2"))
+        same("no such record", I(404), I(refused(read("p3")).status))
+      }
     if (has("stream")) add("S5 stream() and pipe()") {
       val (_, h) = handle(mock(), slot)
       same("stream", seed, readAll(call(h, "stream", null, null).asInstanceOf[InputStream]))

@@ -219,12 +219,14 @@ std::string urlOf(const Value& point) {
   std::string out;
   Value parts = getp(point, "parts");
   if (parts.is_list()) {
-    for (const auto& p : *parts.as_list()) {
-      std::string s = as_str(p);
-      out += "/" + (!s.empty() && '{' == s[0] ? std::string("p1") : s);
-    }
+    for (const auto& p : *parts.as_list()) out += "/" + as_str(p);
   }
-  return out;
+  for (std::size_t at = out.find('{'); std::string::npos != at; at = out.find('{', at)) {
+    const std::size_t end = out.find('}', at);
+    if (std::string::npos == end) break;
+    out.replace(at, end + 1 - at, "p1");
+  }
+  return out.substr(0, out.find_first_of("?#"));
 }
 
 Value pathParams(const Value& point) {
@@ -233,8 +235,10 @@ Value pathParams(const Value& point) {
   if (parts.is_list()) {
     for (const auto& p : *parts.as_list()) {
       std::string s = as_str(p);
-      if (2 < s.size() && '{' == s.front() && '}' == s.back()) {
-        map_put(out, s.substr(1, s.size() - 2), Value("p1"));
+      for (std::size_t at = s.find('{'); std::string::npos != at; at = s.find('{', at + 1)) {
+        const std::size_t end = s.find('}', at);
+        if (std::string::npos == end) break;
+        map_put(out, s.substr(at + 1, end - at - 1), Value("p1"));
       }
     }
   }
@@ -1572,6 +1576,29 @@ void storeCases(const Slot& s) {
         (info ? info->type.value_or("none") : std::string("nothing")));
     }
   });
+  if (!sortedKeys(pathParams(s.point)).empty()) {
+    store(label, "each record that the path names answers its own file", [&]() {
+      auto at = [&](const std::string& key) {
+        Value out = vmap();
+        for (const auto& name : sortedKeys(held(s))) map_put(out, name, Value(key));
+        return out;
+      };
+      auto sdk = ProjectNameSDK::testSDK(
+        vmap({ { "entity", vmap({ { s.entity, vmap({ { "p1", at("p1") }, { "p2", at("p2") } }) } }) },
+          { "binary", vmap({ { s.entity, vmap({ { "p1", vmap({ { keyOf(s), Value("one") } }) },
+            { "p2", vmap({ { keyOf(s), Value("two") } }) } }) } }) } }),
+        sdktest::atPath(vmap({ { "feature", vmap({ { "binary", vmap({ { "active", Value(true) } }) } }) } })));
+      auto read = [&](const std::string& key) {
+        SdkEntityPtr e = entityOf(sdk, s);
+        e->data(at(key));
+        e->match(at(key));
+        return bytesOf(binaryHandle(e, s.slot.empty() ? std::nullopt : std::optional<std::string>(s.slot)).bytes());
+      };
+      expect("one" == read("p1") && "two" == read("p2"), "a record answers another's file");
+      auto err = refused([&]() { read("p3"); });
+      expect(err && 404 == err->status, err ? err->code + ": " + err->msg : std::string("it did not fail"));
+    });
+  }
   store(label, "a range of the seed", [&]() {
     auto h = handle(offline(s), s);
     expect(seed.substr(10, 5) == bytesOf(h.bytes(vmap({ { "range", vmap({ { "start", Value(10) },

@@ -2491,14 +2491,20 @@ let slot_kind (config : value) (entname : string) (point : value) (opname : stri
   then Some "parts"
   else None
 
-let path_params (point : value) : string list =
+let part_texts (point : value) : string list =
   match getp point "parts" with
-  | List r -> List.filter_map (function
-      | Str p when String.length p > 2 && p.[0] = '{' && p.[String.length p - 1] = '}'
-                   && not (String.contains (String.sub p 1 (String.length p - 2)) '/') ->
-        Some (String.sub p 1 (String.length p - 2))
-      | _ -> None) !r
+  | List r -> List.filter_map (function Str p -> Some p | _ -> None) !r
   | _ -> []
+
+let path_params (point : value) : string list =
+  List.concat_map path_names (part_texts point)
+
+(* The parameter each part of a path starts with, where it starts with one. *)
+let lead_params (point : value) : string list =
+  List.concat_map (fun part ->
+      match path_names part with
+      | name :: _ when part.[0] = '{' -> [name]
+      | _ -> []) (part_texts point)
 
 let seed_bytes (v : value) : string =
   match v with
@@ -2802,7 +2808,7 @@ let test_feature () : feature =
       | [] -> Option.value fallback ~default:"id"
       | opname :: rest ->
         let best = pick_point (getpath_s config ("entity." ^ entname ^ ".op." ^ opname ^ ".points")) in
-        let own = last (path_params best) in
+        let own = last (lead_params best) in
         (match own, reqd_names best "query" with
          | Some name, _ when point_terminal best -> name
          | _, [name] -> name

@@ -43,8 +43,7 @@ defmodule ProjectName.MakePoint do
   # a value for, looked up as param_impl looks them up.
   defp unfilled(ctx, point) do
     for part <- H.elements(S.getprop(point, "parts")),
-        is_binary(part),
-        [_, name] <- Regex.scan(~r/\{([^{}\/]+)\}/, part),
+        name <- Param.path_names(part),
         Param.param_value(ctx, point, name) == nil,
         do: name
   end

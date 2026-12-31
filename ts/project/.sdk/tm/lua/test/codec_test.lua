@@ -134,11 +134,8 @@ local TRANSFER_HEADERS = { ["accept-encoding"] = true, ["content-length"] = true
 -- selector requires.
 local function params(point)
   local out = {}
-  for _, part in ipairs(point.parts or {}) do
-    local name = type(part) == "string" and part:match("^{(.+)}$") or nil
-    if name ~= nil then
-      out[name] = "p1"
-    end
+  for name in table.concat(point.parts or {}, "/"):gmatch("{([^{}/]+)}") do
+    out[name] = "p1"
   end
   local exist = type(point.select) == "table" and point.select.exist or nil
   for _, name in ipairs(type(exist) == "table" and exist or {}) do

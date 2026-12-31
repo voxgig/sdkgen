@@ -7,7 +7,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
 import java.util.function.Predicate;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -163,14 +162,18 @@ public final class Param {
 
   private static final Pattern PLACEHOLDER = Pattern.compile("\\{([^{}/]+)\\}");
 
+  // The names of the {name} placeholders in a text, in order.
+  public static List<String> pathNames(Object text) {
+    return PLACEHOLDER.matcher(text == null ? "" : String.valueOf(text)).results()
+        .map((found) -> found.group(1)).toList();
+  }
+
   // A direct call's path parameters: the call's own, and the client's params
   // option for each other placeholder its path names.
   static Map<String, Object> directParams(Context ctx, String path, Map<String, Object> params) {
     Map<String, Object> out = params == null ? new LinkedHashMap<>() : new LinkedHashMap<>(params);
 
-    Matcher found = PLACEHOLDER.matcher(path == null ? "" : path);
-    while (found.find()) {
-      String name = found.group(1);
+    for (String name : pathNames(path)) {
       if (out.get(name) == null) {
         Object val = directDefault(ctx, name);
         if (val != null) {

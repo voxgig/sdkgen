@@ -149,6 +149,13 @@ sub direct_default {
   return param_default($ctx, $name);
 }
 
+# The names of the {name} placeholders in a text, in order.
+# (Any $text) -> Str list
+sub path_names {
+  my ($text) = @_;
+  return (defined $text && !ref $text ? $text : '') =~ /\{([^{}\/]+)\}/g;
+}
+
 # A direct call's path parameters: the call's own, and the client's params
 # option for each other placeholder its path names.
 # (ProjectNameContext $ctx, Str $path, HashRef|undef $params) -> HashRef
@@ -156,7 +163,7 @@ sub direct_params {
   my ($ctx, $path, $params) = @_;
   my $out = { %{ $params || {} } };
 
-  for my $name ((defined $path && !ref $path ? $path : '') =~ /\{([^{}\/]+)\}/g) {
+  for my $name (path_names($path)) {
     next if defined $out->{$name};
     my $val = direct_default($ctx, $name);
     $out->{$name} = $val if defined $val;

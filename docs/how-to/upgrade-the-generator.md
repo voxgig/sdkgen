@@ -8751,6 +8751,21 @@ Where it fills none, the call fails with `point_no_match`, whose message names t
 missing parameters. A program that looks for `url_param_missing` there looks for
 `point_no_match` now. An operation with a single endpoint fails as before.
 
+### Expect test mode to find a record by a parameter inside a segment
+
+This part is for tests with a client in test mode, of an API that puts a path parameter
+inside a segment, as in `/media/{id}.mp3`.
+
+Where a call moves a file at such a path, test mode did not look at that parameter. It
+took the first record, or the first one that the other parameters of the path match, so
+each call read the same file. It now takes the record that the call names, and answers
+`404` where there is none. A test that asks for a record that it did not seed now fails:
+let it seed the record, or ask for one that is there.
+
+A record that is seeded or created without that parameter now holds its key there, as
+`code` for `/track/{code}.json`. Before, it held the key under a name cut from the path,
+such as `code}.jso`, and a load by the `code` of a record just created failed with `404`.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests

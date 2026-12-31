@@ -139,7 +139,7 @@ class BinaryTest {
   internal fun params(point: Map<String, Any?>): MutableMap<String, Any?> {
     val out = linkedMapOf<String, Any?>()
     for (part in point["parts"] as? List<*> ?: listOf<Any?>()) {
-      Regex("^\\{(.+)\\}$").matchEntire(part.toString())?.let { out[it.groupValues[1]] = "p1" }
+      for (m in Regex("\\{([^{}/]+)\\}").findAll(part.toString())) out[m.groupValues[1]] = "p1"
     }
     for (key in sub(point, "select")["exist"] as? List<*> ?: listOf<Any?>()) {
       out.putIfAbsent(key.toString(), "p1")
@@ -149,7 +149,7 @@ class BinaryTest {
 
   private fun urlOf(point: Map<String, Any?>): String =
     (point["parts"] as? List<*> ?: listOf<Any?>())
-      .joinToString("") { "/" + if (it.toString().startsWith("{")) "p1" else it.toString() }
+      .joinToString("") { "/" + it.toString().replace(Regex("\\{[^{}/]+\\}"), "p1") }.split('?', '#').first()
 
   internal fun sub(node: Any?, key: String): Map<String, Any?> =
     (node as? Map<String, Any?>)?.get(key) as? Map<String, Any?> ?: emptyMap()
@@ -1046,6 +1046,20 @@ class BinaryTest {
             assertArrayEquals(seeded(slot), h.bytes(), type.toString())
             assertEquals(answered, h.info()["type"], type.toString())
           }
+        }
+      }
+
+      if ("{" in slot.point["parts"].toString()) {
+        add(slot, "each record that the path names answers its own file") {
+          val at = { key: String -> arguer.held(slot).mapValues { key } }
+          val file = if ("" == slot.slot) "\$body" else slot.slot
+          val sdk = ProjectNameSDK.testSDK(
+            linkedMapOf("entity" to linkedMapOf(slot.entity to linkedMapOf("p1" to at("p1"), "p2" to at("p2"))),
+              "binary" to linkedMapOf(slot.entity to
+                linkedMapOf("p1" to linkedMapOf(file to "one"), "p2" to linkedMapOf(file to "two")))),
+            RunnerSupport.atPath(linkedMapOf("feature" to linkedMapOf("binary" to linkedMapOf("active" to true)))))
+          assertEquals(listOf("one", "two"), listOf("p1", "p2").map { String(H(sdk, slot, at(it)).bytes()) })
+          assertEquals(404, refused { H(sdk, slot, at("p3")).bytes() }.status)
         }
       }
 

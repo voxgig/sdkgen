@@ -265,9 +265,21 @@ static void url_of(voxgig_value* point, char* out, size_t cap) {
   voxgig_list* pl = voxgig_is_list(parts) ? voxgig_as_list(parts) : NULL;
   for (size_t i = 0; NULL != pl && i < pl->len && o + 2 < cap; i++) {
     const char* p = voxgig_is_string(pl->items[i]) ? voxgig_as_string(pl->items[i]) : "";
-    o += (size_t)snprintf(out + o, cap - o, "/%s", '{' == p[0] ? "p1" : p);
+    out[o++] = '/';
+    while ('\0' != *p && o + 2 < cap) {
+      const char* end = '{' == *p ? strchr(p, '}') : NULL;
+      if (NULL == end) {
+        out[o++] = *p++;
+      }
+      else {
+        out[o++] = 'p';
+        out[o++] = '1';
+        p = end + 1;
+      }
+    }
   }
   out[o] = '\0';
+  out[strcspn(out, "?#")] = '\0';
 }
 
 static voxgig_value* path_params(voxgig_value* point) {
@@ -276,10 +288,11 @@ static voxgig_value* path_params(voxgig_value* point) {
   voxgig_list* pl = voxgig_is_list(parts) ? voxgig_as_list(parts) : NULL;
   for (size_t i = 0; NULL != pl && i < pl->len; i++) {
     const char* p = voxgig_is_string(pl->items[i]) ? voxgig_as_string(pl->items[i]) : "";
-    size_t n = strlen(p);
-    if (2 < n && '{' == p[0] && '}' == p[n - 1]) {
+    for (const char* open = strchr(p, '{'); NULL != open; open = strchr(open + 1, '{')) {
+      const char* end = strchr(open, '}');
+      if (NULL == end) break;
       char name[128];
-      snprintf(name, sizeof(name), "%.*s", (int)(n - 2), p + 1);
+      snprintf(name, sizeof(name), "%.*s", (int)(end - open - 1), open + 1);
       setp(out, name, v_str("p1"));
     }
   }
@@ -1883,6 +1896,38 @@ static bool s_type(const Slot* s) {
   }
   return answered_as(s, NULL, first) &&
     answered_as(s, "x-other/x-other", any ? "x-other/x-other" : first);
+}
+
+static voxgig_value* held_as(const Slot* s, const char* key) {
+  voxgig_value* out = held_by(s);
+  voxgig_map* m = voxgig_as_map(out);
+  for (size_t i = 0; i < m->len; i++) setp(out, m->entries[i].key, v_str(key));
+  return out;
+}
+
+// Two records, each with a file of its own, and a third that is not held.
+static bool s_record(const Slot* s) {
+  static const char* const CASES[][2] = { { "p1", "one" }, { "p2", "two" }, { "p3", NULL } };
+  ProjectNameSDK* sdk = test_sdk(cmap(2,
+    "entity", cmap(1, s->entity, cmap(2, "p1", held_as(s, "p1"), "p2", held_as(s, "p2"))),
+    "binary", cmap(1, s->entity, cmap(2, "p1", cmap(1, key_of(s), v_str("one")),
+      "p2", cmap(1, key_of(s), v_str("two"))))),
+    at_path(cmap(1, "feature", cmap(1, "binary", cmap(1, "active", v_bool(true))))));
+  for (size_t i = 0; i < 3; i++) {
+    const char* want = CASES[i][1];
+    Entity* ent = NULL;
+    BinaryHandle h = handle(sdk, s, &ent);
+    ent->vt->data(ent, held_as(s, CASES[i][0]));
+    ent->vt->matchv(ent, held_as(s, CASES[i][0]));
+    PNError* err = NULL;
+    size_t len = 0;
+    uint8_t* got = binary_handle_bytes(&h, NULL, NULL, &len, &err);
+    bool same = NULL == want ? NULL != err && 404 == err->status
+      : NULL == err && NULL != got && strlen(want) == len && 0 == memcmp(got, want, len);
+    free(got);
+    EXPECT(same, CASES[i][0]);
+  }
+  return true;
 }
 
 // S2
@@ -7626,6 +7671,9 @@ int main(void) {
     run_store(label, "bytes() reads the seed, tagged", s_bytes, s);
     run_store(label, "a type that its read does not declare, or none, is answered as the one it does",
       s_type, s);
+    if (0 < voxgig_as_map(path_params(s->point))->len) {
+      run_store(label, "each record that the path names answers its own file", s_record, s);
+    }
     run_store(label, "a range of the seed", s_range, s);
     run_store(label, "a read is conditional", s_conditional, s);
     run_store(label, "a seeded digest that does not match", s_mismatch, s);

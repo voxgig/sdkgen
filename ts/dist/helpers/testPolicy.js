@@ -334,11 +334,8 @@ function flowLoadReadsRecord(entity, step) {
 }
 // The entity's own id as a step binds it under the route's name for it.
 function flowOwnIdParams(entity, step) {
-    const own = new Set(plainPoints(entity, step?.o).map((point) => {
-        const parts = (0, pointPath_1.pointParts)(point);
-        const last = parts[parts.length - 1] ?? '';
-        return last.startsWith('{') ? last.slice(1, -1) : '';
-    }));
+    const own = new Set(plainPoints(entity, step?.o).filter(pointPath_1.pointTerminalParam)
+        .map((point) => (0, pointPath_1.pointLeadParams)(point).pop()));
     return (0, getMatchEntries_1.getMatchEntries)(step).map(([name]) => name)
         .filter((name) => 'id' !== name && !name.endsWith('$') && own.has(name));
 }

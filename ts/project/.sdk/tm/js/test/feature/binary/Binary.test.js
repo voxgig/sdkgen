@@ -9,7 +9,7 @@ const { ProjectNameSDK } = require('../../..')
 const { atPath } = require('../../utility/index')
 const {
   accessors, client, CONFIG, featured, handle, has, held, lacking, needs, partials, PROBE,
-  recording, refused, SET_HEADERS, sha, tmpdir, TRANSFER_HEADERS,
+  recording, refused, SET_HEADERS, sha, tmpdir, TRANSFER_HEADERS, urlOf,
 } = require('./BinarySupport')
 
 
@@ -181,7 +181,7 @@ function shortFetch() {
 
 function readCases(slot) {
   const label = slot.entity + '.' + slot.op + (('' === slot.slot) ? '' : ':' + slot.slot)
-  const url = '/' + (slot.point.parts || []).map((p) => /^\{/.test(p) ? 'p1' : p).join('/')
+  const url = urlOf(slot.point)
   const out = []
   const add = (name, run) =>
     out.push({ name: label + ': ' + name, run: (net) => run(net, net.base) })
@@ -711,8 +711,7 @@ describe('binary', { skip: SKIP || lacking('', ANY) }, () => {
 
   const point = (url) => {
     for (const s of [...found.read, ...found.write]) {
-      const u = '/' + (s.point.parts || []).map((p) => /^\{/.test(p) ? 'p1' : p).join('/')
-      if (u === url) return s.point
+      if (url === urlOf(s.point)) return s.point
     }
     return undefined
   }
@@ -896,6 +895,25 @@ describe('binary: store', { skip: SKIP || lacking('store', READ) }, () => {
         strictEqual(h.info().type, answered)
       }
     })
+
+    if ((slot.point.parts || []).join('/').includes('{')) {
+      add(slot, 'each record that the path names answers its own file', async () => {
+        const at = (key) => Object.fromEntries(Object.keys(held(slot)).map((name) => [name, key]))
+        const content = (byte) => ({ [slot.slot || '$body']: new Uint8Array([byte]) })
+        const sdk = ProjectNameSDK.test({
+          entity: { [slot.entity]: { p1: at('p1'), p2: at('p2') } },
+          binary: { [slot.entity]: { p1: content(1), p2: content(2) } },
+        }, atPath({ feature: { binary: { active: true } } }))
+        const read = async (key) => {
+          const { ent, h } = handle(sdk, slot)
+          ent.data(at(key))
+          ent.match(at(key))
+          return Buffer.from(await h.bytes())[0]
+        }
+        deepStrictEqual([await read('p1'), await read('p2')], [1, 2])
+        strictEqual((await refused(read('p3'))).status, 404)
+      })
+    }
 
     if (has('stream')) {
       add(slot, 'stream() and pipe() read the slot', async () => {

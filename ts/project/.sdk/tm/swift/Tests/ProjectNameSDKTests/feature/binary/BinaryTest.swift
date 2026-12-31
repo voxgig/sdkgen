@@ -734,8 +734,8 @@ final class BinaryTest: XCTestCase {
   static func needs(_ point: VMap) -> VMap {
     let out = VMap()
     for part in gp(point, "parts").asList?.items ?? [] {
-      if let text = part.asString, text.hasPrefix("{"), text.hasSuffix("}"), 2 < text.count {
-        out.entries[String(text.dropFirst().dropLast())] = .string("p1")
+      for piece in (part.asString ?? "").components(separatedBy: "{").dropFirst() {
+        if let end = piece.firstIndex(of: "}") { out.entries[String(piece[..<end])] = .string("p1") }
       }
     }
     for arg in gpath(point, "args", "params").asList?.items ?? [] {
@@ -753,10 +753,12 @@ final class BinaryTest: XCTestCase {
 
   static func url(_ point: VMap) -> String {
     let parts: [String] = (gp(point, "parts").asList?.items ?? []).map { part in
-      let text = part.asString ?? ""
-      return text.hasPrefix("{") ? "p1" : text
+      let pieces = (part.asString ?? "").components(separatedBy: "{")
+      return pieces[0] + pieces.dropFirst().map { piece in
+        "p1" + String(piece.drop(while: { $0 != "}" }).dropFirst())
+      }.joined()
     }
-    return "/" + parts.joined(separator: "/")
+    return "/" + String(parts.joined(separator: "/").prefix(while: { $0 != "?" && $0 != "#" }))
   }
 
   static func sortedKeys(_ map: VMap) -> [String] {
@@ -1656,6 +1658,30 @@ final class BinaryTest: XCTestCase {
           try check(try h.bytes(nil, nil) == seeded(slot), (type ?? "none") + ": the seed differs")
           let got = try h.info()?.entries["type"]?.asString
           try check(got == answered, (type ?? "none") + " is answered as " + (got ?? "none"))
+        }
+      }
+
+      if (gp(slot.point, "parts").asList?.items ?? []).contains(where: { ($0.asString ?? "").contains("{") }) {
+        add(slot, "each record that the path names answers its own file") {
+          func at(_ key: String) -> VMap {
+            let out = VMap()
+            for name in heldBy(slot).entries.keys { out.entries[name] = .string(key) }
+            return out
+          }
+          let file = slot.name.isEmpty ? "$body" : slot.name
+          let records = vm(("p1", .map(at("p1"))), ("p2", .map(at("p2"))))
+          let files = vm(("p1", .map(vm((file, .string("one"))))), ("p2", .map(vm((file, .string("two"))))))
+          let active = vm(("binary", .map(vm(("active", .bool(true))))))
+          let sdk = try ProjectNameSDK.testSDK(
+            vm(("entity", .map(vm((slot.entity, .map(records))))), ("binary", .map(vm((slot.entity, .map(files)))))),
+            SdkRunner.atPath(vm(("feature", .map(active)))))
+          func read(_ key: String) throws -> Data {
+            let (_, h) = try handleOf(sdk, slot, at(key))
+            return try h.bytes(nil, nil)
+          }
+          try check(try read("p1") == Data("one".utf8), "the first record answers another file")
+          try check(try read("p2") == Data("two".utf8), "the second record answers another file")
+          try check(refused { _ = try read("p3") }?.status == 404, "a record that is not held answers a file")
         }
       }
 

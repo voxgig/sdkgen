@@ -293,11 +293,8 @@ end
 -- selector requires.
 local function params(point)
   local out = {}
-  for _, part in ipairs(point.parts or {}) do
-    local name = type(part) == "string" and part:match("^{(.+)}$") or nil
-    if name ~= nil then
-      out[name] = "p1"
-    end
+  for name in table.concat(point.parts or {}, "/"):gmatch("{([^{}/]+)}") do
+    out[name] = "p1"
   end
   local exist = type(point.select) == "table" and point.select.exist or nil
   for _, name in ipairs(type(exist) == "table" and exist or {}) do
@@ -360,11 +357,8 @@ end
 
 
 local function url_of(point)
-  local parts = {}
-  for _, p in ipairs(point.parts or {}) do
-    parts[#parts + 1] = p:match("^{") and "p1" or p
-  end
-  return "/" .. table.concat(parts, "/")
+  local path = table.concat(point.parts or {}, "/"):gsub("{[^{}/]+}", "p1")
+  return "/" .. path:match("^[^?#]*")
 end
 
 
@@ -1219,6 +1213,30 @@ local function store_cases()
         assert.are.equal(case[2], h:info().type)
       end
     end)
+
+    if table.concat(slot.point.parts or {}, "/"):find("{", 1, true) then
+      add("each record that the path names answers its own file", function()
+        local function at(key)
+          local out = held(slot)
+          for name in pairs(out) do out[name] = key end
+          return out
+        end
+        local file = slot.slot == "" and "$body" or slot.slot
+        local c = sdk.test({
+          entity = { [slot.entity] = { p1 = at("p1"), p2 = at("p2") } },
+          binary = { [slot.entity] = { p1 = { [file] = "one" }, p2 = { [file] = "two" } } },
+        }, runner.at_path({ feature = { binary = { active = true } } }))
+        local function read(key)
+          local ent, h = handle(c, slot)
+          ent:data_set(at(key))
+          ent:match_set(at(key))
+          return h:bytes()
+        end
+        assert.are.equal("one", assert(read("p1")))
+        assert.are.equal("two", assert(read("p2")))
+        assert.are.equal(404, refused(function() return read("p3") end).status)
+      end)
+    end
 
     add("bytes() reads ranges", function()
       local _, _, h = offline()

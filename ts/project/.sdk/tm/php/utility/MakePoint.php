@@ -17,14 +17,9 @@ class ProjectNameMakePoint
     private static function unfilled(ProjectNameContext $ctx, mixed $point): array
     {
         $parts = \Voxgig\Struct\Struct::getprop($point, 'parts');
-        $missing = [];
-        preg_match_all('/\{([^{}\/]+)\}/', implode('/', is_array($parts) ? $parts : []), $found);
-        foreach ($found[1] as $name) {
-            if (null === ProjectNameParam::value($ctx, $point, $name)) {
-                $missing[] = $name;
-            }
-        }
-        return $missing;
+        $names = ProjectNameParam::pathNames(implode('/', is_array($parts) ? $parts : []));
+        return array_values(array_filter($names,
+            fn($name) => null === ProjectNameParam::value($ctx, $point, $name)));
     }
 
     /** @return list<string> */

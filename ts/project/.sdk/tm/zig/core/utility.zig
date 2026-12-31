@@ -811,8 +811,7 @@ fn unfilled_params(ctx: *Context, point: Value) [][]const u8 {
     if (parts == .array) {
         for (parts.array.data.items) |part| {
             if (part != .string) continue;
-            for (placeholders(part.string)) |found| {
-                const name = found[1 .. found.len - 1];
+            for (path_names(part.string)) |name| {
                 if (h.is_noval(param_value(ctx, point, name))) missing.append(h.A(), name) catch {};
             }
         }
@@ -1173,6 +1172,13 @@ fn placeholders(text: []const u8) [][]const u8 {
         }
     }
     return out.toOwnedSlice(h.A()) catch &.{};
+}
+
+// Their names, without the braces.
+pub fn path_names(text: []const u8) [][]const u8 {
+    const names = placeholders(text);
+    for (names, 0..) |found, i| names[i] = found[1 .. found.len - 1];
+    return names;
 }
 
 pub const UrlParts = struct { route: []const u8, query: []const u8, fragment: []const u8 };
@@ -1847,8 +1853,7 @@ pub fn direct_params(ctx: *Context, path: []const u8, params: Value) Value {
         while (it.next()) |kv| h.setp(out, kv.key_ptr.*, kv.value_ptr.*);
     }
 
-    for (placeholders(path)) |placeholder| {
-        const name = placeholder[1 .. placeholder.len - 1];
+    for (path_names(path)) |name| {
         if (h.is_noval(h.getp(out, name))) {
             const val = direct_default(ctx, name);
             if (!h.is_noval(val)) h.setp(out, name, val);

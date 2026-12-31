@@ -220,7 +220,7 @@ function isNumeric(type) {
 // seeded record's key: the last in a path that ends in one, the only query parameter
 // required, or else the last in a path that ends in a literal.
 function ownRouteParam(ent) {
-    const lastInPath = (pt) => (0, pointPath_1.pointSegments)(pt).map((seg) => seg.var).filter((name) => null != name).pop();
+    const lastInPath = (pt) => (0, pointPath_1.pointLeadParams)(pt).pop();
     const own = ['load', 'remove', 'update', 'patch'].map((op) => (0, opShape_1.ownPoint)((0, opShape_1.selectablePoints)(ent?.op?.[op]).filter((pt) => false !== pt?.a)));
     for (const pt of own) {
         if ((0, pointPath_1.pointTerminalParam)(pt)) {

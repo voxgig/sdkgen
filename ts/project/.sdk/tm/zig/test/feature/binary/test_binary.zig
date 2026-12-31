@@ -377,8 +377,12 @@ fn params(point: Value) Value {
     const out = h.omap();
     for (items(h.getp(point, "parts"))) |part| {
         if (part != .string) continue;
-        const s = part.string;
-        if (2 < s.len and s[0] == '{' and s[s.len - 1] == '}') h.setp(out, s[1 .. s.len - 1], h.vstr("p1"));
+        var pieces = std.mem.splitScalar(u8, part.string, '{');
+        _ = pieces.first();
+        while (pieces.next()) |piece| {
+            const end = std.mem.indexOfScalar(u8, piece, '}') orelse continue;
+            h.setp(out, piece[0..end], h.vstr("p1"));
+        }
     }
     for (items(h.getp(h.getp(point, "select"), "exist"))) |f| {
         if (f == .string and h.getp(out, f.string) == .null) h.setp(out, f.string, h.vstr("p1"));
@@ -391,9 +395,16 @@ fn urlOf(point: Value) []const u8 {
     for (items(h.getp(point, "parts"))) |part| {
         out.append(A(), '/') catch {};
         if (part != .string) continue;
-        out.appendSlice(A(), if (0 < part.string.len and part.string[0] == '{') "p1" else part.string) catch {};
+        var rest: []const u8 = part.string;
+        while (std.mem.indexOfScalar(u8, rest, '{')) |open| {
+            const end = std.mem.indexOfScalarPos(u8, rest, open, '}') orelse break;
+            out.appendSlice(A(), rest[0..open]) catch {};
+            out.appendSlice(A(), "p1") catch {};
+            rest = rest[end + 1 ..];
+        }
+        out.appendSlice(A(), rest) catch {};
     }
-    return out.items;
+    return out.items[0 .. std.mem.indexOfAny(u8, out.items, "?#") orelse out.items.len];
 }
 
 const Slot = struct {
@@ -1476,6 +1487,13 @@ fn answeredAs(s: Slot, ty: ?[]const u8, want: []const u8) !void {
     try eqStr((e.xinfo.?(e.ptr, s.slot) orelse return fail("no info", .{})).ty, want, "type");
 }
 
+// What the slot's entity holds, each value the one given.
+fn heldAs(s: Slot, value: []const u8) Value {
+    const out = h.omap();
+    for (keys(heldBy(s))) |name| h.setp(out, name, h.vstr(value));
+    return out;
+}
+
 fn offlineSeeded(s: Slot, seed: Value) *sdk.SDK {
     const key = if (0 == s.slot.len) "$body" else s.slot;
     const testopts = h.jo(&.{
@@ -1485,7 +1503,7 @@ fn offlineSeeded(s: Slot, seed: Value) *sdk.SDK {
     return sdk.test_sdk(testopts, fh.at_path(h.jo(&.{.{ "feature", h.jo(&.{.{ "binary", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }})));
 }
 
-const StoreWhich = enum { read, untyped, types, range, if_match, digest, stream, save, put, put_digest, put_stream };
+const StoreWhich = enum { read, untyped, types, records, range, if_match, digest, stream, save, put, put_digest, put_stream };
 
 const StoreCase = struct { name: []const u8, slot: Slot, read: Slot, which: StoreWhich };
 
@@ -1514,6 +1532,25 @@ fn runStore(c: StoreCase) !void {
             }
             try answeredAs(s, null, types[0]);
             try answeredAs(s, "x-other/x-other", other);
+        },
+        .records => {
+            const key = if (0 == s.slot.len) "$body" else s.slot;
+            const testopts = h.jo(&.{
+                .{ "entity", h.jo(&.{.{ s.entity, h.jo(&.{ .{ "p1", heldAs(s, "p1") }, .{ "p2", heldAs(s, "p2") } }) }}) },
+                .{ "binary", h.jo(&.{.{ s.entity, h.jo(&.{
+                    .{ "p1", h.jo(&.{.{ key, h.vstr("one") }}) },
+                    .{ "p2", h.jo(&.{.{ key, h.vstr("two") }}) },
+                }) }}) },
+            });
+            const seeded_client = sdk.test_sdk(testopts, fh.at_path(h.jo(&.{.{ "feature", h.jo(&.{.{ "binary", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }})));
+            for ([_][2][]const u8{ .{ "p1", "one" }, .{ "p2", "two" } }) |one| {
+                const e = try ent(seeded_client, s);
+                e.set(e.ptr, heldAs(s, one[0]));
+                try check(eql(try okOf(e.xbytes.?(e.ptr, s.slot, none, .{})), one[1]), "a record answers another's file");
+            }
+            const gone = try ent(seeded_client, s);
+            gone.set(gone.ptr, heldAs(s, "p3"));
+            try eqNum((try errOf(gone.xbytes.?(gone.ptr, s.slot, none, .{}))).status, 404, "status");
         },
         .range => {
             const e = try ent(offline(s, null), s);
@@ -1609,6 +1646,11 @@ test "binary: slots move through the store" {
         add(&all, s, s, .read, "bytes() reads the seeded slot, verified where it can be");
         add(&all, s, s, .untyped, "a slot seeded with no type is answered as the point declares");
         add(&all, s, s, .types, "a type that its read does not declare is answered as the one it does");
+        for (items(h.getp(s.point, "parts"))) |part| {
+            if (part != .string or null == std.mem.indexOfScalar(u8, part.string, '{')) continue;
+            add(&all, s, s, .records, "each record that the path names answers its own file");
+            break;
+        }
         add(&all, s, s, .range, "bytes() reads a range of each form");
         add(&all, s, s, .if_match, "ifMatch reads the version named, and refuses another");
         add(&all, s, s, .digest, "a seeded digest that does not match fails closed");

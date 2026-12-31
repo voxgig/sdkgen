@@ -22,13 +22,17 @@ func pathPlaceholders(_ text: String) -> [String] {
   return out
 }
 
+// Their names, without the braces.
+func pathNames(_ text: String) -> [String] {
+  return pathPlaceholders(text).map { String($0.dropFirst().dropLast()) }
+}
+
 // The path parameters of a point that neither the call nor the entity gives a
 // value for, looked up as paramUtil looks them up.
 private func unfilledParams(_ ctx: Context, _ point: VMap) -> [String] {
   var missing: [String] = []
   for part in gp(point, "parts").asList?.items ?? [] {
-    for found in pathPlaceholders(part.asString ?? "") {
-      let name = String(found.dropFirst().dropLast())
+    for name in pathNames(part.asString ?? "") {
       if isNil(paramValue(ctx, point, name)) { missing.append(name) }
     }
   }

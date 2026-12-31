@@ -86,10 +86,7 @@ function coded() {
 // field its selector requires (the match), and those with its action (the data).
 function needs(point) {
   const match = {}
-  for (const part of point.parts || []) {
-    const m = /^\{(.+)\}$/.exec(String(part))
-    if (null != m) match[m[1]] = 'p1'
-  }
+  for (const [, name] of (point.parts || []).join('/').matchAll(/\{([^{}\/]+)\}/g)) match[name] = 'p1'
   for (const p of point.args?.params || []) {
     if ('string' === typeof p?.name) match[p.name] = 'p1'
   }

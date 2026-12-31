@@ -5,7 +5,7 @@ use crate::core::error::ProjectNameError;
 use crate::core::helpers::{get_str, getp, to_map};
 use crate::core::types::OutVal;
 use crate::utility::binary::{bytes_refused, lift_sources};
-use crate::utility::make_url::placeholders;
+use crate::utility::make_url::path_names;
 use crate::utility::op_key::{op_action, op_keys};
 use crate::utility::option::{allow_text, allows, entry, option, path, DERIVED};
 use crate::utility::param::{declared_args, handle_arg, param_alias, param_value};
@@ -59,11 +59,10 @@ fn unfilled(ctx: &Rc<Context>, point: &Value) -> Vec<String> {
                 Value::Str(s) => s,
                 _ => continue,
             };
-            for found in placeholders(text) {
-                let name = &found[1..found.len() - 1];
+            for name in &path_names(text) {
                 let val = param_value(ctx, point, name);
                 if val.is_noval() || val.is_null() {
-                    missing.push(name.to_string());
+                    missing.push(name.clone());
                 }
             }
         }

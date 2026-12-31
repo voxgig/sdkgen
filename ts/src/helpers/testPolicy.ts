@@ -5,7 +5,7 @@ import { pointIsGraphql, primaryPoint } from './graphqlPoint'
 import { getMatchEntries } from './getMatchEntries'
 import { pointFacts } from './resolved'
 import { activeArgs, answersBytes, entityRecordIdField, opReadsRecord } from './opShape'
-import { pointParts } from './pointPath'
+import { pointLeadParams, pointTerminalParam } from './pointPath'
 import { isCallerArg, isCredentialArg, pointSelect } from './sentArg'
 
 
@@ -383,11 +383,8 @@ function flowLoadReadsRecord(entity: any, step: any): boolean {
 
 // The entity's own id as a step binds it under the route's name for it.
 function flowOwnIdParams(entity: any, step: any): string[] {
-  const own = new Set(plainPoints(entity, step?.o).map((point: any) => {
-    const parts = pointParts(point)
-    const last = parts[parts.length - 1] ?? ''
-    return last.startsWith('{') ? last.slice(1, -1) : ''
-  }))
+  const own = new Set(plainPoints(entity, step?.o).filter(pointTerminalParam)
+    .map((point: any) => pointLeadParams(point).pop()))
   return getMatchEntries(step).map(([name]) => name)
     .filter((name) => 'id' !== name && !name.endsWith('$') && own.has(name))
 }

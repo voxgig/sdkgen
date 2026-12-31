@@ -102,10 +102,8 @@ def _transfer_header(points, point):
 # selector requires.
 def _params(point):
     out = {}
-    for part in point.get("parts") or []:
-        m = re.fullmatch(r"\{(.+)\}", str(part))
-        if m is not None:
-            out[m.group(1)] = "p1"
+    for name in re.findall(r"\{([^{}/]+)\}", "/".join(map(str, point.get("parts") or []))):
+        out[name] = "p1"
     for param in (point.get("args") or {}).get("params") or []:
         if isinstance(param, dict) and isinstance(param.get("name"), str):
             out[param["name"]] = "p1"
@@ -547,7 +545,7 @@ def _mock_table(ename, accessor, slot, readpoint, writepoint):
     def ask(method, headers=None, body=None, rid="p1"):
         opname, point = ("load", readpoint) if "GET" == method else ("update", writepoint)
         match = {param: rid for param in _params(point)}
-        in_path = any(str(part).startswith("{") for part in point.get("parts") or [])
+        in_path = any("{" in str(part) for part in point.get("parts") or [])
         held = client if "p1" == rid or in_path else bare
         utility = held.get_utility()
         ctx = utility.make_context({"opname": opname, "ctrl": {}, "reqmatch": match,

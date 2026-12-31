@@ -9,6 +9,8 @@ import {
   configDefinition,
 } from '../dist/sdkgen'
 
+import { pathNames, pointLeadParams, pointPlaceholders } from '../dist/helpers/pointPath'
+
 
 describe('pointPath', () => {
 
@@ -94,6 +96,32 @@ describe('pointPath', () => {
 
     strictEqual(
       pointTerminalParam({ s: [{ lit: 'reports' }, { lit: '{id}.json' }] }), true)
+  })
+
+
+  test('pathNames: each name of a path, wherever in a part it stands', () => {
+    deepStrictEqual(pathNames('/album/{album_id}/{disc}-{track}.{format}?as={as}'),
+      ['album_id', 'disc', 'track', 'format', 'as'])
+    deepStrictEqual(pathNames('/album/{}/{a/b}/plain'), [])
+    deepStrictEqual(pathNames(undefined), [])
+  })
+
+
+  test('pointPlaceholders: a name inside a literal segment is one that a call fills', () => {
+    deepStrictEqual(
+      pointPlaceholders({ s: [{ lit: 'tile' }, { var: 'z' }, { lit: '{x}x{y}.png' }] }),
+      ['z', 'x', 'y'])
+  })
+
+
+  // A record route names its record by the last of these: `{id}.{format}` by
+  // `id`, and `v{version}` by no parameter at all.
+  test('pointLeadParams: the parameter that each part starts with', () => {
+    deepStrictEqual(
+      pointLeadParams({ s: [{ lit: 'v{version}' }, { var: 'box' }, { lit: 'take' }, { lit: '{id}.{format}' }] }),
+      ['box', 'id'])
+    deepStrictEqual(pointLeadParams({ s: [{ lit: 'tile-{id}.png' }] }), [])
+    deepStrictEqual(pointLeadParams(null), [])
   })
 
 

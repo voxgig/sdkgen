@@ -163,6 +163,15 @@ func directDefault(ctx *core.Context, name string) any {
 	return paramDefault(ctx, name, "")
 }
 
+// PathNames gives the names of the {name} placeholders in a text, in order.
+func PathNames(text string) []string {
+	names := placeholderRe.FindAllString(text, -1)
+	for i, placeholder := range names {
+		names[i] = placeholder[1 : len(placeholder)-1]
+	}
+	return names
+}
+
 // A direct call's path parameters: the call's own, and the client's params
 // option for each other placeholder its path names.
 func directParamsUtil(ctx *core.Context, path string, params map[string]any) map[string]any {
@@ -171,8 +180,7 @@ func directParamsUtil(ctx *core.Context, path string, params map[string]any) map
 		out[key] = val
 	}
 
-	for _, placeholder := range placeholderRe.FindAllString(path, -1) {
-		name := placeholder[1 : len(placeholder)-1]
+	for _, name := range PathNames(path) {
 		if out[name] == nil {
 			if val := directDefault(ctx, name); val != nil {
 				out[name] = val

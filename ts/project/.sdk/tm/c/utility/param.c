@@ -141,6 +141,17 @@ static voxgig_value* direct_default(Context* ctx, const char* name) {
   return param_default(ctx, name, NULL);
 }
 
+voxgig_value* path_names(const char* text) {
+  voxgig_value* out = voxgig_new_list();
+  for (const char* at = strchr(text, '{'); NULL != at; at = strchr(at + 1, '{')) {
+    size_t n = strcspn(at + 1, "{}/");
+    if (0 < n && '}' == at[1 + n]) {
+      voxgig_list_push(voxgig_as_list(out), voxgig_new_string_n(at + 1, n));
+    }
+  }
+  return out;
+}
+
 // A direct call's path parameters: the call's own, and the client's params
 // option for each other placeholder its path names.
 voxgig_value* direct_params(Context* ctx, const char* path, voxgig_value* params) {
@@ -152,21 +163,13 @@ voxgig_value* direct_params(Context* ctx, const char* path, voxgig_value* params
     }
   }
 
-  const char* at = NULL == path ? "" : path;
-  while (*at) {
-    size_t n = '{' == *at ? strcspn(at + 1, "{}/") : 0;
-    if (0 < n && '}' == at[1 + n]) {
-      char name[256];
-      snprintf(name, sizeof(name), "%.*s", (int)n, at + 1);
-      voxgig_value* have = getp(out, name);
-      if (v_is_noval(have) || v_is_null(have)) {
-        voxgig_value* val = direct_default(ctx, name);
-        if (!v_is_noval(val) && !v_is_null(val)) setp(out, name, val);
-      }
-      at += n + 2;
-    }
-    else {
-      at++;
+  voxgig_list* names = voxgig_as_list(path_names(NULL == path ? "" : path));
+  for (size_t i = 0; i < names->len; i++) {
+    const char* name = voxgig_as_string(names->items[i]);
+    voxgig_value* have = getp(out, name);
+    if (v_is_noval(have) || v_is_null(have)) {
+      voxgig_value* val = direct_default(ctx, name);
+      if (!v_is_noval(val) && !v_is_null(val)) setp(out, name, val);
     }
   }
 

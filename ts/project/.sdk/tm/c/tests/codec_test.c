@@ -399,10 +399,11 @@ static voxgig_value* params(voxgig_value* point) {
   for (size_t i = 0; NULL != pl && i < pl->len; i++) {
     if (!voxgig_is_string(pl->items[i])) continue;
     const char* p = voxgig_as_string(pl->items[i]);
-    size_t n = strlen(p);
-    if (2 < n && '{' == p[0] && '}' == p[n - 1]) {
+    for (const char* open = strchr(p, '{'); NULL != open; open = strchr(open + 1, '{')) {
+      const char* end = strchr(open, '}');
+      if (NULL == end) break;
       char name[128];
-      snprintf(name, sizeof(name), "%.*s", (int)(n - 2), p + 1);
+      snprintf(name, sizeof(name), "%.*s", (int)(end - open - 1), open + 1);
       setp(out, name, v_str("p1"));
     }
   }

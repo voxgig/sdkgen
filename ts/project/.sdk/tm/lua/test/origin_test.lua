@@ -662,7 +662,7 @@ local function load_point(client)
       and not (points[1].response or {}).binary then
       local params = 0
       for _, part in ipairs(points[1].parts or {}) do
-        if type(part) == "string" and string.sub(part, 1, 1) == "{" then
+        if type(part) == "string" and string.find(part, "{", 1, true) then
           params = params + 1
         end
       end

@@ -461,12 +461,15 @@ defmodule ProjectName.Feature.Test do
 
   # The names of a route's path parameters, in order.
   defp path_params(point) do
-    Enum.flat_map(H.entries(S.getprop(point, "parts")), fn {_, p} ->
-      case Regex.run(~r/^\{([^{}\/]+)\}$/, to_string(p)) do
-        [_, n] -> [n]
-        _ -> []
-      end
-    end)
+    Enum.flat_map(H.elements(S.getprop(point, "parts")), &Utility.path_names/1)
+  end
+
+  # The parameter each part of a path starts with, where it starts with one.
+  defp lead_params(point) do
+    for part <- H.elements(S.getprop(point, "parts")),
+        is_binary(part) and String.starts_with?(part, "{"),
+        [name | _] <- [Utility.path_names(part)],
+        do: name
   end
 
   # The record a slot point names by its path parameters. A point with none
@@ -705,14 +708,14 @@ defmodule ProjectName.Feature.Test do
 
     own =
       Enum.find_value(routes, fn point ->
-        case {point_terminal?(point) and path_params(point) != [], reqd_names(point, "query")} do
-          {true, _} -> List.last(path_params(point))
+        case {point_terminal?(point) and lead_params(point) != [], reqd_names(point, "query")} do
+          {true, _} -> List.last(lead_params(point))
           {_, [name]} -> name
           _ -> nil
         end
       end)
 
-    own || Enum.find_value(routes, &List.last(path_params(&1))) || "id"
+    own || Enum.find_value(routes, &List.last(lead_params(&1))) || "id"
   end
 
   defp route_id_field(_config, _entname), do: "id"

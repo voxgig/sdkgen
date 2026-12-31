@@ -102,13 +102,24 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
     // The names of a route's path parameters, in order.
     private static function pathParams(mixed $point): array
     {
+        return ProjectNameParam::pathNames(implode('/', self::pathParts($point)));
+    }
+
+    // The parameter each part of a path starts with, where it starts with one.
+    private static function leadParams(mixed $point): array
+    {
         $names = [];
-        foreach (is_array($point) && is_array($point['parts'] ?? null) ? $point['parts'] : [] as $part) {
-            if (1 === preg_match('/^\{([^{}\/]+)\}$/', (string)$part, $m)) {
-                $names[] = $m[1];
+        foreach (self::pathParts($point) as $part) {
+            if (str_starts_with((string)$part, '{')) {
+                array_push($names, ...array_slice(ProjectNameParam::pathNames((string)$part), 0, 1));
             }
         }
         return $names;
+    }
+
+    private static function pathParts(mixed $point): array
+    {
+        return is_array($point) && is_array($point['parts'] ?? null) ? array_values($point['parts']) : [];
     }
 
     // The parameter the entity's own route ends in, else the one query
@@ -116,7 +127,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
     // parameter, where no operation has a better answer.
     private static function routeIdField(?array $config, mixed $entityName): string
     {
-        $parts = fn($pt): array => is_array($pt['parts'] ?? null) ? array_values($pt['parts']) : [];
+        $parts = self::pathParts(...);
         $terminal = fn($pt): bool => str_starts_with((string)($parts($pt)[count($parts($pt)) - 1] ?? ''), '{');
         $fallback = null;
         foreach (['load', 'remove', 'update', 'patch'] as $opname) {
@@ -134,7 +145,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
             if (null === $best) {
                 continue;
             }
-            $names = self::pathParams($best);
+            $names = self::leadParams($best);
             if ($terminal($best) && 0 < count($names)) {
                 return $names[count($names) - 1];
             }

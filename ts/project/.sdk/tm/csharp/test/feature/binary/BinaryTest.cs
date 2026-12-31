@@ -361,8 +361,7 @@ public partial class BinaryTest
         var out_ = new Dictionary<string, object?>();
         foreach (var part in point.GetValueOrDefault("parts") as List<object?> ?? new List<object?>())
         {
-            var m = Regex.Match(part as string ?? "", "^\\{(.+)\\}$");
-            if (m.Success)
+            foreach (Match m in Regex.Matches(part as string ?? "", "\\{([^{}/]+)\\}"))
             {
                 out_[m.Groups[1].Value] = "p1";
             }
@@ -385,8 +384,8 @@ public partial class BinaryTest
 
     private static string UrlOf(Dictionary<string, object?> point)
     {
-        return "/" + string.Join("/", (point.GetValueOrDefault("parts") as List<object?> ?? new List<object?>())
-            .Select(p => (p as string ?? "").StartsWith('{') ? "p1" : p as string));
+        var parts = (point.GetValueOrDefault("parts") as List<object?> ?? new List<object?>()).Select(p => p as string);
+        return Regex.Replace("/" + string.Join("/", parts), "\\{[^{}/]+\\}", "p1").Split('?', '#')[0];
     }
 
     private static string? ActionOf(Dictionary<string, object?> point) =>
@@ -1384,6 +1383,25 @@ public partial class BinaryTest
                     Check(Equals(answered, h.Info()?["type"]), type + ": " + Text(h.Info()));
                 }
             });
+
+            if ((slot.Point.GetValueOrDefault("parts") as List<object?> ?? new List<object?>())
+                .Any(part => (part as string ?? "").Contains('{')))
+            {
+                Add(slot, "each record that the path names answers its own file", () =>
+                {
+                    Dictionary<string, object?> At(string key) =>
+                        HeldBy(slot).Keys.ToDictionary(name => name, _ => (object?)key);
+                    var file = "" == slot.Name ? "$body" : slot.Name;
+                    var sdk = ProjectNameSDK.TestSDK(Map(
+                        ("entity", Map((slot.Entity, Map(("p1", At("p1")), ("p2", At("p2")))))),
+                        ("binary", Map((slot.Entity, Map(("p1", Map((file, "one"))), ("p2", Map((file, "two")))))))),
+                        TestRunner.AtPath(Map(("feature", Map(("binary", Map(("active", true))))))));
+                    string Read(string key) => Encoding.UTF8.GetString(HandleOf(sdk, slot, At(key)).H.Bytes());
+                    Check("one" == Read("p1"), "the first record answers another file");
+                    Check("two" == Read("p2"), "the second record answers another file");
+                    Check(404 == Refused(() => Read("p3")).Status, "a record that is not held answers a file");
+                });
+            }
 
             Add(slot, "Info() still answers after a collection, while the entity lives", () =>
             {

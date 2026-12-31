@@ -486,7 +486,7 @@ let loadable () : string option =
         let parts = match getp point "parts" with List parts -> !parts | _ -> [] in
         is_nullish (getp (getp point "select") "$action")
         && not (is_true (getp (getp point "response") "binary"))
-        && not (List.exists (function Str part -> String.starts_with ~prefix:"{" part | _ -> false) parts)
+        && not (List.exists (function Str part -> String.contains part '{' | _ -> false) parts)
       | _ -> false) (keysof entities) in
   if Option.is_none found then skipped "this SDK has no entity whose load takes no path parameter";
   found

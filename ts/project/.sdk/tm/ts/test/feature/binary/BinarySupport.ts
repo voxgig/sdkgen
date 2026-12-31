@@ -44,10 +44,7 @@ function accessors(client: any): Record<string, string> {
 // field its selector requires (the match), and those with its action (the data).
 function needs(point: any): { match: Record<string, string>, data: Record<string, any> } {
   const match: Record<string, string> = {}
-  for (const part of point.parts || []) {
-    const m = /^\{(.+)\}$/.exec(String(part))
-    if (null != m) match[m[1]] = 'p1'
-  }
+  for (const [, name] of (point.parts || []).join('/').matchAll(/\{([^{}\/]+)\}/g)) match[name] = 'p1'
   for (const p of point.args?.params || []) {
     if ('string' === typeof p?.name) match[p.name] = 'p1'
   }
@@ -89,6 +86,12 @@ function client(base: string, opts: Record<string, any> = {}, sdkopts: Record<st
     base, auth: { active: false }, path: { prefix: '', suffix: '' }, ...sdkopts,
     feature: { ...sdkopts.feature, binary: { active: true, ...opts }, ...feature },
   }))
+}
+
+
+// The path that a request to the point asks for.
+function urlOf(point: any): string {
+  return '/' + (point.parts || []).join('/').replace(/\{[^{}\/]+\}/g, 'p1').split(/[?#]/)[0]
 }
 
 
@@ -176,6 +179,7 @@ export {
   sha,
   tmpdir,
   TRANSFER_HEADERS,
+  urlOf,
 }
 
 export type {

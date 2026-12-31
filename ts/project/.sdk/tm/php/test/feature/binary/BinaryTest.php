@@ -273,20 +273,16 @@ class BinaryTest extends TestCase
 
     private static function urlOf(array $point): string
     {
-        return '/' . implode('/', array_map(fn ($p) => str_starts_with((string)$p, '{') ? 'p1' : $p,
-            $point['parts'] ?? []));
+        $path = preg_replace('/\{[^{}\/]+\}/', 'p1', implode('/', $point['parts'] ?? []));
+        return '/' . preg_split('/[?#]/', $path)[0];
     }
 
     // What a call on a point must give: each path parameter, and each field
     // its selector requires.
     private static function params(array $point): array
     {
-        $out = [];
-        foreach ($point['parts'] ?? [] as $part) {
-            if (1 === preg_match('/^\{(.+)\}$/', (string)$part, $m)) {
-                $out[$m[1]] = 'p1';
-            }
-        }
+        preg_match_all('/\{([^{}\/]+)\}/', implode('/', $point['parts'] ?? []), $found);
+        $out = array_fill_keys($found[1], 'p1');
         foreach ($point['select']['exist'] ?? [] as $name) {
             $out[(string)$name] ??= 'p1';
         }
@@ -1039,6 +1035,9 @@ class BinaryTest extends TestCase
         $label = fn (array $s, string $n) => $s['entity'] . ':' . ('' === $s['slot'] ? '(unnamed)' : $s['slot']) . ': ' . $n;
         foreach ($found['read'] as $s) {
             $names = ['bytes', 'range', 'ifmatch', 'digest', 'type'];
+            if (str_contains(implode('/', $s['point']['parts'] ?? []), '{')) {
+                $names[] = 'record';
+            }
             if (self::has('stream')) {
                 $names[] = 'stream';
             }
@@ -1140,6 +1139,23 @@ class BinaryTest extends TestCase
                     $this->assertSame($seed, $h->bytes(), (string)$type);
                     $this->assertSame($answered, $h->info()['type'], (string)$type);
                 }
+                return;
+            // Each record that the path names answers its own file.
+            case 'record':
+                $at = fn (string $key) => array_fill_keys(array_keys(self::matchOf($slot)), $key);
+                $file = '' === $slot['slot'] ? '$body' : $slot['slot'];
+                $sdk = ProjectNameSDK::test([
+                    'entity' => [$slot['entity'] => ['p1' => $at('p1'), 'p2' => $at('p2')]],
+                    'binary' => [$slot['entity'] => ['p1' => [$file => [1]], 'p2' => [$file => [2]]]],
+                ], ProjectNameTestRunner::atPath(['feature' => ['binary' => ['active' => true]]]));
+                $read = function (string $key) use ($sdk, $slot, $at): string {
+                    [$ent, $h] = self::handle($sdk, $slot);
+                    $ent->data_set($at($key));
+                    $ent->match_set($at($key));
+                    return $h->bytes();
+                };
+                $this->assertSame(["\x01", "\x02"], [$read('p1'), $read('p2')]);
+                $this->assertSame(404, self::refused(fn () => $read('p3'))->status);
                 return;
             case 'stream':
                 [, $h] = self::handle(self::offline($slot), $slot);

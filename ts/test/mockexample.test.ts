@@ -5,7 +5,7 @@ import { deepStrictEqual, ok } from 'node:assert'
 import { mockExample } from '../dist/sdkgen.js'
 
 import {
-  bundledTargets, docsRoot, entityOnly, generateFiles, makeModel, ownIdRoutes, seedableList, soleOp,
+  DECLARED_SHAPES, bundledTargets, docsRoot, entityOnly, generateFiles, makeModel, ownIdRoutes, seedableList, soleOp,
 } from './generateharness'
 
 
@@ -136,11 +136,16 @@ function unfound(example: Example | null, row: Row): string[] {
 }
 
 
+const TRACK = entityOnly(DECLARED_SHAPES) +
+  [...DECLARED_SHAPES.matchAll(/^main: kit: entity: (\w+): \{$/gm)].map((m) => m[1]).filter((name) => 'track' !== name)
+    .map((name) => `main: kit: entity: ${name}: active: false\n`).join('')
+
 const ROWS: Row[] = [
   { what: 'an integer id', source: soleOp('load'), entity: 'leaf', op: 'load', by: { id: 'number', planet_id: 'text' } },
   { what: 'a decimal id', source: soleOp('load', 'NUMBER'), entity: 'leaf', op: 'load', by: { id: 'number', planet_id: 'text' } },
   { what: 'a text id', source: soleOp('load', 'STRING'), entity: 'leaf', op: 'load', by: { id: 'text', planet_id: 'text' } },
   { what: 'the id parameter of its own route', source: ownIdRoutes(['nebula']), entity: 'nebula', op: 'load', by: { nebula_id: 'text' } },
+  { what: 'an id parameter that its part goes on after', source: TRACK, entity: 'track', op: 'load', by: { code: 'text', album_id: 'text' } },
   { what: 'nothing', entity: 'ambient', op: 'load', by: {} },
   { what: 'an id, to update it', source: soleOp('update'), entity: 'leaf', op: 'update', by: { id: 'number', planet_id: 'text' } },
   { what: 'an id, to patch it', source: soleOp('patch'), entity: 'leaf', op: 'patch', by: { id: 'number', planet_id: 'text' } },
@@ -230,6 +235,8 @@ describe('mockExample', () => {
     deepStrictEqual(example(ownIdRoutes(['nebula']), 'nebula', 'load'), {
       key: 'test01', record: [['id', 'test01'], ['nebula_id', 'test01']], call: [['nebula_id', 'test01']],
     })
+    const call = [['code', 'test01'], ['album_id', 'example']]
+    deepStrictEqual(example(TRACK, 'track', 'load'), { key: 'test01', record: [['id', 'test01'], ...call], call })
   })
 
   test('seeds a field where the call sends nothing, and the fields of a create where asked', () => {

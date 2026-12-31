@@ -12,6 +12,7 @@ import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.utility.Transfer
 import KOTLINPACKAGE.utility.bodyForm
 import KOTLINPACKAGE.utility.paramValue
+import KOTLINPACKAGE.utility.pathNames
 import KOTLINPACKAGE.utility.sentForm
 import KOTLINPACKAGE.utility.struct.Struct
 import KOTLINPACKAGE.utility.wireText
@@ -119,10 +120,11 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
     (pointParts(point).lastOrNull() as? String)?.startsWith("{") ?: false
 
   // The names of a route's path parameters, in order.
-  private fun pathParams(point: Any?): List<String> =
-    pointParts(point).mapNotNull {
-      Regex("^\\{([^{}/]+)\\}$").matchEntire(it.toString())?.groupValues?.get(1)
-    }
+  private fun pathParams(point: Any?): List<String> = pointParts(point).flatMap { pathNames(it) }
+
+  // The parameter each part of a path starts with, where it starts with one.
+  private fun leadParams(point: Any?): List<String> =
+    pointParts(point).filter { it.toString().startsWith("{") }.mapNotNull { pathNames(it).firstOrNull() }
 
   private fun actionOf(point: Any?): Any? =
     Struct.getprop(Struct.getprop(point, "select", null), "\$action", null)
@@ -144,7 +146,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
       val points = Struct.getpath(config, listOf("entity", entityName, "op", opname, "points"))
         as? List<Any?> ?: continue
       val best = ownPoint(points) ?: continue
-      val names = pathParams(best)
+      val names = leadParams(best)
       if (terminalParam(best) && names.isNotEmpty()) {
         return names.last()
       }

@@ -164,6 +164,16 @@ Value directArgs(const CtxPtr& ctx, const Value& given) {
   return args;
 }
 
+std::vector<std::string> pathNames(const std::string& text) {
+  std::vector<std::string> names;
+  for (size_t at = text.find('{'); std::string::npos != at; at = text.find('{', at + 1)) {
+    size_t end = text.find_first_of("{}/", at + 1);
+    if (std::string::npos == end || '}' != text[end] || at + 1 == end) continue;
+    names.push_back(text.substr(at + 1, end - at - 1));
+  }
+  return names;
+}
+
 // A direct call's path parameters: the call's own, and the client's params
 // option for each other placeholder its path names.
 Value directParams(CtxPtr ctx, const std::string& path, const Value& params) {
@@ -172,15 +182,11 @@ Value directParams(CtxPtr ctx, const std::string& path, const Value& params) {
     for (const auto& kv : *params.as_map()) map_put(out, kv.first, kv.second);
   }
 
-  for (size_t at = path.find('{'); std::string::npos != at; at = path.find('{', at + 1)) {
-    size_t end = path.find_first_of("{}/", at + 1);
-    if (std::string::npos == end || '}' != path[end] || at + 1 == end) continue;
-    std::string name = path.substr(at + 1, end - at - 1);
+  for (const std::string& name : pathNames(path)) {
     if (is_nullish(getp(out, name))) {
       Value val = directDefault(ctx, name);
       if (!is_nullish(val)) map_put(out, name, val);
     }
-    at = end;
   }
 
   return out;

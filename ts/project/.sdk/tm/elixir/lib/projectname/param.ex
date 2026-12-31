@@ -180,6 +180,14 @@ defmodule ProjectName.Param do
     end
   end
 
+  # The names of the {name} placeholders in a text, in order.
+  @spec path_names(term()) :: [binary()]
+  def path_names(text) when is_binary(text) do
+    for [_, name] <- Regex.scan(~r/\{([^{}\/]+)\}/, text), do: name
+  end
+
+  def path_names(_text), do: []
+
   # A direct call's path parameters: the call's own, and the client's params
   # option for each other placeholder its path names.
   @spec direct_params(Utility.vmap(), binary(), Utility.vmap() | nil) :: Utility.vmap()
@@ -187,7 +195,7 @@ defmodule ProjectName.Param do
     out = S.jm([])
     Enum.each(H.entries(params), fn {key, val} -> S.setprop(out, key, val) end)
 
-    Enum.each(Regex.scan(~r/\{([^{}\/]+)\}/, if(is_binary(path), do: path, else: "")), fn [_, name] ->
+    Enum.each(path_names(path), fn name ->
       if S.getprop(out, name) == nil do
         val = direct_default(ctx, name)
         if val != nil, do: S.setprop(out, name, val)

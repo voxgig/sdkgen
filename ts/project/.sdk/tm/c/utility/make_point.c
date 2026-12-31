@@ -62,19 +62,13 @@ static voxgig_value* unfilled(Context* ctx, voxgig_value* point) {
   voxgig_list* pl = voxgig_as_list(parts);
   for (size_t i = 0; i < pl->len; i++) {
     if (!voxgig_is_string(pl->items[i])) continue;
-    const char* at = strchr(voxgig_as_string(pl->items[i]), '{');
-    for (; NULL != at; at = strchr(at + 1, '{')) {
-      size_t n = strcspn(at + 1, "{}/");
-      if (0 == n || '}' != at[1 + n]) continue;
-
-      char* name = (char*)malloc(n + 1);
-      memcpy(name, at + 1, n);
-      name[n] = '\0';
+    voxgig_list* names = voxgig_as_list(path_names(voxgig_as_string(pl->items[i])));
+    for (size_t n = 0; n < names->len; n++) {
+      const char* name = voxgig_as_string(names->items[n]);
       voxgig_value* val = param_value(ctx, point, name);
       if (v_is_noval(val) || v_is_null(val)) {
         voxgig_list_push(voxgig_as_list(missing), voxgig_new_string(name));
       }
-      free(name);
     }
   }
   return missing;

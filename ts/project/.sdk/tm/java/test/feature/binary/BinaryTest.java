@@ -50,6 +50,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -161,8 +162,8 @@ public class BinaryTest {
     Map<String, Object> out = new LinkedHashMap<>();
     Object parts = point.get("parts");
     for (Object part : parts instanceof List ? (List<Object>) parts : List.of()) {
-      Matcher m = Pattern.compile("^\\{(.+)\\}$").matcher(String.valueOf(part));
-      if (m.matches()) {
+      Matcher m = Pattern.compile("\\{([^{}/]+)\\}").matcher(String.valueOf(part));
+      while (m.find()) {
         out.put(m.group(1), "p1");
       }
     }
@@ -177,9 +178,9 @@ public class BinaryTest {
     StringBuilder out = new StringBuilder();
     Object parts = point.get("parts");
     for (Object part : parts instanceof List ? (List<Object>) parts : List.of()) {
-      out.append('/').append(String.valueOf(part).startsWith("{") ? "p1" : part);
+      out.append('/').append(String.valueOf(part).replaceAll("\\{[^{}/]+\\}", "p1"));
     }
-    return out.toString();
+    return out.toString().split("[?#]", 2)[0];
   }
 
   static Map<String, Object> mapOf(Object node, String key) {
@@ -1287,6 +1288,27 @@ public class BinaryTest {
                 assertArrayEquals(seeded(slot), h.bytes(null, null), String.valueOf(one.getKey()));
                 assertEquals(one.getValue(), h.info().get("type"), String.valueOf(one.getKey()));
               }
+            }));
+      }
+
+      if (String.valueOf(slot.point().get("parts")).contains("{")) {
+        out.add(new Case(label.apply(slot, "each record that the path names answers its own file"),
+            () -> {
+              Function<String, Map<String, Object>> at = (key) -> {
+                Map<String, Object> match = BinaryArguments.held(slot);
+                match.replaceAll((name, old) -> key);
+                return match;
+              };
+              String file = "".equals(slot.slot()) ? "$body" : slot.slot();
+              ProjectNameSDK sdk = ProjectNameSDK.testSDK(ctrl(
+                  "entity", ctrl(slot.entity(), ctrl("p1", at.apply("p1"), "p2", at.apply("p2"))),
+                  "binary", ctrl(slot.entity(), ctrl("p1", ctrl(file, "one"), "p2", ctrl(file, "two")))),
+                  RunnerSupport.atPath(ctrl("feature", ctrl("binary", ctrl("active", true)))));
+              for (Map.Entry<String, String> one : Map.of("p1", "one", "p2", "two").entrySet()) {
+                byte[] got = new H(sdk, slot, at.apply(one.getKey())).bytes(null, null);
+                assertEquals(one.getValue(), new String(got, StandardCharsets.UTF_8));
+              }
+              assertEquals(404, refused(() -> new H(sdk, slot, at.apply("p3")).bytes(null, null)).status);
             }));
       }
 

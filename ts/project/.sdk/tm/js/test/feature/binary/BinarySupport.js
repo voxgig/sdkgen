@@ -39,10 +39,7 @@ function accessors(client) {
 // field its selector requires (the match), and those with its action (the data).
 function needs(point) {
   const match = {}
-  for (const part of point.parts || []) {
-    const m = /^\{(.+)\}$/.exec(String(part))
-    if (null != m) match[m[1]] = 'p1'
-  }
+  for (const [, name] of (point.parts || []).join('/').matchAll(/\{([^{}\/]+)\}/g)) match[name] = 'p1'
   for (const p of point.args?.params || []) {
     if ('string' === typeof p?.name) match[p.name] = 'p1'
   }
@@ -83,6 +80,12 @@ function client(base, opts = {}, sdkopts = {}, feature = {}) {
     base, auth: { active: false }, path: { prefix: '', suffix: '' }, ...sdkopts,
     feature: { ...sdkopts.feature, binary: { active: true, ...opts }, ...feature },
   }))
+}
+
+
+// The path that a request to the point asks for.
+function urlOf(point) {
+  return '/' + (point.parts || []).join('/').replace(/\{[^{}\/]+\}/g, 'p1').split(/[?#]/)[0]
 }
 
 
@@ -170,4 +173,5 @@ module.exports = {
   sha,
   tmpdir,
   TRANSFER_HEADERS,
+  urlOf,
 }

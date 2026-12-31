@@ -688,6 +688,7 @@ V_OUT(clean_values, (voxgig_value* values), (values))
 V_OUT(clean_defaults, (void), ())
 V_OUT(param_value, (Context* ctx, voxgig_value* point, const char* key), (ctx, point, key))
 V_OUT(param_default, (Context* ctx, const char* name, const char* orig), (ctx, name, orig))
+V_OUT(path_names, (const char* text), (text))
 V_OUT(direct_params, (Context* ctx, const char* path, voxgig_value* params), (ctx, path, params))
 V_OUT(call_args, (Context* ctx, const char* kind), (ctx, kind))
 V_OUT(handle_arg, (Context* ctx, voxgig_value* point, const char* kind, voxgig_value* arg),

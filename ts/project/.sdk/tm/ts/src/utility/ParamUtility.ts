@@ -142,13 +142,18 @@ function directDefault(ctx: Context, name: string): any {
 }
 
 
+function pathNames(text: any): string[] {
+  return [...String(text ?? '').matchAll(/\{([^{}\/]+)\}/g)].map((found) => found[1])
+}
+
+
 // A direct call's path parameters: the call's own, and the client's params
 // option for each other placeholder its path names.
 function directParams(ctx: Context, path: string, params?: Record<string, any>): Record<string, any> {
   const struct = ctx.utility.struct
   const out: Record<string, any> = { ...(params || {}) }
 
-  for (const [, name] of String(path || '').matchAll(/\{([^{}\/]+)\}/g)) {
+  for (const name of pathNames(path)) {
     if (null == struct.getprop(out, name)) {
       const val = directDefault(ctx, name)
       if (null != val) {
@@ -219,6 +224,7 @@ export {
   param,
   paramValue,
   paramDefault,
+  pathNames,
   directParams,
   callArgs,
   givenName,

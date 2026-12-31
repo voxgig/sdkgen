@@ -591,7 +591,7 @@ defmodule ProjectName.OriginTest do
           [point] ->
             S.getprop(S.getprop(point, "select"), "$action") == nil and
               S.getprop(S.getprop(point, "response"), "binary") != true and
-              not Enum.any?(H.elements(S.getprop(point, "parts")), &(is_binary(&1) and String.starts_with?(&1, "{")))
+              not Enum.any?(H.elements(S.getprop(point, "parts")), &(is_binary(&1) and String.contains?(&1, "{")))
 
           _ ->
             false

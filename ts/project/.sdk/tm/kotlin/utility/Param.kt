@@ -146,6 +146,10 @@ private fun directDefault(ctx: Context, name: String): Any? {
 
 private val PLACEHOLDER = Regex("\\{([^{}/]+)\\}")
 
+// The names of the {name} placeholders in a text, in order.
+internal fun pathNames(text: Any?): List<String> =
+  PLACEHOLDER.findAll(text as? String ?: "").map { it.groupValues[1] }.toList()
+
 // A direct call's path parameters: the call's own, and the client's params
 // option for each other placeholder its path names.
 fun directParams(ctx: Context, path: String, params: Map<String, Any?>?): MutableMap<String, Any?> {
@@ -154,8 +158,7 @@ fun directParams(ctx: Context, path: String, params: Map<String, Any?>?): Mutabl
     out.putAll(params)
   }
 
-  for (found in PLACEHOLDER.findAll(path)) {
-    val name = found.groupValues[1]
+  for (name in pathNames(path)) {
     if (out[name] == null) {
       val v = directDefault(ctx, name)
       if (v != null) {

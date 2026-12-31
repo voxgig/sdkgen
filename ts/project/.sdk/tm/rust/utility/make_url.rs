@@ -30,6 +30,11 @@ pub(crate) fn placeholders(text: &str) -> Vec<String> {
     out
 }
 
+// Their names, without the braces.
+pub(crate) fn path_names(text: &str) -> Vec<String> {
+    placeholders(text).iter().map(|found| found[1..found.len() - 1].to_string()).collect()
+}
+
 // A URL's or a path's route, its query with the ?, and its fragment with the #.
 pub(crate) fn part_url(url: &str) -> (&str, &str, &str) {
     let (bare, fragment) = url.split_at(url.find('#').unwrap_or(url.len()));

@@ -40,9 +40,6 @@ final class MakePoint {
     return last instanceof String && ((String) last).startsWith("{");
   }
 
-  private static final java.util.regex.Pattern PATH_PARAM =
-      java.util.regex.Pattern.compile("\\{([^{}/]+)\\}");
-
   // The path parameters of a point that neither the call nor the entity gives
   // a value for, looked up as prepareParams looks them up.
   private static List<String> unfilled(Context ctx, Map<String, Object> point) {
@@ -50,10 +47,9 @@ final class MakePoint {
     Object parts = Struct.getprop(point, "parts");
     if (parts instanceof List) {
       for (Object part : (List<Object>) parts) {
-        java.util.regex.Matcher found = PATH_PARAM.matcher(String.valueOf(part));
-        while (found.find()) {
-          if (Param.paramValue(ctx, point, found.group(1)) == null) {
-            missing.add(found.group(1));
+        for (String name : Param.pathNames(part)) {
+          if (Param.paramValue(ctx, point, name) == null) {
+            missing.add(name);
           }
         }
       }

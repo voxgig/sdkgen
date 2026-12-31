@@ -81,12 +81,7 @@ func routeIdField(config map[string]any, entityName string) string {
 				best, parts, terminal = pt, ptparts, ptterm
 			}
 		}
-		names := []string{}
-		for _, part := range parts {
-			if m := pathParamPart.FindStringSubmatch(fmt.Sprint(part)); m != nil {
-				names = append(names, m[1])
-			}
-		}
+		names := leadParams(best)
 		if terminal && len(names) > 0 {
 			return names[len(names)-1]
 		}
@@ -705,7 +700,28 @@ func binaryFields(point map[string]any) []string {
 	return out
 }
 
-var pathParamPart = regexp.MustCompile(`^\{([^{}/]+)\}$`)
+// The names of a route's path parameters, in order.
+func pathParams(point any) []string {
+	names := []string{}
+	parts, _ := vs.GetProp(point, "parts").([]any)
+	for _, part := range parts {
+		names = append(names, utility.PathNames(fmt.Sprint(part))...)
+	}
+	return names
+}
+
+// The parameter each part of a path starts with, where it starts with one.
+func leadParams(point any) []string {
+	leads := []string{}
+	parts, _ := vs.GetProp(point, "parts").([]any)
+	for _, part := range parts {
+		text := fmt.Sprint(part)
+		if names := utility.PathNames(text); strings.HasPrefix(text, "{") && 0 < len(names) {
+			leads = append(leads, names[0])
+		}
+	}
+	return leads
+}
 
 func slotKey(entity string, id any, slot string) string {
 	return entity + "\x00" + fmt.Sprint(id) + "\x00" + slot
@@ -928,12 +944,9 @@ func bytesAnswer(status int, statusText string, headers map[string]any, data []b
 // The record a slot point names by its path parameters. A point with none
 // names the entity's one record: the first by key, where more are held.
 func (f *TestFeature) slotRecord(ctx *core.Context, op *core.Operation, entmap map[string]any) any {
-	parts, _ := ctx.Point["parts"].([]any)
 	args := map[string]any{}
-	for _, part := range parts {
-		if m := pathParamPart.FindStringSubmatch(fmt.Sprint(part)); nil != m {
-			args[m[1]] = utility.ParamValue(ctx, ctx.Point, m[1])
-		}
+	for _, name := range pathParams(ctx.Point) {
+		args[name] = utility.ParamValue(ctx, ctx.Point, name)
 	}
 	var ent any
 	if 0 == len(args) {

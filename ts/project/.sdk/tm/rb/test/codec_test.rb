@@ -85,10 +85,7 @@ class ProjectNameCodecTest < Minitest::Test
   # selector requires.
   def self.params(point)
     out = {}
-    (point["parts"] || []).each do |part|
-      found = part.to_s.match(/\A\{(.+)\}\z/)
-      out[found[1]] = "p1" unless found.nil?
-    end
+    (point["parts"] || []).join("/").scan(/\{([^{}\/]+)\}/).flatten.each { |name| out[name] = "p1" }
     ((point["args"] || {})["params"] || []).each do |param|
       out[param["name"]] = "p1" if param.is_a?(Hash) && param["name"].is_a?(String)
     end

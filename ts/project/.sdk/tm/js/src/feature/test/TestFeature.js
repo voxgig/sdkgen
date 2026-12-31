@@ -2,7 +2,7 @@
 const { BaseFeature } = require('../base/BaseFeature')
 const { RAW_BODY, headerValue, isStream, readStream } = require('../../utility/MediaUtility')
 const { bodyFaults, declaredType, essence, transferOf } = require('../../utility/TransferUtility')
-const { paramValue } = require('../../utility/ParamUtility')
+const { paramValue, pathNames } = require('../../utility/ParamUtility')
 const { bodyForm, sentForm, wireText } = require('../../utility/PlainUtility')
 
 
@@ -61,7 +61,8 @@ function routeIdField(config, getpath, entityName) {
     }
     const parts = (best && best.parts) || []
     const lastPart = 0 < parts.length ? String(parts[parts.length - 1]) : ''
-    if (lastPart.startsWith('{')) return lastPart.slice(1, -1)
+    const lead = leadParams(best)
+    if (lastPart.startsWith('{') && 0 < lead.length) return lead[lead.length - 1]
 
     // No path param at all (or the route ends in a literal, e.g.
     // /orgs/{org}/private-registries/public-key): a single required QUERY
@@ -73,14 +74,8 @@ function routeIdField(config, getpath, entityName) {
 
     // The last path parameter of a literal-terminal route is remembered as
     // a LAST RESORT, but not returned yet — see below.
-    if ('' === fallback) {
-      for (let i = parts.length - 1; 0 <= i; i--) {
-        const part = String(parts[i])
-        if (part.startsWith('{')) {
-          fallback = part.slice(1, -1)
-          break
-        }
-      }
+    if ('' === fallback && 0 < lead.length) {
+      fallback = lead[lead.length - 1]
     }
   }
 
@@ -180,9 +175,14 @@ function slotKind(point, opname, loads) {
 
 
 function pathParams(point) {
-  return (point?.parts || [])
-    .map((part) => /^\{([^{}\/]+)\}$/.exec(String(part))?.[1])
-    .filter((name) => null != name)
+  return pathNames((point?.parts || []).join('/'))
+}
+
+
+// The parameter each part of a path starts with, where it starts with one.
+function leadParams(point) {
+  return (point?.parts || []).filter((part) => String(part).startsWith('{'))
+    .flatMap((part) => pathNames(part).slice(0, 1))
 }
 
 

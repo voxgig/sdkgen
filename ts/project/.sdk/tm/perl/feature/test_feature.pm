@@ -67,7 +67,7 @@ sub route_id_field {
       $best = $pt if $better;
     }
     next unless defined $best;
-    my @names = _path_params($best);
+    my @names = _lead_params($best);
     return $names[-1] if $terminal->($best) && @names;
     my @reqd = grep { ProjectNameHelpers::is_true(ProjectNameHelpers::gp($_, 'reqd')) }
       $list->(ProjectNameHelpers::gpath($best, ['args', 'query']));
@@ -111,8 +111,15 @@ sub slot_kind {
 sub _path_params {
   my ($point) = @_;
   my $parts = ProjectNameHelpers::gp($point, 'parts');
-  return map { /\A\{([^{}\/]+)\}\z/ ? ($1) : () }
-    grep { defined $_ && !ref $_ } (Voxgig::Struct::islist($parts) ? @$parts : ());
+  return map { ProjectNameUtilities::path_names($_) } (Voxgig::Struct::islist($parts) ? @$parts : ());
+}
+
+# The parameter each part of a path starts with, where it starts with one.
+sub _lead_params {
+  my ($point) = @_;
+  my $parts = ProjectNameHelpers::gp($point, 'parts');
+  return map { (ProjectNameUtilities::path_names($_))[0] } grep { defined $_ && !ref $_ && /\A\{/ }
+    (Voxgig::Struct::islist($parts) ? @$parts : ());
 }
 
 sub _seed_bytes {

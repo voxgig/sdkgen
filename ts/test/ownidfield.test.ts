@@ -99,6 +99,18 @@ describe('ownIdField', () => {
   })
 
 
+  test('a part that goes on after its parameter names the record by that parameter', () => {
+    const own = (parts: string[]) => ownIdField(
+      { entity: { track: { op: { load: { points: [{ parts }] } } } } }, getpath, 'track')
+
+    strictEqual(own(['track', '{id}.json']), 'id')
+    strictEqual(own(['album', '{album_id}', 'track', '{code}.json']), 'code')
+    strictEqual(own(['page', '{name}{extension}']), 'name')
+    strictEqual(own(['blob', '{digest}#mode=chunk']), 'digest')
+    strictEqual(own(['{code}.json', 'cover']), 'code')
+  })
+
+
   // GET /result?trace_id= addresses one record by its query parameter.
   test('a route with no path param picks its single required query param', () => {
     const config = {

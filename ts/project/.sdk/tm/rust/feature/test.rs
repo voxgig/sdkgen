@@ -405,7 +405,7 @@ fn route_id_field(config: &Value, entname: &str) -> String {
     let mut fallback: Option<String> = None;
     for opname in ["load", "remove", "update", "patch"] {
         let best = pick_point(&getpath(&["entity", entname, "op", opname, "points"], config));
-        let last = store::path_params(&best).pop();
+        let last = store::lead_params(&best).pop();
         if let (true, Some(name)) = (point_terminal(&best), &last) {
             return name.clone();
         }

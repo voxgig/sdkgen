@@ -101,10 +101,7 @@ class CodecTest {
   private fun params(point: Map<String, Any?>): MutableMap<String, Any?> {
     val out = linkedMapOf<String, Any?>()
     for (part in point["parts"] as? List<*> ?: listOf<Any?>()) {
-      val m = Regex("^\\{(.+)\\}$").matchEntire(part.toString())
-      if (m != null) {
-        out[m.groupValues[1]] = "p1"
-      }
+      for (m in Regex("\\{([^{}/]+)\\}").findAll(part.toString())) out[m.groupValues[1]] = "p1"
     }
     for (key in (point["select"] as? Map<String, Any?>)?.get("exist") as? List<*> ?: listOf<Any?>()) {
       out.putIfAbsent(key.toString(), "p1")

@@ -167,10 +167,14 @@ let params (point : value) : (string * value) list =
     (named (getp (getp point "args") "params") @ named (getp (getp point "select") "exist"))
 
 let url_of (point : value) : string =
-  match getp point "parts" with
-  | List r -> "/" ^ String.concat "/" (List.map (function
-      | Str p when String.length p > 0 && p.[0] = '{' -> "p1" | Str p -> p | _ -> "") !r)
-  | _ -> "/"
+  let rec filled part = match String.index_opt part '{' with
+    | None -> part
+    | Some o -> (match String.index_from_opt part o '}' with
+        | None -> part
+        | Some c -> String.sub part 0 o ^ "p1" ^ filled (String.sub part (c + 1) (String.length part - c - 1))) in
+  let parts = match getp point "parts" with List r -> !r | _ -> [] in
+  let path = "/" ^ String.concat "/" (List.map (function Str p -> filled p | _ -> "") parts) in
+  List.hd (String.split_on_char '#' (List.hd (String.split_on_char '?' path)))
 
 let action (point : value) = match getp (getp point "select") "$action" with Str a -> a | _ -> ""
 
@@ -1013,6 +1017,24 @@ let store_cases (reads : slot list) (writes : slot list) =
               check_eq "bytes" (h.bh_bytes ()) seed;
               check_eq "type" (Option.value (info_of h).ti_type ~default:"none") answered)
             ((None, first) :: (Some "x-other/x-other", other) :: List.map (fun t -> (Some t, t)) types));
+      let parts = match getp s.s_point "parts" with List r -> !r | _ -> [] in
+      if List.exists (function Str p -> String.contains p '{' | _ -> false) parts then
+        add (label ^ ": each record that the path names answers its own file") (fun () ->
+            let named_as key = jo (List.map (fun (name, _) -> (name, Str key)) (held_by s)) in
+            let slot = if s.s_slot = "" then "$body" else s.s_slot in
+            let cl = test_client
+                (jo [("entity", jo [(s.s_entity, jo [("p1", named_as "p1"); ("p2", named_as "p2")])]);
+                     ("binary", jo [(s.s_entity, jo [("p1", jo [(slot, Str "one")]); ("p2", jo [(slot, Str "two")])])])])
+                (jo [("feature", jo [("binary", jo [("active", Bool true)])])]) in
+            let read key =
+              let (ent, h) = handle cl s in
+              ent.e_data_set (named_as key);
+              ent.e_match_set (named_as key);
+              h.bh_bytes () in
+            check_eq "the first record" (read "p1") "one";
+            check_eq "the second record" (read "p2") "two";
+            let e = refused (fun () -> read "p3") in
+            check "no such record" (getp e.err_result "status" = Num 404.));
       if has "stream" then
         add (label ^ ": stream() and pipe()") (fun () ->
             let (_, h) = at () in

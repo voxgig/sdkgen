@@ -61,7 +61,7 @@ local function unfilled(ctx, point)
     return missing
   end
   for _, part in ipairs(parts) do
-    for name in (type(part) == "string" and part or ""):gmatch("{([^{}/]+)}") do
+    for _, name in ipairs(helpers.path_names(part)) do
       if helpers.param_value(ctx, point, name) == nil then
         missing[#missing + 1] = name
       end

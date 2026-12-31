@@ -1295,12 +1295,8 @@ class FeatureCorpusTest extends TestCase
     {
         $params = [];
         foreach ($points as $pt) {
-            $names = [];
-            foreach ($pt['parts'] ?? [] as $part) {
-                if (1 === preg_match('/^\{(.+)\}$/', (string)$part, $m)) {
-                    $names[$m[1]] = 'p1';
-                }
-            }
+            preg_match_all('/\{([^{}\/]+)\}/', implode('/', $pt['parts'] ?? []), $found);
+            $names = array_fill_keys($found[1], 'p1');
             if ([] !== array_diff($pt['select']['exist'] ?? [], array_keys($names))) {
                 return null;
             }

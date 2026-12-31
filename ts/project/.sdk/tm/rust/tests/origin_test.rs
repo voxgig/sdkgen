@@ -927,7 +927,7 @@ fn loadable() -> Option<String> {
             return false;
         }
         match getp(&points[0], "parts") {
-            Value::List(parts) => !parts.borrow().iter().any(|part| part.as_str().is_some_and(|part| part.starts_with('{'))),
+            Value::List(parts) => !parts.borrow().iter().any(|part| part.as_str().is_some_and(|part| part.contains('{'))),
             _ => true,
         }
     });

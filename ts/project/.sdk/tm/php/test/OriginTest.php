@@ -1219,7 +1219,7 @@ class OriginTest extends TestCase
                 true === ($points[0]['response']['binary'] ?? null)) {
                 continue;
             }
-            $params = array_filter($points[0]['parts'] ?? [], fn ($part) => is_string($part) && str_starts_with($part, '{'));
+            $params = array_filter($points[0]['parts'] ?? [], fn ($part) => is_string($part) && str_contains($part, '{'));
             if ([] === $params) {
                 return [(string)$name, $points[0]];
             }
