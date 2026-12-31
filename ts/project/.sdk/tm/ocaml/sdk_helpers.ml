@@ -239,8 +239,12 @@ let number_text (n : float) : string =
      else split point)
   end
 
-(* The text that goes out. *)
-let wire_text (v : value) : string = match v with Num n -> number_text n | _ -> stringify v
+(* The text a value goes out as in a URL, a header or a cookie: its own, or the
+ * JSON text of a list or a map, but for one that holds itself. *)
+let wire_text (v : value) : string = match v with
+  | Num n -> number_text n
+  | List _ | Map _ when not (has_cycle v) -> json_encode v
+  | _ -> stringify v
 
 (* What the simple style of a path or a header sends: a list's items, or a map's
  * names and values in turn, without a null one. *)

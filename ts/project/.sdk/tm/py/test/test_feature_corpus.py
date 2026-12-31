@@ -345,10 +345,13 @@ def _action(point):
 
 def _usable_action():
     """#ACTION and #ACTNAME: an operation with an action every endpoint
-    carrying it needs a field for, read from the config rather than driven."""
+    carrying it needs a field for. An operation's only endpoint is taken
+    without that check."""
     probe = _client({})
     for cand in _candidates(probe):
         points = _points(probe, cand)
+        if len(points) < 2:
+            continue
         for point in points:
             name = _action(point)[0]
             if isinstance(name, str) and name != "" and all(
@@ -860,9 +863,6 @@ def _inert(section):
     pytest.skip("this SDK can drive no {} case".format(section))
 
 
-# A binary slot the corpus can drive: the first read slot, by entity then
-# slot name, whose entity can also write one. `#SLOT1` names it, and `#MEDIA`
-# is the media type its read declares.
 def _slot_of(point):
     action = (point.get("select") or {}).get("$action")
     return "" if action is None else str(action)
@@ -872,6 +872,22 @@ def _raw_binary(part):
     return isinstance(part, dict) and "raw" == part.get("kind") and part.get("binary") is True
 
 
+# A value for each parameter in the paths of some endpoints; None where one of
+# them needs an argument besides, which no case gives.
+def _path_params(points):
+    params = {}
+    for point in points:
+        found = [re.match(r"^\{(.+)\}$", str(part)) for part in point.get("parts") or []]
+        names = [m.group(1) for m in found if m is not None]
+        if any(name not in names for name in (point.get("select") or {}).get("exist") or []):
+            return None
+        params.update((name, "p1") for name in names)
+    return params
+
+
+# The slot the corpus drives: the first read slot, by entity then slot name,
+# that its entity can also write, neither way needing an argument outside its
+# path. `#SLOT1` names it, and `#MEDIA` is the media type its read declares.
 def _slot_for(client):
     entities = shared_config().get("entity") or {}
     accessor = {}
@@ -886,20 +902,16 @@ def _slot_for(client):
             return [pt for pt in ((ops.get(opname) or {}).get("points") or [])
                     if isinstance(pt, dict)]
 
-        writes = [_slot_of(pt) for opname in ("update", "patch", "create")
+        reads = [pt for pt in points("load") if _raw_binary(pt.get("response"))]
+        writes = [pt for opname in ("update", "patch", "create")
                   for pt in points(opname) if _raw_binary(pt.get("body"))]
-        reads = sorted([pt for pt in points("load") if _raw_binary(pt.get("response"))],
-                       key=_slot_of)
-        for read in reads:
-            if _slot_of(read) not in writes:
+        for slot in sorted({_slot_of(pt) for pt in reads}):
+            read, write = [[pt for pt in pts if slot == _slot_of(pt)] for pts in (reads, writes)]
+            params = _path_params(read + write)
+            if not write or params is None:
                 continue
-            params = {}
-            for part in read.get("parts") or []:
-                found = re.match(r"^\{(.+)\}$", str(part))
-                if found is not None:
-                    params[found.group(1)] = "p1"
-            return {"accessor": accessor[name], "slot": _slot_of(read),
-                    "media": str(read["response"].get("media")), "params": params}
+            return {"accessor": accessor[name], "slot": slot,
+                    "media": str(read[0]["response"].get("media")), "params": params}
     return None
 
 

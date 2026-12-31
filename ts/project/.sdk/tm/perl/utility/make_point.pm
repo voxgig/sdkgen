@@ -97,6 +97,16 @@ sub _point_has {
   return 0;
 }
 
+# Whether the call gives what another point asks for beyond all this one does.
+sub _point_outdone {
+  my ($ctx, $reqselector, $point) = @_;
+  my $unless = ProjectNameHelpers::gp(ProjectNameHelpers::gp($point, 'select'), 'unless');
+  for my $names (Voxgig::Struct::islist($unless) ? @$unless : ()) {
+    return 1 unless grep { !_point_has($ctx, $reqselector, undef, $point, $_) } @$names;
+  }
+  return 0;
+}
+
 # How many of a point's path parameters the call's own argument names, under
 # the parameter's name or the point's alias for it.
 sub _point_named {
@@ -191,7 +201,7 @@ sub _select_point {
         $found = 0 unless ProjectNameHelpers::eqv($req_action, $select_action);
       }
 
-      if ($found) {
+      if ($found && !_point_outdone($ctx, $reqselector, $p)) {
         my $score = _point_named($reqselector, $p);
         if ($best < $score) {
           $point = $p;

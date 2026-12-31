@@ -23,7 +23,7 @@ fun prepareBody(ctx: Context): Any? {
     body = ctx.utility!!.transformRequest(ctx)
 
     if ("form" == kind || "multipart" == kind) {
-      return encodeBody(ctx, kind as String, bodyForm(body))
+      return encodeBody(ctx, kind as String, body)
     }
   } else {
     val fields = Struct.getprop(ctx.point, "fields")
@@ -44,7 +44,13 @@ private fun encodeBody(ctx: Context, kind: String, data: Any?): Any? {
   val encode = ctx.utility!!.codec[kind] as? EncodeFn
     ?: throw ctx.makeError("body_codec_missing", "This SDK was generated without a $kind encoder.")
 
-  val encoded = encode(ctx, data, ctx.sources ?: mapOf())
+  val (fields, files) = try {
+    formFields(data, false) to formFields(ctx.sources, true)
+  } catch (err: IllegalArgumentException) {
+    throw ctx.makeError("request_body_encode", err.message ?: "")
+  }
+
+  val encoded = encode(ctx, fields, files)
 
   val headers = ctx.spec?.headers
   if (headers != null) {

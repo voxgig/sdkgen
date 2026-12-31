@@ -66,6 +66,14 @@ function paramValue(ctx: Context, point: Point | undefined, key: string): any {
 }
 
 
+// The name a call gives an argument: the model's, unless only the other is given.
+function givenName(ctx: Context, name: string, other?: string): string {
+  const gives = (key: string) =>
+    [ctx.reqmatch, ctx.reqdata, ctx.match, ctx.data].some((bag: any) => null != bag?.[key])
+  return null == other || gives(name) || !gives(other) ? name : other
+}
+
+
 // The client's params option for a parameter, under the model's name for it,
 // else the API's.
 function paramDefault(ctx: Context, name: string, orig?: string): any {
@@ -213,6 +221,7 @@ export {
   paramDefault,
   directParams,
   callArgs,
+  givenName,
   handleArg,
 }
 

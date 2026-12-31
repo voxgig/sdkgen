@@ -652,6 +652,11 @@ An error with any other code, or with none, is retried. So is one that a
 transport or a feature of your own raises, unless it carries a code of this
 table.
 
+The SDK refuses some calls before it asks the transport for anything, so `retry` has
+nothing to repeat there. A call fails this way with the code `request_param_encode`
+when a path, a query, a header, or a cookie would hold a value that has no text, such
+as a function.
+
 Backoff is `delay.min * factor ^ attempt`, plus a random jitter of up to
 `delay.min`, capped at `delay.max`. A `Retry-After` header on the response
 overrides the computed delay (still capped at `delay.max`), so a server that
@@ -2507,16 +2512,15 @@ so every hook fires and every other feature applies, and the call gains
 ranges, conditional requests, progress, cancellation, and a verified
 download.
 
-The feature ships in the TypeScript and JavaScript SDKs, the targets at the
-`streamed` codec tier. Its optional parts are plugins, each trimmed from an
-SDK that does not turn it on:
+The feature ships in every bundled SDK target. Its optional parts are plugins,
+each trimmed from an SDK that does not turn it on:
 
 | Plugin | Adds | Needs |
 | --- | --- | --- |
-| (none) | `bytes()` with a range, `put()`, `info()`, progress, cancellation, verification | `fetch` |
+| (none) | `bytes()` with a range, `put()`, `info()`, progress, cancellation, verification | an HTTP client |
 | `stream` | `client.binary.stream(...)` sources, `stream()`, `pipe()` | nothing more |
-| `fs` | `client.binary.path(...)` sources, `save()`, `saveInto()` | `fs` |
-| `digest` | SHA-256 and SHA-512 checks of a download, and a digest sent with an upload | `crypto` |
+| `fs` | `client.binary.path(...)` sources, `save()`, `saveInto()` | a file system |
+| `digest` | SHA-256 and SHA-512 checks of a download, and a digest sent with an upload | a hash function |
 | `resume` | a `save()` that continues a broken download, and its resume token | nothing more |
 | `session-tus` | `send()` on an upload session that speaks `tus` 1.0.0 | nothing more |
 | `session-rufh` | `send()` on an upload session that speaks the IETF draft "Resumable Uploads for HTTP", revision 15 | nothing more |

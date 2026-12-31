@@ -24,10 +24,6 @@ class ProjectNameMakeUrl
             return ['', $ctx->make_error('url_no_result', 'Expected context result property to be defined.')];
         }
 
-        // A hook may have set these.
-        $spec->params = ProjectNamePlain::sentForm($spec->params);
-        $spec->query = ProjectNamePlain::queryForm($spec->query ?? []);
-
         // join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
         $path = is_string($spec->path) ? $spec->path : '';
         [$route] = self::partUrl($path);
@@ -69,7 +65,7 @@ class ProjectNameMakeUrl
                 $encoded = implode(',', array_map([self::class, 'esc'], $sent));
                 $url = str_replace($placeholder, $encoded, $url);
                 $tail = str_replace($placeholder, $encoded, $tail);
-                $resmatch[$key] = $val;
+                $resmatch[$key] = ProjectNamePlain::sentForm($val);
             }
         }
 
@@ -127,25 +123,18 @@ class ProjectNameMakeUrl
     /**
      * A query value as its parameter's style and explode send it, where
      * OpenAPI's default is form and exploded. An empty list or map sends nothing.
+     * A list in a deepObject's map goes out as its items, unless one of them is
+     * a list or a map.
      *
      * @return list<string>
      */
     private static function query_pairs(ProjectNameContext $ctx, string $key, mixed $val): array
     {
-        $islist = \Voxgig\Struct\Struct::islist($val);
-        $ismap = \Voxgig\Struct\Struct::ismap($val) && !($val instanceof \SplFileInfo);
-        if (!$islist && !$ismap) {
+        if (!ProjectNamePlain::isNode($val)) {
             return [self::esc($key) . '=' . self::esc($val)];
         }
-        $arg = null;
-        $ql = $ctx->point ? \Voxgig\Struct\Struct::getpath($ctx->point, 'args.query') : null;
-        foreach (['orig', 'name'] as $field) {
-            foreach (is_array($ql) ? $ql : [] as $qd) {
-                if (null === $arg && $key === \Voxgig\Struct\Struct::getprop($qd, $field)) {
-                    $arg = $qd;
-                }
-            }
-        }
+        $islist = \Voxgig\Struct\Struct::islist($val);
+        $arg = ProjectNameParam::queryArg($ctx->point, $key);
         $style = \Voxgig\Struct\Struct::getprop($arg, 'style');
         $style = is_string($style) ? $style : 'form';
         $explode = \Voxgig\Struct\Struct::getprop($arg, 'explode');
@@ -153,8 +142,11 @@ class ProjectNameMakeUrl
         $pairs = [];
         $parts = [];
         foreach (\Voxgig\Struct\Struct::items($val) as [$k, $v]) {
-            if ($ismap && 'deepObject' === $style) {
-                $pairs[] = self::esc($key . '[' . $k . ']') . '=' . self::esc($v);
+            if (!$islist && 'deepObject' === $style) {
+                $held = array_map([self::class, 'esc'], ProjectNamePlain::isFlat($v) ? ProjectNamePlain::simpleItems($v) : [$v]);
+                if ([] !== $held) {
+                    $pairs[] = self::esc($key . '[' . $k . ']') . '=' . implode('%2C', $held);
+                }
             } elseif ($explode) {
                 $pairs[] = self::esc($islist ? $key : $k) . '=' . self::esc($v);
             } elseif ($islist) {

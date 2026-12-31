@@ -118,7 +118,7 @@ ${asData ? '\nimport json\n' : ''}`)
 # above by name from the modules the catalogue's active \`plugin.def\`
 # entries declare. Handed to each feature (secrets builds its Sekreto
 # with them): a provider kind not listed here is unknown to that SDK.
-FEATURE_PLUGINS = {
+FEATURE_PLUGINS: dict[str, list] = {
 `)
 
     pluginDefs(feature)

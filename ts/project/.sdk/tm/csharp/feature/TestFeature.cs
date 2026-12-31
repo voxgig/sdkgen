@@ -192,7 +192,7 @@ public class TestFeature : BaseFeature
             }
             else if (op.Name == "update" || op.Name == "patch")
             {
-                var found = Matching(ctx2, op, entmap, Record(ctx2.Reqdata));
+                var found = Matching(ctx2, op, entmap, Record(ctx2));
                 var ent = StructUtils.GetElem(found, 0);
                 if (ent == null)
                 {
@@ -208,7 +208,7 @@ public class TestFeature : BaseFeature
                 }
                 if (ent is Dictionary<string, object?> && ctx2.Reqdata != null)
                 {
-                    StructUtils.Merge(new List<object?> { ent, Record(ctx2.Reqdata) });
+                    StructUtils.Merge(new List<object?> { ent, Record(ctx2) });
                 }
                 StructUtils.DelProp(ent, "$KEY");
                 var outval = StructUtils.Clone(ent);
@@ -238,12 +238,12 @@ public class TestFeature : BaseFeature
                     return null;
                 }
                 _ = BuildArgs(ctx2, op, ctx2.Reqdata);
-                var id = SdkUtility.ParamValue(ctx2, ctx2.Point, "id");
+                var id = SdkUtility.SentForm(SdkUtility.ParamValue(ctx2, ctx2.Point, "id"));
                 id ??= string.Format("{0:x4}{1:x4}{2:x4}{3:x4}",
                     Random.Shared.Next(0x10000), Random.Shared.Next(0x10000),
                     Random.Shared.Next(0x10000), Random.Shared.Next(0x10000));
 
-                var ent = StructUtils.Clone(Record(ctx2.Reqdata));
+                var ent = StructUtils.Clone(Record(ctx2));
                 if (ActionOf(ctx2.Point) != null &&
                     StructUtils.GetProp(entmap, id) is Dictionary<string, object?> stored)
                 {
@@ -935,17 +935,17 @@ public class TestFeature : BaseFeature
     }
 
     // The record the mock keeps: the request data without `$body`, which only the
-    // wire carries, and `$action`.
-    private static Dictionary<string, object?>? Record(Dictionary<string, object?>? reqdata)
+    // wire carries, and `$action`. What the path names is the text it has there.
+    private static Dictionary<string, object?>? Record(Context ctx)
     {
-        if (reqdata == null)
+        if (ctx.Reqdata == null)
         {
             return null;
         }
-        var rec = new Dictionary<string, object?>(reqdata);
-        rec.Remove("$body");
-        rec.Remove("$action");
-        return rec;
+        var named = SdkUtility.DeclaredArgs(ctx.Point, "params")
+            .Select(arg => StructUtils.GetProp(arg, "name") as string).ToHashSet();
+        return ctx.Reqdata.Where(kv => "$body" != kv.Key && "$action" != kv.Key).ToDictionary(kv => kv.Key,
+            kv => named.Contains(kv.Key) ? SdkUtility.SentForm(kv.Value) : SdkUtility.BodyForm(kv.Value));
     }
 
     // The key a list's response transform
@@ -1025,7 +1025,7 @@ public class TestFeature : BaseFeature
             return new List<object?> { new Dictionary<string, object?> { ["`$LIKE`"] = "^" + text + "$" } };
         }
         return 0 != (T.Number & StructUtils.Typify(val))
-            ? new List<object?> { val, text } : new List<object?> { val };
+            ? new List<object?> { val, text } : new List<object?> { SdkUtility.SentForm(val) };
     }
 
     private static object BuildArgs(Context ctx, Operation op, Dictionary<string, object?>? args)

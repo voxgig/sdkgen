@@ -1310,7 +1310,10 @@ fn run(c: Case) !void {
                 const path = join(tmpdir(), "part.bin");
                 writeFile(path, data);
                 break :blk try okOf(cl.Binary().path(path, null, "application/octet-stream"));
-            } else try okOf(cl.Binary().stream(sdk.binary.bytesReader(data), null, "part.bin", null));
+            } else if (has("stream"))
+                try okOf(cl.Binary().stream(sdk.binary.bytesReader(data), null, "part.bin", null))
+            else
+                sdk.BinarySource.bytes(data, "part.bin", null);
             const e = ents.entity(cl, s.entity) orelse return error.NoEntity;
             const sources = [_]sdk.SourceEntry{.{ .name = field, .source = src }};
             _ = try okOf(e.op(e.ptr, s.op, opArgs(s), none, .{ .sources = &sources }));
@@ -1367,10 +1370,8 @@ test "binary: slots move through the feature" {
     }
     for (found.write.items) |s| writeCases(&all, s);
     found_writes = found.write.items;
-    if (has("fs") or has("stream")) {
-        for (found.multipart.items) |s| {
-            all.append(A(), .{ .name = fmt("{s}: a multipart body streams its file part", .{s.label()}), .slot = s, .which = .multipart }) catch {};
-        }
+    for (found.multipart.items) |s| {
+        all.append(A(), .{ .name = fmt("{s}: a multipart body carries its file part", .{s.label()}), .slot = s, .which = .multipart }) catch {};
     }
     _ = &found;
     if (nothing(found)) return noSlot();

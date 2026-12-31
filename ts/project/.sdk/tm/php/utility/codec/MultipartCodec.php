@@ -4,6 +4,7 @@ declare(strict_types=1);
 // ProjectName SDK utility: multipart codec
 
 require_once __DIR__ . '/../Binary.php';
+require_once __DIR__ . '/../Plain.php';
 
 class ProjectNameMultipartCodec
 {
@@ -54,9 +55,9 @@ class ProjectNameMultipartCodec
             $filename = self::baseName($value->name);
             $type = $value->type;
         }
-        if (ProjectNameBinaryUtility::isStream($content)) {
+        if (ProjectNamePlain::readOnce($content)) {
             return $ctx->make_error('binary_feature_inactive', "The multipart field \"{$name}\" holds a " .
-                'stream, which needs the binary feature: pass bytes, a Blob or a source.');
+                'stream, which needs the binary feature: pass bytes or a source.');
         }
         return [
             'name' => $name,

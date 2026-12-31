@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	vs "github.com/voxgig/struct"
@@ -45,6 +46,14 @@ type nodeKey struct {
 type plainWalk struct {
 	forms map[nodeKey]plainForm
 	file  bool
+	// What stands for a struct or an array with a text of its own, and whether
+	// the walk met one. A walk without it reads what each holds.
+	own   func(own any) plainForm
+	owned bool
+}
+
+func newWalk(own func(own any) plainForm) *plainWalk {
+	return &plainWalk{forms: map[nodeKey]plainForm{}, own: own}
 }
 
 // circular stands in a call's values where one holds itself, so that no later
@@ -62,10 +71,131 @@ func (circular) String() string {
 // Plain is what a program passes, as the values JSON has: a map or a list of
 // any type with its items in their own form, else what encoding/json makes of
 // it. The same value where nothing in it changes. File content stays as it is,
-// and so does what JSON has no form for.
+// and so does what JSON has no form for, and a struct or an array with a text
+// of its own, which a path and a header send. In a body it is what it holds.
 func Plain(val any) any {
-	walk := plainWalk{forms: map[nodeKey]plainForm{}}
-	return walk.read(val).val
+	return newWalk(keptForm).read(val).val
+}
+
+// BodyForm is a value as a body holds it.
+func BodyForm(val any) any {
+	return newWalk(nil).read(val).val
+}
+
+// SentForm is a value as the server that gets it in a URL reads it.
+func SentForm(val any) any {
+	return newWalk(textForm).read(val).val
+}
+
+// QueryForm is a whole query, where such a value is the names or the items it
+// holds, else its text. An item goes out by its own.
+func QueryForm(query map[string]any, point map[string]any) map[string]any {
+	names := NameMap(query)
+	if nil == names {
+		return nil
+	}
+	out := make(map[string]any, len(names))
+	for name, val := range names {
+		out[name] = queryValue(val, "deepObject" == vs.GetProp(QueryArg(point, name), "style"))
+	}
+	return out
+}
+
+// QueryArg is the query parameter of a name: the one sent under it, else the one
+// the model calls so.
+func QueryArg(point map[string]any, name string) any {
+	args, _ := vs.GetPath(point, []any{"args", "query"}).([]any)
+	for _, field := range []string{"orig", "name"} {
+		for _, arg := range args {
+			if name == vs.GetProp(arg, field) {
+				return arg
+			}
+		}
+	}
+	return nil
+}
+
+// IsFlat is whether a list holds no list or map, but for values with a text of
+// their own.
+func IsFlat(val any) bool {
+	return vs.IsList(val) && !IsBytes(val) && !HasText(val) &&
+		!slices.ContainsFunc(vs.Items(val), func(item [2]any) bool {
+			return vs.IsNode(item[1]) && !IsBytes(item[1]) && !HasText(item[1])
+		})
+}
+
+func queryValue(val any, deep bool) any {
+	if HasText(val) {
+		held := newWalk(keptForm).held(val).val
+		if vs.IsEmpty(held) || HasText(held) {
+			return SentForm(val)
+		}
+		val = held
+	}
+	item := func(val any) any {
+		if HasText(val) {
+			return SentForm(val)
+		}
+		return BodyForm(val)
+	}
+	switch items := val.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(items))
+		for name, val := range items {
+			if deep && IsFlat(val) {
+				out[name] = queryValue(val, false)
+			} else {
+				out[name] = item(val)
+			}
+		}
+		return out
+	case []any:
+		out := make([]any, len(items))
+		for i, val := range items {
+			out[i] = item(val)
+		}
+		return out
+	}
+	return val
+}
+
+// MatchForm is an entity's match as given, but in its sent form where a value in
+// it has a text of its own or holds itself.
+func MatchForm(match any) any {
+	walk := newWalk(textForm)
+	if form := walk.read(match); walk.owned || plainCircular == form.kind {
+		return form.val
+	}
+	return match
+}
+
+func keptForm(own any) plainForm {
+	return plainForm{own, plainSame}
+}
+
+// The text of a value that has its own, and the value itself where its method panics.
+func textForm(own any) (form plainForm) {
+	defer func() {
+		if nil != recover() {
+			form = keptForm(own)
+		}
+	}()
+	return plainForm{own.(fmt.Stringer).String(), plainChanged}
+}
+
+// HasText is whether a path, a header and a cookie send what a value's String
+// method gives: that of a struct or an array which writes no JSON of its own.
+func HasText(val any) bool {
+	if _, texts := val.(fmt.Stringer); !texts || isNil(val) || writesItself(val) || IsStream(val) {
+		return false
+	}
+	held := reflect.TypeOf(val)
+	if reflect.Pointer == held.Kind() {
+		held = held.Elem()
+	}
+	_, failure := val.(error)
+	_, source := AsAnySource(val)
+	return !failure && !source && (reflect.Struct == held.Kind() || reflect.Array == held.Kind())
 }
 
 func (w *plainWalk) read(val any) plainForm {
@@ -96,6 +226,10 @@ func (w *plainWalk) read(val any) plainForm {
 	if writesItself(val) {
 		return readForm(val)
 	}
+	if nil != w.own && HasText(val) {
+		w.owned = true
+		return w.own(val)
+	}
 
 	rv := reflect.ValueOf(val)
 	switch rv.Kind() {
@@ -112,7 +246,7 @@ func (w *plainWalk) read(val any) plainForm {
 	case reflect.Float64:
 		return plainForm{rv.Float(), plainChanged}
 	case reflect.Struct:
-		return readForm(val)
+		return w.fields(rv)
 	case reflect.Array:
 		return w.list(rv)
 	case reflect.Slice:
@@ -124,7 +258,7 @@ func (w *plainWalk) read(val any) plainForm {
 		}
 	case reflect.Pointer:
 		if reflect.Struct == rv.Elem().Kind() {
-			return readForm(val)
+			return w.fields(rv)
 		}
 	case reflect.Map:
 	default:
@@ -197,6 +331,88 @@ func isScalar(val any) bool {
 	return false
 }
 
+// What a value with a text of its own holds, whose text is not to stand for it.
+func (w *plainWalk) held(own any) plainForm {
+	rv := reflect.ValueOf(own)
+	if at := reflect.Indirect(rv); reflect.Array == at.Kind() {
+		return w.list(at)
+	}
+	return w.fields(rv)
+}
+
+// A struct's JSON, and in it each field that has or holds a text of its own as
+// the walk reads that field.
+func (w *plainWalk) fields(rv reflect.Value) plainForm {
+	form := readForm(rv.Interface())
+	names, ok := form.val.(map[string]any)
+	if nil == w.own || !ok {
+		return form
+	}
+	rv = reflect.Indirect(rv)
+	for _, field := range textFieldsOf(rv.Type()) {
+		item, err := rv.FieldByIndexErr(field.at)
+		if held, named := names[field.name]; named && nil == err {
+			walk := plainWalk{forms: w.forms, own: w.own}
+			if read := walk.read(itemOf(item)); walk.owned && reflect.DeepEqual(held, readForm(itemOf(item)).val) {
+				names[field.name], w.owned = read.val, true
+			}
+		}
+	}
+	return form
+}
+
+// The fields of a struct type, by their names in JSON, that may have or hold a
+// text of their own. The others are not read a second time.
+type textField struct {
+	name string
+	at   []int
+}
+
+var textFields sync.Map
+
+func textFieldsOf(kind reflect.Type) []textField {
+	if found, known := textFields.Load(kind); known {
+		return found.([]textField)
+	}
+	out := []textField{}
+	for _, field := range reflect.VisibleFields(kind) {
+		if field.IsExported() && mayHoldText(field.Type, map[reflect.Type]bool{}) {
+			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			if "" == name {
+				name = field.Name
+			}
+			out = append(out, textField{name, field.Index})
+		}
+	}
+	textFields.Store(kind, out)
+	return out
+}
+
+func mayHoldText(kind reflect.Type, met map[reflect.Type]bool) bool {
+	if met[kind] || scalar(kind.Kind()) || reflect.String == kind.Kind() {
+		return false
+	}
+	met[kind] = true
+	if reflect.Interface == kind.Kind() {
+		return true
+	}
+	if writesItself(reflect.Zero(kind).Interface()) {
+		return false
+	}
+	_, texts := reflect.New(kind).Interface().(fmt.Stringer)
+	switch kind.Kind() {
+	case reflect.Struct:
+		return texts || slices.ContainsFunc(reflect.VisibleFields(kind), func(field reflect.StructField) bool {
+			return field.IsExported() && mayHoldText(field.Type, met)
+		})
+	case reflect.Array:
+		return texts || mayHoldText(kind.Elem(), met)
+	case reflect.Slice, reflect.Map, reflect.Pointer:
+		return mayHoldText(kind.Elem(), met)
+	}
+	return false
+}
+
 func (w *plainWalk) names(rv reflect.Value) plainForm {
 	out, own := rv.Interface().(map[string]any)
 	if !own {
@@ -255,14 +471,17 @@ func keyText(key reflect.Value) string {
 	if reflect.String == key.Kind() {
 		return key.String()
 	}
-	return vs.Stringify(Plain(key.Interface()))
+	return vs.Stringify(SentForm(key.Interface()))
 }
 
 // A struct is read through its address where it has one, as encoding/json
 // reads it: the methods that write it may be the pointer's.
 func itemOf(item reflect.Value) any {
-	if item.CanAddr() && (reflect.Struct == item.Kind() || writesItself(item.Addr().Interface())) {
-		return item.Addr().Interface()
+	if item.CanAddr() {
+		at := item.Addr().Interface()
+		if reflect.Struct == item.Kind() || writesItself(at) || HasText(at) {
+			return at
+		}
 	}
 	return item.Interface()
 }
@@ -341,10 +560,12 @@ func numberOf(num json.Number) any {
 }
 
 // JSONForm is a value as encoding/json writes and reads it, but for a number
-// whose digits that would change, and Plain's form where JSON has none for it.
+// whose digits that would change, and Plain's form where JSON has none for it
+// or it holds a text of its own.
 func JSONForm(val any) any {
-	out := Plain(val)
-	if kind, _ := formless(out); "" != kind {
+	walk := newWalk(keptForm)
+	out := walk.read(val).val
+	if kind, _ := formless(out); walk.owned || "" != kind {
 		return out
 	}
 	return readForm(out).val
@@ -354,7 +575,12 @@ func JSONForm(val any) any {
 // for what holds no names. An http.Header gives each name its text, and a
 // url.Values a name it holds once its value alone.
 func NameMap(val any) map[string]any {
-	names, _ := Plain(val).(map[string]any)
+	walk := newWalk(keptForm)
+	read := walk.read
+	if HasText(val) {
+		read = walk.held
+	}
+	names, _ := read(val).val.(map[string]any)
 	switch held := val.(type) {
 	case http.Header:
 		for name, list := range held {
@@ -371,7 +597,8 @@ func NameMap(val any) map[string]any {
 }
 
 // HeaderMap is a call's own headers, each value as the text that goes out. A
-// nil stays, since it drops the client's header of its name.
+// nil stays, since it drops the client's header of its name, and so does a
+// value without a text, for the call to refuse.
 func HeaderMap(val any) map[string]any {
 	names := NameMap(val)
 	if nil == names {
@@ -379,8 +606,8 @@ func HeaderMap(val any) map[string]any {
 	}
 	out := make(map[string]any, len(names))
 	for name, item := range names {
-		out[name] = nil
-		if nil != item {
+		out[name] = item
+		if kind, _ := Textless(item, false); nil != item && "" == kind {
 			out[name] = HeaderText(name, item)
 		}
 	}
@@ -398,13 +625,21 @@ func HeaderText(name string, val any) string {
 	return strings.Join(texts, ",")
 }
 
-// WireText is one item's text in a URL, a header or a cookie.
+// WireText is one item's text in a URL, a header or a cookie: a value's own, or
+// the JSON text of a list or a map.
 func WireText(val any) string {
-	num := reflect.ValueOf(val)
-	if !num.CanFloat() || math.IsNaN(num.Float()) || math.IsInf(num.Float(), 0) {
-		return vs.Stringify(val)
+	if HasText(val) {
+		val = textForm(val).val
 	}
-	return numberText(num)
+	num := reflect.ValueOf(val)
+	if num.CanFloat() && !math.IsNaN(num.Float()) && !math.IsInf(num.Float(), 0) {
+		return numberText(num)
+	}
+	if vs.IsNode(val) && !IsBytes(val) {
+		text, _ := BodyText(val, true)
+		return text
+	}
+	return vs.Stringify(val)
 }
 
 // SimpleItems is the simple style of a path or a header: the items of a list,
@@ -414,7 +649,7 @@ func SimpleItems(val any) []any {
 	if nil == val {
 		return nil
 	}
-	if IsBytes(val) || !vs.IsNode(val) {
+	if HasText(val) || IsBytes(val) || !vs.IsNode(val) {
 		return []any{val}
 	}
 	items := []any{}
@@ -454,7 +689,7 @@ func DirectArgs(fetchargs map[string]any) (map[string]any, error) {
 }
 
 func textOf(val any) string {
-	if val = Plain(val); nil == val {
+	if val = SentForm(val); nil == val {
 		return ""
 	}
 	return vs.Stringify(val)
@@ -495,7 +730,7 @@ func (e *NoJSONForm) Error() string {
 // BodyText is the text a body goes out as: its JSON, but for a text as it is
 // where the body is not declared to be JSON.
 func BodyText(body any, declared bool) (string, error) {
-	walk := plainWalk{forms: map[nodeKey]plainForm{}}
+	walk := newWalk(nil)
 	if raw, ok := body.(json.RawMessage); !ok || !json.Valid(raw) {
 		body = walk.read(body).val
 	}
@@ -509,6 +744,70 @@ func BodyText(body any, declared bool) (string, error) {
 		}
 	}
 	return string(text), err
+}
+
+// FormRefusal is the first value in a form's fields, or in its files, that JSON
+// has no form for. What a form or a file does with a source, and a file with a
+// stream, is its encoder's to say.
+func FormRefusal(fields map[string]any, files bool) error {
+	for _, name := range vs.KeysOf(fields) {
+		items, listed := listItems(fields[name])
+		if !listed {
+			items = []any{fields[name]}
+		}
+		for i, item := range items {
+			if _, source := AsAnySource(item); source || files && IsStream(item) {
+				continue
+			}
+			if kind, at := formless(item); "" != kind {
+				if listed {
+					at = append([]string{strconv.Itoa(i)}, at...)
+				}
+				return &NoJSONForm{kind, append([]string{name}, at...)}
+			}
+		}
+	}
+	return nil
+}
+
+// Textless is the first value in an argument that has no text, its kind and
+// its place; "" where each has one. An item goes out by its own text, what is
+// deeper as JSON. In a deepObject's map, so does an item of a flat list.
+func Textless(val any, deep bool) (string, []string) {
+	switch v := Plain(val).(type) {
+	case map[string]any:
+		for _, name := range vs.KeysOf(v) {
+			kind, at := "", []string(nil)
+			if deep && IsFlat(v[name]) {
+				kind, at = Textless(v[name], false)
+			} else {
+				kind, at = textlessItem(v[name])
+			}
+			if "" != kind {
+				return kind, append([]string{name}, at...)
+			}
+		}
+		return "", nil
+	case []any:
+		for i, item := range v {
+			if kind, at := textlessItem(item); "" != kind {
+				return kind, append([]string{strconv.Itoa(i)}, at...)
+			}
+		}
+		return "", nil
+	default:
+		return textlessItem(v)
+	}
+}
+
+func textlessItem(val any) (string, []string) {
+	if !HasText(val) {
+		return formless(BodyForm(val))
+	}
+	if plainSame == textForm(val).kind {
+		return fmt.Sprintf("%T", val), nil
+	}
+	return "", nil
 }
 
 // What of a body JSON has no form for, and its place; "" where it has one for

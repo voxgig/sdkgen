@@ -175,7 +175,7 @@ impl PagingFeature {
             return self.repeats(ctx, link);
         }
         let asked = self.asked(ctx, part);
-        !asked.is_nullish() && !val.is_nullish() && wire_text(&asked) == wire_text(val)
+        !asked.is_nullish() && !val.is_nullish() && cursor_text(&asked) == cursor_text(val)
     }
 
     fn asked(&self, ctx: &Rc<Context>, part: &str) -> Value {
@@ -466,6 +466,11 @@ fn mark(val: Value) -> Value {
         Value::Str(s) if !s.trim().is_empty() => val,
         _ => Value::Noval,
     }
+}
+
+// A cursor's text, whatever the order of the names in one that is a map.
+fn cursor_text(val: &Value) -> String {
+    if vs::is_node(val) { vs::stringify(val, None, false) } else { wire_text(val) }
 }
 
 // What stands for a next page. A scan that is over holds 0 there.

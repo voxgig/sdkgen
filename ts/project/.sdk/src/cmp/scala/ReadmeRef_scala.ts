@@ -181,7 +181,7 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
         ['a Scala `Seq`, `Set`, `Array`, `Iterator` or tuple, or another collection', 'a list'],
         ['a Scala `Map`, or a map whose keys are not text', 'an object, with each key as text'],
         ['a case class', 'an object that holds its members by name'],
-        ['an object with a `toString` method of its own, in a path, a query or a header', 'its text'],
+        ['an object with a `toString` method of its own, in a path, a query, a header or a cookie', 'its text'],
         ['an `Option` or an `Optional`', 'its value, or null'],
       ],
       formless: 'an object of a class that is no case class',

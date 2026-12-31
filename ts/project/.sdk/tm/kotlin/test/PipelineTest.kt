@@ -18,6 +18,8 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.http.HttpHeaders
 import java.net.http.HttpRequest
+import java.nio.ByteBuffer
+import java.nio.file.Path
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -33,6 +35,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.LockSupport
 import java.util.function.BiFunction
+import java.util.function.IntConsumer
 import java.util.function.Supplier
 import java.util.zip.DeflaterOutputStream
 import java.util.zip.GZIPOutputStream
@@ -1217,7 +1220,8 @@ class PipelineTest {
 
   // A client whose every operation takes the test's transform and answer. Its
   // hooks are the test's alone, so that no feature of the project takes a part.
-  private inner class Driven(res: Any?, clean: Boolean = true, body: () -> Any? = { fhMap("items", plRecord()) }) {
+  private inner class Driven(res: Any?, clean: Boolean = true, on: Map<String, Any?> = mapOf(),
+    body: () -> Any? = { fhMap("items", plRecord()) }) {
     val sent = mutableListOf<Any?>()
     var asked: Map<String, Any?> = fhMap()
     var ctx: Context? = null
@@ -1232,7 +1236,7 @@ class PipelineTest {
         fhMap("status", 200, "statusText", "OK", "headers", fhMap(), "json", Supplier<Any?> { body() })
       }
       client = ProjectNameSDK(RunnerSupport.atPath(fhMap("base", "http://h", "auth", off(),
-        "clean", fhMap("active", clean), "feature", fhMap("retry", off(), "cache", off()),
+        "clean", fhMap("active", clean), "feature", fhMap("retry", off(), "cache", off()).apply { putAll(on) },
         "system", fhMap("fetch", fetch))))
       client.getRootCtx().utility!!.featureHook = { hooked, name ->
         if ("PrePoint" == name) {
@@ -1819,9 +1823,11 @@ class PipelineTest {
     val text = "2026-01-02T03%3A04%3A05Z"
     for ((place, wanted) in mapOf("reqdata" to "{\"v\":\"$at\",\"w\":[1,2]}", "reqmatch" to "?v=$text&w=1&w=2",
       "query" to "?v=$text&w=1&w=2", "params" to "/$text/1,2", "headers" to " $at 1,2",
-      "args" to " $at null w=1; w=2")) {
+      "args" to " $at null w=1; w=2",
+      // The SDK's own transport writes the text of these.
+      "spec headers" to "")) {
       val op = if ("reqdata" == place) "create" else "load"
-      val stage = if (place in listOf("query", "params")) "PreRequest" else "PreSpec"
+      val stage = if (place in listOf("query", "params", "spec headers")) "PreRequest" else "PreSpec"
       val held = fhMap("v", Instant.parse(at), "w", intArrayOf(1, 2))
       val driven = Driven("`body.items`")
       driven.hook = { hooked, name ->
@@ -1835,6 +1841,7 @@ class PipelineTest {
               hooked.reqmatch = held.toMutableMap()
             }
             "query" -> hooked.spec!!.query = held.toMutableMap()
+            "spec headers" -> hooked.spec!!.headers = held.toMutableMap()
             else -> {
               hooked.spec!!.params = held.toMutableMap()
               hooked.spec!!.path += "/{v}/{w}"
@@ -1849,12 +1856,11 @@ class PipelineTest {
 
       held["v"] = linked()
       val start = System.nanoTime()
-      try {
+      val said = assertThrows(SdkError::class.java) {
         driven.run(op, fhMap(), fhMap("explain", fhMap("on", true)))
-        assertEquals("load", op)
-      } catch (err: RuntimeException) {
-        assertTrue(err.message!!.contains("\"v.near.0\" has no JSON form (a circular reference)"), "$place: ${err.message}")
-      }
+      }.message!!
+      val lacks = if ("reqdata" == place) "JSON form" else "text"
+      assertTrue(said.contains("\"v.near.0\" has no $lacks (a circular reference)"), "$place: $said")
       assertTrue(System.nanoTime() - start < 5_000_000_000L, place)
     }
   }
@@ -1962,6 +1968,254 @@ class PipelineTest {
     }
     assertEquals("""{"v":{"value":"a 1"}}""", sentBody(fhMap("v", Id("a 1"))))
     assertTrue(sentBody(fhMap("v", Key("a 1"))).toString().contains("the value of \"v\" has no JSON form"))
+    assertEquals("q=a%201", cookies(Id("a 1")))
+    for (id in listOf(Id("r2"), Key("r2"))) {
+      assertEquals(listOf("r2,2?q=r2&q=2", "r2,2", "q=r2; q=2"), sentIn(listOf(id, 2)))
+      assertEquals(listOf("a,r2?a=r2", "a,r2", "a=r2"), sentIn(fhMap("a", id)))
+    }
+  }
+
+  // The cookie header of a call that gives one cookie argument.
+  private fun cookies(value: Any?): Any? {
+    val client = plClient(null)
+    val ctx = plCtx(client, client.getUtility(), null)
+    ctx.reqmatch = fhMap("q", value)
+    ctx.point = fhMap("args", fhMap("cookie", listOf(fhMap("name", "q", "orig", "q", "kind", "cookie"))))
+    return client.getUtility().prepareHeaders(ctx)["cookie"]
+  }
+
+  // What a value goes out as: in the path and a query, a header and a cookie.
+  private fun sentIn(value: Any?): List<Any?> {
+    val sent = asked(fhMap("path", "x/{id}", "params", fhMap("id", value), "query", fhMap("q", value),
+      "headers", fhMap("x-a", value))) as List<Any?>
+    return listOf(sent[1].toString().substringAfterLast("x/"), sent[2], cookies(value))
+  }
+
+  @Test
+  fun passed_aListOrAMapInsideAnotherGoesOutAsItsJsonText() {
+    val held = """{"t":"a\"b, c","n":null,"d":"2026-01-02T03:04:05Z"}"""
+    for ((value, items, named) in listOf(
+      Triple(fhMap("a", fhMap("b", 1)), listOf("a", """{"b":1}"""), listOf("a" to """{"b":1}""")),
+      Triple(listOf(fhMap("a", 1), 2), listOf("""{"a":1}""", "2"), listOf("q" to """{"a":1}""", "q" to "2")),
+      Triple(arrayOf(intArrayOf(1, 2), intArrayOf(3)), listOf("[1,2]", "[3]"), listOf("q" to "[1,2]", "q" to "[3]")),
+      Triple(fhMap("a", listOf(1, 2.5)), listOf("a", "[1,2.5]"), listOf("a" to "[1,2.5]")),
+      Triple(listOf(listOf<Any?>(), fhMap()), listOf("[]", "{}"), listOf("q" to "[]", "q" to "{}")),
+      Triple(listOf(fhMap("t", "a\"b, c", "n", null, "d", day)), listOf(held), listOf("q" to held)),
+      Triple(fhMap("a", listOf(1 to 2, Id("r"))), listOf("a", """[[1,2],{"value":"r"}]"""),
+        listOf("a" to """[[1,2],{"value":"r"}]""")))) {
+      val pairs = named.map { (name, text) -> name + "=" + Struct.escurl(text) }
+      assertEquals(listOf(items.joinToString(",") { Struct.escurl(it) } + "?" + pairs.joinToString("&"),
+        items.joinToString(","), pairs.joinToString("; ")), sentIn(value))
+    }
+  }
+
+  // The query of a request whose one argument is declared so, or the refusal.
+  private fun queryOf(value: Any?, style: Any?, explode: Any? = null): String {
+    val client = plClient(null)
+    val ctx = plCtx(client, client.getUtility(), null)
+    ctx.point = fhMap("args", fhMap("query",
+      listOf(fhMap("name", "q", "orig", "q", "style", style, "explode", explode))))
+    ctx.spec = Spec(fhMap("base", "http://h", "path", "a", "query", fhMap("q", value)))
+    return try {
+      client.getUtility().makeFetchDef(ctx)["url"].toString().substringAfter("?")
+    } catch (err: SdkError) {
+      refusal(err)
+    }
+  }
+
+  @Test
+  fun passed_aListOrAMapInsideAnotherUnderEachStyleOfAQuery() {
+    val one = Struct.escurl("""{"b":1}""")
+    val two = Struct.escurl("[1,2]")
+    val names = fhMap("a", fhMap("b", 1), "c", listOf(1, 2))
+    val list = listOf(fhMap("b", 1), listOf(1, 2), 3)
+    for ((query, wanted) in listOf(fhMap("q", names) to "a=$one&c=$two",
+      fhMap("q", names, "style", "form", "explode", false) to "q=a,$one,c,$two",
+      fhMap("q", list, "style", "form", "explode", false) to "q=$one,$two,3",
+      fhMap("q", list, "style", "spaceDelimited", "explode", false) to "q=$one%20$two%203",
+      fhMap("q", list, "style", "pipeDelimited", "explode", false) to "q=$one%7C$two%7C3",
+      fhMap("q", list, "style", "tabDelimited", "explode", false) to "q=$one%09$two%093")) {
+      assertEquals(wanted, queryOf(query["q"], query["style"], query["explode"]), "${query["style"]}")
+    }
+  }
+
+  @Test
+  fun passed_underDeepObjectAListOfPlainValuesInAMapIsItsItems() {
+    for ((value, text) in listOf(intArrayOf(500, 1000) to "500,1000", setOf("Brand", "a, b") to "Brand,a, b",
+      listOf(1, null, true) to "1,true", listOf(Id("r 1"), day) to "r 1,2026-01-02T03:04:05Z",
+      fhMap("b", 1) to """{"b":1}""", listOf(Id("r"), fhMap("b", 1)) to """[{"value":"r"},{"b":1}]""",
+      listOf(listOf(1), 2) to "[[1],2]", null to "")) {
+      assertEquals("q%5Ba%5D=" + Struct.escurl(text) + "&q%5Bz%5D=1", queryOf(fhMap("a", value, "z", 1), "deepObject"))
+    }
+    for (none in listOf(listOf<Any?>(), listOf(null))) {
+      assertEquals("q%5Bz%5D=1", queryOf(fhMap("a", none, "z", 1), "deepObject"))
+    }
+    assertEquals(noText("q.a.1", "java.lang.Object"), queryOf(fhMap("a", listOf(1, Any())), "deepObject"))
+  }
+
+  // What has no text, with where in it that is and what the error calls it.
+  private fun withoutText(client: ProjectNameSDK): List<Triple<Any, String, String>> {
+    val loop = fhMap("n", 1)
+    loop["self"] = loop
+    val ring = mutableListOf<Any?>(1)
+    ring.add(ring)
+    val call = { 1 }
+    val named = String::length
+    val stream = byteArrayOf(1).inputStream()
+    val source = client.binary.bytes(byteArrayOf(1))
+    return listOf(Triple(call, "", call), Triple(named, "", named), Triple(Any(), "", Any()),
+      Triple(byteArrayOf(1), "", byteArrayOf()), Triple(stream, "", stream), Triple(source, "", source),
+      Triple(loop, ".self", "a circular reference"), Triple(ring, ".1", "a circular reference"),
+      Triple(listOf(loop), ".0.self", "a circular reference"), Triple(listOf(1, call), ".1", call),
+      Triple(setOf(call), ".0", call), Triple(Optional.of(call), "", call), Triple(fhMap("a", Any()), ".a", Any()),
+      Triple(fhMap("a", listOf(fhMap("b", Home("s")))), ".a.0.b", Home("s")),
+      Triple(listOf(listOf(Key("a"))), ".0.0", Key("a")), Triple(listOf(fhMap("k", source)), ".0.k", source))
+      .map { (value, at, kind) -> Triple(value, at, kind as? String ?: kind.javaClass.typeName) }
+  }
+
+  private fun noText(at: String, kind: String) = "request_param_encode the value of \"$at\" has no text ($kind)"
+
+  private fun refusal(err: Any?): String =
+    fhErrCode(err as RuntimeException) + " the value of " + err.message!!.substringAfter("the value of ")
+
+  @Test
+  fun passed_aRawRequestRefusesAValueWithoutAText() {
+    val driven = Driven("`body.items`")
+    for ((value, at, kind) in withoutText(driven.client)) {
+      for (args in listOf(fhMap("path", "x/{v}", "params", fhMap("v", value)),
+        fhMap("path", "x", "query", fhMap("q", 1, "v", value)), fhMap("path", "x", "headers", fhMap("v", value)),
+        fhMap("path", "x", "ctrl", fhMap("headers", fhMap("v", value))))) {
+        val res = driven.client.direct(args)
+        assertEquals(false, res["ok"], "$at $kind")
+        assertEquals(noText("v$at", kind), refusal(res["err"]), "${args.keys}")
+        assertEquals(noText("v$at", kind), refusal(assertThrows(SdkError::class.java) { driven.client.prepare(args) }))
+      }
+    }
+    assertEquals(listOf<Any?>(), driven.sent)
+  }
+
+  @Test
+  fun passed_anOperationRefusesAValueWithoutATextByTheNameItsCallGivesIt() {
+    for (op in single.keys) {
+      val driven = Driven("`body.items`")
+      val byId = { hooked: Context, name: String ->
+        if ("PrePoint" == name) {
+          fun declared(arg: String) = listOf(fhMap("name", arg, "orig", "X-$arg"))
+          (hooked.out["point"] as MutableMap<String, Any?>).putAll(fhMap("parts", listOf("a", "{id}"),
+            "args", fhMap("params", listOf(fhMap("name", "id", "orig", "id", "reqd", true)),
+              "query", declared("filter"), "header", declared("trace"), "cookie", declared("sid"))))
+        }
+      }
+      driven.hook = byId
+      val ent = driven.run(op, fhMap("id", "i1")) ?: continue
+      driven.sent.clear()
+      for ((value, at, kind) in withoutText(driven.client)) {
+        fun raised(args: MutableMap<String, Any?>, headers: Any? = null, held: Entity = ent.make()): String =
+          refusal(assertThrows(SdkError::class.java, { driven.call(held, op, args, fhMap("headers", headers)) }, op))
+        for (name in listOf("id", "filter", "trace", "sid")) {
+          // A source given as an argument is refused earlier, as one in any field that is not binary.
+          val said = raised(fhMap("id", "i1", name, value))
+          assertTrue(said == noText(name + at, kind) || said.startsWith("binary_source_refused "), said)
+        }
+        assertEquals(noText("x-a$at", kind), raised(fhMap("id", "i1"), fhMap("x-a", value)), op)
+        for (place in listOf("params", "query", "headers")) {
+          driven.hook = { hooked, name ->
+            byId(hooked, name)
+            if ("PreRequest" == name) {
+              val spec = hooked.spec!!
+              mapOf("params" to spec.params, "query" to spec.query, "headers" to spec.headers)[place]!!["v"] = value
+            }
+          }
+          assertEquals(noText("v$at", kind), raised(fhMap("id", "i1")), "$op $place")
+          driven.hook = byId
+        }
+        val held = ent.make()
+        held.match(fhMap("id", value))
+        assertTrue(held.match() is Map<*, *>, "the match reads back")
+        val said = raised(fhMap(), null, held)
+        assertTrue(said == noText("id$at", kind) || said.startsWith("binary_source_refused "), said)
+      }
+      assertEquals(listOf<Any?>(), driven.sent, op)
+    }
+  }
+
+  @Test
+  fun passed_testModeRefusesItTooAndRetryDoesNotRepeatIt() {
+    val waits = mutableListOf<Int>()
+    val driven = Driven("`body.items`", on = fhMap("test", fhMap("active", true),
+      "cache", fhMap("active", fhHasFeature("cache")), "retry", fhMap("active", fhHasFeature("retry"),
+        "sleep", IntConsumer { waits.add(it) })))
+    for (op in listOf("load", "remove")) {
+      try {
+        assertSame(null, driven.run(op, fhMap("q", Any())), "$op was answered")
+      } catch (err: SdkError) {
+        assertEquals(noText("q", "java.lang.Object"), refusal(err), op)
+      }
+    }
+    assertEquals(listOf<Int>(), waits)
+  }
+
+  // The record of a form or a multipart body that holds one field, or the
+  // error's code and message. The definition declares the field named file binary.
+  private fun record(kind: String, name: String, value: Any?): String {
+    val client = plClient(null)
+    val ctx = plCtx(client, client.getUtility(), null)
+    ctx.op = Operation(fhMap("name", "create", "input", "data"))
+    ctx.point = fhMap("transform", fhMap("req", "`reqdata`"), "body", fhMap("kind", kind,
+      "fields", listOf(fhMap("name", "file", "binary", true), fhMap("name", "v"))))
+    ctx.reqdata = fhMap(name, value)
+    ctx.spec = Spec(fhMap("headers", fhMap()))
+    return try {
+      val body = client.getUtility().prepareBody(ctx)
+      if (body is ByteArray) String(body, Charsets.UTF_8) else body.toString()
+    } catch (err: SdkError) {
+      err.code + " " + err.message
+    }
+  }
+
+  @Test
+  fun passed_aFormFieldWithoutAJsonFormIsRefused() {
+    Assumptions.assumeTrue("form" in plClient(null).getUtility().codec, "this SDK sends no form")
+    assertEquals("v=%7B%22a%22%3A%7B%22value%22%3A%22r%22%7D%7D&v=%5B%22a%22%2C2%5D&v=b&v=5",
+      record("form", "v", listOf(fhMap("a", Id("r")), listOf("a", 2), "b", 5)))
+    val loop = fhMap("n", 1)
+    loop["self"] = loop
+    for ((value, at, kind) in listOf(Triple(Any(), "", "java.lang.Object"), Triple(loop, ".self", "a circular reference"),
+      Triple(listOf(1, Key("a")), ".1", Key("a").javaClass.typeName), Triple({ 1 }, "", null),
+      Triple(fhMap("at", listOf(byteArrayOf(1))), ".at.0", "byte[]"),
+      Triple(byteArrayOf(1).inputStream(), "", "java.io.ByteArrayInputStream"))) {
+      val said = record("form", "v", value)
+      assertTrue(said.startsWith("request_body_encode ") && said.endsWith(
+        "request body: the value of \"v$at\" has no JSON form (${kind ?: value.javaClass.typeName})"), said)
+    }
+  }
+
+  @Test
+  fun passed_aFileOfAMultipartIsTakenOrRefusedAsAWholeBodyIs() {
+    val client = plClient(null)
+    Assumptions.assumeTrue("multipart" in client.getUtility().codec, "this SDK sends no multipart")
+    val text = "hi".toByteArray()
+    for ((value, wanted) in listOf("hi" to listOf("hi"), StringBuilder("hi") to listOf("hi"), text to listOf("hi"),
+      ByteBuffer.wrap(text) to listOf("hi"), client.binary.bytes(text) to listOf("hi"), 7 to listOf("7"),
+      2.5 to listOf("2.5"), true to listOf("true"), fhMap("a", listOf(1)) to listOf("""{"a":[1]}"""),
+      Id("r") to listOf("""{"value":"r"}"""), day to listOf("2026-01-02T03:04:05Z"),
+      listOf("a", null, 2) to listOf("a", "2"))) {
+      val parts = record("multipart", "file", value).split("\r\n--").map { it.split("\r\n\r\n", limit = 2) }
+      assertEquals(wanted, parts.filter { 2 == it.size }.map { it[1] }, value.javaClass.typeName)
+    }
+    for (value in listOf("x".reader(), text.inputStream(), listOf("a", "x".reader()))) {
+      val said = record("multipart", "file", value)
+      assertTrue(said.startsWith("binary_feature_inactive ") && said.endsWith("The multipart field \"file\" holds a " +
+        "stream, which needs the binary feature: pass bytes or a source."), said)
+    }
+    val path = Path.of("a.txt")
+    for ((value, at, held) in listOf(Triple(path.toFile(), "", path.toFile()), Triple(path, "", path),
+      Triple(Key("a"), "", Key("a")), Triple(Home("s"), "", Home("s")), Triple(listOf("a", Any()), ".1", Any()),
+      Triple(fhMap("of", "x".reader()), ".of", "x".reader()))) {
+      val said = record("multipart", "file", value)
+      assertTrue(said.startsWith("request_body_encode ") && said.endsWith(
+        "request body: the value of \"file$at\" has no JSON form (${held.javaClass.typeName})"), said)
+    }
   }
 
   @Test
@@ -2048,7 +2302,8 @@ class PipelineTest {
       -9007199254740993L to "-9007199254740993", BigInteger("18446744073709551615") to "18446744073709551615",
       ULong.MAX_VALUE to "18446744073709551615", BigDecimal("0.00005") to "0.00005", BigDecimal("5E-7") to "5e-7",
       BigDecimal("1E+3") to "1000", BigDecimal("2.50") to "2.50", BigDecimal("1E+30") to "1e+30",
-      BigDecimal("12345678901234567890.5") to "12345678901234567890.5")) {
+      BigDecimal("12345678901234567890.5") to "12345678901234567890.5",
+      Double.NaN to "NaN", Double.POSITIVE_INFINITY to "Infinity", Float.NEGATIVE_INFINITY to "-Infinity")) {
       val text = Struct.escurl(wanted)
       val sent = asked(fhMap("path", "x/{id}", "params", fhMap("id", value),
         "query", fhMap("q", listOf(value, 1)), "headers", fhMap("x-a", value))) as List<Any?>

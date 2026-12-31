@@ -51,7 +51,7 @@ local function encode_body(ctx, kind, data)
       "This SDK was generated without a " .. kind .. " encoder.")
   end
 
-  local refused = plainmod.form_refusal(data, kind == "form")
+  local refused = plainmod.form_refusal(data) or plainmod.form_refusal(ctx.sources, true)
   if refused ~= nil then
     return nil, ctx:make_error("request_body_encode", refused)
   end

@@ -99,7 +99,7 @@ func cookiePair(wire string, val any) string {
 	esc := func(v any) string { return vs.EscUrl(core.WireText(v)) }
 	pairs := []string{}
 	switch {
-	case vs.IsList(val) && !core.IsBytes(val):
+	case vs.IsList(val) && !core.IsBytes(val) && !core.HasText(val):
 		for _, item := range vs.Items(val) {
 			pairs = append(pairs, wire+"="+esc(item[1]))
 		}

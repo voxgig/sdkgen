@@ -57,7 +57,7 @@ func (e *entityBase) construct(entity core.Entity, name string, typeName string,
 	e.entopts = entopts
 	e.data = map[string]any{}
 	e.match = match
-	if cloned := core.ToMapAny(vs.Clone(match)); cloned != nil {
+	if cloned := core.ToMapAny(vs.Clone(core.MatchForm(match))); cloned != nil {
 		e.match = cloned
 	}
 
@@ -157,7 +157,7 @@ func (e *entityBase) Data(args ...any) any {
 
 func (e *entityBase) Match(args ...any) any {
 	if len(args) > 0 && args[0] != nil {
-		e.match = core.ToMapAny(vs.Clone(args[0]))
+		e.match = core.ToMapAny(vs.Clone(core.MatchForm(args[0])))
 		if e.match == nil {
 			e.match = map[string]any{}
 		}

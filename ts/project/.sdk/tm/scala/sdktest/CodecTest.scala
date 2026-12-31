@@ -416,7 +416,7 @@ object SdkCodecTestMain {
 
         // A raw binary body that is no slot is the operation's own: in test
         // mode the operation answers its record, and no bytes are kept.
-        if (rawBinary(rb) && writes && !writesSlot(ops, opname, point) &&
+        if (rawBinary(rb) && writes && !slots(ops).contains(Option(actionOf(point)).getOrElse("")) &&
             !session(accessor.invoke(probe, Seq[Object](null)*))) {
           out += CodecCase(ename + "." + opname + ": a plain raw binary body answers a record offline", _ => {
             val c = ProjectNameSDK.testSDK(om("entity" -> om(ename -> om("p1" -> params(point)))), null)

@@ -32,7 +32,7 @@
     (if (binary/stream? content)
       (core/ctx-error ctx "binary_feature_inactive"
                       (str "The multipart field \"" name
-                           "\" holds a stream, which needs the binary feature: pass bytes, a Blob or a source."))
+                           "\" holds a stream, which needs the binary feature: pass bytes or a source."))
       {:name name
        :filename (when src? (base-name (.-name s)))
        :type (or (when src? (.-type s)) (vs/getprop field "media") OCTET-MEDIA)

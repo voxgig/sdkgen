@@ -1738,10 +1738,12 @@ static bool m_part(const Slot* s) {
     snprintf(file, sizeof(file), "%s/part.bin", dir);
     write_file(file, c.data, c.len);
     src = binary_path(sdk, file, NULL, "application/octet-stream", &err);
-  } else {
+  } else if (has("stream")) {
     f.data = c.data;
     f.len = c.len;
     src = binary_stream(sdk, feed, &f, -1, "part.bin", NULL, &err);
+  } else {
+    src = binary_bytes(c.data, c.len, "part.bin", NULL);
   }
   bool ok = NULL == err;
   if (ok) {
@@ -7570,8 +7572,8 @@ int main(void) {
     else run_case(label, "binary_stream() names the stream plugin", w_no_stream, s, NULL, NULL);
   }
 
-  for (size_t i = 0; i < NPART && (has("fs") || has("stream")); i++) {
-    run_case(PARTS[i].entity, "a multipart body streams its file part", m_part, &PARTS[i], NULL, NULL);
+  for (size_t i = 0; i < NPART; i++) {
+    run_case(PARTS[i].entity, "a multipart body carries its file part", m_part, &PARTS[i], NULL, NULL);
   }
 
   for (size_t i = 0; i < NWRITE; i++) {

@@ -136,6 +136,24 @@ local function held_value(map, key)
 end
 
 
+-- The name a call gives an argument: the model's, unless only the other is given.
+---@param ctx ProjectNameContext
+---@param name string
+---@param other string
+---@return string
+function helpers.given_name(ctx, name, other)
+  local function gives(key)
+    for _, held in ipairs({ ctx.reqmatch or {}, ctx.reqdata or {}, ctx.match or {}, ctx.data or {} }) do
+      if held_value(held, key) ~= nil then
+        return true
+      end
+    end
+    return false
+  end
+  return other ~= "" and not gives(name) and gives(other) and other or name
+end
+
+
 -- The value the call or its entity gives a point's parameter, under its name
 -- or the point's alias for it, else the client's default for a declared one.
 ---@param ctx ProjectNameContext
@@ -302,6 +320,22 @@ function helpers.declared_args(point, kind)
 end
 
 
+-- The query parameter of a name: the one sent under it, else the one the model calls so.
+---@param point table?
+---@param name string
+---@return table?
+function helpers.query_arg(point, name)
+  for _, field in ipairs({ "orig", "name" }) do
+    for _, arg in ipairs(helpers.declared_args(point, "query")) do
+      if name == vs.getprop(arg, field) then
+        return arg
+      end
+    end
+  end
+  return nil
+end
+
+
 -- Whether a binary handle, or an upload session, makes the call.
 ---@param ctx ProjectNameContext
 ---@return boolean
@@ -420,6 +454,7 @@ function helpers.cookie_pair(wire, val)
   local function esc(v)
     return vs.escurl(plainmod.wire_text(v))
   end
+  val = plainmod.sent_form(val)
   if type(val) ~= "table" then
     return wire .. "=" .. esc(val)
   end

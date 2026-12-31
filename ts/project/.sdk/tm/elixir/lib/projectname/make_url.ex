@@ -148,7 +148,8 @@ defmodule ProjectName.MakeUrl do
   defp esc(val), do: S.escurl(if is_binary(val), do: val, else: Plain.wire_text(val))
 
   # A query value as its parameter's style and explode send it, where OpenAPI's
-  # default is form and exploded. An empty list or map sends nothing.
+  # default is form and exploded. An empty list or map sends nothing. A list in a
+  # deepObject's map goes out as its items, unless one of them is a list or a map.
   defp query_pairs(point, key, val) do
     list? = S.islist(val)
     map? = S.ismap(val)
@@ -156,13 +157,7 @@ defmodule ProjectName.MakeUrl do
     if not list? and not map? do
       [S.escurl(key) <> "=" <> esc(val)]
     else
-      aquery = if point != nil, do: S.getpath(point, "args.query"), else: nil
-      args = if S.islist(aquery), do: Enum.map(H.entries(aquery), fn {_, qd} -> qd end), else: []
-
-      arg =
-        Enum.find(args, &(S.getprop(&1, "orig") == key)) ||
-          Enum.find(args, &(S.getprop(&1, "name") == key))
-
+      arg = Param.query_arg(point, key)
       style = S.getprop(arg, "style")
       style = if is_binary(style), do: style, else: "form"
       explode = S.getprop(arg, "explode")
@@ -171,7 +166,10 @@ defmodule ProjectName.MakeUrl do
 
       cond do
         map? and style == "deepObject" ->
-          Enum.map(entries, fn {k, v} -> S.escurl(key <> "[" <> k <> "]") <> "=" <> esc(v) end)
+          for {k, v} <- entries,
+              held = if(Plain.flat?(v), do: Plain.simple_items(v), else: [v]),
+              held != [],
+              do: S.escurl(key <> "[" <> k <> "]") <> "=" <> Enum.map_join(held, "%2C", &esc/1)
 
         explode ->
           Enum.map(entries, fn {k, v} -> S.escurl(if list?, do: key, else: k) <> "=" <> esc(v) end)

@@ -69,6 +69,13 @@ def param_value(ctx: ProjectNameContext, point: dict[str, Any] | None, key: str)
     return plain(val)
 
 
+# The name a call gives an argument: the model's, unless only the other is given.
+def given_name(ctx: ProjectNameContext, name: str, other: str | None) -> str:
+    def gives(key: str) -> bool:
+        return any(vs.getprop(bag, key) is not None for bag in (ctx.reqmatch, ctx.reqdata, ctx.match, ctx.data))
+    return name if other is None or gives(name) or not gives(other) else other
+
+
 # The client's params option for a parameter, under the model's name for it,
 # else the API's.
 def param_default(ctx: ProjectNameContext, name: str, orig: str | None = None) -> Any:
@@ -165,6 +172,12 @@ def call_args(ctx: ProjectNameContext, kind: str) -> list[tuple[str, str, Any, b
 def declared_args(point: dict[str, Any] | None, kind: str) -> list[Any]:
     defs = vs.getpath(point, "args." + kind) if point is not None else None
     return defs if isinstance(defs, list) else []
+
+
+# The query parameter of a name: the one sent under it, else the one the model calls so.
+def query_arg(point: dict[str, Any] | None, name: str) -> dict[str, Any]:
+    args = [arg for arg in declared_args(point, "query") if isinstance(arg, dict)]
+    return next((arg for field in ("orig", "name") for arg in args if name == arg.get(field)), {})
 
 
 # Whether a binary handle, or an upload session, makes the call.

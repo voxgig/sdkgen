@@ -878,9 +878,7 @@ func codecStoreCases(probe *sdk.ProjectNameSDK, acc map[string]string, entities 
 				}
 				// A raw binary body that is no slot is the operation's own: in test
 				// mode the operation answers its record, and no bytes are kept.
-				if codecRawBinary(rb) && !(nil != writes[slot] &&
-					reflect.ValueOf(writes[slot]).Pointer() == reflect.ValueOf(point).Pointer()) &&
-					!codecSession(probe, accessor) {
+				if _, held := writes[slot]; codecRawBinary(rb) && !held && !codecSession(probe, accessor) {
 					point, opname := point, opname
 					out = append(out, codecCase{
 						name: ename + "." + opname + ": a plain raw binary body answers a record offline",

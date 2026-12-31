@@ -217,7 +217,7 @@ as \`callopts.signal\`, and ends when it aborts.
         ['a `Float32Array` or another array of numbers, in a body', 'a list'],
         ['a `bigint`', 'a number'],
         ['an object with a `toJSON` method', 'what the method returns'],
-        ['an object with a `toString` method of its own, in a path or a header', 'its text'],
+        ['an object with a `toString` method of its own, in a path, a header or a cookie', 'its text'],
       ],
       map: 'an object',
       formless: 'an object that holds itself',
