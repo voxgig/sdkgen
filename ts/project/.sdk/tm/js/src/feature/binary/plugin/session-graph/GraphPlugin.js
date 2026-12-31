@@ -1,3 +1,6 @@
+const { headerValue } = require('../../../../utility/MediaUtility')
+
+
 // Microsoft Graph's upload session: ranges put to the URL that
 // createUploadSession answers, which says in JSON what it still expects.
 const REVISION = 'microsoft graph 1.0'
@@ -45,6 +48,17 @@ const binarySessionGraph = {
         200 <= status && status < 300 ? {
           offset: offsetOf(record, size), complete: false, expires: record?.expirationDateTime,
         } : {},
+    far: {
+      asked: (method, headers) =>
+        'GET' === method ? { phase: 'offset' } : 'DELETE' === method ? { phase: 'abandon' } :
+          { phase: 'append', offset: parseInt(headerValue(headers, 'content-range').slice(6)) },
+      answer: ({ phase, offset, complete, expires, record }) =>
+        'abandon' === phase ? { status: 204 } :
+          complete ? 'append' === phase ? { status: 201, json: record } : { status: 404 } : {
+            status: 'append' === phase ? 202 : 200,
+            json: { expirationDateTime: expires, nextExpectedRanges: [offset + '-'] },
+          },
+    },
   },
 }
 

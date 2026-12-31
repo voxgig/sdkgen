@@ -497,6 +497,15 @@ function writeCases(slot) {
     strictEqual((await refused(h.put(sdk.binary.bytes(content), { ifNoneMatch: '*' }))).status, 412)
   })
 
+  if (!Object.values(CONFIG.entity[slot.entity].op).some((op) => (op.points || []).some((point) =>
+    (point.links || []).some((link) => slot.slot === link.slot && null != link.session)))) {
+    add('put() takes no token, as no upload session writes the slot', async (net, base) => {
+      const { h } = handle(client(base), slot)
+      const err = await refused(h.put(content, { resume: { binary$: 'session' } }))
+      deepStrictEqual([err.code, net.arrivals.length], ['binary_resume_invalid', 0])
+    })
+  }
+
   add('write: false refuses before any request, by handle and by operation', async (net, base) => {
     const sdk = client(base, { write: false })
     const { ent, h } = handle(sdk, slot)

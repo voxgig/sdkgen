@@ -67,7 +67,7 @@ import { ReadmeRefServers } from './cmp/ReadmeRefServers'
 import { ReadmeRefValues } from './cmp/ReadmeRefValues'
 import { ReadmeRefOptions, optionDocs } from './cmp/ReadmeRefOptions'
 import type { OptionDoc } from './cmp/ReadmeRefOptions'
-import { ReadmeRefFiles, ReadmeEntityFiles, fileMethods } from './cmp/ReadmeFiles'
+import { ReadmeRefFiles, ReadmeEntityFiles, fileMethods, slotsInSession } from './cmp/ReadmeFiles'
 import { activationNote, featureDocs } from './cmp/FeatureDocs'
 import type { FeatureDoc } from './cmp/FeatureDocs'
 import { FeatureHook } from './cmp/FeatureHook'
@@ -1249,6 +1249,7 @@ export {
   ReadmeRefFiles,
   ReadmeEntityFiles,
   fileMethods,
+  slotsInSession,
   FeatureHook,
   registerComponent,
   resolvedFor,

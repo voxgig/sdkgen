@@ -12,7 +12,7 @@ const {
   answeredFile, bodyFailure, cancelBody, contentCoding, contentRange, lengthFailure,
   numericOption, rangeAnswered, transferLimits,
 } = require('../../utility/TransferUtility')
-const { BinarySessions, sessionAnswer } = require('./BinarySession')
+const { BinarySessions, sessionAnswer, sessionPlugin } = require('./BinarySession')
 
 
 const PROGRESS_INTERVAL = 100
@@ -275,6 +275,13 @@ class BinaryFeature extends BaseFeature {
         'link' === kind ? this._plugins.indirect : undefined
     return plugin?.source
   }
+
+
+  // How an upload session at a link is spoken, where this SDK has its dialect.
+  _spoken(dialect) {
+    return this._plugins[sessionPlugin(dialect) ?? '']?.link
+  }
+
 
   token(entity, slot) {
     const { kept, own } = this._tokens.get(entity)?.get(slot) ?? {}

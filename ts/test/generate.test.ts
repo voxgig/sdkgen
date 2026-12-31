@@ -668,6 +668,12 @@ describe('generate', () => {
         slots: slots.filter((name) => said.includes('\n| `' + name + '` | ')),
       }, speaks ? { source: ['graph', 'google'], slots: ['content', 'draft', 'film', 'intake', 'sound'] } :
         { source: [], slots: ['content'] }, target)
+      const words = ['Microsoft Graph', 'of Google', '`tus` 1.0.0', 'Resumable Uploads for HTTP', '{ resume: token }',
+        'binary.abort(token)', 'binary_session_conflict']
+      for (const page of ['README.md', 'REFERENCE.md']) {
+        const text = files.find(([path]) => target + '/' + page === path)![1]
+        deepStrictEqual(words.filter((word) => text.includes(word)), speaks ? words : [], target + ' ' + page)
+      }
     }
     // A slot is there whether the plugin is on or off, which its put() says, but not in an
     // SDK without the feature, whose model names the plugin.

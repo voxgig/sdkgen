@@ -1,14 +1,16 @@
-import { test, describe, before, after } from 'node:test'
+import { test, describe, before, after, mock } from 'node:test'
 import { ok, deepStrictEqual, strictEqual } from 'node:assert'
 
 import type { AddressInfo } from 'node:net'
+import { createHash } from 'node:crypto'
 import Fs from 'node:fs'
 import Path from 'node:path'
 
-import { keyed } from '../../utility/index'
+import { ProjectNameSDK } from '../../..'
+import { atPath, keyed } from '../../utility/index'
 import {
   AUTH, CANARY, carries, client, CONFIG, counting, credentialed, directly, directOps, featured, handed, has, holding,
-  inFuture, kept, label, lacking, linkSlots, listen, probing, quoted, refused, SECRETS, signature, stating,
+  inFuture, kept, label, lacking, linkSlots, listen, needs, probing, quoted, refused, SECRETS, signature, stating,
   strange, tmpdir, turnedOn, unretried,
 } from './BinarySupport'
 import type { Arrived, Link, LinkSlot, Said } from './BinarySupport'
@@ -443,6 +445,29 @@ describe('binary: linked sessions', { skip: lacking('linked sessions', OFF) }, (
     strictEqual(h.token().offset, step())
   }, { each: true })
 
+  add('a resume needs nothing that the operation of its link is called with', async () => {
+    if ('action' !== current.kind) return
+    const { token } = await stopped()
+    // Several endpoints of the action state the link, each where a call names a field.
+    const { points } = CONFIG.entity[current.entity].op[current.op]
+    const { point } = current
+    const { select } = point
+    const asking = (name: string) => ({ ...select, exist: [...(select.exist ?? []), name] })
+    point.select = asking('quality')
+    points.push({ ...point, select: asking('bitrate') })
+    try {
+      cleared()
+      const err = await refused(again(client(base), token).put(FILE))
+      deepStrictEqual([err.code, asked.length], ['point_no_match', 0])
+      await again(client(base, chunked()), token).put(FILE, { resume: token })
+      deepStrictEqual([gets.map(said), asked.length], [[reading(), ...appends(step())], 0])
+    }
+    finally {
+      points.pop()
+      point.select = select
+    }
+  })
+
   add('the slot that a file failed in goes on by its own token', async () => {
     const { ent, h, token } = await stopped()
     cleared()
@@ -539,6 +564,25 @@ describe('binary: linked sessions', { skip: lacking('linked sessions', OFF) }, (
     deepStrictEqual([h.info(), h.token(), answer], [rest, undefined, ITEM])
   }, { of: ['graph', 'google', 'ietf'] })
 
+  add('an append whose answer states an offset that cannot be read is as good as lost', async () => {
+    const huge = '9'.repeat(20)
+    const garbled: Record<string, Said> = {
+      graph: json(202, { nextExpectedRanges: ['x'] }), google: { status: 308, headers: { range: 'bytes=5-9' } },
+      ietf: { status: 200, headers: { 'upload-offset': huge, 'upload-complete': '?1' } },
+      tus: { status: 204, headers: { 'upload-offset': huge } },
+    }
+    const [first, second, third] = appends()
+    // Graph's session is gone once it has the file, so that no offset is read there.
+    for (const at of 'graph' === dialect ? [3] : [3, 4]) {
+      cleared()
+      plan = { far: (req, n, held) => at === n ? (speak(held, req), garbled[dialect]) : undefined }
+      await (await opened(client(base, chunked()))).h.put(FILE)
+      deepStrictEqual(gets.map(said),
+        [reading(), first, second, ...(3 === at ? [reading(), third] : [third, reading()])])
+      ok(FILE.equals(holds().bytes))
+    }
+  })
+
   add('an append of which the session kept a part goes on from there', async () => {
     const most = 'graph' === dialect ? 0 : 'google' === dialect ? 262144 / 4 : 1000
     plan = { far: (req, n, held) => 3 === n ? speak(held, req, most) : undefined }
@@ -562,6 +606,11 @@ describe('binary: linked sessions', { skip: lacking('linked sessions', OFF) }, (
     ok(err.message.includes('no room: '), err.message)
     ok(!quoted(err).includes(signature(1)), quoted(err))
     strictEqual(h.token().offset, 0)
+    // It is there from the first read on, before an append was taken.
+    cleared()
+    const early = await opened(once())
+    await refused(early.h.put(FILE))
+    deepStrictEqual([gets.length, early.h.token()?.offset], [2, 0])
   })
 
 
@@ -596,12 +645,19 @@ describe('binary: linked sessions', { skip: lacking('linked sessions', OFF) }, (
         ok(!err.message.includes('may have arrived') && !err.message.includes(signature(1)), err.message)
       }
     }
-    // Its last bytes went before, so that they may have been taken.
-    plan = { far: (_req, n) => 4 === n ? { status: 500 } : 5 === n ? { status: 404 } : undefined }
-    cleared()
-    const { h } = await opened(client(base, chunked(), {}, unretried()))
-    const err = await refused(h.put(FILE))
-    deepStrictEqual([err.code, err.message.includes('may have arrived'), h.token()], ['binary_session_expired', true, undefined])
+    // Its last bytes may have been taken where they went before, unless it says that it lacks them.
+    for (const [n, kept, may] of [[5, false, true], [6, false, false], ...('ietf' === dialect ? [[6, true, true]] : [])] as
+      [number, boolean, boolean][]) {
+      cleared()
+      plan = { far: (req, at, held) => {
+        if (4 === at && kept) keep(held, req.body, SIZE)
+        return 4 === at ? { status: 500 } : n === at ? { status: 404 } : undefined
+      } }
+      const { h } = await opened(client(base, chunked(), {}, unretried()))
+      const err = await refused(h.put(FILE))
+      deepStrictEqual([err.code, gets.length, err.message.includes('may have arrived'), h.token()],
+        ['binary_session_expired', n, may, undefined])
+    }
   })
 
   add('a name that is taken at the last range is refused, and stays so on a resume', async () => {
@@ -916,6 +972,10 @@ describe('binary: linked sessions', { skip: lacking('linked sessions', OFF) }, (
     const err = await refused(h.put(FILE))
     deepStrictEqual([err.code, err.status], ['request_status', 409])
     strictEqual(h.token().offset, SIZE)
+    // So it is where the failure is reported without a throw.
+    const { h: quiet } = await opened(client(base, chunked(), {}, unretried()))
+    await quiet.put(FILE, undefined, { throw: false })
+    strictEqual(quiet.token()?.offset, SIZE)
     cleared()
     plan = ended()
     const resumed = h.put(FILE, { resume: h.token() })
@@ -1032,6 +1092,10 @@ describe('binary: linked sessions', { skip: lacking('linked sessions', OFF) }, (
     cleared()
     await h.put(FILE, { resume: token })
     gets.forEach((req) => { bare(req, ['x-kind']); strictEqual(req.headers['x-kind'], 'take') })
+    // A refusal that repeats what the link stated does not show it.
+    plan.far = (req) => 0 === req.body.byteLength ? undefined : json(500, { why: 'no room for ' + ref })
+    const err = await refused((await opened(once())).h.put(FILE))
+    ok(err.message.includes('no room for ') && !quoted(err).includes(ref), quoted(err))
   })
 
   add('allow.method holds each request at the session', async () => {
@@ -1449,6 +1513,14 @@ describe('binary: linked sessions', { skip: lacking('linked sessions', OFF) }, (
     gets.forEach((req) => bare(req, ['x-ref']))
     ok(FILE.equals(holds().bytes))
 
+    // Nothing shows the link where it fails before the session has said a thing.
+    cleared()
+    plan = { far: (req) => json(500, { why: 'broken: ' + req.url }) }
+    const unread = await refused(mine(sdk, {}, 4).put(FILE))
+    deepStrictEqual([unread.code, unread.status, gets.length], ['binary_link_failed', 500, 1])
+    deepStrictEqual([unread.message.includes('broken: '), quoted(unread).includes(signature(4))],
+      ['HEAD' !== reading(), false], quoted(unread))
+
     // One that fails goes on by its token, at that link alone.
     cleared()
     plan = { far: (_req, n) => 3 === n ? { status: 500 } : undefined }
@@ -1462,7 +1534,8 @@ describe('binary: linked sessions', { skip: lacking('linked sessions', OFF) }, (
     cleared()
     strictEqual((await refused(mine(sdk, {}, 3).put(FILE, { resume: token }))).code, 'binary_resume_invalid')
     strictEqual(gets.length, 0)
-    const held = client(base, chunked()).binary.link(token.url, { session: dialect })
+    // The end in the token counts, not the one that the link was given with.
+    const held = client(base, chunked()).binary.link(token.url, { session: dialect, expires: inFuture(-1000) })
     await held.put(FILE, { resume: token })
     deepStrictEqual(gets.map(said), [reading(), ...appends(step())])
     strictEqual((await refused(held.put(FILE, { resume: { ...token, expires: inFuture(-1) } }))).code, 'binary_session_expired')
@@ -1507,6 +1580,151 @@ describe('binary: linked sessions', { skip: lacking('linked sessions', OFF) }, (
     const plain = sdk.binary.link(url)
     strictEqual(await code(() => plain.put(FILE, { resume: { binary$: 'session' } })), 'binary_resume_invalid')
     strictEqual(gets.length, 0)
+  })
+
+
+  // Test mode: no listener. The mock hands the sessions out, and answers at them.
+  const seeded = { id: 'p1' }
+  const offline = (opts: any = {}) => (ProjectNameSDK as any).test({
+    entity: { [current.entity]: { p1: needs(current.point).match } },
+  }, atPath({ feature: { binary: { active: true, ...opts }, ...unretried() } }))
+  const inSlot = (sdk: any) => {
+    const { size, etag } = sdk._features.find((one: any) => 'test' === one.name)
+      .slots()[current.entity]?.p1?.[current.slot] ?? {}
+    return [size, etag]
+  }
+  const whole = (file: Uint8Array) =>
+    [file.byteLength, '"' + createHash('sha256').update(file).digest('hex').slice(0, 32) + '"']
+
+  // The methods of the requests that go to a session, the nth of which is lost.
+  const watched = (sdk: any, nth = 0): string[] => {
+    const seen: string[] = []
+    const inner = sdk._utility.fetcher
+    sdk._utility.fetcher = async (ctx: any, url: string, def: any) => {
+      if (null == def.transfer?.link?.session) return inner(ctx, url, def)
+      return nth === seen.push(def.method) ? ctx.error('lost', 'The connection was lost') : inner(ctx, url, def)
+    }
+    return seen
+  }
+
+  add('in test mode a file goes in a session of the mock\'s, and the slot has it', async () => {
+    const sdk = offline(chunked())
+    const { ent, h } = await opened(sdk, seeded)
+    const seen = watched(sdk)
+    strictEqual(await h.put(FILE), ent)
+    deepStrictEqual(inSlot(sdk), whole(FILE))
+    deepStrictEqual(seen, [reading(), ...appends()].map((one) => one.split(' ')[0]))
+    const { status, size, answer } = h.info()
+    deepStrictEqual([status, size, answer?.id],
+      [stored().status, SIZE, ['graph', 'google'].includes(dialect) ? 'p1' : undefined])
+    deepStrictEqual([h.token(), asked.length + own.length + gets.length], [undefined, 0])
+  }, { each: true })
+
+  add('in test mode an upload that fails goes on by its token, at the mock that holds it', async () => {
+    const sdk = offline(chunked({ attempts: 1 }))
+    const { h } = await opened(sdk, seeded)
+    watched(sdk, 3)
+    strictEqual((await refused(h.put(FILE))).code, 'lost')
+    const token = h.token()
+    deepStrictEqual([token.offset, inSlot(sdk)], [step(), [undefined, undefined]])
+    strictEqual((await refused(h.put(THEIRS, { resume: token }))).code, 'binary_resume_invalid')
+    strictEqual((await refused(again(offline(), token).put(FILE, { resume: token }))).code, 'binary_session_expired')
+    await h.put(FILE, { resume: token })
+    deepStrictEqual([inSlot(sdk), h.token()], [whole(FILE), undefined])
+  }, { each: true })
+
+  add('in test mode abort() forgets what a session holds', async () => {
+    const sdk = offline(chunked({ attempts: 1 }))
+    const { h } = await opened(sdk, seeded)
+    watched(sdk, 3)
+    await refused(h.put(FILE))
+    const token = h.token()
+    await sdk.binary.abort(token)
+    strictEqual(h.token(), undefined)
+    strictEqual((await refused(h.put(FILE, { resume: token }))).code, 'binary_session_expired')
+    await sdk.binary.abort(token)
+    deepStrictEqual(inSlot(sdk), [undefined, undefined])
+  })
+
+  add('in test mode a session takes each byte once, where two calls send it one file', async () => {
+    const sdk = offline(chunked())
+    const { url } = await (await opened(sdk, seeded)).h.link('write')
+    // Neither appends before each has read that the session holds nothing.
+    let reads = 0
+    let ready: any
+    const each = new Promise((resolve) => { ready = resolve })
+    const inner = sdk._utility.fetcher
+    sdk._utility.fetcher = async (ctx: any, to: string, def: any) => {
+      if (true === def.transfer?.append) await each
+      const answer = await inner(ctx, to, def)
+      if (false === def.transfer?.append && 2 === ++reads) ready()
+      return answer
+    }
+    const put = () => sdk.binary.link(url, { session: dialect }).put(FILE)
+    const both = await Promise.allSettled([put(), put()])
+    ok(both.some(({ status }) => 'fulfilled' === status))
+    deepStrictEqual(inSlot(sdk), whole(FILE))
+  })
+
+  add('in test mode an empty file', async () => {
+    const sdk = offline()
+    const { h } = await opened(sdk, seeded)
+    const seen = watched(sdk)
+    await h.put(new Uint8Array(0))
+    deepStrictEqual(inSlot(sdk), whole(new Uint8Array(0)))
+    strictEqual(seen.length, 'ietf' === dialect ? 2 : 1)
+  }, { of: ['google', 'ietf', 'tus'] })
+
+  add('in test mode a session is one of the mock\'s own, for its dialect and until its end', async () => {
+    const sdk = offline()
+    const { h } = await opened(sdk, seeded)
+    const { url, session, expires } = await h.link('write')
+    strictEqual(session, dialect)
+    ok(/^https:\/\/[^/]+\.invalid\//.test(url) && Date.now() < Date.parse(expires), url + ' ' + expires)
+    const put = (to: string, kind = dialect) => sdk.binary.link(to, { session: kind }).put(FILE)
+    const gone = async (moving: Promise<any>) => {
+      const { code, status } = await refused(moving)
+      deepStrictEqual([code, status], ['binary_session_expired', 404])
+    }
+    for (const other of ['https://uploads.example.test/%zz', url.split('?')[0], url.replace('/p1/', '/p2/'),
+      url.replace('expires=', 'expires=9'), url.replace('upload=', 'upload=9')]) {
+      await gone(put(other))
+    }
+    for (const kind of KNOWN.filter((one) => one !== dialect)) {
+      await gone(put(url, kind))
+    }
+    strictEqual((await refused(sdk.binary.link(url).put(FILE))).status, 403)
+    deepStrictEqual(inSlot(sdk), [undefined, undefined])
+    await put(url)
+    deepStrictEqual(inSlot(sdk), whole(FILE))
+    strictEqual((await refused(put(url))).code, 'graph' === dialect ? 'binary_session_expired' : 'binary_session_conflict')
+
+    // Two that are handed out at one time are two.
+    const later = (await opened(sdk, seeded)).h
+    mock.timers.enable({ apis: ['Date'], now: Date.now() })
+    try {
+      const [next, other] = [await later.link('write'), await later.link('write')]
+      strictEqual(next.url === other.url, 'record' === current.kind)
+      mock.timers.setTime(Date.now() + 86400000)
+      await gone(put(next.url))
+    }
+    finally {
+      mock.timers.reset()
+    }
+  })
+
+  add('in test mode an answer holds no link to a session that this SDK cannot write in', async () => {
+    const answered = async (sdk: any) => {
+      const ent = await sdk[current.accessor]()[current.op]({ ...needs(current.point).data, ...seeded })
+      return (Array.isArray(ent) ? ent[0] : ent).data().link?.href
+    }
+    const sdk = offline()
+    ok(/^https:/.test(await answered(sdk)))
+    delete sdk._binary._plugins[PLUGIN[dialect]]
+    strictEqual(await answered(sdk), undefined)
+    strictEqual(await answered(offline({ active: false })), undefined)
+    current.point.links[0].dir = 'read'
+    strictEqual(await answered(offline()), undefined)
   })
 
 
@@ -1559,6 +1777,20 @@ describe('binary: linked sessions', { skip: lacking('linked sessions', OFF) }, (
         strictEqual(asked.length, asks() + (null == complete ? 0 : 1))
         ok([...sessions.values()].some((held) => FILE.equals(held.bytes)))
       })
+
+    if (!lacks) {
+      stated('in test mode a file put in the session is the one that is read', async () => {
+        const sdk = offline()
+        const { ent } = await opened(sdk, seeded)
+        strictEqual(await written(ent).put(FILE), ent)
+        deepStrictEqual(inSlot(sdk), whole(FILE))
+        if (directly(slot.entity, slot.slot, 'read') || linkSlots().some((one) =>
+          'read' === one.way && 'record' !== one.kind && slot.entity === one.entity && slot.slot === one.slot)) {
+          const h = '' === slot.slot ? ent.binary() : ent.binary(slot.slot)
+          ok(FILE.equals(Buffer.from(await h.bytes())))
+        }
+      })
+    }
 
     if (!directly(slot.entity, slot.slot, 'write')) continue
     stated('what its own operation takes goes to it, a larger file in a session, and a token always', async () => {

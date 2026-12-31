@@ -538,9 +538,8 @@ class LinkCall {
         from: base,
         relative: !ROOTED.test(String(url)),
         fact,
-        method: null != fact.session ? undefined :
-          String(stated(fact.method) || fact.send?.method ||
-            (!this.#writes() ? 'GET' : null == form ? 'PUT' : 'POST')).toUpperCase(),
+        method: String(stated(fact.method) || fact.send?.method ||
+          (!this.#writes() ? 'GET' : null == form ? 'PUT' : 'POST')).toUpperCase(),
         headers: {
           ...headerTexts(fact.send?.headers),
           ...headerTexts('string' === typeof fact.headers ? stated(fact.headers) : each(fact.headers)),

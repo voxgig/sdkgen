@@ -77,6 +77,21 @@ const binarySessionRufh = {
       offset: offsetOf(headers), size: sizeOf(headers), limit: limitOf(headers),
       complete: completeOf(headers),
     }),
+    far: {
+      asked: (method, headers) =>
+        'PATCH' === method ? { phase: 'append', offset: offsetOf(headers) } :
+          { phase: 'HEAD' === method ? 'offset' : 'abandon' },
+      answer: ({ phase, offset, size, complete }) => ({
+        status: 'append' === phase && complete ? 200 : 204,
+        headers: {
+          ...offsetHeaders(),
+          ...('abandon' === phase ? {} : {
+            'upload-offset': String(offset), 'upload-complete': complete ? '?1' : '?0',
+          }),
+          ...('offset' !== phase || null == size ? {} : { 'upload-length': String(size) }),
+        },
+      }),
+    },
   },
 }
 

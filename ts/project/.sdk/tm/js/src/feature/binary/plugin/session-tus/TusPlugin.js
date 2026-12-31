@@ -45,6 +45,19 @@ const binarySessionTus = {
       ({ method: 'PATCH', headers: appendHeaders(offset, length, last) }),
     abandon: () => ({ method: 'DELETE', headers: offsetHeaders() }),
     told: ({ headers }) => ({ offset: offsetOf(headers), size: sizeOf(headers) }),
+    far: {
+      asked: (method, headers) =>
+        'PATCH' === method ? { phase: 'append', offset: offsetOf(headers) } :
+          { phase: 'HEAD' === method ? 'offset' : 'abandon' },
+      answer: ({ phase, offset, size }) => ({
+        status: 'offset' === phase ? 200 : 204,
+        headers: {
+          ...offsetHeaders(),
+          ...('abandon' === phase ? {} : { 'upload-offset': String(offset) }),
+          ...('offset' !== phase || null == size ? {} : { 'upload-length': String(size) }),
+        },
+      }),
+    },
   },
 }
 

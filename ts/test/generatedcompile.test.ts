@@ -1987,6 +1987,8 @@ pub fn main() void {
       'ts-readme-files-match', () => matchSlotModel()],
     ['the file examples of slots and sessions whose calls each require a header', 'ts-readme-files-header',
       () => headed(binaryModel([...BINARY_PLUGINS, ...SESSION_PLUGINS], true)), ['test', 'log', 'binary']],
+    ['the file examples of slots that a link moves, or an upload session at one', 'ts-readme-files-links',
+      () => laneModel('ts', lanePlugins('ts')), ['test', 'log', 'binary']],
     ['the examples of requests typed by their own definition', 'ts-readme-requests', undefined, undefined,
       requestSource],
   ] as [string, string, string | undefined | (() => string), string[]?, (() => Promise<string>)?][]) {

@@ -153,12 +153,12 @@ function sessionDialect(feature: any, call: any, fact: LinkFact, source: any, si
 // One request at a session's URL, with a transfer record of its own: the call's
 // is the whole upload's, and `retry` reads here which request is an append.
 async function request(ctx: any, link: LinkAt, asked: { method: string, headers: any },
-  source?: any): Promise<any> {
+  source?: any, size?: number): Promise<any> {
   admit(ctx, link, asked.method)
   const append = null != source
   const transfer: Record<string, any> = {
     slot: ctx.transfer?.slot ?? '', direction: 'write', via: 'link', link: link.fact, leg: true,
-    append, count: 0, attempt: 0,
+    append, size, count: 0, attempt: 0,
   }
   const given: Record<string, any> = {
     method: asked.method,
@@ -291,8 +291,8 @@ class LinkWay {
       this.#dialect.append(offset, length, this.#size, final),
       cursor.slice(this.ctx, offset, length))
     // An answer that does not say how far it got is as good as lost.
-    const lost = null === told.offset ? unfit(this.ctx) : undefined
-    return { offset: told.offset, complete: told.complete, err: err ?? lost, after }
+    return null == err && null === told.offset ? { err: unfit(this.ctx) } :
+      { offset: told.offset, complete: told.complete, err, after }
   }
 
   // The slot's token from now on. It outlives the call, so its URL is masked
@@ -315,17 +315,17 @@ class LinkWay {
   }
 
   // What an answer says of the session, with its refusal as `err`. A refusal of
-  // the SDK's own, and a call given up on, end the upload.
+  // the SDK's own ends the upload.
   async #ask(phase: string, asked: { method: string, headers: any }, source?: any):
     Promise<{ told: any, err?: any, after?: string }> {
     const { ctx } = this
     const dialect = this.#dialect
     let response: any
     try {
-      response = await request(ctx, this.#link, asked, source)
+      response = await request(ctx, this.#link, asked, source, this.#size)
     }
     catch (err: any) {
-      if (true === ctx.ctrl?.signal?.aborted || REFUSAL.test(String(err?.code))) {
+      if (REFUSAL.test(String(err?.code))) {
         throw err
       }
       return { told: {}, err }

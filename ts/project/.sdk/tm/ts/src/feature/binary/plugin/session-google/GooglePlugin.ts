@@ -55,6 +55,19 @@ const binarySessionGoogle = {
       PARTIAL === status ? { offset: offsetOf(headers), complete: false } :
         200 === status || 201 === status ?
           { offset: 'offset' === phase ? size : undefined, complete: true } : {},
+    far: {
+      asked: (method: string, headers: Record<string, string>) => {
+        const range = headerValue(headers, 'content-range')
+        const from = parseInt(range.slice(6))
+        return 'DELETE' === method ? { phase: 'abandon' } :
+          Number.isNaN(from) && !range.endsWith('/0') ? { phase: 'offset' } :
+            { phase: 'append', offset: from || 0 }
+      },
+      answer: ({ phase, offset, complete, record }: any) =>
+        'abandon' === phase ? { status: 499 } :
+          complete ? { status: 200, json: record } :
+            { status: PARTIAL, headers: 0 === offset ? {} : { range: 'bytes=0-' + (offset - 1) } },
+    },
   },
 }
 
