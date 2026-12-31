@@ -724,7 +724,7 @@ public class CodecTest {
           }
           // A raw binary body that is no slot is the operation's own: in test
           // mode the operation answers its record, and no bytes are kept.
-          if (rawBinary(rb) && !writesSlot(ops, opname, point) && !isSession(accessor)) {
+          if (rawBinary(rb) && !slots(ops).containsKey(slot) && !isSession(accessor)) {
             out.add(new Case(ename + "." + opname
                 + ": a plain raw binary body answers a record offline", (client) -> {
                   ProjectNameSDK sdk = offline(nest(ename, nest("p1", params(point))), null);

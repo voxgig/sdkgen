@@ -177,17 +177,23 @@ fn slots_of(ename: &str) -> Vec<(&'static str, bool, bool)> {
     entity(&new_client(jo(vec![("base", Value::str("http://api.test")), ("auth", jo(vec![("active", Value::Bool(false))]))])), ename).map(|e| e.slots).unwrap_or_default()
 }
 
-// The point a slot moves through, by way, unless it is left out.
-fn slot_point(ops: &Value, slot: &str, read: bool) -> Option<Value> {
+// The operation and the point a slot moves through, by way: of several
+// operations that send its file, the handle sends by the first.
+fn slot_way(ops: &Value, slot: &str, read: bool) -> Option<(&'static str, Value)> {
     let side = if read { "response" } else { "body" };
-    let opnames: &[&str] = if read { &["load"] } else { &["update", "patch", "create"] };
-    let (opname, point) = opnames.iter().find_map(|opname| {
+    let opnames: &[&'static str] = if read { &["load"] } else { &["update", "patch", "create"] };
+    opnames.iter().find_map(|opname| {
         strs(&getp(&getp(ops, opname), "points")).into_iter().find(|p| {
             let part = getp(p, side);
             Some("raw".to_string()) == get_str(&part, "kind") && getp(&part, "binary") == Value::Bool(true)
                 && action(p).unwrap_or_default() == slot
-        }).map(|p| (opname, p))
-    })?;
+        }).map(|p| (*opname, p))
+    })
+}
+
+// The point a slot moves through, by way, unless it is left out.
+fn slot_point(ops: &Value, slot: &str, read: bool) -> Option<Value> {
+    let (opname, point) = slot_way(ops, slot, read)?;
     if transfer_header(ops, opname, &point).is_some() { None } else { Some(point) }
 }
 
@@ -532,7 +538,8 @@ fn cases() -> (Vec<Case>, Vec<String>) {
 
                 let binary = "raw" == rbkind && getp(&rb, "binary") == Value::Bool(true);
                 let slot = action(&point).unwrap_or_default();
-                let slotted = binary && slots_of(&ename).iter().any(|(s, _, w)| *w && *s == slot);
+                let slotted = binary && slots_of(&ename).iter().any(|(s, _, w)| *w && *s == slot)
+                    && slot_way(&ops, &slot, false).is_some_and(|(by, _)| by == opname);
                 // The reference's bare-stream case past limit.buffer has no counterpart:
                 // bytes reach an operation only as a BinarySource, never a bare stream.
                 // A session's append is sent through its operation here, as

@@ -6974,8 +6974,16 @@ describe('the feature corpus runs from a generated SDK', () => {
 // The targets whose corpus runner drives the binary section.
 const BINCORPUS_TARGETS = ['go', 'java', 'js', 'perl', 'php', 'py', 'rb', 'ts']
 
-// The binary section runs where the SDK has the feature and a slot: generated
-// from the codec model, with that section alone.
+// The codec model's slots, and before them by name two that no case can drive:
+// the read of the one requires a header, and the write of the other.
+const bincorpusModel = () => CODEC_MODEL + ['acorn', 'agate'].map((name) => shapeEntity(name,
+  shapePoints('load', shapePoint(name, 'GET', '', ''),
+    shapePoint(name, 'GET', 'scan', 'acorn' === name ? 'X-Lang' : '', 'rs')) +
+  shapePoints('update', shapePoint(name, 'PATCH', '', ''),
+    shapePoint(name, 'PUT', 'scan', 'agate' === name ? 'X-Lang' : '', 'rb')))).join('')
+
+// The binary section runs where the SDK has the feature and a slot that a case
+// can drive, with that section alone.
 describe('the binary corpus section runs from a generated SDK', () => {
 
   let tmp = ''
@@ -6996,7 +7004,7 @@ describe('the binary corpus section runs from a generated SDK', () => {
     test(target + ': the binary corpus section executes against the generated client', async (t) => {
       const lane = CORPUS_LANES.find((l) => target === l.target)!
       const sdkroot = Path.join(tmp, target)
-      const files = await generateTo(target, sdkroot, CODEC_MODEL, ['test', 'log', 'binary'])
+      const files = await generateTo(target, sdkroot, bincorpusModel(), ['test', 'log', 'binary'])
       ok(null != files[lane.runner], target + ': no corpus runner')
       const cmd = lane.command()
       if (null == cmd) return t.skip('no usable ' + target + ' toolchain here (' + lane.needs + ')')
@@ -25392,10 +25400,11 @@ describe('a project\'s test files are where its generated tests read them', () =
 
 
 // The lane's SDK in a FULL project, its model the secrets model and `extra`
-// unless `model` is another, and the last run of its whole suite; undefined
-// where the lane skipped.
+// unless `model` is another, over the fixture's API unless `api` is another,
+// and the last run of its whole suite; undefined where the lane skipped.
 async function wholeSuite(
   t: any, lane: WholeLane, tmp: string, extra = '', model = SECRETS_MODEL + extra, features = EVERY_FEATURE,
+  api?: string,
 ): Promise<Run | undefined> {
   if (!WHOLE_SUITES) return t.skip('a nightly lane: ' + WHOLE_SUITES_OFF)
   const corpus = projectCorpus()
@@ -25411,9 +25420,9 @@ async function wholeSuite(
   const project = Path.join(tmp, lane.target)
   const sdkroot = Path.join(project, lane.target)
   try {
-    await generateTo(lane.target, sdkroot, model, features, { top: true })
+    await generateTo(lane.target, sdkroot, model, features, { top: true, api })
     materialise(projectTestFiles(
-      makeModel([lane.target], undefined, model, features), corpus), project)
+      makeModel([lane.target], undefined, model, features, undefined, api), corpus), project)
     const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
     ok(null == notready, lane.target + ': ' + notready)
 
@@ -27018,10 +27027,12 @@ describe('the generated tests of an API whose one load without an argument answe
     if ('' !== tmp) removeTree(tmp)
   })
 
+  const archiveApi = (): Promise<string> =>
+    api = api ?? apiSource(Path.join(tmp, 'def'), { dir: 'fileload', file: 'archive.json', slug: 'archive' })
+
   // The target's SDK, in a project that holds what its entity tests read.
   const archive = async (target: string): Promise<string> => {
-    api = api ?? apiSource(Path.join(tmp, 'def'), { dir: 'fileload', file: 'archive.json', slug: 'archive' })
-    const source = await api
+    const source = await archiveApi()
     const project = Path.join(tmp, target)
     const root = Path.join(project, target)
     await generateTo(target, root, undefined, undefined, { api: source })
@@ -27041,6 +27052,15 @@ describe('the generated tests of an API whose one load without an argument answe
       ok(lane.passed.test(res.out), lane.target + ': the origin suite ran no case:\n' + tail(res.out))
       ok(lane.skipped.test(res.out), lane.target + ': no case was skipped for want of a plain load:\n' + tail(res.out))
       removeTree(root)
+    })
+  }
+
+  for (const lane of WHOLE_SUITE_LANES) {
+    test(lane.target + ': make test passes where a load answers a file and a create sends one', async (t) => {
+      const ran = await wholeSuite(t, { ...lane, twice: false }, Path.join(tmp, 'whole'), '', '', EVERY_FEATURE,
+        await archiveApi())
+      if (null == ran) return
+      ok(null == lane.ran || lane.ran.test(ran.out), lane.target + ': the suite ran no test:\n' + tail(ran.out))
     })
   }
 

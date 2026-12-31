@@ -304,12 +304,13 @@ function pointsOf(client: any, ref: OpRef): any[] {
 }
 
 
-// #ACTION and #ACTNAME: an operation with an action every endpoint carrying
-// it needs a field for, read from the config rather than driven.
+// #ACTION and #ACTNAME: an operation with an action every endpoint carrying it
+// needs a field for. An operation's only endpoint is taken without that check.
 function usableAction(): { op: OpRef, name: string } | undefined {
   const probe = makeClient({})
   for (const cand of candidates(probe)) {
     const points = pointsOf(probe, cand)
+    if (2 > points.length) { continue }
     const name = points.map((pt: any) => pt?.select?.$action).find((act: any) =>
       'string' === typeof act && '' !== act && points.every((pt: any) =>
         act !== pt?.select?.$action || 0 < (pt?.select?.exist?.length || 0)))
@@ -727,9 +728,9 @@ function inert(t: any, section: string) {
 }
 
 
-// A binary slot the corpus can drive: the first read slot, by entity then
-// slot name, whose entity can also write one. `#SLOT1` names it, and `#MEDIA`
-// is the media type its read declares.
+// The slot the corpus drives: the first read slot, by entity then slot name,
+// that its entity can also write, neither way needing an argument outside its
+// path. `#SLOT1` names it, and `#MEDIA` is the media type its read declares.
 type SlotRef = {
   accessor: string
   slot: string
@@ -749,19 +750,28 @@ function slotFor(client: any): SlotRef | undefined {
     const points = (name: string) => (ops[name]?.points || []) as any[]
     const reads = points('load').filter((pt) => 'raw' === pt.response?.kind && true === pt.response.binary)
     const writes = ['update', 'patch', 'create'].flatMap(points)
-      .filter((pt) => 'raw' === pt.body?.kind && true === pt.body.binary).map(slotOf)
-    const read = reads.sort((a, b) => slotOf(a).localeCompare(slotOf(b)))
-      .find((pt) => writes.includes(slotOf(pt)))
-    if (null != read) {
-      const params: Record<string, string> = {}
-      for (const part of read.parts || []) {
-        const m = /^\{(.+)\}$/.exec(String(part))
-        if (null != m) { params[m[1]] = 'p1' }
-      }
-      return { accessor: accessor[entity], slot: slotOf(read), media: String(read.response.media), params }
+      .filter((pt) => 'raw' === pt.body?.kind && true === pt.body.binary)
+    for (const slot of [...new Set(reads.map(slotOf))].sort()) {
+      const [read, write] = [reads, writes].map((pts) => pts.filter((pt) => slot === slotOf(pt)))
+      const params = pathParams([...read, ...write])
+      if (0 === write.length || null == params) { continue }
+      return { accessor: accessor[entity], slot, media: String(read[0].response.media), params }
     }
   }
   return undefined
+}
+
+
+// A value for each parameter in the paths of some endpoints; undefined where
+// one of them needs an argument besides, which no case gives.
+function pathParams(points: any[]): Record<string, string> | undefined {
+  const params: Record<string, string> = {}
+  for (const point of points) {
+    const names = (point.parts || []).flatMap((part: any) => /^\{(.+)\}$/.exec(String(part))?.[1] ?? [])
+    if (!(point.select?.exist || []).every((name: any) => names.includes(name))) { return undefined }
+    for (const name of names) { params[name] = 'p1' }
+  }
+  return params
 }
 
 
@@ -1188,11 +1198,9 @@ describe('FeatureCorpus', () => {
       }
       if (0 === ran) { return inert(t, 'feature.' + name) }
 
-      // Say how many ran. A partial run is legitimate (an SDK with one
-      // operation skips the cases needing two) but it should be visible
-      // rather than inferred from a green tick - and it is the one line
-      // sdkgen's end-to-end lane reads, in the same wording, from every
-      // language's runner.
+      // Say how many ran: a partial run is legitimate, as an SDK with one
+      // operation skips the cases that need two, and sdkgen's lanes read this
+      // line, in the same wording, from every language's runner.
       t.diagnostic(`feature.${name}: ran ${ran} of ${cases.length} ` +
         `case(s) against ${usable.length} operation(s)`)
       deepStrictEqual(failed, [], `feature.${name}: ${failed.length} case(s) failed`)

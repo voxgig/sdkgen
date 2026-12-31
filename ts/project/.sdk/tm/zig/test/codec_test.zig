@@ -589,17 +589,21 @@ fn rawBinary(side: Value) bool {
     return eql(h.get_str(side, "kind") orelse "", "raw") and isTrue(h.getp(side, "binary"));
 }
 
-// A slot is the generator's (the entity's own table): a load point answering
-// bytes, or the write point of a slot of the same name.
+// The point's slot in the entity's own table, the generator's.
+fn slotOf(ename: []const u8, point: Value) ?ents.SlotInfo {
+    const e = ents.entity(client(), ename) orelse return null;
+    for (e.slots) |s| {
+        if (eql(s.name, action(point) orelse "")) return s;
+    }
+    return null;
+}
+
+// A load point answering bytes, or the write point of a slot of the same name.
 fn slotted(ename: []const u8, opname: []const u8, point: Value) bool {
     const load = eql(opname, "load");
-    if (!rawBinary(h.getp(point, if (load) "response" else "body"))) return false;
-    const e = ents.entity(client(), ename) orelse return false;
-    const name = action(point) orelse "";
-    for (e.slots) |s| {
-        if (eql(s.name, name) and (if (load) s.read else eql(s.writer, opname))) return true;
-    }
-    return false;
+    const s = slotOf(ename, point) orelse return false;
+    return rawBinary(h.getp(point, if (load) "response" else "body")) and
+        (if (load) s.read else eql(s.writer, opname));
 }
 
 // The cases, and in left a line for each endpoint left out.
@@ -632,7 +636,7 @@ fn cases(left: *std.ArrayList([]const u8)) []const Case {
                 }
                 // On a session entity a raw write that is no slot is the
                 // session's append, its driver's.
-                if (writes and !isSession(ename) and rawBinary(h.getp(point, "body")) and !slotted(ename, opname, point)) {
+                if (writes and !isSession(ename) and rawBinary(h.getp(point, "body")) and slotOf(ename, point) == null) {
                     var c = base;
                     c.kind = .store_plain;
                     c.name = std.fmt.allocPrint(A(), "{s}: a plain raw binary body answers a record offline", .{label}) catch "";

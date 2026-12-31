@@ -262,15 +262,19 @@ class CodecTest extends TestCase
     // generator's one definition of a slot) names its read and write.
     private static function isSlot(object $ent, string $opname, array $point): bool
     {
-        $class = new \ReflectionClass($ent);
-        $table = $class->hasConstant('BINARY_SLOTS') ? (array)$class->getConstant('BINARY_SLOTS') : [];
-        $slot = $table[(string)($point['select']['$action'] ?? '')] ?? [];
+        $slot = self::slots($ent)[(string)($point['select']['$action'] ?? '')] ?? [];
         if ('load' === $opname) {
             return 'load' === ($slot['read'] ?? null) && 'raw' === ($point['response']['kind'] ?? null) &&
                 true === ($point['response']['binary'] ?? null);
         }
         return $opname === ($slot['write'] ?? null) && 'raw' === ($point['body']['kind'] ?? null) &&
             true === ($point['body']['binary'] ?? null);
+    }
+
+    private static function slots(object $ent): array
+    {
+        $class = new \ReflectionClass($ent);
+        return $class->hasConstant('BINARY_SLOTS') ? (array)$class->getConstant('BINARY_SLOTS') : [];
     }
 
     private static function select(array $point): array
@@ -459,7 +463,7 @@ class CodecTest extends TestCase
                 // A raw binary body that is no slot is the operation's own: in
                 // test mode the operation answers its record, and no bytes are kept.
                 if ('raw' === ($rb['kind'] ?? null) && true === ($rb['binary'] ?? null) &&
-                    !self::isSlot($probe->$accessor(), $opname, $point) && !method_exists($probe->$accessor(), 'send')) {
+                    !isset(self::slots($probe->$accessor())[$slot]) && !method_exists($probe->$accessor(), 'send')) {
                     $out["{$ename}.{$opname}: a plain raw binary body answers a record offline"] =
                         ['record', $accessor, $ename, ['op' => $opname, 'point' => $point]];
                 }

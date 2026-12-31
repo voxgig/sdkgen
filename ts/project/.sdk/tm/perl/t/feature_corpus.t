@@ -393,11 +393,12 @@ sub action_of {
 
 
 # #ACTION and #ACTNAME: an operation with an action every endpoint carrying it
-# needs a field for, read from the config rather than driven.
+# needs a field for. An operation's only endpoint is taken without that check.
 sub usable_action {
   my $probe = build_client({});
   for my $cand (candidates($probe)) {
     my @points = points_of($probe, $cand);
+    next if 2 > @points;
     for my $point (@points) {
       my ($name) = action_of($point);
       next unless defined $name && !ref $name && length $name;
@@ -1100,9 +1101,9 @@ sub inert {
 }
 
 
-# A binary slot the corpus can drive: the first read slot, by entity then
-# slot name, whose entity can also write one. `#SLOT1` names it, and `#MEDIA`
-# is the media type its read declares.
+# The slot the corpus drives: the first read slot, by entity then slot name,
+# that its entity can also write, neither way needing an argument outside its
+# path. `#SLOT1` names it, and `#MEDIA` is the media type its read declares.
 sub slot_for {
   my ($client) = @_;
   my $entities = ProjectNameConfig::make_config()->{entity} || {};
@@ -1125,19 +1126,32 @@ sub slot_for {
     my $ops = $entities->{$entity}{op} || {};
     my $points = sub { my $op = $ops->{ $_[0] }; return @{ (ref $op eq 'HASH' ? $op->{points} : undef) || [] } };
     my @reads = grep { $binary->($_->{response}) } $points->('load');
-    my %writes = map { $slot_of->($_) => 1 }
-      grep { $binary->($_->{body}) } map { $points->($_) } qw(update patch create);
-    my ($read) = grep { $writes{ $slot_of->($_) } }
-      sort { $slot_of->($a) cmp $slot_of->($b) } @reads;
-    next unless defined $read;
-    my %params;
-    for my $part (@{ $read->{parts} || [] }) {
-      $params{$1} = 'p1' if defined $part && "$part" =~ /\A\{(.+)\}\z/;
+    my @writes = grep { $binary->($_->{body}) } map { $points->($_) } qw(update patch create);
+    my %slots = map { $slot_of->($_) => 1 } @reads;
+    for my $slot (sort keys %slots) {
+      my @read = grep { $slot eq $slot_of->($_) } @reads;
+      my @write = grep { $slot eq $slot_of->($_) } @writes;
+      my $params = path_params(@read, @write);
+      next unless @write && defined $params;
+      return { accessor => $accessor{$entity}, slot => $slot,
+        media => '' . ($read[0]{response}{media} // ''), params => $params };
     }
-    return { accessor => $accessor{$entity}, slot => $slot_of->($read),
-      media => '' . ($read->{response}{media} // ''), params => \%params };
   }
   return undef;
+}
+
+
+# A value for each parameter in the paths of some endpoints; undef where one of
+# them needs an argument besides, which no case gives.
+sub path_params {
+  my %params;
+  for my $pt (@_) {
+    my %names = map { defined $_ && "$_" =~ /\A\{(.+)\}\z/ ? ($1 => 'p1') : () } @{ $pt->{parts} || [] };
+    my $exist = ref $pt->{select} eq 'HASH' ? $pt->{select}{exist} : undef;
+    return undef if grep { !exists $names{$_} } @{ $exist || [] };
+    %params = (%params, %names);
+  }
+  return \%params;
 }
 
 

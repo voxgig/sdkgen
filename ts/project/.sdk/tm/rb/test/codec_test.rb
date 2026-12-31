@@ -149,6 +149,12 @@ class ProjectNameCodecTest < Minitest::Test
     found.equal?(point)
   end
 
+  # Whether the entity has the point's slot: one by its action, or its own file's by a plain load.
+  def self.has_slot?(ops, point)
+    !(point["select"] || {})["$action"].nil? ||
+      points(ops, "load").any? { |load| (load["select"] || {})["$action"].nil? && raw_binary?(load["response"]) }
+  end
+
   def self.select(point)
     action = (point["select"] || {})["$action"]
     action.nil? ? {} : { "$action" => action }
@@ -396,7 +402,7 @@ class ProjectNameCodecTest < Minitest::Test
       # the operation answers its record, and no bytes are kept.
       %w[create update patch].each do |opname|
         points(ops, opname).each do |point|
-          next if !raw_binary?(point["body"]) || slot?(writes, point) || session?(accessor) ||
+          next if !raw_binary?(point["body"]) || has_slot?(ops, point) || session?(accessor) ||
             transfer_header(ops, opname, point)
           out << ["#{ename}.#{opname}: a plain raw binary body answers a record offline", lambda do |t, _client|
             client = ProjectNameSDK.test({ "entity" => { ename => { "p1" => params(point) } } })

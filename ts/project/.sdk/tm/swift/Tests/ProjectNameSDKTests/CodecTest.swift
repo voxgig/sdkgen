@@ -321,6 +321,16 @@ final class CodecTest: XCTestCase {
     return action(point) != nil || slotReads(ops)[""] != nil
   }
 
+  // A slot's handle sends by the first of update, patch, and create to write it.
+  static func handleSends(_ ops: VMap, _ opname: String, _ point: VMap) -> Bool {
+    let writer = ["update", "patch", "create"].first { one in
+      (gp(ops.entries[one] ?? .noval, "points").asList?.items ?? []).contains {
+        rawBinary(gp($0, "body")) && $0.asMap.flatMap(action) == action(point)
+      }
+    }
+    return writer == opname && isSlotWrite(ops, point)
+  }
+
   static func merge(_ maps: VMap...) -> VMap {
     let out = VMap()
     for map in maps {
@@ -517,7 +527,7 @@ final class CodecTest: XCTestCase {
           // binary body that is no slot is the operation's own, sent as `$body`.
           if rbkind == "raw" && writes && !session(make) {
             let binary = gp(rb, "binary").asBool == true
-            let slot = binary && isSlotWrite(ops, point)
+            let slot = binary && handleSends(ops, opname, point)
             let kind = binary ? "binary" : "text"
             let through = binary && !slot ? " through its operation" : ""
             out.append(Case(name: label + " sends a raw " + kind + " body" + through) { net in
@@ -1092,7 +1102,7 @@ final class CodecTest: XCTestCase {
           guard let point = pointv.asMap, transferHeader(ops, opname, point) == nil else { continue }
           let read = opname == "load" && gpath(point, "response", "kind").asString == "raw" &&
             gpath(point, "response", "binary").asBool == true
-          let write = opname != "load" && isSlotWrite(ops, point)
+          let write = opname != "load" && handleSends(ops, opname, point)
           if read || write {
             out.append((make: make, slot: action(point) ?? "", point: point, way: read ? "read" : "write"))
           }

@@ -27,7 +27,7 @@
 
 (defn- entries [node] (if (vs/ismap node) (sort-by key (into {} node)) []))
 
-(declare session? slot? transfer-header)
+(declare session? slot-of slot? transfer-header)
 
 (defn- points-of [op] (let [p (vs/getprop op "points")] (if (vs/islist p) (vec p) [])))
 
@@ -90,7 +90,7 @@
                   (for [opname ["create" "update" "patch"] :when (not (session? ename))
                         p (pts ent opname)
                         :let [action (vs/getprop (vs/getprop p "select") "$action")]
-                        :when (and (bin? (vs/getprop p "body")) (not (slot? ename "write" opname action)))]
+                        :when (and (bin? (vs/getprop p "body")) (nil? (slot-of ename action)))]
                     {:label (str ename "." opname ": a plain raw binary body answers a record offline")
                      :kind :store-plain :entity ename :op opname :action action :point p})
                   (for [p (pts ent "create") :when (= "multipart" (vs/getprop (vs/getprop p "body") "kind"))
@@ -151,9 +151,10 @@
 
 ;; Whether a point of op moves the bytes of slot action, by the table the
 ;; generator writes on the entity's namespace; every block reads slots here.
-(defn- slot? [ename way opname action]
-  (let [table (some-> (try (ens ename "BINARY-SLOTS") (catch Exception _ nil)) deref)]
-    (= opname (get (get table (or action "")) way))))
+(defn- slot-of [ename action]
+  (get (some-> (try (ens ename "BINARY-SLOTS") (catch Exception _ nil)) deref) (or action "")))
+
+(defn- slot? [ename way opname action] (= opname (get (slot-of ename action) way)))
 
 (defn- jmap [pairs] (let [m (vs/jm)] (doseq [[k v] pairs] (.put ^java.util.Map m k v)) m))
 

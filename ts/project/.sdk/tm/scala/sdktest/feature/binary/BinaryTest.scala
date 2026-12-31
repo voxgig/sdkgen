@@ -981,7 +981,7 @@ object SdkBinaryTestMain {
       val content = merge(om("data" -> values, "type" -> media), om(seedopts*))
       val id = params(slot.point).values().toArray.headOption.map(String.valueOf).getOrElse("p1")
       ProjectNameSDK.testSDK(om(
-        "entity" -> om(slot.entity -> om(id -> om("id" -> id))),
+        "entity" -> om(slot.entity -> om(id -> merge(om("id" -> id), params(slot.point)))),
         "binary" -> om(slot.entity -> om(id -> om((if ("" == slot.slot) "$body" else slot.slot) -> content)))),
         SdkTestSupport.atPath(om("feature" -> om("binary" -> om("active" -> B(true))))))
     }
@@ -1024,7 +1024,7 @@ object SdkBinaryTestMain {
       seed.foreach(b => values.add(I(b & 0xff)))
       val id = params(slot.point).values().toArray.headOption.map(String.valueOf).getOrElse("p1")
       val sdk = ProjectNameSDK.testSDK(om(
-        "entity" -> om(slot.entity -> om(id -> om("id" -> id))),
+        "entity" -> om(slot.entity -> om(id -> merge(om("id" -> id), params(slot.point)))),
         "binary" -> om(slot.entity -> om(id -> om((if ("" == slot.slot) "$body" else slot.slot) -> values)))),
         SdkTestSupport.atPath(om("feature" -> om("binary" -> om("active" -> B(true))))))
       val (_, h) = handle(sdk, slot)
@@ -1844,7 +1844,7 @@ object SdkBinaryTestMain {
 
       add("B10: a put the store answers counts the bytes sent") { s =>
         val id = params(w.point).values().toArray.headOption.map(String.valueOf).getOrElse("p1")
-        val sdk = ProjectNameSDK.testSDK(om("entity" -> om(w.entity -> om(id -> om("id" -> id)))),
+        val sdk = ProjectNameSDK.testSDK(om("entity" -> om(w.entity -> om(id -> merge(om("id" -> id), params(w.point))))),
           SdkTestSupport.atPath(om("feature" -> om("binary" -> om("active" -> B(true))))))
         val (_, h) = handle(sdk, w)
         call(h, "put", sdk.binary.bytes(content), null, null)
