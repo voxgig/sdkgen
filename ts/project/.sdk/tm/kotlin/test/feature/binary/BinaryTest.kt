@@ -54,6 +54,7 @@ import KOTLINPACKAGE.core.SdkEntity
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.feature.BinaryFeature
 import KOTLINPACKAGE.feature.TestFeature
+import KOTLINPACKAGE.utility.Transfer
 import KOTLINPACKAGE.utility.struct.Struct
 
 private const val ETAG = "\"v1\""
@@ -982,6 +983,13 @@ class BinaryTest {
     return seeding(slot, seed)
   }
 
+  // The types that a slot's read declares, each without its parameters.
+  private fun declaredTypes(slot: Slot): List<String> {
+    val res = sub(slot.point, "response")
+    return (listOf(res) + ((res["alternatives"] as? List<*>) ?: listOf<Any?>()))
+      .map { Transfer.essence((it as Map<*, *>)["media"]) }
+  }
+
   // What a call answers on a thread of its own, within 20 seconds.
   private fun <T> apart(call: () -> T): T {
     val made = FutureTask { call() }
@@ -1027,7 +1035,17 @@ class BinaryTest {
         add(slot, "a slot seeded with no type is answered as declared") {
           val h = H(seeding(slot, seeded(slot)), slot)
           assertArrayEquals(seeded(slot), h.bytes())
-          assertEquals(declared, h.info()["type"])
+          assertEquals(declaredTypes(slot)[0], h.info()["type"])
+        }
+
+        add(slot, "a type that its read does not declare is answered as the one it does") {
+          val types = declaredTypes(slot)
+          val other = if ("*/*" in types) "x-other/x-other" else types[0]
+          for ((type, answered) in listOf(null to types[0], "x-other/x-other" to other) + types.map { it to it }) {
+            val h = H(offline(slot, mapOf("type" to type)), slot)
+            assertArrayEquals(seeded(slot), h.bytes(), type.toString())
+            assertEquals(answered, h.info()["type"], type.toString())
+          }
         }
       }
 

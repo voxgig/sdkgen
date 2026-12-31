@@ -27,20 +27,6 @@ bool typeMatches(const Value& declared, const std::string& answered) {
      0 == answered.compare(0, media.size() - 1, media, 0, media.size() - 1));
 }
 
-// A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
-bool declaredType(const Value& point, const std::string& answered) {
-  if (answered.empty()) return false;
-  Value res = getp(point, "response");
-  if (typeMatches(getp(res, "media"), answered)) return true;
-  Value alts = getp(res, "alternatives");
-  if (alts.is_list()) {
-    for (const auto& alt : *alts.as_list()) {
-      if (typeMatches(getp(alt, "media"), answered)) return true;
-    }
-  }
-  return false;
-}
-
 SdkErrorPtr transferTimeout(const CtxPtr& ctx, const std::string& kind, int64_t ms) {
   SdkErrorPtr err = ctx->makeError("timeout", std::string("File transfer ") +
     ("connect" == kind ? "did not start within its connect timeout"
@@ -317,6 +303,20 @@ std::string contentCoding(const Value& headers) {
     at = comma + 1;
   }
   return out;
+}
+
+// A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
+bool declaredType(const Value& point, const std::string& answered) {
+  if (answered.empty()) return false;
+  Value res = getp(point, "response");
+  if (typeMatches(getp(res, "media"), answered)) return true;
+  Value alts = getp(res, "alternatives");
+  if (alts.is_list()) {
+    for (const auto& alt : *alts.as_list()) {
+      if (typeMatches(getp(alt, "media"), answered)) return true;
+    }
+  }
+  return false;
 }
 
 // What a file answer must be before a byte of it is taken: uncoded where

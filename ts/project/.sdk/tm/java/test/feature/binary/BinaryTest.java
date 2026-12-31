@@ -70,6 +70,7 @@ import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.feature.BinaryFeature;
+import JAVAPACKAGE.utility.Transfer;
 
 @SuppressWarnings({"unchecked"})
 public class BinaryTest {
@@ -1183,6 +1184,16 @@ public class BinaryTest {
         RunnerSupport.atPath(ctrl("feature", ctrl("binary", ctrl("active", true)))));
   }
 
+  // The types that a slot's read declares, each without its parameters.
+  private static List<String> declaredTypes(Slot slot) {
+    Map<String, Object> res = mapOf(slot.point(), "response");
+    List<Object> said = new ArrayList<>(List.of(res));
+    if (res.get("alternatives") instanceof List) {
+      said.addAll((List<Object>) res.get("alternatives"));
+    }
+    return said.stream().map((one) -> Transfer.essence(((Map<String, Object>) one).get("media"))).toList();
+  }
+
   // The handle that writes a slot, on an entity whose match serves its read too.
   private static H stored(ProjectNameSDK sdk, Slot slot, Slot read) throws Exception {
     Map<String, Object> match = BinaryArguments.held(read);
@@ -1261,7 +1272,21 @@ public class BinaryTest {
                   RunnerSupport.atPath(ctrl("feature", ctrl("binary", ctrl("active", true)))));
               H h = new H(sdk, slot);
               assertArrayEquals(seeded(slot), h.bytes(null, null));
-              assertEquals(declared, h.info().get("type"));
+              assertEquals(declaredTypes(slot).get(0), h.info().get("type"));
+            }));
+
+        out.add(new Case(label.apply(slot, "a type that its read does not declare is answered as the one it does"),
+            () -> {
+              List<String> types = declaredTypes(slot);
+              Map<String, String> cases = new LinkedHashMap<>();
+              cases.put(null, types.get(0));
+              cases.put("x-other/x-other", types.contains("*/*") ? "x-other/x-other" : types.get(0));
+              types.forEach((type) -> cases.put(type, type));
+              for (Map.Entry<String, String> one : cases.entrySet()) {
+                H h = new H(offline(slot, ctrl("type", one.getKey())), slot);
+                assertArrayEquals(seeded(slot), h.bytes(null, null), String.valueOf(one.getKey()));
+                assertEquals(one.getValue(), h.info().get("type"), String.valueOf(one.getKey()));
+              }
             }));
       }
 

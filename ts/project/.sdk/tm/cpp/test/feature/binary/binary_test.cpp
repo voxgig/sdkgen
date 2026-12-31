@@ -1375,8 +1375,12 @@ Mocked mock(const std::shared_ptr<ProjectNameSDK>& sdk, const Slot& s, const std
 
 std::string hdr(const Mocked& m, const std::string& name) { return util::headerValue(m.headers, name); }
 
-// The mock's own table: one read slot seeded "0123456789", text/plain.
-void mockTable(const Slot& s) {
+// The mock's own table: one read slot seeded "0123456789", text/plain, whose
+// read declares any type.
+void mockTable(const Slot& own) {
+  Slot s = own;
+  s.point = vs::clone(own.point);
+  map_put(getp(s.point, "response"), "media", Value("*/*"));
   auto sdk = offline(s, vmap({ { "data", Value("0123456789") }, { "type", Value("text/plain") } }));
   auto get = [&](Value h) { return mock(sdk, s, "load", h); };
   Mocked whole = get(vmap());
@@ -1547,11 +1551,26 @@ void storeCases(const Slot& s) {
     expect(info && STORE == static_cast<std::size_t>(info->size) && 34 == info->etag.value_or("").size(), "info");
     expect(info->verified == has("digest"), "info digest verified");
   });
-  store(label, "a seed with no type is answered as the operation declares", [&]() {
-    auto h = handle(offline(s, vmap({ { "data", Value(seed) } })), s);
-    expect(seed == bytesOf(h.bytes()), "the bytes differ from the seed");
-    auto info = h.info();
-    expect(info && s.media == info->type.value_or(""), "answered as " + (info ? info->type.value_or("none") : std::string("nothing")));
+  store(label, "a type that its read does not declare, or none, is answered as the one it does", [&]() {
+    Value res = getp(s.point, "response");
+    std::vector<std::string> types{ util::essence(as_str(getp(res, "media"))) };
+    Value alts = getp(res, "alternatives");
+    if (alts.is_list()) {
+      for (const auto& alt : *alts.as_list()) types.push_back(util::essence(as_str(getp(alt, "media"))));
+    }
+    bool any = types.end() != std::find(types.begin(), types.end(), "*/*");
+    std::vector<std::pair<std::string, std::string>> cases{ { "", types[0] },
+      { "x-other/x-other", any ? "x-other/x-other" : types[0] } };
+    for (const auto& type : types) cases.push_back({ type, type });
+    for (const auto& one : cases) {
+      Value held = vmap({ { "data", Value(seed) } });
+      if (!one.first.empty()) setp(held, "type", Value(one.first));
+      auto h = handle(offline(s, held), s);
+      expect(seed == bytesOf(h.bytes()), one.first + ": the bytes differ from the seed");
+      auto info = h.info();
+      expect(info && one.second == info->type.value_or(""), one.first + " is answered as " +
+        (info ? info->type.value_or("none") : std::string("nothing")));
+    }
   });
   store(label, "a range of the seed", [&]() {
     auto h = handle(offline(s), s);

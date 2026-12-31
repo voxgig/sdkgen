@@ -384,9 +384,14 @@ local function store_hook()
   hook.active = true
   hook.add = {}
   hook.init = function() end
+  -- The types stored are the test's own, so its read declares any.
   hook.PreRequest = function(self, ctx)
     for k, v in pairs(self.add) do
       ctx.spec.headers[k] = v
+    end
+    local response = ctx.point.response
+    if type(response) == "table" and response.binary == true then
+      ctx.point = merge(ctx.point, { response = merge(response, { media = "*/*" }) })
     end
   end
   hook.PreResponse = function(self, ctx)

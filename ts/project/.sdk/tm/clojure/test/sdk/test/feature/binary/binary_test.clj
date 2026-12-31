@@ -72,7 +72,9 @@
                            (slot? ename "write" opname action))
                :multipart (and (#{"create" "update" "patch"} opname) (= "multipart" (vs/getprop rb "kind")) (some? file))
                :field (when file (vs/getprop file "name"))
-               :media (vs/getprop rs "media")})]
+               :media (vs/getprop rs "media")
+               :types (mapv #(core/essence (vs/getprop % "media"))
+                            (cons rs (let [a (vs/getprop rs "alternatives")] (if (vs/islist a) (vec a) []))))})]
     {:read (filterv reached? (filter :read all))
      :write (filterv reached?
                      (reduce (fn [acc s] (if (some #(and (= (:entity %) (:entity s)) (= (:slot %) (:slot s))) acc) acc (conj acc s)))
@@ -679,11 +681,10 @@
     b))
 
 (defn- offline
-  ([slot] (offline slot nil nil true))
-  ([slot client digest] (offline slot client digest true))
-  ([slot client digest typed]
+  ([slot] (offline slot nil nil))
+  ([slot client digest]
    (let [ids (jmap (params slot))
-         content (cond-> (vs/jm "data" (seed-of slot)) typed (doto (.put "type" (:media slot))) digest (doto (.put "digest" digest)))
+         content (cond-> (vs/jm "data" (seed-of slot)) (:media slot) (doto (.put "type" (:media slot))) digest (doto (.put "digest" digest)))
          c (or client
                (client/test-sdk (vs/jm "entity" (vs/jm (:entity slot) (vs/jm "p1" ids))
                                        "binary" (vs/jm (:entity slot) (vs/jm "p1" (vs/jm (if (= "" (:slot slot)) "$body" (:slot slot)) content))))
@@ -744,10 +745,14 @@
                               (let [etag (get (handle-info h) "etag")]
                                 (t/is-true (same? (handle-bytes h {:ifMatch etag}) (seed-of slot)) "if-match")
                                 (t/is-eq (:status (refused #(handle-bytes h {:ifMatch "\"other\""}))) 412 "412"))))]
-                    ["a seed with no type is answered as the declared type"
-                     (fn [] (let [[_ _ h] (offline slot nil nil false)]
-                              (t/is-true (same? (handle-bytes h) (seed-of slot)) "the seed")
-                              (t/is-eq (get (handle-info h) "type") (:media slot) "the declared type")))]
+                    ["a type that its read does not declare, or none, is answered as the one it does"
+                     (fn [] (let [types (:types slot)
+                                  other (if (some #(= "*/*" %) types) "x-other/x-other" (first types))]
+                              (doseq [[type answered] (concat [[nil (first types)] ["x-other/x-other" other]]
+                                                              (map #(vector % %) types))]
+                                (let [[_ _ h] (offline (assoc slot :media type))]
+                                  (t/is-true (same? (handle-bytes h) (seed-of slot)) (str type ": the seed"))
+                                  (t/is-eq (get (handle-info h) "type") answered (str type ": the type answered"))))))]
                     ["a seeded digest that does not match"
                      (fn [] (let [wrong (sha "sha-256" (latin1 "not the content"))
                                   [_ _ h] (offline slot nil wrong)]

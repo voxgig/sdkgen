@@ -1446,14 +1446,37 @@ fn seeded(s: Slot) []const u8 {
 }
 
 fn offline(s: Slot, digest: ?[]const u8) *sdk.SDK {
-    return offlineSeeded(s, digest, true);
-}
-
-fn offlineSeeded(s: Slot, digest: ?[]const u8, typed: bool) *sdk.SDK {
     const ty = h.get_str(h.getp(s.point, "response"), "media") orelse
         h.get_str(h.getp(s.point, "body"), "media") orelse "application/octet-stream";
-    const seed = if (typed) h.jo(&.{ .{ "data", h.vstr(seeded(s)) }, .{ "type", h.vstr(ty) } }) else h.vstr(seeded(s));
+    const seed = h.jo(&.{ .{ "data", h.vstr(seeded(s)) }, .{ "type", h.vstr(ty) } });
     if (digest) |d| h.setp(seed, "digest", h.vstr(d));
+    return offlineSeeded(s, seed);
+}
+
+// The types that a slot's read declares, each without its parameters.
+fn declaredTypes(s: Slot) []const []const u8 {
+    const res = h.getp(s.point, "response");
+    var out: std.ArrayList([]const u8) = .empty;
+    out.append(A(), sdk.transfer.essence(h.get_str(res, "media") orelse "")) catch {};
+    const alts = h.getp(res, "alternatives");
+    if (alts == .array) {
+        for (alts.array.data.items) |alt| {
+            out.append(A(), sdk.transfer.essence(h.get_str(alt, "media") orelse "")) catch {};
+        }
+    }
+    return out.items;
+}
+
+// Whether a slot seeded with this type, or with none, is answered as another.
+fn answeredAs(s: Slot, ty: ?[]const u8, want: []const u8) !void {
+    const seed = h.jo(&.{.{ "data", h.vstr(seeded(s)) }});
+    if (ty) |t| h.setp(seed, "type", h.vstr(t));
+    const e = try ent(offlineSeeded(s, seed), s);
+    try check(eql(try okOf(e.xbytes.?(e.ptr, s.slot, h.vnull(), .{})), seeded(s)), "the bytes differ");
+    try eqStr((e.xinfo.?(e.ptr, s.slot) orelse return fail("no info", .{})).ty, want, "type");
+}
+
+fn offlineSeeded(s: Slot, seed: Value) *sdk.SDK {
     const key = if (0 == s.slot.len) "$body" else s.slot;
     const testopts = h.jo(&.{
         .{ "entity", h.jo(&.{.{ s.entity, h.jo(&.{.{ "p1", params(s.point) }}) }}) },
@@ -1462,7 +1485,7 @@ fn offlineSeeded(s: Slot, digest: ?[]const u8, typed: bool) *sdk.SDK {
     return sdk.test_sdk(testopts, fh.at_path(h.jo(&.{.{ "feature", h.jo(&.{.{ "binary", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }})));
 }
 
-const StoreWhich = enum { read, untyped, range, if_match, digest, stream, save, put, put_digest, put_stream };
+const StoreWhich = enum { read, untyped, types, range, if_match, digest, stream, save, put, put_digest, put_stream };
 
 const StoreCase = struct { name: []const u8, slot: Slot, read: Slot, which: StoreWhich };
 
@@ -1479,8 +1502,18 @@ fn runStore(c: StoreCase) !void {
             try eqNum((info.digest orelse return fail("no digest", .{})).verified, has("digest"), "verified");
         },
         .untyped => {
-            const e = try ent(offlineSeeded(s, null, false), s);
+            const e = try ent(offlineSeeded(s, h.vstr(seeded(s))), s);
             try check(eql(try okOf(e.xbytes.?(e.ptr, s.slot, none, .{})), seeded(s)), "the bytes differ");
+        },
+        .types => {
+            const types = declaredTypes(s);
+            var other = types[0];
+            for (types) |ty| {
+                if (eql(ty, "*/*")) other = "x-other/x-other";
+                try answeredAs(s, ty, ty);
+            }
+            try answeredAs(s, null, types[0]);
+            try answeredAs(s, "x-other/x-other", other);
         },
         .range => {
             const e = try ent(offline(s, null), s);
@@ -1575,6 +1608,7 @@ test "binary: slots move through the store" {
     for (found.read.items) |s| {
         add(&all, s, s, .read, "bytes() reads the seeded slot, verified where it can be");
         add(&all, s, s, .untyped, "a slot seeded with no type is answered as the point declares");
+        add(&all, s, s, .types, "a type that its read does not declare is answered as the one it does");
         add(&all, s, s, .range, "bytes() reads a range of each form");
         add(&all, s, s, .if_match, "ifMatch reads the version named, and refuses another");
         add(&all, s, s, .digest, "a seeded digest that does not match fails closed");

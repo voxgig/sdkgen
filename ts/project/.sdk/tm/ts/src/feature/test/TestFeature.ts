@@ -4,7 +4,7 @@ import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
 import { RAW_BODY, headerValue, isStream, readStream } from '../../utility/MediaUtility'
-import { bodyFaults, transferOf } from '../../utility/TransferUtility'
+import { bodyFaults, declaredType, essence, transferOf } from '../../utility/TransferUtility'
 import { paramValue } from '../../utility/ParamUtility'
 import { bodyForm, sentForm, wireText } from '../../utility/PlainUtility'
 
@@ -708,7 +708,7 @@ class TestFeature extends BaseFeature {
   // `binary: { <entity>: { <id>: { <slot>: content | { data, type, digest } } } }`, where
   // content is a string (its UTF-8), bytes, or a list of byte values. The
   // entity's unnamed slot is seeded as `$body`. A seed with no type is answered
-  // as the type its operation declares. A seeded digest is answered as given,
+  // as the type that its read declares. A seeded digest is answered as given,
   // so a test can serve one that does not match.
   _seedSlots(seeds: any) {
     if (null == seeds || 'object' !== typeof seeds) {
@@ -802,16 +802,19 @@ class TestFeature extends BaseFeature {
     if (null == stored) {
       return respond(404, undefined, { statusText: S_NOT_FOUND })
     }
-    return this._readAnswer(ctx, stored, headers, ctx.point?.response?.media)
+    return this._readAnswer(ctx, stored, headers, ctx.point)
   }
 
 
-  // A stored slot, whole or a range of it, as the request's conditions ask.
-  _readAnswer(ctx: any, stored: StoredSlot, headers: any, media?: any): any {
+  // A stored slot, whole or a range of it, as the request's conditions ask,
+  // under a type that its read, or its link, declares.
+  _readAnswer(ctx: any, stored: StoredSlot, headers: any, point: any): any {
     this._explainSlot(ctx, stored)
 
     const size = stored.data.length
-    const type = true === stored.untyped && 'string' === typeof media ? media : stored.type
+    const media = point?.response?.media
+    const type = 'string' === typeof media &&
+      (true === stored.untyped || !declaredType(point, essence(stored.type))) ? media : stored.type
     const tags: Record<string, string> = {
       etag: stored.etag as string,
       'accept-ranges': 'bytes',
@@ -919,7 +922,8 @@ class TestFeature extends BaseFeature {
     }
     const stored = this._bytes.get(key)
     return null == stored ? textAnswer(404, S_NOT_FOUND, 'The link names no file.') :
-      this._readAnswer(ctx, await this._tagged(stored), fetchdef?.headers || {}, fact?.media)
+      this._readAnswer(ctx, await this._tagged(stored), fetchdef?.headers || {},
+        { response: { media: fact?.media } })
   }
 
 

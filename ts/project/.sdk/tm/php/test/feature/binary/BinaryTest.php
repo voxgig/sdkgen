@@ -1025,7 +1025,7 @@ class BinaryTest extends TestCase
         return ProjectNameSDK::test([
             'entity' => [$slot['entity'] => ['p1' => self::params($slot['point'])]],
             'binary' => [$slot['entity'] => ['p1' => [('' === $slot['slot'] ? '$body' : $slot['slot']) =>
-                ['data' => array_values(unpack('C*', self::seeded($slot))), 'type' => $media] + $extra]]],
+                $extra + ['data' => array_values(unpack('C*', self::seeded($slot))), 'type' => $media]]]],
         ], ProjectNameTestRunner::atPath(['feature' => ['binary' => ['active' => true]]]));
     }
 
@@ -1038,7 +1038,7 @@ class BinaryTest extends TestCase
         $out = [];
         $label = fn (array $s, string $n) => $s['entity'] . ':' . ('' === $s['slot'] ? '(unnamed)' : $s['slot']) . ': ' . $n;
         foreach ($found['read'] as $s) {
-            $names = ['bytes', 'range', 'ifmatch', 'digest'];
+            $names = ['bytes', 'range', 'ifmatch', 'digest', 'type'];
             if (self::has('stream')) {
                 $names[] = 'stream';
             }
@@ -1126,6 +1126,19 @@ class BinaryTest extends TestCase
                 } else {
                     $h->bytes();
                     $this->assertFalse($h->info()['digest']['verified']);
+                }
+                return;
+            // A type that its read does not declare, or none, is answered as the one it does.
+            case 'type':
+                $res = $slot['point']['response'];
+                $declared = array_map(fn (array $r) => strtolower(trim(explode(';', $r['media'])[0])),
+                    [$res, ...($res['alternatives'] ?? [])]);
+                $other = in_array('*/*', $declared, true) ? 'x-other/x-other' : $declared[0];
+                foreach ([[null, $declared[0]], ['x-other/x-other', $other],
+                    ...array_map(null, $declared, $declared)] as [$type, $answered]) {
+                    [, $h] = self::handle(self::offline($slot, ['type' => $type]), $slot);
+                    $this->assertSame($seed, $h->bytes(), (string)$type);
+                    $this->assertSame($answered, $h->info()['type'], (string)$type);
                 }
                 return;
             case 'stream':

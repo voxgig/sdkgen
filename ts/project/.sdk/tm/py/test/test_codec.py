@@ -534,6 +534,8 @@ def _sha256(data):
 # The test feature's byte store, asked directly at the mock transport.
 def _mock_table(ename, accessor, slot, readpoint, writepoint):
     key = slot or "$body"
+    # The table's types are its own, so its read declares any.
+    readpoint = {**readpoint, "response": {**readpoint["response"], "media": "*/*"}}
     client = ProjectNameSDK.test({
         "entity": {ename: {"p1": _params(readpoint), "p2": {}}},
         "binary": {ename: {"p1": {key: {"data": "0123456789", "type": "text/plain"}}}},

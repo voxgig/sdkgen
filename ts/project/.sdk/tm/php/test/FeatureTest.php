@@ -2862,7 +2862,7 @@ class FeatureTest extends TestCase
 
     private static function readPoint(): array
     {
-        return self::FILE_POINT + ['response' => ['kind' => 'raw', 'media' => 'text/plain', 'binary' => true]];
+        return self::FILE_POINT + ['response' => ['kind' => 'raw', 'media' => '*/*', 'binary' => true]];
     }
 
     private static function writePoint(): array

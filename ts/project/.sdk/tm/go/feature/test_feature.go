@@ -1006,8 +1006,10 @@ func (f *TestFeature) slotAnswer(ctx *core.Context, op *core.Operation, entmap m
 		return bytesAnswer(304, "Not Modified", map[string]any{"etag": stored.etag}, nil)
 	}
 
+	// A type that the read does not declare gives way to the one that it does.
 	mtype := stored.mtype
-	if declared, ok := vs.GetPath(ctx.Point, []any{"response", "media"}).(string); ok && stored.untyped {
+	undeclared := stored.untyped || !core.DeclaredType(ctx.Point, core.Essence(mtype))
+	if declared, ok := vs.GetPath(ctx.Point, []any{"response", "media"}).(string); ok && undeclared {
 		mtype = declared
 	}
 	tags := map[string]any{"etag": stored.etag, "accept-ranges": "bytes", "repr-digest": stored.digest,

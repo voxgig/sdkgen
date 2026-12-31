@@ -620,8 +620,11 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
         $this->explainSlot($ctx, $stored);
 
         $size = strlen($stored['data']);
+        // A type that the read does not declare gives way to the one that it does.
         $media = \Voxgig\Struct\Struct::getpath($ctx->point, 'response.media');
-        $type = true === ($stored['untyped'] ?? null) && is_string($media) ? $media : $stored['type'];
+        $undeclared = true === ($stored['untyped'] ?? null) ||
+            !ProjectNameTransfer::declaredType($ctx->point, ProjectNameTransfer::essence($stored['type']));
+        $type = $undeclared && is_string($media) ? $media : $stored['type'];
         $tags = ['etag' => $stored['etag'], 'accept-ranges' => 'bytes', 'repr-digest' => $stored['digest']];
         $failed = self::precondition($stored, $headers, true);
         if (412 === $failed) {

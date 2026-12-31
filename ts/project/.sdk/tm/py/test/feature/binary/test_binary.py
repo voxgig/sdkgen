@@ -1091,6 +1091,17 @@ def _store_cases():
                 h.bytes()
                 assert False is h.info()["digest"]["verified"]
 
+        @add(slot, "a type that its read does not declare, or none, is answered as the one it does")
+        def _(slot=slot):
+            res = slot["point"]["response"]
+            declared = [str(r["media"]).split(";")[0].strip().lower()
+                        for r in [res] + list(res.get("alternatives") or [])]
+            other = "x-other/x-other" if "*/*" in declared else declared[0]
+            for mtype, answered in [(None, declared[0]), ("x-other/x-other", other)] + [(m, m) for m in declared]:
+                _ent, h = _handle(_store_client(slot, {"type": mtype}), slot)
+                assert _store_seed(slot) == h.bytes(), mtype
+                assert answered == h.info()["type"], mtype
+
         if has("stream"):
             @add(slot, "stream() and pipe() read the slot")
             def _(slot=slot):

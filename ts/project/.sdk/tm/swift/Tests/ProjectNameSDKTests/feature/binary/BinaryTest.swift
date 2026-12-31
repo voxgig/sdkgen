@@ -1545,12 +1545,15 @@ final class BinaryTest: XCTestCase {
     return Data((0..<store).map { UInt8(truncatingIfNeeded: $0 * 13 + slot.name.count) })
   }
 
-  static func offline(_ slot: Slot, _ digest: String? = nil, _ typed: Bool = true) -> ProjectNameSDK {
-    let media = gpath(slot.point, "response", "media").asString ??
-      gpath(slot.point, "body", "media").asString ?? "application/octet-stream"
+  static func offline(_ slot: Slot, _ digest: String? = nil) -> ProjectNameSDK {
+    return offline(slot, type: gpath(slot.point, "response", "media").asString ??
+      gpath(slot.point, "body", "media").asString ?? "application/octet-stream", digest)
+  }
+
+  static func offline(_ slot: Slot, type: String?, _ digest: String? = nil) -> ProjectNameSDK {
     let seed = vm(("data", .list(seeded(slot).map { Value.int(Int64($0)) })))
-    if typed {
-      seed.entries["type"] = .string(media)
+    if let type = type {
+      seed.entries["type"] = .string(type)
     }
     if let digest = digest {
       seed.entries["digest"] = .string(digest)
@@ -1642,11 +1645,18 @@ final class BinaryTest: XCTestCase {
         try check(gp(info?.entries["digest"] ?? .noval, "verified").asBool == has("digest"), "verified")
       }
 
-      add(slot, "a seed of no type is answered as the type the read declares") {
-        let (_, h) = try handleOf(offline(slot, nil, false), slot)
-        try check(try h.bytes(nil, nil) == seeded(slot), "the seed differs")
-        let type = try h.info()?.entries["type"]?.asString
-        try check(type == essence(gpath(slot.point, "response", "media").asString ?? ""), type ?? "none")
+      add(slot, "a type that its read does not declare, or none, is answered as the one it does") {
+        let said = [gpath(slot.point, "response")] + (gpath(slot.point, "response", "alternatives").asList?.items ?? [])
+        let types = said.map { essence(gp($0, "media").asString ?? "") }
+        let other = types.contains("*/*") ? "x-other/x-other" : types[0]
+        var cases: [(String?, String)] = [(nil, types[0]), ("x-other/x-other", other)]
+        for type in types { cases.append((type, type)) }
+        for (type, answered) in cases {
+          let (_, h) = try handleOf(offline(slot, type: type), slot)
+          try check(try h.bytes(nil, nil) == seeded(slot), (type ?? "none") + ": the seed differs")
+          let got = try h.info()?.entries["type"]?.asString
+          try check(got == answered, (type ?? "none") + " is answered as " + (got ?? "none"))
+        }
       }
 
       add(slot, "info() answers while the entity lives") {

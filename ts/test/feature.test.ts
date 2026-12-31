@@ -2255,7 +2255,7 @@ describe('feature:test-bytes', () => {
       doc: {
         op: {
           load: { points: [{ parts: ['doc', '{id}'], args: { params: [{ name: 'id', reqd: true }] } },
-            { ...FILE_POINT, response: { kind: 'raw', media: 'text/plain', binary: true } }] },
+            { ...FILE_POINT, response: { kind: 'raw', media: '*/*', binary: true } }] },
           update: { points: [{ ...FILE_POINT, body: { kind: 'raw', media: 'text/plain', binary: true } }] },
           create: { points: [{ parts: ['doc'], args: {}, alias: {},
             body: { kind: 'multipart', media: 'multipart/form-data',

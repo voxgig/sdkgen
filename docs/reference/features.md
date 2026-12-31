@@ -1213,7 +1213,9 @@ type the request declares, and so does a binary field of a multipart
 `create` or `update`, under the field's name. A read of the slot answers
 them with `content-type`, `content-length`, a strong `etag` derived from the
 content, `accept-ranges: bytes` and a SHA-256 `repr-digest`, as a stream in
-chunks. It honours one `Range` of the form `bytes=a-b`, `bytes=a-` or
+chunks. The `content-type` is the stored type where the read declares it, by
+name or by a pattern such as `image/*`, else the first type that the read
+declares. It honours one `Range` of the form `bytes=a-b`, `bytes=a-` or
 `bytes=-n` with a `206` and its `content-range`, answers an unsatisfiable
 range with `416`, ignores any other range, and drops a range whose
 `If-Range` names another `etag`. `If-None-Match` answers a read with `304`
@@ -1231,7 +1233,8 @@ one, and the bytes are not kept.
 
 A seeded slot's content is a string, sent as its UTF-8, bytes, a list of
 byte values, or `{ data, type }`; the entity's unnamed slot is seeded under
-`$body`. The feature's `slots()` describes what the store holds,
+`$body`. A seed without a type is answered as the first type that its read
+declares. The feature's `slots()` describes what the store holds,
 `{ <entity>: { <id>: { <slot>: { size, type, etag } } } }`, and an explain
 record of a slot read or write carries the same description under
 `test.slot`. Neither ever holds the bytes.

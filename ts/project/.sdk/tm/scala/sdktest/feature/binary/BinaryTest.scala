@@ -28,6 +28,7 @@ import com.sun.net.httpserver.{HttpExchange, HttpServer}
 
 import SCALAPACKAGE.core.{Config, Helpers, ProjectNameSDK, SdkEntity, SdkError}
 import SCALAPACKAGE.feature.{BinaryPlugin, TestFeature}
+import SCALAPACKAGE.utility.Transfer
 
 object SdkBinaryTestMain {
 
@@ -973,7 +974,9 @@ object SdkBinaryTestMain {
   // The binary feature against the test feature's byte store, offline.
   private def storeCases(read: Seq[Slot]): Seq[(String, () => Unit)] = read.flatMap { slot =>
     val label = "store " + slot.entity + "." + slot.op + (if ("" == slot.slot) "" else ":" + slot.slot)
-    val media = Helpers.toMapAny(slot.point.get("response")).get("media").asInstanceOf[String]
+    val res = Helpers.toMapAny(slot.point.get("response"))
+    val media = res.get("media").asInstanceOf[String]
+    val types = (media +: listOf(res.get("alternatives")).map(alt => prop(alt, "media"))).map(Transfer.essence)
     val seed = seedOf(slot.slot)
     def mock(seedopts: (String, Object)*): ProjectNameSDK = {
       val values = new ArrayList[Object]()
@@ -1029,7 +1032,16 @@ object SdkBinaryTestMain {
         SdkTestSupport.atPath(om("feature" -> om("binary" -> om("active" -> B(true))))))
       val (_, h) = handle(sdk, slot)
       same("bytes", seed, bytes(h))
-      same("type", media, info(h).get("type"))
+      same("type", types.head, info(h).get("type"))
+    }
+    add("S12 a type that its read does not declare is answered as the one it does") {
+      val other = if (types.contains("*/*")) "x-other/x-other" else types.head
+      val cases = Seq[(String, String)]((null, types.head), ("x-other/x-other", other)) ++ types.map(t => (t, t))
+      cases.foreach { case (mediaType, answered) =>
+        val (_, h) = handle(mock("type" -> mediaType), slot)
+        same(mediaType + " bytes", seed, bytes(h))
+        same(mediaType + " type", answered, info(h).get("type"))
+      }
     }
     if (has("stream")) add("S5 stream() and pipe()") {
       val (_, h) = handle(mock(), slot)

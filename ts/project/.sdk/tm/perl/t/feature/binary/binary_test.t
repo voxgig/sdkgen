@@ -1059,6 +1059,8 @@ sub store_cases {
       }, ProjectNameTestRunner::at_path({ feature => { binary => { active => $JTRUE } } }));
       return ($sdk, handle($sdk, $slot));
     };
+    my @declared = map { lc($_->{media} =~ /^\s*([^;\s]*)/ ? $1 : '') }
+      $slot->{point}{response}, @{ $slot->{point}{response}{alternatives} || [] };
 
     $add->('bytes() answers the seed', sub {
       my (undef, undef, $h) = $offline->();
@@ -1075,7 +1077,16 @@ sub store_cases {
       }, ProjectNameTestRunner::at_path({ feature => { binary => { active => $JTRUE } } }));
       my (undef, $h) = handle($sdk, $slot);
       is($h->bytes, $seed, 'the seed');
-      is($h->info->{type}, $slot->{point}{response}{media}, 'the declared type');
+      is($h->info->{type}, $declared[0], 'the declared type');
+    });
+
+    $add->('a type that its read does not declare is answered as the one it does', sub {
+      my $other = (grep { '*/*' eq $_ } @declared) ? 'x-other/x-other' : $declared[0];
+      for my $case ([undef, $declared[0]], ['x-other/x-other', $other], map { [$_, $_] } @declared) {
+        my (undef, undef, $h) = $offline->({ type => $case->[0] });
+        is($h->bytes, $seed, 'the seed');
+        is($h->info->{type}, $case->[1], 'the type answered for ' . ($case->[0] // 'none'));
+      }
     });
 
     $add->('bytes() reads ranges', sub {

@@ -11,7 +11,7 @@ import threading
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.binary_source import is_stream, join_pieces, read_once
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
-from projectname_sdk.utility.transfer import body_faults
+from projectname_sdk.utility.transfer import body_faults, declared_type, essence
 from projectname_sdk.utility.param import param_value
 from projectname_sdk.utility.plain import attributes, plain, sent_form, wire_text
 
@@ -404,8 +404,10 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
         if cond == 304:
             return _bytes_answer(304, "Not Modified", {"etag": stored["etag"]}, None), None
 
+        # A type that the read does not declare gives way to the one that it does.
         declared = vs.getpath(ctx.point, "response.media")
-        mtype = declared if stored.get("untyped") and isinstance(declared, str) else stored["type"]
+        undeclared = stored.get("untyped") or not declared_type(ctx.point, essence(stored["type"]))
+        mtype = declared if undeclared and isinstance(declared, str) else stored["type"]
         tags = {"etag": stored["etag"], "accept-ranges": "bytes", "repr-digest": stored["digest"],
                 "content-type": mtype}
         if_range = _header(headers, "if-range").strip()

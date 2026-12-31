@@ -295,7 +295,7 @@ public class TransferTest {
 
   private static final Map<String, Object> READ = map("parts", List.of("doc", "{id}", "file"),
       "select", map("$action", "file"),
-      "response", map("kind", "raw", "binary", true, "media", "text/plain"));
+      "response", map("kind", "raw", "binary", true, "media", "*/*"));
   private static final Map<String, Object> WRITE = map("parts", List.of("doc", "{id}", "file"),
       "select", map("$action", "file"), "body", map("kind", "raw", "binary", true));
 

@@ -821,7 +821,9 @@ public final class TestFeature: BaseFeature {
       return testBytesAnswer(304, "Not Modified", vm(("etag", .string(slotted.etag ?? ""))), nil)
     }
 
-    let type = slotted.untyped ? gpath(ctx.point, "response", "media").asString ?? slotted.type : slotted.type
+    // A type that the read does not declare gives way to the one that it does.
+    let undeclared = slotted.untyped || !declaredType(ctx.point, essence(slotted.type))
+    let type = undeclared ? gpath(ctx.point, "response", "media").asString ?? slotted.type : slotted.type
     let tags = vm(
       ("etag", .string(slotted.etag ?? "")), ("accept-ranges", .string("bytes")),
       ("repr-digest", .string(slotted.digest ?? "")), ("content-type", .string(type)))

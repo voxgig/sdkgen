@@ -6,6 +6,7 @@ const std = @import("std");
 const h = @import("../../core/helpers.zig");
 const err = @import("../../core/error.zig");
 const ctxmod = @import("../../core/context.zig");
+const transfer = @import("../../core/transfer.zig");
 
 const Value = h.Value;
 const Context = ctxmod.Context;
@@ -426,11 +427,14 @@ pub const ByteStore = struct {
             return answer(304, "Not Modified", &.{.{ "etag", etag }});
         }
 
+        // A type that the read does not declare gives way to the one that it does.
+        const undeclared = s.untyped or !transfer.declaredType(ctx.point, transfer.essence(s.ty));
+        const media = if (undeclared) h.get_str(h.getp(ctx.point, "response"), "media") else null;
         const tags = h.jo(&.{
             .{ "etag", h.vstr(etag) },
             .{ "accept-ranges", h.vstr("bytes") },
             .{ "repr-digest", h.vstr(s.digest orelse "") },
-            .{ "content-type", h.vstr(if (s.untyped) h.get_str(h.getp(ctx.point, "response"), "media") orelse s.ty else s.ty) },
+            .{ "content-type", h.vstr(media orelse s.ty) },
         });
         const if_range = std.mem.trim(u8, header(headers, "if-range"), " \t");
         const range = if (0 == if_range.len or eql(if_range, etag)) rangeOf(header(headers, "range"), size) else null;

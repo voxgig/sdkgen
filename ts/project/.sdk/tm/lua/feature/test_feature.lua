@@ -720,8 +720,10 @@ function TestFeature:_slot_answer(ctx, op, entmap, fetchdef, way, respond)
   self:_explain_slot(ctx, stored)
 
   local size = #stored.data
+  -- A type that the read does not declare gives way to the one that it does.
   local declared = vs.getpath(ctx.point, "response.media")
-  local ctype = stored.untyped and type(declared) == "string" and declared or stored.type
+  local undeclared = stored.untyped or not xfer.declared_type(ctx.point, xfer.essence(stored.type))
+  local ctype = undeclared and type(declared) == "string" and declared or stored.type
   local tags = { etag = stored.etag, ["accept-ranges"] = "bytes", ["repr-digest"] = stored.digest }
   local with = function(extra)
     local out = {}

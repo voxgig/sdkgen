@@ -1129,11 +1129,11 @@ describe('binary: indirect', {
 
 
   // Test mode: no listener. The mock hands the links out, and answers the file.
-  const offline = (net?: any, record: any = {}) => (ProjectNameSDK as any).test({
+  const offline = (net?: any, record: any = {}, type = media()) => (ProjectNameSDK as any).test({
     ...(null == net ? {} : { net }),
     entity: { [current.entity]: { p1: { ...needs(current.point).match, ...record } } },
     binary: { [current.entity]: { p1: { [current.slot || '$body']: {
-      data: new Uint8Array(FILE), type: media() } } } },
+      data: new Uint8Array(FILE), type } } } },
   }, atPath({ feature: { binary: { active: true } } }))
   const seeded = { id: 'p1' }
 
@@ -1153,6 +1153,12 @@ describe('binary: indirect', {
       deepStrictEqual([err.code, err.status], ['binary_link_expired', 403])
     }
     strictEqual(asked.length + gets.length, 0)
+  })
+
+  add('in test mode a type that the link does not declare is answered as the one it does', async () => {
+    const { h } = await holding(offline(undefined, {}, 'x-other/x-other'), current, seeded)
+    ok(FILE.equals(Buffer.from(await h.bytes())))
+    strictEqual(h.info().type, (current.point.links[0].media ?? '*/*').replace('*/*', 'x-other/x-other'))
   })
 
   add('in test mode a link ends as a real one does', async () => {

@@ -597,10 +597,12 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
       return bytesAnswer(416, "Range Not Satisfiable",
         linkedMapOf<String, Any?>("content-range" to "bytes */$size"), null)
     }
+    // A type that the read does not declare gives way to the one that it does.
     val media = Struct.getpath(ctx.point, listOf("response", "media"))
+    val undeclared = stored.untyped || !Transfer.declaredType(ctx.point, Transfer.essence(stored.type))
     val headers = linkedMapOf<String, Any?>("etag" to stored.etag, "accept-ranges" to "bytes",
       "repr-digest" to stored.digest,
-      "content-type" to if (stored.untyped && media is String) media else stored.type)
+      "content-type" to if (undeclared && media is String) media else stored.type)
     if (range != null) {
       headers["content-length"] = (range[1] - range[0] + 1).toString()
       headers["content-range"] = "bytes ${range[0]}-${range[1]}/$size"

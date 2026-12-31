@@ -782,8 +782,11 @@ public class TestFeature extends BaseFeature {
           new LinkedHashMap<>(Map.of("content-range", "bytes */" + size)), null);
     }
     Map<String, Object> headers = new LinkedHashMap<>(tags);
+    // A type that the read does not declare gives way to the one that it does.
     Object media = Struct.getpath(ctx.point, List.of("response", "media"));
-    headers.put("content-type", stored.untyped && media instanceof String
+    boolean undeclared = stored.untyped
+        || !Transfer.declaredType(ctx.point, Transfer.essence(stored.type));
+    headers.put("content-type", undeclared && media instanceof String
         ? (String) media : stored.type);
     if (range != null) {
       headers.put("content-length", String.valueOf(range[1] - range[0] + 1));

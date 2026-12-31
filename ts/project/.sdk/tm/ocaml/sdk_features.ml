@@ -2960,8 +2960,11 @@ let test_feature () : feature =
         | None -> respond fctx 404 Noval (Some (jo [("statusText", Str "Not found")]))
         | Some st ->
           explain_slot fctx st;
+          (* A type that the read does not declare gives way to the one that it does. *)
+          let undeclared = st.sd_untyped
+            || not (Sdk_binary.declared_type fctx.c_point (Sdk_binary.essence st.sd_type)) in
           let st = match getp (getp fctx.c_point "response") "media" with
-            | Str m when st.sd_untyped -> { st with sd_type = m }
+            | Str m when undeclared -> { st with sd_type = m }
             | _ -> st in
           let size = String.length st.sd_data in
           let etag = Option.get st.sd_etag in

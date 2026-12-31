@@ -1183,6 +1183,11 @@ defmodule ProjectName.BinaryStoreTest do
             sorted = fn node -> Enum.sort_by(ents.(node), &elem(&1, 0)) end
             bin? = fn node -> S.getprop(node, "kind") == "raw" and S.getprop(node, "binary") == true end
 
+            types = fn res ->
+              for {_, one} <- [{0, res} | ents.(S.getprop(res, "alternatives"))],
+                  do: ProjectName.Transfer.essence(S.getprop(one, "media"))
+            end
+
             slots =
               for {ename, ent} <- sorted.(S.getprop(ProjectName.Config.shared_config(), "entity")),
                   opname <- ["load", "update", "patch", "create"],
@@ -1198,7 +1203,8 @@ defmodule ProjectName.BinaryStoreTest do
                   ProjectName.BinaryTestSlots.transfer_header(ename, opname, point) == nil do
                 %{entity: ename, way: way, action: action, slot: action || "",
                   held: ProjectName.BinaryTestSlots.held(ename, opname, point),
-                  media: S.getprop(S.getprop(point, if(way == :read, do: "response", else: "body")), "media")}
+                  media: S.getprop(S.getprop(point, if(way == :read, do: "response", else: "body")), "media"),
+                  types: types.(S.getprop(point, "response"))}
               end
 
             reads = Enum.filter(slots, &(&1.way == :read))
@@ -1223,7 +1229,8 @@ defmodule ProjectName.BinaryStoreTest do
 
   @cases (for s <- @found.reads,
               c <- ["bytes reads the seed", "bytes reads a range", "bytes is conditional",
-                    "a seeded digest that does not match", "a seed with no type is answered as the declared type"] ++
+                    "a seeded digest that does not match",
+                    "a type that its read does not declare, or none, is answered as the one it does"] ++
                      if("stream" in @plugins, do: ["stream and pipe read the seed"], else: []) ++
                      if("fs" in @plugins, do: ["save writes the seed"], else: []),
               do: {c, s}) ++
@@ -1322,10 +1329,15 @@ defmodule ProjectName.BinaryStoreTest do
     end
   end
 
-  defp run("a seed with no type is answered as the declared type", slot) do
-    {_, _, _, h} = offline(slot, nil, nil, false)
-    assert BinaryHandle.bytes(h) == seed(slot)
-    assert BinaryHandle.info(h)["type"] == slot.media
+  defp run("a type that its read does not declare, or none, is answered as the one it does", slot) do
+    first = hd(slot.types)
+    other = if "*/*" in slot.types, do: "x-other/x-other", else: first
+
+    for {type, answered} <- [{nil, first}, {"x-other/x-other", other} | Enum.map(slot.types, &{&1, &1})] do
+      {_, _, _, h} = offline(%{slot | media: type})
+      assert BinaryHandle.bytes(h) == seed(slot)
+      assert BinaryHandle.info(h)["type"] == answered
+    end
   end
 
   defp run("stream and pipe read the seed", slot) do
@@ -1419,9 +1431,9 @@ defmodule ProjectName.BinaryStoreTest do
 
   # A test-mode client with the binary feature on, holding record p1 and the
   # slot's seed; another entity on the same client when one is given.
-  defp offline(slot, client \\ nil, digest \\ nil, typed \\ true) do
+  defp offline(slot, client \\ nil, digest \\ nil) do
     ids = Map.new(slot.held, &{&1, "p1"})
-    content = if typed, do: %{"data" => seed(slot), "type" => slot.media}, else: %{"data" => seed(slot)}
+    content = if slot.media, do: %{"data" => seed(slot), "type" => slot.media}, else: %{"data" => seed(slot)}
     content = if digest, do: Map.put(content, "digest", digest), else: content
     key = if slot.slot == "", do: "$body", else: slot.slot
 

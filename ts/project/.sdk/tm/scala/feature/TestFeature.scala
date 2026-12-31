@@ -7,7 +7,7 @@ import java.util.{Base64, LinkedHashMap, List => JList, Map => JMap}
 import java.util.concurrent.ThreadLocalRandom
 import java.util.function.Supplier
 import SCALAPACKAGE.core.{Context, FetcherFn, Helpers, Operation, ParamDef, SdkClient}
-import SCALAPACKAGE.utility.{Param, Plain}
+import SCALAPACKAGE.utility.{Param, Plain, Transfer}
 import SCALAPACKAGE.utility.struct.Struct
 
 // In-memory mock transport for offline testing. Serves entity fixtures
@@ -366,8 +366,10 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
 
     val size = stored.data.length
     val tags = Seq("etag" -> stored.tag, "accept-ranges" -> "bytes", "repr-digest" -> stored.reprDigest)
+    // A type that the read does not declare gives way to the one that it does.
+    val undeclared = stored.untyped || !Transfer.declaredType(ctx.point, Transfer.essence(stored.mediaType))
     val mediaType = Struct.getpath(ctx.point, java.util.List.of("response", "media")) match {
-      case m: String if stored.untyped => m
+      case m: String if undeclared => m
       case _ => stored.mediaType
     }
 
@@ -426,7 +428,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
 
   private def makeNetsim(net: JMap[String, Object], inner: FetcherFn): FetcherFn = {
     this.netcalls = 0
-    val faults = SCALAPACKAGE.utility.Transfer.bodyFaults(net.get("body"),
+    val faults = Transfer.bodyFaults(net.get("body"),
       ms => FeatureOptions.fwait(net, null, ms))
     (ctx, url, fetchdef) => {
       val call = lock.synchronized {

@@ -1183,6 +1183,10 @@ local function store_cases()
       }, runner.at_path({ feature = { binary = { active = true } } }))
       return c, handle(c, slot)
     end
+    local declared = {}
+    for _, res in ipairs({ slot.point.response, table.unpack(slot.point.response.alternatives or {}) }) do
+      declared[#declared + 1] = ascii.lower(res.media:match("^%s*([^;%s]*)"))
+    end
 
     add("bytes() answers the seed", function()
       local _, _, h = offline()
@@ -1200,7 +1204,20 @@ local function store_cases()
       }, runner.at_path({ feature = { binary = { active = true } } }))
       local _, h = handle(c, slot)
       assert.are.equal(seed, assert(h:bytes()))
-      assert.are.equal(slot.point.response.media, h:info().type)
+      assert.are.equal(declared[1], h:info().type)
+    end)
+
+    add("a type that its read does not declare is answered as the one it does", function()
+      local cases = { { false, declared[1] }, { "x-other/x-other", declared[1] } }
+      for _, media in ipairs(declared) do
+        cases[#cases + 1] = { media, media }
+        if media == "*/*" then cases[2][2] = "x-other/x-other" end
+      end
+      for _, case in ipairs(cases) do
+        local _, _, h = offline({ type = case[1] })
+        assert.are.equal(seed, assert(h:bytes()))
+        assert.are.equal(case[2], h:info().type)
+      end
     end)
 
     add("bytes() reads ranges", function()

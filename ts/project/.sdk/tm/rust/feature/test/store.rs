@@ -13,6 +13,7 @@ use crate::core::helpers::{get_str, getp, jo, json_thunk, setp};
 use crate::core::response::header_value;
 use crate::utility::clean::base64_encode;
 use crate::utility::media::{body_bytes, RAW_BODY};
+use crate::utility::transfer::{declared_type, essence};
 use crate::utility::voxgigstruct::Value;
 
 #[derive(Clone)]
@@ -428,9 +429,11 @@ impl ByteStore {
 
         let size = stored.data.len();
         let etag = stored.etag.clone().unwrap_or_default();
+        // A type that the read does not declare gives way to the one that it does.
         let declared = crate::core::helpers::getpath(&["response", "media"], &ctx.point.borrow());
+        let undeclared = stored.untyped || !declared_type(&ctx.point.borrow(), &essence(&stored.ty));
         let ty = match declared {
-            Value::Str(media) if stored.untyped => media,
+            Value::Str(media) if undeclared => media,
             _ => stored.ty.clone(),
         };
         let tags = |extra: Vec<(&'static str, String)>| -> Vec<(&'static str, String)> {

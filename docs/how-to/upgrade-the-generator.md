@@ -8716,6 +8716,25 @@ certificate that the platform doesn't trust, such as a self-signed one, is
 refused there from now on: name the certificate in `tls.fingerprint` or its
 authority in `tls.ca`.
 
+## Upgrade to 5.15.0
+
+Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
+part that names your project:
+
+### Expect test mode to answer a file as a type that its read declares
+
+This part is for tests that move files with a client in test mode.
+
+Test mode keeps a file with the media type that it was sent as. Some APIs take a file
+in a form, or as `application/octet-stream`, and declare another type for its download.
+A test that uploaded such a file, or that seeded one under a type of its own, could not
+read it back: the read failed with `binary_type_unexpected`. Test mode now answers the
+file as the first type that the read declares. A type that the read does declare, by
+name or by a pattern such as `image/*`, is still answered as it was sent.
+
+A test that seeds a file as another type in order to see `binary_type_unexpected` no
+longer sees it. Let a `system.fetch` of the test's own answer that type instead.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests

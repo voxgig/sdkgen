@@ -960,6 +960,16 @@ class ProjectNameBinaryStoreTest < Minitest::Test
           t.assert_equal false, h.info.dig("digest", "verified")
         end
       end)
+      add.call(slot, "a type that its read does not declare, or none, is answered as the one it does", lambda do |t|
+        res = slot["point"]["response"]
+        declared = [res, *res["alternatives"]].map { |r| r["media"].split(";")[0].strip.downcase }
+        other = declared.include?("*/*") ? "x-other/x-other" : declared[0]
+        [[nil, declared[0]], ["x-other/x-other", other], *declared.zip(declared)].each do |type, answered|
+          _, h = T.handle(offline(slot, { "type" => type }), slot)
+          t.assert_equal seeded(slot), h.bytes, type.to_s
+          t.assert_equal answered, h.info["type"], type.to_s
+        end
+      end)
       if T.has?("stream")
         add.call(slot, "stream() and pipe() read the slot", lambda do |t|
           _, h = T.handle(offline(slot), slot)

@@ -1314,7 +1314,16 @@ public partial class BinaryTest
     {
         var media = ((slot.Point.GetValueOrDefault("response") ?? slot.Point.GetValueOrDefault("body"))
             as Dictionary<string, object?>)?.GetValueOrDefault("media") as string ?? "application/octet-stream";
-        var seed = Map(("data", Seeded(slot).Select(b => (object?)(int)b).ToList()), ("type", media));
+        return OfflineAs(slot, media, digest);
+    }
+
+    private static ProjectNameSDK OfflineAs(Slot slot, string? type, string? digest = null)
+    {
+        var seed = Map(("data", Seeded(slot).Select(b => (object?)(int)b).ToList()));
+        if (type != null)
+        {
+            seed["type"] = type;
+        }
         if (digest != null)
         {
             seed["digest"] = digest;
@@ -1356,18 +1365,24 @@ public partial class BinaryTest
                     ?.GetValueOrDefault("verified")), Text(info));
             });
 
-            Add(slot, "an untyped seed is served as the type the point declares", () =>
+            Add(slot, "a type that its read does not declare, or none, is answered as the one it does", () =>
             {
-                var sdk = ProjectNameSDK.TestSDK(Map(
-                    ("entity", Map((slot.Entity, Map(("p1", Params(slot.Point)))))),
-                    ("binary", Map((slot.Entity, Map(("p1", Map(("" == slot.Name ? "$body" : slot.Name,
-                        Map(("data", Seeded(slot).Select(b => (object?)(int)b).ToList())))))))))),
-                    TestRunner.AtPath(Map(("feature", Map(("binary", Map(("active", true))))))));
-                var (_, h) = HandleOf(sdk, slot);
-                Check(h.Bytes().SequenceEqual(Seeded(slot)), "the seed differs");
-                var media = ((slot.Point.GetValueOrDefault("response") as Dictionary<string, object?>)?
-                    .GetValueOrDefault("media") as string ?? "").Split(';')[0].Trim().ToLowerInvariant();
-                Check(Equals(media, h.Info()?["type"]), Text(h.Info()));
+                var res = (Dictionary<string, object?>)slot.Point["response"]!;
+                var said = new List<object?> { res };
+                said.AddRange(res.GetValueOrDefault("alternatives") as List<object?> ?? new List<object?>());
+                var types = said.Select(one => ((one as Dictionary<string, object?>)?.GetValueOrDefault("media")
+                    as string ?? "").Split(';')[0].Trim().ToLowerInvariant()).ToList();
+                var cases = new List<(string? Type, string Answered)>
+                {
+                    (null, types[0]), ("x-other/x-other", types.Contains("*/*") ? "x-other/x-other" : types[0]),
+                };
+                cases.AddRange(types.Select(type => ((string?)type, type)));
+                foreach (var (type, answered) in cases)
+                {
+                    var (_, h) = HandleOf(OfflineAs(slot, type), slot);
+                    Check(h.Bytes().SequenceEqual(Seeded(slot)), type + ": the seed differs");
+                    Check(Equals(answered, h.Info()?["type"]), type + ": " + Text(h.Info()));
+                }
             });
 
             Add(slot, "Info() still answers after a collection, while the entity lives", () =>

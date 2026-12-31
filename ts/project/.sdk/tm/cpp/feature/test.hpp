@@ -411,10 +411,12 @@ private:
     return found[0];
   }
 
-  // A slot seeded with no type is answered as the type its operation declares.
+  // A slot with no type, or with one that its read does not declare, is
+  // answered as the type that the read declares.
   static std::string answeredType(const CtxPtr& ctx, const StoredSlot& s) {
     Value media = getp(getp(ctx->point, "response"), "media");
-    return s.untyped && media.is_string() && !media.as_string().empty() ? media.as_string() : s.type;
+    bool undeclared = s.untyped || !util::declaredType(ctx->point, util::essence(s.type));
+    return undeclared && media.is_string() && !media.as_string().empty() ? media.as_string() : s.type;
   }
 
   Value slotAnswer(CtxPtr ctx, const Value& entmap, const Value& fetchdef, SlotKind way,

@@ -25,7 +25,7 @@ let params = jo [("params", ja [jo [("name", Str "id")]])]
 
 let read_point = jo [("parts", ja [Str "doc"; Str "{id}"; Str "file"]); ("args", params);
                      ("select", jo [("$action", Str "file")]);
-                     ("response", jo [("kind", Str "raw"); ("media", Str "text/plain"); ("binary", Bool true)])]
+                     ("response", jo [("kind", Str "raw"); ("media", Str "*/*"); ("binary", Bool true)])]
 
 let write_point = jo [("parts", ja [Str "doc"; Str "{id}"; Str "file"]); ("args", params);
                       ("select", jo [("$action", Str "file")]);

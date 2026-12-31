@@ -1197,7 +1197,9 @@ object CodecJoins {
       if TestFeature.slotKind(Config.sharedConfig(), ename, p, "load") == "read" && TestFeature.pathParams(p).nonEmpty
     } yield (ename, p)
     if (reads.isEmpty) return Nil
-    val (ename, point) = reads.head
+    val (ename, own) = reads.head
+    // The types stored here are the test's own, so its read declares any.
+    val point = merge(own, om("response" -> merge(Helpers.toMapAny(own.get("response")), om("media" -> "*/*"))))
     val slot = Helpers.toMapAny(point.get("select")) match {
       case null => ""
       case sel => String.valueOf(sel.getOrDefault("$action", ""))

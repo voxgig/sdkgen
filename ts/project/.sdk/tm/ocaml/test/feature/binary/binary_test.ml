@@ -997,6 +997,22 @@ let store_cases (reads : slot list) (writes : slot list) =
           let (_, h) = handle cl s in
           if has "digest" then check_eq "code" (code (fun () -> h.bh_bytes ())) "binary_digest_mismatch"
           else (ignore (h.bh_bytes ()); check "unverified" ((info_of h).ti_digest = Some ("sha-256", false))));
+      add (label ^ ": a type that its read does not declare, or none, is answered as the one it does") (fun () ->
+          let res = getp s.s_point "response" in
+          let alts = match getp res "alternatives" with List r -> !r | _ -> [] in
+          let types = List.map (fun one -> Sdk_binary.essence (get_str_d one "media" "")) (res :: alts) in
+          let first = List.hd types in
+          let other = if List.mem "*/*" types then "x-other/x-other" else first in
+          List.iter (fun (typed, answered) ->
+              let cl = store_client reads in
+              let content = ("data", ja (List.init 1000 (fun i -> vint_of (Char.code seed.[i]))))
+                            :: (match typed with Some t -> [("type", Str t)] | None -> []) in
+              Sdk_features.test_seed_slots cl
+                (jo [(s.s_entity, jo [("p1", jo [((if s.s_slot = "" then "$body" else s.s_slot), jo content)])])]);
+              let (_, h) = handle cl s in
+              check_eq "bytes" (h.bh_bytes ()) seed;
+              check_eq "type" (Option.value (info_of h).ti_type ~default:"none") answered)
+            ((None, first) :: (Some "x-other/x-other", other) :: List.map (fun t -> (Some t, t)) types));
       if has "stream" then
         add (label ^ ": stream() and pipe()") (fun () ->
             let (_, h) = at () in

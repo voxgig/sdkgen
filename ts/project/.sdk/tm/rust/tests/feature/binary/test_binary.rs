@@ -27,7 +27,7 @@ use RUSTCRATE::feature::binary::plugin::plugins;
 use RUSTCRATE::feature::binary::{FileTruncate, FileWrite, FILE_TRUNCATE, FILE_WRITE};
 use RUSTCRATE::utility::binary::Sink;
 use RUSTCRATE::utility::clean::base64_encode;
-use RUSTCRATE::utility::transfer::percent_decode;
+use RUSTCRATE::utility::transfer::{essence, percent_decode};
 use RUSTCRATE::{make_config, OpWith, ProjectNameError, Value};
 
 const ETAG: &str = "\"v1\"";
@@ -1284,19 +1284,32 @@ fn seeded(s: &Slot) -> Vec<u8> {
     (0..STORE).map(|i| ((i * 13 + s.slot.len()) & 255) as u8).collect()
 }
 
-fn offline(s: &Slot, digest: Option<&str>) -> codec_entities::Client {
-    offline_seeded(s, digest, true)
+fn content(s: &Slot) -> Value {
+    Value::list(seeded(s).into_iter().map(|b| Value::Num(b as f64)).collect())
 }
 
-fn offline_seeded(s: &Slot, digest: Option<&str>, typed: bool) -> codec_entities::Client {
+// The types that a slot's read declares, each without its parameters.
+fn declared_types(s: &Slot) -> Vec<String> {
+    let res = getp(&s.point, "response");
+    let mut said = vec![res.clone()];
+    if let Value::List(alts) = getp(&res, "alternatives") {
+        said.extend(alts.borrow().iter().cloned());
+    }
+    said.iter().map(|one| essence(&get_str(one, "media").unwrap_or_default())).collect()
+}
+
+fn offline(s: &Slot, digest: Option<&str>) -> codec_entities::Client {
     let media = get_str(&getp(&s.point, "response"), "media")
         .or_else(|| get_str(&getp(&s.point, "body"), "media"))
         .unwrap_or_else(|| "application/octet-stream".to_string());
-    let data = Value::list(seeded(s).into_iter().map(|b| Value::Num(b as f64)).collect());
-    let seed = if typed { jo(vec![("data", data), ("type", Value::str(media))]) } else { data };
+    let seed = jo(vec![("data", content(s)), ("type", Value::str(media))]);
     if let Some(d) = digest {
         setp(&seed, "digest", Value::str(d));
     }
+    offline_seeded(s, seed)
+}
+
+fn offline_seeded(s: &Slot, seed: Value) -> codec_entities::Client {
     let key = if s.slot.is_empty() { "$body" } else { s.slot.as_str() };
     let testopts = jo(vec![
         ("entity", jo(vec![(s.entity.as_str(), jo(vec![("p1", params(&s.point))]))])),
@@ -1324,8 +1337,26 @@ fn store_cases(found: &Found) -> Vec<StoreCase> {
         }));
         let sl = s.clone();
         add(s, "a slot seeded with no type is answered as the point declares", Box::new(move || {
-            let h = handle(&offline_seeded(&sl, None, false), &sl);
-            eq(h.bytes(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?, seeded(&sl), "bytes")
+            let h = handle(&offline_seeded(&sl, content(&sl)), &sl);
+            eq(h.bytes(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?, seeded(&sl), "bytes")?;
+            eq(h.info().and_then(|i| i.ty), Some(declared_types(&sl)[0].clone()), "type")
+        }));
+        let sl = s.clone();
+        add(s, "a type that its read does not declare is answered as the one it does", Box::new(move || {
+            let types = declared_types(&sl);
+            let other = if types.iter().any(|t| "*/*" == t) { "x-other/x-other" } else { types[0].as_str() };
+            let mut cases = vec![(None, types[0].as_str()), (Some("x-other/x-other"), other)];
+            cases.extend(types.iter().map(|t| (Some(t.as_str()), t.as_str())));
+            for (ty, answered) in cases {
+                let seed = jo(vec![("data", content(&sl))]);
+                if let Some(t) = ty {
+                    setp(&seed, "type", Value::str(t));
+                }
+                let h = handle(&offline_seeded(&sl, seed), &sl);
+                eq(h.bytes(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?, seeded(&sl), "bytes")?;
+                eq(h.info().and_then(|i| i.ty), Some(answered.to_string()), "type")?;
+            }
+            Ok(())
         }));
         let sl = s.clone();
         add(s, "bytes() reads a range of each form", Box::new(move || {

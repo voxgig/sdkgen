@@ -906,6 +906,19 @@ describe('binary: store', { skip: SKIP || lacking('store', READ) }, () => {
       }
     })
 
+    add(slot, 'a type that its read does not declare, or none, is answered as the one it does', async () => {
+      const declared = [slot.point.response, ...(slot.point.response.alternatives || [])]
+        .map((res: any) => String(res.media).split(';')[0].trim().toLowerCase())
+      const [first] = declared
+      const other = declared.includes('*/*') ? 'x-other/x-other' : first
+      for (const [type, answered] of [[undefined, first], ['x-other/x-other', other],
+        ...declared.map((media) => [media, media])]) {
+        const { h } = handle(offline(slot, { type }), slot)
+        deepStrictEqual(Buffer.from(await h.bytes()), seeded(slot), String(type))
+        strictEqual(h.info().type, answered)
+      }
+    })
+
     if (has('stream')) {
       add(slot, 'stream() and pipe() read the slot', async () => {
         const { h } = handle(offline(slot), slot)

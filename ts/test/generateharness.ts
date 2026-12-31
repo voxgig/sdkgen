@@ -2348,11 +2348,11 @@ main: kit: flow: BasicBoxFlow: {
 })()
 
 
-// Shapes that real definitions declare, one to an entity: an action alone, a record made and then read as a
-// page, a create that only an action reaches, a text body beside a read, creates that a call's fields choose
-// between, one with a file in a form, a file read at a route of no record, or of more than its id, writes that
-// answer text, a raw body with such an answer or a record's, a path parameter named as a secret beside fields
-// that differ in case alone, a load at the API's root, and an upload that needs a header or a query argument.
+// Shapes that real definitions declare, one to an entity: an action alone, a record read as a page, a create that
+// only an action reaches, a text body beside a read, creates chosen by a call's fields, one with a file in a form,
+// a file read at a route of no record or of more than its id, writes that answer text, a raw body with such an
+// answer or a record's, a file of a type that its read does not declare, a path parameter named as a secret
+// beside fields that differ in case alone, a load at the root, and an upload with an argument.
 const DECLARED_SHAPES = (() => {
   type More = { action?: string, asks?: string[], header?: string, query?: string, sides?: string }
   const arg = (kind: string, name: string) =>
@@ -2397,7 +2397,9 @@ main: kit: flow: File${cap(name)}Flow: { entity: "${name}", kind: "file", name: 
 `}`
 
   const text = 'rb: { kind: "raw", media: "text/plain", binary: true }'
-  const bytes = (media: string) => `rs: { kind: "raw", media: "${media}", binary: true }`
+  const bytes = (media: string, ...others: string[]) => `rs: { kind: "raw", media: "${media}", binary: true${
+    0 === others.length ? '' : ', alternatives: [ ' +
+      others.map((other) => `{ kind: "raw", media: "${other}", binary: true }`).join(' ') + ' ]'} }`
   const said = { sides: 'rs: { kind: "raw", media: "text/plain" }' }
   const key = { header: 'apikey' }
   const scan = '{ name: "scan", binary: true, media: "image/png" }'
@@ -2443,7 +2445,25 @@ main: kit: flow: File${cap(name)}Flow: { entity: "${name}", kind: "file", name: 
     load: [point('GET /cipher/key', said)],
     update: [point('PUT /cipher/{id}', said)],
     remove: [point('DELETE /cipher/{id}', said)],
-  }) + entity('deed', {}, {
+  }) + entity('clip', {}, {
+    create: [point('POST /clip', { sides: form('{ name: "audio", binary: true }') })],
+    load: [
+      point('GET /clip/{id}/audio', { action: 'audio', sides: bytes('audio/mpeg') }),
+      point('GET /clip/{id}/cover', { action: 'cover', sides: bytes('image/jpeg', 'image/png') }),
+      point('GET /clip/{id}'),
+    ],
+    update: [point('PUT /clip/{id}/cover', { action: 'cover',
+      sides: 'rb: { kind: "raw", media: "application/octet-stream", binary: true }' })],
+  }, `
+  { o: "create", i: { ref: "clip_ref01" }
+    f: [ { via: "field", action: "", field: "audio", dir: "put", content: "bytes", size: 512, seed: 1 } ] }
+  { o: "load", i: { ref: "clip_ref01", suffix: "_tf0" }, m: { id: "clip01" }
+    f: [ { via: "slot", action: "audio", dir: "get", content: "bytes", size: 512, seed: 1 } ] }
+  { o: "update", i: { ref: "clip_ref01", suffix: "_tf1" }, m: { id: "clip01" }
+    f: [ { via: "slot", action: "cover", dir: "put", content: "bytes", size: 512, seed: 2 } ] }
+  { o: "load", i: { ref: "clip_ref01", suffix: "_tf2" }, m: { id: "clip01" }
+    f: [ { via: "slot", action: "cover", dir: "get", content: "bytes", size: 512, seed: 2 } ] }
+`) + entity('deed', {}, {
     create: [
       point('POST /deed', said),
       point('POST /deed/scan', { action: 'scan', sides: form(scan) + '\n' + said.sides }),

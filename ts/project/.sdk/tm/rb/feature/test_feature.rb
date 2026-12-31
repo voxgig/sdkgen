@@ -473,8 +473,11 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     explain_slot(ctx, stored)
 
     size = stored["data"].bytesize
+    # A type that the read does not declare gives way to the one that it does.
     media = ProjectNameStruct.getpath(ctx.point, "response.media")
-    type = stored["untyped"] == true && media.is_a?(String) ? media : stored["type"]
+    undeclared = stored["untyped"] == true ||
+      !ProjectNameUtilities.declared_type?(ctx.point, ProjectNameUtilities.essence(stored["type"]))
+    type = undeclared && media.is_a?(String) ? media : stored["type"]
     tags = { "etag" => stored["etag"], "accept-ranges" => "bytes", "repr-digest" => stored["digest"] }
     failed = ProjectNameTestFeature.precondition(stored, headers, true)
     return ProjectNameTestFeature.bytes_answer(412, "Precondition Failed", {}) if failed == 412

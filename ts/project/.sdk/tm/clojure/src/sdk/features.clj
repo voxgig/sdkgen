@@ -407,8 +407,11 @@
   (if (nil? stored)
     (bytes-answer 404 "Not found" [] nil)
     (let [size (alength ^bytes (:data stored))
-          media (vs/getprop (vs/getprop (core/oget fctx :point) "response") "media")
-          type (if (and (:untyped stored) (string? media)) media (:type stored))
+          ;; A type that the read does not declare gives way to the one that it does.
+          point (core/oget fctx :point)
+          media (vs/getprop (vs/getprop point "response") "media")
+          undeclared (or (:untyped stored) (not (core/declared-type? point (core/essence (:type stored)))))
+          type (if (and undeclared (string? media)) media (:type stored))
           tags [["etag" (:etag stored)] ["accept-ranges" "bytes"] ["repr-digest" (:digest stored)]]]
       (explain-slot fctx stored)
       (case (precondition stored headers true)

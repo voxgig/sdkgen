@@ -881,10 +881,14 @@ static voxgig_value* slot_record(Context* ctx, voxgig_value* entmap) {
   return ent;
 }
 
-// A slot seeded with no type is answered as the type its operation declares.
+// A slot with no type, or with one that its read does not declare, is answered
+// as the type that the read declares.
 static const char* answered_type(Context* ctx, StoredSlot* s) {
   const char* media = get_str(getp(ctx->point, "response"), "media");
-  return s->untyped && NULL != media && '\0' != media[0] ? media : s->type;
+  char type[128];
+  transfer_essence(s->type, type, sizeof(type));
+  bool undeclared = s->untyped || !transfer_declared_type(ctx->point, type);
+  return undeclared && NULL != media && '\0' != media[0] ? media : s->type;
 }
 
 static voxgig_value* slot_answer(TestState* ts, Context* ctx, voxgig_value* entmap,

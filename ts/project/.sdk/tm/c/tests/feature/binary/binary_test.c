@@ -1848,11 +1848,12 @@ static bool s_bytes(const Slot* s) {
   return true;
 }
 
-// A slot seeded with no type is answered as the type its operation declares.
-static bool s_untyped(const Slot* s) {
+// Whether a slot seeded with this type, or with none, is answered as another.
+static bool answered_as(const Slot* s, const char* type, const char* want) {
   Bytes b = seed_of(s);
   voxgig_value* seed = cmap(1, "data", voxgig_new_string_n(b.data, b.len));
   free(b.data);
+  if (NULL != type) setp(seed, "type", v_str(type));
   BinaryHandle h = handle(offline(s, seed, NULL), s, NULL);
   PNError* err = NULL;
   size_t len = 0;
@@ -1861,9 +1862,27 @@ static bool s_untyped(const Slot* s) {
   free(got);
   EXPECT(NULL == err && same, NULL == err ? "the bytes differ from the seed" : err->msg);
   BinaryInfo info;
-  EXPECT(binary_handle_info(&h, &info, NULL) && 0 == strcmp(info.type, s->media),
+  EXPECT(binary_handle_info(&h, &info, NULL) && 0 == strcmp(info.type, want),
     "answered as another type than the operation declares");
   return true;
+}
+
+// Each type that the read declares is kept, and no type, or another one, is
+// answered as the first of them.
+static bool s_type(const Slot* s) {
+  voxgig_value* res = getp(s->point, "response");
+  voxgig_value* alts = getp(res, "alternatives");
+  char first[128], one[128];
+  transfer_essence(get_str(res, "media"), first, sizeof(first));
+  bool any = 0 == strcmp(first, "*/*");
+  if (!answered_as(s, first, first)) return false;
+  for (size_t i = 0; voxgig_is_list(alts) && i < voxgig_as_list(alts)->len; i++) {
+    transfer_essence(get_str(voxgig_as_list(alts)->items[i], "media"), one, sizeof(one));
+    any = any || 0 == strcmp(one, "*/*");
+    if (!answered_as(s, one, one)) return false;
+  }
+  return answered_as(s, NULL, first) &&
+    answered_as(s, "x-other/x-other", any ? "x-other/x-other" : first);
 }
 
 // S2
@@ -2251,9 +2270,13 @@ static bool mock_parts(const Slot* s) {
   return true;
 }
 
+// The table's types are its own, so its read declares any.
 static bool mock_case(const Slot* s) {
+  Slot any = *s;
+  any.point = voxgig_clone(s->point);
+  setp(getp(any.point, "response"), "media", v_str("*/*"));
   MOCK_WHY = NULL;
-  bool ok = mock_table(s);
+  bool ok = mock_table(&any);
   WHY = MOCK_WHY;
   return ok;
 }
@@ -7601,7 +7624,8 @@ int main(void) {
     snprintf(label, sizeof(label), "%s.%s%s%s", s->entity, s->op, '\0' == s->slot[0] ? "" : ":", s->slot);
     if (0 == i) run_store(label, "the mock answers a slot by its table", mock_case, s);
     run_store(label, "bytes() reads the seed, tagged", s_bytes, s);
-    run_store(label, "a seed with no type is answered as the operation declares", s_untyped, s);
+    run_store(label, "a type that its read does not declare, or none, is answered as the one it does",
+      s_type, s);
     run_store(label, "a range of the seed", s_range, s);
     run_store(label, "a read is conditional", s_conditional, s);
     run_store(label, "a seeded digest that does not match", s_mismatch, s);

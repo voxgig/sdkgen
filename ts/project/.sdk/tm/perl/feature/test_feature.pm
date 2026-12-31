@@ -675,8 +675,11 @@ sub _slot_answer {
   $self->_explain_slot($ctx, $stored);
 
   my $size = length $stored->{data};
+  # A type that the read does not declare gives way to the one that it does.
   my $media = ProjectNameHelpers::gpath($ctx->{point}, 'response.media');
-  my $type = $stored->{untyped} && defined $media && !ref $media ? $media : $stored->{type};
+  my $undeclared = $stored->{untyped} ||
+    !ProjectNameUtilities::declared_type($ctx->{point}, ProjectNameUtilities::essence($stored->{type}));
+  my $type = $undeclared && defined $media && !ref $media ? $media : $stored->{type};
   my %tags = (etag => $stored->{etag}, 'accept-ranges' => 'bytes', 'repr-digest' => $stored->{digest});
 
   my $failed = _precondition($stored, $headers, 1);

@@ -339,7 +339,8 @@ const SINGLE = {
       name: 'banner',
       op: {
         load: { points: [{ parts: ['banner'], args: { params: [], query: [] },
-          response: { kind: 'raw', media: 'image/png', binary: true } }] },
+          response: { kind: 'raw', media: 'image/png', binary: true,
+            alternatives: [{ kind: 'raw', media: 'Image/WebP; q=1', binary: true }] } }] },
         update: { points: [{ parts: ['banner'], args: { params: [], query: [] },
           body: { kind: 'raw', media: 'image/png', binary: true } }] },
       },
@@ -367,7 +368,7 @@ function makeSlotMock(lang: string, options: any) {
     const res = await utility.fetcher(ctx, 'http://api.test/banner', fetchdef)
     const bytes = null == res.body || 'string' === typeof res.body ? undefined :
       Buffer.from(await new Response(res.body).arrayBuffer()).toString()
-    return { status: res.status, bytes, slots: f.slots() }
+    return { status: res.status, headers: res.headers, bytes, slots: f.slots() }
   }
 }
 
@@ -391,6 +392,17 @@ for (const lang of ['ts', 'js']) describe(lang + ': feature:test a slot point wi
     const read = await call('load')
     strictEqual(read.bytes, 'written')
     deepStrictEqual(Object.keys(read.slots.banner), ['p1'])
+  })
+
+  test('a type that the read does not declare, or none, is answered as the one it does', async () => {
+    for (const [type, answered] of [[undefined, 'image/png'], ['audio/mp3', 'image/png'],
+      ['', 'image/png'], ['image/png; v=2', 'image/png; v=2'], ['image/webp', 'image/webp']]) {
+      const call = makeSlotMock(lang, { entity: { banner: { p1: {} } },
+        binary: { banner: { p1: { $body: { data: 'seed', type } } } } })
+      const read = await call('load')
+      strictEqual(read.bytes, 'seed', String(type))
+      strictEqual(read.headers.get('content-type'), answered, String(type))
+    }
   })
 
   test('with no record held, a read and a write each answer 404', async () => {
@@ -445,6 +457,9 @@ describe('feature:test parity', () => {
   const TEXT = /\bis compared as text\b/
   const SELECTED = /select\W{1,3}(?:h\.A\(\), )?&?\(?\$?reqd/i
   const ACTION_MARK = 'An action has an endpoint of its own, which leaves the record'
+  // The store of files, where it is a file of its own.
+  const STORE: Record<string, string> = { rust: 'feature/test/store.rs', zig: 'feature/test/store.zig' }
+  const CHECKED = /untyped\b[^;]{0,60}?(?:!|\bnot\b)[^;]{0,40}?declared[-_]?type\b/i
 
   test('the site table covers every SDK target', () => {
     const NON_SDK = ['go-cli', 'go-mcp', 'py-data']
@@ -484,6 +499,13 @@ describe('feature:test parity', () => {
     test(target + ': a number and its text find the same record', () => {
       ok(TEXT.test(Fs.readFileSync(Path.join(TM, target, rel), 'utf8')),
         target + ': the mock no longer finds a record by a numeric id (' + rel + ')')
+    })
+
+    // The check a transport refuses an answer's type by, so the two cannot part.
+    test(target + ': a stored type that the read does not declare gives way to one that it does', () => {
+      const file = STORE[target] || rel
+      ok(CHECKED.test(Fs.readFileSync(Path.join(TM, target, file), 'utf8')),
+        target + ': the mock no longer asks the transport\'s own check for a stored type (' + file + ')')
     })
 
     // The struct library's `select` lets a text with a `$` through, so it finds

@@ -54,6 +54,7 @@ bool rangeAnswered(const BinaryTransfer& t, const ContentRange& answered);
 SdkErrorPtr bodyFailure(const CtxPtr& ctx, const SdkErrorPtr& err, int64_t count,
                         int64_t total);
 std::string essence(const std::string& type);
+bool declaredType(const Value& point, const std::string& answered);
 std::string contentCoding(const Value& headers);
 std::string answeredFile(const CtxPtr& ctx, const Value& headers, bool identity);
 SdkErrorPtr lengthFailure(const CtxPtr& ctx, int64_t count, int64_t length, bool ended);

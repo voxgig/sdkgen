@@ -455,9 +455,13 @@ sub cases {
 
   sub init { }
 
+  # The types stored are the test's own, so its read declares any.
   sub PreRequest {
     my ($self, $ctx) = @_;
     $ctx->{spec}{headers}{$_} = $self->{add}{$_} for keys %{ $self->{add} };
+    my $response = $ctx->{point}{response};
+    $ctx->{point} = { %{ $ctx->{point} }, response => { %$response, media => '*/*' } }
+      if ref $response eq 'HASH' && $response->{binary};
     return;
   }
 

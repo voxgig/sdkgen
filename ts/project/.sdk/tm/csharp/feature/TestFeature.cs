@@ -744,13 +744,15 @@ public class TestFeature : BaseFeature
             return BytesAnswer(304, "Not Modified", new Dictionary<string, object?> { ["etag"] = stored.Etag }, null);
         }
 
+        // A type that the read does not declare gives way to the one that it does.
+        var undeclared = stored.Untyped ||
+            !SdkUtility.DeclaredType(ctx.Point, SdkUtility.Essence(stored.Type));
         var tags = new Dictionary<string, object?>
         {
             ["etag"] = stored.Etag,
             ["accept-ranges"] = "bytes",
             ["repr-digest"] = stored.Digest,
-            // A seed with no type is served as the type the point declares.
-            ["content-type"] = stored.Untyped &&
+            ["content-type"] = undeclared &&
                 StructUtils.GetProp(StructUtils.GetProp(ctx.Point, "response"), "media") is string declared
                 ? declared : stored.Type,
         };

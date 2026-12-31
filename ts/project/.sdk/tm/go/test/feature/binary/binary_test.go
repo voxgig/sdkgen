@@ -1620,6 +1620,34 @@ func TestBinaryStore(t *testing.T) {
 			}
 		})
 
+		add(s, "a type that its read does not declare, or none, is answered as the one it does", func(t *testing.T) {
+			res, _ := s.point["response"].(map[string]any)
+			alts, _ := res["alternatives"].([]any)
+			declared := []string{}
+			for _, one := range append([]any{res}, alts...) {
+				media, _ := one.(map[string]any)["media"].(string)
+				declared = append(declared, core.Essence(media))
+			}
+			other := declared[0]
+			if slices.Contains(declared, "*/*") {
+				other = "x-other/x-other"
+			}
+			cases := [][2]any{{nil, declared[0]}, {"x-other/x-other", other}}
+			for _, media := range declared {
+				cases = append(cases, [2]any{media, media})
+			}
+			for _, c := range cases {
+				_, h := handleOf(t, storeClient(s, map[string]any{"type": c[0]}), s)
+				got, err := h.Bytes(bg(), nil, nil)
+				if nil != err || !bytes.Equal(got, storeSeed(s)) {
+					t.Fatalf("%v: %d %v", c[0], len(got), err)
+				}
+				if answered := infoOf(t, h)["type"]; c[1] != answered {
+					t.Fatalf("%v is answered as %v", c[0], answered)
+				}
+			}
+		})
+
 		if has["stream"] {
 			add(s, "Stream() and Pipe() read the slot", func(t *testing.T) {
 				_, h := handleOf(t, storeClient(s, nil), s)

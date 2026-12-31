@@ -249,7 +249,7 @@ class TransferTest {
   // --- the byte store, at the mock transport ---------------------------------
 
   private val readPoint = map("parts", listOf("doc", "{id}", "file"), "select", map("\$action", "file"),
-    "response", map("kind", "raw", "binary", true, "media", "text/plain"))
+    "response", map("kind", "raw", "binary", true, "media", "*/*"))
   private val writePoint = map("parts", listOf("doc", "{id}", "file"), "select", map("\$action", "file"),
     "body", map("kind", "raw", "binary", true))
 

@@ -8,7 +8,7 @@
 defmodule ProjectName.Feature.Test do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Feature, Context, Plain, Utility}
+  alias ProjectName.{Feature, Context, Plain, Transfer, Utility}
 
   def new do
     f = Feature.base("test")
@@ -538,8 +538,11 @@ defmodule ProjectName.Feature.Test do
   defp read_slot(fctx, stored, headers) do
     explain_slot(fctx, stored)
     size = byte_size(stored.data)
-    media = S.getprop(S.getprop(S.getprop(fctx, "point"), "response"), "media")
-    type = if Map.get(stored, :untyped) == true and is_binary(media), do: media, else: stored.type
+    # A type that the read does not declare gives way to the one that it does.
+    point = S.getprop(fctx, "point")
+    media = S.getprop(S.getprop(point, "response"), "media")
+    undeclared = Map.get(stored, :untyped) == true or not Transfer.declared_type?(point, Transfer.essence(stored.type))
+    type = if undeclared and is_binary(media), do: media, else: stored.type
     tags = [{"etag", stored.etag}, {"accept-ranges", "bytes"}, {"repr-digest", stored.digest}]
 
     case precondition(stored, headers, true) do
@@ -830,7 +833,7 @@ defmodule ProjectName.Feature.Test do
   # Counter-driven network simulation over the mock transport.
   def make_netsim(f, net, inner) do
     S.setprop(f, "_netcalls", 0)
-    faults = ProjectName.Transfer.body_faults(S.getprop(net, "body"), &ProjectName.Feature.wait(f, &1, nil, S.getprop(net, "sleep")))
+    faults = Transfer.body_faults(S.getprop(net, "body"), &ProjectName.Feature.wait(f, &1, nil, S.getprop(net, "sleep")))
 
     # Injectable sleep lives in the `net` block (net.sleep), not feature opts.
     fn fctx, url, fetchdef ->
@@ -869,7 +872,7 @@ defmodule ProjectName.Feature.Test do
       end
 
       if ProjectName.Feature.aborted?(fetchdef) do
-        ProjectName.Transfer.cancel_body(elem(out, 0))
+        Transfer.cancel_body(elem(out, 0))
         ProjectName.Feature.aborted(fctx)
       else
         out

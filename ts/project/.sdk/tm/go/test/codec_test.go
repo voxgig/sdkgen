@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1061,6 +1062,9 @@ func codecMockTable(t *testing.T, ename, accessor, slot string, readpoint, write
 	if "" == key {
 		key = "$body"
 	}
+	// The table's types are its own, so its read declares any.
+	readpoint = maps.Clone(readpoint)
+	readpoint["response"] = map[string]any{"kind": "raw", "binary": true, "media": "*/*"}
 	client := sdk.TestSDK(map[string]any{
 		"entity": map[string]any{ename: map[string]any{"p1": codecParams(readpoint), "p2": map[string]any{}}},
 		"binary": map[string]any{ename: map[string]any{"p1": map[string]any{key: map[string]any{

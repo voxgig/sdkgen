@@ -2475,7 +2475,7 @@ class FeatureTest < Minitest::Test
     "parts" => ["doc", "{id}", "file"], "select" => { "$action" => "file", "exist" => ["id"] },
     "args" => { "params" => [{ "name" => "id", "reqd" => true }] }, "alias" => {},
   }.freeze
-  READ_POINT = FILE_POINT.merge("response" => { "kind" => "raw", "media" => "text/plain", "binary" => true }).freeze
+  READ_POINT = FILE_POINT.merge("response" => { "kind" => "raw", "media" => "*/*", "binary" => true }).freeze
   WRITE_POINT = FILE_POINT.merge("body" => { "kind" => "raw", "media" => "text/plain", "binary" => true }).freeze
   CREATE_POINT = { "parts" => ["doc"], "args" => {}, "alias" => {},
     "body" => { "kind" => "multipart", "media" => "multipart/form-data",
