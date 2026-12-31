@@ -4,6 +4,7 @@ mod common;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use common::origin::{declaring, priced, status_of, Case, Stack, World};
 use common::*;
 
 use RUSTCRATE::core::helpers::{call_json, get_bool, get_str, getp, ja, jo, setp, vfn};
@@ -23,7 +24,9 @@ use RUSTCRATE::feature::retry::RetryFeature;
 use RUSTCRATE::feature::streaming::StreamingFeature;
 use RUSTCRATE::feature::telemetry::TelemetryFeature;
 use RUSTCRATE::feature::timeout::TimeoutFeature;
+use RUSTCRATE::utility::fetcher::bare_request;
 use RUSTCRATE::utility::media::set_text;
+use RUSTCRATE::utility::origin::is_bare;
 use RUSTCRATE::utility::voxgigstruct as vs;
 use RUSTCRATE::{json_parse, Context, FeatureRef, Value};
 
@@ -2988,25 +2991,25 @@ const PAGING_CASES: &str = r#"
     "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
   {"name": "a total", "page": {"total": "body.meta.count"},
     "res": {"meta": {"count": 240}},
-    "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+    "urls": ["/w"], "paging": {"totalCount": 240, "hasMore": false}},
   {"name": "a total the header states", "page": {"total": "body.meta.count"},
     "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
-    "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+    "urls": ["/w"], "paging": {"totalCount": 5, "hasMore": false}},
   {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
     "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
-    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+    "urls": ["/w", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
   {"name": "a route that takes a cursor", "query": ["cursor"],
     "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
   {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
     "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}},
   {"name": "a blank cursor",
     "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": " "}}],
-    "urls": ["/w?page=1", "/w?cursor=c2"],
+    "urls": ["/w", "/w?cursor=c2"],
     "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
   {"name": "a blank header",
     "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
       {"res": {}, "headers": {"x-next-page": "", "x-total-count": ""}}],
-    "urls": ["/w?page=1", "/w?page=2"],
+    "urls": ["/w", "/w?page=2"],
     "paging": {"nextPage": null, "totalCount": null, "hasMore": false}},
   {"name": "a cursor of 0", "query": ["cursor"],
     "answers": [{"res": {"next_cursor": 7}}, {"res": {"next_cursor": 0}}],
@@ -3014,10 +3017,10 @@ const PAGING_CASES: &str = r#"
   {"name": "a next page of 0",
     "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
       {"res": {}, "headers": {"x-next-page": "0"}}],
-    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+    "urls": ["/w", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
   {"name": "a next page of false",
     "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": false}}],
-    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+    "urls": ["/w", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
   {"name": "more pages by their number", "query": ["page"],
     "answers": [{"res": {"has_more": true}}, {"res": {"has_more": true}},
       {"res": {"has_more": false}}],
@@ -3029,19 +3032,19 @@ const PAGING_CASES: &str = r#"
     "bodies": [{"page": 1}, {"page": 2}]},
   {"name": "more pages and nothing to ask with",
     "answers": [{"res": {"has_more": true}}],
-    "urls": ["/w?page=1"],
+    "urls": ["/w"],
     "paging": {"nextPage": null, "hasMore": false, "unreachable": true}},
-  {"name": "a link to the page just asked for", "options": {"limit": 5},
+  {"name": "a link to the page just asked for", "query": ["page"], "options": {"limit": 5},
     "answers": [{"res": {"next": "/w?page=1"}}],
     "urls": ["/w?limit=5&page=1"],
     "paging": {"next": "/w?page=1", "hasMore": false, "unreachable": true}},
-  {"name": "the page number just asked for",
+  {"name": "the page number just asked for", "query": ["page"],
     "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": 2}}],
     "urls": ["/w?page=1", "/w?page=2"],
     "paging": {"nextPage": 2, "hasMore": false, "unreachable": true}},
   {"name": "a cursor that comes back",
     "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": "c2"}}],
-    "urls": ["/w?page=1", "/w?cursor=c2"],
+    "urls": ["/w", "/w?cursor=c2"],
     "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}},
   {"name": "a scroll until a page is empty", "query": ["cursor"],
     "page": {"cursor": "headers.x-cursor"},
@@ -3064,21 +3067,21 @@ const PAGING_CASES: &str = r#"
     "urls": ["/w?page=1", "/w?page=2"], "paging": {"hasMore": false}},
   {"name": "a cursor beside an empty next cursor",
     "answers": [{"res": {"cursor": "c1", "next_cursor": null}}],
-    "urls": ["/w?page=1"], "paging": {"cursor": null, "hasMore": false}},
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
   {"name": "a link to another origin",
     "answers": [{"res": {"next": "https://other.test/w?page=2"}}],
-    "urls": ["/w?page=1"],
+    "urls": ["/w"],
     "paging": {"next": null, "foreign": "https://other.test/w?page=2",
       "hasMore": false, "unreachable": true}},
   {"name": "a URL for the next page",
     "answers": [{"res": {"next_page": "http://api.test/w?page=2"}}, {"res": {"next_page": null}}],
-    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+    "urls": ["/w", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
   {"name": "a path for the next page",
     "answers": [{"res": {"nextPage": "/w?after=2"}}, {"res": {"nextPage": ""}}],
-    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+    "urls": ["/w", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
   {"name": "a page number where a next is a link", "options": {"next": "url"},
     "answers": [{"res": {"next_page": "2"}}, {"res": {}}],
-    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
+    "urls": ["/w", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
   {"name": "a next that is a page number", "query": ["page"],
     "answers": [{"res": {"next": 2}}, {"res": {"next": "3"}}, {"res": {"next": null}}],
     "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
@@ -3095,11 +3098,11 @@ const PAGING_CASES: &str = r#"
   {"name": "a link inside a next",
     "answers": [{"res": {"next": {"href": "?after=2"}}}, {"res": {"next": {"url": "/w?after=3"}}},
       {"res": {"next": {"page": 4}}}],
-    "urls": ["/w?page=1", "/w?after=2", "/w?after=3"],
+    "urls": ["/w", "/w?after=2", "/w?after=3"],
     "paging": {"next": null, "cursor": null, "hasMore": false}},
   {"name": "a link inside an object at another path", "page": {"next": "body._links.next"},
     "answers": [{"res": {"_links": {"next": {"href": "?page=2"}}}}, {"res": {"_links": {}}}],
-    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
+    "urls": ["/w", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
   {"name": "a next that is a flag", "query": ["page"],
     "answers": [{"res": {"next": true}}, {"res": {"next": false}}],
     "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
@@ -3166,7 +3169,7 @@ const PAGING_CASES: &str = r#"
     "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
   {"name": "a page count on a route that takes no page",
     "answers": [{"res": {"totalPages": 3}}],
-    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+    "urls": ["/w"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
   {"name": "a page count from page 0", "page": {"pages": "headers.x-pages"}, "query": ["page"],
     "options": {"startPage": 0}, "answers": [{"res": [1, 2], "headers": {"x-pages": "3"}},
       {"res": [3, 4], "headers": {"x-pages": "3"}}, {"res": [5], "headers": {"x-pages": "3"}}],
@@ -3176,6 +3179,33 @@ const PAGING_CASES: &str = r#"
     "answers": [{"res": [1, 2], "headers": {"x-next-page": "1"}},
       {"res": [3, 4], "headers": {"x-next-page": "2"}}, {"res": [5], "headers": {"x-next-page": ""}}],
     "urls": ["/w?page=0", "/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "a cursor under the name the model records", "query": ["marker"],
+    "page": {"cursor": "body.next_marker", "param": {"cursor": "marker"}},
+    "answers": [{"res": {"next_marker": "m2"}}, {"res": {"next_marker": ""}}],
+    "urls": ["/w", "/w?marker=m2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a page number and a size under the names the model records", "options": {"limit": 2},
+    "query": ["pageNumber", "perPage"], "page": {"param": {"page": "pageNumber", "limit": "perPage"}, "start": 0},
+    "answers": [{"res": {"totalPages": 2}}, {"res": {"totalPages": 2}}],
+    "urls": ["/w?pageNumber=0&perPage=2", "/w?pageNumber=1&perPage=2"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a name an option sets over the one the model records", "query": ["after", "marker"],
+    "options": {"cursorParam": "after"}, "page": {"cursor": "body.next_marker", "param": {"cursor": "marker"}},
+    "answers": [{"res": {"next_marker": "m2"}}, {"res": {"next_marker": null}}],
+    "urls": ["/w", "/w?after=m2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a first page an option sets over the one the model records", "query": ["page"],
+    "options": {"startPage": 1}, "page": {"start": 0}, "answers": [{"res": {"totalPages": 1}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a place whose name holds a dot", "page": {"next": "body.@odata.nextLink"},
+    "answers": [{"res": {"@odata.nextLink": "http://api.test/w?skip=2"}}, {"res": {}}],
+    "urls": ["/w", "/w?skip=2"], "paging": {"next": null, "hasMore": false}},
+  {"name": "a place inside another whose name holds a dot", "page": {"cursor": "body.meta.next.id"},
+    "query": ["cursor"], "answers": [{"res": {"meta": {"next.id": "c2"}}}, {"res": {"meta": {}}}],
+    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a first page an option sets on a route that declares no page", "options": {"startPage": 1},
+    "answers": [{"res": {"next_page": 2}}, {"res": {}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "a first page an option sets on a route that takes a cursor", "options": {"startPage": 1},
+    "query": ["cursor"], "answers": [{"res": {}}], "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
   {"name": "GraphQL cursors", "vars": ["after"], "body": {"query": "q"},
     "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}},
       {"res": {"data": {"w": {"pageInfo": {"endCursor": "c3", "hasNextPage": false}}}}}],
@@ -3215,8 +3245,9 @@ fn paging_point(c: &Value) -> Value {
     let transform = jo(vec![("res", Value::str("`body.items`"))]);
     if let Value::Map(page) = getp(c, "page") {
         let parts = jo(vec![]);
-        for (part, path) in page.borrow().iter() {
-            setp(&parts, part, Value::str(format!("`{}`", path.as_str().unwrap())));
+        for (part, held) in page.borrow().iter() {
+            let path = held.as_str().map(|path| Value::str(format!("`{}`", path)));
+            setp(&parts, part, path.unwrap_or(held.clone()));
         }
         setp(&transform, "page", parts);
     }
@@ -3236,6 +3267,10 @@ fn paging_point(c: &Value) -> Value {
         setp(&point, "fields", fields);
     }
     point
+}
+
+fn numbered() -> Value {
+    paging_point(&jo(vec![("query", ja(vec![Value::str("page")]))]))
 }
 
 #[test]
@@ -3312,6 +3347,7 @@ fn feature_paging_stamps_page_limit_and_reads_headers() {
     let res = h.op(FhOpSpec {
         op: "list".to_string(),
         path: "/w".to_string(),
+        point: numbered(),
         ..Default::default()
     });
     assert!(
@@ -3372,6 +3408,15 @@ fn paging_walk(reply: FhReply) -> (Vec<String>, Value) {
 }
 
 fn paging_walk_with(reply: FhReply, options: Value) -> (Vec<String>, Value) {
+    paging_walk_at(reply, options, Value::Noval)
+}
+
+// The operation takes a page number and declares the servers of the point given.
+fn paging_walk_at(reply: FhReply, options: Value, point: Value) -> (Vec<String>, Value) {
+    let asked = numbered();
+    if !point.is_noval() {
+        setp(&asked, "servers", getp(&point, "servers"));
+    }
     let (server, calls) = fh_recorder(Some(reply));
     let f = Rc::new(RefCell::new(PagingFeature::new()));
     let h = fh_make(Some(server), vec![(fr(&f), options)]);
@@ -3380,6 +3425,7 @@ fn paging_walk_with(reply: FhReply, options: Value) -> (Vec<String>, Value) {
     let list = || FhOpSpec {
         op: "list".to_string(),
         path: "/w".to_string(),
+        point: asked.clone(),
         ctrl: ctrl.clone(),
         ..Default::default()
     };
@@ -3484,6 +3530,66 @@ fn feature_paging_foreign_link_ends_the_walk() {
     assert_eq!(getp(&paging, "foreign"), Value::str("https://elsewhere.test/w?after=b3"));
 }
 
+// A page that links to each of these in turn, then to nothing.
+fn linking(links: &'static [&'static str]) -> FhReply {
+    Rc::new(move |n, _fd| {
+        let link = links.get(n as usize - 1).map_or(Value::Noval, |link| {
+            jo(vec![("link", Value::str(format!("<{}>; rel=\"next\"", link)))])
+        });
+        Ok(fh_response(200, ja(vec![]), link))
+    })
+}
+
+fn files_server(path: &str) -> Value {
+    let url = Value::str(format!("https://files.api.test{}", path));
+    jo(vec![("servers", ja(vec![jo(vec![("url", url)])]))])
+}
+
+#[test]
+fn feature_paging_a_link_to_a_server_the_operation_declares_is_followed_there() {
+    if !fh_present(&["paging"]) {
+        return;
+    }
+    let next = "https://files.api.test/v1/w?after=b3";
+    let (urls, paging) =
+        paging_walk_at(linking(&["https://files.api.test/v1/w?after=b3"]), Value::Noval, files_server("/v1"));
+    assert_eq!(urls, vec!["http://api.test/w?page=1", next]);
+    assert_eq!(getp(&paging, "hasMore"), Value::Bool(false));
+    assert!(getp(&paging, "foreign").is_nullish());
+
+    let (urls, paging) = paging_walk(linking(&["https://files.api.test/v1/w?after=b3"]));
+    assert_eq!(urls, vec!["http://api.test/w?page=1"]);
+    assert_eq!(getp(&paging, "hasMore"), Value::Bool(false));
+    assert_eq!(getp(&paging, "foreign"), Value::str(next));
+}
+
+#[test]
+fn feature_paging_one_path_on_two_of_the_servers_is_two_requests() {
+    if !fh_present(&["paging"]) {
+        return;
+    }
+    const AGAIN: &str = "https://files.api.test/w?page=1";
+    let (urls, paging) = paging_walk_at(linking(&[AGAIN, AGAIN, AGAIN]), Value::Noval, files_server(""));
+    assert_eq!(urls, vec!["http://api.test/w?page=1", AGAIN]);
+    assert_eq!(getp(&paging, "hasMore"), Value::Bool(false));
+    assert_eq!(getp(&paging, "unreachable"), Value::Bool(true));
+}
+
+#[test]
+fn feature_paging_a_path_in_a_link_from_a_server_it_followed_stays_on_that_server() {
+    if !fh_present(&["paging"]) {
+        return;
+    }
+    let links = linking(&["https://files.api.test/v1/w?after=b3", "/v1/w?after=c4"]);
+    let (urls, paging) = paging_walk_at(links, Value::Noval, files_server("/v1"));
+    assert_eq!(urls, vec![
+        "http://api.test/w?page=1",
+        "https://files.api.test/v1/w?after=b3",
+        "https://files.api.test/v1/w?after=c4",
+    ]);
+    assert_eq!(getp(&paging, "hasMore"), Value::Bool(false));
+}
+
 #[test]
 fn feature_paging_cursor_mode_sends_a_slash_cursor() {
     if !fh_present(&["paging"]) {
@@ -3508,6 +3614,7 @@ fn feature_paging_non_list_not_paged() {
     h.op(FhOpSpec {
         op: "load".to_string(),
         path: "/w/1".to_string(),
+        point: numbered(),
         ..Default::default()
     });
     assert!(
@@ -3531,6 +3638,7 @@ fn feature_paging_inactive_stamps_nothing() {
     h.op(FhOpSpec {
         op: "list".to_string(),
         path: "/w".to_string(),
+        point: numbered(),
         ..Default::default()
     });
     assert!(
@@ -4625,4 +4733,118 @@ fn feature_lift_refuses_a_source_in_a_field_not_binary() {
     ctx.passed.borrow_mut().push(("title".to_string(), BinarySource::bytes(b"x".to_vec(), None, None)));
     let err = RUSTCRATE::utility::binary::lift_sources(&ctx).err().expect("F6: refused");
     assert_eq!(err.code, "binary_source_refused");
+}
+
+// --- the origins of the API ---------------------------------------------------
+
+#[test]
+fn feature_cost_ratelimit_and_cache_leave_a_bare_request_out_of_what_they_count() {
+    if !fh_present(&["cost", "ratelimit", "cache"]) {
+        return;
+    }
+    let world = World::new();
+    let cost = Rc::new(RefCell::new(CostFeature::new()));
+    let rate = Rc::new(RefCell::new(RatelimitFeature::new()));
+    let cache = Rc::new(RefCell::new(CacheFeature::new()));
+    let features = vec![
+        (fr(&cost), jo(vec![("header", Value::str("x-cost"))])),
+        (fr(&rate), jo(vec![("rate", Value::Num(100.0)), ("burst", Value::Num(3.0))])),
+        (fr(&cache), jo(vec![("ttl", Value::Num(10000.0))])),
+    ];
+    let sent: Rc<RefCell<Vec<&str>>> = Default::default();
+    let calls = sent.clone();
+    let transport: FetcherFn = Rc::new(move |_, _, def| {
+        calls.borrow_mut().push(if is_bare(def) { "bare" } else { "api" });
+        Ok(priced())
+    });
+    let stack = Stack::new(&world, Case { features, transport: Some(transport), ..Default::default() });
+    let counted = || {
+        let (cost, rate, cache) = (cost.borrow(), rate.borrow(), cache.borrow());
+        let (cost, cache) = (cost.track.borrow(), cache.track.borrow());
+        let spent = rate.track.borrow().tokens < 3.0;
+        (cost.attempts, get_str(&cost.last, "source"), spent, cache.miss, cache.hit)
+    };
+    for _ in 0..2 {
+        let given = jo(vec![("method", Value::str("GET"))]);
+        let file = format!("{}/file", world.declared);
+        assert_eq!(status_of(&bare_request(&stack.ctx(Value::Noval), &file, &given, None)), 200);
+    }
+    assert_eq!(*sent.borrow(), vec!["bare", "bare"]);
+    assert_eq!(counted(), (0, None, false, 0, 0));
+    for _ in 0..2 {
+        assert_eq!(status_of(&stack.get(Value::Noval, &format!("{}/ok", world.api))), 200);
+    }
+    assert_eq!(*sent.borrow(), vec!["bare", "bare", "api"]);
+    assert_eq!(counted(), (1, Some("header".to_string()), true, 1, 1));
+}
+
+fn pricing() -> (Rc<RefCell<CostFeature>>, Value) {
+    let options = jo(vec![("header", Value::str("x-cost")), ("unit", Value::Num(1.0))]);
+    (Rc::new(RefCell::new(CostFeature::new())), options)
+}
+
+fn priced_by(cost: &Rc<RefCell<CostFeature>>) -> Option<String> {
+    get_str(&cost.borrow().track.borrow().last, "source")
+}
+
+#[test]
+fn feature_cost_reads_a_price_only_from_an_answer_on_the_apis_origins() {
+    if !fh_present(&["cost"]) {
+        return;
+    }
+    let world = World::new();
+    for (path, declares, source) in
+        [("/up", true, "header"), ("/up-other", true, "unit"), ("/up", false, "unit")]
+    {
+        let (cost, options) = pricing();
+        let stack = Stack::new(&world, Case { features: vec![(fr(&cost), options)], ..Default::default() });
+        let point = if declares { declaring(&world.declared) } else { Value::empty_map() };
+        assert_eq!(status_of(&stack.get(point, &format!("{}{}", world.api, path))), 200);
+        assert_eq!(priced_by(&cost).as_deref(), Some(source), "{} {}", path, declares);
+    }
+}
+
+#[test]
+fn feature_cost_reads_a_price_from_an_answer_that_names_no_origin() {
+    if !fh_present(&["cost"]) {
+        return;
+    }
+    let world = World::new();
+    for base in ["", world.api.as_str()] {
+        let (cost, options) = pricing();
+        let case = Case {
+            features: vec![(fr(&cost), options)],
+            transport: Some(Rc::new(|_, _, _| Ok(priced()))),
+            options: Some(jo(vec![("base", Value::str(base))])),
+            ..Default::default()
+        };
+        let stack = Stack::new(&world, case);
+        assert_eq!(status_of(&stack.get(Value::Noval, "/planet/p01")), 200);
+        assert_eq!(priced_by(&cost).as_deref(), Some("header"), "{:?}", base);
+    }
+}
+
+#[test]
+fn feature_cost_behind_the_cache_reads_no_price_from_another_origins_answer() {
+    if !fh_present(&["cache", "cost"]) {
+        return;
+    }
+    let world = World::new();
+    let cache = Rc::new(RefCell::new(CacheFeature::new()));
+    let (cost, options) = pricing();
+    let features = vec![
+        (fr(&cache), jo(vec![("ttl", Value::Num(10000.0))])),
+        (fr(&cost), options),
+    ];
+    let stack = Stack::new(&world, Case { features, ..Default::default() });
+    for round in ["stored", "replayed"] {
+        let url = format!("{}/up-other", world.api);
+        let answer = stack.get(declaring(&world.declared), &url);
+        assert_eq!(status_of(&answer), 200, "{}", round);
+        let from = get_str(&answer.unwrap_or(Value::Noval), "url");
+        assert_eq!(from, Some(format!("{}/landed", world.otherhost)), "{}", round);
+        assert_eq!(priced_by(&cost).as_deref(), Some("unit"), "{}", round);
+    }
+    let track = cache.borrow().track.clone();
+    assert_eq!((track.borrow().miss, track.borrow().hit), (1, 1));
 }

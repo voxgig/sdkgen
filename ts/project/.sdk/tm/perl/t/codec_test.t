@@ -73,7 +73,38 @@ sub action_of {
   return ref $point->{select} eq 'HASH' ? $point->{select}{'$action'} : undef;
 }
 
+# The label of each endpoint left out, and the line that names it.
 my @LEFT;
+
+my %WRITES = map { ($_ => 1) } qw(create update patch);
+
+sub label_of {
+  my ($ename, $opname, $point) = @_;
+  my $action = action_of($point);
+  return "$ename.$opname" . (defined $action ? ":$action" : '');
+}
+
+sub is_coded {
+  my ($side) = @_;
+  return ref $side eq 'HASH' && ($side->{kind} // '') =~ /\A(?:form|multipart|raw)\z/ ? 1 : 0;
+}
+
+# Every endpoint whose body or answer is no JSON, and whether the suite drives it: it
+# sends the body of a write and reads the answer of a load.
+sub coded {
+  my @out;
+  for my $ename (sort keys %{ $CONFIG->{entity} }) {
+    my $ops = $CONFIG->{entity}{$ename}{op} || {};
+    for my $opname (sort keys %$ops) {
+      for my $point (@{ $ops->{$opname}{points} || [] }) {
+        my ($sends, $answers) = map { is_coded($_) } @$point{qw(body response)};
+        push @out, [label_of($ename, $opname, $point),
+          ($sends && $WRITES{$opname}) || ($answers && 'load' eq $opname) ? 1 : 0] if $sends || $answers;
+      }
+    }
+  }
+  return @out;
+}
 
 # The transfer header a call must give to reach an endpoint. The suite has no value for
 # one, so it leaves the endpoint out and says so. A call reaches its operation's only
@@ -141,7 +172,14 @@ sub plan_for {
       $data{$name} = $client->binary->bytes(content($name),
         { name => "/local/dir/$name.bin", type => $type });
       push @expect, $form ? { name => $name, value => content($name) }
-        : { name => $name, file => content($name), filename => "$name.bin", type => $type };
+        : { name => $name, file => content($name), filename => ($name =~ m{([^/\\]*)\z})[0] . '.bin',
+          type => $type };
+    }
+    elsif ('deepObject' eq ($field->{style} // '')) {
+      my $listed = truthy($field->{list});
+      $data{$name} = $listed ? ['a', 'b c'] : { a => 'b c', d => [{ e => ['f'] }] };
+      push @expect, map { { name => $name . $_->[0], value => $_->[1] } }
+        $listed ? (['[]', 'a'], ['[]', 'b c']) : (['[a]', 'b c'], ['[d][0][e][]', 'f']);
     }
     elsif (truthy($field->{list})) {
       $data{$name} = ['a', 'b c'];
@@ -270,15 +308,15 @@ sub cases {
     for my $opname (sort keys %$ops) {
       for my $point (@{ $ops->{$opname}{points} || [] }) {
         my $action = action_of($point);
-        my $label = "$ename.$opname" . (defined $action ? ":$action" : '');
+        my $label = label_of($ename, $opname, $point);
         my $rb = $point->{body};
         my $rs = $point->{response};
-        my $writes = grep { $_ eq $opname } qw(create update patch);
+        my $writes = $WRITES{$opname};
 
         my $header = transfer_header($ops, $opname, $point);
         if (defined $header) {
-          push @LEFT, "codec: $label left out, its endpoint requires $header"
-            if grep { ref $_ eq 'HASH' && ($_->{kind} // '') =~ /\A(?:form|multipart|raw)\z/ } $rb, $rs;
+          push @LEFT, [$label, "codec: $label left out, its endpoint requires $header"]
+            if grep { is_coded($_) } $rb, $rs;
           next;
         }
 
@@ -529,9 +567,8 @@ sub mock_store_case {
       same($get->()->{body}, 'abc', 'the stream read back');
     }
 
-    my $none = $mock->({ entity => { $ename => { d1 => { id => 'd1', %{ params($read) } } } } });
+    my $none = $mock->({ entity => { $ename => { d1 => { id => 'd1', %id } } } });
     my $ent = $none->$accessor();
-    my %id = map { ($_ => 'd1') } keys %{ params($read) };
     $ent->match_set({ id => 'd1', %id });
     for my $add ({}, { 'if-match' => '*' }) {
       $hook->{add} = $add;
@@ -645,7 +682,7 @@ sub store_cases {
           } };
         }
         # A raw binary body that is no slot is the operation's own: in test
-        # mode the operation answers its record, and no bytes are kept.
+        # mode it answers as declared, a record or text, and no bytes are kept.
         if ('raw' eq ($rb->{kind} // '') && truthy($rb->{binary}) && !has_slot($ops, $point)
           && !is_session($accessor)) {
           push @out, { name => "$ename.$opname: a plain raw binary body answers a record offline", run => sub {
@@ -659,7 +696,8 @@ sub store_cases {
               '$body' => $client->binary->bytes(content("plain $opname"), { type => $rb->{media} }) });
             same(Scalar::Util::refaddr($got), Scalar::Util::refaddr($ent), "$ename: the operation answers the entity");
             my $record = $ent->data_get;
-            ok(defined $record->{id}, "$ename: the record has an id");
+            ok(defined $record->{id}, "$ename: the record has an id")
+              unless 'raw' eq (($point->{response} || {})->{kind} // '');
             ok(Voxgig::Struct::jsonify($record) !~ /plain /, "$ename: the bytes stay out of the record");
             my ($test) = grep { 'test' eq $_->get_name } @{ $client->{features} };
             same($test->slots->{$ename} // {}, {}, "$ename: no bytes kept");
@@ -692,8 +730,17 @@ sub store_cases {
 my @CASES = cases();
 my ($ran, $failed) = (0, 0);
 
-note($_) for @LEFT;
-ok(0 < @CASES + @LEFT, 'this SDK has a point to drive');
+note($_->[1]) for @LEFT;
+subtest 'this SDK has a point to drive' => sub {
+  my @coded = coded();
+  my @driven = map { $_->[0] } grep { $_->[1] } @coded;
+  plan skip_all => 'the suite sends what a write sends and reads what a load reads, so it drives none of ' .
+    join(', ', map { $_->[0] } @coded) if @coded && !@driven;
+  ok(0 < @coded, 'a form, multipart or raw point was found');
+  my %left = map { ($_->[0] => 1) } @LEFT;
+  my @missed = grep { my $label = $_; !$left{$label} && !grep { 0 == index($_->{name}, "$label ") } @CASES } @driven;
+  is_deeply(\@missed, [], 'a case drives each point the suite can drive');
+};
 
 for my $kase (@CASES) {
   $ran++;

@@ -78,7 +78,8 @@ struct Origin {
   std::string host;
 };
 
-std::optional<Origin> originOf(const std::string& url);
+std::optional<Origin> originParts(const std::string& url);
+bool sameOrigin(const std::string& a, const std::string& b);
 std::vector<std::string> transferHosts(const CtxPtr& ctx);
 SdkErrorPtr redirectRefused(const CtxPtr& ctx, int status, const std::string& why);
 std::string joinUrl(const std::string& base, const std::string& location);

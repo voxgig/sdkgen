@@ -249,7 +249,7 @@ check-tls: $(LIB_OBJS)
 	@needs=$$(for o in $(CORE_OBJS); do $(NM) -P -g $$o | awk -v o=$$o -v label='$(LABEL_PREFIX)' \
 	  '$$2 == "U" { n = $$1; if (label != "" && index(n, label) == 1) n = substr(n, length(label) + 1); \
 	  print o " " n }'; done); \
-	printf '%s\n' "$$needs" | grep -qx 'utility/fetcher.o $(SDK_PREFIX)scoped_http_fetch' \
+	printf '%s\n' "$$needs" | grep -qx 'utility/fetcher.o $(SDK_PREFIX)scoped_http_fetch_hop' \
 	  || { echo "check-tls: nm found no call from the fetcher to the transport" >&2; exit 1; }; \
 	ssl=$$(printf '%s\n' "$$needs" | grep -E ' (SSL|OPENSSL|X509|ERR|EVP|BIO|PEM)_' \
 	  | grep -v '^utility/tls/openssl.o '); \

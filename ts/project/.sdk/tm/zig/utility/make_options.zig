@@ -458,9 +458,21 @@ pub fn make_options_util(ctx: *Context) E!Value {
         .set = derived_set,
         .allowmethod = option.allow_set(read(opts, "allow.method")),
         .allowop = option.allow_set(read(opts, "allow.op")),
+        .server = h.jo(&.{
+            .{ "base", h.vbool(valued("base", options, h.vnull())) },
+            .{ "variable", h.clone(own_variables(options)) },
+        }),
     });
 
     return opts;
+}
+
+// The caller's own variables, else the option's own default; never the base URL's.
+fn own_variables(options: Value) Value {
+    const at = option.path("server.variable");
+    if (option.lookup(options, at)) |own| return own;
+    const e = option.entry("server.variable") orelse return h.vnull();
+    return if (e.active) e.default_value() else h.vnull();
 }
 
 /// The secrets and station features supply the credential at the transport,

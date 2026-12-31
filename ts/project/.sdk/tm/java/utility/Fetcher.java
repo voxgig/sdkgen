@@ -265,7 +265,8 @@ public final class Fetcher {
       Map<String, Object> fetchdef) {
     String[] trust = tlsTrust(ctx);
     return (Map<String, Object>) followRedirects(ctx, fullurl, fetchdef,
-        (url, def) -> defaultHttpFetch(ctx, url, def, trust));
+        (url, def) -> defaultHttpFetch(ctx, url, def,
+            null != trust && Origin.trustHolds(ctx, url, fullurl, def) ? trust : null));
   }
 
   private static final List<Integer> FILE_REDIRECT = List.of(301, 302, 307, 308);

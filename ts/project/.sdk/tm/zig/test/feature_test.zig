@@ -10,6 +10,7 @@
 const std = @import("std");
 const sdk = @import("sdk");
 const fh = @import("fh.zig");
+const sim = @import("origin.zig");
 const h = sdk.h;
 const Value = sdk.Value;
 const testing = std.testing;
@@ -2198,25 +2199,25 @@ const paging_cases =
     \\    "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
     \\  {"name": "a total", "page": {"total": "body.meta.count"},
     \\    "res": {"meta": {"count": 240}},
-    \\    "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+    \\    "urls": ["/w"], "paging": {"totalCount": 240, "hasMore": false}},
     \\  {"name": "a total the header states", "page": {"total": "body.meta.count"},
     \\    "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
-    \\    "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+    \\    "urls": ["/w"], "paging": {"totalCount": 5, "hasMore": false}},
     \\  {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
     \\    "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
-    \\    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+    \\    "urls": ["/w", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
     \\  {"name": "a route that takes a cursor", "query": ["cursor"],
     \\    "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
     \\  {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
     \\    "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}},
     \\  {"name": "a blank cursor",
     \\    "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": " "}}],
-    \\    "urls": ["/w?page=1", "/w?cursor=c2"],
+    \\    "urls": ["/w", "/w?cursor=c2"],
     \\    "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
     \\  {"name": "a blank header",
     \\    "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
     \\      {"res": {}, "headers": {"x-next-page": "", "x-total-count": ""}}],
-    \\    "urls": ["/w?page=1", "/w?page=2"],
+    \\    "urls": ["/w", "/w?page=2"],
     \\    "paging": {"nextPage": null, "totalCount": null, "hasMore": false}},
     \\  {"name": "a cursor of 0", "query": ["cursor"],
     \\    "answers": [{"res": {"next_cursor": 7}}, {"res": {"next_cursor": 0}}],
@@ -2224,10 +2225,10 @@ const paging_cases =
     \\  {"name": "a next page of 0",
     \\    "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
     \\      {"res": {}, "headers": {"x-next-page": "0"}}],
-    \\    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+    \\    "urls": ["/w", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
     \\  {"name": "a next page of false",
     \\    "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": false}}],
-    \\    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+    \\    "urls": ["/w", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
     \\  {"name": "more pages by their number", "query": ["page"],
     \\    "answers": [{"res": {"has_more": true}}, {"res": {"has_more": true}},
     \\      {"res": {"has_more": false}}],
@@ -2239,19 +2240,19 @@ const paging_cases =
     \\    "bodies": [{"page": 1}, {"page": 2}]},
     \\  {"name": "more pages and nothing to ask with",
     \\    "answers": [{"res": {"has_more": true}}],
-    \\    "urls": ["/w?page=1"],
+    \\    "urls": ["/w"],
     \\    "paging": {"nextPage": null, "hasMore": false, "unreachable": true}},
-    \\  {"name": "a link to the page just asked for", "options": {"limit": 5},
+    \\  {"name": "a link to the page just asked for", "query": ["page"], "options": {"limit": 5},
     \\    "answers": [{"res": {"next": "/w?page=1"}}],
     \\    "urls": ["/w?limit=5&page=1"],
     \\    "paging": {"next": "/w?page=1", "hasMore": false, "unreachable": true}},
-    \\  {"name": "the page number just asked for",
+    \\  {"name": "the page number just asked for", "query": ["page"],
     \\    "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": 2}}],
     \\    "urls": ["/w?page=1", "/w?page=2"],
     \\    "paging": {"nextPage": 2, "hasMore": false, "unreachable": true}},
     \\  {"name": "a cursor that comes back",
     \\    "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": "c2"}}],
-    \\    "urls": ["/w?page=1", "/w?cursor=c2"],
+    \\    "urls": ["/w", "/w?cursor=c2"],
     \\    "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}},
     \\  {"name": "a scroll until a page is empty", "query": ["cursor"],
     \\    "page": {"cursor": "headers.x-cursor"},
@@ -2274,21 +2275,21 @@ const paging_cases =
     \\    "urls": ["/w?page=1", "/w?page=2"], "paging": {"hasMore": false}},
     \\  {"name": "a cursor beside an empty next cursor",
     \\    "answers": [{"res": {"cursor": "c1", "next_cursor": null}}],
-    \\    "urls": ["/w?page=1"], "paging": {"cursor": null, "hasMore": false}},
+    \\    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
     \\  {"name": "a link to another origin",
     \\    "answers": [{"res": {"next": "https://other.test/w?page=2"}}],
-    \\    "urls": ["/w?page=1"],
+    \\    "urls": ["/w"],
     \\    "paging": {"next": null, "foreign": "https://other.test/w?page=2",
     \\      "hasMore": false, "unreachable": true}},
     \\  {"name": "a URL for the next page",
     \\    "answers": [{"res": {"next_page": "http://api.test/w?page=2"}}, {"res": {"next_page": null}}],
-    \\    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+    \\    "urls": ["/w", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
     \\  {"name": "a path for the next page",
     \\    "answers": [{"res": {"nextPage": "/w?after=2"}}, {"res": {"nextPage": ""}}],
-    \\    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+    \\    "urls": ["/w", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
     \\  {"name": "a page number where a next is a link", "options": {"next": "url"},
     \\    "answers": [{"res": {"next_page": "2"}}, {"res": {}}],
-    \\    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
+    \\    "urls": ["/w", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
     \\  {"name": "a next that is a page number", "query": ["page"],
     \\    "answers": [{"res": {"next": 2}}, {"res": {"next": "3"}}, {"res": {"next": null}}],
     \\    "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
@@ -2305,11 +2306,11 @@ const paging_cases =
     \\  {"name": "a link inside a next",
     \\    "answers": [{"res": {"next": {"href": "?after=2"}}}, {"res": {"next": {"url": "/w?after=3"}}},
     \\      {"res": {"next": {"page": 4}}}],
-    \\    "urls": ["/w?page=1", "/w?after=2", "/w?after=3"],
+    \\    "urls": ["/w", "/w?after=2", "/w?after=3"],
     \\    "paging": {"next": null, "cursor": null, "hasMore": false}},
     \\  {"name": "a link inside an object at another path", "page": {"next": "body._links.next"},
     \\    "answers": [{"res": {"_links": {"next": {"href": "?page=2"}}}}, {"res": {"_links": {}}}],
-    \\    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
+    \\    "urls": ["/w", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
     \\  {"name": "a next that is a flag", "query": ["page"],
     \\    "answers": [{"res": {"next": true}}, {"res": {"next": false}}],
     \\    "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
@@ -2376,7 +2377,7 @@ const paging_cases =
     \\    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
     \\  {"name": "a page count on a route that takes no page",
     \\    "answers": [{"res": {"totalPages": 3}}],
-    \\    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+    \\    "urls": ["/w"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
     \\  {"name": "a page count from page 0", "page": {"pages": "headers.x-pages"}, "query": ["page"],
     \\    "options": {"startPage": 0}, "answers": [{"res": [1, 2], "headers": {"x-pages": "3"}},
     \\      {"res": [3, 4], "headers": {"x-pages": "3"}}, {"res": [5], "headers": {"x-pages": "3"}}],
@@ -2386,6 +2387,33 @@ const paging_cases =
     \\    "answers": [{"res": [1, 2], "headers": {"x-next-page": "1"}},
     \\      {"res": [3, 4], "headers": {"x-next-page": "2"}}, {"res": [5], "headers": {"x-next-page": ""}}],
     \\    "urls": ["/w?page=0", "/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+    \\  {"name": "a cursor under the name the model records", "query": ["marker"],
+    \\    "page": {"cursor": "body.next_marker", "param": {"cursor": "marker"}},
+    \\    "answers": [{"res": {"next_marker": "m2"}}, {"res": {"next_marker": ""}}],
+    \\    "urls": ["/w", "/w?marker=m2"], "paging": {"cursor": null, "hasMore": false}},
+    \\  {"name": "a page number and a size under the names the model records", "options": {"limit": 2},
+    \\    "query": ["pageNumber", "perPage"], "page": {"param": {"page": "pageNumber", "limit": "perPage"}, "start": 0},
+    \\    "answers": [{"res": {"totalPages": 2}}, {"res": {"totalPages": 2}}],
+    \\    "urls": ["/w?pageNumber=0&perPage=2", "/w?pageNumber=1&perPage=2"],
+    \\    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+    \\  {"name": "a name an option sets over the one the model records", "query": ["after", "marker"],
+    \\    "options": {"cursorParam": "after"}, "page": {"cursor": "body.next_marker", "param": {"cursor": "marker"}},
+    \\    "answers": [{"res": {"next_marker": "m2"}}, {"res": {"next_marker": null}}],
+    \\    "urls": ["/w", "/w?after=m2"], "paging": {"cursor": null, "hasMore": false}},
+    \\  {"name": "a first page an option sets over the one the model records", "query": ["page"],
+    \\    "options": {"startPage": 1}, "page": {"start": 0}, "answers": [{"res": {"totalPages": 1}}],
+    \\    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+    \\  {"name": "a place whose name holds a dot", "page": {"next": "body.@odata.nextLink"},
+    \\    "answers": [{"res": {"@odata.nextLink": "http://api.test/w?skip=2"}}, {"res": {}}],
+    \\    "urls": ["/w", "/w?skip=2"], "paging": {"next": null, "hasMore": false}},
+    \\  {"name": "a place inside another whose name holds a dot", "page": {"cursor": "body.meta.next.id"},
+    \\    "query": ["cursor"], "answers": [{"res": {"meta": {"next.id": "c2"}}}, {"res": {"meta": {}}}],
+    \\    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": null, "hasMore": false}},
+    \\  {"name": "a first page an option sets on a route that declares no page", "options": {"startPage": 1},
+    \\    "answers": [{"res": {"next_page": 2}}, {"res": {}}],
+    \\    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+    \\  {"name": "a first page an option sets on a route that takes a cursor", "options": {"startPage": 1},
+    \\    "query": ["cursor"], "answers": [{"res": {}}], "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
     \\  {"name": "GraphQL cursors", "vars": ["after"], "body": {"query": "q"},
     \\    "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}},
     \\      {"res": {"data": {"w": {"pageInfo": {"endCursor": "c3", "hasNextPage": false}}}}}],
@@ -2445,8 +2473,9 @@ fn pagingPoint(c: Value) !Value {
         const parts = h.omap();
         var it = page.object.iterator();
         while (it.next()) |kv| {
-            const path = try std.mem.concat(h.A(), u8, &.{ "`", kv.value_ptr.*.string, "`" });
-            h.setp(parts, kv.key_ptr.*, h.vstr(path));
+            const held = kv.value_ptr.*;
+            const part = if (held == .string) h.vstr(try std.mem.concat(h.A(), u8, &.{ "`", held.string, "`" })) else held;
+            h.setp(parts, kv.key_ptr.*, part);
         }
         h.setp(transform, "page", parts);
     }
@@ -2469,6 +2498,10 @@ fn pagingPoint(c: Value) !Value {
         h.setp(point, "fields", fields);
     }
     return point;
+}
+
+fn numberedPoint() !Value {
+    return pagingPoint(h.jo(&.{.{ "query", h.ja(&.{h.vstr("page")}) }}));
 }
 
 test "feature paging: follows what the config says" {
@@ -2518,7 +2551,7 @@ test "feature paging: stamps page limit and reads headers" {
     const rec = fh.Recorder.new(replyPaging);
     const f = sdk.PagingFeature.make();
     const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = h.jo(&.{.{ "limit", h.vnum(2) }}) }});
-    const res = hh.op(.{ .op = "list", .path = "/w" });
+    const res = hh.op(.{ .op = "list", .path = "/w", .point = try numberedPoint() });
     const url = fh.rec_url(rec, 0);
     try testing.expect(std.mem.indexOf(u8, url, "page=1") != null);
     try testing.expect(std.mem.indexOf(u8, url, "limit=2") != null);
@@ -2550,14 +2583,21 @@ fn pagingWalk(reply: fh.ReplyFn, want: []const []const u8) !void {
 }
 
 fn pagingWalkWith(reply: fh.ReplyFn, options: Value, want: []const []const u8) !Value {
+    return pagingWalkAt(reply, options, vnull(), want);
+}
+
+// The operation takes a page number and declares the servers of the point given.
+fn pagingWalkAt(reply: fh.ReplyFn, options: Value, point: Value, want: []const []const u8) !Value {
     const rec = fh.Recorder.new(reply);
     const f = sdk.PagingFeature.make();
     const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = options }});
     const paging = h.omap();
     const ctrl = h.jo(&.{.{ "paging", paging }});
-    _ = hh.op(.{ .op = "list", .path = "/w", .ctrl = ctrl });
+    const asked = try numberedPoint();
+    if (!h.is_noval(point)) h.setp(asked, "servers", h.getp(point, "servers"));
+    _ = hh.op(.{ .op = "list", .path = "/w", .point = asked, .ctrl = ctrl });
     while (h.veq(h.getp(paging, "hasMore"), h.vbool(true)) and rec.calls.items.len < 4) {
-        _ = hh.op(.{ .op = "list", .path = "/w", .ctrl = ctrl });
+        _ = hh.op(.{ .op = "list", .path = "/w", .point = asked, .ctrl = ctrl });
     }
     try testing.expectEqual(want.len, rec.calls.items.len);
     for (want, 0..) |url, i| try testing.expectEqualStrings(url, fh.rec_url(rec, i));
@@ -2569,6 +2609,47 @@ test "feature paging: a link to another origin ends the walk" {
     if (!fh.fh_present(&.{"paging"})) return;
     const paging = try pagingWalkWith(replyForeignLink, vnull(), &.{"http://api.test/w?page=1"});
     try testing.expect(h.veq(h.getp(paging, "foreign"), h.vstr("https://elsewhere.test/w?after=b3")));
+}
+
+// A page that links to each of these in turn, then to nothing.
+fn linking(comptime links: []const []const u8) fh.ReplyFn {
+    return struct {
+        fn reply(n: i64, _: *sdk.Context, _: Value) fh.E!Value {
+            const at: usize = @intCast(n - 1);
+            if (links.len <= at) return fh.fh_response(200, h.ja(&.{}), vnull());
+            const link = std.fmt.allocPrint(h.A(), "<{s}>; rel=\"next\"", .{links[at]}) catch "";
+            return fh.fh_response(200, h.ja(&.{}), h.jo(&.{.{ "link", h.vstr(link) }}));
+        }
+    }.reply;
+}
+
+fn filesServer(comptime path: []const u8) Value {
+    return h.jo(&.{.{ "servers", h.ja(&.{h.jo(&.{.{ "url", h.vstr("https://files.api.test" ++ path) }})}) }});
+}
+
+test "feature paging: a link to a server the operation declares is followed there" {
+    if (!fh.fh_present(&.{"paging"})) return;
+    const next = "https://files.api.test/v1/w?after=b3";
+    const declared = try pagingWalkAt(linking(&.{next}), vnull(), filesServer("/v1"), &.{ "http://api.test/w?page=1", next });
+    try testing.expect(h.is_noval(h.getp(declared, "foreign")));
+    const without = try pagingWalkWith(linking(&.{next}), vnull(), &.{"http://api.test/w?page=1"});
+    try testing.expect(h.veq(h.getp(without, "foreign"), h.vstr(next)));
+}
+
+test "feature paging: one path on two of the servers is two requests" {
+    if (!fh.fh_present(&.{"paging"})) return;
+    const again = "https://files.api.test/w?page=1";
+    const paging = try pagingWalkAt(linking(&.{ again, again, again }), vnull(), filesServer(""), &.{ "http://api.test/w?page=1", again });
+    try testing.expect(h.veq(h.getp(paging, "unreachable"), h.vbool(true)));
+}
+
+test "feature paging: a path in a link from a declared server it followed stays on that server" {
+    if (!fh.fh_present(&.{"paging"})) return;
+    _ = try pagingWalkAt(linking(&.{ "https://files.api.test/v1/w?after=b3", "/v1/w?after=c4" }), vnull(), filesServer("/v1"), &.{
+        "http://api.test/w?page=1",
+        "https://files.api.test/v1/w?after=b3",
+        "https://files.api.test/v1/w?after=c4",
+    });
 }
 
 test "feature paging: next cursor sends a value starting with a slash as the cursor" {
@@ -2606,7 +2687,7 @@ test "feature paging: non-list not paged" {
     const rec = fh.Recorder.new(null);
     const f = sdk.PagingFeature.make();
     const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = vnull() }});
-    _ = hh.op(.{ .op = "load", .path = "/w/1" });
+    _ = hh.op(.{ .op = "load", .path = "/w/1", .point = try numberedPoint() });
     try testing.expect(std.mem.indexOf(u8, fh.rec_url(rec, 0), "page=") == null);
 }
 
@@ -2615,7 +2696,7 @@ test "feature paging: inactive stamps nothing" {
     const rec = fh.Recorder.new(null);
     const f = sdk.PagingFeature.make();
     const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = h.jo(&.{.{ "active", h.vbool(false) }}) }});
-    _ = hh.op(.{ .op = "list", .path = "/w" });
+    _ = hh.op(.{ .op = "list", .path = "/w", .point = try numberedPoint() });
     try testing.expect(std.mem.indexOf(u8, fh.rec_url(rec, 0), "page=") == null);
 }
 
@@ -3298,4 +3379,112 @@ test "feature lift: a source in a field that is not binary is refused" {
         return;
     };
     return error.NotRefused;
+}
+
+// --- the origins of the API ----------------------------------------------------
+
+// A transport that prices itself, and marks each call as bare or the API's.
+const Marked = struct {
+    sent: std.ArrayList([]const u8) = .empty,
+
+    fn call(ptr: *anyopaque, ctx: *sdk.Context, _: []const u8, def: Value) fh.E!Value {
+        const self: *Marked = @ptrCast(@alignCast(ptr));
+        self.sent.append(h.A(), if (sdk.origin.is_bare(def)) "bare" else "api") catch {};
+        return sim.priced(0, ctx, def);
+    }
+};
+
+test "feature cost, ratelimit and cache leave a bare request out of what they count" {
+    if (!fh.fh_present(&.{ "cost", "ratelimit", "cache" })) return;
+    const costed = sdk.CostFeature.make();
+    const limited = sdk.RatelimitFeature.make();
+    const cached = sdk.CacheFeature.make();
+    const cost = @as(*sdk.CostFeature, @ptrCast(@alignCast(costed.ptr))).track;
+    const rate = @as(*sdk.RatelimitFeature, @ptrCast(@alignCast(limited.ptr))).track;
+    const cache = @as(*sdk.CacheFeature, @ptrCast(@alignCast(cached.ptr))).track;
+    var marked: Marked = .{};
+    const stack = sim.Stack.new(sim.World.new(), .{
+        .features = &.{
+            .{ .feat = costed, .options = h.jo(&.{.{ "header", h.vstr("x-cost") }}) },
+            .{ .feat = limited, .options = h.jo(&.{ .{ "rate", h.vnum(100) }, .{ "burst", h.vnum(3) } }) },
+            .{ .feat = cached, .options = h.jo(&.{.{ "ttl", h.vnum(10000) }}) },
+        },
+        .transport = .{ .ctx = @ptrCast(&marked), .call = Marked.call },
+    });
+    for (0..2) |_| {
+        const given = h.jo(&.{.{ "method", h.vstr("GET") }});
+        try testing.expectEqual(200, stack.bare(stack.ctx(vnull()), sim.DECLARED ++ "/file", given).status());
+    }
+    try testing.expectEqualStrings("bare bare", try std.mem.join(h.A(), " ", marked.sent.items));
+    try testing.expectEqual(0, cost.total.attempts);
+    try testing.expect(cost.last == .null);
+    try testing.expectEqual(3, rate.tokens);
+    try testing.expectEqual(0, cache.miss + cache.hit);
+    for (0..2) |_| {
+        try testing.expectEqual(200, stack.get(stack.ctx(vnull()), sim.API ++ "/ok").status());
+    }
+    try testing.expectEqualStrings("bare bare api", try std.mem.join(h.A(), " ", marked.sent.items));
+    try testing.expectEqual(1, cost.total.attempts);
+    try testing.expectEqualStrings("header", h.get_str(cost.last, "source") orelse "");
+    try testing.expect(rate.tokens < 3);
+    try testing.expectEqual(1, cache.miss);
+    try testing.expectEqual(1, cache.hit);
+}
+
+fn pricing() fh.FeatSpec {
+    return .{ .feat = sdk.CostFeature.make(), .options = h.jo(&.{ .{ "header", h.vstr("x-cost") }, .{ "unit", h.vnum(1) } }) };
+}
+
+fn pricedBy(cost: fh.FeatSpec) []const u8 {
+    const cf: *sdk.CostFeature = @ptrCast(@alignCast(cost.feat.ptr));
+    return h.get_str(cf.track.last, "source") orelse "";
+}
+
+test "feature cost: reads a price only from an answer on the API's origins" {
+    if (!fh.fh_present(&.{"cost"})) return;
+    const Hop = struct { url: []const u8, point: Value, source: []const u8 };
+    for ([_]Hop{
+        .{ .url = sim.API ++ "/up", .point = sim.declaring(sim.DECLARED), .source = "header" },
+        .{ .url = sim.API ++ "/up-other", .point = sim.declaring(sim.DECLARED), .source = "unit" },
+        .{ .url = sim.API ++ "/up", .point = h.omap(), .source = "unit" },
+    }) |hop| {
+        const cost = pricing();
+        const stack = sim.Stack.new(sim.World.new(), .{ .features = &.{cost} });
+        try testing.expectEqual(200, stack.get(stack.filed(hop.point), hop.url).status());
+        try testing.expectEqualStrings(hop.source, pricedBy(cost));
+    }
+}
+
+test "feature cost: reads a price from an answer that names no origin" {
+    if (!fh.fh_present(&.{"cost"})) return;
+    for ([_][]const u8{ "", sim.API }) |base| {
+        const cost = pricing();
+        const stack = sim.Stack.new(sim.World.new(), .{
+            .features = &.{cost},
+            .transport = fh.Recorder.new(sim.priced).fetcher(),
+            .options = h.jo(&.{.{ "base", h.vstr(base) }}),
+        });
+        try testing.expectEqual(200, stack.get(stack.ctx(vnull()), "/planet/p01").status());
+        try testing.expectEqualStrings("header", pricedBy(cost));
+    }
+}
+
+test "feature cost: behind the cache it reads no price from another origin's answer" {
+    if (!fh.fh_present(&.{ "cache", "cost" })) return;
+    const cached = sdk.CacheFeature.make();
+    const cost = pricing();
+    const stack = sim.Stack.new(sim.World.new(), .{ .features = &.{
+        .{ .feat = cached, .options = h.jo(&.{.{ "ttl", h.vnum(10000) }}) },
+        cost,
+    } });
+    for ([_][]const u8{ "stored", "replayed" }) |round| {
+        errdefer std.debug.print("in {s}\n", .{round});
+        const answer = stack.get(stack.filed(sim.declaring(sim.DECLARED)), sim.API ++ "/up-other");
+        try testing.expectEqual(200, answer.status());
+        try testing.expectEqualStrings(sim.OTHERHOST ++ "/landed", h.get_str(answer.value, "url") orelse "");
+        try testing.expectEqualStrings("unit", pricedBy(cost));
+    }
+    const track = @as(*sdk.CacheFeature, @ptrCast(@alignCast(cached.ptr))).track;
+    try testing.expectEqual(1, track.miss);
+    try testing.expectEqual(1, track.hit);
 }

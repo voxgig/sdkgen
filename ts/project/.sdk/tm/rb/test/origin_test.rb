@@ -276,11 +276,11 @@ class ProjectNameOriginTest < Minitest::Test
     # require, and on in the table the features read.
     options = {
       "base" => bases["api"],
-      "headers" => { "x-opt" => OPT, "cookie" => "sid=#{COOKIE}" },
+      "headers" => { "x-opt" => OPT, "cookie" => "origin-probe=#{COOKIE}" },
       "feature" => fmap,
       "auth" => { "active" => fmap.key?("secrets") },
     }.merge(options)
-    client = ProjectNameSDK.new(ProjectNameTestRunner.at_path(options))
+    client = ProjectNameSDK.new(ProjectNameTestRunner.at_path(ProjectNameTestRunner.signed(options)))
     utility = client.get_utility
     utility.fetcher = ProjectNameUtilities.bare_guard(base || ProjectNameUtilities::Fetcher)
 
@@ -295,7 +295,7 @@ class ProjectNameOriginTest < Minitest::Test
     table[ProjectNameUtilities::OPTION["key.secret"]["slot"]] = HSECRET
 
     rootctx = utility.make_context.call({ "client" => client, "utility" => utility, "optable" => table }, root)
-    [KEY, HSECRET, "sid=#{COOKIE}"].each { |value| utility.clean_add.call(rootctx, value) }
+    [KEY, HSECRET, "origin-probe=#{COOKIE}"].each { |value| utility.clean_add.call(rootctx, value) }
     made = Stack.new(client, utility, rootctx)
     features.each do |name, fopts|
       made.feature(name).init(rootctx, { "active" => true }.merge(fopts || {}))
@@ -306,7 +306,7 @@ class ProjectNameOriginTest < Minitest::Test
 
   # What the pipeline gives an API request before the transport.
   def self.api_headers
-    { "authorization" => "Bearer #{BEARER}", "x-api-key" => KEY, "x-opt" => OPT, "cookie" => "sid=#{COOKIE}" }
+    { "authorization" => "Bearer #{BEARER}", "x-api-key" => KEY, "x-opt" => OPT, "cookie" => "origin-probe=#{COOKIE}" }
   end
 
   def self.stated_headers
@@ -398,6 +398,25 @@ class ProjectNameOriginTest < Minitest::Test
       "with a base, the URL direct() was given is the API's"
   end
 
+  def test_trust_holds
+    s = stack(options: { "base" => "https://api.example.test" })
+    api, files, moved = "https://api.example.test/x", "https://files.example.test/f", "https://eu.example.test/x"
+    bare = ProjectNameUtilities.mark_bare(files, { "headers" => {} })
+    declared = { "servers" => [{ "url" => "https://files.example.test" }] }
+    [
+      [api, api, {}, nil, true], [files, api, {}, nil, false],
+      ["http://api.example.test/x", api, {}, nil, false],
+      # A chain that comes back, and a server that the operation declares.
+      [api, files, {}, nil, true], [files, api, {}, declared, true],
+      # A request that a feature sent elsewhere, credentials and all.
+      [moved, moved, {}, nil, true], [files, moved, {}, nil, false],
+      [files, files, bare, nil, false], [api, files, bare, nil, true],
+    ].each_with_index do |(url, first, fdef, point, held), i|
+      assert_equal held, ProjectNameUtilities.trust_holds?(s.ctx(point), url, first, fdef),
+        "row #{i}: #{url} after #{first}"
+    end
+  end
+
   # --- a server a point declares, as the client reaches it ----------------------
 
   def server_url(s, server, url, *missing)
@@ -428,6 +447,10 @@ class ProjectNameOriginTest < Minitest::Test
     s = stack(options: { "base" => "https://api.example.test/v2/" })
     server_url(s, { "url" => "/upload" }, "https://api.example.test/upload")
     server_url(s, { "url" => "upload" }, "https://api.example.test/v2/upload")
+    server_url(s, { "url" => "/open?next=https://files.example.test/a" },
+      "https://api.example.test/open?next=https://files.example.test/a")
+    bare = stack(options: { "base" => "https://api.example.test/v2" })
+    server_url(bare, { "url" => "?version=2" }, "https://api.example.test/v2?version=2")
   end
 
   def test_server_origin_variable
@@ -1009,7 +1032,7 @@ class ProjectNameOriginTest < Minitest::Test
   # The options of a client holding a credential its scheme sends as given,
   # where this SDK declares one; else its auth is off.
   def self.credentialed(over = {})
-    options = { "headers" => { "x-opt" => OPT, "cookie" => "sid=#{COOKIE}" }, "auth" => { "active" => false } }
+    options = { "headers" => { "x-opt" => OPT, "cookie" => "origin-probe=#{COOKIE}" }, "auth" => { "active" => false } }
     keyed = false
     unless (ProjectNameConfig.shared_config["sets"] || []).empty?
       opts = ProjectNameTestRunner.keyed(ProjectNameTestRunner.credential(BEARER), ProjectNameTestRunner::RAW)
@@ -1021,9 +1044,17 @@ class ProjectNameOriginTest < Minitest::Test
     [options.merge(over), keyed]
   end
 
+  # Whether this SDK's credential is itself a header named Cookie, which the API
+  # is then sent in place of the options'.
+  def self.replaced
+    keyed = ProjectNameTestRunner.keyed(ProjectNameTestRunner.credential(BEARER), ProjectNameTestRunner::RAW)
+    auth = (ProjectNameTestRunner.scheme_of(keyed) || {})["auth"] || {}
+    !%w[query cookie].include?(auth["in"]) && "cookie" == auth["name"].to_s.downcase
+  end
+
   # The caller's own cookie, beside which the SDK may place its credential's.
   def self.cookie_held(arrival)
-    (arrival["headers"]["cookie"] || "").split("; ").include?("sid=#{COOKIE}")
+    replaced || (arrival["headers"]["cookie"] || "").split("; ").include?("origin-probe=#{COOKIE}")
   end
 
   def skip_unkeyed(keyed)
@@ -1057,6 +1088,11 @@ class ProjectNameOriginTest < Minitest::Test
     assert_equal 1, at("api").length
   end
 
+  # Whether a redirect to another origin is followed: only a GET or a HEAD is, without a body.
+  def self.hops(arrival)
+    arrival["body"].empty? && %w[GET HEAD].include?(arrival["method"])
+  end
+
   # Where the SDK places its credential in a header, a redirect carries it.
   def self.header_held(arrival)
     arrival["headers"].values.any? { |v| v.include?(BEARER) }
@@ -1074,8 +1110,7 @@ class ProjectNameOriginTest < Minitest::Test
     if 1 != api.length || !self.class.header_held(api[0])
       skip "this SDK places its credential outside the headers, where a redirect's Location replaces it"
     end
-    # A redirect to another origin carries no body, and so ends there.
-    unless api[0]["body"].empty?
+    unless self.class.hops(api[0])
       assert_equal 0, got.length, JSON.generate(all)
       return
     end
@@ -1128,10 +1163,16 @@ class ProjectNameOriginTest < Minitest::Test
     own.empty? ? {} : variables(own)
   end
 
-  # An operation with no route of its own, as a GraphQL one has none, arrives at
-  # "/", and at a server's own path without that slash.
-  def self.own_route(arrival)
-    "/" == arrival["url"] ? "" : arrival["url"]
+  # The method a load goes out by, and the path it adds to its server's own:
+  # none for a GraphQL one.
+  def own_route
+    _, control = entity({ "base" => "#{bases["api"]}/control" })
+    err = control.call
+    assert_nil err, self.class.failed(err)
+    arrival = at("api")[0]
+    assert arrival["url"].start_with?("/control"), "sent to #{arrival["url"]}"
+    reset
+    [arrival["method"], arrival["url"]["/control".length..]]
   end
 
   def sent
@@ -1146,17 +1187,13 @@ class ProjectNameOriginTest < Minitest::Test
   end
 
   def test_client_server_variable
-    _, control = entity({ "base" => bases["api"] })
-    err = control.call
-    assert_nil err, self.class.failed(err)
-    arrival = at("api")[0]
-    reset
+    method, route = own_route
 
     servers = [{ "url" => "#{bases["declared"]}/{ver}", "variables" => { "ver" => "" } }]
     _, load = entity(self.class.baseless({ "ver" => "v9" }), servers)
     err = load.call
     assert_nil err, self.class.failed(err)
-    assert_equal ["#{arrival["method"]} #{bases["declared"]}/v9#{self.class.own_route(arrival)}"], sent
+    assert_equal ["#{method} #{bases["declared"]}/v9#{route}"], sent
 
     reset
     _, load = entity(self.class.baseless, servers)
@@ -1174,14 +1211,10 @@ class ProjectNameOriginTest < Minitest::Test
     prior = entry["default"]
     entry["default"] = { "zone" => "z1" }
     begin
-      _, control = entity({ "base" => bases["api"] })
-      err = control.call
-      assert_nil err, self.class.failed(err)
-      arrival = at("api")[0]
-      at_zone = ->(zone) { ["#{arrival["method"]} #{bases["declared"]}/#{zone}#{self.class.own_route(arrival)}"] }
+      method, route = own_route
+      at_zone = ->(zone) { ["#{method} #{bases["declared"]}/#{zone}#{route}"] }
       servers = [{ "url" => "#{bases["declared"]}/{zone}", "variables" => { "zone" => "" } }]
 
-      reset
       _, load = entity({}, servers)
       err = load.call
       assert_nil err, self.class.failed(err)
@@ -1246,8 +1279,7 @@ class ProjectNameOriginTest < Minitest::Test
       err = load.call
       assert_nil err, self.class.failed(err)
       got = at("other")
-      # A redirect to another origin carries no body, and so ends there.
-      unless at("api")[0]["body"].empty?
+      unless self.class.hops(at("api")[0])
         assert_equal 0, got.length, JSON.generate(all)
         next
       end

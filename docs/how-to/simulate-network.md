@@ -77,7 +77,9 @@ from its records: seed them under the test options' `binary` key, and a
 slot's reads and writes answer from that store, honouring ranges and
 conditions. [Move files with a generated SDK](./move-files.md#test-offline)
 shows a seeded client, and the [`test` feature](../reference/features.md#test)
-lists what the store honours.
+lists what the store honours. An API that hands out links to its files works
+offline too, in `ts` and `js`: the mock signs a link of its own for each and
+answers at it.
 
 ## Determinism
 

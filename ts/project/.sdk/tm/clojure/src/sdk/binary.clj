@@ -273,6 +273,17 @@
               "(sdk.codec.handle/bytes (sdk.entity." (:entity op) "/binary entity"
               (if (nil? action) "" (str " \"" action "\"")) ")).")]))))
 
+;; A plain value as the pairs that brackets send: a map's under each name, a
+;; list's under [] where every item is plain, else under its position. A nil
+;; sends nothing.
+(defn deep-pairs [at value]
+  (cond
+    (nil? value) []
+    (vs/isnode value)
+    (let [flat (plain/flat? value)]
+      (mapcat (fn [[key item]] (deep-pairs (str at "[" (when-not flat key) "]") item)) (plain/items-of value)))
+    :else [[at value]]))
+
 (defn- list-of [v]
   (cond
     (vs/islist v) (vec v)
@@ -299,12 +310,13 @@
               value (if (contains? lifted n) (get lifted n) (get plain n))
               file (true? (vs/getprop field "binary"))
               join (vs/getprop field "join")
-              item (fn [v] {:name n :field field :value v :binary file})
+              item (fn [at v] {:name at :field field :value v :binary file})
               items (list-of value)]
           (cond
             (nil? value) []
-            (nil? items) [(item value)]
+            (= "deepObject" (vs/getprop field "style")) (map (partial apply item) (deep-pairs n value))
+            (nil? items) [(item n value)]
             (and (not file) (string? join))
-            [(item (str/join join (map item-text (remove nil? items))))]
-            :else (map item (remove nil? items)))))
+            [(item n (str/join join (map item-text (remove nil? items))))]
+            :else (map (partial item n) (remove nil? items)))))
       names))))

@@ -90,6 +90,8 @@ PNError* pn_error_keep(PNError* e);
 // A function value over a struct of the call's. `end` frees the struct when
 // the call ends, after which the function answers Noval.
 voxgig_value* v_closure(v_simple_fn fn, void* ud, void (*end)(void* ud));
+// The struct of a function value made of `fn`, while its call runs; else NULL.
+void* v_closure_of(voxgig_value* f, v_simple_fn fn);
 
 // A transport whose function is a source's of the SDK, and the call of any.
 Fetcher* fetcher_new(FetchFn fn, void* state);

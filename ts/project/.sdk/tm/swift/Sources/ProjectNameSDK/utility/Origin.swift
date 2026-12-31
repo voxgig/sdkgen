@@ -155,6 +155,12 @@ func isBare(_ fetchdef: VMap?) -> Bool {
   gp(fetchdef, "bare").asNative is BareRecord
 }
 
+// The client's own tls trust judges the API's origins, and where a request that
+// is not bare began, as its credentials went there.
+func trustHolds(_ ctx: Context?, _ url: String, _ first: String, _ fetchdef: VMap?) -> Bool {
+  (!isBare(fetchdef) && originOf(first) == originOf(url)) || apiOrigin(ctx, url)
+}
+
 // The record of a bare request: its definition's, else its call's for the URL.
 // While a call has one on its way, a request to neither its URL nor one of the
 // API's origins is that request with its URL changed.

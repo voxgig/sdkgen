@@ -10,6 +10,7 @@ use crate::core::response::Response;
 use crate::core::result::SdkResult;
 use crate::core::spec::Spec;
 use crate::utility::binary::Sources;
+use crate::utility::origin::BareRecord;
 use crate::utility::voxgigstruct::Value;
 
 /// Feature: every pipeline hook, with no-op defaults. Features are trait
@@ -168,4 +169,5 @@ pub enum OutVal {
     Spec(Rc<RefCell<Spec>>),
     Response(Rc<RefCell<Response>>),
     Result(Rc<RefCell<SdkResult>>),
+    Bare(Vec<Rc<BareRecord>>),
 }

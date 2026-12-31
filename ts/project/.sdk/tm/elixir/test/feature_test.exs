@@ -14,6 +14,7 @@ defmodule ProjectName.FeatureTest do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
   alias ProjectName.FeatureHarness, as: FH
+  alias ProjectName.{Context, Fetcher, Origin}
 
   # ---- helpers -------------------------------------------------------------
 
@@ -1908,25 +1909,25 @@ defmodule ProjectName.FeatureTest do
       "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
     {"name": "a total", "page": {"total": "body.meta.count"},
       "res": {"meta": {"count": 240}},
-      "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+      "urls": ["/w"], "paging": {"totalCount": 240, "hasMore": false}},
     {"name": "a total the header states", "page": {"total": "body.meta.count"},
       "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
-      "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+      "urls": ["/w"], "paging": {"totalCount": 5, "hasMore": false}},
     {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
       "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
-      "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+      "urls": ["/w", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
     {"name": "a route that takes a cursor", "query": ["cursor"],
       "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
     {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
       "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}},
     {"name": "a blank cursor",
       "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": " "}}],
-      "urls": ["/w?page=1", "/w?cursor=c2"],
+      "urls": ["/w", "/w?cursor=c2"],
       "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
     {"name": "a blank header",
       "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
         {"res": {}, "headers": {"x-next-page": "", "x-total-count": ""}}],
-      "urls": ["/w?page=1", "/w?page=2"],
+      "urls": ["/w", "/w?page=2"],
       "paging": {"nextPage": null, "totalCount": null, "hasMore": false}},
     {"name": "a cursor of 0", "query": ["cursor"],
       "answers": [{"res": {"next_cursor": 7}}, {"res": {"next_cursor": 0}}],
@@ -1934,10 +1935,10 @@ defmodule ProjectName.FeatureTest do
     {"name": "a next page of 0",
       "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
         {"res": {}, "headers": {"x-next-page": "0"}}],
-      "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+      "urls": ["/w", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
     {"name": "a next page of false",
       "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": false}}],
-      "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+      "urls": ["/w", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
     {"name": "more pages by their number", "query": ["page"],
       "answers": [{"res": {"has_more": true}}, {"res": {"has_more": true}},
         {"res": {"has_more": false}}],
@@ -1949,19 +1950,19 @@ defmodule ProjectName.FeatureTest do
       "bodies": [{"page": 1}, {"page": 2}]},
     {"name": "more pages and nothing to ask with",
       "answers": [{"res": {"has_more": true}}],
-      "urls": ["/w?page=1"],
+      "urls": ["/w"],
       "paging": {"nextPage": null, "hasMore": false, "unreachable": true}},
-    {"name": "a link to the page just asked for", "options": {"limit": 5},
+    {"name": "a link to the page just asked for", "query": ["page"], "options": {"limit": 5},
       "answers": [{"res": {"next": "/w?page=1"}}],
       "urls": ["/w?limit=5&page=1"],
       "paging": {"next": "/w?page=1", "hasMore": false, "unreachable": true}},
-    {"name": "the page number just asked for",
+    {"name": "the page number just asked for", "query": ["page"],
       "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": 2}}],
       "urls": ["/w?page=1", "/w?page=2"],
       "paging": {"nextPage": 2, "hasMore": false, "unreachable": true}},
     {"name": "a cursor that comes back",
       "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": "c2"}}],
-      "urls": ["/w?page=1", "/w?cursor=c2"],
+      "urls": ["/w", "/w?cursor=c2"],
       "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}},
     {"name": "a scroll until a page is empty", "query": ["cursor"],
       "page": {"cursor": "headers.x-cursor"},
@@ -1984,21 +1985,21 @@ defmodule ProjectName.FeatureTest do
       "urls": ["/w?page=1", "/w?page=2"], "paging": {"hasMore": false}},
     {"name": "a cursor beside an empty next cursor",
       "answers": [{"res": {"cursor": "c1", "next_cursor": null}}],
-      "urls": ["/w?page=1"], "paging": {"cursor": null, "hasMore": false}},
+      "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
     {"name": "a link to another origin",
       "answers": [{"res": {"next": "https://other.test/w?page=2"}}],
-      "urls": ["/w?page=1"],
+      "urls": ["/w"],
       "paging": {"next": null, "foreign": "https://other.test/w?page=2",
         "hasMore": false, "unreachable": true}},
     {"name": "a URL for the next page",
       "answers": [{"res": {"next_page": "http://api.test/w?page=2"}}, {"res": {"next_page": null}}],
-      "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+      "urls": ["/w", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
     {"name": "a path for the next page",
       "answers": [{"res": {"nextPage": "/w?after=2"}}, {"res": {"nextPage": ""}}],
-      "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+      "urls": ["/w", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
     {"name": "a page number where a next is a link", "options": {"next": "url"},
       "answers": [{"res": {"next_page": "2"}}, {"res": {}}],
-      "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
+      "urls": ["/w", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
     {"name": "a next that is a page number", "query": ["page"],
       "answers": [{"res": {"next": 2}}, {"res": {"next": "3"}}, {"res": {"next": null}}],
       "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
@@ -2015,11 +2016,11 @@ defmodule ProjectName.FeatureTest do
     {"name": "a link inside a next",
       "answers": [{"res": {"next": {"href": "?after=2"}}}, {"res": {"next": {"url": "/w?after=3"}}},
         {"res": {"next": {"page": 4}}}],
-      "urls": ["/w?page=1", "/w?after=2", "/w?after=3"],
+      "urls": ["/w", "/w?after=2", "/w?after=3"],
       "paging": {"next": null, "cursor": null, "hasMore": false}},
     {"name": "a link inside an object at another path", "page": {"next": "body._links.next"},
       "answers": [{"res": {"_links": {"next": {"href": "?page=2"}}}}, {"res": {"_links": {}}}],
-      "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
+      "urls": ["/w", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
     {"name": "a next that is a flag", "query": ["page"],
       "answers": [{"res": {"next": true}}, {"res": {"next": false}}],
       "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
@@ -2086,7 +2087,7 @@ defmodule ProjectName.FeatureTest do
       "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
     {"name": "a page count on a route that takes no page",
       "answers": [{"res": {"totalPages": 3}}],
-      "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+      "urls": ["/w"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
     {"name": "a page count from page 0", "page": {"pages": "headers.x-pages"}, "query": ["page"],
       "options": {"startPage": 0}, "answers": [{"res": [1, 2], "headers": {"x-pages": "3"}},
         {"res": [3, 4], "headers": {"x-pages": "3"}}, {"res": [5], "headers": {"x-pages": "3"}}],
@@ -2096,6 +2097,33 @@ defmodule ProjectName.FeatureTest do
       "answers": [{"res": [1, 2], "headers": {"x-next-page": "1"}},
         {"res": [3, 4], "headers": {"x-next-page": "2"}}, {"res": [5], "headers": {"x-next-page": ""}}],
       "urls": ["/w?page=0", "/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+    {"name": "a cursor under the name the model records", "query": ["marker"],
+      "page": {"cursor": "body.next_marker", "param": {"cursor": "marker"}},
+      "answers": [{"res": {"next_marker": "m2"}}, {"res": {"next_marker": ""}}],
+      "urls": ["/w", "/w?marker=m2"], "paging": {"cursor": null, "hasMore": false}},
+    {"name": "a page number and a size under the names the model records", "options": {"limit": 2},
+      "query": ["pageNumber", "perPage"], "page": {"param": {"page": "pageNumber", "limit": "perPage"}, "start": 0},
+      "answers": [{"res": {"totalPages": 2}}, {"res": {"totalPages": 2}}],
+      "urls": ["/w?pageNumber=0&perPage=2", "/w?pageNumber=1&perPage=2"],
+      "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+    {"name": "a name an option sets over the one the model records", "query": ["after", "marker"],
+      "options": {"cursorParam": "after"}, "page": {"cursor": "body.next_marker", "param": {"cursor": "marker"}},
+      "answers": [{"res": {"next_marker": "m2"}}, {"res": {"next_marker": null}}],
+      "urls": ["/w", "/w?after=m2"], "paging": {"cursor": null, "hasMore": false}},
+    {"name": "a first page an option sets over the one the model records", "query": ["page"],
+      "options": {"startPage": 1}, "page": {"start": 0}, "answers": [{"res": {"totalPages": 1}}],
+      "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+    {"name": "a place whose name holds a dot", "page": {"next": "body.@odata.nextLink"},
+      "answers": [{"res": {"@odata.nextLink": "http://api.test/w?skip=2"}}, {"res": {}}],
+      "urls": ["/w", "/w?skip=2"], "paging": {"next": null, "hasMore": false}},
+    {"name": "a place inside another whose name holds a dot", "page": {"cursor": "body.meta.next.id"},
+      "query": ["cursor"], "answers": [{"res": {"meta": {"next.id": "c2"}}}, {"res": {"meta": {}}}],
+      "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": null, "hasMore": false}},
+    {"name": "a first page an option sets on a route that declares no page", "options": {"startPage": 1},
+      "answers": [{"res": {"next_page": 2}}, {"res": {}}],
+      "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+    {"name": "a first page an option sets on a route that takes a cursor", "options": {"startPage": 1},
+      "query": ["cursor"], "answers": [{"res": {}}], "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
     {"name": "GraphQL cursors", "vars": ["after"], "body": {"query": "q"},
       "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}},
         {"res": {"data": {"w": {"pageInfo": {"endCursor": "c3", "hasNextPage": false}}}}}],
@@ -2126,7 +2154,11 @@ defmodule ProjectName.FeatureTest do
     page = S.getprop(c, "page")
 
     if S.ismap(page) do
-      parts = Enum.flat_map(H.entries(page), fn {part, path} -> [part, "`" <> path <> "`"] end)
+      parts =
+        Enum.flat_map(H.entries(page), fn {part, held} ->
+          [part, if(is_binary(held), do: "`" <> held <> "`", else: held)]
+        end)
+
       S.setprop(transform, "page", S.jm(parts))
     end
 
@@ -2143,6 +2175,9 @@ defmodule ProjectName.FeatureTest do
 
     point
   end
+
+  # A route that declares the number of a page.
+  defp numbered, do: http_point(S.jm(["query", S.jt(["page"])]))
 
   defp elems(list) do
     if S.islist(list) and S.size(list) > 0,
@@ -2211,7 +2246,7 @@ defmodule ProjectName.FeatureTest do
         end)
 
       h = harness([fspec("paging", %{"limit" => 2})], %{server: server})
-      res = FH.op(h, %{op: "list", path: "/w"})
+      res = FH.op(h, %{op: "list", path: "/w", point: numbered()})
       assert String.match?(call_url(calls, 0), ~r/[?&]page=1(&|$)/)
       assert String.match?(call_url(calls, 0), ~r/[?&]limit=2(&|$)/)
       paging = S.getprop(res.result, "paging")
@@ -2237,17 +2272,21 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
-  # The documented hasMore loop, one request per page.
-  defp paging_walk(reply, options \\ %{}) do
+  # The documented hasMore loop, one request per page, of an operation that takes
+  # a page number and declares the servers of the point given.
+  defp paging_walk(reply, options \\ %{}, point \\ nil) do
     {server, calls} = FH.recording_server(fn n, _fd -> {reply.(n), nil} end)
     h = harness([fspec("paging", options)], %{server: server})
     paging = S.jm([])
     ctrl = S.jm(["paging", paging])
-    FH.op(h, %{op: "list", path: "/w", ctrl: ctrl})
+    asked = numbered()
+    if point, do: S.setprop(asked, "servers", S.getprop(point, "servers"))
+    ask = fn -> FH.op(h, %{op: "list", path: "/w", point: asked, ctrl: ctrl}) end
+    ask.()
 
     Enum.reduce_while(1..3, nil, fn _, _ ->
       if S.getprop(paging, "hasMore") == true and S.size(calls) < 4 do
-        FH.op(h, %{op: "list", path: "/w", ctrl: ctrl})
+        ask.()
         {:cont, nil}
       else
         {:halt, nil}
@@ -2343,6 +2382,51 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  # A walk whose pages link to each of these in turn, then to nothing.
+  defp link_walk(links, point) do
+    paging_walk(fn n ->
+      link = Enum.at(links, n - 1)
+      FH.make_response(200, H.deep([]), link && H.deep(%{"link" => "<#{link}>; rel=\"next\""}))
+    end, %{}, point)
+  end
+
+  # A point whose operation declares this server.
+  defp declaring(url), do: H.deep(%{"servers" => [%{"url" => url}]})
+
+  test "paging a link to a server the operation declares is followed there" do
+    if has?("paging") do
+      link = "https://files.api.test/v1/w?after=b3"
+      {urls, paging} = link_walk([link], declaring("https://files.api.test/v1"))
+      assert urls == ["http://api.test/w?page=1", link]
+      assert S.getprop(paging, "hasMore") == false
+      assert S.getprop(paging, "foreign") == nil
+
+      {urls, paging} = link_walk([link], nil)
+      assert urls == ["http://api.test/w?page=1"]
+      assert S.getprop(paging, "hasMore") == false
+      assert S.getprop(paging, "foreign") == link
+    end
+  end
+
+  test "paging one path on two of the servers is two requests" do
+    if has?("paging") do
+      again = "https://files.api.test/w?page=1"
+      {urls, paging} = link_walk([again, again, again], declaring("https://files.api.test"))
+      assert urls == ["http://api.test/w?page=1", again]
+      assert S.getprop(paging, "hasMore") == false
+      assert S.getprop(paging, "unreachable") == true
+    end
+  end
+
+  test "paging a path in a link from a declared server it followed stays on that server" do
+    if has?("paging") do
+      links = ["https://files.api.test/v1/w?after=b3", "/v1/w?after=c4"]
+      {urls, paging} = link_walk(links, declaring("https://files.api.test/v1"))
+      assert urls == ["http://api.test/w?page=1", hd(links), "https://files.api.test/v1/w?after=c4"]
+      assert S.getprop(paging, "hasMore") == false
+    end
+  end
+
   test "paging next cursor sends a value starting with a slash as the cursor" do
     if has?("paging") do
       pages = ["/c3", nil]
@@ -2359,7 +2443,7 @@ defmodule ProjectName.FeatureTest do
     if has?("paging") do
       {server, calls} = FH.recording_server()
       h = harness([fspec("paging", %{"ops" => []})], %{server: server})
-      FH.op(h, %{op: "list", path: "/w"})
+      FH.op(h, %{op: "list", path: "/w", point: numbered()})
       assert not String.match?(call_url(calls, 0), ~r/[?&]page=/)
     end
   end
@@ -2368,7 +2452,7 @@ defmodule ProjectName.FeatureTest do
     if has?("paging") do
       {server, calls} = FH.recording_server()
       h = harness([fspec("paging")], %{server: server})
-      res = FH.op(h, %{path: "/w/1"})
+      res = FH.op(h, %{path: "/w/1", point: numbered()})
       assert not String.match?(call_url(calls, 0), ~r/[?&]page=/)
       assert S.getprop(res.result, "paging") == nil
     end
@@ -2813,6 +2897,99 @@ defmodule ProjectName.FeatureTest do
       assert S.keysof(S.getpath(S.getprop(f, "slots").(), "doc.d1.file")) == ["etag", "size", "type"]
       refute S.jsonify(S.getprop(f, "slots").()) =~ "abc"
       refute S.jsonify(explain) =~ "abc"
+    end
+  end
+
+  # === the origins of the API ===
+
+  test "origin cost, ratelimit and cache leave a bare request out of what they count" do
+    if has?("cost") and has?("ratelimit") and has?("cache") do
+      # Prices itself, and notes each request as bare or the API's.
+      test = self()
+
+      server = fn _ctx, _url, fd ->
+        send(test, {:sent, if(Origin.bare?(fd), do: "bare", else: "api")})
+        {FH.make_response(200, S.jm([]), S.jm(["x-cost", "5"])), nil}
+      end
+
+      clock = FH.make_clock()
+      bucket = %{"rate" => 1, "burst" => 3, "now" => FH.clock_now(clock), "sleep" => FH.clock_sleep(clock)}
+
+      h =
+        harness([fspec("cost", %{"header" => "x-cost"}), fspec("ratelimit", bucket), fspec("cache", %{"ttl" => 10_000})],
+          %{server: server})
+
+      for _ <- 1..2 do
+        ctx = Context.new(S.jm(["opname", "load"]), h.rootctx)
+        {res, nil} = Fetcher.bare_request(ctx, "https://files.test/file", S.jm(["method", "GET"]))
+        assert S.getprop(res, "status") == 200
+        assert_received {:sent, "bare"}
+      end
+
+      cost = track(h, "_cost")
+      assert S.getpath(cost, "total.attempts") == 0
+      assert S.getprop(cost, "last") == nil
+      assert track(h, "_cache") == nil
+
+      FH.op(h, %{path: "/w/1"})
+      assert S.getpath(cost, "last.source") == "header"
+      FH.op(h, %{path: "/w/1"})
+      assert_received {:sent, "api"}
+      refute_received {:sent, _}
+      assert S.getpath(cost, "total.attempts") == 1
+      assert {S.getprop(track(h, "_cache"), "miss"), S.getprop(track(h, "_cache"), "hit")} == {1, 1}
+
+      # The bucket holds three, so what is left of it shows what was taken.
+      for n <- 2..3, do: FH.op(h, %{path: "/w/#{n}"})
+      assert track(h, "_ratelimit") == nil
+      FH.op(h, %{path: "/w/4"})
+      assert S.getprop(track(h, "_ratelimit"), "throttled") == 1
+    end
+  end
+
+  # Prices itself, and names the URL that gave it, as this SDK's transport does,
+  # where the case has one.
+  defp priced(answered) do
+    fn _ctx, _url, _fd ->
+      res = FH.make_response(200, S.jm([]), S.jm(["x-cost", "5"]))
+      if answered, do: S.setprop(res, "url", answered)
+      {res, nil}
+    end
+  end
+
+  defp pricing, do: fspec("cost", %{"header" => "x-cost", "unit" => 1})
+
+  # The source of the price of a load on this point.
+  defp priced_by(h, point) do
+    assert FH.op(h, %{path: "/planet/p01", point: point}).ok
+    S.getpath(track(h, "_cost"), "last.source")
+  end
+
+  test "origin cost reads a price only from an answer on the API's origins" do
+    if has?("cost") do
+      for {answered, point, source} <- [
+            {"https://files.test/landed", declaring("https://files.test/v1"), "header"},
+            {"https://elsewhere.test/landed", declaring("https://files.test/v1"), "unit"},
+            {"https://files.test/landed", nil, "unit"}
+          ],
+          do: assert(priced_by(harness([pricing()], %{server: priced(answered)}), point) == source, answered)
+    end
+  end
+
+  test "origin cost reads a price from an answer that names no origin" do
+    if has?("cost") do
+      # A transport given a relative URL, which its answer does not name either.
+      for base <- ["", "http://api.test"],
+          do: assert(priced_by(%{harness([pricing()], %{server: priced(nil), base: base}) | base: ""}, nil) == "header")
+    end
+  end
+
+  test "origin cost behind the cache reads no price from another origin's answer" do
+    if has?("cache") and has?("cost") do
+      server = priced("https://elsewhere.test/landed")
+      h = harness([fspec("cache", %{"ttl" => 10_000}), pricing()], %{server: server})
+      for round <- ["stored", "replayed"], do: assert(priced_by(h, declaring("https://files.test/v1")) == "unit", round)
+      assert {S.getprop(track(h, "_cache"), "miss"), S.getprop(track(h, "_cache"), "hit")} == {1, 1}
     end
   end
 end

@@ -73,6 +73,26 @@ function bodySdk(body: (input: any) => any) {
 }
 
 
+// A client whose one operation reads a record, asking this URL for it.
+function loadSdk(url: string, record: any) {
+  return class FakeSDK {
+    fetch: any
+    constructor(options: any) {
+      this.fetch = options.system.fetch
+    }
+    thing() {
+      const fetch = this.fetch
+      return {
+        load: async (_input: any) => {
+          await fetch('http://definition.test' + url, { method: 'GET', headers: {} })
+          return { data: () => record }
+        },
+      }
+    }
+  }
+}
+
+
 function point(headers: any[], cookies: any[], auth: any = null) {
   return {
     entity: 'thing', accessor: 'thing', op: 'list', method: 'GET', path: '/things',
@@ -129,6 +149,37 @@ describe('definition runner', () => {
       const trace = [{ name: 'x_trace', wire: 'X-Trace', value: 't1' }]
       await doesNotReject(run(fakeSdk({ 'x-trace': 't1' }), point(trace, [])))
       await rejects(run(fakeSdk({ 'x-trace': 't1; t2' }), point(trace, [])))
+    })
+
+    // A path may write a query of its own, filled as its other placeholders are.
+    test(lang + ': the query a path writes itself is compared beside its route', async () => {
+      const load = { ...point([], []), op: 'load', path: '/things/{thing_id}/pic?key={API_KEY}&size=full',
+        args: [{ name: 'id', wire: 'thing_id', value: 't1' }, { name: 'api_key', wire: 'API_KEY', value: 'k 1' }],
+        query: ['key', 'size'] }
+      const sent = (url: string) => run(loadSdk(url, {}), load)
+      await doesNotReject(sent('/things/t1/pic?key=k%201&size=full'))
+      await doesNotReject(sent('/things/t1/pic?size=full&key=k+1'))
+      await rejects(sent('/things/t1/pic?key=other&size=full'), /the query of the path: key/)
+      await rejects(sent('/things/t1/pic?key=k%201'), /the query of the path: size/)
+      await rejects(sent('/things/t2/pic?key=k%201&size=full'), /route/)
+      await rejects(sent('/things/t1/pic?key=k%201&size=full&v=1'), /query parameter not in the definition: v/)
+    })
+
+    test(lang + ': an id that is a list is compared by its items', async () => {
+      const load = { ...point([], []), op: 'load', path: '/things', sample: { id: ['a', 'b'], name: 'n1' } }
+      await doesNotReject(run(loadSdk('/things', { id: ['a', 'b'] }), load))
+      await rejects(run(loadSdk('/things', { id: ['a', 'c'] }), load), /the entity does not hold the record/)
+      await rejects(run(loadSdk('/things', {}), load), /the entity does not hold the record/)
+    })
+
+    test(lang + ': what an action loads beside the record it names is not that record', async () => {
+      const load = { ...point([], []), op: 'load', path: '/things' }
+      const chart = { thing: { id: 't1' }, points: [[1, 2]] }
+      const alone = { thing: { id: 't1' }, status: 'ok' }
+      const wrong = /the entity does not hold the record/
+      await doesNotReject(run(loadSdk('/things', chart), { ...load, action: 'chart', sample: chart }))
+      await rejects(run(loadSdk('/things', chart), { ...load, sample: chart }), wrong)
+      await rejects(run(loadSdk('/things', alone), { ...load, action: 'chart', sample: alone }), wrong)
     })
 
     // A header the request body declares too goes out in both, with one value.

@@ -1450,6 +1450,23 @@ void mockTable(const Slot& s) {
   expect(404 == mock(bare, s, "load", vmap({ { "if-match", Value("*") } })).status, "never written, if-match *");
 }
 
+// A file's slot as test mode describes it: that of the record the call answered
+// or, where the answer is text and names none, the first of its size.
+Value filledSlot(const std::shared_ptr<ProjectNameSDK>& sdk, const Slot& p, const SdkEntityPtr& made,
+    int64_t size) {
+  Value held = getp(testFeature(sdk)->slots(), p.entity);
+  if ("raw" != as_str(getp(getp(p.point, "response"), "kind"))) {
+    return getp(getp(held, as_str(getp(made->data(), "id"))), p.field);
+  }
+  if (held.is_map()) {
+    for (const auto& kv : *held.as_map()) {
+      Value slot = getp(kv.second, p.field);
+      if (slot.is_map() && size == getp(slot, "size").as_int()) return slot;
+    }
+  }
+  return Value::undef();
+}
+
 void partsCase(const Slot& p) {
   if ("create" != p.op) return;
   store(p.entity, "a multipart create fills the field's slot", [&]() {
@@ -1462,8 +1479,7 @@ void partsCase(const Slot& p) {
     map_put(data, "title", Value("t"));
     e->createWith(data, BinarySources{ { p.field, binary::bytes(content, std::nullopt,
       std::string("image/png")) } }, Value::undef());
-    std::string id = as_str(getp(e->data(), "id"));
-    Value slot = getp(getp(getp(testFeature(sdk)->slots(), p.entity), id), p.field);
+    Value slot = filledSlot(sdk, p, e, 5);
     expect(slot.is_map() && 5 == getp(slot, "size").as_int() && "image/png" == as_str(getp(slot, "type")),
       "the field's slot: " + vs::jsonify(testFeature(sdk)->slots(), 0));
     expect(std::string::npos == vs::jsonify(e->data(), 0).find("PART"), "the record holds the part");
@@ -1514,8 +1530,7 @@ void partSourceCase(const Slot& p) {
         return "part";
       });
     });
-    std::string id = as_str(getp(made->data(), "id"));
-    Value slot = getp(getp(getp(testFeature(sdk)->slots(), p.entity), id), p.field);
+    Value slot = filledSlot(sdk, p, made, 10);
     expect(slot.is_map() && 10 == getp(slot, "size").as_int(),
       "the field's slot: " + vs::jsonify(testFeature(sdk)->slots(), 0));
   });
@@ -4266,6 +4281,28 @@ Value chunked(int64_t chunk, int64_t attempts = 0) {
   return vmap({ { "session", s } });
 }
 
+// The server a session entity's operations declare, for a client without a base.
+const std::string FILES = "http://files.local";
+
+// A client on a config of its own, whose every operation of this entity
+// declares the server: the generated config is one for every client.
+std::shared_ptr<ProjectNameSDK> unbased(const SessionRef& ref) {
+  auto sdk = sessionClient("", fetchOf(sessionListener), chunked(2000, 1));
+  const CtxPtr rootctx = sdk->getRootCtx();
+  Value config = util::copied(rootctx->config);
+  Value entities = util::copied(getp(config, "entity"));
+  Value entity = vs::clone(getp(entities, ref.entity));
+  for (const auto& op : *getp(entity, "op").as_map()) {
+    for (const auto& point : listed(getp(op.second, "points"))) {
+      map_put(point, "servers", vlist({ vmap({ { "url", Value(FILES) } }) }));
+    }
+  }
+  map_put(entities, ref.entity, entity);
+  map_put(config, "entity", entities);
+  rootctx->config = config;
+  return sdk;
+}
+
 SdkEntityPtr opened(const std::shared_ptr<ProjectNameSDK>& sdk, const SessionRef& ref,
                     int64_t size = SESSION_SIZE) {
   SdkEntityPtr ent = sdk->entityByName(ref.entity);
@@ -4513,6 +4550,20 @@ void sessionCases() {
     SdkEntityPtr again = sess(listening(chunked(2000))->entityByName(ref.entity))->resume(*token);
     sess(again)->send(binary::bytes(sessionContent(6)));
     expect(KEPT[token->match["id"]].bytes == sessionContent(6), "the upload is not stored whole");
+  });
+
+  addSession("a token on the server its operations declare resumes there", [](const SessionRef& ref) {
+    SdkEntityPtr ent = opened(unbased(ref), ref);
+    SFAULT = "drop";
+    expect(nullptr != refused([&]() { sess(ent)->send(binary::bytes(sessionContent(27))); }), "it did not fail");
+    BinarySessionToken token = sess(ent)->token();
+    expect(0 == token.url.compare(0, FILES.size() + 1, FILES + "/"), "the token's url: " + token.url);
+    SdkEntityPtr again = sess(unbased(ref)->entityByName(ref.entity))->resume(token);
+    sess(again)->send(binary::bytes(sessionContent(27)));
+    expect(storedOf(ent) == sessionContent(27), "the upload is not stored whole");
+    token.url = ELSEWHERE + "/x";
+    expectCode(refused([&]() { sess(unbased(ref)->entityByName(ref.entity))->resume(token); }),
+      "binary_resume_invalid");
   });
 
   addSession("a token for another entity, or none, is refused", [](const SessionRef& ref) {

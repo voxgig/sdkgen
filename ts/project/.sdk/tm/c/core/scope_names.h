@@ -178,10 +178,26 @@
 #define map_copied scoped_map_copied
 #undef direct_ctrl
 #define direct_ctrl scoped_direct_ctrl
+#undef link_origins
+#define link_origins scoped_link_origins
+#undef server_url
+#define server_url scoped_server_url
+#undef bare_of
+#define bare_of scoped_bare_of
+#undef mark_bare
+#define mark_bare scoped_mark_bare
+#undef bare_checked
+#define bare_checked scoped_bare_checked
+#undef bare_refusal
+#define bare_refusal scoped_bare_refusal
+#undef bare_request
+#define bare_request scoped_bare_request
 #undef media_declared
 #define media_declared scoped_media_declared
 #undef media_raw_body
 #define media_raw_body scoped_media_raw_body
+#undef deep_pairs
+#define deep_pairs scoped_deep_pairs
 #undef binary_names
 #define binary_names scoped_binary_names
 #undef binary_source_describe
@@ -208,6 +224,8 @@
 #define fetcher_util scoped_fetcher_util
 #undef http_fetch
 #define http_fetch scoped_http_fetch
+#undef http_fetch_hop
+#define http_fetch_hop scoped_http_fetch_hop
 #undef utility_fetch
 #define utility_fetch scoped_utility_fetch
 #undef done_util

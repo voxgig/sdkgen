@@ -5,7 +5,7 @@
 ;; client's options and the context's point, and the transport asks it.
 (in-ns 'sdk.core)
 
-(declare ctx-error lower mget out-get upper)
+(declare ctx-error lower mget out-get resolve-location upper)
 
 (def ^:private DEFAULT-PORT {"http" 80 "https" 443 "ws" 80 "wss" 443 "ftp" 21})
 
@@ -40,7 +40,7 @@
   (try
     (let [from (URI. base)
           from (if (and (.getRawAuthority from) (empty? (.getRawPath from))) (URI. (str base "/")) from)]
-      (str (.resolve from (URI. ref))))
+      (str (resolve-location from ref)))
     (catch java.net.URISyntaxException _ ref)
     (catch IllegalArgumentException _ ref)))
 
@@ -120,6 +120,12 @@
 (defn bare? [fetchdef]
   (and (instance? java.util.Map fetchdef)
        (instance? java.util.Map (.get ^java.util.Map fetchdef "bare"))))
+
+;; The client's own tls trust judges the API's origins, and where a request that
+;; is not bare began, as its credentials went there.
+(defn trust-holds? [ctx url first-url fetchdef]
+  (boolean (or (and (not (bare? fetchdef)) (= (origin-of first-url) (origin-of url)))
+               (api-origin ctx url))))
 
 ;; The record of a bare request: its definition's, else its call's for the URL.
 ;; While a call has one on its way, a request to neither its URL nor one of the

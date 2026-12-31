@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 
 use codec_entities::{entity, new_client, CodecEntity, Handle};
 use RUSTCRATE::core::control::{BinaryCtrl, DigestInfo, Progress, ResumeToken};
-use RUSTCRATE::core::helpers::{get_str, getp, jo, setp};
+use RUSTCRATE::core::helpers::{get_str, getp, getpath, ja, jo, setp};
 use RUSTCRATE::core::types::FetcherFn;
 use RUSTCRATE::feature::binary::plugin::plugins;
 use RUSTCRATE::feature::binary::{FileTruncate, FileWrite, FILE_TRUNCATE, FILE_WRITE};
@@ -4552,6 +4552,19 @@ fn session_of(cl: &codec_entities::Client, r: &SessionRef) -> Box<dyn codec_enti
     entity(cl, &r.entity).and_then(|e| e.session).expect("a session entity")
 }
 
+// A client each operation of whose session entity declares this server.
+fn serving(cl: codec_entities::Client, r: &SessionRef, url: &str) -> codec_entities::Client {
+    let ops = getpath(&["entity", r.entity.as_str(), "op"], &cl.get_root_ctx().config.borrow());
+    for name in keys(&ops) {
+        if let Value::List(points) = getpath(&[name.as_str(), "points"], &ops) {
+            for point in points.borrow().iter() {
+                setp(point, "servers", ja(vec![jo(vec![("url", Value::str(url))])]));
+            }
+        }
+    }
+    cl
+}
+
 fn opened(cl: &codec_entities::Client, r: &SessionRef, size: usize) -> Result<Box<dyn codec_entities::Session>, String> {
     let s = session_of(cl, r);
     s.create(o(vec![("size", n(size as u64))]), OpWith::default()).map_err(|e| format!("create: {}", e.msg))?;
@@ -4849,6 +4862,22 @@ fn session_cases(net: &SessNet, found: &[SessionRef]) -> Vec<SessionCase> {
         let resumed = session_of(&again, r).resume(&token).map_err(|e| e.msg)?;
         resumed.send(bytes_src(session_content(6)), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
         eq(nt.stored(token.matched.get("id").map(|s| s.as_str()).unwrap_or("")) == session_content(6), true, "stored")
+    }));
+
+    let nt = net.clone();
+    add("a token on the server its operations declare resumes there", Box::new(move |r| {
+        let client = || serving(client_at("", chunked(2000, Some(1)), Value::Noval), r, &nt.base);
+        let ent = opened(&client(), r, SESSION_SIZE)?;
+        nt.fault("drop");
+        refused(ent.send(bytes_src(session_content(10)), Value::Noval, BinaryCtrl::default()))?;
+        let text = ent.token().map_err(|e| e.msg)?.to_json();
+        let mut token = RUSTCRATE::core::control::SessionToken::from_json(&text).map_err(|e| e.msg)?;
+        check(token.url.clone().unwrap_or_default().starts_with(&nt.base), "the session is on another server")?;
+        let resumed = session_of(&client(), r).resume(&token).map_err(|e| e.msg)?;
+        resumed.send(bytes_src(session_content(10)), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+        eq(nt.stored(token.matched.get("id").map_or("", |id| id.as_str())) == session_content(10), true, "stored")?;
+        token.url = Some(format!("{}/x", nt.state.lock().unwrap().other));
+        eq(code(session_of(&client(), r).resume(&token)).as_str(), "binary_resume_invalid", "another origin")
     }));
 
     // The token is a record of its own: what it cannot hold (no token, a

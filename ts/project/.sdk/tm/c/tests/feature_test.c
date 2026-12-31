@@ -2302,25 +2302,25 @@ static const char* PAGING_CASES =
   "    \"urls\": [\"/w\"], \"paging\": {\"cursor\": \"c9\", \"hasMore\": false}},"
   "  {\"name\": \"a total\", \"page\": {\"total\": \"body.meta.count\"},"
   "    \"res\": {\"meta\": {\"count\": 240}},"
-  "    \"urls\": [\"/w?page=1\"], \"paging\": {\"totalCount\": 240, \"hasMore\": false}},"
+  "    \"urls\": [\"/w\"], \"paging\": {\"totalCount\": 240, \"hasMore\": false}},"
   "  {\"name\": \"a total the header states\", \"page\": {\"total\": \"body.meta.count\"},"
   "    \"headers\": {\"x-total-count\": \"5\"}, \"res\": {\"meta\": {\"count\": 240}},"
-  "    \"urls\": [\"/w?page=1\"], \"paging\": {\"totalCount\": 5, \"hasMore\": false}},"
+  "    \"urls\": [\"/w\"], \"paging\": {\"totalCount\": 5, \"hasMore\": false}},"
   "  {\"name\": \"a relative next link at another path\", \"page\": {\"next\": \"body.links.next\"},"
   "    \"options\": {\"next\": \"url\"}, \"res\": {\"links\": {\"next\": \"?after=2\"}},"
-  "    \"urls\": [\"/w?page=1\", \"/w?after=2\"], \"paging\": {\"next\": \"/w?after=2\", \"hasMore\": true}},"
+  "    \"urls\": [\"/w\", \"/w?after=2\"], \"paging\": {\"next\": \"/w?after=2\", \"hasMore\": true}},"
   "  {\"name\": \"a route that takes a cursor\", \"query\": [\"cursor\"],"
   "    \"res\": {}, \"urls\": [\"/w\"], \"paging\": {\"hasMore\": false}},"
   "  {\"name\": \"a route that takes a cursor and a page number\", \"query\": [\"cursor\", \"page\"],"
   "    \"res\": {}, \"urls\": [\"/w?page=1\"], \"paging\": {\"hasMore\": false}},"
   "  {\"name\": \"a blank cursor\","
   "    \"answers\": [{\"res\": {\"next_cursor\": \"c2\"}}, {\"res\": {\"next_cursor\": \" \"}}],"
-  "    \"urls\": [\"/w?page=1\", \"/w?cursor=c2\"],"
+  "    \"urls\": [\"/w\", \"/w?cursor=c2\"],"
   "    \"paging\": {\"cursor\": null, \"hasMore\": false, \"unreachable\": null}},"
   "  {\"name\": \"a blank header\","
   "    \"answers\": [{\"res\": {}, \"headers\": {\"x-next-page\": \"2\"}},"
   "      {\"res\": {}, \"headers\": {\"x-next-page\": \"\", \"x-total-count\": \"\"}}],"
-  "    \"urls\": [\"/w?page=1\", \"/w?page=2\"],"
+  "    \"urls\": [\"/w\", \"/w?page=2\"],"
   "    \"paging\": {\"nextPage\": null, \"totalCount\": null, \"hasMore\": false}},"
   "  {\"name\": \"a cursor of 0\", \"query\": [\"cursor\"],"
   "    \"answers\": [{\"res\": {\"next_cursor\": 7}}, {\"res\": {\"next_cursor\": 0}}],"
@@ -2328,10 +2328,10 @@ static const char* PAGING_CASES =
   "  {\"name\": \"a next page of 0\","
   "    \"answers\": [{\"res\": {}, \"headers\": {\"x-next-page\": \"2\"}},"
   "      {\"res\": {}, \"headers\": {\"x-next-page\": \"0\"}}],"
-  "    \"urls\": [\"/w?page=1\", \"/w?page=2\"], \"paging\": {\"nextPage\": null, \"hasMore\": false}},"
+  "    \"urls\": [\"/w\", \"/w?page=2\"], \"paging\": {\"nextPage\": null, \"hasMore\": false}},"
   "  {\"name\": \"a next page of false\","
   "    \"answers\": [{\"res\": {\"next_page\": 2}}, {\"res\": {\"next_page\": false}}],"
-  "    \"urls\": [\"/w?page=1\", \"/w?page=2\"], \"paging\": {\"nextPage\": null, \"hasMore\": false}},"
+  "    \"urls\": [\"/w\", \"/w?page=2\"], \"paging\": {\"nextPage\": null, \"hasMore\": false}},"
   "  {\"name\": \"more pages by their number\", \"query\": [\"page\"],"
   "    \"answers\": [{\"res\": {\"has_more\": true}}, {\"res\": {\"has_more\": true}},"
   "      {\"res\": {\"has_more\": false}}],"
@@ -2343,19 +2343,19 @@ static const char* PAGING_CASES =
   "    \"bodies\": [{\"page\": 1}, {\"page\": 2}]},"
   "  {\"name\": \"more pages and nothing to ask with\","
   "    \"answers\": [{\"res\": {\"has_more\": true}}],"
-  "    \"urls\": [\"/w?page=1\"],"
+  "    \"urls\": [\"/w\"],"
   "    \"paging\": {\"nextPage\": null, \"hasMore\": false, \"unreachable\": true}},"
-  "  {\"name\": \"a link to the page just asked for\", \"options\": {\"limit\": 5},"
+  "  {\"name\": \"a link to the page just asked for\", \"query\": [\"page\"], \"options\": {\"limit\": 5},"
   "    \"answers\": [{\"res\": {\"next\": \"/w?page=1\"}}],"
   "    \"urls\": [\"/w?limit=5&page=1\"],"
   "    \"paging\": {\"next\": \"/w?page=1\", \"hasMore\": false, \"unreachable\": true}},"
-  "  {\"name\": \"the page number just asked for\","
+  "  {\"name\": \"the page number just asked for\", \"query\": [\"page\"],"
   "    \"answers\": [{\"res\": {\"next_page\": 2}}, {\"res\": {\"next_page\": 2}}],"
   "    \"urls\": [\"/w?page=1\", \"/w?page=2\"],"
   "    \"paging\": {\"nextPage\": 2, \"hasMore\": false, \"unreachable\": true}},"
   "  {\"name\": \"a cursor that comes back\","
   "    \"answers\": [{\"res\": {\"next_cursor\": \"c2\"}}, {\"res\": {\"next_cursor\": \"c2\"}}],"
-  "    \"urls\": [\"/w?page=1\", \"/w?cursor=c2\"],"
+  "    \"urls\": [\"/w\", \"/w?cursor=c2\"],"
   "    \"paging\": {\"cursor\": \"c2\", \"hasMore\": false, \"unreachable\": true}},"
   "  {\"name\": \"a scroll until a page is empty\", \"query\": [\"cursor\"],"
   "    \"page\": {\"cursor\": \"headers.x-cursor\"},"
@@ -2378,21 +2378,21 @@ static const char* PAGING_CASES =
   "    \"urls\": [\"/w?page=1\", \"/w?page=2\"], \"paging\": {\"hasMore\": false}},"
   "  {\"name\": \"a cursor beside an empty next cursor\","
   "    \"answers\": [{\"res\": {\"cursor\": \"c1\", \"next_cursor\": null}}],"
-  "    \"urls\": [\"/w?page=1\"], \"paging\": {\"cursor\": null, \"hasMore\": false}},"
+  "    \"urls\": [\"/w\"], \"paging\": {\"cursor\": null, \"hasMore\": false}},"
   "  {\"name\": \"a link to another origin\","
   "    \"answers\": [{\"res\": {\"next\": \"https://other.test/w?page=2\"}}],"
-  "    \"urls\": [\"/w?page=1\"],"
+  "    \"urls\": [\"/w\"],"
   "    \"paging\": {\"next\": null, \"foreign\": \"https://other.test/w?page=2\","
   "      \"hasMore\": false, \"unreachable\": true}},"
   "  {\"name\": \"a URL for the next page\","
   "    \"answers\": [{\"res\": {\"next_page\": \"http://api.test/w?page=2\"}}, {\"res\": {\"next_page\": null}}],"
-  "    \"urls\": [\"/w?page=1\", \"/w?page=2\"], \"paging\": {\"next\": null, \"nextPage\": null, \"hasMore\": false}},"
+  "    \"urls\": [\"/w\", \"/w?page=2\"], \"paging\": {\"next\": null, \"nextPage\": null, \"hasMore\": false}},"
   "  {\"name\": \"a path for the next page\","
   "    \"answers\": [{\"res\": {\"nextPage\": \"/w?after=2\"}}, {\"res\": {\"nextPage\": \"\"}}],"
-  "    \"urls\": [\"/w?page=1\", \"/w?after=2\"], \"paging\": {\"next\": null, \"nextPage\": null, \"hasMore\": false}},"
+  "    \"urls\": [\"/w\", \"/w?after=2\"], \"paging\": {\"next\": null, \"nextPage\": null, \"hasMore\": false}},"
   "  {\"name\": \"a page number where a next is a link\", \"options\": {\"next\": \"url\"},"
   "    \"answers\": [{\"res\": {\"next_page\": \"2\"}}, {\"res\": {}}],"
-  "    \"urls\": [\"/w?page=1\", \"/w?page=2\"], \"paging\": {\"next\": null, \"hasMore\": false}},"
+  "    \"urls\": [\"/w\", \"/w?page=2\"], \"paging\": {\"next\": null, \"hasMore\": false}},"
   "  {\"name\": \"a next that is a page number\", \"query\": [\"page\"],"
   "    \"answers\": [{\"res\": {\"next\": 2}}, {\"res\": {\"next\": \"3\"}}, {\"res\": {\"next\": null}}],"
   "    \"urls\": [\"/w?page=1\", \"/w?page=2\", \"/w?page=3\"],"
@@ -2409,11 +2409,11 @@ static const char* PAGING_CASES =
   "  {\"name\": \"a link inside a next\","
   "    \"answers\": [{\"res\": {\"next\": {\"href\": \"?after=2\"}}}, {\"res\": {\"next\": {\"url\": \"/w?after=3\"}}},"
   "      {\"res\": {\"next\": {\"page\": 4}}}],"
-  "    \"urls\": [\"/w?page=1\", \"/w?after=2\", \"/w?after=3\"],"
+  "    \"urls\": [\"/w\", \"/w?after=2\", \"/w?after=3\"],"
   "    \"paging\": {\"next\": null, \"cursor\": null, \"hasMore\": false}},"
   "  {\"name\": \"a link inside an object at another path\", \"page\": {\"next\": \"body._links.next\"},"
   "    \"answers\": [{\"res\": {\"_links\": {\"next\": {\"href\": \"?page=2\"}}}}, {\"res\": {\"_links\": {}}}],"
-  "    \"urls\": [\"/w?page=1\", \"/w?page=2\"], \"paging\": {\"next\": null, \"cursor\": null, \"hasMore\": false}},"
+  "    \"urls\": [\"/w\", \"/w?page=2\"], \"paging\": {\"next\": null, \"cursor\": null, \"hasMore\": false}},"
   "  {\"name\": \"a next that is a flag\", \"query\": [\"page\"],"
   "    \"answers\": [{\"res\": {\"next\": true}}, {\"res\": {\"next\": false}}],"
   "    \"urls\": [\"/w?page=1\", \"/w?page=2\"], \"paging\": {\"cursor\": null, \"nextPage\": null, \"hasMore\": false}},"
@@ -2480,7 +2480,7 @@ static const char* PAGING_CASES =
   "    \"urls\": [\"/w?page=1\"], \"paging\": {\"nextPage\": null, \"hasMore\": false, \"unreachable\": null}},"
   "  {\"name\": \"a page count on a route that takes no page\","
   "    \"answers\": [{\"res\": {\"totalPages\": 3}}],"
-  "    \"urls\": [\"/w?page=1\"], \"paging\": {\"nextPage\": null, \"hasMore\": false, \"unreachable\": null}},"
+  "    \"urls\": [\"/w\"], \"paging\": {\"nextPage\": null, \"hasMore\": false, \"unreachable\": null}},"
   "  {\"name\": \"a page count from page 0\", \"page\": {\"pages\": \"headers.x-pages\"}, \"query\": [\"page\"],"
   "    \"options\": {\"startPage\": 0}, \"answers\": [{\"res\": [1, 2], \"headers\": {\"x-pages\": \"3\"}},"
   "      {\"res\": [3, 4], \"headers\": {\"x-pages\": \"3\"}}, {\"res\": [5], \"headers\": {\"x-pages\": \"3\"}}],"
@@ -2490,6 +2490,33 @@ static const char* PAGING_CASES =
   "    \"answers\": [{\"res\": [1, 2], \"headers\": {\"x-next-page\": \"1\"}},"
   "      {\"res\": [3, 4], \"headers\": {\"x-next-page\": \"2\"}}, {\"res\": [5], \"headers\": {\"x-next-page\": \"\"}}],"
   "    \"urls\": [\"/w?page=0\", \"/w?page=1\", \"/w?page=2\"], \"paging\": {\"nextPage\": null, \"hasMore\": false}},"
+  "  {\"name\": \"a cursor under the name the model records\", \"query\": [\"marker\"],"
+  "    \"page\": {\"cursor\": \"body.next_marker\", \"param\": {\"cursor\": \"marker\"}},"
+  "    \"answers\": [{\"res\": {\"next_marker\": \"m2\"}}, {\"res\": {\"next_marker\": \"\"}}],"
+  "    \"urls\": [\"/w\", \"/w?marker=m2\"], \"paging\": {\"cursor\": null, \"hasMore\": false}},"
+  "  {\"name\": \"a page number and a size under the names the model records\", \"options\": {\"limit\": 2},"
+  "    \"query\": [\"pageNumber\", \"perPage\"], \"page\": {\"param\": {\"page\": \"pageNumber\", \"limit\": \"perPage\"}, \"start\": 0},"
+  "    \"answers\": [{\"res\": {\"totalPages\": 2}}, {\"res\": {\"totalPages\": 2}}],"
+  "    \"urls\": [\"/w?pageNumber=0&perPage=2\", \"/w?pageNumber=1&perPage=2\"],"
+  "    \"paging\": {\"nextPage\": null, \"hasMore\": false, \"unreachable\": null}},"
+  "  {\"name\": \"a name an option sets over the one the model records\", \"query\": [\"after\", \"marker\"],"
+  "    \"options\": {\"cursorParam\": \"after\"}, \"page\": {\"cursor\": \"body.next_marker\", \"param\": {\"cursor\": \"marker\"}},"
+  "    \"answers\": [{\"res\": {\"next_marker\": \"m2\"}}, {\"res\": {\"next_marker\": null}}],"
+  "    \"urls\": [\"/w\", \"/w?after=m2\"], \"paging\": {\"cursor\": null, \"hasMore\": false}},"
+  "  {\"name\": \"a first page an option sets over the one the model records\", \"query\": [\"page\"],"
+  "    \"options\": {\"startPage\": 1}, \"page\": {\"start\": 0}, \"answers\": [{\"res\": {\"totalPages\": 1}}],"
+  "    \"urls\": [\"/w?page=1\"], \"paging\": {\"nextPage\": null, \"hasMore\": false, \"unreachable\": null}},"
+  "  {\"name\": \"a place whose name holds a dot\", \"page\": {\"next\": \"body.@odata.nextLink\"},"
+  "    \"answers\": [{\"res\": {\"@odata.nextLink\": \"http://api.test/w?skip=2\"}}, {\"res\": {}}],"
+  "    \"urls\": [\"/w\", \"/w?skip=2\"], \"paging\": {\"next\": null, \"hasMore\": false}},"
+  "  {\"name\": \"a place inside another whose name holds a dot\", \"page\": {\"cursor\": \"body.meta.next.id\"},"
+  "    \"query\": [\"cursor\"], \"answers\": [{\"res\": {\"meta\": {\"next.id\": \"c2\"}}}, {\"res\": {\"meta\": {}}}],"
+  "    \"urls\": [\"/w\", \"/w?cursor=c2\"], \"paging\": {\"cursor\": null, \"hasMore\": false}},"
+  "  {\"name\": \"a first page an option sets on a route that declares no page\", \"options\": {\"startPage\": 1},"
+  "    \"answers\": [{\"res\": {\"next_page\": 2}}, {\"res\": {}}],"
+  "    \"urls\": [\"/w?page=1\", \"/w?page=2\"], \"paging\": {\"nextPage\": null, \"hasMore\": false}},"
+  "  {\"name\": \"a first page an option sets on a route that takes a cursor\", \"options\": {\"startPage\": 1},"
+  "    \"query\": [\"cursor\"], \"answers\": [{\"res\": {}}], \"urls\": [\"/w\"], \"paging\": {\"cursor\": null, \"hasMore\": false}},"
   "  {\"name\": \"GraphQL cursors\", \"vars\": [\"after\"], \"body\": {\"query\": \"q\"},"
   "    \"answers\": [{\"res\": {\"data\": {\"w\": {\"pageInfo\": {\"endCursor\": \"c2\", \"hasNextPage\": true}}}}},"
   "      {\"res\": {\"data\": {\"w\": {\"pageInfo\": {\"endCursor\": \"c3\", \"hasNextPage\": false}}}}}],"
@@ -2522,9 +2549,13 @@ static voxgig_value* paging_point(voxgig_value* c) {
     voxgig_value* parts = v_map();
     voxgig_map* m = voxgig_as_map(page);
     for (size_t i = 0; i < m->len; i++) {
-      char path[64];
-      snprintf(path, sizeof(path), "`%s`", voxgig_as_string(m->entries[i].value));
-      setp(parts, m->entries[i].key, v_str(path));
+      voxgig_value* held = m->entries[i].value;
+      if (voxgig_is_string(held)) {
+        char path[64];
+        snprintf(path, sizeof(path), "`%s`", voxgig_as_string(held));
+        held = v_str(path);
+      }
+      setp(parts, m->entries[i].key, held);
     }
     setp(transform, "page", parts);
   }
@@ -2596,6 +2627,11 @@ static void test_paging_follows_what_the_config_says(void) {
   }
 }
 
+static FhOpSpec op_numbered(FhOpSpec o) {
+  o.point = paging_point(cmap(1, "query", clist(1, v_str("page"))));
+  return o;
+}
+
 static void test_paging_stamps_page_limit_and_reads_headers(void) {
   if (!fh_present("paging")) return;
   voxgig_value* calls;
@@ -2603,7 +2639,7 @@ static void test_paging_stamps_page_limit_and_reads_headers(void) {
   Feature* f = feature_paging_new();
   FhFeat feats[] = {{f, cmap(1, "limit", v_num(2))}};
   FhHarness h = fh_make(srv, feats, 1);
-  FhOpResult res = fh_op(&h, op_list_path("/w"));
+  FhOpResult res = fh_op(&h, op_numbered(op_list_path("/w")));
   CHECK(strstr(rec_url(calls, 0), "page=1") != NULL, "paging: page=1 stamped");
   CHECK(strstr(rec_url(calls, 0), "limit=2") != NULL, "paging: limit=2 stamped");
   voxgig_value* paging = res.result->paging;
@@ -2666,15 +2702,28 @@ static voxgig_value* rep_paging_slash_cursor(void* ud, int64_t n, voxgig_value* 
   return fh_response(200, cmap(1, "next", n == 1 ? v_str("/c3") : v_null()), v_undef());
 }
 
-// The documented hasMore loop, one request per page.
-static voxgig_value* paging_walk_with(FhReplyFn reply, voxgig_value* options, voxgig_value** paging) {
+// A page that links to each of these in turn, then to nothing.
+static voxgig_value* rep_paging_linking(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)fd; (void)ctx; *e = NULL;
+  voxgig_value* link = voxgig_getelem((voxgig_value*)ud, v_int(n - 1), v_undef());
+  if (!voxgig_is_string(link)) return fh_response(200, clist(0), v_undef());
+  char text[256];
+  snprintf(text, sizeof(text), "<%s>; rel=\"next\"", voxgig_as_string(link));
+  return fh_response(200, clist(0), cmap(1, "link", v_str(text)));
+}
+
+// The documented hasMore loop, one request per page, of an operation that takes
+// a page number and declares the servers of the point given.
+static voxgig_value* paging_walk_at(FhReplyFn reply, void* ud, voxgig_value* options, voxgig_value* point,
+                                    voxgig_value** paging) {
   voxgig_value* calls;
-  Fetcher* srv = fh_recorder(reply, NULL, &calls);
+  Fetcher* srv = fh_recorder(reply, ud, &calls);
   Feature* f = feature_paging_new();
   FhFeat feats[] = {{f, options}};
   FhHarness h = fh_make(srv, feats, 1);
   *paging = v_map();
-  FhOpSpec o = op_list_path("/w");
+  FhOpSpec o = op_numbered(op_list_path("/w"));
+  if (point) setp(o.point, "servers", getp(point, "servers"));
   o.ctrl = cmap(1, "paging", *paging);
   fh_op(&h, o);
   bool more = false;
@@ -2682,6 +2731,10 @@ static voxgig_value* paging_walk_with(FhReplyFn reply, voxgig_value* options, vo
     fh_op(&h, o);
   }
   return calls;
+}
+
+static voxgig_value* paging_walk_with(FhReplyFn reply, voxgig_value* options, voxgig_value** paging) {
+  return paging_walk_at(reply, NULL, options, NULL, paging);
 }
 
 static voxgig_value* paging_walk(FhReplyFn reply, voxgig_value** paging) {
@@ -2709,6 +2762,47 @@ static void test_paging_foreign_link_ends_the_walk(void) {
   const char* want[] = { "http://api.test/w?page=1" };
   check_walk_n(calls, paging, want, 1, "paging: a foreign link ends the walk");
   CHECK_STR_EQ(get_str(paging, "foreign"), "https://elsewhere.test/w?after=b3", "paging: the foreign link is kept");
+}
+
+// A point whose operation declares this server.
+static voxgig_value* declaring(const char* url) {
+  return cmap(1, "servers", clist(1, cmap(1, "url", v_str(url))));
+}
+
+static void test_paging_a_link_to_a_server_the_operation_declares_is_followed_there(void) {
+  if (!fh_present("paging")) return;
+  const char* want[] = { "http://api.test/w?page=1", "https://files.api.test/v1/w?after=b3" };
+  voxgig_value* links = clist(1, v_str(want[1]));
+  voxgig_value* paging;
+  voxgig_value* calls = paging_walk_at(rep_paging_linking, links, v_undef(),
+                                       declaring("https://files.api.test/v1"), &paging);
+  check_walk_n(calls, paging, want, 2, "paging: a declared server's link is followed there");
+  CHECK(v_is_noval(getp(paging, "foreign")), "paging: no foreign link");
+  calls = paging_walk_at(rep_paging_linking, links, v_undef(), NULL, &paging);
+  check_walk_n(calls, paging, want, 1, "paging: the same link where none is declared");
+  CHECK_STR_EQ(get_str(paging, "foreign"), want[1], "paging: the foreign link is kept");
+}
+
+static void test_paging_one_path_on_two_of_the_servers_is_two_requests(void) {
+  if (!fh_present("paging")) return;
+  const char* want[] = { "http://api.test/w?page=1", "https://files.api.test/w?page=1" };
+  voxgig_value* again = v_str(want[1]);
+  voxgig_value* paging;
+  voxgig_value* calls = paging_walk_at(rep_paging_linking, clist(3, again, again, again), v_undef(),
+                                       declaring("https://files.api.test"), &paging);
+  check_walk_n(calls, paging, want, 2, "paging: one path on two of the servers");
+  CHECK(v_eq(getp(paging, "unreachable"), v_bool(true)), "paging: the repeated page is unreachable");
+}
+
+static void test_paging_a_path_in_a_link_from_a_declared_server_it_followed_stays_on_that_server(void) {
+  if (!fh_present("paging")) return;
+  const char* want[] = { "http://api.test/w?page=1", "https://files.api.test/v1/w?after=b3",
+    "https://files.api.test/v1/w?after=c4" };
+  voxgig_value* links = clist(2, v_str(want[1]), v_str("/v1/w?after=c4"));
+  voxgig_value* paging;
+  voxgig_value* calls = paging_walk_at(rep_paging_linking, links, v_undef(),
+                                       declaring("https://files.api.test/v1"), &paging);
+  check_walk(calls, paging, want, "paging: a path stays on the declared server it came from");
 }
 
 static void test_paging_cursor_mode_sends_a_slash_cursor(void) {
@@ -2779,7 +2873,7 @@ static void test_paging_non_list_not_paged(void) {
   Feature* f = feature_paging_new();
   FhFeat feats[] = {{f, v_undef()}};
   FhHarness h = fh_make(srv, feats, 1);
-  fh_op(&h, op_load_path("/w/1"));
+  fh_op(&h, op_numbered(op_load_path("/w/1")));
   CHECK(strstr(rec_url(calls, 0), "page=") == NULL, "paging: no page param on load");
 }
 
@@ -2790,7 +2884,7 @@ static void test_paging_inactive_stamps_nothing(void) {
   Feature* f = feature_paging_new();
   FhFeat feats[] = {{f, cmap(1, "active", v_bool(false))}};
   FhHarness h = fh_make(srv, feats, 1);
-  fh_op(&h, op_list_path("/w"));
+  fh_op(&h, op_numbered(op_list_path("/w")));
   CHECK(strstr(rec_url(calls, 0), "page=") == NULL, "paging inactive: no stamp");
 }
 
@@ -3418,6 +3512,129 @@ static void test_validate_binary_content(void) {
 #endif
 }
 
+// =============================================================================
+// the origins of the API
+// =============================================================================
+
+// Prices itself, and notes each request as bare or the API's.
+static voxgig_value* rep_origin_noted(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)n; (void)ctx; *e = NULL;
+  voxgig_list_push(voxgig_as_list((voxgig_value*)ud), v_str(is_bare(fd) ? "bare" : "api"));
+  return fh_response(200, v_map(), cmap(1, "x-cost", v_str("5")));
+}
+
+static void test_origin_cost_ratelimit_and_cache_leave_a_bare_request_out_of_what_they_count(void) {
+  if (!fh_present("cost,ratelimit,cache")) return;
+  FhClock clock = fh_clock_new();
+  Feature* cost = feature_cost_new();
+  Feature* rate = feature_ratelimit_new();
+  Feature* cache = feature_cache_new();
+  FhFeat feats[] = {
+    {cost, cmap(1, "header", v_str("x-cost"))},
+    {rate, cmap(4, "rate", v_num(1), "burst", v_num(3), "now", fh_now_fn(&clock),
+                "sleep", fh_sleep_fn(&clock))},
+    {cache, cmap(1, "ttl", v_num(10000))},
+  };
+  voxgig_value* sent = v_list();
+  FhHarness h = fh_make(fh_recorder(rep_origin_noted, sent, NULL), feats, 3);
+  for (int i = 0; i < 2; i++) {
+    CtxSpec cs;
+    memset(&cs, 0, sizeof(cs));
+    PNError* err = NULL;
+    voxgig_value* res = bare_request(make_context_util(cs, h.rootctx), "https://files.test/file",
+                                     cmap(1, "method", v_str("GET")), &err);
+    CHECK(NULL == err && 200 == to_int(getp(res, "status")), "origin: a bare request");
+  }
+  CHECK(v_eq(sent, clist(2, v_str("bare"), v_str("bare"))), "origin: both bare requests sent");
+  voxgig_value* priced = feature_track(cost);
+  CHECK_INT_EQ(to_int(getp(getp(priced, "total"), "attempts")), 0, "origin: no attempt priced");
+  CHECK(v_is_noval(getp(priced, "last")), "origin: no price recorded");
+  CHECK_INT_EQ(fh_track_int(cache, "miss") + fh_track_int(cache, "hit"), 0, "origin: none seen by the cache");
+
+  fh_op(&h, op_load_path("/w/1"));
+  CHECK_STR_EQ(get_str(getp(feature_track(cost), "last"), "source"), "header", "origin: priced by its header");
+  fh_op(&h, op_load_path("/w/1"));
+  CHECK(v_eq(sent, clist(3, v_str("bare"), v_str("bare"), v_str("api"))), "origin: one API request sent");
+  CHECK_INT_EQ(to_int(getp(getp(feature_track(cost), "total"), "attempts")), 1, "origin: one attempt priced");
+  CHECK_INT_EQ(fh_track_int(cache, "miss"), 1, "origin: one answer stored");
+  CHECK_INT_EQ(fh_track_int(cache, "hit"), 1, "origin: one answer replayed");
+
+  // The bucket holds three, so what is left of it shows what was taken.
+  fh_op(&h, op_load_path("/w/2"));
+  fh_op(&h, op_load_path("/w/3"));
+  CHECK_INT_EQ(fh_track_int(rate, "throttled"), 0, "origin: a token for each API request");
+  fh_op(&h, op_load_path("/w/4"));
+  CHECK_INT_EQ(fh_track_int(rate, "throttled"), 1, "origin: and for no more");
+}
+
+// Prices itself, and names the URL that gave it, as this SDK's transport does,
+// where the case has one.
+static voxgig_value* rep_origin_answered(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)n; (void)fd; (void)ctx; *e = NULL;
+  voxgig_value* res = fh_response(200, v_map(), cmap(1, "x-cost", v_str("5")));
+  if (ud) setp(res, "url", v_str((const char*)ud));
+  return res;
+}
+
+// The source of the price of a load on this point, NULL for none, whose answer
+// names this URL, NULL for none.
+static const char* priced_by(FhHarness* h, Feature* cost, voxgig_value* point) {
+  FhOpSpec o = op_load_path("/planet/p01");
+  o.point = point;
+  CHECK(fh_op(h, o).ok, "origin: the priced load");
+  const char* source = get_str(getp(feature_track(cost), "last"), "source");
+  return source ? source : "";
+}
+
+static FhFeat pricing(Feature* cost) {
+  FhFeat out = {cost, cmap(2, "header", v_str("x-cost"), "unit", v_num(1))};
+  return out;
+}
+
+static void test_origin_cost_reads_a_price_only_from_an_answer_on_the_apis_origins(void) {
+  if (!fh_present("cost")) return;
+  const struct { const char* answered; voxgig_value* point; const char* source; } hops[] = {
+    {"https://files.test/landed", declaring("https://files.test/v1"), "header"},
+    {"https://elsewhere.test/landed", declaring("https://files.test/v1"), "unit"},
+    {"https://files.test/landed", NULL, "unit"},
+  };
+  for (size_t i = 0; i < 3; i++) {
+    Feature* cost = feature_cost_new();
+    FhFeat feats[] = {pricing(cost)};
+    FhHarness h = fh_make(fh_recorder(rep_origin_answered, (void*)hops[i].answered, NULL), feats, 1);
+    CHECK_STR_EQ(priced_by(&h, cost, hops[i].point), hops[i].source, hops[i].answered);
+  }
+}
+
+static void test_origin_cost_reads_a_price_from_an_answer_that_names_no_origin(void) {
+  if (!fh_present("cost")) return;
+  const char* bases[] = { "", "http://api.test" };
+  for (size_t i = 0; i < 2; i++) {
+    Feature* cost = feature_cost_new();
+    FhFeat feats[] = {pricing(cost)};
+    FhHarness h = fh_make_opts(cmap(1, "base", v_str(bases[i])),
+                               fh_recorder(rep_origin_answered, NULL, NULL), feats, 1);
+    // A transport given a relative URL, which its answer does not name either.
+    h.base = "";
+    CHECK_STR_EQ(priced_by(&h, cost, NULL), "header", bases[i]);
+  }
+}
+
+static void test_origin_cost_behind_the_cache_reads_no_price_from_another_origins_answer(void) {
+  if (!fh_present("cache,cost")) return;
+  Feature* cost = feature_cost_new();
+  Feature* cache = feature_cache_new();
+  FhFeat feats[] = {{cache, cmap(1, "ttl", v_num(10000))}, pricing(cost)};
+  Fetcher* server = fh_recorder(rep_origin_answered, "https://elsewhere.test/landed", NULL);
+  FhHarness h = fh_make(server, feats, 2);
+  const char* rounds[] = { "origin: stored", "origin: replayed" };
+  for (size_t i = 0; i < 2; i++) {
+    CHECK_STR_EQ(priced_by(&h, cost, declaring("https://files.test/v1")), "unit", rounds[i]);
+  }
+  CHECK_INT_EQ(fh_track_int(cache, "miss"), 1, "origin: one answer stored");
+  CHECK_INT_EQ(fh_track_int(cache, "hit"), 1, "origin: one answer replayed");
+}
+
 int main(void) {
   // netsim
   RUN(test_netsim_fixed_latency_then_delegate);
@@ -3559,6 +3776,9 @@ int main(void) {
   RUN(test_paging_query_only_link_keeps_the_path);
   RUN(test_paging_path_relative_link_resolves_against_the_request);
   RUN(test_paging_foreign_link_ends_the_walk);
+  RUN(test_paging_a_link_to_a_server_the_operation_declares_is_followed_there);
+  RUN(test_paging_one_path_on_two_of_the_servers_is_two_requests);
+  RUN(test_paging_a_path_in_a_link_from_a_declared_server_it_followed_stays_on_that_server);
   RUN(test_paging_cursor_mode_sends_a_slash_cursor);
   RUN(test_paging_non_list_not_paged);
   RUN(test_paging_inactive_stamps_nothing);
@@ -3591,6 +3811,11 @@ int main(void) {
   RUN(test_letgo_cache);
   RUN(test_metrics_audit_bytes_moved);
   RUN(test_validate_binary_content);
+  // the origins of the API
+  RUN(test_origin_cost_ratelimit_and_cache_leave_a_bare_request_out_of_what_they_count);
+  RUN(test_origin_cost_reads_a_price_only_from_an_answer_on_the_apis_origins);
+  RUN(test_origin_cost_reads_a_price_from_an_answer_that_names_no_origin);
+  RUN(test_origin_cost_behind_the_cache_reads_no_price_from_another_origins_answer);
 
   printf("feature: %d behaviors run\n", TESTS);
   TEST_SUMMARY("feature");

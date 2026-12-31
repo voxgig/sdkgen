@@ -2,13 +2,14 @@
 const { Result } = require('../Result')
 const { BodyPlan } = require('./BinaryUtility')
 const {
-  isForm, isJsonRequest, isRawValue, isStream, defineHeader,
+  headerValue, isForm, isJsonMedia, isJsonRequest, isRawValue, isStream, defineHeader,
 } = require('./MediaUtility')
 const { givenName } = require('./ParamUtility')
 const {
-  bodyForm, headerText, jsonBody, nameMap, plainRecord, queryArg, queryForm, textless,
+  bodyForm, headerText, isOpaque, jsonBody, nameMap, plainRecord, queryArg, queryForm, textless,
 } = require('./PlainUtility')
 const { carriedArgs, dropHeaders, ownNames, placed } = require('./PrepareHeadersUtility')
+const { transferOf } = require('./TransferUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 /** @typedef {InstanceType<typeof import('../types').Spec>} Spec */
@@ -68,12 +69,13 @@ function makeFetchDef(ctx) {
     fetchdef.signal = ctx.ctrl.signal
   }
 
-  if (null != ctx.transfer) {
-    fetchdef.transfer = ctx.transfer
+  const transfer = transferOf(ctx)
+  if (null != transfer) {
+    fetchdef.transfer = transfer
   }
 
   // The core read, without the binary feature, asks for the bytes as stored.
-  if ('read' === ctx.transfer?.direction && 'function' !== typeof ctx.transfer.receive) {
+  if ('read' === transfer?.direction && 'function' !== typeof transfer.receive) {
     const headers = {}
     for (const [name, value] of Object.entries(fetchdef.headers || {})) {
       if ('accept-encoding' !== name.toLowerCase()) {
@@ -95,8 +97,11 @@ function makeFetchDef(ctx) {
   else if (null != spec.body) {
     const body = spec.body
     // A JSON point's body is JSON whatever its value; a scalar elsewhere goes as its text.
+    const json = isJsonRequest(ctx.point)
+    const type = headerValue(spec.headers, 'content-type')
     fetchdef.body = isRawValue(body) || isForm(body) ? body :
-      ['object', 'function', 'symbol'].includes(typeof body) || isJsonRequest(ctx.point) ? jsonBody(body) :
+      ['object', 'function', 'symbol'].includes(typeof body) || json ?
+        jsonBody(body, [], !json && '' !== type && !isJsonMedia(type)) :
         ['number', 'boolean', 'bigint'].includes(typeof body) ? String(body) : body
     if (fetchdef.body instanceof Error) {
       // The error holds a copy of the body, which one that holds itself would never end.
@@ -126,6 +131,9 @@ function refusedText(ctx, spec, headers) {
   const point = ctx.point
   const carried = (/** @type {string} */ kind) => carriedArgs(ctx, kind).map((arg) => [arg.name, arg.val])
   const given = /** @type {[string, any][]} */ ([
+    // One given without its await would pass as an argument that holds nothing.
+    ...[['match', ctx.reqmatch], ['data', ctx.reqdata], ['headers', ctx.ctrl?.headers]]
+      .filter(([, val]) => isOpaque(val)),
     ...Object.entries('graphql' === point?.kind ? {} : spec.params ?? {})
       .map(([name, val]) => [givenName(ctx, name, point?.alias?.[name]), val]),
     ...Object.entries(spec.query ?? {})
@@ -192,5 +200,6 @@ function planBody(ctx, plan, fetchdef) {
 
 
 module.exports = {
-  makeFetchDef
+  makeFetchDef,
+  planBody,
 }

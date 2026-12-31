@@ -1,4 +1,5 @@
 import {
+  cleanSkips,
   cmp,
   each,
   File,
@@ -26,7 +27,8 @@ const TestClean = cmp(function TestClean(props: any) {
     basic: authFact.basic,
   }
 
-  File({ name: 'clean.' + target.ext }, () => Content(render(model, entity, auth)))
+  File({ name: 'clean.' + target.ext }, () =>
+    Content(render(model, entity, auth, cleanSkips(model))))
 })
 
 
@@ -74,7 +76,7 @@ function candidates(entity: any[]): string {
 
 function render(model: any, entity: any[], auth: {
   suppressed: boolean, where: string, name: string, basic: boolean
-}): string {
+}, skips: { body: string, raw: string[], answer: string }): string {
   let requires = ''
   each(entity, (e: any) => {
     requires += `\n            [sdk.entity.${e.name} :as e-${e.name}]`
@@ -327,9 +329,21 @@ function render(model: any, entity: any[], auth: {
 ${candidates(entity)}
    ])
 
+;; The points a candidate's operation has in a client's config.
+(defn- op-points [plain c]
+  (let [at (str/last-index-of (:name c) ".")
+        opcfg (vs/getpath (core/oget (core/client-root-ctx plain) :config)
+                          (str "entity." (subs (:name c) 0 at) ".op." (subs (:name c) (inc at))))
+        points (when (vs/ismap opcfg) (vs/getprop opcfg "points"))]
+    (if (vs/islist points) (vec points) [])))
+
+;; Generated: the operations that answer a plain call with text or bytes.
+(def ^:private RAW-ANSWERS #{${skips.raw.map(cljstr).join(' ')}})
+
 ;; The first operation that completes against a plain 200: with no
 ;; arguments, else with every path parameter its points declare filled in.
-(defn- usable-op []
+;; With data asked for, the first whose answer the SDK reads.
+(defn- usable-op [data]
   (let [plain (construct (doto (t/credential (:credential CANARY))
                            (.put "utility" (vs/jm "fetcher" (fn [_ _ _] [(response 200 (vs/jm "id" "i1") {}) nil])))))]
     (some (fn [c]
@@ -338,20 +352,17 @@ ${candidates(entity)}
                          (assoc c :match match)
                          (catch Throwable _ nil)))
                   [{} (into {} (map (fn [p] [p "p1"]) (:params c)))]))
-          CANDIDATES)))
+          (if data (remove #(contains? RAW-ANSWERS (:name %)) CANDIDATES) CANDIDATES))))
 
 ;; The first operation with a point that is wanted, with all that a call on
 ;; that point needs filled in: each path parameter, and each field its selector
 ;; requires.
 (defn- point-op [wanted]
-  (let [plain (construct (t/credential (:credential CANARY)))
-        config (core/oget (core/client-root-ctx plain) :config)]
+  (let [plain (construct (t/credential (:credential CANARY)))]
     (some (fn [c]
-            (let [at (str/last-index-of (:name c) ".")
-                  opcfg (vs/getpath config (str "entity." (subs (:name c) 0 at) ".op." (subs (:name c) (inc at))))
-                  points (when (vs/ismap opcfg) (vs/getprop opcfg "points"))]
+            (let [op (subs (:name c) (inc (str/last-index-of (:name c) ".")))]
               (some (fn [point]
-                      (when (and (vs/ismap point) (wanted point))
+                      (when (and (vs/ismap point) (wanted point op))
                         (let [params (vs/getprop (vs/getprop point "args") "params")
                               exist (vs/getprop (vs/getprop point "select") "exist")
                               action (vs/getprop (vs/getprop point "select") "$action")
@@ -363,17 +374,19 @@ ${candidates(entity)}
                           (assoc c
                                  :match (cond-> match (some? action) (assoc "$action" action))
                                  :point point))))
-                    (when (vs/islist points) (vec points)))))
-          CANDIDATES)))
+                    (op-points plain c))))
+          (sort-by :name CANDIDATES))))
 
-;; One that sends a raw body the model marks binary.
+;; A write that sends a raw body the model marks binary.
 (defn- binary-op []
-  (point-op (fn [point] (let [body (vs/getprop point "body")]
-                          (and (vs/ismap body) (= "raw" (vs/getprop body "kind"))
-                               (true? (vs/getprop body "binary")))))))
+  (point-op (fn [point op]
+              (let [body (vs/getprop point "body")]
+                (and (contains? #{"create" "patch" "update"} op)
+                     (vs/ismap body) (= "raw" (vs/getprop body "kind"))
+                     (true? (vs/getprop body "binary")))))))
 
 ;; One whose answer hands out a link to a file.
-(defn- link-op [] (point-op (fn [point] (vs/islist (vs/getprop point "links")))))
+(defn- link-op [] (point-op (fn [point _] (vs/islist (vs/getprop point "links")))))
 
 ;; A feature that throws from inside the pipeline, quoting the request it
 ;; saw: an error make-error never handled.
@@ -585,7 +598,6 @@ ${candidates(entity)}
 (def ^:private NO-SLOT "no slot of this SDK moves bytes; nothing to sweep")
 
 (def ^:private NO-TARGET "no operation of this SDK completes against a plain 200; nothing to sweep")
-(def ^:private NO-BINARY "no operation of this SDK sends a binary body; nothing to sweep")
 (def ^:private NO-LINK "no answer of this SDK hands out a link to a file; nothing to sweep")
 
 ;; Each text states the canary in a field that a cleaned structure masks by name.
@@ -602,10 +614,20 @@ ${candidates(entity)}
 ;; The entity that a call resolves to is the caller's data, not a diagnostic.
 (defn- without-result [sinks] (remove #(str/starts-with? (:name %) "result:") sinks))
 
+;; Generated: why no body of bytes is swept, "" where a write sends one, and why
+;; no answer is.
+(def ^:private NO-BODY ${cljstr(skips.body)})
+(def ^:private NO-ANSWER ${cljstr(skips.answer)})
+
+;; Skips a sweep of a body of bytes, where no write sends one.
+(defn- skip-body [name]
+  (t/is-true (not= "" NO-BODY) "a write of this SDK sends a binary body, and no accessor reaches it")
+  (println (str "SKIP " name ": " NO-BODY)))
+
 (defn run [rec]
   (t/run-check rec "clean-no-credential-leaves-the-sdk"
     (fn []
-      (if-let [target (usable-op)]
+      (if-let [target (usable-op false)]
         (let [sinks (atom []) errors (atom {}) explains (atom {}) featured (atom {})]
           (doseq [scenario SCENARIOS
                   variant [{:name "throw" :ctrl (fn [] (vs/jm))}
@@ -768,7 +790,7 @@ ${candidates(entity)}
 
   (t/run-check rec "clean-the-sweep-can-see-a-leak"
     (fn []
-      (if-let [target (usable-op)]
+      (if-let [target (usable-op false)]
         (let [sinks (atom [])
               sdk (make-sdk (nth SCENARIOS 1) sinks {"active" false})
               err (drive sdk target (vs/jm) sinks)
@@ -781,9 +803,11 @@ ${candidates(entity)}
                      "with clean off, nothing showed the canary: the sweep is blind")
           (when-not (or (:suppressed AUTH) @SIGNS)
             (let [text (pr-str (:spec (core/ex->sdk err)))]
-              (t/is-true (or (str/includes? text (:credential CANARY))
-                             (some (fn [[_ v]] (str/includes? text v)) RECORDS)
-                             (str/includes? text (b64 (str (:credential CANARY) ":" (:secret CANARY)))))
+              ;; Of two schemes that share a name, only the later one's value goes out.
+              (t/is-true (some (fn [v] (str/includes? text v))
+                               (concat [(:credential CANARY) (:secret CANARY)
+                                        (b64 (str (:credential CANARY) ":" (:secret CANARY)))]
+                                       (map second RECORDS)))
                          "the raw spec should carry the credential when clean is off"))))
         (println (str "SKIP clean-the-sweep-can-see-a-leak: " NO-TARGET)))))
 
@@ -870,7 +894,7 @@ ${candidates(entity)}
             (t/is-deep (core/u-clean root (vs/jm "in" in)) (vs/jm "in" (vs/jm "binary$" "stream"))
                        "a stream is described by its kind")
             (t/is-eq (.available in) (alength ^bytes (content-bytes)) "the stream was not read")))
-        (println (str "SKIP clean-no-body-of-bytes-leaves-the-sdk: " NO-BINARY)))))
+        (skip-body "clean-no-body-of-bytes-leaves-the-sdk"))))
 
   (t/run-check rec "clean-the-sweep-can-see-a-body"
     (fn []
@@ -884,11 +908,11 @@ ${candidates(entity)}
             (t/is-some err (str (:name carrier) ": the 404 scenario must throw"))
             (t/is-true (some (fn [s] (seq (content-leaks (:text s)))) @sinks)
                        (str (:name carrier) ": with clean off, nothing showed the bytes: the sweep is blind"))))
-        (println (str "SKIP clean-the-sweep-can-see-a-body: " NO-BINARY)))))
+        (skip-body "clean-the-sweep-can-see-a-body"))))
 
   (t/run-check rec "clean-no-response-of-bytes-leaves-the-sdk"
     (fn []
-      (if-let [target (usable-op)]
+      (if-let [target (usable-op true)]
         (let [sinks (atom []) errors (atom {})]
           (doseq [status [200 404 500]
                   variant [{:name "throw" :ctrl (fn [] (vs/jm))}
@@ -911,22 +935,22 @@ ${candidates(entity)}
             (t/is-eq (:code failed) "response_content_type" "the code")
             (t/is-true (str/includes? (str (:msg failed)) "audio/wav")
                        (str "the error does not name the type: " (:msg failed)))))
-        (println (str "SKIP clean-no-response-of-bytes-leaves-the-sdk: " NO-TARGET)))))
+        (println (str "SKIP clean-no-response-of-bytes-leaves-the-sdk: " NO-ANSWER)))))
 
   (t/run-check rec "clean-the-sweep-can-see-a-response"
     (fn []
-      (if-let [target (usable-op)]
+      (if-let [target (usable-op true)]
         (let [sinks (atom [])
               scenario {:name "bytes" :respond (fn [_url _fd] [(bytes-response 200 "audio/wav") nil])}
               err (drive (make-sdk scenario sinks {"active" false}) target (vs/jm) sinks)]
           (t/is-some err "a response of bytes must fail the operation")
           (t/is-true (some (fn [s] (seq (content-leaks (:text s) RESPONSE))) @sinks)
                      "with clean off, nothing showed the response: the sweep is blind"))
-        (println (str "SKIP clean-the-sweep-can-see-a-response: " NO-TARGET)))))
+        (println (str "SKIP clean-the-sweep-can-see-a-response: " NO-ANSWER)))))
 
   (t/run-check rec "clean-no-field-of-an-answer-leaves-the-sdk-in-its-text"
     (fn []
-      (if-let [target (usable-op)]
+      (if-let [target (usable-op true)]
         (let [sinks (atom []) texts (atom {})]
           (doseq [[name [ctype text]] ANSWERS status [200 404] ctrl (ctrls)]
             (let [scenario {:name name :respond (fn [_url _fd] [(text-response status ctype text) nil])}]
@@ -944,18 +968,18 @@ ${candidates(entity)}
           (doseq [status [200 404]]
             (t/is-eq (get @texts (str "json/" status)) (str/replace (second (ANSWERS "json")) FIELD MASK)
                      (str status ": the text of the answer"))))
-        (println (str "SKIP clean-no-field-of-an-answer-leaves-the-sdk-in-its-text: " NO-TARGET)))))
+        (println (str "SKIP clean-no-field-of-an-answer-leaves-the-sdk-in-its-text: " NO-ANSWER)))))
 
   (t/run-check rec "clean-the-sweep-can-see-a-field"
     (fn []
-      (if-let [target (usable-op)]
+      (if-let [target (usable-op true)]
         (doseq [[name [ctype text]] ANSWERS]
           (let [sinks (atom [])
                 scenario {:name name :respond (fn [_url _fd] [(text-response 404 ctype text) nil])}]
             (drive (make-sdk scenario sinks {"active" false}) target (vs/jm "explain" (vs/jm)) sinks)
             (t/is-true (some (fn [s] (seq (content-leaks (:text s) FIELD))) @sinks)
                        (str name ": with clean off, nothing showed the field: the sweep is blind"))))
-        (println (str "SKIP clean-the-sweep-can-see-a-field: " NO-TARGET)))))
+        (println (str "SKIP clean-the-sweep-can-see-a-field: " NO-ANSWER)))))
 
   (t/run-check rec "clean-no-link-to-a-file-leaves-the-sdk"
     (fn []

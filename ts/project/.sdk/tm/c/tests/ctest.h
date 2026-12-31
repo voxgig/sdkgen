@@ -951,18 +951,29 @@ static inline voxgig_value* point_with(voxgig_value* scheme) {
     "transform", v_map());
 }
 
-// Whether a scheme of each of these sets sends its credential under one name,
-// a header's in any case.
+// Whether both schemes send under one name in one place, a header's in any case.
+static inline bool ct_alike(voxgig_value* one, voxgig_value* two) {
+  const char* in = ct_placed(one);
+  if (0 != strcmp(in, ct_placed(two))) return false;
+  return 0 == strcmp("header", in) ? 0 == ascii_casecmp(sent_as(one), sent_as(two))
+    : 0 == strcmp(sent_as(one), sent_as(two));
+}
+
+// Whether a scheme of each of these sets sends its credential under one name.
 static inline bool shares_name(voxgig_list* one, voxgig_list* other) {
   for (size_t i = 0; i < one->len; i++) {
     for (size_t k = 0; k < other->len; k++) {
       if (v_str_eq(getp(one->items[i], "kind"), "hmac")) continue;
-      const char* in = ct_placed(one->items[i]);
-      const char* name = sent_as(one->items[i]);
-      const char* theirs = sent_as(other->items[k]);
-      bool same = 0 == strcmp("header", in) ? 0 == ascii_casecmp(name, theirs) : 0 == strcmp(name, theirs);
-      if (same && 0 == strcmp(in, ct_placed(other->items[k]))) return true;
+      if (ct_alike(one->items[i], other->items[k])) return true;
     }
+  }
+  return false;
+}
+
+// Whether the scheme at an index of a set is alike to another, from an index on.
+static inline bool ct_shared(voxgig_list* held, size_t at, size_t from) {
+  for (size_t i = from; i < held->len; i++) {
+    if (i != at && ct_alike(held->items[at], held->items[i])) return true;
   }
   return false;
 }
@@ -1120,10 +1131,10 @@ static inline voxgig_value* keyed(voxgig_value* opts, const char* const* kinds) 
   return given;
 }
 
-// Why a test of where the credential goes skips: no scheme places one where
-// the client signs, or each that does encodes the key a raw case sends as given.
-#define UNKEYED "a client of these options signs, and this SDK declares no scheme placing a " \
-  "credential where its primary does"
+// Why a test of where the credential goes skips: no scheme places one alone where
+// the client signs or sends several, or each encodes the key a raw case sends as given.
+#define UNKEYED "a client of these options signs or sends several credentials, and this SDK declares no scheme placing one " \
+  "alone where its primary does"
 #define UNRAW "this SDK declares no scheme sending a key as given where its primary places one"
 
 #endif // PROJECTNAME_CTEST_H

@@ -384,12 +384,11 @@ A credential stays on the API's origins. A hop that changes origin goes
 without the `authorization`, `cookie` and `proxy-authorization` headers, and
 without any header the SDK holds as a secret: one whose name `clean.keys`
 covers, such as `x-api-key`, or one whose value holds a registered secret.
-This does not depend on `clean.active`. In every bundled target but `c`,
-`cpp`, `zig`, `ocaml`, `elixir`, and `rust` a hop between two of the API's
-origins keeps those headers. They are the client's base and the servers the
-operation declares for itself; a `direct()` call counts the client's base, or,
-on a client without one, the origin of the URL it was given. A request body is
-not sent on to another origin either: a `307` or `308` that points a `PUT`
+This does not depend on `clean.active`. A hop between two of the API's origins
+keeps those headers. They are the client's base and the servers the operation
+declares for itself; a `direct()` call counts the client's base, or, on a
+client without one, the origin of the URL it was given. A request body is not
+sent on to another origin either: a `307` or `308` that points a `PUT`
 elsewhere is the answer, and the body goes nowhere. A hop on the same origin
 keeps every header. In `go` the `Referer` header its client adds, which names
 the URL the request came from, is dropped on a hop to another origin too.
@@ -424,6 +423,20 @@ The `hosts` option of the `binary` feature, a list of host names, narrows
 this: when it names any, a download follows a redirect to another origin
 only on those hosts, and an upload may follow one to them. A host is matched
 by its name, or by its name and port.
+
+An answer can also hand out a link to the file, where
+[`bn.link`](./model.md#files-what-a-project-declares-and-reads) in the model
+says so. With the `indirect` plugin, a read and a write may both go to such a
+link on another origin over `https`: no redirect leads there, but the API's
+own answer. A `hosts` that names any narrows these links as well. The request
+carries what the link states and nothing of the client's: no header, no
+cookie, and no credential. A link at one of the API's own origins, or at an
+origin that the model names for the link, is asked as the API is, with the
+client's credential. The call fails with `binary_link_refused` where the link
+is neither `http` nor `https`, holds a user name or a password, or goes from
+`https` to `http`. It fails the same way for another origin over `http`,
+unless `hosts` names the host or both hosts are loopback ones.
+[Files behind a link](#files-behind-a-link) describes such a transfer.
 
 A `Location` on another origin, such as a signed storage link, is a secret
 from the moment the SDK reads it: the URL, its query, and each secret value
@@ -539,6 +552,13 @@ any of its keys is in the list, so `load` and `episode.load` admit every
 action on that operation, and `episode.load:audio` admits that action and
 nothing else.
 
+In `ts` and `js`, a file [behind a link](#files-behind-a-link) is filed under
+its slot's own key, as `episode.load:audio` for a read, whichever operation
+hands out the link. So `metrics`, `audit`, and `cost` count the transfer where
+they count one that the API makes itself. `rbac` and `allow.op` hold the call
+to both operations, the slot's own and the one that hands out the link, and
+refuse it where either is refused.
+
 ## Inspecting what a feature did
 
 Every feature records its own activity on the client under `_<name>`. This
@@ -642,6 +662,7 @@ and `client._retry` records nothing. `retry` knows such an error by its code:
 | `fetch_getonly_block`, `fetch_mode_block`, `fetch_test_block` | The run the client is part of allows no such request. |
 | `fetch_tls` | The `tls` options cannot be honoured. |
 | `fetch_invalid`, `fetch_no_client`, `fetch_no_transport` | The client has nothing that can send the request. |
+| `binary_link_refused` | The file may not go by the link it was given. |
 | `binary_redirect_refused` | The file may not go where the server redirects it. |
 | `binary_source_refused`, `binary_source_spent` | The file cannot be read, or not a second time. |
 | `hmac_secret`, `hmac_credential`, `hmac_body`, `hmac_digest` | The request cannot be signed. |
@@ -700,8 +721,10 @@ first failure is final, and the call fails with `binary_source_spent`, its
 cause the failure itself. Where that failure is an answer, its status and
 headers stay readable and its body is let go unread. Nothing buffers a
 stream to make it re-sendable.
-`retry` owns an attempt that failed before the response body; a download
-that fails inside its body is not requested again.
+`retry` owns an attempt that failed before the response body; a download that
+fails inside its body is not requested again. A file sent to
+[a link](#files-behind-a-link) by a `POST` or a `PATCH` is not sent again
+either, since it could then be there twice.
 
 ## `timeout`
 
@@ -1126,6 +1149,11 @@ well as one that keeps it flat. An id is compared as text, so
 `8`, and one that a `create` made with the number `8`, which its answer keeps
 as a number. Every target applies the same rule.
 
+An `update` or `patch` changes the fields that its data gives. A map in the data
+is merged with the stored one, name by name. A list takes the place of the
+stored one, so `{ tags: ['x'] }` leaves one tag, and `{ tags: [] }` none. The
+same holds for a `create` whose action names a stored record.
+
 Where an operation has several endpoints, as `GET /books` and
 `GET /authors/{author_id}/books`, the mock also compares what the endpoint that
 the call takes requires. It does so for a path parameter that the entity holds
@@ -1217,8 +1245,21 @@ const client = MyapiSDK.test({
 
 A seed's `digest`, such as `{ data, type, digest }`, is answered as given
 rather than computed, so a test can serve a file whose digest does not
-match. A record that a `create` adds where nothing was seeded is kept, and
-a following `load` in the same test finds it.
+match. A record that a `create` adds where nothing was seeded is kept, and a
+following `load` in the same test finds it.
+
+**Links to a file.** In `ts` and `js`, the mock also puts into an answer each
+link that the model says its operation hands out, at the place the model
+names: a URL at `https://files.test.invalid` that lasts an hour and is signed
+for one slot in one direction. An action's answer holds a new one each time. A
+record keeps a link that it was seeded with, and gets none for a slot with
+nothing to read. A request at such a link is answered from the byte store, so
+a file put by a link is read from its slot, and a link that was altered or has
+ended is refused with `403`. A client whose [`hosts`](#binary) names any host
+names `files.test.invalid` as well, or the call fails with
+`binary_link_refused`. What a test puts at a URL of its own, through
+`client.binary.link(url)`, is read back from that URL, and `slots()` does not
+list it.
 
 **Notes.** `feature add test` runs automatically as part of `target add`,
 because every target's generated test suite depends on it. The inline
@@ -1243,8 +1284,7 @@ attributes the running total to the operation's
 The price of an attempt comes from the first source that answers:
 
 1. **A response header** — `header` names it, `price` converts the reported
-   figure to money. Read per attempt, and in every bundled target but `c`,
-   `cpp`, `zig`, `ocaml`, `elixir`, and `rust` never from an answer on another
+   figure to money. Read per attempt, and never from an answer on another
    origin than the [API's](#redirects-are-followed), so a redirect elsewhere
    cannot set the price.
 2. **The rate table** — `rates`, looked up by the
@@ -1263,6 +1303,10 @@ the per-attempt estimate rather than adding to it.
 Every record carries its `source`, and the totals keep `reported` and
 `estimated` apart: "the server reported it" and "it was guessed from a price list"
 are different claims and should not be silently summed.
+
+In `ts` and `js`, the request for a file at [a link](#files-behind-a-link) on
+another origin is no attempt, since the API does not bill it. The request for
+the link is one, and `rates` looks up the operation that it runs.
 
 **Seam:** transport wrapper **and** `PrePoint`, `PreDone`, `PreUnexpected`.
 
@@ -1433,9 +1477,12 @@ the way back, reads whatever pagination signal the server actually sent
 and normalises it onto `result.paging`, so calling code does not have to
 know which convention this API picked.
 
-Each name goes into the request body where the operation's endpoint declares
-a body field of that name, as a search sent as a `POST` can, and into the
-query otherwise.
+The cursor, the page number, and the page size go out under the names that the
+model records for the endpoint, and as `cursor`, `page`, and `limit` where it
+records none. The options `param.cursor`, `param.page`, and `param.limit` each
+set a name in place of the model's. A name goes into the request body where the
+operation's endpoint declares a body field of that name, as a search sent as a
+`POST` can, and into the query otherwise.
 
 Signals understood:
 
@@ -1484,6 +1531,27 @@ body. Each other part is read under the usual names. So where `cursor` is that
 of the page at hand, and the last answer leaves `next_cursor` out, the guide
 names the place of the next one, as ``cursor: "`body.next_cursor`"``.
 
+A name in a place can hold dots, as in ``next: "`body.@odata.nextLink`"``. The
+feature reads the whole rest of a place as one name first. Where the answer holds
+nothing under it, the name ends at the first dot, and the rest is read beneath it.
+
+The same `page` record says how the endpoint is asked for a page. apidef writes
+that from 11.10.0 on, where the definition gives a parameter another name than
+`cursor`, `page`, or `limit`, or counts its pages from zero:
+
+| Key | Holds |
+| --- | --- |
+| `param.cursor` | The name of the parameter that takes the cursor. |
+| `param.page` | The name of the parameter that takes the page number. |
+| `param.limit` | The name of the parameter that takes the page size. |
+| `start` | The number of the first page, where it is not 1. |
+
+The project's guide sets each of these as well:
+
+```
+guide: entity: file: path: "/files": op: list: transform: page: param: cursor: 'pageToken'
+```
+
 Normalised result:
 `{ page, totalCount, nextPage, next, cursor, foreign, hasMore, unreachable }`.
 
@@ -1506,20 +1574,19 @@ value of the option.
 A relative link is resolved against the URL of the request that returned it,
 by the rules of RFC 3986: `?page=2` keeps that request's path, `items?page=2`
 replaces its last segment, and the record holds the result as a path and
-query. In every bundled target but `c`, `cpp`, `zig`, `ocaml`, `elixir`, and
-`rust`, where that request had followed a link to another of the API's servers
+query. Where that request had followed a link to another of the API's servers
 than the one the operation is sent to, the record holds the whole URL, so the
 next page is asked of the same server.
 
-A link to another origin than the SDK's `base` is never followed: the record
-holds it as `foreign`. Where the answer gives nothing else to ask with,
-`hasMore` is false, so the walk ends there and the caller can see where the
-server pointed. In every bundled target but `c`, `cpp`, `zig`, `ocaml`,
-`elixir`, and `rust` a link to one of the servers the operation declares for
-itself is followed as well, on that server.
+A link to another origin than the [API's](#redirects-are-followed) is never
+followed: the record holds it as `foreign`. Where the answer gives nothing
+else to ask with, `hasMore` is false, so the walk ends there and the caller
+can see where the server pointed. A link to one of the servers the operation
+declares for itself is followed on that server.
 
 The request keeps the link's path as the server wrote it, with any double
-slash in it. Where `base` names no host, as `/api` does in a web page, the URL
+slash in it, and each value of a name that its query repeats, as in
+`?tag=a&tag=b`. Where `base` names no host, as `/api` does in a web page, the URL
 starts with one slash however many the path starts with, because a browser
 reads `//other.example/items` as a URL on another host.
 
@@ -1530,9 +1597,10 @@ next call continues from where the last one stopped, by the first of these
 that the record holds and the endpoint can be asked with:
 
 1. A `cursor` is sent under the cursor's name.
-2. A `next` link, relative or on the origin of the SDK's `base`, becomes
-   the next request: its path and its query replace the operation's own,
-   and a credential sent in the query is kept.
+2. A `next` link, relative or on one of the [API's
+   origins](#redirects-are-followed), becomes the next request: its path and
+   its query replace the operation's own, and a credential sent in the query
+   is kept.
 3. A `nextPage` is sent as the page number.
 
 A cursor or a page number whose name the endpoint does not declare comes last,
@@ -1551,9 +1619,9 @@ one asked for, if the endpoint declares a page number.
 Some answers state how many pages or records there are and name no next page.
 Where the endpoint declares a page number and the request asked with one, the
 feature counts. `nextPage` is then the page after the one asked for, as long as
-the pages asked for so far, from `start` on, are fewer than the page count. In an
-answer without a page count, they must hold fewer records than the total, at the
-page size that the answer states. The page size that the request asked for is
+the pages asked for so far, from the first one on, are fewer than the page count.
+In an answer without a page count, they must hold fewer records than the total, at
+the page size that the answer states. The page size that the request asked for is
 not used, because a server can send fewer records than that. A page without
 records ends the walk, whatever the count says.
 
@@ -1570,20 +1638,26 @@ Where the answer says that another page exists and nothing new can ask for it,
 the caller can tell that the server holds more. A walk that ends at a `foreign`
 link sets it as well. No other record holds the key.
 
-A call with no such record asks for the `start` page, unless its endpoint
-pages by a cursor. That is an endpoint that declares no page number, and
-either declares the cursor's name in its query or its body, or has its cursor
-recorded by the model. Such a call sends no page number.
+A call with no such record asks for the first page. It sends that page's number
+where the endpoint declares a page number, in its query or its body: the `start`
+option, else the `start` that the model records, else 1. Where the endpoint
+declares none, the call sends none, because a server can refuse a parameter that
+its API does not declare.
+
+A definition can leave out a page number that its server needs. Set `start` or
+`param.page`, and the first call sends the number there too, unless the endpoint
+takes a cursor: it declares the cursor's name, or the model records the place of
+its cursor.
 
 **Seam:** `PreRequest`, `PreResult`, `PreDone`.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
-| `param.page` | `'page'` | Query parameter or body field for the page number. |
-| `param.limit` | `'limit'` | Query parameter or body field for the page size. |
-| `param.cursor` | `'cursor'` | Query parameter or body field for a cursor. |
-| `start` | `1` | First page number. Set `0` where the API counts its pages from zero. |
+| `param.page` | unset | Query parameter or body field for the page number. Unset, the name that the model records, else `page`. |
+| `param.limit` | unset | Query parameter or body field for the page size. Unset, the name that the model records, else `limit`. |
+| `param.cursor` | unset | Query parameter or body field for a cursor. Unset, the name that the model records, else `cursor`. |
+| `start` | unset | First page number. Unset, the one that the model records, else `1`. |
 | `next` | `'auto'` | How a body `next` is read: `'auto'`, `'cursor'` or `'url'`. |
 | `limit` | unset | Page size to send. Omitted entirely when unset. |
 | `ops` | `['list']` | Operation names treated as list operations. An empty list names none, so nothing is paged. |
@@ -1695,12 +1769,14 @@ never touches the network.
 Required permissions are looked up in `rules` by the
 [operation keys](#operation-keys), most specific first:
 `'<entity>.<op>:<action>'`, then `'<entity>.<op>'`, then `'<op>'`, then `'*'`.
-The first rule present decides. When no rule matches, `deny`
-decides: allow by default, or default-deny if you set it. Held permissions
-come from `permissions`, where `'*'` grants everything.
-A permission is held only when `permissions` names it, so a required
-permission spelled like a built-in property, such as `constructor`, is not
-held by default.
+The first rule present decides. When no rule matches, `deny` decides: allow by
+default, or default-deny if you set it. A file moved
+[by a link](#files-behind-a-link), in `ts` and `js`, needs the permissions of
+two operations: the slot's own, and the one that hands out the link. Under
+`deny`, each of the two needs a rule. Held permissions come from
+`permissions`, where `'*'` grants everything. A permission is held only when
+`permissions` names it, so a required permission spelled like a built-in
+property, such as `constructor`, is not held by default.
 
 **Seam:** `PrePoint`.
 
@@ -1793,6 +1869,8 @@ total, plus a breakdown keyed by the most specific
 `{ count, ok, err, totalMs, maxMs }`. In `ts` and `js`, once a file
 transfer has been recorded in a bucket, it also holds
 `bytes: { read, written }`, the bytes moved by the transfers counted there.
+Once [a link](#files-behind-a-link) has moved one of them, it holds
+`via: { link }` too, the number that links moved.
 
 **Seam:** `PrePoint`, `PreDone`, `PreUnexpected`.
 
@@ -1853,9 +1931,10 @@ await client.Invoice().remove({ id: 'i1' }, { actor: 'user:42' })
 A record is
 `{ seq, ts, actor, entity, op, outcome, status, correlationId }`, plus
 `action` when the call named a [custom action](#operation-keys). In `ts`
-and `js` the record of a file transfer also holds `slot`, the slot's name,
-and `bytes`, the count of bytes it moved; a plain operation's record holds
-neither, and no record ever holds the bytes themselves.
+and `js` the record of a file transfer also holds `slot`, the slot's name, and
+`bytes`, the count of bytes it moved, and `via: 'link'` where
+[a link](#files-behind-a-link) moved them. A plain operation's record holds
+none of these, and no record ever holds the bytes themselves.
 
 **Notes.** Exactly one record per operation: a `PreDone` followed by
 `PreUnexpected` on a non-2xx does not double-log. The mark that says so is
@@ -2509,8 +2588,9 @@ operation does not declare and a body that is not its declared length, with
 the codes the feature uses. With it on, every handle
 call is still one run of the entity's own operation on the slot's endpoint,
 so every hook fires and every other feature applies, and the call gains
-ranges, conditional requests, progress, cancellation, and a verified
-download.
+ranges, conditional requests, progress, cancellation, and a verified download.
+A slot whose file stands [behind a link](#files-behind-a-link) needs the
+feature for every call but `info()` and `token()`.
 
 The feature ships in every bundled SDK target. Its optional parts are plugins,
 each trimmed from an SDK that does not turn it on:
@@ -2521,6 +2601,7 @@ each trimmed from an SDK that does not turn it on:
 | `stream` | `client.binary.stream(...)` sources, `stream()`, `pipe()` | nothing more |
 | `fs` | `client.binary.path(...)` sources, `save()`, `saveInto()` | a file system |
 | `digest` | SHA-256 and SHA-512 checks of a download, and a digest sent with an upload | a hash function |
+| `indirect` | [files behind a link](#files-behind-a-link) that an answer hands out, `link()`, and `client.binary.link(...)`, in `ts` and `js` | nothing more |
 | `resume` | a `save()` that continues a broken download, and its resume token | nothing more |
 | `session-tus` | `send()` on an upload session that speaks `tus` 1.0.0 | nothing more |
 | `session-rufh` | `send()` on an upload session that speaks the IETF draft "Resumable Uploads for HTTP", revision 15 | nothing more |
@@ -2538,7 +2619,7 @@ switches for every operation that moves bytes), `PreDone` (what
 the answer to an upload says of the new version). The response body is copied to its sink
 inside the response step, so `PreResult` and `PreDone` see final counts,
 except for `stream()` and `open()`, whose body is read after the operation
-completes.
+completes. A file behind a link moves inside that step as well.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -2548,10 +2629,10 @@ completes.
 | `size.max` | `1073741824` | The cap on a download whose length the server does not declare. |
 | `digest.required` | `false` | Refuse a download that offers no SHA-256 or SHA-512 digest. |
 | `identity` | `true` | Ask for `accept-encoding: identity`, and refuse a compressed answer. |
-| `hosts` | `[]` | Hosts a file transfer may reach by a redirect to another origin: when it names any, a download goes only to those, and an upload may go to them. See [A file transfer and other origins](#a-file-transfer-and-other-origins). |
+| `hosts` | `[]` | Hosts a file transfer may reach on another origin. When it names any, a download follows a redirect only to those, an upload may follow one to them, and a [link](#files-behind-a-link) may name no other. See [A file transfer and other origins](#a-file-transfer-and-other-origins). |
 | `connect` | `10000` | Milliseconds from the start of a file transfer to its first byte moved, in either direction. `0` is no limit. |
 | `idle` | `30000` | Milliseconds a file transfer may move no byte. `0` is no limit. Both limits replace a deadline on the whole exchange: see [`timeout`](#timeout). |
-| `attempts` | `5` | Attempts of one `save()` with the `resume` plugin, the first included. |
+| `attempts` | `5` | Attempts of one `save()` with the `resume` plugin, the first included. Also bounds the [links](#files-behind-a-link) of one call. |
 | `restart` | `true` | A file that changed between attempts restarts from zero; `false` fails with `binary_changed` instead. |
 | `session.chunk` | `8388608` | Bytes an upload session sends per append. A server's declared maximum lowers it. |
 | `session.attempts` | `5` | Appends of an upload session that may fail in a row before `send()` gives up, and times the server may move its offset back in one `send()`. |
@@ -2578,14 +2659,16 @@ await audio.put(client.binary.path('./pilot-v2.wav'), { ifMatch: audio.info()?.e
 | `save(path, opts, ctrl)` | the entity | as `bytes`, and `overwrite`; with the `resume` plugin, `keepPartial` and `resume` |
 | `saveInto(dir, opts, ctrl)` | the entity | as `save`, and `name` |
 | `put(source, opts, ctrl)` | the entity | `ifMatch`, `ifNoneMatch`, `digest` |
+| `link(way, opts, ctrl)` | the link that moves the slot's file, `way` being `read` or `write`; in `ts` and `js`, with the `indirect` plugin | `args` |
 | `info()` | what the server said of the last transfer of this slot | |
 | `token()` | the resume token of this slot's last kept partial, if any | |
 
-No method takes a record: a call through a handle takes the arguments its
-endpoint declares from the entity's match. Each is found under the name the
-model gives it, or else under the name it is sent by, and is sent once, under
-the latter. For each place an argument travels in, the first of these that
-has a value gives it:
+No method takes a record, but for the `args` of a file
+[behind a link](#files-behind-a-link): a call through a handle takes the
+arguments its endpoint declares from the entity's match. Each is found under
+the name the model gives it, or else under the name it is sent by, and is sent
+once, under the latter. For each place an argument travels in, the first of
+these that has a value gives it:
 
 | Argument | Given by |
 | --- | --- |
@@ -2635,6 +2718,109 @@ A source is built in the caller's code: `client.binary.bytes(data)`, a
 `client.binary.path(file)`. A string is always content and never read as a
 path. A stream source is read once, and sending it again fails with
 `binary_source_spent`; nothing buffers it to make it repeatable.
+
+### Files behind a link
+
+Some APIs keep a file elsewhere and answer with a link to it: a signed URL at
+a storage service, good for a while. The model says where an operation's
+answer holds such a link, as
+[`bn.link`](./model.md#files-what-a-project-declares-and-reads). In `ts` and
+`js`, the `indirect` plugin makes the slot that the link names work as any
+other:
+
+```ts
+const cover = episode.binary('cover')
+await cover.save('./cover.png')                                 // fs plugin
+await cover.put(content, { args: { size: content.length } })
+```
+
+A call runs the operation that hands out the link and then moves the file at
+the link's URL, all in one run: each hook fires once, and `PreResult` and
+`PreDone` come after the file has moved. The option `args` is a plain object
+with the fields that the operation takes beside the arguments it gets from the
+match. Where several operations hand out a link to one slot, an action comes
+first, then the `load`, then the `create`. A slot whose bytes the API also
+answers or takes itself is moved directly, and `args` then has no effect. One
+call is the exception: a `put()` goes by the link where the size of its source
+is known and larger than the `bn.max` of the direct write.
+
+**Reading.** A `range` goes to the link's URL, and `ifMatch` and `ifNoneMatch`
+go to the API with the request for the link. The file may be of any media
+type, or its server may state none, unless the link's `media` in the model
+names one. With the `digest` plugin, a SHA-256 or SHA-512 digest that the link
+states is checked over the whole file.
+
+An action is asked for a link at each call. A link that stands in the record
+the entity holds is used as it is while the end that it states is more than a
+minute away, or where it states none. A link whose end stood in a header, or
+was given as a number of seconds, is asked for again. The record of a `create`
+or an `update` may be the only place that holds one: such a link is never
+asked for again, and a condition fails with `binary_link_refused`.
+
+**A refused link.** An answer from `400` to `499` at the link's URL, other
+than `413`, `416`, and `429`, makes the SDK ask for a new link and try that
+one, for a write only where its source can be read again. A second such answer
+fails the call: with `binary_link_expired` for a `401`, a `403`, or a `410`,
+and else with `binary_link_failed`. `err.status` is the status that the link's
+URL answered. A resumed `save()` goes on by the same link, or by a new one
+where the first is about to end. The `attempts` option bounds the links of one
+call. An answer without a link fails with `binary_link_missing`, which names
+the place where the model puts it.
+
+**Writing.** The method is the link's own, else that of `send` in the model,
+else `PUT`, or `POST` for a form. Only `PUT`, `POST`, and `PATCH` write a
+file. The type is the first of these: the link's own `Content-Type` header,
+that of `send`, the source's type, the media type that the model declares for
+the slot, and `application/octet-stream`. Where the link states form fields,
+or `send` names the part that holds the file, the body is a multipart form:
+the fields, then the file, under that name or `file`. A stream passed without
+`client.binary.stream()` is read into memory first, within `limit.buffer`.
+`digest` fails with `binary_link_refused`, since it sends a header that the
+link does not state.
+
+A link in the model can name the operation that ends the upload, as
+`complete`. The SDK calls it once the file is there, with the fields that the
+answer gave for it. That is a call of its own, with its own hooks, its own
+idempotency key, and its own `rbac` rule. The entity takes the answer as its
+record only where it is the same record. Where the call fails, `put()` fails,
+although the file has moved.
+
+**The link itself.** `link('read')` and `link('write')` move no byte, and
+leave the entity's record as it was. They resolve to
+`{ url, method, headers, fields, file, expires }`, for a program that hands
+the transfer to a browser or to another process. `fields` and `file` are there
+only for a form, and `expires` only where the link states its end. Where an
+operation ends the upload, that program calls it as well. Whoever holds the
+URL can use it, so keep it as you keep a password.
+
+**A link of your own.** `client.binary.link(url, opts)` gives a file at a URL
+that the program already holds the methods of a handle, except `link()`:
+
+```ts
+await client.binary.link(url, { type: 'image/png' }).save('./cover.png')
+```
+
+| Option | Meaning |
+| --- | --- |
+| `method` | The method of a write, `PUT` unless given. |
+| `headers` | Headers to send with the request. |
+| `type` | The media type that a read must have, and the type of a write whose source states none. |
+| `digest` | The SHA-256 or SHA-512 digest that a read must have. |
+| `expires` | When the link ends, as a time or as a number of seconds from now. A later call fails at once with `binary_link_expired`. |
+
+No operation stands behind such a link, so no hook fires and the first refusal
+is final. The client's `allow` options hold its calls as they hold `direct()`.
+`JSON.stringify` gives `{"binary$":"link"}` for it, never the URL.
+
+**Other features.** [Operation keys](#operation-keys) says how `rbac`,
+`allow.op`, `metrics`, `audit`, and `cost` name the call. `allow.method` holds
+the method of the request at the link as well as the operation's. The deadline
+of `timeout` holds the request for the link, while `connect` and `idle` hold
+the file. The idempotency key goes with the request for the link alone, and a
+link asked for again goes under a new key. A `401` at another origin buys no
+new token from `secrets`. A fetch wrapper of your own that adds a header to
+every request makes a request to another origin fail with
+`binary_link_refused`: that request goes as it was built, or not at all.
 
 ### Upload sessions
 
@@ -2829,18 +3015,20 @@ as it was.
 On a final failure the partial file is removed, unless the call passed
 `keepPartial: true`. Then the call's error carries plain data that resumes
 it later, in another client or another process, as `err.resume`:
-`{ binary$: 'resume', entity, match, slot, part, offset, size, etag,
-sha256 }`, where `part` is the base name of the partial beside the
-destination and `sha256` the SHA-256 of the bytes it holds, kept as they
-were written. It holds no bytes and no path. `handle.token()` returns the
-slot's last one only as a convenience, and a later transfer of the slot
-does not clear it unless it resumed that partial. Pass it back as
+`{ binary$: 'resume', entity, match, slot, part, offset, size, etag, sha256 }`,
+where `part` is the base name of the partial beside the destination and
+`sha256` the SHA-256 of the bytes it holds, kept as they were written. It
+holds no bytes, no path, and no link that an answer handed out. The token of a
+file from `client.binary.link(url)` also holds that `url`, since nothing else
+could find the file again: it is as secret as the URL, and a new link to the
+same file, signed anew, continues it. `handle.token()` returns the slot's last
+one only as a convenience, and a later transfer of the slot does not clear it
+unless it resumed that partial. Pass it back as
 `save(path, { resume: token })`: a token for another slot or entity, for
 another match than the entity now holds, or without a strong `ETag`, fails
-with `binary_resume_invalid` before any request. The copy on the error masks
-a match value held under a sensitive name, such as a key, and both forms are
-accepted. The SDK
-writes no state file of its own.
+with `binary_resume_invalid` before any request. The copy on the error masks a
+match value held under a sensitive name, such as a key, and both forms are
+accepted. The SDK writes no state file of its own.
 
 A resume from a token opens the partial before any request, never through
 a link, and checks the open file: a regular file with one name, of the
@@ -2864,8 +3052,9 @@ etag, digest: { algorithm, verified, reason }, range }`, each where the
 answer stated it, for the slot's last completed transfer: a convenience, as
 the token is. After a `put()` from memory, `size` is the bytes sent.
 `info()` and `token()` on a slot the entity does not have fail with
-`binary_slot_unknown`. During the call the context carries `ctx.transfer`, with the
-slot, the direction and the counts, for any hook to read.
+`binary_slot_unknown`. During the call the context carries `ctx.transfer`,
+with the slot, the direction and the counts, and with `via: 'link'` for a file
+behind a link, for any hook to read.
 
 **Ordering.** The feature has no transport role: it runs inside the
 pipeline, so `retry`, `timeout` and the other transport wrappers wrap the
@@ -2900,13 +3089,20 @@ the feature; the HTTP status of an answer the server refused stays on
 | `binary_session_expired` | The upload session answered `404` or `410`. |
 | `binary_sink_required` | `pipe()` given neither a `WritableStream` nor a function. |
 | `binary_redirect_refused` | A redirect the transfer may not follow; see [A file transfer and other origins](#a-file-transfer-and-other-origins). |
+| `binary_slot_direction` | The slot is not read or not written in the way asked, by its own endpoints or by a link. |
+| `binary_link_missing` | The answer that should hand out the link to a file, or the record that the entity holds, has none where the model says that it stands. |
+| `binary_link_expired` | The link's URL answered `401`, `403`, or `410`, for a new link as well, or the link is past the end that `client.binary.link()` was given. |
+| `binary_link_failed` | The link's URL answered with another status than the file's; `err.status` holds it. |
+| `binary_link_refused` | A link that the transfer does not use, for its URL, its host, or its method, or a call with an option that no request at a link can carry. |
 | `request_aborted` | The caller's signal cancelled the transfer; a `save` removes its partial file. |
 
 The binary suite each generated `ts` and `js` SDK ships,
 `test/feature/binary/Binary.test.ts`, drives most of these refusals case by
-case. The guide
-[Move files with a generated SDK](../how-to/move-files.md) shows each
-method in use, and [Files in the entity model](../explanation/files-in-the-entity-model.md)
+case, and `Link.test.ts` beside it those of a link, in an SDK with the
+`indirect` plugin. The guide
+[Move files with a generated SDK](../how-to/move-files.md) shows each method
+in use, and
+[Files in the entity model](../explanation/files-in-the-entity-model.md)
 explains the rules behind them.
 
 ## `hmac`
@@ -3029,15 +3225,13 @@ meet, since they sign with SHA-256 alone.
 **Redirects.** Where the SDK follows a redirect itself, it signs each hop
 again, with a new nonce and timestamp, over the hop's own method, path, and
 body, but only while every request of the chain is on the first request's
-origin, or in every bundled target but `c`, `cpp`, `zig`, `ocaml`, `elixir`,
-and `rust` on the [API's origins](#redirects-are-followed). A hop off them
-goes unsigned and without credentials, and so does every later hop, even one
-that comes back. Where the hop never reaches the SDK, nothing signs it again:
-it is sent with the signature of the request that drew it, and an API that
-verifies it refuses the hop. That is so in a browser, which follows a redirect
-without showing it to the SDK, and in `cpp`, `ocaml`, and `zig`, whose
-requests go through the fetch the client is given, which follows redirects on
-its own.
+origin or on the [API's origins](#redirects-are-followed). A hop off them goes
+unsigned and without credentials, and so does every later hop, even one that
+comes back. Where the hop never reaches the SDK, nothing signs it again: it is
+sent with the signature of the request that drew it, and an API that verifies
+it refuses the hop. That is so in a browser, which follows a redirect without
+showing it to the SDK, and in `cpp`, `ocaml`, and `zig`, whose requests go
+through the fetch the client is given, which follows redirects on its own.
 
 **Applicability:** `needs: { sign: true }`. Every bundled target provides
 `sign`; the language pack's targets gain it when the pack is updated, and

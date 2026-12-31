@@ -1230,7 +1230,7 @@ static const char* build_request(HttpBuf* req, const char* method, const HttpUrl
       buf_str(req, "\r\n");
     }
   }
-  if (!agent) {
+  if (!agent && !is_bare(fetchdef)) {
     buf_str(req, "User-Agent: " HTTP_USER_AGENT "\r\n");
     if (voxgig_is_map(headers)) setp(headers, "user-agent", v_str(HTTP_USER_AGENT));
   }
@@ -1467,8 +1467,14 @@ static voxgig_value* stream_next(void* ud, voxgig_value* arg) {
 }
 
 voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, PNError** err) {
+  return http_fetch_hop(ctx, url, url, fetchdef, err);
+}
+
+voxgig_value* http_fetch_hop(Context* ctx, const char* first, const char* url,
+                             voxgig_value* fetchdef, PNError** err) {
   *err = NULL;
   if (NULL == url) url = "";
+  if (NULL == first) first = url;
 
   HttpUrl u;
   const char* bad = parse_url(url, &u, 0);
@@ -1509,6 +1515,13 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
     *err = coded_error(ctx, "fetch_tls", url, "the server cannot be verified", fromopt
       ? why : "PROJECTENV_TLS_PIN is not a SHA-256 fingerprint (64 hex digits, colons allowed)");
     return NULL;
+  }
+  // Where the trust does not hold, the system's store answers, with the
+  // operator's roots beside it.
+  if (u.tls && (pinned || NULL != ca) && !trust_holds(ctx, url, first, fetchdef)) {
+    pinned = 0;
+    ca = NULL;
+    bundle = getenv("PROJECTENV_CA_BUNDLE");
   }
   if (u.tls) {
     if (!http_tls_available()) {
@@ -1596,7 +1609,8 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
     st->mode = r.stream_mode;
     st->left = r.stream_left;
     free(r.raw.data);
-    return cmap(5,
+    return cmap(6,
+      "url", v_str(url),
       "status", v_num((double)r.status),
       "statusText", v_str(r.reason),
       "headers", r.headers,
@@ -1628,7 +1642,8 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
   voxgig_value* parsed = valid ? voxgig_parse_json(text + bom, len - bom) : voxgig_new_undef();
 
   voxgig_value* body = voxgig_new_string_n(text, len);
-  voxgig_value* out = cmap(7,
+  voxgig_value* out = cmap(8,
+    "url", v_str(url),
     "status", v_num((double)r.status),
     "statusText", v_str(r.reason),
     "headers", r.headers,

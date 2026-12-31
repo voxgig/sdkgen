@@ -28,7 +28,7 @@ import {
 } from './generateharness'
 import { PAYCONEX_SECURITY } from './hmacvectors'
 import { supersededPaths } from '../dist/action/doctor.js'
-import { CODEC_MODEL, FILE_ALONE_MODEL, SESSION_MODEL } from './codeccases'
+import { CODEC_MODEL, FILE_ALONE_MODEL, INDIRECT_MODEL, SESSION_MODEL } from './codeccases'
 import { optionUtility } from './featureharness'
 import { test } from './testpart'
 
@@ -621,6 +621,48 @@ describe('generate', () => {
     const js = await generate(['js'], undefined, CODEC_MODEL)
     ok(js['js/src/entity/EpisodeEntity.js'].includes('@param {"audio"} slot'),
       'js: the episode entity has no audio slot')
+  })
+
+
+  // Anywhere else the operation that hands a link out is one as any other, and nothing
+  // is said of a file.
+  test('a link to a file makes a slot in a target that moves a file by one, and in no other', async () => {
+    const model = INDIRECT_MODEL + '\nmain: kit: feature: binary: plugin: indirect: active: true'
+    const features = ['test', 'log', 'binary']
+    const moving = Object.keys(makeModel(['ts'], undefined, model, features).main[KIT].feature.binary.plugin.indirect.def)
+    const leaks: string[] = []
+    for (const target of sdkTargets()) {
+      const files = filesFor(await generate([target], undefined, model, undefined, features), target)
+      leaks.push(...files.filter(([path, text]) => !PLACEHOLDER_PINNED.some((re) => re.test(path)) &&
+        /ProjectName|PROJECTNAME|projectname|PROJECTUSERAGENT|SDKREL|RELEASETAG/.test(text)).map(([path]) => path))
+      const said = files.filter(([path]) => path.endsWith('.md')).map(([, text]) => text).join('\n')
+      deepStrictEqual({
+        source: files.some(([path]) => path.includes('/indirect/')), slots: /, by a link \|/.test(said),
+        words: /`indirect`|link to a file|binary\.link/.test(said),
+      }, Object.fromEntries(['source', 'slots', 'words'].map((name) => [name, moving.includes(target)])), target)
+    }
+    deepStrictEqual(leaks, [], 'files generated over links leak a placeholder')
+
+    const { 'ts/src/entity/ClipEntity.ts': ts } = await generate(['ts'], undefined, INDIRECT_MODEL)
+    ok(ts.includes('binary(slot: "audio" | "cover" | "export" | "poster" | "preview")'), 'ts: the clip has other slots')
+    const { 'js/src/entity/ClipEntity.js': js } = await generate(['js'], undefined, INDIRECT_MODEL)
+    ok(js.includes('@param {"audio" | "cover" | "export" | "poster" | "preview"} slot'), 'js: the clip has other slots')
+  })
+
+
+  // The fixture has no operation that takes a form.
+  test('a link that takes its file in a form brings the encoder of one, where a target moves a file by a link', async () => {
+    const formless = INDIRECT_MODEL.replace(', fields: "upload.fields"', '').replace(', file: "content"', '')
+    const encodes = async (target: string, model: string) => {
+      const files = await generate([target], undefined, model)
+      const at = target + '/src/utility/codec/'
+      return [files[at + 'index.' + target].includes('multipart: encodeMultipart'), null != files[at + 'MultipartCodec.' + target]]
+    }
+    for (const target of ['ts', 'js']) {
+      deepStrictEqual([await encodes(target, INDIRECT_MODEL), await encodes(target, formless)],
+        [[true, true], [false, false]], target)
+    }
+    ok(!Object.keys(await generate(['py'], undefined, INDIRECT_MODEL)).some((path) => /multipart/i.test(path)))
   })
 
 
@@ -2730,28 +2772,31 @@ main: kit: entity: artwork: op: create: {
       }
     }
 
-    const seeded: Record<string, string> = {
-      ts: 'existing.scroll ?? {}), record.id]',
-      js: 'existing.scroll ?? {}), record.id]',
-      go: '"existing.scroll")), fmt.Sprint(record["id"]))',
-      py: '"existing.scroll")), record["id"]]',
-      php: '"existing.scroll")) ?? []), $record["id"]]',
-      rb: '"existing.scroll")) + [record["id"]]',
-      perl: "$existing : {} }, $record->{id});",
-      lua: 'table.insert(ids, record.id)',
-      java: 'record.get("id"), "export");',
-      kotlin: 'record["id"], "export")',
-      scala: '"existing.scroll")).toArray.toSeq :+ record.get("id")',
-      csharp: '"existing.scroll")), StructUtils.GetProp(record, "id")]',
-      clojure: '[(vs/getprop record "id")]))]',
-      elixir: 'S.keysof(existing) ++ [S.getprop(record, "id")]',
-      rust: 'last = getp(record, "id");',
-      c: 'ff_match(1, "id", getp(record, "id")), "export")',
-      cpp: 'vmap({{"id", getp(record, "id")}}), "export")',
-      ocaml: '~default:(getp !record "id")',
+    // How each flow keeps the id of a record it made, and what a read without an id is given.
+    const seeded: Record<string, [string, string]> = {
+      ts: ['own.push(record.id)', 'existing.scroll ?? {}), ...own]'],
+      js: ['own.push(record.id)', 'existing.scroll ?? {}), ...own]'],
+      go: ['own = append(own, fmt.Sprint(record["id"]))', '"existing.scroll")), own...)'],
+      py: ['own.append(record.get("id"))', '"existing.scroll")), *own]'],
+      php: ['$own[] = $record["id"] ?? null;', '"existing.scroll")) ?? []), ...$own]'],
+      rb: ['own << record["id"]', '"existing.scroll")) + own'],
+      perl: ['push @own, $record->{id};', '$existing : {} }, @own);'],
+      lua: ['own[#own + 1] = record.id', 'for _, id in ipairs(own) do ids[#ids + 1] = id end'],
+      java: ['own.add(record.get("id"));', '"scroll", null, own, "export");'],
+      kotlin: ['own.add(record["id"])', '"scroll", null, own, "export")'],
+      scala: ['own = own :+ record.get("id")', '"existing.scroll")).toArray.toSeq ++ own'],
+      csharp: ['own.Add(StructUtils.GetProp(record, "id"));', '"existing.scroll")), .. own]'],
+      clojure: ['(swap! own conj (vs/getprop record "id"))', '"existing.scroll")) @own)'],
+      elixir: ['S.setprop(own, S.size(own), S.getprop(record, "id"))', 'S.keysof(existing) ++ H.elements(own)'],
+      rust: ['own.push(getp(&record, "id"));', 'held.extend(own.iter()'],
+      c: ['voxgig_list_push(voxgig_as_list(own), getp(record, "id"));', 'ff_seed("scroll", v_map(), own, "export")'],
+      cpp: ['own.as_list()->push_back(getp(record, "id"));', 'ff::seed("scroll", vmap(), own, "export")'],
+      ocaml: ['own := getp !record "id" :: !own;', '| None -> !own in'],
     }
-    deepStrictEqual(targets.filter((t) => !written(t, 'FileScrollFlow').includes(seeded[t])).sort(),
-      ['swift', 'zig'])
+    deepStrictEqual(targets.filter((t) => {
+      const flow = written(t, 'FileScrollFlow')
+      return !seeded[t]?.every((text) => flow.includes(text))
+    }).sort(), ['swift', 'zig'])
   })
 
 

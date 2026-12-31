@@ -141,12 +141,13 @@ sub route {
   return (200, { %json, 'x-cost' => '5' }, '{"id":"landed","title":"Landed"}');
 }
 
-# A request of the test's own steers the API's listener and is not recorded.
+# A request of the test's own, on a path no API has, steers the API's listener
+# and is not recorded.
 sub control {
   my ($full) = @_;
-  return 0 unless $full =~ m{\A/(?:sync|stop|control/)};
-  %STATE = (guarded => 0, move => '') if '/control/reset' eq $full;
-  $STATE{move} = unescaped($1) if $full =~ m{\A/control/move\?to=(.*)\z};
+  return 0 unless $full =~ m{\A/~test/};
+  %STATE = (guarded => 0, move => '') if '/~test/reset' eq $full;
+  $STATE{move} = unescaped($1) if $full =~ m{\A/~test/move\?to=(.*)\z};
   return 1;
 }
 
@@ -162,7 +163,7 @@ sub serve {
       my $where = $srv == $api ? 'api' : 'other';
       my ($method, $full, $headers, $body) = request_of($sock);
       my $steered = 'api' eq $where && control($full);
-      if ($steered && '/stop' eq $full) {
+      if ($steered && '/~test/stop' eq $full) {
         close $sock;
         last SERVE;
       }
@@ -220,7 +221,7 @@ sub knock {
 # Every request the listeners have recorded, up to a request of the test's own.
 sub sync {
   listeners();
-  knock('/sync');
+  knock('/~test/sync');
   open my $in, '<', $LOGPATH or die "no record: $!";
   seek $in, $READ, 0;
   while (defined(my $line = <$in>)) {
@@ -237,7 +238,7 @@ sub sync {
 sub setup {
   sync();
   @ARRIVALS = ();
-  knock('/control/reset');
+  knock('/~test/reset');
   return;
 }
 
@@ -245,7 +246,7 @@ sub setup {
 sub move {
   my ($url) = @_;
   (my $to = $url) =~ s/([^A-Za-z0-9._~-])/sprintf('%%%02X', ord $1)/ge;
-  knock("/control/move?to=$to");
+  knock("/~test/move?to=$to");
   return;
 }
 
@@ -347,10 +348,10 @@ sub stack {
   }
   # Auth is off where no feature supplies the credential, which this SDK may
   # require, and on in the table the features read.
-  my $options = { base => bases()->{api}, headers => { 'x-opt' => $OPT, cookie => "sid=$COOKIE" },
+  my $options = { base => bases()->{api}, headers => { 'x-opt' => $OPT, cookie => "origin-probe=$COOKIE" },
     feature => \%fmap, ($fmap{secrets} ? () : (auth => { active => Voxgig::Struct::JFALSE() })),
     %{ $o{options} || {} } };
-  my $client = ProjectNameSDK->new(ProjectNameTestRunner::at_path($options));
+  my $client = ProjectNameSDK->new(ProjectNameTestRunner::at_path(ProjectNameTestRunner::signed($options)));
   my $utility = $client->get_utility;
   $utility->{fetcher} = ProjectNameUtilities::bare_guard($o{base} // $ProjectNameUtilities::REGISTRY{fetcher});
 
@@ -366,7 +367,7 @@ sub stack {
 
   my $rootctx = $utility->{make_context}->({ client => $client, utility => $utility, optable => \@table },
     $root);
-  $utility->{clean_add}->($rootctx, $_) for $KEY, $HSECRET, "sid=$COOKIE";
+  $utility->{clean_add}->($rootctx, $_) for $KEY, $HSECRET, "origin-probe=$COOKIE";
   my $s = { client => $client, utility => $utility, rootctx => $rootctx };
   for my $entry (@$features) {
     my ($name, $fopts) = @$entry;
@@ -384,7 +385,7 @@ sub ctx {
 # What the pipeline gives an API request before the transport.
 sub api_headers {
   return { authorization => "Bearer $BEARER", 'x-api-key' => $KEY, 'x-opt' => $OPT,
-    cookie => "sid=$COOKIE" };
+    cookie => "origin-probe=$COOKIE" };
 }
 
 sub stated_headers {
@@ -527,6 +528,26 @@ case('without a base, the URL a direct() call was given names one', sub {
     'with a base, the URL direct() was given is not the API\'s');
 });
 
+case('the tls trust holds there, and where a request that is not bare began', sub {
+  my $s = stack(options => { base => 'https://api.example.test' });
+  my ($api, $files, $moved) = ('https://api.example.test/x', 'https://files.example.test/f',
+    'https://eu.example.test/x');
+  my $bare = ProjectNameUtilities::mark_bare($files, { headers => {} });
+  my $declared = { servers => [{ url => 'https://files.example.test' }] };
+  for my $row (
+    [$api, $api, {}, undef, 1], [$files, $api, {}, undef, 0],
+    ['http://api.example.test/x', $api, {}, undef, 0],
+    # A chain that comes back, and a server that the operation declares.
+    [$api, $files, {}, undef, 1], [$files, $api, {}, $declared, 1],
+    # A request that a feature sent elsewhere, credentials and all.
+    [$moved, $moved, {}, undef, 1], [$files, $moved, {}, undef, 0],
+    [$files, $files, $bare, undef, 0], [$api, $files, $bare, undef, 1],
+  ) {
+    my ($url, $first, $def, $point, $held) = @$row;
+    is(ProjectNameUtilities::trust_holds(ctx($s, $point), $url, $first, $def), $held, "$url after $first");
+  }
+});
+
 
 # --- a server a point declares, as the client reaches it ----------------------
 
@@ -561,6 +582,10 @@ case('a relative server resolves against the base', sub {
   my $s = stack(options => { base => 'https://api.example.test/v2/' });
   server_url($s, { url => '/upload' }, 'https://api.example.test/upload');
   server_url($s, { url => 'upload' }, 'https://api.example.test/v2/upload');
+  server_url($s, { url => '/open?next=https://files.example.test/a' },
+    'https://api.example.test/open?next=https://files.example.test/a');
+  my $bare = stack(options => { base => 'https://api.example.test/v2' });
+  server_url($bare, { url => '?version=2' }, 'https://api.example.test/v2?version=2');
 });
 
 case('a variable that opens the URL is its origin, given https:// where its value names no scheme', sub {
@@ -1142,7 +1167,7 @@ sub entity {
 # where this SDK declares one; else its auth is off.
 sub credentialed {
   my (%over) = @_;
-  my $options = { headers => { 'x-opt' => $OPT, cookie => "sid=$COOKIE" },
+  my $options = { headers => { 'x-opt' => $OPT, cookie => "origin-probe=$COOKIE" },
     auth => { active => Voxgig::Struct::JFALSE() } };
   my $keyed = 0;
   if (@{ $CONFIG->{sets} || [] }) {
@@ -1156,10 +1181,20 @@ sub credentialed {
   return ({ %$options, %over }, $keyed);
 }
 
+# Whether this SDK's credential is itself a header named Cookie, which the API
+# is then sent in place of the options'.
+sub replaced {
+  my $keyed = ProjectNameTestRunner::keyed(ProjectNameTestRunner::credential($BEARER),
+    ProjectNameTestRunner::RAW());
+  my $auth = (ProjectNameTestRunner::scheme_of($keyed) || {})->{auth} || {};
+  return ($auth->{in} // '') !~ /\A(?:query|cookie)\z/ && 'cookie' eq lc($auth->{name} // '');
+}
+
 # The caller's own cookie, beside which the SDK may place its credential's.
 sub cookie_held {
   my ($arrival) = @_;
-  return scalar grep { "sid=$COOKIE" eq $_ } split /; /, $arrival->{headers}{cookie} // '';
+  return 1 if replaced();
+  return scalar grep { "origin-probe=$COOKIE" eq $_ } split /; /, $arrival->{headers}{cookie} // '';
 }
 
 sub skip_unkeyed {
@@ -1200,6 +1235,12 @@ case('direct() with an absolute URL and a base stays on the base origin', sub {
   is(scalar(at('api')), 1);
 });
 
+# Whether a redirect to another origin is followed: only a GET or a HEAD is, without a body.
+sub hops {
+  my ($arrival) = @_;
+  return '' eq $arrival->{body} && $arrival->{method} =~ /\A(?:GET|HEAD)\z/;
+}
+
 # Where the SDK places its credential in a header, a redirect carries it.
 sub header_held {
   my ($arrival) = @_;
@@ -1217,8 +1258,7 @@ case('an operation redirected to its point\'s declared server carries the creden
   my @got = at('other');
   plan skip_all => 'this SDK places its credential outside the headers, where a redirect\'s Location replaces it'
     if 1 != @api || !header_held($api[0]);
-  # A redirect to another origin carries no body, and so ends there.
-  return is(scalar @got, 0, $JSON->encode([all()])) if '' ne $api[0]{body};
+  return is(scalar @got, 0, $JSON->encode([all()])) if !hops($api[0]);
   is(scalar @got, 1);
   is($got[0]{origin} . $got[0]{url}, bases()->{declared} . '/landed');
   ok(header_held($got[0]), 'carried to the declared server');
@@ -1269,11 +1309,17 @@ sub baseless {
   return %$own ? variables($own) : {};
 }
 
-# An operation with no route of its own, as a GraphQL one has none, arrives at
-# '/', and at a server's own path without that slash.
+# The method a load goes out by, and the path it adds to its server's own:
+# none for a GraphQL one.
 sub own_route {
-  my ($arrival) = @_;
-  return '/' eq $arrival->{url} ? '' : $arrival->{url};
+  my (undef, $control) = entity({ base => bases()->{api} . '/control' });
+  my $err = $control->();
+  ok(!defined $err, 'the control loaded') or diag(failed($err));
+  my ($arrival) = at('api');
+  my ($route) = ($arrival->{url} // '') =~ m{\A/control(.*)\z}s;
+  ok(defined $route, 'the control went below its own base') or diag($arrival->{url} // 'nowhere');
+  reset_arrivals();
+  return ($arrival->{method} // '', $route // '');
 }
 
 sub sent {
@@ -1290,17 +1336,13 @@ sub required {
 }
 
 case('a server variable takes the server option, and a call fails where it has no value', sub {
-  my (undef, $control) = entity({ base => bases()->{api} });
-  my $err = $control->();
-  ok(!defined $err, 'the control loaded') or diag(failed($err));
-  my ($arrival) = at('api');
-  reset_arrivals();
+  my ($method, $route) = own_route();
 
   my $servers = [{ url => bases()->{declared} . '/{ver}', variables => { ver => '' } }];
   my (undef, $load) = entity(baseless(ver => 'v9'), $servers);
-  $err = $load->();
+  my $err = $load->();
   ok(!defined $err, 'loaded') or diag(failed($err));
-  is_deeply([sent()], ["$arrival->{method} " . bases()->{declared} . '/v9' . own_route($arrival)]);
+  is_deeply([sent()], ["$method " . bases()->{declared} . "/v9$route"]);
 
   reset_arrivals();
   (undef, $load) = entity(baseless(), $servers);
@@ -1317,16 +1359,12 @@ case('the server variable option\'s own default fills a server, unless the calle
   my $prior = $entry->{default};
   $entry->{default} = { zone => 'z1' };
   my $ok = eval {
-    my (undef, $control) = entity({ base => bases()->{api} });
-    my $err = $control->();
-    ok(!defined $err, 'the control loaded') or diag(failed($err));
-    my ($arrival) = at('api');
-    my $at_zone = sub { ["$arrival->{method} " . bases()->{declared} . "/$_[0]" . own_route($arrival)] };
+    my ($method, $route) = own_route();
+    my $at_zone = sub { ["$method " . bases()->{declared} . "/$_[0]$route"] };
     my $servers = [{ url => bases()->{declared} . '/{zone}', variables => { zone => '' } }];
 
-    reset_arrivals();
     my (undef, $load) = entity({}, $servers);
-    $err = $load->();
+    my $err = $load->();
     ok(!defined $err, 'loaded at the default') or diag(failed($err));
     is_deeply([sent()], $at_zone->('z1'));
 
@@ -1394,8 +1432,7 @@ for my $from (['from a declared server', 1], ['from the base', 0]) {
       my $err = $load->();
       ok(!defined $err, 'loaded') or diag(failed($err));
       my @got = at('other');
-      # A redirect to another origin carries no body, and so ends there.
-      return is(scalar @got, 0, $JSON->encode([all()])) if '' ne (at('api'))[0]{body};
+      return is(scalar @got, 0, $JSON->encode([all()])) if !hops((at('api'))[0]);
       is(scalar @got, 1, $JSON->encode([all()]));
       ok(!exists $got[0]{headers}{$_}, "carried no $_") for qw(authorization cookie);
       ok(!holds($got[0], $BEARER), 'carried no credential');
@@ -1406,7 +1443,7 @@ for my $from (['from a declared server', 1], ['from the base', 0]) {
 
 sub stop {
   return unless defined $CHILD && $$ == $PARENT;
-  eval { knock('/stop'); 1 };
+  eval { knock('/~test/stop'); 1 };
   waitpid($CHILD, 0);
   undef $CHILD;
   unlink $LOGPATH;

@@ -124,6 +124,21 @@ final class ConstructionTest: XCTestCase {
     return same && whereOf(one) == whereOf(two)
   }
 
+  // Where among the schemes of a set those are whose credential goes out: of
+  // those alike, the last.
+  private func sending(_ schemes: [VMap]) -> [Int] {
+    schemes.indices.filter { (i: Int) -> Bool in
+      !schemes.dropFirst(i + 1).contains { (other: VMap) -> Bool in alike(schemes[i], other) }
+    }
+  }
+
+  // The schemes of a set that no other scheme of it is alike to.
+  private func unshared(_ schemes: [VMap]) -> [VMap] {
+    schemes.filter { (one: VMap) -> Bool in
+      !schemes.contains { (other: VMap) -> Bool in one !== other && alike(one, other) }
+    }
+  }
+
   // The options that set a value under a scheme's name for every call: a header
   // or a cookie, in each spelling of the header, or a parameter's default.
   private func ways(_ scheme: VMap, _ value: String) -> [VMap] {
@@ -257,6 +272,24 @@ final class ConstructionTest: XCTestCase {
     print("keyless: sent 1 request, no credential")
   }
 
+  // What an unauthorized answer says where the first set lacks these options, and
+  // the feature that would place a credential for one of its schemes.
+  private func unset(_ names: [String]) -> String {
+    let last = names.count - 1
+    let listed: String = 0 < last
+      ? names.dropLast().joined(separator: ", ") + " and " + names[last] : names[0]
+    let said: String = ": the " + listed + (0 < last ? " options are" : " option is") + " not set"
+    for scheme in schemesOf(firstSet) {
+      let lacks = SdkRunner.slotIds(.map(scheme)).contains { (id: String) -> Bool in
+        names.contains(optionPath(id))
+      }
+      if lacks, let feature = gp(scheme, "feature").asString {
+        return said + (0 < last ? ", and" : " and") + " the " + feature + " feature is not active"
+      }
+    }
+    return said
+  }
+
   // The keyless client's request answered 401, through the steps an operation
   // takes from its point to its response: the error names the options the
   // scheme takes that the client has not set, and only those. With auth
@@ -278,9 +311,6 @@ final class ConstructionTest: XCTestCase {
 
     let bare = "request: 401: Unauthorized"
     let named = needs.joined(separator: " and ")
-    let unset = { (names: [String]) -> String in
-      ": the " + names.joined(separator: " and ") + (1 < names.count ? " options are" : " option is") + " not set"
-    }
     if credential.isEmpty {
       XCTAssertEqual(try answer(VMap()), needs.isEmpty ? bare : bare + unset(needs))
       print("keyless: 401 names " + (needs.isEmpty ? "no option" : named))
@@ -1210,7 +1240,7 @@ final class ConstructionTest: XCTestCase {
 
   // With no feature placing it, each scheme of a set of several sends its own
   // options where the API declares it, whether the set is named or chosen by
-  // its values.
+  // its values. Of schemes that share a place the last one's credential is there.
   func testASetOfSeveralSchemesPlacesEachCredentialWhereItsSchemeDeclaresIt() throws {
     let several = sets.filter { (set: VMap) -> Bool in
       1 < schemesOf(set).count && schemesOf(set).allSatisfy { ["apikey", "bearer", "basic"].contains(kindOf($0)) }
@@ -1237,7 +1267,8 @@ final class ConstructionTest: XCTestCase {
       }
       for options in ways {
         let wire = try directly(quietly(options)).wire
-        for (i, scheme) in schemes.enumerated() {
+        for i in sending(schemes) {
+          let scheme = schemes[i]
           let value = "basic" == kindOf(scheme)
             ? Data((own[i][0] + ":" + own[i][1]).utf8).base64EncodedString() : own[i][0]
           XCTAssertEqual(formed(scheme, value), carried(wire, scheme),
@@ -1345,7 +1376,7 @@ final class ConstructionTest: XCTestCase {
     print("call: what a call passed went out \(sent) time(s)")
   }
 
-  // In a set of several, what the caller sets stands in for the scheme it names
+  // In a set of several, what the caller sets stands in for the one scheme it names
   // and goes out beside the credentials of the others. Under the first set's
   // name it gives way to another set, and goes out where that one sends nothing.
   func testWhatACallerSetsBesideASet() throws {
@@ -1354,7 +1385,7 @@ final class ConstructionTest: XCTestCase {
       strings(gp(set, "credential")).isEmpty
         && schemesOf(set).allSatisfy { SdkRunner.PLACING.contains(kindOf($0)) }
     }
-    let several = placing.filter { 1 < schemesOf($0).count }
+    let several = placing.filter { 1 < schemesOf($0).count && !unshared(schemesOf($0)).isEmpty }
     let others = placing.filter { (set: VMap) -> Bool in
       nameOf(set) != nameOf(firstSet) && !firsts.isEmpty
         && !schemesOf(set).contains { (scheme: VMap) -> Bool in firsts.contains { alike($0, scheme) } }
@@ -1367,7 +1398,7 @@ final class ConstructionTest: XCTestCase {
     var beside = 0
     for set in several {
       let schemes = schemesOf(set)
-      for scheme in schemes {
+      for scheme in unshared(schemes) {
         let rest = schemes.filter { nameOf($0) != nameOf(scheme) }
         let keys = VMap()
         for other in rest {

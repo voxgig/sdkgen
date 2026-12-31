@@ -1259,8 +1259,9 @@ defmodule ProjectName.BinaryStoreTest do
     assert @found.reads != [], "no slot answers bytes"
   end
 
-  for {name, slot} <- @cases do
-    test "#{slot.entity}:#{slot.slot}: #{name}", %{tally: tally} do
+  for {title, {name, slot}} <-
+        ProjectName.Omni.titled(@cases, fn {name, slot} -> "#{slot.entity}:#{slot.slot}: #{name}" end) do
+    test title, %{tally: tally} do
       Agent.update(tally, &%{&1 | ran: &1.ran + 1})
       run(unquote(name), unquote(Macro.escape(slot)))
       Agent.update(tally, &%{&1 | passed: &1.passed + 1})
@@ -4052,6 +4053,7 @@ defmodule ProjectName.BinarySessionTest do
     "a 409 moves the append to the offset read after it",
     "an expired session is final, with its status",
     "a token resumes the session in another client",
+    "a token on the server its operations declare resumes there",
     "a token for another entity, or none, is refused",
     "a session on another origin is refused, and its URL is a secret",
     "write: false refuses before any request",
@@ -4161,6 +4163,26 @@ defmodule ProjectName.BinarySessionTest do
     {ent, mod} = entity(sdk, ref)
     mod.create(ent, jmap([{"size", size}]))
     {ent, mod}
+  end
+
+  # A client without a base, on a config of its own whose every operation of
+  # this entity declares the server.
+  defp unbased(ref, server) do
+    sdk = client("", session(2000, [{"attempts", 1}]))
+    root = S.getprop(sdk, "_rootctx")
+
+    declare = fn ops ->
+      ops = S.clone(ops)
+
+      for {_, op} <- ProjectName.Helpers.entries(ops), point <- ProjectName.Helpers.elements(S.getprop(op, "points")),
+          do: S.setprop(point, "servers", S.jt([S.jm(["url", server])]))
+
+      ops
+    end
+
+    config = ProjectName.OriginHarness.changed(S.getprop(root, "config"), ["entity", ref.entity, "op"], declare)
+    S.setprop(root, "config", config)
+    sdk
   end
 
   defp id(ent, mod), do: S.getprop(mod.data_get(ent), "id")
@@ -4429,6 +4451,19 @@ defmodule ProjectName.BinarySessionTest do
     again = omod.resume(other, token)
     omod.send(again, content(6))
     assert kept(plain["match"]["id"]).bytes == content(6)
+  end
+
+  defp run("a token on the server its operations declare resumes there", ref, %{base: base, other: other}) do
+    {ent, mod} = opened(unbased(ref, base), ref)
+    fault(:drop)
+    refused(fn -> mod.send(ent, content(27)) end)
+    token = mod.token(ent)
+    assert String.starts_with?(token["url"], base <> "/"), token["url"]
+    {again, _} = entity(unbased(ref, base), ref)
+    mod.send(mod.resume(again, through_json(token)), content(27))
+    assert stored(ent, mod) == content(27)
+    moved = Map.put(token, "url", other <> "/x")
+    assert refused(fn -> mod.resume(again, moved) end).code == "binary_resume_invalid"
   end
 
   defp run("a token for another entity, or none, is refused", ref, %{base: base}) do

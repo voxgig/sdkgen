@@ -1,4 +1,4 @@
-import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, fileContentDigest, hasLiveScenarios, entityClassName, entityCollection, routeParams, routeDirectPath } from '@voxgig/sdkgen'
+import { flowSteps, leftWrites, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, fileContentDigest, hasLiveScenarios, entityClassName, entityCollection, routeCall, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 import { flowOwnIdParams, flowRemoveChecked } from '@voxgig/sdkgen'
 
 import {
@@ -465,7 +465,7 @@ ${authActive ? `      liveOpts.putAll(RunnerSupport.credential(env.get("${ENVVAR
 // The entity's file flow: each step moves content the model describes by
 // size and seed, through the slot's handle, a binary field, or the raw body,
 // and a read compares with what the flow wrote. Steps switched off are left
-// out, as in a basic flow.
+// out, as in a basic flow, and a write among them is named.
 function fileFlowTest(model: any, entity: any, flow: any, pkg: string, accessor: string,
   SDK: string, ENVVAR: any): string {
   const cls = pkg + '.entity.' + entityClassName(entity, entityCollection(model))
@@ -515,6 +515,7 @@ function fileFlowTest(model: any, entity: any, flow: any, pkg: string, accessor:
       lines.push(`    record.clear();
     record.putAll(Helpers.toMapAny(((SdkEntity) client.${accessor}(null).create(${create}, null)).data()));
     assertNotNull(record.get(${lit(idfield)}), "expected the created record to have its identity");
+    own.add(record.get("id"));
     moved += ${files.length};`)
       continue
     }
@@ -541,7 +542,7 @@ function fileFlowTest(model: any, entity: any, flow: any, pkg: string, accessor:
       else if ('slot' === file.via) {
         if (null == file.size) {
           lines.push(`    if (!setup.live) {
-      fileSeed(client, setup.data, ${lit(entity.name)}, ${match}.get("id"), record.get("id"), ${lit(file.action ?? '')});
+      fileSeed(client, setup.data, ${lit(entity.name)}, ${true === file.first ? 'null' : match + '.get("id")'}, own, ${lit(file.action ?? '')});
     }`)
         }
         lines.push(`    byte[] ${got} = at.apply(${match}).${handle(file)}.bytes();`)
@@ -586,6 +587,7 @@ ${writes ? `    Assumptions.assumeFalse(setup.live && "TRUE".equals(System.geten
 ` : ''}${hasLiveScenarios(model) ? `    Assumptions.assumeFalse(setup.live, "Covered by live operation scenarios");
 ` : ''}    ${SDK} client = setup.client;
     Map<String, Object> record = new LinkedHashMap<>();
+    List<Object> own = new java.util.ArrayList<>();
     int moved = 0;
     int offline = 0;
 
@@ -598,7 +600,7 @@ ${writes ? `    Assumptions.assumeFalse(setup.live && "TRUE".equals(System.geten
     };
 ${lines.join('\n')}
 
-    System.out.println("file: ${flow.name} moved " + moved + " transfer(s), " + offline
+${leftWrites(flow).map((text) => `    System.out.println(${lit('file: ' + flow.name + ' ' + text)});\n`).join('')}    System.out.println("file: ${flow.name} moved " + moved + " transfer(s), " + offline
         + " left to a live run");
   }
 
@@ -629,17 +631,17 @@ ${lines.join('\n')}
 
   // Offline, a read of content the flow did not write reads what the mock is
   // seeded with, under the record it names, or with no id under each there is.
-  private static void fileSeed(${SDK} client, Object data, String entity, Object id, Object made, String slot)
+  private static void fileSeed(${SDK} client, Object data, String entity, Object id, List<Object> own, String slot)
       throws Exception {
-    Map<String, Object> seeds = new LinkedHashMap<>();
+    List<Object> ids = new java.util.ArrayList<>(null == id ? own : List.of(id));
     if (null == id) {
-      for (String key : Struct.keysof(Struct.getpath(data, "existing." + entity))) {
-        seeds.put(key, null);
-      }
+      ids.addAll(Struct.keysof(Struct.getpath(data, "existing." + entity)));
     }
-    seeds.put(String.valueOf(null == id ? made : id), null);
-    seeds.replaceAll((key, none) ->
-        fileMap("".equals(slot) ? "$body" : slot, RunnerSupport.fileContent("bytes", 64, 0)));
+    Map<String, Object> seeds = new LinkedHashMap<>();
+    for (Object key : ids) {
+      seeds.put(String.valueOf(key),
+          fileMap("".equals(slot) ? "$body" : slot, RunnerSupport.fileContent("bytes", 64, 0)));
+    }
     for (Object feature : client.features) {
       if ("test".equals(((${pkg}.core.Feature) feature).getName())) {
         feature.getClass().getMethod("seedSlots", Object.class).invoke(feature, fileMap(entity, seeds));
@@ -1197,22 +1199,26 @@ function failureTests(SDK: string, entity: ModelEntity, accessor: string, hasLis
 }
 
 
-// A create's path parameters are given on the entity, in the data, or by the
-// client's params option.
+// A create's path parameters are given on the entity, in the data or by the client's
+// params option; in the data alone where the rest of the call names another route's. A
+// parameter may have a secret's name, so the URL is read with cleaning off.
 function routeTest(SDK: string, entity: ModelEntity, accessor: string): string {
   const params = routeParams((entity.op as any)?.create)
   if (0 === params.length) {
     return ''
   }
-  const given = 'Struct.jm(' + params.map((p) => JSON.stringify(p.name) + ', ' + JSON.stringify(p.value)).join(', ') + ')'
+  const { rest, rivals } = routeCall((entity.op as any)?.create)
+  const literal = (args: { name: string, value: string | number }[]) =>
+    'Struct.jm(' + args.map((p) => JSON.stringify(p.name) + ', ' + JSON.stringify(p.value)).join(', ') + ')'
   return `  @Test
   public void createRoute() {
-    ${SDK} client = ${SDK}.testSDK();
-    SdkEntity onEntity = client.${accessor}(${given});
-    routeReached(onEntity, Struct.jm());
-    routeReached(client.${accessor}(null), ${given});
-    routeReached(${SDK}.testSDK(null, RunnerSupport.atPath(Struct.jm("params", ${given})))
-        .${accessor}(null), Struct.jm());
+    Map<String, Object> clean = Struct.jm("active", false);
+    ${SDK} client = ${SDK}.testSDK(null, RunnerSupport.atPath(Struct.jm("clean", clean)));
+    routeReached(client.${accessor}(null), ${literal([...params, ...rest])});
+${0 === rivals.length ? `    routeReached(client.${accessor}(${literal(params)}), ${literal(rest)});
+    routeReached(${SDK}.testSDK(null, RunnerSupport.atPath(Struct.jm("clean", clean,
+        "params", ${literal(params)}))).${accessor}(null), ${literal(rest)});` :
+      `    System.out.println("create-route: ${entity.name}.create takes its route parameters from the data alone, as another route takes ${rivals.join(' and ')}");`}
   }
 
   @SuppressWarnings("unchecked")
@@ -1222,7 +1228,7 @@ function routeTest(SDK: string, entity: ModelEntity, accessor: string): string {
     ctrl.put("explain", explain);
     assertTrue(ent == ent.create(data, ctrl));
     String url = String.valueOf(((Map<String, Object>) explain.get("fetchdef")).get("url"));
-    for (Object val : ${given}.values()) {
+    for (Object val : ${literal(params)}.values()) {
       assertTrue(url.contains(String.valueOf(val)), url);
     }
   }

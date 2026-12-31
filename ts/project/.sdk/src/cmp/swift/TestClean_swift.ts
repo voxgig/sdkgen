@@ -1,4 +1,5 @@
 import {
+  cleanSkips,
   cmp,
   each,
   entityCollection,
@@ -55,7 +56,7 @@ const TestClean = cmp(function TestClean(props: any) {
 
   // Inside Tests/<Name>SdkTests already: Test_swift.ts opens those folders.
   File({ name: 'CleanTest.' + target.ext }, () =>
-    Content(render(model.const.Name, auth, candidates, cost)))
+    Content(render(model.const.Name, auth, candidates, cost, cleanSkips(model))))
 })
 
 
@@ -80,6 +81,7 @@ function render(
   auth: { suppressed: boolean, where: string, name: string, basic: boolean },
   candidates: { name: string, Name: string, ops: string[], params: Record<string, string[]> }[],
   cost: boolean,
+  skips: { body: string, raw: string[], answer: string },
 ): string {
   const swiftList = (items: string[]) => '[' + items.map((i) => swiftString(i)).join(', ') + ']'
   const candidateLines = candidates.map((c) =>
@@ -103,6 +105,20 @@ import XCTest
 private let authSuppressed = ${auth.suppressed ? 'true' : 'false'}
 private let authWhere = ${swiftString(auth.where)}
 private let authName = ${swiftString(auth.name)}
+
+// Generated: why no body of bytes is swept, "" where a write sends one, and why
+// no answer is.
+private let noBody = ${swiftString(skips.body)}
+private let noAnswer = ${swiftString(skips.answer)}
+
+// Generated: the operations that answer a plain call with text or bytes.
+private let rawAnswers: Set<String> = [${skips.raw.map(swiftString).join(', ')}]
+
+// The skip of a sweep of a body of bytes, where no write sends one.
+private func skippedBody() -> XCTSkip {
+  XCTAssertFalse(noBody.isEmpty, "a write of this SDK sends a binary body, and no accessor reaches it")
+  return XCTSkip(noBody)
+}
 
 private let canaryCredential = "CANARY-APIKEY-k9x2m7q4p1"
 private let canarySecret = "CANARY-SECRET-w3e8r5t2y6"
@@ -569,13 +585,14 @@ ${candidateLines}
 
   // The first operation that completes against a plain 200: with no
   // arguments, else with every path parameter its points declare filled in.
-  static func usableOp() throws -> Target? {
+  // With data asked for, the first whose answer the SDK reads.
+  static func usableOp(data: Bool = false) throws -> Target? {
     let fetch: FetcherFunc = { _, _, _ in response(200, .map(vm(("id", .string("i1"))))) }
     let opts = SdkRunner.credential(.string(canaryCredential))
     opts.entries["utility"] = .map(vm(("fetcher", .nat(fetch))))
     let plain = try ${Name}SDK(SdkRunner.atPath(${Name}CleanTest.offline(opts)))
     for candidate in candidates {
-      for op in candidate.ops {
+      for op in candidate.ops where !data || !rawAnswers.contains(candidate.name + "." + op) {
         let filled: [String] = candidate.params[op] ?? []
         for params in [[], filled] {
           if (try? invoke(candidate.accessor(plain), op, params, nil)) != nil {
@@ -589,12 +606,12 @@ ${candidateLines}
 
   // The first operation with a point that is wanted, with all that a call on
   // that point needs filled in.
-  static func pointOp(_ wanted: (Value) -> Bool) -> PointTarget? {
+  static func pointOp(_ wanted: (Value, String) -> Bool) -> PointTarget? {
     let config = SdkConfig.makeConfig()
     for candidate in candidates {
       for op in candidate.ops.sorted() {
         let points = gpath(config, "entity", candidate.name, "op", op, "points").asList?.items ?? []
-        for point in points where wanted(point) {
+        for point in points where wanted(point, op) {
           return PointTarget(
             target: Target(candidate: candidate, op: op, params: pointMatch(point).entries.keys),
             point: point)
@@ -604,14 +621,14 @@ ${candidateLines}
     return nil
   }
 
-  // One that sends a raw body the model marks binary.
+  // A write that sends a raw body the model marks binary.
   static func binaryOp() -> PointTarget? {
-    return pointOp { rawBinary(gp($0, "body")) }
+    return pointOp { ["create", "patch", "update"].contains($1) && rawBinary(gp($0, "body")) }
   }
 
   // One whose answer hands out a link to a file.
   static func linkOp() -> PointTarget? {
-    return pointOp { gp($0, "links").asList != nil }
+    return pointOp { point, _ in gp(point, "links").asList != nil }
   }
 
   // The request data beside the path parameters: the action, and a body.
@@ -1097,8 +1114,10 @@ ${candidateLines}
 
     if !authSuppressed, !${Name}CleanTest.signs(), let e = err as? ${Name}Error {
       let text = render(e.specVal)
-      XCTAssertTrue(text.contains(canaryCredential) || RECORDS.contains { text.contains($0.value) }
-        || text.contains(base64(canaryCredential + ":" + canarySecret)),
+      // Of two schemes that share a name, only the later one's value goes out.
+      let given = [canaryCredential, canarySecret, base64(canaryCredential + ":" + canarySecret)]
+        + RECORDS.map { $0.value }
+      XCTAssertTrue(given.contains { text.contains($0) },
         "the raw spec should carry the credential when clean is off")
     }
   }
@@ -1144,7 +1163,7 @@ ${candidateLines}
 
   func testNoBodyOfBytesLeavesTheSdkInAnyForm() throws {
     guard let upload = ${Name}CleanTest.binaryOp() else {
-      throw XCTSkip("no operation of this SDK sends a binary body; nothing to sweep")
+      throw skippedBody()
     }
 
     let box = SinkBox()
@@ -1211,7 +1230,7 @@ ${candidateLines}
   // string body is sure to show.
   func testTheSweepCanSeeABodyCleanSwitchedOffShowsTheBytes() throws {
     guard let upload = ${Name}CleanTest.binaryOp() else {
-      throw XCTSkip("no operation of this SDK sends a binary body; nothing to sweep")
+      throw skippedBody()
     }
 
     let box = SinkBox()
@@ -1298,8 +1317,8 @@ ${candidateLines}
   }
 
   func testNoResponseOfBytesLeavesTheSdkInAnyForm() throws {
-    guard let target = try ${Name}CleanTest.usableOp() else {
-      throw XCTSkip("no operation of this SDK completes against a plain 200; nothing to sweep")
+    guard let target = try ${Name}CleanTest.usableOp(data: true) else {
+      throw XCTSkip(noAnswer)
     }
 
     let box = SinkBox()
@@ -1334,8 +1353,8 @@ ${candidateLines}
   }
 
   func testTheSweepCanSeeAResponseCleanSwitchedOffShowsTheBytes() throws {
-    guard let target = try ${Name}CleanTest.usableOp() else {
-      throw XCTSkip("no operation of this SDK completes against a plain 200; nothing to sweep")
+    guard let target = try ${Name}CleanTest.usableOp(data: true) else {
+      throw XCTSkip(noAnswer)
     }
 
     let box = SinkBox()
@@ -1365,8 +1384,8 @@ ${candidateLines}
   }
 
   func testNoFieldOfAnAnswerLeavesTheSdkInItsText() throws {
-    guard let target = try ${Name}CleanTest.usableOp() else {
-      throw XCTSkip("no operation of this SDK completes against a plain 200; nothing to sweep")
+    guard let target = try ${Name}CleanTest.usableOp(data: true) else {
+      throw XCTSkip(noAnswer)
     }
 
     let box = SinkBox()
@@ -1403,8 +1422,8 @@ ${candidateLines}
   }
 
   func testTheSweepCanSeeAFieldCleanSwitchedOffShowsIt() throws {
-    guard let target = try ${Name}CleanTest.usableOp() else {
-      throw XCTSkip("no operation of this SDK completes against a plain 200; nothing to sweep")
+    guard let target = try ${Name}CleanTest.usableOp(data: true) else {
+      throw XCTSkip(noAnswer)
     }
 
     for (name, type, text) in ${Name}CleanTest.answers {

@@ -32,7 +32,7 @@ sub _form_value {
   my $content = in_memory($value) ? $value->data : $value;
   if (read_once($content) || is_source($content)) {
     return (undef, $ctx->make_error('binary_source_refused', 'The form field "' . $name
-      . '" holds a Blob or a stream, which a form body cannot carry: pass its bytes.'));
+      . '" holds a file or a stream, which a form body cannot carry: pass its bytes.'));
   }
   return (ProjectNameBinary::to_bytes(item_text($content)), undef);
 }

@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "../../core/types.hpp"
+#include "../../utility/origin.hpp"
 #include "../../utility/sha2.hpp"
 #include "BinaryFeature.hpp"
 
@@ -75,20 +76,30 @@ inline std::string pluginName(const std::string& dialect) {
   return "tus" == dialect ? "session-tus" : "ietf" == dialect ? "session-rufh" : "";
 }
 
-inline std::string originText(const std::string& url) {
-  std::optional<util::Origin> o = util::originOf(url);
-  return o ? o->scheme + "://" + o->host : std::string();
-}
-
-inline std::string apiOrigin(const CtxPtr& ctx) {
-  return originText(as_str(util::option(ctx, util::OPTION("base"))));
+// The URL is on an origin the entity's operations go to: the client's base, or
+// a server that one of them declares.
+inline bool ownOrigin(const CtxPtr& ctx, const std::string& entity, const std::string& url) {
+  Value origins = vlist();
+  Value ops = Struct::getpath(ctx->config, {"entity", entity, "op"});
+  for (const auto& op : Struct::items(ops)) {
+    Value points = getp(pair_val(op), "points");
+    if (!points.is_list()) continue;
+    for (const auto& point : *points.as_list()) {
+      Value servers = getp(point, "servers");
+      if (!servers.is_list()) continue;
+      for (const auto& server : *servers.as_list()) {
+        origins.as_list()->push_back(Value(util::serverUrl(ctx, server).url));
+      }
+    }
+  }
+  return util::apiOrigin(ctx, url, vmap({ { "origins", origins } }));
 }
 
 // The API's own origin, or a host the hosts option names.
-inline bool reachable(const CtxPtr& ctx, const std::string& origin, const std::string& url) {
-  std::optional<util::Origin> o = util::originOf(url);
+inline bool reachable(const CtxPtr& ctx, bool own, const std::string& url) {
+  if (own) return true;
+  std::optional<util::Origin> o = util::originParts(url);
   if (!o) return false;
-  if (!origin.empty() && originText(url) == origin) return true;
   for (const auto& name : util::transferHosts(ctx)) {
     if (name == o->hostname || name == o->host) return true;
   }
@@ -565,7 +576,8 @@ inline SdkEntityPtr send(const Env& env, const BinarySessionCall& call, BinarySo
     }
     if (!env.write) throw env.denied(ctx);
     const BinarySessionState& state = call.entity->binarySession;
-    if (!state.location.empty() && !reachable(ctx, state.origin, state.location)) {
+    if (!state.location.empty() &&
+        !reachable(ctx, util::sameOrigin(state.origin, state.location), state.location)) {
       throw coded(ctx, "binary_redirect_refused", "The upload session is on another origin, which no "
         "append reaches unless the binary feature's hosts option names it.");
     }
@@ -624,7 +636,7 @@ inline SdkEntityPtr resume(const BinarySessionCall& call, const BinarySessionTok
   }
   std::string location;
   if (!token.url.empty()) {
-    std::optional<util::Origin> o = util::originOf(token.url);
+    std::optional<util::Origin> o = util::originParts(token.url);
     if (!o || ("http" != o->scheme && "https" != o->scheme)) {
       throw invalid(ctx, "holds a session URL that is not http or https");
     }
@@ -632,7 +644,7 @@ inline SdkEntityPtr resume(const BinarySessionCall& call, const BinarySessionTok
     if (std::string::npos != rest.substr(0, std::min(rest.find_first_of("/?#"), rest.size())).find('@')) {
       throw invalid(ctx, "holds a session URL with credentials in it");
     }
-    if (!reachable(ctx, apiOrigin(ctx), token.url)) {
+    if (!reachable(ctx, ownOrigin(ctx, token.entity, token.url), token.url)) {
       throw invalid(ctx, "holds a session URL on an origin this client does not reach");
     }
     location = token.url;
@@ -649,7 +661,7 @@ inline SdkEntityPtr resume(const BinarySessionCall& call, const BinarySessionTok
   state.size = token.size;
   state.sha256 = token.sha256;
   state.location = location;
-  state.origin = apiOrigin(ctx);
+  state.origin = util::originOf(location);
   state.resumed = true;
   return next;
 }
@@ -661,7 +673,7 @@ inline void done(const CtxPtr& ctx) {
   if (nullptr == entity || nullptr == binarySessionOf(entity)) return;
   std::string url = ctx->spec->url;
   BinarySessionState& state = entity->binarySession;
-  state.origin = originText(url);
+  state.origin = util::originOf(url);
   std::string location = util::headerValue(ctx->result->headers, "location");
   if (!location.empty()) state.location = util::joinUrl(url, location);
 }

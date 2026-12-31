@@ -2,6 +2,7 @@
 import {
   Content,
   File,
+  cleanSkips,
   cmp,
   fact,
 } from '@voxgig/sdkgen'
@@ -35,14 +36,16 @@ const TestClean = cmp(function TestClean(props: any) {
     basic: authFact.basic,
   }
 
-  File({ name: 'CleanTest.' + target.ext }, () => Content(render(kotlinpackage, SDK, auth)))
+  File({ name: 'CleanTest.' + target.ext }, () =>
+    Content(render(kotlinpackage, SDK, auth, cleanSkips(model))))
 })
 
 
 type AuthSpec = { suppressed: boolean, where: string, name: string, basic: boolean }
 
 
-function render(kotlinpackage: string, SDK: string, auth: AuthSpec): string {
+function render(kotlinpackage: string, SDK: string, auth: AuthSpec,
+  skips: { body: string, raw: string[], answer: string }): string {
   return `package ${kotlinpackage}.sdktest
 
 // The canary sweep: every credential slot holds a distinctive value, every
@@ -140,7 +143,13 @@ class CleanTest {
 
   private val noOp = "no operation of this SDK completes against a plain 200; nothing to sweep"
 
-  private val noBinaryOp = "no operation of this SDK sends a binary body; nothing to sweep"
+  // Generated: why no body of bytes is swept, "" where a write sends one, and
+  // why no answer is.
+  private val noBody = "${ktstr(skips.body)}"
+  private val noAnswer = "${ktstr(skips.answer)}"
+
+  // Generated: the operations that answer a plain call with text or bytes.
+  private val rawAnswers = setOf<String>(${skips.raw.map((name) => '"' + ktstr(name) + '"').join(', ')})
 
   private val noLink = "no answer of this SDK hands out a link to a file; nothing to sweep"
 
@@ -552,7 +561,8 @@ class CleanTest {
 
   // The first operation that completes against a plain 200: with no
   // arguments, else with every path parameter its points declare filled in.
-  private fun usableOp(): Target? {
+  // With data asked for, the first whose answer the SDK reads.
+  private fun usableOp(data: Boolean): Target? {
     val plainFetch: (Context, String, MutableMap<String, Any?>) -> Any? =
       { _, _, _ -> response(200, linkedMapOf<String, Any?>("id" to "i1"), null) }
     val plain = construct(RunnerSupport.credential(canaryCredential).apply {
@@ -565,6 +575,9 @@ class CleanTest {
       val ecfg = Helpers.toMapAny(entities[inst.name]) ?: continue
       val ops = (Helpers.toMapAny(ecfg["op"]) ?: linkedMapOf()).keys.sortedBy { rank[it] ?: 2 }
       for (op in ops) {
+        if (data && rawAnswers.contains(inst.name + "." + op)) {
+          continue
+        }
         for (match in listOf(linkedMapOf<String, Any?>(), filled(inst.name, op))) {
           try {
             call(entityOf(plain, m)!!, op, match, null)
@@ -580,14 +593,20 @@ class CleanTest {
 
   // Nothing usable is a visible skip; the lane then misses the swept line.
   private fun usableOrSkip(): Target {
-    val target = usableOp()
+    val target = usableOp(false)
     assumeTrue(target != null, noOp)
+    return target!!
+  }
+
+  private fun answeringOrSkip(): Target {
+    val target = usableOp(true)
+    assumeTrue(target != null, noAnswer)
     return target!!
   }
 
   // The first operation with a point that is wanted, with every path
   // parameter of that point filled in.
-  private fun pointOp(wanted: (Any?) -> Boolean): Target? {
+  private fun pointOp(wanted: (Any?, String) -> Boolean): Target? {
     val plain = construct(RunnerSupport.credential(canaryCredential))
     val entities = Helpers.toMapAny(Config.sharedConfig()["entity"]) ?: linkedMapOf()
     for (m in accessors()) {
@@ -597,7 +616,7 @@ class CleanTest {
       for (op in opdefs.keys.sorted()) {
         val points = Struct.getprop(opdefs[op], "points", null) as? List<*> ?: continue
         for (point in points) {
-          if (!wanted(point)) {
+          if (!wanted(point, op)) {
             continue
           }
           val match = linkedMapOf<String, Any?>()
@@ -627,17 +646,23 @@ class CleanTest {
     return null
   }
 
-  // One that sends a raw body the model marks binary. No such operation is a
-  // visible skip, which prints no content line.
+  // A write that sends a raw body the model marks binary.
+  private fun binaryOp(): Target? = pointOp { point, op ->
+    op in listOf("create", "patch", "update") && "raw" == Struct.getpath(point, listOf("body", "kind")) &&
+      true == Struct.getpath(point, listOf("body", "binary"))
+  }
+
+  // An SDK without such a write is a visible skip, which prints no content line.
   private fun binaryOrSkip(): Target {
-    val target = pointOp { "raw" == Struct.getpath(it, listOf("body", "kind")) &&
-      true == Struct.getpath(it, listOf("body", "binary")) }
-    assumeTrue(target != null, noBinaryOp)
+    val target = binaryOp()
+    assertTrue(target != null || noBody.isNotEmpty(),
+      "a write of this SDK sends a binary body, and no accessor reaches it")
+    assumeTrue(target != null, noBody)
     return target!!
   }
 
   // One whose answer hands out a link to a file.
-  private fun linkOp(): Target? = pointOp { Struct.getprop(it, "links", null) is List<*> }
+  private fun linkOp(): Target? = pointOp { point, _ -> Struct.getprop(point, "links", null) is List<*> }
 
   // The entity that a call resolves to is the caller's data, not a diagnostic.
   private fun withoutResult(sinks: List<Sink>): List<Sink> = sinks.filter { !it.name.startsWith("result:") }
@@ -1174,9 +1199,10 @@ class CleanTest {
 
     if (!authSuppressed && !signs) {
       val text = Struct.jsonify(plain((err as? SdkError)?.spec))
-      assertTrue(text.contains(canaryCredential) || records.any { text.contains(it.second) } ||
-        text.contains(b64(canaryCredential + ":" + canarySecret)),
-        "the raw spec should carry the credential when clean is off")
+      // Of two schemes that share a name, only the later one's value goes out.
+      val given = listOf(canaryCredential, canarySecret, b64(canaryCredential + ":" + canarySecret)) +
+        records.map { it.second }
+      assertTrue(given.any { text.contains(it) }, "the raw spec should carry the credential when clean is off")
     }
   }
 
@@ -1299,7 +1325,7 @@ class CleanTest {
 
   @Test
   fun noResponseOfBytesLeavesTheSdkInAnyForm() {
-    val target = usableOrSkip()
+    val target = answeringOrSkip()
 
     val sinks = mutableListOf<Sink>()
     val errors = linkedMapOf<String, Throwable>()
@@ -1339,7 +1365,7 @@ class CleanTest {
 
   @Test
   fun theSweepCanSeeAResponseCleanSwitchedOffShowsTheBytes() {
-    val target = usableOrSkip()
+    val target = answeringOrSkip()
 
     val sinks = mutableListOf<Sink>()
     val sdk = makeSdk(bytesScenario(200, "audio/wav"), sinks, mapOf("active" to false))
@@ -1363,7 +1389,7 @@ class CleanTest {
 
   @Test
   fun noFieldOfAnAnswerLeavesTheSdkInItsText() {
-    val target = usableOrSkip()
+    val target = answeringOrSkip()
 
     val sinks = mutableListOf<Sink>()
     val texts = linkedMapOf<String, Any?>()
@@ -1403,7 +1429,7 @@ class CleanTest {
 
   @Test
   fun theSweepCanSeeAFieldCleanSwitchedOffShowsIt() {
-    val target = usableOrSkip()
+    val target = answeringOrSkip()
 
     for ((name, answer) in answers) {
       val sinks = mutableListOf<Sink>()

@@ -278,14 +278,14 @@ func ooMake(t *testing.T, w *ooWorld, spec ooSpec) *ooStack {
 	// require, and on in the table the features read.
 	options := map[string]any{
 		"base":    w.api,
-		"headers": map[string]any{"x-opt": ooOPT, "cookie": "sid=" + ooCOOKIE},
+		"headers": map[string]any{"x-opt": ooOPT, "cookie": "origin-probe=" + ooCOOKIE},
 		"feature": fmap,
 		"auth":    map[string]any{"active": nil != fmap["secrets"]},
 	}
 	for k, v := range spec.options {
 		options[k] = v
 	}
-	client, err := sdk.NewProjectNameSDK(atPath(options))
+	client, err := sdk.NewProjectNameSDK(atPath(testsupport.Signed(options)))
 	if nil != err {
 		t.Fatal(err)
 	}
@@ -311,7 +311,7 @@ func ooMake(t *testing.T, w *ooWorld, spec ooSpec) *ooStack {
 
 	rootctx := utility.MakeContext(map[string]any{"client": client, "utility": utility,
 		"optable": table}, client.GetRootCtx())
-	for _, value := range []string{ooKEY, ooHSECRET, "sid=" + ooCOOKIE} {
+	for _, value := range []string{ooKEY, ooHSECRET, "origin-probe=" + ooCOOKIE} {
 		utility.CleanAdd(rootctx, value)
 	}
 	for _, feature := range spec.features {
@@ -357,7 +357,7 @@ func ooAPIHeaders() map[string]any {
 		"authorization": "Bearer " + ooBEARER,
 		"x-api-key":     ooKEY,
 		"x-opt":         ooOPT,
-		"cookie":        "sid=" + ooCOOKIE,
+		"cookie":        "origin-probe=" + ooCOOKIE,
 	}
 }
 
@@ -522,6 +522,31 @@ func TestOriginApiDirectWithoutBase(t *testing.T) {
 	}
 }
 
+func TestOriginTrustHolds(t *testing.T) {
+	w := ooListen(t)
+	s := ooMake(t, w, ooSpec{options: map[string]any{"base": "https://api.example.test"}})
+	api, files, moved := "https://api.example.test/x", "https://files.example.test/f", "https://eu.example.test/x"
+	bare := util.MarkBare(files, map[string]any{"headers": map[string]any{}})
+	declared := map[string]any{"servers": []any{map[string]any{"url": "https://files.example.test"}}}
+	for i, row := range []struct {
+		url, first string
+		def, point map[string]any
+		held       bool
+	}{
+		{api, api, nil, nil, true}, {files, api, nil, nil, false},
+		{"http://api.example.test/x", api, nil, nil, false},
+		// A chain that comes back, and a server that the operation declares.
+		{api, files, nil, nil, true}, {files, api, nil, declared, true},
+		// A request that a feature sent elsewhere, credentials and all.
+		{moved, moved, nil, nil, true}, {files, moved, nil, nil, false},
+		{files, files, bare, nil, false}, {api, files, bare, nil, true},
+	} {
+		if held := util.TrustHolds(s.ctx(row.point), row.url, row.first, row.def); held != row.held {
+			t.Errorf("row %d: %s after %s: %v", i, row.url, row.first, held)
+		}
+	}
+}
+
 // --- a server a point declares, as the client reaches it -------------------------
 
 var ooFilesServer = map[string]any{
@@ -570,6 +595,9 @@ func TestOriginServerRelative(t *testing.T) {
 	s := ooMake(t, w, ooSpec{options: map[string]any{"base": "https://api.example.test/v2/"}})
 	ooServerUrl(t, s, map[string]any{"url": "/upload"}, "https://api.example.test/upload")
 	ooServerUrl(t, s, map[string]any{"url": "upload"}, "https://api.example.test/v2/upload")
+	ooServerUrl(t, s, map[string]any{"url": "/open?next=https://files.example.test/a"}, "https://api.example.test/open?next=https://files.example.test/a")
+	bare := ooMake(t, w, ooSpec{options: map[string]any{"base": "https://api.example.test/v2"}})
+	ooServerUrl(t, bare, map[string]any{"url": "?version=2"}, "https://api.example.test/v2?version=2")
 }
 
 func TestOriginServerOriginVariable(t *testing.T) {
@@ -1187,7 +1215,7 @@ func TestOriginRedirectDeclared(t *testing.T) {
 		t.Fatalf("landed: %v", landed)
 	}
 	for name, value := range map[string]string{"authorization": "Bearer " + ooBEARER, "x-api-key": ooKEY,
-		"cookie": "sid=" + ooCOOKIE, "x-opt": ooOPT} {
+		"cookie": "origin-probe=" + ooCOOKIE, "x-opt": ooOPT} {
 		if value != landed[0].headers[name] {
 			t.Errorf("%s: %q", name, landed[0].headers[name])
 		}
@@ -1443,7 +1471,7 @@ func ooEntity(t *testing.T, options map[string]any, servers []any) (*sdk.Project
 // The options of a client holding a credential its scheme sends as given,
 // where this SDK declares one; else its auth is off.
 func ooCredentialed(w *ooWorld, over map[string]any) (map[string]any, bool) {
-	options := map[string]any{"headers": map[string]any{"x-opt": ooOPT, "cookie": "sid=" + ooCOOKIE},
+	options := map[string]any{"headers": map[string]any{"x-opt": ooOPT, "cookie": "origin-probe=" + ooCOOKIE},
 		"auth": map[string]any{"active": false}}
 	keyed := false
 	if 0 < len(testsupport.Sets()) {
@@ -1461,10 +1489,22 @@ func ooCredentialed(w *ooWorld, over map[string]any) (map[string]any, bool) {
 	return options, keyed
 }
 
+// Whether this SDK's credential is itself a header named Cookie, which the API
+// is then sent in place of the options'.
+func ooReplaced() bool {
+	scheme := testsupport.SchemeOf(testsupport.Keyed(credential(ooBEARER), testsupport.Raw...))
+	auth, _ := scheme["auth"].(map[string]any)
+	name, _ := auth["name"].(string)
+	return "query" != auth["in"] && "cookie" != auth["in"] && strings.EqualFold("cookie", name)
+}
+
 // The caller's own cookie, beside which the SDK may place its credential's.
 func ooCookieHeld(arrival ooArrival) bool {
+	if ooReplaced() {
+		return true
+	}
 	for _, one := range strings.Split(arrival.headers["cookie"], "; ") {
-		if "sid="+ooCOOKIE == one {
+		if "origin-probe="+ooCOOKIE == one {
 			return true
 		}
 	}
@@ -1616,13 +1656,20 @@ func ooBaseless(variable map[string]any) map[string]any {
 	return map[string]any{}
 }
 
-// An operation with no route of its own, as a GraphQL one has none, arrives at
-// "/", and at a server's own path without that slash.
-func ooOwnRoute(arrival ooArrival) string {
-	if "/" == arrival.url {
-		return ""
+// The method a load goes out by, and the path it adds to its server's own:
+// none for a GraphQL one.
+func ooOwnRoute(t *testing.T, w *ooWorld) (string, string) {
+	t.Helper()
+	_, control := ooEntity(t, map[string]any{"base": w.api + "/control"}, nil)
+	if err := control(); nil != err {
+		t.Fatal(err)
 	}
-	return arrival.url
+	arrival := w.at("api")[0]
+	if !strings.HasPrefix(arrival.url, "/control") {
+		t.Fatalf("sent to %s", arrival.url)
+	}
+	w.reset()
+	return arrival.method, strings.TrimPrefix(arrival.url, "/control")
 }
 
 func ooSent(w *ooWorld) []string {
@@ -1643,19 +1690,14 @@ func ooRequired(t *testing.T, err error, name string) {
 
 func TestOriginClientServerVariable(t *testing.T) {
 	w := ooListen(t)
-	_, control := ooEntity(t, map[string]any{"base": w.api}, nil)
-	if err := control(); nil != err {
-		t.Fatal(err)
-	}
-	arrival := w.at("api")[0]
-	w.reset()
+	method, route := ooOwnRoute(t, w)
 
 	servers := []any{map[string]any{"url": w.declared + "/{ver}", "variables": map[string]any{"ver": ""}}}
 	_, load := ooEntity(t, ooBaseless(map[string]any{"ver": "v9"}), servers)
 	if err := load(); nil != err {
 		t.Fatal(err)
 	}
-	if want := []string{arrival.method + " " + w.declared + "/v9" + ooOwnRoute(arrival)}; !reflect.DeepEqual(want, ooSent(w)) {
+	if want := []string{method + " " + w.declared + "/v9" + route}; !reflect.DeepEqual(want, ooSent(w)) {
 		t.Errorf("sent %v, want %v", ooSent(w), want)
 	}
 
@@ -1680,17 +1722,12 @@ func TestOriginClientServerVariableDefault(t *testing.T) {
 	t.Cleanup(func() { entry.Default = prior })
 
 	w := ooListen(t)
-	_, control := ooEntity(t, map[string]any{"base": w.api}, nil)
-	if err := control(); nil != err {
-		t.Fatal(err)
-	}
-	arrival := w.at("api")[0]
+	method, route := ooOwnRoute(t, w)
 	at := func(zone string) []string {
-		return []string{arrival.method + " " + w.declared + "/" + zone + ooOwnRoute(arrival)}
+		return []string{method + " " + w.declared + "/" + zone + route}
 	}
 	servers := []any{map[string]any{"url": w.declared + "/{zone}", "variables": map[string]any{"zone": ""}}}
 
-	w.reset()
 	_, load := ooEntity(t, map[string]any{}, servers)
 	if err := load(); nil != err {
 		t.Fatal(err)

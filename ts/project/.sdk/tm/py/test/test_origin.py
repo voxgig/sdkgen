@@ -20,11 +20,12 @@ from projectname_sdk import ProjectNameSDK
 from projectname_sdk.config import shared_config
 from projectname_sdk.utility.fetcher import bare_request, fetcher_util
 from projectname_sdk.utility.option import DERIVED, OPTION
-from projectname_sdk.utility.origin import api_origin, bare_guard, is_bare, mark_bare, server_url
+from projectname_sdk.utility.origin import (
+    api_origin, bare_guard, is_bare, mark_bare, server_url, trust_holds)
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 from test.feature_harness import make_response
-from test.runner import RAW, UNRAW, at_home, at_path, credential, keyed, path_of
+from test.runner import RAW, UNRAW, at_home, at_path, credential, keyed, path_of, scheme_of, signed
 
 
 KEY = "APIKEY-canary-k4f8w2"
@@ -262,7 +263,7 @@ def stack(world, features=(), send=None, wrap=None, transport=None, over=None,
     # require, and on in the table the features read.
     options = {
         "base": world.api,
-        "headers": {"x-opt": OPT, "cookie": "sid=" + COOKIE},
+        "headers": {"x-opt": OPT, "cookie": "origin-probe=" + COOKIE},
         "feature": fmap,
         "auth": {"active": "secrets" in fmap},
     }
@@ -270,7 +271,7 @@ def stack(world, features=(), send=None, wrap=None, transport=None, over=None,
         from projectname_sdk.utility.requests_fetch import requests_fetch
         options["system"] = {"fetch": requests_fetch}
     options.update(over or {})
-    client = ProjectNameSDK(at_path(options))
+    client = ProjectNameSDK(at_path(signed(options)))
     utility = client.get_utility()
     utility.fetcher = bare_guard(fetcher_util if send is None else send)
     table = list(client.get_root_ctx().optable)
@@ -283,7 +284,7 @@ def stack(world, features=(), send=None, wrap=None, transport=None, over=None,
     table[OPTION["key.secret"]["slot"]] = HSECRET
     rootctx = utility.make_context({"client": client, "utility": utility, "optable": table},
                                    client.get_root_ctx())
-    for value in [KEY, HSECRET, "sid=" + COOKIE]:
+    for value in [KEY, HSECRET, "origin-probe=" + COOKIE]:
         utility.clean_add(rootctx, value)
     for name, _ in features:
         for made in client.features:
@@ -297,7 +298,7 @@ def stack(world, features=(), send=None, wrap=None, transport=None, over=None,
 # What the pipeline gives an API request before the transport.
 def api_headers():
     return {"authorization": "Bearer " + BEARER, "x-api-key": KEY, "x-opt": OPT,
-            "cookie": "sid=" + COOKIE}
+            "cookie": "origin-probe=" + COOKIE}
 
 
 def stated_headers():
@@ -379,6 +380,23 @@ def test_api_origin_direct_without_base(world):
     assert api_origin(bctx, world.otherhost + "/elsewhere") is False
 
 
+def test_trust_holds(world):
+    s = stack(world, over={"base": "https://api.example.test"})
+    api, files, moved = ("https://api.example.test/x", "https://files.example.test/f",
+                         "https://eu.example.test/x")
+    bare = mark_bare(files, {"headers": {}})
+    declared = {"servers": [{"url": "https://files.example.test"}]}
+    for url, first, fetchdef, point, held in [
+            (api, api, {}, None, True), (files, api, {}, None, False),
+            ("http://api.example.test/x", api, {}, None, False),
+            # A chain that comes back, and a server that the operation declares.
+            (api, files, {}, None, True), (files, api, {}, declared, True),
+            # A request that a feature sent elsewhere, credentials and all.
+            (moved, moved, {}, None, True), (files, moved, {}, None, False),
+            (files, files, bare, None, False), (api, files, bare, None, True)]:
+        assert trust_holds(s.ctx(point), url, first, fetchdef) is held, (url, first, fetchdef, point)
+
+
 # --- a server a point declares, as the client reaches it -------------------------
 
 FILES_SERVER = {
@@ -416,6 +434,9 @@ def test_server_relative(world):
     s = stack(world, over={"base": "https://api.example.test/v2/"})
     reached(s, {"url": "/upload"}, "https://api.example.test/upload")
     reached(s, {"url": "upload"}, "https://api.example.test/v2/upload")
+    reached(s, {"url": "/open?next=https://files.example.test/a"}, "https://api.example.test/open?next=https://files.example.test/a")
+    bare = stack(world, over={"base": "https://api.example.test/v2"})
+    reached(bare, {"url": "?version=2"}, "https://api.example.test/v2?version=2")
 
 
 def test_server_origin_variable(world):
@@ -863,7 +884,7 @@ def test_redirect_declared(world, transport):
     assert 1 == len(landed)
     assert world.declared == landed[0]["origin"]
     for name, value in {"authorization": "Bearer " + BEARER, "x-api-key": KEY,
-                        "cookie": "sid=" + COOKIE, "x-opt": OPT}.items():
+                        "cookie": "origin-probe=" + COOKIE, "x-opt": OPT}.items():
         assert value == landed[0]["headers"].get(name), name
 
 
@@ -1004,7 +1025,7 @@ def entity(options, servers=None):
 # The options of a client holding a credential its scheme sends as given,
 # where this SDK declares one; else its auth is off.
 def credentialed(over=None):
-    options = {"headers": {"x-opt": OPT, "cookie": "sid=" + COOKIE}, "auth": {"active": False}}
+    options = {"headers": {"x-opt": OPT, "cookie": "origin-probe=" + COOKIE}, "auth": {"active": False}}
     found = False
     if shared_config().get("sets"):
         opts = keyed(credential(BEARER), RAW)
@@ -1032,9 +1053,16 @@ def header_held(arrival):
     return any(BEARER in one for one in arrival["headers"].values())
 
 
+# Whether this SDK's credential is itself a header named Cookie, which the API
+# is then sent in place of the options'.
+def replaced():
+    auth = (scheme_of(keyed(credential(BEARER), RAW)) or {}).get("auth") or {}
+    return auth.get("in") not in ("query", "cookie") and "cookie" == str(auth.get("name")).lower()
+
+
 # The caller's own cookie, beside which the SDK may place its credential's.
 def cookie_held(arrival):
-    return "sid=" + COOKIE in arrival["headers"].get("cookie", "").split("; ")
+    return replaced() or "origin-probe=" + COOKIE in arrival["headers"].get("cookie", "").split("; ")
 
 
 def test_client_redirect_declared(world):
@@ -1101,10 +1129,15 @@ def baseless(variable=None):
     return variables(own) if own else {}
 
 
-# An operation with no route of its own, as a GraphQL one has none, arrives at
-# "/", and at a server's own path without that slash.
-def own_route(arrival):
-    return "" if "/" == arrival["url"] else arrival["url"]
+# The method a load goes out by, and the path it adds to its server's own:
+# none for a GraphQL one.
+def own_route(world):
+    _client, control = entity({"base": world.api + "/control"})
+    assert control() is None
+    arrival = world.at("api")[0]
+    assert arrival["url"].startswith("/control"), "sent to " + arrival["url"]
+    world.reset()
+    return arrival["method"], arrival["url"][len("/control"):]
 
 
 def sent_elsewhere(world):
@@ -1118,15 +1151,12 @@ def required(err, name):
 
 
 def test_client_server_variable(world):
-    _client, control = entity({"base": world.api})
-    assert control() is None
-    arrival = world.at("api")[0]
-    world.reset()
+    method, route = own_route(world)
 
     servers = [{"url": world.declared + "/{ver}", "variables": {"ver": ""}}]
     _client, load = entity(baseless({"ver": "v9"}), servers)
     assert load() is None
-    assert [arrival["method"] + " " + world.declared + "/v9" + own_route(arrival)] == sent_elsewhere(world)
+    assert [method + " " + world.declared + "/v9" + route] == sent_elsewhere(world)
 
     world.reset()
     _client, load = entity(baseless(), servers)
@@ -1142,16 +1172,13 @@ def test_client_server_variable_default(world, monkeypatch):
         pytest.skip(OWN_BASE)
     monkeypatch.setitem(entry, "default", {"zone": "z1"})
 
-    _client, control = entity({"base": world.api})
-    assert control() is None
-    arrival = world.at("api")[0]
+    method, route = own_route(world)
 
     def at(zone):
-        return [arrival["method"] + " " + world.declared + "/" + zone + own_route(arrival)]
+        return [method + " " + world.declared + "/" + zone + route]
 
     servers = [{"url": world.declared + "/{zone}", "variables": {"zone": ""}}]
 
-    world.reset()
     _client, load = entity({}, servers)
     assert load() is None
     assert at("z1") == sent_elsewhere(world)

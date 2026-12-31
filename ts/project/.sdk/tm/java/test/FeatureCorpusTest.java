@@ -31,6 +31,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
@@ -438,20 +439,23 @@ public class FeatureCorpusTest {
     }
   }
 
+  private record Sent(Object method, String path) {}
+
   /**
-   * The method of the request an operation sends against a plain 200 with no
-   * feature active; null where the call does not complete.
+   * The method and the path of the request an operation sends against a plain
+   * 200 with no feature active; null where the call does not complete.
    */
-  private static String methodSent(Op cand, Map<String, Object> args) {
+  private static Sent requestSent(Op cand, Map<String, Object> args) {
+    List<String> urls = new ArrayList<>();
     List<Map<String, Object>> got = new ArrayList<>();
     try {
-      invoke(buildClient(Map.of(), new ArrayList<>(), new ArrayList<>(), got), cand,
-          new LinkedHashMap<>(), args);
+      invoke(buildClient(Map.of(), urls, new ArrayList<>(), got), cand, new LinkedHashMap<>(), args);
     }
     catch (Exception e) {
       return null;
     }
-    return got.isEmpty() ? null : (String) got.get(0).get("method");
+    return got.isEmpty() ? null : new Sent(got.get(0).get("method"),
+        urls.get(0).split("[?#]", 2)[0].replaceAll("/+$", ""));
   }
 
   /**
@@ -460,7 +464,7 @@ public class FeatureCorpusTest {
    * for that reason would read as a feature defect. So would one driving an op
    * that a feature of the case does not act on.
    */
-  private static List<Op> usableOps(int want, Acts acts) {
+  private static List<Op> usableOps(int want, Acts acts, BiPredicate<Op, String> fits) {
     List<Op> picked = new ArrayList<>();
     ProjectNameSDK probe = buildClient(Map.of());
     for (Op cand : candidates(probe)) {
@@ -474,9 +478,9 @@ public class FeatureCorpusTest {
       if (acts.whole() && !answersWhole(probe, cand)) {
         continue;
       }
-      String method = methodSent(cand, Map.of());
-      if (null == method
-          || !acts.methods().stream().allMatch((methods) -> methods.contains(method))) {
+      Sent req = requestSent(cand, Map.of());
+      if (null == req || !fits.test(cand, req.path())
+          || !acts.methods().stream().allMatch((methods) -> methods.contains(req.method()))) {
         continue;
       }
       picked.add(cand);
@@ -539,9 +543,6 @@ public class FeatureCorpusTest {
    * keeps the parts of a page where the cases of `paging` script them.
    */
   private static boolean pagesByNumber(ProjectNameSDK client, Op op) {
-    Object param = nodeAt(Config.sharedConfig(), "feature", "paging", "options", "param");
-    Object page = java.util.Objects.requireNonNullElse(nodeAt(param, "page"), "page");
-    Object cursor = java.util.Objects.requireNonNullElse(nodeAt(param, "cursor"), "cursor");
     for (Object point : pointsOf(client, op)) {
       Object form = nodeAt(point, "transform", "page");
       java.util.function.Function<String, String> at = (part) ->
@@ -558,8 +559,8 @@ public class FeatureCorpusTest {
       if ("graphql".equals(nodeAt(point, "kind")) || !at.apply("cursor").isEmpty()
           || !List.of("", "body.next").contains(at.apply("next"))
           || !List.of("", "body.has_more").contains(at.apply("more"))
-          || body.contains(page) || body.contains(cursor)
-          || (query.contains(cursor) && !query.contains(page))) {
+          || body.contains("page") || body.contains("cursor")
+          || (query.contains("cursor") && !query.contains("page"))) {
         return false;
       }
     }
@@ -570,34 +571,53 @@ public class FeatureCorpusTest {
 
   /** What a case may drive as `#OP1` and `#OP2`: each of its features acts on them. */
   private static List<Op> actingOps(List<String> features) {
-    return ACTING.computeIfAbsent(actsOn(features), (acts) -> usableOps(2, acts));
+    return ACTING.computeIfAbsent(actsOn(features), (acts) -> usableOps(2, acts, (cand, path) -> true));
   }
 
   private static final List<String> READ_OPS = List.of("list", "load");
   private static final List<String> WRITE_OPS = List.of("create", "update", "patch", "remove");
 
   /**
-   * A read and a write of one entity (#READ, #WRITE), a read being sent as a
-   * GET and a write as anything else.
+   * Whether a write to one path drops what a cache holds of another: the same
+   * path, one below it, or its parent.
    */
-  private static Map<String, Op> usablePair() {
-    Map<String, Map<String, Op>> found = new LinkedHashMap<>();
+  private static boolean drops(String write, String path) {
+    return path.equals(write) || path.startsWith(write + "/")
+        || path.equals(write.substring(0, Math.max(0, write.lastIndexOf('/'))));
+  }
+
+  private record Driven(Op op, String path) {}
+
+  /**
+   * A read and a write of one entity (#READ, #WRITE), a read being sent as a
+   * GET and a write as anything else; item is a write of the same entity driven
+   * with ITEM_ARGS (#ITEM). In a case with a cache, each write drops the read.
+   */
+  private record Pair(Driven read, Driven write, Op item) {}
+
+  private static Pair usablePair(boolean cached) {
+    List<Driven> reads = new ArrayList<>();
     for (Op cand : candidates(buildClient(Map.of()))) {
-      int dot = cand.key.indexOf('.');
-      String entity = cand.key.substring(0, dot);
-      String opname = cand.key.substring(dot + 1);
-      String role = READ_OPS.contains(opname) ? "read" : WRITE_OPS.contains(opname) ? "write" : null;
-      Map<String, Op> seen = found.computeIfAbsent(entity, (k) -> new LinkedHashMap<>());
-      if (null == role || seen.containsKey(role)) {
+      String opname = cand.key.substring(cand.key.indexOf('.') + 1);
+      boolean reading = READ_OPS.contains(opname);
+      List<Driven> own = reads.stream()
+          .filter((read) -> entityOf(read.op()).equals(entityOf(cand))).toList();
+      if (!reading && (own.isEmpty() || !WRITE_OPS.contains(opname))) {
         continue;
       }
-      String method = methodSent(cand, Map.of());
-      if (null == method || "read".equals(role) != "GET".equals(method)) {
+      Sent req = requestSent(cand, Map.of());
+      if (null == req || reading != "GET".equals(req.method())) {
         continue;
       }
-      seen.put(role, cand);
-      if (seen.containsKey("read") && seen.containsKey("write")) {
-        return seen;
+      Driven op = new Driven(cand, req.path());
+      if (reading) {
+        reads.add(op);
+        continue;
+      }
+      for (Driven read : own) {
+        if (!cached || drops(op.path(), read.path())) {
+          return new Pair(read, op, usableItem(read, cached));
+        }
       }
     }
     return null;
@@ -609,19 +629,30 @@ public class FeatureCorpusTest {
     return op.key.substring(0, op.key.indexOf('.'));
   }
 
-  /** A write of one entity (#ITEM) that completes when driven with ITEM_ARGS. */
-  private static Op usableItem(String entity) {
+  private static Op usableItem(Driven read, boolean cached) {
     for (Op cand : candidates(buildClient(Map.of()))) {
       String opname = cand.key.substring(cand.key.indexOf('.') + 1);
-      if (!entity.equals(entityOf(cand)) || !List.of("update", "patch", "remove").contains(opname)) {
+      if (!entityOf(read.op()).equals(entityOf(cand))
+          || !List.of("update", "patch", "remove").contains(opname)) {
         continue;
       }
-      String method = methodSent(cand, ITEM_ARGS);
-      if (null != method && !"GET".equals(method)) {
+      Sent req = requestSent(cand, ITEM_ARGS);
+      if (null != req && !"GET".equals(req.method()) && (!cached || drops(req.path(), read.path()))) {
         return cand;
       }
     }
     return null;
+  }
+
+  /**
+   * #OTHER: an operation of another entity, one that every feature of the case
+   * acts on. In a case with a cache, the write of the pair drops nothing of it.
+   */
+  private static Op usableOther(Pair pair, Acts acts, boolean cached) {
+    List<Op> found = usableOps(1, acts, (cand, path) ->
+        !entityOf(cand).equals(entityOf(pair.read().op()))
+            && !(cached && drops(pair.write().path(), path)));
+    return found.isEmpty() ? null : found.get(0);
   }
 
   /** An operation's endpoints, read from the client's config. */
@@ -727,6 +758,23 @@ public class FeatureCorpusTest {
       return out;
     }
     return node;
+  }
+
+  /**
+   * The cases of `paging` name the page and the cursor in their usual way and
+   * start at page 1. A model or a project can name them otherwise.
+   */
+  private static Object fromPageOne(Object features) {
+    if (features instanceof List) {
+      for (Object item : (List<Object>) features) {
+        Map<String, Object> entry = mapOrNull(item);
+        if (null != entry && "paging".equals(entry.get("name"))) {
+          entry.putIfAbsent("start", 1);
+          entry.putIfAbsent("param", new LinkedHashMap<>(Map.of("page", "page", "cursor", "cursor")));
+        }
+      }
+    }
+    return features;
   }
 
   /** A `refused` case builds no client: construction fails, naming the text. */
@@ -1711,7 +1759,7 @@ public class FeatureCorpusTest {
     List<Object> sunk = java.util.Collections.synchronizedList(new ArrayList<>());
     List<String> xsent = java.util.Collections.synchronizedList(new ArrayList<>());
     List<Map<String, Object>> xgot = java.util.Collections.synchronizedList(new ArrayList<>());
-    kase.put("feature", sinks(kase.get("feature"), sunk));
+    kase.put("feature", fromPageOne(sinks(kase.get("feature"), sunk)));
     Map<String, Object> exchange = mapOrNull(kase.get("exchange"));
     if (null != exchange) {
       Map<String, Object> options = new LinkedHashMap<>();
@@ -1886,16 +1934,7 @@ public class FeatureCorpusTest {
       }
 
       Map<String, Op> byKey = new LinkedHashMap<>();
-      Map<String, Op> pair = usablePair();
-      if (null != pair) {
-        for (Op o : pair.values()) {
-          byKey.put(o.key, o);
-        }
-      }
-      Op item = null == pair ? null : usableItem(entityOf(pair.get("read")));
-      if (null != item) {
-        byKey.put(item.key, item);
-      }
+      Map<Boolean, Pair> pairs = new LinkedHashMap<>();
       Object[] action = usableAction();
       Object[] alt = usableAlt();
       for (Object[] found : java.util.Arrays.asList(action, alt)) {
@@ -1939,20 +1978,34 @@ public class FeatureCorpusTest {
               rawName, need, ops.size()));
           continue;
         }
-        Op other = null;
         for (Op o : ops) {
           byKey.put(o.key, o);
-          if (null == other && null != pair && !entityOf(o).equals(entityOf(pair.get("read")))) {
-            other = o;
-          }
         }
 
-        boolean paired = java.util.regex.Pattern.compile("#(READ|WRITE|ITEM|OTHER)\\b")
-            .matcher(String.valueOf(rawCase)).find();
-        if (paired && null == pair) {
-          System.err.println(String.format(
-              "skip \"%s\": needs a read and a write of one entity, this SDK offers none", rawName));
-          continue;
+        boolean cached = acting.contains("cache");
+        Pair pair = null;
+        Op item = null;
+        Op other = null;
+        List<String> roles = Pattern.compile("#(READ|WRITE|ITEM|OTHER)\\b")
+            .matcher(String.valueOf(rawCase)).results().map((role) -> role.group(1)).toList();
+        if (!roles.isEmpty()) {
+          if (!pairs.containsKey(cached)) {
+            pairs.put(cached, usablePair(cached));
+          }
+          pair = pairs.get(cached);
+          if (null == pair) {
+            System.err.println(String.format(
+                "skip \"%s\": needs a read and a write of one entity%s, this SDK offers none",
+                rawName, cached ? " that drops it from a cache" : ""));
+            continue;
+          }
+          item = pair.item();
+          other = roles.contains("OTHER") ? usableOther(pair, actsOn(acting), cached) : null;
+          for (Op o : java.util.Arrays.asList(pair.read().op(), pair.write().op(), item, other)) {
+            if (null != o) {
+              byKey.put(o.key, o);
+            }
+          }
         }
 
         Map<String, Object> optional = new LinkedHashMap<>();
@@ -2005,9 +2058,9 @@ public class FeatureCorpusTest {
         for (int i = 0; i < need; i++) {
           tokens.put("#OP" + (i + 1), ops.get(i).key);
         }
-        if (paired) {
-          tokens.put("#READ", pair.get("read").key);
-          tokens.put("#WRITE", pair.get("write").key);
+        if (null != pair) {
+          tokens.put("#READ", pair.read().op().key);
+          tokens.put("#WRITE", pair.write().op().key);
           if (null != item) {
             tokens.put("#ITEM", item.key);
           }

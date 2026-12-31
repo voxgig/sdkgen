@@ -338,6 +338,16 @@ class ProjectNameTestRunner
         return $out;
     }
 
+    // A name that a provider's rows do not hold yet: they are keyed by name, and two
+    // endpoints of one operation give one.
+    public static function rowName(array $rows, string $name): string
+    {
+        for ($n = 2, $free = $name; isset($rows[$free]); $n++) {
+            $free = "{$name} ({$n})";
+        }
+        return $free;
+    }
+
     /**
      * Options a test writes at the generator's paths, at this SDK's model
      * paths, with each one this SDK requires that the test leaves out.
@@ -1026,10 +1036,10 @@ class ProjectNameTestRunner
     }
 
     // Why a test of where the credential goes skips: no scheme places one
-    // where the client signs, or each that does encodes the key a raw case
-    // sends as given.
-    public const UNKEYED = 'a client of these options signs, and this SDK declares no scheme '
-        . 'placing a credential where its primary does';
+    // alone where the client signs or sends several, or each encodes the key
+    // a raw case sends as given.
+    public const UNKEYED = 'a client of these options signs or sends several credentials, and this SDK declares no scheme '
+        . 'placing one alone where its primary does';
     public const UNRAW = 'this SDK declares no scheme sending a key as given where its primary '
         . 'places one';
 

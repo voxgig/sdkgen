@@ -6,8 +6,8 @@
 // in the body (snake_case forms too) — and records them on `result.paging`
 // and the caller's ctrl paging. A per-call cursor/page
 // from ctrl takes priority (used by auto-iteration). Parameter names
-// (`pageParam`, `limitParam`, `cursorParam`), the page size (`limit`) and
-// the start page (`startPage`, default 1) are configurable.
+// (`pageParam`, `limitParam`, `cursorParam`) and the start page
+// (`startPage`) are the model's where no option sets them.
 
 #include "scope.h"
 #include "ascii.h"
@@ -114,49 +114,6 @@ static void paging_init(Feature* f, Context* ctx, voxgig_value* options) {
   pf->active = fopt_bool(options, "active", false);
 }
 
-// The model records connection/cursor/more as dot paths; getpath_c takes a
-// NULL-terminated segment array. Both the copy and the segment array are
-// sized from the path itself: a fixed buffer would silently truncate a long
-// generated path and look up the wrong node, which reads as "no cursor" and
-// stops pagination after one page.
-static voxgig_value* getpath_dotted(voxgig_value* store, const char* path) {
-  if (!path || path[0] == '\0') return store;
-
-  size_t len = strlen(path);
-
-  // Segment count is bounded by dots + 1, so one allocation covers any path.
-  size_t maxseg = 2;
-  for (size_t i = 0; i < len; i++) {
-    if (path[i] == '.') maxseg++;
-  }
-
-  char* buf = (char*)malloc(len + 1);
-  const char** keys = (const char**)malloc(maxseg * sizeof(char*));
-  if (!buf || !keys) {
-    free(buf);
-    free(keys);
-    return voxgig_new_undef();
-  }
-  memcpy(buf, path, len + 1);
-
-  size_t n = 0;
-  char* save = NULL;
-  for (char* tok = strtok_r(buf, ".", &save); tok;
-       tok = strtok_r(NULL, ".", &save)) {
-    keys[n++] = tok;
-  }
-  keys[n] = NULL;
-
-  voxgig_value* out = getpath_c(store, keys);
-
-  // getpath_c does not retain the key strings, so both buffers are ours to
-  // release once the lookup has returned.
-  free(buf);
-  free(keys);
-
-  return out;
-}
-
 static bool paging_given(voxgig_value* val) { return !v_is_noval(val) && !v_is_null(val); }
 
 // Where the model says a list on this point puts the parts of a page.
@@ -164,11 +121,20 @@ static voxgig_value* paging_form(voxgig_value* point) {
   return getpath2(point, "transform", "page");
 }
 
-// What a value holds at a path, which the model writes between backticks.
+// What a value holds at a path, which the model writes between backticks. The
+// last name can hold dots, as `@odata.nextLink` does.
 static voxgig_value* paging_at(voxgig_value* val, voxgig_value* path) {
-  if (!voxgig_is_string(path) || '\0' == voxgig_as_string(path)[0]) return v_undef();
+  if (!voxgig_is_string(path)) return v_undef();
   char* bare = voxgig_replace_str(voxgig_as_string(path), "`", "");
-  voxgig_value* out = getpath_dotted(val, bare);
+  char* rest = bare;
+  char* dot = strchr(rest, '.');
+  while (dot && !paging_given(getp(val, rest))) {
+    *dot = '\0';
+    val = getp(val, rest);
+    rest = dot + 1;
+    dot = strchr(rest, '.');
+  }
+  voxgig_value* out = getp(val, rest);
   free(bare);
   return out;
 }
@@ -235,14 +201,6 @@ static bool paging_declares(voxgig_value* point, const char* name) {
     }
   }
   return false;
-}
-
-// A route that takes or answers a cursor and declares no page number starts
-// without one, since its server may refuse a parameter it does not declare.
-static bool paging_by_cursor(voxgig_value* point, const char* cursor_param,
-                             const char* page_param) {
-  return !paging_declares(point, page_param) &&
-         (paging_given(getp(paging_form(point), "cursor")) || paging_declares(point, cursor_param));
 }
 
 // Where a name travels: in the body where the route's body declares it, else
@@ -339,11 +297,14 @@ static const char* paging_link(voxgig_value* val, const char* mode) {
   return paging_is_link(next, mode) ? voxgig_as_string(next) : NULL;
 }
 
-static bool paging_foreign(const char* link, const char* base) {
-  size_t n = paging_origin_len(link);
-  if (n == 0) return false;
-  size_t b = paging_origin_len(base ? base : "");
-  return n != b || ascii_ncasecmp(link, base, n) != 0;
+static bool paging_foreign(Context* ctx, const char* link) {
+  return 0 < paging_origin_len(link) && !api_origin(ctx, link, NULL);
+}
+
+// The operation's own origin, on a request that followed a link; else "".
+static const char* paging_home(Context* ctx) {
+  const char* origin = get_str(ctx_out_extra_get(ctx, "paging"), "origin");
+  return origin ? origin : "";
 }
 
 static char* paging_unescape(const char* text, size_t len) {
@@ -424,19 +385,24 @@ static char* paging_remove_dots(const char* path) {
 }
 
 // RFC 3986 reference resolution against the URL of the request that returned
-// the link, by hand: C has no resolver. A link on that URL's origin comes back
-// as its path and query; an absolute link is left as it is. The caller frees.
-static char* paging_resolve(const char* link, const char* url) {
+// the link, by hand: C has no resolver. A link on the operation's own origin,
+// which a followed request passes as own, comes back as its path and query, any
+// other whole; an absolute link is left as it is. The caller frees.
+static char* paging_resolve(const char* link, const char* url, const char* own) {
   if (!url || !url[0] || paging_has_scheme(link)) return paging_copy(link, strlen(link));
   size_t ln = strcspn(link, "#");
   size_t on = paging_origin_len(url);
-  if (ln >= 2 && link[0] == '/' && link[1] == '/') {
-    size_t sn = on ? strcspn(url, ":") + 1 : 0;
-    char* out = (char*)malloc(sn + ln + 1);
-    memcpy(out, url, sn);
-    memcpy(out + sn, link, ln);
-    out[sn + ln] = 0;
-    return out;
+  char* to = paging_copy(url, on);
+  bool named = ln >= 2 && link[0] == '/' && link[1] == '/';
+  if (named) {
+    size_t sn = on ? strcspn(url, ":") + 1 : 5;
+    size_t hn = 2 + strcspn(link + 2, "/?#");
+    to = (char*)realloc(to, sn + hn + 1);
+    memcpy(to, on ? url : "http:", sn);
+    memcpy(to + sn, link, hn);
+    to[sn + hn] = 0;
+    link += hn;
+    ln -= hn;
   }
   const char* from = url + on;
   size_t fn = strcspn(from, "#");
@@ -449,7 +415,7 @@ static char* paging_resolve(const char* link, const char* url) {
     qn = ln - rp - 1;
   }
   char* path;
-  if (rp == 0) {
+  if (rp == 0 && !named) {
     path = paging_copy(from, bp);
     if (!q && bp < fn) {
       q = from + bp + 1;
@@ -457,7 +423,7 @@ static char* paging_resolve(const char* link, const char* url) {
     }
   } else {
     size_t dn = 0;
-    if (link[0] != '/') {
+    if (!named && link[0] != '/') {
       for (size_t k = bp; k > 0; k--) {
         if (from[k - 1] == '/') {
           dn = k;
@@ -472,9 +438,13 @@ static char* paging_resolve(const char* link, const char* url) {
     path = paging_remove_dots(merged);
     free(merged);
   }
-  size_t size = strlen(path) + qn + 3;
+  const char* at = v_text(origin_of(on && own[0] ? own : url));
+  if (0 == strcmp(at, v_text(origin_of(to)))) to[0] = 0;
+  size_t size = strlen(to) + strlen(path) + qn + 3;
   char* out = (char*)malloc(size);
-  snprintf(out, size, "%s%s%s%.*s", '/' == path[0] ? "" : "/", path, q ? "?" : "", (int)qn, q ? q : "");
+  snprintf(out, size, "%s%s%s%s%.*s", to, '/' == path[0] ? "" : "/", path, q ? "?" : "", (int)qn,
+    q ? q : "");
+  free(to);
   free(path);
   return out;
 }
@@ -509,7 +479,9 @@ static voxgig_value* paging_split(const char* text, const char** path, size_t* p
   return query;
 }
 
-// The request goes to the link's path and query, on the SDK's own origin.
+// The request goes to the link's path and query, on its base's origin unless
+// the link names another of the API's. A name that the link repeats holds a
+// list.
 static void paging_follow(Spec* spec, const char* next) {
   const char* path;
   size_t pathlen;
@@ -517,7 +489,10 @@ static void paging_follow(Spec* spec, const char* next) {
   voxgig_value* query = voxgig_new_map();
   for (size_t i = 0; i < pairs->len; i++) {
     voxgig_list* pair = voxgig_as_list(pairs->items[i]);
-    setp(query, voxgig_as_string(pair->items[0]), pair->items[1]);
+    const char* key = voxgig_as_string(pair->items[0]);
+    voxgig_value* held = getp(query, key);
+    if (v_is_list(held)) voxgig_list_push(voxgig_as_list(held), pair->items[1]);
+    else setp(query, key, v_is_noval(held) ? pair->items[1] : clist(2, held, pair->items[1]));
   }
   if (v_is_list(spec->authquery)) {
     voxgig_list* names = voxgig_as_list(spec->authquery);
@@ -528,7 +503,13 @@ static void paging_follow(Spec* spec, const char* next) {
     }
   }
 
-  paging_set_str(&spec->base, spec->base, paging_origin_len(spec->base));
+  char* other = origin_of(next);
+  if ('\0' == other[0] || transfer_same_origin(next, spec->base)) {
+    paging_set_str(&spec->base, spec->base, paging_origin_len(spec->base));
+  } else {
+    paging_set_str(&spec->base, other, strlen(other));
+  }
+  free(other);
   paging_set_str(&spec->prefix, "", 0);
   paging_set_str(&spec->path, path, pathlen);
   paging_set_str(&spec->suffix, "", 0);
@@ -536,11 +517,29 @@ static void paging_follow(Spec* spec, const char* next) {
   spec->query = query;
 }
 
-// The name a cursor or a page number travels under.
+// What a route calls a part: an option's name for it, else the model's.
 static const char* paging_param(PagingFeature* pf, voxgig_value* point, const char* part) {
-  if (0 == strcmp(part, "nextPage")) return fopt_str(pf->options, "pageParam", "page");
-  if (paging_graphql(point)) return fopt_str(pf->options, "afterVar", "after");
-  return fopt_str(pf->options, "cursorParam", "cursor");
+  bool cursor = 0 == strcmp(part, "cursor");
+  bool page = 0 == strcmp(part, "nextPage");
+  if (cursor && paging_graphql(point)) return fopt_str(pf->options, "afterVar", "after");
+  const char* kind = page ? "page" : part;
+  const char* option = page ? "pageParam" : cursor ? "cursorParam" : "limitParam";
+  return fopt_str(pf->options, option, fopt_str(getp(paging_form(point), "param"), kind, kind));
+}
+
+static int64_t paging_start(PagingFeature* pf, voxgig_value* point) {
+  return fopt_int(pf->options, "startPage", fopt_int(paging_form(point), "start", 1));
+}
+
+// The number that asks for the first page, where the route declares one or an
+// option does. Else none, as a server may refuse what it does not declare.
+static voxgig_value* paging_first(PagingFeature* pf, voxgig_value* point) {
+  bool cursor = paging_given(getp(paging_form(point), "cursor")) ||
+                paging_declares(point, paging_param(pf, point, "cursor"));
+  bool set = paging_given(getp(pf->options, "pageParam")) ||
+             paging_given(getp(pf->options, "startPage"));
+  bool asks = paging_declares(point, paging_param(pf, point, "nextPage")) || (set && !cursor);
+  return asks ? v_num((double)paging_start(pf, point)) : v_undef();
 }
 
 typedef struct { const char* part[3]; size_t n; } PagingOrder;
@@ -568,13 +567,14 @@ static int paging_cmp(const void* a, const void* b) {
   return strcmp(*(char* const*)a, *(char* const*)b);
 }
 
-// The pairs of a URL's query in order, then its path, without the credential and
-// with the page size a followed link is given.
-static void paging_own(PagingFeature* pf, Spec* spec, const char* text, voxgig_strvec* own) {
+// The pairs of a URL's query in order, without the credential and with the page
+// size a followed link is given, then its path and its origin.
+static void paging_own(PagingFeature* pf, Context* ctx, const char* text, const char* unnamed,
+                       voxgig_strvec* own) {
   const char* path;
   size_t pathlen;
   voxgig_list* pairs = voxgig_as_list(paging_split(text, &path, &pathlen));
-  const char* limit_param = fopt_str(pf->options, "limitParam", "limit");
+  const char* limit_param = paging_param(pf, ctx->point, "limit");
   bool sized = v_is_noval(getp(pf->options, "limit"));
   for (size_t i = 0; i < pairs->len; i++) {
     if (v_str_eq(voxgig_as_list(pairs->items[i])->items[0], limit_param)) sized = true;
@@ -587,7 +587,7 @@ static void paging_own(PagingFeature* pf, Spec* spec, const char* text, voxgig_s
   for (size_t i = 0; i < pairs->len; i++) {
     voxgig_list* pair = voxgig_as_list(pairs->items[i]);
     const char* key = voxgig_as_string(pair->items[0]);
-    if (paging_lists(spec->authquery, key)) continue;
+    if (paging_lists(ctx->spec->authquery, key)) continue;
     char* val = voxgig_stringify(pair->items[1], -1);
     size_t size = strlen(key) + strlen(val) + 2;
     char* both = (char*)malloc(size);
@@ -602,14 +602,19 @@ static void paging_own(PagingFeature* pf, Spec* spec, const char* text, voxgig_s
     pathlen--;
   }
   voxgig_strvec_push_n(own, path, pathlen);
+  char* origin = origin_of(text);
+  voxgig_strvec_push(own, origin[0] ? origin : unnamed);
+  free(origin);
 }
 
 // Whether following a link would send the request just answered once more.
 static bool paging_repeats(PagingFeature* pf, Context* ctx, const char* link) {
   if (!ctx->spec || !ctx->spec->url || '\0' == ctx->spec->url[0]) return false;
+  const char* held = paging_home(ctx);
+  const char* origin = held[0] ? held : v_text(origin_of(ctx->spec->url));
   voxgig_strvec was, now;
-  paging_own(pf, ctx->spec, ctx->spec->url, &was);
-  paging_own(pf, ctx->spec, link, &now);
+  paging_own(pf, ctx, ctx->spec->url, origin, &was);
+  paging_own(pf, ctx, link, origin, &now);
   bool same = was.len == now.len;
   for (size_t i = 0; same && i < was.len; i++) same = 0 == strcmp(was.data[i], now.data[i]);
   voxgig_strvec_free(&was);
@@ -694,7 +699,7 @@ static bool paging_counts(PagingFeature* pf, Context* ctx, voxgig_value* answer,
     if (paging_has(getp(answer, "body"), PAGING_PLACES[i])) return false;
   }
 
-  int64_t asked = after - fopt_int(pf->options, "startPage", 1);
+  int64_t asked = after - paging_start(pf, ctx->point);
   int64_t pages = paging_count(form, answer, "pages", PAGING_PAGES);
   if (0 <= pages) return asked < pages;
   int64_t size = paging_count(form, answer, "size", PAGING_SIZES);
@@ -722,10 +727,6 @@ static void paging_pre_request(PagingFeature* pf, Context* ctx) {
   if (!pf->active || !is_list_op(options, ctx->op->name)) return;
   if (!ctx->spec) return;
 
-  const char* page_param = fopt_str(options, "pageParam", "page");
-  const char* limit_param = fopt_str(options, "limitParam", "limit");
-  const char* cursor_param = fopt_str(options, "cursorParam", "cursor");
-
   // A per-call cursor/page from ctrl takes priority (auto-iteration).
   voxgig_value* paging = ctx->ctrl->paging;
 
@@ -738,7 +739,7 @@ static void paging_pre_request(PagingFeature* pf, Context* ctx) {
   }
 
   const char* linked = get_str(paging, "next");
-  if (linked && paging_foreign(linked, ctx->spec->base)) linked = NULL;
+  if (linked && paging_foreign(ctx, linked)) linked = NULL;
   PagingOrder order = paging_order(pf, ctx->point);
   const char* part = "";
   for (size_t i = order.n; 0 < i; i--) {
@@ -747,21 +748,24 @@ static void paging_pre_request(PagingFeature* pf, Context* ctx) {
   }
 
   if (0 == strcmp(part, "cursor")) {
-    setp(paging_place(ctx, cursor_param), cursor_param, getp(paging, "cursor"));
+    const char* name = paging_param(pf, ctx->point, part);
+    setp(paging_place(ctx, name), name, getp(paging, "cursor"));
   } else if (0 == strcmp(part, "next")) {
+    const char* origin = v_text(origin_of(ctx->spec->base));
+    ctx_out_extra_set(ctx, "paging", cmap(1, "origin", v_str(origin)));
     paging_follow(ctx->spec, linked);
   } else {
     // A record written back by pre_result holds the page just fetched as
     // "page" and the one to fetch as "nextPage", so nextPage wins.
+    const char* page_param = paging_param(pf, ctx->point, "nextPage");
     voxgig_value* page = getp(paging, "nextPage");
     if (!paging_given(page)) page = getp(paging, "page");
-    if (!paging_given(page) && !paging_by_cursor(ctx->point, cursor_param, page_param)) {
-      page = v_num((double)fopt_int(options, "startPage", 1));
-    }
+    if (!paging_given(page)) page = paging_first(pf, ctx->point);
     paging_fill(ctx, page_param, page);
   }
 
   if (!v_is_noval(getp(options, "limit"))) {
+    const char* limit_param = paging_param(pf, ctx->point, "limit");
     paging_fill(ctx, limit_param, v_num((double)fopt_int(options, "limit", 0)));
   }
 }
@@ -857,17 +861,16 @@ static void paging_read(PagingFeature* pf, Context* ctx, bool empty) {
     explicit_more = paging_flag(getp(body, "hasMore"), explicit_more);
   }
 
-  // A link to another origin is recorded, never followed, and ends the walk.
-  voxgig_value* given = ctx->spec ? NULL : option_value(ctx, option_entry("base"));
-  const char* base = ctx->spec ? ctx->spec->base
-    : voxgig_is_string(given) ? voxgig_as_string(given) : NULL;
+  // A link to an origin that is not the API's is recorded, never followed, and
+  // ends the walk.
   if (ctx->spec && voxgig_is_string(getp(paging, "next"))) {
-    char* resolved = paging_resolve(voxgig_as_string(getp(paging, "next")), ctx->spec->url);
+    char* resolved = paging_resolve(voxgig_as_string(getp(paging, "next")), ctx->spec->url,
+      paging_home(ctx));
     setp(paging, "next", v_str(resolved));
     free(resolved);
   }
   voxgig_value* link = getp(paging, "next");
-  if (voxgig_is_string(link) && paging_foreign(voxgig_as_string(link), base)) {
+  if (voxgig_is_string(link) && paging_foreign(ctx, voxgig_as_string(link))) {
     setp(paging, "foreign", link);
     setp(paging, "next", v_undef());
   }

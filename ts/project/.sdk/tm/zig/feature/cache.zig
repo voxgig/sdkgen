@@ -10,6 +10,7 @@ const sup = @import("support.zig");
 const media = @import("../core/utility.zig");
 const jsonparse = @import("../utility/jsonparse.zig");
 const transfer = @import("../core/transfer.zig");
+const origin = @import("../utility/origin.zig");
 
 const Value = h.Value;
 const Context = types.Context;
@@ -18,6 +19,7 @@ const Fetcher = types.Fetcher;
 const HmacSha256 = std.crypto.auth.hmac.sha2.HmacSha256;
 
 pub const CacheSnapshot = struct {
+    url: []const u8,
     status: i64,
     status_text: []const u8,
     headers: Value,
@@ -114,6 +116,8 @@ const WrapCtx = struct {
 
 fn wrapCall(p: *anyopaque, ctx: *Context, url: []const u8, fetchdef: Value) err.E!Value {
     const w: *WrapCtx = @ptrCast(@alignCast(p));
+    // A request to another origin is not the API's to keep.
+    if (null != origin.bare_of(ctx, url, fetchdef)) return w.inner.invoke(ctx, url, fetchdef);
     return through(w.track, w.options, ctx, url, fetchdef, w.inner);
 }
 
@@ -361,6 +365,7 @@ fn snapshot(res: Value) CacheSnapshot {
 
     const body = h.getp(res, "body");
     return .{
+        .url = h.get_str(res, "url") orelse "",
         .status = sup.fres_status(res) orelse 0,
         .status_text = h.get_str(res, "statusText") orelse "",
         .headers = headers,
@@ -442,11 +447,13 @@ fn replay(snap: *const CacheSnapshot, data: Value) Value {
         }
     }
     const unread = if (snap.empty) h.vnull() else h.ja(&.{h.vstr("not-used")});
-    return h.jo(&.{
+    const answer = h.jo(&.{
         .{ "status", h.vnum(snap.status) },
         .{ "statusText", h.vstr(snap.status_text) },
         .{ "body", if (snap.text) |text| h.vstr(text) else unread },
         .{ "json", h.json_thunk(data) },
         .{ "headers", headers },
     });
+    if (0 < snap.url.len) h.setp(answer, "url", h.vstr(snap.url));
+    return answer;
 }

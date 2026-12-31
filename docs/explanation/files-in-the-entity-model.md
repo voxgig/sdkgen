@@ -53,6 +53,16 @@ applies as it does to a record: `rbac` can refuse, `metrics` can count,
 `audit` can record. `put()` resolves to the entity, as the operation beneath
 it does, and `bytes()` resolves to the bytes, which is what it names.
 
+An API that keeps its files at a storage service answers with a link instead,
+and a caller who had to fetch it by hand would lose every rule on this page.
+So in `ts` and `js` the `indirect` plugin keeps the slot: the call is still
+one run of one operation, the one that hands out the link, and the file moves
+inside that run. The accounts see one transfer under the slot's own name. The
+policies see two operations, the slot's and the one that gives the link, since
+a caller who may not read the file must not reach it through the link.
+[Files behind a link](../reference/features.md#files-behind-a-link) states the
+rules.
+
 A handle takes no record, so a call through one has no place of its own for
 the arguments its endpoint declares in the query, in a header, or in a
 cookie. It takes them from the entity's match, which gives every operation
@@ -117,6 +127,7 @@ plugins, trimmed from an SDK that does not turn them on:
 | `stream` | stream sources, `stream()`, `open()` and `pipe()`: transfer at constant memory |
 | `fs` | path sources, `save()` and `saveInto()` |
 | `digest` | SHA-256 and SHA-512 checks of a download, and a digest sent with an upload |
+| `indirect` | files behind a link that an answer hands out, in `ts` and `js` |
 
 The split keeps an SDK that never moves a large file free of the code that
 does, and keeps a filesystem import out of an SDK built for a platform with
@@ -176,8 +187,9 @@ switch, and where it is not there is none.
 
 | Rule | Default | To relax it |
 | --- | --- | --- |
-| A credential goes to the API's origins and nowhere else: the client's base and, in every bundled target but `c`, `cpp`, `zig`, `ocaml`, `elixir`, and `rust`, the servers an operation declares for itself and the URL of a `direct()` call on a client without a base. A redirect to any other origin carries no authorization, cookie or secret-bearing header. | Always | Nothing relaxes it; `hosts` admits a host, never a credential. |
-| An upload never follows a redirect to another origin, since a `307` or `308` would send the body there. | Refused | Name the host in the feature's `hosts`. |
+| A credential goes to the API's origins and nowhere else: the client's base, the servers an operation declares for itself, the origins that the model names for a link to a file, and the URL of a `direct()` call on a client without a base. A redirect to any other origin carries no authorization, cookie or secret-bearing header. | Always | Nothing relaxes it; `hosts` admits a host, never a credential. |
+| An upload never follows a redirect to another origin, since a `307` or `308` would send the body there. A link that the API's own answer hands out is no redirect, and takes a file to another origin over `https`. | Refused | Name the host in the feature's `hosts`, which narrows links as well. |
+| The client's own TLS trust, `tls.fingerprint` or `tls.ca`, judges the API's origins alone. The platform's trust store verifies any other server that a redirect or a link leads to. | Always | Nothing; a supplied `system.fetch` makes its own decision. |
 | A capability URL, such as a signed storage link a redirect names, is a secret from the moment the SDK reads it: the whole URL and the secret values in its query are masked. In `ts` and `js` a link that an answer hands out is one too, where the model says it stands. | Always | Only `clean.active: false`, which switches off all cleaning. |
 | File bytes never reach a diagnostic. An error, explain record, log, audit record or trace holds a description, `{ binary$, size, type }`, never the bytes or a source's path. | Always | Only `clean.active: false`. |
 | A transfer is complete or it failed: the body must be the length declared, and a partial answer the range asked for. Only a `200`, or a `206` to a range, carries a file. | Always | Nothing; `acceptWhole` takes a whole file in place of a range, and still checks it. |

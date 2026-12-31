@@ -757,6 +757,22 @@ fn resolved_config() -> bool {
     name.is_some()
 }
 
+// What an unauthorized answer says where the first set lacks these options, and
+// the feature that would place a credential for one of its schemes.
+fn unset(names: &[String]) -> String {
+    let (listed, are, and) = match names {
+        [rest @ .., last] if !rest.is_empty() => (format!("{} and {}", rest.join(", "), last), "options are", ", and"),
+        _ => (names.concat(), "option is", " and"),
+    };
+    let first = sets().first().map(|set| items(set, "scheme")).unwrap_or_default();
+    let feature = first
+        .iter()
+        .filter(|scheme| slot_ids(scheme).iter().any(|id| names.contains(&path_of(id))))
+        .find_map(|scheme| get_str(scheme, "feature"));
+    let off = feature.map_or(String::new(), |name| format!("{} the {} feature is not active", and, name));
+    format!(": the {} {} not set{}", listed, are, off)
+}
+
 // The keyless client's request answered 401, through the steps an operation
 // takes from its point to its response: the error names the options the
 // scheme takes that the client has not set, and only those. With auth
@@ -791,9 +807,6 @@ fn construction_keyless_401() {
 
     let bare = "request: 401: Unauthorized";
     let joined = needs.join(" and ");
-    let unset = |names: &[String]| {
-        format!(": the {} {} not set", names.join(" and "), if 1 < names.len() { "options are" } else { "option is" })
-    };
     if required.is_empty() {
         let expected = if needs.is_empty() { bare.to_string() } else { format!("{}{}", bare, unset(&needs)) };
         assert_eq!(answer(Value::Noval), expected);
@@ -1631,9 +1644,20 @@ fn placing(set: &Value) -> bool {
         .all(|scheme| get_str(scheme, "kind").is_some_and(|kind| PLACING.contains(&kind.as_str())))
 }
 
+// Where among the schemes of a set those are whose credential goes out: of
+// those that send under one name in one place, the last.
+fn sending(held: &[Value]) -> Vec<usize> {
+    (0..held.len()).filter(|&i| held[i + 1..].iter().all(|other| sent_at(other) != sent_at(&held[i]))).collect()
+}
+
+// Where among the schemes of a set those are that share their place with none.
+fn unshared(held: &[Value]) -> Vec<usize> {
+    sending(held).into_iter().filter(|&i| held[..i].iter().all(|other| sent_at(other) != sent_at(&held[i]))).collect()
+}
+
 // With no feature placing it, each scheme of a set of several sends its own
 // options where the API declares it, whether the set is named or chosen by
-// its values.
+// its values. Of schemes that share a place the last one's credential is there.
 #[test]
 fn construction_a_set_of_several_schemes_places_each_credential_where_its_scheme_declares_it() {
     let several: Vec<Value> =
@@ -1662,7 +1686,8 @@ fn construction_a_set_of_several_schemes_places_each_credential_where_its_scheme
         }
         for options in ways {
             let (_, wire) = sent_with(quietly(options), vec![]);
-            for (scheme, (value, second)) in held.iter().zip(&own) {
+            for i in sending(&held) {
+                let (scheme, (value, second)) = (&held[i], &own[i]);
                 let value = if kind_is(scheme, "basic") {
                     base64_encode(format!("{}:{}", value, second).as_bytes())
                 } else {
@@ -1799,7 +1824,7 @@ fn construction_what_a_call_passes_replaces_the_clients_whatever_a_headers_case(
     println!("call: what a call passed went out {} time(s)", sent);
 }
 
-// In a set of several, what the caller sets stands in for the scheme it names
+// In a set of several, what the caller sets stands in for the one scheme it names
 // and goes out beside the credentials of the others. Under the first set's
 // name it gives way to another set, and goes out where that one sends nothing.
 #[test]
@@ -1809,7 +1834,8 @@ fn construction_what_a_caller_sets_beside_a_set() {
         |set: &Value| items(set, "scheme").iter().any(|scheme| first.iter().any(|one| sent_at(one) == sent_at(scheme)));
     let raw: Vec<Value> =
         sets().into_iter().filter(|set| required_of(set).is_empty() && placing(set)).collect();
-    let several: Vec<&Value> = raw.iter().filter(|set| 1 < items(set, "scheme").len()).collect();
+    let alone = |set: &Value| !unshared(&items(set, "scheme")).is_empty();
+    let several: Vec<&Value> = raw.iter().filter(|set| 1 < items(set, "scheme").len() && alone(set)).collect();
     let others: Vec<&Value> = raw.iter().filter(|set| !first.is_empty() && !shares(set)).collect();
     if several.is_empty() && others.is_empty() {
         println!("sets: skipped, no set of this SDK leaves a name for the caller to set");
@@ -1826,7 +1852,8 @@ fn construction_what_a_caller_sets_beside_a_set() {
     let (mut beside, mut dropped, mut kept) = (0, 0, 0);
     for set in several {
         let held = items(set, "scheme");
-        for (i, scheme) in held.iter().enumerate() {
+        for i in unshared(&held) {
+            let scheme = &held[i];
             let rest = || held.iter().enumerate().filter(|(j, _)| i != *j).map(|(_, other)| other);
             for way in ways(scheme, "CALLER01") {
                 let keys = Value::empty_map();

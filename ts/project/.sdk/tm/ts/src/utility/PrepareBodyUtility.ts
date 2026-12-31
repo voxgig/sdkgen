@@ -1,6 +1,6 @@
 import { Context } from '../types'
 
-import { BinarySource, BinarySourceBase, BodyPlan, liftSources } from './BinaryUtility'
+import { BinarySource, BinarySourceBase, BodyPlan, deepNames, liftSources } from './BinaryUtility'
 import { RAW_BODY, isRawRequest, isRawValue } from './MediaUtility'
 import { bodyForm, formData } from './PlainUtility'
 
@@ -62,8 +62,9 @@ function encodeBody(ctx: Context, kind: string, data: any): any {
       'This SDK was generated without a ' + kind + ' encoder.'))
   }
 
-  const fields = formData(data)
-  const files = fields instanceof Error ? fields : formData(ctx.sources ?? {}, true)
+  const deep = deepNames(ctx.point)
+  const fields = formData(data, deep)
+  const files = fields instanceof Error ? fields : formData(ctx.sources ?? {}, deep, true)
   if (files instanceof Error) {
     return ctx.utility.makeError(ctx, ctx.error('request_body_encode', files.message))
   }

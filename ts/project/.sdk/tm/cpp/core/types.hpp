@@ -105,6 +105,7 @@ struct OptionDerivedEntries {
   const OptionEntry* set;
   const OptionEntry* allowmethod;
   const OptionEntry* allowop;
+  const OptionEntry* server;
 };
 
 // Generated (core/config.hpp) — the embedded API config + feature factory.
@@ -135,6 +136,8 @@ bool isBinaryResponse(const Value& point, const std::string& declared);
 bool isEventStream(int status, const Value& headers);
 std::string graphqlErrorCode(const Value& gqlerr);
 void cancelBody(const Value& answer);
+using Fetcher = std::function<Value(CtxPtr, const std::string&, const Value&)>;
+Fetcher bareGuard(Fetcher inner);
 SdkErrorPtr unreadableBody(CtxPtr ctx, int status, const Value& headers, const Value& text,
                            const Value& sent, SdkErrorPtr failed);
 SdkErrorPtr bodyError(CtxPtr ctx, int status, const Value& headers, const Value& sent,
@@ -933,6 +936,9 @@ public:
   Value relations = Value::undef();
   Value alias;
   Value transform;
+  // The operation's declared servers, which the request goes to the first of
+  // unless the caller gave a base: origins of the API for this point alone.
+  Value servers;
 
   explicit Point(const Value& m) {
     args = getp(m, "args");
@@ -960,6 +966,8 @@ public:
     if (!alias.is_map()) alias = vmap();
     transform = getp(m, "transform");
     if (!transform.is_map()) transform = vmap();
+    servers = getp(m, "servers");
+    if (!servers.is_list()) servers = Value::undef();
   }
 };
 
@@ -1733,15 +1741,15 @@ inline SdkClient::SdkClient(const Value& options_) {
   // representable as struct Values; extension via options is not wired for
   // the C++ target, matching the "no extend list in Value" constraint).
 
-  // A signer wraps the base transport wherever it sits in the order: it
-  // inits after the last base feature and before every wrapping one.
+  // Base features init first, then the check of a bare request wraps their
+  // transport, then signers, wherever they sit in the order, then the rest.
   auto role = [this](const FeaturePtr& f) {
     Value r = Struct::getpath(rootctx->config, {"feature", f->getName(), "transport"});
     return r.is_string() ? r.as_string() : std::string();
   };
   std::vector<FeaturePtr> snapshot;
   std::vector<FeaturePtr> signers;
-  size_t at = 0;
+  std::ptrdiff_t at = 0;
   for (auto& f : features) {
     std::string r = role(f);
     if ("sign" == r) {
@@ -1749,11 +1757,14 @@ inline SdkClient::SdkClient(const Value& options_) {
       continue;
     }
     snapshot.push_back(f);
-    if ("base" == r) at = snapshot.size();
+    if ("base" == r) at = static_cast<std::ptrdiff_t>(snapshot.size());
   }
-  snapshot.insert(snapshot.begin() + static_cast<std::ptrdiff_t>(at), signers.begin(), signers.end());
-  for (auto& f : snapshot) {
-    utility->featureInit(rootctx, f);
+  std::vector<FeaturePtr> wrapping(snapshot.begin() + at, snapshot.end());
+  snapshot.resize(static_cast<size_t>(at));
+  for (auto& f : snapshot) utility->featureInit(rootctx, f);
+  utility->fetcher = util::bareGuard(utility->fetcher);
+  for (const auto& later : { signers, wrapping }) {
+    for (const auto& f : later) utility->featureInit(rootctx, f);
   }
 
   utility->featureHook(rootctx, "PostConstruct");

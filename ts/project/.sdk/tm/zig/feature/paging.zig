@@ -5,15 +5,14 @@
 // `X-Page`/`X-Next-Page`/`X-Total-Count` headers, or
 // `next`/`cursor`/`nextCursor`/`hasMore` fields in the body (snake_case forms
 // too) — and records them on `result.paging` and the caller's ctrl paging. A per-call cursor/page from ctrl takes priority (used by
-// auto-iteration). Parameter names (`pageParam`, `limitParam`, `cursorParam`),
-// the page size (`limit`) and the start page (`startPage`, default 1) are
-// configurable.
+// auto-iteration). Parameter names (`pageParam`, `limitParam`, `cursorParam`)
+// and the start page (`startPage`) are the model's where no option sets them.
 
 const std = @import("std");
 const h = @import("../core/helpers.zig");
 const types = @import("../core/types.zig");
 const sup = @import("support.zig");
-const option = @import("../utility/option.zig");
+const origin = @import("../utility/origin.zig");
 
 const Value = h.Value;
 const Context = types.Context;
@@ -82,10 +81,13 @@ fn is_link(next: Value, mode: []const u8) bool {
     };
 }
 
-fn foreign(link: []const u8, base: []const u8) bool {
-    const n = origin_len(link);
-    if (n == 0) return false;
-    return n != origin_len(base) or !std.ascii.eqlIgnoreCase(link[0..n], base[0..n]);
+fn foreign(ctx: *Context, link: []const u8) bool {
+    return origin_len(link) > 0 and !origin.api_origin(ctx, link, h.vnull());
+}
+
+// The operation's own origin, on a request that followed a link.
+fn home(ctx: *Context) []const u8 {
+    return h.get_str(ctx.out_val("paging"), "origin") orelse "";
 }
 
 fn unescape(text: []const u8) []const u8 {
@@ -143,17 +145,19 @@ fn remove_dots(path: []const u8) []const u8 {
 }
 
 // RFC 3986 reference resolution against the URL of the request that returned
-// the link, by hand: the standard library has no resolver. A link on that
-// URL's origin comes back as its path and query; an absolute link is left as
-// it is.
-fn resolve(link0: []const u8, url: []const u8) []const u8 {
+// the link, by hand: the standard library has no resolver. A link on the
+// operation's own origin, which a followed request passes as own, comes back as
+// its path and query, any other whole; an absolute link is left as it is.
+fn resolve(link0: []const u8, url: []const u8, own: []const u8) []const u8 {
     if (url.len == 0 or has_scheme(link0)) return link0;
-    const link = link0[0..(std.mem.indexOfScalar(u8, link0, '#') orelse link0.len)];
+    var link = link0[0..(std.mem.indexOfScalar(u8, link0, '#') orelse link0.len)];
     const on = origin_len(url);
+    var to = url[0..on];
     if (std.mem.startsWith(u8, link, "//")) {
-        if (on == 0) return link;
-        const colon = std.mem.indexOfScalar(u8, url, ':') orelse return link;
-        return std.mem.concat(h.A(), u8, &.{ url[0 .. colon + 1], link }) catch link;
+        const scheme = url[0 .. std.mem.indexOfScalar(u8, to, ':') orelse 0];
+        const end = std.mem.indexOfAnyPos(u8, link, 2, "/?") orelse link.len;
+        to = std.mem.concat(h.A(), u8, &.{ if (scheme.len > 0) scheme else "http", ":", link[0..end] }) catch return link0;
+        link = if (end < link.len and link[end] == '/') link[end..] else std.mem.concat(h.A(), u8, &.{ "/", link[end..] }) catch return link0;
     }
     const rest = url[on..];
     const from = rest[0..(std.mem.indexOfScalar(u8, rest, '#') orelse rest.len)];
@@ -167,8 +171,10 @@ fn resolve(link0: []const u8, url: []const u8) []const u8 {
         break :blk remove_dots(std.mem.concat(h.A(), u8, &.{ dir, rpath }) catch rpath);
     };
     const lead: []const u8 = if (path.len > 0 and path[0] == '/') "" else "/";
-    if (query) |q| return std.mem.concat(h.A(), u8, &.{ lead, path, "?", q }) catch link;
-    return std.mem.concat(h.A(), u8, &.{ lead, path }) catch link;
+    const at_home = if (on == 0 or own.len == 0) origin.origin_of(url) else own;
+    if (std.mem.eql(u8, at_home, origin.origin_of(to))) to = "";
+    if (query) |q| return std.mem.concat(h.A(), u8, &.{ to, lead, path, "?", q }) catch link0;
+    return std.mem.concat(h.A(), u8, &.{ to, lead, path }) catch link0;
 }
 
 const Split = struct { path: []const u8, pairs: []const [2][]const u8 };
@@ -192,16 +198,28 @@ fn split(text: []const u8) Split {
     return .{ .path = path, .pairs = pairs.items };
 }
 
-// The request goes to the link's path and query, on the SDK's own origin.
+// The request goes to the link's path and query, on its base's origin unless
+// the link names another of the API's. A name that the link repeats holds a
+// list.
 fn follow(sp: *Spec, next: []const u8) void {
     const link = split(next);
     const query = h.omap();
-    for (link.pairs) |pair| h.setp(query, pair[0], h.vstr(pair[1]));
+    for (link.pairs) |pair| {
+        const held = h.getp(query, pair[0]);
+        const text = h.vstr(pair[1]);
+        if (held == .array) {
+            held.array.append(text) catch {};
+        } else {
+            h.setp(query, pair[0], if (h.is_noval(held)) text else h.ja(&.{ held, text }));
+        }
+    }
     for (sp.authquery) |key| {
         h.setp(query, key, h.getp(sp.query, key));
     }
 
-    sp.base = sp.base[0..origin_len(sp.base)];
+    const other = origin.origin_of(next);
+    const same_origin = other.len == 0 or std.mem.eql(u8, other, origin.origin_of(sp.base));
+    sp.base = if (same_origin) sp.base[0..origin_len(sp.base)] else other;
     sp.prefix = "";
     sp.path = link.path;
     sp.suffix = "";
@@ -214,11 +232,18 @@ fn form(point: Value) Value {
     return h.getpath(&.{ "transform", "page" }, point);
 }
 
-// What the answer holds at a path the model writes between backticks.
+// What the answer holds at a path the model writes between backticks. The last
+// name can hold dots, as `@odata.nextLink` does.
 fn at(answer: Value, path: Value) Value {
     if (path != .string or path.string.len == 0) return h.vnull();
-    const bare = std.mem.replaceOwned(u8, h.A(), path.string, "`", "") catch return h.vnull();
-    return PagingFeature.getpath_dotted(bare, answer);
+    var rest: []const u8 = std.mem.replaceOwned(u8, h.A(), path.string, "`", "") catch return h.vnull();
+    var held = answer;
+    while (h.is_noval(h.getp(held, rest))) {
+        const dot = std.mem.indexOfScalar(u8, rest, '.') orelse break;
+        held = h.getp(held, rest[0..dot]);
+        rest = rest[dot + 1 ..];
+    }
+    return h.getp(held, rest);
 }
 
 // A link, a page number or a count is text or a number. A last page often holds
@@ -334,13 +359,6 @@ fn declares(point: Value, name: []const u8) bool {
     return false;
 }
 
-// A route that takes or answers a cursor and declares no page number starts
-// without one, since its server may refuse a parameter it does not declare.
-fn by_cursor(point: Value, cursor_param: []const u8, page_param: []const u8) bool {
-    return !declares(point, page_param) and
-        (!h.is_noval(h.getp(form(point), "cursor")) or declares(point, cursor_param));
-}
-
 fn header_num(headers: Value, name: []const u8, paging: Value, key: []const u8) void {
     const v = sup.fheader_get(headers, name) orelse return;
     num(v, paging, key);
@@ -390,10 +408,6 @@ pub const PagingFeature = struct {
         if (!self.active or !self.is_list(ctx)) return;
         const sp = ctx.spec orelse return;
 
-        const page_param = sup.fopt_str(self.options, "pageParam", "page");
-        const limit_param = sup.fopt_str(self.options, "limitParam", "limit");
-        const cursor_param = sup.fopt_str(self.options, "cursorParam", "cursor");
-
         // A per-call cursor/page from ctrl takes priority (auto-iteration).
         const paging = ctx.ctrl.paging;
 
@@ -407,28 +421,30 @@ pub const PagingFeature = struct {
         }
 
         const next = h.getp(paging, "next");
-        const linked = next == .string and !foreign(next.string, sp.base);
+        const linked = next == .string and !foreign(ctx, next.string);
         const part: []const u8 = for (self.order(ctx.point)) |one| {
             const held = if (std.mem.eql(u8, one, "next")) linked else !h.is_noval(h.getp(paging, one));
             if (held) break one;
         } else "";
 
         if (std.mem.eql(u8, part, "cursor")) {
-            h.setp(place(sp, ctx.point, cursor_param), cursor_param, h.getp(paging, "cursor"));
+            const name = self.param(ctx.point, part);
+            h.setp(place(sp, ctx.point, name), name, h.getp(paging, "cursor"));
         } else if (std.mem.eql(u8, part, "next")) {
+            ctx.out_set("paging", .{ .val = h.jo(&.{.{ "origin", h.vstr(origin.origin_of(sp.base)) }}) });
             follow(sp, next.string);
         } else {
             // A record written back by pre_result holds the page just fetched
             // as "page" and the one to fetch as "nextPage", so nextPage wins.
+            const page_param = self.param(ctx.point, "nextPage");
             var page = h.getp(paging, "nextPage");
             if (h.is_noval(page)) page = h.getp(paging, "page");
-            if (h.is_noval(page) and !by_cursor(ctx.point, cursor_param, page_param)) {
-                page = h.vnum(sup.fopt_int(self.options, "startPage", 1));
-            }
+            if (h.is_noval(page)) page = self.first_page(ctx.point);
             fill(sp, ctx.point, page_param, page);
         }
 
         if (!h.is_noval(h.getp(self.options, "limit"))) {
+            const limit_param = self.param(ctx.point, "limit");
             fill(sp, ctx.point, limit_param, h.vnum(sup.fopt_int(self.options, "limit", 0)));
         }
     }
@@ -507,11 +523,29 @@ pub const PagingFeature = struct {
         return h.getpath(segs[0..n], store);
     }
 
-    // The name a cursor or a page number travels under.
+    // What a route calls a part: an option's name for it, else the model's.
     fn param(self: *PagingFeature, point: Value, part: []const u8) []const u8 {
-        if (std.mem.eql(u8, part, "nextPage")) return sup.fopt_str(self.options, "pageParam", "page");
-        if (is_graphql(point)) return sup.fopt_str(self.options, "afterVar", "after");
-        return sup.fopt_str(self.options, "cursorParam", "cursor");
+        const is_cursor = std.mem.eql(u8, part, "cursor");
+        const is_page = std.mem.eql(u8, part, "nextPage");
+        if (is_cursor and is_graphql(point)) return sup.fopt_str(self.options, "afterVar", "after");
+        const kind: []const u8 = if (is_page) "page" else part;
+        const key: []const u8 = if (is_page) "pageParam" else if (is_cursor) "cursorParam" else "limitParam";
+        return sup.fopt_str(self.options, key, sup.fopt_str(h.getp(form(point), "param"), kind, kind));
+    }
+
+    fn start_page(self: *PagingFeature, point: Value) i64 {
+        return sup.fopt_int(self.options, "startPage", sup.fopt_int(form(point), "start", 1));
+    }
+
+    // The number that asks for the first page, where the route declares one or
+    // an option does. Else none, as a server may refuse what it does not declare.
+    fn first_page(self: *PagingFeature, point: Value) Value {
+        const cursor = !h.is_noval(h.getp(form(point), "cursor")) or
+            declares(point, self.param(point, "cursor"));
+        const set = !h.is_noval(h.getp(self.options, "pageParam")) or
+            !h.is_noval(h.getp(self.options, "startPage"));
+        const asks = declares(point, self.param(point, "nextPage")) or (set and !cursor);
+        return if (asks) h.vnum(self.start_page(point)) else h.vnull();
     }
 
     // The parts a route can be asked with, best first. A link holds its own
@@ -531,11 +565,11 @@ pub const PagingFeature = struct {
         return out[0..n];
     }
 
-    // The pairs of a URL's query in order, then its path, without the
-    // credential and with the page size a followed link is given.
-    fn own(self: *PagingFeature, sp: *Spec, text: []const u8) []const []const u8 {
+    // The pairs of a URL's query in order, without the credential and with the
+    // page size a followed link is given, then its path and its origin.
+    fn own(self: *PagingFeature, sp: *Spec, point: Value, text: []const u8, at_home: []const u8) []const []const u8 {
         const url = split(text);
-        const limit_param = sup.fopt_str(self.options, "limitParam", "limit");
+        const limit_param = self.param(point, "limit");
         const limit = h.vnum(sup.fopt_int(self.options, "limit", 0));
         var sized = h.is_noval(h.getp(self.options, "limit"));
         var out: std.ArrayList([]const u8) = .empty;
@@ -551,6 +585,8 @@ pub const PagingFeature = struct {
         }
         std.mem.sort([]const u8, out.items, {}, str_less);
         out.append(h.A(), std.mem.trimStart(u8, url.path, "/")) catch {};
+        const named = origin.origin_of(text);
+        out.append(h.A(), if (named.len > 0) named else at_home) catch {};
         return out.items;
     }
 
@@ -558,8 +594,10 @@ pub const PagingFeature = struct {
     fn repeats(self: *PagingFeature, ctx: *Context, link: []const u8) bool {
         const sp = ctx.spec orelse return false;
         if (sp.url.len == 0) return false;
-        const was = self.own(sp, sp.url);
-        const now = self.own(sp, link);
+        const held = home(ctx);
+        const at_home = if (held.len > 0) held else origin.origin_of(sp.url);
+        const was = self.own(sp, ctx.point, sp.url, at_home);
+        const now = self.own(sp, ctx.point, link, at_home);
         if (was.len != now.len) return false;
         for (was, now) |x, y| {
             if (!std.mem.eql(u8, x, y)) return false;
@@ -629,7 +667,7 @@ pub const PagingFeature = struct {
             if (has(h.getp(answer, "body"), key)) return false;
         }
 
-        const n = after - sup.fopt_int(self.options, "startPage", 1);
+        const n = after - self.start_page(ctx.point);
         const pages = count(parts, answer, "pages", &PAGES);
         if (pages >= 0) return n < pages;
         const size: f64 = @floatFromInt(count(parts, answer, "size", &SIZES));
@@ -757,17 +795,14 @@ pub const PagingFeature = struct {
             }
         }
 
-        // A link to another origin is recorded, never followed, and ends the walk.
-        const base: []const u8 = if (ctx.spec) |sp| sp.base else switch (option.option(ctx, option.entry("base"))) {
-            .string => |b| b,
-            else => "",
-        };
+        // A link to an origin that is not the API's is recorded, never
+        // followed, and ends the walk.
         if (ctx.spec) |sp| {
             const raw = h.getp(paging, "next");
-            if (raw == .string) h.setp(paging, "next", h.vstr(resolve(raw.string, sp.url)));
+            if (raw == .string) h.setp(paging, "next", h.vstr(resolve(raw.string, sp.url, home(ctx))));
         }
         const link = h.getp(paging, "next");
-        if (link == .string and foreign(link.string, base)) {
+        if (link == .string and foreign(ctx, link.string)) {
             h.setp(paging, "foreign", link);
             put(paging, "next", h.vnull());
         }

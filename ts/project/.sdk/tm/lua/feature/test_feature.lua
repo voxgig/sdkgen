@@ -68,7 +68,8 @@ local function record(ctx)
   return out
 end
 
--- Puts a call's record into the stored one, where a null clears its field.
+-- Puts a call's record into the stored one, where a null clears its field. A
+-- list takes the stored one's place, where struct's merge joins the two.
 local function take_over(stored, given)
   local function clear(held, item)
     for name, val in pairs(item) do
@@ -79,6 +80,16 @@ local function take_over(stored, given)
       end
     end
   end
+  local function empty_lists(held, item)
+    for name, val in pairs(item) do
+      if vs.islist(val) and vs.islist(held[name]) then
+        held[name] = setmetatable({}, { __jsontype = "array" })
+      elseif vs.ismap(val) and vs.ismap(held[name]) then
+        empty_lists(held[name], val)
+      end
+    end
+  end
+  empty_lists(stored, given)
   vs.merge({ stored, plainmod.answered(given) })
   clear(stored, given)
   return stored
@@ -647,39 +658,22 @@ end
 -- names the entity's one record: the first by key, where more are held.
 function TestFeature:_slot_record(ctx, op, entmap)
   local names = path_params(ctx.point)
-  local want = {}
-  for _, name in ipairs(names) do
-    want[name] = helpers.param_value(ctx, ctx.point, name)
-    if want[name] == nil then
-      return nil
+  local ent
+  if #names == 0 then
+    local first = vs.keysof(entmap)[1]
+    ent = first ~= nil and vs.getprop(entmap, first) or nil
+  else
+    local args = {}
+    for _, name in ipairs(names) do
+      args[name] = helpers.param_value(ctx, ctx.point, name)
     end
+    ent = vs.getelem(self:matching(ctx, op, entmap, args), 0)
   end
-  local keys = {}
-  for k in pairs(entmap) do
-    keys[#keys + 1] = tostring(k)
+  if type(ent) ~= "table" then
+    return nil
   end
-  table.sort(keys, ascii.less)
-  for _, key in ipairs(keys) do
-    local ent = entmap[key]
-    if type(ent) == "table" then
-      local hit = true
-      for _, name in ipairs(names) do
-        local have = ent[name]
-        local alias = op.alias ~= nil and vs.getprop(op.alias, name) or nil
-        if have == nil and type(alias) == "string" then
-          have = ent[alias]
-        end
-        if have == nil and #names == 1 then
-          have = ent.id
-        end
-        hit = hit and have ~= nil and tostring(have) == tostring(want[name])
-      end
-      if hit then
-        return ent
-      end
-    end
-  end
-  return nil
+  vs.delprop(ent, "$KEY")
+  return ent
 end
 
 

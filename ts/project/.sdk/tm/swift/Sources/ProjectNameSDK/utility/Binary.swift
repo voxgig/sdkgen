@@ -89,11 +89,13 @@ func knownNumber(_ value: Value) -> Value {
   return Int64(text).map { Value.int($0) } ?? Value.double(Double(text) ?? .nan)
 }
 
-// Refuses what neither a file nor a whole body can hold, by the name of its type.
-func refuseFormless(_ ctx: Context, _ value: Value, _ name: String? = nil) throws {
+// Refuses what neither a file nor a whole body can hold, by the name of its
+// type, and a file inside a list or a map as well.
+func refuseFormless(_ ctx: Context, _ value: Value, _ name: String? = nil, inner: Bool = false) throws {
   var kind = "function"
   if let held = value.asNative {
-    if held is BinarySourceBase || isStream(value) || nil != bytesOf(value) || nil != numberText(value) { return }
+    let file = held is BinarySourceBase || isStream(value)
+    if (file && !inner) || nil != bytesOf(value) || nil != numberText(value) { return }
     kind = String(describing: type(of: held))
   } else if nil == value.asFunction {
     return
@@ -101,6 +103,14 @@ func refuseFormless(_ ctx: Context, _ value: Value, _ name: String? = nil) throw
   let place = name.map { " of \"" + $0 + "\"" } ?? ""
   throw ctx.makeError("request_body_encode",
     "request body: the value" + place + " has no JSON form (" + kind + ")")
+}
+
+// The same for each value inside a list or a map, by its place.
+func refuseInner(_ ctx: Context, _ value: Value, _ name: String) throws {
+  for (at, item) in entriesOf(value) {
+    try refuseFormless(ctx, item, name + "." + at, inner: true)
+    try refuseInner(ctx, item, name + "." + at)
+  }
 }
 
 // The path of the first source anywhere in a value, or nil.
@@ -197,6 +207,33 @@ func bytesRefused(_ ctx: Context) throws {
     "entity's data: read them with entity." + call + ".bytes().")
 }
 
+// Whether a value is a list that holds no list or map.
+func isFlat(_ value: Value) -> Bool {
+  return value.asList?.items.allSatisfy { !$0.isNode } ?? false
+}
+
+// A map's values by their names, in its order, or a list's items by their positions.
+func entriesOf(_ value: Value) -> [(at: String, item: Value)] {
+  if let map = value.asMap {
+    return map.entries.map { (at: $0.key, item: $0.value) }
+  }
+  return (value.asList?.items ?? []).enumerated().map { (at: String($0.offset), item: $0.element) }
+}
+
+// A value as the pairs that brackets send: a map's under each name, a list's
+// under [] where every item is plain, else under its position. A null sends
+// nothing, nor does a function.
+func deepPairs(_ name: String, _ value: Value) -> [(name: String, value: Value)] {
+  if isNil(value) || nil != value.asFunction { return [] }
+  if !value.isNode { return [(name: name, value: value)] }
+  let flat = isFlat(value)
+  var pairs: [(name: String, value: Value)] = []
+  for (at, item) in entriesOf(value) {
+    pairs += deepPairs(name + "[" + (flat ? "" : at) + "]", item)
+  }
+  return pairs
+}
+
 // The values a form or multipart body carries, in wire order: the fields the
 // model declares, in its order, then any other key of the data, in code unit
 // order. A list repeats its field per item, or is one value joined by the
@@ -222,7 +259,11 @@ func bodyItems(_ body: Value, _ data: Value, _ lifted: VMap)
     if isNil(value) {
       continue
     }
-    if let list = value.asList {
+    if gp(field, "style").asString == "deepObject" {
+      for pair in deepPairs(name, value) {
+        items.append((name: pair.name, field: field, value: pair.value, binary: file))
+      }
+    } else if let list = value.asList {
       let present = list.items.filter { !isNil($0) }
       if !file, let join = gp(field, "join").asString {
         items.append((name: name, field: field, value: .string(present.map(itemText).joined(separator: join)),

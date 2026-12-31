@@ -207,8 +207,9 @@ internal fun followRedirects(
 ): MutableMap<String, Any?> {
   val trust = tlsTrust(ctx)
   @Suppress("UNCHECKED_CAST")
-  return followRedirects(ctx, fullurl, fetchdef) { url, def -> fetchOnce(ctx, url, def, trust) }
-    as MutableMap<String, Any?>
+  return followRedirects(ctx, fullurl, fetchdef) { url, def ->
+    fetchOnce(ctx, url, def, trust?.takeIf { trustHolds(ctx, url, fullurl, def) })
+  } as MutableMap<String, Any?>
 }
 
 private val FILE_REDIRECT = listOf(301, 302, 307, 308)
@@ -390,8 +391,6 @@ private fun close(body: Any?) {
   }
 }
 
-// For a caller with no operation context, as the secrets exchange is: a
-// redirect follows the same rules, a credential told by the clean defaults.
 // A reference of a query alone keeps the path, as RFC 3986 resolves it;
 // URI.resolve follows RFC 2396 there and drops the last segment.
 fun resolveLocation(from: URI, location: String): URI {
@@ -404,6 +403,8 @@ fun resolveLocation(from: URI, location: String): URI {
   return from.resolve(URI.create(loc))
 }
 
+// For a caller with no operation context, as the secrets exchange is: a
+// redirect follows the same rules, a credential told by the clean defaults.
 fun defaultHttpFetch(fullurl: String, fetchdef: MutableMap<String, Any?>): MutableMap<String, Any?> =
   followRedirects(null, fullurl, fetchdef)
 

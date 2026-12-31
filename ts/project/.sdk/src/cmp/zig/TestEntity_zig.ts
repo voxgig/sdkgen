@@ -1,5 +1,5 @@
 
-import { cmp, Content, entitySlots, invalidRequest, opReachable } from '@voxgig/sdkgen'
+import { cmp, Content, entitySlots, invalidRequest, opReachable, opReadsRecord } from '@voxgig/sdkgen'
 
 import { zigElems } from './utility_zig'
 import { zigAccessor } from './Language_zig'
@@ -13,9 +13,10 @@ const TestEntity = cmp(function TestEntity(props: any) {
 
   // Each smoke test calls with only what it shows, so a bare call must reach
   // a route: an id for load, nothing for list.
-  // An entity whose own load answers bytes is read through binary(""), so
-  // the plain load is refused before any request.
-  const bytesLoad = entitySlots(entity).some((s: any) => '' === s.name && null != s.read)
+  // Bytes that the entity's own load answers are read through binary(""), so a
+  // plain load that takes their endpoint is refused before any request.
+  const bytesLoad = entitySlots(entity).some((s: any) => '' === s.name && null != s.read) &&
+    !opReadsRecord(ops.load, ['id'])
 
   if (bytesLoad && opReachable(ops.load, ['id'])) {
     Content(`
@@ -45,7 +46,8 @@ test "${method}_load_smoke" {
             // '*entity.<name>.<Name>Entity'"), so no generated zig SDK with a
             // loadable entity could build its own test suite.
             const rec = ent.asEntity().data(null);
-            try std.testing.expect(std.mem.eql(u8, h.get_str(rec, "id") orelse "", "t01"));
+            try std.testing.expect(${opReadsRecord(ops.load, ['id']) ?
+      'std.mem.eql(u8, h.get_str(rec, "id") orelse "", "t01")' : 'rec == .object'});
         },
         .err => |er| {
             std.debug.print("${method} load failed: {s}\\n", .{er.msg});

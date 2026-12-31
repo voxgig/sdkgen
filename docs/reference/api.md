@@ -170,8 +170,12 @@ examples. Both write nothing for an entity with no slot, except that `ReadmeRefF
 first lists the header and cookie arguments of the entity's operations, and
 says which of them a handle takes from the entity's match.
 `fileMethods(model, target)` answers which handle methods the target's SDK
-carries, as `{ feature, plugins, methods }`: the two of core, then what the
-`binary` feature and its active plugins add.
+carries, as `{ feature, plugins, methods, links }`: the two of core, then what
+the `binary` feature and its active plugins add. `links` is there where the
+target ships the active `indirect` plugin: the ways, `read` and `write`, in
+which a handle moves a file [by a link](./features.md#files-behind-a-link).
+`lang.far` and `lang.farOptions` then say how that language names a file at a
+URL that the program holds.
 
 #### `ReadmeRefFieldUse`
 
@@ -874,6 +878,11 @@ describes [the bodies themselves](./model.md#request-and-response-bodies).
 - **`codecExcludes(model) → RegExp[]`** — the patterns a target's `Copy`
   excludes: the source of each codec the model does not use, and the codec
   suite when `codecSuite` says no.
+- **`cleanSkips(model) → { body, raw, answer }`** — what a target's clean
+  suite leaves out. `body` says why no write sends a body of bytes, and is
+  empty where one does; `raw` lists the operations that answer a plain call
+  with text or bytes, by `entity.op`; and `answer` says why no other operation
+  answers. Each text names the operations the suite cannot use.
 - **`entitySlots(entity)`** — the entity's binary slots, sorted by name. A
   slot is an action whose points answer or take bytes, and the entity's own
   bytes are the slot with the empty name. Each holds its `name`, the
@@ -882,10 +891,20 @@ describes [the bodies themselves](./model.md#request-and-response-bodies).
 - **`slotMedia(entity, slot)`** — what a slot's points declare, as
   `{ read?, write?, max? }`: the media type it answers, the one it takes,
   and the smallest declared size bound.
+- **Slots behind a link** — `modelCodecs`, `codecsUsed`, `codecExcludes`,
+  `entitySlots` and `entityMatchItems` take `{ links }` as their last
+  argument, with the ways in which the target's SDK moves a file by a link:
+  pass the `links` of `fileMethods(model, target)`. The slots that a `bn.link`
+  names then count, and each holds the operation and the action that hand out
+  its link as `link.read` and `link.write`. Without the option they answer as
+  before.
 - **`slotMatchItems(ent, slot, way)`** — the members an example gives the
   entity's match before it calls the slot's handle, where `way` is `read` or
   `write`: the id, then each argument the slot's endpoint requires, in the
   path, the query, a header or a cookie.
+  **`slotArgsItems(ent, slot, way)`** — what the same example gives in the
+  call's `args` option: where a link moves the slot's bytes, each field that
+  the operation which answers with the link requires in its body.
   **`sessionMatchItems(ent)`** — the same for the `send` of an upload
   session, without the path parameters, which the record that its `create`
   answered gives.
@@ -1039,13 +1058,25 @@ The typed-model subsystem (full picture:
   parameters in the `params` option under the model's names, because no other
   of them stands for the same placeholder on any route of the model; else an
   empty string.
+  **`routeCall(op) → { rest: { name, value }[], rivals }`** — what a call
+  gives beside those parameters to reach that route, each with a test value,
+  and the names among them that are a path parameter of another route. Where
+  there are any, a call reaches the first route only when it names that
+  route's own parameters too: on the entity, or in the `params` option, they
+  give way to a route the call names. Only a route among several needs
+  anything beside its path parameters.
 - **`opReachableAt(op, given, action) → boolean`** — whether a call that
   gives these parameter names and names this action reaches a route of the
   op; `''` is the plain route. A file flow's step is reached this way, since
   its content travels through a slot or an action.
+  **`opReadsRecord(op, given) → boolean`** — whether the plain route that such a
+  call reaches answers a record, and not a text or a file, which leaves the
+  entity without data. A generated test reads the record only then.
   **`fileContentDigest(content, size, seed) → string`** — the SHA-256, as
   hex, of the content a file flow step describes (`bytes` or `text`), by the
   rule the model states. A generated test compares what it read with this.
+  **`leftWrites(flow) → string[]`** — each write that the test of a file flow
+  leaves out, with the reason, as the test prints it.
 - **`activeArgs(g) → object`** — a point's arguments by kind, without those
   the model switches off (`a: false`), such as the headers an upload
   session's dialect sends itself. **`liveArgs(point) → object`** — the ones a

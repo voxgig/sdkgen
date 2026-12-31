@@ -740,10 +740,10 @@ pub fn signs(opts: Value) bool {
     return false;
 }
 
-// Why a test of where the credential goes skips: no scheme places one where
-// the client signs, or each that does encodes the key a raw case sends as given.
-pub const UNKEYED = "a client of these options signs, and this SDK declares no scheme " ++
-    "placing a credential where its primary does";
+// Why a test of where the credential goes skips: no scheme places one alone where
+// the client signs or sends several, or each encodes the key a raw case sends as given.
+pub const UNKEYED = "a client of these options signs or sends several credentials, and this SDK declares no scheme " ++
+    "placing one alone where its primary does";
 pub const UNRAW = "this SDK declares no scheme sending a key as given where its primary places one";
 
 /// The kinds of scheme that place a credential, and those that send it as given.
@@ -1591,7 +1591,10 @@ pub fn fh_make(server: ?Fetcher, feats: []const FeatSpec) *FhHarness {
 
 // fh_make over a client built from these options.
 pub fn fh_make_with(server: ?Fetcher, feats: []const FeatSpec, sdkopts: Value) *FhHarness {
-    const client = sdk.test_sdk(vnull(), sdkopts);
+    // The client's base is the origin its requests go to, as ts's harness has it.
+    const based = if (sdkopts == .object) h.clone(sdkopts) else h.omap();
+    if (vacant(based, sdk.option.path("base"))) put(based, sdk.option.path("base"), h.vstr("http://api.test"));
+    const client = sdk.test_sdk(vnull(), based);
     client.features.clearRetainingCapacity();
 
     const utility = client.get_utility();

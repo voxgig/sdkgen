@@ -58,8 +58,9 @@ local FILES_SERVER = {
 
 
 -- Both listeners in a second interpreter, Lua having no threads. Each request
--- is printed as a line of JSON before it is answered. A request of the
--- test's own to /reset or /move sets the API's state, unrecorded.
+-- is printed as a line of JSON before it is answered. The test's own requests
+-- go below /~test/, where no API has a route: reset and move set the API's
+-- state, unrecorded.
 local SERVER = [==[
 local socket = require("socket")
 local json = require("dkjson")
@@ -139,12 +140,12 @@ local function route(where, full, headers)
 end
 
 local function control(full)
-  if full == "/reset" then
+  if full == "/~test/reset" then
     state.guarded = 0
     state.move = ""
     return true
   end
-  local to = string.match(full, "^/move%?to=(.*)$")
+  local to = string.match(full, "^/~test/move%?to=(.*)$")
   if to ~= nil then
     state.move = to
     return true
@@ -182,8 +183,8 @@ while true do
       io.stdout:write(json.encode({ where = where, origin = "http://" .. (headers.host or ""),
         method = method, url = full, headers = headers, body = body }), "\n")
       io.stdout:flush()
-      stop = full == "/stop"
-      if full ~= "/sync" and not stop then
+      stop = full == "/~test/stop"
+      if full ~= "/~test/sync" and not stop then
         status, out, text = route(where, full, headers)
       end
     end
@@ -244,11 +245,11 @@ end
 
 -- Every request the listeners have printed, up to a request of the test's own.
 local function sync()
-  knock("/sync")
+  knock("/~test/sync")
   while true do
     local line = assert(listeners().child:read("*l"), "the listeners stopped")
     local arrival = json.decode(line)
-    if arrival.url == "/sync" then
+    if arrival.url == "/~test/sync" then
       return
     end
     if arrival.where == "api" and arrival.headers["x-hmac"] ~= nil then
@@ -298,7 +299,7 @@ end
 
 -- Where the API sends any request no route of its own answers.
 local function move(url)
-  knock("/move?to=" .. url)
+  knock("/~test/move?to=" .. url)
 end
 
 -- Wherever the config places the credential: a header, the query or the cookie.
@@ -429,11 +430,11 @@ local function stack(features, opts)
   -- require, and on in the table the features read.
   local options = with({
     base = bases().api,
-    headers = { ["x-opt"] = OPT, cookie = "sid=" .. COOKIE },
+    headers = { ["x-opt"] = OPT, cookie = "origin-probe=" .. COOKIE },
     feature = fmap,
     auth = { active = fmap.secrets ~= nil },
   }, opts.options or {})
-  local client = sdk.new(runner.at_path(options))
+  local client = sdk.new(runner.at_path(runner.signed(options)))
   local utility = client:get_utility()
   utility.fetcher = originmod.bare_guard(opts.base or fetchermod.fetcher)
 
@@ -447,7 +448,7 @@ local function stack(features, opts)
   optable[optionmod.OPTION["key.secret"].slot] = HSECRET
 
   local rootctx = utility.make_context({ client = client, utility = utility, optable = optable }, root)
-  for _, value in ipairs({ KEY, HSECRET, "sid=" .. COOKIE }) do
+  for _, value in ipairs({ KEY, HSECRET, "origin-probe=" .. COOKIE }) do
     utility.clean_add(rootctx, value)
   end
   local made = setmetatable({ client = client, utility = utility, rootctx = rootctx }, Stack)
@@ -463,7 +464,7 @@ end
 -- What the pipeline gives an API request before the transport.
 local function api_headers()
   return { authorization = "Bearer " .. BEARER, ["x-api-key"] = KEY, ["x-opt"] = OPT,
-    cookie = "sid=" .. COOKIE }
+    cookie = "origin-probe=" .. COOKIE }
 end
 
 local function stated_headers()
@@ -644,12 +645,6 @@ local function baseless(variable)
   return next(own) == nil and {} or variables(own)
 end
 
--- An operation with no route of its own, as a GraphQL one has none, arrives at
--- "/", and at a server's own path without that slash.
-local function own_route(arrival)
-  return arrival.url == "/" and "" or arrival.url
-end
-
 
 -- The first entity, by name, whose load the config declares at one point with
 -- no path parameter, and that point; nil where none. A plain load takes no
@@ -722,7 +717,7 @@ end
 -- The options of a client holding a credential its scheme sends as given,
 -- where this SDK declares one; else its auth is off.
 local function credentialed(over)
-  local options = { headers = { ["x-opt"] = OPT, cookie = "sid=" .. COOKIE }, auth = { active = false } }
+  local options = { headers = { ["x-opt"] = OPT, cookie = "origin-probe=" .. COOKIE }, auth = { active = false } }
   local keyed = false
   if type(CONFIG.sets) == "table" and #CONFIG.sets > 0 then
     local opts = runner.keyed(runner.credential(BEARER), runner.RAW)
@@ -734,10 +729,19 @@ local function credentialed(over)
   return with(options, over or {}), keyed
 end
 
+-- Whether this SDK's credential is itself a header named Cookie, which the API
+-- is then sent in place of the options'.
+local function replaced()
+  local scheme = runner.scheme_of(runner.keyed(runner.credential(BEARER), runner.RAW))
+  local auth = (scheme or {}).auth or {}
+  return auth["in"] ~= "query" and auth["in"] ~= "cookie" and ascii.lower(auth.name or "") == "cookie"
+end
+
 -- The caller's own cookie, beside which the SDK may place its credential's.
 local function cookie_held(arrival)
-  local own = "; sid=" .. COOKIE .. ";"
-  return string.find("; " .. (arrival.headers["cookie"] or "") .. ";", own, 1, true) ~= nil
+  local own = "; origin-probe=" .. COOKIE .. ";"
+  return replaced()
+    or string.find("; " .. (arrival.headers["cookie"] or "") .. ";", own, 1, true) ~= nil
 end
 
 -- Where the SDK places its credential in a header, a redirect carries it.
@@ -758,6 +762,28 @@ local function sent()
   return out
 end
 
+-- Whether a redirect to another origin is followed: only a GET or a HEAD is,
+-- without a body.
+local function hops(arrival)
+  return arrival.body == "" and (arrival.method == "GET" or arrival.method == "HEAD")
+end
+
+-- The method a load goes out by, and the path it adds to its server's own:
+-- none for a GraphQL one. Third, why where this SDK has no such load.
+local function own_route()
+  local _, control, why = entity({ base = bases().api .. "/control" })
+  if why ~= nil then
+    return nil, nil, why
+  end
+  local err = control()
+  assert.is_nil(err, message(err))
+  local arrival = at("api")[1]
+  local route = string.match(arrival.url, "^/control(.*)$")
+  assert.is_not_nil(route, "sent to " .. arrival.url)
+  reset()
+  return arrival.method, route
+end
+
 local function required(err, name)
   assert.is_true(type(err) == "table" and err.is_sdk_error == true, "not refused for " .. name)
   assert.are.equal("server_var_required", err.code, message(err))
@@ -769,13 +795,13 @@ end
 describe("origin", function()
 
   before_each(function()
-    knock("/reset")
+    knock("/~test/reset")
     reset()
   end)
 
   teardown(function()
     if LISTENING ~= nil then
-      pcall(knock, "/stop")
+      pcall(knock, "/~test/stop")
       for _ in LISTENING.child:lines() do end
       LISTENING.child:close()
       os.remove(LISTENING.script)
@@ -847,6 +873,26 @@ describe("origin", function()
       assert.is_false(originmod.api_origin(based, bases().otherhost .. "/elsewhere"),
         "with a base, the URL direct() was given is the API's")
     end)
+
+    it("holds the tls trust there, and where a request that is not bare began", function()
+      local s = stack({}, { options = { base = "https://api.example.test" } })
+      local api, files, moved = "https://api.example.test/x", "https://files.example.test/f",
+        "https://eu.example.test/x"
+      local bare = originmod.mark_bare(files, { headers = {} })
+      local declared = { servers = { { url = "https://files.example.test" } } }
+      for i, row in ipairs({
+        { api, api, {}, nil, true }, { files, api, {}, nil, false },
+        { "http://api.example.test/x", api, {}, nil, false },
+        -- A chain that comes back, and a server that the operation declares.
+        { api, files, {}, nil, true }, { files, api, {}, declared, true },
+        -- A request that a feature sent elsewhere, credentials and all.
+        { moved, moved, {}, nil, true }, { files, moved, {}, nil, false },
+        { files, files, bare, nil, false }, { api, files, bare, nil, true },
+      }) do
+        assert.are.equal(row[5], originmod.trust_holds(s:ctx(row[4]), row[1], row[2], row[3]),
+          "row " .. i .. ": " .. row[1] .. " after " .. row[2])
+      end
+    end)
   end)
 
 
@@ -871,6 +917,10 @@ describe("origin", function()
       local s = stack({}, { options = { base = "https://api.example.test/v2/" } })
       server_url_is(s, { url = "/upload" }, "https://api.example.test/upload")
       server_url_is(s, { url = "upload" }, "https://api.example.test/v2/upload")
+      server_url_is(s, { url = "/open?next=https://files.example.test/a" },
+        "https://api.example.test/open?next=https://files.example.test/a")
+      local bare = stack({}, { options = { base = "https://api.example.test/v2" } })
+      server_url_is(bare, { url = "?version=2" }, "https://api.example.test/v2?version=2")
     end)
 
     it("reads a variable that opens the URL as its origin", function()
@@ -1400,8 +1450,7 @@ describe("origin", function()
         skipped("this SDK places its credential outside the headers, where a redirect's Location replaces it")
         return
       end
-      -- A redirect to another origin carries no body, and so ends there.
-      if api[1].body ~= "" then
+      if not hops(api[1]) then
         assert.are.equal(0, #got, json.encode(all()))
         return
       end
@@ -1443,18 +1492,14 @@ describe("origin", function()
     end)
 
     it("fills a declared server's variable from the option, and refuses a call without it", function()
-      local _, control, why = entity({ base = bases().api })
+      local method, route, why = own_route()
       if skipped(why) then return end
-      local err = control()
-      assert.is_nil(err, message(err))
-      local arrival = at("api")[1]
-      reset()
 
       local servers = { { url = bases().declared .. "/{ver}", variables = { ver = "" } } }
       local _, load = entity(baseless({ ver = "v9" }), servers)
-      err = load()
+      local err = load()
       assert.is_nil(err, message(err))
-      assert.are.same({ arrival.method .. " " .. bases().declared .. "/v9" .. own_route(arrival) }, sent())
+      assert.are.same({ method .. " " .. bases().declared .. "/v9" .. route }, sent())
 
       reset()
       _, load = entity(baseless(), servers)
@@ -1468,25 +1513,18 @@ describe("origin", function()
         or nil) then return end
       if skipped(next(own_variables()) ~= nil and
         "this API's own base names a server variable, so a client that sets none is refused" or nil) then return end
-      local prior, none = entry.default, nil
+      local method, route, why = own_route()
+      if skipped(why) then return end
+      local prior = entry.default
       entry.default = { zone = "z1" }
       local passed, failure = pcall(function()
-        local _, control, why = entity({ base = bases().api })
-        if why ~= nil then
-          none = why
-          return
-        end
-        local err = control()
-        assert.is_nil(err, message(err))
-        local arrival = at("api")[1]
         local function at_zone(zone)
-          return { arrival.method .. " " .. bases().declared .. "/" .. zone .. own_route(arrival) }
+          return { method .. " " .. bases().declared .. "/" .. zone .. route }
         end
         local servers = { { url = bases().declared .. "/{zone}", variables = { zone = "" } } }
 
-        reset()
         local _, load = entity({}, servers)
-        err = load()
+        local err = load()
         assert.is_nil(err, message(err))
         assert.are.same(at_zone("z1"), sent())
 
@@ -1505,7 +1543,6 @@ describe("origin", function()
       if not passed then
         error(failure, 0)
       end
-      skipped(none)
     end)
 
     it("checks a bare request in front of every transport the client installs", function()
@@ -1552,8 +1589,7 @@ describe("origin", function()
         local err = load()
         assert.is_nil(err, message(err))
         local got = at("other")
-        -- A redirect to another origin carries no body, and so ends there.
-        if at("api")[1].body ~= "" then
+        if not hops(at("api")[1]) then
           assert.are.equal(0, #got, json.encode(all()))
           return
         end

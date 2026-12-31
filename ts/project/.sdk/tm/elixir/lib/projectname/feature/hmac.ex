@@ -9,6 +9,7 @@ defmodule ProjectName.Feature.Hmac do
   alias ProjectName.Feature, as: F
   alias ProjectName.Helpers, as: H
   alias ProjectName.Option, as: O
+  alias ProjectName.Origin
 
   def new do
     f = F.base("hmac")
@@ -79,6 +80,9 @@ defmodule ProjectName.Feature.Hmac do
     hashed = "bodyhash" in sign_parts or "bodyhash" in value_parts
 
     cond do
+      Origin.bare_of(ctx, url, fetchdef) != nil ->
+        {fetchdef, nil}
+
       ("" == id or "" == secret) and testmode ->
         {fetchdef, nil}
 

@@ -12,7 +12,10 @@ use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{call_vfn, get_str, getp, ja, jo, json_thunk, setp};
 use crate::core::response::header_value;
+use crate::core::types::OutVal;
+use crate::utility::binary::BodyPlan;
 use crate::utility::option::{entry, feature_option, option, path};
+use crate::utility::origin::{api_origin, bare_calls, bare_checked, is_bare, mark_bare, trust_holds};
 use crate::utility::prepare_headers::header_text;
 use crate::utility::transfer::{next_hop, redirect_refused, Hop, HopAsk};
 use crate::utility::voxgigstruct::Value;
@@ -23,7 +26,7 @@ use crate::utility::voxgigstruct::Value;
 // hop, so the hops are made in default_http_fetch.
 fn agent_for(
     fetchdef: &Value,
-    trust: &Option<TlsTrust>,
+    trust: Option<&TlsTrust>,
     limits: Option<(u64, u64)>,
 ) -> Result<ureq::Agent, ProjectNameError> {
     let proxy = get_str(fetchdef, "proxy").filter(|p| !p.is_empty());
@@ -34,7 +37,7 @@ fn agent_for(
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let key = (proxy.clone(), trust.as_ref().map(|t| (t.pin.clone(), t.ca.clone())), limits);
+    let key = (proxy.clone(), trust.map(|t| (t.pin.clone(), t.ca.clone())), limits);
     if let Some(agent) = agents.get(&key) {
         return Ok(agent.clone());
     }
@@ -259,6 +262,11 @@ fn is_credential(ctx: &Rc<Context>, name: &str, value: &str) -> bool {
         || crate::utility::clean::clean_secret(ctx, name, value)
 }
 
+// A credential crosses origins only between two of the API's own.
+fn leaves_api(ctx: &Rc<Context>, url: &str, next: &str) -> bool {
+    !(api_origin(ctx, url, &Value::Noval) && api_origin(ctx, next, &Value::Noval))
+}
+
 // The method a hop is made with, by ureq's own rule. After a 301, 302 or
 // 303: a GET, unless the request was a GET or HEAD. After a 307 or 308: the
 // same method, and only one that sends no body is followed.
@@ -336,7 +344,6 @@ fn default_http_fetch(
     let trust = tls_trust(ctx)?;
     let transfer = ctx.transfer();
     let limits = transfer.as_ref().map(|_| crate::utility::transfer::transfer_limits(ctx));
-    let agent = agent_for(fetchdef, &trust, limits)?;
     let manual = get_str(fetchdef, "redirect").as_deref() == Some("manual");
     let governed = crate::utility::transfer::governed(ctx);
 
@@ -352,7 +359,8 @@ fn default_http_fetch(
     // Default User-Agent — some CDNs block library defaults. Use the project's
     // agent (main.kit.http.useragent, browser-shaped by default) unless the
     // caller already set one, and record it with the headers the request sent.
-    if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("user-agent")) {
+    let bare = is_bare(fetchdef);
+    if !bare && !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("user-agent")) {
         let agent = "PROJECTUSERAGENT";
         headers.push(("User-Agent".to_string(), agent.to_string()));
         if let Value::Map(_) = &sent_headers {
@@ -380,6 +388,8 @@ fn default_http_fetch(
     });
 
     let resp = loop {
+        let held = trust.as_ref().filter(|_| trust_holds(ctx, &url, fullurl, fetchdef));
+        let agent = agent_for(fetchdef, held, limits)?;
         let mut req = agent.request(&method, &url);
         if let Some(until) = until {
             req = req.timeout(until.saturating_duration_since(Instant::now()));
@@ -438,14 +448,15 @@ fn default_http_fetch(
                         // A replayable plan opens afresh for the hop; bytes go again as they are.
                         plan = streamed;
                     }
-                    if cross {
+                    let leaves = cross && leaves_api(ctx, &url, &next);
+                    if leaves {
                         headers.retain(|(name, value)| !is_credential(ctx, name, value));
                     }
                     if let Some(refused) = getonly_refusal(&next, &next_method) {
                         return Err(refused);
                     }
-                    left = left || cross;
-                    if !left {
+                    left = left || leaves;
+                    if !left && !bare {
                         headers = sign_hop(ctx, fetchdef, !toget, &next, &next_method, headers)?;
                     }
                     url = next;
@@ -477,7 +488,8 @@ fn default_http_fetch(
         if body.is_some() || ctx.plan.borrow().is_some() || !next_method.eq_ignore_ascii_case(&method) {
             headers.retain(|(name, _)| !name.to_ascii_lowercase().starts_with("content-"));
         }
-        if cross {
+        let leaves = cross && leaves_api(ctx, &url, &next);
+        if leaves {
             headers.retain(|(name, value)| !is_credential(ctx, name, value));
         }
         if let Some(refused) = getonly_refusal(&next, &next_method) {
@@ -485,9 +497,10 @@ fn default_http_fetch(
         }
 
         // A signature covers one request, so a hop is signed afresh while the
-        // chain is on its first origin; once it has left, no hop is signed.
-        left = left || cross;
-        if !left {
+        // chain stays on the API's origins; once it has left them, no hop is
+        // signed, and a bare request never is.
+        left = left || leaves;
+        if !left && !bare {
             headers = sign_hop(ctx, fetchdef, false, &next, &next_method, headers)?;
         }
 
@@ -520,6 +533,7 @@ fn default_http_fetch(
         };
         *ctx.stream_in.borrow_mut() = Some(reader);
         return Ok(jo(vec![
+            ("url", Value::str(url)),
             ("status", Value::Num(status as f64)),
             ("statusText", Value::str(status_text)),
             ("headers", headers),
@@ -529,7 +543,9 @@ fn default_http_fetch(
     let events = !ctx.point.borrow().is_noval()
         && crate::utility::result_body::is_event_answer(ctx, status, &headers);
     if events || crate::utility::media::is_raw_response(&ctx.point.borrow()) {
-        return raw_response(ctx, resp, status, status_text, headers, limits);
+        let answer = raw_response(ctx, resp, status, status_text, headers, limits)?;
+        setp(&answer, "url", Value::str(url));
+        return Ok(answer);
     }
 
     // ureq decodes nothing here (its gzip feature is off, so the binary
@@ -554,6 +570,7 @@ fn default_http_fetch(
     let json_body = parsed.unwrap_or(Value::Noval);
 
     let answer = jo(vec![
+        ("url", Value::str(url)),
         ("status", Value::Num(status as f64)),
         ("statusText", Value::str(status_text)),
         ("headers", headers),
@@ -702,6 +719,7 @@ pub fn fetcher_util(
     fullurl: &str,
     fetchdef: &Value,
 ) -> Result<Value, ProjectNameError> {
+    let fetchdef = &bare_checked(ctx, fullurl, fetchdef)?;
     let client = ctx.live_client(fullurl)?;
 
     let mode = client.mode.borrow().clone();
@@ -783,7 +801,8 @@ fn copy_map(map: &Value) -> Value {
 
 // A supplied fetch is asked not to follow, and the hop rule runs around it:
 // a 3xx it returns is decided here, and an answer that shows it followed a
-// redirect itself is refused. Values hold no body to release.
+// redirect itself is refused. Values hold no body to release. An answer after
+// a hop names the URL that gave it, where the fetch did not.
 fn supplied_hops(
     ctx: &Rc<Context>,
     fetch: &Value,
@@ -820,15 +839,24 @@ fn supplied_hops(
             final_url: final_url.as_deref(),
         };
         match next_hop(ctx, &ask) {
-            Hop::Answer => return Ok(out),
+            Hop::Answer => {
+                let named = 0 == hops || final_url.is_some_and(|url| !url.is_empty());
+                if named || !matches!(out, Value::Map(_)) {
+                    return Ok(out);
+                }
+                let answer = copy_map(&out);
+                setp(&answer, "url", Value::str(url));
+                return Ok(answer);
+            }
             Hop::Refuse(why) => return Err(redirect_refused(ctx, status, why)),
             Hop::Follow { next, method: next_method, toget, cross } => {
+                let leaves = cross && leaves_api(ctx, &url, &next);
                 let headers = Value::empty_map();
                 if let Value::Map(m) = getp(&def, "headers") {
                     for (name, value) in m.borrow().iter() {
-                        let text = value.as_str().unwrap_or_default().to_string();
+                        let text = header_text(name, value);
                         let dropped = (toget && name.to_ascii_lowercase().starts_with("content-"))
-                            || (cross && is_credential(ctx, name, &text));
+                            || (leaves && is_credential(ctx, name, &text));
                         if !dropped {
                             setp(&headers, name, value.clone());
                         }
@@ -847,9 +875,11 @@ fn supplied_hops(
                     return Err(refused);
                 }
                 // A signature covers one request, so a hop is signed afresh while the
-                // chain is on its first origin; once it has left, no hop is signed.
-                left = left || cross;
+                // chain stays on the API's origins; once it has left them, no hop is
+                // signed, and a bare request never is.
+                left = left || leaves;
                 let signer = ctx.client().and_then(|c| c.signer.borrow().clone());
+                let signer = signer.filter(|_| !is_bare(&def));
                 let nextdef = match (left, signer) {
                     (false, Some(signer)) => signer(ctx, &next, &nextdef)?,
                     _ => nextdef,
@@ -858,6 +888,63 @@ fn supplied_hops(
                 def = nextdef;
                 hops += 1;
             }
+        }
+    }
+}
+
+/// The one way to send a request to another origin: bare, with the headers
+/// given and nothing of the client's. A credential among them is the link's
+/// own, sent as stated and masked from then on. A body that streams is `plan`,
+/// since the closed value union holds no reader.
+pub fn bare_request(
+    ctx: &Rc<Context>,
+    url: &str,
+    spec: &Value,
+    plan: Option<Rc<BodyPlan>>,
+) -> Result<Value, ProjectNameError> {
+    let headers = Value::empty_map();
+    if let Value::Map(given) = getp(spec, "headers") {
+        for (name, value) in given.borrow().iter() {
+            let text =
+                if value.is_nullish() { "null".to_string() } else { header_text(name, value) };
+            if is_credential(ctx, name, &text) {
+                stated(ctx, &text);
+            }
+            setp(&headers, &name.to_lowercase(), Value::Str(text));
+        }
+    }
+    let method = get_str(spec, "method").filter(|m| !m.is_empty());
+    let fetchdef = jo(vec![
+        ("method", Value::str(method.map_or("GET".to_string(), |m| m.to_uppercase()))),
+        ("headers", headers),
+        ("credentials", Value::str("omit")),
+    ]);
+    for key in ["body", "signal"] {
+        let given = getp(spec, key);
+        if !given.is_nullish() {
+            setp(&fetchdef, key, given);
+        }
+    }
+    let record = mark_bare(url, &fetchdef);
+    let mut calls = bare_calls(ctx);
+    calls.push(record.clone());
+    ctx.out_set("bare", OutVal::Bare(calls));
+    // The operation's own streamed body is no part of it.
+    let held = ctx.plan.replace(plan);
+    let answer = ctx.util().fetch(ctx, url, &fetchdef);
+    ctx.plan.replace(held);
+    let calls = bare_calls(ctx).into_iter().filter(|one| !Rc::ptr_eq(one, &record)).collect();
+    ctx.out_set("bare", OutVal::Bare(calls));
+    answer
+}
+
+// The whole value, and the token after a scheme word.
+fn stated(ctx: &Rc<Context>, value: &str) {
+    ctx.util().clean_add(ctx, value);
+    if let [scheme, token] = value.split_whitespace().collect::<Vec<&str>>()[..] {
+        let word = |b: u8| b.is_ascii_alphanumeric() || b"_.+-".contains(&b);
+        if scheme.as_bytes()[0].is_ascii_alphabetic() && scheme.bytes().all(word) {
+            ctx.util().clean_add(ctx, token);
         }
     }
 }
