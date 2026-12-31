@@ -256,6 +256,8 @@ class ProjectNameBodyReader
     @reader = nil
     @pending = "".b
     @transfer = ctx.respond_to?(:transfer) ? ctx.transfer : nil
+    # A read counts the file that comes, never the body it sends.
+    @transfer = nil if @transfer.is_a?(Hash) && @transfer["direction"] == "read"
     return if @transfer.nil?
     @transfer["attempt"] = (@transfer["attempt"] || 0) + 1
     @transfer["count"] = 0

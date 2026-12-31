@@ -142,6 +142,7 @@
     "entityIdField",
     "entityItemsPhrase",
     "entityListVar",
+    "entityMatchFiles",
     "entityMatchItems",
     "entityMatchOpen",
     "entityName",

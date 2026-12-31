@@ -8,7 +8,8 @@ require_relative '../../core/error'
 # `{ "entity", "slot", "op", "select", "direction" }`. A slot, as the entity
 # component derived it from the model, is the action whose points move its
 # bytes ("" for the entity's own) and the operations that read and write
-# them: `{ "action", "read"?, "write"? }`.
+# them: `{ "action", "read"?, "write"?, "omit"? }`. A read that is no load
+# sends the entity's match as its data, less the names in `omit`.
 class ProjectNameBinaryHandle
   # @param entity [Object]
   # @param slots [Hash]
@@ -30,7 +31,7 @@ class ProjectNameBinaryHandle
   # @param ctrl [Hash, nil]
   # @return [String]
   def bytes(opts = nil, ctrl = nil)
-    call = call_of("read")
+    call = call_of("read", opts)
     return feature.bytes(call, opts, ctrl) unless feature.nil?
     raise inactive("read a range") if opts.is_a?(Hash) && !(opts["range"] || opts[:range]).nil?
     transfer = { "slot" => @slot, "direction" => "read" }
@@ -57,14 +58,14 @@ class ProjectNameBinaryHandle
   # @param ctrl [Hash, nil]
   # @return [Enumerable]
   def stream(opts = nil, ctrl = nil)
-    needed("stream").stream(call_of("read"), opts, ctrl)
+    needed("stream").stream(call_of("read", opts), opts, ctrl)
   end
 
   # @param opts [Hash, nil]
   # @param ctrl [Hash, nil]
   # @return [Enumerable]
   def open(opts = nil, ctrl = nil)
-    needed("open").stream(call_of("read"), opts, ctrl)
+    needed("open").stream(call_of("read", opts), opts, ctrl)
   end
 
   # The body copied into an IO or a callable; answers the entity.
@@ -73,7 +74,7 @@ class ProjectNameBinaryHandle
   # @param ctrl [Hash, nil]
   # @return [Object]
   def pipe(sink, opts = nil, ctrl = nil)
-    needed("pipe").pipe(call_of("read"), sink, opts, ctrl)
+    needed("pipe").pipe(call_of("read", opts), sink, opts, ctrl)
   end
 
   # The body written to the caller's path; answers the entity.
@@ -82,7 +83,7 @@ class ProjectNameBinaryHandle
   # @param ctrl [Hash, nil]
   # @return [Object]
   def save(path, opts = nil, ctrl = nil)
-    needed("save").save(call_of("read"), path, opts, ctrl)
+    needed("save").save(call_of("read", opts), path, opts, ctrl)
   end
 
   # Under the server's name, once made safe; answers the entity.
@@ -91,7 +92,7 @@ class ProjectNameBinaryHandle
   # @param ctrl [Hash, nil]
   # @return [Object]
   def save_into(dir, opts = nil, ctrl = nil)
-    needed("save_into").save_into(call_of("read"), dir, opts, ctrl)
+    needed("save_into").save_into(call_of("read", opts), dir, opts, ctrl)
   end
 
   # What the server said of the last completed transfer of this slot.
@@ -132,16 +133,49 @@ class ProjectNameBinaryHandle
   end
 
   # @param way [String]
+  # @param opts [Hash, nil]
   # @return [Hash]
-  def call_of(way)
+  def call_of(way, opts = nil)
     slot = direction(way)
-    {
-      "entity" => @entity,
-      "slot" => @slot,
-      "op" => slot[way],
-      "select" => slot["action"].to_s.empty? ? {} : { "$action" => slot["action"] },
-      "direction" => way,
-    }
+    op = slot[way]
+    select = {}
+    if way == "read" && op != "load"
+      whole(op, opts)
+      select = data_of(op, slot["omit"] || [], ProjectNameUtilities.binary_opt(opts, "args"))
+    end
+    select["$action"] = slot["action"] unless slot["action"].to_s.empty?
+    { "entity" => @entity, "slot" => @slot, "op" => op, "select" => select, "direction" => way }
+  end
+
+  # The data of a read that sends some: the entity's match as it holds it, its
+  # files among them, and over it what this one call adds.
+  # @param op [String]
+  # @param omit [Array<String>]
+  # @param args [Object]
+  # @return [Hash]
+  def data_of(op, omit, args)
+    added = ProjectNameUtilities.record(args)
+    if added.nil? && !args.nil?
+      raise ProjectNameError.new("The args option holds names with their values: the fields that " \
+        "the operation \"#{op}\" takes.", code: "request_args_invalid")
+    end
+    held = ProjectNameUtilities.text_keys(@entity.instance_variable_get(:@_match)) || {}
+    held.reject { |name, _| omit.include?(name) }.merge(added || {}).reject { |name, _| name == "$action" }
+  end
+
+  # Only a GET answers part of a file: any other read is asked for all of it.
+  # @param op [String]
+  # @param opts [Hash, nil]
+  # @return [void]
+  def whole(op, opts)
+    given = ->(name) { ProjectNameUtilities.binary_opt(opts, name) }
+    [["binary_range_invalid", "range", !given.call("range").nil?],
+     ["binary_resume_invalid", "resume token", !given.call("resume").nil?],
+     ["binary_resume_invalid", "keepPartial", given.call("keepPartial") == true]].each do |code, what, asked|
+      next unless asked
+      raise ProjectNameError.new("The binary slot \"#{@slot}\" of entity \"#{@entity.get_name}\" takes " \
+        "no #{what}: its operation \"#{op}\" reads the file in one piece.", code: code)
+    end
   end
 
   # @param way [String]

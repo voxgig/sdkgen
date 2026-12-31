@@ -482,6 +482,31 @@ module ProjectNameUtilities
     plain(held)
   end
 
+  # What a reader gets of a match that a handle sends as a call's data: what a
+  # file or a whole body in it is, never its content.
+  # @param match [Hash]
+  # @param files [Array<String>] the names that hold a file
+  # @return [Hash]
+  def self.shown_match(match, files)
+    match.to_h do |key, val|
+      name = key_name(key)
+      [key, shown(val, name == RAW_BODY, files.include?(name))]
+    end
+  end
+
+  # @param val [Object]
+  # @param body [Boolean] whether it is a whole body
+  # @param file [Boolean]
+  # @return [Object]
+  def self.shown(val, body = false, file = false)
+    case val
+    when Hash then val.transform_values { |item| shown(item) }
+    when Array then val.map { |item| shown(item, false, file) }
+    when String then body || (file && bytes?(val)) ? { "binary$" => "bytes", "size" => val.bytesize } : val
+    else source?(val) ? val.to_h : (read_once?(val) ? { "binary$" => "stream" } : val)
+    end
+  end
+
   # A whole body in pieces, which a supplied transport can send as each comes:
   # what gives items in turn and is no collection, nor one whose first item is
   # no text. One of unknown size is not asked, since that would read it.

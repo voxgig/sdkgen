@@ -997,6 +997,8 @@ The typed-model subsystem (full picture:
   that a slot's read sends, with every type the name is
   given. A header or cookie the client sends its own credential in is left
   out.
+  **`entityMatchFiles(ent) → string[]`** — the names among them that hold a
+  file, for a target whose bytes are its strings.
   **`entityMatchOpen(ent) → boolean`** — whether such a read sends a body
   whose fields the definition leaves out, so that the match takes any name.
   **`matchTypeNames(entityColl, key, rule?) → Record<string, string>`** —

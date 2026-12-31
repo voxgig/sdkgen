@@ -468,8 +468,13 @@ class ${Name}CleanTest < Minitest::Test
     nil
   end
 
+  def raw_binary?(side)
+    side.is_a?(Hash) && side["kind"] == "raw" && side["binary"] == true
+  end
+
   # The first write with a point that sends a raw body the model marks binary,
-  # with all that a call on that point needs filled in.
+  # with all that a call on that point needs filled in, and whether it answers
+  # bytes, so that its slot is what calls it.
   def binary_op
     plain = construct(credential(CANARY["credential"]))
     found = accessors(plain)
@@ -481,12 +486,12 @@ class ${Name}CleanTest < Minitest::Test
         next unless ops.key?(op) && plain.public_send(found[entname]).respond_to?(op)
         points = ops[op].is_a?(Hash) ? ops[op]["points"] : nil
         (points.is_a?(Array) ? points : []).each do |point|
-          body = point.is_a?(Hash) ? point["body"] : nil
-          next unless body.is_a?(Hash) && body["kind"] == "raw" && body["binary"] == true
+          next unless point.is_a?(Hash) && raw_binary?(point["body"])
           match = call_args(point)
           action = point.dig("select", "$action")
           match["$action"] = action unless action.nil?
-          return { "accessor" => found[entname], "op" => op, "match" => match, "media" => body["media"] }
+          return { "accessor" => found[entname], "op" => op, "match" => match,
+                   "media" => point["body"]["media"], "slot" => raw_binary?(point["response"]) }
         end
       end
     end
@@ -520,6 +525,14 @@ class ${Name}CleanTest < Minitest::Test
     end
   end
 
+  # A call through the slot of an operation that answers bytes: the entity's match holds
+  # what it sends.
+  def through_slot(entity, given, ctrl)
+    action = given["$action"]
+    entity.match_set(given.reject { |name, _| name == "$action" })
+    (action.nil? ? entity.binary : entity.binary(action)).bytes(nil, ctrl)
+  end
+
   def drive(sdk, target, ctrl, sinks, data = {})
     # A caller may keep the record it passed rather than read ctrl["explain"].
     held = ctrl["explain"]
@@ -527,7 +540,8 @@ class ${Name}CleanTest < Minitest::Test
     out = nil
     err = nil
     begin
-      out = entity.public_send(target["op"], target["match"].merge(data), ctrl)
+      given = target["match"].merge(data)
+      out = target["slot"] ? through_slot(entity, given, ctrl) : entity.public_send(target["op"], given, ctrl)
     rescue StandardError => e
       err = e
     end
@@ -916,36 +930,32 @@ class ${Name}CleanTest < Minitest::Test
   end
 
   # Every transfer this SDK can make: a slot's read and a slot's write, a slot
-  # as the generator defines it, with what a call on its point needs. An
-  # unnamed upload beside no unnamed load is no slot: it is a session's
-  # append, or a plain operation's body.
+  # as the generator defines it, with what a call on its point needs and the
+  # status that sends it to another origin. An unnamed upload beside no unnamed
+  # read is no slot: it is a session's append, or a plain operation's body.
   def binary_slots
     plain = construct(credential(CANARY["credential"]))
     found = accessors(plain)
     entities = ${Name}Config.shared_config["entity"] || {}
+    ways = %w[load create update patch remove].map { |op| ["read", op] } + %w[update patch create].map { |op| ["write", op] }
     out = []
     found.keys.sort.each do |entname|
       next unless plain.public_send(found[entname]).respond_to?(:binary)
       ops = entities.dig(entname, "op")
       next unless ops.is_a?(Hash)
-      reads = []
-      writes = []
-      %w[load update patch create].each do |op|
+      taken = { "read" => [], "write" => [] }
+      ways.each do |way, op|
         points = ops[op].is_a?(Hash) ? ops[op]["points"] : nil
         (points.is_a?(Array) ? points : []).each do |point|
           next unless point.is_a?(Hash) && point["active"] != false
-          res = point["response"]
-          body = point["body"]
+          side = point[way == "read" ? "response" : "body"]
           slot = point.dig("select", "$action").to_s
-          read = op == "load" && res.is_a?(Hash) && res["kind"] == "raw" && res["binary"] == true &&
-            !reads.include?(slot)
-          write = op != "load" && body.is_a?(Hash) && body["kind"] == "raw" && body["binary"] == true &&
-            !writes.include?(slot) && (slot != "" || reads.include?(""))
-          next unless read || write
-          (read ? reads : writes) << slot
-          out << { "accessor" => found[entname], "slot" => slot,
-                   "way" => read ? "read" : "write", "match" => call_args(point),
-                   "media" => read ? res["media"] : body["media"] }
+          next if !raw_binary?(side) || taken[way].include?(slot) ||
+            (way == "write" && slot == "" && !taken["read"].include?(""))
+          taken[way] << slot
+          out << { "accessor" => found[entname], "slot" => slot, "way" => way,
+                   "hop" => way == "write" ? 307 : op == "load" ? 302 : 303,
+                   "match" => call_args(point), "media" => side["media"] }
         end
       end
     end
@@ -1004,7 +1014,7 @@ class ${Name}CleanTest < Minitest::Test
       if url.start_with?("https://#{CAP_HOST}/")
         [far.call(url, slot, streamed), nil]
       else
-        [{ "status" => request.method == "GET" ? 302 : 307, "statusText" => "Found",
+        [{ "status" => slot["hop"], "statusText" => "Found",
            "headers" => { "location" => CAPABILITY }, "json" => -> { nil }, "body" => "" }, nil]
       end
     end

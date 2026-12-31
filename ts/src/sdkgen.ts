@@ -119,7 +119,7 @@ import {
   warnIdleRequired,
 } from './helpers/optspec'
 import { fileContentDigest } from './helpers/fileFlow'
-import { OP_SUFFIX, opTypeName, opParams, opTypeParams, activeArgs, entitySession, opReachable, opReachableAt, opReadsRecord, opNeedsAction, opNeedsHandle, ownPoint, opActions, actionUses, entityActions, entitySlots, sendsData, slotMedia, modelCodecs, cleanSkips, entityPath, directRoute, opRequestShape, opTypeShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityMatchItems, entityMatchOpen, entityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeCall, routeDirectPath } from './helpers/opShape'
+import { OP_SUFFIX, opTypeName, opParams, opTypeParams, activeArgs, entitySession, opReachable, opReachableAt, opReadsRecord, opNeedsAction, opNeedsHandle, ownPoint, opActions, actionUses, entityActions, entitySlots, sendsData, slotMedia, modelCodecs, cleanSkips, entityPath, directRoute, opRequestShape, opTypeShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityMatchItems, entityMatchFiles, entityMatchOpen, entityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeCall, routeDirectPath } from './helpers/opShape'
 import { constructorNames, entityItemsPhrase, entityOpPhrase, entityCacheField, entityNames, matchTypeNames, memberNames, prefixLeadingDigit, safeNames, typeNames } from './helpers/naming'
 import type { MatchTypeRule } from './helpers/naming'
 import { omittedMembers } from './helpers/omitted'
@@ -1374,6 +1374,7 @@ export {
   pickExampleEntity,
   entityClassName,
   entityMatchItems,
+  entityMatchFiles,
   entityMatchOpen,
   entityTypeCollisions,
   ungeneratedOps,

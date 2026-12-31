@@ -32,7 +32,7 @@ class ProjectNameBinaryTest < Minitest::Test
         puts "binary: #{block}ran 0 case(s), 0 failed"
       end
     elsif NOSLOT
-      lacking("", ANY)
+      lacking("", LACK)
     else
       puts "binary: ran #{@@ran} case(s), #{@@failed} failed"
     end
@@ -58,9 +58,6 @@ class ProjectNameBinaryTest < Minitest::Test
     puts "\n" + line
   end
 
-  READ = "this SDK declares no binary slot to read"
-  ANY = "this SDK declares no binary slot, only upload sessions"
-
   PROBE = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://127.0.0.1:1", "auth" => { "active" => false } }))
   CONFIG = ProjectNameConfig.shared_config
   # Headers that state a transfer's length, range or condition.
@@ -79,7 +76,7 @@ class ProjectNameBinaryTest < Minitest::Test
 
   # The listener: one shared server; a case sets its fault and reads what arrived.
   class Net
-    attr_reader :arrivals, :base
+    attr_reader :arrivals, :base, :made
     attr_accessor :fault, :name, :points
 
     def initialize
@@ -88,6 +85,7 @@ class ProjectNameBinaryTest < Minitest::Test
       @fault = nil
       @name = "take.bin"
       @points = {}
+      @made = {}
       @held = []
       server = TCPServer.new("127.0.0.1", 0)
       @base = "http://127.0.0.1:#{server.addr[1]}"
@@ -147,18 +145,21 @@ class ProjectNameBinaryTest < Minitest::Test
     end
 
     def serve(sock)
-      method, url = sock.gets("\r\n").to_s.split(" ")
-      url = url.to_s.split("?").first
+      method, asked = sock.gets("\r\n").to_s.split(" ")
+      url = asked.to_s.split("?").first
       headers = {}
       while (line = sock.gets("\r\n")) && line != "\r\n"
         k, v = line.split(":", 2)
         headers[k.strip.downcase] = v.to_s.strip
       end
       body = read_body(sock, headers)
-      @arrivals << { "method" => method, "url" => url, "headers" => headers, "body" => body }
+      @arrivals << { "method" => method, "url" => url, "to" => @base + asked.to_s, "headers" => headers, "body" => body }
+      made = method == "GET" ? nil : @made[[method, url]]
+      stale = method != "GET" &&
+        ((!headers["if-match"].nil? && headers["if-match"] != ETAG) || headers["if-none-match"] == "*")
 
-      if method != "GET"
-        if (!headers["if-match"].nil? && headers["if-match"] != ETAG) || headers["if-none-match"] == "*"
+      if stale || (method != "GET" && made.nil?)
+        if stale
           answer(sock, 412, { "content-type" => "application/json", "content-length" => 25 },
             '{"error":"precondition"}' + " ")
         else
@@ -171,10 +172,10 @@ class ProjectNameBinaryTest < Minitest::Test
       end
 
       data = file(url)
-      media = (@points[url] || {}).dig("response", "media") || "application/octet-stream"
+      media = (made || @points[url] || {}).dig("response", "media") || "application/octet-stream"
       out = {
         "content-type" => @fault == "wrongtype" ? "text/html" : media,
-        "etag" => ETAG,
+        "etag" => made.nil? ? ETAG : '"v2"',
         "accept-ranges" => "bytes",
         "content-disposition" => @name.match?(/\A[\x20-\x7e]*\z/) ?
           "attachment; filename=\"#{@name.gsub(/["\\]/) { |c| '\\' + c }}\"" :
@@ -294,13 +295,13 @@ class ProjectNameBinaryTest < Minitest::Test
     (side || {})["kind"] == "raw" && (side || {})["binary"] == true
   end
 
-  # The slots, as the generator defines them: an action's (or the entity's
-  # own) raw binary load, and its raw binary upload by update, patch or create.
-  # An unnamed upload beside no unnamed load is no slot: it is a session's
-  # append, or a plain operation's body.
+  # The slots, as the generator defines them: an action's (or the entity's own) raw
+  # binary load, and where no load answers it, the first other operation that does makes
+  # it; and its raw binary upload by update, patch or create. An unnamed upload beside no
+  # unnamed read is no slot: it is a session's append, or a plain operation's body.
   def self.slots
     acc = accessors
-    out = { "read" => [], "write" => [], "multipart" => [] }
+    out = { "read" => [], "made" => [], "write" => [], "multipart" => [] }
     CONFIG["entity"].keys.sort.each do |ename|
       accessor = acc[ename]
       next if accessor.nil?
@@ -309,14 +310,19 @@ class ProjectNameBinaryTest < Minitest::Test
         { "entity" => ename, "accessor" => accessor, "slot" => (point["select"] || {})["$action"] || "",
           "op" => opname, "point" => point }
       end
-      reads = points(ops, "load").select { |point| raw_binary?(point["response"]) }.map { |p| one.call("load", p) }
-      out["read"].concat(reads)
+      readers = {}
+      %w[load create update patch remove].each do |opname|
+        points(ops, opname).select { |point| raw_binary?(point["response"]) }.each do |point|
+          slot = (point["select"] || {})["$action"] || ""
+          out[opname == "load" ? "read" : "made"] << one.call(opname, point) if opname == (readers[slot] ||= opname)
+        end
+      end
       written = []
       %w[update patch create].each do |opname|
         points(ops, opname).each do |point|
           slot = (point["select"] || {})["$action"] || ""
-          next unless raw_binary?(point["body"]) && !written.include?(slot) &&
-            (slot != "" || reads.any? { |r| r["slot"] == "" })
+          next unless raw_binary?(point["body"]) && !raw_binary?(point["response"]) && !written.include?(slot) &&
+            (slot != "" || readers.key?(""))
           written << slot
           out["write"] << one.call(opname, point)
         end
@@ -324,7 +330,8 @@ class ProjectNameBinaryTest < Minitest::Test
       %w[create patch update].each do |opname|
         points(ops, opname).each do |point|
           body = point["body"] || {}
-          if body["kind"] == "multipart" && (body["fields"] || []).any? { |f| f["binary"] == true }
+          if body["kind"] == "multipart" && !raw_binary?(point["response"]) &&
+              (body["fields"] || []).any? { |f| f["binary"] == true }
             out["multipart"] << one.call(opname, point)
           end
         end
@@ -837,6 +844,174 @@ class ProjectNameBinaryTest < Minitest::Test
     out
   end
 
+  MARK = "MADE-BODY-q7w8"
+
+  # What a read that sends data is given for its body: a value for its file or its first
+  # part, its bytes or text, or a name of JSON, each holding MARK. Nothing where the suite
+  # has no value.
+  def self.marked(sdk, slot)
+    point = slot["point"]
+    body = point["body"] || {}
+    if %w[multipart form].include?(body["kind"])
+      fields = body["fields"] || []
+      field = fields.find { |f| f["binary"] == true } || fields.first
+      return {} if field.nil?
+      value = MARK
+      if field["binary"] == true && has?("fs")
+        file = File.join(tmpdir, "part.bin")
+        File.write(file, MARK)
+        value = sdk.binary.path(file)
+      elsif field["binary"] == true
+        value = sdk.binary.bytes(MARK, { "name" => "part.bin" })
+      end
+      return { field["name"] => field["list"] == true ? [value] : value }
+    end
+    return { "$body" => body["binary"] == true ? sdk.binary.bytes(MARK) : MARK } if body["kind"] == "raw"
+    body["kind"] == "none" || slot["op"] == "remove" || (point["transform"] || {})["req"] != "`reqdata`" ? {} :
+      { "binary_note" => MARK }
+  end
+
+  # A slot that no load reads: the call sends what the entity's match holds, and its file
+  # comes back in one piece.
+  def self.made_cases(slot)
+    point = slot["point"]
+    label = "#{slot['entity']}.#{slot['op']}#{slot['slot'].empty? ? '' : ':' + slot['slot']}"
+    url = url_of(point)
+    body = point["body"] || {}
+    file = body["kind"] == "multipart" && (body["fields"] || []).any? { |f| f["binary"] == true }
+    held_as = ->(ent) { JSON.generate([ent.data_get, ent.match_get]) }
+    out = []
+    add = ->(name, run) { out << ["#{label}: #{name}", run] }
+
+    add.call("bytes() sends what the match holds, and leaves the entity as it was", lambda do |t|
+      sdk = client
+      ent, h = handle(sdk, slot)
+      args = ProjectNameBinaryArgumentsTest.slot_args(point)
+      given = marked(sdk, slot)
+      ent.match_set(held(slot).merge(ProjectNameBinaryArgumentsTest.named(args)).merge(given))
+      before = held_as.call(ent)
+      2.times do |sent|
+        t.assert_equal NET.file(url), h.bytes
+        at = NET.arrivals[sent]
+        t.assert_equal [point["method"], url, nil], [at["method"], at["url"], at["headers"]["range"]]
+        t.assert_equal ProjectNameBinaryArgumentsTest.expected(args),
+          ProjectNameBinaryArgumentsTest.carried(at["to"], at["headers"], args)
+        t.assert_equal !given.empty?, at["body"].include?(MARK), at["body"].inspect
+        t.assert_includes at["body"], 'filename="part.bin"' if file
+      end
+      t.refute_includes before, MARK if file
+      t.assert_equal before, held_as.call(ent)
+      info = h.info
+      t.assert_equal [SIZE, '"v2"', "take.bin"], info.values_at("size", "etag", "name")
+      t.assert_equal has?("digest"), info.dig("digest", "verified")
+
+      if body["kind"] == "raw" && body["binary"] == true
+        t.assert_same ent, h.put(sdk.binary.bytes(MARK))
+        t.assert_equal MARK, NET.arrivals[2]["body"]
+      end
+    end)
+
+    add.call("args go out with one call, over what the match holds", lambda do |t|
+      sdk = client
+      ent, h = handle(sdk, slot)
+      args = marked(sdk, slot)
+      ent.match_set(held(slot).merge(args.transform_values { "held-u3" }))
+      [{ "args" => args }, nil].each do |opts|
+        h.bytes(opts)
+        t.assert_equal !opts.nil? && !args.empty?, NET.arrivals.last["body"].include?(MARK)
+      end
+      ent.match_set({})
+      h.bytes({ "args" => held(slot) })
+      t.assert_equal({}, ent.match_get)
+      ["held-u3", [1], 7].each do |bad|
+        t.assert_equal "request_args_invalid", refused { h.bytes({ "args" => bad }) }.code
+      end
+      t.assert_equal 3, NET.arrivals.length
+    end)
+
+    add.call("what it sends goes to the server its operation declares", lambda do |t|
+      servers = point["servers"]
+      point["servers"] = [{ "url" => NET.base }]
+      begin
+        sdk = client({}, { "base" => "" })
+        ent, h = handle(sdk, slot)
+        ent.match_set(held(slot).merge(marked(sdk, slot)))
+        t.assert_equal NET.file(url), h.bytes
+        t.assert_equal 1, NET.arrivals.length
+      ensure
+        servers.nil? ? point.delete("servers") : point["servers"] = servers
+      end
+    end)
+
+    add.call("a range, a resume token and a partial file to keep are refused before any request", lambda do |t|
+      _, h = handle(client, slot)
+      [[{ "range" => { "start" => 0, "length" => 4 } }, "binary_range_invalid"],
+       [{ "resume" => {} }, "binary_resume_invalid"],
+       [{ "keepPartial" => true }, "binary_resume_invalid"]].each do |opts, code|
+        err = refused { h.bytes(opts) }
+        t.assert_equal code, err.code
+        t.assert_includes err.message, "\"#{slot['op']}\" reads the file in one piece"
+      end
+      t.assert_empty NET.arrivals
+    end)
+
+    add.call("a download that breaks is asked for once, and leaves nothing", lambda do |t|
+      dir = tmpdir
+      _, h = handle(client({}, { "system" => { "fetch" => short_fetch } }), slot)
+      err = refused { has?("fs") ? h.save(File.join(dir, "x.bin")) : h.bytes }
+      t.assert_equal "binary_truncated", err.code
+      t.assert_nil err.resume
+      t.assert_equal 1, NET.arrivals.length
+      t.assert_empty entries(dir)
+    end)
+
+    add.call("progress counts the file that comes, not the body that goes out", lambda do |t|
+      seen = []
+      sdk = client
+      ent, h = handle(sdk, slot)
+      ent.match_set(held(slot).merge(marked(sdk, slot)))
+      h.bytes(nil, { "progress" => ->(p) { seen << p } })
+      t.assert_equal({ "slot" => slot["slot"], "direction" => "read", "count" => SIZE, "total" => SIZE,
+        "attempt" => 1, "restarted" => false }, seen.last)
+    end)
+
+    add.call("ifMatch and ifNoneMatch go out as headers", lambda do |t|
+      _, h = handle(client, slot)
+      t.assert_equal 412, refused { h.bytes({ "ifMatch" => '"other"' }) }.status
+      t.assert_equal 412, refused { h.bytes({ "ifNoneMatch" => "*" }) }.status
+      h.bytes({ "ifMatch" => ETAG })
+      t.assert_equal ETAG, NET.arrivals[2]["headers"]["if-match"]
+    end)
+
+    add.call("read: false refuses before any request", lambda do |t|
+      _, h = handle(client({ "read" => false }), slot)
+      t.assert_equal "binary_denied", refused { h.bytes }.code
+      t.assert_empty NET.arrivals
+    end)
+
+    if has?("stream") || has?("fs")
+      add.call("every other way to read gives the same file", lambda do |t|
+        ent, h = handle(client, slot)
+        if has?("stream")
+          got = "".b
+          h.stream.each { |chunk| got << chunk }
+          t.assert_equal NET.file(url), got
+          io = StringIO.new("".b)
+          t.assert_same ent, h.pipe(io)
+          t.assert_equal NET.file(url), io.string
+        end
+        if has?("fs")
+          dir = tmpdir
+          t.assert_same ent, h.save(File.join(dir, "x.bin"))
+          h.save_into(dir)
+          %w[x.bin take.bin].each { |name| t.assert_equal NET.file(url), File.binread(File.join(dir, name)) }
+        end
+      end)
+    end
+
+    out
+  end
+
   def self.multipart_cases(slot)
     action = (slot["point"]["select"] || {})["$action"]
     label = "#{slot['entity']}.#{slot['op']}#{action.nil? ? '' : ':' + action}"
@@ -865,8 +1040,20 @@ class ProjectNameBinaryTest < Minitest::Test
   # An SDK built with every feature need not declare a binary slot; the binary
   # lane requires the `ran` line, so a skip there still fails it.
   NOSLOT = FOUND.values.all?(&:empty?)
+  READ = "this SDK declares no binary slot " + (FOUND["made"].empty? ? "to read" : "that a load reads")
+  # What the cases lack that need a load, an upload or a form with a file.
+  LACK = NOSLOT ? "this SDK declares no binary slot, only upload sessions" :
+    FOUND.values_at("read", "write", "multipart").all?(&:empty?) ? READ : nil
+
+  def self.need_moved(test)
+    test.skip "this SDK declares no binary slot" if NOSLOT
+    test.skip LACK unless LACK.nil?
+  end
+
   (FOUND["read"] + FOUND["write"]).each { |s| NET.points[url_of(s["point"])] ||= s["point"] }
+  FOUND["made"].each { |s| NET.made[[s["point"]["method"], url_of(s["point"])]] = s["point"] }
   CASES = FOUND["read"].flat_map { |s| read_cases(s) } +
+    FOUND["made"].flat_map { |s| made_cases(s) } +
     FOUND["write"].flat_map { |s| write_cases(s) } +
     FOUND["multipart"].flat_map { |s| multipart_cases(s) }
 
@@ -897,6 +1084,7 @@ end
 class ProjectNameBinaryStoreTest < Minitest::Test
   STORE = 1000
   T = ProjectNameBinaryTest
+  READS = T::FOUND["read"] + T::FOUND["made"]
 
   @@ran = 0
   @@failed = 0
@@ -904,7 +1092,7 @@ class ProjectNameBinaryStoreTest < Minitest::Test
   Minitest.after_run do
     if T.nothing?
       nil
-    elsif T::FOUND["read"].empty?
+    elsif READS.empty?
       T.lacking("store", T::READ)
     else
       puts "binary: store ran #{@@ran} case(s), #{@@failed} failed"
@@ -929,21 +1117,27 @@ class ProjectNameBinaryStoreTest < Minitest::Test
   def self.cases
     out = []
     add = ->(slot, name, run) { out << ["#{slot['entity']}:#{slot['slot'].empty? ? '(unnamed)' : slot['slot']}: #{name}", run] }
-    T::FOUND["read"].each do |slot|
+    READS.each do |slot|
       add.call(slot, "bytes() reads the seeded slot, verified where it can be", lambda do |t|
-        _, h = T.handle(offline(slot), slot)
+        sdk = offline(slot)
+        _, h = T.handle(sdk, slot)
+        records = sdk.features.find { |f| f.get_name == "test" }.instance_variable_get(:@options)["entity"]
+        before = JSON.generate(records)
         t.assert_equal seeded(slot), h.bytes
+        t.assert_equal before, JSON.generate(records)
         info = h.info
         t.assert_equal STORE, info["size"]
         t.assert_match(/\A"[0-9a-f]{32}"\z/, info["etag"])
         t.assert_equal T.has?("digest"), info.dig("digest", "verified")
       end)
-      add.call(slot, "bytes() reads a range of each form", lambda do |t|
-        _, h = T.handle(offline(slot), slot)
-        t.assert_equal seeded(slot).byteslice(10, 5), h.bytes({ "range" => { "start" => 10, "length" => 5 } })
-        t.assert_equal({ "start" => 10, "end" => 14, "total" => STORE }, h.info["range"])
-        t.assert_equal seeded(slot).byteslice(STORE - 4, 4), h.bytes({ "range" => { "last" => 4 } })
-      end)
+      if slot["op"] == "load"
+        add.call(slot, "bytes() reads a range of each form", lambda do |t|
+          _, h = T.handle(offline(slot), slot)
+          t.assert_equal seeded(slot).byteslice(10, 5), h.bytes({ "range" => { "start" => 10, "length" => 5 } })
+          t.assert_equal({ "start" => 10, "end" => 14, "total" => STORE }, h.info["range"])
+          t.assert_equal seeded(slot).byteslice(STORE - 4, 4), h.bytes({ "range" => { "last" => 4 } })
+        end)
+      end
       add.call(slot, "ifMatch reads the version named, and refuses another", lambda do |t|
         _, h = T.handle(offline(slot), slot)
         h.bytes
@@ -982,7 +1176,7 @@ class ProjectNameBinaryStoreTest < Minitest::Test
     end
 
     T::FOUND["write"].each do |slot|
-      read = T::FOUND["read"].find { |r| r["entity"] == slot["entity"] && r["slot"] == slot["slot"] }
+      read = READS.find { |r| r["entity"] == slot["entity"] && r["slot"] == slot["slot"] }
       next if read.nil?
       content = "stored\x00\xFF".b + slot["slot"].b
       stored = lambda do |sdk|
@@ -1057,7 +1251,7 @@ class ProjectNameBinaryStoreTest < Minitest::Test
 
   def test_this_sdk_has_a_slot_to_store
     skip "this SDK declares no binary slot" if T::NOSLOT
-    assert(!CASES.empty? || T::FOUND["read"].empty?, "no binary slot was found")
+    assert(!CASES.empty? || READS.empty?, "no binary slot was found")
   end
 
   CASES.each_with_index do |(name, run), i|
@@ -1183,8 +1377,11 @@ class ProjectNameBinaryArgumentsTest < Minitest::Test
 
   # The slots that take one, where no other endpoint of the operation serves the slot.
   ARGUED = (T::FOUND["read"] + T::FOUND["write"]).map { |slot| [slot, slot_args(slot["point"])] }.select do |slot, args|
-    points = T.points(T::CONFIG["entity"][slot["entity"]]["op"], slot["op"])
-    !args.empty? && points.one? { |point| ((point["select"] || {})["$action"] || "") == slot["slot"] }
+    side = slot["op"] == "load" ? "response" : "body"
+    moving = T.points(T::CONFIG["entity"][slot["entity"]]["op"], slot["op"]).count do |point|
+      ((point["select"] || {})["$action"] || "") == slot["slot"] && T.raw_binary?(point[side])
+    end
+    !args.empty? && moving == 1
   end
 
   CASES = []
@@ -1270,6 +1467,17 @@ class ProjectNameBinaryArgumentsTest < Minitest::Test
         match.delete(needed.last["name"])
         sent, _, _, call = opened(slot, args, match)
         t.assert_equal "point_no_match", T.refused { call.call }.code
+        t.assert_empty sent
+      end)
+    end
+
+    route = (slot["point"]["parts"] || []).map { |part| part.to_s[/\A\{(.+)\}\z/, 1] }.compact.last
+    if !route.nil? && T.points(ops, slot["op"]).length > 1
+      add.call("a path argument the match lacks is named before a request", lambda do |t|
+        sent, _, _, call = opened(slot, args, matching.call(args).except(route))
+        err = T.refused { call.call }
+        t.assert_equal "point_no_match", err.code
+        t.assert_includes err.message, route
         t.assert_empty sent
       end)
     end
@@ -1728,8 +1936,8 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
   Minitest.after_run do
     if T.nothing?
       nil
-    elsif T::NOSLOT
-      T.lacking("hardening", T::ANY)
+    elsif !T::LACK.nil?
+      T.lacking("hardening", T::LACK)
     else
       puts "binary: hardening ran #{@@ran} case(s), #{@@failed} failed"
     end
@@ -2963,13 +3171,13 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
   end
 
   def test_this_sdk_has_a_slot_to_harden
-    skip "this SDK declares no binary slot" if T::NOSLOT
+    T.need_moved(self)
     refute_empty CASES, "no binary slot was found"
   end
 
   CASES.each_with_index do |(name, run), i|
     define_method("test_hardening_#{i.to_s.rjust(3, '0')}_#{name.gsub(/\W+/, '_')}") do
-      skip "this SDK declares no binary slot" if T::NOSLOT
+      T.need_moved(self)
       @@ran += 1
       begin
         run.call(self)
@@ -3063,8 +3271,8 @@ class ProjectNameBinaryTransportTest < Minitest::Test
   Minitest.after_run do
     if T.nothing?
       nil
-    elsif T::NOSLOT
-      T.lacking("transport", T::ANY)
+    elsif !T::LACK.nil?
+      T.lacking("transport", T::LACK)
     else
       puts "binary: transport ran #{@@ran} case(s), #{@@failed} failed"
     end
@@ -3271,13 +3479,13 @@ class ProjectNameBinaryTransportTest < Minitest::Test
   end
 
   def test_this_sdk_has_a_slot_to_send_over_the_wire
-    skip "this SDK declares no binary slot" if T::NOSLOT
+    T.need_moved(self)
     refute_empty CASES, "no binary slot was found"
   end
 
   CASES.each_with_index do |(name, run), i|
     define_method("test_transport_#{i.to_s.rjust(3, '0')}_#{name.gsub(/\W+/, '_')}") do
-      skip "this SDK declares no binary slot" if T::NOSLOT
+      T.need_moved(self)
       @@ran += 1
       begin
         run.call(self)

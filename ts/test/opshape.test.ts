@@ -12,7 +12,7 @@ import {
   entityIdField, pointPlaceholders, requiredItems, matchArg, requestExampleItems, dataArg,
   entitySlots, modelCodecs, codecExcludes, codecSuite, fileContentDigest, activeArgs, opParams, routeDirectPath,
   opTypeShape, opTypeParams, entityOpSpec, canonToSpec, invalidRequest, listMatchArg, matchExampleItems,
-  entityMatchItems, entityMatchOpen, sendsData, applyFacts, seededList, fileCallItems, slotArgsItems, slotMatchItems, sessionMatchItems, slotMedia,
+  entityMatchItems, entityMatchFiles, entityMatchOpen, sendsData, applyFacts, seededList, fileCallItems, slotArgsItems, slotMatchItems, sessionMatchItems, slotMedia,
   fileExampleText, entityPath, routeParams, routeCall, cleanSkips,
 } from '../dist/sdkgen.js'
 import { fillFileSteps, leftWrites, warnLeftWrites } from '../dist/helpers/flowGuard.js'
@@ -2178,7 +2178,9 @@ describe('the arguments of a call through a binary handle', () => {
     deepStrictEqual([names(entityMatchItems(none)), example(none)], [['id', 'total', 'format'], ['id']])
     deepStrictEqual([json, form, raw, none, bill({ bf: false })].map(entityMatchOpen),
       [false, false, false, false, true])
-    deepStrictEqual([slotSends(ledger(), content(ledger())), entityMatchOpen(ledger())], [[], false])
+    deepStrictEqual([json, form, raw, none].map(entityMatchFiles), [[], ['image', 'pages'], ['$body'], []])
+    deepStrictEqual([slotSends(ledger(), content(ledger())), entityMatchFiles(ledger()),
+      entityMatchOpen(ledger())], [[], [], false])
   })
 
   test('an upload session\'s send takes them too, and its example leaves the path to the record', () => {

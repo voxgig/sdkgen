@@ -107,13 +107,32 @@ class ProjectNameCodecTest < Minitest::Test
 
   WRITES = %w[create update patch].freeze
 
+  # The operations that may read a slot, in the order the generator asks them.
+  READERS = %w[load create update patch remove].freeze
+
+  def self.slot_of(point)
+    (point["select"] || {})["$action"] || ""
+  end
+
+  # The operation that reads each slot, by the slot's action: the first that may.
+  def self.readers(ops)
+    READERS.each_with_object({}) do |opname, out|
+      points(ops, opname).each { |point| out[slot_of(point)] ||= opname if raw_binary?(point["response"]) }
+    end
+  end
+
+  # An endpoint that answers bytes is read through its slot: its plain call is refused.
+  def self.reads_slot?(ops, opname, point)
+    raw_binary?(point["response"]) && opname == readers(ops)[slot_of(point)]
+  end
+
   def self.label(ename, opname, point)
     action = (point["select"] || {})["$action"]
     "#{ename}.#{opname}#{action.nil? ? '' : ':' + action}"
   end
 
   # Every endpoint whose body or answer is no JSON, and whether the suite drives it: it
-  # sends the body of a write and reads the answer of a load.
+  # sends the body of a write, and reads the answer of a load or a slot.
   def self.coded
     out = []
     CONFIG["entity"].keys.sort.each do |ename|
@@ -124,7 +143,8 @@ class ProjectNameCodecTest < Minitest::Test
           answers = "raw" == (point["response"] || {})["kind"]
           next unless sends || answers
           out << [label(ename, opname, point),
-            (sends && WRITES.include?(opname)) || (answers && "load" == opname)]
+            raw_binary?(point["response"]) ? reads_slot?(ops, opname, point) :
+              (sends && WRITES.include?(opname)) || (answers && "load" == opname)]
         end
       end
     end
@@ -147,38 +167,46 @@ class ProjectNameCodecTest < Minitest::Test
     (side || {})["kind"] == "raw" && (side || {})["binary"] == true
   end
 
-  # An entity's slots as the generator defines them: by action, the raw
-  # binary load that reads it and the raw binary upload that writes it, with
-  # its operation. An unnamed upload beside no unnamed load is no slot: it is
-  # a session's append, or a plain operation's body.
+  # An entity's slots as the generator defines them: by action, the raw binary
+  # answer that reads it and the raw binary upload that writes it, each with its
+  # operation. An unnamed upload beside no unnamed read is no slot: it is a
+  # session's append, or a plain operation's body.
   def self.entity_slots(ops)
+    read_by = readers(ops)
     reads = {}
     writes = {}
-    points(ops, "load").each do |point|
-      slot = (point["select"] || {})["$action"] || ""
-      reads[slot] ||= point if raw_binary?(point["response"])
+    read_by.each do |slot, opname|
+      point = points(ops, opname).find do |one|
+        raw_binary?(one["response"]) && slot == slot_of(one) && transfer_header(ops, opname, one).nil?
+      end
+      reads[slot] = [opname, point] unless point.nil?
     end
     %w[update patch create].each do |opname|
       points(ops, opname).each do |point|
-        slot = (point["select"] || {})["$action"] || ""
-        next unless raw_binary?(point["body"]) && !writes.key?(slot) && (slot != "" || reads.key?(""))
+        slot = slot_of(point)
+        next unless raw_binary?(point["body"]) && !writes.key?(slot) && (slot != "" || read_by.key?(""))
         writes[slot] = [opname, point]
       end
     end
-    [reads.reject { |_, point| transfer_header(ops, "load", point) },
-      writes.reject { |_, (opname, point)| transfer_header(ops, opname, point) }]
+    [reads, writes.reject { |_, (opname, point)| transfer_header(ops, opname, point) }]
+  end
+
+  # The last path argument that every endpoint of a slot asks for, where its operation has
+  # others: a call without it reaches none of them.
+  def self.lacked_arg(points, point, side)
+    names = ->(one) { (one["parts"] || []).map { |part| part.to_s[/\A\{(.+)\}\z/, 1] }.compact }
+    own = points.select { |one| raw_binary?(one[side]) && slot_of(one) == slot_of(point) }
+    return nil if points.length < 2
+    names.call(point).select { |name| own.all? { |one| names.call(one).include?(name) } }.last
   end
 
   def self.slot?(table, point)
-    found = table[(point["select"] || {})["$action"] || ""]
-    found = found[1] if found.is_a?(Array)
-    found.equal?(point)
+    (table[slot_of(point)] || [])[1].equal?(point)
   end
 
-  # Whether the entity has the point's slot: one by its action, or its own file's by a plain load.
+  # Whether the entity has the point's slot: one by its action, or its own file's by a plain read.
   def self.has_slot?(ops, point)
-    !(point["select"] || {})["$action"].nil? ||
-      points(ops, "load").any? { |load| (load["select"] || {})["$action"].nil? && raw_binary?(load["response"]) }
+    slot_of(point) != "" || readers(ops).key?("")
   end
 
   def self.select(point)
@@ -245,6 +273,50 @@ class ProjectNameCodecTest < Minitest::Test
     end
   end
 
+  def self.arrived_as(t, body, arrived, expect)
+    names = expect.map { |e| e["name"] }
+    if body["kind"] == "form"
+      t.assert_equal body["media"], arrived["headers"]["content-type"]
+      got = URI.decode_www_form(arrived["body"], Encoding::BINARY)
+        .map { |n, v| { "name" => n.dup.force_encoding("UTF-8"), "value" => v } }
+      t.assert_equal expect, got.select { |g| names.include?(g["name"]) }
+    else
+      t.assert_equal expect, multipart(arrived).select { |g| names.include?(g["name"]) }
+    end
+  end
+
+  # What a slot's read is given for its body beside its path, and the check of what arrives: a
+  # value for each part it declares, its bytes or text, or one name of JSON.
+  def self.filled(client, opname, point, label)
+    body = point["body"] || {}
+    kind = body["kind"]
+    if %w[form multipart].include?(kind)
+      data, expect = plan(client, body)
+      return [data, ->(t, arrived) { arrived_as(t, body, arrived, expect) }]
+    end
+    if kind == "raw"
+      binary = true == body["binary"]
+      text = "text \"#{label}\"\n"
+      given = binary ? client.binary.bytes(content(label), { "type" => body["media"] }) : text
+      return [{ "$body" => given }, lambda do |t, arrived|
+        t.assert_equal binary ? content(label) : text.b, arrived["body"]
+        t.assert_equal body["media"], arrived["headers"]["content-type"]
+      end]
+    end
+    if kind == "none" || !WRITES.include?(opname) || (point["transform"] || {})["req"] != "`reqdata`"
+      return [{}, ->(t, arrived) { t.assert_equal "".b, arrived["body"] if kind == "none" }]
+    end
+    [{ "codec_note" => "v\"#{label}" },
+      ->(t, arrived) { t.assert_equal "v\"#{label}", JSON.parse(arrived["body"])["codec_note"] }]
+  end
+
+  def self.refusal
+    yield
+    nil
+  rescue ProjectNameError => e
+    e
+  end
+
   # An upload session entity: its raw append is its driver's, not a slot.
   def self.session?(accessor)
     PROBE.public_send(accessor).respond_to?(:resume)
@@ -277,31 +349,40 @@ class ProjectNameCodecTest < Minitest::Test
             next
           end
 
-          if %w[form multipart].include?(rb["kind"]) && writes
+          made = opname != "load" && raw_binary?(rs)
+          next if made && !reads_slot?(ops, opname, point)
+
+          if made
+            out << ["#{label} sends what the match holds, and reads its answer through a slot", lambda do |t, client|
+              data, check = filled(client, opname, point, label)
+              ent = client.public_send(accessor)
+              ent.match_set(params(point).merge(data))
+              @@answer = { "type" => rs["media"], "body" => content(label) }
+              t.assert_equal content(label), handle(ent, action).bytes
+              check.call(t, t.arrived)
+              again = params(point).merge(select(point)).merge(filled(client, opname, point, label)[0])
+              t.assert_equal "binary_sink_required", refusal { ent.public_send(opname, again) }&.code
+              t.assert_equal 1, @@arrivals.length
+            end]
+          end
+
+          if %w[form multipart].include?(rb["kind"]) && writes && !made
             out << ["#{label} sends a #{rb['kind']} body", lambda do |t, client|
               data, expect = plan(client, rb)
               @@answer = { "body" => JSON.generate({ "id" => "p1" }) }
               client.public_send(accessor).public_send(opname, params(point).merge(select(point)).merge(data))
-              arrived = t.arrived
-              names = expect.map { |e| e["name"] }
-              if rb["kind"] == "form"
-                t.assert_equal rb["media"], arrived["headers"]["content-type"]
-                got = URI.decode_www_form(arrived["body"], Encoding::BINARY)
-                  .map { |n, v| { "name" => n.dup.force_encoding("UTF-8"), "value" => v } }
-                t.assert_equal expect, got.select { |g| names.include?(g["name"]) }
-              else
-                t.assert_equal expect, multipart(arrived).select { |g| names.include?(g["name"]) }
-              end
+              arrived_as(t, rb, t.arrived, expect)
             end]
           end
 
-          if rb["kind"] == "raw" && writes && !session?(accessor)
+          slot = slot?(slot_writes, point)
+          if rb["kind"] == "raw" && writes && (slot || !made) && !session?(accessor)
             out << ["#{label} sends a raw #{true == rb['binary'] ? 'binary' : 'text'} body", lambda do |t, client|
               @@answer = { "body" => JSON.generate({ "id" => "p1" }) }
               ent = client.public_send(accessor)
               ent.data_set(params(point))
               ent.match_set(params(point))
-              if true == rb["binary"] && !slot?(slot_writes, point)
+              if true == rb["binary"] && !slot
                 ent.public_send(opname, params(point).merge(select(point))
                   .merge("$body" => client.binary.bytes(content(label), { "type" => rb["media"] })))
                 t.assert_equal content(label), t.arrived["body"]
@@ -325,22 +406,38 @@ class ProjectNameCodecTest < Minitest::Test
               stream = Enumerator.new { |y| 64.times { pulled += 1; y << ("\0" * 512).b } }
               ent = small.public_send(accessor)
               ent.data_set(params(point))
-              ent.match_set(params(point))
-              refused = begin
-                ent.public_send(opname, params(point).merge(select(point)).merge("$body" => stream))
-                nil
-              rescue ProjectNameError => e
-                e
+              send = lambda do |given|
+                ent.match_set(made ? params(point).merge("$body" => given) : params(point))
+                made ? handle(ent, action).bytes :
+                  ent.public_send(opname, params(point).merge(select(point)).merge("$body" => given))
               end
+              refused = refusal { send.call(stream) }
               t.assert_equal "binary_too_large", refused&.code
               t.assert_includes refused.message, "client.binary.stream("
               t.assert pulled <= 4, "the stream was read on to chunk #{pulled}"
               t.assert_empty @@arrivals, "the body was sent"
 
-              @@answer = { "body" => JSON.generate({ "id" => "p1" }) }
-              ent.public_send(opname, params(point).merge(select(point))
-                .merge("$body" => Enumerator.new { |y| y << ("\0" * 1024).b }))
+              @@answer = made ? { "type" => rs["media"], "body" => "MADE" } : { "body" => JSON.generate({ "id" => "p1" }) }
+              send.call(Enumerator.new { |y| y << ("\0" * 1024).b })
               t.assert_equal 1024, t.arrived["body"].bytesize
+            end]
+          end
+
+          lacked = {
+            "read" => raw_binary?(rs) ? lacked_arg(points(ops, opname), point, "response") : nil,
+            "write" => slot && !session?(accessor) ? lacked_arg(points(ops, opname), point, "body") : nil,
+          }
+          lacked.compact.each do |way, name|
+            out << ["#{label} names the path argument that a #{way} of its slot lacks, and asks for nothing", lambda do |t, client|
+              ent = client.public_send(accessor)
+              ent.match_set(params(point).reject { |key, _| key == name })
+              refused = refusal do
+                way == "read" ? handle(ent, action).bytes :
+                  handle(ent, action).put(client.binary.bytes(content(label), { "type" => rb["media"] }))
+              end
+              t.assert_equal "point_no_match", refused&.code
+              t.assert_includes refused.message, name
+              t.assert_empty @@arrivals
             end]
           end
 
@@ -409,7 +506,7 @@ class ProjectNameCodecTest < Minitest::Test
         [client, ent]
       end
 
-      reads.each do |slot, point|
+      reads.each do |slot, (_reader, point)|
         out << ["#{ename}: slot \"#{slot}\" never written answers 404, and a seeded one its bytes", lambda do |t, _client|
           _, ent = offline.call(point)
           missing = begin
@@ -457,7 +554,7 @@ class ProjectNameCodecTest < Minitest::Test
           if reads.key?(slot) && slot?(writes, point)
             out << ["#{ename}.#{opname}: slot \"#{slot}\" round-trips offline, outside the record", lambda do |t, _client|
               client, ent = offline.call(point)
-              ent.match_set(params(reads[slot]).merge(params(point)))
+              ent.match_set(params(reads[slot][1]).merge(params(point)))
               bytes = content("offline #{slot}")
               got = handle(ent, slot.empty? ? nil : slot).put(client.binary.bytes(bytes, { "type" => rb["media"] }))
               t.assert_same ent, got
@@ -468,7 +565,8 @@ class ProjectNameCodecTest < Minitest::Test
               t.assert_equal bytes.bytesize, store[ename]["p1"][slot]["size"]
             end]
           end
-          next unless rb["kind"] == "multipart" && opname == "create" && transfer_header(ops, opname, point).nil?
+          next unless rb["kind"] == "multipart" && opname == "create" && !raw_binary?(point["response"]) &&
+            transfer_header(ops, opname, point).nil?
           (rb["fields"] || []).select { |f| f["binary"] == true }.each do |field|
             next unless reads.key?(field["name"])
             out << ["#{ename}.create: multipart field \"#{field['name']}\" fills its slot offline", lambda do |t, _client|
@@ -479,7 +577,7 @@ class ProjectNameCodecTest < Minitest::Test
                 .merge(field["name"] => client.binary.bytes(bytes, { "type" => field["media"] })))
               t.refute_includes JSON.generate(ent.data_get), "part ", "the bytes reached the record"
               made = ent.data_get
-              ent.match_set(params(reads[field["name"]]).keys.to_h { |name| [name, made[name] || made["id"]] })
+              ent.match_set(params(reads[field["name"]][1]).keys.to_h { |name| [name, made[name] || made["id"]] })
               t.assert_equal bytes, ent.binary(field["name"]).bytes
             end]
           end
@@ -504,7 +602,7 @@ class ProjectNameCodecTest < Minitest::Test
     end
     assert_empty missed.map(&:first), "no case drives these"
     return if coded.any? { |_, driven| driven }
-    skip("the suite sends what a write sends and reads what a load reads, so it drives none of " +
+    skip("the suite sends what a write sends and reads what a load or a slot reads, so it drives none of " +
       coded.map(&:first).join(", "))
   end
 
@@ -559,14 +657,14 @@ class ProjectNameCodecOriginsTest < Minitest::Test
               headers[k.strip.downcase] = v.to_s.strip
             end
             length = headers["content-length"].to_i
-            sock.read(length) if length > 0
-            @@arrived << { "where" => where, "method" => method, "url" => url.to_s, "headers" => headers }
+            sent = length > 0 ? sock.read(length).to_s : ""
+            @@arrived << { "where" => where, "method" => method, "url" => url.to_s, "headers" => headers, "body" => sent }
             if where == "other"
               body = method == "GET" ? "FAR-BYTES" : "{}"
               sock.write("HTTP/1.1 200 OK\r\ncontent-type: #{headers['x-want'] || 'application/octet-stream'}\r\n" \
                 "content-length: #{body.bytesize}\r\nconnection: close\r\n\r\n#{body}")
             else
-              sock.write("HTTP/1.1 #{method == 'GET' ? 302 : 307} Found\r\nlocation: #{otherbase}/far?sig=#{CAPABILITY}\r\n" \
+              sock.write("HTTP/1.1 #{headers['x-hop']} Found\r\nlocation: #{otherbase}/far?sig=#{CAPABILITY}\r\n" \
                 "content-length: 0\r\nconnection: close\r\n\r\n")
             end
           rescue StandardError
@@ -582,6 +680,8 @@ class ProjectNameCodecOriginsTest < Minitest::Test
     @@bases = "http://127.0.0.1:#{api.addr[1]}"
   end
 
+  # The raw binary slots, read and written, that another origin can be tried with. A read
+  # that sends data is tried by a 303, which drops its body, and by a 307, which keeps it.
   def self.slots
     acc = C.accessors
     out = []
@@ -589,13 +689,15 @@ class ProjectNameCodecOriginsTest < Minitest::Test
       next if acc[ename].nil? || C.session?(acc[ename])
       ops = C::CONFIG["entity"][ename]["op"] || {}
       reads, writes = C.entity_slots(ops)
-      ["load", "update", "patch", "create"].each do |opname|
+      %w[load update patch create remove].each do |opname|
         C.points(ops, opname).each do |point|
-          read = opname == "load" && C.slot?(reads, point)
-          write = opname != "load" && C.slot?(writes, point)
-          next unless read || write
-          out << { "accessor" => acc[ename], "slot" => (point["select"] || {})["$action"] || "", "point" => point,
-            "way" => read ? "read" : "write" }
+          slot = { "accessor" => acc[ename], "slot" => C.slot_of(point), "op" => opname, "point" => point }
+          if C.slot?(reads, point) && opname == reads[slot["slot"]][0]
+            out << slot.merge("way" => "read", "hop" => opname == "load" ? 302 : 303)
+            out << slot.merge("way" => "send", "hop" => 307) if opname != "load" &&
+              !C.filled(C::PROBE, opname, point, "origin")[0].empty?
+          end
+          out << slot.merge("way" => "write", "hop" => 307) if opname != "load" && C.slot?(writes, point)
         end
       end
     end
@@ -636,30 +738,34 @@ class ProjectNameCodecOriginsTest < Minitest::Test
   end
 
   SLOTS.each_with_index do |s, i|
-    name = "test_origins_#{i}_#{s['accessor']}_#{s['slot']}_#{s['way'] == 'read' ? 'download_follows_bare' : 'upload_refused'}"
+    name = "test_origins_#{i}_#{s['accessor']}_#{s['slot']}_" +
+      { "read" => "download_follows_bare", "send" => "download_that_sends_a_body_refused" }.fetch(s["way"], "upload_refused")
     define_method(name) do
       @@arrived.clear
-      want = s["way"] == "read" ? s["point"]["response"]["media"] : "application/json"
+      want = s["way"] == "write" ? "application/json" : s["point"]["response"]["media"]
       given = { "base" => self.class.bases, "clean" => { "values" => [SECRET] },
-                "headers" => { "authorization" => "Bearer #{SECRET}", "x-want" => want } }
-      client = ProjectNameSDK.new(ProjectNameTestRunner.at_path(ProjectNameTestRunner.signed(
-        given.merge(ProjectNameTestRunner.credential(SECRET, SECRET)))))
+                "headers" => { "authorization" => "Bearer #{SECRET}", "x-want" => want, "x-hop" => s["hop"].to_s } }
+        .merge(ProjectNameTestRunner.credential(SECRET, SECRET))
+      # A signer refuses a form it cannot hash, so there the header is the credential.
+      unsigned = (s["point"]["body"] || {})["kind"] == "multipart" && ProjectNameTestRunner.signs(given)
+      client = ProjectNameSDK.new(ProjectNameTestRunner.at_path(
+        unsigned ? given.merge("auth" => { "active" => false }) : ProjectNameTestRunner.signed(given)))
       ent = client.public_send(s["accessor"])
       ent.data_set(C.params(s["point"]))
-      ent.match_set(C.params(s["point"]))
+      ent.match_set(C.params(s["point"]).merge(s["way"] == "write" || s["op"] == "load" ? {} :
+        C.filled(client, s["op"], s["point"], "origin")[0]))
       h = C.handle(ent, s["slot"].empty? ? nil : s["slot"])
       explain = {}
       if s["way"] == "read"
         assert_equal "FAR-BYTES", h.bytes(nil, { "explain" => explain })
         assert_equal ["api", "other"], @@arrived.map { |a| a["where"] }
+        assert_equal ["GET", ""], @@arrived[1].values_at("method", "body")
         bare
         @@tally["followed"] += 1
       else
-        refused = begin
-          h.put(client.binary.bytes("UP", { "type" => s["point"]["body"]["media"] }), nil, { "explain" => explain })
-          nil
-        rescue ProjectNameError => e
-          e
+        refused = C.refusal do
+          s["way"] == "send" ? h.bytes(nil, { "explain" => explain }) :
+            h.put(client.binary.bytes("UP", { "type" => s["point"]["body"]["media"] }), nil, { "explain" => explain })
         end
         assert_equal "binary_redirect_refused", refused&.code
         assert_equal ["api"], @@arrived.map { |a| a["where"] }
@@ -675,7 +781,8 @@ end
 
 
 # The core read of a slot, with the binary feature off: the same type,
-# identity and length rules as the feature's, by the same functions.
+# identity and length rules as the feature's, by the same functions. A load's
+# comes first.
 class ProjectNameCodecCoreReadTest < Minitest::Test
   C = ProjectNameCodecTest
   FILE = ("CORE-" + "c" * 95).b
@@ -683,11 +790,10 @@ class ProjectNameCodecCoreReadTest < Minitest::Test
   READS = C.accessors.keys.sort.flat_map do |ename|
     accessor = C.accessors[ename]
     next [] if C.session?(accessor)
-    ops = C::CONFIG["entity"][ename]["op"] || {}
-    C.points(ops, "load").select { |p| C.raw_binary?(p["response"]) && C.transfer_header(ops, "load", p).nil? }
-      .map { |p| { "accessor" => accessor, "point" => p } }
+    C.entity_slots(C::CONFIG["entity"][ename]["op"] || {})[0].values
+      .map { |opname, point| { "accessor" => accessor, "op" => opname, "point" => point } }
   end
-  READ = READS.first
+  READ = READS.find { |read| read["op"] == "load" } || READS.first
 
   def core(status, headers, body)
     sent = []

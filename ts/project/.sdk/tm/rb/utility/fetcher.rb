@@ -400,7 +400,7 @@ module ProjectNameUtilities
         to = URI.parse(nxt)
         register_capability(ctx, to) if cross
         resent = body.nil? ? { "body" => nil, "spent" => false } : resend_body(fdef)
-        why = hop_refusal(ctx, transfer, fdef, URI.parse(url), to) ||
+        why = hop_refusal(ctx, transfer, fdef.merge("body" => body), URI.parse(url), to) ||
           (resent["spent"] ? "its body, a stream, cannot be sent again" : nil)
         return unfollowed.call(why) unless why.nil?
         body = resent["body"]

@@ -83,7 +83,8 @@ module ProjectNameUtilities
       end
     end
 
-    result.resmatch = resmatch
+    # A read that sends the match leaves it as it was.
+    result.resmatch = resmatch unless ProjectNameUtilities.sends_match?(ctx)
     return url + fragment, nil
   }
 

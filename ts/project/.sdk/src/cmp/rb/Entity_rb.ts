@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, each, camelify, names,
   File, Content, Folder, Fragment, Line, FeatureHook, Slot,
-  entityClassName, entityCollection, entitySlots, entitySession,
+  entityClassName, entityCollection, entitySlots, entitySession, entityMatchFiles, sendsData, litString,
 } from '@voxgig/sdkgen'
 
 import {
@@ -13,6 +13,8 @@ import {
 } from '@voxgig/apidef'
 
 import { EntityOperation } from './EntityOperation_rb'
+
+import { LANG } from './Language_rb'
 
 
 const Entity = cmp(function Entity(props: any) {
@@ -38,7 +40,12 @@ const Entity = cmp(function Entity(props: any) {
     action: slot.action,
     ...(null == slot.read ? {} : { read: slot.read }),
     ...(null == slot.write ? {} : { write: slot.write }),
+    ...(null == slot.omit ? {} : { omit: slot.omit }),
   }]))
+  const matchrep = !slots.some(sendsData) ? {} : {
+    'ProjectNameStruct.clone(@_match)': model.const.Name + 'Utilities.shown_match(@_match, [' +
+      entityMatchFiles(entity).map((name: string) => litString(LANG, name)).join(', ') + '])',
+  }
   const named = slots.map((slot: any) => slot.name).filter((name: string) => '' !== name)
   const param = 0 === named.length ? '' : named.length < slots.length ? '(slot = nil)' : '(slot)'
   const slotDoc = 0 === named.length ? '' :
@@ -65,6 +72,7 @@ const Entity = cmp(function Entity(props: any) {
         from: ff + 'Entity.fragment.rb',
         replace: {
           ...entrep,
+          ...matchrep,
           ProjectName: model.const.Name,
           EntityName: entity.Name,
           entityname: entity.name,
@@ -141,6 +149,9 @@ function sessionDriver(entity: any, session: any, cls: string): string {
 function rbHash(value: any, indent: string): string {
   if ('object' !== typeof value || null == value) {
     return JSON.stringify(value)
+  }
+  if (Array.isArray(value)) {
+    return '[' + value.map((item) => rbHash(item, indent)).join(', ') + ']'
   }
   const keys = Object.keys(value)
   if (0 === keys.length) {

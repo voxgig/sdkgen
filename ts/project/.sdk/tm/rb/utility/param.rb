@@ -208,6 +208,13 @@ module ProjectNameUtilities
     ctx.respond_to?(:ctrl) && ctx.ctrl.respond_to?(:transfer) && !ctx.ctrl.transfer.nil?
   end
 
+  # Whether a handle's read sends the entity's match as its data: any but a load.
+  # @param ctx [ProjectNameContext]
+  # @return [Boolean]
+  def self.sends_match?(ctx)
+    through_handle?(ctx) && ctx.ctrl.transfer["direction"] == "read" && ctx.op.name != "load"
+  end
+
   # What the entity's match holds for an argument of a call through a handle,
   # by its name or the name it is sent by, unless that is another argument's
   # name.

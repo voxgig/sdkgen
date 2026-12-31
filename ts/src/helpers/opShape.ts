@@ -1327,6 +1327,13 @@ function entityMatchItems(ent: any, opts: SlotOptions = {}): { name: string, typ
 }
 
 
+// The names in that match that hold a file, for a language whose bytes are its strings.
+function entityMatchFiles(ent: any): string[] {
+  return [...new Set(entitySlots(ent).flatMap((slot) => slotSends(ent, slot))
+    .filter((it) => null != it.file).map((it) => it.name))]
+}
+
+
 function entityMatchOpen(ent: any): boolean {
   return entitySlots(ent).filter(sendsData)
     .some((slot) => slotPoints(ent, slot, 'read').some(openBody))
@@ -1815,6 +1822,7 @@ export {
   entityClassName,
   entityClassNames,
   entityMatchItems,
+  entityMatchFiles,
   entityMatchOpen,
   entityTypeCollisions,
   warnEntityTypeCollisions,

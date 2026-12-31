@@ -64,6 +64,7 @@ exports.pickExampleEntity = pickExampleEntity;
 exports.entityClassName = entityClassName;
 exports.entityClassNames = entityClassNames;
 exports.entityMatchItems = entityMatchItems;
+exports.entityMatchFiles = entityMatchFiles;
 exports.entityMatchOpen = entityMatchOpen;
 exports.entityTypeCollisions = entityTypeCollisions;
 exports.warnEntityTypeCollisions = warnEntityTypeCollisions;
@@ -1091,6 +1092,11 @@ function entityMatchItems(ent, opts = {}) {
     ].forEach((p) => add(p?.n, p?.t)));
     entitySlots(ent).flatMap((slot) => slotSends(ent, slot)).forEach((it) => add(it.name, it.type));
     return out;
+}
+// The names in that match that hold a file, for a language whose bytes are its strings.
+function entityMatchFiles(ent) {
+    return [...new Set(entitySlots(ent).flatMap((slot) => slotSends(ent, slot))
+            .filter((it) => null != it.file).map((it) => it.name))];
 }
 function entityMatchOpen(ent) {
     return entitySlots(ent).filter(sendsData)

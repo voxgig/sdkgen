@@ -252,8 +252,8 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
   # transfer of this feature's also gets its headers.
   def PreRequest(ctx)
     transfer = ctx.transfer
-    way = moves(ctx)
-    if !way.nil? && @options[way] == false
+    way = moves(ctx).find { |moved| @options[moved] == false }
+    unless way.nil?
       ctx.out["request"] = denied(ctx, way)
       return
     end
@@ -428,19 +428,16 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     }
   end
 
+  # The ways a call moves bytes: a read may send a file too.
   def moves(ctx)
-    point = ctx.point
-    response = ProjectNameStruct.getprop(point, "response")
-    if ProjectNameStruct.getprop(response, "kind") == "raw" && ProjectNameStruct.getprop(response, "binary") == true &&
-        !ctx.transfer.nil?
-      return "read"
+    raw = lambda do |name|
+      side = ProjectNameStruct.getprop(ctx.point, name)
+      ProjectNameStruct.getprop(side, "kind") == "raw" && ProjectNameStruct.getprop(side, "binary") == true
     end
-    body = ProjectNameStruct.getprop(point, "body")
-    if (ProjectNameStruct.getprop(body, "kind") == "raw" && ProjectNameStruct.getprop(body, "binary") == true) ||
-        (ctx.sources.is_a?(Hash) && !ctx.sources.empty?)
-      return "write"
-    end
-    nil
+    ways = []
+    ways << "read" if raw.call("response") && (ctx.transfer || {})["direction"] == "read"
+    ways << "write" if raw.call("body") || (ctx.sources.is_a?(Hash) && !ctx.sources.empty?)
+    ways
   end
 
   def denied(ctx, way)
@@ -552,8 +549,9 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
       raise
     end
 
-    # A sink that can be kept is resumed through, where the plugin is.
-    resume = @plugins["resume"]
+    # A sink that can be kept is resumed through, where the plugin is. The rest
+    # of a file is asked for by a load alone.
+    resume = ctx.op&.name == "load" ? @plugins["resume"] : nil
     return resume["receive"].call(self, resume_env, ctx, response, transfer, expect, out) if
       !resume.nil? && out.key?("keep")
 

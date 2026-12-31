@@ -22,6 +22,19 @@ module ProjectNameUtilities
     end
   end
 
+  # A handle's call chooses only among the points that move its file.
+  # @param ctx [ProjectNameContext]
+  # @return [Array<Hash>]
+  def self.eligible(ctx)
+    transfer = through_handle?(ctx) ? ctx.ctrl.transfer : {}
+    return ctx.op.points if transfer["direction"].nil? || !transfer["session"].nil?
+    side = transfer["direction"] == "read" ? "response" : "body"
+    ctx.op.points.select do |point|
+      moved = ProjectNameStruct.getprop(point, side)
+      ProjectNameStruct.getprop(moved, "kind") == "raw" && ProjectNameStruct.getprop(moved, "binary") == true
+    end
+  end
+
   # @param point [Hash]
   # @return [Array<String>]
   def self.path_params(point)
@@ -102,6 +115,7 @@ module ProjectNameUtilities
       return nil, ctx.make_error("point_no_points",
         "Operation \"#{op.name}\" has no endpoint definitions.")
     end
+    points = ProjectNameUtilities.eligible(ctx)
 
     reqselector = op.input == "data" ? ctx.reqdata : ctx.reqmatch
     selector = op.input == "data" ? ctx.data : ctx.match
@@ -117,7 +131,7 @@ module ProjectNameUtilities
       # closely; the first of equals.
       point = nil
       best = -1
-      op.points.each do |p|
+      points.each do |p|
         select_def = ProjectNameHelpers.to_map(ProjectNameStruct.getprop(p, "select"))
         found = true
 
@@ -160,7 +174,7 @@ module ProjectNameUtilities
         # through whenever the fallback lands on the action point itself.
         req_action = reqselector ? ProjectNameStruct.getprop(reqselector, "$action") : nil
         if req_action
-          acting = op.points.select { |cand|
+          acting = points.select { |cand|
             req_action == ProjectNameStruct.getprop(ProjectNameStruct.getprop(cand, "select"), "$action")
           }
           if acting.empty?
@@ -206,7 +220,7 @@ module ProjectNameUtilities
 
         # A call without an action falls back to a point without one, as
         # generation does, and only to a route the call can fill.
-        plain = op.points.select { |p|
+        plain = points.select { |p|
           ProjectNameStruct.getprop(ProjectNameHelpers.to_map(ProjectNameStruct.getprop(p, "select")), "$action").nil?
         }
         if plain.empty?
