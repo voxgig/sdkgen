@@ -28,6 +28,7 @@ type BinaryLinkInfo = {
   fields?: Record<string, any>
   file?: string
   expires?: string
+  complete?: Record<string, any>
 }
 
 

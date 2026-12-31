@@ -246,7 +246,7 @@ class LinkCall {
     if (null == link?.fact.complete) {
       return true
     }
-    const { op, action } = link.fact.complete
+    const { op } = link.fact.complete
     const ctx = entity._entctx
     const { clone } = entity._utility.struct
     const told = entity.make()
@@ -258,7 +258,7 @@ class LinkCall {
       passed.headers = { ...nameMap(passed.headers) }
       dropHeaders(passed.headers, [keyHeader(ctx).toLowerCase()])
     }
-    await told[op]({ ...(null == action ? {} : { $action: action }), ...link.completes }, passed)
+    await told[op](endArgs(link), passed)
 
     const field = ctx.config?.entity?.[entity.name]?.id?.field
     const id = entity._data?.[field] ?? entity._match?.[field]
@@ -735,7 +735,15 @@ function shown(link) {
     headers: { ...link.headers },
     ...(null == link.form ? {} : { fields: { ...link.form.fields }, file: link.form.file }),
     ...(null == link.ends ? {} : { expires: new Date(link.ends.at).toISOString() }),
+    ...('write' !== link.fact.dir || null == link.fact.complete ? {} : { complete: endArgs(link) }),
   }
+}
+
+
+// What the operation that ends a write takes beside the arguments of the match.
+function endArgs({ fact, completes }) {
+  const action = fact.complete?.action
+  return { ...(null == action ? {} : { $action: action }), ...completes }
 }
 
 
