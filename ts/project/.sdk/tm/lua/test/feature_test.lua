@@ -195,6 +195,7 @@ local function make_client(spec)
     fetcher = server,
     clean = cleanmod.clean,
     clean_add = cleanmod.clean_add,
+    clean_add_call = cleanmod.clean_add_call,
   }
 
   local client = {
@@ -1129,6 +1130,28 @@ describe("feature", function()
       assert.are.equal(sent[1], a.ctx.response, "the cache handed on a copy it had read")
       assert.are.equal(sent[2], b.ctx.response)
       assert.are.equal(2, h.client._cache.bypass)
+    end)
+
+    it("asks each time for the answer of a point that hands out a link to a file", function()
+      local rec = recording_server(function(n)
+        return make_texted('{"url":"https://files.example.test/e1?sig=' .. n .. '"}')
+      end)
+      local h = make_client({ features = {
+        { name = "cache", options = { ttl = 10000 } },
+      }, server = rec.server })
+      local function load(point)
+        return h.op({ op = "load", path = "/episode/e1/audio-link", point = point }).data.url
+      end
+
+      local linked = { links = { { url = "url", slot = "audio", dir = "read" } } }
+      assert.are.equal("https://files.example.test/e1?sig=1", load(linked))
+      assert.are.equal("https://files.example.test/e1?sig=2", load(linked))
+      assert.are.same({ hit = 0, miss = 0, bypass = 2 }, h.client._cache)
+      assert.is_nil(next(h.feature("cache").store))
+
+      -- Another point's answer is stored as before.
+      assert.are.equal(load({}), load({}))
+      assert.are.equal(3, #rec.calls)
     end)
 
     it("lets go once an answer the replay stands in for, its body unread", function()

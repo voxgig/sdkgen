@@ -775,6 +775,24 @@ class TestCacheFeature:
         assert len(calls) == 2
         assert h.client._cache["bypass"] == 2
 
+    def test_asks_each_time_for_the_answer_of_a_point_that_hands_out_a_link_to_a_file(self):
+        server, calls = recording_server(
+            lambda n, _fd: make_texted('{"url":"https://files.example.test/e1?sig=%d"}' % n))
+        h = make_client([{"name": "cache", "options": {"ttl": 10000}}], server=server)
+
+        def load(point):
+            return h.op(op="load", path="/episode/e1/audio-link", point=point)["data"]["url"]
+
+        linked = {"links": [{"url": "url", "slot": "audio", "dir": "read"}]}
+        assert load(linked) == "https://files.example.test/e1?sig=1"
+        assert load(linked) == "https://files.example.test/e1?sig=2"
+        assert h.client._cache == {"hit": 0, "miss": 0, "bypass": 2}
+        assert len(h.feature("cache").store) == 0
+
+        # Another point's answer is stored as before.
+        assert load({}) == load({})
+        assert len(calls) == 3
+
     def test_refetches_after_the_ttl(self):
         clock = make_clock()
         server, calls = recording_server()

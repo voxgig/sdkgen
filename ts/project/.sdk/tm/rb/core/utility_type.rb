@@ -1,7 +1,7 @@
 # ProjectName SDK utility type
 
 class ProjectNameUtility
-  attr_accessor :clean, :clean_add, :clean_secret, :clean_explain, :done, :make_error,
+  attr_accessor :clean, :clean_add, :clean_add_call, :clean_secret, :clean_explain, :done, :make_error,
                 :feature_add, :feature_hook,
                 :feature_init, :fetcher, :make_fetch_def, :make_context,
                 :make_options, :make_request, :make_response, :make_result,

@@ -1270,6 +1270,24 @@ if (has_feature('cache')) {
   }
 
   {
+    my ($server, $calls) = recording_server(sub {
+      return (make_texted(qq({"url":"https://files.example.test/e1?sig=$_[0]"})), undef);
+    });
+    my $h = harness([fspec('cache', 'ttl' => 10000)], server => $server);
+    my $load = sub { $h->op('path' => '/episode/e1/audio-link', 'point' => $_[0])->{data}{url} };
+
+    my $linked = { 'links' => [{ 'url' => 'url', 'slot' => 'audio', 'dir' => 'read' }] };
+    is($load->($linked), "https://files.example.test/e1?sig=$_",
+      "cache: a link to a file is asked for each time: $_") for 1, 2;
+    is_deeply($h->track('_cache'), { 'hit' => 0, 'miss' => 0, 'bypass' => 2 }, 'cache: a link passes by');
+    is(scalar keys %{ $h->feature('cache')->{store} }, 0, 'cache: a link is not stored');
+
+    # Another point's answer is stored as before.
+    is($load->({}), $load->({}), 'cache: another answer is stored');
+    is(scalar @$calls, 3, 'cache: another answer is asked for once');
+  }
+
+  {
     my %shapes;
     for my $shape (['no reader', 0, undef], ['a null body', 1, undef], ['read by its json', 1, undef],
       ['another type than json', 0, 'audio/wav']) {

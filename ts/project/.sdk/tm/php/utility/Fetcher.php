@@ -1158,7 +1158,7 @@ class ProjectNameFetcher
 
     // The one way to send a request to another origin: bare, with the headers
     // given and nothing of the client's. A credential among them is the link's
-    // own, sent as stated and masked from then on.
+    // own, sent as stated and masked for this call.
     /**
      * @param ProjectNameContext $ctx
      * @param string $fullurl
@@ -1205,7 +1205,7 @@ class ProjectNameFetcher
     // The whole value, and the token after a scheme word.
     private static function stated(ProjectNameContext $ctx, string $value): void
     {
-        $add = $ctx->utility?->clean_add;
+        $add = $ctx->utility?->clean_add_call;
         if (!is_callable($add)) {
             return;
         }

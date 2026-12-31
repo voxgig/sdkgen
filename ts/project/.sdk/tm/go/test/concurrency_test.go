@@ -3,6 +3,7 @@ package sdktest
 import (
 	"encoding/base64"
 	"fmt"
+	"maps"
 	"reflect"
 	"sort"
 	"strings"
@@ -328,6 +329,59 @@ func TestConcurrentStreams(t *testing.T) {
 	}
 }
 
+// linkedHook has each call's entity hand out a link to a file as its url, as a
+// model says it.
+type linkedHook struct {
+	sdk.BaseFeature
+}
+
+func (h *linkedHook) PrePoint(ctx *sdk.Context) {
+	name := ctx.Entity.GetName()
+	entities := maps.Clone(core.ToMapAny(ctx.Config["entity"]))
+	entity := maps.Clone(core.ToMapAny(entities[name]))
+	entity["links"], entities[name] = []any{"url"}, entity
+	ctx.Config = maps.Clone(ctx.Config)
+	ctx.Config["entity"] = entities
+}
+
+// A stream cleans on a goroutine of its own, where it looks up the links its
+// entity holds, while the caller may set that entity's data.
+func TestConcurrentStreamLinks(t *testing.T) {
+	client, err := extendedClient(map[string]any{
+		"auth":    map[string]any{"active": false},
+		"base":    "http://concurrency.test/api",
+		"feature": bare(),
+		"system":  map[string]any{"fetch": concurrentFetch("")},
+		"extend": []any{&linkedHook{
+			sdk.BaseFeature{Version: "0.0.1", Name: "linked", Active: true}}},
+	})
+	if nil != err {
+		t.Fatal(err)
+	}
+	accessor := listStreamer(client)
+	if !accessor.IsValid() {
+		t.Skip("no entity of this SDK streams a list")
+	}
+	ent := accessor.Call([]reflect.Value{reflect.ValueOf(map[string]any(nil))})[0].
+		Interface().(sdk.ProjectNameEntityBase)
+
+	for round := 0; round < concurrencyRounds; round++ {
+		explain := map[string]any{"explain": map[string]any{}}
+		items := ent.Stream("list", nil, map[string]any{"ctrl": explain})
+		for open := true; open; {
+			select {
+			case item, more := <-items:
+				if open = more; nil != item.Err {
+					t.Fatal(item.Err)
+				}
+			default:
+				// For the race detector to judge.
+				ent.Data(map[string]any{"url": "https://files.example.test/" + addedSecret(round, 0, 0)})
+			}
+		}
+	}
+}
+
 // concurrentFeature brings a feature's requests to what it keeps for the
 // client: options set beside active, the transport's answer ("fail" with a
 // 503, "slow" after the deadline) and the field that counts each request once.
@@ -522,6 +576,7 @@ type heldFeature struct {
 	early                 bool
 	sent, released, ended chan struct{}
 	call                  *sdk.Context
+	start, late           func(ctx *sdk.Context) // what the call does first, and the attempt last
 }
 
 func newHeld(early bool) *heldFeature {
@@ -546,7 +601,16 @@ func (h *heldFeature) Init(ctx *sdk.Context, options map[string]any) {
 		for _, written := range []map[string]any{ctx.Out, ctx.Ctrl.Explain, headers} {
 			written[heldMark] = "1"
 		}
+		if nil != h.late {
+			h.late(ctx)
+		}
 		return res, err
+	}
+}
+
+func (h *heldFeature) PrePoint(ctx *sdk.Context) {
+	if nil != h.start {
+		h.start(ctx)
 	}
 }
 
@@ -662,6 +726,93 @@ func TestConcurrentAbandonedAttempt(t *testing.T) {
 	heldList(t, held, accessor, 60000, nil)
 	if marks := held.marks(); 3 != marks {
 		t.Errorf("the caller sees %d of the 3 writes of an attempt taken in time", marks)
+	}
+}
+
+// An attempt the deadline gave up on masks the links its call held when it
+// started, whatever the caller does with its entity since. What the attempt is
+// told for itself stays with it.
+func TestConcurrentAbandonedSecrets(t *testing.T) {
+	accessor := heldLister(t, "feature.timeout.ms")
+	for round := 0; round < abandonedRounds; round++ {
+		link := "https://files.example.test/e1?sig=" + addedSecret(round, 0, 0)
+		told, shown := addedSecret(round, 1, 0), ""
+		held := newHeld(1 == round%2)
+		held.start = func(ctx *sdk.Context) {
+			new(linkedHook).PrePoint(ctx)
+			ctx.Entity.Data(map[string]any{"url": link})
+			// So many that the list has room to grow where it stands.
+			for k := 0; k < 3; k++ {
+				ctx.Utility.CleanAddCall(ctx, addedSecret(round, 2, k))
+			}
+		}
+		held.late = func(ctx *sdk.Context) {
+			ctx.Utility.CleanAddCall(ctx, told)
+			shown, _ = ctx.Utility.Clean(ctx, told+" "+link).(string)
+		}
+		heldList(t, held, accessor, 5, nil)
+
+		call := held.call
+		call.Entity.Data(map[string]any{"id": "e2"})
+		close(held.released)
+		// Registered and read as the attempt does both, for the race detector to judge.
+		call.Utility.CleanAddCall(call, addedSecret(round, 3, 0))
+		call.Utility.Clean(call, link)
+		<-held.ended
+		if "[redacted] [redacted]" != shown {
+			t.Errorf("round %d: the attempt shows %s", round, shown)
+		}
+		if call.Utility.CleanSecret(call, "x-note", told) {
+			t.Errorf("round %d: the caller masks what the attempt was told", round)
+		}
+	}
+}
+
+// A file transfer given up at its limit can still be sent on, to a link that
+// its call, ended by then, is not told.
+func TestConcurrentAbandonedTransfer(t *testing.T) {
+	for _, id := range []string{"feature.binary.connect", "system.fetch"} {
+		if entry := core.OPTION[id]; nil == entry || nil != entry.Retired {
+			t.Skipf("this SDK takes no %s option", id)
+		}
+	}
+	for round := 0; round < abandonedRounds; round++ {
+		link := "https://files.example.test/e1?sig=" + addedSecret(round, 0, 0)
+		released, followed := make(chan struct{}), make(chan struct{})
+		client := newClient(atPath(map[string]any{
+			"auth": map[string]any{"active": false},
+			"base": "https://api.example.test",
+			"feature": map[string]any{
+				"binary": map[string]any{"connect": 5},
+				"retry":  map[string]any{"active": false}, // a project may start it
+			},
+			"system": map[string]any{
+				"fetch": func(url string, fetchdef map[string]any) (map[string]any, error) {
+					if link == url {
+						close(followed)
+						return map[string]any{"status": 200, "headers": map[string]any{}}, nil
+					}
+					<-released
+					return map[string]any{"status": 302, "headers": map[string]any{"location": link}}, nil
+				},
+			},
+		}))
+		utility := client.GetUtility()
+		call := utility.MakeContext(map[string]any{"opname": "load", "ctrl": map[string]any{}},
+			client.GetRootCtx())
+		_, err := utility.Fetcher(call, "https://api.example.test/e1", map[string]any{"method": "GET",
+			"headers": map[string]any{}, "transfer": &core.Transfer{Slot: "file", Direction: "read"}})
+		if perr, _ := err.(*sdk.ProjectNameError); nil == perr || "timeout" != perr.Code {
+			t.Fatalf("round %d: %v is no timeout", round, err)
+		}
+		close(released)
+		// Registered and read as the transfer does both, for the race detector to judge.
+		utility.CleanAddCall(call, addedSecret(round, 1, 0))
+		utility.Clean(call, link)
+		<-followed
+		if utility.CleanSecret(call, "x-note", link) {
+			t.Errorf("round %d: the caller masks the link that the transfer was sent on to", round)
+		}
 	}
 }
 

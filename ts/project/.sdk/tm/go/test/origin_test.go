@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"regexp"
 	"sort"
@@ -36,7 +37,16 @@ const (
 	ooCOOKIE    = "COOKIE-canary-c2m8l6"
 	ooHSECRET   = "HMAC-secret-s6v4p9"
 	ooSTATED    = "STATED-canary-l1k5m3"
+	ooCAPSIG    = "CAPSIG-p9o8i7u6y5"
+	ooCAPKEY    = "CAPKEY-q1w2e3/20261230/eu-west-1/s3/request"
+	ooCAPTOKEN  = "captok-7"
 )
+
+// As a store signs a download, plain values beside the secret ones.
+var ooSignedLink = "/file?X-Amz-Algorithm=HMAC-SHA256&X-Amz-Credential=" + url.QueryEscape(ooCAPKEY) +
+	"&X-Amz-Expires=3600&X-Amz-SignedHeaders=host&X-Amz-Security-Token=" + ooCAPTOKEN +
+	"&X-Amz-Signature=" + ooCAPSIG + "&response-content-type=application%2Foctet-stream" +
+	"&response-content-disposition=attachment%3B%20filename%3Dtalk.wav"
 
 var ooCredentialNames = []string{"authorization", "cookie", "x-api-key", "x-hmac"}
 
@@ -153,6 +163,11 @@ func (w *ooWorld) route(where, path, full string, headers map[string]string) (in
 			return 307, map[string]string{"location": w.otherhost + "/landed"}, ""
 		case "/away-back":
 			return 307, map[string]string{"location": w.otherhost + "/back"}, ""
+		case "/signed":
+			return 302, map[string]string{"location": w.otherhost + ooSignedLink}, ""
+		case "/created":
+			return 201, map[string]string{"content-type": "application/json",
+				"location": w.otherhost + ooSignedLink}, `{"id":"c1"}`
 		case "/home", "/ok":
 			return 200, json, `{"ok":true}`
 		}
@@ -340,6 +355,16 @@ func (s *ooStack) state(name string, field string) reflect.Value {
 		}
 	}
 	return reflect.Value{}
+}
+
+// What the client masks in every call.
+func (s *ooStack) kept() []string {
+	values := reflect.ValueOf(s.rootctx.CleanCfg).Elem().FieldByName("values")
+	out := make([]string, values.Len())
+	for i := range out {
+		out[i] = values.Index(i).String()
+	}
+	return out
 }
 
 func (s *ooStack) signed() int64 {
@@ -780,6 +805,52 @@ func TestOriginBareStated(t *testing.T) {
 		ooSTATED) {
 		t.Error("the stated token is not masked")
 	}
+
+	if s.utility.CleanSecret(s.ctx(nil), "x-note", "Token "+ooSTATED) {
+		t.Error("the stated credential is masked in a later call")
+	}
+	if kept := strings.Join(s.kept(), "\n"); strings.Contains(kept, ooSTATED) {
+		t.Errorf("the client keeps the stated credential: %s", kept)
+	}
+}
+
+func TestOriginRedirectNamesCapability(t *testing.T) {
+	w := ooListen(t)
+	s := ooMake(t, w, ooSpec{})
+	kept := s.kept()
+	seen := "CAPSIG " + strings.Join([]string{ooCAPSIG, ooCAPKEY, ooCAPTOKEN, w.otherhost + ooSignedLink}, " ")
+	plain := "host 3600 application/octet-stream attachment; filename=talk.wav"
+	shows := func(ctx *sdk.Context, text string, want string) {
+		t.Helper()
+		if got := s.utility.Clean(ctx, text); want != got {
+			t.Errorf("clean gave %v, not %s", got, want)
+		}
+	}
+	hidden := "CAPSIG" + strings.Repeat(" [redacted]", 4)
+
+	download := s.ctx(nil)
+	res, err := util.Fetcher(download, w.api+"/signed", map[string]any{"method": "GET",
+		"headers": ooAPIHeaders(), "transfer": &core.Transfer{Slot: "file", Direction: "read"}})
+	if nil != err || 200 != ooStatus(res) || 1 != len(w.at("other")) {
+		t.Fatalf("%v %v, then %v", res, err, w.at("other"))
+	}
+	shows(download, seen, hidden)
+	shows(download, plain, plain)
+
+	// An answer that names a resource there, as the create of an upload session does.
+	create := s.ctx(map[string]any{})
+	create.Spec = sdk.NewSpec(map[string]any{"base": w.api, "path": "created", "method": "POST"})
+	create.Result = sdk.NewResult(map[string]any{})
+	if response, err := s.utility.MakeRequest(create); nil != err || 201 != response.Status {
+		t.Fatalf("%v %v", response, err)
+	}
+	shows(create, seen, hidden)
+	shows(create, plain, plain)
+
+	if again := s.kept(); !reflect.DeepEqual(kept, again) {
+		t.Errorf("the client keeps what a redirect names: %v", again)
+	}
+	shows(s.ctx(nil), seen, seen)
 }
 
 func TestOriginBareRedirected(t *testing.T) {

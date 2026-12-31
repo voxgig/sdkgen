@@ -989,7 +989,7 @@ end
 ---@param ctx ProjectNameContext
 ---@param value string
 local function stated(ctx, value)
-  local add = type(ctx.utility) == "table" and ctx.utility.clean_add or nil
+  local add = type(ctx.utility) == "table" and ctx.utility.clean_add_call or nil
   if type(add) ~= "function" then
     return
   end
@@ -1004,7 +1004,7 @@ end
 
 -- The one way to send a request to another origin: bare, with the headers
 -- given and nothing of the client's. A credential among them is the link's
--- own, sent as stated and masked from then on.
+-- own, sent as stated and masked for this call.
 ---@param ctx ProjectNameContext
 ---@param fullurl string
 ---@param spec table?

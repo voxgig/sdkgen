@@ -1020,6 +1020,43 @@ class PrimaryUtilityTest < Minitest::Test
     runcodec("clean", "binary", nil, subject)
   end
 
+  %w[text link].each do |kind|
+    define_method("test_clean_#{kind}") do
+      runcodec("clean", kind, nil, ->(held) { @utility.clean.call(holding(held), held["value"]) })
+    end
+  end
+
+  # The clean settings a case is written for, whatever this project sets.
+  CLEANING = {
+    "active" => true, "hint" => 0, "mask" => "[redacted]", "min" => 4,
+    "keys" => %w[key secret token refresh password passwd authorization cookie credential signature],
+  }.freeze
+
+  # A call that holds what a case says it does: its client's clean settings, the
+  # places of its entity's links, the entity's data, and the answer.
+  def holding(held)
+    settings = ProjectNameTestRunner.translated({ "clean" => CLEANING.merge(held["clean"] || {}) })
+    ctx = ProjectNameContext.new({
+      "cleancfg" => ProjectNameSDK.test(nil, settings).get_root_ctx.cleancfg,
+      "config" => { "entity" => { "file" => { "links" => held["links"] } } },
+      "entity" => HeldEntity.new(held["data"]),
+      "result" => held["result"] && ProjectNameResult.new(held["result"]),
+      "response" => held["response"] && ProjectNameResponse.new(held["response"]),
+    })
+    ctx.reqdata = held["reqdata"]
+    ctx
+  end
+
+  class HeldEntity
+    def initialize(data)
+      @_data = data
+    end
+
+    def get_name
+      "file"
+    end
+  end
+
 
   # === resultHeaders ===
 

@@ -751,7 +751,7 @@ $REGISTRY{fetcher} = sub {
 
 # The one way to send a request to another origin: bare, with the headers
 # given and nothing of the client's. A credential among them is the link's
-# own, sent as stated and masked from then on.
+# own, sent as stated and masked for this call.
 # (ProjectNameContext $ctx, Str $fullurl, HashRef|undef $spec) -> (HashRef|undef, ProjectNameError|undef)
 sub bare_request {
   my ($ctx, $fullurl, $spec) = @_;
@@ -787,7 +787,7 @@ sub bare_request {
 sub stated {
   my ($ctx, $value) = @_;
   my $utility = Voxgig::Struct::ismap($ctx) ? $ctx->{utility} : undef;
-  my $add = Voxgig::Struct::ismap($utility) ? $utility->{clean_add} : undef;
+  my $add = Voxgig::Struct::ismap($utility) ? $utility->{clean_add_call} : undef;
   return unless ref $add eq 'CODE';
   $add->($ctx, $value);
   (my $trimmed = $value) =~ s/\A\s+|\s+\z//g;

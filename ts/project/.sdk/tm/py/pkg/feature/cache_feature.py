@@ -83,6 +83,12 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
             finally:
                 self._invalidate(url)
 
+        # A link to a file is good for a while, and may be good once: a stored
+        # one would answer the call that asks for a fresh one.
+        if (getattr(ctx, "point", None) or {}).get("links") is not None:
+            self._track("bypass")
+            return inner(ctx, url, fetchdef)
+
         headers = fetchdef.get("headers") if isinstance(fetchdef, dict) else None
         key = method + " " + url + " " + self._digest(ctx, headers)
         now = self._now()
