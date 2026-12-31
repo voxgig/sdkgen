@@ -108,8 +108,7 @@ module ProjectNameUtilities
 
   # A query value as its parameter's style and explode send it, where OpenAPI's
   # default is form and exploded. An empty list or map sends nothing, and a nil
-  # no text. A list in a deepObject's map goes out as its items, unless one of
-  # them is a list or a map.
+  # no text.
   MakeUrlQueryPairs = ->(ctx, key, val) {
     esc = ->(v) { v.nil? ? "" : ProjectNameStruct.escurl(ProjectNameUtilities.utf8(ProjectNameUtilities.wire_text(v))) }
     islist = ProjectNameStruct.islist(val)
@@ -121,10 +120,16 @@ module ProjectNameUtilities
     explode = ProjectNameStruct.getprop(arg, "explode")
     explode = "form" == style unless [true, false].include?(explode)
     entries = ProjectNameStruct.items(val)
-    if ismap && "deepObject" == style
-      held = entries.to_h { |k, v| [k, ProjectNameUtilities.flat?(v) ? ProjectNameUtilities.simple_items(v) : [v]] }
-      return held.reject { |_, items| items.empty? }
-        .map { |k, items| esc.(key + "[" + k + "]") + "=" + items.map(&esc).join("%2C") }
+    if "deepObject" == style
+      brackets = ->(name, v) { ProjectNameUtilities.deep_pairs(name, v).map { |at, item| esc.(at) + "=" + esc.(item) } }
+      return brackets.(key, val) if islist
+      # A list of plain values under a name of the map is one text, with commas.
+      return entries.flat_map do |k, v|
+        name = key + "[" + k + "]"
+        next brackets.(name, v.nil? ? "" : v) unless ProjectNameUtilities.flat?(v)
+        sent = ProjectNameUtilities.simple_items(v)
+        sent.empty? ? [] : [esc.(name) + "=" + sent.map(&esc).join("%2C")]
+      end
     end
     return entries.map { |k, v| esc.(islist ? key : k) + "=" + esc.(v) } if explode
     parts = entries.flat_map { |k, v| islist ? [esc.(v)] : [esc.(k), esc.(v)] }

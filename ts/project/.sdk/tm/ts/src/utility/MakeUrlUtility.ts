@@ -1,5 +1,6 @@
 
 import { Context } from '../types'
+import { deepPairs } from './BinaryUtility'
 import { isFlat, partUrl, queryArg, simpleItems, wireText } from './PlainUtility'
 
 
@@ -101,8 +102,7 @@ const QUERY_DELIMITER: Record<string, string> = {
 
 
 // A query value as its parameter's style and explode send it, where OpenAPI's
-// default is form and exploded. An empty list or map sends nothing. A list in a
-// deepObject's map goes out as its items, unless one of them is a list or a map.
+// default is form and exploded. An empty list or map sends nothing.
 function queryPairs(ctx: Context, key: string, val: any): string[] {
   const struct = ctx.utility.struct
   const { escurl, items, islist, ismap } = struct
@@ -114,16 +114,26 @@ function queryPairs(ctx: Context, key: string, val: any): string[] {
   const style = 'string' === typeof arg?.style ? arg.style : 'form'
   const explode = 'boolean' === typeof arg?.explode ? arg.explode : 'form' === style
   const entries = items(val)
-  if (ismap(val) && 'deepObject' === style) {
-    return entries.map(([k, v]: [string, any]) => (
-      { name: escurl(key + '[' + k + ']'), held: isFlat(v) ? simpleItems(v) : [v] }))
-      .filter(({ held }: any) => 0 < held.length).map(({ name, held }: any) => name + '=' + held.map(esc).join('%2C'))
+  if ('deepObject' === style) {
+    const pairs = islist(val) ? deepPairs(key, val) :
+      entries.flatMap(([k, v]: [string, any]) => deepPairs(key + '[' + k + ']', deepHeld(v)))
+    return pairs.map(([name, v]) => escurl(name) + '=' + esc(v))
   }
   if (explode) {
     return entries.map(([k, v]: [string, any]) => escurl(islist(val) ? key : k) + '=' + esc(v))
   }
   const parts = entries.flatMap(([k, v]: [string, any]) => islist(val) ? [esc(v)] : [escurl(k), esc(v)])
   return 0 === parts.length ? [] : [escurl(key) + '=' + parts.join(QUERY_DELIMITER[style] ?? ',')]
+}
+
+
+// What a name of a deepObject's map holds: a list of plain values is one text, with commas.
+function deepHeld(val: any): any {
+  if (!isFlat(val)) {
+    return val ?? ''
+  }
+  const sent = simpleItems(val).map(wireText)
+  return 0 === sent.length ? undefined : sent.join(',')
 }
 
 

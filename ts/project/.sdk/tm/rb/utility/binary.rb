@@ -545,6 +545,20 @@ module ProjectNameUtilities
     JSON.generate(value)
   end
 
+  # A value as the pairs that brackets send: a map's under each name, a list's
+  # under [] where every item is plain, else under its position. A nil sends
+  # nothing.
+  # @param name [String]
+  # @param value [Object]
+  # @return [Array<Array(String, Object)>]
+  def self.deep_pairs(name, value)
+    return [] if value.nil?
+    return value.flat_map { |key, item| deep_pairs("#{name}[#{key}]", item) } if value.is_a?(Hash)
+    return [[name, value]] unless value.is_a?(Array)
+    nested = value.any? { |item| item.is_a?(Hash) || item.is_a?(Array) }
+    value.each_with_index.flat_map { |item, at| deep_pairs("#{name}[#{at if nested}]", item) }
+  end
+
   # The values a form or multipart body carries, in wire order: the fields
   # the model declares, in its order, then any other key of the data, in
   # code point order. An array repeats its field per item, or is one value
@@ -567,6 +581,10 @@ module ProjectNameUtilities
       field = fields.find { |f| f["name"] == name } || { "name" => name }
       value = lifted.key?(name) ? lifted[name] : plain[name]
       file = true == field["binary"]
+      if "deepObject" == field["style"]
+        deep_pairs(name, value).each { |at, item| items << { "name" => at, "field" => field, "value" => item, "binary" => file } }
+        next
+      end
       next if value.nil?
       if value.is_a?(Array)
         present = value.reject(&:nil?)

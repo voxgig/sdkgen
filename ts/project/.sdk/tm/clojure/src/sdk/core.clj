@@ -2320,11 +2320,19 @@
 (def ^:private query-delimiter
   {"spaceDelimited" "%20" "pipeDelimited" "%7C" "tabDelimited" "%09"})
 
+;; What a name of a deepObject's map holds: a list of plain values is one text,
+;; with commas, and a nil an empty one.
+(defn- deep-held [v]
+  (cond
+    (nil? v) ""
+    (plain/flat? v) (when-let [sent (seq (plain/simple-items v))] (str/join "," (map plain/wire-text sent)))
+    :else v))
+
 ;; A query value as its parameter's style and explode send it, where OpenAPI's
-;; default is form and exploded. An empty list or map sends nothing. A list in a
-;; deepObject's map goes out as its items, unless one of them is a list or a map.
+;; default is form and exploded. An empty list or map sends nothing.
 (defn- query-pairs [point k v]
-  (let [esc (fn [x] (if (nil? x) "" (vs/escurl (plain/wire-text x))))]
+  (let [esc (fn [x] (if (nil? x) "" (vs/escurl (plain/wire-text x))))
+        bracketed (fn [at held] (for [[at item] (binary/deep-pairs at held)] (str (vs/escurl at) "=" (esc item))))]
     (if-not (or (vs/islist v) (vs/ismap v))
       [(str (vs/escurl k) "=" (esc v))]
       (let [arg (query-arg point k)
@@ -2332,11 +2340,8 @@
             explode (let [e (vs/getprop arg "explode")] (if (boolean? e) e (= "form" style)))
             entries (map (fn [item] [(vs/getprop item 0) (vs/getprop item 1)]) (or (vs/items v) []))]
         (cond
-          (and (vs/ismap v) (= "deepObject" style))
-          (vec (for [[ik iv] entries
-                     :let [held (if (plain/flat? iv) (plain/simple-items iv) [iv])]
-                     :when (seq held)]
-                 (str (vs/escurl (str k "[" ik "]")) "=" (str/join "%2C" (map esc held)))))
+          (and (vs/islist v) (= "deepObject" style)) (vec (bracketed k v))
+          (= "deepObject" style) (vec (mapcat (fn [[ik iv]] (bracketed (str k "[" ik "]") (deep-held iv))) entries))
           explode
           (vec (for [[ik iv] entries] (str (vs/escurl (if (vs/islist v) k ik)) "=" (esc iv))))
           :else

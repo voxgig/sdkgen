@@ -174,6 +174,12 @@ class ProjectNameCodecTest < Minitest::Test
         data[name] = client.binary.bytes(content(name), { "name" => "/local/dir/#{name}.bin", "type" => type })
         expect << (body["kind"] == "form" ? { "name" => name, "value" => content(name) } :
           { "name" => name, "file" => content(name), "filename" => "#{name}.bin", "type" => type })
+      elsif "deepObject" == field["style"]
+        listed = true == field["list"]
+        data[name] = listed ? ["a", "b c"] : { "a" => "b c", "d" => [{ "e" => ["f"] }] }
+        (listed ? [["[]", "a"], ["[]", "b c"]] : [["[a]", "b c"], ["[d][0][e][]", "f"]]).each do |at, value|
+          expect << { "name" => name + at, "value" => value.b }
+        end
       elsif true == field["list"]
         data[name] = ["a", "b c"]
         expect << { "name" => name, "value" => "a".b } << { "name" => name, "value" => "b c".b }

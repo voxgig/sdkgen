@@ -363,6 +363,14 @@ final class CodecTest: XCTestCase {
         expect.append(form ? Expect(name: name, value: latin1(content(name))) :
           Expect(name: name, value: latin1(content(name)), filename: name + ".bin", type: type,
             file: true))
+      } else if gp(field, "style").asString == "deepObject" {
+        let list = gp(field, "list").asBool == true
+        let inner = Value.list([.map(vm(("e", .list([.string("f")]))))])
+        let held: Value = list ? .list([.string("a"), .string("b c")])
+          : .map(vm(("a", .string("b c")), ("d", inner)))
+        data.entries[name] = held
+        expect.append(Expect(name: name + (list ? "[]" : "[a]"), value: list ? "a" : "b c"))
+        expect.append(Expect(name: name + (list ? "[]" : "[d][0][e][]"), value: list ? "b c" : "f"))
       } else if gp(field, "list").asBool == true {
         data.entries[name] = .list([.string("a"), .string("b c")])
         expect.append(Expect(name: name, value: "a"))

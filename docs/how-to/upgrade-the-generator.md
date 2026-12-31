@@ -8501,6 +8501,9 @@ may have run out by the time it is used.
 
 ## Upgrade to 5.14.0
 
+Most projects need do nothing beyond [the safe path](#the-safe-path). Read the
+part that names your project:
+
 ### Expect `paging` to ask under the names an endpoint declares
 
 This part is for a project that uses the `paging` feature.
@@ -8541,6 +8544,48 @@ Look for these in your project:
 
 [The `paging` reference](../reference/features.md#paging) says which names and which
 first page a request takes.
+
+### Expect a form field and a query list in brackets
+
+Some APIs, such as Stripe's, read nested values in brackets: `metadata[plan]=gold`,
+`expand[]=customer`. Their definitions declare the style `deepObject` for this, on a
+query parameter or in the `encoding` of a form. An SDK followed that style only for a
+map of plain values in a query. Everything else went out in a way that such a server
+can't read. In every bundled target it now goes out in brackets, shown here for a value
+of `q` and without the percent-encoding:
+
+| Value | Where | Before | Now |
+| --- | --- | --- | --- |
+| `['x', 'y']` | query and body | `q=x&q=y` | `q[]=x&q[]=y` |
+| `[{ a: 1 }, { a: 2 }]` | query and body | `q={"a":1}&q={"a":2}` | `q[0][a]=1&q[1][a]=2` |
+| `{ a: 1 }` | body | `q={"a":1}` | `q[a]=1` |
+| `{ a: { b: 1 } }` | body | `q={"a":{"b":1}}` | `q[a][b]=1` |
+| `{ a: { b: 1 } }` | query | `q[a]={"b":1}` | `q[a][b]=1` |
+
+A body here is a form or a multipart body, which holds each pair as a part of its own.
+A query list that declares `explode: false` went out as `q=x,y` before. One list stays
+as it was: a list of plain values under a name of a query parameter's map goes out with
+commas, as in `range[hp]=500,1000`. [Values in
+brackets](../reference/model.md#values-in-brackets) gives the whole rule.
+
+A null or an empty map inside such a value sends nothing now. The JSON text held both
+before, and a query list sent `q=` for a null. An empty text goes out: `{ plan: '' }`
+for `metadata` is `metadata[plan]=`, which is how a call to Stripe clears a value.
+
+To see whether your API declares the style, search `.sdk/model/entity` for
+`deepObject`. A model that an apidef before 11.8.0 wrote has it for query parameters
+alone. Move to 11.8.0 or later and regenerate the project to have it for the fields of
+a body.
+
+Look for these in your project:
+
+- A test, a mock, or a recorded request that holds the old text of such a value. Give
+  it the new text.
+- A program that worked around the old text, with a name such as
+  `{ 'metadata[plan]': 'gold' }`, or with JSON text that it wrote itself. Both go out
+  as before, so the program works on. It can now pass the map or the list.
+- A server of your own that reads the JSON text of such a field, or such a list under
+  its bare name. Let it read the brackets, or take the style out of its definition.
 
 ## The Python SDK sends with the standard library
 

@@ -323,6 +323,12 @@ class CodecTest extends TestCase
                     ['name' => "/local/dir/{$name}.bin", 'type' => $type]);
                 $expect[] = 'form' === $body['kind'] ? ['name' => $name, 'value' => self::content($name)] :
                     ['name' => $name, 'file' => self::content($name), 'filename' => "{$name}.bin", 'type' => $type];
+            } elseif ('deepObject' === ($field['style'] ?? null)) {
+                $listed = true === ($field['list'] ?? null);
+                $data[$name] = $listed ? ['a', 'b c'] : ['a' => 'b c', 'd' => [['e' => ['f']]]];
+                foreach ($listed ? [['[]', 'a'], ['[]', 'b c']] : [['[a]', 'b c'], ['[d][0][e][]', 'f']] as [$at, $value]) {
+                    $expect[] = ['name' => $name . $at, 'value' => $value];
+                }
             } elseif (true === ($field['list'] ?? null)) {
                 $data[$name] = ['a', 'b c'];
                 $expect[] = ['name' => $name, 'value' => 'a'];

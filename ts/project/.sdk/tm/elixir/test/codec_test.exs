@@ -264,6 +264,13 @@ defmodule ProjectName.CodecTest do
            expect ++
              [if(form, do: {name, content(name)}, else: {name, content(name), name <> ".bin", type})]}
 
+        S.getprop(field, "style") == "deepObject" and S.getprop(field, "list") == true ->
+          {data ++ [{name, S.jt(["a", "b c"])}], expect ++ [{name <> "[]", "a"}, {name <> "[]", "b c"}]}
+
+        S.getprop(field, "style") == "deepObject" ->
+          {data ++ [{name, S.jm(["a", "b c", "d", S.jt([S.jm(["e", S.jt(["f"])])])])}],
+           expect ++ [{name <> "[a]", "b c"}, {name <> "[d][0][e][]", "f"}]}
+
         S.getprop(field, "list") == true ->
           {data ++ [{name, S.jt(["a", "b c"])}], expect ++ [{name, "a"}, {name, "b c"}]}
 

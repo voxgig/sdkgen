@@ -182,6 +182,8 @@
 #define media_declared scoped_media_declared
 #undef media_raw_body
 #define media_raw_body scoped_media_raw_body
+#undef deep_pairs
+#define deep_pairs scoped_deep_pairs
 #undef binary_names
 #define binary_names scoped_binary_names
 #undef binary_source_describe

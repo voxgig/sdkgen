@@ -1,6 +1,6 @@
 
 
-const { RAW_BODY, isStream } = require('./MediaUtility')
+const { RAW_BODY, isRawValue, isStream } = require('./MediaUtility')
 
 /** @typedef {{ name: string, field: any, value: any, binary: boolean }} BodyItem */
 /** @typedef {{ name?: string, type?: string }} SourceOptions */
@@ -537,6 +537,52 @@ function itemText(value) {
 }
 
 
+// Whether a value is a list or a map, and not bytes, a file or a stream.
+/**
+ * @param {any} value
+ * @returns {boolean}
+ */
+function holdsItems(value) {
+  return null != value && 'object' === typeof value && !isRawValue(value) && !isSource(value)
+}
+
+
+// A value as the pairs that brackets send: a map's under each name, a list's
+// under [] where every item is plain, else under its position. A null sends
+// nothing, nor does a function, which a body leaves out.
+/**
+ * @param {string} name
+ * @param {any} value
+ * @returns {[string, any][]}
+ */
+function deepPairs(name, value) {
+  if (null == value || 'function' === typeof value || 'symbol' === typeof value) {
+    return []
+  }
+  if (!holdsItems(value)) {
+    return [[name, value]]
+  }
+  if (Array.isArray(value)) {
+    const nested = value.some(holdsItems)
+    return value.flatMap((item, at) => deepPairs(name + '[' + (nested ? at : '') + ']', item))
+  }
+  return Object.keys(value).flatMap((key) => deepPairs(name + '[' + key + ']', value[key]))
+}
+
+
+// The names of the body's fields that send a list or a map in brackets.
+/**
+ * @param {Point | undefined} point
+ * @returns {string[]}
+ */
+function deepNames(point) {
+  const fields = point?.body?.fields
+  return (Array.isArray(fields) ? fields : [])
+    .filter((/** @type {any} */ field) => 'deepObject' === field?.style)
+    .map((/** @type {any} */ field) => field.name)
+}
+
+
 // The values a form or multipart body carries, in wire order: the fields the
 // model declares, in its order, then any other key of the data, in code point
 // order. An array repeats its field per item, or is one value joined by the
@@ -565,10 +611,13 @@ function bodyItems(body, data, lifted) {
     const field = fields.find((f) => name === f.name) || { name }
     const value = has(lifted, name) ? lifted[name] : plain[name]
     const file = true === field.binary
-    if (null == value) {
+    if ('deepObject' === field.style) {
+      deepPairs(name, value).forEach(([key, item]) => items.push({ name: key, field, value: item, binary: file }))
+    }
+    else if (null == value) {
       continue
     }
-    if (Array.isArray(value)) {
+    else if (Array.isArray(value)) {
       const present = value.filter((item) => null != item)
       if (!file && 'string' === typeof field.join) {
         items.push({ name, field, value: present.map(itemText).join(field.join), binary: file })
@@ -593,6 +642,8 @@ module.exports = {
   inMemory,
   makeBinary,
   bodyItems,
+  deepNames,
+  deepPairs,
   itemText,
   binary,
   bytesRefused,

@@ -153,8 +153,7 @@ public final class MakeUrl {
   }
 
   // A query value as its parameter's style and explode send it, where OpenAPI's
-  // default is form and exploded. An empty list or map sends nothing. A list in a
-  // deepObject's map goes out as its items, unless one of them is a list or a map.
+  // default is form and exploded. An empty list or map sends nothing.
   private static List<String> queryPairs(Context ctx, String key, Object val) {
     boolean isList = Struct.islist(val);
     boolean isMap = Struct.ismap(val);
@@ -168,17 +167,22 @@ public final class MakeUrl {
     String styleName = style instanceof String ? (String) style : "form";
     Object flag = Struct.getprop(arg, "explode");
     boolean explode = flag instanceof Boolean ? (Boolean) flag : "form".equals(styleName);
+    if ("deepObject".equals(styleName)) {
+      List<Map.Entry<String, Object>> held = new ArrayList<>();
+      if (isList) {
+        held.addAll(Binary.deepPairs(key, val));
+      } else {
+        Struct.items(val).forEach((item) ->
+            held.addAll(Binary.deepPairs(key + "[" + item.get(0) + "]", deepHeld(item.get(1)))));
+      }
+      held.forEach((pair) -> pairs.add(escText(pair.getKey()) + "=" + escText(pair.getValue())));
+      return pairs;
+    }
     List<String> parts = new ArrayList<>();
     for (List<Object> item : Struct.items(val)) {
       String k = item.get(0) instanceof String ? (String) item.get(0) : "";
       Object v = item.get(1);
-      if (isMap && "deepObject".equals(styleName)) {
-        List<Object> held = Plain.isFlat(v) ? simpleItems(v) : Arrays.asList(v);
-        if (!held.isEmpty()) {
-          pairs.add(escText(key + "[" + k + "]") + "="
-              + held.stream().map(MakeUrl::escText).collect(Collectors.joining("%2C")));
-        }
-      } else if (explode) {
+      if (explode) {
         pairs.add(escText(isList ? key : k) + "=" + escText(v));
       } else if (isList) {
         parts.add(escText(v));
@@ -191,5 +195,15 @@ public final class MakeUrl {
       pairs.add(escText(key) + "=" + String.join(QUERY_DELIMITER.getOrDefault(styleName, ","), parts));
     }
     return pairs;
+  }
+
+  // What a name of a deepObject's map holds: a list of plain values is one text,
+  // with commas, and a null an empty one.
+  private static Object deepHeld(Object val) {
+    if (val == null || !Plain.isFlat(val)) {
+      return val == null ? "" : val;
+    }
+    List<Object> items = simpleItems(val);
+    return items.isEmpty() ? null : items.stream().map(Plain::wireText).collect(Collectors.joining(","));
   }
 }

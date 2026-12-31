@@ -470,13 +470,21 @@ private func escVal(_ val: Value) -> String {
   return escurl(.string(wireText(val)))
 }
 
-private func isFlat(_ val: Value) -> Bool {
-  return val.asList?.items.allSatisfy { !$0.isNode } ?? false
+// What a name of a deepObject's map holds: a list of plain values is one text,
+// with commas, and a null an empty one.
+private func deepHeld(_ val: Value) -> Value {
+  if isNil(val) { return .string("") }
+  if !isFlat(val) { return val }
+  let texts = simpleItems(val)
+  return texts.isEmpty ? .noval : .string(texts.joined(separator: ","))
+}
+
+private func bracketed(_ name: String, _ val: Value) -> [String] {
+  return deepPairs(name, val).map { escKey($0.name) + "=" + escVal($0.value) }
 }
 
 // A query value as its parameter's style and explode send it, where OpenAPI's
-// default is form and exploded. An empty list or map sends nothing. A list in a
-// deepObject's map goes out as its items, unless one of them is a list or a map.
+// default is form and exploded. An empty list or map sends nothing.
 private func queryPairs(_ ctx: Context, _ key: String, _ val: Value) -> [String] {
   let isList = islist(val)
   let isMap = ismap(val)
@@ -489,16 +497,15 @@ private func queryPairs(_ ctx: Context, _ key: String, _ val: Value) -> [String]
     ?? .noval
   let style = gp(arg, "style").asString ?? "form"
   let explode = gp(arg, "explode").asBool ?? ("form" == style)
+  let deep = "deepObject" == style
+  if isList && deep { return bracketed(key, val) }
   var pairs: [String] = []
   var parts: [String] = []
   for item in items(val) {
     let k = item[0].asString ?? ""
     let v = item[1]
-    if isMap && "deepObject" == style {
-      let texts = isFlat(v) ? simpleItems(v).map(escKey) : [escVal(v)]
-      if !texts.isEmpty {
-        pairs.append(escKey(key + "[" + k + "]") + "=" + texts.joined(separator: "%2C"))
-      }
+    if deep {
+      pairs += bracketed(key + "[" + k + "]", deepHeld(v))
     } else if explode {
       pairs.append(escKey(isList ? key : k) + "=" + escVal(v))
     } else if isList {

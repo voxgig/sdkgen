@@ -112,12 +112,10 @@ my %MAKE_URL_QUERY_DELIMITER = (
 sub _make_url_esc { return ProjectNameHelpers::escurl(ProjectNameHelpers::wire_text($_[0])) }
 
 # A query value as its parameter's style and explode send it, where OpenAPI's
-# default is form and exploded. An empty list or map sends nothing. A list in a
-# deepObject's map goes out as its items, unless one of them is a list or a map.
+# default is form and exploded. An empty list or map sends nothing.
 sub _make_url_query_pairs {
   my ($ctx, $key, $val) = @_;
   my $islist = Voxgig::Struct::islist($val);
-  my $ismap = Voxgig::Struct::ismap($val);
   return (_make_url_esc($key) . '=' . _make_url_esc($val)) unless is_plain_node($val);
   my $arg = query_arg($ctx->{point}, $key);
   my $style = defined $arg ? ProjectNameHelpers::gp($arg, 'style') : undef;
@@ -126,12 +124,24 @@ sub _make_url_query_pairs {
   $explode = (Voxgig::Struct::is_jbool($explode) || 'JSON::PP::Boolean' eq ref $explode)
     ? ($explode ? 1 : 0) : ('form' eq $style ? 1 : 0);
   my (@pairs, @parts);
+  if ('deepObject' eq $style) {
+    my $brackets = sub { map { _make_url_esc($_->[0]) . '=' . _make_url_esc($_->[1]) } deep_pairs(@_) };
+    return $brackets->($key, $val) if $islist;
+    for my $item (@{ Voxgig::Struct::items($val) }) {
+      my ($name, $v) = ($key . '[' . $item->[0] . ']', $item->[1]);
+      if (is_flat($v)) {
+        # A list of plain values under a name of the map is one text, with commas.
+        my @sent = map { _make_url_esc($_) } simple_items($v);
+        push @pairs, _make_url_esc($name) . '=' . join('%2C', @sent) if @sent;
+      } else {
+        push @pairs, $brackets->($name, ProjectNameHelpers::given($v) ? $v : '');
+      }
+    }
+    return @pairs;
+  }
   for my $item (@{ Voxgig::Struct::items($val) }) {
     my ($k, $v) = @$item;
-    if ($ismap && 'deepObject' eq $style) {
-      my @held = map { _make_url_esc($_) } is_flat($v) ? simple_items($v) : $v;
-      push @pairs, _make_url_esc($key . '[' . $k . ']') . '=' . join('%2C', @held) if @held;
-    } elsif ($explode) {
+    if ($explode) {
       push @pairs, _make_url_esc($islist ? $key : $k) . '=' . _make_url_esc($v);
     } elsif ($islist) {
       push @parts, _make_url_esc($v);

@@ -87,7 +87,8 @@ public static partial class SdkUtility
     internal static object? SentForm(object? value) => PlainIn(value, new Walk(OwnText));
 
     // A whole query, where an object with a text of its own is the names and
-    // values it holds, else its text. An item goes out by its own.
+    // values it holds, else its text. An item goes out by its own, and under a
+    // deepObject so does what is deeper.
     internal static Dictionary<string, object?> QueryForm(object? query, Dictionary<string, object?>? point) =>
         (NameMap(query) ?? new()).ToDictionary(kv => kv.Key, kv => QueryValue(kv.Value,
             "deepObject".Equals(StructUtils.GetProp(QueryArg(point, kv.Key), "style"))));
@@ -99,11 +100,10 @@ public static partial class SdkUtility
             var held = Written(value, new Walk(own => own));
             value = held is Dictionary<string, object?> { Count: > 0 } ? held : OwnText(value);
         }
-        static object? Item(object? item) => HasText(item) ? OwnText(item) : BodyForm(item);
+        object? Item(object? item) => HasText(item) ? OwnText(item) : deep ? SentForm(item) : BodyForm(item);
         return value switch
         {
-            Dictionary<string, object?> map => map.ToDictionary(kv => kv.Key,
-                kv => deep && IsFlat(kv.Value) ? QueryValue(kv.Value, false) : Item(kv.Value)),
+            Dictionary<string, object?> map => map.ToDictionary(kv => kv.Key, kv => Item(kv.Value)),
             List<object?> list => list.Select(Item).ToList(),
             _ => value,
         };

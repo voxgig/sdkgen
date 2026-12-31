@@ -2706,7 +2706,8 @@ public class PipelineTest
         ctx.Spec.Query = new Dictionary<string, object?> { ["q"] = val };
         try
         {
-            return ((string)utility.MakeFetchDef(ctx)["url"]!).Split('?', 2)[1];
+            var url = (string)utility.MakeFetchDef(ctx)["url"]!;
+            return url.Contains('?') ? url.Split('?', 2)[1] : "";
         }
         catch (ProjectNameError err)
         {
@@ -2741,10 +2742,8 @@ public class PipelineTest
         foreach (var (val, text) in new (object? Val, string Text)[]
         {
             (new[] { 500, 1000 }, "500,1000"), (new[] { "Brand", "a, b" }, "Brand,a, b"),
-            (new object?[] { 1, null, true }, "1,true"), (null, ""), (new { b = 1 }, "{\"b\":1}"),
+            (new object?[] { 1, null, true }, "1,true"), (null, ""),
             (new object[] { new OwnKey { Low = 2 }, Day }, "own 2,2026-01-02T03:04:05Z"),
-            (new object[] { new OwnKey { Low = 2 }, new { b = 1 } }, "[{\"Low\":2},{\"b\":1}]"),
-            (new object[] { new[] { 1 }, 2 }, "[[1],2]"),
         })
         {
             Assert.Equal("q%5Ba%5D=" + StructUtils.EscUrl(text) + "&q%5Bz%5D=1", QueryOf(With(val), "deepObject"));
@@ -2915,7 +2914,7 @@ public class PipelineTest
 
     // The form or the multipart body that holds one field, or the error's code
     // and message. The definition declares the field named file binary.
-    private static string BodyOf(string kind, string name, object val)
+    private static string BodyOf(string kind, string name, object val, string? style = null)
     {
         var (client, utility) = PlClient(null);
         var ctx = PlCtx(client, utility, null);
@@ -2928,8 +2927,8 @@ public class PipelineTest
                 ["kind"] = kind,
                 ["fields"] = new List<object?>
                 {
-                    new Dictionary<string, object?> { ["name"] = "file", ["binary"] = true },
-                    new Dictionary<string, object?> { ["name"] = "v" },
+                    new Dictionary<string, object?> { ["name"] = "file", ["binary"] = true, ["style"] = style },
+                    new Dictionary<string, object?> { ["name"] = "v", ["style"] = style },
                 },
             },
         };
@@ -2951,6 +2950,74 @@ public class PipelineTest
         Assert.StartsWith("request_body_encode ", said);
         Assert.EndsWith("request body: the value of \"" + at + "\" has no JSON form (" +
             (kind as string ?? kind.GetType().ToString()) + ")", said);
+    }
+
+    private static Dictionary<string, object?> MapOf(params object?[] held) =>
+        held.Chunk(2).ToDictionary(pair => (string)pair[0]!, pair => pair[1]);
+
+    [Fact]
+    public void PassedUnderDeepObjectAListOrAMapGoesOutInBrackets()
+    {
+        static string Escaped(string pairs) => System.Text.RegularExpressions.Regex.Replace(pairs, "[^=&]+",
+            part => StructUtils.EscUrl(part.Value));
+        var codec = PlClient(null).Item2.Codec;
+        var kinds = new[] { "form", "multipart" }.Where(kind => codec.GetValueOrDefault(kind) != null).ToList();
+        // A value, the pairs that a form and a multipart body send for it, and a query's where they differ.
+        foreach (var (val, sent, asked) in new (object Val, string Sent, string? Asked)[]
+        {
+            ("x y", "v=x y", null), (MapOf("b", 1, "c d", "x y"), "v[b]=1&v[c d]=x y", null),
+            (MapOf("b", MapOf("d", MapOf("e", true), "c", 2)), "v[b][d][e]=true&v[b][c]=2", null),
+            (new object[] { "x y", 2, false }, "v[]=x y&v[]=2&v[]=false", null), (new[] { 1, 2 }, "v[]=1&v[]=2", null),
+            (new object[] { MapOf("b", "p", "c", 2), new { b = "r" } }, "v[0][b]=p&v[0][c]=2&v[1][b]=r", null),
+            (new object[] { 1, MapOf("b", 2), "c" }, "v[0]=1&v[1][b]=2&v[2]=c", null),
+            (new[] { new[] { 1, 2 }, new[] { 3 } }, "v[0][]=1&v[0][]=2&v[1][]=3", null),
+            (MapOf("b", new object[] { 1, "x y" }), "v[b][]=1&v[b][]=x y", "v[b]=1,x y"),
+            (MapOf("b", MapOf("c", new[] { 1, 2 })), "v[b][c][]=1&v[b][c][]=2", null),
+            (MapOf("b", new object[] { MapOf("c", 1, "d", new[] { 2, 3 }), 4 }),
+                "v[b][0][c]=1&v[b][0][d][]=2&v[b][0][d][]=3&v[b][1]=4", null),
+            (MapOf("b", new object[] { new[] { 1 }, 2 }), "v[b][0][]=1&v[b][1]=2", null),
+            (new object?[] { null, 1 }, "v[]=1", null),
+            (new object?[] { null, MapOf("b", 1, "c", null) }, "v[1][b]=1", null),
+            (MapOf("b", null, "c", MapOf("d", null), "e", new object?[] { null }), "", "v[b]="),
+            (MapOf(), "", null), (Array.Empty<object>(), "", null),
+            (MapOf("b", MapOf(), "c", Array.Empty<int>(), "d", new object[] { MapOf() }), "", null),
+            (MapOf("b", "", "c", new[] { "" }), "v[b]=&v[c][]=", "v[b]=&v[c]="),
+            (MapOf("b", Day, "c", new object[] { MapOf("d", 9007199254740993) }),
+                "v[b]=2026-01-02T03:04:05Z&v[c][0][d]=9007199254740993", null),
+            (MapOf("b", new OwnKey { Low = 5 }, "c", new object[] { new OwnKey { Low = 6 }, MapOf("d", new OwnKey { Low = 7 }) }),
+                "v[b][Low]=5&v[c][0][Low]=6&v[c][1][d][Low]=7", "v[b]=own 5&v[c][0]=own 6&v[c][1][d]=own 7"),
+        })
+        {
+            foreach (var explode in new bool?[] { null, false })
+            {
+                Assert.Equal(Escaped(asked ?? sent).Replace("v", "q"), QueryOf(val, "deepObject", explode));
+            }
+            foreach (var kind in kinds)
+            {
+                var said = BodyOf(kind, "v", val, "deepObject");
+                if ("form" == kind)
+                {
+                    Assert.Equal(Escaped(sent).Replace("%20", "+"), said);
+                    continue;
+                }
+                var edge = said.Split("\r\n")[0];
+                edge = "" == sent ? edge[..^2] : edge;
+                var parts = sent.Split('&', StringSplitOptions.RemoveEmptyEntries).Select(pair => pair.Split('=', 2))
+                    .Select(pair => edge + "\r\nContent-Disposition: form-data; name=\"" + pair[0] + "\"\r\n\r\n" +
+                        pair[1] + "\r\n");
+                Assert.Equal(string.Concat(parts) + edge + "--\r\n", said);
+            }
+        }
+
+        Func<int> call = () => 1;
+        var source = BinarySource.Bytes(new byte[] { 1 });
+        var deep = new object[] { MapOf("b", call) };
+        Assert.Equal(NoText("q.a.0.b", call), QueryOf(MapOf("a", deep), "deepObject"));
+        foreach (var kind in kinds)
+        {
+            NoJsonForm(BodyOf(kind, "v", deep, "deepObject"), "v.0.b", call);
+            NoJsonForm(BodyOf(kind, "file", MapOf("b", source), "deepObject"), "file.b", source);
+        }
     }
 
     [Fact]

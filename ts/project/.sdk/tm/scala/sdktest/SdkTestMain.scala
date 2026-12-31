@@ -3524,9 +3524,7 @@ object SdkTestMain {
 
   private def testPassedDeepObject(): Unit = {
     for ((value, text) <- Seq[(Any, String)]((Array(500, 1000), "500,1000"), (Set("Brand", "a, b"), "Brand,a, b"),
-        (List(1, null, true), "1,true"), (List(Id("r 2"), DAY), "r 2,2026-01-02T03:04:05Z"),
-        (Map("b" -> 1), "{\"b\":1}"), (List(Id("r"), Map("b" -> 2)), "[{\"value\":\"r\"},{\"b\":2}]"),
-        (List(List(1), 2), "[[1],2]"), (null, ""))) {
+        (List(1, null, true), "1,true"), (List(Id("r 2"), DAY), "r 2,2026-01-02T03:04:05Z"), (null, ""))) {
       eq("passed.deepObject", "q%5Ba%5D=" + Struct.escurl(text) + "&q%5Bz%5D=1",
         queryOf(om("a" -> value.asInstanceOf[Object], "z" -> I(1)), "deepObject", null))
     }
@@ -3652,12 +3650,12 @@ object SdkTestMain {
 
   // The record of a form or a multipart body that holds one field, or the
   // error's code and message. The definition declares the field named file binary.
-  private def passedRecord(kind: String, name: String, value: Any): String = {
+  private def passedRecord(kind: String, name: String, value: Any, style: String = null): String = {
     val client = ProjectNameSDK.testSDK()
     val ctx = client.getUtility().makeContext(om("opname" -> "create"), client.getRootCtx())
     ctx.op = new Operation(om("name" -> "create", "input" -> "data"))
     ctx.point = om("transform" -> om("req" -> "`reqdata`"), "body" -> om("kind" -> kind,
-      "fields" -> jl(om("name" -> "file", "binary" -> B(true)), om("name" -> "v"))))
+      "fields" -> jl(om("name" -> name, "binary" -> B("file" == name), "style" -> style))))
     ctx.reqdata = om(name -> value.asInstanceOf[Object])
     ctx.spec = new Spec(om("headers" -> om()))
     try {
@@ -3678,6 +3676,64 @@ object SdkTestMain {
   private def refusedField(label: String, said: String, at: String, kind: String): Unit =
     check(label, said.startsWith("request_body_encode ") &&
       said.endsWith("request body: the value of \"" + at + "\" has no JSON form (" + kind + ")"), said)
+
+  // Pairs with each name and value escaped.
+  private def escapedPairs(pairs: String): String =
+    "[^=&]+".r.replaceAllIn(pairs, part => java.util.regex.Matcher.quoteReplacement(Struct.escurl(part.matched)))
+
+  // A list or a map under deepObject goes out in brackets.
+  private def testPassedBrackets(): Unit = {
+    val codec = ProjectNameSDK.testSDK().getUtility().codec
+    val kinds = Seq("form", "multipart").filter(kind => codec.containsKey(kind))
+    // A value, the pairs that a form and a multipart body send for it, and a query's where they differ.
+    for ((value, body, asked) <- Seq[(Any, String, String)](
+        ("x y", "q=x y", null), (Map("b" -> 1, "c d" -> "x y"), "q[b]=1&q[c d]=x y", null),
+        (Map("b" -> Map("d" -> Map("e" -> true), "c" -> 2)), "q[b][d][e]=true&q[b][c]=2", null),
+        (List("x y", 2, false), "q[]=x y&q[]=2&q[]=false", null), (Array(1, 2), "q[]=1&q[]=2", null),
+        (List(Map("b" -> "p", "c" -> 2), Map("b" -> "r")), "q[0][b]=p&q[0][c]=2&q[1][b]=r", null),
+        (List(1, Map("b" -> 2), "c"), "q[0]=1&q[1][b]=2&q[2]=c", null),
+        (List(List(1, 2), List(3)), "q[0][]=1&q[0][]=2&q[1][]=3", null),
+        (Map("b" -> List(1, "x y")), "q[b][]=1&q[b][]=x y", "q[b]=1,x y"),
+        (Map("b" -> Map("c" -> List(1, 2))), "q[b][c][]=1&q[b][c][]=2", null),
+        (Map("b" -> List(Map("c" -> 1, "d" -> List(2, 3)), 4)),
+          "q[b][0][c]=1&q[b][0][d][]=2&q[b][0][d][]=3&q[b][1]=4", null),
+        (Map("b" -> List(List(1), 2)), "q[b][0][]=1&q[b][1]=2", null), (List(null, 1), "q[]=1", null),
+        (List(null, Map("b" -> 1, "c" -> null)), "q[1][b]=1", null),
+        (Map("b" -> null, "c" -> Map("d" -> null), "e" -> List(null)), "", "q[b]="),
+        (Map(), "", null), (Nil, "", null), (Map("b" -> Map(), "c" -> Nil, "d" -> List(Map())), "", null),
+        (Map("b" -> "", "c" -> List("")), "q[b]=&q[c][]=", "q[b]=&q[c]="),
+        (Map("b" -> DAY, "c" -> List(Map("d" -> 9007199254740993L))),
+          "q[b]=" + ISO + "&q[c][0][d]=9007199254740993", null),
+        (Map("b" -> Id("5"), "c" -> List(Id("6"), Map("d" -> Id("7")))),
+          "q[b][value]=5&q[c][0][value]=6&q[c][1][d][value]=7", "q[b]=5&q[c][0]=6&q[c][1][d]=7"))) {
+      val query = escapedPairs(if (asked == null) body else asked)
+      for (explode <- Seq[java.lang.Boolean](null, B(false))) {
+        eq("passed.brackets.query", if (query.isEmpty) "http://h/a" else query,
+          queryOf(value.asInstanceOf[Object], "deepObject", explode))
+      }
+      for (kind <- kinds) {
+        val said = passedRecord(kind, "q", value, "deepObject")
+        if ("form" == kind) eq("passed.brackets.form", escapedPairs(body).replace("%20", "+"), said)
+        else {
+          val edge = said.split("\r\n", 2)(0).stripSuffix(if (body.isEmpty) "--" else "")
+          val parts = body.split("&").toSeq.filter(_.nonEmpty).map { pair =>
+            val at = pair.indexOf("=")
+            edge + "\r\nContent-Disposition: form-data; name=\"" + pair.take(at) + "\"\r\n\r\n" + pair.drop(at + 1) + "\r\n"
+          }
+          eq("passed.brackets.multipart", parts.mkString + edge + "--\r\n", said)
+        }
+      }
+    }
+
+    val deep = List(Map("b" -> new Object()))
+    eq("passed.brackets.refused", noText("q.a.0.b", "java.lang.Object"), queryOf(om("a" -> deep), "deepObject", null))
+    val source = ProjectNameSDK.testSDK().binary.bytes(Array[Byte](1))
+    for (kind <- kinds) {
+      refusedField("passed.brackets.refused." + kind, passedRecord(kind, "q", deep, "deepObject"), "q.0.b", "java.lang.Object")
+      refusedField("passed.brackets.file." + kind, passedRecord(kind, "file", Map("b" -> source), "deepObject"), "file.b",
+        source.getClass.getTypeName)
+    }
+  }
 
   private def testPassedFormField(): Unit = if (!lacksCodec("passedFormField", "form")) {
     eq("passed.form", "v=%7B%22a%22%3A%7B%22value%22%3A%22r%22%7D%7D&v=%5B%22a%22%2C2%5D&v=b&v=5",
@@ -4161,7 +4217,7 @@ object SdkTestMain {
       "passedGraphqlVariable" -> testPassedGraphqlVariable,
       "passedOwnTextInTestMode" -> testPassedOwnTextInTestMode,
       "passedNested" -> testPassedNested, "passedNestedStyles" -> testPassedNestedStyles,
-      "passedDeepObject" -> testPassedDeepObject,
+      "passedDeepObject" -> testPassedDeepObject, "passedBrackets" -> testPassedBrackets,
       "passedRawRefused" -> testPassedRawRefused, "passedRefused" -> testPassedRefused,
       "passedRefusedInTestMode" -> testPassedRefusedInTestMode, "passedFormField" -> testPassedFormField,
       "passedFile" -> testPassedFile,

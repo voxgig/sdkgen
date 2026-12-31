@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../core/types.hpp"
@@ -27,6 +28,10 @@ constexpr int64_t SAFE_MAX = 9007199254740991LL;
 int64_t numericOption(const Value& v, int64_t fallback, int64_t min = 0);
 std::size_t maxBuffer(CtxPtr ctx);
 std::string itemText(const Value& v);
+// Whether a value is a list that holds no list or map.
+bool isFlat(const Value& val);
+// A name and a value as the pairs that brackets send, in the order sent.
+std::vector<std::pair<std::string, Value>> deepPairs(const std::string& name, const Value& val);
 std::vector<BodyItem> bodyItems(CtxPtr ctx, const Value& data);
 
 }  // namespace util

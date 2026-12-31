@@ -271,6 +271,12 @@ local function plan(client, body)
       data[name] = client.binary.bytes(content(name), { name = "/local/dir/" .. name .. ".bin", type = ftype })
       expect[#expect + 1] = form and { name = name, value = content(name) } or
         { name = name, file = content(name), filename = name .. ".bin", type = ftype }
+    elseif field.style == "deepObject" then
+      data[name] = field.list == true and { "a", "b c" } or { a = "b c", d = { { e = { "f" } } } }
+      for _, pair in ipairs(field.list == true and { { "[]", "a" }, { "[]", "b c" } } or
+        { { "[a]", "b c" }, { "[d][0][e][]", "f" } }) do
+        expect[#expect + 1] = { name = name .. pair[1], value = pair[2] }
+      end
     elseif field.list == true then
       data[name] = { "a", "b c" }
       expect[#expect + 1] = { name = name, value = "a" }

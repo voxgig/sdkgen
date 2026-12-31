@@ -309,6 +309,13 @@ public class CodecTest {
         expect.add(form ? new Expect(name, latin1(content(name)), null, null, null)
             : new Expect(name, null, latin1(content(name)), name + ".bin", type));
       }
+      else if ("deepObject".equals(field.get("style"))) {
+        boolean list = Boolean.TRUE.equals(field.get("list"));
+        data.put(name, list ? List.of("a", "b c")
+            : new TreeMap<>(Map.of("a", "b c", "d", List.of(Map.of("e", List.of("f"))))));
+        expect.add(new Expect(name + (list ? "[]" : "[a]"), list ? "a" : "b c", null, null, null));
+        expect.add(new Expect(name + (list ? "[]" : "[d][0][e][]"), list ? "b c" : "f", null, null, null));
+      }
       else if (Boolean.TRUE.equals(field.get("list"))) {
         data.put(name, List.of("a", "b c"));
         expect.add(new Expect(name, "a", null, null, null));

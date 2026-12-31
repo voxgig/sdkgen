@@ -47,7 +47,7 @@ function queryForm(val: any, point: any): any {
 }
 
 
-// An item goes out by its own text. The method that gives one is no item.
+// An item goes out by its own text, in brackets at any depth. The method that gives one is no item.
 function queryValue(val: any, deep: boolean): any {
   const own = hasText(val)
   const held = own ? plainRecord(val) : val
@@ -55,7 +55,7 @@ function queryValue(val: any, deep: boolean): any {
     return own ? String(val) : held
   }
   const out: any = islist(held) ? [] : {}
-  const text = (item: any) => hasText(item) ? String(item) : bodyForm(item)
+  const text = (item: any) => hasText(item) ? String(item) : deep ? sentForm(item) : bodyForm(item)
   for (const key of Object.keys(held)) {
     const item = held[key]
     if (!own || val.toString !== item) {
@@ -414,17 +414,23 @@ function writesDigits(): boolean {
 }
 
 
-// A form's fields, with a list's items by their own text and any other list or
-// map as JSON. An Error names the first value JSON has no form for: a function
-// is one in place of a file, and in any other field is left out.
-function formData(data: any, files = false): any {
+// A form's fields, with a list's items by their own text and any other list or map as JSON,
+// but as it is in a field of `deep`. An Error names the first value JSON has no form for:
+// a function is one in place of a file, and in any other field is left out.
+function formData(data: any, deep: string[], files = false): any {
   const out: Record<string, any> = {}
   for (const name of ismap(data) ? Object.keys(data) : []) {
     const listed = islist(data[name])
-    const items = (listed ? data[name] : [data[name]]).map((item: any, at: number) =>
-      unwritten(item) && !files ? undefined :
-        !(isnode(item) || unwritten(item)) || isRawValue(item) || isSource(item) ? item :
-          jsonBody(item, listed ? [name, String(at)] : [name]))
+    const items = (listed ? data[name] : [data[name]]).map((item: any, at: number) => {
+      if (unwritten(item) && !files) {
+        return undefined
+      }
+      if (!(isnode(item) || unwritten(item)) || isRawValue(item) || isSource(item)) {
+        return item
+      }
+      const text = jsonBody(item, listed ? [name, String(at)] : [name])
+      return deep.includes(name) && 'string' === typeof text ? bodyForm(item) : text
+    })
     const refused = items.find((item: any) => item instanceof Error)
     if (null != refused) {
       return refused

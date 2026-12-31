@@ -247,6 +247,13 @@ let plan (body : value) =
          expect @ [if form then EValue (n, content n)
                    else EFile (n, content n, n ^ ".bin", Option.value type_ ~default:"")])
       end
+      else if getp f "style" = Str "deepObject" then
+        if getp f "list" = Bool true then
+          (data @ [(n, ja [Str "a"; Str "b c"])], sources,
+           expect @ [EValue (n ^ "[]", "a"); EValue (n ^ "[]", "b c")])
+        else
+          (data @ [(n, jo [("a", Str "b c"); ("d", ja [jo [("e", ja [Str "f"])]])])], sources,
+           expect @ [EValue (n ^ "[a]", "b c"); EValue (n ^ "[d][0][e][]", "f")])
       else if getp f "list" = Bool true then
         (data @ [(n, ja [Str "a"; Str "b c"])], sources,
          expect @ [EValue (n, "a"); EValue (n, "b c")])

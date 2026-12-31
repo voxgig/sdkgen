@@ -1289,22 +1289,21 @@ fn esc_items(val: Value, delimiter: []const u8) ?[]const u8 {
     return std.mem.join(h.A(), delimiter, texts) catch "";
 }
 
-// Whether a value is a list that holds no list or map.
-fn is_flat(val: Value) bool {
-    if (val != .array) return false;
-    for (val.array.data.items) |item| {
-        if (item == .array or item == .object) return false;
-    }
-    return true;
-}
-
 fn esc_query(v: Value) []const u8 {
     return if (h.is_noval(v)) "" else h.esc_url(h.wire_text(v));
 }
 
+// What a name of a deepObject's map holds: a list of plain values is one text,
+// with commas, and a null an empty one.
+fn deep_held(val: Value) Value {
+    if (h.is_noval(val)) return h.vstr("");
+    if (!binary.is_flat(val)) return val;
+    const texts = simple_items(val);
+    return if (0 == texts.len) h.vnull() else h.vstr(std.mem.join(h.A(), ",", texts) catch "");
+}
+
 // A query value as its parameter's style and explode send it, where OpenAPI's
-// default is form and exploded. An empty list or map sends nothing. A list in a
-// deepObject's map goes out as its items, unless one of them is a list or a map.
+// default is form and exploded. An empty list or map sends nothing.
 fn query_pairs(point: Value, key: []const u8, val: Value) []const []const u8 {
     var pairs = std.array_list.Managed([]const u8).init(h.A());
     const is_list = val == .array;
@@ -1318,16 +1317,22 @@ fn query_pairs(point: Value, key: []const u8, val: Value) []const []const u8 {
     const style: []const u8 = if (style_v == .string) style_v.string else "form";
     const explode_v = h.getp(arg, "explode");
     const explode = if (explode_v == .bool) explode_v.bool else std.mem.eql(u8, style, "form");
+    const deep = std.mem.eql(u8, style, "deepObject");
+    if (is_list and deep) {
+        for (binary.deep_pairs(key, val)) |pair| {
+            pairs.append(fmt("{s}={s}", .{ h.esc_url(pair.name), esc_query(pair.value) })) catch {};
+        }
+        return pairs.items;
+    }
     var parts = std.array_list.Managed([]const u8).init(h.A());
     const entries = vs.items(h.A(), val) catch h.ja(&.{});
     for (entries.array.data.items) |entry| {
         const k = entry.array.data.items[0].string;
         const v = entry.array.data.items[1];
-        if (is_map and std.mem.eql(u8, style, "deepObject")) {
-            const held: ?[]const u8 = if (is_flat(v)) esc_items(v, "%2C") else esc_query(v);
-            const text = held orelse continue;
-            const name = fmt("{s}[{s}]", .{ key, k });
-            pairs.append(fmt("{s}={s}", .{ h.esc_url(name), text })) catch {};
+        if (deep) {
+            for (binary.deep_pairs(fmt("{s}[{s}]", .{ key, k }), deep_held(v))) |pair| {
+                pairs.append(fmt("{s}={s}", .{ h.esc_url(pair.name), esc_query(pair.value) })) catch {};
+            }
         } else if (explode) {
             const name = if (is_list) key else k;
             pairs.append(fmt("{s}={s}", .{ h.esc_url(name), esc_query(v) })) catch {};
