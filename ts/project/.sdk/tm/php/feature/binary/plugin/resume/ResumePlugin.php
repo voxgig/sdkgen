@@ -153,7 +153,7 @@ class ProjectNameBinaryResumePlugin
             if ($keep) {
                 ($out['keep'])();
                 $token = [
-                    'binary$' => 'resume', 'entity' => $entity?->get_name(), 'match' => $ctx->match,
+                    'binary$' => 'resume', 'entity' => $entity?->get_name(), 'match' => $entity?->match_get() ?? [],
                     'slot' => $transfer['slot'], 'part' => $out['part'], 'offset' => $offset, 'size' => $total,
                     'etag' => $etag, 'sha256' => ($out['sha256'])(),
                 ];

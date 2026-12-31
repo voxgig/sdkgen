@@ -79,10 +79,15 @@ class ProjectNameMakeRequest
         }
 
         // A source that failed while the transport read it says why; the
-        // transport's own report names only itself.
-        $failure = $spec->body instanceof ProjectNameBodyPlan ? $spec->body->failure : null;
-        if ($spec->body instanceof ProjectNameBodyPlan) {
-            $spec->body->release();
+        // transport's own report names only itself. An answer that is read as it
+        // comes lets the sources go at its end.
+        $plan = $spec->body instanceof ProjectNameBodyPlan ? $spec->body : null;
+        $failure = $plan?->failure;
+        $stream = $response->stream;
+        if (is_object($stream) && method_exists($stream, 'whenClosed')) {
+            $stream->whenClosed(static fn () => $plan?->release());
+        } else {
+            $plan?->release();
         }
         if (null !== $failure && null !== $response->err) {
             $response->err = $failure;

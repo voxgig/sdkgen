@@ -31,11 +31,17 @@ function phpValue(type: any, placeholder: string): { code: string, value: any } 
 }
 
 
+const FOUR_BYTES = '"\\x01\\x02\\x03\\x04"'
+
+const FILE = '$client->binary()->bytes(' + FOUR_BYTES + ', ["name" => "example.bin"])'
+
+
 // What a file example passes, each with its value.
 function exampleItems(ent: any, items: any[]): Item[] {
   return items.map((it: any) => ({
     name: it.name,
-    ...phpValue(it.type, fileExampleText(ent, it)),
+    ...(null == it.file ? phpValue(it.type, fileExampleText(ent, it)) :
+      { code: 'list' === it.file ? '[' + FILE + ']' : FILE, value: undefined }),
   }))
 }
 
@@ -68,7 +74,8 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     eVar + ' = ' + accessor + ';\n' +
     eVar + '->match_set(' + arrayLiteral(exampleItems(ent, slotMatchItems(ent, slot, way))) + ');\n\n'
 
-  const reader = slots.find((s: any) => null != s.read)
+  const reader = slots.find((s: any) => null != s.read && !sendsData(s))
+  const maker = slots.find(sendsData)
   const writer = slots.find((s: any) => null != s.write)
 
   const read = null == reader ? undefined : opened + matched(reader, 'read') +
@@ -78,9 +85,12 @@ function fileLang(model: any, ent: any, target: any): FileLang {
       '$info = $handle->info();' :
       '$content = ' + handle(reader.name) + '->bytes();')
 
+  const made = null == maker ? undefined : opened + matched(maker, 'read') +
+    '$content = ' + handle(maker.name) + '->bytes();'
+
   const writeType = null == writer ? undefined : slotMedia(ent, writer).write
   const write = null == writer ? undefined : opened + matched(writer, 'write') +
-    handle(writer.name) + '->put($client->binary()->bytes("\\x01\\x02\\x03\\x04"' +
+    handle(writer.name) + '->put($client->binary()->bytes(' + FOUR_BYTES +
     (null == writeType ? '' : ', ["type" => ' + litString(LANG, writeType) + ']') + ')' +
     (feature && digest ? ', ["digest" => "sha-256"]' : '') + ');'
 
@@ -106,6 +116,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         '`"count"`, `"total"`, `"attempt"` and `"restarted"` at most every 100 ms and once at the end.' :
         '.'),
     read,
+    made,
     write,
     resumeOption: { keep: '`"keepPartial" => true`', resume: '`"resume"`', error: '`$err->resume`' },
     resume,
@@ -116,10 +127,10 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         name: '`bytes()`',
         sig: 'bytes(?array $opts = null, ?array $ctrl = null)',
         returns: 'string',
-        desc: feature ?
+        desc: feature && (null != reader || null == maker) ?
           'The content as a binary `string`, whole or one `"range"` (`["start", "length"]` or ' +
           '`["last"]`)' + within + '. Options: `"range"`, `"acceptWhole"`, `"ifMatch"`.' :
-          'The whole content as a binary `string`' + within + '.',
+          'The whole content as a binary `string`' + within + '.' + (feature ? ' Option: `"ifMatch"`.' : ''),
       },
       put: {
         name: '`put()`',

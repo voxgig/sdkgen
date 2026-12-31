@@ -96,7 +96,10 @@ class ProjectNameMakeUrl
             }
         }
 
-        $result->resmatch = $resmatch;
+        // A read that sends the match leaves it as it was.
+        if (!ProjectNameParam::sendsMatch($ctx)) {
+            $result->resmatch = $resmatch;
+        }
         return [$url . $fragment, null];
     }
 

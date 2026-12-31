@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, each, camelify, names,
   File, Content, Folder, Fragment, Line, FeatureHook, Slot,
-  entityClassName, entityCollection, entitySlots, entitySession,
+  entityClassName, entityCollection, entitySlots, entitySession, entityMatchFiles, sendsData,
 } from '@voxgig/sdkgen'
 
 import {
@@ -58,7 +58,17 @@ const Entity = cmp(function Entity(props: any) {
         action: slot.action,
         ...(null == slot.read ? {} : { read: slot.read }),
         ...(null == slot.write ? {} : { write: slot.write }),
+        ...(null == slot.omit ? {} : { omit: slot.omit }),
       }]))
+      // A match that a handle sends as data keeps its files as they came.
+      const made = slots.some(sendsData)
+      const shown = 'ProjectNamePlain::shownMatch($this->_match, [' +
+        entityMatchFiles(entity).map(phpString).join(', ') + '])'
+      const matchrep = !made ? {} : {
+        'ProjectNamePlain::matchCopy': model.const.Name + 'Plain::keptMatch',
+        'Struct::clone($this->_match)': shown.replace('ProjectName', model.const.Name),
+        "'match' => $this->_match,": "'match' => " + shown.replace('ProjectName', model.const.Name) + ',',
+      }
       const named = slots.map((slot: any) => slot.name).filter((name: string) => '' !== name)
       const param = 0 === named.length ? '' : named.length < slots.length ? '?string $slot = null' : 'string $slot'
       const slotDoc = 0 === named.length ? '' : '     * @param ' + (named.length < slots.length ? '?' : '') +
@@ -69,6 +79,7 @@ const Entity = cmp(function Entity(props: any) {
         from: ff + 'Entity.fragment.php',
         replace: {
           ...entrep,
+          ...matchrep,
           ProjectName: model.const.Name,
           EntityName: entity.Name,
           entityname: entity.name,
@@ -90,7 +101,8 @@ const Entity = cmp(function Entity(props: any) {
 ${slotDoc}     */
     public function binary(${param}): ${model.const.Name}BinaryHandle
     {
-        return new ${model.const.Name}BinaryHandle($this, self::BINARY_SLOTS${'' === param ? '' : ', $slot'});
+        return new ${model.const.Name}BinaryHandle($this, self::BINARY_SLOTS${
+            '' !== param ? ', $slot' : made ? ', null' : ''}${made ? ', fn (): array => $this->_match' : ''});
     }`,
 
           '// #SessionDriver': null == session ? '' : sessionDriver(entity, session),
@@ -146,6 +158,9 @@ function phpString(text: string): string {
 function phpArray(value: any, indent: string): string {
   if ('object' !== typeof value || null == value) {
     return phpString(String(value))
+  }
+  if (Array.isArray(value)) {
+    return '[' + value.map((item) => phpArray(item, indent)).join(', ') + ']'
   }
   const keys = Object.keys(value)
   if (0 === keys.length) {

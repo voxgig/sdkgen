@@ -4,6 +4,7 @@ declare(strict_types=1);
 // ProjectName SDK utility: binary handle
 
 require_once __DIR__ . '/../Media.php';
+require_once __DIR__ . '/../Plain.php';
 require_once __DIR__ . '/../../core/Error.php';
 
 // An entity's named bytes. Each call is one run of the entity's own
@@ -12,8 +13,9 @@ require_once __DIR__ . '/../../core/Error.php';
 // `['entity', 'slot', 'op', 'select', 'direction']`. A slot, as the entity
 // component derived it from the model, is the action whose points move its
 // bytes ('' for the entity's own) and the operations that read and write
-// them: `['action', 'read'?, 'write'?]`. The transfer is an object so the
-// operation's raw read can hand the bytes back through it.
+// them: `['action', 'read'?, 'write'?, 'omit'?]`. A read that is no load sends
+// the entity's match as its data, less the names in `omit`. The transfer is an
+// object so the operation's raw read can hand the bytes back through it.
 class ProjectNameBinaryHandle
 {
     private mixed $entity;
@@ -24,8 +26,9 @@ class ProjectNameBinaryHandle
      * @param mixed $entity
      * @param array<mixed> $slots
      * @param string|null $slot
+     * @param \Closure|null $held gives the entity's match as it holds it
      */
-    public function __construct(mixed $entity, array $slots, ?string $slot = null)
+    public function __construct(mixed $entity, array $slots, ?string $slot = null, private ?\Closure $held = null)
     {
         $this->entity = $entity;
         $this->slot = $slot ?? '';
@@ -48,7 +51,7 @@ class ProjectNameBinaryHandle
      */
     public function bytes(?array $opts = null, ?array $ctrl = null): string
     {
-        $call = $this->call('read');
+        $call = $this->call('read', $opts);
         $feature = $this->feature();
         if (null !== $feature) {
             return $feature->bytes($call, $opts, $ctrl);
@@ -91,7 +94,7 @@ class ProjectNameBinaryHandle
      */
     public function stream(?array $opts = null, ?array $ctrl = null): mixed
     {
-        return $this->needed('stream')->stream($this->call('read'), $opts, $ctrl);
+        return $this->needed('stream')->stream($this->call('read', $opts), $opts, $ctrl);
     }
 
     /**
@@ -101,7 +104,7 @@ class ProjectNameBinaryHandle
      */
     public function open(?array $opts = null, ?array $ctrl = null): mixed
     {
-        return $this->needed('open')->stream($this->call('read'), $opts, $ctrl);
+        return $this->needed('open')->stream($this->call('read', $opts), $opts, $ctrl);
     }
 
     // The body copied into a stream resource or a callable; answers the entity.
@@ -113,7 +116,7 @@ class ProjectNameBinaryHandle
      */
     public function pipe(mixed $sink, ?array $opts = null, ?array $ctrl = null): mixed
     {
-        return $this->needed('pipe')->pipe($this->call('read'), $sink, $opts, $ctrl);
+        return $this->needed('pipe')->pipe($this->call('read', $opts), $sink, $opts, $ctrl);
     }
 
     // The body written to the caller's path; answers the entity.
@@ -125,7 +128,7 @@ class ProjectNameBinaryHandle
      */
     public function save(mixed $path, ?array $opts = null, ?array $ctrl = null): mixed
     {
-        return $this->needed('save')->save($this->call('read'), $path, $opts, $ctrl);
+        return $this->needed('save')->save($this->call('read', $opts), $path, $opts, $ctrl);
     }
 
     // Under the server's name, once made safe; answers the entity.
@@ -137,7 +140,7 @@ class ProjectNameBinaryHandle
      */
     public function saveInto(mixed $dir, ?array $opts = null, ?array $ctrl = null): mixed
     {
-        return $this->needed('saveInto')->saveInto($this->call('read'), $dir, $opts, $ctrl);
+        return $this->needed('saveInto')->saveInto($this->call('read', $opts), $dir, $opts, $ctrl);
     }
 
     // What the server said of the last completed transfer of this slot.
@@ -181,16 +184,50 @@ class ProjectNameBinaryHandle
         return $feature;
     }
 
-    private function call(string $way): array
+    private function call(string $way, ?array $opts = null): array
     {
         $def = $this->direction($way);
-        return [
-            'entity' => $this->entity,
-            'slot' => $this->slot,
-            'op' => $def[$way],
-            'select' => '' === (string)($def['action'] ?? '') ? [] : ['$action' => $def['action']],
-            'direction' => $way,
-        ];
+        $op = $def[$way];
+        $select = [];
+        if ('read' === $way && 'load' !== $op) {
+            $this->whole($op, $opts);
+            $select = $this->data($op, $def['omit'] ?? [], $opts['args'] ?? null);
+        }
+        if ('' !== (string)($def['action'] ?? '')) {
+            $select['$action'] = $def['action'];
+        }
+        return ['entity' => $this->entity, 'slot' => $this->slot, 'op' => $op, 'select' => $select,
+            'direction' => $way];
+    }
+
+    // The data of a read that sends some: the entity's match as it holds it, its
+    // files among them, and over it what this one call adds.
+    private function data(string $op, array $omit, mixed $args): array
+    {
+        $added = null === $args ? [] : ProjectNamePlain::record($args);
+        if (null === $added || ([] !== $added && array_is_list($added))) {
+            throw new ProjectNameError('request_args_invalid', 'The args option holds names with their values: ' .
+                "the fields that the operation \"{$op}\" takes.");
+        }
+        $held = null === $this->held ? [] : ($this->held)();
+        $data = array_replace(array_diff_key($held, array_flip($omit)), $added);
+        unset($data['$action']);
+        return $data;
+    }
+
+    // Only a GET answers part of a file: any other read is asked for all of it.
+    private function whole(string $op, ?array $opts): void
+    {
+        foreach ([['binary_range_invalid', 'range', null !== ($opts['range'] ?? null)],
+            ['binary_resume_invalid', 'resume token', null !== ($opts['resume'] ?? null)],
+            ['binary_resume_invalid', 'keepPartial', true === ($opts['keepPartial'] ?? null)],
+        ] as [$code, $what, $asked]) {
+            if ($asked) {
+                throw new ProjectNameError($code, "The binary slot \"{$this->slot}\" of entity " .
+                    "\"{$this->entity->get_name()}\" takes no {$what}: its operation \"{$op}\" reads the file in " .
+                    'one piece.');
+            }
+        }
     }
 
     private function direction(string $way): array

@@ -28,6 +28,7 @@ class ProjectNameResponseStream implements \IteratorAggregate, \JsonSerializable
     private ?float $asked = null;
     private ?string $failed = null;
     private ?ProjectNameError $expired = null;
+    private ?\Closure $then = null;
 
     /**
      * @param mixed $handle
@@ -130,9 +131,15 @@ class ProjectNameResponseStream implements \IteratorAggregate, \JsonSerializable
 
     private function pump(): void
     {
-        do {
-            $status = curl_multi_exec($this->multi, $running);
-        } while (CURLM_CALL_MULTI_PERFORM === $status);
+        try {
+            do {
+                $status = curl_multi_exec($this->multi, $running);
+            } while (CURLM_CALL_MULTI_PERFORM === $status);
+        } catch (\Throwable $err) {
+            // A source of the request's own body failed.
+            $this->close();
+            throw $err;
+        }
         if (0 === $running) {
             $info = curl_multi_info_read($this->multi);
             if (is_array($info) && CURLE_OK !== $info['result']) {
@@ -188,6 +195,20 @@ class ProjectNameResponseStream implements \IteratorAggregate, \JsonSerializable
         }
     }
 
+    // Runs once the exchange is over: until then it may still send its request.
+    /**
+     * @param \Closure $then
+     * @return void
+     */
+    public function whenClosed(\Closure $then): void
+    {
+        if (null === $this->handle) {
+            $then();
+        } else {
+            $this->then = $then;
+        }
+    }
+
     // Releases the connection without reading the rest.
     /**
      * @return void
@@ -201,6 +222,9 @@ class ProjectNameResponseStream implements \IteratorAggregate, \JsonSerializable
             curl_close($this->handle);
             curl_multi_close($this->multi);
             $this->handle = null;
+            if (null !== $this->then) {
+                ($this->then)();
+            }
         }
     }
 
@@ -435,7 +459,7 @@ class ProjectNameFetcher
                     ProjectNameTransfer::registerCapability($ctx, $next);
                 }
                 $resent = null === $body ? ['body' => null, 'spent' => false] : ProjectNameTransfer::resendBody($def);
-                $why = ProjectNameTransfer::hopRefusal($ctx, $transfer, $def, $url, $next) ??
+                $why = ProjectNameTransfer::hopRefusal($ctx, $transfer, ['body' => $body] + $def, $url, $next) ??
                     ($resent['spent'] ? 'its body, a stream, cannot be sent again' : null);
                 if (null !== $why) {
                     return $unfollowed($why);
@@ -658,7 +682,7 @@ class ProjectNameFetcher
         if (function_exists('curl_init')) {
             if (null !== $limits) {
                 $transfer = $fetchdef['transfer'] ?? null;
-                $streamed = null === $body_str && 'read' === ($transfer['direction'] ?? null);
+                $streamed = 'read' === ($transfer['direction'] ?? null);
                 try {
                     return self::curlStream($fullurl, $method_str, $header_lines, $body_str, $limits, $streamed, $trust,
                         $fetchdef['signal'] ?? null);

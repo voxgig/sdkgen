@@ -17,6 +17,8 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
     private array $bytes = [];
 
     private const SLOT_CHUNK = 65536;
+    // The operations that can answer a file.
+    private const SLOT_READERS = ['load', 'create', 'update', 'patch', 'remove'];
     private const OCTET = 'application/octet-stream';
 
     private static function actionOf(mixed $point): ?string
@@ -252,8 +254,10 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
             $entname = $op->entity;
             $entmap = is_array($entity->data[$entname] ?? null) ? $entity->data[$entname] : [];
 
-            $slotkind = self::slotKind($fctx->point, $op->name,
-                $fctx->config['entity'][$entname]['op']['load']['points'] ?? []);
+            $reads = array_merge(...array_map(
+                static fn (string $name): array => $fctx->config['entity'][$entname]['op'][$name]['points'] ?? [],
+                self::SLOT_READERS));
+            $slotkind = self::slotKind($fctx->point, $op->name, $reads, $fctx->transfer['direction'] ?? null);
 
             if ('read' === $slotkind || 'write' === $slotkind) {
                 $ent = $this->slotRecord($fctx, $op, $entmap);
@@ -355,9 +359,10 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
 
     // What a point moves: bytes out of a slot, bytes into one, or a multipart
     // body whose binary fields each fill a slot. An unnamed raw write is a
-    // slot's only beside an unnamed read among the entity's load points;
-    // else it is the operation's own body, and its bytes are not kept.
-    public static function slotKind(mixed $point, string $opname, mixed $loads = []): ?string
+    // slot's only beside an unnamed read among the entity's points; else it is
+    // the operation's own body, and its bytes are not kept. A point that takes
+    // and answers bytes moves them the way its handle asks.
+    public static function slotKind(mixed $point, string $opname, mixed $reads = [], ?string $way = null): ?string
     {
         if (!is_array($point)) {
             return null;
@@ -365,16 +370,16 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
         $writes = in_array($opname, ['create', 'update', 'patch'], true);
         $res = is_array($point['response'] ?? null) ? $point['response'] : [];
         $body = is_array($point['body'] ?? null) ? $point['body'] : [];
-        if ('load' === $opname && 'raw' === ($res['kind'] ?? null) && true === ($res['binary'] ?? null)) {
+        if ('write' !== $way && 'raw' === ($res['kind'] ?? null) && true === ($res['binary'] ?? null)) {
             return 'read';
         }
         if ($writes && 'raw' === ($body['kind'] ?? null) && true === ($body['binary'] ?? null)) {
             if (null !== ($point['select']['$action'] ?? null)) {
                 return 'write';
             }
-            foreach (is_array($loads) ? $loads : [] as $load) {
-                if (is_array($load) && null === ($load['select']['$action'] ?? null) &&
-                    'read' === self::slotKind($load, 'load')) {
+            foreach (is_array($reads) ? $reads : [] as $read) {
+                if (is_array($read) && null === ($read['select']['$action'] ?? null) &&
+                    'read' === self::slotKind($read, 'load')) {
                     return 'write';
                 }
             }

@@ -319,10 +319,11 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
     public function PreRequest(ProjectNameContext $ctx): void
     {
         $transfer = $ctx->transfer;
-        $way = $this->moves($ctx);
-        if (null !== $way && false === ($this->options[$way] ?? null)) {
-            $ctx->out['request'] = $this->denied($ctx, $way);
-            return;
+        foreach ($this->moves($ctx) as $way) {
+            if (false === ($this->options[$way] ?? null)) {
+                $ctx->out['request'] = $this->denied($ctx, $way);
+                return;
+            }
         }
 
         if (!is_object($transfer) || !isset($this->mine[$transfer]) || null === $ctx->spec) {
@@ -513,20 +514,19 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
         return $call['entity']->get_client()->get_root_ctx();
     }
 
-    private function moves(ProjectNameContext $ctx): ?string
+    // The ways a call moves bytes: a read may send a file too.
+    /** @return list<string> */
+    private function moves(ProjectNameContext $ctx): array
     {
-        $point = $ctx->point;
-        $res = \Voxgig\Struct\Struct::getprop($point, 'response');
-        if ('raw' === \Voxgig\Struct\Struct::getprop($res, 'kind') &&
-            true === \Voxgig\Struct\Struct::getprop($res, 'binary') && null !== $ctx->transfer) {
-            return 'read';
-        }
-        $body = \Voxgig\Struct\Struct::getprop($point, 'body');
-        if (('raw' === \Voxgig\Struct\Struct::getprop($body, 'kind') &&
-            true === \Voxgig\Struct\Struct::getprop($body, 'binary')) || !empty($ctx->sources)) {
-            return 'write';
-        }
-        return null;
+        $raw = static function (string $name) use ($ctx): bool {
+            $side = \Voxgig\Struct\Struct::getprop($ctx->point, $name);
+            return 'raw' === \Voxgig\Struct\Struct::getprop($side, 'kind') &&
+                true === \Voxgig\Struct\Struct::getprop($side, 'binary');
+        };
+        return [
+            ...($raw('response') && 'read' === ($ctx->transfer['direction'] ?? null) ? ['read'] : []),
+            ...($raw('body') || !empty($ctx->sources) ? ['write'] : []),
+        ];
     }
 
     public function denied(ProjectNameContext $ctx, string $way): ProjectNameError
@@ -661,9 +661,10 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
             throw $err;
         }
 
-        // A sink that can be kept is resumed through, where the plugin is.
-        // The verified chunks were never started, so nothing of them runs.
-        $resume = $this->plugins['resume'] ?? null;
+        // A sink that can be kept is resumed through, where the plugin is. The
+        // verified chunks were never started, so nothing of them runs. The rest
+        // of a file is asked for by a load alone.
+        $resume = 'load' === $ctx->op->name ? ($this->plugins['resume'] ?? null) : null;
         if (null !== $resume && isset($out['keep'])) {
             ($resume['receive'])($this, self::resumeEnv(), $ctx, $response, $transfer, $expect, $out);
             return;

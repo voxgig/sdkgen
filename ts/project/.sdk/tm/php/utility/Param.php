@@ -281,6 +281,12 @@ class ProjectNameParam
         return null !== ($ctx->ctrl->transfer ?? null);
     }
 
+    // Whether a handle's read sends the entity's match as its data: any but a load.
+    public static function sendsMatch(ProjectNameContext $ctx): bool
+    {
+        return 'read' === ($ctx->ctrl->transfer['direction'] ?? null) && 'load' !== $ctx->op->name;
+    }
+
     // What the entity's match holds for an argument of a call through a handle,
     // by its name or the name it is sent by, unless that is another argument's
     // name.

@@ -712,8 +712,14 @@ class CleanTest extends TestCase
         return null;
     }
 
+    private static function raw_binary(mixed $side): bool
+    {
+        return is_array($side) && 'raw' === ($side['kind'] ?? null) && true === ($side['binary'] ?? null);
+    }
+
     // The first write with a point that sends a raw body the model marks
-    // binary, with every path parameter of that point filled in.
+    // binary, with every path parameter of that point filled in, and whether
+    // it answers bytes, so that its slot is what calls it.
     private static function binary_op(): ?array
     {
         $plain = self::construct(self::credential(self::CANARY['credential']));
@@ -726,8 +732,7 @@ class CleanTest extends TestCase
                 }
                 foreach ((array)($opdef['points'] ?? []) as $point) {
                     $body = $point['body'] ?? null;
-                    if (!is_array($body) || 'raw' !== ($body['kind'] ?? null)
-                        || true !== ($body['binary'] ?? null)) {
+                    if (!self::raw_binary($body)) {
                         continue;
                     }
                     $match = self::given($point);
@@ -735,7 +740,8 @@ class CleanTest extends TestCase
                         $match['$action'] = $point['select']['$action'];
                     }
                     return ['accessor' => $accessor, 'op' => $op, 'match' => $match,
-                        'media' => $body['media'] ?? null];
+                        'media' => $body['media'] ?? null,
+                        'slot' => self::raw_binary($point['response'] ?? null)];
                 }
             }
         }
@@ -784,7 +790,8 @@ class CleanTest extends TestCase
 
     // Every transfer this SDK can make: a slot's read and a slot's write, as
     // the entity's own table (the generator's one definition of a slot)
-    // names them, with what its point needs filled in.
+    // names them, with what its point needs filled in and the status that
+    // sends it to another origin.
     private static function binary_slots(): array
     {
         $plain = self::construct(self::credential(self::CANARY['credential']));
@@ -793,21 +800,17 @@ class CleanTest extends TestCase
         foreach (self::accessors($plain) as $entname => $accessor) {
             $class = new \\ReflectionClass($plain->$accessor());
             $table = $class->hasConstant('BINARY_SLOTS') ? (array)$class->getConstant('BINARY_SLOTS') : [];
-            foreach (['load', 'update', 'patch', 'create'] as $op) {
+            foreach (['load', 'create', 'update', 'patch', 'remove'] as $op) {
                 foreach ((array)($entities[$entname]['op'][$op]['points'] ?? []) as $point) {
-                    $res = $point['response'] ?? null;
-                    $body = $point['body'] ?? null;
-                    $slot = $table[(string)($point['select']['$action'] ?? '')] ?? [];
-                    $read = 'load' === $op && 'load' === ($slot['read'] ?? null) && is_array($res)
-                        && 'raw' === ($res['kind'] ?? null) && true === ($res['binary'] ?? null);
-                    $write = 'load' !== $op && $op === ($slot['write'] ?? null) && is_array($body)
-                        && 'raw' === ($body['kind'] ?? null) && true === ($body['binary'] ?? null);
-                    if (!$read && !$write) {
-                        continue;
+                    $slot = (string)($point['select']['$action'] ?? '');
+                    foreach (['read' => 'response', 'write' => 'body'] as $way => $side) {
+                        if ($op !== ($table[$slot][$way] ?? null) || !self::raw_binary($point[$side] ?? null)) {
+                            continue;
+                        }
+                        $out[] = ['accessor' => $accessor, 'slot' => $slot, 'way' => $way,
+                            'hop' => 'write' === $way ? 307 : ('load' === $op ? 302 : 303),
+                            'match' => self::given($point), 'media' => $point[$side]['media'] ?? null];
                     }
-                    $out[] = ['accessor' => $accessor, 'slot' => (string)($point['select']['$action'] ?? ''),
-                        'way' => $read ? 'read' : 'write', 'match' => self::given($point),
-                        'media' => $read ? ($res['media'] ?? null) : ($body['media'] ?? null)];
                 }
             }
         }
@@ -826,9 +829,8 @@ class CleanTest extends TestCase
         return function (string $url, array $def) use ($far, $slot, &$hops): array {
             $hops[] = $url;
             if (!str_starts_with($url, 'https://' . self::CAP_HOST . '/')) {
-                $get = 'GET' === strtoupper((string)($def['method'] ?? 'GET'));
                 return [[
-                    'status' => $get ? 302 : 307,
+                    'status' => $slot['hop'],
                     'statusText' => 'Found',
                     'headers' => ['location' => self::CAPABILITY],
                     'json' => fn () => null,
@@ -930,6 +932,16 @@ class CleanTest extends TestCase
         return $err;
     }
 
+    // A call through the slot of an operation that answers bytes: the entity's
+    // match holds what it sends.
+    private static function through_slot(object $entity, array $given, array $ctrl): mixed
+    {
+        $action = $given['$action'] ?? null;
+        unset($given['$action']);
+        $entity->match_set($given);
+        return (null === $action ? $entity->binary() : $entity->binary($action))->bytes(null, $ctrl);
+    }
+
     private static function drive(
         object $sdk, object $watcher, array $target, array $ctrl, \\ArrayObject $sinks, array $data = []
     ): array
@@ -943,7 +955,9 @@ class CleanTest extends TestCase
         $out = null;
         $err = null;
         try {
-            $out = $entity->$op(array_merge($target['match'], $data), $ctrl);
+            $given = array_merge($target['match'], $data);
+            $out = true === ($target['slot'] ?? null) ? self::through_slot($entity, $given, $ctrl) :
+                $entity->$op($given, $ctrl);
         } catch (\\Throwable $e) {
             $err = $e;
         }

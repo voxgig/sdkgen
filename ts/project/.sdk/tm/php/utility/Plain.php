@@ -532,7 +532,54 @@ class ProjectNamePlain
      */
     public static function record(mixed $val): ?array
     {
-        $walk = new ProjectNameWalk(text: static fn (object $own): object => $own, root: $val);
+        return self::recordIn($val, false);
+    }
+
+    // The match of an entity whose handle sends it as a call's data: a copy, each
+    // value in it as the operation takes it.
+    /**
+     * @param mixed $val
+     * @return array<mixed>
+     */
+    public static function keptMatch(mixed $val): array
+    {
+        return self::recordIn($val, true) ?? [];
+    }
+
+    // What a reader gets of that match: what a file or a whole body in it is,
+    // never its content.
+    /**
+     * @param array<mixed> $match
+     * @param list<string> $files the names that hold a file
+     * @return array<mixed>
+     */
+    public static function shownMatch(array $match, array $files): array
+    {
+        $out = [];
+        foreach ($match as $name => $val) {
+            $out[$name] = self::shown($val, in_array((string)$name, [ProjectNameMedia::RAW_BODY, ...$files], true));
+        }
+        return self::matchCopy($out);
+    }
+
+    private static function shown(mixed $val, bool $file): mixed
+    {
+        if (is_string($val)) {
+            return $file ? ['binary$' => 'bytes', 'size' => strlen($val)] : $val;
+        }
+        if (ProjectNameBinaryUtility::isSource($val)) {
+            return $val->jsonSerialize();
+        }
+        if (self::readOnce($val)) {
+            return ['binary$' => 'stream'];
+        }
+        return is_array($val) ? array_map(static fn (mixed $item): mixed =>
+            self::shown($item, $file && array_is_list($val)), $val) : $val;
+    }
+
+    private static function recordIn(mixed $val, bool $copies): ?array
+    {
+        $walk = new ProjectNameWalk($copies, static fn (object $own): object => $own, $val);
         foreach (self::inPieces($val) as $item) {
             $walk->forms[spl_object_id($item)] = [$item, $item];
         }

@@ -71,20 +71,20 @@ class CodecTest extends TestCase
                     $headers[strtolower(trim($k))] = trim($v);
                 }
                 $length = (int)($headers['content-length'] ?? 0);
-                $read = 0;
-                while ($read < $length && !feof($sock)) {
-                    $read += strlen((string)fread($sock, $length - $read));
+                $size = 0;
+                while ($size < $length && !feof($sock)) {
+                    $size += strlen((string)fread($sock, $length - $size));
                 }
                 $where = $srv === $api ? 'api' : 'other';
                 fwrite(STDOUT, json_encode(['where' => $where, 'method' => $method, 'url' => $first[1] ?? '',
-                    'headers' => $headers]) . "\n");
+                    'headers' => $headers, 'size' => $size]) . "\n");
                 fflush(STDOUT);
                 if ('other' === $where) {
                     $body = 'GET' === $method ? 'FAR-BYTES' : '{}';
                     fwrite($sock, "HTTP/1.1 200 OK\r\ncontent-type: " . ($headers['x-want'] ?? 'application/octet-stream') .
                         "\r\ncontent-length: " . strlen($body) . "\r\nconnection: close\r\n\r\n" . $body);
                 } else {
-                    fwrite($sock, 'HTTP/1.1 ' . ('GET' === $method ? 302 : 307) . " Found\r\nlocation: {$otherbase}/far?sig=" .
+                    fwrite($sock, 'HTTP/1.1 ' . ($headers['x-hop'] ?? 302) . " Found\r\nlocation: {$otherbase}/far?sig=" .
                         'CAPSIG-q1w2e3r4t5' . "\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
                 }
                 fclose($sock);
@@ -150,7 +150,7 @@ class CodecTest extends TestCase
         foreach (array_keys(self::$left) as $line) {
             fwrite(STDOUT, "{$line}\n");
         }
-        $ways = array_column(self::originSlots(), 3);
+        $ways = array_column(self::originSlots(), 4);
         $lack = array_filter([in_array('read', $ways, true) ? '' : 'no read slot to follow',
             in_array('write', $ways, true) ? '' : 'no write slot to refuse']);
         if ([] === $ways) {
@@ -228,18 +228,33 @@ class CodecTest extends TestCase
         return "{$ename}.{$opname}" . (null === $action ? '' : ":{$action}");
     }
 
+    private static function rawBinary(mixed $side): bool
+    {
+        return 'raw' === ($side['kind'] ?? null) && true === ($side['binary'] ?? null);
+    }
+
+    private static function slotOf(array $point): string
+    {
+        return (string)($point['select']['$action'] ?? '');
+    }
+
     // Every endpoint whose body or answer is no JSON, and whether the suite drives it: it
-    // sends the body of a write and reads the answer of a load.
+    // sends the body of a write, and reads the answer of a load or a slot.
     private static function coded(): array
     {
         $out = [];
-        foreach (ProjectNameConfig::shared_config()['entity'] ?? [] as $ename => $entcfg) {
+        $config = ProjectNameConfig::shared_config();
+        $probe = self::probe();
+        $acc = self::accessors($probe, $config);
+        foreach ($config['entity'] ?? [] as $ename => $entcfg) {
+            $ent = isset($acc[$ename]) ? $probe->{$acc[$ename]}() : null;
             foreach ($entcfg['op'] ?? [] as $opname => $op) {
                 foreach ($op['points'] ?? [] as $point) {
                     $sends = in_array($point['body']['kind'] ?? null, ['form', 'multipart', 'raw'], true);
                     $answers = 'raw' === ($point['response']['kind'] ?? null);
                     if ($sends || $answers) {
-                        $out[] = [self::label($ename, $opname, $point),
+                        $out[] = [self::label($ename, $opname, $point), self::rawBinary($point['response'] ?? null) ?
+                            null !== $ent && self::isSlot($ent, 'read', $opname, $point) :
                             ($sends && in_array($opname, self::WRITES, true)) || ($answers && 'load' === $opname)];
                     }
                 }
@@ -286,17 +301,31 @@ class CodecTest extends TestCase
         return $out;
     }
 
-    // Whether a point moves a slot's bytes, as the entity's own table (the
-    // generator's one definition of a slot) names its read and write.
-    private static function isSlot(object $ent, string $opname, array $point): bool
+    // Whether a point moves a slot's bytes this way, as the entity's own table
+    // (the generator's one definition of a slot) names its read and write.
+    private static function isSlot(object $ent, string $way, string $opname, array $point): bool
     {
-        $slot = self::slots($ent)[(string)($point['select']['$action'] ?? '')] ?? [];
-        if ('load' === $opname) {
-            return 'load' === ($slot['read'] ?? null) && 'raw' === ($point['response']['kind'] ?? null) &&
-                true === ($point['response']['binary'] ?? null);
-        }
-        return $opname === ($slot['write'] ?? null) && 'raw' === ($point['body']['kind'] ?? null) &&
-            true === ($point['body']['binary'] ?? null);
+        return $opname === (self::slots($ent)[self::slotOf($point)][$way] ?? null) &&
+            self::rawBinary($point['read' === $way ? 'response' : 'body'] ?? null);
+    }
+
+    // The last path argument that every endpoint of a slot asks for, where its operation has
+    // others: a call without it reaches none of them.
+    private static function lackedArg(array $points, array $point, string $side): ?string
+    {
+        $names = static function (array $one): array {
+            preg_match_all('/^\{(.+)\}$/m', implode("\n", $one['parts'] ?? []), $m);
+            return $m[1];
+        };
+        $own = array_filter($points, static fn (array $one): bool => self::rawBinary($one[$side] ?? null) &&
+            self::slotOf($one) === self::slotOf($point));
+        $shared = array_intersect($names($point), ...array_values(array_map($names, $own)));
+        return 1 < count($points) && [] !== $shared ? end($shared) : null;
+    }
+
+    private static function probe(): ProjectNameSDK
+    {
+        return new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => 'http://127.0.0.1:1', 'auth' => ['active' => false]]));
     }
 
     private static function slots(object $ent): array
@@ -377,6 +406,60 @@ class CodecTest extends TestCase
         return [$data, $expect];
     }
 
+    // What a slot's read is given for its body beside its path, and the check of what arrives: a
+    // value for each part it declares, its bytes or text, or one name of JSON.
+    private static function filled(ProjectNameSDK $client, string $opname, array $point, string $label): array
+    {
+        $body = $point['body'] ?? [];
+        $kind = $body['kind'] ?? null;
+        if (in_array($kind, ['form', 'multipart'], true)) {
+            [$data, $expect] = self::plan($client, $body);
+            return [$data, static fn (self $t, array $arrived) => $t->arrivedAs($body, $arrived, $expect)];
+        }
+        if ('raw' === $kind) {
+            $binary = true === ($body['binary'] ?? null);
+            $sent = $binary ? self::content($label) : "text \"{$label}\"\n";
+            return [['$body' => $binary ? $client->binary()->bytes($sent, ['type' => $body['media'] ?? null]) : $sent],
+                static function (self $t, array $arrived) use ($body, $sent): void {
+                    $t->assertSame($sent, $arrived['body']);
+                    $t->assertSame($body['media'] ?? null, $arrived['headers']['content-type'] ?? null);
+                }];
+        }
+        if ('none' === $kind || !in_array($opname, self::WRITES, true) ||
+            '`reqdata`' !== ($point['transform']['req'] ?? null)) {
+            return [[], static function (self $t, array $arrived) use ($kind): void {
+                if ('none' === $kind) {
+                    $t->assertSame('', $arrived['body']);
+                }
+            }];
+        }
+        return [['codec_note' => "v\"{$label}"], static fn (self $t, array $arrived) =>
+            $t->assertSame("v\"{$label}", json_decode($arrived['body'], true)['codec_note'] ?? null)];
+    }
+
+    private function arrivedAs(array $body, array $arrived, array $expect): void
+    {
+        $names = array_column($expect, 'name');
+        if ('form' === $body['kind']) {
+            $this->assertSame($body['media'], $arrived['headers']['content-type'] ?? null);
+            $got = [];
+            foreach (explode('&', $arrived['body']) as $pair) {
+                [$n, $v] = array_pad(explode('=', $pair, 2), 2, '');
+                $got[] = ['name' => urldecode($n), 'value' => urldecode($v)];
+            }
+        } else {
+            $got = $this->multipart($arrived);
+        }
+        $this->assertSame($expect, array_values(array_filter($got, fn ($g) => in_array($g['name'], $names, true))));
+    }
+
+    private function nothingArrived(string $why): void
+    {
+        $ready = [self::$pipes[1]];
+        $none = null;
+        $this->assertSame(0, (int)stream_select($ready, $none, $none, 0, 200000), $why);
+    }
+
     private function multipart(array $arrived): array
     {
         $type = (string)($arrived['headers']['content-type'] ?? '');
@@ -403,7 +486,7 @@ class CodecTest extends TestCase
     public static function cases(): array
     {
         $config = ProjectNameConfig::shared_config();
-        $probe = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => 'http://127.0.0.1:1', 'auth' => ['active' => false]]));
+        $probe = self::probe();
         $acc = self::accessors($probe, $config);
         $out = [];
         $entities = array_keys($config['entity'] ?? []);
@@ -430,19 +513,36 @@ class CodecTest extends TestCase
                         }
                         continue;
                     }
-                    if (in_array($rb['kind'] ?? null, ['form', 'multipart'], true) && $writes) {
+                    // An endpoint that answers bytes is read through its slot: its plain call is refused.
+                    $made = 'load' !== $opname && self::rawBinary($rs);
+                    if ($made && !self::isSlot($probe->$accessor(), 'read', $opname, $point)) {
+                        continue;
+                    }
+                    if ($made) {
+                        $out[ProjectNameTestRunner::rowName($out, "{$label} sends what the match holds, and reads its answer through a slot")] =
+                            ['made', $accessor, $opname, $point];
+                    }
+                    if (in_array($rb['kind'] ?? null, ['form', 'multipart'], true) && $writes && !$made) {
                         $out[ProjectNameTestRunner::rowName($out, "{$label} sends a {$rb['kind']} body")] = ['send', $accessor, $opname, $point];
                     }
+                    $binary = self::rawBinary($rb);
+                    $slot = $writes && $binary && self::isSlot($probe->$accessor(), 'write', $opname, $point);
                     if ('raw' === ($rb['kind'] ?? null) && $writes) {
-                        $binary = true === ($rb['binary'] ?? null);
-                        $slot = $binary && self::isSlot($probe->$accessor(), $opname, $point);
                         // Beside no slot, an upload session's append is its driver's.
-                        if ($slot || !$binary || !method_exists($probe->$accessor(), 'send')) {
+                        if ($slot || (!$made && (!$binary || !method_exists($probe->$accessor(), 'send')))) {
                             $out[ProjectNameTestRunner::rowName($out, "{$label} sends a raw " . ($binary ? 'binary' : 'text') . ' body')] =
                                 [$slot ? 'raw' : 'plain', $accessor, $opname, $point];
                         }
                         $out[ProjectNameTestRunner::rowName($out, "{$label} refuses a bare stream past limit.buffer, read no further")] =
                             ['bare', $accessor, $opname, $point];
+                    }
+                    foreach (['read' => self::rawBinary($rs) ? 'response' : null, 'write' => $slot ? 'body' : null] as $way => $side) {
+                        $lacks = null === $side ? null : self::lackedArg($ops[$opname]['points'], $point, $side);
+                        if (null !== $lacks) {
+                            $out[ProjectNameTestRunner::rowName($out, "{$label} names the path argument that a {$way} of its slot " .
+                                'lacks, and asks for nothing')] =
+                                ['lacks', $accessor, $opname, ['way' => $way, 'name' => $lacks, 'point' => $point]];
+                        }
                     }
                     if ('raw' === ($rs['kind'] ?? null) && 'load' === $opname) {
                         $out[ProjectNameTestRunner::rowName($out, "{$label} reads a raw " . (true === ($rs['binary'] ?? null) ? 'binary' : 'text') . ' body')] =
@@ -462,10 +562,13 @@ class CodecTest extends TestCase
     {
         $out = [];
         $reads = [];
-        foreach ($ops['load']['points'] ?? [] as $point) {
-            if ('raw' === ($point['response']['kind'] ?? null) && true === ($point['response']['binary'] ?? null) &&
-                null === self::transferHeader($ops['load']['points'], $point)) {
-                $reads[(string)($point['select']['$action'] ?? '')] = $point;
+        $ent = $probe->$accessor();
+        foreach (self::slots($ent) as $slot => $def) {
+            foreach ($ops[$def['read'] ?? '']['points'] ?? [] as $point) {
+                if ((string)$slot === self::slotOf($point) && self::isSlot($ent, 'read', $def['read'], $point) &&
+                    null === self::transferHeader($ops[$def['read']]['points'], $point)) {
+                    $reads[$slot] ??= $point;
+                }
             }
         }
         if (0 < count($reads)) {
@@ -483,19 +586,18 @@ class CodecTest extends TestCase
                 }
                 $rb = $point['body'] ?? [];
                 $slot = (string)($point['select']['$action'] ?? '');
-                if ('raw' === ($rb['kind'] ?? null) && true === ($rb['binary'] ?? null) && isset($reads[$slot])) {
+                if (self::isSlot($ent, 'write', $opname, $point) && isset($reads[$slot])) {
                     $out[ProjectNameTestRunner::rowName($out, "{$ename}.{$opname}: slot \"{$slot}\" round-trips offline, outside the record")] =
                         ['offline', $accessor, $ename, ['slot' => $slot, 'point' => $point,
                             'read' => $reads[$slot]]];
                 }
                 // A raw binary body that is no slot is the operation's own: in test
                 // mode it answers as declared, a record or text, and no bytes are kept.
-                if ('raw' === ($rb['kind'] ?? null) && true === ($rb['binary'] ?? null) &&
-                    !isset(self::slots($probe->$accessor())[$slot]) && !method_exists($probe->$accessor(), 'send')) {
+                if (self::rawBinary($rb) && !isset(self::slots($ent)[$slot]) && !method_exists($ent, 'send')) {
                     $out[ProjectNameTestRunner::rowName($out, "{$ename}.{$opname}: a plain raw binary body answers a record offline")] =
                         ['record', $accessor, $ename, ['op' => $opname, 'point' => $point]];
                 }
-                if ('multipart' !== ($rb['kind'] ?? null) || 'create' !== $opname) {
+                if ('multipart' !== ($rb['kind'] ?? null) || 'create' !== $opname || self::rawBinary($point['response'] ?? null)) {
                     continue;
                 }
                 foreach ($rb['fields'] ?? [] as $field) {
@@ -620,11 +722,12 @@ class CodecTest extends TestCase
         $this->assertSame($bytes, $ent->binary($field['name'])->bytes());
     }
 
-    // Each slot that moves bytes, and the way it moves them.
+    // Each slot that moves bytes, and the way it moves them. A read that sends data is
+    // tried by a 303, which drops its body, and by a 307, which keeps it.
     public static function originSlots(): array
     {
         $config = ProjectNameConfig::shared_config();
-        $probe = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => 'http://127.0.0.1:1', 'auth' => ['active' => false]]));
+        $probe = self::probe();
         $acc = self::accessors($probe, $config);
         $out = [];
         $entities = array_keys($config['entity'] ?? []);
@@ -635,17 +738,23 @@ class CodecTest extends TestCase
             }
             $ent = $probe->{$acc[$ename]}();
             $ops = $config['entity'][$ename]['op'] ?? [];
-            foreach (['load', 'update', 'patch', 'create'] as $opname) {
+            foreach (['load', 'update', 'patch', 'create', 'remove'] as $opname) {
                 foreach ($ops[$opname]['points'] ?? [] as $point) {
                     if (null !== self::transferHeader($ops[$opname]['points'], $point)) {
                         continue;
                     }
-                    $read = 'load' === $opname && self::isSlot($ent, $opname, $point);
-                    $write = 'load' !== $opname && self::isSlot($ent, $opname, $point);
-                    if ($read || $write) {
-                        $slot = (string)($point['select']['$action'] ?? '');
-                        $out["{$ename}.{$opname}:{$slot} " . ($read ? 'download follows bare' : 'upload refused')] =
-                            [$acc[$ename], $slot, $point, $read ? 'read' : 'write'];
+                    $slot = self::slotOf($point);
+                    $row = static function (string $what, string $way, int $hop) use (&$out, $ename, $acc, $opname, $slot, $point): void {
+                        $out["{$ename}.{$opname}:{$slot} {$what}"] = [$acc[$ename], $slot, $opname, $point, $way, $hop];
+                    };
+                    if (self::isSlot($ent, 'read', $opname, $point)) {
+                        $row('download follows bare', 'read', 'load' === $opname ? 302 : 303);
+                        if ('load' !== $opname && [] !== self::filled($probe, $opname, $point, 'origin')[0]) {
+                            $row('download that sends a body refused', 'send', 307);
+                        }
+                    }
+                    if (self::isSlot($ent, 'write', $opname, $point)) {
+                        $row('upload refused', 'write', 307);
                     }
                 }
             }
@@ -697,30 +806,35 @@ class CodecTest extends TestCase
     // A provider gives one row to skip, as an empty one is an error.
     public static function origins(): array
     {
-        return self::originSlots() ?: [self::NOSLOT => ['', '', [], 'none']];
+        return self::originSlots() ?: [self::NOSLOT => ['', '', '', [], 'none', 0]];
     }
 
     /** @dataProvider origins */
     #[DataProvider('origins')]
-    public function test_origins(string $accessor, string $slot, array $point, string $way): void
+    public function test_origins(string $accessor, string $slot, string $opname, array $point, string $way, int $hop): void
     {
         if ('none' === $way) {
             $this->markTestSkipped(self::NOSLOT);
         }
         $this->originArrivals();
-        $want = 'read' === $way ? $point['response']['media'] : 'application/json';
-        $client = new ProjectNameSDK(ProjectNameTestRunner::atPath(ProjectNameTestRunner::signed(['base' => self::$obase,
-            'clean' => ['values' => [self::ORIGIN_SECRET]],
-            'headers' => ['authorization' => 'Bearer ' . self::ORIGIN_SECRET, 'x-want' => $want]]
-            + ProjectNameTestRunner::credential(self::ORIGIN_SECRET, self::ORIGIN_SECRET))));
+        $want = 'write' === $way ? 'application/json' : $point['response']['media'];
+        $given = ['base' => self::$obase, 'clean' => ['values' => [self::ORIGIN_SECRET]],
+            'headers' => ['authorization' => 'Bearer ' . self::ORIGIN_SECRET, 'x-want' => $want, 'x-hop' => (string)$hop]]
+            + ProjectNameTestRunner::credential(self::ORIGIN_SECRET, self::ORIGIN_SECRET);
+        // A signer refuses a form it cannot hash, so there the header is the credential.
+        $unsigned = 'multipart' === ($point['body']['kind'] ?? null) && ProjectNameTestRunner::signs($given);
+        $client = new ProjectNameSDK(ProjectNameTestRunner::atPath(
+            $unsigned ? ['auth' => ['active' => false]] + $given : ProjectNameTestRunner::signed($given)));
         $ent = $client->$accessor();
         $ent->data_set(self::params($point));
-        $ent->match_set(self::params($point));
+        $ent->match_set(array_merge(self::params($point), 'write' === $way || 'load' === $opname ? [] :
+            self::filled($client, $opname, $point, 'origin')[0]));
         $h = self::handle($ent, '' === $slot ? null : $slot);
         if ('read' === $way) {
             $this->assertSame('FAR-BYTES', $h->bytes(null, ['explain' => []]));
             $arrived = $this->originArrivals();
             $this->assertSame(['api', 'other'], array_column($arrived, 'where'));
+            $this->assertSame(['GET', 0], [$arrived[1]['method'], $arrived[1]['size']]);
             $this->assertTrue(self::carries($arrived[0]), 'the API itself was not sent the credential');
             if (self::carries($arrived[1])) {
                 self::$tally['leaked']++;
@@ -729,14 +843,10 @@ class CodecTest extends TestCase
             self::$tally['followed']++;
             return;
         }
-        $refused = null;
-        try {
+        $refused = self::refusal(fn () => 'send' === $way ? $h->bytes(null, ['explain' => ['on' => true]]) :
             $h->put($client->binary()->bytes('UP', ['type' => $point['body']['media']]), null,
-                ['explain' => ['on' => true]]);
-        } catch (ProjectNameError $err) {
-            $refused = $err;
-        }
-        $this->assertSame('binary_redirect_refused', $refused?->sdk_code);
+                ['explain' => ['on' => true]]));
+        $this->assertSame('binary_redirect_refused', $refused->sdk_code);
         $this->assertSame(['api'], array_column($this->originArrivals(), 'where'));
         $explain = $refused->ctx()?->ctrl?->explain;
         $this->assertNotEmpty($explain['fetchdef'] ?? null, 'the explain record is empty');
@@ -755,7 +865,7 @@ class CodecTest extends TestCase
             [] === array_filter($names, fn ($name) => str_starts_with($name, $it[0] . ' ')));
         $this->assertSame([], array_column($missed, 0), 'no case drives these');
         if (!in_array(true, array_column($coded, 1), true)) {
-            $this->markTestSkipped('the suite sends what a write sends and reads what a load reads, so it drives ' .
+            $this->markTestSkipped('the suite sends what a write sends and reads what a load or a slot reads, so it drives ' .
                 'none of ' . implode(', ', array_column($coded, 0)));
         }
     }
@@ -786,6 +896,10 @@ class CodecTest extends TestCase
             $this->run_store($kind, $accessor, $opname, $point);
             return;
         }
+        if ('lacks' === $kind) {
+            $this->run_lacks($client->$accessor(), $client, $point['way'], $point['name'], $point['point']);
+            return;
+        }
         $action = $point['select']['$action'] ?? null;
         $label = "{$accessor}.{$opname}" . (null === $action ? '' : ":{$action}");
         $rb = $point['body'] ?? [];
@@ -795,22 +909,21 @@ class CodecTest extends TestCase
             [$data, $expect] = self::plan($client, $rb);
             self::answer(['body' => json_encode(['id' => 'p1'])]);
             $client->$accessor()->$opname(array_merge(self::params($point), self::select($point), $data));
-            $arrived = $this->arrived();
-            $names = array_column($expect, 'name');
-            if ('form' === $rb['kind']) {
-                $this->assertSame($rb['media'], $arrived['headers']['content-type'] ?? null);
-                $got = [];
-                foreach (explode('&', $arrived['body']) as $pair) {
-                    [$n, $v] = array_pad(explode('=', $pair, 2), 2, '');
-                    $got[] = ['name' => urldecode($n), 'value' => urldecode($v)];
-                }
-                $got = array_values(array_filter($got, fn ($g) => in_array($g['name'], $names, true)));
-                $this->assertSame($expect, $got);
-            } else {
-                $got = array_values(array_filter($this->multipart($arrived),
-                    fn ($g) => in_array($g['name'], $names, true)));
-                $this->assertSame($expect, $got);
-            }
+            $this->arrivedAs($rb, $this->arrived(), $expect);
+            return;
+        }
+
+        $made = 'load' !== $opname && self::rawBinary($rs);
+        if ('made' === $kind) {
+            [$data, $check] = self::filled($client, $opname, $point, $label);
+            $ent = $client->$accessor();
+            $ent->match_set(array_merge(self::params($point), $data));
+            self::answer(['type' => $rs['media'], 'body' => self::content($label)]);
+            $this->assertSame(self::content($label), self::handle($ent, $action)->bytes());
+            $check($this, $this->arrived());
+            $again = array_merge(self::params($point), self::select($point), self::filled($client, $opname, $point, $label)[0]);
+            $this->assertSame('binary_sink_required', self::refusal(fn () => $ent->$opname($again))->sdk_code);
+            $this->nothingArrived('the refused call was sent');
             return;
         }
 
@@ -829,24 +942,20 @@ class CodecTest extends TestCase
             })();
             $sent = $small->$accessor();
             $sent->data_set(self::params($point));
-            $sent->match_set(self::params($point));
-            $refused = null;
-            try {
-                $sent->$opname(array_merge(self::params($point), self::select($point), ['$body' => $stream]));
-            } catch (ProjectNameError $err) {
-                $refused = $err;
-            }
-            $this->assertSame('binary_too_large', $refused?->sdk_code);
+            $send = function (\Generator $given) use ($sent, $made, $action, $opname, $point): void {
+                $sent->match_set(self::params($point) + ($made ? ['$body' => $given] : []));
+                $made ? self::handle($sent, $action)->bytes() :
+                    $sent->$opname(array_merge(self::params($point), self::select($point), ['$body' => $given]));
+            };
+            $refused = self::refusal(fn () => $send($stream));
+            $this->assertSame('binary_too_large', $refused->sdk_code);
             $this->assertStringContainsString('binary()->stream(', $refused->getMessage());
             $this->assertLessThanOrEqual(4, $pulled, "the stream was read on to chunk {$pulled}");
-            $ready = [self::$pipes[1]];
-            $none = null;
-            $this->assertSame(0, (int)stream_select($ready, $none, $none, 0, 200000), 'the body was sent');
+            $this->nothingArrived('the body was sent');
 
             self::$seq++;
-            self::answer(['body' => json_encode(['id' => 'p1'])]);
-            $sent->$opname(array_merge(self::params($point), self::select($point),
-                ['$body' => (function () { yield str_repeat("\0", 1024); })()]));
+            self::answer($made ? ['type' => $rs['media'], 'body' => 'MADE'] : ['body' => json_encode(['id' => 'p1'])]);
+            $send((function () { yield str_repeat("\0", 1024); })());
             $this->assertSame(1024, strlen($this->arrived()['body']));
             return;
         }
@@ -899,21 +1008,30 @@ class CodecTest extends TestCase
         }
     }
 
+    private function run_lacks(object $ent, ProjectNameSDK $client, string $way, string $name, array $point): void
+    {
+        $ent->match_set(array_diff_key(self::params($point), [$name => true]));
+        $handle = self::handle($ent, $point['select']['$action'] ?? null);
+        $refused = self::refusal(fn () => 'read' === $way ? $handle->bytes() :
+            $handle->put($client->binary()->bytes(self::content($name), ['type' => $point['body']['media']])));
+        $this->assertSame('point_no_match', $refused->sdk_code);
+        $this->assertStringContainsString($name, $refused->getMessage());
+        $this->nothingArrived('a request was sent');
+    }
+
     // The core read of a slot, with the binary feature off: the same type,
-    // identity and length rules as the feature's, by the same functions.
+    // identity and length rules as the feature's, by the same functions. A
+    // load's comes first.
     private static function coreRead(): ?array
     {
-        foreach (self::originSlots() as [$accessor, $slot, $point, $way]) {
-            if ('read' === $way) {
-                return [$accessor, $slot, $point];
-            }
-        }
-        return null;
+        $reads = array_values(array_filter(self::originSlots(), fn (array $row): bool => 'read' === $row[4]));
+        $load = array_values(array_filter($reads, fn (array $row): bool => 'load' === $row[2]));
+        return $load[0] ?? $reads[0] ?? null;
     }
 
     private static function core(int $status, array $headers, mixed $body, array &$sent): object
     {
-        [$accessor, $slot, $point] = self::coreRead();
+        [$accessor, $slot, , $point] = self::coreRead();
         $fetch = function (string $_url, array $def) use ($status, $headers, $body, &$sent): array {
             $sent[] = $def['headers'] ?? [];
             $res = ['status' => $status, 'statusText' => 'OK', 'headers' => $headers];
@@ -944,7 +1062,7 @@ class CodecTest extends TestCase
             $this->markTestSkipped('this SDK has no binary read');
         }
         $file = 'CORE-' . str_repeat('c', 95);
-        $media = (string)self::coreRead()[2]['response']['media'];
+        $media = (string)self::coreRead()[3]['response']['media'];
         $typed = ['content-type' => $media, 'content-length' => (string)strlen($file)];
 
         $sent = [];

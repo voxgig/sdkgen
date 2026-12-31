@@ -628,6 +628,19 @@ class ProjectNameTransfer
             }
 
             /**
+             * @param \Closure $then
+             * @return void
+             */
+            public function whenClosed(\Closure $then): void
+            {
+                if (is_object($this->raw) && method_exists($this->raw, 'whenClosed')) {
+                    $this->raw->whenClosed($then);
+                } else {
+                    $then();
+                }
+            }
+
+            /**
              * @return void
              */
             public function close(): void

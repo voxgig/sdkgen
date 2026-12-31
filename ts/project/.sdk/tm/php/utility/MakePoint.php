@@ -27,6 +27,22 @@ class ProjectNameMakePoint
         return $missing;
     }
 
+    // A handle's call chooses only among the points that move its file.
+    /** @return list<array<string, mixed>> */
+    private static function eligible(ProjectNameContext $ctx): array
+    {
+        $transfer = $ctx->ctrl->transfer ?? null;
+        $way = $transfer['direction'] ?? null;
+        if (null === $way || isset($transfer['session'])) {
+            return $ctx->op->points;
+        }
+        return array_values(array_filter($ctx->op->points, static function (mixed $point) use ($way): bool {
+            $moved = \Voxgig\Struct\Struct::getprop($point, 'read' === $way ? 'response' : 'body');
+            return 'raw' === \Voxgig\Struct\Struct::getprop($moved, 'kind') &&
+                true === \Voxgig\Struct\Struct::getprop($moved, 'binary');
+        }));
+    }
+
     /** @return list<string> */
     private static function pathParams(mixed $point): array
     {
@@ -158,9 +174,10 @@ class ProjectNameMakePoint
         } else {
             // Of the points the call satisfies, the one whose path it names
             // most closely; the first of equals.
+            $points = self::eligible($ctx);
             $point = null;
             $best = -1;
-            foreach ($op->points as $p) {
+            foreach ($points as $p) {
                 $select_def = ProjectNameHelpers::to_map(\Voxgig\Struct\Struct::getprop($p, 'select'));
                 $found = true;
 
@@ -208,7 +225,7 @@ class ProjectNameMakePoint
                 // fallback lands on the action point itself.
                 $unmatched_action = $reqselector
                     ? \Voxgig\Struct\Struct::getprop($reqselector, '$action') : null;
-                $acting = null === $unmatched_action ? [] : array_values(array_filter($op->points,
+                $acting = null === $unmatched_action ? [] : array_values(array_filter($points,
                     fn($cand) => $unmatched_action === \Voxgig\Struct\Struct::getprop(
                         \Voxgig\Struct\Struct::getprop($cand, 'select'), '$action')));
                 if (0 < count($acting)) {
@@ -268,7 +285,7 @@ class ProjectNameMakePoint
 
                 // A call without an action falls back to a point without one,
                 // as generation does, and only to a route the call can fill.
-                $plain = array_values(array_filter($op->points, fn($p) => null ===
+                $plain = array_values(array_filter($points, fn($p) => null ===
                     \Voxgig\Struct\Struct::getprop(
                         ProjectNameHelpers::to_map(\Voxgig\Struct\Struct::getprop($p, 'select')), '$action')));
                 if (0 === count($plain)) {

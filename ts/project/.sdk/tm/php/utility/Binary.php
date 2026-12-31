@@ -350,6 +350,7 @@ class ProjectNameBodyReader implements \JsonSerializable
     private int $at = 0;
     private ?\Iterator $reader = null;
     private string $pending = '';
+    private mixed $transfer;
 
     /**
      * @param ProjectNameBodyPlan $plan
@@ -357,9 +358,11 @@ class ProjectNameBodyReader implements \JsonSerializable
      */
     public function __construct(private ProjectNameBodyPlan $plan, private ProjectNameContext $ctx)
     {
-        if (null !== $ctx->transfer) {
-            $ctx->transfer['attempt'] = ($ctx->transfer['attempt'] ?? 0) + 1;
-            $ctx->transfer['count'] = 0;
+        // A read counts the file that comes, never the body it sends.
+        $this->transfer = 'read' === ($ctx->transfer['direction'] ?? null) ? null : $ctx->transfer;
+        if (null !== $this->transfer) {
+            $this->transfer['attempt'] = ($this->transfer['attempt'] ?? 0) + 1;
+            $this->transfer['count'] = 0;
         }
     }
 
@@ -428,7 +431,7 @@ class ProjectNameBodyReader implements \JsonSerializable
 
     private function count(string $chunk): string
     {
-        $transfer = $this->ctx->transfer;
+        $transfer = $this->transfer;
         if (null !== $transfer) {
             $transfer['count'] = ($transfer['count'] ?? 0) + strlen($chunk);
             $tick = $transfer['tick'] ?? null;
