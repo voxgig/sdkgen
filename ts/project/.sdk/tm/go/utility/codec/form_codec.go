@@ -39,7 +39,7 @@ func formValue(ctx *core.Context, name string, value any) ([]byte, error) {
 	}
 	if _, streamed := core.AsAnySource(content); streamed || core.IsStream(content) {
 		return nil, ctx.MakeError("binary_source_refused", "The form field \""+name+
-			"\" holds a Blob or a stream, which a form body cannot carry: pass its bytes.")
+			"\" holds a file or a stream, which a form body cannot carry: pass its bytes.")
 	}
 	if data, ok := content.([]byte); ok {
 		return data, nil
