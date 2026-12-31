@@ -167,9 +167,11 @@ main: kit: feature: binary: plugin: { stream: active: true, fs: active: true, di
 | `indirect` | [Files behind a link](#move-a-file-behind-a-link) that the API hands out, `link()`, and `client.binary.link(...)` |
 | `resume` | A `save()` that continues a download that broke, and the token that continues it later |
 | `session-tus`, `session-rufh` | `send()`, `token()` and `resume()` on an upload session, in the `tus` 1.0.0 protocol or the IETF resumable upload draft |
+| `session-graph`, `session-google` | `put()` to an [upload session at a link](#send-a-large-file-to-an-upload-session-at-a-link), as Microsoft Graph or Google's APIs open one |
 
-The first three ship in every bundled SDK target, and `indirect` in `ts` and
-`js`. A target at the `resumable` codec tier has the others too.
+The first three ship in every bundled SDK target, and `indirect`,
+`session-graph`, and `session-google` in `ts` and `js`. A target at the
+`resumable` codec tier has the others too.
 
 A plugin left off is not generated, and a method that needs it fails with
 `binary_feature_inactive`, naming the plugin. Then switch the feature on
@@ -396,9 +398,12 @@ has the full rule.
 
 ## Send a large file in an upload session
 
-An API that takes a large file in pieces has an entity for the upload
-itself, which the model marks as a session. It is an ordinary entity, with
-three more methods. `create` opens the session and `send()` moves the file:
+An API that takes a large file in pieces can have an entity for the upload
+itself, which the model marks as a session. Another kind of API answers with a
+URL to send the pieces to: see
+[Send a large file to an upload session at a link](#send-a-large-file-to-an-upload-session-at-a-link).
+The entity is an ordinary one, with three more methods. `create` opens the
+session and `send()` moves the file:
 
 ```ts
 const up = await client.Upload().create({ episode_id: 'e01', slot: 'audio', size })
@@ -502,8 +507,54 @@ the operation that hands out the link. Where it is missing, the definition
 does not make plain that the answer holds a link: declare the link in the
 project's guide, `.sdk/model/guide/guide.aontu`, as apidef's
 [guide reference](https://github.com/voxgig/apidef/blob/main/docs/reference/guide.md#links-to-a-file)
-describes. A link that opens an upload session is not used yet. The full rules
-are in [Files behind a link](../reference/features.md#files-behind-a-link).
+describes. The full rules are in
+[Files behind a link](../reference/features.md#files-behind-a-link).
+
+## Send a large file to an upload session at a link
+
+Some APIs, Microsoft Graph and Google's among them, answer with the URL of an
+upload session, where a large file goes in parts. In a `ts` or `js` SDK,
+`put()` sends the parts for you. Turn on `indirect` and the plugin of the
+session's dialect, here Microsoft Graph's:
+
+```aontu
+main: kit: feature: binary: plugin: { indirect: active: true, 'session-graph': active: true }
+```
+
+The call is the one for any file:
+
+```ts
+const content = item.binary('content')
+await content.put(client.binary.path('./big.pdf'), {}, { progress })
+```
+
+`content.info()?.answer` then holds what the service said of the file, such as
+the record of a new one.
+
+An upload that fails can go on where it stopped. Keep the slot's token, and
+pass it to the next `put()`, here in another run of the program:
+
+```ts
+const token = content.token()
+
+const later = client.Item()
+later.match(token.match)
+await later.binary(token.slot).put(client.binary.path('./big.pdf'), { resume: token })
+```
+
+The token holds the session's URL, so store it as you would a credential. To
+give up on the upload, end the session with `client.binary.abort(token)`.
+
+An API can hand out a session that already holds a part of a file. Nothing
+shows which file that is, so `put()` fails with `binary_session_conflict`. If
+you know that it is this one, pass `content.token()` as `resume` to go on.
+Otherwise end the session with the token, and call `put()` again.
+
+`session-google` needs a server: a browser hides the answer that says how far
+the upload has got. The two vendor plugins follow what each vendor documents,
+and have not been run against its service yet, so try yours with a file you
+can lose. The full rules are in
+[An upload session at a link](../reference/features.md#an-upload-session-at-a-link).
 
 ## Allow other origins
 
@@ -596,7 +647,7 @@ Branch on `err.code`, never on the message:
 | `binary_slot_unknown` | The entity has no such slot. |
 | `binary_slot_direction` | The slot cannot be read, or cannot be written. |
 | `binary_sink_required` | A plain operation on a route that answers bytes: use the handle. |
-| `binary_source_refused` | A source outside a binary field or in `data()`, a path that is not a readable file, changed size or is no longer the file it named, a stream or file in a form body, or a size that disagrees with the upload session's. |
+| `binary_source_refused` | A source outside a binary field or in `data()`, a path that is not a readable file, changed size or is no longer the file it named, a stream or file in a form body, a size that disagrees with the upload session's, or a source that the session does not take. |
 | `binary_source_spent` | A stream source sent a second time. |
 | `binary_range_invalid` | A range that is neither `{ start, length }` nor `{ last }`. |
 | `binary_range_ignored` | The server answered the whole file to a range, without `acceptWhole`. |
@@ -607,13 +658,13 @@ Branch on `err.code`, never on the message:
 | `binary_too_large` | Past `limit.buffer` in memory, or past `size.max` with no declared length. |
 | `binary_exists` | `save()` onto an existing file without `overwrite`, or `saveInto()` under a name the server gave. |
 | `binary_resume_invalid` | A resume token that is malformed, for another entity, record, dialect or origin, or of an upload that was refused, or a partial file or source that is not the file it names. |
-| `binary_session_conflict` | An upload session stated an offset past the size or past what was sent, left out the offset it reached, did not confirm completion, marked the upload complete before its last byte, moved back more often than `session.attempts` allows, or limits appends below 1024 bytes. `err.status` is `409`. |
-| `binary_session_expired` | The upload session answered `404` or `410`. |
+| `binary_session_conflict` | An upload session stated an offset past the size or past what was sent, left out the offset it reached, did not confirm completion, marked the upload complete before its last byte, moved back more often than `session.attempts` allows, limits appends below 1024 bytes, or, at a link, held bytes before the call sent any. `err.status` is `409`. |
+| `binary_session_expired` | The upload session answered `404` or `410`, or its token has run out. |
 | `binary_path_refused` | A link, directory or special file at the destination, or no usable name for `saveInto()`. |
 | `binary_redirect_refused` | A redirect the transfer may not follow. |
 | `binary_link_missing` | The API's answer holds no link to the file where the model says that it stands. |
 | `binary_link_expired` | The link to the file is no longer accepted, nor is a new one: `401`, `403`, or `410`. |
-| `binary_link_failed` | The link's URL answered with another status than the file's; `err.status` holds it. |
+| `binary_link_failed` | The link's URL answered with another status than the file's, or an upload session there refused the file; `err.status` holds the status. |
 | `binary_link_refused` | A link that the transfer does not use, for its URL, its host, or its method. |
 | `timeout` | The `connect` or `idle` limit passed; `err.timeout.kind` says which. |
 | `request_aborted` | The caller's signal cancelled the transfer. |

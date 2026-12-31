@@ -896,8 +896,10 @@ describes [the bodies themselves](./model.md#request-and-response-bodies).
   argument, with the ways in which the target's SDK moves a file by a link:
   pass the `links` of `fileMethods(model, target)`. The slots that a `bn.link`
   names then count, and each holds the operation and the action that hand out
-  its link as `link.read` and `link.write`. Without the option they answer as
-  before.
+  its link as `link.read` and `link.write`. A link that opens an upload
+  session counts where `{ sessions }`, given beside `{ links }`, lists its
+  dialect, and `link.write.session` then lists the dialects of that link.
+  Without the option they answer as before.
 - **`slotMatchItems(ent, slot, way)`** — the members an example gives the
   entity's match before it calls the slot's handle, where `way` is `read` or
   `write`: the id, then each argument the slot's endpoint requires, in the
