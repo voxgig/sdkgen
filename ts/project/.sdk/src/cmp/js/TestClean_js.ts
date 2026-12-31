@@ -348,8 +348,13 @@ async function usableOp(data = false) {
 }
 
 
+function answersBytes(point) {
+  return 'raw' === point?.response?.kind && true === point.response.binary
+}
+
+
 // The first operation with a point that is wanted, with all that a call on
-// that point needs filled in.
+// that point needs filled in. One that answers bytes is called through its slot.
 function pointOp(wanted) {
   const plain = construct(credential(CANARY.credential))
   const entities = plain._rootctx.config.entity || {}
@@ -365,7 +370,7 @@ function pointOp(wanted) {
         const match = pointMatch(point)
         const action = point?.select?.$action
         if (null != action) match.$action = action
-        return { accessor: m, op, match, point }
+        return { accessor: m, op, match, point, slot: 'load' !== op && answersBytes(point) }
       }
     }
   }
@@ -437,7 +442,14 @@ async function drive(sdk, target, ctrl, sinks, data) {
   let out = undefined
   let err = undefined
   try {
-    out = await entity[target.op]({ ...target.match, ...(data || {}) }, ctrl)
+    if (target.slot) {
+      const { $action, ...match } = target.match
+      entity.match({ ...match, ...(data || {}) })
+      out = await entity.binary($action).bytes(undefined, ctrl)
+    }
+    else {
+      out = await entity[target.op]({ ...target.match, ...(data || {}) }, ctrl)
+    }
   }
   catch (e) {
     err = e
@@ -487,7 +499,8 @@ function pointMatch(point) {
 
 
 // Every transfer this SDK can make, by its slots as the generator makes them:
-// a raw binary load is a read slot, by its action or ''; a raw binary write
+// a raw binary load is a read slot, by its action or '', and where no load
+// answers it, the first other operation that does; a raw binary write
 // is one by its action, and an unnamed one only beside an unnamed read, and the
 // handle sends by the first. Any other raw binary write is an operation's own
 // body, or an upload session's append.
@@ -501,18 +514,23 @@ function binarySlots() {
     try { inst = plain[m]() } catch (_e) { continue }
     if (null == inst || 'string' !== typeof inst.name || null == entities[inst.name]) { continue }
     const opdefs = entities[inst.name].op || {}
-    const unnamedRead = (opdefs.load?.points || []).some((point) =>
-      null == point?.select?.$action && 'raw' === point?.response?.kind && true === point.response.binary)
-    for (const op of ['load', 'update', 'patch', 'create']) {
+    const taken = (name, way) =>
+      out.some((slot) => m === slot.accessor && name === slot.slot && way === slot.way)
+    for (const op of ['load', 'create', 'update', 'patch', 'remove']) {
+      for (const point of (opdefs[op]?.points || []).filter(answersBytes)) {
+        const name = point?.select?.$action ?? ''
+        if ('load' !== op && taken(name, 'read')) { continue }
+        out.push({ accessor: m, slot: name, way: 'read', match: pointMatch(point),
+          media: point.response.media, hop: 'load' === op ? 302 : 303 })
+      }
+    }
+    for (const op of ['update', 'patch', 'create']) {
       for (const point of opdefs[op]?.points || []) {
         const name = point?.select?.$action ?? ''
-        const read = 'load' === op && 'raw' === point?.response?.kind && true === point.response.binary
-        const write = 'load' !== op && 'raw' === point?.body?.kind && true === point.body.binary &&
-          ('' !== name || unnamedRead) &&
-          !out.some((slot) => m === slot.accessor && name === slot.slot && 'write' === slot.way)
-        if (!read && !write) { continue }
-        out.push({ accessor: m, slot: name, way: read ? 'read' : 'write',
-          match: pointMatch(point), media: read ? point.response.media : point.body.media })
+        if ('raw' !== point?.body?.kind || true !== point.body.binary || taken(name, 'write') ||
+          ('' === name && !taken('', 'read'))) { continue }
+        out.push({ accessor: m, slot: name, way: 'write', match: pointMatch(point),
+          media: point.body.media, hop: 307 })
       }
     }
   }
@@ -545,12 +563,11 @@ const FAR = [
 // followed only through the platform's own fetch, so it stands in for it.
 async function withFetch(far, slot, hops, fn) {
   const platform = globalThis.fetch
-  globalThis.fetch = async (url, def) => {
+  globalThis.fetch = async (url) => {
     const href = String(url)
     hops.push(href)
     if (!href.startsWith('https://' + CAP_HOST + '/')) {
-      const get = 'GET' === String(def?.method || 'GET').toUpperCase()
-      return new Response(null, { status: get ? 302 : 307, headers: { location: CAPABILITY } })
+      return new Response(null, { status: slot.hop, headers: { location: CAPABILITY } })
     }
     return far.answer(href, slot)
   }

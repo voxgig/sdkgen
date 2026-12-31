@@ -24,6 +24,7 @@ type CodecCase = {
 type Net = {
   answer: (answer: Answer) => void
   arrived: () => Arrived
+  count: () => number
 }
 
 
@@ -73,8 +74,20 @@ function labelOf(ename: string, opname: string, point: any): string {
   return ename + '.' + opname + (null == point.select?.$action ? '' : ':' + point.select.$action)
 }
 
+// The operations that may read a slot, in the order the generator asks them.
+const READERS = ['load', 'create', 'update', 'patch', 'remove']
+
+// An endpoint that answers bytes is read through its slot: its plain call is refused.
+function answersBytes(point: any): boolean {
+  return 'raw' === point.response?.kind && true === point.response.binary
+}
+
+function readsSlot(ename: string, opname: string, point: any): boolean {
+  return answersBytes(point) && opname === slotsOf(ename)[point.select?.$action ?? '']?.op
+}
+
 // Every endpoint whose body or answer is no JSON, and whether the suite drives it: it
-// sends the body of a write and reads the answer of a load.
+// sends the body of a write, and reads the answer of a load or a slot.
 function coded(): { label: string, driven: boolean }[] {
   const out: { label: string, driven: boolean }[] = []
   for (const ename of Object.keys(CONFIG.entity).sort()) {
@@ -86,7 +99,8 @@ function coded(): { label: string, driven: boolean }[] {
         if (sends || answers) {
           out.push({
             label: labelOf(ename, opname, point),
-            driven: (sends && WRITES.includes(opname)) || (answers && 'load' === opname),
+            driven: answersBytes(point) ? readsSlot(ename, opname, point) :
+              (sends && WRITES.includes(opname)) || (answers && 'load' === opname),
           })
         }
       }
@@ -118,19 +132,22 @@ function needs(point: any): { match: Record<string, string>, data: Record<string
 }
 
 
-// An entity's slots, as the generator makes them: a raw binary load is a read
-// slot, by its action or ''; a raw binary write is one by its action, and an
-// unnamed one only beside an unnamed read.
-type SlotDef = { name: string, read?: any, write: { op: string, point: any }[] }
+// An entity's slots, as the generator makes them: a raw binary answer is a read
+// slot, by its action or '', of the first operation that may read one; a raw
+// binary write is one by its action, and an unnamed one only beside an unnamed
+// read.
+type SlotDef = { name: string, op?: string, read?: any, write: { op: string, point: any }[] }
 
 function slotsOf(ename: string): Record<string, SlotDef> {
   const ops = CONFIG.entity[ename]?.op || {}
   const slots: Record<string, SlotDef> = {}
-  for (const point of ops.load?.points || []) {
-    if ('raw' === point.response?.kind && true === point.response.binary) {
+  for (const op of READERS) {
+    for (const point of (ops[op]?.points || []).filter(answersBytes)) {
       const name = point.select?.$action ?? ''
-      slots[name] = slots[name] || { name, write: [] }
-      if (null == transferHeader(ops.load.points, point)) slots[name].read = slots[name].read || point
+      slots[name] = slots[name] || { name, op, write: [] }
+      if (op === slots[name].op && null == transferHeader(ops[op].points, point)) {
+        slots[name].read = slots[name].read || point
+      }
     }
   }
   for (const op of ['update', 'patch', 'create']) {
@@ -221,6 +238,50 @@ function decoded(parts: Expect[]): any[] {
 }
 
 
+function arrivedAs(body: any, arrived: Arrived, expect: Expect[]): void {
+  if ('form' === body.kind) {
+    strictEqual(arrived.headers['content-type'], body.media)
+    const got = [...new URLSearchParams(arrived.body.toString('latin1'))]
+      .map(([name, value]) => ({ name, value }))
+    deepStrictEqual(got.filter((g) => expect.some((e) => e.name === g.name)),
+      expect.map((e) => ({ name: e.name, value: Buffer.from(e.value!, 'latin1').toString('utf8') })))
+  }
+  else {
+    deepStrictEqual(decoded(multipart(arrived))
+      .filter((g) => expect.some((e) => e.name === g.name)), decoded(expect))
+  }
+}
+
+
+type Filled = { data: Record<string, any>, check: (arrived: Arrived) => void }
+
+// What a slot's read is given for its body beside what `needs` holds, and the check of what
+// arrives: a value for each part it declares, its bytes or text, or one name of JSON.
+function filled(client: any, opname: string, point: any, label: string): Filled {
+  const { body } = point
+  if ('form' === body?.kind || 'multipart' === body?.kind) {
+    const { data, expect } = plan(client, body)
+    return { data, check: (arrived) => arrivedAs(body, arrived, expect) }
+  }
+  if ('raw' === body?.kind) {
+    const text = 'text "' + label + '"\n'
+    return {
+      data: { $body: true === body.binary ?
+        client.binary.bytes(new Uint8Array(content(label)), { type: body.media }) : text },
+      check: (arrived) => {
+        deepStrictEqual(arrived.body, true === body.binary ? content(label) : Buffer.from(text))
+        strictEqual(arrived.headers['content-type'], body.media)
+      },
+    }
+  }
+  if ('none' === body?.kind || !WRITES.includes(opname) || '`reqdata`' !== point.transform?.req) {
+    return { data: {}, check: (arrived) => { 'none' === body?.kind && strictEqual(arrived.body.length, 0) } }
+  }
+  return { data: { codec_note: 'v"' + label }, check: (arrived) =>
+    strictEqual(JSON.parse(arrived.body.toString('utf8')).codec_note, 'v"' + label) }
+}
+
+
 function cases(): CodecCase[] {
   const out: CodecCase[] = []
   const acc = accessors(PROBE)
@@ -245,36 +306,47 @@ function cases(): CodecCase[] {
           continue
         }
 
-        if (('form' === rb?.kind || 'multipart' === rb?.kind) &&
-          ['create', 'update', 'patch'].includes(opname)) {
+        const action = point.select?.$action
+        const made = 'load' !== opname && answersBytes(point)
+        if (made && !readsSlot(ename, opname, point)) continue
+
+        if (made) {
+          out.push({
+            name: label + ' sends what the match holds, and reads its answer through a slot',
+            run: async (client, net) => {
+              const { match, data } = needs(point)
+              const given = filled(client, opname, point, label)
+              const ent = client[accessor]()
+              ent.match({ ...match, ...given.data })
+              net.answer({ type: rs.media, body: content(label) })
+              deepStrictEqual(Buffer.from(await ent.binary(action).bytes()), content(label))
+              given.check(net.arrived())
+              let refused: any
+              try { await ent[opname]({ ...data, ...filled(client, opname, point, label).data }) }
+              catch (err) { refused = err }
+              strictEqual(refused?.code, 'binary_sink_required')
+              strictEqual(net.count(), 1)
+            },
+          })
+        }
+
+        if (!made && ('form' === rb?.kind || 'multipart' === rb?.kind) && WRITES.includes(opname)) {
           out.push({
             name: label + ' sends a ' + rb.kind + ' body',
             run: async (client, net) => {
               const { data, expect } = plan(client, rb)
               net.answer({ type: 'application/json', body: JSON.stringify({ id: 'p1' }) })
               await client[accessor]()[opname]({ ...needs(point).data, ...data })
-              const arrived = net.arrived()
-              if ('form' === rb.kind) {
-                strictEqual(arrived.headers['content-type'], rb.media)
-                const got = [...new URLSearchParams(arrived.body.toString('latin1'))]
-                  .map(([name, value]) => ({ name, value }))
-                deepStrictEqual(got.filter((g) => expect.some((e) => e.name === g.name)),
-                  expect.map((e) => ({ name: e.name, value: Buffer.from(e.value!, 'latin1')
-                    .toString('utf8') })))
-              }
-              else {
-                deepStrictEqual(decoded(multipart(arrived))
-                  .filter((g) => expect.some((e) => e.name === g.name)), decoded(expect))
-              }
+              arrivedAs(rb, net.arrived(), expect)
             },
           })
         }
 
         // An upload session's append is its driver's, not a slot. A raw binary
         // body that is no slot is the operation's own, sent as `$body`.
-        if ('raw' === rb?.kind && ['create', 'update', 'patch'].includes(opname) &&
+        const slot = 'raw' === rb?.kind && true === rb.binary && isSlotWrite(ename, point)
+        if ('raw' === rb?.kind && WRITES.includes(opname) && (!made || slot) &&
           'function' !== typeof PROBE[accessor]().send) {
-          const slot = true === rb.binary && isSlotWrite(ename, point)
           out.push({
             name: label + ' sends a raw ' + (true === rb.binary ? 'binary' : 'text') + ' body' +
               (true === rb.binary && !slot ? ' through its operation' : ''),
@@ -285,7 +357,7 @@ function cases(): CodecCase[] {
               ent.data(match)
               ent.match(match)
               if (slot) {
-                const got = await ent.binary(point.select?.$action).put(client.binary.bytes(
+                const got = await ent.binary(action).put(client.binary.bytes(
                   new Uint8Array(content(label)), { type: rb.media }))
                 strictEqual(got, ent)
                 deepStrictEqual(net.arrived().body, content(label))
@@ -305,7 +377,7 @@ function cases(): CodecCase[] {
           })
         }
 
-        if ('raw' === rb?.kind && ['create', 'update', 'patch'].includes(opname)) {
+        if ('raw' === rb?.kind && WRITES.includes(opname)) {
           out.push({
             name: label + ' refuses a bare stream past limit.buffer, read no further',
             run: async (client, net) => {
@@ -319,17 +391,22 @@ function cases(): CodecCase[] {
               const ent = small[accessor]()
               ent.data(match)
               ent.match(match)
+              const send = ($body: any): Promise<any> => {
+                if (!made) return ent[opname]({ ...data, $body })
+                ent.match({ ...match, $body })
+                return ent.binary(action).bytes()
+              }
               let refused: any
-              try { await ent[opname]({ ...data, $body: stream }) }
+              try { await send(stream) }
               catch (err) { refused = err }
               strictEqual(refused?.code, 'binary_too_large')
               ok(/client\.binary\.stream\(/.test(refused.message), refused.message)
               ok(pulled <= 4, 'the stream was read on to chunk ' + pulled)
               try { net.arrived(); ok(false, 'the body was sent') } catch (e: any) { ok(/nothing arrived/.test(e.message)) }
 
-              net.answer({ type: 'application/json', body: JSON.stringify({ id: 'p1' }) })
-              await ent[opname]({ ...data,
-                $body: (async function* () { yield new Uint8Array(1024) })() })
+              net.answer(made ? { type: rs.media, body: content(label) } :
+                { type: 'application/json', body: JSON.stringify({ id: 'p1' }) })
+              await send((async function* () { yield new Uint8Array(1024) })())
               strictEqual(net.arrived().body.length, 1024)
             },
           })
@@ -345,7 +422,7 @@ function cases(): CodecCase[] {
               ent.match(match)
               if (true === rs.binary) {
                 net.answer({ type: rs.media, body: content(label) })
-                const bytes = await ent.binary(point.select?.$action).bytes()
+                const bytes = await ent.binary(action).bytes()
                 deepStrictEqual(Buffer.from(bytes), content(label))
                 let refused: any
                 try { await ent.load(data) }
@@ -481,7 +558,7 @@ function storeCases(acc: Record<string, string>): CodecCase[] {
             },
           })
         }
-        if ('multipart' === rb?.kind && 'create' === opname) {
+        if ('multipart' === rb?.kind && 'create' === opname && !answersBytes(point)) {
           for (const field of (rb.fields || []).filter((f: any) => true === f.binary)) {
             if (null == reads[field.name]) continue
             out.push({
@@ -523,6 +600,7 @@ describe('codec', () => {
       ok(0 < arrivals.length, 'nothing arrived')
       return arrivals[arrivals.length - 1]
     },
+    count: () => arrivals.length,
   }
 
   before(async () => {
@@ -556,7 +634,7 @@ describe('codec', () => {
       !CASES.some((kase) => kase.name.startsWith(it.label + ' '))).map((it) => it.label), [],
       'no case drives these')
     if (!points.some((it) => it.driven)) {
-      t.skip('the suite sends what a write sends and reads what a load reads, so it drives none of ' +
+      t.skip('the suite sends what a write sends and reads what a load or a slot reads, so it drives none of ' +
         points.map((it) => it.label).join(', '))
     }
   })
@@ -578,21 +656,31 @@ describe('codec', () => {
 })
 
 
-// The raw binary slots, read and written, that another origin can be tried with.
-function originSlots(): { accessor: string, slot: string, point: any, way: 'read' | 'write' }[] {
-  const slots: { accessor: string, slot: string, point: any, way: 'read' | 'write' }[] = []
+type Way = 'read' | 'send' | 'write'
+
+type OriginSlot = {
+  accessor: string, slot: string, point: any, way: Way, hop: number, data: (client: any) => any
+}
+
+// The raw binary slots, read and written, that another origin can be tried with. A read
+// that sends data is tried twice: a 303 leaves its body behind, and a 307 keeps it.
+function originSlots(): OriginSlot[] {
+  const slots: OriginSlot[] = []
   const acc = accessors(PROBE)
   for (const ename of Object.keys(CONFIG.entity).sort()) {
     if (null == acc[ename] || 'function' === typeof PROBE[acc[ename]]().send) continue
     const ops = CONFIG.entity[ename].op || {}
-    for (const opname of ['load', 'update', 'patch', 'create']) {
+    for (const opname of ['load', 'update', 'patch', 'create', 'remove']) {
       for (const point of ops[opname]?.points || []) {
         if (null != transferHeader(ops[opname].points, point)) continue
-        const read = 'load' === opname && 'raw' === point.response?.kind && true === point.response.binary
-        const write = 'load' !== opname && isSlotWrite(ename, point)
-        if (read || write) {
-          slots.push({ accessor: acc[ename], slot: point.select?.$action ?? '', point,
-            way: read ? 'read' : 'write' })
+        const slot = { accessor: acc[ename], slot: point.select?.$action ?? '', point,
+          data: (client: any) => 'load' === opname ? {} : filled(client, opname, point, 'origin').data }
+        if (readsSlot(ename, opname, point)) {
+          slots.push({ ...slot, way: 'read', hop: 'load' === opname ? 302 : 303 })
+          if (0 < Object.keys(slot.data(PROBE)).length) slots.push({ ...slot, way: 'send', hop: 307 })
+        }
+        if ('load' !== opname && isSlotWrite(ename, point)) {
+          slots.push({ ...slot, way: 'write', hop: 307 })
         }
       }
     }
@@ -627,7 +715,7 @@ describe('binary: origins', {
   // Where this SDK carries it, retry is on: it repeats no refusal.
   const retry = null == CONFIG.feature?.retry ? {} : { retry: { active: true, delay: { min: 1 } } }
   const tally = { refused: 0, followed: 0, leaked: 0 }
-  const arrived: { where: string, method: string, url: string, headers: any }[] = []
+  const arrived: { where: string, method: string, url: string, headers: any, size: number }[] = []
   let api: any
   let other: any
   let apibase = ''
@@ -635,16 +723,17 @@ describe('binary: origins', {
 
   function listener(where: string) {
     return createServer((req, res) => {
-      req.on('data', () => undefined)
+      let size = 0
+      req.on('data', (chunk) => { size += chunk.length })
       req.on('end', () => {
-        arrived.push({ where, method: String(req.method), url: String(req.url), headers: req.headers })
+        arrived.push({ where, method: String(req.method), url: String(req.url), headers: req.headers, size })
         if ('other' === where) {
           res.writeHead(200, { 'content-type': String(req.headers['x-want'] || 'application/octet-stream'),
             connection: 'close' })
           res.end('GET' === req.method ? 'FAR-BYTES' : '{}')
           return
         }
-        res.writeHead('GET' === req.method ? 302 : 307, {
+        res.writeHead(Number(req.headers['x-hop']), {
           location: otherbase + '/far?sig=' + CAPABILITY, connection: 'close',
         })
         res.end()
@@ -690,30 +779,38 @@ describe('binary: origins', {
     ok(0 < slots.length, 'no binary slot was found')
   })
 
-  for (const { accessor, slot, point, way } of slots) {
-    test(accessor + ' slot "' + slot + '": ' + ('read' === way ?
-      'a download follows to another origin, bare' : 'an upload never follows to another origin'),
-    async () => {
+  const RULES: Record<Way, string> = {
+    read: 'a download follows to another origin, bare',
+    send: 'the data of a read never follows to another origin',
+    write: 'an upload never follows to another origin',
+  }
+
+  for (const { accessor, slot, point, way, hop, data } of slots) {
+    test(accessor + ' slot "' + slot + '": ' + RULES[way], async () => {
       arrived.length = 0
-      const want = 'read' === way ? point.response.media : 'application/json'
+      const want = 'write' === way ? 'application/json' : point.response.media
       const client = new (ProjectNameSDK as any)(atPath(signed({ base: apibase, ...credential(SECRET, SECRET),
-        clean: { values: [SECRET] }, headers: { authorization: 'Bearer ' + SECRET, 'x-want': want },
-        feature: retry })))
+        clean: { values: [SECRET] }, headers: { authorization: 'Bearer ' + SECRET, 'x-want': want,
+          'x-hop': String(hop) }, feature: retry })))
       const { match } = needs(point)
       const ent = client[accessor]()
       ent.data(match)
-      ent.match(match)
+      ent.match('write' === way ? match : { ...match, ...data(client) })
       const handle = ent.binary(slot || undefined)
       const explain: any = {}
       if ('read' === way) {
         deepStrictEqual(Buffer.from(await handle.bytes(undefined, { explain })).toString(), 'FAR-BYTES')
         deepStrictEqual(arrived.map((a) => a.where), ['api', 'other'])
+        deepStrictEqual([arrived[1].method, arrived[1].size], ['GET', 0])
         bare()
         tally.followed++
       }
       else {
         let refused: any
-        try { await handle.put(client.binary.bytes('UP', { type: point.body.media }), undefined, { explain }) }
+        try {
+          await ('send' === way ? handle.bytes(undefined, { explain }) : handle.put(
+            client.binary.bytes('UP', { type: point.body.media }), undefined, { explain }))
+        }
         catch (err) { refused = err }
         strictEqual(refused?.code, 'binary_redirect_refused')
         deepStrictEqual(arrived.map((a) => a.where), ['api'])
@@ -731,14 +828,14 @@ describe('binary: origins', {
 // rules: the bytes as stored, a declared type, the whole declared length.
 describe('codec: core read', () => {
   const acc = accessors(PROBE)
-  const reads: { accessor: string, point: any }[] = []
+  const reads: { accessor: string, point: any, op?: string }[] = []
   for (const ename of Object.keys(CONFIG.entity).sort()) {
     if (null == acc[ename] || 'function' === typeof PROBE[acc[ename]]().send) continue
     for (const def of Object.values(slotsOf(ename))) {
-      if (null != def.read) reads.push({ accessor: acc[ename], point: def.read })
+      if (null != def.read) reads.push({ accessor: acc[ename], point: def.read, op: def.op })
     }
   }
-  const read = reads[0]
+  const read = reads.find((it) => 'load' === it.op) ?? reads[0]
   const FILE = Buffer.from('CORE-' + 'c'.repeat(95))
 
   const core = (status: number, headers: Record<string, string>, body: any) => {

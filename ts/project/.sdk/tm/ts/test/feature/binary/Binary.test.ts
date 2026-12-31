@@ -21,7 +21,7 @@ import { atPath } from '../../utility/index'
 type Fault = 'norange' | 'badrange' | 'wrongtype' | 'corrupt' | 'nodigest' | 'sha512' |
   'gzip' | 'stall' | 'chunked' | undefined
 
-type Arrived = { method: string, url: string, headers: Record<string, any>, body: Buffer }
+type Arrived = { method: string, url: string, to: string, headers: Record<string, any>, body: Buffer }
 
 type Net = {
   fault: (fault: Fault, name?: string) => void
@@ -82,30 +82,39 @@ function needs(point: any): { match: Record<string, string>, data: Record<string
 }
 
 
+const answersBytes = (point: any): boolean =>
+  'raw' === point.response?.kind && true === point.response.binary
+
+
 // The slots, as the generator makes them: a raw binary load is a read slot,
-// by its action or ''; a raw binary write by update, patch or create is one
-// by its action, and an unnamed one only beside an unnamed read. Any other
-// raw binary write is an operation's own body, or an upload session's append.
-function slots(): { read: Slot[], write: Slot[], multipart: Slot[] } {
+// by its action or '', and where no load answers it, the first other operation
+// that does makes it; a raw binary write by update, patch or create is one by
+// its action, and an unnamed one only beside an unnamed read. Any other raw
+// binary write is an operation's own body, or an upload session's append.
+function slots(): { read: Slot[], made: Slot[], write: Slot[], multipart: Slot[] } {
   const acc = accessors(PROBE)
-  const out = { read: [] as Slot[], write: [] as Slot[], multipart: [] as Slot[] }
+  const out = { read: [] as Slot[], made: [] as Slot[], write: [] as Slot[], multipart: [] as Slot[] }
   for (const ename of Object.keys(CONFIG.entity).sort()) {
     const accessor = acc[ename]
     if (null == accessor) continue
     if ('function' === typeof PROBE[accessor]().send) continue
     const ops = CONFIG.entity[ename].op || {}
     const named = (point: any) => null == point.select?.$action ? '' : point.select.$action
-    const reads = new Set<string>()
-    for (const point of ops.load?.points || []) {
-      if ('raw' === point.response?.kind && true === point.response.binary) {
-        reads.add(named(point))
-        out.read.push({ entity: ename, accessor, slot: named(point), op: 'load', point })
+    const reads = new Map<string, string>()
+    for (const opname of ['load', 'create', 'update', 'patch', 'remove']) {
+      for (const point of (ops[opname]?.points || []).filter(answersBytes)) {
+        if (!reads.has(named(point))) reads.set(named(point), opname)
+        if (opname === reads.get(named(point))) {
+          out['load' === opname ? 'read' : 'made'].push(
+            { entity: ename, accessor, slot: named(point), op: opname, point })
+        }
       }
     }
     for (const opname of ['update', 'patch', 'create']) {
       for (const point of ops[opname]?.points || []) {
         const slot = named(point)
-        if ('raw' === point.body?.kind && true === point.body.binary && ('' !== slot || reads.has('')) &&
+        if ('raw' === point.body?.kind && true === point.body.binary && !answersBytes(point) &&
+          ('' !== slot || reads.has('')) &&
           !out.write.some((w) => w.entity === ename && w.slot === slot)) {
           out.write.push({ entity: ename, accessor, slot, op: opname, point })
         }
@@ -114,14 +123,15 @@ function slots(): { read: Slot[], write: Slot[], multipart: Slot[] } {
     for (const opname of Object.keys(ops).sort()) {
       if (!['create', 'update', 'patch'].includes(opname)) continue
       for (const point of ops[opname].points || []) {
-        if ('multipart' === point.body?.kind && (point.body.fields || []).some((f: any) => true === f.binary)) {
+        if ('multipart' === point.body?.kind && !answersBytes(point) &&
+          (point.body.fields || []).some((f: any) => true === f.binary)) {
           out.multipart.push({ entity: ename, accessor, slot: named(point), op: opname, point })
         }
       }
     }
   }
-  return { read: out.read.filter(reached), write: out.write.filter(reached),
-    multipart: out.multipart.filter(reached) }
+  return { read: out.read.filter(reached), made: out.made.filter(reached),
+    write: out.write.filter(reached), multipart: out.multipart.filter(reached) }
 }
 
 
@@ -776,6 +786,137 @@ function writeCases(slot: Slot): BinaryCase[] {
 }
 
 
+const MARK = 'MADE-BODY-q7w8'
+
+// What a read that sends data is given for its body: a value for its file or its first
+// part, its bytes or text, or a name of JSON, each holding MARK. Nothing where the suite
+// has no value.
+function marked(sdk: any, { op, point }: Slot): Record<string, any> {
+  const { body, transform } = point
+  if ('multipart' === body?.kind || 'form' === body?.kind) {
+    const fields: any[] = body.fields || []
+    const field = fields.find((f) => true === f.binary) ?? fields[0]
+    if (null == field) return {}
+    let value: any = MARK
+    if (true === field.binary && has('fs')) {
+      const file = Path.join(tmpdir(), 'part.bin')
+      Fs.writeFileSync(file, MARK)
+      value = sdk.binary.path(file)
+    }
+    else if (true === field.binary) {
+      value = sdk.binary.bytes(MARK, { name: 'part.bin' })
+    }
+    return { [field.name]: true === field.list ? [value] : value }
+  }
+  if ('raw' === body?.kind) return { $body: true === body.binary ? sdk.binary.bytes(MARK) : MARK }
+  return 'none' === body?.kind || 'remove' === op || '`reqdata`' !== transform?.req ? {} :
+    { binary_note: MARK }
+}
+
+
+// A slot that no load reads: the call sends what the entity's match holds, and its file
+// comes back in one piece.
+function madeCases(slot: Slot): BinaryCase[] {
+  const { point } = slot
+  const label = slot.entity + '.' + slot.op + (('' === slot.slot) ? '' : ':' + slot.slot)
+  const url = '/' + (point.parts || []).map((p: string) => /^\{/.test(p) ? 'p1' : p).join('/')
+  const out: BinaryCase[] = []
+  const add = (name: string, run: (net: Net, base: string) => Promise<void>) =>
+    out.push({ name: label + ': ' + name, run: (net: Net) => run(net, (net as any).base) })
+
+  add('bytes() sends what the match holds, and leaves the entity as it was', async (net, base) => {
+    const sdk = client(base)
+    const { ent, h } = handle(sdk, slot)
+    const args = slotArgs(point)
+    const body = marked(sdk, slot)
+    ent.match({ ...held(slot), ...Object.fromEntries(args.map((arg) => [arg.name, arg.value])), ...body })
+    const before = JSON.stringify([ent.data(), ent.match()])
+
+    for (const sent of [0, 1]) {
+      deepStrictEqual(Buffer.from(await h.bytes()), net.file(url))
+      const at = net.arrivals[sent]
+      deepStrictEqual([at.method, at.url, at.headers.range], [point.method, url, undefined])
+      deepStrictEqual(carried(at.to, at.headers, args), expected(args))
+      const text = at.body.toString('latin1')
+      strictEqual(text.includes(MARK), 0 < Object.keys(body).length, text)
+      if ('multipart' === point.body?.kind && point.body.fields?.some((f: any) => true === f.binary)) {
+        ok(text.includes('filename="part.bin"'), text)
+        ok(!before.includes(MARK), before)
+      }
+    }
+    strictEqual(JSON.stringify([ent.data(), ent.match()]), before)
+    const info = h.info()
+    deepStrictEqual([info.size, info.etag, info.name], [SIZE, '"v2"', 'take.bin'])
+    strictEqual(info.digest?.verified, has('digest'))
+
+    if ('raw' === point.body?.kind && true === point.body.binary) {
+      strictEqual(await h.put(sdk.binary.bytes(MARK)), ent)
+      strictEqual(net.arrivals[2].body.toString('latin1'), MARK)
+    }
+  })
+
+  add('a range, a resume token and a partial file to keep are refused before any request',
+    async (net, base) => {
+      const { h } = handle(client(base), slot)
+      for (const [opts, code] of [[{ range: { start: 0, length: 4 } }, 'binary_range_invalid'],
+        [{ resume: {} }, 'binary_resume_invalid'], [{ keepPartial: true }, 'binary_resume_invalid']]) {
+        const err = await refused(h.bytes(opts))
+        strictEqual(err.code, code)
+        ok(err.message.includes('"' + slot.op + '" reads the file in one piece'), err.message)
+      }
+      strictEqual(net.arrivals.length, 0)
+    })
+
+  add('a download that breaks is asked for once, and leaves nothing', async (net, base) => {
+    const dir = tmpdir()
+    const { h } = handle(client(base, {}, { system: { fetch: shortFetch() } }), slot)
+    const err = await refused(has('fs') ? h.save(Path.join(dir, 'x.bin')) : h.bytes())
+    strictEqual(err.code, 'binary_truncated')
+    strictEqual(err.resume, undefined)
+    strictEqual(net.arrivals.length, 1)
+    deepStrictEqual(Fs.readdirSync(dir), [])
+  })
+
+  add('ifMatch and ifNoneMatch go out as headers', async (net, base) => {
+    const { h } = handle(client(base), slot)
+    strictEqual((await refused(h.bytes({ ifMatch: '"other"' }))).status, 412)
+    strictEqual((await refused(h.bytes({ ifNoneMatch: '*' }))).status, 412)
+    await h.bytes({ ifMatch: ETAG })
+    strictEqual(net.arrivals[2].headers['if-match'], ETAG)
+  })
+
+  add('read: false refuses before any request', async (net, base) => {
+    const { h } = handle(client(base, { read: false }), slot)
+    strictEqual((await refused(h.bytes())).code, 'binary_denied')
+    strictEqual(net.arrivals.length, 0)
+  })
+
+  if (has('stream') || has('fs')) {
+    add('every other way to read gives the same file', async (net, base) => {
+      const { ent, h } = handle(client(base), slot)
+      if (has('stream')) {
+        const chunks: Buffer[] = []
+        for await (const chunk of await h.stream()) chunks.push(Buffer.from(chunk))
+        deepStrictEqual(Buffer.concat(chunks), net.file(url))
+        const piped: Buffer[] = []
+        strictEqual(await h.pipe((chunk: Uint8Array) => { piped.push(Buffer.from(chunk)) }), ent)
+        deepStrictEqual(Buffer.concat(piped), net.file(url))
+      }
+      if (has('fs')) {
+        const dir = tmpdir()
+        strictEqual(await h.save(Path.join(dir, 'x.bin')), ent)
+        await h.saveInto(dir)
+        for (const name of ['x.bin', 'take.bin']) {
+          deepStrictEqual(Fs.readFileSync(Path.join(dir, name)), net.file(url))
+        }
+      }
+    })
+  }
+
+  return out
+}
+
+
 function multipartCases(slot: Slot): BinaryCase[] {
   const label = slot.entity + '.' + slot.op + (null == slot.point.select?.$action ? '' :
     ':' + slot.point.select.$action)
@@ -811,7 +952,7 @@ function multipartCases(slot: Slot): BinaryCase[] {
 // drive: every block skips, by name, and one line says why.
 const NO_SLOT = (() => {
   const found = slots()
-  return 0 === found.read.length + found.write.length + found.multipart.length &&
+  return 0 === found.read.length + found.made.length + found.write.length + found.multipart.length &&
     0 === sessions().length
 })()
 const SKIP: string | false = NO_SLOT ? 'this SDK declares no binary slot' : false
@@ -824,9 +965,11 @@ if (NO_SLOT) {
   }
 }
 const SLOTS = slots()
-const READ = 0 < SLOTS.read.length ? false : 'this SDK declares no binary slot to read'
+const MADE = 0 < SLOTS.made.length
+const READ = 0 < SLOTS.read.length ? false : MADE ? 'this SDK declares no binary slot that a load reads' :
+  'this SDK declares no binary slot to read'
 const ANY = 0 < SLOTS.read.length + SLOTS.write.length + SLOTS.multipart.length ? false :
-  'this SDK declares no binary slot, only upload sessions'
+  MADE ? READ : 'this SDK declares no binary slot, only upload sessions'
 // The slots whose endpoint takes an argument outside its path, where no other
 // endpoint of the operation serves the slot.
 const ARGUED: Argued[] = [...SLOTS.read, ...SLOTS.write]
@@ -835,10 +978,11 @@ const ARGUED: Argued[] = [...SLOTS.read, ...SLOTS.write]
     .filter((point: any) => slot.slot === (point.select?.$action ?? '')).length)
 
 
-describe('binary', { skip: SKIP || lacking('', ANY) }, () => {
+describe('binary', { skip: SKIP || lacking('', MADE ? false : ANY) }, () => {
   const found = slots()
   const CASES = [
     ...found.read.flatMap(readCases),
+    ...found.made.flatMap(madeCases),
     ...found.write.flatMap(writeCases),
     ...found.multipart.flatMap(multipartCases),
   ]
@@ -867,8 +1011,8 @@ describe('binary', { skip: SKIP || lacking('', ANY) }, () => {
     file,
   }
 
-  const point = (url: string): any => {
-    for (const s of [...found.read, ...found.write]) {
+  const point = (url: string, kind = [...found.read, ...found.write]): any => {
+    for (const s of kind) {
       const u = '/' + (s.point.parts || []).map((p: string) => /^\{/.test(p) ? 'p1' : p).join('/')
       if (u === url) return s.point
     }
@@ -881,8 +1025,10 @@ describe('binary', { skip: SKIP || lacking('', ANY) }, () => {
       req.on('data', (c: Buffer) => chunks.push(c))
       req.on('end', () => {
         const url = String(req.url).split('?')[0]
-        arrivals.push({ method: String(req.method), url, headers: req.headers,
+        arrivals.push({ method: String(req.method), url, to: base + req.url, headers: req.headers,
           body: Buffer.concat(chunks) })
+        const made = 'GET' === req.method ? undefined :
+          point(url, found.made.filter((s) => req.method === s.point.method))
 
         if ('GET' !== req.method) {
           if ((null != req.headers['if-match'] && ETAG !== req.headers['if-match']) ||
@@ -890,15 +1036,17 @@ describe('binary', { skip: SKIP || lacking('', ANY) }, () => {
             res.writeHead(412, { 'content-type': 'application/json' })
             return res.end(JSON.stringify({ error: 'precondition' }))
           }
-          res.writeHead(200, { 'content-type': 'application/json', etag: '"v2"' })
-          return res.end(JSON.stringify({ id: 'p1' }))
+          if (null == made) {
+            res.writeHead(200, { 'content-type': 'application/json', etag: '"v2"' })
+            return res.end(JSON.stringify({ id: 'p1' }))
+          }
         }
 
         const body = file(url)
-        const media = String(point(url)?.response?.media || 'application/octet-stream')
+        const media = String((made ?? point(url))?.response?.media || 'application/octet-stream')
         const headers: Record<string, any> = {
           'content-type': 'wrongtype' === fault ? 'text/html' : media,
-          etag: ETAG,
+          etag: null == made ? ETAG : '"v2"',
           'accept-ranges': 'bytes',
           'content-disposition': /^[\x20-\x7e]*$/.test(name) ?
             'attachment; filename="' + name.replace(/["\\]/g, (c) => '\\' + c) + '"' :
@@ -977,7 +1125,7 @@ describe('binary', { skip: SKIP || lacking('', ANY) }, () => {
 
 // The same handle in test mode, against the test feature's byte store: no
 // listener, every slot seeded or written through the feature itself.
-describe('binary: store', { skip: SKIP || lacking('store', READ) }, () => {
+describe('binary: store', { skip: SKIP || lacking('store', MADE ? false : READ) }, () => {
   const found = slots()
   const STORE = 1000
   let ran = 0
@@ -1004,17 +1152,21 @@ describe('binary: store', { skip: SKIP || lacking('store', READ) }, () => {
   const add = (slot: Slot, name: string, run: () => Promise<void>) => cases.push({
     name: slot.entity + ':' + (slot.slot || '(unnamed)') + ': ' + name, run: () => run() })
 
-  for (const slot of found.read) {
+  for (const slot of [...found.read, ...found.made]) {
     add(slot, 'bytes() reads the seeded slot, verified where it can be', async () => {
-      const { h } = handle(offline(slot), slot)
+      const sdk = offline(slot)
+      const { h } = handle(sdk, slot)
+      const records = () => JSON.stringify(sdk._features.find((f: any) => 'test' === f.name)._options.entity)
+      const before = records()
       deepStrictEqual(Buffer.from(await h.bytes()), seeded(slot))
+      strictEqual(records(), before)
       const info = h.info()
       strictEqual(info.size, STORE)
       ok(/^"[0-9a-f]{32}"$/.test(info.etag), info.etag)
       strictEqual(info.digest?.verified, has('digest'))
     })
 
-    add(slot, 'bytes() reads a range of each form', async () => {
+    if ('load' === slot.op) add(slot, 'bytes() reads a range of each form', async () => {
       const { h } = handle(offline(slot), slot)
       deepStrictEqual(Buffer.from(await h.bytes({ range: { start: 10, length: 5 } })),
         seeded(slot).subarray(10, 15))
@@ -1065,7 +1217,8 @@ describe('binary: store', { skip: SKIP || lacking('store', READ) }, () => {
   }
 
   for (const slot of found.write) {
-    const read = found.read.find((r) => r.entity === slot.entity && r.slot === slot.slot)
+    const read = [...found.read, ...found.made]
+      .find((r) => r.entity === slot.entity && r.slot === slot.slot)
     if (null == read) continue
     const content = Buffer.from('stored\u0000ÿ' + slot.slot, 'latin1')
     const stored = (sdk: any) => {
