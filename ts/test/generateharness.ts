@@ -2350,9 +2350,9 @@ main: kit: flow: BasicBoxFlow: {
 
 // Shapes that real definitions declare, one to an entity: a record that is made and then read
 // as a page, a text body beside a read, creates that the rest of a call chooses between, a file
-// read at a route of no record, a path parameter with the name of a secret, a load at the API's
-// root, and an upload whose calls each need a header or a query argument, one of them a field
-// of the record, and whose second file has a slash in its name.
+// read at a route of no record, writes and a plain load that answer text, a path parameter named
+// as a secret, a load at the API's root, and an upload whose calls each need a header or a query
+// argument, one of them a field of the record, and whose second file has a slash in its name.
 const DECLARED_SHAPES = (() => {
   type More = { action?: string, asks?: string[], header?: string, query?: string, sides?: string }
   const arg = (kind: string, name: string) =>
@@ -2398,6 +2398,7 @@ main: kit: flow: File${cap(name)}Flow: { entity: "${name}", kind: "file", name: 
 
   const text = 'rb: { kind: "raw", media: "text/plain", binary: true }'
   const bytes = (media: string) => `rs: { kind: "raw", media: "${media}", binary: true }`
+  const said = { sides: 'rs: { kind: "raw", media: "text/plain" }' }
   const key = { header: 'apikey' }
   const scan = '{ name: "scan", binary: true, media: "image/png" }'
   const form = (...fields: string[]) =>
@@ -2427,7 +2428,12 @@ main: kit: flow: File${cap(name)}Flow: { entity: "${name}", kind: "file", name: 
   { o: "create", i: { ref: "bridge_ref01", suffix: "_tf0" } }
   { o: "load", i: { ref: "bridge_ref01", suffix: "_tf1" }
     f: [ { via: "slot", action: "", dir: "get", content: "bytes" } ] }
-`) + entity('flag', { project_key: 'STRING' }, {
+`) + entity('cipher', {}, {
+    create: [point('POST /cipher', said)],
+    load: [point('GET /cipher/key', said)],
+    update: [point('PUT /cipher/{id}', said)],
+    remove: [point('DELETE /cipher/{id}', said)],
+  }) + entity('flag', { project_key: 'STRING' }, {
     create: [point('POST /project/{project_key}/flag')],
     load: [point('GET /project/{project_key}/flag/{id}')],
   }) + entity('health', {}, {
