@@ -322,7 +322,7 @@ internal class BinarySessionCases(private val t: BinaryTest, private val arguer:
         respond(one, 412, own, null)
         return
       }
-      if ("ietf" == k.dialect && ("10" != req.headers["upload-draft-interop-version"] ||
+      if ("ietf" == k.dialect && ("11" != req.headers["upload-draft-interop-version"] ||
           "application/partial-upload" != type)) {
         respond(one, 400, mapOf(), null)
         return
@@ -388,6 +388,8 @@ internal class BinarySessionCases(private val t: BinaryTest, private val arguer:
     var reads = 0
     val puts = mutableListOf<String>()
     var complete = false
+    var location: String? = null
+    var asked = ""
 
     private fun header(headers: Any?, name: String): String =
       (headers as? Map<String, Any?>)?.entries?.firstOrNull { name.equals(it.key, true) }?.value?.toString() ?: ""
@@ -421,7 +423,8 @@ internal class BinarySessionCases(private val t: BinaryTest, private val arguer:
         size = Regex("\"size\"\\s*:\\s*(\\d+)").find(String(sent, Charsets.UTF_8))
           ?.groupValues?.get(1)?.toInt() ?: 0
         complete = "tus" == ref.dialect && 0 == size
-        return@BiFunction say(Said(201, mapOf("location" to URI(url).path + "/s1"),
+        asked = url
+        return@BiFunction say(Said(201, mapOf("location" to (location ?: (URI(url).path + "/s1"))),
           mapOf("id" to "s1", "size" to size, "offset" to 0)))
       }
       if ("GET" == method) {
@@ -781,6 +784,87 @@ internal class BinarySessionCases(private val t: BinaryTest, private val arguer:
       }
     }
 
+    add("H32: an IETF append answered with Upload-Complete alone took all it was sent") {
+      if ("ietf" == ref.dialect) {
+        val s = Scripted(ref, append = { s, offset, body, last ->
+          if (offset != s.bytes.size) {
+            null
+          } else {
+            s.bytes += body
+            s.complete = last
+            Said(204, s.done(last))
+          }
+        })
+        val (_, ent) = scriptedOpen(ref, s, chunked)
+        assertSame(ent, ent.send(sessionContent(18)))
+        assertArrayEquals(sessionContent(18), s.bytes)
+        assertEquals(listOf(5, 1), listOf(s.patches, s.reads))
+      }
+    }
+
+    add("H32: an IETF upload whose target refuses it is over") {
+      if ("ietf" == ref.dialect) {
+        for ((status, nth) in listOf(403 to 1, 422 to 5)) {
+          val s = Scripted(ref, append = { s, _, body, _ ->
+            if (nth != s.patches) {
+              null
+            } else {
+              s.bytes += body
+              s.complete = true
+              Said(status, s.done(true), mapOf("message" to "refused"))
+            }
+          })
+          val (sdk, ent) = scriptedOpen(ref, s, chunked)
+          assertEquals(status, refused { ent.send(sessionContent(18)) }.status)
+          val again = conflicted("sent again") { ent.send(sessionContent(18)) }
+          assertTrue(again.message.contains("ended with HTTP $status"), again.message)
+          assertEquals(listOf(nth, 1), listOf(s.patches, s.reads))
+          val token = KOTLINPACKAGE.utility.Json.parse(Struct.jsonify(ent.token())) as Map<String, Any?>
+          assertEquals(status, (token["refused"] as Number).toInt())
+          assertEquals("binary_resume_invalid", refused { entity(sdk, ref).resume(token) }.code)
+        }
+      }
+    }
+
+    add("H32: an IETF upload that is complete before its last byte is refused") {
+      if ("ietf" == ref.dialect) {
+        val early = { patches: Int, s: Scripted ->
+          val (_, ent) = scriptedOpen(ref, s, chunked)
+          val err = conflicted("complete early") { ent.send(sessionContent(18)) }
+          assertTrue(err.message.contains("before its last byte"), err.message)
+          assertEquals(listOf(patches, 1), listOf(s.patches, s.reads))
+        }
+        for (stated in listOf(mapOf("upload-offset" to "1000"), mapOf())) {
+          early(1, Scripted(ref, append = { s, _, _, _ -> Said(204, stated + s.done(true)) }))
+        }
+        early(0, Scripted(ref, read = { s -> Said(200, mapOf("upload-offset" to "1000") + s.done(true),
+          mapOf("id" to "s1", "size" to s.size, "offset" to 1000)) }))
+      }
+    }
+
+    add("H32: a parameter on a header of the IETF dialect changes nothing") {
+      if ("ietf" == ref.dialect) {
+        val stated = { s: Scripted -> mapOf("upload-offset" to "${s.bytes.size};a=1",
+          "upload-length" to "${s.size};a", "upload-complete" to (if (s.complete) "?1" else "?0") + ";a=\"b;c\"",
+          "upload-limit" to "max-size=9000;a, max-append-size=2000;a=\"b\"") }
+        val s = Scripted(ref,
+          read = { s -> Said(200, stated(s), mapOf("id" to "s1", "offset" to s.bytes.size)) },
+          append = { s, offset, body, last ->
+            if (offset != s.bytes.size) {
+              null
+            } else {
+              s.bytes += body
+              s.complete = last
+              Said(204, stated(s))
+            }
+          })
+        val (_, ent) = scriptedOpen(ref, s)
+        assertSame(ent, ent.send(sessionContent(18)))
+        assertArrayEquals(sessionContent(18), s.bytes)
+        assertEquals(listOf(3, 1), listOf(s.patches, s.reads))
+      }
+    }
+
     add("H33: a server that rewinds after every success fails within attempts") {
       val s = Scripted(ref, append = { s, offset, body, _ ->
         when {
@@ -941,6 +1025,13 @@ internal class BinarySessionCases(private val t: BinaryTest, private val arguer:
       for (url in listOf("http://api.test/upload/s1", "https://cdn.test/upload/s1")) {
         assertEquals(url, (ent.resume(token(mapOf("url" to url))) as BinaryDelegate.SessionEntity).token()["url"])
       }
+    }
+
+    add("H39: a session whose Location is a query alone keeps the path of its create") {
+      val s = Scripted(ref)
+      s.location = "?upload_id=s1"
+      val (_, ent) = scriptedOpen(ref, s)
+      assertEquals(s.asked.substringBefore('?') + s.location, ent.token()["url"])
     }
 
     add("H39: resume() makes the token's URL and record a secret of the client") {

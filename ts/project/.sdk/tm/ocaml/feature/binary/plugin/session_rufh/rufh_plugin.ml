@@ -1,29 +1,34 @@
 (* ProjectName SDK binary feature, session-rufh plugin: "Resumable Uploads
- * for HTTP", pinned to draft-ietf-httpbis-resumable-upload-15 (interop
- * version 10). Appends carry Upload-Offset and Upload-Complete, the last one
+ * for HTTP", pinned to draft-ietf-httpbis-resumable-upload-16 (interop
+ * version 11). Appends carry Upload-Offset and Upload-Complete, the last one
  * true, and a server's Upload-Limit max-append-size bounds each. *)
 
 open Sdk_types
 
-let revision = "draft-ietf-httpbis-resumable-upload-15"
+let revision = "draft-ietf-httpbis-resumable-upload-16"
 
-let interop_version = "10"
+let interop_version = "11"
 
 let append_type = "application/partial-upload"
 
 let header (headers : (string * string) list) (name : string) : string =
   Option.value (List.assoc_opt name headers) ~default:""
 
+(* A value without the parameters a structured field may carry. *)
+let bare_item (text : string) : string =
+  String.trim (match String.index_opt text ';' with Some i -> String.sub text 0 i | None -> text)
+
 (* Digits only; a value past this platform's integer does not fit. *)
 let integer (headers : (string * string) list) (name : string) : stated_int =
-  match Sdk_binary.header_integer (Sdk_helpers.jo (List.map (fun (k, v) -> (k, Voxgig_struct.Str v)) headers)) name with
+  let bare = Voxgig_struct.Str (bare_item (header headers name)) in
+  match Sdk_binary.header_integer (Sdk_helpers.jo [(name, bare)]) name with
   | Sdk_binary.Undeclared -> Not_stated
   | Sdk_binary.Unfit -> Unfit_int
   | Sdk_binary.Declared n -> Stated n
 
 (* Upload-Complete is a structured boolean; anything else says nothing. *)
 let complete_of (headers : (string * string) list) : bool option =
-  match String.trim (header headers "upload-complete") with
+  match bare_item (header headers "upload-complete") with
   | "?1" -> Some true
   | "?0" -> Some false
   | _ -> None
@@ -34,7 +39,7 @@ let limit_of (headers : (string * string) list) : int option =
   List.find_map (fun item ->
       match String.index_opt item '=' with
       | Some i when String.trim (String.sub item 0 i) = "max-append-size" ->
-        (match Sdk_binary.digits_int (String.trim (String.sub item (i + 1) (String.length item - i - 1))) with
+        (match Sdk_binary.digits_int (bare_item (String.sub item (i + 1) (String.length item - i - 1))) with
          | Some n when 0 < n -> Some n
          | _ -> None)
       | _ -> None) (String.split_on_char ',' (header headers "upload-limit"))

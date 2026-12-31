@@ -6,7 +6,7 @@ import java.security.MessageDigest
 import java.util.{ArrayList, Base64, Collections, LinkedHashMap, WeakHashMap, List => JList, Map => JMap}
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.feature.{BinaryFeature, BinarySessionPlugin}
-import SCALAPACKAGE.utility.{Media, Origin, Transfer}
+import SCALAPACKAGE.utility.{Fetcher, Media, Origin, Transfer}
 import SCALAPACKAGE.utility.struct.Struct
 
 // What the SDK knows of one session, kept for as long as its entity instance
@@ -18,6 +18,7 @@ private final class SessionState {
   var offset: java.lang.Long = null
   var sha256: String = null
   var resumed: Boolean = false
+  var refused: java.lang.Integer = null
 }
 
 private final case class SessionRead(offset: Long, size: java.lang.Long, limit: java.lang.Long,
@@ -61,7 +62,7 @@ final class BinarySessions(feature: BinaryFeature) {
       val from = new URI(ctx.spec.url)
       one.origin = Transfer.origin(from)
       if (location.nonEmpty) {
-        val at = from.resolve(location)
+        val at = Fetcher.resolveLocation(from, location)
         one.location = at.toString
         // The session keeps this URL, so its mask outlives the call that met it.
         if (Transfer.origin(at) != one.origin) capability(ctx, JMap.of("url", one.location))
@@ -90,6 +91,7 @@ final class BinarySessions(feature: BinaryFeature) {
     if (size != null) token.put("size", size)
     if (one.location != null) token.put("url", one.location)
     if (one.sha256 != null && whole(one.offset)) token.put("sha256", one.sha256)
+    if (one.refused != null) token.put("refused", one.refused)
     capability(ctx, token)
     token
   }
@@ -121,6 +123,7 @@ final class BinarySessions(feature: BinaryFeature) {
       case s: String if Digest.matcher(s).matches() =>
       case _ => throw invalid("holds a digest that is not a SHA-256 value")
     }
+    if (token.get("refused") != null) throw invalid("is of an upload that was refused: open a new one")
     var url: URI = null
     if (token.get("url") != null) {
       url = token.get("url") match {
@@ -178,6 +181,9 @@ final class BinarySessions(feature: BinaryFeature) {
 
   private def run(entity: SdkEntity, ctx: Context, defn: JMap[String, Object], dialect: BinarySessionPlugin,
       one: SessionState, cursor: SessionCursor, opts: JMap[String, Object], ctrl: JMap[String, Object]): Object = {
+    if (one.refused != null) {
+      throw conflict(ctx, "ended with HTTP " + one.refused + " and takes no more bytes: open a new one")
+    }
     val options = asMap(feature.optionsOf.get("session"))
     val attempts = Transfer.numericOption(options.get("attempts"), Attempts, 1L)
     var chunk = Transfer.numericOption(if (opts == null) null else opts.get("chunk"),
@@ -240,7 +246,7 @@ final class BinarySessions(feature: BinaryFeature) {
     verify(ctx, one, cursor, first.offset)
 
     val loop = new SessionLoop(ctx, one, cursor, size, attempts, first.offset)
-    loop.complete = first.offset == size && (!signals || java.lang.Boolean.TRUE == first.complete)
+    loop.judge(first.complete, signals)
 
     var broke = false
     while (!loop.complete && !broke) {
@@ -248,14 +254,19 @@ final class BinarySessions(feature: BinaryFeature) {
       val end = loop.offset + length
       val fin = end == size
       loop.sent = Math.max(loop.sent, end)
-      var answer: JMap[String, String] = null
+      val record = transfer(dialect, "append", dialect.appendHeaders(loop.offset, length, fin))
       var failed = false
-      try answer = append(entity, defn, dialect, cursor, loop.offset, length, size, ctrl)
+      try append(entity, defn, record, cursor, loop.offset, length, ctrl)
       catch {
         case err: RuntimeException =>
           val code = err match { case e: SdkError => e.code; case _ => null }
           if ("request_aborted" == code || aborted(ctrl)) throw err
           val status = err match { case e: SdkError => e.status; case _ => -1 }
+          // The upload is whole, and what it was for refused it: no append changes that.
+          if (400 <= status && signals && java.lang.Boolean.TRUE == dialect.completeOf(answerOf(record))) {
+            one.refused = java.lang.Integer.valueOf(status)
+            throw err
+          }
           if (404 == status || 410 == status) throw gone(ctx, status)
           if (!cursor.replayable) {
             cursor.failed = true
@@ -270,8 +281,11 @@ final class BinarySessions(feature: BinaryFeature) {
       }
 
       if (!failed) {
+        val answer = answerOf(record)
         var moved = dialect.offsetOf(answer)
         val confirms = if (signals) dialect.completeOf(answer) else null
+        // An answer that says only whether the upload is complete took the whole append.
+        if (Transfer.Undeclared == moved && !fin && confirms != null) moved = end
         var settled = false
         if (Transfer.Undeclared == moved) {
           if (!(signals && fin)) throw conflict(ctx, "answered an append without the offset it reached")
@@ -286,6 +300,7 @@ final class BinarySessions(feature: BinaryFeature) {
         if (!settled) {
           val was = loop.offset
           loop.settle(loop.stated(moved))
+          if (java.lang.Boolean.TRUE == confirms) loop.judge(confirms, signals)
           if (fin && loop.offset == size) {
             if (lastAnswerCompletes(signals, confirms)) loop.complete = true
             else {
@@ -362,14 +377,12 @@ final class BinarySessions(feature: BinaryFeature) {
       if (dialect.signals) dialect.completeOf(answer) else null)
   }
 
-  private def append(entity: SdkEntity, defn: JMap[String, Object], dialect: BinarySessionPlugin,
-      cursor: SessionCursor, offset: Long, length: Long, size: Long, ctrl: JMap[String, Object]): JMap[String, String] = {
-    val record = transfer(dialect, "append", dialect.appendHeaders(offset, length, offset + length == size))
+  private def append(entity: SdkEntity, defn: JMap[String, Object], record: JMap[String, Object],
+      cursor: SessionCursor, offset: Long, length: Long, ctrl: JMap[String, Object]): Unit = {
     record.put("total", java.lang.Long.valueOf(length))
     val data = new LinkedHashMap[String, Object]()
     data.put(Media.RawBody, new SessionSlice(cursor, offset, length))
     operate(entity, String.valueOf(defn.get("append")), data, callCtrl(ctrl, record))
-    answerOf(record)
   }
 }
 
@@ -575,9 +588,17 @@ private final class SessionLoop(ctx: Context, one: SessionState, cursor: Session
     if (one.sha256 == null) cursor.prefix = null
   }
 
+  // The server's word completes an upload at its last byte, and refuses one before it.
+  def judge(said: java.lang.Boolean, signals: Boolean): Unit = {
+    if (java.lang.Boolean.TRUE == said && offset < size) {
+      throw BinarySessions.conflict(ctx, "marked the upload complete before its last byte")
+    }
+    complete = offset == size && (!signals || java.lang.Boolean.TRUE == said)
+  }
+
   def reread(read: SessionRead, signals: Boolean): Unit = {
     settle(stated(read.offset))
-    complete = offset == size && (!signals || java.lang.Boolean.TRUE == read.complete)
+    judge(read.complete, signals)
   }
 }
 

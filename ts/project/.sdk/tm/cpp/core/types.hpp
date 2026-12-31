@@ -237,8 +237,9 @@ struct BinaryResumeToken {
 };
 
 // An upload session's token: plain data, and a capability. `size` is -1
-// where it is not known; an empty `url` or `sha256` is none. Request data is
-// a closed value union, so the token is a record of its own.
+// where it is not known; an empty `url` or `sha256` is none; `refused` is the
+// status its target refused the upload with, else 0. Request data is a closed
+// value union, so the token is a record of its own.
 struct BinarySessionToken {
   std::string entity;
   std::string dialect;
@@ -247,6 +248,7 @@ struct BinarySessionToken {
   int64_t size = -1;
   std::string url;
   std::string sha256;
+  int refused = 0;
 
   Value toValue() const {
     Value m = vmap();
@@ -256,6 +258,7 @@ struct BinarySessionToken {
     if (0 <= size) map_put(v, "size", Value(size));
     if (!url.empty()) map_put(v, "url", Value(url));
     if (!sha256.empty()) map_put(v, "sha256", Value(sha256));
+    if (0 != refused) map_put(v, "refused", Value(refused));
     return v;
   }
 
@@ -296,6 +299,9 @@ struct BinarySessionToken {
     t.dialect = dialect.as_string();
     t.url = as_str(url);
     t.sha256 = as_str(sha);
+    Value refused = getp(v, "refused");
+    int64_t status = 0;
+    if (!is_nullish(refused)) t.refused = whole(refused, status) && 0 != status ? static_cast<int>(status) : -1;
     return t;
   }
 
@@ -306,7 +312,7 @@ struct BinarySessionToken {
 
 // What the SDK knows of one upload session, kept on its entity instance for
 // as long as that lives: where the create said it is, and how far it has
-// gone. -1 and "" are not known.
+// gone. -1 and "" are not known; `refused` is 0 for an upload that was not.
 struct BinarySessionState {
   std::string location;
   std::string origin;
@@ -314,6 +320,7 @@ struct BinarySessionState {
   int64_t offset = -1;
   std::string sha256;
   bool resumed = false;
+  int refused = 0;
 };
 
 // A session entity's model fact: its dialect and the operations it runs.

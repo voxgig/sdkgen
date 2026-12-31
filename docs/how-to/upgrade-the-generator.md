@@ -8779,6 +8779,38 @@ again the stored `202`, for five seconds or its `ttl`.
 [A file that is not ready](../reference/features.md#a-file-that-is-not-ready)
 has the full rule.
 
+### Check that your API speaks revision 16 of the IETF upload draft
+
+An SDK with the `session-rufh` plugin now speaks revision 16 of "Resumable
+Uploads for HTTP". Its requests carry `Upload-Draft-Interop-Version: 11`,
+where they carried `10`. The two revisions move a file in the same steps, but
+a server that takes version 10 alone can refuse the requests, so update the
+server first. An upload session that speaks `tus` is as it was.
+
+`send()` also follows the draft where it did not:
+
+- An error that carries `Upload-Complete: ?1`, such as a `422` for a file that
+  the API does not take, fails `send()` with that status. Before, `send()`
+  read the offset again, found the upload complete, and resolved as if the API
+  had taken the file.
+- An append answered with `Upload-Complete: ?0` and no offset, as in the
+  draft's own example, counts as taken whole. Before, `send()` failed with
+  `binary_session_conflict`.
+- An upload that the server marks complete before its last byte fails at once
+  with `binary_session_conflict`. Before, `send()` went on appending until the
+  server refused it.
+- A header value that carries parameters, such as `?1;x=y`, is read without
+  them.
+
+An upload that the API refused takes no more bytes, and its token holds the
+status as `refused`, which `resume()` does not take. Code that writes a whole
+token record as a literal has to name the new field: `refused: None` in
+`rust`, and `sk_refused = None` in `ocaml`.
+
+In `java`, `kotlin`, and `scala`, the token of a session whose `Location` is a
+query alone, such as `?upload_id=s1`, now holds the URL with its whole path.
+Before, the path had lost its last segment.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests

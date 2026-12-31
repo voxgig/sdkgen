@@ -364,15 +364,12 @@ inline Offset offsetRead(const Env& env, const BinarySessionCall& call, const Bi
   return out;
 }
 
-inline BinaryHeaders append(const Env& env, const BinarySessionCall& call, const BinaryPluginPtr& dialect,
-                            const CursorPtr& cursor, int64_t offset, int64_t length, int64_t size,
-                            const Value& ctrl) {
+inline void append(const BinarySessionCall& call, const BinaryTransferPtr& t, const CursorPtr& cursor,
+                   int64_t offset, int64_t length, const Value& ctrl) {
   BinarySource body = binary::bytes(std::string(), std::nullopt, cursor->source.type);
   body.reader = std::make_shared<SliceReader>(cursor, offset, length);
-  auto t = transfer(env, dialect, "append", dialect->appendHeaders(offset, length, offset + length == size));
   t->total = length;
   runOp(call, call.def.append, runCtrl(ctrl, t), BinarySources{ { "$body", std::move(body) } });
-  return answered(t);
 }
 
 // Every offset the server states after the first read: within what was sent
@@ -400,6 +397,14 @@ struct Judge {
     }
     acked = std::max(acked, told);
     return told;
+  }
+
+  // The server's word completes an upload at its last byte, and refuses one before it.
+  bool completes(int64_t at, const std::optional<bool>& said, bool signals) const {
+    if (said.value_or(false) && at < size) {
+      throw conflict(ctx, "marked the upload complete before its last byte");
+    }
+    return at == size && (!signals || said.value_or(false));
   }
 };
 
@@ -430,6 +435,10 @@ inline void sendLoop(const Env& env, const BinarySessionCall& call, const Binary
                      const CursorPtr& cursor, const Value& opts, const Value& ctrl) {
   CtxPtr ctx = ctxOf(call);
   BinarySessionState& state = call.entity->binarySession;
+  if (0 != state.refused) {
+    throw conflict(ctx, "ended with HTTP " + std::to_string(state.refused) + " and takes no more "
+      "bytes: open a new one");
+  }
   Value options = getp(env.options, "session");
   int64_t attempts = util::numericOption(getp(options, "attempts"), ATTEMPTS, 1);
   int64_t chunk = util::numericOption(getp(opts, "chunk"),
@@ -487,7 +496,7 @@ inline void sendLoop(const Env& env, const BinarySessionCall& call, const Binary
   int64_t offset = first.offset;
   Judge judge{ ctx, size, attempts, offset, offset };
   int64_t failures = 0;
-  bool complete = offset == size && (!signals || (first.complete && *first.complete));
+  bool complete = judge.completes(offset, first.complete, signals);
 
   auto settle = [&](int64_t at) {
     offset = at;
@@ -499,7 +508,7 @@ inline void sendLoop(const Env& env, const BinarySessionCall& call, const Binary
   auto reread = [&]() {
     Offset read = offsetRead(env, call, dialect, ctrl);
     settle(judge.stated(read.offset));
-    complete = offset == size && (!signals || (read.complete && *read.complete));
+    complete = judge.completes(offset, read.complete, signals);
   };
 
   while (!complete) {
@@ -507,11 +516,16 @@ inline void sendLoop(const Env& env, const BinarySessionCall& call, const Binary
     int64_t end = offset + length;
     bool finalAppend = end == size;
     judge.sent = std::max(judge.sent, end);
-    BinaryHeaders answer;
+    auto t = transfer(env, dialect, "append", dialect->appendHeaders(offset, length, finalAppend));
     try {
-      answer = append(env, call, dialect, cursor, offset, length, size, ctrl);
+      append(call, t, cursor, offset, length, ctrl);
     } catch (const SdkErrorPtr& err) {
       if ("request_aborted" == err->code || cancelled(ctrl)) throw;
+      // The upload is whole, and what it was for refused it: no append changes that.
+      if (400 <= err->status && signals && dialect->completeOf(answered(t)).value_or(false)) {
+        state.refused = err->status;
+        throw;
+      }
       if (404 == err->status || 410 == err->status) throw gone(ctx, err->status);
       if (!cursor->replayable()) {
         cursor->failed = true;
@@ -525,8 +539,11 @@ inline void sendLoop(const Env& env, const BinarySessionCall& call, const Binary
       continue;
     }
 
+    BinaryHeaders answer = answered(t);
     std::optional<bool> confirms = signals ? dialect->completeOf(answer) : std::nullopt;
     int64_t moved = dialect->offsetOf(answer);
+    // An answer that says only whether the upload is complete took the whole append.
+    if (-1 == moved && !finalAppend && confirms) moved = end;
     if (-1 == moved) {
       if (!(signals && finalAppend)) throw conflict(ctx, "answered an append without the offset it reached");
       if (!(confirms && *confirms)) {
@@ -538,6 +555,7 @@ inline void sendLoop(const Env& env, const BinarySessionCall& call, const Binary
     }
     int64_t was = offset;
     settle(judge.stated(moved));
+    if (confirms.value_or(false)) complete = judge.completes(offset, confirms, signals);
     if (finalAppend && offset == size) {
       if (lastConfirms(signals, confirms)) {
         complete = true;
@@ -613,6 +631,7 @@ inline BinarySessionToken token(const BinarySessionCall& call) {
   t.size = 0 <= state.size ? state.size : wholeOf(getp(record, "size"));
   t.url = state.location;
   if (0 <= state.offset) t.sha256 = state.sha256;
+  t.refused = state.refused;
   capability(ctxOf(call), t);
   return t;
 }
@@ -634,6 +653,7 @@ inline SdkEntityPtr resume(const BinarySessionCall& call, const BinarySessionTok
   if (!token.sha256.empty() && !digestForm(token.sha256)) {
     throw invalid(ctx, "holds a digest that is not a SHA-256 value");
   }
+  if (0 != token.refused) throw invalid(ctx, "is of an upload that was refused: open a new one");
   std::string location;
   if (!token.url.empty()) {
     std::optional<util::Origin> o = util::originParts(token.url);

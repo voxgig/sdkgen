@@ -3491,7 +3491,7 @@ class _SessionHandler(http.server.BaseHTTPRequestHandler):
         if "tus" == k["dialect"] and ("1.0.0" != headers.get("tus-resumable") or
                                       "application/offset+octet-stream" != ctype):
             return self._send(412, own, b"")
-        if "ietf" == k["dialect"] and ("10" != headers.get("upload-draft-interop-version") or
+        if "ietf" == k["dialect"] and ("11" != headers.get("upload-draft-interop-version") or
                                        "application/partial-upload" != ctype):
             return self._send(400, {}, b"")
         if "advance" == fault:
@@ -3577,8 +3577,9 @@ def _body_of(body):
 # A session server that keeps one upload and answers as its dialect does,
 # unless the case's script answers first.
 class _ScriptedSession:
-    def __init__(self, ref, read=None, append=None):
+    def __init__(self, ref, read=None, append=None, location=None):
         self.ref, self.read, self.append = ref, read, append
+        self.location, self.asked = location, ""
         self.size, self.bytes, self.patches, self.reads = 0, b"", 0, 0
         self.puts, self.complete = [], False
 
@@ -3600,7 +3601,8 @@ class _ScriptedSession:
         if "POST" == method:
             self.size = int(json.loads(body.decode("utf-8") or "{}").get("size"))
             self.complete = tus and 0 == self.size
-            return self.say(201, {"location": urlsplit(fullurl).path + "/s1"},
+            self.asked = fullurl
+            return self.say(201, {"location": self.location or urlsplit(fullurl).path + "/s1"},
                             {"id": "s1", "size": self.size, "offset": 0}), None
         if "GET" == method:
             self.reads += 1
@@ -3962,6 +3964,85 @@ def _session_cases():
         assert ent.send(_session_content(18)) is ent
         assert second.bytes == _session_content(18)
 
+    @add("H32: an IETF append answered with Upload-Complete alone took all it was sent")
+    def _(ref):
+        if "ietf" != ref["dialect"]:
+            return
+
+        def append(s, offset, body, last):
+            if offset != len(s.bytes):
+                return None
+            s.bytes += body
+            s.complete = last
+            return 204, _ietf_done(ref, last)
+        s = _ScriptedSession(ref, append=append)
+        _, ent = _scripted_open(ref, s, {"session": {"chunk": 1000}})
+        assert ent.send(_session_content(18)) is ent
+        assert s.bytes == _session_content(18)
+        assert (5, 1) == (s.patches, s.reads)
+
+    @add("H32: an IETF upload whose target refuses it is over")
+    def _(ref):
+        if "ietf" != ref["dialect"]:
+            return
+        for status, at in ((403, 1), (422, 5)):
+            def append(s, _offset, body, _last, status=status, at=at):
+                if at != s.patches:
+                    return None
+                s.bytes += body
+                s.complete = True
+                return status, _ietf_done(ref, True), {"message": "refused"}
+            s = _ScriptedSession(ref, append=append)
+            sdk, ent = _scripted_open(ref, s, {"session": {"chunk": 1000}})
+            assert status == _refused(lambda ent=ent: ent.send(_session_content(18))).status
+            again = _conflicted(lambda ent=ent: ent.send(_session_content(18)), "sent again")
+            assert "ended with HTTP " + str(status) in str(again), str(again)
+            assert (at, 1) == (s.patches, s.reads), status
+            token = json.loads(json.dumps(ent.token()))
+            assert status == token["refused"]
+            _refused(lambda sdk=sdk, token=token: getattr(sdk, ref["accessor"])().resume(token),
+                     "binary_resume_invalid")
+
+    @add("H32: an IETF upload that is complete before its last byte is refused")
+    def _(ref):
+        if "ietf" != ref["dialect"]:
+            return
+
+        def early(patches, **script):
+            s = _ScriptedSession(ref, **script)
+            _, ent = _scripted_open(ref, s, {"session": {"chunk": 1000}})
+            err = _conflicted(lambda: ent.send(_session_content(18)), "complete early")
+            assert "before its last byte" in str(err), str(err)
+            assert (patches, 1) == (s.patches, s.reads)
+
+        for stated in ({"upload-offset": "1000"}, {}):
+            early(1, append=lambda s, o, b, l, stated=stated: (204, dict(stated, **_ietf_done(ref, True))))
+        early(0, read=lambda s: (200, dict({"upload-offset": "1000"}, **_ietf_done(ref, True)),
+                                 {"id": "s1", "size": s.size, "offset": 1000}))
+
+    @add("H32: a parameter on a header of the IETF dialect changes nothing")
+    def _(ref):
+        if "ietf" != ref["dialect"]:
+            return
+
+        def stated(s):
+            return {"upload-offset": str(len(s.bytes)) + ";a=1", "upload-length": str(s.size) + ";a",
+                    "upload-complete": ("?1" if s.complete else "?0") + ';a="b;c"',
+                    "upload-limit": 'max-size=9000;a, max-append-size=2000;a="b"'}
+
+        def append(s, offset, body, last):
+            if offset != len(s.bytes):
+                return None
+            s.bytes += body
+            s.complete = last
+            return 204, stated(s)
+        s = _ScriptedSession(ref, append=append,
+                             read=lambda s: (200, stated(s), {"id": "s1", "offset": len(s.bytes)}))
+        _, ent = _scripted_open(ref, s)
+        assert ent.send(_session_content(18)) is ent
+        assert s.bytes == _session_content(18)
+        assert (3, 1) == (s.patches, s.reads)
+
     @add("H33: a server that rewinds after every success fails within attempts")
     def _(ref):
         def append(s, offset, body, _last):
@@ -4112,6 +4193,12 @@ def _session_cases():
             assert "binary_resume_invalid" == getattr(err, "code", None), (extra, str(err))
         for url in ("http://api.test/upload/s1", "https://cdn.test/upload/s1"):
             assert url == ent.resume(token(url=url)).token()["url"]
+
+    @add("H39: a session whose Location is a query alone keeps the path of its create")
+    def _(ref):
+        s = _ScriptedSession(ref, location="?upload_id=s1")
+        _, ent = _scripted_open(ref, s)
+        assert s.asked.split("?")[0] + "?upload_id=s1" == ent.token()["url"]
 
     @add("H39: resume() makes the token's URL and record a secret of the client")
     def _(ref):

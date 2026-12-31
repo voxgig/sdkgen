@@ -366,7 +366,7 @@ final class BinaryUpload {
         answer(out, 412, own, null);
         return;
       }
-      if ("ietf".equals(k.dialect) && (!"10".equals(headers.get("upload-draft-interop-version"))
+      if ("ietf".equals(k.dialect) && (!"11".equals(headers.get("upload-draft-interop-version"))
           || !"application/partial-upload".equals(type))) {
         answer(out, 400, Map.of(), null);
         return;
@@ -528,6 +528,8 @@ final class BinaryUpload {
     int reads = 0;
     final List<String> puts = new ArrayList<>();
     boolean complete = false;
+    String location;
+    String asked;
 
     Scripted(Ref ref, ReadScript onRead, AppendScript onAppend) {
       this.ref = ref;
@@ -579,7 +581,10 @@ final class BinaryUpload {
         Object spec = Json.parse(new String(body, StandardCharsets.UTF_8));
         this.size = ((Number) ((Map<String, Object>) spec).get("size")).longValue();
         this.complete = tus() && 0 == this.size;
-        return say(new Said(201, Map.of("location", java.net.URI.create(url).getPath() + "/s1"),
+        this.asked = url;
+        String at = this.location != null ? this.location
+            : java.net.URI.create(url).getPath() + "/s1";
+        return say(new Said(201, Map.of("location", at),
             "{\"id\":\"s1\",\"size\":" + this.size + ",\"offset\":0}"));
       }
       if ("GET".equals(method)) {
@@ -1074,6 +1079,103 @@ final class BinaryUpload {
       assertArrayEquals(content(18), confirmed.bytes);
     }));
 
+    cases.add(new RefCase("H32: an IETF append answered with Upload-Complete alone took all it "
+        + "was sent", (ref) -> {
+      if (!"ietf".equals(ref.dialect())) {
+        return;
+      }
+      Scripted s = new Scripted(ref, null, (t, offset, body, last) -> {
+        if (offset != t.bytes.length) {
+          return null;
+        }
+        t.bytes = concat(t.bytes, body);
+        t.complete = last;
+        return new Said(204, t.done(last), null);
+      });
+      Opened o = scriptedOpen(ref, s, session("chunk", 1000));
+      assertSame(o.ent(), send(o.ent(), content(18), null, null));
+      assertArrayEquals(content(18), s.bytes);
+      assertEquals(List.of(5, 1), List.of(s.patches, s.reads));
+    }));
+
+    cases.add(new RefCase("H32: an IETF upload whose target refuses it is over", (ref) -> {
+      if (!"ietf".equals(ref.dialect())) {
+        return;
+      }
+      for (int[] row : new int[][] {{403, 1}, {422, 5}}) {
+        Scripted s = new Scripted(ref, null, (t, offset, body, last) -> {
+          if (row[1] != t.patches) {
+            return null;
+          }
+          t.bytes = concat(t.bytes, body);
+          t.complete = true;
+          return new Said(row[0], t.done(true), "{\"message\":\"refused\"}");
+        });
+        Opened o = scriptedOpen(ref, s, session("chunk", 1000));
+        assertEquals(row[0],
+            BinaryTest.refused(() -> send(o.ent(), content(18), null, null)).status);
+        assertTrue(conflicted(() -> send(o.ent(), content(18), null, null), "sent again")
+            .getMessage().contains("ended with HTTP " + row[0]));
+        assertEquals(List.of(row[1], 1), List.of(s.patches, s.reads));
+        Map<String, Object> token =
+            (Map<String, Object>) Json.parse(Struct.jsonify(token(o.ent())));
+        assertEquals(row[0], ((Number) token.get("refused")).intValue());
+        assertEquals("binary_resume_invalid",
+            BinaryTest.refused(() -> resume(entity(o.sdk(), ref), token)).code);
+      }
+    }));
+
+    cases.add(new RefCase("H32: an IETF upload that is complete before its last byte is refused",
+        (ref) -> {
+      if (!"ietf".equals(ref.dialect())) {
+        return;
+      }
+      List<Scripted> early = new ArrayList<>();
+      for (Map<String, String> stated : List.of(Map.of("upload-offset", "1000"),
+          Map.<String, String>of())) {
+        early.add(new Scripted(ref, null, (t, offset, body, last) -> {
+          Map<String, String> h = new LinkedHashMap<>(t.done(true));
+          h.putAll(stated);
+          return new Said(204, h, null);
+        }));
+      }
+      early.add(new Scripted(ref, (t) -> {
+        Map<String, String> h = new LinkedHashMap<>(t.done(true));
+        h.put("upload-offset", "1000");
+        return new Said(200, h, "{\"id\":\"s1\",\"size\":" + t.size + ",\"offset\":1000}");
+      }, null));
+      for (Scripted s : early) {
+        Opened o = scriptedOpen(ref, s, session("chunk", 1000));
+        assertTrue(conflicted(() -> send(o.ent(), content(18), null, null), "complete early")
+            .getMessage().contains("before its last byte"));
+        assertEquals(List.of(s.onRead == null ? 1 : 0, 1), List.of(s.patches, s.reads));
+      }
+    }));
+
+    cases.add(new RefCase("H32: a parameter on a header of the IETF dialect changes nothing",
+        (ref) -> {
+      if (!"ietf".equals(ref.dialect())) {
+        return;
+      }
+      java.util.function.Function<Scripted, Map<String, String>> stated = (t) -> Map.of(
+          "upload-offset", t.bytes.length + ";a=1", "upload-length", t.size + ";a",
+          "upload-complete", (t.complete ? "?1" : "?0") + ";a=\"b;c\"",
+          "upload-limit", "max-size=9000;a, max-append-size=2000;a=\"b\"");
+      Scripted s = new Scripted(ref, (t) -> new Said(200, stated.apply(t), t.record()),
+          (t, offset, body, last) -> {
+        if (offset != t.bytes.length) {
+          return null;
+        }
+        t.bytes = concat(t.bytes, body);
+        t.complete = last;
+        return new Said(204, stated.apply(t), null);
+      });
+      Opened o = scriptedOpen(ref, s, Map.of());
+      assertSame(o.ent(), send(o.ent(), content(18), null, null));
+      assertArrayEquals(content(18), s.bytes);
+      assertEquals(List.of(3, 1), List.of(s.patches, s.reads));
+    }));
+
     cases.add(new RefCase("H33: a server that rewinds after every success fails within attempts",
         (ref) -> {
       Scripted s = new Scripted(ref, null, (t, offset, body, last) -> {
@@ -1251,6 +1353,14 @@ final class BinaryUpload {
       for (String url : List.of("http://api.test/upload/s1", "https://cdn.test/upload/s1")) {
         assertEquals(url, token(resume(ent, tokenOf(ref, opts("url", url)))).get("url"));
       }
+    }));
+
+    cases.add(new RefCase("H39: a session whose Location is a query alone keeps the path of its "
+        + "create", (ref) -> {
+      Scripted s = scripted(ref);
+      s.location = "?upload_id=s1";
+      Opened o = scriptedOpen(ref, s, Map.of());
+      assertEquals(s.asked.split("\\?")[0] + s.location, token(o.ent()).get("url"));
     }));
 
     cases.add(new RefCase("H39: resume() makes the token's URL and record a secret of the "

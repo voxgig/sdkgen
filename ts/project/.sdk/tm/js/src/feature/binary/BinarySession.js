@@ -319,6 +319,7 @@ class BinarySessions {
     if (null == token.size) delete token.size
     if (null != state.location) token.url = state.location
     if (null != state.sha256 && whole(state.offset)) token.sha256 = state.sha256
+    if (null != state.refused) token.refused = state.refused
     this.#capability(entity._entctx, token)
     return token
   }
@@ -346,6 +347,9 @@ class BinarySessions {
     }
     if (null != token.sha256 && !('string' === typeof token.sha256 && DIGEST.test(token.sha256))) {
       throw invalid('holds a digest that is not a SHA-256 value')
+    }
+    if (null != token.refused) {
+      throw invalid('is of an upload that was refused: open a new one')
     }
     let url
     if (null != token.url) {
@@ -407,6 +411,10 @@ class BinarySessions {
 
   async #send(entity, def, dialect, state, cursor, opts, ctrl) {
     const ctx = entity._entctx
+    if (null != state.refused) {
+      throw conflict(ctx, 'ended with HTTP ' + state.refused + ' and takes no more bytes: ' +
+        'open a new one')
+    }
     const options = this.#feature._options.session || {}
     const attempts = numericOption(options.attempts, ATTEMPTS, 1)
     let chunk = numericOption(opts?.chunk, numericOption(options.chunk, CHUNK, 1), 1)
@@ -461,7 +469,7 @@ class BinarySessions {
     let sent = offset
     let failures = 0
     let rewinds = 0
-    let complete = offset === size && (!signals || true === first.complete)
+    let complete = false
 
     // An offset the server states: whole, within what was sent and the
     // size; one behind what it acknowledged is a rewind, which no later
@@ -481,6 +489,13 @@ class BinarySessions {
       acked = Math.max(acked, told)
       return told
     }
+    // The server's word completes an upload at its last byte, and refuses one before it.
+    const judge = (said) => {
+      if (true === said && offset < size) {
+        throw conflict(ctx, 'marked the upload complete before its last byte')
+      }
+      complete = offset === size && (!signals || true === said)
+    }
     const settle = async (at) => {
       offset = at
       state.offset = at
@@ -490,21 +505,27 @@ class BinarySessions {
     const reread = async () => {
       const read = await this.#offset(entity, def, dialect, ctrl)
       await settle(stated(read.offset))
-      complete = offset === size && (!signals || true === read.complete)
+      judge(read.complete)
     }
+    judge(first.complete)
 
     while (!complete) {
       const length = Math.min(chunk, size - offset)
       const end = offset + length
       const final = end === size
       sent = Math.max(sent, end)
-      let answer
+      const transfer = this.#transfer(dialect, 'append', dialect.appendHeaders(offset, length, final))
       try {
-        answer = await this.#append(entity, def, dialect, cursor, offset, length, size, ctrl)
+        await this.#append(entity, def, transfer, cursor, offset, length, ctrl)
       }
       catch (err) {
         if ('request_aborted' === err?.code || true === ctrl?.signal?.aborted) throw err
         const status = Number(err?.status)
+        // The upload is whole, and what it was for refused it: no append changes that.
+        if (400 <= status && signals && true === dialect.completeOf(transfer.session.answer || {})) {
+          state.refused = status
+          throw err
+        }
         if (404 === status || 410 === status) {
           throw gone(ctx, status)
         }
@@ -520,8 +541,13 @@ class BinarySessions {
         continue
       }
 
+      const answer = transfer.session.answer || {}
       let moved = dialect.offsetOf(answer)
       const confirms = signals ? dialect.completeOf(answer) : undefined
+      // An answer that says only whether the upload is complete took the whole append.
+      if (undefined === moved && !final && undefined !== confirms) {
+        moved = end
+      }
       if (undefined === moved) {
         if (!(signals && final)) {
           throw conflict(ctx, 'answered an append without the offset it reached')
@@ -535,6 +561,7 @@ class BinarySessions {
       }
       const was = offset
       await settle(stated(moved))
+      if (true === confirms) judge(true)
       if (final && offset === size) {
         if (!signals || false !== confirms) {
           complete = true
@@ -632,15 +659,10 @@ class BinarySessions {
     return { offset, size, limit: dialect.limitOf?.(answer), complete: dialect.completeOf?.(answer) }
   }
 
-  async #append(entity, def, dialect, cursor,
-    offset, length, size, ctrl) {
-    const ctx = entity._entctx
-    const body = cursor.slice(ctx, offset, length)
-    const transfer = this.#transfer(dialect, 'append',
-      dialect.appendHeaders(offset, length, offset + length === size))
+  async #append(entity, def, transfer, cursor, offset, length, ctrl) {
+    const body = cursor.slice(entity._entctx, offset, length)
     transfer.total = length
     await entity[def.append]({ [RAW_BODY]: body }, { ...(ctrl || {}), progress: undefined, transfer })
-    return transfer.session.answer || {}
   }
 }
 

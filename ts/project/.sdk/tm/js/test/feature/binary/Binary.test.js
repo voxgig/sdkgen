@@ -1543,7 +1543,7 @@ describe('binary: resume', { skip: SKIP || lacking('resume', READ) }, () => {
 
 // Every upload session entity this SDK has, driven by send() against a
 // listener that speaks the entity's dialect (tus 1.0.0, or the IETF draft
-// "Resumable Uploads for HTTP", revision 15) and misbehaves per case: drops
+// "Resumable Uploads for HTTP", revision 16) and misbehaves per case: drops
 // the connection mid-append, moves the offset on, expires the session, or
 // puts it on another origin.
 
@@ -1651,7 +1651,7 @@ describe('binary: session', {
           'application/offset+octet-stream' !== type)) {
           return answer(res, 412, own)
         }
-        if ('ietf' === k.dialect && ('10' !== req.headers['upload-draft-interop-version'] ||
+        if ('ietf' === k.dialect && ('11' !== req.headers['upload-draft-interop-version'] ||
           'application/partial-upload' !== type)) {
           return answer(res, 400, {})
         }
@@ -1867,7 +1867,7 @@ describe('binary: session', {
   // A session server that keeps one upload and answers as its dialect does,
   // unless the case's script answers first.
   const scriptedSession = (ref, script = {}) => {
-    const s = { size: 0, bytes: Buffer.alloc(0), patches: 0, reads: 0, puts: [], complete: false }
+    const s = { size: 0, bytes: Buffer.alloc(0), patches: 0, reads: 0, puts: [], complete: false, asked: '' }
     const say = (said) => new Response(null == said.body ? null : JSON.stringify(said.body), {
       status: said.status,
       headers: {
@@ -1882,7 +1882,8 @@ describe('binary: session', {
       if ('POST' === method) {
         s.size = Number(JSON.parse(body.toString('utf8') || '{}').size)
         s.complete = 'tus' === ref.dialect && 0 === s.size
-        return say({ status: 201, headers: { location: new URL(url).pathname + '/s1' },
+        s.asked = url
+        return say({ status: 201, headers: { location: script.location ?? new URL(url).pathname + '/s1' },
           body: { id: 's1', size: s.size, offset: 0 } })
       }
       if ('GET' === method) {
@@ -2066,6 +2067,82 @@ describe('binary: session', {
     deepStrictEqual(confirmed.bytes, sessionContent(18))
   })
 
+  add('H32: an IETF append answered with Upload-Complete alone took all it was sent', async (ref) => {
+    if ('ietf' !== ref.dialect) return
+    const s = scriptedSession(ref, {
+      append: (s, offset, body, last) => {
+        if (offset !== s.bytes.length) return undefined
+        s.bytes = Buffer.concat([s.bytes, body])
+        s.complete = last
+        return { status: 204, headers: ietfDone(ref, last) }
+      },
+    })
+    const { ent } = await scriptedOpen(ref, s, { session: { chunk: 1000 } })
+    strictEqual(await ent.send(sessionContent(18)), ent)
+    deepStrictEqual(s.bytes, sessionContent(18))
+    deepStrictEqual([s.patches, s.reads], [5, 1])
+  })
+
+  add('H32: an IETF upload whose target refuses it is over', async (ref) => {
+    if ('ietf' !== ref.dialect) return
+    for (const [status, at] of [[403, 1], [422, 5]]) {
+      const s = scriptedSession(ref, {
+        append: (s, _offset, body) => {
+          if (at !== s.patches) return undefined
+          s.bytes = Buffer.concat([s.bytes, body])
+          s.complete = true
+          return { status, headers: ietfDone(ref, true), body: { message: 'refused' } }
+        },
+      })
+      const { sdk, ent } = await scriptedOpen(ref, s, { session: { chunk: 1000 } })
+      strictEqual((await refused(ent.send(sessionContent(18)))).status, status)
+      const again = await conflicted(ent.send(sessionContent(18)), 'sent again')
+      ok(again.message.includes('ended with HTTP ' + status), again.message)
+      deepStrictEqual([s.patches, s.reads], [at, 1], 'requests after ' + status)
+      const token = JSON.parse(JSON.stringify(ent.token()))
+      strictEqual(token.refused, status)
+      throws(() => sdk[ref.accessor]().resume(token), { code: 'binary_resume_invalid' })
+    }
+  })
+
+  add('H32: an IETF upload that is complete before its last byte is refused', async (ref) => {
+    if ('ietf' !== ref.dialect) return
+    const early = async (script, patches) => {
+      const s = scriptedSession(ref, script)
+      const { ent } = await scriptedOpen(ref, s, { session: { chunk: 1000 } })
+      const err = await conflicted(ent.send(sessionContent(18)), 'complete early')
+      ok(/before its last byte/.test(err.message), err.message)
+      deepStrictEqual([s.patches, s.reads], [patches, 1])
+    }
+    for (const stated of [{ 'upload-offset': '1000' }, {}]) {
+      await early({ append: () => ({ status: 204, headers: { ...stated, ...ietfDone(ref, true) } }) }, 1)
+    }
+    await early({
+      read: (s) => ({ status: 200, headers: { 'upload-offset': '1000', ...ietfDone(ref, true) },
+        body: { id: 's1', size: s.size, offset: 1000 } }),
+    }, 0)
+  })
+
+  add('H32: a parameter on a header of the IETF dialect changes nothing', async (ref) => {
+    if ('ietf' !== ref.dialect) return
+    const said = (s) => ({ 'upload-offset': s.bytes.length + ';a=1',
+      'upload-length': s.size + ';a', 'upload-complete': (s.complete ? '?1' : '?0') + ';a="b;c"',
+      'upload-limit': 'max-size=9000;a, max-append-size=2000;a="b"' })
+    const s = scriptedSession(ref, {
+      read: (s) => ({ status: 200, headers: said(s), body: { id: 's1', offset: s.bytes.length } }),
+      append: (s, offset, body, last) => {
+        if (offset !== s.bytes.length) return undefined
+        s.bytes = Buffer.concat([s.bytes, body])
+        s.complete = last
+        return { status: 204, headers: said(s) }
+      },
+    })
+    const { ent } = await scriptedOpen(ref, s)
+    strictEqual(await ent.send(sessionContent(18)), ent)
+    deepStrictEqual(s.bytes, sessionContent(18))
+    deepStrictEqual([s.patches, s.reads], [3, 1])
+  })
+
   add('H33: a server that rewinds after every success fails within attempts', async (ref) => {
     const s = scriptedSession(ref, {
       append: (s, offset, body) => {
@@ -2229,6 +2306,12 @@ describe('binary: session', {
     for (const url of ['http://api.test/upload/s1', 'https://cdn.test/upload/s1']) {
       strictEqual(ent.resume(token({ url })).token().url, url)
     }
+  })
+
+  add('H39: a session whose Location is a query alone keeps the path of its create', async (ref) => {
+    const s = scriptedSession(ref, { location: '?upload_id=s1' })
+    const { ent } = await scriptedOpen(ref, s)
+    strictEqual(ent.token().url, s.asked.split('?')[0] + '?upload_id=s1')
   })
 
   add('H39: resume() makes the token\'s URL and record a secret of the client', async (ref) => {

@@ -3957,7 +3957,7 @@ while true do
         if k.dialect == "tus" and (headers["tus-resumable"] ~= "1.0.0"
             or ctype ~= "application/offset+octet-stream") then
           send(412, own({}))
-        elseif k.dialect == "ietf" and (headers["upload-draft-interop-version"] ~= "10"
+        elseif k.dialect == "ietf" and (headers["upload-draft-interop-version"] ~= "11"
             or ctype ~= "application/partial-upload") then
           send(400, {})
         else
@@ -4334,7 +4334,7 @@ describe("binary: session", function()
   -- unless the case's script answers first.
   local function scripted_session(ref, script)
     script = script or {}
-    local s = { size = 0, bytes = "", patches = 0, reads = 0, puts = {}, complete = false }
+    local s = { size = 0, bytes = "", patches = 0, reads = 0, puts = {}, complete = false, asked = "" }
     local function say(said)
       local data = said.body
       return { status = said.status, statusText = "X", body = data ~= nil and json.encode(data) or "",
@@ -4349,7 +4349,9 @@ describe("binary: session", function()
       if method == "POST" then
         s.size = tonumber(json.decode(body ~= "" and body or "{}").size)
         s.complete = ref.dialect == "tus" and s.size == 0
-        return say({ status = 201, headers = { location = url:match("^%a+://[^/]+([^?]*)") .. "/s1" },
+        s.asked = url
+        local location = script.location or url:match("^%a+://[^/]+([^?]*)") .. "/s1"
+        return say({ status = 201, headers = { location = location },
           body = { id = "s1", size = s.size, offset = 0 } }), nil
       end
       if method == "GET" then
@@ -4521,6 +4523,84 @@ describe("binary: session", function()
     same(session_content(18), confirmed.bytes)
   end)
 
+  add("H32: an IETF append answered with Upload-Complete alone took all it was sent", function(ref)
+    if ref.dialect ~= "ietf" then return end
+    local s = scripted_session(ref, { append = function(s, offset, body, last)
+      if offset ~= #s.bytes then return nil end
+      s.bytes = s.bytes .. body
+      s.complete = last
+      return { status = 204, headers = ietf_done(ref, last) }
+    end })
+    local _, ent = scripted_open(ref, s, { session = { chunk = 1000 } })
+    assert.are.equal(ent, (ent:send(session_content(18))))
+    same(session_content(18), s.bytes)
+    assert.are.same({ 5, 1 }, { s.patches, s.reads })
+  end)
+
+  add("H32: an IETF upload whose target refuses it is over", function(ref)
+    if ref.dialect ~= "ietf" then return end
+    for _, case in ipairs({ { 403, 1 }, { 422, 5 } }) do
+      local status, at = case[1], case[2]
+      local s = scripted_session(ref, { append = function(s, _offset, body)
+        if at ~= s.patches then return nil end
+        s.bytes = s.bytes .. body
+        s.complete = true
+        return { status = status, headers = ietf_done(ref, true), body = { message = "refused" } }
+      end })
+      local c, ent = scripted_open(ref, s, { session = { chunk = 1000 } })
+      assert.are.equal(status, refused(function() return ent:send(session_content(18)) end).status)
+      local again = conflicted(function() return ent:send(session_content(18)) end, "sent again")
+      assert.is_truthy(msg_of(again):find("ended with HTTP " .. status, 1, true), msg_of(again))
+      assert.are.same({ at, 1 }, { s.patches, s.reads })
+      local token = json.decode(json.encode((ent:token())))
+      assert.are.equal(status, token.refused)
+      assert.are.equal("binary_resume_invalid",
+        code_of(refused(function() return c[ref.accessor](c):resume(token) end)))
+    end
+  end)
+
+  add("H32: an IETF upload that is complete before its last byte is refused", function(ref)
+    if ref.dialect ~= "ietf" then return end
+    local function early(patches, script)
+      local s = scripted_session(ref, script)
+      local _, ent = scripted_open(ref, s, { session = { chunk = 1000 } })
+      local err = conflicted(function() return ent:send(session_content(18)) end, "complete early")
+      assert.is_truthy(msg_of(err):find("before its last byte", 1, true), msg_of(err))
+      assert.are.same({ patches, 1 }, { s.patches, s.reads })
+    end
+    for _, stated in ipairs({ { ["upload-offset"] = "1000" }, {} }) do
+      early(1, { append = function()
+        return { status = 204, headers = merged(stated, ietf_done(ref, true)) }
+      end })
+    end
+    early(0, { read = function(s)
+      return { status = 200, headers = merged({ ["upload-offset"] = "1000" }, ietf_done(ref, true)),
+        body = { id = "s1", size = s.size, offset = 1000 } }
+    end })
+  end)
+
+  add("H32: a parameter on a header of the IETF dialect changes nothing", function(ref)
+    if ref.dialect ~= "ietf" then return end
+    local function stated(s)
+      return { ["upload-offset"] = #s.bytes .. ";a=1", ["upload-length"] = s.size .. ";a",
+        ["upload-complete"] = (s.complete and "?1" or "?0") .. ';a="b;c"',
+        ["upload-limit"] = 'max-size=9000;a, max-append-size=2000;a="b"' }
+    end
+    local s = scripted_session(ref, {
+      read = function(s) return { status = 200, headers = stated(s), body = { id = "s1", offset = #s.bytes } } end,
+      append = function(s, offset, body, last)
+        if offset ~= #s.bytes then return nil end
+        s.bytes = s.bytes .. body
+        s.complete = last
+        return { status = 204, headers = stated(s) }
+      end,
+    })
+    local _, ent = scripted_open(ref, s, {})
+    assert.are.equal(ent, (ent:send(session_content(18))))
+    same(session_content(18), s.bytes)
+    assert.are.same({ 3, 1 }, { s.patches, s.reads })
+  end)
+
   add("H33: a server that rewinds after every success fails within attempts", function(ref)
     local s = scripted_session(ref, { append = function(s, offset, body)
       if 50 < s.patches then return nil end
@@ -4684,6 +4764,12 @@ describe("binary: session", function()
     for _, url in ipairs({ "http://api.test/upload/s1", "https://cdn.test/upload/s1" }) do
       assert.are.equal(url, assert(assert(ent:resume(token({ url = url }))):token()).url)
     end
+  end)
+
+  add("H39: a session whose Location is a query alone keeps the path of its create", function(ref)
+    local s = scripted_session(ref, { location = "?upload_id=s1" })
+    local _, ent = scripted_open(ref, s)
+    assert.are.equal(s.asked:match("^[^?]*") .. "?upload_id=s1", (ent:token()).url)
   end)
 
   add("H39: resume() makes the token's URL and record a secret of the client", function(ref)

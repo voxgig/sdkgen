@@ -341,6 +341,8 @@ class BinarySessions:
             token["url"] = state["location"]
         if state.get("sha256") is not None and _whole(state.get("offset")):
             token["sha256"] = state["sha256"]
+        if state.get("refused") is not None:
+            token["refused"] = state["refused"]
         self._capability(entity._entctx, token)
         return token
 
@@ -365,6 +367,8 @@ class BinarySessions:
         sha = token.get("sha256")
         if sha is not None and not (isinstance(sha, str) and DIGEST.fullmatch(sha)):
             raise invalid("holds a digest that is not a SHA-256 value")
+        if token.get("refused") is not None:
+            raise invalid("is of an upload that was refused: open a new one")
         url = token.get("url")
         if url is not None:
             if not isinstance(url, str) or _origin(url) is None or \
@@ -416,6 +420,9 @@ class BinarySessions:
 
     def _run(self, entity, sdef, dialect, state, cursor, opts, ctrl):
         ctx = entity._entctx
+        if state.get("refused") is not None:
+            raise _conflict(ctx, "ended with HTTP " + str(state["refused"]) + " and takes no more "
+                            "bytes: open a new one")
         options = self._feature._options.get("session")
         options = options if isinstance(options, dict) else {}
         attempts = numeric_option(options.get("attempts"), ATTEMPTS, 1)
@@ -460,7 +467,7 @@ class BinarySessions:
         self._verify(ctx, state, cursor, first["offset"])
 
         run = {"offset": first["offset"], "acked": first["offset"], "sent": first["offset"],
-               "complete": first["offset"] == size and (not signals or True is first["complete"])}
+               "complete": False}
         failures = 0
         rewinds = [0]
 
@@ -480,6 +487,12 @@ class BinarySessions:
             run["acked"] = max(run["acked"], told)
             return told
 
+        # The server's word completes an upload at its last byte, and refuses one before it.
+        def judge(said):
+            if True is said and run["offset"] < size:
+                raise _conflict(ctx, "marked the upload complete before its last byte")
+            run["complete"] = run["offset"] == size and (not signals or True is said)
+
         def settle(at):
             run["offset"] = at
             state["offset"] = at
@@ -492,20 +505,27 @@ class BinarySessions:
         def reread():
             read = self._offset(entity, sdef, dialect, ctrl)
             settle(stated(read["offset"]))
-            run["complete"] = run["offset"] == size and (not signals or True is read["complete"])
+            judge(read["complete"])
 
+        judge(first["complete"])
         while not run["complete"]:
             offset = run["offset"]
             length = min(chunk, size - offset)
             end = offset + length
             final = end == size
             run["sent"] = max(run["sent"], end)
+            transfer = self._transfer(dialect, "append", dialect.append_headers(offset, length, final))
             try:
-                answer = self._append(entity, sdef, dialect, cursor, offset, length, size, ctrl)
+                self._append(entity, sdef, transfer, cursor, offset, length, ctrl)
             except Exception as err:
                 if "request_aborted" == getattr(err, "code", None) or signal_set(signal):
                     raise
                 status = _status(err)
+                # The upload is whole, and what it was for refused it: no append changes that.
+                if 400 <= status and signals and \
+                        True is dialect.complete_of(transfer["session"].get("answer") or {}):
+                    state["refused"] = status
+                    raise
                 if status in (404, 410):
                     raise _gone(ctx, status) from None
                 if not cursor.replayable:
@@ -520,8 +540,12 @@ class BinarySessions:
                 reread()
                 continue
 
+            answer = transfer["session"].get("answer") or {}
             moved = _told(dialect.offset_of(answer))
             confirms = dialect.complete_of(answer) if signals else None
+            # An answer that says only whether the upload is complete took the whole append.
+            if moved is None and not final and confirms is not None:
+                moved = end
             if moved is None:
                 if not (signals and final):
                     raise _conflict(ctx, "answered an append without the offset it reached")
@@ -533,6 +557,8 @@ class BinarySessions:
                 moved = size
             was = run["offset"]
             settle(stated(moved))
+            if True is confirms:
+                judge(True)
             if final and run["offset"] == size:
                 if not signals or confirms is not False:
                     run["complete"] = True
@@ -628,10 +654,7 @@ class BinarySessions:
             "complete": complete_of(answer) if callable(complete_of) else None,
         }
 
-    def _append(self, entity, sdef, dialect, cursor, offset, length, size, ctrl):
+    def _append(self, entity, sdef, transfer, cursor, offset, length, ctrl):
         body = cursor.slice(offset, length)
-        transfer = self._transfer(dialect, "append",
-                                  dialect.append_headers(offset, length, offset + length == size))
         transfer["total"] = length
         getattr(entity, sdef["append"])({RAW_BODY: body}, self._ctrl(ctrl, transfer))
-        return transfer["session"].get("answer") or {}

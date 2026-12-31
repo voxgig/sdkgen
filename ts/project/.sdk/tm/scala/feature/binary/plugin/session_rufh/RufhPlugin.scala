@@ -1,12 +1,12 @@
 package SCALAPACKAGE.feature.binary
 
-import java.util.{LinkedHashMap, Map => JMap}
+import java.util.{Collections, LinkedHashMap, Map => JMap}
 import SCALAPACKAGE.core.Response
 import SCALAPACKAGE.feature.BinarySessionPlugin
 import SCALAPACKAGE.utility.Transfer
 
-// "Resumable Uploads for HTTP", pinned to draft-ietf-httpbis-resumable-upload-15
-// (interop version 10): appends carry Upload-Offset and Upload-Complete, the
+// "Resumable Uploads for HTTP", pinned to draft-ietf-httpbis-resumable-upload-16
+// (interop version 11): appends carry Upload-Offset and Upload-Complete, the
 // last one true, and a server's Upload-Limit max-append-size bounds each.
 object RufhPlugin extends BinarySessionPlugin {
 
@@ -14,13 +14,20 @@ object RufhPlugin extends BinarySessionPlugin {
 
   val dialect: String = "ietf"
 
-  val revision: String = "draft-ietf-httpbis-resumable-upload-15"
+  val revision: String = "draft-ietf-httpbis-resumable-upload-16"
 
-  private val InteropVersion = "10"
+  private val InteropVersion = "11"
 
   private val AppendType = "application/partial-upload"
 
-  private val MaxAppend = "^\\s*max-append-size\\s*=\\s*(\\d+)\\s*$".r
+  private val MaxAppend = "^\\s*max-append-size\\s*=\\s*(\\d+)\\s*(?:;.*)?$".r
+
+  // A header's value without the parameters a structured field may carry.
+  private def bareItem(headers: JMap[String, String], name: String): String =
+    Response.headerValue(headers, name).takeWhile(_ != ';').trim
+
+  private def integerOf(headers: JMap[String, String], name: String): Long =
+    Transfer.headerInteger(Collections.singletonMap(name, bareItem(headers, name)), name)
 
   def offsetHeaders(): JMap[String, String] = {
     val out = new LinkedHashMap[String, String]()
@@ -36,15 +43,15 @@ object RufhPlugin extends BinarySessionPlugin {
     out
   }
 
-  def offsetOf(headers: JMap[String, String]): Long = Transfer.headerInteger(headers, "upload-offset")
+  def offsetOf(headers: JMap[String, String]): Long = integerOf(headers, "upload-offset")
 
-  def sizeOf(headers: JMap[String, String]): Long = Transfer.headerInteger(headers, "upload-length")
+  def sizeOf(headers: JMap[String, String]): Long = integerOf(headers, "upload-length")
 
   override def signals: Boolean = true
 
   // Upload-Complete is a structured boolean; anything else says nothing.
   override def completeOf(headers: JMap[String, String]): java.lang.Boolean =
-    Response.headerValue(headers, "upload-complete").trim match {
+    bareItem(headers, "upload-complete") match {
       case "?1" => java.lang.Boolean.TRUE
       case "?0" => java.lang.Boolean.FALSE
       case _ => null

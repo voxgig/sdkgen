@@ -283,7 +283,8 @@
                        "match" match "offset" (or (whole (:offset st)) 0)}
                 (some? size) (assoc "size" size)
                 (some? (:location st)) (assoc "url" (:location st))
-                (and (some? (:sha256 st)) (whole (:offset st))) (assoc "sha256" (:sha256 st)))]
+                (and (some? (:sha256 st)) (whole (:offset st))) (assoc "sha256" (:sha256 st))
+                (some? (:refused st)) (assoc "refused" (:refused st)))]
     (capability! (:_entctx ent) token)
     token))
 
@@ -307,6 +308,8 @@
           (invalid "holds an offset past its size"))
         (when (and (some? (get t "sha256")) (not (and (string? (get t "sha256")) (re-matches DIGEST (get t "sha256")))))
           (invalid "holds a digest that is not a SHA-256 value"))
+        (when (some? (get t "refused"))
+          (invalid "is of an upload that was refused: open a new one"))
         (let [url (when (some? (get t "url"))
                     (let [u (try (URI/create (str (get t "url"))) (catch Throwable _ nil))]
                       (when-not (and u (#{"http" "https"} (some-> (.getScheme u) core/lower)) (some? (.getHost u)))
@@ -347,6 +350,8 @@
     (.put t "session" (vs/jm "dialect" (:dialect dialect) "phase" phase "headers" headers))
     t))
 
+(defn- answer-of [transfer] (or (get (get transfer "session") "answer") (vs/jm)))
+
 (defn- status-of [e] (:status (core/ex->sdk e)))
 
 (defn- offset-read [env ent def ops dialect ctrl]
@@ -357,7 +362,7 @@
       (catch Throwable e
         (let [status (status-of e)]
           (if (contains? #{404 410} status) (core/sdk-throw (gone ctx status)) (throw e)))))
-    (let [answer (or (get (get t "session") "answer") (vs/jm))
+    (let [answer (answer-of t)
           record (plain (or ((:data-get ent)) {}))
           told ((:offset-of dialect) answer)
           stated (when-let [f (:size-of dialect)] (f answer))]
@@ -367,11 +372,10 @@
        :limit (when-let [f (:limit-of dialect)] (f answer))
        :complete (when-let [f (:complete-of dialect)] (f answer))})))
 
-(defn- append! [env ent def ops dialect cur offset length size ctrl]
-  (let [t (session-transfer env dialect "append" ((:append-headers dialect) offset length (= (+ offset length) size)))]
-    (.put ^java.util.Map t "total" length)
-    (run-op ent ops (get def "append") (vs/jm binary/RAW-BODY (slice cur offset length)) ctrl t)
-    (or (get (get t "session") "answer") (vs/jm))))
+(defn- append! [ent def ops cur t offset length ctrl]
+  (.put ^java.util.Map t "total" length)
+  (run-op ent ops (get def "append") (vs/jm binary/RAW-BODY (slice cur offset length)) ctrl t)
+  (answer-of t))
 
 ;; A source that can be read from its start must begin with the bytes the
 ;; session already holds, as far as a digest of them was kept.
@@ -389,6 +393,8 @@
 
 (defn- send-loop [env ent def ops dialect cur opts ctrl]
   (let [ctx (:_entctx ent)
+        _ (when-let [status (:refused (state ent))]
+            (core/sdk-throw (conflict ctx (str "ended with HTTP " status " and takes no more bytes: open a new one"))))
         options (or (vs/getprop ((:options env)) "session") (vs/jm))
         attempts (core/numeric-option (vs/getprop options "attempts") ATTEMPTS 1)
         chunk0 (core/numeric-option (get opts "chunk") (core/numeric-option (vs/getprop options "chunk") CHUNK 1) 1)
@@ -431,7 +437,7 @@
               sent (volatile! @offset)
               failures (volatile! 0)
               rewinds (volatile! 0)
-              complete (volatile! (and (= @offset size) (or (not signals) (true? (:complete first)))))
+              complete (volatile! false)
               ;; An offset the server states: whole, within what was sent and
               ;; the size; one behind what it acknowledged is a rewind, which
               ;; no later success forgives.
@@ -451,22 +457,34 @@
                        (let [kept (when (and @(:prefix cur) (settle! cur at)) (digest cur))]
                          (state! ent {:offset at :sha256 kept})
                          (when (nil? kept) (reset! (:prefix cur) nil))))
+              ;; The server's word completes an upload at its last byte, and
+              ;; refuses one before it.
+              judge (fn [said]
+                      (when (and (true? said) (< @offset size))
+                        (core/sdk-throw (conflict ctx "marked the upload complete before its last byte")))
+                      (vreset! complete (and (= @offset size) (or (not signals) (true? said)))))
               reread (fn []
                        (let [read (offset-read env ent def ops dialect ctrl)]
                          (settle (stated (:offset read)))
-                         (vreset! complete (and (= @offset size) (or (not signals) (true? (:complete read)))))))
+                         (judge (:complete read))))
               unconfirmed #(core/sdk-throw (conflict ctx "did not confirm the upload complete"))]
+          (judge (:complete first))
           (while (not @complete)
             (let [length (min chunk (- size @offset))
                   end (+ @offset length)
                   final (= end size)
                   _ (vreset! sent (max @sent end))
+                  t (session-transfer env dialect "append" ((:append-headers dialect) @offset length final))
                   answer (try
-                           (append! env ent def ops dialect cur @offset length size ctrl)
+                           (append! ent def ops cur t @offset length ctrl)
                            (catch Throwable e
                              (let [err (core/ex->sdk e)
                                    status (:status err)]
                                (when (or (= "request_aborted" (:code err)) (core/cancelled? signal)) (throw e))
+                               ;; The upload is whole, and what it was for refused it: no append changes that.
+                               (when (and signals (<= 400 (or status -1)) (true? ((:complete-of dialect) (answer-of t))))
+                                 (state! ent {:refused status})
+                                 (throw e))
                                (when (contains? #{404 410} status) (core/sdk-throw (gone ctx status)))
                                (when-not (:replayable cur)
                                  (swap! (:state cur) assoc :failed true)
@@ -477,8 +495,10 @@
                                (reread)
                                ::failed)))]
               (when-not (= ::failed answer)
-                (let [moved ((:offset-of dialect) answer)
-                      confirms (when signals ((:complete-of dialect) answer))]
+                (let [told ((:offset-of dialect) answer)
+                      confirms (when signals ((:complete-of dialect) answer))
+                      ;; An answer that says only whether the upload is complete took the whole append.
+                      moved (if (and (nil? told) (not final) (some? confirms)) end told)]
                   (if (and (nil? moved) (not (and signals final)))
                     (core/sdk-throw (conflict ctx "answered an append without the offset it reached"))
                     (if (and (nil? moved) (not (true? confirms)))
@@ -486,6 +506,7 @@
                           (when-not @complete (unconfirmed)))
                       (let [was @offset]
                         (settle (stated (if (nil? moved) size moved)))
+                        (when (true? confirms) (judge confirms))
                         (cond
                           (and final (= @offset size))
                           (do (if (or (not signals) (not (false? confirms)))

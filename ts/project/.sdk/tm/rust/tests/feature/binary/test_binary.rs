@@ -4470,7 +4470,7 @@ fn session_serve(stream: TcpStream, net: &SessNet) -> std::io::Result<()> {
         drop_lock(s);
         return session_respond(&mut out, 412, own, None);
     }
-    if "ietf" == k.dialect && ("10" != header("upload-draft-interop-version") || "application/partial-upload" != ty) {
+    if "ietf" == k.dialect && ("11" != header("upload-draft-interop-version") || "application/partial-upload" != ty) {
         drop_lock(s);
         return session_respond(&mut out, 400, vec![], None);
     }
@@ -4599,6 +4599,8 @@ struct Script {
     reads: usize,
     puts: Vec<String>,
     complete: bool,
+    location: Option<String>,
+    asked: String,
 }
 
 struct Said {
@@ -4685,7 +4687,9 @@ fn scripted_client(
             let spec = RUSTCRATE::utility::jsonparse::json_parse(&String::from_utf8_lossy(&body)).unwrap_or(Value::Noval);
             s.size = match getp(&spec, "size") { Value::Num(n) => n as usize, _ => 0 };
             s.complete = "tus" == r.dialect && 0 == s.size;
-            return Ok(reply(&r, said(201, vec![("location", format!("{}/s1", path))],
+            s.asked = url.to_string();
+            let location = s.location.clone().unwrap_or_else(|| format!("{}/s1", path));
+            return Ok(reply(&r, said(201, vec![("location", location)],
                 Some(&format!("{{\"id\":\"s1\",\"size\":{},\"offset\":0}}", s.size)))));
         }
         if "GET" == method {
@@ -5105,6 +5109,111 @@ fn session_cases(net: &SessNet, found: &[SessionRef]) -> Vec<SessionCase> {
     }));
 
     let sc = script.clone();
+    add("H32: an IETF append answered with Upload-Complete alone took all it was sent", Box::new(move |r| {
+        if "ietf" != r.dialect {
+            return Ok(());
+        }
+        let rr = r.clone();
+        let (_, ent, s) = sc(r, None, Some(Box::new(move |s, offset, body, last| {
+            if offset != s.bytes.len() {
+                return None;
+            }
+            s.bytes.extend_from_slice(body);
+            s.complete = last;
+            Some(said(204, ietf_done(&rr, last), None))
+        })), chunked(1000, None), SESSION_SIZE)?;
+        check(ent.send(bytes_src(session_content(18)), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?, "the entity")?;
+        let s = s.borrow();
+        eq(s.bytes == session_content(18), true, "held")?;
+        eq((s.patches, s.reads), (5, 1), "appends and offset reads")
+    }));
+
+    let sc = script.clone();
+    add("H32: an IETF upload whose target refuses it is over", Box::new(move |r| {
+        if "ietf" != r.dialect {
+            return Ok(());
+        }
+        for (status, nth) in [(403u16, 1usize), (422, 5)] {
+            let rr = r.clone();
+            let (cl, ent, s) = sc(r, None, Some(Box::new(move |s, _, body, _| {
+                if nth != s.patches {
+                    return None;
+                }
+                s.bytes.extend_from_slice(body);
+                s.complete = true;
+                Some(said(status, ietf_done(&rr, true), Some("{\"message\":\"refused\"}")))
+            })), chunked(1000, None), SESSION_SIZE)?;
+            let e = refused(ent.send(bytes_src(session_content(18)), Value::Noval, BinaryCtrl::default()))?;
+            eq(e.status, i64::from(status), &e.msg)?;
+            let again = conflicted(ent.send(bytes_src(session_content(18)), Value::Noval, BinaryCtrl::default()), "sent again")?;
+            check(again.msg.contains(&format!("ended with HTTP {}", status)), &again.msg)?;
+            eq((s.borrow().patches, s.borrow().reads), (nth, 1), "appends and offset reads")?;
+            let text = ent.token().map_err(|e| e.msg)?.to_json();
+            check(text.contains(&format!("\"refused\":{}", status)), &text)?;
+            let token = RUSTCRATE::core::control::SessionToken::from_json(&text).map_err(|e| e.msg)?;
+            eq(code(session_of(&cl, r).resume(&token)).as_str(), "binary_resume_invalid", "resume")?;
+        }
+        Ok(())
+    }));
+
+    let sc = script.clone();
+    add("H32: an IETF upload that is complete before its last byte is refused", Box::new(move |r| {
+        if "ietf" != r.dialect {
+            return Ok(());
+        }
+        let early = |patches: usize, read: Option<ReadScript>, append: Option<AppendScript>| -> R {
+            let (_, ent, s) = sc(r, read, append, chunked(1000, None), SESSION_SIZE)?;
+            let e = conflicted(ent.send(bytes_src(session_content(18)), Value::Noval, BinaryCtrl::default()), "complete early")?;
+            check(e.msg.contains("before its last byte"), &e.msg)?;
+            let s = s.borrow();
+            eq((s.patches, s.reads), (patches, 1), "appends and offset reads")
+        };
+        for stated in [vec![("upload-offset", "1000".to_string())], vec![]] {
+            let rr = r.clone();
+            early(1, None, Some(Box::new(move |_, _, _, _| {
+                let mut hs = stated.clone();
+                hs.extend(ietf_done(&rr, true));
+                Some(said(204, hs, None))
+            })))?;
+        }
+        let rr = r.clone();
+        early(0, Some(Box::new(move |s| {
+            let mut hs = vec![("upload-offset", "1000".to_string())];
+            hs.extend(ietf_done(&rr, true));
+            Some(said(200, hs, Some(&format!("{{\"id\":\"s1\",\"size\":{},\"offset\":1000}}", s.size))))
+        })), None)
+    }));
+
+    let sc = script.clone();
+    add("H32: a parameter on a header of the IETF dialect changes nothing", Box::new(move |r| {
+        if "ietf" != r.dialect {
+            return Ok(());
+        }
+        fn stated(s: &Script) -> Vec<(&'static str, String)> {
+            vec![
+                ("upload-offset", format!("{};a=1", s.bytes.len())),
+                ("upload-length", format!("{};a", s.size)),
+                ("upload-complete", format!("{};a=\"b;c\"", if s.complete { "?1" } else { "?0" })),
+                ("upload-limit", "max-size=9000;a, max-append-size=2000;a=\"b\"".to_string()),
+            ]
+        }
+        let (_, ent, s) = sc(r, Some(Box::new(|s| {
+            Some(said(200, stated(s), Some(&format!("{{\"id\":\"s1\",\"offset\":{}}}", s.bytes.len()))))
+        })), Some(Box::new(|s, offset, body, last| {
+            if offset != s.bytes.len() {
+                return None;
+            }
+            s.bytes.extend_from_slice(body);
+            s.complete = last;
+            Some(said(204, stated(s), None))
+        })), Value::Noval, SESSION_SIZE)?;
+        check(ent.send(bytes_src(session_content(18)), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?, "the entity")?;
+        let s = s.borrow();
+        eq(s.bytes == session_content(18), true, "held")?;
+        eq((s.patches, s.reads), (3, 1), "appends and offset reads")
+    }));
+
+    let sc = script.clone();
     add("H33: a server that rewinds after every success fails within attempts", Box::new(move |r| {
         let rr = r.clone();
         let (_, ent, s) = sc(r, None, Some(Box::new(move |s, offset, body, _| {
@@ -5283,6 +5392,7 @@ fn session_cases(net: &SessNet, found: &[SessionRef]) -> Vec<SessionCase> {
             size: Some(10),
             url: url.map(String::from),
             sha256: sha.map(String::from),
+            ..Default::default()
         };
         let cl = client_at("http://api.test", o(vec![("hosts", Value::list(vec![Value::str("cdn.test")]))]), Value::Noval);
         let ent = session_of(&cl, r);
@@ -5302,6 +5412,15 @@ fn session_cases(net: &SessNet, found: &[SessionRef]) -> Vec<SessionCase> {
             eq(resumed.token().map_err(|e| e.msg)?.url, Some(url.to_string()), url)?;
         }
         Ok(())
+    }));
+
+    add("H39: a session whose Location is a query alone keeps the path of its create", Box::new(move |r| {
+        let s = Rc::new(RefCell::new(Script { location: Some("?upload_id=s1".to_string()), ..Default::default() }));
+        let cl = scripted_client(r, &s, None, None, Value::Noval);
+        let ent = opened(&cl, r, SESSION_SIZE)?;
+        let asked = s.borrow().asked.clone();
+        let want = format!("{}?upload_id=s1", asked.split('?').next().unwrap_or(""));
+        eq(ent.token().map_err(|e| e.msg)?.url, Some(want), "url")
     }));
 
     add("H39: resume() makes the token's URL and record a secret of the client", Box::new(move |r| {

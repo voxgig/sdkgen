@@ -2543,7 +2543,7 @@
 ;;
 ;; Every upload session entity this SDK has, driven by send against a
 ;; listener that speaks the entity's dialect (tus 1.0.0, or the IETF draft
-;; "Resumable Uploads for HTTP", revision 15) and misbehaves per case: drops
+;; "Resumable Uploads for HTTP", revision 16) and misbehaves per case: drops
 ;; the connection mid-append, moves the offset on, expires the session, or
 ;; puts it on another origin. Then what a session server, a token or the
 ;; caller's own code may not do to a send, each scripted on system.fetch.
@@ -2691,7 +2691,7 @@
                                       (and (= "tus" (:dialect k)) (or (not= "1.0.0" (get headers "tus-resumable"))
                                                                       (not= "application/offset+octet-stream" type)))
                                       [412 own nil]
-                                      (and (= "ietf" (:dialect k)) (or (not= "10" (get headers "upload-draft-interop-version"))
+                                      (and (= "ietf" (:dialect k)) (or (not= "11" (get headers "upload-draft-interop-version"))
                                                                        (not= "application/partial-upload" type)))
                                       [400 {} nil]
                                       :else
@@ -2756,8 +2756,9 @@
                    [(cond
                       (= "POST" method)
                       (let [size (long (get (core/json-parse (String. ^bytes body "UTF-8")) "size"))]
-                        (swap! s assoc :size size :complete (and tus (zero? size)))
-                        (say {:status 201 :headers [["location" (str (.getPath (java.net.URI. url)) "/s1")]]
+                        (swap! s assoc :size size :complete (and tus (zero? size)) :asked url)
+                        (say {:status 201 :headers [["location" (or (:location script)
+                                                                    (str (.getPath (java.net.URI. url)) "/s1"))]]
                               :body {"id" "s1" "size" size "offset" 0}}))
 
                       (= "GET" method)
@@ -3092,6 +3093,67 @@
             (t/is-true (identical? ent (s-send ref ent (session-content 18))) "the entity")
             (t/is-true (same? (:bytes @confirmed) (session-content 18)) "held"))))]
 
+     ["H32: an IETF append answered with Upload-Complete alone took all it was sent"
+      (fn [ref]
+        (when (= "ietf" (:dialect ref))
+          (let [s (scripted-session ref {:append (fn [s offset body last?]
+                                                   (when (= offset (alength ^bytes (:bytes @s)))
+                                                     (swap! s #(-> % (update :bytes concat-bytes body) (assoc :complete last?)))
+                                                     {:status 204 :headers (ietf-done ref last?)}))})
+                [_ ent] (scripted-open ref s (session-opts "chunk" 1000))]
+            (t/is-true (identical? ent (s-send ref ent (session-content 18))) "the entity")
+            (t/is-true (same? (:bytes @s) (session-content 18)) "held")
+            (t/is-eq [(:patches @s) (:reads @s)] [5 1] "appends and offset reads"))))]
+
+     ["H32: an IETF upload whose target refuses it is over"
+      (fn [ref]
+        (when (= "ietf" (:dialect ref))
+          (doseq [[status nth-append] [[403 1] [422 5]]]
+            (let [s (scripted-session ref {:append (fn [s _ body _]
+                                                     (when (= nth-append (:patches @s))
+                                                       (swap! s #(-> % (update :bytes concat-bytes body) (assoc :complete true)))
+                                                       {:status status :headers (ietf-done ref true) :body {"message" "refused"}}))})
+                  [c ent] (scripted-open ref s (session-opts "chunk" 1000))]
+              (t/is-eq (:status (refused #(s-send ref ent (session-content 18)))) status "status")
+              (let [again (:msg (conflicted #(s-send ref ent (session-content 18)) "sent again"))]
+                (t/is-true (str/includes? again (str "ended with HTTP " status)) again))
+              (t/is-eq [(:patches @s) (:reads @s)] [nth-append 1] "appends and offset reads")
+              (let [token (json-of (s-token ref ent))]
+                (t/is-eq (long (get token "refused")) status "the token")
+                (t/is-eq (:code (refused #(s-resume ref (s-make c ref) token))) "binary_resume_invalid" "resume"))))))]
+
+     ["H32: an IETF upload that is complete before its last byte is refused"
+      (fn [ref]
+        (when (= "ietf" (:dialect ref))
+          (let [early (fn [patches script]
+                        (let [s (scripted-session ref script)
+                              [_ ent] (scripted-open ref s (session-opts "chunk" 1000))
+                              msg (:msg (conflicted #(s-send ref ent (session-content 18)) "complete early"))]
+                          (t/is-true (str/includes? msg "before its last byte") msg)
+                          (t/is-eq [(:patches @s) (:reads @s)] [patches 1] "appends and offset reads")))]
+            (doseq [stated [[["upload-offset" "1000"]] []]]
+              (early 1 {:append (fn [_ _ _ _] {:status 204 :headers (concat stated (ietf-done ref true))})}))
+            (early 0 {:read (fn [s] {:status 200 :headers (concat [["upload-offset" "1000"]] (ietf-done ref true))
+                                     :body {"id" "s1" "size" (:size @s) "offset" 1000}})}))))]
+
+     ["H32: a parameter on a header of the IETF dialect changes nothing"
+      (fn [ref]
+        (when (= "ietf" (:dialect ref))
+          (let [stated (fn [s] [["upload-offset" (str (alength ^bytes (:bytes @s)) ";a=1")]
+                                ["upload-length" (str (:size @s) ";a")]
+                                ["upload-complete" (str (if (:complete @s) "?1" "?0") ";a=\"b;c\"")]
+                                ["upload-limit" "max-size=9000;a, max-append-size=2000;a=\"b\""]])
+                s (scripted-session ref {:read (fn [s] {:status 200 :headers (stated s)
+                                                        :body {"id" "s1" "offset" (alength ^bytes (:bytes @s))}})
+                                         :append (fn [s offset body last?]
+                                                   (when (= offset (alength ^bytes (:bytes @s)))
+                                                     (swap! s #(-> % (update :bytes concat-bytes body) (assoc :complete last?)))
+                                                     {:status 204 :headers (stated s)}))})
+                [_ ent] (scripted-open ref s)]
+            (t/is-true (identical? ent (s-send ref ent (session-content 18))) "the entity")
+            (t/is-true (same? (:bytes @s) (session-content 18)) "held")
+            (t/is-eq [(:patches @s) (:reads @s)] [3 1] "appends and offset reads"))))]
+
      ["H33: a server that rewinds after every success fails within attempts"
       (fn [ref]
         (let [s (scripted-session ref {:append (fn [s offset body _]
@@ -3206,6 +3268,12 @@
             (t/is-eq (:code (refused #(s-resume ref ent (token extra)))) "binary_resume_invalid" (pr-str extra)))
           (doseq [url ["http://api.test/upload/s1" "https://cdn.test/upload/s1"]]
             (t/is-eq (get (s-token ref (s-resume ref ent (token {"url" url}))) "url") url url))))]
+
+     ["H39: a session whose Location is a query alone keeps the path of its create"
+      (fn [ref]
+        (let [s (scripted-session ref {:location "?upload_id=s1"})
+              [_ ent] (scripted-open ref s)]
+          (t/is-eq (get (s-token ref ent) "url") (str (first (str/split (:asked @s) #"[?]")) "?upload_id=s1") "url")))]
 
      ["H39: resume() makes the token's URL and record a secret of the client"
       (fn [ref]

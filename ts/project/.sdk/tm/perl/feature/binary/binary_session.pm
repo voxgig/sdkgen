@@ -364,6 +364,7 @@ sub token {
   $token->{url} = $state->{location} if defined $state->{location};
   $token->{sha256} = $state->{sha256}
     if defined $state->{sha256} && ProjectNameBinarySession::whole($state->{offset});
+  $token->{refused} = $state->{refused} if defined $state->{refused};
   $self->_capability($self->_ctx($entity), $token);
   return $token;
 }
@@ -387,6 +388,7 @@ sub resume {
   my $sha = $token->{sha256};
   die $invalid->('holds a digest that is not a SHA-256 value')
     if defined $sha && !(!ref $sha && $sha =~ $ProjectNameBinarySession::DIGEST);
+  die $invalid->('is of an upload that was refused: open a new one') if defined $token->{refused};
   my $url = $token->{url};
   if (defined $url) {
     my $u = !ref $url ? ProjectNameUtilities::parse_url("$url") : undef;
@@ -443,6 +445,8 @@ sub send_source {
 
 sub _send {
   my ($self, $ctx, $entity, $sdef, $dialect, $state, $cursor, $opts, $ctrl) = @_;
+  die ProjectNameBinarySession::conflict($ctx, "ended with HTTP $state->{refused} and takes no more "
+    . 'bytes: open a new one') if defined $state->{refused};
   my $whole = \&ProjectNameBinarySession::whole;
   my $options = $self->{feature}{options}{session};
   $options = {} unless ref $options eq 'HASH';
@@ -498,7 +502,7 @@ sub _send {
   my $sent = $offset;
   my $failures = 0;
   my $rewinds = 0;
-  my $complete = $offset == $size && (!$signals || ($first->{complete} // 0)) ? 1 : 0;
+  my $complete = 0;
 
   # An offset the server states: whole, within what was sent and the size;
   # one behind what it acknowledged is a rewind, which no later success
@@ -517,6 +521,13 @@ sub _send {
     $acked = $told if $acked < $told;
     return 0 + $told;
   };
+  # The server's word completes an upload at its last byte, and refuses one before it.
+  my $judge = sub {
+    my ($said) = @_;
+    die ProjectNameBinarySession::conflict($ctx, 'marked the upload complete before its last byte')
+      if $said && $offset < $size;
+    $complete = $offset == $size && (!$signals || $said) ? 1 : 0;
+  };
   my $settle = sub {
     my ($at) = @_;
     $offset = $at;
@@ -528,22 +539,27 @@ sub _send {
   my $reread = sub {
     my $read = $self->_offset($ctx, $entity, $sdef, $dialect, $ctrl);
     $settle->($stated->($read->{offset}, 0));
-    $complete = $offset == $size && (!$signals || ($read->{complete} // 0)) ? 1 : 0;
+    $judge->($read->{complete});
   };
+  $judge->($first->{complete});
 
   until ($complete) {
     my $length = $size - $offset < $chunk ? $size - $offset : $chunk;
     my $end = $offset + $length;
     my $final = $end == $size ? 1 : 0;
     $sent = $end if $sent < $end;
-    my $answer;
-    my $ok = eval { $answer = $self->_append($ctx, $entity, $sdef, $dialect, $cursor, $offset, $length,
-      $size, $ctrl); 1 };
+    my $transfer = $self->_transfer($dialect, 'append', $dialect->{append_headers}->($offset, $length, $final));
+    my $ok = eval { $self->_append($entity, $sdef, $transfer, $cursor, $offset, $length, $ctrl); 1 };
     unless ($ok) {
       my $err = $@;
       my $code = ProjectNameBinarySession::code_of($err);
       die $err if 'request_aborted' eq $code || ProjectNameHelpers::cancelled($signal);
       my $status = ProjectNameBinarySession::status_of($err);
+      # The upload is whole, and what it was for refused it: no append changes that.
+      if (400 <= $status && $signals && $dialect->{complete_of}->($transfer->{session}{answer} || {})) {
+        $state->{refused} = $status;
+        die $err;
+      }
       die ProjectNameBinarySession::gone($ctx, $status) if 404 == $status || 410 == $status;
       unless ($cursor->replayable) {
         $cursor->{failed} = 1;
@@ -557,8 +573,11 @@ sub _send {
       next;
     }
 
+    my $answer = $transfer->{session}{answer} || {};
     my ($moved, $unfit) = $dialect->{offset_of}->($answer);
     my $confirms = $signals ? $dialect->{complete_of}->($answer) : undef;
+    # An answer that says only whether the upload is complete took the whole append.
+    $moved = $end if !defined $moved && !$unfit && !$final && defined $confirms;
     if (!defined $moved && !$unfit) {
       die ProjectNameBinarySession::conflict($ctx, 'answered an append without the offset it reached')
         unless $signals && $final;
@@ -572,6 +591,7 @@ sub _send {
     }
     my $was = $offset;
     $settle->($stated->($moved, $unfit));
+    $judge->(1) if $confirms;
     if ($final && $offset == $size) {
       if (ProjectNameBinarySession::final_complete($signals, $confirms)) {
         $complete = 1;
@@ -681,14 +701,12 @@ sub _offset {
 }
 
 sub _append {
-  my ($self, $ctx, $entity, $sdef, $dialect, $cursor, $offset, $length, $size, $ctrl) = @_;
+  my ($self, $entity, $sdef, $transfer, $cursor, $offset, $length, $ctrl) = @_;
   my $body = $cursor->slice($offset, $length);
-  my $transfer = $self->_transfer($dialect, 'append',
-    $dialect->{append_headers}->($offset, $length, $offset + $length == $size ? 1 : 0));
   $transfer->{total} = $length;
   my $op = $sdef->{append};
   $entity->$op({ $ProjectNameUtilities::RAW_BODY => $body }, _ctrl($ctrl, $transfer));
-  return $transfer->{session}{answer} || {};
+  return;
 }
 
 1;
