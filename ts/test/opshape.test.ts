@@ -2286,37 +2286,89 @@ describe('an upload in parts, for a target that ships its plugin', () => {
     deepStrictEqual(names('folder', 'zz'), ['id', 'size', 'x_off', 'x_region', 'if_match'])
   })
 
-  test('an operation or an entity switched off makes it none, which one warning names', () => {
-    const warned = (of: any) => {
-      const said: any[] = []
-      warnSessionsOff(of, { warn: (entry: any) => said.push(entry) })
-      return said
+  test('a read takes a part by the link it hands out alone, and never by a body', () => {
+    const takes = (more: any) => {
+      const own = entities()
+      own.chunk.op.load = op(pt({ params: [id, arg('param', 'batch_id')] }, { m: 'GET', ...more }))
+      own.batch.session.part = { entity: 'chunk', op: 'load', fields: { batch_id: 'id', id: '{number}' } }
+      return session('batch', model(own))?.part
     }
+    deepStrictEqual(takes({ bn: { link: [link('read'), link('write')] } }), { entity: 'chunk', accessor: 'Chunk',
+      op: 'load', fields: { batch_id: 'id', id: '{number}' }, text: ['id'], bytes: { kind: 'link', slot: 'chunk' } })
+    deepStrictEqual(takes({ rb: RAW, bn: { link: [link('write')] } }).bytes, { kind: 'link', slot: 'chunk' })
+    for (const more of [{}, { rb: RAW }, { bn: { link: [link('read')] } }]) {
+      strictEqual(takes(more), undefined, JSON.stringify(more))
+    }
+  })
+
+  // One operation takes the file whole at one path, and a part of it at another.
+  test('a part goes to the endpoint that takes the most of what the session gives', () => {
+    const takes = (fields: any, more: any = {}) => {
+      const own = entities()
+      const form = { kind: 'multipart', media: 'multipart/form-data', fields: [{ name: 'data', binary: true }] }
+      own.folder.session.part = { op: 'update', fields }
+      own.folder.op.update = op(pt({ params: [id] }, { rb: RAW, bn: { max: 5 } }),
+        pt({ params: [id, arg('param', 'part_number')] }, { rb: form, bn: { max: 7 }, ...more }))
+      const { part, size } = session('folder', model(own))
+      return [part.bytes, size.max]
+    }
+    deepStrictEqual(takes({ part_number: '{number}' }), [{ kind: 'form', field: 'data' }, 7])
+    deepStrictEqual(takes({ part_number: '{number}', 'x-other': 'size' }), [{ kind: 'form', field: 'data' }, 7])
+    deepStrictEqual(takes({ part_number: '{number}' }, { a: false }), [{ kind: 'raw' }, 5])
+    deepStrictEqual(takes({}), [{ kind: 'raw' }, 5])
+  })
+
+  describe('what the model has switched off', () => {
     const off = (adjust: (own: any) => void, target?: any) => {
       const own = entities()
+      own.folder.session.held = { entity: 'chunk', op: 'list', fields: { batch_id: 'id' } }
       adjust(own)
       const of = model(own, PLUGIN, target)
-      const [said, ...more] = warned(of)
-      strictEqual(more.length, 0)
-      return [['folder', 'batch'].filter((name) => null != session(name, of)), said?.sessions]
+      const said: any[] = []
+      warnSessionsOff(of, { warn: (entry: any) => said.push(entry) })
+      ok(said.length < 2)
+      const ops = (name: string) => ['part', 'complete', 'abort', 'held'].filter((one) => null != session(name, of)?.[one])
+      return { folder: ops('folder').join(' '), batch: ops('batch').join(' '), said: said[0]?.sessions, note: said[0]?.note }
     }
-    deepStrictEqual(off(() => { }), [['folder', 'batch'], undefined])
-    deepStrictEqual(off((own) => { own.chunk.op.create.active = false }),
-      [['folder'], [{ entity: 'batch', off: ['chunk.create'] }]])
-    deepStrictEqual(off((own) => { own.chunk.active = false }),
-      [['folder'], [{ entity: 'batch', off: ['chunk.create', 'chunk.list'] }]])
-    deepStrictEqual(off((own) => { delete own.film; own.folder.op.create.points[1].a = false }),
-      [[], [{ entity: 'batch', off: ['film.create'] }, { entity: 'folder', off: ['folder.create:commit'] }]])
-    deepStrictEqual(off((own) => { delete own.folder.op.remove; own.batch.session.active = false }),
-      [[], [{ entity: 'folder', off: ['folder.remove'] }]])
-    deepStrictEqual(off((own) => { own.folder.active = false; delete own.folder.op }), [['batch'], undefined])
-    deepStrictEqual(off((own) => { own.chunk.active = false }, { yy: { name: 'yy', active: true } })[1], undefined)
+    const WHOLE = { folder: 'part complete abort held', batch: 'part complete held', said: undefined, note: undefined }
 
-    const own = entities()
-    own.chunk.active = false
-    const [said] = warned(model(own))
-    strictEqual(said.point, 'entity-session-off')
-    ok(said.note.includes('batch (chunk.create, chunk.list)'), said.note)
+    test('a part or a completion makes the entity none, which one warning names', () => {
+      deepStrictEqual(off(() => { }), WHOLE)
+      const part = off((own) => { own.folder.op.update.active = false })
+      deepStrictEqual([part.folder, part.batch, part.said],
+        ['', WHOLE.batch, [{ entity: 'folder', off: ['folder.update'] }]])
+      const complete = off((own) => { own.folder.op.create.points[1].a = false })
+      deepStrictEqual([complete.folder, complete.batch, complete.said],
+        ['', WHOLE.batch, [{ entity: 'folder', off: ['folder.create:commit'] }]])
+      const both = off((own) => { delete own.film; own.folder.op.update.active = false })
+      deepStrictEqual([both.folder, both.batch, both.said],
+        ['', '', [{ entity: 'batch', off: ['film.create'] }, { entity: 'folder', off: ['folder.update'] }]])
+      ok(both.note.includes('batch (film.create); folder (folder.update)'), both.note)
+    })
+
+    test('what gives the upload up, or lists its parts, is left out alone and with no warning', () => {
+      deepStrictEqual(off((own) => { own.folder.op.remove.active = false }), { ...WHOLE, folder: 'part complete held' })
+      deepStrictEqual(off((own) => { delete own.folder.op.remove }), { ...WHOLE, folder: 'part complete held' })
+      deepStrictEqual(off((own) => { own.chunk.op.list.active = false }),
+        { ...WHOLE, folder: 'part complete abort', batch: 'part complete' })
+      deepStrictEqual(off((own) => {
+        own.batch.session.held = { entity: 'film', op: 'list' }
+        own.film.op.list = op(pt())
+        own.chunk.op.list.active = false
+      }), { ...WHOLE, folder: 'part complete abort', batch: 'part complete held' })
+    })
+
+    test('the entity that lists the parts can be off, and the one that takes them cannot', () => {
+      const chunk = off((own) => { own.chunk.active = false })
+      deepStrictEqual([chunk.folder, chunk.batch, chunk.said],
+        ['part complete abort', '', [{ entity: 'batch', off: ['chunk.create'] }]])
+    })
+
+    test('an entity that is off itself, one the guide switched off, and no target that sends parts: no warning', () => {
+      deepStrictEqual(off((own) => { own.folder.active = false; delete own.folder.op }), { ...WHOLE, folder: '' })
+      deepStrictEqual(off((own) => { own.batch.session.active = false }), { ...WHOLE, batch: '' })
+      strictEqual(off((own) => { own.chunk.active = false }, { yy: { name: 'yy', active: true } }).said, undefined)
+    })
   })
 })
 

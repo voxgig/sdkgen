@@ -538,14 +538,15 @@ function entitySession(entity, opts = {}) {
         session.offset : 'load';
     return { dialect: session.dialect, append: session.append, offset };
 }
-// The operations that a session in parts names.
+// The operations that a session in parts names, and those without which nothing is sent.
 const SESSION_OPS = ['part', 'complete', 'abort', 'held'];
 exports.SESSION_OPS = SESSION_OPS;
+const SENDS = ['part', 'complete'];
 function isParts(session) {
     return PARTS === session.dialect;
 }
-// The session with each operation resolved, else what keeps the entity from being one: an
-// operation that the model lacks or has switched off, or one that takes no bytes.
+// The session with each operation resolved, else what keeps the entity from being one: a part or
+// a completion that the model lacks or has switched off, or a part that takes no bytes.
 function resolveParts(entity, entities) {
     const { session } = entity;
     const off = [];
@@ -555,10 +556,12 @@ function resolveParts(entity, entities) {
         const named = session[name] ?? {};
         const owner = sessionOwner(entity, entities, named);
         const points = sessionPoints(owner, named);
-        const bytes = partBytes(points);
+        const bytes = partBytes(points, named.op);
         if (0 === points.length || ('part' === name && null == bytes)) {
-            off.push((named.entity ?? entity.name) + '.' + (named.op ?? name) +
-                (null == named.action ? '' : ':' + named.action));
+            if (SENDS.includes(name)) {
+                off.push((named.entity ?? entity.name) + '.' + (named.op ?? name) +
+                    (null == named.action ? '' : ':' + named.action));
+            }
             continue;
         }
         ops[name] = sessionOp(entity, owner, named, points);
@@ -622,8 +625,8 @@ function ownEntries(map) {
 function pointArgs(pt) {
     return Object.values(activeArgs(pt?.g)).flat().filter((arg) => !(0, sentArg_1.isCredentialArg)(arg));
 }
-// The active endpoints of an operation that a session names, of its action alone; where some
-// take all that the session gives, only those, since an operation can have another beside them.
+// The active endpoints of an operation that a session names, of its action alone: those that
+// take the most of what the session gives, since an operation can have another beside them.
 function sessionPoints(owner, { op, action, fields, list }) {
     const has = owner?.op?.[op];
     if (null == has || false === owner.active || false === has.active) {
@@ -632,18 +635,20 @@ function sessionPoints(owner, { op, action, fields, list }) {
     const points = (0, jostraca_1.each)(has.points || []).filter((pt) => false !== pt?.a && (action ?? '') === pointAction(pt));
     const given = [...Object.keys(ownEntries(fields)), ...(null == list ? [] : [list])];
     const own = owner.fields ? (0, jostraca_1.each)(owner.fields) : [];
-    const taking = points.filter((pt) => {
+    const lacks = points.map((pt) => {
         const takes = [...pointArgs(pt).map((arg) => arg.n), ...bodyFieldNames(pt, own)];
-        return given.every((name) => takes.includes(name));
+        return given.filter((name) => !takes.includes(name)).length;
     });
-    return 0 < taking.length ? taking : points;
+    return points.filter((_pt, i) => lacks[i] === Math.min(...lacks));
 }
-function partBytes(points) {
+// A read takes a part by the link it hands out, and never by a body.
+function partBytes(points, opname) {
     const takes = points.map((pt) => {
-        const files = (pt.rb?.fields || []).filter((field) => true === field.binary);
+        const body = 'load' === opname ? undefined : pt.rb;
+        const files = (body?.fields || []).filter((field) => true === field.binary);
         const link = slotLinks(pt).find(({ dir }) => 'write' === dir);
-        return 'raw' === pt.rb?.kind && true === pt.rb.binary ? { kind: 'raw' } :
-            'multipart' === pt.rb?.kind && 1 === files.length ? { kind: 'form', field: files[0].name } :
+        return 'raw' === body?.kind && true === body.binary ? { kind: 'raw' } :
+            'multipart' === body?.kind && 1 === files.length ? { kind: 'form', field: files[0].name } :
                 null == link ? undefined : { kind: 'link', slot: link.slot };
     });
     return takes.find((one) => null != one);
@@ -668,8 +673,8 @@ function warnSessionsOff(model, log) {
     if (0 < found.length && log?.warn) {
         log.warn({
             point: 'entity-session-off', sessions: found,
-            note: 'upload session(s) in parts that the SDK does not send, because the model has switched off an ' +
-                'operation that the session names, or its entity, or has none that takes the bytes: ' +
+            note: 'upload session(s) in parts that the SDK does not send, because the model has switched off the ' +
+                'operation that takes a part or completes the upload, or its entity, or has none that takes the bytes: ' +
                 found.map(({ entity, off }) => `${entity} (${off.join(', ')})`).join('; ') +
                 '. The entity has its own operations alone. Switch the operation on again, or name another in ' +
                 'the guide (.sdk/model/guide/guide.aontu) under entity: <name>: session',
