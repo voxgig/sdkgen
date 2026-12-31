@@ -309,7 +309,8 @@ function flowLoadRoute(entity, step) {
         .filter(([name, binding]) => 'string' === typeof binding && (keyed || 'id' !== name)));
     const order = [...bound.keys()];
     const rank = (arg) => order.includes(arg.name) ? order.indexOf(arg.name) : order.length;
-    for (const point of plainPoints(entity, 'load').filter((point) => !isAction(point))) {
+    const reached = (point) => !isAction(point) && (Array.isArray(step.f) || !(0, opShape_1.answersBytes)(point));
+    for (const point of plainPoints(entity, 'load').filter(reached)) {
         const names = [...new Set((point.g?.params || []).map((arg) => arg.n))];
         if (keyed && !names.includes('id'))
             continue;
@@ -343,7 +344,7 @@ function flowOwnIdParams(entity, step) {
 }
 function flowRemoveChecked(entity, step) {
     return 'remove' === step?.o && null != entity?.id &&
-        (0, opShape_1.opReachable)(entity?.op?.load, ['id', ...(0, getMatchEntries_1.getMatchEntries)(step).map(([name]) => name)]);
+        (0, opShape_1.opReadsRecord)(entity?.op?.load, ['id', ...(0, getMatchEntries_1.getMatchEntries)(step).map(([name]) => name)]);
 }
 // The flow, each load of a known record naming its route and record fields.
 function liveFlowRoutes(entity, flow) {

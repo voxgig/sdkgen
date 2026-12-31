@@ -4,7 +4,7 @@ import { flowSteps } from './buildIdNames'
 import { pointIsGraphql, primaryPoint } from './graphqlPoint'
 import { getMatchEntries } from './getMatchEntries'
 import { pointFacts } from './resolved'
-import { activeArgs, entityRecordIdField, opReachable } from './opShape'
+import { activeArgs, answersBytes, entityRecordIdField, opReadsRecord } from './opShape'
 import { pointParts } from './pointPath'
 import { isCallerArg, isCredentialArg, pointSelect } from './sentArg'
 
@@ -355,7 +355,8 @@ function flowLoadRoute(entity: any, step: any): FlowLoadRoute | undefined {
       [string, string][])
   const order = [...bound.keys()]
   const rank = (arg: FlowRouteArg) => order.includes(arg.name) ? order.indexOf(arg.name) : order.length
-  for (const point of plainPoints(entity, 'load').filter((point) => !isAction(point))) {
+  const reached = (point: any) => !isAction(point) && (Array.isArray(step.f) || !answersBytes(point))
+  for (const point of plainPoints(entity, 'load').filter(reached)) {
     const names = [...new Set<string>((point.g?.params || []).map((arg: any) => arg.n))]
     if (keyed && !names.includes('id')) continue
     const args: FlowRouteArg[] = names.filter((name) => !keyed || 'id' !== name).map((name) => {
@@ -394,7 +395,7 @@ function flowOwnIdParams(entity: any, step: any): string[] {
 
 function flowRemoveChecked(entity: any, step: any): boolean {
   return 'remove' === step?.o && null != entity?.id &&
-    opReachable(entity?.op?.load, ['id', ...getMatchEntries(step).map(([name]) => name)])
+    opReadsRecord(entity?.op?.load, ['id', ...getMatchEntries(step).map(([name]) => name)])
 }
 
 

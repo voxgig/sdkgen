@@ -4,7 +4,7 @@ import {
   liveStrict, liveStrictNote, liveFlowNeeds, liveIdentity, guardFlowSteps,
   liveRepeatsId, liveLoadComparesId, liveUnrouted,
   liveIdKey, liveExampleIds, liveArgs, liveQueryExamples, liveRouteExamples, liveStepExamples,
-  flowLoadRoute, flowLoadReadsRecord, liveFlowRoutes, liveEntity, liveGetOnly, liveExcludedLines, liveExcludedSummary, LIVE_GETONLY_ENV,
+  flowLoadRoute, flowLoadReadsRecord, flowRemoveChecked, liveFlowRoutes, liveEntity, liveGetOnly, liveExcludedLines, liveExcludedSummary, LIVE_GETONLY_ENV,
   liveDirectGetOnly, liveFlowPlan, liveGates, directPoint,
 } from '../dist/sdkgen'
 
@@ -187,6 +187,28 @@ test('a load of a listed record takes the route it can fill from that record', (
     route('/proverbs/{lang}/{id}', [arg('param', 'id', true), arg('param', 'lang', true)],
       [], { q: { $action: 'one' } })] } } }, load), undefined)
   assert.equal(flowLoadRoute(proverb, { o: 'list' }), undefined)
+})
+
+test('a load of a record passes by an endpoint that answers a file, which its slot alone reads', () => {
+  const file = { rs: { kind: 'raw', media: 'application/octet-stream', binary: true } }
+  const job = { name: 'job', id: { field: 'id' }, fields: { ...field('id'), ...field('key') }, op: { load: { points: [
+    route('/jobs/{id}/{key}', [arg('param', 'id', true), arg('param', 'key', true)], [], file),
+    route('/jobs/{id}', [arg('param', 'id', true)])] } } }
+  assert.deepEqual(flowLoadRoute(job, { o: 'load', m: {} }), {
+    route: 'GET /jobs/{id}', point: job.op.load.points[1], args: [], offline: false,
+  })
+  const read = { o: 'load', m: {}, f: [{ via: 'slot', action: '', dir: 'get' }] }
+  assert.equal(flowLoadRoute(job, read)?.route, 'GET /jobs/{id}/{key}')
+})
+
+test('a removal is checked by a load only where the load answers a record', () => {
+  const at = (rs: any) => ({ name: 'job', id: { field: 'id' }, op: { load: { points: [
+    route('/jobs/{id}', [arg('param', 'id', true)], [], { q: { exist: ['id'] }, ...rs }), route('/jobs')] } } })
+  const remove = { o: 'remove', m: { id: 'job01' } }
+  assert.equal(flowRemoveChecked(at({}), remove), true)
+  assert.equal(flowRemoveChecked(at({ rs: { kind: 'raw', media: 'text/plain' } }), remove), false)
+  assert.equal(flowRemoveChecked(at({ rs: { kind: 'raw', media: 'text/plain', binary: true } }), remove), false)
+  assert.equal(flowRemoveChecked(at({}), { o: 'load', m: {} }), false)
 })
 
 

@@ -354,14 +354,22 @@ function samePath(points) {
     const first = (0, pointPath_1.pointPathKey)(points[0]);
     return points.every((pt) => first === (0, pointPath_1.pointPathKey)(pt));
 }
-// The rule makePoint applies to a call without an action: only a point
-// without one, one the call fills, and one that does not answer bytes.
-function opReachable(op, given) {
-    const points = op && op.points ? (0, jostraca_1.each)(op.points) : [];
-    const have = new Set(given);
-    const fills = (pt) => (0, pointPath_1.pointPlaceholders)(pt).every((name) => have.has(name));
-    return points.some((pt) => null == (pt && pt.q && pt.q['$action']) && fills(pt) &&
-        !answersBytes(pt));
+// The point makePoint takes for a call without an action: of those that `given` fills, the one whose
+// path has most of the names the call itself gives (`named`), then the first, else the entity's own.
+function plainPointAt(op, given, named = given) {
+    const holds = (have) => (names) => names.every((name) => have.includes(name));
+    const filled = (op?.points ? (0, jostraca_1.each)(op.points) : []).filter((pt) => null != pt &&
+        false !== pt.a && '' === pointAction(pt) && holds(given)((0, pointPath_1.pointPlaceholders)(pt)));
+    const asked = filled.filter((pt) => holds(given)((0, sentArg_1.pointSelect)(pt)?.exist ?? []) &&
+        !((0, sentArg_1.pointSelect)(pt)?.unless ?? []).some(holds(named)));
+    const count = (pt) => (0, jostraca_1.each)(pt.g?.params ?? []).filter((arg) => named.includes(arg?.n)).length;
+    return 0 === asked.length ? ownPoint(filled) :
+        asked.reduce((best, pt) => count(best) < count(pt) ? pt : best);
+}
+// Whether the call is made: the SDK refuses one whose endpoint answers bytes.
+function opReachable(op, given, named = given) {
+    const point = plainPointAt(op, given, named);
+    return null != point && !answersBytes(point);
 }
 // A file flow's step calls the point its content names: a slot's through the
 // handle, a field's or a body's by its action. '' is the plain point.
@@ -386,7 +394,8 @@ function opReachableAt(op, given, action) {
 }
 // Whether that plain call answers a record, and not a page of text or a file.
 function opReadsRecord(op, given) {
-    return opReachable(op, given) && 'raw' !== opPointAt(op, given, '')?.rs?.kind;
+    const point = plainPointAt(op, given);
+    return null != point && 'raw' !== point.rs?.kind;
 }
 // An operation's first plain route, when its path is all a call needs to reach it.
 function routePoint(op) {

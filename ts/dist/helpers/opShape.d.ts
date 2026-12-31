@@ -78,7 +78,7 @@ type DirectRoute = {
 };
 declare function directRoute(model: any): DirectRoute;
 declare function ownPoint(points: any[], creates?: boolean): any;
-declare function opReachable(op: any, given: string[]): boolean;
+declare function opReachable(op: any, given: string[], named?: string[]): boolean;
 declare function filePointAt(op: any, given: string[], file: any): any;
 declare function opReachableAt(op: any, given: string[], action: string): boolean;
 declare function opReadsRecord(op: any, given: string[]): boolean;

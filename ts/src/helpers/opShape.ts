@@ -406,15 +406,24 @@ function samePath(points: any[]): boolean {
 }
 
 
-// The rule makePoint applies to a call without an action: only a point
-// without one, one the call fills, and one that does not answer bytes.
-function opReachable(op: any, given: string[]): boolean {
-  const points: any[] = op && op.points ? each(op.points) : []
-  const have = new Set(given)
-  const fills = (pt: any) => pointPlaceholders(pt).every((name) => have.has(name))
+// The point makePoint takes for a call without an action: of those that `given` fills, the one whose
+// path has most of the names the call itself gives (`named`), then the first, else the entity's own.
+function plainPointAt(op: any, given: string[], named = given): any {
+  const holds = (have: string[]) => (names: string[]) => names.every((name) => have.includes(name))
+  const filled = (op?.points ? each(op.points) : []).filter((pt: any) => null != pt &&
+    false !== pt.a && '' === pointAction(pt) && holds(given)(pointPlaceholders(pt)))
+  const asked = filled.filter((pt: any) => holds(given)(pointSelect(pt)?.exist ?? []) &&
+    !(pointSelect(pt)?.unless ?? []).some(holds(named)))
+  const count = (pt: any) => each(pt.g?.params ?? []).filter((arg: any) => named.includes(arg?.n)).length
+  return 0 === asked.length ? ownPoint(filled) :
+    asked.reduce((best: any, pt: any) => count(best) < count(pt) ? pt : best)
+}
 
-  return points.some((pt: any) => null == (pt && pt.q && pt.q['$action']) && fills(pt) &&
-    !answersBytes(pt))
+
+// Whether the call is made: the SDK refuses one whose endpoint answers bytes.
+function opReachable(op: any, given: string[], named = given): boolean {
+  const point = plainPointAt(op, given, named)
+  return null != point && !answersBytes(point)
 }
 
 
@@ -447,7 +456,8 @@ function opReachableAt(op: any, given: string[], action: string): boolean {
 
 // Whether that plain call answers a record, and not a page of text or a file.
 function opReadsRecord(op: any, given: string[]): boolean {
-  return opReachable(op, given) && 'raw' !== opPointAt(op, given, '')?.rs?.kind
+  const point = plainPointAt(op, given)
+  return null != point && 'raw' !== point.rs?.kind
 }
 
 

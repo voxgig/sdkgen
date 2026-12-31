@@ -59,17 +59,17 @@ function guardFlowSteps(model, log, dropped) {
             }
             // A create sends the test's new record, which has no id yet.
             const own = [...Object.keys(step.m || {}), ...Object.keys(step.d || {})];
-            const given = [
+            const named = [
                 ...own,
                 ...(BY_ID.includes(step.o) ? ['id'] : []),
-                ...(stored ? [...fields, ...held] : []),
                 ...('create' === step.o ? fields.filter((f) => 'id' !== f) : []),
             ];
+            const given = [...named, ...(stored ? [...fields, ...held] : [])];
             const op = ent.op?.[step.o];
             const files = Array.isArray(step.f) ? step.f : [];
             const reached = null != op && (0 < files.length ?
                 files.every((file) => (0, opShape_1.opReachableAt)(op, given, String(file?.action ?? ''))) :
-                (0, opShape_1.opReachable)(op, given));
+                (0, opShape_1.opReachable)(op, given, named));
             if (!reached) {
                 step.a = false;
                 step.unreachable = true;
@@ -110,7 +110,8 @@ function guardFlowSteps(model, log, dropped) {
             note: 'flow step(s) ' + unreached.map((s) => s.flow + '#' + s.step + ' (' + s.op + ')').join(', ') +
                 ' switched off: the entity has no such operation, the call they make reaches no route of it, ' +
                 'or they check a removal such a step was to make. ' +
-                'Every route needs an action, or a path parameter the step does not give.',
+                'Every route needs an action, or a path parameter the step does not give, ' +
+                'or answers a file, which its slot reads.',
         });
     }
     return out;

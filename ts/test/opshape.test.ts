@@ -1145,7 +1145,53 @@ describe('opReachable — the route makePoint would take', () => {
     const text = { ...pt('/feed/{id}'), rs: { kind: 'raw', media: 'application/rss+xml' } }
     strictEqual(opReachable({ points: [bytes] }, ['id']), false)
     strictEqual(opReachable({ points: [text] }, ['id']), true)
-    strictEqual(opReachable({ points: [bytes, pt('/artwork/{id}/meta')] }, ['id']), true)
+  })
+
+  test('beside one that answers bytes, the point is the one whose path the call names most, then the first', () => {
+    const params = (...names: string[]) => ({ g: { params: names.map((n) => ({ n })) } })
+    const file = { rs: { kind: 'raw', media: 'image/png', binary: true } }
+    const key = { ...pt('/artwork/{id}/{key}'), ...params('id', 'key'), ...file }
+    const one = { ...pt('/artwork/{id}'), ...params('id') }
+    const every = pt('/artwork')
+    strictEqual(opReachable({ points: [key, one, every] }, ['id']), true)
+    strictEqual(opReachable({ points: [every, one, key] }, ['id', 'key']), false)
+    strictEqual(opReachable({ points: [every, { ...one, ...file }] }, ['id']), false)
+    strictEqual(opReachable({ points: [every, { ...one, ...file }] }, []), true)
+    strictEqual(opReachable({ points: [{ ...one, ...file }, one] }, ['id']), false)
+    strictEqual(opReachable({ points: [one, { ...one, ...file }] }, ['id']), true)
+
+    // A page of text is reached, and holds no record.
+    const page = { ...one, rs: { kind: 'raw', media: 'text/plain' } }
+    strictEqual(opReachable({ points: [page, every] }, ['id']), true)
+    strictEqual(opReadsRecord({ points: [page, every] }, ['id']), false)
+    strictEqual(opReadsRecord({ points: [page, every] }, []), true)
+  })
+
+  test('a point that asks for more than its path waits for it, but stands in where no other is asked for', () => {
+    const params = { g: { params: [{ n: 'id' }] } }
+    const file = { rs: { kind: 'raw', media: 'image/png', binary: true } }
+    const sized = { ...pt('/artwork/{id}'), ...params, ...file, q: { exist: ['id', 'size'] } }
+    const meta = { ...pt('/artwork/{id}/meta'), ...params, q: { exist: ['id'] } }
+    strictEqual(opReachable({ points: [sized, meta] }, ['id']), true)
+    strictEqual(opReachable({ points: [sized, meta] }, ['id', 'size']), false)
+    strictEqual(opReachable({ points: [sized, { ...meta, q: { exist: ['id', 'lang'] } }] }, ['id']), false)
+    strictEqual(opReachable({ points: [{ ...sized, a: false }, meta] }, ['id', 'size']), true)
+  })
+
+  test('what the entity holds fills a path, but the call itself chooses, and can set a point aside', () => {
+    const at = (path: string, names: string[], more: any = {}) =>
+      ({ ...pt(path), g: { params: names.map((n) => ({ n })) }, q: { exist: names }, ...more })
+    const file = { rs: { kind: 'raw', media: 'image/png', binary: true } }
+    const held = at('/room/{room_id}/wall/{wall_id}', ['room_id', 'wall_id'], file)
+    const one = at('/artwork/{id}', ['id'])
+    strictEqual(opReachable({ points: [held, one] }, ['id', 'room_id', 'wall_id'], ['id']), true)
+    strictEqual(opReachable({ points: [held, one] }, ['id', 'room_id', 'wall_id']), false)
+
+    const whole = { ...at('/artwork/{id}', ['id'], file), fact: { unless: [['size']] } }
+    const sized = { ...one, q: { exist: ['id', 'size'] } }
+    strictEqual(opReachable({ points: [whole, sized] }, ['id']), false)
+    strictEqual(opReachable({ points: [whole, sized] }, ['id', 'size']), true)
+    strictEqual(opReachable({ points: [whole, sized] }, ['id', 'size'], ['id']), false)
   })
 })
 
@@ -1312,6 +1358,23 @@ describe('guardFlowSteps — a generated flow test makes only calls the runtime 
     // A create's record has no id yet, so an {id} route is out of reach.
     const upsert = model({ create: { points: [pt('/moon/{id}')] } }, [{ o: 'create' }])
     deepStrictEqual(guardFlowSteps(upsert), [{ flow: 'BasicMoonFlow', step: 0, op: 'create' }])
+  })
+
+  test('a load that the SDK takes to a file is switched off, though another endpoint would answer a record', () => {
+    const at = (path: string, ...names: string[]) => ({
+      ...pt(path), g: { params: names.map((n) => ({ n })) }, q: { exist: names },
+    })
+    const file = { rs: { kind: 'raw', media: 'text/plain', binary: true } }
+    const op = {
+      update: { points: [at('/planet/{planet_id}/moon/{id}', 'id', 'planet_id')] },
+      load: { points: [{ ...at('/planet/{planet_id}/moon/{id}', 'id', 'planet_id'), ...file },
+        at('/planet/{planet_id}/moon', 'planet_id')] },
+    }
+    // The entity holds what the update before gave it.
+    const held = model(op, [{ o: 'update', d: { planet_id: 'planet01' } }, { o: 'load', m: { id: 'moon01' } }])
+    deepStrictEqual(guardFlowSteps(held), [{ flow: 'BasicMoonFlow', step: 1, op: 'load' }])
+    const all = model(op, [{ o: 'load', m: { planet_id: 'planet01' } }])
+    deepStrictEqual(guardFlowSteps(all), [{ flow: 'BasicMoonFlow', step: 0, op: 'load' }])
   })
 
   test('a step whose op no generated test calls is switched off and reported', () => {
