@@ -141,13 +141,14 @@ a `list` fails instead, since a stream is no list of records. A call reaches
 the result through its control's `explain` record (`explain.result`), and
 a failed call through the error's `result`. Both are cleaned copies:
 cleaning masks a credential in the text and describes a body of bytes
-rather than copying it. In `ts` and `js` it also masks the fields that a
+rather than copying it. In `ts`, `js`, `go`, `py`, `php`, `rb`, `lua`, and
+`perl` it also masks the fields that a
 [sensitive name](./secret-redaction.md#two-layers) covers in the text, and the
-links to a file that the model says the answer hands out, as it does in `body`,
-and leaves the rest of the text verbatim. A transport that offers no text, such
-as the `test` feature's mock, leaves `text` unset in every target. A raw text
-endpoint is the one exception: its codec reads the body itself, so even
-in test mode its `text` is the text it keeps under `$body`.
+links to a file that the model says the answer hands out, as it does in
+`body`, and leaves the rest of the text verbatim. A transport that offers no
+text, such as the `test` feature's mock, leaves `text` unset in every target.
+A raw text endpoint is the one exception: its codec reads the body itself, so
+even in test mode its `text` is the text it keeps under `$body`.
 
 **Migration.** Before this release, `ts` and `js` left `text` unset for
 a response with no body, and in every other target a result in test
