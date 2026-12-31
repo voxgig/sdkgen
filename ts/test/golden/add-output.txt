@@ -785,7 +785,7 @@ tm/go/core/helpers.go aedd702982d6
 tm/go/core/operation.go 4a062081b076
 tm/go/core/option.go b33d94d1dd52
 tm/go/core/plain.go 9c708b8c3b30
-tm/go/core/response.go d0cb6d7df524
+tm/go/core/response.go 553a9e97b384
 tm/go/core/result.go bbeda5eb3517
 tm/go/core/spec.go f2aa9d4df0dc
 tm/go/core/target.go c69c350ce55d
@@ -837,7 +837,7 @@ tm/go/utility/make_error.go 783b316515f4
 tm/go/utility/make_fetch_def.go b0159a40eb2a
 tm/go/utility/make_options.go 4c99310b9b0f
 tm/go/utility/make_point.go ee0607ad9ea2
-tm/go/utility/make_request.go 947548c634f6
+tm/go/utility/make_request.go 4f6b1541cd0d
 tm/go/utility/make_response.go 57ad84a7b3be
 tm/go/utility/make_result.go 14a9ef2f5b73
 tm/go/utility/make_spec.go e96d5504a408

@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	vs "github.com/voxgig/struct"
 )
@@ -76,6 +77,44 @@ func NewResponse(resmap map[string]any) *Response {
 		Err:        err,
 		Unreadable: unreadable,
 	}
+}
+
+// OnceRead runs done once the answer's reader has ended, failed or been
+// closed: at once where it has none, or a json of its own beside it. Until
+// then a transport may still be sending the request.
+func (r *Response) OnceRead(done func()) {
+	if nil == r.Stream || nil != r.JsonFunc {
+		done()
+		return
+	}
+	body, _ := r.Body.(io.Reader)
+	ended := &endedReader{inner: r.Stream, done: done}
+	if nil != body {
+		r.Body = ended
+	}
+	r.Stream = ended
+}
+
+type endedReader struct {
+	inner io.Reader
+	done  func()
+	once  sync.Once
+}
+
+func (r *endedReader) Read(buf []byte) (int, error) {
+	n, err := r.inner.Read(buf)
+	if nil != err {
+		r.once.Do(r.done)
+	}
+	return n, err
+}
+
+func (r *endedReader) Close() error {
+	defer r.once.Do(r.done)
+	if closer, ok := r.inner.(io.Closer); ok {
+		return closer.Close()
+	}
+	return nil
 }
 
 // LetGo closes the reader of an answer no one reads: its stream, which stands

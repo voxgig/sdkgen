@@ -1626,6 +1626,64 @@ func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 		})
 	}
 
+	// A server may start its answer before it has read the request.
+	if (has["fs"] || has["stream"]) && 0 < len(writes)+len(multiparts) {
+		add("an answer that starts before its request has ended cuts neither", func(t *testing.T) {
+			var got atomic.Int64
+			early := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				wire := http.NewResponseController(w)
+				wire.EnableFullDuplex()
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, `{"id":`)
+				wire.Flush()
+				n, _ := io.Copy(io.Discard, r.Body)
+				got.Store(n)
+				io.WriteString(w, `"p1"}`)
+			}))
+			defer early.Close()
+			client := newClient(t, early.URL, nil, nil)
+			content := bytes.Repeat(whole(), 6)
+			path := filepath.Join(tmpdir(t), "up.bin")
+			os.WriteFile(path, content, 0o600)
+			sent := func(name string, send func(source any) error) {
+				for _, plugin := range []string{"fs", "stream"} {
+					if !has[plugin] {
+						continue
+					}
+					source, err := client.Binary.Path(path, nil)
+					if "stream" == plugin {
+						source, err = client.Binary.Stream(bytes.NewReader(content), map[string]any{"size": len(content)})
+					}
+					if nil != err {
+						t.Fatal(err)
+					}
+					if err := send(source); nil != err || got.Load() < int64(len(content)) {
+						t.Fatalf("%s, %s: %v, and %d bytes came", name, plugin, err, got.Load())
+					}
+				}
+			}
+			plain := func(s slot, name string) func(source any) error {
+				return func(source any) error {
+					args := callArgs(s)
+					args[name] = source
+					_, err := core.RunBinaryOp(entityOf(client, s.accessor), s.op, args, nil)
+					return err
+				}
+			}
+			if 0 < len(writes) {
+				sent("put", func(source any) error {
+					_, h := handleOf(t, client, writes[0])
+					_, err := h.Put(bg(), source, nil, nil)
+					return err
+				})
+				sent("a file as $body", plain(writes[0], "$body"))
+			}
+			if 0 < len(multiparts) {
+				sent("a multipart create", plain(multiparts[0], multipartField(multiparts[0])))
+			}
+		})
+	}
+
 	return out
 }
 
