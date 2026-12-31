@@ -133,7 +133,8 @@ class ProjectNameMakeUrl
             return [self::esc($key) . '=' . self::esc($val)];
         }
         $islist = \Voxgig\Struct\Struct::islist($val);
-        $arg = ProjectNameParam::queryArg($ctx->point, $key);
+        // A name that a followed link repeats goes out as the link has it.
+        $arg = ($ctx->spec->followed ?? false) ? null : ProjectNameParam::queryArg($ctx->point, $key);
         $style = \Voxgig\Struct\Struct::getprop($arg, 'style');
         $style = is_string($style) ? $style : 'form';
         $explode = \Voxgig\Struct\Struct::getprop($arg, 'explode');

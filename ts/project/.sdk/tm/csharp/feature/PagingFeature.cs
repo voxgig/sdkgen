@@ -716,14 +716,16 @@ public class PagingFeature : BaseFeature
     }
 
     // The request goes to the link's path and query, on its base's origin
-    // unless the link names another of the API's.
+    // unless the link names another of the API's. A name that the link repeats
+    // holds a list.
     internal static void Follow(Spec spec, string next)
     {
         var (path, pairs) = Split(next);
         var query = new Dictionary<string, object?>();
-        foreach (var (key, val) in pairs)
+        foreach (var named in pairs.GroupBy(pair => pair.Key, pair => (object?)pair.Val))
         {
-            query[key] = val;
+            var vals = named.ToList();
+            query[named.Key] = 1 == vals.Count ? vals[0] : vals;
         }
         foreach (var key in spec.AuthQuery)
         {

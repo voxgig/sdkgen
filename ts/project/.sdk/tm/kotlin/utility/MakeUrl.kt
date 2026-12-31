@@ -130,7 +130,8 @@ private fun queryPairs(ctx: Context, key: String, value: Any): List<String> {
   if (!isList && !isMap) {
     return listOf(escText(key) + "=" + escText(value))
   }
-  val arg = queryArg(ctx.point, key)
+  // A name that a followed link repeats goes out as the link has it.
+  val arg = if (true == ctx.spec?.followed) null else queryArg(ctx.point, key)
   val style = Struct.getprop(arg, "style") as? String ?: "form"
   val explode = Struct.getprop(arg, "explode") as? Boolean ?: ("form" == style)
   if ("deepObject" == style) {

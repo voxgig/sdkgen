@@ -526,10 +526,11 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
   end
 
   # The request goes to the link's path and query, on its base's origin
-  # unless the link names another of the API's.
+  # unless the link names another of the API's. A name that the link repeats
+  # holds a list.
   def _follow(spec, nxt)
     path, pairs = _split(nxt)
-    query = pairs.to_h
+    query = pairs.group_by(&:first).transform_values { |named| 1 == named.size ? named[0][1] : named.map(&:last) }
     (spec.authquery || []).each { |key| query[key] = spec.query[key] }
 
     origin = PAGING_ORIGIN.match(spec.base.to_s)

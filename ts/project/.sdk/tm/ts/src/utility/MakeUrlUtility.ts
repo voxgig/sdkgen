@@ -110,7 +110,8 @@ function queryPairs(ctx: Context, key: string, val: any): string[] {
   if (!islist(val) && !ismap(val)) {
     return [escurl(key) + '=' + esc(val)]
   }
-  const arg = queryArg(ctx.point, key)
+  // A name that a followed link repeats goes out as the link has it.
+  const arg = ctx.spec?.followed ? undefined : queryArg(ctx.point, key)
   const style = 'string' === typeof arg?.style ? arg.style : 'form'
   const explode = 'boolean' === typeof arg?.explode ? arg.explode : 'form' === style
   const entries = items(val)

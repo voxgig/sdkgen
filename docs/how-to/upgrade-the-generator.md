@@ -8528,6 +8528,10 @@ page or two. It now goes on to the last page, so a program that walks such a lis
 send more requests and read more records than before. The same holds for a list whose
 answer gives the next link under a name with a dot, such as `@odata.nextLink`.
 
+A next link that repeats a name in its query, such as `?type=a&type=b`, is now followed
+with each value. Before, the request for the next page carried the last one alone, so the
+server filtered the later pages by that value.
+
 The options `param.cursor`, `param.page`, `param.limit`, and `start` have no default
 any more. One that your project or your program sets still wins over the model, for
 every endpoint. If you set one only because your API uses another name, you can leave

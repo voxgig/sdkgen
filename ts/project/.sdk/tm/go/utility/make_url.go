@@ -147,7 +147,12 @@ func queryPairs(ctx *core.Context, key string, val any) []string {
 	if !isList && !isMap {
 		return []string{escQuery(key) + "=" + escQuery(val)}
 	}
-	arg := core.QueryArg(ctx.Point, key)
+	// A name that a followed link repeats goes out as the link has it.
+	point := ctx.Point
+	if ctx.Spec.Followed {
+		point = nil
+	}
+	arg := core.QueryArg(point, key)
 	style, ok := vs.GetProp(arg, "style").(string)
 	if !ok {
 		style = "form"

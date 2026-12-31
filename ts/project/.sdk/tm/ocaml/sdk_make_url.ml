@@ -133,7 +133,9 @@ let make_url_util (ctx : ctx) : (string * sdk_error option) =
           if not (is_noval v) then begin
             List.iter (fun pair ->
                 url := !url ^ !qsep ^ pair;
-                qsep := "&") (query_pairs ctx.c_point key v);
+                qsep := "&")
+              (* A name that a followed link repeats goes out as the link has it. *)
+              (query_pairs (if spec.sp_followed then Noval else ctx.c_point) key v);
             (* Sent with the request, never recorded as the entity's match. *)
             if not handled && not (List.mem key spec.sp_authquery) then setp resmatch key v
           end) (keysof spec.sp_query);

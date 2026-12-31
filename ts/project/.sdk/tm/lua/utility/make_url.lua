@@ -39,7 +39,8 @@ local function query_pairs(ctx, key, val)
     return { esc(key) .. "=" .. esc(val) }
   end
   local entries, islist = plainmod.entries(val)
-  local arg = helpers.query_arg(ctx.point, key)
+  -- A name that a followed link repeats goes out as the link has it.
+  local arg = helpers.query_arg(not ctx.spec.followed and ctx.point or nil, key)
   local style = arg ~= nil and vs.getprop(arg, "style") or nil
   style = type(style) == "string" and style or "form"
   local explode = nil

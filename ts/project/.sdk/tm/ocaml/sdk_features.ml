@@ -1793,11 +1793,16 @@ let paging_split (url : string) : string * (string * string) list =
   let pairs = String.split_on_char '&' (Option.value query ~default:"") in
   (path, List.map decoded (List.filter (fun pair -> pair <> "") pairs))
 
-(* The request goes to the link's path and query, on the SDK's own origin. *)
+(* The request goes to the link's path and query, on the SDK's own origin. A
+ * name that the link repeats holds a list. *)
 let paging_follow (spec : spec) (next : string) : unit =
   let (path, pairs) = paging_split next in
   let query = empty_map () in
-  List.iter (fun (k, v) -> setp query k (Str v)) pairs;
+  List.iter (fun (k, v) ->
+      match getp query k with
+      | List named -> named := !named @ [Str v]
+      | Noval | Null -> setp query k (Str v)
+      | held -> setp query k (ja [held; Str v])) pairs;
   List.iter (fun k -> setp query k (getp spec.sp_query k)) spec.sp_authquery;
   spec.sp_base <- String.sub spec.sp_base 0 (paging_origin_len spec.sp_base);
   spec.sp_prefix <- "";

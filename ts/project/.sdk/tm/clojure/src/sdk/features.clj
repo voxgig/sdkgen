@@ -1348,14 +1348,15 @@
                    [(paging-unescape k) (paging-unescape (or v ""))])))]))
 
 ;; The request goes to the link's path and query, on its base's origin unless
-;; the link names another of the API's.
+;; the link names another of the API's. A name that the link repeats holds a list.
 (defn- paging-follow! [spec nxt]
   (let [[path pairs] (paging-split nxt)
         q (vs/jm)
         old (core/oget spec :query)
         base (str (or (core/oget spec :base) ""))
         other (core/origin-of nxt)]
-    (doseq [[k v] pairs] (.put ^java.util.Map q k v))
+    (doseq [[k named] (group-by first pairs)]
+      (.put ^java.util.Map q k (if (next named) (apply vs/jt (map second named)) (second (first named)))))
     (doseq [k (core/oget spec :authquery [])]
       (.put ^java.util.Map q k (mget old k)))
     (core/oset! spec :base (if (and (not= "" other) (not= other (core/origin-of base)))

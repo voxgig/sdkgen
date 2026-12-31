@@ -689,14 +689,16 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
     }
 
     // The request goes to the link's path and query, on its base's origin
-    // unless the link names another of the API's.
+    // unless the link names another of the API's. A name that the link repeats
+    // holds a list.
     private static function _follow(ProjectNameSpec $spec, string $next): void
     {
         [$path, $pairs] = self::_split($next);
-        $query = [];
+        $named = [];
         foreach ($pairs as [$key, $val]) {
-            $query[$key] = $val;
+            $named[$key][] = $val;
         }
+        $query = array_map(static fn (array $vals) => 1 === count($vals) ? $vals[0] : $vals, $named);
         foreach ($spec->authquery as $key) {
             $query[$key] = $spec->query[$key] ?? null;
         }

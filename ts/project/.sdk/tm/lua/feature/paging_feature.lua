@@ -169,12 +169,18 @@ local function split(text)
 end
 
 
--- The request goes to the link's path and query, on the SDK's own origin.
+-- The request goes to the link's path and query, on the SDK's own origin. A
+-- name that the link repeats holds a list.
 local function follow(spec, nxt)
   local path, pairs_of = split(nxt)
   local query = {}
   for _, pair in ipairs(pairs_of) do
-    query[pair[1]] = pair[2]
+    local held = query[pair[1]]
+    if type(held) == "table" then
+      held[#held + 1] = pair[2]
+    else
+      query[pair[1]] = held == nil and pair[2] or { held, pair[2] }
+    end
   end
   for _, key in ipairs(spec.authquery or {}) do
     query[key] = spec.query[key]

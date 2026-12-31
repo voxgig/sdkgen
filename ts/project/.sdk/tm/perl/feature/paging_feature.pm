@@ -648,11 +648,13 @@ sub _split {
 }
 
 # The request goes to the link's path and query, on its base's origin unless
-# the link names another of the API's.
+# the link names another of the API's. A name that the link repeats holds a list.
 sub _follow {
   my ($spec, $next) = @_;
   my ($path, $pairs) = _split($next);
-  my %query = map { $_->[0] => $_->[1] } @$pairs;
+  my %named;
+  push @{ $named{$_->[0]} }, $_->[1] for @$pairs;
+  my %query = map { my $vals = $named{$_}; ($_ => 1 == @$vals ? $vals->[0] : $vals) } keys %named;
   for my $key (@{ $spec->{authquery} || [] }) {
     $query{$key} = $spec->{query}{$key};
   }

@@ -290,7 +290,8 @@ char* make_url_util(Context* ctx, PNError** err) {
       const char* key = qm->entries[i].key;
       voxgig_value* val = qm->entries[i].value;
       if (!v_is_noval(val) && !v_is_null(val)) {
-        url = url_append_query(url, &qsep, ctx->point, key, val);
+        // A name that a followed link repeats goes out as the link has it.
+        url = url_append_query(url, &qsep, spec->followed ? NULL : ctx->point, key, val);
         // Sent with the request, never recorded as the entity's match.
         if (!handled && !spec_authquery_has(spec, key)) setp(resmatch, key, v_share(val));
       }

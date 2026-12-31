@@ -163,7 +163,8 @@ std::string makeUrl(CtxPtr ctx) {
     std::string key = as_str(pair_key(item));
     Value val = pair_val(item);
     if (!is_nullish(val)) {
-      for (const auto& pair : queryPairs(ctx->point, key, val)) {
+      // A name that a followed link repeats goes out as the link has it.
+      for (const auto& pair : queryPairs(spec->followed ? Value::undef() : ctx->point, key, val)) {
         url += qsep + pair;
         qsep = "&";
       }

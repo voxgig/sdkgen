@@ -1548,7 +1548,8 @@ server pointed. In every bundled target but `c`, `cpp`, `zig`, `ocaml`,
 itself is followed as well, on that server.
 
 The request keeps the link's path as the server wrote it, with any double
-slash in it. Where `base` names no host, as `/api` does in a web page, the URL
+slash in it, and each value of a name that its query repeats, as in
+`?tag=a&tag=b`. Where `base` names no host, as `/api` does in a web page, the URL
 starts with one slash however many the path starts with, because a browser
 reads `//other.example/items` as a URL on another host.
 
