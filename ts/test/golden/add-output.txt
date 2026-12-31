@@ -2734,7 +2734,7 @@ src/cmp/zig/Schema_zig.ts 1b8ca79de827
 src/cmp/zig/TestClean_zig.ts b408b7555c29
 src/cmp/zig/TestCodec_zig.ts 10f561b36789
 src/cmp/zig/TestDirect_zig.ts 17033f9704bc
-src/cmp/zig/TestEntity_zig.ts fc1313ede13c
+src/cmp/zig/TestEntity_zig.ts 6c94a6298720
 src/cmp/zig/Test_zig.ts 2517d7073c0a
 src/cmp/zig/Wording_zig.ts ad7f584ddc9c
 src/cmp/zig/fileexample_zig.ts fb6c91748d5f

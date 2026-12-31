@@ -13,9 +13,10 @@ const TestEntity = cmp(function TestEntity(props: any) {
 
   // Each smoke test calls with only what it shows, so a bare call must reach
   // a route: an id for load, nothing for list.
-  // An entity whose own load answers bytes is read through binary(""), so
-  // the plain load is refused before any request.
-  const bytesLoad = entitySlots(entity).some((s: any) => '' === s.name && null != s.read)
+  // Bytes that the entity's own load answers are read through binary(""), so a
+  // plain load that takes their endpoint is refused before any request.
+  const bytesLoad = entitySlots(entity).some((s: any) => '' === s.name && null != s.read) &&
+    !opReadsRecord(ops.load, ['id'])
 
   if (bytesLoad && opReachable(ops.load, ['id'])) {
     Content(`
