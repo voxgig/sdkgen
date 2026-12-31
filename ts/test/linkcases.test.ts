@@ -22,7 +22,7 @@ const PARTS = ['url', 'expires', 'method', 'headers', 'fields', 'digest']
 // Each key that a case may have, by the part of it that has the key.
 const FORM: Record<string, string[]> = {
   case: ['name', 'slot', 'fact', 'plugin', 'feature', 'options', 'origin', 'file', 'secret', 'control', 'steps'],
-  slot: ['way', 'kind', 'method', 'session', 'direct', 'complete', 'form'],
+  slot: ['way', 'kind', 'method', 'session', 'direct', 'complete', 'form', 'apart'],
   fact: [...PARTS, 'dir', 'media', 'origins', 'session', 'send'],
   origin: ['api', 'far', 'other'],
   file: ['size'],

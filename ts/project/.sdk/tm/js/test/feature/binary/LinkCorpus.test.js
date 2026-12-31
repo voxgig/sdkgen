@@ -127,8 +127,7 @@ function note({ found, at }, kind, what) {
 }
 
 
-// The point that a request to the API calls: that of the operation which hands
-// the link out, which completes a write, or which moves the slot's bytes itself.
+// The point that a request calls: of the link, of a completion, or of the slot's own operation.
 function pointOf({ entity, slot, way, point, complete }, which = 'link') {
   const { op, action } = 'complete' === which ? complete : { op: directOps(entity, slot, way)[0], action: slot }
   return 'link' === which ? point : CONFIG.entity[entity].op[op].points
@@ -140,7 +139,7 @@ function pointOf({ entity, slot, way, point, complete }, which = 'link') {
 // link where the model says that it stands, as the operation's answer holds it.
 function recordOf(world, point, { link, record: given, status }, from) {
   const { kase, ref } = world
-  const record = { ...('record' === ref.kind ? {} : needs(point).match), id: 'p1', ...given }
+  const record = { ...needs(point).match, id: 'p1', ...given }
   const headers = { 'content-type': 'application/json' }
   if (null != link) {
     world.links += 1
@@ -181,10 +180,8 @@ function checkRequest(world, want, got) {
   }
   differs(got.headers, want.headers, 'its header').forEach(wrong)
 
-  const { 'content-length': length } = got.headers
-  if (null != length && length !== String(got.body.length)) {
-    wrong('it states a length of ' + length + ', and has ' + got.body.length)
-  }
+  const length = String(got.body.length)
+  differs(got.headers['content-length'] ?? length, length, 'its length').forEach(wrong)
   const bare = want.bare ?? 'api' !== want.to
   const body = want.body ?? (bare ? '' : '#ANY')
   if ('#ANY' !== body && !got.body.equals(bytesOf(world, body))) {
@@ -193,7 +190,10 @@ function checkRequest(world, want, got) {
   const all = [got.url, JSON.stringify(got.headers), got.body.toString('latin1')].join('\n')
   misses(all, want, 'it').forEach(wrong)
   if (!bare) {
-    return differs(got.headers, { 'x-canary': CANARY }, 'its header').forEach(wrong)
+    const own = [CANARY, ...OWN].filter((secret) => all.includes(secret)).join()
+    world.own = world.own ?? own
+    differs(got.headers, { 'x-canary': CANARY }, 'its header').forEach(wrong)
+    return differs(own, world.own, 'what it has of the client').forEach(wrong)
   }
   const named = [...TRANSPORT_HEADERS, ...Object.keys(want.headers ?? {})]
   Object.keys(got.headers).filter((name) => !named.includes(name))
@@ -282,10 +282,10 @@ function handleOf(world, step) {
 }
 
 
-// The last token with the parts that a step states, where null takes one out.
-function tokenOf({ token }, given) {
+// The last token, or else the last link's URL, with what a step states: null takes one out.
+function tokenOf({ token, url }, given) {
   return null == given || 'object' !== typeof given || Array.isArray(given) ? given :
-    Object.fromEntries(Object.entries({ ...token, ...given }).filter(([, value]) => null != value))
+    Object.fromEntries(Object.entries({ url, ...token, ...given }).filter(([, value]) => null != value))
 }
 
 
@@ -360,16 +360,18 @@ function checkOut(world, out, got, err, token) {
 }
 
 
-// The slot that a case runs on: the first of its kind, by default of one whose
-// link can be asked for again, and which no operation moves the bytes of.
+// The slot that a case runs on: the first of its kind, by default of one whose link can
+// be asked for again, which no operation moves the bytes of. With `apart`, its own
+// operation has another key than the one that hands out its link.
 function slotOf(want) {
   // A link's form takes the encoder that only an SDK with such a body has.
   const forms = 'function' === typeof PROBE._rootctx.utility.codec?.multipart
-  return SLOTS.find(({ entity, slot, way, kind, point, complete }) => want.way === way &&
-    (null == want.kind ? 'record' !== kind : want.kind === kind) &&
-    (null == want.method || want.method === point.method) &&
-    (null != want.direct) === (0 < directOps(entity, slot, way).length) &&
-    (true !== want.complete || null != complete) && (true !== want.form || forms))
+  return SLOTS.find((ref) => want.way === ref.way &&
+    (null == want.kind ? 'record' !== ref.kind : want.kind === ref.kind) &&
+    (null == want.method || want.method === ref.point.method) &&
+    (null != want.direct) === (0 < directOps(ref.entity, ref.slot, ref.way).length) &&
+    (true !== want.complete || null != ref.complete) && (true !== want.form || forms) &&
+    (true !== want.apart || wordsOf(ref, {}).SLOTOP !== wordsOf(ref, {}).LINKOP))
 }
 
 
