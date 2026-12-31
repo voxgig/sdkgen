@@ -152,6 +152,13 @@ fn through(track: *CacheTrack, options: Value, ctx: *Context, url: []const u8, f
         return inner.invoke(ctx, url, fetchdef);
     }
 
+    // A link to a file is good for a while, and may be good once: a stored one
+    // would answer the call that asks for a fresh one.
+    if (h.getp(ctx.point, "links") != .null) {
+        track.bypass += 1;
+        return inner.invoke(ctx, url, fetchdef);
+    }
+
     const hdigest = digest(&track.secret, ctx, h.getp(fetchdef, "headers"));
     const key = std.fmt.allocPrint(h.A(), "{s} {s} {s}", .{ method, url, hdigest }) catch method;
     const now = sup.fopt_now(options);

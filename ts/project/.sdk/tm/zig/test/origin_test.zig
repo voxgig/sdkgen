@@ -92,6 +92,12 @@ test "origin: a point carries the servers it declares" {
     try testing.expect(.null == sdk.Point.make(h.omap()).servers);
 }
 
+test "origin: a point carries the links its answer hands out" {
+    const list = h.ja(&.{h.jo(&.{ .{ "url", h.vstr("url") }, .{ "slot", h.vstr("audio") }, .{ "dir", h.vstr("read") } })});
+    try testing.expect(h.veq(list, sdk.Point.make(h.jo(&.{.{ "links", list }})).links));
+    try testing.expect(.null == sdk.Point.make(h.omap()).links);
+}
+
 // --- the origins of the API ----------------------------------------------------
 
 fn servers(declared: []const Value) Value {
@@ -360,6 +366,39 @@ test "origin: a stated credential is sent as stated, and masked" {
     const note = h.jo(&.{.{ "note", h.vstr("the token is " ++ sim.STATED) }});
     const cleaned = h.get_str(stack.utility.clean(ctx, note), "note") orelse "";
     try testing.expect(0 < cleaned.len and null == std.mem.indexOf(u8, cleaned, sim.STATED));
+
+    // The client keeps nothing of it, so a later call does not mask it.
+    try testing.expect(!stack.utility.clean_secret(stack.ctx(vnull()), "x-note", token));
+    try testing.expect(null == std.mem.indexOf(u8, stack.kept_values(), sim.STATED));
+}
+
+fn shows(ctx: *Context, given: []const u8, expected: []const u8) !void {
+    try same(given, expected, ctx.util().clean_str(ctx, given));
+}
+
+test "origin: a redirect names a capability of its call alone" {
+    const world = World.new();
+    const stack = Stack.new(world, .{ .features = sim.signing(&.{}) });
+    const kept = stack.kept_values();
+    const seen = "CAPSIG " ++ sim.CAPSIG ++ " " ++ sim.CAPKEY ++ " " ++ sim.CAPTOKEN ++ " " ++ sim.OTHERHOST ++ sim.SIGNED;
+    const hidden = "CAPSIG [redacted] [redacted] [redacted] [redacted]";
+    const plain = "host 3600 application/octet-stream attachment; filename=talk.wav";
+
+    const download = stack.filed(vnull());
+    try testing.expectEqual(200, stack.get(download, sim.API ++ "/signed").status());
+    try testing.expectEqual(1, world.at(.other).len);
+    try shows(download, seen, hidden);
+    try shows(download, plain, plain);
+
+    // An answer that names a resource there, as the create of an upload session does.
+    const create = stack.ctx(h.omap());
+    create.spec = sdk.Spec.make(h.jo(&.{ .{ "base", h.vstr(sim.API) }, .{ "path", h.vstr("created") }, .{ "method", h.vstr("POST") } }));
+    try testing.expectEqual(201, (try stack.utility.make_request(create)).status);
+    try shows(create, seen, hidden);
+    try shows(create, plain, plain);
+
+    try testing.expectEqualStrings(kept, stack.kept_values());
+    try shows(stack.ctx(vnull()), seen, seen);
 }
 
 test "origin: a hop of a bare request is never signed" {

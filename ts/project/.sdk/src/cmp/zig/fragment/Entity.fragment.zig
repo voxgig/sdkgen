@@ -138,12 +138,16 @@ pub const EntyClass = struct {
     fn v_matchv(p: *anyopaque, args: ?Value) Value {
         return e_of(p).matchv_impl(args);
     }
+    fn v_held_data(p: *anyopaque) Value {
+        return e_of(p).data;
+    }
 
     const entity_vtable = Entity.VTable{
         .get_name = v_get_name,
         .make = v_make,
         .data = v_data,
         .matchv = v_matchv,
+        .held_data = v_held_data,
         // #SessionVtable
     };
 

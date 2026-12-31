@@ -2485,6 +2485,7 @@ test "binary: hardening" {
                 add(&all, "H25: a kept partial that is a link, has another name, or other content is refused", hH25);
                 add(&all, "H25: a partial swapped for a link while it is written is never moved into place", hH25Swap);
                 add(&all, "H26: a failed save's token is on its error, and a later save of the slot keeps it", hH26);
+                add(&all, "a link that a token's match holds is masked on the error, and the token still resumes", linkedMatch);
                 add(&all, "H44: a write that fails partway through a chunk keeps the partial its token resumes", hH44Rolled);
                 add(&all, "H44: a partial that cannot be rolled back is not kept", hH44NotKept);
                 add(&all, "H44: a restart whose truncation fails lets its answer go", hH44Restart);
@@ -3662,6 +3663,33 @@ fn hH26() !void {
     try eqStr(names[1], "b.bin", "files");
 }
 
+// The token an error carries masks a link that its match holds.
+fn linkedMatch() !void {
+    const dir = tmpdir();
+    const file_ = join(dir, "a.bin");
+    const cl = via(kscript(h26Reply).fetch(), opt("attempts", h.vnum(1)), h.vnull());
+    const config = copied(cl.get_root_ctx().config);
+    const entities = copied(h.getp(config, "entity"));
+    const entity = copied(h.getp(entities, hr.?.entity));
+    h.setp(entity, "links", h.ja(&.{h.vstr("at")}));
+    h.setp(entities, hr.?.entity, entity);
+    h.setp(config, "entity", entities);
+    cl.get_root_ctx().config = config;
+
+    const e = ents.entity(cl, hr.?.entity) orelse return error.NoEntity;
+    const held = heldBy(hr.?);
+    h.setp(held, "at", h.vstr("https://files.test/a?sig=1"));
+    e.set(e.ptr, held);
+    const x = try errOf(e.xsave.?(e.ptr, hr.?.slot, file_, keepPartial(), .{}));
+    const token = x.@"resume" orelse return fail("no token on the error", .{});
+    const at = for (token.match) |pair| {
+        if (eql(pair.key, "at")) break pair.value;
+    } else "";
+    try eqStr(at, "[redacted]", "the link in the token's match");
+    _ = try okOf(e.xsaveResume.?(e.ptr, hr.?.slot, file_, &token, h.vnull(), .{}));
+    try check(eql(readFile(file_), kfull()), "the resumed file differs");
+}
+
 // H44: the fs plugin's file calls are faulted through its seam.
 var filled: usize = 0;
 var cutbacks: usize = 0;
@@ -4532,6 +4560,7 @@ test "binary: a handle's call takes its arguments from the match" {
 // broken body is a failed read.
 const SESSION_SIZE: usize = 5000;
 const ELSEWHERE = "http://elsewhere.local";
+const SESSION_SIGNED = "q8Zt4LmW2xYb";
 
 const SessionRef = struct { entity: []const u8, dialect: []const u8, path: []const u8 };
 
@@ -4662,7 +4691,10 @@ fn sessionFetch(_: *anyopaque, _: std.mem.Allocator, arg: Value) anyerror!Value 
 
     if (eql(method, "POST")) {
         const id = fmt("s{d}", .{skept.items.len});
-        const location = if (eql(sfault, "elsewhere")) fmt("{s}{s}/{s}", .{ ELSEWHERE, url, id }) else fmt("{s}/{s}", .{ url, id });
+        const location = if (eql(sfault, "elsewhere"))
+            fmt("{s}{s}/{s}?signature={s}", .{ ELSEWHERE, url, id, SESSION_SIGNED })
+        else
+            fmt("{s}/{s}", .{ url, id });
         const k = A().create(SKept) catch unreachable;
         k.* = .{ .id = id, .size = sizeIn(body.items), .dialect = dialect, .location = location };
         skept.append(A(), k) catch {};
@@ -4912,6 +4944,13 @@ fn ss7(ref: SessionRef) !void {
     try expectCode(resumed(e, &other), "binary_resume_invalid", "another entity");
 }
 
+// A client of a session masks its URL in every form that says where it is.
+fn masksSession(cl: *sdk.SDK, url: []const u8) !void {
+    for ([_][]const u8{ url, url["http://".len..], "signature=" ++ SESSION_SIGNED, SESSION_SIGNED }) |form| {
+        try eqStr(cl.get_utility().clean_str(cl.get_root_ctx(), form), "[redacted]", form);
+    }
+}
+
 fn ss8(ref: SessionRef) !void {
     const cl = sclient(h.vnull());
     sfault = "elsewhere";
@@ -4919,10 +4958,16 @@ fn ss8(ref: SessionRef) !void {
     sfault = "";
     const told = (skeptOf(idOf(e)) orelse return fail("no session", .{})).location;
     try check(std.mem.indexOf(u8, masked(cl, h.jo(&.{.{ "told", h.vstr(told) }})), told) == null, "the create's Location is not a secret");
+    try masksSession(cl, told);
     try expectCode(sendOf(e, bytesSrc(sessionContent(7)), h.vnull(), .{}), "binary_redirect_refused", "another origin");
     const tok = try tokenOfSession(e, A());
     try check(std.mem.startsWith(u8, tok.url, ELSEWHERE), tok.url);
     try check(std.mem.indexOf(u8, masked(cl, h.jo(&.{.{ "url", h.vstr(tok.url) }})), tok.url) == null, "the token's url is not a secret");
+    try eqStr(tok.url, told, "the token's url");
+    const later = sclient(opt("hosts", h.ja(&.{h.vstr("elsewhere.local")})));
+    const there = try sentity(later, ref);
+    _ = try okOf(resumed(there, &tok));
+    try masksSession(later, told);
 }
 
 fn ss9(ref: SessionRef) !void {

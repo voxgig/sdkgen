@@ -454,21 +454,58 @@ pub fn redirectRefused(status: i64, why: []const u8) *SdkError {
         "redirect ({d}) that it does not follow: {s}.", .{ status, why }) catch "");
 }
 
-// A capability URL on another origin is a secret from the moment it is seen.
-fn registerCapability(ctx: *Context, url: []const u8) void {
-    const util = @import("utility.zig");
-    util.clean_add_util(ctx, url);
+// The shortest text in a URL's query that is taken for a secret by its length.
+const SECRET_LENGTH = 16;
+
+const MEDIA_TYPE = [_][]const u8{
+    "application/", "audio/", "font/", "image/", "message/", "model/", "multipart/", "text/", "video/",
+};
+
+// What a capability URL holds that is a secret: the whole of it, its query, and
+// each value there that may be one.
+pub fn capabilityForms(ctx: *Context, url: []const u8) []const []const u8 {
+    var forms: std.ArrayList([]const u8) = .empty;
+    forms.append(h.A(), url) catch {};
     const rest = if (std.mem.indexOf(u8, url, "://")) |i| url[i + 3 ..] else url;
     const plain = rest[0 .. std.mem.indexOfScalar(u8, rest, '#') orelse rest.len];
-    util.clean_add_util(ctx, plain);
-    if (std.mem.indexOfScalar(u8, plain, '?')) |q| {
-        util.clean_add_util(ctx, plain[q + 1 ..]);
-        var pairs = std.mem.splitScalar(u8, plain[q + 1 ..], '&');
-        while (pairs.next()) |pair| {
-            const v = if (std.mem.indexOfScalar(u8, pair, '=')) |e| pair[e + 1 ..] else "";
-            if (0 < v.len) util.clean_add_util(ctx, v);
-        }
+    const authority = plain[0 .. std.mem.indexOfAny(u8, plain, "/?") orelse plain.len];
+    const host = if (std.mem.lastIndexOfScalar(u8, authority, '@')) |i| plain[i + 1 ..] else plain;
+    forms.append(h.A(), host) catch {};
+    const q = std.mem.indexOfScalar(u8, host, '?') orelse return forms.items;
+    if (q + 1 == host.len) return forms.items;
+    forms.append(h.A(), host[q + 1 ..]) catch {};
+    var pairs = std.mem.tokenizeScalar(u8, host[q + 1 ..], '&');
+    while (pairs.next()) |pair| {
+        const e = std.mem.indexOfScalar(u8, pair, '=') orelse continue;
+        const value = decoded(pair[e + 1 ..]);
+        if (secretValue(ctx, decoded(pair[0..e]), value)) forms.append(h.A(), value) catch {};
     }
+    return forms.items;
+}
+
+// As a form gives it: a plus sign is a space.
+fn decoded(text: []const u8) []const u8 {
+    const out = h.A().dupe(u8, text) catch return text;
+    std.mem.replaceScalar(u8, out, '+', ' ');
+    return std.Uri.percentDecodeInPlace(out);
+}
+
+// By its name, or as text too long for a word. A signed URL states plain values
+// too, such as `host` and `3600`, which a mask would hide wherever they occur.
+fn secretValue(ctx: *Context, name: []const u8, value: []const u8) bool {
+    const util = @import("utility.zig");
+    if (util.clean_key_util(ctx, name)) return true;
+    for (MEDIA_TYPE) |media| {
+        if (std.mem.startsWith(u8, value, media)) return false;
+    }
+    return SECRET_LENGTH <= util.clean_characters(value) and
+        null == std.mem.indexOfAny(u8, value, &std.ascii.whitespace);
+}
+
+// A capability URL on another origin is a secret of this call from the moment
+// it is seen.
+fn registerCapability(ctx: *Context, url: []const u8) void {
+    for (capabilityForms(ctx, url)) |form| @import("utility.zig").clean_add_call_util(ctx, form);
 }
 
 // A Location an answer gives on another origin than the request's is a

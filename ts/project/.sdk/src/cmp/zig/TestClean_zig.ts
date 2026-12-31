@@ -233,6 +233,9 @@ const CONTENT = "CANARY-CONTENT-b7n3v9x1c5";
 // unreadable, as a transport answering through the fetch seam hands it on.
 const RESPONSE = "CANARY-RESPONSE-k2m8q4w6z0";
 
+// A secret that the SDK is never told of, which only its field's name gives away.
+const FIELD = "CANARY-FIELD-h4g7j2k9l1";
+
 fn base64_std(text: []const u8) []const u8 {
     const enc = std.base64.standard.Encoder;
     const buf = h.A().alloc(u8, enc.calcSize(text.len)) catch return "";
@@ -489,8 +492,11 @@ const DenyFeature = struct {
 
 // ---- scenarios: what the transport answers ------------------------------
 
-// The bytes scenarios answer with a body of bytes at their status.
-const Scenario = enum { ok, notfound, server, transport, notjson, bytes200, bytes404, bytes500 };
+// The bytes scenarios answer with a body of bytes at their status, and the
+// last one with what \`HANDED\` holds.
+const Scenario = enum { ok, notfound, server, transport, notjson, bytes200, bytes404, bytes500, handed };
+
+var HANDED: Value = .{ .null = {} };
 
 fn response(status: i64, data: Value, headers: Value) Value {
     const hh = h.omap();
@@ -508,16 +514,23 @@ fn response(status: i64, data: Value, headers: Value) Value {
     });
 }
 
-// A response of bytes under the type it declares.
-fn bytesResponse(status: i64, ctype: []const u8) Value {
+// A response under the type it declares, as a transport hands one on: read
+// into text, and marked where it did not read as JSON.
+fn textResponse(status: i64, ctype: []const u8, text: []const u8) Value {
+    const parsed: ?std.json.Value = std.json.parseFromSliceLeaky(std.json.Value, h.A(), text, .{}) catch null;
+    const data = if (parsed) |found| sdk.vs.fromStdJson(h.A(), found) catch vnull() else vnull();
     return h.jo(&.{
         .{ "status", h.vnum(status) },
         .{ "statusText", h.vstr(if (status < 400) "OK" else "ERR") },
         .{ "headers", h.jo(&.{.{ "content-type", h.vstr(ctype) }}) },
-        .{ "json", h.json_thunk(vnull()) },
-        .{ "body", h.vstr(RESPONSE) },
-        .{ "unreadable", h.vbool(true) },
+        .{ "json", h.json_thunk(data) },
+        .{ "body", h.vstr(text) },
+        .{ "unreadable", h.vbool(null == parsed) },
     });
+}
+
+fn bytesResponse(status: i64, ctype: []const u8) Value {
+    return textResponse(status, ctype, RESPONSE);
 }
 
 fn notJsonThunk(_: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
@@ -557,6 +570,7 @@ const Transport = struct {
             .bytes200 => bytesResponse(200, "audio/wav"),
             .bytes404 => bytesResponse(404, "audio/wav"),
             .bytes500 => bytesResponse(500, "audio/wav"),
+            .handed => HANDED,
         };
     }
 
@@ -689,7 +703,7 @@ const CANDIDATES = [_]CandidateDef{${candidates.map((c) => '\n    .{ .name = ' +
     ', .params = &.{' + c.params.map(zigstr).join(', ') + '} },').join('')}
 };
 
-const Target = struct { run: Candidate, stream: Streamer, mtch: Value };
+const Target = struct { name: []const u8, run: Candidate, stream: Streamer, mtch: Value };
 
 // The first operation that completes against a plain 200: with no
 // arguments, else with every path parameter its points declare filled in.
@@ -702,7 +716,7 @@ fn usableOp() ?Target {
                 .{ "system", h.jo(&.{.{ "fetch", Transport.make(.ok) }}) },
             })), false))).ok;
             if (cand.run(plain, h.clone(mtch), h.omap()).ok) {
-                return .{ .run = cand.run, .stream = cand.stream, .mtch = mtch };
+                return .{ .name = cand.name, .run = cand.run, .stream = cand.stream, .mtch = mtch };
             }
         }
     }
@@ -713,12 +727,13 @@ const NOTHING_TO_SWEEP = "SKIP: no operation of this SDK completes against a pla
 
 const NO_BINARY_BODY = "SKIP: no operation of this SDK sends a binary body; nothing to sweep\\n";
 
-const BinaryTarget = struct { target: Target, media: Value };
+const NO_LINK = "SKIP: no answer of this SDK hands out a link to a file; nothing to sweep\\n";
 
-// The first operation with a point that sends a raw body the model marks
-// binary, with every path parameter of that point filled in, and the media
-// type the point declares.
-fn binaryOp() ?BinaryTarget {
+const PointTarget = struct { target: Target, point: Value };
+
+// The first operation with a point that is wanted, with every path parameter
+// of that point filled in, and that point.
+fn pointOp(wanted: *const fn (Value) bool) ?PointTarget {
     const plain = sdk.SDK.new(fh.at_path(credential(offline(h.omap()), false))).ok;
     const entities = h.getp(plain.get_root_ctx().config, "entity");
     for (CANDIDATES) |cand| {
@@ -727,9 +742,7 @@ fn binaryOp() ?BinaryTarget {
         const points = h.getp(h.getp(ops, cand.name[dot + 1 ..]), "points");
         if (points != .array) continue;
         for (points.array.data.items) |point| {
-            const body = h.getp(point, "body");
-            const kind = h.get_str(body, "kind") orelse continue;
-            if (!std.mem.eql(u8, kind, "raw") or !(h.get_bool(body, "binary") orelse false)) continue;
+            if (!wanted(point)) continue;
             const mtch = h.omap();
             const params = h.getp(h.getp(point, "args"), "params");
             if (params == .array) {
@@ -746,12 +759,24 @@ fn binaryOp() ?BinaryTarget {
             const action = h.getp(h.getp(point, "select"), "$action");
             if (!h.is_noval(action)) h.setp(mtch, "$action", action);
             return .{
-                .target = .{ .run = cand.run, .stream = cand.stream, .mtch = mtch },
-                .media = h.getp(body, "media"),
+                .target = .{ .name = cand.name, .run = cand.run, .stream = cand.stream, .mtch = mtch },
+                .point = point,
             };
         }
     }
     return null;
+}
+
+// One that sends a raw body the model marks binary.
+fn sendsBytes(point: Value) bool {
+    const body = h.getp(point, "body");
+    const kind = h.get_str(body, "kind") orelse return false;
+    return std.mem.eql(u8, kind, "raw") and (h.get_bool(body, "binary") orelse false);
+}
+
+// One whose answer hands out a link to a file.
+fn handsLink(point: Value) bool {
+    return h.getp(point, "links") == .array;
 }
 
 fn drive(client: *sdk.SDK, target: Target, ctrl: Value, sinks: *Sinks) ?*sdk.h.SdkError {
@@ -839,7 +864,11 @@ fn ctrlFor(v: Variant) Value {
 const CAP_HOST = "files.example.net";
 const CAP_PATH = "CANARY-CAPPATH-r6t1y8u3i5";
 const CAP_SIG = "CANARY-CAPSIG-o2p7a4s9d3";
-const CAPABILITY = "https://" ++ CAP_HOST ++ "/" ++ CAP_PATH ++ "/object.bin?sig=" ++ CAP_SIG ++ "&x=1";
+const CAPABILITY = "https://" ++ CAP_HOST ++ "/" ++ CAP_PATH ++ "/object.bin?sig=" ++ CAP_SIG ++
+    "&x0=host&x1=3600&x2=application%2Fx-canary-plain&x3=attachment%3B%20filename%3Dplain.bin";
+
+// What a signed URL states beside its signature, which no mask may hide.
+const PLAIN = [_][]const u8{ "host", "3600", "application/x-canary-plain", "attachment; filename=plain.bin" };
 
 fn capabilityLeaks(text: []const u8) [][]const u8 {
     var found: std.ArrayList([]const u8) = .empty;
@@ -850,6 +879,57 @@ fn capabilityLeaks(text: []const u8) [][]const u8 {
     }
     return found.toOwnedSlice(h.A()) catch &.{};
 }
+
+// How many of the texts a client masks are ones that the capability URL holds.
+fn capabilityKept(client: *sdk.SDK) usize {
+    const values = h.getp(client.get_root_ctx().cleancfg, "values");
+    if (values != .array) return 0;
+    var kept: usize = 0;
+    for (values.array.data.items) |value| {
+        const text = if (value == .string) value.string else continue;
+        var holds = null != std.mem.indexOf(u8, CAPABILITY, text);
+        for (PLAIN) |word| holds = holds or null != std.mem.indexOf(u8, word, text);
+        if (holds) kept += 1;
+    }
+    return kept;
+}
+
+// Asks each call, once it has its answer, whether it hides the plain words.
+const PlainFeature = struct {
+    seen: usize = 0,
+    hid: usize = 0,
+
+    fn feature(self: *PlainFeature) sdk.Feature {
+        return .{ .ptr = @ptrCast(self), .vtable = &vtable };
+    }
+    fn vname(_: *anyopaque) []const u8 {
+        return "plain";
+    }
+    fn vactive(_: *anyopaque) bool {
+        return true;
+    }
+    fn vaddopts(_: *anyopaque) Value {
+        return vnull();
+    }
+    fn vinit(_: *anyopaque, _: *sdk.Context, _: Value) void {}
+    fn vdispatch(p: *anyopaque, hook: []const u8, c: *sdk.Context) void {
+        if (!std.mem.eql(u8, hook, "PreResponse")) return;
+        const self: *PlainFeature = @ptrCast(@alignCast(p));
+        const words = std.mem.join(h.A(), " ", &PLAIN) catch "";
+        const shown = sdk.utilmod.clean_str_util(c, words);
+        self.seen += 1;
+        if (std.mem.eql(u8, words, shown)) return;
+        self.hid += 1;
+        std.debug.print("clean: a call hides plain words: {s}\\n", .{shown});
+    }
+    const vtable = sdk.Feature.VTable{
+        .name = vname,
+        .active = vactive,
+        .add_options = vaddopts,
+        .init = vinit,
+        .dispatch = vdispatch,
+    };
+};
 
 const Moved = struct { err: ?*sdk.h.SdkError, result: Value, match: Value };
 
@@ -955,7 +1035,7 @@ const CapTransport = struct {
 
 // A live client: no test feature, the fetch seam scripted, a plain base. The
 // other origin is one a write may follow to where listed.
-fn capabilitySdk(sinks: *Sinks, listed: bool, clean_active: bool, fetch: Value) *sdk.SDK {
+fn capabilitySdk(sinks: *Sinks, listed: bool, clean_active: bool, fetch: Value, extra: ?sdk.Feature) *sdk.SDK {
     const feature = diagnostics(sinks);
     h.setp(feature, "binary", h.jo(&.{
         .{ "active", h.vbool(false) },
@@ -969,6 +1049,7 @@ fn capabilitySdk(sinks: *Sinks, listed: bool, clean_active: bool, fetch: Value) 
         .{ "feature", feature },
         .{ "system", h.jo(&.{.{ "fetch", fetch }}) },
     })), true);
+    if (extra) |f| return fh.extended_client(options, &.{ CaptureFeature.make(sinks), f }).ok;
     return fh.extended_client(options, &.{CaptureFeature.make(sinks)}).ok;
 }
 
@@ -1281,7 +1362,7 @@ test "clean: a feature's name is read as a name" {
 }
 
 test "clean: no body of bytes leaves the SDK in any form" {
-    const binary = binaryOp() orelse {
+    const binary = pointOp(sendsBytes) orelse {
         std.debug.print(NO_BINARY_BODY, .{});
         return error.SkipZigTest;
     };
@@ -1325,7 +1406,8 @@ test "clean: no body of bytes leaves the SDK in any form" {
 
     // The positive half: where the body was, what describes it now is.
     const desc = h.jo(&.{ .{ "binary$", h.vstr("bytes") }, .{ "size", h.vnum(CONTENT.len) } });
-    if (binary.media == .string) h.setp(desc, "type", binary.media);
+    const media = h.getp(h.getp(binary.point, "body"), "media");
+    if (media == .string) h.setp(desc, "type", media);
     const nf = failed orelse {
         std.debug.print("clean: the 404 scenario must fail\\n", .{});
         try testing.expect(false);
@@ -1336,7 +1418,7 @@ test "clean: no body of bytes leaves the SDK in any form" {
 }
 
 test "clean: the sweep can see a body: clean switched off shows the bytes" {
-    const binary = binaryOp() orelse {
+    const binary = pointOp(sendsBytes) orelse {
         std.debug.print(NO_BINARY_BODY, .{});
         return error.SkipZigTest;
     };
@@ -1412,6 +1494,172 @@ test "clean: the sweep can see a response: clean switched off shows the bytes" {
     try testing.expect(0 < seen);
 }
 
+const AnswerText = struct { name: []const u8, ctype: []const u8, text: []const u8 };
+
+// Each text states the canary in a field that a cleaned structure masks by name.
+const ANSWERS = [_]AnswerText{
+    .{
+        .name = "json",
+        .ctype = "application/json",
+        .text = "{ \\"id\\":\\"i1\\", \\"access_token\\" : \\"" ++ FIELD ++ "\\", \\"size\\": 12345678901234567890 }",
+    },
+    .{
+        .name = "nested",
+        .ctype = "application/json",
+        .text = "{\\"id\\":\\"i1\\",\\"note\\":\\"{\\\\\\"password\\\\\\":\\\\\\"" ++ FIELD ++ "\\\\\\"}\\"}",
+    },
+    .{
+        .name = "events",
+        .ctype = "text/event-stream",
+        .text = "data: {\\"token\\":\\"" ++ FIELD ++ "\\"}\\n\\ndata: {\\"id\\":\\"i1\\"}\\n",
+    },
+    .{
+        .name = "lines",
+        .ctype = "application/json",
+        .text = "{\\"id\\":\\"i1\\"}\\n{\\"apikey\\":\\"" ++ FIELD ++ "\\"}\\n",
+    },
+    .{
+        .name = "cut",
+        .ctype = "application/json",
+        .text = "{\\"id\\":\\"i1\\",\\"access_token\\":\\"" ++ FIELD,
+    },
+};
+
+const Diagnosed = struct { swept: usize = 0, leaks: usize = 0 };
+
+// How many surfaces were swept, and how many of them show what is looked for,
+// each named where it is a leak. The entity that a call resolves to is the
+// caller's data, not a diagnostic.
+fn diagnosed(sinks: *Sinks, shows: *const fn ([]const u8) [][]const u8, leak: ?[]const u8) Diagnosed {
+    var out: Diagnosed = .{};
+    for (sinks.items.items) |s| {
+        if (std.mem.startsWith(u8, s.name, "result:")) continue;
+        out.swept += 1;
+        const found = shows(s.text);
+        if (0 == found.len) continue;
+        out.leaks += 1;
+        if (leak) |what| std.debug.print("clean: {s} leaked through {s}: {s}\\n", .{ what, s.name, found[0] });
+    }
+    return out;
+}
+
+fn fieldLeaks(text: []const u8) [][]const u8 {
+    return contentLeaks(text, FIELD);
+}
+
+test "clean: no field of an answer leaves the SDK in its text" {
+    const target = usableOp() orelse {
+        std.debug.print(NOTHING_TO_SWEEP, .{});
+        return error.SkipZigTest;
+    };
+
+    var sinks = Sinks{};
+    var texts: std.ArrayList(Value) = .empty;
+
+    for (ANSWERS, 0..) |answer, at| {
+        for ([_]i64{ 200, 404 }) |status| {
+            for ([_]Variant{ .throw, .explain, .nothrow }) |variant| {
+                HANDED = textResponse(status, answer.ctype, answer.text);
+                const ctrl = ctrlFor(variant);
+                _ = drive(makeSdk(.handed, &sinks, true, null), target, ctrl, &sinks);
+                if (0 == at and .throw != variant) {
+                    try texts.append(h.A(), h.getpath(&.{ "explain", "result", "text" }, ctrl));
+                }
+            }
+        }
+    }
+
+    const found = diagnosed(&sinks, fieldLeaks, "a field of an answer");
+    std.debug.print("clean: answer swept {d} surface(s), {d} leak(s)\\n", .{ found.swept, found.leaks });
+    try testing.expectEqual(0, found.leaks);
+
+    // The rest of the text is kept as the server wrote it.
+    const kept = std.mem.replaceOwned(u8, h.A(), ANSWERS[0].text, FIELD, MASK) catch "";
+    for (texts.items) |text| try testing.expectEqualStrings(kept, if (text == .string) text.string else "");
+}
+
+test "clean: the sweep can see a field: clean switched off shows it" {
+    const target = usableOp() orelse {
+        std.debug.print(NOTHING_TO_SWEEP, .{});
+        return error.SkipZigTest;
+    };
+
+    for (ANSWERS) |answer| {
+        var sinks = Sinks{};
+        HANDED = textResponse(404, answer.ctype, answer.text);
+        _ = drive(makeSdk(.handed, &sinks, false, null), target, ctrlFor(.explain), &sinks);
+        const blind = 0 == diagnosed(&sinks, fieldLeaks, null).leaks;
+        if (blind) std.debug.print("clean: {s}: with clean off, nothing showed the field: the sweep is blind\\n", .{answer.name});
+        try testing.expect(!blind);
+    }
+}
+
+// An answer that holds the link wherever the point says one stands, in the
+// record its response transform takes.
+fn handedBy(to: PointTarget, status: i64) Value {
+    const record = h.jo(&.{.{ "id", h.vstr("i1") }});
+    const headers = h.omap();
+    for (h.getp(to.point, "links").array.data.items) |link| {
+        const url = h.get_str(link, "url") orelse continue;
+        if (std.mem.startsWith(u8, url, "header:")) {
+            const name = std.ascii.allocLowerString(h.A(), url["header:".len..]) catch continue;
+            // Another URL than the record's, which its mask would hide.
+            const other = std.mem.replaceOwned(u8, h.A(), CAPABILITY, CAP_HOST, "other.example.net") catch continue;
+            h.setp(headers, name, h.vstr(other));
+        } else {
+            sdk.option.place(record, url, h.vstr(CAPABILITY));
+        }
+    }
+    var body = if (std.mem.endsWith(u8, to.target.name, ".list")) h.ja(&.{record}) else record;
+    const res = h.get_str(h.getp(to.point, "transform"), "res") orelse "";
+    if (std.mem.startsWith(u8, res, "\`body.") and std.mem.endsWith(u8, res, "\`")) {
+        const whole = h.omap();
+        sdk.option.place(whole, res["\`body.".len .. res.len - 1], body);
+        body = whole;
+    }
+    return response(status, body, headers);
+}
+
+test "clean: no link to a file leaves the SDK in any form" {
+    const linked = pointOp(handsLink) orelse {
+        std.debug.print("clean: link skipped, no answer of this SDK hands out a link to a file\\n", .{});
+        std.debug.print("clean: link swept 0 surface(s), 0 leak(s)\\n", .{});
+        return error.SkipZigTest;
+    };
+
+    var sinks = Sinks{};
+    var kept: usize = 0;
+    for ([_]i64{ 200, 404 }) |status| {
+        for ([_]Variant{ .throw, .explain, .nothrow }) |variant| {
+            HANDED = handedBy(linked, status);
+            const client = makeSdk(.handed, &sinks, true, null);
+            _ = drive(client, linked.target, ctrlFor(variant), &sinks);
+            sinks.ctx("sdk:root", client.get_root_ctx());
+            kept += capabilityKept(client);
+        }
+    }
+
+    const found = diagnosed(&sinks, capabilityLeaks, "a link to a file");
+    std.debug.print("clean: link swept {d} surface(s), {d} leak(s)\\n", .{ found.swept, found.leaks });
+    try testing.expectEqual(0, found.leaks);
+    if (0 < kept) std.debug.print("clean: clients kept {d} value(s) of a link after its call\\n", .{kept});
+    try testing.expectEqual(0, kept);
+}
+
+test "clean: the sweep can see a link: clean switched off shows it" {
+    const linked = pointOp(handsLink) orelse {
+        std.debug.print(NO_LINK, .{});
+        return error.SkipZigTest;
+    };
+
+    var sinks = Sinks{};
+    HANDED = handedBy(linked, 200);
+    _ = drive(makeSdk(.handed, &sinks, false, null), linked.target, ctrlFor(.explain), &sinks);
+    const blind = 0 == diagnosed(&sinks, capabilityLeaks, null).leaks;
+    if (blind) std.debug.print("clean: with clean off, nothing showed the link: the sweep is blind\\n", .{});
+    try testing.expect(!blind);
+}
+
 test "clean: no capability URL leaves the SDK in any form" {
     if (0 == TRANSFERS.len) {
         std.debug.print("clean: capability skipped, this SDK declares no binary slot\\n", .{});
@@ -1423,6 +1671,8 @@ test "clean: no capability URL leaves the SDK in any form" {
     hops = .empty;
     var refused: usize = 0;
     var writes: usize = 0;
+    var kept: usize = 0;
+    var plain = PlainFeature{};
 
     for (TRANSFERS) |def| {
         // A write follows to another origin only where its host is listed.
@@ -1430,8 +1680,9 @@ test "clean: no capability URL leaves the SDK in any form" {
         for (listings) |listed| {
             for ([_]Far{ .ok, .denied, .transport }) |far| {
                 for ([_]Variant{ .throw, .explain, .nothrow }) |variant| {
-                    const client = capabilitySdk(&sinks, listed, true, CapTransport.make(far, def));
+                    const client = capabilitySdk(&sinks, listed, true, CapTransport.make(far, def), plain.feature());
                     const err = transfer(client, def, ctrlFor(variant), &sinks);
+                    kept += capabilityKept(client);
                     if (!def.read and !listed and far == .ok and variant == .throw) {
                         writes += 1;
                         if (err) |e| {
@@ -1457,6 +1708,13 @@ test "clean: no capability URL leaves the SDK in any form" {
     try testing.expect(0 < sinks.items.items.len);
     try testing.expect(leaked == 0);
 
+    // The URL is a secret of its call: the client keeps none of it, and the
+    // plain words beside its signature stay readable.
+    std.debug.print("clean: capability left {d} value(s) with the client, hid plain words in {d} call(s)\\n", .{ kept, plain.hid });
+    try testing.expectEqual(0, kept);
+    try testing.expect(0 < plain.seen);
+    try testing.expectEqual(0, plain.hid);
+
     // The positive half: the redirect was followed, and what was refused says so.
     var reached = false;
     for (hops.items) |u| {
@@ -1475,7 +1733,7 @@ test "clean: the sweep can see a capability URL: clean switched off shows it" {
 
     var sinks = Sinks{};
     const def = TRANSFERS[0];
-    const client = capabilitySdk(&sinks, true, false, CapTransport.make(.transport, def));
+    const client = capabilitySdk(&sinks, true, false, CapTransport.make(.transport, def), null);
     const err = transfer(client, def, h.jo(&.{.{ "explain", h.omap() }}), &sinks);
     try testing.expect(err != null);
 

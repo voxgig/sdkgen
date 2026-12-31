@@ -59,10 +59,18 @@ pub const Entity = struct {
         matchv: *const fn (*anyopaque, ?Value) Value,
         // An upload session entity's record; none on any other entity.
         session: ?*const fn (*anyopaque) *@import("binary.zig").SessionState = null,
+        // The record itself: `data` copies it, and runs a hook that can clean in
+        // its turn.
+        held_data: ?*const fn (*anyopaque) Value = null,
     };
 
     pub fn sessionState(self: Entity) ?*@import("binary.zig").SessionState {
         const f = self.vtable.session orelse return null;
+        return f(self.ptr);
+    }
+
+    pub fn held_data(self: Entity) Value {
+        const f = self.vtable.held_data orelse return h.vnull();
         return f(self.ptr);
     }
 

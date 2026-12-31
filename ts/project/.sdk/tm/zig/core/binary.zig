@@ -358,6 +358,8 @@ pub const SessionCall = struct {
 // The call a binary handle hands the feature: the slot, its direction and
 // point selection, and one run of the entity's own operation.
 pub const BinaryCall = struct {
+    // The entity's own.
+    ctx: *Context,
     infos: *SlotInfos,
     tokens: *SlotTokens,
     entity_name: []const u8,
