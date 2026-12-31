@@ -324,8 +324,9 @@ class ProjectNameFetcher
             fn (int $status, array $headers): ?int => ProjectNameResultBody::textBound($ctx, $status, $headers);
         // Each answer names the URL that gave it, which the cost feature checks
         // before it reads a price.
-        $own = function (string $url, array $def) use ($trust, $limits, $most): array {
-            [$res, $err] = self::sendOnce($url, strtoupper($def['method'] ?? 'GET'), $def, $trust, $limits, $most);
+        $own = function (string $url, array $def) use ($ctx, $fullurl, $trust, $limits, $most): array {
+            $held = null !== $trust && ProjectNameOrigin::trustHolds($ctx, $url, $fullurl, $def) ? $trust : null;
+            [$res, $err] = self::sendOnce($url, strtoupper($def['method'] ?? 'GET'), $def, $held, $limits, $most);
             if (is_array($res)) {
                 $res['url'] = $url;
             }

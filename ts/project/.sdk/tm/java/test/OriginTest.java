@@ -570,6 +570,29 @@ public class OriginTest {
     assertFalse(Origin.apiOrigin(based, otherhost + "/elsewhere"));
   }
 
+  @Test
+  public void trustHolds_atTheApisOriginsAndWhereARequestThatIsNotBareBegan() {
+    ProjectNameSDK client = open(map("base", "https://api.example.test"));
+    String api = "https://api.example.test/x";
+    String files = "https://files.example.test/f";
+    String moved = "https://eu.example.test/x";
+    Map<String, Object> bare = Origin.markBare(files, map("headers", map()));
+    Map<String, Object> declared = map("servers", List.of(map("url", "https://files.example.test")));
+    Object[][] rows = {
+      {api, api, map(), null, true}, {files, api, map(), null, false},
+      {"http://api.example.test/x", api, map(), null, false},
+      // A chain that comes back, and a server that the operation declares.
+      {api, files, map(), null, true}, {files, api, map(), declared, true},
+      // A request that a feature sent elsewhere, credentials and all.
+      {moved, moved, map(), null, true}, {files, moved, map(), null, false},
+      {files, files, bare, null, false}, {api, files, bare, null, true},
+    };
+    for (Object[] row : rows) {
+      assertEquals(row[4], Origin.trustHolds(ctx(client, (Map<String, Object>) row[3]), (String) row[0],
+          (String) row[1], row[2]), row[0] + " after " + row[1]);
+    }
+  }
+
   // --- a server a point declares, as the client reaches it --------------------
 
   static final Map<String, Object> SERVER = map("url", "https://eu.files.example.test/v1",
@@ -609,6 +632,10 @@ public class OriginTest {
     Context based = live(map("base", "https://api.example.test/v2/"));
     assertEquals("https://api.example.test/upload", Origin.serverUrl(based, map("url", "/upload")).url());
     assertEquals("https://api.example.test/v2/upload", Origin.serverUrl(based, map("url", "upload")).url());
+    assertEquals("https://api.example.test/open?next=https://files.example.test/a",
+        Origin.serverUrl(based, map("url", "/open?next=https://files.example.test/a")).url());
+    assertEquals("https://api.example.test/v2?version=2",
+        Origin.serverUrl(live(map("base", "https://api.example.test/v2")), map("url", "?version=2")).url());
   }
 
   @Test

@@ -1467,8 +1467,14 @@ static voxgig_value* stream_next(void* ud, voxgig_value* arg) {
 }
 
 voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, PNError** err) {
+  return http_fetch_hop(ctx, url, url, fetchdef, err);
+}
+
+voxgig_value* http_fetch_hop(Context* ctx, const char* first, const char* url,
+                             voxgig_value* fetchdef, PNError** err) {
   *err = NULL;
   if (NULL == url) url = "";
+  if (NULL == first) first = url;
 
   HttpUrl u;
   const char* bad = parse_url(url, &u, 0);
@@ -1509,6 +1515,13 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
     *err = coded_error(ctx, "fetch_tls", url, "the server cannot be verified", fromopt
       ? why : "PROJECTENV_TLS_PIN is not a SHA-256 fingerprint (64 hex digits, colons allowed)");
     return NULL;
+  }
+  // Where the trust does not hold, the system's store answers, with the
+  // operator's roots beside it.
+  if (u.tls && (pinned || NULL != ca) && !trust_holds(ctx, url, first, fetchdef)) {
+    pinned = 0;
+    ca = NULL;
+    bundle = getenv("PROJECTENV_CA_BUNDLE");
   }
   if (u.tls) {
     if (!http_tls_available()) {

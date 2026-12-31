@@ -8692,6 +8692,30 @@ link where the model names one, unless the seeded record states its own. A
 request that a transport wrapper sends again after `timeout` gave up on it still
 counts as a bare one, and goes to another origin unsigned.
 
+### Expect `tls` to judge the API's own servers alone
+
+`tls.fingerprint` and `tls.ca` now judge a server at the API's own origins:
+the client's base URL and the servers that an operation declares. The
+platform's trust store verifies any other. A client with `tls` set used to
+hold every server to it, so a download that a redirect took to a file store
+failed there.
+
+One case goes the other way. With `tls.ca`, a client used to accept a file
+store whose certificate that same authority signed. It now refuses the store
+until the authority is in the platform's trust store, or a `system.fetch` of
+yours trusts it.
+[Where the TLS trust holds](../reference/model.md#where-the-tls-trust-holds)
+has the rule.
+
+### Expect a `perl` SDK to verify every certificate
+
+On a Perl older than 5.38, whose `HTTP::Tiny` is older than 0.083, a `perl`
+SDK sent an `https://` request without verifying the server's certificate,
+unless `tls` was set. It now verifies one on every version. A server with a
+certificate that the platform doesn't trust, such as a self-signed one, is
+refused there from now on: name the certificate in `tls.fingerprint` or its
+authority in `tls.ca`.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests

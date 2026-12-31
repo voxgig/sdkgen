@@ -1470,6 +1470,14 @@ emitted broken source reached the fleet unchallenged.
   request: it goes through the transport, where `retry` and `timeout` hold it,
   as a bare request (`bareRequest`) at another origin and as `direct()` asks at
   one of the API's.
+- **The client's own TLS trust follows its credentials.** `tls.fingerprint`
+  and `tls.ca` judge the certificate at the API's origins, and where a request
+  that is not bare was first sent (`trustHolds` in each target's origin
+  utility). The platform's trust store judges any other origin: a redirect hop
+  to storage, or a link. So a transport asks per hop, never once per call, and
+  a supplied `system.fetch` decides for itself. The "tls option" lanes in
+  `generatedcompile.test.ts` redirect to a server that only the platform
+  trusts, and to one with the API's own certificate.
 - **A file is not the cache's to read, and `stream()` sends no body.** The
   `cache` feature decides from the declared media type before it touches a
   body: one that declares a type other than JSON is passed on as the
