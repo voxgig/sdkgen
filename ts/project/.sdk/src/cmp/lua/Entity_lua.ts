@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, each, camelify, names,
   File, Content, Folder, Fragment, Line, FeatureHook, Slot,
-  entityClassName, entityCollection, entitySlots, entitySession,
+  entityClassName, entityCollection, entitySlots, linkedSlotOptions, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -38,7 +38,7 @@ const Entity = cmp(function Entity(props: any) {
   const ff = Path.normalize(__dirname + '/../../../src/cmp/lua/fragment/')
 
   // The entity's binary slots, by name; '' is its own bytes, reached with no name.
-  const slots = entitySlots(entity)
+  const slots = entitySlots(entity, linkedSlotOptions(model, target))
   const q = (v: string) => JSON.stringify(v)
   const slotDefs = slots.map((slot: any) => '  [' + q(slot.name) + '] = { action = ' +
     q(slot.action) + (null == slot.read ? '' : ', read = ' + q(slot.read)) +

@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, camelify, names,
   File, Folder, Fragment,
-  entityClassName, entityCollection, entitySlots, entitySession,
+  entityClassName, entityCollection, entitySlots, linkedSlotOptions, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -33,7 +33,7 @@ const Entity = cmp(function Entity(props: any) {
 
   const ff = Path.normalize(__dirname + '/../../../src/cmp/perl/fragment/')
 
-  const slots = entitySlots(entity)
+  const slots = entitySlots(entity, linkedSlotOptions(model, target))
   const q = (v: string) => "'" + v.replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'"
   const slotDefs = slots.map((slot: any) => '  ' + q(slot.name) + ' => { action => ' +
     q(slot.action) + (null == slot.read ? '' : ', read => ' + q(slot.read)) +
