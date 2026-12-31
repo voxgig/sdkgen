@@ -168,10 +168,11 @@ main: kit: feature: binary: plugin: { stream: active: true, fs: active: true, di
 | `resume` | A `save()` that continues a download that broke, and the token that continues it later |
 | `session-tus`, `session-rufh` | `send()`, `token()` and `resume()` on an upload session, in the `tus` 1.0.0 protocol or the IETF resumable upload draft |
 | `session-graph`, `session-google` | `put()` to an [upload session at a link](#send-a-large-file-to-an-upload-session-at-a-link), as Microsoft Graph or Google's APIs open one |
+| `session-parts` | `send()`, `token()`, and `resume()` on an [upload in parts](#send-a-large-file-in-parts) |
 
 The first three ship in every bundled SDK target, and `indirect`,
-`session-graph`, and `session-google` in `ts` and `js`. A target at the
-`resumable` codec tier has the others too.
+`session-graph`, `session-google`, and `session-parts` in `ts` and `js`. A
+target at the `resumable` codec tier has the others too.
 
 A plugin left off is not generated, and a method that needs it fails with
 `binary_feature_inactive`, naming the plugin. Then switch the feature on
@@ -399,11 +400,12 @@ has the full rule.
 ## Send a large file in an upload session
 
 An API that takes a large file in pieces can have an entity for the upload
-itself, which the model marks as a session. Another kind of API answers with a
-URL to send the pieces to: see
-[Send a large file to an upload session at a link](#send-a-large-file-to-an-upload-session-at-a-link).
-The entity is an ordinary one, with three more methods. `create` opens the
-session and `send()` moves the file:
+itself, which the model marks as a session. Two other kinds of API answer with
+a URL to send the pieces to, or take them as numbered parts: see
+[Send a large file to an upload session at a link](#send-a-large-file-to-an-upload-session-at-a-link)
+and [Send a large file in parts](#send-a-large-file-in-parts). The entity is
+an ordinary one, with three more methods. `create` opens the session and
+`send()` moves the file:
 
 ```ts
 const up = await client.Upload().create({ episode_id: 'e01', slot: 'audio', size })
@@ -513,8 +515,8 @@ describes. The full rules are in
 ## Send a large file to an upload session at a link
 
 Some APIs, Microsoft Graph and Google's among them, answer with the URL of an
-upload session, where a large file goes in parts. In a `ts` or `js` SDK,
-`put()` sends the parts for you. Turn on `indirect` and the plugin of the
+upload session, where a large file goes in pieces. In a `ts` or `js` SDK,
+`put()` sends the pieces for you. Turn on `indirect` and the plugin of the
 session's dialect, here Microsoft Graph's:
 
 ```aontu
@@ -555,6 +557,45 @@ the upload has got. The two vendor plugins follow what each vendor documents,
 and have not been run against its service yet, so try yours with a file you
 can lose. The full rules are in
 [An upload session at a link](../reference/features.md#an-upload-session-at-a-link).
+
+## Send a large file in parts
+
+Some APIs take a large file as numbered parts, and join them when you say that
+all of them are there. In a `ts` or `js` SDK, `send()` does the whole of it.
+Turn on `session-parts`. Add `indirect` where the API hands out a link for
+each part, and `digest` where it asks for a hash:
+
+```aontu
+main: kit: feature: binary: plugin: { 'session-parts': active: true, indirect: active: true, digest: active: true }
+```
+
+Open the upload with `create`, and send the file. `send()` resolves to the
+entity that the API answers at the end, here the episode:
+
+```ts
+const up = await client.Multipart().create({ show_id: 'studio', episode_id: 'pilot', size })
+const episode = await up.send(client.binary.path('./big.wav'), undefined, { progress })
+```
+
+A part that fails goes again by itself. To carry on in another run of the
+program, keep the token of the upload, and store it as you would a credential:
+
+```ts
+const token = up.token()
+
+const next = client.Multipart().resume(token)
+await next.send(client.binary.path('./big.wav'))
+```
+
+The parts of an upload that you leave behind can cost storage. Give it up with
+the operation that your API has for that, such as `await up.remove()`.
+
+Where the entity has no `send()`, the definition does not make plain that it
+takes a file in parts. Declare the upload in the project's guide,
+`.sdk/model/guide/guide.aontu`, as apidef's
+[guide reference](https://github.com/voxgig/apidef/blob/main/docs/reference/guide.md#uploads-in-parts)
+describes. The full rules are in
+[Uploads in parts](../reference/features.md#uploads-in-parts).
 
 ## Allow other origins
 
@@ -647,7 +688,7 @@ Branch on `err.code`, never on the message:
 | `binary_slot_unknown` | The entity has no such slot. |
 | `binary_slot_direction` | The slot cannot be read, or cannot be written. |
 | `binary_sink_required` | A plain operation on a route that answers bytes: use the handle. |
-| `binary_source_refused` | A source outside a binary field or in `data()`, a path that is not a readable file, changed size or is no longer the file it named, a stream or file in a form body, a size that disagrees with the upload session's, or a source that the session does not take. |
+| `binary_source_refused` | A source outside a binary field or in `data()`, a path that is not a readable file, changed size or is no longer the file it named, a stream or file in a form body, a size that disagrees with the upload session's, a source that the session does not take, or a file that no size of a [part](#send-a-large-file-in-parts) suits. |
 | `binary_source_spent` | A stream source sent a second time. |
 | `binary_range_invalid` | A range that is neither `{ start, length }` nor `{ last }`. |
 | `binary_range_ignored` | The server answered the whole file to a range, without `acceptWhole`. |
@@ -658,8 +699,9 @@ Branch on `err.code`, never on the message:
 | `binary_too_large` | Past `limit.buffer` in memory, or past `size.max` with no declared length. |
 | `binary_exists` | `save()` onto an existing file without `overwrite`, or `saveInto()` under a name the server gave. |
 | `binary_resume_invalid` | A resume token that is malformed, for another entity, record, dialect or origin, or of an upload that was refused, or a partial file or source that is not the file it names. |
-| `binary_session_conflict` | An upload session stated an offset past the size or past what was sent, left out the offset it reached, did not confirm completion, marked the upload complete before its last byte, moved back more often than `session.attempts` allows, limits appends below 1024 bytes, or, at a link, held bytes before the call sent any. `err.status` is `409`. |
+| `binary_session_conflict` | An upload session stated an offset past the size or past what was sent, left out the offset it reached, did not confirm completion, marked the upload complete before its last byte, moved back more often than `session.attempts` allows, limits appends below 1024 bytes, answered a part without what the completion lists of it, or, at a link, held bytes before the call sent any. `err.status` is `409`, or `202` where the API still joins the parts of an upload. |
 | `binary_session_expired` | The upload session answered `404` or `410`, or its token has run out. |
+| `binary_parts_incomplete` | The API refused to complete an upload in parts, and does not hold the ones that the message names. |
 | `binary_path_refused` | A link, directory or special file at the destination, or no usable name for `saveInto()`. |
 | `binary_redirect_refused` | A redirect the transfer may not follow. |
 | `binary_link_missing` | The API's answer holds no link to the file where the model says that it stands. |

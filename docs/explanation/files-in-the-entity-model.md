@@ -131,7 +131,8 @@ plugins, trimmed from an SDK that does not turn them on:
 | `fs` | path sources, `save()` and `saveInto()` |
 | `digest` | SHA-256 and SHA-512 checks of a download, and a digest sent with an upload |
 | `indirect` | files behind a link that an answer hands out, in `ts` and `js` |
-| `session-tus`, `session-rufh`, `session-graph`, `session-google` | large files sent in parts, each by one dialect of upload session |
+| `session-tus`, `session-rufh`, `session-graph`, `session-google` | large files sent in one append after another, each by one dialect of upload session |
+| `session-parts` | large files sent as numbered parts that the API joins, in `ts` and `js` |
 
 The split keeps an SDK that never moves a large file free of the code that
 does, and keeps a filesystem import out of an SDK built for a platform with
@@ -146,12 +147,13 @@ in its model and checked by `ts/test/tier.test.ts`:
 | --- | --- |
 | `encoded` | Every body kind sent as declared; bounded reads into memory; the handle's `bytes()` and `put()`; bodies described in every diagnostic. |
 | `streamed` | All of `encoded`, and the `binary` feature with its plugins: sources and sinks at constant memory, ranges, conditions, progress, cancellation and verified downloads. |
+| `resumable` | All of `streamed`, and the plugins that go on after a failure: `save()` continues a download that broke, and `send()` an upload. |
 
-Every bundled SDK target has reached `encoded`, and `ts` and `js` lead at
-`streamed`; each target's model file declares its own. A target below
-`streamed` does not pretend: the handle's other methods fail with
-`binary_feature_inactive`, and the target's generated reference says that
-a binary body is sent from memory rather than streamed.
+Every bundled SDK target has reached `resumable`, as its model file declares.
+No tier covers files behind a link and uploads in parts, which `ts` and `js`
+alone move so far. A target below `streamed` does not pretend: the handle's
+other methods fail with `binary_feature_inactive`, and the target's generated
+reference says that a binary body is sent from memory rather than streamed.
 
 ## Where the bytes move in the pipeline
 

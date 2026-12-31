@@ -8842,6 +8842,25 @@ A link that opens a session has no `method`, since no single request sends the
 file. So `method` is now optional in the TypeScript type of what `link()`
 resolves to, and code that needs a string has to check it.
 
+### Send a large file in numbered parts, in a `ts` or `js` SDK
+
+An API can take a large file as numbered parts, and join them when it is told
+that all of them are there. An apidef later than 11.10.0 records such an
+upload in the model, and a `ts` or `js` SDK then sends the file with the
+`send()` that upload sessions have. It takes the `session-parts` plugin, and
+some of these APIs need `indirect` or `digest` as well. All of them are off
+until the project turns them on:
+
+```aontu
+main: kit: feature: binary: plugin: { 'session-parts': active: true, indirect: active: true, digest: active: true }
+```
+
+[Send a large file in parts](./move-files.md#send-a-large-file-in-parts) shows
+the calls. Without `session-parts`, the SDK is as it was.
+
+In the documents of every target, the example of an operation no longer shows
+the endpoint that ends such an upload, where the operation has another one.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests
