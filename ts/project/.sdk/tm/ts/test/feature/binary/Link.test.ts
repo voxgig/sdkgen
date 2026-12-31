@@ -576,13 +576,20 @@ describe('binary: indirect', {
     strictEqual(h.info().digest, undefined)
   })
 
-  add('the type that the link declares is held, and any where it declares none', async () => {
-    plan = { far: (req) => file(req, { 'content-type': 'text/html' }) }
-    strictEqual((await refused((await holding(client(base))).h.bytes())).code, 'binary_type_unexpected')
+  add('the type that the link declares is held, and any or none goes where it declares none', async () => {
+    const typed = async (type: string) => {
+      plan = { far: (req) => file(req, { 'content-type': type }) }
+      return (await holding(client(base))).h
+    }
+    for (const type of ['text/html', '']) {
+      strictEqual((await refused((await typed(type)).bytes())).code, 'binary_type_unexpected', type)
+    }
     delete current.point.links[0].media
-    ok(FILE.equals(Buffer.from(await (await holding(client(base))).h.bytes())))
-    plan = { far: (req) => file(req, { 'content-type': '' }) }
-    strictEqual((await refused((await holding(client(base))).h.bytes())).code, 'binary_type_unexpected')
+    for (const type of ['text/html', '']) {
+      const h = await typed(type)
+      ok(FILE.equals(Buffer.from(await h.bytes())), type)
+      strictEqual(h.info().type, type)
+    }
   })
 
   add('a file cut short, shorter than its length, or stalled, is a failed transfer', async () => {

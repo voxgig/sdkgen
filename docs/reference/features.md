@@ -2709,9 +2709,9 @@ is known and larger than the `bn.max` of the direct write.
 
 **Reading.** A `range` goes to the link's URL, and `ifMatch` and `ifNoneMatch`
 go to the API with the request for the link. The file may be of any media
-type, unless the link's `media` in the model names one. With the `digest`
-plugin, a SHA-256 or SHA-512 digest that the link states is checked over the
-whole file.
+type, or its server may state none, unless the link's `media` in the model
+names one. With the `digest` plugin, a SHA-256 or SHA-512 digest that the link
+states is checked over the whole file.
 
 An action is asked for a link at each call. A link that stands in the record
 the entity holds is used as it is while the end that it states is more than a

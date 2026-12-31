@@ -121,7 +121,8 @@ function declaredType(point: any, answered: string): boolean {
 
 
 // What a file answer must be before a byte of it is taken: uncoded where
-// `identity` holds, and of a type the operation, or its link, declares. Its essence.
+// `identity` holds, and of a type the operation, or its link, declares. A link
+// that takes any type takes a file whose server states none. Its essence.
 function answeredFile(ctx: any, headers: any, identity: boolean, linked?: string): string {
   const coding = contentCoding(headers)
   if ('' !== coding && identity) {
@@ -130,7 +131,7 @@ function answeredFile(ctx: any, headers: any, identity: boolean, linked?: string
   }
   const type = essence(headerValue(headers, 'content-type'))
   const point = null == linked ? ctx.point : { response: { media: linked } }
-  if (!declaredType(point, type)) {
+  if ('*/*' !== linked && !declaredType(point, type)) {
     throw ctx.error('binary_type_unexpected', 'The server answered ' +
       ('' === type ? 'no media type' : type) + ' where the ' +
       (null == linked ? 'operation' : 'link') + ' declares ' +

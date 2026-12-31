@@ -171,7 +171,8 @@ function declaredType(point, answered) {
 
 
 // What a file answer must be before a byte of it is taken: uncoded where
-// `identity` holds, and of a type the operation, or its link, declares. Its essence.
+// `identity` holds, and of a type the operation, or its link, declares. A link
+// that takes any type takes a file whose server states none. Its essence.
 /**
  * @param {Context} ctx
  * @param {any} headers
@@ -187,7 +188,7 @@ function answeredFile(ctx, headers, identity, linked) {
   }
   const type = essence(headerValue(headers, 'content-type'))
   const point = null == linked ? ctx.point : { response: { media: linked } }
-  if (!declaredType(point, type)) {
+  if ('*/*' !== linked && !declaredType(point, type)) {
     throw ctx.error('binary_type_unexpected', 'The server answered ' +
       ('' === type ? 'no media type' : type) + ' where the ' +
       (null == linked ? 'operation' : 'link') + ' declares ' +
