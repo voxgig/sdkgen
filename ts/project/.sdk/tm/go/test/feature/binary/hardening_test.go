@@ -1653,7 +1653,7 @@ func runBlock(t *testing.T, name string, cases []kase) {
 	does, known := map[string]string{"hardening": "harden", "arguments": "give an argument",
 		"transport": "send over the wire"}[name]
 	if !known {
-		does = "move by a link"
+		does = "move a file"
 	}
 	t.Run("this SDK has a slot to "+does, func(t *testing.T) {
 		if 0 == len(cases) {

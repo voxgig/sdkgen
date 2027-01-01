@@ -7,8 +7,10 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand"
 	"net/url"
 	"regexp"
@@ -118,6 +120,39 @@ func routeIdField(config map[string]any, entityName string) string {
 	return fallback
 }
 
+func mockEnvelope(ctx *core.Context, data any) any {
+	if data == nil || ctx.Point == nil {
+		return data
+	}
+	tm, ok := ctx.Point["transform"].(map[string]any)
+	if !ok {
+		return data
+	}
+	if key := itemEnvelopeKey(tm["res"]); key != "" {
+		if items, isList := data.([]any); isList {
+			out := make([]any, len(items))
+			for i, item := range items {
+				out[i] = map[string]any{key: item}
+			}
+			return out
+		}
+	}
+	restf, ok := tm["res"].(string)
+	if !ok {
+		return data
+	}
+	m := envelopeResRe.FindStringSubmatch(restf)
+	if m == nil {
+		return data
+	}
+	segs := strings.Split(m[1], ".")
+	out := data
+	for i := len(segs) - 1; 0 <= i; i-- {
+		out = map[string]any{segs[i]: out}
+	}
+	return out
+}
+
 type TestFeature struct {
 	BaseFeature
 	client  *core.ProjectNameSDK
@@ -188,54 +223,8 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 
 	// Answers nil where it needs the request's body and was not given it.
 	answer := func(ctx *core.Context, fetchdef map[string]any, body *mockBody) map[string]any {
-		envelope := func(data any) any {
-			if data == nil || ctx.Point == nil {
-				return data
-			}
-			tm, ok := ctx.Point["transform"].(map[string]any)
-			if !ok {
-				return data
-			}
-			if key := itemEnvelopeKey(tm["res"]); key != "" {
-				if items, isList := data.([]any); isList {
-					out := make([]any, len(items))
-					for i, item := range items {
-						out[i] = map[string]any{key: item}
-					}
-					return out
-				}
-			}
-			restf, ok := tm["res"].(string)
-			if !ok {
-				return data
-			}
-			m := envelopeResRe.FindStringSubmatch(restf)
-			if m == nil {
-				return data
-			}
-			segs := strings.Split(m[1], ".")
-			out := data
-			for i := len(segs) - 1; 0 <= i; i-- {
-				out = map[string]any{segs[i]: out}
-			}
-			return out
-		}
-
 		respond := func(status int, data any, extra map[string]any) map[string]any {
-			payload := envelope(data)
-			out := map[string]any{
-				"status":     status,
-				"statusText": "OK",
-				"json":       (func() any)(func() any { return payload }),
-				// Bytes, not text: the mock offers no text.
-				"body": []byte("not-used"),
-			}
-			if extra != nil {
-				for k, v := range extra {
-					out[k] = v
-				}
-			}
-			return out
+			return self.Respond(ctx, status, data, extra)
 		}
 
 		// What an operation answers, with the links that its point hands out.
@@ -333,6 +322,9 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 						entm[idField] = id
 					}
 				}
+				if far := partsFar(ctx); nil != far {
+					far.Opened(ctx, entm)
+				}
 				vs.SetProp(entmap, id, entm)
 				vs.DelProp(entm, "$KEY")
 				out := vs.Clone(entm)
@@ -352,6 +344,13 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 		leg := core.RequestTransfer(ctx, fetchdef)
 		if strings.HasPrefix(fullurl, linkOrigin) || (nil != leg && leg.Leg) {
 			return self.linkAnswer(ctx, fullurl, fetchdef, leg)
+		}
+		if far := partsFar(ctx); nil != far {
+			if told, err := far.Answer(self, ctx, fetchdef); nil != err {
+				return nil, err
+			} else if nil != told {
+				return told, nil
+			}
 		}
 		if out := answer(ctx, fetchdef, nil); nil != out {
 			return out, nil
@@ -373,6 +372,24 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 	} else {
 		ctx.Utility.Fetcher = f.makeNetsim(net, testFetcher)
 	}
+}
+
+func (f *TestFeature) Respond(ctx *core.Context, status int, data any,
+	extra map[string]any) map[string]any {
+	payload := mockEnvelope(ctx, data)
+	out := map[string]any{
+		"status":     status,
+		"statusText": "OK",
+		"json":       (func() any)(func() any { return payload }),
+		// Bytes, not text: the mock offers no text.
+		"body": []byte("not-used"),
+	}
+	if extra != nil {
+		for k, v := range extra {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // makeNetsim wraps a transport with simulated network conditions: latency
@@ -1103,12 +1120,16 @@ func multipartParts(body []byte, mtype string) (parts []formPart, ok bool) {
 	return parts, true
 }
 
-// Keeps a file under its key, as the type it was sent with.
-func (f *TestFeature) keep(key string, file formPart) *storedSlot {
+func storedFile(file formPart) *storedSlot {
 	if "" == file.mtype {
 		file.mtype = "application/octet-stream"
 	}
-	stored := tagged(&storedSlot{data: file.data, mtype: file.mtype})
+	return tagged(&storedSlot{data: file.data, mtype: file.mtype})
+}
+
+// Keeps a file under its key, as the type it was sent with.
+func (f *TestFeature) keep(key string, file formPart) *storedSlot {
+	stored := storedFile(file)
 	f.slotsMu.Lock()
 	defer f.slotsMu.Unlock()
 	f.bytes[key] = stored
@@ -1314,7 +1335,7 @@ func (f *TestFeature) linkAnswer(ctx *core.Context, fullurl string, fetchdef map
 	}
 	if "write" == use {
 		part, _ := vs.GetPath(fact, []any{"send", "file"}).(string)
-		return f.linkTakes(key, part, fetchdef)
+		return f.linkTakes(ctx, key, part, fetchdef)
 	}
 	f.slotsMu.Lock()
 	stored := f.bytes[key]
@@ -1398,8 +1419,9 @@ func (f *TestFeature) uploaded(fullurl string, key string, phase string, offset 
 	return *upload, nil
 }
 
-// Keeps the file that a write at a link carries: its body, or that part of a form.
-func (f *TestFeature) linkTakes(key string, field string, fetchdef map[string]any) (any, error) {
+// The file that a write carries: its body, or that part of a form. Nil where the
+// form has none.
+func fileSent(fetchdef map[string]any, field string) (*storedSlot, error) {
 	sent := strings.TrimSpace(core.HeaderValue(fetchdef["headers"], "content-type"))
 	body, err := requestBytes(fetchdef["body"])
 	if nil != err {
@@ -1414,11 +1436,94 @@ func (f *TestFeature) linkTakes(key string, field string, fetchdef map[string]an
 	}
 	for _, file := range files {
 		if field == file.name {
-			stored := f.keep(key, file)
-			return bytesAnswer(200, "OK", map[string]any{"etag": stored.etag}, nil), nil
+			return storedFile(file), nil
 		}
 	}
-	return textAnswer(400, "Bad Request", "The form holds no file."), nil
+	return nil, nil
+}
+
+// Keeps the file that a write at a link carries, or the part of one.
+func (f *TestFeature) linkTakes(ctx *core.Context, key string, field string,
+	fetchdef map[string]any) (any, error) {
+	stored, err := fileSent(fetchdef, field)
+	if nil != err {
+		return nil, err
+	}
+	if nil == stored {
+		return textAnswer(400, "Bad Request", "The form holds no file."), nil
+	}
+	headers := map[string]any{"etag": stored.etag}
+	if far := partsFar(ctx); nil != far {
+		if told, part := far.Takes(f, ctx, stored.data, stored.etag); part {
+			maps.Copy(headers, told)
+			return bytesAnswer(200, "OK", headers, nil), nil
+		}
+	}
+	f.slotsMu.Lock()
+	f.bytes[key] = stored
+	f.slotsMu.Unlock()
+	return bytesAnswer(200, "OK", headers, nil), nil
+}
+
+// The far end of uploads in parts, where this SDK has their plugin.
+func partsFar(ctx *core.Context) core.PartsFar {
+	if nil == ctx.Client {
+		return nil
+	}
+	if seam := ctx.Client.BinarySeam(); nil != seam {
+		return seam.PartsFar()
+	}
+	return nil
+}
+
+func (f *TestFeature) Linked(ctx *core.Context, record any) map[string]any {
+	return f.linked(ctx, record)
+}
+
+func (f *TestFeature) FileSent(fetchdef map[string]any, field string) ([]byte, string, error) {
+	stored, err := fileSent(fetchdef, field)
+	if nil != err {
+		return nil, "", err
+	}
+	if nil == stored {
+		return nil, "", errors.New("the form holds no file")
+	}
+	return stored.data, stored.etag, nil
+}
+
+func (f *TestFeature) RecordBy(entity string, field string, value any) map[string]any {
+	return f.recordOf(entity, func(record map[string]any) bool {
+		return nil != record[field] && core.WireText(value) == core.WireText(record[field])
+	})
+}
+
+func (f *TestFeature) RecordOr(entity string, id any) map[string]any {
+	named := f.RecordBy(entity, "id", id)
+	if nil == named {
+		named = f.recordOf(entity, func(map[string]any) bool { return true })
+	}
+	return named
+}
+
+// A copy of the first record by key that fits.
+func (f *TestFeature) recordOf(entity string, fits func(record map[string]any) bool) map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	all := core.ToMapAny(f.records[entity])
+	for _, key := range vs.KeysOf(all) {
+		if record := core.ToMapAny(all[key]); nil != record && fits(record) {
+			return core.ToMapAny(vs.Clone(record))
+		}
+	}
+	return nil
+}
+
+func (f *TestFeature) Fill(entity string, id any, slot string, data []byte) {
+	f.slotsMu.Lock()
+	defer f.slotsMu.Unlock()
+	f.bytes[slotKey(entity, id, slot)] = tagged(&storedSlot{
+		data: data, mtype: "application/octet-stream", untyped: true,
+	})
 }
 
 func explainSlot(ctx *core.Context, stored *storedSlot) {

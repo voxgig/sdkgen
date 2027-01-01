@@ -33,7 +33,7 @@ type corpusKind interface {
 	mocked(w *corpusWorld, options map[string]any) map[string]any
 	// Makes a step's call. The token that this leaves, and how its outcome differs.
 	call(w *corpusWorld, step, ctrl map[string]any) (any, error)
-	token() map[string]any
+	token(w *corpusWorld) map[string]any
 	outcome(w *corpusWorld, out map[string]any, got any, token map[string]any) []string
 	// Holds a request against the one expected, and says whether it leaves the API's origin.
 	check(w *corpusWorld, want map[string]any, got sentRequest) bool
@@ -102,14 +102,19 @@ func (w *corpusWorld) Write(line []byte) (int, error) {
 	return w.lines.Write(line)
 }
 
-// A token with what a step states in place of its own, where nil takes a member out.
-func restated(token map[string]any, given any) any {
+// A map with what a case states in place of its members, deep within it, where nil
+// takes one out.
+func restated(held any, given any) any {
 	over, ok := given.(map[string]any)
 	if !ok {
 		return given
 	}
-	out := merged(token, over)
-	maps.DeleteFunc(out, func(_ string, value any) bool { return nil == value })
+	out := merged(core.ToMapAny(held))
+	for name, value := range over {
+		if out[name] = restated(out[name], value); nil == out[name] {
+			delete(out, name)
+		}
+	}
 	return out
 }
 
@@ -184,8 +189,10 @@ func (w *corpusWorld) run(step map[string]any) error {
 	}
 	came, began := make(chan ended, 1), time.Now()
 	go func() {
-		got, err := w.kind.call(w, step, ctrl)
-		came <- ended{got, err}
+		var end ended
+		defer func() { came <- end }()
+		defer w.sure(&end.err)
+		end.got, end.err = w.kind.call(w, step, ctrl)
 	}()
 	var end ended
 	select {
@@ -195,7 +202,7 @@ func (w *corpusWorld) run(step map[string]any) error {
 	}
 	took, out := time.Since(began).Milliseconds(), core.ToMapAny(step["out"])
 	want, err := core.ToMapAny(out["err"]), end.err
-	token := w.kind.token()
+	token := w.kind.token(w)
 	if nil != token {
 		w.last = token
 	}

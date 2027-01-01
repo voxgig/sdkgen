@@ -318,8 +318,9 @@ type BinaryFeature struct {
 	Name    string
 	Active  bool
 
-	options map[string]any
-	plugins map[string]any
+	options  map[string]any
+	plugins  map[string]any
+	partsFar core.PartsFar
 
 	// Held to read or change a token, or the sessions that are open by their URL.
 	tokens sync.Mutex
@@ -385,6 +386,10 @@ func (f *BinaryFeature) Init(ctx *core.Context, options map[string]any) {
 			f.plugins[p.PluginName()] = plugin
 		}
 	}
+	f.partsFar = nil
+	if plugin := f.parts(); nil != plugin {
+		f.partsFar = plugin.Far()
+	}
 	if f.Active && nil != ctx.Client {
 		ctx.Client.SetBinarySeam(f)
 	}
@@ -394,7 +399,7 @@ func (f *BinaryFeature) Init(ctx *core.Context, options map[string]any) {
 func (f *BinaryFeature) Plugins() []string {
 	out := []string{}
 	for _, name := range []string{"digest", "fs", "indirect", "resume", "session-google",
-		"session-graph", "session-rufh", "session-tus", "stream"} {
+		"session-graph", "session-parts", "session-rufh", "session-tus", "stream"} {
 		if nil != f.plugins[name] {
 			out = append(out, name)
 		}
@@ -444,6 +449,8 @@ func (f *BinaryFeature) Abort() func(context.Context, *core.Context, any, map[st
 	}
 	return nil
 }
+
+func (f *BinaryFeature) PartsFar() core.PartsFar { return f.partsFar }
 
 func (f *BinaryFeature) Info(entity any, slot string) map[string]any {
 	if holder, ok := entity.(infoHolder); ok {
@@ -976,6 +983,9 @@ func (f *BinaryFeature) transfer(call *core.BinaryCall, opts map[string]any,
 		state := map[string]any{
 			"slot": transfer.Slot, "direction": transfer.Direction, "count": transfer.Count,
 			"total": total, "attempt": transfer.Attempt, "restarted": restarted,
+		}
+		if transfer.HasPart {
+			state["part"] = transfer.Part
 		}
 		return func() { report(progress, state) }
 	}

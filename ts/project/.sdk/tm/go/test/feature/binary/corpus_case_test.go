@@ -297,7 +297,8 @@ func (w *corpusWorld) answer(url string, def map[string]any) (answered map[strin
 		return nil, errors.New("the case answers no such request")
 	}
 	req, res := core.ToMapAny(next["req"]), core.ToMapAny(next["res"])
-	w.checkCarried(req, got, w.kind.check(w, req, got))
+	bare := w.kind.check(w, req, got)
+	w.checkCarried(req, got, bare)
 	// A late answer comes to no call that has been given up on.
 	if nil != res["delay"] {
 		signal, ok := def["signal"].(context.Context)
@@ -327,7 +328,10 @@ func (w *corpusWorld) answer(url string, def map[string]any) (answered map[strin
 		var parsed any
 		answered["unreadable"] = nil != json.Unmarshal(made, &parsed)
 		answered["json"] = func() any { return parsed }
-		answered["body"] = io.NopCloser(bytes.NewReader(made))
+		// The transport reads what the API answers as text, and hands on any other body unread.
+		if answered["body"] = string(made); bare {
+			answered["body"] = io.NopCloser(bytes.NewReader(made))
+		}
 	}
 	return answered, nil
 }

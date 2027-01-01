@@ -520,8 +520,8 @@ describe('readme files', () => {
       const { ts } = model.main.kit.target
       strictEqual(fileMethods(model, ts).parts.piece, model.main.kit.entity.piece)
       strictEqual('parts' in fileMethods(inParts(['digest', 'indirect']), ts), false)
-      const go = makeModel(['go'], undefined, withPlugins(IN_PARTS, PARTS_SESSION_MODEL), ['test', 'log', 'binary'])
-      strictEqual('parts' in fileMethods(go, go.main.kit.target.go), false)
+      delete model.main.kit.feature.binary.plugin['session-parts'].def.ts
+      strictEqual('parts' in fileMethods(model, ts), false)
     })
   })
 

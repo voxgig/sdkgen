@@ -62,7 +62,8 @@ const Entity = cmp(function Entity(props: any) {
   const stdImports = (reads('json') ? '\t"encoding/json"\n' : '') + (reads('fmt') ? '\t"fmt"\n' : '')
 
   // The entity's binary slots, by name; '' is its own bytes, reached with no name.
-  const slots = entitySlots(entity, linkedSlotOptions(model, target))
+  const slotOptions = linkedSlotOptions(model, target)
+  const slots = entitySlots(entity, slotOptions)
   const named = slots.map((slot: any) => slot.name).filter((name: string) => '' !== name)
   const slotsVar = 'binarySlots' + cls
   const slotTable = goEntries(slots.map((slot: any): GoEntry => [JSON.stringify(slot.name),
@@ -82,9 +83,18 @@ const Entity = cmp(function Entity(props: any) {
 
   // An upload session's fact, as the generator reads it; none when the
   // entity is not one.
-  const session = entitySession(entity)
+  const session = entitySession(entity, slotOptions)
+  const parts = 'parts' === session?.dialect
+  // The type of the record that completes an upload in parts, which Send answers.
+  const answers = null != session && 'complete' in session ? session.complete : undefined
+  const other = (op: any) => ({ name: op.entity, Name: op.accessor })
+  const sentCls = null == answers?.entity ? cls : entityClassName(other(answers), entityColl)
+  // The other entities whose operations the upload runs: a Go client gives one by no name.
+  const others = Object.fromEntries((null == session || !('part' in session) ? [] :
+    [session.part, session.complete, session.held]).filter((op) => null != op?.entity)
+    .map((op: any) => [op.entity, goConstructorName(other(op), entityColl)]))
   const sessionVar = 'binarySession' + cls
-  const sessionDef = null == session ? '' : '{' + Object.entries(session)
+  const sessionDef = null == session ? '' : '{' + Object.entries(parts ? { dialect: session.dialect } : session)
     .filter(([, v]: any) => null != v)
     .map(([k, v]: any) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(', ') + '}'
 
@@ -165,19 +175,23 @@ binarySession any
           '#SessionDriver': ({ indent }: any) => null == session ? undefined :
             Content({ indent }, `var ${sessionVar} = map[string]any${sessionDef}
 
-// Send moves a whole source through the entity's own operations, from the
+${parts ?
+`// Send moves a whole source in numbered parts, each by an operation of the
+// API, and then completes the upload. It takes what Binary().Put() takes.` :
+`// Send moves a whole source through the entity's own operations, from the
 // offset the server holds, and answers the entity once the server holds
-// every byte. It takes what Binary().Put() takes.
+// every byte. It takes what Binary().Put() takes.`}
 func (e *${cls}) Send(gctx context.Context, source any, opts map[string]any,
-	ctrl map[string]any) (*${cls}, error) {
+	ctrl map[string]any) (*${sentCls}, error) {
 	driver, err := e.binarySessions()
 	if nil != err {
 		return nil, err
 	}
-	if err := driver.SessionSend(gctx, e, e.entctx, ${sessionVar}, source, opts, ctrl); nil != err {
+	sent, err := driver.SessionSend(gctx, e, e.entctx, ${sessionVar}, source, opts, ctrl)
+	if nil != err {
 		return nil, err
 	}
-	return e, nil
+	return sent.(*${sentCls}), nil
 }
 
 // Token is what resumes this session in another process: plain data, and a
@@ -210,7 +224,16 @@ func (e *${cls}) BinarySession() any {
 func (e *${cls}) SetBinarySession(state any) {
 	e.binarySession = state
 }
-
+${0 === Object.keys(others).length ? '' : `
+// SessionEntity is a new instance of an entity whose operation the upload runs.
+func (e *${cls}) SessionEntity(name string) core.${model.const.Name}EntityBase {
+	switch name {
+${Object.keys(others).sort().map((name) => `	case ${JSON.stringify(name)}:
+		return ${others[name]}(e.client, nil)
+`).join('')}	}
+	return nil
+}
+`}
 func (e *${cls}) binarySessions() (core.BinarySessions, error) {
 	if nil != e.client {
 		if driver, ok := e.client.BinarySeam().(core.BinarySessions); ok {

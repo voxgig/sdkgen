@@ -106,6 +106,7 @@ func NewContext(ctxmap map[string]any, basectx *Context) *Context {
 				ctx.Ctrl.Signal = s
 			}
 			ctx.Ctrl.Headers = HeaderMap(cm["headers"])
+			ctx.Ctrl.Heard, _ = cm["heard"].(*Heard)
 		} else if ctrl, ok := c.(*Control); ok {
 			ctx.Ctrl = ctrl
 		} else {

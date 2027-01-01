@@ -727,7 +727,7 @@ describe('generate', () => {
       for (const target of sdkTargets()) {
         const said = filesFor(out, target).filter(([path]) => path.endsWith('.md')).map(([, text]) => text).join('\n')
         deepStrictEqual({
-          source: filesFor(out, target).some(([path]) => path.includes('/session-parts/')),
+          source: filesFor(out, target).some(([path]) => /\/session[-_]parts\//.test(path)),
           sections: Object.keys(sections(out, target)).sort(), heads: (said.match(/^#+ Upload session$/gm) ?? []).length,
           words: /session-parts|numbered parts|in parts/.test(said),
         }, ships.includes(target) ? { source: true, sections: all, heads: all.length, words: true } :
@@ -784,6 +784,19 @@ describe('generate', () => {
         ]) {
           ok(shown(name, name.toLowerCase(), takes, given), target + ' ' + name + ':\n' + example(name))
         }
+      }
+    })
+
+
+    test('its send() declares the entity that it answers in each language that types one', async () => {
+      const typed: Record<string, (out: Record<string, string>, name: string) => string | undefined> = {
+        go: (out, name) => /^func \(e \*\w+\) Send\([^)]*\) \(\*(\w+), error\) \{$/m
+          .exec(out[`go/entity/${name.toLowerCase()}_entity.go`])?.[1],
+      }
+      const out = await generate(Object.keys(typed), undefined, model, undefined, features)
+      for (const [target, answer] of Object.entries(typed)) {
+        deepStrictEqual(Object.fromEntries([...all, 'Film'].map((name) => [name, answer(out, name)])),
+          { ...Object.fromEntries(all.map((name) => [name, name + 'Entity'])), Bundle: 'FilmEntity', Film: undefined }, target)
       }
     })
 

@@ -82,7 +82,11 @@ func errOf(v reflect.Value) error {
 }
 
 func (s *session) send(source any, opts map[string]any, ctrl map[string]any) (any, error) {
-	out := s.v.MethodByName("Send").Call([]reflect.Value{reflect.ValueOf(context.Background()),
+	return s.sendIn(context.Background(), source, opts, ctrl)
+}
+
+func (s *session) sendIn(gctx context.Context, source any, opts, ctrl map[string]any) (any, error) {
+	out := s.v.MethodByName("Send").Call([]reflect.Value{reflect.ValueOf(gctx),
 		anyArg(source), mapArg(opts), mapArg(ctrl)})
 	return out[0].Interface(), errOf(out[1])
 }
@@ -134,7 +138,8 @@ func sessions() []sessionRef {
 		token, _ := sessionOf(entityOf(probe, accessor)).token()
 		dialect, _ := token["dialect"].(string)
 		points, _ := vsGet(entities[ename], "op", "create", "points").([]any)
-		if 0 == len(points) || "" == dialect {
+		// An upload in parts has a suite of its own.
+		if 0 == len(points) || "" == dialect || "parts" == dialect {
 			continue
 		}
 		point, _ := points[0].(map[string]any)

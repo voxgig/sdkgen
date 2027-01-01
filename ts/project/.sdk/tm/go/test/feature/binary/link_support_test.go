@@ -15,15 +15,6 @@ import (
 
 // What the suites of a file that goes by a link share.
 
-var probe = func() *sdk.ProjectNameSDK {
-	client, err := sdk.NewProjectNameSDK(atPath(map[string]any{
-		"base": "http://127.0.0.1:1", "auth": map[string]any{"active": false}}))
-	if nil != err {
-		panic(err)
-	}
-	return client
-}()
-
 // How a slot's link is come by is its kind: an action hands one out at each
 // call, a load answers the record that states one, and what a create or an
 // update answered is the only record that will. `complete` is the operation that
@@ -102,7 +93,10 @@ func directOps(ref linkSlot) []string {
 
 // Runs with the slot's links stated as `facts`, in place of the model's.
 func stating[T any](ref linkSlot, facts []any, run func() T) T {
-	entity := vsGet(binaryConfig, "entity", ref.entity).(map[string]any)
+	entity, ok := vsGet(binaryConfig, "entity", ref.entity).(map[string]any)
+	if !ok {
+		return run()
+	}
 	links, paths := ref.point["links"], entity["links"]
 	held, _ := paths.([]any)
 	stated := slices.Clone(held)

@@ -225,6 +225,9 @@ type Transfer struct {
 	IfMatch     string
 	IfNoneMatch string
 	AcceptWhole bool
+	// The number of the part under way, where a file goes in parts.
+	Part    int64
+	HasPart bool
 	// A save's resume: the validator its request names in If-Range, the
 	// token it continues, whether a final failure keeps its partial, and
 	// whether its last answer restarted the file.
@@ -319,11 +322,11 @@ type SessionStep struct {
 	Answer map[string]string
 }
 
-// An upload session's driver, which the active binary feature holds. The
-// def is the entity's session fact; ctx the entity's own context.
+// An upload session's driver: def is the entity's session fact, ctx its own context.
 type BinarySessions interface {
+	// Answers the entity, or the one that an upload in parts completes.
 	SessionSend(gctx context.Context, entity ProjectNameEntityBase, ctx *Context, def map[string]any,
-		source any, opts, ctrl map[string]any) error
+		source any, opts, ctrl map[string]any) (Entity, error)
 	SessionToken(entity ProjectNameEntityBase, ctx *Context, def map[string]any) (map[string]any, error)
 	SessionResume(entity ProjectNameEntityBase, ctx *Context, def map[string]any, token any) (Entity, error)
 }
@@ -390,6 +393,8 @@ type BinaryCall struct {
 	Select    map[string]any
 	// Set where a link moves the bytes: the call that would move them directly.
 	Filed *Filed
+	// The bytes are one part of an upload, for which a link is always asked.
+	Parts bool
 }
 
 type BinaryFar interface {
@@ -410,8 +415,7 @@ type BinaryReader interface {
 	Info() map[string]any
 }
 
-// The active binary feature, as a client holds it. The context.Context is
-// the cancellation of the call.
+// The active binary feature, as a client holds it. A context.Context cancels its call.
 type BinarySeam interface {
 	Bytes(gctx context.Context, call *BinaryCall, opts, ctrl map[string]any) ([]byte, error)
 	Put(gctx context.Context, call *BinaryCall, source any, opts, ctrl map[string]any) error
@@ -429,6 +433,8 @@ type BinarySeam interface {
 	Abort() func(gctx context.Context, ctx *Context, token any, ctrl map[string]any) error
 	// What a dialect puts on the wire at a session's URL, nil without its plugin.
 	Spoken(dialect any) *session.Link
+	// The far end of uploads in parts, nil without their plugin.
+	PartsFar() PartsFar
 }
 
 // A body that streams from its sources, read part by part per attempt. Only
@@ -440,8 +446,7 @@ type BodyPlan struct {
 	mu      sync.Mutex
 	readers []*planReader
 	failure error
-	// The attempt whose reads count: one that lands after its request is over
-	// changes nothing.
+	// The attempt whose reads count: one after its request changes nothing.
 	attempt int
 }
 
@@ -604,8 +609,7 @@ func (r *planReader) count(n int) {
 		r.transfer.Count += int64(n)
 		report = r.transfer.due(false)
 	})
-	// The caller's callback runs outside the lock: one that waits never holds
-	// up the call.
+	// Outside the lock, so a caller's callback that waits never holds up the call.
 	if nil != report {
 		report()
 	}

@@ -297,9 +297,13 @@ main: kit: feature: binary: {
       needs: {}
       path: [
         'src/feature/binary/plugin/session-parts/'
+        'feature/binary/plugin/session-parts/'
+        'feature/binary/PartsPlugin.go'
+        'feature/binary/PartsFar.go'
       ]
       def: ts: { binarySessionParts: 'src/feature/binary/plugin/session-parts/PartsPlugin.ts' }
       def: js: { binarySessionParts: 'src/feature/binary/plugin/session-parts/PartsPlugin.js' }
+      def: go: { 'sessionparts.Plugin': 'feature/binary/plugin/session-parts/parts.go' }
     }
   }
 

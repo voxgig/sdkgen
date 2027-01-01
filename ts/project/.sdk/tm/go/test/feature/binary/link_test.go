@@ -16,8 +16,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
-	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -46,17 +44,6 @@ type linkWorld struct {
 	hands, holds answering
 	asked, took  []sentFile
 }
-
-// Answers a listener's nth request in place of its usual answer, or leaves it to that.
-type answering func(n int, w http.ResponseWriter, r *http.Request) bool
-
-// A request as a listener had it, -1 for the length where it stated none.
-type sentFile struct {
-	arrival
-	length int64
-}
-
-const hugeSize = 64 << 20
 
 var linkFile = func() []byte {
 	out := make([]byte, size)
@@ -174,17 +161,9 @@ func (s *linkWorld) counts() [2]int {
 	return [2]int{len(s.seen(&s.asked)), len(s.seen(&s.took))}
 }
 
-// A client of the case's own. A project can start `retry`, so it is off where a case
-// does not ask for it.
 func (s *linkWorld) client(t *testing.T, binary map[string]any, features map[string]any) *sdk.ProjectNameSDK {
 	t.Helper()
-	if featured("retry") {
-		features = merged(map[string]any{"retry": map[string]any{"active": false}}, features)
-	}
-	return newClient(t, s.api, nil, map[string]any{
-		"headers": map[string]any{"x-canary": canary, "cookie": "sid=" + ownCookie},
-		"feature": merged(features, map[string]any{"binary": merged(map[string]any{"active": true}, binary)}),
-	})
+	return ownClient(t, s.api, binary, features, nil)
 }
 
 // An entity that has what the slot's link comes from, and the slot's handle. The call
@@ -207,22 +186,6 @@ func (s *linkWorld) on(t *testing.T, client *sdk.ProjectNameSDK) (sdk.ProjectNam
 		arm(ent, s.ref.slot)
 	}
 	return ent, slotHandle(t, ent, s.ref.slot).(*codec.BinaryHandle)
-}
-
-// A request at the storage holds these headers and no others: none of the client's own,
-// and of those that net/http adds the length alone.
-func bare(t *testing.T, req sentFile, names ...string) {
-	t.Helper()
-	got := []string{}
-	for name := range req.headers {
-		if !slices.Contains(names, name) {
-			got = append(got, name)
-		}
-	}
-	all := jsonText(req.headers) + req.url
-	if 0 < len(got) || strings.Contains(all, canary) || strings.Contains(all, ownCookie) {
-		t.Errorf("a request at a link carries %v: %s", got, all)
-	}
 }
 
 // Starts a file, and waits for the client to go.
@@ -252,67 +215,6 @@ func letGoSoon(t *testing.T, gone chan bool) {
 		t.Error("its connection is held")
 	}
 }
-
-// Counts what a feature of a program's own sees of each call.
-type stageHook struct {
-	sdk.BaseFeature
-	saw func(stage string, ctx *sdk.Context)
-}
-
-func (h *stageHook) PrePoint(ctx *sdk.Context)      { h.saw("PrePoint", ctx) }
-func (h *stageHook) PreSpec(ctx *sdk.Context)       { h.saw("PreSpec", ctx) }
-func (h *stageHook) PreRequest(ctx *sdk.Context)    { h.saw("PreRequest", ctx) }
-func (h *stageHook) PreResponse(ctx *sdk.Context)   { h.saw("PreResponse", ctx) }
-func (h *stageHook) PreResult(ctx *sdk.Context)     { h.saw("PreResult", ctx) }
-func (h *stageHook) PreDone(ctx *sdk.Context)       { h.saw("PreDone", ctx) }
-func (h *stageHook) PreUnexpected(ctx *sdk.Context) { h.saw("PreUnexpected", ctx) }
-
-func hooked(client *sdk.ProjectNameSDK, saw func(stage string, ctx *sdk.Context)) *sdk.ProjectNameSDK {
-	client.GetUtility().FeatureAdd(client.GetRootCtx(), &stageHook{
-		sdk.BaseFeature{Version: "0.0.1", Name: "stages", Active: true}, saw})
-	return client
-}
-
-// The most that the heap grew by while a call ran.
-func heapGrowth(run func() error) (uint64, error) {
-	defer debug.SetGCPercent(debug.SetGCPercent(10))
-	runtime.GC()
-	var at runtime.MemStats
-	runtime.ReadMemStats(&at)
-	before, most := at.HeapAlloc, at.HeapAlloc
-	done := make(chan error, 1)
-	go func() { done <- run() }()
-	for {
-		select {
-		case err := <-done:
-			return most - before, err
-		case <-time.After(2 * time.Millisecond):
-			runtime.ReadMemStats(&at)
-			most = max(most, at.HeapAlloc)
-		}
-	}
-}
-
-// As much of a file as is read, the same each time.
-type patterned struct{ at int }
-
-func (p *patterned) Read(buf []byte) (int, error) {
-	for i := range buf {
-		buf[i] = byte((p.at + i) * 7)
-	}
-	p.at += len(buf)
-	return len(buf), nil
-}
-
-func huge() io.Reader {
-	return io.LimitReader(&patterned{}, hugeSize)
-}
-
-var hugeSum = sync.OnceValue(func() string {
-	hash := sha256.New()
-	io.Copy(hash, huge())
-	return hex.EncodeToString(hash.Sum(nil))
-})
 
 // What a handle and a link of the caller's own read with, each answering a T.
 type reading[T any] interface {
@@ -751,7 +653,7 @@ var linkReads = []linkTest{
 				path, _, err := s.save(t, nil, nil)
 				held(path, err)
 
-				// A part that an earlier call kept counts as well.
+				// A part that another call kept counts as well.
 				s.holds = func(_ int, w http.ResponseWriter, _ *http.Request) bool { return broken(w) }
 				path, _, err = s.save(t, map[string]any{"attempts": 1}, map[string]any{"keepPartial": true})
 				refused(t, err, "binary_truncated")
@@ -1085,69 +987,11 @@ func (s *linkWorld) offline(net map[string]any) *sdk.ProjectNameSDK {
 	}, atPath(map[string]any{"feature": map[string]any{"binary": map[string]any{"active": true}}}))
 }
 
-// A file to send: what makes it, whether it can be sent again, and the length stated.
-type linkSource struct {
-	name   string
-	make   func(client *sdk.ProjectNameSDK) (any, error)
-	again  bool
-	length int64
-}
-
-func linkSources(t *testing.T, file []byte) []linkSource {
-	path, size := filepath.Join(tmpdir(t), "take.wav"), int64(len(file))
-	if err := os.WriteFile(path, file, 0o600); nil != err {
-		t.Fatal(err)
-	}
-	out := []linkSource{
-		{"bytes", func(*sdk.ProjectNameSDK) (any, error) { return file, nil }, true, size},
-		{"typed bytes", func(client *sdk.ProjectNameSDK) (any, error) {
-			return client.Binary.Bytes(file, map[string]any{"type": "audio/x-take"}), nil
-		}, true, size},
-	}
-	if has["fs"] {
-		out = append(out, linkSource{"a path", func(client *sdk.ProjectNameSDK) (any, error) {
-			return client.Binary.Path(path, nil)
-		}, true, size})
-	}
-	if has["stream"] {
-		out = append(out, linkSource{"a stream of its size", func(client *sdk.ProjectNameSDK) (any, error) {
-			return client.Binary.Stream(bytes.NewBuffer(file), map[string]any{"size": size})
-		}, false, size}, linkSource{"a stream", func(client *sdk.ProjectNameSDK) (any, error) {
-			return client.Binary.Stream(io.MultiReader(bytes.NewReader(file)), nil)
-		}, false, -1})
-	}
-	return out
-}
-
-// 64 MB in each thing that is read as it is sent.
-func hugeSources(t *testing.T, client *sdk.ProjectNameSDK) map[string]core.BinarySourceBase {
-	t.Helper()
-	out := map[string]core.BinarySourceBase{}
-	if has["fs"] {
-		file, err := os.Create(filepath.Join(tmpdir(t), "huge.bin"))
-		if nil == err {
-			_, err = io.Copy(file, huge())
-			file.Close()
-		}
-		if nil != err {
-			t.Fatal(err)
-		}
-		out["a path"], _ = client.Binary.Path(file.Name(), nil)
-	}
-	if has["stream"] {
-		out["a stream of its size"], _ = client.Binary.Stream(huge(), map[string]any{"size": hugeSize})
-	}
-	return out
-}
-
-// The headers of a request that carries a file by a link.
-var fileHeaders = []string{"Content-Length", "Content-Type"}
-
 var linkWrites = []linkTest{
 	{name: "each thing that holds a file is sent as it is, with its length", run: func(t *testing.T, s *linkWorld) {
 		client := s.client(t, nil, nil)
 		ent, h := s.on(t, client)
-		for i, given := range linkSources(t, linkFile) {
+		for i, given := range fileSources(t, linkFile) {
 			source, err := given.make(client)
 			if nil != err {
 				t.Fatal(err)
@@ -1250,7 +1094,7 @@ var linkWrites = []linkTest{
 			}
 			return 1 == n
 		}
-		for _, given := range linkSources(t, linkFile) {
+		for _, given := range fileSources(t, linkFile) {
 			_, h := s.on(t, client)
 			s.clear()
 			source, err := given.make(client)
@@ -1357,7 +1201,7 @@ var linkWrites = []linkTest{
 			panic(http.ErrAbortHandler)
 		}
 		client := s.client(t, map[string]any{"connect": 200, "idle": 200}, nil)
-		for _, given := range linkSources(t, linkFile) {
+		for _, given := range fileSources(t, linkFile) {
 			for _, holds := range []answering{silent, lost} {
 				_, h := s.on(t, client)
 				s.clear()
@@ -1385,7 +1229,7 @@ var linkWrites = []linkTest{
 			"delay": map[string]any{"min": 1, "max": 2}}})
 		for _, method := range []string{"PUT", "POST", "PATCH"} {
 			s.states = func(int) map[string]any { return map[string]any{"method": method} }
-			for _, given := range linkSources(t, linkFile) {
+			for _, given := range fileSources(t, linkFile) {
 				_, h := s.on(t, client)
 				s.clear()
 				source, err := given.make(client)
@@ -1442,7 +1286,7 @@ var linkWrites = []linkTest{
 			return map[string]any{"fields": map[string]any{"key": "take/1", "policy": "cG9saWN5", "size": 7}}
 		}
 		client := s.client(t, nil, nil)
-		for i, given := range linkSources(t, linkFile) {
+		for i, given := range fileSources(t, linkFile) {
 			_, h := s.on(t, client)
 			source, err := given.make(client)
 			if nil != err {
@@ -1783,7 +1627,7 @@ func TestBinaryIndirect(t *testing.T) {
 // Runs a case with a link that no operation of the API handed out.
 func ownLink(run func(t *testing.T, s *linkWorld, url string)) func(t *testing.T, _ *listener) {
 	return func(t *testing.T, _ *listener) {
-		onLinks(t, linkSlots(nil)[0], map[string]any{}, func(s *linkWorld) {
+		onLinks(t, linkSlot{}, map[string]any{}, func(s *linkWorld) {
 			run(t, s, s.far+"/files/take?sig="+signature(1))
 		})
 	}
@@ -1796,15 +1640,6 @@ func linkTo(t *testing.T, client *sdk.ProjectNameSDK, url string, opts map[strin
 		t.Fatal(err)
 	}
 	return by
-}
-
-func told(t *testing.T, get func() (map[string]any, error)) map[string]any {
-	t.Helper()
-	got, err := get()
-	if nil != err {
-		t.Fatal(err)
-	}
-	return got
 }
 
 var ownLinks = []kase{
@@ -1832,7 +1667,7 @@ var ownLinks = []kase{
 
 	{"each thing that holds a file is sent as the link says, and it answers the link", ownLink(func(t *testing.T, s *linkWorld, url string) {
 		client := s.client(t, nil, nil)
-		for i, given := range linkSources(t, linkFile) {
+		for i, given := range fileSources(t, linkFile) {
 			source, err := given.make(client)
 			if nil != err {
 				t.Fatal(err)
@@ -1885,7 +1720,7 @@ var ownLinks = []kase{
 	})},
 
 	{"in test mode what is put at a URL is read there, and is in no slot", ownLink(func(t *testing.T, s *linkWorld, url string) {
-		client := s.offline(nil)
+		client := sdk.TestSDK(nil, atPath(map[string]any{"feature": map[string]any{"binary": map[string]any{"active": true}}}))
 		url = strings.Replace(url, s.far, "https://files.example.test", 1)
 		_, err := linkTo(t, client, url, nil).Bytes(bg(), nil, nil)
 		if 404 != statusOfErr(err) {

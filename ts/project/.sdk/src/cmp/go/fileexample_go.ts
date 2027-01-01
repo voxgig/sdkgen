@@ -18,8 +18,17 @@ const LOCALS = ['any', 'byte', 'client', 'content', 'context', 'created', 'ended
   'failed', 'fmt', 'handle', 'head', 'info', 'len', 'nil', 'panic', 'resumed', 'sdk', 'source', 'string',
   'token', 'true']
 
+// What the create of an upload session calls the size of the whole file.
+const FILE_SIZE = /^(?:(?:file|total|content)_)?(?:size|bytes|length)$/
+
 
 type Item = { name: string, code: string, value: any }
+
+
+function varName(name: string, ...taken: string[]): string {
+  const camel = camelify(name)
+  return fileExampleVarName(camel.charAt(0).toLowerCase() + camel.slice(1), LANG, [...LOCALS, ...taken])
+}
 
 
 // A literal exampleLiteral writes, as data.
@@ -56,12 +65,14 @@ const CHECK = 'if err != nil {\n    panic(err)\n}\n'
 
 // The entity's files as this target's reference and README show them.
 function fileLang(model: any, ent: any, target: any): FileLang {
-  const { feature, plugins, links, sessions } = fileMethods(model, target)
+  const { feature, plugins, links, sessions, parts } = fileMethods(model, target)
   const Name = model.const.Name
   const slots = entitySlots(ent, { links, sessions })
-  const camel = camelify(ent.name)
-  const eVar = fileExampleVarName(camel.charAt(0).toLowerCase() + camel.slice(1), LANG, LOCALS)
+  const eVar = varName(ent.name)
   const cls = entityClassName(ent, entityCollection(model))
+  const session = entitySession(ent, { parts })
+  const sentCls = session && 'complete' in session && null != session.complete?.entity ?
+    entityClassName({ name: session.complete.entity }, entityCollection(model)) : cls
   const handle = (slot: string) => eVar + '.Binary(' + ('' === slot ? '' : litString(LANG, slot)) + ')'
   // What the page's first example shows of the credential.
   const showKey = fact(model.main[KIT], 'quick').readme.key
@@ -187,8 +198,9 @@ function fileLang(model: any, ent: any, target: any): FileLang {
       error: 'the `Resume` field of the `*' + Name + 'Error`',
     },
     resume,
-    session: sessionMethods(cls),
-    sessionExample: sessionExample(model, ent, eVar, cls, imports('context') + opened),
+    session: sessionMethods(cls, session, sentCls),
+    sessionExample: sessionExample(ent, eVar, cls,
+      imports('context', ...('parts' === session?.dialect ? ['fmt'] : [])) + opened, parts),
     methods: {
       bytes: {
         name: '`Bytes()`',
@@ -288,23 +300,30 @@ function shows(slot: any, way: 'read' | 'write'): boolean {
 }
 
 
-function sessionMethods(cls: string): FileLang['session'] {
+function sessionMethods(cls: string, session: any, sentCls: string): FileLang['session'] {
+  const inParts = 'parts' === session?.dialect
+  const { complete } = session ?? {}
   return {
     send: {
       name: '`Send()`',
       sig: 'Send(gctx context.Context, source any, opts, ctrl map[string]any)',
-      returns: '(*' + cls + ', error)',
-      desc: 'Sends a source from the offset the server holds, in appends of at most the ' +
-        'feature\'s `session.chunk` bytes, and returns the entity. The context and the control ' +
-        'are the handle\'s: the cancellation, and `"progress"`.',
+      returns: '(*' + sentCls + ', error)',
+      desc: (!inParts ? 'Sends a source from the offset the server holds, in appends of at most the ' +
+        'feature\'s `session.chunk` bytes, and returns the entity.' :
+        'Sends a source in parts, ' + (null == complete ? 'and returns the entity.' :
+          'completes the upload, and returns ' + (null == complete.entity ?
+            'the entity, which then holds what the completion answered.' :
+            'the `' + complete.accessor + '` that the completion answered.'))) +
+        ' The context and the control are the handle\'s: the cancellation, and `"progress"`' +
+        (inParts ? ', which is told the number of the `"part"` in flight as well.' : '.'),
     },
     token: {
       name: '`Token()`',
       sig: 'Token()',
       returns: '(map[string]any, error)',
       desc: 'Plain data that resumes this session in another client or process: the entity, ' +
-        'its match, the offset, the size, and the session URL where the server gave one. It is ' +
-        'a capability, registered as a secret.',
+        'its match, the offset, the size, and ' + (inParts ? 'what the upload needs of the parts sent.' :
+        'the session URL where the server gave one.') + ' It is a capability, registered as a secret.',
     },
     resume: {
       name: '`Resume()`',
@@ -317,21 +336,27 @@ function sessionMethods(cls: string): FileLang['session'] {
 }
 
 
-// A session opened by its create, sent, and on failure resumed from its token.
-function sessionExample(model: any, ent: any, eVar: string, cls: string,
-  opened: string): string | undefined {
-  if (null == entitySession(ent) || null == ent.op?.create) {
+// A session opened by its create, sent, and on failure resumed from its token. One in
+// parts shows its answer, which can be a record of another entity.
+function sessionExample(ent: any, eVar: string, cls: string, opened: string,
+  parts: any): string | undefined {
+  const session = entitySession(ent, { parts })
+  if (null == session || null == ent.op?.create) {
     return undefined
   }
   const items = exampleItems(ent, fileCallItems(ent, 'create'))
-    .map((it) => 'size' === it.name ? { ...it, code: '4', value: 4 } : it)
-  const held = exampleItems(ent, sessionMatchItems(ent))
+    .map((it) => '1' === it.code && FILE_SIZE.test(it.name) ? { ...it, code: '4', value: 4 } : it)
+  const held = exampleItems(ent, sessionMatchItems(ent, { parts }))
+  const inParts = 'part' in session
+  const done = varName(inParts ? session.complete?.entity ?? 'done' : 'done', eVar)
+  const sends = (on: string) => on + '.Send(context.Background(), content, nil, nil)'
   return opened +
     'content := client.Binary.Bytes([]byte{1, 2, 3, 4}, nil)\n' +
     'created, err := client.' + goAccessor(ent.Name) + '(nil).Create(' + mapLiteral(items) + ', nil)\n' + CHECK +
     eVar + ' := created.(*entity.' + cls + ')\n' +
     (0 === held.length ? '' : eVar + '.Match(' + mapLiteral(held) + ')\n') + '\n' +
-    'if _, err := ' + eVar + '.Send(context.Background(), content, nil, nil); err != nil {\n' +
+    (inParts ? done + ', err := ' + sends(eVar) + '\nif err != nil {\n' :
+      'if _, err := ' + sends(eVar) + '; err != nil {\n') +
     '    token, err := ' + eVar + '.Token()\n' +
     '    if err != nil {\n' +
     '        panic(err)\n' +
@@ -340,10 +365,10 @@ function sessionExample(model: any, ent: any, eVar: string, cls: string,
     '    if err != nil {\n' +
     '        panic(err)\n' +
     '    }\n' +
-    '    if _, err := resumed.Send(context.Background(), content, nil, nil); err != nil {\n' +
+    '    if ' + (inParts ? done + ', err = ' : '_, err := ') + sends('resumed') + '; err != nil {\n' +
     '        panic(err)\n' +
     '    }\n' +
-    '}'
+    '}' + (inParts ? '\nfmt.Println(' + done + '.Data())' : '')
 }
 
 

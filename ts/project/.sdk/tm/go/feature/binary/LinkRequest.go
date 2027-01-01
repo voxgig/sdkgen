@@ -111,13 +111,6 @@ func endOf(stated any) *linkEnd {
 	return nil
 }
 
-func keyHeader(ctx *core.Context) string {
-	if name, _ := core.FeatureOption(ctx, "idempotency", "header").(string); "" != name {
-		return name
-	}
-	return "Idempotency-Key"
-}
-
 // What must hold before a request goes to a link's URL. `unfit` is what the
 // call itself has against the link.
 func admit(ctx *core.Context, link *linkAt, method string, unfit string) error {

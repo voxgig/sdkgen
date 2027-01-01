@@ -37,9 +37,6 @@ var movers = map[string][]string{"read": {"GET"}, "write": {"PUT", "POST", "PATC
 
 const formFile = "file"
 
-// Begins the path of a part that stands in a header of the answer.
-const headerPath = "header:"
-
 // A URL, or a path from the root of its server: any other text is relative to
 // the path of the answer that it stands in.
 var rooted = regexp.MustCompile(`(?i)^\s*(?:[a-z][a-z0-9+.-]*:)?[/\\]`)
@@ -68,32 +65,6 @@ type fileLink struct {
 	digest    *core.FileDigest
 	ends      *linkEnd
 	used      bool
-}
-
-// The entity's state, read and set without its hooks.
-type stateHolder interface {
-	HeldData() any
-	HeldMatch() map[string]any
-	Hold(data any, match map[string]any)
-}
-
-// The value a part's path names, in an answer's record or among its headers.
-func valueAt(path any, record any, headers any) any {
-	text, _ := path.(string)
-	if name, in := strings.CutPrefix(text, headerPath); in {
-		if value := headerValue(headers, strings.ToLower(name)); "" != value {
-			return value
-		}
-		return nil
-	}
-	if "" == text {
-		return nil
-	}
-	at := record
-	for _, name := range strings.Split(text, ".") {
-		at = vs.GetProp(at, name)
-	}
-	return at
 }
 
 // Nil where the link states no field, and names none for the file.
@@ -318,20 +289,12 @@ func (c *linkCall) complete(ctrl map[string]any) (bool, error) {
 		return true, nil
 	}
 	ctx, entity := c.call.Ctx, c.call.Entity
-	told, _ := entity.Make().(core.ProjectNameEntityBase)
+	told := copyOf(entity)
 	state, into := entity.(stateHolder), told.(stateHolder)
-	into.Hold(vs.Clone(state.HeldData()), core.ToMapAny(vs.Clone(state.HeldMatch())))
 
 	// It throws, so that its failure is known here whatever the caller's throw.
-	passed := c.f.control(c.gctx, ctrl, nil)
-	for _, name := range []string{"accept", "explain", "progress", "transfer"} {
-		delete(passed, name)
-	}
+	passed := c.f.innerControl(c.gctx, ctx, ctrl)
 	passed["throw"] = true
-	if headers := core.NameMap(passed["headers"]); nil != headers {
-		passed["headers"] = maps.Clone(headers)
-		core.DropHeaders(passed["headers"].(map[string]any), strings.ToLower(keyHeader(ctx)))
-	}
 	if _, err := core.RunBinaryOp(told, op, endArgs(c.link), passed); nil != err {
 		if !optBool(ctrl, "throw", true) {
 			return false, nil
@@ -392,9 +355,9 @@ func (c *linkCall) plain() bool {
 }
 
 // Whether asking again changes nothing at the API: an action hands out
-// links, and a plain load reads.
+// links, and a plain load reads. A part's operation is asked for each part.
 func (c *linkCall) asks() bool {
-	return !c.plain() || "load" == c.call.Op
+	return c.call.Parts || !c.plain() || "load" == c.call.Op
 }
 
 // Another link and its leg stay within the attempts a transfer has.
@@ -422,7 +385,7 @@ func (c *linkCall) askedAt(ctx *core.Context) (string, error) {
 // is empty.
 func (c *linkCall) before(ctx *core.Context) {
 	c.ran = ctx
-	if (nil == c.token && !c.plain()) || nil != ctx.Out["request"] {
+	if (nil == c.token && (c.call.Parts || !c.plain())) || nil != ctx.Out["request"] {
 		return
 	}
 	if "" != c.transfer.IfMatch || "" != c.transfer.IfNoneMatch {
@@ -496,8 +459,9 @@ func (c *linkCall) served(ctx *core.Context) (bool, error) {
 		return false, nil
 	}
 	err := c.move(ctx)
-	// The answer to a plain load is the entity's record.
-	return nil == err && !c.held && c.plain() && "load" == ctx.Op.Name, err
+	// The answer to a plain load is the entity's record, and that to a part's
+	// operation the part's.
+	return nil == err && !c.held && (c.call.Parts || (c.plain() && "load" == ctx.Op.Name)), err
 }
 
 func (c *linkCall) move(ctx *core.Context) error {
@@ -886,22 +850,6 @@ func (c *linkCall) media(ctx *core.Context, fact map[string]any) string {
 		}
 	}
 	return ""
-}
-
-func pointsOf(ctx *core.Context, entity string, op string) []map[string]any {
-	out := []map[string]any{}
-	given, _ := vs.GetPath(ctx.Config, []any{"entity", entity, "op", op, "points"}).([]any)
-	for _, point := range given {
-		if point, ok := point.(map[string]any); ok {
-			out = append(out, point)
-		}
-	}
-	return out
-}
-
-func actionOf(point map[string]any) string {
-	action, _ := core.ToMapAny(point["select"])["$action"].(string)
-	return action
 }
 
 // The form that a link takes its file in, by the encoder that the SDK's own

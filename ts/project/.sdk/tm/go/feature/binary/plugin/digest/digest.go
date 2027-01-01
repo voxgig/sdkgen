@@ -3,6 +3,8 @@
 package digest
 
 import (
+	"crypto/md5"
+	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/sha512"
 	"hash"
@@ -23,6 +25,22 @@ func (plugin) Hasher(algorithm string) hash.Hash {
 	case "sha-256":
 		return sha256.New()
 	case "sha-512":
+		return sha512.New()
+	}
+	return nil
+}
+
+// A hash that an upload in parts states, by its name in the model. SHA-1 and MD5
+// are for an API that asks for one, and verify no file.
+func (plugin) Checksum(name string) hash.Hash {
+	switch name {
+	case "md5":
+		return md5.New()
+	case "sha1":
+		return sha1.New()
+	case "sha256":
+		return sha256.New()
+	case "sha512":
 		return sha512.New()
 	}
 	return nil

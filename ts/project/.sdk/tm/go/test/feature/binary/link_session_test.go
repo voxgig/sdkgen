@@ -244,43 +244,6 @@ func (s *linkWorld) routed(over func(point map[string]any) []any, run func()) {
 	run()
 }
 
-// How much each list and map holds that a value leads to.
-func sizesOf(value reflect.Value, name string, seen map[uintptr]bool) []string {
-	out := []string{}
-	switch value.Kind() {
-	case reflect.Interface:
-		return sizesOf(value.Elem(), name, seen)
-	case reflect.Pointer:
-		if value.IsNil() || seen[value.Pointer()] {
-			return out
-		}
-		seen[value.Pointer()] = true
-		return sizesOf(value.Elem(), name, seen)
-	case reflect.Struct:
-		for i := 0; i < value.NumField(); i++ {
-			out = append(out, sizesOf(value.Field(i), name+"."+value.Type().Field(i).Name, seen)...)
-		}
-	case reflect.Slice, reflect.Map:
-		if value.IsNil() || seen[value.Pointer()] {
-			return out
-		}
-		seen[value.Pointer()] = true
-		out = append(out, fmt.Sprint(name, " ", value.Len()))
-		if reflect.Map == value.Kind() {
-			keys := value.MapKeys()
-			slices.SortFunc(keys, func(a, b reflect.Value) int { return strings.Compare(a.String(), b.String()) })
-			for _, key := range keys {
-				out = append(out, sizesOf(value.MapIndex(key), name+"."+key.String(), seen)...)
-			}
-		} else if reflect.Uint8 != value.Type().Elem().Kind() {
-			for i := 0; i < value.Len(); i++ {
-				out = append(out, sizesOf(value.Index(i), name, seen)...)
-			}
-		}
-	}
-	return out
-}
-
 type sessionTest struct {
 	name  string
 	needs []string
@@ -292,7 +255,7 @@ type sessionTest struct {
 var sessionTests = []sessionTest{
 	{name: "each thing that holds a file goes in appends of a stated length, and nothing of the client's with it", run: func(t *testing.T, s *sessionWorld) {
 		client := s.client(t, inSteps, nil)
-		for _, given := range linkSources(t, takeFile) {
+		for _, given := range fileSources(t, takeFile) {
 			s.afresh(nil, nil)
 			ent, h := s.opened(t, client)
 			source, err := given.make(client)
@@ -436,7 +399,7 @@ var sessionTests = []sessionTest{
 			kept   int64
 			breaks answering
 		}{{"lost", 1 << 62, lost}, {"late", 1 << 62, late}, {"cut", 100000, lost}} {
-			for _, from := range linkSources(t, takeFile) {
+			for _, from := range fileSources(t, takeFile) {
 				if !from.again {
 					continue
 				}
@@ -536,8 +499,8 @@ var sessionTests = []sessionTest{
 			t.Errorf("it ends with %v", err)
 		}
 		settle(func() bool { _, open := source.seen(); return 0 == open })
-		if given, open := source.seen(); 1 != given || 0 != open {
-			t.Errorf("the file was opened %d time(s), and is held %d", given, open)
+		if given, open := source.seen(); 1 != len(given) || 0 != open {
+			t.Errorf("the file was opened at %v, and is held %d", given, open)
 		}
 	}},
 
@@ -908,40 +871,6 @@ func (s *sessionWorld) inSlot(t *testing.T, client *sdk.ProjectNameSDK) {
 	t.Error("the client has no mock")
 }
 
-// A source that counts how often it is opened, and what of that is open still.
-type countedSource struct {
-	core.BinarySourceBase
-	mu          sync.Mutex
-	given, open int
-}
-
-func (s *countedSource) OpenAt(offset int64) (io.ReadCloser, error) {
-	inner, err := s.BinarySourceBase.OpenAt(offset)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.given++
-	s.open++
-	return &countedRead{inner, s}, err
-}
-
-func (s *countedSource) seen() (int, int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.given, s.open
-}
-
-type countedRead struct {
-	io.ReadCloser
-	of *countedSource
-}
-
-func (r *countedRead) Close() error {
-	r.of.mu.Lock()
-	defer r.of.mu.Unlock()
-	r.of.open--
-	return r.ReadCloser.Close()
-}
-
 func patternedFile(steps int) []byte {
 	out := make([]byte, steps*takeStep)
 	io.ReadFull(&patterned{}, out)
@@ -1003,7 +932,7 @@ func TestBinaryLinkSession(t *testing.T) {
 	if !has["indirect"] {
 		why = "this SDK does not have the indirect plugin active"
 	} else if 0 == len(refs) {
-		why = "this SDK declares no slot that a link writes"
+		why = "this SDK declares no slot that such a session writes"
 	}
 	lacking(t, "linked sessions", why)
 	cases, kinds := []kase{}, map[string]bool{}

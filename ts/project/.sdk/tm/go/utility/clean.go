@@ -444,7 +444,7 @@ func cleanBinaryOf(ctx *core.Context, cfg *cleanConfig) []cleanBinary {
 	}
 	if response := ctx.Response; response != nil {
 		ctype := core.HeaderValue(response.Headers, "content-type")
-		if core.IsBinaryResponse(ctx.Point, ctype) {
+		if untakenLink(ctx) || core.IsBinaryResponse(ctx.Point, ctype) {
 			var text any
 			if ctx.Result != nil && "" != ctx.Result.Text {
 				text = ctx.Result.Text
@@ -453,6 +453,13 @@ func cleanBinaryOf(ctx *core.Context, cfg *cleanConfig) []cleanBinary {
 		}
 	}
 	return bins
+}
+
+// What a link states for itself is a secret of its call once the link is taken, so
+// the text of the answer that holds the link is not shown before.
+func untakenLink(ctx *core.Context) bool {
+	return nil != ctx.Ctrl && nil != ctx.Ctrl.Transfer && nil != ctx.Ctrl.Transfer.Answered &&
+		nil != ctx.Result && nil == ctx.Result.Body
 }
 
 // The live body is the same object, or for a string an equal one. A slice

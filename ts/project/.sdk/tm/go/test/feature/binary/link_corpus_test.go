@@ -253,7 +253,7 @@ func (c *linkCase) call(w *corpusWorld, step, ctrl map[string]any) (any, error) 
 	return handle.(core.BinaryFar).Put(bg(), given, opts, ctrl)
 }
 
-func (c *linkCase) token() (token map[string]any) {
+func (c *linkCase) token(*corpusWorld) (token map[string]any) {
 	if nil != c.handle {
 		token, _ = c.handle.Token()
 	}

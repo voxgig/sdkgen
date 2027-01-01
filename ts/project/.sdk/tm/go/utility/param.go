@@ -219,6 +219,21 @@ func callArgs(ctx *core.Context, kind string) []callArg {
 	return out
 }
 
+// CallArg is what one declared argument travels under, and its value in a call.
+type CallArg struct {
+	Name string
+	Wire string
+	Val  any
+}
+
+func CallArgs(ctx *core.Context, kind string) []CallArg {
+	out := []CallArg{}
+	for _, arg := range callArgs(ctx, kind) {
+		out = append(out, CallArg{Name: arg.name, Wire: arg.wire, Val: arg.val})
+	}
+	return out
+}
+
 func DeclaredArgs(point map[string]any, kind string) []any {
 	declared, _ := vs.GetPath(point, []any{"args", kind}).([]any)
 	return declared

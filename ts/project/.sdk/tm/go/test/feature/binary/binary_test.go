@@ -148,14 +148,17 @@ func plugins() map[string]bool {
 
 var has = plugins()
 
-// The generated config, as the client holds it.
-var binaryConfig = func() map[string]any {
+// A client that sends nothing, for what this SDK has.
+var probe = func() *sdk.ProjectNameSDK {
 	client, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": "http://127.0.0.1:1", "auth": map[string]any{"active": false}}))
 	if nil != err {
 		panic(err)
 	}
-	return client.GetRootCtx().Config
+	return client
 }()
+
+// The generated config, as the client holds it.
+var binaryConfig = probe.GetRootCtx().Config
 
 // An operation's endpoints, without those switched off.
 func opPoints(entity string, op string) []map[string]any {
@@ -275,10 +278,6 @@ func action(point map[string]any) string {
 // An unnamed upload beside no unnamed load is no slot: it is a session's
 // append, or a plain operation's body.
 func slots() (reads []slot, writes []slot, multiparts []slot) {
-	probe, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": "http://127.0.0.1:1", "auth": map[string]any{"active": false}}))
-	if nil != err {
-		panic(err)
-	}
 	acc := accessors(probe)
 	entities, _ := binaryConfig["entity"].(map[string]any)
 	names := []string{}

@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"maps"
 	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	vs "github.com/voxgig/struct"
@@ -24,11 +24,27 @@ const answerMax = 65536
 // answer of one that has just been cancelled.
 var endedStatus = []int{404, 410, 499}
 
-// The SDK's own refusals, which another append would meet again.
-var ownRefusal = regexp.MustCompile(`^(?:binary|cost|fetch|hmac|spec|url)_`)
-
 func unfitToken(ctx *core.Context, why string) error {
 	return ctx.MakeError("binary_resume_invalid", "The resume token does not fit this upload: "+why+".")
+}
+
+// How the upload session that an entity is ends, by the operation that its API has for it.
+func ending(ctx *core.Context, given any) string {
+	token, _ := given.(map[string]any)
+	fact := core.ToMapAny(vs.GetPath(ctx.Config, []any{"entity", token["entity"], "session"}))
+	if partsDialect != fact["dialect"] {
+		return "call its Remove() to end it"
+	}
+	abort := core.ToMapAny(fact["abort"])
+	op, _ := abort["op"].(string)
+	if "" == op {
+		return "its API has no operation that gives it up"
+	}
+	match := "nil"
+	if action, _ := abort["action"].(string); "" != action {
+		match = "map[string]any{\"$action\": \"" + action + "\"}"
+	}
+	return "call its " + strings.ToUpper(op[:1]) + op[1:] + "(" + match + ", nil) to give it up"
 }
 
 // A slot's own session token; `rather` is what to do with an entity's.
@@ -393,7 +409,7 @@ func (indirectBody) Abort(gctx context.Context, root *core.Context, given any, c
 		if !optBool(f.options, "write", true) {
 			return f.denied(ctx, "write")
 		}
-		token, err := ownToken(ctx, given, "call its Remove() to end it")
+		token, err := ownToken(ctx, given, ending(ctx, given))
 		if nil != err {
 			return err
 		}

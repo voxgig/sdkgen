@@ -7179,7 +7179,10 @@ const FILE_CORPUS_LANES: FileCorpusLane[] = [
   },
   {
     ...CORPUS_LANES.find((lane) => 'go' === lane.target)!,
-    runners: { LinkCorpus: 'test/feature/binary/link_corpus_test.go' },
+    runners: {
+      LinkCorpus: 'test/feature/binary/link_corpus_test.go',
+      PartsCorpus: 'test/feature/binary/parts_corpus_test.go',
+    },
     command: (name) => {
       const go = toolchain('go')
       return null == go ? null :
@@ -23212,7 +23215,8 @@ const BINARY_LANES: BinaryLane[] = [
       return null == go ? null : {
         bin: go,
         args: ['test', './test/feature/binary/', '-run',
-          '^TestBinary(Store|Arguments|Hardening|Transport|Resume|Session|Indirect|Link|LinkSession)?$', '-v', '-count=1'],
+          '^TestBinary(Store|Arguments|Hardening|Transport|Resume|Session|Indirect|Link|LinkSession|PartsSession)?$',
+          '-v', '-count=1'],
       }
     },
     probe: (sdkroot, script) => {
