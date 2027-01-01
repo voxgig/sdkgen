@@ -691,6 +691,23 @@ var linkReads = []linkTest{
 		}
 	}},
 
+	{name: "an answer that is a list hands out the link of its first record", again: true, run: func(t *testing.T, s *linkWorld) {
+		client, many := s.client(t, nil, nil), 1
+		utility := client.GetRootCtx().Utility
+		transform := utility.TransformResponse
+		utility.TransformResponse = func(ctx *core.Context) any {
+			ctx.Result.Resdata = []any{transform(ctx)}[:many]
+			return ctx.Result.Resdata
+		}
+		_, h := s.on(t, client)
+		if got, err := h.Bytes(bg(), nil, nil); nil != err || !bytes.Equal(got, linkFile) {
+			t.Errorf("%d byte(s), %v", len(got), err)
+		}
+		many = 0
+		_, err := h.Bytes(bg(), nil, nil)
+		refused(t, err, "binary_link_missing")
+	}},
+
 	{name: "a link is found in the answer to each request, in a header too", again: true, run: func(t *testing.T, s *linkWorld) {
 		onLinks(t, s.ref, map[string]any{"url": "header:x-link"}, func(s *linkWorld) {
 			refusing(s, 403)

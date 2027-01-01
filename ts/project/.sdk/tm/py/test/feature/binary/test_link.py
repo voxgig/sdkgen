@@ -370,6 +370,22 @@ def _(s):
     assert first == again
 
 
+@READS.add("an answer that is a list hands out the link of its first record", "again")
+def _(s):
+    client, many = s.client(), [1]
+    utility = client.get_root_ctx().utility
+    transform = utility.transform_response
+
+    def listed(ctx):
+        ctx.result.resdata = [transform(ctx)] * many[0]
+        return ctx.result.resdata
+    utility.transform_response = listed
+    _ent, h = s.on(client)
+    assert FILE == h.bytes()
+    many[0] = 0
+    refused(h.bytes, "binary_link_missing")
+
+
 @READS.add("a link is found in the answer to each request, in a header too", "again")
 def _(s):
     with linked(s.ref, {"url": "header:x-link"}) as by:

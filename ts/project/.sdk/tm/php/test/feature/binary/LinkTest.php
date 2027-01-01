@@ -44,6 +44,7 @@ class LinkTest extends TestCase
         'a save is held to the digest that its link states' => ['saveDigest', 'fs', 'resume', 'digest'],
         'a link asked for again goes under another key of the feature' => ['readKeyed', 'idempotency', 'again'],
         'an operation that goes without a key is asked again without one' => ['readUnkeyed', 'again'],
+        'an answer that is a list hands out the link of its first record' => ['readListed', 'again'],
         'a link is found in the answer to each request, in a header too' => ['readFromHeader', 'again'],
         'a link relative to a redirected answer is at the place it came from' => ['readRelative', 'again'],
         'at the API a link replaces what the client states, and no hosts hold it' => ['readAtApi'],
@@ -477,6 +478,20 @@ class LinkTest extends TestCase
         $this->assertRead($h);
         [$first, $next] = array_map(fn (\stdClass $req): array => array_keys($req->headers), $s->asked());
         $this->assertSame($first, $next);
+    }
+
+    private function readListed(LinkSite $s): void
+    {
+        $client = $s->client();
+        $utility = $client->get_root_ctx()->utility;
+        [$transform, $many] = [$utility->transform_response, 1];
+        $utility->transform_response = function (ProjectNameContext $ctx) use ($transform, &$many): array {
+            return $ctx->result->resdata = array_fill(0, $many, $transform($ctx));
+        };
+        [, $h] = $s->on($client);
+        $this->assertRead($h);
+        $many = 0;
+        self::refused(fn () => $h->bytes(), 'binary_link_missing');
     }
 
     private function readFromHeader(LinkSite $s): void
