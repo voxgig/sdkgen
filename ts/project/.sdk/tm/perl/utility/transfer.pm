@@ -5,6 +5,7 @@ use warnings;
 
 use File::Basename ();
 use Cwd ();
+use JSON::PP ();
 use Scalar::Util ();
 use Time::HiRes ();
 use Hash::Util::FieldHash ();
@@ -28,11 +29,18 @@ my @IDEMPOTENT = qw(GET HEAD OPTIONS PUT DELETE TRACE);
 
 # The shortest text in a URL's query that is taken for a secret by its length.
 my $SECRET_LENGTH = 16;
+my $STATED_LENGTH = 8;
 
 my $MEDIA_TYPE = qr{\A(?:application|audio|font|image|message|model|multipart|text|video)/};
 
-# The fetch definitions already under a transfer's limits, by identity.
+my $CANONICAL = JSON::PP->new->canonical->allow_nonref->allow_blessed->convert_blessed;
+
+# The fetch definitions already under a transfer's limits, by identity: each with
+# what a transport that tells of a body's moves asks for, and is given `moved`.
 Hash::Util::FieldHash::fieldhash(my %TIMED);
+
+# What a transport sends at once of a body held in memory.
+our $PIECE = 65536;
 
 # Windows perl has no Time::HiRes::alarm. Probing it cancels a pending
 # alarm, so the remainder is armed again.
@@ -49,15 +57,22 @@ our $THEIRS;
 my $SOCKET_TIMEOUT = qr/Timed out while waiting for socket|Could not connect to .*timed out/i;
 
 # The transfer record a request carries: the fetch definition's mark, else
-# the call's own.
+# the call's own. A call by a link also sends the request that asks for the
+# link, which carries none: its record is the leg's, while one is on its way.
 # (ProjectNameContext $ctx, HashRef $fetchdef) -> HashRef|undef
 sub transfer_of {
   my ($ctx, $fetchdef) = @_;
-  for my $t ((ref $fetchdef eq 'HASH' ? $fetchdef->{transfer} : undef),
-    (ref $ctx ? ($ctx->{transfer}, ($ctx->{ctrl} ? $ctx->{ctrl}{transfer} : undef)) : ())) {
-    return $t if ref $t eq 'HASH';
-  }
-  return undef;
+  return $fetchdef->{transfer} if ref $fetchdef eq 'HASH' && ref $fetchdef->{transfer} eq 'HASH';
+  my $own = call_transfer($ctx);
+  return $own && 'link' eq ($own->{via} // '') && !$own->{leg} ? undef : $own;
+}
+
+# (ProjectNameContext $ctx) -> HashRef|undef
+sub call_transfer {
+  my ($ctx) = @_;
+  my ($found) = grep { ref $_ eq 'HASH' }
+    ref $ctx ? ($ctx->{transfer}, $ctx->{ctrl} ? $ctx->{ctrl}{transfer} : undef) : ();
+  return $found;
 }
 
 sub _binary_options {
@@ -161,19 +176,22 @@ sub declared_type {
 }
 
 # What a file answer must be before a byte of it is taken: uncoded where
-# `identity` holds, and of a type the operation declares. Its essence.
-# (ProjectNameContext $ctx, HashRef $headers, Bool $identity) -> Str
+# `identity` holds, and of a type the operation, or its link, declares. A link
+# that takes any type takes a file whose server states none. Its essence.
+# (ProjectNameContext $ctx, HashRef $headers, Bool $identity, Str? $linked) -> Str
 sub answered_file {
-  my ($ctx, $headers, $identity) = @_;
+  my ($ctx, $headers, $identity, $linked) = @_;
   my $coding = content_coding($headers);
   die $ctx->make_error('binary_type_unexpected', 'The server answered a file compressed '
     . "(content-encoding $coding), which a file transfer never decodes.")
     if '' ne $coding && $identity;
   my $type = essence(header_value($headers, 'content-type'));
+  my $point = defined $linked ? { response => { media => $linked } } : $ctx->{point};
   die $ctx->make_error('binary_type_unexpected', 'The server answered '
-    . ('' eq $type ? 'no media type' : $type) . ' where the operation declares '
-    . essence(ProjectNameHelpers::gpath($ctx->{point}, 'response.media')) . '.')
-    unless declared_type($ctx->{point}, $type);
+    . ('' eq $type ? 'no media type' : $type) . ' where the '
+    . (defined $linked ? 'link' : 'operation') . ' declares '
+    . essence(ProjectNameHelpers::gpath($point, 'response.media')) . '.')
+    unless '*/*' eq ($linked // '') || declared_type($point, $type);
   return $type;
 }
 
@@ -210,9 +228,10 @@ sub is_upload {
 # (ProjectNameContext $ctx) -> HashRef|undef
 sub transfer_moved {
   my ($ctx) = @_;
-  my $transfer = transfer_of($ctx);
+  my $transfer = call_transfer($ctx);
   return undef unless ref $transfer eq 'HASH';
   my %moved = (slot => '' . ($transfer->{slot} // ''), direction => '' . ($transfer->{direction} // ''));
+  $moved{via} = 'link' if 'link' eq ($transfer->{via} // '');
   # A stream handed to the caller is read after the record: it has no count.
   return { %moved, streamed => 1 } if $transfer->{streamed};
   my $bytes = $transfer->{count};
@@ -289,15 +308,33 @@ sub register_capability {
   return;
 }
 
+# What a link states as a header or a form field is a secret of its call too,
+# but for a media type, a short word, or a number whose name does not say so.
+# (ProjectNameContext $ctx, HashRef|undef $stated) -> undef
+sub register_stated {
+  my ($ctx, $stated) = @_;
+  my $add = ref $ctx && $ctx->{utility} ? $ctx->{utility}{clean_add_call} : undef;
+  return unless ref $add eq 'CODE' && ref $stated eq 'HASH';
+  for my $name (sort keys %$stated) {
+    my $value = '' . ($stated->{$name} // '');
+    my @held = grep {
+      secret_value($ctx, $name, $_, /\A\d+(?:\.\d+)?\z/ ? 9**9**9 : $STATED_LENGTH)
+    } split ' ', $value;
+    next unless @held;
+    $add->($ctx, $_) for $value, @held;
+  }
+  return;
+}
+
 # By its name, or as text too long for a word. A signed URL states plain values
 # too, such as `host` and `3600`, which a mask would hide wherever they occur.
-# (ProjectNameContext $ctx, Str $name, Str $value) -> Bool
+# (ProjectNameContext $ctx, Str $name, Str $value, Num? $length) -> Bool
 sub secret_value {
-  my ($ctx, $name, $value) = @_;
+  my ($ctx, $name, $value, $length) = @_;
   my $secret = $ctx->{utility}{clean_secret};
   return 1 if ref $secret eq 'CODE' && $secret->($ctx, $name, '');
   utf8::decode($value);
-  return $SECRET_LENGTH <= length $value && $value !~ /\s/ && $value !~ $MEDIA_TYPE ? 1 : 0;
+  return ($length // $SECRET_LENGTH) <= length $value && $value !~ /\s/ && $value !~ $MEDIA_TYPE ? 1 : 0;
 }
 
 # A Location an answer gives on another origin than the request's names a
@@ -330,24 +367,77 @@ sub _loopback {
   return (grep { $_ eq $u->{hostname} } @LOOPBACK) ? 1 : 0;
 }
 
+sub _host_listed {
+  my ($ctx, $u) = @_;
+  return (grep { $_ eq $u->{hostname} || $_ eq $u->{host} } transfer_hosts($ctx)) ? 1 : 0;
+}
+
+# Why a file transfer may not go from one URL to another by its scheme, each
+# given as parse_url reads it.
+# (HashRef|undef $from, HashRef|undef $to) -> Str|undef
+sub scheme_refusal {
+  my ($from, $to) = @_;
+  return 'it leaves http and https'
+    unless $to && ('http' eq $to->{scheme} || 'https' eq $to->{scheme});
+  return $from && 'https' eq $from->{scheme} && 'http' eq $to->{scheme} ? 'it leaves https for http' : undef;
+}
+
+# Why a file transfer may not reach a URL on another origin.
+# (ProjectNameContext $ctx, HashRef|undef $from, HashRef $to) -> Str|undef
+sub host_refusal {
+  my ($ctx, $from, $to) = @_;
+  my $listed = _host_listed($ctx, $to);
+  return "its host is not one the binary feature's hosts option names"
+    if !$listed && transfer_hosts($ctx);
+  return 'another origin is reached only over https'
+    if 'http' eq $to->{scheme} && !$listed && !($from && _loopback($from) && _loopback($to));
+  return undef;
+}
+
 # Why a file transfer may not take a redirect hop, or undef.
 # (ProjectNameContext $ctx, HashRef|undef $transfer, HashRef $fetchdef, Any $fromurl, Any $tourl) -> Str|undef
 sub hop_refusal {
   my ($ctx, $transfer, $fetchdef, $fromurl, $tourl) = @_;
   my $from = parse_url($fromurl);
   my $to = parse_url($tourl);
-  return 'it leaves http and https'
-    unless $to && ('http' eq $to->{scheme} || 'https' eq $to->{scheme});
-  return 'it leaves https for http' if 'https' eq $from->{scheme} && 'http' eq $to->{scheme};
-  return undef if _url_origin($from) eq _url_origin($to);
-  my @hosts = transfer_hosts($ctx);
-  my $listed = (grep { $_ eq $to->{hostname} || $_ eq $to->{host} } @hosts) ? 1 : 0;
+  my $scheme = scheme_refusal($from, $to);
+  return $scheme if defined $scheme || _url_origin($from) eq _url_origin($to);
   return 'an upload never follows a redirect to another origin'
-    if is_upload($transfer, $fetchdef) && !$listed;
-  return "its host is not one the binary feature's hosts option names" if @hosts && !$listed;
-  return 'another origin is reached only over https'
-    if 'http' eq $to->{scheme} && !$listed && !(_loopback($from) && _loopback($to));
-  return undef;
+    if is_upload($transfer, $fetchdef) && !_host_listed($ctx, $to);
+  return host_refusal($ctx, $from, $to);
+}
+
+# Why a file transfer may not go to the URL a link states, or undef. `$fromurl`
+# is the request that answered the link, where its URL can be read. An upload may
+# go to another origin: the API's own answer names it.
+# (ProjectNameContext $ctx, Any $fromurl, Str $tourl) -> Str|undef
+sub link_refusal {
+  my ($ctx, $fromurl, $tourl) = @_;
+  my $from = defined $fromurl ? parse_url($fromurl) : undef;
+  my $to = parse_url($tourl);
+  my $scheme = scheme_refusal($from, $to);
+  return $scheme if defined $scheme;
+  my ($user) = "$tourl" =~ m{\A[^:]*://([^/?#]*)@};
+  return 'it holds a user name or a password' if ($user // '') =~ /[^:]/;
+  return $from && _url_origin($from) eq _url_origin($to) ? undef : host_refusal($ctx, $from, $to);
+}
+
+# A match to compare. A number that was sent may since read as a string.
+sub _match_plain {
+  my ($value) = @_;
+  return { map { ($_ => _match_plain($value->{$_})) } keys %$value } if ref $value eq 'HASH';
+  return [map { _match_plain($_) } @$value] if ref $value eq 'ARRAY';
+  return ref $value ? $value : '' . ($value // '');
+}
+
+# Whether a token's match is the call's. The token that an error carries is a
+# cleaned copy, its match too.
+# (ProjectNameContext $ctx, Any $held, HashRef|undef $match) -> Bool
+sub same_match {
+  my ($ctx, $held, $match) = @_;
+  my ($token, @own) = map { $CANONICAL->encode(_match_plain($_ // {})) }
+    $held, $match, $ctx->{utility}{clean}->($ctx, $match // {});
+  return (grep { $_ eq $token } @own) ? 1 : 0;
 }
 
 # (ProjectNameContext $ctx, Int $status, Str $why) -> ProjectNameError
@@ -612,18 +702,30 @@ sub alarmed {
   return !$own->{rang};
 }
 
+# How many pieces a body held in memory comes to, 0 for any other.
+# (Any $body) -> Int
+sub _pieces {
+  my ($body) = @_;
+  return defined $body && !ref $body ? int((length($body) + $PIECE - 1) / $PIECE) : 0;
+}
+
 # Runs one exchange of a file transfer under its connect and idle limits:
 # connect until the first byte moves either way (a request body chunk pulled
 # or the response headers read), then idle between bytes, the response body
 # included. Perl's transports are synchronous, so each limit is an alarm
 # around the blocking call, which it interrupts; the idle limit runs while a
-# read of the body is waiting, not while the caller holds the reader.
-# (ProjectNameContext $ctx, HashRef $fetchdef, CodeRef $send) -> (HashRef|undef, Any)
+# read of the body is waiting, not while the caller holds the reader. Of a body
+# held in memory a transport that `$tells` calls `moved` for each piece; one
+# that does not is given the time of them all.
+# (ProjectNameContext $ctx, HashRef $fetchdef, CodeRef $send, Bool $tells) -> (HashRef|undef, Any)
 sub timed_transfer {
-  my ($ctx, $fetchdef, $send) = @_;
+  my ($ctx, $fetchdef, $send, $tells) = @_;
   my ($connect, $idle) = transfer_limits($ctx);
-  return $send->($fetchdef) if $TIMED{$fetchdef} || (0 >= $connect && 0 >= $idle);
-  return socket_timed_transfer($ctx, $fetchdef, $send, $connect, $idle) unless $ALARM;
+  if (my $hear = $TIMED{$fetchdef}) {
+    return $send->($tells ? { %$fetchdef, moved => $hear->() } : $fetchdef);
+  }
+  return $send->($fetchdef) if 0 >= $connect && 0 >= $idle;
+  return socket_timed_transfer($ctx, $fetchdef, $send, $connect, $idle, $tells) unless $ALARM;
 
   my $phase = 'connect';
   my $expired;
@@ -632,24 +734,31 @@ sub timed_transfer {
     die $expired;
   } };
 
+  my $moved = sub { $phase = 'idle'; return _limit($own, $idle) };
   my $tick = sub {
     my ($source) = @_;
     return sub {
       die $expired if $expired;
       my $chunk = $source->();
-      $phase = 'idle';
-      _limit($own, $idle);
+      $moved->();
       return $chunk;
     };
   };
 
-  my %def = %$fetchdef;
+  # Not for a fetch of the caller's, which may keep what it is given.
+  my %def = (%$fetchdef, $tells ? (moved => $moved) : ());
   $def{body} = $tick->($fetchdef->{body}) if ref $fetchdef->{body} eq 'CODE';
   $def{reopen} = sub { $tick->($fetchdef->{reopen}->()) } if ref $fetchdef->{reopen} eq 'CODE';
-  $TIMED{ \%def } = 1;
+  # A retry beneath ends with the limit.
+  my $signal = $fetchdef->{signal};
+  $def{signal} = sub { return $expired || ProjectNameHelpers::cancelled($signal) ? 1 : 0 };
+  $TIMED{ \%def } = sub { $phase = 'connect'; _limit($own, $connect); return $moved };
 
+  my $unseen = $tells ? 0 : _pieces($fetchdef->{body});
+  $phase = 'idle' if $unseen;
+  my $first = !$unseen ? $connect : 0 < $idle ? $connect + $unseen * $idle : 0;
   my ($res, $err);
-  my $ok = eval { alarmed($connect, $own, sub { ($res, $err) = $send->(\%def) }); 1 };
+  my $ok = eval { alarmed($first, $own, sub { ($res, $err) = $send->(\%def) }); 1 };
   my $e = $@;
   if (!$ok || $expired) {
     cancel_body($res);
@@ -683,9 +792,9 @@ sub timed_transfer {
 # socket wait it ends is the limit's own error. A fetch that ignores
 # `limits` is held to neither, an upload's connect is held to its idle
 # limit, and a download's idle limit is no finer than the reader's poll.
-# (ProjectNameContext $ctx, HashRef $fetchdef, CodeRef $send, Any $connect, Any $idle) -> (HashRef|undef, Any)
+# (ProjectNameContext $ctx, HashRef $fetchdef, CodeRef $send, Any $connect, Any $idle, Bool $tells) -> (HashRef|undef, Any)
 sub socket_timed_transfer {
-  my ($ctx, $fetchdef, $send, $connect, $idle) = @_;
+  my ($ctx, $fetchdef, $send, $connect, $idle, $tells) = @_;
   my $phase = 'connect';
   my $expired = sub {
     my ($kind, $err) = @_;
@@ -693,15 +802,16 @@ sub socket_timed_transfer {
     return 0 < $ms && defined $err && !ref $err && $err =~ $SOCKET_TIMEOUT
       ? timeout_error($ctx, $kind, $ms) : undef;
   };
+  my $moved = sub { $phase = 'idle'; return };
   my $tick = sub {
     my ($source) = @_;
-    return sub { my $chunk = $source->(); $phase = 'idle'; return $chunk };
+    return sub { my $chunk = $source->(); $moved->(); return $chunk };
   };
 
-  my %def = (%$fetchdef, limits => { connect => $connect, idle => $idle });
+  my %def = (%$fetchdef, $tells ? (moved => $moved) : (), limits => { connect => $connect, idle => $idle });
   $def{body} = $tick->($fetchdef->{body}) if ref $fetchdef->{body} eq 'CODE';
   $def{reopen} = sub { $tick->($fetchdef->{reopen}->()) } if ref $fetchdef->{reopen} eq 'CODE';
-  $TIMED{ \%def } = 1;
+  $TIMED{ \%def } = sub { $phase = 'connect'; return $moved };
 
   my ($res, $err) = $send->(\%def);
   if (defined $err) {

@@ -96,20 +96,22 @@ function AuditFeature:_emit(ctx, outcome)
     actor = "anonymous"
   end
 
+  local filed = op_key.op_filed(ctx)
   local moved = require("utility.transfer").moved(ctx)
   local record = ctx.utility.clean(ctx, {
     slot = moved ~= nil and moved.slot or nil,
+    via = moved ~= nil and moved.via or nil,
     bytes = moved ~= nil and moved.bytes or nil,
     streamed = moved ~= nil and moved.streamed or nil,
     seq = self.seq,
     ts = self:_now(),
     actor = actor,
     entity = (ctx.op ~= nil and ctx.op.entity) or "_",
-    op = (ctx.op ~= nil and ctx.op.name) or "_",
+    op = filed.op,
     outcome = outcome,
     status = ctx.result ~= nil and ctx.result.status or nil,
     correlationId = ctx.id,
-    action = op_key.op_action(ctx),
+    action = filed.action,
   })
 
   local client = self.client

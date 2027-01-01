@@ -90,6 +90,12 @@ class ProjectNameMetricsFeature < ProjectNameBaseFeature
           bucket["bytes"][way] += moved["bytes"]
         end
       end
+      if !moved.nil? && moved["via"] == "link"
+        [m["total"], op].each do |bucket|
+          bucket["via"] ||= { "link" => 0 }
+          bucket["via"]["link"] += 1
+        end
+      end
 
       # The sink reads copies taken under the lock.
       sink.is_a?(Proc) ? ProjectNameStruct.clone(m) : nil

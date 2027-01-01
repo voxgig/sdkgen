@@ -130,6 +130,10 @@ function ValidateFeature:PreSpec(ctx)
   if not self.active or not self.request then
     return
   end
+  -- A link that the entity's record holds is used with no request of its own.
+  if type(ctx.transfer) == "table" and ctx.transfer.held then
+    return
+  end
 
   local opname = self:_opname(ctx)
   local opspec = self:_op_spec(ctx, opname)

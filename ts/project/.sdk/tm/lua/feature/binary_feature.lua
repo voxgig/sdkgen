@@ -14,6 +14,8 @@ local media = require("utility.media")
 local binary = require("utility.binary")
 local xfer = require("utility.transfer")
 local optionmod = require("utility.option")
+local Control = require("core.control")
+local helpers = require("core.helpers")
 local BaseFeature = require("feature.base_feature")
 local session = require("feature.binary.binary_session")
 local ascii = require("utility.ascii")
@@ -25,7 +27,14 @@ setmetatable(BinaryFeature, { __index = BaseFeature })
 
 local PROGRESS_INTERVAL = 0.1
 
+local ATTEMPTS = 5
+
+-- How often a wait looks at the call's signal, in seconds.
+local POLL = 0.05
+
 local DIGESTS = { "sha-512", "sha-256" }
+
+local cancel_body = xfer.cancel_body
 
 local function raise(err)
   error(err, 0)
@@ -76,9 +85,13 @@ function BinaryFeature.new()
   -- entity and slot; weak keys, so neither keeps one alive.
   self._mine = setmetatable({}, { __mode = "k" })
   self._info = setmetatable({}, { __mode = "k" })
-  -- The last kept partial's token per entity and slot.
+  -- By entity and slot, its token's holder and what of it is that slot's own.
+  -- Each slot that keeps the same upload session shares one holder: what ends
+  -- the session empties it.
   self._tokens = setmetatable({}, { __mode = "k" })
-  self._sessions = session.Sessions.new(self, now)
+  -- Each holder by its session's URL: it goes when no slot has it any more.
+  self._open = setmetatable({}, { __mode = "v" })
+  self._sessions = session.Sessions.new(self)
   return self
 end
 
@@ -114,10 +127,19 @@ function BinaryFeature:plugin_names()
 end
 
 
--- A source constructor of an active plugin, for the client's `binary`.
+local SOURCES = { stream = "stream", path = "fs", link = "indirect", abort = "indirect" }
+
+-- What an active plugin adds to the client's `binary`.
 function BinaryFeature:source(kind)
-  local plugin = kind == "stream" and self.plugins.stream or kind == "path" and self.plugins.fs or nil
-  return plugin ~= nil and plugin.source or nil
+  local plugin = self.plugins[SOURCES[kind]]
+  return plugin ~= nil and plugin[kind == "abort" and "abort" or "source"] or nil
+end
+
+
+-- How an upload session at a link is spoken, where this SDK has its dialect.
+function BinaryFeature:_spoken(dialect)
+  local plugin = self.plugins[session.session_plugin(dialect)]
+  return plugin ~= nil and plugin.link or nil
 end
 
 
@@ -128,25 +150,64 @@ function BinaryFeature:info(entity, slot)
 end
 
 
--- The resume token of the slot's last download that kept its partial.
-function BinaryFeature:token(entity, slot)
-  local slots = self._tokens[entity]
-  local token = slots ~= nil and slots[slot] or nil
-  return token ~= nil and vs.clone(token) or nil
+local function copied(map)
+  local out = {}
+  for k, v in pairs(type(map) == "table" and map or {}) do
+    out[k] = v
+  end
+  return out
 end
 
 
-function BinaryFeature:_keep_token(entity, slot, token)
+function BinaryFeature:token(entity, slot)
+  local found = (self._tokens[entity] or {})[slot]
+  if found == nil or found.kept.token == nil then
+    return nil
+  end
+  local token = copied(found.kept.token)
+  for name, value in pairs(found.own) do
+    token[name] = value
+  end
+  return vs.clone(token)
+end
+
+
+-- The slot's last kept partial, a convenience: the call that kept it also has
+-- it on its error.
+function BinaryFeature:_keep_token(entity, slot, token, kept, own)
+  kept = kept or {}
+  kept.token = vs.clone(token)
   local slots = self._tokens[entity] or {}
-  slots[slot] = vs.clone(token)
+  slots[slot] = { kept = kept, own = own or {} }
   self._tokens[entity] = slots
 end
 
 
--- Only the call whose partial the cell names clears it.
+-- An upload session's token, which its URL alone finds again. One that is
+-- `begun`, so of bytes that this call has not sent, gives way to any that is
+-- there, which may hold their digest.
+function BinaryFeature:_keep_session(entity, slot, token, begun)
+  local kept = self._open[token.url] or {}
+  self._open[token.url] = kept
+  self:_keep_token(entity, slot, begun and kept.token or token, kept,
+    { entity = token.entity, slot = slot, match = token.match, completes = token.completes })
+end
+
+
+function BinaryFeature:_drop_session(url)
+  local kept = self._open[url]
+  if kept ~= nil then
+    kept.token = nil
+  end
+  self._open[url] = nil
+end
+
+
+-- A call forgets the slot's token only when it is that call's own partial.
 function BinaryFeature:_drop_token(entity, slot, part)
-  local slots = self._tokens[entity]
-  if slots ~= nil and slots[slot] ~= nil and slots[slot].part == part then
+  local slots = self._tokens[entity] or {}
+  local token = slots[slot] ~= nil and slots[slot].kept.token or nil
+  if token ~= nil and token.part == part then
     slots[slot] = nil
   end
 end
@@ -379,8 +440,9 @@ function BinaryFeature:_denied(ctx, way)
 end
 
 
--- A plain operation that moves bytes is held to the switches too; a
--- transfer of this feature's also gets its headers.
+-- A plain operation that moves bytes is held to the switches too; a transfer
+-- of this feature's also gets its headers. By a link, those of the file are the
+-- leg's, and this request is only the one that asks for it.
 function BinaryFeature:PreRequest(ctx)
   local transfer = ctx.transfer
   local way = moves(ctx)
@@ -412,18 +474,14 @@ function BinaryFeature:PreRequest(ctx)
     set(name, value)
   end
 
-  if transfer.direction == "read" then
-    if transfer.range ~= nil then
-      set("range", range_header(transfer.range))
-    end
-    if not self:_off("identity") then
-      set("accept-encoding", "identity")
+  if transfer.via == "link" then
+    transfer.before(ctx)
+  elseif transfer.direction == "read" then
+    for name, value in pairs(self:_file_headers(transfer)) do
+      set(name, value)
     end
   elseif transfer.repr_digest ~= nil then
     set("repr-digest", transfer.repr_digest)
-  end
-  if transfer.direction == "read" and transfer.ifRange ~= nil then
-    set("if-range", transfer.ifRange)
   end
   if transfer.ifMatch ~= nil then
     set("if-match", transfer.ifMatch)
@@ -444,26 +502,39 @@ local function sent(transfer)
 end
 
 
--- What an upload's answer says of the stored version.
+-- What a request for a file asks of it: a part, unchanged, uncoded.
+function BinaryFeature:_file_headers(transfer)
+  return {
+    range = transfer.range ~= nil and range_header(transfer.range) or nil,
+    ["accept-encoding"] = not self:_off("identity") and "identity" or nil,
+    ["if-range"] = transfer.ifRange,
+  }
+end
+
+
 function BinaryFeature:PreDone(ctx)
   local transfer = ctx.transfer
   session.answer(transfer, ctx.result ~= nil and ctx.result.headers or nil)
   self._sessions:done(ctx)
-  if type(transfer) ~= "table" or not self._mine[transfer] or transfer.direction ~= "write" then
+  if type(transfer) ~= "table" or not self._mine[transfer] or transfer.direction ~= "write"
+      or transfer.via == "link" then
     return
   end
   sent(transfer)
-  local result = ctx.result or {}
-  local info = { status = result.status, size = transfer.count }
-  local etag = media.header_value(result.headers, "etag")
+  self:_stored(transfer, ctx.result)
+end
+
+
+-- What an upload's answer says of the stored version.
+function BinaryFeature:_stored(transfer, answer)
+  local info = { status = answer ~= nil and answer.status or nil, size = transfer.count }
+  local etag = media.header_value(answer ~= nil and answer.headers or nil, "etag")
   if etag ~= "" then
     info.etag = etag
   end
   transfer.status = info.status
   transfer.info = info
 end
-
-
 
 
 function BinaryFeature:_allowed(call)
@@ -495,6 +566,11 @@ function BinaryFeature:_transfer(call, opts, ctrl)
       transfer[key] = opts[key]
     end
   end
+  if call.direction == "read" then
+    transfer.ready = function(ctx, method, ask)
+      return self:_ready(ctx, transfer, method, ask)
+    end
+  end
   local last = 0
   local progress = type(ctrl) == "table" and ctrl.progress or nil
   transfer.tick = function(final)
@@ -504,7 +580,7 @@ function BinaryFeature:_transfer(call, opts, ctrl)
       -- A callback that errors is the caller's own; cancelling is the signal's job.
       pcall(progress, {
         slot = transfer.slot, direction = transfer.direction, count = transfer.count,
-        total = transfer.total, attempt = transfer.attempt,
+        total = transfer.total, attempt = transfer.attempt, part = transfer.part,
         restarted = (transfer.restarted == nil and 1 < transfer.attempt) or transfer.restarted == true,
       })
     end
@@ -515,10 +591,7 @@ end
 
 
 local function with(ctrl, transfer)
-  local out = {}
-  for k, v in pairs(type(ctrl) == "table" and ctrl or {}) do
-    out[k] = v
-  end
+  local out = copied(ctrl)
   out.transfer = transfer
   return out
 end
@@ -547,9 +620,47 @@ function BinaryFeature:_record(call, transfer)
 end
 
 
-local function cancel_body(response)
-  if type(response) == "table" and type(response.cancel) == "function" then
-    pcall(response.cancel)
+-- The API answers for a file that is still to be made with status 202 and a time
+-- to wait. A GET is then sent again, after `idle` at the latest, and in one call
+-- fewer times than `attempts`.
+function BinaryFeature:_ready(ctx, transfer, method, ask)
+  local attempts = xfer.numeric_option(self.options.attempts, ATTEMPTS, 1)
+  while true do
+    local response, err = ask()
+    local wait = nil
+    if err == nil and type(response) == "table" and response.status == 202
+        and ascii.upper(tostring(method)) == "GET" then
+      wait = media.retry_after_ms(media.header_value(response.headers, "retry-after"), helpers.now_ms())
+    end
+    local waits = 1 + (transfer.waits or 0)
+    if wait == nil or attempts <= waits then
+      return response, err
+    end
+    transfer.waits = waits
+    cancel_body(response)
+    local ok, aborted = pcall(self._pause, self, ctx, wait, ctx.ctrl.signal)
+    if not ok then
+      return nil, aborted
+    end
+  end
+end
+
+
+-- Waits as long as an answer asks, after `idle` at the latest.
+function BinaryFeature:_pause(ctx, wait, signal)
+  local _, idle = xfer.limits(ctx)
+  local ends = now() + (0 < idle and math.min(wait, idle) or wait) / 1000
+  local ok, socket = pcall(require, "socket")
+  local left = ends - now()
+  while 0 < left and not Control.cancelled(signal) do
+    -- Without luasocket the wait spins on the clock.
+    if ok and type(socket.sleep) == "function" then
+      socket.sleep(math.min(left, POLL))
+    end
+    left = ends - now()
+  end
+  if Control.cancelled(signal) then
+    raise(self:_aborted(ctx))
   end
 end
 
@@ -632,7 +743,11 @@ function BinaryFeature:_read(call, opts, ctrl, sink, mode)
     return self:_receive(ctx, response, transfer, sink, mode, signal)
   end
 
-  self:_run(call, call.select, ctrl, transfer)
+  if call.filed ~= nil then
+    self.plugins.indirect.read(self, call, opts, ctrl, transfer)
+  else
+    self:_run(call, call.select, ctrl, transfer)
+  end
 
   if mode ~= "defer" then
     self:_finish(call, transfer)
@@ -701,7 +816,7 @@ function BinaryFeature:_expect(ctx, response, transfer, mode)
       tostring(response.statusText or response.status_text or "")))
   end
 
-  local mtype, refusal = xfer.answered_file(ctx, headers, not self:_off("identity"))
+  local mtype, refusal = xfer.answered_file(ctx, headers, not self:_off("identity"), transfer.media)
   if refusal ~= nil then
     raise(refusal)
   end
@@ -760,9 +875,10 @@ function BinaryFeature:_expect(ctx, response, transfer, mode)
       " bytes exceeds " .. buffer.path .. " (" .. string.format("%d", max) .. " bytes)"))
   end
 
-  local offered = status ~= 206 and hv("repr-digest") or nil
-  local named = BinaryFeature.offered_digest(hv("content-digest"))
-    or (offered ~= nil and BinaryFeature.offered_digest(offered) or nil)
+  -- Of the whole file: what its link states, and a Repr-Digest.
+  local named = (status == 200 and transfer.digest or nil)
+    or BinaryFeature.offered_digest(hv("content-digest"))
+    or (status == 200 and BinaryFeature.offered_digest(hv("repr-digest")) or nil)
   -- Both digest fields cover the coded bytes (RFC 9530), and a coded answer
   -- reaches the SDK decoded: neither can be compared.
   local digest = not encoded and named or nil
@@ -878,6 +994,15 @@ function BinaryFeature:bytes(call, opts, ctrl)
 end
 
 
+-- Where a slot's bytes move, as its link states it; none of them moves.
+function BinaryFeature:link(call, opts, ctrl)
+  self:_allowed(call)
+  local transfer = self:_transfer(call, opts, ctrl)
+  self.plugins.indirect.show(self, call, opts, ctrl, transfer)
+  return transfer.stated, nil
+end
+
+
 function BinaryFeature:stream(call, opts, ctrl)
   local plugin = self:_plugin(call, "stream", "stream()")
   local transfer = self:_read(call, opts, ctrl, nil, "defer")
@@ -918,6 +1043,8 @@ function BinaryFeature:_record_of(call)
   return {
     entity = type(entity.get_name) == "function" and entity:get_name() or nil,
     match = type(entity.match_get) == "function" and entity:match_get() or {},
+    -- Of a link the caller gave: nothing else could find its file again.
+    url = entity._url,
   }
 end
 
@@ -931,12 +1058,9 @@ function BinaryFeature:_resume_from(call, opts)
   local plugin = self:_plugin(call, "resume", "save() with a resume token")
   local record = self:_record_of(call)
   local token = plugin.check(call.entity._entctx, opts.resume, {
-    entity = record.entity, match = record.match, slot = call.slot,
+    entity = record.entity, match = record.match, slot = call.slot, url = record.url,
   })
-  local own = {}
-  for k, v in pairs(opts) do
-    own[k] = v
-  end
+  local own = copied(opts)
   own.range = { start = token.offset, length = token.size - token.offset }
   own.acceptWhole = true
   own[RESUMING] = { ifRange = token.etag, resumeFrom = token }
@@ -962,10 +1086,7 @@ function BinaryFeature:saveInto(call, dir, opts, ctrl)
     -- overwrite is the caller's say over the caller's own name only.
     local own = opts
     if given ~= nil then
-      own = {}
-      for k, v in pairs(type(opts) == "table" and opts or {}) do
-        own[k] = v
-      end
+      own = copied(opts)
       own.overwrite = false
     end
     local ok, file = pcall(plugin.target, ctx, plugin.inside(ctx, into, name), own)
@@ -985,6 +1106,11 @@ end
 function BinaryFeature:put(call, source, opts, ctrl)
   self:_allowed(call)
   local transfer = self:_transfer(call, opts, ctrl)
+  if call.filed ~= nil then
+    self.plugins.indirect.write(self, call, source, opts, ctrl, transfer)
+    self:_finish(call, transfer)
+    return call.entity, nil
+  end
   if binary.is_source(source) then
     transfer.total = source:size()
   elseif type(source) == "string" then
@@ -995,10 +1121,7 @@ function BinaryFeature:put(call, source, opts, ctrl)
     transfer.repr_digest = self:_upload_digest(call, source, opts.digest)
   end
 
-  local data = {}
-  for k, v in pairs(call.select) do
-    data[k] = v
-  end
+  local data = copied(call.select)
   data[media.RAW_BODY] = source
   self:_run(call, data, ctrl, transfer)
 
@@ -1014,8 +1137,7 @@ function BinaryFeature:_upload_digest(call, source, algorithm)
   if algorithm ~= "sha-256" and algorithm ~= "sha-512" then
     raise(ctx:make_error("binary_source_refused", "A digest is sha-256 or sha-512."))
   end
-  local src = binary.is_source(source) and source
-    or (type(source) == "string" and binary.binary.bytes(source) or nil)
+  local src = binary.as_source(source)
   if src == nil or not src:replayable() then
     raise(ctx:make_error("binary_source_refused", "A digest is sent only for a source that can " ..
       "be read twice: bytes or a file."))

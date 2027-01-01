@@ -82,10 +82,11 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 --      it loads, or in a file example, whose record and content are seeded.
 --      A block that writes a file names it relative, and runs with that
 --      name moved into a temporary directory of its own, removed after.
---      A block that drives an upload session is compiled only: the mock
---      answers no upload session. Each sdk.new the block runs is also built
---      as written, outside test mode, and a client the SDK refuses with its
---      own error FAILS the block: a reader running it would get that error.
+--      A block that drives an entity which is an upload session other than
+--      one in parts is compiled only: the mock answers no such session. Each
+--      sdk.new the block runs is also built as written, outside test mode,
+--      and a client the SDK refuses with its own error FAILS the block: a
+--      reader running it would get that error.
 --      An environment variable the block reads, unset here, and a credential
 --      option it names empty, hold a placeholder for that build. A
 --      construction whose arguments are all names the block never assigns is a
@@ -106,7 +107,7 @@ local SDK_MODULE = "${model.name}_sdk"
 local TEST_SEED = '${seedLiteral}'
 local TEST_CTOR = "sdk.test(" .. TEST_SEED .. ", ${sdkopts})"
 
--- The accessors of the entities that are upload sessions.
+-- The accessors of the entities that are upload sessions, but for those in parts.
 local SESSIONS = { ${sessions.map((n: string) => JSON.stringify(n)).join(', ')} }
 
 local function script_dir()
@@ -504,7 +505,7 @@ for _, doc in ipairs(DOCS) do
             -- example's record is seeded.
             local notfound = (type(e) == "table" and e.status == 404)
               or require("${luaPackage(model)}.utility.ascii").lower(msg):find("not found", 1, true) or msg:find("%f[%d]404%f[%D]")
-            local file = block:find(":binary(", 1, true)
+            local file = block:find(":binary(", 1, true) or block:find(":send(", 1, true)
             assert.is_true(notfound and not file and mocks == 0 and true or false,
               doc.label .. " runnable block #" .. i .. " raised an error a " ..
               "test-mode call cannot get (only a not-found is expected, and none " ..
@@ -517,7 +518,7 @@ for _, doc in ipairs(DOCS) do
       end
       print(string.format("[readme-lua] %s: executed blocks %s%s", doc.label,
         0 == #executed and "none" or table.concat(executed, ", "),
-        0 == #checked and "" or ("; compiled only, as the mock answers no upload session: " ..
+        0 == #checked and "" or ("; compiled only, as the mock answers no such upload session: " ..
           table.concat(checked, ", "))))
       assert.is_true(0 == #refused, table.concat(refused, "\\n\\n"))
       assert.is_true(ran > 0,

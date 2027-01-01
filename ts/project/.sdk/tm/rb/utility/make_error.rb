@@ -52,6 +52,9 @@ module ProjectNameUtilities
 
     clean.call(ctx, sdk_err)
 
+    # A dump can hold what an error was caused by, so that goes masked too.
+    sdk_err.failure = clean.call(ctx, err.cause) if err.is_a?(ProjectNameError) && !err.cause.nil?
+
     ctx.ctrl.err = sdk_err
 
     # Fire PreUnexpected so features hooked on it close/record error paths that

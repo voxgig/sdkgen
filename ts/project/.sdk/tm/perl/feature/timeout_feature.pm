@@ -84,13 +84,18 @@ sub with_timeout {
     return ($res, $err);
   }
 
-  # Live path: interrupt a hanging synchronous transport.
-  my ($res, $err);
+  # Live path: interrupt a hanging synchronous transport. Its signal is done past
+  # the deadline, which a retry beneath ends at: the alarm rings once.
+  my ($res, $err, $rang);
   my $start = Time::HiRes::time();
+  my $end = $start + $ms / 1000;
   my $armed = $ProjectNameUtilities::ALARM;
-  $fetchdef = { %$fetchdef, 'timeout' => $ms, 'deadline' => $start + $ms / 1000 } unless $armed;
+  my $signal = $fetchdef->{signal};
+  $fetchdef = { %$fetchdef, $armed ? () : ('timeout' => $ms, 'deadline' => $end), 'signal' => sub {
+    return $rang || $end <= Time::HiRes::time() || ProjectNameHelpers::cancelled($signal) ? 1 : 0;
+  } };
   my $send = sub { ($res, $err) = $inner->($ctx, $url, $fetchdef); 1 };
-  my $own = { 'ring' => sub { die "ProjectNameTimeout\n" } };
+  my $own = { 'ring' => sub { $rang = 1; die "ProjectNameTimeout\n" } };
   my $timely = eval { $armed ? ProjectNameUtilities::alarmed($ms, $own, $send) : $send->() };
   if (!defined $timely) {
     my $e = $@;

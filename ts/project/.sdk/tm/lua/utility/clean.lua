@@ -8,6 +8,7 @@ local json = require("dkjson")
 local media = require("utility.media")
 local binary = require("utility.binary")
 local ascii = require("utility.ascii")
+local transfer = require("utility.transfer")
 local vs = require("utility.struct.struct")
 
 local MAXDEPTH = 32
@@ -769,6 +770,14 @@ local function clean_name(cfg, out, key)
 end
 
 
+-- What a link states for itself is a secret of its call once the link is taken,
+-- so the text of the answer that holds the link is not shown before.
+local function untaken_link(ctx)
+  local taking = (transfer.call_transfer(ctx) or {}).answered ~= nil
+  return taking and type(ctx.result) == "table" and ctx.result.body == nil
+end
+
+
 -- The request body of a point the model marks binary, and a response body
 -- that is bytes, each with its type. A response read as text does not say
 -- how many bytes it was, so it is not sized. A string shorter than the
@@ -820,7 +829,7 @@ local function binary_bodies(ctx, cfg)
   local response = ctx.response
   if type(response) == "table" then
     local ctype = media.header_value(response.headers, "content-type")
-    if media.is_binary_response(ctx.point, ctype) then
+    if untaken_link(ctx) or media.is_binary_response(ctx.point, ctype) then
       local text = type(ctx.result) == "table" and ctx.result.text or nil
       add(ctype ~= "" and ctype or nil, false, response.body, text)
     end

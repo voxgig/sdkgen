@@ -114,6 +114,9 @@ sub _record {
       $bucket->{bytes}{$way} += $moved->{bytes};
     }
   }
+  if ($moved && 'link' eq ($moved->{via} // '')) {
+    $_->{via}{link} += 1 for $m->{total}, $op;
+  }
 
   my $sink = $self->{options}{sink};
   if (ref $sink eq 'CODE') {

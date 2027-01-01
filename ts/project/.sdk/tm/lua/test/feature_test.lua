@@ -934,6 +934,26 @@ describe("feature", function()
       assert.are.equal(1, answer.released, "the late answer was let go " .. answer.released .. " time(s)")
     end)
 
+    if has_feature("retry") and pcall(require, "socket") then it("a deadline ends the retry beneath it", function()
+      local socket = require("socket")
+      local asked = 0
+      local function server(_, _, fetchdef)
+        asked = asked + 1
+        local finish = socket.gettime() + 5
+        while socket.gettime() < finish and not fetchdef.signal() do
+          socket.sleep(0.005)
+        end
+        return nil, "the request was ended"
+      end
+      local h = make_client({ features = {
+        { name = "retry", options = { minDelay = 1 } },
+        { name = "timeout", options = { ms = 30 } },
+      }, server = server })
+      local res = h.op({ op = "load" })
+      assert.are.equal("timeout", res.error and res.error.code)
+      assert.are.equal(1, asked, "requests")
+    end) end
+
     -- Answers /quick after a tenth of a second. The others are never done:
     -- /still says nothing, /half stops inside its body, /slow drips it.
     local live_server = [[
@@ -1130,6 +1150,16 @@ describe("feature", function()
       assert.are.equal(sent[1], a.ctx.response, "the cache handed on a copy it had read")
       assert.are.equal(sent[2], b.ctx.response)
       assert.are.equal(2, h.client._cache.bypass)
+    end)
+
+    it("does not cache an answer that says to ask again", function()
+      local rec = recording_server(function(n)
+        return make_response(202, { n = n }, n == 2 and {} or { ["Retry-After"] = "1" })
+      end)
+      local h, seen = make_client({ features = { { name = "cache" } }, server = rec.server }), {}
+      for i = 1, 3 do seen[i] = h.op({ op = "load", path = "/w" }).data.n end
+      assert.are.same({ 1, 2, 2 }, seen)
+      assert.are.same({ hit = 1, miss = 1, bypass = 1 }, h.client._cache)
     end)
 
     it("asks each time for the answer of a point that hands out a link to a file", function()

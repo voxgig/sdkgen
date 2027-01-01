@@ -214,12 +214,10 @@ class ProjectNameCostFeature < ProjectNameBaseFeature
     # nothing is the whole point of ordering cost inside the cache.
     return if !done && 0 == entry["attempts"]
 
-    _commit(ctx, entry, {
+    _commit(ctx, entry, ProjectNameUtilities.op_filed(ctx).merge(
       "key" => ProjectNameUtilities.op_file_key(ctx),
-      "entity" => ctx.op && ctx.op.entity ? ctx.op.entity : "_",
-      "op" => ctx.op && ctx.op.name ? ctx.op.name : "_",
-      "action" => ProjectNameUtilities.op_action(ctx),
-    })
+      "entity" => ctx.op && ctx.op.entity ? ctx.op.entity : "_"
+    ))
   end
 
   # Commit one operation's spend: totals, budget, per-op and per-actor
@@ -287,7 +285,7 @@ class ProjectNameCostFeature < ProjectNameBaseFeature
     header = @options["header"]
     answered = res.is_a?(Hash) && res["url"].is_a?(String) && !res["url"].empty? ? res["url"] : url
     foreign = !answered.nil? && !ProjectNameUtilities.origin_of(answered).empty? &&
-      !ProjectNameUtilities.api_origin?(ctx, answered)
+      !ProjectNameUtilities.api_origin?(ctx, answered, ProjectNameUtilities.link_of(ctx))
     if header.is_a?(String) && !header.empty? && !foreign
       val = _header(res, header)
       return [val * _per_unit, "header"] unless val.nil?

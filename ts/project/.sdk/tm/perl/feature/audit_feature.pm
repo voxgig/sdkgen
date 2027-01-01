@@ -81,21 +81,22 @@ sub _emit {
   $ctx->{out}{audit_seen} = 1;
   $self->{seq} += 1;
 
+  my $filed = ProjectNameUtilities::op_filed($ctx);
   my $entry = {
     'seq' => $self->{seq},
     'ts' => $self->_now,
     'actor' => $self->_actor($ctx),
     'entity' => ($ctx->{op} ? $ctx->{op}{entity} : '_'),
-    'op' => ($ctx->{op} ? $ctx->{op}{name} : '_'),
+    'op' => $filed->{op},
     'outcome' => $outcome,
     'status' => ($ctx->{result} ? $ctx->{result}{status} : undef),
     'correlationId' => $ctx->{id},
   };
-  my $action = ProjectNameUtilities::op_action($ctx);
-  $entry->{action} = $action if defined $action;
+  $entry->{action} = $filed->{action} if defined $filed->{action};
   my $moved = ProjectNameUtilities::transfer_moved($ctx);
   if ($moved) {
     $entry->{slot} = $moved->{slot};
+    $entry->{via} = $moved->{via} if defined $moved->{via};
     $entry->{bytes} = $moved->{bytes} if defined $moved->{bytes};
     $entry->{streamed} = Voxgig::Struct::JTRUE() if $moved->{streamed};
   }

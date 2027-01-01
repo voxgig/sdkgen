@@ -234,6 +234,26 @@ sub refused {
 
 sub code_of { Scalar::Util::blessed($_[0]) && $_[0]->can('code') ? $_[0]->code : "$_[0]" }
 
+# How much outlives a call of a client: each context that reached its transport, and the
+# source that `make` gives it.
+sub outliving {
+  my ($sdk, $make, $run) = @_;
+  my $utility = $sdk->get_root_ctx->{utility};
+  my ($inner, @held) = ($utility->{fetcher});
+  my $holds = sub { push @held, $_[0]; Scalar::Util::weaken($held[-1]) };
+  $utility->{fetcher} = sub { $holds->($_[0]); return $inner->(@_) };
+  my $source = $make->($sdk->binary);
+  $holds->($source) if ref $source;
+  my $seen = @held;
+  {
+    local $@;
+    $run->($source);
+  }
+  ok($seen < @held, 'the call is seen');
+  undef $source;
+  return scalar grep { defined } @held;
+}
+
 sub sha {
   my ($alg, $body) = @_;
   my $d = Digest::SHA->new('sha-512' eq $alg ? 512 : 256);
@@ -328,6 +348,28 @@ sub answer {
   my ($line, @lines) = split /\r\n/, $head;
   my ($method, $target) = split / /, $line;
   my %headers = map { my ($k, $v) = split /:\s*/, $_, 2; (lc $k => $v) } grep { length } @lines;
+  # Node's server and nginx refuse a request that states both.
+  return print {$conn} "HTTP/1.1 400 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    if defined $headers{'content-length'} && defined $headers{'transfer-encoding'};
+  my ($fault, $name) = @{ JSON::PP->new->decode(slurp("$CTL/fault")) };
+  # Answers, or not, and closes the connection with the request's body unread: at once,
+  # which resets it, or once it has ended its own side.
+  my %early = (refuses => '413 Too Large', takes => '200 OK', cuts => '200 OK', drops => '');
+  if (defined(my $status = $early{$fault})) {
+    my $length = 'cuts' eq $fault ? 99 : 21;
+    syswrite($conn, "HTTP/1.1 $status\r\nContent-Type: application/json\r\nContent-Length: $length\r\n\r\n"
+      . '{"error":"too large"}') if $status;
+    if ('cuts' eq $fault) {
+      open(my $log, '>>:raw', "$CTL/arrivals") or die "arrivals: $!";
+      print {$log} "{}\n";
+      close $log;
+    }
+    if ('at once' ne $name) {
+      shutdown($conn, 1);
+      Time::HiRes::sleep(0.4);
+    }
+    return;
+  }
   my $body = '';
   if (defined $headers{'content-length'}) {
     while (length $body < $headers{'content-length'}) {
@@ -351,7 +393,6 @@ sub answer {
     }
   }
   my ($url) = split /\?/, $target;
-  my ($fault, $name) = @{ JSON::PP->new->decode(slurp("$CTL/fault")) };
 
   open(my $log, '>>:raw', "$CTL/arrivals") or die "arrivals: $!";
   flock($log, 2);
@@ -359,6 +400,7 @@ sub answer {
     headers => \%headers, body => $body }) . "\n";
   close $log;
   return if 'unanswered' eq $fault;
+  Time::HiRes::sleep(1.5) if 'late' eq $fault;
 
   my $send = sub {
     my ($status, $hdrs, $content) = @_;
@@ -525,6 +567,26 @@ sub read_cases {
     undef $h;
     undef $ent;
     ok(!defined $info, 'info is freed with the entity');
+  });
+
+  $add->('a read that is over, or has failed, leaves no context', sub {
+    my ($base) = @_;
+    my $dir = tmpdir();
+    my %reads = (bytes => sub { $_[0]->bytes });
+    $reads{save} = sub { $_[0]->save("$dir/take.bin", { overwrite => $JTRUE }) } if has('fs');
+    $reads{pipe} = sub { $_[0]->pipe(sub { }) } if has('stream');
+    $reads{'stream to its end'} = sub { my $from = $_[0]->stream; 1 while defined $from->read } if has('stream');
+    $reads{'stream let go'} = sub { my $from = $_[0]->stream; $from->read; $from->cancel } if has('stream');
+    for my $name (sort keys %reads) {
+      for my $fails (0, 1) {
+        my $sdk = client($fails ? 'http://127.0.0.1:1' : $base, { attempts => 1 }, {}, { retry => { active => 0 } });
+        my $left = outliving($sdk, sub { undef }, sub {
+          my (undef, $h) = handle($sdk, $slot);
+          is(eval { $reads{$name}->($h); 1 } // 0, 1 - $fails, $fails ? "$name fails" : $name) or diag("$@");
+        });
+        is($left, 0, 'nothing is left');
+      }
+    }
   });
 
   $add->('bytes() reads a range { start, length }', sub {
@@ -826,6 +888,29 @@ sub write_cases {
     is(arrivals()->[0]{body}, '/etc/passwd', 'the string');
   });
 
+  $add->('an upload that is over, or has failed, leaves neither its context nor its source', sub {
+    my ($base) = @_;
+    my $dir = tmpdir();
+    spew("$dir/up.bin", $content);
+    my %makes = (bytes => sub { $_[0]->bytes($content) });
+    $makes{path} = sub { $_[0]->path("$dir/up.bin") } if has('fs');
+    $makes{stream} = sub { my @once = ($content); $_[0]->stream(sub { shift @once }) } if has('stream');
+    for my $name (sort keys %makes) {
+      # Where nothing is cleaned, what is explained is the call's own.
+      for my $of ([$ETAG, {}], ['"other"', {}], [$ETAG, { clean => { active => $JFALSE } }]) {
+        my ($match, $opts) = @$of;
+        my $sdk = client($base, {}, $opts, { retry => { active => 0 } });
+        my $left = outliving($sdk, $makes{$name}, sub {
+          my ($source) = @_;
+          my (undef, $h) = handle($sdk, $slot);
+          is(eval { $h->put($source, { ifMatch => $match }, { explain => {} }); 1 } // 0, $ETAG eq $match ? 1 : 0,
+            "$name, if it is $match") or diag("$@");
+        });
+        is($left, 0, 'nothing is left');
+      }
+    }
+  });
+
   $add->('put() is conditional', sub {
     my ($base) = @_;
     my $sdk = client($base);
@@ -849,6 +934,53 @@ sub write_cases {
       '$body' => $sdk->binary->bytes($content) }) })), 'binary_denied', 'operation');
     is(scalar @{ arrivals() }, 0, 'nothing arrived');
   });
+
+  # The server waits before it closes, so this runs on one slot. Elsewhere than on Linux the
+  # reset that follows can take its answer with it before it is read (RFC 9112, 9.6).
+  $add->('an upload answered before it was read whole ends with that answer', sub {
+    my ($base) = @_;
+    my $sdk = client($base, { idle => 5000, connect => 5000 });
+    my $large = 'x' x (16 << 20);
+    my $pieces = sub {
+      my $left = 16;
+      return sub { $left-- > 0 ? substr($large, 0, 1 << 20) : undef };
+    };
+    my @sources = (['bytes', sub { $sdk->binary->bytes($large) }]);
+    push @sources, ['a sized stream', sub { $sdk->binary->stream($pieces->(), { size => length $large }) }],
+      ['a stream', sub { $sdk->binary->stream($pieces->()) }] if has('stream');
+    my $put = sub {
+      my ($fault, $how, $name, $source) = @_;
+      set_fault($fault, $how);
+      my (undef, $h) = handle($sdk, $slot);
+      my $began = Time::HiRes::time();
+      my $out = eval { $h->put($source->()) };
+      my $err = $@;
+      ok(Time::HiRes::time() - $began < 4, "$name: at once");
+      return ($out, $err);
+    };
+    my $linux = 'linux' eq $^O;
+    for my $of (map { my $of = $_; map { [$_, @$of] } 'ended', 'at once' } @sources) {
+      my $is = "$of->[1], $of->[0]";
+      my ($out, $err) = $put->('refuses', @$of);
+      is_deeply([$out, code_of($err), $err->{status}], [undef, 'request_status', 413], "$is: the refusal")
+        if $linux || -1 != $err->{status};
+      ($out, $err) = $put->('takes', @$of);
+      ok($out || !$linux && -1 == $err->{status}, "$is: the success") or diag("$err");
+      ($out, $err) = $put->('drops', @$of);
+      is_deeply([$out, $err->{status}], [undef, -1], "$is: no answer");
+      like("$err", qr/Socket closed|Could not write/, 'what ended the sending');
+    }
+  }) if $slot == $FOUND->{write}[0];
+
+  # HTTP::Tiny asks a second time by itself where the connection of a PUT breaks.
+  $add->('a request answered before it was read whole goes once, where that answer breaks off', sub {
+    my ($base) = @_;
+    my $sdk = client($base, {}, {}, { retry => { active => 0 } });
+    set_fault('cuts');
+    my $got = $sdk->direct({ path => '/x', method => 'PUT', body => { text => 'x' x (16 << 20) } });
+    like("$got->{err}", qr/Unexpected end/, 'the answer is not whole') if 'linux' eq $^O;
+    is(scalar @{ arrivals() }, 1, 'one request');
+  }) if $slot == $FOUND->{write}[0];
 
   if (has('digest')) {
     $add->('put() sends a digest of the content', sub {
@@ -959,22 +1091,25 @@ sub write_cases {
       is_deeply([$sent->{body}, $sent->{headers}{'content-length'}], ['', 0], 'the request');
     });
 
-    $add->('a source that fails mid-send under its transfer limits reports its own error', sub {
-      my ($base) = @_;
-      my $sdk = client($base, { idle => 5000, connect => 5000 });
-      my (undef, $h) = handle($sdk, $slot);
-      my $sent = 0;
-      my $src = $sdk->binary->stream(sub {
-        die "the source broke mid-send\n" if $sent++;
-        return 'x' x 65536;
+    for my $why ('the source broke mid-send', 'Socket closed by remote server: Broken pipe') {
+      $add->("a source that fails mid-send under its transfer limits reports its own error at once: $why", sub {
+        my ($base) = @_;
+        my $sdk = client($base, { idle => 5000, connect => 5000 });
+        my (undef, $h) = handle($sdk, $slot);
+        my ($sent, $began) = (0, Time::HiRes::time());
+        my $src = $sdk->binary->stream(sub {
+          die "$why\n" if $sent++;
+          return 'x' x 65536;
+        });
+        my $err = refused(sub { $h->put($src) });
+        ok(Time::HiRes::time() - $began < 4, 'at once');
+        is(code_of($err), 'binary_source_refused', 'refused');
+        unlike(text_of($err), qr/$why/, 'without its own message');
+        # The listener records the broken request once it sees the connection
+        # end, which must not land in the next case.
+        for (1 .. 100) { last if @{ arrivals() }; select(undef, undef, undef, 0.02) }
       });
-      my $err = refused(sub { $h->put($src) });
-      is(code_of($err), 'binary_source_refused', 'refused');
-      unlike(text_of($err), qr/the source broke mid-send/, 'without its own message');
-      # The listener records the broken request once it sees the connection
-      # end, which must not land in the next case.
-      for (1 .. 100) { last if @{ arrivals() }; select(undef, undef, undef, 0.02) }
-    });
+    }
 
     $add->('a stream source moves past limit.buffer', sub {
       my ($base) = @_;
@@ -1176,11 +1311,13 @@ sub store_cases {
     my $label = $slot->{entity} . '.' . $slot->{op} . ('' eq $slot->{slot} ? '' : ':' . $slot->{slot});
     my $add = sub { push @out, { name => "$label (store): $_[0]", run => $_[1] } };
     my $offline = sub {
+      my ($net, $features) = @_;
       my $sdk = ProjectNameSDK->test({
         entity => { $slot->{entity} => { p1 => { id => 'p1', %{ params($slot->{point}) } } } },
         binary => { $slot->{entity} => { p1 => { ('' eq $slot->{slot} ? '$body' : $slot->{slot}) =>
           { data => 'before', type => $read->{point}{response}{media} } } } },
-      }, ProjectNameTestRunner::at_path({ feature => { binary => { active => $JTRUE } } }));
+        net => $net // {},
+      }, ProjectNameTestRunner::at_path({ feature => $features // { binary => { active => $JTRUE } } }));
       my ($ent, $h) = handle($sdk, $slot);
       $ent->match_set({ %{ held($read) }, %{ held($slot) } });
       return ($sdk, $ent, $h);
@@ -1197,6 +1334,14 @@ sub store_cases {
       $h->put($sdk->binary->bytes('after'), { ifMatch => $before });
       is($h->bytes, 'after', 'read back');
       isnt($h->info->{etag}, $before, 'a new etag');
+    });
+
+    $add->('a fault inside a body strikes the next read, not the answer to a put()', sub {
+      my ($sdk, undef, $h) = $offline->({ body => { cut => { after => 3, times => 1 } } },
+        { binary => { active => $JTRUE, attempts => 1 }, retry => { active => 0 } });
+      $h->put($sdk->binary->bytes('after'));
+      is(code_of(refused(sub { $h->bytes })), 'binary_truncated', 'the next read');
+      is($h->bytes, 'after', 'the one after that');
     });
 
     if (has('digest')) {
@@ -1588,11 +1733,20 @@ sub counted {
 }
 
 sub via {
-  my ($fetch, $opts, $sdkopts) = @_;
-  return client('http://api.test', $opts, { %{ $sdkopts || {} }, system => { fetch => $fetch } });
+  my ($fetch, $opts, $sdkopts, $features) = @_;
+  return client('http://api.test', $opts, { %{ $sdkopts || {} }, system => { fetch => $fetch } }, $features);
 }
 
+# A project may start retry for every client, which asks again after an error.
+my $ONCE = { retry => { active => 0 } };
+
 sub json_reply { reply(200, { 'content-type' => 'application/json' }, $_[0] // '{}') }
+
+# An SDK without a feature makes the base feature for its name.
+my $featured = sub {
+  my $f = eval { ProjectNameConfig::make_feature($_[0]) };
+  return ref $f && ref($f) !~ /BaseFeature\z/ ? 1 : 0;
+};
 
 sub hardening_cases {
   my @out;
@@ -1757,9 +1911,7 @@ sub hardening_cases {
         eval { Time::HiRes::sleep(5); 1 };
         return reply(200, $typed->(), $FILE, $lapsed);
       });
-      # A project may start retry for every client: one body serves one attempt.
-      my $once = client('http://api.test', { connect => 20 }, { system => { fetch => $late } },
-        { retry => { active => 0 } });
+      my $once = via($late, { connect => 20 }, {}, $ONCE);
       is(code_of(refused(sub { (handle($once, $read))[1]->bytes })),
         'timeout', 'at the lapse: the read timed out');
       is(scalar @$calls, 1, 'at the lapse: one request');
@@ -1793,8 +1945,7 @@ sub hardening_cases {
           return reply(200, $typed->(), $FILE);
         });
         Time::HiRes::alarm(20);
-        my $once = client('http://api.test', { connect => 20 }, { system => { fetch => $still } },
-          { retry => { active => 0 } });
+        my $once = via($still, { connect => 20 }, {}, $ONCE);
         is(code_of(refused(sub { (handle($once, $read))[1]->bytes })), 'timeout', 'the transfer has its own limit');
         $left = Time::HiRes::alarm(0);
         ok(15 < $left && $left < 20, "$left of 20 seconds left after that limit");
@@ -1847,6 +1998,39 @@ sub hardening_cases {
         url => 'http://elsewhere.test/f' } });
       is(code_of(refused(sub { (handle(via($moved), $read))[1]->bytes })), 'binary_redirect_refused',
         'a final URL on another origin');
+    });
+
+    $add->('a file that is not ready is asked for again by the same request, and no cache keeps that answer', sub {
+      for my $features ({}, ($CONFIG->{feature} || {})->{cache} ? { cache => { active => $JTRUE } } : ()) {
+        my ($calls, $fetch) = scripted(sub { 2 < $_[2] ? reply(200, $typed->(), $FILE)
+          : reply(202, { 'content-type' => 'application/json', 'retry-after' => '0' }, '{}') });
+        is((handle(via($fetch, {}, {}, $features), $read))[1]->bytes, $FILE, 'the file');
+        my %asked = map { ($JSONX->encode([$_->{url}, $_->{def}{method}, $_->{def}{headers}]) => 1) } @$calls;
+        is_deeply([scalar @$calls, scalar keys %asked], [3, 1], 'what is asked');
+      }
+    });
+
+    $add->('a wait is a count of seconds or an HTTP date, and nothing else', sub {
+      my $wait = sub { ProjectNameUtilities::retry_after_ms($_[0], 1767323045000) };
+      my %waits = ('7' => 7000, " 7\t" => 7000, '0' => 0, 'Fri, 02 Jan 2026 03:04:12 GMT' => 7000,
+        'Fri, 02 Jan 2026 03:04:60 GMT' => 55000, 'Fri, 02 Jan 2026 03:04:04 GMT' => 0,
+        'Fri, 01 Jan 2027 03:04:05 GMT' => 364 * 86400000);
+      is($wait->($_), $waits{$_}, "'$_'") for sort keys %waits;
+      is($wait->($_), undef, "'$_'") for '', '-5', '1e3', 'soon', map { "Fri, $_ GMT" } '00 Jan 2026 03:04:12',
+        '32 Jan 2026 03:04:12', '02 Foo 2026 03:04:12', '02 Jan 2026 24:04:12', '02 Jan 2026 03:60:12',
+        '02 Jan 2026 03:04:61';
+    });
+
+    $add->('a file asked for by another method than GET is not asked for again', sub {
+      my ($point, $method) = ($read->{point}, $read->{point}{method});
+      my ($calls, $fetch) = scripted(sub { reply(202, { 'retry-after' => '0' }) });
+      $point->{method} = 'POST';
+      my $err = eval { refused(sub { (handle(via($fetch), $read))[1]->bytes }) };
+      my $unrefused = $@;
+      $point->{method} = $method;
+      die $unrefused unless defined $err;
+      is_deeply([code_of($err), $err->{status}, map { $_->{def}{method} } @$calls], ['request_status', 202, 'POST'],
+        'the answer is the error of the one request');
     });
 
     $add->('H22: a progress callback that dies never changes a read', sub {
@@ -2600,7 +2784,7 @@ sub hardening_cases {
             return ($answer, 'read: connection reset by peer');
           };
           my $err = refused(sub {
-            (handle(via($fetch, { attempts => 2 }), $read))[1]->save(tmpdir() . '/e.bin') });
+            (handle(via($fetch, { attempts => 2 }, {}, $ONCE), $read))[1]->save(tmpdir() . '/e.bin') });
           return ($asked, $err);
         };
         my $failure = sub { join(': ', ref($_[0]) || 'text', code_of($_[0]), "$_[0]") };
@@ -2793,6 +2977,14 @@ sub hardening_cases {
       });
     }
 
+    $add->('an upload that is answered 202 is done, whatever the answer says to ask', sub {
+      my ($calls, $fetch) = scripted(sub {
+        reply(202, { 'content-type' => 'application/json', 'retry-after' => '0' }, '{}') }, 1);
+      my ($ent, $h) = handle(via($fetch), $write);
+      is(Scalar::Util::refaddr($h->put($FILE)), Scalar::Util::refaddr($ent), 'its entity');
+      is_deeply([scalar @$calls, $h->info->{status}], [1, 202], 'one request');
+    });
+
     $add->('H22 B10: a progress callback that dies never changes a put; info() has the bytes sent', sub {
       my (undef, $fetch) = $drained->();
       my $sdk = via($fetch);
@@ -2835,11 +3027,6 @@ sub hardening_cases {
     });
   }
 
-  # An SDK without a feature makes the base feature for its name.
-  my $featured = sub {
-    my $f = eval { ProjectNameConfig::make_feature($_[0]) };
-    return ref $f && ref($f) !~ /BaseFeature\z/ ? 1 : 0;
-  };
   if ($read && has('stream') && $featured->('metrics') && $featured->('audit')) {
     $add->('A6: a stream() is recorded as handed over, with no byte count', sub {
       my (undef, $fetch) = scripted(sub { reply(200, $typed->('content-length' => length $FILE), $FILE) });
@@ -2858,6 +3045,7 @@ sub hardening_cases {
       ok(!exists $records->[-1]{bytes}, 'no bytes in the entry');
       is($h->bytes, $FILE, 'then bytes()');
       is_deeply($sdk->{_metrics}{total}{bytes}, { read => length $FILE, written => 0 }, 'counted');
+      ok(!exists $sdk->{_metrics}{total}{via}, 'as moved by no link');
       is($records->[-1]{bytes}, length $FILE, 'bytes in the entry');
       ok(!exists $records->[-1]{streamed}, 'not streamed');
     });
@@ -3039,6 +3227,41 @@ sub transport_cases {
   }
 
   if ($write) {
+    my $put = sub { my ($sdk, $source) = @_; return (handle($sdk, $write))[1]->put($source) };
+    # Only an alarm ends a call that waits for no socket.
+    my $timed = $ProjectNameUtilities::ALARM;
+
+    $add->('an upload from memory runs on past the connect limit while it moves', sub {
+      my $bytes = substr('0123456789abcde' x 14000, 0, 200000);
+      set_fault('late');
+      ok($put->(client($BASE, { connect => 1000, idle => 20000 }, {}, $ONCE), $bytes), 'put');
+      my ($came) = @{ arrivals() };
+      is($came->{headers}{'content-length'}, 200000, 'its length');
+      ok($bytes eq $came->{body}, 'its bytes');
+      my $err = refused(sub { $put->(client($BASE, { connect => 20000, idle => 300 }, {}, $ONCE), $bytes) });
+      is_deeply([code_of($err), $err->{timeout}], ['timeout', { kind => 'idle', ms => 300 }], "$err");
+    });
+
+    $add->('a connection that is never made ends at the connect limit', sub {
+      (my $mute = $BASE) =~ s/\Ahttp:/https:/;
+      for my $on ([], ['timeout'], ['retry', 'timeout']) {
+        my %on = map { $_ => { active => $JTRUE } } grep { $featured->($_) } @$on;
+        my $sdk = client($mute, { connect => 300, idle => 20000 }, {}, { %$ONCE, %on });
+        my @once = ('FILE');
+        for my $source ('FILE', has('stream') ? $sdk->binary->stream(sub { shift @once }, { size => 4 }) : ()) {
+          my $err = refused(sub { $put->($sdk, $source) });
+          is_deeply([code_of($err), $err->{timeout}], ['timeout', { kind => 'connect', ms => 300 }], "$err");
+        }
+      }
+    }) if $timed && HTTP::Tiny->can_ssl;
+
+    $add->('a supplied fetch has the time that an upload from memory may take', sub {
+      my $late = sub { my ($s) = @_; (scripted(sub { Time::HiRes::sleep($s); json_reply() }))[1] };
+      ok($put->(via($late->(0.4), { connect => 100, idle => 20000 }, {}, $ONCE), $FILE), 'put');
+      my $err = refused(sub { $put->(via($late->(5), { connect => 100, idle => 200 }, {}, $ONCE), $FILE) });
+      is_deeply([code_of($err), $err->{timeout}], ['timeout', { kind => 'idle', ms => 200 }], "$err");
+    }) if $timed;
+
     $add->('H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails', sub {
       my $action = action_of($write->{point});
       my %select = defined $action ? ('$action' => $action) : ();
@@ -3449,7 +3672,8 @@ sub sessions {
     my $sessioned = client('http://127.0.0.1:1')->$accessor();
     my $dialect = eval { $sessioned->token->{dialect} } // '';
     my $create = ((($CONFIG->{entity}{$ename}{op} || {})->{create} || {})->{points} || [])->[0];
-    next unless $create && '' ne $dialect;
+    # An upload in parts has a suite of its own.
+    next if !$create || '' eq $dialect || 'parts' eq $dialect;
     push @out, { entity => $ename, accessor => $accessor, dialect => $dialect,
       path => '/' . join('/', @{ $create->{parts} || [] }) };
   }
@@ -3809,15 +4033,31 @@ sub session_cases {
     my @sent;
     $s->{fetch} = sub {
       my ($url, $def) = @_;
-      push @sent, carried($url, $def->{headers}, @args) if 'POST' ne uc($def->{method} // 'GET');
+      if ('POST' ne uc($def->{method} // 'GET')) {
+        push @sent, carried($url, $def->{headers}, @args);
+        is(ProjectNameUtilities::header_value($def->{headers}, 'x-trace'), 't1', "the call's own header goes with it");
+      }
       return $fetch->($url, $def);
     };
     my (undef, $ent) = scripted_open($ref, $s, { session => { chunk => 2000 } });
     $ent->match_set({ %{ $ent->match_get }, named(@args) });
-    $ent->send(session_content(16));
+    $ent->send(session_content(16), undef, { headers => { 'x-trace' => 't1' } });
     is(length $s->{bytes}, $SESSION_SIZE, 'the whole content');
     ok($s->{reads} && $s->{patches}, "$s->{reads} $s->{patches}");
     is_deeply(\@sent, [(expected(@args)) x ($s->{reads} + $s->{patches})], 'each request');
+  });
+
+  $add->("the session's size is its record's, and its offset what the answer's header states first", sub {
+    my ($ref) = @_;
+    return pass('no stream plugin') unless has('stream');
+    my $s = scripted_session($ref, { read => sub {
+      my ($one) = @_;
+      return { status => 200, headers => { 'upload-offset' => length $one->{bytes}, ietf_done($ref, $one->{complete}) },
+        body => { id => 's1', size => $SESSION_SIZE, offset => 7 } };
+    } });
+    my ($sdk, $ent) = scripted_open($ref, $s, { session => { chunk => 2000 } });
+    $ent->send($sdk->binary->stream(caller_stream($SESSION_SIZE)));
+    is(length $s->{bytes}, $SESSION_SIZE, 'the session has it whole');
   });
 
   $add->('a dropped append resumes from the offset the server holds', sub {

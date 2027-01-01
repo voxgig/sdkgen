@@ -751,6 +751,19 @@ class FeatureTest < Minitest::Test
     assert_equal [2, 7, "header"], h.track(:@_cost)["last"].values_at("attempts", "amount", "source")
   end
 
+  def test_timeout_a_deadline_ends_the_retry_beneath_it
+    %w[timeout retry].each { |name| skip_unless_feature(name) }
+    asked = 0
+    server = ->(_fctx, _u, _fd) {
+      asked += 1
+      sleep(5)
+      [nil, "the request was ended"]
+    }
+    h = harness([fspec("retry", "minDelay" => 1), fspec("timeout", "ms" => 30)], server: server)
+    assert_equal "timeout", h.op["error"].code
+    assert_equal 1, asked, "requests"
+  end
+
   def test_timeout_inactive_does_not_wrap
     skip_unless_feature("timeout")
     h = harness([fspec("timeout", "active" => false)])
@@ -836,6 +849,16 @@ class FeatureTest < Minitest::Test
     h.op(path: "/w")
     assert_equal 2, calls.length
     assert_equal 2, h.track(:@_cache)["bypass"]
+  end
+
+  def test_cache_does_not_cache_an_answer_that_says_to_ask_again
+    skip_unless_feature("cache")
+    server, = H.recording_server do |n, _fd|
+      [H.make_response(202, { "n" => n }, n == 2 ? {} : { "Retry-After" => "1" }), nil]
+    end
+    h = harness([fspec("cache")], server: server)
+    assert_equal [1, 2, 2], Array.new(3) { h.op(path: "/w")["data"]["n"] }
+    assert_equal({ "hit" => 1, "miss" => 1, "bypass" => 1 }, h.track(:@_cache))
   end
 
   def test_cache_asks_each_time_for_the_answer_of_a_point_that_hands_out_a_link_to_a_file

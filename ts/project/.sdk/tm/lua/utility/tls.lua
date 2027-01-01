@@ -242,6 +242,12 @@ local function context(ssl, trust)
 end
 
 
+-- luasec names what a wait that ran out was for, where luasocket says "timeout".
+local function as_socket(value, err, ...)
+  return value, (err == "wantread" or err == "wantwrite") and "timeout" or err, ...
+end
+
+
 -- socket.http's `create` for an https URL: a connection verified before any
 -- byte of the request is written. Nil and the reason when it cannot verify.
 function M.create(fullurl, trust)
@@ -267,6 +273,9 @@ function M.create(fullurl, trust)
     function conn:settimeout()
       return settimeout(self.sock, limit())
     end
+    function conn:close()
+      return self.sock:close()
+    end
     function conn:connect(host, port)
       socket.try(self.sock:connect(host, port))
       self.sock = socket.try(ssl.wrap(self.sock, ctx))
@@ -274,7 +283,11 @@ function M.create(fullurl, trust)
         self.sock:sni(host)
       end
       self.sock:settimeout(limit())
-      socket.try(self.sock:dohandshake())
+      local shaken, why = as_socket(self.sock:dohandshake())
+      if not shaken then
+        self.sock:close()
+      end
+      socket.try(shaken, why)
       local cert = self.sock:getpeercertificate()
       if cert == nil or not certifies(cert, host) then
         self.sock:close()
@@ -293,7 +306,7 @@ function M.create(fullurl, trust)
       end
       for name, method in pairs(getmetatable(self.sock).__index) do
         if type(method) == "function" then
-          self[name] = function(c, ...) return method(c.sock, ...) end
+          self[name] = function(c, ...) return as_socket(method(c.sock, ...)) end
         end
       end
       return 1

@@ -624,7 +624,7 @@ module ProjectNameUtilities
       response = ctx.respond_to?(:response) ? ctx.response : nil
       if response.respond_to?(:body) && response.respond_to?(:headers)
         type = ProjectNameUtilities.header_value(response.headers, "content-type")
-        if ProjectNameUtilities.binary_response?(point, type)
+        if untaken_link?(ctx) || ProjectNameUtilities.binary_response?(point, type)
           result = ctx.respond_to?(:result) ? ctx.result : nil
           text = result.respond_to?(:text) ? result.text : nil
           bodies << { "live" => [response.body, text].select(&known),
@@ -633,6 +633,16 @@ module ProjectNameUtilities
       end
 
       bodies.reject { |bin| bin["live"].empty? }
+    end
+
+    # What a link states for itself is a secret of its call once the link is taken, so
+    # the text of the answer that holds the link is not shown before.
+    # @param ctx [ProjectNameContext, #cleancfg]
+    # @return [Boolean]
+    def self.untaken_link?(ctx)
+      transfer = ProjectNameUtilities.call_transfer(ctx)
+      transfer.is_a?(Hash) && !transfer["answered"].nil? && ctx.respond_to?(:result) &&
+        !ctx.result.nil? && ctx.result.body.nil?
     end
 
     # The same object, or a String of the same bytes whatever its encoding.

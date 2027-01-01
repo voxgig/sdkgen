@@ -59,30 +59,27 @@ sub PrePoint {
   my ($self, $ctx) = @_;
   return unless $self->{active};
 
-  my $required = $self->_required($ctx);
-  if (!defined $required) {
-    # No rule: honour the default policy.
-    return $self->_reject($ctx, '<default-deny>')
-      if ProjectNameHelpers::is_true($self->{options}{deny});
-    return;
-  }
+  my @asked = $self->_required($ctx);
+  # No rule: honour the default policy.
+  return $self->_reject($ctx, '<default-deny>')
+    if ProjectNameHelpers::is_true($self->{options}{deny}) && grep { !defined $_ } @asked;
+  my @required = grep { defined $_ } @asked;
+  return unless @required;
 
-  if ($self->{granted}{'*'} || $self->{granted}{$required}) {
-    $self->_track($ctx, $required, 1);
-    return;
-  }
-
-  $self->_reject($ctx, $required);
+  my ($missing) = $self->{granted}{'*'} ? () : grep { !$self->{granted}{$_} } @required;
+  return $self->_reject($ctx, $missing) if defined $missing;
+  $self->_track($ctx, $required[0], 1);
   return;
 }
 
+# What the rules ask of each operation, undef for one that has no rule.
 sub _required {
   my ($self, $ctx) = @_;
   my $rules = $self->{options}{rules} || {};
-  for my $key (ProjectNameUtilities::op_keys($ctx)) {
-    return $rules->{$key} if defined $rules->{$key};
-  }
-  return undef;
+  return map {
+    my ($rule) = grep { defined $_ } map { $rules->{$_} } ProjectNameUtilities::op_keys($ctx, $_);
+    $rule;
+  } ProjectNameUtilities::ops_held($ctx);
 }
 
 sub _reject {

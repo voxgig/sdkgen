@@ -57,32 +57,39 @@ function RbacFeature:PrePoint(ctx)
     return
   end
 
-  local required = self:_required(ctx)
-  if required == nil then
-    -- No rule: honour the default policy.
-    if self.options["deny"] == true then
-      return self:_reject(ctx, "<default-deny>")
+  local required, unruled = self:_required(ctx)
+  -- No rule: honour the default policy.
+  if unruled and self.options["deny"] == true then
+    return self:_reject(ctx, "<default-deny>")
+  end
+  if #required == 0 then
+    return
+  end
+
+  for _, permission in ipairs(required) do
+    if not self.granted["*"] and not self.granted[permission] then
+      return self:_reject(ctx, permission)
     end
-    return
   end
-
-  if self.granted["*"] or self.granted[required] then
-    self:_track(ctx, required, true)
-    return
-  end
-
-  return self:_reject(ctx, required)
+  self:_track(ctx, required[1], true)
 end
 
 
+-- What the rules ask of each operation, and whether one has no rule.
 function RbacFeature:_required(ctx)
   local rules = self.options["rules"] or {}
-  for _, key in ipairs(op_key.op_keys(ctx)) do
-    if rules[key] ~= nil then
-      return rules[key]
+  local required, unruled = {}, false
+  for _, held in ipairs(op_key.ops_held(ctx)) do
+    local rule = nil
+    for _, key in ipairs(op_key.op_keys(ctx, held)) do
+      if rule == nil then
+        rule = rules[key]
+      end
     end
+    required[#required + 1] = rule
+    unruled = unruled or rule == nil
   end
-  return nil
+  return required, unruled
 end
 
 

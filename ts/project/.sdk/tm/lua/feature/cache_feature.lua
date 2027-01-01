@@ -412,12 +412,14 @@ end
 
 -- A body the transport could not read as JSON passes through, for the operation
 -- to report. One longer than the bound passes by, unread.
+-- An answer that says when to ask again is none for the request that does.
 function CacheFeature:_cacheable(res)
   if res == nil or res["unreadable"] == true then
     return false
   end
   local status, text = res["status"], res["body"]
-  if type(text) == "string" and #text > self:_size_max() then
+  if type(text) == "string" and #text > self:_size_max()
+      or status == 202 and media.header_value(res["headers"], "retry-after") ~= "" then
     return false
   end
   return type(status) == "number" and status >= 200 and status < 300 and self:_json(res)

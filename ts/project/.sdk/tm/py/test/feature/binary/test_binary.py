@@ -27,6 +27,8 @@ from urllib.parse import parse_qsl, quote, urlsplit
 import pytest
 
 from projectname_sdk import ProjectNameSDK
+from projectname_sdk.core.error import ProjectNameError
+from projectname_sdk.utility.fetcher import _POOL
 
 from test.feature.binary.binary_support import (
     CONFIG,
@@ -41,6 +43,7 @@ from test.feature.binary.binary_support import (
     call_args as _call,
     client_of as _client,
     declared as _declared,
+    featured,
     handle as _handle,
     held as _held,
     in_time as _in_time,
@@ -919,14 +922,15 @@ def _store_seed(slot):
 
 
 # A test client whose slot holds the seed, served as the point declares.
-def _store_client(slot, extra=None):
+def _store_client(slot, extra=None, faults=None):
     media = (slot["point"].get("response") or {}).get("media") or \
         (slot["point"].get("body") or {}).get("media") or "application/octet-stream"
     seed = dict({"data": list(_store_seed(slot)), "type": media}, **(extra or {}))
-    return ProjectNameSDK.test({
+    net, attempts = ({}, {}) if faults is None else ({"net": {"body": faults}}, {"attempts": 1})
+    return ProjectNameSDK.test(dict({
         "entity": {slot["entity"]: {"p1": _params(slot["point"])}},
         "binary": {slot["entity"]: {"p1": {slot["slot"] or "$body": seed}}},
-    }, at_path({"feature": {"binary": {"active": True}}}))
+    }, **net), at_path({"feature": {"binary": dict({"active": True}, **attempts)}}))
 
 
 # The handle that writes a slot, on an entity whose match serves its read too.
@@ -1012,6 +1016,14 @@ def _store_cases():
             before = h.info()["etag"]
             h.put(sdk.binary.bytes(content), {"ifMatch": before})
             assert before != h.info()["etag"]
+            assert content == h.bytes()
+
+        @add(slot, "a fault inside a body strikes the next read, not the answer to a put()")
+        def _(slot=slot, read=read, content=content):
+            sdk = _store_client(read, faults={"cut": {"after": 3}})
+            h = _store_handle(sdk, slot, read)
+            h.put(sdk.binary.bytes(content))
+            _refused(lambda: h.bytes(), "binary_truncated")
             assert content == h.bytes()
 
         if has("digest"):
@@ -3113,6 +3125,80 @@ def _transport_cases(early_base, flood_base):
                 _call(write["point"], {"$body": source})),
                 (write["point"].get("body") or {}).get("media") or "application/octet-stream")
 
+        # More than the sockets take at once.
+        large = bytes(1 << 24)
+
+        @add("an upload answered before it was read whole ends with that answer")
+        def _():
+            def sent(base, make):
+                sdk = _client(base)
+                try:
+                    _handle(sdk, write)[1].put(make(sdk))
+                    return 200
+                except ProjectNameError as err:
+                    return err.status
+            for base, status in ((early_base, 413), (early_base + "/done", 200)):
+                sources = [lambda sdk: large] + ([
+                    lambda sdk: sdk.binary.stream(iter([large]), {"size": len(large)}),
+                    lambda sdk: sdk.binary.stream(iter([large]))] if has("stream") else [])
+                got = [sent(base, make) for make in sources]
+                # Elsewhere than on Linux a reset can take the answer with it before it is read.
+                if sys.platform.startswith("linux"):
+                    assert [status] * len(sources) == got, got
+                else:
+                    assert {status, -1} >= set(got), got
+            port = urlsplit(early_base).port
+            assert [] == [key for key, idle in _POOL.items() if idle and port == key[2]], "a broken connection is kept"
+
+        # The error names the limit that the transfer ran into.
+        def limited(sdk, source, kind, ms):
+            err = _refused(lambda: _handle(sdk, write)[1].put(source), "timeout")
+            assert {"kind": kind, "ms": ms} == err.timeout, err.timeout
+
+        @add("an upload from memory runs on past the connect limit while it moves")
+        def _():
+            file = _whole()[:200000]
+            for own in _transports():
+                TOOK.clear()
+                _handle(_client(early_base + "/late", {"connect": 1000, "idle": 20000}, own), write)[1].put(file)
+                head, _, body = TOOK[0].partition(b"\r\n\r\n")
+                assert re.search(rb"\r\ncontent-length: 200000\r\n", head + b"\r\n", re.I), head
+                assert file == body, len(body)
+                limited(_client(early_base + "/waits", {"connect": 20000, "idle": 300}, own), file, "idle", 300)
+
+        @add("a connection that is never made ends at the connect limit")
+        def _():
+            runs = [(own, []) for own in _transports()] + [({}, ["timeout"]), ({}, ["timeout", "retry"])]
+            for own, others in runs:
+                sdk = _client(early_base.replace("http:", "https:"), {"connect": 300, "idle": 20000}, own,
+                              {name: {"active": True} for name in others if featured(name)})
+                # A retry sends no stream again.
+                sources = [b"FILE"] + ([sdk.binary.stream(iter([b"FILE"]), {"size": 4})]
+                                       if has("stream") and "retry" not in others else [])
+                for source in sources:
+                    limited(sdk, source, "connect", 300)
+
+        @add("a supplied fetch has the time that an upload from memory may take")
+        def _():
+            import time
+
+            def after(seconds):
+                return _Scripted(lambda *_: time.sleep(seconds) or _json_answer(200, '{"id":"p1"}'))
+            _handle(_via(after(0.4), {"connect": 100, "idle": 20000}), write)[1].put(b"FILE")
+            limited(_via(after(1), {"connect": 100, "idle": 200}), b"FILE", "idle", 200)
+
+        @add("a body that a connection of its own breaks is reported at once")
+        def _():
+            import time
+
+            class Broken:
+                def read(self, _size=-1):
+                    raise ConnectionResetError("its own")
+            start = time.monotonic()
+            out = _client(early_base).direct({"path": "/waits/x", "method": "PUT", "body": Broken()})
+            assert False is out["ok"] and "its own" in str(out["err"]), out
+            assert time.monotonic() - start < 2, "an answer was waited for"
+
     return out
 
 
@@ -3170,13 +3256,24 @@ def test_binary_hardening(hardening, name):
 
 
 ASKED = []
+TOOK = []
+
+
+# The SDK's own transport, and the one over requests where that package is here.
+def _transports():
+    try:
+        from projectname_sdk.utility.requests_fetch import requests_fetch
+    except ImportError:
+        return [{}]
+    return [{}, {"system": {"fetch": requests_fetch}}]
 
 
 # A raw listener, no HTTP library: it declares the whole file, sends part of
 # it, and closes the connection once that part is flushed. A range is
-# answered with the rest of the file, whole.
+# answered with the rest of the file, whole. An upload is answered unread.
 def _early_listener():
     import socket
+    import time
     data = _whole()
     media = _media(FOUND["read"][0]) if FOUND["read"] else "application/octet-stream"
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -3199,6 +3296,8 @@ def _early_listener():
                 if not part:
                     return
                 head += part
+            if not head.startswith(b"GET "):
+                return unread(conn, head)
             m = re.search(rb"\r\nrange: *bytes=(\d+)-", head, re.I)
             ASKED.append("" if m is None else m.group(1).decode("ascii"))
             start = 0 if m is None else int(m.group(1))
@@ -3212,6 +3311,28 @@ def _early_listener():
                 conn.sendall(data[:CUT] if m is None else data[start:])
             except OSError:
                 pass
+
+    def unread(conn, head):
+        path = head.split(b" ")[1]
+        try:
+            if path.startswith(b"/late/"):
+                conn.settimeout(1.5)
+                try:
+                    while part := conn.recv(65536):
+                        head += part
+                except TimeoutError:
+                    TOOK.append(head)
+            conn.settimeout(3)
+            while path.startswith(b"/waits/"):
+                if not conn.recv(65536):
+                    return
+            conn.sendall(b"HTTP/1.1 " + (b"200 OK" if path.startswith((b"/done/", b"/late/")) else
+                                         b"413 Content Too Large") +
+                         b"\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}")
+            conn.shutdown(socket.SHUT_WR)
+            time.sleep(0.3)
+        except OSError:
+            pass
 
     threading.Thread(target=serve, daemon=True).start()
     return sock, "http://127.0.0.1:" + str(sock.getsockname()[1])

@@ -14,7 +14,7 @@ from urllib.parse import SplitResult, parse_qsl, urljoin, urlsplit
 from projectname_sdk.core.binary_source import is_stream, read_once
 from projectname_sdk.core.response import let_go
 from projectname_sdk.utility.option import feature_options
-from projectname_sdk.utility.plain import wire_text
+from projectname_sdk.utility.plain import digits_number, wire_text
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -86,7 +86,7 @@ def header_integer(headers: Any, name: str) -> tuple[int | None, bool]:
     text = header_value(headers, name).strip()
     if not re.fullmatch(r"[0-9]+", text):
         return None, False
-    n = int(text)
+    n = digits_number(text)
     return (None, True) if MAX_SAFE_INTEGER < n else (n, False)
 
 
@@ -96,8 +96,8 @@ def content_range(header: Any) -> dict[str, int | None] | None:
     m = _CONTENT_RANGE.fullmatch(str(header or "").strip())
     if m is None:
         return None
-    first, last = int(m.group(1)), int(m.group(2))
-    total: int | None = None if "*" == m.group(3) else int(m.group(3))
+    first, last = digits_number(m.group(1)), digits_number(m.group(2))
+    total: int | None = None if "*" == m.group(3) else digits_number(m.group(3))
     if MAX_SAFE_INTEGER < max(first, last) or last < first or \
             (total is not None and (MAX_SAFE_INTEGER < total or total <= last)):
         return None
@@ -414,13 +414,20 @@ def timeout_error(ctx: ProjectNameContext, kind: str, ms: int) -> Any:
     return err
 
 
+# The bytes that a body held in memory is sent by at a time.
+PIECE = 65536
+
+
 # The connect and idle limits of one exchange: "connect" ends at the first
-# byte moved either way, then "idle" runs between bytes.
+# byte moved either way, then "idle" runs between bytes. Where nothing tells
+# how far a body held in memory has got, its answer has the time that its
+# `unseen` pieces may take.
 class _Timer:
-    def __init__(self, ctx: ProjectNameContext, connect: int, idle: int) -> None:
+    def __init__(self, ctx: ProjectNameContext, connect: int, idle: int, unseen: int) -> None:
         self.ctx = ctx
         self.connect = connect
         self.idle = idle
+        self.unseen = unseen
         self.lock = threading.Lock()
         self.moved_at: float | None = None
         self.started = time.monotonic()
@@ -433,13 +440,16 @@ class _Timer:
     # The limit that runs now, and the seconds left of it.
     def remaining(self) -> tuple[str, int, float | None]:
         with self.lock:
-            if self.moved_at is None:
-                kind, ms, since = "connect", self.connect, self.started
+            if self.moved_at is not None:
+                kind, ms, since, wait = "idle", self.idle, self.moved_at, self.idle
+            elif 0 < self.unseen:
+                kind, ms, since = "idle", self.idle, self.started
+                wait = self.connect + self.idle * self.unseen
             else:
-                kind, ms, since = "idle", self.idle, self.moved_at
+                kind, ms, since, wait = "connect", self.connect, self.started, self.connect
         if ms <= 0:
             return kind, ms, None
-        return kind, ms, since + ms / 1000.0 - time.monotonic()
+        return kind, ms, since + wait / 1000.0 - time.monotonic()
 
     def expire(self, kind: str, ms: int) -> Any:
         with self.lock:
@@ -530,17 +540,21 @@ def _ticking(body: Any, timer: _Timer) -> _TickingBody:
 # requests times the TCP connect and each socket read itself; the watch here
 # ends "connect" at the first byte moved either way (a request-body chunk
 # pulled, or the response headers), as every target can, so the limits read
-# the same everywhere. Each expiry fails the exchange with `timeout`.
+# the same everywhere. Each expiry fails the exchange with `timeout`. A
+# transport that `tells` of each piece of a body held in memory calls `timed`.
 def timed_transfer(ctx: ProjectNameContext, fetchdef: dict[str, Any],
-                   send: Callable[[Any, dict[str, Any]], Any]) -> tuple[Any, Any]:
+                   send: Callable[[Any, dict[str, Any]], Any],
+                   tells: bool = False) -> tuple[Any, Any]:
     connect, idle = transfer_limits(ctx)
-    if fetchdef.get("timed") is True or (connect <= 0 and idle <= 0):
+    if fetchdef.get("timed") is not None or (connect <= 0 and idle <= 0):
         out: tuple[Any, Any] = send(ctx, fetchdef)
         return out
 
-    timer = _Timer(ctx, connect, idle)
+    held = fetchdef.get("body")
+    unseen = len(held) if not tells and isinstance(held, (bytes, bytearray, str)) else 0
+    timer = _Timer(ctx, connect, idle, -(-unseen // PIECE))
     fdef = dict(fetchdef)
-    fdef["timed"] = True
+    fdef["timed"] = timer.moved if tells else True
     fdef["limits"] = (connect / 1000.0 if 0 < connect else None,
                       idle / 1000.0 if 0 < idle else None)
     body = fdef.get("body")
@@ -656,6 +670,10 @@ def transfer_moved(ctx: Any) -> dict[str, Any] | None:
     return moved
 
 
+# The body that a mock answers beside a record: neither a text nor a file.
+STAND_IN = b"not-used"
+
+
 # Faults inside an answer's body, for a simulated network: the body fails
 # after N bytes, waits T ms after N bytes, or has byte N flipped. Each kind
 # applies to the next `times` answers (default 1) to a file transfer that
@@ -675,7 +693,8 @@ def body_faults(spec: Any, sleep: Callable[[int], Any]) -> Callable[..., Any]:
         raw = res.get("stream")
         if raw is None:
             raw = res.get("body")
-        bodied = isinstance(raw, (bytes, bytearray)) or callable(getattr(raw, "read", None))
+        bodied = raw is not STAND_IN and (
+            isinstance(raw, (bytes, bytearray)) or callable(getattr(raw, "read", None)))
         status = res.get("status")
         if not bodied or isinstance(status, bool) or not isinstance(status, int) or \
                 not (200 <= status < 300):

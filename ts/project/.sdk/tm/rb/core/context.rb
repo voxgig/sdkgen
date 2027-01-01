@@ -57,8 +57,10 @@ class ProjectNameContext
     @utility = ProjectNameHelpers.get_ctx_prop(ctxmap, "utility") || basectx&.utility
 
     @ctrl = ProjectNameControl.new
-    ctrl_raw = ProjectNameUtilities.text_keys(ProjectNameHelpers.get_ctx_prop(ctxmap, "ctrl"))
+    given = ProjectNameHelpers.get_ctx_prop(ctxmap, "ctrl")
+    ctrl_raw = ProjectNameUtilities.text_keys(given)
     if ctrl_raw.is_a?(Hash)
+      @ctrl.heard = given[ProjectNameControl::HEARD]
       @ctrl.throw_err = ctrl_raw["throw"] if ctrl_raw.key?("throw")
       @ctrl.explain = ctrl_raw["explain"] if ctrl_raw["explain"].is_a?(Hash)
       @ctrl.actor = ctrl_raw["actor"] if ctrl_raw.key?("actor")

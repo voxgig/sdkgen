@@ -65,4 +65,7 @@ local function unreadable_body(ctx, status, headers, text, sent, failed)
     "response: expected JSON, got " .. ctype .. " (" .. detail .. ")")
 end
 
-return unreadable_body
+return {
+  preview = preview,
+  unreadable_body = unreadable_body,
+}

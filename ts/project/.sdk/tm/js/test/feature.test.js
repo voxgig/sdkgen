@@ -648,6 +648,18 @@ describe('feature', () => {
       deepStrictEqual(releases(answers), [1], 'the late answer was let go ' + releases(answers) + ' time(s)')
     })
 
+    test('a deadline ends the retry beneath it', { skip: skipWithout('retry') }, async () => {
+      let asked = 0
+      const slow = slowServer(5000)
+      const h = makeClient({
+        features: [{ name: 'retry', options: { minDelay: 1 } }, { name: 'timeout', options: { ms: 30 } }],
+        server: (ctx, url, fetchdef) => (asked++, slow(ctx, url, fetchdef)),
+      })
+      strictEqual((await h.op({ op: 'load' })).error.code, 'timeout')
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      strictEqual(asked, 1, 'requests')
+    })
+
     // Every other attempt comes to cost only after its deadline.
     test('cost: an attempt the deadline gave up on is charged to its operation', { skip: skipWithout('cost') }, async () => {
       const filed = { own: 0, direct: 0 }

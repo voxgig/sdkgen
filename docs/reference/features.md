@@ -808,6 +808,9 @@ transport holds every wait to it but the lookup of the host name, which
 LuaSocket does not limit. Without LuaSocket the feature has only `os.time()`,
 which counts whole seconds, and an answer up to a second late counts as in time.
 
+In `php` they are `timeout`, the milliseconds the whole request has, and
+`deadline`, the reading of `microtime(true)` at which they end.
+
 In `perl` an alarm ends the request. Windows has none, so there the fetch
 definition carries `timeout`, the milliseconds the whole request has, and
 `deadline`, the reading of `Time::HiRes::time()` at which they end. The SDK's
@@ -831,6 +834,18 @@ for it. Each limit fails the call with the `timeout` code, and the error's
 `ocaml` its message does. The limits are options of the `binary` feature,
 `connect` and `idle`, 10 and 30 seconds by default, `0` to switch one off. A
 transfer that keeps moving runs as long as it needs.
+
+Through the SDK's own transport, an upload held in memory goes out in pieces,
+each of which counts as bytes moved. Nothing shows how far it has got where a
+`system.fetch` sends it, or the platform's `fetch` of `ts` and `js`, as in a
+browser. Its answer then has the `connect` limit and, for each 64 KB of the
+upload, one `idle` limit, which is the one that the error names. Where `idle`
+is `0`, it has no limit.
+
+In `java`, `kotlin`, `scala`, `csharp`, `clojure`, `elixir`, `c`, `cpp`,
+`zig`, and `ocaml`, an upload held in memory has `connect` for the whole of
+it, as it has in `swift` with a `system.fetch`. Raise that limit for a large
+one, or send it with `binary.path` or `binary.stream`.
 
 The limits hold the SDK's own transport in every target that has one. Whether
 they hold a `system.fetch` that the caller supplies depends on the target.
@@ -2783,6 +2798,14 @@ whole. To that end, the last of the bytes that `size` states go out when the
 stream has ended, and a call waits for a stream that stays open after them. A
 stream whose `size` is 0 is read before the request.
 
+A server may answer an upload before it has read the whole of it, and then
+close the connection. Its answer is the call's, a success as well as a
+refusal, and the rest is not sent. A server that closes at once, rather than
+in stages, resets the connection, which can take the answer with it. The call
+then fails as one whose connection broke. It does so after any such answer in
+`rust`, `c`, and `csharp`, in `elixir` for a stream, and in `swift` on Linux
+for a success.
+
 ### Files behind a link
 
 Some APIs keep a file elsewhere and answer with a link to it: a signed URL at
@@ -2798,7 +2821,7 @@ await cover.put(content, { args: { size: content.length } })
 ```
 
 **Targets.** The targets that move files by a link are `ts`, `js`, `go`, `py`,
-and `php`. They are also those that send a file to an
+`php`, `rb`, `perl`, and `lua`. They are also those that send a file to an
 [upload session at a link](#an-upload-session-at-a-link), that send an
 [upload in parts](#uploads-in-parts), and that wait for
 [a file that is not ready](#a-file-that-is-not-ready).

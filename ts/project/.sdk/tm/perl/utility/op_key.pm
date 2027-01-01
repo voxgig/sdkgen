@@ -26,21 +26,48 @@ sub op_action {
   return (defined $action && !ref $action && '' ne $action) ? "$action" : undef;
 }
 
-# The keys an operation is looked up and filed by, most specific first:
-# `<entity>.<op>:<action>`, `<entity>.<op>`, `<op>`, `*`.
-# (ProjectNameContext $ctx) -> ArrayRef[Str]
-sub op_keys {
+# (Any $val) -> Str|undef
+sub _op_part {
+  my ($val) = @_;
+  return defined $val && !ref $val && '' ne $val ? "$val" : undef;
+}
+
+# (ProjectNameContext $ctx) -> HashRef, the operation's `op` and `action`
+sub op_called {
   my ($ctx) = @_;
   my $op = $ctx->{op} || {};
-  my $name = (defined $op->{name} && '' ne $op->{name}) ? $op->{name} : '_';
-  my $entity = $op->{entity};
-  if (!(defined $entity && '' ne $entity)) {
+  return { op => _op_part($op->{name}) // '_', action => op_action($ctx) };
+}
+
+# A file that a link moves is filed as its slot's own operation.
+# (ProjectNameContext $ctx) -> HashRef
+sub op_filed {
+  my ($ctx) = @_;
+  my $filed = ref $ctx->{transfer} eq 'HASH' ? $ctx->{transfer}{filed} : undef;
+  my $op = ref $filed eq 'HASH' ? _op_part($filed->{op}) : undef;
+  return defined $op ? { op => $op, action => _op_part($filed->{action}) } : op_called($ctx);
+}
+
+# (ProjectNameContext $ctx) -> HashRef list
+sub ops_held {
+  my ($ctx) = @_;
+  return (op_called($ctx), op_filed($ctx));
+}
+
+# The keys an operation is looked up and filed by, most specific first:
+# `<entity>.<op>:<action>`, `<entity>.<op>`, `<op>`, `*`.
+# (ProjectNameContext $ctx, HashRef? $filed) -> Str list
+sub op_keys {
+  my ($ctx, $filed) = @_;
+  $filed //= op_called($ctx);
+  my $entity = _op_part(($ctx->{op} || {})->{entity});
+  if (!defined $entity) {
     my $e = $ctx->{entity};
-    $entity = (Scalar::Util::blessed($e) && $e->can('get_name')) ? $e->get_name : undef;
+    $entity = _op_part($e->get_name) if Scalar::Util::blessed($e) && $e->can('get_name');
   }
-  my $base = ((defined $entity && '' ne $entity) ? $entity : '_') . '.' . $name;
-  my $action = op_action($ctx);
-  return defined $action ? ("$base:$action", $base, $name, '*') : ($base, $name, '*');
+  my ($op, $action) = @$filed{qw(op action)};
+  my $base = ($entity // '_') . '.' . $op;
+  return defined $action ? ("$base:$action", $base, $op, '*') : ($base, $op, '*');
 }
 
 # The key a call is filed under where a consumer reads it: the first key,
@@ -49,8 +76,9 @@ sub op_keys {
 # (ProjectNameContext $ctx) -> Str
 sub op_file_key {
   my ($ctx) = @_;
-  my @keys = op_keys($ctx);
-  my $action = op_action($ctx);
+  my $filed = op_filed($ctx);
+  my @keys = op_keys($ctx, $filed);
+  my $action = $filed->{action};
   return $keys[0] unless defined $action;
   my $clean = $ctx->{utility} ? $ctx->{utility}{clean} : undef;
   my $out = ref $clean eq 'CODE' ? $clean->($ctx, { 'action' => $action }) : undef;

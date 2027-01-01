@@ -4,6 +4,7 @@
 # partial in another call. What it needs of the feature it is handed as
 # plain callables, so neither requires the other.
 require 'json'
+require 'uri'
 require_relative '../../../../utility/transfer'
 
 module ProjectNameBinaryResume
@@ -12,7 +13,8 @@ module ProjectNameBinaryResume
   # Failures another attempt cannot mend.
   FINAL = ["binary_truncated", "binary_too_large", "binary_digest_mismatch",
     "binary_type_unexpected", "binary_changed", "binary_range_ignored", "binary_resume_invalid",
-    "binary_path_refused", "binary_exists", "request_aborted"].freeze
+    "binary_path_refused", "binary_exists", "request_aborted", "request_status",
+    "binary_link_refused", "binary_link_missing", "binary_link_expired", "binary_link_failed"].freeze
 
   # Only a strong validator names one version of a file.
   def self.strong?(etag)
@@ -31,12 +33,16 @@ module ProjectNameBinaryResume
     (total.nil? || range["total"] == total) && range["last"] == stop - 1 ? stop : nil
   end
 
-  def self.canonical(value)
-    case value
-    when Hash then value.keys.map(&:to_s).sort.map { |k| [k, canonical(value[k] || value[k.to_sym])] }
-    when Array then value.map { |v| canonical(v) }
-    else value
-    end
+  # A link signed anew names its file by another query. The token an error
+  # carries holds the masked text of its URL.
+  def self.same_link?(ctx, held, url)
+    return held.nil? && url.nil? if held.nil? || url.nil?
+    return true if held == url || held == ctx.utility.clean.call(ctx, url)
+    a = URI.parse(held.to_s)
+    b = URI.parse(url)
+    ProjectNameUtilities.transfer_origin(a) == ProjectNameUtilities.transfer_origin(b) && a.path == b.path
+  rescue URI::Error
+    false
   end
 
   def self.invalid(ctx, why)
@@ -54,11 +60,8 @@ module ProjectNameBinaryResume
     if token["entity"] != call["entity"] || token["slot"] != call["slot"]
       raise invalid(ctx, "it is for another entity or slot")
     end
-    # The token an error carries is a cleaned copy, its match too.
-    match = call["match"] || {}
-    if [match, ctx.utility.clean.call(ctx, match)].none? { |held| canonical(token["match"] || {}) == canonical(held) }
-      raise invalid(ctx, "it is for another record")
-    end
+    raise invalid(ctx, "it is for another record") unless ProjectNameUtilities.same_match?(ctx, token["match"], call["match"])
+    raise invalid(ctx, "it is for a file at another link") unless same_link?(ctx, token["url"], call["url"])
     raise invalid(ctx, "it holds no strong validator") unless strong?(token["etag"])
     offset = token["offset"]
     size = token["size"]
@@ -103,8 +106,8 @@ module ProjectNameBinaryResume
     offset = 0
     # A continuation's own digest: of its part, never of the file.
     part = nil
-    entity = ctx.entity
-    name = entity.respond_to?(:get_name) ? entity.get_name : nil
+    owner = transfer["owner"] || ctx.entity
+    name = owner.respond_to?(:get_name) ? owner.get_name : nil
 
     # An answer is let go once, whoever asks for it first.
     gone = {}.compare_by_identity
@@ -125,15 +128,20 @@ module ProjectNameBinaryResume
         out["keep"].call
         token = {
           "binary$" => "resume", "entity" => name,
-          "match" => JSON.parse(JSON.generate(entity.respond_to?(:match_get) ? entity.match_get : (ctx.match || {}))),
+          "match" => JSON.parse(JSON.generate(owner.respond_to?(:match_get) ? owner.match_get : (ctx.match || {}))),
           "slot" => transfer["slot"], "part" => out["part"], "offset" => offset, "size" => total,
           "etag" => etag, "sha256" => out["sha256"].call,
         }
-        feature._keep_token(entity, transfer["slot"], token)
+        url = feature.class.url_of(owner)
+        unless url.nil?
+          token["url"] = url
+          ProjectNameUtilities.capability_forms(ctx, URI.parse(url)).each { |form| ctx.utility.clean_add.call(ctx, form) }
+        end
+        feature._keep_token(owner, transfer["slot"], token)
         err.resume = JSON.parse(JSON.generate(token))
       else
         out["abort"].call
-        feature._drop_token(entity, transfer["slot"], out["part"])
+        feature._drop_token(owner, transfer["slot"], out["part"])
       end
       raise err
     end
@@ -164,7 +172,8 @@ module ProjectNameBinaryResume
       if !continues(env, res, from["offset"], from["size"], from["etag"]).nil?
         offset = from["offset"]
         total = from["size"]
-        digest = expect["coded"] == true ? nil : env["offered_digest"].call(header.call(res.headers, "repr-digest"))
+        digest = expect["coded"] == true ? nil :
+          transfer["digest"] || env["offered_digest"].call(header.call(res.headers, "repr-digest"))
         if !digest.nil? && digest["invalid"] == true
           fail.call(ctx.make_error("binary_digest_mismatch", "The server's #{digest['algorithm']} " \
             "digest is not a base64 value."))
@@ -242,18 +251,27 @@ module ProjectNameBinaryResume
       !err.nil? && (shorts.key?(err) || !FINAL.include?(code)) && !ProjectNameUtilities.binary_cancelled?(ctx)
     end
 
-    # The rest of the file asked again, from what is verified so far.
+    # The rest of the file asked again, from what is verified so far: by its
+    # link where it has one.
     again = lambda do
+      range = "bytes=#{offset}-#{total.nil? ? '' : total - 1}"
+      if transfer["again"].respond_to?(:call)
+        begin
+          next transfer["again"].call(ctx, { "range" => range, "if-range" => etag })
+        rescue StandardError => e
+          next e
+        end
+      end
       step = ctx.spec&.step
       fdef, ferr = ctx.utility.make_fetch_def.call(ctx)
       ctx.spec.step = step unless ctx.spec.nil?
       next ferr unless ferr.nil?
       headers = (fdef["headers"] || {}).reject { |k, _| ["range", "if-range"].include?(k.to_s.downcase) }
-      headers["range"] = "bytes=#{offset}-#{total.nil? ? '' : total - 1}"
+      headers["range"] = range
       headers["if-range"] = etag
       fdef["headers"] = headers
       begin
-        got, gerr = ctx.utility.fetcher.call(ctx, fdef["url"], fdef)
+        got, gerr = feature._ready(ctx, transfer, fdef["method"], -> { ctx.utility.fetcher.call(ctx, fdef["url"], fdef) })
       rescue StandardError => e
         next e
       end
@@ -264,16 +282,16 @@ module ProjectNameBinaryResume
       got.is_a?(Hash) ? ProjectNameResponse.new(got) : nil
     end
 
-    attempt = 1
+    attempt = (transfer["attempt"] || 0) + 1
     transfer["attempt"] = attempt
     failure = drain.call
     until failure.nil?
       fail.call(failure) if !resumable.call(failure) || offset.zero? || !strong?(etag) || attempts <= attempt
 
       loop do
-        attempt += 1
-        transfer["attempt"] = attempt
+        transfer["attempt"] = attempt + 1
         nxt = again.call
+        attempt = transfer["attempt"]
         if nxt.nil? || nxt.is_a?(Exception)
           fail.call(nxt || failure) if attempts <= attempt || (!nxt.nil? && !resumable.call(nxt))
           next
@@ -289,7 +307,7 @@ module ProjectNameBinaryResume
           total = stop
           transfer["total"] = total
           begin
-            ProjectNameUtilities.answered_file(ctx, nxt.headers, opts["identity"] != false)
+            ProjectNameUtilities.answered_file(ctx, nxt.headers, opts["identity"] != false, transfer["media"])
           rescue StandardError => e
             fail.call(e)
           end
@@ -323,7 +341,7 @@ module ProjectNameBinaryResume
           rescue StandardError
             # Raised as it is: the unsettled exit lets the answer and the
             # partial go, and a token naming the partial goes too.
-            feature._drop_token(entity, transfer["slot"], out["part"])
+            feature._drop_token(owner, transfer["slot"], out["part"])
             raise
           end
           expect = ex
@@ -364,7 +382,7 @@ module ProjectNameBinaryResume
       out["abort"].call
       raise
     end
-    feature._drop_token(entity, transfer["slot"], out["part"])
+    feature._drop_token(owner, transfer["slot"], out["part"])
   ensure
     unless settled
       begin

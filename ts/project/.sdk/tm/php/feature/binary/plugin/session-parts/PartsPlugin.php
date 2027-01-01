@@ -745,8 +745,8 @@ class ProjectNameBinaryPartsWay extends ProjectNameBinarySessionWay
         $options = $this->feature->options()['session'] ?? null;
         $attempts = ProjectNameTransfer::numericOption(is_array($options) ? $options['attempts'] ?? null : null,
             ProjectNameBinarySessions::ATTEMPTS, 1);
-        $args = $this->args($complete, ['size' => $this->size, 'sums' => $this->sums]) +
-            (isset($complete['list']) ? [$complete['list'] => $this->state['parts'] ?? []] : []);
+        $args = array_replace($this->args($complete, ['size' => $this->size, 'sums' => $this->sums]),
+            isset($complete['list']) ? [$complete['list'] => $this->state['parts'] ?? []] : []);
         for ($asked = 1;; $asked++) {
             $told = $this->ask('complete', $args);
             $wait = 202 !== ($this->heard['status'] ?? null) ? null : ProjectNameMedia::retryAfterMs(

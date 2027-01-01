@@ -45,9 +45,12 @@ $REGISTRY{make_request} = sub {
     return ($response, undef);
   }
 
+  my $plan = $spec->{body};
+  $plan = undef unless Scalar::Util::blessed($plan) && $plan->isa('ProjectNameBodyPlan');
+
   # Not the transfer record, which later holds an in-memory read's bytes.
   if ($ctx->{ctrl}{explain}) {
-    my %shown = %$fetchdef;
+    my %shown = (%$fetchdef, $plan ? (body => $plan) : ());
     delete @shown{qw(transfer reopen)};
     $ctx->{ctrl}{explain}{fetchdef} = \%shown;
   }
@@ -58,8 +61,12 @@ $REGISTRY{make_request} = sub {
   $spec->{step} = 'prerequest';
   my $url = defined $fetchdef->{url} ? $fetchdef->{url} : '';
   my $signal = $ctx->{ctrl}{signal};
-  my ($fetched, $fetch_err) = ProjectNameHelpers::cancelled($signal)
-    ? (undef, 1) : $utility->{fetcher}->($ctx, $url, $fetchdef);
+  my ($fetched, $fetch_err) = (undef, 1);
+  unless (ProjectNameHelpers::cancelled($signal)) {
+    my $ask = sub { $utility->{fetcher}->($ctx, $url, $fetchdef) };
+    my $ready = (call_transfer($ctx) || {})->{ready};
+    ($fetched, $fetch_err) = ref $ready eq 'CODE' ? $ready->($ctx, $fetchdef->{method}, $ask) : $ask->();
+  }
 
   # The transport runs to its end: a request whose signal cancelled
   # meanwhile is cancelled, whatever the transport returned for it.
@@ -77,6 +84,8 @@ $REGISTRY{make_request} = sub {
     });
   }
   elsif (Voxgig::Struct::ismap($fetched)) {
+    my $answered = $fetched->{url};
+    $ctx->{out}{answerUrl} = defined $answered && !ref $answered && '' ne $answered ? $answered : $url;
     ProjectNameUtilities::register_location($ctx, $url, $fetched);
     $response = ProjectNameResponse->new($fetched);
   }
@@ -86,10 +95,13 @@ $REGISTRY{make_request} = sub {
 
   # A source that failed while the transport read it says why; the
   # transport's own report names only itself.
-  my $plan = $spec->{body};
-  if (Scalar::Util::blessed($plan) && $plan->isa('ProjectNameBodyPlan')) {
+  if ($plan) {
     $response->{err} = $plan->failure if defined $plan->failure && defined $response->{err};
     $plan->release;
+    # What reads the body holds the context, which is not to hold that.
+    my %kept = (%$fetchdef, body => $plan);
+    delete $kept{reopen};
+    $ctx->{out}{fetchdef} = \%kept;
   }
 
   $spec->{step} = 'postrequest';

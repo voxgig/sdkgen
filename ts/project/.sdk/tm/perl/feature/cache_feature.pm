@@ -250,6 +250,7 @@ sub _cache_under {
 
 # A body the transport could not read as JSON passes through, for the operation to report.
 # A body that declares another type than JSON, or is too long, passes by unread.
+# An answer that says when to ask again is none for the request that does.
 sub _cacheable {
   my ($self, $res) = @_;
   return 0 unless Voxgig::Struct::ismap($res);
@@ -258,6 +259,7 @@ sub _cacheable {
   return 0 unless defined $status && !ref($status)
     && Scalar::Util::looks_like_number($status);
   return 0 unless $status >= 200 && $status < 300;
+  return 0 if 202 == $status && '' ne ProjectNameUtilities::header_value($res->{headers}, 'retry-after');
   my $body = $res->{body};
   return 0 if defined $body && !ref $body && length($body) > $self->_size_max;
   return _json($res);
