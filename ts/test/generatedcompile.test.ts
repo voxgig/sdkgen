@@ -7134,50 +7134,58 @@ describe('the binary corpus section runs from a generated SDK', () => {
 })
 
 
-// The cases of a file that goes by a link, or in a session at one, by their section
-// of the corpus.
-const LINK_SETS: Record<string, any[]> = { link: LINK_CASES, session: LINK_SESSION_CASES }
+// The shared cases of how a file goes, beside the basic section's: each runner of them, by
+// the name of its file, with the sections that it reads.
+const FILE_CORPUS: Record<string, Record<string, any[]>> = {
+  LinkCorpus: { link: LINK_CASES, session: LINK_SESSION_CASES },
+}
 
-// The targets with a runner of those cases, each run by the command of its row.
-const LINK_CORPUS_LANES: CorpusLane[] = [
+// A target with such runners, where each is, and the command that runs one alone.
+type FileCorpusLane = Pick<CorpusLane, 'target' | 'needs' | 'prepare'> & {
+  runners: Record<string, string>,
+  command: (name: string) => ReturnType<CorpusLane['command']>,
+}
+
+const FILE_CORPUS_LANES: FileCorpusLane[] = [
   {
     ...CORPUS_LANES.find((lane) => 'ts' === lane.target)!,
-    runner: 'test/feature/binary/LinkCorpus.test.ts',
-    command: () => Fs.existsSync(TSC) ? {
+    runners: { LinkCorpus: 'test/feature/binary/LinkCorpus.test.ts' },
+    command: (name) => Fs.existsSync(TSC) ? {
       bin: process.execPath,
-      args: ['--test', '--test-reporter=tap', Path.join('dist-test', 'feature', 'binary', 'LinkCorpus.test.js')],
+      args: ['--test', '--test-reporter=tap', Path.join('dist-test', 'feature', 'binary', name + '.test.js')],
       env: nestedTestEnv(),
     } : null,
   },
   {
     ...CORPUS_LANES.find((lane) => 'js' === lane.target)!,
-    runner: 'test/feature/binary/LinkCorpus.test.js',
-    command: () => ({
+    runners: { LinkCorpus: 'test/feature/binary/LinkCorpus.test.js' },
+    command: (name) => ({
       bin: process.execPath,
-      args: ['--test', '--test-reporter=tap', Path.join('test', 'feature', 'binary', 'LinkCorpus.test.js')],
+      args: ['--test', '--test-reporter=tap', Path.join('test', 'feature', 'binary', name + '.test.js')],
       env: nestedTestEnv(),
     }),
   },
   {
     ...CORPUS_LANES.find((lane) => 'go' === lane.target)!,
-    runner: 'test/feature/binary/link_corpus_test.go',
-    command: () => {
+    runners: { LinkCorpus: 'test/feature/binary/link_corpus_test.go' },
+    command: (name) => {
       const go = toolchain('go')
       return null == go ? null :
-        { bin: go, args: ['test', '-count=1', './test/feature/binary/', '-run', 'TestLinkCorpus', '-v'] }
+        { bin: go, args: ['test', '-count=1', './test/feature/binary/', '-run', '^Test' + name + '$', '-v'] }
     },
   },
 ]
 
-describe('the link sections of the corpus run from a generated SDK', () => {
+describe('the file sections of the corpus run from a generated SDK', () => {
 
   let tmp = ''
 
   before(() => {
-    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-linkcorpus-'))
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-filecorpus-'))
     const testdir = Path.join(tmp, '.sdk', 'test')
     Fs.mkdirSync(testdir, { recursive: true })
-    const sets = Object.entries({ basic: BINARY_CASES, ...LINK_SETS }).map(([name, set]) => [name, { set }])
+    const sections = Object.assign({ basic: BINARY_CASES }, ...Object.values(FILE_CORPUS))
+    const sets = Object.entries(sections).map(([name, set]) => [name, { set }])
     Fs.writeFileSync(Path.join(testdir, 'test.json'),
       JSON.stringify({ feature: { binary: Object.fromEntries(sets) } }, inKeyOrder, 2))
   })
@@ -7186,32 +7194,36 @@ describe('the link sections of the corpus run from a generated SDK', () => {
     if ('' !== tmp) removeTree(tmp)
   })
 
-  for (const lane of LINK_CORPUS_LANES) {
-    const { target } = lane
-    test(target + ': every case of a link runs against the generated client', async (t) => {
+  for (const { target, needs, prepare, runners, command } of FILE_CORPUS_LANES) {
+    test(target + ': every shared case of a file runs against the generated client', async (t) => {
       const sdkroot = Path.join(tmp, target)
       const files = await generateTo(target, sdkroot,
         SECRETS_MODEL + '\n' + SIGNING_ASIDE + '\n' + laneModel(target), EVERY_FEATURE)
-      ok(null != files[lane.runner], target + ': no runner of the link cases')
-      const cmd = lane.command()
-      if (null == cmd) return t.skip('no usable ' + target + ' toolchain here (' + lane.needs + ')')
-      const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+      const names = Object.keys(runners)
+      deepStrictEqual(names.filter((name) => null == files[runners[name]]), [], target + ': a runner is not generated')
+      if (null == command(names[0])) return t.skip('no usable ' + target + ' toolchain here (' + needs + ')')
+      const notready = null == prepare ? null : prepare(sdkroot)
       ok(null == notready, target + ': ' + notready)
-      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
-      ok(ran.ok, target + ': the link cases FAILED:\n' + failedTail(ran.out))
-      for (const [name, set] of Object.entries(LINK_SETS)) {
-        const counted = ran.out.match(ranLine('binary\\.' + name))
-        ok(null != counted, target + ': the runner did not run feature.binary.' + name + ':\n' + tail(ran.out))
-        t.diagnostic(target + ': ' + counted![0])
-        strictEqual(Number(counted![1]), set.length, counted![0])
-        strictEqual(Number(counted![2]), set.length, counted![0])
+      for (const name of names) {
+        const cmd = command(name)!
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+        ok(ran.ok, target + ': ' + name + ' FAILED:\n' + failedTail(ran.out))
+        for (const [section, set] of Object.entries(FILE_CORPUS[name])) {
+          const counted = ran.out.match(ranLine('binary\\.' + section))
+          ok(null != counted, target + ': ' + name + ' did not run feature.binary.' + section + ':\n' + tail(ran.out))
+          t.diagnostic(target + ': ' + counted![0])
+          strictEqual(Number(counted![1]), set.length, counted![0])
+          strictEqual(Number(counted![2]), set.length, counted![0])
+        }
       }
 
-      // The runner of the binary section reads its own cases alone.
-      const basic = CORPUS_LANES.find((one) => target === one.target)!.command()!
-      const beside = run(basic.bin, basic.args, sdkroot, basic.env)
-      ok(beside.ok && ranLine('binary').test(beside.out),
-        target + ': the corpus runner fails beside the link cases:\n' + failedTail(beside.out))
+      // The runner of the basic section reads its own cases alone.
+      const basic = CORPUS_LANES.find((one) => target === one.target)?.command()
+      if (null != basic) {
+        const beside = run(basic.bin, basic.args, sdkroot, basic.env)
+        ok(beside.ok && ranLine('binary').test(beside.out),
+          target + ': the corpus runner fails beside the other sections:\n' + failedTail(beside.out))
+      }
     })
   }
 })
@@ -18373,7 +18385,7 @@ describe('the README examples run for a slug carrying the word client', () => {
           'export job file example', FILE_EXAMPLE)
       })
 
-    if (LINK_CORPUS_LANES.some(({ target }) => target === lane.target)) {
+    if (FILE_CORPUS_LANES.some(({ target }) => target === lane.target)) {
       test(lane.target + ': the README file examples run for slots that a link moves, or an upload session at one',
         async (t) => {
           await readmeLane(t, lane, lane.target + '-links', laneModel(lane.target), /`Clip`.*keep file content/,

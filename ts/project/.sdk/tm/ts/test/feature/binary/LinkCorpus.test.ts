@@ -3,7 +3,7 @@ import type { Got, Kind, World } from './CorpusSupport'
 
 import { place } from '../../utility/index'
 import { CONFIG, directOps, held, linkSlots, needs, PROBE, signature, stating } from './BinarySupport'
-import { bytesOf, differs, filledIn, lacksOf, note, ORIGIN, recorded, runSections, runSteps } from './CorpusSupport'
+import { bytesOf, changed, differs, filledIn, lacksOf, note, ORIGIN, recorded, runSections, runSteps } from './CorpusSupport'
 
 
 // The shared cases of a file that goes by a link which an answer hands out, and of
@@ -142,18 +142,13 @@ function handleOf(world: LinkWorld, step: any): any {
 }
 
 
-// The last token, or else the last link's URL, with what a step states: null takes one out.
-function tokenOf({ token, url }: LinkWorld, given: any): any {
-  return null == given || 'object' !== typeof given || Array.isArray(given) ? given :
-    Object.fromEntries(Object.entries({ url, ...token, ...given }).filter(([, value]) => null != value))
-}
-
-
 async function call(world: LinkWorld, step: any, ctrl: any): Promise<any> {
   const { client, ref } = world
   const { source, opts } = step
+  // The last token, or else the last link's URL.
+  const token = changed({ url: world.url, ...world.token }, step.token)
   if ('abort' === step.do) {
-    return client.binary.abort(tokenOf(world, step.token), ctrl)
+    return client.binary.abort(token, ctrl)
   }
   if ('call' === step.do) {
     const answered = await world.ent[ref.op](needs(ref.point).data, ctrl)
@@ -171,7 +166,7 @@ async function call(world: LinkWorld, step: any, ctrl: any): Promise<any> {
   }
   const given = 'string' === typeof source ? source : bytesOf(world, source ?? {})
   return handle.put(null == source?.type ? given : client.binary.bytes(given, { type: source.type }),
-    undefined === step.token ? opts : { ...opts, resume: tokenOf(world, step.token) }, ctrl)
+    undefined === step.token ? opts : { ...opts, resume: token }, ctrl)
 }
 
 
