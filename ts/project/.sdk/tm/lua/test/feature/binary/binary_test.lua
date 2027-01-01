@@ -125,6 +125,7 @@ while true do
     for k, v in pairs(headers) do hs[#hs + 1] = hex(k) .. "=" .. hex(v) end
     log:write(hex(method or ""), " ", hex(url), " ", table.concat(hs, ","), " ", hex(body), " ", came, "\n")
     log:close()
+    if fault == "late" then socket.sleep(1.5) end
     local function send(status, h, content)
       local out = { "HTTP/1.1 " .. status .. " X\r\n" }
       for k, v in pairs(h) do out[#out + 1] = k .. ": " .. v .. "\r\n" end
@@ -3072,6 +3073,48 @@ local function transport_cases(listener)
   end
 
   if write ~= nil then
+    -- A project may start retry for every client, which asks again after an error.
+    local function putting(base, opts, more)
+      local features = { retry = { active = false } }
+      for k, v in pairs(more or {}) do features[k] = v end
+      local c = client(base, opts, nil, features)
+      return c, function(source)
+        local _, h = handle(c, write)
+        return h:put(source)
+      end
+    end
+
+    add("an upload from memory runs on past the connect limit while it moves", function()
+      local bytes = string.sub(string.rep("0123456789abcde", 14000), 1, 200000)
+      set_fault("late")
+      local _, put = putting(listener, { connect = 1000, idle = 20000 })
+      assert(put(bytes))
+      local came = arrivals()[1]
+      assert.are.equal("200000", came.headers["content-length"])
+      assert.is_true(bytes == came.body, "its bytes")
+      _, put = putting(listener, { connect = 20000, idle = 300 })
+      local err = refused(function() return put(bytes) end)
+      assert.are.same({ "timeout", { kind = "idle", ms = 300 } }, { code_of(err), err.timeout }, msg_of(err))
+    end)
+
+    if pcall(require, "ssl") then
+      add("a connection that is never made ends at the connect limit", function()
+        local mute = string.gsub(listener, "^http:", "https:")
+        for _, on in ipairs({ {}, { "timeout" }, { "retry", "timeout" } }) do
+          local more = {}
+          for _, name in ipairs(on) do
+            more[name] = support.featured(name) and { active = true } or nil
+          end
+          local c, put = putting(mute, { connect = 300, idle = 20000 }, more)
+          local sources = { "FILE", has("stream") and c.binary.stream(function() return nil end, { size = 4 }) or nil }
+          for _, source in ipairs(sources) do
+            local err = refused(function() return put(source) end)
+            assert.are.same({ "timeout", { kind = "connect", ms = 300 } }, { code_of(err), err.timeout }, msg_of(err))
+          end
+        end
+      end)
+    end
+
     add("H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails", function()
       local action = action_of(write.point)
       redirected(function(c, source)

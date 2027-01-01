@@ -502,6 +502,21 @@ class TestTimeoutFeature:
         assert "timeout" == getattr(res["error"], "code", None), res["error"]
         assert 1 == body.released, "the late answer was let go %d time(s)" % body.released
 
+    @pytest.mark.skipif(not has_feature("retry"), reason="retry not in this SDK")
+    def test_a_deadline_ends_the_retry_beneath_it(self):
+        asked = []
+
+        def server(_ctx, url, fetchdef):
+            asked.append(url)
+            fetchdef["signal"].wait(5)
+            return None, Exception("the request was ended")
+
+        h = make_client([{"name": "retry", "options": {"minDelay": 1}},
+                         {"name": "timeout", "options": {"ms": 30}}], server=server)
+        res = h.op(op="load")
+        assert "timeout" == getattr(res["error"], "code", None), res["error"]
+        assert 1 == len(asked), "requests"
+
 
 _FILL = "x" * 20
 _FILE = {"kind": "raw", "media": "image/png", "binary": True}

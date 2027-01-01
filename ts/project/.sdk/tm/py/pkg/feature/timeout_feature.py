@@ -4,9 +4,27 @@ from __future__ import annotations
 import threading
 import time
 
+from projectname_sdk.core.control import signal_set
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.utility.result_body import read_ahead
 from projectname_sdk.utility.transfer import cancel_body, transfer_of
+
+
+# The signal of a request under a deadline, set with the caller's or past it, which a
+# retry beneath ends at.
+class _Deadline:
+    def __init__(self, end, signal):
+        self.end = end
+        self.signal = signal
+
+    def is_set(self):
+        return self.end <= time.monotonic() or signal_set(self.signal)
+
+    def wait(self, timeout=None):
+        end = self.end if timeout is None else min(self.end, time.monotonic() + timeout)
+        while not self.is_set() and time.monotonic() < end:
+            time.sleep(min(0.01, max(0.0, end - time.monotonic())))
+        return self.is_set()
 
 
 # Per-request timeout. Wraps the active transport with a deadline of `ms`
@@ -57,6 +75,7 @@ class ProjectNameTimeoutFeature(ProjectNameBaseFeature):
 
         start = self._now()
         fetchdef["deadline"] = time.monotonic() + fetchdef["timeout"]
+        fetchdef["signal"] = _Deadline(fetchdef["deadline"], fetchdef.get("signal"))
 
         def late():
             return self._now() - start > ms

@@ -3231,8 +3231,9 @@ class ProjectNameBinaryTransportTest < Minitest::Test
     [calls, fetch]
   end
 
-  def self.client(base, opts = {})
-    ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => base, "auth" => { "active" => false }, "feature" => { "binary" => { "active" => true }.merge(opts) } }))
+  def self.client(base, opts = {}, features = {})
+    ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => base, "auth" => { "active" => false },
+      "feature" => { "binary" => { "active" => true }.merge(opts) }.merge(features) }))
   end
 
   READ = H::READ
@@ -3423,6 +3424,52 @@ class ProjectNameBinaryTransportTest < Minitest::Test
           quiet.close
         end
       end
+    end
+
+    limited = lambda do |t, kind, ms, &run|
+      err = H.refused(&run)
+      t.assert_equal ["timeout", { "kind" => kind, "ms" => ms }], [err.code, err.timeout], err.message
+    end
+
+    add("an upload from memory runs on past the connect limit while it moves") do |t|
+      bytes = ("0123456789abcde" * 14_000).byteslice(0, 200_000)
+      late = Listener.new do |s, head, asked|
+        asked << [head[/^content-length: *(\d+)/i, 1], s.read(bytes.bytesize)]
+        sleep 1.5
+        s.write("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}")
+      end
+      begin
+        put = ->(opts) { H.handle(client(late.base, opts, H::ONCE), WRITE).put(bytes) }
+        put.call({ "connect" => 1000, "idle" => 20_000 })
+        t.assert [["200000", bytes]] == late.asked, "its length and its bytes"
+        limited.call(t, "idle", 300) { put.call({ "connect" => 20_000, "idle" => 300 }) }
+      ensure
+        late.close
+      end
+    end
+
+    add("a connection that is never made ends at the connect limit") do |t|
+      [[], ["timeout"], %w[timeout retry]].each do |on|
+        more = on.select { |name| (T::CONFIG["feature"] || {}).key?(name) }.to_h { |name| [name, { "active" => true }] }
+        # A listener that reads a line, as no handshake ends one.
+        sdk = client(EARLY.base.sub("http:", "https:"), { "connect" => 300, "idle" => 20_000 }, H::ONCE.merge(more))
+        sources = ["FILE"]
+        # A retry sends no stream again.
+        sources << sdk.binary.stream(["FILE"], { "size" => 4 }) if T.has?("stream") && on.size < 2
+        sources.each { |source| limited.call(t, "connect", 300) { H.handle(sdk, WRITE).put(source) } }
+      end
+    end
+
+    add("a supplied fetch has the time that an upload from memory may take") do |t|
+      put = lambda do |seconds, opts|
+        _calls, fetch = scripted do
+          sleep seconds
+          H.json("{}")
+        end
+        H.handle(H.via(fetch, opts, {}, H::ONCE), WRITE).put(FILE)
+      end
+      t.assert put.call(0.4, { "connect" => 100, "idle" => 20_000 })
+      limited.call(t, "idle", 200) { put.call(5, { "connect" => 100, "idle" => 200 }) }
     end
 
     add("an upload answered before it was read whole ends with that answer") do |t|

@@ -60,10 +60,24 @@ sub _http_client {
     delete @stated{ grep { 'host' eq lc } keys %stated };
     $args = { %$args, headers => \%stated };
     my $done = $self->SUPER::_prepare_headers_and_cb($request, $args, @more);
+    $request->{cb} = _told(\$args->{content}, $ProjectNameHTTPHandle::MOVED)
+      if $request->{cb} && !ref $args->{content} && $ProjectNameHTTPHandle::MOVED;
     return $done unless $ProjectNameHTTPHandle::BARE;
     delete @{ $request->{headers} }{qw(user-agent content-type)};
     $request->{headers}{lc $_} = $args->{headers}{$_} for keys %{ $args->{headers} || {} };
     return $done;
+  }
+
+  # A transfer's body held in memory, in pieces: its clock is told of each.
+  sub _told {
+    my ($content, $moved) = @_;
+    my $at = 0;
+    return sub {
+      $moved->();
+      my $piece = $at < length $$content ? substr($$content, $at, $ProjectNameUtilities::PIECE) : '';
+      $at += length $piece;
+      return $piece;
+    };
   }
 
   # HTTP::Tiny tries once more by itself where a connection broke, as the start
@@ -87,6 +101,8 @@ sub _http_client {
   our $MOST;
   # Whether the request that runs is bare.
   our $BARE;
+  # What to call as each piece of the request that runs goes.
+  our $MOVED;
   # Whether the request that runs is not to go again by itself.
   our $ONCE;
   # The deadline of the request that runs, an instant of Time::HiRes::time().
@@ -531,6 +547,7 @@ sub _send_once {
 
   my $tiny = _http_client(%new_args);
   local $ProjectNameHTTPHandle::BARE = is_bare($fetchdef);
+  local $ProjectNameHTTPHandle::MOVED = $fetchdef->{moved};
   # A file sent to a link is answered as a stream too: little of its answer is read.
   return _stream_once($tiny, $method, $fullurl, $opts, $fetchdef->{signal}, $limits->{idle}, !$download)
     if ($download || 'link' eq ($transfer->{via} // ''))
@@ -832,7 +849,7 @@ $REGISTRY{fetcher} = sub {
     my $follows = $governed && (!defined $def->{redirect} || 'follow' eq $def->{redirect});
     return $follows ? follow_redirects($ctx, $base, $fullurl, $def) : $base->($fullurl, $def);
   };
-  return defined transfer_of($ctx, $fetchdef) ? timed_transfer($ctx, $fetchdef, $send)
+  return defined transfer_of($ctx, $fetchdef) ? timed_transfer($ctx, $fetchdef, $send, !defined $sys_fetch)
     : $send->($fetchdef);
 };
 

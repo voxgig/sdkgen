@@ -751,6 +751,19 @@ class FeatureTest < Minitest::Test
     assert_equal [2, 7, "header"], h.track(:@_cost)["last"].values_at("attempts", "amount", "source")
   end
 
+  def test_timeout_a_deadline_ends_the_retry_beneath_it
+    %w[timeout retry].each { |name| skip_unless_feature(name) }
+    asked = 0
+    server = ->(_fctx, _u, _fd) {
+      asked += 1
+      sleep(5)
+      [nil, "the request was ended"]
+    }
+    h = harness([fspec("retry", "minDelay" => 1), fspec("timeout", "ms" => 30)], server: server)
+    assert_equal "timeout", h.op["error"].code
+    assert_equal 1, asked, "requests"
+  end
+
   def test_timeout_inactive_does_not_wrap
     skip_unless_feature("timeout")
     h = harness([fspec("timeout", "active" => false)])

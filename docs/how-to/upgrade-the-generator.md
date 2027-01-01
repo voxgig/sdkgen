@@ -8930,6 +8930,31 @@ These faults are gone as well:
 - On Python 3.12, a stream that an upload has not read to its end is closed
   when the call ends. It stayed open as long as the call's error.
 
+### Expect an upload from memory to run as long as it moves
+
+The `connect` limit of a file transfer ends with the first byte that moves.
+Nothing saw the bytes of an upload held in memory move, so one that took
+longer than `connect`, 10 seconds by default, failed with `timeout`. Now it
+[runs as long as it moves](../reference/features.md#timeout) in `ts`, `js`,
+`go`, `py`, `php`, `perl`, and `lua`, as it did in `rb`. If you raised
+`connect` for the sake of such uploads, you can take that out.
+
+A `system.fetch` of yours is given the bytes as before, and has more time for
+them: `connect` and one `idle` for each 64 KB.
+
+These faults of the time limits are gone as well:
+
+- In `lua`, a download over `https` that paused for a tenth of a second failed
+  as one cut short, and no limit of a file transfer held.
+- A connection that is never made ends at `connect`. In `ts` and `js`, the
+  upload of a stream ended at `idle`. In `php` and `lua`, the error had no
+  `timeout` code, and `lua` gave a host that does not answer the TLS handshake
+  a minute.
+- The deadline of `timeout` ends a `retry` beneath it. In `perl`, a call to a
+  server that stopped answering went on for two minutes. In `php`, each attempt
+  had the whole deadline. In `lua`, a call over `https` could raise an error of
+  the HTTP library. In `py`, a further attempt could start.
+
 ### Expect a stream that breaks or does not fit its `size` to leave no file
 
 An upload from a stream could leave a part of a file, or an empty one, on a

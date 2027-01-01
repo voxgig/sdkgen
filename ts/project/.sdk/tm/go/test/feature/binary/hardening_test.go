@@ -1468,6 +1468,63 @@ func unreadListener(t *testing.T) string {
 	return "http://" + ln.Addr().String()
 }
 
+// A listener that takes every request whole, and answers those below /late
+// after a while; and what it took there.
+func slowListener(t *testing.T) (string, func() string) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if nil != err {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	var mu sync.Mutex
+	var took bytes.Buffer
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if nil != err {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				late := false
+				buf := make([]byte, 65536)
+				for first := true; ; first = false {
+					n, err := conn.Read(buf)
+					if nil != err {
+						return
+					}
+					if first && strings.Contains(string(buf[:n]), " /late/") {
+						late = true
+						time.AfterFunc(2*time.Second, func() {
+							fmt.Fprint(conn, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n"+
+								"content-length: 2\r\nconnection: close\r\n\r\n{}")
+						})
+					}
+					if late {
+						mu.Lock()
+						took.Write(buf[:n])
+						mu.Unlock()
+					}
+				}
+			}(conn)
+		}
+	}()
+	return "http://" + ln.Addr().String(), func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return took.String()
+	}
+}
+
+// The error names the limit that the transfer ran into.
+func limited(t *testing.T, err error, kind string, ms int) {
+	t.Helper()
+	limit := refused(t, err, "timeout").(*sdk.ProjectNameError).Timeout
+	if kind != limit["kind"] || ms != limit["ms"] {
+		t.Fatalf("%v, not %s %d: %v", limit, kind, ms, err)
+	}
+}
+
 func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 	out := []kase{}
 	add := func(name string, run func(t *testing.T)) {
@@ -1762,6 +1819,71 @@ func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 					}
 				}
 			}
+		})
+
+		add("an upload from memory runs on past the connect limit while it moves", func(t *testing.T) {
+			base, took := slowListener(t)
+			file := whole()[:200000]
+			_, h := handleOf(t, newClient(t, base+"/late", map[string]any{"connect": 1000, "idle": 20000}, nil), write)
+			if _, err := h.Put(bg(), file, nil, nil); nil != err {
+				t.Fatal(err)
+			}
+			head, body, _ := strings.Cut(took(), "\r\n\r\n")
+			if !strings.Contains(strings.ToLower(head)+"\r\n", "\r\ncontent-length: 200000\r\n") || string(file) != body {
+				t.Fatalf("%s\n%d bytes", head, len(body))
+			}
+
+			_, h = handleOf(t, newClient(t, base, map[string]any{"connect": 20000, "idle": 300}, nil), write)
+			_, err := h.Put(bg(), file, nil, nil)
+			limited(t, err, "idle", 300)
+		})
+
+		add("a connection that is never made ends at the connect limit", func(t *testing.T) {
+			base, _ := slowListener(t)
+			base = strings.Replace(base, "http:", "https:", 1)
+			binary := map[string]any{"active": true, "connect": 300, "idle": 20000}
+			for _, on := range [][]string{{}, {"timeout"}, {"timeout", "retry"}} {
+				feature := map[string]any{"binary": binary}
+				for _, name := range on {
+					if featured(name) {
+						feature[name] = map[string]any{"active": true}
+					}
+				}
+				client := newClient(t, base, nil, map[string]any{"feature": feature})
+				sources := []any{[]byte("FILE")}
+				// A retry sends no stream again.
+				if has["stream"] && len(on) < 2 {
+					streamed, err := client.Binary.Stream(bytes.NewBufferString("FILE"), map[string]any{"size": 4})
+					if nil != err {
+						t.Fatal(err)
+					}
+					sources = append(sources, streamed)
+				}
+				for _, source := range sources {
+					_, h := handleOf(t, client, write)
+					_, err := h.Put(bg(), source, nil, nil)
+					limited(t, err, "connect", 300)
+				}
+			}
+		})
+
+		add("a supplied fetch has the time that an upload from memory may take", func(t *testing.T) {
+			late := scripted(func(string, map[string]any, int) (map[string]any, error) {
+				time.Sleep(400 * time.Millisecond)
+				return jsonAnswer(200, `{"id":"p1"}`), nil
+			})
+			_, h := handleOf(t, via(t, late, map[string]any{"connect": 100, "idle": 20000}, nil), write)
+			if _, err := h.Put(bg(), []byte("FILE"), nil, nil); nil != err {
+				t.Fatal(err)
+			}
+			never := scripted(func(_ string, def map[string]any, _ int) (map[string]any, error) {
+				signal := def["signal"].(context.Context)
+				<-signal.Done()
+				return nil, signal.Err()
+			})
+			_, h = handleOf(t, via(t, never, map[string]any{"connect": 100, "idle": 200}, nil), write)
+			_, err := h.Put(bg(), []byte("FILE"), nil, nil)
+			limited(t, err, "idle", 200)
 		})
 	}
 

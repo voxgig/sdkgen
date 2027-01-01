@@ -276,19 +276,32 @@ type transferTimer struct {
 }
 
 func (t *transferTimer) arm(kind string) {
+	ms := t.idle
+	if "connect" == kind {
+		ms = t.connect
+	}
+	t.armFor(kind, ms, time.Duration(ms)*time.Millisecond)
+}
+
+const bodyPiece = 65536
+
+// Where nothing tells how far a body held in memory has got, its answer has
+// the time that its bytes may take.
+func (t *transferTimer) armUnseen(bytes int) {
+	wait := math.Min((float64(t.idle)*math.Ceil(float64(bytes)/bodyPiece)+float64(t.connect))*1e6, 1<<62)
+	t.armFor("idle", t.idle, time.Duration(wait))
+}
+
+func (t *transferTimer) armFor(kind string, ms int, wait time.Duration) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if nil != t.timer {
 		t.timer.Stop()
 	}
-	ms := t.idle
-	if "connect" == kind {
-		ms = t.connect
-	}
 	if nil != t.expired || nil == t.ctx || ms <= 0 {
 		return
 	}
-	t.timer = time.AfterFunc(time.Duration(ms)*time.Millisecond, func() {
+	t.timer = time.AfterFunc(wait, func() {
 		t.mu.Lock()
 		if nil == t.expired && nil != t.ctx {
 			t.expired = timeoutError(t.ctx, kind, ms)
@@ -417,12 +430,12 @@ func checkEmpty(def map[string]any) error {
 // Runs one exchange of a file transfer under its connect and idle limits:
 // connect until the first byte moves either way (request body sent or
 // response headers read), then idle between bytes sent and while a read of
-// the response body waits on the network. Each expiry aborts the exchange
-// and fails it with `timeout`.
-func timedTransfer(ctx *core.Context, fetchdef map[string]any,
+// the response body waits on the network. A transport that `tells` of each
+// piece of a body held in memory finds the clock under `timed`.
+func timedTransfer(ctx *core.Context, fetchdef map[string]any, tells bool,
 	send func(ctx *core.Context, def map[string]any) (any, error)) (any, error) {
 	connect, idle := TransferLimits(ctx)
-	if true == fetchdef["timed"] || (connect <= 0 && idle <= 0) {
+	if nil != fetchdef["timed"] || (connect <= 0 && idle <= 0) {
 		return send(ctx, fetchdef)
 	}
 
@@ -445,8 +458,17 @@ func timedTransfer(ctx *core.Context, fetchdef map[string]any,
 	}
 	def["signal"] = cctx
 	def["timed"] = true
-	if body, ok := def["body"].(io.Reader); ok {
+	unseen := 0
+	switch body := def["body"].(type) {
+	case io.Reader:
 		def["body"] = &tickingReader{inner: body, timer: t}
+	case []byte:
+		unseen = len(body)
+	case string:
+		unseen = len(body)
+	}
+	if tells {
+		def["timed"], unseen = t, 0
 	}
 	if reopen, ok := fetchdef["reopen"].(func() io.Reader); ok {
 		def["reopen"] = func() io.Reader { return &tickingReader{inner: reopen(), timer: t} }
@@ -465,7 +487,11 @@ func timedTransfer(ctx *core.Context, fetchdef map[string]any,
 	// An answer that lands once the limit has lapsed is let go.
 	var mu sync.Mutex
 	gone := false
-	t.arm("connect")
+	if 0 < unseen {
+		t.armUnseen(unseen)
+	} else {
+		t.arm("connect")
+	}
 	go func() {
 		res, err := send(&own, def)
 		mu.Lock()

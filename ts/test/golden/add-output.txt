@@ -832,7 +832,7 @@ tm/go/utility/done.go f6b6969cae89
 tm/go/utility/feature_add.go 0b62e5d1c8db
 tm/go/utility/feature_hook.go 7efab96be0c6
 tm/go/utility/feature_init.go 0d383f1d688b
-tm/go/utility/fetcher.go ba6256f547f4
+tm/go/utility/fetcher.go e9f5e0acf783
 tm/go/utility/graphql.go f8de9588c0f1
 tm/go/utility/make_context.go c30482d43cbb
 tm/go/utility/make_error.go 5b89a4973065
@@ -859,7 +859,7 @@ tm/go/utility/result_basic.go dabc3082aecf
 tm/go/utility/result_body.go c24c1b0a79a8
 tm/go/utility/result_headers.go 1bf8bf65b390
 tm/go/utility/struct/voxgigstruct.go 4332da0dc300
-tm/go/utility/transfer.go a52ca9870b85
+tm/go/utility/transfer.go c542dc0b7497
 tm/go/utility/transfer_test.go d44ea42ef3cc
 tm/go/utility/transform_request.go d8b5a099fc2a
 tm/go/utility/transform_response.go e2c68c7d7b6a
@@ -1115,7 +1115,7 @@ tm/js/src/utility/DoneUtility.js 4119c7a6689e
 tm/js/src/utility/FeatureAddUtility.js b55ddd4b1dbd
 tm/js/src/utility/FeatureHookUtility.js 7244239757cd
 tm/js/src/utility/FeatureInitUtility.js 410995651a29
-tm/js/src/utility/FetcherUtility.js 8a16becd3f17
+tm/js/src/utility/FetcherUtility.js ab7f3dae08bd
 tm/js/src/utility/GraphqlUtility.js b97159749f10
 tm/js/src/utility/MakeContextUtility.js 85aaaf7549a1
 tm/js/src/utility/MakeErrorUtility.js 20fdebded025
@@ -1145,7 +1145,7 @@ tm/js/src/utility/ResultBasicUtility.js a522374ab3b8
 tm/js/src/utility/ResultBodyUtility.js ed3c37978052
 tm/js/src/utility/ResultHeadersUtility.js fdce9805b2e9
 tm/js/src/utility/StructUtility.js a97ebbb616e4
-tm/js/src/utility/TransferUtility.js 5e786c02be70
+tm/js/src/utility/TransferUtility.js 7ce27e2b8931
 tm/js/src/utility/TransformRequestUtility.js 8859bbf6ec65
 tm/js/src/utility/TransformResponseUtility.js 8b13daf2caab
 tm/js/src/utility/Utility.js c1117e46debe
@@ -1158,7 +1158,7 @@ tm/js/test/codec.test.js 8681bf8cc262
 tm/js/test/construction.test.js ab7df06c6e35
 tm/js/test/definition-runner.js cfa1ef5783c5
 tm/js/test/exists.test.js ba7655664d5c
-tm/js/test/feature.test.js e4616c2561c2
+tm/js/test/feature.test.js 71813b28b535
 tm/js/test/feature/Corpus.test.js be58f95438ec
 tm/js/test/feature/harness.js b073f49f1393
 tm/js/test/filecontent.test.js 4180b10b4e15
@@ -1415,7 +1415,7 @@ tm/lua/utility/done.lua ce18eebd8efa
 tm/lua/utility/feature_add.lua 62698b02d140
 tm/lua/utility/feature_hook.lua 89800afb15a7
 tm/lua/utility/feature_init.lua 4778c7ccb8bf
-tm/lua/utility/fetcher.lua 7809e6387c30
+tm/lua/utility/fetcher.lua 09f1ebafc1f1
 tm/lua/utility/getonly.lua d6109bd6e738
 tm/lua/utility/graphql.lua d1a09cb88930
 tm/lua/utility/make_context.lua 453357de18e8
@@ -1449,8 +1449,8 @@ tm/lua/utility/sha.lua ce3291071de6
 tm/lua/utility/sign_digest.lua 3a4f6ba0a927
 tm/lua/utility/struct/regex.lua e87855c7d5a6
 tm/lua/utility/struct/struct.lua fb87ee0458b8
-tm/lua/utility/tls.lua 8607bacc0b31
-tm/lua/utility/transfer.lua c8a52a8d90ea
+tm/lua/utility/tls.lua 4d399522af95
+tm/lua/utility/transfer.lua 44def9ae664f
 tm/lua/utility/transform_request.lua b2c9c855ba7e
 tm/lua/utility/transform_response.lua 567896b753f4
 tm/lua/utility/unreadable_body.lua c42d6538413e
@@ -1629,7 +1629,7 @@ tm/perl/src/feature/base/.gitkeep e3b0c44298fc
 tm/perl/src/feature/test/.gitkeep e3b0c44298fc
 tm/perl/t/codec_test.t 5c65d9c7487c
 tm/perl/t/construction.t ad8c85310bfb
-tm/perl/t/feature.t 2d3066ce7139
+tm/perl/t/feature.t 9f9970718571
 tm/perl/t/feature_corpus.t 6d50a8a72a63
 tm/perl/t/filecontent.t 17e89ad97d9b
 tm/perl/t/netsim.t 3913cac84075
@@ -1657,7 +1657,7 @@ tm/perl/utility/done.pm 39805a50b510
 tm/perl/utility/feature_add.pm 92734ba5a343
 tm/perl/utility/feature_hook.pm 1aa1d34b7656
 tm/perl/utility/feature_init.pm ce60d84069c4
-tm/perl/utility/fetcher.pm 5d4ba5d56f36
+tm/perl/utility/fetcher.pm 445d4f79e447
 tm/perl/utility/graphql.pm 89e2330e48a5
 tm/perl/utility/make_context.pm ac110e01d837
 tm/perl/utility/make_error.pm d1481a4cc1ad
@@ -1685,7 +1685,7 @@ tm/perl/utility/register.pm 227f8a560c64
 tm/perl/utility/result_basic.pm f38ae6921562
 tm/perl/utility/result_body.pm e3788ac2ca48
 tm/perl/utility/result_headers.pm fad419a340ae
-tm/perl/utility/transfer.pm 9ad0001e6c8a
+tm/perl/utility/transfer.pm 5c93ec20766a
 tm/perl/utility/transform_request.pm c30f6f054310
 tm/perl/utility/transform_response.pm f43533f405e6
 
@@ -1754,7 +1754,7 @@ tm/php/src/feature/test/.gitkeep e3b0c44298fc
 tm/php/test/CodecTest.php de53970ea417
 tm/php/test/ConstructionTest.php 17f485a7cf7e
 tm/php/test/FeatureCorpusTest.php eb8983072418
-tm/php/test/FeatureTest.php 30b5c716feec
+tm/php/test/FeatureTest.php 1162778c7b9e
 tm/php/test/FileContentTest.php dc06f07d556f
 tm/php/test/NetsimTest.php c5deda9e727e
 tm/php/test/Omni.php d7f82c29bdf2
@@ -1774,7 +1774,7 @@ tm/php/utility/Done.php e255bb022cd0
 tm/php/utility/FeatureAdd.php 56fa1de6b948
 tm/php/utility/FeatureHook.php f1202f793bd9
 tm/php/utility/FeatureInit.php c656d852ef4c
-tm/php/utility/Fetcher.php 4d61076dce72
+tm/php/utility/Fetcher.php 8a8d5e34b7f4
 tm/php/utility/Graphql.php 2509e74f0c1d
 tm/php/utility/MakeContext.php f1de1402ecad
 tm/php/utility/MakeError.php 2bb4e7ce83ff
@@ -1886,7 +1886,7 @@ tm/py/pkg/utility/done.py 99479d3aeeea
 tm/py/pkg/utility/feature_add.py 57b992e90246
 tm/py/pkg/utility/feature_hook.py d3a83e401f90
 tm/py/pkg/utility/feature_init.py 855c429407ca
-tm/py/pkg/utility/fetcher.py 22e30c8e9309
+tm/py/pkg/utility/fetcher.py d8ca9daa9179
 tm/py/pkg/utility/graphql.py d37c196537fa
 tm/py/pkg/utility/make_context.py 05aa638d104a
 tm/py/pkg/utility/make_error.py d8a14452e645
@@ -1911,11 +1911,11 @@ tm/py/pkg/utility/prepare_params.py c8b5ace9bb74
 tm/py/pkg/utility/prepare_path.py 435362784dd5
 tm/py/pkg/utility/prepare_query.py 040ee52e360d
 tm/py/pkg/utility/register.py 0410940a4c72
-tm/py/pkg/utility/requests_fetch.py b167488863a4
+tm/py/pkg/utility/requests_fetch.py 43c380f6516a
 tm/py/pkg/utility/result_basic.py a569ceae13b4
 tm/py/pkg/utility/result_body.py 842bac318922
 tm/py/pkg/utility/result_headers.py 8b871706d4d7
-tm/py/pkg/utility/transfer.py db694e636d8b
+tm/py/pkg/utility/transfer.py 301d32c96467
 tm/py/pkg/utility/transform_request.py 2057e618fe36
 tm/py/pkg/utility/transform_response.py 9be8eeef8e2d
 tm/py/pkg/utility/voxgig_struct/__init__.py 1608e9ae60d8
@@ -1932,7 +1932,7 @@ tm/py/test/sdk-test-control.json ea9bf9046c8a
 tm/py/test/test_codec.py 1d1f3c5dda1a
 tm/py/test/test_concurrency.py 9a40d1830cc3
 tm/py/test/test_construction.py 4e2a6f76c5e9
-tm/py/test/test_feature.py 3bd8f077cda1
+tm/py/test/test_feature.py 3a6cd6207c90
 tm/py/test/test_feature_corpus.py ca385e9cf2fa
 tm/py/test/test_filecontent.py 73d331536504
 tm/py/test/test_netsim.py 1dec2387377c
@@ -2037,7 +2037,7 @@ tm/rb/test/codec_test.rb 3d6a9fee6995
 tm/rb/test/concurrency_test.rb 97fc8dfed690
 tm/rb/test/construction_test.rb b6b43465c999
 tm/rb/test/feature_corpus_test.rb de033ce56fb2
-tm/rb/test/feature_test.rb af49c9335d39
+tm/rb/test/feature_test.rb fcfc7e1708c7
 tm/rb/test/filecontent_test.rb 4e1044d07246
 tm/rb/test/netsim_test.rb e96a2be4181c
 tm/rb/test/omni.rb 048321855200
@@ -2062,7 +2062,7 @@ tm/rb/utility/done.rb 7ed10ffc621e
 tm/rb/utility/feature_add.rb e47bc76b2e97
 tm/rb/utility/feature_hook.rb 7e4ac0c1d5c1
 tm/rb/utility/feature_init.rb 26ccfa7f93dc
-tm/rb/utility/fetcher.rb 749584aa2f9b
+tm/rb/utility/fetcher.rb 8dce1ca0e236
 tm/rb/utility/graphql.rb d7adf149f49e
 tm/rb/utility/make_context.rb 9efb6a492727
 tm/rb/utility/make_error.rb c6355085dd54
@@ -2635,7 +2635,7 @@ tm/ts/src/utility/DoneUtility.ts a9d70ca914c6
 tm/ts/src/utility/FeatureAddUtility.ts 24de716a8fcf
 tm/ts/src/utility/FeatureHookUtility.ts b344060023d3
 tm/ts/src/utility/FeatureInitUtility.ts 16fb4a0f427e
-tm/ts/src/utility/FetcherUtility.ts 1233543fc91a
+tm/ts/src/utility/FetcherUtility.ts 585f514dd927
 tm/ts/src/utility/GraphqlUtility.ts 221d5bbf3384
 tm/ts/src/utility/MakeContextUtility.ts 67ca07cfaa14
 tm/ts/src/utility/MakeErrorUtility.ts d97cd55e7381
@@ -2665,7 +2665,7 @@ tm/ts/src/utility/ResultBasicUtility.ts 0ad8c87d5b09
 tm/ts/src/utility/ResultBodyUtility.ts 11b4b549f748
 tm/ts/src/utility/ResultHeadersUtility.ts 3324ad7c75f2
 tm/ts/src/utility/StructUtility.ts d9559121fc2d
-tm/ts/src/utility/TransferUtility.ts bf1f6378aa30
+tm/ts/src/utility/TransferUtility.ts cb31223ccba0
 tm/ts/src/utility/TransformRequestUtility.ts c387dd957cd7
 tm/ts/src/utility/TransformResponseUtility.ts 873238e3e426
 tm/ts/src/utility/Utility.ts ced6f05b1e27
@@ -2678,7 +2678,7 @@ tm/ts/test/codec.test.ts e02da1f0b742
 tm/ts/test/construction.test.ts d9a40fdd8cf6
 tm/ts/test/definition-runner.ts b4e24189abe0
 tm/ts/test/exists.test.ts 0b0e94cf2d76
-tm/ts/test/feature.test.ts fb4746f9bd10
+tm/ts/test/feature.test.ts 38b48704d0a5
 tm/ts/test/feature/Corpus.test.ts 894d22a5e5f4
 tm/ts/test/feature/harness.ts f47a33cb4321
 tm/ts/test/filecontent.test.ts d764cb1c43b2

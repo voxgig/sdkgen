@@ -934,6 +934,26 @@ describe("feature", function()
       assert.are.equal(1, answer.released, "the late answer was let go " .. answer.released .. " time(s)")
     end)
 
+    if has_feature("retry") and pcall(require, "socket") then it("a deadline ends the retry beneath it", function()
+      local socket = require("socket")
+      local asked = 0
+      local function server(_, _, fetchdef)
+        asked = asked + 1
+        local finish = socket.gettime() + 5
+        while socket.gettime() < finish and not fetchdef.signal() do
+          socket.sleep(0.005)
+        end
+        return nil, "the request was ended"
+      end
+      local h = make_client({ features = {
+        { name = "retry", options = { minDelay = 1 } },
+        { name = "timeout", options = { ms = 30 } },
+      }, server = server })
+      local res = h.op({ op = "load" })
+      assert.are.equal("timeout", res.error and res.error.code)
+      assert.are.equal(1, asked, "requests")
+    end) end
+
     -- Answers /quick after a tenth of a second. The others are never done:
     -- /still says nothing, /half stops inside its body, /slow drips it.
     local live_server = [[

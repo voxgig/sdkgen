@@ -35,8 +35,12 @@ my $MEDIA_TYPE = qr{\A(?:application|audio|font|image|message|model|multipart|te
 
 my $CANONICAL = JSON::PP->new->canonical->allow_nonref->allow_blessed->convert_blessed;
 
-# The fetch definitions already under a transfer's limits, by identity.
+# The fetch definitions already under a transfer's limits, by identity: each with
+# what a transport that tells of a body's moves asks for, and is given `moved`.
 Hash::Util::FieldHash::fieldhash(my %TIMED);
+
+# What a transport sends at once of a body held in memory.
+our $PIECE = 65536;
 
 # Windows perl has no Time::HiRes::alarm. Probing it cancels a pending
 # alarm, so the remainder is armed again.
@@ -698,18 +702,30 @@ sub alarmed {
   return !$own->{rang};
 }
 
+# How many pieces a body held in memory comes to, 0 for any other.
+# (Any $body) -> Int
+sub _pieces {
+  my ($body) = @_;
+  return defined $body && !ref $body ? int((length($body) + $PIECE - 1) / $PIECE) : 0;
+}
+
 # Runs one exchange of a file transfer under its connect and idle limits:
 # connect until the first byte moves either way (a request body chunk pulled
 # or the response headers read), then idle between bytes, the response body
 # included. Perl's transports are synchronous, so each limit is an alarm
 # around the blocking call, which it interrupts; the idle limit runs while a
-# read of the body is waiting, not while the caller holds the reader.
-# (ProjectNameContext $ctx, HashRef $fetchdef, CodeRef $send) -> (HashRef|undef, Any)
+# read of the body is waiting, not while the caller holds the reader. Of a body
+# held in memory a transport that `$tells` calls `moved` for each piece; one
+# that does not is given the time of them all.
+# (ProjectNameContext $ctx, HashRef $fetchdef, CodeRef $send, Bool $tells) -> (HashRef|undef, Any)
 sub timed_transfer {
-  my ($ctx, $fetchdef, $send) = @_;
+  my ($ctx, $fetchdef, $send, $tells) = @_;
   my ($connect, $idle) = transfer_limits($ctx);
-  return $send->($fetchdef) if $TIMED{$fetchdef} || (0 >= $connect && 0 >= $idle);
-  return socket_timed_transfer($ctx, $fetchdef, $send, $connect, $idle) unless $ALARM;
+  if (my $hear = $TIMED{$fetchdef}) {
+    return $send->($tells ? { %$fetchdef, moved => $hear->() } : $fetchdef);
+  }
+  return $send->($fetchdef) if 0 >= $connect && 0 >= $idle;
+  return socket_timed_transfer($ctx, $fetchdef, $send, $connect, $idle, $tells) unless $ALARM;
 
   my $phase = 'connect';
   my $expired;
@@ -718,24 +734,31 @@ sub timed_transfer {
     die $expired;
   } };
 
+  my $moved = sub { $phase = 'idle'; return _limit($own, $idle) };
   my $tick = sub {
     my ($source) = @_;
     return sub {
       die $expired if $expired;
       my $chunk = $source->();
-      $phase = 'idle';
-      _limit($own, $idle);
+      $moved->();
       return $chunk;
     };
   };
 
-  my %def = %$fetchdef;
+  # Not for a fetch of the caller's, which may keep what it is given.
+  my %def = (%$fetchdef, $tells ? (moved => $moved) : ());
   $def{body} = $tick->($fetchdef->{body}) if ref $fetchdef->{body} eq 'CODE';
   $def{reopen} = sub { $tick->($fetchdef->{reopen}->()) } if ref $fetchdef->{reopen} eq 'CODE';
-  $TIMED{ \%def } = 1;
+  # A retry beneath ends with the limit.
+  my $signal = $fetchdef->{signal};
+  $def{signal} = sub { return $expired || ProjectNameHelpers::cancelled($signal) ? 1 : 0 };
+  $TIMED{ \%def } = sub { $phase = 'connect'; _limit($own, $connect); return $moved };
 
+  my $unseen = $tells ? 0 : _pieces($fetchdef->{body});
+  $phase = 'idle' if $unseen;
+  my $first = !$unseen ? $connect : 0 < $idle ? $connect + $unseen * $idle : 0;
   my ($res, $err);
-  my $ok = eval { alarmed($connect, $own, sub { ($res, $err) = $send->(\%def) }); 1 };
+  my $ok = eval { alarmed($first, $own, sub { ($res, $err) = $send->(\%def) }); 1 };
   my $e = $@;
   if (!$ok || $expired) {
     cancel_body($res);
@@ -769,9 +792,9 @@ sub timed_transfer {
 # socket wait it ends is the limit's own error. A fetch that ignores
 # `limits` is held to neither, an upload's connect is held to its idle
 # limit, and a download's idle limit is no finer than the reader's poll.
-# (ProjectNameContext $ctx, HashRef $fetchdef, CodeRef $send, Any $connect, Any $idle) -> (HashRef|undef, Any)
+# (ProjectNameContext $ctx, HashRef $fetchdef, CodeRef $send, Any $connect, Any $idle, Bool $tells) -> (HashRef|undef, Any)
 sub socket_timed_transfer {
-  my ($ctx, $fetchdef, $send, $connect, $idle) = @_;
+  my ($ctx, $fetchdef, $send, $connect, $idle, $tells) = @_;
   my $phase = 'connect';
   my $expired = sub {
     my ($kind, $err) = @_;
@@ -779,15 +802,16 @@ sub socket_timed_transfer {
     return 0 < $ms && defined $err && !ref $err && $err =~ $SOCKET_TIMEOUT
       ? timeout_error($ctx, $kind, $ms) : undef;
   };
+  my $moved = sub { $phase = 'idle'; return };
   my $tick = sub {
     my ($source) = @_;
-    return sub { my $chunk = $source->(); $phase = 'idle'; return $chunk };
+    return sub { my $chunk = $source->(); $moved->(); return $chunk };
   };
 
-  my %def = (%$fetchdef, limits => { connect => $connect, idle => $idle });
+  my %def = (%$fetchdef, $tells ? (moved => $moved) : (), limits => { connect => $connect, idle => $idle });
   $def{body} = $tick->($fetchdef->{body}) if ref $fetchdef->{body} eq 'CODE';
   $def{reopen} = sub { $tick->($fetchdef->{reopen}->()) } if ref $fetchdef->{reopen} eq 'CODE';
-  $TIMED{ \%def } = 1;
+  $TIMED{ \%def } = sub { $phase = 'connect'; return $moved };
 
   my ($res, $err) = $send->(\%def);
   if (defined $err) {

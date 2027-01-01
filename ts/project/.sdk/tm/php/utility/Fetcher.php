@@ -139,6 +139,11 @@ class ProjectNameResponseStream implements \IteratorAggregate, \JsonSerializable
             $answered = $this->headed && CURLE_SEND_ERROR === ($info['result'] ?? null);
             if (is_array($info) && CURLE_OK !== $info['result'] && !$answered) {
                 $this->failed = curl_strerror($info['result']);
+                // cURL holds the connection to the connect limit as well, and may end it first.
+                if (CURLE_OPERATION_TIMEDOUT === $info['result'] && null === $this->moved && null !== $this->limits) {
+                    $this->expired = ProjectNameTransfer::timeoutError('connect', (int)$this->limits['connect']);
+                    $this->close();
+                }
             }
             $this->done = true;
             return;
@@ -612,6 +617,16 @@ class ProjectNameFetcher
         return [$file, function () use ($file) { @unlink($file); }];
     }
 
+    // The milliseconds that a request has: the timeout feature's, or what an
+    // attempt before this one has left of them.
+    private static function bound(array $fetchdef): int
+    {
+        $bound = $fetchdef['timeout'] ?? null;
+        $bound = is_numeric($bound) && 0 < $bound ? (int)$bound : 30000;
+        $end = $fetchdef['deadline'] ?? null;
+        return is_float($end) ? max(1, min($bound, (int)ceil(1000 * ($end - microtime(true))))) : $bound;
+    }
+
     // `$most` gives the most bytes to read of an answer that is text.
     private static function sendOnce(
         string $fullurl, string $method_str, array $fetchdef, ?array $trust = null, ?array $limits = null,
@@ -619,11 +634,11 @@ class ProjectNameFetcher
     ): array
     {
         if (null !== $trust && 'https' === strtolower((string)parse_url($fullurl, PHP_URL_SCHEME))) {
-            $bound = $fetchdef['timeout'] ?? null;
-            [$anchor, $refused] = self::trustAnchor($fullurl, $trust,
-                is_numeric($bound) && 0 < $bound ? (int)$bound : 30000);
+            $connect = (int)($limits['connect'] ?? 0);
+            $end = 0 < $connect ? microtime(true) + $connect / 1000 : INF;
+            [$anchor, $refused] = self::trustAnchor($fullurl, $trust, 0 < $connect ? $connect : self::bound($fetchdef));
             if (null !== $refused) {
-                return [null, $refused];
+                return [null, $end <= microtime(true) ? ProjectNameTransfer::timeoutError('connect', $connect) : $refused];
             }
             $trust['anchor'] = $anchor;
         } else {
@@ -672,9 +687,7 @@ class ProjectNameFetcher
             }
         }
 
-        // A bound in milliseconds, for a caller beneath the timeout feature.
-        $bound = $fetchdef['timeout'] ?? null;
-        $bound = is_numeric($bound) && 0 < $bound ? (int)$bound : 30000;
+        $bound = self::bound($fetchdef);
 
         // Prefer cURL when available — its header capture is reliable across
         // PHP versions, while file_get_contents + custom stream wrappers
@@ -932,21 +945,20 @@ class ProjectNameFetcher
     // libcurl's CURL_READFUNC_ABORT, which PHP has no name for.
     private const READ_ABORT = 0x10000000;
 
-    // A body read as it is sent, of the length that the headers state, else
-    // chunked: the headers with what that adds.
-    private static function curlUpload(\CurlHandle $ch, ProjectNameBodyReader $body, array $header_lines,
-        ?\Closure $moved = null): array
+    // A body read as it is sent, of its own length or the one that the headers
+    // state, else chunked: the headers with what that adds.
+    private static function curlUpload(\CurlHandle $ch, \Closure $read, array $header_lines,
+        ?\Closure $moved = null, ?int $length = null): array
     {
-        $length = null;
-        foreach ($header_lines as $line) {
+        foreach (null === $length ? $header_lines : [] as $line) {
             if (1 === preg_match('/^content-length:\s*(\d+)$/i', $line, $m)) {
                 $length = (int)$m[1];
             }
         }
         curl_setopt($ch, CURLOPT_UPLOAD, true);
-        curl_setopt($ch, CURLOPT_READFUNCTION, function ($_ch, $_fd, int $most) use ($body, $moved): string|int {
+        curl_setopt($ch, CURLOPT_READFUNCTION, function ($_ch, $_fd, int $most) use ($read, $moved): string|int {
             try {
-                $chunk = $body->read($most);
+                $chunk = $read($most);
             } catch (\Throwable $_e) {
                 // One thrown on is the end of the body to cURL, and the request
                 // whole: the reader keeps it for the caller.
@@ -983,7 +995,7 @@ class ProjectNameFetcher
         if (is_string($body_str)) {
             curl_setopt($ch, CURLOPT_POSTFIELDS, $body_str);
         } elseif ($body_str instanceof ProjectNameBodyReader) {
-            $header_lines = self::curlUpload($ch, $body_str, $header_lines);
+            $header_lines = self::curlUpload($ch, $body_str->read(...), $header_lines);
         }
         if (!empty($header_lines)) {
             curl_setopt($ch, CURLOPT_HTTPHEADER, $header_lines);
@@ -1091,11 +1103,20 @@ class ProjectNameFetcher
         curl_setopt($ch, CURLOPT_CONNECTTIMEOUT_MS, 0 < $limits['connect'] ? $limits['connect'] : 2147483647);
         curl_setopt($ch, CURLOPT_CUSTOMREQUEST, $method);
         curl_setopt($ch, CURLOPT_NOBODY, 'HEAD' === $method);
-        if (is_string($body)) {
+        if ('' === $body) {
             curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
-        } elseif ($body instanceof ProjectNameBodyReader) {
+        } elseif (null !== $body) {
+            // What is held in memory goes in pieces too, as the clock has to see it move.
+            $at = 0;
+            $read = $body instanceof ProjectNameBodyReader ? $body->read(...) :
+                function (int $most) use ($body, &$at): string {
+                    $piece = substr($body, $at, $most);
+                    $at += strlen($piece);
+                    return $piece;
+                };
             // No wait on a 100-continue before the body moves.
-            $header_lines = self::curlUpload($ch, $body, [...$header_lines, 'Expect:'], $stream->touch(...));
+            $header_lines = self::curlUpload($ch, $read, [...$header_lines, 'Expect:'], $stream->touch(...),
+                is_string($body) ? strlen($body) : null);
         }
         if (!empty($header_lines)) {
             curl_setopt($ch, CURLOPT_HTTPHEADER, $header_lines);

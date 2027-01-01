@@ -43,6 +43,7 @@ from test.feature.binary.binary_support import (
     call_args as _call,
     client_of as _client,
     declared as _declared,
+    featured,
     handle as _handle,
     held as _held,
     in_time as _in_time,
@@ -3149,6 +3150,43 @@ def _transport_cases(early_base, flood_base):
             port = urlsplit(early_base).port
             assert [] == [key for key, idle in _POOL.items() if idle and port == key[2]], "a broken connection is kept"
 
+        # The error names the limit that the transfer ran into.
+        def limited(sdk, source, kind, ms):
+            err = _refused(lambda: _handle(sdk, write)[1].put(source), "timeout")
+            assert {"kind": kind, "ms": ms} == err.timeout, err.timeout
+
+        @add("an upload from memory runs on past the connect limit while it moves")
+        def _():
+            file = _whole()[:200000]
+            for own in _transports():
+                TOOK.clear()
+                _handle(_client(early_base + "/late", {"connect": 1000, "idle": 20000}, own), write)[1].put(file)
+                head, _, body = TOOK[0].partition(b"\r\n\r\n")
+                assert re.search(rb"\r\ncontent-length: 200000\r\n", head + b"\r\n", re.I), head
+                assert file == body, len(body)
+                limited(_client(early_base + "/waits", {"connect": 20000, "idle": 300}, own), file, "idle", 300)
+
+        @add("a connection that is never made ends at the connect limit")
+        def _():
+            runs = [(own, []) for own in _transports()] + [({}, ["timeout"]), ({}, ["timeout", "retry"])]
+            for own, others in runs:
+                sdk = _client(early_base.replace("http:", "https:"), {"connect": 300, "idle": 20000}, own,
+                              {name: {"active": True} for name in others if featured(name)})
+                # A retry sends no stream again.
+                sources = [b"FILE"] + ([sdk.binary.stream(iter([b"FILE"]), {"size": 4})]
+                                       if has("stream") and "retry" not in others else [])
+                for source in sources:
+                    limited(sdk, source, "connect", 300)
+
+        @add("a supplied fetch has the time that an upload from memory may take")
+        def _():
+            import time
+
+            def after(seconds):
+                return _Scripted(lambda *_: time.sleep(seconds) or _json_answer(200, '{"id":"p1"}'))
+            _handle(_via(after(0.4), {"connect": 100, "idle": 20000}), write)[1].put(b"FILE")
+            limited(_via(after(1), {"connect": 100, "idle": 200}), b"FILE", "idle", 200)
+
         @add("a body that a connection of its own breaks is reported at once")
         def _():
             import time
@@ -3218,6 +3256,16 @@ def test_binary_hardening(hardening, name):
 
 
 ASKED = []
+TOOK = []
+
+
+# The SDK's own transport, and the one over requests where that package is here.
+def _transports():
+    try:
+        from projectname_sdk.utility.requests_fetch import requests_fetch
+    except ImportError:
+        return [{}]
+    return [{}, {"system": {"fetch": requests_fetch}}]
 
 
 # A raw listener, no HTTP library: it declares the whole file, sends part of
@@ -3267,11 +3315,19 @@ def _early_listener():
     def unread(conn, head):
         path = head.split(b" ")[1]
         try:
+            if path.startswith(b"/late/"):
+                conn.settimeout(1.5)
+                try:
+                    while part := conn.recv(65536):
+                        head += part
+                except TimeoutError:
+                    TOOK.append(head)
             conn.settimeout(3)
             while path.startswith(b"/waits/"):
                 if not conn.recv(65536):
                     return
-            conn.sendall(b"HTTP/1.1 " + (b"200 OK" if path.startswith(b"/done/") else b"413 Content Too Large") +
+            conn.sendall(b"HTTP/1.1 " + (b"200 OK" if path.startswith((b"/done/", b"/late/")) else
+                                         b"413 Content Too Large") +
                          b"\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}")
             conn.shutdown(socket.SHUT_WR)
             time.sleep(0.3)

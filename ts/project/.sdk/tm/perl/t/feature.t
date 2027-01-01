@@ -747,6 +747,21 @@ if (has_feature('timeout')) {
     ok($h->op->{ok}, 'timeout inactive does not wrap');
   }
 
+  if (has_feature('retry')) {
+    require Time::HiRes;
+    my $asked = 0;
+    # As HTTP::Tiny does, it answers the alarm's die as an error of its own.
+    my $server = sub {
+      $asked++;
+      my $end = Time::HiRes::time() + 5;
+      eval { Time::HiRes::sleep(0.005) while Time::HiRes::time() < $end && !$_[2]{signal}->(); 1 };
+      return (undef, 'the request was ended');
+    };
+    my $h = harness([fspec('retry', 'minDelay' => 1), fspec('timeout', 'ms' => 30)], server => $server);
+    is($h->op->{error}{code}, 'timeout', 'timeout: a call that a retry goes on with has its deadline');
+    is($asked, 1, 'timeout: a deadline ends the retry beneath it');
+  }
+
   {
     require Time::HiRes;
     my $clock = HarnessClock->new;
