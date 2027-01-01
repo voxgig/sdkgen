@@ -47,8 +47,8 @@ defmodule ProjectName.Feature.Binary.Plugin.Stream do
 
     Stream.transform(
       stream,
-      fn -> 0 end,
-      fn chunk, count ->
+      fn -> {0, []} end,
+      fn chunk, {count, last} ->
         chunk = if is_binary(chunk), do: chunk, else: IO.iodata_to_binary(chunk)
         count = count + byte_size(chunk)
 
@@ -59,19 +59,24 @@ defmodule ProjectName.Feature.Binary.Plugin.Stream do
 
         skip = max(0, offset - (count - byte_size(chunk)))
 
-        cond do
-          skip == 0 -> {[chunk], count}
-          skip < byte_size(chunk) -> {[binary_part(chunk, skip, byte_size(chunk) - skip)], count}
-          true -> {[], count}
-        end
+        rest =
+          cond do
+            skip == 0 -> [chunk]
+            skip < byte_size(chunk) -> [binary_part(chunk, skip, byte_size(chunk) - skip)]
+            true -> []
+          end
+
+        # A request is whole with the bytes declared, so the last go once the
+        # source has ended.
+        if count == size, do: {[], {count, last ++ rest}}, else: {rest, {count, last}}
       end,
-      fn count ->
+      fn {count, last} ->
         if size != nil and count != size do
           raise Context.make_error(ctx, "binary_source_refused",
             "A stream source gave #{count} of the #{size} bytes it declared.")
         end
 
-        {[], count}
+        {last, {count, last}}
       end,
       fn _ -> :ok end
     )

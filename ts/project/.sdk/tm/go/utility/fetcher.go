@@ -428,7 +428,7 @@ func followRedirects(ctx *core.Context, fetch func(string, map[string]any) (any,
 			}
 			spent := false
 			if nil != body {
-				body, spent = resendBody(def)
+				body, spent = ResendBody(def)
 			}
 			why := hopRefusal(ctx, transfer, def, from, next)
 			if "" == why && spent {
@@ -490,9 +490,9 @@ func followRedirects(ctx *core.Context, fetch func(string, map[string]any) (any,
 	}
 }
 
-// The body for another attempt: a stream only from its reopen, never a
-// stream read twice and never one buffered to make it re-sendable.
-func resendBody(def map[string]any) (any, bool) {
+// ResendBody is the body for another attempt: a stream only from its reopen,
+// never a stream read twice and never one buffered to make it re-sendable.
+func ResendBody(def map[string]any) (any, bool) {
 	if _, streamed := def["body"].(io.Reader); !streamed {
 		return def["body"], false
 	}
@@ -598,12 +598,16 @@ func defaultHTTPFetch(ctx *core.Context, first string, fullurl string, fetchdef 
 	if reopen, ok := fetchdef["reopen"].(func() io.Reader); ok && "manual" != fetchdef["redirect"] {
 		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(reopen()), nil }
 	}
-	// A streamed body is sent with its declared length, else chunked.
+	// A streamed body is sent with its declared length, else chunked. net/http
+	// writes a length of 0 only for a body known to be empty.
 	if _, streamed := fetchdef["body"].(io.Reader); streamed {
 		if headers, ok := fetchdef["headers"].(map[string]any); ok {
 			for k, v := range headers {
 				if n, perr := strconv.ParseInt(fmt.Sprint(v), 10, 64); strings.EqualFold(k, "content-length") && nil == perr {
 					req.ContentLength = n
+					if 0 == n {
+						req.Body, req.GetBody = http.NoBody, nil
+					}
 				}
 			}
 		}
@@ -872,6 +876,10 @@ func fetcherUtil(ctx *core.Context, fullurl string, fetchdef map[string]any) (an
 	follows := governed(ctx, fetchdef) && ("" == redirect || "follow" == redirect)
 	send := func(ctx *core.Context, def map[string]any) (any, error) {
 		fetch := func(target string, def map[string]any) (any, error) {
+			// Every attempt and every hop: a file can have grown since the last one.
+			if err := checkEmpty(def); nil != err {
+				return nil, err
+			}
 			if sysFetch == nil {
 				return defaultHTTPFetch(ctx, fullurl, target, def)
 			}

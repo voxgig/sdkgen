@@ -723,6 +723,15 @@ class BinaryTest {
         assertEquals(content.size.toLong(), num(seen.last()["count"]))
       }
 
+      add("a file that holds no bytes arrives with a length of zero") {
+        val up = tmpdir().resolve("empty.bin")
+        Files.write(up, ByteArray(0))
+        val sdk = client()
+        H(sdk, slot).put(sdk.binary.path(up))
+        assertEquals(0, arrived()[0].body.size)
+        assertEquals("0", arrived()[0].headers["content-length"])
+      }
+
       add("a failed upload of a file carries neither its bytes nor its path") {
         val up = tmpdir().resolve("secret-name.bin")
         Files.write(up, content)
@@ -774,6 +783,13 @@ class BinaryTest {
         val body = arrived()[0].body
         assertEquals(64 * 512, body.size)
         assertEquals(63, body[64 * 512 - 1].toInt())
+      }
+
+      add("a stream that holds no bytes arrives with a length of zero") {
+        val sdk = client()
+        H(sdk, slot).put(sdk.binary.stream(listOf<ByteArray>(), mapOf("size" to 0)))
+        assertEquals(0, arrived()[0].body.size)
+        assertEquals("0", arrived()[0].headers["content-length"])
       }
 
       add("a source that fails mid-send under its transfer limits reports its own error") {

@@ -743,23 +743,30 @@ public static partial class SdkUtility
 
         var sysFetch = SdkOption.Option(ctx, SdkOption.OPTION["system.fetch"]);
 
-        Func<Context, string, Dictionary<string, object?>, object?> fetch;
+        Func<Context, string, Dictionary<string, object?>, object?> sender;
         if (sysFetch == null)
         {
-            fetch = (ctx, url, def) => DefaultHttpFetch(url, def, ctx);
+            sender = (ctx, url, def) => DefaultHttpFetch(url, def, ctx);
         }
         else if (sysFetch is Func<string, Dictionary<string, object?>, Dictionary<string, object?>> fetchFunc)
         {
-            fetch = (_, url, def) => fetchFunc(url, def);
+            sender = (_, url, def) => fetchFunc(url, def);
         }
         else if (sysFetch is Func<string, Dictionary<string, object?>, object?> fetchFuncAny)
         {
-            fetch = (_, url, def) => fetchFuncAny(url, def);
+            sender = (_, url, def) => fetchFuncAny(url, def);
         }
         else
         {
             throw ctx.MakeError("fetch_invalid", SdkOption.Path("system.fetch") + " is not a valid function");
         }
+
+        // Every attempt and every hop: a file can have grown since the last one.
+        Func<Context, string, Dictionary<string, object?>, object?> fetch = (ctx, url, def) =>
+        {
+            CheckEmpty(ctx, def);
+            return sender(ctx, url, def);
+        };
 
         // A transfer, or a request carrying a file, is held to the hop rule
         // whatever fetch sends it; a supplied fetch is asked not to follow.

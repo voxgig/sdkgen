@@ -3,7 +3,8 @@ import { Context, Response } from '../types'
 
 import { headerValue, isStream, defineHeader } from './MediaUtility'
 import {
-  cancelBody, hopRefusal, redirectRefused, registerCapability, resendBody, timedTransfer, transferOf,
+  cancelBody, checkEmpty, hopRefusal, redirectRefused, registerCapability, resendBody, timedTransfer,
+  transferOf,
 } from './TransferUtility'
 import { OPTION, featureOption, option } from './OptionUtility'
 import { apiOrigin, bareChecked, isBare, linkOf, markBare, originOf, trustHolds } from './OriginUtility'
@@ -428,7 +429,7 @@ async function fetcher(
   // Node's fetch can throw from a socket handler, past every caller, when a
   // body is cut while its reader is behind; a transfer goes by node:http.
   const transfer = null != transferOf(ctx, fetchdef) && PLATFORM_FETCH === sysfetch
-  const fetch = own && node && (null != trust || transfer) ? nodeFetch(ctx, fullurl, trust, transfer) : sysfetch
+  const sender = own && node && (null != trust || transfer) ? nodeFetch(ctx, fullurl, trust, transfer) : sysfetch
 
   if (!bare) {
     defaultUserAgent(fetchdef)
@@ -444,6 +445,11 @@ async function fetcher(
   // Elsewhere a request with a body refuses a redirect: nothing could be dropped.
   const refuses = follows && !readable && null != fetchdef.body
 
+  // Every attempt and every hop: a file can have grown since the last one.
+  const fetch = async (url: string, def: Record<string, any>) => {
+    await checkEmpty(def)
+    return sender(url, def)
+  }
   const send = (def: Record<string, any>) => follows && readable ?
     followRedirects(ctx, fetch, fullurl, def) :
     fetch(fullurl, refuses ? { ...def, redirect: 'error' } : def)

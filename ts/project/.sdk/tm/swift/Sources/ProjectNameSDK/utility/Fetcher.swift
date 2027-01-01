@@ -316,6 +316,10 @@ func followRedirects(
     if resign, !isBare(def), let ctx = ctx, let signer = ctx.client?.signer {
       def = try signer(ctx, url, def)
     }
+    // Every attempt and every hop: a file can have grown since the last one.
+    if let ctx = ctx {
+      try checkEmpty(ctx, def)
+    }
     let res = try send(url, def)
     if !follows {
       return res

@@ -828,6 +828,88 @@ static void t_exchange_401_refreshes_and_retries(void) {
   CHECK(credential_is(call_auth(r, 3, NULL), "ACCESS02"), "401: the retry carried the fresh token, rebuilt from auth.prefix");
 }
 
+typedef struct {
+  Rec* rec;
+  char bodies[64];
+} StreamRec;
+
+static voxgig_value* stream_read(void* ud, voxgig_value* arg) {
+  (void)arg;
+  bool given = *(bool*)ud;
+  *(bool*)ud = true;
+  return given ? voxgig_new_undef() : v_str("FILE");
+}
+
+static voxgig_value* stream_open(void* ud, voxgig_value* arg) {
+  (void)ud; (void)arg;
+  return vfn(stream_read, calloc(1, sizeof(bool)));
+}
+
+static voxgig_value* stream_fetch(void* ud, voxgig_value* args) {
+  StreamRec* s = (StreamRec*)ud;
+  const char* url = voxgig_as_string(voxgig_getelem(args, v_int(0), voxgig_new_undef()));
+  voxgig_value* body = getp(voxgig_getelem(args, v_int(1), voxgig_new_undef()), "body");
+  if (NULL == strstr(url, s->rec->tokenpath)) {
+    size_t at = strlen(s->bodies);
+    snprintf(s->bodies + at, sizeof(s->bodies) - at, "%s%s", 0 == at ? "" : ",", v_is_noval(body) ? "none" : "");
+    while (voxgig_is_func(body)) {
+      voxgig_value* piece = call_vfn(body, voxgig_new_undef());
+      if (!voxgig_is_string(piece)) break;
+      at = strlen(s->bodies);
+      snprintf(s->bodies + at, sizeof(s->bodies) - at, "%s", voxgig_as_string(piece));
+    }
+  }
+  return live_fetch(s->rec, args);
+}
+
+// A PUT with the body and reopen given, refused once: what it came to.
+static const char* sent_again(StreamRec* s, ProjectNameSDK** sdk, voxgig_value* body, voxgig_value* reopen,
+                              PNError** err) {
+  static char came[128];
+  s->rec = rec_new();
+  s->bodies[0] = '\0';
+  s->rec->script[0] = 401;
+  *sdk = live(s->rec, exchange_opts(refresh_store(), v_undef()),
+    cmap(1, "system", cmap(1, "fetch", vfn(stream_fetch, s))));
+  Utility* utility = sdk_get_utility(*sdk);
+  CtxSpec cs;
+  memset(&cs, 0, sizeof(cs));
+  cs.opname = "direct";
+  Context* ctx = make_context_util(cs, sdk_get_root_ctx(*sdk));
+  *err = NULL;
+  voxgig_value* prepared = sdk_prepare(*sdk, cmap(1, "path", v_str("/thing")), err);
+  voxgig_value* fetchdef = cmap(3, "url", getp(prepared, "url"), "headers", getp(prepared, "headers"),
+    "method", v_str("PUT"));
+  if (!v_is_noval(body)) setp(fetchdef, "body", body);
+  if (!v_is_noval(reopen)) setp(fetchdef, "reopen", reopen);
+  voxgig_value* res = NULL == *err ? utility_fetch(utility, ctx, get_str(fetchdef, "url"), fetchdef, err) : v_undef();
+  char status[32];
+  snprintf(status, sizeof(status), "%lld", (long long)to_int(getp(res, "status")));
+  snprintf(came, sizeof(came), "%s %s %d", NULL == *err ? status : (*err)->code, s->bodies, s->rec->token);
+  return came;
+}
+
+// A body that is read once goes out again only from a fresh copy; the calls
+// after it carry the renewed token either way.
+static void t_exchange_refused_stream(void) {
+  StreamRec s;
+  ProjectNameSDK* sdk = NULL;
+  PNError* err = NULL;
+  const char* came = sent_again(&s, &sdk, stream_open(NULL, NULL), vfn(stream_open, NULL), &err);
+  CHECK_STR_EQ(came, "200 FILE,FILE 2", "refused stream: sent again from a fresh copy");
+  CHECK(credential_is(call_auth(s.rec, 3, NULL), "ACCESS02"), "refused stream: with the new token");
+
+  came = sent_again(&s, &sdk, stream_open(NULL, NULL), v_undef(), &err);
+  CHECK_STR_EQ(came, "binary_source_spent FILE 2", "refused stream: not sent again without one");
+  CHECK(NULL != err && NULL != strstr(err->msg, "(status 401)"), "refused stream: its cause");
+  direct(sdk);
+  CHECK_INT_EQ(s.rec->token, 2, "refused stream: the next call buys no token");
+  CHECK(credential_is(call_auth(s.rec, 3, NULL), "ACCESS02"), "refused stream: the next call carries it");
+
+  came = sent_again(&s, &sdk, v_undef(), v_undef(), &err);
+  CHECK_STR_EQ(came, "200 none,none 2", "refused stream: a request without a body");
+}
+
 // Whichever scheme the client chose, the re-placed token is what
 // prepare_auth places with it as the credential.
 static void t_exchange_retry_as_prepare_auth(void) {
@@ -2828,6 +2910,7 @@ int main(void) {
     RUN(t_exchange_explicit_refresh_wins);
     RUN(t_exchange_one_refresh_many_requests);
     RUN(t_exchange_401_refreshes_and_retries);
+    RUN(t_exchange_refused_stream);
     RUN(t_refusal_reads_bare);
     RUN(t_what_a_call_passes_itself_goes_out_as_passed);
     RUN(t_what_the_client_sets_gives_way_to_a_credential_alone);

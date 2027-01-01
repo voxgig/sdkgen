@@ -92,12 +92,19 @@ class ProjectNameBinaryStreamSource extends ProjectNameBinarySourceBase
     private function chunks(ProjectNameContext $ctx): \Generator
     {
         $count = 0;
+        $last = '';
         $size = $this->declared;
-        $take = function (string $chunk) use ($ctx, $size, &$count): string {
+        $take = function (string $chunk) use ($ctx, $size, &$count, &$last): string {
             $count += strlen($chunk);
             if (null !== $size && $size < $count) {
                 throw $ctx->make_error('binary_source_refused', "A stream source gave more than the {$size} " .
                     'bytes it declared.');
+            }
+            // A request is whole with the bytes declared, so the last go once the
+            // source has ended.
+            if ($count === $size) {
+                $last .= $chunk;
+                return '';
             }
             return $chunk;
         };
@@ -124,6 +131,9 @@ class ProjectNameBinaryStreamSource extends ProjectNameBinarySourceBase
                 'sent (' . end($parts) . ').');
             $failed->cause = $err;
             throw $failed;
+        }
+        if ('' !== $last) {
+            yield $last;
         }
         $this->ended = true;
         if (null !== $size && $count !== $size) {

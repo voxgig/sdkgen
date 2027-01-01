@@ -323,8 +323,13 @@ class ProjectNameFetcher
         $most = null === $ctx ? null :
             fn (int $status, array $headers): ?int => ProjectNameResultBody::textBound($ctx, $status, $headers);
         // Each answer names the URL that gave it, which the cost feature checks
-        // before it reads a price.
+        // before it reads a price. Every attempt and every hop looks at an empty
+        // body: a file can have grown since the last one.
         $own = function (string $url, array $def) use ($ctx, $fullurl, $trust, $limits, $most): array {
+            $failure = ProjectNameTransfer::checkEmpty($def);
+            if (null !== $failure) {
+                return [null, $failure];
+            }
             $held = null !== $trust && ProjectNameOrigin::trustHolds($ctx, $url, $fullurl, $def) ? $trust : null;
             [$res, $err] = self::sendOnce($url, strtoupper($def['method'] ?? 'GET'), $def, $held, $limits, $most);
             if (is_array($res)) {
@@ -894,6 +899,41 @@ class ProjectNameFetcher
         return $drop;
     }
 
+    // libcurl's CURL_READFUNC_ABORT, which PHP has no name for.
+    private const READ_ABORT = 0x10000000;
+
+    // A body read as it is sent, of the length that the headers state, else
+    // chunked: the headers with what that adds.
+    private static function curlUpload(\CurlHandle $ch, ProjectNameBodyReader $body, array $header_lines,
+        ?\Closure $moved = null): array
+    {
+        $length = null;
+        foreach ($header_lines as $line) {
+            if (1 === preg_match('/^content-length:\s*(\d+)$/i', $line, $m)) {
+                $length = (int)$m[1];
+            }
+        }
+        curl_setopt($ch, CURLOPT_UPLOAD, true);
+        curl_setopt($ch, CURLOPT_READFUNCTION, function ($_ch, $_fd, int $most) use ($body, $moved): string|int {
+            try {
+                $chunk = $body->read($most);
+            } catch (\Throwable $_e) {
+                // One thrown on is the end of the body to cURL, and the request
+                // whole: the reader keeps it for the caller.
+                return self::READ_ABORT;
+            }
+            if (null !== $moved) {
+                $moved();
+            }
+            return $chunk;
+        });
+        if (null === $length) {
+            return [...$header_lines, 'Transfer-Encoding: chunked'];
+        }
+        curl_setopt($ch, CURLOPT_INFILESIZE, $length);
+        return $header_lines;
+    }
+
     // A record request is held to a deadline on the whole exchange: the
     // timeout feature's, where it set one, else the transport's own.
     private static function curlFetch(
@@ -901,7 +941,6 @@ class ProjectNameFetcher
         ?\Closure $most = null
     ): array {
         $ch = self::curlHandle($fullurl);
-        $drop = self::curlTrust($ch, $trust);
         curl_setopt($ch, CURLOPT_HEADER, false);
         curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false);
         curl_setopt($ch, CURLOPT_TIMEOUT_MS, $bound);
@@ -911,29 +950,15 @@ class ProjectNameFetcher
         // '' offers every encoding this cURL decodes, and decodes it: a
         // server may compress its answer whatever the request asked for.
         curl_setopt($ch, CURLOPT_ENCODING, '');
-        if (!empty($header_lines)) {
-            curl_setopt($ch, CURLOPT_HTTPHEADER, $header_lines);
-        }
         if (is_string($body_str)) {
             curl_setopt($ch, CURLOPT_POSTFIELDS, $body_str);
         } elseif ($body_str instanceof ProjectNameBodyReader) {
-            // Read as it is sent: a declared length, else chunked.
-            curl_setopt($ch, CURLOPT_UPLOAD, true);
-            curl_setopt($ch, CURLOPT_READFUNCTION,
-                fn ($_ch, $_fd, int $length): string => $body_str->read($length));
-            $length = null;
-            foreach ($header_lines as $line) {
-                if (1 === preg_match('/^content-length:\s*(\d+)$/i', $line, $m)) {
-                    $length = (int)$m[1];
-                }
-            }
-            if (null !== $length) {
-                curl_setopt($ch, CURLOPT_INFILESIZE, $length);
-            } else {
-                $header_lines[] = 'Transfer-Encoding: chunked';
-                curl_setopt($ch, CURLOPT_HTTPHEADER, $header_lines);
-            }
+            $header_lines = self::curlUpload($ch, $body_str, $header_lines);
         }
+        if (!empty($header_lines)) {
+            curl_setopt($ch, CURLOPT_HTTPHEADER, $header_lines);
+        }
+        $drop = self::curlTrust($ch, $trust);
 
         $status = 0;
         $status_text = '';
@@ -968,11 +993,19 @@ class ProjectNameFetcher
             });
 
         $ended = curl_exec($ch);
+        $err = curl_error($ch) ?: 'curl_exec failed';
+        // The handle outlives the call, whose body and context these hold:
+        // curl_reset lets go of none.
+        foreach ([CURLOPT_READFUNCTION, CURLOPT_HEADERFUNCTION, CURLOPT_WRITEFUNCTION] as $callback) {
+            curl_setopt($ch, $callback, null);
+        }
         if (null !== $drop) {
             $drop();
         }
+        if ($body_str instanceof ProjectNameBodyReader && null !== $body_str->failure) {
+            throw $body_str->failure;
+        }
         if (!$ended && !$cut) {
-            $err = curl_error($ch) ?: 'curl_exec failed';
             return [
                 [
                     'status' => 0,
@@ -1023,7 +1056,6 @@ class ProjectNameFetcher
     {
         $ch = curl_init($fullurl);
         $stream = new ProjectNameResponseStream($ch, $limits, $signal);
-        $drop = self::curlTrust($ch, $trust);
         curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false);
         curl_setopt($ch, CURLOPT_CONNECTTIMEOUT_MS, 0 < $limits['connect'] ? $limits['connect'] : 2147483647);
         curl_setopt($ch, CURLOPT_CUSTOMREQUEST, $method);
@@ -1031,35 +1063,23 @@ class ProjectNameFetcher
         if (is_string($body)) {
             curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
         } elseif ($body instanceof ProjectNameBodyReader) {
-            curl_setopt($ch, CURLOPT_UPLOAD, true);
-            curl_setopt($ch, CURLOPT_READFUNCTION, function ($_ch, $_fd, int $length) use ($body, $stream): string {
-                $chunk = $body->read($length);
-                $stream->touch();
-                return $chunk;
-            });
             // No wait on a 100-continue before the body moves.
-            $header_lines[] = 'Expect:';
-            $length = null;
-            foreach ($header_lines as $line) {
-                if (1 === preg_match('/^content-length:\s*(\d+)$/i', $line, $m)) {
-                    $length = (int)$m[1];
-                }
-            }
-            if (null !== $length) {
-                curl_setopt($ch, CURLOPT_INFILESIZE, $length);
-            } else {
-                $header_lines[] = 'Transfer-Encoding: chunked';
-            }
+            $header_lines = self::curlUpload($ch, $body, [...$header_lines, 'Expect:'], $stream->touch(...));
         }
         if (!empty($header_lines)) {
             curl_setopt($ch, CURLOPT_HTTPHEADER, $header_lines);
         }
         curl_setopt($ch, CURLOPT_HEADERFUNCTION, [$stream, 'header']);
         curl_setopt($ch, CURLOPT_WRITEFUNCTION, [$stream, 'write']);
+        $drop = self::curlTrust($ch, $trust);
 
         $err = $stream->start();
         if (null !== $drop) {
             $drop();
+        }
+        if ($body instanceof ProjectNameBodyReader && null !== $body->failure) {
+            $stream->close();
+            return [null, $body->failure];
         }
         if (null !== $err) {
             return [null, $err];
@@ -1144,12 +1164,13 @@ class ProjectNameFetcher
         // default transport here. A transfer, or a request carrying a file,
         // is held to the hop rule whatever fetch sends it.
         if (is_callable($sys_fetch)) {
+            $supplied = function (string $url, array $def) use ($sys_fetch): array {
+                $failure = ProjectNameTransfer::checkEmpty($def);
+                return null === $failure ? $sys_fetch($url, $def) : [null, $failure];
+            };
             $follows = null === ($fetchdef['redirect'] ?? null) || 'follow' === $fetchdef['redirect'];
-            if (!$follows || !self::governed($ctx, $fetchdef)) {
-                return $sys_fetch($fullurl, $fetchdef);
-            }
-            return self::followRedirects($ctx, fn (string $url, array $def): array => $sys_fetch($url, $def),
-                $fullurl, $fetchdef);
+            return $follows && self::governed($ctx, $fetchdef) ?
+                self::followRedirects($ctx, $supplied, $fullurl, $fetchdef) : $supplied($fullurl, $fetchdef);
         }
 
         return [null, $ctx->make_error('fetch_invalid',

@@ -824,15 +824,6 @@
               jitter (if (= false (opt fa "jitter")) 0 (long (Math/floor (* (rand) min-delay))))]
           (min max-delay (+ base jitter))))))
 
-;; A spent stream's failure, with the failure as its cause (in the error's
-;; metadata, out of every printer).
-(defn- retry-spent [ctx res err]
-  (let [failed (if (some? err) (core/err-msg err) (str "status " (vs/getprop res "status")))]
-    (vary-meta (core/ctx-error ctx "binary_source_spent"
-                               (str "The request failed (" failed ") and is not retried: its body is a stream, "
-                                    "which cannot be sent again."))
-               assoc :cause (or err res))))
-
 (defn retry-feature []
   (let [fa (new-feature "retry" false "0.0.1")
         with-retry
@@ -856,7 +847,7 @@
 
                   (and streamed (not (fn? reopen)))
                   (do (core/cancel-body res)
-                      [nil (retry-spent ctx res err)])
+                      [nil (core/body-spent ctx res err "retried")])
 
                   :else
                   (let [wait (retry-backoff fa res attempt min-delay max-delay factor)]
@@ -872,9 +863,7 @@
                     (if (cancel-wait fa wait fetchdef)
                       (aborted ctx)
                       (recur (inc attempt)
-                             (if streamed
-                               (doto (java.util.LinkedHashMap. ^java.util.Map fetchdef) (.put "body" (reopen)))
-                               fetchdef)))))))))]
+                             (core/resend fetchdef)))))))))]
     (swap! fa assoc
            "init" (fn [ctx options]
                     (swap! fa assoc :client (core/oget ctx :client)

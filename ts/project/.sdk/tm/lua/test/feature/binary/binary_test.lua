@@ -160,13 +160,16 @@ while true do
       local k, v = h:match("^([^:]+):%s*(.*)$")
       if k then headers[k:lower()] = v end
     end
-    local body = ""
+    local body, came = "", "whole"
     if headers["content-length"] then
       local n = tonumber(headers["content-length"])
       if n > 0 then body = conn:receive(n) or "" end
+      if #body < n then came = "cut" end
     elseif (headers["transfer-encoding"] or ""):lower():find("chunked") then
       while true do
-        local size = tonumber((conn:receive("*l") or "0"):match("%x+") or "0", 16)
+        local head = conn:receive("*l")
+        if head == nil then came = "cut" break end
+        local size = tonumber(head:match("%x+") or "0", 16)
         if size == 0 then conn:receive("*l") break end
         body = body .. (conn:receive(size) or "")
         conn:receive("*l")
@@ -180,7 +183,7 @@ while true do
     local log = io.open(CTL .. "/arrivals", "ab")
     local hs = {}
     for k, v in pairs(headers) do hs[#hs + 1] = hex(k) .. "=" .. hex(v) end
-    log:write(hex(method or ""), " ", hex(url), " ", table.concat(hs, ","), " ", hex(body), "\n")
+    log:write(hex(method or ""), " ", hex(url), " ", table.concat(hs, ","), " ", hex(body), " ", came, "\n")
     log:close()
     local function send(status, h, content)
       local out = { "HTTP/1.1 " .. status .. " X\r\n" }
@@ -267,13 +270,13 @@ local function arrivals()
     return out
   end
   for line in f:lines() do
-    local m, u, hs, b = line:match("^(%x*) (%x*) ([%x=,]*) (%x*)$")
+    local m, u, hs, b, came = line:match("^(%x*) (%x*) ([%x=,]*) (%x*) (%a+)$")
     if m ~= nil then
       local headers = {}
       for k, v in hs:gmatch("(%x*)=(%x*)") do
         headers[unhex(k)] = unhex(v)
       end
-      out[#out + 1] = { method = unhex(m), url = unhex(u), headers = headers, body = unhex(b) }
+      out[#out + 1] = { method = unhex(m), url = unhex(u), headers = headers, body = unhex(b), came = came }
     end
   end
   f:close()
@@ -1000,6 +1003,16 @@ local function write_cases(slot)
       assert.are.equal(content, arrivals()[1].body)
     end)
 
+    add("a file that holds no bytes arrives with a length of zero", function(base)
+      local dir = tmpdir()
+      spew(dir .. "/empty.bin", "")
+      local c = client(base)
+      local _, h = handle(c, slot)
+      assert(h:put(c.binary.path(dir .. "/empty.bin")))
+      local sent = arrivals()[1]
+      assert.are.same({ "", "0" }, { sent.body, sent.headers["content-length"] })
+    end)
+
     add("a failed upload of a file carries neither its bytes nor its path", function(base)
       local dir = tmpdir()
       spew(dir .. "/secret-name.bin", content)
@@ -1045,6 +1058,14 @@ local function write_cases(slot)
       assert.is_nil(seen[1].reopen)
     end)
 
+    add("a stream that holds no bytes arrives with a length of zero", function(base)
+      local c = client(base)
+      local _, h = handle(c, slot)
+      assert(h:put(c.binary.stream(function() return nil end, { size = 0 })))
+      local sent = arrivals()[1]
+      assert.are.same({ "", "0" }, { sent.body, sent.headers["content-length"] })
+    end)
+
     add("a source that fails mid-send under its transfer limits reports its own error", function(base)
       local c = client(base, { idle = 5000, connect = 5000 })
       local _, h = handle(c, slot)
@@ -1063,6 +1084,7 @@ local function write_cases(slot)
         if 0 < #arrivals() then break end
         require("socket").sleep(0.02)
       end
+      assert.are.equal("cut", (arrivals()[1] or {}).came)
     end)
 
     add("a stream source moves past limit.buffer", function(base)
@@ -2630,6 +2652,20 @@ local function hardening_cases(listener)
           print("H37: this platform makes no FIFO")
         end
       end)
+
+      add("an empty file that has grown when it is sent again is refused", function()
+        local src = tmpdir() .. "/grown.bin"
+        spew(src, "")
+        local calls, fetch = scripted(function()
+          spew(src, "late")
+          return reply(307, { location = "/moved" })
+        end)
+        local c = via(fetch)
+        local source = c.binary.path(src)
+        local _, h = handle(c, write)
+        assert.are.equal("binary_source_refused", code_of(refused(function() return h:put(source) end)))
+        assert.are.equal(1, #calls)
+      end)
     end
 
     if has("stream") then
@@ -2643,6 +2679,38 @@ local function hardening_cases(listener)
           assert.are.equal("binary_source_refused", code_of(refused(function() return h:put(source) end)),
             "size " .. size)
         end
+      end)
+
+      add("a stream that declares no bytes and gives some sends nothing", function()
+        local calls = 0
+        local c = via(function()
+          calls = calls + 1
+          return json_reply()
+        end)
+        local pieces = { "abc" }
+        local source = c.binary.stream(function() return table.remove(pieces) end, { size = 0 })
+        local _, h = handle(c, write)
+        assert.are.equal("binary_source_refused", code_of(refused(function() return h:put(source) end)))
+        assert.are.equal(0, calls)
+      end)
+
+      add("a stream longer than it declares gives no request the whole of that length", function()
+        local got = 0
+        local c = via(function(_, def)
+          while true do
+            local piece, err = def.body()
+            if piece == nil then
+              if err ~= nil then return nil, err end
+              return json_reply()
+            end
+            got = got + #piece
+          end
+        end)
+        local pieces = { "abc", "de" }
+        local source = c.binary.stream(function() return table.remove(pieces, 1) end, { size = 3 })
+        local _, h = handle(c, write)
+        assert.are.equal("binary_source_refused", code_of(refused(function() return h:put(source) end)))
+        assert.is_true(got < 3, got .. " of the 3 bytes went")
       end)
 
       add("H8: a stream source that fails while it is sent is refused, without its message", function()
@@ -4488,13 +4556,26 @@ describe("binary: session", function()
   end)
 
   add("H32: an empty source completes the session the dialect's way", function(ref)
+    for kinds = 1, has("stream") and 2 or 1 do
+      local s = scripted_session(ref)
+      local c, ent = scripted_open(ref, s, {}, 0)
+      local source = kinds == 2 and c.binary.stream(function() return nil end, { size = 0 }) or ""
+      local out, err = ent:send(source)
+      assert.is_nil(err)
+      assert.are.equal(ent, out)
+      assert.are.same(ref.dialect == "ietf" and { "?1" } or {}, s.puts)
+      assert.is_true(s.complete, "the server does not hold the upload complete")
+    end
+  end)
+
+  add("a stream that declares no bytes and gives some is refused by send()", function(ref)
+    if not has("stream") then return end
     local s = scripted_session(ref)
-    local _, ent = scripted_open(ref, s, {}, 0)
-    local out, err = ent:send("")
-    assert.is_nil(err)
-    assert.are.equal(ent, out)
-    assert.are.same(ref.dialect == "ietf" and { "?1" } or {}, s.puts)
-    assert.is_true(s.complete, "the server does not hold the upload complete")
+    local c, ent = scripted_open(ref, s, {}, 0)
+    local pieces = { "abc" }
+    local source = c.binary.stream(function() return table.remove(pieces) end, { size = 0 })
+    refuses("binary_source_refused", function() return ent:send(source) end)
+    assert.are.equal(0, s.patches)
   end)
 
   add("H32: the IETF upload ends only when the server says it is complete", function(ref)

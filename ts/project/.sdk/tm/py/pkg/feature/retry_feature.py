@@ -11,7 +11,7 @@ from projectname_sdk.core.binary_source import read_once
 from projectname_sdk.core.control import signal_set
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.utility.option import feature_option
-from projectname_sdk.utility.transfer import cancel_body
+from projectname_sdk.utility.transfer import body_spent, cancel_body
 
 
 # The SDK's own refusals: another attempt would be refused the same way.
@@ -114,7 +114,7 @@ class ProjectNameRetryFeature(ProjectNameBaseFeature):
                     return res, err
                 if not callable(reopen):
                     cancel_body(res)
-                    return None, _spent(ctx, res, err, raised)
+                    return None, body_spent(ctx, res, err if raised is None else raised, "retried")
 
             if cancelled or not self._retryable(res, err, raised) or attempt >= retries:
                 # Out of attempts: re-raise a raised error to preserve
@@ -214,22 +214,3 @@ def _repeatable(ctx, fetchdef):
     headers = fetchdef.get("headers")
     return isinstance(headers, dict) and any(
         str(k).lower() == name and v not in (None, "") for k, v in headers.items())
-
-
-# The first retryable failure of a stream that cannot be sent again; the
-# failure is its cause.
-def _spent(ctx, res, err, raised):
-    failure = raised if raised is not None else err
-    status = res.get("status") if isinstance(res, dict) else None
-    why = str(failure) if failure is not None else "status " + str(status)
-    spent = ctx.make_error("binary_source_spent", "The request failed (" + why + ") and is not "
-                           "retried: its body is a stream, which cannot be sent again.")
-    spent.__cause__ = failure if isinstance(failure, BaseException) else _FailedStatus(res, why)
-    return spent
-
-
-# A failure that was an answer, not an error: its status, as the cause.
-class _FailedStatus(Exception):
-    def __init__(self, res, why):
-        super().__init__(why)
-        self.status = res.get("status") if isinstance(res, dict) else None

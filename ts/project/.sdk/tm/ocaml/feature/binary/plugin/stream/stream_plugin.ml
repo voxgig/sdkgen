@@ -33,17 +33,27 @@ let source ?size ?name ?type_ ?close (reader : unit -> string option) : binary_s
         if !spent then raise (Sdk_error_exc (Sdk_binary.spent_error ()));
         spent := true;
         let count = ref 0 in
+        let over = ref false in
+        let next () =
+          try reader () with
+          | Sdk_error_exc _ as e -> release (); raise e
+          | e ->
+            release ();
+            raise (refused ("The stream source failed while it was sent (" ^
+                            Printexc.exn_slot_name e ^ ").")) in
         fun () ->
-          if !ended then None
+          if !ended || !over then begin ended := true; None end
           else
-            match (try reader () with
-                | Sdk_error_exc _ as e -> release (); raise e
-                | e ->
-                  release ();
-                  raise (refused ("The stream source failed while it was sent (" ^
-                                  Printexc.exn_slot_name e ^ ")."))) with
+            match next () with
             | Some chunk ->
               count := !count + String.length chunk;
+              (* A request is whole with the bytes declared, so the last go once
+               * the source has ended. *)
+              while size = Some !count && not !over do
+                match next () with
+                | Some more -> count := !count + String.length more
+                | None -> over := true
+              done;
               (match size with
                | Some n when n < !count ->
                  release ();

@@ -717,6 +717,49 @@ let () =
       check_int "two API calls: the refusal and the retry" (List.length (api_calls r)) 2;
       check "the retry carries the fresh token" (credential_is (auth_of r 1) "ACCESS2"));
 
+  (* A body that is read once goes out again only from a fresh copy; the calls
+   * after it carry the renewed token either way. *)
+  test "exchange.a_refused_stream_goes_out_again_from_a_fresh_copy_or_not_at_all" (fun () ->
+      let stream () =
+        let given = ref false in
+        Func (fun _ _ _ _ -> if !given then Noval else (given := true; Str "FILE")) in
+      let rec drain body = match call_vfn body Noval with Str piece when piece <> "" -> piece ^ drain body | _ -> "" in
+      (* A PUT with the keys given, refused once. *)
+      let sent given =
+        let (r, fetch) = recorder () in
+        token_server r (fun token -> if credential_is (Str token) "ACCESS1" then 401 else 200);
+        let answer = Option.get r.reply and bodies = ref [] in
+        r.reply <- Some (fun n url def ->
+            if not (is_token url) then
+              bodies := !bodies @ [match getp def "body" with Func _ as body -> drain body | _ -> "none"];
+            answer n url def);
+        let client = live fetch [refresh_chain "R1"; ("name", Str "refresh_token"); xchg []] in
+        let ctx = client.cl_utility.u_make_context
+            { (Sdk_runtime.default_ctxspec ()) with cs_opname = Some "direct" } client.cl_rootctx in
+        let made = Sdk_client.prepare client (jo [("path", Str "/thing")]) in
+        let url = match getp made "url" with Str u -> u | _ -> "" in
+        let fetchdef = jo ([("url", Str url); ("headers", getp made "headers"); ("method", Str "PUT")] @ given) in
+        let (res, err) = client.cl_utility.u_fetcher ctx url fetchdef in
+        let (status, failed) = match err, getp res "status" with
+          | Some e, _ -> (e.err_code, e.err_msg)
+          | None, Num n -> (string_of_int (int_of_float n), "")
+          | None, _ -> ("none", "") in
+        (client, r, Printf.sprintf "%s %s %d" status (String.concat "," !bodies) (List.length (token_calls r)), failed) in
+
+      let (_, r, came, _) = sent [("body", stream ()); ("reopen", Func (fun _ _ _ _ -> stream ()))] in
+      check ("with a fresh copy: " ^ came) (came = "200 FILE,FILE 2");
+      check "the second request carries the new token" (credential_is (auth_of r 1) "ACCESS2");
+
+      let (client, r, came, failed) = sent [("body", stream ())] in
+      check ("without one: " ^ came) (came = "binary_source_spent FILE 2");
+      check ("its cause: " ^ failed) (contains failed "(status 401)");
+      ignore (direct client);
+      check_int "the next call buys no token" (List.length (token_calls r)) 2;
+      check "the next call carries the new token" (credential_is (auth_of r 1) "ACCESS2");
+
+      let (_, _, came, _) = sent [] in
+      check ("without a body: " ^ came) (came = "200 none,none 2"));
+
   test "exchange.a_token_refreshed_on_a_refusal_is_placed_as_prepare_auth_places_it" (fun () ->
       let (r, fetch) = recorder () in
       (* Read as each request left: the retry rewrites the fetchdef it shares. *)

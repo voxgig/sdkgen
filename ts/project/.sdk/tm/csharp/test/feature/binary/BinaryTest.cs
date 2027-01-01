@@ -1093,6 +1093,16 @@ public partial class BinaryTest
                 Check(Equals(seen[^1]["count"], (long)content.Length), Text(seen[^1]));
             });
 
+            Add("a file that holds no bytes arrives with a length of zero", net =>
+            {
+                var file = Path.Combine(Tmpdir(), "empty.bin");
+                File.WriteAllBytes(file, Array.Empty<byte>());
+                var sdk = Client(net);
+                HandleOf(sdk, slot).Item2.Put(BinarySource.Path(sdk, file));
+                Check(0 == net.Seen()[0].Body.Length, "bytes went");
+                Check("0" == net.Seen()[0].Headers.GetValueOrDefault("content-length"), "content-length");
+            });
+
             Add("a failed upload of a file carries neither its bytes nor its path", net =>
             {
                 var file = Path.Combine(Tmpdir(), "secret-name.bin");
@@ -1157,6 +1167,14 @@ public partial class BinaryTest
                     .Select(i => Enumerable.Repeat((byte)i, 512).ToArray()).ToList()));
                 Check(64 * 512 == net.Seen()[0].Body.Length, "length " + net.Seen()[0].Body.Length);
                 Check(63 == net.Seen()[0].Body[64 * 512 - 1], "the last byte");
+            });
+
+            Add("a stream that holds no bytes arrives with a length of zero", net =>
+            {
+                var sdk = Client(net);
+                HandleOf(sdk, slot).Item2.Put(BinarySource.Stream(sdk, new List<byte[]>(), 0L));
+                Check(0 == net.Seen()[0].Body.Length, "bytes went");
+                Check("0" == net.Seen()[0].Headers.GetValueOrDefault("content-length"), "content-length");
             });
 
             Add("a source that fails mid-send under its transfer limits reports its own error", net =>

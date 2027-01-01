@@ -347,6 +347,8 @@ class ProjectNameBodyPlan implements \JsonSerializable
 // time and counted into the transfer.
 class ProjectNameBodyReader implements \JsonSerializable
 {
+    // What its sources failed with.
+    public ?\Throwable $failure = null;
     private int $at = 0;
     private ?\Iterator $reader = null;
     private string $pending = '';
@@ -363,14 +365,15 @@ class ProjectNameBodyReader implements \JsonSerializable
         }
     }
 
-    // Up to $length bytes, '' at the end.
+    // Up to $length bytes, '' at the end. A transport asks for no more than the
+    // length it states, so the last of them go once the sources have ended.
     /**
      * @param int $length
      * @return string
      */
     public function read(int $length): string
     {
-        while (strlen($this->pending) < $length) {
+        while (strlen($this->pending) <= $length) {
             $chunk = $this->next();
             if (null === $chunk) {
                 break;
@@ -421,7 +424,7 @@ class ProjectNameBodyReader implements \JsonSerializable
                 }
             }
         } catch (\Throwable $err) {
-            $this->plan->failure = $err;
+            $this->failure = $this->plan->failure = $err;
             throw $err;
         }
     }

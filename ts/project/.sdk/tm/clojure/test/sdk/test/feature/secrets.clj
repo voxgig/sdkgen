@@ -1058,6 +1058,44 @@
                (credential-is (:auth (call-at stub 1)) "ACCESS01" "attempt 1")
                (credential-is (:auth (call-at stub 3)) "ACCESS02" "the retry"))))
 
+      ;; A body that is read once goes out again only from a fresh copy; the
+      ;; calls after it carry the renewed token either way.
+      (chk "secrets-exchange-a-refused-stream-goes-out-again-from-a-fresh-copy-or-not-at-all"
+           (fn []
+             (let [stream (fn [] (java.io.ByteArrayInputStream. (.getBytes "FILE" "UTF-8")))
+                   ;; A PUT with the keys given, refused once.
+                   sent-again
+                   (fn [given]
+                     (let [stub (grant-fetch :api (fn [n] (if (= 1 n) 401 200)))
+                           bodies (atom [])
+                           fetch (fn [url ^java.util.Map fetchdef]
+                                   (when-not (str/ends-with? url tokenpath)
+                                     (let [body (if (.containsKey fetchdef "body") (.get fetchdef "body") "none")]
+                                       (swap! bodies conj (if (instance? java.io.InputStream body) (slurp body) body))))
+                                   ((:fetch stub) url fetchdef))
+                           sdk (live-sdk (assoc stub :fetch fetch) :secrets (xsecrets))
+                           ctx (core/make-context (vs/jm "opname" "direct") (core/client-root-ctx sdk))
+                           fetchdef (doto ^java.util.Map (client/prepare sdk (vs/jm "path" "/thing"))
+                                      (.remove "body")
+                                      (.put "method" "PUT")
+                                      (.putAll given))
+                           [res err] ((core/uget ctx :fetcher) ctx (.get fetchdef "url") fetchdef)]
+                       {:sdk sdk :stub stub :err err
+                        :came [(if (some? err) (core/err-code err) (vs/getprop res "status"))
+                               @bodies (count (token-calls stub))]}))
+                   whole (sent-again {"body" (stream) "duplex" "half" "reopen" stream})
+                   once (sent-again {"body" (stream) "duplex" "half"})]
+               (t/is-eq (:came whole) [200 ["FILE" "FILE"] 2] "a stream with a fresh copy")
+               (credential-is (:auth (second (api-calls (:stub whole)))) "ACCESS02" "the second request")
+
+               (t/is-eq (:came once) ["binary_source_spent" ["FILE"] 2] "a stream without one")
+               (t/is-true (str/includes? (str (core/err-msg (:err once))) "(status 401)") "the cause")
+               (client/direct (:sdk once) (vs/jm "path" "/thing"))
+               (t/is-eq (count (token-calls (:stub once))) 2 "the next call buys no token")
+               (credential-is (:auth (second (api-calls (:stub once)))) "ACCESS02" "the next call")
+
+               (t/is-eq (pop (:came (sent-again {}))) [200 ["none" "none"]] "no body"))))
+
       (chk "secrets-exchange-a-token-refreshed-on-a-refusal-is-placed-as-prepare-auth-places-it"
            (fn []
              (let [issued (atom 0)

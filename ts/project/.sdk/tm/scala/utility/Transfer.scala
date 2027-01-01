@@ -4,7 +4,7 @@ import java.io.InputStream
 import java.net.{URI, URLDecoder}
 import java.nio.charset.StandardCharsets
 import java.util.{LinkedHashMap, List => JList, Map => JMap}
-import java.util.concurrent.{Callable, ExecutionException, Executors, Future, ThreadFactory, TimeUnit, TimeoutException}
+import java.util.concurrent.{Callable, CancellationException, CompletableFuture, ExecutionException, Executors, Future, ThreadFactory, TimeUnit, TimeoutException}
 import java.util.function.Supplier
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.utility.struct.Struct
@@ -350,6 +350,32 @@ object Transfer {
     }
     case body => (body, false)
   }
+
+  // A request that failed and cannot go again, with its failure as the cause.
+  def bodySpent(ctx: Context, res: Object, err: RuntimeException, again: String): RuntimeException = {
+    val status = Struct.getprop(res, "status") match { case n: java.lang.Number => n.intValue; case _ => -1 }
+    val failed = if (err != null) String.valueOf(err.getMessage) else "status " + status
+    val out = ctx.makeError("binary_source_spent", "The request failed (" + failed + ") and is not " + again +
+      ": its body is a stream, which cannot be sent again.")
+    out.initCause(if (err != null) err else new RuntimeException("status " + status))
+    out
+  }
+
+  // A request that states no bytes is whole with its headers, so what its
+  // body gives is read before they go.
+  def checkEmpty(ctx: Context, fetchdef: JMap[String, Object]): Unit = fetchdef.get("body") match {
+    case body: InputStream if "0" == Struct.getprop(fetchdef.get("headers"), "content-length") =>
+      readOut(ctx, body, fetchdef.get("signal") match { case f: Future[_] => f; case _ => null })
+    case _ =>
+  }
+
+  // Reads a body that should hold nothing, until the caller's signal is done.
+  def readOut(ctx: Context, body: InputStream, signal: Future[_]): Unit =
+    try Fetcher.awaitUntil(CompletableFuture.supplyAsync(() => body.read(), pool), signal)
+    catch {
+      case _: CancellationException => throw Control.abortedError(ctx)
+      case err: Exception => throw BodyPlan.refusal(ctx, err)
+    }
 
   // Faults inside an answer's body, for a simulated network: the body fails
   // after N bytes, waits T ms after N bytes, or has byte N flipped. Each kind

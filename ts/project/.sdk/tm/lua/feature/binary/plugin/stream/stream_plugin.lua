@@ -59,7 +59,7 @@ function BinaryStreamSource:open_at(ctx, offset)
   local size = self._size
   local count = 0
   local done = false
-  return function()
+  local function pull()
     if done then
       return nil
     end
@@ -95,6 +95,14 @@ function BinaryStreamSource:open_at(ctx, offset)
         " bytes it declared."), 0)
     end
     return nil
+  end
+  -- A request is whole with the bytes declared, so the last go once the source
+  -- has ended.
+  return function()
+    local chunk = pull()
+    while chunk ~= nil and count == size and pull() ~= nil do end
+    self._ended = chunk == nil
+    return chunk
   end
 end
 

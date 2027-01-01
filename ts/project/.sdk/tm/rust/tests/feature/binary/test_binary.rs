@@ -1021,6 +1021,17 @@ fn write_cases(s: &Slot) -> Vec<Case> {
             eq(RUSTCRATE::utility::media::body_bytes(&getp(&def, "reopened")), Some(c.clone()), "reopen()")
         }));
 
+        let sl = s.clone();
+        add("a file that holds no bytes arrives with a length of zero", Box::new(move |net| {
+            let path = tmpdir().join("empty.bin");
+            std::fs::write(&path, b"").unwrap();
+            let cl = client(net, Value::Noval, Value::Noval);
+            let src = cl.binary().path(&path.to_string_lossy(), None, None).map_err(|e| e.msg)?;
+            handle(&cl, &sl).put(src, Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+            let sent = &net.arrivals()[0];
+            eq((sent.body.len(), sent.header("content-length")), (0, Some("0".to_string())), "the request")
+        }));
+
         let (sl, c, lb) = (s.clone(), content.clone(), lab.clone());
         add("a failed upload of a file carries neither its bytes nor its path", Box::new(move |net| {
             let dir = tmpdir();
@@ -1076,6 +1087,15 @@ fn write_cases(s: &Slot) -> Vec<Case> {
             h.put(src, Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
             let got = net.arrivals()[0].body.clone();
             eq((got.len(), got.last().copied()), (64 * 512, Some(63)), "arrived")
+        }));
+
+        let sl = s.clone();
+        add("a stream that holds no bytes arrives with a length of zero", Box::new(move |net| {
+            let cl = client(net, Value::Noval, Value::Noval);
+            let src = cl.binary().stream(std::io::empty(), Some(0), None, None).map_err(|e| e.msg)?;
+            handle(&cl, &sl).put(src, Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+            let sent = &net.arrivals()[0];
+            eq((sent.body.len(), sent.header("content-length")), (0, Some("0".to_string())), "the request")
         }));
 
         let sl = s.clone();
@@ -2658,6 +2678,31 @@ fn hardening_cases(found: &Found, net: &Net) -> Vec<(String, Box<dyn Fn() -> R>)
                 }
                 Ok(())
             }));
+
+            let wr = write.clone();
+            add("an empty file that has grown when it is sent again is refused", Box::new(move || {
+                let src = tmpdir().join("late.bin");
+                std::fs::write(&src, b"").unwrap();
+                let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+                let base = format!("http://{}", listener.local_addr().unwrap());
+                let (late, asked) = (src.clone(), Arc::new(Mutex::new(0)));
+                let seen = asked.clone();
+                std::thread::spawn(move || {
+                    for mut out in listener.incoming().flatten() {
+                        *seen.lock().unwrap() += 1;
+                        std::fs::write(&late, b"late").unwrap();
+                        let _ = read_request(&mut BufReader::new(out.try_clone().unwrap()));
+                        let moved = [("location", "/moved"), ("content-length", "0")].map(|(k, v)| (k.to_string(), v.to_string()));
+                        let _ = respond(&mut out, "307 Temporary Redirect", &moved, b"");
+                    }
+                });
+                let cl = client_at(&base, Value::Noval, Value::Noval);
+                let source = cl.binary().path(&src.to_string_lossy(), None, None).map_err(|e| e.msg)?;
+                eq(code(handle(&cl, &wr).put(source, Value::Noval, BinaryCtrl::default())), "binary_source_refused".into(), "the code")?;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                let asked = *asked.lock().unwrap();
+                eq(asked, 1, "requests")
+            }));
         }
 
         if has("stream") {
@@ -2670,6 +2715,37 @@ fn hardening_cases(found: &Found, net: &Net) -> Vec<(String, Box<dyn Fn() -> R>)
                     eq(code(handle(&cl, &wr).put(source, Value::Noval, BinaryCtrl::default())), "binary_source_refused".into(), &format!("size {}", size))?;
                 }
                 Ok(())
+            }));
+
+            // The SDK's own transport looks at such a stream, so a listener counts.
+            let (wr, nt) = (write.clone(), net.clone());
+            add("a stream that declares no bytes and gives some sends nothing", Box::new(move || {
+                let cl = client(&nt, Value::Noval, Value::Noval);
+                let before = nt.arrivals().len();
+                let source = cl.binary().stream(std::io::Cursor::new(vec![0u8; 3]), Some(0), None, None).map_err(|e| e.msg)?;
+                eq(code(handle(&cl, &wr).put(source, Value::Noval, BinaryCtrl::default())), "binary_source_refused".into(), "the code")?;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                eq(nt.arrivals().len() - before, 0, "requests")
+            }));
+
+            let wr = write.clone();
+            add("a stream longer than it declares gives no request the whole of that length", Box::new(move || {
+                let got = Rc::new(std::cell::Cell::new(0));
+                let g = got.clone();
+                let (cl, _) = streamed_via(Value::Noval, move |ctx, _, _| {
+                    if let Some(plan) = ctx.plan.borrow().clone() {
+                        let mut body = plan.open(ctx);
+                        let mut buf = [0u8; 8];
+                        while let Ok(n @ 1..) = body.read(&mut buf) {
+                            g.set(g.get() + n);
+                        }
+                    }
+                    (ok200(), None)
+                });
+                let pieces = std::io::Cursor::new(vec![0u8; 3]).chain(std::io::Cursor::new(vec![0u8; 2]));
+                let source = cl.binary().stream(pieces, Some(3), None, None).map_err(|e| e.msg)?;
+                let _ = handle(&cl, &wr).put(source, Value::Noval, BinaryCtrl::default());
+                check(got.get() < 3, &format!("{} of the 3 bytes went", got.get()))
             }));
 
             let wr = write.clone();
@@ -5100,11 +5176,33 @@ fn session_cases(net: &SessNet, found: &[SessionRef]) -> Vec<SessionCase> {
 
     let sc = script.clone();
     add("H32: an empty source completes the session the dialect's way", Box::new(move |r| {
-        let (_, ent, s) = sc(r, None, None, Value::Noval, 0)?;
-        check(ent.send(bytes_src(Vec::new()), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?, "the entity")?;
-        let want: Vec<String> = if "ietf" == r.dialect { vec!["?1".to_string()] } else { vec![] };
-        eq(s.borrow().puts.clone(), want, "appends")?;
-        let out = check(s.borrow().complete, "the server does not hold the upload complete");
+        for streamed in [false, true] {
+            if streamed && !has("stream") {
+                continue;
+            }
+            let (cl, ent, s) = sc(r, None, None, Value::Noval, 0)?;
+            let source = match streamed {
+                true => cl.binary().stream(std::io::empty(), Some(0), None, None).map_err(|e| e.msg)?,
+                false => bytes_src(Vec::new()),
+            };
+            check(ent.send(source, Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?, "the entity")?;
+            let want: Vec<String> = if "ietf" == r.dialect { vec!["?1".to_string()] } else { vec![] };
+            eq(s.borrow().puts.clone(), want, "appends")?;
+            check(s.borrow().complete, "the server does not hold the upload complete")?;
+        }
+        Ok(())
+    }));
+
+    let sc = script.clone();
+    add("a stream that declares no bytes and gives some is refused by send()", Box::new(move |r| {
+        if !has("stream") {
+            return Ok(());
+        }
+        let (cl, ent, s) = sc(r, None, None, Value::Noval, 0)?;
+        let source = cl.binary().stream(std::io::Cursor::new(vec![0u8; 3]), Some(0), None, None).map_err(|e| e.msg)?;
+        let err = refused(ent.send(source, Value::Noval, BinaryCtrl::default()))?;
+        eq(err.code.as_str(), "binary_source_refused", "the code")?;
+        let out = eq(s.borrow().patches, 0, "appends");
         out
     }));
 

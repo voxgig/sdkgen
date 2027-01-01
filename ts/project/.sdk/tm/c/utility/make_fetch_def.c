@@ -8,14 +8,14 @@
 #include <string.h>
 
 // A plan's body as the transport contract's function: each call answers
-// the next chunk, Noval at the end, or {error} when a source failed.
+// the next chunk, Noval at the end, or {error, code} when a source failed.
 static voxgig_value* plan_next(void* ud, voxgig_value* arg) {
   (void)arg;
   BodyPlan* plan = (BodyPlan*)ud;
   uint8_t buf[65536];
   PNError* failed = NULL;
   size_t n = body_plan_read(plan, buf, sizeof(buf), &failed);
-  if (NULL != failed) return cmap(1, "error", v_str(failed->msg));
+  if (NULL != failed) return cmap(2, "error", v_str(failed->msg), "code", v_str(failed->code));
   return 0 == n ? voxgig_new_undef() : voxgig_new_string_n((const char*)buf, n);
 }
 

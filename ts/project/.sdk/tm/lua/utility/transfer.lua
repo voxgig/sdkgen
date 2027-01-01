@@ -535,6 +535,36 @@ function M.resend_body(fetchdef)
 end
 
 
+-- A request that failed and cannot go again, with its failure as the cause.
+---@param ctx ProjectNameContext
+---@param res table?
+---@param err any
+---@param again string
+---@return ProjectNameError
+function M.body_spent(ctx, res, err, again)
+  local why = err ~= nil and tostring(type(err) == "table" and (err.msg or err.message) or err)
+    or ("status " .. tostring(res and res["status"]))
+  local spent = ctx:make_error("binary_source_spent", "The request failed (" .. why ..
+    ") and is not " .. again .. ": its body is a stream, which cannot be sent again.")
+  spent.cause = err or res
+  return spent
+end
+
+
+-- A request that states no bytes is whole with its headers, so what its body
+-- gives is read before they go.
+---@param fetchdef table
+---@return any
+function M.check_empty(fetchdef)
+  local body = fetchdef["body"]
+  if type(body) ~= "function" or media.header_value(fetchdef["headers"], "content-length") ~= "0" then
+    return nil
+  end
+  local _, err = body()
+  return err
+end
+
+
 ---@param ctx ProjectNameContext
 ---@param kind string
 ---@param ms integer

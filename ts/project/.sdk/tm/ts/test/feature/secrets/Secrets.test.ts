@@ -683,6 +683,43 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
   })
 
 
+  // A body that is read once goes out again only from a fresh copy; the calls
+  // after it carry the renewed token either way.
+  test('a refused stream goes out again from a fresh copy, or not at all', async () => {
+    process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
+    const stream = () => new Blob(['FILE']).stream()
+
+    const sent = async (given: any) => {
+      const stub = stubfetch({ apiStatus: [401, 200] })
+      const bodies: any[] = []
+      const sdk = exchangeSdk({ fetch: async (url: string, init: any) => {
+        if (!url.endsWith('/auth/token')) {
+          bodies.push('body' in init ? await new Response(init.body).text() : undefined)
+        }
+        return stub.fetch(url, init)
+      } })
+      const fetchdef = await sdk.prepare({ path: '/thing' })
+      const ctx = sdk._utility.makeContext({ opname: 'direct' }, sdk._rootctx)
+      const res = await sdk._utility.fetcher(ctx, fetchdef.url, { ...fetchdef, method: 'PUT', ...given })
+      return { sdk, stub, bodies, res }
+    }
+
+    const whole = await sent({ body: stream(), reopen: stream })
+    assert.deepEqual([whole.res.status, whole.bodies, whole.stub.token().length], [200, ['FILE', 'FILE'], 2])
+    authIs(whole.stub.api()[1], 'ACCESS02')
+
+    const once = await sent({ body: stream() })
+    assert.deepEqual([once.res.code, once.bodies, once.stub.token().length], ['binary_source_spent', ['FILE'], 2])
+    assert.ok(once.res.message.includes('(status 401)'), once.res.message)
+    await once.sdk.direct({ path: '/thing' })
+    assert.equal(once.stub.token().length, 2)
+    authIs(once.stub.api()[1], 'ACCESS02')
+
+    const none = await sent({})
+    assert.deepEqual([none.res.status, none.bodies], [200, [undefined, undefined]])
+  })
+
+
   test('the retry happens once, not in a loop', async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
 

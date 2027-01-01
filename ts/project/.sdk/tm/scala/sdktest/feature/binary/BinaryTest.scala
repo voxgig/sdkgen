@@ -786,6 +786,13 @@ object SdkBinaryTestMain {
         check(!seen.get(0).containsKey("reopen"), "a stream source offered a reopen")
       }
 
+      add("a stream that holds no bytes arrives with a length of zero") { net =>
+        val sdk = client(net.base)
+        call(handle(sdk, slot)._2, "put", sdk.binary.stream(Iterator.empty[Array[Byte]], 0L), null, null)
+        same("body", Array.emptyByteArray, net.at(0).body)
+        same("content-length", "0", net.at(0).headers.getOrElse("content-length", null))
+      }
+
       add("G3 a source that breaks mid-send fails as the source's, naming what failed, never its text") { net =>
         val sdk = client(net.base, om("idle" -> I(5000), "connect" -> I(5000)))
         val (_, h) = handle(sdk, slot)
@@ -876,6 +883,15 @@ object SdkBinaryTestMain {
         same("body", content, net.at(0).body)
         same("content-length", String.valueOf(content.length), net.at(0).headers.getOrElse("content-length", null))
         same("count", I(content.length), seen.get(seen.size() - 1).get("count"))
+      }
+
+      add("a file that holds no bytes arrives with a length of zero") { net =>
+        val file = tmpdir().resolve("empty.bin")
+        Files.write(file, Array.emptyByteArray)
+        val sdk = client(net.base)
+        call(handle(sdk, slot)._2, "put", sdk.binary.path(file.toString), null, null)
+        same("body", Array.emptyByteArray, net.at(0).body)
+        same("content-length", "0", net.at(0).headers.getOrElse("content-length", null))
       }
 
       add("a failed upload of a file carries neither its bytes nor its path") { net =>
@@ -1210,6 +1226,21 @@ object SdkBinaryTestMain {
   private def contains(hay: String, needle: String): Boolean = hay != null && hay.contains(needle)
 
   private def raising: JMap[String, Object] = om("progress" -> ((_: JMap[String, Object]) => throw new RuntimeException("CALLER-CALLBACK")))
+
+  // Hands a call a stream that gives nothing and never ends, and a signal set after 30 ms.
+  private def endsAtOnce(run: (InputStream, JMap[String, Object]) => Any): Unit = {
+    val never = new java.util.concurrent.CountDownLatch(1)
+    val stalled = new InputStream {
+      def read(): Int = { never.await(30, java.util.concurrent.TimeUnit.SECONDS); -1 }
+    }
+    val signal = new java.util.concurrent.CompletableFuture[Void]()
+      .completeOnTimeout(null, 30, java.util.concurrent.TimeUnit.MILLISECONDS)
+    val began = System.nanoTime()
+    val e = refused(run(stalled, om("signal" -> signal)))
+    never.countDown()
+    same("code", "request_aborted", e.code)
+    check(System.nanoTime() - began < 5000000000L, "the call waited for its stream")
+  }
 
   private def B8(s: String): Array[Byte] = s.getBytes(StandardCharsets.UTF_8)
 
@@ -1722,6 +1753,56 @@ object SdkBinaryTestMain {
           check(contains(e2.getMessage, "A stream source gave more than the 3 bytes it declared."), e2.getMessage)
         }
 
+        add("a stream that declares no bytes and gives some sends nothing") { s =>
+          s.answer = readsBody(s)
+          val sdk = sclient(s)
+          val (_, h) = handle(sdk, w)
+          val e = refused(call(h, "put", sdk.binary.stream(Iterator(B8("abc")), 0L), null, null))
+          same("code", "binary_source_refused", e.code)
+          same("requests", I(0), I(s.calls.get))
+        }
+
+        add("a call given up on as its stream stalls ends at once") { s =>
+          s.answer = readsBody(s)
+          val sdk = sclient(s)
+          endsAtOnce((in, signal) => call(handle(sdk, w)._2, "put", sdk.binary.stream(in, 0L), null, signal))
+        }
+
+        add("a stream longer than it declares gives no request the whole of that length") { s =>
+          var got = 0
+          s.answer = (_, _, d) => {
+            d.get("body") match {
+              case in: InputStream =>
+                val buf = new Array[Byte](8)
+                var n = in.read(buf)
+                while (0 <= n) { got += n; n = in.read(buf) }
+              case _ =>
+            }
+            s.record()
+          }
+          val sdk = sclient(s)
+          val (_, h) = handle(sdk, w)
+          val e = refused(call(h, "put", sdk.binary.stream(Iterator(B8("abc"), B8("de")), 3L), null, null))
+          same("code", "binary_source_refused", e.code)
+          check(got < 3, got + " of the 3 bytes went")
+        }
+
+        add("a source that fills one buffer again for each piece has every piece sent as it was given") { s =>
+          def refill: Iterator[Array[Byte]] = new Iterator[Array[Byte]] {
+            private val piece = new Array[Byte](1000)
+            private var filled = 0
+            def hasNext: Boolean = { if (3 == filled) java.util.Arrays.fill(piece, 0: Byte); filled < 3 }
+            def next(): Array[Byte] = { filled += 1; java.util.Arrays.fill(piece, filled.toByte); piece }
+          }
+          for (size <- Seq(3000L, -1L)) {
+            var got = Array.emptyByteArray
+            s.answer = (_, _, d) => { got = drain(d.get("body")); s.record() }
+            val sdk = sclient(s)
+            call(handle(sdk, w)._2, "put", sdk.binary.stream(refill, size), null, null)
+            check(java.util.Arrays.equals(Array.tabulate(3000)(at => (1 + at / 1000).toByte), got), "size " + size)
+          }
+        }
+
         add("H15: an upload answered early releases its stream source") { s =>
           s.answer = (_, _, d) => {
             d.get("body") match { case in: InputStream => in.read(new Array[Byte](5)); case _ => }
@@ -1831,6 +1912,19 @@ object SdkBinaryTestMain {
               val e2 = refused(call(h, "put", src2, null, null))
               check(contains(e2.getMessage, "is no longer the file it named"), e2.getMessage)
           }
+        }
+
+        add("an empty file that has grown when it is sent again is refused") { s =>
+          val path = scratch().resolve("late.bin")
+          Files.write(path, B8(""))
+          s.answer = (_, _, _) => {
+            Files.write(path, B8("late"))
+            om("status" -> I(307), "statusText" -> "X", "headers" -> om("location" -> "/moved"))
+          }
+          val sdk = sclient(s)
+          val e = refused(call(handle(sdk, w)._2, "put", sdk.binary.path(path.toString), null, null))
+          same("code", "binary_source_refused", e.code)
+          same("requests", I(1), I(s.calls.get))
         }
       }
 
@@ -3934,11 +4028,29 @@ object SdkBinaryTestMain {
     }
 
     add("H32: an empty source completes the session the dialect's way") { ref =>
-      val s = new Scripted(ref)
-      val (_, ent) = scriptedOpen(ref, s, om(), 0L)
-      check(send(ent, Array.emptyByteArray) eq ent, "send did not resolve to the entity")
-      same("puts", if ("ietf" == ref.dialect) java.util.List.of("?1") else java.util.List.of(), s.puts)
-      check(s.complete, "the server does not hold the upload complete")
+      for (streamed <- if (has("stream")) Seq(false, true) else Seq(false)) {
+        val s = new Scripted(ref)
+        val (sdk, ent) = scriptedOpen(ref, s, om(), 0L)
+        val source = if (streamed) sdk.binary.stream(Iterator.empty[Array[Byte]], 0L) else Array.emptyByteArray
+        check(send(ent, source) eq ent, "send did not resolve to the entity")
+        same("puts", if ("ietf" == ref.dialect) java.util.List.of("?1") else java.util.List.of(), s.puts)
+        check(s.complete, "the server does not hold the upload complete")
+      }
+    }
+
+    if (has("stream")) {
+      add("a stream that declares no bytes and gives some is refused by send()") { ref =>
+        val s = new Scripted(ref)
+        val (sdk, ent) = scriptedOpen(ref, s, om(), 0L)
+        val e = refused(send(ent, sdk.binary.stream(Iterator(B8("abc")), 0L)))
+        same("code", "binary_source_refused", e.code)
+        same("patches", I(0), I(s.patches))
+      }
+
+      add("a send given up on as its stream stalls ends at once") { ref =>
+        val (sdk, ent) = scriptedOpen(ref, new Scripted(ref), om(), 0L)
+        endsAtOnce((in, signal) => send(ent, sdk.binary.stream(in, 0L), null, signal))
+      }
     }
 
     add("H32: the IETF upload ends only when the server says it is complete") { ref =>

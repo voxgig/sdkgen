@@ -721,6 +721,7 @@ V_GIVE(graphql_body_util, (Context* ctx), (ctx))
 V_GIVE(transform_request_util, (Context* ctx), (ctx))
 V_GIVE(transform_response_util, (Context* ctx), (ctx))
 V_GIVE(binary_transfer_value, (BinaryTransfer* t), (t))
+V_GIVE(transfer_resend, (voxgig_value* fetchdef), (fetchdef))
 V_GIVE(transfer_faults_apply, (TransferFaults* f, Context* ctx, voxgig_value* res,
                                voxgig_value* fetchdef), (f, ctx, res, fetchdef))
 V_GIVE_ERR(fetcher_util, (Fetcher* self, Context* ctx, const char* url, voxgig_value* fetchdef,
@@ -766,6 +767,8 @@ V_ERROR(transfer_length_failure, (Context* ctx, int64_t count, int64_t length, b
         (ctx, count, length, ended))
 V_ERROR(transfer_timeout_error, (Context* ctx, const char* kind, int64_t ms), (ctx, kind, ms))
 V_ERROR(request_timeout_error, (Context* ctx, int64_t ms), (ctx, ms))
+V_ERROR(transfer_body_spent, (Context* ctx, voxgig_value* out, PNError* e, const char* again),
+        (ctx, out, e, again))
 V_ERROR(transfer_redirect_refused, (Context* ctx, int64_t status, const char* why),
         (ctx, status, why))
 
