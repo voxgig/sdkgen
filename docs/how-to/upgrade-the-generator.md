@@ -8923,6 +8923,9 @@ These faults are gone as well:
 - In `perl`, `no_proxy` in the environment does not take a request past the
   proxy that the `proxy` feature names. A request that states a `host` header
   goes out, with the host of its URL. It failed before it was sent.
+- In `py`, the caller's signal ends an upload at once, and the wait for the
+  answer to a file transfer as well. In `perl`, it ends an upload held in
+  memory. The request ran to its end before, and only then did the call fail.
 - In `py`, a response header that holds a number of thousands of digits does
   not end a call with a `ValueError`.
 - On PHP 8.5, a file transfer raises no deprecation notice. Each one called
