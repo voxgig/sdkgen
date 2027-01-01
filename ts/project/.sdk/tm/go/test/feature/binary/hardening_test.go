@@ -1099,6 +1099,21 @@ func hardeningCases(reads []slot, writes []slot, multiparts []slot, stallBase st
 				}
 			})
 
+			add("a stream longer than it declares gives no request the whole of that length", func(t *testing.T) {
+				src, err := via(t, scripted(okJSON), nil, nil).Binary.Stream(bytes.NewReader(make([]byte, 5)), map[string]any{"size": 3})
+				if nil != err {
+					t.Fatal(err)
+				}
+				body, err := src.Open()
+				if nil != err {
+					t.Fatal(err)
+				}
+				defer body.Close()
+				if got, err := io.ReadAll(io.LimitReader(body, 3)); nil == err || 3 == len(got) {
+					t.Fatalf("it gave %d byte(s), %v", len(got), err)
+				}
+			})
+
 			add("H15: an upload answered early releases its stream source", func(t *testing.T) {
 				caller := &endless{}
 				s := scripted(func(string, map[string]any, int) (map[string]any, error) {
@@ -1636,7 +1651,8 @@ func runBlock(t *testing.T, name string, cases []kase) {
 		fmt.Printf("binary: %s ran %d case(s), %d failed\n", name, ran, failed)
 	}()
 	t.Run("this SDK has a slot to "+map[string]string{"hardening": "harden",
-		"arguments": "give an argument", "transport": "send over the wire"}[name], func(t *testing.T) {
+		"arguments": "give an argument", "transport": "send over the wire", "indirect": "move by a link",
+		"link": "read or write", "linked sessions": "write in a session at a link"}[name], func(t *testing.T) {
 		if 0 == len(cases) {
 			t.Fatal("no binary slot was found")
 		}
