@@ -399,8 +399,7 @@ function M.drained(reader)
 end
 
 
--- Runs a call that is to end at once. A busy machine takes its time, so what the call would
--- wait for lasts twice as long as it may.
+-- Runs a call that is to end at once: what it would wait for lasts twice as long as it may.
 function M.soon(run)
   local began = socket.gettime()
   local out = run()
