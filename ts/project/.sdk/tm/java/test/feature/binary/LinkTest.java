@@ -1118,6 +1118,7 @@ public class LinkTest {
     if (has("stream")) {
       s.plan();
       Callable<Object> gives = () -> {
+        FarSite.until(() -> 1 == s.took().size());
         s.giveUp();
         return "take";
       };

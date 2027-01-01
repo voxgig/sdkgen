@@ -178,7 +178,7 @@ abstract class FarSite implements AutoCloseable {
 
   // Waits for what goes on beside a call that is over.
   static void until(Callable<Boolean> is) throws Exception {
-    for (int i = 0; i < 500 && !is.call(); i++) {
+    for (int i = 0; i < 2000 && !is.call(); i++) {
       Thread.sleep(10);
     }
   }

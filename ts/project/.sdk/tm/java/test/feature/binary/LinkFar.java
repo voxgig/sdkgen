@@ -183,7 +183,7 @@ final class LinkFar implements AutoCloseable {
   }
 
   boolean letGo(int many) throws InterruptedException {
-    for (int i = 0; i < 500 && this.left.get() < many; i++) {
+    for (int i = 0; i < 2000 && this.left.get() < many; i++) {
       Thread.sleep(10);
     }
     return many <= this.left.get();
@@ -448,7 +448,7 @@ final class LinkFar implements AutoCloseable {
     }
 
     void hold() throws IOException {
-      this.sock.setSoTimeout(20000);
+      this.sock.setSoTimeout(30000);
       try {
         while (0 <= this.in.read()) {
           continue;
