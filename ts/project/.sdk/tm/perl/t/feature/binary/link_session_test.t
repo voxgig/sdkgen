@@ -22,7 +22,8 @@ use Test::More;
 BEGIN {
   no strict 'refs';
   *$_ = \&{"ProjectNameBinaryFar::$_"}
-    for qw(bare counted featured grown has hooked huge_sources refused signature sizes_of soon sources wrapped);
+    for qw(bare counted drained featured grown has header_time hooked huge_sources left outliving refused showing
+      signature sizes_of soon sources wrapped);
 }
 
 my ($TRUE, $JSON, $CONFIG, $BLOCK, $HUGE) = ($ProjectNameBinarySupport::TRUE, $ProjectNameBinarySupport::JSON,
@@ -184,15 +185,6 @@ sub halved {
   return kept($h->token);
 }
 
-# What an answer's stream gives, whole.
-sub drained {
-  my ($res) = @_;
-  return $res->{body} // '' unless ref $res->{stream};
-  my $all = '';
-  while (defined(my $chunk = $res->{stream}->())) { $all .= $chunk }
-  return $all;
-}
-
 my @CASES;
 
 # A case can need plugins, and be about some dialects alone.
@@ -218,7 +210,8 @@ add('each thing that holds a file goes in appends of a stated length, and nothin
     }
     is(Scalar::Util::refaddr($h->put($make->())), Scalar::Util::refaddr($h->{entity}), "$what: it answers the entity");
     is(scalar @{ whole($far) }, 3, "$what goes in three");
-    is_deeply([$h->info->{size}, $h->token], [$SIZE, undef], "$what: what the handle holds");
+    my $told = $VENDOR{ $far->{dialect} } ? { id => 'far-1', name => 'take.bin' } : undef;
+    is_deeply([@{ $h->info }{qw(size answer)}, $h->token], [$SIZE, $told, undef], "$what: what the handle holds");
     for my $got (@{ $s->took }) {
       bare($got, @SENT);
       ok(defined $got->{length} || $got->{method} =~ /\A(?:GET|HEAD)\z/, "$what: a $got->{method} states its length");
@@ -269,22 +262,119 @@ add('a source that breaks ends the upload by its own error, and another goes on 
   my $token = kept($h->token);
   my $grain = $GRAIN{ $far->{dialect} };
   is($token->{offset}, int($STEP / $grain) * $grain, 'the token has what the session took');
+  my $sent = grep { $_->{length} } @{ $far->{s}->took };
+  is($sent, 1 + @{ $far->nth(1)->{took} }, 'the append that it broke in came cut');
   $far->again($client, $token)->put($FILE, { resume => $token });
   whole($far);
+}, needs => ['stream']);
+
+add('a stream whose size the option states goes by the link where its operation takes less', sub {
+  my (undef, $far) = @_;
+  my $ref = $far->{s}{ref};
+  my $link = { op => $ref->{op}, action => $ref->{action} // '', session => [$far->{dialect}] };
+  my $slot = { action => $ref->{slot}, write => 'update', max => $SIZE - 1, link => { write => $link } };
+  my $client = $far->{s}->client(\%STEPS);
+  my (undef, $h) = $far->{s}->on($client, $slot);
+  $h->put($client->binary->stream(ProjectNameBinaryFarStream->new($FILE)->handle), { size => $SIZE });
+  whole($far);
+}, needs => ['stream']);
+
+add('a stream that declares no bytes and gives some sends no append', sub {
+  my (undef, $far) = @_;
+  my $client = $far->{s}->client({%STEPS});
+  my $from = ProjectNameBinaryFarStream->new($FILE, size => 9);
+  my $h = $far->opened($client);
+  refused(binary_source_refused => sub { $h->put($client->binary->stream($from->handle, { size => 0 })) });
+  is_deeply([$from->ended, $far->nth(1)->{at}], [1, 0], 'it is let go');
+  cmp_ok(scalar @{ $far->{s}->took }, '<', 2, 'no append goes');
+}, needs => ['stream']);
+
+add('no stage of an upload shows what the link of its session states for itself', sub {
+  my (undef, $far) = @_;
+  my $s = $far->{s};
+  return pass('the record holds the link') unless $s->asks;
+  my $own = 'own-5Vd8Yq2mHj';
+  $s->states(sub { +{ headers => { 'x-part' => $own } } });
+  my $client = $s->client({%STEPS});
+  my $shown = showing($client, $own);
+  my $h = $far->opened($client);
+  $h->put($FILE);
+  my $took = $s->took;
+  is_deeply([$shown, grep { $own ne ($_->{headers}{'x-part'} // '') } @$took], [[]], 'it goes, and is not shown');
+  whole($far);
+});
+
+add('an upload that is over, or has failed, leaves neither its context nor its file', sub {
+  my ($dir, $far) = @_;
+  my $s = $far->{s};
+  for my $fails (0, 1) {
+    for my $of (grep { defined $_->[3] } sources($s->client, $dir, $FILE)) {
+      my ($what, $make) = @$of;
+      $far->afresh(undef, $fails ? sub { $_[1]->say(400) } : undef);
+      my $client = $s->client({ session => { chunk => $STEP, attempts => 1 } });
+      my $left = outliving($client, $make, sub {
+        my ($file) = @_;
+        my $h = $far->opened($client);
+        # A stream gives the bytes of an append once.
+        my $code = $of->[2] ? 'binary_link_failed' : 'binary_source_spent';
+        $fails ? refused($code => sub { $h->put($file) }) : $h->put($file);
+      });
+      is($left, 0, $what . ($fails ? ' that fails' : ''));
+    }
+  }
+});
+
+add('a source that breaks says why, whatever the transport says', sub {
+  my (undef, $far) = @_;
+  my $client = $far->{s}->client({%STEPS}, {}, { system => { fetch => \&ProjectNameBinaryFar::wordless } });
+  my $from = ProjectNameBinaryFarStream->new($FILE, before => sub { die "the disk is gone\n" if 100000 < $_[0] });
+  my $h = $far->opened($client);
+  refused(binary_source_refused => sub { $h->put($client->binary->stream($from->handle, { size => $SIZE })) },
+    'failed while it was sent');
 }, needs => ['stream']);
 
 add('a stream is read once, so what an append loses of it another file has to bring', sub {
   my (undef, $far) = @_;
   my $client = $far->{s}->client({%STEPS});
-  $far->does(sub { 1000 }, sub { 1 });
-  my $h = $far->opened($client);
-  my $stream = $client->binary->stream(ProjectNameBinaryFarStream->new($FILE)->handle, { size => $SIZE });
-  refused(binary_source_spent => sub { $h->put($stream) });
-  $far->does;
-  my $token = kept($h->token);
-  $far->again($client, $token)->put($FILE, { resume => $token });
-  whole($far);
+  # Of the first append its answer is lost; of the second it says how much was taken.
+  for my $loses ([0, sub { 1 }], [1000, undef]) {
+    my ($offset, $breaks) = @$loses;
+    $far->afresh(sub { 1000 }, $breaks);
+    my $h = $far->opened($client);
+    my $stream = $client->binary->stream(ProjectNameBinaryFarStream->new($FILE)->handle, { size => $SIZE });
+    refused(binary_source_spent => sub { $h->put($stream) });
+    $far->does;
+    my $token = kept($h->token);
+    is($token->{offset}, $offset, 'what its token says');
+    $far->again($client, $token)->put($FILE, { resume => $token });
+    whole($far);
+  }
 }, needs => ['stream']);
+
+add('what an append is refused with is told of, in the far end\'s own words', sub {
+  my (undef, $far) = @_;
+  $far->afresh(sub { 0 }, sub { $_[1]->say(400, { 'content-type' => 'application/json' }, '{"error":"no such take"}') });
+  my $h = $far->opened($far->{s}->client({ session => { chunk => $STEP, attempts => 1 } }));
+  is(refused(binary_link_failed => sub { $h->put($FILE) }, 'no such take')->status, 400, 'with its status');
+});
+
+add('an append that is refused until a date is made again then', sub {
+  my (undef, $far) = @_;
+  $far->does(undef, sub { 1 == $_[0] && $_[1]->say(503, { 'retry-after' => header_time(1) }) });
+  my $h = $far->opened($far->{s}->client({ %STEPS, idle => 5000 }));
+  soon(sub { $h->put($FILE) }, 3);
+  whole($far);
+});
+
+add('a session that says it is complete before a byte of the call\'s went is refused', sub {
+  my (undef, $far) = @_;
+  $far->{s}->holds(sub {
+    $_[1]->say(204, { 'upload-draft-interop-version' => '11', 'upload-offset' => 5, 'upload-complete' => '?1' });
+  });
+  my $h = $far->opened($far->{s}->client({%STEPS}));
+  refused(binary_session_conflict => sub { $h->put($FILE) }, 'held a whole file');
+  is(scalar $h->token, undef, 'and has no token');
+}, of => ['ietf']);
 
 add('an append whose answer is lost or late, or that is cut in two, goes on from what the session has', sub {
   my ($dir, $far) = @_;
@@ -306,9 +396,15 @@ add('an append whose answer is lost or late, or that is cut in two, goes on from
 add('a call given up on ends, and leaves what it has to another client', sub {
   my (undef, $far) = @_;
   my $s = $far->{s};
+  my $ends = ProjectNameBinarySupport::in_future(3600);
+  $s->states(sub { +{ expires => $ends } });
   my $token = halved($far, $far->opened($s->client({%STEPS})));
-  is($token->{size}, $SIZE, 'its token has the size');
-  ok(0 <= index($token->{url}, signature(1)), 'and the link');
+  is_deeply([@$token{qw(size expires)}], [$SIZE, $ends], 'its token has the size, and when it ends');
+  is_deeply([sort keys %$token], [qw(binary$ dialect entity expires match offset sha256 size slot url)], 'and no more');
+  ok(0 <= index($token->{url}, signature(1)), 'but the link');
+  # Taken up again, it still ends when its link said.
+  $token = halved($far, $far->again($s->client({%STEPS}), $token), { resume => $token });
+  is($token->{expires}, $ends, 'its end stays');
   my $next = $far->again($s->client({%STEPS}), $token);
   $next->put($FILE, { resume => $token });
   whole($far);
@@ -333,23 +429,14 @@ add('a call given up on ends, and leaves what it has to another client', sub {
 
 add('the answers are let go, whatever a transport of the program\'s own leaves', sub {
   my (undef, $far) = @_;
-  my $url = $far->{s}{far};
-  my @bodies;
-  my $client = wrapped($far->{s}->client({ session => { chunk => $STEP, attempts => 1 } }), sub {
-    my ($inner, @call) = @_;
-    my ($res, $err) = $inner->(@call);
-    return ($res, $err) if !$res || 0 != index $call[1], $url;
-    push @bodies, ProjectNameBinaryFarStream->new(drained($res) . ' ' x 200000);
-    my $fh = $bodies[-1]->handle;
-    return ({ %$res, body => undef, stream => sub { my $chunk; read($fh, $chunk, 65536) ? $chunk : undef },
-      cancel => sub { close $fh } }, undef);
-  });
+  my $client = $far->{s}->client({ session => { chunk => $STEP, attempts => 1 } });
+  my $bodies = left($client, $far->{s}{far});
   my $h = $far->opened($client);
   my $token;
   $h->put($FILE, undef, { progress => sub { $token //= $h->token } });
   $client->binary->abort($token);
-  cmp_ok(scalar @bodies, '>', 3, 'the session answers');
-  is_deeply([grep { !$bodies[$_]->ended } 0 .. $#bodies], [], 'and no answer is held');
+  cmp_ok(scalar @$bodies, '>', 3, 'the session answers');
+  is_deeply([grep { !$bodies->[$_]->ended } 0 .. $#$bodies], [], 'and no answer is held');
 });
 
 add('an answer is read no further than it has to be, and one that breaks is none the less an answer', sub {
@@ -546,6 +633,37 @@ add('in test mode a session\'s own answers are whole, whatever the network does 
   is($far->{s}->stored($client)->{size}, $SIZE, 'the slot has the file');
 });
 
+# What a far end answers to a read of the offset, to an append, to the last one, to an
+# offset of no size, and to a request to end it.
+my %ANSWERS = (
+  tus => [[200, { 'upload-offset' => '0', 'upload-length' => '10' }], [204, { 'upload-offset' => '5' }],
+    [204, { 'upload-offset' => '10' }], [200, { 'upload-offset' => '0' }], [204, {}]],
+  ietf => [[204, { 'upload-offset' => '0', 'upload-complete' => '?0', 'upload-length' => '10' }],
+    [204, { 'upload-offset' => '5', 'upload-complete' => '?0' }], [200, { 'upload-offset' => '10', 'upload-complete' => '?1' }],
+    [204, { 'upload-offset' => '0', 'upload-complete' => '?0' }], [204, {}]],
+  google => [[308, {}], [308, { range => 'bytes=0-4' }], [200, {}, { id => 'r1' }], [308, {}], [499, {}]],
+  graph => [[200, {}, { expirationDateTime => 'then', nextExpectedRanges => ['0-'] }],
+    [202, {}, { expirationDateTime => 'then', nextExpectedRanges => ['5-'] }], [201, {}, { id => 'r1' }],
+    [200, {}, { expirationDateTime => 'then', nextExpectedRanges => ['0-'] }], [204, {}]],
+);
+my %OWN = (tus => { 'tus-resumable' => '1.0.0' }, ietf => { 'upload-draft-interop-version' => '11' });
+
+add('in test mode a session answers as its protocol has it', sub {
+  my (undef, $far) = @_;
+  my $dialect = $far->{dialect};
+  my $answer = $far->{s}->client->{_binary}{plugins}{ $PLUGIN{$dialect} }{link}{far}{answer};
+  my @said = map {
+    my ($phase, $offset, $size) = @$_;
+    my $got = $answer->({ phase => $phase, offset => $offset, size => $size,
+      complete => (10 == ($offset // 0) ? 1 : 0), record => { id => 'r1' }, expires => 'then' });
+    [$got->{status}, $got->{headers} || {}, grep { defined } $got->{json}];
+  } [offset => 0, 10], [append => 5, 10], [append => 10, 10], [offset => 0, undef], [abandon => undef, 10];
+  is_deeply(\@said, [map {
+    my ($status, $headers, @json) = @$_;
+    [$status, { %{ $OWN{$dialect} || {} }, %$headers }, @json];
+  } @{ $ANSWERS{$dialect} }], 'each of its answers');
+});
+
 add('a token that no upload wrote is refused before a request goes', sub {
   my (undef, $far) = @_;
   my $s = $far->{s};
@@ -553,7 +671,8 @@ add('a token that no upload wrote is refused before a request goes', sub {
   my $url = "$s->{far}/files/take?sig=" . signature(1);
   my $token = halved($far, $far->opened($client));
   $s->clear;
-  for my $bad (['user name or a password', url => $url =~ s{//}{//:pw@}r], ['no SHA-256', sha256 => 7]) {
+  for my $bad (['user name or a password', url => $url =~ s{//}{//:pw@}r],
+    ['user name or a password', url => $url =~ s{//}{//me@}r], ['no SHA-256', sha256 => 7]) {
     my ($says, @is) = @$bad;
     refused(binary_resume_invalid => sub { $far->again($client, $token)->put($FILE, { resume => { %$token, @is } }) },
       $says);
@@ -561,7 +680,7 @@ add('a token that no upload wrote is refused before a request goes', sub {
   my %own = ('binary$' => 'session', entity => 'link', slot => '', dialect => $far->{dialect}, url => $url,
     match => {}, size => $SIZE, offset => 0);
   refused(binary_resume_invalid => sub { $client->binary->abort({ %own, @$_ }) }, 'no slot')
-    for [slot => 'take'], [dialect => 'zip'];
+    for [slot => 'take'], [dialect => 'zip'], [entity => 'no-such'];
   is_deeply($s->counts, [0, 0], 'nothing is sent');
   $client->binary->abort(\%own);
   is($far->nth(1)->{gone}, 1, 'one that could be is taken');

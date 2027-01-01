@@ -45,9 +45,12 @@ $REGISTRY{make_request} = sub {
     return ($response, undef);
   }
 
+  my $plan = $spec->{body};
+  $plan = undef unless Scalar::Util::blessed($plan) && $plan->isa('ProjectNameBodyPlan');
+
   # Not the transfer record, which later holds an in-memory read's bytes.
   if ($ctx->{ctrl}{explain}) {
-    my %shown = %$fetchdef;
+    my %shown = (%$fetchdef, $plan ? (body => $plan) : ());
     delete @shown{qw(transfer reopen)};
     $ctx->{ctrl}{explain}{fetchdef} = \%shown;
   }
@@ -58,8 +61,6 @@ $REGISTRY{make_request} = sub {
   $spec->{step} = 'prerequest';
   my $url = defined $fetchdef->{url} ? $fetchdef->{url} : '';
   my $signal = $ctx->{ctrl}{signal};
-  my $plan = $spec->{body};
-  $plan = undef unless Scalar::Util::blessed($plan) && $plan->isa('ProjectNameBodyPlan');
   my $fetched;
   my $fetch_err = ProjectNameHelpers::cancelled($signal) ? 1
     : $plan ? $plan->check_empty($fetchdef->{body}) : undef;
@@ -99,6 +100,10 @@ $REGISTRY{make_request} = sub {
   if ($plan) {
     $response->{err} = $plan->failure if defined $plan->failure && defined $response->{err};
     $plan->release;
+    # What reads the body holds the context, which is not to hold that.
+    my %kept = (%$fetchdef, body => $plan);
+    delete $kept{reopen};
+    $ctx->{out}{fetchdef} = \%kept;
   }
 
   $spec->{step} = 'postrequest';

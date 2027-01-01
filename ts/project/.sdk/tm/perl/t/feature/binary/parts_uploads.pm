@@ -19,8 +19,8 @@ my $CONFIG = $ProjectNameBinarySupport::CONFIG;
 our $ACCESSOR = ProjectNameBinarySupport::accessors($ProjectNameBinarySupport::PROBE);
 
 # Whether the API's own signature holds a hash of the body, which a form has none of.
-our $HASHES = grep { defined $_ && !ref $_ && /bodyhash/ }
-  @{ (($CONFIG->{schemes} || [])->[0] || {})->{hmac} || {} }{qw(sign value)};
+my @signed = @{ (($CONFIG->{schemes} || [])->[0] || {})->{hmac} || {} }{qw(sign value)};
+our $HASHES = grep { 'bodyhash' eq ($_ // '') } map { ref $_ ? @$_ : $_ } @signed;
 
 our @ROLES = qw(part complete abort held);
 

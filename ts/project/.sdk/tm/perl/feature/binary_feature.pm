@@ -289,7 +289,8 @@ sub stream {
   my $plugin = $self->_plugin($call->{entity}{_entctx}, 'stream', 'stream()');
   my $transfer = $self->_read($call, $opts, $ctrl, undef, 'defer');
   $self->_record($call, $transfer);
-  return $plugin->{readable}->($transfer->{chunks}, $transfer);
+  # The chunks hold the call's context, which holds the transfer.
+  return $plugin->{readable}->(delete $transfer->{chunks}, $transfer);
 }
 
 sub pipe {

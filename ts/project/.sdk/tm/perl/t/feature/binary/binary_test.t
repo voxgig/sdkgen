@@ -234,6 +234,26 @@ sub refused {
 
 sub code_of { Scalar::Util::blessed($_[0]) && $_[0]->can('code') ? $_[0]->code : "$_[0]" }
 
+# How much outlives a call of a client: each context that reached its transport, and the
+# source that `make` gives it.
+sub outliving {
+  my ($sdk, $make, $run) = @_;
+  my $utility = $sdk->get_root_ctx->{utility};
+  my ($inner, @held) = ($utility->{fetcher});
+  my $holds = sub { push @held, $_[0]; Scalar::Util::weaken($held[-1]) };
+  $utility->{fetcher} = sub { $holds->($_[0]); return $inner->(@_) };
+  my $source = $make->($sdk->binary);
+  $holds->($source) if ref $source;
+  my $seen = @held;
+  {
+    local $@;
+    $run->($source);
+  }
+  ok($seen < @held, 'the call is seen');
+  undef $source;
+  return scalar grep { defined } @held;
+}
+
 sub sha {
   my ($alg, $body) = @_;
   my $d = Digest::SHA->new('sha-512' eq $alg ? 512 : 256);
@@ -328,6 +348,9 @@ sub answer {
   my ($line, @lines) = split /\r\n/, $head;
   my ($method, $target) = split / /, $line;
   my %headers = map { my ($k, $v) = split /:\s*/, $_, 2; (lc $k => $v) } grep { length } @lines;
+  # Node's server and nginx refuse a request that states both.
+  return print {$conn} "HTTP/1.1 400 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    if defined $headers{'content-length'} && defined $headers{'transfer-encoding'};
   my $body = '';
   if (defined $headers{'content-length'}) {
     while (length $body < $headers{'content-length'}) {
@@ -524,6 +547,26 @@ sub read_cases {
     undef $h;
     undef $ent;
     ok(!defined $info, 'info is freed with the entity');
+  });
+
+  $add->('a read that is over, or has failed, leaves no context', sub {
+    my ($base) = @_;
+    my $dir = tmpdir();
+    my %reads = (bytes => sub { $_[0]->bytes });
+    $reads{save} = sub { $_[0]->save("$dir/take.bin", { overwrite => $JTRUE }) } if has('fs');
+    $reads{pipe} = sub { $_[0]->pipe(sub { }) } if has('stream');
+    $reads{'stream to its end'} = sub { my $from = $_[0]->stream; 1 while defined $from->read } if has('stream');
+    $reads{'stream let go'} = sub { my $from = $_[0]->stream; $from->read; $from->cancel } if has('stream');
+    for my $name (sort keys %reads) {
+      for my $fails (0, 1) {
+        my $sdk = client($fails ? 'http://127.0.0.1:1' : $base, { attempts => 1 }, {}, { retry => { active => 0 } });
+        my $left = outliving($sdk, sub { undef }, sub {
+          my (undef, $h) = handle($sdk, $slot);
+          is(eval { $reads{$name}->($h); 1 } // 0, 1 - $fails, $fails ? "$name fails" : $name) or diag("$@");
+        });
+        is($left, 0, 'nothing is left');
+      }
+    }
   });
 
   $add->('bytes() reads a range { start, length }', sub {
@@ -823,6 +866,29 @@ sub write_cases {
     my (undef, $h) = handle(client($base), $slot);
     $h->put('/etc/passwd');
     is(arrivals()->[0]{body}, '/etc/passwd', 'the string');
+  });
+
+  $add->('an upload that is over, or has failed, leaves neither its context nor its source', sub {
+    my ($base) = @_;
+    my $dir = tmpdir();
+    spew("$dir/up.bin", $content);
+    my %makes = (bytes => sub { $_[0]->bytes($content) });
+    $makes{path} = sub { $_[0]->path("$dir/up.bin") } if has('fs');
+    $makes{stream} = sub { my @once = ($content); $_[0]->stream(sub { shift @once }) } if has('stream');
+    for my $name (sort keys %makes) {
+      # Where nothing is cleaned, what is explained is the call's own.
+      for my $of ([$ETAG, {}], ['"other"', {}], [$ETAG, { clean => { active => $JFALSE } }]) {
+        my ($match, $opts) = @$of;
+        my $sdk = client($base, {}, $opts, { retry => { active => 0 } });
+        my $left = outliving($sdk, $makes{$name}, sub {
+          my ($source) = @_;
+          my (undef, $h) = handle($sdk, $slot);
+          is(eval { $h->put($source, { ifMatch => $match }, { explain => {} }); 1 } // 0, $ETAG eq $match ? 1 : 0,
+            "$name, if it is $match") or diag("$@");
+        });
+        is($left, 0, 'nothing is left');
+      }
+    }
   });
 
   $add->('put() is conditional', sub {
@@ -2885,6 +2951,7 @@ sub hardening_cases {
       ok(!exists $records->[-1]{bytes}, 'no bytes in the entry');
       is($h->bytes, $FILE, 'then bytes()');
       is_deeply($sdk->{_metrics}{total}{bytes}, { read => length $FILE, written => 0 }, 'counted');
+      ok(!exists $sdk->{_metrics}{total}{via}, 'as moved by no link');
       is($records->[-1]{bytes}, length $FILE, 'bytes in the entry');
       ok(!exists $records->[-1]{streamed}, 'not streamed');
     });
@@ -3825,15 +3892,31 @@ sub session_cases {
     my @sent;
     $s->{fetch} = sub {
       my ($url, $def) = @_;
-      push @sent, carried($url, $def->{headers}, @args) if 'POST' ne uc($def->{method} // 'GET');
+      if ('POST' ne uc($def->{method} // 'GET')) {
+        push @sent, carried($url, $def->{headers}, @args);
+        is(ProjectNameUtilities::header_value($def->{headers}, 'x-trace'), 't1', "the call's own header goes with it");
+      }
       return $fetch->($url, $def);
     };
     my (undef, $ent) = scripted_open($ref, $s, { session => { chunk => 2000 } });
     $ent->match_set({ %{ $ent->match_get }, named(@args) });
-    $ent->send(session_content(16));
+    $ent->send(session_content(16), undef, { headers => { 'x-trace' => 't1' } });
     is(length $s->{bytes}, $SESSION_SIZE, 'the whole content');
     ok($s->{reads} && $s->{patches}, "$s->{reads} $s->{patches}");
     is_deeply(\@sent, [(expected(@args)) x ($s->{reads} + $s->{patches})], 'each request');
+  });
+
+  $add->("the session's size is its record's, and its offset what the answer's header states first", sub {
+    my ($ref) = @_;
+    return pass('no stream plugin') unless has('stream');
+    my $s = scripted_session($ref, { read => sub {
+      my ($one) = @_;
+      return { status => 200, headers => { 'upload-offset' => length $one->{bytes}, ietf_done($ref, $one->{complete}) },
+        body => { id => 's1', size => $SESSION_SIZE, offset => 7 } };
+    } });
+    my ($sdk, $ent) = scripted_open($ref, $s, { session => { chunk => 2000 } });
+    $ent->send($sdk->binary->stream(caller_stream($SESSION_SIZE)));
+    is(length $s->{bytes}, $SESSION_SIZE, 'the session has it whole');
   });
 
   $add->('a dropped append resumes from the offset the server holds', sub {

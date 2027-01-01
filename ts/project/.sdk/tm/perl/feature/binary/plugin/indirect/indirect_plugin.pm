@@ -648,6 +648,8 @@ sub _leg {
   my $response = eval {
     if ($self->_writes) {
       $plan = $self->_load($ctx, $link, $sent);
+      my $failed = $plan ? $plan->check_empty($sent->{body}) : undef;
+      die $failed if defined $failed;
     }
     else {
       $transfer->{attempt} = $self->{legs};

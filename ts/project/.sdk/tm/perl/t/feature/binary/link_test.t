@@ -11,6 +11,7 @@ use Test::More;
 use FindBin;
 use Cwd ();
 use Digest::SHA ();
+use IO::Compress::Gzip ();
 use Scalar::Util ();
 use Time::HiRes ();
 
@@ -42,6 +43,13 @@ sub error_of { return ProjectNameBinarySupport::refused(@_) }
 sub of {
   my ($map, @names) = @_;
   return [map { $map ? scalar $map->{$_} : undef } @names];
+}
+
+# How many files a folder has, those among them whose names begin with a dot.
+sub kept_in {
+  my ($dir) = @_;
+  opendir my $held, $dir or die "$dir: $!";
+  return scalar grep { !/\A\.\.?\z/ } readdir $held;
 }
 
 # Reads the file in each way that this SDK has, and says how many those are.
@@ -155,8 +163,7 @@ add(read => 'one whose next link is refused too asks no further, and keeps what 
   my $err = refused(binary_link_expired => sub { saved($s, $dir, {}, { keepPartial => 1 }) });
   is_deeply([$s->counts, $err->status], [[2 * $s->asks, 2 + $s->asks], 403], 'it asks each once');
   is($err->{resume}{offset}, 1000, 'its token says how much it has');
-  opendir my $held, $dir or die "$dir: $!";
-  is(scalar(grep { !/\A\.\.?\z/ } readdir $held), 1, 'which is there');
+  is(kept_in($dir), 1, 'which is there');
 });
 
 add(read => "a kept part's token holds no link, and goes on in another client by a new one", \@RESUMES, sub {
@@ -169,6 +176,17 @@ add(read => "a kept part's token holds no link, and goes on in another client by
   $s->clear;
   is(saved($s, $dir, {}, { resume => $JSON->decode($text) })->[0], $s->asks, 'a link is asked for');
   is_deeply([map { $_->{headers}{range} } @{ $s->took }], ['bytes=1000-69999'], 'and the rest by it');
+});
+
+add(read => 'a save that gives up the part that an earlier one kept takes its token along', \@RESUMES, sub {
+  my ($dir, $s) = @_;
+  $s->holds(sub { broken($_[1]) });
+  my (undef, $h) = $s->on($s->client({ attempts => 1 }));
+  refused(binary_truncated => sub { $h->save("$dir/own.bin", { keepPartial => 1 }) });
+  my $token = $h->token;
+  is_deeply([$token->{offset}, kept_in($dir)], [1000, 1], 'it keeps what came');
+  refused(binary_truncated => sub { $h->save("$dir/own.bin", { resume => $token }) });
+  is_deeply([scalar $h->token, kept_in($dir)], [undef, 0], 'and then neither');
 });
 
 add(read => 'a stream that is let go before its end closes its connection', ['stream'], sub {
@@ -301,17 +319,20 @@ add(read => "what a wrapper of a program's own sends once its call is over is as
 
 add(read => 'a link asked for again goes under a key of its own', [':again', ':idempotency'], sub {
   my (undef, $s) = @_;
-  my $client = $s->client({}, { idempotency => { active => $TRUE } });
   $s->holds(sub { 1 == $_[0] && $_[1]->say(403) });
-  for my $key (undef, 'mine') {
-    next if !defined $key && 'GET' eq $s->{ref}{point}{method};
-    my (undef, $h) = $s->on($client);
-    $s->clear;
-    my $headers = { defined $key ? ('idempotency-key' => $key) : () };
-    ok($FILE eq $h->bytes(undef, { headers => $headers }), 'the second link gives the file');
-    my @sent = map { $_->{headers}{'idempotency-key'} // '' } @{ $s->asked };
-    ok(2 == @sent && $sent[0] ne $sent[1] && !grep({ '' eq $_ || /,/ } @sent), "under @sent");
-    bare($_, 'accept-encoding') for @{ $s->took };
+  my $keyed = 'GET' ne $s->{ref}{point}{method};
+  for my $name (qw(idempotency-key x-once)) {
+    my $client = $s->client({}, { idempotency => { active => $TRUE, header => $name } });
+    for my $key (($keyed ? undef : ()), 'mine') {
+      my (undef, $h) = $s->on($client);
+      $s->clear;
+      my $headers = { defined $key ? ($name => $key) : () };
+      ok($FILE eq $h->bytes(undef, { headers => $headers }), 'the second link gives the file');
+      my @sent = map { $_->{headers}{$name} // '' } @{ $s->asked };
+      ok(2 == @sent && $sent[0] ne $sent[1] && !grep({ '' eq $_ || /,/ } @sent), "under @sent");
+      is(ProjectNameBinarySupport::record($client, 'idempotency')->{last}, $sent[1], 'its record has the last') if $keyed;
+      bare($_, 'accept-encoding') for @{ $s->took };
+    }
   }
 });
 
@@ -327,13 +348,200 @@ add(read => 'a file that is not ready is waited for as long as it says, where no
   cmp_ok($second - $first, '>', 0.9, 'a second later');
 });
 
+add(read => 'a refusal that says when to ask again is no file that is not ready', [], sub {
+  my (undef, $s) = @_;
+  $s->holds(sub { $_[1]->read; $_[1]->say(503, { 'retry-after' => '0' }) });
+  my (undef, $h) = $s->on($s->client);
+  is(refused(binary_link_failed => sub { $h->bytes })->{status}, 503, 'its status');
+  is_deeply($s->counts, [$s->asks, 1], 'it is asked once');
+});
+
+add(read => 'a file that is to be ready at a time is asked for again then', [], sub {
+  my (undef, $s) = @_;
+  $s->holds(sub { 1 == $_[0] && $_[1]->say(202, { 'retry-after' => header_time(1) }) });
+  my (undef, $h) = $s->on($s->client);
+  soon(sub { ok($FILE eq $h->bytes, 'it comes then') }, 3);
+  is($s->sigs, '1,1', 'by the one link');
+});
+
+add(read => 'a file is asked for uncoded, unless the client leaves that to the storage', [], sub {
+  my (undef, $s) = @_;
+  for my $case ([undef, 'identity'], [$FALSE, undef]) {
+    my ($asks, $coding) = @$case;
+    my (undef, $h) = $s->on($s->client({ defined $asks ? (identity => $asks) : () }));
+    $s->clear;
+    ok($FILE eq $h->bytes, 'it gives the file');
+    is_deeply([map { $_->{headers}{'accept-encoding'} } @{ $s->took }], [$coding], 'what it asks for');
+  }
+});
+
+add(read => 'a link that a header states is asked for again in that header', [':again'], sub {
+  my (undef, $s) = @_;
+  $s->{facts}[0]{url} = 'header:x-take';
+  $s->holds(sub { 1 == $_[0] && $_[1]->say(403) });
+  ok($FILE eq ($s->on($s->client))[1]->bytes, 'it gives the file');
+  is($s->sigs, '1,2', 'by another link');
+});
+
+add(read => 'an answer that is not read is let go, whatever the transport leaves open', [':again'], sub {
+  my (undef, $s) = @_;
+  my ($stop, $gives_up) = (0, 0);
+  my $client = $s->client;
+  my $bodies = left($client, $s->{far}, '', sub { $stop = $gives_up });
+  my $long = 'x' x 200000;
+  $s->holds(sub {
+    1 == $_[0] ? $_[1]->say(202, { 'retry-after' => '0' }, $long) : 2 == $_[0] && $_[1]->say(403, {}, $long);
+  });
+  my (undef, $h) = $s->on($client);
+  ok($FILE eq $h->bytes(undef, { signal => sub { $stop } }), 'it gives the file');
+  is($s->sigs, '1,1,2', 'by a second link');
+  $gives_up = 1;
+  refused(request_aborted => sub { $h->bytes(undef, { signal => sub { $stop } }) });
+  is_deeply([map { $_->ended } @$bodies], [(1) x 4], 'each answer is let go');
+});
+
+add(read => 'a digest in a form that is none counts as no digest', ['digest'], sub {
+  my (undef, $s) = @_;
+  $s->{facts}[0]{digest} = 'link.sum';
+  for my $none ('z' x 64, '-' x 43, 'sha-256=:' . 'z' x 64 . ':') {
+    $s->states(sub { +{ digest => $none } });
+    ok($FILE eq ($s->on($s->client))[1]->bytes, "$none is none");
+  }
+  $s->states(sub { +{ digest => '0' x 64 } });
+  refused(binary_digest_mismatch => sub { ($s->on($s->client))[1]->bytes });
+});
+
 add(read => "a link at the API is asked with the headers of the call and the client's own", [], sub {
   my (undef, $s) = @_;
   $s->states(sub { +{ url => '/files/take?sig=' . signature($_[0]) } });
   my (undef, $h) = $s->on($s->client);
-  ok($FILE eq $h->bytes(undef, { headers => { Accept => 'audio/wav', 'x-call' => 'c1' } }), 'it gives the file');
+  my $mine = { Accept => 'audio/wav', 'x-call' => 'c1' };
+  ok($FILE eq $h->bytes(undef, { headers => $mine }), 'it gives the file');
+  is_deeply($mine, { Accept => 'audio/wav', 'x-call' => 'c1' }, 'and changes nothing of what it is given');
   is_deeply(of($s->took->[0]{headers}, qw(accept x-call x-canary)), ['audio/wav', 'c1', $ProjectNameBinarySupport::CANARY],
     'as any call to the API');
+});
+
+# What a link states for itself is a secret of its call. An entity's record that holds the
+# link is its program's own.
+my $OWN = 'own-5Vd8Yq2mHj';
+
+for my $way (qw(read write)) {
+  add($way => 'no stage of a call shows what its link states for itself', [], sub {
+    my (undef, $s) = @_;
+    return pass('the record holds the link') unless $s->asks;
+    $s->states(sub { +{ headers => { 'x-part' => $OWN } } });
+    my ($client, $raw) = ($s->client, 0);
+    my $shown = showing($client, $OWN);
+    hooked($client, sub { $raw++ if 'PreResponse' eq $_[0] && 0 <= index $_[1]{response}{body}, $OWN });
+    my $call = sub { my (undef, $h) = $s->on($client); 'read' eq $way ? $h->bytes : $h->put($FILE) };
+    $call->();
+    $s->holds(sub { $_[1]->read; $_[1]->say(500) });
+    refused(binary_link_failed => $call);
+    is_deeply([$shown, map { $_->{headers}{'x-part'} } @{ $s->took }], [[], $OWN, $OWN], 'it goes, and is not shown');
+    is($raw, 2, 'though the answer that hands the link out has it');
+  });
+
+  add($way => 'another place that an answer at a link names is a secret of the whole call, as the link is', [':again'], sub {
+    my (undef, $s) = @_;
+    my $kept = signature('kept');
+    $s->holds(sub { 1 == $_[0] && do { $_[1]->read; $_[1]->say(403, { location => "$s->{api}/files/$kept" }) } });
+    my ($client, $said) = ($s->client);
+    hooked($client, sub { $said = $client->get_utility->{clean}->($_[1], "at $s->{api}/files/$kept") if 'PreDone' eq $_[0] });
+    my (undef, $h) = $s->on($client);
+    'read' eq $way ? $h->bytes : $h->put($FILE);
+    unlike($said, qr/\Q$kept/, 'it is hidden');
+  });
+
+  add($way => "the link to another slot's file, beside this one's, is not taken for it", [], sub {
+    my (undef, $s) = @_;
+    my ($point, $own) = ($s->{ref}{point}, $s->{facts});
+    my $ok = eval {
+      $point->{links} = [{ %{ $own->[0] }, slot => 'another', url => 'another.href' }, @$own];
+      $s->clear;
+      my (undef, $h) = $s->on($s->client);
+      'read' eq $way ? $h->bytes : $h->put($FILE);
+      1;
+    };
+    my $err = $@;
+    $point->{links} = $own;
+    die $err unless $ok;
+    is_deeply([map { $_->{path} =~ s/\?.*//sr } @{ $s->took }], ['/files/take'], 'its own is asked');
+  });
+
+  add($way => 'a link relative to its answer is sought from where a redirect took the request', [], sub {
+    my (undef, $s) = @_;
+    # The transport follows a redirect of a GET alone.
+    return pass('no GET answers the link') unless $s->asks && 'GET' eq $s->{ref}{point}{method};
+    my $path = 'files/take?sig=' . signature(1);
+    $s->states(sub { +{ url => $path } });
+    $s->hands(sub { 1 == $_[0] && do { $_[1]->read; $_[1]->say(307, { location => '/record' }) } });
+    my (undef, $h) = $s->on($s->client);
+    'read' eq $way ? $h->bytes : $h->put($FILE);
+    is_deeply([scalar @{ $s->asked }, map { $_->{path} } @{ $s->took }], [2, "/$path"], 'at the root');
+  });
+
+  add($way => "a call is counted once, by a link, as the slot's own operation", [':metrics', ':audit'], sub {
+    my (undef, $s) = @_;
+    my $ref = $s->{ref};
+    my $client = $s->client({}, { metrics => { active => $TRUE }, audit => { active => $TRUE } });
+    my ($op) = 'read' eq $way ? 'load' : ((grep { $_ eq $ref->{op} } qw(create update patch)), 'update');
+    my (undef, $h) = $s->on($client);
+    my ($metrics, $audit) = map { ProjectNameBinarySupport::record($client, $_) } qw(metrics audit);
+    my $records = $audit->{records};
+    my ($count, %before) = (scalar @$records, map { ($_ => 1) } keys %{ $metrics->{ops} });
+    'read' eq $way ? $h->bytes : $h->put($FILE);
+    my $key = "$ref->{entity}.$op" . ('' eq $ref->{slot} ? '' : ":$ref->{slot}");
+    is_deeply([scalar @$records, grep { !$before{$_} } keys %{ $metrics->{ops} }], [$count + 1, $key], 'where');
+    my %moved = (read => 0, written => 0, ('read' eq $way ? 'read' : 'written') => $SIZE);
+    is_deeply(of($metrics->{ops}{$key}, qw(count ok bytes via)), [1, 1, \%moved, { link => 1 }], 'what');
+    is_deeply(of($records->[-1], qw(entity op via bytes outcome status)),
+      [$ref->{entity}, $op, 'link', $SIZE, 'ok', 200], 'its record');
+  });
+
+  add($way => 'a refusal is told of in its own words, in whatever coding they come', [], sub {
+    my (undef, $s) = @_;
+    my $words = 'The signature does not fit.';
+    IO::Compress::Gzip::gzip(\$words, \my $coded);
+    my $head = { 'content-type' => 'text/plain', 'content-encoding' => 'gzip' };
+    # Text that is not coded as it says is told of by its status alone.
+    for my $is ([$coded, $words], ['no gzip', '403']) {
+      my ($sent, $says) = @$is;
+      $s->holds(sub { $_[1]->read; $_[1]->say(403, $head, $sent) });
+      my (undef, $h) = $s->on($s->client);
+      refused(binary_link_expired => sub { 'read' eq $way ? $h->bytes : $h->put($FILE) }, $says);
+    }
+  });
+
+  add($way => 'a call that is over, or has failed, leaves neither its context nor its file', [], sub {
+    my ($dir, $s) = @_;
+    my @reads = (['bytes()', sub { undef }, sub { $_[0]->bytes }]);
+    push @reads, ['stream()', sub { undef }, sub { my $from = $_[0]->stream; 1 while defined $from->read }] if has('stream');
+    for my $fails (0, 1) {
+      $s->holds($fails ? sub { $_[1]->read; $_[1]->say(500) } : undef);
+      for my $of ('read' eq $way ? @reads : sources($s->client, $dir)) {
+        my ($what, $make, $reads) = @$of;
+        my $client = $s->client;
+        my $left = outliving($client, $make, sub {
+          my ($file) = @_;
+          my (undef, $h) = $s->on($client);
+          my $call = sub { 'read' eq $way ? $reads->($h) : $h->put($file) };
+          $fails ? refused(binary_link_failed => $call) : $call->();
+        });
+        is($left, 0, $what . ($fails ? ' that fails' : ''));
+      }
+    }
+  });
+}
+
+add(write => 'no stage of a call shows the form that its link states', [':form'], sub {
+  my (undef, $s) = @_;
+  return pass('the record holds the link') unless $s->asks;
+  $s->states(sub { +{ fields => { part => $OWN } } });
+  my $client = $s->client;
+  my $shown = showing($client, $OWN);
+  ($s->on($client))[1]->put($FILE);
+  is_deeply([$shown, 0 <= index $s->took->[0]{body}, $OWN], [[], 1], 'it goes, and is not shown');
 });
 
 add(read => 'a link that states a host is asked under that of its URL', [], sub {
@@ -558,6 +766,77 @@ add(write => 'a source that fails, or is not as long as it says, ends the call b
     is(refused(binary_source_refused => $put, $says)->status, -1, 'it is no answer of the far end');
     ok($from->ended, "$says: the stream is let go");
   }
+  my $took = $s->took;
+  is_deeply([scalar @$took, grep { defined $_->{body} } @$took], [3], 'the far end has no request whole');
+});
+
+add(write => 'a stream that declares no bytes and gives some is not sent to the link', ['stream'], sub {
+  my (undef, $s) = @_;
+  my $client = $s->client;
+  my $from = ProjectNameBinaryFarStream->new($FILE, size => 9);
+  my (undef, $h) = $s->on($client);
+  refused(binary_source_refused => sub { $h->put($client->binary->stream($from->handle, { size => 0 })) });
+  is_deeply([$from->ended, $s->took], [1, []], 'it is let go, and nothing is sent');
+});
+
+add(write => 'a file that holds no bytes is opened again for each leg, and goes only while it holds none',
+  ['fs', ':again'], sub {
+  my ($dir, $s) = @_;
+  my ($client, $path) = ($s->client, "$dir/take.wav");
+  spew($path, '');
+  $s->holds(sub { return 0 if 1 != $_[0]; $_[1]->read; $_[1]->say(403) });
+  ($s->on($client))[1]->put($client->binary->path($path));
+  is_deeply([map { [@$_{qw(length body)}] } @{ $s->took }], [(['0', '']) x 2], 'it goes by another link');
+  $s->clear;
+  $s->holds(sub { $_[1]->read; spew($path, 'a take'); $_[1]->say(403) });
+  my (undef, $h) = $s->on($client);
+  refused(binary_source_refused => sub { $h->put($client->binary->path($path)) }, 'changed size');
+  is(scalar @{ $s->took }, 1, 'one that has grown does not');
+});
+
+add(write => 'a source that fails says why, whatever the transport says', ['stream'], sub {
+  my (undef, $s) = @_;
+  my $client = $s->client({}, {}, { system => { fetch => \&wordless } });
+  my $fails = ProjectNameBinaryFarStream->new($FILE, size => 1 << 20,
+    before => sub { die "the disk is gone\n" if 200000 < $_[0] });
+  my (undef, $h) = $s->on($client);
+  refused(binary_source_refused => sub { $h->put($client->binary->stream($fails->handle)) }, 'failed while it was sent');
+});
+
+add(write => 'a bare stream that fails, or is given up on, as it is read sends nothing', [], sub {
+  my (undef, $s) = @_;
+  my (undef, $h) = $s->on($s->client);
+  my $fails = ProjectNameBinaryFarStream->new($FILE, before => sub { die "the disk is gone\n" if $_[0] });
+  is(error_of(sub { $h->put($fails->handle) }), "the disk is gone\n", 'its own error');
+  my $reads = 0;
+  my $from = ProjectNameBinaryFarStream->new($FILE, size => 1 << 20, before => sub { $reads++ });
+  refused(request_aborted => sub { $h->put($from->handle, undef, { signal => sub { $reads } }) });
+  is_deeply([$reads, $from->ended, $s->counts], [1, 1, [0, 0]], 'it is read no further, and let go');
+});
+
+add(write => 'the answer to a file is let go, whatever the transport leaves open', [], sub {
+  my (undef, $s) = @_;
+  my $client = $s->client;
+  my $bodies = left($client, $s->{far});
+  ($s->on($client))[1]->put($FILE);
+  is_deeply([map { $_->ended } @$bodies], [1], 'the one answer is');
+});
+
+add(write => "a link at the API is asked for no type, and its own header stands for the client's of that name", [], sub {
+  my (undef, $s) = @_;
+  $s->{facts}[0]{media} = 'audio/x-take';
+  $s->states(sub { +{ url => '/files/take?sig=' . signature($_[0]), headers => { 'x-tag' => 'link' } } });
+  my $sent;
+  my $fetch = sub {
+    my ($url, $def) = @_;
+    $sent = $def->{headers} if 0 <= index $url, '/files/';
+    return $ProjectNameUtilities::DefaultHttpFetch->($url, $def);
+  };
+  my $client = $s->client({}, {}, { system => { fetch => $fetch }, headers => { 'X-Tag' => 'client' } });
+  ($s->on($client))[1]->put($FILE);
+  my $named = sub { my ($name) = @_; return [map { $sent->{$_} } grep { $name eq lc } sort keys %$sent] };
+  is_deeply([map { $named->($_) } qw(x-tag content-type)], [['link'], ['audio/x-take']], 'its own headers');
+  ok(!grep({ 'audio/x-take' eq $_ } @{ $named->('accept') }), 'and no type of an answer');
 });
 
 add(write => 'a stream is let go at each end of its call', ['stream'], sub {
@@ -781,6 +1060,24 @@ add(write => 'in test mode a file in a form is kept without the form', [':form']
   is(error_of(sub { $by->put('--x--') })->status, 400, 'a form without a file is refused');
 });
 
+# What a link that does not fit the call, or one that is not there, is told of with.
+for my $words ([read => 'read with GET', 'PUT', sub { $_[0]->bytes }],
+  [write => 'written with PUT or POST or PATCH', 'GET', sub { $_[0]->put($FILE) }]) {
+  my ($way, $moves, $method, $does) = @$words;
+  add($way => 'a link for another method, and a call without one, are told of in words', [], sub {
+    my (undef, $s) = @_;
+    my $move = sub { $does->(($s->on($s->client))[1]) };
+    $s->states(sub { +{ method => $method } });
+    refused(binary_link_refused => $move, "it is for a $method, and a file is $moves.");
+    $s->states(sub { +{ url => undef } });
+    my ($verb) = split / /, $moves;
+    my ($op, $action) = @{ $s->{ref} }{qw(op action)};
+    refused(binary_link_missing => $move, "$verb by a link, and "
+      . ($s->asks ? 'the answer to ' : 'the record that the entity has from ') . $op
+      . (defined $action ? " ($action)" : '') . ' holds none at link.href.');
+  });
+}
+
 # Every slot goes by the links that the model itself states.
 sub modelled {
   my (undef, $s) = @_;
@@ -845,11 +1142,64 @@ add(own => 'a type, a method or an end that is empty is none', [], sub {
     [['GET', undef], ['PUT', 'application/octet-stream']], 'and takes one');
 });
 
+add(own => "a file's request is tried again only where that stores it once", [':retry'], sub {
+  my (undef, $s, $url) = @_;
+  my $client = $s->client({}, { retry => { active => $TRUE, delay => { min => 1, max => 2 } } });
+  for my $case ([PUT => 2], [POST => 1], [PATCH => 1]) {
+    my ($method, $times) = @$case;
+    $s->clear;
+    $s->holds(sub { return 0 if 1 != $_[0]; $_[1]->read; $_[1]->say(503) });
+    my $put = sub { $client->binary->link($url, { method => $method })->put($FILE) };
+    if (2 == $times) { $put->() }
+    else { error_of($put) }
+    is(scalar @{ $s->took }, $times, "$method: how often it goes");
+  }
+});
+
+add(own => 'a link leads to plain http only where that is this machine, from it, or is named', [], sub {
+  my (undef, $s) = @_;
+  my $refusal = sub {
+    my ($from, $to, $opts) = @_;
+    return ProjectNameUtilities::link_refusal($s->client({ hosts => [], %{ $opts || {} } })->get_root_ctx, $from, $to);
+  };
+  my ($api, $here) = qw(http://api.example.com/v1 http://localhost:1/v1);
+  my $over = 'another origin is reached only over https';
+  for my $case ([$over, $api, $here], [$over, $here, $api], [undef, $here, 'http://127.0.0.1:2/f'],
+    [undef, $api, 'http://api.example.com/f']) {
+    my ($why, $from, $to) = @$case;
+    is($refusal->($from, $to), $why, "from $from to $to");
+  }
+  my $named = { hosts => ['files.example.com'] };
+  is($refusal->($api, "http://$_.example.com/f", $named), undef, "$_ can be reached") for qw(files api);
+  like($refusal->($api, 'https://other.example.com/f', $named), qr/hosts option/, 'another cannot');
+  is($refusal->('https://api.example.com/v1', 'http://files.example.com/f', $named), 'it leaves https for http',
+    'nor one without TLS from one with it');
+});
+
+add(own => 'an end is a time, in seconds, milliseconds or words, or a number of seconds from now', [], sub {
+  my $of = \&ProjectNameBinaryLinkRequest::end_of;
+  my $at = 1767263400000;
+  is_deeply($of->($_), { at => $at, lasting => 0 }, $_)
+    for $at, "$at", $at / 1000, '1767263400', '2026-01-01T10:30', '2026-01-01 10:30:00.000Z',
+      '2026-01-01T12:30:00+02:00', '2026-01-01T12:30+0200', 'Thu, 01 Jan 2026 10:30:00 GMT';
+  is($of->('2026-01-01')->{at}, 1767225600000, 'a day begins at its first hour');
+  for my $lasts (60, '60', '0.5') {
+    my $got = $of->($lasts);
+    is($got->{lasting}, 1, "$lasts is a time to last");
+    cmp_ok(abs($got->{at} - ProjectNameHelpers::now_ms() - 1000 * $lasts), '<', 500, 'from now');
+  }
+  is($of->($_), undef, 'none: ' . ($_ // 'undef'))
+    for undef, '', 'soon', '10:30', '2026-13-01', '2026-W01', '9000000000000001';
+});
+
 add(own => 'what is no URL of a file, or is over, is refused before a request there', [], sub {
   my (undef, $s, $url) = @_;
   my $client = $s->client;
-  refused(binary_link_refused => sub { $client->binary->link($_[0])->bytes })
-    for 'http://localhost:70000/files/take', $url =~ s{//}{//:pw\@}r;
+  for my $bad (['http://localhost:70000/files/take', 'not a URL'], ['file:///files/take', 'http'],
+    [$url =~ s{//}{//:pw\@}r, 'a user name or a password'], [$url =~ s{//}{//me\@}r, 'a user name']) {
+    my ($to, $why) = @$bad;
+    refused(binary_link_refused => sub { $client->binary->link($to)->bytes }, $why);
+  }
   for my $over ('2020-01-01', '2020-01-01T10:30') {
     refused(binary_link_expired => sub { $client->binary->link($url, { expires => $over })->bytes });
   }
@@ -898,6 +1248,8 @@ add(own => 'in test mode what is put at a URL is read there, and is in no slot',
   $by->()->put(substr $FILE, 0, 1000);
   ok(substr($FILE, 0, 1000) eq $by->()->bytes, 'what was put is');
   is($s->stored($client)->{size}, $SIZE, 'the slot is as it was');
+  my ($mock) = grep { 'test' eq $_->{name} } @{ $client->{features} };
+  is_deeply([keys %{ $mock->slots }], [$s->{ref}{entity}], 'and no other is there');
 });
 
 add(own => "a kept part's token names the link, and goes on by one signed anew", \@RESUMES, sub {
@@ -1002,8 +1354,10 @@ counted('indirect off', $FORKS // (@SLOTS ? undef : 'this SDK declares no slot t
       %moves = (%moves, 'write' eq $ref->{way} ? (put => [$FILE])
         : (bytes => [], stream => [], open => [], pipe => [sub { }], save => ['x'], saveInto => ['x']))
         unless ProjectNameBinarySupport::direct_ops(@$ref{qw(entity slot way)});
+      my $told = 'is ' . ('read' eq $ref->{way} ? 'read' : 'written')
+        . q( by a link: that needs the binary feature's indirect plugin);
       for my $name (sort keys %moves) {
-        refused(binary_feature_inactive => sub { $h->$name(@{ $moves{$name} }) }, 'indirect plugin');
+        refused(binary_feature_inactive => sub { $h->$name(@{ $moves{$name} }) }, 'link' eq $name ? 'indirect plugin' : $told);
       }
       refused(binary_feature_inactive => sub { $client->binary->link('http://localhost:1/x') }, 'indirect plugin');
       is_deeply($s->counts, [0, 0], 'nothing is sent');

@@ -53,6 +53,11 @@ sub new {
   }
   # None where the body comes in chunks.
   $self->{length} = $self->{headers}{'content-length'};
+  # Node's server and nginx refuse a request that states both.
+  if (defined $self->{length} && defined $self->{headers}{'transfer-encoding'}) {
+    $self->say(400);
+    die $GONE;
+  }
   return $self;
 }
 
@@ -386,13 +391,23 @@ sub answer_api {
   my $headers = {};
   if ($point == $ref->{point}) {
     my $link = ++$self->{state}{links};
-    $headers = ProjectNameBinarySupport::linked($record, $self->{facts}[0], {
+    my $beside = $self->_beside($record);
+    $headers = { %$beside, %{ ProjectNameBinarySupport::linked($record, $self->{facts}[0], {
       url => "$self->{far}/files/take?sig=" . ProjectNameBinarySupport::signature($link), part => "part-$link",
-      %{ $self->{states} ? $self->{states}->($link) || {} : {} } });
+      %{ $self->{states} ? $self->{states}->($link) || {} : {} } }) } };
     $record = [$record] if 'list' eq $ref->{op};
   }
   my $said = ProjectNameBinaryCorpus::recorded($point, $record, $headers);
   return $got->say(200, $said->{headers}, Voxgig::Struct::jsonify($said->{body}{json}, { indent => 0 }));
+}
+
+# The links to the files of other slots, which one record can hold as well. They lead
+# nowhere.
+sub _beside {
+  my ($self, $record) = @_;
+  my $ref = $self->{ref};
+  my @others = grep { $_->{slot} ne $ref->{slot} } @{ $ref->{point}{links} };
+  return { map { %{ ProjectNameBinarySupport::linked($record, $_, { url => "$self->{far}/none" }) } } @others };
 }
 
 sub _at {
@@ -405,6 +420,7 @@ sub _at {
 sub answer_far {
   my ($self, $got) = @_;
   my $n = push @{ $self->{state}{took} }, $got;
+  return $got->say(404) if '/none' eq $got->{path};
   return if $self->{holds} && $self->{holds}->($n, $got);
   $got->read;
   my %head = (etag => $ETAG);
@@ -591,6 +607,33 @@ sub hooked {
   return $client;
 }
 
+# Gathers the stages of the client's calls at which the context, cleaned as a hook would
+# print it, holds a text.
+sub showing {
+  my ($client, $text) = @_;
+  my ($clean, @shown) = ($client->get_utility->{clean});
+  hooked($client, sub {
+    my ($stage, $ctx) = @_;
+    push @shown, $stage if 0 <= index Voxgig::Struct::jsonify($clean->($ctx, $ctx)), $text;
+  });
+  return \@shown;
+}
+
+# How much outlives a call: each context that its stages have seen, and the file it is given.
+sub outliving {
+  my ($client, $make, $run) = @_;
+  my @held;
+  my $holds = sub { push @held, $_[0]; Scalar::Util::weaken($held[-1]) };
+  hooked($client, sub { $holds->($_[1]) });
+  my $file = $make->();
+  $holds->($file) if ref $file;
+  my $seen = @held;
+  $run->($file);
+  ok($seen < @held, 'the call is seen');
+  undef $file;
+  return scalar grep { defined } @held;
+}
+
 # What a client's transport does with a request first.
 sub wrapped {
   my ($client, $does) = @_;
@@ -598,6 +641,48 @@ sub wrapped {
   my $inner = $utility->{fetcher};
   $utility->{fetcher} = sub { return $does->($inner, @_) };
   return $client;
+}
+
+# What an answer's stream gives, whole.
+sub drained {
+  my ($res) = @_;
+  return $res->{body} // '' unless ref $res->{stream};
+  my $all = '';
+  while (defined(my $chunk = $res->{stream}->())) { $all .= $chunk }
+  return $all;
+}
+
+# Gives each answer of a far end a body that the transport leaves open, as one of a
+# program's own can, and lists those bodies. `more` follows an answer's own text, and
+# `came` runs with each answer.
+sub left {
+  my ($client, $far, $more, $came) = @_;
+  my @bodies;
+  wrapped($client, sub {
+    my ($inner, @call) = @_;
+    my ($res, $err) = $inner->(@call);
+    return ($res, $err) if !$res || 0 != index $call[1], $far;
+    push @bodies, ProjectNameBinaryFarStream->new(drained($res) . ($more // ' ' x 200000));
+    my $fh = $bodies[-1]->handle;
+    $came->() if $came;
+    return ({ %$res, body => undef, stream => sub { my $chunk; read($fh, $chunk, 65536) ? $chunk : undef },
+      cancel => sub { close $fh } }, undef);
+  });
+  return \@bodies;
+}
+
+# A transport of a program's own, which gives a failure words of its own.
+sub wordless {
+  my ($res, $err) = $ProjectNameUtilities::DefaultHttpFetch->(@_);
+  return ($res, defined $err ? 'the pipe broke' : undef);
+}
+
+# The time so many seconds from now, as a header has it.
+sub header_time {
+  my ($seconds) = @_;
+  my ($sec, $min, $hour, $day, $month, $year, $week) = gmtime(int(Time::HiRes::time() + $seconds));
+  return sprintf '%s, %02d %s %d %02d:%02d:%02d GMT', (qw(Sun Mon Tue Wed Thu Fri Sat))[$week], $day,
+    (qw(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec))[$month], $year + 1900, $hour, $min, $sec;
 }
 
 # How much each map and list holds that is reached from a value, but for a client's own.

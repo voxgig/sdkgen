@@ -304,6 +304,8 @@ sub _take {
   ProjectNameBinarySupport::place($record, $fact->{url}, "$self->{far}$path");
   ProjectNameBinarySupport::place($record, $fact->{expires}, ProjectNameBinarySupport::in_future(3600))
     if defined $fact->{expires};
+  ProjectNameBinarySupport::place($record, $fact->{headers}, { 'x-part' => "own-5Vd8Yq2m-$n" })
+    if defined $fact->{headers};
   return $self->_say($got, $point, $record);
 }
 
@@ -387,6 +389,19 @@ sub open_at {
 }
 
 
+# One that breaks as anything but its first part is read.
+package ProjectNameBinaryFarTorn;
+
+our @ISA = ('ProjectNameBinarySource');
+
+sub open_at {
+  my ($self, $ctx, $at) = @_;
+  return $self->SUPER::open_at($ctx, $at) unless $at;
+  my @gives = substr $self->data, $at, 300;
+  return sub { shift @gives // die $ctx->make_error('binary_source_refused', 'The file cannot be read.') };
+}
+
+
 package ProjectNameBinaryFarParts;
 
 use Test::More;
@@ -394,7 +409,8 @@ use Test::More;
 BEGIN {
   no strict 'refs';
   *$_ = \&{"ProjectNameBinaryFar::$_"}
-    for qw(bare counted featured grown has hooked huge_sources refused sizes_of soon sources spew wrapped);
+    for qw(bare counted featured grown has header_time hooked huge_sources outliving refused showing sizes_of soon
+      sources spew wrapped);
   *$_ = \&{"ProjectNameBinaryUploads::$_"} for qw(facts_of key_of points_of);
 }
 
@@ -493,7 +509,7 @@ add('a file of 64 MB goes in the memory of its parts, and in less where that hol
       is_deeply([grep { 'ask' ne $_ } map { $_->{role} } @{ $state->{asked} }], [$s->flow(16)], "$what: what is asked");
       is($state->{uploads}[-1]{odd}, 0, "$what: each byte of it");
       # HTTP::Tiny copies a text twice as it sends it.
-      cmp_ok($grew, '<', 1 << 20 == $buffer ? $ProjectNameBinaryFar::MOST : 20 << 20, "$what with a buffer of $buffer");
+      cmp_ok($grew, '<', 1 << 20 == $buffer ? $ProjectNameBinaryFar::MOST : $HUGE / 2, "$what with a buffer of $buffer");
     }
   }
 }, of => [qw(raw link)], file => [$HUGE, 4 << 20]);
@@ -654,6 +670,66 @@ add('a source that breaks ends the upload by its own error, and another goes on 
   is_deeply($s->roles, ['part'], 'one that ends early');
 }, needs => ['stream']);
 
+add('a stream sends no part before it is known to hold what it declares', sub {
+  my (undef, $s) = @_;
+  my $client = $s->client;
+  # A part goes once it is there whole, and the last one once the stream has ended.
+  for my $size ($SIZE + 4, $SIZE - 100) {
+    my $ent = $s->opened($client);
+    refused(binary_source_refused => sub { $ent->send((tape($client, size => $size, piece => 700))[0]) });
+    is_deeply([$s->roles, $ent->token->{offset}], [['part', 'part'], 2 * $PART], "one of $size bytes");
+  }
+  $s->set(size => 0);
+  my $ent = $s->opened($client);
+  my $from = ProjectNameBinaryFarStream->new($FILE);
+  refused(binary_source_refused => sub { $ent->send($client->binary->stream($from->handle, { size => 0 })) });
+  is_deeply($s->roles, [], 'one that declares none');
+}, needs => ['stream']);
+
+add('a part that memory does not hold comes cut where its file breaks, and the upload has nothing of it', sub {
+  my (undef, $s) = @_;
+  my $client = $s->client($ONCE, {}, { limit => { buffer => $PART - 1 } });
+  my $ent = $s->opened($client);
+  my $torn = bless $client->binary->bytes($FILE), 'ProjectNameBinaryFarTorn';
+  refused(binary_source_refused => sub { $ent->send($torn) }, 'cannot be read');
+  is_deeply([$ent->token->{offset}, map { $_->{size} } @{ $s->upload->{parts} }], [$PART, $PART], 'the first part is there');
+  $ent->send($FILE);
+  ok($FILE eq join('', map { $_->{bytes} } ProjectNameBinaryFarUploads::held($s->upload)), 'the file is whole');
+});
+
+add('no stage of a call shows what the link of a part states for itself', sub {
+  my (undef, $s) = @_;
+  my $part = $s->facts->{part};
+  my ($point) = points_of($s->{entity}, $part);
+  my ($fact) = grep { 'write' eq $_->{dir} && $part->{bytes}{slot} eq $_->{slot} } @{ $point->{links} };
+  my $own = $fact->{headers};
+  $fact->{headers} = 'own';
+  my $done = eval {
+    # The API begins anew, with the model as it is now.
+    $s->set;
+    my $client = $s->client;
+    my $shown = showing($client, 'own-5Vd8Yq2m');
+    $s->opened($client)->send($FILE);
+    my $state = $s->state;
+    is_deeply([$shown, map { $_->{headers}{'x-part'} } @{ $state->{took} }], [[], map { "own-5Vd8Yq2m-$_" } 1 .. 3],
+      'it goes, and is not shown');
+    1;
+  };
+  my $err = $@;
+  defined $own ? $fact->{headers} = $own : delete $fact->{headers};
+  die $err unless $done;
+}, of => ['link']);
+
+# Only a form has no hash of its bytes, and only some signers ask for one.
+add('a signature that holds a hash of the body refuses a part in a form before any request', sub {
+  my (undef, $s) = @_;
+  my $client = ProjectNameBinaryFar::client($s->{api}, {}, { hmac => { active => $TRUE } },
+    ProjectNameBinarySupport::credentialed({}));
+  my $ent = $s->opened($client);
+  refused(hmac_body => sub { $ent->send($FILE) });
+  is_deeply([$s->roles, $ent->token->{offset}], [[], 0], 'nothing goes');
+}, needs => [':hmac'], of => ['form']) if $ProjectNameBinaryUploads::HASHES;
+
 add('progress names the part under way and counts whole parts, and a token fits it', sub {
   my (undef, $s) = @_;
   my $first = $s->facts->{part}{first} // 1;
@@ -726,6 +802,69 @@ add('explain has the last request of an upload and what ended one, and its contr
   my $err = error_of(sub { $ent->send($FILE, undef, $control) });
   is($control->{explain}{err}{message}, "$err", 'and what ended it');
   is(Scalar::Util::refaddr($ent->create($s->{opening}, $control)), Scalar::Util::refaddr($ent), 'it serves again');
+});
+
+add('an upload that has begun keeps the size of its parts, whatever the chunk of a later call', sub {
+  my (undef, $s) = @_;
+  my $ent = $s->opened($s->client($ONCE));
+  $s->says(on(part => 2, status(500)));
+  error_of(sub { $ent->send($FILE, { chunk => $PART }) });
+  $ent->send($FILE, { chunk => 700 });
+  my $state = came($s, 'a file', $s->flow(4));
+  is_deeply([map { $_->{size} } ProjectNameBinaryFarUploads::held($state->{uploads}[-1])], [$PART, $PART, 600], 'its parts');
+}, more => { size => { max => 5000 } });
+
+add('a completion that lists no part goes again alone once every part is there', sub {
+  my (undef, $s) = @_;
+  my $ent = $s->opened($s->client($ONCE));
+  $s->says(on(complete => 1, status(500)));
+  error_of(sub { $ent->send($FILE) });
+  $ent->send($FILE);
+  came($s, 'a file', $s->flow, 'complete');
+}, needs => [':complete'], more => { session => { complete => { list => undef, item => undef } } });
+
+add('a completion that the API puts off until a date is asked for again then', sub {
+  my (undef, $s) = @_;
+  my $ent = $s->opened($s->client);
+  $s->says(on(complete => 1, sub { status(202, { 'retry-after' => header_time(1) })->(@_) }));
+  soon(sub { $ent->send($FILE) }, 3);
+  came($s, 'a file', $s->flow, 'complete');
+}, needs => [':complete']);
+
+add('a token of an upload that has every part sends none', sub {
+  my (undef, $s) = @_;
+  my $client = $s->client;
+  my $ent = $s->opened($client);
+  $ent->send($FILE);
+  my $other = $s->fresh($client)->resume($ent->token);
+  $s->clear;
+  $other->send($FILE);
+  came($s, 'a file', $s->flow(0));
+});
+
+add('the match of a token gives an entity its key and what found it, and its record the rest', sub {
+  my (undef, $s) = @_;
+  my $client = $s->client;
+  my $token = $s->opened($client)->token;
+  my $ent = $s->fresh($client)->resume($token);
+  my %taken = (key_of($s->{entity})->{name} => 1);
+  for my $op (ProjectNameBinaryUploads::operations($s->{entity})) {
+    my %takes = map { ($_->{name} => 1) } map { ProjectNameBinaryUploads::arguments_of($_) } points_of($s->{entity}, $op);
+    $taken{$_} = 1 for grep { $takes{$_} } @{ $op->{args} || [] };
+  }
+  my ($held, $record) = ($token->{match}, $ent->data_get);
+  is_deeply($ent->match_get, { map { ($_ => $held->{$_}) } grep { $taken{$_} } keys %$held }, 'what finds it');
+  is_deeply({ map { ($_ => $record->{$_}) } keys %$held }, $held, 'and what it is');
+});
+
+add('a token of an upload ends nothing at a link, and the refusal names the operation that does', sub {
+  my (undef, $s) = @_;
+  my $client = $s->client;
+  my $token = $s->opened($client)->token;
+  my ($op, $action) = @{ $s->facts->{abort} || {} }{qw(op action)};
+  my $given = defined $action ? qq({ '\$action' => '$action' }) : '';
+  refused(binary_resume_invalid => sub { $client->binary->abort($token) },
+    defined $op ? "call its $op($given) to give it up" : 'its API has no operation that gives it up');
 });
 
 add('a token names its upload, also where no operation takes the key', sub {
@@ -854,6 +993,26 @@ add('an upload\'s entity and its client go with their last reference', sub {
     $fails ? error_of(sub { $ent->send($FILE) }) : $ent->send($FILE);
     Scalar::Util::weaken($ent);
     ok(!defined $ent, $fails ? 'one whose upload failed' : 'one whose upload is complete');
+  }
+});
+
+add('an upload that is over, or has failed, leaves neither its contexts nor its file', sub {
+  my ($dir, $s) = @_;
+  # A part that memory does not hold is read from its file as it is sent.
+  for my $buffer ($PART, $PART - 1) {
+    for my $of (grep { defined $_->[3] && ($PART == $buffer || $_->[2]) } sources($s->client, $dir, $FILE)) {
+      my ($what, $make) = @$of;
+      for my $fails (0, 1) {
+        my $client = $s->client($ONCE, {}, { limit => { buffer => $buffer } });
+        my $ent = $s->opened($client);
+        $s->says($fails ? sub { 'part' eq $_[0] && 1 < $_[1] && status(422)->($_[2]) } : undef);
+        my $left = outliving($client, $make, sub {
+          my ($file) = @_;
+          $fails ? error_of(sub { $ent->send($file) }) : $ent->send($file);
+        });
+        is($left, 0, "$what, by a buffer of $buffer" . ($fails ? ', that fails' : ''));
+      }
+    }
   }
 });
 

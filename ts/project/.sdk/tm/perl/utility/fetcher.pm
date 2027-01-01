@@ -700,6 +700,8 @@ sub _stream_once {
   my $headers = _joined_headers($res->{headers});
   my $done = 'HEAD' eq $method || $res->{status} =~ /^[23]04$/ ? 1 : 0;
   my $next = _body_chunks($handle, $headers, $signal, sub { $handle->close });
+  # A file is handed on as it comes, and what a refusal says is no file.
+  $plain ||= 400 <= $res->{status};
   if ($plain && ($headers->{'content-encoding'} // '') =~ /\A\s*(gzip|x-gzip|deflate)\s*\z/i) {
     delete $headers->{'content-encoding'};
     my ($coded, $decode) = ($next, _decoder(lc $1));
