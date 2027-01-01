@@ -5,6 +5,9 @@ declare(strict_types=1);
 
 class ProjectNameControl
 {
+    // A control's own member, which takes what its call was answered.
+    public const HEARD = "\0heard";
+
     public mixed $throw_err;
     public mixed $err;
     public mixed $explain;
@@ -40,6 +43,9 @@ class ProjectNameControl
     // Headers for this call alone, over the client's headers option.
     public ?array $headers;
 
+    // Private, so that no copy of a control shows it.
+    private ?\ArrayObject $heard = null;
+
     public function __construct(array $opts = [])
     {
         $this->throw_err = $opts['throw_err'] ?? null;
@@ -52,6 +58,16 @@ class ProjectNameControl
         $this->accept = isset($opts['accept']) && is_string($opts['accept']) ? $opts['accept'] : null;
         $this->signal = $opts['signal'] ?? null;
         $this->headers = isset($opts['headers']) && is_array($opts['headers']) ? $opts['headers'] : null;
+    }
+
+    public function heard(): ?\ArrayObject
+    {
+        return $this->heard;
+    }
+
+    public function hear(mixed $heard): void
+    {
+        $this->heard = $heard instanceof \ArrayObject ? $heard : null;
     }
 
     public static function cancelled(mixed $signal): bool

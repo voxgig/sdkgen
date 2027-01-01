@@ -16,7 +16,8 @@ class ProjectNameBinaryResumePlugin
     // Failures another attempt cannot mend.
     private const FINAL = ['binary_truncated', 'binary_too_large', 'binary_digest_mismatch',
         'binary_type_unexpected', 'binary_changed', 'binary_range_ignored', 'binary_resume_invalid',
-        'binary_path_refused', 'binary_exists', 'request_aborted'];
+        'binary_path_refused', 'binary_exists', 'request_aborted', 'request_status',
+        'binary_link_refused', 'binary_link_missing', 'binary_link_expired', 'binary_link_failed'];
 
     // Only a strong validator names one version of a file.
     public static function strong(mixed $etag): bool
@@ -42,20 +43,24 @@ class ProjectNameBinaryResumePlugin
         return (null === $total || ($range['total'] ?? null) === $total) && $range['last'] === $end - 1 ? $end : null;
     }
 
-    private static function canonical(mixed $value): mixed
-    {
-        if (!is_array($value)) {
-            return $value;
-        }
-        if (!array_is_list($value)) {
-            ksort($value, SORT_STRING);
-        }
-        return array_map(fn ($v) => self::canonical($v), $value);
-    }
-
     private static function invalid(ProjectNameContext $ctx, string $why): ProjectNameError
     {
         return $ctx->make_error('binary_resume_invalid', 'The resume token does not fit this download: ' . $why . '.');
+    }
+
+    // A link signed anew names its file by another query. The token an error
+    // carries holds the masked text of its URL.
+    private static function sameLink(ProjectNameContext $ctx, mixed $held, ?string $url): bool
+    {
+        if (null === $held || null === $url) {
+            return $held === $url;
+        }
+        if ($held === $url || $held === ($ctx->utility->clean)($ctx, $url)) {
+            return true;
+        }
+        $path = fn (string $link): string => (string)(parse_url($link, PHP_URL_PATH) ?: '/');
+        return is_string($held) && ProjectNameTransfer::origin($held) === ProjectNameTransfer::origin($url) &&
+            $path($held) === $path($url);
     }
 
     private static function whole(mixed $n): bool
@@ -72,12 +77,11 @@ class ProjectNameBinaryResumePlugin
         if (($token['entity'] ?? null) !== $call['entity'] || ($token['slot'] ?? null) !== $call['slot']) {
             throw self::invalid($ctx, 'it is for another entity or slot');
         }
-        // The token an error carries is a cleaned copy, its match too.
-        $match = $call['match'] ?? [];
-        $matches = array_map(fn ($held) => json_encode(self::canonical($held)),
-            [$match, ($ctx->utility->clean)($ctx, $match)]);
-        if (!in_array(json_encode(self::canonical($token['match'] ?? [])), $matches, true)) {
+        if (!ProjectNameTransfer::sameMatch($ctx, $token['match'] ?? null, $call['match'] ?? null)) {
             throw self::invalid($ctx, 'it is for another record');
+        }
+        if (!self::sameLink($ctx, $token['url'] ?? null, $call['url'] ?? null)) {
+            throw self::invalid($ctx, 'it is for a file at another link');
         }
         if (!self::strong($token['etag'] ?? null)) {
             throw self::invalid($ctx, 'it holds no strong validator');
@@ -130,7 +134,7 @@ class ProjectNameBinaryResumePlugin
         $offset = 0;
         // A continuation's own digest: of its part, never of the file.
         $part = null;
-        $entity = $ctx->entity;
+        $owner = $transfer['owner'] ?? $ctx->entity;
 
         // An answer is let go once, whoever asks for it first.
         $gone = new \WeakMap();
@@ -142,7 +146,7 @@ class ProjectNameBinaryResumePlugin
         };
 
         $fail = function (\Throwable $failure) use (&$settled, &$res, &$offset, &$total, &$etag, $ctx, $letGo,
-            $transfer, $out, $feature, $entity): never {
+            $transfer, $out, $feature, $owner): never {
             $settled = true;
             $err = ProjectNameTransfer::bodyFailure($ctx, $failure, $offset, $total);
             $letGo($res);
@@ -153,15 +157,22 @@ class ProjectNameBinaryResumePlugin
             if ($keep) {
                 ($out['keep'])();
                 $token = [
-                    'binary$' => 'resume', 'entity' => $entity?->get_name(), 'match' => $ctx->match,
+                    'binary$' => 'resume', 'entity' => $owner?->get_name(), 'match' => $ctx->match,
                     'slot' => $transfer['slot'], 'part' => $out['part'], 'offset' => $offset, 'size' => $total,
                     'etag' => $etag, 'sha256' => ($out['sha256'])(),
                 ];
-                $feature->keepToken($entity, $transfer['slot'], $token);
+                // Of a link the caller gave: nothing else could find the file again.
+                if (isset($transfer['owner'])) {
+                    $token['url'] = $owner->url();
+                    foreach (ProjectNameTransfer::capabilityForms($ctx, $token['url']) as $form) {
+                        ($ctx->utility->clean_add)($ctx, $form);
+                    }
+                }
+                $feature->keepToken($owner, $transfer['slot'], $token);
                 $err->resume = $token;
             } else {
                 ($out['abort'])();
-                $feature->dropToken($entity, $transfer['slot'], $out['part']);
+                $feature->dropToken($owner, $transfer['slot'], $out['part']);
             }
             throw $err;
         };
@@ -194,7 +205,7 @@ class ProjectNameBinaryResumePlugin
                 if (null !== self::continues($env, $res, $from['offset'], $from['size'], $from['etag'])) {
                     $offset = $from['offset'];
                     $total = $from['size'];
-                    $digest = true === ($expect['coded'] ?? null) ? null :
+                    $digest = true === ($expect['coded'] ?? null) ? null : $transfer['digest'] ??
                         ($env['offeredDigest'])(($env['headerValue'])($res->headers, 'repr-digest'));
                     if (true === ($digest['invalid'] ?? null)) {
                         $fail($ctx->make_error('binary_digest_mismatch', "The server's {$digest['algorithm']} " .
@@ -287,8 +298,17 @@ class ProjectNameBinaryResumePlugin
                 (isset($shorts[$err]) || !in_array(self::code($err), self::FINAL, true)) &&
                 !ProjectNameControl::cancelled($ctx->ctrl->signal ?? null);
 
-            // The rest of the file asked again, from what is verified so far.
-            $again = function () use (&$offset, &$total, &$etag, $ctx): mixed {
+            // The rest of the file asked again, from what is verified so far: by its
+            // link where it has one.
+            $again = function () use (&$offset, &$total, &$etag, $ctx, $feature, $transfer): mixed {
+                $range = 'bytes=' . $offset . '-' . (null === $total ? '' : (string)($total - 1));
+                if (is_callable($transfer['again'] ?? null)) {
+                    try {
+                        return ($transfer['again'])($ctx, ['range' => $range, 'if-range' => $etag]);
+                    } catch (\Throwable $e) {
+                        return $e;
+                    }
+                }
                 $step = $ctx->spec?->step;
                 [$def, $err] = ($ctx->utility->make_fetch_def)($ctx);
                 if (null !== $ctx->spec) {
@@ -303,11 +323,12 @@ class ProjectNameBinaryResumePlugin
                         $headers[$name] = $value;
                     }
                 }
-                $headers['range'] = 'bytes=' . $offset . '-' . (null === $total ? '' : (string)($total - 1));
+                $headers['range'] = $range;
                 $headers['if-range'] = $etag;
                 $def['headers'] = $headers;
                 try {
-                    [$got, $gerr] = ($ctx->utility->fetcher)($ctx, $def['url'], $def);
+                    [$got, $gerr] = $feature->ready($ctx, $transfer, (string)$def['method'],
+                        fn (): array => ($ctx->utility->fetcher)($ctx, $def['url'], $def));
                 } catch (\Throwable $e) {
                     return $e;
                 }
@@ -318,7 +339,7 @@ class ProjectNameBinaryResumePlugin
                 return is_array($got) ? new ProjectNameResponse($got) : null;
             };
 
-            $attempt = 1;
+            $attempt = ($transfer['attempt'] ?? 0) + 1;
             $transfer['attempt'] = $attempt;
             for ($failure = $drain(); null !== $failure; $failure = $drain()) {
                 if (!$resumable($failure) || 0 === $offset || !self::strong($etag) || $attempts <= $attempt) {
@@ -326,9 +347,9 @@ class ProjectNameBinaryResumePlugin
                 }
 
                 for (;;) {
-                    $attempt++;
-                    $transfer['attempt'] = $attempt;
+                    $transfer['attempt'] = $attempt + 1;
                     $next = $again();
+                    $attempt = $transfer['attempt'];
                     if (!$next instanceof ProjectNameResponse) {
                         if ($attempts <= $attempt || (null !== $next && !$resumable($next))) {
                             $fail($next ?? $failure);
@@ -346,7 +367,8 @@ class ProjectNameBinaryResumePlugin
                         $total = $end;
                         $transfer['total'] = $total;
                         try {
-                            ProjectNameTransfer::answeredFile($ctx, $next->headers, false !== ($opts['identity'] ?? null));
+                            ProjectNameTransfer::answeredFile($ctx, $next->headers,
+                                false !== ($opts['identity'] ?? null), $transfer['media'] ?? null);
                         } catch (\Throwable $err) {
                             $fail($err);
                         }
@@ -381,7 +403,7 @@ class ProjectNameBinaryResumePlugin
                         } catch (\Throwable $err) {
                             // Raised as it is: the unsettled exit lets the answer and the
                             // partial go, and a token naming the partial goes too.
-                            $feature->dropToken($entity, $transfer['slot'], $out['part']);
+                            $feature->dropToken($owner, $transfer['slot'], $out['part']);
                             throw $err;
                         }
                         $expect = $ex;
@@ -424,7 +446,7 @@ class ProjectNameBinaryResumePlugin
                 ($out['abort'])();
                 throw $err;
             }
-            $feature->dropToken($entity, $transfer['slot'], $out['part']);
+            $feature->dropToken($owner, $transfer['slot'], $out['part']);
         } finally {
             // Whatever leaves before the partial is settled removes it.
             if (!$settled) {

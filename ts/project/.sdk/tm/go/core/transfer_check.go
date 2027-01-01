@@ -180,22 +180,27 @@ func DeclaredType(point map[string]any, answered string) bool {
 }
 
 // What a file answer must be before a byte of it is taken: uncoded where
-// identity holds, and of a type the operation declares. Its essence.
-func AnsweredFile(ctx *Context, headers any, identity bool) (string, error) {
+// identity holds, and of a type the operation, or its link, declares. A link
+// that takes any type takes a file whose server states none. Its essence.
+func AnsweredFile(ctx *Context, headers any, identity bool, linked string) (string, error) {
 	if coding := ContentCoding(headers); "" != coding && identity {
 		return "", ctx.MakeError("binary_type_unexpected", "The server answered a file compressed ("+
 			"content-encoding "+coding+"), which a file transfer never decodes.")
 	}
 	mtype := Essence(HeaderValue(headers, "content-type"))
-	if !DeclaredType(ctx.Point, mtype) {
+	point, who := ctx.Point, "operation"
+	if "" != linked {
+		point, who = map[string]any{"response": map[string]any{"media": linked}}, "link"
+	}
+	if "*/*" != linked && !DeclaredType(point, mtype) {
 		shown := mtype
 		if "" == shown {
 			shown = "no media type"
 		}
-		response, _ := ctx.Point["response"].(map[string]any)
+		response, _ := point["response"].(map[string]any)
 		declared, _ := response["media"].(string)
 		return "", ctx.MakeError("binary_type_unexpected", "The server answered "+shown+
-			" where the operation declares "+Essence(declared)+".")
+			" where the "+who+" declares "+Essence(declared)+".")
 	}
 	return mtype, nil
 }
@@ -269,11 +274,20 @@ func ErrorName(err error) string {
 }
 
 // The transfer record a request carries: the fetch definition's mark, else
-// the call's own.
+// the call's own. A call by a link also sends the request that asks for the
+// link, which carries none: its record is the leg's, while one is on its way.
 func RequestTransfer(ctx *Context, fetchdef map[string]any) *Transfer {
 	if transfer, ok := fetchdef["transfer"].(*Transfer); ok && nil != transfer {
 		return transfer
 	}
+	own := CallTransfer(ctx)
+	if nil != own && "link" == own.Via && !own.Leg {
+		return own.leg.Load()
+	}
+	return own
+}
+
+func CallTransfer(ctx *Context) *Transfer {
 	if nil != ctx && nil != ctx.Transfer {
 		return ctx.Transfer
 	}

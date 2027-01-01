@@ -72,7 +72,7 @@ def pick_slot(entity: str, readable: list, slot: str | None) -> str:
 def save_slots(
     data: Any,
     entity: str,
-    handle: Callable[[Any, Any, str], Any],
+    handle: Callable[[Any, Any, str, dict], Any],
     safe_name: Callable[[Any], Any],
     id_field: str,
     readable: list,
@@ -81,6 +81,8 @@ def save_slots(
     slot: str | None,
     overwrite: bool,
     errors: str,
+    asked: dict,
+    link_args: dict,
 ) -> pd.DataFrame:
     if errors not in ERRORS:
         raise ValueError(f"errors is one of {', '.join(map(repr, ERRORS))}")
@@ -89,13 +91,18 @@ def save_slots(
     if not os.path.isdir(directory):
         raise ValueError(f"directory {directory!r} is not an existing directory")
 
+    # What goes in the body of the operation that hands out the slot's link.
+    args = {key: asked[key] for key in link_args.get(slot, []) if key in asked}
+    match = {key: val for key, val in asked.items() if key not in args}
+    options = {"overwrite": overwrite, **({"args": args} if args else {})}
+
     client = files_client(data)
     rows = []
     for value in values:
         row = {"id": value, "slot": slot}
-        bound = handle(client, value, slot)
+        bound = handle(client, value, slot, match)
         try:
-            bound.save_into(directory, {"name": str(value), "overwrite": overwrite})
+            bound.save_into(directory, {"name": str(value), **options})
         except Exception as err:
             if "raise" == errors:
                 raise

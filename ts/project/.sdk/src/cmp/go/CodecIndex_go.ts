@@ -1,6 +1,6 @@
 import {
   cmp, File, Folder, Content,
-  codecsUsed,
+  codecsUsed, linkedSlotOptions,
 } from '@voxgig/sdkgen'
 
 import { goEntries } from './utility_go'
@@ -13,7 +13,7 @@ const CodecIndex = cmp(function CodecIndex(props: any) {
   const { model } = props.ctx$
   const { target, gomodule } = props
 
-  const used = codecsUsed(model)
+  const used = codecsUsed(model, linkedSlotOptions(model, target))
 
   const entries: GoEntry[] = []
   if (used.form) {

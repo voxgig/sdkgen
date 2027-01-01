@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, each, camelify, names,
   File, Content, Folder, Fragment, Line, FeatureHook, Slot,
-  entityClassName, entityCollection, entitySlots, entitySession,
+  entityClassName, entityCollection, entitySlots, linkedSlotOptions, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -52,13 +52,14 @@ const Entity = cmp(function Entity(props: any) {
             }, a), {}))
 
       // The entity's binary slots, by name; '' is its own bytes, reached with no name.
-      const slots = entitySlots(entity)
-      const session = entitySession(entity)
-      const slotDefs = Object.fromEntries(slots.map((slot: any) => [slot.name, {
-        action: slot.action,
-        ...(null == slot.read ? {} : { read: slot.read }),
-        ...(null == slot.write ? {} : { write: slot.write }),
-      }]))
+      const slotOptions = linkedSlotOptions(model, target)
+      const slots = entitySlots(entity, slotOptions)
+      const session = entitySession(entity, slotOptions)
+      // The class of the record that completes an upload in parts, which send() answers.
+      const answers = null != session && 'complete' in session ? session.complete : undefined
+      const sentCls = null == answers?.entity ? cls :
+        entityClassName({ name: answers.entity, Name: answers.accessor }, entityColl, true)
+      const slotDefs = Object.fromEntries(slots.map(({ name, ...def }: any) => [name, def]))
       const named = slots.map((slot: any) => slot.name).filter((name: string) => '' !== name)
       const param = 0 === named.length ? '' : named.length < slots.length ? '?string $slot = null' : 'string $slot'
       const slotDoc = 0 === named.length ? '' : '     * @param ' + (named.length < slots.length ? '?' : '') +
@@ -93,7 +94,7 @@ ${slotDoc}     */
         return new ${model.const.Name}BinaryHandle($this, self::BINARY_SLOTS${'' === param ? '' : ', $slot'});
     }`,
 
-          '// #SessionDriver': null == session ? '' : sessionDriver(entity, session),
+          '// #SessionDriver': null == session ? '' : sessionDriver(entity, session, sentCls),
 
           ...opfrags,
         }
@@ -105,11 +106,15 @@ ${slotDoc}     */
 
 
 // A plain PHP object has no send of its own to meet.
-function sessionDriver(entity: any, session: any): string {
-  return `private const BINARY_SESSION = ${phpArray(session, '    ')};
+function sessionDriver(entity: any, session: any, sentCls: string): string {
+  const parts = 'parts' === session.dialect
+  return `private const BINARY_SESSION = ${phpArray(parts ? { dialect: session.dialect } : session, '    ')};
 
-    // An upload session: send() moves a whole source, from the offset the server holds.
-    public function send(mixed $source, ?array $opts = null, ?array $ctrl = null): self
+    ${parts ?
+`// An upload in parts: send() moves a whole source in numbered parts, each by an
+    // operation of the API, and then completes the upload.` :
+`// An upload session: send() moves a whole source, from the offset the server holds.`}
+    public function send(mixed $source, ?array $opts = null, ?array $ctrl = null): ${parts ? sentCls : 'self'}
     {
         return ($this->_binary_session()['send'])($source, $opts, $ctrl);
     }

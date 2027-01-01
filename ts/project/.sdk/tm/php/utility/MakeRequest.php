@@ -58,7 +58,9 @@ class ProjectNameMakeRequest
         if (ProjectNameControl::cancelled($signal)) {
             [$fetched, $fetch_err] = [null, true];
         } else {
-            [$fetched, $fetch_err] = ($utility->fetcher)($ctx, $url, $fetchdef);
+            $ask = fn (): array => ($utility->fetcher)($ctx, $url, $fetchdef);
+            $ready = $ctx->ctrl->transfer['ready'] ?? null;
+            [$fetched, $fetch_err] = is_callable($ready) ? $ready($ctx, $fetchdef['method'], $ask) : $ask();
         }
 
         // The transport runs to its end: a request whose signal cancelled
@@ -74,6 +76,7 @@ class ProjectNameMakeRequest
         } elseif (is_array($fetched)) {
             ProjectNameTransfer::registerLocation($ctx, $url, $fetched);
             $response = new ProjectNameResponse($fetched);
+            $ctx->out['answerUrl'] = ($fetched['url'] ?? '') ?: $url;
         } else {
             $response->err = $ctx->make_error('request_invalid_response', 'response: invalid type');
         }

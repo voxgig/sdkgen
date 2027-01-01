@@ -4,6 +4,10 @@ from __future__ import annotations
 from typing import Any
 
 
+# A control's own member, which takes what its call was answered.
+HEARD: Any = object()
+
+
 class ProjectNameControl:
     throw_err: bool | None
     err: Any
@@ -14,6 +18,7 @@ class ProjectNameControl:
     accept: str | None
     headers: dict[str, Any] | None
     signal: Any
+    _heard: dict[str, Any] | None
 
     def __init__(self, opts: dict[str, Any] | None = None) -> None:
         if opts is None:
@@ -35,6 +40,7 @@ class ProjectNameControl:
         self.headers = opts.get("headers")
         # Cancels the request: a threading.Event, or any object with is_set().
         self.signal = opts.get("signal")
+        self._heard = opts.get(HEARD)
 
 
 def signal_set(signal: Any) -> bool:

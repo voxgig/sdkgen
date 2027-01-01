@@ -16,10 +16,31 @@ import (
 	"GOMODULE/utility/codec"
 )
 
-// What a slot of an entity moves: read is a download, write an upload.
+// What a slot of an entity moves: read is a download, write an upload. The args go in the
+// body of the operation that hands out the slot's link.
 type fileSlot struct {
-	read  bool
-	write bool
+	read      bool
+	write     bool
+	readArgs  []string
+	writeArgs []string
+}
+
+// The options of a call on the slot, with the args that the record gives, which leave it.
+func (s fileSlot) options(record map[string]any, write bool) map[string]any {
+	names, args := s.readArgs, map[string]any{}
+	if write {
+		names = s.writeArgs
+	}
+	for _, name := range names {
+		if val, ok := record[name]; ok {
+			args[name] = val
+			delete(record, name)
+		}
+	}
+	if 0 == len(args) {
+		return map[string]any{}
+	}
+	return map[string]any{"args": args}
 }
 
 // The slots of each entity, by the action that names them; "" is the
@@ -154,10 +175,10 @@ func slotText(slot string) string {
 }
 
 // The slot asked for, if the entity has it and moves it this way.
-func fileSlotFor(entity string, slot string, write bool) error {
+func fileSlotFor(entity string, slot string, write bool) (fileSlot, error) {
 	slots, ok := fileSlots[strings.ToLower(entity)]
 	if !ok {
-		return fmt.Errorf("%s has no file slot", entity)
+		return fileSlot{}, fmt.Errorf("%s has no file slot", entity)
 	}
 	def, ok := slots[slot]
 	if !ok {
@@ -166,15 +187,15 @@ func fileSlotFor(entity string, slot string, write bool) error {
 			names = append(names, slotText(s))
 		}
 		sort.Strings(names)
-		return fmt.Errorf("%s has no slot %s (its slots: %s)", entity, slotText(slot), strings.Join(names, ", "))
+		return def, fmt.Errorf("%s has no slot %s (its slots: %s)", entity, slotText(slot), strings.Join(names, ", "))
 	}
 	if write && !def.write {
-		return fmt.Errorf("%s's slot %s is not written by the API", entity, slotText(slot))
+		return def, fmt.Errorf("%s's slot %s is not written by the API", entity, slotText(slot))
 	}
 	if !write && !def.read {
-		return fmt.Errorf("%s's slot %s is not read from the API", entity, slotText(slot))
+		return def, fmt.Errorf("%s's slot %s is not read from the API", entity, slotText(slot))
 	}
-	return nil
+	return def, nil
 }
 
 // registerFileTools adds the file tools when a root is given, and nothing
@@ -207,7 +228,8 @@ func registerFileTools(server *mcp.Server, opts map[string]any, dir string) erro
 
 func saveFile(ctx context.Context, files func() (*sdk.ProjectNameSDK, error), root *fileRoot,
 	args SaveFileArgs) (*mcp.CallToolResult, any, error) {
-	if err := fileSlotFor(args.Entity, args.Slot, false); err != nil {
+	def, err := fileSlotFor(args.Entity, args.Slot, false)
+	if err != nil {
 		return opError(err)
 	}
 	path, rel, err := root.target(args.Path)
@@ -218,11 +240,13 @@ func saveFile(ctx context.Context, files func() (*sdk.ProjectNameSDK, error), ro
 	if err != nil {
 		return opError(err)
 	}
+	opts := def.options(args.Query, false)
 	handle := fileHandleFor(client, args.Entity, args.Slot, args.Query)
 	if nil == handle {
 		return toolError(args.Entity + " has no file slot")
 	}
-	if _, err := handle.Save(ctx, path, map[string]any{"overwrite": args.Overwrite}, nil); err != nil {
+	opts["overwrite"] = args.Overwrite
+	if _, err := handle.Save(ctx, path, opts, nil); err != nil {
 		return opError(err)
 	}
 	info, err := handle.Info()
@@ -234,7 +258,8 @@ func saveFile(ctx context.Context, files func() (*sdk.ProjectNameSDK, error), ro
 
 func saveFileInto(ctx context.Context, files func() (*sdk.ProjectNameSDK, error), root *fileRoot,
 	args SaveFileIntoArgs) (*mcp.CallToolResult, any, error) {
-	if err := fileSlotFor(args.Entity, args.Slot, false); err != nil {
+	def, err := fileSlotFor(args.Entity, args.Slot, false)
+	if err != nil {
 		return opError(err)
 	}
 	dir, rel, err := root.directory(args.Dir)
@@ -245,11 +270,12 @@ func saveFileInto(ctx context.Context, files func() (*sdk.ProjectNameSDK, error)
 	if err != nil {
 		return opError(err)
 	}
+	opts := def.options(args.Query, false)
 	handle := fileHandleFor(client, args.Entity, args.Slot, args.Query)
 	if nil == handle {
 		return toolError(args.Entity + " has no file slot")
 	}
-	opts := map[string]any{"overwrite": args.Overwrite}
+	opts["overwrite"] = args.Overwrite
 	if "" != args.Name {
 		opts["name"] = args.Name
 	}
@@ -269,7 +295,8 @@ func saveFileInto(ctx context.Context, files func() (*sdk.ProjectNameSDK, error)
 
 func putFile(ctx context.Context, files func() (*sdk.ProjectNameSDK, error), root *fileRoot,
 	args PutFileArgs) (*mcp.CallToolResult, any, error) {
-	if err := fileSlotFor(args.Entity, args.Slot, true); err != nil {
+	def, err := fileSlotFor(args.Entity, args.Slot, true)
+	if err != nil {
 		return opError(err)
 	}
 	path, rel, err := root.source(args.Path)
@@ -280,6 +307,7 @@ func putFile(ctx context.Context, files func() (*sdk.ProjectNameSDK, error), roo
 	if err != nil {
 		return opError(err)
 	}
+	opts := def.options(args.Query, true)
 	handle := fileHandleFor(client, args.Entity, args.Slot, args.Query)
 	if nil == handle {
 		return toolError(args.Entity + " has no file slot")
@@ -288,7 +316,6 @@ func putFile(ctx context.Context, files func() (*sdk.ProjectNameSDK, error), roo
 	if err != nil {
 		return opError(err)
 	}
-	opts := map[string]any{}
 	if "" != args.IfMatch {
 		opts["ifMatch"] = args.IfMatch
 	}

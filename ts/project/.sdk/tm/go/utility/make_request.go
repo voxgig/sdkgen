@@ -55,14 +55,26 @@ func makeRequestUtil(ctx *core.Context) (*core.Response, error) {
 	spec.Step = "prerequest"
 
 	url, _ := fetchdef["url"].(string)
+	method, _ := fetchdef["method"].(string)
+	ask := func() (any, error) { return utility.Fetcher(ctx, url, fetchdef) }
 	var fetched any
 	var fetchErr error
 	if aborted(ctx) {
 		fetchErr = context.Canceled
 	} else {
-		fetched, fetchErr = utility.Fetcher(ctx, url, fetchdef)
+		if transfer := ctx.Ctrl.Transfer; nil != transfer && nil != transfer.Ready {
+			fetched, fetchErr = transfer.Ready(ctx, method, ask)
+		} else {
+			fetched, fetchErr = ask()
+		}
 		if nil == fetchErr {
-			registerLocation(ctx, url, fetched)
+			ctx.Out["answerUrl"] = url
+			if answer, ok := fetched.(map[string]any); ok {
+				if final, _ := answer["url"].(string); "" != final {
+					ctx.Out["answerUrl"] = final
+				}
+			}
+			RegisterLocation(ctx, url, fetched)
 		}
 	}
 
@@ -71,10 +83,8 @@ func makeRequestUtil(ctx *core.Context) (*core.Response, error) {
 		CancelBody(fetched)
 	}
 
-	if fetchErr != nil && aborted(ctx) {
-		response.Err = ctx.MakeError("request_aborted", "request aborted")
-	} else if fetchErr != nil {
-		response.Err = fetchErr
+	if fetchErr != nil {
+		response.Err = AbortError(ctx, fetchErr)
 	} else if fetched == nil {
 		response = core.NewResponse(map[string]any{
 			"err": ctx.MakeError("request_no_response", "response: undefined"),
@@ -102,8 +112,15 @@ func makeRequestUtil(ctx *core.Context) (*core.Response, error) {
 	return response, nil
 }
 
-// A request that failed once its signal was cancelled failed because of it,
-// whatever the transport returned for it.
+// AbortError is what failed a request. One that failed once its signal was
+// cancelled failed because of it, whatever the transport returned for it.
+func AbortError(ctx *core.Context, err error) error {
+	if nil != err && aborted(ctx) {
+		return ctx.MakeError("request_aborted", "request aborted")
+	}
+	return err
+}
+
 func aborted(ctx *core.Context) bool {
 	return ctx.Ctrl != nil && ctx.Ctrl.Signal != nil && ctx.Ctrl.Signal.Err() != nil
 }

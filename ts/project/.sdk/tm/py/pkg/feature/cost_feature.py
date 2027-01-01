@@ -6,8 +6,8 @@ import threading
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
-from projectname_sdk.utility.op_key import op_action, op_file_key, op_keys
-from projectname_sdk.utility.origin import api_origin, bare_of, origin_of
+from projectname_sdk.utility.op_key import op_file_key, op_filed, op_keys
+from projectname_sdk.utility.origin import api_origin, bare_of, link_of, origin_of
 
 
 # Cost tracking and spend budget. Uses BOTH seams, which is the point of the
@@ -219,11 +219,12 @@ class ProjectNameCostFeature(ProjectNameBaseFeature):
         if not done and 0 == pending["attempts"]:
             return
 
+        op, action = op_filed(ctx)
         self._commit(ctx, pending, {
             "key": op_file_key(ctx),
             "entity": (ctx.op.entity if ctx.op is not None else None) or "_",
-            "op": (ctx.op.name if ctx.op is not None else None) or "_",
-            "action": op_action(ctx),
+            "op": op,
+            "action": action,
         })
 
     # Commit one operation's spend: totals, budget, per-op and per-actor
@@ -293,7 +294,7 @@ class ProjectNameCostFeature(ProjectNameBaseFeature):
         answered = res.get("url") if isinstance(res, dict) else None
         answered = answered if isinstance(answered, str) and "" != answered else url
         foreign = answered is not None and "" != origin_of(answered) and \
-            not api_origin(ctx, answered)
+            not api_origin(ctx, answered, link_of(ctx))
         if isinstance(header, str) and header != "" and not foreign:
             val = self._header(res, header)
             if val is not None:

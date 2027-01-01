@@ -666,15 +666,17 @@ describe('generate', () => {
       strictEqual(speaks, null != plugin['session-google'].def[target], target)
       // Neither a dialect that no SDK knows nor one stated of a read makes one.
       deepStrictEqual({
-        source: ['graph', 'google'].filter((name) => files.some(([path]) => path.includes('/session-' + name + '/'))),
+        source: ['graph', 'google'].filter((name) =>
+          files.some(([path]) => path.replace(/_/g, '-').includes('/session-' + name + '/'))),
         slots: slots.filter((name) => said.includes('\n| `' + name + '` | ')),
       }, speaks ? { source: ['graph', 'google'], slots: ['content', 'draft', 'film', 'intake', 'sound'] } :
         { source: [], slots: ['content'] }, target)
-      const words = ['Microsoft Graph', 'of Google', '`tus` 1.0.0', 'Resumable Uploads for HTTP', '{ resume: token }',
-        'binary.abort(token)', 'binary_session_conflict']
+      // The last of them in code, which each language writes in its own way.
+      const words = [/Microsoft Graph/, /of Google/, /`tus` 1\.0\.0/, /Resumable Uploads for HTTP/,
+        /binary_session_conflict/, /\bresume\W{1,6}token\b/, /\babort\(.*\btoken\b/i]
       for (const page of ['README.md', 'REFERENCE.md']) {
         const text = files.find(([path]) => target + '/' + page === path)![1]
-        deepStrictEqual(words.filter((word) => text.includes(word)), speaks ? words : [], target + ' ' + page)
+        deepStrictEqual(words.filter((word) => word.test(text)), speaks ? words : [], target + ' ' + page)
       }
     }
     // A slot is there whether the plugin is on or off, which its put() says, but not in an
@@ -725,7 +727,7 @@ describe('generate', () => {
       for (const target of sdkTargets()) {
         const said = filesFor(out, target).filter(([path]) => path.endsWith('.md')).map(([, text]) => text).join('\n')
         deepStrictEqual({
-          source: filesFor(out, target).some(([path]) => path.includes('/session-parts/')),
+          source: filesFor(out, target).some(([path]) => /\/session[-_]parts\//.test(path)),
           sections: Object.keys(sections(out, target)).sort(), heads: (said.match(/^#+ Upload session$/gm) ?? []).length,
           words: /session-parts|numbered parts|in parts/.test(said),
         }, ships.includes(target) ? { source: true, sections: all, heads: all.length, words: true } :
@@ -782,6 +784,23 @@ describe('generate', () => {
         ]) {
           ok(shown(name, name.toLowerCase(), takes, given), target + ' ' + name + ':\n' + example(name))
         }
+      }
+    })
+
+
+    test('its send() declares the entity that it answers in each language that types one', async () => {
+      const typed: Record<string, (out: Record<string, string>, name: string) => string | undefined> = {
+        go: (out, name) => /^func \(e \*\w+\) Send\([^)]*\) \(\*(\w+), error\) \{$/m
+          .exec(out[`go/entity/${name.toLowerCase()}_entity.go`])?.[1],
+        py: (out, name) => /^    def send\([^)]*\) -> (\w+):$/m
+          .exec(out[`py/demo_sdk/entity/${name.toLowerCase()}_entity.py`])?.[1],
+        php: (out, name) => /^    public function send\([^)]*\): (\w+)$/m
+          .exec(out[`php/entity/${name.toLowerCase()}_entity.php`])?.[1],
+      }
+      const out = await generate(Object.keys(typed), undefined, model, undefined, features)
+      for (const [target, answer] of Object.entries(typed)) {
+        deepStrictEqual(Object.fromEntries([...all, 'Film'].map((name) => [name, answer(out, name)])),
+          { ...Object.fromEntries(all.map((name) => [name, name + 'Entity'])), Bundle: 'FilmEntity', Film: undefined }, target)
       }
     })
 
@@ -847,16 +866,22 @@ describe('generate', () => {
   // The fixture has no operation that takes a form.
   test('a link that takes its file in a form brings the encoder of one, where a target moves a file by a link', async () => {
     const formless = INDIRECT_MODEL.replace(', fields: "upload.fields"', '').replace(', file: "content"', '')
+    // The index names each codec beside its encoder.
     const encodes = async (target: string, model: string) => {
-      const files = await generate([target], undefined, model)
-      const at = target + '/src/utility/codec/'
-      return [files[at + 'index.' + target].includes('multipart: encodeMultipart'), null != files[at + 'MultipartCodec.' + target]]
+      const codecs = Object.entries(await generate([target], undefined, model))
+        .filter(([path]) => path.includes('/utility/codec/'))
+      return [codecs.some(([path, text]) => /\/(index|__init__)\.\w+$/i.test(path) &&
+        /\bmultipart['"]?(:| =>) *\W*(encode_?multipart|\w*MultipartCodec\b.*encode)/i.test(text)),
+        codecs.some(([path]) => /\/multipart_?codec\./i.test(path))]
     }
-    for (const target of ['ts', 'js']) {
+    for (const target of ['ts', 'js', 'go', 'py', 'php']) {
       deepStrictEqual([await encodes(target, INDIRECT_MODEL), await encodes(target, formless)],
         [[true, true], [false, false]], target)
     }
-    ok(!Object.keys(await generate(['py'], undefined, INDIRECT_MODEL)).some((path) => /multipart/i.test(path)))
+    const { def } = makeModel(['ts'], undefined, '', ['test', 'log', 'binary']).main[KIT].feature.binary.plugin.indirect
+    const without = sdkTargets().find((target) => null == def[target])
+    deepStrictEqual(null == without ? [] : Object.keys(await generate([without], undefined, INDIRECT_MODEL))
+      .filter((path) => /multipart/i.test(path)), [])
   })
 
 

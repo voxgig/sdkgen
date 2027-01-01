@@ -298,12 +298,14 @@ func cacheUnder(scope string, prefix string) bool {
 
 // A body the transport could not read as JSON passes through, for the operation to report.
 // A body that declares another type than JSON, or is too long, passes by unread.
+// An answer that says when to ask again is none for the request that does.
 func (f *CacheFeature) storable(res any) bool {
 	status, ok := fresStatus(res)
 	rm, _ := res.(map[string]any)
 	unreadable, _ := rm["unreadable"].(bool)
 	text, _ := rm["body"].(string)
 	return ok && status >= 200 && status < 300 && !unreadable &&
+		(202 != status || "" == core.HeaderValue(rm["headers"], "retry-after")) &&
 		len(text) <= f.sizeMax() && f.json(rm)
 }
 

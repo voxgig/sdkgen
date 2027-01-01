@@ -98,9 +98,10 @@ declare(strict_types=1);
 //      tolerated, except in a block that makes its own mock client, which must
 //      seed what it loads, or in a file example, whose record and content are
 //      seeded. Each runs in a directory of its own as the current one, as
-//      a file example writes there. A block that drives an upload session is
-//      syntax-checked only: the mock answers no session. Each
-//      new ${model.const.Name}SDK the block runs is also built as written,
+//      a file example writes there. A block that drives an entity which is an
+//      upload session, other than one in parts, is syntax-checked only: the mock
+//      answers no such session.
+//      Each new ${model.const.Name}SDK the block runs is also built as written,
 //      outside test mode, and a client the SDK refuses with its own error
 //      FAILS the block: a reader running it would get that error. An
 //      environment variable the block reads, unset here, and a credential
@@ -150,7 +151,8 @@ ${idFieldLines}
     // The simulated network the seed adds, where a file example resumes a download.
     private const FILE_NET = ${formatPhpArray(files.net ?? {}, 2)};
 
-    // A block that drives an upload session, which the mock does not answer.
+    // A block that drives an entity which is an upload session, other than one in parts:
+    // the mock does not answer it.
     private const SESSION_CALL = ${sessionCall};
 
     // The client options every seeded constructor adds.
@@ -194,10 +196,10 @@ ${idFieldLines}
     // call gets for a record the mock does not hold.
     private const UNCAUGHT = '/^(?:FATAL: |PHP Fatal error: +Uncaught |Fatal error: +Uncaught )(.*)$/m';
     private const NOT_FOUND = '/\\b404\\b|not found/i';
-    // A file's handle, not the client's builder of the same name. A file
-    // example's record is seeded, so a not-found there fails, as it does in a
-    // block that makes its own mock client.
-    private const FILE_HANDLE = '/(?<!\\$client)->binary\\(/';
+    // A file's handle, not the client's builder of the same name, or a file sent
+    // in parts. A file example's record is seeded, so a not-found there fails, as
+    // it does in a block that makes its own mock client.
+    private const FILE_HANDLE = '/(?<!\\$client)->binary\\(|->send\\(/';
 
     // The three documentation sources this gate covers.
     private function docs(): array
@@ -371,13 +373,15 @@ ${'' === link ? '' : `            'root README' => __DIR__ . '/../${link}',
 
     /**
      * Build the SDK 'entity' fixture option for the entities a block references,
-     * falling back to seeding all entities when none are named.
+     * falling back to seeding all entities when none are named. What a block sends
+     * can also go to the slot of an entity that it does not name.
      */
     private function fixturesFor(string $block): array
     {
         $refs = [];
         foreach (self::ENTITIES as $name => $storage) {
-            if (preg_match('/\\$client->' . preg_quote($name, '/') . '\\b/', $block)) {
+            if (preg_match('/\\$client->' . preg_quote($name, '/') . '\\b/', $block) ||
+                (str_contains($block, '->send(') && isset(self::FILE_RECORDS[$storage]))) {
                 $refs[$storage] = ["test01" => self::seedRecord($storage)] + (self::FILE_RECORDS[$storage] ?? []);
             }
         }
@@ -846,7 +850,7 @@ DRIVER;
             $summary .= sprintf(
                 "  %-14s executed blocks %s%s\\n",
                 $doc, [] === $c['ran'] ? 'none' : implode(', ', $c['ran']),
-                [] === $c['session'] ? '' : '; syntax-checked only, as the mock answers no upload session: ' .
+                [] === $c['session'] ? '' : '; syntax-checked only, as the mock answers no such upload session: ' .
                     implode(', ', $c['session'])
             );
         }

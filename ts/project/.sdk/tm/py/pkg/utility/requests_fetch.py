@@ -22,8 +22,9 @@ from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.utility.fetcher import (
     _REDIRECT_MAX, _SENDING, _getonly_refusal, _is_credential, _read_events,
     _request_data, _request_headers, _response, _time_left, _TimedReads)
-from projectname_sdk.utility.origin import api_origin, is_bare, origin_of
+from projectname_sdk.utility.origin import api_origin, is_bare, link_of, origin_of
 from projectname_sdk.utility.result_body import event_answer, max_buffer
+from projectname_sdk.utility.transfer import transfer_of
 
 
 _SESSION: _Session | None = None
@@ -60,9 +61,10 @@ class _Session(requests.Session):
         sent = response.request
         headers = prepared_request.headers
         ctx = _SENDING.get()
+        link = link_of(ctx)
         crosses = origin_of(prepared_request.url) != origin_of(sent.url)
         leaves = crosses and \
-            not (api_origin(ctx, sent.url) and api_origin(ctx, prepared_request.url))
+            not (api_origin(ctx, sent.url, link) and api_origin(ctx, prepared_request.url, link))
         if leaves:
             for name in list(headers):
                 if _is_credential(ctx, name, headers[name]):
@@ -177,10 +179,12 @@ def requests_fetch(fullurl: str, fetchdef: dict[str, Any]) -> tuple[dict[str, An
         kwargs["timeout"] = fetchdef["limits"]
 
     # A raw success body is left unread: the raw codec reads it to maxBuffer.
+    # What a link's URL answers is the file transfer's to read.
     ctx = _SENDING.get()
     point = getattr(ctx, "point", None)
     raw = "raw" == vs.getpath(point, "response.kind")
-    if point is not None or until is not None:
+    leg = (transfer_of(ctx, fetchdef) or {}).get("leg") is True
+    if point is not None or until is not None or leg:
         kwargs["stream"] = True
 
     bare, own = _BARE.set(is_bare(fetchdef)), _OWN_AUTH.set(own_auth)
@@ -189,7 +193,7 @@ def requests_fetch(fullurl: str, fetchdef: dict[str, Any]) -> tuple[dict[str, An
         if until is not None:
             _hold(resp, until)
         resp_headers = {k.lower(): v for k, v in resp.headers.items()}
-        if raw and resp.status_code < 400:
+        if leg or (raw and resp.status_code < 400):
             return {
                 "status": resp.status_code,
                 "statusText": resp.reason or "OK",

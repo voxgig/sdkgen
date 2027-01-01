@@ -4,9 +4,13 @@
 # Accept header, and `body` (the model's `rb`) for the request body.
 
 from __future__ import annotations
+import calendar
+import re
+import threading
 from typing import TYPE_CHECKING, Any
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.binary_source import read_once
+from projectname_sdk.core.control import signal_set
 from projectname_sdk.schema import OPTSPEC
 from projectname_sdk.utility.option import OPTION, option
 from projectname_sdk.utility.plain import json_body, unknown_body, whole_body
@@ -46,6 +50,30 @@ class TextJson:
 def is_json_media(media: Any) -> bool:
     m = str(media if media is not None else "").split(";")[0].strip().lower()
     return m == "application/json" or m == "text/json" or m.endswith("+json")
+
+
+_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+_IMF_FIXDATE = re.compile(
+    r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), ([0-9]{2}) ([A-Z][a-z]{2}) ([0-9]{4}) "
+    r"([0-9]{2}):([0-9]{2}):([0-9]{2}) GMT")
+
+
+# RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else None.
+def retry_after_ms(value: str, now: float) -> Any:
+    s = value.strip(" \t")
+    if re.fullmatch(r"[0-9]+", s):
+        return int(s) * 1000
+    m = _IMF_FIXDATE.fullmatch(s)
+    if m is None or m.group(2) not in _MONTHS:
+        return None
+    day, year, hour, minute, sec = (int(m.group(i)) for i in (1, 3, 4, 5, 6))
+    if day < 1 or day > 31 or hour > 23 or minute > 59 or sec > 60:
+        return None
+    month = _MONTHS.index(m.group(2)) + 1
+    at = calendar.timegm((year, month, day, hour, minute, sec, 0, 0, 0)) * 1000
+    return max(0, at - now)
 
 
 # Every response type a point declares, in model order.
@@ -182,6 +210,48 @@ def raw_body(ctx: ProjectNameContext, sources: Any) -> Any:
     body = sources.get(RAW_BODY) if isinstance(sources, dict) else None
     if body is None or not callable(getattr(body, "read", None)):
         return body, None
+    return stream_bytes(ctx, body, getattr(getattr(ctx, "ctrl", None), "signal", None))
+
+
+# A caller's bare stream, read into memory within maxBuffer and no further.
+# Once the signal is set the read is given up, however long the stream stalls.
+def stream_bytes(ctx: ProjectNameContext, body: Any, signal: Any = None) -> tuple[bytes | None, Any]:
+    if signal is None:
+        return _read_within(ctx, body)
+    read: dict[str, Any] = {}
+    done = threading.Event()
+
+    def run() -> None:
+        try:
+            read["out"] = _read_within(ctx, body)
+        except BaseException as err:
+            read["raised"] = err
+        done.set()
+
+    if not signal_set(signal):
+        threading.Thread(target=run, daemon=True).start()
+        while not done.wait(0.02) and not signal_set(signal):
+            pass
+    if signal_set(signal):
+        # A read on another thread can hold the stream's own lock for good.
+        threading.Thread(target=_close, args=(body,), daemon=True).start()
+        return None, ctx.make_error("request_aborted", "request aborted")
+    if "raised" in read:
+        raise read["raised"]
+    out: tuple[bytes | None, Any] = read["out"]
+    return out
+
+
+def _close(body: Any) -> None:
+    close = getattr(body, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:
+            pass
+
+
+def _read_within(ctx: ProjectNameContext, body: Any) -> tuple[bytes | None, Any]:
     limit = _max_buffer(ctx)
     chunks: list[bytes] = []
     total = 0
@@ -193,9 +263,7 @@ def raw_body(ctx: ProjectNameContext, sources: Any) -> Any:
         chunks.append(chunk)
         total += len(chunk)
         if limit < total:
-            close = getattr(body, "close", None)
-            if callable(close):
-                close()
+            _close(body)
             return None, ctx.make_error(
                 "binary_too_large", "A stream given as the body is read into memory before it is "
                 "sent, and this one is longer than " + OPTION["limit.buffer"]["path"] + " (" +

@@ -3,6 +3,7 @@
 from __future__ import annotations
 import copy
 import errno as errnos
+import json
 import math
 import re
 import threading
@@ -13,6 +14,7 @@ from urllib.parse import SplitResult, parse_qsl, urljoin, urlsplit
 from projectname_sdk.core.binary_source import is_stream, read_once
 from projectname_sdk.core.response import let_go
 from projectname_sdk.utility.option import feature_options
+from projectname_sdk.utility.plain import wire_text
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -27,21 +29,29 @@ _LOOPBACK = ("127.0.0.1", "::1", "localhost")
 
 # The shortest text in a URL's query that is taken for a secret by its length.
 _SECRET_LENGTH = 16
+_STATED_LENGTH = 8
+_NUMBER = re.compile(r"[0-9]+(\.[0-9]+)?")
 
 _MEDIA_TYPE = re.compile(r"(application|audio|font|image|message|model|multipart|text|video)/")
 
 
 # The transfer record a request carries: the fetch definition's mark, else
-# the call's own.
+# the call's own. A call by a link also sends the request that asks for the
+# link, which carries none: its record is the leg's, while one is on its way.
 def transfer_of(ctx: Any, fetchdef: dict[str, Any] | None) -> dict[str, Any] | None:
-    transfer = (fetchdef or {}).get("transfer")
-    if isinstance(transfer, dict):
-        return transfer
-    transfer = getattr(ctx, "transfer", None)
-    if isinstance(transfer, dict):
-        return transfer
-    transfer = getattr(getattr(ctx, "ctrl", None), "transfer", None)
-    return transfer if isinstance(transfer, dict) else None
+    marked = (fetchdef or {}).get("transfer")
+    if isinstance(marked, dict):
+        return marked
+    own = call_transfer(ctx)
+    return None if own is not None and "link" == own.get("via") and own.get("leg") is not True else own
+
+
+def call_transfer(ctx: Any) -> dict[str, Any] | None:
+    for held in (ctx, getattr(ctx, "ctrl", None)):
+        transfer = getattr(held, "transfer", None)
+        if isinstance(transfer, dict):
+            return transfer
+    return None
 
 
 # The binary feature's options as the client was given them: the rule holds
@@ -154,19 +164,21 @@ def declared_type(point: Any, answered: str) -> bool:
 
 
 # What a file answer must be before a byte of it is taken: uncoded where
-# identity holds, and of a type the operation declares. Its essence.
-def answered_file(ctx: ProjectNameContext, headers: Any, identity: bool) -> str:
+# identity holds, and of a type the operation, or its link, declares. A link
+# that takes any type takes a file whose server states none. Its essence.
+def answered_file(ctx: ProjectNameContext, headers: Any, identity: bool, linked: str | None = None) -> str:
     from projectname_sdk.utility.media import header_value
     coding = content_coding(headers)
     if "" != coding and identity:
         raise ctx.make_error("binary_type_unexpected", "The server answered a file compressed "
                              "(content-encoding " + coding + "), which a file transfer never decodes.")
     mtype = essence(header_value(headers, "content-type"))
-    if not declared_type(getattr(ctx, "point", None), mtype):
+    point = getattr(ctx, "point", None) if linked is None else {"response": {"media": linked}}
+    if "*/*" != linked and not declared_type(point, mtype):
         raise ctx.make_error("binary_type_unexpected", "The server answered " +
-                             ("no media type" if "" == mtype else mtype) +
-                             " where the operation declares " +
-                             essence(((ctx.point or {}).get("response") or {}).get("media")) + ".")
+                             ("no media type" if "" == mtype else mtype) + " where the " +
+                             ("operation" if linked is None else "link") + " declares " +
+                             essence(((point or {}).get("response") or {}).get("media")) + ".")
     return mtype
 
 
@@ -241,12 +253,26 @@ def register_capability(ctx: Any, url: str) -> None:
         add(ctx, form)
 
 
+# What a link states as a header or a form field is a secret of its call too,
+# but for a media type, a short word, or a number whose name does not say so.
+def register_stated(ctx: Any, stated: dict[str, Any] | None) -> None:
+    add = getattr(getattr(ctx, "utility", None), "clean_add_call", None)
+    if not callable(add):
+        return
+    for name, given in (stated or {}).items():
+        value = wire_text(given)
+        held = [part for part in value.split() if _secret_value(
+            ctx, name, part, MAX_SAFE_INTEGER if _NUMBER.fullmatch(part) else _STATED_LENGTH)]
+        for form in [value, *held] if held else []:
+            add(ctx, form)
+
+
 # By its name, or as text too long for a word. A signed URL states plain values
 # too, such as `host` and `3600`, which a mask would hide wherever they occur.
-def _secret_value(ctx: Any, name: str, value: str) -> bool:
+def _secret_value(ctx: Any, name: str, value: str, length: int = _SECRET_LENGTH) -> bool:
     secret = getattr(ctx.utility, "clean_secret", None)
     return (callable(secret) and secret(ctx, name, "") is True) or \
-        (_SECRET_LENGTH <= len(value) and re.search(r"\s", value) is None and
+        (length <= len(value) and re.search(r"\s", value) is None and
          _MEDIA_TYPE.match(value) is None)
 
 
@@ -305,7 +331,7 @@ class _FailedStatus(Exception):
 # gives is read before they go.
 def check_empty(fetchdef: dict[str, Any]) -> BaseException | None:
     from projectname_sdk.utility.media import header_value
-    body = fetchdef.get("body")
+    body: Any = fetchdef.get("body")
     if is_stream(body) and "0" == header_value(fetchdef.get("headers"), "content-length"):
         try:
             body.read(1)
@@ -318,26 +344,61 @@ def _loopback(parts: SplitResult) -> bool:
     return (parts.hostname or "").lower() in _LOOPBACK
 
 
+def _host_listed(ctx: Any, parts: SplitResult) -> bool:
+    hosts = transfer_hosts(ctx)
+    return (parts.hostname or "").lower() in hosts or parts.netloc.lower() in hosts
+
+
+# Why a file transfer may not go from one URL to another by its scheme.
+def _scheme_refusal(src: SplitResult | None, dst: SplitResult) -> str | None:
+    if dst.scheme not in ("http", "https"):
+        return "it leaves http and https"
+    return "it leaves https for http" if src is not None and "https" == src.scheme and \
+        "http" == dst.scheme else None
+
+
+# Why a file transfer may not reach a URL on another origin.
+def _host_refusal(ctx: Any, src: SplitResult | None, dst: SplitResult) -> str | None:
+    listed = _host_listed(ctx, dst)
+    if transfer_hosts(ctx) and not listed:
+        return "its host is not one the binary feature's hosts option names"
+    if "http" == dst.scheme and not listed and \
+            not (src is not None and _loopback(src) and _loopback(dst)):
+        return "another origin is reached only over https"
+    return None
+
+
 # Why a file transfer may not take a redirect hop, or None.
 def hop_refusal(ctx: Any, transfer: dict[str, Any] | None, fetchdef: dict[str, Any] | None,
                 from_url: str, to_url: str) -> str | None:
     src, dst = urlsplit(from_url), urlsplit(to_url)
-    if dst.scheme not in ("http", "https"):
-        return "it leaves http and https"
-    if src.scheme == "https" and dst.scheme == "http":
-        return "it leaves https for http"
-    if transfer_origin(src) == transfer_origin(dst):
-        return None
-    hosts = transfer_hosts(ctx)
-    host = (dst.hostname or "").lower()
-    listed = host in hosts or dst.netloc.lower() in hosts
-    if _upload(transfer, fetchdef) and not listed:
-        return "an upload never follows a redirect to another origin"
-    if hosts and not listed:
-        return "its host is not one the binary feature's hosts option names"
-    if dst.scheme == "http" and not listed and not (_loopback(src) and _loopback(dst)):
-        return "another origin is reached only over https"
-    return None
+    scheme = _scheme_refusal(src, dst)
+    if scheme is not None or transfer_origin(src) == transfer_origin(dst):
+        return scheme
+    return "an upload never follows a redirect to another origin" \
+        if _upload(transfer, fetchdef) and not _host_listed(ctx, dst) else _host_refusal(ctx, src, dst)
+
+
+# Why a file transfer may not go to the URL a link states, or None. `src` is
+# the request that answered the link, where its URL can be read. An upload may
+# go to another origin: the API's own answer names it.
+def link_refusal(ctx: Any, src: SplitResult | None, dst: SplitResult) -> str | None:
+    scheme = _scheme_refusal(src, dst)
+    if scheme is not None:
+        return scheme
+    if "@" in dst.netloc:
+        return "it holds a user name or a password"
+    return None if src is not None and transfer_origin(src) == transfer_origin(dst) else \
+        _host_refusal(ctx, src, dst)
+
+
+# Whether a token's match is the call's. The token that an error carries is a
+# cleaned copy, its match too.
+def same_match(ctx: Any, held: Any, match: Any) -> bool:
+    def text(value: Any) -> str:
+        return json.dumps(value or {}, sort_keys=True, default=str)
+
+    return text(held) in (text(match), text(ctx.utility.clean(ctx, match or {})))
 
 
 def redirect_refused(ctx: ProjectNameContext, status: Any, why: str) -> Any:
@@ -574,24 +635,25 @@ def watch_signal(signal: Any, res: Any, err: Any) -> tuple[Any, Any]:
 # What a file transfer moved, for a record of it; never the bytes themselves.
 # A stream handed to the caller is read after the record: it has no count.
 def transfer_moved(ctx: Any) -> dict[str, Any] | None:
-    transfer = getattr(ctx, "transfer", None)
-    if not isinstance(transfer, dict):
-        transfer = getattr(getattr(ctx, "ctrl", None), "transfer", None)
-    if not isinstance(transfer, dict):
+    transfer = call_transfer(ctx)
+    if transfer is None:
         return None
+    moved: dict[str, Any] = {"slot": transfer.get("slot"), "direction": transfer.get("direction")}
+    if "link" == transfer.get("via"):
+        moved["via"] = "link"
     if transfer.get("streamed") is True:
-        return {"slot": transfer.get("slot"), "direction": transfer.get("direction"), "streamed": True}
+        return dict(moved, streamed=True)
     count = transfer.get("count")
     if isinstance(count, (int, float)) and not isinstance(count, bool):
-        moved = int(count)
+        moved["bytes"] = int(count)
     elif transfer.get("direction") == "read":
-        moved = len(transfer.get("bytes") or b"")
+        moved["bytes"] = len(transfer.get("bytes") or b"")
     else:
         body = getattr(getattr(ctx, "spec", None), "body", None)
         size = getattr(body, "size", None)
-        moved = size if isinstance(size, int) else \
+        moved["bytes"] = size if isinstance(size, int) else \
             len(body) if isinstance(body, (bytes, bytearray, str)) else 0
-    return {"slot": transfer.get("slot"), "direction": transfer.get("direction"), "bytes": moved}
+    return moved
 
 
 # Faults inside an answer's body, for a simulated network: the body fails

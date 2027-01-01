@@ -10,20 +10,27 @@ import (
 	"encoding/json"
 	"hash"
 	"io"
+	"maps"
 	"net/url"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"GOMODULE/core"
+	"GOMODULE/core/session"
+	"GOMODULE/utility"
 )
 
 const progressInterval = 100 * time.Millisecond
 
 const chunkSize = 65536
+
+const maxAttempts = 5
 
 var digests = []string{"sha-512", "sha-256"}
 
@@ -48,13 +55,30 @@ type fsPlugin interface {
 
 // The loop lives in the plugin; it is handed each save as a resumeJob.
 type resumePlugin interface {
-	Check(token any, entity string, matches []any, slot string) (map[string]any, error)
+	Check(token any, entity string, slot string, sameMatch func(held any) bool,
+		sameLink func(held any) bool) (map[string]any, error)
 	Receive(job any) error
 }
 
 type digestPlugin interface {
 	Hasher(algorithm string) hash.Hash
 }
+
+// The indirect plugin's body stands in this package: its own, which the
+// generated config lists, may import nothing of the SDK, since core holds that
+// config. Nil where the SDK is generated without it.
+type indirectPlugin interface {
+	Source(ctx *core.Context, url string, opts map[string]any) (core.BinaryFar, error)
+	Abort(gctx context.Context, ctx *core.Context, token any, ctrl map[string]any) error
+	Read(gctx context.Context, f *BinaryFeature, call *core.BinaryCall,
+		opts, ctrl map[string]any, transfer *core.Transfer) error
+	Write(gctx context.Context, f *BinaryFeature, call *core.BinaryCall, source any,
+		opts, ctrl map[string]any, transfer *core.Transfer) error
+	Show(gctx context.Context, f *BinaryFeature, call *core.BinaryCall,
+		opts, ctrl map[string]any, transfer *core.Transfer) error
+}
+
+var indirect indirectPlugin
 
 type sink interface {
 	Write(chunk []byte) error
@@ -294,8 +318,13 @@ type BinaryFeature struct {
 	Name    string
 	Active  bool
 
-	options map[string]any
-	plugins map[string]any
+	options  map[string]any
+	plugins  map[string]any
+	partsFar core.PartsFar
+
+	// Held to read or change a token, or the sessions that are open by their URL.
+	tokens sync.Mutex
+	open   map[string]*keptToken
 }
 
 // A slot's info lives on its entity, as long as the entity does.
@@ -304,10 +333,24 @@ type infoHolder interface {
 	SetBinaryInfo(slot string, info map[string]any)
 }
 
-// So does the token of the slot's last kept partial.
+// So does its token, a *slotToken.
 type tokenHolder interface {
-	BinaryToken(slot string) map[string]any
-	SetBinaryToken(slot string, token map[string]any)
+	BinaryToken(slot string) any
+	SetBinaryToken(slot string, token any)
+}
+
+// A resume token as its slots share it: an upload session's is found by its URL,
+// so that its end takes it from each of them.
+type keptToken struct {
+	token map[string]any
+	url   string
+	slots int
+}
+
+// A slot's share of a token, with what in it is the slot's own.
+type slotToken struct {
+	kept *keptToken
+	own  map[string]any
 }
 
 func New() *BinaryFeature {
@@ -336,11 +379,16 @@ func (f *BinaryFeature) Init(ctx *core.Context, options map[string]any) {
 		f.options = map[string]any{}
 	}
 	f.Active = optBool(f.options, "active", false)
+	f.open = map[string]*keptToken{}
 	f.plugins = map[string]any{}
 	for _, plugin := range core.FeaturePlugins(f.Name) {
 		if p, ok := plugin.(named); ok {
 			f.plugins[p.PluginName()] = plugin
 		}
+	}
+	f.partsFar = nil
+	if plugin := f.parts(); nil != plugin {
+		f.partsFar = plugin.Far()
 	}
 	if f.Active && nil != ctx.Client {
 		ctx.Client.SetBinarySeam(f)
@@ -350,7 +398,8 @@ func (f *BinaryFeature) Init(ctx *core.Context, options map[string]any) {
 // The names of the plugins this SDK was generated with and holds active.
 func (f *BinaryFeature) Plugins() []string {
 	out := []string{}
-	for _, name := range []string{"digest", "fs", "resume", "session-rufh", "session-tus", "stream"} {
+	for _, name := range []string{"digest", "fs", "indirect", "resume", "session-google",
+		"session-graph", "session-parts", "session-rufh", "session-tus", "stream"} {
 		if nil != f.plugins[name] {
 			out = append(out, name)
 		}
@@ -380,6 +429,29 @@ func (f *BinaryFeature) Source(kind string) func(*core.Context, any, map[string]
 	}
 }
 
+func (f *BinaryFeature) indirect() indirectPlugin {
+	if nil == f.plugins["indirect"] {
+		return nil
+	}
+	return indirect
+}
+
+func (f *BinaryFeature) Far() func(*core.Context, string, map[string]any) (core.BinaryFar, error) {
+	if plugin := f.indirect(); nil != plugin {
+		return plugin.Source
+	}
+	return nil
+}
+
+func (f *BinaryFeature) Abort() func(context.Context, *core.Context, any, map[string]any) error {
+	if plugin := f.indirect(); nil != plugin {
+		return plugin.Abort
+	}
+	return nil
+}
+
+func (f *BinaryFeature) PartsFar() core.PartsFar { return f.partsFar }
+
 func (f *BinaryFeature) Info(entity any, slot string) map[string]any {
 	if holder, ok := entity.(infoHolder); ok {
 		return copyInfo(holder.BinaryInfo(slot))
@@ -387,10 +459,39 @@ func (f *BinaryFeature) Info(entity any, slot string) map[string]any {
 	return nil
 }
 
-// The resume token of the slot's last download kept partial, a copy, or nil.
+// What a dialect puts on the wire at a session's URL, by its plugin.
+func (f *BinaryFeature) Spoken(dialect any) *session.Link {
+	if plugin, ok := f.plugins[sessionPlugin(dialect)].(interface{ Link() *session.Link }); ok {
+		return plugin.Link()
+	}
+	return nil
+}
+
+func (f *BinaryFeature) spoken(call *core.BinaryCall, dialect any) (*session.Link, error) {
+	if spoken := f.Spoken(dialect); nil != spoken {
+		return spoken, nil
+	}
+	return nil, f.inactive(call, "This upload session", sessionPlugin(dialect))
+}
+
+// The resume token of the slot's last transfer that left one, a copy, or nil.
 func (f *BinaryFeature) Token(entity any, slot string) map[string]any {
+	f.tokens.Lock()
+	defer f.tokens.Unlock()
+	held := slotTokenOf(entity, slot)
+	if nil == held || nil == held.kept.token {
+		return nil
+	}
+	out := maps.Clone(held.kept.token)
+	maps.Copy(out, held.own)
+	maps.DeleteFunc(out, func(_ string, value any) bool { return nil == value })
+	return copyInfo(out)
+}
+
+func slotTokenOf(entity any, slot string) *slotToken {
 	if holder, ok := entity.(tokenHolder); ok {
-		return copyInfo(holder.BinaryToken(slot))
+		held, _ := holder.BinaryToken(slot).(*slotToken)
+		return held
 	}
 	return nil
 }
@@ -398,17 +499,67 @@ func (f *BinaryFeature) Token(entity any, slot string) map[string]any {
 // The slot's last kept partial, a convenience: the call that kept it also
 // has it on its error.
 func (f *BinaryFeature) keepToken(entity any, slot string, token map[string]any) {
+	f.tokens.Lock()
+	defer f.tokens.Unlock()
 	if holder, ok := entity.(tokenHolder); ok {
-		holder.SetBinaryToken(slot, token)
+		holder.SetBinaryToken(slot, &slotToken{kept: &keptToken{token: token}})
+	}
+}
+
+// An upload session's token, which its URL alone finds again. One that is begun,
+// so of bytes that this call has not sent, gives way to any that is there, which
+// may hold their digest. It goes with the last slot that has it.
+func (f *BinaryFeature) keepSession(entity any, slot string, token map[string]any, begun bool) {
+	f.tokens.Lock()
+	defer f.tokens.Unlock()
+	url := token["url"].(string)
+	kept := f.open[url]
+	if nil == kept {
+		kept = &keptToken{url: url}
+		f.open[url] = kept
+	}
+	if !begun || nil == kept.token {
+		kept.token = token
+	}
+	held := slotTokenOf(entity, slot)
+	if nil == held || kept != held.kept {
+		held = &slotToken{kept: kept}
+		kept.slots++
+		runtime.SetFinalizer(held, f.forget)
+		if holder, ok := entity.(tokenHolder); ok {
+			holder.SetBinaryToken(slot, held)
+		}
+	}
+	held.own = map[string]any{"entity": token["entity"], "slot": slot, "match": token["match"],
+		"completes": token["completes"]}
+}
+
+func (f *BinaryFeature) forget(held *slotToken) {
+	f.tokens.Lock()
+	defer f.tokens.Unlock()
+	kept := held.kept
+	kept.slots--
+	if 0 == kept.slots && kept == f.open[kept.url] {
+		delete(f.open, kept.url)
+	}
+}
+
+func (f *BinaryFeature) dropSession(url string) {
+	f.tokens.Lock()
+	defer f.tokens.Unlock()
+	if kept := f.open[url]; nil != kept {
+		kept.token = nil
+		delete(f.open, url)
 	}
 }
 
 // A call forgets the slot's token only when it is that call's own partial.
 func (f *BinaryFeature) dropToken(entity any, slot string, part string) {
-	if holder, ok := entity.(tokenHolder); ok {
-		if kept := holder.BinaryToken(slot); nil != kept && part == kept["part"] {
-			holder.SetBinaryToken(slot, nil)
-		}
+	f.tokens.Lock()
+	defer f.tokens.Unlock()
+	held := slotTokenOf(entity, slot)
+	if nil != held && nil != held.kept.token && part == held.kept.token["part"] {
+		entity.(tokenHolder).SetBinaryToken(slot, nil)
 	}
 }
 
@@ -424,7 +575,8 @@ func copyInfo(info map[string]any) map[string]any {
 }
 
 // A plain operation that moves bytes is held to the switches too; a
-// transfer of this feature's also gets its headers.
+// transfer of this feature's also gets its headers. By a link, those of the
+// file are the leg's, and this request is only the one that asks for it.
 func (f *BinaryFeature) PreRequest(ctx *core.Context) {
 	if way := f.moves(ctx); "" != way && !optBool(f.options, way, true) {
 		ctx.Out["request"] = f.denied(ctx, way)
@@ -455,15 +607,11 @@ func (f *BinaryFeature) PreRequest(ctx *core.Context) {
 		}
 	}
 
-	if "read" == transfer.Direction {
-		if nil != transfer.Range {
-			set("range", transfer.Range.Header())
-		}
-		if optBool(f.options, "identity", true) {
-			set("accept-encoding", "identity")
-		}
-		if "" != transfer.IfRange {
-			set("if-range", transfer.IfRange)
+	if "link" == transfer.Via {
+		transfer.Before(ctx)
+	} else if "read" == transfer.Direction {
+		for name, value := range f.fileHeaders(transfer) {
+			set(name, value)
 		}
 	} else if "" != transfer.ReprDigest {
 		set("repr-digest", transfer.ReprDigest)
@@ -477,23 +625,44 @@ func (f *BinaryFeature) PreRequest(ctx *core.Context) {
 	}
 }
 
-// What an upload's answer says of the stored version.
+// What a request for a file asks of it: a part, unchanged, uncoded.
+func (f *BinaryFeature) fileHeaders(transfer *core.Transfer) map[string]string {
+	headers := map[string]string{}
+	if nil != transfer.Range {
+		headers["range"] = transfer.Range.Header()
+	}
+	if optBool(f.options, "identity", true) {
+		headers["accept-encoding"] = "identity"
+	}
+	if "" != transfer.IfRange {
+		headers["if-range"] = transfer.IfRange
+	}
+	return headers
+}
+
 func (f *BinaryFeature) PreDone(ctx *core.Context) {
 	transfer := ctx.Transfer
 	sessionAnswer(transfer, ctx.Result)
 	f.sessionDone(ctx)
-	if nil == transfer || f != transfer.Owner || "write" != transfer.Direction {
+	if nil == transfer || f != transfer.Owner || "write" != transfer.Direction ||
+		"link" == transfer.Via {
 		return
 	}
 	sent(transfer)
-	info := map[string]any{"size": transfer.Count}
-	if nil != ctx.Result {
-		info["status"] = ctx.Result.Status
-		if etag := headerValue(ctx.Result.Headers, "etag"); "" != etag {
-			info["etag"] = etag
-		}
-		transfer.Status = ctx.Result.Status
+	if nil == ctx.Result {
+		transfer.Info = map[string]any{"size": transfer.Count}
+		return
 	}
+	stored(transfer, ctx.Result.Status, ctx.Result.Headers)
+}
+
+// What an upload's answer says of the stored version.
+func stored(transfer *core.Transfer, status int, headers any) {
+	info := map[string]any{"status": status, "size": transfer.Count}
+	if etag := headerValue(headers, "etag"); "" != etag {
+		info["etag"] = etag
+	}
+	transfer.Status = status
 	transfer.Info = info
 }
 
@@ -509,6 +678,19 @@ func (f *BinaryFeature) Bytes(gctx context.Context, call *core.BinaryCall, opts,
 		return []byte{}, nil
 	}
 	return transfer.Bytes, nil
+}
+
+// Where a slot's bytes move, as its link states it; none of them moves.
+func (f *BinaryFeature) Link(gctx context.Context, call *core.BinaryCall, opts,
+	ctrl map[string]any) (map[string]any, error) {
+	if err := f.allowed(call); nil != err {
+		return nil, err
+	}
+	transfer := f.transfer(call, opts, ctrl)
+	if err := f.indirect().Show(gctx, f, call, opts, ctrl, transfer); nil != err {
+		return nil, err
+	}
+	return transfer.Stated, nil
 }
 
 func (f *BinaryFeature) Stream(gctx context.Context, call *core.BinaryCall, opts,
@@ -607,10 +789,10 @@ func (f *BinaryFeature) resumeFrom(call *core.BinaryCall, opts map[string]any) (
 	if !ok {
 		return nil, f.inactive(call, "Save() with a resume token", "resume")
 	}
-	// The token an error carries is a cleaned copy, its match too.
 	match := matchOf(call.Entity)
-	matches := []any{match, call.Ctx.Utility.Clean(call.Ctx, match)}
-	token, err := plugin.Check(given, call.Entity.GetName(), matches, call.Slot)
+	token, err := plugin.Check(given, call.Entity.GetName(), call.Slot,
+		func(held any) bool { return utility.SameMatch(call.Ctx, held, match) },
+		func(held any) bool { return sameLink(call, held) })
 	if nil != err {
 		return nil, core.BinaryError(call.Ctx, err)
 	}
@@ -683,6 +865,13 @@ func (f *BinaryFeature) Put(gctx context.Context, call *core.BinaryCall, source 
 		return err
 	}
 	transfer := f.transfer(call, opts, ctrl)
+	if nil != call.Filed {
+		if err := f.indirect().Write(gctx, f, call, source, opts, ctrl, transfer); nil != err {
+			return err
+		}
+		f.finish(call, transfer)
+		return nil
+	}
 	if src, ok := core.AsAnySource(source); ok {
 		transfer.Total, transfer.HasTotal = src.SourceSize()
 	} else if data, ok := source.([]byte); ok {
@@ -795,10 +984,61 @@ func (f *BinaryFeature) transfer(call *core.BinaryCall, opts map[string]any,
 			"slot": transfer.Slot, "direction": transfer.Direction, "count": transfer.Count,
 			"total": total, "attempt": transfer.Attempt, "restarted": restarted,
 		}
+		if transfer.HasPart {
+			state["part"] = transfer.Part
+		}
 		return func() { report(progress, state) }
+	}
+	if "read" == call.Direction {
+		transfer.Ready = func(ctx *core.Context, method string, ask func() (any, error)) (any, error) {
+			return f.ready(ctx, transfer, method, ask)
+		}
 	}
 	transfer.Owner = f
 	return transfer
+}
+
+// The API answers for a file that is still to be made with status 202 and a time
+// to wait. A GET is then sent again, after `idle` at the latest, and in one call
+// fewer times than `attempts`.
+func (f *BinaryFeature) ready(ctx *core.Context, transfer *core.Transfer, method string,
+	ask func() (any, error)) (any, error) {
+	attempts := core.NumericOption(f.options["attempts"], maxAttempts, 1)
+	for {
+		fetched, err := ask()
+		answer, ok := fetched.(map[string]any)
+		if nil != err || !ok || 202 != core.ToInt(answer["status"]) || !strings.EqualFold("GET", method) {
+			return fetched, err
+		}
+		wait, asked := utility.RetryAfterMs(headerValue(answer["headers"], "retry-after"), time.Now().UnixMilli())
+		waits := 1 + transfer.Waits
+		if !asked || attempts <= int64(waits) {
+			return fetched, nil
+		}
+		transfer.Waits = waits
+		utility.CancelBody(fetched)
+		if err := f.pause(ctx, wait, ctx.Ctrl.Signal); nil != err {
+			return nil, err
+		}
+	}
+}
+
+// Waits as long as an answer asks, after `idle` at the latest.
+func (f *BinaryFeature) pause(ctx *core.Context, wait int, signal context.Context) error {
+	if _, idle := utility.TransferLimits(ctx); 0 < idle {
+		wait = min(wait, idle)
+	}
+	if nil == signal {
+		signal = context.Background()
+	}
+	timer := time.NewTimer(time.Duration(wait) * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-signal.Done():
+		return context.Cause(signal)
+	}
 }
 
 // A report to the caller never changes the transfer it reports on: the
@@ -848,7 +1088,11 @@ func (f *BinaryFeature) read(gctx context.Context, call *core.BinaryCall, opts, 
 		return f.receive(gctx, ctx, call, response, transfer, makeSink, mode)
 	}
 
-	if _, err := core.RunBinaryCall(call, call.Select, f.control(gctx, ctrl, transfer)); nil != err {
+	if nil != call.Filed {
+		if err := f.indirect().Read(gctx, f, call, opts, ctrl, transfer); nil != err {
+			return nil, err
+		}
+	} else if _, err := core.RunBinaryCall(call, call.Select, f.control(gctx, ctrl, transfer)); nil != err {
 		return nil, err
 	}
 
@@ -949,7 +1193,7 @@ func (f *BinaryFeature) expect(ctx *core.Context, response *core.Response, trans
 		return nil, failed
 	}
 
-	mtype, err := core.AnsweredFile(ctx, headers, optBool(f.options, "identity", true))
+	mtype, err := core.AnsweredFile(ctx, headers, optBool(f.options, "identity", true), transfer.Media)
 	if nil != err {
 		return nil, err
 	}
@@ -1019,8 +1263,15 @@ func (f *BinaryFeature) expect(ctx *core.Context, response *core.Response, trans
 			core.FeaturePath("binary", "maxBytes"), true
 	}
 
-	algorithm, value, invalid := OfferedDigest(headerValue(headers, "content-digest"))
-	if "" == algorithm && 206 != status {
+	// Of the whole file: what its link states, and a Repr-Digest.
+	whole := 200 == status
+	algorithm, value, invalid := "", "", false
+	if whole && nil != transfer.Digest {
+		algorithm, value = transfer.Digest.Algorithm, transfer.Digest.Value
+	} else {
+		algorithm, value, invalid = OfferedDigest(headerValue(headers, "content-digest"))
+	}
+	if "" == algorithm && whole {
 		algorithm, value, invalid = OfferedDigest(headerValue(headers, "repr-digest"))
 	}
 	// Both digest fields cover the coded bytes (RFC 9530), and a coded answer

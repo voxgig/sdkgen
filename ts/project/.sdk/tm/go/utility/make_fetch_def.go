@@ -49,12 +49,13 @@ func makeFetchDefUtil(ctx *core.Context) (map[string]any, error) {
 		fetchdef["signal"] = ctx.Ctrl.Signal
 	}
 
-	if nil != ctx.Transfer {
-		fetchdef["transfer"] = ctx.Transfer
+	transfer := transferOf(ctx, nil)
+	if nil != transfer {
+		fetchdef["transfer"] = transfer
 	}
 
 	// The core read, without the binary feature, asks for the bytes as stored.
-	if nil != ctx.Transfer && "read" == ctx.Transfer.Direction && nil == ctx.Transfer.Receive {
+	if nil != transfer && "read" == transfer.Direction && nil == transfer.Receive {
 		headers := map[string]any{}
 		given, _ := fetchdef["headers"].(map[string]any)
 		for name, value := range given {
@@ -71,7 +72,8 @@ func makeFetchDefUtil(ctx *core.Context) (map[string]any, error) {
 			return nil, ctx.MakeError("binary_source_spent", "A stream source is read once, "+
 				"and this one has been: build a new one to send it again.")
 		}
-		planBody(ctx, plan, fetchdef)
+		PlanBody(ctx, plan, fetchdef)
+		spec.Headers, _ = fetchdef["headers"].(map[string]any)
 	} else if spec.Body != nil {
 		body, err := requestBody(ctx.Point, spec.Body)
 		if err != nil {
@@ -147,9 +149,9 @@ func dropUnusedType(ctx *core.Context, spec *core.Spec) {
 	}
 }
 
-// A body streamed from its sources: sized where every part is, and opened
-// again for another attempt only where every source can be read again.
-func planBody(ctx *core.Context, plan *core.BodyPlan, fetchdef map[string]any) {
+// PlanBody streams a body from its sources: sized where every part is, and
+// opened again for another attempt only where every source can be read again.
+func PlanBody(ctx *core.Context, plan *core.BodyPlan, fetchdef map[string]any) {
 	fetchdef["body"] = plan.Open(ctx)
 	headers := map[string]any{}
 	if given, ok := fetchdef["headers"].(map[string]any); ok {
@@ -163,7 +165,6 @@ func planBody(ctx *core.Context, plan *core.BodyPlan, fetchdef map[string]any) {
 		headers["content-length"] = strconv.FormatInt(size, 10)
 	}
 	fetchdef["headers"] = headers
-	ctx.Spec.Headers = headers
 	if plan.Replayable() {
 		fetchdef["reopen"] = func() io.Reader { return plan.Open(ctx) }
 	}

@@ -164,6 +164,9 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
         text = res.get("body")
         if isinstance(text, str) and len(text) > self._size_max():
             return False
+        # An answer that says when to ask again is none for the request that does.
+        if 202 == status and "" != header_value(res.get("headers"), "retry-after"):
+            return False
         return 200 <= status < 300 and self._json(res)
 
     # A body that declares another type than JSON passes by, unread.

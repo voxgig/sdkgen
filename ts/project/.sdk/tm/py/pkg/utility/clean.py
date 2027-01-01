@@ -512,6 +512,14 @@ def _is_function(val: Any) -> bool:
     return callable(val) or isinstance(val, ModuleType)
 
 
+# What a link states for itself is a secret of its call once the link is taken, so
+# the text of the answer that holds the link is not shown before.
+def _untaken_link(ctx: Any) -> bool:
+    answered = _prop(_prop(_prop(ctx, "ctrl"), "transfer"), "answered")
+    result = _prop(ctx, "result")
+    return callable(answered) and result is not None and _prop(result, "body") is None
+
+
 # The request body of a point the model marks binary, and a response body
 # that is bytes, each with its type. A response read as text does not say
 # how many bytes it was, so it is not sized. A string shorter than the
@@ -541,7 +549,7 @@ def _binary_bodies(ctx: Any, cfg: dict[str, Any]) -> list[dict[str, Any]]:
                        "type": ctype if "" != ctype else None, "sized": True})
     response = _prop(ctx, "response")
     ctype = header_value(_prop(response, "headers"), "content-type")
-    if response is not None and is_binary_response(point, ctype):
+    if response is not None and (_untaken_link(ctx) or is_binary_response(point, ctype)):
         bodies.append({"live": known(_prop(response, "body"),
                                      _prop(_prop(ctx, "result"), "text")),
                        "type": ctype if "" != ctype else None, "sized": False})

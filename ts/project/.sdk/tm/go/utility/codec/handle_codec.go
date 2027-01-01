@@ -2,16 +2,28 @@ package codec
 
 import (
 	"context"
+	"slices"
 
 	"GOMODULE/core"
 )
 
+// The operation that hands out a link to a slot's bytes. Session names the kinds
+// of upload session that the link to a write can open.
+type SlotLink struct {
+	Op      string
+	Action  string
+	Session []string
+}
+
 // What an entity's slot moves: the action whose points carry its bytes, empty
-// for the entity's own, and the operations that read and write them.
+// for the entity's own, the operations that read and write them, the most bytes
+// that write takes, 0 for no limit, and the links to them by direction.
 type BinarySlot struct {
 	Action string
 	Read   string
 	Write  string
+	Max    int64
+	Link   map[string]SlotLink
 }
 
 // An entity's named bytes. Each call is one run of the entity's own
@@ -43,7 +55,7 @@ func (h *BinaryHandle) Name() string {
 // The whole body, or one range of it, within maxBuffer.
 func (h *BinaryHandle) Bytes(gctx context.Context, opts map[string]any,
 	ctrl map[string]any) ([]byte, error) {
-	call, err := h.call("read")
+	call, err := h.call("read", nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -63,10 +75,17 @@ func (h *BinaryHandle) Bytes(gctx context.Context, opts map[string]any,
 	return transfer.Bytes, nil
 }
 
-// Sends a source as the slot's body; answers the entity.
+// Sends a source as the slot's body, or the rest of it to the upload session
+// of the token given as `resume`; answers the entity.
 func (h *BinaryHandle) Put(gctx context.Context, source any, opts map[string]any,
 	ctrl map[string]any) (core.ProjectNameEntityBase, error) {
-	call, err := h.call("write")
+	var call *core.BinaryCall
+	var err error
+	if nil == opts["resume"] {
+		call, err = h.call("write", source, opts)
+	} else {
+		call, err = h.resumed()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -86,6 +105,18 @@ func (h *BinaryHandle) Put(gctx context.Context, source any, opts map[string]any
 		return nil, err
 	}
 	return h.entity, nil
+}
+
+// Where the slot's bytes move, for a caller that moves them itself: a
+// capability, so a secret. The way is "read" or "write"; the entity's record is
+// left as it is.
+func (h *BinaryHandle) Link(gctx context.Context, way string, opts map[string]any,
+	ctrl map[string]any) (map[string]any, error) {
+	call, err := h.linked(way)
+	if err != nil {
+		return nil, err
+	}
+	return h.seam().Link(background(gctx), call, opts, ctrl)
 }
 
 // The body as it arrives, at constant memory.
@@ -159,8 +190,8 @@ func (h *BinaryHandle) Info() (map[string]any, error) {
 	return nil, nil
 }
 
-// The resume token of this slot's last download kept partial, a copy, or
-// nil. An unknown slot is refused, as Info() refuses it.
+// What resumes this slot's last partial download or session upload, a copy, or
+// nil: a secret. An unknown slot is refused, as Info() refuses it.
 func (h *BinaryHandle) Token() (map[string]any, error) {
 	if nil == h.def {
 		return nil, h.unknown()
@@ -191,7 +222,7 @@ func (h *BinaryHandle) seam() core.BinarySeam {
 }
 
 func (h *BinaryHandle) feature(way string, what string) (*core.BinaryCall, core.BinarySeam, error) {
-	call, err := h.call(way)
+	call, err := h.call(way, nil, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -202,23 +233,94 @@ func (h *BinaryHandle) feature(way string, what string) (*core.BinaryCall, core.
 	return call, seam, nil
 }
 
-func (h *BinaryHandle) call(way string) (*core.BinaryCall, error) {
-	def, err := h.direction(way)
-	if err != nil {
-		return nil, err
-	}
-	op := def.Read
+func (h *BinaryHandle) has(way string) bool {
+	_, has := h.def.Link[way]
+	return has
+}
+
+func (h *BinaryHandle) direct(way string) string {
 	if "write" == way {
-		op = def.Write
+		return h.def.Write
 	}
-	return &core.BinaryCall{
-		Entity:    h.entity,
-		Ctx:       h.entctx,
-		Slot:      h.slot,
-		Op:        op,
-		Direction: way,
-		Select:    h.selector(def),
-	}, nil
+	return h.def.Read
+}
+
+func (h *BinaryHandle) call(way string, source any, opts map[string]any) (*core.BinaryCall, error) {
+	if nil == h.def {
+		return nil, h.unknown()
+	}
+	op := h.direct(way)
+	if h.has(way) && ("" == op || h.over(source, opts)) {
+		return h.linked(way)
+	}
+	if "" == op {
+		return nil, h.refused(way, ".")
+	}
+	return h.of(way, op, h.def.Action), nil
+}
+
+func (h *BinaryHandle) resumed() (*core.BinaryCall, error) {
+	if nil == h.def {
+		return nil, h.unknown()
+	}
+	if nil == h.def.Link["write"].Session && ("" != h.def.Write || h.has("write")) {
+		return nil, h.error("binary_resume_invalid", "The binary slot \""+h.slot+"\" of entity \""+
+			h.entity.GetName()+"\" is not written in an upload session, so no token resumes a write of it.")
+	}
+	return h.linked("write")
+}
+
+// More than the direct write takes, which goes by the link where this SDK can.
+func (h *BinaryHandle) over(source any, opts map[string]any) bool {
+	if 0 == h.def.Max {
+		return false
+	}
+	size, known := int64(0), false
+	if src := core.SourceOf(source); nil != src {
+		size, known = src.SourceSize()
+	}
+	if !known && nil != h.def.Link["write"].Session {
+		size = core.NumericOption(opts["size"], 0, 0)
+	}
+	return h.def.Max < size && h.links()
+}
+
+func (h *BinaryHandle) links() bool {
+	seam := h.seam()
+	return nil != seam && nil != seam.Far()
+}
+
+// The call that gets the slot's link, filed as the one it stands for.
+func (h *BinaryHandle) linked(way string) (*core.BinaryCall, error) {
+	if nil == h.def {
+		return nil, h.unknown()
+	}
+	link, has := h.def.Link[way]
+	if !has {
+		return nil, h.refused(way, " by a link.")
+	}
+	if !h.links() {
+		return nil, h.unlinked(way)
+	}
+	call := h.of(way, link.Op, link.Action)
+	call.Filed = &core.Filed{Op: h.direct(way), Action: h.slot}
+	if "" == call.Filed.Op {
+		call.Filed.Op = map[string]string{"read": "load", "write": "update"}[way]
+		if "write" == way && slices.Contains([]string{"create", "update", "patch"}, link.Op) {
+			call.Filed.Op = link.Op
+		}
+	}
+	return call, nil
+}
+
+func (h *BinaryHandle) of(way string, op string, action string) *core.BinaryCall {
+	call := &core.BinaryCall{
+		Entity: h.entity, Ctx: h.entctx, Slot: h.slot, Op: op, Direction: way, Select: map[string]any{},
+	}
+	if "" != action {
+		call.Select["$action"] = action
+	}
+	return call
 }
 
 func (h *BinaryHandle) run(gctx context.Context, opname string, args map[string]any,
@@ -234,26 +336,22 @@ func (h *BinaryHandle) run(gctx context.Context, opname string, args map[string]
 	return core.RunBinaryOp(h.entity, opname, args, withTransfer)
 }
 
-func (h *BinaryHandle) selector(def *BinarySlot) map[string]any {
-	if "" == def.Action {
-		return map[string]any{}
+func moved(way string) string {
+	if "read" == way {
+		return "read"
 	}
-	return map[string]any{"$action": def.Action}
+	return "written"
 }
 
-func (h *BinaryHandle) direction(way string) (*BinarySlot, error) {
-	if nil == h.def {
-		return nil, h.unknown()
-	}
-	if ("read" == way && "" == h.def.Read) || ("write" == way && "" == h.def.Write) {
-		what := "read"
-		if "write" == way {
-			what = "written"
-		}
-		return nil, h.error("binary_slot_direction", "The binary slot \""+
-			h.slot+"\" of entity \""+h.entity.GetName()+"\" cannot be "+what+".")
-	}
-	return h.def, nil
+func (h *BinaryHandle) refused(way string, why string) error {
+	return h.error("binary_slot_direction", "The binary slot \""+h.slot+"\" of entity \""+
+		h.entity.GetName()+"\" cannot be "+moved(way)+why)
+}
+
+func (h *BinaryHandle) unlinked(way string) error {
+	return h.error("binary_feature_inactive", "The binary slot \""+h.slot+"\" of entity \""+
+		h.entity.GetName()+"\" is "+moved(way)+" by a link: that needs the binary feature's indirect "+
+		"plugin, which this SDK does not have active.")
 }
 
 func (h *BinaryHandle) inactive(what string) error {

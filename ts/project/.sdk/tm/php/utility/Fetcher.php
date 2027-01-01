@@ -198,7 +198,6 @@ class ProjectNameResponseStream implements \IteratorAggregate, \JsonSerializable
         $this->chunks = [];
         if (null !== $this->handle) {
             curl_multi_remove_handle($this->multi, $this->handle);
-            curl_close($this->handle);
             curl_multi_close($this->multi);
             $this->handle = null;
         }
@@ -354,6 +353,13 @@ class ProjectNameFetcher
         return !empty($ctx?->sources);
     }
 
+    // Whether a request's body is a file, its operation's or one written by a link.
+    private static function sendsFile(?ProjectNameContext $ctx, array $fetchdef): bool
+    {
+        return self::carriesFile($ctx) || (null !== ($fetchdef['body'] ?? null) &&
+            'write' === (ProjectNameTransfer::of($ctx, $fetchdef)['direction'] ?? null));
+    }
+
     // A transfer, or a request that carries a file.
     /**
      * @param ProjectNameContext|null $ctx
@@ -384,6 +390,7 @@ class ProjectNameFetcher
     {
         $governed = self::governed($ctx, $fetchdef);
         $signer = ProjectNameOrigin::isBare($fetchdef) ? null : ($ctx?->client?->_signer ?? null);
+        $link = ProjectNameOrigin::linkOf($ctx, $fetchdef);
         $url = $fullurl;
         $def = $governed ? array_merge($fetchdef, ['redirect' => 'manual']) : $fetchdef;
         $left = false;
@@ -426,10 +433,11 @@ class ProjectNameFetcher
                 'POST' === $method && !in_array($status, [307, 308], true);
             $cross = ProjectNameOrigin::originOf($next) !== ProjectNameOrigin::originOf($url);
             // A credential crosses origins only between two of the API's own.
-            $leaves = $cross && !(ProjectNameOrigin::apiOrigin($ctx, $url) && ProjectNameOrigin::apiOrigin($ctx, $next));
+            $leaves = $cross && !(ProjectNameOrigin::apiOrigin($ctx, $url, $link) &&
+                ProjectNameOrigin::apiOrigin($ctx, $next, $link));
             $body = $toget ? null : ($def['body'] ?? null);
 
-            if ($toget && 303 !== $status && self::carriesFile($ctx)) {
+            if ($toget && 303 !== $status && self::sendsFile($ctx, $def)) {
                 return $unfollowed('it would send the request again without its file');
             }
 
@@ -652,6 +660,16 @@ class ProjectNameFetcher
             $header_lines[] = 'Content-Length: 0';
         }
 
+        // What cURL adds by itself, another origin is not sent.
+        if (ProjectNameOrigin::isBare($fetchdef) && function_exists('curl_init')) {
+            $stated = array_change_key_case($headers);
+            foreach (['Accept', 'Content-Type', 'Expect'] as $name) {
+                if (!isset($stated[strtolower($name)])) {
+                    $header_lines[] = $name . ':';
+                }
+            }
+        }
+
         // A bound in milliseconds, for a caller beneath the timeout feature.
         $bound = $fetchdef['timeout'] ?? null;
         $bound = is_numeric($bound) && 0 < $bound ? (int)$bound : 30000;
@@ -664,9 +682,10 @@ class ProjectNameFetcher
             if (null !== $limits) {
                 $transfer = $fetchdef['transfer'] ?? null;
                 $streamed = null === $body_str && 'read' === ($transfer['direction'] ?? null);
+                $leg = true === ($transfer['leg'] ?? null);
                 try {
-                    return self::curlStream($fullurl, $method_str, $header_lines, $body_str, $limits, $streamed, $trust,
-                        $fetchdef['signal'] ?? null);
+                    return self::curlStream($fullurl, $method_str, $header_lines, $body_str, $limits, $streamed, $leg,
+                        $trust, $fetchdef['signal'] ?? null);
                 } catch (\Throwable $err) {
                     return [null, $err];
                 }
@@ -852,19 +871,28 @@ class ProjectNameFetcher
         $invalid = [null, "response body is not valid {$encoding} data"];
         $out = $held = '';
         $inflate = null;
-        for (; strlen($out) < $most && $pieces->valid(); $pieces->next()) {
+        for ($at = 0; strlen($out) < $most; $at++) {
+            // Nothing past the bound is waited for: it may never come.
+            if (0 < $at) {
+                $pieces->next();
+            }
+            if (!$pieces->valid()) {
+                break;
+            }
             if (!$coded) {
                 $out .= $pieces->current();
                 continue;
             }
             $held .= $pieces->current();
-            if (null === $inflate && strlen($held) < 2) {
-                continue;
+            if (null === $inflate) {
+                if (strlen($held) < 2) {
+                    continue;
+                }
+                // Deflate is zlib-wrapped, or raw as some servers send it.
+                $wrapped = 8 === (ord($held[0]) & 15) && 0 === ((ord($held[0]) << 8) | ord($held[1])) % 31;
+                $inflate = inflate_init('deflate' !== $encoding ? ZLIB_ENCODING_GZIP :
+                    ($wrapped ? ZLIB_ENCODING_DEFLATE : ZLIB_ENCODING_RAW));
             }
-            // Deflate is zlib-wrapped, or raw as some servers send it.
-            $wrapped = 8 === (ord($held[0]) & 15) && 0 === ((ord($held[0]) << 8) | ord($held[1])) % 31;
-            $inflate ??= inflate_init('deflate' !== $encoding ? ZLIB_ENCODING_GZIP :
-                ($wrapped ? ZLIB_ENCODING_DEFLATE : ZLIB_ENCODING_RAW));
             $piece = @inflate_add($inflate, $held, ZLIB_SYNC_FLUSH);
             $held = '';
             if (false === $piece) {
@@ -1052,7 +1080,7 @@ class ProjectNameFetcher
     // connect, and the stream's own clock runs the connect limit on until
     // the first byte moves, then idle between bytes.
     private static function curlStream(string $fullurl, string $method, array $header_lines,
-        mixed $body, array $limits, bool $streamed, ?array $trust = null, mixed $signal = null): array
+        mixed $body, array $limits, bool $streamed, bool $leg, ?array $trust = null, mixed $signal = null): array
     {
         $ch = curl_init($fullurl);
         $stream = new ProjectNameResponseStream($ch, $limits, $signal);
@@ -1087,20 +1115,22 @@ class ProjectNameFetcher
 
         $status = $stream->status;
         if (!$streamed || $status < 200 || 299 < $status) {
-            $whole = '';
-            // An error answer to a file is read only as far as its preview.
-            $bound = $streamed && 400 <= $status ? ProjectNameTransfer::ERROR_BODY_MAX : null;
-            foreach ($stream as $chunk) {
-                $whole .= $chunk;
-                if (null !== $bound && $bound <= strlen($whole)) {
-                    $stream->close();
-                    $whole = substr($whole, 0, $bound);
-                    break;
+            $encoding = $stream->headers['content-encoding'] ?? '';
+            // An error answer to a file is read only as far as its preview, and so
+            // is any that a link's URL gives, but for the file.
+            if ($leg || ($streamed && 400 <= $status)) {
+                [$whole] = self::bodyStart($stream->getIterator(), $encoding, ProjectNameTransfer::ERROR_BODY_MAX);
+                $whole ??= '';
+                $stream->close();
+            } else {
+                $whole = '';
+                foreach ($stream as $chunk) {
+                    $whole .= $chunk;
                 }
-            }
-            [$whole, $decode_err] = self::decodeBody($whole, $stream->headers['content-encoding'] ?? '');
-            if (null !== $decode_err) {
-                return [null, $decode_err];
+                [$whole, $decode_err] = self::decodeBody($whole, $encoding);
+                if (null !== $decode_err) {
+                    return [null, $decode_err];
+                }
             }
             $headers = $stream->headers;
             unset($headers['content-encoding']);
@@ -1201,25 +1231,20 @@ class ProjectNameFetcher
             'headers' => $headers,
             'credentials' => 'omit',
         ];
-        foreach (['body', 'signal', 'transfer'] as $key) {
+        foreach (['body', 'signal', 'transfer', 'reopen'] as $key) {
             if (null !== ($spec[$key] ?? null)) {
                 $fetchdef[$key] = $spec[$key];
             }
         }
         $fetchdef = ProjectNameOrigin::markBare($fullurl, $fetchdef);
         $record = $fetchdef['bare'];
-        $calls = is_array($ctx->out['bare'] ?? null) ? $ctx->out['bare'] : [];
-        $calls[] = $record;
-        $ctx->out['bare'] = $calls;
+        $ctx->out['bare'] = [...($ctx->out['bare'] ?? []), $record];
+        // What bareOf asks once this has returned: the last request to each URL.
+        $ctx->out['bared'] = [...array_filter($ctx->out['bared'] ?? [], fn ($one) => $fullurl !== $one->url), $record];
         try {
             return ($ctx->utility->fetcher)($ctx, $fullurl, $fetchdef);
         } finally {
-            $calls = is_array($ctx->out['bare'] ?? null) ? $ctx->out['bare'] : [];
-            $at = array_search($record, $calls, true);
-            if (false !== $at) {
-                array_splice($calls, (int)$at, 1);
-                $ctx->out['bare'] = $calls;
-            }
+            $ctx->out['bare'] = array_values(array_filter($ctx->out['bare'] ?? [], fn ($one) => $record !== $one));
         }
     }
 

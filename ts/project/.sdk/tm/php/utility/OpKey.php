@@ -18,22 +18,51 @@ class ProjectNameOpKey
         return is_string($action) && '' !== $action ? $action : null;
     }
 
+    /**
+     * @param ProjectNameContext $ctx
+     * @return array{0: string, 1: ?string}
+     */
+    public static function called(ProjectNameContext $ctx): array
+    {
+        return ['' !== $ctx->op->name ? $ctx->op->name : '_', self::action($ctx)];
+    }
+
+    // A file that a link moves is filed as its slot's own operation.
+    /**
+     * @param ProjectNameContext $ctx
+     * @return array{0: string, 1: ?string}
+     */
+    public static function filed(ProjectNameContext $ctx): array
+    {
+        $filed = $ctx->transfer['filed'] ?? null;
+        return !isset($filed['op']) ? self::called($ctx) : [$filed['op'], ($filed['action'] ?? null) ?: null];
+    }
+
+    /**
+     * @param ProjectNameContext $ctx
+     * @return list<array{0: string, 1: ?string}>
+     */
+    public static function held(ProjectNameContext $ctx): array
+    {
+        return [self::called($ctx), self::filed($ctx)];
+    }
+
     // The keys an operation is looked up and filed by, most specific first:
     // `<entity>.<op>:<action>`, `<entity>.<op>`, `<op>`, `*`.
     /**
      * @param ProjectNameContext $ctx
+     * @param array{0: string, 1: ?string}|null $held
      * @return list<string>
      */
-    public static function keys(ProjectNameContext $ctx): array
+    public static function keys(ProjectNameContext $ctx, ?array $held = null): array
     {
-        $name = '' !== $ctx->op->name ? $ctx->op->name : '_';
+        [$name, $action] = $held ?? self::called($ctx);
         $entity = $ctx->op->entity;
         if ('' === $entity) {
             $e = $ctx->entity;
             $entity = is_object($e) && method_exists($e, 'get_name') ? (string)$e->get_name() : '';
         }
         $base = ('' !== $entity ? $entity : '_') . '.' . $name;
-        $action = self::action($ctx);
         return null === $action ? [$base, $name, '*'] : [$base . ':' . $action, $base, $name, '*'];
     }
 
@@ -46,8 +75,9 @@ class ProjectNameOpKey
      */
     public static function fileKey(ProjectNameContext $ctx): string
     {
-        $keys = self::keys($ctx);
-        $action = self::action($ctx);
+        $filed = self::filed($ctx);
+        [, $action] = $filed;
+        $keys = self::keys($ctx, $filed);
         if (null === $action) {
             return $keys[0];
         }

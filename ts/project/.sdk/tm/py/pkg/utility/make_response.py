@@ -48,6 +48,11 @@ def make_response_util(ctx: ProjectNameContext) -> tuple[ProjectNameResponse | N
 
         utility.transform_response(ctx)
 
+        # A transfer that goes on from what this answer holds, such as a link.
+        answered = (getattr(ctx.ctrl, "transfer", None) or {}).get("answered")
+        if result.err is None and callable(answered):
+            answered(ctx)
+
         if result.err is None:
             result.ok = True
     except Exception as err:

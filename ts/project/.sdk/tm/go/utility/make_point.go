@@ -2,6 +2,7 @@ package utility
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	vs "github.com/voxgig/struct"
@@ -174,17 +175,14 @@ func selectPoint(ctx *core.Context) (map[string]any, error) {
 	op := ctx.Op
 
 	allowop := core.Option(ctx, core.DERIVED.AllowOp)
-	admitted := false
-	for _, key := range OpKeys(ctx) {
-		if core.Allows(allowop, key) {
-			admitted = true
-			break
+	allowed := func(key string) bool { return core.Allows(allowop, key) }
+	for _, held := range OpsHeld(ctx) {
+		if slices.ContainsFunc(OpKeys(ctx, held), allowed) {
+			continue
 		}
-	}
-	if !admitted {
-		opname := op.Name
-		if action := OpAction(ctx); "" != action {
-			opname += ":" + action
+		opname := held.Op
+		if "" != held.Action {
+			opname += ":" + held.Action
 		}
 		allowOp := core.AllowText(core.Option(ctx, core.OPTION["allow.op"]))
 		return nil, ctx.MakeError("point_op_allow",
@@ -195,6 +193,17 @@ func selectPoint(ctx *core.Context) (map[string]any, error) {
 	if len(op.Points) == 0 {
 		return nil, ctx.MakeError("point_no_points",
 			"Operation \""+op.Name+"\" has no endpoint definitions.")
+	}
+
+	points, held := op.Points, false
+	if nil != ctx.Transfer {
+		// A link that a record or a token holds needs no request, so no route.
+		held = ctx.Transfer.Held
+		if linking := ctx.Transfer.Linking; nil != linking {
+			points = slices.DeleteFunc(slices.Clone(points), func(point map[string]any) bool {
+				return !linking(point)
+			})
+		}
 	}
 
 	var reqselector map[string]any
@@ -210,17 +219,17 @@ func selectPoint(ctx *core.Context) (map[string]any, error) {
 
 	// A lone point still needs the call's action to agree with its own; the
 	// selection below refuses a mismatch either way.
-	if len(op.Points) == 1 &&
+	if len(points) == 1 &&
 		vs.GetProp(reqselector, "$action") ==
-			vs.GetProp(vs.GetProp(op.Points[0], "select"), "$action") {
-		ctx.Point = op.Points[0]
+			vs.GetProp(vs.GetProp(points[0], "select"), "$action") {
+		ctx.Point = points[0]
 	} else {
 		// Of the points the call satisfies, the one whose path it names most
 		// closely; the first of equals.
 		var point map[string]any
 		best := -1
-		for i := 0; i < len(op.Points); i++ {
-			cand := op.Points[i]
+		for i := 0; i < len(points); i++ {
+			cand := points[i]
 			selectDef := core.ToMapAny(vs.GetProp(cand, "select"))
 			found := true
 
@@ -258,31 +267,31 @@ func selectPoint(ctx *core.Context) (map[string]any, error) {
 		// select.exist can list more than the params needed to pick a point,
 		// so nothing matches — fall back to the entity's own route rather
 		// than whichever point came last.
-		if !matched {
-			if reqselector != nil && vs.GetProp(reqselector, "$action") != nil {
-				action := vs.GetProp(reqselector, "$action")
-				acting := []map[string]any{}
-				for _, cand := range op.Points {
-					if action == vs.GetProp(vs.GetProp(cand, "select"), "$action") {
-						acting = append(acting, cand)
-					}
+		if action := vs.GetProp(reqselector, "$action"); !matched && nil != action {
+			acting := []map[string]any{}
+			for _, cand := range points {
+				if action == vs.GetProp(vs.GetProp(cand, "select"), "$action") {
+					acting = append(acting, cand)
 				}
-				if 0 == len(acting) {
-					return nil, ctx.MakeError("point_action_invalid",
-						"Operation \""+op.Name+
-							"\" action \""+vs.Stringify(action)+
-							"\" is not valid.")
-				}
+			}
+			if 0 == len(acting) {
+				return nil, ctx.MakeError("point_action_invalid",
+					"Operation \""+op.Name+
+						"\" action \""+vs.Stringify(action)+
+						"\" is not valid.")
+			}
+			if !held {
 				return nil, ctx.MakeError("point_no_match",
 					"Operation \""+op.Name+"\" action \""+vs.Stringify(action)+
 						"\" has no endpoint whose required fields are all given (missing: "+
 						strings.Join(absentFields(ctx, reqselector, selector, acting), ", ")+").")
 			}
-
+			point = acting[0]
+		} else if !matched {
 			// A call without an action falls back to a point without one, as
 			// generation does, and only to a route the call can fill.
 			plain := []map[string]any{}
-			for _, cand := range op.Points {
+			for _, cand := range points {
 				if nil == vs.GetProp(vs.GetProp(cand, "select"), "$action") {
 					plain = append(plain, cand)
 				}
@@ -294,7 +303,7 @@ func selectPoint(ctx *core.Context) (map[string]any, error) {
 			}
 			fillable := []map[string]any{}
 			for _, cand := range plain {
-				if 0 == len(unfilledParams(ctx, cand)) {
+				if held || 0 == len(unfilledParams(ctx, cand)) {
 					fillable = append(fillable, cand)
 				}
 			}

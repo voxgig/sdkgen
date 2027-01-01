@@ -55,10 +55,10 @@ it does, and `bytes()` resolves to the bytes, which is what it names.
 
 An API that keeps its files at a storage service answers with a link instead,
 and a caller who had to fetch it by hand would lose every rule on this page.
-So in `ts` and `js` the `indirect` plugin keeps the slot: the call is still
-one run of one operation, the one that hands out the link, and the file moves
-inside that run. The accounts see one transfer under the slot's own name. That
-holds for a large file as well, which goes to an
+So the `indirect` plugin keeps the slot: the call is still one run of one
+operation, the one that hands out the link, and the file moves inside that
+run. The accounts see one transfer under the slot's own name. That holds for a
+large file as well, which goes to an
 [upload session at a link](../reference/features.md#an-upload-session-at-a-link)
 in many requests. The policies see two operations, the slot's and the one that
 gives the link, since a caller who may not read the file must not reach it
@@ -130,9 +130,9 @@ plugins, trimmed from an SDK that does not turn them on:
 | `stream` | stream sources, `stream()`, `open()` and `pipe()`: transfer at constant memory |
 | `fs` | path sources, `save()` and `saveInto()` |
 | `digest` | SHA-256 and SHA-512 checks of a download, and a digest sent with an upload |
-| `indirect` | files behind a link that an answer hands out, in `ts` and `js` |
+| `indirect` | files behind a link that an answer hands out, in [the targets that move them](../reference/features.md#files-behind-a-link) |
 | `session-tus`, `session-rufh`, `session-graph`, `session-google` | large files sent in one append after another, each by one dialect of upload session |
-| `session-parts` | large files sent as numbered parts that the API joins, in `ts` and `js` |
+| `session-parts` | large files sent as numbered parts that the API joins, in the targets that have `indirect` |
 
 The split keeps an SDK that never moves a large file free of the code that
 does, and keeps a filesystem import out of an SDK built for a platform with
@@ -150,9 +150,11 @@ in its model and checked by `ts/test/tier.test.ts`:
 | `resumable` | All of `streamed`, and the plugins that go on after a failure: `save()` continues a download that broke, and `send()` an upload. |
 
 Every bundled SDK target has reached `resumable`, as its model file declares.
-No tier covers files behind a link and uploads in parts, which `ts` and `js`
-alone move so far. A target below `streamed` does not pretend: the handle's
-other methods fail with `binary_feature_inactive`, and the target's generated
+No tier covers files behind a link and uploads in parts, which not every
+target moves yet:
+[Files behind a link](../reference/features.md#files-behind-a-link) names
+those that do. A target below `streamed` does not pretend: the handle's other
+methods fail with `binary_feature_inactive`, and the target's generated
 reference says that a binary body is sent from memory rather than streamed.
 
 ## Where the bytes move in the pipeline
@@ -198,9 +200,9 @@ switch, and where it is not there is none.
 | The client's own TLS trust, `tls.fingerprint` or `tls.ca`, judges the API's origins alone. The platform's trust store verifies any other server that a redirect or a link leads to. | Always | Nothing; a supplied `system.fetch` makes its own decision. |
 | A capability URL, such as a signed storage link a redirect names, is a secret from the moment the SDK reads it: the whole URL and the secret values in its query are masked. A link that an answer hands out is one too, where the model says it stands. | Always | Only `clean.active: false`, which switches off all cleaning. |
 | File bytes never reach a diagnostic. An error, explain record, log, audit record or trace holds a description, `{ binary$, size, type }`, never the bytes or a source's path. | Always | Only `clean.active: false`. |
-| A transfer is complete or it failed: the body must be the length declared, and a partial answer the range asked for. Only a `200`, or a `206` to a range, carries a file. In `ts` and `js`, a `202` that says when to ask again is waited for, and the file asked for again. | Always | Nothing; `acceptWhole` takes a whole file in place of a range, and still checks it. |
+| A transfer is complete or it failed: the body must be the length declared, and a partial answer the range asked for. Only a `200`, or a `206` to a range, carries a file. In a target that [moves files by a link](../reference/features.md#files-behind-a-link), a `202` that says when to ask again is waited for, and the file asked for again. | Always | Nothing; `acceptWhole` takes a whole file in place of a range, and still checks it. |
 | Integrity is verified when the server offers a SHA-256 or SHA-512 digest, and a mismatch fails. MD5 and an `ETag` are not digests. | Verified with the `digest` plugin | Stricter: `digest.required` refuses a file with no digest. Without the plugin an offered digest is reported unverified. |
-| An upload session at a link gets this call's file alone. One that holds bytes already may hold another file's, so nothing is sent to it. | Refused, in `ts` and `js` | `resume` with the token that the refused call leaves. |
+| An upload session at a link gets this call's file alone. One that holds bytes already may hold another file's, so nothing is sent to it. | Refused | `resume` with the token that the refused call leaves. |
 | A save is atomic and never an overwrite: a temporary file beside the destination, owner-only, moved into place when whole, removed on failure; never through a link or onto a directory. | Always | `overwrite: true` on one call replaces an existing file. |
 | A download is the type the operation declares, so an HTML error page is not saved as audio. | Refused | Nothing; a media type the operation declares as an alternative is accepted. |
 | A file is not decompressed: the SDK asks for `identity` and refuses an encoded answer. | Refused | `identity: false` accepts an encoded answer, and still does not decode it. |

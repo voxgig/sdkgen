@@ -9,6 +9,7 @@ require_once __DIR__ . '/Binary.php';
 require_once __DIR__ . '/Param.php';
 require_once __DIR__ . '/Plain.php';
 require_once __DIR__ . '/PrepareHeaders.php';
+require_once __DIR__ . '/Transfer.php';
 
 class ProjectNameMakeFetchDef
 {
@@ -46,12 +47,12 @@ class ProjectNameMakeFetchDef
         self::dropUnusedType($ctx, $spec);
 
         $fetchdef = ['url' => $url, 'method' => $spec->method, 'headers' => $spec->headers];
-        if (null !== $ctx->transfer) {
-            $fetchdef['transfer'] = $ctx->transfer;
+        $transfer = ProjectNameTransfer::of($ctx);
+        if (null !== $transfer) {
+            $fetchdef['transfer'] = $transfer;
         }
 
         // The core read of a file asks for its bytes as stored.
-        $transfer = $ctx->transfer;
         if (null !== $transfer && 'read' === ($transfer['direction'] ?? null) &&
             !is_callable($transfer['receive'] ?? null)) {
             $headers = [];
@@ -139,7 +140,13 @@ class ProjectNameMakeFetchDef
 
     // A body streamed from its sources: sized where every part is, and opened
     // again for another attempt only where every source can be read again.
-    private static function planBody(ProjectNameContext $ctx, ProjectNameBodyPlan $plan, array &$fetchdef): void
+    /**
+     * @param ProjectNameContext $ctx
+     * @param ProjectNameBodyPlan $plan
+     * @param array<string, mixed> $fetchdef
+     * @return void
+     */
+    public static function planBody(ProjectNameContext $ctx, ProjectNameBodyPlan $plan, array &$fetchdef): void
     {
         $fetchdef['body'] = $plan->open($ctx);
         $headers = [];

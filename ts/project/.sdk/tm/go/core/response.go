@@ -238,7 +238,7 @@ func UnreadableBody(ctx *Context, status int, headers any, text any, sent any, f
 	detail := fmt.Sprintf("HTTP %d, content-type %s, user-agent %s", status, shown, agent)
 	// Only text is quoted: bytes are a file's.
 	if text != nil && !IsBinaryResponse(ctx.Point, ctype) {
-		detail += ", body: " + bodyPreview(ctx, text)
+		detail += ", body: " + BodyPreview(ctx, text)
 	}
 
 	if failed != nil {
@@ -292,8 +292,9 @@ func HeaderValue(headers any, name string) string {
 	return ""
 }
 
-// Cleaned whole: a secret the bound would split could leave its prefix.
-func bodyPreview(ctx *Context, text any) string {
+// BodyPreview is the start of a text, cleaned whole: a secret the bound would
+// split could leave its prefix.
+func BodyPreview(ctx *Context, text any) string {
 	flat := strings.TrimSpace(spaceRun.ReplaceAllString(fmt.Sprint(text), " "))
 	if cleaned, ok := ctx.Utility.Clean(ctx, flat).(string); ok {
 		flat = cleaned

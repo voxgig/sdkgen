@@ -35,11 +35,10 @@ stage can read.
 
 One run can send more than one request. `retry` sends one again beneath the
 pipeline, and a download with the `resume` plugin asks for the rest of its
-file. In `ts` and `js`, a file
-[behind a link](../reference/features.md#files-behind-a-link) is a second
-request of the run that asked for the link: it goes out once that answer has
-been read, between `PreResponse` and `PreResult`, so the last two stages see
-the finished transfer. A large file that goes to an
+file. A file [behind a link](../reference/features.md#files-behind-a-link) is
+a second request of the run that asked for the link: it goes out once that
+answer has been read, between `PreResponse` and `PreResult`, so the last two
+stages see the finished transfer. A large file that goes to an
 [upload session at its link](../reference/features.md#an-upload-session-at-a-link)
 takes several requests there.
 

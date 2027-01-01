@@ -7,7 +7,7 @@ import {
   entityClassName, entityCollection,
   inactiveFeatureExcludes,
   pluginExcludes,
-  codecExcludes,
+  codecExcludes, linkedSlotOptions,
   stationLibrary,
   targetFeatures,
   TEST_CONTROL_EXCLUDE,
@@ -60,7 +60,7 @@ const Main = cmp(async function Main(props: any) {
   Copy({
     from: 'tm/' + target.name,
     exclude: [LICENSE_EXCLUDE, /src\//, /pkg\//, TEST_CONTROL_EXCLUDE, ...inactiveFeatureExcludes(props.ctx$, target),
-      ...codecExcludes(model)],
+      ...codecExcludes(model, linkedSlotOptions(model, target))],
     replace: {
       ...props.ctx$.stdrep,
     }
@@ -73,7 +73,7 @@ const Main = cmp(async function Main(props: any) {
     exclude: [
       ...inactiveFeatureExcludes(props.ctx$, target, 'tm/' + target.name + '/pkg'),
       ...pluginExcludes(model),
-      ...codecExcludes(model),
+      ...codecExcludes(model, linkedSlotOptions(model, target)),
     ],
     replace: {
       ...props.ctx$.stdrep,

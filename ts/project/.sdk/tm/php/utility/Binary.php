@@ -179,8 +179,9 @@ class ProjectNameBinary
 }
 
 
-// A client's source constructors. Those beyond bytes belong to a plugin of
-// the binary feature, reached through the client while it is active.
+// A client's source constructors, the file at a link, and the end of an upload
+// session. Those beyond bytes belong to a plugin of the binary feature,
+// reached through the client while it is active.
 class ProjectNameBinaryMaker
 {
     /**
@@ -220,7 +221,31 @@ class ProjectNameBinaryMaker
         return $this->make('fs plugin', 'path', $path, $opts);
     }
 
-    private function make(string $plugin, string $kind, mixed $arg, array $opts): ProjectNameBinarySourceBase
+    // A file at a URL the caller holds, moved as a slot handle moves an entity's.
+    // `$opts`: method, headers, type, digest, expires, and session, the kind of
+    // upload session that the URL opens (graph, google, tus or ietf).
+    /**
+     * @param string $url
+     * @param array<string, mixed> $opts
+     * @return mixed
+     */
+    public function link(string $url, array $opts = []): mixed
+    {
+        return $this->make('indirect plugin', 'link', $url, $opts);
+    }
+
+    // Ends the upload session that a slot's token names, with what it holds.
+    /**
+     * @param array<string, mixed>|object $token
+     * @param array<string, mixed>|null $ctrl
+     * @return void
+     */
+    public function abort(mixed $token, ?array $ctrl = null): void
+    {
+        $this->make('indirect plugin', 'abort', $token, $ctrl);
+    }
+
+    private function make(string $plugin, string $kind, mixed ...$args): mixed
     {
         $feature = $this->client->_binary;
         $source = null === $feature ? null : $feature->source($kind);
@@ -229,7 +254,7 @@ class ProjectNameBinaryMaker
                 "\$client->binary()->{$kind}() needs the binary feature's {$plugin}, which this SDK " .
                 'does not have active.');
         }
-        return $source($this->client->get_root_ctx(), $arg, $opts);
+        return $source($this->client->get_root_ctx(), ...$args);
     }
 }
 
@@ -406,7 +431,8 @@ class ProjectNameBodyReader implements \JsonSerializable
                     if ($this->reader->valid()) {
                         $chunk = ProjectNameBinaryUtility::toBytes($this->reader->current());
                         $this->reader->next();
-                        return $this->count($chunk);
+                        $this->count(strlen($chunk));
+                        return $chunk;
                     }
                     $this->reader = null;
                 }
@@ -420,7 +446,7 @@ class ProjectNameBodyReader implements \JsonSerializable
                         new \ArrayIterator(is_array($opened) ? $opened : iterator_to_array($opened, false));
                     $this->reader->rewind();
                 } elseif ('' !== $part) {
-                    return $this->count($part);
+                    return $part;
                 }
             }
         } catch (\Throwable $err) {
@@ -429,11 +455,12 @@ class ProjectNameBodyReader implements \JsonSerializable
         }
     }
 
-    private function count(string $chunk): string
+    // The bytes of its sources, and none of a form's own text.
+    private function count(int $bytes): void
     {
         $transfer = $this->ctx->transfer;
         if (null !== $transfer) {
-            $transfer['count'] = ($transfer['count'] ?? 0) + strlen($chunk);
+            $transfer['count'] = ($transfer['count'] ?? 0) + $bytes;
             $tick = $transfer['tick'] ?? null;
             // A report that fails is the caller's, never the body's.
             if (is_callable($tick)) {
@@ -443,7 +470,6 @@ class ProjectNameBodyReader implements \JsonSerializable
                 }
             }
         }
-        return $chunk;
     }
 
     /**
@@ -493,6 +519,17 @@ class ProjectNameBinaryUtility
     public static function isSource(mixed $value): bool
     {
         return $value instanceof ProjectNameBinarySourceBase;
+    }
+
+    // What a write was handed, as a source. Null for what is none, such as a bare
+    // stream.
+    /**
+     * @param mixed $value
+     * @return ProjectNameBinarySourceBase|null
+     */
+    public static function asSource(mixed $value): ?ProjectNameBinarySourceBase
+    {
+        return self::isSource($value) ? $value : (is_string($value) ? ProjectNameBinary::bytes($value) : null);
     }
 
     // A caller's cancellation: a callable answering true, checked between chunks.

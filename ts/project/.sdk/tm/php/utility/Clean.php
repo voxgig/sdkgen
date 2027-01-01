@@ -764,13 +764,22 @@ class ProjectNameClean
 
         $response = $ctx->response ?? null;
         $type = ProjectNameMedia::headerValue($response?->headers, 'content-type');
-        if (null !== $response && ProjectNameMedia::isBinaryResponse($ctx->point ?? null, $type)) {
+        if (null !== $response &&
+            (self::untaken_link($ctx) || ProjectNameMedia::isBinaryResponse($ctx->point ?? null, $type))) {
             $text = $ctx->result?->text ?? null;
             $bodies[] = ['live' => $known([$response->body, $text]), 'type' => '' === $type ? null : $type,
                 'sized' => false];
         }
 
         return array_values(array_filter($bodies, fn (array $bin): bool => 0 < count($bin['live'])));
+    }
+
+    // What a link states for itself is a secret of its call once the link is taken, so
+    // the text of the answer that holds the link is not shown before.
+    private static function untaken_link(ProjectNameContext $ctx): bool
+    {
+        return is_callable($ctx->transfer['answered'] ?? null) && null !== $ctx->result &&
+            null === ($ctx->result->body ?? null);
     }
 
     // A closed stream is a stream still, which is_resource denies.

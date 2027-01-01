@@ -86,6 +86,7 @@ class ProjectNameContext implements \JsonSerializable
                 $this->ctrl->signal = $ctrl_raw['signal'];
             }
             $this->ctrl->headers = ProjectNamePlain::headerMap($ctrl_raw['headers'] ?? null);
+            $this->ctrl->hear($ctrl_raw[ProjectNameControl::HEARD] ?? null);
         } elseif ($basectx !== null && $basectx->ctrl !== null
             && ProjectNameHelpers::get_ctx_prop($ctxmap, "opname") === null) {
             $this->ctrl = $basectx->ctrl;
