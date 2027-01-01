@@ -160,6 +160,9 @@ def requests_fetch(fullurl: str, fetchdef: dict[str, Any]) -> tuple[dict[str, An
     data = _request_data(fetchdef.get("body"))
     if isinstance(data, ProjectNameError):
         return None, data
+    # A socket's limit is that of one write, so a transfer's bytes go in pieces.
+    held = io.BytesIO(data) if data and isinstance(data, bytes) and fetchdef.get("timed") is not None \
+        else None
 
     kwargs: dict[str, Any] = {"allow_redirects": fetchdef.get("redirect") != "manual"}
     own_auth = is_bare(fetchdef) or any("authorization" == name.lower() for name in headers)
@@ -189,7 +192,7 @@ def requests_fetch(fullurl: str, fetchdef: dict[str, Any]) -> tuple[dict[str, An
 
     bare, own = _BARE.set(is_bare(fetchdef)), _OWN_AUTH.set(own_auth)
     try:
-        resp = _session().request(method, fullurl, data=data, headers=headers, **kwargs)
+        resp = _session().request(method, fullurl, data=held or data, headers=headers, **kwargs)
         if until is not None:
             _hold(resp, until)
         resp_headers = {k.lower(): v for k, v in resp.headers.items()}
@@ -209,8 +212,9 @@ def requests_fetch(fullurl: str, fetchdef: dict[str, Any]) -> tuple[dict[str, An
         return None, e.err
     except Exception as e:
         # The limits of a timed transfer read the kind of a timeout from it.
-        if fetchdef.get("timed") is True and "Timeout" in type(e).__name__:
-            return None, e
+        if fetchdef.get("timed") is not None and "Timeout" in type(e).__name__:
+            # A handshake out of time is named as a read, but no byte had gone.
+            return None, requests.ConnectTimeout(str(e)) if held is not None and 0 == held.tell() else e
         return None, str(e)
     finally:
         _BARE.reset(bare)
