@@ -1760,7 +1760,7 @@ tm/php/test/NetsimTest.php c5deda9e727e
 tm/php/test/Omni.php d7f82c29bdf2
 tm/php/test/OmniSmokeTest.php cad939a73897
 tm/php/test/OriginTest.php a2e37662d0cd
-tm/php/test/PipelineTest.php 15a1df92838e
+tm/php/test/PipelineTest.php 6602ff475987
 tm/php/test/PrimaryUtilityTest.php 7cc1a6a2c53c
 tm/php/test/Runner.php ec4701c3065d
 tm/php/test/StructUtilityTest.php cc1147675c82
@@ -1774,7 +1774,7 @@ tm/php/utility/Done.php e255bb022cd0
 tm/php/utility/FeatureAdd.php 56fa1de6b948
 tm/php/utility/FeatureHook.php f1202f793bd9
 tm/php/utility/FeatureInit.php c656d852ef4c
-tm/php/utility/Fetcher.php aba8e23ed158
+tm/php/utility/Fetcher.php aa487c9f5320
 tm/php/utility/Graphql.php 2509e74f0c1d
 tm/php/utility/MakeContext.php f1de1402ecad
 tm/php/utility/MakeError.php 2bb4e7ce83ff
@@ -1915,7 +1915,7 @@ tm/py/pkg/utility/requests_fetch.py b167488863a4
 tm/py/pkg/utility/result_basic.py a569ceae13b4
 tm/py/pkg/utility/result_body.py 842bac318922
 tm/py/pkg/utility/result_headers.py 8b871706d4d7
-tm/py/pkg/utility/transfer.py 8a1c9b579d82
+tm/py/pkg/utility/transfer.py 5ad73246f301
 tm/py/pkg/utility/transform_request.py 2057e618fe36
 tm/py/pkg/utility/transform_response.py 9be8eeef8e2d
 tm/py/pkg/utility/voxgig_struct/__init__.py 1608e9ae60d8

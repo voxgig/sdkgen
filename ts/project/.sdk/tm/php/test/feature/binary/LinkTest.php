@@ -912,7 +912,8 @@ class LinkTest extends TestCase
         foreach ([[fn (object $given) => $given, [0, 0]],
             ...(self::has('stream') ? [[$client->binary()->stream(...), [$s->asks(), 1]]] : [])] as [$make, $counts]) {
             $s->plan();
-            $source = $make(self::let('take', function () use ($s): string {
+            // cURL can read a piece of the body before it sends the headers.
+            $source = $make(self::let(str_repeat('take', 1 << 16), function () use ($s): string {
                 $s->giveUp();
                 return 'take';
             }, 'take'));
