@@ -26,6 +26,11 @@ import (
 var sessionPlugins = map[string]string{"tus": "session-tus", "ietf": "session-rufh",
 	"graph": "session-graph", "google": "session-google"}
 
+func sessionPlugin(dialect any) string {
+	name, _ := dialect.(string)
+	return sessionPlugins[name]
+}
+
 const sessionChunk = 8388608
 
 const sessionAttempts = 5
@@ -79,7 +84,8 @@ type sessionWay struct {
 }
 
 // What an append's answer says of the session: its refusal as err, and as
-// after the time that the refusal asks to wait.
+// after the time that the refusal asks to wait. A refusal that ends the upload is
+// one that another append would meet again.
 type sessionSaid struct {
 	offset      int64
 	hasOffset   bool
@@ -88,6 +94,7 @@ type sessionSaid struct {
 	hasComplete bool
 	err         error
 	after       string
+	ends        bool
 }
 
 func sessionDefOf(def map[string]any) sessionDef {
@@ -745,7 +752,7 @@ func (f *BinaryFeature) sessionLoop(gctx context.Context, way *sessionWay, state
 		sent = max(sent, end)
 		said := way.append(cursor, offset, length, final)
 		if err := said.err; nil != err {
-			if "request_aborted" == codeOf(err) || nil != gctx.Err() {
+			if said.ends || "request_aborted" == codeOf(err) || nil != gctx.Err() {
 				return err
 			}
 			status := statusOf(err)

@@ -24,9 +24,9 @@ type entityBase struct {
 	entctx   *core.Context
 	deleted  bool
 	// What the last transfer of each binary slot recorded, and the token of
-	// its last kept partial.
+	// the last that left one.
 	binaryInfo  map[string]map[string]any
-	binaryToken map[string]map[string]any
+	binaryToken map[string]any
 }
 
 // `active` is the one entity option; any other member of the accessor's
@@ -112,6 +112,17 @@ func (e *entityBase) HeldData() any {
 	return e.data
 }
 
+// HeldMatch is the match as it is held, for the SDK's own use.
+func (e *entityBase) HeldMatch() map[string]any {
+	return e.match
+}
+
+// Hold sets the record and the match for the SDK's own use: no hook runs.
+func (e *entityBase) Hold(data any, match map[string]any) {
+	e.hold(data)
+	e.match = match
+}
+
 func (e *entityBase) hold(data any) {
 	e.held.Lock()
 	defer e.held.Unlock()
@@ -138,17 +149,17 @@ func (e *entityBase) SetBinaryInfo(slot string, info map[string]any) {
 	e.binaryInfo[slot] = info
 }
 
-func (e *entityBase) BinaryToken(slot string) map[string]any {
+func (e *entityBase) BinaryToken(slot string) any {
 	return e.binaryToken[slot]
 }
 
-func (e *entityBase) SetBinaryToken(slot string, token map[string]any) {
+func (e *entityBase) SetBinaryToken(slot string, token any) {
 	if nil == token {
 		delete(e.binaryToken, slot)
 		return
 	}
 	if nil == e.binaryToken {
-		e.binaryToken = map[string]map[string]any{}
+		e.binaryToken = map[string]any{}
 	}
 	e.binaryToken[slot] = token
 }

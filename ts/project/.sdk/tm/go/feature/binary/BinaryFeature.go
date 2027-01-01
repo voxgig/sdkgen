@@ -10,15 +10,19 @@ import (
 	"encoding/json"
 	"hash"
 	"io"
+	"maps"
 	"net/url"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"GOMODULE/core"
+	"GOMODULE/core/session"
 	"GOMODULE/utility"
 )
 
@@ -51,7 +55,8 @@ type fsPlugin interface {
 
 // The loop lives in the plugin; it is handed each save as a resumeJob.
 type resumePlugin interface {
-	Check(token any, entity string, matches []any, slot string) (map[string]any, error)
+	Check(token any, entity string, slot string, sameMatch func(held any) bool,
+		sameLink func(held any) bool) (map[string]any, error)
 	Receive(job any) error
 }
 
@@ -315,6 +320,10 @@ type BinaryFeature struct {
 
 	options map[string]any
 	plugins map[string]any
+
+	// Held to read or change a token, or the sessions that are open by their URL.
+	tokens sync.Mutex
+	open   map[string]*keptToken
 }
 
 // A slot's info lives on its entity, as long as the entity does.
@@ -323,10 +332,24 @@ type infoHolder interface {
 	SetBinaryInfo(slot string, info map[string]any)
 }
 
-// So does the token of the slot's last kept partial.
+// So does its token, a *slotToken.
 type tokenHolder interface {
-	BinaryToken(slot string) map[string]any
-	SetBinaryToken(slot string, token map[string]any)
+	BinaryToken(slot string) any
+	SetBinaryToken(slot string, token any)
+}
+
+// A resume token as its slots share it: an upload session's is found by its URL,
+// so that its end takes it from each of them.
+type keptToken struct {
+	token map[string]any
+	url   string
+	slots int
+}
+
+// A slot's share of a token, with what in it is the slot's own.
+type slotToken struct {
+	kept *keptToken
+	own  map[string]any
 }
 
 func New() *BinaryFeature {
@@ -355,6 +378,7 @@ func (f *BinaryFeature) Init(ctx *core.Context, options map[string]any) {
 		f.options = map[string]any{}
 	}
 	f.Active = optBool(f.options, "active", false)
+	f.open = map[string]*keptToken{}
 	f.plugins = map[string]any{}
 	for _, plugin := range core.FeaturePlugins(f.Name) {
 		if p, ok := plugin.(named); ok {
@@ -428,10 +452,39 @@ func (f *BinaryFeature) Info(entity any, slot string) map[string]any {
 	return nil
 }
 
-// The resume token of the slot's last download kept partial, a copy, or nil.
+// What a dialect puts on the wire at a session's URL, by its plugin.
+func (f *BinaryFeature) Spoken(dialect any) *session.Link {
+	if plugin, ok := f.plugins[sessionPlugin(dialect)].(interface{ Link() *session.Link }); ok {
+		return plugin.Link()
+	}
+	return nil
+}
+
+func (f *BinaryFeature) spoken(call *core.BinaryCall, dialect any) (*session.Link, error) {
+	if spoken := f.Spoken(dialect); nil != spoken {
+		return spoken, nil
+	}
+	return nil, f.inactive(call, "This upload session", sessionPlugin(dialect))
+}
+
+// The resume token of the slot's last transfer that left one, a copy, or nil.
 func (f *BinaryFeature) Token(entity any, slot string) map[string]any {
+	f.tokens.Lock()
+	defer f.tokens.Unlock()
+	held := slotTokenOf(entity, slot)
+	if nil == held || nil == held.kept.token {
+		return nil
+	}
+	out := maps.Clone(held.kept.token)
+	maps.Copy(out, held.own)
+	maps.DeleteFunc(out, func(_ string, value any) bool { return nil == value })
+	return copyInfo(out)
+}
+
+func slotTokenOf(entity any, slot string) *slotToken {
 	if holder, ok := entity.(tokenHolder); ok {
-		return copyInfo(holder.BinaryToken(slot))
+		held, _ := holder.BinaryToken(slot).(*slotToken)
+		return held
 	}
 	return nil
 }
@@ -439,17 +492,67 @@ func (f *BinaryFeature) Token(entity any, slot string) map[string]any {
 // The slot's last kept partial, a convenience: the call that kept it also
 // has it on its error.
 func (f *BinaryFeature) keepToken(entity any, slot string, token map[string]any) {
+	f.tokens.Lock()
+	defer f.tokens.Unlock()
 	if holder, ok := entity.(tokenHolder); ok {
-		holder.SetBinaryToken(slot, token)
+		holder.SetBinaryToken(slot, &slotToken{kept: &keptToken{token: token}})
+	}
+}
+
+// An upload session's token, which its URL alone finds again. One that is begun,
+// so of bytes that this call has not sent, gives way to any that is there, which
+// may hold their digest. It goes with the last slot that has it.
+func (f *BinaryFeature) keepSession(entity any, slot string, token map[string]any, begun bool) {
+	f.tokens.Lock()
+	defer f.tokens.Unlock()
+	url := token["url"].(string)
+	kept := f.open[url]
+	if nil == kept {
+		kept = &keptToken{url: url}
+		f.open[url] = kept
+	}
+	if !begun || nil == kept.token {
+		kept.token = token
+	}
+	held := slotTokenOf(entity, slot)
+	if nil == held || kept != held.kept {
+		held = &slotToken{kept: kept}
+		kept.slots++
+		runtime.SetFinalizer(held, f.forget)
+		if holder, ok := entity.(tokenHolder); ok {
+			holder.SetBinaryToken(slot, held)
+		}
+	}
+	held.own = map[string]any{"entity": token["entity"], "slot": slot, "match": token["match"],
+		"completes": token["completes"]}
+}
+
+func (f *BinaryFeature) forget(held *slotToken) {
+	f.tokens.Lock()
+	defer f.tokens.Unlock()
+	kept := held.kept
+	kept.slots--
+	if 0 == kept.slots && kept == f.open[kept.url] {
+		delete(f.open, kept.url)
+	}
+}
+
+func (f *BinaryFeature) dropSession(url string) {
+	f.tokens.Lock()
+	defer f.tokens.Unlock()
+	if kept := f.open[url]; nil != kept {
+		kept.token = nil
+		delete(f.open, url)
 	}
 }
 
 // A call forgets the slot's token only when it is that call's own partial.
 func (f *BinaryFeature) dropToken(entity any, slot string, part string) {
-	if holder, ok := entity.(tokenHolder); ok {
-		if kept := holder.BinaryToken(slot); nil != kept && part == kept["part"] {
-			holder.SetBinaryToken(slot, nil)
-		}
+	f.tokens.Lock()
+	defer f.tokens.Unlock()
+	held := slotTokenOf(entity, slot)
+	if nil != held && nil != held.kept.token && part == held.kept.token["part"] {
+		entity.(tokenHolder).SetBinaryToken(slot, nil)
 	}
 }
 
@@ -679,10 +782,10 @@ func (f *BinaryFeature) resumeFrom(call *core.BinaryCall, opts map[string]any) (
 	if !ok {
 		return nil, f.inactive(call, "Save() with a resume token", "resume")
 	}
-	// The token an error carries is a cleaned copy, its match too.
 	match := matchOf(call.Entity)
-	matches := []any{match, call.Ctx.Utility.Clean(call.Ctx, match)}
-	token, err := plugin.Check(given, call.Entity.GetName(), matches, call.Slot)
+	token, err := plugin.Check(given, call.Entity.GetName(), call.Slot,
+		func(held any) bool { return utility.SameMatch(call.Ctx, held, match) },
+		func(held any) bool { return sameLink(call, held) })
 	if nil != err {
 		return nil, core.BinaryError(call.Ctx, err)
 	}

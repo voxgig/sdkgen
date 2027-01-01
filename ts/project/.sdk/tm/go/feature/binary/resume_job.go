@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"hash"
-	"strings"
+	"maps"
+	"net/url"
 
 	"GOMODULE/core"
+	"GOMODULE/utility"
 )
 
 // One Save() as the resume plugin sees it: what the reference hands over as
@@ -22,6 +24,30 @@ type resumeJob struct {
 	first    *core.Response
 	expect   *expectation
 	out      *fsSink
+}
+
+// The URL of a file at a link that the caller gave: nothing else could find
+// the file again. Nil for a slot's.
+func linkUrl(call *core.BinaryCall) *url.URL {
+	if link, ok := call.Entity.(interface{ linkUrl() *url.URL }); ok {
+		return link.linkUrl()
+	}
+	return nil
+}
+
+// A link signed anew names its file by another query. The token an error
+// carries holds the masked text of its URL.
+func sameLink(call *core.BinaryCall, held any) bool {
+	text, _ := held.(string)
+	at := linkUrl(call)
+	if "" == text || nil == at {
+		return nil == held && nil == at
+	}
+	if text == at.String() || text == call.Ctx.Utility.Clean(call.Ctx, at.String()) {
+		return true
+	}
+	other, err := url.Parse(text)
+	return nil == err && originOf(other) == originOf(at) && other.EscapedPath() == at.EscapedPath()
 }
 
 func answerOf(answer any) *core.Response {
@@ -56,6 +82,7 @@ func (j *resumeJob) Sink() any                           { return j.out }
 func (j *resumeJob) Tick()                               { j.transfer.Report(false) }
 func (j *resumeJob) Aborted() bool                       { return nil != j.gctx.Err() }
 func (j *resumeJob) Restarted(restarted bool)            { j.transfer.Restarted = &restarted }
+func (j *resumeJob) Attempt() int                        { return j.transfer.Attempt }
 func (j *resumeJob) Coded(answer any) bool               { return "" != core.ContentCoding(answerOf(answer).Headers) }
 func (j *resumeJob) Status(answer any) int               { return answerOf(answer).Status }
 func (j *resumeJob) Error(code string, msg string) error { return j.ctx.MakeError(code, msg) }
@@ -99,6 +126,13 @@ func (j *resumeJob) OfferedDigest(header string) (string, string, bool) {
 	return OfferedDigest(header)
 }
 
+func (j *resumeJob) LinkDigest() (string, string) {
+	if stated := j.transfer.Digest; nil != stated {
+		return stated.Algorithm, stated.Value
+	}
+	return "", ""
+}
+
 func (j *resumeJob) Hasher(algorithm string) hash.Hash {
 	if plugin, ok := j.f.plugins["digest"].(digestPlugin); ok {
 		return plugin.Hasher(algorithm)
@@ -110,39 +144,17 @@ func (j *resumeJob) Chunks(answer any) (func() ([]byte, error), func()) {
 	return bodyChunks(answerOf(answer))
 }
 
-// The rest of the file asked again through the transport seam, so retry,
-// timeout, netsim and the test mock all apply to it.
+// The rest of the file asked again: by its link where it has one, else through
+// the transport seam, so retry, timeout, netsim and the test mock apply to it.
 func (j *resumeJob) Again(rangeHeader string, ifRange string) (any, error) {
-	aborted := func() error {
-		return j.ctx.MakeError("request_aborted", "request: aborted by the caller's context")
-	}
-	def, err := j.ctx.Utility.MakeFetchDef(j.ctx)
-	if nil != err {
-		return nil, err
-	}
-	headers := map[string]any{}
-	given, _ := def["headers"].(map[string]any)
-	for name, value := range given {
-		if lower := strings.ToLower(name); "range" != lower && "if-range" != lower {
-			headers[name] = value
-		}
-	}
-	headers["range"] = rangeHeader
-	headers["if-range"] = ifRange
-	def["headers"] = headers
-	if nil != j.gctx.Err() {
-		return nil, aborted()
-	}
-	url, _ := def["url"].(string)
-	fetched, err := j.ctx.Utility.Fetcher(j.ctx, url, def)
+	asked := map[string]any{"range": rangeHeader, "if-range": ifRange}
+	fetched, err := j.again(asked)
 	answer, ok := fetched.(map[string]any)
 	if nil != err {
 		// A transport may return an answer beside its error.
-		if ok {
-			letGo(core.NewResponse(answer))
-		}
+		utility.CancelBody(fetched)
 		if nil != j.gctx.Err() {
-			return nil, aborted()
+			return nil, j.aborted()
 		}
 		return nil, err
 	}
@@ -155,6 +167,32 @@ func (j *resumeJob) Again(rangeHeader string, ifRange string) (any, error) {
 		return nil, res.Err
 	}
 	return res, nil
+}
+
+func (j *resumeJob) again(asked map[string]any) (any, error) {
+	if nil != j.transfer.Again {
+		return j.transfer.Again(j.ctx, asked)
+	}
+	def, err := j.ctx.Utility.MakeFetchDef(j.ctx)
+	if nil != err {
+		return nil, err
+	}
+	headers := maps.Clone(core.ToMapAny(def["headers"]))
+	core.DropHeaders(headers, "range", "if-range")
+	maps.Copy(headers, asked)
+	def["headers"] = headers
+	if nil != j.gctx.Err() {
+		return nil, j.aborted()
+	}
+	to, _ := def["url"].(string)
+	method, _ := def["method"].(string)
+	return j.f.ready(j.ctx, j.transfer, method, func() (any, error) {
+		return j.ctx.Utility.Fetcher(j.ctx, to, def)
+	})
+}
+
+func (j *resumeJob) aborted() error {
+	return j.ctx.MakeError("request_aborted", "request: aborted by the caller's context")
 }
 
 func letGo(res *core.Response) {
@@ -189,6 +227,12 @@ func (j *resumeJob) Digest(algorithm string, verified bool) {
 // The failing call's own token goes on its error as `resume`, never under
 // `token`, a name clean masks whole.
 func (j *resumeJob) Kept(token map[string]any, err error) error {
+	if at := linkUrl(j.call); nil != at {
+		token["url"] = at.String()
+		for _, form := range utility.CapabilityForms(j.ctx, at) {
+			j.ctx.Utility.CleanAdd(j.ctx, form)
+		}
+	}
 	j.f.keepToken(j.call.Entity, j.call.Slot, plainCopy(token))
 	var coded *core.ProjectNameError
 	if errors.As(err, &coded) {

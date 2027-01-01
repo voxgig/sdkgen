@@ -179,9 +179,14 @@ main: kit: feature: binary: {
       needs: {}
       path: [
         'src/feature/binary/plugin/indirect/'
+        'feature/binary/plugin/indirect/'
+        'feature/binary/IndirectPlugin.go'
+        'feature/binary/LinkRequest.go'
+        'feature/binary/LinkSession.go'
       ]
       def: ts: { binaryIndirect: 'src/feature/binary/plugin/indirect/IndirectPlugin.ts' }
       def: js: { binaryIndirect: 'src/feature/binary/plugin/indirect/IndirectPlugin.js' }
+      def: go: { 'indirect.Plugin': 'feature/binary/plugin/indirect/indirect.go' }
     }
 
     'session-tus': {
@@ -257,9 +262,11 @@ main: kit: feature: binary: {
       needs: {}
       path: [
         'src/feature/binary/plugin/session-graph/'
+        'feature/binary/plugin/session-graph/'
       ]
       def: ts: { binarySessionGraph: 'src/feature/binary/plugin/session-graph/GraphPlugin.ts' }
       def: js: { binarySessionGraph: 'src/feature/binary/plugin/session-graph/GraphPlugin.js' }
+      def: go: { 'sessiongraph.Plugin': 'feature/binary/plugin/session-graph/graph.go' }
     }
 
     'session-google': {
@@ -267,9 +274,11 @@ main: kit: feature: binary: {
       needs: {}
       path: [
         'src/feature/binary/plugin/session-google/'
+        'feature/binary/plugin/session-google/'
       ]
       def: ts: { binarySessionGoogle: 'src/feature/binary/plugin/session-google/GooglePlugin.ts' }
       def: js: { binarySessionGoogle: 'src/feature/binary/plugin/session-google/GooglePlugin.js' }
+      def: go: { 'sessiongoogle.Plugin': 'feature/binary/plugin/session-google/google.go' }
     }
   }
 

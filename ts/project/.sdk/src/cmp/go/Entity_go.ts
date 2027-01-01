@@ -15,9 +15,20 @@ import {
 import { EntityOperation } from './EntityOperation_go'
 
 import { goConstructorName, goMatchTypeName, goModule } from './Language_go'
+import { goEntries, type GoEntry } from './utility_go'
 
 
 const OPS = ['load', 'list', 'create', 'update', 'patch', 'remove']
+
+
+// The operations that hand out links to a slot's bytes, by direction.
+function slotLinks(link: any): string {
+  return Object.keys(link).sort().map((way) => `${JSON.stringify(way)}: ` +
+    `{Op: ${JSON.stringify(link[way].op)}, Action: ${JSON.stringify(link[way].action)}` +
+    (null == link[way].session ? '' :
+      `, Session: []string{${link[way].session.map((kind: string) => JSON.stringify(kind)).join(', ')}}`) +
+    '}').join(', ')
+}
 
 
 const Entity = cmp(function Entity(props: any) {
@@ -54,12 +65,16 @@ const Entity = cmp(function Entity(props: any) {
   const slots = entitySlots(entity, linkedSlotOptions(model, target))
   const named = slots.map((slot: any) => slot.name).filter((name: string) => '' !== name)
   const slotsVar = 'binarySlots' + cls
-  const slotTable = slots.map((slot: any) =>
-    `\t${JSON.stringify(slot.name)}: {Action: ${JSON.stringify(slot.action)}` +
+  const slotTable = goEntries(slots.map((slot: any): GoEntry => [JSON.stringify(slot.name),
+    `{Action: ${JSON.stringify(slot.action)}` +
     (null == slot.read ? '' : `, Read: ${JSON.stringify(slot.read)}`) +
-    (null == slot.write ? '' : `, Write: ${JSON.stringify(slot.write)}`) + '},').join('\n')
-  const slotConsts = named.map((name: string) =>
-    `\t${cls}Binary${camelify(name)} = ${JSON.stringify(name)}`).join('\n')
+    (null == slot.write ? '' : `, Write: ${JSON.stringify(slot.write)}`) +
+    (null == slot.max ? '' : `, Max: ${slot.max}`) +
+    (null == slot.link ? '' : `, Link: map[string]codec.SlotLink{${slotLinks(slot.link)}}`) + '}']), '\t')
+  const constNames = named.map((name: string) => cls + 'Binary' + camelify(name))
+  const constWidth = Math.max(0, ...constNames.map((name: string) => name.length))
+  const slotConsts = named.map((name: string, i: number) =>
+    `\t${constNames[i].padEnd(constWidth)} = ${JSON.stringify(name)}`).join('\n')
   const slotParam = 0 === named.length ? '' : named.length < slots.length ? 'slot ...string' :
     'slot string'
   const slotArg = 0 === named.length ? '""' : named.length < slots.length ?
@@ -119,8 +134,7 @@ const Entity = cmp(function Entity(props: any) {
 
           '#BinarySlot': ({ indent }: any) => 0 === slots.length ? undefined :
             Content({ indent }, `var ${slotsVar} = map[string]codec.BinarySlot{
-${slotTable}
-}
+${slotTable}}
 ${0 === named.length ? '' : `
 const (
 ${slotConsts}

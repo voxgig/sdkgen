@@ -8,7 +8,7 @@ import {
   entityCollection, pluginExcludes,
   stationLibrary,
   targetFeatures,
-  codecExcludes,
+  codecExcludes, linkedSlotOptions,
   TEST_CONTROL_EXCLUDE,
   TargetLicense,
   TargetVersion,
@@ -73,7 +73,7 @@ const Main = cmp(async function Main(props: any) {
     // plugin group, whose `path` entries are relative to this Copy's root.
     exclude: [LICENSE_EXCLUDE, VERSION_EXCLUDE, /src\//, /utility\/struct\/go\.mod$/, TEST_CONTROL_EXCLUDE,
       ...inactiveFeatureExcludes(props.ctx$, target), ...pluginExcludes(model),
-      ...codecExcludes(model)],
+      ...codecExcludes(model, linkedSlotOptions(model, target))],
     replace: {
       ...props.ctx$.stdrep,
       GOMODULE: gomodule,

@@ -15,6 +15,7 @@ const SETS: Record<string, any[]> = { link: LINK_CASES, session: LINK_SESSION_CA
 const RUNNERS: Record<string, string[]> = {
   ts: ['test/feature/binary/CorpusSupport.ts', 'test/feature/binary/LinkCorpus.test.ts'],
   js: ['test/feature/binary/CorpusSupport.js', 'test/feature/binary/LinkCorpus.test.js'],
+  go: ['corpus_case', 'corpus_support', 'link_corpus'].map((name) => 'test/feature/binary/' + name + '_test.go'),
 }
 
 // What a link's fact in the model says stands somewhere in an answer, and more.

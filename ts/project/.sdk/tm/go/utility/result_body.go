@@ -32,7 +32,7 @@ func resultBodyUtil(ctx *core.Context) *core.Result {
 			return result
 		}
 		if "failed" == reader {
-			text := boundedText(response, takes)
+			text := BoundedText(response, takes)
 			if "" != strings.TrimSpace(text) {
 				var parsed any
 				if nil == json.Unmarshal(JSONBytes([]byte(text)), &parsed) {
@@ -202,9 +202,9 @@ func eventRecord(ctx *core.Context) bool {
 		core.EventAnswer(ctx, ctx.Result.Status, ctx.Response.Headers)
 }
 
-// A body's first max bytes as text; the rest is never read, and the body is
-// let go.
-func boundedText(response *core.Response, max int64) string {
+// BoundedText is a body's first max bytes as text; the rest is never read, and
+// the body is let go.
+func BoundedText(response *core.Response, max int64) string {
 	var source any = response.Body
 	if nil != response.Stream {
 		source = response.Stream
@@ -233,7 +233,7 @@ func AnswerDetail(ctx *core.Context, response *core.Response) string {
 	if core.IsBinaryResponse(nil, mtype) {
 		core.LetGo(response.Stream, response.Body)
 	} else {
-		text = boundedText(response, errorBodyMax)
+		text = BoundedText(response, errorBodyMax)
 	}
 	if "" == mtype {
 		mtype = "none"

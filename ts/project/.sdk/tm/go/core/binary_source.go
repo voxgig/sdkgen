@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 
 	vs "github.com/voxgig/struct"
+
+	"GOMODULE/core/session"
 )
 
 // What every source answers: its size when known, whether it can be read
@@ -267,8 +269,6 @@ type Transfer struct {
 	Media  string
 	Digest *FileDigest
 	Stated map[string]any
-	// What keeps the resume token of a file that no entity's slot has.
-	Holder any
 
 	// The record of one request at a link's URL, which its fetch definition
 	// carries. It never changes, since an attempt given up on reads it still.
@@ -344,6 +344,10 @@ func RunBinaryOp(entity ProjectNameEntityBase, opname string, args map[string]an
 		return entity.Update(args, ctrl)
 	case "patch":
 		return entity.Patch(args, ctrl)
+	case "list":
+		return entity.List(args, ctrl)
+	case "remove":
+		return entity.Remove(args, ctrl)
 	}
 	return UnsupportedOp(opname, entity.GetName())
 }
@@ -423,6 +427,8 @@ type BinarySeam interface {
 	Source(kind string) func(ctx *Context, value any, opts map[string]any) (BinarySourceBase, error)
 	Far() func(ctx *Context, url string, opts map[string]any) (BinaryFar, error)
 	Abort() func(gctx context.Context, ctx *Context, token any, ctrl map[string]any) error
+	// What a dialect puts on the wire at a session's URL, nil without its plugin.
+	Spoken(dialect any) *session.Link
 }
 
 // A body that streams from its sources, read part by part per attempt. Only

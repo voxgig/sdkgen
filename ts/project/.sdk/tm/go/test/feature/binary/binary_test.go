@@ -225,8 +225,8 @@ func params(point map[string]any) map[string]any {
 // The arguments of an operation's call on the slot's own point.
 func callArgs(s slot) map[string]any {
 	args := params(s.point)
-	if "" != s.slot {
-		args["$action"] = s.slot
+	if name := action(s.point); "" != name {
+		args["$action"] = name
 	}
 	return args
 }
