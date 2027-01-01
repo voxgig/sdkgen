@@ -1007,6 +1007,20 @@ class FeatureTest extends TestCase
         $this->assertSame(2, $h->client->_cache['bypass']);
     }
 
+    public function test_cache_does_not_cache_an_answer_that_says_to_ask_again(): void
+    {
+        $this->needs('cache');
+        $rec = new FtRecorder(fn (int $n) => FtHarness::response(202, ['n' => $n],
+            2 === $n ? [] : ['Retry-After' => '1']));
+        $h = new FtHarness([['name' => 'cache']], $rec->server());
+        $seen = [];
+        for ($i = 0; $i < 3; $i++) {
+            $seen[] = $h->op(['op' => 'load', 'path' => '/w'])['data']['n'];
+        }
+        $this->assertSame([1, 2, 2], $seen);
+        $this->assertSame(['hit' => 1, 'miss' => 1, 'bypass' => 1], $h->client->_cache);
+    }
+
     public function test_cache_an_answer_is_kept_as_its_text(): void
     {
         $this->needs('cache');

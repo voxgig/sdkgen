@@ -1013,6 +1013,53 @@ object SecretsTestMain {
       "the caller sees the successful retry, got " + res)
   }
 
+  // A body that is read once goes out again only from a fresh copy; the calls
+  // after it carry the renewed token either way.
+  private def testExchangeRefusedStream(): Unit = {
+    val stream: Supplier[Object] = () => new java.io.ByteArrayInputStream("FILE".getBytes(StandardCharsets.UTF_8))
+
+    // A PUT with the keys given, refused once.
+    def sent(extra: (String, Object)*): (ProjectNameSDK, Wire, String, SdkError) = {
+      val w = new Wire()
+      w.apistatus = List(401, 200)
+      val bodies = ListBuffer.empty[String]
+      val fetch: BiFunction[String, JMap[String, Object], Object] = (url, fetchdef) => {
+        if (!url.endsWith("/" + w.tokenpath)) {
+          bodies += ((if (fetchdef.containsKey("body")) fetchdef.get("body") else "none") match {
+            case in: java.io.InputStream => new String(in.readAllBytes(), StandardCharsets.UTF_8)
+            case other => String.valueOf(other)
+          })
+        }
+        w.fetch.apply(url, fetchdef)
+      }
+      val client = secretsClient(w, "allow" -> jmap("op" -> jlist("direct")), "feature" -> exchangeOpts(),
+        "system" -> jmap("fetch" -> fetch))
+      val utility = client.getUtility()
+      val ctx = utility.makeContext(jmap("opname" -> "direct"), client.getRootCtx())
+      val fetchdef = client.prepare(jmap("path" -> "/thing"))
+      fetchdef.remove("body")
+      fetchdef.put("method", "PUT")
+      extra.foreach { case (k, v) => fetchdef.put(k, v) }
+      val (status, err) =
+        try (utility.fetcher(ctx, String.valueOf(fetchdef.get("url")), fetchdef).asInstanceOf[JMap[String, Object]].get("status"), null)
+        catch { case e: SdkError => (e.code, e) }
+      (client, w, s"$status ${bodies.mkString(",")} ${w.token().length}", err)
+    }
+
+    val (_, whole, wholly, _) = sent("body" -> stream.get(), "reopen" -> stream)
+    eqs("exchange.stream.whole", "200 FILE,FILE 2", wholly)
+    credentialIs("exchange.stream.whole.retry", whole.authof(whole.api()(1)), "ACCESS02")
+
+    val (client, once, onced, err) = sent("body" -> stream.get())
+    eqs("exchange.stream.once", "binary_source_spent FILE 2", onced)
+    check("exchange.stream.cause", null != err && err.getMessage.contains("(status 401)"), String.valueOf(err))
+    client.direct(jmap("path" -> "/thing"))
+    eqi("exchange.stream.next", 2, once.token().length)
+    if (2 <= once.api().length) credentialIs("exchange.stream.next", once.authof(once.api()(1)), "ACCESS02")
+
+    eqs("exchange.stream.none", "200 none,none 2", sent()._3)
+  }
+
   // A bare request to another origin carries nothing the feature resolves or
   // refreshes, and a refusal from there refreshes nothing.
   private def testExchangeRefusalElsewhere(): Unit = {
@@ -2610,6 +2657,7 @@ object SecretsTestMain {
       "pluginVocabulary" -> testPluginVocabulary,
       "envBuiltin" -> testEnvBuiltin,
       "exchangeRefreshesAndRetries" -> testExchangeRefreshesAndRetries,
+      "exchangeRefusedStream" -> testExchangeRefusedStream,
       "exchangeOneRefreshManyRequests" -> testExchangeOneRefreshManyRequests,
       "exchangeRenewsOnExpiry" -> testExchangeRenewsOnExpiry,
       "exchangeRotated" -> testExchangeRotated,

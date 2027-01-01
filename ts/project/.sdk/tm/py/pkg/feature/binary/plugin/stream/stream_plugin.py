@@ -60,6 +60,7 @@ class BinaryStreamSource(BinarySourceBase):
 
     def _read(self, ctx, offset):
         count = 0
+        last = None
         ended = False
         chunks = _chunks(self._stream)
         try:
@@ -67,7 +68,6 @@ class BinaryStreamSource(BinarySourceBase):
                 try:
                     chunk = next(chunks)
                 except StopIteration:
-                    ended = True
                     break
                 except Exception as err:
                     ended = True
@@ -81,7 +81,16 @@ class BinaryStreamSource(BinarySourceBase):
                                          str(self._size) + " bytes it declared.")
                 skip = max(0, offset - (count - len(chunk)))
                 if skip < len(chunk):
-                    yield chunk if 0 == skip else chunk[skip:]
+                    rest = chunk if 0 == skip else chunk[skip:]
+                    # A request is whole with the bytes declared, so the last go once
+                    # the source has ended.
+                    if count == self._size:
+                        last = rest
+                    else:
+                        yield rest
+            if last is not None:
+                yield last
+            ended = True
         finally:
             if not ended:
                 _let_go(self._stream)

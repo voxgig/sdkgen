@@ -12,8 +12,7 @@ namespace ProjectNameBinarySuite;
 // client's own config, so no case names an entity. The listener is a child
 // process: PHP serves nothing while it waits.
 
-require_once __DIR__ . '/../../../projectname_sdk.php';
-require_once __DIR__ . '/../../Runner.php';
+require_once __DIR__ . '/BinarySupport.php';
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -25,6 +24,8 @@ use ProjectNameTestRunner;
 
 class BinaryTest extends TestCase
 {
+    use BinarySupport;
+
     private const ETAG = '"v1"';
     private const SIZE = 70000;
     private const NOSLOT = 'this SDK declares no binary slot';
@@ -241,9 +242,7 @@ class BinaryTest extends TestCase
             proc_terminate($listener['proc']);
             proc_close($listener['proc']);
         }
-        foreach (self::$dirs as $dir) {
-            self::removeTree($dir);
-        }
+        self::swept();
         if (null !== self::$proc) {
             fclose(self::$pipes[0]);
             proc_terminate(self::$proc);
@@ -251,46 +250,10 @@ class BinaryTest extends TestCase
         }
     }
 
-    private static function plugins(): array
-    {
-        $sdk = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => 'http://127.0.0.1:1', 'auth' => ['active' => false], 'feature' => ['binary' => ['active' => true]]]));
-        $names = array_keys($sdk->_binary->plugins);
-        sort($names);
-        return $names;
-    }
-
-    // PHPUnit's progress dots share stdout, so a line printed during a case
-    // starts a line of its own.
-    private static function say(string $line): void
-    {
-        fwrite(STDOUT, "\n" . $line . "\n");
-    }
-
-    private static function has(string $plugin): bool
-    {
-        return in_array($plugin, self::plugins(), true);
-    }
-
     private static function urlOf(array $point): string
     {
         return '/' . implode('/', array_map(fn ($p) => str_starts_with((string)$p, '{') ? 'p1' : $p,
             $point['parts'] ?? []));
-    }
-
-    // What a call on a point must give: each path parameter, and each field
-    // its selector requires.
-    private static function params(array $point): array
-    {
-        $out = [];
-        foreach ($point['parts'] ?? [] as $part) {
-            if (1 === preg_match('/^\{(.+)\}$/', (string)$part, $m)) {
-                $out[$m[1]] = 'p1';
-            }
-        }
-        foreach ($point['select']['exist'] ?? [] as $name) {
-            $out[(string)$name] ??= 'p1';
-        }
-        return $out;
     }
 
     private static function file(string $url): string
@@ -300,11 +263,6 @@ class BinaryTest extends TestCase
             $out .= chr(($i * 7 + strlen($url)) & 255);
         }
         return $out;
-    }
-
-    private static function sha(string $alg, string $body): string
-    {
-        return $alg . '=:' . base64_encode(hash('sha-512' === $alg ? 'sha512' : 'sha256', $body, true)) . ':';
     }
 
     // The slots, as the entity's own table names them (the generator's one
@@ -376,28 +334,6 @@ class BinaryTest extends TestCase
         return true;
     }
 
-    // The client's entity accessors, by entity name.
-    private static function accessors(): array
-    {
-        $config = ProjectNameConfig::shared_config();
-        $probe = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => 'http://127.0.0.1:1', 'auth' => ['active' => false]]));
-        $acc = [];
-        foreach (get_class_methods($probe) as $m) {
-            if (1 !== preg_match('/^[A-Z]/', $m)) {
-                continue;
-            }
-            try {
-                $ent = $probe->$m();
-            } catch (\Throwable $e) {
-                continue;
-            }
-            if (is_object($ent) && method_exists($ent, 'get_name') && isset($config['entity'][$ent->get_name()])) {
-                $acc[$ent->get_name()] = $m;
-            }
-        }
-        return $acc;
-    }
-
     // The entity's slot table, by slot name: ['action', 'read'?, 'write'?].
     private static function slotTable(object $ent): array
     {
@@ -447,9 +383,10 @@ class BinaryTest extends TestCase
             if (self::has('digest')) {
                 $names[] = 'digest';
             }
-            $names = array_merge($names, self::has('fs') ? ['path', 'path-fail', 'path-reopen'] : ['no-path']);
+            $names = array_merge($names, self::has('fs') ?
+                ['path', 'path-empty', 'path-fail', 'path-reopen'] : ['no-path']);
             $names = array_merge($names, self::has('stream') ?
-                ['stream', 'stream-noreopen', 'stream-maxbuffer', 'stream-broken'] : ['no-stream']);
+                ['stream', 'stream-empty', 'stream-noreopen', 'stream-maxbuffer', 'stream-broken'] : ['no-stream']);
             foreach ($names as $n) {
                 $out[ProjectNameTestRunner::rowName($out, $label($s) . ': ' . $n)] = ['write', $n, $s];
             }
@@ -485,39 +422,6 @@ class BinaryTest extends TestCase
             ['feature' => array_merge(['binary' => array_merge(['active' => true], $opts)], $feature)])));
     }
 
-    // What a slot's entity holds: what the endpoint requires, less each transfer header, and
-    // less any other header sent by itself where the endpoint is its operation's only one.
-    private static function matchOf(array $slot): array
-    {
-        $out = self::params($slot['point']);
-        $lone = 1 === count(self::opPoints($slot['entity'], $slot['op']));
-        foreach (self::declared($slot['point'], 'header') as $arg) {
-            $wire = (string)($arg['orig'] ?? $arg['name']);
-            if ($lone ? self::setHeader($wire) : in_array(strtolower($wire), self::TRANSFER_HEADERS, true)) {
-                unset($out[$arg['name']]);
-            }
-        }
-        return $out;
-    }
-
-    private static function handle(ProjectNameSDK $sdk, array $slot): array
-    {
-        $ent = $sdk->{$slot['accessor']}();
-        $ent->data_set(self::matchOf($slot));
-        $ent->match_set(self::matchOf($slot));
-        return [$ent, '' === $slot['slot'] ? $ent->binary() : $ent->binary($slot['slot'])];
-    }
-
-    private static function refused(callable $fn): ProjectNameError
-    {
-        try {
-            $fn();
-        } catch (ProjectNameError $err) {
-            return $err;
-        }
-        throw new \RuntimeException('expected a refusal');
-    }
-
     // A transport that answers with the listener's headers and fewer bytes
     // than they declare, as a reader: the response stream of the contract.
     private static function shortFetch(): \Closure
@@ -542,22 +446,6 @@ class BinaryTest extends TestCase
             $defs[] = $fetchdef;
             return ProjectNameFetcher::defaultHttpFetch($url, $fetchdef);
         };
-    }
-
-    // Every directory a case makes, removed when the class ends, pass or fail.
-    private static function tmpdir(): string
-    {
-        $dir = sys_get_temp_dir() . '/binary-test-' . bin2hex(random_bytes(6));
-        mkdir($dir, 0700);
-        self::$dirs[] = $dir;
-        return $dir;
-    }
-
-    private static function entries(string $dir): array
-    {
-        $names = array_values(array_diff(scandir($dir), ['.', '..']));
-        sort($names);
-        return $names;
     }
 
     public function test_this_sdk_has_a_binary_slot_to_drive(): void
@@ -885,6 +773,17 @@ class BinaryTest extends TestCase
                 $this->assertSame((string)strlen($content), $got['headers']['content-length'] ?? null);
                 $this->assertSame(strlen($content), end($seen)['count']);
                 return;
+            case 'path-empty':
+            case 'stream-empty':
+                $file = self::tmpdir() . '/empty.bin';
+                file_put_contents($file, '');
+                $sdk = self::client();
+                [, $h] = self::handle($sdk, $slot);
+                $h->put('path-empty' === $name ? $sdk->binary()->path($file) :
+                    $sdk->binary()->stream([], ['size' => 0]));
+                $got = $this->arrivals()[0];
+                $this->assertSame(['', '0'], [$got['body'], $got['headers']['content-length'] ?? null]);
+                return;
             case 'path-fail':
                 $file = self::tmpdir() . '/secret-name.bin';
                 file_put_contents($file, $content);
@@ -1177,28 +1076,9 @@ class BinaryTest extends TestCase
     // arguments of its endpoint from the entity's match. The transport is
     // scripted: it keeps what each request carried of them.
 
-    // Headers that state a transfer's length, range or condition.
-    private const TRANSFER_HEADERS = ['accept-encoding', 'content-length', 'if-match', 'if-none-match',
-        'if-range', 'range'];
-    // Headers that a transfer, or a feature that is on, sends by itself.
-    private const SET_HEADERS = [...self::TRANSFER_HEADERS, 'accept', 'content-digest', 'content-type', 'cookie',
-        'idempotency-key', 'repr-digest', 'traceparent', 'user-agent', 'x-client-id', 'x-request-id',
-        'x-span-id', 'x-trace-id'];
     private const UNARGUED = 'this SDK declares no binary slot that takes an argument outside its path';
     private static int $argRan = 0;
     private static int $argFailed = 0;
-
-    private static function declared(?array $point, string ...$kinds): array
-    {
-        return array_merge(...array_map(fn ($kind) => $point['args'][$kind] ?? [], $kinds));
-    }
-
-    // Whether the client, a transfer, or a feature that is on, sends a header by itself.
-    private static function setHeader(string $name): bool
-    {
-        $own = array_keys(ProjectNameConfig::shared_config()['options']['headers'] ?? []);
-        return in_array(strtolower($name), array_map('strtolower', [...self::SET_HEADERS, ...$own]), true);
-    }
 
     // A value of its own for the nth argument, where its type is a plain one.
     private static function plainValue(array $arg, int $n): mixed
@@ -1272,14 +1152,6 @@ class BinaryTest extends TestCase
             ('header' === $arg['kind'] ? strtolower($arg['wire']) : $arg['wire']) . '=' . $arg['value'], $args);
         sort($out);
         return $out;
-    }
-
-    // The points of an operation, those of one action alone where it is given.
-    private static function opPoints(string $entity, string $opname, ?string $slot = null): array
-    {
-        $points = ProjectNameConfig::shared_config()['entity'][$entity]['op'][$opname]['points'] ?? [];
-        return array_values(array_filter($points,
-            fn ($p) => null === $slot || $slot === (string)($p['select']['$action'] ?? '')));
     }
 
     // The slot's handle on an entity that holds `match` alone, and what each
@@ -1946,7 +1818,6 @@ class BinaryTest extends TestCase
     private static int $hardFailed = 0;
     private static int $wireRan = 0;
     private static int $wireFailed = 0;
-    private static array $dirs = [];
     private static array $listeners = [];
 
     private static function hfile(int $n = 1000): string
@@ -1979,38 +1850,6 @@ class BinaryTest extends TestCase
             public function close(): void
             {
                 $this->cancelled = true;
-            }
-        };
-    }
-
-    // A body that gives its pieces in turn and counts each time it is let
-    // go. A piece that is a Throwable is thrown; a Closure is called first.
-    private static function let(mixed ...$pieces): object
-    {
-        return new class($pieces) implements \IteratorAggregate {
-            public int $released = 0;
-
-            public function __construct(private array $pieces)
-            {
-            }
-
-            public function getIterator(): \Generator
-            {
-                while ([] !== $this->pieces) {
-                    $piece = array_shift($this->pieces);
-                    if ($piece instanceof \Closure) {
-                        $piece = $piece();
-                    }
-                    if ($piece instanceof \Throwable) {
-                        throw $piece;
-                    }
-                    yield $piece;
-                }
-            }
-
-            public function close(): void
-            {
-                $this->released++;
             }
         };
     }
@@ -2098,27 +1937,9 @@ class BinaryTest extends TestCase
         return implode('', array_map(fn ($b) => sprintf('%%%02X', $b), unpack('C*', $text)));
     }
 
-    private static function partials(string $dir): array
-    {
-        return array_values(array_filter(self::entries($dir), fn ($n) => str_ends_with($n, '.part')));
-    }
-
     private static function hardDir(): string
     {
         return self::tmpdir();
-    }
-
-    private static function removeTree(string $dir): void
-    {
-        if (!is_dir($dir) || is_link($dir)) {
-            @unlink($dir);
-            return;
-        }
-        foreach (array_diff(scandir($dir), ['.', '..']) as $name) {
-            $path = $dir . '/' . $name;
-            is_dir($path) && !is_link($path) ? self::removeTree($path) : @unlink($path);
-        }
-        @rmdir($dir);
     }
 
     private static function gzip(string $data): string
@@ -2128,7 +1949,10 @@ class BinaryTest extends TestCase
 
     // A listener in a child process, as PHP serves nothing while it waits:
     // `early` declares a megabyte and closes after a part of it; `flood`
-    // sends its whole body at once.
+    // sends its whole body at once; `took` says whether each request came
+    // whole; `coded` refuses with a compressed text longer than a preview, then
+    // with one that only says it is compressed, then with one whose preview is
+    // all that ever comes.
     private static function listener(string $kind): string
     {
         if (isset(self::$listeners[$kind])) {
@@ -2151,6 +1975,26 @@ class BinaryTest extends TestCase
                 if ('flood' === '{$kind}') {
                     fwrite(\$sock, "HTTP/1.1 200 OK\\r\\ncontent-type: " . {$media} . "\\r\\ncontent-length: {$cut}\\r\\nconnection: close\\r\\n\\r\\n");
                     fwrite(\$sock, substr(\$whole, 0, {$cut}));
+                } elseif ('coded' === '{$kind}') {
+                    \$turn = (\$turn ?? -1) + 1;
+                    \$zip = fn (\$size) => gzencode(bin2hex(random_bytes(\$size)));
+                    [\$text, \$more] = [[\$zip(100000), 0], ['down', 0], [substr(\$zip(32768), 0, -8), 1000]][\$turn % 3];
+                    fwrite(\$sock, "HTTP/1.1 503 Down\\r\\ncontent-type: application/json\\r\\ncontent-encoding: gzip\\r\\ncontent-length: " . (strlen(\$text) + \$more) . "\\r\\nconnection: close\\r\\n\\r\\n");
+                    // Among the pieces it comes in is a byte on its own, which could begin zlib data.
+                    \$at = min(100, strlen(\$text) - 2);
+                    while (8 !== (ord(\$text[\$at]) & 15) && \$at < strlen(\$text) - 1) { \$at++; }
+                    foreach ([substr(\$text, 0, \$at), \$text[\$at], substr(\$text, \$at + 1)] as \$piece) {
+                        fwrite(\$sock, \$piece);
+                        usleep(20000);
+                    }
+                    if (0 < \$more) { \$open[] = \$sock; continue; }
+                } elseif ('took' === '{$kind}') {
+                    stream_set_timeout(\$sock, 2);
+                    \$body = (string)stream_get_contents(\$sock);
+                    \$size = preg_match('/^content-length: *(\\d+)/im', \$head, \$m) ? (int)\$m[1] : null;
+                    \$came = null === \$size ? str_ends_with(\$body, "\\r\\n0\\r\\n\\r\\n") : \$size <= strlen(\$body);
+                    fwrite(STDOUT, 'ASK ' . (\$came ? 'whole' : 'cut') . "\\n");
+                    fflush(STDOUT);
                 } else {
                     // A range is answered whole from its start; each asked start is reported.
                     \$start = preg_match('/\\r?\\nrange: *bytes=(\\d+)-/i', "\\n" . \$head, \$m) ? (int)\$m[1] : null;
@@ -2232,10 +2076,10 @@ class BinaryTest extends TestCase
         if (null !== self::writeSlot()) {
             $names[] = 'H22 B10 put';
             if (self::has('fs')) {
-                array_push($names, 'H8 path source', 'H37 path source');
+                array_push($names, 'H8 path source', 'H37 path source', 'grown file');
             }
             if (self::has('stream')) {
-                array_push($names, 'stream size', 'H15 release', 'H19 slow transport');
+                array_push($names, 'stream size', 'stream zero', 'stream surplus', 'H15 release', 'H19 slow transport');
             }
         }
         if ([] !== $found['multipart']) {
@@ -2256,6 +2100,7 @@ class BinaryTest extends TestCase
         $found = self::found();
         $names = [];
         if (null !== self::readSlot()) {
+            $names[] = 'coded refusal';
             if (self::has('stream')) {
                 $names[] = 'H23 slow reader';
             }
@@ -2279,6 +2124,9 @@ class BinaryTest extends TestCase
         }
         if ([] !== $found['write']) {
             $names[] = 'H34 raw body';
+            if (self::has('stream')) {
+                $names[] = 'failed source';
+            }
         }
         $out = [];
         foreach ($names as $n) {
@@ -2985,6 +2833,7 @@ class BinaryTest extends TestCase
             case self::H46_CONTINUATION:
             case self::H46_FIRST:
                 // A transport of the caller's may return an answer and an error at once.
+                // A project may start retry for every client: one body serves one attempt.
                 $first = self::H46_FIRST === $name;
                 $full = self::kfull();
                 $besideError = function (?object $body) use ($read, $first): array {
@@ -3000,7 +2849,9 @@ class BinaryTest extends TestCase
                         return [$answer, new \RuntimeException('read: connection reset by peer')];
                     };
                     try {
-                        self::h(self::via($fetch, ['attempts' => 2]), $read)->save(self::tmpdir() . '/e.bin');
+                        $sdk = self::client(['attempts' => 2], ['base' => 'http://api.test',
+                            'system' => ['fetch' => $fetch]], ['retry' => ['active' => false]]);
+                        self::h($sdk, $read)->save(self::tmpdir() . '/e.bin');
                     } catch (\Throwable $err) {
                         return [$asked, $err];
                     }
@@ -3375,6 +3226,20 @@ class BinaryTest extends TestCase
                     self::say("binary: hardening: no FIFO on this platform; the FIFO half is not run");
                 }
                 return;
+            case 'grown file':
+                // Empty when it was first sent, and not when it would be sent again.
+                $src = self::hardDir() . '/grown.bin';
+                file_put_contents($src, '');
+                $calls = 0;
+                $sdk = self::via(function () use ($src, &$calls): array {
+                    $calls++;
+                    file_put_contents($src, 'late');
+                    return [self::answer(307, ['location' => '/moved']), null];
+                });
+                $source = $sdk->binary()->path($src);
+                $this->assertSame('binary_source_refused', self::refused(fn () => self::h($sdk, $write)->put($source))->sdk_code);
+                $this->assertSame(1, $calls);
+                return;
             case 'stream size':
                 foreach ([10, 3] as $size) {
                     $sdk = self::via(self::scripted(fn () => self::json('{}'), $calls));
@@ -3382,6 +3247,28 @@ class BinaryTest extends TestCase
                     $this->assertSame('binary_source_refused', self::refused(fn () => self::h($sdk, $write)->put($source))->sdk_code,
                         'size ' . $size);
                 }
+                return;
+            case 'stream zero':
+                $calls = 0;
+                $sdk = self::via(function () use (&$calls): array {
+                    $calls++;
+                    return [self::json('{}'), null];
+                });
+                $source = $sdk->binary()->stream(['abc'], ['size' => 0]);
+                $this->assertSame('binary_source_refused', self::refused(fn () => self::h($sdk, $write)->put($source))->sdk_code);
+                $this->assertSame(0, $calls);
+                return;
+            case 'stream surplus':
+                $got = 0;
+                $sdk = self::via(function (string $_url, array $def) use (&$got): array {
+                    while ('' !== ($piece = $def['body']->read(1))) {
+                        $got += strlen($piece);
+                    }
+                    return [self::json('{}'), null];
+                });
+                $source = $sdk->binary()->stream(['abc', 'de'], ['size' => 3]);
+                $this->assertSame('binary_source_refused', self::refused(fn () => self::h($sdk, $write)->put($source))->sdk_code);
+                $this->assertLessThan(3, $got, 'bytes that went');
                 return;
             case 'H15 release':
                 $stream = fopen('php://temp', 'w+b');
@@ -3465,6 +3352,23 @@ class BinaryTest extends TestCase
         $client = fn (string $base, array $opts = []) => new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => $base, 'auth' => ['active' => false],
             'feature' => ['binary' => array_merge(['active' => true], $opts)]]));
         switch ($name) {
+            case 'coded refusal':
+                $sdk = $client(self::listener('coded'), ['idle' => 2000]);
+                // A program can turn each warning into an exception.
+                $level = error_reporting(E_ALL);
+                set_error_handler(fn (int $no, string $says) => 0 === (error_reporting() & $no) ?
+                    false : throw new \ErrorException($says));
+                try {
+                    foreach (['longer than a preview', 'not compressed at all', 'one that never ends'] as $what) {
+                        $err = self::refused(fn () => self::h($sdk, $read)->bytes());
+                        $this->assertSame([503, 'request_status'], [$err->status, $err->sdk_code],
+                            $what . ': ' . $err->getMessage());
+                    }
+                } finally {
+                    restore_error_handler();
+                    error_reporting($level);
+                }
+                return;
             case 'H23 slow reader':
                 $took = 0;
                 $err = self::refused(function () use ($client, $read, &$took) {
@@ -3591,6 +3495,21 @@ class BinaryTest extends TestCase
                 $this->redirected((string)($write['point']['body']['media'] ?? 'application/octet-stream'),
                     fn ($sdk, $source) => $sdk->{$write['accessor']}()->{$write['op']}(array_merge(
                         self::params($write['point']), $select, ['$body' => $source])));
+                return;
+            case 'failed source':
+                // A request that the far end takes for a whole one stores a file cut short.
+                self::listener('took');
+                self::asks('took');
+                $sdk = $client(self::listener('took'));
+                foreach ([[], ['size' => self::BIG]] as $opts) {
+                    $pieces = (function (): \Generator {
+                        yield str_repeat('x', 200000);
+                        throw new \RuntimeException('lost');
+                    })();
+                    $this->assertSame('binary_source_refused', self::refused(fn () =>
+                        self::h($sdk, self::writeSlot())->put($sdk->binary()->stream($pieces, $opts)))->sdk_code);
+                }
+                $this->assertSame(['cut', 'cut'], self::asks('took'));
                 return;
         }
         throw new \LogicException('no transport case ' . $name);
@@ -3851,7 +3770,8 @@ class BinaryTest extends TestCase
             } catch (\Throwable $_e) {
             }
             $create = $config['entity'][$ename]['op']['create']['points'][0] ?? null;
-            if (null === $create || !is_string($dialect)) {
+            // An upload in parts has a suite of its own.
+            if (null === $create || !is_string($dialect) || 'parts' === $dialect) {
                 continue;
             }
             $out[] = ['entity' => $ename, 'accessor' => $accessor, 'dialect' => $dialect,
@@ -4064,6 +3984,7 @@ class BinaryTest extends TestCase
         'H32: an offset short of what was sent is continued from',
         'H32: an append the server takes no bytes of is a failure',
         'H32: an empty source completes the session the dialect\'s way',
+        'a stream that declares no bytes and gives some is refused by send()',
         'H32: the IETF upload ends only when the server says it is complete',
         'H32: an IETF append answered with Upload-Complete alone took all it was sent',
         'H32: an IETF upload whose target refuses it is over',
@@ -4429,11 +4350,25 @@ class BinaryTest extends TestCase
                 return;
 
             case 'H32: an empty source completes the session the dialect\'s way':
+                foreach (self::has('stream') ? [false, true] : [false] as $streamed) {
+                    $s = self::scriptedSession($ref);
+                    [$sdk, $ent] = self::scriptedOpen($ref, $s, [], 0);
+                    $source = $streamed ? $sdk->binary()->stream([], ['size' => 0]) : '';
+                    $this->assertSame($ent, $ent->send($source));
+                    $this->assertSame('ietf' === $ref['dialect'] ? ['?1'] : [], $s['puts']);
+                    $this->assertTrue($s['complete'], 'the server does not hold the upload complete');
+                }
+                return;
+
+            case 'a stream that declares no bytes and gives some is refused by send()':
+                if (!self::has('stream')) {
+                    return;
+                }
                 $s = self::scriptedSession($ref);
-                [, $ent] = self::scriptedOpen($ref, $s, [], 0);
-                $this->assertSame($ent, $ent->send(''));
-                $this->assertSame('ietf' === $ref['dialect'] ? ['?1'] : [], $s['puts']);
-                $this->assertTrue($s['complete'], 'the server does not hold the upload complete');
+                [$sdk, $ent] = self::scriptedOpen($ref, $s, [], 0);
+                $source = $sdk->binary()->stream(['abc'], ['size' => 0]);
+                $this->assertSame('binary_source_refused', self::refused(fn () => $ent->send($source))->sdk_code);
+                $this->assertSame(0, $s['patches']);
                 return;
 
             case 'H32: the IETF upload ends only when the server says it is complete':

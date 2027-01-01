@@ -245,11 +245,24 @@ pub struct BodyPlan {
     // What a source threw while the transport read it, which the transport
     // reports as its own failure.
     pub failure: RefCell<Option<ProjectNameError>>,
+    // Read to its end before its request: an attempt has nothing to open.
+    seen: std::cell::Cell<bool>,
 }
 
 impl BodyPlan {
     pub fn new(parts: Vec<PlanPart>, ty: Option<String>) -> BodyPlan {
-        BodyPlan { parts, ty, failure: RefCell::new(None) }
+        BodyPlan { parts, ty, failure: RefCell::new(None), seen: std::cell::Cell::new(false) }
+    }
+
+    // A request that declares no bytes is whole with its headers, so what its
+    // sources give is seen before they go.
+    pub fn check_empty(self: &Rc<Self>, ctx: &Rc<Context>) -> Result<(), ProjectNameError> {
+        if Some(0) == self.size() {
+            let mut body = PlanReader { plan: self.clone(), ctx: ctx.clone(), at: 0, cur: None, transfer: None };
+            body.read(&mut [0u8]).map_err(|e| sdk_error(&e).unwrap_or_else(|| stream_failed(&e)))?;
+            self.seen.set(true);
+        }
+        Ok(())
     }
 
     pub fn size(&self) -> Option<u64> {
@@ -292,7 +305,8 @@ impl BodyPlan {
             t.attempt += 1;
             t.count = 0;
         }
-        PlanReader { plan: self.clone(), ctx: ctx.clone(), at: 0, cur: None, transfer }
+        let at = if self.seen.get() { self.parts.len() } else { 0 };
+        PlanReader { plan: self.clone(), ctx: ctx.clone(), at, cur: None, transfer }
     }
 
     pub fn to_value(&self) -> Value {

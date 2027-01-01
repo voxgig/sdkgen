@@ -28,90 +28,49 @@ import pytest
 
 from projectname_sdk import ProjectNameSDK
 
+from test.feature.binary.binary_support import (
+    CONFIG,
+    PROBE,
+    SET_HEADERS,
+    TRANSFER_HEADERS,
+    has,
+    Let as _Let,
+    accessors as _accessors,
+    action as _action,
+    arm as _arm,
+    call_args as _call,
+    client_of as _client,
+    declared as _declared,
+    handle as _handle,
+    held as _held,
+    in_time as _in_time,
+    label as _label,
+    lacking as _lacking,
+    params as _params,
+    partials as _partials,
+    points as _points,
+    raw_binary as _raw_binary,
+    refused as _refused,
+    say as _say,
+    settle as _settle,
+    sha as _sha,
+)
 from test.runner import at_path
 
 
 ETAG = '"v1"'
 SIZE = 70000
 
-PROBE = ProjectNameSDK(at_path({"base": "http://127.0.0.1:1", "auth": {"active": False}}))
-CONFIG = PROBE.get_root_ctx().config
-# The plugins this SDK was generated with, as the active feature holds them.
-PLUGINS = sorted(p for p in ProjectNameSDK(at_path({
-    "base": "http://127.0.0.1:1", "auth": {"active": False}, "feature": {"binary": {"active": True}},
-}))._binary._plugins if p is not None)
-
 RAN = {"ran": 0, "failed": 0}
-
-
-# pytest's progress dots share stdout, so a suite line starts a line of its own.
-def _say(*lines):
-    print("\n" + "\n".join(lines))
-
-
-def has(plugin):
-    return plugin in PLUGINS
-
-
-def _accessors(client):
-    out = {}
-    for attr in dir(client):
-        if not attr[:1].isupper():
-            continue
-        acc = getattr(client, attr, None)
-        if not callable(acc):
-            continue
-        try:
-            ent = acc()
-        except Exception:
-            continue
-        getname = getattr(ent, "get_name", None)
-        if callable(getname) and getname() in (CONFIG.get("entity") or {}):
-            out[getname()] = attr
-    return out
-
-
-# What a call on the point needs: its path parameters, and the fields its
-# selector requires.
-def _params(point):
-    out = {}
-    for part in point.get("parts") or []:
-        m = re.fullmatch(r"\{(.+)\}", str(part))
-        if m is not None:
-            out[m.group(1)] = "p1"
-    for param in (point.get("args") or {}).get("params") or []:
-        if isinstance(param, dict) and isinstance(param.get("name"), str):
-            out[param["name"]] = "p1"
-    for key in (point.get("select") or {}).get("exist") or []:
-        out[key] = "p1"
-    return out
-
-
-# The arguments of an operation's call on the point, beside the extra given.
-def _call(point, extra=None):
-    action = _action(point)
-    return dict(_params(point), **({} if action is None else {"$action": action}), **(extra or {}))
 
 
 def _url(point):
     return "/" + "/".join("p1" if str(p).startswith("{") else str(p) for p in point.get("parts") or [])
 
 
-def _action(point):
-    return (point.get("select") or {}).get("$action")
-
-
 # An upload session entity's model fact, as its class carries it.
 def _session_of(accessor):
     return getattr(getattr(PROBE, accessor)(), "BINARY_SESSION", None)
-
-
-def _points(ops, opname):
-    return [p for p in (ops.get(opname) or {}).get("points") or [] if p.get("active") is not False]
-
-
-def _raw_binary(side):
-    return "raw" == (side or {}).get("kind") and (side or {}).get("binary") is True
 
 
 # The slots, as the generator defines them: an action's (or the entity's own)
@@ -150,10 +109,6 @@ def _slots():
     return {way: [slot for slot in found if _reached(slot)] for way, found in out.items()}
 
 
-# Headers that state a transfer's length, range or condition.
-TRANSFER_HEADERS = ("accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range")
-
-
 # Whether a call reaches a slot's endpoint without a transfer header, for which the
 # suite has no value: else it is left out, by name. A call reaches its operation's
 # only endpoint, and the only one without an action, whatever it lacks.
@@ -170,17 +125,6 @@ def _reached(slot):
                      " left out, its endpoint requires " + wire)
                 return False
     return True
-
-
-# Headers that the client, a transfer, or a feature that is on, sends by itself.
-SET_HEADERS = (*TRANSFER_HEADERS, "accept", "content-digest", "content-type", "cookie",
-               "idempotency-key", "repr-digest", "traceparent", "user-agent", "x-client-id",
-               "x-request-id", "x-span-id", "x-trace-id",
-               *(name.lower() for name in (CONFIG.get("options") or {}).get("headers") or {}))
-
-
-def _declared(point, kind):
-    return [arg for arg in (point.get("args") or {}).get(kind) or [] if isinstance(arg, dict)]
 
 
 # A value of its own for the nth argument, where its type is a plain one.
@@ -239,49 +183,6 @@ def _expected(args):
                   "=" + str(arg["value"]) for arg in args)
 
 
-# The listener finds a file by its route, to which a project may add a prefix.
-def _client(base, opts=None, sdkopts=None, feature=None):
-    plain = {"auth": {"active": False}, "path": {"prefix": "", "suffix": ""}}
-    return ProjectNameSDK(at_path(dict({**plain, **(sdkopts or {})}, base=base,
-                                       feature={"binary": dict(opts or {}, active=True), **(feature or {})})))
-
-
-# What a slot's entity holds: what the endpoint requires, less each transfer header, and
-# less any other header sent by itself where the endpoint is its operation's only one.
-def _held(slot):
-    out = _params(slot["point"])
-    lone = 1 == len(_points(CONFIG["entity"][slot["entity"]]["op"], slot["op"]))
-    for arg in _declared(slot["point"], "header"):
-        if str(arg.get("orig") or arg["name"]).lower() in (SET_HEADERS if lone else TRANSFER_HEADERS):
-            out.pop(arg["name"], None)
-    return out
-
-
-def _arm(ent, slot):
-    ent.data_set(_held(slot))
-    ent.match_set(_held(slot))
-
-
-def _handle(sdk, slot):
-    ent = getattr(sdk, slot["accessor"])()
-    _arm(ent, slot)
-    return ent, (ent.binary() if "" == slot["slot"] else ent.binary(slot["slot"]))
-
-
-def _refused(fn, code=None):
-    try:
-        fn()
-    except Exception as err:
-        if code is not None:
-            assert code == getattr(err, "code", None), (code, getattr(err, "code", None), str(err))
-        return err
-    raise AssertionError("expected a refusal")
-
-
-def _sha(alg, body):
-    return alg + "=:" + base64.b64encode(hashlib.new(alg.replace("-", ""), body).digest()).decode() + ":"
-
-
 _TMPDIRS = []
 
 
@@ -338,10 +239,6 @@ class _Recording:
         text = raw.decode("utf-8", errors="replace")
         return {"status": status, "statusText": reason, "headers": headers,
                 "json": lambda: json.loads(text), "body": text}, None
-
-
-def _label(slot):
-    return slot["entity"] + "." + slot["op"] + ("" if "" == slot["slot"] else ":" + slot["slot"])
 
 
 def _read_cases(slot):
@@ -734,6 +631,15 @@ def _write_cases(slot):
             assert _label(slot) not in text, text
             assert "secret-name" not in text, text
 
+        @add("a file that holds no bytes arrives with a length of zero")
+        def _(net):
+            file = os.path.join(_tmpdir(), "empty.bin")
+            open(file, "wb").close()
+            sdk = _client(net.base)
+            _handle(sdk, slot)[1].put(sdk.binary.path(file))
+            sent = net.arrivals[0]
+            assert (b"", "0") == (sent["body"], sent["headers"].get("content-length"))
+
         @add("a file upload is marked a transfer, with a reopen for another attempt")
         def _(net):
             file = os.path.join(_tmpdir(), "up.bin")
@@ -763,6 +669,13 @@ def _write_cases(slot):
             h.put(src)
             assert content == net.arrivals[0]["body"]
             _refused(lambda: h.put(src), "binary_source_spent")
+
+        @add("a stream that holds no bytes arrives with a length of zero")
+        def _(net):
+            sdk = _client(net.base)
+            _handle(sdk, slot)[1].put(sdk.binary.stream(iter(()), {"size": 0}))
+            sent = net.arrivals[0]
+            assert (b"", "0") == (sent["body"], sent["headers"].get("content-length"))
 
         @add("a streamed upload is marked a transfer, with no reopen")
         def _(net):
@@ -832,14 +745,6 @@ NOSLOT = not (FOUND["read"] or FOUND["write"] or FOUND["multipart"])
 slotted = pytest.mark.skipif(NOSLOT, reason="this SDK declares no binary slot")
 READ = False if FOUND["read"] else "this SDK declares no binary slot to read"
 
-
-# A block that needs what this SDK lacks is left out, and says so once, with
-# its counted line at zero.
-def _lacking(block, why):
-    if why:
-        at = "binary: " + ("" if "" == block else block + " ")
-        _say(at + "skipped, " + why, at + "ran 0 case(s), 0 failed")
-    return why
 
 CASES = [c for s in FOUND["read"] for c in _read_cases(s)] + \
     [c for s in FOUND["write"] for c in _write_cases(s)] + \
@@ -1022,25 +927,6 @@ def _store_client(slot, extra=None):
         "entity": {slot["entity"]: {"p1": _params(slot["point"])}},
         "binary": {slot["entity"]: {"p1": {slot["slot"] or "$body": seed}}},
     }, at_path({"feature": {"binary": {"active": True}}}))
-
-
-# Runs a call on a thread of its own, so one that never returns fails its case.
-def _in_time(call):
-    out = []
-
-    def run():
-        try:
-            out.append((call(), None))
-        except BaseException as err:
-            out.append((None, err))
-
-    thread = threading.Thread(target=run, daemon=True)
-    thread.start()
-    thread.join(20)
-    assert out, "the call did not return"
-    if out[0][1] is not None:
-        raise out[0][1]
-    return out[0][0]
 
 
 # The handle that writes a slot, on an entity whose match serves its read too.
@@ -1878,33 +1764,9 @@ class _Endless:
         self.closed = True
 
 
-# A body that gives its pieces a read at a time and counts each time it is
-# let go. A piece that is an exception is raised; a function is called.
-class _Let:
-    def __init__(self, *pieces):
-        self.pieces, self.released = list(pieces), 0
-
-    def read(self, _size=-1):
-        if not self.pieces:
-            return b""
-        piece = self.pieces.pop(0)
-        if callable(piece):
-            piece = piece()
-        if isinstance(piece, BaseException):
-            raise piece
-        return piece
-
-    def close(self):
-        self.released += 1
-
-
 def _err_text(err):
     return str(err) + repr(err) + json.dumps({"result": getattr(err, "result", None),
                                               "spec": getattr(err, "spec", None)}, default=str)
-
-
-def _partials(directory):
-    return [n for n in os.listdir(directory) if n.endswith(".part")]
 
 
 def _mkfifo(path):
@@ -1913,13 +1775,6 @@ def _mkfifo(path):
         return True
     except (AttributeError, OSError):
         return False
-
-
-def _settle(until):
-    for _ in range(200):
-        if until():
-            return
-        threading.Event().wait(0.005)
 
 
 # The hardening of a resumed download: a token's partial, its continuation
@@ -2445,7 +2300,8 @@ def _resume_hardening_cases():
         expect(1 == w.released, "timed: released %d" % w.released)
         assert not problems, "; ".join(problems)
 
-    # A transport of the caller's may return an answer and an error at once.
+    # A transport of the caller's may return an answer and an error at once. The project
+    # may start retry for every client: one body serves one attempt.
     def beside_error(given, first=None):
         calls = []
 
@@ -2454,7 +2310,8 @@ def _resume_hardening_cases():
             if first is not None and 1 == len(calls):
                 return first(), None
             return given(), ConnectionResetError("read: connection reset by peer")
-        sdk = _client("http://api.test", {"attempts": 2}, {"system": {"fetch": fetch}})
+        sdk = _client("http://api.test", {"attempts": 2}, {"system": {"fetch": fetch}},
+                      {"retry": {"active": False}})
         err = _refused(lambda: _handle(sdk, read)[1].save(os.path.join(_tmpdir(), "e.bin")))
         return len(calls), err
 
@@ -2961,6 +2818,22 @@ def _hardening_cases(stall_base):
                 assert time.monotonic() - began < 5
                 assert "binary_source_refused" == done[0].code, str(done[0])
 
+            @add("an empty file that has grown when it is sent again is refused")
+            def _():
+                src = os.path.join(_tmpdir(), "grown.bin")
+                open(src, "wb").close()
+
+                def reply(u, d, n):
+                    with open(src, "wb") as f:
+                        f.write(b"late")
+                    return _answer(307, {"location": "/moved"})
+
+                s = _Scripted(reply)
+                sdk = _via(s)
+                source = sdk.binary.path(src)
+                _refused(lambda: _handle(sdk, write)[1].put(source), "binary_source_refused")
+                assert 1 == len(s.calls), len(s.calls)
+
         if has("stream"):
             @add("a stream source declaring more bytes than it yields, or fewer, is refused")
             def _():
@@ -2969,6 +2842,51 @@ def _hardening_cases(stall_base):
                     source = sdk.binary.stream(iter([bytes(5)]), {"size": size})
                     err = _refused(lambda: _handle(sdk, write)[1].put(source), "binary_source_refused")
                     assert said in str(err), str(err)
+
+            @add("a stream that declares no bytes and gives some sends nothing")
+            def _():
+                s = _Scripted(ok200)
+                sdk = _via(s)
+                source = sdk.binary.stream(iter([bytes(3)]), {"size": 0})
+                _refused(lambda: _handle(sdk, write)[1].put(source), "binary_source_refused")
+                assert [] == s.calls, len(s.calls)
+
+            @add("a source that fills one buffer again for each piece has every piece sent as it was given")
+            def _():
+                def refill():
+                    piece = bytearray(1000)
+                    for n in (1, 2, 3, 0):
+                        piece[:] = bytes([n]) * 1000
+                        if n:
+                            yield piece
+
+                want = b"".join(bytes([n]) * 1000 for n in (1, 2, 3))
+                for opts in ({"size": 3000}, {}):
+                    s, got = _Scripted(ok200), []
+
+                    def fetch(fullurl, fetchdef):
+                        got.extend(iter(lambda: fetchdef["body"].read(65536), b""))
+                        return s.reply(fullurl, fetchdef, 1), None
+
+                    s.fetch = fetch
+                    sdk = _via(s)
+                    _handle(sdk, write)[1].put(sdk.binary.stream(refill(), opts))
+                    assert want == b"".join(got), opts
+
+            @add("a stream longer than it declares gives no request the whole of that length")
+            def _():
+                s, got = _Scripted(ok200), []
+
+                def fetch(fullurl, fetchdef):
+                    for piece in iter(lambda: fetchdef["body"].read(65536), b""):
+                        got.append(len(piece))
+                    return s.reply(fullurl, fetchdef, 1), None
+
+                s.fetch = fetch
+                sdk = _via(s)
+                source = sdk.binary.stream(iter([bytes(3), bytes(2)]), {"size": 3})
+                _refused(lambda: _handle(sdk, write)[1].put(source), "binary_source_refused")
+                assert sum(got) < 3, got
 
             @add("H15: an upload answered early releases its stream source")
             def _():
@@ -3363,7 +3281,8 @@ def _sessions():
         accessor = acc.get(ename)
         fact = None if accessor is None else _session_of(accessor)
         points = (((CONFIG["entity"][ename].get("op") or {}).get("create") or {}).get("points") or [])
-        if fact is None or not points:
+        # An upload in parts has a suite of its own.
+        if fact is None or not points or "parts" == fact.get("dialect"):
             continue
         out.append({"entity": ename, "accessor": accessor, "dialect": fact.get("dialect"),
                     "path": "/" + "/".join(str(p) for p in points[0].get("parts") or [])})
@@ -3930,11 +3849,23 @@ def _session_cases():
 
     @add("H32: an empty source completes the session the dialect's way")
     def _(ref):
+        for streamed in (False, True) if has("stream") else (False,):
+            s = _ScriptedSession(ref)
+            sdk, ent = _scripted_open(ref, s, {}, 0)
+            source = sdk.binary.stream(iter(()), {"size": 0}) if streamed else b""
+            assert ent.send(source) is ent
+            assert s.puts == (["?1"] if "ietf" == ref["dialect"] else [])
+            assert s.complete, "the server does not hold the upload complete"
+
+    @add("a stream that declares no bytes and gives some is refused by send()")
+    def _(ref):
+        if not has("stream"):
+            return
         s = _ScriptedSession(ref)
-        _, ent = _scripted_open(ref, s, {}, 0)
-        assert ent.send(b"") is ent
-        assert s.puts == (["?1"] if "ietf" == ref["dialect"] else [])
-        assert s.complete, "the server does not hold the upload complete"
+        sdk, ent = _scripted_open(ref, s, {}, 0)
+        source = sdk.binary.stream(iter([bytes(3)]), {"size": 0})
+        _refused(lambda: ent.send(source), "binary_source_refused")
+        assert 0 == s.patches
 
     @add("H32: the IETF upload ends only when the server says it is complete")
     def _(ref):

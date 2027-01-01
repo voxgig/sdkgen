@@ -1395,8 +1395,9 @@ private:
 
     int max = exchange_->retries;
     int attempt = 0;
+    Value def = fetchdef;
     for (;;) {
-      Value out = inner(ctx, sent, fetchdef);
+      Value out = inner(ctx, sent, def);
 
       if (attempt >= max || !spent(out)) return out;
 
@@ -1421,8 +1422,11 @@ private:
         current = refresh->token;
       }
       util::cancelBody(out);
+      const std::optional<Value> again = util::resend(def);
+      if (!again) throw util::bodySpent(ctx, out, nullptr, "repeated with the new token");
+      def = *again;
       token = current;
-      sent = reauth(sent, fetchdef, token);
+      sent = reauth(sent, def, token);
       attempt++;
     }
   }

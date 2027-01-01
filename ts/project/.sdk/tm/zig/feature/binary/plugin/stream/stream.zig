@@ -14,6 +14,7 @@ const StreamContent = struct {
     size: ?u64,
     spent: bool = false,
     closed: bool = false,
+    ended: bool = false,
     count: u64 = 0,
 
     fn spentOf(p: *anyopaque) bool {
@@ -46,15 +47,34 @@ const StreamContent = struct {
         return .{ .ok = .{ .ptr = p, .readFn = read, .closeFn = close } };
     }
 
+    // The caller's own failure is named by its code, its message not repeated.
+    fn ask(self: *StreamContent, buf: []u8) binary.ReadResult {
+        return switch (self.reader.read(buf)) {
+            .err => |e| .{ .err = if (std.mem.startsWith(u8, e.code, "binary_")) e else SdkError.make("binary_source_refused", std.fmt.allocPrint(h.A(), "The stream source failed while it was sent ({s}).", .{e.code}) catch "") },
+            .n => |n| .{ .n = n },
+        };
+    }
+
     // The caller's reader, held to the size its source declared.
     fn read(p: *anyopaque, buf: []u8) binary.ReadResult {
         const self: *StreamContent = @ptrCast(@alignCast(p));
-        // The caller's own failure is named by its code, its message not repeated.
-        const n = switch (self.reader.read(buf)) {
-            .err => |e| return .{ .err = if (std.mem.startsWith(u8, e.code, "binary_")) e else SdkError.make("binary_source_refused", std.fmt.allocPrint(h.A(), "The stream source failed while it was sent ({s}).", .{e.code}) catch "") },
+        if (self.ended) return .{ .n = 0 };
+        const n = switch (self.ask(buf)) {
+            .err => |e| return .{ .err = e },
             .n => |n| n,
         };
         self.count += n;
+        // A request is whole with the bytes declared, so the last go once the source has ended.
+        if (0 < n and self.size != null and self.size.? == self.count) {
+            var one: [1]u8 = undefined;
+            switch (self.ask(&one)) {
+                .err => |e| return .{ .err = e },
+                .n => |more| {
+                    self.ended = 0 == more;
+                    self.count += more;
+                },
+            }
+        }
         if (self.size) |size| {
             if (size < self.count) {
                 return .{ .err = SdkError.make("binary_source_refused", std.fmt.allocPrint(h.A(), "A stream source gave more than the {d} bytes it declared.", .{size}) catch "") };

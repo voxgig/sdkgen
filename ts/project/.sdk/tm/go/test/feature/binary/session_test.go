@@ -82,7 +82,11 @@ func errOf(v reflect.Value) error {
 }
 
 func (s *session) send(source any, opts map[string]any, ctrl map[string]any) (any, error) {
-	out := s.v.MethodByName("Send").Call([]reflect.Value{reflect.ValueOf(context.Background()),
+	return s.sendIn(context.Background(), source, opts, ctrl)
+}
+
+func (s *session) sendIn(gctx context.Context, source any, opts, ctrl map[string]any) (any, error) {
+	out := s.v.MethodByName("Send").Call([]reflect.Value{reflect.ValueOf(gctx),
 		anyArg(source), mapArg(opts), mapArg(ctrl)})
 	return out[0].Interface(), errOf(out[1])
 }
@@ -134,7 +138,8 @@ func sessions() []sessionRef {
 		token, _ := sessionOf(entityOf(probe, accessor)).token()
 		dialect, _ := token["dialect"].(string)
 		points, _ := vsGet(entities[ename], "op", "create", "points").([]any)
-		if 0 == len(points) || "" == dialect {
+		// An upload in parts has a suite of its own.
+		if 0 == len(points) || "" == dialect || "parts" == dialect {
 			continue
 		}
 		point, _ := points[0].(map[string]any)
@@ -1093,21 +1098,44 @@ func sessionCases() []sessionCase {
 	})
 
 	add("H32: an empty source completes the session the dialect's way", func(t *testing.T, ref sessionRef, _ *sessionListener, _ string) {
+		for _, streamed := range []bool{false, true} {
+			if streamed && !has["stream"] {
+				continue
+			}
+			s := scriptedSession(ref, sessionScript{})
+			client, ent := scriptedOpen(t, ref, s, nil, 0)
+			var source any = []byte{}
+			if streamed {
+				source, _ = client.Binary.Stream(bytes.NewReader(nil), map[string]any{"size": 0})
+			}
+			got, err := ent.send(source, nil, nil)
+			if nil != err || got != any(ent.ent) {
+				t.Fatalf("send: %v", err)
+			}
+			s.mu.Lock()
+			puts, complete := append([]string(nil), s.puts...), s.complete
+			s.mu.Unlock()
+			want := []string{}
+			if "ietf" == ref.dialect {
+				want = []string{"?1"}
+			}
+			if fmt.Sprint(puts) != fmt.Sprint(want) || !complete {
+				t.Fatalf("appends %v, complete %v", puts, complete)
+			}
+		}
+	})
+
+	add("a stream that declares no bytes and gives some is refused by send()", func(t *testing.T, ref sessionRef, _ *sessionListener, _ string) {
+		if !has["stream"] {
+			return
+		}
 		s := scriptedSession(ref, sessionScript{})
-		_, ent := scriptedOpen(t, ref, s, nil, 0)
-		got, err := ent.send([]byte{}, nil, nil)
-		if nil != err || got != any(ent.ent) {
-			t.Fatalf("send: %v", err)
-		}
-		s.mu.Lock()
-		puts, complete := append([]string(nil), s.puts...), s.complete
-		s.mu.Unlock()
-		want := []string{}
-		if "ietf" == ref.dialect {
-			want = []string{"?1"}
-		}
-		if fmt.Sprint(puts) != fmt.Sprint(want) || !complete {
-			t.Fatalf("appends %v, complete %v", puts, complete)
+		client, ent := scriptedOpen(t, ref, s, nil, 0)
+		src, _ := client.Binary.Stream(bytes.NewReader(make([]byte, 3)), map[string]any{"size": 0})
+		_, err := ent.send(src, nil, nil)
+		refused(t, err, "binary_source_refused")
+		if patches, _, _ := s.state(); 0 != patches {
+			t.Fatalf("%d append(s)", patches)
 		}
 	})
 

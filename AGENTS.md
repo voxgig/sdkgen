@@ -1418,13 +1418,13 @@ emitted broken source reached the fleet unchallenged.
   A link to a file that an answer hands out (`bn.link`; `links` in the
   generated config) is a secret whose name need not say so. An SDK looks the
   links up in the call's own records whenever it cleans (`callLinks`) and
-  registers none, since a list holds many. In ts and js, a link that moves a
-  file is registered for its call from that request on, with the headers and
-  form fields it states (`registerStated`). An upload session's URL is
-  registered with the client, since the slot's token outlives the call. What a
-  text holds to mask is found in the text as it came, and masked at once
-  (`maskSpans`): masked one kind after another, the first mask hides what the
-  next looks for.
+  registers none, since a list holds many. In a target that moves files by a
+  link, such a link is registered for its call from that request on, with the
+  headers and form fields it states (`registerStated`). An upload session's
+  URL is registered with the client, since the slot's token outlives the call.
+  What a text holds to mask is found in the text as it came, and masked at
+  once (`maskSpans`): masked one kind after another, the first mask hides what
+  the next looks for.
 - **A body of bytes is DESCRIBED in a cleaned copy, never copied (ADR-006).**
   `clean` used to copy one like any other value, so a failed upload carried
   its file into the error, the explain record, the context a hook serialises

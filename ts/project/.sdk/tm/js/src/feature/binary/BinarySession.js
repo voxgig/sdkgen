@@ -1,7 +1,10 @@
 
 
 const { BinarySourceBase, asSource, toBytes } = require('../../utility/BinaryUtility')
-const { RAW_BODY, headerValue, retryAfterMs } = require('../../utility/MediaUtility')
+const {
+  RAW_BODY, headerValue, readStreamWithin, retryAfterMs,
+} = require('../../utility/MediaUtility')
+const { abortError } = require('../../utility/MakeRequestUtility')
 const { featureOption } = require('../../utility/OptionUtility')
 const { nameMap } = require('../../utility/PlainUtility')
 const { dropHeaders } = require('../../utility/PrepareHeadersUtility')
@@ -228,6 +231,19 @@ class SourceCursor {
       throw ctx.error('binary_source_refused', 'The source ended ' + left +
         ' bytes before the size the session was given.')
     }
+  }
+
+  // No append reads a source that declares no bytes: what it gives is seen here.
+  async checkEmpty(ctx, signal) {
+    if (0 !== this.source.size) return
+    const reader = this.source.openAt(ctx, 0)[Symbol.asyncIterator]()
+    try {
+      await readStreamWithin({ [Symbol.asyncIterator]: () => reader }, 0, signal)
+    }
+    catch (err) {
+      throw abortError(ctx, err, signal)
+    }
+    this.#reader = this.replayable ? undefined : reader
   }
 
   // The caller's source is let go: a stream returned or cancelled.
@@ -717,6 +733,7 @@ class BinarySessions {
     state.size = size
 
     await this.#verify(ctx, state, cursor, first.offset)
+    await cursor.checkEmpty(ctx, ctrl?.signal)
     way.keep?.(state)
 
     let offset = first.offset

@@ -303,6 +303,26 @@ class ProjectNameResultBody
         return substr($out, 0, $max);
     }
 
+    // What an answer that carries no file says of it: the start of a text body,
+    // and none of any other.
+    /**
+     * @param ProjectNameContext $ctx
+     * @param ProjectNameResponse $response
+     * @return string
+     */
+    public static function answerDetail(ProjectNameContext $ctx, ProjectNameResponse $response): string
+    {
+        $type = ProjectNameMedia::headerValue($response->headers, 'content-type');
+        $text = '';
+        if (ProjectNameMedia::isBinaryResponse(null, $type)) {
+            self::cancel($response->stream ?? $response->body);
+        } else {
+            $text = self::boundedText($response, ProjectNameTransfer::ERROR_BODY_MAX);
+        }
+        return "HTTP {$response->status}, content-type " . ('' === $type ? 'none' : $type) .
+            ('' === trim($text) ? '' : ', body: ' . self::preview($ctx, $text));
+    }
+
     // A body that is not JSON. An HTTP failure keeps its own error, with the
     // response described; otherwise the code tells a wrong content type from
     // malformed JSON.

@@ -1293,6 +1293,61 @@ defmodule ProjectName.SecretsTest do
       assert length(token(r)) == 2
     end
 
+    # A body that is read once goes out again only from a fresh copy; the calls
+    # after it carry the renewed token either way.
+    test "a refused stream goes out again from a fresh copy, or not at all" do
+      System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
+
+      stream = fn ->
+        {:ok, left} = Agent.start_link(fn -> ["FILE"] end)
+
+        once =
+          Stream.resource(fn -> nil end, fn _ ->
+            case Agent.get_and_update(left, &{&1, []}) do
+              [] -> {:halt, nil}
+              given -> {given, nil}
+            end
+          end, fn _ -> nil end)
+
+        fn acc, fun -> Enumerable.reduce(once, acc, fun) end
+      end
+
+      sent = fn given ->
+        r = recorder(%{api: [401, 200]})
+        {:ok, bodies} = Agent.start_link(fn -> [] end)
+
+        fetch = fn url, fetchdef ->
+          if not String.ends_with?(url, "/" <> r.path) do
+            body = S.getprop(fetchdef, "body")
+            Agent.update(bodies, &(&1 ++ [if(body == nil, do: "none", else: Enum.join(body))]))
+          end
+
+          r.fetch.(url, fetchdef)
+        end
+
+        client = exchange_sdk(%{r | fetch: fetch})
+        ctx = ProjectName.Context.new(S.jm(["opname", "direct"]), S.getprop(client, "_rootctx"))
+        fetchdef = ProjectName.prepare(client, S.jm(["path", "/thing"]))
+        Enum.each([{"method", "PUT"} | given], fn {k, v} -> S.setprop(fetchdef, k, v) end)
+        {res, err} = ProjectName.Utility.fetcher(ctx, S.getprop(fetchdef, "url"), fetchdef)
+        {client, r, Agent.get(bodies, & &1), res, err}
+      end
+
+      {_, r, bodies, res, nil} = sent.([{"body", stream.()}, {"reopen", stream}])
+      assert {S.getprop(res, "status"), bodies, length(token(r))} == {200, ["FILE", "FILE"], 2}
+      assert auth_is(Enum.at(api(r), 1), "ACCESS02")
+
+      {client, r, bodies, _, err} = sent.([{"body", stream.()}])
+      assert {err && err.code, bodies, length(token(r))} == {"binary_source_spent", ["FILE"], 2}
+      assert String.contains?(err.msg, "(status 401)"), err.msg
+      ProjectName.direct(client, S.jm(["path", "/thing"]))
+      assert length(token(r)) == 2
+      assert auth_is(Enum.at(api(r), 1), "ACCESS02")
+
+      {_, _, bodies, res, nil} = sent.([])
+      assert {S.getprop(res, "status"), bodies} == {200, ["none", "none"]}
+    end
+
     test "a status outside exchange.statuses is not an expiry" do
       System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
 

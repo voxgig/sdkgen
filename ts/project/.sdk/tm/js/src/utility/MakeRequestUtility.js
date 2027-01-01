@@ -134,10 +134,10 @@ function maxBuffer(ctx) {
 /**
  * @param {Context} ctx
  * @param {any} err
+ * @param {any} [signal]
  * @returns {any}
  */
-function abortError(ctx, err) {
-  const signal = ctx.ctrl?.signal
+function abortError(ctx, err, signal = ctx.ctrl?.signal) {
   if (true !== signal?.aborted) {
     return err
   }

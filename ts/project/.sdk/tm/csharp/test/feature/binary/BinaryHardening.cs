@@ -375,6 +375,22 @@ public partial class BinaryTest
     private static string ErrText(ProjectNameError err) =>
         err.Message + JsonSerializer.Serialize(err.ToRecord()) + err;
 
+    // Hands a call a stream that gives nothing and never ends, and a signal set after 30 ms.
+    private static void EndsAtOnce(Action<IEnumerable<byte[]>, Dictionary<string, object?>> run)
+    {
+        var never = new ManualResetEventSlim();
+        IEnumerable<byte[]> Stalled()
+        {
+            never.Wait(30_000);
+            yield break;
+        }
+        using var cts = new CancellationTokenSource(30);
+        var began = System.Diagnostics.Stopwatch.StartNew();
+        RefusedAs("request_aborted", () => run(Stalled(), Map(("signal", cts.Token))));
+        never.Set();
+        Check(began.ElapsedMilliseconds < 5000, "the call waited for its stream");
+    }
+
     private static ProjectNameError RefusedAs(string code, Action what)
     {
         var err = Refused(what);
@@ -1680,6 +1696,22 @@ public partial class BinaryTest
                         File.Delete(path);
                     }
                 });
+
+                Add("an empty file that has grown when it is sent again is refused", () =>
+                {
+                    var path = Path.Combine(Tmpdir(), "late.bin");
+                    File.WriteAllBytes(path, Array.Empty<byte>());
+                    var s = new Script((_, _, _) =>
+                    {
+                        File.WriteAllBytes(path, new byte[4]);
+                        return Answer(307, new Dictionary<string, string> { ["location"] = "/moved" }, null);
+                    });
+                    var sdk = Via(s);
+                    var src = BinarySource.Path(sdk, path);
+                    var (_, h) = HandleOf(sdk, write);
+                    RefusedAs("binary_source_refused", () => h.Put(src));
+                    Check(1 == s.Calls.Count, s.Calls.Count + " request(s)");
+                });
             }
 
             if (Has("stream"))
@@ -1694,6 +1726,70 @@ public partial class BinaryTest
                         var err = RefusedAs("binary_source_refused", () =>
                             h.Put(BinarySource.Stream(sdk, new List<byte[]> { content[..5] }, size)));
                         Check(err.Message.Contains(words), err.Message);
+                    }
+                });
+
+                Add("a stream that declares no bytes and gives some sends nothing", () =>
+                {
+                    var s = new Script((_, _, _) => JsonAnswer(200, "{}"));
+                    var sdk = Via(s);
+                    var (_, h) = HandleOf(sdk, write);
+                    RefusedAs("binary_source_refused", () =>
+                        h.Put(BinarySource.Stream(sdk, new List<byte[]> { content[..3] }, 0L)));
+                    Check(0 == s.Calls.Count, s.Calls.Count + " request(s)");
+                });
+
+                Add("a call given up on as its stream stalls ends at once", () =>
+                {
+                    var sdk = Via(new Script((_, _, _) => JsonAnswer(200, "{}")) { Drain = true });
+                    var (_, h) = HandleOf(sdk, write);
+                    EndsAtOnce((source, signal) => h.Put(BinarySource.Stream(sdk, source, 0L), null, signal));
+                });
+
+                Add("a stream longer than it declares gives no request the whole of that length", () =>
+                {
+                    var got = 0;
+                    var s = new Script((_, def, _) =>
+                    {
+                        var buf = new byte[8];
+                        for (int n; 0 < (n = ((Stream)def["body"]!).Read(buf));)
+                        {
+                            got += n;
+                        }
+                        return JsonAnswer(200, "{}");
+                    });
+                    var sdk = Via(s);
+                    var (_, h) = HandleOf(sdk, write);
+                    RefusedAs("binary_source_refused", () =>
+                        h.Put(BinarySource.Stream(sdk, new List<byte[]> { content[..3], content[..2] }, 3L)));
+                    Check(got < 3, got + " of the 3 bytes went");
+                });
+
+                Add("a source that fills one buffer again for each piece has every piece sent as it was given", () =>
+                {
+                    static IEnumerable<byte[]> Refill()
+                    {
+                        var piece = new byte[1000];
+                        for (byte n = 1; n <= 3; n++)
+                        {
+                            Array.Fill(piece, n);
+                            yield return piece;
+                        }
+                        Array.Clear(piece);
+                    }
+                    var want = Enumerable.Range(0, 3000).Select(at => (byte)(1 + at / 1000)).ToArray();
+                    foreach (var size in new long?[] { 3000L, null })
+                    {
+                        var got = new MemoryStream();
+                        var s = new Script((_, def, _) =>
+                        {
+                            ((Stream)def["body"]!).CopyTo(got);
+                            return JsonAnswer(200, "{}");
+                        });
+                        var sdk = Via(s);
+                        var (_, h) = HandleOf(sdk, write);
+                        h.Put(BinarySource.Stream(sdk, Refill(), size));
+                        Check(want.SequenceEqual(got.ToArray()), "size " + size);
                     }
                 });
 

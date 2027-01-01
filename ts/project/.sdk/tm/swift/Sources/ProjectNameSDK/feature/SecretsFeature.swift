@@ -668,10 +668,11 @@ public final class SecretsFeature: BaseFeature {
     let x = exchange!
     var attempt = 0
     var sendurl = url
+    var sent = fetchdef
     var used = placed
 
     while true {
-      let res = try inner(ctx, sendurl, fetchdef)
+      let res = try inner(ctx, sendurl, sent)
 
       if attempt >= x.retries || !spent(res) {
         return res
@@ -700,7 +701,16 @@ public final class SecretsFeature: BaseFeature {
       }
 
       releaseBody(res)
-      sendurl = reauth(sendurl, fetchdef, target, token)
+      // The token is renewed for the calls after this one even where its stream is spent.
+      let again = resendBody(sent)
+      if again.spent {
+        throw bodySpent(ctx, res, nil, "repeated with the new token")
+      }
+      if isStreamBody(again.body) {
+        sent = VMap(sent.entries)
+        sent.entries["body"] = again.body
+      }
+      sendurl = reauth(sendurl, sent, target, token)
       used = token
 
       attempt += 1

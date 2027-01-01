@@ -559,6 +559,32 @@ pub fn idempotent(ctx: &Rc<Context>, fetchdef: &Value) -> bool {
     }
 }
 
+/// The error of a request that failed and cannot go again, with its failure as
+/// the cause.
+pub fn body_spent(ctx: &Context, out: &Result<Value, ProjectNameError>, again: &str) -> ProjectNameError {
+    let (failed, cause) = match out {
+        Err(e) => (e.msg.clone(), e.clone()),
+        Ok(res) => {
+            let status = match getp(res, "status") {
+                Value::Num(n) => n as i64,
+                _ => -1,
+            };
+            let mut failure = ProjectNameError::new("request_status", &format!("status {}", status));
+            failure.status = status;
+            (format!("status {}", status), failure)
+        }
+    };
+    let mut err = ctx.make_error(
+        "binary_source_spent",
+        &format!(
+            "The request failed ({}) and is not {}: its body is a stream, which cannot be sent again.",
+            failed, again
+        ),
+    );
+    err.cause = Some(Rc::new(cause));
+    err
+}
+
 pub fn timeout_error(ctx: &Context, kind: &str, ms: u64) -> ProjectNameError {
     let what = if "connect" == kind {
         "did not start within its connect timeout"

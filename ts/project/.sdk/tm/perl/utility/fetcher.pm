@@ -51,6 +51,20 @@ sub _http_client {
     return bless $handle, 'ProjectNameHTTPHandle';
   }
 
+  # HTTP::Tiny tries once more by itself where a connection broke, as the start
+  # of its error says. A body already asked for is part read: it goes once.
+  sub _request {
+    my ($self, $method, $url, $args) = @_;
+    my $body = $args->{content};
+    return $self->SUPER::_request($method, $url, $args) unless ref $body eq 'CODE';
+    my $asked;
+    local $args->{content} = sub { $asked = 1; return $body->(@_) };
+    my $response;
+    return $response if eval { $response = $self->SUPER::_request($method, $url, $args); 1 };
+    my $err = $@;
+    die ref $err || !$asked ? $err : "The connection failed: $err";
+  }
+
   package ProjectNameHTTPHandle;
   our @ISA = ('HTTP::Tiny::Handle');
   # The rule of the request that runs: the most bytes to read of an answer.
@@ -733,8 +747,11 @@ $REGISTRY{fetcher} = sub {
     $ProjectNameOption::OPTION{'system.fetch'}{path} . ' is not a valid function'))
     if defined $sys_fetch && ref $sys_fetch ne 'CODE';
 
+  # Every attempt and every hop: a file can have grown since the last one.
   my $base = sub {
     my ($url, $def) = @_;
+    my $failure = check_empty($def);
+    return (undef, $failure) if defined $failure;
     return defined $sys_fetch ? $sys_fetch->($url, $def) : $DefaultHttpFetch->($url, $def, $ctx, $fullurl);
   };
   # A transfer, or a request carrying a file, is held to the hop rule

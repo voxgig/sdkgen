@@ -1081,6 +1081,28 @@ func hardeningCases(reads []slot, writes []slot, multiparts []slot, stallBase st
 			})
 		}
 
+		if has["fs"] {
+			add("an empty file that has grown when it is sent again is refused", func(t *testing.T) {
+				src := filepath.Join(tmpdir(t), "late.bin")
+				os.WriteFile(src, nil, 0o600)
+				s := scripted(func(string, map[string]any, int) (map[string]any, error) {
+					os.WriteFile(src, []byte("late"), 0o600)
+					return answer(307, map[string]string{"location": "/moved"}, nil), nil
+				})
+				client := via(t, s, nil, nil)
+				source, err := client.Binary.Path(src, nil)
+				if nil != err {
+					t.Fatal(err)
+				}
+				_, h := handleOf(t, client, write)
+				_, err = h.Put(bg(), source, nil, nil)
+				refused(t, err, "binary_source_refused")
+				if 1 != len(s.calls) {
+					t.Fatalf("%d request(s)", len(s.calls))
+				}
+			})
+		}
+
 		if has["stream"] {
 			add("a stream source declaring more bytes than it yields, or fewer, is refused", func(t *testing.T) {
 				for declared, said := range map[int]string{10: "gave 5 of the 10 bytes", 3: "more than the 3 bytes"} {
@@ -1096,6 +1118,54 @@ func hardeningCases(reads []slot, writes []slot, multiparts []slot, stallBase st
 					if "binary_source_refused" != code(err) || !strings.Contains(err.Error(), said) {
 						t.Fatalf("size %d: %v", declared, err)
 					}
+				}
+			})
+
+			add("a stream that declares no bytes and gives some sends nothing", func(t *testing.T) {
+				s := scripted(okJSON)
+				client := via(t, s, nil, nil)
+				src, err := client.Binary.Stream(bytes.NewReader(make([]byte, 3)), map[string]any{"size": 0})
+				if nil != err {
+					t.Fatal(err)
+				}
+				_, h := handleOf(t, client, write)
+				_, err = h.Put(bg(), src, nil, nil)
+				refused(t, err, "binary_source_refused")
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				if 0 != len(s.calls) {
+					t.Fatalf("%d request(s)", len(s.calls))
+				}
+			})
+
+			add("a call given up on as its stream stalls ends at once", func(t *testing.T) {
+				s := scripted(okJSON)
+				client := via(t, s, nil, nil)
+				stalled, writer := io.Pipe()
+				defer writer.Close()
+				src, err := client.Binary.Stream(stalled, map[string]any{"size": 0})
+				if nil != err {
+					t.Fatal(err)
+				}
+				_, h := handleOf(t, client, write)
+				ctx, stop := context.WithTimeout(bg(), 30*time.Millisecond)
+				defer stop()
+				_, err = h.Put(ctx, src, nil, nil)
+				refused(t, err, "request_aborted")
+			})
+
+			add("a stream longer than it declares gives no request the whole of that length", func(t *testing.T) {
+				src, err := via(t, scripted(okJSON), nil, nil).Binary.Stream(bytes.NewReader(make([]byte, 5)), map[string]any{"size": 3})
+				if nil != err {
+					t.Fatal(err)
+				}
+				body, err := src.Open()
+				if nil != err {
+					t.Fatal(err)
+				}
+				defer body.Close()
+				if got, err := io.ReadAll(io.LimitReader(body, 3)); nil == err || 3 == len(got) {
+					t.Fatalf("it gave %d byte(s), %v", len(got), err)
 				}
 			})
 
@@ -1635,8 +1705,12 @@ func runBlock(t *testing.T, name string, cases []kase) {
 	defer func() {
 		fmt.Printf("binary: %s ran %d case(s), %d failed\n", name, ran, failed)
 	}()
-	t.Run("this SDK has a slot to "+map[string]string{"hardening": "harden",
-		"arguments": "give an argument", "transport": "send over the wire"}[name], func(t *testing.T) {
+	does, known := map[string]string{"hardening": "harden", "arguments": "give an argument",
+		"transport": "send over the wire"}[name]
+	if !known {
+		does = "move a file"
+	}
+	t.Run("this SDK has a slot to "+does, func(t *testing.T) {
 		if 0 == len(cases) {
 			t.Fatal("no binary slot was found")
 		}

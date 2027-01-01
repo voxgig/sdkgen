@@ -354,6 +354,7 @@ defmodule ProjectName.BinarySession do
 
     put_state(ent, size: size)
     verify(s, first.offset)
+    check_empty(s)
 
     s =
       Map.merge(s, %{size: size, chunk: chunk, offset: first.offset, acked: first.offset, sent: first.offset,
@@ -534,6 +535,18 @@ defmodule ProjectName.BinarySession do
     end
 
     settle_at({offset, s})
+  end
+
+  # No append reads a source that declares no bytes: what it gives is seen here.
+  defp check_empty(s) do
+    src = Agent.get(s.cursor, & &1.src)
+
+    if BinarySource.size(src) == 0 do
+      body = ProjectName.BodyPlan.open(ProjectName.BodyPlan.new([src], nil), s.ctx)
+      failure = Transfer.read_out(s.ctx, body, s.signal, 0)
+      if failure != nil, do: raise(failure)
+      if not src.replayable, do: Agent.update(s.cursor, &%{&1 | reader: :done})
+    end
   end
 
   # ---- the offset read and the append --------------------------------------

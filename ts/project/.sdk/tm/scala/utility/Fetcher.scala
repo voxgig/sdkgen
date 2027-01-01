@@ -23,12 +23,11 @@ object Fetcher {
   // key pools across calls. None follows a redirect: followRedirects does.
   private val clients = new ConcurrentHashMap[String, HttpClient]()
 
-  // The asynchronous send, cancelled once the caller's signal is done.
-  private def sendUntil[T](client: HttpClient, req: HttpRequest, handler: HttpResponse.BodyHandler[T],
-      signal: java.util.concurrent.Future[_]): HttpResponse[T] = {
-    val pending = client.sendAsync(req, handler)
+  // What is under way, cancelled once the caller's signal is done.
+  def awaitUntil[T](pending: java.util.concurrent.CompletableFuture[T],
+      signal: java.util.concurrent.Future[_]): T = {
     while (true) {
-      if (signal.isDone) {
+      if (signal != null && signal.isDone) {
         pending.cancel(true)
         throw new java.util.concurrent.CancellationException("request aborted")
       }
@@ -38,7 +37,7 @@ object Fetcher {
         case e: java.util.concurrent.ExecutionException => throw (if (e.getCause != null) e.getCause else e)
       }
     }
-    null
+    null.asInstanceOf[T]
   }
 
   private def clientFor(fetchdef: JMap[String, Object], trust: (String, String)): HttpClient = {
@@ -368,15 +367,24 @@ object Fetcher {
     val refused = getOnlyRefusal(fullurl, method)
     if (refused != null) throw refused
 
+    // Every attempt and every hop: a file can have grown since the last one.
+    Transfer.checkEmpty(ctx, fetchdef)
     var bodyPublisher = HttpRequest.BodyPublishers.noBody()
     fetchdef.get("body") match {
       case b: String if b != "" => bodyPublisher = HttpRequest.BodyPublishers.ofString(b)
       case b: Array[Byte] => bodyPublisher = HttpRequest.BodyPublishers.ofByteArray(b)
       case b: java.io.InputStream =>
-        // Sent as it is read; sized when the plan declares its length, else chunked.
-        val stream = HttpRequest.BodyPublishers.ofInputStream(() => b)
+        // Sent as it is read; sized when the plan declares its length, else
+        // chunked, and a length of 0 is noBody's alone.
+        // Given once: a client that sends a request again by itself would go on
+        // from where the first try stopped.
+        val once = new java.util.concurrent.atomic.AtomicReference[java.io.InputStream](b)
+        val stream = HttpRequest.BodyPublishers.ofInputStream(() => once.getAndSet(null))
         val length = headerLong(fetchdef.get("headers"), "content-length")
-        bodyPublisher = if (0 <= length) HttpRequest.BodyPublishers.fromPublisher(stream, length) else stream
+        bodyPublisher =
+          if (0 == length) HttpRequest.BodyPublishers.noBody()
+          else if (0 < length) HttpRequest.BodyPublishers.fromPublisher(stream, length)
+          else stream
       case null | _: String =>
       case b => throw new SdkError("request_body_encode", Plain.formless(b), null)
     }
@@ -423,7 +431,8 @@ object Fetcher {
     val raw = ctx != null && "raw" == Struct.getprop(Struct.getprop(ctx.point, "response"), "kind")
 
     def send[T](handler: HttpResponse.BodyHandler[T]): HttpResponse[T] = fetchdef.get("signal") match {
-      case signal: java.util.concurrent.Future[_] => sendUntil(clientFor(fetchdef, trust), reqb.build(), handler, signal)
+      case signal: java.util.concurrent.Future[_] =>
+        awaitUntil(clientFor(fetchdef, trust).sendAsync(reqb.build(), handler), signal)
       case _ => clientFor(fetchdef, trust).send(reqb.build(), handler)
     }
 
@@ -632,8 +641,16 @@ object Fetcher {
     val send: (Context, JMap[String, Object]) => Object = sysFetch match {
       case null => (own, d) => followRedirects(own, fullurl, d)
       case bf: BiFunction[_, _, _] =>
-        val supplied: (String, JMap[String, Object]) => Object =
-          (u, d) => bf.asInstanceOf[BiFunction[String, JMap[String, Object], Object]].apply(u, d)
+        // Scala checks no exception, and the steps after this one take a runtime one alone.
+        val supplied: (String, JMap[String, Object]) => Object = (u, d) =>
+          try {
+            Transfer.checkEmpty(ctx, d)
+            bf.asInstanceOf[BiFunction[String, JMap[String, Object], Object]].apply(u, d)
+          }
+          catch {
+            case err: RuntimeException => throw err
+            case err: Exception => throw new RuntimeException(err.getMessage, err)
+          }
         (own, d) => if (governed(own, d)) followRedirects(own, fullurl, d, 0, supplied) else supplied(fullurl, d)
       case _ =>
         throw ctx.makeError("fetch_invalid", OptionUtility.path("system.fetch") + " is not a valid function")

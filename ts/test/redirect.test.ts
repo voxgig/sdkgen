@@ -66,7 +66,7 @@ const TRANSPORTS: Record<string, Transport | { none: string, fetcher: string }> 
     test: 'swift/Tests/ProjectNameSDKTests/PrimaryUtilityTest.swift',
     follows: 'sdk', marks: [/completionHandler\(nil\)/] },
   clojure: { fetcher: 'clojure/src/sdk/core.clj', test: 'clojure/test/sdk/test/pipeline.clj',
-    follows: 'sdk', marks: [/Redirect\/NEVER/, /\(follow-redirects ctx fullurl fetchdef\s+\(fn \[u d\]\s+\(default-http-fetch\s/] },
+    follows: 'sdk', marks: [/Redirect\/NEVER/, /\(follow-redirects ctx fullurl fetchdef\s+\(fn \[u d\]\s+\(checked d #\(default-http-fetch\s/] },
   elixir: { fetcher: 'elixir/lib/projectname/fetcher.ex', test: 'elixir/test/pipeline_test.exs',
     follows: 'sdk', marks: [/\[autoredirect: false\]/, /follow_redirects\(ctx, fullurl, fetchdef, 0, send, governed, follows, false\)/] },
   cpp: { none: 'fetch_no_transport', fetcher: 'cpp/utility/fetcher.cpp' },

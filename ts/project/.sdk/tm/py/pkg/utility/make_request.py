@@ -53,7 +53,12 @@ def make_request_util(ctx: ProjectNameContext) -> tuple[ProjectNameResponse | No
     if signal_set(signal):
         fetched, fetch_err = None, True
     else:
-        fetched, fetch_err = utility.fetcher(ctx, url, fetchdef)
+        ready = (getattr(ctx.ctrl, "transfer", None) or {}).get("ready")
+
+        def ask() -> Any:
+            return utility.fetcher(ctx, url, fetchdef)
+
+        fetched, fetch_err = ready(ctx, fetchdef.get("method"), ask) if callable(ready) else ask()
 
     # The transport runs to its end: a request whose signal was set meanwhile
     # is cancelled, whatever the transport returned for it.
@@ -68,6 +73,7 @@ def make_request_util(ctx: ProjectNameContext) -> tuple[ProjectNameResponse | No
             "err": ctx.make_error("request_no_response", "response: undefined"),
         })
     elif isinstance(fetched, dict):
+        ctx.out["answer_url"] = fetched.get("url") or url
         register_location(ctx, url, fetched)
         response = ProjectNameResponse(fetched)
     else:

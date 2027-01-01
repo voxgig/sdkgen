@@ -3,6 +3,7 @@ package utility
 import (
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -191,16 +192,26 @@ func IsBare(fetchdef map[string]any) bool {
 	return nil != record
 }
 
+// LinkOf is the link whose URL a request goes to: its definition's, else its
+// call's.
+func LinkOf(ctx *core.Context, fetchdef map[string]any) map[string]any {
+	if transfer := core.RequestTransfer(ctx, fetchdef); nil != transfer {
+		return transfer.Link
+	}
+	return nil
+}
+
 // TrustHolds reports whether the client's own tls trust judges a URL: at the
 // API's origins, and where a request that is not bare began, as its
 // credentials went there.
 func TrustHolds(ctx *core.Context, fullurl string, first string, fetchdef map[string]any) bool {
-	return (!IsBare(fetchdef) && originText(first) == originText(fullurl)) || ApiOrigin(ctx, fullurl, nil)
+	return (!IsBare(fetchdef) && originText(first) == originText(fullurl)) ||
+		ApiOrigin(ctx, fullurl, LinkOf(ctx, fetchdef))
 }
 
-// BareOf is the record of a bare request: its definition's, else the one its
-// call holds for the URL. While a call has one on its way, a request to
-// neither its URL nor one of the API's origins is that request with its URL
+// BareOf is the record of a bare request: its definition's, else its call's
+// latest for the URL, an ended one too: an attempt given up on can still come.
+// One to neither such a URL nor one of the API's origins is bare with its URL
 // changed.
 func BareOf(ctx *core.Context, fullurl string, fetchdef map[string]any) *BareRecord {
 	if record, _ := fetchdef["bare"].(*BareRecord); nil != record {
@@ -209,16 +220,24 @@ func BareOf(ctx *core.Context, fullurl string, fetchdef map[string]any) *BareRec
 	if nil == ctx {
 		return nil
 	}
-	calls, _ := ctx.Out["bare"].([]*BareRecord)
-	for _, record := range calls {
-		if fullurl == record.url {
-			return record
+	live, _ := ctx.Out["bare"].([]*BareRecord)
+	ended, _ := ctx.Out["bared"].([]*BareRecord)
+	calls := append(slices.Clone(ended), live...)
+	for i := len(calls) - 1; 0 <= i; i-- {
+		if fullurl == calls[i].url {
+			return calls[i]
 		}
 	}
-	if 0 == len(calls) || ApiOrigin(ctx, fullurl, nil) {
+	if 0 == len(calls) || ApiOrigin(ctx, fullurl, LinkOf(ctx, fetchdef)) ||
+		(0 == len(live) && !isURL(fullurl)) {
 		return nil
 	}
 	return calls[len(calls)-1]
+}
+
+func isURL(text string) bool {
+	parsed, err := url.Parse(text)
+	return nil == err && "" != parsed.Scheme
 }
 
 func methodOf(fetchdef map[string]any) string {

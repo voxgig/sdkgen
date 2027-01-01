@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	neturl "net/url"
 	"slices"
 	"sort"
@@ -532,6 +533,9 @@ func (f *SecretsFeature) transport(ctx *core.Context, url string,
 	// A call that passes the client's one credential itself needs nothing
 	// resolved or refreshed for it.
 	own := utility.OwnNames(ctx)
+	if transfer := core.RequestTransfer(ctx, fetchdef); nil != transfer && nil != transfer.Names {
+		own = transfer.Names
+	}
 	owned := f.owns(own, f.target())
 	if f.lone && owned {
 		utility.RegisterQuery(f.rootctx, url, nil)
@@ -597,6 +601,15 @@ func (f *SecretsFeature) withrefresh(ctx *core.Context, url string,
 		}
 
 		utility.CancelBody(res)
+		// The token is renewed for the calls after this one even where its stream is spent.
+		body, spent := utility.ResendBody(fetchdef)
+		if spent {
+			return nil, utility.BodySpent(ctx, res, nil, "repeated with the new token")
+		}
+		if nil != body {
+			fetchdef = maps.Clone(fetchdef)
+			fetchdef["body"] = body
+		}
 		url = f.reauth(url, fetchdef, token)
 		used = token
 

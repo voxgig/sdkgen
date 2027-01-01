@@ -5,15 +5,15 @@
 from __future__ import annotations
 import base64
 import copy
-import json
 import re
+from urllib.parse import urlsplit
 
 from projectname_sdk.core.control import signal_set
 from projectname_sdk.core.response import ProjectNameResponse
 from projectname_sdk.utility.option import feature_path
 from projectname_sdk.utility.transfer import (
-    MAX_SAFE_INTEGER, answered_file, body_failure, cancel_body, content_coding, content_range,
-    numeric_option)
+    MAX_SAFE_INTEGER, answered_file, body_failure, cancel_body, capability_forms, content_coding,
+    content_range, numeric_option, same_match, transfer_origin)
 
 
 ATTEMPTS = 5
@@ -21,7 +21,8 @@ ATTEMPTS = 5
 # Failures another attempt cannot mend.
 FINAL = ("binary_truncated", "binary_too_large", "binary_digest_mismatch",
          "binary_type_unexpected", "binary_changed", "binary_range_ignored", "binary_resume_invalid",
-         "binary_path_refused", "binary_exists", "request_aborted")
+         "binary_path_refused", "binary_exists", "request_aborted", "request_status",
+         "binary_link_refused", "binary_link_missing", "binary_link_expired", "binary_link_failed")
 
 _SHA256 = re.compile(r"[A-Za-z0-9+/]{43}=")
 
@@ -50,13 +51,23 @@ def _continues(env, res, offset, total, etag):
     return end if (total is None or rng["total"] == total) and rng["last"] == end - 1 else None
 
 
-def _sorted(value):
-    return json.dumps(value, sort_keys=True, default=str)
-
-
 def _invalid(ctx, why):
     return ctx.make_error("binary_resume_invalid", "The resume token does not fit this download: " +
                           why + ".")
+
+
+# A link signed anew names its file by another query. The token an error
+# carries holds the masked text of its URL.
+def _same_link(ctx, held, url):
+    if held is None or url is None:
+        return held is None and url is None
+    if held in (url, ctx.utility.clean(ctx, url)):
+        return True
+    try:
+        a, b = urlsplit(held), urlsplit(url)
+        return transfer_origin(a) == transfer_origin(b) and a.path == b.path
+    except (AttributeError, TypeError, ValueError):
+        return False
 
 
 def _b64(hasher):
@@ -72,11 +83,10 @@ class _ResumePlugin:
             raise _invalid(ctx, "it is not a resume token")
         if token.get("entity") != call["entity"] or token.get("slot") != call["slot"]:
             raise _invalid(ctx, "it is for another entity or slot")
-        # The token an error carries is a cleaned copy, its match too.
-        match = call["match"] or {}
-        if _sorted(token.get("match") or {}) not in \
-                (_sorted(match), _sorted(ctx.utility.clean(ctx, match))):
+        if not same_match(ctx, token.get("match"), call["match"]):
             raise _invalid(ctx, "it is for another record")
+        if not _same_link(ctx, token.get("url"), call.get("url")):
+            raise _invalid(ctx, "it is for a file at another link")
         if not _strong(token.get("etag")):
             raise _invalid(ctx, "it holds no strong validator")
         offset, size = token.get("offset"), token.get("size")
@@ -106,6 +116,7 @@ class _Receive:
         self.env = env
         self.ctx = ctx
         self.transfer = transfer
+        self.owner = transfer.get("owner") or ctx.entity
         self.expect = expect
         self.out = out
         self.opts = feature._options
@@ -145,16 +156,22 @@ class _Receive:
         if keep:
             out.keep()
             token = {
-                "binary$": "resume", "entity": ctx.entity.get_name(),
+                "binary$": "resume", "entity": self.owner.get_name(),
                 "match": copy.deepcopy(ctx.match or {}),
                 "slot": transfer["slot"], "part": out.part, "offset": self.offset,
                 "size": self.total, "etag": self.etag, "sha256": out.sha256(),
             }
-            self.feature._keep_token(ctx.entity, transfer["slot"], token)
+            # Of a link the caller gave: nothing else could find the file again.
+            url = getattr(self.owner, "_url", None)
+            if url is not None:
+                token["url"] = url
+                for form in capability_forms(ctx, url):
+                    ctx.utility.clean_add(ctx, form)
+            self.feature._keep_token(self.owner, transfer["slot"], token)
             err.resume = copy.deepcopy(token)
         else:
             out.abort()
-            self.feature._drop_token(ctx.entity, transfer["slot"], out.part)
+            self.feature._drop_token(self.owner, transfer["slot"], out.part)
         raise err
 
     # The Content-Digest a continuation offers, checked over its own bytes.
@@ -229,20 +246,25 @@ class _Receive:
                                     getattr(err, "code", None) not in FINAL) and \
             not self._signalled()
 
-    # The rest of the file asked again, from what is verified so far.
+    # The rest of the file asked again, from what is verified so far: by its link
+    # where it has one.
     def again(self):
-        ctx = self.ctx
+        ctx, transfer = self.ctx, self.transfer
+        rest = "bytes=" + str(self.offset) + "-" + ("" if self.total is None else str(self.total - 1))
         try:
+            if callable(transfer.get("again")):
+                return transfer["again"](ctx, {"range": rest, "if-range": self.etag})
             fetchdef, err = ctx.utility.make_fetch_def(ctx)
             if err is not None:
                 return err
             headers = {k: v for k, v in (fetchdef.get("headers") or {}).items()
                        if str(k).lower() not in ("range", "if-range")}
-            headers["range"] = "bytes=" + str(self.offset) + "-" + \
-                ("" if self.total is None else str(self.total - 1))
+            headers["range"] = rest
             headers["if-range"] = self.etag
             fetchdef["headers"] = headers
-            fetched, err = ctx.utility.fetcher(ctx, fetchdef.get("url", ""), fetchdef)
+            fetched, err = self.feature._ready(
+                ctx, transfer, fetchdef.get("method"),
+                lambda: ctx.utility.fetcher(ctx, fetchdef.get("url", ""), fetchdef))
         except Exception as thrown:
             return thrown
         if err is not None:
@@ -267,7 +289,7 @@ class _Receive:
             if _continues(env, res, frm["offset"], frm["size"], frm["etag"]) is not None:
                 self.offset = frm["offset"]
                 self.total = frm["size"]
-                self.digest = None if self.expect.get("coded") else \
+                self.digest = None if self.expect.get("coded") else transfer.get("digest") or \
                     env["offered_digest"](env["header_value"](res.headers, "repr-digest"))
                 if self.digest is not None and self.digest.get("invalid"):
                     self.fail(ctx.make_error("binary_digest_mismatch", "The server's " +
@@ -311,7 +333,7 @@ class _Receive:
         transfer["total"] = self.total
         transfer["count"] = self.offset
 
-        attempt = 1
+        attempt = (transfer.get("attempt") or 0) + 1
         transfer["attempt"] = attempt
         failure = self.drain()
         while failure is not None:
@@ -320,9 +342,9 @@ class _Receive:
                 self.fail(failure)
 
             while True:
-                attempt += 1
-                transfer["attempt"] = attempt
+                transfer["attempt"] = attempt + 1
                 nxt = self.again()
+                attempt = transfer["attempt"]
                 if nxt is None or isinstance(nxt, BaseException):
                     if attempts <= attempt or (nxt is not None and not self.resumable(nxt)):
                         self.fail(failure if nxt is None else nxt)
@@ -337,7 +359,8 @@ class _Receive:
                     self.total = end
                     transfer["total"] = self.total
                     try:
-                        answered_file(ctx, nxt.headers, opts.get("identity") is not False)
+                        answered_file(ctx, nxt.headers, opts.get("identity") is not False,
+                                      transfer.get("media"))
                     except Exception as err:
                         self.fail(err)
                     self.part_of(nxt)
@@ -369,7 +392,7 @@ class _Receive:
                         # the partial are still let go.
                         self.let_go(self.res)
                         out.abort()
-                        self.feature._drop_token(ctx.entity, transfer["slot"], out.part)
+                        self.feature._drop_token(self.owner, transfer["slot"], out.part)
                         raise
                     self.expect = ex
                     self.hash = self._hasher(self.digest)
@@ -407,7 +430,7 @@ class _Receive:
         except BaseException:
             out.abort()
             raise
-        self.feature._drop_token(ctx.entity, transfer["slot"], out.part)
+        self.feature._drop_token(self.owner, transfer["slot"], out.part)
 
 
 binary_resume = _ResumePlugin()

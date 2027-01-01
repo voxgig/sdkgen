@@ -73,22 +73,22 @@ func (f *BaseFeature) PreUnexpected(ctx *core.Context)                {}
 type transferBytes struct {
 	slot      string
 	direction string
+	via       string
 	bytes     int64
 	streamed  bool
 }
 
 func transferMoved(ctx *core.Context) *transferBytes {
-	transfer := ctx.Transfer
-	if nil == transfer && nil != ctx.Ctrl {
-		transfer = ctx.Ctrl.Transfer
-	}
+	transfer := core.CallTransfer(ctx)
 	if nil == transfer {
 		return nil
 	}
+	moved := &transferBytes{slot: transfer.Slot, direction: transfer.Direction, via: transfer.Via}
 	if transfer.Streamed {
-		return &transferBytes{slot: transfer.Slot, direction: transfer.Direction, streamed: true}
+		moved.streamed = true
+		return moved
 	}
-	moved := &transferBytes{slot: transfer.Slot, direction: transfer.Direction, bytes: transfer.Count}
+	moved.bytes = transfer.Count
 	if 0 == moved.bytes && 0 == transfer.Attempt {
 		if "read" == transfer.Direction {
 			moved.bytes = int64(len(transfer.Bytes))

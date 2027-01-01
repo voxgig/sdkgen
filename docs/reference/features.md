@@ -287,9 +287,9 @@ for the TCP and TLS handshake once rather than on every call.
 | `java`, `kotlin`, `scala`, `csharp` | One `HttpClient` per proxy, built once. |
 | `rust` | One `ureq::Agent` per proxy setting. |
 | `py` | The standard library's `http.client`, through a pool of started connections keyed by scheme, host, port and proxy. A connection the server closed while it sat idle is dropped, and a `GET`, `HEAD` or `OPTIONS` is sent once more on a fresh one. It reads the proxy from `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` when no feature sets one, and the package declares no runtime dependency. |
-| `rb` | A pool of started `Net::HTTP` connections keyed by scheme, host, port and proxy. A connection the server closed while it sat idle is dropped and the request is sent once more on a fresh one. |
+| `rb` | A pool of started `Net::HTTP` connections keyed by scheme, host, port and proxy. A connection the server closed while it sat idle is dropped and the request is sent once more on a fresh one, unless its body is read as it is sent. |
 | `php` | One cURL handle, reset between calls so its connection cache survives. |
-| `perl` | One `HTTP::Tiny` per proxy and redirect setting, which keeps its connection alive. |
+| `perl` | One `HTTP::Tiny` per proxy and redirect setting, which keeps its connection alive. An idempotent request whose connection broke is sent once more, unless its body is read as it is sent. |
 | `swift`, `clojure`, `elixir` | `URLSession.shared`, the JVM keep-alive cache and the `:httpc` default profile pool on their own. |
 | `lua` | LuaSocket opens a connection per request; it has no keep-alive to reuse. |
 | `c` | The SDK's own HTTP/1.1 client, which opens a connection per request and keeps none. `https://` binds the platform's OpenSSL in a build made with it, and is refused in one made with `TLS=none`. |
@@ -552,12 +552,12 @@ any of its keys is in the list, so `load` and `episode.load` admit every
 action on that operation, and `episode.load:audio` admits that action and
 nothing else.
 
-In `ts` and `js`, a file [behind a link](#files-behind-a-link) is filed under
-its slot's own key, as `episode.load:audio` for a read, whichever operation
-hands out the link. So `metrics`, `audit`, and `cost` count the transfer where
-they count one that the API makes itself. `rbac` and `allow.op` hold the call
-to both operations, the slot's own and the one that hands out the link, and
-refuse it where either is refused.
+A file [behind a link](#files-behind-a-link) is filed under its slot's own
+key, as `episode.load:audio` for a read, whichever operation hands out the
+link. So `metrics`, `audit`, and `cost` count the transfer where they count
+one that the API makes itself. `rbac` and `allow.op` hold the call to both
+operations, the slot's own and the one that hands out the link, and refuse it
+where either is refused.
 
 ## Inspecting what a feature did
 
@@ -900,7 +900,8 @@ An operation whose answer hands out a link to a file, as
 [`bn.link`](./model.md#files-what-a-project-declares-and-reads) in the model
 says, goes to the API each time and counts as a `bypass`. Such a link is good
 for a while, and perhaps for one use, so a stored one would answer the call
-that asks for a new one. In `ts` and `js` the same goes for a `202` whose
+that asks for a new one. In a target that
+[moves files by a link](#files-behind-a-link), the same goes for a `202` whose
 `Retry-After` header says when to ask again: it is not stored, and counts as a
 `bypass`.
 
@@ -1265,15 +1266,16 @@ rather than computed, so a test can serve a file whose digest does not
 match. A record that a `create` adds where nothing was seeded is kept, and a
 following `load` in the same test finds it.
 
-**Links to a file.** In `ts` and `js`, the mock also puts into an answer each
-link that the model says its operation hands out, at the place the model
-names: a URL at `https://files.test.invalid` that lasts an hour and is signed
-for one slot in one direction. An action's answer holds a new one each time. A
-record keeps a link that it was seeded with, and gets none for a slot with
-nothing to read. A request at such a link is answered from the byte store, so
-a file put by a link is read from its slot, and a link that was altered or has
-ended is refused with `403`. A client whose [`hosts`](#binary) names any host
-names `files.test.invalid` as well, or the call fails with
+**Links to a file.** In a target that
+[moves files by a link](#files-behind-a-link), the mock also puts into an
+answer each link that the model says its operation hands out, at the place the
+model names: a URL at `https://files.test.invalid` that lasts an hour and is
+signed for one slot in one direction. An action's answer holds a new one each
+time. A record keeps a link that it was seeded with, and gets none for a slot
+with nothing to read. A request at such a link is answered from the byte
+store, so a file put by a link is read from its slot, and a link that was
+altered or has ended is refused with `403`. A client whose [`hosts`](#binary)
+names any host names `files.test.invalid` as well, or the call fails with
 `binary_link_refused`. What a test puts at a URL of its own, through
 `client.binary.link(url)`, is read back from that URL, and `slots()` does not
 list it.
@@ -1344,8 +1346,8 @@ Every record carries its `source`, and the totals keep `reported` and
 `estimated` apart: "the server reported it" and "it was guessed from a price list"
 are different claims and should not be silently summed.
 
-In `ts` and `js`, a request for a file at [a link](#files-behind-a-link) on
-another origin is no attempt, since the API does not bill it. Nor is any to an
+A request for a file at [a link](#files-behind-a-link) on another origin is no
+attempt, since the API does not bill it. Nor is any to an
 [upload session](#an-upload-session-at-a-link) there. The request for the link
 is one, and `rates` looks up the operation that it runs.
 
@@ -1812,12 +1814,12 @@ Required permissions are looked up in `rules` by the
 `'<entity>.<op>:<action>'`, then `'<entity>.<op>'`, then `'<op>'`, then `'*'`.
 The first rule present decides. When no rule matches, `deny` decides: allow by
 default, or default-deny if you set it. A file moved
-[by a link](#files-behind-a-link), in `ts` and `js`, needs the permissions of
-two operations: the slot's own, and the one that hands out the link. Under
-`deny`, each of the two needs a rule. Held permissions come from
-`permissions`, where `'*'` grants everything. A permission is held only when
-`permissions` names it, so a required permission spelled like a built-in
-property, such as `constructor`, is not held by default.
+[by a link](#files-behind-a-link) needs the permissions of two operations: the
+slot's own, and the one that hands out the link. Under `deny`, each of the two
+needs a rule. Held permissions come from `permissions`, where `'*'` grants
+everything. A permission is held only when `permissions` names it, so a
+required permission spelled like a built-in property, such as `constructor`,
+is not held by default.
 
 **Seam:** `PrePoint`.
 
@@ -1907,11 +1909,10 @@ Counts every call and times it from endpoint resolution to return: a
 total, plus a breakdown keyed by the most specific
 [operation key](#operation-keys): `<entity>.<op>`, or
 `<entity>.<op>:<action>` for a custom action. Each bucket is
-`{ count, ok, err, totalMs, maxMs }`. In `ts` and `js`, once a file
-transfer has been recorded in a bucket, it also holds
-`bytes: { read, written }`, the bytes moved by the transfers counted there.
-Once [a link](#files-behind-a-link) has moved one of them, it holds
-`via: { link }` too, the number that links moved.
+`{ count, ok, err, totalMs, maxMs }`. Once a file transfer has been recorded
+in a bucket, it also holds `bytes: { read, written }`, the bytes moved by the
+transfers counted there. Once [a link](#files-behind-a-link) has moved one of
+them, it holds `via: { link }` too, the number that links moved.
 
 **Seam:** `PrePoint`, `PreDone`, `PreUnexpected`.
 
@@ -1971,11 +1972,11 @@ await client.Invoice().remove({ id: 'i1' }, { actor: 'user:42' })
 
 A record is
 `{ seq, ts, actor, entity, op, outcome, status, correlationId }`, plus
-`action` when the call named a [custom action](#operation-keys). In `ts`
-and `js` the record of a file transfer also holds `slot`, the slot's name, and
-`bytes`, the count of bytes it moved, and `via: 'link'` where
-[a link](#files-behind-a-link) moved them. A plain operation's record holds
-none of these, and no record ever holds the bytes themselves.
+`action` when the call named a [custom action](#operation-keys). The record
+of a file transfer also holds `slot`, the slot's name, and `bytes`, the count
+of bytes it moved, and `via: 'link'` where [a link](#files-behind-a-link)
+moved them. A plain operation's record holds none of these, and no record ever
+holds the bytes themselves.
 
 **Notes.** Exactly one record per operation: a `PreDone` followed by
 `PreUnexpected` on a non-2xx does not double-log. The mark that says so is
@@ -2163,7 +2164,10 @@ endpoint for a short-lived ACCESS token, and the access token expires. With
 `exchange.active`, the resolved secret is POSTed to the token endpoint, the
 feature holds the access token that comes back and every request carries it,
 and a response in `exchange.statuses` refreshes the access token and retries
-the request once.
+the request once. An upload of bytes, or of a file at a path, then goes out
+whole again. One whose stream can be read only once does not: the access token
+is refreshed for the calls that follow, and the call fails with
+`binary_source_spent`, its cause the refusal.
 
 The token endpoint is `exchange.path`, relative to `base`, so a templated
 server URL's account or tenant segment is already in it. A token server on
@@ -2647,12 +2651,12 @@ each trimmed from an SDK that does not turn it on:
 | `stream` | `client.binary.stream(...)` sources, `stream()`, `pipe()` | nothing more |
 | `fs` | `client.binary.path(...)` sources, `save()`, `saveInto()` | a file system |
 | `digest` | SHA-256 and SHA-512 checks of a download, and a digest sent with an upload | a hash function |
-| `indirect` | [files behind a link](#files-behind-a-link) that an answer hands out, `link()`, `client.binary.link(...)`, and `client.binary.abort(...)`, in `ts` and `js` | nothing more |
+| `indirect` | [files behind a link](#files-behind-a-link) that an answer hands out, `link()`, `client.binary.link(...)`, and `client.binary.abort(...)`, in the targets named there | nothing more |
 | `resume` | a `save()` that continues a broken download, and its resume token | nothing more |
-| `session-tus` | `send()` on an upload session that speaks `tus` 1.0.0, and in `ts` and `js` a `put()` to [one at a link](#an-upload-session-at-a-link) | nothing more |
+| `session-tus` | `send()` on an upload session that speaks `tus` 1.0.0, and with the `indirect` plugin a `put()` to [one at a link](#an-upload-session-at-a-link) | nothing more |
 | `session-rufh` | the same for the IETF draft "Resumable Uploads for HTTP", revision 16 | nothing more |
-| `session-graph`, `session-google` | a `put()` to an [upload session at a link](#an-upload-session-at-a-link) of Microsoft Graph or of Google's APIs, in `ts` and `js` | the `indirect` plugin |
-| `session-parts` | `send()` on an [upload in parts](#uploads-in-parts), in `ts` and `js` | `indirect` where a part goes to a link, and `digest` where the API asks for a hash |
+| `session-graph`, `session-google` | a `put()` to an [upload session at a link](#an-upload-session-at-a-link) of Microsoft Graph or of Google's APIs | the `indirect` plugin |
+| `session-parts` | `send()` on an [upload in parts](#uploads-in-parts), in the targets that have `indirect` | `indirect` where a part goes to a link, and `digest` where the API asks for a hash |
 
 A method or source constructor whose plugin the SDK lacks fails with
 `binary_feature_inactive`, and the message names the plugin. A project turns
@@ -2679,7 +2683,7 @@ completes. A file behind a link moves inside that step as well.
 | `identity` | `true` | Ask for `accept-encoding: identity`, and refuse a compressed answer. |
 | `hosts` | `[]` | Hosts a file transfer may reach on another origin. When it names any, a download follows a redirect only to those, an upload may follow one to them, and a [link](#files-behind-a-link) may name no other. See [A file transfer and other origins](#a-file-transfer-and-other-origins). |
 | `connect` | `10000` | Milliseconds from the start of a file transfer to its first byte moved, in either direction. `0` is no limit. |
-| `idle` | `30000` | Milliseconds a file transfer may move no byte. `0` is no limit. Both limits replace a deadline on the whole exchange: see [`timeout`](#timeout). Also the longest wait for [a file that is not ready](#a-file-that-is-not-ready), and in `ts` and `js` for an [upload session](#upload-sessions) that names a time to wait. |
+| `idle` | `30000` | Milliseconds a file transfer may move no byte. `0` is no limit. Both limits replace a deadline on the whole exchange: see [`timeout`](#timeout). Also the longest wait for [a file that is not ready](#a-file-that-is-not-ready), or for an [upload session](#upload-sessions) that names a time to wait. |
 | `attempts` | `5` | Attempts of one `save()` with the `resume` plugin, the first included. Also bounds the [links](#files-behind-a-link) of one call, and its waits for [a file that is not ready](#a-file-that-is-not-ready). |
 | `restart` | `true` | A file that changed between attempts restarts from zero; `false` fails with `binary_changed` instead. |
 | `session.chunk` | `8388608` | Bytes an upload session sends per append, or an [upload in parts](#uploads-in-parts) per part where the API fixes no size. A server's declared maximum lowers it, and some [dialects](#an-upload-session-at-a-link) take a multiple of their own. |
@@ -2707,7 +2711,7 @@ await audio.put(client.binary.path('./pilot-v2.wav'), { ifMatch: audio.info()?.e
 | `save(path, opts, ctrl)` | the entity | as `bytes`, and `overwrite`; with the `resume` plugin, `keepPartial` and `resume` |
 | `saveInto(dir, opts, ctrl)` | the entity | as `save`, and `name` |
 | `put(source, opts, ctrl)` | the entity | `ifMatch`, `ifNoneMatch`, `digest`; `args` for a file [behind a link](#files-behind-a-link), and `size`, `chunk`, and `resume` for an [upload session](#an-upload-session-at-a-link) there |
-| `link(way, opts, ctrl)` | the link that moves the slot's file, `way` being `read` or `write`; in `ts` and `js`, with the `indirect` plugin | `args` |
+| `link(way, opts, ctrl)` | the link that moves the slot's file, `way` being `read` or `write`; with the `indirect` plugin | `args` |
 | `info()` | what the server said of the last transfer of this slot | |
 | `token()` | the resume token of this slot's last kept partial, or of its unfinished [upload session](#an-upload-session-at-a-link), if any | |
 
@@ -2767,22 +2771,37 @@ A source is built in the caller's code: `client.binary.bytes(data)`, a
 `Blob` or `File`, `client.binary.stream(readable, { size })`, or
 `client.binary.path(file)`. A string is always content and never read as a
 path. A stream source is read once, and sending it again fails with
-`binary_source_spent`; nothing buffers it to make it repeatable.
+`binary_source_spent`; nothing buffers it to make it repeatable. Each piece is
+taken as the stream gives it, so a program may fill one buffer again for the
+next.
+
+The `size` of a stream source is the length of the whole stream. A stream that
+breaks while it is sent, or that gives fewer or more bytes than its `size`,
+fails the call with `binary_source_refused`. Its request is then cut short, or
+is not sent, so that a server does not take a part of the stream for the
+whole. To that end, the last of the bytes that `size` states go out when the
+stream has ended, and a call waits for a stream that stays open after them. A
+stream whose `size` is 0 is read before the request.
 
 ### Files behind a link
 
 Some APIs keep a file elsewhere and answer with a link to it: a signed URL at
 a storage service, good for a while. The model says where an operation's
 answer holds such a link, as
-[`bn.link`](./model.md#files-what-a-project-declares-and-reads). In `ts` and
-`js`, the `indirect` plugin makes the slot that the link names work as any
-other:
+[`bn.link`](./model.md#files-what-a-project-declares-and-reads). The
+`indirect` plugin makes the slot that the link names work as any other:
 
 ```ts
 const cover = episode.binary('cover')
 await cover.save('./cover.png')                                 // fs plugin
 await cover.put(content, { args: { size: content.length } })
 ```
+
+**Targets.** The targets that move files by a link are `ts`, `js`, `go`, `py`,
+and `php`. They are also those that send a file to an
+[upload session at a link](#an-upload-session-at-a-link), that send an
+[upload in parts](#uploads-in-parts), and that wait for
+[a file that is not ready](#a-file-that-is-not-ready).
 
 A call runs the operation that hands out the link and then moves the file at
 the link's URL, all in one run: each hook fires once, and `PreResult` and
@@ -2920,10 +2939,11 @@ arguments its endpoint declares from the entity's match, as
 [a handle](#the-handle) does. The dialect's own headers are the plugin's
 to send: a caller never supplies them. A `409` answer is a failed append:
 the next append starts from the offset an offset read then states, never from
-the `409`'s own header. In `ts` and `js`, `send()` first waits as long as a
-`Retry-After` header on a `429` or a `503` says, `idle` at most. Every offset
-the server states is checked: it has to be a whole number within the size and
-within what this call has sent. Else `send()` fails with
+the `409`'s own header. In a target that
+[moves files by a link](#files-behind-a-link), `send()` first waits as long as
+a `Retry-After` header on a `429` or a `503` says, `idle` at most. Every
+offset the server states is checked: it has to be a whole number within the
+size and within what this call has sent. Else `send()` fails with
 `binary_session_conflict` (`err.status` is `409`) and never takes the claim.
 An append answer must state the offset it reached. With the IETF dialect, an
 answer that carries `Upload-Complete` and no offset took the whole append, and
@@ -2990,8 +3010,9 @@ plugin.
 ### An upload session at a link
 
 Some APIs answer with the URL of an upload session, and a large file goes
-there in one append after another. In `ts` and `js`, `put()` sends a file this
-way where the model names the dialect of that session, as the `session` of the
+there in one append after another. In a target that
+[moves files by a link](#files-behind-a-link), `put()` sends a file this way
+where the model names the dialect of that session, as the `session` of the
 slot's [`bn.link`](./model.md#files-what-a-project-declares-and-reads):
 
 ```ts
@@ -3038,7 +3059,7 @@ slot's file directly, the size decides between the two ways, as for any link.
 | --- | --- |
 | `args` | The fields that the operation which hands out the link takes. |
 | `ifMatch`, `ifNoneMatch` | A condition on the request for the link. |
-| `size` | The size in bytes of a source that does not state its own. |
+| `size` | The size in bytes of a source that does not state its own. Of a longer source, the first `size` bytes are sent. |
 | `chunk` | Bytes for each append, in place of `session.chunk`. |
 | `resume` | The token of an unfinished upload, to go on from. |
 
@@ -3120,8 +3141,8 @@ told that all have arrived. The model marks such an upload as a session of the
 dialect `parts`, and names the operations that take a part and complete the
 upload: see
 [what a project declares](./model.md#files-what-a-project-declares-and-reads).
-In `ts` and `js`, its entity has the three methods of an
-[upload session](#upload-sessions):
+In a target that [moves files by a link](#files-behind-a-link), its entity has
+the three methods of an [upload session](#upload-sessions):
 
 ```ts
 const up = await client.Multipart().create({ show_id, episode_id, size })
@@ -3277,11 +3298,12 @@ sent, whose own message is not repeated.
 ### A file that is not ready
 
 An API that has still to make a file can answer `202` with a `Retry-After`
-header, which says when to ask again. In `ts` and `js`, a download then waits
-that long and sends the same request again. This holds for the request for the
-file, for a `GET` that asks for a [link](#files-behind-a-link) to it, for the
-request at the link's URL, and for each request of a
-[resumed](#resuming-a-download) `save()`.
+header, which says when to ask again. In a target that
+[moves files by a link](#files-behind-a-link), a download then waits that long
+and sends the same request again. This holds for the request for the file, for
+a `GET` that asks for a [link](#files-behind-a-link) to it, for the request at
+the link's URL, and for each request of a [resumed](#resuming-a-download)
+`save()`.
 
 The header is read as [`retry`](#retry) reads it. One wait lasts at most
 `idle`, or as long as the header says where `idle` is `0`. The waits of one
@@ -3406,8 +3428,8 @@ the feature; the HTTP status of an answer the server refused stays on
 | `binary_too_large` | Past `limit.buffer` in memory, or past `size.max` with no declared length. |
 | `binary_exists` | `save` or `saveInto` onto an existing file without `overwrite`, or `saveInto` under a name the server gave. |
 | `binary_path_refused` | A link, directory or special file at the destination, a `saveInto` directory that does not exist, or no usable filename. |
-| `binary_source_spent` | A stream source sent a second time, or a stream body that failed and has no fresh copy to retry with. |
-| `binary_source_refused` | A path that is not a readable file or changed size, or a path source that is no longer the file it named (another file, or not a regular file), a stream that gave more or fewer bytes than its `size`, a stream or path source in a form body, a digest asked for over a stream, a size that disagrees with an upload session's, a source that the session's dialect does not take, a file that no size of a [part](#uploads-in-parts) suits, or a stream in parts larger than `limit.buffer`. |
+| `binary_source_spent` | A stream source sent a second time, or a stream body whose request failed, or was refused for its access token, and that has no fresh copy to send again. |
+| `binary_source_refused` | A path that is not a readable file or changed size, or a path source that is no longer the file it named (another file, or not a regular file), a stream that failed while it was sent or gave more or fewer bytes than its `size`, a stream or path source in a form body, a digest asked for over a stream, a size that disagrees with an upload session's, a source that the session's dialect does not take, a file that no size of a [part](#uploads-in-parts) suits, or a stream in parts larger than `limit.buffer`. |
 | `binary_resume_invalid` | A token that does not fit: slot, entity, record, `ETag`, the partial file (a link, a second name, another size or other content), another destination, or an answer that is not its continuation. For an upload session, a token for another entity, slot, record, dialect or origin, or of an upload that was refused, one whose parts do not add up to its offset, or a source that is not the file the session holds. Also a `resume` option for a slot that no session writes. |
 | `binary_changed` | Under `restart: false`, the file changed between attempts of a `save()`, or since a token's partial was kept. |
 | `binary_session_conflict` | An upload session stated an offset past the size or past what was sent, left out the offset it reached, did not confirm completion, marked the upload complete before its last byte, moved its offset back more often than `session.attempts` allows, limits appends below 1024 bytes, or answered a part without what the completion lists of it. Also a `send()` on an upload that was refused, and a session at a link that held bytes before the call sent any. `err.status` is `409`, or `202` where the API still joins the parts of an [upload](#uploads-in-parts) after the last wait. |
@@ -3422,16 +3444,16 @@ the feature; the HTTP status of an answer the server refused stays on
 | `binary_link_refused` | A link that the transfer does not use, for its URL, its host, its method, or its `session`, or a call with an option that no request at a link can carry. |
 | `request_aborted` | The caller's signal cancelled the transfer; a `save` removes its partial file. |
 
-The binary suite each generated `ts` and `js` SDK ships,
-`test/feature/binary/Binary.test.ts`, drives most of these refusals case by
-case. Beside it, `Link.test.ts` drives those of a link and
-`LinkSession.test.ts` those of an upload session at one, in an SDK with the
-`indirect` plugin, and `PartsSession.test.ts` those of an upload in parts, in
-one with `session-parts`. `LinkCorpus.test.ts` and `PartsCorpus.test.ts` run
-the cases that the project's shared corpus, `.sdk/test/test.json`, holds for
-them, and skip a section that the corpus lacks. The guide
-[Move files with a generated SDK](../how-to/move-files.md) shows each method
-in use, and
+Each generated SDK ships suites that drive most of these refusals case by
+case. In `ts` and `js`, the binary suite is
+`test/feature/binary/Binary.test.ts`. Beside it, `Link.test.ts` drives those
+of a link and `LinkSession.test.ts` those of an upload session at one, in an
+SDK with the `indirect` plugin, and `PartsSession.test.ts` those of an upload
+in parts, in one with `session-parts`. `LinkCorpus.test.ts` and
+`PartsCorpus.test.ts` run the cases that the project's shared corpus,
+`.sdk/test/test.json`, holds for them, and skip a section that the corpus
+lacks. The guide [Move files with a generated SDK](../how-to/move-files.md)
+shows each method in use, and
 [Files in the entity model](../explanation/files-in-the-entity-model.md)
 explains the rules behind them.
 

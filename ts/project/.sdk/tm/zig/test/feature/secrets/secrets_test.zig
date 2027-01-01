@@ -954,6 +954,101 @@ test "secrets exchange: a 401 refreshes the token and retries the SAME request" 
     try testing.expectEqualStrings(sans_query(w.api()[0].url), sans_query(w.api()[1].url));
 }
 
+// A PUT with the body and reopen given, refused once: what it came to.
+const Again = struct {
+    wire: *Wire,
+    client: *sdk.SDK,
+    bodies: std.ArrayList(u8) = .empty,
+    came: []const u8 = "",
+    failed: []const u8 = "",
+
+    var any: u8 = 0;
+
+    fn read(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const given: *bool = @ptrCast(@alignCast(p));
+        defer given.* = true;
+        return h.vstr(if (given.*) "" else "FILE");
+    }
+
+    fn open(_: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const given = h.A().create(bool) catch unreachable;
+        given.* = false;
+        return h.callable(@ptrCast(given), read);
+    }
+
+    fn stream() Value {
+        return open(&any, h.A(), vnull()) catch unreachable;
+    }
+
+    fn fetch(p: *anyopaque, a: std.mem.Allocator, arg: Value) anyerror!Value {
+        const self: *Again = @ptrCast(@alignCast(p));
+        const url = h.get_elem(arg, h.vnum(0), vnull()).string;
+        const body = h.getp(h.get_elem(arg, h.vnum(1), vnull()), "body");
+        if (!std.mem.endsWith(u8, url, self.wire.tokenpath)) {
+            if (0 < self.bodies.items.len) try self.bodies.append(h.A(), ',');
+            if (body != .function) try self.bodies.appendSlice(h.A(), "none");
+            while (body == .function) {
+                const piece = h.call_vfn(body, vnull());
+                if (piece != .string or 0 == piece.string.len) break;
+                try self.bodies.appendSlice(h.A(), piece.string);
+            }
+        }
+        return Wire.call(@ptrCast(self.wire), a, arg);
+    }
+
+    fn sent(body: Value, reopen: Value) !*Again {
+        const self = try h.A().create(Again);
+        self.* = .{ .wire = Wire.new(), .client = undefined };
+        self.wire.apistatus = &.{ 401, 200 };
+        const providers = h.ja(&.{Scripted.new("REFRESH01", null).fn_val()});
+        const opts = h.jo(&.{
+            .{ "base", h.vstr(BASE) },
+            .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(self), fetch) }}) },
+            .{ "feature", h.jo(&.{.{ "secrets", exchange_opts(providers, vnull()) }}) },
+        });
+        self.client = sdk.SDK.new_with(keyed_or(opts), &.{sdk.SecretsFeature.make()}).ok;
+
+        const utility = self.client.get_utility();
+        const ctx = utility.make_context(.{ .opname = "direct" }, self.client.get_root_ctx());
+        const prepared = try self.client.prepare(h.jo(&.{.{ "path", h.vstr("/thing") }}));
+        const fetchdef = h.jo(&.{
+            .{ "url", h.getp(prepared, "url") },
+            .{ "headers", h.getp(prepared, "headers") },
+            .{ "method", h.vstr("PUT") },
+        });
+        if (body != .null) h.setp(fetchdef, "body", body);
+        if (reopen != .null) h.setp(fetchdef, "reopen", reopen);
+
+        var status: []const u8 = "";
+        if (utility.fetch(ctx, h.get_str(fetchdef, "url").?, fetchdef)) |res| {
+            status = try std.fmt.allocPrint(h.A(), "{d}", .{h.to_int(h.getp(res, "status"))});
+        } else |_| {
+            status = ctx.pending_err.?.code;
+            self.failed = ctx.pending_err.?.msg;
+        }
+        self.came = try std.fmt.allocPrint(h.A(), "{s} {s} {d}", .{ status, self.bodies.items, self.wire.token_calls() });
+        return self;
+    }
+};
+
+// A body that is read once goes out again only from a fresh copy; the calls
+// after it carry the renewed token either way.
+test "secrets exchange: a refused stream goes out again from a fresh copy, or not at all" {
+    if (!present() or !placesCredential()) return error.SkipZigTest;
+    const whole = try Again.sent(Again.stream(), h.callable(&Again.any, Again.open));
+    try testing.expectEqualStrings("200 FILE,FILE 2", whole.came);
+    try credential_is(whole.wire.api()[1].auth, "ACCESS02");
+
+    const once = try Again.sent(Again.stream(), vnull());
+    try testing.expectEqualStrings("binary_source_spent FILE 2", once.came);
+    try testing.expect(contains(once.failed, "(status 401)"));
+    _ = direct_probe(once.client);
+    try testing.expect(once.wire.token_calls() == 2);
+    try credential_is(once.wire.api()[1].auth, "ACCESS02");
+
+    try testing.expectEqualStrings("200 none,none 2", (try Again.sent(vnull(), vnull())).came);
+}
+
 test "secrets exchange: a token refreshed on a refusal is placed as prepare_auth places it" {
     if (!present() or !placesCredential()) return error.SkipZigTest;
     const w = Wire.new();

@@ -66,7 +66,7 @@ sub open_at {
   my $size = $self->{size};
   my $count = 0;
   my $done = 0;
-  my $read = sub {
+  my $pull = sub {
     return undef if $done;
     my $chunk = eval { $next->() };
     if (my $err = $@) {
@@ -90,6 +90,16 @@ sub open_at {
     die $ctx->make_error('binary_source_refused', "A stream source gave $count of the $size "
       . 'bytes it declared.') if defined $size && $count != $size;
     return undef;
+  };
+  # A request is whole with the bytes declared, so the last go once the source
+  # has ended.
+  my $read = sub {
+    my $chunk = $pull->();
+    if (defined $chunk && defined $size && $count == $size) {
+      1 while defined $pull->();
+    }
+    $self->{ended} = !defined $chunk;
+    return $chunk;
   };
   return $read unless $offset;
   my $skip = $offset;

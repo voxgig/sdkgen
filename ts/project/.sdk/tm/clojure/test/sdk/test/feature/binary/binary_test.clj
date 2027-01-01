@@ -438,6 +438,13 @@
                  (t/is-true (same? (body net 0) content) "content")
                  (t/is-eq (get-in (first (arrivals net)) [:headers "content-length"]) (str (alength content)) "length")
                  (t/is-eq (get (last @seen) "count") (alength content) "progress count"))))
+        (add "a file that holds no bytes arrives with a length of zero"
+             (fn [net base]
+               (let [f (str (tmpdir) "/empty.bin") c (sdk base) [_ h] (handle-of c slot)]
+                 (java.nio.file.Files/write (.toPath (io/file f)) (byte-array 0) (make-array java.nio.file.OpenOption 0))
+                 (handle-put h (client/binary-path c f))
+                 (t/is-eq (alength ^bytes (body net 0)) 0 "content")
+                 (t/is-eq (get-in (first (arrivals net)) [:headers "content-length"]) "0" "length"))))
         (add "a failed upload of a file carries neither its bytes nor its path"
              (fn [_ base]
                (let [f (str (tmpdir) "/secret-name.bin") c (sdk base) [_ h] (handle-of c slot)]
@@ -484,6 +491,12 @@
                    (t/is-eq (vs/getprop transfer "direction") "write" "direction")
                    (t/is-eq (vs/getprop transfer "slot") (:slot slot) "slot")
                    (t/is-nil reopen "no reopen")))))
+        (add "a stream that holds no bytes arrives with a length of zero"
+             (fn [net base]
+               (let [c (sdk base) [_ h] (handle-of c slot)]
+                 (handle-put h (client/binary-stream c [] {:size 0}))
+                 (t/is-eq (alength ^bytes (body net 0)) 0 "content")
+                 (t/is-eq (get-in (first (arrivals net)) [:headers "content-length"]) "0" "length"))))
         (add "a source that breaks mid-send fails the put, naming its class"
              (fn [_ base]
                (let [c (sdk base [["idle" 5000] ["connect" 5000]])
@@ -927,6 +940,20 @@
           (if (<= @left 0) -1 (do (swap! left dec) (min (int len) (int size))))))
        (close [] (swap! seen assoc :closed true)))
      seen]))
+
+;; A caller's stream that gives nothing for longer than any case waits.
+(defn- stalled []
+  (proxy [java.io.InputStream] []
+    (read ([] (Thread/sleep 30000) -1)
+          ([_] (Thread/sleep 30000) -1)
+          ([_ _ _] (Thread/sleep 30000) -1))))
+
+(defn- ends-at-once [call]
+  (let [flag (atom false)
+        began (System/currentTimeMillis)]
+    (future (Thread/sleep 30) (reset! flag true))
+    (t/is-eq (:code (refused #(call {"signal" (fn [] @flag)}))) "request_aborted" "code")
+    (t/is-true (< (- (System/currentTimeMillis) began) 5000) "the call waited for its stream")))
 
 (defn- partials [d] (filterv #(or (str/ends-with? % ".part") (str/ends-with? % ".tmp")) (ls d)))
 
@@ -1740,13 +1767,60 @@
                   (let [began (System/currentTimeMillis)]
                     (t/is-eq (:code (refused #(handle-put (h c w) fifo))) "binary_source_refused" "fifo")
                     (t/is-true (< (- (System/currentTimeMillis) began) 5000) "the open blocked"))
-                  (println "binary: H37 has no FIFO on this platform")))))]])
+                  (println "binary: H37 has no FIFO on this platform")))))]
+         ["an empty file that has grown when it is sent again is refused"
+          (fn []
+            (let [src (str (htmp) "/late.bin")
+                  asked (atom 0)
+                  c (via (fn [_ _]
+                           (swap! asked inc)
+                           (write-file src (.getBytes "late" "UTF-8"))
+                           [(answer 307 [["location" "/moved"]]) nil]))]
+              (write-file src (byte-array 0))
+              (let [source (client/binary-path c src)]
+                (t/is-eq (:code (refused #(handle-put (h c w) source))) "binary_source_refused" "code")
+                (t/is-eq @asked 1 "requests"))))]])
       (when (and w (has "stream"))
         [["a stream source declaring more bytes than it yields, or fewer, is refused"
           (fn []
             (doseq [size [10 3]]
               (let [[f _] (scripted ok-json) c (via f)]
                 (t/is-eq (:code (refused #(handle-put (h c w) (client/binary-stream c [(byte-array 5)] {:size size})))) "binary_source_refused" (str size)))))]
+         ["a stream that declares no bytes and gives some sends nothing"
+          (fn []
+            (let [asked (atom 0)
+                  c (via (fn [_ _] (swap! asked inc) [(json-answer 200 "{}") nil]))]
+              (t/is-eq (:code (refused #(handle-put (h c w) (client/binary-stream c [(byte-array 3)] {:size 0})))) "binary_source_refused" "code")
+              (t/is-eq @asked 0 "requests")))]
+         ["a call given up on as its stream stalls ends at once"
+          (fn []
+            (let [[f calls] (scripted ok-json) c (via f)]
+              (ends-at-once #(handle-put (h c w) (client/binary-stream c (stalled) {:size 0}) nil %))
+              (t/is-eq (count @calls) 0 "requests")))]
+         ["a stream longer than it declares gives no request the whole of that length"
+          (fn []
+            (let [got (atom 0)
+                  c (via (fn [_ fetchdef]
+                           (let [in ^java.io.InputStream (vs/getprop fetchdef "body") buf (byte-array 8)]
+                             (loop []
+                               (let [n (.read in buf)]
+                                 (when-not (neg? n) (swap! got + n) (recur))))
+                             [(json-answer 200 "{}") nil])))
+                  e (refused #(handle-put (h c w) (client/binary-stream c [(byte-array 3) (byte-array 2)] {:size 3})))]
+              (t/is-eq (:code e) "binary_source_refused" "code")
+              (t/is-true (< @got 3) (str @got " of the 3 bytes went"))))]
+         ["a source that fills one buffer again for each piece has every piece sent as it was given"
+          (fn []
+            (doseq [opts [{:size 3000} {}]]
+              (let [piece (byte-array 1000)
+                    fill (fn [n] (java.util.Arrays/fill piece (byte n)) piece)
+                    refill (fn refill [n] (lazy-seq (if (<= n 3) (cons (fill n) (refill (inc n))) (do (fill 0) nil))))
+                    got (atom nil)
+                    c (via (fn [_ fetchdef]
+                             (reset! got (.readAllBytes ^java.io.InputStream (vs/getprop fetchdef "body")))
+                             [(json-answer 200 "{}") nil]))]
+                (handle-put (h c w) (client/binary-stream c (refill 1) opts))
+                (t/is-true (same? @got (byte-array (mapcat #(repeat 1000 (byte %)) [1 2 3]))) (str opts)))))]
          ["H15: an upload answered early releases its stream source"
           (fn []
             (let [closed (atom false)
@@ -3066,11 +3140,30 @@
 
      ["H32: an empty source completes the session the dialect's way"
       (fn [ref]
-        (let [s (scripted-session ref)
-              [_ ent] (scripted-open ref s [] 0)]
-          (t/is-true (identical? ent (s-send ref ent (byte-array 0))) "the entity")
-          (t/is-eq (:puts @s) (if (= "ietf" (:dialect ref)) ["?1"] []) "appends")
-          (t/is-true (:complete @s) "the server does not hold the upload complete")))]
+        (doseq [streamed (if (has "stream") [false true] [false])]
+          (let [s (scripted-session ref)
+                [c ent] (scripted-open ref s [] 0)
+                source (if streamed (client/binary-stream c [] {:size 0}) (byte-array 0))]
+            (t/is-true (identical? ent (s-send ref ent source)) "the entity")
+            (t/is-eq (:puts @s) (if (= "ietf" (:dialect ref)) ["?1"] []) "appends")
+            (t/is-true (:complete @s) "the server does not hold the upload complete"))))]
+
+     ["a stream that declares no bytes and gives some is refused by send()"
+      (fn [ref]
+        (when (has "stream")
+          (let [s (scripted-session ref)
+                [c ent] (scripted-open ref s [] 0)
+                source (client/binary-stream c [(byte-array 3)] {:size 0})]
+            (t/is-eq (:code (refused #(s-send ref ent source))) "binary_source_refused" "code")
+            (t/is-eq (:patches @s) 0 "appends"))))]
+
+     ["a send given up on as its stream stalls ends at once"
+      (fn [ref]
+        (when (has "stream")
+          (let [s (scripted-session ref)
+                [c ent] (scripted-open ref s [] 0)]
+            (ends-at-once #(s-send ref ent (client/binary-stream c (stalled) {:size 0}) nil %))
+            (t/is-eq (:patches @s) 0 "appends"))))]
 
      ["H32: the IETF upload ends only when the server says it is complete"
       (fn [ref]

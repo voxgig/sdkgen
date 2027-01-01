@@ -38,6 +38,7 @@ package KOTLINPACKAGE.sdktest
 // chains and custom Provider objects here. The rule under test - the chain
 // answers when the option does not - is identical either way.
 
+import java.io.InputStream
 import java.net.URI
 import java.net.URLDecoder
 import java.util.Base64
@@ -1251,6 +1252,58 @@ class SecretsTest {
     // The retry must carry the NEW token, not the spent one.
     credentialIs(w.api()[1].auth, "ACCESS02")
     assertEquals(true, res["ok"], "the caller sees the successful retry")
+  }
+
+  private class Sent(val client: ProjectNameSDK, val wire: Wire, val bodies: List<String>, val status: Any?,
+    val err: SdkError?)
+
+  // A PUT with the keys given, refused once.
+  private fun sentAgain(vararg given: Pair<String, Any?>): Sent {
+    val w = Wire()
+    w.apistatus = listOf(401, 200)
+    val bodies = mutableListOf<String>()
+    val fetch = BiFunction<String, MutableMap<String, Any?>, Any?> { url, fetchdef ->
+      if (!url.endsWith("/" + w.tokenpath)) {
+        val body = if (fetchdef.containsKey("body")) fetchdef["body"] else "none"
+        bodies.add(if (body is InputStream) String(body.readBytes()) else body.toString())
+      }
+      w.fetch.apply(url, fetchdef)
+    }
+    val client = exchangeClient(w, "REFRESH01", null, map("system" to map("fetch" to fetch)))
+    val utility = client.getUtility()
+    val ctx = utility.makeContext(map("opname" to "direct"), client.getRootCtx())
+    val fetchdef = client.prepare(map("path" to "/thing"))
+    fetchdef.remove("body")
+    fetchdef["method"] = "PUT"
+    fetchdef.putAll(given)
+    return try {
+      val res = utility.fetcher(ctx, fetchdef["url"] as String, fetchdef) as Map<*, *>
+      Sent(client, w, bodies, res["status"], null)
+    } catch (err: SdkError) {
+      Sent(client, w, bodies, null, err)
+    }
+  }
+
+  // A body that is read once goes out again only from a fresh copy; the calls
+  // after it carry the renewed token either way.
+  @Test
+  fun aRefusedStreamGoesOutAgainFromAFreshCopyOrNotAtAll() {
+    val stream = { "FILE".byteInputStream() }
+
+    val whole = sentAgain("body" to stream(), "reopen" to stream)
+    assertEquals(listOf(200, listOf("FILE", "FILE"), 2), listOf(whole.status, whole.bodies, whole.wire.token().size))
+    credentialIs(whole.wire.api()[1].auth, "ACCESS02")
+
+    val once = sentAgain("body" to stream())
+    assertEquals(listOf("binary_source_spent", listOf("FILE"), 2),
+      listOf(once.err?.code, once.bodies, once.wire.token().size))
+    assertTrue(once.err!!.message!!.contains("(status 401)"), once.err.message)
+    once.client.direct(map("path" to "/thing"))
+    assertEquals(2, once.wire.token().size)
+    credentialIs(once.wire.api()[1].auth, "ACCESS02")
+
+    val none = sentAgain()
+    assertEquals(listOf(200, listOf("none", "none")), listOf(none.status, none.bodies))
   }
 
   @Test

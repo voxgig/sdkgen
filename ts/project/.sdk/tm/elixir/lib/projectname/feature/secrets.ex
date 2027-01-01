@@ -865,7 +865,12 @@ defmodule ProjectName.Feature.Secrets do
           ProjectName.Transfer.cancel_body(res)
           {token, seen} = taken(f)
           url = reauth(f, S.getprop(f, "_target"), url, fetchdef, token)
-          exchange_loop(f, ctx, url, fetchdef, inner, x, token, seen, attempt + 1)
+
+          # The token is renewed for the calls after this one even where its stream is spent.
+          case ProjectName.Transfer.resend(fetchdef) do
+            nil -> {nil, ProjectName.Transfer.body_spent(ctx, res, nil, "repeated with the new token")}
+            again -> exchange_loop(f, ctx, url, again, inner, x, token, seen, attempt + 1)
+          end
 
         {:error, _err} ->
           # The refresh failed: answer with the API's own refusal rather

@@ -72,28 +72,30 @@ func (f *AuditFeature) emit(ctx *core.Context, outcome string) {
 	}
 
 	entity := "_"
-	opname := "_"
 	if ctx.Op != nil {
 		entity = ctx.Op.Entity
-		opname = ctx.Op.Name
 	}
+	filed := utility.OpFiled(ctx)
 
 	record := map[string]any{
 		"ts":            foptNow(f.options)(),
 		"actor":         actor,
 		"entity":        entity,
-		"op":            opname,
+		"op":            filed.Op,
 		"outcome":       outcome,
 		"correlationId": ctx.Id,
 	}
 	if ctx.Result != nil {
 		record["status"] = ctx.Result.Status
 	}
-	if action := utility.OpAction(ctx); "" != action {
-		record["action"] = action
+	if "" != filed.Action {
+		record["action"] = filed.Action
 	}
 	if moved := transferMoved(ctx); nil != moved {
 		record["slot"] = moved.slot
+		if "" != moved.via {
+			record["via"] = moved.via
+		}
 		if moved.streamed {
 			record["streamed"] = true
 		} else {

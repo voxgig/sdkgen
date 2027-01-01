@@ -597,6 +597,28 @@ describe('binary: indirect', {
     strictEqual(seen.filter((step) => step.startsWith('PreDone')).length, 1, seen.join(' '))
   })
 
+  add('a hook that shows its whole call shows nothing that the link states for itself', async () => {
+    const shown = []
+    const extend = [probing((step, ctx) => shown.push(step + ' ' + JSON.stringify(ctx.utility.clean(ctx, ctx))))]
+    // A caller's own transport can answer text, where the platform's answers a stream.
+    const told = async (url, def) => {
+      const res = await fetch(url, def)
+      if (url.startsWith(far)) return res
+      const { status, statusText, headers } = res
+      const body = await res.text()
+      return { status, statusText, headers: Object.fromEntries(headers), body, json: async () => JSON.parse(body) }
+    }
+    await stating(current, [{ ...current.point.links[0], headers: 'stated.headers' }], async () => {
+      plan = { link: () => ({ headers: { 'x-ref': CANARY } }) }
+      const { h } = await holding(client(base, {}, { extend, system: { fetch: told } }))
+      shown.length = 0
+      ok(FILE.equals(Buffer.from(await h.bytes())))
+    })
+    strictEqual(gets[0].headers['x-ref'], CANARY)
+    deepStrictEqual([shown.length, shown.filter((text) => text.includes(CANARY)).map((text) => text.split(' ')[0])],
+      [6, []])
+  }, { kinds: ASKING })
+
   add('a link at an origin that the model declares is asked as the API is', async () => {
     const sdk = () => client(base, {}, { headers: { 'x-canary': CANARY } })
     current.point.links[0].origins = [far]
@@ -1169,6 +1191,20 @@ describe('binary: indirect', {
     gets.forEach((req) => deepStrictEqual([strange(req, SENT), carries(req),
       'identity' === req.headers['accept-encoding']], [[], [], false]))
   })
+
+  if (has('stream')) {
+    put('a stream that declares no bytes and gives some is not sent to the link', async () => {
+      let legs = 0
+      const counting = (url, def) => {
+        legs += url.startsWith(far) ? 1 : 0
+        return fetch(url, def)
+      }
+      const sdk = client(base, {}, { system: { fetch: counting } })
+      const { h } = await holding(sdk)
+      const err = await refused(h.put(sdk.binary.stream(flowing(), { size: 0 })))
+      deepStrictEqual([err.code, legs], ['binary_source_refused', 0])
+    })
+  }
 
   put('what is no file, or was sent before, is refused before a link is asked for', async () => {
     const sdk = client(base, {}, { limit: { buffer: 1000 } })

@@ -24,6 +24,7 @@ import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.feature.BinaryFeature;
 import JAVAPACKAGE.utility.Binary;
+import JAVAPACKAGE.utility.BodyPlan;
 import JAVAPACKAGE.utility.Fetcher;
 import JAVAPACKAGE.utility.Origin;
 import JAVAPACKAGE.utility.Transfer;
@@ -379,9 +380,14 @@ public final class BinarySession {
     return n < 1 ? fallback : n;
   }
 
-  private static boolean aborted(Map<String, Object> ctrl) {
+  private static Future<?> signal(Map<String, Object> ctrl) {
     Object signal = ctrl == null ? null : ctrl.get("signal");
-    return signal instanceof Future && ((Future<?>) signal).isDone();
+    return signal instanceof Future ? (Future<?>) signal : null;
+  }
+
+  private static boolean aborted(Map<String, Object> ctrl) {
+    Future<?> signal = signal(ctrl);
+    return signal != null && signal.isDone();
   }
 
   private Object run(SdkEntity entity, Context ctx, Map<String, Object> def,
@@ -464,6 +470,7 @@ public final class BinarySession {
     state.size = size;
 
     verify(ctx, state, cursor, first.offset());
+    cursor.checkEmpty(ctx, signal(ctrl));
 
     Loop loop = new Loop(ctx, state, cursor, size, attempts, first.offset());
     loop.judge(first.complete(), signals);
@@ -920,6 +927,21 @@ public final class BinarySession {
           }
         }
       };
+    }
+
+    // No append reads a source that declares no bytes: what it gives is seen here.
+    void checkEmpty(Context ctx, Future<?> signal) {
+      if (0 != this.source.size()) {
+        return;
+      }
+      BodyPlan plan = new BodyPlan(List.of(this.source), null);
+      try {
+        Transfer.readOut(ctx, plan.open(ctx), signal);
+      }
+      finally {
+        plan.release();
+      }
+      this.reader = replayable() ? null : InputStream.nullInputStream();
     }
 
     // The caller's source is let go: its reader closed, then the source's own release.

@@ -115,6 +115,15 @@ extension BinaryPlugin {
         }
         if let chunk = try next() {
           count += Int64(chunk.count)
+          // A request is whole with the bytes declared, so the last go once the source has ended.
+          while count == declared, !ended {
+            if let more = try next() {
+              count += Int64(more.count)
+            }
+            else {
+              ended = true
+            }
+          }
           if let declared = declared, declared < count {
             throw ctx.makeError("binary_source_refused",
               "A stream source gave more than the \(declared) bytes it declared.")

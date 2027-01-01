@@ -337,6 +337,7 @@ class EntyClass:
             elif explain["err"].get("message") != cleanerr.get("message"):
                 explain["unexpected"] = cleanerr
         clean(ctx, err)
+        ctx.ctrl.err = err
         if ctx.ctrl.throw_err is False:
             return None
         return err

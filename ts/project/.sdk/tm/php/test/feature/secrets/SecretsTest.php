@@ -1249,6 +1249,52 @@ class ProjectNameSecretsTest extends TestCase
         $this->assertCount(2, $wire->token());
     }
 
+    // A body that is read once goes out again only from a fresh copy; the calls
+    // after it carry the renewed token either way.
+    public function testARefusedStreamGoesOutAgainFromAFreshCopyOrNotAtAll(): void
+    {
+        $this->setenv('REFRESH_TOKEN', 'REFRESH01');
+        $stream = fn (): \Generator => (function () {
+            yield 'FILE';
+        })();
+        $sent = function (array $given): array {
+            $wire = new ProjectNameSecretsWire();
+            $wire->apistatus = [401, 200];
+            $bodies = new \ArrayObject();
+            $fetch = function (string $url, array $fetchdef) use ($wire, $bodies): array {
+                if (!str_ends_with($url, '/auth/token')) {
+                    $body = array_key_exists('body', $fetchdef) ? $fetchdef['body'] : 'none';
+                    $bodies[] = $body instanceof \Generator ? implode('', iterator_to_array($body, false)) : $body;
+                }
+                return $wire->record($url, $fetchdef);
+            };
+            $client = $this->secretsClient($wire, [
+                'system' => ['fetch' => $fetch],
+                'feature' => $this->secretsOpts(['name' => 'refresh_token', 'exchange' => ['active' => true]]),
+            ]);
+            $utility = $client->get_utility();
+            $ctx = ($utility->make_context)(['opname' => 'direct'], $client->get_root_ctx());
+            $fetchdef = array_merge($client->prepare(['path' => '/thing']), ['method' => 'PUT'], $given);
+            [$res, $err] = ($utility->fetcher)($ctx, $fetchdef['url'], $fetchdef);
+            return [$client, $wire, $bodies->getArrayCopy(), $res, $err];
+        };
+
+        [, $wire, $bodies, $res, $err] = $sent(['body' => $stream(), 'reopen' => $stream]);
+        $this->assertNull($err);
+        $this->assertSame([200, ['FILE', 'FILE'], 2], [$res['status'], $bodies, count($wire->token())]);
+        $this->assertCredential($wire->api()[1]['auth'], 'ACCESS02');
+
+        [$client, $wire, $bodies, , $err] = $sent(['body' => $stream()]);
+        $this->assertSame(['binary_source_spent', ['FILE'], 2], [$err?->sdk_code, $bodies, count($wire->token())]);
+        $this->assertStringContainsString('(status 401)', $err->getMessage());
+        $client->direct(['path' => '/thing']);
+        $this->assertCount(2, $wire->token());
+        $this->assertCredential($wire->api()[1]['auth'], 'ACCESS02');
+
+        [, , $bodies, $res] = $sent([]);
+        $this->assertSame([200, ['none', 'none']], [$res['status'], $bodies]);
+    }
+
     // Test mode refreshes nothing and needs no token endpoint, so an offline
     // suite never makes the one HTTP call the test mock cannot stop.
     public function testTestModeRefreshesNothingAndNeedsNoTokenEndpoint(): void

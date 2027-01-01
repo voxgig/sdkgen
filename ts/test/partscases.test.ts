@@ -12,6 +12,9 @@ formSuite('partscases', {
   runners: {
     ts: [SUITE + 'CorpusSupport.ts', SUITE + 'PartsUploads.ts', SUITE + 'PartsCorpus.test.ts'],
     js: [SUITE + 'CorpusSupport.js', SUITE + 'PartsUploads.js', SUITE + 'PartsCorpus.test.js'],
+    go: ['corpus_case', 'corpus_support', 'parts_uploads', 'parts_api', 'parts_corpus'].map((name) => SUITE + name + '_test.go'),
+    py: ['corpus_case', 'corpus_support', 'parts_uploads', 'test_parts_corpus'].map((name) => SUITE + name + '.py'),
+    php: ['CorpusCase', 'CorpusSupport', 'PartsUploads', 'PartsApi', 'PartsCorpusTest'].map((name) => SUITE + name + '.php'),
   },
   form: {
     case: {

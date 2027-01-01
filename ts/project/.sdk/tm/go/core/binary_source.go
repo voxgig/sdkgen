@@ -12,8 +12,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	vs "github.com/voxgig/struct"
+
+	"GOMODULE/core/session"
 )
 
 // What every source answers: its size when known, whether it can be read
@@ -92,8 +95,20 @@ func DescribeSource(src BinarySourceBase) map[string]any {
 	return desc
 }
 
-// A client's source constructors. Those beyond bytes belong to a plugin of
-// the binary feature, reached through the client while it is active.
+// What a write was handed, as a source; nil for a bare reader.
+func SourceOf(value any) BinarySourceBase {
+	if src, ok := AsAnySource(value); ok {
+		return src
+	}
+	switch value.(type) {
+	case []byte, string:
+		return BinaryMaker{}.Bytes(value, nil)
+	}
+	return nil
+}
+
+// A client's source constructors, the file at a link, and the end of an upload
+// session. Those beyond bytes are plugins' of the active binary feature.
 type BinaryMaker struct {
 	client *ProjectNameSDK
 }
@@ -119,23 +134,53 @@ func (m BinaryMaker) Path(path string, opts map[string]any) (BinarySourceBase, e
 	return m.make("fs plugin", "path", path, opts)
 }
 
+// The file at a URL the caller holds. Options: method, headers, type, digest,
+// expires, and session, the kind of upload session that the URL opens.
+func (m BinaryMaker) Link(url string, opts map[string]any) (BinaryFar, error) {
+	seam, ctx := m.active()
+	if nil != seam {
+		if far := seam.Far(); nil != far {
+			return far(ctx, url, opts)
+		}
+	}
+	return nil, inactivePlugin(ctx, "indirect plugin", "link")
+}
+
+// Ends the upload session that a slot's token names, with what it holds.
+func (m BinaryMaker) Abort(gctx context.Context, token any, ctrl map[string]any) error {
+	seam, ctx := m.active()
+	if nil != seam {
+		if abort := seam.Abort(); nil != abort {
+			return abort(gctx, ctx, token, ctrl)
+		}
+	}
+	return inactivePlugin(ctx, "indirect plugin", "abort")
+}
+
+func (m BinaryMaker) active() (BinarySeam, *Context) {
+	if nil == m.client {
+		return nil, nil
+	}
+	return m.client.binarySeam, m.client.rootctx
+}
+
 func (m BinaryMaker) make(plugin string, kind string, value any,
 	opts map[string]any) (BinarySourceBase, error) {
-	var seam BinarySeam
-	var ctx *Context
-	if nil != m.client {
-		seam, ctx = m.client.binarySeam, m.client.rootctx
-	}
+	seam, ctx := m.active()
 	var source func(*Context, any, map[string]any) (BinarySourceBase, error)
 	if nil != seam {
 		source = seam.Source(kind)
 	}
 	if nil == source {
-		return nil, NewProjectNameError("binary_feature_inactive", "client.Binary."+
-			strings.ToUpper(kind[:1])+kind[1:]+"() needs the binary feature's "+plugin+
-			", which this SDK does not have active.", ctx)
+		return nil, inactivePlugin(ctx, plugin, kind)
 	}
 	return source(ctx, value, opts)
+}
+
+func inactivePlugin(ctx *Context, plugin string, kind string) error {
+	return NewProjectNameError("binary_feature_inactive", "client.Binary."+
+		strings.ToUpper(kind[:1])+kind[1:]+"() needs the binary feature's "+plugin+
+		", which this SDK does not have active.", ctx)
 }
 
 // An error a plugin raises names its own code; it becomes the SDK's error.
@@ -180,6 +225,9 @@ type Transfer struct {
 	IfMatch     string
 	IfNoneMatch string
 	AcceptWhole bool
+	// The number of the part under way, where a file goes in parts.
+	Part    int64
+	HasPart bool
 	// A save's resume: the validator its request names in If-Range, the
 	// token it continues, whether a final failure keeps its partial, and
 	// whether its last answer restarted the file.
@@ -206,6 +254,63 @@ type Transfer struct {
 	Owner any
 	// An upload session's run: the dialect's headers out, the answer's back.
 	Session *SessionStep
+	// Sends a request again while the API is still making its file.
+	Ready func(ctx *Context, method string, ask func() (any, error)) (any, error)
+	Waits int
+
+	// "link" where the call is one run of the operation that hands a link out,
+	// and the file goes within it. Held says that nothing has to be asked for.
+	Via      string
+	Filed    *Filed
+	Held     bool
+	Linking  func(point map[string]any) bool
+	Before   func(ctx *Context)
+	Answered func(ctx *Context) error
+	Again    func(ctx *Context, headers map[string]any) (any, error)
+	Source   BinarySourceBase
+	// What the link declares of the file, and the link as data.
+	Media  string
+	Digest *FileDigest
+	Stated map[string]any
+
+	// The record of one request at a link's URL, which its fetch definition
+	// carries. It never changes, since an attempt given up on reads it still.
+	Leg    bool
+	Link   map[string]any
+	Append bool
+	Names  []string
+
+	leg atomic.Pointer[Transfer]
+}
+
+type Filed struct {
+	Op     string
+	Action string
+}
+
+// A SHA-256 or SHA-512 of a whole file, in base64.
+type FileDigest struct {
+	Algorithm string
+	Value     string
+}
+
+// The request at a link's URL that is on its way, for a wrapper that rebuilt
+// the fetch definition without its record. Nil once none is.
+func (t *Transfer) SetLeg(leg *Transfer) {
+	t.leg.Store(leg)
+}
+
+// Its link is a secret.
+func (t *Transfer) MarshalJSON() ([]byte, error) {
+	shown := map[string]any{"slot": t.Slot, "direction": t.Direction, "count": t.Count,
+		"attempt": t.Attempt, "status": t.Status}
+	if t.HasTotal {
+		shown["total"] = t.Total
+	}
+	if "" != t.Via {
+		shown["via"] = t.Via
+	}
+	return json.Marshal(shown)
 }
 
 // One offset read or append of an upload session.
@@ -217,11 +322,11 @@ type SessionStep struct {
 	Answer map[string]string
 }
 
-// An upload session's driver, which the active binary feature holds. The
-// def is the entity's session fact; ctx the entity's own context.
+// An upload session's driver: def is the entity's session fact, ctx its own context.
 type BinarySessions interface {
+	// Answers the entity, or the one that an upload in parts completes.
 	SessionSend(gctx context.Context, entity ProjectNameEntityBase, ctx *Context, def map[string]any,
-		source any, opts, ctrl map[string]any) error
+		source any, opts, ctrl map[string]any) (Entity, error)
 	SessionToken(entity ProjectNameEntityBase, ctx *Context, def map[string]any) (map[string]any, error)
 	SessionResume(entity ProjectNameEntityBase, ctx *Context, def map[string]any, token any) (Entity, error)
 }
@@ -242,6 +347,10 @@ func RunBinaryOp(entity ProjectNameEntityBase, opname string, args map[string]an
 		return entity.Update(args, ctrl)
 	case "patch":
 		return entity.Patch(args, ctrl)
+	case "list":
+		return entity.List(args, ctrl)
+	case "remove":
+		return entity.Remove(args, ctrl)
 	}
 	return UnsupportedOp(opname, entity.GetName())
 }
@@ -282,6 +391,22 @@ type BinaryCall struct {
 	Op        string
 	Direction string
 	Select    map[string]any
+	// Set where a link moves the bytes: the call that would move them directly.
+	Filed *Filed
+	// The bytes are one part of an upload, for which a link is always asked.
+	Parts bool
+}
+
+type BinaryFar interface {
+	Bytes(gctx context.Context, opts, ctrl map[string]any) ([]byte, error)
+	Put(gctx context.Context, source any, opts, ctrl map[string]any) (BinaryFar, error)
+	Stream(gctx context.Context, opts, ctrl map[string]any) (BinaryReader, error)
+	Open(gctx context.Context, opts, ctrl map[string]any) (BinaryReader, error)
+	Pipe(gctx context.Context, sink any, opts, ctrl map[string]any) (BinaryFar, error)
+	Save(gctx context.Context, path string, opts, ctrl map[string]any) (BinaryFar, error)
+	SaveInto(gctx context.Context, dir string, opts, ctrl map[string]any) (BinaryFar, error)
+	Info() (map[string]any, error)
+	Token() (map[string]any, error)
 }
 
 // A download as it arrives, with what the server said of it.
@@ -290,8 +415,7 @@ type BinaryReader interface {
 	Info() map[string]any
 }
 
-// The active binary feature, as a client holds it. The context.Context is
-// the cancellation of the call.
+// The active binary feature, as a client holds it. A context.Context cancels its call.
 type BinarySeam interface {
 	Bytes(gctx context.Context, call *BinaryCall, opts, ctrl map[string]any) ([]byte, error)
 	Put(gctx context.Context, call *BinaryCall, source any, opts, ctrl map[string]any) error
@@ -299,9 +423,18 @@ type BinarySeam interface {
 	Pipe(gctx context.Context, call *BinaryCall, sink any, opts, ctrl map[string]any) error
 	Save(gctx context.Context, call *BinaryCall, path string, opts, ctrl map[string]any) error
 	SaveInto(gctx context.Context, call *BinaryCall, dir string, opts, ctrl map[string]any) error
+	// Where a slot's bytes move, as its link states it; none of them moves.
+	Link(gctx context.Context, call *BinaryCall, opts, ctrl map[string]any) (map[string]any, error)
 	Info(entity any, slot string) map[string]any
 	Token(entity any, slot string) map[string]any
+	// What an active plugin adds to the client's Binary, nil without it.
 	Source(kind string) func(ctx *Context, value any, opts map[string]any) (BinarySourceBase, error)
+	Far() func(ctx *Context, url string, opts map[string]any) (BinaryFar, error)
+	Abort() func(gctx context.Context, ctx *Context, token any, ctrl map[string]any) error
+	// What a dialect puts on the wire at a session's URL, nil without its plugin.
+	Spoken(dialect any) *session.Link
+	// The far end of uploads in parts, nil without their plugin.
+	PartsFar() PartsFar
 }
 
 // A body that streams from its sources, read part by part per attempt. Only
@@ -313,8 +446,7 @@ type BodyPlan struct {
 	mu      sync.Mutex
 	readers []*planReader
 	failure error
-	// The attempt whose reads count: one that lands after its request is over
-	// changes nothing.
+	// The attempt whose reads count: one after its request changes nothing.
 	attempt int
 }
 
@@ -370,8 +502,9 @@ func (p *BodyPlan) MarshalJSON() ([]byte, error) {
 	return json.Marshal(desc)
 }
 
-// One attempt's body, at constant memory: every chunk is counted into the
-// transfer, and a source's failure is kept for the transport to report.
+// One attempt's body, at constant memory: every chunk of its sources is counted
+// into the transfer, not those of a form around them, and a source's failure is
+// kept for the transport to report.
 func (p *BodyPlan) Open(ctx *Context) io.ReadCloser {
 	transfer := ctx.Transfer
 	p.mu.Lock()
@@ -384,6 +517,25 @@ func (p *BodyPlan) Open(ctx *Context) io.ReadCloser {
 	reader := &planReader{plan: p, attempt: p.attempt, ctx: ctx, transfer: transfer}
 	p.readers = append(p.readers, reader)
 	return reader
+}
+
+// ReadOut reads to the end, or until the signal: a reader that waits is left
+// to its caller to close.
+func ReadOut(signal context.Context, reader io.Reader) error {
+	if nil == signal {
+		signal = context.Background()
+	}
+	ended := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(io.Discard, reader)
+		ended <- err
+	}()
+	select {
+	case err := <-ended:
+		return err
+	case <-signal.Done():
+		return signal.Err()
+	}
 }
 
 // Once a request ends, every reader opened for it is closed, and a source
@@ -419,14 +571,14 @@ type planReader struct {
 func (r *planReader) Read(buf []byte) (int, error) {
 	for {
 		r.mu.Lock()
-		current, closed := r.current, r.closed
+		current, sourced, closed := r.current, nil != r.closer, r.closed
 		r.mu.Unlock()
 		if closed {
 			return 0, io.ErrClosedPipe
 		}
 		if nil != current {
 			n, err := current.Read(buf)
-			if 0 < n {
+			if 0 < n && sourced {
 				r.count(n)
 			}
 			if io.EOF == err {
@@ -476,8 +628,7 @@ func (r *planReader) count(n int) {
 		r.transfer.Count += int64(n)
 		report = r.transfer.due(false)
 	})
-	// The caller's callback runs outside the lock: one that waits never holds
-	// up the call.
+	// Outside the lock, so a caller's callback that waits never holds up the call.
 	if nil != report {
 		report()
 	}

@@ -15,9 +15,16 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
     private int $_netcalls;
     // A slot's bytes, by entity, record id and slot: beside the records, never in them.
     private array $bytes = [];
+    // What an upload session holds, by its URL. False where it was ended.
+    private array $uploads = [];
+    private string $secret;
+    private ?\stdClass $records = null;
 
     private const SLOT_CHUNK = 65536;
     private const OCTET = 'application/octet-stream';
+    // Where the links that the mock hands out point, and how long one lasts.
+    private const LINK_ORIGIN = 'https://files.test.invalid';
+    private const LINK_LASTS = 3600000;
 
     private static function actionOf(mixed $point): ?string
     {
@@ -157,6 +164,14 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
         $this->client = null;
         $this->options = null;
         $this->_netcalls = 0;
+        $this->secret = self::mintId();
+    }
+
+    private static function mintId(): string
+    {
+        return sprintf('%04x%04x%04x%04x',
+            random_int(0, 0xFFFF), random_int(0, 0xFFFF),
+            random_int(0, 0xFFFF), random_int(0, 0xFFFF));
     }
 
     public function init(ProjectNameContext $ctx, array $options): void
@@ -171,6 +186,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
 
         $this->client->mode = 'test';
         $this->bytes = [];
+        $this->uploads = [];
         $this->seedSlots($options['binary'] ?? null);
 
         // Ensure entity ids are correct (walk is by value: keep its result).
@@ -192,8 +208,14 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
         // Wrap in object so closure mutations persist (PHP arrays are value types).
         $entity = new \stdClass();
         $entity->data = $entity_data;
+        $this->records = $entity;
 
-        $test_fetcher = function (ProjectNameContext $fctx, string $_fullurl, array $_fetchdef) use ($entity): array {
+        $test_fetcher = function (ProjectNameContext $fctx, string $fullurl, array $_fetchdef) use ($entity): array {
+            $leg = ProjectNameTransfer::of($fctx, $_fetchdef);
+            if (str_starts_with($fullurl, self::LINK_ORIGIN) || true === ($leg['leg'] ?? null)) {
+                return $this->linkAnswer($fctx, $fullurl, $_fetchdef, $leg);
+            }
+
             // Shape the mock payload the way the real API would, so the op's
             // response transform recovers the entity from it. A point carrying
             // transform.res of `body.item` describes an API that answers
@@ -248,6 +270,20 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                 return [$out, null];
             };
 
+            $told = self::partsFar($fctx)?->answer($this, $fctx, $_fetchdef, $respond);
+            if (null !== $told) {
+                return $told;
+            }
+
+            // What an operation answers, with the links that its point hands out.
+            $answer = function (array $data) use ($fctx, $respond): array {
+                if ([] === ($fctx->point['links'] ?? [])) {
+                    return $respond(200, $data);
+                }
+                [$data, $headers] = $this->linked($fctx, $data);
+                return $respond(200, $data, ['headers' => $headers]);
+            };
+
             $op = $fctx->op;
             $entname = $op->entity;
             $entmap = is_array($entity->data[$entname] ?? null) ? $entity->data[$entname] : [];
@@ -267,7 +303,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                 }
                 if (is_array($ent)) unset($ent['$KEY']);
                 $out = \Voxgig\Struct\Struct::clone($ent);
-                return $respond(200, $out);
+                return $answer($out);
 
             } elseif ($op->name === 'list') {
                 $cleaned = [];
@@ -276,7 +312,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                     $cleaned[] = $e;
                 }
                 $out = \Voxgig\Struct\Struct::clone($cleaned);
-                return $respond(200, $out);
+                return $answer($out);
 
             } elseif ($op->name === 'update' || $op->name === 'patch') {
                 $ent = $this->matching($fctx, $op, $entmap, self::record($fctx))[0] ?? null;
@@ -297,7 +333,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                     $this->partsAnswer($fctx, $entname, $id, $_fetchdef);
                 }
                 $out = \Voxgig\Struct\Struct::clone($ent);
-                return $respond(200, $out);
+                return $answer($out);
 
             } elseif ($op->name === 'remove') {
                 $ent = $this->matching($fctx, $op, $entmap, ProjectNamePlain::sentForm($fctx->reqmatch))[0] ?? null;
@@ -314,9 +350,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
             } elseif ($op->name === 'create') {
                 $id = self::sent($fctx, $fctx->point, 'id');
                 if ($id === null || $id === '__UNDEFINED__') {
-                    $id = sprintf('%04x%04x%04x%04x',
-                        random_int(0, 0xFFFF), random_int(0, 0xFFFF),
-                        random_int(0, 0xFFFF), random_int(0, 0xFFFF));
+                    $id = self::mintId();
                 }
 
                 $ent = self::record($fctx);
@@ -328,6 +362,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                 foreach (self::ownIdFields($fctx->config, $entname) as $idField) {
                     $ent[$idField] ??= $id;
                 }
+                $ent = self::partsFar($fctx)?->opened($fctx, $ent) ?? $ent;
                 $entmap[$id] = $ent;
                 $entity->data[$entname] = $entmap;
                 if (is_array($ent)) unset($ent['$KEY']);
@@ -335,7 +370,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                     $this->partsAnswer($fctx, $entname, $id, $_fetchdef);
                 }
                 $out = \Voxgig\Struct\Struct::clone($ent);
-                return $respond(200, $out);
+                return $answer($out);
 
             } else {
                 return $respond(404, null, ['statusText' => 'Unknown operation']);
@@ -436,10 +471,11 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
     }
 
     // Slots described, never their bytes: `[entity => [id => [slot => [size, type, etag]]]]`.
+    // A file at a URL that a caller gave is in none.
     public function slots(): array
     {
         $out = [];
-        foreach (array_keys($this->bytes) as $key) {
+        foreach (array_filter(array_keys($this->bytes), fn ($key) => str_contains((string)$key, "\0")) as $key) {
             [$entity, $id, $slot] = explode("\0", (string)$key, 3);
             $out[$entity][$id][$slot] = $this->describeSlot($this->tagged($key));
         }
@@ -451,14 +487,62 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
         return ['size' => strlen($stored['data']), 'type' => $stored['type'], 'etag' => $stored['etag']];
     }
 
+    private static function marked(array $stored): array
+    {
+        if (!isset($stored['etag'])) {
+            $sum = hash('sha256', $stored['data'], true);
+            $stored['digest'] ??= 'sha-256=:' . base64_encode($sum) . ':';
+            $stored['etag'] = '"' . bin2hex(substr($sum, 0, 16)) . '"';
+        }
+        return $stored;
+    }
+
+    private static function stored(string $data, string $type): array
+    {
+        return self::marked(['data' => $data, 'type' => '' === $type ? self::OCTET : $type]);
+    }
+
     private function tagged(string $key): array
     {
-        if (!isset($this->bytes[$key]['etag'])) {
-            $sum = hash('sha256', $this->bytes[$key]['data'], true);
-            $this->bytes[$key]['digest'] ??= 'sha-256=:' . base64_encode($sum) . ':';
-            $this->bytes[$key]['etag'] = '"' . bin2hex(substr($sum, 0, 16)) . '"';
+        return $this->bytes[$key] = self::marked($this->bytes[$key]);
+    }
+
+    private function keep(string $key, string $data, string $type): array
+    {
+        return $this->bytes[$key] = self::stored($data, $type);
+    }
+
+    // The far end of uploads in parts, where this SDK has their plugin.
+    private static function partsFar(ProjectNameContext $ctx): ?object
+    {
+        return ($ctx->client->_binary ?? null)?->plugins['session-parts']['far'] ?? null;
+    }
+
+    // Gives a slot the file that was put together for it.
+    public function fill(string $entity, string $id, string $slot, string $data): void
+    {
+        $this->bytes[self::slotKey($entity, $id, $slot)] = ['untyped' => true] + self::stored($data, '');
+    }
+
+    // The record of an entity that holds this key in its field.
+    public function recordBy(string $entity, string $field, mixed $key): ?array
+    {
+        foreach ($this->records->data[$entity] ?? [] as $record) {
+            if (ProjectNamePlain::wireText($key) === ProjectNamePlain::wireText($record[$field] ?? null)) {
+                return array_diff_key($record, ['$KEY' => 1]);
+            }
         }
-        return $this->bytes[$key];
+        return null;
+    }
+
+    // The record of an entity under this key, else the first there is.
+    public function recordOr(string $entity, mixed $key): ?array
+    {
+        $held = $this->records->data[$entity] ?? [];
+        $keys = array_map('strval', array_keys($held));
+        sort($keys, SORT_STRING);
+        $record = $held[ProjectNamePlain::wireText($key)] ?? $held[$keys[0] ?? ''] ?? null;
+        return null === $record ? null : array_diff_key($record, ['$KEY' => 1]);
     }
 
     private static function bodyBytes(mixed $body): string
@@ -607,9 +691,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
             if (!self::digestHolds(self::header($headers, 'repr-digest'), $data)) {
                 return $respond(400, null, ['statusText' => 'Digest Mismatch']);
             }
-            $type = self::header($headers, 'content-type');
-            $this->bytes[$key] = ['data' => $data, 'type' => '' === $type ? self::OCTET : $type];
-            $stored = $this->tagged($key);
+            $stored = $this->keep($key, $data, self::header($headers, 'content-type'));
             $this->explainSlot($ctx, $stored);
             return $respond(200, \Voxgig\Struct\Struct::clone($ent), ['headers' => ['etag' => $stored['etag']]]);
         }
@@ -617,10 +699,16 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
         if (null === $stored) {
             return $respond(404, null, ['statusText' => 'Not found']);
         }
+        return $this->readAnswer($ctx, $stored, $headers,
+            \Voxgig\Struct\Struct::getpath($ctx->point, 'response.media'));
+    }
+
+    // A stored slot, whole or a range of it, as the request's conditions ask.
+    private function readAnswer(ProjectNameContext $ctx, array $stored, array $headers, mixed $media): array
+    {
         $this->explainSlot($ctx, $stored);
 
         $size = strlen($stored['data']);
-        $media = \Voxgig\Struct\Struct::getpath($ctx->point, 'response.media');
         $type = true === ($stored['untyped'] ?? null) && is_string($media) ? $media : $stored['type'];
         $tags = ['etag' => $stored['etag'], 'accept-ranges' => 'bytes', 'repr-digest' => $stored['digest']];
         $failed = self::precondition($stored, $headers, true);
@@ -647,6 +735,251 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
             'content-length' => (string)$size], $stored['data']);
     }
 
+    private static function textAnswer(int $status, string $statusText, string $text): array
+    {
+        return self::bytesAnswer($status, $statusText, ['content-type' => 'text/plain'], $text);
+    }
+
+    private static function now(): int
+    {
+        return (int)floor(1000 * microtime(true));
+    }
+
+    private static function isoTime(int $at): string
+    {
+        return gmdate('Y-m-d\TH:i:s', intdiv($at, 1000)) . sprintf('.%03dZ', $at % 1000);
+    }
+
+    // When a link ends, as an answer states it there: how many seconds are left
+    // where the name says so, else a time, as a number where the field holds one.
+    private static function endStated(string $path, mixed $type, int $at): int|string
+    {
+        if (1 === preg_match('/(?:in|seconds|ttl)$/i', $path)) {
+            return (int)ceil(($at - self::now()) / 1000);
+        }
+        return 1 === preg_match('/NUMBER|INTEGER/', (string)$type) ? intdiv($at, 1000) : self::isoTime($at);
+    }
+
+    // Puts a link into the record, or its headers, for each slot the point names,
+    // and with one to write by what its form and its completion take. An action's
+    // is always new. Any other record keeps the one it states, and has none for
+    // a slot that holds nothing to read.
+    public function linked(ProjectNameContext $ctx, array $answer): array
+    {
+        $headers = [];
+        $put = function (array &$record, string $path, mixed $value) use (&$headers): void {
+            if (str_starts_with($path, 'header:')) {
+                $headers[strtolower(substr($path, 7))] = (string)$value;
+                return;
+            }
+            $at = &$record;
+            foreach (explode('.', $path) as $name) {
+                $at = is_array($at) ? $at : [];
+                $at = &$at[$name];
+            }
+            $at = $value;
+        };
+        $name = $ctx->op->entity;
+        $types = array_column($ctx->config['entity'][$name]['fields'] ?? [], 'type', 'name');
+        $listed = array_is_list($answer);
+        $records = $listed ? $answer : [$answer];
+        foreach ($records as &$record) {
+            foreach ($ctx->point['links'] as $fact) {
+                $key = self::slotKey($name, (string)($record['id'] ?? ''), (string)$fact['slot']);
+                if ($this->leavesOut($ctx, $record, $fact, $key)) {
+                    continue;
+                }
+                $at = self::now() + self::LINK_LASTS;
+                $dialect = $fact['session'] ?? null;
+                $put($record, $fact['url'],
+                    $this->minted($key, $dialect ?? $fact['dir'], $at, null === $dialect ? '' : self::mintId()));
+                if (isset($fact['expires'])) {
+                    $ends = $fact['expires'];
+                    $put($record, $ends, self::endStated($ends, $types[$ends] ?? null, $at));
+                }
+                if (isset($fact['fields'])) {
+                    $put($record, $fact['fields'], ['key' => self::mintId()]);
+                }
+                foreach ($fact['complete']['fields'] ?? [] as $path) {
+                    if (null === self::statedAt($record, $path)) {
+                        $put($record, $path, self::mintId());
+                    }
+                }
+            }
+        }
+        unset($record);
+        return [$listed ? $records : $records[0], $headers];
+    }
+
+    private static function statedAt(mixed $record, string $path): mixed
+    {
+        foreach (explode('.', $path) as $name) {
+            $record = is_array($record) ? $record[$name] ?? null : null;
+        }
+        return $record;
+    }
+
+    private function leavesOut(ProjectNameContext $ctx, array $record, array $fact, string $key): bool
+    {
+        $dialect = $fact['session'] ?? null;
+        if (null !== $dialect &&
+            ('write' !== $fact['dir'] || null === ($ctx->client->_binary ?? null)?->spoken($dialect))) {
+            return true;
+        }
+        return null === self::actionOf($ctx->point) &&
+            (null !== self::statedAt($record, $fact['url']) ||
+                ('read' === $fact['dir'] && !isset($this->bytes[$key])));
+    }
+
+    // The link to a slot, for a direction or a kind of upload session, until a
+    // time: signed, as storage signs one. Each session has a name of its own.
+    private function minted(string $key, string $use, int $at, string $upload): string
+    {
+        $path = '/' . implode('/', array_map('rawurlencode', explode("\0", $key)));
+        $sum = hash('sha256', implode(' ', [$this->secret, $use, $path, $at, $upload]), true);
+        return self::LINK_ORIGIN . $path . '?' . ('' === $upload ? '' : "upload={$upload}&") .
+            "expires={$at}&signature=" . bin2hex(substr($sum, 0, 16));
+    }
+
+    // The key of the slot that a link of the mock's names, when it ends, and its session.
+    private static function linkNamed(string $url): array
+    {
+        $at = parse_url($url) ?: [];
+        parse_str($at['query'] ?? '', $query);
+        $ends = $query['expires'] ?? '';
+        return [implode("\0", array_map('rawurldecode', explode('/', substr($at['path'] ?? '/', 1)))),
+            is_string($ends) && 1 === preg_match('/^\d{1,15}$/D', $ends) ? (int)$ends : 0,
+            (string)($query['upload'] ?? '')];
+    }
+
+    // What storage beside the API answers at a link: a minted one for the slot
+    // it was signed for, one that an answer held for the slot of its call, and
+    // one that the caller gave for what was put there.
+    private function linkAnswer(ProjectNameContext $ctx, string $url, array $fetchdef, mixed $leg): array
+    {
+        $fact = $leg['link'] ?? [];
+        if (isset($fact['session'])) {
+            return $this->sessionAnswer($ctx, $url, $fetchdef, $fact['session'], $leg['size'] ?? null);
+        }
+        $writes = 'GET' !== ($fetchdef['method'] ?? 'GET');
+        $key = $url;
+        if (null !== $ctx->entity) {
+            $held = $ctx->result?->resdata ?? $ctx->entity->_data();
+            $key = self::slotKey($ctx->op->entity, (string)(is_array($held) ? $held['id'] ?? '' : ''),
+                (string)($fact['slot'] ?? ''));
+        }
+        if (str_starts_with($url, self::LINK_ORIGIN)) {
+            [$key, $ends] = self::linkNamed($url);
+            if ($url !== $this->minted($key, $writes ? 'write' : 'read', $ends, '')) {
+                return self::textAnswer(403, 'Forbidden', 'The signature does not match.');
+            }
+            if ($ends <= self::now()) {
+                return self::textAnswer(403, 'Forbidden', 'The link has expired.');
+            }
+        }
+        if ($writes) {
+            return $this->linkTakes($ctx, $key, $fact['send']['file'] ?? null, $fetchdef);
+        }
+        return !isset($this->bytes[$key]) ? self::textAnswer(404, 'Not found', 'The link names no file.') :
+            $this->readAnswer($ctx, $this->tagged($key), $fetchdef['headers'] ?? [], $fact['media'] ?? null);
+    }
+
+    // What the far end of an upload session answers, at a URL that the mock handed
+    // out for one: the plugin of its dialect reads the request and words the answer.
+    // The slot gets its file once the whole size is here.
+    private function sessionAnswer(ProjectNameContext $ctx, string $url, array $fetchdef, string $dialect,
+        mixed $size): array
+    {
+        $link = $ctx->client->_binary->spoken($dialect);
+        [$key, $ends, $named] = self::linkNamed($url);
+        $upload = $this->uploads[$url] ?? (object)['data' => '', 'held' => 0, 'complete' => false];
+        if (false === $upload || '' === $named || $ends <= self::now() ||
+            $url !== $this->minted($key, $dialect, $ends, $named)) {
+            return self::textAnswer(404, 'Not found', 'The URL names no upload session.');
+        }
+
+        $asked = $link['far']['asked']((string)($fetchdef['method'] ?? ''), $fetchdef['headers'] ?? []);
+        $phase = $asked['phase'];
+        $this->uploads[$url] = 'abandon' === $phase ? false : $upload;
+        if ('append' === $phase && !$upload->complete) {
+            $data = self::bodyBytes($fetchdef['body'] ?? null);
+            if (($asked['offset'] ?? null) !== $upload->held) {
+                return self::textAnswer(409, 'Conflict', "The session holds {$upload->held} bytes.");
+            }
+            $upload->data .= $data;
+            $upload->held += strlen($data);
+        }
+        if (!$upload->complete && $size === $upload->held && ('append' === $phase || !$link['signals'])) {
+            $upload->complete = true;
+            $this->keep($key, $upload->data, '');
+            $this->bytes[$key]['untyped'] = true;
+            $upload->data = '';
+        }
+
+        [$entity, $id] = explode("\0", $key);
+        $record = $this->records->data[$entity][$id] ?? null;
+        unset($record['$KEY']);
+        $said = $link['far']['answer'](['phase' => $phase, 'offset' => $upload->held, 'size' => $size,
+            'complete' => $upload->complete, 'expires' => self::isoTime($ends), 'record' => $record]);
+        $json = isset($said['json']);
+        return self::bytesAnswer($said['status'], '',
+            ($said['headers'] ?? []) + ($json ? ['content-type' => 'application/json'] : []),
+            $json ? (string)json_encode($said['json']) : '');
+    }
+
+    // The file that a write carries: its body, or that part of a form. Null where the
+    // form has none.
+    public function fileSent(array $fetchdef, ?string $field = null): ?array
+    {
+        $sent = self::header($fetchdef['headers'] ?? [], 'content-type');
+        $body = self::bodyBytes($fetchdef['body'] ?? null);
+        if (1 !== preg_match('/^multipart\/form-data/i', $sent)) {
+            return self::stored($body, $sent);
+        }
+        foreach (self::multipartParts($body, $sent) ?? [] as $part) {
+            if (($field ?? 'file') === $part['name']) {
+                return self::stored($part['data'], $part['type']);
+            }
+        }
+        return null;
+    }
+
+    // Keeps the file that a write at a link carries, or the part of one.
+    private function linkTakes(ProjectNameContext $ctx, string $key, ?string $field, array $fetchdef): array
+    {
+        $stored = $this->fileSent($fetchdef, $field);
+        if (null === $stored) {
+            return self::textAnswer(400, 'Bad Request', 'The form holds no file.');
+        }
+        $headers = self::partsFar($ctx)?->takes($this, $ctx, $stored);
+        if (null === $headers) {
+            $this->bytes[$key] = $stored;
+        }
+        return self::bytesAnswer(200, 'OK', ($headers ?? []) + ['etag' => $stored['etag']]);
+    }
+
+    // The parts of a multipart body that have a name, each with its type and its bytes.
+    private static function multipartParts(string $data, string $type): ?array
+    {
+        if (1 !== preg_match('/boundary=(?:"([^"]+)"|([^;\s]+))/i', $type, $m)) {
+            return null;
+        }
+        $parts = [];
+        foreach (array_slice(explode('--' . ('' !== $m[1] ? $m[1] : $m[2]), $data), 1) as $chunk) {
+            if (str_starts_with($chunk, '--')) {
+                break;
+            }
+            [$head, $part] = explode("\r\n\r\n", substr($chunk, 2), 2) + [1 => null];
+            if (null === $part ||
+                1 !== preg_match('/content-disposition:[^\r\n]*;\s*name="([^"]*)"/i', $head, $nm)) {
+                continue;
+            }
+            $ctype = 1 === preg_match('/^content-type:\s*([^\r\n]*)$/im', $head, $tm) ? trim($tm[1]) : '';
+            $parts[] = ['name' => $nm[1], 'type' => $ctype, 'data' => substr($part, 0, strlen($part) - 2)];
+        }
+        return $parts;
+    }
+
     // A multipart write fills a slot per binary field, named for the field; a
     // list field keeps its last part.
     private function partsAnswer(ProjectNameContext $ctx, string $entity, mixed $id, array $fetchdef): void
@@ -658,29 +991,10 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
             }
         }
         $type = self::header($fetchdef['headers'] ?? [], 'content-type');
-        if (1 !== preg_match('/boundary=(?:"([^"]+)"|([^;\s]+))/i', $type, $m)) {
-            return;
-        }
-        $boundary = '' !== $m[1] ? $m[1] : $m[2];
-        $data = self::bodyBytes($fetchdef['body'] ?? null);
-        $chunks = explode('--' . $boundary, $data);
-        array_shift($chunks);
-        foreach ($chunks as $chunk) {
-            if (str_starts_with($chunk, '--')) {
-                break;
+        foreach (self::multipartParts(self::bodyBytes($fetchdef['body'] ?? null), $type) ?? [] as $part) {
+            if (in_array($part['name'], $binary, true)) {
+                $this->keep(self::slotKey($entity, (string)$id, $part['name']), $part['data'], $part['type']);
             }
-            $split = explode("\r\n\r\n", substr($chunk, 2), 2);
-            if (2 !== count($split)) {
-                continue;
-            }
-            [$head, $part] = $split;
-            if (1 !== preg_match('/content-disposition:[^\r\n]*;\s*name="([^"]*)"/i', $head, $nm) ||
-                !in_array($nm[1], $binary, true)) {
-                continue;
-            }
-            $ctype = 1 === preg_match('/^content-type:\s*([^\r\n]*)$/im', $head, $tm) ? trim($tm[1]) : '';
-            $this->bytes[self::slotKey($entity, (string)$id, $nm[1])] = [
-                'data' => substr($part, 0, strlen($part) - 2), 'type' => '' === $ctype ? self::OCTET : $ctype];
         }
     }
 

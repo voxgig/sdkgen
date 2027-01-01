@@ -7,7 +7,6 @@ import (
 	"math/rand"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -66,8 +65,19 @@ func (f *RetryFeature) withRetry(ctx *core.Context, url string, fetchdef map[str
 	reopen, _ := fetchdef["reopen"].(func() io.Reader)
 	def := fetchdef
 
+	// A file sent to a link by a POST or a PATCH could be there twice, and an
+	// append to an upload session is sent again from the offset that the session
+	// reads.
+	method, _ := fetchdef["method"].(string)
+	moved := core.RequestTransfer(ctx, fetchdef)
+	once := nil != moved && "link" == moved.Via &&
+		(moved.Append || slices.Contains([]string{"PATCH", "POST"}, strings.ToUpper(method)))
+
 	for {
 		res, err := inner(ctx, url, def)
+		if once {
+			return res, err
+		}
 		signal := fsignal(def)
 
 		// A stream body is sent again only from a fresh one, on a method that
@@ -78,7 +88,7 @@ func (f *RetryFeature) withRetry(ctx *core.Context, url string, fetchdef map[str
 			}
 			if nil == reopen {
 				utility.CancelBody(res)
-				return nil, spentRetry(ctx, res, err)
+				return nil, utility.BodySpent(ctx, res, err, "retried")
 			}
 		}
 
@@ -118,41 +128,9 @@ func retriableStream(ctx *core.Context, fetchdef map[string]any) bool {
 	return "" != core.HeaderValue(fetchdef["headers"], name)
 }
 
-// The first retryable failure of a stream that cannot be sent again.
-func spentRetry(ctx *core.Context, res any, err error) error {
-	why := ""
-	if nil != err {
-		why = err.Error()
-	} else if status, ok := fresStatus(res); ok {
-		why = "status " + strconv.Itoa(status)
-	}
-	spent := ctx.MakeError("binary_source_spent", "The request failed ("+why+
-		") and is not retried: its body is a stream, which cannot be sent again.")
-	spent.Cause = err
-	if nil == err {
-		spent.Cause = &failedStatus{res: res}
-	}
-	return spent
-}
-
-// A failure that was an answer, not an error: its status, as the cause.
-type failedStatus struct {
-	res any
-}
-
-func (f *failedStatus) Error() string {
-	status, _ := fresStatus(f.res)
-	return "status " + strconv.Itoa(status)
-}
-
-func (f *failedStatus) Status() int {
-	status, _ := fresStatus(f.res)
-	return status
-}
-
 // The SDK's own refusals: another attempt would be refused the same way.
 var retryRefusals = []string{
-	"binary_redirect_refused", "binary_source_refused", "binary_source_spent",
+	"binary_link_refused", "binary_redirect_refused", "binary_source_refused", "binary_source_spent",
 	"fetch_getonly_block", "fetch_invalid", "fetch_mode_block", "fetch_test_block", "fetch_tls",
 	"hmac_body", "hmac_credential", "hmac_secret", "request_aborted", "request_body_encode",
 }
@@ -234,66 +212,7 @@ func (f *RetryFeature) retryAfter(res any) (int, bool) {
 	if !ok {
 		return 0, false
 	}
-	return fretryAfterMs(v, time.Now().UnixMilli())
-}
-
-// fretryAfterMs reads Retry-After by RFC 9110: delay-seconds or an
-// IMF-fixdate; anything else is not a delay.
-func fretryAfterMs(value string, now int64) (int, bool) {
-	s := strings.Trim(value, " \t")
-	if s != "" && strings.Trim(s, "0123456789") == "" {
-		seconds := int64(0)
-		for _, c := range s {
-			if seconds < math.MaxInt32 {
-				seconds = seconds*10 + int64(c-'0')
-			}
-		}
-		if seconds > math.MaxInt32/1000 {
-			return math.MaxInt32, true
-		}
-		return int(seconds * 1000), true
-	}
-	at, ok := fimfFixdate(s)
-	if !ok {
-		return 0, false
-	}
-	if at <= now {
-		return 0, true
-	}
-	if at-now > math.MaxInt32 {
-		return math.MaxInt32, true
-	}
-	return int(at - now), true
-}
-
-// fimfFixdate parses "Sun, 06 Nov 1994 08:49:37 GMT" to epoch ms.
-func fimfFixdate(s string) (int64, bool) {
-	if len(s) != 29 || s[3:5] != ", " || s[7] != ' ' || s[11] != ' ' || s[16] != ' ' ||
-		s[19] != ':' || s[22] != ':' || s[25:] != " GMT" ||
-		!strings.Contains(" Mon Tue Wed Thu Fri Sat Sun ", " "+s[0:3]+" ") {
-		return 0, false
-	}
-	month := strings.Index("JanFebMarAprMayJunJulAugSepOctNovDec", s[8:11])
-	if month < 0 || month%3 != 0 {
-		return 0, false
-	}
-	num := func(from, to int) int {
-		n := 0
-		for _, c := range s[from:to] {
-			if c < '0' || c > '9' {
-				return -1
-			}
-			n = n*10 + int(c-'0')
-		}
-		return n
-	}
-	day, year, hour, min, sec := num(5, 7), num(12, 16), num(17, 19), num(20, 22), num(23, 25)
-	if day < 1 || day > 31 || year < 0 || hour < 0 || hour > 23 || min < 0 || min > 59 ||
-		sec < 0 || sec > 60 {
-		return 0, false
-	}
-	at := time.Date(year, time.Month(month/3+1), day, hour, min, sec, 0, time.UTC)
-	return at.UnixMilli(), true
+	return utility.RetryAfterMs(v, time.Now().UnixMilli())
 }
 
 func (f *RetryFeature) track(ctx *core.Context, attempt int, res any, err error, wait int) {

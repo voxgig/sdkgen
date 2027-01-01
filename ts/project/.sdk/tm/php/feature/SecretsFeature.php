@@ -412,7 +412,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
 
         // A call that passes the client's one credential itself needs nothing
         // resolved or refreshed for it.
-        $own = ProjectNamePrepareHeaders::ownNames($ctx);
+        $own = ProjectNameTransfer::of($ctx, $fetchdef)['names'] ?? ProjectNamePrepareHeaders::ownNames($ctx);
         $owned = null !== $this->target && $this->owns($own, $this->target);
         if (null === $this->initerr && $this->lone && $owned) {
             ProjectNamePrepareHeaders::registerQuery($this->rootctx, $url);
@@ -643,6 +643,14 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
             }
 
             ProjectNameTransfer::cancelBody($res);
+            // The token is renewed for the calls after this one even where its stream is spent.
+            $resent = ProjectNameTransfer::resendBody($fetchdef);
+            if ($resent['spent']) {
+                return [null, ProjectNameTransfer::bodySpent($ctx, $res, null, 'repeated with the new token')];
+            }
+            if (null !== $resent['body']) {
+                $fetchdef['body'] = $resent['body'];
+            }
             $url = $this->inject($url, $fetchdef, $token);
 
             $attempt++;

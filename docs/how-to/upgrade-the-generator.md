@@ -8865,6 +8865,99 @@ the calls. Without `session-parts`, the SDK is as it was.
 In the documents of every target, the example of an operation no longer shows
 the endpoint that ends such an upload, where the operation has another one.
 
+### Move files by a link, and send large ones in pieces, in a `go`, `py`, or `php` SDK
+
+A handle of these SDKs now does what a `ts` or `js` handle does with a file
+that the API keeps elsewhere, or takes in pieces:
+
+- It moves a file
+  [at a link that the API hands out](#move-files-that-your-api-hands-out-links-to-in-a-ts-or-js-sdk).
+- It sends a large file to
+  [an upload session at such a link](#send-a-large-file-to-an-upload-session-that-your-api-hands-out-in-a-ts-or-js-sdk).
+- It sends a large file in
+  [numbered parts](#send-a-large-file-in-numbered-parts-in-a-ts-or-js-sdk).
+
+Each takes the plugins that its part names, off until the project turns them
+on. A `go-cli`, `go-mcp`, or `py-data` package follows such a link where the
+SDK it wraps does.
+
+Without those plugins, four things differ in one of these SDKs with the
+`binary` feature:
+
+- A download that the API answers with `202` and a `Retry-After` header
+  [waits for the file](#expect-a-ts-or-js-download-to-wait-for-a-file-that-is-not-ready),
+  where it failed at once. The `cache` feature stores no such answer.
+- A `put()` with a `resume` option fails with `binary_resume_invalid` where no
+  upload session writes the slot. The option used to have no effect.
+- `send()` on an upload session waits as long as a `Retry-After` header on a
+  `429` or a `503` says, `idle` at most. It used to go on at once.
+- In test mode, an answer holds a link where the model names one, unless the
+  seeded record states its own.
+
+These faults of a file transfer are gone as well:
+
+- In `go` and `py`, the error of a transfer that reached a time limit names
+  the limit, in `Timeout` and `timeout`. The field was empty.
+- In `py` and `php`, `progress` counts the bytes of a file that goes in a
+  form. It counted the form's own text too.
+- In `php`, a fault that test mode simulates inside a file's bytes damages a
+  download alone. It damaged the answer to an upload too.
+- In `php`, the error of a refused download keeps its status where the server's
+  answer is compressed and longer than 64 KiB. It had none.
+- On PHP 8.5, a file transfer raises no deprecation notice. Each one called
+  `curl_close`.
+- On Python 3.12, a stream that an upload has not read to its end is closed
+  when the call ends. It stayed open as long as the call's error.
+
+### Expect a stream that breaks or does not fit its `size` to leave no file
+
+An upload from a stream could leave a part of a file, or an empty one, on a
+server that took it for the whole. Now the request is cut short or not sent,
+and the call fails with `binary_source_refused`, for each of these:
+
+- A stream that breaks on its way. The clients that ended such a request
+  properly are those of `php`, `lua`, and `elixir`.
+- A stream that gives more bytes than its `size`. In `ts`, `js`, and `go`, the
+  call succeeded.
+- A stream that gives bytes although its `size` is 0. The clients of `py`,
+  `rb`, `perl`, `lua`, `elixir`, `rust`, `c`, and `swift` sent an empty file. In
+  `perl` the call succeeded, as the `send()` of an upload session did in every
+  target.
+
+In `elixir`, an upload that the caller's signal or the `idle` limit ended
+could leave such a part as well.
+
+An upload could also go out a second time without what its first request had
+read, and the call succeeded where a server stored the rest:
+
+- After the API refused an access token that `secrets` refreshes. A file at a
+  path now goes out whole again. A stream that can be read only once does not:
+  the call fails with `binary_source_spent`, and the calls that follow carry the
+  new token. In `ts` and `js`, such an upload failed unless it was of bytes.
+- After its connection broke, in `rb`, `perl`, and `elixir`, whose HTTP clients
+  repeat a `PUT` by themselves. They no longer repeat one whose body is read as
+  it is sent, and the call fails with the broken connection.
+
+An empty file that has grown before it is sent again fails the call, and no
+second request goes out.
+
+In `ts` and `js`, a stream that fills one buffer again for each piece was sent
+with the wrong bytes, and the call succeeded. Each piece is now taken as the
+stream gives it.
+
+Leave `size` out where a program of yours does not know it. A call now waits
+for a stream that stays open after the last of the bytes that `size` states,
+so end such a stream.
+
+A `java`, `kotlin`, `scala`, or `clojure` client can now upload a file or a
+stream that holds no bytes, which failed before any request. A `go` client
+sends one with `Content-Length: 0` instead of in chunks.
+
+In `kotlin` and `scala`, a checked exception that a `system.fetch` of yours
+throws, such as an `IOException`, is now the error of the call, and `retry`
+repeats it as any other failed attempt. It passed through the client as it was
+before.
+
 ## The Python SDK sends with the standard library
 
 From the release after 4.52.0, a generated Python SDK sends its requests

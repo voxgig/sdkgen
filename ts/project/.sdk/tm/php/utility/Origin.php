@@ -178,6 +178,18 @@ class ProjectNameOrigin
         return is_array($fetchdef) && ($fetchdef['bare'] ?? null) instanceof ProjectNameBareRecord;
     }
 
+    // The link whose URL a transfer is at: its definition's, else its call's.
+    /**
+     * @param ?ProjectNameContext $ctx
+     * @param mixed $fetchdef
+     * @return mixed
+     */
+    public static function linkOf(?ProjectNameContext $ctx, mixed $fetchdef = null): mixed
+    {
+        $marked = is_array($fetchdef) ? ($fetchdef['transfer'] ?? null) : null;
+        return ($marked ?? ProjectNameTransfer::callTransfer($ctx))['link'] ?? null;
+    }
+
     // The client's own tls trust judges the API's origins, and where a request
     // that is not bare began, as its credentials went there.
     /**
@@ -190,12 +202,12 @@ class ProjectNameOrigin
     public static function trustHolds(?ProjectNameContext $ctx, mixed $url, mixed $first, mixed $fetchdef): bool
     {
         return (!self::isBare($fetchdef) && self::originOf($first) === self::originOf($url))
-            || self::apiOrigin($ctx, $url);
+            || self::apiOrigin($ctx, $url, self::linkOf($ctx, $fetchdef));
     }
 
-    // The record of a bare request: its definition's, else its call's for the URL.
-    // While a call has one on its way, a request to neither its URL nor one of the
-    // API's origins is that request with its URL changed.
+    // The record of a bare request: its definition's, else its call's latest for
+    // the URL, an ended one too: an attempt given up on can still come. One to
+    // neither such a URL nor one of the API's origins is bare with its URL changed.
     /**
      * @param ?ProjectNameContext $ctx
      * @param mixed $url
@@ -207,13 +219,16 @@ class ProjectNameOrigin
         if (self::isBare($fetchdef)) {
             return $fetchdef['bare'];
         }
-        $calls = $ctx?->out['bare'] ?? [];
+        $live = $ctx?->out['bare'] ?? [];
+        $calls = array_reverse([...($ctx?->out['bared'] ?? []), ...$live]);
         foreach ($calls as $record) {
-            if ($record instanceof ProjectNameBareRecord && $url === $record->url) {
+            if ($url === $record->url) {
                 return $record;
             }
         }
-        return [] === $calls || self::apiOrigin($ctx, $url) ? null : end($calls);
+        $ours = [] === $calls || self::apiOrigin($ctx, $url, self::linkOf($ctx, $fetchdef)) ||
+            ([] === $live && '' === self::originOf($url));
+        return $ours ? null : $calls[0];
     }
 
     private static function methodOf(array $fetchdef): string

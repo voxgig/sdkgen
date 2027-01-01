@@ -10,7 +10,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -21,6 +24,7 @@ import java.util.regex.Pattern;
 
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.SdkError;
+import JAVAPACKAGE.utility.struct.Struct;
 
 /**
  * What a file transfer adds to the transport: its record on the fetch
@@ -461,6 +465,63 @@ public final class Transfer {
       return new Object[] {((Supplier<Object>) reopen).get()};
     }
     return null;
+  }
+
+  /** A request that failed and cannot go again, with its failure as the cause. */
+  public static SdkError bodySpent(Context ctx, Object res, RuntimeException err, String again) {
+    int status = Fetcher.statusOf(Struct.getprop(res, "status", null));
+    SdkError out = ctx.makeError("binary_source_spent", "The request failed ("
+        + (err != null ? String.valueOf(err.getMessage()) : "status " + status) + ") and is not "
+        + again + ": its body is a stream, which cannot be sent again.");
+    if (err != null) {
+      out.initCause(err);
+      return out;
+    }
+    SdkError cause = new SdkError("request_status", "status " + status, null);
+    cause.status = status;
+    out.initCause(cause);
+    return out;
+  }
+
+  /**
+   * A request that states no bytes is whole with its headers, so what its
+   * body gives is read before they go.
+   */
+  public static void checkEmpty(Context ctx, Map<String, Object> fetchdef) {
+    Object body = fetchdef.get("body");
+    if (body instanceof InputStream
+        && "0".equals(Struct.getprop(fetchdef.get("headers"), "content-length", null))) {
+      Object signal = fetchdef.get("signal");
+      readOut(ctx, (InputStream) body, signal instanceof Future ? (Future<?>) signal : null);
+    }
+  }
+
+  /** Reads a body that should hold nothing, until the caller's signal is done. */
+  public static void readOut(Context ctx, InputStream body, Future<?> signal) {
+    CompletableFuture<Integer> seen = new CompletableFuture<>();
+    Thread reading = new Thread(() -> {
+      try {
+        seen.complete(body.read());
+      }
+      catch (Throwable err) {
+        seen.completeExceptionally(err);
+      }
+    });
+    reading.setDaemon(true);
+    reading.start();
+    try {
+      Fetcher.awaitUntil(seen, signal);
+    }
+    catch (CancellationException err) {
+      throw ctx == null ? err : ctx.makeError("request_aborted", "request aborted");
+    }
+    catch (IOException err) {
+      throw err.getCause() instanceof RuntimeException ? (RuntimeException) err.getCause()
+          : new java.io.UncheckedIOException(err.getMessage(), err);
+    }
+    catch (Exception err) {
+      throw new RuntimeException(err.getMessage(), err);
+    }
   }
 
   /** An answer passed through a simulated network's body faults. */

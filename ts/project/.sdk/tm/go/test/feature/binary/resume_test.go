@@ -1255,8 +1255,13 @@ func resumeHardeningCases(reads []slot) []kase {
 		}
 	})
 
-	// A transport of the caller's may return an answer and an error at once.
+	// A transport of the caller's may return an answer and an error at once. A
+	// project may start retry for every client: one body serves one attempt.
 	reset := func() error { return fmt.Errorf("read: connection reset by peer") }
+	unretried := func(binary map[string]any) map[string]any {
+		return map[string]any{"feature": map[string]any{
+			"binary": merged(map[string]any{"active": true}, binary), "retry": map[string]any{"active": false}}}
+	}
 	add("H46: an answer returned beside an error is let go", func(t *testing.T) {
 		saved := func(given func() map[string]any) (int, error) {
 			s := scripted(func(_ string, _ map[string]any, n int) (map[string]any, error) {
@@ -1265,7 +1270,7 @@ func resumeHardeningCases(reads []slot) []kase {
 				}
 				return given(), reset()
 			})
-			_, h := handleOf(t, via(t, s, map[string]any{"attempts": 2}, nil), read)
+			_, h := handleOf(t, via(t, s, nil, unretried(map[string]any{"attempts": 2})), read)
 			_, err := h.Save(bg(), filepath.Join(tmpdir(t), "e.bin"), nil, nil)
 			return s.count(), err
 		}
@@ -1288,7 +1293,7 @@ func resumeHardeningCases(reads []slot) []kase {
 		saved := func(given func() map[string]any) error {
 			_, h := handleOf(t, via(t, scripted(func(string, map[string]any, int) (map[string]any, error) {
 				return given(), reset()
-			}), nil, nil), read)
+			}), nil, unretried(nil)), read)
 			_, err := h.Save(bg(), filepath.Join(tmpdir(t), "e.bin"), nil, nil)
 			return err
 		}

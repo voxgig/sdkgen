@@ -373,6 +373,18 @@ static Slice* slice_new(Cursor* c, int64_t start, int64_t length) {
   return s;
 }
 
+// No append reads a source that declares no bytes: what it gives is seen here.
+static PNError* cursor_check_empty(Cursor* c, Context* ctx) {
+  BinaryReader* r = c->src.reader;
+  if (NULL == r || 0 != r->size) return NULL;
+  c->started = true;
+  PNError* err = r->start(r, ctx);
+  uint8_t one;
+  if (NULL == err) r->read(r, ctx, &one, 1, &err);
+  if (replayable(c)) r->close(r);
+  return err;
+}
+
 // The caller's source is let go: a file closed, a stream spent.
 static void cursor_release(Cursor* c) {
   c->failed = true;
@@ -753,6 +765,7 @@ static PNError* loop(const BinarySessionHost* host, Entity* e, const BinarySessi
   state->size = size;
 
   err = verify(ctx, state, c, first.offset);
+  if (NULL == err) err = cursor_check_empty(c, ctx);
   if (NULL != err) return err;
 
   Loop l = { host, e, def, dialect, state, c, ctrl, ctx, size, first.offset, first.offset,

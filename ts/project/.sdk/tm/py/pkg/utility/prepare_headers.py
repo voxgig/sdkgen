@@ -157,10 +157,10 @@ def _names_in(headers: Any, query: Any, path: Any) -> list[str]:
             + [placed("query", name) for name in params])
 
 
-# The names a call passes itself: in its headers, in the header and cookie
-# arguments its operation declares, and in the query of a direct call or of the
-# path. A query argument gives way to the client's credential: the types name
-# it, so a call may pass a placeholder there.
+# The names a call passes itself: in its headers, its declared header and
+# cookie arguments, the query of a direct call or of the path, and the headers
+# that its link states. A query argument gives way to the client's credential:
+# the types name it, so a call may pass a placeholder there.
 def own_names(ctx: ProjectNameContext) -> list[str]:
     point = getattr(ctx, "point", None)
 
@@ -170,7 +170,8 @@ def own_names(ctx: ProjectNameContext) -> list[str]:
     return ([placed("header", wire) for _name, wire, _val in carried_args(ctx, "header")]
             + _cookie_names(cookie_keep(";".join(cookies), []))
             + _names_in(_call_headers(ctx), direct.get("query"),
-                        vs.getprop(point, "orig") if path is None else path))
+                        vs.getprop(point, "orig") if path is None else path)
+            + _names_in(direct.get("headers"), None, None))
 
 
 def sent_names(ctx: ProjectNameContext) -> list[str]:

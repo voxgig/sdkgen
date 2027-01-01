@@ -9,6 +9,7 @@ from urllib.parse import urljoin, urlsplit
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.utility.option import DERIVED, OPTION, option
+from projectname_sdk.utility.transfer import call_transfer
 
 
 _DEFAULT_PORT = {"http": 80, "https": 443}
@@ -35,6 +36,12 @@ def origin_of(url: Any) -> str:
 def link_origins(link: Any) -> list[Any]:
     origins = link.get("origins") if isinstance(link, dict) else None
     return origins if isinstance(origins, list) else []
+
+
+# The link whose URL a transfer is at: its definition's, else its call's.
+def link_of(ctx: Any, fetchdef: Any = None) -> Any:
+    marked = fetchdef.get("transfer") if isinstance(fetchdef, dict) else None
+    return ((marked if isinstance(marked, dict) else call_transfer(ctx)) or {}).get("link")
 
 
 _SERVER_VARIABLE = re.compile(r"\{([^{}]+)\}")
@@ -127,21 +134,26 @@ def is_bare(fetchdef: Any) -> bool:
 # The client's own tls trust judges the API's origins, and where a request that
 # is not bare began, as its credentials went there.
 def trust_holds(ctx: Any, url: Any, first: Any, fetchdef: Any) -> bool:
-    return (not is_bare(fetchdef) and origin_of(first) == origin_of(url)) or api_origin(ctx, url)
+    return (not is_bare(fetchdef) and origin_of(first) == origin_of(url)) or \
+        api_origin(ctx, url, link_of(ctx, fetchdef))
 
 
-# The record of a bare request: its definition's, else its call's for the URL.
-# While a call has one on its way, a request to neither its URL nor one of the
-# API's origins is that request with its URL changed.
+# The record of a bare request: its definition's, else its call's latest for
+# the URL, an ended one too: an attempt given up on can still come. One to
+# neither such a URL nor one of the API's origins is bare with its URL changed.
 def bare_of(ctx: Any, url: Any, fetchdef: Any) -> BareRecord | None:
     if is_bare(fetchdef):
         record: BareRecord = fetchdef["bare"]
         return record
-    calls = vs.getprop(getattr(ctx, "out", None), "bare")
-    if not isinstance(calls, list) or 0 == len(calls):
-        return None
+    out = getattr(ctx, "out", None)
+    live, ended = vs.getprop(out, "bare"), vs.getprop(out, "bared")
+    live = live if isinstance(live, list) else []
+    calls = [*(ended if isinstance(ended, list) else []), *live][::-1]
     held = next((one for one in calls if url == one.url), None)
-    return held if held is not None or api_origin(ctx, url) else calls[-1]
+    if held is not None or 0 == len(calls):
+        return held
+    ours = api_origin(ctx, url, link_of(ctx, fetchdef)) or (0 == len(live) and "" == origin_of(url))
+    return None if ours else calls[0]
 
 
 def _method_of(fetchdef: dict[str, Any]) -> str:

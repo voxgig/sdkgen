@@ -142,17 +142,23 @@ func (r *sizedReader) Read(buf []byte) (int, error) {
 func (r *sizedReader) read(buf []byte) (int, error) {
 	n, err := r.src.reader.Read(buf)
 	r.count += int64(n)
+	// A request is whole with the bytes declared, so the last go once the source ends there.
+	if nil == err && r.src.sized && r.count == r.src.size {
+		var more int
+		more, err = io.ReadFull(r.src.reader, make([]byte, 1))
+		r.count += int64(more)
+	}
 	size := strconv.FormatInt(r.src.size, 10)
 	if r.src.sized && r.src.size < r.count {
-		return n, &Refusal{Code: "binary_source_refused",
+		return 0, &Refusal{Code: "binary_source_refused",
 			Msg: "A stream source gave more than the " + size + " bytes it declared."}
 	}
 	if io.EOF == err && r.src.sized && r.count != r.src.size {
-		return n, &Refusal{Code: "binary_source_refused", Msg: "A stream source gave " +
+		return 0, &Refusal{Code: "binary_source_refused", Msg: "A stream source gave " +
 			strconv.FormatInt(r.count, 10) + " of the " + size + " bytes it declared."}
 	}
 	if nil != err && io.EOF != err {
-		return n, &Refusal{Code: "binary_source_refused", Msg: "The stream source failed while it was sent",
+		return 0, &Refusal{Code: "binary_source_refused", Msg: "The stream source failed while it was sent",
 			Cause: err}
 	}
 	return n, err

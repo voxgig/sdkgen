@@ -72,7 +72,7 @@ private:
         return res;
       }
       if (streamed && !reopen.is_injector()) {
-        SdkErrorPtr failed = spent(ctx, res, err);
+        SdkErrorPtr failed = util::bodySpent(ctx, res, err, "retried");
         util::cancelBody(res);
         throw failed;
       }
@@ -83,27 +83,8 @@ private:
       sleep(ctx, fetchdef, wait);
       attempt++;
 
-      if (streamed) {
-        def = vmap();
-        for (const auto& kv : *fetchdef.as_map()) map_put(def, kv.first, kv.second);
-        map_put(def, "body", util::callValue(reopen, Value::undef()));
-      }
+      if (streamed) def = *util::resend(fetchdef);
     }
-  }
-
-  static SdkErrorPtr spent(const CtxPtr& ctx, const Value& res, const SdkErrorPtr& err) {
-    int status = fopt::fresStatus(res);
-    std::string failed = err ? err->getMessage()
-      : 0 <= status ? "status " + std::to_string(status) : std::string("no response");
-    SdkErrorPtr out = ctx->makeError("binary_source_spent", "The request failed (" + failed +
-      ") and is not retried: its body is a stream, which cannot be sent again.");
-    if (err) {
-      out->cause = err;
-    } else {
-      out->cause = std::make_shared<SdkError>("request_status", failed, nullptr);
-      out->cause->status = status;
-    }
-    return out;
   }
 
   // The SDK's own refusals: another attempt would be refused the same way.

@@ -2,19 +2,28 @@
 
 from __future__ import annotations
 import base64
+from datetime import datetime, timezone
+from functools import partial
 import hashlib
 import io
+import json
 import re
 import random
 import threading
+import time
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.binary_source import is_stream, join_pieces, read_once
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
-from projectname_sdk.utility.transfer import body_faults
+from projectname_sdk.utility.transfer import body_faults, transfer_of
 from projectname_sdk.utility.param import param_value
 from projectname_sdk.utility.plain import attributes, plain, sent_form, wire_text
 
+
+# Where the links that the mock hands out point, and how long one lasts.
+LINK_ORIGIN = "https://files.test.invalid"
+LINK_LASTS = 3600000
 
 # The `body.<key>` form of an op's response transform: the mock wraps its
 # payload in <key> so the transform can unwrap it again.
@@ -127,6 +136,40 @@ def _take_over(held, given):
     return vs.merge([held, given])
 
 
+# Shapes the mock payload the way the real API would, so the op's response
+# transform recovers the entity from it. A point carrying transform.res of
+# `body.item` describes an API that answers {"item": {...}}; handing back the
+# bare entity means the transform unwraps a property that is not there and the
+# caller gets None. The mock has to agree with the model, or it only ever
+# simulates APIs whose responses happen to be unwrapped. Mirrors the ts mock.
+def _envelope(ctx, data):
+    point = getattr(ctx, "point", None)
+    if data is None or not isinstance(point, dict):
+        return data
+    transform = point.get("transform")
+    if not isinstance(transform, dict):
+        return data
+    restf = transform.get("res")
+    key = item_envelope_key(restf)
+    if key is not None and isinstance(data, list):
+        return [{key: item} for item in data]
+    if not isinstance(restf, str):
+        return data
+    m = ENVELOPE_RES_RE.match(restf)
+    if m is None:
+        return data
+    # Multi-segment on purpose: GraphQL ops unwrap body.data.<field>
+    # (and body.data.<field>.<entity> for mutations), not just one level.
+    out = data
+    for seg in reversed(m.group(1).split(".")):
+        out = {seg: out}
+    return out
+
+
+def _mint_id():
+    return "%04x%04x%04x%04x" % tuple(random.randint(0, 0xFFFF) for _ in range(4))
+
+
 class ProjectNameTestFeature(ProjectNameBaseFeature):
     def __init__(self):
         super().__init__()
@@ -140,6 +183,10 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
         # A slot's bytes, beside the records and never in them.
         self._slots_lock = threading.Lock()
         self._bytes = {}
+        # By URL. None where the session was ended.
+        self._uploads = {}
+        self._secret = _mint_id()
+        self._records = {}
 
     def init(self, ctx, options):
         self.client = ctx.client
@@ -149,7 +196,9 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
         entity = own.get("entity")
         if not isinstance(entity, dict):
             entity = {}
+        self._records = entity
         self._bytes = {}
+        self._uploads = {}
         self.seed_slots(own.get("binary"))
 
         self.client.mode = "test"
@@ -161,49 +210,14 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
 
         # Answers None where it needs the request's body and was not given it.
         def answer(fctx, _fetchdef, data):
-            # Shape the mock payload the way the real API would, so the op's
-            # response transform recovers the entity from it. A point carrying
-            # transform.res of `body.item` describes an API that answers
-            # {"item": {...}}; handing back the bare entity means the transform
-            # unwraps a property that is not there and the caller gets None.
-            # The mock has to agree with the model, or it only ever simulates
-            # APIs whose responses happen to be unwrapped. Mirrors the ts mock.
-            def envelope(data):
-                point = getattr(fctx, "point", None)
-                if data is None or not isinstance(point, dict):
-                    return data
-                transform = point.get("transform")
-                if not isinstance(transform, dict):
-                    return data
-                restf = transform.get("res")
-                key = item_envelope_key(restf)
-                if key is not None and isinstance(data, list):
-                    return [{key: item} for item in data]
-                if not isinstance(restf, str):
-                    return data
-                m = ENVELOPE_RES_RE.match(restf)
-                if m is None:
-                    return data
-                # Multi-segment on purpose: GraphQL ops unwrap body.data.<field>
-                # (and body.data.<field>.<entity> for mutations), not just one level.
-                out = data
-                for seg in reversed(m.group(1).split(".")):
-                    out = {seg: out}
-                return out
+            respond = partial(test_self._respond, fctx)
 
-            def respond(status, data, extra=None):
-                payload = envelope(data)
-                out = {
-                    "status": status,
-                    "statusText": "OK",
-                    "json": lambda: payload,
-                    # Bytes, not text: the mock offers no text.
-                    "body": b"not-used",
-                }
-                if isinstance(extra, dict):
-                    for k, v in extra.items():
-                        out[k] = v
-                return out, None
+            # What an operation answers, with the links that its point hands out.
+            def handed(data):
+                if not (fctx.point or {}).get("links"):
+                    return respond(200, data)
+                headers = test_self._linked(fctx, data)
+                return respond(200, data, {"headers": headers})
 
             op = fctx.op
             # A record created for an entity nothing seeded is kept for the next call.
@@ -223,7 +237,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                     return respond(404, None, {"statusText": "Not found"})
                 vs.delprop(ent, "$KEY")
                 out = vs.clone(ent)
-                return respond(200, out)
+                return handed(out)
 
             elif op.name == "list":
                 found = test_self._matching(fctx, op, entmap, fctx.reqmatch)
@@ -233,7 +247,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                     for item in found:
                         vs.delprop(item, "$KEY")
                 out = vs.clone(found)
-                return respond(200, out)
+                return handed(out)
 
             elif op.name == "update" or op.name == "patch":
                 found = test_self._matching(fctx, op, entmap, _record(fctx))
@@ -249,8 +263,8 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 out = vs.clone(ent)
                 if slotkind == "parts":
                     return test_self._parts_answer(fctx, op.entity, vs.getprop(ent, "id"),
-                                                   _fetchdef, respond(200, out), data)
-                return respond(200, out)
+                                                   _fetchdef, lambda: handed(out), data)
+                return handed(out)
 
             elif op.name == "remove":
                 found = test_self._matching(fctx, op, entmap, fctx.reqmatch)
@@ -269,9 +283,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 test_self.build_args(fctx, op, fctx.reqdata)
                 eid = plain(param_value(fctx, fctx.point, "id"), wire_text)
                 if eid is None:
-                    eid = "%04x%04x%04x%04x" % (
-                        random.randint(0, 0xFFFF), random.randint(0, 0xFFFF),
-                        random.randint(0, 0xFFFF), random.randint(0, 0xFFFF))
+                    eid = _mint_id()
 
                 ent = vs.clone(_record(fctx))
                 if isinstance(ent, dict):
@@ -282,18 +294,29 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                     for id_field in _own_id_fields(fctx.config, op.entity):
                         if ent.get(id_field) is None:
                             ent[id_field] = eid
+                    far = _parts_far(fctx)
+                    if far is not None:
+                        far.opened(test_self, fctx, ent)
                     vs.setprop(entmap, eid, ent)
                     vs.delprop(ent, "$KEY")
                     out = vs.clone(ent)
                     if slotkind == "parts":
                         return test_self._parts_answer(fctx, op.entity, eid, _fetchdef,
-                                                       respond(200, out), data)
-                    return respond(200, out)
+                                                       lambda: handed(out), data)
+                    return handed(out)
                 return respond(200, ent)
 
             return respond(404, None, {"statusText": "Unknown operation"})
 
-        def test_fetcher(fctx, _fullurl, fetchdef):
+        def test_fetcher(fctx, fullurl, fetchdef):
+            leg = transfer_of(fctx, fetchdef) or {}
+            if str(fullurl).startswith(LINK_ORIGIN) or leg.get("leg") is True:
+                return test_self._link_answer(fctx, str(fullurl), fetchdef, leg)
+            far = _parts_far(fctx)
+            told = None if far is None else \
+                far.answer(test_self, fctx, fetchdef, partial(test_self._respond, fctx))
+            if told is not None:
+                return told
             with test_self._mock_lock:
                 out = answer(fctx, fetchdef, None)
             if out is not None:
@@ -314,6 +337,20 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
             ctx.utility.fetcher = self.make_netsim(net, test_fetcher)
         else:
             ctx.utility.fetcher = test_fetcher
+
+    def _respond(self, ctx, status, data, extra=None):
+        payload = _envelope(ctx, data)
+        out = {
+            "status": status,
+            "statusText": "OK",
+            "json": lambda: payload,
+            # Bytes, not text: the mock offers no text.
+            "body": b"not-used",
+        }
+        if isinstance(extra, dict):
+            for k, v in extra.items():
+                out[k] = v
+        return out, None
 
     # `binary: { <entity>: { <id>: { <slot>: content | { data, type, digest } } } }`,
     # where content is a string (its UTF-8), bytes, or a list of byte values.
@@ -343,11 +380,14 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                         self._bytes[_slot_key(entity, eid, "" if slot == "$body" else slot)] = stored
 
     # Slots described, never their bytes: `{ entity: { id: { slot: { size, type, etag } } } }`.
+    # A file at a URL that a caller gave is in none.
     def slots(self):
         out = {}
         with self._slots_lock:
-            for (entity, eid, slot), stored in self._bytes.items():
-                out.setdefault(entity, {}).setdefault(eid, {})[slot] = _describe(_tagged(stored))
+            for key, stored in self._bytes.items():
+                if isinstance(key, tuple):
+                    entity, eid, slot = key
+                    out.setdefault(entity, {}).setdefault(eid, {})[slot] = _describe(_tagged(stored))
         return out
 
     # The record a slot point names by its path parameters. A point with none
@@ -386,15 +426,16 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 return respond(412, None, {"statusText": "Precondition Failed"})
             if not _digest_holds(_header(headers, "repr-digest"), data):
                 return respond(400, None, {"statusText": "Digest Mismatch"})
-            mtype = _header(headers, "content-type").strip() or "application/octet-stream"
-            stored = _tagged({"data": data, "type": mtype})
-            with self._slots_lock:
-                self._bytes[key] = stored
+            stored = self._keep(key, data, _header(headers, "content-type").strip())
             _explain_slot(ctx, stored)
             return respond(200, vs.clone(ent), {"headers": {"etag": stored["etag"]}})
 
         if stored is None:
             return respond(404, None, {"statusText": "Not found"})
+        return self._read_answer(ctx, stored, headers, vs.getpath(ctx.point, "response.media"))
+
+    # A stored slot, whole or a range of it, as the request's conditions ask.
+    def _read_answer(self, ctx, stored, headers, media):
         _explain_slot(ctx, stored)
 
         size = len(stored["data"])
@@ -404,8 +445,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
         if cond == 304:
             return _bytes_answer(304, "Not Modified", {"etag": stored["etag"]}, None), None
 
-        declared = vs.getpath(ctx.point, "response.media")
-        mtype = declared if stored.get("untyped") and isinstance(declared, str) else stored["type"]
+        mtype = media if stored.get("untyped") and isinstance(media, str) else stored["type"]
         tags = {"etag": stored["etag"], "accept-ranges": "bytes", "repr-digest": stored["digest"],
                 "content-type": mtype}
         if_range = _header(headers, "if-range").strip()
@@ -423,33 +463,164 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
         tags["content-length"] = str(size)
         return _bytes_answer(200, "OK", tags, stored["data"]), None
 
+    # Puts a link into the record, or its headers, for each slot the point names,
+    # and with one to write by what its form and its completion take. An action's
+    # is always new. Any other record keeps the one it states, and has none for
+    # a slot that holds nothing to read.
+    def _linked(self, ctx, answer):
+        headers = {}
+
+        def put(record, path, value):
+            if path.startswith("header:"):
+                headers[path[7:].lower()] = str(value)
+            else:
+                vs.setpath(record, path, value)
+
+        for record in answer if isinstance(answer, list) else [answer]:
+            for fact in ctx.point["links"]:
+                key = _slot_key(ctx.op.entity, vs.getprop(record, "id"), fact["slot"])
+                if self._leaves_out(ctx, record, fact, key):
+                    continue
+                at = int(time.time() * 1000) + LINK_LASTS
+                dialect, expires = fact.get("session"), fact.get("expires")
+                put(record, fact["url"], self._minted(
+                    key, dialect or fact["dir"], at, "" if dialect is None else _mint_id()))
+                if expires is not None:
+                    fields = vs.getpath(ctx.config, ["entity", ctx.op.entity, "fields"]) or []
+                    put(record, expires, _end_stated(
+                        expires, next((f.get("type") for f in fields if expires == f.get("name")), None), at))
+                if fact.get("fields") is not None:
+                    put(record, fact["fields"], {"key": _mint_id()})
+                for path in ((fact.get("complete") or {}).get("fields") or {}).values():
+                    if vs.getpath(record, path) is None:
+                        put(record, path, _mint_id())
+        return headers
+
+    def _leaves_out(self, ctx, record, fact, key):
+        seam, dialect = getattr(ctx.client, "_binary", None), fact.get("session")
+        if dialect is not None and (
+                "write" != fact["dir"] or seam is None or seam._spoken(dialect) is None):
+            return True
+        if _action_of(ctx.point) is not None:
+            return False
+        with self._slots_lock:
+            empty = "read" == fact["dir"] and key not in self._bytes
+        return empty or vs.getpath(record, fact["url"]) is not None
+
+    # The link to a slot, for a direction or a kind of upload session, until a
+    # time: signed, as storage signs one. Each session has a name of its own.
+    def _minted(self, key, use, at, upload):
+        path = "/" + "/".join(quote(part, safe="") for part in key)
+        text = " ".join([self._secret, use, path, str(at), upload])
+        return LINK_ORIGIN + path + "?" + ("" if "" == upload else "upload=" + upload + "&") + \
+            "expires=" + str(at) + "&signature=" + hashlib.sha256(text.encode("utf-8")).digest()[:16].hex()
+
+    # What storage beside the API answers at a link: a minted one for the slot
+    # it was signed for, one that an answer held for the slot of its call, and
+    # one that the caller gave for what was put there.
+    def _link_answer(self, ctx, url, fetchdef, leg):
+        fact = leg.get("link") or {}
+        if fact.get("session") is not None:
+            return self._session_answer(ctx, url, fetchdef, fact["session"], leg.get("size"))
+        writes = "GET" != (fetchdef.get("method") or "GET")
+        key = url
+        if ctx.entity is not None:
+            held = getattr(ctx.result, "resdata", None)
+            held = ctx.entity._data if held is None else held
+            key = _slot_key(ctx.op.entity, vs.getprop(held, "id"), fact.get("slot") or "")
+        if url.startswith(LINK_ORIGIN):
+            key, ends, _ = _link_named(url)
+            if url != self._minted(key, "write" if writes else "read", ends, ""):
+                return _text_answer(403, "Forbidden", "The signature does not match.")
+            if ends <= time.time() * 1000:
+                return _text_answer(403, "Forbidden", "The link has expired.")
+        if writes:
+            return self._link_takes(ctx, key, (fact.get("send") or {}).get("file"), fetchdef)
+        with self._slots_lock:
+            stored = self._bytes.get(key)
+        return _text_answer(404, "Not found", "The link names no file.") if stored is None else \
+            self._read_answer(ctx, _tagged(stored), fetchdef.get("headers"), fact.get("media"))
+
+    # What the far end of an upload session answers, at a URL that the mock handed
+    # out for one: the plugin of its dialect reads the request and words the answer.
+    # The slot gets its file once the whole size is here.
+    def _session_answer(self, ctx, url, fetchdef, dialect, size):
+        link = ctx.client._binary._spoken(dialect)
+        gone = _text_answer(404, "Not found", "The URL names no upload session.")
+        key, ends, named = _link_named(url)
+        if not named or ends <= time.time() * 1000 or url != self._minted(key, dialect, ends, named):
+            return gone
+        asked = link.far.asked(str(fetchdef.get("method")), fetchdef.get("headers"))
+        phase = asked["phase"]
+        data = _body_bytes(fetchdef.get("body")) if "append" == phase else b""
+        with self._slots_lock:
+            upload = self._uploads.setdefault(url, {"data": bytearray(), "held": 0, "complete": False})
+            if upload is None:
+                return gone
+            if "abandon" == phase:
+                self._uploads[url] = None
+            if "append" == phase and not upload["complete"]:
+                if asked["offset"] != upload["held"]:
+                    return _text_answer(409, "Conflict",
+                                        "The session holds " + str(upload["held"]) + " bytes.")
+                upload["data"] += data
+                upload["held"] += len(data)
+            if not upload["complete"] and size == upload["held"] and ("append" == phase or not link.signals):
+                upload["complete"] = True
+                self._bytes[key] = _tagged(
+                    {"data": bytes(upload["data"]), "type": "application/octet-stream", "untyped": True})
+                upload["data"] = bytearray()
+            held, complete = upload["held"], upload["complete"]
+        with self._mock_lock:
+            record = vs.clone(vs.getpath(self._records, [key[0], key[1]]))
+        said = link.far.answer({"phase": phase, "offset": held, "size": size, "complete": complete,
+                                "expires": _iso_time(ends), "record": record})
+        return _json_answer(said["status"], said.get("headers") or {}, said.get("json"))
+
+    # The file that a write carries: its body, or that part of a form. None where
+    # the form has none.
+    def file_sent(self, fetchdef, field=None):
+        sent = _header(fetchdef.get("headers"), "content-type").strip()
+        body = _body_bytes(fetchdef.get("body"))
+        if not re.match("multipart/form-data", sent, re.I):
+            return _stored(body, sent)
+        return next((_stored(data, mtype) for name, mtype, data in _multipart_parts(body, sent) or []
+                     if name == (field or "file")), None)
+
+    # Keeps the file that a write at a link carries, or the part of one.
+    def _link_takes(self, ctx, key, field, fetchdef):
+        stored = self.file_sent(fetchdef, field)
+        if stored is None:
+            return _text_answer(400, "Bad Request", "The form holds no file.")
+        far = _parts_far(ctx)
+        headers = None if far is None else far.takes(self, ctx, stored)
+        if headers is None:
+            with self._slots_lock:
+                self._bytes[key] = stored
+        return _bytes_answer(200, "OK", {"etag": stored["etag"], **(headers or {})}, None), None
+
+    def _keep(self, key, data, mtype):
+        stored = _stored(data, mtype)
+        with self._slots_lock:
+            self._bytes[key] = stored
+        return stored
+
+    # Gives a slot the file that was put together for it.
+    def fill(self, entity, eid, slot, data):
+        stored = _tagged({"data": data, "type": "application/octet-stream", "untyped": True})
+        with self._slots_lock:
+            self._bytes[_slot_key(entity, eid, slot)] = stored
+
     # A multipart write fills a slot per binary field, named for the field.
     def _parts_answer(self, ctx, entity, eid, fetchdef, answer, data):
-        binary = _binary_fields(ctx.point)
-        m = _BOUNDARY.search(_header(fetchdef.get("headers"), "content-type"))
-        if m is None:
+        parts = _multipart_parts(data, _header(fetchdef.get("headers"), "content-type"))
+        if parts is None:
             return {"status": 400, "statusText": "Bad Request", "headers": {}}, None
-        delim = ("--" + (m.group(1) or m.group(2))).encode("latin-1")
-        for chunk in data.split(delim)[1:]:
-            if chunk.startswith(b"--"):
-                break
-            at = chunk.find(b"\r\n\r\n")
-            if at < 0:
-                continue
-            head = chunk[2:at].decode("latin-1")
-            content = chunk[at + 4:]
-            if content.endswith(b"\r\n"):
-                content = content[:-2]
-            nm = _PART_NAME.search(head)
-            if nm is None or nm.group(1) not in binary:
-                continue
-            tm = _PART_TYPE.search(head)
-            mtype = tm.group(1).strip() if tm is not None and tm.group(1).strip() else \
-                "application/octet-stream"
-            with self._slots_lock:
-                self._bytes[_slot_key(entity, eid, nm.group(1))] = _tagged(
-                    {"data": bytes(content), "type": mtype})
-        return answer
+        binary = _binary_fields(ctx.point)
+        for name, mtype, content in parts:
+            if name in binary:
+                self._keep(_slot_key(entity, eid, name), content, mtype)
+        return answer()
 
     # Wrap a transport with simulated network conditions: latency (fixed or
     # {min,max}), a budget of first-N failures (failTimes -> failStatus),
@@ -708,6 +879,17 @@ def _tagged(stored):
     return stored
 
 
+def _stored(data, mtype):
+    return _tagged({"data": data, "type": mtype or "application/octet-stream"})
+
+
+# The far end of uploads in parts, where this SDK has their plugin.
+def _parts_far(ctx):
+    seam = getattr(ctx.client, "_binary", None)
+    plugin = None if seam is None else seam._plugins.get("session-parts")
+    return None if plugin is None else plugin.far
+
+
 # The whole request body as bytes, copied: the caller keeps its own buffer.
 def _body_bytes(body):
     if body is None:
@@ -793,6 +975,56 @@ def _bytes_answer(status, status_text, headers, data):
     if data is not None:
         out["body"] = io.BytesIO(bytes(data))
     return out
+
+
+def _text_answer(status, status_text, text):
+    return _bytes_answer(status, status_text, {"content-type": "text/plain"}, text.encode("utf-8")), None
+
+
+def _json_answer(status, headers, value):
+    typed = {} if value is None else {"content-type": "application/json"}
+    data = b"" if value is None else json.dumps(value).encode("utf-8")
+    return _bytes_answer(status, "", {**typed, **headers}, data), None
+
+
+# The parts of a multipart body, each as its name, its type and its bytes.
+def _multipart_parts(data, mtype):
+    m = _BOUNDARY.search(mtype)
+    if m is None:
+        return None
+    parts = []
+    for chunk in data.split(("--" + (m.group(1) or m.group(2))).encode("latin-1"))[1:]:
+        if chunk.startswith(b"--"):
+            break
+        head, found, content = chunk.partition(b"\r\n\r\n")
+        text = head[2:].decode("latin-1")
+        name, kind = _PART_NAME.search(text), _PART_TYPE.search(text)
+        if found and name is not None:
+            parts.append((name.group(1), "" if kind is None else kind.group(1).strip(),
+                          content[:-2] if content.endswith(b"\r\n") else content))
+    return parts
+
+
+def _iso_time(at):
+    day = datetime.fromtimestamp(at // 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    return day + ".%03dZ" % (at % 1000)
+
+
+# When a link ends, as an answer states it there: how many seconds are left
+# where the name says so, else a time, as a number where the field holds one.
+def _end_stated(path, kind, at):
+    if re.search("(?:in|seconds|ttl)$", path, re.I):
+        return -int((time.time() * 1000 - at) // 1000)
+    return at // 1000 if re.search("NUMBER|INTEGER", str(kind)) else _iso_time(at)
+
+
+# What a link of the mock's names, and when it ends.
+def _link_named(url):
+    at = urlsplit(url)
+    query = {name: values[0] for name, values in parse_qs(at.query).items()}
+    ends = query.get("expires", "")
+    return tuple(unquote(part) for part in at.path[1:].split("/")), \
+        int(ends) if re.fullmatch("[0-9]{1,15}", ends) else 0, query.get("upload", "")
 
 
 def _explain_slot(ctx, stored):

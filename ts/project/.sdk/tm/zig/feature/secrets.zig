@@ -940,13 +940,14 @@ fn with_refresh(st: *State, ctx: *Context, url: []const u8, fetchdef: Value, inn
     const max = if (st.exchange) |x| x.retries else 0;
     var attempt: i64 = 0;
     var sent = url;
+    var def = fetchdef;
 
     while (true) {
         // The credential THIS attempt goes out with, captured before it
         // leaves: it is what tells a stale refusal apart from a fresh one.
         const used = st.cred;
 
-        const res = try inner.invoke(ctx, sent, fetchdef);
+        const res = try inner.invoke(ctx, sent, def);
 
         if (attempt >= max or !spent(st, res)) return res;
 
@@ -970,7 +971,8 @@ fn with_refresh(st: *State, ctx: *Context, url: []const u8, fetchdef: Value, inn
             };
 
         transfer.cancelBody(res);
-        sent = reauth(st, st.target, sent, fetchdef, token);
+        def = transfer.resend(def) orelse return ctx.fail_err(transfer.bodySpent(res, null, "repeated with the new token"));
+        sent = reauth(st, st.target, sent, def, token);
         attempt += 1;
     }
 }

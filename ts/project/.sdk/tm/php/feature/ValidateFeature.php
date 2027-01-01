@@ -84,7 +84,8 @@ class ProjectNameValidateFeature extends ProjectNameBaseFeature
     // the request is built - the same seam rbac uses one stage earlier.
     public function PreSpec(ProjectNameContext $ctx): void
     {
-        if (!$this->active || !$this->request) {
+        // A link that the entity's record holds is used with no request of its own.
+        if (!$this->active || !$this->request || true === ($ctx->transfer['held'] ?? null)) {
             return;
         }
 

@@ -60,7 +60,8 @@ func (f *ValidateFeature) Init(ctx *core.Context, options map[string]any) {
 }
 
 func (f *ValidateFeature) PreSpec(ctx *core.Context) {
-	if !f.Active || !f.request {
+	// A link that the entity's record holds is used with no request of its own.
+	if !f.Active || !f.request || (nil != ctx.Transfer && ctx.Transfer.Held) {
 		return
 	}
 

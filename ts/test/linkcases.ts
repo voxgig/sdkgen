@@ -20,6 +20,10 @@ const OCTETS = 'application/octet-stream'
 // The URL of the nth link that a case hands out.
 const at = (n: number): string => '#FAR/files/take?sig=#SIG' + n
 
+// A link as an API can write it, and as a browser reads it: what goes on the wire.
+const UNTIDY = 'HTTPS://Files.Example.Test:443/a b/\u00e9\\take?by=\'"\u00e9&sig=#SIG1'
+const TIDY = '#FAR/a%20b/%C3%A9/take?by=%27%22%C3%A9&sig=#SIG1'
+
 const binary = (options: any = {}): any => ({ name: 'binary', active: true, ...options })
 
 // The bytes of a case's file, as a runner makes them.
@@ -424,6 +428,10 @@ const shared = (way: Way): Case[] => {
       fail([ask(), again(status)], { code: 'binary_link_failed', status, has: [moved, 'not today'] }),
     ])),
 
+    one('a link that stands in a header of its answer is asked for again as any other', [
+      go([ask(), again(), ask(), at_()]),
+    ], { fact: { url: 'header:x-take' } }),
+
     one('a link that can be had once is not asked for again', [
       { do: 'call', wire: [ask()] },
       fail([again()], { code: 'binary_link_expired', status: 403 }),
@@ -567,8 +575,27 @@ const shared = (way: Way): Case[] => {
     ], { fact: { origins: ['#OTHER'] } }),
 
     one('a link relative to the API is asked as the API is', [
-      go([ask({ url: '/files/take?sig=#SIG1' }), at_(undefined, { to: 'api', op: 'file' })]),
+      go([ask({ url: '/files/take?sig=#SIG1' }), at_(undefined, { to: 'api', url: '#API/files/take?sig=#SIG1' })]),
     ]),
+
+    one('a header that a link states takes the place of the call\'s at the API', [
+      go([ask({ url: '/files/take?sig=#SIG1', headers: { 'X-Call': 'of the link' } }, { headers: { 'x-call': 'of the call' } }),
+        at_(undefined, { to: 'api', url: '#API/files/take?sig=#SIG1', headers: { 'x-call': 'of the link' },
+          lacks: ['of the call'] })], { ctrl: { headers: { 'X-CALL': 'of the call' } } }),
+    ], { fact: { headers: 'link.headers' } }),
+
+    one('a header that a link needs can have a place of its own in the answer', [
+      go([ask({ method: 'read' === way ? 'GET' : 'PUT' }),
+        at_(undefined, { headers: { 'x-way': 'read' === way ? 'GET' : 'PUT' } })]),
+    ], { fact: { method: 'link.method', headers: { 'X-Way': 'link.method' } } }),
+
+    one('a link goes out as a browser reads its text', [
+      go([ask({ url: UNTIDY }), at_(undefined, { url: TIDY })]),
+    ]),
+
+    one('a link that names its host alone takes no port of the API\'s', [
+      go([ask({ url: '//#FARHOST/files/take?sig=#SIG1' }), at_(undefined, { url: at(1) })]),
+    ], { origin: { api: 'https://api.example.test:8443' } }),
 
     one('a link relative to the path of its answer is asked for at each call', [
       { do: 'call', wire: [ask({ url: 'take.bin' })] },
@@ -594,6 +621,11 @@ const shared = (way: Way): Case[] => {
     one('a redirect to another origin that hosts names is followed, and is as bare there', [
       go([ask(), at_(elsewhere), at_(undefined, { to: 'other', url: '#OTHER/take' })]),
     ], { feature: [binary({ hosts: ['#FARHOST', '#OTHERHOST'] })] }),
+
+    one('a redirect that names its host alone takes no port of the link\'s', [
+      go([ask(), at_({ status: 307, headers: { location: '//#OTHERHOST/take' } }),
+        at_(undefined, { to: 'other', url: '#OTHER/take' })]),
+    ], { origin: { far: 'https://files.example.test:8443' }, feature: [binary({ hosts: ['#FARHOST', '#OTHERHOST'] })] }),
 
     one('a redirect from one origin that the model declares to another keeps what the client sends to the API', [
       go([ask(), at_(elsewhere, { bare: false, headers: { cookie: '#ANY' } }),
@@ -623,6 +655,11 @@ const shared = (way: Way): Case[] => {
       fail([ask({ headers: { Authorization: 'Bearer ' + REF } }), at_(refusal(500, 'no entry with ' + REF),
         { headers: { authorization: 'Bearer ' + REF } })], { status: 500, has: ['no entry with'] }),
     ], { fact: { headers: 'link.headers' }, secret: [REF] }),
+
+    one('an error does not show where the answer at a link led', [
+      fail([ask(), at_({ status: 409, headers: { location: '#OTHER/' + REF }, body: 'see #OTHER/' + REF })],
+        { status: 409, has: ['see '] }),
+    ], { feature: [binary({ attempts: 1 }), ...KEEPING], secret: [REF] }),
 
     one('a call that fails shows nothing of the file', [
       'read' === way ? fail([ask(), get({ ...file({ 'content-length': '99' }), body: TAKE })],
@@ -1041,6 +1078,8 @@ const OWN_LINKS: Case[] = [
 
   ...WAYS.flatMap((way) => [
 
+    own(way, 'a part that is an empty text is none', { method: '', type: '', digest: '', expires: '' }, [leg(way)]),
+
     own(way, 'an end that is past refuses it', { expires: { in: -1 } }, [], { code: 'binary_link_expired' }),
 
     own(way, 'an end that is near does not', { expires: { in: 5 } }, [leg(way)]),
@@ -1060,6 +1099,8 @@ const OWN_LINKS: Case[] = [
 
     own(way, 'relative, it is one of the API\'s', { url: '/files/mine' },
       [leg(way, undefined, { to: 'api', url: '#API/files/mine' })]),
+
+    own(way, 'it goes out as a browser reads its text', { url: UNTIDY }, [leg(way, undefined, { url: TIDY })]),
 
     own(way, 'allow.op holds it as it holds direct()', {}, [], { has: [': direct: operation not allowed by'] },
       { options: { 'allow.op': ['#SLOTOP', '#LINKOP', 'load', 'update'] } }),
@@ -1696,6 +1737,11 @@ const ietf = (t: Talk): Case[] => {
 
     found(), early(saying(d.takes(share, LARGE), { 'upload-complete': '?1' })), unconfirmed(), told(), ...answered(),
 
+    one('a last answer that says nothing of the upload does not say that it is complete', [
+      put([ask(), reads(), first(), second(), last(json(201, ITEM)), reads(LARGE, d.whole(LARGE))], { out: {
+        info: { size: LARGE, status: 204, answer: null }, token: null } }),
+    ]),
+
     one('a refusal that calls the upload complete is the error of the call, and leaves no token', [
       fail([ask(), reads(), first(), second(), last(saying(refusal(422, 'not the file\'s digest'),
         { 'upload-offset': String(LARGE), 'upload-complete': '?1' }))], failure(422, 'not the file\'s digest'),
@@ -2055,7 +2101,7 @@ const common = (t: Talk, session: string): Case[] => {
     ], { ...ONCE, fact: [{ url: 'link.href' }, { url: 'link.single', session: null }] }),
 
     ...[['at an origin that the model declares', {}, {}, { origins: ['#FAR'] }],
-      ['relative to the API', { url: '/files/take?sig=#SIG1' }, { to: 'api', op: 'file' }, {}]].map(
+      ['relative to the API', { url: '/files/take?sig=#SIG1' }, { to: 'api', url: '#API/files/take?sig=#SIG1' }, {}]].map(
       ([name, link, req, fact]: any) => one('a session ' + name + ' is asked as the API is', [
         put([ask(link, { headers: { 'x-call': 'c1' } }), ...each([reads(), first(), second(), last()],
           { 'x-call': 'c1', 'idempotency-key': null }, { bare: false, ...req })], {

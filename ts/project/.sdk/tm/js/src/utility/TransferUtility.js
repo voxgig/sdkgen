@@ -1,4 +1,4 @@
-const { headerValue, isStream } = require('./MediaUtility')
+const { headerValue, isStream, readStreamWithin } = require('./MediaUtility')
 const { featureOption, featureOptions } = require('./OptionUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
@@ -533,6 +533,36 @@ function resendBody(fetchdef) {
 }
 
 
+// A request that failed and cannot go again, with its failure as the cause.
+/**
+ * @param {Context} ctx
+ * @param {any} res
+ * @param {string} again
+ * @returns {Error}
+ */
+function bodySpent(ctx, res, again) {
+  const failed = res instanceof Error ? res.message : 'status ' + res?.status
+  const err = ctx.error('binary_source_spent', 'The request failed (' + failed + ') and is not ' +
+    again + ': its body is a stream, which cannot be sent again.')
+  Object.defineProperty(err, 'cause', { value: res, writable: true, configurable: true })
+  return err
+}
+
+
+// A request that states no bytes is whole with its headers, so what its body
+// gives is read before they go. The stream left in its place is as empty.
+/**
+ * @param {Record<string, any>} fetchdef
+ * @returns {Promise<void>}
+ */
+async function checkEmpty(fetchdef) {
+  if (isStream(fetchdef?.body) && '0' === headerValue(fetchdef.headers, 'content-length')) {
+    await readStreamWithin(fetchdef.body, 0, fetchdef.signal)
+    fetchdef.body = new ReadableStream({ start: (controller) => controller.close() })
+  }
+}
+
+
 /**
  * @param {Context} ctx
  * @param {'connect' | 'idle'} kind
@@ -939,7 +969,9 @@ module.exports = {
   TRANSFER_CONNECT,
   answeredFile,
   bodyFailure,
+  bodySpent,
   cancelBody,
+  checkEmpty,
   contentCoding,
   declaredType,
   essence,

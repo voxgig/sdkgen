@@ -46,14 +46,14 @@ object MakeOptions {
 
   // An exception the caller's own fetcher threw, which the SDK error keeps as
   // its cause: the caller wrote that code, so it is not cleaned.
-  final class CallerFetchError(err: RuntimeException)
+  final class CallerFetchError(err: Exception)
     extends RuntimeException(err.getMessage, err, false, false)
 
   def callerFetcher(fn: FetcherFn): FetcherFn = (ctx, fullurl, fetchdef) =>
     try fn(ctx, fullurl, fetchdef)
     catch {
       case err: SdkError => throw err
-      case err: RuntimeException => throw new CallerFetchError(err)
+      case err: Exception => throw new CallerFetchError(err)
     }
 
   // The caller's exception, wherever the chain holds it, kept only when its

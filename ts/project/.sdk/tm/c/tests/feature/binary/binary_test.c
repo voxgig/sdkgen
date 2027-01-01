@@ -1702,6 +1702,40 @@ static bool w_stream(const Slot* s) {
   return ok;
 }
 
+static bool w_empty(const Slot* s, ProjectNameSDK* sdk, BinarySource src, PNError* err) {
+  BinaryHandle h = handle(sdk, s, NULL);
+  if (NULL == err) binary_handle_put(&h, src, NULL, NULL, &err);
+  binary_source_free(&src);
+  stop();
+  char len[32];
+  bool ok = NULL == err && 0 < NARRIVED && 0 == ARRIVED[0].body.len &&
+    NULL != arrived_header(0, "content-length", len, sizeof(len)) && 0 == strcmp(len, "0");
+  if (!ok) WHY = NULL == err ? "no request with a length of zero" : err->msg;
+  start(NULL, NULL);
+  return ok;
+}
+
+static bool w_empty_path(const Slot* s) {
+  char* dir = tmpdir();
+  char file[512];
+  snprintf(file, sizeof(file), "%s/empty.bin", dir);
+  write_file(file, "", 0);
+  ProjectNameSDK* sdk = client(NULL, NULL);
+  PNError* err = NULL;
+  BinarySource src = binary_path(sdk, file, NULL, NULL, &err);
+  bool ok = w_empty(s, sdk, src, err);
+  rmtree(dir);
+  return ok;
+}
+
+static bool w_empty_stream(const Slot* s) {
+  ProjectNameSDK* sdk = client(NULL, NULL);
+  Feed f = { "", 0, 0 };
+  PNError* err = NULL;
+  BinarySource src = binary_stream(sdk, feed, &f, 0, NULL, NULL, &err);
+  return w_empty(s, sdk, src, err);
+}
+
 // W8
 static bool w_no_fs(const Slot* s) {
   (void)s;
@@ -3624,6 +3658,85 @@ static bool h19_slow_transport(void) {
   binary_source_free(&src);
   EXPECT(NULL == err, NULL == err ? "" : err->msg);
   EXPECT(8 == PACED.given && !PACED.ahead, "the upload ran ahead of the transport");
+  return true;
+}
+
+// A source that gives 3 bytes and then 2, whatever it is asked for.
+typedef struct {
+  int pieces;
+  size_t went;
+} Surplus;
+
+static Surplus SURPLUS;
+
+static size_t surplus_read(void* user, uint8_t* buf, size_t n) {
+  size_t len = 0 == ((Surplus*)user)->pieces++ ? 3 : 2;
+  if (2 < ((Surplus*)user)->pieces) return 0;
+  len = n < len ? n : len;
+  memset(buf, 's', len);
+  return len;
+}
+
+static voxgig_value* counting_taker(int call, const char* url, voxgig_value* def) {
+  (void)call; (void)url;
+  voxgig_value* body = getp(def, "body");
+  for (voxgig_value* chunk; voxgig_is_func(body);) {
+    chunk = call_vfn(body, voxgig_new_undef());
+    if (!voxgig_is_string(chunk) || 0 == voxgig_string_len(chunk)) break;
+    SURPLUS.went += voxgig_string_len(chunk);
+  }
+  return answer(200, cmap(1, "content-type", v_str("application/json")), "{\"id\":\"p1\"}", 11);
+}
+
+static bool stream_surplus(void) {
+  ProjectNameSDK* sdk = scripted(counting_taker, NULL, NULL);
+  BinaryHandle h = handle(sdk, WRITE0, NULL);
+  memset(&SURPLUS, 0, sizeof(SURPLUS));
+  PNError* err = NULL;
+  BinarySource src = binary_stream(sdk, surplus_read, &SURPLUS, 3, NULL, WRITE0->media, &err);
+  if (NULL == err) binary_handle_put(&h, src, NULL, NULL, &err);
+  binary_source_free(&src);
+  EXPECT_CODE(err, "binary_source_refused");
+  EXPECT(SURPLUS.went < 3, "a request had all the bytes its source stated");
+  return true;
+}
+
+static bool stream_zero(void) {
+  ProjectNameSDK* sdk = scripted(counting_taker, NULL, NULL);
+  BinaryHandle h = handle(sdk, WRITE0, NULL);
+  memset(&SURPLUS, 0, sizeof(SURPLUS));
+  PNError* err = NULL;
+  BinarySource src = binary_stream(sdk, surplus_read, &SURPLUS, 0, NULL, WRITE0->media, &err);
+  if (NULL == err) binary_handle_put(&h, src, NULL, NULL, &err);
+  binary_source_free(&src);
+  EXPECT_CODE(err, "binary_source_refused");
+  EXPECT(0 == CALLS, "a request went");
+  return true;
+}
+
+static const char* LATE;
+
+static voxgig_value* late_taker(int call, const char* url, voxgig_value* def) {
+  (void)call; (void)url; (void)def;
+  write_file(LATE, "late", 4);
+  return answer(307, cmap(1, "location", v_str("/moved")), "", 0);
+}
+
+static bool empty_grown(void) {
+  ProjectNameSDK* sdk = scripted(late_taker, NULL, NULL);
+  char* dir = tmpdir();
+  char file[512];
+  snprintf(file, sizeof(file), "%s/late.bin", dir);
+  LATE = file;
+  write_file(file, "", 0);
+  PNError* err = NULL;
+  BinarySource src = binary_path(sdk, file, NULL, NULL, &err);
+  BinaryHandle h = handle(sdk, WRITE0, NULL);
+  if (NULL == err) binary_handle_put(&h, src, NULL, NULL, &err);
+  binary_source_free(&src);
+  rmtree(dir);
+  EXPECT_CODE(err, "binary_source_refused");
+  EXPECT(1 == CALLS, "the grown file was sent again");
   return true;
 }
 
@@ -6894,13 +7007,18 @@ static bool h32_none(const SessionRef* ref) {
   return true;
 }
 
-static bool h32_empty(const SessionRef* ref) {
+static bool empty_sent(const SessionRef* ref, bool streamed) {
   Scripted s;
   scripted_init(&s, ref);
-  Entity* e;
-  SOPEN(e, &s, NULL, 0);
+  ProjectNameSDK* sdk = NULL;
   PNError* err = NULL;
-  Entity* got = entity_session_send(e, binary_bytes("", 0, NULL, NULL), NULL, NULL, &err);
+  Entity* e = scripted_open(&s, NULL, 0, &sdk, &err);
+  EXPECT(NULL == err, NULL == err ? "" : err->msg);
+  Feed none = { "", 0, 0 };
+  BinarySource src = streamed ? binary_stream(sdk, feed, &none, 0, NULL, NULL, &err)
+    : binary_bytes("", 0, NULL, NULL);
+  Entity* got = NULL == err ? entity_session_send(e, src, NULL, NULL, &err) : NULL;
+  binary_source_free(&src);
   bool puts = tus(ref) ? 0 == s.nputs : (1 == s.nputs && 0 == strcmp(s.puts[0], "?1"));
   bool complete = s.complete;
   scripted_free(&s);
@@ -6909,6 +7027,10 @@ static bool h32_empty(const SessionRef* ref) {
   EXPECT(puts, "the empty source was not sent the dialect's way");
   EXPECT(complete, "the server does not hold the upload complete");
   return true;
+}
+
+static bool h32_empty(const SessionRef* ref) {
+  return empty_sent(ref, false) && (!has("stream") || empty_sent(ref, true));
 }
 
 static bool append_unconfirmed(Scripted* s, int64_t offset, const uint8_t* body, size_t len,
@@ -6928,6 +7050,24 @@ static bool append_confirmed(Scripted* s, int64_t offset, const uint8_t* body, s
   s->complete = last;
   *out = last ? (Said){ 200, cmap(1, "upload-complete", v_str("?1")), "{\"id\":\"s1\"}" } :
     (Said){ 204, offset_header((int64_t)s->bytes.len), NULL };
+  return true;
+}
+
+static bool stream_zero_send(const SessionRef* ref) {
+  if (!has("stream")) return true;
+  Scripted s;
+  scripted_init(&s, ref);
+  ProjectNameSDK* sdk = NULL;
+  PNError* err = NULL;
+  Entity* e = scripted_open(&s, NULL, 0, &sdk, &err);
+  memset(&SURPLUS, 0, sizeof(SURPLUS));
+  BinarySource src = binary_stream(sdk, surplus_read, &SURPLUS, 0, NULL, NULL, &err);
+  if (NULL == err) entity_session_send(e, src, NULL, NULL, &err);
+  binary_source_free(&src);
+  int patches = s.patches;
+  scripted_free(&s);
+  EXPECT_CODE(err, "binary_source_refused");
+  EXPECT(0 == patches, "an append went");
   return true;
 }
 
@@ -7686,6 +7826,7 @@ static const SessionCase SESSION_CASES[] = {
   { "H32: an offset short of what was sent is continued from", h32_short },
   { "H32: an append the server takes no bytes of is a failure", h32_none },
   { "H32: an empty source completes the session the dialect's way", h32_empty },
+  { "a stream that declares no bytes and gives some is refused by send()", stream_zero_send },
   { "H32: the IETF upload ends only when the server says it is complete", h32_ietf_complete },
   { "H32: an IETF append answered with Upload-Complete alone took all it was sent", h32_ietf_alone },
   { "H32: an IETF upload whose target refuses it is over", h32_ietf_refused },
@@ -7803,6 +7944,8 @@ int main(void) {
     run_case(label, "put() is conditional", w_conditional, s, NULL, NULL);
     run_case(label, "write: false refuses before any request, by handle and by operation", w_denied, s, NULL, NULL);
     if (has("digest")) run_case(label, "put() sends a digest of the content", w_digest, s, NULL, NULL);
+    if (has("fs")) run_case(label, "a file that holds no bytes arrives with a length of zero", w_empty_path, s, NULL, NULL);
+    if (has("stream")) run_case(label, "a stream that holds no bytes arrives with a length of zero", w_empty_stream, s, NULL, NULL);
     if (has("fs")) run_case(label, "put() streams a file named in code, and a failure carries neither", w_path, s, NULL, NULL);
     else run_case(label, "binary_path() names the fs plugin", w_no_fs, s, NULL, NULL);
     if (has("stream")) run_case(label, "put() streams a source once, and refuses it spent", w_stream, s, NULL, NULL);
@@ -7913,9 +8056,14 @@ int main(void) {
       hard("H8: a path source removed after it was made fails naming no path", h8_removed_source);
       hard("H37: a path source replaced by a FIFO or another file is refused, without blocking",
         h37_replaced);
+      hard("an empty file that has grown when it is sent again is refused", empty_grown);
       hard("H15: an upload answered early lets its file go", h15_released);
     }
-    if (has("stream")) hard("H19: a slow transport holds the upload back", h19_slow_transport);
+    if (has("stream")) {
+      hard("H19: a slow transport holds the upload back", h19_slow_transport);
+      hard("a stream that declares no bytes and gives some sends nothing", stream_zero);
+      hard("a stream longer than it declares gives no request the whole of that length", stream_surplus);
+    }
     hard("H22 B10: a progress callback that fails never changes a put; info() has the bytes sent", h22_put);
   }
   if (NULL != PART0) {

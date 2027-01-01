@@ -109,6 +109,10 @@ class ProjectNameMetricsFeature extends ProjectNameBaseFeature
             $this->_bytes($client->_metrics['total'], $way, $moved['bytes']);
             $this->_bytes($client->_metrics['ops'][$key], $way, $moved['bytes']);
         }
+        if ('link' === ($moved['via'] ?? null)) {
+            $client->_metrics['total']['via']['link'] = ($client->_metrics['total']['via']['link'] ?? 0) + 1;
+            $client->_metrics['ops'][$key]['via']['link'] = ($client->_metrics['ops'][$key]['via']['link'] ?? 0) + 1;
+        }
 
         $sink = $this->options['sink'] ?? null;
         if (is_callable($sink)) {

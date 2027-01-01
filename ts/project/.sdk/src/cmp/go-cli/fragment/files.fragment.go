@@ -14,10 +14,31 @@ import (
 	"GOMODULE/utility/codec"
 )
 
-// What a slot of an entity moves: read is a download, write an upload.
+// What a slot of an entity moves: read is a download, write an upload. The args go in the
+// body of the operation that hands out the slot's link.
 type fileSlot struct {
-	read  bool
-	write bool
+	read      bool
+	write     bool
+	readArgs  []string
+	writeArgs []string
+}
+
+// The options of a call on the slot, with the args that the record gives, which leave it.
+func (s fileSlot) options(record map[string]any, write bool) map[string]any {
+	names, args := s.readArgs, map[string]any{}
+	if write {
+		names = s.writeArgs
+	}
+	for _, name := range names {
+		if val, ok := record[name]; ok {
+			args[name] = val
+			delete(record, name)
+		}
+	}
+	if 0 == len(args) {
+		return map[string]any{}
+	}
+	return map[string]any{"args": args}
 }
 
 // The slots of each entity, by the action that names them; "" is the
@@ -175,6 +196,7 @@ func runFile(files func() (*sdk.ProjectNameSDK, error), word string, query eng.V
 	if err != nil {
 		return nil, err
 	}
+	opts := def.options(record, "put" == word)
 	handle := fileHandleFor(client, name, slot, record)
 	if nil == handle {
 		return nil, fmt.Errorf("%s: %s has no file slot", word, name)
@@ -184,9 +206,10 @@ func runFile(files func() (*sdk.ProjectNameSDK, error), word string, query eng.V
 	written := path
 	switch word {
 	case "save":
-		_, err = handle.Save(ctx, path, map[string]any{"overwrite": overwrite}, nil)
+		opts["overwrite"] = overwrite
+		_, err = handle.Save(ctx, path, opts, nil)
 	case "saveinto":
-		opts := map[string]any{"overwrite": overwrite}
+		opts["overwrite"] = overwrite
 		given, _ := keys["$name"].(string)
 		if "" != given {
 			opts["name"] = given
@@ -204,7 +227,6 @@ func runFile(files func() (*sdk.ProjectNameSDK, error), word string, query eng.V
 		var source any
 		source, err = client.Binary.Path(path, nil)
 		if err == nil {
-			opts := map[string]any{}
 			if match, ok := keys["$ifmatch"].(string); ok {
 				opts["ifMatch"] = match
 			}

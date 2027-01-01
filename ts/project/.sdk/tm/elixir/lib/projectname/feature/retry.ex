@@ -68,7 +68,7 @@ defmodule ProjectName.Feature.Retry do
 
       streamed and not is_function(reopen, 0) ->
         ProjectName.Transfer.cancel_body(res)
-        {nil, spent(ctx, res, err || raised)}
+        {nil, ProjectName.Transfer.body_spent(ctx, res, err || raised, "retried")}
 
       true ->
         wait = backoff(opts, res, attempt, min_delay, max_delay, factor)
@@ -90,16 +90,6 @@ defmodule ProjectName.Feature.Retry do
           loop(f, ctx, url, fetchdef, inner, opts, retries, min_delay, max_delay, factor, attempt + 1)
         end
     end
-  end
-
-  defp spent(ctx, res, failure) do
-    failed = if failure != nil, do: err_str(failure), else: "status #{S.getprop(res, "status")}"
-
-    err =
-      ProjectName.Context.make_error(ctx, "binary_source_spent", "The request failed (" <> to_string(failed) <>
-        ") and is not retried: its body is a stream, which cannot be sent again.")
-
-    %{err | cause: failure || res}
   end
 
   defp retryable(opts, res, err, raised) do

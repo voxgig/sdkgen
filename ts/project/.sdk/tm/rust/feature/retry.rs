@@ -7,6 +7,7 @@ use crate::core::error::ProjectNameError;
 use crate::core::helpers::{now_ms, rand_int};
 use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::*;
+use crate::utility::transfer::{body_spent, idempotent};
 use crate::utility::voxgigstruct::Value;
 
 #[derive(Default)]
@@ -94,12 +95,12 @@ fn with_retry(
         // and only where the method may be repeated; nothing buffers it.
         let plan = ctx.plan.borrow().clone();
         if let Some(plan) = plan {
-            if !crate::utility::transfer::idempotent(ctx, fetchdef) {
+            if !idempotent(ctx, fetchdef) {
                 return out;
             }
             if !plan.replayable() {
                 *ctx.stream_in.borrow_mut() = None;
-                return Err(spent(ctx, &out));
+                return Err(body_spent(ctx, &out, "retried"));
             }
         }
 
@@ -274,25 +275,4 @@ fn track_attempt(
     while t.retries.len() > max {
         t.retries.remove(0);
     }
-}
-
-fn spent(ctx: &Rc<Context>, out: &Result<Value, ProjectNameError>) -> ProjectNameError {
-    let (failed, cause) = match out {
-        Err(e) => (e.msg.clone(), e.clone()),
-        Ok(res) => {
-            let status = fres_status(res).unwrap_or(-1);
-            let mut failure = ProjectNameError::new("request_status", &format!("status {}", status));
-            failure.status = status;
-            (format!("status {}", status), failure)
-        }
-    };
-    let mut err = ctx.make_error(
-        "binary_source_spent",
-        &format!(
-            "The request failed ({}) and is not retried: its body is a stream, which cannot be sent again.",
-            failed
-        ),
-    );
-    err.cause = Some(Rc::new(cause));
-    err
 }

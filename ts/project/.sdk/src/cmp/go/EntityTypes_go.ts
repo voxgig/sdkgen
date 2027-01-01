@@ -8,7 +8,7 @@ import {
 
 import {
   canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions, deriveEntityNames,
-  entityClassName, entityCollection, entityMatchItems, omittedMembers,
+  entityClassName, entityCollection, entityMatchItems, linkedSlotOptions, omittedMembers,
 } from '@voxgig/sdkgen'
 import type { OmittedMembers } from '@voxgig/sdkgen'
 
@@ -179,7 +179,7 @@ type ${Name} struct {
 // calls. A name given more than one type is any.
 type ${matchName} struct {
 `)
-        const matchItems = entityMatchItems(ent).filter(
+        const matchItems = entityMatchItems(ent, linkedSlotOptions(model, target)).filter(
           (it: any) => skipUntaggable(it, matchName, omitted))
         const matchIdents = uniqueGoFields(matchItems)
         Content(fieldLines(matchItems.map((it: any, i: number) => {

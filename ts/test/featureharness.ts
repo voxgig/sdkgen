@@ -134,6 +134,9 @@ const random: any = sandboxLoad(Path.join(UTILITY_DIR, 'RandomUtility.ts'), {})
 const binary: any = sandboxLoad(Path.join(UTILITY_DIR, 'BinaryUtility.ts'),
   { '../types': {}, './MediaUtility': media })
 
+const makeRequest: any = sandboxLoad(Path.join(UTILITY_DIR, 'MakeRequestUtility.ts'),
+  { '../types': {}, './BinaryUtility': binary, './MediaUtility': media })
+
 const paramUtility: any = sandboxLoad(Path.join(UTILITY_DIR, 'ParamUtility.ts'), { '../types': {} })
 
 const transformRequest: any = sandboxLoad(Path.join(UTILITY_DIR, 'TransformRequestUtility.ts'), {
@@ -170,6 +173,7 @@ function loadFeatureModule(name: string, lang = 'ts'): any {
     '../../utility/BinaryUtility': binary,
     '../../utility/ParamUtility': paramUtility,
     '../../utility/FetcherUtility': fetcherUtility,
+    '../../utility/MakeRequestUtility': makeRequest,
     '../../utility/TransformRequestUtility': transformRequest,
 
     // The GENERATED schema module, which exists only inside a real SDK: the

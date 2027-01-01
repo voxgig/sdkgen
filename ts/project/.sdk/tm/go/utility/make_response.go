@@ -40,6 +40,11 @@ func makeResponseUtil(ctx *core.Context) (*core.Response, error) {
 
 	utility.TransformResponse(ctx)
 
+	// A transfer that goes on from what this answer holds, such as a link.
+	if transfer := ctx.Ctrl.Transfer; nil == result.Err && nil != transfer && nil != transfer.Answered {
+		result.Err = AbortError(ctx, transfer.Answered(ctx))
+	}
+
 	if result.Err == nil {
 		result.Ok = true
 	}

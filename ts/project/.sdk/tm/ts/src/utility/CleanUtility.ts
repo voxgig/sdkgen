@@ -476,9 +476,8 @@ function utf8Length(text: string): number {
 }
 
 
-// The request body of a point the model marks binary, and a response body
-// that is bytes. A string shorter than the registry accepts is not told
-// from ordinary text.
+// The request body of a point the model marks binary, and a response body that is bytes.
+// A string shorter than the registry accepts is not told from ordinary text.
 function binaryBodies(ctx: Partial<Context>, cfg: CleanConfig): BinaryBody[] {
   const known = (v: any) => null != v && ('string' !== typeof v || cfg.min <= v.length)
   const bodies: BinaryBody[] = []
@@ -505,11 +504,17 @@ function binaryBodies(ctx: Partial<Context>, cfg: CleanConfig): BinaryBody[] {
 
   const response = ctx?.response
   const type = headerValue(response?.headers, 'content-type')
-  if (null != response && isBinaryResponse(ctx.point, type)) {
+  if (null != response && (untakenLink(ctx) || isBinaryResponse(ctx.point, type))) {
     bodies.push({ live: [response.body, ctx.result?.text].filter(known), type: '' === type ? undefined : type, sized: false })
   }
 
   return bodies.filter((bin: BinaryBody) => 0 < bin.live.length)
+}
+
+
+// What a link states for itself is secret, so its answer's text is not shown until it is taken.
+function untakenLink(ctx: Partial<Context>): boolean {
+  return 'function' === typeof ctx.transfer?.answered && null == ctx.result?.body
 }
 
 

@@ -9,6 +9,7 @@ require_once __DIR__ . '/PrepareMethod.php';
 require_once __DIR__ . '/Option.php';
 require_once __DIR__ . '/OpKey.php';
 require_once __DIR__ . '/Binary.php';
+require_once __DIR__ . '/Transfer.php';
 
 class ProjectNameMakePoint
 {
@@ -126,18 +127,19 @@ class ProjectNameMakePoint
         $op = $ctx->op;
 
         $allowop = ProjectNameOption::option($ctx, ProjectNameOption::derived('allowop'));
-        $admitted = false;
-        foreach (ProjectNameOpKey::keys($ctx) as $key) {
-            $admitted = $admitted || ProjectNameOption::allows($allowop, $key);
-        }
-        if (!$admitted) {
-            $allow_op = ProjectNameOption::option($ctx, ProjectNameOption::entry('allow.op'));
-            $shown = ProjectNameOption::listed($allow_op);
-            $action = ProjectNameOpKey::action($ctx);
-            $named = null === $action ? $op->name : $op->name . ':' . $action;
-            return [null, $ctx->make_error('point_op_allow',
-                "Operation \"{$named}\" not allowed by SDK option " .
-                ProjectNameOption::path('allow.op') . " value: \"{$shown}\"")];
+        foreach (ProjectNameOpKey::held($ctx) as $held) {
+            $admitted = false;
+            foreach (ProjectNameOpKey::keys($ctx, $held) as $key) {
+                $admitted = $admitted || ProjectNameOption::allows($allowop, $key);
+            }
+            if (!$admitted) {
+                $allow_op = ProjectNameOption::option($ctx, ProjectNameOption::entry('allow.op'));
+                $shown = ProjectNameOption::listed($allow_op);
+                $named = null === $held[1] ? $held[0] : $held[0] . ':' . $held[1];
+                return [null, $ctx->make_error('point_op_allow',
+                    "Operation \"{$named}\" not allowed by SDK option " .
+                    ProjectNameOption::path('allow.op') . " value: \"{$shown}\"")];
+            }
         }
 
         if (empty($op->points)) {
@@ -145,22 +147,26 @@ class ProjectNameMakePoint
                 "Operation \"{$op->name}\" has no endpoint definitions.")];
         }
 
+        $transfer = ProjectNameTransfer::callTransfer($ctx);
+        $linking = $transfer['linking'] ?? null;
+        $points = null === $linking ? $op->points : array_values(array_filter($op->points, $linking));
+
         $reqselector = $op->input === 'data' ? $ctx->reqdata : $ctx->reqmatch;
         $selector = $op->input === 'data' ? $ctx->data : $ctx->match;
 
         // A lone point still needs the call's action to agree with its own;
         // the selection below refuses a mismatch either way.
-        if (count($op->points) === 1 &&
+        if (count($points) === 1 &&
             \Voxgig\Struct\Struct::getprop($reqselector, '$action') ===
             \Voxgig\Struct\Struct::getprop(
-                \Voxgig\Struct\Struct::getprop($op->points[0], 'select'), '$action')) {
-            $ctx->point = $op->points[0];
+                \Voxgig\Struct\Struct::getprop($points[0], 'select'), '$action')) {
+            $ctx->point = $points[0];
         } else {
             // Of the points the call satisfies, the one whose path it names
             // most closely; the first of equals.
             $point = null;
             $best = -1;
-            foreach ($op->points as $p) {
+            foreach ($points as $p) {
                 $select_def = ProjectNameHelpers::to_map(\Voxgig\Struct\Struct::getprop($p, 'select'));
                 $found = true;
 
@@ -200,6 +206,9 @@ class ProjectNameMakePoint
             // point, so nothing matches — fall back to the entity's own
             // route rather than the last point.
             if (!$matched) {
+                // A link that a record or a token holds needs no request, so no route.
+                $held = true === ($transfer['held'] ?? null);
+
                 // A request naming an action reaches here only because that
                 // action's own point failed its exist test, so it is
                 // unbuildable whatever we pick. Refuse it BEFORE choosing a
@@ -208,10 +217,10 @@ class ProjectNameMakePoint
                 // fallback lands on the action point itself.
                 $unmatched_action = $reqselector
                     ? \Voxgig\Struct\Struct::getprop($reqselector, '$action') : null;
-                $acting = null === $unmatched_action ? [] : array_values(array_filter($op->points,
+                $acting = null === $unmatched_action ? [] : array_values(array_filter($points,
                     fn($cand) => $unmatched_action === \Voxgig\Struct\Struct::getprop(
                         \Voxgig\Struct\Struct::getprop($cand, 'select'), '$action')));
-                if (0 < count($acting)) {
+                if (0 < count($acting) && !$held) {
                     $missing = [];
                     foreach ($acting as $cand) {
                         $exist = \Voxgig\Struct\Struct::getprop(
@@ -230,7 +239,7 @@ class ProjectNameMakePoint
                         '" has no endpoint whose required fields are all given (missing: ' .
                         implode(', ', $missing) . ').')];
                 }
-                if (null !== $unmatched_action) {
+                if (null !== $unmatched_action && 0 === count($acting)) {
                     return [null, $ctx->make_error('point_action_invalid',
                         "Operation \"{$op->name}\" action \"" .
                         \Voxgig\Struct\Struct::stringify($unmatched_action) .
@@ -252,9 +261,9 @@ class ProjectNameMakePoint
                     $last = $parts[count($parts) - 1];
                     return is_string($last) && 0 === strpos($last, '{');
                 };
-                $own_point = function (array $points) use ($parts_len, $terminal_param) {
-                    $best = $points[0];
-                    foreach ($points as $p) {
+                $own_point = function (array $cands) use ($parts_len, $terminal_param) {
+                    $best = $cands[0];
+                    foreach ($cands as $p) {
                         if ($terminal_param($p) !== $terminal_param($best)) {
                             if ($terminal_param($p)) {
                                 $best = $p;
@@ -266,26 +275,30 @@ class ProjectNameMakePoint
                     return $best;
                 };
 
-                // A call without an action falls back to a point without one,
-                // as generation does, and only to a route the call can fill.
-                $plain = array_values(array_filter($op->points, fn($p) => null ===
-                    \Voxgig\Struct\Struct::getprop(
-                        ProjectNameHelpers::to_map(\Voxgig\Struct\Struct::getprop($p, 'select')), '$action')));
-                if (0 === count($plain)) {
-                    return [null, $ctx->make_error('point_action_required',
-                        "Operation \"{$op->name}\" has only action endpoints; pass \$action to choose one.")];
+                if (0 < count($acting)) {
+                    $point = $acting[0];
+                } else {
+                    // A call without an action falls back to a point without one,
+                    // as generation does, and only to a route the call can fill.
+                    $plain = array_values(array_filter($points, fn($p) => null ===
+                        \Voxgig\Struct\Struct::getprop(
+                            ProjectNameHelpers::to_map(\Voxgig\Struct\Struct::getprop($p, 'select')), '$action')));
+                    if (0 === count($plain)) {
+                        return [null, $ctx->make_error('point_action_required',
+                            "Operation \"{$op->name}\" has only action endpoints; pass \$action to choose one.")];
+                    }
+
+                    $fillable = array_values(array_filter($plain,
+                        fn($p) => $held || 0 === count(self::unfilled($ctx, $p))));
+
+                    if (0 === count($fillable)) {
+                        return [null, $ctx->make_error('point_no_match',
+                            "Operation \"{$op->name}\" has no endpoint whose path parameters are all given (missing: " .
+                            implode(', ', self::unfilled($ctx, $own_point($plain))) . ").")];
+                    }
+
+                    $point = $own_point($fillable);
                 }
-
-                $fillable = array_values(array_filter($plain,
-                    fn($p) => 0 === count(self::unfilled($ctx, $p))));
-
-                if (0 === count($fillable)) {
-                    return [null, $ctx->make_error('point_no_match',
-                        "Operation \"{$op->name}\" has no endpoint whose path parameters are all given (missing: " .
-                        implode(', ', self::unfilled($ctx, $own_point($plain))) . ").")];
-                }
-
-                $point = $own_point($fillable);
             }
 
             if ($reqselector) {

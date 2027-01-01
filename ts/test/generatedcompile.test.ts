@@ -7148,6 +7148,8 @@ const FILE_CORPUS: Record<string, Record<string, any[]>> = {
 type FileCorpusLane = Pick<CorpusLane, 'target' | 'needs' | 'prepare'> & {
   runners: Record<string, string>,
   command: (name: string) => ReturnType<CorpusLane['command']>,
+  // The cases that the target's runner cannot drive, each held by a suite of its own.
+  beyond?: string[],
 }
 
 const FILE_CORPUS_LANES: FileCorpusLane[] = [
@@ -7175,6 +7177,42 @@ const FILE_CORPUS_LANES: FileCorpusLane[] = [
       env: nestedTestEnv(),
     }),
   },
+  {
+    ...CORPUS_LANES.find((lane) => 'go' === lane.target)!,
+    runners: {
+      LinkCorpus: 'test/feature/binary/link_corpus_test.go',
+      PartsCorpus: 'test/feature/binary/parts_corpus_test.go',
+    },
+    command: (name) => {
+      const go = toolchain('go')
+      return null == go ? null :
+        { bin: go, args: ['test', '-count=1', './test/feature/binary/', '-run', '^Test' + name + '$', '-v'] }
+    },
+  },
+  {
+    ...CORPUS_LANES.find((lane) => 'py' === lane.target)!,
+    runners: {
+      LinkCorpus: 'test/feature/binary/test_link_corpus.py',
+      PartsCorpus: 'test/feature/binary/test_parts_corpus.py',
+    },
+    command: (name) => {
+      const py = toolchain('python3') || toolchain('python')
+      const file = 'test_' + name.replace('Corpus', '_corpus').toLowerCase() + '.py'
+      return null == py || !probeOk(py, ['-m', 'pytest', '--version']) ? null :
+        { bin: py, args: ['-m', 'pytest', 'test/feature/binary/' + file, '-q', '-s'], env: pythonEnv() }
+    },
+  },
+  {
+    ...CORPUS_LANES.find((lane) => 'php' === lane.target)!,
+    runners: {
+      LinkCorpus: 'test/feature/binary/LinkCorpusTest.php',
+      PartsCorpus: 'test/feature/binary/PartsCorpusTest.php',
+    },
+    command: (name) => phpunitViaComposer([Path.join('test', 'feature', 'binary', name + 'Test.php')]),
+    // No limit interrupts a supplied transport, which answers on the caller's own thread.
+    beyond: ['connect and idle hold the request for the file', 'write: connect and idle hold the request for the file',
+      'tus: a session that does not answer in time is given up on'],
+  },
 ]
 
 describe('the file sections of the corpus run from a generated SDK', () => {
@@ -7195,8 +7233,10 @@ describe('the file sections of the corpus run from a generated SDK', () => {
     if ('' !== tmp) removeTree(tmp)
   })
 
-  for (const { target, needs, prepare, runners, command } of FILE_CORPUS_LANES) {
+  for (const { target, needs, prepare, runners, command, beyond = [] } of FILE_CORPUS_LANES) {
     test(target + ': every shared case of a file runs against the generated client', async (t) => {
+      const shared = Object.values(FILE_CORPUS).flatMap((sections) => Object.values(sections).flat())
+      deepStrictEqual(beyond.filter((name) => !shared.some((kase) => name === kase.name)), [], target + ': no such case')
       const sdkroot = Path.join(tmp, target)
       const files = await generateTo(target, sdkroot,
         SECRETS_MODEL + '\n' + SIGNING_ASIDE + '\n' + laneModel(target), EVERY_FEATURE)
@@ -7213,7 +7253,8 @@ describe('the file sections of the corpus run from a generated SDK', () => {
           const counted = ran.out.match(ranLine('binary\\.' + section))
           ok(null != counted, target + ': ' + name + ' did not run feature.binary.' + section + ':\n' + tail(ran.out))
           t.diagnostic(target + ': ' + counted![0])
-          strictEqual(Number(counted![1]), set.length, counted![0])
+          const driven = set.filter((kase) => !beyond.includes(kase.name)).length
+          strictEqual(Number(counted![1]), driven, counted![0])
           strictEqual(Number(counted![2]), set.length, counted![0])
         }
       }
@@ -18249,9 +18290,9 @@ describe('the README examples run for a slug carrying the word client', () => {
   })
 
   const readmeLane = async (t: any, lane: any, dir: string, extra?: string, mark = /engine/,
-    shows = 'list example with its required parameters', code?: RegExp, api?: string) => {
+    shows = 'list example with its required parameters', code?: RegExp, api?: string, features?: string[]) => {
     const sdkroot = Path.join(tmp, dir, lane.target)
-    const files = await generateTo(lane.target, sdkroot, extra, undefined,
+    const files = await generateTo(lane.target, sdkroot, extra, features,
       { name: README_SLUG, top: true, api })
     ok(null != files[lane.runner], lane.target + ': ' + lane.runner + ' was not generated')
     ok(String(files['README.md']).includes(README_SLUG),
@@ -18393,6 +18434,14 @@ describe('the README examples run for a slug carrying the word client', () => {
         await readmeLane(t, lane, lane.target + '-match-slot', matchSlotModel(), /box_id/,
           'export job file example', FILE_EXAMPLE)
       })
+
+    if (FILE_CORPUS_LANES.some(({ target }) => target === lane.target)) {
+      test(lane.target + ': the README file examples run for slots that a link moves, or an upload session at one',
+        async (t) => {
+          await readmeLane(t, lane, lane.target + '-links', laneModel(lane.target), /`Clip`.*keep file content/,
+            'slot that a link moves', undefined, undefined, ['test', 'log', 'binary'])
+        })
+    }
 
     // The seed is the suite's own for a file example, and the block's for a mock client it makes.
     const unseeded = /^(?=[\s\S]*\b404\b)(?=[\s\S]*_none\b)/
@@ -22396,7 +22445,10 @@ const LINK_SESSION_LINE = /binary: linked sessions ran (\d+) case\(s\), (\d+) fa
 
 // The targets whose handles move a file by a link that an API hands out: their
 // lanes' model holds such links and turns the plugin on.
-const INDIRECT_TARGETS = ['js', 'ts']
+const INDIRECT_TARGETS = ['go', 'js', 'php', 'py', 'ts']
+
+// Those whose generated SDK this process can load.
+const LOADED_TARGETS = INDIRECT_TARGETS.filter((target) => ['js', 'ts'].includes(target))
 
 // The plugins of the dialects that only a link's upload session speaks.
 const LINK_SESSION_PLUGINS = ['session-google', 'session-graph']
@@ -22466,6 +22518,62 @@ func main() {
 `
 
 
+// LINK_OFF_PROBE, in Go.
+const LINK_OFF_PROBE_GO = `package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	sdk "GOMODULE"
+	"GOMODULE/entity"
+)
+
+const url = "http://127.0.0.1:1/take"
+
+func code(_ any, err error) string {
+	var rec struct{ Code, Message string }
+	raw, _ := json.Marshal(err)
+	json.Unmarshal(raw, &rec)
+	if !strings.Contains(rec.Message, "indirect plugin") {
+		return rec.Message
+	}
+	return rec.Code
+}
+
+func main() {
+	client, err := sdk.NewDemoSDK(map[string]any{"base": "http://127.0.0.1:1", "system": map[string]any{
+		"fetch": func(string, map[string]any) (map[string]any, error) {
+			return map[string]any{"status": 200, "headers": map[string]any{"content-type": "application/json"},
+				"json": func() any { return map[string]any{"id": "c01", "link": map[string]any{"href": url}} }}, nil
+		}}})
+	if nil != err {
+		panic(err)
+	}
+	ctx := context.Background()
+	clip := client.Clip(nil).(*entity.ClipEntity)
+	clip.Match(map[string]any{"id": "c01"})
+	audio := clip.Binary("audio")
+	codes := []string{}
+	add := func(code string) { codes = append(codes, code) }
+	add(code(audio.Bytes(ctx, nil, nil)))
+	add(code(audio.Save(ctx, "x", nil, nil)))
+	add(code(audio.Put(ctx, []byte{0}, nil, nil)))
+	add(code(audio.Link(ctx, "read", nil, nil)))
+	add(code(audio.Link(ctx, "write", nil, nil)))
+	add(code(client.Binary.Link(url, nil)))
+	answered, err := client.Clip(nil).Load(map[string]any{"id": "c01", "$action": "audio"}, nil)
+	if nil != err {
+		panic(err)
+	}
+	record := answered.(*entity.ClipEntity).Data().(map[string]any)
+	fmt.Println("LINK-OFF "+strings.Join(codes, ","), url == record["link"].(map[string]any)["href"])
+}
+`
+
+
 // Python cannot run the JavaScript probe: the same calls, in Python, against
 // the generated SDK without the feature. SDKPKG is the SDK's package name.
 const BINARY_OFF_PROBE_PY = `import io
@@ -22488,6 +22596,39 @@ tryit(lambda: ent.binary("audio").stream())
 tryit(lambda: client.binary.path("x"))
 tryit(lambda: client.binary.stream(io.BytesIO(b"")))
 print("BINARY-OFF " + ",".join(str(c) for c in codes))
+`
+
+
+// LINK_OFF_PROBE, in Python.
+const LINK_OFF_PROBE_PY = `import json
+import SDKPKG as sdk
+
+SDK = next(v for k, v in vars(sdk).items() if isinstance(v, type) and k.endswith("SDK"))
+url = "http://127.0.0.1:1/take"
+text = json.dumps({"id": "c01", "link": {"href": url}})
+
+def fetch(_url, _fetchdef):
+    return {"status": 200, "statusText": "OK", "headers": {"content-type": "application/json"},
+            "json": lambda: json.loads(text), "body": text}, None
+
+client = SDK({"base": "http://127.0.0.1:1", "system": {"fetch": fetch}})
+codes = []
+
+def tryit(fn):
+    try:
+        fn()
+        codes.append("none")
+    except Exception as err:
+        codes.append(err.code if "indirect plugin" in str(err) else str(err))
+
+clip = client.Clip()
+clip.match_set({"id": "c01"})
+audio = clip.binary("audio")
+for call in (audio.bytes, lambda: audio.save("x"), lambda: audio.put(b"1"), lambda: audio.link("read"),
+             lambda: audio.link("write"), lambda: client.binary.link(url)):
+    tryit(call)
+answered = client.Clip().load({"id": "c01", "$action": "audio"})
+print("LINK-OFF " + ",".join(codes) + " " + str(url == answered.data_get()["link"]["href"]).lower())
 `
 
 
@@ -22555,6 +22696,31 @@ $tryit(fn () => $client->binary()->stream([]));
 echo 'BINARY-OFF ' . implode(',', $codes) . "\\n";
 `
 
+
+// LINK_OFF_PROBE, in PHP.
+const LINK_OFF_PROBE_PHP = `<?php
+require_once __DIR__ . '/demo_sdk.php';
+$url = 'http://127.0.0.1:1/take';
+$client = new DemoSDK(['base' => 'http://127.0.0.1:1', 'system' => ['fetch' => fn () => [[
+    'status' => 200, 'statusText' => 'OK', 'headers' => ['content-type' => 'application/json'],
+    'json' => fn () => ['id' => 'c01', 'link' => ['href' => $url]],
+], null]]]);
+$codes = [];
+$clip = $client->Clip();
+$clip->match_set(['id' => 'c01']);
+$audio = $clip->binary('audio');
+foreach ([fn () => $audio->bytes(), fn () => $audio->save('x'), fn () => $audio->put('1'), fn () => $audio->link('read'),
+    fn () => $audio->link('write'), fn () => $client->binary()->link($url)] as $call) {
+    try {
+        $call();
+        $codes[] = 'none';
+    } catch (DemoError $err) {
+        $codes[] = str_contains($err->getMessage(), 'indirect plugin') ? $err->sdk_code : $err->getMessage();
+    }
+}
+$record = $client->Clip()->load(['id' => 'c01', '$action' => 'audio'])->data_get();
+echo 'LINK-OFF ' . implode(',', $codes) . ' ' . ($url === $record['link']['href'] ? 'true' : 'false') . "\\n";
+`
 
 
 // The csharp twin of BINARY_OFF_PROBE, as a test of the generated SDK.
@@ -23054,14 +23220,16 @@ const BINARY_LANES: BinaryLane[] = [
       const go = toolchain('go')
       return null == go ? null : {
         bin: go,
-        args: ['test', './test/feature/binary/', '-run', '^TestBinary(Store|Arguments|Hardening|Transport|Resume|Session)?$', '-v', '-count=1'],
+        args: ['test', './test/feature/binary/', '-run',
+          '^TestBinary(Store|Arguments|Hardening|Transport|Resume|Session|Indirect|Link|LinkSession|PartsSession)?$',
+          '-v', '-count=1'],
       }
     },
-    probe: (sdkroot, _script) => {
+    probe: (sdkroot, script) => {
       const mod = Fs.readFileSync(Path.join(sdkroot, 'go.mod'), 'utf8').match(/^module (.+)$/m)![1]
       Fs.mkdirSync(Path.join(sdkroot, 'zz_probe'), { recursive: true })
       Fs.writeFileSync(Path.join(sdkroot, 'zz_probe', 'main.go'),
-        BINARY_OFF_PROBE_GO.replace(/GOMODULE/g, mod))
+        (LINK_OFF_PROBE === script ? LINK_OFF_PROBE_GO : BINARY_OFF_PROBE_GO).replace(/GOMODULE/g, mod))
       return run(toolchain('go')!, ['run', './zz_probe'], sdkroot)
     },
   },
@@ -23078,12 +23246,13 @@ const BINARY_LANES: BinaryLane[] = [
     command: () => {
       const py = toolchain('python3') || toolchain('python')
       if (null == py || !probeOk(py, ['-c', 'import pytest'])) return null
-      return { bin: py, args: ['-m', 'pytest', 'test/feature/binary/test_binary.py', '-q', '-s',
+      return { bin: py, args: ['-m', 'pytest', 'test/feature/binary', '-q', '-s',
         '-p', 'no:cacheprovider'], env: pythonEnv() }
     },
-    probe: (sdkroot, _script) => {
+    probe: (sdkroot, script) => {
       const pkg = Fs.readdirSync(sdkroot).find((f) => f.endsWith('_sdk'))!
-      Fs.writeFileSync(Path.join(sdkroot, 'zz_probe.py'), BINARY_OFF_PROBE_PY.replace('SDKPKG', pkg)
+      const probe = LINK_OFF_PROBE === script ? LINK_OFF_PROBE_PY : BINARY_OFF_PROBE_PY
+      Fs.writeFileSync(Path.join(sdkroot, 'zz_probe.py'), probe.replace('SDKPKG', pkg)
         .replace('print("BINARY-OFF', 'if hasattr(client, "Upload"):\n    tryit(lambda: client.Upload().send(b"x"))\nprint("BINARY-OFF'))
       return run((toolchain('python3') || toolchain('python'))!, ['zz_probe.py'], sdkroot, pythonEnv())
     },
@@ -23143,9 +23312,10 @@ const BINARY_LANES: BinaryLane[] = [
     needs: 'php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)',
     core: /^utility\/Binary\.php$/,
     prepare: () => null,
-    command: () => phpunitViaComposer([Path.join('test', 'feature', 'binary', 'BinaryTest.php')]),
-    probe: (sdkroot) => {
-      Fs.writeFileSync(Path.join(sdkroot, 'probe.php'), BINARY_OFF_PROBE_PHP.replace("echo 'BINARY-OFF",
+    command: () => phpunitViaComposer([Path.join('test', 'feature', 'binary')]),
+    probe: (sdkroot, script) => {
+      const probe = LINK_OFF_PROBE === script ? LINK_OFF_PROBE_PHP : BINARY_OFF_PROBE_PHP
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.php'), probe.replace("echo 'BINARY-OFF",
         "if (method_exists($client, 'Upload')) {\n    $tryit(fn () => $client->Upload()->send('x'));\n}\necho 'BINARY-OFF"))
       return run(toolchain('php')!, ['probe.php'], sdkroot)
     },
@@ -23724,7 +23894,7 @@ async function showsUrl(app: any, run: (options: any) => Promise<any>, code: str
 // header, and takes an upload only under the type it signed.
 describe('a file moves by a link to the example app\'s storage', () => {
 
-  for (const target of INDIRECT_TARGETS) {
+  for (const target of LOADED_TARGETS) {
     test(target + ': links to the example app\'s storage move a file past its faults', async (t) => {
       const helpers = await exampleApp(t)
       if (null == helpers) return
@@ -23822,7 +23992,7 @@ describe('a file moves by a link to the example app\'s storage', () => {
 // for them: the grain, the total, one append after another.
 describe('a file goes in an upload session to the example app\'s storage', () => {
 
-  for (const target of INDIRECT_TARGETS) for (const way of APP_SESSIONS) {
+  for (const target of LOADED_TARGETS) for (const way of APP_SESSIONS) {
     test(target + ': a ' + way.dialect + ' session at the example app\'s storage takes a file past its faults', async (t) => {
       const helpers = await exampleApp(t)
       if (null == helpers) return
@@ -24587,6 +24757,8 @@ describe('the consumer targets move files through the SDK they wrap', () => {
   const FILES_PLUGINS = 'digest,fs,stream'.split(',')
     .map((p) => `main: kit: feature: binary: plugin: ${p}: active: true`).join('\n')
   const FILES_MODEL = [CODEC_MODEL, LEDGER_MODEL, FILES_PLUGINS].join('\n')
+  // The consumers move a slot by a link too.
+  const LINKED_MODEL = [FILES_MODEL, INDIRECT_MODEL, 'main: kit: feature: binary: plugin: indirect: active: true'].join('\n')
 
   before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-consumer-files-')) })
   after(() => { if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true }) })
@@ -24617,7 +24789,8 @@ describe('the consumer targets move files through the SDK they wrap', () => {
   }
 
   // A file API: a read answers the bytes of its URL under a name that leads
-  // out of any directory, and every request is kept.
+  // out of any directory, an action named for a link answers one of its own
+  // URLs, and every request is kept.
   type FileApi = {
     base: string, close: () => void,
     seen: { method: string, url: string, body: string, headers: Http.IncomingHttpHeaders, authorization?: string }[],
@@ -24644,7 +24817,8 @@ describe('the consumer targets move files through the SDK they wrap', () => {
           return res.end(data)
         }
         res.writeHead(200, { 'content-type': 'application/json' })
-        res.end('{"id":"a01"}')
+        res.end(!String(req.url).endsWith('-link') ? '{"id":"a01"}' : JSON.stringify({
+          url: 'http://' + req.headers.host + '/files' + req.url, method: 'PUT', ref: 'r1', upload_id: 'u1' }))
       })
     })
     return new Promise((resolve) => server.listen(0, '127.0.0.1', () => {
@@ -24652,6 +24826,14 @@ describe('the consumer targets move files through the SDK they wrap', () => {
       resolve({ base: 'http://127.0.0.1:' + port, seen, close: () => server.close() })
     }))
   }
+
+  // What a read of the clip's export and a write of its audio send, each by a link.
+  const LINK_REQUESTS = [
+    ['POST', '/clip/c01/export-link', '{"title":"Reel"}'], ['GET', '/files/clip/c01/export-link', ''],
+    ['POST', '/clip/c01/audio-upload-link', '{}'], ['PUT', '/files/clip/c01/audio-upload-link', 'NEW ART'],
+    ['POST', '/clip/c01/audio-done', '{"upload_id":"u1"}']]
+
+  const byLink = (api: FileApi) => api.seen.slice(-LINK_REQUESTS.length).map((req) => [req.method, req.url, req.body])
 
   // run(), without blocking the file API this process serves.
   function runAsync(cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv):
@@ -24693,7 +24875,7 @@ describe('the consumer targets move files through the SDK they wrap', () => {
     const off = await generateFiles(['go', 'go-cli'], Path.join(tmp, 'cli-nofs'),
       CODEC_MODEL + '\nmain: kit: feature: binary: plugin: digest: active: true')
     const root = Path.join(tmp, 'cli')
-    await generateFiles(['go', 'go-cli'], root, FILES_MODEL)
+    await generateFiles(['go', 'go-cli'], root, LINKED_MODEL)
     const cli = Path.join(root, 'go-cli')
     const bin = Path.join(cli, 'demo-cli' + ('win32' === process.platform ? '.exe' : ''))
     goWork(cli)
@@ -24749,6 +24931,18 @@ describe('the consumer targets move files through the SDK they wrap', () => {
           deepStrictEqual(api.seen.slice(-2).map((req) => [req.method, req.url, req.headers['x-region'],
             req.headers['x-trace']]), [['GET', '/ledger/l01/content?path=docs', 'eu', undefined],
             ['PUT', '/ledger/l01/content?path=docs', 'eu', 't1']])
+        }],
+        ['a slot that a link alone serves is saved and sent, the link asked for with what its operation takes', async () => {
+          const read = await cliRun('save', '{id:"c01",title:"Reel","$action":"export","$to":"export.bin"}', 'clip')
+          strictEqual(read.code, 0, read.out)
+          strictEqual(Fs.readFileSync(Path.join(work, 'export.bin'), 'utf8'), 'FILE /files/clip/c01/export-link')
+          const sent = await cliRun('put', '{id:"c01","$action":"audio","$from":"up.png"}', 'clip')
+          strictEqual(sent.code, 0, sent.out)
+          deepStrictEqual(byLink(api), LINK_REQUESTS)
+        }],
+        ['a slot whose link only an earlier answer holds is not listed', async () => {
+          const res = await cliRun('save', '{id:"c01","$action":"preview","$to":"x.png"}', 'clip')
+          ok(0 !== res.code && /has no slot "preview" \(its slots: "audio", "cover", "export", "poster"\)/.test(res.out), res.out)
         }],
         ['a slot the entity does not have is refused before any request', async () => {
           const before = requests()
@@ -24819,7 +25013,7 @@ describe('the consumer targets move files through the SDK they wrap', () => {
     }
 
     const root = Path.join(tmp, 'mcp')
-    await generateFiles(['go', 'go-mcp'], root, FILES_MODEL + "\nmain: kit: target: 'go-mcp': tool: write: true")
+    await generateFiles(['go', 'go-mcp'], root, LINKED_MODEL + "\nmain: kit: target: 'go-mcp': tool: write: true")
     const server = Path.join(root, 'go-mcp')
     const bin = Path.join(server, 'demo-mcp' + ('win32' === process.platform ? '.exe' : ''))
     goWork(server)
@@ -24893,9 +25087,18 @@ describe('the consumer targets move files through the SDK they wrap', () => {
           const help = Object.fromEntries((await files.tools())
             .map((tool: any) => [tool.name, tool.inputSchema.properties.query?.description]))
           deepStrictEqual([help.demo_save_file, help.demo_put_file], [
-            'match map naming the record; ledger content also needs path and x_region',
+            'match map naming the record; clip export also needs title; ledger content also needs path and x_region',
             'match map naming the record; ledger content also needs path, X-Trace and x_region',
           ])
+        }],
+        ['a slot that a link alone serves is saved and sent, the link asked for with what its operation takes', async () => {
+          const read = await files.call('demo_save_file',
+            { entity: 'clip', slot: 'export', query: { id: 'c01', title: 'Reel' }, path: 'export.bin' })
+          ok(!read.error, read.text)
+          strictEqual(Fs.readFileSync(Path.join(sandbox, 'export.bin'), 'utf8'), 'FILE /files/clip/c01/export-link')
+          const sent = await files.call('demo_put_file', { entity: 'clip', slot: 'audio', query: { id: 'c01' }, path: 'up.png' })
+          ok(!sent.error, sent.text)
+          deepStrictEqual(byLink(api), LINK_REQUESTS)
         }],
         ['.. is refused before any request', async () => {
           await refused('demo_save_file', { entity: 'artwork', query: { id: 'a01' }, path: '../out.png' }, /stay inside/)
@@ -24935,7 +25138,7 @@ describe('the consumer targets move files through the SDK they wrap', () => {
       CODEC_MODEL + '\nmain: kit: feature: binary: plugin: digest: active: true')
     const root = Path.join(tmp, 'data')
     const files = await generateFiles(['py', 'py-data'], root,
-      FILES_MODEL + "\nmain: kit: option: 'limit.buffer': required: true")
+      LINKED_MODEL + "\nmain: kit: option: 'limit.buffer': required: true")
     const dir = Path.join(root, 'py-data')
     const DRIVER = `import json, os, sys
 sys.path[:0] = [os.getcwd(), os.path.join(os.getcwd(), "..", "py")]
@@ -24999,6 +25202,19 @@ print(df.to_json(orient="records"))
           const last = api.seen[api.seen.length - 1]
           deepStrictEqual([last.url, last.headers['x-region']], ['/ledger/l01/content?path=docs', 'eu'])
           ok(/The API requires path, x_region\.$/m.test(files['py-data/demo_data/entity_frames.py']))
+        }],
+        ['a slot that a link alone serves is saved, the link asked for with what its operation takes', async () => {
+          Fs.mkdirSync(Path.join(work, 'dl3'))
+          const res = await drive('save_clip_slot', 'c01', Path.join(work, 'dl3'), 'export', '{"title":"Reel"}')
+          strictEqual(res.code, 0, res.out)
+          deepStrictEqual([res.rows[0].id, res.rows[0].slot, res.rows[0].error], ['c01', 'export', null], res.out)
+          strictEqual(Fs.readFileSync(res.rows[0].path, 'utf8'), 'FILE /files/clip/c01/export-link')
+          deepStrictEqual(api.seen.slice(-2).map((req) => [req.method, req.url, req.body]), LINK_REQUESTS.slice(0, 2))
+          ok(/The API requires title for slot "export"\.$/m.test(files['py-data/demo_data/entity_frames.py']))
+        }],
+        ['a slot whose link only an earlier answer holds is not listed', async () => {
+          const res = await drive('save_clip_slot', 'c01', work, 'preview')
+          ok(3 === res.code && /no slot 'preview'/.test(res.out), res.out)
         }],
         ['a file the server names is never replaced', async () => {
           const res = await drive('save_episode_slot', 'e02', Path.join(work, 'dl'), 'audio')

@@ -42,6 +42,16 @@ class ProjectNameMakeResponse
 
         ($utility->transform_response)($ctx);
 
+        // A transfer that goes on from what this answer holds, such as a link.
+        $answered = $ctx->ctrl->transfer['answered'] ?? null;
+        if (null === $result->err && is_callable($answered)) {
+            try {
+                $answered($ctx);
+            } catch (ProjectNameError $err) {
+                $result->err = $err;
+            }
+        }
+
         if ($result->err === null) {
             $result->ok = true;
         }

@@ -25,6 +25,7 @@ use crate::utility::origin::bare_of;
 use crate::utility::prepare_headers::{
     drop_caller, drop_headers, own_names, register_query, scheme_names, sent_cookies, set_cookies,
 };
+use crate::utility::transfer::body_spent;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::{JsonFlags, Value};
 
@@ -928,6 +929,10 @@ fn with_refresh(
         };
 
         *ctx.stream_in.borrow_mut() = None;
+        // The transport opens a streamed body's plan afresh for each attempt.
+        if ctx.plan.borrow().as_ref().is_some_and(|plan| !plan.replayable()) {
+            return Err(body_spent(ctx, &out, "repeated with the new token"));
+        }
         sent = reauth(state, &sent, fetchdef, &token);
 
         attempt += 1;

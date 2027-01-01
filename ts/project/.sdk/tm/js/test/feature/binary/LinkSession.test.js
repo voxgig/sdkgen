@@ -1060,7 +1060,7 @@ describe('binary: linked sessions', { skip: lacking('linked sessions', OFF) }, (
     add('a stream is read once, so that no append of it is sent again', async () => {
       plan = { far: (_req, n) => 3 === n ? { status: 500 } : undefined }
       let cancelled = 0
-      const parts = Array.from({ length: 14 }, (_v, i) => FILE.subarray(i * 50000, (i + 1) * 50000))
+      const parts = Array.from({ length: 140 }, (_v, i) => FILE.subarray(i * 5000, (i + 1) * 5000))
       const tape = new ReadableStream({
         pull: (c) => { const part = parts.shift(); null == part ? c.close() : c.enqueue(new Uint8Array(part)) },
         cancel: () => { cancelled++ },
