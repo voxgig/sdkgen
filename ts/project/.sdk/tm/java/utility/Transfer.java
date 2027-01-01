@@ -22,6 +22,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.IntConsumer;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 import JAVAPACKAGE.core.Context;
@@ -62,9 +63,26 @@ public final class Transfer {
 
   /** A fetch definition already timed, so a second wrapper leaves it alone. */
   static final class TimedDef extends LinkedHashMap<String, Object> {
-    TimedDef(Map<String, Object> def) {
+    private final Clock clock;
+
+    TimedDef(Map<String, Object> def, Clock clock) {
       super(def);
+      this.clock = clock;
     }
+  }
+
+  /** What the SDK's own transport is given to tell as each piece goes of a body in memory. */
+  static final class TransferClock {
+    volatile UnaryOperator<InputStream> ticking;
+  }
+
+  // The bytes that such a body counts as one piece by.
+  private static final int PIECE = 1 << 16;
+
+  private static long unseenPieces(Object body) {
+    long size = body instanceof byte[] ? ((byte[]) body).length
+        : body instanceof String ? ((String) body).getBytes(StandardCharsets.UTF_8).length : 0;
+    return (size + PIECE - 1) / PIECE;
   }
 
   private Transfer() {}
@@ -802,10 +820,19 @@ public final class Transfer {
    * timed from inside: a watchdog thread interrupts the thread it holds and
    * closes the body, and the wrapper answers the expiry. The same watchdog
    * polls the caller's signal, so a cancellation stops a body the server is
-   * not reading.
+   * not reading. Where no `told` is given, nothing tells how far a body held
+   * in memory has got, so its answer has the time that its bytes may take.
    */
   public static Object timed(Context ctx, Map<String, Object> fetchdef,
       Function<Map<String, Object>, Object> send) {
+    return timed(ctx, fetchdef, send, null);
+  }
+
+  static Object timed(Context ctx, Map<String, Object> fetchdef,
+      Function<Map<String, Object>, Object> send, TransferClock told) {
+    if (told != null && fetchdef instanceof TimedDef) {
+      ((TimedDef) fetchdef).clock.toldBy(told);
+    }
     long[] limits = limits(ctx);
     java.util.concurrent.Future<?> signal = ctx == null || ctx.ctrl == null ? null
         : ctx.ctrl.signal;
@@ -814,7 +841,7 @@ public final class Transfer {
     }
     Clock clock = new Clock(ctx, limits[0], limits[1], signal);
 
-    TimedDef def = new TimedDef(fetchdef);
+    TimedDef def = new TimedDef(fetchdef, clock);
     Object body = def.get("body");
     if (body instanceof InputStream) {
       def.put("body", clock.ticking((InputStream) body));
@@ -827,7 +854,10 @@ public final class Transfer {
       });
     }
 
-    clock.start();
+    clock.start(unseenPieces(body));
+    if (told != null) {
+      clock.toldBy(told);
+    }
     Object res;
     try {
       res = send.apply(def);
@@ -887,9 +917,14 @@ public final class Transfer {
       this.signal = signal;
     }
 
-    synchronized void start() {
+    synchronized void start(long unseen) {
       this.sender = Thread.currentThread();
-      arm("connect");
+      if (0 < unseen) {
+        arm("idle", unseen, this.connect);
+      }
+      else {
+        arm("connect");
+      }
       if (this.signal != null) {
         this.poll = WATCH.scheduleWithFixedDelay(this::cancelled, 0, 20, TimeUnit.MILLISECONDS);
       }
@@ -902,13 +937,24 @@ public final class Transfer {
       }
     }
 
-    private synchronized void arm(String kind) {
+    // The transport is there, which begins its connection now.
+    synchronized void toldBy(TransferClock told) {
+      told.ticking = this::ticking;
+      arm("connect");
+    }
+
+    private void arm(String kind) {
+      arm(kind, 1, 0);
+    }
+
+    private synchronized void arm(String kind, long times, long more) {
       if (this.timer != null) {
         this.timer.cancel(false);
       }
       long ms = "connect".equals(kind) ? this.connect : this.idle;
       if (this.expired == null && !this.done && 0 < ms) {
-        this.timer = WATCH.schedule(() -> expire(kind, ms), ms, TimeUnit.MILLISECONDS);
+        this.timer = WATCH.schedule(() -> expire(kind, ms), (long) ((double) ms * times + more),
+            TimeUnit.MILLISECONDS);
       }
     }
 
@@ -946,8 +992,12 @@ public final class Transfer {
       }
     }
 
-    void moved() {
-      arm("idle");
+    // A piece of the request's body went. One can go after its answer has come, which
+    // begins no limit.
+    private synchronized void moved() {
+      if (this.sender != null) {
+        arm("idle");
+      }
     }
 
     // The send returned or threw: the expiry, if one came, with the
@@ -1033,7 +1083,7 @@ public final class Transfer {
             throw clock.expired;
           }
           clock.holdReader(Thread.currentThread());
-          clock.moved();
+          clock.arm("idle");
           int n;
           try {
             n = source.read(buf, off, len);

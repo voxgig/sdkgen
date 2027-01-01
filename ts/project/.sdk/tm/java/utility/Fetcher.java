@@ -77,6 +77,11 @@ public final class Fetcher {
       catch (TimeoutException e) {
         // Still in flight: look at the signal again.
       }
+      catch (InterruptedException e) {
+        // As by a limit of a file transfer, which ends the request as well.
+        pending.cancel(true);
+        throw e;
+      }
       catch (ExecutionException e) {
         throw e.getCause() instanceof Exception ? (Exception) e.getCause() : e;
       }
@@ -322,11 +327,11 @@ public final class Fetcher {
   // instead: each hop passes the GET-only guard; past REDIRECT_MAX hops, or
   // where a body would go to another origin, the 3xx is the answer.
   static Map<String, Object> followRedirects(Context ctx, String fullurl,
-      Map<String, Object> fetchdef) {
+      Map<String, Object> fetchdef, Transfer.TransferClock clock) {
     String[] trust = tlsTrust(ctx);
     return (Map<String, Object>) followRedirects(ctx, fullurl, fetchdef,
         (url, def) -> defaultHttpFetch(ctx, url, def,
-            null != trust && Origin.trustHolds(ctx, url, fullurl, def) ? trust : null));
+            null != trust && Origin.trustHolds(ctx, url, fullurl, def) ? trust : null, clock));
   }
 
   private static final List<Integer> FILE_REDIRECT = List.of(301, 302, 307, 308);
@@ -532,11 +537,19 @@ public final class Fetcher {
     }
   }
 
+  // A file transfer's body goes in pieces, as its clock has to see.
+  private static HttpRequest.BodyPublisher held(byte[] body, Transfer.TransferClock clock) {
+    return clock == null || clock.ticking == null || 0 == body.length
+        ? HttpRequest.BodyPublishers.ofByteArray(body)
+        : HttpRequest.BodyPublishers.fromPublisher(HttpRequest.BodyPublishers.ofInputStream(
+            () -> clock.ticking.apply(new ByteArrayInputStream(body))), body.length);
+  }
+
   // A raw success body is left unread, as a stream, for the bounded reader, and
   // so is each answer at a link, whose operation answers JSON; every other body
   // is read whole as text, as before.
   static Map<String, Object> defaultHttpFetch(Context ctx, String fullurl,
-      Map<String, Object> fetchdef, String[] trust) {
+      Map<String, Object> fetchdef, String[] trust, Transfer.TransferClock clock) {
     Map<String, Object> transfer = Transfer.transferOf(ctx, fetchdef);
     boolean leg = transfer != null && Boolean.TRUE.equals(transfer.get("leg"));
     boolean raw = leg || ctx != null && "raw".equals(
@@ -559,10 +572,10 @@ public final class Fetcher {
     }
     HttpRequest.BodyPublisher bodyPublisher = HttpRequest.BodyPublishers.noBody();
     if (body instanceof String && !"".equals(body)) {
-      bodyPublisher = HttpRequest.BodyPublishers.ofString((String) body);
+      bodyPublisher = held(((String) body).getBytes(StandardCharsets.UTF_8), clock);
     }
     else if (body instanceof byte[]) {
-      bodyPublisher = HttpRequest.BodyPublishers.ofByteArray((byte[]) body);
+      bodyPublisher = held((byte[]) body, clock);
     }
     else if (body instanceof InputStream) {
       // Given once: a client that sends a request again by itself would go on
@@ -882,9 +895,11 @@ public final class Fetcher {
 
     // A file transfer is held to its connect and idle limits, whatever sends it.
     if (Transfer.transferOf(ctx, fetchdef) == null) {
-      return send(ctx, system, fullurl, fetchdef);
+      return send(ctx, system, fullurl, fetchdef, null);
     }
-    Object res = Transfer.timed(ctx, fetchdef, (def) -> send(ctx, system, fullurl, def));
+    Transfer.TransferClock clock = system == null ? new Transfer.TransferClock() : null;
+    Object res = Transfer.timed(ctx, fetchdef,
+        (def) -> send(ctx, system, fullurl, def, clock), clock);
     if (res instanceof RuntimeException) {
       throw (RuntimeException) res;
     }
@@ -892,9 +907,9 @@ public final class Fetcher {
   }
 
   private static Object send(Context ctx, Object system, String fullurl,
-      Map<String, Object> fetchdef) {
+      Map<String, Object> fetchdef, Transfer.TransferClock clock) {
     if (system == null) {
-      return followRedirects(ctx, fullurl, fetchdef);
+      return followRedirects(ctx, fullurl, fetchdef, clock);
     }
     BiFunction<String, Map<String, Object>, Object> supplied = (url, def) -> {
       Transfer.checkEmpty(ctx, def);

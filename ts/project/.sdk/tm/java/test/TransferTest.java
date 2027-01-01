@@ -733,6 +733,20 @@ public class TransferTest {
     assertEquals("xxxxxxxx", new String(read(res.get("body")), StandardCharsets.UTF_8));
   }
 
+  @Test
+  public void aByteThatGoesAfterTheAnswerBeginsNoLimit() throws Exception {
+    Context ctx = ctx(client(map("idle", 100)), true, null);
+    InputStream[] sent = new InputStream[1];
+    Map<String, Object> res = (Map<String, Object>) Transfer.timed(ctx,
+        fetchdef("PUT", new ByteArrayInputStream(new byte[9]), "write"), (def) -> {
+          sent[0] = (InputStream) def.get("body");
+          return map("status", 200, "body", new ByteArrayInputStream(new byte[4]));
+        });
+    assertEquals(0, sent[0].read());
+    Thread.sleep(400);
+    assertEquals(4, read(res.get("body")).length);
+  }
+
   // The timeout feature's deadline is replaced by the limits on a transfer,
   // and still bounds a record request.
   @Test
