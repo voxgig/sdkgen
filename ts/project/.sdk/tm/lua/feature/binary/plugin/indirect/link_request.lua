@@ -98,7 +98,7 @@ function M.parsed(url, base)
     return escaped(part, LOOSE)
   end
   at, path = string.gsub(at or "", "\\", "/"), string.gsub(path, "\\", "/")
-  path, query, fragment = escaped(sent(path), "[%[%]]"), sent(query), sent(fragment)
+  path, query, fragment = escaped(sent(path), "[%[%]]"), escaped(sent(query), "'"), sent(fragment)
   text = (scheme or "") .. at .. path .. query
   if scheme == nil then
     text = base ~= nil and xfer.resolve_url(base, text) or nil

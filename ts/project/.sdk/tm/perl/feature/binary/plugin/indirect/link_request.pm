@@ -84,6 +84,7 @@ sub parsed {
   tr{\\}{/} for $origin, $path;
   s/($LOOSE)/sprintf '%%%02X', ord $1/ge for $path, $query, $fragment;
   $path =~ s/([\[\]])/sprintf '%%%02X', ord $1/ge;
+  $query =~ s/'/%27/g;
   $text = "$origin$path$query";
   $text = defined $base ? ProjectNameUtilities::resolve_location($base, $text) : undef if $origin !~ /:/;
   return undef unless defined $text;
