@@ -668,11 +668,12 @@ describe('generate', () => {
         slots: slots.filter((name) => said.includes('\n| `' + name + '` | ')),
       }, speaks ? { source: ['graph', 'google'], slots: ['content', 'draft', 'film', 'intake', 'sound'] } :
         { source: [], slots: ['content'] }, target)
-      const words = ['Microsoft Graph', 'of Google', '`tus` 1.0.0', 'Resumable Uploads for HTTP', '{ resume: token }',
-        'binary.abort(token)', 'binary_session_conflict']
+      // The last of them in code, which each language writes in its own way.
+      const words = [/Microsoft Graph/, /of Google/, /`tus` 1\.0\.0/, /Resumable Uploads for HTTP/,
+        /binary_session_conflict/, /\bresume\W{1,6}token\b/, /\babort\(.*\btoken\b/i]
       for (const page of ['README.md', 'REFERENCE.md']) {
         const text = files.find(([path]) => target + '/' + page === path)![1]
-        deepStrictEqual(words.filter((word) => text.includes(word)), speaks ? words : [], target + ' ' + page)
+        deepStrictEqual(words.filter((word) => word.test(text)), speaks ? words : [], target + ' ' + page)
       }
     }
     // A slot is there whether the plugin is on or off, which its put() says, but not in an
@@ -691,11 +692,12 @@ describe('generate', () => {
   test('a link that takes its file in a form brings the encoder of one, where a target moves a file by a link', async () => {
     const formless = INDIRECT_MODEL.replace(', fields: "upload.fields"', '').replace(', file: "content"', '')
     const encodes = async (target: string, model: string) => {
-      const files = await generate([target], undefined, model)
-      const at = target + '/src/utility/codec/'
-      return [files[at + 'index.' + target].includes('multipart: encodeMultipart'), null != files[at + 'MultipartCodec.' + target]]
+      const codecs = Object.entries(await generate([target], undefined, model))
+        .filter(([path]) => path.includes('/utility/codec/'))
+      return [codecs.some(([path, text]) => /\/index\.\w+$/.test(path) && /multipart: *encodeMultipart/i.test(text)),
+        codecs.some(([path]) => /\/multipart_?codec\./i.test(path))]
     }
-    for (const target of ['ts', 'js']) {
+    for (const target of ['ts', 'js', 'go']) {
       deepStrictEqual([await encodes(target, INDIRECT_MODEL), await encodes(target, formless)],
         [[true, true], [false, false]], target)
     }

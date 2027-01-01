@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -205,22 +204,13 @@ func (c *linkCase) handleOf(w *corpusWorld, step map[string]any) (linkHandle, er
 	return codec.NewBinaryHandle(w.ent, w.client, ctx, map[string]codec.BinarySlot{def.Action: def}, def.Action), nil
 }
 
-// The last token, or else the last link's URL, with what a step states: null takes one out.
-func (c *linkCase) tokenOf(w *corpusWorld, given any) any {
-	over, ok := given.(map[string]any)
-	if !ok {
-		return given
-	}
-	out := merged(map[string]any{"url": c.url}, w.last, over)
-	maps.DeleteFunc(out, func(_ string, value any) bool { return nil == value })
-	return out
-}
-
 func (c *linkCase) call(w *corpusWorld, step, ctrl map[string]any) (any, error) {
 	opts := core.ToMapAny(step["opts"])
+	// The last token, or else the last link's URL.
+	token := restated(merged(map[string]any{"url": c.url}, w.last), step["token"])
 	switch step["do"] {
 	case "abort":
-		return nil, w.client.Binary.Abort(bg(), c.tokenOf(w, step["token"]), ctrl)
+		return nil, w.client.Binary.Abort(bg(), token, ctrl)
 	case "call":
 		got, err := core.RunBinaryOp(w.ent, c.ref.op, callArgs(c.ref.slot), ctrl)
 		if list, ok := got.([]any); ok && 0 < len(list) {
@@ -254,8 +244,8 @@ func (c *linkCase) call(w *corpusWorld, step, ctrl map[string]any) (any, error) 
 			given = w.client.Binary.Bytes(given, map[string]any{"type": media})
 		}
 	}
-	if token, ok := step["token"]; ok {
-		opts = merged(opts, map[string]any{"resume": c.tokenOf(w, token)})
+	if _, ok := step["token"]; ok {
+		opts = merged(opts, map[string]any{"resume": token})
 	}
 	if nil != slot {
 		return slot.Put(bg(), given, opts, ctrl)

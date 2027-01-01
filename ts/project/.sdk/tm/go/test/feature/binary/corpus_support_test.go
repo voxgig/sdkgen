@@ -51,6 +51,8 @@ type corpusWorld struct {
 	mu sync.Mutex
 	// What of the client's own the API was sent first, as it is then to be each time.
 	own *string
+	// A client of this case holds no credential.
+	keyless bool
 	// What a step has yet to send, and the number of the step and of its request.
 	wire          []any
 	step, request int
@@ -80,6 +82,14 @@ func (w *corpusWorld) note(kind string, whats ...string) {
 	}
 }
 
+// A fault of the runner's own, which would else end the run with no word of its case.
+func (w *corpusWorld) sure(err *error) {
+	if fault := recover(); nil != fault {
+		*err = fmt.Errorf("the runner failed: %v", fault)
+		w.note("wire", (*err).Error())
+	}
+}
+
 // Takes what the log feature writes.
 func (w *corpusWorld) Write(line []byte) (int, error) {
 	w.mu.Lock()
@@ -87,7 +97,17 @@ func (w *corpusWorld) Write(line []byte) (int, error) {
 	return w.lines.Write(line)
 }
 
-// A client over that transport, with secrets of its own that no other origin may see.
+// A token with what a step states in place of its own, where nil takes a member out.
+func restated(token map[string]any, given any) any {
+	over, ok := given.(map[string]any)
+	if !ok {
+		return given
+	}
+	out := merged(token, over)
+	maps.DeleteFunc(out, func(_ string, value any) bool { return nil == value })
+	return out
+}
+
 func (w *corpusWorld) open(how map[string]any) error {
 	stated := func(name string) any {
 		if given, ok := how[name]; ok {
@@ -119,7 +139,7 @@ func (w *corpusWorld) open(how map[string]any) error {
 		"system":  map[string]any{"fetch": w.answer},
 		"headers": map[string]any{"x-canary": canary, "cookie": "sid=" + ownCookie},
 	}
-	if nil != testsupport.AtHome(core.ToMapAny(binaryConfig["options"]))["auth"] {
+	if !w.keyless && nil != testsupport.AtHome(core.ToMapAny(binaryConfig["options"]))["auth"] {
 		maps.Copy(options, testsupport.Credential(ownUser, ownPass))
 		testsupport.Place(options, "auth.active", true)
 	}

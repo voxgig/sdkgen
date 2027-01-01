@@ -306,8 +306,8 @@ func readmeRead[T any](client T, load func(T) (any, error), options map[string]a
 }
 \`
 
-// A block that drives an upload session is compiled and never run: the mock
-// answers no session.
+// A block that drives an entity which is an upload session is compiled and never
+// run: the mock answers no such session.
 var sessionCall = optionalRegexp(\`${sessionCall}\`)
 
 // A block that moves a slot's bytes also runs, in a directory of its own.
@@ -649,7 +649,7 @@ ${'' === link ? '' : `		{"root README", filepath.Join(testDir, "..", ${link.spli
 			d.label, st.total, st.compiled, st.illustration)
 		sessionNote := ""
 		if 0 < len(st.sessionOnly) {
-			sessionNote = fmt.Sprintf("; compiled only, as the mock answers no upload session: %v",
+			sessionNote = fmt.Sprintf("; compiled only, as the mock answers no entity that is an upload session: %v",
 				st.sessionOnly)
 		}
 		fmt.Printf("[readme-go] %s: executed blocks %v%s\\n", d.label, st.executed, sessionNote)

@@ -269,7 +269,8 @@ func sentBody(body any) ([]byte, error) {
 }
 
 // The transport of a case: holds each request against the next one expected, and answers it.
-func (w *corpusWorld) answer(url string, def map[string]any) (map[string]any, error) {
+func (w *corpusWorld) answer(url string, def map[string]any) (answered map[string]any, err error) {
+	defer w.sure(&err)
 	w.mu.Lock()
 	w.request++
 	var next map[string]any
@@ -321,7 +322,7 @@ func (w *corpusWorld) answer(url string, def map[string]any) (map[string]any, er
 	for name, value := range core.ToMapAny(said["headers"]) {
 		headers[strings.ToLower(name)] = fmt.Sprint(value)
 	}
-	answered := map[string]any{"status": status, "statusText": http.StatusText(status), "headers": headers}
+	answered = map[string]any{"status": status, "statusText": http.StatusText(status), "headers": headers}
 	if 0 < len(made) {
 		var parsed any
 		answered["unreadable"] = nil != json.Unmarshal(made, &parsed)

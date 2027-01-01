@@ -283,12 +283,12 @@ ${endNote(entity, whole)}
 credential, and nothing it answers becomes a record.
 `}${0 === asked.length ? '' : `${0 === renewed.length ? '' : `The handle asks for another link${renewed.length === asked.length ? '' : ' to a file'} where one is refused, or where one from an earlier
 answer is about to expire. `}The entity's match gives the operation its path, query and
-header arguments; what else the operation takes goes in the call's \`args\` option, a
-plain object.
+header arguments; what else the operation takes goes in the call's \`args\` option, by
+name.
 `}${0 === held.length ? '' : `The link of ${codeListOf([...new Set(held.map(({ slot }) => slotName(slot.name)))])} is only in the record that its operation answered with,
 so the handle asks for no other.
 `}${beside}${null == lang.far ? '' : `For a file at a URL that you hold, ${lang.far} has these methods
-too, except \`link()\`.${null == lang.farOptions ? '' : ' ' + lang.farOptions}${
+too, except ${lang.methods.link!.name}.${null == lang.farOptions ? '' : ' ' + lang.farOptions}${
     0 === spoken.length ? '' : ` Where the URL is an upload session's, ${lang.upload!.far}
 names the protocol: ${orListOf(spoken)}.`}
 `}

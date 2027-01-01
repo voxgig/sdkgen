@@ -385,7 +385,7 @@ describe('readme files', () => {
       .includes("| `link('a' \\| 'b')` | `R\\|link` | link-desc |"))
     ok(flat.includes('read by a link: an operation answers with the URL of the file'), out)
     ok(flat.includes('The link of `preview` is only in the record that its operation answered with'), out)
-    ok(flat.includes('For a file at a URL that you hold, FAR(url) has these methods too, except `link()`.'), out)
+    ok(flat.includes('For a file at a URL that you hold, FAR(url) has these methods too, except LINK.'), out)
     ok(flat.includes('fails with `binary_feature_inactive`, as BYTES and PUT do for a slot moved by a link.'), out)
 
     const read = await render(model, () => ReadmeEntityFiles({ target, entity: entity(model, 'clip'), lang: LINKING }))
@@ -414,7 +414,7 @@ describe('readme files', () => {
     ok(flat.includes('After it uploads `audio`, the handle calls `update` (action `audio_done`), which ends the upload. ' +
       'A program that uploads the file itself makes that call, with what the `complete` of the link holds.'), clip)
     ok(flat.includes('The link of `preview` is only in'), clip)
-    ok(flat.includes('too, except `link()`. FAR-OPTIONS '), clip)
+    ok(flat.includes('too, except LINK. FAR-OPTIONS '), clip)
 
     const reel = (await files('reel')).replace(/\s+/g, ' ')
     ok(reel.includes('| `master` | `load` | `update`; above the size bound, `update` (action `master_upload_link`), ' +
@@ -436,7 +436,7 @@ describe('readme files', () => {
     }
     const aside = 'Operations also answer with a link to write `master`. The handle moves those bytes directly, and LINK ' +
       'resolves to the link, for a program that hands the transfer to a browser or to another process. '
-    const far = 'For a file at a URL that you hold, FAR(url) has these methods too, except `link()`.'
+    const far = 'For a file at a URL that you hold, FAR(url) has these methods too, except LINK.'
 
     const one = await reference(free)
     ok(one.includes('| `master` | `load` | `update` | `video/mp4` | ' + aside + far), one)
@@ -455,6 +455,9 @@ describe('readme files', () => {
     for (const [name, plugins] of [['ts', ['fs']], ['go', ['fs', 'indirect']]] as [string, string[]][]) {
       const model = makeModel([name], undefined, withPlugins(plugins, INDIRECT_MODEL), ['test', 'log', 'binary'])
       const target = model.main.kit.target[name]
+      if ('ts' !== name) {
+        delete model.main.kit.feature.binary.plugin.indirect.def[name]
+      }
       deepStrictEqual(fileMethods(model, target),
         { feature: true, plugins: ['fs'], methods: ['bytes', 'put', 'info', 'save', 'saveInto'] }, name)
       strictEqual(await files(model, target, 'clip'), '', name)
@@ -516,7 +519,7 @@ describe('readme files', () => {
     'After it uploads `film`, the handle calls `update` (action `film_done`), which ends the upload.',
     'The handle asks for another link to a file where one is refused',
     'The link of `intake` is only in the record that its operation answered with',
-    'too, except `link()`. Where the URL is an upload session\'s, FAR-SESSION names the protocol: `tus` (`tus` 1.0.0), ' +
+    'too, except LINK. Where the URL is an upload session\'s, FAR-SESSION names the protocol: `tus` (`tus` 1.0.0), ' +
       '`ietf` (the IETF draft "Resumable Uploads for HTTP"), `graph` (Microsoft Graph) or `google` (Google).']
     for (const one of said) {
       strictEqual(ref.split(one).length, 2, one + '\n' + ref)

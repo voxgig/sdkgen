@@ -790,18 +790,18 @@ func (c *linkCall) leg(ctx *core.Context, headers map[string]any) (map[string]an
 
 	all := maps.Clone(link.headers)
 	maps.Copy(all, headers)
-	sent := map[string]any{"method": link.method, "headers": all, "signal": ctx.Ctrl.Signal}
+	fetchdef := map[string]any{"method": link.method, "headers": all, "signal": ctx.Ctrl.Signal}
 	var plan *core.BodyPlan
 	if c.writes() {
 		var err error
-		if plan, err = c.load(ctx, sent); nil != err {
+		if plan, err = c.load(ctx, fetchdef); nil != err {
 			return nil, err
 		}
 	} else {
 		transfer.Attempt = c.legs
 	}
 	fetched, err := c.f.ready(ctx, transfer, link.method, func() (any, error) {
-		return ask(ctx, &link.linkAt, c.record(link.fact), sent)
+		return ask(ctx, &link.linkAt, c.record(link.fact), fetchdef)
 	})
 	answer, err := answered(ctx, fetched, err)
 	if nil != plan {
@@ -837,9 +837,9 @@ func (c *linkCall) record(fact map[string]any) *core.Transfer {
 
 // Puts the file into a write's request, as it is or in the link's form.
 // A source read as it is sent goes by a plan, any other from memory.
-func (c *linkCall) load(ctx *core.Context, sent map[string]any) (*core.BodyPlan, error) {
+func (c *linkCall) load(ctx *core.Context, fetchdef map[string]any) (*core.BodyPlan, error) {
 	source, media := c.transfer.Source, c.media(ctx, c.link.fact)
-	headers := sent["headers"].(map[string]any)
+	headers := fetchdef["headers"].(map[string]any)
 	var body any
 	if nil == c.link.form {
 		for _, mtype := range []string{source.SourceType(), media, octetMedia} {
@@ -861,12 +861,12 @@ func (c *linkCall) load(ctx *core.Context, sent map[string]any) (*core.BodyPlan,
 	}
 	delete(headers, "content-length")
 	if plan, ok := body.(*core.BodyPlan); ok {
-		utility.PlanBody(ctx, plan, sent)
+		utility.PlanBody(ctx, plan, fetchdef)
 		return plan, nil
 	}
 	c.transfer.Attempt++
 	c.transfer.Count = 0
-	sent["body"] = body
+	fetchdef["body"] = body
 	return nil, nil
 }
 

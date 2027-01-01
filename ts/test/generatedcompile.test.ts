@@ -7158,6 +7158,15 @@ const LINK_CORPUS_LANES: CorpusLane[] = [
       env: nestedTestEnv(),
     }),
   },
+  {
+    ...CORPUS_LANES.find((lane) => 'go' === lane.target)!,
+    runner: 'test/feature/binary/link_corpus_test.go',
+    command: () => {
+      const go = toolchain('go')
+      return null == go ? null :
+        { bin: go, args: ['test', '-count=1', './test/feature/binary/', '-run', 'TestLinkCorpus', '-v'] }
+    },
+  },
 ]
 
 describe('the link sections of the corpus run from a generated SDK', () => {
@@ -18219,9 +18228,9 @@ describe('the README examples run for a slug carrying the word client', () => {
   })
 
   const readmeLane = async (t: any, lane: any, dir: string, extra?: string, mark = /engine/,
-    shows = 'list example with its required parameters', code?: RegExp, api?: string) => {
+    shows = 'list example with its required parameters', code?: RegExp, api?: string, features?: string[]) => {
     const sdkroot = Path.join(tmp, dir, lane.target)
-    const files = await generateTo(lane.target, sdkroot, extra, undefined,
+    const files = await generateTo(lane.target, sdkroot, extra, features,
       { name: README_SLUG, top: true, api })
     ok(null != files[lane.runner], lane.target + ': ' + lane.runner + ' was not generated')
     ok(String(files['README.md']).includes(README_SLUG),
@@ -18363,6 +18372,14 @@ describe('the README examples run for a slug carrying the word client', () => {
         await readmeLane(t, lane, lane.target + '-match-slot', matchSlotModel(), /box_id/,
           'export job file example', FILE_EXAMPLE)
       })
+
+    if (LINK_CORPUS_LANES.some(({ target }) => target === lane.target)) {
+      test(lane.target + ': the README file examples run for slots that a link moves, or an upload session at one',
+        async (t) => {
+          await readmeLane(t, lane, lane.target + '-links', laneModel(lane.target), /`Clip`.*keep file content/,
+            'slot that a link moves', undefined, undefined, ['test', 'log', 'binary'])
+        })
+    }
 
     // The seed is the suite's own for a file example, and the block's for a mock client it makes.
     const unseeded = /^(?=[\s\S]*\b404\b)(?=[\s\S]*_none\b)/
@@ -22366,7 +22383,7 @@ const LINK_SESSION_LINE = /binary: linked sessions ran (\d+) case\(s\), (\d+) fa
 
 // The targets whose handles move a file by a link that an API hands out: their
 // lanes' model holds such links and turns the plugin on.
-const INDIRECT_TARGETS = ['js', 'ts']
+const INDIRECT_TARGETS = ['go', 'js', 'ts']
 
 // The plugins of the dialects that only a link's upload session speaks.
 const LINK_SESSION_PLUGINS = ['session-google', 'session-graph']
@@ -24388,6 +24405,8 @@ describe('the consumer targets move files through the SDK they wrap', () => {
   const FILES_PLUGINS = 'digest,fs,stream'.split(',')
     .map((p) => `main: kit: feature: binary: plugin: ${p}: active: true`).join('\n')
   const FILES_MODEL = [CODEC_MODEL, LEDGER_MODEL, FILES_PLUGINS].join('\n')
+  // The consumers of go move a slot by a link too.
+  const LINKED_MODEL = [FILES_MODEL, INDIRECT_MODEL, 'main: kit: feature: binary: plugin: indirect: active: true'].join('\n')
 
   before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-consumer-files-')) })
   after(() => { if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true }) })
@@ -24418,7 +24437,8 @@ describe('the consumer targets move files through the SDK they wrap', () => {
   }
 
   // A file API: a read answers the bytes of its URL under a name that leads
-  // out of any directory, and every request is kept.
+  // out of any directory, an action named for a link answers one of its own
+  // URLs, and every request is kept.
   type FileApi = {
     base: string, close: () => void,
     seen: { method: string, url: string, body: string, headers: Http.IncomingHttpHeaders, authorization?: string }[],
@@ -24445,7 +24465,8 @@ describe('the consumer targets move files through the SDK they wrap', () => {
           return res.end(data)
         }
         res.writeHead(200, { 'content-type': 'application/json' })
-        res.end('{"id":"a01"}')
+        res.end(!String(req.url).endsWith('-link') ? '{"id":"a01"}' : JSON.stringify({
+          url: 'http://' + req.headers.host + '/files' + req.url, method: 'PUT', ref: 'r1', upload_id: 'u1' }))
       })
     })
     return new Promise((resolve) => server.listen(0, '127.0.0.1', () => {
@@ -24453,6 +24474,14 @@ describe('the consumer targets move files through the SDK they wrap', () => {
       resolve({ base: 'http://127.0.0.1:' + port, seen, close: () => server.close() })
     }))
   }
+
+  // What a read of the clip's export and a write of its audio send, each by a link.
+  const LINK_REQUESTS = [
+    ['POST', '/clip/c01/export-link', '{"title":"Reel"}'], ['GET', '/files/clip/c01/export-link', ''],
+    ['POST', '/clip/c01/audio-upload-link', '{}'], ['PUT', '/files/clip/c01/audio-upload-link', 'NEW ART'],
+    ['POST', '/clip/c01/audio-done', '{"upload_id":"u1"}']]
+
+  const byLink = (api: FileApi) => api.seen.slice(-LINK_REQUESTS.length).map((req) => [req.method, req.url, req.body])
 
   // run(), without blocking the file API this process serves.
   function runAsync(cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv):
@@ -24494,7 +24523,7 @@ describe('the consumer targets move files through the SDK they wrap', () => {
     const off = await generateFiles(['go', 'go-cli'], Path.join(tmp, 'cli-nofs'),
       CODEC_MODEL + '\nmain: kit: feature: binary: plugin: digest: active: true')
     const root = Path.join(tmp, 'cli')
-    await generateFiles(['go', 'go-cli'], root, FILES_MODEL)
+    await generateFiles(['go', 'go-cli'], root, LINKED_MODEL)
     const cli = Path.join(root, 'go-cli')
     const bin = Path.join(cli, 'demo-cli' + ('win32' === process.platform ? '.exe' : ''))
     goWork(cli)
@@ -24550,6 +24579,18 @@ describe('the consumer targets move files through the SDK they wrap', () => {
           deepStrictEqual(api.seen.slice(-2).map((req) => [req.method, req.url, req.headers['x-region'],
             req.headers['x-trace']]), [['GET', '/ledger/l01/content?path=docs', 'eu', undefined],
             ['PUT', '/ledger/l01/content?path=docs', 'eu', 't1']])
+        }],
+        ['a slot that a link alone serves is saved and sent, the link asked for with what its operation takes', async () => {
+          const read = await cliRun('save', '{id:"c01",title:"Reel","$action":"export","$to":"export.bin"}', 'clip')
+          strictEqual(read.code, 0, read.out)
+          strictEqual(Fs.readFileSync(Path.join(work, 'export.bin'), 'utf8'), 'FILE /files/clip/c01/export-link')
+          const sent = await cliRun('put', '{id:"c01","$action":"audio","$from":"up.png"}', 'clip')
+          strictEqual(sent.code, 0, sent.out)
+          deepStrictEqual(byLink(api), LINK_REQUESTS)
+        }],
+        ['a slot whose link only an earlier answer holds is not listed', async () => {
+          const res = await cliRun('save', '{id:"c01","$action":"preview","$to":"x.png"}', 'clip')
+          ok(0 !== res.code && /has no slot "preview" \(its slots: "audio", "cover", "export", "poster"\)/.test(res.out), res.out)
         }],
         ['a slot the entity does not have is refused before any request', async () => {
           const before = requests()
@@ -24620,7 +24661,7 @@ describe('the consumer targets move files through the SDK they wrap', () => {
     }
 
     const root = Path.join(tmp, 'mcp')
-    await generateFiles(['go', 'go-mcp'], root, FILES_MODEL + "\nmain: kit: target: 'go-mcp': tool: write: true")
+    await generateFiles(['go', 'go-mcp'], root, LINKED_MODEL + "\nmain: kit: target: 'go-mcp': tool: write: true")
     const server = Path.join(root, 'go-mcp')
     const bin = Path.join(server, 'demo-mcp' + ('win32' === process.platform ? '.exe' : ''))
     goWork(server)
@@ -24694,9 +24735,18 @@ describe('the consumer targets move files through the SDK they wrap', () => {
           const help = Object.fromEntries((await files.tools())
             .map((tool: any) => [tool.name, tool.inputSchema.properties.query?.description]))
           deepStrictEqual([help.demo_save_file, help.demo_put_file], [
-            'match map naming the record; ledger content also needs path and x_region',
+            'match map naming the record; clip export also needs title; ledger content also needs path and x_region',
             'match map naming the record; ledger content also needs path, X-Trace and x_region',
           ])
+        }],
+        ['a slot that a link alone serves is saved and sent, the link asked for with what its operation takes', async () => {
+          const read = await files.call('demo_save_file',
+            { entity: 'clip', slot: 'export', query: { id: 'c01', title: 'Reel' }, path: 'export.bin' })
+          ok(!read.error, read.text)
+          strictEqual(Fs.readFileSync(Path.join(sandbox, 'export.bin'), 'utf8'), 'FILE /files/clip/c01/export-link')
+          const sent = await files.call('demo_put_file', { entity: 'clip', slot: 'audio', query: { id: 'c01' }, path: 'up.png' })
+          ok(!sent.error, sent.text)
+          deepStrictEqual(byLink(api), LINK_REQUESTS)
         }],
         ['.. is refused before any request', async () => {
           await refused('demo_save_file', { entity: 'artwork', query: { id: 'a01' }, path: '../out.png' }, /stay inside/)
