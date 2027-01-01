@@ -4149,6 +4149,9 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
   const asked = []
   let flood
   let floodBase = ''
+  let slow
+  let slowBase = ''
+  const sent = {}
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
   const scripted = (reply) => {
@@ -4416,6 +4419,42 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
         }
       })
     })
+
+    add('an upload from memory runs on past the connect limit while it moves', async () => {
+      const bytes = WHOLE.subarray(0, 200000)
+      const text = 'line\n'.repeat(40000)
+      const forms = [[bytes, bytes], [text, Buffer.from(text)], [new Blob([bytes]), bytes]]
+      await Promise.all(forms.map(async ([form, content], i) => {
+        const late = client(slowBase + '/late/' + i, { connect: 1000, idle: 20000 })
+        await handle(late, write).h.put(form)
+        const got = Buffer.concat(sent['/late/' + i])
+        const head = got.subarray(0, got.indexOf('\r\n\r\n') + 4)
+        ok(/\r\ncontent-length: 200000\r\n/i.test(head.toString('latin1')), head.toString('latin1'))
+        ok(content.equals(got.subarray(head.byteLength)), 'form ' + i + ' arrived otherwise')
+
+        const never = client(slowBase + '/never/' + i, { connect: 20000, idle: 300 })
+        const err = await refused(handle(never, write).h.put(form))
+        deepStrictEqual([err.code, err.timeout], ['timeout', { kind: 'idle', ms: 300 }])
+      }))
+    })
+
+    add('a connection that is never made ends at the connect limit', async () => {
+      const sdk = client(slowBase.replace('http:', 'https:'), { connect: 300, idle: 20000 })
+      const forms = [FILE, ...has('stream') ?
+        [sdk.binary.stream((async function* () { yield FILE })(), { size: FILE.byteLength })] : []]
+      for (const form of forms) {
+        const err = await refused(handle(sdk, write).h.put(form))
+        deepStrictEqual([err.code, err.timeout], ['timeout', { kind: 'connect', ms: 300 }])
+      }
+    })
+
+    add('a supplied fetch has the time that an upload from memory may take', async () => {
+      const late = scripted(() => sleep(400).then(() => json('{"id":"p1"}')))
+      await handle(via(late.fetch, { connect: 100, idle: 20000 }), write).h.put(FILE)
+      const never = scripted(() => new Promise(() => undefined))
+      const err = await refused(handle(via(never.fetch, { connect: 100, idle: 200 }), write).h.put(FILE))
+      deepStrictEqual([err.code, err.timeout], ['timeout', { kind: 'idle', ms: 200 }])
+    })
   }
 
   before(async () => {
@@ -4457,11 +4496,27 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
     })
     await new Promise((resolve) => flood.listen(0, '127.0.0.1', resolve))
     floodBase = 'http://127.0.0.1:' + flood.address().port
+    // Takes every request whole, and answers those under /late/ after a while.
+    slow = Net.createServer((socket) => {
+      let got
+      socket.on('error', () => undefined)
+      socket.on('data', (data) => {
+        if (null == got) {
+          const way = /^[A-Z]+ (\/late\/\d+)/.exec(data.toString('latin1'))?.[1]
+          got = null == way ? [] : sent[way] = []
+          null != way && setTimeout(() => socket.end('HTTP/1.1 200 OK\r\n' +
+            'content-type: application/json\r\ncontent-length: 2\r\n\r\n{}'), 2000)
+        }
+        got.push(data)
+      })
+    })
+    await new Promise((resolve) => slow.listen(0, '127.0.0.1', resolve))
+    slowBase = 'http://127.0.0.1:' + slow.address().port
   })
 
   after(async () => {
     console.log('binary: transport ran ' + ran + ' case(s), ' + failed + ' failed')
-    for (const server of [early, flood]) {
+    for (const server of [early, flood, slow]) {
       server.closeAllConnections?.()
       await new Promise((resolve) => server.close(resolve))
     }
