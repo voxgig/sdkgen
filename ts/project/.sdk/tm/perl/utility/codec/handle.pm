@@ -17,14 +17,12 @@ require(Cwd::abs_path("$__dir/../media.pm"));
 # with the binary feature active, every call is the feature's, given
 # `{ entity, slot, op, select, direction }`, and `filed`, the call that would
 # move the bytes directly, where a link does.
-#
-# A slot, as the entity component derived it from the model, is `{ action,
-# read?, write?, max?, link? }`: the action whose points move its bytes ('' for
-# the entity's own), the operations that read and write them, the most bytes
-# that write takes, and by direction the operation that hands out a link to
-# them, `{ op, action, session? }`, with the upload sessions it can open.
 package ProjectNameBinaryHandle;
 
+# A slot is `{ action, read?, write?, max?, link? }`: the action whose points
+# move its bytes ('' for the entity's own), the operations that read and write
+# them, the most bytes that write takes, and by direction the operation that
+# hands out a link to them, `{ op, action, session? }`, with the sessions it opens.
 sub new {
   my ($class, $entity, $slots, $slot) = @_;
   $slot = defined $slot ? "$slot" : '';

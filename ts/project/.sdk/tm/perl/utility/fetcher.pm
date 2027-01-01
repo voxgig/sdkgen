@@ -660,10 +660,9 @@ sub _body_chunks {
 
 # A file transfer's download, read as it is taken: the transport contract's
 # response `stream`, a coderef answering the next chunk and undef at the end,
-# with the headers known before the first byte. HTTP::Tiny's public request
-# reads a whole body before it returns, so this drives its connection
-# methods itself, as its own `request` does, and reads one socket read at a
-# time. `cancel` closes the connection. `$plain` takes a content coding off.
+# with the headers known before the first byte. HTTP::Tiny's public request reads
+# a whole body before it returns, so this drives its connection methods itself.
+# `cancel` closes the connection. `$plain` takes a content coding off.
 sub _stream_once {
   my ($tiny, $method, $url, $args, $signal, $idle, $plain) = @_;
   my ($handle, $res);

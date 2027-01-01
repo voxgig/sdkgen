@@ -8,6 +8,7 @@ use Cwd ();
 use Scalar::Util ();
 use Digest::SHA ();
 use MIME::Base64 ();
+use POSIX ();
 
 my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
@@ -80,6 +81,12 @@ sub route_id_field {
 our @ISA = ('ProjectNameBaseFeature');
 
 my $SLOT_CHUNK = 65536;
+
+# Where the links that the mock hands out point, and how long one lasts.
+my $LINK_ORIGIN = 'https://files.test.invalid';
+my $LINK_LASTS = 3600000;
+
+sub mint_id { join '', map { sprintf '%04x', int rand 0x10000 } 1 .. 4 }
 
 # What a point moves: bytes out of a slot, bytes into one, or a multipart body
 # whose binary fields each fill a slot. An unnamed raw write is a slot's only
@@ -230,6 +237,40 @@ sub _bytes_answer {
   }, undef);
 }
 
+sub _text_answer {
+  my ($status, $status_text, $text) = @_;
+  return _bytes_answer($status, $status_text, { 'content-type' => 'text/plain' }, $text);
+}
+
+# It names no body: a text would pass for a file's with the faults of a
+# simulated network.
+sub _json_answer {
+  my ($status, $headers, $json) = @_;
+  return ({ status => $status, statusText => '', json => sub { $json },
+    headers => { (defined $json ? ('content-type' => 'application/json') : ()), %$headers } }, undef);
+}
+
+# When a link ends, as an answer states it there: how many seconds are left
+# where the name says so, else a time, as a number where the field holds one.
+sub _end_stated {
+  my ($path, $type, $at) = @_;
+  return POSIX::ceil(($at - ProjectNameHelpers::now_ms()) / 1000) if $path =~ /(?:in|seconds|ttl)\z/i;
+  my $seconds = int($at / 1000);
+  return $seconds if ($type // '') =~ /NUMBER|INTEGER/;
+  return POSIX::strftime('%Y-%m-%dT%H:%M:%S', gmtime $seconds) . sprintf('.%03dZ', $at % 1000);
+}
+
+# The key of the slot that a link of the mock's names, when it ends, and the
+# upload session that it is of.
+# (Str $url) -> (Str, Int, Str)
+sub _minted_for {
+  my ($url) = @_;
+  my ($path, $query) = $url =~ m{\A[^:]+://[^/?#]*/?([^?#]*)\??([^#]*)};
+  my %query = map { my ($name, $value) = split /=/, $_, 2; ($name => $value // '') } split /&/, $query;
+  return (join("\x00", map { ProjectNameUtilities::unescaped($_) } split m{/}, $path, -1),
+    $query{expires} || 0, $query{upload} // '');
+}
+
 sub _describe_slot {
   my ($stored) = @_;
   return { size => length $stored->{data}, type => $stored->{type}, etag => $stored->{etag} };
@@ -267,6 +308,9 @@ sub new {
   $self->{options} = undef;
   $self->{netcalls} = 0;
   $self->{bytes} = {};
+  # By URL. Undef where the session was ended.
+  $self->{uploads} = {};
+  $self->{secret} = mint_id();
   return $self;
 }
 
@@ -281,7 +325,7 @@ sub init {
     $entity = {};
     $own->{entity} = $entity;
   }
-  $self->{bytes} = {};
+  @$self{qw(records bytes uploads)} = ($entity, {}, {});
   $self->_seed_slots($own->{binary});
 
   $self->{client}{mode} = 'test';
@@ -344,8 +388,24 @@ sub init {
     return ($out, undef);
   };
 
+  # What an operation answers, with the links that its point hands out.
+  my $handing = sub {
+    my ($fctx, $out) = @_;
+    my $links = ($fctx->{point} || {})->{links} || [];
+    return $respond->($fctx, 200, $out,
+      @$links ? { headers => $test_self->_linked($fctx, $out) } : undef);
+  };
+
   my $test_fetcher = sub {
-    my ($fctx, $_fullurl, $_fetchdef) = @_;
+    my ($fctx, $fullurl, $_fetchdef) = @_;
+
+    return $test_self->_link_answer($fctx, "$fullurl", $_fetchdef)
+      if 0 == index("$fullurl", $LINK_ORIGIN)
+      || (ProjectNameUtilities::transfer_of($fctx, $_fetchdef) || {})->{leg};
+
+    my $far = $test_self->_parts_far($fctx);
+    my @told = $far ? $far->{answer}->($test_self, $fctx, $_fetchdef, sub { $respond->($fctx, @_) }) : ();
+    return @told if @told;
 
     my $op = $fctx->{op};
     # A record created for an entity nothing seeded is kept for the next call.
@@ -365,14 +425,12 @@ sub init {
       return $respond->($fctx, 404, undef, { 'statusText' => 'Not found' })
         unless ProjectNameHelpers::rb_truthy($ent);
       Voxgig::Struct::delprop($ent, '$KEY');
-      my $out = Voxgig::Struct::clone($ent);
-      return $respond->($fctx, 200, $out, undef);
+      return $handing->($fctx, Voxgig::Struct::clone($ent));
     }
     elsif ('list' eq $op->{name}) {
       my $found = $test_self->_matching($fctx, $op, $entmap, $fctx->{reqmatch});
       Voxgig::Struct::delprop($_, '$KEY') for @$found;
-      my $out = Voxgig::Struct::clone($found);
-      return $respond->($fctx, 200, $out, undef);
+      return $handing->($fctx, Voxgig::Struct::clone($found));
     }
     elsif ('update' eq $op->{name} || 'patch' eq $op->{name}) {
       my $ent = $test_self->_matching($fctx, $op, $entmap, _record($fctx->{reqdata}))->[0];
@@ -385,8 +443,8 @@ sub init {
       Voxgig::Struct::delprop($ent, '$KEY');
       my $out = Voxgig::Struct::clone($ent);
       return $test_self->_parts_answer($fctx, $op->{entity}, $ent->{id}, $_fetchdef,
-        sub { $respond->($fctx, 200, $out, undef) }) if defined $slotkind;
-      return $respond->($fctx, 200, $out, undef);
+        sub { $handing->($fctx, $out) }) if defined $slotkind;
+      return $handing->($fctx, $out);
     }
     elsif ('remove' eq $op->{name}) {
       my $ent = $test_self->_matching($fctx, $op, $entmap, $fctx->{reqmatch})->[0];
@@ -402,9 +460,7 @@ sub init {
     elsif ('create' eq $op->{name}) {
       $test_self->build_args($fctx, $op, $fctx->{reqdata});
       my $id = ProjectNameUtilities::param_value($fctx, $fctx->{point}, 'id');
-      $id = sprintf('%04x%04x%04x%04x',
-        int(rand(0x10000)), int(rand(0x10000)),
-        int(rand(0x10000)), int(rand(0x10000))) unless defined $id;
+      $id = mint_id() unless defined $id;
 
       my $ent = Voxgig::Struct::clone(_record($fctx->{reqdata}));
       if (Voxgig::Struct::ismap($ent)) {
@@ -414,12 +470,13 @@ sub init {
         for my $id_field (own_id_fields($fctx->{config}, $op->{entity})) {
           $ent->{$id_field} = $id unless defined $ent->{$id_field};
         }
+        $far->{opened}->($test_self, $fctx, $ent) if $far;
         $entmap->{"$id"} = $ent if defined $id && !ref $id;
         Voxgig::Struct::delprop($ent, '$KEY');
         my $out = Voxgig::Struct::clone($ent);
         return $test_self->_parts_answer($fctx, $op->{entity}, $id, $_fetchdef,
-          sub { $respond->($fctx, 200, $out, undef) }) if defined $slotkind;
-        return $respond->($fctx, 200, $out, undef);
+          sub { $handing->($fctx, $out) }) if defined $slotkind;
+        return $handing->($fctx, $out);
       }
       return $respond->($fctx, 200, $ent, undef);
     }
@@ -583,11 +640,12 @@ sub _pick_point {
 }
 
 # Slots described, never their bytes:
-# `{ entity => { id => { slot => { size, type, etag } } } }`.
+# `{ entity => { id => { slot => { size, type, etag } } } }`. A file at a URL that
+# a caller gave is in none.
 sub slots {
   my ($self) = @_;
   my $out = {};
-  for my $key (sort keys %{ $self->{bytes} }) {
+  for my $key (grep { /\x00/ } sort keys %{ $self->{bytes} }) {
     my ($entity, $id, $slot) = split /\x00/, $key, 3;
     $out->{$entity}{$id}{$slot} = _describe_slot(_tagged($self->{bytes}{$key}));
   }
@@ -672,10 +730,18 @@ sub _slot_answer {
   }
 
   return $respond->($ctx, 404, undef, { 'statusText' => 'Not found' }) unless $stored;
+  return $self->_read_answer($ctx, $stored, $headers,
+    ProjectNameHelpers::gpath($ctx->{point}, 'response.media'));
+}
+
+# A stored slot, whole or a range of it, as the request's conditions ask.
+# (ProjectNameContext $ctx, HashRef $stored, HashRef $headers, Str|undef $media)
+#   -> (HashRef, undef)
+sub _read_answer {
+  my ($self, $ctx, $stored, $headers, $media) = @_;
   $self->_explain_slot($ctx, $stored);
 
   my $size = length $stored->{data};
-  my $media = ProjectNameHelpers::gpath($ctx->{point}, 'response.media');
   my $type = $stored->{untyped} && defined $media && !ref $media ? $media : $stored->{type};
   my %tags = (etag => $stored->{etag}, 'accept-ranges' => 'bytes', 'repr-digest' => $stored->{digest});
 
@@ -698,6 +764,152 @@ sub _slot_answer {
   }
   return _bytes_answer(200, 'OK', { %tags, 'content-type' => $type,
     'content-length' => $size }, $stored->{data});
+}
+
+# The far end of uploads in parts, where this SDK has their plugin. A harness
+# can drive the mock with a client of its own.
+sub _parts_far {
+  my ($self, $ctx) = @_;
+  my $binary = ($ctx->{client} || {})->{_binary};
+  return $binary ? ($binary->{plugins}{'session-parts'} || {})->{far} : undef;
+}
+
+# Puts a link into the record, or its headers, for each slot the point names,
+# and with one to write by what its form and its completion take. An action's
+# is always new. Any other record keeps the one it states, and has none for
+# a slot that holds nothing to read.
+# (ProjectNameContext $ctx, Any $answer) -> HashRef
+sub _linked {
+  my ($self, $ctx, $answer) = @_;
+  my ($binary, $entity, $point) = ($ctx->{client}{_binary}, $ctx->{op}{entity}, $ctx->{point});
+  my %headers;
+  for my $record (grep { Voxgig::Struct::ismap($_) } Voxgig::Struct::islist($answer) ? @$answer : $answer) {
+    for my $fact (@{ $point->{links} }) {
+      my ($url, $slot, $dir, $expires, $session, $fields) = @$fact{qw(url slot dir expires session fields)};
+      my $held = sub { defined ProjectNameHelpers::gpath($record, $_[0]) };
+      my $key = $self->_slot_key($entity, $record->{id}, $slot);
+      next if defined $session && ('write' ne $dir || !($binary && $binary->_spoken($session)));
+      next if !defined _action_of($point)
+        && ($held->($url) || ('read' eq $dir && !$self->{bytes}{$key}));
+      my $at = ProjectNameHelpers::now_ms() + $LINK_LASTS;
+      my $put = sub {
+        my ($path, $value) = @_;
+        return $headers{ lc $1 } = "$value" if $path =~ /\Aheader:(.*)/;
+        return Voxgig::Struct::setpath($record, $path, $value);
+      };
+      $put->($url, $self->_minted($key, $session // $dir, $at, defined $session ? mint_id() : ''));
+      if (defined $expires) {
+        my ($field) = grep { $expires eq ($_->{name} // '') }
+          @{ ProjectNameHelpers::gpath($ctx->{config}, ['entity', $entity, 'fields']) || [] };
+        $put->($expires, _end_stated($expires, $field ? $field->{type} : undef, $at));
+      }
+      $put->($fields, { key => mint_id() }) if defined $fields;
+      for my $path (values %{ ($fact->{complete} || {})->{fields} || {} }) {
+        $put->($path, mint_id()) unless $held->($path);
+      }
+    }
+  }
+  return \%headers;
+}
+
+# The link to a slot, for a direction or a kind of upload session, until a
+# time: signed, as storage signs one. Each session has a name of its own.
+# (Str $key, Str $use, Int $at, Str $upload) -> Str
+sub _minted {
+  my ($self, $key, $use, $at, $upload) = @_;
+  my $path = join '', map { '/' . ProjectNameHelpers::escurl($_) } split /\x00/, $key, -1;
+  my $sum = Digest::SHA::sha256_hex(join ' ', $self->{secret}, $use, $path, $at, $upload);
+  return "$LINK_ORIGIN$path?" . ('' eq $upload ? '' : "upload=$upload&")
+    . "expires=$at&signature=" . substr($sum, 0, 32);
+}
+
+# What storage beside the API answers at a link: a minted one for the slot
+# it was signed for, one that an answer held for the slot of its call, and
+# one that the caller gave for what was put there.
+# (ProjectNameContext $ctx, Str $url, HashRef $fetchdef) -> (HashRef, undef)
+sub _link_answer {
+  my ($self, $ctx, $url, $fetchdef) = @_;
+  my ($fact, $size) = @{ ProjectNameUtilities::transfer_of($ctx, $fetchdef) || {} }{qw(link size)};
+  $fact ||= {};
+  return $self->_session_answer($ctx, $url, $fetchdef, $fact->{session}, $size) if defined $fact->{session};
+  my $writes = 'GET' ne ($fetchdef->{method} // 'GET');
+  my $key = $url;
+  if ($ctx->{entity}) {
+    my $record = ($ctx->{result} || {})->{resdata} // $ctx->{entity}{_data};
+    $key = $self->_slot_key($ctx->{op}{entity}, ProjectNameHelpers::gp($record, 'id'), $fact->{slot});
+  }
+  if (0 == index $url, $LINK_ORIGIN) {
+    ($key, my $ends) = _minted_for($url);
+    return _text_answer(403, 'Forbidden', 'The signature does not match.')
+      if $url ne $self->_minted($key, $writes ? 'write' : 'read', $ends, '');
+    return _text_answer(403, 'Forbidden', 'The link has expired.') if $ends <= ProjectNameHelpers::now_ms();
+  }
+  return $self->_link_takes($ctx, $key, ($fact->{send} || {})->{file}, $fetchdef) if $writes;
+  my $stored = $self->{bytes}{$key};
+  return _text_answer(404, 'Not found', 'The link names no file.') unless $stored;
+  return $self->_read_answer($ctx, _tagged($stored), $fetchdef->{headers} || {}, $fact->{media});
+}
+
+# What the far end of an upload session answers, at a URL that the mock handed
+# out for one: the plugin of its dialect reads the request and words the answer.
+# The slot gets its file once the whole size is here.
+# (ProjectNameContext $ctx, Str $url, HashRef $fetchdef, Str $dialect, Int|undef $size)
+#   -> (HashRef, undef)
+sub _session_answer {
+  my ($self, $ctx, $url, $fetchdef, $dialect, $size) = @_;
+  my $spoken = $ctx->{client}{_binary}->_spoken($dialect);
+  my ($key, $ends, $named) = _minted_for($url);
+  my $upload = exists $self->{uploads}{$url} ? $self->{uploads}{$url} : { chunks => [], held => 0 };
+  return _text_answer(404, 'Not found', 'The URL names no upload session.')
+    if !$upload || '' eq $named || $ends <= ProjectNameHelpers::now_ms()
+    || $url ne $self->_minted($key, $dialect, $ends, $named);
+
+  my ($phase, $offset) = @{ $spoken->{far}{asked}->("$fetchdef->{method}", $fetchdef->{headers}) }{qw(phase offset)};
+  $self->{uploads}{$url} = 'abandon' eq $phase ? undef : $upload;
+  if ('append' eq $phase && !$upload->{complete}) {
+    my $data = _body_bytes($fetchdef->{body});
+    return _text_answer(409, 'Conflict', "The session holds $upload->{held} bytes.")
+      if $offset != $upload->{held};
+    push @{ $upload->{chunks} }, $data;
+    $upload->{held} += length $data;
+  }
+  if (!$upload->{complete} && defined $size && $size == $upload->{held}
+    && ('append' eq $phase || !$spoken->{signals})) {
+    $self->{bytes}{$key} = _tagged({ data => join('', @{ $upload->{chunks} }),
+      type => 'application/octet-stream', untyped => 1 });
+    @$upload{qw(complete chunks)} = (1, []);
+  }
+
+  my ($entity, $id) = split /\x00/, $key;
+  my $said = $spoken->{far}{answer}->({ phase => $phase, offset => $upload->{held}, size => $size,
+    complete => $upload->{complete} ? 1 : 0, expires => _end_stated('', undef, $ends),
+    record => Voxgig::Struct::clone(ProjectNameHelpers::gp($self->{records}{$entity}, $id)) });
+  return _json_answer($said->{status}, $said->{headers} || {}, $said->{json});
+}
+
+# The file that a write carries: its body, or that part of a form.
+# (HashRef $fetchdef, Str|undef $field) -> HashRef|undef
+sub _file_sent {
+  my ($fetchdef, $field) = @_;
+  my $sent = ProjectNameUtilities::header_value($fetchdef->{headers}, 'content-type') =~ s/^\s+|\s+$//gr;
+  my $data = _body_bytes($fetchdef->{body});
+  return { data => $data, type => $sent } unless $sent =~ m{\Amultipart/form-data}i;
+  $field = 'file' if '' eq ($field // '');
+  my ($part) = grep { $field eq $_->{name} } @{ _multipart_parts($data, $sent) || [] };
+  return $part;
+}
+
+# Keeps the file that a write at a link carries, or the part of one.
+sub _link_takes {
+  my ($self, $ctx, $key, $field, $fetchdef) = @_;
+  my $file = _file_sent($fetchdef, $field)
+    or return _text_answer(400, 'Bad Request', 'The form holds no file.');
+  my ($type) = grep { '' ne ($_ // '') } $file->{type}, 'application/octet-stream';
+  my $stored = _tagged({ data => $file->{data}, type => $type });
+  my $far = $self->_parts_far($ctx);
+  my $headers = $far ? $far->{takes}->($self, $ctx, $stored) : undef;
+  $self->{bytes}{$key} = $stored unless $headers;
+  return _bytes_answer(200, 'OK', { etag => $stored->{etag}, %{ $headers || {} } });
 }
 
 # A multipart write fills a slot per binary field, named for the field.
