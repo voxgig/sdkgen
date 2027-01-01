@@ -86,7 +86,7 @@ my $SLOT_CHUNK = 65536;
 my $LINK_ORIGIN = 'https://files.test.invalid';
 my $LINK_LASTS = 3600000;
 
-sub mint_id { join '', map { sprintf '%04x', int rand 0x10000 } 1 .. 4 }
+sub mint_id { sprintf '%04x%04x%04x%04x', map { int rand 0x10000 } 1 .. 4 }
 
 # What a point moves: bytes out of a slot, bytes into one, or a multipart body
 # whose binary fields each fill a slot. An unnamed raw write is a slot's only
