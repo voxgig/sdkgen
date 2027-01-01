@@ -50,7 +50,7 @@ const TRANSPORTS: Record<string, Transport | { none: string, fetcher: string }> 
   perl: { fetcher: 'perl/utility/fetcher.pm', test: 'perl/t/primary_utility.t',
     follows: 'sdk', marks: [/max_redirect => 0/] },
   java: { fetcher: 'java/utility/Fetcher.java', test: 'java/test/PrimaryUtilityTest.java',
-    follows: 'sdk', marks: [/Redirect\.NEVER/, /followRedirects\(ctx, fullurl, fetchdef\)/] },
+    follows: 'sdk', marks: [/Redirect\.NEVER/, /followRedirects\(ctx, fullurl, fetchdef, clock\)/] },
   kotlin: { fetcher: 'kotlin/utility/Fetcher.kt', test: 'kotlin/test/PrimaryUtilityTest.kt',
     follows: 'sdk', marks: [/Redirect\.NEVER/, /followRedirects\(ctx, fullurl, fetchdef\)/] },
   scala: { fetcher: 'scala/utility/Fetcher.scala', test: 'scala/sdktest/SdkTestMain.scala',

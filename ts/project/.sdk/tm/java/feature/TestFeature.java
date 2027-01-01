@@ -1081,7 +1081,7 @@ public class TestFeature extends BaseFeature implements BinaryMock {
 
   // The file that a write carries: its body, or that part of a form.
   @Override
-  public File sent(Map<String, Object> fetchdef, byte[] body, String field) {
+  public Sent sent(Map<String, Object> fetchdef, byte[] body, String field) {
     String sent = header(fetchdef, "content-type");
     FormPart found = new FormPart(field, sent.isEmpty() ? BYTES : sent, body);
     if (sent.toLowerCase(Locale.ROOT).startsWith("multipart/form-data")) {
@@ -1090,14 +1090,14 @@ public class TestFeature extends BaseFeature implements BinaryMock {
       found = form == null ? null
           : form.stream().filter((part) -> part.name().equals(name)).findFirst().orElse(null);
     }
-    return found == null ? null : new File(found.data(), found.type(),
+    return found == null ? null : new Sent(found.data(), found.type(),
         tagged(new StoredSlot(found.data(), found.type(), null)).etag);
   }
 
   // Keeps the file that a write at a link carries, or the part of one.
   private Object linkTakes(Context ctx, String key, String field, Map<String, Object> fetchdef,
       byte[] body) {
-    File file = sent(fetchdef, body, field);
+    Sent file = sent(fetchdef, body, field);
     if (file == null) {
       return textAnswer(400, "Bad Request", "The form holds no file.");
     }

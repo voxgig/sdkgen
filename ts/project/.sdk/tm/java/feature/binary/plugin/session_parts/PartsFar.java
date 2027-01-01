@@ -196,7 +196,7 @@ final class PartsFar implements BinaryMock.PartsFar {
 
   // Takes the bytes of a part at its link. Null where they are of no part.
   @Override
-  public Map<String, Object> takes(BinaryMock mock, Context ctx, BinaryMock.File sent) {
+  public Map<String, Object> takes(BinaryMock mock, Context ctx, BinaryMock.Sent sent) {
     if (ctx.ctrl.heard == null || ctx.ctrl.heard.of == null) {
       return null;
     }
@@ -205,7 +205,7 @@ final class PartsFar implements BinaryMock.PartsFar {
   }
 
   // The last part ends an upload that no operation completes.
-  private static Map<String, Object> keep(BinaryMock mock, Upload upload, BinaryMock.File sent) {
+  private static Map<String, Object> keep(BinaryMock mock, Upload upload, BinaryMock.Sent sent) {
     Map<String, Object> headers = new LinkedHashMap<>();
     for (String path : pathsIn(upload.op("complete").get("item"))) {
       if (path.startsWith(BinarySession.HEADER)) {

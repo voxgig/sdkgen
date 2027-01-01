@@ -40,13 +40,13 @@ public interface BinaryMock {
     void opened(BinaryMock mock, Context ctx, Map<String, Object> record);
 
     /** The headers that answer the bytes of a part at its link: null where they are of none. */
-    Map<String, Object> takes(BinaryMock mock, Context ctx, File sent);
+    Map<String, Object> takes(BinaryMock mock, Context ctx, Sent sent);
   }
 
   /** An answer. Null in it asks for the request's body first. */
   record Told(Map<String, Object> answer) {}
 
-  record File(byte[] data, String type, String etag) {}
+  record Sent(byte[] data, String type, String etag) {}
 
   /** The records of an entity by id, which a far end may change. */
   Map<String, Object> records(String entity);
@@ -60,7 +60,7 @@ public interface BinaryMock {
   Map<String, Object> linked(Context ctx, Object answer);
 
   /** The file that a write carries, or null where its form has none of that field. */
-  File sent(Map<String, Object> fetchdef, byte[] body, String field);
+  Sent sent(Map<String, Object> fetchdef, byte[] body, String field);
 
   /** Makes bytes the file of a slot. */
   void store(String entity, Object id, String slot, byte[] data);
