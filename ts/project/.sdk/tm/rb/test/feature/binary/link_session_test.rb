@@ -223,12 +223,17 @@ module ProjectNameBinaryFarSession
     whole(far)
   end
 
-  add("a stream that declares no bytes and gives some sends no append", "stream") do |_, far|
+  add("a stream that declares no bytes goes as an empty file, and sends no append where it gives some",
+      "stream") do |_, far|
     client = far.s.client(STEPS)
     from = F::Source.new(FILE, 9)
     refused("binary_source_refused") { far.opened(client)[1].put(client.binary.stream(from, { "size" => 0 })) }
     assert_equal [true, 0], [from.ended?, far.nth(1).at]
     assert_operator far.s.took.length, :<, 2
+    next unless %w[ietf tus].include?(far.dialect)
+    _, h = far.opened(client)
+    h.put(client.binary.stream([].each, { "size" => 0 }))
+    assert_nil h.token
   end
 
   add("no stage of an upload shows what the link of its session states for itself") do |_, far|
@@ -436,6 +441,10 @@ module ProjectNameBinaryFarSession
     client.binary.abort(token)
     assert_equal [true, nil, nil], [far.nth(1).gone, h.token, other.token]
     bare(far.s.took.last, *SENT)
+    # One of no slot is ended as direct() asks, where the client allows that.
+    client = far.s.client({}, {}, { "allow" => { "op" => ["load"] } })
+    err = H.refused { client.binary.abort(token.merge("entity" => "link", "slot" => "")) }
+    assert_equal client.direct({ "path" => "/thing" })["err"].message, err.message
   end
 
   add("a client holds nothing of an upload that is done, or whose entity is gone") do |_, far|
@@ -454,6 +463,21 @@ module ProjectNameBinaryFarSession
       GC.start
       far.again(client, { "match" => {} }).token
       open.values.count(&:weakref_alive?) < 2
+    end
+  end
+
+  add("an upload that is over, or has failed, leaves neither its context nor its file") do |dir, far|
+    F.sources(far.s.client, dir, FILE).to_a.product([false, true]).each do |(what, (make, again, _)), fails|
+      far.afresh(nil, fails ? ->(_, got) { got.say(400) } : nil)
+      client = far.s.client({ "session" => { "chunk" => STEP, "attempts" => 1 } })
+      left = F.outliving?(client, make) do |file|
+        _, h = far.opened(client)
+        # A stream gives the bytes of an append once.
+        code = again ? "binary_link_failed" : "binary_source_spent"
+        put = -> { h.put(file, { "size" => SIZE }) }
+        fails ? refused(code, &put) : put.call
+      end
+      refute left, "#{what}#{fails ? ' that fails' : ''}"
     end
   end
 
@@ -582,6 +606,13 @@ module ProjectNameBinaryFarSession
     (PLUGIN.keys - [far.dialect]).select { |one| H.has?(PLUGIN[one]) }.each do |other|
       refused("binary_session_expired") { put.call(url, other) }
     end
+    begin
+      clock = ProjectNameTestFeature.method(:now_ms)
+      ProjectNameTestFeature.define_singleton_method(:now_ms) { clock.call + 86_400_000 }
+      assert_equal 404, refused("binary_session_expired") { put.call(url, far.dialect) }.status
+    ensure
+      ProjectNameTestFeature.define_singleton_method(:now_ms, clock)
+    end
 
     # Neither appends before each has read that the session holds nothing.
     utility = client.get_root_ctx.utility
@@ -641,6 +672,15 @@ module ProjectNameBinaryFarSession
     h.put(FILE)
     whole(far)
     assert_equal({ "id" => "far-1", "name" => "take.bin" }, h.info["answer"])
+  end
+
+  add("an answer that is no JSON tells of none", of: %w[google graph]) do |_, far|
+    status = far.dialect == "graph" ? 200 : 201
+    far.afresh(nil, ->(number, got) { number == 3 && got.say(status, {}, "it is there") })
+    _, h = far.opened(far.s.client(STEPS))
+    h.put(FILE)
+    whole(far)
+    assert_nil h.info["answer"]
   end
 
   add("a link of the caller's own opens a session, and its token names it") do |_, far|

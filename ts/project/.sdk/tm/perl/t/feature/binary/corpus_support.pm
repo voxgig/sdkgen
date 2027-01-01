@@ -147,7 +147,8 @@ sub run_section {
         if defined $lacking;
       $ran++;
       my @found;
-      push @found, "threw: $@" unless eval { @found = $kind{run}->($raw); 1 };
+      local $SIG{__WARN__} = sub { push @found, "warned: $_[0]" };
+      push @found, "threw: $@" unless eval { push @found, $kind{run}->($raw); 1 };
       Test::More::ok(!@found, $kase->{name}) or Test::More::diag(map { "$kase->{name}: $_\n" } @found);
     }
     Test::More::diag("$section: ran $ran of " . @cases . ' case(s)');
@@ -264,7 +265,7 @@ sub _answer {
   my $said = $self->_sure(sub { $self->reply($want, $res, $got) });
   my $text = $self->bytes_of($said->{body});
   my $status = $said->{status} // 200;
-  my $read = sub { '' eq $text ? undef : Voxgig::Struct::parse_json($text) };
+  my $read = sub { local $SIG{__WARN__} = sub { }; '' eq $text ? undef : Voxgig::Struct::parse_json($text) };
   my $headers = $said->{headers} || {};
   # A body that is no JSON is marked, as the SDK's own transport marks it, and a
   # download is a stream.

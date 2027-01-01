@@ -170,6 +170,8 @@ sub json_of {
   my $read = $response->{json_func};
   return scalar eval { $read ? $read->() : undef } if $response->{json_only} && !$response->{stream};
   my $text = ProjectNameUtilities::json_text(ProjectNameUtilities::bounded_text($response, $ANSWER_MAX));
+  # Text that is no JSON is not worth a warning.
+  local $SIG{__WARN__} = sub { };
   return $text =~ /\S/ ? scalar eval { Voxgig::Struct::parse_json($text) } : undef;
 }
 
@@ -202,7 +204,8 @@ sub handed_by {
   } @ways;
   return $held if $held;
   my $option = $ProjectNameOption::OPTION{'allow.op'};
-  die $ctx->make_error('point_op_allow', 'Operation "' . join(':', grep { defined } @{ $ways[0] }{qw(op action)})
+  my @named = @{ $ways[0] }{qw(op action)};
+  die $ctx->make_error('point_op_allow', 'Operation "' . join(':', grep { defined } @named)
     . "\" not allowed by SDK option $option->{path} value: \""
     . ProjectNameOption::listed(ProjectNameOption::option($ctx, $option)) . '"');
 }

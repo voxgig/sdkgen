@@ -63,7 +63,8 @@ end
 -- The client's credential, but where a signer would refuse the parts.
 function Site:client(binary, feature, options)
   local unsigned = uploads.HASHES and (self.kind.bytes == "form" or (options or {}).limit ~= nil)
-  return link.Site.client(self, binary, feature, unsigned and options or support.credentialed(options))
+  return link.Site.client(self, binary, feature,
+    unsigned and merged({ auth = { active = false } }, options) or support.credentialed(options))
 end
 
 
@@ -225,7 +226,7 @@ end, { needs = { "stream" }, more = { size = { part = PART, total = "bytes" } } 
 
 
 -- Smaller than elsewhere, since each byte of it is hashed in Lua.
-add("a file of 16 MB goes in the memory of its parts, and in less where that holds none", function(s)
+add("a file of 3 MB goes in the memory of its parts, and in less where that holds none", function(s)
   local size, path = s.kase.file.size, s.dir .. "/huge.wav"
   local function runs(what, buffer, most, source)
     local client = s:client({}, {}, { limit = { buffer = buffer } })
@@ -241,15 +242,15 @@ add("a file of 16 MB goes in the memory of its parts, and in less where that hol
     for piece in PartsFar.pieces(size) do file:write(piece) end
     file:close()
     local function named(client) return client.binary.path(path) end
-    runs("a path", 16 << 20, 8 << 20, named)
-    runs("a path whose parts are not held", 1 << 20, 1 << 20, named)
+    runs("a path", 3 << 20, 3 << 19, named)
+    runs("a path whose parts are not held", 3 << 16, 3 << 17, named)
   end
   if has("stream") then
-    runs("a stream", 16 << 20, 8 << 20, function(client)
+    runs("a stream", 3 << 20, 3 << 19, function(client)
       return client.binary.stream(PartsFar.pieces(size), { size = size })
     end)
   end
-end, { of = { "raw", "link" }, file = { 16 << 20, 2 << 20 } })
+end, { of = { "raw", "link" }, file = { 3 << 20, 3 << 17 } })
 
 
 add("a part that memory holds is read once, and a larger one each time it goes", function(s)

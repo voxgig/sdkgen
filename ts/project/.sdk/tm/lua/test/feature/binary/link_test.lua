@@ -316,22 +316,24 @@ add("read", "what a wrapper of a program's own sends once its call is over is as
 end)
 
 
-add("read", "a link asked for again goes under a key of its own", { "again", "idempotency" }, function(s)
+for _, way in ipairs({ "read", "write" }) do add(way, "a link asked for again goes under a key of its own",
+  { "again", "idempotency" }, function(s)
   local keys = s.ref.point.method ~= "GET" and { "", "mine" } or { "mine" }
   for _, name in ipairs({ "idempotency-key", "x-once" }) do
     local client = s:client(nil, { idempotency = { active = true, header = name } })
     for _, key in ipairs(keys) do
       s:plan({ holds = { { "say", 403 } } })
       local _, h = s:on(client)
-      assert.are.equal(WHOLE, sum(assert(h:bytes(nil, { headers = key ~= "" and { [name] = key } or {} }))))
+      local ctrl = { headers = key ~= "" and { [name] = key } or {} }
+      if way == "write" then assert(h:put(FILE, {}, ctrl)) else assert.are.equal(WHOLE, sum(assert(h:bytes(nil, ctrl)))) end
       local sent = header_of(s:asked(), name)
       assert.is_true(#sent == 2 and sent[1] ~= sent[2] and sent[1] ~= "" and sent[2] ~= "", shown(sent))
       assert.is_false(has_text(",", sent[1] .. sent[2]))
       if #keys == 2 then assert.are.equal(sent[2], support.record(client, "idempotency").last) end
-      for _, req in ipairs(s:took()) do link.bare(req) end
+      for _, req in ipairs(s:took()) do link.bare(req, "content-length", "content-type") end
     end
   end
-end)
+end) end
 
 
 add("read", "a file that is not ready is waited for as long as it says, where nothing limits that", {}, function(s)
@@ -778,6 +780,19 @@ for _, way in ipairs({ "read", "write" }) do
 end
 
 
+add("write", "a write lets go of its file as it ends, before any collection", {}, function(s)
+  for _, fails in ipairs({ false, true }) do
+    s:plan({ holds = { [0] = fails and { "say", 500 } or nil } })
+    local client, seen = s:client(), {}
+    link.hooked(client, function(_, ctx) seen[#seen + 1] = transfer.call_transfer(ctx) end)
+    local function call() return moves(s, client) end
+    if fails then refused("binary_link_failed", call) else call() end
+    assert.is_true(#seen > 0)
+    for _, moved in ipairs(seen) do assert.is_nil(moved.source) end
+  end
+end)
+
+
 for _, words in ipairs({ { "read", "PUT", "read with GET" },
   { "write", "GET", "written with PUT or POST or PATCH" } }) do
   add(words[1], "a link for another method, and a call without one, are told of in words", {}, function(s)
@@ -803,6 +818,15 @@ add("write", "no stage of a call shows the form that its link states", { "form",
   moves(s, client)
   assert.are.same({}, stages)
   assert.is_true(has_text(OWN, s:took()[1].body))
+end)
+
+
+add("read", "in test mode a link comes in a header where the model names one", {}, function(s)
+  if s:asks() == 0 then return end
+  link.with(s.ref, { url = "header:X-Take" }, function(by)
+    local _, h = by:on(by:offline())
+    assert.are.equal(WHOLE, sum(assert(h:bytes())))
+  end)
 end)
 
 
@@ -905,6 +929,17 @@ add("write", "a source that fails, or is not as long as it says, ends the call b
     assert.is_true(case[2] ~= 0 or #took == 0)
     for _, req in ipairs(took) do assert.is_falsy(req.whole, "the far end has it whole") end
   end
+end)
+
+
+add("write", "a stream that declares no bytes and gives some is not sent to the link", { "stream" }, function(s)
+  local client, path = s:client(), s.dir .. "/take.wav"
+  support.spew(path, FILE)
+  local file = assert(io.open(path, "rb"))
+  refused("binary_source_refused", function()
+    return moves(s, client, nil, client.binary.stream(file, { size = 0 }))
+  end)
+  assert.are.same({ "closed file", {} }, { io.type(file), s:took() })
 end)
 
 
@@ -1063,6 +1098,21 @@ add("write", "a file's request is tried again only where that stores it once", {
       local took = s:took()
       assert.are.same({ twice and 2 or 1, WHOLE }, { #took, took[#took].sum }, method .. " of " .. source[1])
     end
+  end
+end)
+
+
+add("write", "a stream that cannot go again is told of with what its request failed of", { "retry", "stream" },
+  function(s)
+  local client = s:client(nil, { retry = { active = true, delay = { min = 1, max = 2 } } })
+  s.states.method = "PUT"
+  for why, rule in pairs({ ["failed (status 503)"] = { "say", 503 }, ["failed (closed"] = { "lose" } }) do
+    s:plan({ holds = { [0] = rule } })
+    local _, h = s:on(client)
+    local source = client.binary.stream(link.let(FILE))
+    local cause = refused("binary_source_spent", function() return h:put(source) end, why):cause()
+    local told = type(cause) == "table" and (cause.msg or "status " .. tostring(cause.status) .. ")") or tostring(cause)
+    assert.is_truthy(("failed (" .. told):find(why, 1, true), told)
   end
 end)
 
@@ -1299,6 +1349,23 @@ add("own", "what is no URL of a file, or is over, is refused before a request th
     refused("binary_link_expired", function() return client.binary.link(s.url, { expires = over }):bytes() end)
   end
   assert.are.same({ 0, 0 }, s:counts())
+end)
+
+
+add("own", "an end is read in each form that a far end writes a time in", {}, function()
+  local request = require("feature.binary.plugin.indirect.link_request")
+  for _, case in ipairs({ { "2026-08-31T10:00:00Z", "2026-08-31T10:00:00.000Z" },
+    { "2026-08-31T10:00:00.25-05:30", "2026-08-31T15:30:00.250Z" },
+    { "2026-12-31T23:59:59+02:00", "2026-12-31T21:59:59.000Z" }, { "2000-02-29", "2000-02-29T00:00:00.000Z" },
+    { "2100-03-01T00:00", "2100-03-01T00:00:00.000Z" }, { "2026-08-31T24:00:00Z", "2026-09-01T00:00:00.000Z" },
+    { "Mon, 31 Aug 2026 10:00:00 GMT", "2026-08-31T10:00:00.000Z" },
+    { "Mon Aug 31 10:00:00 2026", "2026-08-31T10:00:00.000Z" }, { "2026-13-01" }, { "2026-00-10" },
+    { "2026-08-00" }, { "2026-08-31T25:00:00Z" }, { "2026-08-31T10:60:00Z" }, { "2026-08-31T10:00:61Z" },
+    { "2026-08-31T24:00:01Z" }, { "Mon, 31 Foo 2026 10:00:00 GMT" }, { "soon" } }) do
+    local text, want = case[1], case[2]
+    local ends = request.end_of(text)
+    assert.are.equal(want, ends and request.iso_time(ends.at) or nil, text)
+  end
 end)
 
 

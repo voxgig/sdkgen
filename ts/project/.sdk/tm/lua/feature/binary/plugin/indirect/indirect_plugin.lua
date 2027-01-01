@@ -369,10 +369,12 @@ function LinkCall:write(source, opts, ctrl)
     self:_sessions()
     self:run(opts, ctrl)
   end)
-  -- A stream that no request came to read is let go all the same.
+  -- A stream that no request came to read is let go all the same. This call and its
+  -- transfer hold each other until a collection, and the file goes from them now.
   if held ~= nil and type(held.release) == "function" then
     pcall(held.release, held)
   end
+  transfer.source = nil
   if not ok then
     raise(err)
   end

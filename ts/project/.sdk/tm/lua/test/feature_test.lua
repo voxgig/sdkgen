@@ -1152,6 +1152,16 @@ describe("feature", function()
       assert.are.equal(2, h.client._cache.bypass)
     end)
 
+    it("does not cache an answer that says to ask again", function()
+      local rec = recording_server(function(n)
+        return make_response(202, { n = n }, n == 2 and {} or { ["Retry-After"] = "1" })
+      end)
+      local h, seen = make_client({ features = { { name = "cache" } }, server = rec.server }), {}
+      for i = 1, 3 do seen[i] = h.op({ op = "load", path = "/w" }).data.n end
+      assert.are.same({ 1, 2, 2 }, seen)
+      assert.are.same({ hit = 1, miss = 1, bypass = 1 }, h.client._cache)
+    end)
+
     it("asks each time for the answer of a point that hands out a link to a file", function()
       local rec = recording_server(function(n)
         return make_texted('{"url":"https://files.example.test/e1?sig=' .. n .. '"}')

@@ -1069,6 +1069,15 @@ if (has_feature('cache')) {
     is(scalar @$calls, 2, 'cache does not cache a non-2xx');
     is($h->track('_cache')->{bypass}, 2, 'cache tracked 2 bypasses');
   }
+  {
+    my ($server) = recording_server(sub {
+      return (make_response(202, { 'n' => $_[0] }, 2 == $_[0] ? {} : { 'Retry-After' => '1' }), undef);
+    });
+    my $h = harness([fspec('cache')], server => $server);
+    is_deeply([map { $h->op('path' => '/w')->{data}{n} } 1 .. 3], [1, 2, 2],
+      'cache: an answer that says to ask again is not stored');
+    is_deeply($h->track('_cache'), { 'hit' => 1, 'miss' => 1, 'bypass' => 1 }, 'cache counted one of each');
+  }
 
   my $written = sub { Voxgig::Struct::jsonify($_[0], { 'indent' => 0 }) };
 

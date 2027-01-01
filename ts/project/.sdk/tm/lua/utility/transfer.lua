@@ -678,7 +678,7 @@ function M.body_spent(ctx, res, err, again)
     or ("status " .. tostring(res and res["status"]))
   local spent = ctx:make_error("binary_source_spent", "The request failed (" .. why ..
     ") and is not " .. again .. ": its body is a stream, which cannot be sent again.")
-  spent.cause = err or res
+  if type(spent.cause) == "function" then spent:cause(err or res) else spent.cause = err or res end
   return spent
 end
 

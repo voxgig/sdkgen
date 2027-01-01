@@ -9,6 +9,7 @@ local support = require("test.feature.binary.binary_support")
 local link = require("test.feature.binary.link_support")
 local LinkFar = require("test.feature.binary.link_far")
 local BinaryHandle = require("utility.codec.handle")
+local helpers = require("core.helpers")
 local sha = require("utility.sha")
 
 local BUSTED = { describe = describe, it = it, pending = pending, teardown = teardown }
@@ -110,9 +111,10 @@ add("each thing that holds a file goes in appends of a stated length, and nothin
 end)
 
 
--- Its digest is reckoned as it goes, so the largest goes where a dialect limits an append.
+-- A file's digest is reckoned as it goes, in Lua. One beyond a dialect's limit goes without.
 add("a large file goes in constant memory, and no more at once than its dialect takes", { "stream", "fs" }, function(s)
-  local size = s.dialect == "graph" and LinkFar.HUGE or 8 << 20
+  local size, new_hash = s.dialect == "graph" and LinkFar.HUGE or 4 << 20, sha.new_hash
+  local function none() return { update = none, copy = none, raw = function() return string.rep("\0", 32) end } end
   local client, path = s:client({ session = { chunk = 2 * size } }), s.dir .. "/huge.bin"
   local by, file = client.binary, assert(io.open(path, "wb"))
   for piece in LinkFar.pieces(size) do file:write(piece) end
@@ -124,11 +126,14 @@ add("a large file goes in constant memory, and no more at once than its dialect 
   for name, make in pairs(ways) do
     afresh(s)
     local h = opened(s, client)
-    local most = link.held_by(function() assert(h:put(make())) end)
+    if s.dialect == "graph" then sha.new_hash = none end
+    local ok, most = pcall(link.held_by, function() assert(h:put(make())) end)
+    sha.new_hash = new_hash
+    if not ok then error(most, 0) end
     local one = s:session()
     assert.are.same({ size, size, s.dialect == "graph" and { 62586880, 4521984 } or { size } },
       { one.size, one.same, one.took }, name)
-    assert.is_true(most < link.LITTLE, name .. " held " .. most)
+    assert.is_true(most < math.min(link.LITTLE, size // 4), name .. " held " .. most)
   end
 end)
 
@@ -195,7 +200,8 @@ add("a stream whose size the option states goes by the link where its operation 
 end)
 
 
-add("a stream that declares no bytes and gives some sends no append, and is let go", { "stream" }, function(s)
+add("a stream that declares no bytes goes as an empty file, and sends no append where it gives some", { "stream" },
+  function(s)
   local client, path = s:client(STEPS), s.dir .. "/some.bin"
   support.spew(path, FILE)
   local h, file = opened(s, client), assert(io.open(path, "rb"))
@@ -203,6 +209,10 @@ add("a stream that declares no bytes and gives some sends no append, and is let 
   assert.are.equal("closed file", io.type(file))
   assert.is_true(#s:took() < 2, "no append goes")
   assert.are.equal(0, (s:session() or { size = 0 }).size)
+  if VENDOR[s.dialect] then return end
+  h = opened(s, client)
+  assert(h:put(client.binary.stream(link.let(), { size = 0 })))
+  assert.is_nil(h:token())
 end)
 
 
@@ -395,6 +405,10 @@ add("abort() ends the session, and takes its token from every slot that holds it
   assert.is_true(h:token() == nil and other:token() == nil)
   local took = s:took()
   link.bare(took[#took], table.unpack(SENT))
+  -- One of no slot is ended as direct() asks, where the client allows that.
+  client, token.entity, token.slot = s:client(nil, nil, { allow = { op = { "load" } } }), "link", ""
+  local _, err = client.binary.abort(token)
+  assert.are.equal(tostring(client:direct({ path = "/thing" }).err), tostring(err))
 end)
 
 
@@ -552,6 +566,13 @@ add("in test mode a session is one of the mock's own, and takes each byte once",
       refused("binary_session_expired", function() return put(url, other) end)
     end
   end
+  local clock = helpers.now_ms
+  helpers.now_ms = function() return 86400000 + clock() end
+  local ok, err = pcall(function()
+    return refused("binary_session_expired", function() return put(url, s.dialect) end)
+  end)
+  helpers.now_ms = clock
+  assert.are.equal(404, ok and err.status or err)
   -- The one has read that the session holds nothing as the other sends it all.
   first = function() ended = put(url, s.dialect) ~= nil end
   put(url, s.dialect)
@@ -618,6 +639,16 @@ add("a token that no upload wrote is refused before a request goes", {}, functio
   assert.are.same({ 0, 0 }, s:counts())
   assert(client.binary.abort(own))
   assert.is_true(s:session().gone)
+end)
+
+
+add("an answer that is no JSON tells of none", {}, function(s)
+  if not VENDOR[s.dialect] then return end
+  s:plan({ breaks = { [3] = { "say", s.dialect == "graph" and 200 or 201, {}, "it is there" } } })
+  local h = opened(s, s:client(STEPS))
+  assert(h:put(FILE))
+  assert.are.equal(3, #whole(s))
+  assert.is_nil(h:info().answer)
 end)
 
 

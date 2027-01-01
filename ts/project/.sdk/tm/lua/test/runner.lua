@@ -969,6 +969,9 @@ function runner.extended_client(opts, make)
 end
 
 
+-- The name of the set that options choose, by those options: a client says it.
+local chosen = {}
+
 -- The set a client of these options (at their paths) uses, and the scheme of
 -- a set of one. A set is chosen by the values its schemes' slots hold too.
 function runner.set_of(opts)
@@ -989,10 +992,15 @@ function runner.set_of(opts)
     local val = runner.walk(opts, runner.path_of(id))
     if val ~= nil then runner.place(scope, runner.path_of(id), val) end
   end
-  -- Options no client takes use no set; building the client says why.
-  local ok, client = pcall(require("project-name-_sdk").test, nil, scope)
-  if not ok then return nil end
-  local name = runner.walk(client:options(), runner.path_of("auth.scheme"))
+  local said, asked = pcall(json.encode, scope)
+  local name = said and chosen[asked] or nil
+  if name == nil then
+    -- Options no client takes use no set; building the client says why.
+    local ok, client = pcall(require("project-name-_sdk").test, nil, scope)
+    if not ok then return nil end
+    name = runner.walk(client:options(), runner.path_of("auth.scheme"))
+    if said then chosen[asked] = name end
+  end
   for _, set in ipairs(sets()) do
     if set.name == name then return set end
   end

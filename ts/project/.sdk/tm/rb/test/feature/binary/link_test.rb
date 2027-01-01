@@ -18,6 +18,7 @@ module ProjectNameBinaryLinkCases
   end
 
   RESUMES = %w[fs resume].freeze
+  FEATURES = %i[audit idempotency metrics proxy retry secrets timeout].freeze
   # The headers of a request that carries a file.
   SENT = %w[accept-encoding content-length content-type transfer-encoding].freeze
 
@@ -311,6 +312,38 @@ module ProjectNameBinaryLinkCases
         refused("binary_link_expired", says) { way == "read" ? h.bytes : h.put(F::FILE) }
       end
     end
+
+    add(way, "a call that is over, or has failed, leaves neither its context nor its file") do |dir, s|
+      none = -> {}
+      calls = { "bytes()" => [none, ->(h, _) { h.bytes }] }
+      calls["stream()"] = [none, ->(h, _) { h.stream.each { |_| nil } }] if H.has?("stream")
+      if way == "write"
+        calls = F.sources(s.client, dir).transform_values { |(make, _, _)| [make, ->(h, file) { h.put(file) }] }
+      end
+      calls.to_a.product([false, true]).each do |(what, (make, run)), fails|
+        s.holds = fails ? ->(_, got) { got.read && got.say(500) } : nil
+        client = s.client
+        left = F.outliving?(client, make) do |file|
+          _, h = s.on(client)
+          fails ? refused("binary_link_failed") { run.call(h, file) } : run.call(h, file)
+        end
+        refute left, "#{what}#{fails ? ' that fails' : ''}"
+        next if way == "read" || fails
+        left = F.outliving?(client, make, []) { |file| s.on(client)[1].put(file) }
+        refute left, "#{what}, where a hook keeps the context"
+      end
+    end
+  end
+
+  add("write", "a write lets go of its file as it ends, before any collection") do |_, s|
+    [false, true].each do |fails|
+      s.holds = fails ? ->(_, got) { got.read && got.say(500) } : nil
+      ctxs = []
+      _, h = s.on(F.hooked(s.client) { |_, ctx| ctxs << ctx })
+      fails ? refused("binary_link_failed") { h.put(F::FILE) } : h.put(F::FILE)
+      moves = ctxs.map { |ctx| ProjectNameUtilities.call_transfer(ctx) }.compact.uniq
+      assert_equal [nil], moves.map { |transfer| transfer["source"] }
+    end
   end
 
   add("write", "no stage of a call shows the form that its link states", :form) do |_, s|
@@ -370,20 +403,23 @@ module ProjectNameBinaryLinkCases
     bare(s.took[0], "accept-encoding")
   end
 
-  add("read", "a link asked for again goes under a key of its own", :again, :idempotency) do |_, s|
-    s.holds = ->(n, got) { n == 1 && got.say(403) }
-    keyed = s.ref.point["method"] != "GET"
-    [nil, "mine"].product(%w[idempotency-key x-once]).each do |key, name|
-      next if key.nil? && !keyed
-      client = s.client({}, { "idempotency" => { "active" => true, "header" => name } })
-      _, h = s.on(client)
-      s.clear
-      assert F::FILE == h.bytes(nil, { "headers" => { name => key }.compact })
-      sent = s.asked.map { |got| got.headers[name] }
-      assert_equal [2, 2], [sent.length, sent.uniq.length], sent.inspect
-      assert sent.none? { |one| one.to_s.empty? || one.include?(",") }, sent.inspect
-      assert_equal sent.last, H.record(client, "idempotency")["last"] if keyed
-      s.took.each { |got| bare(got, "accept-encoding") }
+  %w[read write].each do |way|
+    add(way, "a link asked for again goes under a key of its own", :again, :idempotency) do |_, s|
+      s.holds = ->(n, got) { n == 1 && got.say(403) }
+      keyed = s.ref.point["method"] != "GET"
+      [nil, "mine"].product(%w[idempotency-key x-once]).each do |key, name|
+        next if key.nil? && !keyed
+        client = s.client({}, { "idempotency" => { "active" => true, "header" => name } })
+        _, h = s.on(client)
+        s.clear
+        ctrl = { "headers" => { name => key }.compact }
+        way == "write" ? h.put(F::FILE, {}, ctrl) : assert(F::FILE == h.bytes(nil, ctrl))
+        sent = s.asked.map { |got| got.headers[name] }
+        assert_equal [2, 2], [sent.length, sent.uniq.length], sent.inspect
+        assert sent.none? { |one| one.to_s.empty? || one.include?(",") }, sent.inspect
+        assert_equal sent.last, H.record(client, "idempotency")["last"] if keyed
+        s.took.each { |got| bare(got, "accept-encoding", "content-length", "content-type") }
+      end
     end
   end
 
@@ -433,6 +469,41 @@ module ProjectNameBinaryLinkCases
     s.holds = ->(n, got) { n == 1 && got.say(403) }
     assert F::FILE == s.on(s.client)[1].bytes
     assert_equal "1,2", s.sigs
+  end
+
+  add("read", "each header that a link needs can have a place of its own in the answer") do |_, s|
+    s.facts[0]["headers"] = { "X-Way" => "link.method" }
+    s.states = ->(_) { { "method" => "GET" } }
+    assert F::FILE == s.on(s.client)[1].bytes
+    assert_equal "GET", s.took[0].headers["x-way"]
+  end
+
+  add("read", "an operation that goes without a key is asked again without one", :again) do |_, s|
+    s.holds = ->(n, got) { n == 1 && got.say(403) }
+    assert F::FILE == s.on(s.client)[1].bytes
+    first, again = s.asked.map { |got| got.headers.keys.sort }
+    assert_equal first, again
+  end
+
+  add("read", "an answer that is a list hands out the link of its first record, and an empty one none",
+    :again) do |_, s|
+    client = s.client
+    many = 2
+    utility = client.get_root_ctx.utility
+    inner = utility.transform_response
+    utility.transform_response = ->(ctx) { ctx.result.resdata = [inner.call(ctx)] * many }
+    _, h = s.on(client)
+    assert F::FILE == h.bytes
+    many = 0
+    refused("binary_link_missing") { h.bytes }
+  end
+
+  add("read", "an action is asked for its link, whatever its entity holds", :again) do |_, s|
+    ent, h = s.on(s.client)
+    url = "#{s.far}/files/take?sig=#{H.signature(9)}"
+    ent.data_set(ent.data_get.merge("link" => { "href" => url, "until" => "2999-01-01T00:00:00Z" }))
+    assert F::FILE == h.bytes
+    assert_equal [s.ref.kind == "load" ? 0 : 1, 1], s.counts
   end
 
   add("read", "an answer that is not read is let go, whatever the transport leaves open", :again) do |_, s|
@@ -547,6 +618,13 @@ module ProjectNameBinaryLinkCases
     s.asks.zero? ? refused("binary_link_expired") { h.bytes } : assert(F::FILE == h.bytes)
   ensure
     mock&.define_singleton_method(:now_ms, clock)
+  end
+
+  add("read", "in test mode a link comes in a header where the model names one") do |_, s|
+    next if s.asks.zero?
+    s.facts[0]["url"] = "header:X-Take"
+    _, h = s.on(s.offline)
+    assert F::FILE == h.bytes
   end
 
   add("write", "each thing that holds a file is sent as it is, with its length") do |dir, s|
@@ -804,6 +882,21 @@ module ProjectNameBinaryLinkCases
     end
   end
 
+  add("write", "a stream that cannot go again is told of with what its request failed of", :retry, "stream") do |_, s|
+    client = s.client({}, { "retry" => { "active" => true, "delay" => { "min" => 1, "max" => 2 } } })
+    s.states = ->(_) { { "method" => "PUT" } }
+    { "failed (status 503)" => "503", "failed (EOFError: end of file" => "end of file" }.each do |why, of|
+      s.holds = lambda do |_, got|
+        got.read
+        got.lose(:answer) unless why.include?("status")
+        got.say(503)
+      end
+      _, h = s.on(client)
+      cause = refused("binary_source_spent", why) { h.put(client.binary.stream([F::FILE].each)) }.cause
+      assert_includes cause.is_a?(Hash) ? cause["status"].to_s : cause.to_s, of
+    end
+  end
+
   add("write", "a redirect is followed with the file at the link's own origin, and no other way") do |_, s|
     client = s.client
     [[307, "/files/next", "PUT", true], [308, "/files/next", "POST", true], [302, "/files/next", "POST", false],
@@ -995,6 +1088,22 @@ module ProjectNameBinaryLinkCases
     assert_equal [0, 0], s.counts
   end
 
+  add("own", "an end is read in each form that a far end writes a time in") do
+    { "2026-08-31T10:00:00Z" => "2026-08-31T10:00:00.000Z",
+      "2026-08-31T10:00:00.25-05:30" => "2026-08-31T15:30:00.250Z",
+      "2026-12-31T23:59:59+02:00" => "2026-12-31T21:59:59.000Z", "2000-02-29" => "2000-02-29T00:00:00.000Z",
+      "2100-03-01T00:00" => "2100-03-01T00:00:00.000Z", "2026-08-31T24:00:00Z" => "2026-09-01T00:00:00.000Z",
+      "Mon, 31 Aug 2026 10:00:00 GMT" => "2026-08-31T10:00:00.000Z",
+      "Mon Aug 31 10:00:00 2026" => "2026-08-31T10:00:00.000Z", "2026-13-01" => nil, "2026-00-10" => nil,
+      "2026-08-00" => nil, "2026-08-31T25:00:00Z" => nil, "2026-08-31T10:60:00Z" => nil,
+      "2026-08-31T10:00:61Z" => nil, "2026-08-31T24:00:01Z" => nil, "Mon, 31 Foo 2026 10:00:00 GMT" => nil,
+      "soon" => nil }.each do |text, want|
+      ends = ProjectNameBinaryLinkRequest.end_of(text)
+      got = ends && ProjectNameBinaryLinkRequest.iso_time(ends["at"])
+      want.nil? ? assert_nil(got, text) : assert_equal(want, got, text)
+    end
+  end
+
   add("own", "a link leads to plain http only where that is this machine, from it, or is named") do |_, s, _|
     refusal = lambda do |from, to, opts = {}|
       ctx = s.client({ "hosts" => [] }.merge(opts)).get_root_ctx
@@ -1042,6 +1151,44 @@ module ProjectNameBinaryLinkCases
       said = [{ "status" => 500, "headers" => { "content-type" => type }, "body" => "what it says" }, nil]
       assert_equal quoted, refused("binary_link_failed") { by.bytes }.message.include?("what it says"), type
     end
+  end
+
+  add("own", "its URL is the one that a browser reads in the same text") do |_, s, _|
+    of = s.offline.binary.method(:link)
+    of.call("HTTPS://Files.example.test:443/a b/\u00e9\\take?sig='\"\u00e9").put("a take")
+    assert_equal "a take", of.call("https://files.example.test/a%20b/%C3%A9/take?sig=%27%22%C3%A9").bytes
+    of.call("https://files.example.test?sig=1").put("one")
+    assert_equal "one", of.call("https://files.example.test/?sig=1").bytes
+    assert_equal 404, H.refused { of.call("https://files.example.test:80/?sig=1").bytes }.status
+  end
+
+  add("own", "what the client allows holds it as it holds direct()") do |_, s, url|
+    [{ "op" => ["load"] }, { "method" => ["PUT"] }].each do |allow|
+      client = s.client({}, {}, { "allow" => allow })
+      raw = client.direct({ "path" => "/thing" })["err"]
+      err = H.refused { client.binary.link(url).bytes }
+      assert_equal raw.code, err.code
+      assert err.message.end_with?(raw.message), err.message
+    end
+    assert_equal [0, 0], s.counts
+  end
+
+  add("own", "at the API it carries what direct() sends, the credential of a provider too", :secrets) do |_, s, _|
+    schemes = H::CONFIG["schemes"] || []
+    next if schemes.empty?
+    found = Object.new
+    found.define_singleton_method(:lookup) { |_name| H::SECRETS[0] }
+    found.define_singleton_method(:describe) { "the case" }
+    client = s.client({}, { "secrets" => { "active" => true, "providers" => [found] } },
+      { "auth" => { "active" => true } })
+    client.direct({ "path" => "/files/take" })
+    assert F::FILE == client.binary.link("#{s.api}/files/take").bytes
+    # A signature is of its one request, and the two accept each its own answer.
+    signer = schemes[0].dig("hmac", "header").to_s.downcase
+    raw, own = s.took.map do |got|
+      [got.path, got.headers.key?(signer), got.headers.except(signer, "accept", "accept-encoding")]
+    end
+    assert_equal raw, own
   end
 
   add("own", "one that is about to end is used to its end", *RESUMES) do |dir, s, url|
@@ -1100,7 +1247,8 @@ module ProjectNameBinaryLinkCases
   def self.cases(way, ref)
     forms = (H::PROBE.get_utility.codec || {})["multipart"].respond_to?(:call)
     can = { form: forms, end: !ref.complete.nil?, again: ref.kind != "record" }
-    ALL[way].select { |_, needs, _| needs.all? { |one| one.is_a?(String) ? H.has?(one) : can.fetch(one) { H.featured?(one.to_s) } } }
+    FEATURES.each { |name| can[name] = H.featured?(name.to_s) }
+    ALL[way].select { |_, needs, _| needs.all? { |one| one.is_a?(String) ? H.has?(one) : can.fetch(one) } }
       .map do |name, needs, run|
         more = { "fields" => needs.include?(:form) ? "link.fields" : nil, "complete" => needs.include?(:end) ? ref.complete : nil }
         [name, ref, more, run]

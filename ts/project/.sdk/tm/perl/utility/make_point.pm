@@ -154,7 +154,8 @@ sub _select_point {
   if ($barred) {
     my $allow_op = ProjectNameOption::listed(
       ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{'allow.op'}));
-    my $named = join(':', grep { defined } @$barred{qw(op action)});
+    my @named = @$barred{qw(op action)};
+    my $named = join(':', grep { defined } @named);
     return (undef, $ctx->make_error('point_op_allow', "Operation \"$named\" not allowed by SDK option "
       . $ProjectNameOption::OPTION{'allow.op'}{path} . " value: \"$allow_op\""));
   }

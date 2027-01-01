@@ -81,6 +81,8 @@ local function make_error_util(ctx, err)
     sdk_err.resume = ctx.utility.clean(ctx, err.resume)
   end
 
+  if type(err) == "table" and type(err.cause) == "function" then sdk_err:cause(err:cause()) end
+
   Control.failed(ctx.ctrl, sdk_err)
 
   -- Fire PreUnexpected so features hooked on it record error paths that
