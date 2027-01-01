@@ -1882,6 +1882,9 @@ func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 			binary := map[string]any{"active": true, "connect": 300, "idle": 20000}
 			for _, on := range [][]string{{}, {"timeout"}, {"timeout", "retry"}} {
 				feature := map[string]any{"binary": binary}
+				if featured("retry") {
+					feature["retry"] = map[string]any{"active": false}
+				}
 				for _, name := range on {
 					if featured(name) {
 						feature[name] = map[string]any{"active": true}

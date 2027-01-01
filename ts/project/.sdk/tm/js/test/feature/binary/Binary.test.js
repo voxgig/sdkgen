@@ -4468,7 +4468,7 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
     add('a connection that is never made ends at the connect limit', async () => {
       for (const on of [[], ['timeout'], ['retry', 'timeout']].filter((names) => names.every(featured))) {
         const sdk = client(slowBase.replace('http:', 'https:'), { connect: 300, idle: 20000 }, {},
-          Object.fromEntries(on.map((name) => [name, { active: true }])))
+          { ...unretried(), ...Object.fromEntries(on.map((name) => [name, { active: true }])) })
         const forms = [FILE, ...has('stream') ?
           [sdk.binary.stream((async function* () { yield FILE })(), { size: FILE.byteLength })] : []]
         for (const form of forms) {
