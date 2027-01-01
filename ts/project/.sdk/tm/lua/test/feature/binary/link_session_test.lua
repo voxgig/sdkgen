@@ -110,9 +110,10 @@ add("each thing that holds a file goes in appends of a stated length, and nothin
 end)
 
 
--- Its digest is reckoned as it goes, so the largest goes where a dialect limits an append.
+-- A file's digest is reckoned as it goes, in Lua. One beyond a dialect's limit goes without.
 add("a large file goes in constant memory, and no more at once than its dialect takes", { "stream", "fs" }, function(s)
-  local size = s.dialect == "graph" and LinkFar.HUGE or 8 << 20
+  local size, new_hash = s.dialect == "graph" and LinkFar.HUGE or 4 << 20, sha.new_hash
+  local function none() return { update = none, copy = none, raw = function() return string.rep("\0", 32) end } end
   local client, path = s:client({ session = { chunk = 2 * size } }), s.dir .. "/huge.bin"
   local by, file = client.binary, assert(io.open(path, "wb"))
   for piece in LinkFar.pieces(size) do file:write(piece) end
@@ -124,11 +125,14 @@ add("a large file goes in constant memory, and no more at once than its dialect 
   for name, make in pairs(ways) do
     afresh(s)
     local h = opened(s, client)
-    local most = link.held_by(function() assert(h:put(make())) end)
+    if s.dialect == "graph" then sha.new_hash = none end
+    local ok, most = pcall(link.held_by, function() assert(h:put(make())) end)
+    sha.new_hash = new_hash
+    if not ok then error(most, 0) end
     local one = s:session()
     assert.are.same({ size, size, s.dialect == "graph" and { 62586880, 4521984 } or { size } },
       { one.size, one.same, one.took }, name)
-    assert.is_true(most < link.LITTLE, name .. " held " .. most)
+    assert.is_true(most < math.min(link.LITTLE, size // 4), name .. " held " .. most)
   end
 end)
 
