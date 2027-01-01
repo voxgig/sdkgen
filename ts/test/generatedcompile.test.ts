@@ -7213,6 +7213,14 @@ const FILE_CORPUS_LANES: FileCorpusLane[] = [
     beyond: ['connect and idle hold the request for the file', 'write: connect and idle hold the request for the file',
       'tus: a session that does not answer in time is given up on'],
   },
+  {
+    ...CORPUS_LANES.find((lane) => 'java' === lane.target)!,
+    runners: {
+      LinkCorpus: 'test/feature/binary/LinkCorpusTest.java',
+      PartsCorpus: 'test/feature/binary/PartsCorpusTest.java',
+    },
+    command: (name) => maven(['-Dtest=' + name + 'Test']),
+  },
 ]
 
 describe('the file sections of the corpus run from a generated SDK', () => {
@@ -22445,7 +22453,7 @@ const LINK_SESSION_LINE = /binary: linked sessions ran (\d+) case\(s\), (\d+) fa
 
 // The targets whose handles move a file by a link that an API hands out: their
 // lanes' model holds such links and turns the plugin on.
-const INDIRECT_TARGETS = ['go', 'js', 'php', 'py', 'ts']
+const INDIRECT_TARGETS = ['go', 'java', 'js', 'php', 'py', 'ts']
 
 // Those whose generated SDK this process can load.
 const LOADED_TARGETS = INDIRECT_TARGETS.filter((target) => ['js', 'ts'].includes(target))
@@ -23046,6 +23054,46 @@ public class BinaryOffProbe {
 `
 
 
+// LINK_OFF_PROBE, in Java.
+const LINK_OFF_PROBE_JAVA = `
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.function.BiFunction;
+import java.util.function.Supplier;
+
+public class BinaryOffProbe {
+  interface Call { void run() throws Exception; }
+
+  public static void main(String[] args) throws Exception {
+    String url = "http://127.0.0.1:1/take";
+    Map<String, Object> record = Map.of("id", "c01", "link", Map.of("href", url));
+    BiFunction<String, Map<String, Object>, Object> fetch = (to, def) -> Map.of("status", 200,
+        "headers", Map.of("content-type", "application/json"), "json", (Supplier<Object>) () -> record);
+    SDKCLASS client = new SDKCLASS(Map.of("base", "http://127.0.0.1:1", "system", Map.of("fetch", fetch)));
+    var clip = client.Clip(null);
+    clip.match(Map.of("id", "c01"));
+    var audio = clip.binary("audio");
+    List<String> codes = new ArrayList<>();
+    for (Call call : List.<Call>of(() -> audio.bytes(), () -> audio.save("x"), () -> audio.put(new byte[1]),
+        () -> audio.link("read"), () -> audio.link("write"), () -> client.binary.link(url))) {
+      try {
+        call.run();
+        codes.add("none");
+      }
+      catch (Exception err) {
+        codes.add(err.getMessage().contains("indirect plugin")
+            ? String.valueOf(err.getClass().getField("code").get(err)) : err.getMessage());
+      }
+    }
+    var answered = client.Clip(null).load(Map.of("id", "c01", "$action", "audio"), null);
+    Map<?, ?> link = (Map<?, ?>) ((Map<?, ?>) answered.data()).get("link");
+    System.out.println("LINK-OFF " + String.join(",", codes) + " " + url.equals(link.get("href")));
+  }
+}
+`
+
+
 // The kotlin form of BINARY_OFF_PROBE, as a test the lane runs by name: an
 // SDK without the binary feature refuses save(), stream(), binary.path() and
 // binary.stream() by name.
@@ -23550,13 +23598,15 @@ const BINARY_LANES: BinaryLane[] = [
       const built = run(toolchain('javac')!, ['-d', classes, ...sources], sdkroot)
       return built.ok ? null : 'generated source does not compile:\n' + tail(built.out)
     },
-    command: () => null == toolchain('javac') ? null : maven(['-Dtest=BinaryTest']),
-    probe: (sdkroot) => {
+    command: () => null == toolchain('javac') ? null
+      : maven(['-Dtest=BinaryTest,LinkTest,LinkSessionTest,PartsSessionTest']),
+    probe: (sdkroot, script) => {
       const sdk = Fs.readdirSync(Path.join(sdkroot, 'core')).find((f) => /.SDK\.java$/.test(f))!
       const pkg = /^package\s+([\w.]+)\s*;/m.exec(
         Fs.readFileSync(Path.join(sdkroot, 'core', sdk), 'utf8'))![1]
       Fs.writeFileSync(Path.join(sdkroot, 'BinaryOffProbe.java'),
-        BINARY_OFF_PROBE_JAVA.replace(/SDKCLASS/g, pkg + '.' + sdk.replace(/\.java$/, '')))
+        (LINK_OFF_PROBE === script ? LINK_OFF_PROBE_JAVA : BINARY_OFF_PROBE_JAVA)
+          .replace(/SDKCLASS/g, pkg + '.' + sdk.replace(/\.java$/, '')))
       const classes = Path.join(sdkroot, 'zz-classes')
       const built = run(toolchain('javac')!, ['-cp', classes, '-d', classes,
         'BinaryOffProbe.java'], sdkroot)

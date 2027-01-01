@@ -15,6 +15,8 @@ formSuite('partscases', {
     go: ['corpus_case', 'corpus_support', 'parts_uploads', 'parts_api', 'parts_corpus'].map((name) => SUITE + name + '_test.go'),
     py: ['corpus_case', 'corpus_support', 'parts_uploads', 'test_parts_corpus'].map((name) => SUITE + name + '.py'),
     php: ['CorpusCase', 'CorpusSupport', 'PartsUploads', 'PartsApi', 'PartsCorpusTest'].map((name) => SUITE + name + '.php'),
+    java: ['CorpusCase', 'CorpusWire', 'CorpusSupport', 'PartsUploads', 'PartsApi', 'PartsCorpusTest']
+      .map((name) => SUITE + name + '.java'),
   },
   form: {
     case: {

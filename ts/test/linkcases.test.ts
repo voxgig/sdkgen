@@ -13,6 +13,8 @@ formSuite('linkcases', {
     go: ['corpus_case', 'corpus_support', 'link_corpus'].map((name) => 'test/feature/binary/' + name + '_test.go'),
     py: ['corpus_case', 'corpus_support', 'test_link_corpus'].map((name) => 'test/feature/binary/' + name + '.py'),
     php: ['CorpusCase', 'CorpusSupport', 'LinkCorpusTest'].map((name) => 'test/feature/binary/' + name + '.php'),
+    java: ['CorpusCase', 'CorpusWire', 'CorpusSupport', 'LinkSupport', 'LinkCorpusTest']
+      .map((name) => 'test/feature/binary/' + name + '.java'),
   },
   form: {
     case: {
