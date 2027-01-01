@@ -7175,6 +7175,15 @@ const FILE_CORPUS_LANES: FileCorpusLane[] = [
       env: nestedTestEnv(),
     }),
   },
+  {
+    ...CORPUS_LANES.find((lane) => 'rb' === lane.target)!,
+    runners: {
+      LinkCorpus: 'test/feature/binary/link_corpus_test.rb',
+      PartsCorpus: 'test/feature/binary/parts_corpus_test.rb',
+    },
+    command: (name) => minitest([Path.join('test', 'feature', 'binary',
+      name.replace('Corpus', '_corpus_test.rb').toLowerCase())]),
+  },
 ]
 
 describe('the file sections of the corpus run from a generated SDK', () => {
@@ -18249,9 +18258,9 @@ describe('the README examples run for a slug carrying the word client', () => {
   })
 
   const readmeLane = async (t: any, lane: any, dir: string, extra?: string, mark = /engine/,
-    shows = 'list example with its required parameters', code?: RegExp, api?: string) => {
+    shows = 'list example with its required parameters', code?: RegExp, api?: string, features?: string[]) => {
     const sdkroot = Path.join(tmp, dir, lane.target)
-    const files = await generateTo(lane.target, sdkroot, extra, undefined,
+    const files = await generateTo(lane.target, sdkroot, extra, features,
       { name: README_SLUG, top: true, api })
     ok(null != files[lane.runner], lane.target + ': ' + lane.runner + ' was not generated')
     ok(String(files['README.md']).includes(README_SLUG),
@@ -18393,6 +18402,14 @@ describe('the README examples run for a slug carrying the word client', () => {
         await readmeLane(t, lane, lane.target + '-match-slot', matchSlotModel(), /box_id/,
           'export job file example', FILE_EXAMPLE)
       })
+
+    if (FILE_CORPUS_LANES.some(({ target }) => target === lane.target)) {
+      test(lane.target + ': the README file examples run for slots that a link moves, or an upload session at one',
+        async (t) => {
+          await readmeLane(t, lane, lane.target + '-links', laneModel(lane.target), /`Clip`.*keep file content/,
+            'slot that a link moves', undefined, undefined, ['test', 'log', 'binary'])
+        })
+    }
 
     // The seed is the suite's own for a file example, and the block's for a mock client it makes.
     const unseeded = /^(?=[\s\S]*\b404\b)(?=[\s\S]*_none\b)/
@@ -22396,7 +22413,10 @@ const LINK_SESSION_LINE = /binary: linked sessions ran (\d+) case\(s\), (\d+) fa
 
 // The targets whose handles move a file by a link that an API hands out: their
 // lanes' model holds such links and turns the plugin on.
-const INDIRECT_TARGETS = ['js', 'ts']
+const INDIRECT_TARGETS = ['js', 'rb', 'ts']
+
+// Those whose generated SDK this process can load.
+const LOADED_TARGETS = INDIRECT_TARGETS.filter((target) => ['js', 'ts'].includes(target))
 
 // The plugins of the dialects that only a link's upload session speaks.
 const LINK_SESSION_PLUGINS = ['session-google', 'session-graph']
@@ -22530,6 +22550,35 @@ tryit.call { ent.binary("audio").stream }
 tryit.call { client.binary.path("x") }
 tryit.call { client.binary.stream([]) }
 puts "BINARY-OFF " + codes.join(",")
+`
+
+
+// LINK_OFF_PROBE, in Ruby.
+const LINK_OFF_PROBE_RB = `
+require_relative 'Demo_sdk'
+url = "http://127.0.0.1:1/take"
+client = DemoSDK.new({ "base" => "http://127.0.0.1:1", "system" => { "fetch" => lambda { |_url, _fetchdef|
+  [{ "status" => 200, "headers" => { "content-type" => "application/json" },
+     "json" => -> { { "id" => "c01", "link" => { "href" => url } } } }, nil]
+} } })
+codes = []
+tryit = lambda do |&fn|
+  fn.call
+  codes << "none"
+rescue DemoError => e
+  codes << (e.message.include?("indirect plugin") ? e.code : e.message)
+end
+clip = client.Clip
+clip.match_set({ "id" => "c01" })
+audio = clip.binary("audio")
+tryit.call { audio.bytes }
+tryit.call { audio.save("x") }
+tryit.call { audio.put("\\0") }
+tryit.call { audio.link("read") }
+tryit.call { audio.link("write") }
+tryit.call { client.binary.link(url) }
+answered = client.Clip.load({ "id" => "c01", "$action" => "audio" })
+puts "LINK-OFF #{codes.join(",")} #{url == answered.data_get["link"]["href"]}"
 `
 
 
@@ -23126,14 +23175,12 @@ const BINARY_LANES: BinaryLane[] = [
     needs: 'ruby with minitest',
     core: /^utility\/binary\.rb$/,
     prepare: () => null,
-    command: () => {
-      const rb = toolchain('ruby')
-      if (null == rb || !probeOk(rb, ['-e', 'require "minitest/autorun"'])) return null
-      return { bin: rb, args: [Path.join('test', 'feature', 'binary', 'binary_test.rb')], env: rubyEnv() }
-    },
-    probe: (sdkroot) => {
-      Fs.writeFileSync(Path.join(sdkroot, 'probe.rb'), BINARY_OFF_PROBE_RB.replace('puts "BINARY-OFF',
-        'tryit.call { client.Upload.send("x") } if client.respond_to?(:Upload)\nputs "BINARY-OFF'))
+    command: () => minitest(['-e',
+      '%w[binary link link_session parts_session].each { |name| require "./test/feature/binary/#{name}_test" }']),
+    probe: (sdkroot, script) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.rb'), LINK_OFF_PROBE === script ? LINK_OFF_PROBE_RB :
+        BINARY_OFF_PROBE_RB.replace('puts "BINARY-OFF',
+          'tryit.call { client.Upload.send("x") } if client.respond_to?(:Upload)\nputs "BINARY-OFF'))
       return run(toolchain('ruby')!, ['probe.rb'], sdkroot, rubyEnv())
     },
   },
@@ -23724,7 +23771,7 @@ async function showsUrl(app: any, run: (options: any) => Promise<any>, code: str
 // header, and takes an upload only under the type it signed.
 describe('a file moves by a link to the example app\'s storage', () => {
 
-  for (const target of INDIRECT_TARGETS) {
+  for (const target of LOADED_TARGETS) {
     test(target + ': links to the example app\'s storage move a file past its faults', async (t) => {
       const helpers = await exampleApp(t)
       if (null == helpers) return
@@ -23822,7 +23869,7 @@ describe('a file moves by a link to the example app\'s storage', () => {
 // for them: the grain, the total, one append after another.
 describe('a file goes in an upload session to the example app\'s storage', () => {
 
-  for (const target of INDIRECT_TARGETS) for (const way of APP_SESSIONS) {
+  for (const target of LOADED_TARGETS) for (const way of APP_SESSIONS) {
     test(target + ': a ' + way.dialect + ' session at the example app\'s storage takes a file past its faults', async (t) => {
       const helpers = await exampleApp(t)
       if (null == helpers) return
@@ -23986,7 +24033,7 @@ const APP_PARTS_MODEL = appEpisode('', appMultipart('POST', '/complete', 'multip
 // it has acknowledged where the app is told to.
 describe('a file goes in parts to the example app\'s storage', () => {
 
-  for (const target of INDIRECT_TARGETS) {
+  for (const target of LOADED_TARGETS) {
     test(target + ': an upload in parts at the example app\'s storage takes a file past its faults', async (t) => {
       const helpers = await exampleApp(t)
       if (null == helpers) return
