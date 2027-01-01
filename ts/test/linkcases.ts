@@ -424,6 +424,10 @@ const shared = (way: Way): Case[] => {
       fail([ask(), again(status)], { code: 'binary_link_failed', status, has: [moved, 'not today'] }),
     ])),
 
+    one('a link that stands in a header of its answer is asked for again as any other', [
+      go([ask(), again(), ask(), at_()]),
+    ], { fact: { url: 'header:x-take' } }),
+
     one('a link that can be had once is not asked for again', [
       { do: 'call', wire: [ask()] },
       fail([again()], { code: 'binary_link_expired', status: 403 }),
@@ -570,6 +574,12 @@ const shared = (way: Way): Case[] => {
       go([ask({ url: '/files/take?sig=#SIG1' }), at_(undefined, { to: 'api', url: '#API/files/take?sig=#SIG1' })]),
     ]),
 
+    one('a header that a link states takes the place of the call\'s at the API', [
+      go([ask({ url: '/files/take?sig=#SIG1', headers: { 'X-Call': 'of the link' } }, { headers: { 'x-call': 'of the call' } }),
+        at_(undefined, { to: 'api', url: '#API/files/take?sig=#SIG1', headers: { 'x-call': 'of the link' },
+          lacks: ['of the call'] })], { ctrl: { headers: { 'X-CALL': 'of the call' } } }),
+    ], { fact: { headers: 'link.headers' } }),
+
     one('a link that names its host alone takes no port of the API\'s', [
       go([ask({ url: '//#FARHOST/files/take?sig=#SIG1' }), at_(undefined, { url: at(1) })]),
     ], { origin: { api: 'https://api.example.test:8443' } }),
@@ -632,6 +642,11 @@ const shared = (way: Way): Case[] => {
       fail([ask({ headers: { Authorization: 'Bearer ' + REF } }), at_(refusal(500, 'no entry with ' + REF),
         { headers: { authorization: 'Bearer ' + REF } })], { status: 500, has: ['no entry with'] }),
     ], { fact: { headers: 'link.headers' }, secret: [REF] }),
+
+    one('an error does not show where the answer at a link led', [
+      fail([ask(), at_({ status: 409, headers: { location: '#OTHER/' + REF }, body: 'see #OTHER/' + REF })],
+        { status: 409, has: ['see '] }),
+    ], { feature: [binary({ attempts: 1 }), ...KEEPING], secret: [REF] }),
 
     one('a call that fails shows nothing of the file', [
       'read' === way ? fail([ask(), get({ ...file({ 'content-length': '99' }), body: TAKE })],
@@ -1049,6 +1064,8 @@ const OWN_LINKS: Case[] = [
     { code: 'binary_link_refused', has: ['it is for a GET'] }),
 
   ...WAYS.flatMap((way) => [
+
+    own(way, 'a part that is an empty text is none', { method: '', type: '', digest: '', expires: '' }, [leg(way)]),
 
     own(way, 'an end that is past refuses it', { expires: { in: -1 } }, [], { code: 'binary_link_expired' }),
 
@@ -1704,6 +1721,11 @@ const ietf = (t: Talk): Case[] => {
     ]),
 
     found(), early(saying(d.takes(share, LARGE), { 'upload-complete': '?1' })), unconfirmed(), told(), ...answered(),
+
+    one('a last answer that says nothing of the upload does not say that it is complete', [
+      put([ask(), reads(), first(), second(), last(json(201, ITEM)), reads(LARGE, d.whole(LARGE))], { out: {
+        info: { size: LARGE, status: 204, answer: null }, token: null } }),
+    ]),
 
     one('a refusal that calls the upload complete is the error of the call, and leaves no token', [
       fail([ask(), reads(), first(), second(), last(saying(refusal(422, 'not the file\'s digest'),
