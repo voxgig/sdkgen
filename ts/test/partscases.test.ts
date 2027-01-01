@@ -12,6 +12,7 @@ formSuite('partscases', {
   runners: {
     ts: [SUITE + 'CorpusSupport.ts', SUITE + 'PartsUploads.ts', SUITE + 'PartsCorpus.test.ts'],
     js: [SUITE + 'CorpusSupport.js', SUITE + 'PartsUploads.js', SUITE + 'PartsCorpus.test.js'],
+    rb: [SUITE + 'corpus_support.rb', SUITE + 'parts_uploads.rb', SUITE + 'parts_corpus_test.rb'],
   },
   form: {
     case: {

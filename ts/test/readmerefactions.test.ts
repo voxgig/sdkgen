@@ -116,27 +116,30 @@ describe('the actions section of each REFERENCE', () => {
 
 
   test('says which slot takes the file that an action answers with a link to, where the target has the plugin', async () => {
-    const files = await generateFiles(makeModel(targets, undefined, INDIRECT_MODEL +
-      '\nmain: kit: feature: binary: plugin: indirect: active: true', ['test', 'log', 'binary']), docsRoot({ nodes: [] }))
+    const model = makeModel(targets, undefined, INDIRECT_MODEL +
+      '\nmain: kit: feature: binary: plugin: indirect: active: true', ['test', 'log', 'binary'])
+    const moving = targets.filter((target) => null != model.main.kit.feature.binary.plugin.indirect.def[target])
+    const files = await generateFiles(model, docsRoot({ nodes: [] }))
     const says = targets.filter((target) => files[target + '/REFERENCE.md'].includes('`poster_link` answers with a link ' +
       'to a file. To read the file, use the entity\'s slot `poster`: see Files below.'))
     const word = targets.filter((target) => /link to a file/.test(files[target + '/REFERENCE.md']))
-    deepStrictEqual([says, word], [['js', 'ts'], ['js', 'ts']])
+    deepStrictEqual([says, word], [moving, moving])
     for (const [action, slot] of [['audio_upload_link', 'audio'], ['master_upload_link', 'master']]) {
       const writes = targets.filter((target) => files[target + '/REFERENCE.md'].includes('`' + action + '` answers with ' +
         'a link to a file. To write the file, use the entity\'s slot `' + slot + '`: see Files below.'))
-      deepStrictEqual(writes, ['js', 'ts'], action)
+      deepStrictEqual(writes, moving, action)
     }
   })
 
 
   test('says so of an action that answers with a link to an upload session, where the target speaks its dialect', async () => {
-    const files = await generateFiles(makeModel(targets, undefined, LINK_SESSION_MODEL + ['indirect', 'session-graph']
-      .map((name) => `\nmain: kit: feature: binary: plugin: '${name}': active: true`).join(''), ['test', 'log', 'binary']),
-    docsRoot({ nodes: [] }))
+    const model = makeModel(targets, undefined, LINK_SESSION_MODEL + ['indirect', 'session-graph']
+      .map((name) => `\nmain: kit: feature: binary: plugin: '${name}': active: true`).join(''), ['test', 'log', 'binary'])
+    const speaking = targets.filter((target) => null != model.main.kit.feature.binary.plugin['session-graph'].def[target])
+    const files = await generateFiles(model, docsRoot({ nodes: [] }))
     for (const [action, to, slot] of [['film_session', 'an upload session', 'film'], ['content_session', 'a file', 'content']]) {
       deepStrictEqual(targets.filter((target) => files[target + '/REFERENCE.md'].includes('`' + action + '` answers with ' +
-        'a link to ' + to + '. To write the file, use the entity\'s slot `' + slot + '`: see Files below.')), ['js', 'ts'], action)
+        'a link to ' + to + '. To write the file, use the entity\'s slot `' + slot + '`: see Files below.')), speaking, action)
     }
     // Google's plugin is off.
     ok(!targets.some((target) => files[target + '/REFERENCE.md'].includes('`sound_session` answers with')))

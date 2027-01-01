@@ -491,7 +491,8 @@ module ProjectNameUtilities
 
     lambda do |ctx, res, fetchdef = nil|
       next res unless res.is_a?(Hash) && !spec.nil? && !transfer_of(ctx, fetchdef).nil?
-      raw = res["stream"].nil? ? res["body"] : res["stream"]
+      # An Array there stands in for the text that a mock's record does not have.
+      raw = res["stream"].nil? && !res["body"].is_a?(Array) ? res["body"] : res["stream"]
       status = res["status"]
       next res unless (raw.is_a?(String) || stream_body?(raw)) && status.is_a?(Integer) &&
         200 <= status && status < 300

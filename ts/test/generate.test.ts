@@ -670,11 +670,12 @@ describe('generate', () => {
         slots: slots.filter((name) => said.includes('\n| `' + name + '` | ')),
       }, speaks ? { source: ['graph', 'google'], slots: ['content', 'draft', 'film', 'intake', 'sound'] } :
         { source: [], slots: ['content'] }, target)
-      const words = ['Microsoft Graph', 'of Google', '`tus` 1.0.0', 'Resumable Uploads for HTTP', '{ resume: token }',
-        'binary.abort(token)', 'binary_session_conflict']
+      // The last of them in code, which each language writes in its own way.
+      const words = [/Microsoft Graph/, /of Google/, /`tus` 1\.0\.0/, /Resumable Uploads for HTTP/,
+        /binary_session_conflict/, /\bresume\W{1,6}token\b/, /\babort\(.*\btoken\b/i]
       for (const page of ['README.md', 'REFERENCE.md']) {
         const text = files.find(([path]) => target + '/' + page === path)![1]
-        deepStrictEqual(words.filter((word) => text.includes(word)), speaks ? words : [], target + ' ' + page)
+        deepStrictEqual(words.filter((word) => word.test(text)), speaks ? words : [], target + ' ' + page)
       }
     }
     // A slot is there whether the plugin is on or off, which its put() says, but not in an
@@ -823,6 +824,26 @@ describe('generate', () => {
     })
 
 
+    // What each of them writes of the bundle, which a record of another entity completes,
+    // where the names of its example would meet.
+    test('in a script language its send() answers that record too, under a name that nothing else has', async () => {
+      const taken = model.replace(/\bfilm\b/g, 'content').replace(/BasicFilmFlow/g, 'BasicContentFlow')
+      for (const [target, file, sends, returns, example] of [
+        ['rb', 'entity/bundle_entity.rb', /# @return \[ContentEntity\]\n +def send\(source,/,
+          '| `send(source, opts = nil, ctrl = nil)` | `ContentEntity` | Sends a source in parts, completes the upload, and ' +
+          'returns the `Content` that the completion answered. ',
+          'bundle = client.Bundle.create({ "film_id" => "film_id", "size" => 4 })\n\nbegin\n  content_ = bundle.send(content)\n' +
+          'rescue DemoError\n  token = bundle.token\n  content_ = client.Bundle.resume(token).send(content)\nend\n' +
+          'puts content_.data_get\n'],
+      ] as [string, string, RegExp, string, string][]) {
+        const out = await generate([target], undefined, taken, undefined, features)
+        const { Bundle } = sections(out, target)
+        ok(sends.test(out[target + '/' + file]), target + ':\n' + out[target + '/' + file])
+        ok(Bundle.includes(returns) && Bundle.includes(example), target + ':\n' + Bundle)
+      }
+    })
+
+
     test('is an ordinary entity where the model switches off what takes or completes it, with a warning', async () => {
       const off = (paths: string[]) => paths.map((path) => `\nmain: kit: entity: ${path}: active: false`).join('')
       for (const target of ['ts', 'js']) {
@@ -848,11 +869,12 @@ describe('generate', () => {
   test('a link that takes its file in a form brings the encoder of one, where a target moves a file by a link', async () => {
     const formless = INDIRECT_MODEL.replace(', fields: "upload.fields"', '').replace(', file: "content"', '')
     const encodes = async (target: string, model: string) => {
-      const files = await generate([target], undefined, model)
-      const at = target + '/src/utility/codec/'
-      return [files[at + 'index.' + target].includes('multipart: encodeMultipart'), null != files[at + 'MultipartCodec.' + target]]
+      const codecs = Object.entries(await generate([target], undefined, model))
+        .filter(([path]) => path.includes('/utility/codec/'))
+      return [codecs.some(([path, text]) => /\/index\.\w+$/.test(path) && /encode_?multipart\b/i.test(text)),
+        codecs.some(([path]) => /\/multipart_?(?:codec)?\./i.test(path))]
     }
-    for (const target of ['ts', 'js']) {
+    for (const target of ['ts', 'js', 'rb']) {
       deepStrictEqual([await encodes(target, INDIRECT_MODEL), await encodes(target, formless)],
         [[true, true], [false, false]], target)
     }

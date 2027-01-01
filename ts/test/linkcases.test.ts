@@ -10,6 +10,7 @@ formSuite('linkcases', {
   runners: {
     ts: ['test/feature/binary/CorpusSupport.ts', 'test/feature/binary/LinkCorpus.test.ts'],
     js: ['test/feature/binary/CorpusSupport.js', 'test/feature/binary/LinkCorpus.test.js'],
+    rb: ['test/feature/binary/corpus_support.rb', 'test/feature/binary/link_corpus_test.rb'],
   },
   form: {
     case: {
