@@ -8902,6 +8902,10 @@ These faults of a file transfer are gone as well:
   form. It counted the form's own text too.
 - In `php`, a fault that test mode simulates inside a file's bytes damages a
   download alone. It damaged the answer to an upload too.
+- In `php`, the error of a refused download keeps its status where the server's
+  answer is compressed and longer than 64 KiB. It had none.
+- On PHP 8.5, a file transfer raises no deprecation notice. Each one called
+  `curl_close`.
 - On Python 3.12, a stream that an upload has not read to its end is closed
   when the call ends. It stayed open as long as the call's error.
 

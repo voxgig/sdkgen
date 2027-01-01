@@ -1272,7 +1272,7 @@ class PipelineTest extends TestCase
         $heap->insert(2);
         $heap->insert(1);
         $set = new \SplObjectStorage();
-        $set->attach(PlWord::Open);
+        $set[PlWord::Open] = null;
         foreach ([
             [PlWord::Open, 'open'], [PlLevel::Low, 'Low'], [self::day(), self::DAY_TEXT],
             [new \DateTime('2026-01-02T00:00:00.25Z'), '2026-01-02T00:00:00.250+00:00'],

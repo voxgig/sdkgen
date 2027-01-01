@@ -371,9 +371,10 @@ async function run(argv) {
   await say('lane ' + target + ' ' + part + ': fingerprint ' + fp + ', ' +
     bins[k - 1].units.length + ' weighed unit(s) of about ' + Math.round(bins[k - 1].load / 60) +
     ' min, and the unweighed units its hash takes')
+  // GitHub's image has Xdebug on, which triples the time of php's lanes. The nightly keeps it.
   const { done, kept, points, counts } = runPlan({
     target, k, n, known: bins.flatMap((b) => b.units), mine: bins[k - 1].units,
-  }, LANES)
+  }, LANES, { env: { XDEBUG_MODE: 'off', ...process.env } })
   const verdict = judge({ status: done.status, kept, points })
   const gone = bins[k - 1].units.filter((u) => !kept.includes(u))
 

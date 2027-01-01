@@ -331,7 +331,7 @@ class _FailedStatus(Exception):
 # gives is read before they go.
 def check_empty(fetchdef: dict[str, Any]) -> BaseException | None:
     from projectname_sdk.utility.media import header_value
-    body = fetchdef.get("body")
+    body: Any = fetchdef.get("body")
     if is_stream(body) and "0" == header_value(fetchdef.get("headers"), "content-length"):
         try:
             body.read(1)
