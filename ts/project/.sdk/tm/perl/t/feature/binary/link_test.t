@@ -578,6 +578,16 @@ for my $way (qw(read write)) {
   });
 }
 
+add(write => 'a call for a link is filed as what writes the slot, or as what stands for it', [], sub {
+  my (undef, $s) = @_;
+  my ($ent) = $s->on($s->client);
+  my @filed = map {
+    my $slot = { write => $_->[0], link => { write => { op => $_->[1], action => 'x' } } };
+    ProjectNameBinaryHandle->new($ent, { take => $slot }, 'take')->_linked('write')->{filed}
+  } ['patch', 'update'], [undef, 'create'], [undef, 'load'];
+  is_deeply(\@filed, [map { +{ op => $_, action => 'take' } } qw(patch create update)], 'the operation');
+});
+
 add(write => 'no stage of a call shows the form that its link states', [':form'], sub {
   my (undef, $s) = @_;
   return pass('the record holds the link') unless $s->asks;

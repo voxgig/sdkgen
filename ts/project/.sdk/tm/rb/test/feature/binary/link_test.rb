@@ -335,6 +335,15 @@ module ProjectNameBinaryLinkCases
     end
   end
 
+  add("write", "a call for a link is filed as what writes the slot, or as what stands for it") do |_, s|
+    ent, = s.on(s.client)
+    filed = [%w[patch update], [nil, "create"], [nil, "load"]].map do |write, op|
+      slot = { "write" => write, "link" => { "write" => { "op" => op, "action" => "x" } } }
+      ProjectNameBinaryHandle.new(ent, { "take" => slot }, "take").send(:linked, "write")["filed"]
+    end
+    assert_equal(%w[patch create update].map { |op| { "op" => op, "action" => "take" } }, filed)
+  end
+
   add("write", "a write lets go of its file as it ends, before any collection") do |_, s|
     [false, true].each do |fails|
       s.holds = fails ? ->(_, got) { got.read && got.say(500) } : nil

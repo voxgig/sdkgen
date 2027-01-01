@@ -780,6 +780,16 @@ for _, way in ipairs({ "read", "write" }) do
 end
 
 
+add("write", "a call for a link is filed as what writes the slot, or as what stands for it", {}, function(s)
+  local ent = s:on(s:client())
+  for _, of in ipairs({ { "patch", "update", "patch" }, { false, "create", "create" }, { false, "load", "update" } }) do
+    local slot = { write = of[1] or nil, link = { write = { op = of[2], action = "x" } } }
+    local call = assert(BinaryHandle.new(ent, { take = slot }, "take"):_linked("write"))
+    assert.are.same({ op = of[3], action = "take" }, call.filed)
+  end
+end)
+
+
 add("write", "a write lets go of its file as it ends, before any collection", {}, function(s)
   for _, fails in ipairs({ false, true }) do
     s:plan({ holds = { [0] = fails and { "say", 500 } or nil } })
