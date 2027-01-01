@@ -1427,12 +1427,16 @@ local function counted(chunks, size)
 end
 
 
-local function via(fetch, opts, sdkopts)
+local function via(fetch, opts, sdkopts, feature)
   local o = {}
   for k, v in pairs(sdkopts or {}) do o[k] = v end
   o.system = { fetch = fetch }
-  return client("http://api.test", opts, o)
+  return client("http://api.test", opts, o, feature)
 end
+
+
+-- A project may start retry for every client, which asks again after an error.
+local ONCE = { retry = { active = false } }
 
 
 local function json_reply(body)
@@ -2610,7 +2614,7 @@ local function hardening_cases(listener)
               end
               return answer, "read: connection reset by peer"
             end
-            local _, h = handle(via(fetch, { attempts = 2 }), read)
+            local _, h = handle(via(fetch, { attempts = 2 }, nil, ONCE), read)
             local err = refused(function() return h:save(tmpdir() .. "/e.bin") end)
             return asked, err
           end
