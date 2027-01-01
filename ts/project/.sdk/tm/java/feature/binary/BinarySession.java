@@ -1101,7 +1101,8 @@ public final class BinarySession {
 
   // The bytes of a source from an offset, one attempt each. A source that
   // can be read again opens there afresh; a stream is read once, by every
-  // slice in turn, and is spent the moment a slice it fed fails.
+  // slice in turn, and is spent the moment a slice it fed fails. What a
+  // transport still reads of a closed slice, after its answer, counts for nothing.
   public static final class Cursor {
     public final BinarySourceBase source;
     // Each takes every byte once and in order, however often it is read.
@@ -1129,8 +1130,10 @@ public final class BinarySession {
     /** The bytes of one append, which are kept until those of another are asked for. */
     public byte[] hold(Context ctx, long start, long length) {
       if (this.held != null && start == this.heldAt && length == this.held.length) {
-        if (this.prefix != null) {
-          this.prefix.feed(start, this.held, 0, this.held.length);
+        synchronized (this) {
+          if (this.prefix != null) {
+            this.prefix.feed(start, this.held, 0, this.held.length);
+          }
         }
         return this.held;
       }
@@ -1156,14 +1159,14 @@ public final class BinarySession {
     }
 
     /** The digest of the bytes before an offset, for as long as one can be kept. */
-    public String settled(Context ctx, long at) {
+    public synchronized String settled(Context ctx, long at) {
       if (this.prefix != null && !this.prefix.settle(ctx, this, at)) {
         this.prefix = null;
       }
       return this.prefix == null ? null : this.prefix.digest();
     }
 
-    private void feed(long at, byte[] buf, int off, int len) {
+    private synchronized void feed(long at, byte[] buf, int off, int len) {
       if (this.prefix != null) {
         this.prefix.feed(at, buf, off, len);
       }
@@ -1174,7 +1177,7 @@ public final class BinarySession {
       }
     }
 
-    InputStream read(Context ctx, long start, long length) {
+    synchronized InputStream read(Context ctx, long start, long length) {
       Cursor cursor = this;
       InputStream in;
       if (replayable()) {
@@ -1194,6 +1197,7 @@ public final class BinarySession {
       return new InputStream() {
         private long left = length;
         private long pos = start;
+        private boolean closed = false;
 
         @Override
         public int read() throws IOException {
@@ -1211,21 +1215,29 @@ public final class BinarySession {
             return 0;
           }
           int n = in.read(buf, off, (int) Math.min(len, this.left));
-          if (n < 0) {
-            throw ctx.makeError("binary_source_refused", "The source ended " + this.left
-                + " bytes before the size the session was given.");
-          }
-          cursor.feed(this.pos, buf, off, n);
-          this.pos += n;
-          this.left -= n;
-          if (!replay) {
-            cursor.at += n;
+          synchronized (cursor) {
+            if (this.closed) {
+              throw new IOException("closed");
+            }
+            if (n < 0) {
+              throw ctx.makeError("binary_source_refused", "The source ended " + this.left
+                  + " bytes before the size the session was given.");
+            }
+            cursor.feed(this.pos, buf, off, n);
+            this.pos += n;
+            this.left -= n;
+            if (!replay) {
+              cursor.at += n;
+            }
           }
           return n;
         }
 
         @Override
         public void close() throws IOException {
+          synchronized (cursor) {
+            this.closed = true;
+          }
           if (replay) {
             in.close();
           }

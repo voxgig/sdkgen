@@ -170,6 +170,9 @@ public final class Transfer {
     return out;
   }
 
+  /** The body that a mock answers beside a record: neither a text nor a file. */
+  public static final byte[] STAND_IN = "not-used".getBytes(StandardCharsets.UTF_8);
+
   /** Digits that do not fit a safe integer, from {@link #headerInteger}. */
   public static final long UNFIT = -2;
 
@@ -671,7 +674,8 @@ public final class Transfer {
       Object raw = answer.get("stream") != null ? answer.get("stream") : answer.get("body");
       Object status = answer.get("status");
       int code = status instanceof Number ? ((Number) status).intValue() : -1;
-      if (!(raw instanceof InputStream || raw instanceof byte[]) || code < 200 || 300 <= code) {
+      if (!(raw instanceof InputStream || raw instanceof byte[]) || STAND_IN == raw || code < 200
+          || 300 <= code) {
         return res;
       }
       Map<String, Map<String, Object>> apply = new LinkedHashMap<>();

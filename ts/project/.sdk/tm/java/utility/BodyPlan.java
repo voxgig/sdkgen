@@ -96,6 +96,7 @@ public final class BodyPlan {
       private int at = 0;
       private InputStream reader;
       private boolean sourced;
+      private volatile boolean closed;
 
       private InputStream current() {
         while (this.reader == null && this.at < plan.parts.size()) {
@@ -143,6 +144,10 @@ public final class BodyPlan {
 
       @Override
       public int read(byte[] buf, int off, int len) throws IOException {
+        // A transport may read on after its answer, when the source is let go.
+        if (this.closed) {
+          throw new IOException("closed");
+        }
         try {
           for (InputStream in = current(); in != null; in = current()) {
             int n = in.read(buf, off, len);
@@ -169,6 +174,7 @@ public final class BodyPlan {
 
       @Override
       public void close() throws IOException {
+        this.closed = true;
         if (this.reader != null) {
           this.reader.close();
           this.reader = null;

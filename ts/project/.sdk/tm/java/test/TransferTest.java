@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -39,11 +40,13 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import JAVAPACKAGE.core.BinarySourceBase;
 import JAVAPACKAGE.core.Config;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Operation;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.SdkError;
+import JAVAPACKAGE.utility.BodyPlan;
 import JAVAPACKAGE.utility.Transfer;
 
 @SuppressWarnings({"unchecked"})
@@ -822,6 +825,33 @@ public class TransferTest {
 
   private static Object faulted(Transfer.Faults faults, Context ctx, Object answer) {
     return faults.apply(ctx, answer, fetchdef("GET", null, "read"));
+  }
+
+  @Test
+  public void aBodyWhoseRequestHasEndedOpensItsSourceNoMore() {
+    AtomicInteger opened = new AtomicInteger();
+    BinarySourceBase source = new BinarySourceBase("bytes", null, null) {
+      @Override
+      public long size() {
+        return 4;
+      }
+
+      @Override
+      public boolean replayable() {
+        return true;
+      }
+
+      @Override
+      public InputStream open(Context ctx) {
+        opened.incrementAndGet();
+        return new ByteArrayInputStream(new byte[4]);
+      }
+    };
+    BodyPlan plan = new BodyPlan(List.of(source), null);
+    InputStream body = plan.open(null);
+    plan.release();
+    assertThrows(IOException.class, () -> body.read(new byte[4], 0, 4));
+    assertEquals(0, opened.get());
   }
 
   @Test

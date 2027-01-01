@@ -25,6 +25,7 @@ import JAVAPACKAGE.utility.Json;
 import JAVAPACKAGE.utility.Media;
 import JAVAPACKAGE.utility.Origin;
 import JAVAPACKAGE.utility.Plain;
+import JAVAPACKAGE.utility.Transfer;
 import JAVAPACKAGE.utility.struct.Struct;
 
 // Response caching for safe (read) requests, per client: see the features
@@ -411,7 +412,7 @@ public class CacheFeature extends BaseFeature {
       out.put("url", snap.url);
     }
     out.put("body", snap.empty ? null
-        : null == snap.text ? "not-used".getBytes(StandardCharsets.UTF_8) : snap.text);
+        : null == snap.text ? Transfer.STAND_IN : snap.text);
     out.put("json", (Supplier<Object>) () -> data);
     out.put("headers", headers);
     return out;

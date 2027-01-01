@@ -13,6 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -34,10 +35,14 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 
 import JAVAPACKAGE.core.BinaryDelegate;
+import JAVAPACKAGE.core.BinarySourceBase;
+import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.core.SdkError;
@@ -696,6 +701,61 @@ final class BinaryUpload {
     }
   }
 
+  // A file whose first reader waits for the second, as the reader of a transport
+  // that goes on with a request after its answer may.
+  private static final class Overlapped extends BinarySourceBase {
+    final byte[] content;
+    final CountDownLatch inside = new CountDownLatch(1);
+    final CountDownLatch second = new CountDownLatch(1);
+    volatile Thread late;
+    private int opened = 0;
+
+    Overlapped(byte[] content) {
+      super("bytes", null, null);
+      this.content = content;
+    }
+
+    @Override
+    public long size() {
+      return this.content.length;
+    }
+
+    @Override
+    public boolean replayable() {
+      return true;
+    }
+
+    @Override
+    public InputStream open(Context ctx) {
+      return openAt(ctx, 0);
+    }
+
+    @Override
+    public synchronized InputStream openAt(Context ctx, long offset) {
+      int nth = ++this.opened;
+      return new ByteArrayInputStream(this.content, (int) offset,
+          this.content.length - (int) offset) {
+        @Override
+        public synchronized int read(byte[] buf, int off, int len) {
+          try {
+            if (1 == nth) {
+              inside.countDown();
+              second.await(10, TimeUnit.SECONDS);
+            }
+            else if (2 == nth) {
+              second.countDown();
+              late.join(200);
+            }
+          }
+          catch (InterruptedException err) {
+            Thread.currentThread().interrupt();
+          }
+          return super.read(buf, off, len);
+        }
+      };
+    }
+  }
+
   private static Map<String, Object> opts(Object... pairs) {
     return BinaryTest.ctrl(pairs);
   }
@@ -1021,6 +1081,35 @@ final class BinaryUpload {
       Opened o = scriptedOpen(ref, s, session("chunk", 1000));
       send(o.ent(), content(16), null, null);
       assertArrayEquals(content(16), s.bytes);
+    }));
+
+    cases.add(new RefCase("bytes that a transport reads after its answer leave the digest of the "
+        + "session as it is", (ref) -> {
+      Scripted s = scripted(ref);
+      Overlapped source = new Overlapped(content(18));
+      BiFunction<String, Map<String, Object>, Object> fetch = (url, def) -> {
+        if (!"PATCH".equalsIgnoreCase(String.valueOf(def.get("method"))) || source.late != null) {
+          return s.fetch(url, def);
+        }
+        source.late = new Thread(() -> bodyOf(def.get("body")));
+        source.late.setUncaughtExceptionHandler((thread, err) -> { });
+        source.late.start();
+        try {
+          assertTrue(source.inside.await(10, TimeUnit.SECONDS), "the body was not read");
+        }
+        catch (InterruptedException err) {
+          Thread.currentThread().interrupt();
+        }
+        s.bytes = Arrays.copyOf(source.content, 300);
+        return s.say(new Said(500, null, null));
+      };
+      ProjectNameSDK sdk = client("http://api.test", session("chunk", 1000),
+          BinaryTest.ctrl("system", BinaryTest.ctrl("fetch", fetch)));
+      SdkEntity ent = opened(sdk, ref, SIZE);
+      send(ent, source, null, null);
+      assertArrayEquals(source.content, s.bytes);
+      assertEquals(BinaryTest.sha("sha-256", source.content),
+          "sha-256=:" + token(ent).get("sha256") + ":");
     }));
 
     cases.add(new RefCase("H32: an append the server takes no bytes of is a failure", (ref) -> {

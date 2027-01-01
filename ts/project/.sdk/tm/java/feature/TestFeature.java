@@ -381,8 +381,7 @@ public class TestFeature extends BaseFeature implements BinaryMock {
     out.put("status", status);
     out.put("statusText", "OK");
     out.put("json", (Supplier<Object>) () -> payload);
-    // Bytes, not text: the mock offers no text.
-    out.put("body", "not-used".getBytes(StandardCharsets.UTF_8));
+    out.put("body", Transfer.STAND_IN);
     if (extra != null) {
       out.putAll(extra);
     }
@@ -1225,7 +1224,7 @@ public class TestFeature extends BaseFeature implements BinaryMock {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("status", status);
         out.put("statusText", "Simulated Failure");
-        out.put("body", "not-used".getBytes(StandardCharsets.UTF_8));
+        out.put("body", Transfer.STAND_IN);
         out.put("json", (Supplier<Object>) () -> null);
         out.put("headers", new LinkedHashMap<String, Object>());
         return out;
