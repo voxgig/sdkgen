@@ -642,8 +642,8 @@ func defaultHTTPFetch(ctx *core.Context, first string, fullurl string, fetchdef 
 		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(reopen()), nil }
 	}
 	// A streamed body is sent with its declared length, else chunked. net/http
-	// writes a length of 0 only where there is no body, and for a DELETE only
-	// where told that its coding is none.
+	// writes a length of 0 only for a body known to be empty, and for a DELETE
+	// only where told that its coding is none.
 	length, lerr := strconv.ParseInt(core.HeaderValue(fetchdef["headers"], "content-length"), 10, 64)
 	if stream, streamed := fetchdef["body"].(io.Reader); streamed && nil == lerr {
 		req.ContentLength = length
@@ -660,7 +660,7 @@ func defaultHTTPFetch(ctx *core.Context, first string, fullurl string, fetchdef 
 		}
 	}
 	if nil == lerr && 0 == length && (nil == req.Body || http.NoBody == req.Body) {
-		req.TransferEncoding = []string{"identity"}
+		req.Body, req.TransferEncoding = http.NoBody, []string{"identity"}
 	}
 
 	hasUA := false

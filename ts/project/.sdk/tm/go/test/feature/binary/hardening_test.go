@@ -1650,9 +1650,12 @@ func runBlock(t *testing.T, name string, cases []kase) {
 	defer func() {
 		fmt.Printf("binary: %s ran %d case(s), %d failed\n", name, ran, failed)
 	}()
-	t.Run("this SDK has a slot to "+map[string]string{"hardening": "harden",
-		"arguments": "give an argument", "transport": "send over the wire", "indirect": "move by a link",
-		"link": "read or write", "linked sessions": "write in a session at a link"}[name], func(t *testing.T) {
+	does, known := map[string]string{"hardening": "harden", "arguments": "give an argument",
+		"transport": "send over the wire"}[name]
+	if !known {
+		does = "move by a link"
+	}
+	t.Run("this SDK has a slot to "+does, func(t *testing.T) {
 		if 0 == len(cases) {
 			t.Fatal("no binary slot was found")
 		}

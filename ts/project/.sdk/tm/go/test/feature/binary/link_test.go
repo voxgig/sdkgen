@@ -255,18 +255,18 @@ func letGoSoon(t *testing.T, gone chan bool) {
 // Counts what a feature of a program's own sees of each call.
 type stageHook struct {
 	sdk.BaseFeature
-	saw func(stage string)
+	saw func(stage string, ctx *sdk.Context)
 }
 
-func (h *stageHook) PrePoint(*sdk.Context)      { h.saw("PrePoint") }
-func (h *stageHook) PreSpec(*sdk.Context)       { h.saw("PreSpec") }
-func (h *stageHook) PreRequest(*sdk.Context)    { h.saw("PreRequest") }
-func (h *stageHook) PreResponse(*sdk.Context)   { h.saw("PreResponse") }
-func (h *stageHook) PreResult(*sdk.Context)     { h.saw("PreResult") }
-func (h *stageHook) PreDone(*sdk.Context)       { h.saw("PreDone") }
-func (h *stageHook) PreUnexpected(*sdk.Context) { h.saw("PreUnexpected") }
+func (h *stageHook) PrePoint(ctx *sdk.Context)      { h.saw("PrePoint", ctx) }
+func (h *stageHook) PreSpec(ctx *sdk.Context)       { h.saw("PreSpec", ctx) }
+func (h *stageHook) PreRequest(ctx *sdk.Context)    { h.saw("PreRequest", ctx) }
+func (h *stageHook) PreResponse(ctx *sdk.Context)   { h.saw("PreResponse", ctx) }
+func (h *stageHook) PreResult(ctx *sdk.Context)     { h.saw("PreResult", ctx) }
+func (h *stageHook) PreDone(ctx *sdk.Context)       { h.saw("PreDone", ctx) }
+func (h *stageHook) PreUnexpected(ctx *sdk.Context) { h.saw("PreUnexpected", ctx) }
 
-func hooked(client *sdk.ProjectNameSDK, saw func(stage string)) *sdk.ProjectNameSDK {
+func hooked(client *sdk.ProjectNameSDK, saw func(stage string, ctx *sdk.Context)) *sdk.ProjectNameSDK {
 	client.GetUtility().FeatureAdd(client.GetRootCtx(), &stageHook{
 		sdk.BaseFeature{Version: "0.0.1", Name: "stages", Active: true}, saw})
 	return client
@@ -653,7 +653,7 @@ var linkReads = []linkTest{
 		gctx, cancel := context.WithCancel(bg())
 		defer cancel()
 		_, h := s.on(t, s.client(t, nil, nil))
-		client := hooked(s.client(t, nil, nil), func(stage string) {
+		client := hooked(s.client(t, nil, nil), func(stage string, _ *sdk.Context) {
 			if "PreResponse" == stage {
 				cancel()
 			}
@@ -673,7 +673,7 @@ var linkReads = []linkTest{
 
 	{name: "a call is one run of the pipeline, done after its file", run: func(t *testing.T, s *linkWorld) {
 		stages := []string{}
-		_, h := s.on(t, hooked(s.client(t, nil, nil), func(stage string) {
+		_, h := s.on(t, hooked(s.client(t, nil, nil), func(stage string, _ *sdk.Context) {
 			stages = append(stages, fmt.Sprint(stage, ":", s.counts()[1]))
 		}))
 		stages = nil
@@ -755,14 +755,14 @@ var linkReads = []linkTest{
 	}},
 
 	{name: "of an operation's endpoints, the one that states the link is asked", again: true, run: func(t *testing.T, s *linkWorld) {
-		op := vsGet(binaryConfig, "entity", s.ref.entity, "op", s.ref.op).(map[string]any)
-		points := op["points"]
-		defer func() { op["points"] = points }()
-		op["points"] = append([]any{merged(s.ref.point, map[string]any{"links": nil})}, points.([]any)...)
-		_, h := s.on(t, s.client(t, nil, nil))
-		if got, err := h.Bytes(bg(), nil, nil); nil != err || !bytes.Equal(got, linkFile) {
-			t.Errorf("%d byte(s), %v", len(got), err)
-		}
+		s.routed(func(point map[string]any) []any {
+			return []any{merged(point, map[string]any{"links": nil}), point}
+		}, func() {
+			_, h := s.on(t, s.client(t, nil, nil))
+			if got, err := h.Bytes(bg(), nil, nil); nil != err || !bytes.Equal(got, linkFile) {
+				t.Errorf("%d byte(s), %v", len(got), err)
+			}
+		})
 	}},
 
 	{name: "a proxy is sent its own header with a request at a link, and nothing else", feature: "proxy", run: func(t *testing.T, s *linkWorld) {
@@ -857,15 +857,15 @@ type linkSource struct {
 	length int64
 }
 
-func linkSources(t *testing.T) []linkSource {
-	path := filepath.Join(tmpdir(t), "take.wav")
-	if err := os.WriteFile(path, linkFile, 0o600); nil != err {
+func linkSources(t *testing.T, file []byte) []linkSource {
+	path, size := filepath.Join(tmpdir(t), "take.wav"), int64(len(file))
+	if err := os.WriteFile(path, file, 0o600); nil != err {
 		t.Fatal(err)
 	}
 	out := []linkSource{
-		{"bytes", func(*sdk.ProjectNameSDK) (any, error) { return linkFile, nil }, true, size},
+		{"bytes", func(*sdk.ProjectNameSDK) (any, error) { return file, nil }, true, size},
 		{"typed bytes", func(client *sdk.ProjectNameSDK) (any, error) {
-			return client.Binary.Bytes(linkFile, map[string]any{"type": "audio/x-take"}), nil
+			return client.Binary.Bytes(file, map[string]any{"type": "audio/x-take"}), nil
 		}, true, size},
 	}
 	if has["fs"] {
@@ -875,10 +875,31 @@ func linkSources(t *testing.T) []linkSource {
 	}
 	if has["stream"] {
 		out = append(out, linkSource{"a stream of its size", func(client *sdk.ProjectNameSDK) (any, error) {
-			return client.Binary.Stream(bytes.NewBuffer(linkFile), map[string]any{"size": size})
+			return client.Binary.Stream(bytes.NewBuffer(file), map[string]any{"size": size})
 		}, false, size}, linkSource{"a stream", func(client *sdk.ProjectNameSDK) (any, error) {
-			return client.Binary.Stream(io.MultiReader(bytes.NewReader(linkFile)), nil)
+			return client.Binary.Stream(io.MultiReader(bytes.NewReader(file)), nil)
 		}, false, -1})
+	}
+	return out
+}
+
+// 64 MB in each thing that is read as it is sent.
+func hugeSources(t *testing.T, client *sdk.ProjectNameSDK) map[string]core.BinarySourceBase {
+	t.Helper()
+	out := map[string]core.BinarySourceBase{}
+	if has["fs"] {
+		file, err := os.Create(filepath.Join(tmpdir(t), "huge.bin"))
+		if nil == err {
+			_, err = io.Copy(file, huge())
+			file.Close()
+		}
+		if nil != err {
+			t.Fatal(err)
+		}
+		out["a path"], _ = client.Binary.Path(file.Name(), nil)
+	}
+	if has["stream"] {
+		out["a stream of its size"], _ = client.Binary.Stream(huge(), map[string]any{"size": hugeSize})
 	}
 	return out
 }
@@ -890,7 +911,7 @@ var linkWrites = []linkTest{
 	{name: "each thing that holds a file is sent as it is, with its length", run: func(t *testing.T, s *linkWorld) {
 		client := s.client(t, nil, nil)
 		ent, h := s.on(t, client)
-		for i, given := range linkSources(t) {
+		for i, given := range linkSources(t, linkFile) {
 			source, err := given.make(client)
 			if nil != err {
 				t.Fatal(err)
@@ -929,21 +950,9 @@ var linkWrites = []linkTest{
 		}
 		client := s.client(t, nil, nil)
 		_, h := s.on(t, client)
-		sources := map[string]any{}
-		if has["fs"] {
-			file, err := os.Create(filepath.Join(tmpdir(t), "huge.bin"))
-			if nil == err {
-				_, err = io.Copy(file, huge())
-				file.Close()
-			}
-			if nil != err {
-				t.Fatal(err)
-			}
-			sources["a path"], _ = client.Binary.Path(file.Name(), nil)
-		}
+		sources := hugeSources(t, client)
 		if has["stream"] {
 			sources["a stream"], _ = client.Binary.Stream(huge(), nil)
-			sources["a stream of its size"], _ = client.Binary.Stream(huge(), map[string]any{"size": hugeSize})
 		}
 		for name, source := range sources {
 			grew, err := heapGrowth(func() error {
@@ -987,7 +996,7 @@ var linkWrites = []linkTest{
 			}
 			return 1 == n
 		}
-		for _, given := range linkSources(t) {
+		for _, given := range linkSources(t, linkFile) {
 			_, h := s.on(t, client)
 			s.clear()
 			source, err := given.make(client)
@@ -1092,7 +1101,7 @@ var linkWrites = []linkTest{
 			panic(http.ErrAbortHandler)
 		}
 		client := s.client(t, map[string]any{"connect": 200, "idle": 200}, nil)
-		for _, given := range linkSources(t) {
+		for _, given := range linkSources(t, linkFile) {
 			for _, holds := range []answering{silent, lost} {
 				_, h := s.on(t, client)
 				s.clear()
@@ -1120,7 +1129,7 @@ var linkWrites = []linkTest{
 			"delay": map[string]any{"min": 1, "max": 2}}})
 		for _, method := range []string{"PUT", "POST", "PATCH"} {
 			s.states = func(int) map[string]any { return map[string]any{"method": method} }
-			for _, given := range linkSources(t) {
+			for _, given := range linkSources(t, linkFile) {
 				_, h := s.on(t, client)
 				s.clear()
 				source, err := given.make(client)
@@ -1177,7 +1186,7 @@ var linkWrites = []linkTest{
 			return map[string]any{"fields": map[string]any{"key": "take/1", "policy": "cG9saWN5", "size": 7}}
 		}
 		client := s.client(t, nil, nil)
-		for i, given := range linkSources(t) {
+		for i, given := range linkSources(t, linkFile) {
 			_, h := s.on(t, client)
 			source, err := given.make(client)
 			if nil != err {
@@ -1262,7 +1271,7 @@ var linkWrites = []linkTest{
 		gctx, cancel := context.WithCancel(bg())
 		defer cancel()
 		done := []string{}
-		client := hooked(s.client(t, nil, nil), func(stage string) {
+		client := hooked(s.client(t, nil, nil), func(stage string, _ *sdk.Context) {
 			if "PreDone" == stage || "PrePoint" == stage {
 				done = append(done, fmt.Sprint(stage, ":", s.counts()[1]))
 			}
@@ -1521,7 +1530,7 @@ var ownLinks = []kase{
 
 	{"each thing that holds a file is sent as the link says, and it answers the link", ownLink(func(t *testing.T, s *linkWorld, url string) {
 		client := s.client(t, nil, nil)
-		for i, given := range linkSources(t) {
+		for i, given := range linkSources(t, linkFile) {
 			source, err := given.make(client)
 			if nil != err {
 				t.Fatal(err)
