@@ -14,8 +14,6 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from projectname_sdk.utility.codec.handle_codec import BinaryHandle
-
 from test.feature.binary.binary_support import (
     Let, accessors, action, direct_ops, featured, has, in_time, lacking, link_slots, quoted, refused, say, settle,
     signature,
@@ -108,9 +106,9 @@ class _Far:
 
 # The slot's handle on an entity of its own, which opens a session of the dialect.
 def _on(s, client):
-    ent, _h = s.on(client)
+    ent, h = s.on(client)
     link = {"op": s.ref["op"], "action": action(s.ref["point"]) or "", "session": [s.far_end.dialect]}
-    return ent, BinaryHandle(ent, {s.ref["slot"]: {"action": s.ref["slot"], "link": {"write": link}}}, s.ref["slot"])
+    return ent, type(h)(ent, {s.ref["slot"]: {"action": s.ref["slot"], "link": {"write": link}}}, s.ref["slot"])
 
 
 def _whole(s, n=1, file=FILE):

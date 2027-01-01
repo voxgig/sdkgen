@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from projectname_sdk.utility.codec.handle_codec import BinaryHandle
+from projectname_sdk import ProjectNameSDK
 
 from test.feature.binary.binary_support import (
     AUTH, BASIC, CANARY, CONFIG, SECRETS, Let, action, arm, call_args, client_of, credentialed, direct_ops, has,
@@ -25,7 +25,7 @@ from test.feature.binary.link_support import (
     ETAG, FILE, HUGE, LITTLE, SIZE, Cases, Huge, bare, called, counted, digest_of, held_by, hooked, huge_digest,
     huge_sources, linked, pieces_of, routed, serving, sources, wrapped,
 )
-from test.runner import UNKEYED, keyed, translated
+from test.runner import UNKEYED, filled, keyed, translated
 
 
 SENT = ("content-length", "content-type", "transfer-encoding")
@@ -295,20 +295,31 @@ def _(s):
     assert 500 == err.status and "BYTES" not in quoted(err) and signature(7) not in quoted(err)
 
 
-@READS.add("a save is held to the digest that its link states, over each part of the file", "fs", "resume")
+@READS.add("a save is held to the digest that its link states, over each part of the file", "fs", "resume",
+           "digest")
 def _(s):
-    s.holds = lambda n, at: 1 == n and at.cut()
     with linked(s.ref, {"digest": "link.digest"}) as by:
+        path = os.path.join(by.dir, "own.bin")
+
+        def held(save):
+            if file is not FILE:
+                refused(save, "binary_digest_mismatch")
+                return
+            save()
+            assert FILE == _file(path)
+            os.remove(path)
         for file in (FILE, FILE[1:]):
             by.clear()
-            by.states, by.holds = lambda _n: {"digest": sha("sha-256", file)}, s.holds
-            if file is FILE:
-                _save(by)
-                assert FILE == _file(os.path.join(by.dir, "own.bin"))
-                os.remove(os.path.join(by.dir, "own.bin"))
-            else:
-                refused(lambda: _save(by), "binary_digest_mismatch")
+            by.states, by.holds = lambda _n: {"digest": sha("sha-256", file)}, lambda n, at: 1 == n and at.cut()
+            held(lambda: _save(by))
             assert 2 == len(by.took)
+
+            # A part that an earlier call kept counts as well.
+            by.holds = lambda _n, at: at.cut()
+            token = refused(lambda: _save(by, {"attempts": 1}, {"keepPartial": True}), "binary_truncated").resume
+            by.holds = None
+            _ent, h = by.on(by.client())
+            held(lambda: h.save(path, {"resume": token}))
 
 
 @READS.add("a link asked for again goes under another key of the feature's own", "idempotency", "again")
@@ -335,9 +346,10 @@ def _(s):
 @READS.add("a link relative to its answer is at the place that a redirect led its request to", "again")
 def _(s):
     def hands(_n, at):
-        if not at.path.startswith("/moved/"):
-            return at.say(307, {"location": "/moved" + at.path})
-        return "/take" in at.path and at.say(200, None, FILE)
+        moved = at.path.startswith("/moved/")
+        if "/take" in at.path:
+            return at.say(200, None, FILE) if moved else at.say(404)
+        return not moved and at.say(307, {"location": "/moved" + at.path})
     s.hands, s.states = hands, lambda n: {"url": "take?sig=" + signature(n)}
     _ent, h = s.on(s.client())
     assert FILE == h.bytes()
@@ -357,12 +369,13 @@ def _(s):
 def _(s):
     if not AUTH:
         pytest.skip("this SDK declares no credential")
-    own = keyed(translated({**credentialed(), "feature": {"retry": {"active": False}, "secrets": {
-        "active": True, "exchange": {"active": True, "refresh": "cred-w8Vz4Cs6", "url": s.api + "/token",
-                                     "statuses": [401, 403]}}}}))
+    own = keyed(filled(translated({
+        **credentialed(), "base": s.api, "path": {"prefix": "", "suffix": ""},
+        "feature": {"binary": {"active": True}, "retry": {"active": False}, "secrets": {"active": True, "exchange": {
+            "active": True, "refresh": "cred-w8Vz4Cs6", "url": s.api + "/token", "statuses": [401, 403]}}}})))
     if own is None:
         pytest.skip(UNKEYED)
-    client, secrets = client_of(s.api, None, own, own["feature"]), (BASIC, *SECRETS[:2])
+    client, secrets = ProjectNameSDK(own), (BASIC, *SECRETS[:2])
     # Where the client's own credential goes, a link's can as well.
     client.direct({"path": "/files/take"})
     sent, bought = s.took[0], []
@@ -593,7 +606,9 @@ def _(s):
     _ent, h = s.on(client)
     for why, size, *pieces in (("failed while it was sent", None, FILE[:9], OSError("/local/x")),
                                ("gave 70000 of the 70009", SIZE + 9, FILE),
-                               ("gave more than the 70000", SIZE, FILE, b"more")):
+                               ("gave more than the 70000", SIZE, FILE, b"more"),
+                               ("gave more than the 0", 0, b"more"),
+                               ("failed while it was sent", 0, OSError("/local/x"))):
         stream = Let(*pieces)
         source = client.binary.stream(stream, None if size is None else {"size": size})
         err = refused(lambda: h.put(source), "binary_source_refused")
@@ -786,10 +801,10 @@ def _own_type(s):
     point = next(point for point in points(CONFIG["entity"][ref["entity"]]["op"], direct_ops(ref)[0])
                  if ref["slot"] == (action(point) or ""))
     media = point["body"].get("media") or "*"
-    ent, _h = s.on(s.client())
+    ent, h = s.on(s.client())
     link = {"op": ref["op"], "action": action(ref["point"]) or ""}
-    BinaryHandle(ent, {ref["slot"]: {"action": ref["slot"], "write": direct_ops(ref)[0], "max": 1,
-                                     "link": {"write": link}}}, ref["slot"]).put(FILE)
+    type(h)(ent, {ref["slot"]: {"action": ref["slot"], "write": direct_ops(ref)[0], "max": 1,
+                                "link": {"write": link}}}, ref["slot"]).put(FILE)
     assert ("audio/other" if "*" in media else media) == s.took[0].headers["content-type"]
 
 
@@ -800,12 +815,12 @@ def _by_limit(s):
             "link": {"write": {"op": ref["op"], "action": action(ref["point"]) or "", "session": ["tus"]}}}
     for most, source, by_link in ((None, FILE, False), (SIZE, FILE, False), (SIZE - 1, FILE, True),
                                   (SIZE, Let(FILE), False), (SIZE - 1, Let(FILE), True)):
-        ent, _h = s.on(client)
+        ent, h = s.on(client)
         s.clear()
-        h = BinaryHandle(ent, {ref["slot"]: {**slot, **({} if most is None else {"max": most})}}, ref["slot"])
+        h = type(h)(ent, {ref["slot"]: {**slot, **({} if most is None else {"max": most})}}, ref["slot"])
         h.put(source, {"size": SIZE})
         assert by_link == (FILE not in (s.asked[0].body or b"")), (most, source)
-    h = BinaryHandle(ent, {}, "none")
+    h = type(h)(ent, {}, "none")
     for move in (h.bytes, lambda: h.put(FILE, {"resume": {}}), lambda: h.link("write")):
         refused(move, "binary_slot_unknown")
 

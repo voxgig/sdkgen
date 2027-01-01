@@ -10,8 +10,6 @@ from urllib.parse import urljoin, urlsplit
 
 import pytest
 
-from projectname_sdk.utility.codec.handle_codec import BinaryHandle
-
 from test.feature.binary.binary_support import (
     CONFIG, PROBE, action, call_args, direct_ops, held, link_slots, params, signature, stating,
 )
@@ -156,7 +154,8 @@ def _handle_of(world, step):
     definition = {"action": ref["slot"], "link": {fact["dir"]: link for fact in world.facts},
                   **({} if asked.get("direct") is None else
                      {ref["way"]: direct_ops(ref)[0], "max": asked["direct"]})}
-    return BinaryHandle(world.ent, {ref["slot"]: definition}, ref["slot"])
+    made = world.ent.binary() if "" == ref["slot"] else world.ent.binary(ref["slot"])
+    return type(made)(world.ent, {ref["slot"]: definition}, ref["slot"])
 
 
 def _call(world, step, ctrl):
