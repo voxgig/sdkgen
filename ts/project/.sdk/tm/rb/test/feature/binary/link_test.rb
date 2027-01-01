@@ -716,8 +716,8 @@ module ProjectNameBinaryLinkCases
     end
   end
 
-  add("own", "a type or a method that is empty is none") do |_, s, url|
-    by = s.client.binary.link(url, { "type" => "", "method" => "" })
+  add("own", "a type, a method or an end that is empty is none") do |_, s, url|
+    by = s.client.binary.link(url, { "type" => "", "method" => "", "expires" => "" })
     assert F::FILE == by.bytes
     by.put(F::FILE)
     assert_equal [["GET", nil], ["PUT", "application/octet-stream"]],

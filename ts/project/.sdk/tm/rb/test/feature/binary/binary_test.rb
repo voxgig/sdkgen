@@ -1823,6 +1823,9 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
       .merge("system" => { "fetch" => fetch }, "feature" => { "binary" => { "active" => true }.merge(opts) }.merge(features))))
   end
 
+  # A project may start retry for every client, which asks again after an error.
+  ONCE = { "retry" => { "active" => false } }.freeze
+
   def self.partials(dir)
     Dir.children(dir).select { |n| n.end_with?(".part") }
   end
@@ -2985,7 +2988,7 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
             [answer, IOError.new("read: connection reset by peer")]
           end
           begin
-            handle(via(fetch, { "attempts" => 2 }), READ).save(File.join(T.tmpdir, "e.bin"))
+            handle(via(fetch, { "attempts" => 2 }, {}, ONCE), READ).save(File.join(T.tmpdir, "e.bin"))
           rescue StandardError => e
             next [asked, e]
           end
