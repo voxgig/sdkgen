@@ -28,7 +28,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -742,6 +746,36 @@ public class OriginTest {
     ProjectNameSDK unset = open(map("base", "https://api.example.test"));
     assertFalse(Origin.apiOrigin(ctx(unset, map("servers",
         List.of(map("url", "https://{tenant}.example.test")))), "https://acme.example.test/f"));
+  }
+
+  @Test
+  public void bareRequest_thoseThatOneCallSendsAtOnceAreAllKept() throws Exception {
+    ProjectNameSDK client = wrapping((inner) -> (c, url, def) -> map("status", 200));
+    ExecutorService pool = Executors.newFixedThreadPool(8);
+    try {
+      for (int round = 0; round < 100; round++) {
+        Context ctx = ctx(client, null);
+        CyclicBarrier start = new CyclicBarrier(8);
+        List<Callable<Object>> calls = new ArrayList<>();
+        for (int n = 0; n < 8; n++) {
+          String url = otherhost + "/" + n;
+          calls.add(() -> {
+            start.await();
+            return Fetcher.bareRequest(ctx, url, map("method", "GET"));
+          });
+        }
+        for (Future<Object> sent : pool.invokeAll(calls)) {
+          sent.get();
+        }
+        for (int n = 0; n < 8; n++) {
+          String url = otherhost + "/" + n;
+          assertEquals(url, Origin.bareOf(ctx, url, map()).get("url"));
+        }
+      }
+    }
+    finally {
+      pool.shutdown();
+    }
   }
 
   // --- a wrapper that moves or rebuilds a bare request ------------------------

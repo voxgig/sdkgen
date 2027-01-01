@@ -23,6 +23,7 @@ import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -30,7 +31,6 @@ import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -219,14 +219,6 @@ public final class Fetcher {
   private static final List<String> CREDENTIAL_HEADERS =
       List.of("authorization", "cookie", "proxy-authorization");
 
-  // Scheme, host and port, the scheme's own port made explicit.
-  private static String originOf(URI uri) {
-    String scheme = String.valueOf(uri.getScheme()).toLowerCase(Locale.ROOT);
-    int port = uri.getPort() < 0 ? ("https".equals(scheme) ? 443 : 80) : uri.getPort();
-    String host = uri.getHost() == null ? String.valueOf(uri.getRawAuthority()) : uri.getHost();
-    return scheme + "://" + host.toLowerCase(Locale.ROOT) + ":" + port;
-  }
-
   // What another origin is not sent: the names every client drops, and
   // whatever the SDK holds as a secret, by its name or by its value. Where
   // no registry is at hand to ask, the clean module answers.
@@ -239,20 +231,90 @@ public final class Fetcher {
         : Clean.cleanSecret(ctx, name, value);
   }
 
-  // A reference of a query alone keeps the path, as RFC 3986 resolves it;
-  // URI.resolve follows RFC 2396 there and drops the last segment.
+  // A reference's scheme, authority, path, query and fragment.
+  private static final Pattern REFERENCE = Pattern.compile("(?:([a-z][a-z0-9+.-]*):)?"
+      + "(?:[/\\\\]{2}([^/\\\\?#]*))?([^?#]*)(?:\\?([^#]*))?(?:#(.*))?",
+      Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+
+  // What java.net.URI refuses in a path, and in a query or a fragment.
+  private static final String IN_PATH = "\"<>`{}|^[]";
+  private static final String IN_QUERY = "\"<>'`{}|^\\#";
+
+  /**
+   * A URL, or a reference from another one, as a browser reads its text.
+   * java.net.URI refuses a blank or a quote there, and as it resolves one, two
+   * slashes become one and a query alone takes the end of the path away.
+   */
   public static URI resolveLocation(URI from, String location) {
-    String loc = location.trim();
-    if (loc.startsWith("?")) {
-      String base = from.toString();
-      int cut = base.indexOf('?');
-      int hash = base.indexOf('#');
-      if (cut < 0 || (0 <= hash && hash < cut)) {
-        cut = hash;
-      }
-      return URI.create((cut < 0 ? base : base.substring(0, cut)) + loc);
+    Matcher ref = REFERENCE.matcher(location.trim().replaceAll("[\\t\\n\\r]", ""));
+    if (!ref.matches() || (ref.group(1) == null && (from == null || from.getScheme() == null))) {
+      throw new IllegalArgumentException("no scheme");
     }
-    return from.resolve(URI.create(loc));
+    String scheme = (ref.group(1) == null ? from.getScheme() : ref.group(1)).toLowerCase(Locale.ROOT);
+    String authority = ref.group(2);
+    String path = escaped("", ref.group(3).replace('\\', '/'), IN_PATH);
+    String query = escaped("?", ref.group(4), IN_QUERY);
+    if (ref.group(1) == null && authority == null) {
+      String base = String.valueOf(from.getRawPath());
+      authority = from.getRawAuthority();
+      query = path.isEmpty() && query.isEmpty() ? escaped("?", from.getRawQuery(), "") : query;
+      path = path.startsWith("/") ? path
+          : path.isEmpty() ? base : base.substring(0, base.lastIndexOf('/') + 1) + path;
+    }
+    String end = query + escaped("#", ref.group(5), IN_QUERY);
+    if (authority == null || authority.isEmpty()) {
+      if (scheme.startsWith("http")) {
+        throw new IllegalArgumentException("no host");
+      }
+      return URI.create(scheme + ":" + (authority == null ? "" : "//") + path + end);
+    }
+    int host = authority.lastIndexOf('@') + 1;
+    URI made = URI.create(scheme + "://" + authority.substring(0, host)
+        + authority.substring(host).toLowerCase(Locale.ROOT)
+            .replaceFirst("https".equals(scheme) ? ":(0*443)?$" : ":(0*80)?$", "")
+        + dotless(path) + end);
+    if (65535 < made.getPort()) {
+      throw new IllegalArgumentException("no such port");
+    }
+    return made;
+  }
+
+  // The text after its sign, "" for none, with each byte escaped that java.net.URI refuses.
+  private static String escaped(String sign, String text, String refused) {
+    if (text == null) {
+      return "";
+    }
+    StringBuilder out = new StringBuilder(sign);
+    byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+    for (int i = 0; i < bytes.length; i++) {
+      boolean pair = '%' != bytes[i] || (i + 2 < bytes.length
+          && 0 <= Character.digit(bytes[i + 1], 16) && 0 <= Character.digit(bytes[i + 2], 16));
+      if (bytes[i] <= ' ' || 0x7f == bytes[i] || !pair || 0 <= refused.indexOf(bytes[i])) {
+        out.append(String.format("%%%02X", bytes[i] & 0xff));
+      }
+      else {
+        out.append((char) bytes[i]);
+      }
+    }
+    return out.toString();
+  }
+
+  private static String dotless(String path) {
+    List<String> kept = new ArrayList<>();
+    String[] parts = path.replaceFirst("^/", "").split("/", -1);
+    for (int i = 0; i < parts.length; i++) {
+      String part = parts[i].replaceAll("(?i)%2e", ".");
+      if ("..".equals(part) && !kept.isEmpty()) {
+        kept.remove(kept.size() - 1);
+      }
+      if (!"..".equals(part) && !".".equals(part)) {
+        kept.add(parts[i]);
+      }
+      else if (i == parts.length - 1) {
+        kept.add("");
+      }
+    }
+    return "/" + String.join("/", kept);
   }
 
   // Left to follow, the JDK client sends another origin every header it does
@@ -331,9 +393,6 @@ public final class Fetcher {
       try {
         from = URI.create(url);
         next = resolveLocation(from, (String) location);
-        if (next.getScheme() == null) {
-          throw new IllegalArgumentException("no scheme");
-        }
       }
       catch (RuntimeException e) {
         if (!filed) {
@@ -359,7 +418,7 @@ public final class Fetcher {
           ? ((String) given).toUpperCase(Locale.ROOT) : "GET";
       int code = statusOf(status);
       boolean toget = 303 == code || ("POST".equals(method) && 307 != code && 308 != code);
-      boolean cross = next.getHost() == null || !originOf(next).equals(originOf(from));
+      boolean cross = !Transfer.origin(next).equals(Transfer.origin(from));
       // A credential crosses origins only between two of the API's own.
       boolean leaves = cross
           && !(Origin.apiOrigin(ctx, url, link) && Origin.apiOrigin(ctx, next.toString(), link));
@@ -376,7 +435,7 @@ public final class Fetcher {
         transfer = Map.of("direction", "write");
       }
       if (transfer != null) {
-        if (cross && next.getHost() != null) {
+        if (cross) {
           Transfer.registerCapability(ctx, next);
         }
         Object[] resent = body == null ? new Object[] {null} : Transfer.resendBody(def);
@@ -441,7 +500,7 @@ public final class Fetcher {
 
   private static boolean sameOrigin(String a, String b) {
     try {
-      return originOf(URI.create(a)).equals(originOf(URI.create(b)));
+      return Transfer.origin(URI.create(a)).equals(Transfer.origin(URI.create(b)));
     }
     catch (RuntimeException e) {
       return false;
@@ -872,21 +931,12 @@ public final class Fetcher {
       }
     }
     Map<String, Object> record = (Map<String, Object>) Origin.markBare(url, fetchdef).get("bare");
-    Object held = ctx.out.get("bare");
-    List<Object> calls = held instanceof CopyOnWriteArrayList
-        ? (List<Object>) held : new CopyOnWriteArrayList<>();
-    ctx.out.put("bare", calls);
-    calls.add(record);
-    // What bareOf asks once this has returned: the last request to each URL.
-    List<Map<String, Object>> sent = Origin.bareCalls(ctx, "bared");
-    sent.removeIf((one) -> url.equals(one.get("url")));
-    sent.add(record);
-    ctx.out.put("bared", sent);
+    Origin.bareSent(ctx, record, false);
     try {
       return ctx.utility.fetcher.fetch(ctx, url, fetchdef);
     }
     finally {
-      calls.removeIf((one) -> one == record);
+      Origin.bareSent(ctx, record, true);
     }
   }
 

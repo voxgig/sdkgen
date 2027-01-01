@@ -419,13 +419,13 @@ public final class Transfer {
       return;
     }
     try {
-      URI from = new URI(String.valueOf(requested));
-      URI to = from.resolve(location);
-      if (to.getHost() != null && !origin(to).equals(origin(from))) {
+      URI from = URI.create(String.valueOf(requested));
+      URI to = Fetcher.resolveLocation(from, location);
+      if (!origin(to).equals(origin(from))) {
         registerCapability(ctx, to);
       }
     }
-    catch (Exception err) {
+    catch (IllegalArgumentException err) {
       // Not a URL: nothing to register.
     }
   }
@@ -435,27 +435,35 @@ public final class Transfer {
     return host != null && LOOPBACK.contains(host.toLowerCase(Locale.ROOT));
   }
 
+  /** Scheme, host and port, the scheme's own port made explicit. */
   public static String origin(URI uri) {
     String scheme = String.valueOf(uri.getScheme()).toLowerCase(Locale.ROOT);
     int port = uri.getPort() < 0 ? ("https".equals(scheme) ? 443 : 80) : uri.getPort();
-    return scheme + "://" + String.valueOf(uri.getHost()).toLowerCase(Locale.ROOT) + ":" + port;
+    String host = uri.getHost() == null ? String.valueOf(uri.getRawAuthority()) : uri.getHost();
+    return scheme + "://" + host.toLowerCase(Locale.ROOT) + ":" + port;
   }
 
   public static boolean hostListed(Context ctx, URI url) {
+    if (url.getHost() == null) {
+      return false;
+    }
     List<String> hosts = hosts(ctx);
-    String host = String.valueOf(url.getHost()).toLowerCase(Locale.ROOT);
+    String host = url.getHost().toLowerCase(Locale.ROOT);
     return hosts.contains(host) || (0 <= url.getPort() && hosts.contains(host + ":"
         + url.getPort()));
   }
 
-  // Why a file transfer may not go from one URL to another by its scheme.
-  private static String schemeRefusal(URI from, URI to) {
+  // Why a file transfer may not go from one URL to another, whatever their hosts.
+  // The JDK client reaches none that java.net.URI cannot read, as with an underscore.
+  private static String urlRefusal(URI from, URI to) {
     String scheme = String.valueOf(to.getScheme()).toLowerCase(Locale.ROOT);
     if (!"http".equals(scheme) && !"https".equals(scheme)) {
       return "it leaves http and https";
     }
-    return from != null && "https".equalsIgnoreCase(from.getScheme()) && "http".equals(scheme)
-        ? "it leaves https for http" : null;
+    if (from != null && "https".equalsIgnoreCase(from.getScheme()) && "http".equals(scheme)) {
+      return "it leaves https for http";
+    }
+    return to.getHost() == null ? "its host is one that Java's HTTP client does not reach" : null;
   }
 
   // Why a file transfer may not reach a URL on another origin.
@@ -474,9 +482,9 @@ public final class Transfer {
   /** Why a file transfer may not take a redirect hop, or null. */
   public static String hopRefusal(Context ctx, Map<String, Object> transfer,
       Map<String, Object> fetchdef, URI from, URI to) {
-    String scheme = schemeRefusal(from, to);
-    if (scheme != null || origin(from).equals(origin(to))) {
-      return scheme;
+    String why = urlRefusal(from, to);
+    if (why != null || origin(from).equals(origin(to))) {
+      return why;
     }
     return isUpload(transfer, fetchdef) && !hostListed(ctx, to)
         ? "an upload never follows a redirect to another origin" : hostRefusal(ctx, from, to);
@@ -488,9 +496,9 @@ public final class Transfer {
    * may go to another origin: the API's own answer names it.
    */
   public static String linkRefusal(Context ctx, URI from, URI to) {
-    String scheme = schemeRefusal(from, to);
-    if (scheme != null) {
-      return scheme;
+    String why = urlRefusal(from, to);
+    if (why != null) {
+      return why;
     }
     if (to.getRawUserInfo() != null) {
       return "it holds a user name or a password";

@@ -1364,21 +1364,32 @@ final class BinaryHardening {
     return out.toByteArray();
   }
 
-  // A listener that answers every request 503, its body named as gzip.
-  private static String codedBase(byte[] body) throws Exception {
+  // A listener that answers every request 503: `coded` names the body as gzip, and
+  // any other body never ends.
+  private static String refusalBase(byte[] body, boolean coded) throws Exception {
+    CountDownLatch release = new CountDownLatch(1);
     HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     server.setExecutor(Executors.newCachedThreadPool());
     server.createContext("/", (ex) -> {
       ex.getRequestBody().readAllBytes();
       ex.getResponseHeaders().set("content-type", "text/plain");
-      ex.getResponseHeaders().set("content-encoding", "gzip");
-      ex.sendResponseHeaders(503, body.length);
-      try (OutputStream os = ex.getResponseBody()) {
-        os.write(body);
+      if (coded) {
+        ex.getResponseHeaders().set("content-encoding", "gzip");
       }
+      ex.sendResponseHeaders(503, coded ? body.length : 0);
+      OutputStream os = ex.getResponseBody();
+      os.write(body);
+      os.flush();
+      if (!coded) {
+        await(release);
+      }
+      ex.close();
     });
     server.start();
-    OPEN.add(() -> server.stop(0));
+    OPEN.add(() -> {
+      release.countDown();
+      server.stop(0);
+    });
     return "http://127.0.0.1:" + server.getAddress().getPort();
   }
 
@@ -1587,16 +1598,19 @@ final class BinaryHardening {
         assertEquals(map("kind", "idle", "ms", 150L), err.timeout);
       });
 
-      add.apply("coded refusal: an error answer that comes compressed keeps its status", () -> {
+      add.apply("coded refusal: an error answer keeps its status, compressed or without an end", () -> {
         StringBuilder said = new StringBuilder("refused: ");
         new java.util.Random(7).ints(150000, 'a', 'z' + 1).forEach((c) -> said.append((char) c));
         byte[] whole = packed(said.toString().getBytes(StandardCharsets.UTF_8));
         assertTrue(65536 < whole.length, "packed to " + whole.length);
+        String start = said.substring(0, 65536);
         Map<byte[], String> bodies = new LinkedHashMap<>();
-        bodies.put(whole, said.substring(0, 65536));
+        bodies.put(whole, start);
         bodies.put("plain text".getBytes(StandardCharsets.UTF_8), "");
+        bodies.put(start.getBytes(StandardCharsets.UTF_8), start);
         for (Map.Entry<byte[], String> one : bodies.entrySet()) {
-          ProjectNameSDK sdk = at(codedBase(one.getKey()), Map.of(), Map.of());
+          ProjectNameSDK sdk = at(refusalBase(one.getKey(), 65536 != one.getKey().length),
+              map("idle", 2000), Map.of());
           SdkError err = BinaryTest.refused(() -> new BinaryTest.H(sdk, read).bytes(null, null));
           assertEquals(503, err.status);
           assertEquals("request_status", err.code);

@@ -122,17 +122,11 @@ public final class Origin {
     return new ServerUrl(url, missing);
   }
 
-  // RFC 3986 resolution; java.net.URI drops the slash a base with an empty
-  // path stands for.
   private static String resolve(String base, String ref) {
     try {
-      URI from = new URI(base);
-      if (null != from.getRawAuthority() && (null == from.getRawPath() || from.getRawPath().isEmpty())) {
-        from = new URI(base + "/");
-      }
-      return Fetcher.resolveLocation(from, ref).toString();
+      return Fetcher.resolveLocation(URI.create(base), ref).toString();
     }
-    catch (URISyntaxException | IllegalArgumentException e) {
+    catch (IllegalArgumentException e) {
       return ref;
     }
   }
@@ -206,10 +200,32 @@ public final class Origin {
         || apiOrigin(ctx, url, linkOf(ctx, fetchdef));
   }
 
-  static List<Map<String, Object>> bareCalls(Context ctx, String name) {
-    Object calls = null == ctx || null == ctx.out ? null : ctx.out.get(name);
-    return calls instanceof List ? new ArrayList<>((List<Map<String, Object>>) calls)
-        : new ArrayList<>();
+  private static List<Map<String, Object>> bareCalls(Context ctx, String name) {
+    if (null == ctx || null == ctx.out) {
+      return new ArrayList<>();
+    }
+    synchronized (ctx.out) {
+      Object calls = ctx.out.get(name);
+      return calls instanceof List ? new ArrayList<>((List<Map<String, Object>>) calls)
+          : new ArrayList<>();
+    }
+  }
+
+  // The call's bare requests under way, and the last that went to each URL. It
+  // may send two at once, each in a thread of its own.
+  static void bareSent(Context ctx, Map<String, Object> record, boolean over) {
+    synchronized (ctx.out) {
+      List<Map<String, Object>> live = bareCalls(ctx, "bare");
+      live.removeIf((one) -> one == record);
+      if (!over) {
+        live.add(record);
+        List<Map<String, Object>> sent = bareCalls(ctx, "bared");
+        sent.removeIf((one) -> Objects.equals(record.get("url"), one.get("url")));
+        sent.add(record);
+        ctx.out.put("bared", sent);
+      }
+      ctx.out.put("bare", live);
+    }
   }
 
   // The record of a bare request: its definition's, else its call's latest for

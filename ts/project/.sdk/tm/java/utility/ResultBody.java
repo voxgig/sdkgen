@@ -36,14 +36,16 @@ public final class ResultBody {
         StandardCharsets.UTF_8);
   }
 
-  // A body's first `max` bytes, or those that came before it failed.
+  // A body's first `max` bytes, or those that came before it failed. Nothing is
+  // read past them: a server that has sent them may send no more.
   static byte[] head(Object body, int max) {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     if (body instanceof InputStream || body instanceof Reader) {
       byte[] chunk = new byte[8192];
       try {
-        for (int n = next(body, chunk); 0 <= n && out.size() < max; n = next(body, chunk)) {
-          out.write(chunk, 0, n);
+        for (int n = 0; 0 <= n && out.size() < max; ) {
+          n = next(body, chunk, max - out.size());
+          out.write(chunk, 0, Math.max(0, n));
         }
       }
       catch (IOException | RuntimeException e) {
@@ -237,7 +239,7 @@ public final class ResultBody {
       byte[] chunk = new byte[8192];
       try {
         while (!this.ended && out.size() < max) {
-          int n = next(this.source, chunk);
+          int n = next(this.source, chunk, chunk.length);
           this.ended = n < 0;
           out.write(chunk, 0, Math.max(0, n));
         }
@@ -409,21 +411,21 @@ public final class ResultBody {
   private static int read(Context ctx, Object body, byte[] chunk, boolean file, long count,
       Long declared) throws IOException {
     if (!file) {
-      return next(body, chunk);
+      return next(body, chunk, chunk.length);
     }
     try {
-      return next(body, chunk);
+      return next(body, chunk, chunk.length);
     }
     catch (IOException | RuntimeException err) {
       throw Transfer.bodyFailure(ctx, err, count, declared);
     }
   }
 
-  // The next bytes of a body, a text's in UTF-8 with no pair of surrogates
-  // apart: -1 at its end.
-  private static int next(Object body, byte[] chunk) throws IOException {
+  // The next bytes of a body, `most` at a time, a text's in UTF-8 with no pair of
+  // surrogates apart: -1 at its end.
+  private static int next(Object body, byte[] chunk, int most) throws IOException {
     if (body instanceof InputStream) {
-      return ((InputStream) body).read(chunk);
+      return ((InputStream) body).read(chunk, 0, Math.min(most, chunk.length));
     }
     char[] text = new char[chunk.length / 3];
     int n = ((Reader) body).read(text, 0, text.length - 1);

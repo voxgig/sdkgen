@@ -14,6 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -514,6 +515,38 @@ public class PrimaryUtilityTest {
     finally {
       server.stop(0);
     }
+  }
+
+  // What java.net.URI refuses goes out escaped where a browser sends it as it is.
+  @Test
+  public void aLocationIsReadAsABrowserReadsIt() {
+    java.net.URI from = java.net.URI.create("https://api.example.test/v1/assets/a1?x=1");
+    String far = "https://files.example.test";
+    String[][] texts = {
+        {"HTTPS://Files.Example.Test:443/a b/\u00e9\\take?by='\"\u00e9&sig=Ab%2Bc#f g",
+            far + "/a%20b/%C3%A9/take?by=%27%22%C3%A9&sig=Ab%2Bc#f%20g"},
+        {far, far + "/"}, {far + "?a=1", far + "/?a=1"}, {far + ":8443/x?", far + ":8443/x?"},
+        {"http://files.example.test:80/x", "http://files.example.test/x"},
+        {"http://files.example.test:443/x", "http://files.example.test:443/x"},
+        {" \u0001" + far + "/a\nb\t/c \n", far + "/ab/c"},
+        {far + "/a//b/./c/../d/%2E%2e/e/.", far + "/a//b/e/"},
+        {far + "/a|b[1]{2}^`?q={\"a\":[1|2]}^`\\", far + "/a%7Cb%5B1%5D%7B2%7D%5E%60?q=%7B%22a%22:[1%7C2]%7D%5E%60%5C"},
+        {far + "/100%?d=5%&e=%zz", far + "/100%25?d=5%25&e=%25zz"},
+        {"//files.example.test/x", far + "/x"}, {"\\\\files.example.test\\x", far + "/x"},
+        {"/files//1?sig=2", "https://api.example.test/files//1?sig=2"},
+        {"files//1", "https://api.example.test/v1/assets/files//1"},
+        {"../../../files/1", "https://api.example.test/files/1"},
+        {"?sig=2", "https://api.example.test/v1/assets/a1?sig=2"},
+        {"", "https://api.example.test/v1/assets/a1?x=1"}, {"mailto:a@b", "mailto:a@b"}};
+    for (String[] text : texts) {
+      assertEquals(text[1], JAVAPACKAGE.utility.Fetcher.resolveLocation(from, text[0]).toString());
+    }
+    for (String none : List.of("https://", "https:/x", "https://h h/x", "https://h:99999/x")) {
+      assertThrows(IllegalArgumentException.class,
+          () -> JAVAPACKAGE.utility.Fetcher.resolveLocation(from, none), none);
+    }
+    assertThrows(IllegalArgumentException.class,
+        () -> JAVAPACKAGE.utility.Fetcher.resolveLocation(null, "/x"));
   }
 
   // The API's origin, which redirects, and another origin, which records
