@@ -9,44 +9,17 @@
 local sdk = require("project-name-_sdk")
 local json = require("dkjson")
 local runner = require("test.runner")
+local support = require("test.feature.binary.binary_support")
 local ascii = require("utility.ascii")
 
-local PROBE = sdk.new(runner.at_path({ base = "http://127.0.0.1:1", auth = { active = false } }))
+local PROBE = support.PROBE
 local CONFIG = PROBE:get_root_ctx().config
-
--- The plugins this SDK was generated with, as the active feature holds them.
-local PLUGINS = {}
-for _, name in ipairs(rawget(sdk.new(runner.at_path({ base = "http://127.0.0.1:1", auth = { active = false },
-  feature = { binary = { active = true } } })), "_binary"):plugin_names()) do
-  PLUGINS[name] = true
-end
-local function has(name) return PLUGINS[name] == true end
+local has, say, interpreter = support.has, support.say, support.interpreter
+local tmpdir, cleanup, listing, slurp, spew = support.tmpdir, support.cleanup, support.listing, support.slurp,
+  support.spew
 
 local ETAG = '"v1"'
 local SIZE = 70000
-
--- Busted's progress marks share stdout, so a suite line starts a line of
--- its own.
-local function say(line)
-  io.write("\n", line, "\n")
-end
-
-
-local function interpreter()
-  if os.getenv("LUA") ~= nil then
-    return os.getenv("LUA")
-  end
-  local i = -1
-  while arg ~= nil and arg[i - 1] ~= nil do
-    i = i - 1
-  end
-  local first = arg ~= nil and arg[i] or nil
-  if type(first) == "string" and first:match("lua[%d%.]*$") then
-    return first
-  end
-  return "lua"
-end
-
 
 local function hex(s)
   return (string.gsub(s, ".", function(c) return string.format("%02x", string.byte(c)) end))
@@ -64,54 +37,6 @@ local function file_for(url)
     out[#out + 1] = string.char((i * 7 + #url) & 255)
   end
   return table.concat(out)
-end
-
-
--- Every directory a case makes, removed when the suite ends, a failed case
--- included.
-local MADE = {}
-
-local function tmpdir()
-  local name = os.tmpname()
-  os.remove(name)
-  assert(os.execute("mkdir -p '" .. name .. "'"))
-  MADE[#MADE + 1] = name
-  return name
-end
-
-
-local function cleanup()
-  for _, dir in ipairs(MADE) do
-    os.execute("rm -rf '" .. dir .. "'")
-  end
-  MADE = {}
-end
-
-
-local function listing(dir)
-  local out = {}
-  local p = io.popen("ls -A '" .. dir .. "'")
-  for line in p:lines() do
-    out[#out + 1] = line
-  end
-  p:close()
-  table.sort(out, ascii.less)
-  return out
-end
-
-
-local function slurp(file)
-  local f = assert(io.open(file, "rb"))
-  local out = f:read("a")
-  f:close()
-  return out
-end
-
-
-local function spew(file, content)
-  local f = assert(io.open(file, "wb"))
-  f:write(content)
-  f:close()
 end
 
 
@@ -161,7 +86,9 @@ while true do
       if k then headers[k:lower()] = v end
     end
     local body, came = "", "whole"
-    if headers["content-length"] then
+    if headers["content-length"] and headers["transfer-encoding"] then
+      error("a request states two lengths")
+    elseif headers["content-length"] then
       local n = tonumber(headers["content-length"])
       if n > 0 then body = conn:receive(n) or "" end
       if #body < n then came = "cut" end
@@ -1669,6 +1596,48 @@ local function hardening_cases(listener)
       assert.are.equal("binary_redirect_refused", code_of(refused(function() return hbytes(moved) end)))
     end)
 
+    add("a file that is not ready is asked for again by the same request, and no cache keeps that answer", function()
+      for _, cached in ipairs(support.featured("cache") and { false, true } or { false }) do
+        local calls, fetch = scripted(function(_, _, n)
+          if 2 < n then return reply(200, typed(), FILE) end
+          return reply(202, { ["content-type"] = "application/json", ["retry-after"] = "0" }, "{}")
+        end)
+        local _, h = handle(client("http://api.test", nil, { system = { fetch = fetch } },
+          cached and { cache = { active = true } } or nil), read)
+        assert.are.equal(FILE, assert(h:bytes()))
+        assert.are.equal(3, #calls)
+        for _, call in ipairs(calls) do
+          assert.are.same({ calls[1].url, calls[1].def.method, calls[1].def.headers },
+            { call.url, call.def.method, call.def.headers })
+        end
+      end
+    end)
+
+    add("a wait is a count of seconds or an HTTP date, and nothing else", function()
+      local function wait(text) return require("utility.media").retry_after_ms(text, 1767323045000) end
+      for text, ms in pairs({ ["7"] = 7000, [" 7\t"] = 7000, ["0"] = 0, ["Fri, 02 Jan 2026 03:04:12 GMT"] = 7000,
+        ["Fri, 02 Jan 2026 03:04:60 GMT"] = 55000, ["Fri, 02 Jan 2026 03:04:04 GMT"] = 0,
+        ["Fri, 01 Jan 2027 03:04:05 GMT"] = 364 * 86400000 }) do
+        assert.are.equal(ms, wait(text), text)
+      end
+      for _, text in ipairs({ "", "-5", "1e3", "0x7", "soon", "Fri, 00 Jan 2026 03:04:12 GMT",
+        "Fri, 32 Jan 2026 03:04:12 GMT", "Fri, 02 Foo 2026 03:04:12 GMT", "Fri, 02 Jan 2026 24:04:12 GMT",
+        "Fri, 02 Jan 2026 03:60:12 GMT", "Fri, 02 Jan 2026 03:04:61 GMT" }) do
+        assert.is_nil(wait(text), text)
+      end
+    end)
+
+    add("a file asked for by another method than GET is not asked for again", function()
+      local calls, fetch = scripted(function() return reply(202, { ["retry-after"] = "0" }) end)
+      local point = read.point
+      local method = point.method
+      point.method = "POST"
+      local ok, err = pcall(function() return refused(function() return hbytes(fetch) end) end)
+      point.method = method
+      if not ok then error(err, 0) end
+      assert.are.same({ "request_status", 202, 1, "POST" }, { code_of(err), err.status, #calls, calls[1].def.method })
+    end)
+
     add("H22: a progress callback that errors never changes a read", function()
       local calls, fetch = scripted(function() return reply(200, typed(), FILE) end)
       assert.are.equal(FILE, assert(hbytes(fetch, nil, nil, { progress = function() error("CALLER-CALLBACK") end })))
@@ -2758,6 +2727,15 @@ local function hardening_cases(listener)
         assert.is_true(0 <= seen and seen <= 2 + 3, "produced " .. seen)
       end)
     end
+
+    add("an upload that is answered 202 is done, whatever the answer says to ask", function()
+      local calls, fetch = scripted(function()
+        return reply(202, { ["content-type"] = "application/json", ["retry-after"] = "0" }, "{}")
+      end, true)
+      local ent, h = handle(via(fetch), write)
+      assert.is_true(ent == assert(h:put(FILE)))
+      assert.are.same({ 1, 202 }, { #calls, h:info().status })
+    end)
 
     add("H22 B10: a progress callback that errors never changes a put; info() has the bytes sent", function()
       local _, fetch = drained()
@@ -3965,7 +3943,9 @@ while true do
     local id = url:match("/([^/]+)$") or ""
     local n = tonumber(headers["content-length"] or "") or 0
     local body = ""
-    if fault == "drop" and method == "PATCH" and 1000 <= n then
+    if headers["content-length"] and headers["transfer-encoding"] then
+      error("a request states two lengths")
+    elseif fault == "drop" and method == "PATCH" and 1000 <= n then
       spew(CTL .. "/fault", 'return ""')
       body = conn:receive(1000) or ""
       local k = kept[id]

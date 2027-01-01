@@ -25,9 +25,6 @@ local TIME_AS = {
   http = support.http_time,
 }
 
--- Busted's progress marks share stdout, so a line of a suite starts one of its own.
-function M.say(line) io.write("\n", line, "\n") end
-
 -- What a case gives for a value, none for its null.
 local function some(value)
   if value == NULL then return nil end
@@ -169,7 +166,7 @@ function M.run_section(busted, held, name, missing, run)
       local kase = M.filled_in(raw, 0, {})
       local lacking = missing(kase)
       if lacking ~= nil then
-        M.say('skip "' .. kase.name .. '": needs ' .. lacking .. ", which this SDK does not have")
+        support.say('skip "' .. kase.name .. '": needs ' .. lacking .. ", which this SDK does not have")
       else
         busted.it(kase.name, function()
           ran = ran + 1
@@ -178,8 +175,8 @@ function M.run_section(busted, held, name, missing, run)
       end
     end
     busted.teardown(function()
-      M.say(section .. ": ran " .. ran .. " of " .. #(held.set or {}) .. " case(s)")
-      if ran == 0 then M.say(section .. ": inert (this SDK can drive none of its cases)") end
+      support.say(section .. ": ran " .. ran .. " of " .. #(held.set or {}) .. " case(s)")
+      if ran == 0 then support.say(section .. ": inert (this SDK can drive none of its cases)") end
     end)
   end)
 end

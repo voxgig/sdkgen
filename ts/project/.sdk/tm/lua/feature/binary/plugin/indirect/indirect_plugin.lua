@@ -838,7 +838,7 @@ function LinkCall:_missing(ctx)
   return ctx:make_error("binary_link_missing", 'The binary slot "' .. call.slot .. '" of entity "' ..
     call.entity:get_name() .. '" is ' .. (call.direction == "read" and "read" or "written") ..
     " by a link, and " .. (self:_asks() and "the answer to " or "the record that the entity has from ") ..
-    call.op .. (self:_plain() and "" or " ('" .. call.select["$action"] .. "')") .. " holds none at " ..
+    call.op .. (self:_plain() and "" or " (" .. call.select["$action"] .. ")") .. " holds none at " ..
     (0 < #places and table.concat(places, " or ") or "the place the model names") .. ".")
 end
 

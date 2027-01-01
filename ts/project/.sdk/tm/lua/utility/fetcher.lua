@@ -415,6 +415,7 @@ end
 -- luasocket's connection methods as http.request does. `plain` takes a content
 -- coding off.
 local IDLE = 60
+local ABORTED = "request aborted"
 
 -- luasocket raises what it says as the one item of a table.
 local function raised(err)
@@ -448,6 +449,9 @@ local function stream_once(http, fullurl, method, headers, body_str, body_source
     if source ~= nil then
       -- A storage that refuses a file answers and closes before it has read all of it.
       h:sendbody(send, source, function(from, to)
+        if type(signal) == "function" and signal() == true then
+          return nil, ABORTED
+        end
         return body_step(from, function(chunk)
           local taken, why = to(chunk)
           return taken, why == "timeout" and why or nil
@@ -480,7 +484,7 @@ local function stream_once(http, fullurl, method, headers, body_str, body_source
   -- A stalled read looks at the call's signal as it waits.
   local function waited(idle)
     if type(signal) == "function" and signal() == true then
-      error("request aborted", 0)
+      error(ABORTED, 0)
     end
     if idle_after <= idle then
       error("timeout", 0)

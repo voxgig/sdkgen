@@ -30,6 +30,63 @@ function M.has(plugin) return PLUGINS[plugin] == true end
 function M.featured(name) return (CONFIG.feature or {})[name] ~= nil end
 
 
+-- Busted's progress marks share stdout, so a line of a suite starts one of its own.
+function M.say(line) io.write("\n", line, "\n") end
+
+
+-- The Lua that runs this, for a script of its own.
+function M.interpreter()
+  if os.getenv("LUA") ~= nil then return os.getenv("LUA") end
+  local i = -1
+  while arg ~= nil and arg[i - 1] ~= nil do i = i - 1 end
+  local first = arg ~= nil and arg[i] or nil
+  if type(first) == "string" and string.match(first, "lua[%d%.]*$") then return first end
+  return "lua"
+end
+
+
+-- Every directory a case makes, removed when its suite ends, a failed case included.
+local MADE = {}
+
+function M.tmpdir()
+  local name = os.tmpname()
+  os.remove(name)
+  assert(os.execute("mkdir -p '" .. name .. "'"))
+  MADE[#MADE + 1] = name
+  return name
+end
+
+
+function M.cleanup()
+  for _, dir in ipairs(MADE) do os.execute("rm -rf '" .. dir .. "'") end
+  MADE = {}
+end
+
+
+function M.listing(dir)
+  local out, names = {}, io.popen("ls -A '" .. dir .. "'")
+  for line in names:lines() do out[#out + 1] = line end
+  names:close()
+  table.sort(out, ascii.less)
+  return out
+end
+
+
+function M.slurp(path)
+  local file = assert(io.open(path, "rb"))
+  local out = file:read("a")
+  file:close()
+  return out
+end
+
+
+function M.spew(path, content)
+  local file = assert(io.open(path, "wb"))
+  file:write(content)
+  file:close()
+end
+
+
 -- Maps laid over each other, the last one first.
 function M.merged(...)
   local out = {}
