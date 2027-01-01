@@ -3434,9 +3434,11 @@ class ProjectNameBinaryTransportTest < Minitest::Test
       [{ "size" => large.bytesize }, {}].each do |opts|
         sources << ->(sdk) { sdk.binary.stream([large], opts) } if T.has?("stream")
       end
-      [[413, "Content Too Large"], [200, "OK"]].product([true, false]).each do |(status, text), ends|
+      answers = [[413, "Content Too Large"], [200, "OK"], [-1, nil]]
+      answers.product([true, false]).each do |(status, text), ends|
         early = Listener.new do |s, _head, _asked|
-          s.write("HTTP/1.1 #{status} #{text}\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}")
+          head = "HTTP/1.1 #{status} #{text}\r\ncontent-type: application/json\r\ncontent-length: 2"
+          s.write("#{head}\r\n\r\n{}") unless text.nil?
           # Else it just closes, and its system resets a connection that holds bytes unread.
           next unless ends
           s.close_write
@@ -3449,6 +3451,8 @@ class ProjectNameBinaryTransportTest < Minitest::Test
               H.handle(sdk, own).put(source.call(sdk))
               200
             rescue ProjectNameError => e
+              # Where no answer comes, what ended the sending stands.
+              t.assert_match(/reset by peer|Broken pipe/, e.message) if text.nil?
               e.status
             end
             # Elsewhere than on Linux a reset can take the answer with it before it is read.
