@@ -5,6 +5,8 @@ import java.io.InputStream;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Future;
 import java.util.function.Consumer;
 
 import JAVAPACKAGE.core.BinarySourceBase;
@@ -169,6 +171,34 @@ public final class BodyPlan {
     };
     this.readers.add(body);
     return body;
+  }
+
+  /**
+   * A request that declares no bytes is whole with its headers, so what its
+   * sources give is seen before they go.
+   */
+  public void checkEmpty(Context ctx, InputStream body, Future<?> signal) {
+    if (0 != size()) {
+      return;
+    }
+    CompletableFuture<Integer> seen = new CompletableFuture<>();
+    Thread reading = new Thread(() -> {
+      try {
+        seen.complete(body.read());
+      }
+      catch (Throwable err) {
+        seen.completeExceptionally(err);
+      }
+    });
+    reading.setDaemon(true);
+    reading.start();
+    try {
+      Fetcher.awaitUntil(seen, signal);
+    }
+    catch (Exception err) {
+      throw this.failure != null ? this.failure
+          : ctx.makeError("request_aborted", "request aborted");
+    }
   }
 
   /** The request has ended: every reader it opened is closed, every source released. */

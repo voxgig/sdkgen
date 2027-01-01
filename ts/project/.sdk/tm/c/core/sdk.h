@@ -548,6 +548,8 @@ bool body_plan_spent(const BodyPlan* plan);
 // One attempt: counts into ctx->transfer as it reads.
 PNError* body_plan_open(BodyPlan* plan, Context* ctx);
 size_t body_plan_read(BodyPlan* plan, uint8_t* buf, size_t n, PNError** err);
+// Why a plan that declares no bytes is refused before its request goes, or NULL.
+PNError* body_plan_check_empty(BodyPlan* plan);
 // Closes the reader an attempt left open: a request answered before its body
 // was read lets its source go.
 void body_plan_release(BodyPlan* plan);

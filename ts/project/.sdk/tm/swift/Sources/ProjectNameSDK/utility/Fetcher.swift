@@ -812,6 +812,11 @@ extension Response {
       if let reader = body {
         #if canImport(FoundationNetworking)
         request.httpBodyStream = PulledBody(reader)
+        // It sends every stream in chunks, which servers refuse beside a
+        // length. Its curl does not where the coding is named and left blank.
+        if request.value(forHTTPHeaderField: "Content-Length") != nil {
+          request.setValue(" ", forHTTPHeaderField: "Transfer-Encoding")
+        }
         #else
         if let pair = FedBody(reader) {
           request.httpBodyStream = pair.input

@@ -189,6 +189,16 @@ class _SourceCursor:
     def slice(self, start, length):
         return _SliceSource(self, start, length, self.source.type)
 
+    # No append reads a source that declares no bytes: what it gives is seen
+    # here.
+    def check_empty(self, ctx):
+        if self.source.size != 0:
+            return
+        for _chunk in self.source.open_at(ctx, 0):
+            pass
+        if not self.replayable:
+            self._reader = iter(())
+
     def read(self, ctx, start, length):
         left = length
         if self.replayable:
@@ -465,6 +475,7 @@ class BinarySessions:
         state["size"] = size
 
         self._verify(ctx, state, cursor, first["offset"])
+        cursor.check_empty(ctx)
 
         run = {"offset": first["offset"], "acked": first["offset"], "sent": first["offset"],
                "complete": False}

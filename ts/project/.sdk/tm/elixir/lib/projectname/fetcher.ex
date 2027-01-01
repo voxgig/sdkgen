@@ -637,7 +637,7 @@ defmodule ProjectName.Fetcher do
     request =
       cond do
         not with_body -> {url, hlist}
-        streamed -> {url, hlist, String.to_charlist(ctype), fed}
+        streamed -> {url, if(sized, do: hlist, else: chunked(hlist)), String.to_charlist(ctype), fed}
         true -> {url, hlist, String.to_charlist(ctype), body}
       end
 
@@ -738,12 +738,13 @@ defmodule ProjectName.Fetcher do
 
   @poll_ms 50
 
-  # A streamed body as :httpc reads it, one chunk per call, from a process
-  # that holds its reduction: a sized body is sent as it is, an unsized one
-  # chunked. What a source raises cannot stop :httpc from there, so it is
-  # recorded for the exchange to cancel on; a body the request did not
-  # finish is halted there when the exchange ends (release_feed), which
-  # releases the source.
+  # A streamed body as :httpc reads it, one piece per call, from a process
+  # that holds its reduction. What a source raises cannot stop :httpc from
+  # there, so it is recorded for the exchange to cancel on; a body the
+  # request did not finish is halted there when the exchange ends
+  # (release_feed), which releases the source. An unsized body is chunked
+  # here: :httpc's own way ends one that broke off as it ends a whole one,
+  # and the far end would keep the part it has.
   defp body_feed(body, failure, sized, clock) do
     {:ok, feeder} = Agent.start(fn -> {:start, body} end)
 
@@ -752,24 +753,51 @@ defmodule ProjectName.Fetcher do
         :eof
 
       :go ->
-        case Agent.get_and_update(feeder, &feed_pull/1, :infinity) do
+        case fed(feeder) do
           {:chunk, chunk} ->
             moved(clock)
-            {:ok, chunk, :go}
+            {:ok, if(sized, do: chunk, else: chunk_of(chunk)), :go}
 
           {:failed, e} ->
             if S.getprop(failure, "err") == nil, do: S.setprop(failure, "err", e)
             :eof
 
+          :eof when sized ->
+            :eof
+
           :eof ->
+            {:ok, "0\r\n\r\n", :done}
+
+          :halted ->
             :eof
         end
     end
 
-    {if(sized, do: {feed, :go}, else: {:chunkify, feed, :go}), feeder}
+    {{feed, :go}, feeder}
+  end
+
+  defp chunked(hlist) do
+    stated? = fn {k, _v} -> String.downcase(to_string(k)) == "transfer-encoding" end
+    [{~c"transfer-encoding", ~c"chunked"} | Enum.reject(hlist, stated?)]
+  end
+
+  # A chunk of no bytes would end the body.
+  defp chunk_of(chunk) do
+    case IO.iodata_length(chunk) do
+      0 -> ""
+      size -> [Integer.to_string(size, 16), "\r\n", chunk, "\r\n"]
+    end
+  end
+
+  # The feeder goes with its exchange, which :httpc may still be sending for.
+  defp fed(feeder) do
+    Agent.get_and_update(feeder, &feed_pull/1, :infinity)
+  catch
+    :exit, _ -> :halted
   end
 
   defp feed_pull(:done), do: {:eof, :done}
+  defp feed_pull(:halted), do: {:halted, :halted}
 
   defp feed_pull(state) do
     step =
@@ -801,10 +829,10 @@ defmodule ProjectName.Fetcher do
           _, _ -> :ok
         end
 
-        {:ok, :done}
+        {:ok, :halted}
 
-      st ->
-        {:ok, st}
+      _ ->
+        {:ok, :halted}
     end
 
     try do

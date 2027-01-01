@@ -350,6 +350,22 @@ func (c *sourceCursor) open(start int64, length int64) (io.ReadCloser, error) {
 	return &sliceReader{cursor: c, inner: c.reader, at: start, left: length}, nil
 }
 
+// No append reads a source that declares no bytes: what it gives is seen here.
+func (c *sourceCursor) checkEmpty(gctx context.Context) error {
+	if size, known := c.source.SourceSize(); !known || 0 != size {
+		return nil
+	}
+	slice, err := c.open(0, 0)
+	if nil == err {
+		err = core.ReadOut(gctx, slice.(*sliceReader).inner)
+		slice.Close()
+	}
+	if nil != err && nil != gctx.Err() {
+		return c.ctx.MakeError("request_aborted", "request aborted")
+	}
+	return core.BinaryError(c.ctx, err)
+}
+
 func (c *sourceCursor) spend() {
 	c.mu.Lock()
 	c.failed = true
@@ -599,6 +615,9 @@ func (f *BinaryFeature) sessionLoop(gctx context.Context, entity core.ProjectNam
 	state.size, state.hasSize = size, true
 
 	if err := sessionVerify(ctx, state, cursor, first.offset); nil != err {
+		return err
+	}
+	if err := cursor.checkEmpty(gctx); nil != err {
 		return err
 	}
 

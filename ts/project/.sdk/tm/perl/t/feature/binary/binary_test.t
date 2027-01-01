@@ -887,6 +887,17 @@ sub write_cases {
       is(arrivals()->[0]{body}, $content, 'the whole file');
     });
 
+    $add->('a file that holds no bytes arrives with a length of zero', sub {
+      my ($base) = @_;
+      my $dir = tmpdir();
+      spew("$dir/empty.bin", '');
+      my $sdk = client($base);
+      my (undef, $h) = handle($sdk, $slot);
+      $h->put($sdk->binary->path("$dir/empty.bin"));
+      my $sent = arrivals()->[0];
+      is_deeply([$sent->{body}, $sent->{headers}{'content-length'}], ['', 0], 'the request');
+    });
+
     $add->('a failed upload of a file carries neither its bytes nor its path', sub {
       my ($base) = @_;
       my $dir = tmpdir();
@@ -936,6 +947,15 @@ sub write_cases {
       is($seen[0]{transfer}{direction}, 'write', 'direction');
       is($seen[0]{transfer}{slot}, $slot->{slot}, 'slot');
       ok(!exists $seen[0]{reopen}, 'no reopen');
+    });
+
+    $add->('a stream that holds no bytes arrives with a length of zero', sub {
+      my ($base) = @_;
+      my $sdk = client($base);
+      my (undef, $h) = handle($sdk, $slot);
+      $h->put($sdk->binary->stream(sub { undef }, { size => 0 }));
+      my $sent = arrivals()->[0];
+      is_deeply([$sent->{body}, $sent->{headers}{'content-length'}], ['', 0], 'the request');
     });
 
     $add->('a source that fails mid-send under its transfer limits reports its own error', sub {
@@ -2702,6 +2722,28 @@ sub hardening_cases {
         }
       });
 
+      $add->('a stream that declares no bytes and gives some sends nothing', sub {
+        my $calls = 0;
+        my $sdk = via(sub { $calls++; return (json_reply(), undef) });
+        my @pieces = ('abc');
+        my $source = $sdk->binary->stream(sub { shift @pieces }, { size => 0 });
+        is(code_of(refused(sub { (handle($sdk, $write))[1]->put($source) })), 'binary_source_refused', 'the code');
+        is($calls, 0, 'no request');
+      });
+
+      $add->('a stream longer than it declares gives no request the whole of that length', sub {
+        my $got = 0;
+        my $sdk = via(sub {
+          my ($url, $def) = @_;
+          while (defined(my $piece = $def->{body}->())) { $got += length $piece }
+          return (json_reply(), undef);
+        });
+        my @pieces = ('abc', 'de');
+        my $source = $sdk->binary->stream(sub { shift @pieces }, { size => 3 });
+        is(code_of(refused(sub { (handle($sdk, $write))[1]->put($source) })), 'binary_source_refused', 'the code');
+        ok($got < 3, "$got of the 3 bytes went");
+      });
+
       $add->('H8: a stream source that fails while it is sent is refused, without its message', sub {
         my (undef, $fetch) = $drained->();
         my $sdk = via($fetch);
@@ -4008,11 +4050,25 @@ sub session_cases {
 
   $add->("H32: an empty source completes the session the dialect's way", sub {
     my ($ref) = @_;
+    for my $streamed (0, has('stream') ? 1 : ()) {
+      my $s = scripted_session($ref);
+      my ($sdk, $ent) = scripted_open($ref, $s, {}, 0);
+      my $source = $streamed ? $sdk->binary->stream(sub { undef }, { size => 0 }) : '';
+      is($ent->send($source), $ent, 'send() resolves to the entity');
+      is_deeply($s->{puts}, 'ietf' eq $ref->{dialect} ? ['?1'] : [], 'the appends');
+      ok($s->{complete}, 'the server holds the upload complete');
+    }
+  });
+
+  $add->('a stream that declares no bytes and gives some is refused by send()', sub {
+    my ($ref) = @_;
+    return pass('no stream plugin') unless has('stream');
     my $s = scripted_session($ref);
-    my (undef, $ent) = scripted_open($ref, $s, {}, 0);
-    is($ent->send(''), $ent, 'send() resolves to the entity');
-    is_deeply($s->{puts}, 'ietf' eq $ref->{dialect} ? ['?1'] : [], 'the appends');
-    ok($s->{complete}, 'the server holds the upload complete');
+    my ($sdk, $ent) = scripted_open($ref, $s, {}, 0);
+    my @pieces = ('abc');
+    my $source = $sdk->binary->stream(sub { shift @pieces }, { size => 0 });
+    is(code_of(refused(sub { $ent->send($source) })), 'binary_source_refused', 'the code');
+    is($s->{patches} // 0, 0, 'no append');
   });
 
   $add->('H32: the IETF upload ends only when the server says it is complete', sub {

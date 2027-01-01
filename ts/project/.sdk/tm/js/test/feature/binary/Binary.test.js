@@ -538,6 +538,15 @@ function writeCases(slot) {
       strictEqual(seen[seen.length - 1].count, content.byteLength)
     })
 
+    add('a file that holds no bytes arrives with a length of zero', async (net, base) => {
+      const file = Path.join(tmpdir(), 'empty.bin')
+      Fs.writeFileSync(file, '')
+      const sdk = client(base)
+      await handle(sdk, slot).h.put(sdk.binary.path(file))
+      const { body, headers } = net.arrivals[0]
+      deepStrictEqual([body.length, headers['content-length']], [0, '0'])
+    })
+
     add('a file upload is marked a transfer, with a reopen for another attempt', async (_net, base) => {
       const file = Path.join(tmpdir(), 'again.bin')
       Fs.writeFileSync(file, content)
@@ -582,6 +591,13 @@ function writeCases(slot) {
       strictEqual((await refused(h.put(src))).code, 'binary_source_spent')
     })
 
+    add('a stream that holds no bytes arrives with a length of zero', async (net, base) => {
+      const sdk = client(base)
+      await handle(sdk, slot).h.put(sdk.binary.stream((async function* () { })(), { size: 0 }))
+      const { body, headers } = net.arrivals[0]
+      deepStrictEqual([body.length, headers['content-length']], [0, '0'])
+    })
+
     add('a streamed upload is marked a transfer, with no reopen', async (_net, base) => {
       const seen = recording()
       const sdk = client(base, {}, { system: { fetch: seen.fetch } })
@@ -602,7 +618,7 @@ function writeCases(slot) {
       strictEqual(net.arrivals[0].body[64 * 512 - 1], 63)
     })
 
-    add('a source that fails mid-send under its transfer limits reports its own error', async (_net, base) => {
+    add('a source that fails mid-send under its transfer limits reports its own error', async (net, base) => {
       const sdk = client(base, { idle: 5000, connect: 5000 })
       const { h } = handle(sdk, slot)
       const src = sdk.binary.stream((async function* () {
@@ -612,6 +628,7 @@ function writeCases(slot) {
       const err = await refused(h.put(src))
       strictEqual(err.code, 'binary_source_refused')
       ok(!/the source broke mid-send/.test(err.message + JSON.stringify(err)), err.message)
+      strictEqual(net.arrivals.length, 0, 'the broken request came whole')
     })
   }
   else {
@@ -2089,11 +2106,35 @@ describe('binary: session', {
   })
 
   add('H32: an empty source completes the session the dialect\'s way', async (ref) => {
+    for (const streamed of has('stream') ? [false, true] : [false]) {
+      const s = scriptedSession(ref)
+      const { sdk, ent } = await scriptedOpen(ref, s, {}, 0)
+      const source = streamed ? sdk.binary.stream((async function* () { })(), { size: 0 }) : new Uint8Array(0)
+      strictEqual(await ent.send(source), ent)
+      deepStrictEqual(s.puts, 'ietf' === ref.dialect ? ['?1'] : [])
+      ok(s.complete, 'the server does not hold the upload complete')
+    }
+  })
+
+  add('a stream that declares no bytes and gives some is refused by send()', async (ref) => {
+    if (!has('stream')) return
     const s = scriptedSession(ref)
-    const { ent } = await scriptedOpen(ref, s, {}, 0)
-    strictEqual(await ent.send(new Uint8Array(0)), ent)
-    deepStrictEqual(s.puts, 'ietf' === ref.dialect ? ['?1'] : [])
-    ok(s.complete, 'the server does not hold the upload complete')
+    const { sdk, ent } = await scriptedOpen(ref, s, {}, 0)
+    const source = sdk.binary.stream((async function* () { yield new Uint8Array(3) })(), { size: 0 })
+    deepStrictEqual([(await refused(ent.send(source))).code, s.patches], ['binary_source_refused', 0])
+  })
+
+  add('a send given up on as its stream stalls ends at once', async (ref) => {
+    if (!has('stream')) return
+    const s = scriptedSession(ref)
+    const { sdk, ent } = await scriptedOpen(ref, s, {}, 0)
+    const stop = new AbortController()
+    const source = sdk.binary.stream((async function* () {
+      setImmediate(() => stop.abort(new Error('enough')))
+      await new Promise(() => undefined)
+    })(), { size: 0 })
+    const err = await refused(ent.send(source, undefined, { signal: stop.signal }))
+    deepStrictEqual([err.code, err.cause?.message, s.patches], ['request_aborted', 'enough', 0])
   })
 
   add('H32: the IETF upload ends only when the server says it is complete', async (ref) => {
@@ -3006,6 +3047,30 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
           strictEqual((await refused(handle(sdk, write).h.put(source))).code, 'binary_source_refused',
             'size ' + size)
         }
+      })
+
+      add('a stream longer than it declares gives no request the whole of that length', async () => {
+        let got = 0
+        const sdk = via(async (_u, def) => {
+          for await (const piece of def.body) {
+            got += piece.byteLength
+          }
+          return answer(200, { 'content-type': 'application/json' }, '{}')
+        })
+        const source = sdk.binary.stream((async function* () {
+          yield new Uint8Array(3)
+          yield new Uint8Array(2)
+        })(), { size: 3 })
+        strictEqual((await refused(handle(sdk, write).h.put(source))).code, 'binary_source_refused')
+        ok(got < 3, got + ' of the 3 bytes went')
+      })
+
+      add('a stream that declares no bytes and gives some sends nothing', async () => {
+        const s = scripted(() => answer(200, { 'content-type': 'application/json' }, '{}'))
+        const sdk = via(s.fetch)
+        const source = sdk.binary.stream((async function* () { yield new Uint8Array(3) })(), { size: 0 })
+        const err = await refused(handle(sdk, write).h.put(source))
+        deepStrictEqual([err.code, s.calls.length], ['binary_source_refused', 0])
       })
 
       add('an upload that is answered 202 is done, whatever the answer says to ask', async () => {

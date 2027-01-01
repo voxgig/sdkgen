@@ -244,6 +244,7 @@ final class BinarySessions(feature: BinaryFeature) {
     one.size = java.lang.Long.valueOf(size)
 
     verify(ctx, one, cursor, first.offset)
+    cursor.checkEmpty(ctx, signal(ctrl))
 
     val loop = new SessionLoop(ctx, one, cursor, size, attempts, first.offset)
     loop.judge(first.complete, signals)
@@ -518,11 +519,13 @@ object BinarySessions {
 
   private[binary] def copy(hash: MessageDigest): MessageDigest = hash.clone().asInstanceOf[MessageDigest]
 
-  private def aborted(ctrl: JMap[String, Object]): Boolean =
+  private def signal(ctrl: JMap[String, Object]): java.util.concurrent.Future[_] =
     (if (ctrl == null) null else ctrl.get("signal")) match {
-      case f: java.util.concurrent.Future[_] => f.isDone
-      case _ => false
+      case f: java.util.concurrent.Future[_] => f
+      case _ => null
     }
+
+  private def aborted(ctrl: JMap[String, Object]): Boolean = signal(ctrl) != null && signal(ctrl).isDone
 
   // The caller's control for one run of an operation, less its progress,
   // which only send() reports to.
@@ -703,6 +706,15 @@ private final class SessionCursor(val source: BinarySourceBase) {
       override def close(): Unit = if (replay) in.close()
     }
   }
+
+  // No append reads a source that declares no bytes: what it gives is seen here.
+  def checkEmpty(ctx: Context, signal: java.util.concurrent.Future[_]): Unit =
+    if (0 == source.size) {
+      val plan = new BodyPlan(Seq(source), null)
+      try plan.checkEmpty(ctx, plan.open(ctx), signal)
+      finally plan.release()
+      if (!replayable) reader = InputStream.nullInputStream()
+    }
 
   // The caller's source is let go: its reader closed, then the source's own release.
   def release(): Unit = {

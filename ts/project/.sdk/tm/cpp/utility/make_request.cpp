@@ -93,6 +93,7 @@ ResponsePtr makeRequest(CtxPtr ctx) {
   SdkErrorPtr fetchErr;
   try {
     if (ctx->ctrl->cancelled()) throw ctx->makeError("request_aborted", "request aborted");
+    if (spec->plan) spec->plan->checkEmpty();
     fetched = utility->fetcher(ctx, url.is_string() ? url.as_string() : "", fetchdef);
   } catch (const SdkErrorPtr& err) {
     fetchErr = err;

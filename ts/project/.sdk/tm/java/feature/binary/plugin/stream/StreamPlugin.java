@@ -156,6 +156,7 @@ public final class StreamPlugin implements BinaryFeature.Streams {
 
       return new InputStream() {
         private long count = 0;
+        private boolean ended = false;
 
         @Override
         public int read() throws IOException {
@@ -166,9 +167,31 @@ public final class StreamPlugin implements BinaryFeature.Streams {
 
         @Override
         public int read(byte[] buf, int off, int len) throws IOException {
-          int n;
+          int n = this.ended ? -1 : pull(buf, off, len);
+          if (n < 0) {
+            if (0 <= declared && this.count != declared) {
+              throw ctx.makeError("binary_source_refused", "A stream source gave " + this.count
+                  + " of the " + declared + " bytes it declared.");
+            }
+            return -1;
+          }
+          this.count += n;
+          // A request is whole with the bytes declared, so the last go once the source has ended.
+          if (0 < n && this.count == declared) {
+            int more = pull(new byte[1], 0, 1);
+            this.ended = more < 0;
+            this.count += Math.max(0, more);
+          }
+          if (0 <= declared && declared < this.count) {
+            throw ctx.makeError("binary_source_refused", "A stream source gave more than the "
+                + declared + " bytes it declared.");
+          }
+          return n;
+        }
+
+        private int pull(byte[] buf, int off, int len) {
           try {
-            n = in.read(buf, off, len);
+            return in.read(buf, off, len);
           }
           catch (JAVAPACKAGE.core.SdkError err) {
             throw err;
@@ -178,19 +201,6 @@ public final class StreamPlugin implements BinaryFeature.Streams {
             throw ctx.makeError("binary_source_refused", "The stream source failed while it was "
                 + "sent (" + err.getClass().getSimpleName() + ").");
           }
-          if (n < 0) {
-            if (0 <= declared && this.count != declared) {
-              throw ctx.makeError("binary_source_refused", "A stream source gave " + this.count
-                  + " of the " + declared + " bytes it declared.");
-            }
-            return -1;
-          }
-          this.count += n;
-          if (0 <= declared && declared < this.count) {
-            throw ctx.makeError("binary_source_refused", "A stream source gave more than the "
-                + declared + " bytes it declared.");
-          }
-          return n;
         }
 
         @Override

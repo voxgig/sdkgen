@@ -36,11 +36,10 @@ module ProjectNameUtilities
     spec.step = "prerequest"
     url = fetchdef["url"] || ""
     signal = ctx.ctrl&.signal
-    if ProjectNameControl.cancelled?(signal)
-      fetched, fetch_err = nil, true
-    else
-      fetched, fetch_err = utility.fetcher.call(ctx, url, fetchdef)
-    end
+    plan = spec.body if spec.body.is_a?(ProjectNameBodyPlan)
+    fetched = nil
+    fetch_err = ProjectNameControl.cancelled?(signal) || plan&.check_empty(fetchdef["body"])
+    fetched, fetch_err = utility.fetcher.call(ctx, url, fetchdef) unless fetch_err
 
     # The transport runs to its end: a request whose signal cancelled
     # meanwhile is cancelled, whatever the transport returned for it.
@@ -61,9 +60,9 @@ module ProjectNameUtilities
 
     # A source that failed while the transport read it says why; the
     # transport's own report names only itself.
-    failure = spec.body.is_a?(ProjectNameBodyPlan) ? spec.body.failure : nil
+    failure = plan&.failure
     response.err = failure if !failure.nil? && !response.err.nil?
-    spec.body.release if spec.body.is_a?(ProjectNameBodyPlan)
+    plan&.release
 
     spec.step = "postrequest"
     ctx.response = response

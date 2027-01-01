@@ -195,6 +195,18 @@ function Cursor:replayable()
   return self.source:replayable() == true
 end
 
+-- No append reads a source that declares no bytes: what it gives is seen here.
+function Cursor:check_empty(ctx)
+  if self.source:size() ~= 0 then
+    return
+  end
+  local reader = self.source:open_at(ctx, 0)
+  while reader() ~= nil do end
+  if not self:replayable() then
+    self.reader = reader
+  end
+end
+
 -- An ltn12 source of `length` bytes from `start`. A read of nothing answers
 -- nothing, before any check.
 function Cursor:read(ctx, start, length)
@@ -577,6 +589,7 @@ function Sessions:_send(entity, def, dialect, state, cursor, opts, ctrl)
   state.size = size
 
   self:_verify(ctx, state, cursor, first.offset)
+  cursor:check_empty(ctx)
 
   local offset = first.offset
   local acked = offset

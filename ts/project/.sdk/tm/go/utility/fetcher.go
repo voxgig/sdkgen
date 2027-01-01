@@ -598,12 +598,16 @@ func defaultHTTPFetch(ctx *core.Context, first string, fullurl string, fetchdef 
 	if reopen, ok := fetchdef["reopen"].(func() io.Reader); ok && "manual" != fetchdef["redirect"] {
 		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(reopen()), nil }
 	}
-	// A streamed body is sent with its declared length, else chunked.
+	// A streamed body is sent with its declared length, else chunked. net/http
+	// writes a length of 0 only for a body known to be empty.
 	if _, streamed := fetchdef["body"].(io.Reader); streamed {
 		if headers, ok := fetchdef["headers"].(map[string]any); ok {
 			for k, v := range headers {
 				if n, perr := strconv.ParseInt(fmt.Sprint(v), 10, 64); strings.EqualFold(k, "content-length") && nil == perr {
 					req.ContentLength = n
+					if 0 == n {
+						req.Body, req.GetBody = http.NoBody, nil
+					}
 				}
 			}
 		}

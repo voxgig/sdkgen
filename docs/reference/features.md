@@ -2769,6 +2769,15 @@ A source is built in the caller's code: `client.binary.bytes(data)`, a
 path. A stream source is read once, and sending it again fails with
 `binary_source_spent`; nothing buffers it to make it repeatable.
 
+The `size` of a stream source is the length of the whole stream. A stream that
+breaks while it is sent, or that gives fewer or more bytes than its `size`,
+fails the call with `binary_source_refused`. Its request is then cut short, or
+is not sent, so that a server does not take a part of the stream for the
+whole. To that end, the last of the bytes that `size` states go out when the
+stream has ended, and a call waits for a stream that stays open after them. A
+stream whose `size` is 0 is read before the request, and `idle` does not bound
+that read.
+
 ### Files behind a link
 
 Some APIs keep a file elsewhere and answer with a link to it: a signed URL at
@@ -3038,7 +3047,7 @@ slot's file directly, the size decides between the two ways, as for any link.
 | --- | --- |
 | `args` | The fields that the operation which hands out the link takes. |
 | `ifMatch`, `ifNoneMatch` | A condition on the request for the link. |
-| `size` | The size in bytes of a source that does not state its own. |
+| `size` | The size in bytes of a source that does not state its own. Of a longer source, the first `size` bytes are sent. |
 | `chunk` | Bytes for each append, in place of `session.chunk`. |
 | `resume` | The token of an unfinished upload, to go on from. |
 
@@ -3407,7 +3416,7 @@ the feature; the HTTP status of an answer the server refused stays on
 | `binary_exists` | `save` or `saveInto` onto an existing file without `overwrite`, or `saveInto` under a name the server gave. |
 | `binary_path_refused` | A link, directory or special file at the destination, a `saveInto` directory that does not exist, or no usable filename. |
 | `binary_source_spent` | A stream source sent a second time, or a stream body that failed and has no fresh copy to retry with. |
-| `binary_source_refused` | A path that is not a readable file or changed size, or a path source that is no longer the file it named (another file, or not a regular file), a stream that gave more or fewer bytes than its `size`, a stream or path source in a form body, a digest asked for over a stream, a size that disagrees with an upload session's, a source that the session's dialect does not take, a file that no size of a [part](#uploads-in-parts) suits, or a stream in parts larger than `limit.buffer`. |
+| `binary_source_refused` | A path that is not a readable file or changed size, or a path source that is no longer the file it named (another file, or not a regular file), a stream that failed while it was sent or gave more or fewer bytes than its `size`, a stream or path source in a form body, a digest asked for over a stream, a size that disagrees with an upload session's, a source that the session's dialect does not take, a file that no size of a [part](#uploads-in-parts) suits, or a stream in parts larger than `limit.buffer`. |
 | `binary_resume_invalid` | A token that does not fit: slot, entity, record, `ETag`, the partial file (a link, a second name, another size or other content), another destination, or an answer that is not its continuation. For an upload session, a token for another entity, slot, record, dialect or origin, or of an upload that was refused, one whose parts do not add up to its offset, or a source that is not the file the session holds. Also a `resume` option for a slot that no session writes. |
 | `binary_changed` | Under `restart: false`, the file changed between attempts of a `save()`, or since a token's partial was kept. |
 | `binary_session_conflict` | An upload session stated an offset past the size or past what was sent, left out the offset it reached, did not confirm completion, marked the upload complete before its last byte, moved its offset back more often than `session.attempts` allows, limits appends below 1024 bytes, or answered a part without what the completion lists of it. Also a `send()` on an upload that was refused, and a session at a link that held bytes before the call sent any. `err.status` is `409`, or `202` where the API still joins the parts of an [upload](#uploads-in-parts) after the last wait. |

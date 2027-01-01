@@ -2922,6 +2922,14 @@
 
 (declare transfer-register-location cancel-body)
 
+;; What a source threw, as the SDK's error: a caller's own is named by its
+;; class, never quoted.
+(defn source-refusal [ctx f]
+  (or (ex->sdk f) (when (sdk-error? f) f)
+      (vary-meta (ctx-error ctx "binary_source_refused"
+                            (str "The stream source failed while it was sent (" (.getSimpleName (class f)) ")."))
+                 assoc :cause f)))
+
 (defn u-make-request
   "Sends the request through the fetcher. ctx: the context atom. Returns
   [response err]."
@@ -2950,7 +2958,8 @@
                         signal (oget (oget ctx :ctrl) :signal)
                         aborted #(ctx-error ctx "request_aborted" "request aborted")
                         [fetched fetch-err] (if (cancelled? signal) [nil (aborted)]
-                                                (try ((uget ctx :fetcher) ctx url fetchdef)
+                                                (try (binary/check-empty (oget spec :body) (vs/getprop fetchdef "body"))
+                                                     ((uget ctx :fetcher) ctx url fetchdef)
                                                      ;; A fetch that throws fails the request, as one that answers an error.
                                                      (catch Throwable e
                                                        [nil (or (ex->sdk e)
@@ -2964,13 +2973,7 @@
                         ;; says why; the transport's own report names only itself.
                         plan (oget spec :body)
                         fetch-err (if (and fetch-err (binary/plan? plan) (some? (binary/plan-failure plan)))
-                                    (let [f (binary/plan-failure plan)]
-                                      ;; A caller's source that fails is named by its class, never quoted.
-                                      (or (ex->sdk f) (when (sdk-error? f) f)
-                                          (vary-meta (ctx-error ctx "binary_source_refused"
-                                                                (str "The stream source failed while it was sent ("
-                                                                     (.getSimpleName (class f)) ")."))
-                                                     assoc :cause f)))
+                                    (source-refusal ctx (binary/plan-failure plan))
                                     fetch-err)
                         ;; The transport runs to its end: a request whose signal
                         ;; cancelled meanwhile is cancelled, whatever it returned.
@@ -4040,7 +4043,11 @@
     (if streamed
       (let [in (if clock (clocked-input given clock) given)
             pub (HttpRequest$BodyPublishers/ofInputStream (reify java.util.function.Supplier (get [_] in)))]
-        (if (some? length) (HttpRequest$BodyPublishers/fromPublisher pub (long length)) pub))
+        ;; A length of 0 is noBody's alone.
+        (cond
+          (nil? length) pub
+          (zero? length) (HttpRequest$BodyPublishers/noBody)
+          :else (HttpRequest$BodyPublishers/fromPublisher pub (long length))))
       (plain-publisher fetchdef given))))
 
 (defn- plain-publisher [fetchdef given]

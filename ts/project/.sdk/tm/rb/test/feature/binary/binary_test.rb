@@ -764,6 +764,16 @@ class ProjectNameBinaryTest < Minitest::Test
     end
 
     if has?("fs")
+      add.call("a file that holds no bytes arrives with a length of zero", lambda do |t|
+        file = File.join(tmpdir, "empty.bin")
+        File.binwrite(file, "")
+        sdk = client
+        _, h = handle(sdk, slot)
+        h.put(sdk.binary.path(file))
+        sent = NET.arrivals[0]
+        t.assert_equal ["", "0"], [sent["body"], sent["headers"]["content-length"]]
+      end)
+
       add.call("a file upload is marked a transfer, with a reopen for another attempt", lambda do |t|
         file = File.join(tmpdir, "again.bin")
         File.binwrite(file, content)
@@ -785,6 +795,14 @@ class ProjectNameBinaryTest < Minitest::Test
         h.put(src)
         t.assert_equal content, NET.arrivals[0]["body"]
         t.assert_equal "binary_source_spent", refused { h.put(src) }.code
+      end)
+
+      add.call("a stream that holds no bytes arrives with a length of zero", lambda do |t|
+        sdk = client
+        _, h = handle(sdk, slot)
+        h.put(sdk.binary.stream([], { "size" => 0 }))
+        sent = NET.arrivals[0]
+        t.assert_equal ["", "0"], [sent["body"], sent["headers"]["content-length"]]
       end)
 
       add.call("a streamed upload is marked a transfer, with no reopen", lambda do |t|
@@ -2321,6 +2339,32 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
           source = sdk.binary.stream([("\0" * 5).b], { "size" => size })
           t.assert_equal "binary_source_refused", refused { handle(sdk, WRITE).put(source) }.code, "size #{size}"
         end
+      end
+
+      add("a stream that declares no bytes and gives some sends nothing") do |t|
+        calls = 0
+        sdk = via(lambda do |_url, _fetchdef|
+          calls += 1
+          [ok200.call, nil]
+        end)
+        source = sdk.binary.stream(["abc".b], { "size" => 0 })
+        t.assert_equal "binary_source_refused", refused { handle(sdk, WRITE).put(source) }.code
+        t.assert_equal 0, calls
+      end
+
+      add("a stream longer than it declares gives no request the whole of that length") do |t|
+        got = 0
+        sdk = via(lambda do |_url, fetchdef|
+          while (piece = fetchdef["body"].read(3)) && !piece.empty?
+            got += piece.bytesize
+          end
+          [ok200.call, nil]
+        rescue StandardError => e
+          [nil, e]
+        end)
+        source = sdk.binary.stream(["abc".b, "de".b], { "size" => 3 })
+        t.assert_equal "binary_source_refused", refused { handle(sdk, WRITE).put(source) }.code
+        t.assert_operator got, :<, 3, "bytes that went"
       end
 
       add("H15: an upload answered early releases its stream source") do |t|
@@ -3887,11 +3931,22 @@ class ProjectNameBinarySessionTest < Minitest::Test
   end
 
   add("H32: an empty source completes the session the dialect's way") do |t, ref|
+    (T.has?("stream") ? [false, true] : [false]).each do |streamed|
+      s = scripted(ref)
+      sdk, ent = scripted_open(ref, s, {}, 0)
+      t.assert_same ent, ent.send(streamed ? sdk.binary.stream([], { "size" => 0 }) : "".b)
+      t.assert_equal(ref["dialect"] == "ietf" ? ["?1"] : [], s.puts)
+      t.assert s.complete, "the server does not hold the upload complete"
+    end
+  end
+
+  add("a stream that declares no bytes and gives some is refused by send()") do |t, ref|
+    next unless T.has?("stream")
     s = scripted(ref)
-    _sdk, ent = scripted_open(ref, s, {}, 0)
-    t.assert_same ent, ent.send("".b)
-    t.assert_equal(ref["dialect"] == "ietf" ? ["?1"] : [], s.puts)
-    t.assert s.complete, "the server does not hold the upload complete"
+    sdk, ent = scripted_open(ref, s, {}, 0)
+    source = sdk.binary.stream(["abc".b], { "size" => 0 })
+    t.assert_equal "binary_source_refused", refused { ent.send(source) }.code
+    t.assert_equal 0, s.patches
   end
 
   add("H32: the IETF upload ends only when the server says it is complete") do |t, ref|

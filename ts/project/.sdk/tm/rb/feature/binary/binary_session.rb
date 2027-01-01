@@ -157,6 +157,14 @@ class ProjectNameBinarySessionCursor
     ProjectNameBinarySessionSlice.new(self, start, length, @source.type)
   end
 
+  # No append reads a source that declares no bytes: what it gives is seen
+  # here.
+  def check_empty(ctx)
+    return unless @source.size == 0
+    @source.open_at(ctx, 0).each { |_chunk| nil }
+    @reader = [].each unless replayable
+  end
+
   def read(ctx, start, length)
     Enumerator.new do |out|
       left = length
@@ -443,6 +451,7 @@ class ProjectNameBinarySessions
     state["size"] = size
 
     verify(ctx, state, cursor, first["offset"])
+    cursor.check_empty(ctx)
 
     offset = first["offset"]
     acked = offset

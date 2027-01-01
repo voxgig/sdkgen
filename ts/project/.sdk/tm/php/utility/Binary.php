@@ -292,6 +292,23 @@ class ProjectNameBodyPlan implements \JsonSerializable
         return false;
     }
 
+    // A request that declares no bytes is whole with its headers, so what its
+    // sources give is seen before they go.
+    /**
+     * @param ProjectNameBodyReader $body
+     * @return \Throwable|null
+     */
+    public function checkEmpty(ProjectNameBodyReader $body): ?\Throwable
+    {
+        if (0 === $this->size()) {
+            try {
+                $body->read(0);
+            } catch (\Throwable $_e) {
+            }
+        }
+        return $body->failure;
+    }
+
     // A request that ended before its body was read whole lets its sources
     // go: a caller's stream is closed, a file closed.
     /**
@@ -347,6 +364,8 @@ class ProjectNameBodyPlan implements \JsonSerializable
 // time and counted into the transfer.
 class ProjectNameBodyReader implements \JsonSerializable
 {
+    // What its sources failed with.
+    public ?\Throwable $failure = null;
     private int $at = 0;
     private ?\Iterator $reader = null;
     private string $pending = '';
@@ -363,14 +382,15 @@ class ProjectNameBodyReader implements \JsonSerializable
         }
     }
 
-    // Up to $length bytes, '' at the end.
+    // Up to $length bytes, '' at the end. A transport asks for no more than the
+    // length it states, so the last of them go once the sources have ended.
     /**
      * @param int $length
      * @return string
      */
     public function read(int $length): string
     {
-        while (strlen($this->pending) < $length) {
+        while (strlen($this->pending) <= $length) {
             $chunk = $this->next();
             if (null === $chunk) {
                 break;
@@ -421,7 +441,7 @@ class ProjectNameBodyReader implements \JsonSerializable
                 }
             }
         } catch (\Throwable $err) {
-            $this->plan->failure = $err;
+            $this->failure = $this->plan->failure = $err;
             throw $err;
         }
     }

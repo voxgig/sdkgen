@@ -81,6 +81,10 @@ final class BinaryStreamSource(ctx: Context, stream: Object, size0: Long, name0:
           current = guarded(chunks.next())
           at = 0
           count += current.length
+          // A request is whole with the bytes declared, so the last go once the source has ended.
+          while (count == declared && !ended) {
+            if (more()) count += guarded(chunks.next()).length else ended = true
+          }
           if (0 <= declared && declared < count) {
             throw octx.makeError("binary_source_refused", "A stream source gave more than the " +
               declared + " bytes it declared.")

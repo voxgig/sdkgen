@@ -218,6 +218,14 @@ public:
     return true;
   }
 
+  // No append reads a source that declares no bytes: what it gives is seen here.
+  void checkEmpty(const CtxPtr& ctx) {
+    if (!source.reader || 0 != source.reader->size) return;
+    open(ctx, 0);
+    next(ctx, 1);
+    closeAttempt();
+  }
+
   // The caller's source is let go: its reader closed, and a stream, which
   // has nothing to cancel, marked spent.
   void release() {
@@ -492,6 +500,7 @@ inline void sendLoop(const Env& env, const BinarySessionCall& call, const Binary
   state.size = size;
 
   verify(ctx, state, cursor, first.offset);
+  cursor->checkEmpty(ctx);
 
   int64_t offset = first.offset;
   Judge judge{ ctx, size, attempts, offset, offset };

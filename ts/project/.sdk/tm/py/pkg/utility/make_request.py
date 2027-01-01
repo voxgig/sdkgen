@@ -50,9 +50,13 @@ def make_request_util(ctx: ProjectNameContext) -> tuple[ProjectNameResponse | No
 
     url = fetchdef.get("url", "")
     signal = getattr(ctx.ctrl, "signal", None)
+    plan = spec.body if isinstance(spec.body, BodyPlan) else None
+    fetched, fetch_err = None, None
     if signal_set(signal):
-        fetched, fetch_err = None, True
-    else:
+        fetch_err = True
+    elif plan is not None:
+        fetch_err = plan.check_empty(fetchdef["body"])
+    if fetch_err is None:
         fetched, fetch_err = utility.fetcher(ctx, url, fetchdef)
 
     # The transport runs to its end: a request whose signal was set meanwhile
@@ -75,13 +79,13 @@ def make_request_util(ctx: ProjectNameContext) -> tuple[ProjectNameResponse | No
 
     # A source that failed while the transport read it says why; the
     # transport's own report names only itself.
-    failure = getattr(spec.body, "failure", None) if isinstance(spec.body, BodyPlan) else None
+    failure = None if plan is None else plan.failure
     if failure is not None and response.err is not None and not signal_set(signal):
         response.err = failure
 
     # A source the request did not take to its end is let go.
-    if isinstance(spec.body, BodyPlan):
-        spec.body.release()
+    if plan is not None:
+        plan.release()
 
     spec.step = "postrequest"
     ctx.response = response

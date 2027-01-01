@@ -1093,21 +1093,44 @@ func sessionCases() []sessionCase {
 	})
 
 	add("H32: an empty source completes the session the dialect's way", func(t *testing.T, ref sessionRef, _ *sessionListener, _ string) {
+		for _, streamed := range []bool{false, true} {
+			if streamed && !has["stream"] {
+				continue
+			}
+			s := scriptedSession(ref, sessionScript{})
+			client, ent := scriptedOpen(t, ref, s, nil, 0)
+			var source any = []byte{}
+			if streamed {
+				source, _ = client.Binary.Stream(bytes.NewReader(nil), map[string]any{"size": 0})
+			}
+			got, err := ent.send(source, nil, nil)
+			if nil != err || got != any(ent.ent) {
+				t.Fatalf("send: %v", err)
+			}
+			s.mu.Lock()
+			puts, complete := append([]string(nil), s.puts...), s.complete
+			s.mu.Unlock()
+			want := []string{}
+			if "ietf" == ref.dialect {
+				want = []string{"?1"}
+			}
+			if fmt.Sprint(puts) != fmt.Sprint(want) || !complete {
+				t.Fatalf("appends %v, complete %v", puts, complete)
+			}
+		}
+	})
+
+	add("a stream that declares no bytes and gives some is refused by send()", func(t *testing.T, ref sessionRef, _ *sessionListener, _ string) {
+		if !has["stream"] {
+			return
+		}
 		s := scriptedSession(ref, sessionScript{})
-		_, ent := scriptedOpen(t, ref, s, nil, 0)
-		got, err := ent.send([]byte{}, nil, nil)
-		if nil != err || got != any(ent.ent) {
-			t.Fatalf("send: %v", err)
-		}
-		s.mu.Lock()
-		puts, complete := append([]string(nil), s.puts...), s.complete
-		s.mu.Unlock()
-		want := []string{}
-		if "ietf" == ref.dialect {
-			want = []string{"?1"}
-		}
-		if fmt.Sprint(puts) != fmt.Sprint(want) || !complete {
-			t.Fatalf("appends %v, complete %v", puts, complete)
+		client, ent := scriptedOpen(t, ref, s, nil, 0)
+		src, _ := client.Binary.Stream(bytes.NewReader(make([]byte, 3)), map[string]any{"size": 0})
+		_, err := ent.send(src, nil, nil)
+		refused(t, err, "binary_source_refused")
+		if patches, _, _ := s.state(); 0 != patches {
+			t.Fatalf("%d append(s)", patches)
 		}
 	})
 
