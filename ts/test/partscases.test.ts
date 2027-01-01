@@ -19,6 +19,8 @@ formSuite('partscases', {
       .map((name) => SUITE + name + '.java'),
     kotlin: ['CorpusCase', 'CorpusWire', 'CorpusSupport', 'PartsUploads', 'PartsApi', 'PartsCorpusTest']
       .map((name) => SUITE + name + '.kt'),
+    scala: ['CorpusCase', 'CorpusWire', 'CorpusSupport', 'PartsUploads', 'PartsApi', 'PartsCorpusTest']
+      .map((name) => 'sdk' + SUITE + name + '.scala'),
   },
   form: {
     case: {

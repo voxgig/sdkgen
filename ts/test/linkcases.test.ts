@@ -17,6 +17,8 @@ formSuite('linkcases', {
       .map((name) => 'test/feature/binary/' + name + '.java'),
     kotlin: ['CorpusCase', 'CorpusWire', 'CorpusSupport', 'LinkSupport', 'LinkCorpusTest']
       .map((name) => 'test/feature/binary/' + name + '.kt'),
+    scala: ['CorpusCase', 'CorpusWire', 'CorpusSupport', 'LinkSupport', 'LinkCorpusTest']
+      .map((name) => 'sdktest/feature/binary/' + name + '.scala'),
   },
   form: {
     case: {

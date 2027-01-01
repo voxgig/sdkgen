@@ -698,7 +698,7 @@ describe('generate', () => {
       ok(1 < calls.length, target + ': no page creates a film')
       return [...new Set(calls.map((call) => (call.match(/\b(studio_id|genre|title|year|bundle_id|film_id|parts)\b/g) ?? []).join()))]
     }
-    for (const target of ['ts', 'js', 'go', 'py', 'java', 'kotlin']) {
+    for (const target of ['ts', 'js', 'go', 'py', 'java', 'kotlin', 'scala']) {
       deepStrictEqual(await created(target), ['studio_id,genre,title,year'], target)
     }
     deepStrictEqual(await created('ts', '\nmain: kit: entity: bundle: session: active: false'), ['bundle_id,film_id,parts'])
@@ -799,6 +799,8 @@ describe('generate', () => {
         java: (out, name) => /^  public (\w+) send\(/m.exec(out[`java/entity/${name}Entity.java`])?.[1],
         kotlin: (out, name) => /^  override fun send\([^)]*\): (\w+) =$/m
           .exec(out[`kotlin/entity/${name}Entity.kt`])?.[1],
+        scala: (out, name) => /^  def send\([^)]*\): (\w+) =$/m
+          .exec(out[`scala/entity/${name}Entity.scala`])?.[1],
       }
       const out = await generate(Object.keys(typed), undefined, model, undefined, features)
       for (const [target, answer] of Object.entries(typed)) {
@@ -877,7 +879,7 @@ describe('generate', () => {
         /\bmultipart['"]?\W.*(encode_?multipart|\w*MultipartCodec\b.*encode)/i.test(text)),
         codecs.some(([path]) => /\/multipart_?codec\./i.test(path))]
     }
-    for (const target of ['ts', 'js', 'go', 'py', 'php', 'java', 'kotlin']) {
+    for (const target of ['ts', 'js', 'go', 'py', 'php', 'java', 'kotlin', 'scala']) {
       deepStrictEqual([await encodes(target, INDIRECT_MODEL), await encodes(target, formless)],
         [[true, true], [false, false]], target)
     }

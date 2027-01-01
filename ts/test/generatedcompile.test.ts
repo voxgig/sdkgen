@@ -7230,6 +7230,23 @@ const FILE_CORPUS_LANES: FileCorpusLane[] = [
     },
     command: (name) => gradleTest('*.' + name + 'Test'),
   },
+  {
+    target: 'scala',
+    needs: 'scala-cli (which resolves the Scala compiler from the network)',
+    runners: {
+      LinkCorpus: 'sdktest/feature/binary/LinkCorpusTest.scala',
+      PartsCorpus: 'sdktest/feature/binary/PartsCorpusTest.scala',
+    },
+    prepare: (sdkroot) => {
+      const built = run(toolchain('scala-cli')!, ['compile', '.'], sdkroot, undefined, 30 * 60 * 1000)
+      return built.ok ? null : 'the generated SDK does not compile:\n' + tail(built.out)
+    },
+    command: (name) => {
+      const scalacli = toolchain('scala-cli')
+      return null == scalacli ? null
+        : { bin: scalacli, args: ['run', '.', '--main-class', 'Sdk' + name + 'TestMain', '--', '../.sdk/test/test.json'] }
+    },
+  },
 ]
 
 describe('the file sections of the corpus run from a generated SDK', () => {
@@ -22462,7 +22479,7 @@ const LINK_SESSION_LINE = /binary: linked sessions ran (\d+) case\(s\), (\d+) fa
 
 // The targets whose handles move a file by a link that an API hands out: their
 // lanes' model holds such links and turns the plugin on.
-const INDIRECT_TARGETS = ['go', 'java', 'js', 'kotlin', 'php', 'py', 'ts']
+const INDIRECT_TARGETS = ['go', 'java', 'js', 'kotlin', 'php', 'py', 'scala', 'ts']
 
 // Those whose generated SDK this process can load.
 const LOADED_TARGETS = INDIRECT_TARGETS.filter((target) => ['js', 'ts'].includes(target))
@@ -22813,6 +22830,40 @@ object BinaryOffProbe {
         }
       }
     println("BINARY-OFF " + codes.mkString(","))
+  }
+}
+`
+}
+
+
+// LINK_OFF_PROBE, in Scala.
+function scalaLinkOffProbe(sdkroot: string): string {
+  const { cls, src } = migrationClient(sdkroot, 'scala')
+  const pkg = src.match(/^package\s+([\w.]+)\.core/m)![1]
+  return `import java.util.{Map => JMap}
+import java.util.function.{BiFunction, Supplier}
+
+import ${pkg}.core.{${cls}, SdkError}
+import ${pkg}.entity.ClipEntity
+
+object BinaryOffProbe {
+  def main(args: Array[String]): Unit = {
+    val url = "http://127.0.0.1:1/take"
+    val record: Supplier[Object] = () => JMap.of("id", "c01", "link", JMap.of("href", url))
+    val fetch: BiFunction[String, JMap[String, Object], Object] = (_, _) => JMap.of("status", Integer.valueOf(200),
+      "headers", JMap.of("content-type", "application/json"), "json", record)
+    val client = new ${cls}(JMap.of("base", "http://127.0.0.1:1", "system", JMap.of("fetch", fetch)))
+    val clip = client.clip(null).asInstanceOf[ClipEntity]
+    clip.matchArgs(JMap.of("id", "c01"))
+    val audio = clip.binary("audio")
+    val codes = Seq[() => Any](() => audio.bytes(), () => audio.save("x"), () => audio.put(new Array[Byte](1)),
+        () => audio.link("read"), () => audio.link("write"), () => client.binary.link(url)).map { call =>
+      try { call(); "none" }
+      catch { case e: SdkError => if (e.getMessage.contains("indirect plugin")) e.code else e.getMessage }
+    }
+    val answered = client.clip(null).load(JMap.of("id", "c01", "$action", "audio"), null).asInstanceOf[ClipEntity]
+    val link = answered.data().asInstanceOf[JMap[String, JMap[String, Object]]].get("link")
+    println("LINK-OFF " + codes.mkString(",") + " " + (url == link.get("href")))
   }
 }
 `
@@ -23497,12 +23548,15 @@ const BINARY_LANES: BinaryLane[] = [
     },
     command: () => {
       const scalacli = toolchain('scala-cli')
-      return null == scalacli ? null
-        : { bin: scalacli, args: ['run', '.', '--main-class', 'SdkBinaryTestMain'] }
+      const sh = toolchain('sh')
+      return null == scalacli || null == sh ? null : { bin: sh, args: ['-c',
+        'for main in Binary Link LinkSession PartsSession; do "$0" run . --main-class "Sdk${main}TestMain" || exit 1; done',
+        scalacli] }
     },
     // The JS probe cannot run here: scala's own, in the SDK's package.
-    probe: (sdkroot, _script) => {
-      Fs.writeFileSync(Path.join(sdkroot, 'sdktest', 'BinaryOffProbe.scala'), scalaBinaryOffProbe(sdkroot))
+    probe: (sdkroot, script) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'sdktest', 'BinaryOffProbe.scala'),
+        (LINK_OFF_PROBE === script ? scalaLinkOffProbe : scalaBinaryOffProbe)(sdkroot))
       return run(toolchain('scala-cli')!, ['run', '.', '--main-class', 'BinaryOffProbe'], sdkroot,
         undefined, 30 * 60 * 1000)
     },
