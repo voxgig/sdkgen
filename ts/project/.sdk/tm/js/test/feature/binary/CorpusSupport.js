@@ -84,6 +84,13 @@ function differs(got, want, at) {
 }
 
 
+// A token with what a step states in place of its own, where null takes a member out.
+function changed(token, given) {
+  return null == given || 'object' !== typeof given || Array.isArray(given) ? given :
+    Object.fromEntries(Object.entries({ ...token, ...given }).filter(([, value]) => null != value))
+}
+
+
 // The words that a text does not have in their order, and those it is to lack.
 function misses(text, { has: words = [], lacks = [] }, at) {
   let from = 0
@@ -133,6 +140,16 @@ function checkCarried(world, want, got, bare) {
 }
 
 
+// A fault of the runner's own, which an SDK would take for a lost request.
+function sure(world, run) {
+  try { return run() }
+  catch (err) {
+    note(world, 'wire', 'the runner failed: ' + err.message)
+    throw err
+  }
+}
+
+
 // The transport of a case: holds each request against the next one expected, and answers it.
 async function answer(world, url, def) {
   world.at[1] += 1
@@ -146,19 +163,18 @@ async function answer(world, url, def) {
     note(world, 'wire', 'it is one more than the case has: ' + got.method + ' ' + got.url)
     throw new Error('the case answers no such request')
   }
-  checkCarried(world, req, got, world.kind.check(world, req, got))
+  sure(world, () => checkCarried(world, req, got, world.kind.check(world, req, got)))
   // A late answer comes to no call that has been given up on.
   if (null != res.delay) await sleep(res.delay, null, { signal: def.signal }).catch(() => { throw def.signal.reason })
   if (true === res.lost) throw new Error('the connection was lost')
-  const said = world.kind.reply(world, { req, res }, got)
+  const said = sure(world, () => world.kind.reply(world, { req, res }, got))
   const body = bytesOf(world, said.body)
   return new Response(0 === body.length ? null : body, { status: said.status ?? 200, headers: said.headers })
 }
 
 
-// A client over that transport, with secrets of its own that no other origin may see.
 function openClient(world, how) {
-  const { kase, kind, lines } = world
+  const { kase, kind, lines, open } = world
   const line = (...said) => { lines.push(JSON.stringify(said)) }
   const logger = { trace: line, debug: line, info: line, warn: line, error: line, fatal: line }
   const feature = (how.feature ?? kase.feature ?? [])
@@ -167,10 +183,11 @@ function openClient(world, how) {
   // What the project starts for every client would add to the requests of a case.
   const started = Object.keys(CONFIG.feature || {})
     .filter((name) => turnedOn({}, name) && !feature.some((one) => name === one.name))
+  const headers = { 'x-canary': CANARY, cookie: 'sid=' + COOKIE }
   world.client = new SDK(filled(translated({
     base: kase.origin.api, path: { prefix: '', suffix: '' },
     system: { fetch: (url, def) => answer(world, url, def) },
-    ...credentialed({ headers: { 'x-canary': CANARY, cookie: 'sid=' + COOKIE } }),
+    ...(true === open ? { headers } : credentialed({ headers })),
     ...(how.options ?? kase.options),
     feature: [...feature, ...started.map((name) => ({ name, active: false }))],
   })))
@@ -274,6 +291,7 @@ function runSections(suite, names, missing,
 
 module.exports = {
   bytesOf,
+  changed,
   differs,
   filledIn,
   lacksOf,
