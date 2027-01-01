@@ -412,7 +412,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
 
         // A call that passes the client's one credential itself needs nothing
         // resolved or refreshed for it.
-        $own = ProjectNamePrepareHeaders::ownNames($ctx);
+        $own = ProjectNameTransfer::of($ctx, $fetchdef)['names'] ?? ProjectNamePrepareHeaders::ownNames($ctx);
         $owned = null !== $this->target && $this->owns($own, $this->target);
         if (null === $this->initerr && $this->lone && $owned) {
             ProjectNamePrepareHeaders::registerQuery($this->rootctx, $url);

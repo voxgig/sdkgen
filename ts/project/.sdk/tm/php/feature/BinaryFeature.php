@@ -20,6 +20,7 @@ require_once __DIR__ . '/binary/BinarySession.php';
 class ProjectNameBinaryFeature extends ProjectNameBaseFeature
 {
     private const PROGRESS_INTERVAL = 0.1;
+    private const ATTEMPTS = 5;
     private const DIGESTS = ['sha-512', 'sha-256'];
     private const DIGEST_VALUE =
         '/^:(?:[A-Za-z0-9+\/]{4})*(?:[A-Za-z0-9+\/]{2}==|[A-Za-z0-9+\/]{3}=|[A-Za-z0-9+\/]{4}):$/D';
@@ -35,7 +36,9 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
     private \WeakMap $mine;
     private \WeakMap $infos;
     private \WeakMap $tokens;
-    private ProjectNameBinarySessions $sessions;
+    // The holder of each upload session at a link, by its URL.
+    private array $open = [];
+    public readonly ProjectNameBinarySessions $sessions;
 
     public function __construct()
     {
@@ -53,12 +56,6 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
     public function session(object $entity, array $def): array
     {
         return $this->sessions->driver($entity, $def);
-    }
-
-    // A transfer record of this feature's, for one run of a session's operation.
-    public function sessionTransfer(): \ArrayObject
-    {
-        return $this->makeTransfer(['slot' => '', 'direction' => 'write'], null, null);
     }
 
     public function options(): array
@@ -81,12 +78,17 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
         }
     }
 
-    // A source constructor of an active plugin, for the client's `binary()`.
+    // What an active plugin adds to the client's `binary()`.
     public function source(string $kind): ?callable
     {
-        $plugin = 'stream' === $kind ? ($this->plugins['stream'] ?? null) :
-            ('path' === $kind ? ($this->plugins['fs'] ?? null) : null);
-        return null === $plugin ? null : $plugin['source'];
+        $name = ['stream' => 'stream', 'path' => 'fs', 'link' => 'indirect', 'abort' => 'indirect'][$kind] ?? '';
+        return $this->plugins[$name]['abort' === $kind ? 'abort' : 'source'] ?? null;
+    }
+
+    // How an upload session at a link is spoken, where this SDK has its dialect.
+    public function spoken(mixed $dialect): ?array
+    {
+        return $this->plugins[ProjectNameBinarySessions::plugin($dialect) ?? '']['link'] ?? null;
     }
 
     public function info(object $entity, string $slot): ?array
@@ -97,17 +99,48 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
 
     public function token(object $entity, string $slot): ?array
     {
-        $found = isset($this->tokens[$entity]) ? ($this->tokens[$entity][$slot] ?? null) : null;
-        return null === $found ? null : json_decode(json_encode($found), true);
+        $held = isset($this->tokens[$entity]) ? ($this->tokens[$entity][$slot] ?? null) : null;
+        $token = $held['kept']->token ?? null;
+        return null === $token ? null : array_merge($token, $held['own']);
     }
 
     // The slot's last kept partial, a convenience: the call that kept it also
-    // has it on its error.
-    public function keepToken(object $entity, string $slot, array $token): void
+    // has it on its error. Each slot that keeps the same upload session shares
+    // its holder, and what ends the session empties that; `$own` is what of a
+    // token is this slot's, whoever filled the holder.
+    public function keepToken(object $entity, string $slot, array $token, ?\stdClass $kept = null,
+        array $own = []): void
     {
+        $kept ??= new \stdClass();
+        $kept->token = $token;
         $slots = isset($this->tokens[$entity]) ? $this->tokens[$entity] : [];
-        $slots[$slot] = $token;
+        $slots[$slot] = ['kept' => $kept, 'own' => $own];
         $this->tokens[$entity] = $slots;
+    }
+
+    // An upload session's token, which its URL alone finds again. One that is
+    // `$begun`, so of bytes that this call has not sent, gives way to any that is
+    // there, which may hold their digest. A holder that no slot has any more is
+    // let go as the next session opens.
+    public function keepSession(object $entity, string $slot, array $token, bool $begun = false): void
+    {
+        $kept = ($this->open[$token['url']] ?? null)?->get();
+        if (null === $kept) {
+            $this->open = array_filter($this->open, fn (\WeakReference $held) => null !== $held->get());
+            $kept = new \stdClass();
+            $this->open[$token['url']] = \WeakReference::create($kept);
+        }
+        $own = array_intersect_key($token, array_flip(['entity', 'slot', 'match', 'completes']));
+        $this->keepToken($entity, $slot, $begun ? ($kept->token ?? $token) : $token, $kept, $own);
+    }
+
+    public function dropSession(string $url): void
+    {
+        $kept = ($this->open[$url] ?? null)?->get();
+        unset($this->open[$url]);
+        if (null !== $kept) {
+            $kept->token = null;
+        }
     }
 
     // A call forgets the slot's token only when it is that call's own partial.
@@ -117,7 +150,7 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
             return;
         }
         $slots = $this->tokens[$entity];
-        if (($slots[$slot]['part'] ?? null) === $part) {
+        if (($slots[$slot]['kept']->token['part'] ?? null) === $part) {
             unset($slots[$slot]);
             $this->tokens[$entity] = $slots;
         }
@@ -315,7 +348,8 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
     }
 
     // A plain operation that moves bytes is held to the switches too; a
-    // transfer of this feature's also gets its headers.
+    // transfer of this feature's also gets its headers. By a link, those of the
+    // file are the leg's, and this request is only the one that asks for it.
     public function PreRequest(ProjectNameContext $ctx): void
     {
         $transfer = $ctx->transfer;
@@ -343,15 +377,11 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
             $set(strtolower((string)$name), (string)$value);
         }
 
-        if ('read' === $transfer['direction']) {
-            if (isset($transfer['range'])) {
-                $set('range', self::rangeHeader($transfer['range']));
-            }
-            if (false !== ($this->options['identity'] ?? null)) {
-                $set('accept-encoding', 'identity');
-            }
-            if (isset($transfer['ifRange'])) {
-                $set('if-range', $transfer['ifRange']);
+        if ('link' === ($transfer['via'] ?? null)) {
+            ($transfer['before'])($ctx);
+        } elseif ('read' === $transfer['direction']) {
+            foreach ($this->fileHeaders($transfer) as $name => $value) {
+                $set($name, $value);
             }
         } elseif (isset($transfer['reprDigest'])) {
             $set('repr-digest', $transfer['reprDigest']);
@@ -365,18 +395,40 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
         $ctx->spec->headers = $headers;
     }
 
-    // What an upload's answer says of the stored version.
+    // What a request for a file asks of it: a part, unchanged, uncoded.
+    public function fileHeaders(\ArrayObject $transfer): array
+    {
+        $headers = [];
+        if (isset($transfer['range'])) {
+            $headers['range'] = self::rangeHeader($transfer['range']);
+        }
+        if (false !== ($this->options['identity'] ?? null)) {
+            $headers['accept-encoding'] = 'identity';
+        }
+        if (isset($transfer['ifRange'])) {
+            $headers['if-range'] = $transfer['ifRange'];
+        }
+        return $headers;
+    }
+
     public function PreDone(ProjectNameContext $ctx): void
     {
         $transfer = $ctx->transfer;
         ProjectNameBinarySessions::answer($transfer, $ctx->result?->headers ?? null);
         $this->sessions->done($ctx);
-        if (!is_object($transfer) || !isset($this->mine[$transfer]) || 'write' !== $transfer['direction']) {
+        if (!is_object($transfer) || !isset($this->mine[$transfer]) || 'write' !== $transfer['direction'] ||
+            'link' === ($transfer['via'] ?? null)) {
             return;
         }
         self::sent($transfer);
-        $info = ['status' => $ctx->result?->status, 'size' => $transfer['count']];
-        $etag = ProjectNameMedia::headerValue($ctx->result?->headers, 'etag');
+        $this->stored($transfer, $ctx->result);
+    }
+
+    // What an upload's answer says of the stored version.
+    public function stored(\ArrayObject $transfer, ?object $answer): void
+    {
+        $info = ['status' => $answer?->status, 'size' => $transfer['count']];
+        $etag = ProjectNameMedia::headerValue($answer?->headers, 'etag');
         if ('' !== $etag) {
             $info['etag'] = $etag;
         }
@@ -395,6 +447,15 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
             ];
         });
         return (string)($transfer['bytes'] ?? '');
+    }
+
+    // Where a slot's bytes move, as its link states it; none of them moves.
+    public function link(array $call, ?array $opts, ?array $ctrl): ?array
+    {
+        $this->allowed($call);
+        $transfer = $this->makeTransfer($call, $opts, $ctrl);
+        ($this->plugins['indirect']['show'])($this, $call, $opts, $ctrl, $transfer);
+        return $transfer['stated'] ?? null;
     }
 
     public function stream(array $call, ?array $opts, ?array $ctrl): mixed
@@ -443,6 +504,7 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
         $plugin = $this->pluginOf($call, 'resume', 'save() with a resume token');
         $token = ($plugin['check'])($this->root($call), $opts['resume'], [
             'entity' => $call['entity']->get_name(), 'match' => $call['entity']->match_get(), 'slot' => $call['slot'],
+            'url' => $call['url'] ?? null,
         ]);
         $own = $opts;
         unset($own['resume']);
@@ -492,6 +554,11 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
     {
         $this->allowed($call);
         $transfer = $this->makeTransfer($call, $opts, $ctrl);
+        if (isset($call['filed'])) {
+            ($this->plugins['indirect']['write'])($this, $call, $source, $opts, $ctrl, $transfer);
+            $this->finish($call, $transfer);
+            return $call['entity'];
+        }
         $transfer['total'] = ProjectNameBinaryUtility::isSource($source) ? $source->size() :
             (is_string($source) ? strlen($source) : null);
 
@@ -542,7 +609,7 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
         }
     }
 
-    private function pluginOf(array $call, string $name, string $what): array
+    public function pluginOf(array $call, string $name, string $what): array
     {
         $plugin = $this->plugins[$name] ?? null;
         if (null === $plugin) {
@@ -552,7 +619,7 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
         return $plugin;
     }
 
-    private function makeTransfer(array $call, ?array $opts, ?array $ctrl): \ArrayObject
+    public function makeTransfer(array $call, ?array $opts, ?array $ctrl): \ArrayObject
     {
         $transfer = new \ArrayObject([
             'slot' => $call['slot'],
@@ -564,6 +631,10 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
             if (is_string($opts[$key] ?? null)) {
                 $transfer[$key] = $opts[$key];
             }
+        }
+        if ('read' === $call['direction']) {
+            $transfer['ready'] = fn (ProjectNameContext $ctx, string $method, callable $ask): array =>
+                $this->ready($ctx, $transfer, $method, $ask);
         }
         $progress = $ctrl['progress'] ?? null;
         $last = null;
@@ -589,6 +660,37 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
         return $transfer;
     }
 
+    // The API answers for a file that is still to be made with status 202 and a
+    // time to wait. A GET is then sent again, after `idle` at the latest, and in
+    // one call fewer times than `attempts`.
+    public function ready(ProjectNameContext $ctx, \ArrayObject $transfer, string $method, callable $ask): array
+    {
+        $attempts = ProjectNameTransfer::numericOption($this->options['attempts'] ?? null, self::ATTEMPTS, 1);
+        for (;;) {
+            [$answer, $err] = $ask();
+            $asked = is_array($answer) && 202 === ($answer['status'] ?? null) && 'GET' === strtoupper($method);
+            $after = $asked ? ProjectNameMedia::headerValue($answer['headers'] ?? null, 'retry-after') : '';
+            $wait = ProjectNameMedia::retryAfterMs($after, microtime(true) * 1000);
+            $waits = 1 + ($transfer['waits'] ?? 0);
+            if (null !== $err || null === $wait || $attempts <= $waits) {
+                return [$answer, $err];
+            }
+            $transfer['waits'] = $waits;
+            ProjectNameTransfer::cancelBody($answer);
+            if ($this->pause($ctx, $wait, $ctx->ctrl->signal ?? null)) {
+                return [null, $ctx->make_error('request_aborted', "request: aborted by the caller's signal")];
+            }
+        }
+    }
+
+    // Waits as long as an answer asks, after `idle` at the latest: true where the
+    // call was given up on.
+    public function pause(ProjectNameContext $ctx, float $wait, mixed $signal): bool
+    {
+        $idle = ProjectNameTransfer::limits($ctx)['idle'];
+        return $this->_wait(0 < $idle ? min($wait, $idle) : $wait, null, ['signal' => $signal]);
+    }
+
     private function read(array $call, ?array $opts, ?array $ctrl, string $mode, ?callable $sink,
         ?array $resuming = null): \ArrayObject
     {
@@ -612,7 +714,11 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
         }
         $transfer['receive'] = fn ($ctx, $response) => $this->receive($ctx, $response, $transfer, $sink, $mode);
 
-        $call['entity']->{$call['op']}($call['select'], array_merge($ctrl ?? [], ['transfer' => $transfer]));
+        if (isset($call['filed'])) {
+            ($this->plugins['indirect']['read'])($this, $call, $opts, $ctrl, $transfer);
+        } else {
+            $call['entity']->{$call['op']}($call['select'], array_merge($ctrl ?? [], ['transfer' => $transfer]));
+        }
 
         if ('defer' !== $mode) {
             $this->finish($call, $transfer);
@@ -701,7 +807,8 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
             throw $ctx->make_error('request_status', "request: {$status}: " . ($response?->status_text ?? ''));
         }
 
-        $type = ProjectNameTransfer::answeredFile($ctx, $headers, false !== ($this->options['identity'] ?? null));
+        $type = ProjectNameTransfer::answeredFile($ctx, $headers, false !== ($this->options['identity'] ?? null),
+            $transfer['media'] ?? null);
         $encoded = '' !== ProjectNameTransfer::contentCoding($headers);
         $info['type'] = $type;
 
@@ -757,11 +864,10 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
                 ProjectNameOption::path('limit.buffer') . " ({$max} bytes)");
         }
 
-        $offered = 206 === $status ? null : $value('repr-digest');
-        $named = self::offeredDigest($value('content-digest'));
-        if (null === $named && null !== $offered) {
-            $named = self::offeredDigest($offered);
-        }
+        // Of the whole file: what its link states, and a Repr-Digest.
+        $whole = 200 === $status;
+        $named = ($whole ? $transfer['digest'] ?? null : null) ?? self::offeredDigest($value('content-digest')) ??
+            ($whole ? self::offeredDigest($value('repr-digest')) : null);
         // Both digest fields cover the coded bytes (RFC 9530), and a coded
         // answer reaches the SDK decoded: neither can be compared.
         $digest = $encoded ? null : $named;

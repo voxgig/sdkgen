@@ -7,6 +7,7 @@ require_once __DIR__ . '/../core/Error.php';
 require_once __DIR__ . '/Binary.php';
 require_once __DIR__ . '/Media.php';
 require_once __DIR__ . '/Option.php';
+require_once __DIR__ . '/Plain.php';
 
 class ProjectNameTransfer
 {
@@ -24,10 +25,14 @@ class ProjectNameTransfer
     public const ERROR_BODY_MAX = 65536;
     // The shortest text in a URL's query that is taken for a secret by its length.
     private const SECRET_LENGTH = 16;
+    private const STATED_LENGTH = 8;
+    private const NUMBER = '/^\d+(\.\d+)?\z/';
     private const MEDIA_TYPE = '~^(application|audio|font|image|message|model|multipart|text|video)/~';
 
     // The transfer record a request carries: the fetch definition's mark,
-    // else the call's own.
+    // else the call's own. A call by a link also sends the request that asks
+    // for the link, which carries none: its record is the leg's, while one is on
+    // its way.
     /**
      * @param ProjectNameContext|null $ctx
      * @param array<mixed>|null $fetchdef
@@ -35,7 +40,18 @@ class ProjectNameTransfer
      */
     public static function of(?ProjectNameContext $ctx, ?array $fetchdef = null): mixed
     {
-        return $fetchdef['transfer'] ?? $ctx?->transfer ?? $ctx?->ctrl?->transfer ?? null;
+        $own = self::callTransfer($ctx);
+        return $fetchdef['transfer'] ??
+            ('link' === ($own['via'] ?? null) && true !== ($own['leg'] ?? null) ? null : $own);
+    }
+
+    /**
+     * @param ProjectNameContext|null $ctx
+     * @return mixed
+     */
+    public static function callTransfer(?ProjectNameContext $ctx): mixed
+    {
+        return $ctx?->transfer ?? $ctx?->ctrl?->transfer ?? null;
     }
 
     /**
@@ -202,14 +218,18 @@ class ProjectNameTransfer
     }
 
     // What a file answer must be before a byte of it is taken: uncoded where
-    // `identity` holds, and of a type the operation declares. Its essence.
+    // `identity` holds, and of a type the operation, or its link, declares. A
+    // link that takes any type takes a file whose server states none. Its
+    // essence.
     /**
      * @param ProjectNameContext $ctx
      * @param mixed $headers
      * @param bool $identity
+     * @param string|null $linked
      * @return string
      */
-    public static function answeredFile(ProjectNameContext $ctx, mixed $headers, bool $identity): string
+    public static function answeredFile(ProjectNameContext $ctx, mixed $headers, bool $identity,
+        ?string $linked = null): string
     {
         $coding = self::contentCoding($headers);
         if ('' !== $coding && $identity) {
@@ -217,10 +237,12 @@ class ProjectNameTransfer
                 "(content-encoding {$coding}), which a file transfer never decodes.");
         }
         $type = self::essence(ProjectNameMedia::headerValue($headers, 'content-type'));
-        if (!self::declaredType($ctx->point, $type)) {
+        $point = null === $linked ? $ctx->point : ['response' => ['media' => $linked]];
+        if ('*/*' !== $linked && !self::declaredType($point, $type)) {
             throw $ctx->make_error('binary_type_unexpected', 'The server answered ' .
-                ('' === $type ? 'no media type' : $type) . ' where the operation declares ' .
-                self::essence(\Voxgig\Struct\Struct::getpath($ctx->point, 'response.media')) . '.');
+                ('' === $type ? 'no media type' : $type) . ' where the ' .
+                (null === $linked ? 'operation' : 'link') . ' declares ' .
+                self::essence(\Voxgig\Struct\Struct::getpath($point, 'response.media')) . '.');
         }
         return $type;
     }
@@ -298,14 +320,15 @@ class ProjectNameTransfer
      */
     public static function moved(ProjectNameContext $ctx): ?array
     {
-        $transfer = self::of($ctx);
+        $transfer = self::callTransfer($ctx);
         if (null === $transfer) {
             return null;
         }
+        $moved = ['slot' => (string)($transfer['slot'] ?? ''), 'direction' => (string)($transfer['direction'] ?? '')] +
+            ('link' === ($transfer['via'] ?? null) ? ['via' => 'link'] : []);
         // A stream handed to the caller is read after the record: it has no count.
         if (true === ($transfer['streamed'] ?? null)) {
-            return ['slot' => (string)($transfer['slot'] ?? ''), 'direction' => (string)($transfer['direction'] ?? ''),
-                'streamed' => true];
+            return $moved + ['streamed' => true];
         }
         $bytes = $transfer['count'] ?? null;
         if (!is_int($bytes) && !is_float($bytes)) {
@@ -318,11 +341,7 @@ class ProjectNameTransfer
                 $bytes = 0;
             }
         }
-        return [
-            'slot' => (string)($transfer['slot'] ?? ''),
-            'direction' => (string)($transfer['direction'] ?? ''),
-            'bytes' => $bytes,
-        ];
+        return $moved + ['bytes' => $bytes];
     }
 
     // What a capability URL holds that is a secret: the whole of it, its query,
@@ -371,16 +390,40 @@ class ProjectNameTransfer
         }
     }
 
-    // By its name, or as text too long for a word. A signed URL states plain values
-    // too, such as `host` and `3600`, which a mask would hide wherever they occur.
-    private static function secretValue(?ProjectNameContext $ctx, string $name, string $value): bool
+    // What a link states as a header or a form field is a secret of its call
+    // too, but for a media type, a short word, or a number whose name does not
+    // say so.
+    /**
+     * @param ProjectNameContext|null $ctx
+     * @param array<mixed>|null $stated
+     * @return void
+     */
+    public static function registerStated(?ProjectNameContext $ctx, ?array $stated): void
+    {
+        $add = $ctx?->utility?->clean_add_call;
+        foreach (is_callable($add) ? $stated ?? [] : [] as $name => $given) {
+            $value = ProjectNamePlain::wireText($given);
+            $held = array_filter(preg_split('/\s+/', $value, -1, PREG_SPLIT_NO_EMPTY), fn (string $part): bool =>
+                self::secretValue($ctx, (string)$name, $part,
+                    1 === preg_match(self::NUMBER, $part) ? null : self::STATED_LENGTH));
+            foreach ([] === $held ? [] : [$value, ...$held] as $form) {
+                $add($ctx, $form);
+            }
+        }
+    }
+
+    // By its name, or as text of `$length`, too long for a word. A signed URL
+    // states plain values too, such as `host` and `3600`, which a mask would hide
+    // wherever they occur.
+    private static function secretValue(?ProjectNameContext $ctx, string $name, string $value,
+        ?int $length = self::SECRET_LENGTH): bool
     {
         $secret = $ctx?->utility?->clean_secret;
         if (is_callable($secret) && true === $secret($ctx, $name, '')) {
             return true;
         }
         // False for a value that is no UTF-8, which is no word either.
-        return 0 !== preg_match('~^\S{' . self::SECRET_LENGTH . ',}\z~u', $value) &&
+        return null !== $length && 0 !== preg_match('~^\S{' . $length . ',}\z~u', $value) &&
             1 !== preg_match(self::MEDIA_TYPE, $value);
     }
 
@@ -445,33 +488,83 @@ class ProjectNameTransfer
         return in_array(strtolower(parse_url($url, PHP_URL_HOST) ?? ''), self::LOOPBACK, true);
     }
 
+    private static function hostListed(?ProjectNameContext $ctx, string $url): bool
+    {
+        $hosts = self::hosts($ctx);
+        [, $host, $port] = self::origin($url);
+        return in_array($host, $hosts, true) || in_array($host . ':' . $port, $hosts, true);
+    }
+
+    // Why a file transfer may not go from one URL to another by its scheme.
+    private static function schemeRefusal(?string $from, string $to): ?string
+    {
+        [$scheme] = self::origin($to);
+        if (!in_array($scheme, ['http', 'https'], true)) {
+            return 'it leaves http and https';
+        }
+        return 'http' === $scheme && null !== $from && 'https' === self::origin($from)[0] ?
+            'it leaves https for http' : null;
+    }
+
+    // Why a file transfer may not reach a URL on another origin.
+    private static function hostRefusal(?ProjectNameContext $ctx, ?string $from, string $to): ?string
+    {
+        $listed = self::hostListed($ctx, $to);
+        if (0 < count(self::hosts($ctx)) && !$listed) {
+            return "its host is not one the binary feature's hosts option names";
+        }
+        if ('http' === self::origin($to)[0] && !$listed &&
+            !(null !== $from && self::isLoopback($from) && self::isLoopback($to))) {
+            return 'another origin is reached only over https';
+        }
+        return null;
+    }
+
     // Why a file transfer may not take a redirect hop, or null.
     public static function hopRefusal(?ProjectNameContext $ctx, mixed $transfer, ?array $fetchdef,
         string $from, string $to): ?string
     {
-        [$fscheme] = self::origin($from);
-        [$scheme, $host, $port] = self::origin($to);
-        if (!in_array($scheme, ['http', 'https'], true)) {
-            return 'it leaves http and https';
+        $scheme = self::schemeRefusal($from, $to);
+        if (null !== $scheme || self::origin($from) === self::origin($to)) {
+            return $scheme;
         }
-        if ('https' === $fscheme && 'http' === $scheme) {
-            return 'it leaves https for http';
-        }
-        if (self::origin($from) === self::origin($to)) {
-            return null;
-        }
-        $hosts = self::hosts($ctx);
-        $listed = in_array($host, $hosts, true) || in_array($host . ':' . $port, $hosts, true);
-        if (self::isUpload($transfer, $fetchdef) && !$listed) {
-            return 'an upload never follows a redirect to another origin';
-        }
-        if (0 < count($hosts) && !$listed) {
-            return "its host is not one the binary feature's hosts option names";
-        }
-        if ('http' === $scheme && !$listed && !(self::isLoopback($from) && self::isLoopback($to))) {
-            return 'another origin is reached only over https';
-        }
-        return null;
+        return self::isUpload($transfer, $fetchdef) && !self::hostListed($ctx, $to) ?
+            'an upload never follows a redirect to another origin' : self::hostRefusal($ctx, $from, $to);
+    }
+
+    // Why a file transfer may not go to the URL a link states, or null. `$from`
+    // is the request that answered the link, where its URL can be read. An upload
+    // may go to another origin: the API's own answer names it.
+    public static function linkRefusal(?ProjectNameContext $ctx, ?string $from, string $to): ?string
+    {
+        $parts = parse_url($to);
+        return self::schemeRefusal($from, $to) ??
+            (isset($parts['user']) || isset($parts['pass']) ? 'it holds a user name or a password' : null) ??
+            (null !== $from && self::origin($from) === self::origin($to) ? null :
+                self::hostRefusal($ctx, $from, $to));
+    }
+
+    // Whether a token's match is the call's. The token that an error carries is
+    // a cleaned copy, its match too.
+    /**
+     * @param ProjectNameContext $ctx
+     * @param mixed $held
+     * @param mixed $match
+     * @return bool
+     */
+    public static function sameMatch(ProjectNameContext $ctx, mixed $held, mixed $match): bool
+    {
+        $sorted = function (mixed $value) use (&$sorted): mixed {
+            if (!is_array($value)) {
+                return $value;
+            }
+            if (!array_is_list($value)) {
+                ksort($value, SORT_STRING);
+            }
+            return array_map($sorted, $value);
+        };
+        $text = fn (mixed $value): string => (string)json_encode($sorted($value ?? []), JSON_PARTIAL_OUTPUT_ON_ERROR);
+        return in_array($text($held), [$text($match), $text(($ctx->utility->clean)($ctx, $match ?? []))], true);
     }
 
     /**

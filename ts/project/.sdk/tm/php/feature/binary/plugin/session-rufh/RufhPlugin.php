@@ -52,21 +52,49 @@ class ProjectNameBinarySessionRufhPlugin
 
     public static function plugin(): array
     {
+        $offsetHeaders = fn (): array => ['upload-draft-interop-version' => self::INTEROP_VERSION];
+        $appendHeaders = fn (int $offset, int $length, bool $last): array => [
+            'upload-draft-interop-version' => self::INTEROP_VERSION,
+            'upload-offset' => (string)$offset,
+            'upload-complete' => $last ? '?1' : '?0',
+            'content-type' => self::APPEND_TYPE,
+        ];
+        $offsetOf = fn (mixed $headers): ?int => self::integerOf($headers, 'upload-offset');
+        $sizeOf = fn (mixed $headers): ?int => self::integerOf($headers, 'upload-length');
         return [
             'name' => 'session-rufh',
             'dialect' => 'ietf',
             'revision' => self::REVISION,
-            'offsetHeaders' => fn (): array => ['upload-draft-interop-version' => self::INTEROP_VERSION],
-            'appendHeaders' => fn (int $offset, int $length, bool $last): array => [
-                'upload-draft-interop-version' => self::INTEROP_VERSION,
-                'upload-offset' => (string)$offset,
-                'upload-complete' => $last ? '?1' : '?0',
-                'content-type' => self::APPEND_TYPE,
-            ],
-            'offsetOf' => fn (mixed $headers): ?int => self::integerOf($headers, 'upload-offset'),
-            'sizeOf' => fn (mixed $headers): ?int => self::integerOf($headers, 'upload-length'),
+            'offsetHeaders' => $offsetHeaders,
+            'appendHeaders' => $appendHeaders,
+            'offsetOf' => $offsetOf,
+            'sizeOf' => $sizeOf,
             'limitOf' => fn (mixed $headers): ?int => self::limitOf($headers),
             'completeOf' => fn (mixed $headers): ?bool => self::completeOf($headers),
+            'link' => [
+                'signals' => true,
+                'offset' => fn (?int $_size): array => ['method' => 'HEAD', 'headers' => $offsetHeaders()],
+                'append' => fn (int $offset, int $length, ?int $_size, bool $last): array =>
+                    ['method' => 'PATCH', 'headers' => $appendHeaders($offset, $length, $last)],
+                'abandon' => fn (): array => ['method' => 'DELETE', 'headers' => $offsetHeaders()],
+                'told' => fn (array $answer): array => [
+                    'offset' => $offsetOf($answer['headers']), 'size' => $sizeOf($answer['headers']),
+                    'limit' => self::limitOf($answer['headers']), 'complete' => self::completeOf($answer['headers']),
+                ],
+                'far' => [
+                    'asked' => fn (string $method, array $headers): array =>
+                        'PATCH' === $method ? ['phase' => 'append', 'offset' => $offsetOf($headers)] :
+                            ['phase' => 'HEAD' === $method ? 'offset' : 'abandon'],
+                    'answer' => fn (array $held): array => [
+                        'status' => 'append' === $held['phase'] && $held['complete'] ? 200 : 204,
+                        'headers' => $offsetHeaders() + ('abandon' === $held['phase'] ? [] : [
+                            'upload-offset' => (string)$held['offset'],
+                            'upload-complete' => $held['complete'] ? '?1' : '?0',
+                        ]) + ('offset' !== $held['phase'] || null === $held['size'] ? [] :
+                            ['upload-length' => (string)$held['size']]),
+                    ],
+                ],
+            ],
         ];
     }
 }

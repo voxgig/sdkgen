@@ -4,6 +4,7 @@ declare(strict_types=1);
 // ProjectName SDK retry feature
 
 require_once __DIR__ . '/BaseFeature.php';
+require_once __DIR__ . '/../utility/Media.php';
 require_once __DIR__ . '/../utility/Transfer.php';
 
 // Automatic retry of transient failures with exponential backoff and
@@ -74,9 +75,14 @@ class ProjectNameRetryFeature extends ProjectNameBaseFeature
             }
 
             // A stream body is sent again only from its reopen, and only
-            // where the method may be repeated.
+            // where the method may be repeated. A file sent to a link by a POST
+            // or a PATCH could be there twice, and an append to an upload
+            // session is sent again from the offset that the session reads.
             $streamed = ProjectNameTransfer::isStreamBody($fetchdef['body'] ?? null);
-            if ($streamed && !ProjectNameTransfer::idempotent($ctx, $fetchdef)) {
+            $moved = ProjectNameTransfer::of($ctx, $fetchdef);
+            $once = 'link' === ($moved['via'] ?? null) && (true === ($moved['append'] ?? null) ||
+                in_array(strtoupper((string)($fetchdef['method'] ?? 'GET')), ['PATCH', 'POST'], true));
+            if ($once || ($streamed && !ProjectNameTransfer::idempotent($ctx, $fetchdef))) {
                 return [$res, $err];
             }
             if ($streamed && !is_callable($fetchdef['reopen'] ?? null)) {
@@ -109,7 +115,7 @@ class ProjectNameRetryFeature extends ProjectNameBaseFeature
 
     // The SDK's own refusals: another attempt would be refused the same way.
     private const REFUSED = [
-        'binary_redirect_refused', 'binary_source_refused', 'binary_source_spent',
+        'binary_link_refused', 'binary_redirect_refused', 'binary_source_refused', 'binary_source_spent',
         'fetch_getonly_block', 'fetch_invalid', 'fetch_mode_block', 'fetch_test_block', 'fetch_tls',
         'hmac_body', 'hmac_credential', 'hmac_secret', 'request_aborted', 'request_body_encode',
     ];
@@ -160,31 +166,7 @@ class ProjectNameRetryFeature extends ProjectNameBaseFeature
         if ($v === null || !is_scalar($v)) {
             return null;
         }
-        return self::retry_after_ms((string)$v, microtime(true) * 1000.0);
-    }
-
-    private const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-        'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
-    // RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else null.
-    public static function retry_after_ms(string $value, float $now): ?float
-    {
-        $s = trim($value, " \t");
-        if (preg_match('/^[0-9]+$/D', $s)) {
-            return (float)$s * 1000.0;
-        }
-        $re = '/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), ([0-9]{2}) ([A-Z][a-z]{2}) ([0-9]{4}) '
-            . '([0-9]{2}):([0-9]{2}):([0-9]{2}) GMT$/D';
-        if (!preg_match($re, $s, $m)) {
-            return null;
-        }
-        $month = array_search($m[2], self::MONTHS, true);
-        [$day, $year, $hour, $min, $sec] = [(int)$m[1], (int)$m[3], (int)$m[4], (int)$m[5], (int)$m[6]];
-        if ($month === false || $day < 1 || $day > 31 || $hour > 23 || $min > 59 || $sec > 60) {
-            return null;
-        }
-        $at = (float)gmmktime($hour, $min, $sec, $month + 1, $day, $year) * 1000.0;
-        return max(0.0, $at - $now);
+        return ProjectNameMedia::retryAfterMs((string)$v, microtime(true) * 1000.0);
     }
 
     private function _sleep(mixed $ms, array $fetchdef): bool

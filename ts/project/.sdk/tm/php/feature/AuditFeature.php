@@ -88,17 +88,17 @@ class ProjectNameAuditFeature extends ProjectNameBaseFeature
             : ($this->options['actor'] ?? null);
         $actor = (is_string($actor) && $actor !== '') ? $actor : 'anonymous';
 
+        [$op, $action] = ProjectNameOpKey::filed($ctx);
         $entry = [
             'seq' => $this->seq,
             'ts' => $this->_now(),
             'actor' => $actor,
             'entity' => $ctx->op->entity !== '' ? $ctx->op->entity : '_',
-            'op' => $ctx->op->name !== '' ? $ctx->op->name : '_',
+            'op' => $op,
             'outcome' => $outcome,
             'status' => $ctx->result !== null ? $ctx->result->status : null,
             'correlationId' => $ctx->id,
         ];
-        $action = ProjectNameOpKey::action($ctx);
         if (null !== $action) {
             $entry['action'] = $action;
         }
@@ -110,6 +110,9 @@ class ProjectNameAuditFeature extends ProjectNameBaseFeature
             }
             if (true === ($moved['streamed'] ?? null)) {
                 $entry['streamed'] = true;
+            }
+            if (isset($moved['via'])) {
+                $entry['via'] = $moved['via'];
             }
         }
         $record = ($ctx->utility->clean)($ctx, $entry);

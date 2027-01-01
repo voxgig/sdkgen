@@ -247,6 +247,10 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
         if (!is_numeric($status) || (int)$status < 200 || (int)$status >= 300) {
             return false;
         }
+        // An answer that says when to ask again is none for the request that does.
+        if (202 === (int)$status && '' !== ProjectNameMedia::headerValue($res['headers'] ?? null, 'retry-after')) {
+            return false;
+        }
         $body = $res['body'] ?? null;
         return !(is_string($body) && strlen($body) > $this->_sizeMax()) && $this->_json($res);
     }

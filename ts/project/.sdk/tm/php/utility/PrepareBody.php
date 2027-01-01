@@ -55,9 +55,7 @@ class ProjectNamePrepareBody
         return \Voxgig\Struct\Struct::isempty($body) ? null : $body;
     }
 
-    // A source is sent as its bytes. A bare stream can be read once, so it is
-    // read here, before the first attempt and within maxBuffer, and a retry
-    // sends the same bytes.
+    // A source is sent as its bytes.
     private static function rawSource(ProjectNameContext $ctx): mixed
     {
         $raw = ($ctx->sources ?? [])[ProjectNameMedia::RAW_BODY] ?? null;
@@ -68,14 +66,22 @@ class ProjectNamePrepareBody
             return new ProjectNameBodyPlan([$raw], $raw->type);
         }
         if (is_resource($raw) || $raw instanceof \Traversable) {
-            return self::bareStream($ctx, $raw);
+            return self::streamBytes($ctx, $raw);
         }
         return $raw;
     }
 
     private const MAX_BUFFER = 16777216;
 
-    private static function bareStream(ProjectNameContext $ctx, mixed $raw): mixed
+    // A caller's bare stream can be read once; read into memory, within
+    // maxBuffer, so that a retry sends the same bytes. A source's stream is never
+    // buffered.
+    /**
+     * @param ProjectNameContext $ctx
+     * @param mixed $raw
+     * @return string|ProjectNameError
+     */
+    public static function streamBytes(ProjectNameContext $ctx, mixed $raw): string|ProjectNameError
     {
         $val = ProjectNameOption::option($ctx, ProjectNameOption::entry('limit.buffer'));
         $max = is_numeric($val) && 0 <= (float)$val ? (int)floor((float)$val) : self::MAX_BUFFER;
