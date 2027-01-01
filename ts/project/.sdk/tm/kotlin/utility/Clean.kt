@@ -742,13 +742,18 @@ private fun binaryBodies(ctx: Context?, cfg: CleanConfig): List<BinaryBody> {
 
   val response = ctx?.response
   val type = Response.headerValue(response?.headers, "content-type")
-  if (response != null && Response.isBinaryResponse(ctx?.point, type)) {
+  if (response != null && (untakenLink(ctx) || Response.isBinaryResponse(ctx?.point, type))) {
     bodies.add(BinaryBody(listOf(response.body, ctx?.result?.text).filter(known).filterNotNull(),
       type.ifEmpty { null }, false))
   }
 
   return bodies.filter { it.live.isNotEmpty() }
 }
+
+// What a link states for itself is secret, so its answer's text is not shown
+// until it is taken.
+private fun untakenLink(ctx: Context?): Boolean =
+  ctx?.transfer?.get("answered") is Function1<*, *> && ctx.result?.body == null
 
 // Bytes are described, never copied (ADR-006): the kind, and the size and
 // media type where they are known. A string is bytes only as a live body.

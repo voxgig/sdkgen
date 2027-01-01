@@ -3,7 +3,7 @@ package SCALAPACKAGE.utility
 import java.io.InputStream
 import java.net.{URI, URLDecoder}
 import java.nio.charset.StandardCharsets
-import java.util.{LinkedHashMap, List => JList, Map => JMap}
+import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap, TreeMap}
 import java.util.concurrent.{Callable, CancellationException, CompletableFuture, ExecutionException, Executors, Future, ThreadFactory, TimeUnit, TimeoutException}
 import java.util.function.Supplier
 import SCALAPACKAGE.core._
@@ -20,6 +20,9 @@ object Transfer {
 
   // The shortest text in a URL's query that is taken for a secret by its length.
   private val SecretLength = 16
+  private val StatedLength = 8
+
+  private val Digits = "\\d+(\\.\\d+)?".r
 
   private val Space = "(?U)\\s".r
 
@@ -38,18 +41,48 @@ object Transfer {
   })
 
   // A fetch definition already under the limits, so that it is timed once.
-  final class TimedDef(def0: JMap[String, Object]) extends LinkedHashMap[String, Object](def0)
+  private final class TimedDef(def0: JMap[String, Object], val clock: Clock)
+      extends LinkedHashMap[String, Object](def0)
+
+  // What the SDK's own transport is given to tell as each piece goes of a body
+  // in memory.
+  private[utility] final class TransferClock {
+    @volatile var ticking: InputStream => InputStream = null
+  }
+
+  // The bytes that such a body counts as one piece by.
+  private val Piece = 1 << 16
+
+  private def unseenPieces(body: Object): Long = {
+    val size = body match {
+      case b: Array[Byte] => b.length
+      case s: String => s.getBytes(StandardCharsets.UTF_8).length
+      case _ => 0
+    }
+    (size.toLong + Piece - 1) / Piece
+  }
 
   // The transfer record a request carries: the fetch definition's mark, else
-  // the call's own.
-  def transferOf(ctx: Context, fetchdef: JMap[String, Object]): JMap[String, Object] = {
-    val fromDef = if (fetchdef == null) null else Helpers.toMapAny(fetchdef.get("transfer"))
-    if (fromDef != null) fromDef
-    else if (ctx == null) null
+  // the call's own. A call by a link also sends the request that asks for the
+  // link, which carries none: its record is the leg's, while one is on its way.
+  def transferOf(ctx: Context, fetchdef: JMap[String, Object] = null): JMap[String, Object] = {
+    val mark = if (fetchdef == null) null else Helpers.toMapAny(fetchdef.get("transfer"))
+    if (mark != null) return mark
+    val held = callTransfer(ctx)
+    if (held == null || ("link" == held.get("via") && java.lang.Boolean.TRUE != held.get("leg"))) null else held
+  }
+
+  // A call's own way of sending its request again while the answer says that the
+  // file is not ready: the call, the request's method, and what sends it.
+  trait Ready {
+    def ask(ctx: Context, method: String, send: () => Object): Object
+  }
+
+  def callTransfer(ctx: Context): JMap[String, Object] =
+    if (ctx == null) null
     else if (ctx.transfer != null) ctx.transfer
     else if (ctx.ctrl != null) ctx.ctrl.transfer
     else null
-  }
 
   def binaryOptions(ctx: Context): JMap[String, Object] =
     if (ctx == null) new LinkedHashMap[String, Object]()
@@ -151,18 +184,22 @@ object Transfer {
   }
 
   // What a file answer must be before a byte of it is taken: uncoded where
-  // `identity` holds, of a type the operation declares. Its essence.
-  def answeredFile(ctx: Context, headers: Object, identity: Boolean): String = {
+  // `identity` holds, and of a type the operation, or its link, declares. A link
+  // that takes any type takes a file whose server states none. Its essence.
+  def answeredFile(ctx: Context, headers: Object, identity: Boolean, linked: String = null): String = {
     val coding = contentCoding(headers)
     if (coding.nonEmpty && identity) {
       throw ctx.makeError("binary_type_unexpected", "The server answered a file compressed (" +
         "content-encoding " + coding + "), which a file transfer never decodes.")
     }
     val mediaType = essence(Response.headerValue(headers, "content-type"))
-    if (!declaredType(ctx.point, mediaType)) {
+    val point: JMap[String, Object] =
+      if (linked == null) ctx.point else JMap.of("response", JMap.of("media", linked))
+    if ("*/*" != linked && !declaredType(point, mediaType)) {
       throw ctx.makeError("binary_type_unexpected", "The server answered " +
-        (if (mediaType.isEmpty) "no media type" else mediaType) + " where the operation declares " +
-        essence(Struct.getprop(Struct.getprop(ctx.point, "response"), "media")) + ".")
+        (if (mediaType.isEmpty) "no media type" else mediaType) + " where the " +
+        (if (linked == null) "operation" else "link") + " declares " +
+        essence(Struct.getprop(Struct.getprop(point, "response"), "media")) + ".")
     }
     mediaType
   }
@@ -221,13 +258,18 @@ object Transfer {
       (fetchdef != null && fetchdef.get("body") != null)
 
   // The bytes a transfer moved, for a record of it; never the bytes themselves.
-  // A stream handed to the caller is read after the record: -1, no count.
-  def moved(ctx: Context): (String, String, Long) = {
-    val transfer = transferOf(ctx, null)
+  // A stream handed to the caller is recorded as handed over, with no count.
+  def moved(ctx: Context): JMap[String, Object] = {
+    val transfer = callTransfer(ctx)
     if (transfer == null) return null
     val direction = String.valueOf(transfer.getOrDefault("direction", ""))
+    val out = new LinkedHashMap[String, Object]()
+    out.put("slot", String.valueOf(transfer.getOrDefault("slot", "")))
+    out.put("direction", direction)
+    if ("link" == transfer.get("via")) out.put("via", "link")
     if (java.lang.Boolean.TRUE == transfer.get("streamed")) {
-      return (String.valueOf(transfer.getOrDefault("slot", "")), direction, -1L)
+      out.put("streamed", java.lang.Boolean.TRUE)
+      return out
     }
     val bytes: Long = transfer.get("count") match {
       case n: java.lang.Number => n.longValue
@@ -241,8 +283,12 @@ object Transfer {
           case _ => 0L
         }
     }
-    (String.valueOf(transfer.getOrDefault("slot", "")), direction, bytes)
+    out.put("bytes", java.lang.Long.valueOf(bytes))
+    out
   }
+
+  // The body that a mock answers beside a record: neither a text nor a file.
+  val StandIn: Array[Byte] = "not-used".getBytes(StandardCharsets.UTF_8)
 
   // What a capability URL holds that is a secret: the whole of it, its query,
   // and each value there that may be one.
@@ -253,7 +299,8 @@ object Transfer {
     val values = query.split("&").toList.flatMap { pair =>
       val at = pair.indexOf('=')
       val value = if (at < 0) "" else decoded(pair.substring(at + 1))
-      if (secretValue(ctx, decoded(if (at < 0) pair else pair.substring(0, at)), value)) Some(value) else None
+      if (secretValue(ctx, decoded(if (at < 0) pair else pair.substring(0, at)), value, SecretLength)) Some(value)
+      else None
     }
     whole ++ (query :: values)
   }
@@ -267,11 +314,21 @@ object Transfer {
     capabilityForms(ctx, url).foreach(ctx.utility.cleanAddCall(ctx, _))
   }
 
+  // What a link states as a header or a form field is a secret of its call too,
+  // but for a media type, a short word, or a number whose name does not say so.
+  def registerStated(ctx: Context, stated: JMap[String, Object]): Unit =
+    if (stated != null) stated.forEach { (name, raw) =>
+      val value = Plain.wireText(raw)
+      val held = value.split("(?U)\\s+").filter(part => part.nonEmpty &&
+        secretValue(ctx, name, part, if (Digits.matches(part)) Int.MaxValue else StatedLength))
+      if (held.nonEmpty) (value +: held).foreach(ctx.utility.cleanAddCall(ctx, _))
+    }
+
   // By its name, or as text too long for a word. A signed URL states plain
   // values too, such as `host` and `3600`, which a mask would hide wherever
   // they occur.
-  private def secretValue(ctx: Context, name: String, value: String): Boolean =
-    ctx.utility.cleanSecret(ctx, name, "") || (SecretLength <= value.length &&
+  private def secretValue(ctx: Context, name: String, value: String, length: Int): Boolean =
+    ctx.utility.cleanSecret(ctx, name, "") || (length <= value.length &&
       Space.findFirstIn(value).isEmpty && MediaType.findFirstIn(value).isEmpty)
 
   // A Location an answer gives on another origin than the request's names a
@@ -285,41 +342,100 @@ object Transfer {
     val location = Response.headerValue(headers, "location")
     if (location.isEmpty) return
     try {
-      val from = new URI(String.valueOf(requested))
-      val to = from.resolve(location)
-      if (to.getHost != null && origin(to) != origin(from)) registerCapability(ctx, to)
+      val from = URI.create(String.valueOf(requested))
+      val to = Fetcher.resolveLocation(from, location)
+      if (origin(to) != origin(from)) registerCapability(ctx, to)
     }
-    catch { case _: Exception => }
+    catch { case _: IllegalArgumentException => }
   }
 
   private def loopback(url: URI): Boolean =
     url.getHost != null && Loopback.contains(url.getHost.toLowerCase(java.util.Locale.ROOT))
 
+  // Scheme, host and port, the scheme's own port made explicit.
   def origin(url: URI): String = {
-    val scheme = String.valueOf(url.getScheme).toLowerCase(java.util.Locale.ROOT)
+    val scheme = lower(url.getScheme)
     val port = if (url.getPort < 0) (if ("https" == scheme) 443 else 80) else url.getPort
-    scheme + "://" + String.valueOf(url.getHost).toLowerCase(java.util.Locale.ROOT) + ":" + port
+    scheme + "://" + lower(if (url.getHost == null) url.getRawAuthority else url.getHost) + ":" + port
+  }
+
+  private def lower(text: String): String = if (text == null) "" else text.toLowerCase(java.util.Locale.ROOT)
+
+  def hostListed(ctx: Context, url: URI): Boolean = {
+    val listed = hosts(ctx)
+    val host = lower(url.getHost)
+    url.getHost != null &&
+      (listed.contains(host) || (0 <= url.getPort && listed.contains(host + ":" + url.getPort)))
+  }
+
+  // Why a file transfer may not go from one URL to another, whatever their hosts.
+  // The JDK client reaches none that java.net.URI cannot read, as with an underscore.
+  private def urlRefusal(from: URI, to: URI): String = {
+    val scheme = lower(to.getScheme)
+    if ("http" != scheme && "https" != scheme) "it leaves http and https"
+    else if (from != null && "https" == lower(from.getScheme) && "http" == scheme) "it leaves https for http"
+    else if (to.getHost == null) "its host is one that Java's HTTP client does not reach"
+    else null
+  }
+
+  // Why a file transfer may not reach a URL on another origin.
+  private def hostRefusal(ctx: Context, from: URI, to: URI): String = {
+    val listed = hostListed(ctx, to)
+    if (hosts(ctx).nonEmpty && !listed) "its host is not one the binary feature's hosts option names"
+    else if ("http" == lower(to.getScheme) && !listed && !(from != null && loopback(from) && loopback(to))) {
+      "another origin is reached only over https"
+    }
+    else null
   }
 
   // Why a file transfer may not take a redirect hop, or null.
   def hopRefusal(ctx: Context, transfer: JMap[String, Object], fetchdef: JMap[String, Object],
       from: URI, to: URI): String = {
-    val scheme = String.valueOf(to.getScheme).toLowerCase(java.util.Locale.ROOT)
-    if ("http" != scheme && "https" != scheme) return "it leaves http and https"
-    if ("https".equalsIgnoreCase(from.getScheme) && "http" == scheme) return "it leaves https for http"
-    if (origin(from) == origin(to)) return null
-    val listed = hostsListed(hosts(ctx), to)
-    if (isUpload(transfer, fetchdef) && !listed) return "an upload never follows a redirect to another origin"
-    if (hosts(ctx).nonEmpty && !listed) return "its host is not one the binary feature's hosts option names"
-    if ("http" == scheme && !listed && !(loopback(from) && loopback(to))) {
-      return "another origin is reached only over https"
+    val why = urlRefusal(from, to)
+    if (why != null || origin(from) == origin(to)) why
+    else if (isUpload(transfer, fetchdef) && !hostListed(ctx, to)) {
+      "an upload never follows a redirect to another origin"
     }
-    null
+    else hostRefusal(ctx, from, to)
   }
 
-  private def hostsListed(listed: Seq[String], to: URI): Boolean = {
-    val host = String.valueOf(to.getHost).toLowerCase(java.util.Locale.ROOT)
-    listed.contains(host) || (0 <= to.getPort && listed.contains(host + ":" + to.getPort))
+  // Why a file transfer may not go to the URL a link states, or null. `from` is
+  // the request that answered the link, where its URL can be read. An upload
+  // may go to another origin: the API's own answer names it.
+  def linkRefusal(ctx: Context, from: URI, to: URI): String = {
+    val why = urlRefusal(from, to)
+    if (why != null) why
+    else if (to.getRawUserInfo != null) "it holds a user name or a password"
+    else if (from != null && origin(from) == origin(to)) null
+    else hostRefusal(ctx, from, to)
+  }
+
+  // A match whatever its keys' order and its numbers' types.
+  private def sorted(value: Object): Object = value match {
+    case m: JMap[_, _] =>
+      val out = new TreeMap[String, Object]()
+      m.forEach((key, item) => out.put(String.valueOf(key), sorted(item.asInstanceOf[Object])))
+      out
+    case l: JList[_] =>
+      val out = new ArrayList[Object]()
+      l.forEach(item => out.add(sorted(item.asInstanceOf[Object])))
+      out
+    case n: java.lang.Number =>
+      try new java.math.BigDecimal(n.toString).stripTrailingZeros()
+      catch { case _: NumberFormatException => n }
+    case _ => value
+  }
+
+  // Whether a token's match is the call's. The token that an error carries is a
+  // cleaned copy, its match too.
+  def sameMatch(ctx: Context, held: Object, given0: Object): Boolean = {
+    def matchOf(value: Object): JMap[String, Object] = value match {
+      case m: JMap[_, _] => m.asInstanceOf[JMap[String, Object]]
+      case _ => new LinkedHashMap[String, Object]()
+    }
+    val theirs = sorted(matchOf(held))
+    val mine = matchOf(given0)
+    theirs == sorted(mine) || theirs == sorted(ctx.utility.clean(ctx, mine))
   }
 
   def redirectRefused(ctx: Context, status: Int, why: String): SdkError =
@@ -396,7 +512,8 @@ object Transfer {
         val raw = if (answer.get("stream") != null) answer.get("stream") else answer.get("body")
         val code = answer.get("status") match { case n: java.lang.Number => n.intValue; case _ => -1 }
         val apply = new LinkedHashMap[String, JMap[String, Object]]()
-        if ((raw.isInstanceOf[InputStream] || raw.isInstanceOf[Array[Byte]]) && 200 <= code && code < 300) {
+        if ((raw.isInstanceOf[InputStream] || raw.isInstanceOf[Array[Byte]]) && !(raw eq StandIn) &&
+            200 <= code && code < 300) {
           left.synchronized {
             left.forEach { (kind, n) =>
               if (0 < n) {
@@ -482,30 +599,90 @@ object Transfer {
     err
   }
 
-  // Connect from the start to the first byte moved either way, then idle
-  // between bytes, the response body included.
-  private final class Clock(ctx: Context, connect: Long, idle: Long) {
-    @volatile var expired: SdkError = null
-    @volatile private var deadline: Long = Long.MaxValue
-    @volatile private var kind = "connect"
+  // A signal of an exchange's own, which is done with the caller's as well.
+  def following(caller: Future[_]): CompletableFuture[Void] = new CompletableFuture[Void]() {
+    override def isDone: Boolean = super.isDone || (caller != null && caller.isDone)
+  }
 
-    def arm(k: String): Unit = synchronized {
-      if (expired != null) return
+  // The most nanoseconds that a limit counts, so that no sum with them wraps.
+  private val Longest = 1e18
+
+  // The limits of one exchange: connect from its start to the first byte moved either
+  // way, then idle between bytes. From the headers on, idle runs only while a read
+  // waits on the network.
+  private final class Clock(ctx: Context, connect: Long, idle: Long, signal: Future[_]) {
+    val over: CompletableFuture[Void] = following(signal)
+    @volatile var expired: RuntimeException = null
+    private var deadline: Long = Long.MaxValue
+    private var kind = "connect"
+    private var answered = false
+
+    def start(unseen: Long): Unit = if (0 < unseen) arm("idle", unseen, connect) else arm("connect")
+
+    // The transport is there, which begins its connection now.
+    def toldBy(told: TransferClock): Unit = {
+      told.ticking = in => new Ticking(in, this)
+      arm("connect")
+    }
+
+    private def arm(k: String, times: Long = 1, more: Long = 0): Unit = synchronized {
       kind = k
       val ms = if ("connect" == k) connect else idle
-      deadline = if (0 < ms) System.nanoTime() + ms * 1000000L else Long.MaxValue
+      deadline = if (0 < ms) System.nanoTime() + Math.min((ms.toDouble * times + more) * 1e6, Longest).toLong
+        else Long.MaxValue
     }
 
-    def moved(): Unit = arm("idle")
+    // A piece of the request's body went. One can go after its answer has come,
+    // which begins no limit.
+    def moved(): Unit = synchronized { if (!answered) arm("idle") }
 
-    def remaining: Long = synchronized {
-      if (Long.MaxValue == deadline) Long.MaxValue
-      else Math.max(0L, (deadline - System.nanoTime()) / 1000000L)
+    private def left(): Long = synchronized {
+      val nanos = if (Long.MaxValue == deadline) deadline else deadline - System.nanoTime()
+      if (nanos <= 0) fire(timeoutError(ctx, kind, if ("connect" == kind) connect else idle))
+      nanos / 1000000L
     }
 
-    def expire(): SdkError = synchronized {
-      if (expired == null) expired = timeoutError(ctx, kind, if ("connect" == kind) connect else idle)
-      expired
+    // Looked at while the call waits, and once more where its send failed: that
+    // can see the caller's signal first.
+    def cancelled(): Unit = if (signal != null && signal.isDone) fire(Control.abortedError(ctx))
+
+    private def fire(err: RuntimeException): Unit = synchronized {
+      if (expired == null) {
+        expired = err
+        over.complete(null)
+      }
+    }
+
+    // What a task gives, unless a limit passes or the caller's signal is done first:
+    // that ends the task, and is the error.
+    private def await[T](task: Future[T]): T = {
+      while (true) {
+        cancelled()
+        val ms = left()
+        if (expired != null) {
+          task.cancel(true)
+          throw expired
+        }
+        try return task.get(Math.max(1L, Math.min(ms, 20L)), TimeUnit.MILLISECONDS)
+        catch {
+          case _: TimeoutException =>
+          case err: InterruptedException =>
+            Thread.currentThread().interrupt()
+            fire(new RuntimeException("interrupted", err))
+        }
+      }
+      null.asInstanceOf[T]
+    }
+
+    def sent[T](task: Future[T]): T = {
+      val res = await(task)
+      synchronized { answered = true }
+      res
+    }
+
+    def read[T](task: Future[T]): T = {
+      arm("idle")
+      await(task)
     }
   }
 
@@ -525,9 +702,9 @@ object Transfer {
     override def close(): Unit = in.close()
   }
 
-  // A response body read under the idle limit: a read that waits past it
-  // fails, closes the body, and no further read is attempted.
-  private final class Idling(in: InputStream, clock: Clock, idle: Long) extends InputStream {
+  // A response body read under the idle limit: a read that waits past it, or
+  // past the caller's signal, fails and closes the body, and none follows it.
+  private final class Idling(in: InputStream, clock: Clock) extends InputStream {
     private val released = new java.util.concurrent.atomic.AtomicBoolean()
     override def read(): Int = {
       val one = new Array[Byte](1)
@@ -540,42 +717,52 @@ object Transfer {
         def call(): Integer = java.lang.Integer.valueOf(in.read(tmp, 0, len))
       })
       val n =
-        try if (0 < idle) task.get(idle, TimeUnit.MILLISECONDS).intValue else task.get().intValue
+        try clock.read(task).intValue
         catch {
-          case _: TimeoutException =>
-            val err = clock.expire()
-            task.cancel(true)
-            release()
-            throw err
           case e: ExecutionException => e.getCause match {
             case r: RuntimeException => throw r
             case io: java.io.IOException => throw io
+            case err: Error => throw err
             case other => throw new RuntimeException(other)
           }
+          case err: RuntimeException =>
+            release()
+            throw err
         }
-      if (0 < n) {
-        System.arraycopy(tmp, 0, buf, off, n)
-        clock.moved()
-      }
+      if (0 < n) System.arraycopy(tmp, 0, buf, off, n)
       n
     }
-    // The body is let go once, by the idle lapse or by this reader's close.
+    // The body is let go once, by the expiry or by this reader's close.
     private def release(): Unit = if (released.compareAndSet(false, true)) try in.close() catch { case _: Exception => }
     override def close(): Unit = release()
   }
 
-  // Runs one exchange of a file transfer under its connect and idle limits.
-  // The JDK transport does not show the connection, so connect ends at the
-  // first request-body chunk read or the response headers. Each expiry
-  // cancels the exchange and fails it with `timeout`.
+  // One exchange of a file transfer under its connect and idle limits. The JDK
+  // client does not show its connection, so connect ends at the first chunk that it
+  // reads of the request's body, or at the response's headers. What runs beneath has
+  // a signal of its own, done with either limit or with the caller's, so that a retry
+  // there ends as well. Where no `told` is given, nothing tells how far a body held
+  // in memory has got, so its answer has the time that its bytes may take.
   def timed(ctx: Context, fetchdef: JMap[String, Object],
-      send: (Context, JMap[String, Object]) => Object): Object = {
+      send: (Context, JMap[String, Object]) => Object, told: TransferClock = null): Object = {
+    fetchdef match {
+      case held: TimedDef =>
+        if (told != null) held.clock.toldBy(told)
+        return send(ctx, fetchdef)
+      case _ =>
+    }
     val (connect, idle) = limits(ctx)
-    if (fetchdef.isInstanceOf[TimedDef] || (connect <= 0 && idle <= 0)) return send(ctx, fetchdef)
+    val signal = fetchdef.get("signal") match {
+      case f: Future[_] => f
+      case _ => if (ctx.ctrl == null) null else ctx.ctrl.signal
+    }
+    if (connect <= 0 && idle <= 0 && signal == null) return send(ctx, fetchdef)
 
-    val clock = new Clock(ctx, connect, idle)
-    val defn = new TimedDef(fetchdef)
-    defn.get("body") match {
+    val clock = new Clock(ctx, connect, idle, signal)
+    val defn = new TimedDef(fetchdef, clock)
+    defn.put("signal", clock.over)
+    val body = defn.get("body")
+    body match {
       case in: InputStream => defn.put("body", new Ticking(in, clock))
       case _ =>
     }
@@ -587,23 +774,25 @@ object Transfer {
     }
 
     // Past a limit the exchange can go on beside its call, so what it writes
-    // there is its own until the call takes its answer.
+    // there is its own until the call takes its answer: only what it changed, for
+    // another exchange of the call may have written there meanwhile.
     val own = ctx.clone()
-    if (ctx.out != null) own.out = new LinkedHashMap[String, Object](ctx.out)
+    val was = new LinkedHashMap[String, Object]()
+    if (ctx.out != null) ctx.out.synchronized(was.putAll(ctx.out))
+    own.out = new LinkedHashMap[String, Object](was)
     own.links = Clean.callLinks(ctx)
-    def keep(): Unit = if (ctx.out != null) ctx.out.putAll(own.out)
+    def keep(): Unit = if (ctx.out != null) ctx.out.synchronized {
+      own.out.forEach((name, value) => if (value ne was.get(name)) ctx.out.put(name, value))
+    }
 
     // An answer that lands once the call has given up on it is let go, by
     // whichever of the two comes second.
     val lock = new Object
     var gone = false
     var landed: Object = null
-    def abandon(): Nothing = {
-      Fetcher.closeBody(lock.synchronized { gone = true; landed })
-      throw clock.expired
-    }
 
-    clock.arm("connect")
+    clock.start(unseenPieces(body))
+    if (told != null) clock.toldBy(told)
     val task: Future[Object] = pool.submit(new Callable[Object] {
       def call(): Object = {
         val answer = send(own, defn)
@@ -611,37 +800,23 @@ object Transfer {
         answer
       }
     })
-    var res: Object = null
-    var waiting = true
-    while (waiting) {
-      if (clock.expired != null) {
-        task.cancel(true)
-        abandon()
+    val res =
+      try clock.sent(task)
+      catch {
+        case e: ExecutionException =>
+          clock.cancelled()
+          if (clock.expired != null) throw clock.expired
+          keep()
+          e.getCause match {
+            case r: RuntimeException => throw r
+            case err: Error => throw err
+            case other => throw new RuntimeException(other)
+          }
+        case err: RuntimeException =>
+          Fetcher.closeBody(lock.synchronized { gone = true; landed })
+          throw err
       }
-      val wait = Math.min(clock.remaining, 50L)
-      if (wait <= 0 && clock.remaining <= 0) {
-        clock.expire()
-      }
-      else {
-        try {
-          res = task.get(Math.max(1L, wait), TimeUnit.MILLISECONDS)
-          waiting = false
-        }
-        catch {
-          case _: TimeoutException =>
-          case e: ExecutionException =>
-            if (clock.expired != null) throw clock.expired
-            keep()
-            e.getCause match {
-              case r: RuntimeException => throw r
-              case other => throw new RuntimeException(other)
-            }
-        }
-      }
-    }
-    if (clock.expired != null) abandon()
     keep()
-    clock.moved()
 
     res match {
       case m: JMap[_, _] =>
@@ -651,7 +826,7 @@ object Transfer {
         raw match {
           case in: InputStream if !NullBodyStatus.contains(status) =>
             val out = new LinkedHashMap[String, Object](resmap)
-            val wrapped = new Idling(in, clock, idle)
+            val wrapped = new Idling(in, clock)
             if (resmap.get("stream") != null) out.put("stream", wrapped)
             if (resmap.get("body").isInstanceOf[InputStream]) out.put("body", wrapped)
             out

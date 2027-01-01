@@ -51,11 +51,13 @@ class BodyPlan(val parts: List<Any>, val type: String?) {
 
   val spent: Boolean get() = this.parts.any { it is BinarySourceBase && it.spent }
 
-  /** One attempt's body, at constant memory, counted into the transfer. */
+  /**
+   * One attempt's body, at constant memory. Counts the bytes of its sources into
+   * the transfer, not those of a form around them.
+   */
   @Synchronized
-  fun open(ctx: Context?): InputStream {
+  fun open(ctx: Context?, transfer: MutableMap<String, Any?>? = ctx?.transfer): InputStream {
     val attempt = ++this.attempt
-    val transfer = ctx?.transfer
     if (transfer != null) {
       transfer["attempt"] = ((transfer["attempt"] as? Number)?.toInt() ?: 0) + 1
       transfer["count"] = 0L
@@ -66,10 +68,13 @@ class BodyPlan(val parts: List<Any>, val type: String?) {
     val body = object : InputStream() {
       private var at = 0
       private var reader: InputStream? = null
+      private var sourced = false
+      @Volatile private var closed = false
 
       private fun current(): InputStream? {
         while (this.reader == null && this.at < plan.parts.size) {
           val part = plan.parts[this.at++]
+          this.sourced = part is BinarySourceBase
           if (part is BinarySourceBase) {
             this.reader = part.open(ctx)
           } else if ((part as ByteArray).isNotEmpty()) {
@@ -104,12 +109,14 @@ class BodyPlan(val parts: List<Any>, val type: String?) {
       }
 
       override fun read(buf: ByteArray, off: Int, len: Int): Int {
+        // A transport may read on after its answer, when the source is let go.
+        if (this.closed) throw IOException("closed")
         try {
           var input = current()
           while (input != null) {
             val n = input.read(buf, off, len)
             if (0 <= n) {
-              counted(n)
+              counted(if (this.sourced) n else 0)
               return n
             }
             input.close()
@@ -127,6 +134,7 @@ class BodyPlan(val parts: List<Any>, val type: String?) {
       }
 
       override fun close() {
+        this.closed = true
         this.reader?.close()
         this.reader = null
       }

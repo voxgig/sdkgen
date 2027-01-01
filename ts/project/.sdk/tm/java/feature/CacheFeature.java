@@ -25,6 +25,7 @@ import JAVAPACKAGE.utility.Json;
 import JAVAPACKAGE.utility.Media;
 import JAVAPACKAGE.utility.Origin;
 import JAVAPACKAGE.utility.Plain;
+import JAVAPACKAGE.utility.Transfer;
 import JAVAPACKAGE.utility.struct.Struct;
 
 // Response caching for safe (read) requests, per client: see the features
@@ -306,9 +307,11 @@ public class CacheFeature extends BaseFeature {
 
   // A body the transport could not read as JSON passes through, for the operation to report.
   // A body that declares another type than JSON, or is too long, passes by unread.
+  // An answer that says when to ask again is none for the request that does.
   private boolean storable(Object res) {
     int status = FeatureOptions.fresStatus(res);
-    if (status < 200 || 300 <= status) {
+    if (status < 200 || 300 <= status
+        || (202 == status && !"".equals(FeatureOptions.fresHeader(res, "retry-after")))) {
       return false;
     }
     Map<String, Object> rm = (Map<String, Object>) res;
@@ -409,7 +412,7 @@ public class CacheFeature extends BaseFeature {
       out.put("url", snap.url);
     }
     out.put("body", snap.empty ? null
-        : null == snap.text ? "not-used".getBytes(StandardCharsets.UTF_8) : snap.text);
+        : null == snap.text ? Transfer.STAND_IN : snap.text);
     out.put("json", (Supplier<Object>) () -> data);
     out.put("headers", headers);
     return out;

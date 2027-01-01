@@ -181,7 +181,7 @@ public class Response {
   }
 
   // Cleaned whole: a secret the bound would split could leave its prefix.
-  private static String preview(Context ctx, Object text) {
+  public static String preview(Context ctx, Object text) {
     Object cleaned = ctx.utility.clean.apply(ctx,
         String.valueOf(text).replaceAll("\\s+", " ").trim());
     String flat = cleaned == null ? "" : String.valueOf(cleaned);

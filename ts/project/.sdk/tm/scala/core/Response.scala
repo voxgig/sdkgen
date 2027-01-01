@@ -155,7 +155,7 @@ object Response {
   }
 
   // Cleaned whole: a secret the bound would split could leave its prefix.
-  private def preview(ctx: Context, text: Object): String = {
+  def preview(ctx: Context, text: Object): String = {
     val flat = clean(ctx, String.valueOf(text).replaceAll("\\s+", " ").trim)
     if (flat.codePointCount(0, flat.length) <= PreviewLength) flat
     else flat.substring(0, flat.offsetByCodePoints(0, PreviewLength)) + "..."

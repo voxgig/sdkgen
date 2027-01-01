@@ -2,6 +2,7 @@ package KOTLINPACKAGE.utility
 
 import java.io.IOException
 import java.io.InputStream
+import java.math.BigDecimal
 import java.net.URI
 import java.net.URLDecoder
 import java.util.concurrent.CancellationException
@@ -32,6 +33,9 @@ object Transfer {
 
   // The shortest text in a URL's query that is taken for a secret by its length.
   private const val SECRET_LENGTH = 16
+  private const val STATED_LENGTH = 8
+  private val NUMBER = Regex("\\d+(\\.\\d+)?")
+  private val SPACE = Regex("\\s+")
 
   private val MEDIA_TYPE =
     Regex("^(application|audio|font|image|message|model|multipart|text|video)/")
@@ -45,17 +49,41 @@ object Transfer {
   }
 
   /** A fetch definition already timed, so a second wrapper leaves it alone. */
-  class TimedDef(def: Map<String, Any?>) : LinkedHashMap<String, Any?>(def)
+  private class TimedDef(def: Map<String, Any?>, val clock: Clock) : LinkedHashMap<String, Any?>(def)
+
+  /** What the SDK's own transport is given to tell as each piece goes of a body in memory. */
+  internal class TransferClock {
+    @Volatile var ticking: ((InputStream) -> InputStream)? = null
+  }
+
+  // The bytes that such a body counts as one piece by.
+  private const val PIECE = 1 shl 16
+
+  private fun unseenPieces(body: Any?): Long {
+    val size = (body as? ByteArray ?: (body as? String)?.toByteArray())?.size ?: 0
+    return (size.toLong() + PIECE - 1) / PIECE
+  }
 
   // The transfer record a request carries: the fetch definition's mark, else
-  // the call's own.
-  fun transferOf(ctx: Context?, fetchdef: Map<String, Any?>?): MutableMap<String, Any?>? {
+  // the call's own. A call by a link also sends the request that asks for the
+  // link, which carries none: its record is the leg's, while one is on its way.
+  fun transferOf(ctx: Context?, fetchdef: Map<String, Any?>? = null): MutableMap<String, Any?>? {
     val mark = fetchdef?.get("transfer")
     if (mark is MutableMap<*, *>) {
       return mark as MutableMap<String, Any?>
     }
-    return ctx?.transfer ?: ctx?.ctrl?.transfer
+    return callTransfer(ctx)?.takeIf { "link" != it["via"] || true == it["leg"] }
   }
+
+  /**
+   * A call's own way of sending its request again while the answer says that the
+   * file is not ready: the call, the request's method, and what sends it.
+   */
+  fun interface Ready {
+    fun ask(ctx: Context, method: String, ask: () -> Any?): Any?
+  }
+
+  fun callTransfer(ctx: Context?): MutableMap<String, Any?>? = ctx?.transfer ?: ctx?.ctrl?.transfer
 
   private fun binaryOptions(ctx: Context?): Map<String, Any?> = Option.featureOptions(ctx, "binary")
 
@@ -86,10 +114,13 @@ object Transfer {
   // The bytes a transfer moved, for a record of it; never the bytes themselves.
   // A stream handed to the caller is recorded as handed over, with no count.
   fun moved(ctx: Context): Map<String, Any?>? {
-    val transfer = transferOf(ctx, null) ?: return null
+    val transfer = callTransfer(ctx) ?: return null
+    val out = linkedMapOf<String, Any?>("slot" to (transfer["slot"] ?: "").toString(),
+      "direction" to (transfer["direction"] ?: "").toString())
+    if ("link" == transfer["via"]) out["via"] = "link"
     if (true == transfer["streamed"]) {
-      return linkedMapOf("slot" to (transfer["slot"] ?: "").toString(),
-        "direction" to (transfer["direction"] ?: "").toString(), "streamed" to true)
+      out["streamed"] = true
+      return out
     }
     val count = transfer["count"]
     val bytes: Long = if (count is Number) count.toLong() else {
@@ -100,9 +131,12 @@ object Transfer {
         else -> 0L
       }
     }
-    return linkedMapOf("slot" to (transfer["slot"] ?: "").toString(),
-      "direction" to (transfer["direction"] ?: "").toString(), "bytes" to bytes)
+    out["bytes"] = bytes
+    return out
   }
+
+  /** The body that a mock answers beside a record: neither a text nor a file. */
+  val STAND_IN: ByteArray = "not-used".toByteArray()
 
   /** Digits that do not fit a safe integer, from [headerInteger]. */
   const val UNFIT = -2L
@@ -197,19 +231,21 @@ object Transfer {
   }
 
   // What a file answer must be before a byte of it is taken: uncoded where
-  // identity holds, and of a type the operation declares. Its essence.
-  fun answeredFile(ctx: Context, headers: Any?, identity: Boolean): String {
+  // identity holds, and of a type the operation, or its link, declares. A link
+  // that takes any type takes a file whose server states none. Its essence.
+  fun answeredFile(ctx: Context, headers: Any?, identity: Boolean, linked: String? = null): String {
     val coding = contentCoding(headers)
     if (coding.isNotEmpty() && identity) {
       throw ctx.makeError("binary_type_unexpected", "The server answered a file compressed (" +
         "content-encoding $coding), which a file transfer never decodes.")
     }
     val type = essence(KOTLINPACKAGE.core.Response.headerValue(headers, "content-type"))
-    if (!declaredType(ctx.point, type)) {
-      val res = ctx.point?.get("response") as? Map<String, Any?>
+    val point = if (linked == null) ctx.point else mapOf("response" to mapOf("media" to linked))
+    if ("*/*" != linked && !declaredType(point, type)) {
+      val res = point?.get("response") as? Map<String, Any?>
       throw ctx.makeError("binary_type_unexpected", "The server answered " +
-        (if (type.isEmpty()) "no media type" else type) + " where the operation declares " +
-        essence(res?.get("media")) + ".")
+        (if (type.isEmpty()) "no media type" else type) + " where the " +
+        (if (linked == null) "operation" else "link") + " declares " + essence(res?.get("media")) + ".")
     }
     return type
   }
@@ -245,7 +281,7 @@ object Transfer {
       forms.add(query)
       for (pair in query.split("&")) {
         val value = decoded(pair.substringAfter("=", ""))
-        if (secretValue(ctx, decoded(pair.substringBefore("=")), value)) {
+        if (secretValue(ctx, decoded(pair.substringBefore("=")), value, SECRET_LENGTH)) {
           forms.add(value)
         }
       }
@@ -263,64 +299,126 @@ object Transfer {
     capabilityForms(ctx, url).forEach { utility.cleanAddCall(ctx, it) }
   }
 
+  // What a link states as a header or a form field is a secret of its call too,
+  // but for a media type, a short word, or a number whose name does not say so.
+  fun registerStated(ctx: Context, stated: Map<String, Any?>?) {
+    val utility = ctx.utility ?: return
+    for ((name, raw) in stated.orEmpty()) {
+      val value = wireText(raw)
+      val held = value.split(SPACE).filter { part ->
+        "" != part &&
+          secretValue(ctx, name, part, if (NUMBER.matches(part)) Int.MAX_VALUE else STATED_LENGTH)
+      }
+      if (held.isNotEmpty()) (listOf(value) + held).forEach { utility.cleanAddCall(ctx, it) }
+    }
+  }
+
   // By its name, or as text too long for a word. A signed URL states plain
   // values too, such as `host` and `3600`, which a mask would hide wherever
   // they occur.
-  private fun secretValue(ctx: Context, name: String, value: String): Boolean =
-    ctx.utility!!.cleanSecret(ctx, name, "") || (SECRET_LENGTH <= value.length &&
+  private fun secretValue(ctx: Context, name: String, value: String, length: Int): Boolean =
+    ctx.utility!!.cleanSecret(ctx, name, "") || (length <= value.length &&
       value.none { it.isWhitespace() } && !MEDIA_TYPE.containsMatchIn(value))
 
   // A Location an answer gives on another origin than the request's names a
   // resource there, such as an upload session: a capability from the moment
   // the answer arrives.
-  fun registerLocation(ctx: Context?, requested: String, response: Map<String, Any?>) {
-    val location = KOTLINPACKAGE.core.Response.headerValue(response["headers"], "location")
+  fun registerLocation(ctx: Context?, requested: String, response: Any?) {
+    val location = KOTLINPACKAGE.core.Response.headerValue((response as? Map<*, *>)?.get("headers"), "location")
     if (location.isEmpty()) return
     try {
-      val from = URI(requested)
-      val to = from.resolve(location.trim())
-      if (to.scheme == null || to.host == null || from.host == null) return
+      val from = URI.create(requested)
+      val to = resolveLocation(from, location)
       if (origin(to) != origin(from)) registerCapability(ctx, to)
-    } catch (e: Exception) {
+    } catch (err: IllegalArgumentException) {
       // Not a URL: nothing to register.
     }
   }
 
   private fun loopback(url: URI): Boolean = url.host?.lowercase()?.let { LOOPBACK.contains(it) } == true
 
-  private fun origin(uri: URI): String {
-    val scheme = uri.scheme.toString().lowercase()
+  /** Scheme, host and port, the scheme's own port made explicit. */
+  fun origin(uri: URI): String {
+    val scheme = uri.scheme.orEmpty().lowercase()
     val port = if (uri.port < 0) (if ("https" == scheme) 443 else 80) else uri.port
-    return scheme + "://" + uri.host.toString().lowercase() + ":" + port
+    return scheme + "://" + (uri.host ?: uri.rawAuthority).orEmpty().lowercase() + ":" + port
+  }
+
+  fun hostListed(ctx: Context?, url: URI): Boolean {
+    val host = url.host?.lowercase() ?: return false
+    val hosts = hosts(ctx)
+    return host in hosts || (0 <= url.port && "$host:${url.port}" in hosts)
+  }
+
+  // Why a file transfer may not go from one URL to another, whatever their hosts.
+  // The JDK client reaches none that java.net.URI cannot read, as with an underscore.
+  private fun urlRefusal(from: URI?, to: URI): String? {
+    val scheme = to.scheme.orEmpty().lowercase()
+    return when {
+      "http" != scheme && "https" != scheme -> "it leaves http and https"
+      "https".equals(from?.scheme, ignoreCase = true) && "http" == scheme -> "it leaves https for http"
+      to.host == null -> "its host is one that Java's HTTP client does not reach"
+      else -> null
+    }
+  }
+
+  // Why a file transfer may not reach a URL on another origin.
+  private fun hostRefusal(ctx: Context?, from: URI?, to: URI): String? {
+    val listed = hostListed(ctx, to)
+    if (hosts(ctx).isNotEmpty() && !listed) {
+      return "its host is not one the binary feature's hosts option names"
+    }
+    if ("http".equals(to.scheme, ignoreCase = true) && !listed &&
+      !(from != null && loopback(from) && loopback(to))) {
+      return "another origin is reached only over https"
+    }
+    return null
   }
 
   /** Why a file transfer may not take a redirect hop, or null. */
   fun hopRefusal(ctx: Context?, transfer: Map<String, Any?>, fetchdef: Map<String, Any?>,
     from: URI, to: URI): String? {
-    val scheme = to.scheme.toString().lowercase()
-    if ("http" != scheme && "https" != scheme) {
-      return "it leaves http and https"
+    val why = urlRefusal(from, to)
+    if (why != null || origin(from) == origin(to)) {
+      return why
     }
-    if ("https".equals(from.scheme, ignoreCase = true) && "http" == scheme) {
-      return "it leaves https for http"
+    return if (isUpload(transfer, fetchdef) && !hostListed(ctx, to))
+      "an upload never follows a redirect to another origin" else hostRefusal(ctx, from, to)
+  }
+
+  /**
+   * Why a file transfer may not go to the URL a link states, or null. `from` is
+   * the request that answered the link, where its URL can be read. An upload
+   * may go to another origin: the API's own answer names it.
+   */
+  fun linkRefusal(ctx: Context?, from: URI?, to: URI): String? {
+    urlRefusal(from, to)?.let { return it }
+    if (to.rawUserInfo != null) {
+      return "it holds a user name or a password"
     }
-    if (origin(from) == origin(to)) {
-      return null
+    return if (from != null && origin(from) == origin(to)) null else hostRefusal(ctx, from, to)
+  }
+
+  // A match whatever its keys' order and its numbers' types.
+  private fun sorted(value: Any?): Any? = when (value) {
+    is Map<*, *> -> value.entries.associate { (key, item) -> key.toString() to sorted(item) }
+    is List<*> -> value.map { sorted(it) }
+    is Number -> try {
+      BigDecimal(value.toString()).stripTrailingZeros()
+    } catch (err: NumberFormatException) {
+      value
     }
-    val hosts = hosts(ctx)
-    val host = to.host.toString().lowercase()
-    val hostport = if (to.port < 0) host else "$host:${to.port}"
-    val listed = hosts.contains(host) || hosts.contains(hostport)
-    if (isUpload(transfer, fetchdef) && !listed) {
-      return "an upload never follows a redirect to another origin"
-    }
-    if (hosts.isNotEmpty() && !listed) {
-      return "its host is not one the binary feature's hosts option names"
-    }
-    if ("http" == scheme && !listed && !(loopback(from) && loopback(to))) {
-      return "another origin is reached only over https"
-    }
-    return null
+    else -> value
+  }
+
+  /**
+   * Whether a token's match is the call's. The token that an error carries is a
+   * cleaned copy, its match too.
+   */
+  fun sameMatch(ctx: Context, held: Any?, match: Any?): Boolean {
+    val theirs = sorted(held as? Map<*, *> ?: mapOf<String, Any?>())
+    val mine = match as? Map<*, *> ?: mapOf<String, Any?>()
+    return theirs == sorted(mine) || theirs == sorted(ctx.utility!!.clean(ctx, mine))
   }
 
   internal fun redirectRefused(ctx: Context?, status: Int, why: String): SdkError {
@@ -426,7 +524,7 @@ object Transfer {
       val answer = res as Map<String, Any?>
       val raw = answer["stream"] ?: answer["body"]
       val code = (answer["status"] as? Number)?.toInt() ?: -1
-      if (!(raw is InputStream || raw is ByteArray) || code < 200 || 300 <= code) {
+      if (!(raw is InputStream || raw is ByteArray) || STAND_IN === raw || code < 200 || 300 <= code) {
         return@Faults res
       }
       val apply = linkedMapOf<String, Map<String, Any?>>()
@@ -522,19 +620,23 @@ object Transfer {
    * connect ends there, as on a platform fetch. A blocking call cannot be
    * timed from inside: a watchdog thread interrupts the thread it holds and
    * closes the body, and the wrapper answers the expiry. The same watchdog
-   * polls the caller's signal, so a cancellation stops a body the server is
-   * not reading.
+   * polls the caller's signal, and the definition's own is done with either, so
+   * that a retry beneath ends as well. Where no `told` is given, nothing tells
+   * how far a body held in memory has got, so its answer has the time that its
+   * bytes may take.
    */
-  fun timed(ctx: Context?, fetchdef: MutableMap<String, Any?>,
+  internal fun timed(ctx: Context?, fetchdef: MutableMap<String, Any?>, told: TransferClock? = null,
     send: (MutableMap<String, Any?>) -> Any?): Any? {
+    if (told != null && fetchdef is TimedDef) fetchdef.clock.toldBy(told)
     val limits = limits(ctx)
-    val signal = ctx?.ctrl?.signal
+    val signal = fetchdef["signal"] as? Future<*> ?: ctx?.ctrl?.signal
     if (fetchdef is TimedDef || (limits[0] <= 0 && limits[1] <= 0 && signal == null)) {
       return send(fetchdef)
     }
     val clock = Clock(ctx, limits[0], limits[1], signal)
 
-    val def = TimedDef(fetchdef)
+    val def = TimedDef(fetchdef, clock)
+    def["signal"] = clock.over
     val body = def["body"]
     if (body is InputStream) {
       def["body"] = clock.ticking(body)
@@ -547,11 +649,13 @@ object Transfer {
       }
     }
 
-    clock.start()
+    clock.start(unseenPieces(body))
+    told?.let { clock.toldBy(it) }
     val res: Any?
     try {
       res = send(def)
     } catch (err: RuntimeException) {
+      clock.cancelled()
       clock.sent()?.let { return it }
       clock.stop()
       throw err
@@ -580,11 +684,17 @@ object Transfer {
     return out
   }
 
+  /** A signal of an exchange's own, which is done with the caller's as well. */
+  internal fun following(caller: Future<*>?): CompletableFuture<Void> = object : CompletableFuture<Void>() {
+    override fun isDone(): Boolean = super.isDone() || true == caller?.isDone
+  }
+
   // The watchdog of one exchange.
   private class Clock(
     private val ctx: Context?, private val connect: Long, private val idle: Long,
     private val signal: Future<*>?,
   ) {
+    val over = following(signal)
     private var timer: ScheduledFuture<*>? = null
     private var poll: ScheduledFuture<*>? = null
     @Volatile
@@ -596,27 +706,37 @@ object Transfer {
     private var done = false
 
     @Synchronized
-    fun start() {
+    fun start(unseen: Long) {
       this.sender = Thread.currentThread()
-      arm("connect")
+      if (0 < unseen) arm("idle", unseen, this.connect) else arm("connect")
       if (this.signal != null) {
         this.poll = WATCH.scheduleWithFixedDelay({ cancelled() }, 0, 20, TimeUnit.MILLISECONDS)
       }
     }
 
-    private fun cancelled() {
+    // Looked at by the watchdog, and once more where the send failed: it can see the
+    // caller's signal first.
+    fun cancelled() {
       if (this.signal?.isDone == true) {
         fire(this.ctx?.makeError("request_aborted", "The request was cancelled.")
           ?: SdkError("request_aborted", "The request was cancelled.", null))
       }
     }
 
+    // The transport is there, which begins its connection now.
     @Synchronized
-    private fun arm(kind: String) {
+    fun toldBy(told: TransferClock) {
+      told.ticking = this::ticking
+      arm("connect")
+    }
+
+    @Synchronized
+    private fun arm(kind: String, times: Long = 1, more: Long = 0) {
       this.timer?.cancel(false)
       val ms = if ("connect" == kind) this.connect else this.idle
       if (this.expired == null && !this.done && 0 < ms) {
-        this.timer = WATCH.schedule({ fire(timeoutError(this.ctx, kind, ms)) }, ms, TimeUnit.MILLISECONDS)
+        this.timer = WATCH.schedule({ fire(timeoutError(this.ctx, kind, ms)) },
+          (ms.toDouble() * times + more).toLong(), TimeUnit.MILLISECONDS)
       }
     }
 
@@ -626,6 +746,7 @@ object Transfer {
         return
       }
       this.expired = err
+      this.over.complete(null)
       this.poll?.cancel(false)
       this.sender?.interrupt()
       this.reader?.interrupt()
@@ -646,8 +767,11 @@ object Transfer {
       }
     }
 
-    fun moved() {
-      arm("idle")
+    // A piece of the request's body went. One can go after its answer has come, which
+    // begins no limit.
+    @Synchronized
+    private fun moved() {
+      if (this.sender != null) arm("idle")
     }
 
     // The send returned or threw: the expiry, if one came, with the
@@ -723,7 +847,7 @@ object Transfer {
         override fun read(buf: ByteArray, off: Int, len: Int): Int {
           clock.expired?.let { throw it }
           clock.holdReader(Thread.currentThread())
-          clock.moved()
+          clock.arm("idle")
           val n: Int
           try {
             n = source.read(buf, off, len)

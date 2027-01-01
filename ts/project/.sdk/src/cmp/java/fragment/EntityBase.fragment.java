@@ -120,6 +120,17 @@ public abstract class EntityBase implements SdkEntity {
   }
 
   @Override
+  public Object heldMatch() {
+    return this.match;
+  }
+
+  @Override
+  public void hold(Object data, Object match) {
+    this.data = data;
+    this.match = match instanceof Map ? (Map<String, Object>) match : new LinkedHashMap<>();
+  }
+
+  @Override
   public Object match(Object... args) {
     if (args.length > 0 && args[0] != null) {
       Map<String, Object> m = Helpers.toMapAny(Struct.clone(args[0]));

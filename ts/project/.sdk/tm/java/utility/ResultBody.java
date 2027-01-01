@@ -8,6 +8,7 @@ import java.io.InputStream;
 import java.io.Reader;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -29,19 +30,59 @@ public final class ResultBody {
 
   private ResultBody() {}
 
+  // A body's first `max` bytes as text; the rest is never read.
+  public static String boundedText(Response response, int max) {
+    return new String(head(response.stream != null ? response.stream : response.body, max),
+        StandardCharsets.UTF_8);
+  }
+
+  // A body's first `max` bytes, or those that came before it failed. Nothing is
+  // read past them: a server that has sent them may send no more.
+  static byte[] head(Object body, int max) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    if (body instanceof InputStream || body instanceof Reader) {
+      byte[] chunk = new byte[8192];
+      try {
+        for (int n = 0; 0 <= n && out.size() < max; ) {
+          n = next(body, chunk, max - out.size());
+          out.write(chunk, 0, Math.max(0, n));
+        }
+      }
+      catch (IOException | RuntimeException e) {
+        // What came before the failure stands.
+      }
+      finally {
+        cancel(body);
+      }
+    }
+    else if (body != null) {
+      out.writeBytes(Binary.isBytes(body) ? Binary.toBytes(body)
+          : String.valueOf(body).getBytes(StandardCharsets.UTF_8));
+    }
+    return Arrays.copyOf(out.toByteArray(), Math.min(max, out.size()));
+  }
+
+  /** What an answer that carries no file says of it: the start of a text body, and none of any other. */
+  public static String answerDetail(Context ctx, Response response) {
+    String type = Response.headerValue(response.headers, "content-type");
+    String text = "";
+    if (Response.isBinaryResponse(null, type)) {
+      Fetcher.release(response);
+    }
+    else {
+      text = boundedText(response, ERROR_BODY_MAX);
+    }
+    return "HTTP " + response.status + ", content-type " + (type.isEmpty() ? "none" : type)
+        + (text.isBlank() ? "" : ", body: " + Response.preview(ctx, text));
+  }
+
   // An error answer's body, given as a stream, read to a bound: the rest is let go.
   private static void boundedError(Response response) {
     Object stream = response.stream != null ? response.stream : response.body;
-    if (!(stream instanceof java.io.InputStream)) {
+    if (!(stream instanceof InputStream)) {
       return;
     }
-    String text;
-    try (java.io.InputStream in = (java.io.InputStream) stream) {
-      text = new String(in.readNBytes(ERROR_BODY_MAX), java.nio.charset.StandardCharsets.UTF_8);
-    }
-    catch (java.io.IOException e) {
-      text = "";
-    }
+    String text = boundedText(response, ERROR_BODY_MAX);
     response.stream = null;
     response.body = text;
     Object parsed = null;
@@ -198,7 +239,7 @@ public final class ResultBody {
       byte[] chunk = new byte[8192];
       try {
         while (!this.ended && out.size() < max) {
-          int n = next(this.source, chunk);
+          int n = next(this.source, chunk, chunk.length);
           this.ended = n < 0;
           out.write(chunk, 0, Math.max(0, n));
         }
@@ -370,21 +411,21 @@ public final class ResultBody {
   private static int read(Context ctx, Object body, byte[] chunk, boolean file, long count,
       Long declared) throws IOException {
     if (!file) {
-      return next(body, chunk);
+      return next(body, chunk, chunk.length);
     }
     try {
-      return next(body, chunk);
+      return next(body, chunk, chunk.length);
     }
     catch (IOException | RuntimeException err) {
       throw Transfer.bodyFailure(ctx, err, count, declared);
     }
   }
 
-  // The next bytes of a body, a text's in UTF-8 with no pair of surrogates
-  // apart: -1 at its end.
-  private static int next(Object body, byte[] chunk) throws IOException {
+  // The next bytes of a body, `most` at a time, a text's in UTF-8 with no pair of
+  // surrogates apart: -1 at its end.
+  private static int next(Object body, byte[] chunk, int most) throws IOException {
     if (body instanceof InputStream) {
-      return ((InputStream) body).read(chunk);
+      return ((InputStream) body).read(chunk, 0, Math.min(most, chunk.length));
     }
     char[] text = new char[chunk.length / 3];
     int n = ((Reader) body).read(text, 0, text.length - 1);

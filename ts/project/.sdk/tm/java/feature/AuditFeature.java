@@ -82,23 +82,21 @@ public class AuditFeature extends BaseFeature {
       actor = ctx.ctrl.actor;
     }
 
-    String entity = "_";
-    String opname = "_";
-    if (ctx.op != null) {
-      entity = ctx.op.entity;
-      opname = ctx.op.name;
-    }
+    OpKey.Filed filed = OpKey.opFiled(ctx);
 
     Map<String, Object> record = new LinkedHashMap<>();
     record.put("ts", FeatureOptions.foptNow(this.options).getAsLong());
     record.put("actor", actor);
-    record.put("entity", entity);
-    record.put("op", opname);
+    record.put("entity", ctx.op == null ? "_" : ctx.op.entity);
+    record.put("op", filed.op());
     record.put("outcome", outcome);
     record.put("correlationId", ctx.id);
     Map<String, Object> moved = JAVAPACKAGE.utility.Transfer.moved(ctx);
     if (moved != null) {
       record.put("slot", moved.get("slot"));
+      if (moved.get("via") != null) {
+        record.put("via", moved.get("via"));
+      }
       if (moved.get("bytes") instanceof Number) {
         record.put("bytes", moved.get("bytes"));
       }
@@ -109,9 +107,8 @@ public class AuditFeature extends BaseFeature {
     if (ctx.result != null) {
       record.put("status", ctx.result.status);
     }
-    String action = OpKey.opAction(ctx);
-    if (action != null) {
-      record.put("action", action);
+    if (filed.action() != null) {
+      record.put("action", filed.action());
     }
 
     // The sequence number is taken with the append, so the records stay in

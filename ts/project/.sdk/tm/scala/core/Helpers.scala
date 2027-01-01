@@ -4,6 +4,9 @@ package SCALAPACKAGE.core
 
 import java.util.{LinkedHashMap, List => JList, Map => JMap}
 
+// An operation as it is looked up and filed: its name, and its action or null.
+final case class Filed(op: String, action: String)
+
 object Helpers {
 
   // unsupportedOp is thrown by entity stub methods for operations the
@@ -22,29 +25,47 @@ object Helpers {
     }
   }
 
+  private def opCalled(ctx: Context): Filed = {
+    val name = if (ctx == null || ctx.op == null) null else ctx.op.name
+    Filed(if (name == null || name.isEmpty) "_" else name, opAction(ctx))
+  }
+
+  // A file that a link moves is filed as its slot's own operation.
+  def opFiled(ctx: Context): Filed =
+    (if (ctx == null || ctx.transfer == null) null else ctx.transfer.get("filed")) match {
+      case filed: Filed => filed
+      case _ => opCalled(ctx)
+    }
+
+  def opsHeld(ctx: Context): Seq[Filed] = Seq(opCalled(ctx), opFiled(ctx))
+
   // The keys an operation is looked up and filed by, most specific first:
   // `<entity>.<op>:<action>`, `<entity>.<op>`, `<op>`, `*`.
-  def opKeys(ctx: Context): JList[String] = {
+  def opKeys(ctx: Context): JList[String] = opKeys(ctx, opCalled(ctx))
+
+  def opKeys(ctx: Context, held: Filed): JList[String] = {
     val op = if (ctx == null) null else ctx.op
-    val name = if (op == null || op.name == null || op.name.isEmpty) "_" else op.name
     // Operation holds `_` for an entity it was not given.
     var entity: String =
       if (op == null || op.entity == null || op.entity.isEmpty || "_" == op.entity) null
       else op.entity
     if (entity == null && ctx != null && ctx.entity != null) entity = ctx.entity.getName()
-    if (entity == null || entity.isEmpty) entity = "_"
-    val base = entity + "." + name
-    val action = opAction(ctx)
-    if (action == null) JList.of(base, name, "*")
-    else JList.of(base + ":" + action, base, name, "*")
+    opKeys(if (entity == null || entity.isEmpty) "_" else entity, held)
+  }
+
+  def opKeys(entity: String, held: Filed): JList[String] = {
+    val base = entity + "." + held.op
+    if (held.action == null) JList.of(base, held.op, "*")
+    else JList.of(base + ":" + held.action, base, held.op, "*")
   }
 
   // The key a call is filed under where a consumer reads it: the first key,
   // with the caller's action cleaned as the `action` field of a record, so a
   // sensitive key name masks it as a registered secret does.
   def opFileKey(ctx: Context): String = {
-    val keys = opKeys(ctx)
-    var action = opAction(ctx)
+    val filed = opFiled(ctx)
+    val keys = opKeys(ctx, filed)
+    var action = filed.action
     if (action == null) return keys.get(0)
     if (ctx.utility != null && ctx.utility.clean != null) {
       val rec = new LinkedHashMap[String, Object]()

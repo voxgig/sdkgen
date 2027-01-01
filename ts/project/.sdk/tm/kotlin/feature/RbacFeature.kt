@@ -5,6 +5,7 @@ import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.utility.opAction
 import KOTLINPACKAGE.utility.opKeys
+import KOTLINPACKAGE.utility.opsHeld
 
 // Client-side role/permission enforcement. Before an operation resolves its
 // endpoint, the required permission for that entity+operation is checked
@@ -44,33 +45,29 @@ class RbacFeature : BaseFeature("rbac", "0.0.1", true) {
       return
     }
 
-    val required = required(ctx)
-    if (required == null) {
-      // No rule: honour the default policy.
-      if (FeatureOptions.foptBool(this.options, "deny", false)) {
-        reject(ctx, "<default-deny>")
-      }
+    val asked = required(ctx)
+    if (null in asked && FeatureOptions.foptBool(this.options, "deny", false)) {
+      reject(ctx, "<default-deny>")
+      return
+    }
+    val required = asked.filterNotNull()
+    if (required.isEmpty()) {
       return
     }
 
-    if (this.granted["*"] == true || this.granted[required] == true) {
-      track(ctx, required, true)
+    val missing = if (this.granted["*"] == true) null else required.firstOrNull { this.granted[it] != true }
+    if (missing == null) {
+      track(ctx, required[0], true)
       return
     }
 
-    reject(ctx, required)
+    reject(ctx, missing)
   }
 
-  private fun required(ctx: Context): String? {
-    val rules = FeatureOptions.foptMap(this.options, "rules") ?: return null
-
-    for (key in opKeys(ctx)) {
-      val r = rules[key]
-      if (r is String) {
-        return r
-      }
-    }
-    return null
+  // What the rules ask of each operation, null for one that has no rule.
+  private fun required(ctx: Context): List<String?> {
+    val rules = FeatureOptions.foptMap(this.options, "rules")
+    return opsHeld(ctx).map { held -> opKeys(ctx, held).firstNotNullOfOrNull { rules?.get(it) as? String } }
   }
 
   private fun reject(ctx: Context, required: String) {

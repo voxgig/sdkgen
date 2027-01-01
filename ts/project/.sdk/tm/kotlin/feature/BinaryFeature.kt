@@ -6,10 +6,13 @@ import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
 import java.io.UncheckedIOException
+import java.lang.ref.WeakReference
 import java.util.Collections
 import java.util.WeakHashMap
+import java.util.concurrent.Future
 
 import KOTLINPACKAGE.core.BinaryDelegate
+import KOTLINPACKAGE.core.BinaryMock
 import KOTLINPACKAGE.core.BinarySourceBase
 import KOTLINPACKAGE.core.Config
 import KOTLINPACKAGE.core.Context
@@ -18,11 +21,14 @@ import KOTLINPACKAGE.core.Schema
 import KOTLINPACKAGE.core.SdkEntity
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.feature.binary.BinarySessions
-import KOTLINPACKAGE.feature.binary.sessionAnswer
+import KOTLINPACKAGE.feature.binary.SessionState
 import KOTLINPACKAGE.utility.BodyPlan
+import KOTLINPACKAGE.utility.Media
 import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.Sources
 import KOTLINPACKAGE.utility.Transfer
+import KOTLINPACKAGE.utility.release
+import KOTLINPACKAGE.utility.struct.Struct
 
 private const val PROGRESS_INTERVAL = 100L
 
@@ -54,6 +60,13 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     fun update(buf: ByteArray, off: Int, len: Int)
 
     fun digest(): String
+  }
+
+  /** One that is read as often as an upload in parts states it. */
+  interface Checksum : Hasher {
+    fun digest(hex: Boolean): String
+
+    override fun digest(): String = digest(false)
   }
 
   interface Plugin {
@@ -107,11 +120,23 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
 
   /** The resume plugin: the token check and the loop of a save() that survives a broken body. */
   interface Resumes : Plugin {
-    fun check(ctx: Context?, token: Any?, entity: String, match: Any?, slot: String):
-      Map<String, Any?>
+    fun check(ctx: Context, token: Any?, call: BinaryDelegate.Call): Map<String, Any?>
 
     fun receive(env: ResumeEnv, ctx: Context, response: Response, transfer: MutableMap<String, Any?>,
       expect: Expect, out: PartSink)
+  }
+
+  /** The indirect plugin: files at links, and the upload sessions that links open. */
+  interface Indirect : Plugin, BinaryDelegate.Links {
+    fun read(feature: BinaryFeature, call: BinaryDelegate.Call, opts: Map<String, Any?>?,
+      ctrl: Map<String, Any?>?, transfer: MutableMap<String, Any?>)
+
+    fun write(feature: BinaryFeature, call: BinaryDelegate.Call, source: Any?,
+      opts: Map<String, Any?>?, ctrl: Map<String, Any?>?, transfer: MutableMap<String, Any?>)
+
+    /** The link as data, in the transfer's `stated`; no byte moves. */
+    fun show(feature: BinaryFeature, call: BinaryDelegate.Call, opts: Map<String, Any?>?,
+      ctrl: Map<String, Any?>?, transfer: MutableMap<String, Any?>)
   }
 
   /**
@@ -127,21 +152,26 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     val bodyOf: (Response?) -> InputStream,
     val cancelBody: (Response?) -> Unit,
     val entity: String?,
+    val url: String?,
     val match: Map<String, Any?>,
     val keepToken: (Map<String, Any?>) -> Unit,
     val dropToken: (String?) -> Unit,
   )
 
-  /**
-   * An upload session's wire dialect, over header maps with lowercased names.
-   * An offset or size reads -1 where the answer states none, and
-   * Transfer.UNFIT where it does not fit a safe integer.
-   */
-  interface Dialect : Plugin {
+  /** A protocol of upload sessions, and the revision of it that a plugin speaks. */
+  interface Protocol : Plugin {
     val dialect: String
 
     val revision: String
+  }
 
+  /**
+   * An upload session dialect spoken by an entity's operations: what its offset
+   * reads and appends carry, and how its answers read, over header maps with
+   * lowercased names. An offset or size reads -1 where the answer states none,
+   * and Transfer.UNFIT where it does not fit a safe integer.
+   */
+  interface Dialect : Protocol {
     /** Whether the dialect says completion in its own field (Upload-Complete). */
     val signals: Boolean get() = false
 
@@ -160,9 +190,83 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     fun completeOf(headers: Map<String, String>): Boolean? = null
   }
 
-  /** The digest plugin: SHA-256 and SHA-512. */
+  /** A request of an upload session at a link's URL. */
+  class Asked(val method: String, val headers: Map<String, String>)
+
+  /** The answer to one: its `record` is the JSON that a `bodied` dialect speaks. */
+  class Answer(val phase: String, val status: Int, val headers: Map<String, String>,
+    val record: Any?, val size: Long?)
+
+  /**
+   * What an answer says of a session: an offset, size or limit is -1 when
+   * absent and Transfer.UNFIT when it cannot be read, `complete` is null where
+   * nothing is said, and `expires` is when the session ends.
+   */
+  class Told(val offset: Long = -1, val size: Long = -1, val limit: Long = -1,
+    val complete: Boolean? = null, val expires: Any? = null)
+
+  /** An upload session dialect spoken at a URL that an answer hands out. */
+  interface LinkDialect : Protocol, BinaryMock.SessionFar {
+    override val signals: Boolean get() = false
+
+    fun offset(size: Long?): Asked
+
+    fun append(offset: Long, length: Long, size: Long?, last: Boolean): Asked
+
+    fun abandon(): Asked
+
+    fun told(answer: Answer): Told
+
+    /** Each append but the last is a multiple of this, and none is over `most`. */
+    val grain: Long get() = 1L
+
+    val most: Long get() = Long.MAX_VALUE
+
+    /** False where it takes no empty file. */
+    val empty: Boolean get() = true
+
+    /** Whether each of its requests states the size of the file. */
+    val sized: Boolean get() = false
+
+    val bodied: Boolean get() = false
+
+    /** Whether a status outside 2xx says that a part of the file is held. */
+    fun partial(status: Int): Boolean = false
+  }
+
+  /** One send() of an upload in parts. */
+  internal class Sending(val feature: BinaryFeature, val entity: SdkEntity, val ctx: Context,
+    val state: SessionState, val source: BinarySourceBase, val transfer: MutableMap<String, Any?>,
+    val ctrl: Map<String, Any?>?)
+
+  /** What a token holds beside the names of its entity and dialect, and the record's key. */
+  internal class PartsToken(val token: Map<String, Any?>, val key: Any?)
+
+  internal class PartsResumed(val next: SdkEntity, val state: SessionState, val key: Any?)
+
+  /** The plugin of uploads in parts, which counts for itself. */
+  internal interface Parts : Plugin {
+    fun way(to: Sending): BinarySessions.Way
+
+    /** The state of an entity after a create or a load of its record. */
+    fun found(ctx: Context, state: SessionState): SessionState
+
+    /** The state of the record that an entity stands for now. */
+    fun counted(entity: SdkEntity, ctx: Context, state: SessionState): SessionState
+
+    fun token(entity: SdkEntity, ctx: Context, state: SessionState): PartsToken
+
+    fun resume(entity: SdkEntity, ctx: Context, token: Map<String, Any?>,
+      invalid: (String) -> SdkError): PartsResumed
+
+    val far: BinaryMock.PartsFar
+  }
+
+  /** The digest plugin: SHA-256 and SHA-512 for a file, and the hashes that an API asks for. */
   interface Digests : Plugin {
     fun hasher(algorithm: String): Hasher
+
+    fun checksum(name: String): Checksum
   }
 
   /**
@@ -194,11 +298,12 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
         "restarted" to ((transfer["restarted"] as? Boolean)
           ?: (1 < (transfer["attempt"] as Number).toInt())),
       )
+      transfer["part"]?.let { p["part"] = it }
       return {
         // A report to the caller never changes the transfer it reports on.
         try {
           progress(p)
-        } catch (err: RuntimeException) {
+        } catch (err: Exception) {
           // Ignored.
         }
       }
@@ -209,19 +314,20 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
   private val plugins = linkedMapOf<String, Plugin>()
   private val infos: MutableMap<Any, MutableMap<String, Map<String, Any?>>> =
     Collections.synchronizedMap(WeakHashMap())
-  private val tokens: MutableMap<Any, MutableMap<String, Map<String, Any?>>> =
-    Collections.synchronizedMap(WeakHashMap())
 
-  private val sessions = BinarySessions({ this.options },
-    { name -> this.plugins[name] as? Dialect }, { ctx -> denied(ctx, "write") },
-    { dialect, phase, headers ->
-      val transfer = linkedMapOf<String, Any?>("slot" to "", "direction" to "write",
-        "count" to 0L, "attempt" to 0)
-      transfer["tick"] = Tick(transfer, null)
-      transfer["session"] = linkedMapOf<String, Any?>("dialect" to dialect.dialect,
-        "phase" to phase, "headers" to headers)
-      transfer
-    })
+  // Also the lock of what is open.
+  private val tokens: MutableMap<Any, MutableMap<String, SlotToken>> = WeakHashMap()
+  private val open = linkedMapOf<String, WeakReference<Kept>>()
+
+  /** The driver of this client's upload sessions. */
+  internal val sessions = BinarySessions(this)
+
+  // A token, in a holder that each slot which keeps the same upload session
+  // shares: what ends the session empties it.
+  private class Kept(var token: Map<String, Any?>? = null)
+
+  // The token of a slot: `own` is what of it is this slot's, whoever filled the holder.
+  private class SlotToken(val kept: Kept, val own: Map<String, Any?>)
 
   init {
     this.version = "0.1.0"
@@ -250,14 +356,33 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
       else -> null
     }
 
+  override fun links(): BinaryDelegate.Links? = indirect()
+
+  private fun indirect(): Indirect? = this.plugins["indirect"] as? Indirect
+
+  override fun spoken(dialect: Any?): BinaryMock.SessionFar? =
+    this.plugins[BinarySessions.plugin(dialect)] as? LinkDialect
+
+  override fun parts(): BinaryMock.PartsFar? =
+    (this.plugins[BinarySessions.PARTS_PLUGIN] as? Parts)?.far
+
+  fun options(): Map<String, Any?> = this.options
+
+  /** An active plugin by name, or null. */
+  fun plugin(name: String): Plugin? = this.plugins[name]
+
   override fun info(entity: Any, slot: String): Map<String, Any?>? =
     this.infos[entity]?.get(slot)?.let { copy(it) as Map<String, Any?> }
 
-  override fun token(entity: Any, slot: String): Map<String, Any?>? =
-    this.tokens[entity]?.get(slot)?.let { copy(it) as Map<String, Any?> }
+  override fun token(entity: Any, slot: String): Map<String, Any?>? = synchronized(this.tokens) {
+    val held = this.tokens[entity]?.get(slot)
+    held?.kept?.token?.let { token ->
+      copy((token + held.own).filterValues { it != null }) as Map<String, Any?>
+    }
+  }
 
   override fun sessionSend(entity: SdkEntity, entctx: Context, def: Map<String, Any?>,
-    source: Any?, opts: Map<String, Any?>?, ctrl: Map<String, Any?>?) =
+    source: Any?, opts: Map<String, Any?>?, ctrl: Map<String, Any?>?): SdkEntity =
     this.sessions.send(entity, entctx, def, source, opts, ctrl)
 
   override fun sessionToken(entity: SdkEntity, entctx: Context, def: Map<String, Any?>):
@@ -268,11 +393,35 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
 
   // The slot's last kept partial, a convenience: the call that kept it also
   // has it on its error.
-  private fun keepToken(entity: Any?, slot: String, token: Map<String, Any?>) {
+  private fun keepToken(entity: Any?, slot: String, token: Map<String, Any?>, kept: Kept,
+    own: Map<String, Any?>) {
     if (entity == null) return
     synchronized(this.tokens) {
-      this.tokens.getOrPut(entity) { linkedMapOf() }[slot] = token
+      kept.token = token
+      this.tokens.getOrPut(entity) { linkedMapOf() }[slot] = SlotToken(kept, own)
     }
+  }
+
+  /**
+   * An upload session's token, which its URL alone finds again. One that is
+   * `begun`, so of bytes that this call has not sent, gives way to any that is
+   * there, which may hold their digest. A holder that no slot has any more is
+   * let go as the next session opens.
+   */
+  internal fun keepSession(entity: Any, slot: String, token: Map<String, Any?>, begun: Boolean) {
+    synchronized(this.tokens) {
+      val url = token["url"].toString()
+      val kept = this.open[url]?.get() ?: Kept().also {
+        this.open.values.removeIf { held -> held.get() == null }
+        this.open[url] = WeakReference(it)
+      }
+      val own = listOf("entity", "slot", "match", "completes").associateWith { token[it] }
+      keepToken(entity, slot, kept.token.takeIf { begun } ?: token, kept, own)
+    }
+  }
+
+  internal fun dropSession(url: String) {
+    synchronized(this.tokens) { this.open.remove(url)?.get()?.token = null }
   }
 
   // A call forgets the slot's token only when it is that call's own partial.
@@ -280,7 +429,7 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     if (entity == null || part == null) return
     synchronized(this.tokens) {
       val slots = this.tokens[entity] ?: return
-      if (part == slots[slot]?.get("part")) slots.remove(slot)
+      if (part == slots[slot]?.kept?.token?.get("part")) slots.remove(slot)
     }
   }
 
@@ -291,7 +440,8 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
   }
 
   // A plain operation that moves bytes is held to the switches too; a
-  // transfer of this feature's also gets its headers.
+  // transfer of this feature's also gets its headers. By a link, those of the
+  // file are the leg's, and this request is only the one that asks for it.
   override fun preRequest(ctx: Context) {
     val way = moves(ctx)
     if (way != null && false == this.options[way]) throw denied(ctx, way)
@@ -303,10 +453,10 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
       as? Map<String, Any?> ?: mapOf()) {
       set(headers, name, value)
     }
-    if ("read" == transfer["direction"]) {
-      (transfer["range"] as? Map<String, Any?>)?.let { set(headers, "range", rangeHeader(it)) }
-      if (false != this.options["identity"]) set(headers, "accept-encoding", "identity")
-      transfer["ifRange"]?.let { set(headers, "if-range", it) }
+    if ("link" == transfer["via"]) {
+      (transfer["before"] as (Context) -> Unit)(ctx)
+    } else if ("read" == transfer["direction"]) {
+      fileHeaders(transfer).forEach { (name, value) -> set(headers, name, value) }
     } else if (transfer["reprDigest"] != null) {
       set(headers, "repr-digest", transfer["reprDigest"])
     }
@@ -314,17 +464,30 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     transfer["ifNoneMatch"]?.let { set(headers, "if-none-match", it) }
   }
 
-  // What an upload's answer says of the stored version.
+  /** What a request for a file asks of it: a part, unchanged, uncoded. */
+  internal fun fileHeaders(transfer: Map<String, Any?>): Map<String, Any?> {
+    val headers = linkedMapOf<String, Any?>()
+    (transfer["range"] as? Map<String, Any?>)?.let { headers["range"] = rangeHeader(it) }
+    if (false != this.options["identity"]) headers["accept-encoding"] = "identity"
+    transfer["ifRange"]?.let { headers["if-range"] = it }
+    return headers
+  }
+
   override fun preDone(ctx: Context) {
     val transfer = ctx.transfer
-    if (mine(transfer)) sessionAnswer(transfer, ctx.result?.headers)
+    BinarySessions.answer(transfer, ctx.result?.headers)
     this.sessions.done(ctx)
-    if (!mine(transfer) || "write" != transfer!!["direction"]) return
+    if (!mine(transfer) || "write" != transfer!!["direction"] || "link" == transfer["via"]) return
     sent(transfer)
-    val info = linkedMapOf<String, Any?>("status" to ctx.result?.status, "size" to transfer["count"])
-    val etag = Response.headerValue(ctx.result?.headers, "etag")
+    stored(transfer, ctx.result?.status, ctx.result?.headers)
+  }
+
+  /** What an upload's answer says of the stored version. */
+  internal fun stored(transfer: MutableMap<String, Any?>, status: Int?, headers: Any?) {
+    val info = linkedMapOf<String, Any?>("status" to status, "size" to transfer["count"])
+    val etag = Response.headerValue(headers, "etag")
     if (etag.isNotEmpty()) info["etag"] = etag
-    transfer["status"] = info["status"]
+    transfer["status"] = status
     transfer["info"] = info
   }
 
@@ -345,6 +508,14 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     return transfer["bytes"] as? ByteArray ?: ByteArray(0)
   }
 
+  override fun link(call: BinaryDelegate.Call, opts: Map<String, Any?>?,
+    ctrl: Map<String, Any?>?): Map<String, Any?> {
+    allowed(call)
+    val transfer = transfer(call.slot, call.direction, opts, ctrl)
+    indirect()!!.show(this, call, opts, ctrl, transfer)
+    return transfer["stated"] as Map<String, Any?>
+  }
+
   override fun stream(call: BinaryDelegate.Call, opts: Map<String, Any?>?,
     ctrl: Map<String, Any?>?): InputStream {
     val plugin = plugin(call, "stream", "stream()") as Streams
@@ -356,15 +527,15 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
   }
 
   override fun pipe(call: BinaryDelegate.Call, sink: Any?, opts: Map<String, Any?>?,
-    ctrl: Map<String, Any?>?): Any? {
+    ctrl: Map<String, Any?>?): Any {
     val plugin = plugin(call, "stream", "pipe()") as Streams
     val target = plugin.sink(call.entctx, sink)
     read(call, opts, ctrl, null, { _, _ -> target }, "sink")
-    return call.entity
+    return call.owner
   }
 
   override fun save(call: BinaryDelegate.Call, path: Any?, opts: Map<String, Any?>?,
-    ctrl: Map<String, Any?>?): Any? {
+    ctrl: Map<String, Any?>?): Any {
     val plugin = plugin(call, "fs", "save()") as Files
     allowed(call)
     val token = resumeFrom(call, opts)
@@ -390,7 +561,7 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
         // Closed as far as it can be.
       }
     }
-    return call.entity
+    return call.owner
   }
 
   // A save asked to continue a kept partial: its token checked against this
@@ -398,15 +569,15 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
   private fun resumeFrom(call: BinaryDelegate.Call, opts: Map<String, Any?>?): Map<String, Any?>? {
     val given = opts?.get("resume") ?: return null
     val plugin = plugin(call, "resume", "save() with a resume token") as Resumes
-    return plugin.check(call.entctx, given, call.entity.name, call.entity.match(), call.slot)
+    return plugin.check(call.entctx, given, call)
   }
 
   override fun saveInto(call: BinaryDelegate.Call, dir: Any?, opts: Map<String, Any?>?,
-    ctrl: Map<String, Any?>?): Any? {
+    ctrl: Map<String, Any?>?): Any {
     val plugin = plugin(call, "fs", "saveInto()") as Files
     allowed(call)
     if (opts?.get("resume") != null) {
-      throw err(call.entctx, "binary_resume_invalid", "saveInto() takes no resume token: " +
+      throw call.entctx.makeError("binary_resume_invalid", "saveInto() takes no resume token: " +
         "resume with save() and the path the partial belongs to.")
     }
     val into = plugin.directory(call.entctx, dir)
@@ -429,13 +600,18 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
       }
       plugin.sink(ctx, file, own, null)
     }, "sink")
-    return call.entity
+    return call.owner
   }
 
   override fun put(call: BinaryDelegate.Call, source: Any?, opts: Map<String, Any?>?,
-    ctrl: Map<String, Any?>?): Any? {
+    ctrl: Map<String, Any?>?): Any {
     allowed(call)
-    val transfer = transfer(call, opts, ctrl)
+    val transfer = transfer(call.slot, call.direction, opts, ctrl)
+    if (call.filed != null) {
+      indirect()!!.write(this, call, source, opts, ctrl, transfer)
+      finish(call, transfer)
+      return call.owner
+    }
     val size = when (source) {
       is BinarySourceBase -> source.size
       is ByteArray -> source.size.toLong()
@@ -451,7 +627,7 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
 
     sent(transfer)
     finish(call, transfer)
-    return call.entity
+    return call.owner
   }
 
   // An upload whose body went from memory counts its bytes as sent once the
@@ -484,10 +660,7 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     return null
   }
 
-  private fun err(ctx: Context?, code: String, msg: String): SdkError =
-    ctx?.makeError(code, msg) ?: SdkError(code, msg, null)
-
-  private fun denied(ctx: Context?, way: String): SdkError = err(ctx, "binary_denied",
+  internal fun denied(ctx: Context, way: String): SdkError = ctx.makeError("binary_denied",
     "This SDK's binary feature is set not to " + (if ("read" == way) "download" else "upload") +
       " bytes (option $way: false).")
 
@@ -495,19 +668,54 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     if (false == this.options[call.direction]) throw denied(call.entctx, call.direction)
   }
 
-  private fun plugin(call: BinaryDelegate.Call, name: String, what: String): Plugin =
-    this.plugins[name] ?: throw err(call.entctx, "binary_feature_inactive", what +
+  /** An active plugin, or the refusal of what needs it. */
+  internal fun plugin(call: BinaryDelegate.Call, name: String, what: String): Plugin =
+    this.plugins[name] ?: throw call.entctx.makeError("binary_feature_inactive", what +
       " needs the binary feature's $name plugin, which this SDK does not have active.")
 
-  private fun transfer(call: BinaryDelegate.Call, opts: Map<String, Any?>?,
+  /** A transfer record of this feature's. */
+  internal fun transfer(slot: String, direction: String, opts: Map<String, Any?>?,
     ctrl: Map<String, Any?>?): MutableMap<String, Any?> {
-    val transfer = linkedMapOf<String, Any?>("slot" to call.slot, "direction" to call.direction,
+    val transfer = linkedMapOf<String, Any?>("slot" to slot, "direction" to direction,
       "count" to 0L, "attempt" to 0)
     for (key in listOf("ifMatch", "ifNoneMatch")) {
       (opts?.get(key) as? String)?.let { transfer[key] = it }
     }
+    if ("read" == direction) {
+      transfer["ready"] = Transfer.Ready { ctx, method, ask -> ready(ctx, transfer, method, ask) }
+    }
     transfer["tick"] = Tick(transfer, ctrl?.get("progress") as? (Map<String, Any?>) -> Unit)
     return transfer
+  }
+
+  /**
+   * The API answers for a file that is still to be made with status 202 and a
+   * time to wait. A GET is then sent again, after `idle` at the latest, and in
+   * one call fewer times than `attempts`.
+   */
+  internal fun ready(ctx: Context, transfer: MutableMap<String, Any?>, method: String,
+    ask: () -> Any?): Any? {
+    val attempts = BinarySessions.option(this.options["attempts"], BinarySessions.ATTEMPTS)
+    while (true) {
+      val answer = ask()
+      val wait = if (202 != FeatureOptions.fresStatus(answer) || !"GET".equals(method, ignoreCase = true)) -1L
+      else Media.retryAfterMs(Response.headerValue(Struct.getprop(answer, "headers", null),
+        "retry-after"), System.currentTimeMillis())
+      val waits = 1 + ((transfer["waits"] as? Number)?.toInt() ?: 0)
+      if (wait < 0 || attempts <= waits) return answer
+      transfer["waits"] = waits
+      release(answer)
+      pause(ctx, wait, ctx.ctrl.signal)
+    }
+  }
+
+  /** Waits as long as an answer asks, after `idle` at the latest. */
+  internal fun pause(ctx: Context, wait: Long, signal: Future<*>?) {
+    val idle = Transfer.limits(ctx)[1]
+    val ms = minOf(if (0 < idle) minOf(wait, idle) else wait, Int.MAX_VALUE.toLong()).toInt()
+    if (FeatureOptions.fwait(null, signal?.let { mapOf("signal" to it) }, ms)) {
+      throw ctx.makeError("request_aborted", "request aborted")
+    }
   }
 
   private fun withTransfer(ctrl: Map<String, Any?>?, transfer: MutableMap<String, Any?>) =
@@ -520,10 +728,10 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     allowed(call)
     val range = opts?.get("range")
     if (range != null && !validRange(range)) {
-      throw err(call.entctx, "binary_range_invalid", "A range is { start, length } or " +
+      throw call.entctx.makeError("binary_range_invalid", "A range is { start, length } or " +
         "{ last }, in whole bytes, with length and last at least 1.")
     }
-    val transfer = transfer(call, opts, ctrl)
+    val transfer = transfer(call.slot, call.direction, opts, ctrl)
     if (range != null) transfer["range"] = LinkedHashMap(range as Map<String, Any?>)
     resuming?.let { transfer.putAll(it) }
     transfer["acceptWhole"] = true == opts?.get("acceptWhole")
@@ -535,7 +743,8 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
       receive(ctx, response, transfer, sink, mode)
     }
 
-    call.run(LinkedHashMap(call.select), withTransfer(ctrl, transfer))
+    if (call.filed != null) indirect()!!.read(this, call, opts, ctrl, transfer)
+    else call.run(call.select, withTransfer(ctrl, transfer))
 
     if ("defer" != mode) finish(call, transfer)
     return transfer
@@ -549,7 +758,7 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
 
   private fun record(call: BinaryDelegate.Call, transfer: MutableMap<String, Any?>) {
     val info = transfer["info"] as? Map<String, Any?> ?: return
-    this.infos.getOrPut(call.entity) { linkedMapOf() }[call.slot] = info
+    this.infos.getOrPut(call.owner) { linkedMapOf() }[call.slot] = info
   }
 
   private fun receive(ctx: Context, response: Response?, transfer: MutableMap<String, Any?>,
@@ -603,13 +812,16 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
   // the entity.
   private fun resumeEnv(ctx: Context, transfer: MutableMap<String, Any?>): ResumeEnv {
     val digests = this.plugins["digest"] as? Digests
-    val entity = ctx.entity
+    val far = transfer["owner"] as? BinaryDelegate.Far
+    val owner: Any? = far ?: ctx.entity
     val slot = transfer["slot"].toString()
     return ResumeEnv(this.options, digests != null, { algorithm -> digests?.hasher(algorithm) },
       { c, response, t -> expect(c, response, t, "sink") },
-      { header -> offeredDigest(header) }, { r -> bodyOf(r) }, { r -> cancelBody(r) }, entity?.name,
+      { header -> offeredDigest(header) }, { r -> bodyOf(r) }, { r -> cancelBody(r) },
+      if (far != null) "link" else ctx.entity?.name, far?.url,
       copy(ctx.match) as Map<String, Any?>,
-      { token -> keepToken(entity, slot, token) }, { part -> dropToken(entity, slot, part) })
+      { token -> keepToken(owner, slot, token, Kept(), mapOf()) },
+      { part -> dropToken(owner, slot, part) })
   }
 
   // The checks an answer must pass before a byte of it is taken, and what
@@ -630,7 +842,8 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
       throw failed
     }
 
-    val type = Transfer.answeredFile(ctx, headers, false != this.options["identity"])
+    val type = Transfer.answeredFile(ctx, headers, false != this.options["identity"],
+      transfer["media"] as? String)
     val encoded = Transfer.contentCoding(headers).isNotEmpty()
     info["type"] = type
 
@@ -683,8 +896,11 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
         Option.path("limit.buffer") + " ($max bytes)")
     }
 
-    val named = offeredDigest(Response.headerValue(headers, "content-digest"))
-      ?: if (206 != status) offeredDigest(Response.headerValue(headers, "repr-digest")) else null
+    // Of the whole file: what its link states, and a Repr-Digest.
+    val whole = 200 == status
+    val named = (if (whole) transfer["digest"] as? Pair<String, String?> else null)
+      ?: offeredDigest(Response.headerValue(headers, "content-digest"))
+      ?: if (whole) offeredDigest(Response.headerValue(headers, "repr-digest")) else null
     // Both digest fields cover the coded bytes (RFC 9530), and a coded answer
     // reaches the SDK decoded: neither can be compared.
     val digest = if (encoded) null else named
@@ -799,15 +1015,11 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     val plugin = plugin(call, "digest", "put() with a digest") as Digests
     val ctx = call.entctx
     if (algorithm !in DIGESTS) {
-      throw err(ctx, "binary_source_refused", "A digest is sha-256 or sha-512.")
+      throw ctx.makeError("binary_source_refused", "A digest is sha-256 or sha-512.")
     }
-    val src = when (source) {
-      is BinarySourceBase -> source
-      is ByteArray, is String -> ctx?.client?.binary?.bytes(source)
-      else -> null
-    }
+    val src = Sources.asSource(source)
     if (src == null || !src.replayable) {
-      throw err(ctx, "binary_source_refused", "A digest is sent only for a source that can " +
+      throw ctx.makeError("binary_source_refused", "A digest is sent only for a source that can " +
         "be read twice: bytes or a file.")
     }
     val hasher = plugin.hasher(algorithm as String)

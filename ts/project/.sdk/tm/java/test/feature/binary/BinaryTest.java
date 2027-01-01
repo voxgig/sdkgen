@@ -69,6 +69,7 @@ import JAVAPACKAGE.core.Entity;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.core.SdkError;
+import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.feature.BinaryFeature;
 
 @SuppressWarnings({"unchecked"})
@@ -106,6 +107,10 @@ public class BinaryTest {
 
   static Map<String, Object> config() {
     return PROBE.getRootCtx().config;
+  }
+
+  static Utility utility() {
+    return PROBE.getUtility();
   }
 
   // The plugins this SDK was generated with, as the active feature holds them.
@@ -316,7 +321,10 @@ public class BinaryTest {
   static Object call(Object target, String method, Class<?>[] types, Object... args)
       throws Exception {
     try {
-      return target.getClass().getMethod(method, types).invoke(target, args);
+      Method called = target.getClass().getMethod(method, types);
+      // The class of a link of the caller's own is not public, though its methods are.
+      called.setAccessible(true);
+      return called.invoke(target, args);
     }
     catch (InvocationTargetException e) {
       throw e.getCause() instanceof Exception ? (Exception) e.getCause() : e;
@@ -1184,6 +1192,11 @@ public class BinaryTest {
 
   // A test client whose slot holds the seeded content, served as the point declares.
   private static ProjectNameSDK offline(Slot slot, Map<String, Object> extra) {
+    return offline(slot, extra, null);
+  }
+
+  private static ProjectNameSDK offline(Slot slot, Map<String, Object> extra,
+      Map<String, Object> faults) {
     Object media = mapOf(slot.point(), "response").get("media");
     if (media == null) {
       media = mapOf(slot.point(), "body").get("media");
@@ -1195,8 +1208,13 @@ public class BinaryTest {
         "entity", ctrl(slot.entity(), ctrl("p1", params(slot.point()))),
         "binary", ctrl(slot.entity(), ctrl("p1",
             ctrl("".equals(slot.slot()) ? "$body" : slot.slot(), seed))));
+    Map<String, Object> binary = ctrl("active", true);
+    if (faults != null) {
+      testopts.put("net", ctrl("body", faults));
+      binary.put("attempts", 1);
+    }
     return ProjectNameSDK.testSDK(testopts,
-        RunnerSupport.atPath(ctrl("feature", ctrl("binary", ctrl("active", true)))));
+        RunnerSupport.atPath(ctrl("feature", ctrl("binary", binary))));
   }
 
   // The handle that writes a slot, on an entity whose match serves its read too.
@@ -1356,6 +1374,15 @@ public class BinaryTest {
                 ctrl("ifNoneMatch", "*"), null)).status);
             h.put(sdk.binary.bytes(content), ctrl("ifMatch", before), null);
             assertFalse(before.equals(h.info().get("etag")), "the stored version did not change");
+            assertArrayEquals(content, h.bytes(null, null));
+          }));
+
+      out.add(new Case(label.apply(slot, "a fault inside a body strikes the next read, not the "
+          + "answer to a put()"), () -> {
+            ProjectNameSDK sdk = offline(read, Map.of(), ctrl("cut", ctrl("after", 3)));
+            H h = stored(sdk, slot, read);
+            h.put(sdk.binary.bytes(content), null, null);
+            assertEquals("binary_truncated", refused(() -> h.bytes(null, null)).code);
             assertArrayEquals(content, h.bytes(null, null));
           }));
 

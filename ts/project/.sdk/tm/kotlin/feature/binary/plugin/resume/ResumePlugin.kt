@@ -2,16 +2,18 @@ package KOTLINPACKAGE.feature.binary.plugin.resume
 
 import java.io.IOException
 import java.io.InputStream
-import java.math.BigDecimal
+import java.net.URI
 import java.util.Collections
 import java.util.IdentityHashMap
 
+import KOTLINPACKAGE.core.BinaryDelegate
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Response
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.feature.BinaryFeature
 import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.Transfer
+import KOTLINPACKAGE.utility.resolveLocation
 
 private const val ATTEMPTS = 5L
 
@@ -20,7 +22,8 @@ private const val CHUNK = 65536
 // Failures another attempt cannot mend.
 private val FINAL = listOf("binary_truncated", "binary_too_large", "binary_digest_mismatch",
   "binary_type_unexpected", "binary_changed", "binary_range_ignored", "binary_resume_invalid",
-  "binary_path_refused", "binary_exists", "request_aborted")
+  "binary_path_refused", "binary_exists", "request_aborted", "request_status",
+  "binary_link_refused", "binary_link_missing", "binary_link_expired", "binary_link_failed")
 
 private val STRONG = Regex("^\"[^\"]*\"$")
 
@@ -44,14 +47,6 @@ private fun continues(res: Response?, offset: Long, total: Long?, etag: String):
   return if ((total == null || range[2] == total) && range[1] == end - 1) end else null
 }
 
-// A match compared whatever its keys' order and its numbers' types.
-private fun canonical(v: Any?): Any? = when (v) {
-  is Map<*, *> -> v.entries.associateTo(sortedMapOf<String, Any?>()) { it.key.toString() to canonical(it.value) }
-  is List<*> -> v.map { canonical(it) }
-  is Number -> BigDecimal(v.toString()).stripTrailingZeros().toPlainString()
-  else -> v
-}
-
 private fun copy(v: Any?): Any? = when (v) {
   is Map<*, *> -> v.entries.associateTo(linkedMapOf<String, Any?>()) { it.key.toString() to copy(it.value) }
   is List<*> -> v.map { copy(it) }
@@ -67,9 +62,21 @@ private fun whole(n: Any?): Boolean = when (n) {
   else -> false
 }
 
-private fun invalid(ctx: Context?, why: String): SdkError {
-  val msg = "The resume token does not fit this download: $why."
-  return ctx?.makeError("binary_resume_invalid", msg) ?: SdkError("binary_resume_invalid", msg, null)
+private fun invalid(ctx: Context, why: String): SdkError =
+  ctx.makeError("binary_resume_invalid", "The resume token does not fit this download: $why.")
+
+// A link signed anew names its file by another query. The token an error
+// carries holds the masked text of its URL.
+private fun sameLink(ctx: Context, held: Any?, url: String?): Boolean {
+  if (held == null || url == null) return held == null && url == null
+  if (held == url || held == ctx.utility!!.clean(ctx, url)) return true
+  return try {
+    val a = resolveLocation(null, held.toString())
+    val b = resolveLocation(null, url)
+    Transfer.origin(a) == Transfer.origin(b) && a.rawPath == b.rawPath
+  } catch (err: IllegalArgumentException) {
+    false
+  }
 }
 
 private fun code(err: Any?): String? = (err as? SdkError)?.code
@@ -88,20 +95,19 @@ class ResumePlugin : BinaryFeature.Resumes {
   override val name: String = "resume"
 
   // A token the caller kept, checked against the call that would use it.
-  override fun check(ctx: Context?, token: Any?, entity: String, match: Any?, slot: String):
-    Map<String, Any?> {
+  override fun check(ctx: Context, token: Any?, call: BinaryDelegate.Call): Map<String, Any?> {
     if (token !is Map<*, *> || "resume" != token["binary$"]) {
       throw invalid(ctx, "it is not a resume token")
     }
-    if (entity != token["entity"] || slot != token["slot"]) {
+    if (call.name != token["entity"] || call.slot != token["slot"]) {
       throw invalid(ctx, "it is for another entity or slot")
     }
-    // The token an error carries is a cleaned copy, its match too.
-    val mine = match as? Map<*, *> ?: mapOf<String, Any?>()
-    val theirs = token["match"] as? Map<*, *> ?: mapOf<String, Any?>()
-    if (canonical(theirs) != canonical(mine) &&
-      canonical(theirs) != canonical(ctx?.utility?.clean?.invoke(ctx, mine))) {
+    val match = token["match"] as? Map<*, *> ?: mapOf<String, Any?>()
+    if (!Transfer.sameMatch(ctx, match, call.match)) {
       throw invalid(ctx, "it is for another record")
+    }
+    if (!sameLink(ctx, token["url"], call.far?.url)) {
+      throw invalid(ctx, "it is for a file at another link")
     }
     if (!strong(token["etag"])) {
       throw invalid(ctx, "it holds no strong validator")
@@ -116,7 +122,7 @@ class ResumePlugin : BinaryFeature.Resumes {
     if (sha !is String || !SHA256.matches(sha)) {
       throw invalid(ctx, "it does not bind its partial file's content")
     }
-    return linkedMapOf("binary$" to "resume", "entity" to token["entity"], "match" to copy(theirs),
+    return linkedMapOf("binary$" to "resume", "entity" to token["entity"], "match" to copy(match),
       "slot" to token["slot"], "part" to token["part"].toString(), "offset" to offset.toLong(),
       "size" to size.toLong(), "etag" to token["etag"], "sha256" to sha)
   }
@@ -189,6 +195,10 @@ class ResumePlugin : BinaryFeature.Resumes {
         val token = linkedMapOf<String, Any?>("binary$" to "resume", "entity" to env.entity,
           "match" to copy(env.match), "slot" to transfer["slot"], "part" to out.part,
           "offset" to offset, "size" to total, "etag" to etag, "sha256" to out.sha256())
+        env.url?.let { url ->
+          token["url"] = url
+          Transfer.capabilityForms(ctx, URI.create(url)).forEach { ctx.utility!!.cleanAdd(ctx, it) }
+        }
         env.keepToken(token)
         (err as? SdkError)?.resume = copy(token)
       } else {
@@ -228,7 +238,8 @@ class ResumePlugin : BinaryFeature.Resumes {
       if (continues(res, fo, fs, fe) != null) {
         offset = fo
         total = fs
-        digest = if (expect.coded) null else env.offeredDigest(header(res, "repr-digest"))
+        digest = if (expect.coded) null else transfer["digest"] as? Pair<String, String?>
+          ?: env.offeredDigest(header(res, "repr-digest"))
         digest?.let { if (it.second == null) fail(notBase64(it.first)) }
         if (!env.digests) digest = null
         // Only a digest of the whole file can stand for it.
@@ -308,9 +319,18 @@ class ResumePlugin : BinaryFeature.Resumes {
     private fun resumable(err: Any?): Boolean = err != null &&
       (shorts.contains(err) || code(err) == null || !FINAL.contains(code(err))) && !cancelled()
 
-    // The rest of the file asked again, from what is verified so far, through
-    // the transport seam: retry, timeout, netsim and the test mock all apply.
+    // The rest of the file asked again, from what is verified so far: by its
+    // link where it has one, else through the transport seam, where retry,
+    // timeout, netsim and the test mock all apply.
     private fun again(): Any? {
+      val range = "bytes=$offset-" + (total?.let { (it - 1).toString() } ?: "")
+      (transfer["again"] as? (Context, Map<String, Any?>) -> Response)?.let { linked ->
+        return try {
+          linked(ctx, mapOf("range" to range, "if-range" to etag))
+        } catch (e: RuntimeException) {
+          e
+        }
+      }
       val utility = ctx.utility ?: return null
       val def = try {
         utility.makeFetchDef(ctx)
@@ -324,12 +344,14 @@ class ResumePlugin : BinaryFeature.Resumes {
           headers[name] = v
         }
       }
-      headers["range"] = "bytes=$offset-" + (total?.let { (it - 1).toString() } ?: "")
+      headers["range"] = range
       headers["if-range"] = etag
       def["headers"] = headers
       return try {
         val url = def["url"]
-        when (val got = utility.fetcher(ctx, if (url is String) url else "", def)) {
+        when (val got = (transfer["ready"] as Transfer.Ready).ask(ctx, def["method"].toString()) {
+          utility.fetcher(ctx, if (url is String) url else "", def)
+        }) {
           is Map<*, *> -> Response(got as Map<String, Any?>).let { it.err ?: it }
           is RuntimeException -> got
           else -> null
@@ -361,7 +383,7 @@ class ResumePlugin : BinaryFeature.Resumes {
       transfer["total"] = total
       transfer["count"] = offset
 
-      var attempt = 1
+      var attempt = (transfer["attempt"] as Number).toInt() + 1
       transfer["attempt"] = attempt
       var failure = drain()
       while (failure != null) {
@@ -370,9 +392,9 @@ class ResumePlugin : BinaryFeature.Resumes {
         }
 
         while (true) {
-          attempt++
-          transfer["attempt"] = attempt
+          transfer["attempt"] = attempt + 1
           val got = again()
+          attempt = (transfer["attempt"] as Number).toInt()
           if (got !is Response) {
             if (attempts <= attempt || (got != null && !resumable(got))) fail(got ?: failure)
             continue
@@ -387,7 +409,8 @@ class ResumePlugin : BinaryFeature.Resumes {
             total = end
             transfer["total"] = total
             try {
-              Transfer.answeredFile(ctx, next.headers, false != opts["identity"])
+              Transfer.answeredFile(ctx, next.headers, false != opts["identity"],
+                transfer["media"] as? String)
             } catch (e: RuntimeException) {
               fail(e)
             }

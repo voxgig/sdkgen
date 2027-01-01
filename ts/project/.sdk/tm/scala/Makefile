@@ -40,7 +40,8 @@ main = $(JAVA) $(SCALA_TEST_JVM) -cp "$(CP)"
 # keeps the API's credentials on the API's origins. SdkCodecTestMain
 # sends and reads every non-JSON body against a local listener, and ships
 # only where the model has such a body. SdkBinaryTestMain moves every binary
-# slot through the binary feature, and ships only with that feature.
+# slot through the binary feature, and ships only with that feature, as do the
+# shared cases of its links and of its uploads in parts.
 test:
 	$(classpath)
 	$(main) OmniSmoke
@@ -61,6 +62,10 @@ ifneq ($(wildcard sdktest/feature/binary/BinaryTest.scala),)
 endif
 	$(main) Runner SDKREL/.sdk/test/test.json
 	$(main) PrimaryCorpusMain SDKREL/.sdk/test/test.json
+ifneq ($(wildcard sdktest/feature/binary/LinkCorpusTest.scala),)
+	$(main) SdkLinkCorpusTestMain SDKREL/.sdk/test/test.json
+	$(main) SdkPartsCorpusTestMain SDKREL/.sdk/test/test.json
+endif
 
 # The vendored omni engine alone: proves the corpus runner can still fail.
 smoke:
@@ -71,6 +76,10 @@ corpus:
 	$(classpath)
 	$(main) Runner SDKREL/.sdk/test/test.json
 	$(main) PrimaryCorpusMain SDKREL/.sdk/test/test.json
+ifneq ($(wildcard sdktest/feature/binary/LinkCorpusTest.scala),)
+	$(main) SdkLinkCorpusTestMain SDKREL/.sdk/test/test.json
+	$(main) SdkPartsCorpusTestMain SDKREL/.sdk/test/test.json
+endif
 
 # "Lint": a clean compile means the code type-checks.
 lint:

@@ -3,9 +3,9 @@ package JAVAPACKAGE.core;
 import java.util.Map;
 
 /**
- * A client's source constructors. bytes() is core; stream() and path()
- * belong to a plugin of the binary feature, reached through the client while
- * it is active.
+ * A client's source constructors, the file at a link, and the end of an upload
+ * session. bytes() is core; the others belong to a plugin of the binary
+ * feature, reached through the client while it is active.
  */
 public final class BinarySources {
 
@@ -48,17 +48,56 @@ public final class BinarySources {
     return make("fs plugin", "path", path, opts);
   }
 
+  /** The file at a URL the caller holds: a String or a URI. */
+  public BinaryFar link(Object url) {
+    return link(url, null);
+  }
+
+  public BinaryFar link(Object url, Map<String, Object> opts) {
+    return links("link").source(root(), url, opts);
+  }
+
+  /** Ends the upload session that a slot's token names, with what it holds. */
+  public void abort(Object token) {
+    abort(token, null);
+  }
+
+  public void abort(Object token, Map<String, Object> ctrl) {
+    links("abort").abort(root(), token, ctrl);
+  }
+
   private BinarySourceBase make(String plugin, String kind, Object given,
       Map<String, Object> opts) {
-    BinaryDelegate feature = this.client == null ? null : this.client.binaryFeature();
+    BinaryDelegate feature = feature();
     BinaryDelegate.SourceMaker maker = feature == null ? null : feature.source(kind);
-    Context root = this.client == null ? null : this.client.getRootCtx();
     if (maker == null) {
-      String msg = "client.binary." + kind + "() needs the binary feature's " + plugin
-          + ", which this SDK does not have active.";
-      throw root == null ? new SdkError("binary_feature_inactive", msg, null)
-          : root.makeError("binary_feature_inactive", msg);
+      throw inactive(kind, plugin);
     }
-    return maker.make(root, given, opts);
+    return maker.make(root(), given, opts);
+  }
+
+  private BinaryDelegate.Links links(String kind) {
+    BinaryDelegate feature = feature();
+    BinaryDelegate.Links links = feature == null ? null : feature.links();
+    if (links == null) {
+      throw inactive(kind, "indirect plugin");
+    }
+    return links;
+  }
+
+  private BinaryDelegate feature() {
+    return this.client == null ? null : this.client.binaryFeature();
+  }
+
+  private Context root() {
+    return this.client == null ? null : this.client.getRootCtx();
+  }
+
+  private SdkError inactive(String kind, String plugin) {
+    Context root = root();
+    String msg = "client.binary." + kind + "() needs the binary feature's " + plugin
+        + ", which this SDK does not have active.";
+    return root == null ? new SdkError("binary_feature_inactive", msg, null)
+        : root.makeError("binary_feature_inactive", msg);
   }
 }

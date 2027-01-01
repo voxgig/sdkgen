@@ -169,7 +169,7 @@ class NetsimFeature : BaseFeature("netsim", "0.0.1", true) {
     out["status"] = status
     out["statusText"] = "OK"
     out["json"] = Supplier<Any?> { data }
-    out["body"] = "not-used".toByteArray()
+    out["body"] = Transfer.STAND_IN
     out["headers"] = linkedMapOf<String, Any?>()
     if (extra != null) {
       out.putAll(extra)

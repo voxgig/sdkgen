@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, camelify, names,
   File, Content, Folder, Fragment,
-  entityClassName, entityCollection, entitySlots, entitySession,
+  entityClassName, entityCollection, entitySlots, linkedSlotOptions, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -14,6 +14,9 @@ import {
 
 import { scalaPackage } from './utility_scala'
 import { EntityOperation } from './EntityOperation_scala'
+
+
+const lit = (v: any) => null == v ? 'null' : JSON.stringify(String(v))
 
 
 const Entity = cmp(function Entity(props: any) {
@@ -34,9 +37,12 @@ const Entity = cmp(function Entity(props: any) {
 
   const ff = Path.normalize(__dirname + '/../../../src/cmp/scala/fragment/')
 
-  const binary = binarySlotSource(scalapackage, cls, entitySlots(entity))
+  const slotOptions = linkedSlotOptions(model, target)
 
-  const session = sessionSource(scalapackage, cls, entity.name, entitySession(entity))
+  const binary = binarySlotSource(scalapackage, cls, entitySlots(entity, slotOptions))
+
+  const session = sessionSource(scalapackage, cls, entity.name, entitySession(entity, slotOptions),
+    (op: any) => entityClassName({ name: op.entity, Name: op.accessor }, entityColl))
 
   // Entity classes go to the entity/ folder.
   Folder({ name: 'entity' }, () => {
@@ -110,14 +116,25 @@ function slotConst(name: string, taken: string[]): string {
 }
 
 
+// The operations that hand out links to a slot's bytes, by direction.
+function slotLinks(link: any, pkg: string): string {
+  return 'java.util.Map.of(' + Object.keys(link).sort().map((way) => lit(way) + ', ' +
+    pkg + '.utility.BinaryLinkDef(' + [lit(link[way].op), lit(link[way].action),
+      null == link[way].session ? 'null' :
+        'java.util.List.of(' + link[way].session.map(lit).join(', ') + ')'].join(', ') + ')')
+    .join(',\n      ') + ')'
+}
+
+
 // The entity's binary slots, by name; "" is its own bytes, reached with no name.
 function binarySlotSource(pkg: string, cls: string, slots: any[]):
   { method: string, table: string } | undefined {
   if (0 === slots.length) return undefined
 
-  const lit = (v: any) => null == v ? 'null' : JSON.stringify(String(v))
   const rows = slots.map((slot: any) => `    m.put(${lit(slot.name)}, ${pkg}.utility.BinarySlotDef(` +
-    `${lit(slot.action)}, ${lit(slot.read)}, ${lit(slot.write)}))`).join('\n')
+    `${lit(slot.action)}, ${lit(slot.read)}, ${lit(slot.write)}` +
+    (null == (slot.max ?? slot.link) ? '' : `, ${null == slot.max ? -1 : slot.max}L` +
+      (null == slot.link ? '' : ', ' + slotLinks(slot.link, pkg))) + '))').join('\n')
 
   const taken: string[] = []
   const named = slots.map((slot: any) => slot.name).filter((name: string) => '' !== name)
@@ -152,17 +169,25 @@ ${rows}
 
 
 // An upload session's send(), token() and resume(), through the feature.
-function sessionSource(pkg: string, cls: string, name: string, session: any): string | undefined {
+function sessionSource(pkg: string, cls: string, name: string, session: any,
+  classOf: (op: any) => string): string | undefined {
   if (null == session) return undefined
-  const lit = (v: any) => JSON.stringify(String(v))
-  const def = Object.entries(session).map(([k, v]: [string, any]) => lit(k) + ', ' + lit(v)).join(', ')
-  return `  // An upload session: send() moves a whole source through the entity's own
-  // operations, from the offset the server holds.
+  const parts = 'parts' === session.dialect
+  const def = Object.entries(parts ? { dialect: session.dialect } : session)
+    .map(([k, v]: [string, any]) => lit(k) + ', ' + lit(v)).join(', ')
+  // The class of the record that completes an upload in parts, which send() answers.
+  const sentCls = null == session.complete?.entity ? cls : classOf(session.complete)
+  // The other entities whose operations the upload runs.
+  const others = Object.fromEntries((!parts ? [] : [session.part, session.complete, session.held])
+    .filter((op: any) => null != op?.entity).map((op: any) => [op.entity, classOf(op)]))
+  return `${parts ?
+`  // An upload in parts: send() moves a whole source in numbered parts, each by an
+  // operation of the API, and then completes the upload.` :
+`  // An upload session: send() moves a whole source through the entity's own
+  // operations, from the offset the server holds.`}
   def send(source: Object, opts: java.util.Map[String, Object] = null,
-      ctrl: java.util.Map[String, Object] = null): ${cls} = {
-    binarySession().send(source, opts, ctrl)
-    this
-  }
+      ctrl: java.util.Map[String, Object] = null): ${sentCls} =
+    binarySession().send(source, opts, ctrl).asInstanceOf[${sentCls}]
 
   // What resumes this session in another process: plain data, and a capability.
   def token(): java.util.Map[String, Object] = binarySession().token()
@@ -177,7 +202,13 @@ function sessionSource(pkg: string, cls: string, name: string, session: any): st
     }
     feature.session(this, this.entctx, java.util.Map.of(${def}))
   }
-`
+${0 === Object.keys(others).length ? '' : `
+  // A new instance of an entity whose operation the upload runs.
+  override def sessionEntity(name: String): ${pkg}.core.SdkEntity = name match {
+${Object.keys(others).sort().map((other) => '    case ' + lit(other) + ' => new ' + others[other] +
+    '(this.client, null)\n').join('')}    case _ => null
+  }
+`}`
 }
 
 

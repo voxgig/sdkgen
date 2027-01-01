@@ -101,6 +101,10 @@ public class Context implements Cloneable {
         if (tr instanceof Map) {
           this.ctrl.transfer = (Map<String, Object>) tr;
         }
+        Object h = cm.get("heard");
+        if (h instanceof Heard) {
+          this.ctrl.heard = (Heard) h;
+        }
         Object pg = cm.get("progress");
         if (pg instanceof java.util.function.Consumer) {
           this.ctrl.progress = (java.util.function.Consumer<Map<String, Object>>) pg;

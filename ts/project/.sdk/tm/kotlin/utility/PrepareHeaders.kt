@@ -124,15 +124,16 @@ private fun namesIn(headers: Map<String, Any?>, query: Map<String, Any?>, path: 
     sentCookies(headers, listOf()).map { placed("cookie", parted(it).first) } +
     pathQuery(path).map { placed("query", it.first) }
 
-// The names a call passes itself: in its headers, in the header and cookie
-// arguments its operation declares, and in the query of a direct call or of the
-// path. A query argument gives way to the client's credential: the types name
-// it, so a call may pass a placeholder there.
+// The names a call passes itself: in its headers, its declared header and cookie
+// arguments, the query of a direct call or of the path, and the headers that its
+// link states. A query argument gives way to the client's credential: the types
+// name it, so a call may pass a placeholder there.
 internal fun ownNames(ctx: Context): List<String> {
   val direct = ctx.out["direct"] as? Map<*, *>
   val given = namesIn(headerMap(ctx.ctrl.headers).orEmpty(), Helpers.toMapAny(direct?.get("query")).orEmpty(),
     direct?.get("path") ?: Struct.getprop(ctx.point, "orig", null))
-  return given + listOf("header", "cookie").flatMap { where ->
+  val stated = namesIn(headerMap(direct?.get("headers")).orEmpty(), linkedMapOf(), null)
+  return given + stated + listOf("header", "cookie").flatMap { where ->
     carriedArgs(ctx, where).flatMap {
       if ("cookie" != where) listOf(it.wire)
       else cookieKeep(cookiePair(it.wire, it.v), listOf()).map { cookie -> parted(cookie).first }

@@ -6,6 +6,8 @@ import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.FetcherFn
 import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.core.SdkError
+import KOTLINPACKAGE.utility.Media
+import KOTLINPACKAGE.utility.Transfer
 import KOTLINPACKAGE.utility.release
 
 // Automatic retry of transient failures with exponential backoff and jitter.
@@ -63,9 +65,14 @@ class RetryFeature : BaseFeature("retry", "0.0.1", true) {
       }
 
       // A stream body is sent again only from its reopen, and only where the
-      // method may be repeated; nothing buffers it to make it so.
+      // method may be repeated; nothing buffers it to make it so. A file sent to
+      // a link by a POST or a PATCH could be there twice, and an append to an
+      // upload session is sent again from the offset that the session reads.
       val streamed = fetchdef["body"] is java.io.InputStream
-      if (streamed && !KOTLINPACKAGE.utility.Transfer.idempotent(ctx, fetchdef)) {
+      val moved = Transfer.transferOf(ctx, fetchdef)
+      val once = "link" == moved?.get("via") && (true == moved["append"] ||
+        fetchdef["method"].toString().uppercase() in listOf("PATCH", "POST"))
+      if (once || (streamed && !Transfer.idempotent(ctx, fetchdef))) {
         if (err != null) {
           throw err
         }
@@ -73,7 +80,7 @@ class RetryFeature : BaseFeature("retry", "0.0.1", true) {
       }
       if (streamed && fetchdef["reopen"] !is Function0<*>) {
         release(res)
-        throw KOTLINPACKAGE.utility.Transfer.bodySpent(ctx, res, err, "retried")
+        throw Transfer.bodySpent(ctx, res, err, "retried")
       }
 
       val wait = backoff(res, attempt, minDelay, maxDelay, factor)
@@ -84,7 +91,7 @@ class RetryFeature : BaseFeature("retry", "0.0.1", true) {
 
       if (streamed) {
         val next = LinkedHashMap(fetchdef)
-        next["body"] = KOTLINPACKAGE.utility.Transfer.resendBody(fetchdef)!![0]
+        next["body"] = Transfer.resendBody(fetchdef)!![0]
         fetchdef = next
       }
     }
@@ -114,9 +121,9 @@ class RetryFeature : BaseFeature("retry", "0.0.1", true) {
 
   private fun backoff(res: Any?, attempt: Int, minDelay: Int, maxDelay: Int, factor: Double): Int {
     // A server-provided Retry-After wins over the computed backoff.
-    val ra = retryAfter(res)
+    val ra = Media.retryAfterMs(FeatureOptions.fresHeader(res, "retry-after"), System.currentTimeMillis())
     if (ra >= 0) {
-      return minOf(ra, maxDelay)
+      return minOf(ra, maxDelay.toLong()).toInt()
     }
     val base = minDelay * Math.pow(factor, attempt.toDouble())
     var jitter = 0
@@ -127,46 +134,13 @@ class RetryFeature : BaseFeature("retry", "0.0.1", true) {
     return minOf(wait, maxDelay)
   }
 
-  private fun retryAfter(res: Any?): Int =
-    retryAfterMs(FeatureOptions.fresHeader(res, "retry-after"), System.currentTimeMillis())
-
   companion object {
     // The SDK's own refusals: another attempt would be refused the same way.
     private val REFUSED = setOf(
-      "binary_redirect_refused", "binary_source_refused", "binary_source_spent",
+      "binary_link_refused", "binary_redirect_refused", "binary_source_refused", "binary_source_spent",
       "fetch_getonly_block", "fetch_invalid", "fetch_mode_block", "fetch_test_block", "fetch_tls",
       "hmac_body", "hmac_credential", "hmac_secret", "request_aborted", "request_body_encode",
     )
-
-    private const val MONTHS = "JanFebMarAprMayJunJulAugSepOctNovDec"
-
-    private val IMF_FIXDATE = Regex(
-      "(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), ([0-9]{2}) ([A-Z][a-z]{2}) ([0-9]{4}) " +
-        "([0-9]{2}):([0-9]{2}):([0-9]{2}) GMT")
-
-    // RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else -1.
-    fun retryAfterMs(value: String, now: Long): Int {
-      val s = value.trim(' ', '\t')
-      if (s.isNotEmpty() && s.all { it in '0'..'9' }) {
-        return if (s.length > 6) Int.MAX_VALUE else s.toInt() * 1000
-      }
-      val m = IMF_FIXDATE.matchEntire(s) ?: return -1
-      val g = m.groupValues
-      val month = MONTHS.indexOf(g[2])
-      if (month < 0 || month % 3 != 0) {
-        return -1
-      }
-      val sec = g[6].toInt()
-      return try {
-        val at = java.time.LocalDateTime.of(g[3].toInt(), month / 3 + 1, g[1].toInt(),
-          g[4].toInt(), g[5].toInt(), minOf(sec, 59))
-          .toEpochSecond(java.time.ZoneOffset.UTC) * 1000 + (if (sec > 59) 1000 else 0)
-        minOf(Int.MAX_VALUE.toLong(), maxOf(0L, at - now)).toInt()
-      }
-      catch (e: java.time.DateTimeException) {
-        -1
-      }
-    }
   }
 
   private fun sleep(ctx: Context, fetchdef: MutableMap<String, Any?>, ms: Int) {

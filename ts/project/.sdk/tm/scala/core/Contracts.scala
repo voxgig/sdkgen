@@ -11,6 +11,9 @@ trait Entity {
   // The record as it is held, for the SDK's own use: no hook runs, and nothing
   // is copied.
   def heldData(): Object = null
+  def heldMatch(): Object = null
+  // Takes both as they are, for the SDK's own use: no hook runs.
+  def hold(data: Object, matched: Object): Unit = {}
 }
 
 // The full CRUD entity contract of the ProjectName SDK. Every generated

@@ -1,6 +1,6 @@
 package SCALAPACKAGE.core
 
-import java.io.{ByteArrayInputStream, InputStream}
+import java.io.{ByteArrayInputStream, IOException, InputStream}
 import java.nio.charset.StandardCharsets
 import java.util.{LinkedHashMap, Map => JMap}
 import SCALAPACKAGE.utility.{Fetcher, Transfer}
@@ -128,8 +128,7 @@ final class BodyPlan(val parts: Seq[Object], val mediaType: String) {
 
   def refusal(ctx: Context): RuntimeException = BodyPlan.refusal(ctx, failure)
 
-  // Lets go of every reader an attempt opened and did not finish: a file
-  // closed, the caller's stream closed.
+  // Lets go of every attempt's reader: a file closed, the caller's stream closed.
   def release(): Unit = {
     synchronized { attempt += 1 }
     var in = opened.poll()
@@ -139,22 +138,26 @@ final class BodyPlan(val parts: Seq[Object], val mediaType: String) {
     }
   }
 
-  // One attempt's body, at constant memory: counted into the transfer, and
-  // stopped between chunks when the caller cancels.
-  def open(ctx: Context): InputStream = synchronized {
+  def open(ctx: Context): InputStream = open(ctx, ctx.transfer)
+
+  // One attempt's body, at constant memory, stopped between chunks when the
+  // caller cancels. Counts the bytes of its sources into the transfer, not those
+  // of a form around them.
+  def open(ctx: Context, transfer: JMap[String, Object]): InputStream = synchronized {
     attempt += 1
     val mine = attempt
-    val transfer = ctx.transfer
     if (transfer != null) {
       transfer.put("attempt", java.lang.Integer.valueOf(BodyPlan.num(transfer.get("attempt")).toInt + 1))
       transfer.put("count", java.lang.Long.valueOf(0L))
     }
     val plan = this
-    new InputStream {
+    val body = new InputStream {
       private val it = parts.iterator
-      private var current: InputStream = null
+      @volatile private var current: InputStream = null
+      private var sourced = false
+      @volatile private var closed = false
 
-      private def counted(n: Int): Int = {
+      private def counted(n: Int): Unit = {
         val report: () => Unit = plan.synchronized {
           if (transfer != null && 0 < n && mine == plan.attempt) {
             transfer.put("count", java.lang.Long.valueOf(BodyPlan.num(transfer.get("count")) + n))
@@ -168,7 +171,19 @@ final class BodyPlan(val parts: Seq[Object], val mediaType: String) {
         // The caller's callback runs outside the lock: one that waits never
         // holds up the call.
         if (report != null) report()
-        n
+      }
+
+      private def next(): InputStream = {
+        val part = it.next()
+        sourced = part.isInstanceOf[BinarySourceBase]
+        val in = part match {
+          case s: BinarySourceBase => s.open(ctx)
+          case b: Array[Byte] => new ByteArrayInputStream(b)
+          case _ => InputStream.nullInputStream()
+        }
+        current = in
+        if (closed) close()
+        in
       }
 
       override def read(): Int = {
@@ -176,38 +191,40 @@ final class BodyPlan(val parts: Seq[Object], val mediaType: String) {
         if (read(one, 0, 1) < 0) -1 else one(0) & 0xff
       }
 
-      override def read(buf: Array[Byte], off: Int, len: Int): Int =
+      override def read(buf: Array[Byte], off: Int, len: Int): Int = {
+        // A transport may read on after its answer, when the source is let go.
+        if (closed) throw new IOException("closed")
         try {
           if (ctx.ctrl != null && ctx.ctrl.cancelled) throw Control.abortedError(ctx)
           var got = -1
           while (got < 0) {
-            if (current == null) {
-              if (!it.hasNext) return -1
-              current = it.next() match {
-                case s: BinarySourceBase => s.open(ctx)
-                case b: Array[Byte] => new ByteArrayInputStream(b)
-                case _ => new ByteArrayInputStream(Array.emptyByteArray)
-              }
-              opened.add(current)
-            }
-            got = current.read(buf, off, len)
+            val held = current
+            val in = if (held != null) held else if (it.hasNext) next() else return -1
+            got = in.read(buf, off, len)
             if (got < 0) {
-              current.close()
-              opened.remove(current)
+              in.close()
               current = null
             }
             else if (0 == got && 0 < len) got = -1
           }
-          counted(got)
+          if (sourced) counted(got)
+          got
         }
         catch {
           case err: Throwable =>
             plan.synchronized { if (mine == plan.attempt) plan.failure = err }
             throw err
         }
+      }
 
-      override def close(): Unit = if (current != null) current.close()
+      override def close(): Unit = {
+        closed = true
+        val in = current
+        if (in != null) in.close()
+      }
     }
+    opened.add(body)
+    body
   }
 
   def describe(): JMap[String, Object] = {
@@ -243,24 +260,75 @@ object BodyPlan {
   }
 }
 
-// One call of an entity's binary handle, as the binary feature runs it.
-final class BinaryCall(val entity: SdkEntity, val entctx: Context, val slot: String,
-    val op: String, val select: JMap[String, Object], val direction: String)
+// A file at a link as the binary feature knows it. Its URL is a secret.
+trait BinaryFarAt extends BinaryFar {
+  def url: String
+}
+
+// One handle call, as the binary feature runs it: the entity or the file at a
+// link, its slot, the operation and its selector. `filed` is set where a link
+// moves the bytes, and names the call that would move them directly; `parts`
+// marks one of an upload in parts.
+final class BinaryCall(val entity: SdkEntity, val far: BinaryFarAt, val entctx: Context, val slot: String,
+    val op: String, val select: JMap[String, Object], val direction: String,
+    val filed: Filed = null, val parts: Boolean = false) {
+
+  // Whose bytes the call moves, and what is kept of them is kept for.
+  def owner: Object = if (far == null) entity else far
+
+  def name: String = if (far == null) entity.getName() else "link"
+
+  def matchData: Object = if (far == null) entity.matchArgs() else new LinkedHashMap[String, Object]()
+
+  // One run of the entity's own operation for this call.
+  def run(arg: JMap[String, Object], ctrl: JMap[String, Object]): Object =
+    BinaryCall.run(entity, op, new LinkedHashMap[String, Object](arg), ctrl)
+}
+
+object BinaryCall {
+  // One run of an entity's operation by its name.
+  def run(entity: SdkEntity, op: String, arg: JMap[String, Object], ctrl: JMap[String, Object]): Object = op match {
+    case "load" => entity.load(arg, ctrl)
+    case "list" => entity.list(arg, ctrl)
+    case "create" => entity.create(arg, ctrl)
+    case "update" => entity.update(arg, ctrl)
+    case "remove" => entity.remove(arg, ctrl)
+    case "patch" => entity.patch(arg, ctrl)
+    case other => throw Helpers.unsupportedOp(other, entity.getName())
+  }
+}
 
 // An entity whose model declares an upload session.
-trait BinarySessionEntity
+trait BinarySessionEntity {
+  // A new instance of another entity whose operation the upload runs, or null.
+  def sessionEntity(name: String): SdkEntity = null
+}
 
 // An upload session entity's send(), token() and resume().
 trait BinarySessionDriver {
-  def send(source: Object, opts: JMap[String, Object], ctrl: JMap[String, Object]): Object
+  def send(source: Object, opts: JMap[String, Object], ctrl: JMap[String, Object]): SdkEntity
   def token(): JMap[String, Object]
   def resume(token: Object): SdkEntity
+}
+
+// Files at a caller's own links, and the end of an upload session.
+trait BinaryLinks {
+  def source(ctx: Context, url: Object, opts: JMap[String, Object]): BinaryFar
+  def abort(ctx: Context, token: Object, ctrl: JMap[String, Object]): Unit
 }
 
 // The active binary feature, as the client holds it while it is on. Core
 // names only this, so the feature's source may be trimmed away.
 trait BinaryTransfers {
   def session(entity: SdkEntity, entctx: Context, defn: JMap[String, Object]): BinarySessionDriver
+  // The active plugin that moves files by links, or null.
+  def links(): BinaryLinks
+  // What plays a session dialect's far end in the mock, or null where none speaks it at a link.
+  def spoken(dialect: Object): BinaryMock.SessionFar
+  // What plays the far end of uploads in parts there, or null.
+  def parts(): BinaryMock.PartsFar
+  // Where a slot's bytes move, as its link states it; none of them moves.
+  def link(call: BinaryCall, opts: JMap[String, Object], ctrl: JMap[String, Object]): JMap[String, Object]
   def hasSource(kind: String): Boolean
   def bytes(call: BinaryCall, opts: JMap[String, Object], ctrl: JMap[String, Object]): Array[Byte]
   def stream(call: BinaryCall, opts: JMap[String, Object], ctrl: JMap[String, Object]): InputStream
@@ -274,8 +342,9 @@ trait BinaryTransfers {
   def pathSource(ctx: Context, path: Object, name: String, mediaType: String): BinarySourceBase
 }
 
-// A client's source constructors. Those beyond bytes belong to a plugin of
-// the binary feature, reached through the client while it is active.
+// A client's source constructors, the file at a link, and the end of an upload
+// session. Those beyond bytes belong to a plugin of the binary feature,
+// reached through the client while it is active.
 final class BinarySources(client: SdkClient) {
 
   def bytes(data: Array[Byte] | String, name: String = null, mediaType: String = null): BinarySource =
@@ -289,10 +358,19 @@ final class BinarySources(client: SdkClient) {
   def path(path: Object, name: String = null, mediaType: String = null): BinarySourceBase =
     feature("path", "fs plugin").pathSource(client.getRootCtx(), path, name, mediaType)
 
+  // The file at a URL the caller holds: a String or a URI.
+  def link(url: Object, opts: JMap[String, Object] = null): BinaryFar =
+    feature("link", "indirect plugin").links().source(client.getRootCtx(), url, opts)
+
+  // Ends the upload session that a slot's token names, with what it holds.
+  def abort(token: Object, ctrl: JMap[String, Object] = null): Unit =
+    feature("abort", "indirect plugin").links().abort(client.getRootCtx(), token, ctrl)
+
   private def feature(kind: String, plugin: String): BinaryTransfers = {
     val f = client.binaryFeature
-    if (f == null || !f.hasSource(kind)) {
-      throw client.getRootCtx().makeError("binary_feature_inactive", "binary." + kind +
+    val active = f != null && (if ("link" == kind || "abort" == kind) f.links() != null else f.hasSource(kind))
+    if (!active) {
+      throw client.getRootCtx().makeError("binary_feature_inactive", "client.binary." + kind +
         "() needs the binary feature's " + plugin + ", which this SDK does not have active.")
     }
     f

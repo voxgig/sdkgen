@@ -74,10 +74,16 @@ public final class BodyPlan {
         .anyMatch((part) -> part instanceof BinarySourceBase && ((BinarySourceBase) part).spent());
   }
 
-  /** One attempt's body, at constant memory, counted into the transfer. */
-  public synchronized InputStream open(Context ctx) {
+  /**
+   * One attempt's body, at constant memory. Counts the bytes of its sources into
+   * the transfer, not those of a form around them.
+   */
+  public InputStream open(Context ctx) {
+    return open(ctx, ctx == null ? null : ctx.transfer);
+  }
+
+  public synchronized InputStream open(Context ctx, Map<String, Object> transfer) {
     int attempt = ++this.attempt;
-    Map<String, Object> transfer = ctx == null ? null : ctx.transfer;
     if (transfer != null) {
       Object before = transfer.get("attempt");
       transfer.put("attempt", (before instanceof Number ? ((Number) before).intValue() : 0) + 1);
@@ -89,11 +95,14 @@ public final class BodyPlan {
     InputStream body = new InputStream() {
       private int at = 0;
       private InputStream reader;
+      private boolean sourced;
+      private volatile boolean closed;
 
       private InputStream current() {
         while (this.reader == null && this.at < plan.parts.size()) {
           Object part = plan.parts.get(this.at++);
-          if (part instanceof BinarySourceBase) {
+          this.sourced = part instanceof BinarySourceBase;
+          if (this.sourced) {
             this.reader = ((BinarySourceBase) part).open(ctx);
           }
           else if (0 < ((byte[]) part).length) {
@@ -135,11 +144,15 @@ public final class BodyPlan {
 
       @Override
       public int read(byte[] buf, int off, int len) throws IOException {
+        // A transport may read on after its answer, when the source is let go.
+        if (this.closed) {
+          throw new IOException("closed");
+        }
         try {
           for (InputStream in = current(); in != null; in = current()) {
             int n = in.read(buf, off, len);
             if (0 <= n) {
-              counted(n);
+              counted(this.sourced ? n : 0);
               return n;
             }
             in.close();
@@ -161,6 +174,7 @@ public final class BodyPlan {
 
       @Override
       public void close() throws IOException {
+        this.closed = true;
         if (this.reader != null) {
           this.reader.close();
           this.reader = null;

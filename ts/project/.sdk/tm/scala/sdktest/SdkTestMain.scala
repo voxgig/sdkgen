@@ -637,6 +637,31 @@ object SdkTestMain {
       check("timeout.explain", r.ok, "err=" + r.err) }
   }
 
+  // What runs beneath a deadline ends with it: its request, and a retry, which
+  // would ask again for a call that has its answer.
+  private def testDeadlineEndsTheRetry(): Unit = {
+    val asked = new java.util.concurrent.atomic.AtomicInteger()
+    val ended = new java.util.concurrent.CompletableFuture[String]()
+    val srv: FetcherFn = (_, _, fetchdef) => {
+      asked.incrementAndGet()
+      ended.complete(
+        try {
+          fetchdef.get("signal").asInstanceOf[java.util.concurrent.Future[_]].get(20, java.util.concurrent.TimeUnit.SECONDS)
+          "its signal was done"
+        }
+        catch { case e: Exception => String.valueOf(e) })
+      throw new RuntimeException("the request was ended")
+    }
+    val h = fhMake(srv, fhF(new RetryFeature(), om("minDelay" -> I(1), "jitter" -> B(false))),
+      fhF(new TimeoutFeature(), om("ms" -> I(30))))
+    val r = h.op(fhOp("load"))
+    eq("a deadline ends the retry beneath it: code", "timeout", fhErrCode(r.err))
+    eq("a deadline ends the retry beneath it: request", "its signal was done",
+      ended.get(20, java.util.concurrent.TimeUnit.SECONDS))
+    Thread.sleep(200)
+    eqI("a deadline ends the retry beneath it: attempts", 1, asked.get())
+  }
+
   private def testRatelimit(): Unit = {
     { val clk = new FhClock(); val f = new RatelimitFeature()
       val h = fhMake(null, fhF(f, om("rate" -> I(1), "burst" -> I(2), "now" -> f0(clk.nowFn), "sleep" -> f0(clk.sleepFn))))
@@ -2455,6 +2480,35 @@ object SdkTestMain {
     finally server.stop(0)
   }
 
+  // What java.net.URI refuses goes out escaped where a browser sends it as it is.
+  private def testLocation(): Unit = {
+    val from = java.net.URI.create("https://api.example.test/v1/assets/a1?x=1")
+    val far = "https://files.example.test"
+    def read(base: java.net.URI, given0: String): String =
+      try Fetcher.resolveLocation(base, given0).toString
+      catch { case _: IllegalArgumentException => "refused" }
+    for ((given0, url) <- Seq(
+      "HTTPS://Files.Example.Test:443/a b/\u00e9\\take?by='\"\u00e9&sig=Ab%2Bc#f g" ->
+        (far + "/a%20b/%C3%A9/take?by=%27%22%C3%A9&sig=Ab%2Bc#f%20g"),
+      far -> (far + "/"), (far + "?a=1") -> (far + "/?a=1"), (far + ":8443/x?") -> (far + ":8443/x?"),
+      "http://files.example.test:80/x" -> "http://files.example.test/x",
+      "http://files.example.test:443/x" -> "http://files.example.test:443/x",
+      (" \u0001" + far + "/a\nb\t/c \n") -> (far + "/ab/c"),
+      (far + "/a//b/./c/../d/%2E%2e/e/.") -> (far + "/a//b/e/"),
+      (far + "/a|b[1]{2}^`?q={\"a\":[1|2]}^`\\") ->
+        (far + "/a%7Cb%5B1%5D%7B2%7D%5E%60?q=%7B%22a%22:[1%7C2]%7D%5E%60%5C"),
+      (far + "/100%?d=5%&e=%zz") -> (far + "/100%25?d=5%25&e=%25zz"),
+      "//files.example.test/x" -> (far + "/x"), "\\\\files.example.test\\x" -> (far + "/x"),
+      "/files//1?sig=2" -> "https://api.example.test/files//1?sig=2",
+      "files//1" -> "https://api.example.test/v1/assets/files//1",
+      "../../../files/1" -> "https://api.example.test/files/1",
+      "?sig=2" -> "https://api.example.test/v1/assets/a1?sig=2",
+      "" -> "https://api.example.test/v1/assets/a1?x=1", "mailto:a@b" -> "mailto:a@b",
+      "https://" -> "refused", "https:/x" -> "refused", "https://h h/x" -> "refused", "https://h:99999/x" -> "refused",
+    )) eq("location " + given0, url, read(from, given0))
+    eq("location without a base", "refused", read(null, "/x"))
+  }
+
   // A Location of a query alone keeps the path that answered.
   private def testRedirectToAQuery(): Unit = {
     val seen = java.util.Collections.synchronizedList(new ArrayList[String]())
@@ -4216,6 +4270,7 @@ object SdkTestMain {
   def main(args: Array[String]): Unit = {
     val suites: Seq[(String, () => Unit)] = Seq(
       "netsim" -> testNetsim, "netsimBody" -> testNetsimBody, "retry" -> testRetry, "timeout" -> testTimeout, "cancel" -> testCancel,
+      "a deadline ends the retry beneath it" -> testDeadlineEndsTheRetry, "location" -> testLocation,
       "timeoutBody" -> testTimeoutBody, "timeoutBodyLetGo" -> testTimeoutBodyLetGo, "timeoutText" -> testTimeoutText,
       "ratelimit" -> testRatelimit, "cache" -> testCache, "cacheBodies" -> testCacheBodies,
       "cacheSizes" -> testCacheSizes, "idempotency" -> testIdempotency,

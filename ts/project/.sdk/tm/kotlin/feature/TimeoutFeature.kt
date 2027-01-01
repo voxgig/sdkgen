@@ -12,13 +12,15 @@ import KOTLINPACKAGE.core.FetcherFn
 import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.utility.ResultBody
+import KOTLINPACKAGE.utility.Transfer
 import KOTLINPACKAGE.utility.callLinks
 import KOTLINPACKAGE.utility.release
 
 // Per-request timeout. Wraps the active transport and races each attempt, its
 // answer's body included, against a deadline; if the deadline wins, the
-// request resolves to a `timeout` error instead of hanging, and the answer the
-// inner transport still delivers on its own thread is let go.
+// request resolves to a `timeout` error instead of hanging. The signal of the
+// inner transport, which works on its own thread, is done then, and an answer
+// that it still delivers is let go.
 class TimeoutFeature : BaseFeature("timeout", "0.0.1", true) {
 
   private var client: SdkClient? = null
@@ -45,8 +47,8 @@ class TimeoutFeature : BaseFeature("timeout", "0.0.1", true) {
 
   private fun withTimeout(ctx: Context, url: String, fetchdef: MutableMap<String, Any?>, inner: FetcherFn): Any? {
     // A file transfer is bounded by its connect and idle limits instead.
-    if (KOTLINPACKAGE.utility.Transfer.transferOf(ctx, fetchdef) != null) {
-      val res = KOTLINPACKAGE.utility.Transfer.timed(ctx, fetchdef) { def -> inner(ctx, url, def) }
+    if (Transfer.transferOf(ctx, fetchdef) != null) {
+      val res = Transfer.timed(ctx, fetchdef) { def -> inner(ctx, url, def) }
       if (res is RuntimeException) {
         throw res
       }
@@ -66,7 +68,8 @@ class TimeoutFeature : BaseFeature("timeout", "0.0.1", true) {
     val start = now.asLong
     val arrived = AtomicLong(Long.MAX_VALUE)
     val apart = Apart(ctx, fetchdef)
-    val lapse = CompletableFuture<Void>()
+    val lapse = Transfer.following(FeatureOptions.fsignal(fetchdef))
+    apart.fetchdef["signal"] = lapse
     val fut: CompletableFuture<Any?> = CompletableFuture.supplyAsync {
       try {
         ResultBody.readAhead(apart.ctx, inner(apart.ctx, url, apart.fetchdef), lapse)

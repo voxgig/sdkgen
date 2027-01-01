@@ -178,7 +178,7 @@ class Response(resmap: Map<String, Any?>?) {
     }
 
     // Cleaned whole: a secret the bound would split could leave its prefix.
-    private fun preview(ctx: Context, text: Any): String {
+    internal fun preview(ctx: Context, text: Any): String {
       val flat = clean(ctx, text.toString().replace(Regex("\\s+"), " ").trim())
       if (flat.codePointCount(0, flat.length) <= PREVIEW_LENGTH) {
         return flat

@@ -658,7 +658,7 @@ object Clean {
     val response = ctx.response
     if (response != null) {
       val ctype = Response.headerValue(response.headers, "content-type")
-      if (Response.isBinaryResponse(ctx.point, ctype)) {
+      if (untakenLink(ctx) || Response.isBinaryResponse(ctx.point, ctype)) {
         bodies = bodies :+ new BinaryBody(
           List(response.body, if (ctx.result == null) null else ctx.result.text).filter(isBody),
           if (ctype.isEmpty) null else ctype, false)
@@ -667,6 +667,12 @@ object Clean {
 
     bodies.filter(_.live.nonEmpty)
   }
+
+  // What a link states for itself is secret, so its answer's text is not shown
+  // until it is taken.
+  private def untakenLink(ctx: Context): Boolean =
+    ctx.transfer != null && ctx.transfer.get("answered").isInstanceOf[Function1[_, _]] &&
+      (ctx.result == null || ctx.result.body == null)
 
   // Bytes are described, never copied (ADR-006): the kind, and the size and
   // media type where they are known. A string is bytes only as a live body.

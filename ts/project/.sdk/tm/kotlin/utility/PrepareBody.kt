@@ -17,7 +17,7 @@ fun prepareBody(ctx: Context): Any? {
       val raw = ctx.sources?.get(Media.RAW_BODY)
       if (raw is BinarySource) return raw.data
       if (raw is BinarySourceBase) return BodyPlan(listOf(raw), raw.type)
-      return Media.rawBody(ctx, raw)
+      return Media.rawBody(ctx, raw, ctx.ctrl.signal)
     }
 
     body = ctx.utility!!.transformRequest(ctx)

@@ -105,6 +105,10 @@ class Context(ctxmap: MutableMap<String, Any?>?, basectx: Context?) : Cloneable 
         if (s is java.util.concurrent.Future<*>) {
           this.ctrl.signal = s
         }
+        val h = cm["heard"]
+        if (h is Heard) {
+          this.ctrl.heard = h
+        }
       } else if (cv is Control) {
         this.ctrl = cv
       } else {

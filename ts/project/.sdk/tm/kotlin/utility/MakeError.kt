@@ -52,7 +52,10 @@ fun makeError(ctx: Context, errIn: RuntimeException?): Any? {
   sdkErr.result = clean(ctx, result)
   sdkErr.spec = clean(ctx, spec)
   sdkErr.status = result.status
-  (err as? SdkError)?.resume?.let { sdkErr.resume = clean(ctx, it) }
+  if (err is SdkError) {
+    sdkErr.resume = clean(ctx, err.resume)
+    sdkErr.timeout = clean(ctx, err.timeout)
+  }
   callerCause(ctx, err)?.let { sdkErr.initCause(it) }
 
   ctx.ctrl.err = sdkErr

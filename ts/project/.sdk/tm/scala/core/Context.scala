@@ -68,6 +68,7 @@ class Context(ctxmap: JMap[String, Object], basectx: Context) extends Cloneable 
           m.get("transfer") match { case t: JMap[_, _] => ctrl.transfer = t.asInstanceOf[JMap[String, Object]]; case _ => }
           ctrl.progress = m.get("progress")
           m.get("signal") match { case s: java.util.concurrent.Future[_] => ctrl.signal = s; case _ => }
+          m.get("heard") match { case h: Heard => ctrl.heard = h; case _ => }
         case c: Control => ctrl = c
         case _ => ctrl = new Control()
       }

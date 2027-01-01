@@ -3,6 +3,7 @@ package JAVAPACKAGE.utility;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Helpers;
@@ -133,6 +134,68 @@ final class MakePoint {
     return count;
   }
 
+  private static Object actionOf(Map<String, Object> point) {
+    return Struct.getprop(Helpers.toMapAny(Struct.getprop(point, "select")), "$action", null);
+  }
+
+  // The select.exist keys that the points of an action ask for and no one gives.
+  private static List<String> absent(Context ctx, Map<String, Object> reqselector,
+      Map<String, Object> selector, List<Map<String, Object>> acting) {
+    List<String> missing = new ArrayList<>();
+    for (Map<String, Object> cand : acting) {
+      Object exist = Struct.getprop(Helpers.toMapAny(Struct.getprop(cand, "select")), "exist");
+      for (Object ek : exist instanceof List ? (List<Object>) exist : List.of()) {
+        String key = String.valueOf(ek);
+        if (!present(ctx, reqselector, selector, cand, key) && !missing.contains(key)) {
+          missing.add(key);
+        }
+      }
+    }
+    return missing;
+  }
+
+  // select.exist can list more than the params needed to pick a point, so
+  // nothing matches: a call without an action falls back to the entity's own
+  // route, as generation does, and only to one that the call can fill.
+  private static Map<String, Object> fallback(Context ctx, List<Map<String, Object>> points,
+      Map<String, Object> reqselector, Map<String, Object> selector) {
+    String opname = ctx.op.name;
+    // A link that a record or a token holds needs no request, so no route.
+    boolean held = ctx.transfer != null && Boolean.TRUE.equals(ctx.transfer.get("held"));
+
+    Object action = reqselector == null ? null : Struct.getprop(reqselector, "$action", null);
+    if (action != null) {
+      List<Map<String, Object>> acting =
+          points.stream().filter((cand) -> action.equals(actionOf(cand))).toList();
+      if (acting.isEmpty()) {
+        throw ctx.makeError("point_action_invalid", "Operation \"" + opname
+            + "\" action \"" + Struct.stringify(action) + "\" is not valid.");
+      }
+      if (!held) {
+        throw ctx.makeError("point_no_match", "Operation \"" + opname + "\" action \""
+            + Struct.stringify(action)
+            + "\" has no endpoint whose required fields are all given (missing: "
+            + String.join(", ", absent(ctx, reqselector, selector, acting)) + ").");
+      }
+      return acting.get(0);
+    }
+
+    List<Map<String, Object>> plain =
+        points.stream().filter((cand) -> actionOf(cand) == null).toList();
+    if (plain.isEmpty()) {
+      throw ctx.makeError("point_action_required", "Operation \"" + opname
+          + "\" has only action endpoints; pass $action to choose one.");
+    }
+    List<Map<String, Object>> fillable =
+        plain.stream().filter((cand) -> held || unfilled(ctx, cand).isEmpty()).toList();
+    if (fillable.isEmpty()) {
+      throw ctx.makeError("point_no_match", "Operation \"" + opname
+          + "\" has no endpoint whose path parameters are all given (missing: "
+          + String.join(", ", unfilled(ctx, ownPoint(plain))) + ").");
+    }
+    return ownPoint(fillable);
+  }
+
   // Once the point is known, a body of bytes it answers is refused and the
   // sources its binary fields carry are lifted out of the data.
   static Map<String, Object> makePoint(Context ctx) {
@@ -160,19 +223,24 @@ final class MakePoint {
     Operation op = ctx.op;
 
     Object allowop = Option.option(ctx, Option.DERIVED.allowop);
-    if (OpKey.opKeys(ctx).stream().noneMatch((key) -> Option.allows(allowop, key))) {
-      String allowOp = Option.allowText(Option.option(ctx, Option.OPTION.get("allow.op")));
-      String action = OpKey.opAction(ctx);
-      throw ctx.makeError("point_op_allow",
-          "Operation \"" + op.name + (action == null ? "" : ":" + action)
-              + "\" not allowed by SDK option " + Option.path("allow.op") + " value: \""
-              + allowOp + "\"");
+    for (OpKey.Filed held : OpKey.opsHeld(ctx)) {
+      if (OpKey.opKeys(ctx, held).stream().noneMatch((key) -> Option.allows(allowop, key))) {
+        String allowOp = Option.allowText(Option.option(ctx, Option.OPTION.get("allow.op")));
+        throw ctx.makeError("point_op_allow",
+            "Operation \"" + held.op() + (held.action() == null ? "" : ":" + held.action())
+                + "\" not allowed by SDK option " + Option.path("allow.op") + " value: \""
+                + allowOp + "\"");
+      }
     }
 
     if (op.points.isEmpty()) {
       throw ctx.makeError("point_no_points",
           "Operation \"" + op.name + "\" has no endpoint definitions.");
     }
+
+    Object linking = ctx.transfer == null ? null : ctx.transfer.get("linking");
+    List<Map<String, Object>> points = linking instanceof Predicate
+        ? op.points.stream().filter((Predicate<Map<String, Object>>) linking).toList() : op.points;
 
     Map<String, Object> reqselector;
     Map<String, Object> selector;
@@ -188,19 +256,16 @@ final class MakePoint {
 
     // A lone point still needs the call's action to agree with its own; the
     // selection below refuses a mismatch either way.
-    if (op.points.size() == 1 && java.util.Objects.equals(
-        Struct.getprop(reqselector, "$action", null),
-        Struct.getprop(Helpers.toMapAny(Struct.getprop(op.points.get(0), "select")),
-            "$action", null))) {
-      ctx.point = op.points.get(0);
+    if (points.size() == 1 && java.util.Objects.equals(
+        Struct.getprop(reqselector, "$action", null), actionOf(points.get(0)))) {
+      ctx.point = points.get(0);
     }
     else {
       // Of the points the call satisfies, the one whose path it names most
       // closely; the first of equals.
       Map<String, Object> point = null;
       int best = -1;
-      for (int i = 0; i < op.points.size(); i++) {
-        Map<String, Object> cand = op.points.get(i);
+      for (Map<String, Object> cand : points) {
         Map<String, Object> selectDef =
             Helpers.toMapAny(Struct.getprop(cand, "select"));
         boolean found = true;
@@ -234,77 +299,8 @@ final class MakePoint {
           }
         }
       }
-      boolean matched = -1 < best;
-
-      // select.exist can list more than the params needed to pick a point, so
-      // nothing matches — fall back to the entity's own route rather than
-      // whichever point came last.
-      if (!matched) {
-        // A request naming an action reaches here only because that action's
-        // own point failed its exist test, so it is unbuildable whatever we
-        // pick. Refuse it BEFORE choosing a fallback: the guard below
-        // compares the chosen point's $action and would wave the request
-        // through whenever the fallback lands on the action point itself.
-        Object unmatchedAction =
-            reqselector != null ? Struct.getprop(reqselector, "$action", null) : null;
-        List<Map<String, Object>> acting = new ArrayList<>();
-        for (Map<String, Object> cand : op.points) {
-          if (unmatchedAction != null && java.util.Objects.equals(unmatchedAction, Struct.getprop(
-              Helpers.toMapAny(Struct.getprop(cand, "select")), "$action", null))) {
-            acting.add(cand);
-          }
-        }
-        if (!acting.isEmpty()) {
-          List<String> missing = new ArrayList<>();
-          for (Map<String, Object> cand : acting) {
-            Object exist = Struct.getprop(Helpers.toMapAny(Struct.getprop(cand, "select")), "exist");
-            for (Object ek : exist instanceof List ? (List<Object>) exist : List.of()) {
-              String key = String.valueOf(ek);
-              if (!present(ctx, reqselector, selector, cand, key) && !missing.contains(key)) {
-                missing.add(key);
-              }
-            }
-          }
-          throw ctx.makeError("point_no_match", "Operation \"" + op.name + "\" action \""
-              + Struct.stringify(unmatchedAction)
-              + "\" has no endpoint whose required fields are all given (missing: "
-              + String.join(", ", missing) + ").");
-        }
-        if (unmatchedAction != null) {
-          throw ctx.makeError("point_action_invalid",
-              "Operation \"" + op.name
-                  + "\" action \"" + Struct.stringify(unmatchedAction) + "\" is not valid.");
-        }
-
-        // A call without an action falls back to a point without one, as
-        // generation does, and only to a route the call can fill.
-        List<Map<String, Object>> plain = new ArrayList<>();
-        for (Map<String, Object> cand : op.points) {
-          Map<String, Object> candSelect = Helpers.toMapAny(Struct.getprop(cand, "select"));
-          if (Struct.getprop(candSelect, "$action", null) == null) {
-            plain.add(cand);
-          }
-        }
-        if (plain.isEmpty()) {
-          throw ctx.makeError("point_action_required",
-              "Operation \"" + op.name
-                  + "\" has only action endpoints; pass $action to choose one.");
-        }
-        List<Map<String, Object>> fillable = new ArrayList<>();
-        for (Map<String, Object> cand : plain) {
-          if (unfilled(ctx, cand).isEmpty()) {
-            fillable.add(cand);
-          }
-        }
-
-        if (fillable.isEmpty()) {
-          throw ctx.makeError("point_no_match",
-              "Operation \"" + op.name
-                  + "\" has no endpoint whose path parameters are all given (missing: "
-                  + String.join(", ", unfilled(ctx, ownPoint(plain))) + ").");
-        }
-
-        point = ownPoint(fillable);
+      if (best < 0) {
+        point = fallback(ctx, points, reqselector, selector);
       }
 
       if (reqselector != null) {

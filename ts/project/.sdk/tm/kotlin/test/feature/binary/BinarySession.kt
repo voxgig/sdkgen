@@ -6,6 +6,7 @@ package KOTLINPACKAGE.sdktest
 // may not do to a send(). Run by BinaryTest, which prints the block's counted
 // line.
 
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
@@ -16,6 +17,8 @@ import java.net.URI
 import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.function.BiFunction
 import java.util.function.Supplier
 
@@ -26,6 +29,8 @@ import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 
 import KOTLINPACKAGE.core.BinaryDelegate
+import KOTLINPACKAGE.core.BinarySourceBase
+import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.ProjectNameSDK
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.utility.struct.Struct
@@ -39,6 +44,36 @@ private fun sessionContent(seed: Int): ByteArray =
 
 private fun sha256Of(bytes: ByteArray): String =
   Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes))
+
+// A file whose first reader waits for the second, as the reader of a transport
+// that goes on with a request after its answer may.
+private class Overlapped(val content: ByteArray) : BinarySourceBase("bytes", null, null) {
+  val inside = CountDownLatch(1)
+  val second = CountDownLatch(1)
+  @Volatile var late: Thread? = null
+  private var opened = 0
+
+  override val size = content.size.toLong()
+
+  override val replayable = true
+
+  @Synchronized
+  override fun openAt(ctx: Context?, offset: Long): InputStream {
+    val nth = ++this.opened
+    return object : ByteArrayInputStream(this.content, offset.toInt(), this.content.size - offset.toInt()) {
+      override fun read(buf: ByteArray, off: Int, len: Int): Int {
+        if (1 == nth) {
+          inside.countDown()
+          second.await(10, TimeUnit.SECONDS)
+        } else if (2 == nth) {
+          second.countDown()
+          late!!.join(200)
+        }
+        return super.read(buf, off, len)
+      }
+    }
+  }
+}
 
 @Suppress("UNCHECKED_CAST")
 internal class BinarySessionCases(private val t: BinaryTest, private val arguer: BinaryArguments) {
@@ -84,7 +119,8 @@ internal class BinarySessionCases(private val t: BinaryTest, private val arguer:
   private fun entity(sdk: ProjectNameSDK, ref: Ref): BinaryDelegate.SessionEntity =
     ref.accessor.invoke(sdk, *arrayOf<Any?>(null)) as BinaryDelegate.SessionEntity
 
-  // The session entities, found by their type, with their dialect.
+  // The session entities, found by their type, with their dialect. An upload in
+  // parts has a suite of its own.
   fun found(): List<Ref> {
     found?.let { return it }
     val out = mutableListOf<Ref>()
@@ -92,7 +128,8 @@ internal class BinarySessionCases(private val t: BinaryTest, private val arguer:
     val entities = t.config()["entity"] as Map<String, Any?>
     for ((ename, accessor) in t.accessors()) {
       val ent = accessor.invoke(probe, *arrayOf<Any?>(null)) as? BinaryDelegate.SessionEntity ?: continue
-      val dialect = ent.token()["dialect"]?.toString() ?: continue
+      val dialect = ent.token()["dialect"]?.toString()
+      if (dialect == null || "parts" == dialect) continue
       val create = (t.sub(t.sub(entities[ename], "op"), "create")["points"] as? List<*>)
         ?.firstOrNull() as? Map<String, Any?> ?: continue
       val parts = create["parts"] as? List<*> ?: continue
@@ -397,7 +434,7 @@ internal class BinarySessionCases(private val t: BinaryTest, private val arguer:
     fun done(done: Boolean): Map<String, String> =
       if ("ietf" == ref.dialect) mapOf("upload-complete" to (if (done) "?1" else "?0")) else mapOf()
 
-    private fun say(said: Said): MutableMap<String, Any?> {
+    fun say(said: Said): MutableMap<String, Any?> {
       val headers = linkedMapOf("content-type" to "application/json")
       if ("tus" == ref.dialect) headers["tus-resumable"] = "1.0.0"
       for ((k, v) in said.headers) headers[k.lowercase()] = v
@@ -733,6 +770,29 @@ internal class BinarySessionCases(private val t: BinaryTest, private val arguer:
       val (_, ent) = scriptedOpen(ref, s, chunked)
       ent.send(sessionContent(16))
       assertArrayEquals(sessionContent(16), s.bytes)
+    }
+
+    add("bytes that a transport reads after its answer leave the digest of the session as it is") {
+      val s = Scripted(ref)
+      val source = Overlapped(sessionContent(18))
+      val fetch = BiFunction<String, MutableMap<String, Any?>, Any?> { url, def ->
+        if ("PATCH" != def["method"].toString().uppercase() || source.late != null) {
+          return@BiFunction s.fetch.apply(url, def)
+        }
+        val body = def["body"] as InputStream
+        source.late = Thread { body.use { it.readAllBytes() } }.apply {
+          setUncaughtExceptionHandler { _, _ -> }
+          start()
+        }
+        assertTrue(source.inside.await(10, TimeUnit.SECONDS), "the body was not read")
+        s.bytes = source.content.copyOf(300)
+        s.say(Said(500))
+      }
+      val ent = opened(at("http://api.test", chunked, mapOf("system" to mapOf("fetch" to fetch))), ref,
+        SESSION_SIZE)
+      ent.send(source)
+      assertArrayEquals(source.content, s.bytes)
+      assertEquals(sha256Of(source.content), ent.token()["sha256"])
     }
 
     add("H32: an append the server takes no bytes of is a failure") {

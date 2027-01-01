@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -39,11 +40,13 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import JAVAPACKAGE.core.BinarySourceBase;
 import JAVAPACKAGE.core.Config;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Operation;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.SdkError;
+import JAVAPACKAGE.utility.BodyPlan;
 import JAVAPACKAGE.utility.Transfer;
 
 @SuppressWarnings({"unchecked"})
@@ -110,6 +113,7 @@ public class TransferTest {
       String location = switch (path) {
         case "/dl-out" -> otherbase + "/file?sig=" + CAPABILITY + "&x=1";
         case "/dl-in" -> "/file";
+        case "/dl-odd" -> "https://my_bucket.example.test/file?sig=" + CAPABILITY;
         case "/up-out" -> otherbase + "/up";
         case "/up-in" -> "/up-landed";
         default -> null;
@@ -496,6 +500,24 @@ public class TransferTest {
     assertFalse(String.valueOf(masked).contains(CAPABILITY), String.valueOf(masked));
   }
 
+  // java.net.URI reads no host of such a name, and its client takes no such URI.
+  @Test
+  public void aHostThatTheClientDoesNotReachIsRefusedWithoutItsUrl() {
+    for (Map<String, Object> binary : List.of(map(), map("hosts", List.of("my_bucket.example.test")),
+        map("hosts", List.of("null")))) {
+      clear();
+      ProjectNameSDK client = client(binary);
+      Context ctx = ctx(client, true, null);
+      SdkError err = refused(() -> fetch(ctx, apibase + "/dl-odd", fetchdef("GET", null, "read")));
+      assertEquals("binary_redirect_refused", err.code);
+      assertTrue(err.getMessage().contains("its host is one that Java's HTTP client does not reach"),
+          err.getMessage());
+      assertEquals(List.of("api /dl-odd"), wheres());
+      Object masked = client.getUtility().clean.apply(ctx, "at sig=" + CAPABILITY);
+      assertFalse(String.valueOf(masked).contains(CAPABILITY), "its URL is no secret of the call");
+    }
+  }
+
   @Test
   public void aRequestThatIsNoTransferIsFollowedAsBeforeAndRegistersNothing() {
     clear();
@@ -711,6 +733,20 @@ public class TransferTest {
     assertEquals("xxxxxxxx", new String(read(res.get("body")), StandardCharsets.UTF_8));
   }
 
+  @Test
+  public void aByteThatGoesAfterTheAnswerBeginsNoLimit() throws Exception {
+    Context ctx = ctx(client(map("idle", 100)), true, null);
+    InputStream[] sent = new InputStream[1];
+    Map<String, Object> res = (Map<String, Object>) Transfer.timed(ctx,
+        fetchdef("PUT", new ByteArrayInputStream(new byte[9]), "write"), (def) -> {
+          sent[0] = (InputStream) def.get("body");
+          return map("status", 200, "body", new ByteArrayInputStream(new byte[4]));
+        });
+    assertEquals(0, sent[0].read());
+    Thread.sleep(400);
+    assertEquals(4, read(res.get("body")).length);
+  }
+
   // The timeout feature's deadline is replaced by the limits on a transfer,
   // and still bounds a record request.
   @Test
@@ -803,6 +839,33 @@ public class TransferTest {
 
   private static Object faulted(Transfer.Faults faults, Context ctx, Object answer) {
     return faults.apply(ctx, answer, fetchdef("GET", null, "read"));
+  }
+
+  @Test
+  public void aBodyWhoseRequestHasEndedOpensItsSourceNoMore() {
+    AtomicInteger opened = new AtomicInteger();
+    BinarySourceBase source = new BinarySourceBase("bytes", null, null) {
+      @Override
+      public long size() {
+        return 4;
+      }
+
+      @Override
+      public boolean replayable() {
+        return true;
+      }
+
+      @Override
+      public InputStream open(Context ctx) {
+        opened.incrementAndGet();
+        return new ByteArrayInputStream(new byte[4]);
+      }
+    };
+    BodyPlan plan = new BodyPlan(List.of(source), null);
+    InputStream body = plan.open(null);
+    plan.release();
+    assertThrows(IOException.class, () -> body.read(new byte[4], 0, 4));
+    assertEquals(0, opened.get());
   }
 
   @Test

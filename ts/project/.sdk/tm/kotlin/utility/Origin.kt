@@ -87,16 +87,8 @@ fun serverUrl(ctx: Context?, server: Any?): ServerUrl {
   return ServerUrl(url, missing)
 }
 
-// RFC 3986 resolution; java.net.URI drops the slash a base with an empty
-// path stands for.
 private fun resolve(base: String, ref: String): String = try {
-  var from = URI(base)
-  if (null != from.rawAuthority && from.rawPath.isNullOrEmpty()) {
-    from = URI("$base/")
-  }
-  resolveLocation(from, ref).toString()
-} catch (e: URISyntaxException) {
-  ref
+  resolveLocation(URI.create(base), ref).toString()
 } catch (e: IllegalArgumentException) {
   ref
 }
@@ -129,6 +121,10 @@ fun apiOrigin(ctx: Context?, url: Any?, link: Any? = null): Boolean {
   }
 }
 
+// The link whose URL a transfer is at: its definition's, else its call's.
+fun linkOf(ctx: Context?, fetchdef: Any?): Any? =
+  Struct.getprop(Struct.getprop(fetchdef, "transfer", null) ?: Transfer.callTransfer(ctx), "link", null)
+
 // A bare request's "bare" key holds its URL, method and headers as built,
 // and bareRequest records the same on its call, so a wrapper that rebuilds
 // the definition does not lose it. No wrapper signs it or adds to it, and it
@@ -148,19 +144,45 @@ fun isBare(fetchdef: Any?): Boolean = (fetchdef as? Map<*, *>)?.get("bare") is M
 // The client's own tls trust judges the API's origins, and where a request that
 // is not bare began, as its credentials went there.
 fun trustHolds(ctx: Context?, url: String, first: String, fetchdef: Any?): Boolean =
-  (!isBare(fetchdef) && originOf(first) == originOf(url)) || apiOrigin(ctx, url)
+  (!isBare(fetchdef) && originOf(first) == originOf(url)) || apiOrigin(ctx, url, linkOf(ctx, fetchdef))
 
-// The record of a bare request: its definition's, else its call's for the URL.
-// While a call has one on its way, a request to neither its URL nor one of the
-// API's origins is that request with its URL changed.
+@Suppress("UNCHECKED_CAST")
+private fun bareCalls(ctx: Context?, name: String): MutableList<Map<String, Any?>> {
+  val out = ctx?.out ?: return mutableListOf()
+  return synchronized(out) { (out[name] as? List<Map<String, Any?>>).orEmpty().toMutableList() }
+}
+
+// The call's bare requests under way, and the last that went to each URL. It
+// may send two at once, each in a thread of its own.
+internal fun bareSent(ctx: Context, record: Map<String, Any?>, over: Boolean) {
+  synchronized(ctx.out) {
+    val live = bareCalls(ctx, "bare")
+    live.removeIf { it === record }
+    if (!over) {
+      live.add(record)
+      val sent = bareCalls(ctx, "bared")
+      sent.removeIf { it["url"] == record["url"] }
+      sent.add(record)
+      ctx.out["bared"] = sent
+    }
+    ctx.out["bare"] = live
+  }
+}
+
+// The record of a bare request: its definition's, else its call's latest for the
+// URL, an ended one too: an attempt given up on can still come. One to neither
+// such a URL nor one of the API's origins is bare with its URL changed.
 @Suppress("UNCHECKED_CAST")
 fun bareOf(ctx: Context?, url: String?, fetchdef: Any?): Map<String, Any?>? {
   if (isBare(fetchdef)) {
     return (fetchdef as Map<*, *>)["bare"] as Map<String, Any?>
   }
-  // A copy, since another request of the call may leave the list meanwhile.
-  val calls = (ctx?.out?.get("bare") as? List<Map<String, Any?>>)?.toTypedArray() ?: return null
-  return calls.firstOrNull { it["url"] == url } ?: if (apiOrigin(ctx, url)) null else calls.lastOrNull()
+  val live = bareCalls(ctx, "bare")
+  val calls = (bareCalls(ctx, "bared") + live).asReversed()
+  calls.firstOrNull { it["url"] == url }?.let { return it }
+  val changed = calls.isNotEmpty() && !apiOrigin(ctx, url, linkOf(ctx, fetchdef)) &&
+    (live.isNotEmpty() || "" != originOf(url))
+  return if (changed) calls[0] else null
 }
 
 private fun methodOf(fetchdef: Map<String, Any?>): String {

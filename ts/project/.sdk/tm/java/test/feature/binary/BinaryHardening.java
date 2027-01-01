@@ -53,6 +53,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.DynamicTest;
 import org.opentest4j.TestAbortedException;
 
+import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.core.SdkError;
@@ -1054,6 +1055,8 @@ final class BinaryHardening {
           CountDownLatch never = new CountDownLatch(1);
           Object source = sdk.binary.stream(stalled(never), map("size", 0));
           endsAtOnce(never, (signal) -> new BinaryTest.H(sdk, write).put(source, null, signal));
+          CountDownLatch bare = new CountDownLatch(1);
+          endsAtOnce(bare, (signal) -> new BinaryTest.H(sdk, write).put(stalled(bare), null, signal));
         });
 
         add.apply("a stream longer than it declares gives no request the whole of that length", () -> {
@@ -1301,16 +1304,15 @@ final class BinaryHardening {
   // The first byte each request to the early listener asked for, "" for none.
   private static final List<String> ASKED = Collections.synchronizedList(new ArrayList<>());
 
-  // A raw listener that declares a whole file, sends part of it, and closes;
-  // a range is answered whole, as a 206.
-  private static String earlyBase(String media) throws Exception {
+  // A raw listener, which answers each connection on a thread of its own.
+  private static String rawBase(Consumer<Socket> answer) throws Exception {
     ServerSocket server = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
     OPEN.add(server);
     Thread accept = new Thread(() -> {
       while (!server.isClosed()) {
         try {
           Socket socket = server.accept();
-          new Thread(() -> early(socket, media)).start();
+          new Thread(() -> answer.accept(socket)).start();
         }
         catch (IOException err) {
           return;
@@ -1322,17 +1324,76 @@ final class BinaryHardening {
     return "http://127.0.0.1:" + server.getLocalPort();
   }
 
+  private static String earlyBase(String media) throws Exception {
+    return rawBase((socket) -> early(socket, media));
+  }
+
+  private static String headOf(Socket socket) throws IOException {
+    InputStream in = socket.getInputStream();
+    StringBuilder head = new StringBuilder();
+    while (!head.toString().endsWith("\r\n\r\n")) {
+      int b = in.read();
+      if (b < 0) {
+        throw new IOException("the client went first");
+      }
+      head.append((char) b);
+    }
+    return head.toString();
+  }
+
+  // Answers an upload without reading it, and closes: 200 below /done, else 413.
+  private static void unread(Socket socket) {
+    try (Socket one = socket) {
+      String said = headOf(one).contains(" /done/") ? "200 OK" : "413 Content Too Large";
+      one.getOutputStream().write(("HTTP/1.1 " + said + "\r\ncontent-type: application/json"
+          + "\r\ncontent-length: 2\r\n\r\n{}").getBytes(StandardCharsets.ISO_8859_1));
+      one.shutdownOutput();
+      Thread.sleep(300);
+    }
+    catch (Exception err) {
+      // The client went first.
+    }
+  }
+
+  // Takes each request whole, and answers those below /late/ after two seconds.
+  private static void slow(Socket socket, Map<String, String> sent) {
+    try (Socket one = socket) {
+      String head = headOf(one);
+      InputStream in = one.getInputStream();
+      java.util.regex.Matcher length = java.util.regex.Pattern.compile(
+          "\r\ncontent-length: *(\\d+)", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(head);
+      byte[] body = in.readNBytes(length.find() ? Integer.parseInt(length.group(1)) : 0);
+      java.util.regex.Matcher late = java.util.regex.Pattern.compile(" /late/(\\w+)").matcher(head);
+      if (!late.find()) {
+        in.transferTo(OutputStream.nullOutputStream());
+        return;
+      }
+      sent.put(late.group(1), BinaryTest.sha("sha-256", body));
+      Thread.sleep(2000);
+      one.getOutputStream().write(("HTTP/1.1 200 OK\r\ncontent-type: application/json"
+          + "\r\nconnection: close\r\ncontent-length: 2\r\n\r\n{}")
+          .getBytes(StandardCharsets.ISO_8859_1));
+    }
+    catch (Exception err) {
+      // The client went first.
+    }
+  }
+
+  // Reads what comes, and never says a word.
+  private static void mute(Socket socket) {
+    try (Socket one = socket) {
+      one.getInputStream().transferTo(OutputStream.nullOutputStream());
+    }
+    catch (IOException err) {
+      // The client went first.
+    }
+  }
+
+  // Declares a whole file, sends part of it, and closes; a range is answered whole, as
+  // a 206.
   private static void early(Socket socket, String media) {
     try (Socket one = socket) {
-      InputStream in = one.getInputStream();
-      StringBuilder head = new StringBuilder();
-      while (!head.toString().endsWith("\r\n\r\n")) {
-        int b = in.read();
-        if (b < 0) {
-          return;
-        }
-        head.append((char) b);
-      }
+      String head = headOf(one);
       java.util.regex.Matcher range = java.util.regex.Pattern.compile(
           "\r\nrange: *bytes=(\\d+)-", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(head);
       boolean ranged = range.find();
@@ -1351,6 +1412,43 @@ final class BinaryHardening {
     catch (Exception err) {
       // The client went first.
     }
+  }
+
+  private static byte[] packed(byte[] data) throws IOException {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    try (OutputStream pack = new GZIPOutputStream(out)) {
+      pack.write(data);
+    }
+    return out.toByteArray();
+  }
+
+  // A listener that answers every request 503: `coded` names the body as gzip, and
+  // any other body never ends.
+  private static String refusalBase(byte[] body, boolean coded) throws Exception {
+    CountDownLatch release = new CountDownLatch(1);
+    HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    server.setExecutor(Executors.newCachedThreadPool());
+    server.createContext("/", (ex) -> {
+      ex.getRequestBody().readAllBytes();
+      ex.getResponseHeaders().set("content-type", "text/plain");
+      if (coded) {
+        ex.getResponseHeaders().set("content-encoding", "gzip");
+      }
+      ex.sendResponseHeaders(503, coded ? body.length : 0);
+      OutputStream os = ex.getResponseBody();
+      os.write(body);
+      os.flush();
+      if (!coded) {
+        await(release);
+      }
+      ex.close();
+    });
+    server.start();
+    OPEN.add(() -> {
+      release.countDown();
+      server.stop(0);
+    });
+    return "http://127.0.0.1:" + server.getAddress().getPort();
   }
 
   // A listener that sends a whole file at once.
@@ -1413,10 +1511,20 @@ final class BinaryHardening {
     assertEquals(List.of(), seen, "an exception reached no caller");
   }
 
+  // Runs a transfer that is to end by this limit of its own.
+  private static void lapses(String kind, long ms, BinaryTest.Run run) throws Exception {
+    SdkError err = BinaryTest.refused(run);
+    assertEquals("timeout", err.code, err.getMessage());
+    assertEquals(map("kind", kind, "ms", ms), err.timeout);
+  }
+
   static List<BinaryTest.Case> transport() {
     Map<String, List<BinaryTest.Slot>> found = BinaryTest.slots();
     BinaryTest.Slot read = found.get("read").isEmpty() ? null : found.get("read").get(0);
     BinaryTest.Slot write = found.get("write").isEmpty() ? null : found.get("write").get(0);
+    // Takes a file of any size at its own endpoint, by no link.
+    BinaryTest.Slot own = found.get("write").stream().filter((w) -> !LinkSupport.linked(w))
+        .findFirst().orElse(null);
     BinaryTest.Slot multi = found.get("multipart").isEmpty() ? null
         : found.get("multipart").get(0);
     List<BinaryTest.Case> out = new ArrayList<>();
@@ -1551,6 +1659,38 @@ final class BinaryHardening {
         });
       }
 
+      add.apply("a transfer past a limit of its own says which in its error's timeout", () -> {
+        ProjectNameSDK sdk = at(stallBase(media(read)), map("idle", 150), Map.of());
+        SdkError err = BinaryTest.refused(() -> new BinaryTest.H(sdk, read).bytes(null, null));
+        assertEquals("timeout", err.code, err.getMessage());
+        assertEquals(map("kind", "idle", "ms", 150L), err.timeout);
+      });
+
+      add.apply("coded refusal: an error answer keeps its status, compressed or without an end", () -> {
+        StringBuilder said = new StringBuilder("refused: ");
+        new java.util.Random(7).ints(150000, 'a', 'z' + 1).forEach((c) -> said.append((char) c));
+        byte[] whole = packed(said.toString().getBytes(StandardCharsets.UTF_8));
+        assertTrue(65536 < whole.length, "packed to " + whole.length);
+        String start = said.substring(0, 65536);
+        Map<byte[], String> bodies = new LinkedHashMap<>();
+        bodies.put(whole, start);
+        bodies.put("plain text".getBytes(StandardCharsets.UTF_8), "");
+        bodies.put(start.getBytes(StandardCharsets.UTF_8), start);
+        for (Map.Entry<byte[], String> one : bodies.entrySet()) {
+          String far = refusalBase(one.getKey(), 65536 != one.getKey().length);
+          ProjectNameSDK sdk = at(far, map("idle", 2000), Map.of());
+          SdkError err = BinaryTest.refused(() -> new BinaryTest.H(sdk, read).bytes(null, null));
+          assertEquals(503, err.status);
+          assertEquals("request_status", err.code);
+
+          Context ctx = sdk.getUtility().makeContext.apply(map("opname", "load"), sdk.getRootCtx());
+          ctx.point = read.point();
+          Map<String, Object> res = (Map<String, Object>) sdk.getUtility().fetcher.fetch(ctx,
+              far + "/file", map("method", "GET"));
+          assertEquals(one.getValue(), res.get("body"));
+        }
+      });
+
       add.apply("A11: a redirect's body is released, followed or refused", () -> {
         List<String> released = Collections.synchronizedList(new ArrayList<>());
         java.util.function.Function<String, InputStream> body = (name) -> new ByteArrayInputStream(
@@ -1594,6 +1734,135 @@ final class BinaryHardening {
             data.put("$body", source);
             return data;
           }));
+    }
+
+    if (own != null) {
+      add.apply("an upload answered before it was read whole ends with that answer", () -> {
+        // More than the sockets take at once.
+        byte[] large = new byte[1 << 24];
+        String base = rawBase(BinaryHardening::unread);
+        for (int status : new int[] {413, 200}) {
+          for (Map<String, Object> opts : BinaryTest.has("stream")
+              ? Arrays.asList(null, map("size", large.length), map())
+              : Collections.<Map<String, Object>>singletonList(null)) {
+            ProjectNameSDK sdk = at(base + (200 == status ? "/done" : ""), map(), map());
+            int got = 200;
+            try {
+              new BinaryTest.H(sdk, own).put(opts == null ? large
+                  : sdk.binary.stream(new ByteArrayInputStream(large), opts), null, null);
+            }
+            catch (SdkError err) {
+              got = err.status;
+            }
+            // Elsewhere than on Linux a reset can take the answer with it before it is read.
+            assertTrue(status == got || (-1 == got
+                && !System.getProperty("os.name").startsWith("Linux")), opts + " " + got);
+          }
+        }
+      });
+
+      add.apply("an upload from memory runs on past the connect limit while it moves", () -> {
+        Map<String, String> sent = new java.util.concurrent.ConcurrentHashMap<>();
+        String base = rawBase((socket) -> slow(socket, sent));
+        Map<String, Object> forms = map("bytes", Arrays.copyOf(WHOLE, CUT),
+            "text", "line\n".repeat(CUT / 5));
+        together(forms.entrySet().stream().map((form) -> (BinaryTest.Run) () -> {
+          Object source = form.getValue();
+          new BinaryTest.H(at(base + "/late/" + form.getKey(), map("connect", 1000, "idle", 20000),
+              map()), own).put(source, null, null);
+          assertEquals(BinaryTest.sha("sha-256", source instanceof byte[] ? (byte[]) source
+              : ((String) source).getBytes(StandardCharsets.UTF_8)), sent.get(form.getKey()));
+          ProjectNameSDK never = at(base + "/never", map("connect", 20000, "idle", 300), map());
+          lapses("idle", 300, () -> new BinaryTest.H(never, own).put(source, null, null));
+        }).toArray(BinaryTest.Run[]::new));
+      });
+
+      add.apply("an upload from memory ends with its caller's signal", () -> {
+        byte[] large = new byte[1 << 24];
+        CompletableFuture<Void> signal = new CompletableFuture<>();
+        CompletableFuture<Integer> took = new CompletableFuture<>();
+        // Reads bit by bit, and has the call given up on by the first of them.
+        String base = rawBase((socket) -> {
+          int all = 0;
+          byte[] buf = new byte[1 << 16];
+          try (Socket one = socket) {
+            for (int n; 0 < (n = one.getInputStream().read(buf)); Thread.sleep(10)) {
+              all += n;
+              signal.complete(null);
+            }
+          }
+          catch (Exception err) {
+            // The client went first.
+          }
+          took.complete(all);
+        });
+        BinaryTest.H h = new BinaryTest.H(at(base, map("connect", 20000, "idle", 20000), map()),
+            own);
+        SdkError err = BinaryTest.refused(() -> h.put(large, null, map("signal", signal)));
+        assertEquals("request_aborted", err.code, err.getMessage());
+        int all = took.get(20, TimeUnit.SECONDS);
+        assertTrue(all < large.length, all + " bytes arrived");
+      });
+
+      add.apply("a connection that is never made ends at the connect limit", () -> {
+        String base = rawBase(BinaryHardening::mute).replace("http:", "https:");
+        for (List<String> on : List.of(List.<String>of(), List.of("timeout"),
+            List.of("retry", "timeout"))) {
+          if (!on.stream().allMatch(BinaryHardening::featured)) {
+            continue;
+          }
+          // A project can have retry on, which would send a stream again.
+          Map<String, Object> features = featured("retry") ? map("retry", map("active", false))
+              : map();
+          on.forEach((name) -> features.put(name, map("active", true)));
+          ProjectNameSDK sdk = at(base, map("connect", 300, "idle", 20000),
+              map("feature", features));
+          List<Object> forms = new ArrayList<>(List.of(FILE));
+          if (BinaryTest.has("stream")) {
+            forms.add(sdk.binary.stream(new ByteArrayInputStream(FILE), map("size", FILE.length)));
+          }
+          for (Object form : forms) {
+            lapses("connect", 300, () -> new BinaryTest.H(sdk, own).put(form, null, null));
+          }
+        }
+      });
+
+      add.apply("a supplied fetch has the time that an upload from memory may take", () -> {
+        Scripted late = new Scripted((u, d, n) -> {
+          Thread.sleep(400);
+          return answer(200, map("content-type", "application/json"), "{\"id\":\"p1\"}");
+        });
+        for (int idle : new int[] {20000, 0}) {
+          new BinaryTest.H(via(late, map("connect", 100, "idle", idle)), own)
+              .put(FILE, null, null);
+        }
+        Scripted never = new Scripted((u, d, n) -> {
+          Thread.sleep(20000);
+          return null;
+        });
+        lapses("idle", 200, () -> new BinaryTest.H(via(never, map("connect", 100, "idle", 200)),
+            own).put(FILE, null, null));
+        if (read != null) {
+          lapses("connect", 100, () -> new BinaryTest.H(via(never,
+              map("connect", 100, "idle", 20000)), read).bytes(null, null));
+        }
+      });
+
+      add.apply("a call that a limit ends lets its connection go, with a signal or without", () -> {
+        for (Object signal : Arrays.asList(null,
+            new java.util.concurrent.CompletableFuture<Object>())) {
+          CountDownLatch gone = new CountDownLatch(1);
+          String base = rawBase((socket) -> {
+            mute(socket);
+            gone.countDown();
+          });
+          ProjectNameSDK sdk = at(base, map("connect", 300, "idle", 300), map());
+          lapses("idle", 300, () -> new BinaryTest.H(sdk, own).put(FILE, null,
+              map("signal", signal)));
+          assertTrue(gone.await(20, java.util.concurrent.TimeUnit.SECONDS),
+              "its connection is held, signal " + signal);
+        }
+      });
     }
     return out;
   }

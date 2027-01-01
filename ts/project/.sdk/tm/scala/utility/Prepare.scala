@@ -264,9 +264,9 @@ object PrepareHeaders {
     names.toList
   }
 
-  // The names a call passes itself: in its headers, in the header and cookie
-  // arguments its operation declares, and in the query of a direct call or of
-  // the path. A query argument gives way to the client's credential: the types
+  // The names a call passes itself: in its headers, its declared header and cookie
+  // arguments, the query of a direct call or of the path, and the headers that its
+  // link states. A query argument gives way to the client's credential: the types
   // name it, so a call may pass a placeholder there.
   def ownNames(ctx: Context): List[String] = {
     val direct = if (ctx.out == null) null else ctx.out.get("direct")
@@ -274,8 +274,9 @@ object PrepareHeaders {
       case null => Struct.getprop(ctx.point, "orig", null)
       case passed => passed
     }
+    val stated = namesIn(copied(Plain.headerMap(Struct.getprop(direct, "headers", null))), copied(null), null)
     namesIn(copied(ownHeaders(ctx)), copied(Struct.getprop(direct, "query", null)),
-      path) ++ List("header", "cookie").flatMap(where =>
+      path) ++ stated ++ List("header", "cookie").flatMap(where =>
       carriedArgs(ctx, where).toList.flatMap { case (_, wire, v, _) =>
         if ("cookie" == where) cookieKeep(cookiePair(wire, v), Nil).map(cookie => parted(cookie)._1) else List(wire)
       }.map(name => placed(where, name)))
@@ -384,7 +385,13 @@ object PrepareBody {
     val kind = Struct.getprop(Struct.getprop(ctx.point, "body"), "kind")
     val body: Object = if ("data" == ctx.op.input) {
       Binary.liftSources(ctx)
-      if (Media.isRawRequest(ctx.point)) Media.rawBody(ctx, ctx.sources)
+      if (Media.isRawRequest(ctx.point)) {
+        ctx.sources.get(Media.RawBody) match {
+          case source: BinarySource => source.data
+          case source: BinarySourceBase => new BodyPlan(Seq(source), source.mediaType)
+          case raw => Media.rawBody(ctx, raw, ctx.ctrl.signal)
+        }
+      }
       else {
         val data = ctx.utility.transformRequest(ctx)
         kind match {

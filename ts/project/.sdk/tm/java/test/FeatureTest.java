@@ -842,6 +842,32 @@ public class FeatureTest {
     assertEquals(2, sent.get());
   }
 
+  // What runs beneath a deadline ends with it: its request, and a retry, which
+  // would ask again for a call that has its answer.
+  @Test
+  public void timeout_aDeadlineEndsTheRetryBeneathIt() throws Exception {
+    assumeFeatures("timeout", "retry");
+    AtomicInteger asked = new AtomicInteger();
+    CompletableFuture<Object> ended = new CompletableFuture<>();
+    FhHarness h = fhMake((ctx, url, fetchdef) -> {
+      asked.incrementAndGet();
+      try {
+        ((java.util.concurrent.Future<?>) fetchdef.get("signal")).get(20, TimeUnit.SECONDS);
+        ended.complete("its signal was done");
+      }
+      catch (Exception e) {
+        ended.complete(e);
+      }
+      throw new RuntimeException("the request was ended");
+    }, fhF(new RetryFeature(), fhMap("minDelay", 1, "jitter", false)),
+        fhF(new TimeoutFeature(), fhMap("ms", 30)));
+    FhOpResult res = h.op(fhOp("load"));
+    assertEquals("timeout", fhErrCode(res.err), "expected timeout error, got " + res.err);
+    assertEquals("its signal was done", ended.get(20, TimeUnit.SECONDS));
+    Thread.sleep(200);
+    assertEquals(1, asked.get(), "attempts");
+  }
+
   // A clock standing at 0 for the calling thread and at `later` for any other.
   private static LongSupplier workerClock(long later) {
     Thread caller = Thread.currentThread();

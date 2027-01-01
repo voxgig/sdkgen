@@ -70,6 +70,14 @@ abstract class EntityBase(name0: String, client0: SdkClient, entopts0: JMap[Stri
 
   override def heldData(): Object = this.dataState
 
+  override def heldMatch(): Object = this.matchState
+
+  override def hold(record: Object, matched: Object): Unit = {
+    val m = Helpers.toMapAny(matched)
+    this.dataState = record
+    this.matchState = if (m == null) new LinkedHashMap[String, Object]() else m
+  }
+
   override def matchArgs(args: Object*): Object = {
     if (args.length > 0 && args(0) != null) {
       val m = Helpers.toMapAny(Struct.clone(args(0)))

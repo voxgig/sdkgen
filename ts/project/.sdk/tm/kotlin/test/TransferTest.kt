@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.Assumptions
@@ -36,11 +37,13 @@ import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 
+import KOTLINPACKAGE.core.BinarySourceBase
 import KOTLINPACKAGE.core.Config
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Operation
 import KOTLINPACKAGE.core.ProjectNameSDK
 import KOTLINPACKAGE.core.SdkError
+import KOTLINPACKAGE.utility.BodyPlan
 import KOTLINPACKAGE.utility.Transfer
 
 @Suppress("UNCHECKED_CAST")
@@ -99,6 +102,7 @@ class TransferTest {
       val location = when (path) {
         "/dl-out" -> "$otherbase/file?sig=$capability&x=1"
         "/dl-in" -> "/file"
+        "/dl-odd" -> "https://my_bucket.example.test/file?sig=$capability"
         "/up-out" -> "$otherbase/up"
         "/up-in" -> "/up-landed"
         else -> null
@@ -415,6 +419,22 @@ class TransferTest {
     assertFalse(masked.toString().contains(capability), masked.toString())
   }
 
+  // java.net.URI reads no host of such a name, and its client takes no such URI.
+  @Test
+  fun aHostThatTheClientDoesNotReachIsRefusedWithoutItsUrl() {
+    for (binary in listOf(map(), map("hosts", listOf("my_bucket.example.test")), map("hosts", listOf("null")))) {
+      clear()
+      val client = client(binary)
+      val ctx = ctx(client, true)
+      val err = refused { fetch(ctx, "$apibase/dl-odd", fetchdef("GET", null, "read")) }
+      assertEquals("binary_redirect_refused", err.code)
+      assertTrue(err.message.contains("its host is one that Java's HTTP client does not reach"), err.message)
+      assertEquals(listOf("api /dl-odd"), wheres())
+      val masked = client.getUtility().clean(ctx, "at sig=$capability")
+      assertFalse(masked.toString().contains(capability), "its URL is no secret of the call")
+    }
+  }
+
   @Test
   fun aRequestThatIsNoTransferIsFollowedAsBeforeAndRegistersNothing() {
     clear()
@@ -609,6 +629,19 @@ class TransferTest {
     assertEquals("xxxxxxxx", String(read(res["body"]), Charsets.UTF_8))
   }
 
+  @Test
+  fun aByteThatGoesAfterTheAnswerBeginsNoLimit() {
+    var sent: InputStream? = null
+    val res = Transfer.timed(ctx(client(map("idle", 100)), true),
+      fetchdef("PUT", ByteArrayInputStream(ByteArray(9)), "write")) { def ->
+      sent = def["body"] as InputStream
+      map("status", 200, "body", ByteArrayInputStream(ByteArray(4)))
+    } as Map<*, *>
+    assertEquals(0, sent!!.read())
+    Thread.sleep(400)
+    assertEquals(4, read(res["body"]).size)
+  }
+
   // The timeout feature's deadline is replaced by the limits on a transfer,
   // and still bounds a record request.
   @Test
@@ -687,6 +720,26 @@ class TransferTest {
 
   private fun faulted(faults: Transfer.Faults, ctx: Context, answer: Any?): Any? =
     faults.apply(ctx, answer, fetchdef("GET", null, "read"))
+
+  @Test
+  fun aBodyWhoseRequestHasEndedOpensItsSourceNoMore() {
+    val opened = AtomicInteger()
+    val source = object : BinarySourceBase("bytes", null, null) {
+      override val size = 4L
+
+      override val replayable = true
+
+      override fun openAt(ctx: Context?, offset: Long): InputStream {
+        opened.incrementAndGet()
+        return ByteArrayInputStream(ByteArray(4))
+      }
+    }
+    val plan = BodyPlan(listOf(source), null)
+    val body = plan.open(null)
+    plan.release()
+    assertThrows(IOException::class.java) { body.read(ByteArray(4), 0, 4) }
+    assertEquals(0, opened.get())
+  }
 
   @Test
   fun aBodyCutFailsAfterItsBytesOnce() {

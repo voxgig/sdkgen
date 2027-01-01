@@ -72,7 +72,9 @@ class ValidateFeature extends BaseFeature("validate", "0.0.1", true) {
   // storing the error here rejects the operation before the request is built -
   // the same seam rbac uses one stage earlier through ctx.out["point"].
   override def preSpec(ctx: Context): Unit = {
-    if (!this.active || !this.request) return
+    // A link that the entity's record holds is used with no request of its own.
+    if (!this.active || !this.request ||
+      (ctx.transfer != null && java.lang.Boolean.TRUE == ctx.transfer.get("held"))) return
 
     val opname = opName(ctx)
     val opspec = opSpec(ctx, opname)

@@ -5,6 +5,7 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -12,24 +13,34 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.WeakHashMap;
+import java.util.concurrent.Future;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import JAVAPACKAGE.core.BinaryDelegate;
+import JAVAPACKAGE.core.BinaryMock;
 import JAVAPACKAGE.core.BinarySourceBase;
 import JAVAPACKAGE.core.Config;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Control;
 import JAVAPACKAGE.core.Response;
 import JAVAPACKAGE.core.Schema;
+import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.core.SdkError;
+import JAVAPACKAGE.feature.binary.BinarySession;
 import JAVAPACKAGE.utility.Binary;
 import JAVAPACKAGE.utility.BodyPlan;
+import JAVAPACKAGE.utility.Fetcher;
+import JAVAPACKAGE.utility.Media;
 import JAVAPACKAGE.utility.Option;
 import JAVAPACKAGE.utility.Transfer;
+import JAVAPACKAGE.utility.struct.Struct;
 
 /**
  * Moves an entity's bytes through its binary handle: ranges, conditional
@@ -61,6 +72,16 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     void update(byte[] buf, int off, int len);
 
     String digest();
+  }
+
+  /** One that is read as often as an upload in parts states it. */
+  public interface Checksum extends Hasher {
+    String digest(boolean hex);
+
+    @Override
+    default String digest() {
+      return digest(false);
+    }
   }
 
   public interface Plugin {
@@ -114,11 +135,23 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
 
   /** The resume plugin: the token check and the loop of a save() that survives a broken body. */
   public interface Resumes extends Plugin {
-    Map<String, Object> check(Context ctx, Object token, String entity, Object match,
-        String slot);
+    Map<String, Object> check(Context ctx, Object token, Call call);
 
     void receive(ResumeEnv env, Context ctx, Response response, Map<String, Object> transfer,
         Expect expect, PartSink out);
+  }
+
+  /** The indirect plugin: files at links, and the upload sessions that links open. */
+  public interface Indirect extends Plugin, Links {
+    void read(BinaryFeature feature, Call call, Map<String, Object> opts,
+        Map<String, Object> ctrl, Map<String, Object> transfer);
+
+    void write(BinaryFeature feature, Call call, Object source, Map<String, Object> opts,
+        Map<String, Object> ctrl, Map<String, Object> transfer);
+
+    /** The link as data, in the transfer's `stated`; no byte moves. */
+    void show(BinaryFeature feature, Call call, Map<String, Object> opts,
+        Map<String, Object> ctrl, Map<String, Object> transfer);
   }
 
   @FunctionalInterface
@@ -139,7 +172,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
       java.util.function.Function<String, Hasher> hasher, Expecter expect,
       java.util.function.Function<String, String[]> offeredDigest,
       java.util.function.Function<Response, InputStream> bodyOf,
-      Consumer<Response> cancelBody, String entity, Map<String, Object> match,
+      Consumer<Response> cancelBody, String entity, String url, Map<String, Object> match,
       TokenKeeper keepToken, Consumer<String> dropToken) {
 
     /** Where a caller sets the feature's option of that name. */
@@ -148,16 +181,25 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     }
   }
 
-  /**
-   * An upload session dialect: what its offset reads and appends carry, and
-   * how its answers read, over header maps with lowercase names. An offset
-   * or size is -1 when absent and Transfer.UNFIT past a safe integer.
-   */
-  public interface Dialect extends Plugin {
+  /** A protocol of upload sessions, and the revision of it that a plugin speaks. */
+  public interface Protocol extends Plugin {
     String dialect();
 
     String revision();
 
+    /** Whether the dialect says completion itself. */
+    default boolean signals() {
+      return false;
+    }
+  }
+
+  /**
+   * An upload session dialect spoken by an entity's operations: what its offset
+   * reads and appends carry, and how its answers read, over header maps with
+   * lowercase names. An offset or size is -1 when absent and Transfer.UNFIT
+   * past a safe integer.
+   */
+  public interface Dialect extends Protocol {
     Map<String, String> offsetHeaders();
 
     Map<String, String> appendHeaders(long offset, long length, boolean last);
@@ -171,19 +213,104 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
       return -1;
     }
 
-    /** Whether the dialect says completion itself, through completeOf. */
-    default boolean signals() {
-      return false;
-    }
-
     default Boolean completeOf(Map<String, String> headers) {
       return null;
     }
   }
 
-  /** The digest plugin: SHA-256 and SHA-512. */
+  /** A request of an upload session at a link's URL. */
+  public record Asked(String method, Map<String, String> headers) {}
+
+  /** The answer to one: its `record` is the JSON that a bodied() dialect speaks. */
+  public record Answer(String phase, int status, Map<String, String> headers, Object record,
+      Long size) {}
+
+  /**
+   * What an answer says of a session: an offset, size or limit is -1 when
+   * absent and Transfer.UNFIT when it cannot be read, `complete` is null where
+   * nothing is said, and `expires` is when the session ends.
+   */
+  public record Told(long offset, long size, long limit, Boolean complete, Object expires) {
+    public static final Told NOTHING = new Told(-1, -1, -1, null, null);
+  }
+
+  /** An upload session dialect spoken at a URL that an answer hands out. */
+  public interface LinkDialect extends Protocol, BinaryMock.SessionFar {
+    @Override
+    default boolean signals() {
+      return false;
+    }
+
+    Asked offset(Long size);
+
+    Asked append(long offset, long length, Long size, boolean last);
+
+    Asked abandon();
+
+    Told told(Answer answer);
+
+    /** Each append but the last is a multiple of this, and none is over most(). */
+    default long grain() {
+      return 1;
+    }
+
+    default long most() {
+      return Long.MAX_VALUE;
+    }
+
+    /** False where it takes no empty file. */
+    default boolean empty() {
+      return true;
+    }
+
+    /** Whether each of its requests states the size of the file. */
+    default boolean sized() {
+      return false;
+    }
+
+    default boolean bodied() {
+      return false;
+    }
+
+    /** Whether a status outside 2xx says that a part of the file is held. */
+    default boolean partial(int status) {
+      return false;
+    }
+  }
+
+  /** One send() of an upload in parts. */
+  public record Sending(BinaryFeature feature, SdkEntity entity, Context ctx,
+      BinarySession.State state, BinarySourceBase source, Map<String, Object> transfer,
+      Map<String, Object> ctrl) {}
+
+  /** What a token holds beside the names of its entity and dialect, and the record's key. */
+  public record PartsToken(Map<String, Object> token, Object key) {}
+
+  public record PartsResumed(SdkEntity next, BinarySession.State state, Object key) {}
+
+  /** The plugin of uploads in parts, which counts for itself. */
+  public interface Parts extends Plugin {
+    BinarySession.Way way(Sending to);
+
+    /** The state of an entity after a create or a load of its record. */
+    BinarySession.State found(Context ctx, BinarySession.State state);
+
+    /** The state of the record that an entity stands for now. */
+    BinarySession.State counted(SdkEntity entity, Context ctx, BinarySession.State state);
+
+    PartsToken token(SdkEntity entity, Context ctx, BinarySession.State state);
+
+    PartsResumed resume(SdkEntity entity, Context ctx, Map<String, Object> token,
+        Function<String, SdkError> invalid);
+
+    BinaryMock.PartsFar far();
+  }
+
+  /** The digest plugin: SHA-256 and SHA-512 for a file, and the hashes that an API asks for. */
   public interface Digests extends Plugin {
     Hasher hasher(String algorithm);
+
+    Checksum checksum(String name);
   }
 
   @FunctionalInterface
@@ -226,6 +353,9 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
       p.put("count", this.transfer.get("count"));
       p.put("total", this.transfer.get("total"));
       p.put("attempt", this.transfer.get("attempt"));
+      if (this.transfer.get("part") != null) {
+        p.put("part", this.transfer.get("part"));
+      }
       Object restarted = this.transfer.get("restarted");
       p.put("restarted", restarted instanceof Boolean ? restarted
           : 1 < ((Number) this.transfer.get("attempt")).intValue());
@@ -245,10 +375,19 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
   private final Map<String, Plugin> plugins = new LinkedHashMap<>();
   private final Map<Object, Map<String, Map<String, Object>>> infos =
       Collections.synchronizedMap(new WeakHashMap<>());
-  private final Map<Object, Map<String, Map<String, Object>>> tokens =
-      Collections.synchronizedMap(new WeakHashMap<>());
-  private final JAVAPACKAGE.feature.binary.BinarySession sessions =
-      new JAVAPACKAGE.feature.binary.BinarySession(this);
+  // Also the lock of what is open.
+  private final Map<Object, Map<String, SlotToken>> tokens = new WeakHashMap<>();
+  private final Map<String, WeakReference<Kept>> open = new LinkedHashMap<>();
+  private final BinarySession sessions = new BinarySession(this);
+
+  // A token, in a holder that each slot which keeps the same upload session
+  // shares: what ends the session empties it.
+  private static final class Kept {
+    private Map<String, Object> token;
+  }
+
+  // The token of a slot: `own` is what of it is this slot's, whoever filled the holder.
+  private record SlotToken(Kept kept, Map<String, Object> own) {}
 
   public BinaryFeature() {
     this.version = "0.1.0";
@@ -290,6 +429,33 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
   }
 
   @Override
+  public Links links() {
+    return indirect();
+  }
+
+  private Indirect indirect() {
+    Plugin plugin = this.plugins.get("indirect");
+    return plugin instanceof Indirect ? (Indirect) plugin : null;
+  }
+
+  @Override
+  public BinaryMock.SessionFar spoken(Object dialect) {
+    Plugin plugin = this.plugins.get(BinarySession.plugin(dialect));
+    return plugin instanceof LinkDialect ? (LinkDialect) plugin : null;
+  }
+
+  @Override
+  public BinaryMock.PartsFar parts() {
+    Plugin plugin = this.plugins.get(BinarySession.PARTS_PLUGIN);
+    return plugin instanceof Parts ? ((Parts) plugin).far() : null;
+  }
+
+  /** The driver of this client's upload sessions. */
+  public BinarySession sessions() {
+    return this.sessions;
+  }
+
+  @Override
   public Session session(JAVAPACKAGE.core.SdkEntity entity, Context entctx,
       Map<String, Object> def) {
     return this.sessions.driver(entity, entctx, def);
@@ -309,17 +475,6 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     return this.plugins.get(name);
   }
 
-  /** A transfer record of this feature's, for one run of a session's operation. */
-  public Map<String, Object> sessionTransfer() {
-    Map<String, Object> transfer = new LinkedHashMap<>();
-    transfer.put("slot", "");
-    transfer.put("direction", "write");
-    transfer.put("count", 0L);
-    transfer.put("attempt", 0);
-    transfer.put("tick", new Tick(transfer, null));
-    return transfer;
-  }
-
   @Override
   public Map<String, Object> info(Object entity, String slot) {
     Map<String, Map<String, Object>> slots = this.infos.get(entity);
@@ -329,23 +484,72 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
 
   @Override
   public Map<String, Object> token(Object entity, String slot) {
-    Map<String, Map<String, Object>> slots = this.tokens.get(entity);
-    Map<String, Object> token = slots == null ? null : slots.get(slot);
-    return token == null ? null : (Map<String, Object>) copy(token);
+    synchronized (this.tokens) {
+      SlotToken held = this.tokens.getOrDefault(entity, Map.of()).get(slot);
+      if (held == null || held.kept().token == null) {
+        return null;
+      }
+      Map<String, Object> token = new LinkedHashMap<>(held.kept().token);
+      token.putAll(held.own());
+      token.values().removeIf(Objects::isNull);
+      return (Map<String, Object>) copy(token);
+    }
   }
 
   // The slot's last kept partial, a convenience: the call that kept it also
   // has it on its error.
-  private void keepToken(Object entity, String slot, Map<String, Object> token) {
-    this.tokens.computeIfAbsent(entity, (k) -> new LinkedHashMap<>()).put(slot, token);
+  private void keepToken(Object entity, String slot, Map<String, Object> token, Kept kept,
+      Map<String, Object> own) {
+    synchronized (this.tokens) {
+      kept.token = token;
+      this.tokens.computeIfAbsent(entity, (k) -> new LinkedHashMap<>())
+          .put(slot, new SlotToken(kept, own));
+    }
+  }
+
+  /**
+   * An upload session's token, which its URL alone finds again. One that is
+   * `begun`, so of bytes that this call has not sent, gives way to any that is
+   * there, which may hold their digest. A holder that no slot has any more is
+   * let go as the next session opens.
+   */
+  public void keepSession(Object entity, String slot, Map<String, Object> token, boolean begun) {
+    synchronized (this.tokens) {
+      String url = String.valueOf(token.get("url"));
+      WeakReference<Kept> found = this.open.get(url);
+      Kept kept = found == null ? null : found.get();
+      if (kept == null) {
+        this.open.values().removeIf((held) -> held.get() == null);
+        kept = new Kept();
+        this.open.put(url, new WeakReference<>(kept));
+      }
+      Map<String, Object> own = new LinkedHashMap<>();
+      for (String name : List.of("entity", "slot", "match", "completes")) {
+        own.put(name, token.get(name));
+      }
+      keepToken(entity, slot, begun && kept.token != null ? kept.token : token, kept, own);
+    }
+  }
+
+  public void dropSession(String url) {
+    synchronized (this.tokens) {
+      WeakReference<Kept> found = this.open.remove(url);
+      Kept kept = found == null ? null : found.get();
+      if (kept != null) {
+        kept.token = null;
+      }
+    }
   }
 
   // A call forgets the slot's token only when it is that call's own partial.
   private void dropToken(Object entity, String slot, String part) {
-    Map<String, Map<String, Object>> slots = this.tokens.get(entity);
-    if (slots != null && slots.get(slot) != null && part != null
-        && part.equals(slots.get(slot).get("part"))) {
-      slots.remove(slot);
+    synchronized (this.tokens) {
+      Map<String, SlotToken> slots = this.tokens.getOrDefault(entity, Map.of());
+      SlotToken held = slots.get(slot);
+      if (held != null && held.kept().token != null && part != null
+          && part.equals(held.kept().token.get("part"))) {
+        slots.remove(slot);
+      }
     }
   }
 
@@ -368,7 +572,8 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
   }
 
   // A plain operation that moves bytes is held to the switches too; a
-  // transfer of this feature's also gets its headers.
+  // transfer of this feature's also gets its headers. By a link, those of the
+  // file are the leg's, and this request is only the one that asks for it.
   @Override
   public void preRequest(Context ctx) {
     String way = moves(ctx);
@@ -389,17 +594,11 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
         set(headers, e.getKey(), e.getValue());
       }
     }
-    if ("read".equals(transfer.get("direction"))) {
-      Object range = transfer.get("range");
-      if (range instanceof Map) {
-        set(headers, "range", rangeHeader((Map<String, Object>) range));
-      }
-      if (!Boolean.FALSE.equals(this.options.get("identity"))) {
-        set(headers, "accept-encoding", "identity");
-      }
-      if (transfer.get("ifRange") != null) {
-        set(headers, "if-range", transfer.get("ifRange"));
-      }
+    if ("link".equals(transfer.get("via"))) {
+      ((Consumer<Context>) transfer.get("before")).accept(ctx);
+    }
+    else if ("read".equals(transfer.get("direction"))) {
+      fileHeaders(transfer).forEach((name, value) -> set(headers, name, value));
     }
     else if (transfer.get("reprDigest") != null) {
       set(headers, "repr-digest", transfer.get("reprDigest"));
@@ -413,25 +612,45 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     }
   }
 
-  // What an upload's answer says of the stored version.
+  /** What a request for a file asks of it: a part, unchanged, uncoded. */
+  public Map<String, Object> fileHeaders(Map<String, Object> transfer) {
+    Map<String, Object> headers = new LinkedHashMap<>();
+    if (transfer.get("range") instanceof Map) {
+      headers.put("range", rangeHeader((Map<String, Object>) transfer.get("range")));
+    }
+    if (!Boolean.FALSE.equals(this.options.get("identity"))) {
+      headers.put("accept-encoding", "identity");
+    }
+    if (transfer.get("ifRange") != null) {
+      headers.put("if-range", transfer.get("ifRange"));
+    }
+    return headers;
+  }
+
   @Override
   public void preDone(Context ctx) {
     Map<String, Object> transfer = ctx.transfer;
-    JAVAPACKAGE.feature.binary.BinarySession.answer(transfer,
-        ctx.result == null ? null : ctx.result.headers);
+    BinarySession.answer(transfer, ctx.result == null ? null : ctx.result.headers);
     this.sessions.done(ctx);
-    if (!mine(transfer) || !"write".equals(transfer.get("direction"))) {
+    if (!mine(transfer) || !"write".equals(transfer.get("direction"))
+        || "link".equals(transfer.get("via"))) {
       return;
     }
     sent(transfer);
+    stored(transfer, ctx.result == null ? null : ctx.result.status,
+        ctx.result == null ? null : ctx.result.headers);
+  }
+
+  /** What an upload's answer says of the stored version. */
+  public void stored(Map<String, Object> transfer, Integer status, Object headers) {
     Map<String, Object> info = new LinkedHashMap<>();
-    info.put("status", ctx.result == null ? null : ctx.result.status);
+    info.put("status", status);
     info.put("size", transfer.get("count"));
-    String etag = Response.headerValue(ctx.result == null ? null : ctx.result.headers, "etag");
+    String etag = Response.headerValue(headers, "etag");
     if (!etag.isEmpty()) {
       info.put("etag", etag);
     }
-    transfer.put("status", info.get("status"));
+    transfer.put("status", status);
     transfer.put("info", info);
   }
 
@@ -458,6 +677,15 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
   }
 
   @Override
+  public Map<String, Object> link(Call call, Map<String, Object> opts,
+      Map<String, Object> ctrl) {
+    allowed(call);
+    Map<String, Object> transfer = transfer(call.slot(), call.direction(), opts, ctrl);
+    indirect().show(this, call, opts, ctrl, transfer);
+    return (Map<String, Object>) transfer.get("stated");
+  }
+
+  @Override
   public InputStream stream(Call call, Map<String, Object> opts, Map<String, Object> ctrl) {
     Streams plugin = (Streams) plugin(call, "stream", "stream()");
     Map<String, Object> transfer = read(call, opts, ctrl, null, null, "defer");
@@ -473,7 +701,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     Streams plugin = (Streams) plugin(call, "stream", "pipe()");
     Sink target = plugin.sink(call.entctx(), sink);
     read(call, opts, ctrl, null, (ctx, transfer) -> target, "sink");
-    return call.entity();
+    return call.owner();
   }
 
   @Override
@@ -511,7 +739,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
         }
       }
     }
-    return call.entity();
+    return call.owner();
   }
 
   // A save asked to continue a kept partial: its token checked against this
@@ -521,8 +749,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
       return null;
     }
     Resumes plugin = (Resumes) plugin(call, "resume", "save() with a resume token");
-    return plugin.check(call.entctx(), opts.get("resume"), call.entity().getName(),
-        call.entity().match(), call.slot());
+    return plugin.check(call.entctx(), opts.get("resume"), call);
   }
 
   @Override
@@ -563,14 +790,19 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
       }
       return plugin.sink(ctx, file, own, null);
     }, "sink");
-    return call.entity();
+    return call.owner();
   }
 
   @Override
   public Object put(Call call, Object source, Map<String, Object> opts,
       Map<String, Object> ctrl) {
     allowed(call);
-    Map<String, Object> transfer = transfer(call, opts, ctrl);
+    Map<String, Object> transfer = transfer(call.slot(), call.direction(), opts, ctrl);
+    if (call.filed() != null) {
+      indirect().write(this, call, source, opts, ctrl, transfer);
+      finish(call, transfer);
+      return call.owner();
+    }
     long size = source instanceof BinarySourceBase ? ((BinarySourceBase) source).size()
         : source instanceof byte[] ? ((byte[]) source).length : -1;
     transfer.put("total", 0 <= size ? (Object) size : null);
@@ -586,7 +818,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
 
     sent(transfer);
     finish(call, transfer);
-    return call.entity();
+    return call.owner();
   }
 
   // An upload whose body went from memory counts its bytes as sent once the
@@ -636,7 +868,8 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     }
   }
 
-  private Plugin plugin(Call call, String name, String what) {
+  /** An active plugin, or the refusal of what needs it. */
+  public Plugin plugin(Call call, String name, String what) {
     Plugin plugin = this.plugins.get(name);
     if (plugin == null) {
       throw call.entctx().makeError("binary_feature_inactive", what + " needs the binary "
@@ -645,11 +878,12 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     return plugin;
   }
 
-  private Map<String, Object> transfer(Call call, Map<String, Object> opts,
+  /** A transfer record of this feature's. */
+  public Map<String, Object> transfer(String slot, String direction, Map<String, Object> opts,
       Map<String, Object> ctrl) {
     Map<String, Object> transfer = new LinkedHashMap<>();
-    transfer.put("slot", call.slot());
-    transfer.put("direction", call.direction());
+    transfer.put("slot", slot);
+    transfer.put("direction", direction);
     transfer.put("count", 0L);
     transfer.put("attempt", 0);
     for (String key : List.of("ifMatch", "ifNoneMatch")) {
@@ -657,10 +891,47 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
         transfer.put(key, opts.get(key));
       }
     }
+    if ("read".equals(direction)) {
+      transfer.put("ready", (Transfer.Ready) (ctx, method, ask) ->
+          ready(ctx, transfer, method, ask));
+    }
     Object progress = ctrl == null ? null : ctrl.get("progress");
     transfer.put("tick", new Tick(transfer,
         progress instanceof Consumer ? (Consumer<Map<String, Object>>) progress : null));
     return transfer;
+  }
+
+  /**
+   * The API answers for a file that is still to be made with status 202 and a
+   * time to wait. A GET is then sent again, after `idle` at the latest, and in
+   * one call fewer times than `attempts`.
+   */
+  public Object ready(Context ctx, Map<String, Object> transfer, String method,
+      Supplier<Object> ask) {
+    long attempts = BinarySession.option(this.options.get("attempts"), BinarySession.ATTEMPTS);
+    for (;;) {
+      Object answer = ask.get();
+      long wait = 202 != FeatureOptions.fresStatus(answer) || !"GET".equalsIgnoreCase(method) ? -1
+          : Media.retryAfterMs(Response.headerValue(Struct.getprop(answer, "headers"),
+              "retry-after"), System.currentTimeMillis());
+      Object before = transfer.get("waits");
+      int waits = 1 + (before instanceof Number ? ((Number) before).intValue() : 0);
+      if (wait < 0 || attempts <= waits) {
+        return answer;
+      }
+      transfer.put("waits", waits);
+      Fetcher.release(answer);
+      pause(ctx, wait, ctx.ctrl.signal);
+    }
+  }
+
+  /** Waits as long as an answer asks, after `idle` at the latest. */
+  public void pause(Context ctx, long wait, Future<?> signal) {
+    long idle = Transfer.limits(ctx)[1];
+    long ms = Math.min(0 < idle ? Math.min(wait, idle) : wait, Integer.MAX_VALUE);
+    if (FeatureOptions.fwait(null, signal == null ? null : Map.of("signal", signal), (int) ms)) {
+      throw ctx.makeError("request_aborted", "request aborted");
+    }
   }
 
   private static Map<String, Object> withTransfer(Map<String, Object> ctrl,
@@ -681,7 +952,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
       throw call.entctx().makeError("binary_range_invalid", "A range is { start, length } "
           + "or { last }, in whole bytes, with length and last at least 1.");
     }
-    Map<String, Object> transfer = transfer(call, opts, ctrl);
+    Map<String, Object> transfer = transfer(call.slot(), call.direction(), opts, ctrl);
     if (range != null) {
       transfer.put("range", new LinkedHashMap<>((Map<String, Object>) range));
     }
@@ -698,7 +969,12 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     transfer.put("receive", (BiConsumer<Context, Response>) (ctx, response) ->
         receive(ctx, response, transfer, sink, mode));
 
-    call.run(call.select(), withTransfer(ctrl, transfer));
+    if (call.filed() != null) {
+      indirect().read(this, call, opts, ctrl, transfer);
+    }
+    else {
+      call.run(call.select(), withTransfer(ctrl, transfer));
+    }
 
     if (!"defer".equals(mode)) {
       finish(call, transfer);
@@ -715,7 +991,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
   private void record(Call call, Map<String, Object> transfer) {
     Object info = transfer.get("info");
     if (info instanceof Map) {
-      this.infos.computeIfAbsent(call.entity(), (k) -> new LinkedHashMap<>())
+      this.infos.computeIfAbsent(call.owner(), (k) -> new LinkedHashMap<>())
           .put(call.slot(), (Map<String, Object>) info);
     }
   }
@@ -776,15 +1052,18 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
   private ResumeEnv resumeEnv(Context ctx, Map<String, Object> transfer) {
     Digests digests = this.plugins.get("digest") instanceof Digests
         ? (Digests) this.plugins.get("digest") : null;
-    Object entity = ctx.entity;
+    Far far = transfer.get("owner") instanceof Far ? (Far) transfer.get("owner") : null;
+    Object owner = far == null ? ctx.entity : far;
     String slot = String.valueOf(transfer.get("slot"));
     return new ResumeEnv(this.options, digests != null,
         (algorithm) -> digests == null ? null : digests.hasher(algorithm),
         (c, response, t) -> expect(c, response, t, "sink"),
         BinaryFeature::offeredDigest, BinaryFeature::bodyOf, BinaryFeature::cancelBody,
-        ctx.entity == null ? null : ctx.entity.getName(),
+        far != null ? "link" : ctx.entity == null ? null : ctx.entity.getName(),
+        far == null ? null : far.url(),
         ctx.match == null ? new LinkedHashMap<>() : (Map<String, Object>) copy(ctx.match),
-        (token) -> keepToken(entity, slot, token), (part) -> dropToken(entity, slot, part));
+        (token) -> keepToken(owner, slot, token, new Kept(), Map.of()),
+        (part) -> dropToken(owner, slot, part));
   }
 
   // The checks an answer must pass before a byte of it is taken, and what
@@ -808,7 +1087,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     }
 
     String type = Transfer.answeredFile(ctx, headers,
-        !Boolean.FALSE.equals(this.options.get("identity")));
+        !Boolean.FALSE.equals(this.options.get("identity")), (String) transfer.get("media"));
     boolean encoded = !Transfer.contentCoding(headers).isEmpty();
     info.put("type", type);
 
@@ -869,8 +1148,13 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
           + " bytes exceeds " + Option.path("limit.buffer") + " (" + max + " bytes)");
     }
 
-    String[] named = offeredDigest(Response.headerValue(headers, "content-digest"));
-    if (named == null && 206 != status) {
+    // Of the whole file: what its link states, and a Repr-Digest.
+    boolean whole = 200 == status;
+    String[] named = whole ? (String[]) transfer.get("digest") : null;
+    if (named == null) {
+      named = offeredDigest(Response.headerValue(headers, "content-digest"));
+    }
+    if (named == null && whole) {
       named = offeredDigest(Response.headerValue(headers, "repr-digest"));
     }
     // Both digest fields cover the coded bytes (RFC 9530), and a coded answer

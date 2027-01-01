@@ -4,12 +4,14 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.net.URLDecoder;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
@@ -20,6 +22,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.IntConsumer;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 import JAVAPACKAGE.core.Context;
@@ -41,6 +44,8 @@ public final class Transfer {
 
   // The shortest text in a URL's query that is taken for a secret by its length.
   private static final int SECRET_LENGTH = 16;
+  private static final int STATED_LENGTH = 8;
+  private static final Pattern NUMBER = Pattern.compile("^\\d+(\\.\\d+)?$");
 
   private static final Pattern MEDIA_TYPE = Pattern.compile(
       "^(application|audio|font|image|message|model|multipart|text|video)/");
@@ -58,20 +63,53 @@ public final class Transfer {
 
   /** A fetch definition already timed, so a second wrapper leaves it alone. */
   static final class TimedDef extends LinkedHashMap<String, Object> {
-    TimedDef(Map<String, Object> def) {
+    private final Clock clock;
+
+    TimedDef(Map<String, Object> def, Clock clock) {
       super(def);
+      this.clock = clock;
     }
+  }
+
+  /** What the SDK's own transport is given to tell as each piece goes of a body in memory. */
+  static final class TransferClock {
+    volatile UnaryOperator<InputStream> ticking;
+  }
+
+  // The bytes that such a body counts as one piece by.
+  private static final int PIECE = 1 << 16;
+
+  private static long unseenPieces(Object body) {
+    long size = body instanceof byte[] ? ((byte[]) body).length
+        : body instanceof String ? ((String) body).getBytes(StandardCharsets.UTF_8).length : 0;
+    return (size + PIECE - 1) / PIECE;
   }
 
   private Transfer() {}
 
   // The transfer record a request carries: the fetch definition's mark, else
-  // the call's own.
+  // the call's own. A call by a link also sends the request that asks for the
+  // link, which carries none: its record is the leg's, while one is on its way.
   public static Map<String, Object> transferOf(Context ctx, Map<String, Object> fetchdef) {
     Object mark = fetchdef == null ? null : fetchdef.get("transfer");
     if (mark instanceof Map) {
       return (Map<String, Object>) mark;
     }
+    Map<String, Object> own = callTransfer(ctx);
+    return own != null && "link".equals(own.get("via")) && !Boolean.TRUE.equals(own.get("leg"))
+        ? null : own;
+  }
+
+  /**
+   * A call's own way of sending its request again while the answer says that the
+   * file is not ready: the call, the request's method, and what sends it.
+   */
+  @FunctionalInterface
+  public interface Ready {
+    Object ask(Context ctx, String method, Supplier<Object> ask);
+  }
+
+  public static Map<String, Object> callTransfer(Context ctx) {
     if (ctx == null) {
       return null;
     }
@@ -120,14 +158,17 @@ public final class Transfer {
   // The bytes a transfer moved, for a record of it; never the bytes themselves.
   // A stream handed to the caller is recorded as handed over, with no count.
   public static Map<String, Object> moved(Context ctx) {
-    Map<String, Object> transfer = transferOf(ctx, null);
+    Map<String, Object> transfer = callTransfer(ctx);
     if (transfer == null) {
       return null;
     }
+    Map<String, Object> out = new LinkedHashMap<>();
+    out.put("slot", String.valueOf(transfer.getOrDefault("slot", "")));
+    out.put("direction", String.valueOf(transfer.getOrDefault("direction", "")));
+    if ("link".equals(transfer.get("via"))) {
+      out.put("via", "link");
+    }
     if (Boolean.TRUE.equals(transfer.get("streamed"))) {
-      Map<String, Object> out = new LinkedHashMap<>();
-      out.put("slot", String.valueOf(transfer.getOrDefault("slot", "")));
-      out.put("direction", String.valueOf(transfer.getOrDefault("direction", "")));
       out.put("streamed", true);
       return out;
     }
@@ -143,13 +184,12 @@ public final class Transfer {
           : body instanceof String ? ((String) body).getBytes(
               java.nio.charset.StandardCharsets.UTF_8).length : 0;
     }
-    Map<String, Object> out = new LinkedHashMap<>();
-    out.put("slot", String.valueOf(transfer.getOrDefault("slot", "")));
-    out.put("direction", String.valueOf(transfer.getOrDefault("direction", "")));
     out.put("bytes", bytes);
     return out;
   }
 
+  /** The body that a mock answers beside a record: neither a text nor a file. */
+  public static final byte[] STAND_IN = "not-used".getBytes(StandardCharsets.UTF_8);
 
   /** Digits that do not fit a safe integer, from {@link #headerInteger}. */
   public static final long UNFIT = -2;
@@ -271,19 +311,28 @@ public final class Transfer {
     return false;
   }
 
-  // What a file answer must be before a byte of it is taken: uncoded where
-  // identity holds, and of a type the operation declares. Its essence.
   public static String answeredFile(Context ctx, Object headers, boolean identity) {
+    return answeredFile(ctx, headers, identity, null);
+  }
+
+  // What a file answer must be before a byte of it is taken: uncoded where
+  // identity holds, and of a type the operation, or its link, declares. A link
+  // that takes any type takes a file whose server states none. Its essence.
+  public static String answeredFile(Context ctx, Object headers, boolean identity,
+      String linked) {
     String coding = contentCoding(headers);
     if (!coding.isEmpty() && identity) {
       throw ctx.makeError("binary_type_unexpected", "The server answered a file compressed ("
           + "content-encoding " + coding + "), which a file transfer never decodes.");
     }
     String type = essence(JAVAPACKAGE.core.Response.headerValue(headers, "content-type"));
-    if (!declaredType(ctx.point, type)) {
-      Object res = ctx.point == null ? null : ctx.point.get("response");
+    Map<String, Object> point = linked == null ? ctx.point
+        : Map.of("response", Map.of("media", linked));
+    if (!"*/*".equals(linked) && !declaredType(point, type)) {
+      Object res = point == null ? null : point.get("response");
       throw ctx.makeError("binary_type_unexpected", "The server answered "
-          + (type.isEmpty() ? "no media type" : type) + " where the operation declares "
+          + (type.isEmpty() ? "no media type" : type) + " where the "
+          + (linked == null ? "operation" : "link") + " declares "
           + essence(res instanceof Map ? ((Map<String, Object>) res).get("media") : null) + ".");
     }
     return type;
@@ -326,7 +375,7 @@ public final class Transfer {
       for (String pair : query.split("&")) {
         String[] field = pair.split("=", 2);
         String value = field.length < 2 ? "" : decoded(field[1]);
-        if (secretValue(ctx, decoded(field[0]), value)) {
+        if (secretValue(ctx, decoded(field[0]), value, SECRET_LENGTH)) {
           forms.add(value);
         }
       }
@@ -340,7 +389,7 @@ public final class Transfer {
 
   // A capability URL on another origin is a secret of this call from the
   // moment it is seen.
-  static void registerCapability(Context ctx, URI url) {
+  public static void registerCapability(Context ctx, URI url) {
     if (ctx == null || ctx.utility == null || ctx.utility.cleanAddCall == null) {
       return;
     }
@@ -349,19 +398,41 @@ public final class Transfer {
     }
   }
 
+  // What a link states as a header or a form field is a secret of its call too,
+  // but for a media type, a short word, or a number whose name does not say so.
+  public static void registerStated(Context ctx, Map<String, Object> stated) {
+    if (stated == null || ctx == null || ctx.utility == null || ctx.utility.cleanAddCall == null) {
+      return;
+    }
+    for (Map.Entry<String, Object> e : stated.entrySet()) {
+      String value = Plain.wireText(e.getValue());
+      List<String> held = new ArrayList<>();
+      for (String part : SPACE.split(value)) {
+        if (!part.isEmpty() && secretValue(ctx, e.getKey(), part,
+            NUMBER.matcher(part).matches() ? Integer.MAX_VALUE : STATED_LENGTH)) {
+          held.add(part);
+        }
+      }
+      if (!held.isEmpty()) {
+        held.add(0, value);
+        held.forEach((form) -> ctx.utility.cleanAddCall.apply(ctx, form));
+      }
+    }
+  }
+
   // By its name, or as text too long for a word. A signed URL states plain
   // values too, such as `host` and `3600`, which a mask would hide wherever
   // they occur.
-  private static boolean secretValue(Context ctx, String name, String value) {
+  private static boolean secretValue(Context ctx, String name, String value, int length) {
     return (ctx.utility.cleanSecret != null && ctx.utility.cleanSecret.apply(ctx, name, ""))
-        || (SECRET_LENGTH <= value.length() && !SPACE.matcher(value).find()
+        || (length <= value.length() && !SPACE.matcher(value).find()
             && !MEDIA_TYPE.matcher(value).find());
   }
 
   // A Location an answer gives on another origin than the request's names a
   // resource there, such as an upload session: a capability from the moment
   // the answer arrives.
-  static void registerLocation(Context ctx, Object requested, Object response) {
+  public static void registerLocation(Context ctx, Object requested, Object response) {
     Object headers = response instanceof Map ? ((Map<String, Object>) response).get("headers")
         : null;
     String location = JAVAPACKAGE.core.Response.headerValue(headers, "location");
@@ -369,13 +440,13 @@ public final class Transfer {
       return;
     }
     try {
-      URI from = new URI(String.valueOf(requested));
-      URI to = from.resolve(location);
-      if (to.getHost() != null && !origin(to).equals(origin(from))) {
+      URI from = URI.create(String.valueOf(requested));
+      URI to = Fetcher.resolveLocation(from, location);
+      if (!origin(to).equals(origin(from))) {
         registerCapability(ctx, to);
       }
     }
-    catch (Exception err) {
+    catch (IllegalArgumentException err) {
       // Not a URL: nothing to register.
     }
   }
@@ -385,39 +456,108 @@ public final class Transfer {
     return host != null && LOOPBACK.contains(host.toLowerCase(Locale.ROOT));
   }
 
+  /** Scheme, host and port, the scheme's own port made explicit. */
   public static String origin(URI uri) {
     String scheme = String.valueOf(uri.getScheme()).toLowerCase(Locale.ROOT);
     int port = uri.getPort() < 0 ? ("https".equals(scheme) ? 443 : 80) : uri.getPort();
-    return scheme + "://" + String.valueOf(uri.getHost()).toLowerCase(Locale.ROOT) + ":" + port;
+    String host = uri.getHost() == null ? String.valueOf(uri.getRawAuthority()) : uri.getHost();
+    return scheme + "://" + host.toLowerCase(Locale.ROOT) + ":" + port;
+  }
+
+  public static boolean hostListed(Context ctx, URI url) {
+    if (url.getHost() == null) {
+      return false;
+    }
+    List<String> hosts = hosts(ctx);
+    String host = url.getHost().toLowerCase(Locale.ROOT);
+    return hosts.contains(host) || (0 <= url.getPort() && hosts.contains(host + ":"
+        + url.getPort()));
+  }
+
+  // Why a file transfer may not go from one URL to another, whatever their hosts.
+  // The JDK client reaches none that java.net.URI cannot read, as with an underscore.
+  private static String urlRefusal(URI from, URI to) {
+    String scheme = String.valueOf(to.getScheme()).toLowerCase(Locale.ROOT);
+    if (!"http".equals(scheme) && !"https".equals(scheme)) {
+      return "it leaves http and https";
+    }
+    if (from != null && "https".equalsIgnoreCase(from.getScheme()) && "http".equals(scheme)) {
+      return "it leaves https for http";
+    }
+    return to.getHost() == null ? "its host is one that Java's HTTP client does not reach" : null;
+  }
+
+  // Why a file transfer may not reach a URL on another origin.
+  private static String hostRefusal(Context ctx, URI from, URI to) {
+    boolean listed = hostListed(ctx, to);
+    if (!hosts(ctx).isEmpty() && !listed) {
+      return "its host is not one the binary feature's hosts option names";
+    }
+    if ("http".equalsIgnoreCase(to.getScheme()) && !listed
+        && !(from != null && loopback(from) && loopback(to))) {
+      return "another origin is reached only over https";
+    }
+    return null;
   }
 
   /** Why a file transfer may not take a redirect hop, or null. */
   public static String hopRefusal(Context ctx, Map<String, Object> transfer,
       Map<String, Object> fetchdef, URI from, URI to) {
-    String scheme = String.valueOf(to.getScheme()).toLowerCase(Locale.ROOT);
-    if (!"http".equals(scheme) && !"https".equals(scheme)) {
-      return "it leaves http and https";
+    String why = urlRefusal(from, to);
+    if (why != null || origin(from).equals(origin(to))) {
+      return why;
     }
-    if ("https".equalsIgnoreCase(from.getScheme()) && "http".equals(scheme)) {
-      return "it leaves https for http";
+    return isUpload(transfer, fetchdef) && !hostListed(ctx, to)
+        ? "an upload never follows a redirect to another origin" : hostRefusal(ctx, from, to);
+  }
+
+  /**
+   * Why a file transfer may not go to the URL a link states, or null. `from` is
+   * the request that answered the link, where its URL can be read. An upload
+   * may go to another origin: the API's own answer names it.
+   */
+  public static String linkRefusal(Context ctx, URI from, URI to) {
+    String why = urlRefusal(from, to);
+    if (why != null) {
+      return why;
     }
-    if (origin(from).equals(origin(to))) {
-      return null;
+    if (to.getRawUserInfo() != null) {
+      return "it holds a user name or a password";
     }
-    List<String> hosts = hosts(ctx);
-    String host = String.valueOf(to.getHost()).toLowerCase(Locale.ROOT);
-    String hostport = to.getPort() < 0 ? host : host + ":" + to.getPort();
-    boolean listed = hosts.contains(host) || hosts.contains(hostport);
-    if (isUpload(transfer, fetchdef) && !listed) {
-      return "an upload never follows a redirect to another origin";
+    return from != null && origin(from).equals(origin(to)) ? null : hostRefusal(ctx, from, to);
+  }
+
+  // A match whatever its keys' order and its numbers' types.
+  private static Object sorted(Object val) {
+    if (val instanceof Map) {
+      Map<String, Object> out = new TreeMap<>();
+      ((Map<?, ?>) val).forEach((key, item) -> out.put(String.valueOf(key), sorted(item)));
+      return out;
     }
-    if (!hosts.isEmpty() && !listed) {
-      return "its host is not one the binary feature's hosts option names";
+    if (val instanceof List) {
+      List<Object> out = new ArrayList<>();
+      ((List<?>) val).forEach((item) -> out.add(sorted(item)));
+      return out;
     }
-    if ("http".equals(scheme) && !listed && !(loopback(from) && loopback(to))) {
-      return "another origin is reached only over https";
+    if (!(val instanceof Number)) {
+      return val;
     }
-    return null;
+    try {
+      return new BigDecimal(val.toString()).stripTrailingZeros();
+    }
+    catch (NumberFormatException err) {
+      return val;
+    }
+  }
+
+  /**
+   * Whether a token's match is the call's. The token that an error carries is a
+   * cleaned copy, its match too.
+   */
+  public static boolean sameMatch(Context ctx, Object held, Object match) {
+    Object theirs = sorted(held instanceof Map ? held : Map.of());
+    Object mine = match instanceof Map ? match : Map.of();
+    return theirs.equals(sorted(mine)) || theirs.equals(sorted(ctx.utility.clean.apply(ctx, mine)));
   }
 
   static SdkError redirectRefused(Context ctx, int status, String why) {
@@ -552,7 +692,8 @@ public final class Transfer {
       Object raw = answer.get("stream") != null ? answer.get("stream") : answer.get("body");
       Object status = answer.get("status");
       int code = status instanceof Number ? ((Number) status).intValue() : -1;
-      if (!(raw instanceof InputStream || raw instanceof byte[]) || code < 200 || 300 <= code) {
+      if (!(raw instanceof InputStream || raw instanceof byte[]) || STAND_IN == raw || code < 200
+          || 300 <= code) {
         return res;
       }
       Map<String, Map<String, Object>> apply = new LinkedHashMap<>();
@@ -678,20 +819,32 @@ public final class Transfer {
    * connect ends there, as on a platform fetch. A blocking call cannot be
    * timed from inside: a watchdog thread interrupts the thread it holds and
    * closes the body, and the wrapper answers the expiry. The same watchdog
-   * polls the caller's signal, so a cancellation stops a body the server is
-   * not reading.
+   * polls the caller's signal, and the definition's own is done with either, so
+   * that a retry beneath ends as well. Where no `told` is given, nothing tells
+   * how far a body held in memory has got, so its answer has the time that its
+   * bytes may take.
    */
   public static Object timed(Context ctx, Map<String, Object> fetchdef,
       Function<Map<String, Object>, Object> send) {
+    return timed(ctx, fetchdef, send, null);
+  }
+
+  static Object timed(Context ctx, Map<String, Object> fetchdef,
+      Function<Map<String, Object>, Object> send, TransferClock told) {
+    if (told != null && fetchdef instanceof TimedDef) {
+      ((TimedDef) fetchdef).clock.toldBy(told);
+    }
     long[] limits = limits(ctx);
-    java.util.concurrent.Future<?> signal = ctx == null || ctx.ctrl == null ? null
-        : ctx.ctrl.signal;
+    Object given = fetchdef.get("signal");
+    Future<?> signal = given instanceof Future ? (Future<?>) given
+        : ctx == null || ctx.ctrl == null ? null : ctx.ctrl.signal;
     if (fetchdef instanceof TimedDef || (limits[0] <= 0 && limits[1] <= 0 && signal == null)) {
       return send.apply(fetchdef);
     }
     Clock clock = new Clock(ctx, limits[0], limits[1], signal);
 
-    TimedDef def = new TimedDef(fetchdef);
+    TimedDef def = new TimedDef(fetchdef, clock);
+    def.put("signal", clock.over);
     Object body = def.get("body");
     if (body instanceof InputStream) {
       def.put("body", clock.ticking((InputStream) body));
@@ -704,12 +857,16 @@ public final class Transfer {
       });
     }
 
-    clock.start();
+    clock.start(unseenPieces(body));
+    if (told != null) {
+      clock.toldBy(told);
+    }
     Object res;
     try {
       res = send.apply(def);
     }
     catch (RuntimeException err) {
+      clock.cancelled();
       SdkError expired = clock.sent();
       if (expired != null) {
         return expired;
@@ -742,12 +899,23 @@ public final class Transfer {
     return out;
   }
 
+  /** A signal of an exchange's own, which is done with the caller's as well. */
+  public static CompletableFuture<Void> following(Future<?> caller) {
+    return new CompletableFuture<>() {
+      @Override
+      public boolean isDone() {
+        return super.isDone() || (caller != null && caller.isDone());
+      }
+    };
+  }
+
   // The watchdog of one exchange.
   private static final class Clock {
     private final Context ctx;
     private final long connect;
     private final long idle;
-    private final java.util.concurrent.Future<?> signal;
+    private final Future<?> signal;
+    final CompletableFuture<Void> over;
     private ScheduledFuture<?> timer;
     private ScheduledFuture<?> poll;
     private volatile SdkError expired;
@@ -757,35 +925,54 @@ public final class Transfer {
     private boolean released;
     private boolean done;
 
-    Clock(Context ctx, long connect, long idle, java.util.concurrent.Future<?> signal) {
+    Clock(Context ctx, long connect, long idle, Future<?> signal) {
       this.ctx = ctx;
       this.connect = connect;
       this.idle = idle;
       this.signal = signal;
+      this.over = following(signal);
     }
 
-    synchronized void start() {
+    synchronized void start(long unseen) {
       this.sender = Thread.currentThread();
-      arm("connect");
+      if (0 < unseen) {
+        arm("idle", unseen, this.connect);
+      }
+      else {
+        arm("connect");
+      }
       if (this.signal != null) {
         this.poll = WATCH.scheduleWithFixedDelay(this::cancelled, 0, 20, TimeUnit.MILLISECONDS);
       }
     }
 
-    private void cancelled() {
-      if (this.signal.isDone()) {
+    // Looked at by the watchdog, and once more where the send failed: it can see the
+    // caller's signal first.
+    void cancelled() {
+      if (this.signal != null && this.signal.isDone()) {
         fire(this.ctx == null ? new SdkError("request_aborted", "The request was cancelled.", null)
             : this.ctx.makeError("request_aborted", "The request was cancelled."));
       }
     }
 
-    private synchronized void arm(String kind) {
+    // The transport is there, which begins its connection now.
+    synchronized void toldBy(TransferClock told) {
+      told.ticking = this::ticking;
+      arm("connect");
+    }
+
+    private void arm(String kind) {
+      arm(kind, 1, 0);
+    }
+
+    private synchronized void arm(String kind, long times, long more) {
       if (this.timer != null) {
         this.timer.cancel(false);
       }
       long ms = "connect".equals(kind) ? this.connect : this.idle;
       if (this.expired == null && !this.done && 0 < ms) {
-        this.timer = WATCH.schedule(() -> expire(kind, ms), ms, TimeUnit.MILLISECONDS);
+        this.timer = WATCH.schedule(() -> expire(kind, ms), (long) ((double) ms * times + more),
+            TimeUnit.MILLISECONDS);
       }
     }
 
@@ -798,6 +985,7 @@ public final class Transfer {
         return;
       }
       this.expired = err;
+      this.over.complete(null);
       if (this.poll != null) {
         this.poll.cancel(false);
       }
@@ -823,8 +1011,12 @@ public final class Transfer {
       }
     }
 
-    void moved() {
-      arm("idle");
+    // A piece of the request's body went. One can go after its answer has come, which
+    // begins no limit.
+    private synchronized void moved() {
+      if (this.sender != null) {
+        arm("idle");
+      }
     }
 
     // The send returned or threw: the expiry, if one came, with the
@@ -910,7 +1102,7 @@ public final class Transfer {
             throw clock.expired;
           }
           clock.holdReader(Thread.currentThread());
-          clock.moved();
+          clock.arm("idle");
           int n;
           try {
             n = source.read(buf, off, len);

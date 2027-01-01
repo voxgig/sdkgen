@@ -1,12 +1,21 @@
 package SCALAPACKAGE.utility
 
-import java.util.{LinkedHashMap, Map => JMap}
+import java.util.{LinkedHashMap, List => JList, Map => JMap}
 import SCALAPACKAGE.core._
 
+// The operation that hands out a link to a slot's bytes. `session` names the
+// kinds of upload session that the link to a write can open, null for none.
+final case class BinaryLinkDef(op: String, action: String, session: JList[String])
+
 // A slot the entity component derived from the model: the action whose
-// points move its bytes ("" for the entity's own), and the operations that
-// read and write them (null for none).
-final case class BinarySlotDef(action: String, read: String, write: String)
+// points move its bytes ("" for the entity's own), the operations that read
+// and write them (null for none), the most bytes that write takes (-1 where it
+// states none), and, by direction, the links to them.
+final case class BinarySlotDef(action: String, read: String, write: String, max: Long = -1L,
+    link: JMap[String, BinaryLinkDef] = JMap.of()) {
+
+  def op(way: String): String = if ("read" == way) read else write
+}
 
 // An entity's named bytes. Each call is one run of the entity's own
 // operation on the slot's point. In core only whole, in-memory bodies move;
@@ -29,16 +38,17 @@ class BinaryHandle[E <: SdkEntity](entity: E, entctx: Context, slots: JMap[Strin
     val transfer = new LinkedHashMap[String, Object]()
     transfer.put("slot", slot)
     transfer.put("direction", "read")
-    run(c.op, c.select, withTransfer(ctrl, transfer))
+    c.run(c.select, withTransfer(ctrl, transfer))
     transfer.get("bytes") match {
       case b: Array[Byte] => b
       case _ => Array.emptyByteArray
     }
   }
 
-  // Sends a source as the slot's body; resolves to the entity.
+  // Sends a source as the slot's body, or the rest of it to the upload session
+  // of the token given as `resume`; resolves to the entity.
   def put(source: Object, opts: JMap[String, Object] = null, ctrl: JMap[String, Object] = null): E = {
-    val c = call("write")
+    val c = if (opts == null || opts.get("resume") == null) call("write", source, opts) else resumed()
     val f = feature(null)
     if (f != null) return f.put(c, source, opts, ctrl).asInstanceOf[E]
     val transfer = new LinkedHashMap[String, Object]()
@@ -46,46 +56,57 @@ class BinaryHandle[E <: SdkEntity](entity: E, entctx: Context, slots: JMap[Strin
     transfer.put("direction", "write")
     val reqdata = new LinkedHashMap[String, Object](c.select)
     reqdata.put(Media.RawBody, source)
-    run(c.op, reqdata, withTransfer(ctrl, transfer))
+    c.run(reqdata, withTransfer(ctrl, transfer))
     entity
+  }
+
+  // Where the slot's bytes move, for a caller that moves them itself: a
+  // capability, so a secret. The entity's record is left as it is.
+  def link(way: String, opts: JMap[String, Object] = null, ctrl: JMap[String, Object] = null): JMap[String, Object] = {
+    val c = linked(way)
+    feature("link").link(c, opts, ctrl)
   }
 
   // The body as it arrives, at constant memory: an InputStream whose last
   // read verifies the length and the digest.
-  def stream(opts: JMap[String, Object] = null, ctrl: JMap[String, Object] = null): java.io.InputStream =
-    feature("stream").stream(call("read"), opts, ctrl)
+  def stream(opts: JMap[String, Object] = null, ctrl: JMap[String, Object] = null): java.io.InputStream = {
+    val c = call("read")
+    feature("stream").stream(c, opts, ctrl)
+  }
 
-  def open(opts: JMap[String, Object] = null, ctrl: JMap[String, Object] = null): java.io.InputStream =
-    feature("open").stream(call("read"), opts, ctrl)
+  def open(opts: JMap[String, Object] = null, ctrl: JMap[String, Object] = null): java.io.InputStream = {
+    val c = call("read")
+    feature("open").stream(c, opts, ctrl)
+  }
 
   // The body copied into an OutputStream or a callback; resolves to the entity.
-  def pipe(sink: Object, opts: JMap[String, Object] = null, ctrl: JMap[String, Object] = null): E =
-    feature("pipe").pipe(call("read"), sink, opts, ctrl).asInstanceOf[E]
+  def pipe(sink: Object, opts: JMap[String, Object] = null, ctrl: JMap[String, Object] = null): E = {
+    val c = call("read")
+    feature("pipe").pipe(c, sink, opts, ctrl).asInstanceOf[E]
+  }
 
   // The body written to the caller's path; resolves to the entity.
-  def save(path: Object, opts: JMap[String, Object] = null, ctrl: JMap[String, Object] = null): E =
-    feature("save").save(call("read"), path, opts, ctrl).asInstanceOf[E]
+  def save(path: Object, opts: JMap[String, Object] = null, ctrl: JMap[String, Object] = null): E = {
+    val c = call("read")
+    feature("save").save(c, path, opts, ctrl).asInstanceOf[E]
+  }
 
   // Under the server's name, once made safe; resolves to the entity.
-  def saveInto(dir: Object, opts: JMap[String, Object] = null, ctrl: JMap[String, Object] = null): E =
-    feature("saveInto").saveInto(call("read"), dir, opts, ctrl).asInstanceOf[E]
+  def saveInto(dir: Object, opts: JMap[String, Object] = null, ctrl: JMap[String, Object] = null): E = {
+    val c = call("read")
+    feature("saveInto").saveInto(c, dir, opts, ctrl).asInstanceOf[E]
+  }
 
   // What the server said of the last completed transfer of this slot.
   def info(): JMap[String, Object] = {
-    if (slotdef == null) {
-      throw entctx.makeError("binary_slot_unknown", "Entity \"" + entity.getName() +
-        "\" has no binary slot \"" + slot + "\".")
-    }
+    known()
     val f = feature(null)
     if (f == null) null else f.info(entity, slot)
   }
 
-  // The resume token of this slot's last download kept partial, if any.
+  // What resumes this slot's last partial download or session upload: a secret.
   def token(): JMap[String, Object] = {
-    if (slotdef == null) {
-      throw entctx.makeError("binary_slot_unknown", "Entity \"" + entity.getName() +
-        "\" has no binary slot \"" + slot + "\".")
-    }
+    known()
     val f = feature(null)
     if (f == null) null else f.token(entity, slot)
   }
@@ -96,19 +117,55 @@ class BinaryHandle[E <: SdkEntity](entity: E, entctx: Context, slots: JMap[Strin
     f
   }
 
-  private def call(way: String): BinaryCall = {
-    val sd = direction(way)
-    val select = new LinkedHashMap[String, Object]()
-    if ("" != sd.action) select.put("$action", sd.action)
-    new BinaryCall(entity, entctx, slot, if ("read" == way) sd.read else sd.write, select, way)
+  private def call(way: String, source: Object = null, opts: JMap[String, Object] = null): BinaryCall = {
+    val sd = known()
+    if (sd.link.get(way) != null && (sd.op(way) == null || over(sd, source, opts))) return linked(way)
+    if (sd.op(way) == null) throw refused(way, ".")
+    of(way, sd.op(way), sd.action, null)
   }
 
-  private def run(op: String, args: JMap[String, Object], ctrl: JMap[String, Object]): Object = op match {
-    case "load" => entity.load(args, ctrl)
-    case "create" => entity.create(args, ctrl)
-    case "update" => entity.update(args, ctrl)
-    case "patch" => entity.patch(args, ctrl)
-    case _ => throw Helpers.unsupportedOp(op, entity.getName())
+  private def resumed(): BinaryCall = {
+    val sd = known()
+    val link = sd.link.get("write")
+    if ((link == null || link.session == null) && (sd.write != null || link != null)) {
+      throw entctx.makeError("binary_resume_invalid", "The binary slot \"" + slot + "\" of entity \"" +
+        entity.getName() + "\" is not written in an upload session, so no token resumes a write of it.")
+    }
+    linked("write")
+  }
+
+  // More than the direct write takes, which goes by the link where this SDK can.
+  private def over(sd: BinarySlotDef, source: Object, opts: JMap[String, Object]): Boolean = {
+    if (sd.max < 0) return false
+    val src = Binary.asSource(source)
+    val size: Object = if (src != null && 0 <= src.size) java.lang.Long.valueOf(src.size)
+      else if (opts == null || sd.link.get("write").session == null) null else opts.get("size")
+    size match {
+      case n: java.lang.Number => sd.max < n.doubleValue && links
+      case _ => false
+    }
+  }
+
+  private def links: Boolean = {
+    val f = feature(null)
+    f != null && f.links() != null
+  }
+
+  // The call that gets the slot's link, filed as the one it stands for.
+  private def linked(way: String): BinaryCall = {
+    val sd = known()
+    val link = if (way == null) null else sd.link.get(way)
+    if (link == null) throw refused(way, " by a link.")
+    if (!links) throw unlinked(way)
+    val writes = if (Seq("create", "update", "patch").contains(link.op)) link.op else "update"
+    of(way, link.op, link.action, Filed(if (sd.op(way) != null) sd.op(way) else if ("read" == way) "load" else writes,
+      if ("" == slot) null else slot))
+  }
+
+  private def of(way: String, op: String, action: String, filed: Filed): BinaryCall = {
+    val select = new LinkedHashMap[String, Object]()
+    if (action != null && "" != action) select.put("$action", action)
+    new BinaryCall(entity, null, entctx, slot, op, select, way, filed)
   }
 
   private def withTransfer(ctrl: JMap[String, Object], transfer: JMap[String, Object]): JMap[String, Object] = {
@@ -117,22 +174,25 @@ class BinaryHandle[E <: SdkEntity](entity: E, entctx: Context, slots: JMap[Strin
     merged
   }
 
-  private def direction(way: String): BinarySlotDef = {
+  private def known(): BinarySlotDef = {
     if (slotdef == null) {
       throw entctx.makeError("binary_slot_unknown", "Entity \"" + entity.getName() +
         "\" has no binary slot \"" + slot + "\".")
     }
-    if (null == (if ("read" == way) slotdef.read else slotdef.write)) {
-      throw entctx.makeError("binary_slot_direction", "The binary slot \"" + slot +
-        "\" of entity \"" + entity.getName() + "\" cannot be " +
-        (if ("read" == way) "read" else "written") + ".")
-    }
     slotdef
   }
 
+  private def refused(way: String, why: String): SdkError =
+    entctx.makeError("binary_slot_direction", "The binary slot \"" + slot + "\" of entity \"" +
+      entity.getName() + "\" cannot be " + (if ("read" == way) "read" else "written") + why)
+
+  private def unlinked(way: String): SdkError =
+    entctx.makeError("binary_feature_inactive", "The binary slot \"" + slot + "\" of entity \"" +
+      entity.getName() + "\" is " + (if ("read" == way) "read" else "written") + " by a link: that " +
+      "needs the binary feature's indirect plugin, which this SDK does not have active.")
+
   private def inactive(what: String): SdkError =
-    entctx.makeError("binary_feature_inactive", "The binary slot \"" + slot +
-      "\" of entity \"" + entity.getName() + "\" cannot " +
-      (if ("a range" == what) "read a range" else what) +
-      " without the binary feature; in core it answers bytes() and put().")
+    entctx.makeError("binary_feature_inactive", "The binary slot \"" + slot + "\" of entity \"" +
+      entity.getName() + "\" cannot " + what + " without the binary feature; in core it answers " +
+      "bytes() and put().")
 }

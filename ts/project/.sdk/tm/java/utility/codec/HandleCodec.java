@@ -2,12 +2,16 @@ package JAVAPACKAGE.utility.codec;
 
 import java.io.InputStream;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import JAVAPACKAGE.core.BinaryDelegate;
+import JAVAPACKAGE.core.BinarySourceBase;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.core.SdkError;
+import JAVAPACKAGE.utility.Binary;
+import JAVAPACKAGE.utility.OpKey;
 
 /** An entity's named bytes, reached through its binary(slot). */
 public final class HandleCodec {
@@ -17,11 +21,28 @@ public final class HandleCodec {
   private HandleCodec() {}
 
   /**
-   * A slot the entity component derived from the model: the action whose
-   * points move its bytes ("" for the entity's own), and the operations that
-   * read and write them (null where the slot has none).
+   * The operation that hands out a link to a slot's bytes. `session` names the
+   * kinds of upload session that the link to a write can open, null for none.
    */
-  public record SlotDef(String action, String read, String write) {}
+  public record LinkDef(String op, String action, List<String> session) {}
+
+  /**
+   * A slot the entity component derived from the model: the action whose
+   * points move its bytes ("" for the entity's own), the operations that read
+   * and write them (null where the slot has none), the most bytes that write
+   * takes, and, by direction, the links to them.
+   */
+  public record SlotDef(String action, String read, String write, Long max,
+      Map<String, LinkDef> link) {
+
+    public SlotDef(String action, String read, String write) {
+      this(action, read, write, null, Map.of());
+    }
+
+    String op(String way) {
+      return "read".equals(way) ? this.read : this.write;
+    }
+  }
 
   /**
    * Each call is one run of the entity's own operation on the slot's point.
@@ -79,9 +100,11 @@ public final class HandleCodec {
       return put(source, opts, null);
     }
 
-    // Sends a source as the slot's body; resolves to the entity.
+    // Sends a source as the slot's body, or the rest of it to the upload session
+    // of the token given as `resume`; resolves to the entity.
     public SdkEntity put(Object source, Map<String, Object> opts, Map<String, Object> ctrl) {
-      BinaryDelegate.Call call = call("write");
+      BinaryDelegate.Call call = opts == null || opts.get("resume") == null
+          ? call("write", source, opts) : resumed();
       BinaryDelegate feature = feature(null);
       if (feature != null) {
         feature.put(call, source, opts, ctrl);
@@ -91,6 +114,22 @@ public final class HandleCodec {
       data.put(RAW_BODY, source);
       call.run(data, withTransfer(ctrl, transfer("write")));
       return this.entity;
+    }
+
+    public Map<String, Object> link(String way) {
+      return link(way, null, null);
+    }
+
+    public Map<String, Object> link(String way, Map<String, Object> opts) {
+      return link(way, opts, null);
+    }
+
+    // Where the slot's bytes move, for a caller that moves them itself: a
+    // capability, so a secret. The entity's record is left as it is.
+    public Map<String, Object> link(String way, Map<String, Object> opts,
+        Map<String, Object> ctrl) {
+      BinaryDelegate.Call call = linked(way);
+      return feature(null).link(call, opts, ctrl);
     }
 
     public InputStream stream() {
@@ -155,20 +194,14 @@ public final class HandleCodec {
 
     // What the server said of the last completed transfer of this slot.
     public Map<String, Object> info() {
-      if (this.def == null) {
-        throw error("binary_slot_unknown", "Entity \"" + this.entity.getName()
-            + "\" has no binary slot \"" + this.slot + "\".");
-      }
+      known();
       BinaryDelegate feature = feature(null);
       return feature == null ? null : feature.info(this.entity, this.slot);
     }
 
-    // The resume token of this slot's last download kept partial, if any.
+    // What resumes this slot's last partial download or session upload: a secret.
     public Map<String, Object> token() {
-      if (this.def == null) {
-        throw error("binary_slot_unknown", "Entity \"" + this.entity.getName()
-            + "\" has no binary slot \"" + this.slot + "\".");
-      }
+      known();
       BinaryDelegate feature = feature(null);
       return feature == null ? null : feature.token(this.entity, this.slot);
     }
@@ -183,13 +216,71 @@ public final class HandleCodec {
     }
 
     private BinaryDelegate.Call call(String way) {
-      SlotDef found = direction(way);
-      Map<String, Object> select = new LinkedHashMap<>();
-      if (!"".equals(found.action())) {
-        select.put("$action", found.action());
+      return call(way, null, null);
+    }
+
+    private BinaryDelegate.Call call(String way, Object source, Map<String, Object> opts) {
+      SlotDef def = known();
+      if (def.link().get(way) != null && (def.op(way) == null || over(def, source, opts))) {
+        return linked(way);
       }
-      return new BinaryDelegate.Call(this.entity, this.entctx, this.slot,
-          "read".equals(way) ? found.read() : found.write(), select, way);
+      if (def.op(way) == null) {
+        throw refused(way, ".");
+      }
+      return of(way, def.op(way), def.action(), null);
+    }
+
+    private BinaryDelegate.Call resumed() {
+      SlotDef def = known();
+      LinkDef link = def.link().get("write");
+      if ((link == null || link.session() == null) && (def.write() != null || link != null)) {
+        throw error("binary_resume_invalid", "The binary slot \"" + this.slot + "\" of entity \""
+            + this.entity.getName() + "\" is not written in an upload session, so no token "
+            + "resumes a write of it.");
+      }
+      return linked("write");
+    }
+
+    // More than the direct write takes, which goes by the link where this SDK can.
+    private boolean over(SlotDef def, Object source, Map<String, Object> opts) {
+      if (def.max() == null) {
+        return false;
+      }
+      BinarySourceBase given = Binary.asSource(source);
+      LinkDef link = def.link().get("write");
+      Object size = given != null && 0 <= given.size() ? (Object) given.size()
+          : link == null || link.session() == null || opts == null ? null : opts.get("size");
+      return size instanceof Number && def.max() < ((Number) size).doubleValue() && links();
+    }
+
+    private boolean links() {
+      BinaryDelegate feature = feature(null);
+      return feature != null && feature.links() != null;
+    }
+
+    // The call that gets the slot's link, filed as the one it stands for.
+    private BinaryDelegate.Call linked(String way) {
+      SlotDef def = known();
+      LinkDef link = way == null ? null : def.link().get(way);
+      if (link == null) {
+        throw refused(way, " by a link.");
+      }
+      if (!links()) {
+        throw unlinked(way);
+      }
+      String writes = List.of("create", "update", "patch").contains(link.op()) ? link.op()
+          : "update";
+      return of(way, link.op(), link.action(), new OpKey.Filed(
+          def.op(way) != null ? def.op(way) : "read".equals(way) ? "load" : writes, this.slot));
+    }
+
+    private BinaryDelegate.Call of(String way, String op, String action, OpKey.Filed filed) {
+      Map<String, Object> select = new LinkedHashMap<>();
+      if (action != null && !action.isEmpty()) {
+        select.put("$action", action);
+      }
+      return new BinaryDelegate.Call(this.entity, null, this.entctx, this.slot, op, select, way,
+          filed, false);
     }
 
     private Map<String, Object> transfer(String way) {
@@ -209,17 +300,25 @@ public final class HandleCodec {
       return out;
     }
 
-    private SlotDef direction(String way) {
+    private SlotDef known() {
       if (this.def == null) {
         throw error("binary_slot_unknown", "Entity \"" + this.entity.getName()
             + "\" has no binary slot \"" + this.slot + "\".");
       }
-      if (("read".equals(way) ? this.def.read() : this.def.write()) == null) {
-        throw error("binary_slot_direction", "The binary slot \"" + this.slot
-            + "\" of entity \"" + this.entity.getName() + "\" cannot be "
-            + ("read".equals(way) ? "read" : "written") + ".");
-      }
       return this.def;
+    }
+
+    private SdkError refused(String way, String why) {
+      return error("binary_slot_direction", "The binary slot \"" + this.slot
+          + "\" of entity \"" + this.entity.getName() + "\" cannot be "
+          + ("read".equals(way) ? "read" : "written") + why);
+    }
+
+    private SdkError unlinked(String way) {
+      return error("binary_feature_inactive", "The binary slot \"" + this.slot
+          + "\" of entity \"" + this.entity.getName() + "\" is "
+          + ("read".equals(way) ? "read" : "written") + " by a link: that needs the binary "
+          + "feature's indirect plugin, which this SDK does not have active.");
     }
 
     private SdkError inactive(String what) {

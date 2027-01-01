@@ -98,7 +98,62 @@ private fun named(reqselector: Map<String, Any?>?, point: Map<String, Any?>?): I
       ("" != akey && Struct.getprop(reqselector, akey, null) != null)
   }
 
-@Suppress("UNCHECKED_CAST")
+private fun actionOf(point: Map<String, Any?>?): Any? =
+  Struct.getprop(Helpers.toMapAny(Struct.getprop(point, "select")), "\$action", null)
+
+// The select.exist keys that the points of an action ask for and no one gives.
+private fun absent(
+  ctx: Context,
+  reqselector: Map<String, Any?>?,
+  selector: Map<String, Any?>?,
+  acting: List<Map<String, Any?>>,
+): List<String> = acting.flatMap { cand ->
+  (Struct.getprop(Helpers.toMapAny(Struct.getprop(cand, "select")), "exist") as? List<*>).orEmpty()
+    .map { it.toString() }.filter { !present(ctx, reqselector, selector, cand, it) }
+}.distinct()
+
+// select.exist can list more than the params needed to pick a point, so
+// nothing matches: a call without an action falls back to the entity's own
+// route, as generation does, and only to one that the call can fill.
+private fun fallback(
+  ctx: Context,
+  points: List<MutableMap<String, Any?>>,
+  reqselector: Map<String, Any?>?,
+  selector: Map<String, Any?>?,
+): MutableMap<String, Any?> {
+  val opname = ctx.op.name
+  // A link that a record or a token holds needs no request, so no route.
+  val held = true == ctx.transfer?.get("held")
+
+  val action = Struct.getprop(reqselector, "\$action", null)
+  if (action != null) {
+    val acting = points.filter { action == actionOf(it) }
+    if (acting.isEmpty()) {
+      throw ctx.makeError("point_action_invalid", "Operation \"" + opname +
+        "\" action \"" + Struct.stringify(action) + "\" is not valid.")
+    }
+    if (!held) {
+      throw ctx.makeError("point_no_match", "Operation \"" + opname + "\" action \"" +
+        Struct.stringify(action) + "\" has no endpoint whose required fields are all given (missing: " +
+        absent(ctx, reqselector, selector, acting).joinToString(", ") + ").")
+    }
+    return acting[0]
+  }
+
+  val plain = points.filter { actionOf(it) == null }
+  if (plain.isEmpty()) {
+    throw ctx.makeError("point_action_required", "Operation \"" + opname +
+      "\" has only action endpoints; pass \$action to choose one.")
+  }
+  val fillable = plain.filter { held || unfilledParams(ctx, it).isEmpty() }
+  if (fillable.isEmpty()) {
+    throw ctx.makeError("point_no_match", "Operation \"" + opname +
+      "\" has no endpoint whose path parameters are all given (missing: " +
+      unfilledParams(ctx, ownPoint(plain)).joinToString(", ") + ").")
+  }
+  return ownPoint(fillable)
+}
+
 // Once the point is known, a body of bytes it answers is refused and the
 // sources its binary fields carry are lifted out of the data.
 fun makePoint(ctx: Context): Map<String, Any?> {
@@ -108,6 +163,7 @@ fun makePoint(ctx: Context): Map<String, Any?> {
   return point
 }
 
+@Suppress("UNCHECKED_CAST")
 private fun selectPoint(ctx: Context): Map<String, Any?> {
   val outPoint = ctx.out["point"]
   if (outPoint != null) {
@@ -126,14 +182,15 @@ private fun selectPoint(ctx: Context): Map<String, Any?> {
   val op = ctx.op
 
   val allowop = Option.option(ctx, Option.DERIVED.allowop)
-  if (opKeys(ctx).none { Option.allows(allowop, it) }) {
-    val allowOp = Option.listText(Option.option(ctx, Option.OPTION["allow.op"]))
-    val action = opAction(ctx)
-    throw ctx.makeError(
-      "point_op_allow",
-      "Operation \"" + op.name + (if (action == null) "" else ":" + action) +
-        "\" not allowed by SDK option " + Option.path("allow.op") + " value: \"" + allowOp + "\"",
-    )
+  for (held in opsHeld(ctx)) {
+    if (opKeys(ctx, held).none { Option.allows(allowop, it) }) {
+      val allowOp = Option.listText(Option.option(ctx, Option.OPTION["allow.op"]))
+      throw ctx.makeError(
+        "point_op_allow",
+        "Operation \"" + held.op + (if (held.action == null) "" else ":" + held.action) +
+          "\" not allowed by SDK option " + Option.path("allow.op") + " value: \"" + allowOp + "\"",
+      )
+    }
   }
 
   if (op.points.isEmpty()) {
@@ -142,6 +199,9 @@ private fun selectPoint(ctx: Context): Map<String, Any?> {
       "Operation \"" + op.name + "\" has no endpoint definitions.",
     )
   }
+
+  val linking = ctx.transfer?.get("linking") as? (Map<String, Any?>) -> Boolean
+  val points = if (linking == null) op.points else op.points.filter(linking)
 
   val reqselector: MutableMap<String, Any?>?
   val selector: MutableMap<String, Any?>?
@@ -156,18 +216,14 @@ private fun selectPoint(ctx: Context): Map<String, Any?> {
 
   // A lone point still needs the call's action to agree with its own; the
   // selection below refuses a mismatch either way.
-  if (op.points.size == 1 &&
-    Struct.getprop(reqselector, "\$action", null) ==
-    Struct.getprop(Helpers.toMapAny(Struct.getprop(op.points[0], "select")), "\$action", null)
-  ) {
-    ctx.point = op.points[0]
+  if (points.size == 1 && Struct.getprop(reqselector, "\$action", null) == actionOf(points[0])) {
+    ctx.point = points[0]
   } else {
     // Of the points the call satisfies, the one whose path it names most
     // closely; the first of equals.
     var point: MutableMap<String, Any?>? = null
     var best = -1
-    for (i in op.points.indices) {
-      val cand = op.points[i]
+    for (cand in points) {
       val selectDef = Helpers.toMapAny(Struct.getprop(cand, "select"))
       var found = true
 
@@ -200,72 +256,8 @@ private fun selectPoint(ctx: Context): Map<String, Any?> {
         }
       }
     }
-    val matched = -1 < best
-
-    // select.exist can list more than the params needed to pick a point, so
-    // nothing matches — fall back to the entity's own route rather than
-    // whichever point came last.
-    if (!matched) {
-      // A request naming an action reaches here only because that action's
-      // own point failed its exist test, so it is unbuildable whatever we
-      // pick. Refuse it BEFORE choosing a fallback: the guard below compares
-      // the chosen point's $action and would wave the request through
-      // whenever the fallback lands on the action point itself.
-      val unmatchedAction = Struct.getprop(reqselector, "\$action", null)
-      val acting = if (unmatchedAction == null) emptyList() else op.points.filter {
-        unmatchedAction == Struct.getprop(Helpers.toMapAny(Struct.getprop(it, "select")), "\$action", null)
-      }
-      if (acting.isNotEmpty()) {
-        val missing = mutableListOf<String>()
-        for (cand in acting) {
-          val exist = Struct.getprop(Helpers.toMapAny(Struct.getprop(cand, "select")), "exist")
-          for (ek in (exist as? List<*>) ?: emptyList<Any?>()) {
-            val key = ek.toString()
-            if (!present(ctx, reqselector, selector, cand, key) && key !in missing) {
-              missing.add(key)
-            }
-          }
-        }
-        throw ctx.makeError(
-          "point_no_match",
-          "Operation \"" + op.name + "\" action \"" + Struct.stringify(unmatchedAction) +
-            "\" has no endpoint whose required fields are all given (missing: " +
-            missing.joinToString(", ") + ").",
-        )
-      }
-      if (unmatchedAction != null) {
-        throw ctx.makeError(
-          "point_action_invalid",
-          "Operation \"" + op.name +
-            "\" action \"" + Struct.stringify(unmatchedAction) + "\" is not valid.",
-        )
-      }
-
-      // A call without an action falls back to a point without one, as
-      // generation does, and only to a route the call can fill.
-      val plain = op.points.filter {
-        Struct.getprop(Helpers.toMapAny(Struct.getprop(it, "select")), "\$action", null) == null
-      }
-      if (plain.isEmpty()) {
-        throw ctx.makeError(
-          "point_action_required",
-          "Operation \"" + op.name +
-            "\" has only action endpoints; pass \$action to choose one.",
-        )
-      }
-
-      val fillable = plain.filter { unfilledParams(ctx, it).isEmpty() }
-
-      if (fillable.isEmpty()) {
-        throw ctx.makeError(
-          "point_no_match",
-          "Operation \"" + op.name +
-            "\" has no endpoint whose path parameters are all given (missing: " +
-            unfilledParams(ctx, ownPoint(plain)).joinToString(", ") + ").",
-        )
-      }
-
-      point = ownPoint(fillable)
+    if (best < 0) {
+      point = fallback(ctx, points, reqselector, selector)
     }
 
     val reqAction = Struct.getprop(reqselector, "\$action", null)

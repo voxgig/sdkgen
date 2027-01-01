@@ -11,9 +11,16 @@ public interface Entity {
 
   Object match(Object... args);
 
-  // The record as it is held, for the SDK's own use: no hook runs, and nothing
-  // is copied.
+  // The record and the match as they are held, for the SDK's own use: no hook
+  // runs, and nothing is copied.
   default Object heldData() {
     return null;
+  }
+
+  default Object heldMatch() {
+    return null;
+  }
+
+  default void hold(Object data, Object match) {
   }
 }

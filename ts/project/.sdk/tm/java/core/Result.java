@@ -41,6 +41,22 @@ public class Result implements Cloneable {
     }
   }
 
+  /** Takes the place of another: whoever holds this one sees what that one holds. */
+  public void take(Result other) {
+    this.ok = other.ok;
+    this.status = other.status;
+    this.statusText = other.statusText;
+    this.headers = other.headers;
+    this.body = other.body;
+    this.text = other.text;
+    this.err = other.err;
+    this.resdata = other.resdata;
+    this.resmatch = other.resmatch;
+    this.paging = other.paging;
+    this.streaming = other.streaming;
+    this.stream = other.stream;
+  }
+
   public Result(Map<String, Object> resmap) {
     Object o = Struct.getprop(resmap, "ok");
     if (o instanceof Boolean) {

@@ -23,6 +23,7 @@ import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -30,7 +31,6 @@ import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -76,6 +76,11 @@ public final class Fetcher {
       }
       catch (TimeoutException e) {
         // Still in flight: look at the signal again.
+      }
+      catch (InterruptedException e) {
+        // As by a limit of a file transfer, which ends the request as well.
+        pending.cancel(true);
+        throw e;
       }
       catch (ExecutionException e) {
         throw e.getCause() instanceof Exception ? (Exception) e.getCause() : e;
@@ -219,14 +224,6 @@ public final class Fetcher {
   private static final List<String> CREDENTIAL_HEADERS =
       List.of("authorization", "cookie", "proxy-authorization");
 
-  // Scheme, host and port, the scheme's own port made explicit.
-  private static String originOf(URI uri) {
-    String scheme = String.valueOf(uri.getScheme()).toLowerCase(Locale.ROOT);
-    int port = uri.getPort() < 0 ? ("https".equals(scheme) ? 443 : 80) : uri.getPort();
-    String host = uri.getHost() == null ? String.valueOf(uri.getRawAuthority()) : uri.getHost();
-    return scheme + "://" + host.toLowerCase(Locale.ROOT) + ":" + port;
-  }
-
   // What another origin is not sent: the names every client drops, and
   // whatever the SDK holds as a secret, by its name or by its value. Where
   // no registry is at hand to ask, the clean module answers.
@@ -239,20 +236,90 @@ public final class Fetcher {
         : Clean.cleanSecret(ctx, name, value);
   }
 
-  // A reference of a query alone keeps the path, as RFC 3986 resolves it;
-  // URI.resolve follows RFC 2396 there and drops the last segment.
+  // A reference's scheme, authority, path, query and fragment.
+  private static final Pattern REFERENCE = Pattern.compile("(?:([a-z][a-z0-9+.-]*):)?"
+      + "(?:[/\\\\]{2}([^/\\\\?#]*))?([^?#]*)(?:\\?([^#]*))?(?:#(.*))?",
+      Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+
+  // What java.net.URI refuses in a path, and in a query or a fragment.
+  private static final String IN_PATH = "\"<>`{}|^[]";
+  private static final String IN_QUERY = "\"<>'`{}|^\\#";
+
+  /**
+   * A URL, or a reference from another one, as a browser reads its text.
+   * java.net.URI refuses a blank or a quote there, and as it resolves one, two
+   * slashes become one and a query alone takes the end of the path away.
+   */
   public static URI resolveLocation(URI from, String location) {
-    String loc = location.trim();
-    if (loc.startsWith("?")) {
-      String base = from.toString();
-      int cut = base.indexOf('?');
-      int hash = base.indexOf('#');
-      if (cut < 0 || (0 <= hash && hash < cut)) {
-        cut = hash;
-      }
-      return URI.create((cut < 0 ? base : base.substring(0, cut)) + loc);
+    Matcher ref = REFERENCE.matcher(location.trim().replaceAll("[\\t\\n\\r]", ""));
+    if (!ref.matches() || (ref.group(1) == null && (from == null || from.getScheme() == null))) {
+      throw new IllegalArgumentException("no scheme");
     }
-    return from.resolve(URI.create(loc));
+    String scheme = (ref.group(1) == null ? from.getScheme() : ref.group(1)).toLowerCase(Locale.ROOT);
+    String authority = ref.group(2);
+    String path = escaped("", ref.group(3).replace('\\', '/'), IN_PATH);
+    String query = escaped("?", ref.group(4), IN_QUERY);
+    if (ref.group(1) == null && authority == null) {
+      String base = String.valueOf(from.getRawPath());
+      authority = from.getRawAuthority();
+      query = path.isEmpty() && query.isEmpty() ? escaped("?", from.getRawQuery(), "") : query;
+      path = path.startsWith("/") ? path
+          : path.isEmpty() ? base : base.substring(0, base.lastIndexOf('/') + 1) + path;
+    }
+    String end = query + escaped("#", ref.group(5), IN_QUERY);
+    if (authority == null || authority.isEmpty()) {
+      if (scheme.startsWith("http")) {
+        throw new IllegalArgumentException("no host");
+      }
+      return URI.create(scheme + ":" + (authority == null ? "" : "//") + path + end);
+    }
+    int host = authority.lastIndexOf('@') + 1;
+    URI made = URI.create(scheme + "://" + authority.substring(0, host)
+        + authority.substring(host).toLowerCase(Locale.ROOT)
+            .replaceFirst("https".equals(scheme) ? ":(0*443)?$" : ":(0*80)?$", "")
+        + dotless(path) + end);
+    if (65535 < made.getPort()) {
+      throw new IllegalArgumentException("no such port");
+    }
+    return made;
+  }
+
+  // The text after its sign, "" for none, with each byte escaped that java.net.URI refuses.
+  private static String escaped(String sign, String text, String refused) {
+    if (text == null) {
+      return "";
+    }
+    StringBuilder out = new StringBuilder(sign);
+    byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+    for (int i = 0; i < bytes.length; i++) {
+      boolean pair = '%' != bytes[i] || (i + 2 < bytes.length
+          && 0 <= Character.digit(bytes[i + 1], 16) && 0 <= Character.digit(bytes[i + 2], 16));
+      if (bytes[i] <= ' ' || 0x7f == bytes[i] || !pair || 0 <= refused.indexOf(bytes[i])) {
+        out.append(String.format("%%%02X", bytes[i] & 0xff));
+      }
+      else {
+        out.append((char) bytes[i]);
+      }
+    }
+    return out.toString();
+  }
+
+  private static String dotless(String path) {
+    List<String> kept = new ArrayList<>();
+    String[] parts = path.replaceFirst("^/", "").split("/", -1);
+    for (int i = 0; i < parts.length; i++) {
+      String part = parts[i].replaceAll("(?i)%2e", ".");
+      if ("..".equals(part) && !kept.isEmpty()) {
+        kept.remove(kept.size() - 1);
+      }
+      if (!"..".equals(part) && !".".equals(part)) {
+        kept.add(parts[i]);
+      }
+      else if (i == parts.length - 1) {
+        kept.add("");
+      }
+    }
+    return "/" + String.join("/", kept);
   }
 
   // Left to follow, the JDK client sends another origin every header it does
@@ -260,14 +327,21 @@ public final class Fetcher {
   // instead: each hop passes the GET-only guard; past REDIRECT_MAX hops, or
   // where a body would go to another origin, the 3xx is the answer.
   static Map<String, Object> followRedirects(Context ctx, String fullurl,
-      Map<String, Object> fetchdef) {
+      Map<String, Object> fetchdef, Transfer.TransferClock clock) {
     String[] trust = tlsTrust(ctx);
     return (Map<String, Object>) followRedirects(ctx, fullurl, fetchdef,
         (url, def) -> defaultHttpFetch(ctx, url, def,
-            null != trust && Origin.trustHolds(ctx, url, fullurl, def) ? trust : null));
+            null != trust && Origin.trustHolds(ctx, url, fullurl, def) ? trust : null, clock));
   }
 
   private static final List<Integer> FILE_REDIRECT = List.of(301, 302, 307, 308);
+
+  // Whether a request's body is a file, its operation's or one written by a link.
+  private static boolean sendsFile(Context ctx, Map<String, Object> fetchdef) {
+    Map<String, Object> transfer = Transfer.transferOf(ctx, fetchdef);
+    return Transfer.carriesFile(ctx) || (fetchdef.get("body") != null && transfer != null
+        && "write".equals(transfer.get("direction")));
+  }
 
   // The hop loop around any fetch. A file transfer, or a request that
   // carries a file, is held to the hop rule; a supplied fetch is asked not to
@@ -280,6 +354,7 @@ public final class Fetcher {
     String url = fullurl;
     Map<String, Object> def = fetchdef;
     boolean left = false;
+    Object link = Origin.linkOf(ctx, fetchdef);
 
     for (int hops = 0; ; hops++) {
       boolean governed = Transfer.governed(ctx, def);
@@ -323,9 +398,6 @@ public final class Fetcher {
       try {
         from = URI.create(url);
         next = resolveLocation(from, (String) location);
-        if (next.getScheme() == null) {
-          throw new IllegalArgumentException("no scheme");
-        }
       }
       catch (RuntimeException e) {
         if (!filed) {
@@ -351,13 +423,13 @@ public final class Fetcher {
           ? ((String) given).toUpperCase(Locale.ROOT) : "GET";
       int code = statusOf(status);
       boolean toget = 303 == code || ("POST".equals(method) && 307 != code && 308 != code);
-      boolean cross = next.getHost() == null || !originOf(next).equals(originOf(from));
+      boolean cross = !Transfer.origin(next).equals(Transfer.origin(from));
       // A credential crosses origins only between two of the API's own.
       boolean leaves = cross
-          && !(Origin.apiOrigin(ctx, url) && Origin.apiOrigin(ctx, next.toString()));
+          && !(Origin.apiOrigin(ctx, url, link) && Origin.apiOrigin(ctx, next.toString(), link));
       Object body = toget ? null : def.get("body");
 
-      if (toget && 303 != code && Transfer.carriesFile(ctx)) {
+      if (toget && 303 != code && sendsFile(ctx, def)) {
         release(res);
         throw Transfer.redirectRefused(ctx, code,
             "it would send the request again without its file");
@@ -368,7 +440,7 @@ public final class Fetcher {
         transfer = Map.of("direction", "write");
       }
       if (transfer != null) {
-        if (cross && next.getHost() != null) {
+        if (cross) {
           Transfer.registerCapability(ctx, next);
         }
         Object[] resent = body == null ? new Object[] {null} : Transfer.resendBody(def);
@@ -433,7 +505,7 @@ public final class Fetcher {
 
   private static boolean sameOrigin(String a, String b) {
     try {
-      return originOf(URI.create(a)).equals(originOf(URI.create(b)));
+      return Transfer.origin(URI.create(a)).equals(Transfer.origin(URI.create(b)));
     }
     catch (RuntimeException e) {
       return false;
@@ -465,11 +537,22 @@ public final class Fetcher {
     }
   }
 
-  // A raw success body is left unread, as a stream, for the bounded reader;
-  // every other body is read whole as text, as before.
+  // A file transfer's body goes in pieces, as its clock has to see.
+  private static HttpRequest.BodyPublisher held(byte[] body, Transfer.TransferClock clock) {
+    return clock == null || clock.ticking == null || 0 == body.length
+        ? HttpRequest.BodyPublishers.ofByteArray(body)
+        : HttpRequest.BodyPublishers.fromPublisher(HttpRequest.BodyPublishers.ofInputStream(
+            () -> clock.ticking.apply(new ByteArrayInputStream(body))), body.length);
+  }
+
+  // A raw success body is left unread, as a stream, for the bounded reader, and
+  // so is each answer at a link, whose operation answers JSON; every other body
+  // is read whole as text, as before.
   static Map<String, Object> defaultHttpFetch(Context ctx, String fullurl,
-      Map<String, Object> fetchdef, String[] trust) {
-    boolean raw = ctx != null && "raw".equals(
+      Map<String, Object> fetchdef, String[] trust, Transfer.TransferClock clock) {
+    Map<String, Object> transfer = Transfer.transferOf(ctx, fetchdef);
+    boolean leg = transfer != null && Boolean.TRUE.equals(transfer.get("leg"));
+    boolean raw = leg || ctx != null && "raw".equals(
         Struct.getprop(Struct.getprop(ctx.point, "response"), "kind"));
     String method = fetchdef.get("method") instanceof String
         ? (String) fetchdef.get("method") : "";
@@ -489,10 +572,10 @@ public final class Fetcher {
     }
     HttpRequest.BodyPublisher bodyPublisher = HttpRequest.BodyPublishers.noBody();
     if (body instanceof String && !"".equals(body)) {
-      bodyPublisher = HttpRequest.BodyPublishers.ofString((String) body);
+      bodyPublisher = held(((String) body).getBytes(StandardCharsets.UTF_8), clock);
     }
     else if (body instanceof byte[]) {
-      bodyPublisher = HttpRequest.BodyPublishers.ofByteArray((byte[]) body);
+      bodyPublisher = held((byte[]) body, clock);
     }
     else if (body instanceof InputStream) {
       // Given once: a client that sends a request again by itself would go on
@@ -511,7 +594,10 @@ public final class Fetcher {
 
     HttpRequest.Builder reqb;
     try {
-      reqb = HttpRequest.newBuilder(URI.create(fullurl)).method(method, bodyPublisher);
+      reqb = HttpRequest.newBuilder(URI.create(fullurl));
+      // A publisher of nothing states a length of 0, which a GET has no use for.
+      reqb = "GET".equals(method) && 0 == bodyPublisher.contentLength() ? reqb.GET()
+          : reqb.method(method, bodyPublisher);
     }
     catch (RuntimeException e) {
       throw new RuntimeException("fetch: invalid url: " + fullurl, e);
@@ -580,39 +666,20 @@ public final class Fetcher {
 
     String bodyText;
     if (raw) {
-      InputStream stream = (InputStream) resp.body();
-      String encoding = String.valueOf(headers.getOrDefault("content-encoding", ""))
-          .trim().toLowerCase(Locale.ROOT);
-      if (resp.statusCode() < 300) {
+      InputStream stream = decodedLate((InputStream) resp.body(),
+          String.valueOf(headers.getOrDefault("content-encoding", ""))
+              .trim().toLowerCase(Locale.ROOT));
+      if (leg || resp.statusCode() < 300) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("status", resp.statusCode());
         out.put("statusText", statusText(resp.statusCode()));
         out.put("headers", headers);
-        try {
-          out.put("body", decodedStream(stream, encoding));
-        }
-        catch (IOException e) {
-          throw new UncheckedIOException(e);
-        }
+        out.put("body", stream);
         out.put("url", fullurl);
         return out;
       }
       // An error answer to a file point is read to a bound; the rest is let go.
-      byte[] head;
-      try (InputStream in = stream) {
-        head = in.readNBytes(ResultBody.ERROR_BODY_MAX);
-      }
-      catch (IOException e) {
-        throw new UncheckedIOException(e);
-      }
-      byte[] decoded;
-      try {
-        decoded = decodeBody(head, encoding);
-      }
-      catch (IOException | RuntimeException e) {
-        decoded = head;
-      }
-      bodyText = new String(decoded,
+      bodyText = new String(ResultBody.head(stream, ResultBody.ERROR_BODY_MAX),
           charsetOf(String.valueOf(headers.getOrDefault("content-type", ""))));
     }
     else {
@@ -725,6 +792,33 @@ public final class Fetcher {
     return new InflaterInputStream(buffered, new Inflater(!zlib));
   }
 
+  // As decodedStream, from the first read on: an answer keeps its status where
+  // its body is not what its header says.
+  private static InputStream decodedLate(InputStream in, String encoding) {
+    return new InputStream() {
+      private InputStream decoded;
+
+      @Override
+      public int read() throws IOException {
+        byte[] one = new byte[1];
+        return read(one, 0, 1) < 0 ? -1 : one[0] & 0xff;
+      }
+
+      @Override
+      public int read(byte[] buf, int off, int len) throws IOException {
+        if (this.decoded == null) {
+          this.decoded = decodedStream(in, encoding);
+        }
+        return this.decoded.read(buf, off, len);
+      }
+
+      @Override
+      public void close() throws IOException {
+        in.close();
+      }
+    };
+  }
+
   static byte[] decodeBody(byte[] bytes, String encoding) throws IOException {
     try (InputStream in = decodedStream(
         new ByteArrayInputStream(bytes == null ? new byte[0] : bytes), encoding)) {
@@ -801,9 +895,11 @@ public final class Fetcher {
 
     // A file transfer is held to its connect and idle limits, whatever sends it.
     if (Transfer.transferOf(ctx, fetchdef) == null) {
-      return send(ctx, system, fullurl, fetchdef);
+      return send(ctx, system, fullurl, fetchdef, null);
     }
-    Object res = Transfer.timed(ctx, fetchdef, (def) -> send(ctx, system, fullurl, def));
+    Transfer.TransferClock clock = system == null ? new Transfer.TransferClock() : null;
+    Object res = Transfer.timed(ctx, fetchdef,
+        (def) -> send(ctx, system, fullurl, def, clock), clock);
     if (res instanceof RuntimeException) {
       throw (RuntimeException) res;
     }
@@ -811,9 +907,9 @@ public final class Fetcher {
   }
 
   private static Object send(Context ctx, Object system, String fullurl,
-      Map<String, Object> fetchdef) {
+      Map<String, Object> fetchdef, Transfer.TransferClock clock) {
     if (system == null) {
-      return followRedirects(ctx, fullurl, fetchdef);
+      return followRedirects(ctx, fullurl, fetchdef, clock);
     }
     BiFunction<String, Map<String, Object>, Object> supplied = (url, def) -> {
       Transfer.checkEmpty(ctx, def);
@@ -847,22 +943,18 @@ public final class Fetcher {
     fetchdef.put("method", (method instanceof String && !"".equals(method)
         ? (String) method : "GET").toUpperCase(Locale.ROOT));
     fetchdef.put("headers", headers);
-    for (String key : List.of("body", "signal", "transfer")) {
+    for (String key : List.of("body", "signal", "transfer", "reopen")) {
       if (given.get(key) != null) {
         fetchdef.put(key, given.get(key));
       }
     }
-    Object record = Origin.markBare(url, fetchdef).get("bare");
-    Object held = ctx.out.get("bare");
-    List<Object> calls = held instanceof CopyOnWriteArrayList
-        ? (List<Object>) held : new CopyOnWriteArrayList<>();
-    ctx.out.put("bare", calls);
-    calls.add(record);
+    Map<String, Object> record = (Map<String, Object>) Origin.markBare(url, fetchdef).get("bare");
+    Origin.bareSent(ctx, record, false);
     try {
       return ctx.utility.fetcher.fetch(ctx, url, fetchdef);
     }
     finally {
-      calls.removeIf((one) -> one == record);
+      Origin.bareSent(ctx, record, true);
     }
   }
 

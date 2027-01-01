@@ -265,13 +265,9 @@ class CostFeature extends BaseFeature("cost", "0.0.1", true) {
 
   // What the operation's spend is filed under.
   private def call(ctx: Context): CostCall = {
-    var entity = "_"
-    var opname = "_"
-    if (ctx.op != null) {
-      if (ctx.op.entity != null && !"".equals(ctx.op.entity)) entity = ctx.op.entity
-      if (ctx.op.name != null && !"".equals(ctx.op.name)) opname = ctx.op.name
-    }
-    new CostCall(Helpers.opFileKey(ctx), entity, opname, Helpers.opAction(ctx))
+    val entity = if (ctx.op == null || ctx.op.entity == null || "" == ctx.op.entity) "_" else ctx.op.entity
+    val filed = Helpers.opFiled(ctx)
+    new CostCall(Helpers.opFileKey(ctx), entity, filed.op, filed.action)
   }
 
   // Commit one operation's spend: totals, budget, per-op and per-actor
@@ -357,7 +353,8 @@ class CostFeature extends BaseFeature("cost", "0.0.1", true) {
       }
       case _ => url
     }
-    val foreign = answered != null && Origin.originOf(answered).nonEmpty && !Origin.apiOrigin(ctx, answered)
+    val foreign = answered != null && Origin.originOf(answered).nonEmpty &&
+      !Origin.apiOrigin(ctx, answered, Origin.linkOf(ctx, null))
     if (!"".equals(header) && !foreign) {
       val v = headerNum(res, header)
       if (v != null) return (v.doubleValue() * perUnit(), "header")

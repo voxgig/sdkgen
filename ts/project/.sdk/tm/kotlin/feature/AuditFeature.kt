@@ -5,7 +5,7 @@ import java.util.function.Consumer
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.SdkClient
-import KOTLINPACKAGE.utility.opAction
+import KOTLINPACKAGE.utility.opFiled
 
 // Audit trail. Emits a structured record for every operation — who (actor),
 // what (entity + op), the outcome, and a correlation id. Records accumulate
@@ -63,19 +63,19 @@ class AuditFeature : BaseFeature("audit", "0.0.1", true) {
       actor = ctx.ctrl.actor
     }
 
-    val entity = ctx.op.entity
-    val opname = ctx.op.name
+    val filed = opFiled(ctx)
 
     val raw = linkedMapOf<String, Any?>()
     raw["ts"] = FeatureOptions.foptNow(this.options).getAsLong()
     raw["actor"] = actor
-    raw["entity"] = entity
-    raw["op"] = opname
+    raw["entity"] = ctx.op.entity
+    raw["op"] = filed.op
     raw["outcome"] = outcome
     raw["correlationId"] = ctx.id
     val moved = KOTLINPACKAGE.utility.Transfer.moved(ctx)
     if (moved != null) {
       raw["slot"] = moved["slot"]
+      moved["via"]?.let { raw["via"] = it }
       if (moved["bytes"] is Number) raw["bytes"] = moved["bytes"]
       if (true == moved["streamed"]) raw["streamed"] = true
     }
@@ -83,10 +83,7 @@ class AuditFeature : BaseFeature("audit", "0.0.1", true) {
     if (result != null) {
       raw["status"] = result.status
     }
-    val action = opAction(ctx)
-    if (action != null) {
-      raw["action"] = action
-    }
+    filed.action?.let { raw["action"] = it }
     // The sequence number is taken with the append, so the records stay in
     // its order when requests run at once.
     val record = synchronized(this.lock) {

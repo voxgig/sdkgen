@@ -31,7 +31,7 @@ final class PrepareBody {
         if (raw instanceof BinarySourceBase) {
           return new BodyPlan(new java.util.ArrayList<>(List.of(raw)), ((BinarySourceBase) raw).type);
         }
-        return Media.rawBody(ctx, raw);
+        return Media.rawBody(ctx, raw, ctx.ctrl == null ? null : ctx.ctrl.signal);
       }
 
       body = ctx.utility.transformRequest.apply(ctx);

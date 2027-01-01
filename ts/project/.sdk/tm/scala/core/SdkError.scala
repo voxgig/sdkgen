@@ -42,6 +42,7 @@ class SdkError(code0: String, msg0: String, ctx0: Context) extends RuntimeExcept
     out.put("result", this.result)
     out.put("spec", this.spec)
     if (this.resume != null) out.put("resume", this.resume)
+    if (this.timeout != null) out.put("timeout", this.timeout)
     out
   }
 

@@ -23,12 +23,8 @@ const val ERROR_BODY_MAX = 65536
 
 // An error answer's body, given as a stream, read to a bound: the rest is let go.
 private fun boundedError(response: Response) {
-  val stream = (response.stream ?: response.body) as? InputStream ?: return
-  val text = try {
-    stream.use { String(it.readNBytes(ERROR_BODY_MAX), Charsets.UTF_8) }
-  } catch (e: IOException) {
-    ""
-  }
+  if ((response.stream ?: response.body) !is InputStream) return
+  val text = ResultBody.boundedText(response, ERROR_BODY_MAX)
   response.stream = null
   response.body = text
   val json = if (text.isBlank()) null else try {
@@ -82,6 +78,42 @@ fun resultBody(ctx: Context): Result {
 
 /** The reader of a response's body, whole within a bound. */
 object ResultBody {
+
+  // A body's first `max` bytes as text; the rest is never read.
+  internal fun boundedText(response: Response, max: Int): String =
+    String(head(response.stream ?: response.body, max), Charsets.UTF_8)
+
+  // A body's first `max` bytes, or those that came before it failed. Nothing is
+  // read past them: a server that has sent them may send no more.
+  internal fun head(body: Any?, max: Int): ByteArray {
+    val out = ByteArrayOutputStream()
+    if (body is InputStream || body is Reader) {
+      val chunk = ByteArray(8192)
+      try {
+        var n = 0
+        while (0 <= n && out.size() < max) {
+          n = next(body, chunk, max - out.size())
+          out.write(chunk, 0, maxOf(0, n))
+        }
+      } catch (err: Exception) {
+        // What came before the failure stands.
+      } finally {
+        cancel(body)
+      }
+    } else if (body != null) {
+      out.writeBytes(if (Sources.isBytes(body)) Sources.toBytes(body) else body.toString().toByteArray())
+    }
+    return out.toByteArray().copyOf(minOf(max, out.size()))
+  }
+
+  /** What an answer that carries no file says of it: the start of a text body, and none of any other. */
+  internal fun answerDetail(ctx: Context, response: Response): String {
+    val type = Response.headerValue(response.headers, "content-type")
+    var text = ""
+    if (Response.isBinaryResponse(null, type)) release(response) else text = boundedText(response, ERROR_BODY_MAX)
+    return "HTTP ${response.status}, content-type ${type.ifEmpty { "none" }}" +
+      (if (text.isBlank()) "" else ", body: " + Response.preview(ctx, text))
+  }
 
   internal data class Reading(val reader: String, val takes: Long)
 
@@ -151,7 +183,7 @@ object ResultBody {
       val chunk = ByteArray(8192)
       try {
         while (!ended && out.size() < max) {
-          val n = next(source, chunk)
+          val n = next(source, chunk, chunk.size)
           ended = n < 0
           out.write(chunk, 0, maxOf(0, n))
         }
@@ -270,8 +302,8 @@ object ResultBody {
       if (file) Transfer.lengthFailure(ctx, out.size().toLong(), declared, false)?.let { throw it }
     }
     val read = { source: Any, chunk: ByteArray ->
-      if (!file) next(source, chunk) else try {
-        next(source, chunk)
+      if (!file) next(source, chunk, chunk.size) else try {
+        next(source, chunk, chunk.size)
       } catch (e: Exception) {
         throw Transfer.bodyFailure(ctx, e, out.size().toLong(), declared)
       }
@@ -299,10 +331,10 @@ object ResultBody {
     return out.toByteArray()
   }
 
-  // The next bytes of a body, a text's in UTF-8 with no pair of surrogates
-  // apart: -1 at its end.
-  private fun next(body: Any, chunk: ByteArray): Int {
-    if (body is InputStream) return body.read(chunk)
+  // The next bytes of a body, `most` at a time, a text's in UTF-8 with no pair of
+  // surrogates apart: -1 at its end.
+  private fun next(body: Any, chunk: ByteArray, most: Int): Int {
+    if (body is InputStream) return body.read(chunk, 0, minOf(most, chunk.size))
     val text = CharArray(chunk.size / 3)
     var n = (body as Reader).read(text, 0, text.size - 1)
     if (0 < n && text[n - 1].isHighSurrogate()) {

@@ -11,6 +11,7 @@ import KOTLINPACKAGE.core.Response
 import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.utility.Json
 import KOTLINPACKAGE.utility.Media
+import KOTLINPACKAGE.utility.Transfer
 import KOTLINPACKAGE.utility.bareOf
 import KOTLINPACKAGE.utility.headerText
 import KOTLINPACKAGE.utility.release
@@ -217,8 +218,10 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
 
   // A body the transport could not read as JSON passes through, for the operation to report.
   // A body that declares another type than JSON, or is too long, passes by unread.
+  // An answer that says when to ask again is none for the request that does.
   private fun storable(res: Any?): Boolean {
-    if (FeatureOptions.fresStatus(res) !in 200..299) {
+    val status = FeatureOptions.fresStatus(res)
+    if (status !in 200..299 || (202 == status && "" != FeatureOptions.fresHeader(res, "retry-after"))) {
       return false
     }
     val rm = res as Map<*, *>
@@ -259,7 +262,7 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
     out["statusText"] = snap.statusText
     // Where the answer came from, which the cost feature checks before it reads a price.
     snap.url?.let { out["url"] = it }
-    out["body"] = if (snap.empty) null else snap.text ?: "not-used".toByteArray()
+    out["body"] = if (snap.empty) null else snap.text ?: Transfer.STAND_IN
     out["json"] = Supplier<Any?> { data }
     out["headers"] = LinkedHashMap(snap.headers)
     return out

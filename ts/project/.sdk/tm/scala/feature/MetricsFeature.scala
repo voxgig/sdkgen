@@ -14,6 +14,8 @@ class MetricsBucket {
   var maxMs: Long = 0
   // `{ read, written }`, from the first file transfer recorded here; null before.
   var bytes: JMap[String, Object] = null
+  // Transfers that went by a link, from the first one.
+  var via: JMap[String, Object] = null
 
   def record(): JMap[String, Object] = {
     val out = new LinkedHashMap[String, Object]()
@@ -23,6 +25,7 @@ class MetricsBucket {
     out.put("totalMs", java.lang.Long.valueOf(totalMs))
     out.put("maxMs", java.lang.Long.valueOf(maxMs))
     if (bytes != null) out.put("bytes", new LinkedHashMap[String, Object](bytes))
+    if (via != null) out.put("via", new LinkedHashMap[String, Object](via))
     out
   }
 }
@@ -103,16 +106,23 @@ class MetricsFeature extends BaseFeature("metrics", "0.0.1", true) {
       bump(this.total, ok, dur)
       bump(op, ok, dur)
 
-      if (moved != null && 0 <= moved._3) {
-        val way = if ("read" == moved._2) "read" else "written"
+      if (moved != null) {
+        val way = if ("read" == moved.get("direction")) "read" else "written"
         for (bucket <- Seq(this.total, op)) {
-          if (bucket.bytes == null) {
-            bucket.bytes = new LinkedHashMap[String, Object]()
-            bucket.bytes.put("read", java.lang.Long.valueOf(0L))
-            bucket.bytes.put("written", java.lang.Long.valueOf(0L))
+          moved.get("bytes") match {
+            case bytes: java.lang.Long =>
+              if (bucket.bytes == null) {
+                bucket.bytes = new LinkedHashMap[String, Object]()
+                bucket.bytes.put("read", java.lang.Long.valueOf(0L))
+                bucket.bytes.put("written", java.lang.Long.valueOf(0L))
+              }
+              add(bucket.bytes, way, bytes.longValue)
+            case _ =>
           }
-          bucket.bytes.put(way, java.lang.Long.valueOf(
-            bucket.bytes.get(way).asInstanceOf[java.lang.Long].longValue + moved._3))
+          if ("link" == moved.get("via")) {
+            if (bucket.via == null) bucket.via = new LinkedHashMap[String, Object]()
+            add(bucket.via, "link", 1L)
+          }
         }
       }
 
@@ -132,6 +142,9 @@ class MetricsFeature extends BaseFeature("metrics", "0.0.1", true) {
       case _ =>
     }
   }
+
+  private def add(counts: JMap[String, Object], name: String, more: Long): Unit =
+    counts.put(name, java.lang.Long.valueOf(Helpers.toLong(counts.get(name), 0L) + more))
 
   // records copies the counters, under the lock, for a sink to read.
   private def records(): JMap[String, JMap[String, Object]] = {

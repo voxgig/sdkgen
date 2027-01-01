@@ -7,8 +7,9 @@ import java.util.function.Supplier
 import SCALAPACKAGE.core.{Context, FetcherFn, Helpers, SdkClient}
 import SCALAPACKAGE.utility.{Clean, Fetcher, ResultBody, Transfer}
 
-// Per-request timeout: races each attempt, its answer's body included,
-// against a deadline.
+// Per-request timeout: races each attempt, its answer's body included, against
+// a deadline. The signal of the inner transport, which works on its own thread,
+// is done once the deadline wins, and an answer that it still delivers is let go.
 class TimeoutFeature extends BaseFeature("timeout", "0.0.1", true) {
 
   private var client: SdkClient = null
@@ -31,8 +32,7 @@ class TimeoutFeature extends BaseFeature("timeout", "0.0.1", true) {
   private def withTimeout(ctx: Context, url: String, fetchdef: JMap[String, Object], inner: FetcherFn): Object = {
     // A file transfer is bounded by its connect and idle limits instead.
     if (Transfer.transferOf(ctx, fetchdef) != null) {
-      return if ("test" == client.mode) inner(ctx, url, fetchdef)
-        else Transfer.timed(ctx, fetchdef, (own, d) => inner(own, url, d))
+      return Transfer.timed(ctx, fetchdef, (own, d) => inner(own, url, d))
     }
 
     val deadline = FeatureOptions.foptInt(this.options, "ms", 30000)
@@ -46,7 +46,8 @@ class TimeoutFeature extends BaseFeature("timeout", "0.0.1", true) {
     val start = now.getAsLong
     val arrived = new AtomicLong(Long.MaxValue)
     val apart = new Apart(ctx, fetchdef)
-    val lapse = new CompletableFuture[Void]()
+    val lapse = Transfer.following(FeatureOptions.fsignal(fetchdef))
+    apart.fetchdef.put("signal", lapse)
     val sup: Supplier[Object] = () => {
       try ResultBody.readAhead(apart.ctx, inner(apart.ctx, url, apart.fetchdef), lapse)
       finally arrived.set(now.getAsLong)

@@ -48,7 +48,9 @@ object MakeError {
     sdkErr.spec = Clean.clean(ctx, spec)
     sdkErr.status = result.status
     err match {
-      case e: SdkError if e.resume != null => sdkErr.resume = Clean.clean(ctx, e.resume)
+      case e: SdkError =>
+        sdkErr.resume = Clean.clean(ctx, e.resume)
+        sdkErr.timeout = Helpers.toMapAny(Clean.clean(ctx, e.timeout))
       case _ =>
     }
     val cause = MakeOptions.callerCause(ctx, err)
@@ -160,6 +162,55 @@ object MakePoint {
         ("" != akey && Struct.getprop(reqselector, akey, null) != null))
     }
 
+  private def actionOf(point: JMap[String, Object]): Object =
+    Struct.getprop(Helpers.toMapAny(Struct.getprop(point, "select")), "$action", null)
+
+  // The select.exist keys that the points of an action ask for and no one gives.
+  private def absent(ctx: Context, reqselector: JMap[String, Object], selector: JMap[String, Object],
+    acting: Seq[JMap[String, Object]]): Seq[String] =
+    acting.flatMap(cand => Struct.getprop(Helpers.toMapAny(Struct.getprop(cand, "select")), "exist") match {
+      case exist: JList[_] => exist.asScala.toSeq.map(key => String.valueOf(key))
+        .filterNot(key => pointHas(ctx, reqselector, selector, cand, key))
+      case _ => Nil
+    }).distinct
+
+  // select.exist can list more than the params needed to pick a point, so
+  // nothing matches: a call without an action falls back to the entity's own
+  // route, as generation does, and only to one that the call can fill.
+  private def fallback(ctx: Context, points: Seq[JMap[String, Object]], reqselector: JMap[String, Object],
+    selector: JMap[String, Object]): JMap[String, Object] = {
+    val called = "Operation \"" + ctx.op.name + "\""
+    // A link that a record or a token holds needs no request, so no route.
+    val held = ctx.transfer != null && java.lang.Boolean.TRUE == ctx.transfer.get("held")
+
+    val action = Struct.getprop(reqselector, "$action", null)
+    if (action != null) {
+      val acting = points.filter(cand => Objects.equals(action, actionOf(cand)))
+      if (acting.isEmpty) {
+        throw ctx.makeError("point_action_invalid",
+          called + " action \"" + Struct.stringify(action) + "\" is not valid.")
+      }
+      if (!held) {
+        throw ctx.makeError("point_no_match", called + " action \"" + Struct.stringify(action) +
+          "\" has no endpoint whose required fields are all given (missing: " +
+          absent(ctx, reqselector, selector, acting).mkString(", ") + ").")
+      }
+      return acting.head
+    }
+
+    val plain = points.filter(cand => actionOf(cand) == null)
+    if (plain.isEmpty) {
+      throw ctx.makeError("point_action_required",
+        called + " has only action endpoints; pass $action to choose one.")
+    }
+    val fillable = plain.filter(cand => held || unfilled(ctx, cand).isEmpty)
+    if (fillable.isEmpty) {
+      throw ctx.makeError("point_no_match", called + " has no endpoint whose path parameters are all given " +
+        "(missing: " + unfilled(ctx, ownPoint(plain)).mkString(", ") + ").")
+    }
+    ownPoint(fillable)
+  }
+
   // Once the point is known, a body of bytes it answers is refused and the
   // sources its binary fields carry are lifted out of the data.
   def makePoint(ctx: Context): JMap[String, Object] = {
@@ -184,16 +235,23 @@ object MakePoint {
     val op = ctx.op
 
     val allowop = OptionUtility.option(ctx, OptionUtility.DERIVED.allowop)
-    if (!Helpers.opKeys(ctx).stream().anyMatch(key => OptionUtility.allows(allowop, key))) {
-      val action = Helpers.opAction(ctx)
-      val allowOp = OptionUtility.listText(OptionUtility.option(ctx, OptionUtility.OPTION.get("allow.op")))
-      throw ctx.makeError("point_op_allow",
-        "Operation \"" + op.name + (if (action == null) "" else ":" + action) + "\" not allowed by SDK option " +
-          OptionUtility.path("allow.op") + " value: \"" + allowOp + "\"")
+    for (held <- Helpers.opsHeld(ctx)) {
+      if (!Helpers.opKeys(ctx, held).stream().anyMatch(key => OptionUtility.allows(allowop, key))) {
+        val allowOp = OptionUtility.listText(OptionUtility.option(ctx, OptionUtility.OPTION.get("allow.op")))
+        throw ctx.makeError("point_op_allow",
+          "Operation \"" + held.op + (if (held.action == null) "" else ":" + held.action) +
+            "\" not allowed by SDK option " + OptionUtility.path("allow.op") + " value: \"" + allowOp + "\"")
+      }
     }
 
     if (op.points.isEmpty) {
       throw ctx.makeError("point_no_points", "Operation \"" + op.name + "\" has no endpoint definitions.")
+    }
+
+    val points = (if (ctx.transfer == null) null else ctx.transfer.get("linking")) match {
+      case linking: Function1[_, _] =>
+        op.points.asScala.toSeq.filter(linking.asInstanceOf[JMap[String, Object] => Boolean])
+      case _ => op.points.asScala.toSeq
     }
 
     val reqselector: JMap[String, Object] = if ("data" == op.input) ctx.reqdata else ctx.reqmatch
@@ -201,18 +259,14 @@ object MakePoint {
 
     // A lone point still needs the call's action to agree with its own; the
     // selection below refuses a mismatch either way.
-    if (op.points.size() == 1 && Objects.equals(
-      Struct.getprop(reqselector, "$action", null),
-      Struct.getprop(Helpers.toMapAny(Struct.getprop(op.points.get(0), "select")), "$action", null))) {
-      ctx.point = op.points.get(0)
+    if (points.size == 1 && Objects.equals(Struct.getprop(reqselector, "$action", null), actionOf(points.head))) {
+      ctx.point = points.head
     } else {
       // Of the points the call satisfies, the one whose path it names most
       // closely; the first of equals.
       var point: JMap[String, Object] = null
       var best = -1
-      var i = 0
-      while (i < op.points.size()) {
-        val cand = op.points.get(i)
+      for (cand <- points) {
         val selectDef = Helpers.toMapAny(Struct.getprop(cand, "select"))
         var found = true
 
@@ -239,74 +293,8 @@ object MakePoint {
           val score = pointNamed(reqselector, cand)
           if (best < score) { point = cand; best = score }
         }
-        i += 1
       }
-      val matched = -1 < best
-
-      // select.exist can list more than the params needed to pick a point
-      // (for /boards/{id} it is Trello's 17 optional query-includes), so a
-      // plain {id} call matches NOTHING. Fall back to the entity's own route
-      // rather than whichever point came last.
-      if (!matched) {
-        // A request naming an action reaches here only because that action's
-        // own point failed its exist test, so it is unbuildable whatever we
-        // pick. Refuse it BEFORE choosing a fallback: the guard below
-        // compares the chosen point's $action and would wave the request
-        // through whenever the fallback lands on the action point itself.
-        val unmatchedAction =
-          if (reqselector != null) Struct.getprop(reqselector, "$action", null) else null
-        val acting = new ArrayList[JMap[String, Object]]()
-        op.points.forEach { cand =>
-          if (unmatchedAction != null && Objects.equals(unmatchedAction,
-            Struct.getprop(Helpers.toMapAny(Struct.getprop(cand, "select")), "$action", null))) {
-            acting.add(cand)
-          }
-        }
-        if (!acting.isEmpty) {
-          val missing = new ArrayList[String]()
-          acting.forEach { cand =>
-            Struct.getprop(Helpers.toMapAny(Struct.getprop(cand, "select")), "exist") match {
-              case exist: JList[_] =>
-                exist.forEach { ek =>
-                  val key = String.valueOf(ek)
-                  if (!pointHas(ctx, reqselector, selector, cand, key) && !missing.contains(key)) {
-                    missing.add(key)
-                  }
-                }
-              case _ =>
-            }
-          }
-          throw ctx.makeError("point_no_match", "Operation \"" + op.name + "\" action \"" +
-            Struct.stringify(unmatchedAction) +
-            "\" has no endpoint whose required fields are all given (missing: " +
-            String.join(", ", missing) + ").")
-        }
-        if (unmatchedAction != null) {
-          throw ctx.makeError("point_action_invalid",
-            "Operation \"" + op.name + "\" action \"" +
-              Struct.stringify(unmatchedAction) + "\" is not valid.")
-        }
-
-        // A call without an action falls back to a point without one, as
-        // generation does, and only to a route the call can fill.
-        val all = (0 until op.points.size()).map(op.points.get(_))
-        val plain = all.filter(cand =>
-          Struct.getprop(Helpers.toMapAny(Struct.getprop(cand, "select")), "$action", null) == null)
-        if (plain.isEmpty) {
-          throw ctx.makeError("point_action_required",
-            "Operation \"" + op.name + "\" has only action endpoints; pass $action to choose one.")
-        }
-
-        val fillable = plain.filter(cand => unfilled(ctx, cand).isEmpty)
-
-        if (fillable.isEmpty) {
-          throw ctx.makeError("point_no_match",
-            "Operation \"" + op.name + "\" has no endpoint whose path parameters are all given (missing: " +
-              unfilled(ctx, ownPoint(plain)).mkString(", ") + ").")
-        }
-
-        point = ownPoint(fillable)
-      }
+      if (best < 0) point = fallback(ctx, points, reqselector, selector)
 
       if (reqselector != null) {
         val reqAction = Struct.getprop(reqselector, "$action", null)
@@ -351,11 +339,12 @@ object MakeFetchDef {
     fetchdef.put("headers", spec.headers)
     if (ctx.ctrl != null && ctx.ctrl.signal != null) fetchdef.put("signal", ctx.ctrl.signal)
 
-    if (ctx.transfer != null) {
-      fetchdef.put("transfer", ctx.transfer)
+    val transfer = Transfer.transferOf(ctx)
+    if (transfer != null) {
+      fetchdef.put("transfer", transfer)
       // The core read asks for the bytes as stored; the feature's own read
       // sets its headers itself.
-      if ("read" == ctx.transfer.get("direction") && !ctx.transfer.get("receive").isInstanceOf[Function2[_, _, _]]) {
+      if ("read" == transfer.get("direction") && !transfer.get("receive").isInstanceOf[Function2[_, _, _]]) {
         val headers = new LinkedHashMap[String, Object]()
         Helpers.toMapAny(fetchdef.get("headers")) match {
           case null =>
@@ -372,7 +361,7 @@ object MakeFetchDef {
           throw ctx.makeError("binary_source_spent", "A stream source is read once, and this one " +
             "has been: build a new one to send it again.")
         }
-        planBody(ctx, plan, fetchdef)
+        planBody(ctx, plan, fetchdef, ctx.transfer)
       case null =>
       case body =>
         fetchdef.put("body",
@@ -432,8 +421,9 @@ object MakeFetchDef {
 
   // A body streamed from its sources: sized where every part is, and opened
   // again for another attempt only where every source can be read again.
-  private def planBody(ctx: Context, plan: BodyPlan, fetchdef: JMap[String, Object]): Unit = {
-    fetchdef.put("body", plan.open(ctx))
+  def planBody(ctx: Context, plan: BodyPlan, fetchdef: JMap[String, Object],
+      transfer: JMap[String, Object]): Unit = {
+    fetchdef.put("body", plan.open(ctx, transfer))
     val headers = new LinkedHashMap[String, Object]()
     Helpers.toMapAny(fetchdef.get("headers")) match {
       case null =>
@@ -442,7 +432,7 @@ object MakeFetchDef {
     if (0 <= plan.size) headers.put("content-length", String.valueOf(plan.size))
     fetchdef.put("headers", headers)
     if (plan.replayable) {
-      val reopen: java.util.function.Supplier[java.io.InputStream] = () => plan.open(ctx)
+      val reopen: java.util.function.Supplier[java.io.InputStream] = () => plan.open(ctx, transfer)
       fetchdef.put("reopen", reopen)
     }
   }
@@ -482,12 +472,16 @@ object MakeRequest {
 
     spec.step = "prerequest"
 
-    val url = fetchdef.get("url")
+    val url = fetchdef.get("url") match { case s: String => s; case _ => "" }
+    val ask = () => utility.fetcher(ctx, url, fetchdef)
     var fetched: Object = null
     var fetchErr: RuntimeException = null
     try {
       if (ctx.ctrl.cancelled) throw ctx.makeError("request_aborted", "request aborted")
-      fetched = utility.fetcher(ctx, url match { case s: String => s; case _ => "" }, fetchdef)
+      fetched = (if (ctx.ctrl.transfer == null) null else ctx.ctrl.transfer.get("ready")) match {
+        case ready: Transfer.Ready => ready.ask(ctx, spec.method, ask)
+        case _ => ask()
+      }
     }
     catch { case err: RuntimeException => fetchErr = err }
     finally spec.body match {
@@ -495,16 +489,13 @@ object MakeRequest {
       case _ =>
     }
 
-    // A request that failed once its signal was done failed because of it,
-    // whatever the transport threw for it. Otherwise a source that failed
-    // while the transport read it says why; the transport's own report names
-    // only itself.
-    if (fetchErr != null && ctx.ctrl.cancelled) response.err = ctx.makeError("request_aborted", "request aborted")
-    else if (fetchErr != null) {
-      response.err = spec.body match {
+    // A source that failed while the transport read it says why; the
+    // transport's own report names only itself.
+    if (fetchErr != null) {
+      response.err = abortError(ctx, spec.body match {
         case plan: BodyPlan if plan.failure != null => plan.refusal(ctx)
         case _ => fetchErr
-      }
+      })
     }
     else if (fetched == null) {
       val resmap = new LinkedHashMap[String, Object]()
@@ -512,6 +503,10 @@ object MakeRequest {
       response = new Response(resmap)
     } else fetched match {
       case m: JMap[_, _] =>
+        ctx.out.put("answerUrl", m.get("url") match {
+          case landed: String if landed.nonEmpty => landed
+          case _ => url
+        })
         Transfer.registerLocation(ctx, url, m)
         response = new Response(m.asInstanceOf[JMap[String, Object]])
       case _ => response.err = ctx.makeError("request_invalid_response", "response: invalid type")
@@ -521,6 +516,11 @@ object MakeRequest {
     ctx.response = response
     response
   }
+
+  // A request that failed once its signal was done failed because of it, whatever
+  // the transport threw for it.
+  def abortError(ctx: Context, err: RuntimeException): RuntimeException =
+    if (ctx.ctrl.cancelled) ctx.makeError("request_aborted", "request aborted") else err
 }
 
 object MakeResponse {
@@ -538,16 +538,26 @@ object MakeResponse {
 
     spec.step = "response"
 
-    utility.resultBasic(ctx)
-    utility.resultHeaders(ctx)
-    utility.resultBody(ctx)
+    try {
+      utility.resultBasic(ctx)
+      utility.resultHeaders(ctx)
+      utility.resultBody(ctx)
 
-    // GraphQL reports failures as a top-level `errors` array under HTTP
-    // 200, so resultBasic's status check never sees them. Lift them here,
-    // before the response transform tries to unwrap data that is not there.
-    utility.graphqlErrors(ctx)
+      // GraphQL reports failures as a top-level `errors` array under HTTP
+      // 200, so resultBasic's status check never sees them. Lift them here,
+      // before the response transform tries to unwrap data that is not there.
+      utility.graphqlErrors(ctx)
 
-    utility.transformResponse(ctx)
+      utility.transformResponse(ctx)
+
+      // A transfer that goes on from what this answer holds, such as a link.
+      (if (ctx.ctrl.transfer == null) null else ctx.ctrl.transfer.get("answered")) match {
+        case answered: Function1[_, _] if result.err == null =>
+          answered.asInstanceOf[Context => Unit](ctx)
+        case _ =>
+      }
+    }
+    catch { case err: RuntimeException => throw MakeRequest.abortError(ctx, err) }
 
     if (result.err == null) result.ok = true
 
