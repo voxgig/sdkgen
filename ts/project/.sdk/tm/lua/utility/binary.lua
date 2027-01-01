@@ -182,7 +182,14 @@ function M.make_binary(client)
     -- kind of upload session that the URL opens.
     link = function(...) return make("indirect plugin", "link", ...) end,
     -- Ends the upload session that a slot's token names, with what it holds.
-    abort = function(...) return make("indirect plugin", "abort", ...) end,
+    -- True, or nil and the refusal, as an operation answers one.
+    abort = function(...)
+      local ok, err = pcall(make, "indirect plugin", "abort", ...)
+      if not ok then
+        return nil, err
+      end
+      return true, nil
+    end,
   }
 end
 
@@ -338,6 +345,32 @@ end
 
 BodyPlan.to_record = BodyPlan.describe
 BodyPlan.__tojson = function(self) return require("dkjson").encode(self:describe()) end
+
+
+-- A body streamed from its sources, as the transport contract's request
+-- reader: an ltn12 source, which luasocket reads as it sends. Sized where
+-- every part is, and opened again for another attempt only where every
+-- source can be read again.
+---@param ctx ProjectNameContext
+---@param plan table
+---@param fetchdef table
+function M.plan_body(ctx, plan, fetchdef)
+  fetchdef["body"] = plan:open(ctx)
+  local headers = {}
+  for name, value in pairs(fetchdef["headers"] or {}) do
+    if type(name) ~= "string" or ascii.lower(name) ~= "content-length" then
+      headers[name] = value
+    end
+  end
+  local size = plan:size()
+  if size ~= nil then
+    headers["content-length"] = tostring(size)
+  end
+  fetchdef["headers"] = headers
+  if plan:replayable() then
+    fetchdef["reopen"] = function() return plan:open(ctx) end
+  end
+end
 
 
 local function sorted_keys(tbl)

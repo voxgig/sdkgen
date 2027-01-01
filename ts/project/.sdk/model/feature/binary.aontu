@@ -185,6 +185,7 @@ main: kit: feature: binary: {
       def: js: { binaryIndirect: 'src/feature/binary/plugin/indirect/IndirectPlugin.js' }
       def: rb: { ProjectNameBinaryIndirectPlugin: 'feature/binary/plugin/indirect/indirect_plugin.rb' }
       def: perl: { binaryIndirect: 'feature/binary/plugin/indirect/indirect_plugin.pm' }
+      def: lua: { binaryIndirect: 'feature/binary/plugin/indirect/indirect_plugin.lua' }
     }
 
     'session-tus': {
@@ -266,6 +267,7 @@ main: kit: feature: binary: {
       def: js: { binarySessionGraph: 'src/feature/binary/plugin/session-graph/GraphPlugin.js' }
       def: rb: { ProjectNameBinarySessionGraphPlugin: 'feature/binary/plugin/session-graph/graph_plugin.rb' }
       def: perl: { binarySessionGraph: 'feature/binary/plugin/session-graph/graph_plugin.pm' }
+      def: lua: { binarySessionGraph: 'feature/binary/plugin/session-graph/graph_plugin.lua' }
     }
 
     'session-google': {
@@ -279,6 +281,7 @@ main: kit: feature: binary: {
       def: js: { binarySessionGoogle: 'src/feature/binary/plugin/session-google/GooglePlugin.js' }
       def: rb: { ProjectNameBinarySessionGooglePlugin: 'feature/binary/plugin/session-google/google_plugin.rb' }
       def: perl: { binarySessionGoogle: 'feature/binary/plugin/session-google/google_plugin.pm' }
+      def: lua: { binarySessionGoogle: 'feature/binary/plugin/session-google/google_plugin.lua' }
     }
 
     'session-parts': {

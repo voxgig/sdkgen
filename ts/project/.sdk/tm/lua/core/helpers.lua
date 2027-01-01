@@ -570,7 +570,7 @@ end
 
 ---@param text string
 ---@return string
-local function unescaped(text)
+function helpers.unescaped(text)
   return (string.gsub(text, "%%(%x%x)", function(hex) return string.char(tonumber(hex, 16)) end))
 end
 
@@ -582,7 +582,7 @@ local function path_query(path)
   local out = {}
   for pair in string.gmatch(string.sub(query, 2), "[^&]+") do
     local name, value = parted(pair)
-    out[#out + 1] = { unescaped(name), value }
+    out[#out + 1] = { helpers.unescaped(name), value }
   end
   return out
 end
@@ -789,7 +789,7 @@ function helpers.register_caller(ctx, own)
   for _, cookie in ipairs(helpers.sent_cookies(spec.headers, {})) do
     local name, value = parted(cookie)
     add("cookie", name, value)
-    add("cookie", name, unescaped(value))
+    add("cookie", name, helpers.unescaped(value))
   end
   local resolves = optionmod.feature_option(ctx, "secrets", "active") == true
   for name, val in pairs(type(spec.query) == "table" and spec.query or {}) do
@@ -813,7 +813,7 @@ function helpers.register_query(ctx, url, params)
       add("query", name, vs.getprop(params, param))
     else
       add("query", name, value)
-      add("query", name, unescaped(value))
+      add("query", name, helpers.unescaped(value))
     end
   end
 end

@@ -9,28 +9,6 @@ local plainmod = require("utility.plain")
 local transfermod = require("utility.transfer")
 
 
--- A body streamed from its sources, as the transport contract's request
--- reader: an ltn12 source, which luasocket reads as it sends. Sized where
--- every part is, and opened again for another attempt only where every
--- source can be read again.
-local function plan_body(ctx, plan, fetchdef)
-  fetchdef["body"] = plan:open(ctx)
-  local headers = {}
-  for name, value in pairs(fetchdef["headers"] or {}) do
-    if type(name) ~= "string" or ascii.lower(name) ~= "content-length" then
-      headers[name] = value
-    end
-  end
-  local size = plan:size()
-  if size ~= nil then
-    headers["content-length"] = tostring(size)
-  end
-  fetchdef["headers"] = headers
-  if plan:replayable() then
-    fetchdef["reopen"] = function() return plan:open(ctx) end
-  end
-end
-
 -- The refusal of a value that the URL or a header has no text for, by the name its
 -- call gives it. A GraphQL operation's parameters travel in its body.
 ---@param ctx ProjectNameContext
@@ -143,7 +121,7 @@ local function make_fetch_def_util(ctx)
       return nil, ctx:make_error("binary_source_spent", "A stream source is read once, and this " ..
         "one has been: build a new one to send it again.")
     end
-    plan_body(ctx, spec.body, fetchdef)
+    binary.plan_body(ctx, spec.body, fetchdef)
   elseif plainmod.given(spec.body) then
     local body, refused = media.request_body(ctx.point, spec.body)
     if refused ~= nil then

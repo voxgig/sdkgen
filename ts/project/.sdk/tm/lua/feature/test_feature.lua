@@ -14,14 +14,17 @@ TestFeature.__index = TestFeature
 setmetatable(TestFeature, { __index = BaseFeature })
 
 
--- A chunk reader, not text: the mock offers no text.
-local function no_text_body()
-  local chunk = "not-used"
-  return function()
-    local out = chunk
-    chunk = nil
-    return out
-  end
+-- Neither text nor a stream: the mock offers its JSON alone.
+local STAND_IN = { "not-used" }
+
+-- Where the links that the mock hands out point, and how long one lasts.
+local LINK_ORIGIN = "https://files.test.invalid"
+local LINK_LASTS = 3600000
+
+
+local function mint_id()
+  return string.format("%04x%04x%04x%04x", math.random(0, 0xFFFF), math.random(0, 0xFFFF),
+    math.random(0, 0xFFFF), math.random(0, 0xFFFF))
 end
 
 
@@ -32,6 +35,10 @@ function TestFeature.new()
   self.active = true
   self.client = nil
   self.options = nil
+  self.bytes = {}
+  -- By URL. False where the session was ended.
+  self.uploads = {}
+  self.secret = mint_id()
   return self
 end
 
@@ -371,12 +378,51 @@ local function bytes_answer(status, text, headers, data)
   }, nil
 end
 
+local function text_answer(status, status_text, text)
+  return bytes_answer(status, status_text, { ["content-type"] = "text/plain" }, text)
+end
+
+-- It names no body: a text would pass for a file's with the faults of a
+-- simulated network.
+local function json_answer(status, headers, given)
+  local out = { ["content-type"] = given ~= nil and "application/json" or nil }
+  for name, value in pairs(headers) do out[name] = value end
+  return { status = status, statusText = "", headers = out, json = function() return given end }, nil
+end
+
+-- When a link ends, as an answer states it there: how many seconds are left
+-- where the name says so, else a time, as a number where the field holds one.
+local function end_stated(path, kind, at)
+  local name = ascii.lower(path)
+  if string.find(name, "in$") or string.find(name, "seconds$") or string.find(name, "ttl$") then
+    return math.ceil((at - helpers.now_ms()) / 1000)
+  end
+  local seconds = at // 1000
+  if type(kind) == "string" and (string.find(kind, "NUMBER") or string.find(kind, "INTEGER")) then
+    return seconds
+  end
+  return os.date("!%Y-%m-%dT%H:%M:%S", seconds) .. string.format(".%03dZ", at % 1000)
+end
+
+-- The key of the slot that a link of the mock's names, when it ends, and the
+-- upload session that it is of.
+local function minted_for(url)
+  local path, query = string.match(url, "^[^:]+://[^/?#]*/?([^?#]*)%??([^#]*)")
+  local names, held = {}, {}
+  for name in string.gmatch(path .. "/", "([^/]*)/") do names[#names + 1] = helpers.unescaped(name) end
+  for name, value in string.gmatch(query, "([^&=]+)=([^&]*)") do held[name] = value end
+  return table.concat(names, "\0"), math.tointeger(tonumber(held.expires)) or 0, held.upload or ""
+end
+
+local function hex(bytes)
+  return (string.gsub(bytes, ".", function(c) return string.format("%02x", string.byte(c)) end))
+end
+
 local function tagged(stored)
   if stored.etag == nil then
     local sum = sha.sha256(stored.data)
     stored.digest = stored.digest or ("sha-256=:" .. sha.base64(sum) .. ":")
-    stored.etag = '"' .. (string.gsub(string.sub(sum, 1, 16), ".",
-      function(c) return string.format("%02x", string.byte(c)) end)) .. '"'
+    stored.etag = '"' .. hex(string.sub(sum, 1, 16)) .. '"'
   end
   return stored
 end
@@ -417,7 +463,7 @@ function TestFeature:init(ctx, options)
     entity = {}
   end
 
-  self.bytes = {}
+  self.records, self.bytes, self.uploads = entity, {}, {}
   self:_seed_slots(own.binary)
   if type(options) == "table" and type(options.entity) ~= "table" then
     options.entity = entity
@@ -442,7 +488,7 @@ function TestFeature:init(ctx, options)
 
   local test_self = self
 
-  local function test_fetcher(fctx, _fullurl, _fetchdef)
+  local function test_fetcher(fctx, fullurl, fetchdef)
     -- Shape the mock payload the way the real API would, so the op's
     -- response transform recovers the entity from it. A point carrying
     -- transform.res of `body.item` describes an API that answers
@@ -494,7 +540,7 @@ function TestFeature:init(ctx, options)
         status = status,
         statusText = "OK",
         json = function() return payload end,
-        body = no_text_body(),
+        body = STAND_IN,
       }
       if type(extra) == "table" then
         for k, v in pairs(extra) do
@@ -502,6 +548,22 @@ function TestFeature:init(ctx, options)
         end
       end
       return out, nil
+    end
+
+    -- What an operation answers, with the links that its point hands out.
+    local function handing(out)
+      local links = (fctx.point or {}).links or {}
+      return respond(200, out, 0 < #links and { headers = test_self:_linked(fctx, out) } or nil)
+    end
+
+    if string.sub(fullurl, 1, #LINK_ORIGIN) == LINK_ORIGIN
+      or (xfer.transfer_of(fctx, fetchdef) or {}).leg ~= nil then
+      return test_self:_link_answer(fctx, fullurl, fetchdef)
+    end
+    local far = test_self:_parts_far(fctx)
+    if far ~= nil then
+      local told, err = far.answer(test_self, fctx, fetchdef, respond)
+      if told ~= nil or err ~= nil then return told, err end
     end
 
     local op = fctx.op
@@ -514,7 +576,7 @@ function TestFeature:init(ctx, options)
 
     local kind = slot_kind(fctx.point, op.name, vs.getpath(fctx.config, { "entity", op.entity, "op", "load", "points" }))
     if kind == "read" or kind == "write" then
-      return test_self:_slot_answer(fctx, op, entmap, _fetchdef, kind, respond)
+      return test_self:_slot_answer(fctx, op, entmap, fetchdef, kind, respond)
     end
 
     if op.name == "load" then
@@ -524,8 +586,7 @@ function TestFeature:init(ctx, options)
         return respond(404, nil, { statusText = "Not found" })
       end
       vs.delprop(ent, "$KEY")
-      local out = vs.clone(ent)
-      return respond(200, out, nil)
+      return handing(vs.clone(ent))
 
     elseif op.name == "list" then
       local found = test_self:matching(fctx, op, entmap, fctx.reqmatch)
@@ -537,8 +598,7 @@ function TestFeature:init(ctx, options)
           vs.delprop(item, "$KEY")
         end
       end
-      local out = vs.clone(found)
-      return respond(200, out, nil)
+      return handing(vs.clone(found))
 
     elseif op.name == "update" or op.name == "patch" then
       local found = test_self:matching(fctx, op, entmap, record(fctx))
@@ -553,9 +613,9 @@ function TestFeature:init(ctx, options)
       vs.delprop(ent, "$KEY")
       local out = vs.clone(ent)
       if kind == "parts" then
-        return test_self:_parts_answer(fctx, op.entity, ent.id, _fetchdef, function() return respond(200, out, nil) end)
+        return test_self:_parts_answer(fctx, op.entity, ent.id, fetchdef, function() return handing(out) end)
       end
-      return respond(200, out, nil)
+      return handing(out)
 
     elseif op.name == "remove" then
       local found = test_self:matching(fctx, op, entmap, fctx.reqmatch)
@@ -572,11 +632,7 @@ function TestFeature:init(ctx, options)
     elseif op.name == "create" then
       test_self:build_args(fctx, op, fctx.reqdata)
       local id = plainmod.sent_form(helpers.param_value(fctx, fctx.point, "id"))
-      if id == nil then
-        id = string.format("%04x%04x%04x%04x",
-          math.random(0, 0xFFFF), math.random(0, 0xFFFF),
-          math.random(0, 0xFFFF), math.random(0, 0xFFFF))
-      end
+      if id == nil then id = mint_id() end
 
       local ent = record(fctx)
       if type(ent) == "table" then
@@ -588,13 +644,14 @@ function TestFeature:init(ctx, options)
             ent[id_field] = id
           end
         end
+        if far ~= nil then far.opened(test_self, fctx, ent) end
         entmap[ascii.text(id)] = ent
         vs.delprop(ent, "$KEY")
         local out = vs.clone(ent)
         if kind == "parts" then
-          return test_self:_parts_answer(fctx, op.entity, id, _fetchdef, function() return respond(200, out, nil) end)
+          return test_self:_parts_answer(fctx, op.entity, id, fetchdef, function() return handing(out) end)
         end
-        return respond(200, out, nil)
+        return handing(out)
       end
       return respond(200, ent, nil)
     end
@@ -615,14 +672,17 @@ function TestFeature:init(ctx, options)
 end
 
 
--- The byte store's slots, each described: never the bytes.
+-- The byte store's slots, each described: never the bytes. A file at a URL
+-- that a caller gave is in none.
 function TestFeature:slots()
   local out = {}
-  for key, stored in pairs(self.bytes or {}) do
+  for key, stored in pairs(self.bytes) do
     local entity, id, slot = string.match(key, "^(.-)%z(.-)%z(.*)$")
-    out[entity] = out[entity] or {}
-    out[entity][id] = out[entity][id] or {}
-    out[entity][id][slot] = describe_slot(tagged(stored))
+    if entity ~= nil then
+      out[entity] = out[entity] or {}
+      out[entity][id] = out[entity][id] or {}
+      out[entity][id][slot] = describe_slot(tagged(stored))
+    end
   end
   return out
 end
@@ -717,10 +777,15 @@ function TestFeature:_slot_answer(ctx, op, entmap, fetchdef, way, respond)
   if stored == nil then
     return respond(404, nil, { statusText = "Not found" })
   end
+  return self:_read_answer(ctx, stored, headers, vs.getpath(ctx.point, "response.media"))
+end
+
+
+-- A stored slot, whole or a range of it, as the request's conditions ask.
+function TestFeature:_read_answer(ctx, stored, headers, declared)
   self:_explain_slot(ctx, stored)
 
   local size = #stored.data
-  local declared = vs.getpath(ctx.point, "response.media")
   local ctype = stored.untyped and type(declared) == "string" and declared or stored.type
   local tags = { etag = stored.etag, ["accept-ranges"] = "bytes", ["repr-digest"] = stored.digest }
   local with = function(extra)
@@ -753,6 +818,168 @@ function TestFeature:_slot_answer(ctx, op, entmap, fetchdef, way, respond)
   end
   return bytes_answer(200, "OK", with({ ["content-type"] = ctype,
     ["content-length"] = tostring(size) }), stored.data)
+end
+
+
+-- The far end of uploads in parts, where this SDK has their plugin. A harness
+-- can drive the mock with a client of its own.
+function TestFeature:_parts_far(ctx)
+  local binary = type(ctx.client) == "table" and rawget(ctx.client, "_binary") or nil
+  return binary ~= nil and (binary.plugins["session-parts"] or {}).far or nil
+end
+
+
+-- Puts a link into the record, or its headers, for each slot the point names,
+-- and with one to write by what its form and its completion take. An action's
+-- is always new. Any other record keeps the one it states, and has none for
+-- a slot that holds nothing to read.
+function TestFeature:_linked(ctx, answer)
+  local binary, entity, headers = rawget(ctx.client, "_binary"), ctx.op.entity, {}
+  local of_action = action_of(ctx.point) ~= nil
+  local at = helpers.now_ms() + LINK_LASTS
+  for _, record in ipairs(vs.islist(answer) and answer or { answer }) do
+    local function holds(path) return plainmod.given(vs.getpath(record, path)) end
+    local function put(path, value)
+      local name = string.match(path, "^header:(.*)$")
+      if name ~= nil then headers[ascii.lower(name)] = ascii.text(value) else vs.setpath(record, path, value) end
+    end
+    for _, fact in ipairs(vs.ismap(record) and ctx.point.links or {}) do
+      local key = slot_key(entity, record.id, fact.slot)
+      local known = fact.session == nil
+        or (fact.dir == "write" and binary ~= nil and binary:_spoken(fact.session) ~= nil)
+      if known and (of_action or not (holds(fact.url) or (fact.dir == "read" and self.bytes[key] == nil))) then
+        put(fact.url, self:_minted(key, fact.session or fact.dir, at, fact.session ~= nil and mint_id() or ""))
+        if fact.expires ~= nil then
+          local kind = nil
+          for _, field in ipairs(vs.getpath(ctx.config, { "entity", entity, "fields" }) or {}) do
+            if field.name == fact.expires then kind = field.type end
+          end
+          put(fact.expires, end_stated(fact.expires, kind, at))
+        end
+        if fact.fields ~= nil then put(fact.fields, { key = mint_id() }) end
+        for _, path in pairs((fact.complete or {}).fields or {}) do
+          if not holds(path) then put(path, mint_id()) end
+        end
+      end
+    end
+  end
+  return headers
+end
+
+
+-- The link to a slot, for a direction or a kind of upload session, until a
+-- time: signed, as storage signs one. Each session has a name of its own.
+function TestFeature:_minted(key, use, at, upload)
+  local path = {}
+  for name in string.gmatch(key .. "\0", "([^%z]*)%z") do path[#path + 1] = "/" .. vs.escurl(name) end
+  path = table.concat(path)
+  local sum = sha.sha256(table.concat({ self.secret, use, path, at, upload }, " "))
+  return LINK_ORIGIN .. path .. "?" .. (upload == "" and "" or "upload=" .. upload .. "&")
+    .. "expires=" .. string.format("%d", at) .. "&signature=" .. hex(string.sub(sum, 1, 16))
+end
+
+
+-- What storage beside the API answers at a link: a minted one for the slot
+-- it was signed for, one that an answer held for the slot of its call, and
+-- one that the caller gave for what was put there.
+function TestFeature:_link_answer(ctx, url, fetchdef)
+  local transfer = xfer.transfer_of(ctx, fetchdef) or {}
+  local fact = transfer.link or {}
+  if fact.session ~= nil then
+    return self:_session_answer(ctx, url, fetchdef, fact.session, transfer.size)
+  end
+  local writes, key = (fetchdef.method or "GET") ~= "GET", url
+  if ctx.entity ~= nil then
+    local record = ctx.result ~= nil and ctx.result.resdata or ctx.entity._data
+    key = slot_key(ctx.op.entity, vs.getprop(record, "id"), fact.slot)
+  end
+  if string.sub(url, 1, #LINK_ORIGIN) == LINK_ORIGIN then
+    local ends
+    key, ends = minted_for(url)
+    if url ~= self:_minted(key, writes and "write" or "read", ends, "") then
+      return text_answer(403, "Forbidden", "The signature does not match.")
+    end
+    if ends <= helpers.now_ms() then
+      return text_answer(403, "Forbidden", "The link has expired.")
+    end
+  end
+  if writes then
+    return self:_link_takes(ctx, key, (fact.send or {}).file, fetchdef)
+  end
+  local stored = self.bytes[key]
+  if stored == nil then
+    return text_answer(404, "Not found", "The link names no file.")
+  end
+  return self:_read_answer(ctx, tagged(stored), fetchdef.headers or {}, fact.media)
+end
+
+
+-- What the far end of an upload session answers, at a URL that the mock handed
+-- out for one: the plugin of its dialect reads the request and words the answer.
+-- The slot gets its file once the whole size is here.
+function TestFeature:_session_answer(ctx, url, fetchdef, dialect, size)
+  local spoken = rawget(ctx.client, "_binary"):_spoken(dialect)
+  local key, ends, named = minted_for(url)
+  local upload = self.uploads[url]
+  if upload == nil then upload = { chunks = {}, held = 0, complete = false } end
+  if not upload or named == "" or ends <= helpers.now_ms()
+    or url ~= self:_minted(key, dialect, ends, named) then
+    return text_answer(404, "Not found", "The URL names no upload session.")
+  end
+
+  local asked = spoken.far.asked(fetchdef.method, fetchdef.headers)
+  local appends = asked.phase == "append"
+  self.uploads[url] = asked.phase ~= "abandon" and upload
+  if appends and not upload.complete then
+    local data = body_bytes(fetchdef.body)
+    if asked.offset ~= upload.held then
+      return text_answer(409, "Conflict", "The session holds " .. upload.held .. " bytes.")
+    end
+    upload.chunks[#upload.chunks + 1] = data
+    upload.held = upload.held + #data
+  end
+  if not upload.complete and size ~= nil and size == upload.held and (appends or not spoken.signals) then
+    self.bytes[key] = tagged({ data = table.concat(upload.chunks), type = "application/octet-stream",
+      untyped = true })
+    upload.complete, upload.chunks = true, {}
+  end
+
+  local entity, id = string.match(key, "^(.-)%z(.-)%z")
+  local said = spoken.far.answer({ phase = asked.phase, offset = upload.held, size = size,
+    complete = upload.complete, expires = end_stated("", nil, ends),
+    record = vs.clone(vs.getpath(self.records, { entity, id })) })
+  return json_answer(said.status, said.headers or {}, said.json)
+end
+
+
+-- The file that a write carries: its body, or that part of a form.
+local function file_sent(fetchdef, field)
+  local sent = trim(media.header_value(fetchdef.headers, "content-type"))
+  local data = body_bytes(fetchdef.body)
+  if string.find(ascii.lower(sent), "^multipart/form%-data") == nil then
+    return { data = data, type = sent }
+  end
+  for _, part in ipairs(multipart_parts(data, sent) or {}) do
+    if part.name == ((field or "") == "" and "file" or field) then return part end
+  end
+  return nil
+end
+
+
+-- Keeps the file that a write at a link carries, or the part of one.
+function TestFeature:_link_takes(ctx, key, field, fetchdef)
+  local file = file_sent(fetchdef, field)
+  if file == nil then
+    return text_answer(400, "Bad Request", "The form holds no file.")
+  end
+  local stored = tagged({ data = file.data,
+    type = (file.type or "") == "" and "application/octet-stream" or file.type })
+  local far = self:_parts_far(ctx)
+  local told = far ~= nil and far.takes(self, ctx, stored) or nil
+  if told == nil then self.bytes[key] = stored end
+  local headers = { etag = stored.etag }
+  for name, value in pairs(told or {}) do headers[name] = value end
+  return bytes_answer(200, "OK", headers)
 end
 
 
@@ -843,7 +1070,7 @@ function TestFeature:make_netsim(net, inner)
       return {
         status = status,
         statusText = "Simulated Failure",
-        body = no_text_body(),
+        body = STAND_IN,
         json = function() return nil end,
         headers = {},
       }, nil
