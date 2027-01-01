@@ -243,7 +243,8 @@ module ProjectNameUtilities
 
   BODY_PREVIEW_LENGTH = 160
 
-  # A body's first `max` bytes as text; the rest is never read.
+  # A body's first `max` bytes as text; the rest is never read, nor anything
+  # after a read that fails.
   BoundedText = ->(response, max) {
     source = response.stream.nil? ? response.body : response.stream
     return source.b.byteslice(0, max) if source.is_a?(String)
@@ -251,13 +252,13 @@ module ProjectNameUtilities
     unless source.nil?
       each = source.respond_to?(:each) ? source.to_enum(:each) : nil
       if each.nil? && source.respond_to?(:read)
-        out << source.read(max).to_s.b
+        out << (source.read(max) rescue nil).to_s.b
       elsif !each.nil?
         loop do
           break if max <= out.bytesize
           chunk = begin
             each.next
-          rescue StopIteration
+          rescue StandardError
             break
           end
           out << ProjectNameUtilities.to_bytes(chunk)

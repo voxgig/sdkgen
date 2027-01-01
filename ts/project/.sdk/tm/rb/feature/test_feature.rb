@@ -1,9 +1,12 @@
 # ProjectName SDK test feature
 
+require 'digest'
+require 'json'
+require 'uri'
 require_relative '../utility/struct/voxgig_struct'
 require_relative 'base_feature'
+require_relative '../utility/media'
 require_relative '../utility/transfer'
-require 'digest'
 require_relative '../utility/param'
 
 class ProjectNameTestFeature < ProjectNameBaseFeature
@@ -15,6 +18,10 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
   # The key a list's response transform
   # ["`$EACH`", "body", { "`$MERGE`" => "`.<key>`" }] reads each item's record under.
   ITEM_ENVELOPE_RE = /\A`\.([^.`$]+)`\z/
+
+  # Where the links that the mock hands out point, and how long one lasts.
+  LINK_ORIGIN = "https://files.test.invalid"
+  LINK_LASTS = 3600000
 
   def self.item_envelope_key(restf)
     return nil unless restf.is_a?(Array) && 3 == restf.length &&
@@ -97,6 +104,10 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     fallback || "id"
   end
 
+  def self.mint_id
+    "%04x%04x%04x%04x" % [rand(0x10000), rand(0x10000), rand(0x10000), rand(0x10000)]
+  end
+
   def initialize
     super
     @version = "0.0.1"
@@ -106,6 +117,10 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     @options = nil
     # Requests at once share the records and the call count, under this lock.
     @mock_lock = Mutex.new
+    @bytes = {}
+    # By URL. Nil where the session was ended.
+    @uploads = {}
+    @secret = ProjectNameTestFeature.mint_id
   end
 
   def init(ctx, options)
@@ -113,10 +128,12 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     @options = options
     own = options.is_a?(Hash) ? options : {}
     @bytes = {}
+    @uploads = {}
     seed_slots(own["binary"])
 
     entity = ProjectNameUtilities.plain(own["entity"], true)
     entity = {} unless entity.is_a?(Hash)
+    @records = entity
 
     @client.mode = "test"
 
@@ -136,7 +153,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     test_self = self
 
     # Answers nil where it needs the request's body and was not given it.
-    answer = ->(fctx, _fetchdef, data) {
+    answer = ->(fctx, url, _fetchdef, data) {
       # Shape the mock payload the way the real API would, so the op's
       # response transform recovers the entity from it. A point carrying
       # transform.res of `body.item` describes an API that answers
@@ -171,6 +188,16 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         return out, nil
       }
 
+      if url.start_with?(LINK_ORIGIN) || (ProjectNameUtilities.transfer_of(fctx, _fetchdef) || {})["leg"] == true
+        return test_self.link_answer(fctx, url, _fetchdef, data)
+      end
+
+      # What an operation answers, with the links that its point hands out.
+      handing = ->(out) {
+        links = fctx.point.is_a?(Hash) ? fctx.point["links"] : nil
+        respond.call(200, out, links.nil? || links.empty? ? nil : { "headers" => test_self.linked(fctx, out) })
+      }
+
       op = fctx.op
       # A record created for an entity nothing seeded is kept for the next call.
       entmap = ProjectNameStruct.getprop(entity, op.entity)
@@ -189,8 +216,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         ent = ProjectNameStruct.getelem(found, 0)
         return respond.call(404, nil, { "statusText" => "Not found" }) unless ent
         ProjectNameStruct.delprop(ent, "$KEY")
-        out = ProjectNameStruct.clone(ent)
-        respond.call(200, out, nil)
+        handing.call(ProjectNameStruct.clone(ent))
 
       elsif op.name == "list"
         found = test_self.matching(fctx, op, entmap, fctx.reqmatch)
@@ -198,8 +224,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         if found.is_a?(Array)
           found.each { |item| ProjectNameStruct.delprop(item, "$KEY") }
         end
-        out = ProjectNameStruct.clone(found)
-        respond.call(200, out, nil)
+        handing.call(ProjectNameStruct.clone(found))
 
       elsif op.name == "update" || op.name == "patch"
         found = test_self.matching(fctx, op, entmap, ProjectNameTestFeature.record(fctx))
@@ -213,7 +238,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         ProjectNameStruct.delprop(ent, "$KEY")
         out = ProjectNameStruct.clone(ent)
         test_self.parts_answer(fctx, op.entity, ProjectNameStruct.getprop(ent, "id"), _fetchdef, data) if slotkind == "parts"
-        respond.call(200, out, nil)
+        handing.call(out)
 
       elsif op.name == "remove"
         found = test_self.matching(fctx, op, entmap, fctx.reqmatch)
@@ -231,7 +256,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         return nil if slotkind == "parts" && data.nil?
         test_self.build_args(fctx, op, fctx.reqdata)
         id = ProjectNameUtilities.sent_form(ProjectNameUtilities.param_value(fctx, fctx.point, "id"))
-        id ||= "%04x%04x%04x%04x" % [rand(0x10000), rand(0x10000), rand(0x10000), rand(0x10000)]
+        id ||= ProjectNameTestFeature.mint_id
 
         ent = ProjectNameStruct.clone(ProjectNameTestFeature.record(fctx))
         if ent.is_a?(Hash)
@@ -245,7 +270,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
           ProjectNameStruct.delprop(ent, "$KEY")
           out = ProjectNameStruct.clone(ent)
           test_self.parts_answer(fctx, op.entity, id, _fetchdef, data) if slotkind == "parts"
-          return respond.call(200, out, nil)
+          return handing.call(out)
         end
         respond.call(200, ent, nil)
 
@@ -254,14 +279,14 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
       end
     }
 
-    test_fetcher = ->(fctx, _fullurl, fetchdef) {
-      out = @mock_lock.synchronize { answer.call(fctx, fetchdef, nil) }
+    test_fetcher = ->(fctx, fullurl, fetchdef) {
+      out = @mock_lock.synchronize { answer.call(fctx, fullurl.to_s, fetchdef, nil) }
       next out unless out.nil?
       # A body is read only for a record that is there, and outside the lock,
       # as its source can make a request of its own; the answer then looks the
       # record up again.
       data = ProjectNameTestFeature.body_bytes(fetchdef.is_a?(Hash) ? fetchdef["body"] : nil)
-      @mock_lock.synchronize { answer.call(fctx, fetchdef, data) }
+      @mock_lock.synchronize { answer.call(fctx, fullurl.to_s, fetchdef, data) }
     }
 
     # Optional network behaviour simulation over the mock transport. Enable
@@ -312,15 +337,22 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
   end
 
   # Slots described, never their bytes: `{ entity => { id => { slot => { size, type, etag } } } }`.
+  # A file at a URL that a caller gave is in none.
   def slots
     out = {}
     @mock_lock.synchronize do
-      @bytes.each do |(entity, id, slot), stored|
+      @bytes.each do |key, stored|
+        next unless key.is_a?(Array)
+        entity, id, slot = key
         tagged(stored)
         ((out[entity] ||= {})[id] ||= {})[slot] = describe_slot(stored)
       end
     end
     out
+  end
+
+  def slot_key(entity, id, slot)
+    [entity.to_s, id.to_s, slot.to_s]
   end
 
   def describe_slot(stored)
@@ -345,7 +377,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
           stored["digest"] = seed["digest"] if plain && seed["digest"].is_a?(String)
           # A seed that names no type is served as the operation declares.
           stored["untyped"] = true unless plain && seed["type"].is_a?(String)
-          @bytes[[entity.to_s, id.to_s, slot == "$body" ? "" : slot.to_s]] = stored
+          @bytes[slot_key(entity, id, slot == "$body" ? "" : slot)] = stored
         end
       end
     end
@@ -385,7 +417,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     end
     if_none = header(headers, "if-none-match")
     if !if_none.empty? && !stored.nil? &&
-        (if_none == "*" || etag_list(if_none).any? { |t| t.sub(/\AW\//, "") == stored["etag"] })
+        (if_none == "*" || etag_list(if_none).any? { |t| t.delete_prefix("W/") == stored["etag"].delete_prefix("W/") })
       return read ? 304 : 412
     end
     nil
@@ -424,6 +456,30 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     }, nil
   end
 
+  def self.text_answer(status, status_text, text)
+    bytes_answer(status, status_text, { "content-type" => "text/plain" }, text.b)
+  end
+
+  def self.json_answer(status, headers, json)
+    typed = json.nil? ? {} : { "content-type" => "application/json" }
+    return {
+      "status" => status, "statusText" => "", "headers" => typed.merge(headers),
+      "json" => -> { json }, "body" => json.nil? ? nil : JSON.generate(json),
+    }, nil
+  end
+
+  # When a link ends, as an answer states it there: how many seconds are left
+  # where the name says so, else a time, as a number where the field holds one.
+  def self.end_stated(path, type, at)
+    return ((at - now_ms) / 1000.0).ceil if path.match?(/(?:in|seconds|ttl)\z/i)
+    return at / 1000 if type.to_s.match?(/NUMBER|INTEGER/)
+    Time.at(0, at, :millisecond).utc.strftime("%Y-%m-%dT%H:%M:%S.%LZ")
+  end
+
+  def self.now_ms
+    Process.clock_gettime(Process::CLOCK_REALTIME, :millisecond)
+  end
+
   def explain_slot(ctx, stored)
     return unless ctx.ctrl.explain.is_a?(Hash)
     test = ctx.ctrl.explain["test"].is_a?(Hash) ? ctx.ctrl.explain["test"] : {}
@@ -449,7 +505,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     ent = slot_record(ctx, op, entmap)
     return respond.call(404, nil, { "statusText" => "Not found" }) unless ent.is_a?(Hash)
     slot = (ProjectNameStruct.getpath(ctx.point, "select.$action") || "").to_s
-    key = [op.entity.to_s, ProjectNameStruct.getprop(ent, "id").to_s, slot]
+    key = slot_key(op.entity, ProjectNameStruct.getprop(ent, "id"), slot)
     headers = fetchdef.is_a?(Hash) ? fetchdef["headers"] : {}
     stored = @bytes[key]
     tagged(stored) unless stored.nil?
@@ -470,10 +526,14 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     end
 
     return respond.call(404, nil, { "statusText" => "Not found" }) if stored.nil?
+    read_answer(ctx, stored, headers, ProjectNameStruct.getpath(ctx.point, "response.media"))
+  end
+
+  # A stored slot, whole or a range of it, as the request's conditions ask.
+  def read_answer(ctx, stored, headers, media = nil)
     explain_slot(ctx, stored)
 
     size = stored["data"].bytesize
-    media = ProjectNameStruct.getpath(ctx.point, "response.media")
     type = stored["untyped"] == true && media.is_a?(String) ? media : stored["type"]
     tags = { "etag" => stored["etag"], "accept-ranges" => "bytes", "repr-digest" => stored["digest"] }
     failed = ProjectNameTestFeature.precondition(stored, headers, true)
@@ -496,6 +556,160 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
       "content-length" => size.to_s), stored["data"])
   end
 
+  # The far end of uploads in parts, where this SDK has their plugin.
+  def parts_far(ctx)
+    plugin = ctx.client&._binary&.plugins&.fetch("session-parts", nil)
+    plugin.nil? ? nil : plugin["far"]
+  end
+
+  # Puts a link into the record, or its headers, for each slot the point names,
+  # and with one to write by what its form and its completion take. An action's
+  # is always new. Any other record keeps the one it states, and has none for
+  # a slot that holds nothing to read.
+  def linked(ctx, answer)
+    headers = {}
+    held = ->(record, path) { ProjectNameStruct.getpath(record, path) }
+    [answer].flatten(1).select { |record| record.is_a?(Hash) }.each do |record|
+      ctx.point["links"].each do |fact|
+        session, dir = fact.values_at("session", "dir")
+        key = slot_key(ctx.op.entity, record["id"], fact["slot"])
+        next if !session.nil? && (dir != "write" || ctx.client._binary&._spoken(session).nil?)
+        next if ProjectNameTestFeature.action_of(ctx.point).nil? &&
+          (!held.call(record, fact["url"]).nil? || (dir == "read" && !@bytes.key?(key)))
+        at = ProjectNameTestFeature.now_ms + LINK_LASTS
+        put = lambda do |path, value|
+          next headers[path[7..].downcase] = value.to_s if path.start_with?("header:")
+          ProjectNameStruct.setpath(record, path, value)
+        end
+        put.call(fact["url"], minted(key, session || dir, at, session.nil? ? "" : ProjectNameTestFeature.mint_id))
+        unless fact["expires"].nil?
+          fields = ProjectNameStruct.getpath(ctx.config, ["entity", ctx.op.entity, "fields"]) || []
+          type = fields.find { |field| fact["expires"] == field["name"] }&.fetch("type", nil)
+          put.call(fact["expires"], ProjectNameTestFeature.end_stated(fact["expires"], type, at))
+        end
+        put.call(fact["fields"], { "key" => ProjectNameTestFeature.mint_id }) unless fact["fields"].nil?
+        ((fact["complete"] || {})["fields"] || {}).each_value do |path|
+          put.call(path, ProjectNameTestFeature.mint_id) if held.call(record, path).nil?
+        end
+      end
+    end
+    headers
+  end
+
+  # The link to a slot, for a direction or a kind of upload session, until a
+  # time: signed, as storage signs one. Each session has a name of its own.
+  def minted(key, use, at, upload)
+    path = "/" + key.map { |part| ProjectNameStruct.escurl(part) }.join("/")
+    sum = Digest::SHA256.hexdigest([@secret, use, path, at, upload].join(" "))
+    "#{LINK_ORIGIN}#{path}?#{upload.empty? ? "" : "upload=#{upload}&"}expires=#{at}&signature=#{sum[0, 32]}"
+  end
+
+  # The key of the slot that a link of the mock's names, when it ends, and the
+  # upload session that it is of.
+  def self.minted_for(url)
+    at = URI.parse(url)
+    query = URI.decode_www_form(at.query.to_s).to_h
+    [at.path[1..].to_s.split("/", -1).map { |part| URI.decode_www_form_component(part) },
+     query["expires"].to_i, query["upload"].to_s]
+  end
+
+  # What storage beside the API answers at a link: a minted one for the slot
+  # it was signed for, one that an answer held for the slot of its call, and
+  # one that the caller gave for what was put there.
+  def link_answer(ctx, url, fetchdef, data)
+    fact, size = (ProjectNameUtilities.transfer_of(ctx, fetchdef) || {}).values_at("link", "size")
+    fact ||= {}
+    return session_answer(ctx, url, fetchdef, fact["session"], size, data) unless fact["session"].nil?
+    writes = ![nil, "GET"].include?(fetchdef["method"])
+    key = url
+    unless ctx.entity.nil?
+      record = ctx.result&.resdata || ctx.entity.instance_variable_get(:@_data)
+      key = slot_key(ctx.op.entity, record.is_a?(Hash) ? record["id"] : nil, fact["slot"])
+    end
+    if url.start_with?(LINK_ORIGIN)
+      key, ends, = ProjectNameTestFeature.minted_for(url)
+      if url != minted(key, writes ? "write" : "read", ends, "")
+        return ProjectNameTestFeature.text_answer(403, "Forbidden", "The signature does not match.")
+      end
+      if ends <= ProjectNameTestFeature.now_ms
+        return ProjectNameTestFeature.text_answer(403, "Forbidden", "The link has expired.")
+      end
+    end
+    return link_takes(ctx, key, (fact["send"] || {})["file"], fetchdef, data) if writes
+    stored = @bytes[key]
+    return ProjectNameTestFeature.text_answer(404, "Not found", "The link names no file.") if stored.nil?
+    read_answer(ctx, tagged(stored), fetchdef["headers"], fact["media"])
+  end
+
+  # What the far end of an upload session answers, at a URL that the mock handed
+  # out for one: the plugin of its dialect reads the request and words the answer.
+  # The slot gets its file once the whole size is here.
+  def session_answer(ctx, url, fetchdef, dialect, size, data)
+    spoken = ctx.client._binary._spoken(dialect)
+    key, ends, named = ProjectNameTestFeature.minted_for(url)
+    upload = @uploads.key?(url) ? @uploads[url] : { "chunks" => [], "held" => 0 }
+    if upload.nil? || named.empty? || ends <= ProjectNameTestFeature.now_ms || url != minted(key, dialect, ends, named)
+      return ProjectNameTestFeature.text_answer(404, "Not found", "The URL names no upload session.")
+    end
+
+    asked = spoken["far"]["asked"].call(fetchdef["method"].to_s, fetchdef["headers"])
+    append = asked["phase"] == "append"
+    if append && !upload["complete"]
+      return nil if data.nil?
+      if asked["offset"] != upload["held"]
+        return ProjectNameTestFeature.text_answer(409, "Conflict", "The session holds #{upload["held"]} bytes.")
+      end
+      upload["chunks"] << data
+      upload["held"] += data.bytesize
+    end
+    @uploads[url] = asked["phase"] == "abandon" ? nil : upload
+    if !upload["complete"] && size == upload["held"] && (append || !spoken["signals"])
+      @bytes[key] = tagged({ "data" => upload["chunks"].join.b, "type" => OCTET, "untyped" => true })
+      upload.merge!("complete" => true, "chunks" => [])
+    end
+
+    said = spoken["far"]["answer"].call({
+      "phase" => asked["phase"], "offset" => upload["held"], "size" => size, "complete" => upload["complete"] == true,
+      "expires" => ProjectNameTestFeature.end_stated("", nil, ends),
+      "record" => ProjectNameStruct.clone((@records[key[0]] || {})[key[1]]),
+    })
+    ProjectNameTestFeature.json_answer(said["status"], said["headers"] || {}, said["json"])
+  end
+
+  # The parts of a multipart body: name, the declared content type, the bytes.
+  def self.multipart_parts(data, type)
+    boundary = type[/boundary=(?:"([^"]+)"|([^;\s]+))/i, 1] || type[/boundary=(?:"([^"]+)"|([^;\s]+))/i, 2]
+    return nil if boundary.nil?
+    parts = []
+    data.split("--#{boundary}".b)[1..].to_a.each do |chunk|
+      break if chunk.start_with?("--")
+      head, part = chunk.byteslice(2..).split("\r\n\r\n".b, 2)
+      next if part.nil?
+      parts << {
+        "name" => head[/content-disposition:[^\r\n]*;\s*name="([^"]*)"/i, 1],
+        "type" => head[/^content-type:\s*([^\r\n]*)$/i, 1].to_s, "data" => part.byteslice(0, part.bytesize - 2),
+      }
+    end
+    parts
+  end
+
+  # The file that a write carries: its body, or that part of a form.
+  def file_sent(headers, field, data)
+    type = ProjectNameTestFeature.header(headers, "content-type")
+    return { "data" => data, "type" => type } unless type.match?(%r{\Amultipart/form-data}i)
+    (ProjectNameTestFeature.multipart_parts(data, type) || []).find { |part| (field || "file") == part["name"] }
+  end
+
+  # Keeps the file that a write at a link carries, or the part of one.
+  def link_takes(ctx, key, field, fetchdef, data)
+    return nil if data.nil?
+    file = file_sent(fetchdef["headers"], field, data)
+    return ProjectNameTestFeature.text_answer(400, "Bad Request", "The form holds no file.") if file.nil?
+    stored = tagged({ "data" => file["data"], "type" => file["type"].empty? ? OCTET : file["type"] })
+    @bytes[key] = stored
+    ProjectNameTestFeature.bytes_answer(200, "OK", { "etag" => stored["etag"] })
+  end
+
   # A multipart write fills a slot per binary field, named for the field; a
   # list field keeps its last part.
   def parts_answer(ctx, entity, id, fetchdef, data)
@@ -503,18 +717,11 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     binary = (fields.is_a?(Array) ? fields : []).select { |f| f.is_a?(Hash) && f["binary"] == true }.map { |f| f["name"] }
     headers = fetchdef.is_a?(Hash) ? fetchdef["headers"] : {}
     type = ProjectNameTestFeature.header(headers, "content-type")
-    boundary = type[/boundary=(?:"([^"]+)"|([^;\s]+))/i, 1] || type[/boundary=(?:"([^"]+)"|([^;\s]+))/i, 2]
-    return if boundary.nil?
-    delim = "--#{boundary}".b
-    data.split(delim)[1..].to_a.each do |chunk|
-      break if chunk.start_with?("--")
-      head, part = chunk.byteslice(2..).split("\r\n\r\n".b, 2)
-      next if part.nil?
-      name = head[/content-disposition:[^\r\n]*;\s*name="([^"]*)"/i, 1]
-      next unless binary.include?(name)
-      ctype = head[/^content-type:\s*([^\r\n]*)$/i, 1]
-      @bytes[[entity.to_s, id.to_s, name]] = { "data" => part.byteslice(0, part.bytesize - 2),
-        "type" => ctype.nil? || ctype.empty? ? OCTET : ctype }
+    (ProjectNameTestFeature.multipart_parts(data, type) || []).each do |part|
+      next unless binary.include?(part["name"])
+      @bytes[slot_key(entity, id, part["name"])] = {
+        "data" => part["data"], "type" => part["type"].empty? ? OCTET : part["type"],
+      }
     end
   end
 

@@ -1,5 +1,6 @@
 # ProjectName SDK utility: fetcher
 require_relative 'struct/voxgig_struct'
+require 'delegate'
 require 'net/http'
 require 'openssl'
 require 'uri'
@@ -62,6 +63,89 @@ class ProjectNameResponseStream
   # @return [String]
   def inspect
     "ResponseStream"
+  end
+end
+
+# Ends a supplied fetch in which nothing moves for a limit, from beside it as Timeout
+# does, since Ruby cannot see inside it: connect until the request's body is first read,
+# then idle until the next read and until the answer.
+class ProjectNameFetchWatch
+  # No StandardError, which the fetch could rescue.
+  class Lapse < Exception; end
+
+  # A request's body, each read of which is a move.
+  class Body < SimpleDelegator
+    def initialize(body, watch)
+      super(body)
+      @watch = watch
+    end
+
+    def read(*args)
+      __getobj__.read(*args).tap { @watch.arm("idle") }
+    end
+
+    def readpartial(*args)
+      __getobj__.readpartial(*args).tap { @watch.arm("idle") }
+    end
+  end
+
+  # @param limits [Hash] "connect" and "idle", in milliseconds
+  # @return [void]
+  def initialize(limits)
+    @limits = limits
+    @lock = Mutex.new
+    @woken = ConditionVariable.new
+    @lapse = Lapse.new
+    @done = false
+  end
+
+  # @param kind [String] the limit that holds from now on
+  # @return [void]
+  def arm(kind)
+    ms = @limits[kind].to_f
+    @lock.synchronize do
+      @kind = kind
+      @due = ms > 0 ? now + ms / 1000.0 : nil
+      @woken.signal
+    end
+  end
+
+  # @return [Array(Hash, nil), Array(nil, Object)]
+  def run(&fetch)
+    arm("connect")
+    fetching = Thread.current
+    Thread.new { wait(fetching) }
+    begin
+      fetch.call
+    ensure
+      @lock.synchronize do
+        @done = true
+        @woken.signal
+      end
+    end
+  rescue Lapse => e
+    raise unless e.equal?(@lapse)
+    [nil, ProjectNameUtilities.timeout_error(@kind, @limits[@kind])]
+  end
+
+  private
+
+  def now
+    Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  end
+
+  def wait(fetching)
+    @lock.synchronize do
+      until @done
+        left = @due.nil? ? nil : @due - now
+        if !left.nil? && left <= 0
+          @done = true
+          fetching.raise(@lapse)
+        else
+          @woken.wait(@lock, left)
+        end
+      end
+    end
   end
 end
 
@@ -598,23 +682,19 @@ module ProjectNameUtilities
     }, nil
   end
 
-  # A supplied fetch is timed from outside: connect until it answers, idle
-  # between the chunks of the response stream it returns. Ruby cannot see
-  # inside it, so the limits are Timeout's, which interrupts the call.
+  # A supplied fetch is timed from outside: each limit interrupts the call, and idle
+  # holds between the chunks of the response stream it returns as well.
   # @param fetch [#call]
   # @param fullurl [String]
   # @param fetchdef [Hash]
   # @param limits [Array]
   # @return [Array(Hash, nil), Array(nil, Object)]
   def self.timed_system_fetch(fetch, fullurl, fetchdef, limits)
-    connect = limits["connect"].to_f
     idle = limits["idle"].to_f
-    res, err = begin
-      connect > 0 ? Timeout.timeout(connect / 1000.0) { fetch.call(fullurl, fetchdef) } :
-        fetch.call(fullurl, fetchdef)
-    rescue Timeout::Error
-      return nil, timeout_error("connect", connect)
-    end
+    watch = ProjectNameFetchWatch.new(limits)
+    body = fetchdef["body"]
+    fetchdef = fetchdef.merge("body" => ProjectNameFetchWatch::Body.new(body, watch)) if body.respond_to?(:read)
+    res, err = watch.run { fetch.call(fullurl, fetchdef) }
     return res, err unless res.is_a?(Hash) && idle > 0
     stream = res["stream"]
     return res, err if stream.nil? || stream.is_a?(String) || !stream.respond_to?(:each)

@@ -35,24 +35,73 @@ module ProjectNameBinarySessionRufh
     end
     nil
   end
+
+  # Each offset or size: digits only, nil when absent, UNFIT past a safe integer.
+  def self.offset_of(headers)
+    integer_of(headers, "upload-offset")
+  end
+
+  def self.size_of(headers)
+    integer_of(headers, "upload-length")
+  end
+
+  def self.offset_headers
+    { "upload-draft-interop-version" => INTEROP_VERSION }
+  end
+
+  def self.append_headers(offset, last)
+    {
+      "upload-draft-interop-version" => INTEROP_VERSION,
+      "upload-offset" => offset.to_s,
+      "upload-complete" => last ? "?1" : "?0",
+      "content-type" => APPEND_TYPE,
+    }
+  end
+
+  def self.told(said)
+    headers = said["headers"]
+    {
+      "offset" => offset_of(headers), "size" => size_of(headers), "limit" => limit_of(headers),
+      "complete" => complete_of(headers),
+    }
+  end
+
+  def self.asked(method, headers)
+    return { "phase" => "append", "offset" => offset_of(headers) } if "PATCH" == method
+    { "phase" => "HEAD" == method ? "offset" : "abandon" }
+  end
+
+  def self.answer(made)
+    headers = offset_headers
+    unless "abandon" == made["phase"]
+      headers.merge!("upload-offset" => made["offset"].to_s, "upload-complete" => made["complete"] ? "?1" : "?0")
+    end
+    headers["upload-length"] = made["size"].to_s if "offset" == made["phase"] && !made["size"].nil?
+    { "status" => "append" == made["phase"] && made["complete"] ? 200 : 204, "headers" => headers }
+  end
 end
 
-# Each offset or size: digits only, nil when absent, UNFIT past a safe integer.
 ProjectNameBinarySessionRufhPlugin = {
   "name" => "session-rufh",
   "dialect" => "ietf",
   "revision" => ProjectNameBinarySessionRufh::REVISION,
-  "offset_headers" => -> { { "upload-draft-interop-version" => ProjectNameBinarySessionRufh::INTEROP_VERSION } },
-  "append_headers" => lambda do |offset, _length, last|
-    {
-      "upload-draft-interop-version" => ProjectNameBinarySessionRufh::INTEROP_VERSION,
-      "upload-offset" => offset.to_s,
-      "upload-complete" => last ? "?1" : "?0",
-      "content-type" => ProjectNameBinarySessionRufh::APPEND_TYPE,
-    }
-  end,
-  "offset_of" => ->(headers) { ProjectNameBinarySessionRufh.integer_of(headers, "upload-offset") },
-  "size_of" => ->(headers) { ProjectNameBinarySessionRufh.integer_of(headers, "upload-length") },
+  "offset_headers" => -> { ProjectNameBinarySessionRufh.offset_headers },
+  "append_headers" => ->(offset, _length, last) { ProjectNameBinarySessionRufh.append_headers(offset, last) },
+  "offset_of" => ->(headers) { ProjectNameBinarySessionRufh.offset_of(headers) },
+  "size_of" => ->(headers) { ProjectNameBinarySessionRufh.size_of(headers) },
   "limit_of" => ->(headers) { ProjectNameBinarySessionRufh.limit_of(headers) },
   "complete_of" => ->(headers) { ProjectNameBinarySessionRufh.complete_of(headers) },
+  "link" => {
+    "signals" => true,
+    "offset" => ->(_size) { { "method" => "HEAD", "headers" => ProjectNameBinarySessionRufh.offset_headers } },
+    "append" => lambda do |offset, _length, _size, last|
+      { "method" => "PATCH", "headers" => ProjectNameBinarySessionRufh.append_headers(offset, last) }
+    end,
+    "abandon" => -> { { "method" => "DELETE", "headers" => ProjectNameBinarySessionRufh.offset_headers } },
+    "told" => ->(said) { ProjectNameBinarySessionRufh.told(said) },
+    "far" => {
+      "asked" => ->(method, headers) { ProjectNameBinarySessionRufh.asked(method, headers) },
+      "answer" => ->(made) { ProjectNameBinarySessionRufh.answer(made) },
+    }.freeze,
+  }.freeze,
 }.freeze

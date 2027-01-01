@@ -479,7 +479,11 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
       return response, err if wait.nil? || attempts <= waits
       transfer["waits"] = waits
       ProjectNameUtilities.cancel_body(response)
-      _pause(ctx, wait)
+      begin
+        _pause(ctx, wait)
+      rescue ProjectNameError => e
+        return nil, e
+      end
     end
   end
 
@@ -496,6 +500,12 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
       break if left <= 0
       sleep([left, 0.05].min)
     end
+  end
+
+  def _plugin(ctx, name, what)
+    return @plugins[name] unless @plugins[name].nil?
+    raise ctx.make_error("binary_feature_inactive", "#{what} needs the binary feature's " \
+      "#{name} plugin, which this SDK does not have active.")
   end
 
   private
@@ -575,12 +585,7 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
   end
 
   def plugin_of(call, name, what)
-    plugin = @plugins[name]
-    if plugin.nil?
-      raise root(call).make_error("binary_feature_inactive", "#{what} needs the binary feature's " \
-        "#{name} plugin, which this SDK does not have active.")
-    end
-    plugin
+    _plugin(root(call), name, what)
   end
 
   def make_transfer(call, opts, ctrl)
