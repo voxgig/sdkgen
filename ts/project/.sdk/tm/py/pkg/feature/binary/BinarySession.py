@@ -716,6 +716,7 @@ class BinarySessions:
     def _verify(self, ctx, state, cursor, offset):
         hasher = _sha256()
         if hasher is None:
+            state["offset"] = offset
             return
         cursor.prefix = _Prefix(hasher)
         if state.get("sha256") is not None and whole(state.get("offset")) and cursor.replayable:

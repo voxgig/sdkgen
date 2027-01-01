@@ -74,7 +74,9 @@ class ProjectNameValidateFeature(ProjectNameBaseFeature):
     # already set, so assigning the error here rejects the operation before
     # the request is built - the same seam rbac uses one stage earlier.
     def PreSpec(self, ctx):
-        if not self.active or not self.request:
+        # A link that the entity's record holds is used with no request of its own.
+        if not self.active or not self.request or \
+                (getattr(ctx, "transfer", None) or {}).get("held") is True:
             return
 
         opname = self._opname(ctx)
