@@ -1682,7 +1682,7 @@ let hardening_cases (r : slot option) (w : slot option) (m : slot option) =
              for _ = 1 to 5 do ignore (refused (fun () -> h.bh_put (Sdk_binary.path cl path))) done;
              check "no file left open" (open_fds () = before));
 
-     if has "fs" then
+     if has "fs" then begin
        add "an empty file that has grown when it is sent again is refused" (fun () ->
            let path = Filename.concat (tmpdir ()) "late.bin" in
            write_file path "";
@@ -1717,7 +1717,8 @@ let hardening_cases (r : slot option) (w : slot option) (m : slot option) =
              | Some _ ->
                let e = refused (fun () -> h.bh_put src) in
                check ("a FIFO: " ^ e.err_msg) (contains e.err_msg "is no longer the file it named")
-           end);
+           end)
+     end;
 
      add "H22 B10: a progress callback that throws never changes a put; info() has the bytes sent" (fun () ->
          script := reads_body;
