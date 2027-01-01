@@ -1972,11 +1972,11 @@ await client.Invoice().remove({ id: 'i1' }, { actor: 'user:42' })
 
 A record is
 `{ seq, ts, actor, entity, op, outcome, status, correlationId }`, plus
-`action` when the call named a [custom action](#operation-keys). In `ts`
-and `js` the record of a file transfer also holds `slot`, the slot's name, and
-`bytes`, the count of bytes it moved, and `via: 'link'` where
-[a link](#files-behind-a-link) moved them. A plain operation's record holds
-none of these, and no record ever holds the bytes themselves.
+`action` when the call named a [custom action](#operation-keys). The record
+of a file transfer also holds `slot`, the slot's name, and `bytes`, the count
+of bytes it moved, and `via: 'link'` where [a link](#files-behind-a-link)
+moved them. A plain operation's record holds none of these, and no record ever
+holds the bytes themselves.
 
 **Notes.** Exactly one record per operation: a `PreDone` followed by
 `PreUnexpected` on a non-2xx does not double-log. The mark that says so is
