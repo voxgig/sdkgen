@@ -7144,6 +7144,8 @@ const FILE_CORPUS: Record<string, Record<string, any[]>> = {
 type FileCorpusLane = Pick<CorpusLane, 'target' | 'needs' | 'prepare'> & {
   runners: Record<string, string>,
   command: (name: string) => ReturnType<CorpusLane['command']>,
+  // The cases that the target's runner cannot drive, each held by a suite of its own.
+  beyond?: string[],
 }
 
 const FILE_CORPUS_LANES: FileCorpusLane[] = [
@@ -7184,6 +7186,14 @@ const FILE_CORPUS_LANES: FileCorpusLane[] = [
         { bin: py, args: ['-m', 'pytest', 'test/feature/binary/' + file, '-q', '-s'], env: pythonEnv() }
     },
   },
+  {
+    ...CORPUS_LANES.find((lane) => 'php' === lane.target)!,
+    runners: { LinkCorpus: 'test/feature/binary/LinkCorpusTest.php' },
+    command: (name) => phpunitViaComposer([Path.join('test', 'feature', 'binary', name + 'Test.php')]),
+    // No limit interrupts a supplied transport, which answers on the caller's own thread.
+    beyond: ['connect and idle hold the request for the file', 'write: connect and idle hold the request for the file',
+      'tus: a session that does not answer in time is given up on'],
+  },
 ]
 
 describe('the file sections of the corpus run from a generated SDK', () => {
@@ -7204,8 +7214,10 @@ describe('the file sections of the corpus run from a generated SDK', () => {
     if ('' !== tmp) removeTree(tmp)
   })
 
-  for (const { target, needs, prepare, runners, command } of FILE_CORPUS_LANES) {
+  for (const { target, needs, prepare, runners, command, beyond = [] } of FILE_CORPUS_LANES) {
     test(target + ': every shared case of a file runs against the generated client', async (t) => {
+      const shared = Object.values(FILE_CORPUS).flatMap((sections) => Object.values(sections).flat())
+      deepStrictEqual(beyond.filter((name) => !shared.some((kase) => name === kase.name)), [], target + ': no such case')
       const sdkroot = Path.join(tmp, target)
       const files = await generateTo(target, sdkroot,
         SECRETS_MODEL + '\n' + SIGNING_ASIDE + '\n' + laneModel(target), EVERY_FEATURE)
@@ -7222,7 +7234,8 @@ describe('the file sections of the corpus run from a generated SDK', () => {
           const counted = ran.out.match(ranLine('binary\\.' + section))
           ok(null != counted, target + ': ' + name + ' did not run feature.binary.' + section + ':\n' + tail(ran.out))
           t.diagnostic(target + ': ' + counted![0])
-          strictEqual(Number(counted![1]), set.length, counted![0])
+          const driven = set.filter((kase) => !beyond.includes(kase.name)).length
+          strictEqual(Number(counted![1]), driven, counted![0])
           strictEqual(Number(counted![2]), set.length, counted![0])
         }
       }
@@ -22405,7 +22418,7 @@ const LINK_SESSION_LINE = /binary: linked sessions ran (\d+) case\(s\), (\d+) fa
 
 // The targets whose handles move a file by a link that an API hands out: their
 // lanes' model holds such links and turns the plugin on.
-const INDIRECT_TARGETS = ['go', 'js', 'py', 'ts']
+const INDIRECT_TARGETS = ['go', 'js', 'php', 'py', 'ts']
 
 // Those whose generated SDK this process can load.
 const LOADED_TARGETS = INDIRECT_TARGETS.filter((target) => ['js', 'ts'].includes(target))
@@ -22650,6 +22663,31 @@ $tryit(fn () => $client->binary()->stream([]));
 echo 'BINARY-OFF ' . implode(',', $codes) . "\\n";
 `
 
+
+// LINK_OFF_PROBE, in PHP.
+const LINK_OFF_PROBE_PHP = `<?php
+require_once __DIR__ . '/demo_sdk.php';
+$url = 'http://127.0.0.1:1/take';
+$client = new DemoSDK(['base' => 'http://127.0.0.1:1', 'system' => ['fetch' => fn () => [[
+    'status' => 200, 'statusText' => 'OK', 'headers' => ['content-type' => 'application/json'],
+    'json' => fn () => ['id' => 'c01', 'link' => ['href' => $url]],
+], null]]]);
+$codes = [];
+$clip = $client->Clip();
+$clip->match_set(['id' => 'c01']);
+$audio = $clip->binary('audio');
+foreach ([fn () => $audio->bytes(), fn () => $audio->save('x'), fn () => $audio->put('1'), fn () => $audio->link('read'),
+    fn () => $audio->link('write'), fn () => $client->binary()->link($url)] as $call) {
+    try {
+        $call();
+        $codes[] = 'none';
+    } catch (DemoError $err) {
+        $codes[] = str_contains($err->getMessage(), 'indirect plugin') ? $err->sdk_code : $err->getMessage();
+    }
+}
+$record = $client->Clip()->load(['id' => 'c01', '$action' => 'audio'])->data_get();
+echo 'LINK-OFF ' . implode(',', $codes) . ' ' . ($url === $record['link']['href'] ? 'true' : 'false') . "\\n";
+`
 
 
 // The csharp twin of BINARY_OFF_PROBE, as a test of the generated SDK.
@@ -23240,9 +23278,10 @@ const BINARY_LANES: BinaryLane[] = [
     needs: 'php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)',
     core: /^utility\/Binary\.php$/,
     prepare: () => null,
-    command: () => phpunitViaComposer([Path.join('test', 'feature', 'binary', 'BinaryTest.php')]),
-    probe: (sdkroot) => {
-      Fs.writeFileSync(Path.join(sdkroot, 'probe.php'), BINARY_OFF_PROBE_PHP.replace("echo 'BINARY-OFF",
+    command: () => phpunitViaComposer([Path.join('test', 'feature', 'binary')]),
+    probe: (sdkroot, script) => {
+      const probe = LINK_OFF_PROBE === script ? LINK_OFF_PROBE_PHP : BINARY_OFF_PROBE_PHP
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.php'), probe.replace("echo 'BINARY-OFF",
         "if (method_exists($client, 'Upload')) {\n    $tryit(fn () => $client->Upload()->send('x'));\n}\necho 'BINARY-OFF"))
       return run(toolchain('php')!, ['probe.php'], sdkroot)
     },

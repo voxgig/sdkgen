@@ -2804,6 +2804,7 @@ class BinaryTest extends TestCase
             case self::H46_CONTINUATION:
             case self::H46_FIRST:
                 // A transport of the caller's may return an answer and an error at once.
+                // A project may start retry for every client: one body serves one attempt.
                 $first = self::H46_FIRST === $name;
                 $full = self::kfull();
                 $besideError = function (?object $body) use ($read, $first): array {
@@ -2819,7 +2820,9 @@ class BinaryTest extends TestCase
                         return [$answer, new \RuntimeException('read: connection reset by peer')];
                     };
                     try {
-                        self::h(self::via($fetch, ['attempts' => 2]), $read)->save(self::tmpdir() . '/e.bin');
+                        $sdk = self::client(['attempts' => 2], ['base' => 'http://api.test',
+                            'system' => ['fetch' => $fetch]], ['retry' => ['active' => false]]);
+                        self::h($sdk, $read)->save(self::tmpdir() . '/e.bin');
                     } catch (\Throwable $err) {
                         return [$asked, $err];
                     }
