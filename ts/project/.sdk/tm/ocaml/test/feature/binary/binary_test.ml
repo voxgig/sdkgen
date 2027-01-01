@@ -2886,10 +2886,10 @@ let fault_transport_cases (r : slot) =
   [("H38: a simulated body fault touches a transfer and nothing else", fun () ->
        let key = if r.s_slot = "" then "$body" else r.s_slot in
        let seed = seed_of r.s_slot in
-       let records = jo ((r.s_entity, jo [("p1", jo (params r.s_point))])
-                         :: (match record with
-                             | Some (en, p) when en <> r.s_entity -> [(en, jo [("p1", jo (params p))])]
-                             | _ -> [])) in
+       let records = jo (match record with
+           | Some (en, p) when en = r.s_entity -> [(en, jo [("p1", jo (params r.s_point @ params p))])]
+           | Some (en, p) -> [(r.s_entity, jo [("p1", jo (params r.s_point))]); (en, jo [("p1", jo (params p))])]
+           | None -> [(r.s_entity, jo [("p1", jo (params r.s_point))])]) in
        let cl = test_client
            (jo [("entity", records);
                 ("binary", jo [(r.s_entity, jo [("p1", jo [(key, jo [("data", Str seed); ("type", Str (media_of r))])])])]);

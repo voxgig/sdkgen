@@ -2856,7 +2856,7 @@ tm/zig/src/feature/test/.gitkeep e3b0c44298fc
 tm/zig/src/feature/timeout/.gitkeep e3b0c44298fc
 tm/zig/src/feature/validate/.gitkeep e3b0c44298fc
 tm/zig/test/codec_test.zig 14144c4b96c5
-tm/zig/test/feature/binary/test_binary.zig 62779ac074e9
+tm/zig/test/feature/binary/test_binary.zig 00ce7f4c899f
 tm/zig/test/feature/hmac/hmac_test.zig 914725c1fe7a
 tm/zig/test/feature/secrets/secrets_test.zig de1fd3956624
 tm/zig/test/feature_test.zig 3319e0de810e

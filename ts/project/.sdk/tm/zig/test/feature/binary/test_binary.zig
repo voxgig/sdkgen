@@ -3980,13 +3980,15 @@ fn tH38() !void {
     const s = hnamed.?;
     const seed = A().alloc(u8, STORE) catch unreachable;
     for (seed, 0..) |*b, i| b.* = @truncate(i * 5 + 3);
+    const beside = recordLoad(s.entity);
+    const held = params(s.point);
+    merge(held, params(beside));
     const testopts = h.jo(&.{
-        .{ "entity", h.jo(&.{.{ s.entity, h.jo(&.{.{ "p1", params(s.point) }}) }}) },
+        .{ "entity", h.jo(&.{.{ s.entity, h.jo(&.{.{ "p1", held }}) }}) },
         .{ "binary", h.jo(&.{.{ s.entity, h.jo(&.{.{ "p1", h.jo(&.{.{ s.slot, h.vstr(seed) }}) }}) }}) },
         .{ "net", h.jo(&.{.{ "body", h.jo(&.{ .{ "cut", h.jo(&.{.{ "after", h.vnum(10) }}) }, .{ "corrupt", h.jo(&.{.{ "at", h.vnum(2) }}) } }) }}) },
     });
     const cl = sdk.test_sdk(testopts, fh.at_path(h.jo(&.{.{ "feature", h.jo(&.{.{ "binary", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }})));
-    const beside = recordLoad(s.entity);
     if (beside != .null) {
         const record = try ent(cl, s);
         _ = try okOf(record.op(record.ptr, "load", params(beside), h.vnull(), .{}));
