@@ -119,6 +119,74 @@ public static partial class SdkUtility
         return count;
     }
 
+    private static object? ActionOf(Dictionary<string, object?>? point) =>
+        StructUtils.GetProp(Helpers.ToMapAny(StructUtils.GetProp(point, "select")), "$action");
+
+    // The select.exist keys that the points of an action ask for and no one gives.
+    private static List<string> AbsentKeys(Context ctx, Dictionary<string, object?>? reqselector,
+        Dictionary<string, object?>? selector, List<Dictionary<string, object?>> acting)
+    {
+        var missing = new List<string>();
+        foreach (var candidate in acting)
+        {
+            var exist = StructUtils.GetProp(Helpers.ToMapAny(StructUtils.GetProp(candidate, "select")), "exist");
+            foreach (var ek in exist as List<object?> ?? new List<object?>())
+            {
+                var key = ek?.ToString() ?? "";
+                if (!PointHas(ctx, reqselector, selector, candidate, key) && !missing.Contains(key))
+                {
+                    missing.Add(key);
+                }
+            }
+        }
+        return missing;
+    }
+
+    // select.exist can list more than the params needed to pick a point, so
+    // nothing matches: a call without an action falls back to the entity's own
+    // route, as generation does, and only to one that the call can fill.
+    private static Dictionary<string, object?>? FallbackPoint(Context ctx, List<Dictionary<string, object?>> points,
+        Dictionary<string, object?>? reqselector, Dictionary<string, object?>? selector)
+    {
+        var opname = ctx.Op!.Name;
+        // A link that a record or a token holds needs no request, so no route.
+        var held = ctx.Transfer?.GetValueOrDefault("held") is true;
+
+        var action = StructUtils.GetProp(reqselector, "$action");
+        if (action != null)
+        {
+            var acting = points.Where(candidate => Equals(action, ActionOf(candidate))).ToList();
+            if (acting.Count == 0)
+            {
+                throw ctx.MakeError("point_action_invalid", "Operation \"" + opname +
+                    "\" action \"" + StructUtils.Stringify(action) + "\" is not valid.");
+            }
+            if (!held)
+            {
+                throw ctx.MakeError("point_no_match", "Operation \"" + opname + "\" action \"" +
+                    StructUtils.Stringify(action) +
+                    "\" has no endpoint whose required fields are all given (missing: " +
+                    string.Join(", ", AbsentKeys(ctx, reqselector, selector, acting)) + ").");
+            }
+            return acting[0];
+        }
+
+        var plain = points.Where(candidate => ActionOf(candidate) == null).ToList();
+        if (plain.Count == 0)
+        {
+            throw ctx.MakeError("point_action_required", "Operation \"" + opname +
+                "\" has only action endpoints; pass $action to choose one.");
+        }
+        var fillable = plain.Where(candidate => held || UnfilledParams(ctx, candidate).Count == 0).ToList();
+        if (fillable.Count == 0)
+        {
+            throw ctx.MakeError("point_no_match", "Operation \"" + opname +
+                "\" has no endpoint whose path parameters are all given (missing: " +
+                string.Join(", ", UnfilledParams(ctx, OwnPoint(plain))) + ").");
+        }
+        return OwnPoint(fillable);
+    }
+
     // Once the point is known, a body of bytes it answers is refused and the
     // sources its binary fields carry are lifted out of the data.
     internal static Dictionary<string, object?>? MakePointUtil(Context ctx)
@@ -150,13 +218,15 @@ public static partial class SdkUtility
         var op = ctx.Op!;
 
         var allowOps = SdkOption.Option(ctx, SdkOption.DERIVED.AllowOp);
-        if (!OpKeys(ctx).Any(key => SdkOption.Allows(allowOps, key)))
+        foreach (var held in OpsHeld(ctx))
         {
-            var action = OpAction(ctx);
-            var allowOp = SdkOption.ListText(SdkOption.Option(ctx, SdkOption.OPTION["allow.op"]));
-            throw ctx.MakeError("point_op_allow",
-                "Operation \"" + op.Name + (action == null ? "" : ":" + action) +
-                "\" not allowed by SDK option " + SdkOption.Path("allow.op") + " value: \"" + allowOp + "\"");
+            if (!OpKeys(ctx, held).Any(key => SdkOption.Allows(allowOps, key)))
+            {
+                var allowOp = SdkOption.ListText(SdkOption.Option(ctx, SdkOption.OPTION["allow.op"]));
+                throw ctx.MakeError("point_op_allow",
+                    "Operation \"" + held.Op + (held.Action == null ? "" : ":" + held.Action) +
+                    "\" not allowed by SDK option " + SdkOption.Path("allow.op") + " value: \"" + allowOp + "\"");
+            }
         }
 
         if (op.Points.Count == 0)
@@ -164,6 +234,9 @@ public static partial class SdkUtility
             throw ctx.MakeError("point_no_points",
                 "Operation \"" + op.Name + "\" has no endpoint definitions.");
         }
+
+        var points = ctx.Transfer?.GetValueOrDefault("linking") is Func<Dictionary<string, object?>, bool> linking
+            ? op.Points.Where(linking).ToList() : op.Points;
 
         Dictionary<string, object?>? reqselector;
         Dictionary<string, object?>? selector;
@@ -181,11 +254,9 @@ public static partial class SdkUtility
 
         // A lone point still needs the call's action to agree with its own;
         // the selection below refuses a mismatch either way.
-        if (op.Points.Count == 1 && Equals(
-            StructUtils.GetProp(reqselector, "$action"),
-            StructUtils.GetProp(Helpers.ToMapAny(StructUtils.GetProp(op.Points[0], "select")), "$action")))
+        if (points.Count == 1 && Equals(StructUtils.GetProp(reqselector, "$action"), ActionOf(points[0])))
         {
-            ctx.Point = op.Points[0];
+            ctx.Point = points[0];
         }
         else
         {
@@ -193,7 +264,7 @@ public static partial class SdkUtility
             // most closely; the first of equals.
             Dictionary<string, object?>? point = null;
             var best = -1;
-            foreach (var candidate in op.Points)
+            foreach (var candidate in points)
             {
                 var selectDef = Helpers.ToMapAny(StructUtils.GetProp(candidate, "select"));
                 var found = true;
@@ -233,73 +304,9 @@ public static partial class SdkUtility
                     }
                 }
             }
-            var matched = -1 < best;
-
-            // select.exist can list more than the params needed to pick a
-            // point, so nothing matches — fall back to the entity's own
-            // route rather than the last point.
-            if (!matched)
+            if (best < 0)
             {
-                // A request naming an action reaches here only because that
-                // action's own point failed its exist test, so it is
-                // unbuildable whatever we pick. Refuse it BEFORE choosing a
-                // fallback: the guard below compares the chosen point's
-                // $action and would wave the request through whenever the
-                // fallback lands on the action point itself.
-                var unmatchedAction = reqselector != null
-                    ? StructUtils.GetProp(reqselector, "$action") : null;
-                var acting = op.Points.Where(cand => unmatchedAction != null && Equals(unmatchedAction,
-                    StructUtils.GetProp(Helpers.ToMapAny(StructUtils.GetProp(cand, "select")), "$action")))
-                    .ToList();
-                if (0 < acting.Count)
-                {
-                    var missing = new List<string>();
-                    foreach (var cand in acting)
-                    {
-                        var exist = StructUtils.GetProp(Helpers.ToMapAny(StructUtils.GetProp(cand, "select")), "exist");
-                        foreach (var ek in exist as List<object?> ?? new List<object?>())
-                        {
-                            var key = ek?.ToString() ?? "";
-                            if (!PointHas(ctx, reqselector, selector, cand, key) && !missing.Contains(key))
-                            {
-                                missing.Add(key);
-                            }
-                        }
-                    }
-                    throw ctx.MakeError("point_no_match", "Operation \"" + op.Name + "\" action \"" +
-                        StructUtils.Stringify(unmatchedAction) +
-                        "\" has no endpoint whose required fields are all given (missing: " +
-                        string.Join(", ", missing) + ").");
-                }
-                if (unmatchedAction != null)
-                {
-                    throw ctx.MakeError("point_action_invalid",
-                        "Operation \"" + op.Name +
-                        "\" action \"" + StructUtils.Stringify(unmatchedAction) +
-                        "\" is not valid.");
-                }
-
-                // A call without an action falls back to a point without one,
-                // as generation does, and only to a route the call can fill.
-                var plain = op.Points.Where(candidate => StructUtils.GetProp(
-                    Helpers.ToMapAny(StructUtils.GetProp(candidate, "select")), "$action") == null).ToList();
-                if (plain.Count == 0)
-                {
-                    throw ctx.MakeError("point_action_required",
-                        "Operation \"" + op.Name +
-                        "\" has only action endpoints; pass $action to choose one.");
-                }
-                var fillable = plain.Where(candidate => UnfilledParams(ctx, candidate).Count == 0).ToList();
-
-                if (fillable.Count == 0)
-                {
-                    throw ctx.MakeError("point_no_match",
-                        "Operation \"" + op.Name +
-                        "\" has no endpoint whose path parameters are all given (missing: " +
-                        string.Join(", ", UnfilledParams(ctx, OwnPoint(plain))) + ").");
-                }
-
-                point = OwnPoint(fillable);
+                point = FallbackPoint(ctx, points, reqselector, selector);
             }
 
             if (reqselector != null)

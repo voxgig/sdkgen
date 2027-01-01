@@ -100,6 +100,7 @@ public class Context
             {
                 Ctrl.Transfer = trm;
             }
+            Ctrl.Heard = cm.GetValueOrDefault("heard") as Heard;
             if (cm.TryGetValue("progress", out var pg) && pg is Action<Dictionary<string, object?>> pga)
             {
                 Ctrl.Progress = pga;

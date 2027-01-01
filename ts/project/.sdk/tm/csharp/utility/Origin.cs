@@ -26,7 +26,7 @@ public static partial class SdkUtility
         {
             return "";
         }
-        return uri.Scheme.ToLowerInvariant() + "://" + uri.Host.ToLowerInvariant() +
+        return uri.Scheme.ToLowerInvariant() + "://" + HostOf(uri) +
             (uri.Port < 0 || uri.Port == own ? "" : ":" + uri.Port);
     }
 
@@ -83,8 +83,7 @@ public static partial class SdkUtility
             url = "https://" + url;
         }
         var basev = SdkOption.Option(ctx, SdkOption.OPTION["base"]) as string ?? "";
-        if ("" != url && !SchemePrefix.IsMatch(url) && "" != basev &&
-            Uri.TryCreate(basev, UriKind.Absolute, out var from) && Uri.TryCreate(from, url, out var resolved))
+        if ("" != url && !SchemePrefix.IsMatch(url) && ReadUrl(ReadUrl(null, basev), url) is { } resolved)
         {
             url = resolved.AbsoluteUri;
         }
@@ -123,6 +122,10 @@ public static partial class SdkUtility
             origin == OriginOf(named));
     }
 
+    // The link whose URL a transfer is at: its definition's, else its call's.
+    public static object? LinkOf(Context? ctx, Dictionary<string, object?>? fetchdef = null) =>
+        StructUtils.GetProp(fetchdef?.GetValueOrDefault("transfer") ?? CallTransfer(ctx), "link");
+
     // A bare request's "bare" key holds its URL, method and headers as built,
     // and BareRequest records the same on its call, so a wrapper that rebuilds
     // the definition does not lose it. No wrapper signs it or adds to it, and it
@@ -145,11 +148,43 @@ public static partial class SdkUtility
     // The client's own tls trust judges the API's origins, and where a request
     // that is not bare began, as its credentials went there.
     public static bool TrustHolds(Context? ctx, string url, string first, Dictionary<string, object?>? fetchdef) =>
-        (!IsBare(fetchdef) && OriginOf(first) == OriginOf(url)) || ApiOrigin(ctx, url);
+        (!IsBare(fetchdef) && OriginOf(first) == OriginOf(url)) || ApiOrigin(ctx, url, LinkOf(ctx, fetchdef));
 
-    // The record of a bare request: its definition's, else its call's for the URL.
-    // While a call has one on its way, a request to neither its URL nor one of
-    // the API's origins is that request with its URL changed.
+    private static List<object?> BareCalls(Context? ctx, string name)
+    {
+        if (null == ctx)
+        {
+            return new List<object?>();
+        }
+        lock (ctx.Out)
+        {
+            return ctx.Out.GetValueOrDefault(name) is List<object?> held ? new List<object?>(held)
+                : new List<object?>();
+        }
+    }
+
+    // The call's bare requests under way, and the last that went to each URL, in
+    // lists made anew on each change: a copy of the call's context may hold them.
+    private static void BareSent(Context ctx, IReadOnlyDictionary<string, object?> record, bool over)
+    {
+        static object? At(object? one) => (one as IReadOnlyDictionary<string, object?>)?.GetValueOrDefault("url");
+
+        lock (ctx.Out)
+        {
+            var live = BareCalls(ctx, "bare").Where(one => !ReferenceEquals(one, record)).ToList();
+            if (!over)
+            {
+                live.Add(record);
+                ctx.Out["bared"] = BareCalls(ctx, "bared").Where(one => !Equals(At(one), At(record)))
+                    .Append(record).ToList();
+            }
+            ctx.Out["bare"] = live;
+        }
+    }
+
+    // The record of a bare request: its definition's, else its call's latest for
+    // the URL, an ended one too: an attempt given up on can still come. One to
+    // neither such a URL nor one of the API's origins is bare with its URL changed.
     public static IReadOnlyDictionary<string, object?>? BareOf(Context? ctx, string? url,
         Dictionary<string, object?>? fetchdef)
     {
@@ -157,17 +192,15 @@ public static partial class SdkUtility
         {
             return own;
         }
-        var calls = new List<IReadOnlyDictionary<string, object?>>();
-        if (ctx?.Out.GetValueOrDefault("bare") is List<object?> held)
+        var live = BareCalls(ctx, "bare");
+        var calls = BareCalls(ctx, "bared").Concat(live).Reverse()
+            .OfType<IReadOnlyDictionary<string, object?>>().ToList();
+        if (calls.Find(record => Equals(url, record.GetValueOrDefault("url"))) is { } same)
         {
-            lock (held)
-            {
-                calls.AddRange(held.OfType<IReadOnlyDictionary<string, object?>>());
-            }
+            return same;
         }
-        return 0 == calls.Count ? null
-            : calls.Find(record => Equals(url, record.GetValueOrDefault("url"))) ??
-                (ApiOrigin(ctx, url) ? null : calls[^1]);
+        return 0 == calls.Count || ApiOrigin(ctx, url, LinkOf(ctx, fetchdef)) ||
+            (0 == live.Count && "" == OriginOf(url)) ? null : calls[0];
     }
 
     private static string MethodOf(Dictionary<string, object?> fetchdef) =>

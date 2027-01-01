@@ -138,6 +138,19 @@ public sealed class BinarySource : BinarySourceBase
         return Plugin(client, "fs", "Path").Source(client.GetRootCtx(), "path", path, null, name, type);
     }
 
+    // The file at a URL the caller holds, a string or a Uri.
+    public static IBinaryFar Link(ProjectNameSDK client, object? url,
+        Dictionary<string, object?>? opts = null)
+    {
+        return Plugin(client, "indirect", "Link").Links!.Source(client.GetRootCtx(), url, opts);
+    }
+
+    // Ends the upload session that a slot's token names, with what it holds.
+    public static void Abort(ProjectNameSDK client, object? token, Dictionary<string, object?>? ctrl = null)
+    {
+        Plugin(client, "indirect", "Abort").Links!.Abort(client.GetRootCtx(), token, ctrl);
+    }
+
     private static IBinaryTransfers Plugin(ProjectNameSDK client, string plugin, string method)
     {
         var feature = client._binary;
@@ -230,11 +243,14 @@ public sealed class BodyPlan
     // changes nothing.
     private int _attempt;
 
-    public System.IO.Stream Open(Context ctx)
+    public System.IO.Stream Open(Context ctx) => Open(ctx, ctx.Transfer);
+
+    // Counts the bytes of the plan's sources into the transfer, not those of a
+    // form around them.
+    internal System.IO.Stream Open(Context ctx, Dictionary<string, object?>? transfer)
     {
         lock (_opened)
         {
-            var transfer = ctx.Transfer;
             if (transfer != null)
             {
                 transfer["attempt"] = Convert.ToInt64(transfer.GetValueOrDefault("attempt") ?? 0L) + 1;
@@ -309,6 +325,7 @@ public sealed class BodyPlan
         private IEnumerator<byte[]>? _reader;
         private byte[] _chunk = Array.Empty<byte>();
         private int _at;
+        private volatile bool _closed;
 
         public PlanStream(BodyPlan plan, int mine, Context ctx, Dictionary<string, object?>? transfer)
         {
@@ -335,6 +352,11 @@ public sealed class BodyPlan
             {
                 return 0;
             }
+            // A transport may read on after its answer, when the source is let go.
+            if (_closed)
+            {
+                throw new System.IO.IOException("closed");
+            }
             try
             {
                 while (_at >= _chunk.Length)
@@ -346,7 +368,7 @@ public sealed class BodyPlan
                     }
                     _chunk = next;
                     _at = 0;
-                    Counted(next.LongLength);
+                    Counted(_parts.Current is BinarySourceBase ? next.LongLength : 0);
                 }
                 var n = Math.Min(count, _chunk.Length - _at);
                 Array.Copy(_chunk, _at, buffer, offset, n);
@@ -421,6 +443,7 @@ public sealed class BodyPlan
         {
             if (disposing)
             {
+                _closed = true;
                 _reader?.Dispose();
                 _reader = null;
             }
@@ -435,9 +458,33 @@ public sealed class BodyPlan
 }
 
 // The run of an entity's own operation a binary handle asks the feature for.
-public sealed record BinaryCall(IEntity Entity, Context Ctx, string Slot, string Direction,
+public sealed record BinaryCall(IEntity? Entity, Context Ctx, string Slot, string Direction,
     Dictionary<string, object?> Select,
-    Func<Dictionary<string, object?>, Dictionary<string, object?>, object?> Run);
+    Func<Dictionary<string, object?>, Dictionary<string, object?>, object?> Run)
+{
+    // The file at a link of the caller's own, in place of an entity.
+    internal IBinaryFar? Far { get; init; }
+
+    // The call that would move the bytes directly, where a link moves them.
+    internal Filed? Filed { get; init; }
+
+    // Whether an upload in parts makes the call.
+    internal bool Parts { get; init; }
+
+    // Whose bytes the call moves, and what is kept of them is kept for.
+    internal object Owner => (object?)Far ?? Entity!;
+
+    internal string Name => Entity?.GetName() ?? "link";
+
+    internal Dictionary<string, object?> Match =>
+        Helpers.ToMapAny(Entity?.Match()) ?? new Dictionary<string, object?>();
+}
+
+// An operation as it is looked up and filed: its name, and its action or null.
+internal sealed record Filed(string Op, string? Action)
+{
+    public string? Action { get; } = string.IsNullOrEmpty(Action) ? null : Action;
+}
 
 // The active binary feature, as the client and the handle reach it.
 public interface IBinaryTransfers
@@ -454,6 +501,41 @@ public interface IBinaryTransfers
     Dictionary<string, object?>? Token(object entity, string slot);
     // An upload session entity's driver, for one call.
     IBinarySessionDriver Session(ProjectNameEntityBase entity, BinarySessionDef def);
+
+    // Where a slot's bytes move, as its link states it; none of them moves.
+    internal Dictionary<string, object?> Link(BinaryCall call, Dictionary<string, object?>? opts,
+        Dictionary<string, object?>? ctrl) => throw new NotSupportedException();
+
+    // The active plugin that moves files by links, or null.
+    internal IBinaryLinks? Links => null;
+
+    // What plays a session dialect's far end in the mock, or null where none
+    // speaks it at a link.
+    internal ISessionFar? Spoken(object? dialect) => null;
+
+    // What plays the far end of uploads in parts there, or null.
+    internal IPartsFar? PartsFar => null;
+}
+
+// Files at a caller's own links, and the end of an upload session.
+internal interface IBinaryLinks
+{
+    IBinaryFar Source(Context ctx, object? url, Dictionary<string, object?>? opts);
+    void Abort(Context ctx, object? token, Dictionary<string, object?>? ctrl);
+}
+
+// A file at a URL the caller holds, moved as a slot handle moves an entity's.
+public interface IBinaryFar
+{
+    byte[] Bytes(Dictionary<string, object?>? opts = null, Dictionary<string, object?>? ctrl = null);
+    IBinaryFar Put(object? source, Dictionary<string, object?>? opts = null, Dictionary<string, object?>? ctrl = null);
+    System.IO.Stream Stream(Dictionary<string, object?>? opts = null, Dictionary<string, object?>? ctrl = null);
+    System.IO.Stream Open(Dictionary<string, object?>? opts = null, Dictionary<string, object?>? ctrl = null);
+    IBinaryFar Pipe(object? sink, Dictionary<string, object?>? opts = null, Dictionary<string, object?>? ctrl = null);
+    IBinaryFar Save(string path, Dictionary<string, object?>? opts = null, Dictionary<string, object?>? ctrl = null);
+    IBinaryFar SaveInto(string dir, Dictionary<string, object?>? opts = null, Dictionary<string, object?>? ctrl = null);
+    Dictionary<string, object?>? Info();
+    Dictionary<string, object?>? Token();
 }
 
 // What the model says of an upload session entity: its dialect, and the
@@ -471,6 +553,9 @@ public interface IBinarySessionDriver
 // server holds; Token() is plain data that Resume() takes in another process.
 public interface IBinarySession
 {
+    // A new instance of another entity whose operation the upload runs, or null.
+    internal ProjectNameEntityBase? SessionEntity(string name) => null;
+
     IEntity Send(object? source, Dictionary<string, object?>? opts = null, Dictionary<string, object?>? ctrl = null);
     Dictionary<string, object?> Token();
     IEntity Resume(object? token);
@@ -495,6 +580,10 @@ public interface IBinaryHandle
     IEntity SaveInto(string dir, Dictionary<string, object?>? opts = null, Dictionary<string, object?>? ctrl = null);
     Dictionary<string, object?>? Info();
     Dictionary<string, object?>? Token();
+
+    // Where the slot's bytes move, for a caller that moves them itself: a secret.
+    Dictionary<string, object?> Link(string way, Dictionary<string, object?>? opts = null,
+        Dictionary<string, object?>? ctrl = null) => throw new NotSupportedException();
 }
 
 // An encoded request body and the content type it must be sent with.

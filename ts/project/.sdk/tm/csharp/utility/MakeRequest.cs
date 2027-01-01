@@ -64,30 +64,27 @@ public static partial class SdkUtility
 
         var url = fetchdef.TryGetValue("url", out var u) ? u as string ?? "" : "";
 
+        object? Ask() => utility.Fetcher(ctx, url, fetchdef);
+
         object? fetched = null;
         Exception? fetchErr = null;
         try
         {
             if (ctx.Ctrl.Cancelled)
             {
-                throw ctx.MakeError("request_aborted", "request aborted");
+                throw AbortError(ctx);
             }
-            fetched = utility.Fetcher(ctx, url, fetchdef);
+            fetched = ctx.Ctrl.Transfer?.GetValueOrDefault("ready") is Func<Context, string, Func<object?>, object?> ready
+                ? ready(ctx, spec.Method, Ask) : Ask();
         }
         catch (Exception ex)
         {
             fetchErr = ex;
         }
 
-        // A request that failed once its signal was cancelled failed because
-        // of it, whatever the transport threw for it.
-        if (fetchErr != null && ctx.Ctrl.Cancelled)
+        if (fetchErr != null)
         {
-            response.Err = ctx.MakeError("request_aborted", "request aborted");
-        }
-        else if (fetchErr != null)
-        {
-            response.Err = fetchErr;
+            response.Err = AbortError(ctx, fetchErr);
         }
         else if (fetched == null)
         {
@@ -98,6 +95,7 @@ public static partial class SdkUtility
         }
         else if (fetched is Dictionary<string, object?> fm)
         {
+            ctx.Out["answerUrl"] = fm.GetValueOrDefault("url") is string { Length: > 0 } answered ? answered : url;
             RegisterLocation(ctx, url, fm.GetValueOrDefault("headers"));
             response = new Response(fm);
         }

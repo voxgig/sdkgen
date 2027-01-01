@@ -34,6 +34,13 @@ public static partial class SdkUtility
         return value is Stream or IEnumerable<byte[]> and not IList;
     }
 
+    // What a write takes as a source: a value read piece by piece is none.
+    internal static BinarySource? AsSource(object? value)
+    {
+        return value is BinarySource source ? source
+            : value is string || IsBytes(value) ? BinarySource.Bytes(ToBytes(value)) : null;
+    }
+
     internal static byte[] ToBytes(object? value)
     {
         return value switch

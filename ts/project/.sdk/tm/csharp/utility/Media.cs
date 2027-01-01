@@ -1,6 +1,8 @@
 // ProjectName SDK utility: media.
 
+using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 
 using Voxgig.Struct;
 
@@ -55,6 +57,46 @@ public static partial class SdkUtility
     {
         return status < 400 && 204 != status && 304 != status &&
             "text/event-stream" == Essence(Response.HeaderValue(headers, "content-type"));
+    }
+
+    // A time in UTC to the millisecond, as an answer states one.
+    internal static string TimeText(long at)
+    {
+        return DateTimeOffset.FromUnixTimeMilliseconds(at)
+            .ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
+    }
+
+    private static readonly Regex ImfFixdate = new(
+        "^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), ([0-9]{2}) ([A-Z][a-z]{2}) ([0-9]{4}) "
+        + "([0-9]{2}):([0-9]{2}):([0-9]{2}) GMT\\z");
+
+    private const string Months = "JanFebMarAprMayJunJulAugSepOctNovDec";
+
+    // RFC 9110 Retry-After in milliseconds: delay-seconds or an IMF-fixdate, else -1.
+    internal static long RetryAfterMs(string value, long now)
+    {
+        var s = value.Trim(' ', '\t');
+        if (s.Length > 0 && s.All(char.IsAsciiDigit))
+        {
+            return 12 < s.TrimStart('0').Length ? long.MaxValue : long.Parse(s, CultureInfo.InvariantCulture) * 1000;
+        }
+        var m = ImfFixdate.Match(s);
+        var month = m.Success ? Months.IndexOf(m.Groups[2].Value, StringComparison.Ordinal) : -1;
+        if (month < 0 || month % 3 != 0)
+        {
+            return -1;
+        }
+        int Part(int group) => int.Parse(m.Groups[group].Value, CultureInfo.InvariantCulture);
+        try
+        {
+            var at = new DateTimeOffset(Part(3), month / 3 + 1, Part(1), Part(4), Part(5),
+                Math.Min(Part(6), 59), TimeSpan.Zero).ToUnixTimeMilliseconds() + (Part(6) > 59 ? 1000 : 0);
+            return Math.Max(0, at - now);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return -1;
+        }
     }
 
     // Every response type a point declares, in model order.
@@ -196,7 +238,7 @@ public static partial class SdkUtility
         if (body is Stream || body is IEnumerable<byte[]>)
         {
             var max = MaxBuffer(ctx);
-            return ReadWithin(body, max) ?? throw ctx.MakeError("binary_too_large",
+            return ReadWithin(ctx, body, max) ?? throw ctx.MakeError("binary_too_large",
                 "A stream given as the body is read into memory before it is sent, and this one " +
                 "is longer than " + SdkOption.Path("limit.buffer") + " (" + max + " bytes): " +
                 "send it as BinarySource.Stream(...), " +
@@ -212,6 +254,25 @@ public static partial class SdkUtility
     {
         var fallback = NumericOption(SdkOption.Walk(SdkSchema.Optspec, SdkOption.Path("limit.buffer")), RawMaxBuffer);
         return NumericOption(SdkOption.Option(ctx, SdkOption.OPTION["limit.buffer"]), fallback);
+    }
+
+    // Once the call's signal is cancelled the read fails, however long the
+    // stream stalls: nothing waits for it, nor for the dispose that ends it.
+    private static byte[]? ReadWithin(Context ctx, object body, long max)
+    {
+        if (ctx.Ctrl.Signal is not { CanBeCanceled: true } signal)
+        {
+            return ReadWithin(body, max);
+        }
+        try
+        {
+            return Task.Run(() => ReadWithin(body, max)).WaitAsync(signal).GetAwaiter().GetResult();
+        }
+        catch (OperationCanceledException) when (signal.IsCancellationRequested)
+        {
+            _ = Task.Run(() => CancelBody(body));
+            throw AbortError(ctx);
+        }
     }
 
     // The whole of a bare stream, or null once past `max` bytes, read no further.

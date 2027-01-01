@@ -79,7 +79,8 @@ public class ValidateFeature : BaseFeature
     // request is built - the same seam rbac uses one stage earlier.
     public override void PreSpec(Context ctx)
     {
-        if (!Active || !_request)
+        // What a link that is held already moves asks nothing of the operation.
+        if (!Active || !_request || ctx.Transfer?.GetValueOrDefault("held") is true)
         {
             return;
         }

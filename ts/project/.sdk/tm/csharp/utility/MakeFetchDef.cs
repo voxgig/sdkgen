@@ -37,13 +37,14 @@ public static partial class SdkUtility
             fetchdef["signal"] = signal;
         }
 
-        if (ctx.Transfer != null)
+        var transfer = TransferOf(ctx);
+        if (transfer != null)
         {
-            fetchdef["transfer"] = ctx.Transfer;
+            fetchdef["transfer"] = transfer;
         }
 
         // The core read of a file asks for the bytes as stored.
-        if (TransferOf(ctx) is { } transfer && "read".Equals(transfer.GetValueOrDefault("direction")) &&
+        if (transfer != null && "read".Equals(transfer.GetValueOrDefault("direction")) &&
             transfer.GetValueOrDefault("receive") == null)
         {
             foreach (var key in spec.Headers.Keys.Where(k =>
@@ -61,7 +62,7 @@ public static partial class SdkUtility
                 throw ctx.MakeError("binary_source_spent", "A stream source is read once, and this one " +
                     "has been: build a new one to send it again.");
             }
-            PlanBody(ctx, plan, fetchdef);
+            PlanBody(ctx, plan, fetchdef, ctx.Transfer);
         }
         else if (spec.Body != null)
         {
@@ -129,9 +130,10 @@ public static partial class SdkUtility
 
     // A body streamed from its sources: sized where every part is, and opened
     // again for another attempt only where every source can be read again.
-    private static void PlanBody(Context ctx, BodyPlan plan, Dictionary<string, object?> fetchdef)
+    internal static void PlanBody(Context ctx, BodyPlan plan, Dictionary<string, object?> fetchdef,
+        Dictionary<string, object?>? transfer)
     {
-        fetchdef["body"] = plan.Open(ctx);
+        fetchdef["body"] = plan.Open(ctx, transfer);
         var headers = new Dictionary<string, object?>();
         if (fetchdef.GetValueOrDefault("headers") is Dictionary<string, object?> given)
         {
@@ -150,7 +152,7 @@ public static partial class SdkUtility
         fetchdef["headers"] = headers;
         if (plan.Replayable)
         {
-            fetchdef["reopen"] = (Func<Stream>)(() => plan.Open(ctx));
+            fetchdef["reopen"] = (Func<Stream>)(() => plan.Open(ctx, transfer));
         }
     }
 }

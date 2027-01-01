@@ -54,42 +54,35 @@ public class RbacFeature : BaseFeature
             return;
         }
 
-        var (required, has) = Required(ctx);
-        if (!has)
+        var asked = Required(ctx);
+        if (asked.Contains(null) && FoptBool(_options, "deny", false))
         {
-            // No rule: honour the default policy.
-            if (FoptBool(_options, "deny", false))
-            {
-                Reject(ctx, "<default-deny>");
-            }
+            Reject(ctx, "<default-deny>");
+            return;
+        }
+        var required = asked.OfType<string>().ToList();
+        if (required.Count == 0)
+        {
             return;
         }
 
-        if (_granted.Contains("*") || _granted.Contains(required))
+        var missing = _granted.Contains("*") ? null
+            : required.Find(permission => !_granted.Contains(permission));
+        if (missing == null)
         {
-            Track(ctx, required, true);
+            Track(ctx, required[0], true);
             return;
         }
 
-        Reject(ctx, required);
+        Reject(ctx, missing);
     }
 
-    private (string, bool) Required(Context ctx)
+    // What the rules ask of each operation, null for one that has no rule.
+    private List<string?> Required(Context ctx)
     {
         var rules = FoptMap(_options, "rules");
-        if (rules == null)
-        {
-            return ("", false);
-        }
-
-        foreach (var key in SdkUtility.OpKeys(ctx))
-        {
-            if (rules.TryGetValue(key, out var r) && r is string rs)
-            {
-                return (rs, true);
-            }
-        }
-        return ("", false);
+        return SdkUtility.OpsHeld(ctx).Select(held => SdkUtility.OpKeys(ctx, held)
+            .Select(key => rules?.GetValueOrDefault(key)).OfType<string>().FirstOrDefault()).ToList();
     }
 
     private void Reject(Context ctx, string required)

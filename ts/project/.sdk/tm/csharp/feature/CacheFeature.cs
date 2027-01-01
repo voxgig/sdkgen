@@ -337,7 +337,8 @@ public class CacheFeature : BaseFeature
     private bool Storable(object? res)
     {
         var (status, has) = FresStatus(res);
-        if (!has || status < 200 || status >= 300)
+        // An answer that says when to ask again is none for the request that does.
+        if (!has || status < 200 || status >= 300 || (202 == status && FresHeader(res, "retry-after").Item2))
         {
             return false;
         }
@@ -455,7 +456,7 @@ public class CacheFeature : BaseFeature
         {
             ["status"] = snap.Status,
             ["statusText"] = snap.StatusText,
-            ["body"] = snap.Empty ? null : (object?)snap.Text ?? Encoding.UTF8.GetBytes("not-used"),
+            ["body"] = snap.Empty ? null : (object?)snap.Text ?? SdkUtility.StandIn,
             ["json"] = (Func<object?>)(() => data),
             ["headers"] = headers,
         };

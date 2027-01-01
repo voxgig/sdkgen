@@ -23,6 +23,23 @@ public class Result
     public bool Streaming;
     public Func<IEnumerable<object?>>? Stream;
 
+    // Takes the place of another: whoever holds this one sees what that one holds.
+    internal void Take(Result other)
+    {
+        Ok = other.Ok;
+        Status = other.Status;
+        StatusText = other.StatusText;
+        Headers = other.Headers;
+        Body = other.Body;
+        Text = other.Text;
+        Err = other.Err;
+        Resdata = other.Resdata;
+        Resmatch = other.Resmatch;
+        Paging = other.Paging;
+        Streaming = other.Streaming;
+        Stream = other.Stream;
+    }
+
     // This result, with data of its own.
     internal Result Detached()
     {

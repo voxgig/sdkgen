@@ -24,9 +24,9 @@ public static partial class SdkUtility
                 readRaw(ctx);
                 return result;
             }
-            if ("failed" == reader && (response?.Stream ?? response?.Body) is Stream failed)
+            if ("failed" == reader && (response?.Stream ?? response?.Body) is Stream)
             {
-                var preview = BoundedText(failed, ErrorBodyMax);
+                var preview = BoundedText(response!, ErrorBodyMax);
                 result.Text = preview;
                 result.Body = JsonOrNull(preview);
                 return result;
@@ -67,6 +67,56 @@ public static partial class SdkUtility
         }
 
         return result!;
+    }
+
+    // A body's first `max` bytes, or those that came before it failed. Nothing is
+    // read past them: a server that has sent them may send no more.
+    internal static byte[] Head(object? body, int max)
+    {
+        if (body is not Stream stream)
+        {
+            return body == null ? Array.Empty<byte>() : ToBytes(body).Take(max).ToArray();
+        }
+        var head = new byte[max];
+        var count = 0;
+        try
+        {
+            for (var n = 1; 0 < n && count < max; count += Math.Max(0, n))
+            {
+                n = stream.Read(head, count, max - count);
+            }
+        }
+        catch (Exception)
+        {
+            // What came before the failure stands.
+        }
+        finally
+        {
+            CancelBody(stream);
+        }
+        return head[..count];
+    }
+
+    // A body's first `max` bytes as text; the rest is never read.
+    internal static string BoundedText(Response response, int max) =>
+        Encoding.UTF8.GetString(Head(response.Stream ?? response.Body, max));
+
+    // What an answer that carries no file says of it: the start of a text body, and
+    // none of any other.
+    internal static string AnswerDetail(Context ctx, Response response)
+    {
+        var type = Response.HeaderValue(response.Headers, "content-type");
+        var text = "";
+        if (Response.IsBinary(null, type))
+        {
+            Release(response);
+        }
+        else
+        {
+            text = BoundedText(response, ErrorBodyMax);
+        }
+        return "HTTP " + response.Status + ", content-type " + (type == "" ? "none" : type) +
+            (string.IsNullOrWhiteSpace(text) ? "" : ", body: " + Response.Preview(ctx, text));
     }
 
     private static object? JsonOrNull(string text)

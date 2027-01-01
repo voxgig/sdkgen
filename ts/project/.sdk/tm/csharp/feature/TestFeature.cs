@@ -131,7 +131,7 @@ public class TestFeature : BaseFeature
                     ["statusText"] = "OK",
                     ["json"] = (Func<object?>)(() => payload),
                     // Bytes, not text: the mock offers no text.
-                    ["body"] = Encoding.UTF8.GetBytes("not-used"),
+                    ["body"] = SdkUtility.StandIn,
                 };
                 if (extra != null)
                 {
@@ -370,7 +370,7 @@ public class TestFeature : BaseFeature
                 {
                     ["status"] = status,
                     ["statusText"] = "Simulated Failure",
-                    ["body"] = Encoding.UTF8.GetBytes("not-used"),
+                    ["body"] = SdkUtility.StandIn,
                     ["json"] = (Func<object?>)(() => null),
                     ["headers"] = new Dictionary<string, object?>(),
                 };

@@ -155,10 +155,10 @@ public static partial class SdkUtility
         return names;
     }
 
-    // The names a call passes itself: in its headers, in the header and cookie
-    // arguments its operation declares, and in the query of a direct call or of
-    // the path. A query argument gives way to the client's credential: the types
-    // name it, so a call may pass a placeholder there.
+    // The names a call passes itself: in its headers, its declared header and
+    // cookie arguments, the query of a direct call or of the path, and the headers
+    // that its link states. A query argument gives way to the client's credential:
+    // the types name it, so a call may pass a placeholder there.
     internal static List<string> OwnNames(Context ctx)
     {
         ctx.Out.TryGetValue("direct", out var direct);
@@ -175,6 +175,7 @@ public static partial class SdkUtility
                 own.AddRange(names.Select(name => Placed(place, name)));
             }
         }
+        own.AddRange(NamesIn(Copied(StructUtils.GetProp(direct, "headers")), new(), null));
         return own;
     }
 

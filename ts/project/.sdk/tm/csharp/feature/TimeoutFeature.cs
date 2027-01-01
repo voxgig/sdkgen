@@ -1,8 +1,8 @@
 // Per-request timeout. Wraps the active transport and races each attempt, its
 // answer's body included, against a Task.Delay deadline; if the deadline
 // wins, the request resolves to a `timeout` error instead of hanging. The
-// inner transport is left to finish on its own task and its own copy of the
-// call, and the answer it still delivers is let go.
+// inner transport works on its own task and its own copy of the call; past the
+// deadline its signal is cancelled, and an answer that still comes is let go.
 
 using ProjectNameSdk.Util;
 
@@ -66,7 +66,10 @@ public class TimeoutFeature : BaseFeature
         var start = now();
         long arrived = long.MaxValue;
         var apart = new Apart(ctx, fetchdef);
+        var signal = FSignal(fetchdef);
         var lapse = new CancellationTokenSource();
+        using var follows = signal.Register(lapse.Cancel);
+        apart.Fetchdef["signal"] = lapse.Token;
         var task = Task.Run(() =>
         {
             try
@@ -80,7 +83,6 @@ public class TimeoutFeature : BaseFeature
         });
 
         var remaining = Math.Max(0L, ms - (now() - start));
-        var signal = FSignal(fetchdef);
         // The delay ends with the wait, and leaves neither its timer nor a
         // registration on the caller's token.
         using var waiting = CancellationTokenSource.CreateLinkedTokenSource(signal);

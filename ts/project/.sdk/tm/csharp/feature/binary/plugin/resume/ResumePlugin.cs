@@ -25,7 +25,8 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
     {
         "binary_truncated", "binary_too_large", "binary_digest_mismatch", "binary_type_unexpected",
         "binary_changed", "binary_range_ignored", "binary_resume_invalid", "binary_path_refused",
-        "binary_exists", "request_aborted",
+        "binary_exists", "request_aborted", "request_status", "binary_link_refused", "binary_link_missing",
+        "binary_link_expired", "binary_link_failed",
     };
 
     private static readonly Regex StrongTag = new("^\"[^\"]*\"$");
@@ -49,57 +50,6 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
         }
         var end = total ?? range.Total ?? range.Last + 1;
         return (total == null || range.Total == total) && range.Last == end - 1 ? end : null;
-    }
-
-    // A match compared whatever its keys' order and its numbers' types.
-    private static string Canonical(object? val)
-    {
-        var out_ = new StringBuilder();
-        void Walk(object? v)
-        {
-            switch (v)
-            {
-                case null:
-                    out_.Append("null");
-                    break;
-                case string s:
-                    out_.Append('"').Append(s.Replace("\\", "\\\\").Replace("\"", "\\\"")).Append('"');
-                    break;
-                case bool b:
-                    out_.Append(b ? "true" : "false");
-                    break;
-                case System.Collections.IDictionary map:
-                    out_.Append('{');
-                    foreach (var key in map.Keys.Cast<object>().Select(k => Convert.ToString(k, CultureInfo.InvariantCulture)!)
-                        .OrderBy(k => k, StringComparer.Ordinal))
-                    {
-                        Walk(key);
-                        out_.Append(':');
-                        Walk(map[key]);
-                        out_.Append(',');
-                    }
-                    out_.Append('}');
-                    break;
-                case System.Collections.IEnumerable list:
-                    out_.Append('[');
-                    foreach (var item in list)
-                    {
-                        Walk(item);
-                        out_.Append(',');
-                    }
-                    out_.Append(']');
-                    break;
-                case IConvertible n:
-                    out_.Append(Convert.ToDecimal(n, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture)
-                        .TrimEnd('0').TrimEnd('.'));
-                    break;
-                default:
-                    Walk(v.ToString());
-                    break;
-            }
-        }
-        Walk(val);
-        return out_.ToString();
     }
 
     private static long? Whole(object? n) => n switch
@@ -126,8 +76,7 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
         }
         var theirs = token.GetValueOrDefault("match") ?? new Dictionary<string, object?>();
         var mine = match ?? new Dictionary<string, object?>();
-        // The token an error carries is a cleaned copy, its match too.
-        if (Canonical(theirs) != Canonical(mine) && Canonical(theirs) != Canonical(ctx.Utility?.Clean(ctx, mine)))
+        if (!SdkUtility.SameMatch(ctx, theirs, mine))
         {
             throw Invalid(ctx, "it is for another record");
         }

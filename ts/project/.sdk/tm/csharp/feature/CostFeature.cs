@@ -352,18 +352,10 @@ public class CostFeature : BaseFeature
     // What the operation's spend is filed under.
     private static CostCall Call(Context ctx)
     {
-        var entity = ctx.Op?.Entity ?? "_";
-        var opname = ctx.Op?.Name ?? "_";
-        if (entity == "")
-        {
-            entity = "_";
-        }
-        if (opname == "")
-        {
-            opname = "_";
-        }
+        var entity = string.IsNullOrEmpty(ctx.Op?.Entity) ? "_" : ctx.Op.Entity;
+        var filed = SdkUtility.OpFiled(ctx);
 
-        return new CostCall(SdkUtility.OpFileKey(ctx), entity, opname, SdkUtility.OpAction(ctx));
+        return new CostCall(SdkUtility.OpFileKey(ctx), entity, filed.Op, filed.Action);
     }
 
     // Commit one operation's spend: totals, budget, per-op and per-actor
@@ -451,7 +443,8 @@ public class CostFeature : BaseFeature
         var header = FoptStr(_options, "header", "");
         var answered = res is Dictionary<string, object?> rm && rm.GetValueOrDefault("url") is string { Length: > 0 } landed
             ? landed : url;
-        var foreign = null != answered && "" != SdkUtility.OriginOf(answered) && !SdkUtility.ApiOrigin(ctx, answered);
+        var foreign = null != answered && "" != SdkUtility.OriginOf(answered) &&
+            !SdkUtility.ApiOrigin(ctx, answered, SdkUtility.LinkOf(ctx));
         if (header != "" && !foreign)
         {
             var (v, has) = HeaderNum(res, header);

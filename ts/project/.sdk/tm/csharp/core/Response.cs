@@ -198,7 +198,7 @@ public class Response
     }
 
     // Cleaned whole: a secret the bound would split could leave its prefix.
-    private static string Preview(Context ctx, object text)
+    internal static string Preview(Context ctx, object text)
     {
         var flat = Clean(ctx, Regex.Replace(text.ToString() ?? "", @"\s+", " ").Trim());
         var count = 0;

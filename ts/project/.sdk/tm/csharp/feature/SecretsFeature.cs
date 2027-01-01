@@ -650,7 +650,8 @@ public class SecretsFeature : BaseFeature
 
         // A call that passes the client's one credential itself needs nothing
         // resolved or refreshed for it.
-        var own = SdkUtility.OwnNames(ctx);
+        var own = SdkUtility.TransferOf(ctx, fetchdef)?.GetValueOrDefault("names") as List<string> ??
+            SdkUtility.OwnNames(ctx);
         var owned = Owns(own, _target);
         if (_lone && owned && null == _initerr)
         {

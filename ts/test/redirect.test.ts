@@ -56,7 +56,7 @@ const TRANSPORTS: Record<string, Transport | { none: string, fetcher: string }> 
   scala: { fetcher: 'scala/utility/Fetcher.scala', test: 'scala/sdktest/SdkTestMain.scala',
     follows: 'sdk', marks: [/Redirect\.NEVER/, /followRedirects\(ctx, fullurl, fetchdef\)/] },
   csharp: { fetcher: 'csharp/utility/Fetcher.cs', test: 'csharp/test/PrimaryUtilityTest.cs',
-    follows: 'sdk', marks: [/AllowAutoRedirect = false/, /DefaultHttpFetch\(url, def, ctx\)/,
+    follows: 'sdk', marks: [/AllowAutoRedirect = false/, /DefaultHttpFetch\(url, def, ctx, clock\)/,
       /FollowRedirects\(ctx, fetch, fullurl, def\)/, /RedirectMax <= hops/] },
   rust: { fetcher: 'rust/utility/fetcher.rs', test: 'rust/tests/primary_utility_test.rs',
     follows: 'sdk', marks: [/redirects\(0\)/, /REDIRECT_MAX: usize = 5/] },

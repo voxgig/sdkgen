@@ -118,7 +118,8 @@ public class HmacFeature : BaseFeature
         } : null;
         var nonce = StructUtils.GetProp(format, "nonce");
         var bodyFormat = StructUtils.GetProp(format, "body");
-        var at = new Uri(new Uri("file:///"), url);
+        // The path and the query as the transport sends them.
+        var at = SdkUtility.ReadUrl(null, url) ?? new Uri(new Uri("file:///"), url);
         var path = at.IsAbsoluteUri ? at.AbsolutePath : url;
         var query = at.Query.TrimStart('?');
         var seamNow = StructUtils.GetProp(seam, "now");

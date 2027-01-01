@@ -23,6 +23,9 @@ public class MetricsBucket
     // Bytes the file transfers recorded here moved; null until one is.
     public MetricsBytes? Bytes;
 
+    // How many of them a link moved; null until one did.
+    public MetricsVia? Via;
+
     public Dictionary<string, object?> Record()
     {
         var record = new Dictionary<string, object?>
@@ -33,6 +36,10 @@ public class MetricsBucket
         {
             record["bytes"] = new Dictionary<string, object?> { ["read"] = Bytes.Read, ["written"] = Bytes.Written };
         }
+        if (Via != null)
+        {
+            record["via"] = new Dictionary<string, object?> { ["link"] = Via.Link };
+        }
         return record;
     }
 }
@@ -41,6 +48,11 @@ public class MetricsBytes
 {
     public long Read;
     public long Written;
+}
+
+public class MetricsVia
+{
+    public int Link;
 }
 
 public class MetricsFeature : BaseFeature
@@ -140,6 +152,14 @@ public class MetricsFeature : BaseFeature
                     {
                         bucket.Bytes.Written += count;
                     }
+                }
+            }
+            if ("link" == moved?.Via)
+            {
+                foreach (var bucket in new[] { Total, op })
+                {
+                    bucket.Via ??= new MetricsVia();
+                    bucket.Via.Link++;
                 }
             }
 

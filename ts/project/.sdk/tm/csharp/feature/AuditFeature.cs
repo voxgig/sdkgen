@@ -84,16 +84,14 @@ public class AuditFeature : BaseFeature
             actor = ctx.Ctrl.Actor;
         }
 
-        var entity = ctx.Op?.Entity ?? "_";
-        var opname = ctx.Op?.Name ?? "_";
-
+        var filed = SdkUtility.OpFiled(ctx);
         var record = new Dictionary<string, object?>
         {
             ["seq"] = 0,
             ["ts"] = FoptNow(_options)(),
             ["actor"] = actor,
-            ["entity"] = entity,
-            ["op"] = opname,
+            ["entity"] = ctx.Op?.Entity ?? "_",
+            ["op"] = filed.Op,
             ["outcome"] = outcome,
             ["correlationId"] = ctx.Id,
         };
@@ -101,14 +99,17 @@ public class AuditFeature : BaseFeature
         {
             record["status"] = ctx.Result.Status;
         }
-        var action = SdkUtility.OpAction(ctx);
-        if (action != null)
+        if (filed.Action != null)
         {
-            record["action"] = action;
+            record["action"] = filed.Action;
         }
         if (SdkUtility.TransferMoved(ctx) is { } moved)
         {
             record["slot"] = moved.Slot;
+            if (moved.Via != null)
+            {
+                record["via"] = moved.Via;
+            }
             if (moved.Bytes is long count)
             {
                 record["bytes"] = count;

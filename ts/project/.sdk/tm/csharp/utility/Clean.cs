@@ -827,7 +827,7 @@ public static partial class SdkUtility
 
         var response = ctx?.Response;
         var type = Response.HeaderValue(response?.Headers, "content-type");
-        if (response != null && Response.IsBinary(ctx!.Point, type))
+        if (response != null && (UntakenLink(ctx!) || Response.IsBinary(ctx!.Point, type)))
         {
             bodies.Add(new CleanBinaryBody
             {
@@ -836,6 +836,13 @@ public static partial class SdkUtility
         }
 
         return bodies.Where(bin => 0 < bin.Live.Count).ToList();
+    }
+
+    // What a link states for itself is secret, so its answer's text is not shown
+    // until it is taken.
+    private static bool UntakenLink(Context ctx)
+    {
+        return ctx.Transfer?.GetValueOrDefault("answered") is Delegate && ctx.Result?.Body == null;
     }
 
     // The live body a value is: the same object, or an equal string or value type.

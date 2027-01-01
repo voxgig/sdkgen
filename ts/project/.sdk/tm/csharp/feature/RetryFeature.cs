@@ -79,9 +79,15 @@ public class RetryFeature : BaseFeature
             }
 
             // A stream body is sent again only from its reopen, and only where
-            // the method may be repeated; nothing buffers it to make it so.
+            // the method may be repeated; nothing buffers it to make it so. A file
+            // sent to a link by a POST or a PATCH could be there twice, and an append
+            // to an upload session is sent again from the offset that the session reads.
             var streamed = fetchdef.GetValueOrDefault("body") is Stream;
-            if (streamed && !SdkUtility.IsIdempotent(ctx, fetchdef))
+            var moved = SdkUtility.TransferOf(ctx, fetchdef);
+            var once = "link".Equals(moved?.GetValueOrDefault("via")) &&
+                (moved!.GetValueOrDefault("append") is true ||
+                 (fetchdef.GetValueOrDefault("method") as string)?.ToUpperInvariant() is "PATCH" or "POST");
+            if (once || (streamed && !SdkUtility.IsIdempotent(ctx, fetchdef)))
             {
                 if (err != null)
                 {
@@ -114,7 +120,7 @@ public class RetryFeature : BaseFeature
     // The SDK's own refusals: another attempt would be refused the same way.
     private static readonly HashSet<string> Refused = new()
     {
-        "binary_redirect_refused", "binary_source_refused", "binary_source_spent",
+        "binary_link_refused", "binary_redirect_refused", "binary_source_refused", "binary_source_spent",
         "fetch_getonly_block", "fetch_invalid", "fetch_mode_block", "fetch_test_block", "fetch_tls",
         "hmac_body", "hmac_credential", "hmac_secret", "request_aborted", "request_body_encode",
     };
@@ -174,43 +180,8 @@ public class RetryFeature : BaseFeature
         {
             return (0, false);
         }
-        var ms = RetryAfterMs(v, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-        return ms < 0 ? (0, false) : (ms, true);
-    }
-
-    private static readonly System.Text.RegularExpressions.Regex ImfFixdate = new(
-        "^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), ([0-9]{2}) ([A-Z][a-z]{2}) ([0-9]{4}) "
-        + "([0-9]{2}):([0-9]{2}):([0-9]{2}) GMT\\z");
-
-    private const string Months = "JanFebMarAprMayJunJulAugSepOctNovDec";
-
-    // RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else -1.
-    internal static int RetryAfterMs(string value, long now)
-    {
-        var s = value.Trim(' ', '\t');
-        if (s.Length > 0 && s.All(c => c >= '0' && c <= '9'))
-        {
-            return s.Length > 6 ? int.MaxValue : int.Parse(s) * 1000;
-        }
-        var m = ImfFixdate.Match(s);
-        var month = m.Success ? Months.IndexOf(m.Groups[2].Value, StringComparison.Ordinal) : -1;
-        if (month < 0 || month % 3 != 0)
-        {
-            return -1;
-        }
-        var sec = int.Parse(m.Groups[6].Value);
-        try
-        {
-            var at = new DateTimeOffset(int.Parse(m.Groups[3].Value), month / 3 + 1,
-                int.Parse(m.Groups[1].Value), int.Parse(m.Groups[4].Value),
-                int.Parse(m.Groups[5].Value), Math.Min(sec, 59), TimeSpan.Zero)
-                .ToUnixTimeMilliseconds() + (sec > 59 ? 1000 : 0);
-            return (int)Math.Min(int.MaxValue, Math.Max(0, at - now));
-        }
-        catch (ArgumentOutOfRangeException)
-        {
-            return -1;
-        }
+        var ms = SdkUtility.RetryAfterMs(v, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        return ms < 0 ? (0, false) : ((int)Math.Min(int.MaxValue, ms), true);
     }
 
     private void SleepMs(Context ctx, Dictionary<string, object?> fetchdef, int ms)

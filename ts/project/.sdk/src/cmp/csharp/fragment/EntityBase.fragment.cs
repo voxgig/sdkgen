@@ -84,6 +84,14 @@ public abstract class ProjectNameEntityBase : IEntity
 
     object? IEntity.HeldData() => data;
 
+    object? IEntity.HeldMatch() => match;
+
+    void IEntity.Hold(object? data, object? match)
+    {
+        this.data = data;
+        this.match = match as Dictionary<string, object?> ?? new Dictionary<string, object?>();
+    }
+
     internal ProjectNameSDK GetClient() => client;
 
     internal Context SessionContext() => entctx;

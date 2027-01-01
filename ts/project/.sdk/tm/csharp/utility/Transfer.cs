@@ -16,8 +16,11 @@ public static partial class SdkUtility
 
     private static readonly string[] Loopback = { "127.0.0.1", "[::1]", "::1", "localhost" };
 
-    // The shortest text in a URL's query that is taken for a secret by its length.
+    // The shortest texts, in a URL's query and in what a link states for itself,
+    // that are taken for a secret by their length. A number never is.
     private const int SecretLength = 16;
+    private const int StatedLength = 8;
+    private static readonly Regex PlainNumber = new("^[0-9]+([.][0-9]+)?\\z", RegexOptions.CultureInvariant);
 
     private static readonly Regex MediaTypeStart = new(
         "^(application|audio|font|image|message|model|multipart|text|video)/", RegexOptions.CultureInvariant);
@@ -26,15 +29,29 @@ public static partial class SdkUtility
 
     private static readonly int[] NullBodyStatus = { 101, 103, 204, 205, 304 };
 
-    private static readonly ConditionalWeakTable<Dictionary<string, object?>, object> Timed = new();
+    private static readonly ConditionalWeakTable<Dictionary<string, object?>, TransferWatch> Timed = new();
+
+    // The body that a mock answers beside a record: neither a text nor a file.
+    internal static readonly byte[] StandIn = System.Text.Encoding.UTF8.GetBytes("not-used");
 
     // The transfer record a request carries: the fetch definition's mark, else
-    // the call's own.
+    // the call's own. A call by a link also sends the request that asks for the
+    // link, which carries none: its record is the leg's, while one is on its way.
     internal static Dictionary<string, object?>? TransferOf(Context? ctx,
         Dictionary<string, object?>? fetchdef = null)
     {
-        return fetchdef?.GetValueOrDefault("transfer") as Dictionary<string, object?> ??
-            ctx?.Transfer ?? ctx?.Ctrl?.Transfer;
+        if (fetchdef?.GetValueOrDefault("transfer") is Dictionary<string, object?> mark)
+        {
+            return mark;
+        }
+        var own = CallTransfer(ctx);
+        return "link".Equals(own?.GetValueOrDefault("via")) && own!.GetValueOrDefault("leg") is not true
+            ? null : own;
+    }
+
+    internal static Dictionary<string, object?>? CallTransfer(Context? ctx)
+    {
+        return ctx?.Transfer ?? ctx?.Ctrl?.Transfer;
     }
 
     private static object? BinaryOption(Context? ctx, string name)
@@ -224,8 +241,9 @@ public static partial class SdkUtility
     }
 
     // What a file answer must be before a byte of it is taken: uncoded where
-    // identity holds, and of a type the operation declares. Its essence.
-    internal static string AnsweredFile(Context ctx, object? headers, bool identity)
+    // identity holds, and of a type the operation, or its link, declares. A link
+    // that takes any type takes a file whose server states none. Its essence.
+    internal static string AnsweredFile(Context ctx, object? headers, bool identity, string? linked = null)
     {
         var coding = ContentCoding(headers);
         if ("" != coding && identity)
@@ -234,11 +252,16 @@ public static partial class SdkUtility
                 "content-encoding " + coding + "), which a file transfer never decodes.");
         }
         var type = Essence(Response.HeaderValue(headers, "content-type"));
-        if (!DeclaredType(ctx.Point, type))
+        var point = null == linked ? ctx.Point : new Dictionary<string, object?>
+        {
+            ["response"] = new Dictionary<string, object?> { ["media"] = linked },
+        };
+        if ("*/*" != linked && !DeclaredType(point, type))
         {
             throw ctx.MakeError("binary_type_unexpected", "The server answered " +
-                ("" == type ? "no media type" : type) + " where the operation declares " +
-                Essence(StructUtils.GetProp(StructUtils.GetProp(ctx.Point, "response"), "media") as string) + ".");
+                ("" == type ? "no media type" : type) + " where the " + (null == linked ? "operation" : "link") +
+                " declares " +
+                Essence(StructUtils.GetProp(StructUtils.GetProp(point, "response"), "media") as string) + ".");
         }
         return type;
     }
@@ -321,53 +344,22 @@ public static partial class SdkUtility
         return "raw".Equals(StructUtils.GetProp(response, "kind")) && StructUtils.GetProp(response, "binary") is true;
     }
 
-    // At most max bytes of a body as text; the rest is never read.
-    internal static string BoundedText(Stream body, int max)
-    {
-        try
-        {
-            var buf = new byte[max];
-            var got = 0;
-            while (got < max)
-            {
-                var n = body.Read(buf, got, max - got);
-                if (n <= 0)
-                {
-                    break;
-                }
-                got += n;
-            }
-            return System.Text.Encoding.UTF8.GetString(buf, 0, got);
-        }
-        catch (Exception)
-        {
-            return "";
-        }
-        finally
-        {
-            try
-            {
-                body.Dispose();
-            }
-            catch (Exception)
-            {
-            }
-        }
-    }
-
     // The bytes a transfer moved, for a record of it; never the bytes
     // themselves. A stream() hands the body over and counts nothing.
-    internal static (string Slot, string Direction, long? Bytes, bool Streamed)? TransferMoved(Context ctx)
+    internal static (string Slot, string Direction, string? Via, long? Bytes, bool Streamed)? TransferMoved(
+        Context ctx)
     {
-        var transfer = TransferOf(ctx);
+        var transfer = CallTransfer(ctx);
         if (transfer == null)
         {
             return null;
         }
+        var slot = transfer.GetValueOrDefault("slot") as string ?? "";
         var direction = transfer.GetValueOrDefault("direction") as string ?? "";
+        var via = transfer.GetValueOrDefault("via") as string;
         if (transfer.GetValueOrDefault("streamed") is true)
         {
-            return (transfer.GetValueOrDefault("slot") as string ?? "", direction, null, true);
+            return (slot, direction, via, null, true);
         }
         long bytes;
         var count = transfer.GetValueOrDefault("count");
@@ -386,34 +378,37 @@ public static partial class SdkUtility
                 _ => 0,
             };
         }
-        return (transfer.GetValueOrDefault("slot") as string ?? "", direction, bytes, false);
+        return (slot, direction, via, bytes, false);
     }
 
     // What a capability URL holds that is a secret: the whole of it, its query,
-    // and each value there that may be one. Uri decodes some escapes, such as
-    // `%7E`, so the text that a server wrote counts as well.
+    // and each value there that may be one. Where System.Uri rewrote its text, as
+    // it does a `%7E`, the text that came counts as well, and the other way about.
     internal static List<string> CapabilityForms(Context ctx, Uri url)
     {
         static string Said(string text) => Uri.UnescapeDataString(text.Replace('+', ' '));
 
-        var came = url.OriginalString;
-        var forms = new List<string> { url.AbsoluteUri, url.Authority + url.AbsolutePath + url.Query, came };
-        if (url.Query.Length > 1)
+        var forms = new List<string>();
+        foreach (var form in new[] { url, new Uri(url.AbsoluteUri) })
         {
-            var query = url.Query.Substring(1);
-            forms.Add(query);
-            forms.Add(came.Split('#')[0].Split('?', 2)[^1]);
-            foreach (var pair in query.Split('&'))
+            var came = form.OriginalString;
+            forms.AddRange(new[] { form.AbsoluteUri, form.Authority + form.AbsolutePath + form.Query, came });
+            if (form.Query.Length > 1)
             {
-                var field = pair.Split('=', 2);
-                var value = field.Length < 2 ? "" : Said(field[1]);
-                if (SecretValue(ctx, Said(field[0]), value))
-                {
-                    forms.Add(value);
-                }
+                forms.Add(form.Query.Substring(1));
+                forms.Add(came.Split('#')[0].Split('?', 2)[^1]);
             }
         }
-        return forms;
+        foreach (var pair in url.Query.TrimStart('?').Split('&'))
+        {
+            var field = pair.Split('=', 2);
+            var value = field.Length < 2 ? "" : Said(field[1]);
+            if (SecretValue(ctx, Said(field[0]), value, SecretLength))
+            {
+                forms.Add(value);
+            }
+        }
+        return forms.Distinct().ToList();
     }
 
     // A capability URL on another origin is a secret of this call from the
@@ -427,12 +422,33 @@ public static partial class SdkUtility
         CapabilityForms(ctx, url).ForEach(form => add(ctx, form));
     }
 
+    // What a link states as a header or a form field is a secret of its call too,
+    // but for a media type, a short word, or a number whose name does not say so.
+    internal static void RegisterStated(Context? ctx, Dictionary<string, object?>? stated)
+    {
+        if (ctx?.Utility?.CleanAddCall is not { } add || stated == null)
+        {
+            return;
+        }
+        foreach (var (name, given) in stated)
+        {
+            var value = HeaderText(name, given);
+            var held = value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Where(part =>
+                SecretValue(ctx, name, part, PlainNumber.IsMatch(part) ? int.MaxValue : StatedLength)).ToList();
+            if (0 < held.Count)
+            {
+                held.Insert(0, value);
+                held.ForEach(form => add(ctx, form));
+            }
+        }
+    }
+
     // By its name, or as text too long for a word. A signed URL states plain
     // values too, such as `host` and `3600`, which a mask would hide wherever
     // they occur.
-    private static bool SecretValue(Context ctx, string name, string value)
+    private static bool SecretValue(Context ctx, string name, string value, int length)
     {
-        return ctx.Utility!.CleanSecret(ctx, name, "") || (SecretLength <= value.Length &&
+        return ctx.Utility!.CleanSecret(ctx, name, "") || (length <= value.Length &&
             !value.Any(char.IsWhiteSpace) && !MediaTypeStart.IsMatch(value));
     }
 
@@ -442,12 +458,8 @@ public static partial class SdkUtility
     internal static void RegisterLocation(Context? ctx, string requested, object? headers)
     {
         var location = Response.HeaderValue(headers, "location");
-        if ("" == location || !Uri.TryCreate(requested, UriKind.Absolute, out var from) ||
-            !Uri.TryCreate(from, location, out var to))
-        {
-            return;
-        }
-        if (from.Scheme + "://" + from.Authority != to.Scheme + "://" + to.Authority)
+        if ("" != location && ReadUrl(null, requested) is { } from && ReadUrl(from, location) is { } to &&
+            !SameOrigin(from, to))
         {
             RegisterCapability(ctx, to);
         }
@@ -455,41 +467,109 @@ public static partial class SdkUtility
 
     private static bool IsLoopback(Uri url)
     {
-        return Loopback.Contains(url.Host.ToLowerInvariant());
+        return Loopback.Contains(HostOf(url));
+    }
+
+    internal static bool HostListed(Context? ctx, Uri url)
+    {
+        var hosts = TransferHosts(ctx);
+        var host = HostOf(url);
+        return hosts.Contains(host) || (!url.IsDefaultPort && hosts.Contains(host + ":" + url.Port));
+    }
+
+    private static string? SchemeRefusal(Uri? from, Uri to)
+    {
+        if (to.Scheme != Uri.UriSchemeHttp && to.Scheme != Uri.UriSchemeHttps)
+        {
+            return "it leaves http and https";
+        }
+        return from?.Scheme == Uri.UriSchemeHttps && to.Scheme == Uri.UriSchemeHttp
+            ? "it leaves https for http" : null;
+    }
+
+    // Why a file transfer may not reach a URL on another origin.
+    private static string? HostRefusal(Context? ctx, Uri? from, Uri to)
+    {
+        var listed = HostListed(ctx, to);
+        if (0 < TransferHosts(ctx).Count && !listed)
+        {
+            return "its host is not one the binary feature's hosts option names";
+        }
+        return to.Scheme == Uri.UriSchemeHttp && !listed && !(from != null && IsLoopback(from) && IsLoopback(to))
+            ? "another origin is reached only over https" : null;
     }
 
     // Why a file transfer may not take a redirect hop, or null.
     internal static string? HopRefusal(Context? ctx, Dictionary<string, object?>? transfer,
         Dictionary<string, object?>? fetchdef, Uri from, Uri to)
     {
-        if (to.Scheme != Uri.UriSchemeHttp && to.Scheme != Uri.UriSchemeHttps)
+        var scheme = SchemeRefusal(from, to);
+        if (scheme != null || SameOrigin(from, to))
         {
-            return "it leaves http and https";
+            return scheme;
         }
-        if (from.Scheme == Uri.UriSchemeHttps && to.Scheme == Uri.UriSchemeHttp)
+        return IsUpload(transfer, fetchdef) && !HostListed(ctx, to)
+            ? "an upload never follows a redirect to another origin" : HostRefusal(ctx, from, to);
+    }
+
+    // Why a file transfer may not go to the URL a link states, or null. `from` is
+    // the request that answered the link, where its URL can be read. An upload may
+    // go to another origin: the API's own answer names it.
+    internal static string? LinkRefusal(Context? ctx, Uri? from, Uri to)
+    {
+        return SchemeRefusal(from, to) ??
+            (NamesUser(to) ? "it holds a user name or a password" : null) ??
+            (from != null && SameOrigin(from, to) ? null : HostRefusal(ctx, from, to));
+    }
+
+    // A match as one text, whatever its keys' order and its numbers' types.
+    private static void Sorted(System.Text.StringBuilder out_, object? value)
+    {
+        switch (value)
         {
-            return "it leaves https for http";
+            case System.Collections.IDictionary map:
+                out_.Append('{');
+                foreach (var key in map.Keys.Cast<object>().OrderBy(key => key.ToString(), StringComparer.Ordinal))
+                {
+                    Sorted(out_, key.ToString());
+                    Sorted(out_, map[key]);
+                }
+                out_.Append('}');
+                break;
+            case string text:
+                out_.Append(System.Text.Json.JsonSerializer.Serialize(text)).Append(',');
+                break;
+            case System.Collections.IEnumerable list:
+                out_.Append('[');
+                foreach (var item in list)
+                {
+                    Sorted(out_, item);
+                }
+                out_.Append(']');
+                break;
+            case double or float or decimal:
+                out_.Append(Convert.ToDouble(value).ToString("R", System.Globalization.CultureInfo.InvariantCulture))
+                    .Append(',');
+                break;
+            default:
+                out_.Append(value == null ? "null"
+                    : Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture)).Append(',');
+                break;
         }
-        if (SameOrigin(from, to))
+    }
+
+    // Whether a token's match is the call's. The token that an error carries is a
+    // cleaned copy, its match too.
+    internal static bool SameMatch(Context ctx, object? held, object? match)
+    {
+        static string Text(object? value)
         {
-            return null;
+            var text = new System.Text.StringBuilder();
+            Sorted(text, value ?? new Dictionary<string, object?>());
+            return text.ToString();
         }
-        var hosts = TransferHosts(ctx);
-        var listed = hosts.Contains(to.Host.ToLowerInvariant()) ||
-            hosts.Contains(to.Authority.ToLowerInvariant());
-        if (IsUpload(transfer, fetchdef) && !listed)
-        {
-            return "an upload never follows a redirect to another origin";
-        }
-        if (0 < hosts.Count && !listed)
-        {
-            return "its host is not one the binary feature's hosts option names";
-        }
-        if (to.Scheme == Uri.UriSchemeHttp && !listed && !(IsLoopback(from) && IsLoopback(to)))
-        {
-            return "another origin is reached only over https";
-        }
-        return null;
+        var theirs = Text(held);
+        return theirs == Text(match) || theirs == Text(ctx.Utility!.Clean(ctx, match));
     }
 
     internal static ProjectNameError RedirectRefused(Context? ctx, int status, string why)
@@ -578,17 +658,44 @@ public static partial class SdkUtility
         return err;
     }
 
+    // What the SDK's own transport is given to tell as each piece goes of a body in memory.
+    internal sealed class TransferClock
+    {
+        public Action? Moved;
+    }
+
+    // The bytes that such a body counts as one piece by.
+    private const int Piece = 1 << 16;
+
+    private static long UnseenPieces(object? body)
+    {
+        var size = body switch
+        {
+            byte[] bytes => bytes.LongLength,
+            string text => System.Text.Encoding.UTF8.GetByteCount(text),
+            _ => 0,
+        };
+        return (size + Piece - 1) / Piece;
+    }
+
     // Runs one exchange of a file transfer under its connect and idle limits:
     // connect until the first byte moves either way (a request body chunk
     // pulled or the response headers read: HttpClient does not show the
     // connection itself), then idle between bytes, the response body
     // included. An expiry cancels the exchange and fails it with `timeout`.
-    // HttpClient's own deadline is not used for a transfer.
+    // HttpClient's own deadline is not used for a transfer. Without a clock
+    // nothing tells how far a body held in memory has got, so its answer has the
+    // time that its bytes may take.
     internal static object? TimedTransfer(Context ctx, Dictionary<string, object?> fetchdef,
-        Func<Context, Dictionary<string, object?>, object?> send)
+        Func<Context, Dictionary<string, object?>, object?> send, TransferClock? clock = null)
     {
         var (connect, idle) = TransferLimits(ctx);
-        if (Timed.TryGetValue(fetchdef, out _) || (0 >= connect && 0 >= idle))
+        var timed = Timed.TryGetValue(fetchdef, out var running);
+        if (timed && clock != null)
+        {
+            running!.ToldBy(clock);
+        }
+        if (timed || (0 >= connect && 0 >= idle))
         {
             return send(ctx, fetchdef);
         }
@@ -608,15 +715,30 @@ public static partial class SdkUtility
         {
             def["reopen"] = (Func<Stream>)(() => new TickingStream(reopen(), watch, false));
         }
-        Timed.AddOrUpdate(def, true);
+        Timed.AddOrUpdate(def, watch);
 
         // Past a limit the exchange can go on beside its call, so what it writes
         // there is its own until the call takes its answer.
         var own = ctx.Copy();
-        own.Out = new Dictionary<string, object?>(ctx.Out, ctx.Out.Comparer);
+        lock (ctx.Out)
+        {
+            own.Out = new Dictionary<string, object?>(ctx.Out, ctx.Out.Comparer);
+        }
         own.Links = CleanCallLinks(ctx);
 
-        watch.Arm("connect");
+        var unseen = UnseenPieces(def.GetValueOrDefault("body"));
+        if (clock != null)
+        {
+            watch.ToldBy(clock);
+        }
+        else if (0 < unseen)
+        {
+            watch.Arm("idle", unseen, connect);
+        }
+        else
+        {
+            watch.Arm("connect");
+        }
         object? res;
         try
         {
@@ -629,9 +751,12 @@ public static partial class SdkUtility
                 watch.Settle();
                 throw watch.Expired;
             }
-            foreach (var (name, value) in own.Out)
+            lock (ctx.Out)
             {
-                ctx.Out[name] = value;
+                foreach (var (name, value) in own.Out)
+                {
+                    ctx.Out[name] = value;
+                }
             }
             res = task.GetAwaiter().GetResult();
         }
@@ -651,9 +776,7 @@ public static partial class SdkUtility
             watch.Settle();
             return res;
         }
-        // From the answer's headers on, the idle limit runs only while a read
-        // of its body waits on the network.
-        watch.Disarm();
+        watch.Answered();
 
         var key = answer.GetValueOrDefault("stream") is Stream ? "stream" : "body";
         if (answer.GetValueOrDefault(key) is not Stream raw ||
@@ -681,6 +804,7 @@ public static partial class SdkUtility
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly object _lock = new();
         private Timer? _timer;
+        private bool _answered;
         private bool _settled;
 
         public volatile ProjectNameError? Expired;
@@ -697,7 +821,7 @@ public static partial class SdkUtility
 
         public Task Lapse => _lapse.Task;
 
-        public void Arm(string kind)
+        public void Arm(string kind, long times = 1, long more = 0)
         {
             lock (_lock)
             {
@@ -708,11 +832,41 @@ public static partial class SdkUtility
                 {
                     return;
                 }
-                _timer = new Timer(_ => Expire(kind, ms), null, ms, Timeout.Infinite);
+                _timer = new Timer(_ => Expire(kind, ms), null,
+                    (int)Math.Min((double)ms * times + more, int.MaxValue), Timeout.Infinite);
             }
         }
 
-        public void Moved() => Arm("idle");
+        // The transport is there, which begins its connection now.
+        public void ToldBy(TransferClock clock)
+        {
+            clock.Moved = Moved;
+            Arm("connect");
+        }
+
+        // A piece of the request's body went. One can go after its answer has come, which
+        // begins no limit.
+        public void Moved()
+        {
+            lock (_lock)
+            {
+                if (!_answered)
+                {
+                    Arm("idle");
+                }
+            }
+        }
+
+        // From the answer's headers on, the idle limit runs only while a read of its
+        // body waits on the network.
+        public void Answered()
+        {
+            lock (_lock)
+            {
+                _answered = true;
+                Disarm();
+            }
+        }
 
         public void Disarm()
         {
@@ -902,7 +1056,7 @@ public static partial class SdkUtility
             var key = answer.GetValueOrDefault("stream") != null ? "stream" : "body";
             var raw = answer.GetValueOrDefault(key);
             var status = answer.GetValueOrDefault("status") is int code ? code : -1;
-            if (raw is not (Stream or byte[]) || status < 200 || 300 <= status)
+            if (raw is not (Stream or byte[]) || ReferenceEquals(StandIn, raw) || status < 200 || 300 <= status)
             {
                 return res;
             }

@@ -52,6 +52,12 @@ public static partial class SdkUtility
 
             utility.TransformResponse(ctx);
 
+            // A transfer that goes on from what this answer holds, such as a link.
+            if (result.Err == null && ctx.Ctrl.Transfer?.GetValueOrDefault("answered") is Action<Context> answered)
+            {
+                answered(ctx);
+            }
+
             if (result.Err == null)
             {
                 result.Ok = true;
@@ -59,7 +65,7 @@ public static partial class SdkUtility
         }
         catch (Exception err)
         {
-            result.Err = err;
+            result.Err = AbortError(ctx, err);
         }
 
         if (ctx.Ctrl.Explain != null)
