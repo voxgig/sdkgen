@@ -104,12 +104,15 @@ module ProjectNameBinaryFarSession
     # Adds as much of an append as is kept, and says whether that is all of it.
     def take(got, held, most)
       count = 0
+      # An append that is cut off leaves nothing.
+      sum = held.sum.dup
       got.each_piece do |piece|
         piece = piece.byteslice(0, most - count) unless most.nil?
         count += piece.bytesize
-        held.sum << piece
+        sum << piece
         break if count == most
       end
+      held.sum = sum
       held.at += count
       held.took << count
       count == got.length
@@ -210,8 +213,47 @@ module ProjectNameBinaryFarSession
     whole(far)
   end
 
+  add("a stream whose size the option states goes by the link where its operation takes less", "stream") do |_, far|
+    ref = far.s.ref
+    link = { "op" => ref.op, "action" => ref.action || "", "session" => [far.dialect] }
+    slot = { "action" => ref.slot, "write" => "update", "max" => SIZE - 1, "link" => { "write" => link } }
+    client = far.s.client(STEPS)
+    _, h = far.s.on(client, slot)
+    h.put(client.binary.stream(F::Source.new(FILE)), { "size" => SIZE })
+    whole(far)
+  end
+
+  add("a stream that declares no bytes and gives some sends no append", "stream") do |_, far|
+    client = far.s.client(STEPS)
+    from = F::Source.new(FILE, 9)
+    refused("binary_source_refused") { far.opened(client)[1].put(client.binary.stream(from, { "size" => 0 })) }
+    assert_equal [true, 0], [from.ended?, far.nth(1).at]
+    assert_operator far.s.took.length, :<, 2
+  end
+
+  add("no stage of an upload shows what the link of its session states for itself") do |_, far|
+    s = far.s
+    next if s.asks.zero?
+    own = "own-5Vd8Yq2mHj"
+    s.states = ->(_) { { "headers" => { "x-part" => own } } }
+    client = s.client(STEPS)
+    clean = client.get_utility.clean
+    shown = []
+    F.hooked(client) { |stage, ctx| shown << stage if JSON.generate(clean.call(ctx, ctx)).include?(own) }
+    far.opened(client)[1].put(FILE)
+    assert_equal [[], [own]], [shown, s.took.map { |got| got.headers["x-part"] }.uniq]
+    whole(far)
+  end
+
   add("a source that breaks ends the upload by its own error, and another goes on from there", "stream") do |_, far|
     client = far.s.client(STEPS)
+    cut = Queue.new
+    serve = far.s.holds
+    far.s.holds = lambda do |number, got|
+      serve.call(number, got)
+    rescue StandardError
+      cut << true
+    end
     from = F::Source.new(FILE, SIZE)
     given = 0
     from.define_singleton_method(:read) do |length|
@@ -223,8 +265,13 @@ module ProjectNameBinaryFarSession
     refused("binary_source_refused") { h.put(client.binary.stream(from, { "size" => SIZE })) }
     assert from.ended?, "the stream is held"
     grain = GRAIN[far.dialect]
-    assert_equal STEP / grain * grain, h.token["offset"]
-    assert_operator far.nth(1).at, :>=, h.token["offset"]
+    token = h.token
+    assert_equal STEP / grain * grain, token["offset"]
+    # The append that it fails in comes cut, so the session has nothing of it.
+    assert cut.pop
+    assert_equal token["offset"], far.nth(1).at
+    far.again(client, token).put(FILE, { "resume" => token })
+    whole(far)
   end
 
   add("a source that breaks says why, whatever the transport says", "stream") do |_, far|

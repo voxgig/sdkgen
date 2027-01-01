@@ -7,6 +7,7 @@ require "objspace"
 require "socket"
 require "stringio"
 require "tmpdir"
+require "zlib"
 require_relative "corpus_support"
 
 module ProjectNameBinaryFar
@@ -34,6 +35,10 @@ module ProjectNameBinaryFar
       end
       # None where the body comes in chunks.
       @length = @headers["content-length"]&.to_i
+      # Node's server and nginx refuse a request that states both.
+      return unless @length && @headers.key?("transfer-encoding")
+      say(400)
+      @method = nil
     end
 
     # What the client sends, a piece at a time.
@@ -56,6 +61,13 @@ module ProjectNameBinaryFar
 
     def read
       @body ||= to_enum(:each_piece).reduce("".b) { |all, piece| all << piece }
+    end
+
+    # Whether the client sends the whole of what it began.
+    def whole?
+      !read.nil?
+    rescue StandardError
+      false
     end
 
     def head(status, headers = {})
@@ -253,11 +265,18 @@ module ProjectNameBinaryFar
       if point.equal?(@ref.point)
         link = @lock.synchronize { @links += 1 }
         parts = { "url" => "#{@far}/files/take?sig=#{H.signature(link)}", "part" => "part-#{link}" }
-        headers = H.linked(record, @facts[0], parts.merge(@states&.call(link) || {}))
+        headers = beside(record).merge(H.linked(record, @facts[0], parts.merge(@states&.call(link) || {})))
         record = [record] if @ref.op == "list"
       end
       said = C.recorded(point, record, headers)
       got.say(200, said["headers"], JSON.generate(said["body"]["json"]))
+    end
+
+    # The links to the files of other slots, which one record can hold as well. They lead
+    # nowhere.
+    def beside(record)
+      others = @ref.point["links"].reject { |one| one["slot"] == @ref.slot }
+      others.map { |one| H.linked(record, one, { "url" => "#{@far}/none" }) }.reduce({}, :merge)
     end
 
     def at?(point, path)
@@ -268,6 +287,7 @@ module ProjectNameBinaryFar
 
     def answer_far(got)
       n = came(@took, got)
+      return got.say(404) if got.path == "/none"
       return if @holds&.call(n, got)
       got.read
       head = { "etag" => ETAG }

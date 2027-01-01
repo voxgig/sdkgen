@@ -154,6 +154,11 @@ class ProjectNameBinaryTest < Minitest::Test
         k, v = line.split(":", 2)
         headers[k.strip.downcase] = v.to_s.strip
       end
+      # Node's server and nginx refuse a request that states both.
+      if headers.key?("content-length") && headers.key?("transfer-encoding")
+        answer(sock, 400, {}, nil)
+        return sock.close
+      end
       body = read_body(sock, headers)
       @arrivals << { "method" => method, "url" => url, "headers" => headers, "body" => body }
 
@@ -2517,6 +2522,7 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
       t.refute records.last.key?("bytes")
       t.assert_equal FILE, h.bytes
       t.assert_equal({ "read" => FILE.bytesize, "written" => 0 }, metrics["total"]["bytes"])
+      t.refute metrics["total"].key?("via"), "no link moved it"
       t.assert_equal FILE.bytesize, records.last["bytes"]
       t.refute records.last.key?("streamed")
     end

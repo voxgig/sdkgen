@@ -35,7 +35,7 @@ module ProjectNameBinaryFarParts
 
   # One upload of the SDK, as the model states it, and the servers that take it.
   class World
-    attr_reader :entity, :opening, :uploads, :wrong, :took, :names, :far
+    attr_reader :entity, :opening, :uploads, :wrong, :took, :names, :api, :far
     # The length of the file, and what answers the nth request of a kind in the usual
     # answer's place: "part" is the one that holds its bytes.
     attr_accessor :size, :says
@@ -281,6 +281,7 @@ module ProjectNameBinaryFarParts
         @places[path] = [upload, args, record.dup]
         H.place(record, fact["url"], @far + path)
         H.place(record, fact["expires"], H.in_future(3600)) unless fact["expires"].nil?
+        H.place(record, fact["headers"], { "x-part" => "own-5Vd8Yq2m-#{n}" }) unless fact["headers"].nil?
         return say(got, point, record)
       end
       say(got, point, record, keep(args, upload, pieces, record))
@@ -336,6 +337,13 @@ module ProjectNameBinaryFarParts
     end
   end
 
+  # A tape of a program's own, which gives no more than so much at a time.
+  def tape(bytes, most = 700)
+    from = F::Source.new(bytes)
+    from.define_singleton_method(:read) { |length| super([length, most].min) }
+    from
+  end
+
   CASES = []
 
   # A case needs plugins, or what the upload is to have, as `:held`, `:abort`, or a feature.
@@ -359,6 +367,15 @@ module ProjectNameBinaryFarParts
         bare(got, "accept-encoding", "content-length", "content-type")
         refute_nil got.length, what
       end
+    end
+  end
+
+  # Only a form has no hash of its bytes, and only some signers ask for one.
+  if U::HASHES
+    add("a signature that holds a hash of the body refuses a part in a form before any request", :hmac, of: %w[form]) do |_, s|
+      ent = s.opened(F.client(s.api, {}, { "hmac" => { "active" => true } }, H.credentialed))
+      refused("hmac_body") { ent.send(FILE) }
+      assert_equal [[], 0], [s.roles, ent.token["offset"]]
     end
   end
 
@@ -499,21 +516,47 @@ module ProjectNameBinaryFarParts
 
   add("a stream is let go at each end of its upload, and where that is complete before", "stream") do |_, s|
     client = s.client
-    from = nil
-    tape = lambda do
-      # In pieces, as one that is read to its end stays its owner's to close.
-      from = F::Source.new(FILE)
-      from.define_singleton_method(:read) { |length| super([length, 700].min) }
-      client.binary.stream(from, { "size" => SIZE })
-    end
     ent = s.opened(client)
     ent.send(FILE)
-    ent.send(tape.call)
+    from = tape(FILE)
+    ent.send(client.binary.stream(from, { "size" => SIZE }))
     assert from.ended?, "the upload is complete, and the stream is held"
     ent = s.opened(client)
     s.says = ->(role, _, got) { role == "part" && got.read && got.say(422) }
-    assert_equal 422, H.refused { ent.send(tape.call) }.status
+    from = tape(FILE)
+    assert_equal 422, H.refused { ent.send(client.binary.stream(from, { "size" => SIZE })) }.status
     assert from.ended?, "a part is refused, and the stream is held"
+  end
+
+  add("a stream sends no part before it is known to hold what it declares", "stream") do |_, s|
+    client = s.client
+    # A part goes once it is there whole, and the last one once the stream has ended.
+    { "#{FILE}more" => %w[part part], FILE.byteslice(0, 2500) => %w[part part] }.each do |bytes, sent|
+      ent = s.opened(client)
+      refused("binary_source_refused") { ent.send(client.binary.stream(tape(bytes), { "size" => SIZE })) }
+      assert_equal [sent, 2 * PART], [s.roles, ent.token["offset"]], bytes.bytesize
+    end
+    ent = s.opened(client)
+    s.size = 0
+    refused("binary_source_refused") { ent.send(client.binary.stream(tape(FILE), { "size" => 0 })) }
+    assert_equal [], s.roles
+  end
+
+  add("a part that memory does not hold comes cut where its file breaks, and the upload has nothing of it") do |_, s|
+    client = s.client({ "session" => { "attempts" => 1 } }, {}, { "limit" => { "buffer" => PART - 1 } })
+    source = client.binary.bytes(FILE)
+    source.define_singleton_method(:open_at) do |ctx, at|
+      next super(ctx, at) if at.zero?
+      Enumerator.new do |out|
+        out << FILE.byteslice(at, 300)
+        raise ctx.make_error("binary_source_refused", "The file cannot be read.")
+      end
+    end
+    ent = s.opened(client)
+    refused("binary_source_refused") { ent.send(source) }
+    assert_equal [[PART], PART], [s.sizes, ent.token["offset"]]
+    ent.send(FILE)
+    assert_equal [[PART, PART, 600], true], [s.sizes, FILE == s.file]
   end
 
   add("a source that breaks ends the upload by what broke it, and another goes on from there", "stream") do |_, s|
@@ -703,6 +746,22 @@ module ProjectNameBinaryFarParts
     end
   ensure
     own["links"] = kept
+  end
+
+  add("no stage of a call shows what the link of a part states for itself", of: %w[link]) do |_, s|
+    part = s.facts["part"]
+    fact = U.points_of(s.entity, part)[0]["links"]
+      .find { |one| one["dir"] == "write" && part["bytes"]["slot"] == one["slot"] }
+    kept = fact.dup
+    fact["headers"] = "own"
+    client = s.client
+    clean = client.get_utility.clean
+    shown = []
+    F.hooked(client) { |stage, ctx| shown << stage if JSON.generate(clean.call(ctx, ctx)).include?("own-5Vd8Yq2m") }
+    s.opened(client).send(FILE)
+    assert_equal [(1..3).map { |n| "own-5Vd8Yq2m-#{n}" }, []], [s.took.map { |got| got.headers["x-part"] }, shown]
+  ensure
+    fact.replace(kept)
   end
 
   add("a call given up on ends at once, and leaves a token to go on by") do |_, s|
@@ -898,6 +957,15 @@ module ProjectNameBinaryFarParts
       given = U.opening_of(name, { "file" => { "part" => PART } })
       client.public_send(U::ACCESSOR[name]).create(given.merge(U.key_of(name)["field"] => ent.data_get[U.key_of(s.entity)["field"]]))
     end
+    ent.send(FILE)
+    assert_equal tag_of(FILE), in_slot(client, ent)["etag"]
+  end
+
+  add("in test mode the answers of an upload are whole, whatever the network does to a file") do |_, s|
+    client = ProjectNameSDK.test({
+      "entity" => s.beside.to_h { |name| [name, { "p1" => {} }] }, "net" => { "body" => { "corrupt" => { "at" => 1 } } },
+    }, ProjectNameTestRunner.at_path({ "feature" => { "binary" => { "active" => true } } }))
+    ent = s.opened(client, s.naming("p1"))
     ent.send(FILE)
     assert_equal tag_of(FILE), in_slot(client, ent)["etag"]
   end
