@@ -1699,7 +1699,7 @@ src/cmp/php/CodecIndex_php.ts b4382b3ce36c
 src/cmp/php/Config_php.ts 1c90a5ef6a79
 src/cmp/php/EntityOperation_php.ts e2a5e18ff077
 src/cmp/php/EntityTypes_php.ts 23ecbc4bd68f
-src/cmp/php/Entity_php.ts 02791e19da55
+src/cmp/php/Entity_php.ts 65bfa552fcf4
 src/cmp/php/Gitignore_php.ts e6379c0edbe7
 src/cmp/php/Language_php.ts 8c71dacc1034
 src/cmp/php/MainEntity_php.ts e1935eff7ee9
@@ -1707,7 +1707,7 @@ src/cmp/php/Main_php.ts 12799c8061e3
 src/cmp/php/Package_php.ts 8eb0037c3e3e
 src/cmp/php/PrepareAuth_php.ts 4e489c3c85a1
 src/cmp/php/ReadmeEntity_php.ts fa873d2be389
-src/cmp/php/ReadmeExamplesTest_php.ts 7b2902fa0255
+src/cmp/php/ReadmeExamplesTest_php.ts d948dfc848cd
 src/cmp/php/ReadmeExplanation_php.ts 01b03473f7d6
 src/cmp/php/ReadmeHowto_php.ts aa0f52839d19
 src/cmp/php/ReadmeInstall_php.ts 3d4e0d182519
@@ -1724,8 +1724,8 @@ src/cmp/php/TestDirect_php.ts 4981e9037bd5
 src/cmp/php/TestEntity_php.ts c32668fd063f
 src/cmp/php/Test_php.ts 4b04d7202c7a
 src/cmp/php/Wording_php.ts 31d6f7828547
-src/cmp/php/fileexample_php.ts d6d822ff3387
-src/cmp/php/fragment/Entity.fragment.php 3108d70a6b32
+src/cmp/php/fileexample_php.ts 7b1eeb82ad53
+src/cmp/php/fragment/Entity.fragment.php 9c84eca6d000
 src/cmp/php/fragment/EntityCreateOp.fragment.php feed3e440339
 src/cmp/php/fragment/EntityListOp.fragment.php 448ffaad2ddb
 src/cmp/php/fragment/EntityLoadOp.fragment.php a87ad8cc3be6
@@ -1737,8 +1737,8 @@ src/cmp/php/fragment/MainStation.fragment.php b26393055d95
 src/cmp/php/tsconfig.json 720a3f229019
 src/cmp/php/utility_php.ts 40c125e015d3
 tm/php/Makefile 8f40f7c1e571
-tm/php/core/Context.php 3a921868e875
-tm/php/core/Control.php 71de88717c35
+tm/php/core/Context.php 597d879342d5
+tm/php/core/Control.php 714399d03fed
 tm/php/core/Error.php 4e6c083a260f
 tm/php/core/Helpers.php a24c7c9e1aba
 tm/php/core/Operation.php dde7df1447a3
@@ -1747,7 +1747,7 @@ tm/php/core/Result.php 6ab290d44d40
 tm/php/core/Spec.php 9f301a1f11fd
 tm/php/core/UtilityType.php 331f432e5e80
 tm/php/feature/BaseFeature.php 99c2018327b3
-tm/php/feature/TestFeature.php f64273fcde41
+tm/php/feature/TestFeature.php 7c460d75a3d1
 tm/php/src/feature/README.md 74fc01b8a34f
 tm/php/src/feature/base/.gitkeep e3b0c44298fc
 tm/php/src/feature/test/.gitkeep e3b0c44298fc
@@ -1769,7 +1769,7 @@ tm/php/test/sdk-test-control.json 0ef7278caec2
 tm/php/test/vendor/omni/Runner.php 5aaf0fb4aefe
 tm/php/test/vendor/omni/Util.php 16af98315533
 tm/php/utility/Binary.php e75dfde1562d
-tm/php/utility/Clean.php 381adfcfc09f
+tm/php/utility/Clean.php a3337cc674d2
 tm/php/utility/Done.php e255bb022cd0
 tm/php/utility/FeatureAdd.php 56fa1de6b948
 tm/php/utility/FeatureHook.php f1202f793bd9
@@ -1802,7 +1802,7 @@ tm/php/utility/Register.php 7b88a2f027b6
 tm/php/utility/ResultBasic.php 8842f6ab138c
 tm/php/utility/ResultBody.php 83e5e87993b5
 tm/php/utility/ResultHeaders.php a5ab7101e632
-tm/php/utility/Transfer.php 8eeb4ef22978
+tm/php/utility/Transfer.php dc19a4e0ecf0
 tm/php/utility/TransformRequest.php e69bec67d01e
 tm/php/utility/TransformResponse.php 732fc615321b
 tm/php/utility/codec/FormCodec.php 1df70ffac1ff
