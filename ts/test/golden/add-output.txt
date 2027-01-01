@@ -736,7 +736,7 @@ src/cmp/go/Config_go.ts e4526ad5adfa
 src/cmp/go/EntityBase_go.ts 857527338ad0
 src/cmp/go/EntityOperation_go.ts 76a52d6224f2
 src/cmp/go/EntityTypes_go.ts 8a0fa6bc1c4f
-src/cmp/go/Entity_go.ts 3fe204d58955
+src/cmp/go/Entity_go.ts 0c6c4ec6da9e
 src/cmp/go/Gitignore_go.ts 93490d4fab7a
 src/cmp/go/Language_go.ts 949948dba5d9
 src/cmp/go/MainEntity_go.ts a9cedc8e4fe0
@@ -744,7 +744,7 @@ src/cmp/go/Main_go.ts 04d3ae51e7e9
 src/cmp/go/Package_go.ts 5f7f9ae8cc7c
 src/cmp/go/PrepareAuth_go.ts c086a6e96292
 src/cmp/go/ReadmeEntity_go.ts 93c30a3de5d3
-src/cmp/go/ReadmeExamplesTest_go.ts ba9c0912b188
+src/cmp/go/ReadmeExamplesTest_go.ts fcf7189c8cb8
 src/cmp/go/ReadmeExplanation_go.ts a41dc992f4af
 src/cmp/go/ReadmeHowto_go.ts b2b5adb81e50
 src/cmp/go/ReadmeInstall_go.ts eebf5bfe33ae
@@ -762,7 +762,7 @@ src/cmp/go/TestEntity_go.ts d9660774b746
 src/cmp/go/TestSetup_go.ts b2044000a9f3
 src/cmp/go/Test_go.ts 745e1253ed70
 src/cmp/go/Wording_go.ts f3d7933c2206
-src/cmp/go/fileexample_go.ts 51a328923f24
+src/cmp/go/fileexample_go.ts 94984b625406
 src/cmp/go/fragment/Entity.fragment.go a5ca3b856d19
 src/cmp/go/fragment/EntityBase.fragment.go 59fade26cdea
 src/cmp/go/fragment/EntityCreateOp.fragment.go 30878bf6ebba
@@ -776,9 +776,10 @@ src/cmp/go/fragment/MainStation.fragment.go e616381f6804
 src/cmp/go/tsconfig.json 720a3f229019
 src/cmp/go/utility_go.ts 7b868ebbd368
 tm/go/Makefile 0eccbc88c1ee
-tm/go/core/binary_source.go dbec70142545
-tm/go/core/context.go a803f5222f35
-tm/go/core/control.go 09a6d5dc3872
+tm/go/core/binary_parts.go a6a3c26f0cc4
+tm/go/core/binary_source.go d654934f786d
+tm/go/core/context.go 7e965f55e00e
+tm/go/core/control.go 29be290050fe
 tm/go/core/error.go b844eb77a52b
 tm/go/core/graphql.go 433f13ca91d1
 tm/go/core/helpers.go aedd702982d6
@@ -795,7 +796,7 @@ tm/go/core/types.go a26e93241f14
 tm/go/core/utility_type.go 256d6c3e6b42
 tm/go/feature/base_feature.go 68cc80fcd9c6
 tm/go/feature/feature_options.go 16688761993b
-tm/go/feature/test_feature.go fd0697ddfca6
+tm/go/feature/test_feature.go 866267ca8d2a
 tm/go/src/feature/README.md efebfaa50be0
 tm/go/src/feature/base/.gitkeep e3b0c44298fc
 tm/go/src/feature/test/.gitkeep e3b0c44298fc
@@ -822,7 +823,7 @@ tm/go/test/struct_utility_test.go d821787e522a
 tm/go/test/testsupport/testsupport.go 1888b41c5dee
 tm/go/test/testsupport_test.go 72db4684f58d
 tm/go/utility/binary.go faa248f602e4
-tm/go/utility/clean.go 72cc5d3e18f0
+tm/go/utility/clean.go ee4183da948e
 tm/go/utility/codec/form_codec.go 5578325be54e
 tm/go/utility/codec/handle_codec.go bc82b73f0b4d
 tm/go/utility/codec/multipart_codec.go a91c72b5e668
@@ -846,7 +847,7 @@ tm/go/utility/make_url.go 43c01327a7af
 tm/go/utility/media.go ee1171bd88b5
 tm/go/utility/op_key.go 894a4175097a
 tm/go/utility/origin.go 34fbd84f6e96
-tm/go/utility/param.go 59bf0c8e31e0
+tm/go/utility/param.go 104967b5f28b
 tm/go/utility/prepare_body.go 5a46bc541e0f
 tm/go/utility/prepare_headers.go 60aaad241f59
 tm/go/utility/prepare_method.go 1f56fb598c7f
