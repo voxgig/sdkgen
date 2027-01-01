@@ -1915,7 +1915,7 @@ tm/py/pkg/utility/requests_fetch.py b167488863a4
 tm/py/pkg/utility/result_basic.py a569ceae13b4
 tm/py/pkg/utility/result_body.py 842bac318922
 tm/py/pkg/utility/result_headers.py 8b871706d4d7
-tm/py/pkg/utility/transfer.py 8a1c9b579d82
+tm/py/pkg/utility/transfer.py 5ad73246f301
 tm/py/pkg/utility/transform_request.py 2057e618fe36
 tm/py/pkg/utility/transform_response.py 9be8eeef8e2d
 tm/py/pkg/utility/voxgig_struct/__init__.py 1608e9ae60d8
