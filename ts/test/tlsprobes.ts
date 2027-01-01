@@ -79,7 +79,6 @@ end
 `
 
 
-// Files over TLS: one sent in two halves, one never finished, and a path that is never answered.
 const TLS_FILE_SERVER = String.raw`
 const https = require('node:https')
 const fs = require('node:fs')
@@ -100,7 +99,6 @@ server.listen(0, '127.0.0.1', () => console.log('listening ' + server.address().
 `
 
 
-// Five file transfers by the lua SDK against TLS_BASE, a line for each.
 const TLS_FILE_LUA_PROBE = String.raw`
 local sdk = require("demo_sdk")
 local function file(path, connect, idle)

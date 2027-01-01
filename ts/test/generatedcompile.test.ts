@@ -3826,8 +3826,8 @@ int main(void) {
   })
 
 
-  // luasec has words of its own for a wait that ran out, at which a download
-  // looks up ten times a second.
+  // luasec has words of its own for a wait that ran out, as a download's does
+  // whenever it looks at the call's signal.
   test('lua: a file transfer over TLS outlives a pause, and is held to its limits', async (t) => {
     const { skip, out } = await luaOverTls('lua-tls-file', TLS_FILE_SERVER, TLS_FILE_LUA_PROBE,
       laneModel('lua'), ['test', 'binary'])
