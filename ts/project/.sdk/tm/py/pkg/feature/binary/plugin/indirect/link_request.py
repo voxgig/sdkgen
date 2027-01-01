@@ -222,7 +222,12 @@ def raised(err):
     return err if isinstance(err, Exception) else Exception(str(err))
 
 
+# The transport runs to its end: a request whose signal was set meanwhile is
+# cancelled, whatever the transport returned for it.
 def answered(ctx, fetched, err):
+    if signal_set(ctx.ctrl.signal):
+        cancel_body(fetched)
+        raise ctx.make_error("request_aborted", "request aborted")
     if err is not None:
         # A transport may return an answer beside its error.
         cancel_body(fetched)

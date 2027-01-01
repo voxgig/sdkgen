@@ -7174,6 +7174,16 @@ const FILE_CORPUS_LANES: FileCorpusLane[] = [
         { bin: go, args: ['test', '-count=1', './test/feature/binary/', '-run', '^Test' + name + '$', '-v'] }
     },
   },
+  {
+    ...CORPUS_LANES.find((lane) => 'py' === lane.target)!,
+    runners: { LinkCorpus: 'test/feature/binary/test_link_corpus.py' },
+    command: (name) => {
+      const py = toolchain('python3') || toolchain('python')
+      const file = 'test_' + name.replace('Corpus', '_corpus').toLowerCase() + '.py'
+      return null == py || !probeOk(py, ['-m', 'pytest', '--version']) ? null :
+        { bin: py, args: ['-m', 'pytest', 'test/feature/binary/' + file, '-q', '-s'], env: pythonEnv() }
+    },
+  },
 ]
 
 describe('the file sections of the corpus run from a generated SDK', () => {
@@ -22395,7 +22405,7 @@ const LINK_SESSION_LINE = /binary: linked sessions ran (\d+) case\(s\), (\d+) fa
 
 // The targets whose handles move a file by a link that an API hands out: their
 // lanes' model holds such links and turns the plugin on.
-const INDIRECT_TARGETS = ['go', 'js', 'ts']
+const INDIRECT_TARGETS = ['go', 'js', 'py', 'ts']
 
 // Those whose generated SDK this process can load.
 const LOADED_TARGETS = INDIRECT_TARGETS.filter((target) => ['js', 'ts'].includes(target))
@@ -22540,6 +22550,39 @@ tryit(lambda: ent.binary("audio").stream())
 tryit(lambda: client.binary.path("x"))
 tryit(lambda: client.binary.stream(io.BytesIO(b"")))
 print("BINARY-OFF " + ",".join(str(c) for c in codes))
+`
+
+
+// LINK_OFF_PROBE, in Python.
+const LINK_OFF_PROBE_PY = `import json
+import SDKPKG as sdk
+
+SDK = next(v for k, v in vars(sdk).items() if isinstance(v, type) and k.endswith("SDK"))
+url = "http://127.0.0.1:1/take"
+text = json.dumps({"id": "c01", "link": {"href": url}})
+
+def fetch(_url, _fetchdef):
+    return {"status": 200, "statusText": "OK", "headers": {"content-type": "application/json"},
+            "json": lambda: json.loads(text), "body": text}, None
+
+client = SDK({"base": "http://127.0.0.1:1", "system": {"fetch": fetch}})
+codes = []
+
+def tryit(fn):
+    try:
+        fn()
+        codes.append("none")
+    except Exception as err:
+        codes.append(err.code if "indirect plugin" in str(err) else str(err))
+
+clip = client.Clip()
+clip.match_set({"id": "c01"})
+audio = clip.binary("audio")
+for call in (audio.bytes, lambda: audio.save("x"), lambda: audio.put(b"1"), lambda: audio.link("read"),
+             lambda: audio.link("write"), lambda: client.binary.link(url)):
+    tryit(call)
+answered = client.Clip().load({"id": "c01", "$action": "audio"})
+print("LINK-OFF " + ",".join(codes) + " " + str(url == answered.data_get()["link"]["href"]).lower())
 `
 
 
@@ -23131,12 +23174,13 @@ const BINARY_LANES: BinaryLane[] = [
     command: () => {
       const py = toolchain('python3') || toolchain('python')
       if (null == py || !probeOk(py, ['-c', 'import pytest'])) return null
-      return { bin: py, args: ['-m', 'pytest', 'test/feature/binary/test_binary.py', '-q', '-s',
+      return { bin: py, args: ['-m', 'pytest', 'test/feature/binary', '-q', '-s',
         '-p', 'no:cacheprovider'], env: pythonEnv() }
     },
-    probe: (sdkroot, _script) => {
+    probe: (sdkroot, script) => {
       const pkg = Fs.readdirSync(sdkroot).find((f) => f.endsWith('_sdk'))!
-      Fs.writeFileSync(Path.join(sdkroot, 'zz_probe.py'), BINARY_OFF_PROBE_PY.replace('SDKPKG', pkg)
+      const probe = LINK_OFF_PROBE === script ? LINK_OFF_PROBE_PY : BINARY_OFF_PROBE_PY
+      Fs.writeFileSync(Path.join(sdkroot, 'zz_probe.py'), probe.replace('SDKPKG', pkg)
         .replace('print("BINARY-OFF', 'if hasattr(client, "Upload"):\n    tryit(lambda: client.Upload().send(b"x"))\nprint("BINARY-OFF'))
       return run((toolchain('python3') || toolchain('python'))!, ['zz_probe.py'], sdkroot, pythonEnv())
     },
@@ -24477,7 +24521,7 @@ describe('the consumer targets move files through the SDK they wrap', () => {
   const FILES_PLUGINS = 'digest,fs,stream'.split(',')
     .map((p) => `main: kit: feature: binary: plugin: ${p}: active: true`).join('\n')
   const FILES_MODEL = [CODEC_MODEL, LEDGER_MODEL, FILES_PLUGINS].join('\n')
-  // The consumers of go move a slot by a link too.
+  // The consumers move a slot by a link too.
   const LINKED_MODEL = [FILES_MODEL, INDIRECT_MODEL, 'main: kit: feature: binary: plugin: indirect: active: true'].join('\n')
 
   before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-consumer-files-')) })
@@ -24858,7 +24902,7 @@ describe('the consumer targets move files through the SDK they wrap', () => {
       CODEC_MODEL + '\nmain: kit: feature: binary: plugin: digest: active: true')
     const root = Path.join(tmp, 'data')
     const files = await generateFiles(['py', 'py-data'], root,
-      FILES_MODEL + "\nmain: kit: option: 'limit.buffer': required: true")
+      LINKED_MODEL + "\nmain: kit: option: 'limit.buffer': required: true")
     const dir = Path.join(root, 'py-data')
     const DRIVER = `import json, os, sys
 sys.path[:0] = [os.getcwd(), os.path.join(os.getcwd(), "..", "py")]
@@ -24922,6 +24966,19 @@ print(df.to_json(orient="records"))
           const last = api.seen[api.seen.length - 1]
           deepStrictEqual([last.url, last.headers['x-region']], ['/ledger/l01/content?path=docs', 'eu'])
           ok(/The API requires path, x_region\.$/m.test(files['py-data/demo_data/entity_frames.py']))
+        }],
+        ['a slot that a link alone serves is saved, the link asked for with what its operation takes', async () => {
+          Fs.mkdirSync(Path.join(work, 'dl3'))
+          const res = await drive('save_clip_slot', 'c01', Path.join(work, 'dl3'), 'export', '{"title":"Reel"}')
+          strictEqual(res.code, 0, res.out)
+          deepStrictEqual([res.rows[0].id, res.rows[0].slot, res.rows[0].error], ['c01', 'export', null], res.out)
+          strictEqual(Fs.readFileSync(res.rows[0].path, 'utf8'), 'FILE /files/clip/c01/export-link')
+          deepStrictEqual(api.seen.slice(-2).map((req) => [req.method, req.url, req.body]), LINK_REQUESTS.slice(0, 2))
+          ok(/The API requires title for slot "export"\.$/m.test(files['py-data/demo_data/entity_frames.py']))
+        }],
+        ['a slot whose link only an earlier answer holds is not listed', async () => {
+          const res = await drive('save_clip_slot', 'c01', work, 'preview')
+          ok(3 === res.code && /no slot 'preview'/.test(res.out), res.out)
         }],
         ['a file the server names is never replaced', async () => {
           const res = await drive('save_episode_slot', 'e02', Path.join(work, 'dl'), 'audio')

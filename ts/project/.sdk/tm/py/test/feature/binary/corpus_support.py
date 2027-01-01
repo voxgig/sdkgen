@@ -232,8 +232,8 @@ def _answer(world, url, fetchdef):
     text = body.decode("utf-8", errors="replace")
     status = said.get("status") or 200
     leg = (fetchdef.get("transfer") or {}).get("leg") is True
-    return {"status": status, "statusText": "", "headers": dict(said.get("headers") or {}), "url": url,
-            **({"body": io.BytesIO(body)} if leg else {"body": text, "json": lambda: json.loads(text) if text else None})}, None
+    held = {"body": io.BytesIO(body)} if leg else {"body": text, "json": lambda: json.loads(text) if text else None}
+    return {"status": status, "statusText": "", "headers": dict(said.get("headers") or {}), "url": url, **held}, None
 
 
 def _open_client(world, how):

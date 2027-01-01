@@ -255,9 +255,9 @@ class BodyPlan:
         return "BodyPlan(" + json.dumps(self.to_json()) + ")"
 
 
-# One attempt's body as a file object the transport reads: every chunk is
-# counted into the transfer, and a source's failure is kept for the
-# transport to report.
+# One attempt's body as a file object the transport reads: every chunk of its
+# sources is counted into the transfer, not those of a form around them, and a
+# source's failure is kept for the transport to report.
 class PlanBody:
     def __init__(self, plan: BodyPlan, ctx: Any, transfer: Any) -> None:
         self._plan = plan
@@ -270,24 +270,26 @@ class PlanBody:
         for part in self._plan.parts:
             if is_source(part):
                 for chunk in part.open(self._ctx):
-                    yield to_bytes(chunk)
+                    yield self._counted(to_bytes(chunk))
             elif 0 < len(part):
                 yield bytes(part)
 
-    def _next(self) -> bytes | None:
-        try:
-            chunk = next(self._chunks)
-        except StopIteration:
-            return None
-        except Exception as err:
-            self._plan.failure = err
-            raise
+    def _counted(self, chunk: bytes) -> bytes:
         if isinstance(self._transfer, dict):
             self._transfer["count"] = self._transfer.get("count", 0) + len(chunk)
             tick = self._transfer.get("tick")
             if callable(tick):
                 tick(False)
         return chunk
+
+    def _next(self) -> bytes | None:
+        try:
+            return next(self._chunks)
+        except StopIteration:
+            return None
+        except Exception as err:
+            self._plan.failure = err
+            raise
 
     def read(self, size: int | None = -1) -> bytes:
         while not self._pending:

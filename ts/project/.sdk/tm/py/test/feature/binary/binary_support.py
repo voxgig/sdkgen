@@ -5,6 +5,7 @@
 import base64
 import hashlib
 import json
+import os
 import re
 import threading
 import traceback
@@ -27,6 +28,15 @@ PLUGINS = sorted(p for p in ProjectNameSDK(at_path({
 # pytest's progress dots share stdout, so a suite line starts a line of its own.
 def say(*lines):
     print("\n" + "\n".join(lines))
+
+
+# A block that needs what this SDK lacks is left out, and says so once, with
+# its counted line at zero.
+def lacking(block, why):
+    if why:
+        at = "binary: " + ("" if "" == block else block + " ")
+        say(at + "skipped, " + why, at + "ran 0 case(s), 0 failed")
+    return why
 
 
 def has(plugin):
@@ -160,6 +170,37 @@ def in_time(call):
     if out[0][1] is not None:
         raise out[0][1]
     return out[0][0]
+
+
+def settle(until):
+    for _ in range(200):
+        if until():
+            return
+        threading.Event().wait(0.005)
+
+
+# A body that gives its pieces a read at a time and counts each time it is
+# let go. A piece that is an exception is raised; a function is called.
+class Let:
+    def __init__(self, *pieces):
+        self.pieces, self.released = list(pieces), 0
+
+    def read(self, _size=-1):
+        if not self.pieces:
+            return b""
+        piece = self.pieces.pop(0)
+        if callable(piece):
+            piece = piece()
+        if isinstance(piece, BaseException):
+            raise piece
+        return piece
+
+    def close(self):
+        self.released += 1
+
+
+def partials(directory):
+    return [n for n in os.listdir(directory) if n.endswith(".part")]
 
 
 # The bytes of a request's body, as a transport reads them.

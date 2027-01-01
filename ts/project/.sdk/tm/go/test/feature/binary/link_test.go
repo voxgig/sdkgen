@@ -27,6 +27,7 @@ import (
 
 	sdk "GOMODULE"
 	"GOMODULE/core"
+	"GOMODULE/test/testsupport"
 	"GOMODULE/utility/codec"
 )
 
@@ -709,8 +710,9 @@ var linkReads = []linkTest{
 		if _, err := h.Bytes(bg(), nil, nil); (0 == s.asks()) != (nil != err) || 0 < len(held()) {
 			t.Errorf("%v, and the answers %v are held", err, held())
 		}
-		held = heldBodies(client, s.far, errors.New("lost"))
-		if _, err := h.Bytes(bg(), nil, nil); nil == err || 0 < len(held()) {
+		held, before := heldBodies(client, s.far, errors.New("lost")), s.counts()[1]
+		_, h = s.on(t, client)
+		if _, err := h.Bytes(bg(), nil, nil); nil == err || 0 < len(held()) || before == s.counts()[1] {
 			t.Errorf("%v, and the answers %v are held", err, held())
 		}
 	}},
@@ -800,6 +802,62 @@ var linkReads = []linkTest{
 		}
 		if got := s.seen(&s.took)[0].headers; "[mine]" != fmt.Sprint(got["X-Canary"]) || "sid="+ownCookie != got.Get("Cookie") {
 			t.Errorf("it is asked with %v", got)
+		}
+	}},
+
+	{name: "a link's own credential is sent as it states it, and its refusal buys no token", feature: "secrets", run: func(t *testing.T, s *linkWorld) {
+		if nil == testsupport.AtHome(core.ToMapAny(binaryConfig["options"]))["auth"] {
+			t.Skip("this SDK declares no credential")
+		}
+		features := map[string]any{"binary": map[string]any{"active": true}, "secrets": map[string]any{"active": true,
+			"exchange": map[string]any{"active": true, "refresh": "cred-w8Vz4Cs6", "url": s.api + "/token", "statuses": []any{401, 403}}}}
+		if featured("retry") {
+			features["retry"] = map[string]any{"active": false}
+		}
+		own := testsupport.Credential(ownUser, ownPass)
+		own["feature"] = features
+		testsupport.Place(own, "auth.active", true)
+		if own = testsupport.Keyed(testsupport.Translated(own)); nil == own {
+			t.Skip("this SDK declares no scheme that places a credential alone")
+		}
+		client := newClient(t, s.api, nil, own)
+		// Where the client's own credential goes, a link's can as well.
+		client.Direct(map[string]any{"path": "/files/take"})
+		sent, headers := s.seen(&s.took)[0], map[string]any{}
+		theirs := strings.NewReplacer(ownSecrets[2], "cred-x9Kd2Lm5", ownUser, "cred-x9Kd2Lm5", ownPass, "cred-x9Kd2Lm5")
+		for name, values := range sent.headers {
+			if stated := theirs.Replace(values[0]); stated != values[0] {
+				headers[name] = stated
+			}
+		}
+		url, bought := theirs.Replace(sent.url), 0
+		if url == sent.url && 0 == len(headers) {
+			t.Fatal("no credential is sent")
+		}
+		s.states = func(int) map[string]any { return map[string]any{"url": s.api + url, "headers": headers} }
+		s.hands = func(_ int, w http.ResponseWriter, r *http.Request) bool {
+			if "/token" == r.URL.Path {
+				bought++
+				w.Header().Set("Content-Type", "application/json")
+				w.Write([]byte(`{"access_token":"cred-y1Le3Mn6"}`))
+			}
+			return "/token" == r.URL.Path
+		}
+		refusing(s, 401, 401, 401)
+		_, h := s.on(t, client)
+		s.clear()
+		if _, err := h.Bytes(bg(), nil, nil); nil == err || 0 != bought || 1+s.asks() != s.counts()[1] {
+			t.Errorf("%v, %d token(s), %v", err, bought, s.counts())
+		}
+		for _, req := range s.seen(&s.took) {
+			if url != req.url || slices.ContainsFunc(ownSecrets[:3], func(one string) bool { return strings.Contains(jsonText(req.headers), one) }) {
+				t.Errorf("it is asked at %s with %v", req.url, req.headers)
+			}
+			for name, value := range headers {
+				if value != req.headers.Get(name) {
+					t.Errorf("%s is %s", name, req.headers.Get(name))
+				}
+			}
 		}
 	}},
 
@@ -1615,6 +1673,44 @@ func declaredType(t *testing.T, s *linkWorld) {
 	}
 }
 
+// The operation that a write goes by: the slot's own up to its limit, if it has one.
+func byLimit(t *testing.T, s *linkWorld) {
+	client := s.client(t, nil, nil)
+	name, slot := s.ref.slot.slot, codec.BinarySlot{Action: s.ref.slot.slot, Write: directOps(s.ref)[0],
+		Link: map[string]codec.SlotLink{"write": {Op: s.ref.op, Action: action(s.ref.point), Session: []string{"tus"}}}}
+	on := func(defs map[string]codec.BinarySlot) *codec.BinaryHandle {
+		ent, _ := s.on(t, client)
+		ctx := client.GetUtility().MakeContext(map[string]any{"entity": ent}, client.GetRootCtx())
+		return codec.NewBinaryHandle(ent, client, ctx, defs, name)
+	}
+	for _, one := range []struct {
+		most   int64
+		bytes  bool
+		byLink bool
+	}{{0, true, false}, {size, true, false}, {size - 1, true, true}, {size, false, false}, {size - 1, false, true}} {
+		source := any(linkFile)
+		if !one.bytes {
+			source = bytes.NewReader(linkFile)
+		}
+		slot.Max = one.most
+		h := on(map[string]codec.BinarySlot{name: slot})
+		s.clear()
+		if _, err := h.Put(bg(), source, map[string]any{"size": size}, nil); nil != err {
+			t.Error(err)
+		}
+		if asked := s.seen(&s.asked); 0 == len(asked) || one.byLink == bytes.Contains(asked[0].body, linkFile) {
+			t.Errorf("%+v: %d request(s), the first with %d byte(s)", one, len(asked), len(asked[0].body))
+		}
+	}
+	h := on(nil)
+	_, err := h.Bytes(bg(), nil, nil)
+	refused(t, err, "binary_slot_unknown")
+	_, err = h.Put(bg(), linkFile, map[string]any{"resume": map[string]any{}}, nil)
+	refused(t, err, "binary_slot_unknown")
+	_, err = h.Link(bg(), "write", nil, nil)
+	refused(t, err, "binary_slot_unknown")
+}
+
 func TestBinaryIndirect(t *testing.T) {
 	skipWithoutSlot(t)
 	all, why := linkSlots(nil), ""
@@ -1636,6 +1732,7 @@ func TestBinaryIndirect(t *testing.T) {
 		if 0 < len(directOps(ref)) {
 			if "write" == ref.way {
 				add(ref, "a file without a type has its own operation's", map[string]any{"media": "audio/other"}, declaredType)
+				add(ref, "its own operation takes a file up to the slot's limit", map[string]any{}, byLimit)
 			}
 			continue
 		}

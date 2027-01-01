@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -773,9 +774,7 @@ var sessionTests = []sessionTest{
 		if _, err := h.Put(bg(), takeFile, map[string]any{"chunk": takeStep}, nil); nil != err {
 			t.Fatal(err)
 		}
-		if got := s.inSlot(client); takeSize != got {
-			t.Errorf("the slot holds %d byte(s)", got)
-		}
+		s.inSlot(t, client)
 		gctx, cancel := context.WithCancel(bg())
 		defer cancel()
 		utility, appends := client.GetRootCtx().Utility, 0
@@ -812,7 +811,8 @@ var sessionTests = []sessionTest{
 			return fmt.Sprint(link["url"])
 		}
 		put := func(url, dialect string) error {
-			_, err := linkTo(t, client, url, map[string]any{"session": dialect}).Put(bg(), takeFile, nil, nil)
+			by := linkTo(t, client, url, map[string]any{"session": dialect})
+			_, err := by.Put(bg(), takeFile, map[string]any{"chunk": takeStep}, nil)
 			return err
 		}
 		url := handed()
@@ -835,20 +835,16 @@ var sessionTests = []sessionTest{
 		}
 
 		// Neither appends before each has read that the session holds nothing.
-		utility, ready := client.GetRootCtx().Utility, sync.WaitGroup{}
+		utility, ready, reads := client.GetRootCtx().Utility, make(chan bool), atomic.Int32{}
 		next := utility.Fetcher
-		ready.Add(2)
 		utility.Fetcher = func(ctx *core.Context, url string, def map[string]any) (any, error) {
 			transfer, _ := def["transfer"].(*core.Transfer)
 			if nil != transfer && transfer.Append {
-				ready.Wait()
+				<-ready
 			}
 			got, err := next(ctx, url, def)
-			if nil != transfer && !transfer.Append {
-				func() {
-					defer func() { recover() }()
-					ready.Done()
-				}()
+			if nil != transfer && !transfer.Append && 2 == reads.Add(1) {
+				close(ready)
 			}
 			return got, err
 		}
@@ -859,9 +855,7 @@ var sessionTests = []sessionTest{
 		if one, other := <-both, <-both; nil != one && nil != other {
 			t.Errorf("neither goes: %v, %v", one, other)
 		}
-		if got := s.inSlot(client); takeSize != got {
-			t.Errorf("the slot holds %d byte(s)", got)
-		}
+		s.inSlot(t, client)
 		utility.Fetcher = next
 		want := "binary_session_conflict"
 		if "graph" == s.dialect {
@@ -895,16 +889,23 @@ var sessionTests = []sessionTest{
 	}},
 }
 
-// The bytes that the mock has in the slot.
-func (s *sessionWorld) inSlot(client *sdk.ProjectNameSDK) int {
+// Fails unless the mock has the file in the slot.
+func (s *sessionWorld) inSlot(t *testing.T, client *sdk.ProjectNameSDK) {
+	t.Helper()
+	sum, name := sha256.Sum256(takeFile), s.ref.slot.slot
+	if "" == name {
+		name = "$body"
+	}
 	for _, feature := range client.Features {
 		if mock, ok := feature.(interface{ Slots() map[string]any }); ok {
-			for _, held := range core.ToMapAny(vsGet(mock.Slots(), s.ref.entity, "p1")) {
-				return asInt(vsGet(held, "size"))
+			held := vsGet(mock.Slots(), s.ref.entity, "p1", name)
+			if `"`+hex.EncodeToString(sum[:16])+`"` != vsGet(held, "etag") {
+				t.Errorf("the slot holds %v", held)
 			}
+			return
 		}
 	}
-	return -1
+	t.Error("the client has no mock")
 }
 
 // A source that counts how often it is opened, and what of that is open still.

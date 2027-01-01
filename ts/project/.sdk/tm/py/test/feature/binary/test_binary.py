@@ -34,6 +34,7 @@ from test.feature.binary.binary_support import (
     SET_HEADERS,
     TRANSFER_HEADERS,
     has,
+    Let as _Let,
     accessors as _accessors,
     action as _action,
     arm as _arm,
@@ -44,11 +45,14 @@ from test.feature.binary.binary_support import (
     held as _held,
     in_time as _in_time,
     label as _label,
+    lacking as _lacking,
     params as _params,
+    partials as _partials,
     points as _points,
     raw_binary as _raw_binary,
     refused as _refused,
     say as _say,
+    settle as _settle,
     sha as _sha,
 )
 from test.runner import at_path
@@ -725,14 +729,6 @@ NOSLOT = not (FOUND["read"] or FOUND["write"] or FOUND["multipart"])
 slotted = pytest.mark.skipif(NOSLOT, reason="this SDK declares no binary slot")
 READ = False if FOUND["read"] else "this SDK declares no binary slot to read"
 
-
-# A block that needs what this SDK lacks is left out, and says so once, with
-# its counted line at zero.
-def _lacking(block, why):
-    if why:
-        at = "binary: " + ("" if "" == block else block + " ")
-        _say(at + "skipped, " + why, at + "ran 0 case(s), 0 failed")
-    return why
 
 CASES = [c for s in FOUND["read"] for c in _read_cases(s)] + \
     [c for s in FOUND["write"] for c in _write_cases(s)] + \
@@ -1752,33 +1748,9 @@ class _Endless:
         self.closed = True
 
 
-# A body that gives its pieces a read at a time and counts each time it is
-# let go. A piece that is an exception is raised; a function is called.
-class _Let:
-    def __init__(self, *pieces):
-        self.pieces, self.released = list(pieces), 0
-
-    def read(self, _size=-1):
-        if not self.pieces:
-            return b""
-        piece = self.pieces.pop(0)
-        if callable(piece):
-            piece = piece()
-        if isinstance(piece, BaseException):
-            raise piece
-        return piece
-
-    def close(self):
-        self.released += 1
-
-
 def _err_text(err):
     return str(err) + repr(err) + json.dumps({"result": getattr(err, "result", None),
                                               "spec": getattr(err, "spec", None)}, default=str)
-
-
-def _partials(directory):
-    return [n for n in os.listdir(directory) if n.endswith(".part")]
 
 
 def _mkfifo(path):
@@ -1787,13 +1759,6 @@ def _mkfifo(path):
         return True
     except (AttributeError, OSError):
         return False
-
-
-def _settle(until):
-    for _ in range(200):
-        if until():
-            return
-        threading.Event().wait(0.005)
 
 
 # The hardening of a resumed download: a token's partial, its continuation
@@ -2319,7 +2284,8 @@ def _resume_hardening_cases():
         expect(1 == w.released, "timed: released %d" % w.released)
         assert not problems, "; ".join(problems)
 
-    # A transport of the caller's may return an answer and an error at once.
+    # A transport of the caller's may return an answer and an error at once. The project
+    # may start retry for every client: one body serves one attempt.
     def beside_error(given, first=None):
         calls = []
 
@@ -2328,7 +2294,8 @@ def _resume_hardening_cases():
             if first is not None and 1 == len(calls):
                 return first(), None
             return given(), ConnectionResetError("read: connection reset by peer")
-        sdk = _client("http://api.test", {"attempts": 2}, {"system": {"fetch": fetch}})
+        sdk = _client("http://api.test", {"attempts": 2}, {"system": {"fetch": fetch}},
+                      {"retry": {"active": False}})
         err = _refused(lambda: _handle(sdk, read)[1].save(os.path.join(_tmpdir(), "e.bin")))
         return len(calls), err
 
