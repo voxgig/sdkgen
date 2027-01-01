@@ -316,22 +316,24 @@ add("read", "what a wrapper of a program's own sends once its call is over is as
 end)
 
 
-add("read", "a link asked for again goes under a key of its own", { "again", "idempotency" }, function(s)
+for _, way in ipairs({ "read", "write" }) do add(way, "a link asked for again goes under a key of its own",
+  { "again", "idempotency" }, function(s)
   local keys = s.ref.point.method ~= "GET" and { "", "mine" } or { "mine" }
   for _, name in ipairs({ "idempotency-key", "x-once" }) do
     local client = s:client(nil, { idempotency = { active = true, header = name } })
     for _, key in ipairs(keys) do
       s:plan({ holds = { { "say", 403 } } })
       local _, h = s:on(client)
-      assert.are.equal(WHOLE, sum(assert(h:bytes(nil, { headers = key ~= "" and { [name] = key } or {} }))))
+      local ctrl = { headers = key ~= "" and { [name] = key } or {} }
+      if way == "write" then assert(h:put(FILE, {}, ctrl)) else assert.are.equal(WHOLE, sum(assert(h:bytes(nil, ctrl)))) end
       local sent = header_of(s:asked(), name)
       assert.is_true(#sent == 2 and sent[1] ~= sent[2] and sent[1] ~= "" and sent[2] ~= "", shown(sent))
       assert.is_false(has_text(",", sent[1] .. sent[2]))
       if #keys == 2 then assert.are.equal(sent[2], support.record(client, "idempotency").last) end
-      for _, req in ipairs(s:took()) do link.bare(req) end
+      for _, req in ipairs(s:took()) do link.bare(req, "content-length", "content-type") end
     end
   end
-end)
+end) end
 
 
 add("read", "a file that is not ready is waited for as long as it says, where nothing limits that", {}, function(s)

@@ -400,20 +400,23 @@ module ProjectNameBinaryLinkCases
     bare(s.took[0], "accept-encoding")
   end
 
-  add("read", "a link asked for again goes under a key of its own", :again, :idempotency) do |_, s|
-    s.holds = ->(n, got) { n == 1 && got.say(403) }
-    keyed = s.ref.point["method"] != "GET"
-    [nil, "mine"].product(%w[idempotency-key x-once]).each do |key, name|
-      next if key.nil? && !keyed
-      client = s.client({}, { "idempotency" => { "active" => true, "header" => name } })
-      _, h = s.on(client)
-      s.clear
-      assert F::FILE == h.bytes(nil, { "headers" => { name => key }.compact })
-      sent = s.asked.map { |got| got.headers[name] }
-      assert_equal [2, 2], [sent.length, sent.uniq.length], sent.inspect
-      assert sent.none? { |one| one.to_s.empty? || one.include?(",") }, sent.inspect
-      assert_equal sent.last, H.record(client, "idempotency")["last"] if keyed
-      s.took.each { |got| bare(got, "accept-encoding") }
+  %w[read write].each do |way|
+    add(way, "a link asked for again goes under a key of its own", :again, :idempotency) do |_, s|
+      s.holds = ->(n, got) { n == 1 && got.say(403) }
+      keyed = s.ref.point["method"] != "GET"
+      [nil, "mine"].product(%w[idempotency-key x-once]).each do |key, name|
+        next if key.nil? && !keyed
+        client = s.client({}, { "idempotency" => { "active" => true, "header" => name } })
+        _, h = s.on(client)
+        s.clear
+        ctrl = { "headers" => { name => key }.compact }
+        way == "write" ? h.put(F::FILE, {}, ctrl) : assert(F::FILE == h.bytes(nil, ctrl))
+        sent = s.asked.map { |got| got.headers[name] }
+        assert_equal [2, 2], [sent.length, sent.uniq.length], sent.inspect
+        assert sent.none? { |one| one.to_s.empty? || one.include?(",") }, sent.inspect
+        assert_equal sent.last, H.record(client, "idempotency")["last"] if keyed
+        s.took.each { |got| bare(got, "accept-encoding", "content-length", "content-type") }
+      end
     end
   end
 

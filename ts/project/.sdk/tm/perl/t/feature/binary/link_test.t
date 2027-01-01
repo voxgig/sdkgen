@@ -317,24 +317,27 @@ add(read => "what a wrapper of a program's own sends once its call is over is as
   bare($s->took->[0], 'accept-encoding');
 });
 
-add(read => 'a link asked for again goes under a key of its own', [':again', ':idempotency'], sub {
-  my (undef, $s) = @_;
-  $s->holds(sub { 1 == $_[0] && $_[1]->say(403) });
-  my $keyed = 'GET' ne $s->{ref}{point}{method};
-  for my $name (qw(idempotency-key x-once)) {
-    my $client = $s->client({}, { idempotency => { active => $TRUE, header => $name } });
-    for my $key (($keyed ? undef : ()), 'mine') {
-      my (undef, $h) = $s->on($client);
-      $s->clear;
-      my $headers = { defined $key ? ($name => $key) : () };
-      ok($FILE eq $h->bytes(undef, { headers => $headers }), 'the second link gives the file');
-      my @sent = map { $_->{headers}{$name} // '' } @{ $s->asked };
-      ok(2 == @sent && $sent[0] ne $sent[1] && !grep({ '' eq $_ || /,/ } @sent), "under @sent");
-      is(ProjectNameBinarySupport::record($client, 'idempotency')->{last}, $sent[1], 'its record has the last') if $keyed;
-      bare($_, 'accept-encoding') for @{ $s->took };
+for my $way (qw(read write)) {
+  add($way => 'a link asked for again goes under a key of its own', [':again', ':idempotency'], sub {
+    my (undef, $s) = @_;
+    $s->holds(sub { 1 == $_[0] && $_[1]->say(403) });
+    my $keyed = 'GET' ne $s->{ref}{point}{method};
+    for my $name (qw(idempotency-key x-once)) {
+      my $client = $s->client({}, { idempotency => { active => $TRUE, header => $name } });
+      for my $key (($keyed ? undef : ()), 'mine') {
+        my (undef, $h) = $s->on($client);
+        $s->clear;
+        my $headers = { defined $key ? ($name => $key) : () };
+        if ('write' eq $way) { $h->put($FILE, {}, { headers => $headers }) }
+        else { ok($FILE eq $h->bytes(undef, { headers => $headers }), 'the second link gives the file') }
+        my @sent = map { $_->{headers}{$name} // '' } @{ $s->asked };
+        ok(2 == @sent && $sent[0] ne $sent[1] && !grep({ '' eq $_ || /,/ } @sent), "under @sent");
+        is(ProjectNameBinarySupport::record($client, 'idempotency')->{last}, $sent[1], 'its record has the last') if $keyed;
+        bare($_, qw(accept-encoding content-length content-type)) for @{ $s->took };
+      }
     }
-  }
-});
+  });
+}
 
 add(read => 'a file that is not ready is waited for as long as it says, where nothing limits that', [], sub {
   my (undef, $s) = @_;
