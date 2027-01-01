@@ -1,14 +1,15 @@
 const { place } = require('../../utility/index')
 const { accessors, CONFIG, has, needs, PROBE } = require('./BinarySupport')
-const { ORIGIN } = require('./CorpusSupport')
+const { changed, ORIGIN } = require('./CorpusSupport')
 
 // The uploads in numbered parts that this SDK has, and what a case's requests hold by its model.
 
 // A world is a case as it runs on one of them: `entity` is the upload's, `opening` what opens it,
-// and `uploads` how many the API has opened. `record` is the API's record of it, and `entries`
-// what a completion is to list of each part that the API was sent. `asked` is how many parts
-// were asked for, and `url` the link of the last. `before` is what the upload's entity held
-// before a send, and `made` what it is to hold, or to answer, after it.
+// and `uploads` how many the API has opened. `records` holds the API's record of each by its key,
+// and `record` that of the one that the entity stands for. `entries` is what a completion is to
+// list of each part that the API was sent, `asked` how many parts were asked for, and `url` the
+// link of the last. `before` is what the upload's entity held before a send, and `made` what it
+// is to hold, or to answer, after it.
 
 
 const ACCESSOR = accessors(PROBE)
@@ -69,7 +70,8 @@ function wordOf(entity, word, n) {
   const words = {
     API: ORIGIN.api, FAR: ORIGIN.far, NO: String((part.first ?? 1) + n), MADE: complete?.entity ?? entity,
     PARTOP: key(part), WRITEOP: key('load' === part.op ? { ...part, op: 'update' } : part),
-    ENDOP: key(complete ?? { op: 'create' }), OPENOP: key({ op: 'create' }), LOADOP: key({ op: 'load' }), GIVEUP: abort?.op,
+    ENDOP: key(complete ?? { op: 'create' }), OPENOP: key({ op: 'create' }), LOADOP: key({ op: 'load' }),
+    GIVEUP: abort?.op, GIVEACT: abort?.action ?? '', KEY: keyOf(entity).name, FIELD: keyOf(entity).field,
   }
   return words[word]
 }
@@ -89,10 +91,9 @@ function openingOf(entity, kase) {
 }
 
 
-function recordOf({ entity, kase, uploads }, given) {
+function recordOf({ entity, kase }, id, given) {
   const { size } = factsOf(entity)
   const { field } = keyOf(entity)
-  const id = 'up-' + uploads
   const record = {}
   operations(entity).flatMap((op) => textsOf(op.fields)).filter((path) => !path.includes('{'))
     .forEach((path) => place(record, path, id + '-' + path.replace(/\W/g, '-')))
@@ -149,33 +150,31 @@ function pointOf(world, role, args) {
 }
 
 
-// The model's facts with a case's laid over them, where null takes one out.
-function laid(facts, over) {
-  if (null == over || 'object' !== typeof over) return over
-  return Object.fromEntries(Object.entries({ ...facts, ...over })
-    .map(([name, value]) => [name, name in over ? laid(facts?.[name], over[name]) : value]).filter(([, value]) => null != value))
-}
-
-
 // Runs with the facts of a case. An operation takes each value whose name begins with `x-`,
-// which only a case gives it, in a header.
+// which only a case gives it, in a header, and there each of the case's own arguments too.
 async function stating(entity, kase, run) {
   const model = CONFIG.entity[entity]
   const { session, id } = model
   const { name, field } = keyOf(entity)
   const fixed = 'string' === typeof session.size?.part ? session.size : { part: partSize(kase) }
-  const facts = { slot: { action: 'whole' }, ...laid(session, kase.session ?? {}),
+  const facts = { slot: { action: 'whole' }, ...changed(session, kase.session ?? {}),
     size: undefined === kase.size ? fixed : kase.size ?? undefined, ...(null === kase.session?.slot ? { slot: undefined } : {}) }
   const undo = [() => { Object.assign(model, { session, id }) }]
-  for (const role of ROLES.filter((one) => null != facts[one]?.fields)) {
+  for (const role of ['open', 'load', ...ROLES]) {
+    const op = facts[role]
+    const fields = Object.entries(op?.fields ?? {})
+    const added = Object.entries(kase.args ?? {}).map(([arg, reqd]) => [arg, reqd[role]]).filter(([, reqd]) => null != reqd)
     // The model names the key of the record, which a case can spell otherwise.
-    const fields = Object.entries(facts[role].fields)
-    facts[role] = { ...facts[role], fields: Object.fromEntries(fields.map(([arg, text]) => [arg, text === field ? kase.key ?? field : text])) }
-    for (const point of pointsOf(entity, facts[role])) {
+    if (null != op) {
+      facts[role] = { ...op, args: [...(op.args ?? []), ...added.map(([arg]) => arg)],
+        fields: Object.fromEntries(fields.map(([arg, text]) => [arg, text === field ? kase.key ?? field : text])) }
+    }
+    const headers = [...fields.map(([arg]) => [arg, false]).filter(([arg]) => String(arg).startsWith('x-')), ...added]
+    for (const point of pointsOf(entity, op ?? { op: 'open' === role ? 'create' : role })) {
       const { args } = point
-      undo.push(() => { point.args = args })
-      point.args = { ...args, header: [...(args?.header ?? []), ...fields.filter(([arg]) => arg.startsWith('x-'))
-        .map(([arg]) => ({ name: arg, orig: arg, type: '`$STRING`', kind: 'header' }))] }
+      undo.unshift(() => { point.args = args })
+      point.args = { ...args, header: [...(args?.header ?? []),
+        ...headers.map(([arg, reqd]) => ({ name: arg, orig: arg, type: '`$STRING`', kind: 'header', reqd }))] }
     }
   }
   Object.assign(model, { session: facts, id: { name, field: kase.key ?? field } })

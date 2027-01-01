@@ -84,10 +84,16 @@ function differs(got, want, at) {
 }
 
 
-// A token with what a step states in place of its own, where null takes a member out.
-function changed(token, given) {
-  return null == given || 'object' !== typeof given || Array.isArray(given) ? given :
-    Object.fromEntries(Object.entries({ ...token, ...given }).filter(([, value]) => null != value))
+// A map with what a case states in place of its members, deep within it, where null
+// takes one out.
+function changed(held, given) {
+  if (null == given || 'object' !== typeof given || Array.isArray(given)) return given
+  const own = { ...('object' === typeof held ? held : {}) }
+  for (const [name, value] of Object.entries(given)) {
+    own[name] = changed(own[name], value)
+    if (null == own[name]) delete own[name]
+  }
+  return own
 }
 
 

@@ -16,7 +16,7 @@ formSuite('partscases', {
   },
   form: {
     case: {
-      name: null, upload: 'upload', session: 'session', size: 'size', key: null, file: 'file', plugin: null,
+      name: null, upload: 'upload', session: 'session', size: 'size', key: null, args: null, file: 'file', plugin: null,
       feature: null, options: null, control: ['bare', 'secret', 'wire'], steps: 'step',
     },
     upload: {
@@ -24,18 +24,19 @@ formSuite('partscases', {
       held: EITHER, abort: EITHER, ranged: EITHER, apart: EITHER,
     },
     session: { part: 'operation', complete: 'operation', abort: [null], slot: [null] },
-    operation: { fields: null, item: null },
+    operation: { fields: null, first: null, list: [null], item: null },
     size: { part: null, total: null, min: null, max: null, multiple: null, count: null },
     file: { size: null, parts: null, part: null, hash: null },
     step: {
       do: ['open', 'load', 'send', 'give up', 'abort'], opts: null, ctrl: null, source: 'source', token: null,
-      client: 'client', give: null, parts: null, wire: 'wire', out: 'out',
+      client: 'client', give: null, match: null, data: null, parts: null, wire: 'wire', out: 'out',
     },
-    source: { from: null, size: null },
+    source: { from: null, size: null, name: null, type: null },
     client: { feature: null },
     wire: { req: 'req', res: 'res' },
     req: {
-      op: ['open', 'load', 'part', 'ask', 'leg', 'complete', 'held', 'abort'], part: null, headers: null, lacks: null,
+      op: ['open', 'load', 'part', 'ask', 'leg', 'complete', 'held', 'abort'], part: null, headers: null, has: null,
+      lacks: null,
     },
     res: { status: null, headers: null, body: null, record: null, parts: null, lost: null },
     out: { err: 'err', token: null, kept: null, took: null, slot: null, made: null },
