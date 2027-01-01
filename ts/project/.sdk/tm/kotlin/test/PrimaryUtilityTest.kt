@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.Assumptions
@@ -37,6 +38,7 @@ import KOTLINPACKAGE.feature.BaseFeature
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhMap
 import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.defaultHttpFetch
+import KOTLINPACKAGE.utility.resolveLocation
 
 @Suppress("UNCHECKED_CAST")
 class PrimaryUtilityTest {
@@ -535,6 +537,37 @@ class PrimaryUtilityTest {
     } finally {
       server.stop(0)
     }
+  }
+
+  // What java.net.URI refuses goes out escaped where a browser sends it as it is.
+  @Test
+  fun aLocationIsReadAsABrowserReadsIt() {
+    val from = java.net.URI.create("https://api.example.test/v1/assets/a1?x=1")
+    val far = "https://files.example.test"
+    for ((given, read) in listOf(
+      "HTTPS://Files.Example.Test:443/a b/\u00e9\\take?by='\"\u00e9&sig=Ab%2Bc#f g" to
+        "$far/a%20b/%C3%A9/take?by=%27%22%C3%A9&sig=Ab%2Bc#f%20g",
+      far to "$far/", "$far?a=1" to "$far/?a=1", "$far:8443/x?" to "$far:8443/x?",
+      "http://files.example.test:80/x" to "http://files.example.test/x",
+      "http://files.example.test:443/x" to "http://files.example.test:443/x",
+      " \u0001$far/a\nb\t/c \n" to "$far/ab/c",
+      "$far/a//b/./c/../d/%2E%2e/e/." to "$far/a//b/e/",
+      "$far/a|b[1]{2}^`?q={\"a\":[1|2]}^`\\" to
+        "$far/a%7Cb%5B1%5D%7B2%7D%5E%60?q=%7B%22a%22:[1%7C2]%7D%5E%60%5C",
+      "$far/100%?d=5%&e=%zz" to "$far/100%25?d=5%25&e=%25zz",
+      "//files.example.test/x" to "$far/x", "\\\\files.example.test\\x" to "$far/x",
+      "/files//1?sig=2" to "https://api.example.test/files//1?sig=2",
+      "files//1" to "https://api.example.test/v1/assets/files//1",
+      "../../../files/1" to "https://api.example.test/files/1",
+      "?sig=2" to "https://api.example.test/v1/assets/a1?sig=2",
+      "" to "https://api.example.test/v1/assets/a1?x=1", "mailto:a@b" to "mailto:a@b",
+    )) {
+      assertEquals(read, resolveLocation(from, given).toString())
+    }
+    for (none in listOf("https://", "https:/x", "https://h h/x", "https://h:99999/x")) {
+      assertThrows(IllegalArgumentException::class.java, { resolveLocation(from, none) }, none)
+    }
+    assertThrows(IllegalArgumentException::class.java) { resolveLocation(null, "/x") }
   }
 
   // The API's origin, which redirects, and another origin, which records

@@ -1,14 +1,20 @@
 package KOTLINPACKAGE.feature
 
+import java.io.ByteArrayOutputStream
+import java.net.URI
+import java.net.URLDecoder
+import java.util.HexFormat
 import java.util.concurrent.ThreadLocalRandom
 import java.util.function.Supplier
 
+import KOTLINPACKAGE.core.BinaryMock
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.FetcherFn
 import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.Operation
 import KOTLINPACKAGE.core.ParamDef
 import KOTLINPACKAGE.core.SdkClient
+import KOTLINPACKAGE.utility.Media
 import KOTLINPACKAGE.utility.Transfer
 import KOTLINPACKAGE.utility.bodyForm
 import KOTLINPACKAGE.utility.paramValue
@@ -16,13 +22,22 @@ import KOTLINPACKAGE.utility.sentForm
 import KOTLINPACKAGE.utility.struct.Struct
 import KOTLINPACKAGE.utility.wireText
 
+// Where the links that the mock hands out point, and how long one lasts.
+private const val LINK_ORIGIN = "https://files.test.invalid"
+private const val LINK_LASTS = 3600000L
+
+private const val BYTES = "application/octet-stream"
+
+private val LASTING = Regex("(?:in|seconds|ttl)$", RegexOption.IGNORE_CASE)
+private val NUMERIC = Regex("NUMBER|INTEGER")
+
 /**
  * In-memory mock transport for offline testing. Serves entity fixtures
  * (options.entity) through the normal pipeline, and optionally simulates
  * network conditions via the `net` block — mirroring the ts test feature.
  */
 @Suppress("UNCHECKED_CAST")
-class TestFeature : BaseFeature("test", "0.0.1", true) {
+class TestFeature : BaseFeature("test", "0.0.1", true), BinaryMock {
 
   private var client: SdkClient? = null
   private var options: MutableMap<String, Any?>? = null
@@ -39,10 +54,25 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
 
   private val bytes = java.util.concurrent.ConcurrentHashMap<String, StoredSlot>()
 
+  // An upload session's bytes as they come in, until the slot has the file.
+  private class HeldUpload {
+    val data = ByteArrayOutputStream()
+    var size = 0L
+    var complete = false
+  }
+
+  // By URL. Null where the session was ended.
+  private val uploads = HashMap<String, HeldUpload?>()
+  override val parts: MutableMap<String, MutableList<MutableMap<String, Any?>>?> = HashMap()
+  private val secret = mintId()
+  private var entities: MutableMap<String, Any?> = linkedMapOf()
+
   override fun init(ctx: Context, options: MutableMap<String, Any?>) {
     this.client = ctx.client
     this.options = options
     this.bytes.clear()
+    this.uploads.clear()
+    this.parts.clear()
     seedSlots(Struct.getprop(options, "binary"))
 
     val entity = Helpers.toMapAny(Struct.getprop(options, "entity"))
@@ -72,10 +102,11 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
     // client's options, from whatever thread makes it, so nothing may change
     // them after construction.
     val entities: MutableMap<String, Any?> = Helpers.toMapAny(Struct.clone(entity)) ?: linkedMapOf()
+    this.entities = entities
 
-    val testFetcher: FetcherFn = { fctx, _, fetchdef ->
+    val testFetcher: FetcherFn = { fctx, fullurl, fetchdef ->
       val out = synchronized(this.lock) {
-        serve(fctx, entities, fetchdef, null)
+        serve(fctx, entities, fullurl, fetchdef, null)
       }
       if (out != null) {
         out
@@ -85,7 +116,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
         // the record up again.
         val body = bodyBytes(fetchdef?.get("body"))
         synchronized(this.lock) {
-          serve(fctx, entities, fetchdef, body)
+          serve(fctx, entities, fullurl, fetchdef, body)
         }
       }
     }
@@ -220,14 +251,13 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
     return out
   }
 
-  private fun respond(ctx: Context?, status: Int, data: Any?, extra: MutableMap<String, Any?>?): MutableMap<String, Any?> {
+  override fun respond(ctx: Context, status: Int, data: Any?, extra: Map<String, Any?>?): MutableMap<String, Any?> {
     val payload = envelope(ctx, data)
     val out = linkedMapOf<String, Any?>()
     out["status"] = status
     out["statusText"] = "OK"
     out["json"] = Supplier<Any?> { payload }
-    // Bytes, not text: the mock offers no text.
-    out["body"] = "not-used".toByteArray()
+    out["body"] = Transfer.STAND_IN
     if (extra != null) {
       out.putAll(extra)
     }
@@ -245,9 +275,25 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
     return v != null && "__UNDEFINED__" != v
   }
 
+  private fun mintId(): String {
+    val r = ThreadLocalRandom.current()
+    return String.format("%04x%04x%04x%04x", r.nextInt(0x10000), r.nextInt(0x10000),
+      r.nextInt(0x10000), r.nextInt(0x10000))
+  }
+
+  // What an operation answers, with the links that its point hands out.
+  private fun answer(ctx: Context, data: Any?): MutableMap<String, Any?> {
+    val links = Struct.getprop(ctx.point, "links", null) as? List<*>
+    return respond(ctx, 200, data, if (links.isNullOrEmpty()) null else extra("headers", linked(ctx, data)))
+  }
+
   // Answers null where it needs the request's body and was not given it.
-  private fun serve(ctx: Context, entity: MutableMap<String, Any?>,
+  private fun serve(ctx: Context, entity: MutableMap<String, Any?>, url: String,
     fetchdef: MutableMap<String, Any?>?, body: ByteArray?): Any? {
+    if (url.startsWith(LINK_ORIGIN) || true == Transfer.transferOf(ctx, fetchdef)?.get("leg")) {
+      return linkAnswer(ctx, url, fetchdef, body)
+    }
+
     val op = ctx.op
     // A record created for an entity nothing seeded is kept for the next call.
     var entmap = Helpers.toMapAny(Struct.getprop(entity, op.entity))
@@ -255,6 +301,9 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
       entmap = linkedMapOf()
       entity[op.entity] = entmap
     }
+
+    val far = partsFar(ctx)
+    far?.answer(this, ctx, fetchdef, body)?.let { return it.answer }
 
     val slotkind = slotKind(ctx.config, op.entity, ctx.point, op.name)
     if ("read" == slotkind || "write" == slotkind) {
@@ -269,16 +318,14 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
           return respond(ctx, 404, null, extra("statusText", "Not found"))
         }
         Struct.delprop(ent, "\$KEY")
-        val out = Struct.clone(ent)
-        return respond(ctx, 200, out, null)
+        return answer(ctx, Struct.clone(ent))
       }
       "list" -> {
         val found = matching(ctx, op, entmap, ctx.reqmatch)
         for (item in found) {
           Struct.delprop(item, "\$KEY")
         }
-        val out = Struct.clone(found)
-        return respond(ctx, 200, out, null)
+        return answer(ctx, Struct.clone(found))
       }
       "update", "patch" -> {
         val found = matching(ctx, op, entmap, record(ctx))
@@ -296,10 +343,11 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
         Struct.delprop(ent, "\$KEY")
         val out = Struct.clone(ent)
         if ("parts" == slotkind) {
-          return partsAnswer(ctx, op.entity, Struct.getprop(ent, "id", null), fetchdef,
-            respond(ctx, 200, out, null), body!!)
+          return partsAnswer(ctx, op.entity, Struct.getprop(ent, "id", null), fetchdef, body!!) {
+            answer(ctx, out)
+          }
         }
-        return respond(ctx, 200, out, null)
+        return answer(ctx, out)
       }
       "remove" -> {
         val found = matching(ctx, op, entmap, ctx.reqmatch)
@@ -317,15 +365,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
           return null
         }
         buildArgs(ctx, op, ctx.reqdata)
-        var id = sentForm(paramValue(ctx, ctx.point, "id"))
-        if (id == null) {
-          val r = ThreadLocalRandom.current()
-          id = String.format(
-            "%04x%04x%04x%04x",
-            r.nextInt(0x10000), r.nextInt(0x10000),
-            r.nextInt(0x10000), r.nextInt(0x10000),
-          )
-        }
+        val id = sentForm(paramValue(ctx, ctx.point, "id")) ?: mintId()
 
         val held = if (null == actionOf(ctx.point)) null else Struct.getprop(entmap, id, null)
         val made = Struct.clone(record(ctx))
@@ -338,13 +378,14 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
               entm[idField] = id
             }
           }
+          far?.opened(this, ctx, entm)
           Struct.setprop(entmap, id, entm)
           Struct.delprop(entm, "\$KEY")
           val out = Struct.clone(entm)
           if ("parts" == slotkind) {
-            return partsAnswer(ctx, op.entity, id, fetchdef, respond(ctx, 200, out, null), body!!)
+            return partsAnswer(ctx, op.entity, id, fetchdef, body!!) { answer(ctx, out) }
           }
-          return respond(ctx, 200, out, null)
+          return answer(ctx, out)
         }
         return respond(ctx, 200, ent, null)
       }
@@ -426,10 +467,12 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
   }
 
   // Slots described, never their bytes: `{ entity: { id: { slot: { size, type, etag } } } }`.
+  // A file at a URL that a caller gave is in none.
   fun slots(): MutableMap<String, Any?> {
     val out = linkedMapOf<String, Any?>()
     for ((key, stored) in java.util.TreeMap(this.bytes)) {
       val parts = key.split("\u0000")
+      if (parts.size < 3) continue
       val ent = out.getOrPut(parts[0]) { linkedMapOf<String, Any?>() } as MutableMap<String, Any?>
       val rec = ent.getOrPut(parts[1]) { linkedMapOf<String, Any?>() } as MutableMap<String, Any?>
       rec[parts[2]] = describe(tagged(stored))
@@ -576,9 +619,13 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
         extra("headers", linkedMapOf<String, Any?>("etag" to written.etag)))
     }
 
-    if (stored == null) {
-      return respond(ctx, 404, null, extra("statusText", "Not found"))
-    }
+    return if (stored == null) respond(ctx, 404, null, extra("statusText", "Not found"))
+    else readAnswer(ctx, stored, fetchdef, Struct.getpath(ctx.point, listOf("response", "media")))
+  }
+
+  // A stored slot, whole or a range of it, as the request's conditions ask.
+  private fun readAnswer(ctx: Context, stored: StoredSlot, fetchdef: Map<String, Any?>?, media: Any?):
+    MutableMap<String, Any?> {
     explainSlot(ctx, stored)
 
     val size = stored.data.size.toLong()
@@ -597,7 +644,6 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
       return bytesAnswer(416, "Range Not Satisfiable",
         linkedMapOf<String, Any?>("content-range" to "bytes */$size"), null)
     }
-    val media = Struct.getpath(ctx.point, listOf("response", "media"))
     val headers = linkedMapOf<String, Any?>("etag" to stored.etag, "accept-ranges" to "bytes",
       "repr-digest" to stored.digest,
       "content-type" to if (stored.untyped && media is String) media else stored.type)
@@ -611,42 +657,237 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
     return bytesAnswer(200, "OK", headers, stored.data.clone())
   }
 
-  // A multipart write fills a slot per binary field, named for the field.
-  private fun partsAnswer(ctx: Context, entity: Any?, id: Any?, fetchdef: MutableMap<String, Any?>?,
-    answer: Any?, body: ByteArray): Any? {
-    val fields = Struct.getpath(ctx.point, listOf("body", "fields")) as? List<*> ?: listOf<Any?>()
-    val binary = fields.filter { true == Struct.getprop(it, "binary", null) }
-      .map { Struct.getprop(it, "name", null).toString() }
-    val b = Regex("boundary=(?:\"([^\"]+)\"|([^;\\s]+))", RegexOption.IGNORE_CASE)
-      .find(header(fetchdef, "content-type"))
-      ?: return respond(ctx, 400, null, extra("statusText", "Bad Request"))
+  // The far end of uploads in parts, where this SDK has their plugin.
+  private fun partsFar(ctx: Context): BinaryMock.PartsFar? = ctx.client?.binaryFeature?.parts()
+
+  override fun records(entity: String): MutableMap<String, Any?> =
+    Helpers.toMapAny(Struct.getprop(this.entities, entity, null)) ?: linkedMapOf()
+
+  override fun store(entity: String, id: Any?, slot: String, data: ByteArray) {
+    val stored = tagged(StoredSlot(data, BYTES, null))
+    stored.untyped = true
+    this.bytes[slotKey(entity, id, slot)] = stored
+  }
+
+  // Puts a link into the record, or its headers, for each slot the point names,
+  // and with one to write by what its form and its completion take. An action's
+  // is always new. Any other record keeps the one it states, and has none for
+  // a slot that holds nothing to read.
+  override fun linked(ctx: Context, answer: Any?): Map<String, Any?> {
+    val headers = linkedMapOf<String, Any?>()
+    val links = Struct.getprop(ctx.point, "links", null) as? List<Map<String, Any?>> ?: listOf()
+    val feature = ctx.client?.binaryFeature
+    for (record in answer as? List<*> ?: listOf(answer)) {
+      for (fact in links) {
+        val url = fact["url"] as String
+        val session = fact["session"]
+        val write = "write" == fact["dir"]
+        val key = slotKey(ctx.op.entity, Struct.getprop(record, "id", null), fact["slot"].toString())
+        if (session != null && (!write || feature?.spoken(session) == null)) continue
+        if (null == actionOf(ctx.point) &&
+          (!lacks(record, url) || (!write && !this.bytes.containsKey(key)))) continue
+        val at = System.currentTimeMillis() + LINK_LASTS
+        put(record, headers, url, minted(key, (session ?: fact["dir"]).toString(), at,
+          if (session == null) "" else mintId()))
+        (fact["expires"] as? String)?.let {
+          put(record, headers, it, endStated(it, typeOf(ctx, it), at))
+        }
+        (fact["fields"] as? String)?.let { put(record, headers, it, Struct.jm("key", mintId())) }
+        val taken = Struct.getpath(fact, listOf("complete", "fields")) as? Map<*, *>
+        for (path in taken.orEmpty().values) {
+          if (lacks(record, path)) put(record, headers, path.toString(), mintId())
+        }
+      }
+    }
+    return headers
+  }
+
+  private fun lacks(record: Any?, path: Any?): Boolean =
+    Struct.getpath(record, path).let { it == null || it === Struct.UNDEF }
+
+  private fun put(record: Any?, headers: MutableMap<String, Any?>, path: String, value: Any?) {
+    if (path.startsWith("header:")) headers[path.substring(7).lowercase()] = value.toString()
+    else Struct.setpath(record, path, value)
+  }
+
+  private fun typeOf(ctx: Context, name: String): Any? =
+    (Struct.getpath(ctx.config, listOf("entity", ctx.op.entity, "fields")) as? List<*>).orEmpty()
+      .find { name == Struct.getprop(it, "name", null) }?.let { Struct.getprop(it, "type", null) }
+
+  // When a link ends, as an answer states it there: how many seconds are left
+  // where the name says so, else a time, as a number where the field holds one.
+  private fun endStated(path: String, type: Any?, at: Long): Any = when {
+    LASTING.containsMatchIn(path) -> (at - System.currentTimeMillis() + 999) / 1000
+    NUMERIC.containsMatchIn(type.toString()) -> at / 1000
+    else -> Media.timeText(at)
+  }
+
+  // The link to a slot, for a direction or a kind of upload session, until a
+  // time: signed, as storage signs one. Each session has a name of its own.
+  private fun minted(key: String, use: String, at: Long, upload: String): String {
+    val path = "/" + key.split("\u0000").joinToString("/") { Struct.escurl(it) }
+    val sum = sha("SHA-256", listOf(this.secret, use, path, at, upload).joinToString(" ").toByteArray())
+    return LINK_ORIGIN + path + "?" + (if (upload.isEmpty()) "" else "upload=$upload&") +
+      "expires=" + at + "&signature=" + HexFormat.of().formatHex(sum, 0, 16)
+  }
+
+  // The key of the slot that a link of the mock's names.
+  private fun slotAt(url: URI): String = url.rawPath.substring(1).split("/")
+    .joinToString("\u0000") { URLDecoder.decode(it.replace("+", "%2B"), Charsets.UTF_8) }
+
+  private fun asked(url: URI, name: String): String =
+    url.rawQuery.orEmpty().split("&").find { it.startsWith("$name=") }?.substringAfter("=") ?: ""
+
+  private fun endOf(url: URI): Long = asked(url, "expires").toLongOrNull() ?: 0L
+
+  // What storage beside the API answers at a link: a minted one for the slot
+  // it was signed for, one that an answer held for the slot of its call, and
+  // one that the caller gave for what was put there.
+  private fun linkAnswer(ctx: Context, url: String, fetchdef: MutableMap<String, Any?>?,
+    body: ByteArray?): Any? {
+    val transfer = Transfer.transferOf(ctx, fetchdef)
+    val fact = transfer?.get("link")
+    val session = Struct.getprop(fact, "session", null)
+    val writes = "GET" != (fetchdef?.get("method") ?: "GET").toString()
+    if (session != null) {
+      return sessionAnswer(ctx, url, fetchdef, session, transfer?.get("size") as? Long, body)
+    }
+    val data = ctx.result?.resdata ?: ctx.data
+    var key = if (ctx.entity == null) url else slotKey(ctx.op.entity, Struct.getprop(data, "id", null),
+      Struct.getprop(fact, "slot", "").toString())
+    if (url.startsWith(LINK_ORIGIN)) {
+      val at = URI(url)
+      key = slotAt(at)
+      if (url != minted(key, if (writes) "write" else "read", endOf(at), "")) {
+        return textAnswer(403, "Forbidden", "The signature does not match.")
+      }
+      if (endOf(at) <= System.currentTimeMillis()) {
+        return textAnswer(403, "Forbidden", "The link has expired.")
+      }
+    }
+    if (writes) {
+      return body?.let {
+        linkTakes(ctx, key, Struct.getpath(fact, listOf("send", "file")) as? String, fetchdef, it)
+      }
+    }
+    val stored = this.bytes[key] ?: return textAnswer(404, "Not found", "The link names no file.")
+    return readAnswer(ctx, tagged(stored), fetchdef, Struct.getprop(fact, "media", null))
+  }
+
+  // What the far end of an upload session answers, at a URL that the mock handed
+  // out for one: the plugin of its dialect reads the request and words the answer.
+  // The slot gets its file once the whole size is here.
+  private fun sessionAnswer(ctx: Context, url: String, fetchdef: Map<String, Any?>?, dialect: Any,
+    size: Long?, body: ByteArray?): Any? {
+    val far = ctx.client!!.binaryFeature!!.spoken(dialect)!!
+    val at = URI(url)
+    val named = asked(at, "upload")
+    val upload = if (this.uploads.containsKey(url)) this.uploads[url] else HeldUpload()
+    if (upload == null || named.isEmpty() || !url.startsWith(LINK_ORIGIN) ||
+      endOf(at) <= System.currentTimeMillis() ||
+      url != minted(slotAt(at), dialect.toString(), endOf(at), named)) {
+      return textAnswer(404, "Not found", "The URL names no upload session.")
+    }
+
+    val sent = (fetchdef?.get("headers") as? Map<*, *>).orEmpty().entries
+      .associate { it.key.toString().lowercase() to it.value.toString() }
+    val asked = far.farAsked(fetchdef?.get("method").toString(), sent)
+    val append = "append" == asked.phase
+    if (append && !upload.complete && body == null) return null
+    this.uploads[url] = if ("abandon" == asked.phase) null else upload
+    if (append && !upload.complete) {
+      if (asked.offset != upload.size) {
+        return textAnswer(409, "Conflict", "The session holds " + upload.size + " bytes.")
+      }
+      upload.data.writeBytes(body!!)
+      upload.size += body.size
+    }
+    val key = slotAt(at).split("\u0000")
+    if (!upload.complete && size == upload.size && (append || !far.signals)) {
+      upload.complete = true
+      store(key[0], key[1], key[2], upload.data.toByteArray())
+      upload.data.reset()
+    }
+
+    val answer = far.farAnswer(BinaryMock.Held(asked.phase, upload.size, size, upload.complete,
+      Media.timeText(endOf(at)), Struct.clone(records(key[0])[key[1]])))
+    val headers = linkedMapOf<String, Any?>()
+    if (answer.json != null) headers["content-type"] = "application/json"
+    headers.putAll(answer.headers)
+    val out = bytesAnswer(answer.status, "", headers, answer.json?.let { Struct.jsonify(it).toByteArray() })
+    out["json"] = Supplier { answer.json }
+    return out
+  }
+
+  private fun textAnswer(status: Int, statusText: String, text: String): MutableMap<String, Any?> =
+    bytesAnswer(status, statusText, linkedMapOf("content-type" to "text/plain"), text.toByteArray())
+
+  // The file that a write carries: its body, or that part of a form.
+  override fun sent(fetchdef: Map<String, Any?>?, body: ByteArray?, field: String?): BinaryMock.Sent? {
+    val type = header(fetchdef, "content-type")
+    val data = body ?: ByteArray(0)
+    val name = field?.ifEmpty { null } ?: "file"
+    val file = if (!type.startsWith("multipart/form-data", ignoreCase = true))
+      StoredSlot(data, type.ifEmpty { BYTES }, null)
+    else multipartParts(data, type)?.find { name == it.first }?.second ?: return null
+    return BinaryMock.Sent(file.data, file.type, tagged(file).etag!!)
+  }
+
+  // Keeps the file that a write at a link carries, or the part of one.
+  private fun linkTakes(ctx: Context, key: String, field: String?, fetchdef: Map<String, Any?>?,
+    body: ByteArray): MutableMap<String, Any?> {
+    val file = sent(fetchdef, body, field)
+      ?: return textAnswer(400, "Bad Request", "The form holds no file.")
+    val headers = linkedMapOf<String, Any?>("etag" to file.etag)
+    val taken = partsFar(ctx)?.takes(this, ctx, file)
+    if (taken == null) this.bytes[key] = tagged(StoredSlot(file.data, file.type ?: BYTES, null))
+    else headers.putAll(taken)
+    return bytesAnswer(200, "OK", headers, null)
+  }
+
+  // The parts of a multipart body by name, each with its declared content type
+  // and its bytes. Null where it cannot be read as one.
+  private fun multipartParts(body: ByteArray, type: String): List<Pair<String, StoredSlot>>? {
+    val b = Regex("boundary=(?:\"([^\"]+)\"|([^;\\s]+))", RegexOption.IGNORE_CASE).find(type) ?: return null
     val delim = "--" + b.groupValues[1].ifEmpty { b.groupValues[2] }
     val text = String(body, Charsets.ISO_8859_1)
+    val parts = mutableListOf<Pair<String, StoredSlot>>()
     var at = text.indexOf(delim)
     while (0 <= at) {
       val start = at + delim.length
-      if (text.startsWith("--", start)) {
-        return answer
-      }
+      if (text.startsWith("--", start)) return parts
       val next = text.indexOf("\r\n" + delim, start)
-      if (next < 0) break
+      if (next < 0) return null
       val part = text.substring(start + 2, next)
       val split = part.indexOf("\r\n\r\n")
-      if (split < 0) break
+      if (split < 0) return null
       val head = part.substring(0, split)
       val name = Regex("^content-disposition:[^\r\n]*;\\s*name=\"([^\"]*)\"",
         setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE)).find(head)
-      if (name != null && binary.contains(name.groupValues[1])) {
+      if (name != null) {
         val ctype = Regex("^content-type:\\s*([^\r\n]*)$",
           setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE)).find(head)
         val from = start + 2 + split + 4
-        this.bytes[slotKey(entity, id, name.groupValues[1])] = tagged(StoredSlot(
-          body.copyOfRange(from, next), ctype?.groupValues?.get(1)?.trim() ?: "application/octet-stream",
-          null))
+        parts.add(name.groupValues[1] to StoredSlot(body.copyOfRange(from, next),
+          ctype?.groupValues?.get(1)?.trim()?.ifEmpty { null } ?: BYTES, null))
       }
       at = next + 2
     }
-    return respond(ctx, 400, null, extra("statusText", "Bad Request"))
+    return null
+  }
+
+  // A multipart write fills a slot per binary field, named for the field.
+  private fun partsAnswer(ctx: Context, entity: Any?, id: Any?, fetchdef: MutableMap<String, Any?>?,
+    body: ByteArray, answer: () -> Any?): Any? {
+    val fields = Struct.getpath(ctx.point, listOf("body", "fields")) as? List<*> ?: listOf<Any?>()
+    val binary = fields.filter { true == Struct.getprop(it, "binary", null) }
+      .map { Struct.getprop(it, "name", null).toString() }
+    val parts = multipartParts(body, header(fetchdef, "content-type"))
+      ?: return respond(ctx, 400, null, extra("statusText", "Bad Request"))
+    for ((name, stored) in parts) {
+      if (name in binary) this.bytes[slotKey(entity, id, name)] = tagged(stored)
+    }
+    return answer()
   }
 
   private fun explainSlot(ctx: Context, stored: StoredSlot) {
@@ -684,7 +925,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
         val out = linkedMapOf<String, Any?>()
         out["status"] = status
         out["statusText"] = "Simulated Failure"
-        out["body"] = "not-used".toByteArray()
+        out["body"] = Transfer.STAND_IN
         out["json"] = Supplier<Any?> { null }
         out["headers"] = linkedMapOf<String, Any?>()
         out

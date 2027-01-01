@@ -1,9 +1,23 @@
 package KOTLINPACKAGE.utility
 
+import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
+import java.io.UncheckedIOException
+import java.time.DateTimeException
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import java.util.concurrent.CancellationException
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Future
 import java.util.function.Supplier
+import kotlin.concurrent.thread
 
-import KOTLINPACKAGE.core.BinarySource
+import KOTLINPACKAGE.core.Context
+import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.utility.struct.Struct
 
 // The media types a point declares: `response` (the model's `rs`) for the
@@ -13,6 +27,11 @@ object Media {
   // The data key holding a raw request body. Like `$action`, it can never be
   // a declared argument name.
   const val RAW_BODY = "\$body"
+
+  private const val MONTHS = "JanFebMarAprMayJunJulAugSepOctNovDec"
+
+  private val IMF_FIXDATE = Regex("(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), ([0-9]{2}) ([A-Z][a-z]{2}) " +
+    "([0-9]{4}) ([0-9]{2}):([0-9]{2}):([0-9]{2}) GMT")
 
   // A body's text as the JSON parser takes it, without a byte-order mark at
   // its start.
@@ -47,6 +66,33 @@ object Media {
   fun isEventStream(status: Int, headers: Any?): Boolean =
     status < 400 && 204 != status && 304 != status && "text/event-stream" ==
       Transfer.essence(KOTLINPACKAGE.core.Response.headerValue(headers, "content-type"))
+
+  /** A time in UTC to the millisecond, as an answer states one. */
+  fun timeText(at: Long): String = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT)
+    .withZone(ZoneOffset.UTC).format(Instant.ofEpochMilli(at))
+
+  /** RFC 9110 Retry-After in milliseconds: delay-seconds or an IMF-fixdate, else -1. */
+  fun retryAfterMs(value: String, now: Long): Long {
+    val text = value.trim(' ', '\t')
+    if (Regex("[0-9]+").matches(text)) {
+      val digits = text.trimStart('0')
+      return if (12 < digits.length) Long.MAX_VALUE else if ("" == digits) 0 else digits.toLong() * 1000
+    }
+    val parts = IMF_FIXDATE.matchEntire(text)?.groupValues ?: return -1
+    val month = MONTHS.indexOf(parts[2])
+    if (month < 0 || month % 3 != 0) {
+      return -1
+    }
+    val (day, _, year, hour, min) = parts.drop(1)
+    val sec = parts[6].toInt()
+    return try {
+      val at = LocalDateTime.of(year.toInt(), month / 3 + 1, day.toInt(), hour.toInt(), min.toInt(),
+        minOf(sec, 59)).toEpochSecond(ZoneOffset.UTC) * 1000 + (if (59 < sec) 1000 else 0)
+      maxOf(0, at - now)
+    } catch (err: DateTimeException) {
+      -1
+    }
+  }
 
   // Every response type a point declares, in model order.
   fun declaredMedia(point: Any?): List<String> {
@@ -127,38 +173,66 @@ object Media {
     return headers
   }
 
-  // Bytes, an InputStream or a String, sent as they are. A caller's bare
-  // InputStream is read once, so it is read here, before the first attempt,
-  // within maxBuffer, and a retry sends the same bytes again. Past the bound
-  // the read stops and the call fails before any request.
-  fun rawBody(ctx: KOTLINPACKAGE.core.Context?, body: Any?): Any? {
+  // A caller's bare InputStream is read once, so it is read before the first
+  // attempt, within maxBuffer, and a retry sends the same bytes again. Past the
+  // bound the read stops and the call fails before any request.
+  fun rawBody(ctx: Context?, body: Any?, signal: Future<*>? = null): Any? {
     if (body !is InputStream) {
       return body
     }
     val max = maxBuffer(ctx)
-    val out = java.io.ByteArrayOutputStream()
+    val refuse = { code: String, msg: String -> ctx?.makeError(code, msg) ?: SdkError(code, msg, null) }
+    return try {
+      readStreamWithin(body, max, signal)
+    } catch (err: CancellationException) {
+      throw refuse("request_aborted", "request aborted")
+    } catch (err: IOException) {
+      throw UncheckedIOException(err)
+    } ?: throw refuse("binary_too_large", "A stream given as the body is read into memory before it " +
+      "is sent, and this one is longer than " + Option.path("limit.buffer") + " ($max bytes): send it " +
+      "as client.binary.stream(...), which the binary feature streams.")
+  }
+
+  private fun readWithin(source: InputStream, max: Long): ByteArray? {
+    val out = ByteArrayOutputStream()
     val buf = ByteArray(8192)
-    try {
-      var n = body.read(buf)
-      while (0 <= n) {
-        if (max < out.size().toLong() + n) {
-          body.close()
-          val msg = "A stream given as the body is read into memory before it is sent, and " +
-            "this one is longer than " + Option.path("limit.buffer") + " ($max bytes): send it as " +
-            "client.binary.stream(...), which the binary feature streams."
-          throw ctx?.makeError("binary_too_large", msg)
-            ?: KOTLINPACKAGE.core.SdkError("binary_too_large", msg, null)
-        }
-        out.write(buf, 0, n)
-        n = body.read(buf)
+    var n = source.read(buf)
+    while (0 <= n) {
+      if (max < out.size().toLong() + n) {
+        source.close()
+        return null
       }
-    } catch (e: java.io.IOException) {
-      throw java.io.UncheckedIOException(e)
+      out.write(buf, 0, n)
+      n = source.read(buf)
     }
     return out.toByteArray()
   }
 
-  internal fun maxBuffer(ctx: KOTLINPACKAGE.core.Context?): Long {
+  // A stream's bytes, or null once past `max` of them, read no further. Once
+  // the signal is done it fails, however long the stream stalls: the reading
+  // and the closing each have a thread that nothing waits for.
+  internal fun readStreamWithin(source: InputStream, max: Long, signal: Future<*>?): ByteArray? {
+    if (signal == null) {
+      return readWithin(source, max)
+    }
+    val seen = CompletableFuture<ByteArray?>()
+    val reading = thread(isDaemon = true) {
+      try {
+        seen.complete(readWithin(source, max))
+      } catch (err: Throwable) {
+        seen.completeExceptionally(err)
+      }
+    }
+    try {
+      return awaitUntil(seen, signal)
+    } catch (err: CancellationException) {
+      reading.interrupt()
+      thread(isDaemon = true) { ResultBody.cancel(source) }
+      throw err
+    }
+  }
+
+  internal fun maxBuffer(ctx: Context?): Long {
     val fallback = Transfer.numericOption(
       Option.walk(KOTLINPACKAGE.core.Schema.optspec, Option.path("limit.buffer")), 16777216L)
     return Transfer.numericOption(Option.option(ctx, Option.OPTION["limit.buffer"]), fallback)

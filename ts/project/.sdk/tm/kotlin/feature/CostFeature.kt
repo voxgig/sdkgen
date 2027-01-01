@@ -6,8 +6,9 @@ import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.utility.struct.Struct
 import KOTLINPACKAGE.utility.apiOrigin
 import KOTLINPACKAGE.utility.bareOf
-import KOTLINPACKAGE.utility.opAction
+import KOTLINPACKAGE.utility.linkOf
 import KOTLINPACKAGE.utility.opFileKey
+import KOTLINPACKAGE.utility.opFiled
 import KOTLINPACKAGE.utility.opKeys
 import KOTLINPACKAGE.utility.originOf
 
@@ -308,8 +309,8 @@ class CostFeature : BaseFeature("cost", "0.0.1", true) {
   // What the operation's spend is filed under.
   private fun call(ctx: Context): CostCall {
     val entity = if ("" == ctx.op.entity) "_" else ctx.op.entity
-    val opname = if ("" == ctx.op.name) "_" else ctx.op.name
-    return CostCall(opFileKey(ctx), entity, opname, opAction(ctx))
+    val filed = opFiled(ctx)
+    return CostCall(opFileKey(ctx), entity, filed.op, filed.action)
   }
 
   // Commit one operation's spend: totals, budget, per-op and per-actor
@@ -388,7 +389,8 @@ class CostFeature : BaseFeature("cost", "0.0.1", true) {
     val header = FeatureOptions.foptStr(this.options, "header", "")
     val landed = (res as? Map<*, *>)?.get("url")
     val answered = if (landed is String && "" != landed) landed else url
-    val foreign = null != answered && "" != originOf(answered) && !apiOrigin(ctx, answered)
+    val foreign = null != answered && "" != originOf(answered) &&
+      !apiOrigin(ctx, answered, linkOf(ctx, null))
     if ("" != header && !foreign) {
       val v = headerNum(res, header)
       if (v != null) {

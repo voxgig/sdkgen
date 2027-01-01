@@ -641,7 +641,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
 
     // A call that passes the client's one credential itself needs nothing
     // resolved or refreshed for it.
-    val own = ownNames(ctx)
+    val own = Transfer.transferOf(ctx, fetchdef)?.get("names") as? List<String> ?: ownNames(ctx)
     val owned = owns(own, this.target)
     if (this.lone && owned) {
       registerQuery(this.rootctx!!, url)

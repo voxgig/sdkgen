@@ -33,6 +33,22 @@ class Result(resmap: Map<String, Any?>?) : Cloneable {
     return out
   }
 
+  /** Takes the place of another: whoever holds this one sees what that one holds. */
+  internal fun take(other: Result) {
+    this.ok = other.ok
+    this.status = other.status
+    this.statusText = other.statusText
+    this.headers = other.headers
+    this.body = other.body
+    this.text = other.text
+    this.err = other.err
+    this.resdata = other.resdata
+    this.resmatch = other.resmatch
+    this.paging = other.paging
+    this.streaming = other.streaming
+    this.stream = other.stream
+  }
+
   init {
     val o = Struct.getprop(resmap, "ok")
     if (o is Boolean) {

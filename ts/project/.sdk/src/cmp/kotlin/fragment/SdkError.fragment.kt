@@ -50,6 +50,7 @@ class SdkError(code: String?, msg: String, ctx: Context?) : RuntimeException(msg
     out["result"] = this.result
     out["spec"] = this.spec
     this.resume?.let { out["resume"] = it }
+    this.timeout?.let { out["timeout"] = it }
     return out
   }
 

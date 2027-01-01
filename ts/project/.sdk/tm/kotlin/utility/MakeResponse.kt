@@ -3,6 +3,7 @@ package KOTLINPACKAGE.utility
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Response
 
+@Suppress("UNCHECKED_CAST")
 fun makeResponse(ctx: Context): Response {
   val outResponse = ctx.out["response"]
   if (outResponse is Response) {
@@ -26,16 +27,26 @@ fun makeResponse(ctx: Context): Response {
 
   spec.step = "response"
 
-  utility.resultBasic(ctx)
-  utility.resultHeaders(ctx)
-  utility.resultBody(ctx)
+  try {
+    utility.resultBasic(ctx)
+    utility.resultHeaders(ctx)
+    utility.resultBody(ctx)
 
-  // GraphQL reports failures as a top-level `errors` array under HTTP 200,
-  // so resultBasic's status check never sees them. Lift them here, before
-  // the response transform tries to unwrap data that is not there.
-  utility.graphqlErrors(ctx)
+    // GraphQL reports failures as a top-level `errors` array under HTTP 200,
+    // so resultBasic's status check never sees them. Lift them here, before
+    // the response transform tries to unwrap data that is not there.
+    utility.graphqlErrors(ctx)
 
-  utility.transformResponse(ctx)
+    utility.transformResponse(ctx)
+
+    // A transfer that goes on from what this answer holds, such as a link.
+    val answered = ctx.ctrl.transfer?.get("answered") as? (Context) -> Unit
+    if (result.err == null && answered != null) {
+      answered(ctx)
+    }
+  } catch (err: RuntimeException) {
+    throw abortError(ctx, err)
+  }
 
   if (result.err == null) {
     result.ok = true

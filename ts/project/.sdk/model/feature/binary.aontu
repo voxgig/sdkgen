@@ -191,6 +191,7 @@ main: kit: feature: binary: {
       def: go: { 'indirect.Plugin': 'feature/binary/plugin/indirect/indirect.go' }
       def: php: { 'ProjectNameBinaryIndirectPlugin::plugin': 'feature/binary/plugin/indirect/IndirectPlugin.php' }
       def: java: { 'IndirectPlugin.PLUGIN': 'feature/binary/plugin/indirect/IndirectPlugin.java' }
+      def: kotlin: { binaryIndirect: 'feature/binary/plugin/indirect/IndirectPlugin.kt' }
     }
 
     'session-tus': {
@@ -276,6 +277,7 @@ main: kit: feature: binary: {
       def: go: { 'sessiongraph.Plugin': 'feature/binary/plugin/session-graph/graph.go' }
       def: php: { 'ProjectNameBinarySessionGraphPlugin::plugin': 'feature/binary/plugin/session-graph/GraphPlugin.php' }
       def: java: { 'GraphPlugin.PLUGIN': 'feature/binary/plugin/session_graph/GraphPlugin.java' }
+      def: kotlin: { binarySessionGraph: 'feature/binary/plugin/session-graph/GraphPlugin.kt' }
     }
 
     'session-google': {
@@ -293,6 +295,7 @@ main: kit: feature: binary: {
       def: go: { 'sessiongoogle.Plugin': 'feature/binary/plugin/session-google/google.go' }
       def: php: { 'ProjectNameBinarySessionGooglePlugin::plugin': 'feature/binary/plugin/session-google/GooglePlugin.php' }
       def: java: { 'GooglePlugin.PLUGIN': 'feature/binary/plugin/session_google/GooglePlugin.java' }
+      def: kotlin: { binarySessionGoogle: 'feature/binary/plugin/session-google/GooglePlugin.kt' }
     }
 
     'session-parts': {
@@ -312,6 +315,7 @@ main: kit: feature: binary: {
       def: go: { 'sessionparts.Plugin': 'feature/binary/plugin/session-parts/parts.go' }
       def: php: { 'ProjectNameBinarySessionPartsPlugin::plugin': 'feature/binary/plugin/session-parts/PartsPlugin.php' }
       def: java: { 'PartsPlugin.PLUGIN': 'feature/binary/plugin/session_parts/PartsPlugin.java' }
+      def: kotlin: { binarySessionParts: 'feature/binary/plugin/session-parts/PartsPlugin.kt' }
     }
   }
 

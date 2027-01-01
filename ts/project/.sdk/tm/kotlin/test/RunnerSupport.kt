@@ -878,7 +878,7 @@ object RunnerSupport {
   // The options of a client that sets none, read once.
   private val STARTED: Map<String, Any?> by lazy { ProjectNameSDK.testSDK(null, null).options() }
 
-  private fun turnedOn(opts: Map<String, Any?>, name: String): Boolean {
+  fun turnedOn(opts: Map<String, Any?>, name: String): Boolean {
     val path = pathOf("feature.$name.active")
     return true == (Option.walk(opts, path) ?: Option.walk(STARTED, path))
   }

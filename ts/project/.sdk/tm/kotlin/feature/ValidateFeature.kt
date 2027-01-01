@@ -87,7 +87,8 @@ class ValidateFeature : BaseFeature("validate", "0.0.1", true) {
   // storing the error here rejects the operation before the request is built
   // - the same seam rbac uses one stage earlier through ctx.out["point"].
   override fun preSpec(ctx: Context) {
-    if (!this.active || !this.request) {
+    // A link that the entity's record holds is used with no request of its own.
+    if (!this.active || !this.request || true == ctx.transfer?.get("held")) {
       return
     }
 

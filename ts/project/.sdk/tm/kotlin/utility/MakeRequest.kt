@@ -43,30 +43,29 @@ fun makeRequest(ctx: Context): Response {
 
   spec.step = "prerequest"
 
-  val url = fetchdef["url"]
+  val url = fetchdef["url"] as? String ?: ""
+  val ask = { utility.fetcher(ctx, url, fetchdef) }
+  val ready = ctx.ctrl.transfer?.get("ready") as? Transfer.Ready
   var fetched: Any? = null
   var fetchErr: RuntimeException? = null
   try {
     if (ctx.ctrl.cancelled) {
       throw ctx.makeError("request_aborted", "request aborted")
     }
-    fetched = utility.fetcher(ctx, if (url is String) url else "", fetchdef)
+    fetched = if (ready == null) ask() else ready.ask(ctx, spec.method, ask)
   } catch (err: RuntimeException) {
     fetchErr = err
   }
 
-  // A request that failed once its signal was done failed because of it,
-  // whatever the transport threw for it.
-  if (fetchErr != null && ctx.ctrl.cancelled) {
-    response.err = ctx.makeError("request_aborted", "request aborted")
-  } else if (fetchErr != null) {
-    response.err = fetchErr
+  if (fetchErr != null) {
+    response.err = abortError(ctx, fetchErr)
   } else if (fetched == null) {
     val resmap = linkedMapOf<String, Any?>()
     resmap["err"] = ctx.makeError("request_no_response", "response: undefined")
     response = Response(resmap)
   } else if (fetched is MutableMap<*, *>) {
-    Transfer.registerLocation(ctx, if (url is String) url else "", fetched as Map<String, Any?>)
+    ctx.out["answerUrl"] = (fetched["url"] as? String)?.ifEmpty { null } ?: url
+    Transfer.registerLocation(ctx, url, fetched as Map<String, Any?>)
     response = Response(fetched as MutableMap<String, Any?>)
   } else {
     response.err = ctx.makeError("request_invalid_response", "response: invalid type")
@@ -76,7 +75,7 @@ fun makeRequest(ctx: Context): Response {
   // transport's own report names only itself.
   val failure = (spec.body as? BodyPlan)?.failure
   (spec.body as? BodyPlan)?.release()
-  if (failure != null && response.err != null) {
+  if (failure != null && response.err != null && !ctx.ctrl.cancelled) {
     response.err = failure
   }
 
@@ -85,3 +84,10 @@ fun makeRequest(ctx: Context): Response {
 
   return response
 }
+
+/**
+ * A request that failed once its signal was done failed because of it, whatever
+ * the transport threw for it.
+ */
+internal fun abortError(ctx: Context, err: RuntimeException): RuntimeException =
+  if (ctx.ctrl.cancelled) ctx.makeError("request_aborted", "request aborted") else err

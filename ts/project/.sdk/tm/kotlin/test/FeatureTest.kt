@@ -758,6 +758,30 @@ class FeatureTest {
     assertEquals(2, sent.get())
   }
 
+  // What runs beneath a deadline ends with it: its request, and a retry, which
+  // would ask again for a call that has its answer.
+  @Test
+  fun timeout_aDeadlineEndsTheRequestAndTheRetryItHolds() {
+    assumeFeatures("timeout", "retry")
+    val asked = AtomicInteger()
+    val ended = CompletableFuture<Any?>()
+    val h = fhMake({ _, _, fetchdef ->
+      asked.incrementAndGet()
+      try {
+        (fetchdef["signal"] as java.util.concurrent.Future<*>).get(20, TimeUnit.SECONDS)
+        ended.complete("its signal was done")
+      } catch (e: Exception) {
+        ended.complete(e)
+      }
+      throw RuntimeException("the request was ended")
+    }, fhF(RetryFeature(), fhMap("minDelay", 1, "jitter", false)), fhF(TimeoutFeature(), fhMap("ms", 30)))
+    val res = h.op(fhOp("load"))
+    assertEquals("timeout", fhErrCode(res.err), "expected timeout error, got ${res.err}")
+    assertEquals("its signal was done", ended.get(20, TimeUnit.SECONDS))
+    Thread.sleep(200)
+    assertEquals(1, asked.get(), "attempts")
+  }
+
   // A clock standing at 0 for the calling thread and at `later` for any other.
   private fun workerClock(later: Long): LongSupplier {
     val caller = Thread.currentThread()

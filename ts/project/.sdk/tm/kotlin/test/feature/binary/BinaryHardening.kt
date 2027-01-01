@@ -9,6 +9,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -829,6 +830,8 @@ internal class BinaryHardening(private val t: BinaryTest) {
           val never = CountDownLatch(1)
           val source = sdk.binary.stream(stalled(never), map("size", 0))
           endsAtOnce(t, never) { signal -> t.H(sdk, write).put(source, null, signal) }
+          val bare = CountDownLatch(1)
+          endsAtOnce(t, bare) { signal -> t.H(sdk, write).put(stalled(bare), null, signal) }
         }
 
         add("a stream longer than it declares gives no request the whole of that length") {
@@ -1014,16 +1017,15 @@ internal class BinaryHardening(private val t: BinaryTest) {
 
   // --- the transport block ---------------------------------------------------
 
-  // A raw listener that declares a whole file, sends part of it, and closes;
-  // a range is answered whole, as a 206.
-  private fun earlyBase(media: String): String {
+  // A raw listener, which answers each connection on a thread of its own.
+  private fun rawBase(answer: (Socket) -> Unit): String {
     val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
     open.add(server)
     val accept = Thread {
       while (!server.isClosed) {
         try {
           val socket = server.accept()
-          Thread { early(socket, media) }.start()
+          Thread { answer(socket) }.start()
         } catch (e: IOException) {
           return@Thread
         }
@@ -1034,16 +1036,74 @@ internal class BinaryHardening(private val t: BinaryTest) {
     return "http://127.0.0.1:" + server.localPort
   }
 
+  private fun earlyBase(media: String): String = rawBase { early(it, media) }
+
+  private fun headOf(socket: Socket): String {
+    val input = socket.getInputStream()
+    val head = StringBuilder()
+    while (!head.endsWith("\r\n\r\n")) {
+      val b = input.read()
+      if (b < 0) throw IOException("the client went first")
+      head.append(b.toChar())
+    }
+    return head.toString()
+  }
+
+  // Answers an upload without reading it, and closes: 200 below /done, else 413.
+  private fun unread(socket: Socket) {
+    try {
+      socket.use { one ->
+        val said = if (" /done/" in headOf(one)) "200 OK" else "413 Content Too Large"
+        one.getOutputStream().write(("HTTP/1.1 " + said + "\r\ncontent-type: application/json" +
+          "\r\ncontent-length: 2\r\n\r\n{}").toByteArray(Charsets.ISO_8859_1))
+        one.shutdownOutput()
+        Thread.sleep(300)
+      }
+    } catch (e: Exception) {
+      // The client went first.
+    }
+  }
+
+  // Takes each request whole, and answers those below /late/ after two seconds.
+  private fun slow(socket: Socket, sent: MutableMap<String, String>) {
+    try {
+      socket.use { one ->
+        val head = headOf(one)
+        val length = Regex("\r\ncontent-length: *(\\d+)", RegexOption.IGNORE_CASE).find(head)
+        val body = one.getInputStream().readNBytes(length?.groupValues?.get(1)?.toInt() ?: 0)
+        val late = Regex(" /late/(\\w+)").find(head)?.groupValues?.get(1) ?: return mute(one)
+        sent[late] = t.sha("sha-256", body)
+        Thread.sleep(2000)
+        one.getOutputStream().write(("HTTP/1.1 200 OK\r\ncontent-type: application/json" +
+          "\r\nconnection: close\r\ncontent-length: 2\r\n\r\n{}").toByteArray(Charsets.ISO_8859_1))
+      }
+    } catch (e: Exception) {
+      // The client went first.
+    }
+  }
+
+  // Reads what comes, and never says a word.
+  private fun mute(socket: Socket) {
+    try {
+      socket.use { it.getInputStream().transferTo(OutputStream.nullOutputStream()) }
+    } catch (e: IOException) {
+      // The client went first.
+    }
+  }
+
+  // Runs a transfer that is to end by this limit of its own.
+  private fun lapses(kind: String, ms: Long, run: () -> Unit) {
+    val err = t.refused(run)
+    assertEquals("timeout", err.code, err.message)
+    assertEquals(map("kind", kind, "ms", ms), err.timeout)
+  }
+
+  // Declares a whole file, sends part of it, and closes; a range is answered whole, as
+  // a 206.
   private fun early(socket: Socket, media: String) {
     try {
       socket.use { one ->
-        val input = one.getInputStream()
-        val head = StringBuilder()
-        while (!head.endsWith("\r\n\r\n")) {
-          val b = input.read()
-          if (b < 0) return
-          head.append(b.toChar())
-        }
+        val head = headOf(one)
         val range = Regex("\r\nrange: *bytes=(\\d+)-", RegexOption.IGNORE_CASE).find(head)
         asked.add(range?.groupValues?.get(1) ?: "")
         val start = range?.groupValues?.get(1)?.toInt() ?: 0
@@ -1059,6 +1119,34 @@ internal class BinaryHardening(private val t: BinaryTest) {
     } catch (e: Exception) {
       // The client went first.
     }
+  }
+
+  private fun packed(data: ByteArray): ByteArray = ByteArrayOutputStream().also { out ->
+    GZIPOutputStream(out).use { it.write(data) }
+  }.toByteArray()
+
+  // A listener that answers every request 503: `coded` names the body as gzip, and
+  // any other body never ends.
+  private fun refusalBase(body: ByteArray, coded: Boolean): String {
+    val release = CountDownLatch(1)
+    val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    server.executor = Executors.newCachedThreadPool()
+    server.createContext("/") { ex ->
+      ex.requestBody.readAllBytes()
+      ex.responseHeaders.set("content-type", "text/plain")
+      if (coded) ex.responseHeaders.set("content-encoding", "gzip")
+      ex.sendResponseHeaders(503, if (coded) body.size.toLong() else 0)
+      ex.responseBody.write(body)
+      ex.responseBody.flush()
+      if (!coded) release.await(30, TimeUnit.SECONDS)
+      ex.close()
+    }
+    server.start()
+    open.add(AutoCloseable {
+      release.countDown()
+      server.stop(0)
+    })
+    return "http://127.0.0.1:" + server.address.port
   }
 
   // A listener that sends a whole file at once.
@@ -1231,6 +1319,34 @@ internal class BinaryHardening(private val t: BinaryTest) {
         }
       }
 
+      add("a transfer past a limit of its own says which in its error's timeout") {
+        val sdk = at(stallBase(media(read)), map("idle", 150), mapOf())
+        val err = t.refused { t.H(sdk, read).bytes() }
+        assertEquals("timeout", err.code, err.message)
+        assertEquals(map("kind", "idle", "ms", 150L), err.timeout)
+      }
+
+      add("coded refusal: an error answer keeps its status, compressed or without an end") {
+        val random = java.util.Random(7)
+        val said = "refused: " + String(CharArray(150000) { 'a' + random.nextInt(26) })
+        val whole = packed(said.toByteArray())
+        assertTrue(65536 < whole.size, "packed to " + whole.size)
+        val start = said.substring(0, 65536)
+        for ((body, coded, seen) in listOf(Triple(whole, true, start),
+          Triple("plain text".toByteArray(), true, ""), Triple(start.toByteArray(), false, start))) {
+          val far = refusalBase(body, coded)
+          val sdk = at(far, map("idle", 2000), mapOf())
+          val err = t.refused { t.H(sdk, read).bytes() }
+          assertEquals(503, err.status)
+          assertEquals("request_status", err.code)
+
+          val ctx = sdk.getUtility().makeContext(map("opname", "load"), sdk.getRootCtx())
+          ctx.point = LinkedHashMap(read.point)
+          val res = sdk.getUtility().fetcher(ctx, "$far/file", map("method", "GET")) as Map<String, Any?>
+          assertEquals(seen, res["body"])
+        }
+      }
+
       add("A11: a redirect's body is released, followed or refused") {
         val released = java.util.Collections.synchronizedList(mutableListOf<String>())
         val body = { name: String ->
@@ -1271,6 +1387,79 @@ internal class BinaryHardening(private val t: BinaryTest) {
           data.putAll(select(write))
           data["\$body"] = source
           data
+        }
+      }
+
+      add("an upload answered before it was read whole ends with that answer") {
+        // More than the sockets take at once.
+        val large = ByteArray(1 shl 24)
+        val base = rawBase(::unread)
+        for (status in listOf(413, 200)) {
+          for (opts in if (t.has("stream")) listOf(null, map("size", large.size), map()) else listOf(null)) {
+            val sdk = at(base + (if (200 == status) "/done" else ""), mapOf(), mapOf())
+            val got = try {
+              t.H(sdk, write).put(if (opts == null) large else
+                sdk.binary.stream(ByteArrayInputStream(large), opts))
+              200
+            } catch (err: SdkError) {
+              err.status
+            }
+            // Elsewhere than on Linux a reset can take the answer with it before it is read.
+            assertTrue(status == got ||
+              (-1 == got && !System.getProperty("os.name").startsWith("Linux")), "$opts $got")
+          }
+        }
+      }
+
+      add("an upload from memory runs on past the connect limit while it moves") {
+        val sent = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val base = rawBase { slow(it, sent) }
+        val text = "line\n".repeat(CUT / 5)
+        together(*mapOf("bytes" to WHOLE.copyOf(CUT), "text" to text).map { (form, source) ->
+          {
+            t.H(at("$base/late/$form", map("connect", 1000, "idle", 20000), mapOf()), write).put(source)
+            assertEquals(t.sha("sha-256", source as? ByteArray ?: text.toByteArray()), sent[form])
+            val never = at("$base/never", map("connect", 20000, "idle", 300), mapOf())
+            lapses("idle", 300) { t.H(never, write).put(source) }
+          }
+        }.toTypedArray())
+      }
+
+      add("a connection that is never made ends at the connect limit") {
+        val base = rawBase(::mute).replace("http:", "https:")
+        for (on in listOf(listOf(), listOf("timeout"), listOf("retry", "timeout"))) {
+          if (!on.all(::featured)) continue
+          val sdk = at(base, map("connect", 300, "idle", 20000),
+            map("feature", on.associateWithTo(linkedMapOf<String, Any?>()) { map("active", true) }))
+          val forms = mutableListOf<Any>(FILE)
+          if (t.has("stream")) forms.add(sdk.binary.stream(ByteArrayInputStream(FILE), map("size", FILE.size)))
+          for (form in forms) lapses("connect", 300) { t.H(sdk, write).put(form) }
+        }
+      }
+
+      add("a supplied fetch has the time that an upload from memory may take") {
+        val late = Scripted { _, _, _ ->
+          Thread.sleep(400)
+          answer(200, map("content-type", "application/json"), "{\"id\":\"p1\"}")
+        }
+        for (idle in listOf(20000, 0)) t.H(via(late, map("connect", 100, "idle", idle)), write).put(FILE)
+        val never = Scripted { _, _, _ -> Thread.sleep(20000) }
+        lapses("idle", 200) { t.H(via(never, map("connect", 100, "idle", 200)), write).put(FILE) }
+        if (read != null) {
+          lapses("connect", 100) { t.H(via(never, map("connect", 100, "idle", 20000)), read).bytes() }
+        }
+      }
+
+      add("a call that a limit ends lets its connection go, with a signal or without") {
+        for (signal in listOf(null, java.util.concurrent.CompletableFuture<Any?>())) {
+          val gone = CountDownLatch(1)
+          val base = rawBase {
+            mute(it)
+            gone.countDown()
+          }
+          val sdk = at(base, map("connect", 300, "idle", 300), mapOf())
+          lapses("idle", 300) { t.H(sdk, write).put(FILE, null, map("signal", signal)) }
+          assertTrue(gone.await(20, TimeUnit.SECONDS), "its connection is held, signal $signal")
         }
       }
     }

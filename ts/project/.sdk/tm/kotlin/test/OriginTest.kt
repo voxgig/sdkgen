@@ -12,6 +12,8 @@ import java.net.InetSocketAddress
 import java.net.URLEncoder
 import java.util.Collections
 import java.util.TreeMap
+import java.util.concurrent.Callable
+import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
 import java.util.function.BiFunction
 import java.util.function.Supplier
@@ -688,6 +690,28 @@ class OriginTest {
     val unset = open(map("base", "https://api.example.test"))
     assertFalse(apiOrigin(ctx(unset, map("servers",
       listOf(map("url", "https://{tenant}.example.test")))), "https://acme.example.test/f"))
+  }
+
+  @Test
+  fun bareRequest_thoseThatOneCallSendsAtOnceAreAllKept() {
+    val client = wrapping { { _, _, _ -> map("status", 200) } }
+    val pool = Executors.newFixedThreadPool(8)
+    try {
+      repeat(100) {
+        val ctx = ctx(client, null)
+        val start = CyclicBarrier(8)
+        val urls = (0 until 8).map { "$otherhost/$it" }
+        pool.invokeAll(urls.map { url ->
+          Callable {
+            start.await()
+            bareRequest(ctx, url, map("method", "GET"))
+          }
+        }).forEach { it.get() }
+        for (url in urls) assertEquals(url, bareOf(ctx, url, map())!!["url"])
+      }
+    } finally {
+      pool.shutdown()
+    }
   }
 
   // --- a wrapper that moves or rebuilds a bare request ------------------------

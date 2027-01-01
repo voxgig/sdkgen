@@ -52,6 +52,7 @@ import KOTLINPACKAGE.core.BinaryDelegate
 import KOTLINPACKAGE.core.ProjectNameSDK
 import KOTLINPACKAGE.core.SdkEntity
 import KOTLINPACKAGE.core.SdkError
+import KOTLINPACKAGE.core.Utility
 import KOTLINPACKAGE.feature.BinaryFeature
 import KOTLINPACKAGE.feature.TestFeature
 import KOTLINPACKAGE.utility.struct.Struct
@@ -96,6 +97,8 @@ class BinaryTest {
   private val probe = client()
 
   internal fun config(): Map<String, Any?> = probe.getRootCtx().config!!
+
+  internal fun utility(): Utility = probe.getUtility()
 
   // The plugins this SDK was generated with, as the active feature holds them.
   private val plugins: List<String> = (probe.binaryFeature as BinaryFeature).plugins()
@@ -245,7 +248,8 @@ class BinaryTest {
 
   internal fun call(target: Any, method: String, types: Array<Class<*>>, vararg args: Any?): Any? =
     try {
-      target.javaClass.getMethod(method, *types).invoke(target, *args)
+      // The class of a link of the caller's own is not public, though its methods are.
+      target.javaClass.getMethod(method, *types).apply { isAccessible = true }.invoke(target, *args)
     } catch (e: InvocationTargetException) {
       throw e.cause ?: e
     }
@@ -276,7 +280,7 @@ class BinaryTest {
 
   internal fun tmpdir(): Path = Files.createTempDirectory("binary-test-").also { tmpdirs.add(it) }
 
-  private fun removeTmpdirs() {
+  internal fun removeTmpdirs() {
     synchronized(tmpdirs) {
       for (dir in tmpdirs) {
         try {
@@ -984,18 +988,27 @@ class BinaryTest {
 
   private fun seeded(slot: Slot): ByteArray = ByteArray(STORE) { i -> ((i * 13 + slot.slot.length) and 255).toByte() }
 
-  private fun seeding(slot: Slot, seed: Any?): ProjectNameSDK = ProjectNameSDK.testSDK(
-    linkedMapOf("entity" to linkedMapOf(slot.entity to linkedMapOf("p1" to params(slot.point))),
+  private fun seeding(slot: Slot, seed: Any?, faults: Map<String, Any?>? = null): ProjectNameSDK {
+    val testopts = linkedMapOf<String, Any?>(
+      "entity" to linkedMapOf(slot.entity to linkedMapOf("p1" to params(slot.point))),
       "binary" to linkedMapOf(slot.entity to linkedMapOf("p1" to
-        linkedMapOf((if ("" == slot.slot) "\$body" else slot.slot) to seed)))),
-    RunnerSupport.atPath(linkedMapOf("feature" to linkedMapOf("binary" to linkedMapOf("active" to true)))))
+        linkedMapOf((if ("" == slot.slot) "\$body" else slot.slot) to seed))))
+    val binary = linkedMapOf<String, Any?>("active" to true)
+    if (faults != null) {
+      testopts["net"] = linkedMapOf("body" to faults)
+      binary["attempts"] = 1
+    }
+    return ProjectNameSDK.testSDK(testopts,
+      RunnerSupport.atPath(linkedMapOf("feature" to linkedMapOf("binary" to binary))))
+  }
 
   // A test client whose slot holds the seeded content, served as the point declares.
-  private fun offline(slot: Slot, extra: Map<String, Any?> = mapOf()): ProjectNameSDK {
+  private fun offline(slot: Slot, extra: Map<String, Any?> = mapOf(), faults: Map<String, Any?>? = null):
+    ProjectNameSDK {
     val media = sub(slot.point, "response")["media"] ?: sub(slot.point, "body")["media"]
     val seed = linkedMapOf<String, Any?>("data" to seeded(slot), "type" to (media ?: "application/octet-stream"))
     seed.putAll(extra)
-    return seeding(slot, seed)
+    return seeding(slot, seed, faults)
   }
 
   // What a call answers on a thread of its own, within 20 seconds.
@@ -1115,6 +1128,14 @@ class BinaryTest {
         assertEquals(412, refused { h.put(sdk.binary.bytes(content), linkedMapOf("ifNoneMatch" to "*")) }.status)
         h.put(sdk.binary.bytes(content), linkedMapOf("ifMatch" to before))
         assertFalse(before == h.info()["etag"], "the stored version did not change")
+        assertArrayEquals(content, h.bytes())
+      }
+
+      add(slot, "a fault inside a body strikes the next read, not the answer to a put()") {
+        val sdk = offline(read, faults = linkedMapOf("cut" to linkedMapOf("after" to 3)))
+        val h = H(sdk, slot, both)
+        h.put(sdk.binary.bytes(content))
+        assertEquals("binary_truncated", refused { h.bytes() }.code)
         assertArrayEquals(content, h.bytes())
       }
 
@@ -1282,11 +1303,11 @@ class BinaryTest {
     removeTmpdirs()
   }
 
-  private val harden = BinaryHardening(this)
+  internal val harden = BinaryHardening(this)
 
   internal val resumer = BinaryResume(this, harden)
 
-  private val arguer = BinaryArguments(this, harden)
+  internal val arguer = BinaryArguments(this, harden)
 
   private val sessioner = BinarySessionCases(this, arguer)
 

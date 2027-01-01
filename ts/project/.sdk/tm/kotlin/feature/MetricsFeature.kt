@@ -29,11 +29,14 @@ class MetricsFeature : BaseFeature("metrics", "0.0.1", true) {
     var maxMs = 0L
     // Bytes a file transfer moved, from the first transfer this bucket saw.
     var bytes: MutableMap<String, Any?>? = null
+    // Transfers that went by a link, from the first one.
+    var via: MutableMap<String, Any?>? = null
 
     fun record(): MutableMap<String, Any?> {
       val out: MutableMap<String, Any?> =
         linkedMapOf("count" to count, "ok" to ok, "err" to err, "totalMs" to totalMs, "maxMs" to maxMs)
       bytes?.let { out["bytes"] = LinkedHashMap(it) }
+      via?.let { out["via"] = LinkedHashMap(it) }
       return out
     }
   }
@@ -96,6 +99,10 @@ class MetricsFeature : BaseFeature("metrics", "0.0.1", true) {
         count(this.total, moved)
         count(op, moved)
       }
+      if ("link" == moved?.get("via")) {
+        linked(this.total)
+        linked(op)
+      }
 
       if (sink is Consumer<*>) Pair(this.total.record(), records()) else null
     }
@@ -116,6 +123,12 @@ class MetricsFeature : BaseFeature("metrics", "0.0.1", true) {
     bucket.bytes = bytes
     val way = if ("read" == moved["direction"]) "read" else "written"
     bytes[way] = (bytes[way] as Number).toLong() + (moved["bytes"] as Number).toLong()
+  }
+
+  private fun linked(bucket: MetricsBucket) {
+    val via = bucket.via ?: linkedMapOf<String, Any?>("link" to 0L)
+    bucket.via = via
+    via["link"] = (via["link"] as Number).toLong() + 1
   }
 
   // records copies the counters, under the lock, for a sink to read.

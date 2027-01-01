@@ -1,5 +1,6 @@
 package KOTLINPACKAGE.feature.binary.plugin.session_rufh
 
+import KOTLINPACKAGE.core.BinaryMock
 import KOTLINPACKAGE.feature.BinaryFeature
 import KOTLINPACKAGE.utility.Transfer
 
@@ -22,7 +23,7 @@ private fun integerOf(headers: Map<String, String>, name: String): Long =
   Transfer.headerInteger(mapOf(name to bareItem(headers, name)), name)
 
 /** The binary feature's session-rufh plugin: upload sessions in the IETF draft. */
-class RufhPlugin : BinaryFeature.Dialect {
+class RufhPlugin : BinaryFeature.Dialect, BinaryFeature.LinkDialect {
 
   override val name: String = "session-rufh"
 
@@ -64,6 +65,35 @@ class RufhPlugin : BinaryFeature.Dialect {
       "?0" -> false
       else -> null
     }
+
+  override fun offset(size: Long?) = BinaryFeature.Asked("HEAD", offsetHeaders())
+
+  override fun append(offset: Long, length: Long, size: Long?, last: Boolean) =
+    BinaryFeature.Asked("PATCH", appendHeaders(offset, length, last))
+
+  override fun abandon() = BinaryFeature.Asked("DELETE", offsetHeaders())
+
+  override fun told(answer: BinaryFeature.Answer): BinaryFeature.Told {
+    val headers = answer.headers
+    return BinaryFeature.Told(offsetOf(headers), sizeOf(headers), limitOf(headers) ?: -1L,
+      completeOf(headers))
+  }
+
+  override fun farAsked(method: String, headers: Map<String, String>): BinaryMock.Asked =
+    if ("PATCH" == method) BinaryMock.Asked("append", offsetOf(headers))
+    else BinaryMock.Asked(if ("HEAD" == method) "offset" else "abandon", -1)
+
+  override fun farAnswer(held: BinaryMock.Held): BinaryMock.Answer {
+    val headers = LinkedHashMap<String, Any?>(offsetHeaders())
+    if ("abandon" != held.phase) {
+      headers["upload-offset"] = held.offset.toString()
+      headers["upload-complete"] = if (held.complete) "?1" else "?0"
+    }
+    if ("offset" == held.phase && held.size != null) {
+      headers["upload-length"] = held.size.toString()
+    }
+    return BinaryMock.Answer(if ("append" == held.phase && held.complete) 200 else 204, headers)
+  }
 }
 
 val binarySessionRufh: BinaryFeature.Dialect = RufhPlugin()

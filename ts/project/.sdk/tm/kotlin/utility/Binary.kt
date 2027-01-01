@@ -5,6 +5,7 @@ import java.io.Reader
 import java.nio.ByteBuffer
 import java.util.IdentityHashMap
 
+import KOTLINPACKAGE.core.BinarySource
 import KOTLINPACKAGE.core.BinarySourceBase
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.utility.struct.Struct
@@ -23,6 +24,13 @@ object Sources {
   fun isBytes(value: Any?): Boolean = value is ByteArray || value is ByteBuffer
 
   fun isStream(value: Any?): Boolean = value is InputStream || value is Reader
+
+  /** A source as it is, bytes or text as one, null for anything else. */
+  fun asSource(value: Any?): BinarySourceBase? = when (value) {
+    is BinarySourceBase -> value
+    is ByteArray, is ByteBuffer, is String -> BinarySource(BinarySource.toBytes(value), null, null)
+    else -> null
+  }
 
   fun toBytes(value: Any?): ByteArray = when (value) {
     is ByteArray -> value

@@ -32,12 +32,12 @@ fun makeFetchDef(ctx: Context): MutableMap<String, Any?> {
   fetchdef["headers"] = spec.headers
   ctx.ctrl.signal?.let { fetchdef["signal"] = it }
 
-  if (ctx.transfer != null) {
-    fetchdef["transfer"] = ctx.transfer
+  val transfer = Transfer.transferOf(ctx)
+  if (transfer != null) {
+    fetchdef["transfer"] = transfer
   }
 
   // The core read, without the binary feature, asks for the bytes as stored.
-  val transfer = ctx.transfer
   if (transfer != null && "read" == transfer["direction"] && transfer["receive"] !is Function2<*, *, *>) {
     val headers = linkedMapOf<String, Any?>()
     (fetchdef["headers"] as? Map<*, *>)?.forEach { (k, v) ->
@@ -100,8 +100,13 @@ private fun dropUnusedType(ctx: Context, spec: Spec) {
 
 // A body streamed from its sources: sized where every part is, and opened
 // again for another attempt only where every source can be read again.
-private fun planBody(ctx: Context, plan: BodyPlan, fetchdef: MutableMap<String, Any?>) {
-  fetchdef["body"] = plan.open(ctx)
+internal fun planBody(
+  ctx: Context,
+  plan: BodyPlan,
+  fetchdef: MutableMap<String, Any?>,
+  transfer: MutableMap<String, Any?>? = ctx.transfer,
+) {
+  fetchdef["body"] = plan.open(ctx, transfer)
   val headers = linkedMapOf<String, Any?>()
   (fetchdef["headers"] as? Map<*, *>)?.forEach { (k, v) ->
     if (!"content-length".equals(k.toString(), ignoreCase = true)) headers[k.toString()] = v
@@ -112,6 +117,6 @@ private fun planBody(ctx: Context, plan: BodyPlan, fetchdef: MutableMap<String, 
   }
   fetchdef["headers"] = headers
   if (plan.replayable) {
-    fetchdef["reopen"] = { plan.open(ctx) }
+    fetchdef["reopen"] = { plan.open(ctx, transfer) }
   }
 }
