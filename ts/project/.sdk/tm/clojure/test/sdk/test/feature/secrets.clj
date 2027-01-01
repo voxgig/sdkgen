@@ -1091,7 +1091,7 @@
                (t/is-eq (:came once) ["binary_source_spent" ["FILE"] 2] "a stream without one")
                (t/is-true (str/includes? (str (core/err-msg (:err once))) "(status 401)") "the cause")
                (client/direct (:sdk once) (vs/jm "path" "/thing"))
-               (t/is-eq (count (token-calls (:stub once))) 2 "the next call buys no token")
+               (t/is-eq (count (token-calls (:stub once))) 2 "the next call refreshes no token")
                (credential-is (:auth (second (api-calls (:stub once)))) "ACCESS02" "the next call")
 
                (t/is-eq (pop (:came (sent-again {}))) [200 ["none" "none"]] "no body"))))

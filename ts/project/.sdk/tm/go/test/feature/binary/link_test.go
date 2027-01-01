@@ -794,7 +794,7 @@ var linkReads = []linkTest{
 		}
 	}},
 
-	{name: "a link's own credential is sent as it states it, and its refusal buys no token", feature: "secrets", run: func(t *testing.T, s *linkWorld) {
+	{name: "a link's own credential is sent as it states it, and its refusal refreshes no token", feature: "secrets", run: func(t *testing.T, s *linkWorld) {
 		if nil == testsupport.AtHome(core.ToMapAny(binaryConfig["options"]))["auth"] {
 			t.Skip("this SDK declares no credential")
 		}
@@ -822,14 +822,14 @@ var linkReads = []linkTest{
 				headers[name] = stated
 			}
 		}
-		url, bought := theirs.Replace(sent.url), 0
+		url, refreshed := theirs.Replace(sent.url), 0
 		if url == sent.url && 0 == len(headers) {
 			t.Fatal("no credential is sent")
 		}
 		s.states = func(int) map[string]any { return map[string]any{"url": s.api + url, "headers": headers} }
 		s.hands = func(_ int, w http.ResponseWriter, r *http.Request) bool {
 			if "/token" == r.URL.Path {
-				bought++
+				refreshed++
 				w.Header().Set("Content-Type", "application/json")
 				w.Write([]byte(`{"access_token":"cred-y1Le3Mn6"}`))
 			}
@@ -838,8 +838,8 @@ var linkReads = []linkTest{
 		refusing(s, 401, 401, 401)
 		_, h := s.on(t, client)
 		s.clear()
-		if _, err := h.Bytes(bg(), nil, nil); nil == err || 0 != bought || 1+s.asks() != s.counts()[1] {
-			t.Errorf("%v, %d token(s), %v", err, bought, s.counts())
+		if _, err := h.Bytes(bg(), nil, nil); nil == err || 0 != refreshed || 1+s.asks() != s.counts()[1] {
+			t.Errorf("%v, %d token(s), %v", err, refreshed, s.counts())
 		}
 		for _, req := range s.seen(&s.took) {
 			if url != req.url || slices.ContainsFunc(ownSecrets[:3], func(one string) bool { return strings.Contains(jsonText(req.headers), one) }) {

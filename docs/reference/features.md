@@ -2909,10 +2909,10 @@ that reads the offset of an upload session passes where `GET` is allowed. The
 deadline of `timeout` holds the request for the link, while `connect` and
 `idle` hold the file. The idempotency key goes with the request for the link
 alone, and a link asked for again goes under a new key. A `401` at another
-origin buys no new token from `secrets`, nor does one to a link that states a
-credential of its own. A fetch wrapper of your own that adds a header to every
-request makes a request to another origin fail with `binary_link_refused`:
-that request goes as it was built, or not at all.
+origin starts no token refresh in `secrets`, nor does one to a link that
+states a credential of its own. A fetch wrapper of your own that adds a header
+to every request makes a request to another origin fail with
+`binary_link_refused`: that request goes as it was built, or not at all.
 
 ### Upload sessions
 

@@ -50,7 +50,7 @@ class LinkTest extends TestCase
         'a link is found in the answer to each request, in a header too' => ['readFromHeader', 'again'],
         'a link relative to a redirected answer is at the place it came from' => ['readRelative', 'again'],
         'at the API a link replaces what the client states, and no hosts hold it' => ['readAtApi'],
-        'a link states a credential of its own, whose refusal buys no token' => ['readCredential', 'secrets'],
+        'a link states a credential of its own, whose refusal refreshes no token' => ['readCredential', 'secrets'],
         'a wrapper that builds each request anew leaves the file outside the deadline' => ['readAnew', 'timeout'],
         'what a wrapper sends once its call is over is as bare' => ['readLate'],
         'of the endpoints of an operation, the one that states the link is asked' => ['readRouted', 'again'],
