@@ -198,7 +198,6 @@ class ProjectNameResponseStream implements \IteratorAggregate, \JsonSerializable
         $this->chunks = [];
         if (null !== $this->handle) {
             curl_multi_remove_handle($this->multi, $this->handle);
-            curl_close($this->handle);
             curl_multi_close($this->multi);
             $this->handle = null;
         }

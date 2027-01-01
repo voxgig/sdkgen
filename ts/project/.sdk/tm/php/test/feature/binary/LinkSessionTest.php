@@ -423,6 +423,18 @@ class LinkSessionTest extends TestCase
         $this->assertSame($raw->getMessage(), $err->getMessage());
     }
 
+    // Xdebug's develop mode holds the last eight exceptions, with what their callers held.
+    private static function collect(): void
+    {
+        for ($n = 0; $n < 8; $n++) {
+            try {
+                throw new \Exception();
+            } catch (\Exception) {
+            }
+        }
+        gc_collect_cycles();
+    }
+
     private function forgotten(LinkSite $s): void
     {
         $client = $s->client(self::STEPS);
@@ -436,11 +448,11 @@ class LinkSessionTest extends TestCase
                 $held[$i][1]->put(self::file());
             }
         }
-        gc_collect_cycles();
+        self::collect();
         $this->assertCount(2, $open->getValue($client->_binary));
         // One that is gone goes from the list as the next comes.
         $held = [];
-        gc_collect_cycles();
+        self::collect();
         $s->before = 4;
         $s->plan(afresh: true);
         $held = $this->halved($s, $client);
