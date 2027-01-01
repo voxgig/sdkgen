@@ -3178,12 +3178,12 @@ to wait counts as done.
 An API can refuse to complete an upload because it lacks a part. Where it has
 an operation that lists the parts it holds, `send()` reads that list after a
 `4xx` other than `401`, `403`, `404`, and `410`, sends the missing parts once
-more, and completes again. It reads every page of the list where
-[`paging`](#paging) is active, and else the first, so a part on a later page
-goes again. A second refusal fails with `binary_parts_incomplete`, which names
-the parts. So does the first one where the source is a stream, which can give
-no part but its last again. In every other case the API's refusal is the
-error.
+more, and completes again. It reads each page of the list that
+[`paging`](#paging) finds, and without that feature the first alone. A part on
+a page that it does not read goes again. A second refusal fails with
+`binary_parts_incomplete`, which names the parts. So does the first one where
+the source is a stream, which can give no part but its last again. In every
+other case the API's refusal is the error.
 
 **The token.** Beside what the token of [any session](#upload-sessions) holds,
 `token()` states `part`, the size of the parts, and `parts`, what the
