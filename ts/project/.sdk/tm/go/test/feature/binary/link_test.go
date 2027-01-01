@@ -679,6 +679,18 @@ var linkReads = []linkTest{
 		}
 	}},
 
+	{name: "an operation that goes without a key is asked again without one", again: true, run: func(t *testing.T, s *linkWorld) {
+		refusing(s, 403)
+		_, h := s.on(t, s.client(t, nil, nil))
+		if _, err := h.Bytes(bg(), nil, nil); nil != err {
+			t.Fatal(err)
+		}
+		asked := s.seen(&s.asked)
+		if !maps.EqualFunc(asked[0].headers, asked[1].headers, func([]string, []string) bool { return true }) {
+			t.Errorf("asked with %v, then %v", asked[0].headers, asked[1].headers)
+		}
+	}},
+
 	{name: "a link is found in the answer to each request, in a header too", again: true, run: func(t *testing.T, s *linkWorld) {
 		onLinks(t, s.ref, map[string]any{"url": "header:x-link"}, func(s *linkWorld) {
 			refusing(s, 403)
@@ -1142,6 +1154,11 @@ var linkWrites = []linkTest{
 			refused(t, err, "binary_source_refused")
 			if !strings.Contains(err.Error(), name) || -1 != statusOfErr(err) || !from.wasClosed() {
 				t.Errorf("%s: %v, status %d, closed %v", name, err, statusOfErr(err), from.wasClosed())
+			}
+		}
+		for _, req := range s.seen(&s.took) {
+			if 0 == req.length {
+				t.Error("a file of no bytes is sent")
 			}
 		}
 	}},
@@ -1705,6 +1722,39 @@ var ownLinks = []kase{
 		}
 	})},
 
+	{"its URL is the one that a browser reads in the same text", ownLink(func(t *testing.T, _ *linkWorld, _ string) {
+		client := sdk.TestSDK(nil, atPath(map[string]any{"feature": map[string]any{"binary": map[string]any{"active": true}}}))
+		for text, url := range map[string]string{
+			"HTTPS://Files.example.test:443/a b/é\\take?sig='\"é": "https://files.example.test/a%20b/%C3%A9/take?sig=%27%22%C3%A9",
+			"https://files.example.test?sig=1":                    "https://files.example.test/?sig=1",
+		} {
+			if _, err := linkTo(t, client, text, nil).Put(bg(), "take", nil, nil); nil != err {
+				t.Fatal(err)
+			}
+			if got, err := linkTo(t, client, url, nil).Bytes(bg(), nil, nil); nil != err || "take" != string(got) {
+				t.Errorf("%s: %q, %v", text, got, err)
+			}
+		}
+		if _, err := linkTo(t, client, "https://files.example.test:80/?sig=1", nil).Bytes(bg(), nil, nil); 404 != statusOfErr(err) {
+			t.Errorf("at another port: %v", err)
+		}
+	})},
+
+	{"what the client allows holds it as it holds Direct()", ownLink(func(t *testing.T, s *linkWorld, url string) {
+		for name, allowed := range map[string]string{"op": "load", "method": "PUT"} {
+			client := ownClient(t, s.api, nil, nil, map[string]any{"allow": map[string]any{name: []any{allowed}}})
+			raw, _ := client.Direct(map[string]any{"path": "/thing"})
+			want, _ := raw["err"].(error)
+			_, err := linkTo(t, client, url, nil).Bytes(bg(), nil, nil)
+			if nil == err || code(want) != code(err) || ("op" == name && want.Error() != err.Error()) {
+				t.Errorf("%s: %v, as %v", name, err, want)
+			}
+		}
+		if [2]int{} != s.counts() {
+			t.Errorf("requests %v", s.counts())
+		}
+	})},
+
 	{"its first refusal is final, and its error shows none of it", ownLink(func(t *testing.T, s *linkWorld, url string) {
 		s.holds = func(_ int, w http.ResponseWriter, r *http.Request) bool {
 			w.Header().Set("Content-Type", "text/plain")
@@ -1735,6 +1785,39 @@ var ownLinks = []kase{
 		}
 	})},
 }
+
+type foundKey struct{}
+
+func (*foundKey) Lookup(string) (string, bool, error) { return ownUser, true, nil }
+
+func (*foundKey) Describe() string { return "the case" }
+
+var ownAtApi = kase{"at the API it carries what Direct() sends, a provider's credential among it", ownLink(func(t *testing.T, s *linkWorld, _ string) {
+	if nil == testsupport.AtHome(core.ToMapAny(binaryConfig["options"]))["auth"] {
+		t.Skip("this SDK declares no credential")
+	}
+	client := ownClient(t, s.api, nil, map[string]any{"secrets": map[string]any{"active": true, "providers": []any{&foundKey{}}}},
+		map[string]any{"auth": map[string]any{"active": true}})
+	client.Direct(map[string]any{"path": "/files/take"})
+	if got, err := linkTo(t, client, s.api+"/files/take", nil).Bytes(bg(), nil, nil); nil != err || !bytes.Equal(got, linkFile) {
+		t.Fatalf("%d byte(s), %v", len(got), err)
+	}
+	sent, signer := s.seen(&s.took), ""
+	if schemes, _ := binaryConfig["schemes"].([]any); 0 < len(schemes) {
+		signer = fmt.Sprint(vsGet(schemes[0], "hmac", "header"))
+	}
+	for _, req := range sent {
+		req.headers.Del("Accept")
+		req.headers.Del("Accept-Encoding")
+		// A signature is of its one request.
+		if "" != req.headers.Get(signer) {
+			req.headers.Set(signer, "")
+		}
+	}
+	if raw, own := sent[0], sent[1]; raw.url != own.url || jsonText(raw.headers) != jsonText(own.headers) {
+		t.Errorf("it is asked at %s with %v, and not at %s with %v", own.url, own.headers, raw.url, raw.headers)
+	}
+})}
 
 var ownSaves = []kase{
 	{"a kept part's token names the link, and goes on by one signed anew", ownLink(func(t *testing.T, s *linkWorld, url string) {
@@ -1799,6 +1882,9 @@ func TestBinaryLink(t *testing.T) {
 	cases := ownLinks
 	if has["fs"] && has["resume"] {
 		cases = append(slices.Clone(cases), ownSaves...)
+	}
+	if featured("secrets") {
+		cases = append(slices.Clone(cases), ownAtApi)
 	}
 	runBlock(t, "link", cases)
 }

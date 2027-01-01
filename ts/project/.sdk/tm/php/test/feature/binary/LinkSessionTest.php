@@ -350,6 +350,12 @@ class LinkSessionTest extends TestCase
                 $h->put($make());
             }
         }
+        [, $h] = self::opened($s, $client);
+        $token = null;
+        $h->put(self::file(), null, ['progress' => function () use (&$token, $h): void {
+            $token ??= $h->token();
+        }]);
+        $client->binary()->abort($token);
         $this->assertNotEmpty($bodies);
         $this->assertNotContains(false, self::released($bodies));
         foreach (self::has('stream') ? [false, true] : [] as $leaves) {
@@ -409,6 +415,12 @@ class LinkSessionTest extends TestCase
         $this->assertTrue($s->session()->gone);
         $this->assertBare($s->took()[0], ...self::SENT);
         $this->assertSame([null, null], [$other->token(), $h->token()]);
+
+        // One of no slot is ended as direct() asks, where the client allows that.
+        $client = $s->client([], [], ['allow' => ['op' => ['load']]]);
+        $raw = $client->direct(['path' => '/thing'])['err'];
+        $err = self::refused(fn () => $client->binary()->abort(['entity' => 'link', 'slot' => ''] + $token));
+        $this->assertSame($raw->getMessage(), $err->getMessage());
     }
 
     private function forgotten(LinkSite $s): void

@@ -258,12 +258,19 @@ def _(s):
             fetchdef["body"].read(1000)
             return {"status": 400, "statusText": "Bad Request", "headers": {}, "body": ""}, None
         answer, err = fetch(ctx, url, fetchdef)
-        answers.append((answer or {}).get("body"))
+        if answer is not None and url.startswith(s.far):
+            # One that closes at its end by itself would tell nothing.
+            body = answer["body"]
+            answers.append(io.BytesIO(body.encode() if isinstance(body, str) else body.read()))
+            answer = {**answer, "body": answers[-1]}
         return answer, err
     client = wrapped(s.client(ONCE), watched)
     for _name, make, _again, sized in sources(s, FILE):
         if sized:
             _on(s, client)[1].put(make(client))
+    (_ent, h), token = _on(s, client), {}
+    h.put(FILE, None, {"progress": lambda _at: token or token.update(h.token())})
+    client.binary.abort(token)
     for leaves in ([], [True]) if has("stream") else ():
         stream = Let(*[FILE[at:at + 50000] for at in range(0, SIZE, 50000)])
         _ent, h = _on(s, client)
@@ -275,7 +282,7 @@ def _(s):
         else:
             put()
         assert 1 == stream.released
-    assert all(body.closed for body in answers if hasattr(body, "closed"))
+    assert answers and all(body.closed for body in answers)
 
 
 @CASES.add("what an upload leaves on its call does not grow with its appends")
@@ -309,6 +316,11 @@ def _(s):
     assert ["DELETE"] == [req.method for req in s.took] and s.far_end.of().gone
     bare(s.took[0], *SENT)
     assert other.token() is None and h.token() is None
+
+    # One of no slot is ended as direct() asks, where the client allows that.
+    client = s.client(allow={"op": ["load"]})
+    raw = client.direct({"path": "/thing"})["err"]
+    assert str(raw) == str(refused(lambda: client.binary.abort({**token, "entity": "link", "slot": ""})))
 
 
 @CASES.add("a client holds nothing of an upload that is done, or whose entity is gone")

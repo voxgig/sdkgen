@@ -550,6 +550,15 @@ var sessionTests = []sessionTest{
 		}
 		took := s.seen(&s.took)
 		bare(t, took[len(took)-1], sessionHeaders...)
+
+		// One of no slot is ended as Direct() asks, where the client allows that.
+		client = ownClient(t, s.api, nil, nil, map[string]any{"allow": map[string]any{"op": []any{"load"}}})
+		raw, _ := client.Direct(map[string]any{"path": "/thing"})
+		want, _ := raw["err"].(error)
+		err := client.Binary.Abort(bg(), merged(token, map[string]any{"entity": "link", "slot": ""}), nil)
+		if nil == err || want.Error() != err.Error() {
+			t.Errorf("one of no slot: %v, as %v", err, want)
+		}
 	}},
 
 	{name: "a client holds nothing of an upload that is done, or whose entity is gone", run: func(t *testing.T, s *sessionWorld) {

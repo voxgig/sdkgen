@@ -43,6 +43,7 @@ class LinkTest extends TestCase
         'an error shows no bytes of an answer, nor a place that it names' => ['readQuoted'],
         'a save is held to the digest that its link states' => ['saveDigest', 'fs', 'resume', 'digest'],
         'a link asked for again goes under another key of the feature' => ['readKeyed', 'idempotency', 'again'],
+        'an operation that goes without a key is asked again without one' => ['readUnkeyed', 'again'],
         'a link is found in the answer to each request, in a header too' => ['readFromHeader', 'again'],
         'a link relative to a redirected answer is at the place it came from' => ['readRelative', 'again'],
         'at the API a link replaces what the client states, and no hosts hold it' => ['readAtApi'],
@@ -77,7 +78,10 @@ class LinkTest extends TestCase
         'each thing that holds a file is sent as the link says, and it answers the link' => ['ownSent'],
         'an empty type or method counts as none' => ['ownEmpty'],
         'its end is a time, or counts from when the link was made' => ['ownEnd'],
+        'its URL is the one that a browser reads in the same text' => ['ownText'],
         'its first refusal is final, and its error shows none of it' => ['ownRefused'],
+        'what the client allows holds it as it holds direct()' => ['ownAllowed'],
+        'at the API it carries what direct() sends, the credential of a provider too' => ['ownProvided', 'secrets'],
         'in test mode what is put at a URL is read there, and is in no slot' => ['ownMocked'],
         'the token of a kept part names the link, and goes on by one signed anew' => ['ownToken', 'fs', 'resume'],
         'the token that its error carries goes on in another client' => ['ownErrorToken', 'fs', 'resume'],
@@ -466,6 +470,15 @@ class LinkTest extends TestCase
             array_map(fn (\stdClass $req) => $req->headers['x-once'] ?? null, $s->asked()));
     }
 
+    private function readUnkeyed(LinkSite $s): void
+    {
+        $s->plan(holds: [1 => ['say', 403]]);
+        [, $h] = $s->on($s->client());
+        $this->assertRead($h);
+        [$first, $next] = array_map(fn (\stdClass $req): array => array_keys($req->headers), $s->asked());
+        $this->assertSame($first, $next);
+    }
+
     private function readFromHeader(LinkSite $s): void
     {
         $by = new LinkSite($s->ref, ['url' => 'header:x-link']);
@@ -739,6 +752,7 @@ class LinkTest extends TestCase
             $this->assertStringNotContainsString($lost->getMessage(), self::quoted($err), $why);
             // A request that the far end took for a whole one would store a cut file.
             $this->assertNotContains(true, array_column($s->took(), 'whole'), $why);
+            $this->assertNotContains('0', array_column(array_column($s->took(), 'headers'), 'content-length'), $why);
         }
     }
 
@@ -853,6 +867,10 @@ class LinkTest extends TestCase
         $s->plan(holds: [['signal']]);
         self::refused(fn () => $h->put(LinkFar::file(), null, ['signal' => $s->signal()]), 'request_aborted');
         $this->assertSame([$s->asks(), 1], $s->counts());
+        $begun = 0;
+        self::hooked($client, function (string $stage) use (&$begun): void {
+            $begun += 'PrePoint' === $stage ? 1 : 0;
+        });
         // A stream that is no source of the SDK's is read whole before a link is asked for.
         foreach ([[fn (object $given) => $given, [0, 0]],
             ...(self::has('stream') ? [[$client->binary()->stream(...), [$s->asks(), 1]]] : [])] as [$make, $counts]) {
@@ -864,6 +882,7 @@ class LinkTest extends TestCase
             self::refused(fn () => $h->put($source, null, ['signal' => $s->signal()]), 'request_aborted');
             $this->assertSame($counts, $s->counts());
         }
+        $this->assertSame(self::has('stream') ? 2 : 1, $begun, 'a call that is no run of the pipeline');
     }
 
     private function sendEnd(LinkSite $s): void
@@ -1026,6 +1045,49 @@ class LinkTest extends TestCase
         $over = $by->link($s->url, ['expires' => new \DateTimeImmutable('-1 hour')]);
         self::refused(fn () => $over->bytes(), 'binary_link_expired');
         $this->assertCount(2, $s->took());
+    }
+
+    private function ownText(LinkSite $s): void
+    {
+        $by = $s->offline()->binary();
+        foreach ([["HTTPS://Files.example.test:443/a b/\u{e9}\\take?sig='\"\u{e9}",
+            'https://files.example.test/a%20b/%C3%A9/take?sig=%27%22%C3%A9'],
+            ['https://files.example.test?sig=1', 'https://files.example.test/?sig=1']] as [$text, $url]) {
+            $by->link($text)->put('take');
+            $this->assertSame('take', $by->link($url)->bytes(), $text);
+        }
+        $other = $by->link('https://files.example.test:80/?sig=1');
+        $this->assertSame(404, self::refused(fn () => $other->bytes())->status);
+    }
+
+    private function ownAllowed(LinkSite $s): void
+    {
+        foreach ([['op' => ['load']], ['method' => ['PUT']]] as $allow) {
+            $client = $s->client([], [], ['allow' => $allow]);
+            $raw = $client->direct(['path' => '/thing'])['err'];
+            $err = self::refused(fn () => $client->binary()->link($s->url)->bytes());
+            // A method that it does not allow is refused before direct() has a request to send.
+            $this->assertSame([$raw->sdk_code, str_replace(': prepare: ', ': direct: ', $raw->getMessage())],
+                [$err->sdk_code, $err->getMessage()]);
+        }
+        $this->assertSame([0, 0], $s->counts());
+    }
+
+    private function ownProvided(LinkSite $s): void
+    {
+        if (!self::authed()) {
+            $this->markTestSkipped('this SDK declares no credential');
+        }
+        $found = ['lookup' => fn (string $name): string => self::SECRETS[0], 'describe' => fn (): string => 'the case'];
+        $client = $s->client([], ['secrets' => ['active' => true, 'providers' => [$found]]],
+            ['auth' => ['active' => true]]);
+        $client->direct(['path' => '/files/take']);
+        $this->assertRead($client->binary()->link($s->api . '/files/take'));
+        // A signature is of its one request.
+        $signer = strtolower(self::config()['schemes'][0]['hmac']['header'] ?? '');
+        [$raw, $own] = array_map(fn (\stdClass $req): array => [$req->url, isset($req->headers[$signer]),
+            array_diff_key($req->headers, [$signer => 1, 'accept' => 1, 'accept-encoding' => 1])], $s->took());
+        $this->assertSame($raw, $own);
     }
 
     private function ownRefused(LinkSite $s): void

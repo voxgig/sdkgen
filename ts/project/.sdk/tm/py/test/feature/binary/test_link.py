@@ -295,6 +295,22 @@ def _(s):
     assert [True] == [body.closed for body in bodies]
 
 
+@READS.add("an answer that comes once its call is given up on is let go")
+def _(s):
+    client, signal = s.client(), threading.Event()
+    _ent, h = s.on(client)
+    bodies = _bodies(s, client)
+
+    def late(fetch, ctx, url, fetchdef):
+        answer, err = fetch(ctx, url, fetchdef)
+        if url.startswith(s.far):
+            signal.set()
+        return answer, err
+    wrapped(client, late)
+    refused(lambda: h.bytes(None, {"signal": signal}), "request_aborted")
+    assert [True] == [body.closed for body in bodies]
+
+
 @READS.add("an error shows no bytes of an answer, nor a place that it names")
 def _(s):
     s.holds = lambda _n, at: at.say(500, {
@@ -343,6 +359,15 @@ def _(s):
         "active": True, "header": "X-Once", "methods": [s.ref["point"]["method"]], "keygen": key}}))
     assert FILE == h.bytes()
     assert ["key1", "key2"] == [req.headers.get("x-once") for req in s.asked]
+
+
+@READS.add("an operation that goes without a key is asked again without one", "again")
+def _(s):
+    s.holds = _refusing(403)
+    _ent, h = s.on(s.client())
+    assert FILE == h.bytes()
+    first, again = [sorted(req.headers) for req in s.asked]
+    assert first == again
 
 
 @READS.add("a link is found in the answer to each request, in a header too", "again")
@@ -623,6 +648,7 @@ def _(s):
         source = client.binary.stream(stream, None if size is None else {"size": size})
         err = refused(lambda: h.put(source), "binary_source_refused")
         assert why in str(err) and -1 == err.status and "/local" not in quoted(err), why
+    assert 0 not in [req.length for req in s.took], "a file of no bytes is sent"
 
 
 @WRITES.add("a stream that is not read to its end is let go at each end of its call", "stream")
@@ -725,12 +751,15 @@ def _(s):
         signal.set()
         on.wait(10)
         return b""
-    s.holds = None
+    s.holds, begun = None, []
+    hooked(client, lambda stage, _ctx: "PrePoint" == stage and begun.append(stage))
     for make in (lambda given: given, *([client.binary.stream] if has("stream") else [])):
         signal.clear()
         stream = Let(FILE[:9], stalls)
         _ent, h = s.on(client)
+        begun.clear()
         refused(lambda: in_time(lambda: h.put(make(stream), None, {"signal": signal})), "request_aborted")
+        assert 1 == len(begun), "a call that is no run of the pipeline"
     on.set()
 
 
@@ -872,6 +901,43 @@ def _(s):
         else:
             assert FILE == by.bytes(), end
     assert 2 == len(s.took)
+
+
+@OWN.add("its URL is the one that a browser reads in the same text")
+def _(s):
+    by = s.offline().binary
+    for text, url in (("HTTPS://Files.example.test:443/a b/\u00e9\\take?sig='\"\u00e9",
+                       "https://files.example.test/a%20b/%C3%A9/take?sig=%27%22%C3%A9"),
+                      ("https://files.example.test?sig=1", "https://files.example.test/?sig=1")):
+        by.link(text).put(b"take")
+        assert b"take" == by.link(url).bytes(), text
+    assert 404 == refused(by.link("https://files.example.test:80/?sig=1").bytes).status
+
+
+@OWN.add("what the client allows holds it as it holds direct()")
+def _(s):
+    for allow in ({"op": ["load"]}, {"method": ["PUT"]}):
+        client = s.client(allow=allow)
+        raw = client.direct({"path": "/thing"})["err"]
+        err = refused(client.binary.link(s.url).bytes)
+        assert (getattr(raw, "code", None) or None) == (getattr(err, "code", None) or None)
+        assert "op" not in allow or str(raw) == str(err)
+    assert (0, 0) == s.counts()
+
+
+@OWN.add("at the API it carries what direct() sends, a provider's credential among it", "secrets")
+def _(s):
+    if not AUTH:
+        pytest.skip("this SDK declares no credential")
+    found = {"lookup": lambda _name: SECRETS[0], "describe": lambda: "the case"}
+    client = s.client(None, {"secrets": {"active": True, "providers": [found]}}, auth={"active": True})
+    client.direct({"path": "/files/take"})
+    assert FILE == client.binary.link(s.api + "/files/take").bytes()
+    # A signature is of its one request.
+    signer = str((((CONFIG.get("schemes") or [{}])[0] or {}).get("hmac") or {}).get("header")).lower()
+    raw, own = [(req.url, {name: signer == name or value for name, value in req.headers.items()
+                           if name not in ("accept", "accept-encoding")}) for req in s.took]
+    assert raw == own
 
 
 @OWN.add("its first refusal is final, and its error shows none of it")
