@@ -338,10 +338,10 @@ final class LinkSession {
       Reply reply = ask("append", this.dialect.append(offset, length, this.size, last),
           cursor.slice(offset, length));
       // An answer that does not say how far it got is as good as lost.
-      RuntimeException err = reply.err() == null && Transfer.UNFIT == reply.told().offset()
-          ? BinarySession.unfit(this.ctx) : reply.err();
-      return new BinarySession.Said(reply.told().offset(), reply.told().complete(), err,
-          reply.after());
+      return reply.err() == null && Transfer.UNFIT == reply.told().offset()
+          ? new BinarySession.Said(-1, null, BinarySession.unfit(this.ctx), null)
+          : new BinarySession.Said(reply.told().offset(), reply.told().complete(), reply.err(),
+              reply.after());
     }
 
     @Override

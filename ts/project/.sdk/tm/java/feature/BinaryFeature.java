@@ -258,7 +258,24 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     default boolean partial(int status) {
       return false;
     }
+
+    /** The far end of a session, as a mock plays it: what a request asks of it. */
+    FarAsked farAsked(String method, Map<String, String> headers);
+
+    FarAnswer farAnswer(FarHeld held);
   }
+
+  /** A phase is `offset`, `append` or `abandon`; an append starts at its offset. */
+  public record FarAsked(String phase, long offset) {}
+
+  /**
+   * A session as its far end holds it when it answers. `record` is what one
+   * that is complete answers with.
+   */
+  public record FarHeld(String phase, long offset, Long size, boolean complete, String expires,
+      Object record) {}
+
+  public record FarAnswer(int status, Map<String, Object> headers, Object json) {}
 
   /** The digest plugin: SHA-256 and SHA-512. */
   public interface Digests extends Plugin {

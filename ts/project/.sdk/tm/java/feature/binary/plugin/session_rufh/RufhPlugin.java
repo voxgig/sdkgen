@@ -14,7 +14,7 @@ import JAVAPACKAGE.utility.Transfer;
  * (interop version 11): appends carry Upload-Offset and Upload-Complete, the
  * last one true, and a server's Upload-Limit max-append-size bounds each.
  */
-public final class RufhPlugin implements BinaryFeature.Dialect {
+public final class RufhPlugin implements BinaryFeature.Dialect, BinaryFeature.LinkDialect {
 
   public static final RufhPlugin PLUGIN = new RufhPlugin();
 
@@ -106,5 +106,47 @@ public final class RufhPlugin implements BinaryFeature.Dialect {
       }
     }
     return -1;
+  }
+
+  @Override
+  public BinaryFeature.Asked offset(Long size) {
+    return new BinaryFeature.Asked("HEAD", offsetHeaders());
+  }
+
+  @Override
+  public BinaryFeature.Asked append(long offset, long length, Long size, boolean last) {
+    return new BinaryFeature.Asked("PATCH", appendHeaders(offset, length, last));
+  }
+
+  @Override
+  public BinaryFeature.Asked abandon() {
+    return new BinaryFeature.Asked("DELETE", offsetHeaders());
+  }
+
+  @Override
+  public BinaryFeature.Told told(BinaryFeature.Answer answer) {
+    Map<String, String> headers = answer.headers();
+    return new BinaryFeature.Told(offsetOf(headers), sizeOf(headers), limitOf(headers),
+        completeOf(headers), null);
+  }
+
+  @Override
+  public BinaryFeature.FarAsked farAsked(String method, Map<String, String> headers) {
+    return "PATCH".equals(method) ? new BinaryFeature.FarAsked("append", offsetOf(headers))
+        : new BinaryFeature.FarAsked("HEAD".equals(method) ? "offset" : "abandon", -1);
+  }
+
+  @Override
+  public BinaryFeature.FarAnswer farAnswer(BinaryFeature.FarHeld held) {
+    Map<String, Object> headers = new LinkedHashMap<>(offsetHeaders());
+    if (!"abandon".equals(held.phase())) {
+      headers.put("upload-offset", String.valueOf(held.offset()));
+      headers.put("upload-complete", held.complete() ? "?1" : "?0");
+    }
+    if ("offset".equals(held.phase()) && held.size() != null) {
+      headers.put("upload-length", String.valueOf(held.size()));
+    }
+    return new BinaryFeature.FarAnswer(
+        "append".equals(held.phase()) && held.complete() ? 200 : 204, headers, null);
   }
 }
