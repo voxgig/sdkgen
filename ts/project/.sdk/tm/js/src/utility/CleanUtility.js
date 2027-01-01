@@ -645,11 +645,22 @@ function binaryBodies(ctx, cfg) {
 
   const response = ctx?.response
   const type = headerValue(response?.headers, 'content-type')
-  if (null != response && isBinaryResponse(ctx.point, type)) {
+  if (null != response && (untakenLink(ctx) || isBinaryResponse(ctx.point, type))) {
     bodies.push({ live: [response.body, ctx.result && ctx.result.text].filter(known), type: '' === type ? undefined : type, sized: false })
   }
 
   return bodies.filter((bin) => 0 < bin.live.length)
+}
+
+
+/**
+ * What a link states for itself is secret, so its answer's text is not shown until it is taken.
+ *
+ * @param {any} ctx
+ * @returns {boolean}
+ */
+function untakenLink(ctx) {
+  return 'function' === typeof ctx.transfer?.answered && null == ctx.result?.body
 }
 
 
