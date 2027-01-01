@@ -656,6 +656,10 @@ def transfer_moved(ctx: Any) -> dict[str, Any] | None:
     return moved
 
 
+# The body that a mock answers beside a record: neither a text nor a file.
+STAND_IN = b"not-used"
+
+
 # Faults inside an answer's body, for a simulated network: the body fails
 # after N bytes, waits T ms after N bytes, or has byte N flipped. Each kind
 # applies to the next `times` answers (default 1) to a file transfer that
@@ -675,7 +679,8 @@ def body_faults(spec: Any, sleep: Callable[[int], Any]) -> Callable[..., Any]:
         raw = res.get("stream")
         if raw is None:
             raw = res.get("body")
-        bodied = isinstance(raw, (bytes, bytearray)) or callable(getattr(raw, "read", None))
+        bodied = raw is not STAND_IN and (
+            isinstance(raw, (bytes, bytearray)) or callable(getattr(raw, "read", None)))
         status = res.get("status")
         if not bodied or isinstance(status, bool) or not isinstance(status, int) or \
                 not (200 <= status < 300):

@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.binary_source import is_stream, join_pieces, read_once
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
-from projectname_sdk.utility.transfer import body_faults, transfer_of
+from projectname_sdk.utility.transfer import STAND_IN, body_faults, transfer_of
 from projectname_sdk.utility.param import param_value
 from projectname_sdk.utility.plain import attributes, plain, sent_form, wire_text
 
@@ -344,8 +344,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
             "status": status,
             "statusText": "OK",
             "json": lambda: payload,
-            # Bytes, not text: the mock offers no text.
-            "body": b"not-used",
+            "body": STAND_IN,
         }
         if isinstance(extra, dict):
             for k, v in extra.items():

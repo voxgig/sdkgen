@@ -918,14 +918,16 @@ class BinaryTest extends TestCase
     }
 
     // A test client whose slot holds the seed, served as the point declares.
-    private static function offline(array $slot, array $extra = []): ProjectNameSDK
+    private static function offline(array $slot, array $extra = [], ?array $faults = null): ProjectNameSDK
     {
         $media = $slot['point']['response']['media'] ?? $slot['point']['body']['media'] ?? 'application/octet-stream';
         return ProjectNameSDK::test([
             'entity' => [$slot['entity'] => ['p1' => self::params($slot['point'])]],
             'binary' => [$slot['entity'] => ['p1' => [('' === $slot['slot'] ? '$body' : $slot['slot']) =>
                 ['data' => array_values(unpack('C*', self::seeded($slot))), 'type' => $media] + $extra]]],
-        ], ProjectNameTestRunner::atPath(['feature' => ['binary' => ['active' => true]]]));
+        ] + (null === $faults ? [] : ['net' => ['body' => $faults]]),
+            ProjectNameTestRunner::atPath(['feature' => ['binary' => ['active' => true] +
+                (null === $faults ? [] : ['attempts' => 1])]]));
     }
 
     public static function storeCases(): array
@@ -954,7 +956,7 @@ class BinaryTest extends TestCase
             if (null === $read) {
                 continue;
             }
-            $names = ['put'];
+            $names = ['put', 'put, then a fault inside a body'];
             if (self::has('digest')) {
                 $names[] = 'put-digest';
             }
@@ -1055,6 +1057,13 @@ class BinaryTest extends TestCase
                     ['ifNoneMatch' => '*']))->status);
                 $h->put($sdk->binary()->bytes($content), ['ifMatch' => $before]);
                 $this->assertNotSame($before, $h->info()['etag'], 'the stored version did not change');
+                $this->assertSame($content, $h->bytes());
+                return;
+            case 'put, then a fault inside a body':
+                $sdk = self::offline($read, [], ['cut' => ['after' => 3]]);
+                $h = self::storing($sdk, $slot, $read);
+                $h->put($sdk->binary()->bytes($content));
+                $this->assertSame('binary_truncated', self::refused(fn () => $h->bytes())->sdk_code);
                 $this->assertSame($content, $h->bytes());
                 return;
             case 'put-digest':

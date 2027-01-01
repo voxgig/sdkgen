@@ -921,14 +921,15 @@ def _store_seed(slot):
 
 
 # A test client whose slot holds the seed, served as the point declares.
-def _store_client(slot, extra=None):
+def _store_client(slot, extra=None, faults=None):
     media = (slot["point"].get("response") or {}).get("media") or \
         (slot["point"].get("body") or {}).get("media") or "application/octet-stream"
     seed = dict({"data": list(_store_seed(slot)), "type": media}, **(extra or {}))
-    return ProjectNameSDK.test({
+    net, attempts = ({}, {}) if faults is None else ({"net": {"body": faults}}, {"attempts": 1})
+    return ProjectNameSDK.test(dict({
         "entity": {slot["entity"]: {"p1": _params(slot["point"])}},
         "binary": {slot["entity"]: {"p1": {slot["slot"] or "$body": seed}}},
-    }, at_path({"feature": {"binary": {"active": True}}}))
+    }, **net), at_path({"feature": {"binary": dict({"active": True}, **attempts)}}))
 
 
 # The handle that writes a slot, on an entity whose match serves its read too.
@@ -1014,6 +1015,14 @@ def _store_cases():
             before = h.info()["etag"]
             h.put(sdk.binary.bytes(content), {"ifMatch": before})
             assert before != h.info()["etag"]
+            assert content == h.bytes()
+
+        @add(slot, "a fault inside a body strikes the next read, not the answer to a put()")
+        def _(slot=slot, read=read, content=content):
+            sdk = _store_client(read, faults={"cut": {"after": 3}})
+            h = _store_handle(sdk, slot, read)
+            h.put(sdk.binary.bytes(content))
+            _refused(lambda: h.bytes(), "binary_truncated")
             assert content == h.bytes()
 
         if has("digest"):

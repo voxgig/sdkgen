@@ -791,12 +791,12 @@ tm/go/core/result.go bbeda5eb3517
 tm/go/core/session/session.go a1010244d26c
 tm/go/core/spec.go f2aa9d4df0dc
 tm/go/core/target.go c69c350ce55d
-tm/go/core/transfer_check.go 62896c8baf30
+tm/go/core/transfer_check.go 3e436a64da6d
 tm/go/core/types.go a26e93241f14
 tm/go/core/utility_type.go 256d6c3e6b42
 tm/go/feature/base_feature.go 68cc80fcd9c6
 tm/go/feature/feature_options.go 16688761993b
-tm/go/feature/test_feature.go 866267ca8d2a
+tm/go/feature/test_feature.go 8cefbbb24e2f
 tm/go/src/feature/README.md efebfaa50be0
 tm/go/src/feature/base/.gitkeep e3b0c44298fc
 tm/go/src/feature/test/.gitkeep e3b0c44298fc
@@ -1874,7 +1874,7 @@ tm/py/pkg/core/utility_type.py 39d1a999160c
 tm/py/pkg/entity/__init__.py e3b0c44298fc
 tm/py/pkg/feature/__init__.py e3b0c44298fc
 tm/py/pkg/feature/base_feature.py e53eb3f3dde6
-tm/py/pkg/feature/test_feature.py 949e6d7803ab
+tm/py/pkg/feature/test_feature.py f5317239a02b
 tm/py/pkg/utility/__init__.py e3b0c44298fc
 tm/py/pkg/utility/binary.py ca13ddd6dde5
 tm/py/pkg/utility/clean.py ce5ffc47d592
@@ -1915,7 +1915,7 @@ tm/py/pkg/utility/requests_fetch.py b167488863a4
 tm/py/pkg/utility/result_basic.py a569ceae13b4
 tm/py/pkg/utility/result_body.py 842bac318922
 tm/py/pkg/utility/result_headers.py 8b871706d4d7
-tm/py/pkg/utility/transfer.py 1738ad6e219f
+tm/py/pkg/utility/transfer.py db694e636d8b
 tm/py/pkg/utility/transform_request.py 2057e618fe36
 tm/py/pkg/utility/transform_response.py 9be8eeef8e2d
 tm/py/pkg/utility/voxgig_struct/__init__.py 1608e9ae60d8

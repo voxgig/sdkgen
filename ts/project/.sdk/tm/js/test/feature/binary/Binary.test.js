@@ -858,14 +858,15 @@ describe('binary: store', { skip: SKIP || lacking('store', READ) }, () => {
   }
 
   // A test client whose slot holds `content`, served as the point declares.
-  function offline(slot, extra = {}, whole) {
+  function offline(slot, extra = {}, whole, net) {
     const media = String(slot.point.response?.media || slot.point.body?.media ||
       'application/octet-stream')
     return ProjectNameSDK.test({
       entity: { [slot.entity]: { p1: needs(slot.point).match } },
       binary: { [slot.entity]: { p1: { [slot.slot || '$body']: whole ?? {
         data: new Uint8Array(seeded(slot)), type: media, ...extra } } } },
-    }, atPath({ feature: { binary: { active: true } } }))
+      ...(null == net ? {} : { net }),
+    }, atPath({ feature: { binary: { active: true, ...(null == net ? {} : { attempts: 1 }) } } }))
   }
 
   const cases = []
@@ -957,6 +958,14 @@ describe('binary: store', { skip: SKIP || lacking('store', READ) }, () => {
       strictEqual((await refused(h.put(sdk.binary.bytes(content), { ifNoneMatch: '*' }))).status, 412)
       await h.put(sdk.binary.bytes(content), { ifMatch: before })
       ok(before !== h.info().etag, 'the stored version did not change')
+      deepStrictEqual(Buffer.from(await h.bytes()), content)
+    })
+
+    add(slot, 'a fault inside a body strikes the next read, not the answer to a put()', async () => {
+      const sdk = offline(read, {}, undefined, { body: { cut: { after: 3 } } })
+      const h = stored(sdk)
+      await h.put(sdk.binary.bytes(content))
+      strictEqual((await refused(h.bytes())).code, 'binary_truncated')
       deepStrictEqual(Buffer.from(await h.bytes()), content)
     })
 
