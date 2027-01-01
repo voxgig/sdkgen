@@ -696,10 +696,11 @@ describe('generate', () => {
     const encodes = async (target: string, model: string) => {
       const codecs = Object.entries(await generate([target], undefined, model))
         .filter(([path]) => path.includes('/utility/codec/'))
-      return [codecs.some(([path, text]) => /\/(index|__init__)\.\w+$/.test(path) &&
-        /multipart['"]?: *encode_?multipart/i.test(text)), codecs.some(([path]) => /\/multipart_?codec\./i.test(path))]
+      return [codecs.some(([path, text]) => /\/(index|__init__)\.\w+$/i.test(path) &&
+        /\bmultipart['"]?(:| =>) *\W*(encode_?multipart|\w*MultipartCodec\b.*encode)/i.test(text)),
+        codecs.some(([path]) => /\/multipart_?codec\./i.test(path))]
     }
-    for (const target of ['ts', 'js', 'go', 'py']) {
+    for (const target of ['ts', 'js', 'go', 'py', 'php']) {
       deepStrictEqual([await encodes(target, INDIRECT_MODEL), await encodes(target, formless)],
         [[true, true], [false, false]], target)
     }

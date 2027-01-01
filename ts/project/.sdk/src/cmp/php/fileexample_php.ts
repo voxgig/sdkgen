@@ -1,7 +1,7 @@
 import {
-  fileExampleText, entitySlots, slotMedia, fileCallItems, slotMatchItems, sessionMatchItems, litString,
-  canonScalarKey, fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
-  fact, optionPath,
+  fileExampleText, entitySlots, slotMedia, fileCallItems, slotMatchItems, slotArgsItems, sessionMatchItems,
+  litString, canonScalarKey, fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
+  fact, optionPath, slotsInSession,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -67,33 +67,67 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const matched = (slot: any, way: 'read' | 'write') =>
     eVar + ' = ' + accessor + ';\n' +
     eVar + '->match_set(' + arrayLiteral(exampleItems(ent, slotMatchItems(ent, slot, way))) + ');\n\n'
+  // What the operation that answers with a slot's link takes besides the match.
+  const args = (slot: any, way: 'read' | 'write') => {
+    const items = exampleItems(ent, slotArgsItems(ent, slot, way))
+    return 0 === items.length ? [] : ['"args" => ' + arrayLiteral(items)]
+  }
 
-  const reader = slots.find((s: any) => null != s.read)
-  const writer = slots.find((s: any) => null != s.write)
+  const reader = slots.find((s: any) => shows(s, 'read'))
+  const writer = slots.find((s: any) => shows(s, 'write'))
 
   const read = null == reader ? undefined : opened + matched(reader, 'read') +
     (feature ?
       '$handle = ' + handle(reader.name) + ';\n' +
-      '$head = $handle->bytes(["range" => ["start" => 0, "length" => 4]]);\n' +
+      '$head = $handle->bytes([' +
+      ['"range" => ["start" => 0, "length" => 4]', ...args(reader, 'read')].join(', ') + ']);\n' +
       '$info = $handle->info();' :
       '$content = ' + handle(reader.name) + '->bytes();')
 
   const writeType = null == writer ? undefined : slotMedia(ent, writer).write
+  const putOptions = null == writer ? [] : null == writer.write ? args(writer, 'write') :
+    feature && digest ? ['"digest" => "sha-256"'] : []
   const write = null == writer ? undefined : opened + matched(writer, 'write') +
     handle(writer.name) + '->put($client->binary()->bytes("\\x01\\x02\\x03\\x04"' +
-    (null == writeType ? '' : ', ["type" => ' + litString(LANG, writeType) + ']') + ')' +
-    (feature && digest ? ', ["digest" => "sha-256"]' : '') + ');'
+    (null == writeType || writeType.includes('*') ? '' : ', ["type" => ' + litString(LANG, writeType) + ']') + ')' +
+    (0 === putOptions.length ? '' : ', [' + putOptions.join(', ') + ']') + ');'
 
-  const file = litString(LANG, ent.name + '.bin')
+  // An upload in a session goes on by its token where it fails, but never after the
+  // bytes of another. A slot with no other write shows it best.
+  const opens = slotsInSession(slots)
+  const uploads = opens.filter((s: any) => shows(s, 'write'))
+  const uploader = uploads.find((s: any) => null == s.write) ?? uploads[0]
+  const given = null == uploader ? [] : args(uploader, 'write')
+  const upload = null == uploader ? undefined : opened + matched(uploader, 'write') +
+    (null == uploader.write ? '' : '// Content above ' + uploader.max + ' bytes goes in an upload session.\n') +
+    '$content = $client->binary()->bytes("\\x01\\x02\\x03\\x04");\n' +
+    '$handle = ' + handle(uploader.name) + ';\n' +
+    'try {\n' +
+    '    $handle->put($content' + (0 === given.length ? '' : ', [' + given.join(', ') + ']') + ');\n' +
+    '} catch (' + err + ' $err) {\n' +
+    '    $token = $handle->token();\n' +
+    '    if (null === $token) {\n' +
+    '        throw $err;\n' +
+    '    }\n' +
+    '    // Bytes of an earlier upload are in the session.\n' +
+    '    if ("binary_session_conflict" === $err->sdk_code) {\n' +
+    '        $client->binary()->abort($token);\n' +
+    '        throw $err;\n' +
+    '    }\n' +
+    '    $handle->put($content, ["resume" => $token]);\n' +
+    '}'
+
+  const save = (option: string) => '$handle->save(' + litString(LANG, ent.name + '.bin') + ', [' +
+    [option, ...(null == reader ? [] : args(reader, 'read'))].join(', ') + ']);'
   const resume = null == reader ? undefined : opened + matched(reader, 'read') +
     '$handle = ' + handle(reader.name) + ';\n' +
     'try {\n' +
-    '    $handle->save(' + file + ', ["keepPartial" => true]);\n' +
+    '    ' + save('"keepPartial" => true') + '\n' +
     '} catch (' + err + ' $err) {\n' +
     '    if (null === $err->resume) {\n' +
     '        throw $err;\n' +
     '    }\n' +
-    '    $handle->save(' + file + ', ["resume" => $err->resume]);\n' +
+    '    ' + save('"resume" => $err->resume') + '\n' +
     '}'
 
   return {
@@ -106,7 +140,17 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         '`"count"`, `"total"`, `"attempt"` and `"restarted"` at most every 100 ms and once at the end.' :
         '.'),
     read,
-    write,
+    write: null == uploader?.write && uploader === writer ? upload : write,
+    far: '`$client->binary()->link($url)`',
+    farOptions: 'A second argument takes `"method"`, an upload\'s own (`PUT` when absent), `"headers"`, ' +
+      'the file\'s media `"type"`, its `"digest"`, which a download verifies, and `"expires"`, the time ' +
+      'when the link ends.',
+    upload: !sessions?.length ? undefined : {
+      resume: '`"resume"`',
+      abort: '`$client->binary()->abort($token)`',
+      far: '`"session"`',
+      example: upload,
+    },
     resumeOption: { keep: '`"keepPartial" => true`', resume: '`"resume"`', error: '`$err->resume`' },
     resume,
     session: sessionMethods(cls),
@@ -127,14 +171,19 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         returns: cls,
         desc: 'Sends a source as the content, and returns the entity.' + (feature ?
           ' Options: `"ifMatch"`, `"ifNoneMatch"`' + (digest ?
-            ', and `"digest"` (`"sha-256"` or `"sha-512"`).' : '.') : ''),
+            ', and `"digest"` (`"sha-256"` or `"sha-512"`)' + (slots.some((s: any) => null != s.link?.write) ?
+              ', which an upload by a link refuses.' : '.') : '.') : '') + (0 === opens.length ? '' :
+          ' An upload session also takes `"resume"` (a token of `token()`), `"chunk"` (the most bytes of ' +
+          'one append) and `"size"` (for a source that does not know its own).'),
       },
       info: {
         name: '`info()`',
         sig: 'info()',
         returns: '?array',
         desc: 'What the server said of this slot\'s last completed transfer: `"status"`, ' +
-          '`"name"`, `"size"`, `"type"`, `"etag"`, `"digest"` and `"range"`, each where it said it.',
+          '`"name"`, `"size"`, `"type"`, `"etag"`, `"digest"` and `"range"`, each where it said it.' +
+          (0 === opens.length ? '' : ' Where the last answer of an upload session was JSON, `"answer"` ' +
+            'holds it as it came.'),
       },
       stream: {
         name: '`stream()`',
@@ -175,11 +224,33 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         name: '`token()`',
         sig: 'token()',
         returns: '?array',
-        desc: 'The resume token of this slot\'s last download kept partial, as plain data, ' +
-          'if any.',
+        desc: 0 === opens.length ? 'The resume token of this slot\'s last download kept partial, ' +
+          'as plain data, if any.' : 'The resume token that this slot kept last, as plain data: of an ' +
+          'upload session, while an upload runs and after one that failed' +
+          (plugins.includes('resume') ? ', or of a download kept partial.' : '.'),
+      },
+      link: {
+        name: '`link()`',
+        sig: 'link(string $way, ?array $opts = null, ?array $ctrl = null)',
+        returns: 'array',
+        desc: 'The link to read or to write the slot by, as `$way` says (`"read"` or `"write"`), for a ' +
+          'program that moves the bytes itself: its `"url"`, `"method"` and `"headers"`, and in ' +
+          '`"expires"` an ISO time, where the API states one. A form that takes the file has ' +
+          '`"fields"`, and in `"file"` the name of the part that holds it. ' +
+          (0 === opens.length ? '' : 'Where the link opens an upload session, `"session"` names its ' +
+            'protocol and there is no `"method"`. ') + 'Where an operation ends the upload, ' +
+          '`"complete"` holds what it takes. No byte moves, and the link is a secret. Option: `"args"`.',
       },
     },
   }
+}
+
+
+// Whether an example can move a slot's bytes: not where only a record that an operation
+// answered with before holds the link.
+function shows(slot: any, way: 'read' | 'write'): boolean {
+  const link = slot.link?.[way]
+  return null != slot[way] || (null != link && ('' !== link.action || 'load' === link.op))
 }
 
 
@@ -263,10 +334,10 @@ function fileSeed(model: any, entities: any[], target: any): {
     const record: Record<string, any> = {}
     const held: Record<string, any> = {}
     for (const s of slots) {
-      if (null != s.write) {
+      if (shows(s, 'write')) {
         exampleItems(ent, slotMatchItems(ent, s, 'write')).forEach((it) => { record[it.name] = it.value })
       }
-      if (null != s.read) {
+      if (shows(s, 'read')) {
         exampleItems(ent, slotMatchItems(ent, s, 'read')).forEach((it) => { record[it.name] = it.value })
       }
       held['' === s.name ? '$body' : s.name] = {

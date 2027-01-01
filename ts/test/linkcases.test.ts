@@ -12,6 +12,7 @@ formSuite('linkcases', {
     js: ['test/feature/binary/CorpusSupport.js', 'test/feature/binary/LinkCorpus.test.js'],
     go: ['corpus_case', 'corpus_support', 'link_corpus'].map((name) => 'test/feature/binary/' + name + '_test.go'),
     py: ['test/feature/binary/corpus_support.py', 'test/feature/binary/test_link_corpus.py'],
+    php: ['CorpusCase', 'CorpusSupport', 'LinkCorpusTest'].map((name) => 'test/feature/binary/' + name + '.php'),
   },
   form: {
     case: {
