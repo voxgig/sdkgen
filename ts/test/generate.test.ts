@@ -841,6 +841,14 @@ describe('generate', () => {
           "my $bundle = $client->Bundle->create({ 'film_id' => 'film_id', 'size' => 4 });\n\n" +
           'my $content_ = eval { $bundle->send($content) };\nif ($@) {\n    my $token = $bundle->token;\n' +
           '    $content_ = $client->Bundle->resume($token)->send($content);\n}\nprint $content_->data_get->{id}, "\\n";\n'],
+        ['lua', 'demo_sdk/entity/bundle_entity.lua',
+          /returns\n-- the Content entity that holds the answer\.\n(?:---@return [^\n]*\n)+function BundleEntity:send\(/,
+          '| `send(source, opts?, ctrl?)` | `ContentEntity, err` | Sends a source in parts, completes the upload, and returns ' +
+          'the `Content` that the completion answered. ',
+          'local bundle = assert(client:Bundle():create({ film_id = "film_id", size = 4 }))\n\n' +
+          'local content_, err = bundle:send(content)\nif err ~= nil then\n  local token = assert(bundle:token())\n' +
+          '  local resumed = assert(client:Bundle():resume(token))\n  content_ = assert(resumed:send(content))\nend\n' +
+          'print(content_:data_get().id)\n'],
       ] as [string, string, RegExp, string, string][]) {
         const out = await generate([target], undefined, taken, undefined, features)
         const { Bundle } = sections(out, target)
@@ -880,7 +888,7 @@ describe('generate', () => {
       return [codecs.some(([path, text]) => /\/index\.\w+$/.test(path) && /encode_?multipart\b/i.test(text)),
         codecs.some(([path]) => /\/multipart_?(?:codec)?\./i.test(path))]
     }
-    for (const target of ['ts', 'js', 'rb', 'perl']) {
+    for (const target of ['ts', 'js', 'rb', 'perl', 'lua']) {
       deepStrictEqual([await encodes(target, INDIRECT_MODEL), await encodes(target, formless)],
         [[true, true], [false, false]], target)
     }

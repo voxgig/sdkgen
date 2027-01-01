@@ -12,6 +12,7 @@ formSuite('linkcases', {
     js: ['test/feature/binary/CorpusSupport.js', 'test/feature/binary/LinkCorpus.test.js'],
     rb: ['test/feature/binary/corpus_support.rb', 'test/feature/binary/link_corpus_test.rb'],
     perl: ['t/feature/binary/corpus_support.pm', 't/feature/binary/link_corpus_test.t'],
+    lua: ['corpus_support', 'corpus_world', 'link_corpus_test'].map((name) => `test/feature/binary/${name}.lua`),
   },
   form: {
     case: {

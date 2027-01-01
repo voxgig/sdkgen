@@ -14,6 +14,7 @@ formSuite('partscases', {
     js: [SUITE + 'CorpusSupport.js', SUITE + 'PartsUploads.js', SUITE + 'PartsCorpus.test.js'],
     rb: [SUITE + 'corpus_support.rb', SUITE + 'parts_uploads.rb', SUITE + 'parts_corpus_test.rb'],
     perl: ['corpus_support.pm', 'parts_uploads.pm', 'parts_corpus_test.t'].map((name) => 't/feature/binary/' + name),
+    lua: ['corpus_support.lua', 'corpus_world.lua', 'parts_uploads.lua', 'parts_corpus_test.lua'].map((name) => SUITE + name),
   },
   form: {
     case: {
