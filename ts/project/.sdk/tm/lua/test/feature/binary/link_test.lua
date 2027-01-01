@@ -1556,7 +1556,11 @@ local function limited(s)
       s:plan()
       assert(h:put(file(), { size = SIZE }))
       assert.are.equal(max == SIZE - 1 and 1 or 0, s:counts()[2])
-      assert.is_true(max == SIZE - 1 or has_text(FILE, s:asked()[1].body))
+      if max ~= SIZE - 1 then
+        -- A stream of its own is read whole first, so its request states a length.
+        assert.is_true(has_text(FILE, s:asked()[1].body))
+        assert.are.equal(tostring(#s:asked()[1].body), s:asked()[1].headers["content-length"])
+      end
     end
   end
   local none = BinaryHandle.new((s:on(client)), {}, "none")
