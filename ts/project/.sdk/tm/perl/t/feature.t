@@ -1943,6 +1943,23 @@ if (has_feature('validate')) {
       is($seen[0]{data}{password}, '[redacted]', "F6: $mode masks the record");
     }
   }
+
+  my $h = harness([{ name => 'validate', options => {} }]);
+  my $f = $h->feature('validate');
+  $f->{spec} = { 'episode' => {
+    'op' => { 'create' => { '`$OPEN`' => Voxgig::Struct::JTRUE(), 'title' => '`$STRING`' } },
+    'action' => { 'create' => { 'publish' => { 'title' => '`$ANY`', 'shelf' => '`$STRING`' } } } } };
+  for my $case (['publish', 'shelf'], ['publish', 'title', 'shelf'], ['', 'shelf', 'title'], ['copy', 'title']) {
+    my ($action, $given, $lacks) = @$case;
+    my $ctx = $h->{utility}{make_context}->({ 'opname' => 'create',
+      'entity' => HarnessFakeEntity->new('episode'), 'reqdata' => { $given => 'a' },
+      'point' => { $action ? ('select' => { '$action' => $action }) : () } }, $h->{rootctx});
+    $f->PreSpec($ctx);
+    my $err = $ctx->{out}{spec};
+    my $said = defined $err ? $err->{msg} : '';
+    like($said, defined $lacks ? qr/field $lacks/ : qr/^$/,
+      "validate holds an action to what its own route takes: '$action' given $given");
+  }
 }
 
 

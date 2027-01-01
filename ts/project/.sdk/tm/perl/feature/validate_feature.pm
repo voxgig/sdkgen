@@ -103,10 +103,7 @@ sub PreSpec {
   return unless $self->{active} && $self->{request};
 
   my $opname = _opname($ctx);
-  my $espec = $self->_entity_spec($ctx);
-  my $ops = Voxgig::Struct::ismap($espec) ? $espec->{op} : undef;
-  my $opspec = Voxgig::Struct::ismap($ops) ? $ops->{$opname} : undef;
-
+  my $opspec = $self->_op_spec($ctx, $opname);
   return unless defined $opspec;
 
   my $payload = $self->_payload($ctx, $opname, $opspec);
@@ -276,6 +273,18 @@ sub _entity_spec {
   my ($self, $ctx) = @_;
   return undef unless Voxgig::Struct::ismap($self->{spec});
   return $self->{spec}{ _entname($ctx) };
+}
+
+# An operation's spec, and for a call that selects an action what that
+# action's own route takes laid over it.
+sub _op_spec {
+  my ($self, $ctx, $opname) = @_;
+  my $at = \&ProjectNameHelpers::gp;
+  my $espec = $self->_entity_spec($ctx);
+  my $plain = $at->($at->($espec, 'op'), $opname);
+  my $action = $at->($at->($ctx->{point}, 'select'), '$action');
+  my $own = $at->($at->($at->($espec, 'action'), $opname), $action);
+  return defined $plain && defined $own ? { %$plain, %$own } : $plain;
 }
 
 sub _opname {

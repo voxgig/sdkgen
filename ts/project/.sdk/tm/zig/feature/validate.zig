@@ -97,6 +97,20 @@ pub const ValidateFeature = struct {
         return h.getp(self.spec, entname(ctx));
     }
 
+    // An operation's spec, and for a call that selects an action what that
+    // action's own route takes laid over it.
+    fn op_spec(self: *ValidateFeature, ctx: *Context, opname: []const u8) Value {
+        const espec = self.entity_spec(ctx);
+        const plain = h.getp(h.getp(espec, "op"), opname);
+        const action = h.get_str(h.getp(ctx.point, "select"), "$action") orelse return plain;
+        const own = h.getp(h.getp(h.getp(espec, "action"), opname), action);
+        if (plain != .object or own != .object) return plain;
+        const laid = h.clone(plain);
+        var it = own.object.iterator();
+        while (it.next()) |e| h.setp(laid, e.key_ptr.*, e.value_ptr.*);
+        return laid;
+    }
+
     // The payload an operation is about to send.
     //
     // TWO SLOTS, AND THE OP PICKS. A body op (create/update/patch) carries the
@@ -181,7 +195,7 @@ pub const ValidateFeature = struct {
         if (!self.active or !self.request) return;
 
         const opname = ctx.op.name;
-        const opspec = h.getp(h.getp(self.entity_spec(ctx), "op"), opname);
+        const opspec = self.op_spec(ctx, opname);
         if (opspec == .null) return;
 
         const data = payload(ctx, opname, opspec);

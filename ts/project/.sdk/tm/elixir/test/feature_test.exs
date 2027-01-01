@@ -2800,6 +2800,32 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  test "validate holds an action to what its own route takes" do
+    if has?("validate") do
+      h = harness([fspec("validate", %{})])
+      f = FH.feature(h, "validate")
+      plain = S.jm(["`$OPEN`", true, "title", "`$STRING`"])
+      publish = S.jm(["title", "`$ANY`", "shelf", "`$STRING`"])
+
+      S.setprop(f, "spec", S.jm(["episode", S.jm(["op", S.jm(["create", plain]),
+        "action", S.jm(["create", S.jm(["publish", publish])])])]))
+
+      for {action, given, lacks} <- [{"publish", "shelf", nil}, {"publish", "title", "shelf"},
+                                     {nil, "shelf", "title"}, {"copy", "title", nil}] do
+        point = if action, do: S.jm(["select", S.jm(["$action", action])]), else: S.jm([])
+
+        ctx = S.jm(["op", S.jm(["name", "create", "entity", "episode"]), "entity", S.jm(["_name", "episode"]),
+          "reqdata", S.jm([given, "a"]), "data", S.jm([]), "point", point,
+          "utility", h.utility, "out", S.jm([])])
+
+        S.getprop(f, "PreSpec").(ctx)
+        err = S.getprop(S.getprop(ctx, "out"), "spec")
+        assert (lacks == nil) == (err == nil)
+        assert lacks == nil or err.msg =~ "field #{lacks}"
+      end
+    end
+  end
+
   test "the lift refuses a source in a field the operation does not declare binary" do
     point = S.jm(["body", S.jm(["kind", "multipart", "fields",
       S.jt([S.jm(["name", "audio", "binary", true]), S.jm(["name", "title"])])])])

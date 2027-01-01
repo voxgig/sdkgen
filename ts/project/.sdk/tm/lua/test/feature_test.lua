@@ -2199,6 +2199,30 @@ describe("feature", function()
     end)
   end) end
 
+  if has_feature("validate") then
+    it("validate holds an action to what its own route takes", function()
+      local h = make_client({ features = { { name = "validate", options = {} } } })
+      local f = h.client.features[1]
+      f.spec = { episode = {
+        op = { create = { ["`$OPEN`"] = true, title = "`$STRING`" } },
+        action = { create = { publish = { title = "`$ANY`", shelf = "`$STRING`" } } },
+      } }
+      for _, case in ipairs({ { "publish", "shelf" }, { "publish", "title", "shelf" },
+        { false, "shelf", "title" }, { "copy", "title" } }) do
+        local action, given, lacks = case[1], case[2], case[3]
+        local ctx = { client = h.client, utility = h.utility, out = {}, op = { name = "create", entity = "episode" },
+          reqdata = { [given] = "a" }, point = action and { select = { ["$action"] = action } } or {},
+          make_error = function(_, code, msg) return { code = code, msg = msg } end }
+        f:PreSpec(ctx)
+        local err = ctx.out["spec"]
+        assert.are.equal(lacks == nil, err == nil, tostring(action) .. " given " .. given)
+        if lacks then
+          assert.is_truthy(err.msg:find("field " .. lacks, 1, true), err.msg)
+        end
+      end
+    end)
+  end
+
 
   -- action keys ---------------------------------------------------------
   -- A custom action is `$action` in the request argument, and its keys name

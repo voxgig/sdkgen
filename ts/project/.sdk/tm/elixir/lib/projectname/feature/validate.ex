@@ -75,9 +75,7 @@ defmodule ProjectName.Feature.Validate do
   defp pre_spec(f, ctx) do
     if Feature.active?(f) and S.getprop(f, "request") == true do
       opname = opname_of(ctx)
-      espec = entity_spec(f, ctx)
-      ops = if espec != nil, do: S.getprop(espec, "op"), else: nil
-      opspec = if S.ismap(ops), do: S.getprop(ops, opname), else: nil
+      opspec = op_spec(f, ctx, opname)
 
       if opspec != nil do
         {checked, data, contenterrs} = lifted_content(ctx, opspec, payload(ctx, opname, opspec))
@@ -280,6 +278,23 @@ defmodule ProjectName.Feature.Validate do
   defp entity_spec(f, ctx) do
     spec = S.getprop(f, "spec")
     if S.ismap(spec), do: S.getprop(spec, entity_of(ctx)), else: nil
+  end
+
+  # An operation's spec, and for a call that selects an action what that
+  # action's own route takes laid over it.
+  defp op_spec(f, ctx, opname) do
+    espec = entity_spec(f, ctx)
+    plain = S.getprop(S.getprop(espec, "op"), opname)
+    action = S.getprop(S.getprop(S.getprop(ctx, "point"), "select"), "$action")
+    own = S.getprop(S.getprop(S.getprop(espec, "action"), opname), action)
+
+    if S.ismap(plain) and S.ismap(own) do
+      laid = S.clone(plain)
+      Enum.each(S.keysof(own), fn name -> S.setprop(laid, name, S.getprop(own, name)) end)
+      laid
+    else
+      plain
+    end
   end
 
   defp entity_of(ctx) do

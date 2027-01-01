@@ -690,6 +690,7 @@ main: kit: flow: Basic${name[0].toUpperCase() + name.slice(1)}Flow: { entity: "$
 
 // A slot whose endpoints take arguments outside their path: one renamed, one
 // under a name no identifier spells, and some that a call may leave out.
+// The plain load beside it needs one that the slot does not take.
 const LEDGER_MODEL = ledgerEntity()
 
 
@@ -729,10 +730,11 @@ main: kit: entity: ledger: {
       {
         g: {
           params: [ ${id} ]
-          query: [ ${arg('query', 'page_size', 'pageSize', false, 'INTEGER')} ]
+          query: [ ${arg('query', 'as_of', 'asOf', true)} ${arg('query', 'page_size', 'pageSize', false, 'INTEGER')} ]
           header: [ ${arg('header', 'x_region', 'X-Region', false)} ]
         }
         m: "GET", o: "/ledger/{id}", s: [{ lit: "ledger" }, { var: "id" }]
+        q: { exist: ["as_of", "id"] }
         t: { req: "\`reqdata\`", res: "\`body\`" }
       }
     ] }

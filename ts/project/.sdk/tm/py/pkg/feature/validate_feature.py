@@ -78,8 +78,7 @@ class ProjectNameValidateFeature(ProjectNameBaseFeature):
             return
 
         opname = self._opname(ctx)
-        espec = self._entity_spec(ctx)
-        opspec = (espec.get("op") or {}).get(opname) if isinstance(espec, dict) else None
+        opspec = self._op_spec(ctx, opname)
 
         if opspec is None:
             return
@@ -202,6 +201,15 @@ class ProjectNameValidateFeature(ProjectNameBaseFeature):
         if not isinstance(self.spec, dict):
             return None
         return self.spec.get(_entname(ctx))
+
+    # An operation's spec, and for a call that selects an action what that
+    # action's own route takes laid over it.
+    def _op_spec(self, ctx, opname):
+        espec = self._entity_spec(ctx)
+        plain = vs.getprop(vs.getprop(espec, "op"), opname)
+        action = vs.getprop(vs.getprop(getattr(ctx, "point", None), "select"), "$action")
+        own = vs.getprop(vs.getprop(vs.getprop(espec, "action"), opname), action)
+        return plain if plain is None or own is None else {**plain, **own}
 
     def _opname(self, ctx):
         op = getattr(ctx, "op", None)

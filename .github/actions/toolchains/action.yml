@@ -52,34 +52,45 @@ runs:
       echo "LIBRARY_PATH=$(brew --prefix openssl@3)/lib" >> "$GITHUB_ENV"
 
   # c's secrets suite links libcurl and OpenSSL, and skips without their
-  # headers; the luasec rock below builds against OpenSSL's. The Ubuntu mirror
-  # at times serves the packages at tens of kB/s, so they are cached, keyed on
-  # the files this runner would fetch.
-  - name: libcurl and OpenSSL headers, what to fetch
+  # headers; the luasec rock below builds against OpenSSL's. setup-ocaml
+  # installs packages of its own, 49 MB of them, unless they are there. The
+  # Ubuntu mirror at times serves the packages at tens of kB/s, so they are
+  # cached, keyed on the files this runner would fetch.
+  - name: system packages, what to fetch
     id: apt
     if: runner.os == 'Linux'
     shell: bash
+    env:
+      OCAML: ${{ steps.need.outputs.ocaml }}
     run: |
-      bash "$GITHUB_ACTION_PATH/ubuntu-source.sh" libcurl4-openssl-dev libssl-dev
+      packages=(libcurl4-openssl-dev libssl-dev)
+      bash "$GITHUB_ACTION_PATH/ubuntu-source.sh" "${packages[@]}"
+      if [ "$OCAML" = true ]; then
+        for name in bubblewrap darcs g++-multilib gcc-multilib mercurial musl-tools rsync; do
+          [[ $(apt-cache policy "$name") =~ Candidate:\ [^\(] ]] && packages+=("$name")
+        done
+      fi
       empty="$RUNNER_TEMP/apt-empty"
       mkdir -p "$empty/partial"
-      uris=$(sudo apt-get install -y -qq --print-uris -o Dir::Cache::Archives="$empty" \
-        libcurl4-openssl-dev libssl-dev)
+      uris=$(sudo apt-get install -y -qq --print-uris -o Dir::Cache::Archives="$empty" "${packages[@]}")
       echo "key=apt-$RUNNER_OS-$RUNNER_ARCH-$(printf '%s' "$uris" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
-  - name: libcurl and OpenSSL headers, the package cache
+      echo "packages=${packages[*]}" >> "$GITHUB_OUTPUT"
+  - name: system packages, their cache
     if: runner.os == 'Linux'
     uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
     with:
       path: ~/apt-archives
       key: ${{ steps.apt.outputs.key }}
       restore-keys: apt-${{ runner.os }}-${{ runner.arch }}-
-  - name: libcurl and OpenSSL headers
+  - name: system packages
     if: runner.os == 'Linux'
     shell: bash
+    env:
+      PACKAGES: ${{ steps.apt.outputs.packages }}
     run: |
       archives=(-o APT::Sandbox::User=root -o Dir::Cache::Archives="$HOME/apt-archives")
       mkdir -p ~/apt-archives/partial
-      sudo apt-get install -y "${archives[@]}" libcurl4-openssl-dev libssl-dev
+      sudo apt-get install -y "${archives[@]}" $PACKAGES
       sudo apt-get autoclean "${archives[@]}"
       sudo chown -R "$(id -u):$(id -g)" ~/apt-archives
 
