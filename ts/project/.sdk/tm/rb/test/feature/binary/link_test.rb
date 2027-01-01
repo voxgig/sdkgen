@@ -1148,8 +1148,10 @@ module ProjectNameBinaryLinkCases
     said = [nil, RuntimeError.new("the cable is out")]
     assert_includes H.refused { by.bytes }.message, "the cable is out"
     { "image/png" => false, "text/plain" => true }.each do |type, quoted|
-      said = [{ "status" => 500, "headers" => { "content-type" => type }, "body" => "what it says" }, nil]
-      assert_equal quoted, refused("binary_link_failed") { by.bytes }.message.include?("what it says"), type
+      from = StringIO.new("what it says")
+      said = [{ "status" => 500, "headers" => { "content-type" => type }, "stream" => from }, nil]
+      told = refused("binary_link_failed") { by.bytes }.message.include?("what it says")
+      assert_equal [quoted, true], [told, from.closed?], type
     end
   end
 

@@ -605,12 +605,17 @@ add('in test mode a file goes in a session of the mock\'s, and one that is ended
     $appends++ if ($call[2]{transfer} || {})->{append};
     return $inner->(@call);
   });
-  $far->opened($client)->put($FILE, { chunk => $STEP });
-  is($far->{s}->stored($client)->{size}, $SIZE, 'the slot has it');
-  $appends = 0;
-  my $h = $far->opened($client);
-  refused(request_aborted => sub { $h->put($FILE, { chunk => $STEP }, { signal => sub { 1 < $appends } }) });
-  my $token = kept($h->token);
+  my $begun = sub {
+    my $h = $far->opened($client);
+    $appends = 0;
+    refused(request_aborted => sub { $h->put($FILE, { chunk => $STEP }, { signal => sub { 1 < $appends } }) });
+    return ($h, kept($h->token));
+  };
+  my ($h, $token) = $begun->();
+  $h->put($FILE, { resume => $token });
+  is($far->{s}->stored($client)->{etag}, '"' . substr(Digest::SHA::sha256_hex($FILE), 0, 32) . '"', 'the slot has it');
+  is($appends, 3, 'it goes on with what is left');
+  ($h, $token) = $begun->();
   $client->binary->abort($token);
   is(refused(binary_session_expired => sub { $h->put($FILE, { resume => $token }) })->status, 404, 'it is not there');
 });

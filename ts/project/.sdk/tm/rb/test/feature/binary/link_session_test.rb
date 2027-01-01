@@ -542,8 +542,6 @@ module ProjectNameBinaryFarSession
 
   add("in test mode a file goes in a session of the mock's, and one that is ended is gone") do |_, far|
     client = far.s.offline
-    far.opened(client)[1].put(FILE, { "chunk" => STEP })
-    assert_equal SIZE, far.s.stored(client)["size"]
     utility = client.get_root_ctx.utility
     inner = utility.fetcher
     appends = 0
@@ -551,9 +549,16 @@ module ProjectNameBinaryFarSession
       appends += 1 if (fetchdef["transfer"] || {})["append"]
       inner.call(ctx, url, fetchdef)
     end
-    _, h = far.opened(client)
-    refused("request_aborted") { h.put(FILE, { "chunk" => STEP }, { "signal" => -> { appends > 1 } }) }
-    token = JSON.parse(JSON.generate(h.token))
+    begun = lambda do
+      _, h = far.opened(client)
+      appends = 0
+      refused("request_aborted") { h.put(FILE, { "chunk" => STEP }, { "signal" => -> { appends > 1 } }) }
+      [h, JSON.parse(JSON.generate(h.token))]
+    end
+    h, token = begun.call
+    h.put(FILE, { "resume" => token })
+    assert_equal ["\"#{Digest::SHA256.hexdigest(FILE)[0, 32]}\"", 3], [far.s.stored(client)["etag"], appends]
+    h, token = begun.call
     client.binary.abort(token)
     assert_equal 404, refused("binary_session_expired") { h.put(FILE, { "resume" => token }) }.status
   end

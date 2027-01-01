@@ -1327,9 +1327,11 @@ add(own => 'what a supplied fetch gives that is no answer ends the call, and its
   like(error_of(sub { $by->bytes }), qr/the cable is out/, 'its own error is told of');
   for my $case (['image/png', 0], ['text/plain', 1]) {
     my ($type, $quoted) = @$case;
-    @said = ({ status => 500, headers => { 'content-type' => $type }, body => 'what it says', unreadable => 1 }, undef);
+    my $let = 0;
+    @said = ({ status => 500, headers => { 'content-type' => $type }, body => 'what it says', unreadable => 1,
+      cancel => sub { $let = 1 } }, undef);
     my $err = refused(binary_link_failed => sub { $by->bytes });
-    is(0 <= index("$err", 'what it says') ? 1 : 0, $quoted, "a body of $type");
+    is_deeply([0 <= index("$err", 'what it says') ? 1 : 0, $let], [$quoted, 1], "a body of $type, let go");
   }
 });
 

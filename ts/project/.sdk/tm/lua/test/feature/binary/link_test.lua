@@ -1380,8 +1380,11 @@ add("own", "what a supplied fetch gives that is no answer ends the call, and its
   said = { nil, "the cable is out" }
   refused(nil, read, "the cable is out")
   for kind, quoted in pairs({ ["image/png"] = false, ["text/plain"] = true }) do
-    said = { { status = 500, headers = { ["content-type"] = kind }, body = "what it says", unreadable = true } }
+    local gone, left = false, { "what it says" }
+    said = { { status = 500, headers = { ["content-type"] = kind }, unreadable = true,
+      body = function() return table.remove(left) end, cancel = function() gone = true end } }
     assert.are.equal(quoted, has_text("what it says", tostring(refused("binary_link_failed", read))), kind)
+    assert.is_true(gone, kind)
   end
 end)
 
