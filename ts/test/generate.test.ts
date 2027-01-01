@@ -24,7 +24,7 @@ import {
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, REQUIRED_OPTIONS,
   offFeature, generateFiles, withoutGoColumns,
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
-  bundledLanguage, largeModel, wideModel, WIDE_WIDTHS, TS_CONFIG_LITERAL, AUTH_REQUIRED, featureOptionRows, apiSource,
+  bundledLanguage, largeModel, wideModel, WIDE_WIDTHS, TS_CONFIG_LITERAL, AUTH_REQUIRED, featureOptionRows, apiSource, YEAR,
 } from './generateharness'
 import { PAYCONEX_SECURITY } from './hmacvectors'
 import { supersededPaths } from '../dist/action/doctor.js'
@@ -1660,7 +1660,7 @@ describe('generate', () => {
     for (const t of ['go', 'ts']) {
       strictEqual(out[t + '/LICENSE'], out['LICENSE'], t + ': the LICENSE is not the project\'s')
     }
-    ok(out['LICENSE'].includes('Copyright (c) 2026 Voxgig'), out['LICENSE'].slice(0, 80))
+    ok(out['LICENSE'].includes('Copyright (c) ' + YEAR + ' Voxgig'), out['LICENSE'].slice(0, 80))
 
     // Every port follows a project-wide bump, as its manifest does.
     const bumped = await generate(['go', 'php'], undefined, "main: kit: target: &: publish: version: '1.5.0'")
@@ -4248,7 +4248,7 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
       async () => {
         const out = await generate(targets, undefined, declared)
         const bad: string[] = []
-        const copyright = 'Copyright (c) 2026 ' + NAME
+        const copyright = 'Copyright (c) ' + YEAR + ' ' + NAME
 
         for (const t of targets) {
           const license = out[t + '/LICENSE']
@@ -4339,8 +4339,9 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
         const bad: string[] = []
 
         // A Windows checkout gives the LICENSE templates CRLF line endings.
+        const line = new RegExp('^Copyright \\(c\\) ' + YEAR + ' Voxgig\\r?$', 'm')
         for (const t of ['', 'ts/', 'perl/', 'csharp/']) {
-          if (!/^Copyright \(c\) 2026 Voxgig\r?$/m.test(String(out[t + 'LICENSE']))) {
+          if (!line.test(String(out[t + 'LICENSE']))) {
             bad.push(`${t}LICENSE does not name Voxgig`)
           }
         }

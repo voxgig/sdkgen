@@ -895,6 +895,21 @@ let validate_feature () : feature =
 
   let entity_spec ctx = getp !spec (entname ctx) in
 
+  (* An operation's spec, and for a call that selects an action what that
+   * action's own route takes laid over it. *)
+  let op_spec ctx opname =
+    let espec = entity_spec ctx in
+    let plain = getp (getp espec "op") opname in
+    let own = match get_str (getp ctx.c_point "select") "$action" with
+      | Some action -> getp (getp (getp espec "action") opname) action
+      | None -> Noval in
+    match plain, own with
+    | Map _, Map _ ->
+      let laid = empty_map () in
+      List.iter (fun part -> List.iter (fun name -> setp laid name (getp part name)) (keysof part)) [plain; own];
+      laid
+    | _ -> plain in
+
   (* A call through a handle takes its arguments from the entity's match, which
    * may hold one under the name it is sent by. One the spec does not name is
    * the slot's own: it is left out, for strict to find no unknown key. *)
@@ -986,7 +1001,7 @@ let validate_feature () : feature =
   f.f_hook <- (fun name ctx ->
       if name = "PreSpec" && f.f_active && !request then begin
         let opname = ctx.c_op.op_name in
-        let opspec = getp (getp (entity_spec ctx) "op") opname in
+        let opspec = op_spec ctx opname in
         if not (is_nullish opspec) then begin
           let data = payload ctx opname opspec in
           let (opspec, contenterrs) = lifted_content ctx opspec data in

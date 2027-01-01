@@ -4706,6 +4706,50 @@ fn feature_validate_tells_its_callback_of_a_wrong_file_once_and_masked() {
 }
 
 #[test]
+fn feature_validate_holds_an_action_to_what_its_own_route_takes() {
+    if !fh_present(&["validate"]) {
+        return;
+    }
+    use RUSTCRATE::feature::validate::ValidateFeature;
+    use RUSTCRATE::Feature;
+    let client = RUSTCRATE::test_sdk(Value::Noval, Value::Noval);
+    let mut f = ValidateFeature::new();
+    f.init(&client.get_root_ctx(), &jo(vec![("active", Value::Bool(true))]));
+    f.spec = jo(vec![("episode", jo(vec![
+        ("op", jo(vec![("create", jo(vec![
+            ("`$OPEN`", Value::Bool(true)),
+            ("title", Value::str("`$STRING`")),
+        ]))])),
+        ("action", jo(vec![("create", jo(vec![("publish", jo(vec![
+            ("title", Value::str("`$ANY`")),
+            ("shelf", Value::str("`$STRING`")),
+        ]))]))])),
+    ]))]);
+    for (action, given, lacks) in [
+        ("publish", "shelf", ""), ("publish", "title", "shelf"), ("", "shelf", "title"), ("copy", "title", ""),
+    ] {
+        let ctx = client.get_utility().make_context(CtxSpec {
+            opname: Some("create".into()),
+            reqdata: Some(jo(vec![(given, Value::str("a"))])),
+            ..CtxSpec::default()
+        }, Some(&client.get_root_ctx()));
+        *ctx.op.borrow_mut() = Rc::new(Operation::new(&jo(vec![
+            ("entity", Value::str("episode")), ("name", Value::str("create")),
+        ])));
+        if !action.is_empty() {
+            *ctx.point.borrow_mut() = jo(vec![("select", jo(vec![("$action", Value::str(action))]))]);
+        }
+        f.pre_spec(&ctx);
+        let said = match ctx.out_get("spec") {
+            Some(RUSTCRATE::core::types::OutVal::Err(err)) => err.to_string(),
+            _ => String::new(),
+        };
+        assert_eq!(lacks.is_empty(), said.is_empty(), "{} given {}: {}", action, given, said);
+        assert!(lacks.is_empty() || said.contains(&format!("field {}", lacks)), "{}", said);
+    }
+}
+
+#[test]
 fn feature_validate_takes_a_byte_list_in_a_binary_field_as_content() {
     if !fh_present(&["validate"]) {
         return;

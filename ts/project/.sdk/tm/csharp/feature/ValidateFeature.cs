@@ -85,7 +85,7 @@ public class ValidateFeature : BaseFeature
         }
 
         var opname = ctx.Op?.Name ?? "";
-        var opspec = OpSpec(EntitySpec(ctx), opname);
+        var opspec = OpSpec(ctx, opname);
         if (opspec == null)
         {
             return;
@@ -332,14 +332,24 @@ public class ValidateFeature : BaseFeature
             ? espec as Dictionary<string, object?> : null;
     }
 
-    private static object? OpSpec(Dictionary<string, object?>? espec, string opname)
+    // An operation's spec, and for a call that selects an action what that
+    // action's own route takes laid over it.
+    private object? OpSpec(Context ctx, string opname)
     {
-        if (espec == null || !espec.TryGetValue("op", out var ops))
+        var espec = EntitySpec(ctx);
+        var plain = StructUtils.GetProp(StructUtils.GetProp(espec, "op"), opname);
+        var action = StructUtils.GetProp(StructUtils.GetProp(ctx.Point, "select"), "$action");
+        var own = StructUtils.GetProp(StructUtils.GetProp(StructUtils.GetProp(espec, "action"), opname), action);
+        if (plain is not Dictionary<string, object?> given || own is not Dictionary<string, object?> stated)
         {
-            return null;
+            return plain;
         }
-        return ops is Dictionary<string, object?> opmap && opmap.TryGetValue(opname, out var s)
-            ? s : null;
+        var laid = new Dictionary<string, object?>(given);
+        foreach (var (name, spec) in stated)
+        {
+            laid[name] = spec;
+        }
+        return laid;
     }
 
     private static string Entname(Context ctx)

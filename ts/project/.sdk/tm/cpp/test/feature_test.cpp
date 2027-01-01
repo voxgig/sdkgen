@@ -2747,6 +2747,30 @@ static void transfer_validateBinaryContent() {
   }
 }
 
+static void validate_holdsAnActionToWhatItsOwnRouteTakes() {
+  auto vf = std::make_shared<ValidateFeature>();
+  auto h = fhMake(nullptr, {FF(vf, fhMap({}))});
+  vf->spec = fhMap({{"episode", fhMap({
+    {"op", fhMap({{"create", fhMap({{"`$OPEN`", Value(true)}, {"title", Value("`$STRING`")}})}})},
+    {"action", fhMap({{"create", fhMap({{"publish",
+      fhMap({{"title", Value("`$ANY`")}, {"shelf", Value("`$STRING`")}})}})}})}})}});
+  const std::vector<std::vector<std::string>> cases = {
+    {"publish", "shelf", ""}, {"publish", "title", "shelf"}, {"", "shelf", "title"}, {"copy", "title", ""}};
+  for (const auto& c : cases) {
+    CtxSpec cs;
+    cs.setOpname("create");
+    cs.reqdata = fhMap({{c[1], Value("a")}});
+    CtxPtr ctx = h->utility->makeContext(cs, h->rootctx);
+    ctx->op = std::make_shared<Operation>(fhMap({{"entity", Value("episode")}, {"name", Value("create")},
+      {"input", Value("data")}}));
+    ctx->point = c[0].empty() ? vmap() : fhMap({{"select", fhMap({{"$action", Value(c[0])}})}});
+    vf->preSpec(ctx);
+    const std::string said = ctx->out.specError ? ctx->out.specError->msg : "";
+    ASSERT_TRUE(c[2].empty() == said.empty(), "the action's own fields are asked for");
+    ASSERT_TRUE(c[2].empty() || std::string::npos != said.find("field " + c[2]), "the missing field is named");
+  }
+}
+
 static void transfer_liftRefusesASourceInAPlainField() {
   auto client = ProjectNameSDK::testSDK();
   CtxSpec cs;
@@ -3002,6 +3026,7 @@ int main() {
   T_RUN(letGo_cache);
   T_RUN(transfer_metricsAuditBytesMoved);
   T_RUN(transfer_validateBinaryContent);
+  T_RUN(validate_holdsAnActionToWhatItsOwnRouteTakes);
   T_RUN(transfer_liftRefusesASourceInAPlainField);
 
   T_RUN(netsim_fixedLatencyThenDelegate);
