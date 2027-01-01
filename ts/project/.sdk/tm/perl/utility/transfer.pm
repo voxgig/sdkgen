@@ -749,6 +749,9 @@ sub timed_transfer {
   my %def = (%$fetchdef, $tells ? (moved => $moved) : ());
   $def{body} = $tick->($fetchdef->{body}) if ref $fetchdef->{body} eq 'CODE';
   $def{reopen} = sub { $tick->($fetchdef->{reopen}->()) } if ref $fetchdef->{reopen} eq 'CODE';
+  # A retry beneath ends with the limit.
+  my $signal = $fetchdef->{signal};
+  $def{signal} = sub { return $expired || ProjectNameHelpers::cancelled($signal) ? 1 : 0 };
   $TIMED{ \%def } = sub { $phase = 'connect'; _limit($own, $connect); return $moved };
 
   my $unseen = $tells ? 0 : _pieces($fetchdef->{body});
@@ -808,7 +811,7 @@ sub socket_timed_transfer {
   my %def = (%$fetchdef, $tells ? (moved => $moved) : (), limits => { connect => $connect, idle => $idle });
   $def{body} = $tick->($fetchdef->{body}) if ref $fetchdef->{body} eq 'CODE';
   $def{reopen} = sub { $tick->($fetchdef->{reopen}->()) } if ref $fetchdef->{reopen} eq 'CODE';
-  $TIMED{ \%def } = sub { $moved };
+  $TIMED{ \%def } = sub { $phase = 'connect'; return $moved };
 
   my ($res, $err) = $send->(\%def);
   if (defined $err) {

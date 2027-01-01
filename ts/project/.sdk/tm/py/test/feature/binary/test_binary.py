@@ -3168,11 +3168,13 @@ def _transport_cases(early_base, flood_base):
 
         @add("a connection that is never made ends at the connect limit")
         def _():
-            runs = [(own, {}) for own in _transports()] + \
-                ([({}, {"timeout": {"active": True}})] if featured("timeout") else [])
+            runs = [(own, []) for own in _transports()] + [({}, ["timeout"]), ({}, ["timeout", "retry"])]
             for own, others in runs:
-                sdk = _client(early_base.replace("http:", "https:"), {"connect": 300, "idle": 20000}, own, others)
-                sources = [b"FILE"] + ([sdk.binary.stream(iter([b"FILE"]), {"size": 4})] if has("stream") else [])
+                sdk = _client(early_base.replace("http:", "https:"), {"connect": 300, "idle": 20000}, own,
+                              {name: {"active": True} for name in others if featured(name)})
+                # A retry sends no stream again.
+                sources = [b"FILE"] + ([sdk.binary.stream(iter([b"FILE"]), {"size": 4})]
+                                       if has("stream") and "retry" not in others else [])
                 for source in sources:
                     limited(sdk, source, "connect", 300)
 

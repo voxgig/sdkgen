@@ -3100,7 +3100,11 @@ local function transport_cases(listener)
     if pcall(require, "ssl") then
       add("a connection that is never made ends at the connect limit", function()
         local mute = string.gsub(listener, "^http:", "https:")
-        for _, more in ipairs(support.featured("timeout") and { {}, { timeout = { active = true } } } or { {} }) do
+        for _, on in ipairs({ {}, { "timeout" }, { "retry", "timeout" } }) do
+          local more = {}
+          for _, name in ipairs(on) do
+            more[name] = support.featured(name) and { active = true } or nil
+          end
           local c, put = putting(mute, { connect = 300, idle = 20000 }, more)
           local sources = { "FILE", has("stream") and c.binary.stream(function() return nil end, { size = 4 }) or nil }
           for _, source in ipairs(sources) do

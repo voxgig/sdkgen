@@ -3228,8 +3228,9 @@ sub transport_cases {
 
     $add->('a connection that is never made ends at the connect limit', sub {
       (my $mute = $BASE) =~ s/\Ahttp:/https:/;
-      for my $features ($ONCE, $featured->('timeout') ? { %$ONCE, timeout => { active => $JTRUE } } : ()) {
-        my $sdk = client($mute, { connect => 300, idle => 20000 }, {}, $features);
+      for my $on ([], ['timeout'], ['retry', 'timeout']) {
+        my %on = map { $_ => { active => $JTRUE } } grep { $featured->($_) } @$on;
+        my $sdk = client($mute, { connect => 300, idle => 20000 }, {}, { %$ONCE, %on });
         my @once = ('FILE');
         for my $source ('FILE', has('stream') ? $sdk->binary->stream(sub { shift @once }, { size => 4 }) : ()) {
           my $err = refused(sub { $put->($sdk, $source) });

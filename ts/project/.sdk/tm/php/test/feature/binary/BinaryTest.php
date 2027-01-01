@@ -3372,8 +3372,9 @@ class BinaryTest extends TestCase
         $read = self::readSlot();
         $file = self::hfile();
         $calls = [];
-        $client = fn (string $base, array $opts = []) => new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => $base, 'auth' => ['active' => false],
-            'feature' => ['binary' => array_merge(['active' => true], $opts)]]));
+        $client = fn (string $base, array $opts = [], array $features = []) => new ProjectNameSDK(ProjectNameTestRunner::atPath([
+            'base' => $base, 'auth' => ['active' => false],
+            'feature' => ['binary' => array_merge(['active' => true], $opts), ...$features]]));
         switch ($name) {
             case 'coded refusal':
                 $sdk = $client(self::listener('coded'), ['idle' => 2000]);
@@ -3556,12 +3557,17 @@ class BinaryTest extends TestCase
                 return;
             case 'no connection':
                 // One that is never made ends at the connect limit.
-                $sdk = $client(str_replace('http:', 'https:', self::listener('late')), ['connect' => 300, 'idle' => 20000]);
-                $sources = ['FILE', ...self::has('stream') ?
-                    [$sdk->binary()->stream(new \ArrayIterator(['FILE']), ['size' => 4])] : []];
-                foreach ($sources as $source) {
-                    $err = self::refused(fn () => self::h($sdk, self::writeSlot())->put($source), 'timeout');
-                    $this->assertSame(['kind' => 'connect', 'ms' => 300], $err->timeout);
+                $mute = str_replace('http:', 'https:', self::listener('late'));
+                foreach ([[], ['timeout'], ['timeout', 'retry']] as $on) {
+                    $on = array_filter($on, self::featured(...));
+                    $sdk = $client($mute, ['connect' => 300, 'idle' => 20000], array_fill_keys($on, ['active' => true]));
+                    // A retry sends no stream again.
+                    $sources = ['FILE', ...self::has('stream') && count($on) < 2 ?
+                        [$sdk->binary()->stream(new \ArrayIterator(['FILE']), ['size' => 4])] : []];
+                    foreach ($sources as $source) {
+                        $err = self::refused(fn () => self::h($sdk, self::writeSlot())->put($source), 'timeout');
+                        $this->assertSame(['kind' => 'connect', 'ms' => 300], $err->timeout);
+                    }
                 }
                 return;
             case 'failed source':

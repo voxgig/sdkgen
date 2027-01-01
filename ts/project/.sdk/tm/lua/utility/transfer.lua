@@ -1,6 +1,7 @@
 -- ProjectName SDK utility: transfer
 
 local vs = require("utility.struct.struct")
+local Control = require("core.control")
 local media = require("utility.media")
 local optionmod = require("utility.option")
 local ascii = require("utility.ascii")
@@ -896,6 +897,11 @@ function M.timed_transfer(ctx, fetchdef, send)
   end
   if type(fetchdef["reopen"]) == "function" then
     def["reopen"] = function() return M.moving(fetchdef["reopen"](), limits) end
+  end
+  -- A retry beneath ends with the limit.
+  local signal = fetchdef["signal"]
+  def["signal"] = function()
+    return limits.expired ~= nil or Control.cancelled(signal)
   end
   LIMITS[def] = limits
 

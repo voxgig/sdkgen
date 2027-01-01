@@ -3449,12 +3449,13 @@ class ProjectNameBinaryTransportTest < Minitest::Test
     end
 
     add("a connection that is never made ends at the connect limit") do |t|
-      timeouts = (T::CONFIG["feature"] || {})["timeout"].nil? ? [{}] : [{}, { "timeout" => { "active" => true } }]
-      timeouts.each do |more|
+      [[], ["timeout"], %w[timeout retry]].each do |on|
+        more = on.select { |name| (T::CONFIG["feature"] || {}).key?(name) }.to_h { |name| [name, { "active" => true }] }
         # A listener that reads a line, as no handshake ends one.
         sdk = client(EARLY.base.sub("http:", "https:"), { "connect" => 300, "idle" => 20_000 }, H::ONCE.merge(more))
         sources = ["FILE"]
-        sources << sdk.binary.stream(["FILE"], { "size" => 4 }) if T.has?("stream")
+        # A retry sends no stream again.
+        sources << sdk.binary.stream(["FILE"], { "size" => 4 }) if T.has?("stream") && on.size < 2
         sources.each { |source| limited.call(t, "connect", 300) { H.handle(sdk, WRITE).put(source) } }
       end
     end

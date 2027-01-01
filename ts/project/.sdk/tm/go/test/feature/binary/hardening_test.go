@@ -1842,14 +1842,17 @@ func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 			base, _ := slowListener(t)
 			base = strings.Replace(base, "http:", "https:", 1)
 			binary := map[string]any{"active": true, "connect": 300, "idle": 20000}
-			features := []map[string]any{{"binary": binary}}
-			if featured("timeout") {
-				features = append(features, map[string]any{"binary": binary, "timeout": map[string]any{"active": true}})
-			}
-			for _, feature := range features {
+			for _, on := range [][]string{{}, {"timeout"}, {"timeout", "retry"}} {
+				feature := map[string]any{"binary": binary}
+				for _, name := range on {
+					if featured(name) {
+						feature[name] = map[string]any{"active": true}
+					}
+				}
 				client := newClient(t, base, nil, map[string]any{"feature": feature})
 				sources := []any{[]byte("FILE")}
-				if has["stream"] {
+				// A retry sends no stream again.
+				if has["stream"] && len(on) < 2 {
 					streamed, err := client.Binary.Stream(bytes.NewBufferString("FILE"), map[string]any{"size": 4})
 					if nil != err {
 						t.Fatal(err)

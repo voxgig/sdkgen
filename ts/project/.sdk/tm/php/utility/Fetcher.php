@@ -617,6 +617,16 @@ class ProjectNameFetcher
         return [$file, function () use ($file) { @unlink($file); }];
     }
 
+    // The milliseconds that a request has: the timeout feature's, or what an
+    // attempt before this one has left of them.
+    private static function bound(array $fetchdef): int
+    {
+        $bound = $fetchdef['timeout'] ?? null;
+        $bound = is_numeric($bound) && 0 < $bound ? (int)$bound : 30000;
+        $end = $fetchdef['deadline'] ?? null;
+        return is_float($end) ? max(1, min($bound, (int)ceil(1000 * ($end - microtime(true))))) : $bound;
+    }
+
     // `$most` gives the most bytes to read of an answer that is text.
     private static function sendOnce(
         string $fullurl, string $method_str, array $fetchdef, ?array $trust = null, ?array $limits = null,
@@ -624,11 +634,11 @@ class ProjectNameFetcher
     ): array
     {
         if (null !== $trust && 'https' === strtolower((string)parse_url($fullurl, PHP_URL_SCHEME))) {
-            $bound = $fetchdef['timeout'] ?? null;
-            [$anchor, $refused] = self::trustAnchor($fullurl, $trust,
-                is_numeric($bound) && 0 < $bound ? (int)$bound : 30000);
+            $connect = (int)($limits['connect'] ?? 0);
+            $end = 0 < $connect ? microtime(true) + $connect / 1000 : INF;
+            [$anchor, $refused] = self::trustAnchor($fullurl, $trust, 0 < $connect ? $connect : self::bound($fetchdef));
             if (null !== $refused) {
-                return [null, $refused];
+                return [null, $end <= microtime(true) ? ProjectNameTransfer::timeoutError('connect', $connect) : $refused];
             }
             $trust['anchor'] = $anchor;
         } else {
@@ -677,9 +687,7 @@ class ProjectNameFetcher
             }
         }
 
-        // A bound in milliseconds, for a caller beneath the timeout feature.
-        $bound = $fetchdef['timeout'] ?? null;
-        $bound = is_numeric($bound) && 0 < $bound ? (int)$bound : 30000;
+        $bound = self::bound($fetchdef);
 
         // Prefer cURL when available — its header capture is reliable across
         // PHP versions, while file_get_contents + custom stream wrappers

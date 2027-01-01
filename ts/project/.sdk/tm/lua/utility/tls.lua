@@ -273,6 +273,9 @@ function M.create(fullurl, trust)
     function conn:settimeout()
       return settimeout(self.sock, limit())
     end
+    function conn:close()
+      return self.sock:close()
+    end
     function conn:connect(host, port)
       socket.try(self.sock:connect(host, port))
       self.sock = socket.try(ssl.wrap(self.sock, ctx))
