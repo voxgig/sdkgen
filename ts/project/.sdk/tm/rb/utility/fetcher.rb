@@ -102,8 +102,11 @@ end
 
 # Ends a supplied fetch in which nothing moves for a limit, from beside it as Timeout
 # does, since Ruby cannot see inside it: connect until the request's body is first read,
-# then idle until the next read and until the answer.
+# then idle until the next read and until the answer. Of a body held in memory no move is
+# seen: each piece of it has the idle limit, and the connection its own before them.
 class ProjectNameFetchWatch
+  PIECE = 65_536
+
   # No StandardError, which the fetch could rescue.
   class Lapse < Exception; end
 
@@ -134,19 +137,22 @@ class ProjectNameFetchWatch
   end
 
   # @param kind [String] the limit that holds from now on
+  # @param times [Integer] how often it may pass, after `more` milliseconds
   # @return [void]
-  def arm(kind)
+  def arm(kind, times = 1, more = 0)
     ms = @limits[kind].to_f
     @lock.synchronize do
       @kind = kind
-      @due = ms > 0 ? now + ms / 1000.0 : nil
+      @due = ms > 0 ? now + (ms * times + more) / 1000.0 : nil
       @woken.signal
     end
   end
 
+  # @param body [Object] the body of the request that the fetch sends
   # @return [Array(Hash, nil), Array(nil, Object)]
-  def run(&fetch)
-    arm("connect")
+  def run(body = nil, &fetch)
+    pieces = body.is_a?(String) ? (body.bytesize / PIECE.to_f).ceil : 0
+    pieces > 0 ? arm("idle", pieces, @limits["connect"].to_f) : arm("connect")
     fetching = Thread.current
     Thread.new { wait(fetching) }
     begin
@@ -759,7 +765,7 @@ module ProjectNameUtilities
     watch = ProjectNameFetchWatch.new(limits)
     body = fetchdef["body"]
     fetchdef = fetchdef.merge("body" => ProjectNameFetchWatch::Body.new(body, watch)) if body.respond_to?(:read)
-    res, err = watch.run { fetch.call(fullurl, fetchdef) }
+    res, err = watch.run(body) { fetch.call(fullurl, fetchdef) }
     return res, err unless res.is_a?(Hash) && idle > 0
     stream = res["stream"]
     return res, err if stream.nil? || stream.is_a?(String) || !stream.respond_to?(:each)
