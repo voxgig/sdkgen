@@ -322,6 +322,31 @@ local function body_step(source, sink)
   return nil, why
 end
 
+local ABORTED = "request aborted"
+
+local function is_aborted(signal)
+  return type(signal) == "function" and signal() == true
+end
+
+-- The step of a request's body. A server can answer and close before it has
+-- read all of it, as where it refuses a file, so the answer is read even then.
+-- `early.why` keeps what the connection said, which stands where none comes.
+local function sending(early, signal)
+  return function(source, sink)
+    if is_aborted(signal) then
+      return nil, ABORTED
+    end
+    return body_step(source, function(chunk)
+      local taken, why = sink(chunk)
+      if taken or why == "timeout" then
+        return taken, why
+      end
+      early.why = why or "closed"
+      return nil
+    end)
+  end
+end
+
 -- The start of a body, decoded as it arrives, `most` bytes of it at the most,
 -- under the timeout its socket has.
 local BLOCK = 2048
@@ -415,7 +440,6 @@ end
 -- luasocket's connection methods as http.request does. `plain` takes a content
 -- coding off.
 local IDLE = 60
-local ABORTED = "request aborted"
 
 -- luasocket raises what it says as the one item of a table.
 local function raised(err)
@@ -443,20 +467,12 @@ local function stream_once(http, fullurl, method, headers, body_str, body_source
     send["transfer-encoding"] = "chunked"
   end
   local uri = url.build({ path = parsed.path, params = parsed.params, query = parsed.query })
+  local early = {}
   local sent, code, rheaders = pcall(function()
     h:sendrequestline(method, uri)
     h:sendheaders(send)
     if source ~= nil then
-      -- A storage that refuses a file answers and closes before it has read all of it.
-      h:sendbody(send, source, function(from, to)
-        if type(signal) == "function" and signal() == true then
-          return nil, ABORTED
-        end
-        return body_step(from, function(chunk)
-          local taken, why = to(chunk)
-          return taken, why == "timeout" and why or nil
-        end)
-      end)
+      h:sendbody(send, source, sending(early, signal))
     end
     local c = h:receivestatusline()
     while c == 100 do
@@ -470,7 +486,7 @@ local function stream_once(http, fullurl, method, headers, body_str, body_source
   end)
   if not sent then
     pcall(h.close, h)
-    return nil, raised(code)
+    return nil, early.why or raised(code)
   end
 
   local sock = h.c
@@ -483,7 +499,7 @@ local function stream_once(http, fullurl, method, headers, body_str, body_source
 
   -- A stalled read looks at the call's signal as it waits.
   local function waited(idle)
-    if type(signal) == "function" and signal() == true then
+    if is_aborted(signal) then
       error(ABORTED, 0)
     end
     if idle_after <= idle then
@@ -665,9 +681,13 @@ local function send_once(fullurl, fetchdef, trust, most)
 
   -- luasocket's own pump moves each body but an answer that is text, which is
   -- read to its bound. The request's goes out before a line is read.
-  local head, start, cut = {}, nil, false
+  local head, start, cut, early = {}, nil, false, {}
+  local send = sending(early, fetchdef["signal"])
   local function step(source, sink)
-    if 0 < #head and not head.read then
+    if #head == 0 then
+      return send(source, sink)
+    end
+    if not head.read then
       head.read = true
       local status, heads = answer_head(head)
       local bound = status ~= nil and most ~= nil and most(status, heads) or nil
@@ -697,7 +717,7 @@ local function send_once(fullurl, fetchdef, trust, most)
   http.TIMEOUT, http.USERAGENT = was, agent
 
   if not res then
-    return nil, code
+    return nil, early.why or code
   end
 
   local body = start or table.concat(parts)

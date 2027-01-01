@@ -85,6 +85,19 @@ while true do
       local k, v = h:match("^([^:]+):%s*(.*)$")
       if k then headers[k:lower()] = v end
     end
+    local cf = io.open(CTL .. "/fault", "rb")
+    local fault, name = "", "take.bin"
+    if cf then local t = load(cf:read("a"))() cf:close() fault, name = t.fault, t.name end
+    -- Answers, or not, and closes the connection with the request's body unread.
+    local early = ({ refuses = "413 Too Large", takes = "200 OK", drops = "" })[fault]
+    if early then
+      conn:send(early == "" and early or "HTTP/1.1 " .. early ..
+        '\r\nContent-Type: application/json\r\nContent-Length: 21\r\n\r\n{"error":"too large"}')
+      conn:shutdown("send")
+      socket.sleep(0.4)
+      conn:close()
+      goto next
+    end
     local body, came = "", "whole"
     if headers["content-length"] and headers["transfer-encoding"] then
       error("a request states two lengths")
@@ -104,9 +117,6 @@ while true do
     end
     local method, target = line:match("^(%S+)%s+(%S+)")
     local url = (target or ""):match("^[^?]*")
-    local cf = io.open(CTL .. "/fault", "rb")
-    local fault, name = "", "take.bin"
-    if cf then local t = load(cf:read("a"))() cf:close() fault, name = t.fault, t.name end
     local log = io.open(CTL .. "/arrivals", "ab")
     local hs = {}
     for k, v in pairs(headers) do hs[#hs + 1] = hex(k) .. "=" .. hex(v) end
@@ -179,6 +189,7 @@ while true do
       end
     end
     if not keep then conn:close() end
+    ::next::
   end
 end
 ]==]
@@ -870,6 +881,46 @@ local function write_cases(slot)
     assert.are.equal(0, #arrivals())
   end)
 
+  -- The server waits before it closes, so this runs on one slot. Elsewhere than on Linux the
+  -- reset that follows can take its answer with it before it is read (RFC 9112, 9.6).
+  if slot == FOUND.write[1] then
+    add("an upload answered before it was read whole ends with that answer", function(base)
+      local c = client(base, { idle = 5000, connect = 5000 })
+      local large = string.rep("x", 16 << 20)
+      local function pieces()
+        local left = 16
+        return function()
+          left = left - 1
+          return 0 <= left and string.sub(large, 1, 1 << 20) or nil
+        end
+      end
+      local sources = { function() return c.binary.bytes(large) end }
+      if has("stream") then
+        sources[2] = function() return c.binary.stream(pieces(), { size = #large }) end
+        sources[3] = function() return c.binary.stream(pieces()) end
+      end
+      local function put(fault, source)
+        set_fault(fault)
+        local _, h = handle(c, slot)
+        local began = require("socket").gettime()
+        local out, err = h:put(source())
+        assert.is_true(require("socket").gettime() - began < 4, tostring(err))
+        return out, err
+      end
+      local linux = io.open("/proc/version", "rb") ~= nil
+      for i, source in ipairs(sources) do
+        local out, err = put("refuses", source)
+        if linux or err.status ~= -1 then
+          assert.are.same({ "request_status", 413 }, { code_of(err), err.status }, i .. ": " .. msg_of(err))
+        end
+        out, err = put("takes", source)
+        assert.is_true(out ~= nil or not linux and err.status == -1, i .. ": " .. tostring(err))
+        out, err = put("drops", source)
+        assert.are.same({ nil, -1 }, { out, err.status }, i .. ": " .. tostring(err))
+      end
+    end)
+  end
+
   if has("digest") then
     add("put() sends a digest of the content", function(base)
       local c = client(base)
@@ -996,26 +1047,30 @@ local function write_cases(slot)
       assert.are.same({ "", "0" }, { sent.body, sent.headers["content-length"] })
     end)
 
-    add("a source that fails mid-send under its transfer limits reports its own error", function(base)
-      local c = client(base, { idle = 5000, connect = 5000 })
-      local _, h = handle(c, slot)
-      local sent = 0
-      local src = c.binary.stream(function()
-        sent = sent + 1
-        if sent > 1 then error("the source broke mid-send", 0) end
-        return string.rep("x", 65536)
+    for _, why in ipairs({ "the source broke mid-send", "closed" }) do
+      add("a source that fails mid-send under its transfer limits reports its own error at once: " .. why,
+      function(base)
+        local c = client(base, { idle = 5000, connect = 5000 })
+        local _, h = handle(c, slot)
+        local sent, began = 0, require("socket").gettime()
+        local src = c.binary.stream(function()
+          sent = sent + 1
+          if sent > 1 then error(why, 0) end
+          return string.rep("x", 65536)
+        end)
+        local err = refused(function() return h:put(src) end)
+        assert.is_true(require("socket").gettime() - began < 4, msg_of(err))
+        assert.are.equal("binary_source_refused", code_of(err), msg_of(err))
+        assert.is_nil(text_of(err):find(why, 1, true), msg_of(err))
+        -- The listener records the broken request once it sees the connection
+        -- end, which must not land in the next case.
+        for _ = 1, 100 do
+          if 0 < #arrivals() then break end
+          require("socket").sleep(0.02)
+        end
+        assert.are.equal("cut", (arrivals()[1] or {}).came)
       end)
-      local err = refused(function() return h:put(src) end)
-      assert.are.equal("binary_source_refused", code_of(err), msg_of(err))
-      assert.is_nil(text_of(err):find("the source broke mid-send", 1, true), msg_of(err))
-      -- The listener records the broken request once it sees the connection
-      -- end, which must not land in the next case.
-      for _ = 1, 100 do
-        if 0 < #arrivals() then break end
-        require("socket").sleep(0.02)
-      end
-      assert.are.equal("cut", (arrivals()[1] or {}).came)
-    end)
+    end
 
     add("a stream source moves past limit.buffer", function(base)
       local c = client(base, {}, { limit = { buffer = 1024 } })

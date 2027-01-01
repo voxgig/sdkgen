@@ -38,7 +38,6 @@ function M.ended()
 end
 
 
--- The script runs from the module paths of this one.
 local function serve(script)
   if served.script == script then return end
   M.ended()
@@ -54,6 +53,7 @@ local function tell(line)
   assert(served.control:send(shown(line) .. "\n"))
   return json.decode((assert(served.control:receive("*l"), "the far ends have stopped")))
 end
+M.tell = tell
 
 
 -- A case's own API and storage, or without a slot the storage alone and `url`, a link at it.
@@ -181,7 +181,6 @@ end
 function Site:asks() return self.ref.kind == "record" and 0 or 1 end
 
 
--- Whether the client lets go of so many connections that are held.
 function Site:let_go(many)
   for _ = 1, 500 do
     if (many or 1) <= tell({}).left then return true end
@@ -204,8 +203,7 @@ end
 function Site:give_up() support.spew(self.signalled, "") end
 
 
--- A client of the case's own. A project can start `retry`, so it is off where a case does
--- not ask for it.
+-- A client of the case's own, with `retry` off, which a project can start, but where asked for.
 function Site:client(binary, feature, options)
   local features = merged({ binary = merged({ active = true }, binary),
     retry = support.featured("retry") and { active = false } or nil }, feature)
@@ -413,6 +411,11 @@ function M.done(out, err)
   if err ~= nil then error(err, 0) end
   return out
 end
+
+
+-- Whether the answer of a server that closes with the request half read arrives in any case:
+-- elsewhere the reset that follows can take it along (RFC 9112, 9.6).
+M.HEARD = io.open("/proc/version", "rb") ~= nil
 
 
 -- What a call refused with, by its code where one is given, and with this text in it.

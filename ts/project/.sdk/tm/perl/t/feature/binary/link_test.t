@@ -839,11 +839,35 @@ add(write => "a link at the API is asked for no type, and its own header stands 
   ok(!grep({ 'audio/x-take' eq $_ } @{ $named->('accept') }), 'and no type of an answer');
 });
 
+# Whether the answer of a storage that closes with the file half read arrives in any case:
+# elsewhere the reset that follows can take it along (RFC 9112, 9.6).
+my $HEARD = 'linux' eq $^O;
+
+add(write => 'a storage that answers before it has the whole file is heard', [], sub {
+  my (undef, $s) = @_;
+  my $client = $s->client;
+  my $put = sub {
+    my ($status) = @_;
+    my (undef, $h) = $s->on($client);
+    $s->clear;
+    $s->holds(sub { $_[1]->say($status, { 'content-type' => 'text/plain' }, 'too large') });
+    my $out = eval { $h->put($FILE x 200) };
+    return ($out, $@);
+  };
+  my ($out, $err) = $put->(413);
+  if ($HEARD || -1 != $err->status) {
+    is_deeply([$err->code, $err->status, $s->counts->[1]], ['binary_link_failed', 413, 1], 'the refusal');
+    like("$err", qr/too large/, 'in its words');
+  }
+  ($out, $err) = $put->(200);
+  ok($out || !$HEARD && -1 == $err->status, 'the success') or diag("$err");
+});
+
 add(write => 'a stream is let go at each end of its call', ['stream'], sub {
   my (undef, $s) = @_;
   my $client = $s->client;
   for my $end (['binary_link_refused', states => sub { +{ method => 'GET' } }],
-    ['binary_link_failed', holds => sub { $_[1]->say(500) }],
+    [$HEARD ? 'binary_link_failed' : undef, holds => sub { $_[1]->say(500) }],
     ['request_status', hands => sub { $_[1]->say(500) }],
     ['request_aborted', holds => sub { $s->stop; 0 }]) {
     my ($code, $who, $does) = @$end;
@@ -855,8 +879,9 @@ add(write => 'a stream is let go at each end of its call', ['stream'], sub {
     my $signal = $s->signal;
     my $from = ProjectNameBinaryFarStream->new($FILE, size => 1 << 20);
     next if 'states' eq $who && !$s->asks;
-    refused($code => sub { $h->put($client->binary->stream($from->handle), undef, { signal => $signal }) });
-    ok($from->ended, "$code: the stream is let go");
+    my $put = sub { $h->put($client->binary->stream($from->handle), undef, { signal => $signal }) };
+    defined $code ? refused($code => $put) : error_of($put);
+    ok($from->ended, "$who: the stream is let go");
   }
 });
 
@@ -1011,9 +1036,11 @@ add(write => 'a call given up on lets its source go, and ends nothing', [], sub 
   $s->holds(undef);
   my (undef, $h) = $s->on($client);
   my $signal = $s->signal;
-  my $from = ProjectNameBinaryFarStream->new($FILE, size => 1 << 20, before => sub { $s->stop });
+  my $pieces = 0;
+  my $from = ProjectNameBinaryFarStream->new($FILE, size => 1 << 26, before => sub { $s->stop if 2 < ++$pieces });
   soon(sub { refused(request_aborted => sub { $h->put($client->binary->stream($from->handle), undef, { signal => $signal }) }) });
-  ok($from->ended, 'a stream is let go');
+  ok($from->{closed}, 'a stream is let go');
+  ok($pieces < 6, 'and read no further');
 });
 
 add(write => 'the operation that ends a write is a call of its own, once the file is there', [':end'], sub {

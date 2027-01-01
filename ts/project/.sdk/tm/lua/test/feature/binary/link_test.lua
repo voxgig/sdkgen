@@ -937,11 +937,20 @@ add("write", "a source that fails says why, whatever the transport says", { "str
 end)
 
 
-add("write", "a storage that refuses a file before it has it all is heard", {}, function(s)
+add("write", "a storage that answers before it has the whole file is heard", {}, function(s)
+  local file, client = string.rep(FILE, 200), s:client()
   s:plan({ holds = { [0] = { "early", 413, { ["content-type"] = "text/plain" }, "too large" } } })
-  local _, h = s:on(s:client())
-  local err = refused("binary_link_failed", function() return h:put(string.rep(FILE, 200)) end, "too large")
-  assert.are.same({ 413, 1 }, { err.status, s:counts()[2] })
+  local _, h = s:on(client)
+  local err = refused(nil, function() return h:put(file) end)
+  if link.HEARD or err.status ~= -1 then
+    assert.are.same({ 413, 1, "binary_link_failed" }, { err.status, s:counts()[2], support.code_of(err) })
+    assert.is_truthy(tostring(err):find("too large", 1, true), tostring(err))
+  end
+  s:plan({ holds = { [0] = { "early", 200 } } })
+  _, h = s:on(client)
+  local out
+  out, err = h:put(file)
+  assert.is_true(out ~= nil or not link.HEARD and err.status == -1, tostring(err))
 end)
 
 
@@ -951,11 +960,11 @@ add("write", "a bare stream that fails, or is given up on, as it is read sends n
     return h:put(link.let(string.sub(FILE, 1, 9), function() error("the disk is gone", 0) end))
   end, "the disk is gone")
   local reads = 0
-  local function endless()
+  local function long()
     reads = reads + 1
-    return "x"
+    return reads < 99 and "x" or nil
   end
-  refused("request_aborted", function() return h:put(endless, nil, { signal = function() return 0 < reads end }) end)
+  refused("request_aborted", function() return h:put(long, nil, { signal = function() return 0 < reads end }) end)
   assert.are.same({ 1, { 0, 0 } }, { reads, s:counts() })
 end)
 
@@ -988,11 +997,12 @@ add("write", "a link at the API is asked for no type, and its own header stands 
 end)
 
 
+-- The file is more than the sockets take at once: its owner keeps one that is read whole.
 add("write", "a stream is let go at each end of its call", { "stream" }, function(s)
   local client, path = s:client(), s.dir .. "/long.wav"
-  support.spew(path, string.rep(FILE, 15))
+  support.spew(path, string.rep(FILE, 250))
   for _, case in ipairs({ { "binary_link_refused", { method = "GET" }, {} },
-    { "binary_link_failed", {}, { holds = { [0] = { "early", 500 } } } },
+    { link.HEARD and "binary_link_failed" or nil, {}, { holds = { [0] = { "early", 500 } } } },
     { "request_status", {}, { hands = { [0] = { "say", 500 } } } },
     { nil, {}, { holds = { [0] = { "lose" } } } },
     { "request_aborted", {}, { holds = { [0] = { "bite", { "signal", { "lose" } } } } } } }) do
@@ -1124,12 +1134,12 @@ add("write", "a call given up on lets its source go, and ends nothing", {}, func
   if not support.has("stream") then return end
   s:plan()
   local _, h = s:on(client)
-  local function endless()
+  local function long()
     sent = sent + 1
-    return FILE
+    return sent < 900 and FILE or nil
   end
   refused("request_aborted", function()
-    return h:put(client.binary.stream(endless), nil, { signal = function() return 1 < sent end })
+    return h:put(client.binary.stream(long), nil, { signal = function() return 1 < sent end })
   end)
   assert.is_true(sent < 5, "it is read no further")
 end)

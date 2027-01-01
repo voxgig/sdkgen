@@ -351,6 +351,16 @@ sub answer {
   # Node's server and nginx refuse a request that states both.
   return print {$conn} "HTTP/1.1 400 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     if defined $headers{'content-length'} && defined $headers{'transfer-encoding'};
+  my ($fault, $name) = @{ JSON::PP->new->decode(slurp("$CTL/fault")) };
+  # Answers, or not, and closes the connection with the request's body unread.
+  my %early = (refuses => '413 Too Large', takes => '200 OK', drops => '');
+  if (defined(my $status = $early{$fault})) {
+    syswrite($conn, "HTTP/1.1 $status\r\nContent-Type: application/json\r\nContent-Length: 21\r\n\r\n"
+      . '{"error":"too large"}') if $status;
+    shutdown($conn, 1);
+    Time::HiRes::sleep(0.4);
+    return;
+  }
   my $body = '';
   if (defined $headers{'content-length'}) {
     while (length $body < $headers{'content-length'}) {
@@ -374,7 +384,6 @@ sub answer {
     }
   }
   my ($url) = split /\?/, $target;
-  my ($fault, $name) = @{ JSON::PP->new->decode(slurp("$CTL/fault")) };
 
   open(my $log, '>>:raw', "$CTL/arrivals") or die "arrivals: $!";
   flock($log, 2);
@@ -916,6 +925,42 @@ sub write_cases {
     is(scalar @{ arrivals() }, 0, 'nothing arrived');
   });
 
+  # The server waits before it closes, so this runs on one slot. Elsewhere than on Linux the
+  # reset that follows can take its answer with it before it is read (RFC 9112, 9.6).
+  $add->('an upload answered before it was read whole ends with that answer', sub {
+    my ($base) = @_;
+    my $sdk = client($base, { idle => 5000, connect => 5000 });
+    my $large = 'x' x (16 << 20);
+    my $pieces = sub {
+      my $left = 16;
+      return sub { $left-- > 0 ? substr($large, 0, 1 << 20) : undef };
+    };
+    my @sources = (['bytes', sub { $sdk->binary->bytes($large) }]);
+    push @sources, ['a sized stream', sub { $sdk->binary->stream($pieces->(), { size => length $large }) }],
+      ['a stream', sub { $sdk->binary->stream($pieces->()) }] if has('stream');
+    my $put = sub {
+      my ($fault, $name, $source) = @_;
+      set_fault($fault);
+      my (undef, $h) = handle($sdk, $slot);
+      my $began = Time::HiRes::time();
+      my $out = eval { $h->put($source->()) };
+      my $err = $@;
+      ok(Time::HiRes::time() - $began < 4, "$name: at once");
+      return ($out, $err);
+    };
+    my $linux = 'linux' eq $^O;
+    for my $of (@sources) {
+      my ($out, $err) = $put->('refuses', @$of);
+      is_deeply([$out, code_of($err), $err->{status}], [undef, 'request_status', 413], "$of->[0]: the refusal")
+        if $linux || -1 != $err->{status};
+      ($out, $err) = $put->('takes', @$of);
+      ok($out || !$linux && -1 == $err->{status}, "$of->[0]: the success") or diag("$err");
+      ($out, $err) = $put->('drops', @$of);
+      is_deeply([$out, $err->{status}], [undef, -1], "$of->[0]: no answer");
+      like("$err", qr/Socket closed|Could not write/, 'what ended the sending');
+    }
+  }) if $slot == $FOUND->{write}[0];
+
   if (has('digest')) {
     $add->('put() sends a digest of the content', sub {
       my ($base) = @_;
@@ -1025,22 +1070,25 @@ sub write_cases {
       is_deeply([$sent->{body}, $sent->{headers}{'content-length'}], ['', 0], 'the request');
     });
 
-    $add->('a source that fails mid-send under its transfer limits reports its own error', sub {
-      my ($base) = @_;
-      my $sdk = client($base, { idle => 5000, connect => 5000 });
-      my (undef, $h) = handle($sdk, $slot);
-      my $sent = 0;
-      my $src = $sdk->binary->stream(sub {
-        die "the source broke mid-send\n" if $sent++;
-        return 'x' x 65536;
+    for my $why ('the source broke mid-send', 'Socket closed by remote server: Broken pipe') {
+      $add->("a source that fails mid-send under its transfer limits reports its own error at once: $why", sub {
+        my ($base) = @_;
+        my $sdk = client($base, { idle => 5000, connect => 5000 });
+        my (undef, $h) = handle($sdk, $slot);
+        my ($sent, $began) = (0, Time::HiRes::time());
+        my $src = $sdk->binary->stream(sub {
+          die "$why\n" if $sent++;
+          return 'x' x 65536;
+        });
+        my $err = refused(sub { $h->put($src) });
+        ok(Time::HiRes::time() - $began < 4, 'at once');
+        is(code_of($err), 'binary_source_refused', 'refused');
+        unlike(text_of($err), qr/$why/, 'without its own message');
+        # The listener records the broken request once it sees the connection
+        # end, which must not land in the next case.
+        for (1 .. 100) { last if @{ arrivals() }; select(undef, undef, undef, 0.02) }
       });
-      my $err = refused(sub { $h->put($src) });
-      is(code_of($err), 'binary_source_refused', 'refused');
-      unlike(text_of($err), qr/the source broke mid-send/, 'without its own message');
-      # The listener records the broken request once it sees the connection
-      # end, which must not land in the next case.
-      for (1 .. 100) { last if @{ arrivals() }; select(undef, undef, undef, 0.02) }
-    });
+    }
 
     $add->('a stream source moves past limit.buffer', sub {
       my ($base) = @_;

@@ -67,17 +67,18 @@ sub _http_client {
   }
 
   # HTTP::Tiny tries once more by itself where a connection broke, as the start
-  # of its error says. A body already asked for is part read: it goes once.
+  # of its error says. A body already asked for is part read, and a request that
+  # was answered has arrived: either goes once.
   sub _request {
     my ($self, $method, $url, $args) = @_;
     my $body = $args->{content};
-    return $self->SUPER::_request($method, $url, $args) unless ref $body eq 'CODE';
-    my $asked;
-    local $args->{content} = sub { $asked = 1; return $body->(@_) };
+    local $ProjectNameHTTPHandle::ONCE;
+    local $args->{content} = sub { $ProjectNameHTTPHandle::ONCE = 1; return $body->(@_) }
+      if ref $body eq 'CODE';
     my $response;
     return $response if eval { $response = $self->SUPER::_request($method, $url, $args); 1 };
     my $err = $@;
-    die ref $err || !$asked ? $err : "The connection failed: $err";
+    die ref $err || !$ProjectNameHTTPHandle::ONCE ? $err : "The connection failed: $err";
   }
 
   package ProjectNameHTTPHandle;
@@ -86,6 +87,8 @@ sub _http_client {
   our $MOST;
   # Whether the request that runs is bare.
   our $BARE;
+  # Whether the request that runs is not to go again by itself.
+  our $ONCE;
   # The deadline of the request that runs, an instant of Time::HiRes::time().
   our $UNTIL;
   # A wait lasts this much longer than what is left of the deadline, so that
@@ -108,6 +111,32 @@ sub _http_client {
       $timeout = _until(defined $timeout && 0 <= $timeout ? $timeout : undef);
     }
     return $self->SUPER::_do_timeout($type, $timeout);
+  }
+
+  # A server can answer and close before it has read all of a request, as where it
+  # refuses a file: why the sending ended is kept, and stands where no answer comes.
+  sub write {
+    my $self = shift;
+    my $sent = eval { $self->SUPER::write(@_) };
+    return $sent if defined $sent;
+    $self->{broke} = $@ if $@ =~ /\A(?:Socket closed|Could not write)/;
+    die $@;
+  }
+
+  sub write_request {
+    my ($self, $request) = @_;
+    delete $self->{broke};
+    eval { $self->SUPER::write_request($request); 1 } or defined $self->{broke} or die $@;
+    return;
+  }
+
+  sub read_response_header {
+    my ($self) = @_;
+    return $self->SUPER::read_response_header unless defined $self->{broke};
+    my $response = eval { $self->SUPER::read_response_header } or die $self->{broke};
+    $ONCE = 1;
+    $response->{headers}{connection} = 'close';
+    return $response;
   }
 
   # Answers whether the connection stands at the body's end, and can be kept.
@@ -467,7 +496,11 @@ sub _send_once {
   }
   # The transport contract's request reader: HTTP::Tiny reads it as it sends.
   elsif (ref $body eq 'CODE') {
-    $opts->{content} = $body;
+    my $signal = $fetchdef->{signal};
+    $opts->{content} = sub {
+      die "request aborted\n" if ProjectNameHelpers::cancelled($signal);
+      return $body->();
+    };
   }
   # HTTP::Tiny states the length of a POST or a PUT without a body alone.
   elsif (!defined $body && 'PATCH' eq uc $method) {
@@ -695,11 +728,8 @@ sub _stream_once {
     $handle = $tiny->_open_handle($request, $scheme, $host, $port, $host);
     $tiny->_prepare_headers_and_cb($request, $args, $url, $auth);
     $request->{headers}{connection} = 'close';
-    # A storage that refuses a file answers and closes before it has read all of it.
-    my $broke = eval { $handle->write_request($request); 1 } ? '' : $@;
-    die $broke unless $broke =~ /\A(?:\z|Socket closed by|Could not write to)/;
-    my $read = eval { do { $res = $handle->read_response_header } until substr($res->{status}, 0, 1) ne '1'; 1 };
-    die $broke || $@ unless $read;
+    $handle->write_request($request);
+    do { $res = $handle->read_response_header } until substr($res->{status}, 0, 1) ne '1';
     1;
   };
   unless ($sent) {
