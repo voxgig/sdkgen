@@ -23071,7 +23071,7 @@ public class BinaryOffProbe {
     BiFunction<String, Map<String, Object>, Object> fetch = (to, def) -> Map.of("status", 200,
         "headers", Map.of("content-type", "application/json"), "json", (Supplier<Object>) () -> record);
     SDKCLASS client = new SDKCLASS(Map.of("base", "http://127.0.0.1:1", "system", Map.of("fetch", fetch)));
-    var clip = client.Clip(null);
+    SDKPACKAGE.entity.ClipEntity clip = (SDKPACKAGE.entity.ClipEntity) client.clip(null);
     clip.match(Map.of("id", "c01"));
     var audio = clip.binary("audio");
     List<String> codes = new ArrayList<>();
@@ -23086,7 +23086,8 @@ public class BinaryOffProbe {
             ? String.valueOf(err.getClass().getField("code").get(err)) : err.getMessage());
       }
     }
-    var answered = client.Clip(null).load(Map.of("id", "c01", "$action", "audio"), null);
+    var answered = (SDKPACKAGE.core.SdkEntity) client.clip(null).load(
+        Map.of("id", "c01", "$action", "audio"), null);
     Map<?, ?> link = (Map<?, ?>) ((Map<?, ?>) answered.data()).get("link");
     System.out.println("LINK-OFF " + String.join(",", codes) + " " + url.equals(link.get("href")));
   }
@@ -23606,7 +23607,8 @@ const BINARY_LANES: BinaryLane[] = [
         Fs.readFileSync(Path.join(sdkroot, 'core', sdk), 'utf8'))![1]
       Fs.writeFileSync(Path.join(sdkroot, 'BinaryOffProbe.java'),
         (LINK_OFF_PROBE === script ? LINK_OFF_PROBE_JAVA : BINARY_OFF_PROBE_JAVA)
-          .replace(/SDKCLASS/g, pkg + '.' + sdk.replace(/\.java$/, '')))
+          .replace(/SDKCLASS/g, pkg + '.' + sdk.replace(/\.java$/, ''))
+          .replace(/SDKPACKAGE/g, pkg.replace(/\.core$/, '')))
       const classes = Path.join(sdkroot, 'zz-classes')
       const built = run(toolchain('javac')!, ['-cp', classes, '-d', classes,
         'BinaryOffProbe.java'], sdkroot)

@@ -1633,8 +1633,8 @@ final class BinaryHardening {
         bodies.put("plain text".getBytes(StandardCharsets.UTF_8), "");
         bodies.put(start.getBytes(StandardCharsets.UTF_8), start);
         for (Map.Entry<byte[], String> one : bodies.entrySet()) {
-          ProjectNameSDK sdk = at(refusalBase(one.getKey(), 65536 != one.getKey().length),
-              map("idle", 2000), Map.of());
+          String far = refusalBase(one.getKey(), 65536 != one.getKey().length);
+          ProjectNameSDK sdk = at(far, map("idle", 2000), Map.of());
           SdkError err = BinaryTest.refused(() -> new BinaryTest.H(sdk, read).bytes(null, null));
           assertEquals(503, err.status);
           assertEquals("request_status", err.code);
@@ -1642,7 +1642,7 @@ final class BinaryHardening {
           Context ctx = sdk.getUtility().makeContext.apply(map("opname", "load"), sdk.getRootCtx());
           ctx.point = read.point();
           Map<String, Object> res = (Map<String, Object>) sdk.getUtility().fetcher.fetch(ctx,
-              sdk.getRootCtx().options.get("base") + "/file", map("method", "GET"));
+              far + "/file", map("method", "GET"));
           assertEquals(one.getValue(), res.get("body"));
         }
       });
