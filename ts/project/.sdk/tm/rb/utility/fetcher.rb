@@ -685,6 +685,9 @@ module ProjectNameUtilities
       bound = bound.is_a?(Numeric) && bound > 0 ? bound / 1000.0 : 60
       http.read_timeout = bound
       http.write_timeout = bound
+      # Net::HTTP sends an idempotent request once more by itself where its
+      # connection broke. A body read as it is sent would go on from there.
+      http.max_retries = request.body_stream.nil? ? 1 : 0
       text = short = nil
       cut = false
       begin
@@ -782,8 +785,11 @@ module ProjectNameUtilities
       return nil, refused if refused
       text_bound = ->(status, headers) { ProjectNameUtilities.text_bound(ctx, status, headers) }
       # Each answer names the URL that gave it, which the cost feature checks
-      # before it reads a price.
+      # before it reads a price. Every attempt and every hop looks at an empty
+      # body: a file can have grown since the last one.
       own = lambda do |url, fdef|
+        failure = ProjectNameUtilities.check_empty(fdef)
+        next nil, failure if failure
         held = trust if trust && ProjectNameUtilities.trust_holds?(ctx, url, fullurl, fdef)
         res, err = ProjectNameUtilities::DefaultHttpFetch.call(url, fdef, held, limits, text_bound)
         res["url"] = url if res.is_a?(Hash)
@@ -798,11 +804,12 @@ module ProjectNameUtilities
       return nil, ctx.make_error("fetch_invalid", "#{OPTION["system.fetch"]["path"]} is not a valid function")
     end
 
-    supplied = if limits.nil?
-                 ->(url, fdef) { sys_fetch.call(url, fdef) }
-               else
-                 ->(url, fdef) { ProjectNameUtilities.timed_system_fetch(sys_fetch, url, fdef, limits) }
-               end
+    supplied = lambda do |url, fdef|
+      failure = ProjectNameUtilities.check_empty(fdef)
+      next nil, failure if failure
+      limits.nil? ? sys_fetch.call(url, fdef) :
+        ProjectNameUtilities.timed_system_fetch(sys_fetch, url, fdef, limits)
+    end
     # A transfer, or a request carrying a file, is held to the hop rule
     # whatever fetch sends it.
     return supplied.call(fullurl, fetchdef) unless follows && ProjectNameUtilities.governed?(ctx, fetchdef)

@@ -2634,6 +2634,20 @@ void streamSurplus() {
   expect(*went < 3, std::to_string(*went) + " of the 3 bytes went");
 }
 
+void emptyGrown() {
+  const std::string dir = tmpdir();
+  const std::string file = dir + "/late.bin";
+  writeFile(file, "");
+  auto sdk = scripted([file](int, const std::string&, const Value&) -> Value {
+    writeFile(file, "late");
+    return answerOf(307, vmap({ { "location", Value("/moved") } }), "");
+  });
+  auto err = refused([&]() { handle(sdk, *WRITE0).put(binary::path(*sdk, file)); });
+  std::filesystem::remove_all(dir);
+  expect(err && "binary_source_refused" == err->code, err ? err->code + ": " + err->msg : std::string("it did not fail"));
+  expect(1 == CALLS, std::to_string(CALLS) + " request(s)");
+}
+
 void streamZero() {
   auto sdk = scripted([](int, const std::string&, const Value&) -> Value {
     return answerOf(200, vmap({ { "content-type", Value("application/json") } }), "{\"id\":\"p1\"}");
@@ -5293,6 +5307,7 @@ void hardCases() {
     if (files()) {
       hard("H8: a path source removed after it was made fails naming no path", h8RemovedSource);
       hard("H37: a path source replaced by a FIFO or another file is refused, without blocking", h37Replaced);
+      hard("an empty file that has grown when it is sent again is refused", emptyGrown);
       hard("H15: an upload answered early lets its file go", h15Released);
     }
     if (has("stream")) {

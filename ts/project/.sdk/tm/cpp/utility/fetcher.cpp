@@ -106,6 +106,14 @@ Value supplyHops(CtxPtr ctx, const std::string& fullurl, const Value& fetchdef,
   }
 }
 
+// A request that states no bytes is whole with its headers, so what its body
+// gives is read before they go.
+void checkEmpty(const Value& def) {
+  const Value body = getp(def, "body");
+  const bool none = "0" == as_str(getp(getp(def, "headers"), "content-length"));
+  if (none && body.is_injector()) callValue(body, Value::undef());
+}
+
 // The whole value, and the token after a scheme word.
 void addStated(const CtxPtr& ctx, const std::string& value) {
   cleanAddCall(ctx, Value(value));
@@ -183,6 +191,8 @@ Value fetcher(CtxPtr ctx, const std::string& fullurl, const Value& given) {
     // anything else is the fetch's own to decide.
     auto sendOnce = [&ctx, sysFetch](const std::string& url, const Value& def) -> Value {
       auto send = [sysFetch, url](const Value& d) -> Value {
+        // Every attempt and every hop: a file can have grown since the last one.
+        checkEmpty(d);
         vs::Injection inj(Value::undef(), Value::undef());
         return sysFetch.as_injector()(inj, vlist({Value(url), d}), std::string(""), Value::undef());
       };

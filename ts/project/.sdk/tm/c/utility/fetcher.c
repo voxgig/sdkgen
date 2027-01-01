@@ -278,6 +278,18 @@ static voxgig_value* own_send(void* user, Context* ctx, const char* url, voxgig_
   return http_fetch_hop(ctx, (const char*)user, url, fetchdef, err);
 }
 
+// A request that states no bytes is whole with its headers, so what its body
+// gives is read before they go.
+static PNError* check_empty(Context* ctx, voxgig_value* fetchdef) {
+  voxgig_value* body = getp(fetchdef, "body");
+  const char* length = get_str(getp(fetchdef, "headers"), "content-length");
+  if (!voxgig_is_func(body) || NULL == length || 0 != strcmp("0", length)) return NULL;
+  voxgig_value* given = call_vfn(body, voxgig_new_undef());
+  const char* failed = get_str(given, "error");
+  const char* code = get_str(given, "code");
+  return NULL == failed ? NULL : context_make_error(ctx, NULL == code ? "fetch_body" : code, failed);
+}
+
 // Each hop passes the GET-only guard first. A request the hop rule does not
 // govern follows only as it did: by the SDK's own transport, a GET or HEAD
 // not asked to stay manual.
@@ -297,6 +309,8 @@ static voxgig_value* hop_loop(Context* ctx, const char* fullurl, voxgig_value* f
     if (NULL == *err && resign && NULL != signer) {
       fetchdef = fetcher_call(signer, ctx, url, fetchdef, err);
     }
+    // Every attempt and every hop: a file can have grown since the last one.
+    if (NULL == *err) *err = check_empty(ctx, fetchdef);
     voxgig_value* res = NULL != *err ? NULL : send(user, ctx, url, fetchdef, err);
     if (NULL == res || NULL != *err || (!governed && !follow)) {
       free(url);

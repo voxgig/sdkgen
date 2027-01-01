@@ -2251,7 +2251,7 @@ class BinaryTest extends TestCase
         if (null !== self::writeSlot()) {
             $names[] = 'H22 B10 put';
             if (self::has('fs')) {
-                array_push($names, 'H8 path source', 'H37 path source');
+                array_push($names, 'H8 path source', 'H37 path source', 'grown file');
             }
             if (self::has('stream')) {
                 array_push($names, 'stream size', 'stream zero', 'stream surplus', 'H15 release', 'H19 slow transport');
@@ -3396,6 +3396,20 @@ class BinaryTest extends TestCase
                 } else {
                     self::say("binary: hardening: no FIFO on this platform; the FIFO half is not run");
                 }
+                return;
+            case 'grown file':
+                // Empty when it was first sent, and not when it would be sent again.
+                $src = self::hardDir() . '/grown.bin';
+                file_put_contents($src, '');
+                $calls = 0;
+                $sdk = self::via(function () use ($src, &$calls): array {
+                    $calls++;
+                    file_put_contents($src, 'late');
+                    return [self::answer(307, ['location' => '/moved']), null];
+                });
+                $source = $sdk->binary()->path($src);
+                $this->assertSame('binary_source_refused', self::refused(fn () => self::h($sdk, $write)->put($source))->sdk_code);
+                $this->assertSame(1, $calls);
                 return;
             case 'stream size':
                 foreach ([10, 3] as $size) {

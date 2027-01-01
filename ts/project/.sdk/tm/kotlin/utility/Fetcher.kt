@@ -360,7 +360,7 @@ internal fun followRedirects(
   }
 }
 
-private fun statusOf(status: Any?): Int = (status as? Number)?.toInt() ?: -1
+internal fun statusOf(status: Any?): Int = (status as? Number)?.toInt() ?: -1
 
 private fun sameOrigin(a: String, b: String): Boolean = try {
   originOf(URI.create(a)) == originOf(URI.create(b))
@@ -420,6 +420,8 @@ private fun fetchOnce(
   }
   getOnlyRefusal(fullurl, method)?.let { throw it }
 
+  // Every attempt and every hop: a file can have grown since the last one.
+  Transfer.checkEmpty(ctx, fetchdef)
   val body = fetchdef["body"]
   if (body != null && body !is String && body !is ByteArray && body !is InputStream) {
     throw SdkError("request_body_encode", formless(body, ""), null)
@@ -430,7 +432,10 @@ private fun fetchOnce(
   } else if (body is ByteArray) {
     bodyPublisher = HttpRequest.BodyPublishers.ofByteArray(body)
   } else if (body is InputStream) {
-    bodyPublisher = HttpRequest.BodyPublishers.ofInputStream { body }
+    // Given once: a client that sends a request again by itself would go on
+    // from where the first try stopped.
+    val stream = AtomicReference(body)
+    bodyPublisher = HttpRequest.BodyPublishers.ofInputStream { stream.getAndSet(null) }
     // The client sets the length itself: a declared one makes the body
     // fixed-length rather than chunked, and a length of 0 is noBody's alone.
     val declared = (fetchdef["headers"] as? Map<*, *>)?.get("content-length") as? String
@@ -701,13 +706,14 @@ fun fetcher(ctx: Context, fullurl: String, fetchdef: MutableMap<String, Any?>): 
 private fun send(ctx: Context, system: BiFunction<String, MutableMap<String, Any?>, Any?>?,
   fullurl: String, fetchdef: MutableMap<String, Any?>): Any? = when {
   system == null -> followRedirects(ctx, fullurl, fetchdef)
-  !Transfer.governed(ctx, fetchdef) -> ask(system, fullurl, fetchdef)
-  else -> followRedirects(ctx, fullurl, fetchdef) { url, def -> ask(system, url, def) }
+  !Transfer.governed(ctx, fetchdef) -> ask(ctx, system, fullurl, fetchdef)
+  else -> followRedirects(ctx, fullurl, fetchdef) { url, def -> ask(ctx, system, url, def) }
 }
 
 // Kotlin checks no exception, and the steps after this one take a runtime one alone.
-private fun ask(system: BiFunction<String, MutableMap<String, Any?>, Any?>, url: String,
+private fun ask(ctx: Context, system: BiFunction<String, MutableMap<String, Any?>, Any?>, url: String,
   fetchdef: MutableMap<String, Any?>): Any? = try {
+  Transfer.checkEmpty(ctx, fetchdef)
   system.apply(url, fetchdef)
 } catch (err: Exception) {
   throw err as? RuntimeException ?: RuntimeException(err.message, err)

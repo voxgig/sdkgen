@@ -40,10 +40,7 @@ async function makeRequest(ctx: Context): Promise<Response | Error> {
     }
 
     // A source's stream is never buffered.
-    if (spec.body instanceof BodyPlan) {
-      await spec.body.checkEmpty(fetchdef)
-    }
-    else if (isStream(fetchdef.body)) {
+    if (isStream(fetchdef.body) && !(spec.body instanceof BodyPlan)) {
       fetchdef.body = await streamBytes(ctx, fetchdef.body, fetchdef.signal)
       delete fetchdef.duplex
     }

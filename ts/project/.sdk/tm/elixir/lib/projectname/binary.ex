@@ -82,22 +82,6 @@ defmodule ProjectName.BodyPlan do
   # What a source raised while the transport read the body, or nil.
   def failure(%__MODULE__{failure: f}), do: S.getprop(f, "err")
 
-  # A request that declares no bytes is whole with its headers, so what its
-  # sources give is seen before they go: nil, or what one of them raised.
-  def check_empty(%__MODULE__{} = plan, fetchdef) do
-    if size(plan) == 0 do
-      body = S.getprop(fetchdef, "body")
-      Stream.run(body)
-      S.setprop(fetchdef, "body", %{body | inner: []})
-    end
-
-    nil
-  rescue
-    _ -> failure(plan)
-  end
-
-  def check_empty(_plan, _fetchdef), do: nil
-
   # One attempt's body, at constant memory: counted into the transfer, which
   # it ticks for progress.
   def open(%__MODULE__{} = plan, ctx) do

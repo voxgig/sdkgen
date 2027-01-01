@@ -509,6 +509,34 @@ bool transfer_idempotent(Context* ctx, voxgig_value* fetchdef) {
   return false;
 }
 
+PNError* transfer_body_spent(Context* ctx, voxgig_value* out, PNError* e, const char* again) {
+  char failed[256];
+  int64_t status = voxgig_is_map(out) ? to_int(getp(out, "status")) : -1;
+  if (NULL != e) snprintf(failed, sizeof(failed), "%s", e->msg);
+  else if (0 <= status) snprintf(failed, sizeof(failed), "status %lld", (long long)status);
+  else snprintf(failed, sizeof(failed), "no response");
+  char msg[440];
+  snprintf(msg, sizeof(msg), "The request failed (%s) and is not %s: its body is a stream, "
+    "which cannot be sent again.", failed, again);
+  PNError* err = context_make_error(ctx, "binary_source_spent", msg);
+  if (NULL != e) {
+    err->cause = pn_error_keep(e);
+  } else {
+    err->cause = pn_error_keep(pn_error_new("http_status", failed));
+    err->cause->status = (int)status;
+  }
+  return err;
+}
+
+voxgig_value* transfer_resend(voxgig_value* fetchdef) {
+  if (!voxgig_is_func(getp(fetchdef, "body"))) return fetchdef;
+  voxgig_value* reopen = getp(fetchdef, "reopen");
+  if (!voxgig_is_func(reopen)) return NULL;
+  voxgig_value* def = shallow(fetchdef);
+  setp(def, "body", call_vfn(reopen, voxgig_new_undef()));
+  return def;
+}
+
 bool transfer_moved(Context* ctx, const char** slot, const char** direction, int64_t* bytes) {
   TransferView view;
   if (!transfer_view(ctx, NULL, &view)) return false;

@@ -643,6 +643,12 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
       end
 
       ProjectNameUtilities.cancel_body(res)
+      # The token is renewed for the calls after this one even where its stream is spent.
+      resent = ProjectNameUtilities.resend_body(fetchdef)
+      if resent["spent"]
+        return nil, ProjectNameUtilities.body_spent(ctx, res, nil, "repeated with the new token")
+      end
+      fetchdef = fetchdef.merge("body" => resent["body"]) unless resent["body"].nil?
       url = _inject(url, fetchdef, token)
       used = token
 

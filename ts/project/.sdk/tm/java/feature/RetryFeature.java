@@ -94,7 +94,7 @@ public class RetryFeature extends BaseFeature {
       }
       if (streamed && !(fetchdef.get("reopen") instanceof java.util.function.Supplier)) {
         Fetcher.release(res);
-        throw spent(ctx, res, err);
+        throw JAVAPACKAGE.utility.Transfer.bodySpent(ctx, res, err, "retried");
       }
 
       int wait = backoff(res, attempt, minDelay, maxDelay, factor);
@@ -109,23 +109,6 @@ public class RetryFeature extends BaseFeature {
         fetchdef = next;
       }
     }
-  }
-
-  private static RuntimeException spent(Context ctx, Object res, RuntimeException err) {
-    int status = FeatureOptions.fresStatus(res);
-    String failed = err != null ? String.valueOf(err.getMessage()) : "status " + status;
-    JAVAPACKAGE.core.SdkError out = ctx.makeError("binary_source_spent", "The request failed ("
-        + failed + ") and is not retried: its body is a stream, which cannot be sent again.");
-    if (err != null) {
-      out.initCause(err);
-    }
-    else {
-      JAVAPACKAGE.core.SdkError cause =
-          new JAVAPACKAGE.core.SdkError("request_status", "status " + status, null);
-      cause.status = status;
-      out.initCause(cause);
-    }
-    return out;
   }
 
   // The SDK's own refusals: another attempt would be refused the same way.

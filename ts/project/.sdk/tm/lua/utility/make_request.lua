@@ -57,14 +57,10 @@ local function make_request_util(ctx)
   local url = fetchdef["url"] or ""
   local Control = require("core.control")
   local signal = ctx.ctrl and ctx.ctrl.signal
-  local plan = binary.is_plan(spec.body) and spec.body or nil
   local fetched, fetch_err
   if Control.cancelled(signal) then
     fetch_err = true
-  elseif plan ~= nil then
-    fetch_err = plan:check_empty(fetchdef["body"])
-  end
-  if fetch_err == nil then
+  else
     fetched, fetch_err = utility.fetcher(ctx, url, fetchdef)
   end
 
@@ -89,11 +85,11 @@ local function make_request_util(ctx)
 
   -- A source that failed while the transport read it says why; the
   -- transport's own report names only itself.
-  if plan ~= nil then
-    if plan.failure ~= nil and response.err ~= nil then
-      response.err = plan.failure
+  if binary.is_plan(spec.body) then
+    if spec.body.failure ~= nil and response.err ~= nil then
+      response.err = spec.body.failure
     end
-    plan:release()
+    spec.body:release()
   end
 
   spec.step = "postrequest"

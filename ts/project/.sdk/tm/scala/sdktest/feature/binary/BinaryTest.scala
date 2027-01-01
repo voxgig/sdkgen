@@ -1787,6 +1787,22 @@ object SdkBinaryTestMain {
           check(got < 3, got + " of the 3 bytes went")
         }
 
+        add("a source that fills one buffer again for each piece has every piece sent as it was given") { s =>
+          def refill: Iterator[Array[Byte]] = new Iterator[Array[Byte]] {
+            private val piece = new Array[Byte](1000)
+            private var filled = 0
+            def hasNext: Boolean = { if (3 == filled) java.util.Arrays.fill(piece, 0: Byte); filled < 3 }
+            def next(): Array[Byte] = { filled += 1; java.util.Arrays.fill(piece, filled.toByte); piece }
+          }
+          for (size <- Seq(3000L, -1L)) {
+            var got = Array.emptyByteArray
+            s.answer = (_, _, d) => { got = drain(d.get("body")); s.record() }
+            val sdk = sclient(s)
+            call(handle(sdk, w)._2, "put", sdk.binary.stream(refill, size), null, null)
+            check(java.util.Arrays.equals(Array.tabulate(3000)(at => (1 + at / 1000).toByte), got), "size " + size)
+          }
+        }
+
         add("H15: an upload answered early releases its stream source") { s =>
           s.answer = (_, _, d) => {
             d.get("body") match { case in: InputStream => in.read(new Array[Byte](5)); case _ => }
@@ -1896,6 +1912,19 @@ object SdkBinaryTestMain {
               val e2 = refused(call(h, "put", src2, null, null))
               check(contains(e2.getMessage, "is no longer the file it named"), e2.getMessage)
           }
+        }
+
+        add("an empty file that has grown when it is sent again is refused") { s =>
+          val path = scratch().resolve("late.bin")
+          Files.write(path, B8(""))
+          s.answer = (_, _, _) => {
+            Files.write(path, B8("late"))
+            om("status" -> I(307), "statusText" -> "X", "headers" -> om("location" -> "/moved"))
+          }
+          val sdk = sclient(s)
+          val e = refused(call(handle(sdk, w)._2, "put", sdk.binary.path(path.toString), null, null))
+          same("code", "binary_source_refused", e.code)
+          same("requests", I(1), I(s.calls.get))
         }
       }
 

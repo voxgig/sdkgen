@@ -8883,6 +8883,24 @@ and the call fails with `binary_source_refused`, for each of these:
 In `elixir`, an upload that the caller's signal or the `idle` limit ended
 could leave such a part as well.
 
+An upload could also go out a second time without what its first request had
+read, and the call succeeded where a server stored the rest:
+
+- After the API refused an access token that `secrets` refreshes. A file at a
+  path now goes out whole again. A stream that can be read only once does not:
+  the call fails with `binary_source_spent`, and the calls that follow carry the
+  new token. In `ts` and `js`, such an upload failed unless it was of bytes.
+- After its connection broke, in `rb`, `perl`, and `elixir`, whose HTTP clients
+  repeat a `PUT` by themselves. They no longer repeat one whose body is read as
+  it is sent, and the call fails with the broken connection.
+
+An empty file that has grown before it is sent again fails the call, and no
+second request goes out.
+
+In `ts` and `js`, a stream that fills one buffer again for each piece was sent
+with the wrong bytes, and the call succeeded. Each piece is now taken as the
+stream gives it.
+
 Leave `size` out where a program of yours does not know it. A call now waits
 for a stream that stays open after the last of the bytes that `size` states,
 so end such a stream.

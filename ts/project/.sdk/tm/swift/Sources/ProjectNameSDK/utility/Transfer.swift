@@ -407,6 +407,60 @@ func resendBody(_ fetchdef: VMap?) -> (body: Value, spent: Bool) {
   return (body: .noval, spent: true)
 }
 
+// A request that failed and cannot go again, with its failure as the cause.
+func bodySpent(_ ctx: Context, _ res: Value, _ err: Error?, _ again: String) -> ProjectNameError {
+  let failed = err.map { errMessage($0) } ?? "status \(gp(res, "status").asInt ?? 0)"
+  let out = ctx.makeError("binary_source_spent", "The request failed (" + failed + ") and is not " +
+    again + ": its body is a stream, which cannot be sent again.")
+  out.cause = err.map { $0 as Any } ?? res
+  return out
+}
+
+// A request that states no bytes is whole with its headers, so what its body
+// gives is read before they go.
+func checkEmpty(_ ctx: Context, _ fetchdef: VMap) throws {
+  guard let next = gp(fetchdef, "body").asNative as? () throws -> Data?,
+    gp(gp(fetchdef, "headers"), "content-length").asString == "0"
+  else {
+    return
+  }
+  try readOut(ctx, next, gp(fetchdef, "signal").asNative as? () -> Bool,
+    transferOf(ctx, fetchdef) == nil ? 0 : transferLimits(ctx).connect)
+}
+
+private final class ReadOut: @unchecked Sendable {
+  let ended = DispatchSemaphore(value: 0)
+  var failure: Error?
+}
+
+// Reads a body that should hold nothing, on a thread of its own, until the
+// caller's signal or `limit` milliseconds end the wait.
+func readOut(
+  _ ctx: Context, _ next: @escaping () throws -> Data?, _ cancelled: (() -> Bool)?, _ limit: Int
+) throws {
+  let read = ReadOut()
+  Thread.detachNewThread {
+    do {
+      _ = try next()
+    } catch {
+      read.failure = error
+    }
+    read.ended.signal()
+  }
+  let start = Date()
+  while read.ended.wait(timeout: .now() + .milliseconds(50)) == .timedOut {
+    if cancelled?() == true {
+      throw ctx.makeError("request_aborted", "request aborted")
+    }
+    if 0 < limit && Double(limit) / 1000 <= Date().timeIntervalSince(start) {
+      throw transferTimeout(ctx, "connect", limit)
+    }
+  }
+  if let failure = read.failure {
+    throw failure
+  }
+}
+
 func transferTimeout(_ ctx: Context?, _ kind: String, _ ms: Int) -> ProjectNameError {
   let message = "File transfer " + (kind == "connect" ?
     "did not start within its connect timeout" : "moved no byte within its idle timeout") +

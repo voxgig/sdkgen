@@ -284,12 +284,11 @@ let retry_feature () : feature =
              | _ -> "idempotency-key") in
         List.exists (fun k -> String.lowercase_ascii k = name) (keysof (getp fetchdef "headers"))) in
   let spent res err raised =
-    let failed = match raised, err with
-      | Some e, _ -> Printexc.to_string e
-      | None, Some e -> e.err_msg
-      | None, None -> "status " ^ (match getp res "status" with Num n -> string_of_int (int_of_float n) | _ -> "?") in
-    mk_error "binary_source_spent"
-      ("The request failed (" ^ failed ^ ") and is not retried: its body is a stream, which cannot be sent again.") in
+    let failure = match raised, err with
+      | Some e, _ -> Some (Printexc.to_string e)
+      | None, Some e -> Some e.err_msg
+      | None, None -> None in
+    Sdk_transfer.body_spent res failure "retried" in
   let with_retry ctx url fetchdef inner =
     let retries = opt_int !options "retries" ~default:2 in
     let attempt = ref 0 in
@@ -325,12 +324,7 @@ let retry_feature () : feature =
           running := false
         end else begin
           incr attempt;
-          if streamed then begin
-            let next = empty_map () in
-            List.iter (fun k -> setp next k (getp fetchdef k)) (keysof fetchdef);
-            setp next "body" (call_vfn (getp fetchdef "reopen") Noval);
-            fd := next
-          end
+          fd := Option.value (Sdk_transfer.resend fetchdef) ~default:fetchdef
         end
       end
     done;

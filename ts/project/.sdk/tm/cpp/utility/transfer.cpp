@@ -368,6 +368,33 @@ bool transferIdempotent(const CtxPtr& ctx, const Value& fetchdef) {
   return false;
 }
 
+SdkErrorPtr bodySpent(const CtxPtr& ctx, const Value& res, const SdkErrorPtr& err,
+                      const std::string& again) {
+  const Value stated = getp(res, "status");
+  const int status = stated.is_number() ? static_cast<int>(stated.as_double()) : -1;
+  const std::string failed = err ? err->getMessage()
+    : 0 <= status ? "status " + std::to_string(status) : std::string("no response");
+  SdkErrorPtr out = ctx->makeError("binary_source_spent", "The request failed (" + failed +
+    ") and is not " + again + ": its body is a stream, which cannot be sent again.");
+  if (err) {
+    out->cause = err;
+  } else {
+    out->cause = std::make_shared<SdkError>("request_status", failed, nullptr);
+    out->cause->status = status;
+  }
+  return out;
+}
+
+std::optional<Value> resend(const Value& fetchdef) {
+  if (!getp(fetchdef, "body").is_injector()) return fetchdef;
+  const Value reopen = getp(fetchdef, "reopen");
+  if (!reopen.is_injector()) return std::nullopt;
+  Value def = vmap();
+  for (const auto& kv : *fetchdef.as_map()) map_put(def, kv.first, kv.second);
+  map_put(def, "body", callValue(reopen, Value::undef()));
+  return def;
+}
+
 // The bytes the call's transfer moved, never the bytes; false for none;
 // -1 for a stream() handed to the caller, whose bytes are read after.
 bool transferMoved(const CtxPtr& ctx, std::string& slot, std::string& direction,

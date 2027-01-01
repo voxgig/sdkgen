@@ -126,22 +126,7 @@ final class BodyPlan(val parts: Seq[Object], val mediaType: String) {
 
   private val opened = new java.util.concurrent.ConcurrentLinkedQueue[InputStream]()
 
-  // What a source threw, as the SDK's error.
-  def refusal(ctx: Context): RuntimeException = failure match {
-    case null => null
-    case e: RuntimeException => e
-    case e => ctx.makeError("binary_source_refused", "The stream source failed while it was sent (" +
-      e.getClass.getSimpleName + ").")
-  }
-
-  // A request that declares no bytes is whole with its headers, so what its
-  // sources give is seen before they go.
-  def checkEmpty(ctx: Context, body: InputStream, signal: java.util.concurrent.Future[_]): Unit =
-    if (0 == size) {
-      val seen = java.util.concurrent.CompletableFuture.supplyAsync(() => body.read(), Transfer.pool)
-      try Fetcher.awaitUntil(seen, signal)
-      catch { case _: Exception => throw Option(refusal(ctx)).getOrElse(Control.abortedError(ctx)) }
-    }
+  def refusal(ctx: Context): RuntimeException = BodyPlan.refusal(ctx, failure)
 
   // Lets go of every reader an attempt opened and did not finish: a file
   // closed, the caller's stream closed.
@@ -247,6 +232,14 @@ object BodyPlan {
   def num(v: Object): Long = v match {
     case n: java.lang.Number => n.longValue
     case _ => 0L
+  }
+
+  // What a source threw, as the SDK's error.
+  def refusal(ctx: Context, failure: Throwable): RuntimeException = failure match {
+    case null => null
+    case e: RuntimeException => e
+    case e => ctx.makeError("binary_source_refused", "The stream source failed while it was sent (" +
+      e.getClass.getSimpleName + ").")
   }
 }
 

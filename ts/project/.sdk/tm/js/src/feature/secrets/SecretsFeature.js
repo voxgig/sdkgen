@@ -2,7 +2,7 @@
 const { BaseFeature } = require('../base/BaseFeature')
 const { fetcher, getOnlyRefusal } = require('../../utility/FetcherUtility')
 const { partUrl } = require('../../utility/PlainUtility')
-const { cancelBody, transferOf } = require('../../utility/TransferUtility')
+const { bodySpent, cancelBody, resendBody, transferOf } = require('../../utility/TransferUtility')
 const {
   OPTION, configOption, declaredSet, featurePath, heldOption, option, slotId,
 } = require('../../utility/OptionUtility')
@@ -789,6 +789,14 @@ class SecretsFeature extends BaseFeature {
       }
 
       await cancelBody(res)
+      // The token is renewed for the calls after this one even where its stream is spent.
+      const { body, spent } = resendBody(fetchdef)
+      if (spent) {
+        return bodySpent(ctx, res, 'repeated with the new token')
+      }
+      if (null != body) {
+        fetchdef = { ...fetchdef, body }
+      }
       url = this._reauth(url, fetchdef, token)
 
       attempt++

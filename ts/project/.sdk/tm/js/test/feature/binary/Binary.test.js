@@ -3073,6 +3073,48 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
         deepStrictEqual([err.code, s.calls.length], ['binary_source_refused', 0])
       })
 
+      add('an empty file that has grown when it is sent again is refused', async () => {
+        if (!has('fs')) return
+        const file = Path.join(tmpdir(), 'grown.bin')
+        for (const [status, feature] of [[307, {}], [503, { retry: { active: true, delay: { min: 1, max: 2 } } }]]) {
+          if (503 === status && !featured('retry')) continue
+          Fs.writeFileSync(file, '')
+          const s = scripted(() => {
+            Fs.writeFileSync(file, 'late')
+            return answer(status, { location: '/moved' })
+          })
+          const sdk = client('http://api.test', {}, { system: { fetch: s.fetch } }, feature)
+          const err = await refused(handle(sdk, write).h.put(sdk.binary.path(file)))
+          deepStrictEqual([err.code, s.calls.length], ['binary_source_refused', 1], String(status))
+        }
+      })
+
+      add('a source that fills one buffer again for each piece has every piece sent as it was given', async () => {
+        const refill = async function* () {
+          const piece = new Uint8Array(1000)
+          for (const n of [1, 2, 3]) yield piece.fill(n)
+          piece.fill(0)
+        }
+        const want = [1, 2, 3].map((n) => [n, 1000])
+        for (const source of [
+          (sdk) => sdk.binary.stream(refill(), { size: 3000 }),
+          (sdk) => sdk.binary.stream(refill()),
+          () => ReadableStream.from(refill()),
+        ]) {
+          const got = []
+          const sdk = via(async (_u, def) => {
+            const body = new Uint8Array(await new Response(def.body).arrayBuffer())
+            for (const n of body) {
+              if (n !== got.at(-1)?.[0]) got.push([n, 0])
+              got.at(-1)[1]++
+            }
+            return answer(200, { 'content-type': 'application/json' }, '{}')
+          })
+          await handle(sdk, write).h.put(source(sdk))
+          deepStrictEqual(got, want)
+        }
+      })
+
       add('an upload that is answered 202 is done, whatever the answer says to ask', async () => {
         const s = scripted(() => answer(202, { 'retry-after': '0', 'content-type': 'application/json' }, '{}'))
         const { ent, h } = handle(via(s.fetch), write)

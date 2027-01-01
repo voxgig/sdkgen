@@ -773,6 +773,16 @@ public class SecretsFeature : BaseFeature
             }
 
             SdkUtility.Release(res);
+            // The token is renewed for the calls after this one even where its stream is spent.
+            var (body, gone) = SdkUtility.ResendBody(fetchdef);
+            if (gone)
+            {
+                throw SdkUtility.BodySpent(ctx, res, null, "repeated with the new token");
+            }
+            if (body != null)
+            {
+                fetchdef = new Dictionary<string, object?>(fetchdef) { ["body"] = body };
+            }
             url = Reauth(url, fetchdef, _target, token);
             used = token;
 

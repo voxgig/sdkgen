@@ -643,6 +643,14 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
             }
 
             ProjectNameTransfer::cancelBody($res);
+            // The token is renewed for the calls after this one even where its stream is spent.
+            $resent = ProjectNameTransfer::resendBody($fetchdef);
+            if ($resent['spent']) {
+                return [null, ProjectNameTransfer::bodySpent($ctx, $res, null, 'repeated with the new token')];
+            }
+            if (null !== $resent['body']) {
+                $fetchdef['body'] = $resent['body'];
+            }
             $url = $this->inject($url, $fetchdef, $token);
 
             $attempt++;

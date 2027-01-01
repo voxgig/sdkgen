@@ -53,7 +53,7 @@ class RetryFeature extends BaseFeature("retry", "0.0.1", true) {
       }
       if (streamed && !def0.get("reopen").isInstanceOf[java.util.function.Supplier[_]]) {
         Fetcher.closeBody(res)
-        throw spent(ctx, res, err)
+        throw Transfer.bodySpent(ctx, res, err, "retried")
       }
       if (streamed) {
         def0 = new LinkedHashMap[String, Object](def0)
@@ -67,15 +67,6 @@ class RetryFeature extends BaseFeature("retry", "0.0.1", true) {
       attempt += 1
     }
     null
-  }
-
-  private def spent(ctx: Context, res: Object, err: RuntimeException): RuntimeException = {
-    val failed = if (err != null) String.valueOf(err.getMessage) else "status " + FeatureOptions.fresStatus(res)
-    val out = ctx.makeError("binary_source_spent", "The request failed (" + failed +
-      ") and is not retried: its body is a stream, which cannot be sent again.")
-    if (err != null) out.initCause(err)
-    else out.initCause(new RuntimeException("status " + FeatureOptions.fresStatus(res)))
-    out
   }
 
   private def retryable(res: Object, err: RuntimeException): Boolean = {

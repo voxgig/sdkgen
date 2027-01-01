@@ -78,7 +78,7 @@ public final class RetryFeature: BaseFeature {
       }
       if streamed && !(gp(def, "reopen").asNative is () -> (() throws -> Data?)) {
         releaseBody(res)
-        throw spent(ctx, res, err)
+        throw bodySpent(ctx, res, err, "retried")
       }
 
       let wait = backoff(res, attempt, minDelay, maxDelay, factor)
@@ -92,15 +92,6 @@ public final class RetryFeature: BaseFeature {
         def.entries["body"] = resendBody(fetchdef).body
       }
     }
-  }
-
-  private func spent(_ ctx: Context, _ res: Value, _ err: Error?) -> ProjectNameError {
-    let (status, _) = fresStatus(res)
-    let failed = err.map { errMessage($0) } ?? "status \(status)"
-    let out = ctx.makeError("binary_source_spent", "The request failed (" + failed +
-      ") and is not retried: its body is a stream, which cannot be sent again.")
-    out.cause = err.map { $0 as Any } ?? res
-    return out
   }
 
   // The SDK's own refusals: another attempt would be refused the same way.

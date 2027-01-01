@@ -711,7 +711,7 @@ private final class SessionCursor(val source: BinarySourceBase) {
   def checkEmpty(ctx: Context, signal: java.util.concurrent.Future[_]): Unit =
     if (0 == source.size) {
       val plan = new BodyPlan(Seq(source), null)
-      try plan.checkEmpty(ctx, plan.open(ctx), signal)
+      try Transfer.readOut(ctx, plan.open(ctx), signal)
       finally plan.release()
       if (!replayable) reader = InputStream.nullInputStream()
     }

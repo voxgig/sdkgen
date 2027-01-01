@@ -1302,6 +1302,50 @@ SKIP: {
     . " refreshed token(s) in the $CREDIN as prepareAuth places one\n" if @auths == $replaced;
 }
 
+# A body that is read once goes out again only from a fresh copy; the calls
+# after it carry the renewed token either way.
+{
+  clear_env();
+  $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
+
+  my $stream = sub { my @left = ('FILE'); return sub { shift @left } };
+  my $sent = sub {
+    my (%given) = @_;
+    my $stub = counting_fetch('apistatus' => [401, 200]);
+    my @bodies;
+    my $sdk = exchange_sdk({ %$stub, 'fetch' => sub {
+      my ($url, $fetchdef) = @_;
+      if (!$stub->{istoken}->($url)) {
+        my $body = exists $fetchdef->{body} ? $fetchdef->{body} : 'none';
+        push @bodies, ref $body eq 'CODE' ? $body->() // '' : $body;
+      }
+      return $stub->{fetch}->($url, $fetchdef);
+    } });
+    my $fetchdef = { %{ $sdk->prepare({ 'path' => '/thing' }) }, 'method' => 'PUT', %given };
+    my $utility = $sdk->get_utility;
+    my $ctx = $utility->{make_context}->({ 'opname' => 'direct' }, $sdk->get_root_ctx);
+    my ($res, $err) = $utility->{fetcher}->($ctx, $fetchdef->{url}, $fetchdef);
+    return ($sdk, $stub, \@bodies, $res, $err);
+  };
+
+  my ($sdk, $stub, $bodies, $res, $err) = $sent->('body' => $stream->(), 'reopen' => $stream);
+  is($err, undef, 'exchange: a stream with a fresh copy is answered');
+  is_deeply([$res->{status}, $bodies, scalar @{ token_calls($stub) }], [200, ['FILE', 'FILE'], 2],
+    'exchange: the second request carries the whole stream');
+  credential_is(api_calls($stub)->[1]{auth}, 'ACCESS02', 'exchange: with the new token');
+
+  ($sdk, $stub, $bodies, $res, $err) = $sent->('body' => $stream->());
+  is_deeply([ref $err ? $err->{code} : undef, $bodies, scalar @{ token_calls($stub) }],
+    ['binary_source_spent', ['FILE'], 2], 'exchange: a stream without one is sent once');
+  like("$err", qr/\(status 401\)/, 'exchange: the error names the refusal');
+  $sdk->direct({ 'path' => '/thing' });
+  is(scalar @{ token_calls($stub) }, 2, 'exchange: the next call buys no token');
+  credential_is(api_calls($stub)->[1]{auth}, 'ACCESS02', 'exchange: and carries the new one');
+
+  ($sdk, $stub, $bodies, $res) = $sent->();
+  is_deeply([$res->{status}, $bodies], [200, ['none', 'none']], 'exchange: a request without a body gains none');
+}
+
 {
   clear_env();
   $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';

@@ -59,6 +59,13 @@ std::string answeredFile(const CtxPtr& ctx, const Value& headers, bool identity)
 SdkErrorPtr lengthFailure(const CtxPtr& ctx, int64_t count, int64_t length, bool ended);
 std::string cutUtf8(const std::string& text, std::size_t max);
 bool transferIdempotent(const CtxPtr& ctx, const Value& fetchdef);
+// The error of a request that failed and cannot go again, with its failure,
+// an error or else the answer, as the cause.
+SdkErrorPtr bodySpent(const CtxPtr& ctx, const Value& res, const SdkErrorPtr& err,
+                      const std::string& again);
+// The definition for another attempt: a body that streams is a fresh copy,
+// none where its sources can be read only once.
+std::optional<Value> resend(const Value& fetchdef);
 bool transferMoved(const CtxPtr& ctx, std::string& slot, std::string& direction,
                    int64_t& bytes);
 Value callValue(const Value& fn, const Value& arg);

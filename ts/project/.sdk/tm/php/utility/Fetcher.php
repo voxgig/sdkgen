@@ -323,8 +323,13 @@ class ProjectNameFetcher
         $most = null === $ctx ? null :
             fn (int $status, array $headers): ?int => ProjectNameResultBody::textBound($ctx, $status, $headers);
         // Each answer names the URL that gave it, which the cost feature checks
-        // before it reads a price.
+        // before it reads a price. Every attempt and every hop looks at an empty
+        // body: a file can have grown since the last one.
         $own = function (string $url, array $def) use ($ctx, $fullurl, $trust, $limits, $most): array {
+            $failure = ProjectNameTransfer::checkEmpty($def);
+            if (null !== $failure) {
+                return [null, $failure];
+            }
             $held = null !== $trust && ProjectNameOrigin::trustHolds($ctx, $url, $fullurl, $def) ? $trust : null;
             [$res, $err] = self::sendOnce($url, strtoupper($def['method'] ?? 'GET'), $def, $held, $limits, $most);
             if (is_array($res)) {
@@ -1159,12 +1164,13 @@ class ProjectNameFetcher
         // default transport here. A transfer, or a request carrying a file,
         // is held to the hop rule whatever fetch sends it.
         if (is_callable($sys_fetch)) {
+            $supplied = function (string $url, array $def) use ($sys_fetch): array {
+                $failure = ProjectNameTransfer::checkEmpty($def);
+                return null === $failure ? $sys_fetch($url, $def) : [null, $failure];
+            };
             $follows = null === ($fetchdef['redirect'] ?? null) || 'follow' === $fetchdef['redirect'];
-            if (!$follows || !self::governed($ctx, $fetchdef)) {
-                return $sys_fetch($fullurl, $fetchdef);
-            }
-            return self::followRedirects($ctx, fn (string $url, array $def): array => $sys_fetch($url, $def),
-                $fullurl, $fetchdef);
+            return $follows && self::governed($ctx, $fetchdef) ?
+                self::followRedirects($ctx, $supplied, $fullurl, $fetchdef) : $supplied($fullurl, $fetchdef);
         }
 
         return [null, $ctx->make_error('fetch_invalid',

@@ -978,7 +978,12 @@ local function fetcher_util(ctx, fullurl, fetchdef)
       OPTION["system.fetch"].path .. " is not a valid function")
   end
 
+  -- Every attempt and every hop: a file can have grown since the last one.
   local base = function(url, def)
+    local failure = transfer.check_empty(def)
+    if failure ~= nil then
+      return nil, failure
+    end
     if sys_fetch ~= nil then
       return sys_fetch(url, def)
     end

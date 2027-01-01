@@ -10,7 +10,7 @@ import scala.collection.immutable.ListMap
 import scala.collection.mutable.ListBuffer
 
 import SCALAPACKAGE.core.{Config, Context, FetcherFn, Helpers, SdkClient}
-import SCALAPACKAGE.utility.{Fetcher, MakeUrl, OptionUtility, Origin, PrepareHeaders}
+import SCALAPACKAGE.utility.{Fetcher, MakeUrl, OptionUtility, Origin, PrepareHeaders, Transfer}
 import SCALAPACKAGE.utility.OptionUtility.OPTION
 import SCALAPACKAGE.utility.struct.Struct
 
@@ -547,10 +547,11 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     }
 
     var sendurl = url
+    var sent = fetchdef
     var used = placed
     var attempt = 0
     while (true) {
-      val res = inner(ctx, sendurl, fetchdef)
+      val res = inner(ctx, sendurl, sent)
 
       if (attempt >= this.xretries || !spent(res)) return res
 
@@ -575,7 +576,14 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
       if (token == null) return res
 
       Fetcher.closeBody(res)
-      sendurl = reauth(sendurl, fetchdef, this.target, token)
+      // The token is renewed for the calls after this one even where its stream is spent.
+      val (body, gone) = Transfer.resendBody(sent)
+      if (gone) throw Transfer.bodySpent(ctx, res, null, "repeated with the new token")
+      if (body != null) {
+        sent = new LinkedHashMap[String, Object](sent)
+        sent.put("body", body)
+      }
+      sendurl = reauth(sendurl, sent, this.target, token)
       used = token
       attempt += 1
     }

@@ -73,7 +73,7 @@ class RetryFeature : BaseFeature("retry", "0.0.1", true) {
       }
       if (streamed && fetchdef["reopen"] !is Function0<*>) {
         release(res)
-        throw spent(ctx, res, err)
+        throw KOTLINPACKAGE.utility.Transfer.bodySpent(ctx, res, err, "retried")
       }
 
       val wait = backoff(res, attempt, minDelay, maxDelay, factor)
@@ -88,21 +88,6 @@ class RetryFeature : BaseFeature("retry", "0.0.1", true) {
         fetchdef = next
       }
     }
-  }
-
-  private fun spent(ctx: Context, res: Any?, err: RuntimeException?): RuntimeException {
-    val status = FeatureOptions.fresStatus(res)
-    val failed = if (err != null) err.message.toString() else "status $status"
-    val out = ctx.makeError("binary_source_spent", "The request failed (" + failed +
-      ") and is not retried: its body is a stream, which cannot be sent again.")
-    if (err != null) {
-      out.initCause(err)
-    } else {
-      val cause = KOTLINPACKAGE.core.SdkError("request_status", "status $status", null)
-      cause.status = status
-      out.initCause(cause)
-    }
-    return out
   }
 
   private fun retryable(res: Any?, err: RuntimeException?): Boolean {

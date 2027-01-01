@@ -221,7 +221,7 @@ internal class SourceCursor(val source: BinarySourceBase) {
     if (0L != this.source.size) return
     val plan = BodyPlan(listOf(this.source), null)
     try {
-      plan.checkEmpty(ctx, plan.open(ctx), signal)
+      Transfer.readOut(ctx, plan.open(ctx), signal)
     } finally {
       plan.release()
     }

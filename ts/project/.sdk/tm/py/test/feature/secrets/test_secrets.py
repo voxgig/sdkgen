@@ -25,6 +25,7 @@
 
 import base64
 import contextlib
+import io
 import json
 import os
 import http.server
@@ -797,6 +798,54 @@ class TestSecretsReviewPins(unittest.TestCase):
             self.assertEqual(2, len(api), "expected the request to be retried")
             self.assertEqual(credential("ACCESS01", "PASS01"), api[0]["auth"])
             self.assertEqual(credential("ACCESS02", "PASS01"), api[1]["auth"])
+        finally:
+            os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
+
+    # A body that is read once goes out again only from a fresh copy; the calls
+    # after it carry the renewed token either way.
+    def test_a_refused_stream_goes_out_again_from_a_fresh_copy_or_not_at_all(self):
+        os.environ[ENVPREFIX + "REFRESH_TOKEN"] = "REFRESH01"
+
+        def sent(**given):
+            stub, bodies = StubFetch([401, 200]), []
+
+            def fetch(url, fetchdef):
+                if not url.endswith(stub.path):
+                    body = fetchdef.get("body", "none")
+                    bodies.append(body.read() if hasattr(body, "read") else body)
+                return stub(url, fetchdef)
+
+            sdk = secrets_sdk({
+                "base": "http://exchange.test/api",
+                "system": {"fetch": fetch},
+                "feature": {"secrets": {
+                    "active": True,
+                    "name": "refresh_token",
+                    "providers": [{"kind": "env", "prefix": ENVPREFIX}],
+                    "exchange": {"active": True},
+                }},
+            })
+            ctx = sdk._utility.make_context({"opname": "direct"}, sdk.get_root_ctx())
+            fetchdef = {**sdk.prepare({"path": "/thing"}), "method": "PUT", **given}
+            res, err = sdk._utility.fetcher(ctx, fetchdef["url"], fetchdef)
+            return sdk, stub, bodies, res, err
+
+        try:
+            _, stub, bodies, res, err = sent(body=io.BytesIO(b"FILE"), reopen=lambda: io.BytesIO(b"FILE"))
+            self.assertIsNone(err)
+            self.assertEqual((200, [b"FILE", b"FILE"], 2), (res["status"], bodies, len(stub.token())))
+            self.assertEqual(credential("ACCESS02"), stub.api()[1]["auth"])
+
+            sdk, stub, bodies, _, err = sent(body=io.BytesIO(b"FILE"))
+            self.assertEqual(("binary_source_spent", [b"FILE"], 2),
+                             (getattr(err, "code", None), bodies, len(stub.token())))
+            self.assertIn("(status 401)", str(err))
+            sdk.direct({"path": "/thing"})
+            self.assertEqual(2, len(stub.token()))
+            self.assertEqual(credential("ACCESS02"), stub.api()[1]["auth"])
+
+            _, _, bodies, res, _ = sent()
+            self.assertEqual((200, ["none", "none"]), (res["status"], bodies))
         finally:
             os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
 

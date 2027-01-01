@@ -548,8 +548,6 @@ bool body_plan_spent(const BodyPlan* plan);
 // One attempt: counts into ctx->transfer as it reads.
 PNError* body_plan_open(BodyPlan* plan, Context* ctx);
 size_t body_plan_read(BodyPlan* plan, uint8_t* buf, size_t n, PNError** err);
-// Why a plan that declares no bytes is refused before its request goes, or NULL.
-PNError* body_plan_check_empty(BodyPlan* plan);
 // Closes the reader an attempt left open: a request answered before its body
 // was read lets its source go.
 void body_plan_release(BodyPlan* plan);
@@ -1473,6 +1471,12 @@ bool transfer_origin(const char* url, char* out, size_t cap);
 bool transfer_host_listed(Context* ctx, const char* url);
 // A method that may be sent again, or a request the idempotency feature keyed.
 bool transfer_idempotent(Context* ctx, voxgig_value* fetchdef);
+// The error of a request that failed and cannot go again, with its failure,
+// an error or else the answer, as the cause.
+PNError* transfer_body_spent(Context* ctx, voxgig_value* out, PNError* e, const char* again);
+// The definition for another attempt: a body that streams is a fresh copy,
+// NULL where its sources can be read only once.
+voxgig_value* transfer_resend(voxgig_value* fetchdef);
 // The bytes the call's transfer moved, never the bytes; false for none;
 // -1 for a stream() handed to the caller, whose bytes are read after.
 bool transfer_moved(Context* ctx, const char** slot, const char** direction, int64_t* bytes);

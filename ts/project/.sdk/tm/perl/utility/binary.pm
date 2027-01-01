@@ -231,15 +231,6 @@ sub open {
   };
 }
 
-# A request that declares no bytes is whole with its headers, so what its
-# sources give is seen before they go.
-sub check_empty {
-  my ($self, $body) = @_;
-  my $size = $self->size;
-  return undef unless defined $size && 0 == $size;
-  return eval { $body->(); 1 } ? undef : $self->{failure};
-}
-
 # Every source of the plan let go: a caller's stream not read to its end is
 # closed, whatever ended the request.
 sub release {

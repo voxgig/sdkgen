@@ -131,7 +131,8 @@ async function* chunksOf(ctx: Context, stream: any): AsyncGenerator<Uint8Array> 
         ended = true
         return
       }
-      yield toBytes(next.value)
+      // A copy: a source may fill one buffer again for each piece, and fetch reads ahead.
+      yield new Uint8Array(toBytes(next.value))
     }
   }
   finally {

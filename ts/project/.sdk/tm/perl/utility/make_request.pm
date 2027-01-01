@@ -58,12 +58,8 @@ $REGISTRY{make_request} = sub {
   $spec->{step} = 'prerequest';
   my $url = defined $fetchdef->{url} ? $fetchdef->{url} : '';
   my $signal = $ctx->{ctrl}{signal};
-  my $plan = $spec->{body};
-  $plan = undef unless Scalar::Util::blessed($plan) && $plan->isa('ProjectNameBodyPlan');
-  my $fetched;
-  my $fetch_err = ProjectNameHelpers::cancelled($signal) ? 1
-    : $plan ? $plan->check_empty($fetchdef->{body}) : undef;
-  ($fetched, $fetch_err) = $utility->{fetcher}->($ctx, $url, $fetchdef) unless $fetch_err;
+  my ($fetched, $fetch_err) = ProjectNameHelpers::cancelled($signal)
+    ? (undef, 1) : $utility->{fetcher}->($ctx, $url, $fetchdef);
 
   # The transport runs to its end: a request whose signal cancelled
   # meanwhile is cancelled, whatever the transport returned for it.
@@ -90,7 +86,8 @@ $REGISTRY{make_request} = sub {
 
   # A source that failed while the transport read it says why; the
   # transport's own report names only itself.
-  if ($plan) {
+  my $plan = $spec->{body};
+  if (Scalar::Util::blessed($plan) && $plan->isa('ProjectNameBodyPlan')) {
     $response->{err} = $plan->failure if defined $plan->failure && defined $response->{err};
     $plan->release;
   }

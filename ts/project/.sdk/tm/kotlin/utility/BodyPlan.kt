@@ -3,7 +3,6 @@ package KOTLINPACKAGE.utility
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStream
-import kotlin.concurrent.thread
 
 import KOTLINPACKAGE.core.BinarySourceBase
 import KOTLINPACKAGE.core.Context
@@ -134,27 +133,6 @@ class BodyPlan(val parts: List<Any>, val type: String?) {
     }
     this.readers.add(body)
     return body
-  }
-
-  /**
-   * A request that declares no bytes is whole with its headers, so what its
-   * sources give is seen before they go.
-   */
-  fun checkEmpty(ctx: Context, body: InputStream, signal: java.util.concurrent.Future<*>?) {
-    if (0L != this.size) return
-    val seen = java.util.concurrent.CompletableFuture<Int>()
-    thread(isDaemon = true) {
-      try {
-        seen.complete(body.read())
-      } catch (err: Throwable) {
-        seen.completeExceptionally(err)
-      }
-    }
-    try {
-      awaitUntil(seen, signal)
-    } catch (err: Exception) {
-      throw this.failure ?: ctx.makeError("request_aborted", "request aborted")
-    }
   }
 
   /** The request has ended: every reader it opened is closed, every source released. */

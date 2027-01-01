@@ -22,6 +22,7 @@
 require "minitest/autorun"
 require "json"
 require "socket"
+require "stringio"
 require "uri"
 
 require_relative "../../../ProjectName_sdk"
@@ -1205,6 +1206,47 @@ class SecretsFeatureTest < Minitest::Test
 
     assert_equal 2, wire.api.length, "one attempt plus one retry, no more"
     assert_equal 2, wire.token.length
+  ensure
+    clearenv("REFRESH_TOKEN")
+  end
+
+  # A body that is read once goes out again only from a fresh copy; the calls
+  # after it carry the renewed token either way.
+  def test_a_refused_stream_goes_out_again_from_a_fresh_copy_or_not_at_all
+    setenv("REFRESH_TOKEN", "REFRESH01")
+    sent = lambda do |given|
+      wire = Wire.new
+      wire.apistatus = [401, 200]
+      bodies = []
+      fetch = lambda do |url, fetchdef|
+        body = fetchdef.fetch("body", "none")
+        bodies << (body.respond_to?(:read) ? body.read : body) unless url.end_with?("/auth/token")
+        wire.record(url, fetchdef)
+      end
+      client = secrets_client(wire, {
+        "system" => { "fetch" => fetch },
+        "feature" => secrets_opts({ "name" => "refresh_token", "exchange" => { "active" => true } }),
+      })
+      ctx = client.get_utility.make_context.call({ "opname" => "direct" }, client.get_root_ctx)
+      fetchdef = client.prepare({ "path" => "/thing" }).merge({ "method" => "PUT" }, given)
+      res, err = client.get_utility.fetcher.call(ctx, fetchdef["url"], fetchdef)
+      [client, wire, bodies, res, err]
+    end
+
+    _, wire, bodies, res, err = sent.call({ "body" => StringIO.new("FILE"), "reopen" => -> { StringIO.new("FILE") } })
+    assert_nil err
+    assert_equal [200, %w[FILE FILE], 2], [res["status"], bodies, wire.token.length]
+    assert_credential(wire.api[1]["auth"], "ACCESS02")
+
+    client, wire, bodies, _, err = sent.call({ "body" => StringIO.new("FILE") })
+    assert_equal ["binary_source_spent", %w[FILE], 2], [err&.code, bodies, wire.token.length]
+    assert_includes err.msg, "(status 401)"
+    client.direct({ "path" => "/thing" })
+    assert_equal 2, wire.token.length
+    assert_credential(wire.api[1]["auth"], "ACCESS02")
+
+    _, _, bodies, res, = sent.call({})
+    assert_equal [200, %w[none none]], [res["status"], bodies]
   ensure
     clearenv("REFRESH_TOKEN")
   end

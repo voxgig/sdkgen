@@ -386,21 +386,6 @@ func (p *BodyPlan) Open(ctx *Context) io.ReadCloser {
 	return reader
 }
 
-// A request that declares no bytes is whole with its headers, so what its
-// sources give is seen before they go.
-func (p *BodyPlan) CheckEmpty(ctx *Context, body any) error {
-	size, known := p.Size()
-	reader, ok := body.(io.Reader)
-	if !known || 0 != size || !ok {
-		return nil
-	}
-	var signal context.Context
-	if nil != ctx.Ctrl {
-		signal = ctx.Ctrl.Signal
-	}
-	return ReadOut(signal, reader)
-}
-
 // ReadOut reads to the end, or until the signal: a reader that waits is left
 // to its caller to close.
 func ReadOut(signal context.Context, reader io.Reader) error {

@@ -27,6 +27,7 @@ import KOTLINPACKAGE.utility.dropCaller
 import KOTLINPACKAGE.utility.dropHeaders
 import KOTLINPACKAGE.utility.fetcher
 import KOTLINPACKAGE.utility.Option
+import KOTLINPACKAGE.utility.Transfer
 import KOTLINPACKAGE.utility.getOnlyRefusal
 import KOTLINPACKAGE.utility.ownNames
 import KOTLINPACKAGE.utility.registerQuery
@@ -705,10 +706,11 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     val x = this.exchange!!
     var attempt = 0
     var sendurl = url
+    var sent = fetchdef
     var used = placed
 
     while (true) {
-      val res = inner(ctx, sendurl, fetchdef)
+      val res = inner(ctx, sendurl, sent)
 
       if (attempt >= x.retries || !spent(res)) {
         return res
@@ -736,7 +738,14 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
       }
 
       release(res)
-      sendurl = reauth(sendurl, fetchdef, this.target, token)
+      // The token is renewed for the calls after this one even where its stream is spent.
+      val body = Transfer.resendBody(sent)
+        ?: throw Transfer.bodySpent(ctx, res, null, "repeated with the new token")
+      if (body[0] != null) {
+        sent = LinkedHashMap(sent)
+        sent["body"] = body[0]
+      }
+      sendurl = reauth(sendurl, sent, this.target, token)
       used = token
 
       attempt++

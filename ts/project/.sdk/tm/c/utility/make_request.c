@@ -111,8 +111,7 @@ Response* make_request_util(Context* ctx, PNError** err) {
   if (control_cancelled(c)) {
     ferr = context_make_error(ctx, "request_aborted", "request aborted");
   } else {
-    if (NULL != spec->plan) ferr = body_plan_check_empty(spec->plan);
-    if (NULL == ferr) fetched = utility_fetch(ctx->utility, ctx, url, fetchdef, &ferr);
+    fetched = utility_fetch(ctx->utility, ctx, url, fetchdef, &ferr);
   }
   if (NULL != spec->plan) body_plan_release(spec->plan);
 

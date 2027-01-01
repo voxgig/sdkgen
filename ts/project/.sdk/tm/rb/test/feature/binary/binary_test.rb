@@ -2329,6 +2329,19 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
           t.assert Process.clock_gettime(Process::CLOCK_MONOTONIC) - began < 5, "the open blocked"
         end
       end
+
+      add("an empty file that has grown when it is sent again is refused") do |t|
+        src = File.join(T.tmpdir, "grown.bin")
+        File.binwrite(src, "")
+        calls, fetch = scripted do
+          File.binwrite(src, "late")
+          answer(307, { "location" => "/moved" })
+        end
+        sdk = via(fetch)
+        source = sdk.binary.path(src)
+        t.assert_equal "binary_source_refused", refused { handle(sdk, WRITE).put(source) }.code
+        t.assert_equal 1, calls.length
+      end
     end
 
     if T.has?("stream")
@@ -2350,6 +2363,25 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
         source = sdk.binary.stream(["abc".b], { "size" => 0 })
         t.assert_equal "binary_source_refused", refused { handle(sdk, WRITE).put(source) }.code
         t.assert_equal 0, calls
+      end
+
+      add("a source that fills one buffer again for each piece has every piece sent as it was given") do |t|
+        [{ "size" => 3000 }, {}].each do |opts|
+          got = "".b
+          sdk = via(lambda do |_url, fetchdef|
+            got << fetchdef["body"].read
+            [ok200.call, nil]
+          end)
+          refill = Enumerator.new do |out|
+            piece = "".b
+            [1, 2, 3, 0].each do |n|
+              piece.replace(n.chr.b * 1000)
+              out << piece unless n.zero?
+            end
+          end
+          handle(sdk, WRITE).put(sdk.binary.stream(refill, opts))
+          t.assert_equal [1, 2, 3].map { |n| n.chr.b * 1000 }.join, got, opts.to_s
+        end
       end
 
       add("a stream longer than it declares gives no request the whole of that length") do |t|
@@ -3308,6 +3340,27 @@ class ProjectNameBinaryTransportTest < Minitest::Test
       redirected(t, (WRITE["point"]["body"]["media"] || "application/octet-stream").to_s) do |sdk, source|
         sdk.public_send(WRITE["accessor"]).public_send(WRITE["op"],
           T.call_args(WRITE["point"], "$body" => source))
+      end
+    end
+
+    if T.has?("stream")
+      # Net::HTTP sends an idempotent request again by itself, with what is left of its body.
+      add("an operation's own stream is sent once where its server closes without an answer") do |t|
+        quiet = Listener.new do |s, _head, asked|
+          sent = +""
+          sent << s.readpartial(4096) until sent.end_with?("0\r\n\r\n")
+          asked << sent
+        end
+        begin
+          sdk = client(quiet.base)
+          H.refused do
+            sdk.public_send(WRITE["accessor"]).public_send(WRITE["op"],
+              T.call_args(WRITE["point"], "$body" => sdk.binary.stream(["FILE"])))
+          end
+          t.assert_equal ["4\r\nFILE\r\n0\r\n\r\n"], quiet.asked
+        ensure
+          quiet.close
+        end
       end
     end
   end

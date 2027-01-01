@@ -358,6 +358,28 @@ pub fn idempotent(ctx: *Context, fetchdef: Value) bool {
     return false;
 }
 
+// The error of a request that failed and cannot go again, with its failure, an
+// error or else the answer, as the cause.
+pub fn bodySpent(res: Value, failed: ?*SdkError, again: []const u8) *SdkError {
+    const status: i64 = if (h.getp(res, "status") == .null) -1 else h.to_int(h.getp(res, "status"));
+    const what = if (failed) |f| f.msg else std.fmt.allocPrint(h.A(), "status {d}", .{status}) catch "";
+    const e = SdkError.make("binary_source_spent", std.fmt.allocPrint(h.A(), "The request failed ({s}) and is not {s}: " ++
+        "its body is a stream, which cannot be sent again.", .{ what, again }) catch "");
+    e.cause = if (failed) |f| h.jo(&.{ .{ "code", h.vstr(f.code) }, .{ "message", h.vstr(f.msg) } }) else h.jo(&.{.{ "status", h.vnum(status) }});
+    return e;
+}
+
+// The definition for another attempt: a body that streams is a fresh copy, null
+// where its sources can be read only once.
+pub fn resend(fetchdef: Value) ?Value {
+    if (h.getp(fetchdef, "body") != .function) return fetchdef;
+    const reopen = h.getp(fetchdef, "reopen");
+    if (reopen != .function) return null;
+    const def = h.clone(fetchdef);
+    h.setp(def, "body", h.call_vfn(reopen, h.vnull()));
+    return def;
+}
+
 pub const Moved = struct { slot: []const u8, direction: []const u8, bytes: ?u64 };
 
 // The bytes a transfer moved, for a record of it; never the bytes themselves.

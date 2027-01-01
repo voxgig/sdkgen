@@ -152,25 +152,6 @@ static void track_attempt(Context* ctx, RetryState* st, int64_t attempt, voxgig_
   while (0 < retries->len && max < (int64_t)retries->len) voxgig_list_erase(retries, 0);
 }
 
-static PNError* spent(Context* ctx, voxgig_value* out, PNError* e) {
-  char failed[256];
-  int64_t status = -1;
-  if (NULL != e) snprintf(failed, sizeof(failed), "%s", e->msg);
-  else if (fres_status(out, &status)) snprintf(failed, sizeof(failed), "status %lld", (long long)status);
-  else snprintf(failed, sizeof(failed), "no response");
-  char msg[400];
-  snprintf(msg, sizeof(msg), "The request failed (%s) and is not retried: its body is a stream, "
-    "which cannot be sent again.", failed);
-  PNError* err = context_make_error(ctx, "binary_source_spent", msg);
-  if (NULL != e) {
-    err->cause = pn_error_keep(e);
-  } else {
-    err->cause = pn_error_keep(pn_error_new("http_status", failed));
-    err->cause->status = (int)status;
-  }
-  return err;
-}
-
 static voxgig_value* retry_fetch(Fetcher* self, Context* ctx, const char* url,
                                  voxgig_value* fetchdef, PNError** err) {
   RetryState* st = (RetryState*)self->state;
@@ -198,7 +179,7 @@ static voxgig_value* retry_fetch(Fetcher* self, Context* ctx, const char* url,
       return out;
     }
     if (streamed && !voxgig_is_func(reopen)) {
-      *err = spent(ctx, out, e);
+      *err = transfer_body_spent(ctx, out, e, "retried");
       answer_body_cancel(out);
       return NULL;
     }
@@ -212,14 +193,7 @@ static voxgig_value* retry_fetch(Fetcher* self, Context* ctx, const char* url,
     }
     attempt++;
 
-    if (streamed) {
-      def = voxgig_new_map();
-      voxgig_map* fm = voxgig_as_map(fetchdef);
-      for (size_t i = 0; i < fm->len; i++) {
-        setp(def, fm->entries[i].key, fm->entries[i].value);
-      }
-      setp(def, "body", call_vfn(reopen, voxgig_new_undef()));
-    }
+    if (streamed) def = transfer_resend(fetchdef);
   }
 }
 

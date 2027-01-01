@@ -812,7 +812,7 @@ let join_cases (s : slot) =
         ignore (h.bh_put (Sdk_binary.stream cl (chunks 64 512)));
         check "arrived" (String.length (first_arrival ()).a_body = 32768))
   end;
-  if has "fs" then
+  if has "fs" then begin
     add "a file that holds no bytes arrives with a length of zero" (fun () ->
         recorded := [];
         let path = Filename.concat (tmpdir ()) "empty.bin" in
@@ -833,7 +833,8 @@ let join_cases (s : slot) =
           (match getp d "reopen" with
            | Func _ as r -> check_eq "reopen" (pull (call_vfn r Noval)) "join-content"
            | _ -> raise (Check "no reopen"))
-        | [] -> raise (Check "nothing sent"));
+        | [] -> raise (Check "nothing sent"))
+  end;
   !out
 
 (* ---- connect and idle limits, around a supplied fetch, on a virtual clock ---- *)
@@ -1682,6 +1683,19 @@ let hardening_cases (r : slot option) (w : slot option) (m : slot option) =
              check "no file left open" (open_fds () = before));
 
      if has "fs" then
+       add "an empty file that has grown when it is sent again is refused" (fun () ->
+           let path = Filename.concat (tmpdir ()) "late.bin" in
+           write_file path "";
+           script := (fun _ _ _ ->
+               write_file path "late";
+               reply ~status:307 ~headers:[("location", "/moved")] "" []);
+           calls := 0;
+           let cl = sclient () in
+           let (_, h) = handle cl w in
+           let e = refused (fun () -> h.bh_put (Sdk_binary.path cl path)) in
+           check_eq "code" e.err_code "binary_source_refused";
+           check "one request" (!calls = 1));
+
        add "H37: a path source replaced by a FIFO or another file is refused, without blocking" (fun () ->
            let dir = tmpdir () in
            let path = Filename.concat dir "src.bin" in

@@ -388,6 +388,28 @@ sub resend_body {
   return (undef, 1);
 }
 
+# A request that failed and cannot go again, with its failure as the cause.
+# (ProjectNameContext $ctx, HashRef|undef $res, Any $err, Str $again) -> ProjectNameError
+sub body_spent {
+  my ($ctx, $res, $err, $again) = @_;
+  my $failed = defined $err ? (Scalar::Util::blessed($err) ? $err->msg : "$err")
+    : 'status ' . (Voxgig::Struct::ismap($res) ? $res->{status} : 'none');
+  my $spent = $ctx->make_error('binary_source_spent', "The request failed ($failed) and is "
+    . "not $again: its body is a stream, which cannot be sent again.");
+  $spent->cause(defined $err ? $err : $res);
+  return $spent;
+}
+
+# A request that states no bytes is whole with its headers, so what its body
+# gives is read before they go.
+# (HashRef $fetchdef) -> Any
+sub check_empty {
+  my ($fetchdef) = @_;
+  return undef unless ref $fetchdef->{body} eq 'CODE'
+    && '0' eq header_value($fetchdef->{headers}, 'content-length');
+  return eval { $fetchdef->{body}->(); 1 } ? undef : $@;
+}
+
 my @BODY_FAULTS = qw(cut stall corrupt);
 
 # Faults inside an answer's body, for a simulated network: the body fails

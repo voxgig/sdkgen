@@ -2652,6 +2652,20 @@ local function hardening_cases(listener)
           print("H37: this platform makes no FIFO")
         end
       end)
+
+      add("an empty file that has grown when it is sent again is refused", function()
+        local src = tmpdir() .. "/grown.bin"
+        spew(src, "")
+        local calls, fetch = scripted(function()
+          spew(src, "late")
+          return reply(307, { location = "/moved" })
+        end)
+        local c = via(fetch)
+        local source = c.binary.path(src)
+        local _, h = handle(c, write)
+        assert.are.equal("binary_source_refused", code_of(refused(function() return h:put(source) end)))
+        assert.are.equal(1, #calls)
+      end)
     end
 
     if has("stream") then

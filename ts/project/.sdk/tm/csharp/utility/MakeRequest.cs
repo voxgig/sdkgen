@@ -72,10 +72,6 @@ public static partial class SdkUtility
             {
                 throw ctx.MakeError("request_aborted", "request aborted");
             }
-            if (spec.Body is BodyPlan sent && fetchdef["body"] is System.IO.Stream body)
-            {
-                sent.CheckEmpty(ctx, body, ctx.Ctrl.Signal ?? CancellationToken.None);
-            }
             fetched = utility.Fetcher(ctx, url, fetchdef);
         }
         catch (Exception ex)
