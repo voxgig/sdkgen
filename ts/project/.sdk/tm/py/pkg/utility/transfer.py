@@ -14,7 +14,7 @@ from urllib.parse import SplitResult, parse_qsl, urljoin, urlsplit
 from projectname_sdk.core.binary_source import is_stream, read_once
 from projectname_sdk.core.response import let_go
 from projectname_sdk.utility.option import feature_options
-from projectname_sdk.utility.plain import wire_text
+from projectname_sdk.utility.plain import digits_number, wire_text
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -86,7 +86,7 @@ def header_integer(headers: Any, name: str) -> tuple[int | None, bool]:
     text = header_value(headers, name).strip()
     if not re.fullmatch(r"[0-9]+", text):
         return None, False
-    n = int(text)
+    n = digits_number(text)
     return (None, True) if MAX_SAFE_INTEGER < n else (n, False)
 
 
@@ -96,8 +96,8 @@ def content_range(header: Any) -> dict[str, int | None] | None:
     m = _CONTENT_RANGE.fullmatch(str(header or "").strip())
     if m is None:
         return None
-    first, last = int(m.group(1)), int(m.group(2))
-    total: int | None = None if "*" == m.group(3) else int(m.group(3))
+    first, last = digits_number(m.group(1)), digits_number(m.group(2))
+    total: int | None = None if "*" == m.group(3) else digits_number(m.group(3))
     if MAX_SAFE_INTEGER < max(first, last) or last < first or \
             (total is not None and (MAX_SAFE_INTEGER < total or total <= last)):
         return None
