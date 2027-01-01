@@ -6,19 +6,27 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math/rand"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	vs "github.com/voxgig/struct"
 
 	"GOMODULE/core"
+	"GOMODULE/core/session"
 	"GOMODULE/utility"
 )
+
+// Where the links that the mock hands out point, and how long one lasts.
+const linkOrigin = "https://files.test.invalid"
+const linkLasts = time.Hour
 
 // The `body.<key>` form of an op's response transform: the mock wraps its
 // payload in <key> so the transform can unwrap it again.
@@ -117,13 +125,23 @@ type TestFeature struct {
 	// Requests at once share the records and the call count, under mu.
 	mu       sync.Mutex
 	netcalls int
+	records  map[string]any
 	// A slot's bytes, beside the records and never in them.
 	slotsMu sync.Mutex
 	bytes   map[string]*storedSlot
+	// By URL.
+	uploads map[string]*heldUpload
+	secret  string
+}
+
+func mintId() string {
+	return fmt.Sprintf("%04x%04x%04x%04x",
+		rand.Intn(0x10000), rand.Intn(0x10000), rand.Intn(0x10000), rand.Intn(0x10000))
 }
 
 func NewTestFeature() *TestFeature {
 	return &TestFeature{
+		secret: mintId(),
 		BaseFeature: BaseFeature{
 			Version: "0.0.1",
 			Name:    "test",
@@ -140,7 +158,9 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 	if nil == entity {
 		entity = map[string]any{}
 	}
+	f.records = entity
 	f.bytes = map[string]*storedSlot{}
+	f.uploads = map[string]*heldUpload{}
 	f.SeedSlots(core.ToMapAny(vs.GetProp(f.options, "binary")))
 
 	f.client.Mode = "test"
@@ -218,6 +238,15 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 			return out
 		}
 
+		// What an operation answers, with the links that its point hands out.
+		handed := func(data any) map[string]any {
+			if links, _ := ctx.Point["links"].([]any); 0 == len(links) {
+				return respond(200, data, nil)
+			}
+			headers := self.linked(ctx, data)
+			return respond(200, data, map[string]any{"headers": headers})
+		}
+
 		op := ctx.Op
 		self.mu.Lock()
 		defer self.mu.Unlock()
@@ -241,7 +270,7 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 			}
 			vs.DelProp(ent, "$KEY")
 			out := vs.Clone(ent)
-			return respond(200, out, nil)
+			return handed(out)
 		} else if op.Name == "list" {
 			found := self.matching(ctx, op, entmap, ctx.Reqmatch)
 			if found == nil {
@@ -251,7 +280,7 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 				vs.DelProp(item, "$KEY")
 			}
 			out := vs.Clone(found)
-			return respond(200, out, nil)
+			return handed(out)
 		} else if op.Name == "update" || op.Name == "patch" {
 			found := self.matching(ctx, op, entmap, testRecord(ctx))
 			ent := vs.GetElem(found, 0)
@@ -269,9 +298,9 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 			out := vs.Clone(ent)
 			if "parts" == slotkind {
 				return self.partsAnswer(ctx, op.Entity, vs.GetProp(ent, "id"), fetchdef,
-					respond(200, out, nil), body)
+					func() map[string]any { return handed(out) }, body)
 			}
-			return respond(200, out, nil)
+			return handed(out)
 		} else if op.Name == "remove" {
 			found := self.matching(ctx, op, entmap, ctx.Reqmatch)
 			ent := vs.GetElem(found, 0)
@@ -290,9 +319,7 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 			_ = self.buildArgs(ctx, op, ctx.Reqdata)
 			id := core.SentForm(utility.ParamValue(ctx, ctx.Point, "id"))
 			if id == nil {
-				id = fmt.Sprintf("%04x%04x%04x%04x",
-					rand.Intn(0x10000), rand.Intn(0x10000),
-					rand.Intn(0x10000), rand.Intn(0x10000))
+				id = mintId()
 			}
 
 			ent := vs.Clone(testRecord(ctx))
@@ -310,17 +337,22 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 				vs.DelProp(entm, "$KEY")
 				out := vs.Clone(entm)
 				if "parts" == slotkind {
-					return self.partsAnswer(ctx, op.Entity, id, fetchdef, respond(200, out, nil), body)
+					return self.partsAnswer(ctx, op.Entity, id, fetchdef,
+						func() map[string]any { return handed(out) }, body)
 				}
-				return respond(200, out, nil)
+				return handed(out)
 			}
-			return respond(200, ent, nil)
+			return handed(ent)
 		}
 
 		return respond(404, nil, map[string]any{"statusText": "Unknown operation"})
 	}
 
-	testFetcher := func(ctx *core.Context, _fullurl string, fetchdef map[string]any) (any, error) {
+	testFetcher := func(ctx *core.Context, fullurl string, fetchdef map[string]any) (any, error) {
+		leg := core.RequestTransfer(ctx, fetchdef)
+		if strings.HasPrefix(fullurl, linkOrigin) || (nil != leg && leg.Leg) {
+			return self.linkAnswer(ctx, fullurl, fetchdef, leg)
+		}
 		if out := answer(ctx, fetchdef, nil); nil != out {
 			return out, nil
 		}
@@ -762,12 +794,16 @@ func (f *TestFeature) SeedSlots(seeds map[string]any) {
 }
 
 // Slots described, never their bytes: `{ entity: { id: { slot: { size, type, etag } } } }`.
+// A file at a URL that a caller gave is in none.
 func (f *TestFeature) Slots() map[string]any {
 	f.slotsMu.Lock()
 	defer f.slotsMu.Unlock()
 	out := map[string]any{}
 	for key, stored := range f.bytes {
 		parts := strings.SplitN(key, "\x00", 3)
+		if 3 != len(parts) {
+			continue
+		}
 		ent, _ := out[parts[0]].(map[string]any)
 		if nil == ent {
 			ent = map[string]any{}
@@ -981,14 +1017,9 @@ func (f *TestFeature) slotAnswer(ctx *core.Context, op *core.Operation, entmap m
 		if !digestHolds(core.HeaderValue(headers, "repr-digest"), data) {
 			return respond(400, nil, map[string]any{"statusText": "Digest Mismatch"})
 		}
-		mtype := strings.TrimSpace(core.HeaderValue(headers, "content-type"))
-		if "" == mtype {
-			mtype = "application/octet-stream"
-		}
-		stored = tagged(&storedSlot{data: data, mtype: mtype})
-		f.slotsMu.Lock()
-		f.bytes[key] = stored
-		f.slotsMu.Unlock()
+		stored = f.keep(key, formPart{
+			data: data, mtype: strings.TrimSpace(core.HeaderValue(headers, "content-type")),
+		})
 		explainSlot(ctx, stored)
 		return respond(200, vs.Clone(ent), map[string]any{"headers": map[string]any{"etag": stored.etag}})
 	}
@@ -996,6 +1027,11 @@ func (f *TestFeature) slotAnswer(ctx *core.Context, op *core.Operation, entmap m
 	if nil == stored {
 		return respond(404, nil, map[string]any{"statusText": "Not found"})
 	}
+	return readAnswer(ctx, stored, headers, vs.GetPath(ctx.Point, []any{"response", "media"}))
+}
+
+// A stored slot, whole or a range of it, as the request's conditions ask.
+func readAnswer(ctx *core.Context, stored *storedSlot, headers any, media any) map[string]any {
 	explainSlot(ctx, stored)
 
 	size := len(stored.data)
@@ -1007,7 +1043,7 @@ func (f *TestFeature) slotAnswer(ctx *core.Context, op *core.Operation, entmap m
 	}
 
 	mtype := stored.mtype
-	if declared, ok := vs.GetPath(ctx.Point, []any{"response", "media"}).(string); ok && stored.untyped {
+	if declared, ok := media.(string); ok && stored.untyped {
 		mtype = declared
 	}
 	tags := map[string]any{"etag": stored.etag, "accept-ranges": "bytes", "repr-digest": stored.digest,
@@ -1033,20 +1069,19 @@ var boundaryRe = regexp.MustCompile(`(?i)boundary=(?:"([^"]+)"|([^;\s]+))`)
 var partNameRe = regexp.MustCompile(`(?im)^content-disposition:[^\r\n]*;\s*name="([^"]*)"`)
 var partTypeRe = regexp.MustCompile(`(?im)^content-type:\s*([^\r\n]*)$`)
 
-// A multipart write fills a slot per binary field, named for the field.
-func (f *TestFeature) partsAnswer(ctx *core.Context, entity string, id any, fetchdef map[string]any,
-	answer map[string]any, body *mockBody) map[string]any {
-	binary := binaryFields(ctx.Point)
-	m := boundaryRe.FindStringSubmatch(core.HeaderValue(fetchdef["headers"], "content-type"))
-	if nil != body.err || nil == m {
-		return map[string]any{"status": 400, "statusText": "Bad Request", "headers": map[string]any{}}
+// A part of a multipart body, with the type it declares.
+type formPart struct {
+	name  string
+	mtype string
+	data  []byte
+}
+
+func multipartParts(body []byte, mtype string) (parts []formPart, ok bool) {
+	m := boundaryRe.FindStringSubmatch(mtype)
+	if nil == m {
+		return nil, false
 	}
-	boundary := m[1]
-	if "" == boundary {
-		boundary = m[2]
-	}
-	delim := []byte("--" + boundary)
-	for _, chunk := range bytes.Split(body.data, delim)[1:] {
+	for _, chunk := range bytes.Split(body, []byte("--"+m[1]+m[2]))[1:] {
 		if bytes.HasPrefix(chunk, []byte("--")) {
 			break
 		}
@@ -1055,25 +1090,335 @@ func (f *TestFeature) partsAnswer(ctx *core.Context, entity string, id any, fetc
 			continue
 		}
 		head := string(chunk[2:at])
-		content := bytes.TrimSuffix(chunk[at+4:], []byte("\r\n"))
-		nm := partNameRe.FindStringSubmatch(head)
-		if nil == nm {
+		name := partNameRe.FindStringSubmatch(head)
+		if nil == name {
 			continue
 		}
-		for _, field := range binary {
-			if field == nm[1] {
-				mtype := "application/octet-stream"
-				if tm := partTypeRe.FindStringSubmatch(head); nil != tm && "" != strings.TrimSpace(tm[1]) {
-					mtype = strings.TrimSpace(tm[1])
+		part := formPart{name: name[1], data: bytes.TrimSuffix(chunk[at+4:], []byte("\r\n"))}
+		if tm := partTypeRe.FindStringSubmatch(head); nil != tm {
+			part.mtype = strings.TrimSpace(tm[1])
+		}
+		parts = append(parts, part)
+	}
+	return parts, true
+}
+
+// Keeps a file under its key, as the type it was sent with.
+func (f *TestFeature) keep(key string, file formPart) *storedSlot {
+	if "" == file.mtype {
+		file.mtype = "application/octet-stream"
+	}
+	stored := tagged(&storedSlot{data: file.data, mtype: file.mtype})
+	f.slotsMu.Lock()
+	defer f.slotsMu.Unlock()
+	f.bytes[key] = stored
+	return stored
+}
+
+// A multipart write fills a slot per binary field, named for the field.
+func (f *TestFeature) partsAnswer(ctx *core.Context, entity string, id any, fetchdef map[string]any,
+	answer func() map[string]any, body *mockBody) map[string]any {
+	parts, ok := multipartParts(body.data, core.HeaderValue(fetchdef["headers"], "content-type"))
+	if nil != body.err || !ok {
+		return map[string]any{"status": 400, "statusText": "Bad Request", "headers": map[string]any{}}
+	}
+	binary := binaryFields(ctx.Point)
+	for _, part := range parts {
+		if containsString(binary, part.name) {
+			f.keep(slotKey(entity, id, part.name), part)
+		}
+	}
+	return answer()
+}
+
+// An upload session's bytes as they come in, until the slot has the file.
+type heldUpload struct {
+	data     []byte
+	held     int64
+	complete bool
+	ended    bool
+}
+
+var partOfForm = regexp.MustCompile(`(?i)^multipart/form-data`)
+var secondsField = regexp.MustCompile(`(?i)(?:in|seconds|ttl)$`)
+var numberField = regexp.MustCompile(`NUMBER|INTEGER`)
+
+func textAnswer(status int, statusText string, text string) map[string]any {
+	return bytesAnswer(status, statusText, map[string]any{"content-type": "text/plain"}, []byte(text))
+}
+
+func jsonAnswer(status int, stated map[string]string, value any) map[string]any {
+	headers, data := map[string]any{}, []byte(nil)
+	if nil != value {
+		headers["content-type"] = "application/json"
+		data, _ = json.Marshal(value)
+	}
+	for name, text := range stated {
+		headers[name] = text
+	}
+	return bytesAnswer(status, "", headers, data)
+}
+
+func isoTime(at int64) string {
+	return time.UnixMilli(at).UTC().Format("2006-01-02T15:04:05.000Z")
+}
+
+// When a link ends, as an answer states it there: how many seconds are left
+// where the name says so, else a time, as a number where the field holds one.
+func endStated(path string, kind any, at int64) any {
+	if secondsField.MatchString(path) {
+		return int((at - time.Now().UnixMilli() + 999) / 1000)
+	}
+	if numberField.MatchString(fmt.Sprint(kind)) {
+		return int(at / 1000)
+	}
+	return isoTime(at)
+}
+
+func fieldType(config map[string]any, entity string, name string) any {
+	fields, _ := vs.GetPath(config, []any{"entity", entity, "fields"}).([]any)
+	for _, field := range fields {
+		if name == vs.GetProp(field, "name") {
+			return vs.GetProp(field, "type")
+		}
+	}
+	return nil
+}
+
+// Puts a link into the record, or its headers, for each slot the point names,
+// and with one to write by what its form and its completion take. An action's
+// is always new. Any other record keeps the one it states, and has none for
+// a slot that holds nothing to read.
+func (f *TestFeature) linked(ctx *core.Context, answer any) map[string]any {
+	headers := map[string]any{}
+	records, listed := answer.([]any)
+	if !listed {
+		records = []any{answer}
+	}
+	links, _ := ctx.Point["links"].([]any)
+	for _, record := range records {
+		put := func(path string, value any) {
+			if name, isHeader := strings.CutPrefix(path, "header:"); isHeader {
+				headers[strings.ToLower(name)] = fmt.Sprint(value)
+			} else {
+				vs.SetPath(record, path, value)
+			}
+		}
+		for _, one := range links {
+			fact, _ := one.(map[string]any)
+			slot, _ := fact["slot"].(string)
+			key := slotKey(ctx.Op.Entity, vs.GetProp(record, "id"), slot)
+			if f.leavesOut(ctx, record, fact, key) {
+				continue
+			}
+			at := time.Now().Add(linkLasts).UnixMilli()
+			use, upload := fmt.Sprint(fact["dir"]), ""
+			if nil != fact["session"] {
+				use, upload = fmt.Sprint(fact["session"]), mintId()
+			}
+			put(fmt.Sprint(fact["url"]), f.minted(key, use, at, upload))
+			if expires, ok := fact["expires"].(string); ok {
+				put(expires, endStated(expires, fieldType(ctx.Config, ctx.Op.Entity, expires), at))
+			}
+			if fields, ok := fact["fields"].(string); ok {
+				put(fields, map[string]any{"key": mintId()})
+			}
+			completes, _ := vs.GetPath(fact, []any{"complete", "fields"}).(map[string]any)
+			for _, path := range completes {
+				if path := fmt.Sprint(path); nil == vs.GetPath(record, path) {
+					put(path, mintId())
 				}
-				f.slotsMu.Lock()
-				f.bytes[slotKey(entity, id, field)] = tagged(&storedSlot{
-					data: append([]byte(nil), content...), mtype: mtype})
-				f.slotsMu.Unlock()
 			}
 		}
 	}
-	return answer
+	return headers
+}
+
+func (f *TestFeature) leavesOut(ctx *core.Context, record any, fact map[string]any, key string) bool {
+	if dialect := fact["session"]; nil != dialect {
+		seam := ctx.Client.BinarySeam()
+		if "write" != fact["dir"] || nil == seam || nil == seam.Spoken(dialect) {
+			return true
+		}
+	}
+	if nil != actionOf(ctx.Point) {
+		return false
+	}
+	f.slotsMu.Lock()
+	defer f.slotsMu.Unlock()
+	return nil != vs.GetPath(record, fact["url"]) || ("read" == fact["dir"] && nil == f.bytes[key])
+}
+
+// The link to a slot, for a direction or a kind of upload session, until a
+// time: signed, as storage signs one. Each session has a name of its own.
+func (f *TestFeature) minted(key string, use string, at int64, upload string) string {
+	path := ""
+	for _, part := range strings.Split(key, "\x00") {
+		path += "/" + url.PathEscape(part)
+	}
+	ends := strconv.FormatInt(at, 10)
+	sum := sha256.Sum256([]byte(strings.Join([]string{f.secret, use, path, ends, upload}, " ")))
+	if "" != upload {
+		upload = "upload=" + upload + "&"
+	}
+	return linkOrigin + path + "?" + upload + "expires=" + ends + "&signature=" + hex.EncodeToString(sum[:16])
+}
+
+// What a link of the mock's names, and when it ends.
+func linkNamed(fullurl string) (key string, ends int64, upload string) {
+	at, err := url.Parse(fullurl)
+	if nil != err {
+		return "", 0, ""
+	}
+	parts := strings.Split(strings.TrimPrefix(at.EscapedPath(), "/"), "/")
+	for i, part := range parts {
+		parts[i], _ = url.PathUnescape(part)
+	}
+	ends, _ = strconv.ParseInt(at.Query().Get("expires"), 10, 64)
+	return strings.Join(parts, "\x00"), ends, at.Query().Get("upload")
+}
+
+// What storage beside the API answers at a link: a minted one for the slot
+// it was signed for, one that an answer held for the slot of its call, and
+// one that the caller gave for what was put there.
+func (f *TestFeature) linkAnswer(ctx *core.Context, fullurl string, fetchdef map[string]any,
+	leg *core.Transfer) (any, error) {
+	var fact map[string]any
+	if nil != leg {
+		fact = leg.Link
+	}
+	if nil != fact["session"] {
+		return f.sessionAnswer(ctx, fullurl, fetchdef, leg)
+	}
+	use, key := "write", fullurl
+	if method := fetchdef["method"]; nil == method || "GET" == method {
+		use = "read"
+	}
+	if held, ok := ctx.Entity.(interface{ HeldData() any }); ok {
+		slot, _ := fact["slot"].(string)
+		record := held.HeldData()
+		if nil != ctx.Result && nil != ctx.Result.Resdata {
+			record = ctx.Result.Resdata
+		}
+		key = slotKey(ctx.Op.Entity, vs.GetProp(record, "id"), slot)
+	}
+	if strings.HasPrefix(fullurl, linkOrigin) {
+		named, ends, _ := linkNamed(fullurl)
+		key = named
+		if fullurl != f.minted(key, use, ends, "") {
+			return textAnswer(403, "Forbidden", "The signature does not match."), nil
+		}
+		if ends <= time.Now().UnixMilli() {
+			return textAnswer(403, "Forbidden", "The link has expired."), nil
+		}
+	}
+	if "write" == use {
+		part, _ := vs.GetPath(fact, []any{"send", "file"}).(string)
+		return f.linkTakes(key, part, fetchdef)
+	}
+	f.slotsMu.Lock()
+	stored := f.bytes[key]
+	f.slotsMu.Unlock()
+	if nil == stored {
+		return textAnswer(404, "Not found", "The link names no file."), nil
+	}
+	return readAnswer(ctx, tagged(stored), fetchdef["headers"], fact["media"]), nil
+}
+
+// What the far end of an upload session answers, at a URL that the mock handed
+// out for one: the plugin of its dialect reads the request and words the answer.
+// The slot gets its file once the whole size is here.
+func (f *TestFeature) sessionAnswer(ctx *core.Context, fullurl string, fetchdef map[string]any,
+	leg *core.Transfer) (any, error) {
+	key, ends, named := linkNamed(fullurl)
+	var spoken *session.Link
+	if seam := ctx.Client.BinarySeam(); nil != seam {
+		spoken = seam.Spoken(leg.Link["session"])
+	}
+	if nil == spoken || "" == named || ends <= time.Now().UnixMilli() ||
+		fullurl != f.minted(key, fmt.Sprint(leg.Link["session"]), ends, named) {
+		return textAnswer(404, "Not found", "The URL names no upload session."), nil
+	}
+
+	headers := map[string]string{}
+	for name, value := range core.NameMap(fetchdef["headers"]) {
+		headers[strings.ToLower(name)] = core.WireText(value)
+	}
+	phase, offset := spoken.Far.Asked(fmt.Sprint(fetchdef["method"]), headers)
+	data := []byte{}
+	if "append" == phase {
+		var err error
+		if data, err = requestBytes(fetchdef["body"]); nil != err {
+			return nil, err
+		}
+	}
+
+	upload, refusal := f.uploaded(fullurl, key, phase, offset, data, leg, !spoken.Signals)
+	if nil != refusal {
+		return refusal, nil
+	}
+	names := strings.SplitN(key, "\x00", 3)
+	f.mu.Lock()
+	record := vs.Clone(vs.GetPath(f.records, []any{names[0], names[1]}))
+	f.mu.Unlock()
+	return jsonAnswer(spoken.Far.Answer(session.Held{
+		Phase: phase, Offset: upload.held, Size: session.Count{N: leg.Total, Said: leg.HasTotal},
+		Complete: upload.complete, Expires: isoTime(ends), Record: record,
+	})), nil
+}
+
+// The session as a request leaves it, or what refuses the request.
+func (f *TestFeature) uploaded(fullurl string, key string, phase string, offset session.Count,
+	data []byte, leg *core.Transfer, whole bool) (heldUpload, map[string]any) {
+	f.slotsMu.Lock()
+	defer f.slotsMu.Unlock()
+	upload := f.uploads[fullurl]
+	if nil == upload {
+		upload = &heldUpload{}
+		f.uploads[fullurl] = upload
+	}
+	if upload.ended {
+		return *upload, textAnswer(404, "Not found", "The URL names no upload session.")
+	}
+	upload.ended = "abandon" == phase
+	if "append" == phase && !upload.complete {
+		if !offset.Said || offset.N != upload.held {
+			return *upload, textAnswer(409, "Conflict", fmt.Sprintf("The session holds %d bytes.", upload.held))
+		}
+		upload.data = append(upload.data, data...)
+		upload.held += int64(len(data))
+	}
+	if !upload.complete && leg.HasTotal && leg.Total == upload.held && ("append" == phase || whole) {
+		upload.complete = true
+		f.bytes[key] = tagged(&storedSlot{
+			data: upload.data, mtype: "application/octet-stream", untyped: true,
+		})
+		upload.data = nil
+	}
+	return *upload, nil
+}
+
+// Keeps the file that a write at a link carries: its body, or that part of a form.
+func (f *TestFeature) linkTakes(key string, field string, fetchdef map[string]any) (any, error) {
+	sent := strings.TrimSpace(core.HeaderValue(fetchdef["headers"], "content-type"))
+	body, err := requestBytes(fetchdef["body"])
+	if nil != err {
+		return nil, err
+	}
+	files := []formPart{{name: field, data: body, mtype: sent}}
+	if partOfForm.MatchString(sent) {
+		files, _ = multipartParts(body, sent)
+		if "" == field {
+			field = "file"
+		}
+	}
+	for _, file := range files {
+		if field == file.name {
+			stored := f.keep(key, file)
+			return bytesAnswer(200, "OK", map[string]any{"etag": stored.etag}, nil), nil
+		}
+	}
+	return textAnswer(400, "Bad Request", "The form holds no file."), nil
 }
 
 func explainSlot(ctx *core.Context, stored *storedSlot) {
