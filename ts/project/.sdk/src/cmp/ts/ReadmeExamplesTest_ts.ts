@@ -84,7 +84,7 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 //      tolerated, and none in a block that makes its own mock client, which
 //      must seed what it loads, or in a file example, whose record and
 //      content are seeded. A block that drives an entity which is an upload
-//      session, but one in parts, is type-checked only: the mock answers no
+//      session other than one in parts is type-checked only: the mock answers no
 //      such session. Each
 //      \`new ${Name}SDK(...)\` the block runs is also built as written, outside
 //      test mode, and a client the SDK refuses with its own error fails the

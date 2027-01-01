@@ -1295,9 +1295,11 @@ parts of 8388608 bytes, or of the model's `max` where that is less.
 
 A completion of another entity answers the record that the upload names, as an
 `episode_id` does, or else the first of that entity. Seed one: with none there,
-the completion is refused with `400`. The operation that gives an upload up
-ends it, and later calls of it get `404`. A program that calls an operation of
-an upload by itself, without `send()`, gets the answer of any other call.
+the completion is refused with `400`. Where the operation that gives an upload
+up is one of its own entity, it ends the upload, and later calls get `404`.
+One of another entity goes unseen. The mock keeps the parts with the client,
+so another client can't go on from a token. A program that calls an operation
+of an upload by itself, without `send()`, gets the answer of any other call.
 
 **Notes.** `feature add test` runs automatically as part of `target add`,
 because every target's generated test suite depends on it. The inline
@@ -2680,8 +2682,8 @@ completes. A file behind a link moves inside that step as well.
 | `idle` | `30000` | Milliseconds a file transfer may move no byte. `0` is no limit. Both limits replace a deadline on the whole exchange: see [`timeout`](#timeout). Also the longest wait for [a file that is not ready](#a-file-that-is-not-ready), and in `ts` and `js` for an [upload session](#upload-sessions) that names a time to wait. |
 | `attempts` | `5` | Attempts of one `save()` with the `resume` plugin, the first included. Also bounds the [links](#files-behind-a-link) of one call, and its waits for [a file that is not ready](#a-file-that-is-not-ready). |
 | `restart` | `true` | A file that changed between attempts restarts from zero; `false` fails with `binary_changed` instead. |
-| `session.chunk` | `8388608` | Bytes an upload session sends per append. A server's declared maximum lowers it, and some [dialects](#an-upload-session-at-a-link) take a multiple of their own. |
-| `session.attempts` | `5` | Appends of an upload session that may fail in a row before `send()`, or a `put()` to [one at a link](#an-upload-session-at-a-link), gives up, and times the server may move its offset back in one call. |
+| `session.chunk` | `8388608` | Bytes an upload session sends per append, or an [upload in parts](#uploads-in-parts) per part where the API fixes no size. A server's declared maximum lowers it, and some [dialects](#an-upload-session-at-a-link) take a multiple of their own. |
+| `session.attempts` | `5` | Appends of an upload session, or requests of an [upload in parts](#uploads-in-parts), that may fail in a row before `send()`, or a `put()` to [one at a link](#an-upload-session-at-a-link), gives up, and times the server may move its offset back in one call. |
 
 ```ts
 const client = new ProjectNameSDK({ feature: { binary: { active: true } } })
@@ -2898,8 +2900,9 @@ that request goes as it was built, or not at all.
 An entity the model marks as a session (its `session` fact names a dialect,
 the operation that appends and the one that reads the offset) is an ordinary
 entity: `create` opens it, `load` reads it and `remove` abandons it. A session
-of the dialect `parts` names other operations: see
-[Uploads in parts](#uploads-in-parts). The entity also gains three methods:
+of the dialect `parts` names other operations, and has rules of its own for
+its requests and its token: see [Uploads in parts](#uploads-in-parts). The
+entity also gains three methods:
 
 ```ts
 const up = await client.Upload().create({ show_id, episode_id, slot: 'audio', size })
@@ -3135,9 +3138,13 @@ asks for a hash of a part or of the file, `digest`. Without one of them,
 that takes it. So are each request for a link and the completion, and every
 hook and feature applies to each. What the API asks to hear of a part is the
 SDK's to state: its number, its range, its size, and its MD5, SHA-1, SHA-256,
-or SHA-512. The sizes that have to agree, the waits, `session.attempts`, and
-the release of the source are those of any [`send()`](#upload-sessions), with
-a part in the place of an append.
+or SHA-512. Any other argument that an operation of the upload takes comes
+from the match of the entity, or else from what `create()` was given. One that
+the operation requires can come from the record of the upload as well, unless
+the match names another upload. A key for idempotency that `create()` was
+given goes with that request alone. The sizes that have to agree, the waits,
+`session.attempts`, and the release of the source are those of any
+[`send()`](#upload-sessions), with a part in the place of an append.
 
 A part that is answered with `408`, `425`, `429`, or a `5xx`, or gets no
 answer, goes again, and asks for a new link where it goes to one. A `404` or a
@@ -3171,17 +3178,20 @@ to wait counts as done.
 An API can refuse to complete an upload because it lacks a part. Where it has
 an operation that lists the parts it holds, `send()` reads that list after a
 `4xx` other than `401`, `403`, `404`, and `410`, sends the missing parts once
-more, and completes again. A second refusal fails with
-`binary_parts_incomplete`, which names the parts. So does the first one where
-the source is a stream, which can give no part but its last again. In every
-other case the API's refusal is the error.
+more, and completes again. It reads every page of the list where
+[`paging`](#paging) is active, and else the first, so a part on a later page
+goes again. A second refusal fails with `binary_parts_incomplete`, which names
+the parts. So does the first one where the source is a stream, which can give
+no part but its last again. In every other case the API's refusal is the
+error.
 
 **The token.** Beside what the token of [any session](#upload-sessions) holds,
 `token()` states `part`, the size of the parts, and `parts`, what the
 completion lists of each, such as its number, its entity tag, or its record.
-It holds no link. No request asks the API how far the upload has come. So an
-entity without a token begins with the first part, and a resumed one goes on
-after the last part that its token counts.
+It holds no link. Its match also has what the operations took from the record.
+No request asks the API how far the upload has come. So an entity without a
+token begins with the first part, and a resumed one goes on after the last
+part that its token counts.
 
 **Giving an upload up.** The parts of an upload that is never completed can
 cost storage, and the SDK gives none up by itself. Call the operation that
@@ -3397,8 +3407,8 @@ the feature; the HTTP status of an answer the server refused stays on
 | `binary_exists` | `save` or `saveInto` onto an existing file without `overwrite`, or `saveInto` under a name the server gave. |
 | `binary_path_refused` | A link, directory or special file at the destination, a `saveInto` directory that does not exist, or no usable filename. |
 | `binary_source_spent` | A stream source sent a second time, or a stream body that failed and has no fresh copy to retry with. |
-| `binary_source_refused` | A path that is not a readable file or changed size, or a path source that is no longer the file it named (another file, or not a regular file), a stream that gave more or fewer bytes than its `size`, a stream or path source in a form body, a digest asked for over a stream, a size that disagrees with an upload session's, a source that the session's dialect does not take, or a file that no size of a [part](#uploads-in-parts) suits. |
-| `binary_resume_invalid` | A token that does not fit: slot, entity, record, `ETag`, the partial file (a link, a second name, another size or other content), another destination, or an answer that is not its continuation. For an upload session, a token for another entity, slot, record, dialect or origin, or of an upload that was refused, or a source that is not the file the session holds. Also a `resume` option for a slot that no session writes. |
+| `binary_source_refused` | A path that is not a readable file or changed size, or a path source that is no longer the file it named (another file, or not a regular file), a stream that gave more or fewer bytes than its `size`, a stream or path source in a form body, a digest asked for over a stream, a size that disagrees with an upload session's, a source that the session's dialect does not take, a file that no size of a [part](#uploads-in-parts) suits, or a stream in parts larger than `limit.buffer`. |
+| `binary_resume_invalid` | A token that does not fit: slot, entity, record, `ETag`, the partial file (a link, a second name, another size or other content), another destination, or an answer that is not its continuation. For an upload session, a token for another entity, slot, record, dialect or origin, or of an upload that was refused, one whose parts do not add up to its offset, or a source that is not the file the session holds. Also a `resume` option for a slot that no session writes. |
 | `binary_changed` | Under `restart: false`, the file changed between attempts of a `save()`, or since a token's partial was kept. |
 | `binary_session_conflict` | An upload session stated an offset past the size or past what was sent, left out the offset it reached, did not confirm completion, marked the upload complete before its last byte, moved its offset back more often than `session.attempts` allows, limits appends below 1024 bytes, or answered a part without what the completion lists of it. Also a `send()` on an upload that was refused, and a session at a link that held bytes before the call sent any. `err.status` is `409`, or `202` where the API still joins the parts of an [upload](#uploads-in-parts) after the last wait. |
 | `binary_session_expired` | The upload session answered `404` or `410`, or its token is past the end that it states. |
@@ -3416,9 +3426,10 @@ The binary suite each generated `ts` and `js` SDK ships,
 `test/feature/binary/Binary.test.ts`, drives most of these refusals case by
 case. Beside it, `Link.test.ts` drives those of a link and
 `LinkSession.test.ts` those of an upload session at one, in an SDK with the
-`indirect` plugin. `LinkCorpus.test.ts` runs the cases that the project's
-shared corpus, `.sdk/test/test.json`, holds for both, and skips a section
-that the corpus lacks. The guide
+`indirect` plugin, and `PartsSession.test.ts` those of an upload in parts, in
+one with `session-parts`. `LinkCorpus.test.ts` and `PartsCorpus.test.ts` run
+the cases that the project's shared corpus, `.sdk/test/test.json`, holds for
+them, and skip a section that the corpus lacks. The guide
 [Move files with a generated SDK](../how-to/move-files.md) shows each method
 in use, and
 [Files in the entity model](../explanation/files-in-the-entity-model.md)
@@ -3500,9 +3511,11 @@ refused with `hmac_body`, naming its kind, because hashing it would mean
 buffering it; the request is not sent. A file is no exception: one given as
 bytes is hashed as it is sent, and one the SDK reads while it sends, from a
 stream or a path source of the [`binary`](#binary) feature, is a stream body
-and is refused. So is every part of an upload session, whatever the part is
-cut from, but for one that goes to another origin by
-[a link](#an-upload-session-at-a-link), which is not signed.
+and is refused. So is every append of an upload session, whatever it is cut
+from, but for one that goes to another origin by
+[a link](#an-upload-session-at-a-link), which is not signed. A
+[part](#uploads-in-parts) that `limit.buffer` holds is bytes, and is signed
+where it is the whole body. In a form it is refused.
 
 **The body's type.** Where a template names `{contenttype}` and the
 request sets no `Content-Type`, the signer sets the type the target's HTTP

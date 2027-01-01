@@ -139,6 +139,13 @@ declares, and every write, since a body can hold a field of that name.
 `ts/test/sentarg.test.ts` and `ts/test/makepoint.test.ts`, and through every
 target's own SDK by the media probe.
 
+**An endpoint that ends an upload in parts is no one's example.** The
+completion of such an upload can be a plain `create` of the file's own entity,
+which takes the key of an upload. The fact pass marks each endpoint that a
+session of the dialect [`parts`](#files-what-a-project-declares-and-reads)
+completes by as `fact.completes`. An example shows another endpoint of the
+operation where there is one. Pinned by `ts/test/opshape.test.ts`.
+
 A point's request transform `t.req` can map each body field to one field of
 the request data, as `` { cardSettings: '`reqdata.card_setting`' } `` does.
 The key is the API's original name and the reference holds the SDK's
@@ -231,8 +238,8 @@ a body yet.
 Every bundled SDK target is at the `resumable` tier as well:
 with the feature's `resume` plugin, `save()` continues a download
 that broke, and with a session dialect plugin, an upload session's `send()`
-continues an upload from the offset the server holds. Another target
-reaches the tier when it carries both.
+continues an upload from the offset the server holds, or after the last part
+that the API took. Another target reaches the tier when it carries both.
 
 | `err.code` | Meaning |
 | --- | --- |
