@@ -149,7 +149,9 @@ abstract class CorpusSupport extends TestCase
         $said = self::sure($world, fn () => $this->reply($world, ['req' => $want, 'res' => $res], $got));
         $text = self::bytesOf($world->kase, $said['body'] ?? null);
         $leg = true === ($def['transfer']['leg'] ?? null);
-        $held = $leg ? ['stream' => [$text]] : ['body' => $text, 'json' => fn () => json_decode($text, true)];
+        $json = json_decode($text, true);
+        $held = $leg ? ['stream' => [$text]] : ['body' => $text, 'json' => fn () => $json,
+            'unreadable' => '' !== $text && JSON_ERROR_NONE !== json_last_error()];
         return [['status' => $said['status'] ?? 200, 'statusText' => '', 'url' => $url,
             'headers' => $said['headers'] ?? []] + $held, null];
     }

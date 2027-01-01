@@ -654,7 +654,7 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
                     'count' => $transfer['count'], 'total' => $transfer['total'] ?? null,
                     'attempt' => $transfer['attempt'],
                     'restarted' => $transfer['restarted'] ?? 1 < $transfer['attempt'],
-                ]);
+                ] + (isset($transfer['part']) ? ['part' => $transfer['part']] : []));
             } catch (\Throwable $_e) {
             }
         };

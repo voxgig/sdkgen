@@ -37,6 +37,7 @@ class LinkTest extends TestCase
         'a call given up on ends, wherever it is' => ['readGivenUp'],
         'a call that a hook gives up on sends no request for the file' => ['readHooked', 'again'],
         'a call is one run of the pipeline, done after its file' => ['readStages'],
+        'a hook that shows its whole call shows nothing that the link states for itself' => ['readShown', 'again'],
         'a wrapper that adds a header to each request fails every leg' => ['readTraced'],
         'an answer that no file is read from is let go' => ['readLetGo'],
         'an error shows no bytes of an answer, nor a place that it names' => ['readQuoted'],
@@ -57,6 +58,7 @@ class LinkTest extends TestCase
         'each thing that holds a file is sent as it is, with its length' => ['sendEach'],
         'the answer to each request is let go' => ['sendLetGo'],
         'a file of 64 MB is sent in constant memory' => ['sendHuge'],
+        'a file that went is held by nothing of its call' => ['sendForgotten'],
         'what is no file, or cannot be sent, is refused before a link is asked for' => ['sendNone'],
         'a link that is refused is asked for again, with what can be sent again' => ['sendAgain'],
         'a source that fails, or is not as long as it says, ends the call' => ['sendFailing', 'stream'],
@@ -138,7 +140,7 @@ class LinkTest extends TestCase
         if (null === $ref) {
             $this->markTestSkipped((string)self::lackingSlot());
         }
-        $this->counted('indirect', $method, new LinkSite($ref, $more));
+        $this->counted('indirect', fn () => $this->$method(new LinkSite($ref, $more)));
     }
 
     /** @dataProvider ownCases */
@@ -148,7 +150,7 @@ class LinkTest extends TestCase
         if ('' === $method) {
             $this->markTestSkipped(self::WITHOUT);
         }
-        $this->counted('link', $method, new LinkSite(null));
+        $this->counted('link', fn () => $this->$method(new LinkSite(null)));
     }
 
     // The file by each way of reading that this SDK has.
@@ -363,6 +365,20 @@ class LinkTest extends TestCase
         $h->bytes();
         $this->assertSame(['PrePoint 0', 'PreSpec 0', 'PreRequest 0', 'PreResponse 0', 'PreResult 1', 'PreDone 1'],
             $stages->getArrayCopy());
+    }
+
+    private function readShown(LinkSite $s): void
+    {
+        $shown = new \ArrayObject();
+        $s->states = ['headers' => ['X-Ref' => 'ref-k3Vt8QpL']];
+        $s->plan();
+        [, $h] = $s->on(self::hooked($s->client(), fn (string $stage, ProjectNameContext $ctx) =>
+            $shown[] = [$stage, self::jsonText(($ctx->utility->clean)($ctx, $ctx))]));
+        $shown->exchangeArray([]);
+        $this->assertRead($h);
+        $this->assertCount(6, $shown);
+        $this->assertSame([], array_column(array_filter($shown->getArrayCopy(),
+            fn (array $one): bool => str_contains($one[1], 'k3Vt8QpL')), 0));
     }
 
     private function readTraced(LinkSite $s): void
@@ -650,6 +666,22 @@ class LinkTest extends TestCase
             $this->assertSame(self::huge(), $s->took()[0]->sum, $name);
         }
         @unlink($s->dir . '/huge.wav');
+    }
+
+    private function sendForgotten(LinkSite $s): void
+    {
+        $client = $s->client();
+        [, $h] = $s->on($client);
+        $source = $client->binary()->bytes(LinkFar::file());
+        $held = \WeakReference::create($source);
+        gc_disable();
+        try {
+            $h->put($source);
+            unset($source);
+            $this->assertNull($held->get());
+        } finally {
+            gc_enable();
+        }
     }
 
     private function sendNone(LinkSite $s): void

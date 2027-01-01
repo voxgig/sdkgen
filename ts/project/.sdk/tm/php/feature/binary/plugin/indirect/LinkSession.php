@@ -175,7 +175,7 @@ class ProjectNameBinaryLinkSession
         $entity = is_string($token['entity'] ?? null) ? $token['entity'] : '';
         $dialect = ProjectNameBinarySessions::plugin($token['dialect'] ?? null);
         $ways = [];
-        foreach ($ctx->config['entity'][$entity]['op'] ?? [] as $op => $made) {
+        foreach (ProjectNameBinarySessions::entityFact($ctx, $entity)['op'] ?? [] as $op => $made) {
             foreach ($made['points'] ?? [] as $point) {
                 foreach ($point['links'] ?? [] as $fact) {
                     if ('write' === $fact['dir'] && $token['slot'] === $fact['slot'] && null !== $dialect &&
@@ -208,6 +208,22 @@ class ProjectNameBinaryLinkSession
             ProjectNameOption::path('allow.op') . ' value: "' . ProjectNameOption::listed($shown) . '"');
     }
 
+    // How the upload session that an entity is ends, by the operation that its API has for it.
+    private static function ending(ProjectNameContext $ctx, mixed $token): string
+    {
+        $entity = is_array($token) ? $token['entity'] ?? null : $token->entity ?? null;
+        $session = is_string($entity) ? ProjectNameBinarySessions::entityFact($ctx, $entity)['session'] ?? [] : [];
+        $abort = $session['abort'] ?? null;
+        if (ProjectNameBinarySessions::PARTS !== ($session['dialect'] ?? null)) {
+            return 'call its remove() to end it';
+        }
+        if (null === $abort) {
+            return 'its API has no operation that gives it up';
+        }
+        $action = isset($abort['action']) ? "['\$action' => '{$abort['action']}']" : '';
+        return "call its {$abort['op']}({$action}) to give it up";
+    }
+
     // Ends an upload session at its URL, by a request of no operation.
     public static function abandon(ProjectNameContext $root, mixed $given, ?array $ctrl = null): void
     {
@@ -218,7 +234,7 @@ class ProjectNameBinaryLinkSession
             if (false === ($feature->options()['write'] ?? null)) {
                 throw $feature->denied($ctx, 'write');
             }
-            $token = self::slotToken($ctx, $given, 'call its remove() to end it');
+            $token = self::slotToken($ctx, $given, self::ending($ctx, $given));
             [$fact, $ctx->point] = self::handedBy($ctx, $token);
             $link = self::tokenLink(['url' => self::tokenUrl($ctx, $token)] + $token, $fact,
                 ProjectNameBinaryLinkRequest::baseOf($ctx));
@@ -238,9 +254,6 @@ class ProjectNameBinaryLinkSession
 // says what each request is and reads what it is answered.
 class ProjectNameBinaryLinkWay extends ProjectNameBinarySessionWay
 {
-    // The SDK's own refusals, which another append would meet again.
-    private const REFUSAL = '/^(binary|cost|fetch|hmac|spec|url)_/';
-
     public string $call = 'put()';
     // The answer by which the upload is complete, and the JSON that it held.
     public ?ProjectNameResponse $last = null;
@@ -353,7 +366,8 @@ class ProjectNameBinaryLinkWay extends ProjectNameBinarySessionWay
             $answer = ProjectNameBinaryLinkSession::request($this->ctx, $this->link, $asked, $source, $this->size);
         } catch (\Exception $err) {
             // An engine \Error is a defect, never a failed request: it is not retried.
-            if ($err instanceof ProjectNameError && 1 === preg_match(self::REFUSAL, $err->sdk_code)) {
+            if ($err instanceof ProjectNameError &&
+                1 === preg_match(ProjectNameBinarySessions::REFUSAL, $err->sdk_code)) {
                 throw $err;
             }
             return [[], $err, null];

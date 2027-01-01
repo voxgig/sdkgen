@@ -3688,7 +3688,8 @@ class BinaryTest extends TestCase
             } catch (\Throwable $_e) {
             }
             $create = $config['entity'][$ename]['op']['create']['points'][0] ?? null;
-            if (null === $create || !is_string($dialect)) {
+            // An upload in parts has a suite of its own.
+            if (null === $create || !is_string($dialect) || 'parts' === $dialect) {
                 continue;
             }
             $out[] = ['entity' => $ename, 'accessor' => $accessor, 'dialect' => $dialect,

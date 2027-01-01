@@ -15,6 +15,9 @@ import { LANG, phpEntityAccessor } from './Language_php'
 // The names the file examples declare beside the entity's own variable.
 const LOCALS = ['client', 'content', 'err', 'handle', 'head', 'info', 'token']
 
+// What the create of an upload session calls the size of the whole file.
+const FILE_SIZE = /^(?:(?:file|total|content)_)?(?:size|bytes|length)$/
+
 
 type Item = { name: string, code: string, value: any }
 
@@ -47,11 +50,15 @@ function arrayLiteral(items: Item[]): string {
 
 // The entity's files as this target's reference and README show them.
 function fileLang(model: any, ent: any, target: any): FileLang {
-  const { feature, plugins, links, sessions } = fileMethods(model, target)
+  const { feature, plugins, links, sessions, parts } = fileMethods(model, target)
   const slots = entitySlots(ent, { links, sessions })
   const eVar = '$' + fileExampleVarName(ent.name, LANG, LOCALS)
   const accessor = '$client->' + phpEntityAccessor(ent.Name) + '()'
   const cls = entityClassName(ent, entityCollection(model), true)
+  const session = entitySession(ent, { parts })
+  const sentCls = session && 'complete' in session && null != session.complete?.entity ?
+    entityClassName({ name: session.complete.entity, Name: session.complete.accessor },
+      entityCollection(model), true) : cls
   const err = model.const.Name + 'Error'
   const handle = (slot: string) => eVar + '->binary(' + ('' === slot ? '' : litString(LANG, slot)) + ')'
   // What the page's first example shows of the credential.
@@ -153,8 +160,8 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     },
     resumeOption: { keep: '`"keepPartial" => true`', resume: '`"resume"`', error: '`$err->resume`' },
     resume,
-    session: sessionMethods(cls),
-    sessionExample: sessionExample(model, ent, eVar, accessor, opened),
+    session: sessionMethods(cls, session, sentCls),
+    sessionExample: sessionExample(model, ent, eVar, accessor, opened, parts),
     methods: {
       bytes: {
         name: '`bytes()`',
@@ -254,23 +261,30 @@ function shows(slot: any, way: 'read' | 'write'): boolean {
 }
 
 
-function sessionMethods(cls: string): FileLang['session'] {
+function sessionMethods(cls: string, session: any, sentCls: string): FileLang['session'] {
+  const inParts = 'parts' === session?.dialect
+  const { complete } = session ?? {}
   return {
     send: {
       name: '`send()`',
       sig: 'send(mixed $source, ?array $opts = null, ?array $ctrl = null)',
-      returns: cls,
-      desc: 'Sends a source from the offset the server holds, in appends of at most the ' +
-        'feature\'s `session.chunk` bytes, and returns the entity. The control takes the ' +
-        'handle\'s `"signal"` and `"progress"`.',
+      returns: sentCls,
+      desc: (!inParts ? 'Sends a source from the offset the server holds, in appends of at most the ' +
+        'feature\'s `session.chunk` bytes, and returns the entity.' :
+        'Sends a source in parts, ' + (null == complete ? 'and returns the entity.' :
+          'completes the upload, and returns ' + (null == complete.entity ?
+            'the entity, which then holds what the completion answered.' :
+            'the `' + complete.accessor + '` that the completion answered.'))) +
+        ' The control takes the handle\'s `"signal"` and `"progress"`' +
+        (inParts ? ', which is told the number of the `"part"` in flight as well.' : '.'),
     },
     token: {
       name: '`token()`',
       sig: 'token()',
       returns: 'array',
       desc: 'Plain data that resumes this session in another client or process: the entity, ' +
-        'its match, the offset, the size, and the session URL where the server gave one. It is ' +
-        'a capability, registered as a secret.',
+        'its match, the offset, the size, and ' + (inParts ? 'what the upload needs of the parts sent.' :
+        'the session URL where the server gave one.') + ' It is a capability, registered as a secret.',
     },
     resume: {
       name: '`resume()`',
@@ -283,25 +297,31 @@ function sessionMethods(cls: string): FileLang['session'] {
 }
 
 
-// A session opened by its create, sent, and on failure resumed from its token.
+// A session opened by its create, sent, and on failure resumed from its token. One in
+// parts shows its answer, which can be a record of another entity.
 function sessionExample(model: any, ent: any, eVar: string, accessor: string,
-  opened: string): string | undefined {
-  if (null == entitySession(ent) || null == ent.op?.create) {
+  opened: string, parts: any): string | undefined {
+  const session = entitySession(ent, { parts })
+  if (null == session || null == ent.op?.create) {
     return undefined
   }
   const items = exampleItems(ent, fileCallItems(ent, 'create'))
-    .map((it) => 'size' === it.name ? { ...it, code: '4', value: 4 } : it)
-  const held = exampleItems(ent, sessionMatchItems(ent))
+    .map((it) => '1' === it.code && FILE_SIZE.test(it.name) ? { ...it, code: '4', value: 4 } : it)
+  const held = exampleItems(ent, sessionMatchItems(ent, { parts }))
+  const inParts = 'part' in session
+  const answers = inParts ? session.complete?.entity : undefined
+  const done = '$' + fileExampleVarName(answers ?? 'done', LANG, [...LOCALS, eVar.slice(1)])
+  const takes = inParts ? done + ' = ' : ''
   return opened +
     '$content = $client->binary()->bytes("\\x01\\x02\\x03\\x04");\n' +
     eVar + ' = ' + accessor + '->create(' + arrayLiteral(items) + ');\n' +
     (0 === held.length ? '' : eVar + '->match_set(' + arrayLiteral(held) + ');\n') + '\n' +
     'try {\n' +
-    '    ' + eVar + '->send($content);\n' +
+    '    ' + takes + eVar + '->send($content);\n' +
     '} catch (' + model.const.Name + 'Error $err) {\n' +
     '    $token = ' + eVar + '->token();\n' +
-    '    ' + accessor + '->resume($token)->send($content);\n' +
-    '}'
+    '    ' + takes + accessor + '->resume($token)->send($content);\n' +
+    '}' + (inParts ? '\nprint_r(' + done + '->data_get());' : '')
 }
 
 

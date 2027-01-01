@@ -651,7 +651,8 @@ class ProjectNameTransfer
             if (!is_array($res) || null === $spec || null === self::of($ctx, $fetchdef)) {
                 return $res;
             }
-            $raw = $res['stream'] ?? $res['body'] ?? null;
+            // The mock's answer with a record alone has an array as the body that nothing reads.
+            $raw = $res['stream'] ?? (is_array($res['body'] ?? null) ? null : $res['body'] ?? null);
             $status = $res['status'] ?? null;
             if (!(is_string($raw) || is_resource($raw) || is_iterable($raw)) || !is_int($status) ||
                 $status < 200 || 300 <= $status) {

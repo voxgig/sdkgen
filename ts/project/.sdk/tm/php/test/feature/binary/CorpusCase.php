@@ -92,10 +92,12 @@ trait CorpusCase
         return $same ? [] : ["{$at} is " . self::jsonText($got) . ', not ' . self::jsonText($want)];
     }
 
-    // A map laid over another at every level, where null takes a member out.
+    // A map laid over another at every level, where null takes a member out. An empty one
+    // is a list where it is laid over a list.
     protected static function changed(mixed $held, mixed $given): mixed
     {
-        if (!is_array($given) || ([] !== $given && array_is_list($given))) {
+        $listed = [] === $given ? $held : $given;
+        if (!is_array($given) || (is_array($listed) && [] !== $listed && array_is_list($listed))) {
             return $given;
         }
         $out = is_array($held) ? $held : [];

@@ -8,10 +8,14 @@ declare(strict_types=1);
 // link. The dialect's plugin, read from the feature's plugin table, says what
 // goes on the wire.
 
+require_once __DIR__ . '/../../core/Control.php';
 require_once __DIR__ . '/../../utility/Binary.php';
 require_once __DIR__ . '/../../utility/Media.php';
+require_once __DIR__ . '/../../utility/Option.php';
 require_once __DIR__ . '/../../utility/Transfer.php';
 require_once __DIR__ . '/../../utility/Origin.php';
+require_once __DIR__ . '/../../utility/Plain.php';
+require_once __DIR__ . '/../../utility/PrepareHeaders.php';
 require_once __DIR__ . '/../../utility/Fetcher.php';
 
 // How the loop reaches a session.
@@ -31,7 +35,14 @@ abstract class ProjectNameBinarySessionWay
     {
     }
 
-    // `offset`, `size`, `limit` and `complete`.
+    // The size of each append but the last.
+    public function cut(int $size, int $chunk): int
+    {
+        return max($this->grain, $chunk - $chunk % $this->grain);
+    }
+
+    // `offset`, `size`, `limit`, `complete` and `own`: an offset is `own` where the SDK
+    // counted it, which says nothing of a lost answer.
     abstract public function offset(): array;
 
     // What the answer says of the session, `offset` and `complete`, its refusal
@@ -123,14 +134,21 @@ class ProjectNameBinarySessions
 {
     private const PLUGIN = ['tus' => 'session-tus', 'ietf' => 'session-rufh',
         'graph' => 'session-graph', 'google' => 'session-google'];
+    // An upload in parts is reached by its entity's operations alone, and never at a link.
+    public const PARTS = 'parts';
+    public const PARTS_PLUGIN = 'session-parts';
     private const CHUNK = 8388608;
-    private const ATTEMPTS = 5;
+    public const ATTEMPTS = 5;
     public const TOKEN = 'session';
     // The least a server may hold an append to while more than that is left.
     private const APPEND_FLOOR = 1024;
     public const DIGEST = '/^[A-Za-z0-9+\/]{43}=$/D';
     // The refusals that say how long to wait before another request.
     private const WAITED = [429, 503];
+    // The SDK's own refusals, which another request would meet again.
+    public const REFUSAL = '/^(binary|cost|fetch|hmac|spec|url)_/';
+    // Begins the path of a value that stands in a header of the answer.
+    public const HEADER = 'header:';
 
     private \WeakMap $states;
 
@@ -153,6 +171,61 @@ class ProjectNameBinarySessions
     private static function scalar(mixed $value): bool
     {
         return null === $value || is_string($value) || is_int($value) || is_float($value) || is_bool($value);
+    }
+
+    public static function statusOf(\Throwable $err): int
+    {
+        return $err instanceof ProjectNameError ? $err->status : -1;
+    }
+
+    // What the generated config says of an entity.
+    public static function entityFact(ProjectNameContext $ctx, string $name): array
+    {
+        return $ctx->config['entity'][$name] ?? [];
+    }
+
+    // The value a part's path names, in an answer's record or among its headers.
+    public static function valueAt(mixed $path, mixed $record, ?array $headers): mixed
+    {
+        if (!is_string($path) || '' === $path) {
+            return null;
+        }
+        if (str_starts_with($path, self::HEADER)) {
+            $value = ProjectNameMedia::headerValue($headers, strtolower(substr($path, strlen(self::HEADER))));
+            return '' === $value ? null : $value;
+        }
+        foreach (explode('.', $path) as $name) {
+            $record = \Voxgig\Struct\Struct::getprop($record, $name);
+        }
+        return $record;
+    }
+
+    public static function keyHeader(ProjectNameContext $ctx): string
+    {
+        return (string)(ProjectNameOption::featureOption($ctx, 'idempotency', 'header') ?: 'Idempotency-Key');
+    }
+
+    // What the caller's control says to a call that the SDK makes for another one:
+    // all but what is that one's own, such as its idempotency key.
+    public static function innerCtrl(ProjectNameContext $ctx, ?array $ctrl): array
+    {
+        // The control never shows its error to its caller here, so each failure is thrown.
+        $passed = ['throw' => true] + array_diff_key($ctrl ?? [],
+            ['accept' => 1, 'explain' => 1, 'progress' => 1, ProjectNameControl::HEARD => 1]);
+        if (isset($passed['headers'])) {
+            $headers = ProjectNamePlain::nameMap($passed['headers']) ?? [];
+            ProjectNamePrepareHeaders::dropHeaders($headers, [strtolower(self::keyHeader($ctx))]);
+            $passed['headers'] = $headers;
+        }
+        return $passed;
+    }
+
+    // An instance with an entity's record and match, which a call changes in its place.
+    public static function copyOf(object $entity): object
+    {
+        $copy = $entity->make();
+        $copy->_take($entity);
+        return $copy;
     }
 
     // `$sent` says that the file's last bytes went to the session before.
@@ -195,7 +268,7 @@ class ProjectNameBinarySessions
     private static function ownOrigin(ProjectNameContext $ctx, string $entity, string $url): bool
     {
         $origins = [];
-        foreach ($ctx->config['entity'][$entity]['op'] ?? [] as $op) {
+        foreach (self::entityFact($ctx, $entity)['op'] ?? [] as $op) {
             foreach ($op['points'] ?? [] as $point) {
                 foreach ($point['servers'] ?? [] as $server) {
                     $origins[] = ProjectNameOrigin::serverUrl($ctx, $server)['url'];
@@ -239,10 +312,29 @@ class ProjectNameBinarySessions
 
     private function state(object $entity): \ArrayObject
     {
-        if (!isset($this->states[$entity])) {
-            $this->states[$entity] = new \ArrayObject();
-        }
-        return $this->states[$entity];
+        return $this->states[$entity] ?? $this->keep($entity, new \ArrayObject());
+    }
+
+    private function keep(object $entity, \ArrayObject $state): \ArrayObject
+    {
+        return $this->states[$entity] = $state;
+    }
+
+    // An upload in parts counts for itself, and its plugin says of which record.
+    private function stateOf(object $entity, array $def, string $what): \ArrayObject
+    {
+        $state = $this->state($entity);
+        return self::PARTS !== ($def['dialect'] ?? null) ? $state :
+            $this->keep($entity, ($this->spoken($entity, $def, $what)['counted'])($entity, $state));
+    }
+
+    private function spoken(object $entity, array $def, string $what): array
+    {
+        $dialect = $def['dialect'] ?? null;
+        $name = self::PARTS === $dialect ? self::PARTS_PLUGIN : self::plugin($dialect);
+        return $this->feature->plugins[$name ?? ''] ?? throw self::root($entity)->make_error(
+            'binary_feature_inactive', "{$what} needs the binary feature's " . ($name ?? 'session') .
+            ' plugin, which this SDK does not have active.');
     }
 
     public function driver(object $entity, array $def): array
@@ -255,14 +347,33 @@ class ProjectNameBinarySessions
         ];
     }
 
-    // A create of a session entity says where the session is.
+    // A call that is one of a loop's says what it was answered, and a create of a
+    // session entity where the session is.
     public function done(ProjectNameContext $ctx): void
     {
         $entity = $ctx->entity;
         $result = $ctx->result;
-        if ('create' !== ($ctx->op?->name ?? null) || !is_object($entity) ||
-            !method_exists($entity, '_binary_session') || null === $result || true !== $result->ok ||
-            null === $ctx->spec || !isset($ctx->spec->url)) {
+        $heard = $ctx->ctrl?->heard();
+        if (null !== $heard) {
+            $heard['sent'] = isset($ctx->out['fetchdef']);
+            $heard['status'] = $result?->status;
+            $heard['record'] = $result?->resdata;
+            $heard['headers'] = self::headerMap($ctx->response?->headers);
+            // A call that asks for pages leaves its control, where the paging feature keeps its place.
+            $heard['ctrl'] = is_array($ctx->ctrl->paging) ? $ctx->ctrl : null;
+        }
+        if (!is_object($entity) || !method_exists($entity, '_binary_session') || null === $result ||
+            true !== $result->ok) {
+            return;
+        }
+        if (self::PARTS === (self::entityFact($ctx, $entity->get_name())['session']['dialect'] ?? null)) {
+            $parts = $this->feature->plugins[self::PARTS_PLUGIN] ?? null;
+            if (null !== $parts) {
+                $this->keep($entity, ($parts['found'])($ctx, $this->state($entity)));
+            }
+            return;
+        }
+        if ('create' !== ($ctx->op?->name ?? null) || null === $ctx->spec || !isset($ctx->spec->url)) {
             return;
         }
         $url = $ctx->spec->url;
@@ -283,7 +394,12 @@ class ProjectNameBinarySessions
 
     public function token(object $entity, array $def): array
     {
-        $state = $this->state($entity);
+        $state = $this->stateOf($entity, $def, 'token()');
+        if (self::PARTS === $def['dialect']) {
+            [$token, $key] = ($this->spoken($entity, $def, 'token()')['token'])($entity, $state);
+            self::capability(self::root($entity), ['match' => ['key' => $key]]);
+            return ['binary$' => self::TOKEN, 'entity' => $entity->get_name(), 'dialect' => self::PARTS] + $token;
+        }
         $record = $entity->data_get();
         $record = is_array($record) ? $record : [];
         $match = null === ($record['id'] ?? null) ? [] : ['id' => $record['id']];
@@ -351,6 +467,12 @@ class ProjectNameBinarySessions
         if (null !== ($token['refused'] ?? null)) {
             throw $invalid('is of an upload that was refused: open a new one');
         }
+        if (self::PARTS === $def['dialect']) {
+            [$fresh, $state, $key] = ($this->spoken($entity, $def, 'resume()')['resume'])($entity, $token, $invalid);
+            self::capability($ctx, ['match' => ['key' => $key]]);
+            $this->keep($fresh, $state);
+            return $fresh;
+        }
         $url = $token['url'] ?? null;
         if (null !== $url) {
             $parts = is_string($url) ? parse_url($url) : false;
@@ -383,17 +505,12 @@ class ProjectNameBinarySessions
     public function send(object $entity, array $def, mixed $source, ?array $opts, ?array $ctrl): object
     {
         $ctx = self::root($entity);
-        $name = self::plugin($def['dialect'] ?? null);
-        $dialect = null === $name ? null : ($this->feature->plugins[$name] ?? null);
-        if (null === $dialect) {
-            throw $ctx->make_error('binary_feature_inactive', "send() needs the binary feature's " .
-                ($name ?? 'session') . ' plugin, which this SDK does not have active.');
-        }
+        $dialect = $this->spoken($entity, $def, 'send()');
         if (false === ($this->feature->options()['write'] ?? null)) {
             throw $this->feature->denied($ctx, 'write');
         }
 
-        $state = $this->state($entity);
+        $state = $this->stateOf($entity, $def, 'send()');
         $this->origins($ctx, $state);
 
         $src = ProjectNameBinaryUtility::asSource($source);
@@ -401,11 +518,20 @@ class ProjectNameBinarySessions
             throw $ctx->make_error('binary_source_refused', 'send() takes bytes, as a string, or a source ' .
                 'built by $client->binary().');
         }
-        $transfer = $this->feature->makeTransfer(['slot' => '', 'direction' => 'write'], null, $ctrl);
-        $this->drive(new ProjectNameBinaryEntityWay($ctx, $this->feature, $entity, $def, $dialect, $ctrl), $state,
-            $src, $transfer, $opts, $ctrl);
-        ($transfer['tick'])(true);
-        return $entity;
+        if (isset($state['answer'])) {
+            self::cursor($src)->release();
+        } else {
+            $transfer = $this->feature->makeTransfer(['slot' => '', 'direction' => 'write'], null, $ctrl);
+            $way = self::PARTS !== $def['dialect'] ?
+                new ProjectNameBinaryEntityWay($ctx, $this->feature, $entity, $def, $dialect, $ctrl) :
+                ($dialect['way'])($this->feature, $entity, $state, $src, $transfer, $ctrl ?? []);
+            $this->drive($way, $state, $src, $transfer, $opts, $ctrl);
+            ($transfer['tick'])(true);
+        }
+        // `true` stands for the entity itself: a value of a WeakMap that refers to its
+        // own key is never freed in PHP 8.2.
+        $answer = $state['answer'] ?? true;
+        return true === $answer ? $entity : $answer;
     }
 
     // Sends a source to a session, however it is reached, and lets the source go.
@@ -448,7 +574,7 @@ class ProjectNameBinarySessions
 
         $first = $read();
         $known = array_values(array_filter([$opts['size'] ?? null, $cursor->source->size(), $state['size'] ?? null,
-            $first['size']], fn ($n) => self::whole($n)));
+            $first['size'] ?? null], fn ($n) => self::whole($n)));
         if ([] === $known) {
             throw $ctx->make_error('binary_source_refused', $way->call . ' needs the size of what it sends: give a ' .
                 'source that knows it, or the size option.');
@@ -464,7 +590,7 @@ class ProjectNameBinarySessions
         if ($size < $first['offset']) {
             throw self::conflict($ctx, 'answered an offset past the size of the upload');
         }
-        $limit = $first['limit'];
+        $limit = $first['limit'] ?? null;
         if (null !== $limit) {
             if ($limit < self::APPEND_FLOOR && $limit < $size - $first['offset']) {
                 throw self::conflict($ctx, "limits an append to {$limit} bytes, below the least this SDK sends (" .
@@ -473,7 +599,7 @@ class ProjectNameBinarySessions
             $chunk = min($chunk, $limit);
         }
         $chunk = null === $way->most ? $chunk : min($chunk, $way->most);
-        $chunk = max($way->grain, $chunk - $chunk % $way->grain);
+        $chunk = $way->cut($size, $chunk);
         $state['size'] = $size;
 
         $this->verify($ctx, $state, $cursor, $first['offset']);
@@ -521,23 +647,20 @@ class ProjectNameBinarySessions
             $complete = $offset === $size && (!$signals || true === $said);
         };
         $settle = function (int $at) use ($ctx, $way, $state, $cursor, &$offset): void {
+            $digest = $cursor->settled($ctx, $at);
             $offset = $at;
             $state['offset'] = $at;
-            $prefix = $cursor->prefix;
-            $state['sha256'] = null !== $prefix && $prefix->settle($ctx, $cursor, $at) ? $prefix->digest() : null;
-            if (null === $state['sha256']) {
-                $cursor->prefix = null;
-            }
+            $state['sha256'] = $digest;
             $way->keep($state);
         };
         $reread = function () use ($read, $stated, $settle, $judge, $size, &$offset, &$tail): void {
             $again = $read();
             $settle($stated($again['offset']));
-            $judge($again['complete']);
-            $tail = $offset === $size;
+            $judge($again['complete'] ?? null);
+            $tail = $offset === $size || (true === ($again['own'] ?? null) && $tail);
         };
 
-        $judge($first['complete']);
+        $judge($first['complete'] ?? null);
         while (!$complete) {
             $length = min($chunk, $size - $offset);
             if (0 === $length && !$way->empty) {
@@ -565,8 +688,7 @@ class ProjectNameBinarySessions
                 if (404 === $status || 410 === $status) {
                     throw self::gone($ctx, $status, $before);
                 }
-                if (!$cursor->replayable()) {
-                    $cursor->failed = true;
+                if (!$cursor->again($offset)) {
                     throw 'binary_source_spent' === $code ? $err : self::spent($ctx);
                 }
                 $failures++;
@@ -653,10 +775,7 @@ class ProjectNameBinarySessions
             }
         }
         $state['offset'] = $offset;
-        $state['sha256'] = $cursor->prefix->settle($ctx, $cursor, $offset) ? $cursor->prefix->digest() : null;
-        if (null === $state['sha256']) {
-            $cursor->prefix = null;
-        }
+        $state['sha256'] = $cursor->settled($ctx, $offset);
     }
 
     // A session URL is a capability and no request follows it. One on another
@@ -719,6 +838,11 @@ class ProjectNameBinarySessions
             // it cannot be read again.
             public function settle(ProjectNameContext $ctx, object $cursor, int $offset): bool
             {
+                if ($offset === $this->at) {
+                    $this->run = hash_copy($this->base);
+                    $this->runAt = $offset;
+                    return true;
+                }
                 if ($offset !== $this->runAt) {
                     if (!$cursor->replayable()) {
                         return false;
@@ -760,6 +884,10 @@ class ProjectNameBinarySessions
         return new class($source) {
             public ?object $prefix = null;
             public bool $failed = false;
+            // Each takes every byte once and in order, however often it is read.
+            public array $taps = [];
+            private int $tapped = 0;
+            private ?array $held = null;
             private ?\Iterator $reader = null;
             private bool $started = false;
             private string $pending = '';
@@ -774,15 +902,60 @@ class ProjectNameBinarySessions
                 return true === $this->source->replayable();
             }
 
+            // The bytes of one append, which are kept until those of another are asked for.
+            public function hold(ProjectNameContext $ctx, int $start, int $length): string
+            {
+                if (null !== $this->held && [$start, $length] === [$this->held[0], strlen($this->held[1])]) {
+                    $this->prefix?->feed($start, $this->held[1]);
+                    return $this->held[1];
+                }
+                $this->held = null;
+                $data = '';
+                foreach (0 < $length ? $this->read($ctx, $start, $length) : [] as $chunk) {
+                    $data .= $chunk;
+                }
+                $this->held = [$start, $data];
+                return $data;
+            }
+
+            // Whether an append from this offset can be made again.
+            public function again(int $at): bool
+            {
+                return $this->replayable() || (null !== $this->held &&
+                    in_array($at, [$this->held[0], $this->held[0] + strlen($this->held[1])], true));
+            }
+
+            // The digest of the bytes before an offset, for as long as one can be kept.
+            public function settled(ProjectNameContext $ctx, int $at): ?string
+            {
+                if (true !== $this->prefix?->settle($ctx, $this, $at)) {
+                    $this->prefix = null;
+                }
+                return $this->prefix?->digest();
+            }
+
+            private function feed(int $at, string $chunk): void
+            {
+                $this->prefix?->feed($at, $chunk);
+                $end = $at + strlen($chunk);
+                if ($at <= $this->tapped && $this->tapped < $end) {
+                    $fresh = substr($chunk, $this->tapped - $at);
+                    foreach ($this->taps as $tap) {
+                        ($tap['update'])($fresh);
+                    }
+                    $this->tapped = $end;
+                }
+            }
+
             // One append's share of the source. It has no release of its own,
             // so the end of one append's body never lets the caller's stream go.
             public function slice(int $start, int $length): ProjectNameBinarySourceBase
             {
-                return new class($this, $start, $length, $this->source->type) extends ProjectNameBinarySourceBase {
+                return new class($this, $start, $length, $this->source) extends ProjectNameBinarySourceBase {
                     public function __construct(private object $cursor, private int $start, private int $length,
-                        ?string $type)
+                        ProjectNameBinarySourceBase $source)
                     {
-                        parent::__construct(['type' => $type]);
+                        parent::__construct(['name' => $source->name, 'type' => $source->type]);
                     }
 
                     public function kind(): string
@@ -815,7 +988,7 @@ class ProjectNameBinarySessions
                         foreach ($this->source->openAt($ctx, $start) as $chunk) {
                             $chunk = ProjectNameBinaryUtility::toBytes($chunk);
                             $part = strlen($chunk) > $left ? substr($chunk, 0, $left) : $chunk;
-                            $this->prefix?->feed($start + $length - $left, $part);
+                            $this->feed($start + $length - $left, $part);
                             $left -= strlen($part);
                             yield $part;
                             if ($left <= 0) {
@@ -853,7 +1026,7 @@ class ProjectNameBinarySessions
                             $chunk = substr($chunk, 0, $left);
                         }
                         $left -= strlen($chunk);
-                        $this->prefix?->feed($this->at, $chunk);
+                        $this->feed($this->at, $chunk);
                         $this->at += strlen($chunk);
                         yield $chunk;
                     }

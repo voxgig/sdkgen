@@ -12,7 +12,6 @@ require_once __DIR__ . '/../../../../utility/PrepareBody.php';
 // that it opens.
 class ProjectNameBinaryLinkCall
 {
-    private const ATTEMPTS = 5;
     // This near its end, in milliseconds, a link that has been used, or that a
     // record held, is asked for again.
     private const MARGIN = 60000;
@@ -22,8 +21,6 @@ class ProjectNameBinaryLinkCall
     // The methods that move a file, by its direction.
     private const METHODS = ['read' => ['GET'], 'write' => ['PUT', 'POST', 'PATCH']];
     private const FORM_FILE = 'file';
-    // Begins the path of a part that stands in a header of the answer.
-    private const HEADER = 'header:';
     // A URL, or a path from the root of its server: any other text is relative to
     // the path of the answer that it stands in.
     private const ROOTED = '~^\s*(?:[a-z][a-z0-9+.-]*:)?[/\\\\]~i';
@@ -64,6 +61,9 @@ class ProjectNameBinaryLinkCall
             $this->sessions();
             $this->run($opts, $ctrl);
         } finally {
+            // This call and its transfer hold each other until the next collection: the
+            // file goes from them now.
+            $this->transfer['source'] = null;
             // A stream that no request came to read is let go all the same.
             if (null !== $held && method_exists($held, 'release')) {
                 $held->release();
@@ -196,26 +196,15 @@ class ProjectNameBinaryLinkCall
             return true;
         }
         $ctx = $this->root();
-        $told = $entity->make();
-        $told->_take($entity);
-
-        // The control never shows its error to its caller here, so each failure is
-        // thrown, and dropped where the caller asked for none.
-        $passed = ['throw' => true] + array_diff_key($ctrl ?? [], ['accept' => 1, 'explain' => 1, 'progress' => 1]);
-        if (isset($passed['headers'])) {
-            $headers = ProjectNamePlain::nameMap($passed['headers']) ?? [];
-            ProjectNamePrepareHeaders::dropHeaders($headers,
-                [strtolower(ProjectNameBinaryLinkRequest::keyHeader($ctx))]);
-            $passed['headers'] = $headers;
-        }
+        $told = ProjectNameBinarySessions::copyOf($entity);
         try {
-            $told->{$end['op']}(self::endArgs($this->link), $passed);
+            $told->{$end['op']}(self::endArgs($this->link), ProjectNameBinarySessions::innerCtrl($ctx, $ctrl));
         } catch (\Exception $err) {
             return false === $this->ran->ctrl->throw_err ? false : throw $err;
         }
 
-        $field = $ctx->config['entity'][$entity->get_name()]['id']['field'] ?? '';
-        $own = $entity->_data()[$field] ?? $entity->match_get()[$field] ?? null;
+        $field = ProjectNameBinarySessions::entityFact($ctx, $entity->get_name())['id']['field'] ?? '';
+        $own = $entity->_data()[$field] ?? $entity->_match()[$field] ?? null;
         if (null !== $own &&
             ProjectNamePlain::wireText($own) === ProjectNamePlain::wireText($told->_data()[$field] ?? null)) {
             $entity->_take($told);
@@ -253,18 +242,25 @@ class ProjectNameBinaryLinkCall
         return '' === self::actionOf($this->call['select']);
     }
 
+    // A part's operation is asked for each part.
+    private function parts(): bool
+    {
+        return true === ($this->call['parts'] ?? null);
+    }
+
     // Whether asking again changes nothing at the API: an action hands out links,
     // and a plain load reads.
     private function asks(): bool
     {
-        return !$this->plain() || 'load' === $this->call['op'];
+        return $this->parts() || !$this->plain() || 'load' === $this->call['op'];
     }
 
     // Another link and its leg stay within the attempts a transfer has.
     private function renewable(): bool
     {
         return $this->asks() && max($this->links, $this->legs) <
-            ProjectNameTransfer::numericOption($this->feature->options()['attempts'] ?? null, self::ATTEMPTS, 1);
+            ProjectNameTransfer::numericOption($this->feature->options()['attempts'] ?? null,
+                ProjectNameBinarySessions::ATTEMPTS, 1);
     }
 
     // The URL of the operation's own request, which a link in its answer may be
@@ -289,7 +285,7 @@ class ProjectNameBinaryLinkCall
     {
         $this->ran = $ctx;
         $token = $this->token;
-        if ((null === $token && !$this->plain()) || isset($ctx->out['request'])) {
+        if ((null === $token && ($this->parts() || !$this->plain())) || isset($ctx->out['request'])) {
             return;
         }
         $asks = null === $token && $this->asks();
@@ -336,8 +332,9 @@ class ProjectNameBinaryLinkCall
                 $this->transfer['stated'] = self::shown($this->link);
             } else {
                 $this->move($ctx);
-                // The answer to a plain load is the entity's record.
-                $kept = !$this->held && $this->plain() && 'load' === $ctx->op->name;
+                // The answer to a plain load is the entity's record, and that to a
+                // part's operation the part's.
+                $kept = !$this->held && ($this->parts() || ($this->plain() && 'load' === $ctx->op->name));
             }
         } finally {
             if (!$kept) {
@@ -446,7 +443,7 @@ class ProjectNameBinaryLinkCall
     // The first of them that the record holds.
     private function read(ProjectNameContext $ctx, mixed $record, ?array $headers, string $at): ?array
     {
-        $stated = fn (mixed $path): mixed => self::valueAt($path, $record, $headers);
+        $stated = fn (mixed $path): mixed => ProjectNameBinarySessions::valueAt($path, $record, $headers);
         $each = fn (?array $paths): array => array_filter(array_map($stated, $paths ?? []), fn ($val) => null !== $val);
         $fact = null;
         foreach ($this->facts($ctx->point) as $one) {
@@ -650,28 +647,12 @@ class ProjectNameBinaryLinkCall
 
     private static function pointsOf(ProjectNameContext $ctx, object $entity, string $op): array
     {
-        return $ctx->config['entity'][$entity->get_name()]['op'][$op]['points'] ?? [];
+        return ProjectNameBinarySessions::entityFact($ctx, $entity->get_name())['op'][$op]['points'] ?? [];
     }
 
     private static function actionOf(?array $select): string
     {
         return $select['$action'] ?? '';
-    }
-
-    // The value a part's path names, in an answer's record or among its headers.
-    private static function valueAt(mixed $path, mixed $record, ?array $headers): mixed
-    {
-        if (!is_string($path) || '' === $path) {
-            return null;
-        }
-        if (str_starts_with($path, self::HEADER)) {
-            $value = ProjectNameMedia::headerValue($headers, strtolower(substr($path, strlen(self::HEADER))));
-            return '' === $value ? null : $value;
-        }
-        foreach (explode('.', $path) as $name) {
-            $record = \Voxgig\Struct\Struct::getprop($record, $name);
-        }
-        return $record;
     }
 
     // Null where the link states no field, and names none for the file.
@@ -728,7 +709,8 @@ class ProjectNameBinaryLinkCall
         if (null !== $link['ends']) {
             return !$link['ends']['lasting'] && !self::due($link);
         }
-        return !str_starts_with($expires, self::HEADER) && null === self::valueAt($expires, $record, null);
+        return !str_starts_with($expires, ProjectNameBinarySessions::HEADER) &&
+            null === ProjectNameBinarySessions::valueAt($expires, $record, null);
     }
 
     private static function due(array $link): bool
@@ -765,7 +747,7 @@ class ProjectNameBinaryLinkCall
     // link that has just been refused.
     private static function rekey(ProjectNameContext $ctx): void
     {
-        $name = strtolower(ProjectNameBinaryLinkRequest::keyHeader($ctx));
+        $name = strtolower(ProjectNameBinarySessions::keyHeader($ctx));
         $sent = null;
         foreach (array_keys($ctx->spec->headers) as $key) {
             $sent ??= $name === strtolower((string)$key) ? $key : null;

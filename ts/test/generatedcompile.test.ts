@@ -7204,7 +7204,10 @@ const FILE_CORPUS_LANES: FileCorpusLane[] = [
   },
   {
     ...CORPUS_LANES.find((lane) => 'php' === lane.target)!,
-    runners: { LinkCorpus: 'test/feature/binary/LinkCorpusTest.php' },
+    runners: {
+      LinkCorpus: 'test/feature/binary/LinkCorpusTest.php',
+      PartsCorpus: 'test/feature/binary/PartsCorpusTest.php',
+    },
     command: (name) => phpunitViaComposer([Path.join('test', 'feature', 'binary', name + 'Test.php')]),
     // No limit interrupts a supplied transport, which answers on the caller's own thread.
     beyond: ['connect and idle hold the request for the file', 'write: connect and idle hold the request for the file',

@@ -15,56 +15,34 @@ use ProjectNameContext;
 use ProjectNameSDK;
 use ProjectNameTestRunner;
 
-// A case's own API and storage, in the one process of every case. With no slot there is the
-// storage alone, and `url` is a link at it that no operation handed out.
-class LinkSite
+// What a case has of the far ends, which one process serves for all the cases of a suite.
+abstract class FarSite
 {
     use BinarySupport;
-    use CorpusCase;
 
+    private static ?string $served = null;
     private static mixed $process = null;
     private static array $pipes = [];
     private static array $ports = [];
 
     public string $api;
     public string $far;
-    public string $url;
     public string $dir;
-    // What the slot's link states, and where: the model's own facts, or a case's.
-    public array $facts = [];
-    // What each link states beside its URL, with `{n}` for its number.
-    public array $states = [];
-    // The endpoints of the link's operation, where they are not the model's.
-    public ?array $points = null;
-    // How many links were handed out before those of a plan.
-    public int $before = 0;
-    private string $signal;
-    private array $plan = [];
+    protected string $signal;
 
-    public function __construct(public ?array $ref, ?array $more = null, public ?string $dialect = null)
+    protected function __construct(string $file)
     {
-        self::$process ??= self::started();
+        if ($file !== self::$served) {
+            self::ended();
+            self::$process = proc_open([PHP_BINARY, '-d', 'display_errors=stderr', $file],
+                [0 => ['pipe', 'r'], 1 => ['pipe', 'w']], self::$pipes);
+            self::$ports = json_decode((string)fgets(self::$pipes[1]), true);
+            self::$served = $file;
+        }
         [$this->api, $this->far] = array_map(fn (string $name): string => 'http://127.0.0.1:' . self::$ports[$name],
             ['api', 'far']);
-        $this->url = $this->far . '/files/take?sig=' . self::signature(1);
         $this->dir = self::tmpdir();
         $this->signal = $this->dir . '/signal';
-        if (null !== $ref) {
-            $own = array_filter($ref['point']['links'],
-                fn (array $link): bool => [$ref['slot'], $ref['way']] === [$link['slot'], $link['dir']]);
-            $this->facts = null === $more ? array_values($own) : [$more + ['url' => 'link.href',
-                'expires' => 'link.until', 'method' => 'link.method', 'headers' => 'link.headers',
-                'slot' => $ref['slot'], 'dir' => $ref['way']]];
-        }
-        $this->plan(afresh: true);
-    }
-
-    private static function started(): mixed
-    {
-        $process = proc_open([PHP_BINARY, '-d', 'display_errors=stderr', __DIR__ . '/LinkFar.php'],
-            [0 => ['pipe', 'r'], 1 => ['pipe', 'w']], self::$pipes);
-        self::$ports = json_decode((string)fgets(self::$pipes[1]), true);
-        return $process;
     }
 
     public static function ended(): void
@@ -74,15 +52,75 @@ class LinkSite
             fclose(self::$pipes[0]);
             proc_terminate(self::$process);
             proc_close(self::$process);
-            self::$process = null;
+            self::$process = self::$served = null;
         }
     }
 
-    private static function tell(array $line): array
+    protected static function tell(array $line): array
     {
         fwrite(self::$pipes[0], self::jsonText($line) . "\n");
         return json_decode((string)fgets(self::$pipes[1]), true) ??
             throw new \RuntimeException('the far ends have stopped');
+    }
+
+    // Whether the client lets go of so many connections that are held.
+    public function letGo(int $many = 1): bool
+    {
+        for ($i = 0; $i < 500 && self::tell([])['left'] < $many; $i++) {
+            usleep(10000);
+        }
+        return $i < 500;
+    }
+
+    // What a call is given up on by: a far end says so, or `giveUp()`.
+    public function signal(): \Closure
+    {
+        return function (): bool {
+            clearstatcache();
+            return is_file($this->signal);
+        };
+    }
+
+    public function giveUp(): void
+    {
+        touch($this->signal);
+    }
+
+    public static function mock(ProjectNameSDK $client): object
+    {
+        return array_values(array_filter($client->features, fn (object $one): bool => 'test' === $one->get_name()))[0];
+    }
+}
+
+// A case's own API and storage. With no slot there is the storage alone, and `url` is a link
+// at it that no operation handed out.
+class LinkSite extends FarSite
+{
+    use CorpusCase;
+
+    public string $url;
+    // What the slot's link states, and where: the model's own facts, or a case's.
+    public array $facts = [];
+    // What each link states beside its URL, with `{n}` for its number.
+    public array $states = [];
+    // The endpoints of the link's operation, where they are not the model's.
+    public ?array $points = null;
+    // How many links were handed out before those of a plan.
+    public int $before = 0;
+    private array $plan = [];
+
+    public function __construct(public ?array $ref, ?array $more = null, public ?string $dialect = null)
+    {
+        parent::__construct(__DIR__ . '/LinkFar.php');
+        $this->url = $this->far . '/files/take?sig=' . self::signature(1);
+        if (null !== $ref) {
+            $own = array_filter($ref['point']['links'],
+                fn (array $link): bool => [$ref['slot'], $ref['way']] === [$link['slot'], $link['dir']]);
+            $this->facts = null === $more ? array_values($own) : [$more + ['url' => 'link.href',
+                'expires' => 'link.until', 'method' => 'link.method', 'headers' => 'link.headers',
+                'slot' => $ref['slot'], 'dir' => $ref['way']]];
+        }
+        $this->plan(afresh: true);
     }
 
     // What the far ends do from now on where it is not the usual, by the number of each
@@ -171,29 +209,6 @@ class LinkSite
         return 'record' === $this->ref['kind'] ? 0 : 1;
     }
 
-    // Whether the client lets go of so many connections that are held.
-    public function letGo(int $many = 1): bool
-    {
-        for ($i = 0; $i < 500 && self::tell([])['left'] < $many; $i++) {
-            usleep(10000);
-        }
-        return $i < 500;
-    }
-
-    // What a call is given up on by: a far end says so, or `giveUp()`.
-    public function signal(): \Closure
-    {
-        return function (): bool {
-            clearstatcache();
-            return is_file($this->signal);
-        };
-    }
-
-    public function giveUp(): void
-    {
-        touch($this->signal);
-    }
-
     // A client of the case's own. A project can start `retry`, so it is off where a case
     // does not ask for it.
     public function client(array $binary = [], array $feature = [], array $options = []): ProjectNameSDK
@@ -260,11 +275,6 @@ class LinkSite
     {
         return self::mock($client)->slots()[$this->ref['entity']]['p1'][$this->ref['slot'] ?: '$body'];
     }
-
-    public static function mock(ProjectNameSDK $client): object
-    {
-        return array_values(array_filter($client->features, fn (object $one): bool => 'test' === $one->get_name()))[0];
-    }
 }
 
 trait LinkSupport
@@ -286,7 +296,7 @@ trait LinkSupport
     // Ends the suite: what each block ran, or why it was left out.
     protected static function told(array $blocks): void
     {
-        LinkSite::ended();
+        FarSite::ended();
         fwrite(STDOUT, "\n");
         foreach ($blocks as $block => $why) {
             [$ran, $failed] = self::$ran[$block] ?? [0, 0];
@@ -295,12 +305,12 @@ trait LinkSupport
         }
     }
 
-    protected function counted(string $block, string $method, LinkSite $site): void
+    protected function counted(string $block, \Closure $run): void
     {
         self::$ran[$block] ??= [0, 0];
         self::$ran[$block][0]++;
         try {
-            $this->$method($site);
+            $run();
         } catch (SkippedTest $err) {
             throw $err;
         } catch (\Throwable $err) {

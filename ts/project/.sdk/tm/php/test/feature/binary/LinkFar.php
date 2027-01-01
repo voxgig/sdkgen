@@ -17,22 +17,22 @@ class LinkFar
     // Of a body, what is shown beside its length and digest.
     private const SHOWN = 100000;
 
-    private array $listens = [];
-    private array $ports = [];
+    protected array $listens = [];
+    protected array $ports = [];
     // Connections that wait for their client to let them go, and how many it has.
-    private array $held = [];
-    private int $left = 0;
-    private ?float $due = null;
+    protected array $held = [];
+    protected int $left = 0;
+    protected ?float $due = null;
 
-    private array $plan = [];
-    private array $came = ['asked' => [], 'took' => []];
-    private array $sessions = [];
-    private int $links = 0;
-    private int $appends = 0;
+    protected array $plan = [];
+    protected array $came = ['asked' => [], 'took' => []];
+    protected array $sessions = [];
+    protected int $links = 0;
+    protected int $appends = 0;
 
-    private mixed $sock = null;
-    private ?\stdClass $req = null;
-    private ?\Closure $usual = null;
+    protected mixed $sock = null;
+    protected ?\stdClass $req = null;
+    protected ?\Closure $usual = null;
 
     // The same bytes each time, a piece at a time.
     public static function pieces(int $size): \Generator
@@ -57,7 +57,8 @@ class LinkFar
         }
         $this->tell($this->ports);
         for (;;) {
-            $ready = [STDIN, ...array_values($this->listens), ...$this->held];
+            // A question comes last, since its answer counts the requests made before it.
+            $ready = [...array_values($this->listens), ...$this->held, STDIN];
             $none = null;
             $wait = null === $this->due ? 120000000 : max(0, (int)(1e6 * ($this->due - microtime(true))));
             $any = stream_select($ready, $none, $none, intdiv($wait, 1000000), $wait % 1000000);
@@ -76,25 +77,32 @@ class LinkFar
         }
     }
 
-    private function tell(array $line): void
+    protected function tell(array $line): void
     {
         fwrite(STDOUT, json_encode($line, JSON_INVALID_UTF8_SUBSTITUTE) . "\n");
         fflush(STDOUT);
     }
 
-    // A plan replaces the last one, and forgets what has come so far; no plan asks for that.
-    private function told(string $line): bool
+    protected function told(string $line): bool
     {
         $plan = json_decode($line, true);
-        if (!is_array($plan)) {
-            return false;
+        if (is_array($plan)) {
+            [] === $plan ? $this->tell($this->seen()) : $this->planned($plan);
         }
-        if ([] === $plan) {
-            $this->tell($this->came + ['left' => $this->left, 'sessions' => array_map(fn (\stdClass $one): array =>
-                ['at' => $one->at, 'gone' => $one->gone, 'took' => $one->took,
-                    'sha' => hash_final(hash_copy($one->hash))], $this->sessions)]);
-            return true;
-        }
+        return is_array($plan);
+    }
+
+    // What has come since the plan, which an empty one asks for.
+    protected function seen(): array
+    {
+        return $this->came + ['left' => $this->left, 'sessions' => array_map(fn (\stdClass $one): array =>
+            ['at' => $one->at, 'gone' => $one->gone, 'took' => $one->took,
+                'sha' => hash_final(hash_copy($one->hash))], $this->sessions)];
+    }
+
+    // A plan replaces the last one, and forgets what has come so far.
+    protected function planned(array $plan): void
+    {
         array_map(fclose(...), $this->held);
         $this->held = [];
         $this->left = $this->appends = 0;
@@ -104,23 +112,22 @@ class LinkFar
         $this->sessions = true === ($plan['afresh'] ?? null) ? [] : $this->sessions;
         $this->plan = $plan;
         $this->tell([]);
-        return true;
     }
 
-    private function signal(): void
+    protected function signal(): void
     {
         touch($this->plan['signal']);
         $this->due = null;
     }
 
-    private function gone(mixed $sock): void
+    protected function gone(mixed $sock): void
     {
         $this->held = array_filter($this->held, fn (mixed $one): bool => $sock !== $one);
         $this->left++;
         fclose($sock);
     }
 
-    private function take(mixed $listen): void
+    protected function take(mixed $listen): void
     {
         $this->sock = @stream_socket_accept($listen, 5);
         $line = false === $this->sock ? false : fgets($this->sock);
@@ -149,7 +156,7 @@ class LinkFar
     }
 
     // What a case says of a request, which no rule leaves to the usual answer.
-    private function act(?array $rule): void
+    protected function act(?array $rule): void
     {
         [$what, $one, $two, $three] = ($rule ?? ['usual']) + [null, null, null, null];
         switch ($what) {
@@ -157,7 +164,7 @@ class LinkFar
                 ($this->usual)();
                 return;
             case 'say':
-                $this->say($one, $two ?? [], $three ?? '');
+                $this->reply($one, $two ?? [], $three ?? '');
                 return;
             case 'file':
                 $this->store();
@@ -203,7 +210,7 @@ class LinkFar
         $this->act($one);
     }
 
-    private function begin(int $status, array $headers): void
+    protected function begin(int $status, array $headers): void
     {
         $head = "HTTP/1.1 {$status} X\r\n";
         foreach ($headers as $name => $value) {
@@ -213,12 +220,12 @@ class LinkFar
     }
 
     // A client that has gone is no fault.
-    private function send(string $bytes): void
+    protected function send(string $bytes): void
     {
         @fwrite($this->sock, $bytes);
     }
 
-    private function say(int $status, array $headers = [], string $body = ''): void
+    protected function reply(int $status, array $headers = [], string $body = ''): void
     {
         $this->read();
         $this->begin($status, $headers + ['content-length' => strlen($body)]);
@@ -226,7 +233,7 @@ class LinkFar
     }
 
     // The request's body in pieces, as far as it comes.
-    private function body(): \Generator
+    protected function body(): \Generator
     {
         $headers = $this->req->headers;
         if ('100-continue' === strtolower($headers['expect'] ?? '')) {
@@ -244,7 +251,7 @@ class LinkFar
         $this->req->whole = '0' === $size;
     }
 
-    private function ofBody(int $left): \Generator
+    protected function ofBody(int $left): \Generator
     {
         while (0 < $left && '' !== ($piece = (string)@fread($this->sock, min(65536, $left)))) {
             $left -= strlen($piece);
@@ -253,7 +260,7 @@ class LinkFar
         $this->req->whole = 0 === $left;
     }
 
-    private function read(): void
+    protected function read(): void
     {
         if (null !== $this->req->size) {
             return;
@@ -272,48 +279,48 @@ class LinkFar
 
     // The API's usual answer: that of the operation that ends a write, or of the one that
     // hands a link out, signed by how many it has.
-    private function hand(): void
+    protected function hand(): void
     {
         $end = $this->plan['end'] ?? null;
         $to = $this->req->method . ' ' . explode('?', $this->req->url)[0];
         if (null !== $end && $to === $end['to']) {
-            $this->say(200, $end['headers'], $end['body']);
+            $this->reply(200, $end['headers'], $end['body']);
             return;
         }
         $this->links++;
         $signed = fn (string $text): string => str_replace('{n}', (string)$this->links, $text);
         $link = $this->plan['link'] ?? ['headers' => [], 'body' => '{}'];
-        $this->say(200, array_map($signed, $link['headers']), $signed($link['body']));
+        $this->reply(200, array_map($signed, $link['headers']), $signed($link['body']));
     }
 
     // The storage's usual answer: the file, or a part of it, to a GET.
-    private function store(): void
+    protected function store(): void
     {
         $out = ['etag' => self::ETAG];
         if ('GET' !== $this->req->method) {
-            $this->say(200, $out);
+            $this->reply(200, $out);
             return;
         }
         $file = self::file();
         $out += ['content-type' => $this->plan['media'] ?? 'application/octet-stream',
             'content-disposition' => 'attachment; filename="take.bin"'];
         if (1 !== preg_match('/^bytes=(\d+)-(\d+)$/', $this->req->headers['range'] ?? '', $part)) {
-            $this->say(200, $out, $file);
+            $this->reply(200, $out, $file);
             return;
         }
-        $this->say(206, $out + ['content-range' => "bytes {$part[1]}-{$part[2]}/" . self::SIZE],
+        $this->reply(206, $out + ['content-range' => "bytes {$part[1]}-{$part[2]}/" . self::SIZE],
             substr($file, (int)$part[1], $part[2] - $part[1] + 1));
     }
 
     // The storage as the far end of an upload session at each URL. Of the nth append it
     // keeps the bytes that `keeps` says, and `breaks` can answer it instead.
-    private function session(): void
+    protected function session(): void
     {
         $headers = $this->req->headers;
         $one = $this->sessions[$this->req->url] ??= (object)['at' => 0, 'done' => false, 'gone' => false,
             'took' => [], 'hash' => hash_init('sha256')];
         if ($one->gone || 'DELETE' === $this->req->method) {
-            $this->say($one->gone ? 404 : 204);
+            $this->reply($one->gone ? 404 : 204);
             $one->gone = true;
             return;
         }
@@ -325,7 +332,7 @@ class LinkFar
         $first = (int)($ranged ? $part[1] : $headers['upload-offset']);
         $nth = ++$this->appends;
         if ($first !== $one->at) {
-            $this->say(409);
+            $this->reply(409);
             return;
         }
         $left = $this->plan['keeps'][$nth] ?? PHP_INT_MAX;
@@ -344,18 +351,18 @@ class LinkFar
         $this->act($this->plan['breaks'][$nth] ?? null);
     }
 
-    private function holds(\stdClass $one, int $status): void
+    protected function holds(\stdClass $one, int $status): void
     {
         $dialect = $this->plan['session'];
         $json = ['content-type' => 'application/json'];
         if ($one->done && in_array($dialect, ['google', 'graph'], true)) {
-            $this->say(201, $json, '{"id":"far-1","name":"take.bin"}');
+            $this->reply(201, $json, '{"id":"far-1","name":"take.bin"}');
         } elseif ('graph' === $dialect) {
-            $this->say($status, $json, json_encode(['nextExpectedRanges' => [$one->at . '-']]));
+            $this->reply($status, $json, json_encode(['nextExpectedRanges' => [$one->at . '-']]));
         } elseif ('google' === $dialect) {
-            $this->say(308, 0 === $one->at ? [] : ['range' => 'bytes=0-' . ($one->at - 1)]);
+            $this->reply(308, 0 === $one->at ? [] : ['range' => 'bytes=0-' . ($one->at - 1)]);
         } else {
-            $this->say(204, ['upload-offset' => $one->at, 'tus-resumable' => '1.0.0'] +
+            $this->reply(204, ['upload-offset' => $one->at, 'tus-resumable' => '1.0.0'] +
                 ('ietf' === $dialect ? ['upload-complete' => $one->done ? '?1' : '?0'] : []) +
                 (isset($this->plan['length']) ? ['upload-length' => $this->plan['length']] : []));
         }

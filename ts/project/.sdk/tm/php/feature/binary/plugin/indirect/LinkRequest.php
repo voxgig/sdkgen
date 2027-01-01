@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 // ProjectName SDK binary feature: one request at the URL of a link
 
+require_once __DIR__ . '/../../BinarySession.php';
 require_once __DIR__ . '/../../../../core/Error.php';
 require_once __DIR__ . '/../../../../core/Response.php';
 require_once __DIR__ . '/../../../../core/Result.php';
@@ -152,11 +153,6 @@ class ProjectNameBinaryLinkRequest
         return self::LAST_TIME < $at ? null : ['at' => $at, 'lasting' => false];
     }
 
-    public static function keyHeader(ProjectNameContext $ctx): string
-    {
-        return (string)(ProjectNameOption::featureOption($ctx, 'idempotency', 'header') ?: 'Idempotency-Key');
-    }
-
     // What must hold before a request goes to a link's URL. `$unfit` is what the
     // call itself has against the link.
     public static function admit(ProjectNameContext $ctx, array $link, string $method, ?string $unfit = null): void
@@ -203,7 +199,7 @@ class ProjectNameBinaryLinkRequest
         ], $client->get_root_ctx());
         $made->out['direct'] = ['path' => $path, 'headers' => $given['headers']];
         $sent = ($utility->prepare_headers)($made);
-        ProjectNamePrepareHeaders::dropHeaders($sent, [strtolower(self::keyHeader($ctx))]);
+        ProjectNamePrepareHeaders::dropHeaders($sent, [strtolower(ProjectNameBinarySessions::keyHeader($ctx))]);
         if ('read' === $transfer['direction'] && '' === ProjectNameMedia::headerValue($sent, 'accept')) {
             $sent['accept'] = $transfer['media'];
         }

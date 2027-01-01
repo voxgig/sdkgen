@@ -20,7 +20,7 @@ class LinkSessionTest extends TestCase
 {
     use LinkSupport;
 
-    private const UNLINKED = 'this SDK declares no slot that a link writes';
+    private const UNLINKED = 'this SDK declares no slot that such a session writes';
     private const PLAIN = 'this SDK has the plugin of no session that a link opens';
 
     private const SIZE = 10 * LinkFar::SIZE;
@@ -126,8 +126,8 @@ class LinkSessionTest extends TestCase
         if (null === $ref) {
             $this->markTestSkipped((string)self::lacking());
         }
-        $this->counted('linked sessions', $method,
-            new LinkSite($ref, 'byTheModel' === $method ? null : ['session' => $dialect], $dialect));
+        $more = 'byTheModel' === $method ? null : ['session' => $dialect];
+        $this->counted('linked sessions', fn () => $this->$method(new LinkSite($ref, $more, $dialect)));
     }
 
     public static function unfitDialects(): array

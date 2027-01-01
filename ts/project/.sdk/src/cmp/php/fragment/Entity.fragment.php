@@ -86,6 +86,18 @@ class EntyClass
         return $this->_data;
     }
 
+    public function _match(): array
+    {
+        return $this->_match;
+    }
+
+    // Takes a record and a match as they are given, without a hook.
+    public function _hold(mixed $data, array $match): void
+    {
+        $this->_data = $data;
+        $this->_match = $match;
+    }
+
     // Takes the record and the match of another instance, without a hook.
     public function _take(self $from): void
     {

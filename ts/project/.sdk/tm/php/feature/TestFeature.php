@@ -270,6 +270,11 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                 return [$out, null];
             };
 
+            $told = self::partsFar($fctx)?->answer($this, $fctx, $_fetchdef, $respond);
+            if (null !== $told) {
+                return $told;
+            }
+
             // What an operation answers, with the links that its point hands out.
             $answer = function (array $data) use ($fctx, $respond): array {
                 if ([] === ($fctx->point['links'] ?? [])) {
@@ -357,6 +362,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                 foreach (self::ownIdFields($fctx->config, $entname) as $idField) {
                     $ent[$idField] ??= $id;
                 }
+                $ent = self::partsFar($fctx)?->opened($fctx, $ent) ?? $ent;
                 $entmap[$id] = $ent;
                 $entity->data[$entname] = $entmap;
                 if (is_array($ent)) unset($ent['$KEY']);
@@ -481,20 +487,62 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
         return ['size' => strlen($stored['data']), 'type' => $stored['type'], 'etag' => $stored['etag']];
     }
 
+    private static function marked(array $stored): array
+    {
+        if (!isset($stored['etag'])) {
+            $sum = hash('sha256', $stored['data'], true);
+            $stored['digest'] ??= 'sha-256=:' . base64_encode($sum) . ':';
+            $stored['etag'] = '"' . bin2hex(substr($sum, 0, 16)) . '"';
+        }
+        return $stored;
+    }
+
+    private static function stored(string $data, string $type): array
+    {
+        return self::marked(['data' => $data, 'type' => '' === $type ? self::OCTET : $type]);
+    }
+
     private function tagged(string $key): array
     {
-        if (!isset($this->bytes[$key]['etag'])) {
-            $sum = hash('sha256', $this->bytes[$key]['data'], true);
-            $this->bytes[$key]['digest'] ??= 'sha-256=:' . base64_encode($sum) . ':';
-            $this->bytes[$key]['etag'] = '"' . bin2hex(substr($sum, 0, 16)) . '"';
-        }
-        return $this->bytes[$key];
+        return $this->bytes[$key] = self::marked($this->bytes[$key]);
     }
 
     private function keep(string $key, string $data, string $type): array
     {
-        $this->bytes[$key] = ['data' => $data, 'type' => '' === $type ? self::OCTET : $type];
-        return $this->tagged($key);
+        return $this->bytes[$key] = self::stored($data, $type);
+    }
+
+    // The far end of uploads in parts, where this SDK has their plugin.
+    private static function partsFar(ProjectNameContext $ctx): ?object
+    {
+        return ($ctx->client->_binary ?? null)?->plugins['session-parts']['far'] ?? null;
+    }
+
+    // Gives a slot the file that was put together for it.
+    public function fill(string $entity, string $id, string $slot, string $data): void
+    {
+        $this->bytes[self::slotKey($entity, $id, $slot)] = ['untyped' => true] + self::stored($data, '');
+    }
+
+    // The record of an entity that holds this key in its field.
+    public function recordBy(string $entity, string $field, mixed $key): ?array
+    {
+        foreach ($this->records->data[$entity] ?? [] as $record) {
+            if (ProjectNamePlain::wireText($key) === ProjectNamePlain::wireText($record[$field] ?? null)) {
+                return array_diff_key($record, ['$KEY' => 1]);
+            }
+        }
+        return null;
+    }
+
+    // The record of an entity under this key, else the first there is.
+    public function recordOr(string $entity, mixed $key): ?array
+    {
+        $held = $this->records->data[$entity] ?? [];
+        $keys = array_map('strval', array_keys($held));
+        sort($keys, SORT_STRING);
+        $record = $held[ProjectNamePlain::wireText($key)] ?? $held[$keys[0] ?? ''] ?? null;
+        return null === $record ? null : array_diff_key($record, ['$KEY' => 1]);
     }
 
     private static function bodyBytes(mixed $body): string
@@ -716,7 +764,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
     // and with one to write by what its form and its completion take. An action's
     // is always new. Any other record keeps the one it states, and has none for
     // a slot that holds nothing to read.
-    private function linked(ProjectNameContext $ctx, array $answer): array
+    public function linked(ProjectNameContext $ctx, array $answer): array
     {
         $headers = [];
         $put = function (array &$record, string $path, mixed $value) use (&$headers): void {
@@ -830,7 +878,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
             }
         }
         if ($writes) {
-            return $this->linkTakes($key, $fact['send']['file'] ?? null, $fetchdef);
+            return $this->linkTakes($ctx, $key, $fact['send']['file'] ?? null, $fetchdef);
         }
         return !isset($this->bytes[$key]) ? self::textAnswer(404, 'Not found', 'The link names no file.') :
             $this->readAnswer($ctx, $this->tagged($key), $fetchdef['headers'] ?? [], $fact['media'] ?? null);
@@ -879,21 +927,35 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
             $json ? (string)json_encode($said['json']) : '');
     }
 
-    // Keeps the file that a write at a link carries: its body, or that part of a form.
-    private function linkTakes(string $key, ?string $field, array $fetchdef): array
+    // The file that a write carries: its body, or that part of a form. Null where the
+    // form has none.
+    public function fileSent(array $fetchdef, ?string $field = null): ?array
     {
         $sent = self::header($fetchdef['headers'] ?? [], 'content-type');
         $body = self::bodyBytes($fetchdef['body'] ?? null);
-        $files = [['name' => $field ?? 'file', 'type' => $sent, 'data' => $body]];
-        if (1 === preg_match('/^multipart\/form-data/i', $sent)) {
-            $files = array_values(array_filter(self::multipartParts($body, $sent) ?? [],
-                fn (array $part): bool => ($field ?? 'file') === $part['name']));
+        if (1 !== preg_match('/^multipart\/form-data/i', $sent)) {
+            return self::stored($body, $sent);
         }
-        if ([] === $files) {
+        foreach (self::multipartParts($body, $sent) ?? [] as $part) {
+            if (($field ?? 'file') === $part['name']) {
+                return self::stored($part['data'], $part['type']);
+            }
+        }
+        return null;
+    }
+
+    // Keeps the file that a write at a link carries, or the part of one.
+    private function linkTakes(ProjectNameContext $ctx, string $key, ?string $field, array $fetchdef): array
+    {
+        $stored = $this->fileSent($fetchdef, $field);
+        if (null === $stored) {
             return self::textAnswer(400, 'Bad Request', 'The form holds no file.');
         }
-        $stored = $this->keep($key, $files[0]['data'], $files[0]['type']);
-        return self::bytesAnswer(200, 'OK', ['etag' => $stored['etag']]);
+        $headers = self::partsFar($ctx)?->takes($this, $ctx, $stored);
+        if (null === $headers) {
+            $this->bytes[$key] = $stored;
+        }
+        return self::bytesAnswer(200, 'OK', ($headers ?? []) + ['etag' => $stored['etag']]);
     }
 
     // The parts of a multipart body that have a name, each with its type and its bytes.

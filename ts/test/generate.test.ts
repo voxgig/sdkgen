@@ -794,6 +794,8 @@ describe('generate', () => {
           .exec(out[`go/entity/${name.toLowerCase()}_entity.go`])?.[1],
         py: (out, name) => /^    def send\([^)]*\) -> (\w+):$/m
           .exec(out[`py/demo_sdk/entity/${name.toLowerCase()}_entity.py`])?.[1],
+        php: (out, name) => /^    public function send\([^)]*\): (\w+)$/m
+          .exec(out[`php/entity/${name.toLowerCase()}_entity.php`])?.[1],
       }
       const out = await generate(Object.keys(typed), undefined, model, undefined, features)
       for (const [target, answer] of Object.entries(typed)) {
