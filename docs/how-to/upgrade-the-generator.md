@@ -8921,8 +8921,8 @@ These faults are gone as well:
   fails with the reason. The message named a table instead. A SHA-256 takes
   less than half the time.
 - In `perl`, `no_proxy` in the environment does not take a request past the
-  proxy that the `proxy` feature names, and a request may state its own
-  `host`.
+  proxy that the `proxy` feature names. A request that states a `host` header
+  goes out, with the host of its URL. It failed before it was sent.
 - In `py`, a response header that holds a number of thousands of digits does
   not end a call with a `ValueError`.
 - On PHP 8.5, a file transfer raises no deprecation notice. Each one called
