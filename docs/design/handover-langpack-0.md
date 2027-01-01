@@ -465,8 +465,16 @@ does not. The maintainer has ruled:
    **F# started on 2027-01-01**, at rulings R10, R1 and R2: it is the first
    new language, it is listed in the pack only when complete, and it has its
    own ports of the four libraries. The order:
-   1. omni, since the other three test through it, with its compatibility
-      shim for struct's tests.
+   1. omni, since the other three test through it. **Written on
+      2027-01-01** as `fsharp/` on voxgig/omni's branch
+      `claude/pensive-ride-09ve7m`, with no pull request yet. Its suite is
+      csharp's and seventeen tests more, and on 24,000 specs drawn at random
+      it gives the canonical's verdict and failure text but for six, which
+      omni's register explains. It holds no shim for struct's tests: the
+      newer struct ports keep their bridge to omni in their own tests. CI in
+      the other three checks out omni's main, so its pull request merges
+      first. csharp parts from the canonical on 1,913 of the same specs, by
+      six causes that omni's register lists as work not started.
    2. struct and plugin, then sekreto, which depends on plugin.
    3. A checkpoint tag that holds all four, cut by the maintainer, and the
       routes to them in the pack's `vendor/routes.json`.
