@@ -565,9 +565,14 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
       "content-length" => size.to_s), stored["data"])
   end
 
+  # A harness can drive the mock with a client of its own.
+  def binary_of(ctx)
+    ctx.client._binary if ctx.client.respond_to?(:_binary)
+  end
+
   # The far end of uploads in parts, where this SDK has their plugin.
   def parts_far(ctx)
-    plugin = ctx.client&._binary&.plugins&.fetch("session-parts", nil)
+    plugin = binary_of(ctx)&.plugins&.fetch("session-parts", nil)
     plugin.nil? ? nil : plugin["far"]
   end
 
@@ -582,7 +587,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
       ctx.point["links"].each do |fact|
         session, dir = fact.values_at("session", "dir")
         key = slot_key(ctx.op.entity, record["id"], fact["slot"])
-        next if !session.nil? && (dir != "write" || ctx.client._binary&._spoken(session).nil?)
+        next if !session.nil? && (dir != "write" || binary_of(ctx)&._spoken(session).nil?)
         next if ProjectNameTestFeature.action_of(ctx.point).nil? &&
           (!held.call(record, fact["url"]).nil? || (dir == "read" && !@bytes.key?(key)))
         at = ProjectNameTestFeature.now_ms + LINK_LASTS
@@ -654,7 +659,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
   # out for one: the plugin of its dialect reads the request and words the answer.
   # The slot gets its file once the whole size is here.
   def session_answer(ctx, url, fetchdef, dialect, size, data)
-    spoken = ctx.client._binary._spoken(dialect)
+    spoken = binary_of(ctx)._spoken(dialect)
     key, ends, named = ProjectNameTestFeature.minted_for(url)
     upload = @uploads.key?(url) ? @uploads[url] : { "chunks" => [], "held" => 0 }
     if upload.nil? || named.empty? || ends <= ProjectNameTestFeature.now_ms || url != minted(key, dialect, ends, named)

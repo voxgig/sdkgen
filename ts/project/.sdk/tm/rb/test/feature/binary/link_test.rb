@@ -279,15 +279,6 @@ module ProjectNameBinaryLinkCases
     end
   end
 
-  add("read", "a link that is not ready is kept by no cache", :again, :cache) do |_, s|
-    next unless s.ref.point["method"] == "GET"
-    json = { "content-type" => "application/json" }
-    s.hands = ->(n, got) { n == 1 && got.say(202, json.merge("retry-after" => "0"), "{}") }
-    _, h = s.on(s.client({}, { "cache" => { "active" => true } }))
-    assert F::FILE == h.bytes
-    assert_equal [2, 1], s.counts
-  end
-
   add("read", "a file that is not ready is waited for as long as it says, where nothing limits that") do |_, s|
     came = []
     s.holds = lambda do |n, got|
@@ -312,10 +303,12 @@ module ProjectNameBinaryLinkCases
       json = { "content-type" => "application/json" }
       got.path == "/token" && got.read && got.say(200, json, JSON.generate("access_token" => H::SECRETS[2]))
     end
-    # Where the client's own credential goes, a link's may as well.
+    # Where the client's own credential goes, a link's may as well, but not in a header that the client signs.
     client.direct({ "path" => "/take" })
     ours = /#{[H::BASIC, *H::SECRETS.first(2)].join("|")}/
-    headers = s.asked[0].headers.select { |_, value| value.match?(ours) }.transform_values { |value| value.gsub(ours, "cred-x9Kd2Lm5") }
+    signed = (H::CONFIG["schemes"] || []).map { |one| one.dig("hmac", "header") }
+    headers = s.asked[0].headers.select { |name, value| !signed.include?(name) && value.match?(ours) }
+      .transform_values { |value| value.gsub(ours, "cred-x9Kd2Lm5") }
     next if headers.empty?
     s.states = ->(n) { { "url" => "#{s.api}/files/take?sig=#{H.signature(n)}", "headers" => headers } }
     s.holds = ->(_, got) { got.say(401) }

@@ -30,6 +30,16 @@ module ProjectNameUtilities
     ""
   end
 
+  # A reference against the URL it was read at, by RFC 3986. Ruby's own join can keep the
+  # base's port, user name and password for one that names a host of its own.
+  # @param base [String, URI::Generic]
+  # @param reference [String]
+  # @return [URI::Generic]
+  def self.joined(base, reference)
+    from = URI(base)
+    from.merge(reference.match?(%r{\A//[^/?#]}) ? "#{from.scheme}:#{reference}" : reference)
+  end
+
   # The origins a link declares for itself; the model's bn.link.origins.
   # @param link [Hash, nil]
   # @return [Array]
@@ -83,7 +93,7 @@ module ProjectNameUtilities
     base = origin_text(option(ctx, OPTION["base"]))
     if !url.empty? && !url.match?(/\A[a-z][a-z0-9+.-]*:/i) && !base.empty?
       begin
-        url = URI.join(base, url).to_s
+        url = joined(base, url).to_s
       rescue URI::Error, ArgumentError
         nil
       end

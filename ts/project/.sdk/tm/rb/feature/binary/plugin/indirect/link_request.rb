@@ -56,7 +56,7 @@ module ProjectNameBinaryLinkRequest
     origin, path, rest = text.match(URL_PARTS).captures
     text = origin.tr("\\", "/") + encoded.call(encoded.call(path.tr("\\", "/"), LOOSE), /[\[\]]/n) +
       encoded.call(rest, LOOSE)
-    uri = base.nil? ? URI.parse(text) : base.merge(text)
+    uri = base.nil? ? URI.parse(text) : ProjectNameUtilities.joined(base, text)
     return nil if uri.scheme.nil?
     return uri unless uri.is_a?(URI::HTTP)
     return nil if uri.host.to_s.empty? || 65535 < uri.port

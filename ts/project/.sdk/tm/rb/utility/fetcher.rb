@@ -468,7 +468,7 @@ module ProjectNameUtilities
         return unfollowed.call(location.empty? ? "it names no location" : "it is past the redirect limit")
       end
       nxt = begin
-        URI.join(url, location.strip).tap { |u| u.fragment = nil }.to_s
+        joined(url, location.strip).tap { |u| u.fragment = nil }.to_s
       rescue URI::Error, ArgumentError
         nil
       end

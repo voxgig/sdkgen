@@ -1818,9 +1818,9 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
     answer(200, { "content-type" => "application/json" }, text)
   end
 
-  def self.via(fetch, opts = {}, sdkopts = {})
+  def self.via(fetch, opts = {}, sdkopts = {}, features = {})
     ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://api.test", "auth" => { "active" => false } }.merge(sdkopts)
-      .merge("system" => { "fetch" => fetch }, "feature" => { "binary" => { "active" => true }.merge(opts) })))
+      .merge("system" => { "fetch" => fetch }, "feature" => { "binary" => { "active" => true }.merge(opts) }.merge(features))))
   end
 
   def self.partials(dir)
@@ -2014,6 +2014,42 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
       t.assert_equal "binary_redirect_refused", refused { handle(via(followed), READ).bytes }.code
       _, moved = scripted { answer(200, typed, FILE).merge("url" => "http://elsewhere.test/f") }
       t.assert_equal "binary_redirect_refused", refused { handle(via(moved), READ).bytes }.code
+    end
+
+    add("a file that is not ready is asked for again by the same request, and no cache keeps that answer") do |t|
+      cached = defined?(ProjectNameCacheFeature) ? { "cache" => { "active" => true } } : {}
+      [{}, cached].each do |features|
+        calls, fetch = scripted do |_url, _def, n|
+          n > 2 ? answer(200, typed, FILE) : answer(202, { "content-type" => "application/json", "retry-after" => "0" }, "{}")
+        end
+        t.assert_equal FILE, handle(via(fetch, {}, {}, features), READ).bytes
+        t.assert_equal [3, 1], [calls.length, calls.map { |c| [c["url"], *c["def"].values_at("method", "headers")] }.uniq.length]
+      end
+    end
+
+    add("a wait is a count of seconds or an HTTP date, and nothing else") do |t|
+      now = Time.utc(2026, 1, 2, 3, 4, 5).to_i * 1000
+      date = ->(rest) { "Fri, #{rest} GMT" }
+      { "7" => 7000, " 7\t" => 7000, "0" => 0, date.call("02 Jan 2026 03:04:12") => 7000,
+        date.call("02 Jan 2026 03:04:60") => 55_000, date.call("02 Jan 2026 03:04:04") => 0,
+        date.call("01 Jan 2027 03:04:05") => 364 * 86_400_000 }.each do |text, wait|
+        t.assert_equal wait, ProjectNameUtilities.retry_after_ms(text, now), text
+      end
+      ["", "-5", "1e3", "soon", *["00 Jan 2026 03:04:12", "32 Jan 2026 03:04:12", "02 Foo 2026 03:04:12",
+        "02 Jan 2026 24:04:12", "02 Jan 2026 03:60:12", "02 Jan 2026 03:04:61"].map(&date)].each do |text|
+        t.assert_nil ProjectNameUtilities.retry_after_ms(text, now), text
+      end
+    end
+
+    add("a file asked for by another method than GET is not asked for again") do |t|
+      point = READ["point"]
+      method = point["method"]
+      point["method"] = "POST"
+      calls, fetch = scripted { answer(202, { "retry-after" => "0" }) }
+      err = refused { handle(via(fetch), READ).bytes }
+      t.assert_equal ["request_status", 202, ["POST"]], [err.code, err.status, calls.map { |c| c["def"]["method"] }]
+    ensure
+      point["method"] = method
     end
 
     add("H22: a progress callback that raises never changes a read") do |t|
@@ -2370,6 +2406,13 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
         refused { handle(sdk, WRITE).put(source) }
         t.assert 0 <= seen && seen <= 2 + 3, "produced #{seen} chunks for 2 read"
       end
+    end
+
+    add("an upload that is answered 202 is done, whatever the answer says to ask") do |t|
+      calls, fetch = scripted { answer(202, { "content-type" => "application/json", "retry-after" => "0" }, "{}") }
+      ent, h = T.handle(via(fetch), WRITE)
+      t.assert_same ent, h.put(FILE)
+      t.assert_equal [1, 202], [calls.length, h.info["status"]]
     end
 
     add("H22 B10: a progress callback that raises never changes a put; info() has the bytes sent") do |t|

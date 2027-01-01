@@ -313,7 +313,7 @@ module ProjectNameUtilities
     location = header_value(response.is_a?(Hash) ? response["headers"] : nil, "location")
     return if location.empty?
     from = URI.parse(requested.to_s)
-    to = from.merge(location)
+    to = joined(from, location)
     register_capability(ctx, to) if transfer_origin(from) != transfer_origin(to)
   rescue URI::Error, ArgumentError
     nil

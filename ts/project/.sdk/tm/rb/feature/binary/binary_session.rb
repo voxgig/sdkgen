@@ -647,7 +647,7 @@ class ProjectNameBinarySessions
     state["origin"] = ProjectNameUtilities.transfer_origin(from)
     location = ProjectNameUtilities.header_value(ctx.result.headers, "location")
     return if location.empty?
-    at = from.merge(location)
+    at = ProjectNameUtilities.joined(from, location)
     state["location"] = at.to_s
     # The session keeps this URL, so its mask outlives the call that met it.
     capability(ctx, { "url" => at.to_s }) if ProjectNameUtilities.transfer_origin(at) != state["origin"]
