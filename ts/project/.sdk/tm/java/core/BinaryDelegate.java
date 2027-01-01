@@ -14,12 +14,18 @@ public interface BinaryDelegate {
 
     /** One run of the entity's own operation for this call. */
     public Object run(Map<String, Object> arg, Map<String, Object> ctrl) {
-      switch (this.op) {
-        case "load": return this.entity.load(arg, ctrl);
-        case "create": return this.entity.create(arg, ctrl);
-        case "update": return this.entity.update(arg, ctrl);
-        default: return this.entity.patch(arg, ctrl);
-      }
+      return BinaryDelegate.run(this.entity, this.op, arg, ctrl);
+    }
+  }
+
+  /** One run of an entity's operation by its name. */
+  static Object run(SdkEntity entity, String op, Map<String, Object> arg,
+      Map<String, Object> ctrl) {
+    switch (op) {
+      case "load": return entity.load(arg, ctrl);
+      case "create": return entity.create(arg, ctrl);
+      case "update": return entity.update(arg, ctrl);
+      default: return entity.patch(arg, ctrl);
     }
   }
 

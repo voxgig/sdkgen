@@ -13,8 +13,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.WeakHashMap;
+import java.util.concurrent.Future;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -26,10 +28,14 @@ import JAVAPACKAGE.core.Control;
 import JAVAPACKAGE.core.Response;
 import JAVAPACKAGE.core.Schema;
 import JAVAPACKAGE.core.SdkError;
+import JAVAPACKAGE.feature.binary.BinarySession;
 import JAVAPACKAGE.utility.Binary;
 import JAVAPACKAGE.utility.BodyPlan;
+import JAVAPACKAGE.utility.Fetcher;
+import JAVAPACKAGE.utility.Media;
 import JAVAPACKAGE.utility.Option;
 import JAVAPACKAGE.utility.Transfer;
+import JAVAPACKAGE.utility.struct.Struct;
 
 /**
  * Moves an entity's bytes through its binary handle: ranges, conditional
@@ -247,8 +253,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
       Collections.synchronizedMap(new WeakHashMap<>());
   private final Map<Object, Map<String, Map<String, Object>>> tokens =
       Collections.synchronizedMap(new WeakHashMap<>());
-  private final JAVAPACKAGE.feature.binary.BinarySession sessions =
-      new JAVAPACKAGE.feature.binary.BinarySession(this);
+  private final BinarySession sessions = new BinarySession(this);
 
   public BinaryFeature() {
     this.version = "0.1.0";
@@ -307,17 +312,6 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
   /** An active plugin by name, or null. */
   public Plugin plugin(String name) {
     return this.plugins.get(name);
-  }
-
-  /** A transfer record of this feature's, for one run of a session's operation. */
-  public Map<String, Object> sessionTransfer() {
-    Map<String, Object> transfer = new LinkedHashMap<>();
-    transfer.put("slot", "");
-    transfer.put("direction", "write");
-    transfer.put("count", 0L);
-    transfer.put("attempt", 0);
-    transfer.put("tick", new Tick(transfer, null));
-    return transfer;
   }
 
   @Override
@@ -417,8 +411,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
   @Override
   public void preDone(Context ctx) {
     Map<String, Object> transfer = ctx.transfer;
-    JAVAPACKAGE.feature.binary.BinarySession.answer(transfer,
-        ctx.result == null ? null : ctx.result.headers);
+    BinarySession.answer(transfer, ctx.result == null ? null : ctx.result.headers);
     this.sessions.done(ctx);
     if (!mine(transfer) || !"write".equals(transfer.get("direction"))) {
       return;
@@ -570,7 +563,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
   public Object put(Call call, Object source, Map<String, Object> opts,
       Map<String, Object> ctrl) {
     allowed(call);
-    Map<String, Object> transfer = transfer(call, opts, ctrl);
+    Map<String, Object> transfer = transfer(call.slot(), call.direction(), opts, ctrl);
     long size = source instanceof BinarySourceBase ? ((BinarySourceBase) source).size()
         : source instanceof byte[] ? ((byte[]) source).length : -1;
     transfer.put("total", 0 <= size ? (Object) size : null);
@@ -645,11 +638,12 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     return plugin;
   }
 
-  private Map<String, Object> transfer(Call call, Map<String, Object> opts,
+  /** A transfer record of this feature's. */
+  public Map<String, Object> transfer(String slot, String direction, Map<String, Object> opts,
       Map<String, Object> ctrl) {
     Map<String, Object> transfer = new LinkedHashMap<>();
-    transfer.put("slot", call.slot());
-    transfer.put("direction", call.direction());
+    transfer.put("slot", slot);
+    transfer.put("direction", direction);
     transfer.put("count", 0L);
     transfer.put("attempt", 0);
     for (String key : List.of("ifMatch", "ifNoneMatch")) {
@@ -657,10 +651,45 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
         transfer.put(key, opts.get(key));
       }
     }
+    if ("read".equals(direction)) {
+      transfer.put("ready", (Transfer.Ready) (ctx, method, ask) ->
+          ready(ctx, transfer, method, ask));
+    }
     Object progress = ctrl == null ? null : ctrl.get("progress");
     transfer.put("tick", new Tick(transfer,
         progress instanceof Consumer ? (Consumer<Map<String, Object>>) progress : null));
     return transfer;
+  }
+
+  // The API answers for a file that is still to be made with status 202 and a time
+  // to wait. A GET is then sent again, after `idle` at the latest, and in one call
+  // fewer times than `attempts`.
+  private Object ready(Context ctx, Map<String, Object> transfer, String method,
+      Supplier<Object> ask) {
+    long attempts = BinarySession.option(this.options.get("attempts"), BinarySession.ATTEMPTS);
+    for (;;) {
+      Object answer = ask.get();
+      long wait = 202 != FeatureOptions.fresStatus(answer) || !"GET".equalsIgnoreCase(method) ? -1
+          : Media.retryAfterMs(Response.headerValue(Struct.getprop(answer, "headers"),
+              "retry-after"), System.currentTimeMillis());
+      Object before = transfer.get("waits");
+      int waits = 1 + (before instanceof Number ? ((Number) before).intValue() : 0);
+      if (wait < 0 || attempts <= waits) {
+        return answer;
+      }
+      transfer.put("waits", waits);
+      Fetcher.release(answer);
+      pause(ctx, wait, ctx.ctrl.signal);
+    }
+  }
+
+  /** Waits as long as an answer asks, after `idle` at the latest. */
+  public void pause(Context ctx, long wait, Future<?> signal) {
+    long idle = Transfer.limits(ctx)[1];
+    long ms = Math.min(0 < idle ? Math.min(wait, idle) : wait, Integer.MAX_VALUE);
+    if (FeatureOptions.fwait(null, signal == null ? null : Map.of("signal", signal), (int) ms)) {
+      throw ctx.makeError("request_aborted", "request aborted");
+    }
   }
 
   private static Map<String, Object> withTransfer(Map<String, Object> ctrl,
@@ -681,7 +710,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
       throw call.entctx().makeError("binary_range_invalid", "A range is { start, length } "
           + "or { last }, in whole bytes, with length and last at least 1.");
     }
-    Map<String, Object> transfer = transfer(call, opts, ctrl);
+    Map<String, Object> transfer = transfer(call.slot(), call.direction(), opts, ctrl);
     if (range != null) {
       transfer.put("range", new LinkedHashMap<>((Map<String, Object>) range));
     }
