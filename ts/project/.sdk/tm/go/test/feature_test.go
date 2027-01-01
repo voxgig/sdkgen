@@ -1111,6 +1111,29 @@ func TestFeatureCache(t *testing.T) {
 		}
 	})
 
+	t.Run("does-not-cache-an-answer-that-says-to-ask-again", func(t *testing.T) {
+		rec := &fhRecorder{reply: func(n int, _ map[string]any) (any, error) {
+			headers := map[string]any{"Retry-After": "1"}
+			if 2 == n {
+				headers = nil
+			}
+			return fhResponse(202, map[string]any{"n": n}, headers), nil
+		}}
+		f := feat.NewCacheFeature()
+		h := fhMake(rec.fetch, fhF(f, nil))
+		seen := []any{}
+		for i := 0; i < 3; i++ {
+			data, _ := h.op(fhOpSpec{op: "load", path: "/w"}).data.(map[string]any)
+			seen = append(seen, data["n"])
+		}
+		if !reflect.DeepEqual([]any{1, 2, 2}, seen) {
+			t.Errorf("answered %v", seen)
+		}
+		if 1 != f.Hit || 1 != f.Miss || 1 != f.Bypass {
+			t.Errorf("%d hit(s), %d miss(es), %d bypass(es)", f.Hit, f.Miss, f.Bypass)
+		}
+	})
+
 	t.Run("a-body-that-declares-another-type-than-json-passes-by-unread", func(t *testing.T) {
 		sent := []map[string]any{}
 		rec := &fhRecorder{reply: func(_ int, _ map[string]any) (any, error) {
