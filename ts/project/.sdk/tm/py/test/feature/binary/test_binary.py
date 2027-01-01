@@ -57,6 +57,7 @@ from test.feature.binary.binary_support import (
     say as _say,
     settle as _settle,
     sha as _sha,
+    takes_any as _takes_any,
 )
 from test.runner import at_path
 
@@ -3125,6 +3126,8 @@ def _transport_cases(early_base, flood_base):
                 _call(write["point"], {"$body": source})),
                 (write["point"].get("body") or {}).get("media") or "application/octet-stream")
 
+    direct = _takes_any(FOUND["write"])
+    if direct is not None:
         # More than the sockets take at once.
         large = bytes(1 << 24)
 
@@ -3133,7 +3136,7 @@ def _transport_cases(early_base, flood_base):
             def sent(base, make):
                 sdk = _client(base)
                 try:
-                    _handle(sdk, write)[1].put(make(sdk))
+                    _handle(sdk, direct)[1].put(make(sdk))
                     return 200
                 except ProjectNameError as err:
                     return err.status
@@ -3152,7 +3155,7 @@ def _transport_cases(early_base, flood_base):
 
         # The error names the limit that the transfer ran into.
         def limited(sdk, source, kind, ms):
-            err = _refused(lambda: _handle(sdk, write)[1].put(source), "timeout")
+            err = _refused(lambda: _handle(sdk, direct)[1].put(source), "timeout")
             assert {"kind": kind, "ms": ms} == err.timeout, err.timeout
 
         @add("an upload from memory runs on past the connect limit while it moves")
@@ -3160,11 +3163,35 @@ def _transport_cases(early_base, flood_base):
             file = _whole()[:200000]
             for own in _transports():
                 TOOK.clear()
-                _handle(_client(early_base + "/late", {"connect": 1000, "idle": 20000}, own), write)[1].put(file)
+                _handle(_client(early_base + "/late", {"connect": 1000, "idle": 20000}, own), direct)[1].put(file)
                 head, _, body = TOOK[0].partition(b"\r\n\r\n")
                 assert re.search(rb"\r\ncontent-length: 200000\r\n", head + b"\r\n", re.I), head
                 assert file == body, len(body)
                 limited(_client(early_base + "/waits", {"connect": 20000, "idle": 300}, own), file, "idle", 300)
+
+        @add("an upload from memory ends with its caller's signal")
+        def _():
+            import socket
+            import time
+            signal, took = threading.Event(), []
+
+            # Reads bit by bit, and has the call cancelled by the first of them.
+            def slowly(server):
+                conn, _addr = server.accept()
+                with conn:
+                    size = 0
+                    while part := conn.recv(65536):
+                        size += len(part)
+                        signal.set()
+                        time.sleep(0.01)
+                    took.append(size)
+            with socket.create_server(("127.0.0.1", 0)) as server:
+                reads = threading.Thread(target=slowly, args=(server,), daemon=True)
+                reads.start()
+                sdk = _client("http://127.0.0.1:" + str(server.getsockname()[1]))
+                _refused(lambda: _handle(sdk, direct)[1].put(large, None, {"signal": signal}), "request_aborted")
+                reads.join(20)
+            assert took and took[0] < len(large), took
 
         @add("a connection that is never made ends at the connect limit")
         def _():
@@ -3184,7 +3211,7 @@ def _transport_cases(early_base, flood_base):
 
             def after(seconds):
                 return _Scripted(lambda *_: time.sleep(seconds) or _json_answer(200, '{"id":"p1"}'))
-            _handle(_via(after(0.4), {"connect": 100, "idle": 20000}), write)[1].put(b"FILE")
+            _handle(_via(after(0.4), {"connect": 100, "idle": 20000}), direct)[1].put(b"FILE")
             limited(_via(after(1), {"connect": 100, "idle": 200}), b"FILE", "idle", 200)
 
         @add("a body that a connection of its own breaks is reported at once")

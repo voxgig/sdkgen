@@ -1787,7 +1787,9 @@ func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 				return err
 			}, mtype)
 		})
+	}
 
+	if own, ok := takesAny(writes); ok {
 		add("an upload answered before it was read whole ends with that answer", func(t *testing.T) {
 			// More than the sockets take at once.
 			large := make([]byte, 1<<24)
@@ -1807,7 +1809,7 @@ func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 						}
 						source = streamed
 					}
-					_, h := handleOf(t, client, write)
+					_, h := handleOf(t, client, own)
 					_, err := h.Put(bg(), source, nil, nil)
 					got := 200
 					if perr, ok := err.(*sdk.ProjectNameError); ok {
@@ -1824,7 +1826,7 @@ func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 		add("an upload from memory runs on past the connect limit while it moves", func(t *testing.T) {
 			base, took := slowListener(t)
 			file := whole()[:200000]
-			_, h := handleOf(t, newClient(t, base+"/late", map[string]any{"connect": 1000, "idle": 20000}, nil), write)
+			_, h := handleOf(t, newClient(t, base+"/late", map[string]any{"connect": 1000, "idle": 20000}, nil), own)
 			if _, err := h.Put(bg(), file, nil, nil); nil != err {
 				t.Fatal(err)
 			}
@@ -1833,9 +1835,45 @@ func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 				t.Fatalf("%s\n%d bytes", head, len(body))
 			}
 
-			_, h = handleOf(t, newClient(t, base, map[string]any{"connect": 20000, "idle": 300}, nil), write)
+			_, h = handleOf(t, newClient(t, base, map[string]any{"connect": 20000, "idle": 300}, nil), own)
 			_, err := h.Put(bg(), file, nil, nil)
 			limited(t, err, "idle", 300)
+		})
+
+		add("an upload from memory ends with its caller's signal", func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if nil != err {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			gctx, stop := context.WithCancel(bg())
+			defer stop()
+			took := make(chan int, 1)
+			go func() {
+				all := 0
+				defer func() { took <- all }()
+				conn, err := ln.Accept()
+				if nil != err {
+					return
+				}
+				defer conn.Close()
+				// Reads bit by bit, and has the call cancelled by the first of them.
+				for buf := make([]byte, 65536); ; time.Sleep(10 * time.Millisecond) {
+					n, err := conn.Read(buf)
+					if nil != err {
+						return
+					}
+					all += n
+					stop()
+				}
+			}()
+			large := make([]byte, 1<<24)
+			_, h := handleOf(t, newClient(t, "http://"+ln.Addr().String(), nil, nil), own)
+			_, err = h.Put(gctx, large, nil, nil)
+			refused(t, err, "request_aborted")
+			if all := <-took; len(large) <= all {
+				t.Fatalf("%d bytes arrived", all)
+			}
 		})
 
 		add("a connection that is never made ends at the connect limit", func(t *testing.T) {
@@ -1860,7 +1898,7 @@ func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 					sources = append(sources, streamed)
 				}
 				for _, source := range sources {
-					_, h := handleOf(t, client, write)
+					_, h := handleOf(t, client, own)
 					_, err := h.Put(bg(), source, nil, nil)
 					limited(t, err, "connect", 300)
 				}
@@ -1872,7 +1910,7 @@ func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 				time.Sleep(400 * time.Millisecond)
 				return jsonAnswer(200, `{"id":"p1"}`), nil
 			})
-			_, h := handleOf(t, via(t, late, map[string]any{"connect": 100, "idle": 20000}, nil), write)
+			_, h := handleOf(t, via(t, late, map[string]any{"connect": 100, "idle": 20000}, nil), own)
 			if _, err := h.Put(bg(), []byte("FILE"), nil, nil); nil != err {
 				t.Fatal(err)
 			}
@@ -1881,7 +1919,7 @@ func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 				<-signal.Done()
 				return nil, signal.Err()
 			})
-			_, h = handleOf(t, via(t, never, map[string]any{"connect": 100, "idle": 200}, nil), write)
+			_, h = handleOf(t, via(t, never, map[string]any{"connect": 100, "idle": 200}, nil), own)
 			_, err := h.Put(bg(), []byte("FILE"), nil, nil)
 			limited(t, err, "idle", 200)
 		})

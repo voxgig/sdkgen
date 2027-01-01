@@ -7257,6 +7257,19 @@ const FILE_CORPUS_LANES: FileCorpusLane[] = [
         name.replace('Corpus', '_corpus_test.t').toLowerCase())] }
     },
   },
+  {
+    target: 'lua',
+    needs: 'lua with busted and dkjson',
+    runners: {
+      LinkCorpus: 'test/feature/binary/link_corpus_test.lua',
+      PartsCorpus: 'test/feature/binary/parts_corpus_test.lua',
+    },
+    command: (name) => busted(['--no-auto-insulate', Path.join('test', 'feature', 'binary',
+      name.replace('Corpus', '_corpus_test.lua').toLowerCase())]),
+    // No limit interrupts a supplied transport, which answers on the caller's own thread.
+    beyond: ['connect and idle hold the request for the file', 'write: connect and idle hold the request for the file',
+      'tus: a session that does not answer in time is given up on'],
+  },
 ]
 
 describe('the file sections of the corpus run from a generated SDK', () => {
@@ -22489,7 +22502,7 @@ const LINK_SESSION_LINE = /binary: linked sessions ran (\d+) case\(s\), (\d+) fa
 
 // The targets whose handles move a file by a link that an API hands out: their
 // lanes' model holds such links and turns the plugin on.
-const INDIRECT_TARGETS = ['go', 'js', 'perl', 'php', 'py', 'rb', 'ts']
+const INDIRECT_TARGETS = ['go', 'js', 'lua', 'perl', 'php', 'py', 'rb', 'ts']
 
 // Those whose generated SDK this process can load.
 const LOADED_TARGETS = INDIRECT_TARGETS.filter((target) => ['js', 'ts'].includes(target))
@@ -22967,6 +22980,49 @@ code(function() return ent:binary('audio'):stream() end)
 code(function() return client.binary.path('x') end)
 code(function() return client.binary.stream(function() return nil end) end)
 print('BINARY-OFF ' .. table.concat(codes, ','))
+`
+
+
+// lua's file suites side by side: each runs as soon as it is opened.
+const LUA_SUITES = `
+local runs, failed = {}, 0
+for i = 2, #arg do
+  local suite = 'test/feature/binary/' .. arg[i] .. '_test.lua'
+  runs[#runs + 1] = io.popen(string.format('%s --no-auto-insulate %s 2>&1', arg[1], suite))
+end
+for _, run in ipairs(runs) do
+  io.write(run:read('a'))
+  failed = run:close() and failed or failed + 1
+end
+os.exit(0 == failed)
+`
+
+
+// LINK_OFF_PROBE, in lua.
+const LUA_LINK_OFF_PROBE = `
+local ls = io.popen('ls *_sdk.lua')
+local mod = ls:read('*l'):gsub('%.lua$', '')
+ls:close()
+local sdk = require(mod)
+local url = 'http://127.0.0.1:1/take'
+local client = sdk.new({ base = 'http://127.0.0.1:1', system = { fetch = function()
+  return { status = 200, headers = { ['content-type'] = 'application/json' },
+    json = function() return { id = 'c01', link = { href = url } } end }
+end } })
+local clip = client:Clip()
+clip:match_set({ id = 'c01' })
+local audio = clip:binary('audio')
+local codes = {}
+for _, fn in ipairs({ function() return audio:bytes() end, function() return audio:save('x') end,
+  function() return audio:put('1') end, function() return audio:link('read') end,
+  function() return audio:link('write') end, function() return client.binary.link(url) end }) do
+  local ok, out, err = pcall(fn)
+  if not ok then err = out end
+  codes[#codes + 1] = type(err) == 'table' and string.find(err.msg, 'indirect plugin', 1, true) and err.code or
+    tostring(err)
+end
+local answered = assert(client:Clip():load({ id = 'c01', ['$action'] = 'audio' }))
+print('LINK-OFF ' .. table.concat(codes, ',') .. ' ' .. tostring(url == answered:data_get().link.href))
 `
 
 
@@ -23553,15 +23609,19 @@ const BINARY_LANES: BinaryLane[] = [
     runner: 'test/feature/binary/binary_test.lua',
     needs: 'lua with busted, dkjson and luasocket',
     core: /^[^/]+\/utility\/binary\.lua$/,
-    prepare: () => null,
+    prepare: (sdkroot) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'suites.lua'), LUA_SUITES)
+      return null
+    },
     command: () => {
       const lua = mediaLua()
-      const suite = busted(['--no-auto-insulate', Path.join('test', 'feature', 'binary', 'binary_test.lua')])
-      if (null == lua || null == suite || !probeOk(lua, ['-e', 'require "socket"'])) return null
-      return { ...suite, env: { ...process.env, LUA: lua } }
+      const bin = toolchain('busted')
+      if (null == lua || null == bin || !probeOk(lua, ['-e', 'require "socket"'])) return null
+      return { bin: lua, args: ['suites.lua', bin, 'binary', 'link', 'link_session', 'parts_session'],
+        env: { ...process.env, LUA: lua } }
     },
-    probe: (sdkroot) => {
-      Fs.writeFileSync(Path.join(sdkroot, 'probe.lua'), LUA_BINARY_OFF_PROBE
+    probe: (sdkroot, script) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.lua'), LINK_OFF_PROBE === script ? LUA_LINK_OFF_PROBE : LUA_BINARY_OFF_PROBE
         .replace("print('BINARY-OFF", "if client.Upload ~= nil then\n" +
           "  code(function() return client:Upload():send('x') end)\nend\nprint('BINARY-OFF"))
       return run(mediaLua()!, ['probe.lua'], sdkroot)

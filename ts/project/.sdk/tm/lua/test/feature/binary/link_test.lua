@@ -10,7 +10,7 @@ local runner = require("test.runner")
 local support = require("test.feature.binary.binary_support")
 local link = require("test.feature.binary.link_support")
 local LinkFar = require("test.feature.binary.link_far")
-local BinaryHandle = require("utility.codec.handle")
+local _, BinaryHandle = pcall(require, "utility.codec.handle")
 local ascii = require("utility.ascii")
 local helpers = require("core.helpers")
 local sha = require("utility.sha")
@@ -356,7 +356,7 @@ end)
 add("read", "a file that is to be ready at a time is asked for again then", {}, function(s)
   s:plan({ holds = { { "say", 202, { ["retry-after"] = support.http_time(os.time() + 1) } } } })
   local _, h = s:on(s:client())
-  assert.are.equal(WHOLE, sum(soon(function() return assert(h:bytes()) end, 3)))
+  assert.are.equal(WHOLE, sum(soon(function() return assert(h:bytes()) end)))
   assert.are.equal("1,1", s:sigs())
 end)
 
@@ -778,6 +778,16 @@ for _, way in ipairs({ "read", "write" }) do
     end
   end)
 end
+
+
+add("write", "a call for a link is filed as what writes the slot, or as what stands for it", {}, function(s)
+  local ent = s:on(s:client())
+  for _, of in ipairs({ { "patch", "update", "patch" }, { false, "create", "create" }, { false, "load", "update" } }) do
+    local slot = { write = of[1] or nil, link = { write = { op = of[2], action = "x" } } }
+    local call = assert(BinaryHandle.new(ent, { take = slot }, "take"):_linked("write"))
+    assert.are.same({ op = of[3], action = "take" }, call.filed)
+  end
+end)
 
 
 add("write", "a write lets go of its file as it ends, before any collection", {}, function(s)
@@ -1380,8 +1390,11 @@ add("own", "what a supplied fetch gives that is no answer ends the call, and its
   said = { nil, "the cable is out" }
   refused(nil, read, "the cable is out")
   for kind, quoted in pairs({ ["image/png"] = false, ["text/plain"] = true }) do
-    said = { { status = 500, headers = { ["content-type"] = kind }, body = "what it says", unreadable = true } }
+    local gone, left = false, { "what it says" }
+    said = { { status = 500, headers = { ["content-type"] = kind }, unreadable = true,
+      body = function() return table.remove(left) end, cancel = function() gone = true end } }
     assert.are.equal(quoted, has_text("what it says", tostring(refused("binary_link_failed", read))), kind)
+    assert.is_true(gone, kind)
   end
 end)
 
@@ -1543,7 +1556,11 @@ local function limited(s)
       s:plan()
       assert(h:put(file(), { size = SIZE }))
       assert.are.equal(max == SIZE - 1 and 1 or 0, s:counts()[2])
-      assert.is_true(max == SIZE - 1 or has_text(FILE, s:asked()[1].body))
+      if max ~= SIZE - 1 then
+        -- A stream of its own is read whole first, so its request states a length.
+        assert.is_true(has_text(FILE, s:asked()[1].body))
+        assert.are.equal(tostring(#s:asked()[1].body), s:asked()[1].headers["content-length"])
+      end
     end
   end
   local none = BinaryHandle.new((s:on(client)), {}, "none")

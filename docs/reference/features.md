@@ -478,21 +478,26 @@ cancelled is never sent. What the signal is depends on the target:
 | `csharp` | a `CancellationToken` | the request in flight, and every wait |
 | `java`, `kotlin`, `scala` | a `Future`, cancelled once it is done | the request in flight (the asynchronous send), and every wait |
 | `swift` | a function answering `true` once cancelled; a `Task` bridges its own cancel to it with `withTaskCancellationHandler` | the request in flight, and every wait |
-| `py` | a `threading.Event`, or any object with `is_set()` | every wait |
-| `rb`, `php`, `perl`, `lua`, `elixir`, `clojure` | a function of no arguments answering `true` once cancelled | every wait |
-| `rust`, `c`, `cpp`, `zig`, `ocaml` | a function value answering `true` once cancelled, such as one over a flag another thread sets (`cancel_signal` in `c` and `zig`, `cancelSignal` in `cpp`) | every wait |
+| `py` | a `threading.Event`, or any object with `is_set()` | every wait, and a file transfer |
+| `rb`, `php`, `perl`, `lua`, `elixir`, `clojure` | a function of no arguments answering `true` once cancelled | every wait, and a file transfer |
+| `rust`, `c`, `cpp`, `zig`, `ocaml` | a function value answering `true` once cancelled, such as one over a flag another thread sets (`cancel_signal` in `c` and `zig`, `cancelSignal` in `cpp`) | every wait, and in `rust` and `c` a file transfer |
 
 In `ts` and `js` the signal is `ctrl.signal` on an entity operation,
 `fetchargs.ctrl.signal` on `direct()`, and `callopts.signal` on
 `stream()`.
 
-The default transports of `py`, `rb`, `php`, `perl`, `lua`, `rust`,
-`elixir` and `clojure` are synchronous, so a request already sent runs to
+The default transports of `py`, `rb`, `php`, `perl`, `lua`, `rust`, `c`,
+`elixir`, and `clojure` are synchronous, so a request already sent runs to
 its end; the call then fails as cancelled, even when the response was a
-success, and the next wait does not start. That is the most a synchronous
-transport can be given. In `c`, `cpp`, `zig` and `ocaml` the
+success, and the next wait does not start. In `cpp`, `zig`, and `ocaml` the
 transport is the caller's own `system.fetch`, which receives the signal in
 `fetchdef.signal` and is the caller's to stop.
+
+A [file transfer](#the-handle) that one of these default transports sends
+ends at the signal, without running to its end. In `perl`, `lua`, and `rust`
+that is when the next piece of the file moves, so the wait for a server that
+has gone silent lasts until a time limit ends it. In `rust`, an upload held in
+memory still runs to its end, and its call succeeds.
 
 A cancelled operation fails with an error whose `code` is
 `request_aborted`. In `ts` and `js` its `cause` is the signal's reason. Each

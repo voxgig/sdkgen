@@ -44,7 +44,7 @@ const TRANSPORTS: Record<string, Transport | { none: string, fetcher: string }> 
   php: { fetcher: 'php/utility/Fetcher.php', test: 'php/test/PipelineTest.php',
     follows: 'sdk', marks: [/CURLOPT_FOLLOWLOCATION, false/, /'follow_location' => 0/] },
   rb: { fetcher: 'rb/utility/fetcher.rb', test: 'rb/test/primary_utility_test.rb',
-    follows: 'sdk', marks: [/joined\(url, location\.strip\)/] },
+    follows: 'sdk', marks: [/follow_redirects\(ctx, fetch, fullurl, fetchdef\)/, /REDIRECT_MAX = 5/] },
   lua: { fetcher: 'lua/utility/fetcher.lua', test: 'lua/test/primary_utility_test.lua',
     follows: 'sdk', marks: [/redirect = false/, /url"\)\.absolute/] },
   perl: { fetcher: 'perl/utility/fetcher.pm', test: 'perl/t/primary_utility.t',

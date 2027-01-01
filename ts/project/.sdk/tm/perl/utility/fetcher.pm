@@ -547,7 +547,11 @@ sub _send_once {
 
   my $tiny = _http_client(%new_args);
   local $ProjectNameHTTPHandle::BARE = is_bare($fetchdef);
-  local $ProjectNameHTTPHandle::MOVED = $fetchdef->{moved};
+  my ($moved, $signal) = @{$fetchdef}{qw(moved signal)};
+  local $ProjectNameHTTPHandle::MOVED = $moved && sub {
+    die "request aborted\n" if ProjectNameHelpers::cancelled($signal);
+    return $moved->();
+  };
   # A file sent to a link is answered as a stream too: little of its answer is read.
   return _stream_once($tiny, $method, $fullurl, $opts, $fetchdef->{signal}, $limits->{idle}, !$download)
     if ($download || 'link' eq ($transfer->{via} // ''))

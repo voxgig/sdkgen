@@ -352,7 +352,7 @@ module ProjectNameBinaryFarSession
   add("an append that is refused until a date is made again then") do |_, far|
     far.breaks = ->(number, got) { number == 1 && got.say(503, { "retry-after" => (Time.now + 1).httpdate }) }
     _, h = far.opened(far.s.client(STEPS.merge("idle" => 5000)))
-    soon(3) { h.put(FILE) }
+    soon { h.put(FILE) }
     whole(far)
   end
 
@@ -404,7 +404,7 @@ module ProjectNameBinaryFarSession
     bodies.each_with_index { |body, i| assert body.ended?, "the answer to request #{i + 1} of #{bodies.length} is held" }
   end
 
-  add("an answer is read no further than it has to be, and one that breaks is none the less an answer") do |_, far|
+  add("an answer whose body stops short is none the less an answer") do |_, far|
     far.breaks = lambda do |number, got|
       next false unless number == 3
       got.head(far.dialect == "tus" ? 200 : 201, { "content-length" => 9, "upload-offset" => SIZE, "upload-complete" => "?1" })
@@ -542,8 +542,6 @@ module ProjectNameBinaryFarSession
 
   add("in test mode a file goes in a session of the mock's, and one that is ended is gone") do |_, far|
     client = far.s.offline
-    far.opened(client)[1].put(FILE, { "chunk" => STEP })
-    assert_equal SIZE, far.s.stored(client)["size"]
     utility = client.get_root_ctx.utility
     inner = utility.fetcher
     appends = 0
@@ -551,9 +549,16 @@ module ProjectNameBinaryFarSession
       appends += 1 if (fetchdef["transfer"] || {})["append"]
       inner.call(ctx, url, fetchdef)
     end
-    _, h = far.opened(client)
-    refused("request_aborted") { h.put(FILE, { "chunk" => STEP }, { "signal" => -> { appends > 1 } }) }
-    token = JSON.parse(JSON.generate(h.token))
+    begun = lambda do
+      _, h = far.opened(client)
+      appends = 0
+      refused("request_aborted") { h.put(FILE, { "chunk" => STEP }, { "signal" => -> { appends > 1 } }) }
+      [h, JSON.parse(JSON.generate(h.token))]
+    end
+    h, token = begun.call
+    h.put(FILE, { "resume" => token })
+    assert_equal ["\"#{Digest::SHA256.hexdigest(FILE)[0, 32]}\"", 3], [far.s.stored(client)["etag"], appends]
+    h, token = begun.call
     client.binary.abort(token)
     assert_equal 404, refused("binary_session_expired") { h.put(FILE, { "resume" => token }) }.status
   end

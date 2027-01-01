@@ -78,6 +78,22 @@ func linkSlots(sessions []string) []linkSlot {
 	return out
 }
 
+// The first of these slots that takes a file of any size at its own endpoint, by no link.
+func takesAny(writes []slot) (slot, bool) {
+	linked := []linkSlot{}
+	if has["indirect"] {
+		linked = linkSlots([]string{"graph", "google", "ietf", "tus"})
+	}
+	for _, one := range writes {
+		if !slices.ContainsFunc(linked, func(link linkSlot) bool {
+			return "write" == link.way && one.entity == link.entity && one.slot == link.slot.slot
+		}) {
+			return one, true
+		}
+	}
+	return slot{}, false
+}
+
 // The operations that move the slot's bytes themselves.
 func directOps(ref linkSlot) []string {
 	side, ops := "response", []string{"load"}

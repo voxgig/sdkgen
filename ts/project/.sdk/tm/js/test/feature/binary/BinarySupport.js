@@ -178,6 +178,14 @@ function linkSlots(sessions = []) {
 }
 
 
+// The first of these slots that takes a file of any size at its own endpoint, by no link.
+function takesAny(slots) {
+  const linked = has('indirect') ? linkSlots(['graph', 'google', 'ietf', 'tus']) : []
+  return slots.find(({ entity, slot }) => !linked.some((one) =>
+    'write' === one.way && entity === one.entity && slot === one.slot))
+}
+
+
 // The operations that move the slot's bytes themselves, each with the type it declares.
 function directWays(entity, slot, way) {
   const side = 'read' === way ? 'response' : 'body'
@@ -429,6 +437,7 @@ module.exports = {
   signature,
   stating,
   strange,
+  takesAny,
   tmpdir,
   TRANSFER_HEADERS,
   turnedOn,

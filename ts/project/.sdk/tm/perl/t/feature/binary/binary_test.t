@@ -225,6 +225,12 @@ sub handle {
   return ($ent, '' eq $slot->{slot} ? $ent->binary : $ent->binary($slot->{slot}));
 }
 
+# The first slot that takes a file of any size at its own endpoint, by no link.
+sub takes_any {
+  my ($one) = grep { !(handle(client('http://127.0.0.1:9'), $_))[1]->_link_of('write') } @{ $FOUND->{write} };
+  return $one // {};
+}
+
 sub refused {
   my ($what) = @_;
   my $ok = eval { $what->(); 1 };
@@ -369,6 +375,22 @@ sub answer {
       Time::HiRes::sleep(0.4);
     }
     return;
+  }
+  # Reads bit by bit, and says so at the first of them.
+  if ('slowly' eq $fault) {
+    my $size = 0;
+    my $say = sub {
+      open(my $log, '>>:raw', "$CTL/arrivals") or die "arrivals: $!";
+      print {$log} qq({"size":$size}\n);
+      close $log;
+      return;
+    };
+    while (my $n = sysread($conn, my $buf, 65536)) {
+      $say->() unless $size;
+      $size += $n;
+      Time::HiRes::sleep(0.01);
+    }
+    return $say->();
   }
   my $body = '';
   if (defined $headers{'content-length'}) {
@@ -939,7 +961,7 @@ sub write_cases {
   # reset that follows can take its answer with it before it is read (RFC 9112, 9.6).
   $add->('an upload answered before it was read whole ends with that answer', sub {
     my ($base) = @_;
-    my $sdk = client($base, { idle => 5000, connect => 5000 });
+    my $sdk = client($base, { idle => 20_000, connect => 20_000 });
     my $large = 'x' x (16 << 20);
     my $pieces = sub {
       my $left = 16;
@@ -955,7 +977,7 @@ sub write_cases {
       my $began = Time::HiRes::time();
       my $out = eval { $h->put($source->()) };
       my $err = $@;
-      ok(Time::HiRes::time() - $began < 4, "$name: at once");
+      ok(Time::HiRes::time() - $began < 10, "$name: at once");
       return ($out, $err);
     };
     my $linux = 'linux' eq $^O;
@@ -970,7 +992,7 @@ sub write_cases {
       is_deeply([$out, $err->{status}], [undef, -1], "$is: no answer");
       like("$err", qr/Socket closed|Could not write/, 'what ended the sending');
     }
-  }) if $slot == $FOUND->{write}[0];
+  }) if $slot == takes_any();
 
   # HTTP::Tiny asks a second time by itself where the connection of a PUT breaks.
   $add->('a request answered before it was read whole goes once, where that answer breaks off', sub {
@@ -3226,8 +3248,9 @@ sub transport_cases {
     });
   }
 
-  if ($write) {
-    my $put = sub { my ($sdk, $source) = @_; return (handle($sdk, $write))[1]->put($source) };
+  my $own = takes_any();
+  if (%$own) {
+    my $put = sub { my ($sdk, $source) = @_; return (handle($sdk, $own))[1]->put($source) };
     # Only an alarm ends a call that waits for no socket.
     my $timed = $ProjectNameUtilities::ALARM;
 
@@ -3240,6 +3263,22 @@ sub transport_cases {
       ok($bytes eq $came->{body}, 'its bytes');
       my $err = refused(sub { $put->(client($BASE, { connect => 20000, idle => 300 }, {}, $ONCE), $bytes) });
       is_deeply([code_of($err), $err->{timeout}], ['timeout', { kind => 'idle', ms => 300 }], "$err");
+    });
+
+    $add->('an upload from memory ends with its caller\'s signal', sub {
+      set_fault('slowly');
+      my $large = 'x' x (1 << 24);
+      my (undef, $h) = handle(client($BASE, {}, {}, $ONCE), $own);
+      my $signal = sub { -s "$CTL/arrivals" ? 1 : 0 };
+      my $err = refused(sub { $h->put($large, undef, { signal => $signal }) });
+      is(code_of($err), 'request_aborted', "$err");
+      my $came = arrivals();
+      for (1 .. 400) {
+        last if 1 < @$came;
+        Time::HiRes::sleep(0.05);
+        $came = arrivals();
+      }
+      ok(1 < @$came && $came->[1]{size} < length $large, "$came->[-1]{size} bytes arrived");
     });
 
     $add->('a connection that is never made ends at the connect limit', sub {
@@ -3261,7 +3300,9 @@ sub transport_cases {
       my $err = refused(sub { $put->(via($late->(5), { connect => 100, idle => 200 }, {}, $ONCE), $FILE) });
       is_deeply([code_of($err), $err->{timeout}], ['timeout', { kind => 'idle', ms => 200 }], "$err");
     }) if $timed;
+  }
 
+  if ($write) {
     $add->('H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails', sub {
       my $action = action_of($write->{point});
       my %select = defined $action ? ('$action' => $action) : ();

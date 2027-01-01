@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator
 from urllib.parse import SplitResult, parse_qsl, urljoin, urlsplit
 
 from projectname_sdk.core.binary_source import is_stream, read_once
+from projectname_sdk.core.control import signal_set
 from projectname_sdk.core.response import let_go
 from projectname_sdk.utility.option import feature_options
 from projectname_sdk.utility.plain import digits_number, wire_text
@@ -437,6 +438,13 @@ class _Timer:
         with self.lock:
             self.moved_at = time.monotonic()
 
+    # Called for each piece of a body held in memory before it goes: none does
+    # once the exchange has ended.
+    def told(self) -> None:
+        if self.expired is not None:
+            raise self.expired
+        self.moved()
+
     # The limit that runs now, and the seconds left of it.
     def remaining(self) -> tuple[str, int, float | None]:
         with self.lock:
@@ -452,9 +460,12 @@ class _Timer:
         return kind, ms, since + wait / 1000.0 - time.monotonic()
 
     def expire(self, kind: str, ms: int) -> Any:
+        return self.end(timeout_error(self.ctx, kind, ms))
+
+    def end(self, err: Any) -> Any:
         with self.lock:
             if self.expired is None:
-                self.expired = timeout_error(self.ctx, kind, ms)
+                self.expired = err
             return self.expired
 
 
@@ -540,8 +551,9 @@ def _ticking(body: Any, timer: _Timer) -> _TickingBody:
 # requests times the TCP connect and each socket read itself; the watch here
 # ends "connect" at the first byte moved either way (a request-body chunk
 # pulled, or the response headers), as every target can, so the limits read
-# the same everywhere. Each expiry fails the exchange with `timeout`. A
-# transport that `tells` of each piece of a body held in memory calls `timed`.
+# the same everywhere. Each expiry fails the exchange with `timeout`, and the
+# caller's signal ends it too. A transport that `tells` of each piece of a body
+# held in memory calls `timed`.
 def timed_transfer(ctx: ProjectNameContext, fetchdef: dict[str, Any],
                    send: Callable[[Any, dict[str, Any]], Any],
                    tells: bool = False) -> tuple[Any, Any]:
@@ -554,7 +566,7 @@ def timed_transfer(ctx: ProjectNameContext, fetchdef: dict[str, Any],
     unseen = len(held) if not tells and isinstance(held, (bytes, bytearray, str)) else 0
     timer = _Timer(ctx, connect, idle, -(-unseen // PIECE))
     fdef = dict(fetchdef)
-    fdef["timed"] = timer.moved if tells else True
+    fdef["timed"] = timer.told if tells else True
     fdef["limits"] = (connect / 1000.0 if 0 < connect else None,
                       idle / 1000.0 if 0 < idle else None)
     body = fdef.get("body")
@@ -589,12 +601,14 @@ def timed_transfer(ctx: ProjectNameContext, fetchdef: dict[str, Any],
     threading.Thread(target=run, daemon=True).start()
     while not done.is_set():
         kind, ms, left = timer.remaining()
-        if left is not None and left <= 0:
+        aborted = signal_set(fetchdef.get("signal"))
+        if aborted or left is not None and left <= 0:
             with lock:
                 landed["gone"] = True
                 if "out" in landed:
                     cancel_body(landed["out"][0])
-            return None, timer.expire(kind, ms)
+            return None, timer.end(ctx.make_error("request_aborted", "request aborted")) if aborted \
+                else timer.expire(kind, ms)
         done.wait(0.05 if left is None else min(left, 0.05))
 
     res, err = landed["out"]

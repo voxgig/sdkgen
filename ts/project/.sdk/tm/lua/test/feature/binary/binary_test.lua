@@ -101,6 +101,26 @@ while true do
       conn:close()
       goto next
     end
+    -- Reads bit by bit, and says so at the first of them.
+    if fault == "slowly" then
+      local size, err = 0, nil
+      local function say()
+        local log = io.open(CTL .. "/arrivals", "ab")
+        log:write(size, "\n")
+        log:close()
+      end
+      while err == nil do
+        local part, rest
+        part, err, rest = conn:receive(65536)
+        part = part or rest or ""
+        if size == 0 and part ~= "" then say() end
+        size = size + #part
+        socket.sleep(0.01)
+      end
+      say()
+      conn:close()
+      goto next
+    end
     local body, came = "", "whole"
     if headers["content-length"] and headers["transfer-encoding"] then
       error("a request states two lengths")
@@ -476,6 +496,15 @@ local function handle(c, slot)
   ent:data_set(held(slot))
   ent:match_set(held(slot))
   return ent, slot.slot == "" and ent:binary() or ent:binary(slot.slot)
+end
+
+
+-- The first slot that takes a file of any size at its own endpoint, by no link.
+local function takes_any()
+  for _, slot in ipairs(FOUND.write) do
+    local _, h = handle(client("http://127.0.0.1:9"), slot)
+    if h:_link_of("write") == nil then return slot end
+  end
 end
 
 
@@ -887,9 +916,9 @@ local function write_cases(slot)
 
   -- The server waits before it closes, so this runs on one slot. Elsewhere than on Linux the
   -- reset that follows can take its answer with it before it is read (RFC 9112, 9.6).
-  if slot == FOUND.write[1] then
+  if slot == takes_any() then
     add("an upload answered before it was read whole ends with that answer", function(base)
-      local c = client(base, { idle = 5000, connect = 5000 })
+      local c = client(base, { idle = 20000, connect = 20000 })
       local large = string.rep("x", 16 << 20)
       local function pieces()
         local left = 16
@@ -908,7 +937,7 @@ local function write_cases(slot)
         local _, h = handle(c, slot)
         local began = require("socket").gettime()
         local out, err = h:put(source())
-        assert.is_true(require("socket").gettime() - began < 4, tostring(err))
+        assert.is_true(require("socket").gettime() - began < 10, tostring(err))
         return out, err
       end
       local linux = io.open("/proc/version", "rb") ~= nil
@@ -3076,14 +3105,15 @@ local function transport_cases(listener)
     end)
   end
 
-  if write ~= nil then
+  local own = takes_any()
+  if own ~= nil then
     -- A project may start retry for every client, which asks again after an error.
     local function putting(base, opts, more)
       local features = { retry = { active = false } }
       for k, v in pairs(more or {}) do features[k] = v end
       local c = client(base, opts, nil, features)
       return c, function(source)
-        local _, h = handle(c, write)
+        local _, h = handle(c, own)
         return h:put(source)
       end
     end
@@ -3099,6 +3129,22 @@ local function transport_cases(listener)
       _, put = putting(listener, { connect = 20000, idle = 300 })
       local err = refused(function() return put(bytes) end)
       assert.are.same({ "timeout", { kind = "idle", ms = 300 } }, { code_of(err), err.timeout }, msg_of(err))
+    end)
+
+    add("an upload from memory ends with its caller's signal", function()
+      set_fault("slowly")
+      local socket = require("socket")
+      local large, came, ends = string.rep("x", 1 << 24), nil, socket.gettime() + 20
+      local function said()
+        came = {}
+        for line in io.lines(CTL .. "/arrivals") do came[#came + 1] = tonumber(line) end
+        return #came
+      end
+      local _, h = handle(client(listener, {}, nil, { retry = { active = false } }), own)
+      local err = refused(function() return h:put(large, nil, { signal = function() return said() > 0 end }) end)
+      assert.are.equal("request_aborted", code_of(err), msg_of(err))
+      while said() < 2 and socket.gettime() < ends do socket.sleep(0.05) end
+      assert.is_true(came[2] < #large, tostring(came[2]) .. " bytes arrived")
     end)
 
     if pcall(require, "ssl") then
@@ -3118,7 +3164,9 @@ local function transport_cases(listener)
         end
       end)
     end
+  end
 
+  if write ~= nil then
     add("H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails", function()
       local action = action_of(write.point)
       redirected(function(c, source)

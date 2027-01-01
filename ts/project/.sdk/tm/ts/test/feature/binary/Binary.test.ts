@@ -12,7 +12,7 @@ import { BaseFeature, ProjectNameSDK } from '../../..'
 import { atPath, finishes } from '../../utility/index'
 import {
   accessors, client, CONFIG, featured, handle, has, held, lacking, needs, partials, PROBE,
-  recording, refused, SET_HEADERS, sha, tmpdir, TRANSFER_HEADERS, unretried,
+  recording, refused, SET_HEADERS, sha, takesAny, tmpdir, TRANSFER_HEADERS, unretried,
 } from './BinarySupport'
 import type { Slot } from './BinarySupport'
 
@@ -4180,6 +4180,7 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
   const found = slots()
   const read = found.read[0]
   const write = found.write[0]
+  const own = takesAny(found.write)
   const multi = found.multipart[0]
   const media = String(read?.point?.response?.media || 'application/octet-stream')
   const FILE = Buffer.from('FILE-' + 'y'.repeat(995))
@@ -4445,7 +4446,7 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
     })
   }
 
-  if (null != write) {
+  if (null != own) {
     add('an upload answered before it was read whole ends with that answer', async () => {
       await contained(async () => {
         // More than the sockets take at once.
@@ -4458,7 +4459,7 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
         for (const [base, status] of [[earlyBase, 413], [earlyBase + '/done', 200]] as [string, number][]) {
           for (const source of sources) {
             const sdk = client(base)
-            const got = await handle(sdk, write).h.put(source(sdk)).then(() => 200, (err: any) => err.status)
+            const got: number = await handle(sdk, own).h.put(source(sdk)).then(() => 200, (err: any) => err.status)
             // Elsewhere than on Linux a reset can take the answer with it before it is read.
             ok(status === got || 'linux' !== process.platform && -1 === got, status + ' ' + got)
           }
@@ -4472,16 +4473,42 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
       const forms: [any, Buffer][] = [[bytes, bytes], [text, Buffer.from(text)], [new Blob([bytes]), bytes]]
       await Promise.all(forms.map(async ([form, content], i) => {
         const late = client(slowBase + '/late/' + i, { connect: 1000, idle: 20000 })
-        await handle(late, write).h.put(form)
+        await handle(late, own).h.put(form)
         const got = Buffer.concat(sent['/late/' + i])
         const head = got.subarray(0, got.indexOf('\r\n\r\n') + 4)
         ok(/\r\ncontent-length: 200000\r\n/i.test(head.toString('latin1')), head.toString('latin1'))
         ok(content.equals(got.subarray(head.byteLength)), 'form ' + i + ' arrived otherwise')
 
         const never = client(slowBase + '/never/' + i, { connect: 20000, idle: 300 })
-        const err = await refused(handle(never, write).h.put(form))
+        const err = await refused(handle(never, own).h.put(form))
         deepStrictEqual([err.code, err.timeout], ['timeout', { kind: 'idle', ms: 300 }])
       }))
+    })
+
+    add('an upload from memory ends with its caller\'s signal', async () => {
+      const Net = await import('node:net')
+      const stop = new AbortController()
+      const large = new Uint8Array(1 << 24)
+      let took = 0
+      // Reads bit by bit, and has the call cancelled by the first of them.
+      const slowly = Net.createServer((socket: any) => {
+        socket.on('error', () => undefined)
+        socket.on('data', (data: Buffer) => {
+          took += data.byteLength
+          stop.abort()
+          socket.pause()
+          setTimeout(() => socket.resume(), 10)
+        })
+      })
+      const ended = new Promise((resolve) =>
+        slowly.on('connection', (socket: any) => socket.on('close', resolve)))
+      await new Promise<void>((resolve) => slowly.listen(0, '127.0.0.1', resolve))
+      const sdk = client('http://127.0.0.1:' + (slowly.address() as AddressInfo).port)
+      const err = await refused(handle(sdk, own).h.put(large, undefined, { signal: stop.signal }))
+      strictEqual(err.code, 'request_aborted')
+      await ended
+      slowly.close()
+      ok(took < large.byteLength, took + ' bytes arrived')
     })
 
     add('a connection that is never made ends at the connect limit', async () => {
@@ -4491,7 +4518,7 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
         const forms = [FILE, ...has('stream') ?
           [sdk.binary.stream((async function* () { yield FILE })(), { size: FILE.byteLength })] : []]
         for (const form of forms) {
-          const err = await refused(handle(sdk, write).h.put(form))
+          const err = await refused(handle(sdk, own).h.put(form))
           deepStrictEqual([err.code, err.timeout], ['timeout', { kind: 'connect', ms: 300 }])
         }
       }
@@ -4499,9 +4526,9 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
 
     add('a supplied fetch has the time that an upload from memory may take', async () => {
       const late = scripted(() => sleep(400).then(() => json('{"id":"p1"}')))
-      await handle(via(late.fetch, { connect: 100, idle: 20000 }), write).h.put(FILE)
+      await handle(via(late.fetch, { connect: 100, idle: 20000 }), own).h.put(FILE)
       const never = scripted(() => new Promise(() => undefined))
-      const err = await refused(handle(via(never.fetch, { connect: 100, idle: 200 }), write).h.put(FILE))
+      const err = await refused(handle(via(never.fetch, { connect: 100, idle: 200 }), own).h.put(FILE))
       deepStrictEqual([err.code, err.timeout], ['timeout', { kind: 'idle', ms: 200 }])
     })
   }

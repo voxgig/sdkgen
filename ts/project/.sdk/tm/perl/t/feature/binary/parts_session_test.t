@@ -829,7 +829,7 @@ add('a completion that the API puts off until a date is asked for again then', s
   my (undef, $s) = @_;
   my $ent = $s->opened($s->client);
   $s->says(on(complete => 1, sub { status(202, { 'retry-after' => header_time(1) })->(@_) }));
-  soon(sub { $ent->send($FILE) }, 3);
+  soon(sub { $ent->send($FILE) });
   came($s, 'a file', $s->flow, 'complete');
 }, needs => [':complete']);
 

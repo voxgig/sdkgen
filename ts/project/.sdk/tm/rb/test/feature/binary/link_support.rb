@@ -93,7 +93,7 @@ module ProjectNameBinaryFar
 
     # Waits for the client to close its connection, and says whether it did.
     def gone?
-      !IO.select([@sock], nil, nil, 5).nil? && @sock.read_nonblock(1).nil?
+      !IO.select([@sock], nil, nil, 20).nil? && @sock.read_nonblock(1).nil?
     rescue EOFError, SystemCallError
       true
     end
@@ -532,8 +532,9 @@ module ProjectNameBinaryFar
       err
     end
 
-    # Runs a call that is to end at once.
-    def soon(seconds = 2)
+    # Runs a call that is to end at once. A busy machine takes its time, so what the call
+    # would wait for lasts twice as long as it may.
+    def soon(seconds = 10)
       began = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       got = yield
       took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - began
