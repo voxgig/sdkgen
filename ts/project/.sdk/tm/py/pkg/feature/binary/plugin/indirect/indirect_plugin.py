@@ -207,9 +207,8 @@ class _LinkCall:
         call, transfer = self._call, self._transfer
         entity, args = call["entity"], (opts or {}).get("args")
         if args is not None and not isinstance(args, dict):
-            raise entity._entctx.make_error("request_args_invalid", "The args option is a plain "
-                                            "object: the fields that the operation which answers "
-                                            "the link takes.")
+            raise entity._entctx.make_error("request_args_invalid", "The args option is a dict: the "
+                                            "fields that the operation which answers the link takes.")
         transfer.update(
             via="link", filed=call["filed"], held=self._token is not None or not self._asks(),
             linking=lambda point: 0 < len(self._facts(point)),

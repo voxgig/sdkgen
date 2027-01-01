@@ -898,6 +898,19 @@ def _(s):
     assert FILE == _file(path) and ["bytes=1000-69999"] == [req.headers["range"] for req in s.took]
 
 
+@OWN.add("the token that its error carries names it masked, and goes on in another client", "fs", "resume")
+def _(s):
+    path, s.holds = os.path.join(s.dir, "own.bin"), lambda _n, at: at.cut()
+    err = refused(lambda: s.client({"attempts": 1}).binary.link(s.url).save(path, {"keepPartial": True}),
+                  "binary_truncated")
+    token = json.loads(json.dumps(err.resume))
+    assert token["url"] and signature(1) not in token["url"]
+    s.holds = None
+    s.clear()
+    s.client().binary.link(s.url).save(path, {"resume": token})
+    assert FILE == _file(path) and ["bytes=1000-69999"] == [req.headers["range"] for req in s.took]
+
+
 SLOTS = link_slots()
 RAN = {"indirect": {"ran": 0, "failed": 0}, "link": {"ran": 0, "failed": 0}}
 WITHOUT = None if has("indirect") else "this SDK does not have the indirect plugin active"
