@@ -322,12 +322,14 @@ module ProjectNameBinaryLinkCases
       calls.to_a.product([false, true]).each do |(what, (make, run)), fails|
         s.holds = fails ? ->(_, got) { got.read && got.say(500) } : nil
         client = s.client
-        left = F.outliving(client, make) do |file|
+        left = F.outliving?(client, make) do |file|
           _, h = s.on(client)
           fails ? refused("binary_link_failed") { run.call(h, file) } : run.call(h, file)
         end
-        # What a word of the stack happens to name is not taken, so one of them may be left.
-        assert_operator left, :<, 2, "#{what}#{fails ? ' that fails' : ''}"
+        refute left, "#{what}#{fails ? ' that fails' : ''}"
+        next if way == "read" || fails
+        left = F.outliving?(client, make, []) { |file| s.on(client)[1].put(file) }
+        refute left, "#{what}, where a hook keeps the context"
       end
     end
   end

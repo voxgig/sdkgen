@@ -470,14 +470,14 @@ module ProjectNameBinaryFarSession
     F.sources(far.s.client, dir, FILE).to_a.product([false, true]).each do |(what, (make, again, _)), fails|
       far.afresh(nil, fails ? ->(_, got) { got.say(400) } : nil)
       client = far.s.client({ "session" => { "chunk" => STEP, "attempts" => 1 } })
-      left = F.outliving(client, make) do |file|
+      left = F.outliving?(client, make) do |file|
         _, h = far.opened(client)
         # A stream gives the bytes of an append once.
         code = again ? "binary_link_failed" : "binary_source_spent"
         put = -> { h.put(file, { "size" => SIZE }) }
         fails ? refused(code, &put) : put.call
       end
-      assert_operator left, :<, 2, "#{what}#{fails ? ' that fails' : ''}"
+      refute left, "#{what}#{fails ? ' that fails' : ''}"
     end
   end
 

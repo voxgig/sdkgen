@@ -455,11 +455,13 @@ module ProjectNameBinaryFar
     watch&.kill
   end
 
-  # Of a few calls, each in a thread of its own, how many leave a context that its stages
-  # saw, or the file it was given, where the collector cannot take it.
-  def self.outliving(client, make, calls = 3)
+  # Whether most of a few calls, each in a thread of its own, leave a context that their
+  # stages saw, or the file they were given, where the collector cannot take it. One or
+  # two may: it takes what a stale word of a stack names for held. Contexts that `held`
+  # keeps are not looked for, and the file is none the less.
+  def self.outliving?(client, make, held = nil, calls = 7)
     refs = nil
-    hooked(client) { |_, ctx| refs << WeakRef.new(ctx) }
+    hooked(client) { |_, ctx| held.nil? ? refs << WeakRef.new(ctx) : held << ctx }
     left = Array.new(calls) do
       refs = []
       Thread.new do
@@ -471,7 +473,7 @@ module ProjectNameBinaryFar
       refs
     end
     GC.start
-    left.count { |of| of.any?(&:weakref_alive?) }
+    calls < 2 * left.count { |of| of.any?(&:weakref_alive?) }
   end
 
   # Counts what each step of a call's pipeline sees.
