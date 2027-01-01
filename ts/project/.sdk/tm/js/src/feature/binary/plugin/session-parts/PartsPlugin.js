@@ -49,9 +49,20 @@ function sessionOf(entity) {
 }
 
 
+// The arguments of an operation's endpoints.
+function argsOf(entity, op) {
+  const points = entity._entctx.config.entity[op.entity ?? entity.name]?.op?.[op.op]?.points || []
+  return points.filter((point) => (op.action ?? '') === (point.select?.$action ?? ''))
+    .flatMap((point) => ARGUMENTS.flatMap((kind) => point.args?.[kind] || []))
+}
+
+
+// The operations of an upload, and the plain load of its entity with what that requires.
 function operations(entity) {
   const { part, complete, abort, held } = sessionOf(entity)
-  return [part, complete, abort, held].filter((op) => null != op)
+  const load = { op: 'load' }
+  load.args = argsOf(entity, load).filter((arg) => true === arg.reqd).map((arg) => arg.name)
+  return [part, complete, abort, held, load].filter((op) => null != op)
 }
 
 
@@ -71,15 +82,22 @@ function keyOf(entity) {
 // The key of the record that an entity stands for, which its match names first.
 function recordKey(entity) {
   const { name, field } = keyOf(entity)
-  return [entity._match?.[name], entity._data?.[field], entity._data?.[name]].find(scalar)
+  return [entity._match?.[name], entity._data?.[field]].find(scalar)
 }
 
 
-// The value at a path of the session's record, where the entity or its match has
-// one. A token holds each under the whole of its path.
+// The record that an entity holds, unless its match names another.
+function recordOf(entity) {
+  const key = entity._data?.[keyOf(entity).field]
+  return !scalar(key) || String(key) === String(recordKey(entity)) ? entity._data : undefined
+}
+
+
+// The value at a path of the session's record, from the entity or else from what a load
+// told. A token holds each under the whole of its path.
 function recordValue(entity, path, told) {
   const key = path === keyOf(entity).field ? recordKey(entity) : undefined
-  return key ?? [entity._data, entity._match, told]
+  return key ?? [recordOf(entity), told]
     .map((from) => from?.[path] ?? valueAt(path, from, undefined)).find((value) => null != value)
 }
 
@@ -93,31 +111,27 @@ function fixedPart(entity, told) {
 
 
 // The size of the parts that an upload has begun with, which the rest of it keeps.
-function begun({ part, offset, parts, resumed }) {
-  return true === resumed || 0 < (offset ?? 0) || 0 < (parts?.length ?? 0) ? part : undefined
+function begun({ part, offset, resumed }) {
+  return true === resumed || 0 < (offset ?? 0) ? part : undefined
 }
 
 
-// The endpoints' arguments of one name, each with whether a call must give it.
+// Whether a call must give an argument, for each endpoint that takes one of that name.
 function argsNamed(entity, op, name) {
-  const points = entity._entctx.config.entity[op.entity ?? entity.name]?.op?.[op.op]?.points || []
-  return points.filter((point) => (op.action ?? '') === (point.select?.$action ?? ''))
-    .flatMap((point) => ARGUMENTS.flatMap((kind) => (point.args?.[kind] || [])
-      .filter((arg) => name === arg.name)
-      .map((arg) => 'params' === kind || true === arg.reqd)))
+  return argsOf(entity, op).filter((arg) => name === arg.name).map((arg) => true === arg.reqd)
 }
 
 
 // What the caller gave for an argument that the session leaves open. One that the
 // operation requires can also stand in the record, or in what opened the upload.
 function argOf(entity, state, op, name) {
-  if (null == op.entity && name === keyOf(entity).name) {
+  if (name === keyOf(entity).name) {
     return recordKey(entity)
   }
   const given = entity._match?.[name] ?? state.given?.[name]
   const required = argsNamed(entity, op, name)
   return given ?? (0 === required.length || required.includes(true) ?
-    entity._data?.[name] ?? state.sent?.[name] : undefined)
+    recordOf(entity)?.[name] ?? state.sent?.[name] : undefined)
 }
 
 
@@ -291,8 +305,7 @@ class PartsWay {
   #failed(err) {
     const status = Number(err?.status)
     const link = String(err?.code).startsWith('binary_link_')
-    if (true !== this.#heard.sent || 'request_aborted' === err?.code ||
-      !(passing(err) || (!link && [404, 410].includes(status)))) {
+    if (true !== this.#heard.sent || !(passing(err) || (!link && [404, 410].includes(status)))) {
       throw err
     }
     this.#failures++
@@ -321,17 +334,11 @@ class PartsWay {
 
   // Loads the session once where the entity lacks one of these values.
   async #reach(paths) {
-    const { entity, state } = this.#to
-    if (true !== this.#session.loads || paths.every((path) => null != recordValue(entity, path))) {
-      return
+    const { entity } = this.#to
+    if (true === this.#session.loads && paths.some((path) => null == recordValue(entity, path))) {
+      const args = argsOf(entity, { op: 'load' }).map((arg) => arg.name)
+      this.#record = (await this.#ask('load', this.#args({ op: 'load', args })))._data
     }
-    const load = { op: 'load' }
-    const points = entity._entctx.config.entity[entity.name].op.load.points
-    const names = points.filter((point) => null == point.select?.$action)
-      .flatMap((point) => ARGUMENTS.flatMap((kind) => point.args?.[kind] || []))
-      .map((arg) => arg.name)
-    this.#record = (await this.#ask('load', present(names.map((name) =>
-      [name, argOf(entity, state, load, name)]))))._data
   }
 
 
@@ -498,7 +505,7 @@ class PartsWay {
   #control() {
     const { ctrl } = this.#to
     const heard = {}
-    return { ...innerCtrl(this.ctx, ctrl), throw: true, err: undefined, paging: undefined,
+    return { ...innerCtrl(this.ctx, ctrl), throw: true, paging: undefined,
       ...(null == ctrl?.explain ? {} : { explain: ctrl.explain }), [HEARD]: heard }
   }
 
@@ -565,8 +572,7 @@ class PartsWay {
     const { part, held, complete } = this.#session
     const heard = this.#heard
     const status = Number(refusal?.status)
-    if (true !== heard.sent || !(400 <= status && status < 500) || passing(refusal) ||
-      UNEXPLAINED.includes(status)) {
+    if (!(400 <= status && status < 500) || passing(refusal) || UNEXPLAINED.includes(status)) {
       throw refusal
     }
     if (0 < this.#lacked.length) {
@@ -604,14 +610,13 @@ class PartsWay {
   // The API's own list of the parts. Each page holds one at least, which bounds how
   // many are asked for.
   async #listed(held) {
-    const { state } = this.#to
     const control = this.#control()
     const args = this.#args(held)
     const records = []
-    for (let left = Math.ceil(this.#size / state.part); 0 <= left; left--) {
+    for (let asked = 0; asked < this.#count(); asked++) {
       const page = [await this.#ask('held', args, undefined, control)].flat()
       records.push(...page.map((one) => one.data()))
-      if (0 === page.length || true !== control.paging?.hasMore) {
+      if (true !== control.paging?.hasMore) {
         break
       }
     }
@@ -630,28 +635,27 @@ class PartsWay {
 
 
 // An upload begins with a create, or goes on with the record that a load finds, and
-// its other operations take what either was given.
+// its other operations take what either was given, but for the key of that call.
 function found(ctx, state) {
   const { entity, op, point, reqdata, result, spec } = ctx
   if (!['create', 'load'].includes(op?.name) || null != point?.select?.$action) {
     return state
   }
   const { name, field } = keyOf(entity)
-  const key = [result.resdata?.[field], result.resdata?.[name]].find(scalar)
-  const of = null == key ? undefined : String(key)
+  const key = result.resdata?.[field]
+  const of = scalar(key) ? String(key) : undefined
+  const args = ['query', 'header', 'cookie'].flatMap((kind) => callArgs(ctx, kind))
   const own = keyHeader(ctx).toLowerCase()
-  const given = present([
-    ...Object.entries(spec?.params || {}),
-    ...['query', 'header', 'cookie'].flatMap((kind) => callArgs(ctx, kind))
-      .filter(({ wire }) => own !== wire.toLowerCase())
-      .map(({ name: arg, val }) => [arg, val]),
-  ])
+  const keys = args.filter(({ wire }) => own === wire.toLowerCase()).map((arg) => arg.name)
+  const given = present([...Object.entries(spec?.params || {}),
+    ...args.map(({ name: arg, val }) => [arg, val])]
+    .filter(([arg]) => !keys.includes(arg)))
   if ('create' === op.name) {
     // A match from before this create would name another record.
-    if (null != key && null != entity._match?.[name]) {
+    if (null != of && null != entity._match?.[name]) {
       entity._match = { ...entity._match, [name]: key }
     }
-    const names = operations(entity).flatMap((one) => one.args || [])
+    const names = operations(entity).flatMap((one) => one.args || []).filter((one) => !keys.includes(one))
     return { of, given, sent: present(names.map((one) => [one, reqdata?.[one]]), (it) => null != it) }
   }
   if (null != of && null != state.of && of !== state.of) {
