@@ -283,9 +283,11 @@ main: kit: feature: binary: {
       needs: {}
       path: [
         'src/feature/binary/plugin/session-parts/'
+        'feature/binary/plugin/session-parts/'
       ]
       def: ts: { binarySessionParts: 'src/feature/binary/plugin/session-parts/PartsPlugin.ts' }
       def: js: { binarySessionParts: 'src/feature/binary/plugin/session-parts/PartsPlugin.js' }
+      def: rb: { ProjectNameBinarySessionPartsPlugin: 'feature/binary/plugin/session-parts/parts_plugin.rb' }
     }
   }
 

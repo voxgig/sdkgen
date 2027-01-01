@@ -104,6 +104,10 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     fallback || "id"
   end
 
+  # What the far end of an upload in parts reads: each file by its slot's key, each
+  # entity's records, and the parts of an upload.
+  attr_reader :bytes, :records, :uploads
+
   def self.mint_id
     "%04x%04x%04x%04x" % [rand(0x10000), rand(0x10000), rand(0x10000), rand(0x10000)]
   end
@@ -175,7 +179,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         m[1].split('.', -1).reverse.reduce(data) { |out, seg| { seg => out } }
       }
 
-      respond = ->(status, data, extra) {
+      respond = ->(status, data, extra = nil) {
         payload = envelope.call(data)
         out = {
           "status" => status,
@@ -191,6 +195,10 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
       if url.start_with?(LINK_ORIGIN) || (ProjectNameUtilities.transfer_of(fctx, _fetchdef) || {})["leg"] == true
         return test_self.link_answer(fctx, url, _fetchdef, data)
       end
+
+      far = test_self.parts_far(fctx)
+      told = far&.fetch("answer")&.call(test_self, fctx, _fetchdef, respond, data)
+      return told == :body ? nil : told unless told.nil?
 
       # What an operation answers, with the links that its point hands out.
       handing = ->(out) {
@@ -266,6 +274,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
           ProjectNameTestFeature.own_id_fields(fctx.config, op.entity).each do |id_field|
             ent[id_field] = id if ent[id_field].nil?
           end
+          far&.fetch("opened")&.call(test_self, fctx, ent)
           ProjectNameStruct.setprop(entmap, id, ent)
           ProjectNameStruct.delprop(ent, "$KEY")
           out = ProjectNameStruct.clone(ent)
@@ -706,8 +715,9 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     file = file_sent(fetchdef["headers"], field, data)
     return ProjectNameTestFeature.text_answer(400, "Bad Request", "The form holds no file.") if file.nil?
     stored = tagged({ "data" => file["data"], "type" => file["type"].empty? ? OCTET : file["type"] })
-    @bytes[key] = stored
-    ProjectNameTestFeature.bytes_answer(200, "OK", { "etag" => stored["etag"] })
+    headers = parts_far(ctx)&.fetch("takes")&.call(self, ctx, stored)
+    @bytes[key] = stored if headers.nil?
+    ProjectNameTestFeature.bytes_answer(200, "OK", { "etag" => stored["etag"] }.merge(headers || {}))
   end
 
   # A multipart write fills a slot per binary field, named for the field; a

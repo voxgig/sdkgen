@@ -3323,7 +3323,8 @@ class ProjectNameBinarySessionTest < Minitest::Test
         nil
       end
       create = ((T::CONFIG["entity"][ename]["op"] || {}).dig("create", "points") || [])[0]
-      next if create.nil? || dialect.nil?
+      # An upload in parts has a suite of its own.
+      next if create.nil? || [nil, "parts"].include?(dialect)
       out << { "entity" => ename, "accessor" => accessor, "dialect" => dialect,
         "path" => "/" + (create["parts"] || []).join("/") }
     end

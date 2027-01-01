@@ -210,8 +210,8 @@ end
 # turn, and is spent the moment a slice it fed fails.
 class ProjectNameBinarySessionCursor
   # Each of `taps` takes every byte once and in order, however often it is read.
-  attr_reader :source, :taps
-  attr_accessor :prefix, :failed
+  attr_reader :source
+  attr_accessor :prefix, :failed, :taps
 
   def initialize(source)
     @source = source
