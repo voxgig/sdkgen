@@ -888,11 +888,12 @@ if (has_feature('timeout')) {
       ok($took < 4, "$says a call in a callback leaves the limit around it: $took seconds for 0.3");
     }
 
-    # A refresh of the secrets feature may outlive the limit of its call.
+    # A refresh of the secrets feature may outlive the limit of its call. One that the
+    # alarm ends is given long, since a busy machine can ring late.
     for my $dies (0, 1) {
       local $SIG{ALRM} = sub { $rang++; die "theirs\n" if $dies };
       $rang = 0;
-      my $ends = Time::HiRes::time() + 0.3;
+      my $ends = Time::HiRes::time() + ($dies ? 5 : 1);
       my $refresh = sub { while (0 < (my $wait = $ends - Time::HiRes::time())) { select(undef, undef, undef, $wait) } };
       Time::HiRes::alarm(0.15);
       my $timely = eval {
