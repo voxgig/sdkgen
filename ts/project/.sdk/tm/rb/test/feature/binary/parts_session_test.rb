@@ -1,9 +1,8 @@
 # ProjectName SDK binary feature: a file that an entity sends in numbered parts
 #
-# What the shared cases cannot say: streams and files on a disk, requests on a socket, a
-# call given up on, threads, memory, and what a program runs by hand in test mode. Every
-# upload of this SDK goes to a server that is the API, and to one that is the storage
-# its links lead to.
+# What the shared cases cannot say: streams and files on a disk, requests on a socket, a call
+# given up on, threads, memory, and what a program runs by hand in test mode. Every upload of
+# this SDK goes to a server that is the API, and to one that is the storage of its links.
 require_relative "link_support"
 require_relative "parts_uploads"
 
@@ -598,6 +597,63 @@ module ProjectNameBinaryFarParts
     err = H.refused { ent.send(FILE, nil, control) }
     assert_equal err.message, control["explain"]["err"]["message"]
     assert_same ent, ent.create(s.opening, control)
+  end
+
+  add("an upload that has begun keeps the size of its parts, whatever the chunk of a later call",
+      more: { "size" => { "max" => 5000 } }) do |_, s|
+    ent = s.opened(s.client({ "session" => { "attempts" => 1 } }))
+    s.says = ->(role, n, got) { role == "part" && n == 2 && got.read && got.say(500) }
+    H.refused { ent.send(FILE, { "chunk" => PART }) }
+    ent.send(FILE, { "chunk" => 700 })
+    assert_equal [[PART, PART, 600], true], [s.sizes, FILE == s.file]
+  end
+
+  add("a completion that lists no part goes again alone once every part is there", :complete,
+      more: { "session" => { "complete" => { "list" => nil, "item" => nil } } }) do |_, s|
+    ent = s.opened(s.client({ "session" => { "attempts" => 1 } }))
+    s.says = ->(role, n, got) { role == "complete" && n == 1 && got.read && got.say(500) }
+    H.refused { ent.send(FILE) }
+    ent.send(FILE)
+    assert_equal [s.flow + ["complete"], true], [s.roles, FILE == s.file]
+  end
+
+  add("a completion that the API puts off until a date is asked for again then", :complete) do |_, s|
+    ent = s.opened(s.client)
+    s.says = lambda do |role, n, got|
+      role == "complete" && n == 1 && got.read && got.say(202, { "retry-after" => (Time.now + 1).httpdate })
+    end
+    soon(3) { ent.send(FILE) }
+    assert_equal [s.flow + ["complete"], true], [s.roles, FILE == s.file]
+  end
+
+  add("a token of an upload that has every part sends none") do |_, s|
+    client = s.client
+    ent = s.opened(client)
+    ent.send(FILE)
+    other = s.fresh(client).resume(ent.token)
+    s.clear
+    other.send(FILE)
+    assert_equal [s.flow(0), true], [s.roles, FILE == s.file]
+  end
+
+  add("the match of a token gives an entity its key and what found it, and its record the rest") do |_, s|
+    client = s.client
+    token = s.opened(client).token
+    ent = s.fresh(client).resume(token)
+    taken = U.operations(s.entity).flat_map do |op|
+      (op["args"] || []) & U.points_of(s.entity, op).flat_map { |point| U.arguments_of(point) }.map { |arg| arg["name"] }
+    end
+    assert_equal token["match"].slice(U.key_of(s.entity)["name"], *taken), ent.match_get
+    assert_equal token["match"], ent.data_get.slice(*token["match"].keys)
+  end
+
+  add("a token of an upload ends nothing at a link, and the refusal names the operation that does") do |_, s|
+    client = s.client
+    token = s.opened(client).token
+    op, action = (s.facts["abort"] || {}).values_at("op", "action")
+    given = action.nil? ? "" : "{ \"$action\" => \"#{action}\" }"
+    says = op.nil? ? "its API has no operation that gives it up" : "call its #{op}(#{given}) to give it up"
+    refused("binary_resume_invalid", says) { client.binary.abort(token) }
   end
 
   add("a token names its upload, also where no operation takes the key") do |_, s|

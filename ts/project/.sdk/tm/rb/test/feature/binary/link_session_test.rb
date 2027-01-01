@@ -172,7 +172,8 @@ module ProjectNameBinaryFarSession
       end
       assert_same ent, h.put(make.call), what
       assert_equal 3, whole(far).length, what
-      assert_equal [SIZE, nil], [h.info["size"], h.token], what
+      told = %w[google graph].include?(far.dialect) ? { "id" => "far-1", "name" => "take.bin" } : nil
+      assert_equal [SIZE, told, nil], [h.info["size"], h.info["answer"], h.token], what
       s.took.each do |got|
         bare(got, *SENT)
         assert got.length || %w[GET HEAD].include?(got.method), "#{what}: a #{got.method} states no length"
@@ -226,15 +227,32 @@ module ProjectNameBinaryFarSession
     assert_operator far.nth(1).at, :>=, h.token["offset"]
   end
 
+  add("a source that breaks says why, whatever the transport says", "stream") do |_, far|
+    fetch = lambda do |url, fetchdef|
+      res, err = ProjectNameUtilities::DefaultHttpFetch.call(url, fetchdef)
+      [res, err.nil? ? nil : RuntimeError.new("the pipe broke")]
+    end
+    client = far.s.client(STEPS, {}, { "system" => { "fetch" => fetch } })
+    fails = F::Source.new(FILE)
+    fails.define_singleton_method(:read) { |*args| @at > 100000 ? raise(IOError, "the disk is gone") : super(*args) }
+    refused("binary_source_refused", "failed while it was sent") do
+      far.opened(client)[1].put(client.binary.stream(fails, { "size" => SIZE }))
+    end
+  end
+
   add("a stream is read once, so what an append loses of it another file has to bring", "stream") do |_, far|
     client = far.s.client(STEPS)
-    far.afresh(->(_) { 1000 }, ->(_, _) { true })
-    _, h = far.opened(client)
-    refused("binary_source_spent") { h.put(client.binary.stream(F::Source.new(FILE), { "size" => SIZE })) }
-    far.mend
-    token = JSON.parse(JSON.generate(h.token))
-    far.again(client, token).put(FILE, { "resume" => token })
-    whole(far)
+    # Of the first append its answer is lost; of the second it says how much was taken.
+    [[0, ->(_, _) { true }], [1000, nil]].each do |offset, breaks|
+      far.afresh(->(_) { 1000 }, breaks)
+      _, h = far.opened(client)
+      refused("binary_source_spent") { h.put(client.binary.stream(F::Source.new(FILE), { "size" => SIZE })) }
+      far.mend
+      token = JSON.parse(JSON.generate(h.token))
+      assert_equal offset, token["offset"]
+      far.again(client, token).put(FILE, { "resume" => token })
+      whole(far)
+    end
   end
 
   add("an append whose answer is lost or late, or that is cut in two, goes on from what the session has") do |dir, far|
@@ -254,11 +272,40 @@ module ProjectNameBinaryFarSession
     end
   end
 
+  add("what an append is refused with is told of, in the far end's own words") do |_, far|
+    says = ->(_, got) { got.say(400, { "content-type" => "application/json" }, '{"error":"no such take"}') }
+    far.afresh(->(_) { 0 }, says)
+    _, h = far.opened(far.s.client({ "session" => { "chunk" => STEP, "attempts" => 1 } }))
+    assert_equal 400, refused("binary_link_failed", "no such take") { h.put(FILE) }.status
+  end
+
+  add("an append that is refused until a date is made again then") do |_, far|
+    far.breaks = ->(number, got) { number == 1 && got.say(503, { "retry-after" => (Time.now + 1).httpdate }) }
+    _, h = far.opened(far.s.client(STEPS.merge("idle" => 5000)))
+    soon(3) { h.put(FILE) }
+    whole(far)
+  end
+
+  add("a session that says it is complete before a byte of the call's went is refused", of: ["ietf"]) do |_, far|
+    far.s.holds = lambda do |_, got|
+      got.say(204, { "upload-draft-interop-version" => "11", "upload-offset" => 5, "upload-complete" => "?1" })
+    end
+    _, h = far.opened(far.s.client(STEPS))
+    refused("binary_session_conflict", "held a whole file") { h.put(FILE) }
+    assert_nil h.token
+  end
+
   add("a call given up on ends at once, and leaves what it has to another client") do |_, far|
     s = far.s
+    ends = H.in_future(3600)
+    s.states = ->(_) { { "expires" => ends } }
     token = halved(far, far.opened(s.client(STEPS))[1])
-    assert_equal SIZE, token["size"]
+    assert_equal [SIZE, ends], token.values_at("size", "expires")
+    assert_equal %w[binary$ dialect entity expires match offset sha256 size slot url], token.keys.sort
     assert_includes token["url"], H.signature(1)
+    # Taken up again, it still ends when its link said.
+    token = halved(far, far.again(s.client(STEPS), token), { "resume" => token })
+    assert_equal ends, token["expires"]
     nxt = far.again(s.client(STEPS), token)
     nxt.put(FILE, { "resume" => token })
     whole(far)
@@ -278,16 +325,7 @@ module ProjectNameBinaryFarSession
 
   add("the answers are let go, whatever a transport of the program's own leaves") do |_, far|
     client = far.s.client({ "session" => { "chunk" => STEP, "attempts" => 1 } })
-    utility = client.get_root_ctx.utility
-    inner = utility.fetcher
-    bodies = []
-    utility.fetcher = lambda do |ctx, url, fetchdef|
-      res, err = inner.call(ctx, url, fetchdef)
-      next [res, err] if res.nil? || !url.start_with?(far.s.far)
-      text = res["stream"].nil? ? res["body"].to_s : res["stream"].to_enum(:each).to_a.join
-      bodies << F::Source.new(text.b + (" " * 200000))
-      [res.merge("stream" => bodies.last, "body" => nil), err]
-    end
+    bodies = F.left(client, far.s.far)
     _, h = far.opened(client)
     token = nil
     h.put(FILE, nil, { "progress" => ->(_) { token ||= h.token } })
@@ -431,6 +469,41 @@ module ProjectNameBinaryFarSession
     assert_equal 404, refused("binary_session_expired") { h.put(FILE, { "resume" => token }) }.status
   end
 
+  add("in test mode a session's own answers are whole, whatever the network does to a file") do |_, far|
+    client = far.s.offline({ "body" => { "corrupt" => { "at" => 1 } } })
+    far.opened(client)[1].put(FILE, { "chunk" => STEP })
+    assert_equal SIZE, far.s.stored(client)["size"]
+  end
+
+  # What a far end answers to a read of the offset, to an append, to the last one, to an
+  # offset of no size, and to a request to end it.
+  ANSWERS = {
+    "tus" => [[200, { "upload-offset" => "0", "upload-length" => "10" }], [204, { "upload-offset" => "5" }],
+              [204, { "upload-offset" => "10" }], [200, { "upload-offset" => "0" }], [204, {}]],
+    "ietf" => [[204, { "upload-offset" => "0", "upload-complete" => "?0", "upload-length" => "10" }],
+               [204, { "upload-offset" => "5", "upload-complete" => "?0" }],
+               [200, { "upload-offset" => "10", "upload-complete" => "?1" }],
+               [204, { "upload-offset" => "0", "upload-complete" => "?0" }], [204, {}]],
+    "google" => [[308, {}], [308, { "range" => "bytes=0-4" }], [200, {}, { "id" => "r1" }], [308, {}], [499, {}]],
+    "graph" => [[200, {}, { "expirationDateTime" => "then", "nextExpectedRanges" => ["0-"] }],
+                [202, {}, { "expirationDateTime" => "then", "nextExpectedRanges" => ["5-"] }],
+                [201, {}, { "id" => "r1" }],
+                [200, {}, { "expirationDateTime" => "then", "nextExpectedRanges" => ["0-"] }], [204, {}]],
+  }.freeze
+
+  add("in test mode a session answers as its protocol has it") do |_, far|
+    own = { "tus" => { "tus-resumable" => "1.0.0" }, "ietf" => { "upload-draft-interop-version" => "11" } }[far.dialect]
+    plugin = far.s.client._binary.plugins[PLUGIN[far.dialect]]
+    answer = plugin["link"]["far"]["answer"]
+    made = [["offset", 0, 10], ["append", 5, 10], ["append", 10, 10], ["offset", 0, nil], ["abandon", nil, 10]]
+    said = made.map do |phase, offset, size|
+      got = answer.call({ "phase" => phase, "offset" => offset, "size" => size, "complete" => offset == 10,
+        "record" => { "id" => "r1" }, "expires" => "then" }.compact)
+      [got["status"], got["headers"] || {}, got["json"]].compact
+    end
+    assert_equal ANSWERS[far.dialect].map { |status, headers, *json| [status, (own || {}).merge(headers), *json] }, said
+  end
+
   add("in test mode a session is one of the mock's own, and takes each byte once") do |_, far|
     client = far.s.offline
     _, h = far.opened(client)
@@ -475,12 +548,14 @@ module ProjectNameBinaryFarSession
     url = "#{far.s.far}/files/take?sig=#{H.signature(1)}"
     token = halved(far, far.opened(client)[1])
     far.s.clear
-    { "user name or a password" => { "url" => url.sub("//", "//:pw@") }, "no SHA-256" => { "sha256" => 7 } }.each do |says, bad|
+    user = "user name or a password"
+    [[user, { "url" => url.sub("//", "//:pw@") }], [user, { "url" => url.sub("//", "//me@") }],
+     ["no SHA-256", { "sha256" => 7 }]].each do |says, bad|
       refused("binary_resume_invalid", says) { far.again(client, token).put(FILE, { "resume" => token.merge(bad) }) }
     end
     own = { "binary$" => "session", "entity" => "link", "slot" => "", "dialect" => far.dialect, "url" => url,
             "match" => {}, "size" => SIZE, "offset" => 0 }
-    [{ "slot" => "take" }, { "dialect" => "zip" }].each do |bad|
+    [{ "slot" => "take" }, { "dialect" => "zip" }, { "entity" => "no-such" }].each do |bad|
       refused("binary_resume_invalid", "no slot") { client.binary.abort(own.merge(bad)) }
     end
     assert_equal [0, 0], far.s.counts

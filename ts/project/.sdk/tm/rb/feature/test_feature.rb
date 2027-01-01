@@ -469,12 +469,10 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     bytes_answer(status, status_text, { "content-type" => "text/plain" }, text.b)
   end
 
+  # Without a body, which the faults of a simulated network would take for a file's.
   def self.json_answer(status, headers, json)
     typed = json.nil? ? {} : { "content-type" => "application/json" }
-    return {
-      "status" => status, "statusText" => "", "headers" => typed.merge(headers),
-      "json" => -> { json }, "body" => json.nil? ? nil : JSON.generate(json),
-    }, nil
+    return { "status" => status, "statusText" => "", "headers" => typed.merge(headers), "json" => -> { json } }, nil
   end
 
   # When a link ends, as an answer states it there: how many seconds are left

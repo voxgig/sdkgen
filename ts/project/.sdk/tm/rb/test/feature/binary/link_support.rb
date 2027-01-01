@@ -347,6 +347,23 @@ module ProjectNameBinaryFar
     end
   end
 
+  # Gives each answer of a far end a body that the transport leaves open, as one of a
+  # program's own can, and lists those bodies. `more` follows an answer's own text.
+  def self.left(client, far, more = " " * 200000)
+    utility = client.get_root_ctx.utility
+    inner = utility.fetcher
+    bodies = []
+    utility.fetcher = lambda do |ctx, url, fetchdef|
+      res, err = inner.call(ctx, url, fetchdef)
+      next [res, err] if res.nil? || !url.start_with?(far)
+      text = res["stream"].nil? ? res["body"].to_s : res["stream"].to_enum(:each).to_a.join
+      bodies << Source.new(text.b + more)
+      yield if block_given?
+      [res.merge("stream" => bodies.last, "body" => nil), err]
+    end
+    bodies
+  end
+
   def self.huge
     Source.new(C::BLOCK, HUGE)
   end

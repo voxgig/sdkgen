@@ -3714,16 +3714,30 @@ class ProjectNameBinarySessionTest < Minitest::Test
     sent = []
     s.define_singleton_method(:fetch) do
       lambda do |url, fetchdef|
-        sent << A.carried(url, fetchdef["headers"], args) unless fetchdef["method"].to_s.upcase == "POST"
+        unless fetchdef["method"].to_s.upcase == "POST"
+          sent << A.carried(url, fetchdef["headers"], args)
+          t.assert_equal "t1", ProjectNameUtilities.header_value(fetchdef["headers"], "x-trace")
+        end
         inner.call(url, fetchdef)
       end
     end
     _, ent = scripted_open(ref, s, { "session" => { "chunk" => 2000 } })
     ent.match_set(ent.match_get.merge(A.named(args)))
-    ent.send(content(16))
+    ent.send(content(16), nil, { "headers" => { "x-trace" => "t1" } })
     t.assert_equal SIZE, s.bytes.bytesize
     t.assert s.reads.positive? && s.patches.positive?, "#{s.reads} #{s.patches}"
     t.assert_equal [A.expected(args)] * (s.reads + s.patches), sent
+  end
+
+  add("the session's size is its record's, and its offset what the answer's header states first") do |t, ref|
+    next unless T.has?("stream")
+    s = scripted(ref, read: lambda do |one|
+      [200, { "upload-offset" => one.bytes.bytesize.to_s }.merge(one.done(one.complete)),
+       { "id" => "s1", "size" => SIZE, "offset" => 7 }]
+    end)
+    sdk, ent = scripted_open(ref, s, { "session" => { "chunk" => 2000 } })
+    ent.send(sdk.binary.stream(chunks(content(17), 500)))
+    t.assert_equal content(17), s.bytes
   end
 
   add("a dropped append resumes from the offset the server holds") do |t, ref|
