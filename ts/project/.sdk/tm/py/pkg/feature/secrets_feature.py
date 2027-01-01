@@ -18,7 +18,7 @@ from projectname_sdk.utility.option import (
 from projectname_sdk.utility.origin import bare_of
 from projectname_sdk.utility.prepare_headers import (
     drop_headers, own_names, scheme_names, sent_cookies, set_cookies)
-from projectname_sdk.utility.transfer import cancel_body
+from projectname_sdk.utility.transfer import cancel_body, transfer_of
 from projectname_sdk.core.error import ProjectNameError
 # The plugin DEFINITIONS the model selected for this feature, emitted by
 # config generically from the catalogue's active `plugin.def` entries.
@@ -366,9 +366,10 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
     def PreSpec(self, ctx):
         return None if self._lone and self._owns(ctx) else self.resolve()
 
-    def _owns(self, ctx):
+    def _owns(self, ctx, fetchdef=None):
         target = [] if self._target is None else [self._target]
-        own = own_names(ctx)
+        own = (transfer_of(ctx, fetchdef) or {}).get("names")
+        own = own_names(ctx) if own is None else own
         return any(name in own for name in
                    scheme_names(self._client._rootctx, target, self._lone))
 
@@ -692,7 +693,8 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
 
         # A refusal of an unauthenticated request is not an expired token,
         # and retrying would transmit the credential that auth off withholds.
-        if bare_of(ctx, url, fetchdef) is not None or not self._authon() or self._owns(ctx):
+        if bare_of(ctx, url, fetchdef) is not None or not self._authon() or \
+                self._owns(ctx, fetchdef):
             return inner(ctx, url, fetchdef)
 
         attempt = 0

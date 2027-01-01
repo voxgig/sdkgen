@@ -8,6 +8,7 @@ from projectname_sdk.utility.media import request_body
 from projectname_sdk.utility.param import given_name, query_arg
 from projectname_sdk.utility.plain import name_map, plain, textless
 from projectname_sdk.utility.prepare_headers import carried_args, drop_headers, own_names, placed
+from projectname_sdk.utility.transfer import transfer_of
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 if TYPE_CHECKING:
@@ -48,12 +49,12 @@ def make_fetch_def_util(ctx: ProjectNameContext) -> tuple[dict[str, Any] | None,
         "headers": spec.headers,
     }
 
-    if getattr(ctx, "transfer", None) is not None:
-        fetchdef["transfer"] = ctx.transfer
+    transfer = transfer_of(ctx, None)
+    if transfer is not None:
+        fetchdef["transfer"] = transfer
 
     # The core read, without the binary feature, asks for the bytes as stored.
-    transfer = getattr(ctx, "transfer", None)
-    if isinstance(transfer, dict) and "read" == transfer.get("direction") and \
+    if transfer is not None and "read" == transfer.get("direction") and \
             not callable(transfer.get("receive")):
         headers = {k: v for k, v in (fetchdef.get("headers") or {}).items()
                    if "accept-encoding" != str(k).lower()}
@@ -67,7 +68,8 @@ def make_fetch_def_util(ctx: ProjectNameContext) -> tuple[dict[str, Any] | None,
         if spec.body.spent:
             return None, ctx.make_error("binary_source_spent", "A stream source is read once, and "
                                         "this one has been: build a new one to send it again.")
-        _plan_body(ctx, spec.body, fetchdef)
+        plan_body(ctx, spec.body, fetchdef)
+        spec.headers = fetchdef["headers"]
     elif spec.body is not None:
         body = request_body(ctx.point, spec.body)
         if isinstance(body, ValueError):
@@ -114,14 +116,12 @@ def _drop_unused_type(ctx: ProjectNameContext, spec: ProjectNameSpec) -> None:
 
 # A body streamed from its sources: sized where every part is, and opened
 # again for another attempt only where every source can be read again.
-def _plan_body(ctx: ProjectNameContext, plan: BodyPlan, fetchdef: dict[str, Any]) -> None:
+def plan_body(ctx: ProjectNameContext, plan: BodyPlan, fetchdef: dict[str, Any]) -> None:
     fetchdef["body"] = plan.open(ctx)
     headers = {k: v for k, v in (fetchdef.get("headers") or {}).items()
                if "content-length" != str(k).lower()}
     if plan.size is not None:
         headers["content-length"] = str(plan.size)
     fetchdef["headers"] = headers
-    if ctx.spec is not None:
-        ctx.spec.headers = headers
     if plan.replayable:
         fetchdef["reopen"] = lambda: plan.open(ctx)

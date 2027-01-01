@@ -22,7 +22,7 @@ from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.utility.media import TextJson, json_text
 from projectname_sdk.utility.option import OPTION, feature_option, option
 from projectname_sdk.utility.origin import (
-    api_origin, bare_checked, is_bare, mark_bare, origin_of, trust_holds,
+    BareRecord, api_origin, bare_checked, is_bare, link_of, mark_bare, origin_of, trust_holds,
 )
 from projectname_sdk.utility.plain import header_text, json_body
 from projectname_sdk.core.binary_source import join_pieces, read_once
@@ -766,16 +766,21 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
         return None, ctx.make_error("fetch_tls", untrusted)
 
     # A raw success body is left unread: the raw codec reads it to maxBuffer.
-    # An error answer to a file point is read to _ERROR_BODY_MAX.
+    # An error answer to a file point is read to _ERROR_BODY_MAX. What a link's
+    # URL answers is the file transfer's to read, whatever its status.
     point = getattr(ctx, "point", None)
-    stream = ctx is not None and "raw" == vs.getpath(point, "response.kind")
+    leg = ctx is not None and (transfer_of(ctx, fetchdef) or {}).get("leg") is True
+    stream = leg or (ctx is not None and "raw" == vs.getpath(point, "response.kind"))
     bound = _ERROR_BODY_MAX if ctx is not None and vs.getpath(point, "response.binary") is True else None
 
     def unread(resp: http.client.HTTPResponse) -> bool:
+        if leg:
+            return 0 != resp.length
         return resp.status < 400 if stream else \
             ctx is not None and point is not None and event_answer(ctx, resp.status, _headers_of(resp))
 
     url = fullurl
+    link = link_of(ctx, fetchdef)
     raw: bytes | _StreamBody | None = None
     hops = 0
     left = False
@@ -793,7 +798,7 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
             nxt = urljoin(url, location.strip()).split("#", 1)[0]
             crosses = origin_of(nxt) != origin_of(url)
             # A credential crosses origins only between two of the API's own.
-            leaves = crosses and not (api_origin(ctx, url) and api_origin(ctx, nxt))
+            leaves = crosses and not (api_origin(ctx, url, link) and api_origin(ctx, nxt, link))
             if crosses and data is not None and resp.status in (307, 308):
                 break
             if isinstance(raw, _StreamBody):
@@ -858,6 +863,12 @@ def _carries_file(ctx: ProjectNameContext) -> bool:
     return 0 < len(getattr(ctx, "sources", None) or {})
 
 
+# Whether a request's body is a file, its operation's or one written by a link.
+def _sends_file(ctx: ProjectNameContext, fetchdef: dict[str, Any]) -> bool:
+    return _carries_file(ctx) or (fetchdef.get("body") is not None and
+                                  "write" == (transfer_of(ctx, fetchdef) or {}).get("direction"))
+
+
 # The body for another attempt: a stream only from its reopen, never a
 # stream read twice and never one buffered to make it re-sendable.
 def _resend_body(fdef: dict[str, Any]) -> tuple[Any, bool]:
@@ -877,6 +888,7 @@ def _resend_body(fdef: dict[str, Any]) -> tuple[Any, bool]:
 def _follow_redirects(ctx: ProjectNameContext, fetch: Callable[[str, dict[str, Any]], Any],
                       fullurl: str, fetchdef: dict[str, Any]) -> tuple[Any, Any]:
     url = fullurl
+    link = link_of(ctx, fetchdef)
     fdef = dict(fetchdef, redirect="manual")
     hops = 0
     left = False
@@ -916,10 +928,10 @@ def _follow_redirects(ctx: ProjectNameContext, fetch: Callable[[str, dict[str, A
             "POST" == method and status not in (307, 308)
         cross = origin_of(nxt) != origin_of(url)
         # A credential crosses origins only between two of the API's own.
-        leaves = cross and not (api_origin(ctx, url) and api_origin(ctx, nxt))
+        leaves = cross and not (api_origin(ctx, url, link) and api_origin(ctx, nxt, link))
         body = None if toget else fdef.get("body")
 
-        if toget and 303 != status and _carries_file(ctx):
+        if toget and 303 != status and _sends_file(ctx, fdef):
             return refuse("it would send the request again without its file")
 
         transfer = transfer_of(ctx, fdef)
@@ -1041,20 +1053,24 @@ def bare_request(ctx: ProjectNameContext, url: str,
         "headers": headers,
         "credentials": "omit",
     }
-    for key in ("body", "signal", "transfer"):
+    for key in ("body", "signal", "transfer", "reopen"):
         if spec.get(key) is not None:
             fetchdef[key] = spec[key]
     record = mark_bare(url, fetchdef)["bare"]
-    calls = ctx.out.get("bare")
-    if not isinstance(calls, list):
-        calls = ctx.out["bare"] = []
-    calls.append(record)
+    # New lists, as an attempt that timed out reads those of its own copy.
+    ctx.out["bare"] = [*_records(ctx, "bare"), record]
+    # What bare_of asks once this has returned: the last request to each URL.
+    ctx.out["bared"] = [*(one for one in _records(ctx, "bared") if url != one.url), record]
     try:
         out: tuple[dict[str, Any] | None, Any] = ctx.utility.fetcher(ctx, url, fetchdef)
         return out
     finally:
-        if record in calls:
-            calls.remove(record)
+        ctx.out["bare"] = [one for one in _records(ctx, "bare") if one is not record]
+
+
+def _records(ctx: ProjectNameContext, name: str) -> list[BareRecord]:
+    held = ctx.out.get(name)
+    return held if isinstance(held, list) else []
 
 
 _SCHEME_TOKEN = re.compile(r"^[A-Za-z][\w.+-]*\s+(\S+)$", re.ASCII)

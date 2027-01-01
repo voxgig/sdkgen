@@ -1,8 +1,9 @@
 # ProjectName SDK binary feature: upload sessions
 #
-# send() is a loop over the entity's own operations, reading the offset and
-# appending from it in chunks, each one run of the pipeline; the dialect's
-# plugin, read from the feature's plugin table, says what goes on the wire.
+# An upload is a loop that reads the offset and appends from it in chunks,
+# whichever way the session is reached: by its entity's own operations, or at a
+# link. The dialect's plugin, read from the feature's plugin table, says what
+# goes on the wire.
 
 from __future__ import annotations
 import base64
@@ -11,21 +12,20 @@ import re
 import time
 from urllib.parse import urljoin, urlsplit
 
-from projectname_sdk.core.binary_source import BinarySourceBase, is_bytes, is_source, to_bytes
+from projectname_sdk.core.binary_source import BinarySourceBase, as_source, to_bytes
 from projectname_sdk.core.control import signal_set
-from projectname_sdk.utility.media import RAW_BODY, header_value
+from projectname_sdk.utility.media import RAW_BODY, header_value, retry_after_ms
 from projectname_sdk.utility.origin import api_origin, server_url
 from projectname_sdk.utility.transfer import (
     MAX_SAFE_INTEGER, capability_forms, numeric_option, transfer_hosts, transfer_origin)
 
 
-PLUGIN = {"tus": "session-tus", "ietf": "session-rufh"}
+PLUGIN = {"tus": "session-tus", "ietf": "session-rufh",
+          "graph": "session-graph", "google": "session-google"}
 
 CHUNK = 8388608
 
 ATTEMPTS = 5
-
-PROGRESS_INTERVAL = 0.1
 
 TOKEN = "session"
 
@@ -34,11 +34,19 @@ APPEND_FLOOR = 1024
 
 DIGEST = re.compile(r"[A-Za-z0-9+/]{43}=")
 
-# What a plugin answers for a value past a safe integer.
-_UNFIT = object()
+# The refusals that say how long to wait before another request.
+WAITED = (429, 503)
+
+# What a plugin answers for a value that cannot be read, or past a safe integer.
+UNFIT = object()
 
 
-def _whole(n, least=0):
+# The plugin that speaks a dialect, None for one that this SDK does not know.
+def session_plugin(dialect):
+    return PLUGIN.get(dialect) if isinstance(dialect, str) else None
+
+
+def whole(n, least=0):
     return isinstance(n, int) and not isinstance(n, bool) and least <= n <= MAX_SAFE_INTEGER
 
 
@@ -46,10 +54,10 @@ def _scalar(value):
     return value is None or isinstance(value, (str, int, float, bool))
 
 
-# A plugin's (value, unfit) reading of a header, as one value.
-def _told(pair):
+# A (value, unfit) reading of a header, as one value.
+def reading(pair):
     value, unfit = pair
-    return _UNFIT if unfit else value
+    return UNFIT if unfit else value
 
 
 # SHA-256 where the runtime has it; without it a session keeps no digest.
@@ -60,21 +68,25 @@ def _sha256():
         return None
 
 
-def _gone(ctx, status):
+# `sent` says that the file's last bytes went to the session before.
+def _gone(ctx, status, sent):
     err = ctx.make_error("binary_session_expired", "The upload session is gone (HTTP " +
-                         str(status) + "): it expired or was abandoned; open a new one.")
+                         str(status) + "): it expired or was abandoned; open a new one." +
+                         (" The last bytes of the file had been sent to it, so the file may have "
+                          "arrived." if sent else ""))
     err.status = status
     return err
 
 
-def _conflict(ctx, why):
+def conflict(ctx, why):
     err = ctx.make_error("binary_session_conflict", "The session " + why + ".")
     err.status = 409
     return err
 
 
-def _unfit(ctx):
-    return _conflict(ctx, "answered an offset or a length that does not fit a safe integer")
+def unfit(ctx):
+    return conflict(ctx, "answered no offset that can be read, or an offset or a length that does "
+                    "not fit a safe integer")
 
 
 def _spent(ctx):
@@ -267,20 +279,112 @@ class _SliceSource(BinarySourceBase):
         return self._cursor.read(ctx, self._start + offset, self._length - offset)
 
 
+def header_map(headers):
+    items = getattr(headers, "items", None)
+    return {str(k).lower(): str(v) for k, v in items()} if callable(items) else {}
+
+
 # The record a session transfer's answer leaves for the driver.
 def session_answer(transfer, headers):
     session = transfer.get("session") if isinstance(transfer, dict) else None
     if isinstance(session, dict):
-        session["answer"] = {str(k).lower(): str(v) for k, v in (headers or {}).items()} \
-            if isinstance(headers, dict) else {}
+        session["answer"] = header_map(headers)
 
 
-# An upload session's driver: send(), token() and resume() of a session
-# entity, over the entity's own operations.
-class BinarySessions:
-    def __init__(self, feature, report):
+# How the loop reaches a session.
+class SessionWay:
+    ctx = None
+    # The call that the loop runs for, as its messages name it.
+    call = ""
+    # Whether the dialect says when an upload is complete.
+    signals = False
+    # Each append but the last is a multiple of `grain`, and none is over `most`.
+    grain = 1
+    most = None
+    # False where the dialect has no empty append.
+    empty = True
+
+    # {offset, size, limit, complete}
+    def offset(self):
+        raise NotImplementedError
+
+    # What the answer says of the session: {offset, complete, err, after}, its
+    # refusal as `err`, and as `after` the time that the refusal asks to wait.
+    def append(self, cursor, offset, length, final):
+        raise NotImplementedError
+
+    # Told of each offset that the loop goes on from.
+    def keep(self, state):
+        pass
+
+
+# A session reached by its entity's own operations, each request one run of the
+# pipeline.
+class _EntityWay(SessionWay):
+    call = "send()"
+
+    def __init__(self, feature, entity, sdef, dialect, ctrl):
+        self.ctx = entity._entctx
+        self.signals = callable(getattr(dialect, "complete_of", None))
         self._feature = feature
-        self._report = report
+        self._entity = entity
+        self._def = sdef
+        self._dialect = dialect
+        self._ctrl = ctrl
+
+    def offset(self):
+        entity, dialect = self._entity, self._dialect
+        transfer = self._transfer("offset", dialect.offset_headers())
+        getattr(entity, self._def["offset"])({}, self._passed(transfer))
+        answer = transfer["session"].get("answer") or {}
+        record = entity.data_get() or {}
+        told = reading(dialect.offset_of(answer))
+        given = reading(dialect.size_of(answer))
+        if told is UNFIT or given is UNFIT:
+            raise unfit(self.ctx)
+        limit_of = getattr(dialect, "limit_of", None)
+        return {
+            "offset": told if told is not None else
+            record["offset"] if whole(record.get("offset")) else 0,
+            "size": given if given is not None else
+            record["size"] if whole(record.get("size")) else None,
+            "limit": limit_of(answer) if callable(limit_of) else None,
+            "complete": dialect.complete_of(answer) if self.signals else None,
+        }
+
+    def append(self, cursor, offset, length, final):
+        dialect = self._dialect
+        transfer = self._transfer("append", dialect.append_headers(offset, length, final))
+        transfer["total"] = length
+        failed = None
+        try:
+            getattr(self._entity, self._def["append"])(
+                {RAW_BODY: cursor.slice(offset, length)}, self._passed(transfer))
+        except Exception as err:
+            failed = err
+        answer = transfer["session"].get("answer") or {}
+        return {
+            "offset": reading(dialect.offset_of(answer)),
+            "complete": dialect.complete_of(answer) if self.signals else None,
+            "err": failed, "after": answer.get("retry-after"),
+        }
+
+    # The caller's control for one run of an operation, less its progress,
+    # which is the whole upload's.
+    def _passed(self, transfer):
+        return dict(self._ctrl or {}, progress=None, transfer=transfer)
+
+    def _transfer(self, phase, headers):
+        transfer = self._feature._transfer({"slot": "", "direction": "write"}, {}, None)
+        transfer["session"] = {"dialect": self._dialect.dialect, "phase": phase, "headers": headers}
+        return transfer
+
+
+# An upload session's driver: send() is a loop that reads the offset and
+# appends from it in chunks, whichever way the session is reached.
+class BinarySessions:
+    def __init__(self, feature):
+        self._feature = feature
 
     # What the SDK knows of one session lives on its entity instance, as the
     # feature's slot records do: it goes when the instance does.
@@ -331,15 +435,15 @@ class BinarySessions:
             "entity": entity.get_name(),
             "dialect": sdef["dialect"],
             "match": match,
-            "offset": state["offset"] if _whole(state.get("offset")) else 0,
+            "offset": state["offset"] if whole(state.get("offset")) else 0,
         }
-        size = state["size"] if _whole(state.get("size")) else \
-            record["size"] if _whole(record.get("size")) else None
+        size = state["size"] if whole(state.get("size")) else \
+            record["size"] if whole(record.get("size")) else None
         if size is not None:
             token["size"] = size
         if state.get("location") is not None:
             token["url"] = state["location"]
-        if state.get("sha256") is not None and _whole(state.get("offset")):
+        if state.get("sha256") is not None and whole(state.get("offset")):
             token["sha256"] = state["sha256"]
         if state.get("refused") is not None:
             token["refused"] = state["refused"]
@@ -354,13 +458,15 @@ class BinarySessions:
 
         if not isinstance(token, dict) or TOKEN != token.get("binary$"):
             raise invalid("is not an upload session's")
+        if "slot" in token:
+            raise invalid("is a binary slot's: give it to the slot's put() as its resume option")
         if entity.get_name() != token.get("entity") or sdef["dialect"] != token.get("dialect"):
             raise invalid("is for another entity or dialect")
         match = token.get("match")
         if not isinstance(match, dict) or not all(_scalar(v) for v in match.values()):
             raise invalid("names no record")
-        if not _whole(token.get("offset")) or (token.get("size") is not None and
-                                               not _whole(token.get("size"))):
+        if not whole(token.get("offset")) or (token.get("size") is not None and
+                                               not whole(token.get("size"))):
             raise invalid("holds no whole offset and size")
         if token.get("size") is not None and token["size"] < token["offset"]:
             raise invalid("holds an offset past its size")
@@ -396,7 +502,7 @@ class BinarySessions:
     def send(self, entity, sdef, source, opts=None, ctrl=None):
         ctx = entity._entctx
         feature = self._feature
-        name = PLUGIN.get(sdef.get("dialect"))
+        name = session_plugin(sdef.get("dialect"))
         dialect = None if name is None else feature._plugins.get(name)
         if dialect is None:
             raise ctx.make_error("binary_feature_inactive", "send() needs the binary feature's " +
@@ -407,47 +513,52 @@ class BinarySessions:
         state = self.state(entity)
         self._origins(ctx, state)
 
-        src = source if is_source(source) else \
-            entity._client.binary.bytes(source) if is_bytes(source) or isinstance(source, str) else None
+        src = as_source(source)
         if src is None or not callable(getattr(src, "open_at", None)):
             raise ctx.make_error("binary_source_refused", "send() takes bytes, a string or a "
                                  "source built by client.binary.")
-        cursor = _SourceCursor(src)
+        transfer = feature._transfer({"slot": "", "direction": "write"}, {}, ctrl)
+        self.drive(_EntityWay(feature, entity, sdef, dialect, ctrl), state, src, transfer, opts, ctrl)
+        transfer["tick"](True)
+        return entity
+
+    # Sends a source to a session, however it is reached, and lets the source go.
+    def drive(self, way, state, source, transfer, opts=None, ctrl=None):
+        cursor = _SourceCursor(source)
         try:
-            return self._run(entity, sdef, dialect, state, cursor, opts or {}, ctrl or {})
+            self._send(way, state, cursor, transfer, opts or {}, ctrl or {})
         finally:
             cursor.release()
 
-    def _run(self, entity, sdef, dialect, state, cursor, opts, ctrl):
-        ctx = entity._entctx
+    # The transfer is the whole upload's: what it has moved is what was acknowledged.
+    def _send(self, way, state, cursor, transfer, opts, ctrl):
+        ctx, signals = way.ctx, way.signals
         if state.get("refused") is not None:
-            raise _conflict(ctx, "ended with HTTP " + str(state["refused"]) + " and takes no more "
-                            "bytes: open a new one")
+            raise conflict(ctx, "ended with HTTP " + str(state["refused"]) + " and takes no more "
+                           "bytes: open a new one")
         options = self._feature._options.get("session")
         options = options if isinstance(options, dict) else {}
         attempts = numeric_option(options.get("attempts"), ATTEMPTS, 1)
         chunk = numeric_option(opts.get("chunk"), numeric_option(options.get("chunk"), CHUNK, 1), 1)
-        signals = callable(getattr(dialect, "complete_of", None))
         signal = ctrl.get("signal")
 
-        progress = ctrl.get("progress")
-        last = [None]
-        attempt = [1]
+        # Whether the session may hold the file's last bytes: they were sent to it.
+        tail = whole(state.get("size"), 1) and state["size"] == state.get("offset")
 
-        def report(offset, size, final=False):
-            now = time.monotonic()
-            if callable(progress) and (final or last[0] is None or PROGRESS_INTERVAL <= now - last[0]):
-                last[0] = now
-                self._report(progress, {"slot": "", "direction": "write", "count": offset,
-                                        "total": size, "attempt": attempt[0],
-                                        "restarted": 1 < attempt[0]})
+        def read():
+            try:
+                return way.offset()
+            except Exception as err:
+                if _status(err) in (404, 410):
+                    raise _gone(ctx, _status(err), tail) from None
+                raise
 
-        first = self._offset(entity, sdef, dialect, ctrl)
+        first = read()
         known = [n for n in (opts.get("size"), cursor.source.size, state.get("size"), first["size"])
-                 if _whole(n)]
+                 if whole(n)]
         if not known:
-            raise ctx.make_error("binary_source_refused", "send() needs the size of what it sends: "
-                                 "give a source that knows it, or the size option.")
+            raise ctx.make_error("binary_source_refused", way.call + " needs the size of what it "
+                                 "sends: give a source that knows it, or the size option.")
         size = known[0]
         if any(n != size for n in known):
             raise ctx.make_error("binary_resume_invalid", "The source is not the file the session "
@@ -455,130 +566,150 @@ class BinarySessions:
                 ctx.make_error("binary_source_refused", "The source's size, the size option and the "
                                "session's size do not agree.")
         if size < first["offset"]:
-            raise _conflict(ctx, "answered an offset past the size of the upload")
+            raise conflict(ctx, "answered an offset past the size of the upload")
         limit = first["limit"]
         if limit is not None:
             if limit < APPEND_FLOOR and limit < size - first["offset"]:
-                raise _conflict(ctx, "limits an append to " + str(limit) + " bytes, below the least "
-                                "this SDK sends (" + str(APPEND_FLOOR) + ")")
+                raise conflict(ctx, "limits an append to " + str(limit) + " bytes, below the least "
+                               "this SDK sends (" + str(APPEND_FLOOR) + ")")
             chunk = min(chunk, limit)
+        chunk = chunk if way.most is None else min(chunk, way.most)
+        chunk = max(way.grain, chunk - chunk % way.grain)
         state["size"] = size
 
         self._verify(ctx, state, cursor, first["offset"])
+        way.keep(state)
 
-        run = {"offset": first["offset"], "acked": first["offset"], "sent": first["offset"],
-               "complete": False}
-        failures = 0
-        rewinds = [0]
+        offset = acked = sent = first["offset"]
+        attempt = 1
+        failures = rewinds = 0
+        complete = False
+        refusal = None
+
+        def counted():
+            transfer.update(count=offset, total=size, attempt=attempt)
 
         # An offset the server states: whole, within what was sent and the
         # size; one behind what it acknowledged is a rewind, which no later
         # success forgives.
         def stated(told):
-            if told is _UNFIT:
-                raise _unfit(ctx)
-            if not _whole(told) or size < told or max(run["sent"], run["acked"]) < told:
-                raise _conflict(ctx, "answered an offset past the bytes sent or the size of the upload")
-            if told < run["acked"]:
-                rewinds[0] += 1
-                if attempts <= rewinds[0]:
-                    raise _conflict(ctx, "moved its offset back behind bytes it had acknowledged, "
-                                    "more often than the attempts option allows")
-            run["acked"] = max(run["acked"], told)
+            nonlocal acked, rewinds
+            if told is UNFIT:
+                raise unfit(ctx)
+            if not whole(told) or size < told or max(sent, acked) < told:
+                raise conflict(ctx, "answered an offset past the bytes sent or the size of the upload")
+            if told < acked:
+                rewinds += 1
+                if attempts <= rewinds:
+                    raise conflict(ctx, "moved its offset back behind bytes it had acknowledged, "
+                                   "more often than the attempts option allows")
+            acked = max(acked, told)
             return told
 
         # The server's word completes an upload at its last byte, and refuses one before it.
         def judge(said):
-            if True is said and run["offset"] < size:
-                raise _conflict(ctx, "marked the upload complete before its last byte")
-            run["complete"] = run["offset"] == size and (not signals or True is said)
+            nonlocal complete
+            if True is said and offset < size:
+                raise conflict(ctx, "marked the upload complete before its last byte")
+            complete = offset == size and (not signals or True is said)
 
         def settle(at):
-            run["offset"] = at
+            nonlocal offset
+            offset = at
             state["offset"] = at
             prefix = cursor.prefix
             state["sha256"] = prefix.digest() if prefix is not None and \
                 prefix.settle(ctx, cursor, at) else None
             if state["sha256"] is None:
                 cursor.prefix = None
+            way.keep(state)
 
         def reread():
-            read = self._offset(entity, sdef, dialect, ctrl)
-            settle(stated(read["offset"]))
-            judge(read["complete"])
+            nonlocal tail
+            again = read()
+            settle(stated(again["offset"]))
+            judge(again["complete"])
+            tail = offset == size
 
         judge(first["complete"])
-        while not run["complete"]:
-            offset = run["offset"]
+        while not complete:
             length = min(chunk, size - offset)
+            if 0 == length and way.empty is False:
+                raise refusal or conflict(ctx, "holds the whole file and has not completed it")
             end = offset + length
             final = end == size
-            run["sent"] = max(run["sent"], end)
-            transfer = self._transfer(dialect, "append", dialect.append_headers(offset, length, final))
-            try:
-                self._append(entity, sdef, transfer, cursor, offset, length, ctrl)
-            except Exception as err:
+            before = tail
+            tail = tail or final
+            sent = max(sent, end)
+            said = way.append(cursor, offset, length, final)
+            err, confirms = said.get("err"), said.get("complete")
+            if err is not None:
                 if "request_aborted" == getattr(err, "code", None) or signal_set(signal):
-                    raise
+                    raise err
                 status = _status(err)
                 # The upload is whole, and what it was for refused it: no append changes that.
-                if 400 <= status and signals and \
-                        True is dialect.complete_of(transfer["session"].get("answer") or {}):
+                if 400 <= status and True is confirms:
                     state["refused"] = status
-                    raise
+                    raise err
                 if status in (404, 410):
-                    raise _gone(ctx, status) from None
+                    raise _gone(ctx, status, before) from None
                 if not cursor.replayable:
                     cursor.failed = True
                     if "binary_source_spent" == getattr(err, "code", None):
-                        raise
+                        raise err
                     raise _spent(ctx) from None
                 failures += 1
-                attempt[0] += 1
+                attempt += 1
                 if attempts <= failures:
-                    raise
+                    raise err
+                refusal = err if 400 <= status else None
+                self._wait(ctx, status, said.get("after"), signal)
                 reread()
                 continue
 
-            answer = transfer["session"].get("answer") or {}
-            moved = _told(dialect.offset_of(answer))
-            confirms = dialect.complete_of(answer) if signals else None
+            moved = said.get("offset")
             # An answer that says only whether the upload is complete took the whole append.
             if moved is None and not final and confirms is not None:
                 moved = end
             if moved is None:
                 if not (signals and final):
-                    raise _conflict(ctx, "answered an append without the offset it reached")
+                    raise conflict(ctx, "answered an append without the offset it reached")
                 if True is not confirms:
                     reread()
-                    if not run["complete"]:
-                        raise _conflict(ctx, "did not confirm the upload complete")
+                    if not complete:
+                        raise conflict(ctx, "did not confirm the upload complete")
                     break
                 moved = size
-            was = run["offset"]
+            was = offset
             settle(stated(moved))
             if True is confirms:
                 judge(True)
-            if final and run["offset"] == size:
+            if final and offset == size:
                 if not signals or confirms is not False:
-                    run["complete"] = True
+                    complete = True
                 else:
                     reread()
-                    if not run["complete"]:
-                        raise _conflict(ctx, "did not confirm the upload complete")
-            elif run["offset"] <= was:
+                    if not complete:
+                        raise conflict(ctx, "did not confirm the upload complete")
+            elif offset <= was:
                 failures += 1
-                attempt[0] += 1
+                attempt += 1
                 if attempts <= failures:
-                    raise _conflict(ctx, "took no bytes of an append, more often than the attempts "
-                                    "option allows")
+                    raise conflict(ctx, "took no bytes of an append, more often than the attempts "
+                                   "option allows")
                 continue
             else:
                 failures = 0
-            report(run["offset"], size)
+            counted()
+            transfer["tick"]()
+        counted()
 
-        report(run["offset"], size, True)
-        return entity
+    # The time that a refusal names passes before the session is asked again, by a
+    # request that fails at once where the call was given up on.
+    def _wait(self, ctx, status, after, signal):
+        ms = retry_after_ms(str(after or ""), time.time() * 1000) if status in WAITED else None
+        if ms is not None:
+            self._feature._pause(ctx, ms, signal)
 
     # A source that can be read from its start must begin with the bytes the
     # session already holds, as far as a digest of them was kept.
@@ -587,7 +718,7 @@ class BinarySessions:
         if hasher is None:
             return
         cursor.prefix = _Prefix(hasher)
-        if state.get("sha256") is not None and _whole(state.get("offset")) and cursor.replayable:
+        if state.get("sha256") is not None and whole(state.get("offset")) and cursor.replayable:
             if not cursor.prefix.settle(ctx, cursor, state["offset"]) or \
                     state["sha256"] != cursor.prefix.digest():
                 raise ctx.make_error("binary_resume_invalid", "The source is not the file the "
@@ -618,43 +749,3 @@ class BinarySessions:
         for value in (token.get("match") or {}).values():
             if isinstance(value, str):
                 add(ctx, value)
-
-    def _transfer(self, dialect, phase, headers):
-        transfer = self._feature._transfer({"slot": "", "direction": "write"}, {}, None)
-        transfer["session"] = {"dialect": dialect.dialect, "phase": phase, "headers": headers}
-        return transfer
-
-    # The caller's control for one run of an operation, less its progress,
-    # which only send() reports to.
-    def _ctrl(self, ctrl, transfer):
-        return dict(ctrl, progress=None, transfer=transfer)
-
-    def _offset(self, entity, sdef, dialect, ctrl):
-        transfer = self._transfer(dialect, "offset", dialect.offset_headers())
-        try:
-            getattr(entity, sdef["offset"])({}, self._ctrl(ctrl, transfer))
-        except Exception as err:
-            if _status(err) in (404, 410):
-                raise _gone(entity._entctx, _status(err)) from None
-            raise
-        answer = transfer["session"].get("answer") or {}
-        record = entity.data_get() or {}
-        told = _told(dialect.offset_of(answer))
-        given = _told(dialect.size_of(answer))
-        if told is _UNFIT or given is _UNFIT:
-            raise _unfit(entity._entctx)
-        limit_of = getattr(dialect, "limit_of", None)
-        complete_of = getattr(dialect, "complete_of", None)
-        return {
-            "offset": told if told is not None else
-            record["offset"] if _whole(record.get("offset")) else 0,
-            "size": given if given is not None else
-            record["size"] if _whole(record.get("size")) else None,
-            "limit": limit_of(answer) if callable(limit_of) else None,
-            "complete": complete_of(answer) if callable(complete_of) else None,
-        }
-
-    def _append(self, entity, sdef, transfer, cursor, offset, length, ctrl):
-        body = cursor.slice(offset, length)
-        transfer["total"] = length
-        getattr(entity, sdef["append"])({RAW_BODY: body}, self._ctrl(ctrl, transfer))

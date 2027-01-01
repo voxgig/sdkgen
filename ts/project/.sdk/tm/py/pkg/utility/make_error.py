@@ -60,6 +60,8 @@ def make_error_util(ctx: ProjectNameContext | None, err: Any) -> Any:
     # A failed download's resume token travels with its own error.
     if isinstance(getattr(err, "resume", None), dict):
         sdk_err.resume = ctx.utility.clean(ctx, err.resume)
+    if isinstance(getattr(err, "timeout", None), dict):
+        sdk_err.timeout = ctx.utility.clean(ctx, err.timeout)
     sdk_err.result = ctx.utility.clean(ctx, result)
     sdk_err.spec = ctx.utility.clean(ctx, spec)
 

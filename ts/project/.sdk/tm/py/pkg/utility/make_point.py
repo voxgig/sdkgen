@@ -8,8 +8,9 @@ from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.helpers import to_map
 from projectname_sdk.utility.param import _param_alias, declared_args, handle_arg, param_value
 from projectname_sdk.utility.option import DERIVED, OPTION, allows, listed, option
-from projectname_sdk.utility.op_key import op_action, op_keys
+from projectname_sdk.utility.op_key import op_keys, ops_held
 from projectname_sdk.utility.binary import bytes_refused, lift_sources
+from projectname_sdk.utility.transfer import call_transfer
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -140,16 +141,21 @@ def _select_point(ctx: ProjectNameContext) -> tuple[dict[str, Any] | None, Any]:
     op = ctx.op
 
     allow_op = option(ctx, DERIVED["allowop"])
-    if not any(allows(allow_op, key) for key in op_keys(ctx)):
-        action = op_action(ctx)
+    barred = next((held for held in ops_held(ctx)
+                   if not any(allows(allow_op, key) for key in op_keys(ctx, held))), None)
+    if barred is not None:
         return None, ctx.make_error("point_op_allow",
-            'Operation "' + op.name + ('' if action is None else ':' + action) +
+            'Operation "' + barred[0] + ('' if barred[1] is None else ':' + barred[1]) +
             '" not allowed by SDK option ' + OPTION["allow.op"]["path"] + ' value: "' +
             listed(option(ctx, OPTION["allow.op"])) + '"')
 
     if len(op.points) == 0:
         return None, ctx.make_error("point_no_points",
             'Operation "' + op.name + '" has no endpoint definitions.')
+
+    transfer = call_transfer(ctx) or {}
+    linking = transfer.get("linking")
+    points = op.points if linking is None else [cand for cand in op.points if linking(cand)]
 
     if op.input == "data":
         reqselector = ctx.reqdata
@@ -160,17 +166,16 @@ def _select_point(ctx: ProjectNameContext) -> tuple[dict[str, Any] | None, Any]:
 
     # A lone point still needs the call's action to agree with its own; the
     # selection below refuses a mismatch either way.
-    if len(op.points) == 1 and \
+    if len(points) == 1 and \
             vs.getprop(reqselector, "$action") == \
-            vs.getprop(vs.getprop(op.points[0], "select"), "$action"):
-        ctx.point = op.points[0]
+            vs.getprop(vs.getprop(points[0], "select"), "$action"):
+        ctx.point = points[0]
     else:
         # Of the points the call satisfies, the one whose path it names most
         # closely; the first of equals.
         point = None
         best = -1
-        for i in range(len(op.points)):
-            cand = op.points[i]
+        for cand in points:
             select_def = to_map(vs.getprop(cand, "select"))
             found = True
 
@@ -199,6 +204,9 @@ def _select_point(ctx: ProjectNameContext) -> tuple[dict[str, Any] | None, Any]:
         # so nothing matches — fall back to the entity's own route rather
         # than whichever point came last.
         if not matched:
+            # A link that a record or a token holds needs no request, so no route.
+            held = transfer.get("held") is True
+
             # A request naming an action reaches here only because that
             # action's own point failed its exist test, so it is unbuildable
             # whatever we pick. Refuse it BEFORE choosing a fallback: the
@@ -208,35 +216,37 @@ def _select_point(ctx: ProjectNameContext) -> tuple[dict[str, Any] | None, Any]:
             req_action = vs.getprop(reqselector, "$action") \
                 if reqselector is not None else None
             if req_action is not None:
-                acting = [cand for cand in op.points
+                acting = [cand for cand in points
                           if req_action == vs.getprop(vs.getprop(cand, "select"), "$action")]
                 if 0 == len(acting):
                     return None, ctx.make_error("point_action_invalid",
                         'Operation "' + op.name + '" action "' +
                         vs.stringify(req_action) + '" is not valid.')
-                return None, ctx.make_error("point_no_match",
-                    'Operation "' + op.name + '" action "' + vs.stringify(req_action) +
-                    '" has no endpoint whose required fields are all given (missing: ' +
-                    ", ".join(_absent(ctx, reqselector, selector, acting)) + ').')
+                if not held:
+                    return None, ctx.make_error("point_no_match",
+                        'Operation "' + op.name + '" action "' + vs.stringify(req_action) +
+                        '" has no endpoint whose required fields are all given (missing: ' +
+                        ", ".join(_absent(ctx, reqselector, selector, acting)) + ').')
+                point = acting[0]
+            else:
+                # A call without an action falls back to a point without one, as
+                # generation does, and only to a route the call can fill.
+                plain = [cand for cand in points
+                         if vs.getprop(to_map(vs.getprop(cand, "select")), "$action") is None]
+                if 0 == len(plain):
+                    return None, ctx.make_error("point_action_required",
+                        'Operation "' + op.name +
+                        '" has only action endpoints; pass $action to choose one.')
 
-            # A call without an action falls back to a point without one, as
-            # generation does, and only to a route the call can fill.
-            plain = [cand for cand in op.points
-                     if vs.getprop(to_map(vs.getprop(cand, "select")), "$action") is None]
-            if 0 == len(plain):
-                return None, ctx.make_error("point_action_required",
-                    'Operation "' + op.name +
-                    '" has only action endpoints; pass $action to choose one.')
+                fillable = [cand for cand in plain if held or 0 == len(_unfilled(ctx, cand))]
 
-            fillable = [cand for cand in plain if 0 == len(_unfilled(ctx, cand))]
+                if 0 == len(fillable):
+                    return None, ctx.make_error("point_no_match",
+                        'Operation "' + op.name +
+                        '" has no endpoint whose path parameters are all given (missing: ' +
+                        ", ".join(_unfilled(ctx, _own_point(plain))) + ').')
 
-            if 0 == len(fillable):
-                return None, ctx.make_error("point_no_match",
-                    'Operation "' + op.name +
-                    '" has no endpoint whose path parameters are all given (missing: ' +
-                    ", ".join(_unfilled(ctx, _own_point(plain))) + ').')
-
-            point = _own_point(fillable)
+                point = _own_point(fillable)
 
         if reqselector is not None:
             req_action = vs.getprop(reqselector, "$action")

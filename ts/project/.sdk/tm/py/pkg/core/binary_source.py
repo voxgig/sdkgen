@@ -151,13 +151,22 @@ class BinaryMaker:
 binary = BinaryMaker()
 
 
-# A client's source constructors. Those beyond bytes belong to a plugin of
-# the binary feature, reached through the client while it is active.
+# What a write was handed, as a source. None for what is none, such as a bare
+# stream.
+def as_source(value: Any) -> BinarySourceBase | None:
+    if is_source(value):
+        return value
+    return binary.bytes(value) if is_bytes(value) or isinstance(value, str) else None
+
+
+# A client's source constructors, the file at a link, and the end of an upload
+# session. Those beyond bytes belong to a plugin of the binary feature,
+# reached through the client while it is active.
 class ClientBinary(BinaryMaker):
     def __init__(self, client: Any) -> None:
         self._client = client
 
-    def _make(self, plugin: str, kind: str, value: Any, opts: Any) -> Any:
+    def _make(self, plugin: str, kind: str, *args: Any) -> Any:
         feature = getattr(self._client, "_binary", None)
         source = feature.source(kind) if feature is not None else None
         ctx = self._client.get_root_ctx()
@@ -165,13 +174,24 @@ class ClientBinary(BinaryMaker):
             raise ctx.make_error("binary_feature_inactive", "client.binary." + kind +
                                  "() needs the binary feature's " + plugin +
                                  ", which this SDK does not have active.")
-        return source(ctx, value, opts)
+        return source(ctx, *args)
 
     def stream(self, stream: Any, opts: Any = None) -> Any:
         return self._make("stream plugin", "stream", stream, opts)
 
     def path(self, path: Any, opts: Any = None) -> Any:
         return self._make("fs plugin", "path", path, opts)
+
+    # A file at a URL the caller holds, moved as a slot handle moves an
+    # entity's. `opts`: method, headers, type, digest, expires, and session,
+    # the kind of upload session that the URL opens (graph, google, tus or
+    # ietf).
+    def link(self, url: str, opts: Any = None) -> Any:
+        return self._make("indirect plugin", "link", url, opts)
+
+    # Ends the upload session that a slot's token names, with what it holds.
+    def abort(self, token: Any, ctrl: Any = None) -> None:
+        self._make("indirect plugin", "abort", token, ctrl)
 
 
 # A body that streams from its sources, read part by part per attempt. Only
