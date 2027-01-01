@@ -41,27 +41,24 @@ class ProjectNameRbacFeature < ProjectNameBaseFeature
   def PrePoint(ctx)
     return unless @active
 
-    required = _required(ctx)
-    if required.nil?
-      # No rule: honour the default policy.
-      return _reject(ctx, "<default-deny>") if @options["deny"] == true
-      return
-    end
+    asked = _required(ctx)
+    # No rule: honour the default policy.
+    return _reject(ctx, "<default-deny>") if @options["deny"] == true && asked.include?(nil)
+    required = asked.compact
+    return if required.empty?
 
-    if @granted["*"] || @granted[required]
-      _track(ctx, required, true)
-      return
-    end
-
-    _reject(ctx, required)
+    missing = @granted["*"] ? nil : required.find { |permission| !@granted[permission] }
+    return _reject(ctx, missing) unless missing.nil?
+    _track(ctx, required[0], true)
+    nil
   end
 
+  # What the rules ask of each operation, nil for one that has no rule.
   def _required(ctx)
     rules = @options["rules"] || {}
-    ProjectNameUtilities.op_keys(ctx).each do |key|
-      return rules[key] unless rules[key].nil?
+    ProjectNameUtilities.ops_held(ctx).map do |held|
+      ProjectNameUtilities.op_keys(ctx, held).map { |key| rules[key] }.compact.first
     end
-    nil
   end
 
   def _reject(ctx, required)

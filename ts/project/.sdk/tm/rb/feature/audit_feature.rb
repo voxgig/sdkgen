@@ -61,21 +61,22 @@ class ProjectNameAuditFeature < ProjectNameBaseFeature
     return if ctx.out[AUDIT_SEEN_KEY] == true
     ctx.out[AUDIT_SEEN_KEY] = true
 
+    op, action = ProjectNameUtilities.op_filed(ctx).values_at("op", "action")
     entry = {
       "seq" => nil,
       "ts" => _now,
       "actor" => _actor(ctx),
       "entity" => ctx.op ? ctx.op.entity : "_",
-      "op" => ctx.op ? ctx.op.name : "_",
+      "op" => op,
       "outcome" => outcome,
       "status" => ctx.result ? ctx.result.status : nil,
       "correlationId" => ctx.id,
     }
-    action = ProjectNameUtilities.op_action(ctx)
     entry["action"] = action unless action.nil?
     moved = ProjectNameUtilities.transfer_moved(ctx)
     unless moved.nil?
       entry["slot"] = moved["slot"]
+      entry["via"] = moved["via"] unless moved["via"].nil?
       entry["bytes"] = moved["bytes"] if moved["bytes"].is_a?(Numeric)
       entry["streamed"] = true if moved["streamed"] == true
     end

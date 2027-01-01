@@ -320,6 +320,16 @@ module ProjectNameUtilities
     sources.is_a?(Hash) && !sources.empty?
   end
 
+  # Whether a request's body is a file, its operation's or one written by a link.
+  # @param ctx [ProjectNameContext]
+  # @param fetchdef [Hash]
+  # @return [Boolean]
+  def self.sends_file?(ctx, fetchdef)
+    return true if carries_file?(ctx)
+    transfer = transfer_of(ctx, fetchdef)
+    !fetchdef["body"].nil? && transfer.is_a?(Hash) && transfer["direction"] == "write"
+  end
+
   # A transfer, or a request that carries a file.
   # @param ctx [ProjectNameContext]
   # @param fetchdef [Hash]
@@ -347,6 +357,7 @@ module ProjectNameUtilities
     signer = client.nil? || bare?(fetchdef) ? nil : client.instance_variable_get(:@_signer)
     url = fullurl
     fdef = governed ? fetchdef.merge("redirect" => "manual") : fetchdef
+    link = link_of(ctx, fetchdef)
     hops = 0
     left = false
     loop do
@@ -388,10 +399,10 @@ module ProjectNameUtilities
         method == "POST" && ![307, 308].include?(status)
       cross = origin_of(nxt) != origin_of(url)
       # A credential crosses origins only between two of the API's own.
-      leaves = cross && !(api_origin?(ctx, url) && api_origin?(ctx, nxt))
+      leaves = cross && !(api_origin?(ctx, url, link) && api_origin?(ctx, nxt, link))
       body = toget ? nil : fdef["body"]
 
-      if toget && status != 303 && carries_file?(ctx)
+      if toget && status != 303 && sends_file?(ctx, fdef)
         return unfollowed.call("it would send the request again without its file")
       end
 
@@ -625,6 +636,15 @@ module ProjectNameUtilities
     [res.merge("stream" => timed), err]
   end
 
+  # A bare request carries the headers it states, and none that Net::HTTP adds of
+  # its own: a signature may cover each one that is sent.
+  # @param request [Net::HTTPGenericRequest]
+  # @return [void]
+  def self.undress(request)
+    %w[Accept Accept-Encoding User-Agent].each { |name| request.delete(name) }
+    request.define_singleton_method(:supply_default_content_type) { nil }
+  end
+
   # `text_bound` gives the most bytes to read of an answer that is text.
   DefaultHttpFetch = ->(fullurl, fetchdef, trust = nil, limits = nil, text_bound = nil) {
     method_str = (fetchdef["method"] || "GET").to_s.upcase
@@ -642,10 +662,12 @@ module ProjectNameUtilities
 
       # Net::HTTP would declare the empty body of a write without one as a form.
       writes = %w[POST PUT PATCH].include?(method_str)
-      bare = writes && body_str.nil? &&
+      empty = writes && body_str.nil? &&
         headers.none? { |k, v| !v.nil? && k.to_s.downcase == "content-type" }
-      request = Net::HTTPGenericRequest.new(method_str, writes && !bare, method_str != "HEAD", uri,
-        bare ? { "Content-Length" => "0" } : nil)
+      request = Net::HTTPGenericRequest.new(method_str, writes && !empty, method_str != "HEAD", uri,
+        empty ? { "Content-Length" => "0" } : nil)
+      bare = ProjectNameUtilities.bare?(fetchdef)
+      ProjectNameUtilities.undress(request) if bare
       has_ua = false
       headers.each do |k, v|
         next if v.nil?
@@ -656,7 +678,7 @@ module ProjectNameUtilities
       # Use the project's agent (main.kit.http.useragent, browser-shaped by
       # default) unless the caller already set one, and record it with the
       # headers the request sent.
-      unless has_ua || ProjectNameUtilities.bare?(fetchdef)
+      unless has_ua || bare
         request['User-Agent'] = 'PROJECTUSERAGENT'
         fetchdef["headers"]['user-agent'] = request['User-Agent'] if fetchdef["headers"].is_a?(Hash)
       end
@@ -825,11 +847,14 @@ module ProjectNameUtilities
     end
     method = spec["method"].to_s.upcase
     fetchdef = { "method" => method.empty? ? "GET" : method, "headers" => headers, "credentials" => "omit" }
-    %w[body signal transfer].each { |key| fetchdef[key] = spec[key] unless spec[key].nil? }
+    %w[body signal transfer reopen].each { |key| fetchdef[key] = spec[key] unless spec[key].nil? }
     fetchdef = mark_bare(fullurl, fetchdef)
     record = fetchdef["bare"]
     calls = ctx.out["bare"].is_a?(Array) ? ctx.out["bare"] : []
     ctx.out["bare"] = calls + [record]
+    # What bare_of asks once this has returned: the last request to each URL.
+    sent = ctx.out["bared"].is_a?(Array) ? ctx.out["bared"] : []
+    ctx.out["bared"] = sent.reject { |one| fullurl == one["url"] } + [record]
     begin
       ctx.utility.fetcher.call(ctx, fullurl, fetchdef)
     ensure

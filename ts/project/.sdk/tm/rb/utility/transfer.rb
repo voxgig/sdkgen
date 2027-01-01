@@ -1,4 +1,5 @@
 # ProjectName SDK utility: transfer
+require 'json'
 require 'uri'
 require_relative 'struct/voxgig_struct'
 require_relative '../core/error'
@@ -14,16 +15,27 @@ module ProjectNameUtilities
   TRANSFER_IDEMPOTENT = ["GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"].freeze
   # The shortest text in a URL's query that is taken for a secret by its length.
   TRANSFER_SECRET_LENGTH = 16
+  TRANSFER_STATED_LENGTH = 8
+  TRANSFER_NUMBER = /\A\d+(\.\d+)?\z/.freeze
   TRANSFER_MEDIA_TYPE = %r{\A(?:application|audio|font|image|message|model|multipart|text|video)/}.freeze
 
   # The transfer record a request carries: the fetch definition's mark, else
-  # the call's own.
+  # the call's own. A call by a link also sends the request that asks for the
+  # link, which carries none: its record is the leg's, while one is on its way.
   # @param ctx [ProjectNameContext, nil]
   # @param fetchdef [Hash, nil]
   # @return [Hash, nil]
   def self.transfer_of(ctx, fetchdef = nil)
     found = fetchdef.is_a?(Hash) ? fetchdef["transfer"] : nil
-    found ||= ctx.transfer if ctx.respond_to?(:transfer)
+    return found unless found.nil?
+    own = call_transfer(ctx)
+    own.is_a?(Hash) && own["via"] == "link" && own["leg"] != true ? nil : own
+  end
+
+  # @param ctx [ProjectNameContext, nil]
+  # @return [Hash, nil]
+  def self.call_transfer(ctx)
+    found = ctx.transfer if ctx.respond_to?(:transfer)
     found ||= ctx.ctrl.transfer if ctx.respond_to?(:ctrl) && ctx.ctrl.respond_to?(:transfer)
     found
   end
@@ -142,22 +154,25 @@ module ProjectNameUtilities
   end
 
   # What a file answer must be before a byte of it is taken: uncoded where
-  # `identity` holds, and of a type the operation declares. Its essence.
+  # `identity` holds, and of a type the operation, or its link, declares. A link
+  # that takes any type takes a file whose server states none. Its essence.
   # @param ctx [ProjectNameContext]
   # @param headers [Hash]
   # @param identity [Boolean]
+  # @param linked [String, nil]
   # @return [String]
-  def self.answered_file(ctx, headers, identity)
+  def self.answered_file(ctx, headers, identity, linked = nil)
     coding = content_coding(headers)
     if !coding.empty? && identity
       raise ctx.make_error("binary_type_unexpected", "The server answered a file compressed " \
         "(content-encoding #{coding}), which a file transfer never decodes.")
     end
     type = essence(header_value(headers, "content-type"))
-    unless declared_type?(ctx.point, type)
+    point = linked.nil? ? ctx.point : { "response" => { "media" => linked } }
+    unless linked == "*/*" || declared_type?(point, type)
       raise ctx.make_error("binary_type_unexpected", "The server answered " +
-        (type.empty? ? "no media type" : type) + " where the operation declares " +
-        essence(ProjectNameStruct.getpath(ctx.point, "response.media")) + ".")
+        (type.empty? ? "no media type" : type) + " where the #{linked.nil? ? 'operation' : 'link'} declares " +
+        essence(ProjectNameStruct.getpath(point, "response.media")) + ".")
     end
     type
   end
@@ -212,11 +227,11 @@ module ProjectNameUtilities
   # @param ctx [ProjectNameContext]
   # @return [Hash, nil]
   def self.transfer_moved(ctx)
-    transfer = transfer_of(ctx)
+    transfer = call_transfer(ctx)
     return nil unless transfer.is_a?(Hash)
-    if transfer["streamed"] == true
-      return { "slot" => transfer["slot"].to_s, "direction" => transfer["direction"].to_s, "streamed" => true }
-    end
+    moved = { "slot" => transfer["slot"].to_s, "direction" => transfer["direction"].to_s }
+    moved["via"] = "link" if transfer["via"] == "link"
+    return moved.merge("streamed" => true) if transfer["streamed"] == true
     bytes = transfer["count"]
     unless bytes.is_a?(Numeric)
       body = transfer["direction"] == "read" ? transfer["bytes"] :
@@ -229,7 +244,7 @@ module ProjectNameUtilities
                 0
               end
     end
-    { "slot" => transfer["slot"].to_s, "direction" => transfer["direction"].to_s, "bytes" => bytes }
+    moved.merge("bytes" => bytes)
   end
 
   # What a capability URL holds that is a secret: the whole of it, its query,
@@ -255,17 +270,35 @@ module ProjectNameUtilities
     capability_forms(ctx, uri).each { |form| add.call(ctx, form) }
   end
 
+  # What a link states as a header or a form field is a secret of its call too,
+  # but for a media type, a short word, or a number whose name does not say so.
+  # @param ctx [ProjectNameContext]
+  # @param stated [Hash, nil]
+  # @return [void]
+  def self.register_stated(ctx, stated)
+    add = ctx.respond_to?(:utility) && ctx.utility ? ctx.utility.clean_add_call : nil
+    return unless add.respond_to?(:call)
+    (stated || {}).each do |name, given|
+      value = given.to_s
+      held = value.split(/\s+/).select do |part|
+        secret_value?(ctx, name, part, part.match?(TRANSFER_NUMBER) ? Float::INFINITY : TRANSFER_STATED_LENGTH)
+      end
+      [value, *held].each { |form| add.call(ctx, form) } unless held.empty?
+    end
+  end
+
   # By its name, or as text too long for a word. A signed URL states plain
   # values too, such as `host` and `3600`, which a mask would hide wherever they
   # occur.
   # @param ctx [ProjectNameContext]
   # @param name [String]
   # @param value [String]
+  # @param length [Integer, Float]
   # @return [Boolean]
-  def self.secret_value?(ctx, name, value)
+  def self.secret_value?(ctx, name, value, length = TRANSFER_SECRET_LENGTH)
     secret = ctx.utility.clean_secret
     (secret.respond_to?(:call) && secret.call(ctx, name, "") == true) ||
-      (TRANSFER_SECRET_LENGTH <= value.length && !value.match?(/[[:space:]]/) &&
+      (length <= value.length && !value.match?(/[[:space:]]/) &&
         !value.match?(TRANSFER_MEDIA_TYPE))
   end
 
@@ -312,6 +345,38 @@ module ProjectNameUtilities
     TRANSFER_LOOPBACK.include?(uri.host.to_s.downcase)
   end
 
+  # @param ctx [ProjectNameContext]
+  # @param uri [URI::Generic]
+  # @return [Boolean]
+  def self.host_listed?(ctx, uri)
+    hosts = transfer_hosts(ctx)
+    host = uri.host.to_s.downcase
+    hosts.include?(host) || hosts.include?("#{host}:#{uri.port}")
+  end
+
+  # Why a file transfer may not go from one URL to another by its scheme.
+  # @param from [URI::Generic, nil]
+  # @param to [URI::Generic]
+  # @return [String, nil]
+  def self.scheme_refusal(from, to)
+    return "it leaves http and https" unless ["http", "https"].include?(to.scheme.to_s.downcase)
+    from&.scheme == "https" && to.scheme == "http" ? "it leaves https for http" : nil
+  end
+
+  # Why a file transfer may not reach a URL on another origin.
+  # @param ctx [ProjectNameContext]
+  # @param from [URI::Generic, nil]
+  # @param to [URI::Generic]
+  # @return [String, nil]
+  def self.host_refusal(ctx, from, to)
+    listed = host_listed?(ctx, to)
+    return "its host is not one the binary feature's hosts option names" if !transfer_hosts(ctx).empty? && !listed
+    if to.scheme == "http" && !listed && !(!from.nil? && loopback?(from) && loopback?(to))
+      return "another origin is reached only over https"
+    end
+    nil
+  end
+
   # Why a file transfer may not take a redirect hop, or nil.
   # @param ctx [ProjectNameContext]
   # @param transfer [Hash, nil]
@@ -320,22 +385,39 @@ module ProjectNameUtilities
   # @param to [URI::Generic]
   # @return [String, nil]
   def self.hop_refusal(ctx, transfer, fetchdef, from, to)
-    return "it leaves http and https" unless ["http", "https"].include?(to.scheme.to_s.downcase)
-    return "it leaves https for http" if from.scheme == "https" && to.scheme == "http"
-    return nil if transfer_origin(from) == transfer_origin(to)
-    hosts = transfer_hosts(ctx)
-    host = to.host.to_s.downcase
-    listed = hosts.include?(host) || hosts.include?("#{host}:#{to.port}")
-    if transfer_upload?(transfer, fetchdef) && !listed
+    scheme = scheme_refusal(from, to)
+    return scheme if !scheme.nil? || transfer_origin(from) == transfer_origin(to)
+    if transfer_upload?(transfer, fetchdef) && !host_listed?(ctx, to)
       return "an upload never follows a redirect to another origin"
     end
-    if !hosts.empty? && !listed
-      return "its host is not one the binary feature's hosts option names"
-    end
-    if to.scheme == "http" && !listed && !(loopback?(from) && loopback?(to))
-      return "another origin is reached only over https"
-    end
-    nil
+    host_refusal(ctx, from, to)
+  end
+
+  # Why a file transfer may not go to the URL a link states, or nil. `from` is
+  # the request that answered the link, where its URL can be read. An upload may
+  # go to another origin: the API's own answer names it.
+  # @param ctx [ProjectNameContext]
+  # @param from [URI::Generic, nil]
+  # @param to [URI::Generic]
+  # @return [String, nil]
+  def self.link_refusal(ctx, from, to)
+    scheme = scheme_refusal(from, to)
+    return scheme unless scheme.nil?
+    return "it holds a user name or a password" unless to.user.to_s.empty? && to.password.to_s.empty?
+    !from.nil? && transfer_origin(from) == transfer_origin(to) ? nil : host_refusal(ctx, from, to)
+  end
+
+  # Whether a token's match is the call's. The token that an error carries is a
+  # cleaned copy, its match too.
+  # @param ctx [ProjectNameContext]
+  # @param held [Hash, nil]
+  # @param match [Hash, nil]
+  # @return [Boolean]
+  def self.same_match?(ctx, held, match)
+    data = ->(value) { JSON.parse(JSON.generate(value || {})) }
+    [match, ctx.utility.clean.call(ctx, match || {})].map(&data).include?(data.call(held))
+  rescue JSON::JSONError, EncodingError
+    false
   end
 
   # @param ctx [ProjectNameContext]

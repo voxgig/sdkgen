@@ -9,6 +9,7 @@
 # the feature's own.
 
 require 'json'
+require 'weakref'
 require_relative 'base_feature'
 require_relative '../utility/binary'
 require_relative '../utility/media'
@@ -22,12 +23,15 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
   # that it lives exactly as long as the entity does: a weak map would hold
   # the record itself weakly too, and lose it at a collection.
   INFO = :@_binary_info
-  # The slot's last kept partial's token, held as the record is.
+  # By slot, its token's holder and what of it is that slot's own, held as the
+  # record is. Each slot that keeps the same upload session shares one holder:
+  # what ends the session empties it.
   TOKENS = :@_binary_tokens
   DIGESTS = ["sha-512", "sha-256"].freeze
   DIGEST_VALUE = %r{\A:(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4}):\z}
   MAX_BUFFER = 16777216
   MAX_BYTES = 1073741824
+  ATTEMPTS = 5
   # Controls (C0, C1), line and paragraph separators, format characters (the
   # bidirectional and zero-width ones among them), and the characters a file
   # system reserves.
@@ -41,6 +45,8 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     @options = {}
     @plugins = {}
     @mine = ObjectSpace::WeakMap.new
+    @open = {}
+    @lock = Mutex.new
     @sessions = ProjectNameBinarySessions.new(self)
   end
 
@@ -55,10 +61,18 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     ctx.client._binary = self if @active && ctx.client.respond_to?(:_binary=)
   end
 
-  # A source constructor of an active plugin, for the client's `binary`.
+  SOURCES = { "stream" => "stream", "path" => "fs", "link" => "indirect", "abort" => "indirect" }.freeze
+
+  # What an active plugin adds to the client's `binary`.
   def source(kind)
-    plugin = kind == "stream" ? @plugins["stream"] : kind == "path" ? @plugins["fs"] : nil
-    plugin.nil? ? nil : plugin["source"]
+    plugin = @plugins[SOURCES[kind]]
+    plugin.nil? ? nil : plugin[kind == "abort" ? "abort" : "source"]
+  end
+
+  # How an upload session at a link is spoken, where this SDK has its dialect.
+  def _spoken(dialect)
+    plugin = @plugins[ProjectNameBinarySession::PLUGIN[dialect]]
+    plugin.nil? ? nil : plugin["link"]
   end
 
   # An upload session entity's driver: send(), token() and resume().
@@ -82,21 +96,51 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
 
   def token(entity, slot)
     found = (entity.instance_variable_get(TOKENS) || {})[slot]
-    found.nil? ? nil : JSON.parse(JSON.generate(found))
+    token = found.nil? ? nil : found["kept"]["token"]
+    token.nil? ? nil : JSON.parse(JSON.generate(token.merge(found["own"]).compact))
   end
 
   # The slot's last kept partial, a convenience: the call that kept it also
   # has it on its error.
-  def _keep_token(entity, slot, token)
+  def _keep_token(entity, slot, token, kept = {}, own = {})
+    kept["token"] = token
     slots = entity.instance_variable_get(TOKENS) || {}
-    slots[slot] = token
+    slots[slot] = { "kept" => kept, "own" => own }
     entity.instance_variable_set(TOKENS, slots)
+  end
+
+  # An upload session's token, which its URL alone finds again. One that is
+  # `begun`, so of bytes that this call has not sent, gives way to any that is
+  # there, which may hold their digest. A holder that no slot has any more is let
+  # go as the next session opens.
+  def _keep_session(entity, slot, token, begun = false)
+    url = token["url"]
+    kept = @lock.synchronize do
+      held = open_session(url)
+      if held.nil?
+        @open.delete_if { |_url, ref| !ref.weakref_alive? }
+        held = {}
+        @open[url] = WeakRef.new(held)
+      end
+      held
+    end
+    _keep_token(entity, slot, begun && !kept["token"].nil? ? kept["token"] : token, kept,
+      { "entity" => token["entity"], "slot" => slot, "match" => token["match"], "completes" => token["completes"] })
+  end
+
+  def _drop_session(url)
+    @lock.synchronize do
+      kept = open_session(url)
+      kept["token"] = nil unless kept.nil?
+      @open.delete(url)
+    end
   end
 
   # A call forgets the slot's token only when it is that call's own partial.
   def _drop_token(entity, slot, part)
     slots = entity.instance_variable_get(TOKENS)
-    slots.delete(slot) if !slots.nil? && slots[slot].is_a?(Hash) && slots[slot]["part"] == part
+    found = slots.nil? ? nil : slots[slot]
+    slots.delete(slot) if !found.nil? && found["kept"]["token"].is_a?(Hash) && found["kept"]["token"]["part"] == part
   end
 
   # The checks of a first answer, for the resume plugin's restart.
@@ -240,6 +284,11 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     end
   end
 
+  # Of a link the caller gave: nothing else could find its file again.
+  def self.url_of(entity)
+    entity.respond_to?(:_url) ? entity._url : nil
+  end
+
   # An upload whose body went from memory counts its bytes as sent once the
   # answer arrives, before anything records the count.
   def self.sent(transfer)
@@ -249,7 +298,8 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
   end
 
   # A plain operation that moves bytes is held to the switches too; a
-  # transfer of this feature's also gets its headers.
+  # transfer of this feature's also gets its headers. By a link, those of the
+  # file are the leg's, and this request is only the one that asks for it.
   def PreRequest(ctx)
     transfer = ctx.transfer
     way = moves(ctx)
@@ -271,10 +321,10 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
       set.call(name.to_s.downcase, value)
     end
 
-    if transfer["direction"] == "read"
-      set.call("range", self.class.range_header(transfer["range"])) unless transfer["range"].nil?
-      set.call("if-range", transfer["ifRange"]) unless transfer["ifRange"].nil?
-      set.call("accept-encoding", "identity") unless @options["identity"] == false
+    if transfer["via"] == "link"
+      transfer["before"].call(ctx)
+    elsif transfer["direction"] == "read"
+      _file_headers(transfer).each { |name, value| set.call(name, value) }
     elsif !transfer["reprDigest"].nil?
       set.call("repr-digest", transfer["reprDigest"])
     end
@@ -283,16 +333,28 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     set.call("if-none-match", transfer["ifNoneMatch"]) unless transfer["ifNoneMatch"].nil?
   end
 
-  # What an upload's answer says of the stored version.
+  # What a request for a file asks of it: a part, unchanged, uncoded.
+  def _file_headers(transfer)
+    {
+      "range" => transfer["range"].nil? ? nil : self.class.range_header(transfer["range"]),
+      "accept-encoding" => @options["identity"] == false ? nil : "identity",
+      "if-range" => transfer["ifRange"],
+    }.compact
+  end
+
   def PreDone(ctx)
     transfer = ctx.transfer
     ProjectNameBinarySession.answer(transfer, ctx.result&.headers)
     @sessions.done(ctx)
-    return if transfer.nil? || !@mine.key?(transfer) || transfer["direction"] != "write"
+    return if transfer.nil? || !@mine.key?(transfer) || transfer["direction"] != "write" || transfer["via"] == "link"
     self.class.sent(transfer)
-    result = ctx.result
-    info = { "status" => result&.status, "size" => transfer["count"] }
-    etag = ProjectNameUtilities.header_value(result&.headers, "etag")
+    _stored(transfer, ctx.result)
+  end
+
+  # What an upload's answer says of the stored version.
+  def _stored(transfer, answer)
+    info = { "status" => answer&.status, "size" => transfer["count"] }
+    etag = ProjectNameUtilities.header_value(answer&.headers, "etag")
     info["etag"] = etag unless etag.empty?
     transfer["status"] = info["status"]
     transfer["info"] = info
@@ -308,6 +370,14 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
       }
     })
     transfer["bytes"] || "".b
+  end
+
+  # Where a slot's bytes move, as its link states it; none of them moves.
+  def link(call, opts, ctrl)
+    allowed(call)
+    transfer = make_transfer(call, opts, ctrl)
+    @plugins["indirect"]["show"].call(self, call, opts, ctrl, transfer)
+    transfer["stated"]
   end
 
   def stream(call, opts, ctrl)
@@ -371,6 +441,11 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
   def put(call, source, opts, ctrl)
     allowed(call)
     transfer = make_transfer(call, opts, ctrl)
+    unless call["filed"].nil?
+      @plugins["indirect"]["write"].call(self, call, source, opts, ctrl, transfer)
+      finish(call, transfer)
+      return call["entity"]
+    end
     transfer["total"] = if ProjectNameUtilities.source?(source)
                           source.size
                         elsif source.is_a?(String)
@@ -388,7 +463,51 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     call["entity"]
   end
 
+  # The API answers for a file that is still to be made with status 202 and a time
+  # to wait. A GET is then sent again, after `idle` at the latest, and in one call
+  # fewer times than `attempts`.
+  def _ready(ctx, transfer, method, ask)
+    attempts = ProjectNameUtilities.numeric_option(@options["attempts"], ATTEMPTS, 1)
+    loop do
+      response, err = ask.call
+      wait = nil
+      if err.nil? && response.is_a?(Hash) && response["status"] == 202 && method.to_s.upcase == "GET"
+        stated = ProjectNameUtilities.header_value(response["headers"], "retry-after")
+        wait = ProjectNameUtilities.retry_after_ms(stated, (Time.now.to_f * 1000).to_i)
+      end
+      waits = 1 + (transfer["waits"] || 0)
+      return response, err if wait.nil? || attempts <= waits
+      transfer["waits"] = waits
+      ProjectNameUtilities.cancel_body(response)
+      _pause(ctx, wait)
+    end
+  end
+
+  # Waits as long as an answer asks, after `idle` at the latest. Nothing
+  # interrupts a sleep, so the caller's signal is asked between short ones.
+  def _pause(ctx, wait)
+    idle = ProjectNameUtilities.transfer_limits(ctx)["idle"]
+    stop = monotonic + (0 < idle ? [wait, idle].min : wait) / 1000.0
+    loop do
+      ProjectNameUtilities.binary_cancelled!(ctx)
+      left = stop - monotonic
+      break if left <= 0
+      sleep([left, 0.05].min)
+    end
+  end
+
   private
+
+  def monotonic
+    Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  end
+
+  # The holder that a session's URL names, while a slot still has it.
+  def open_session(url)
+    @open[url]&.__getobj__
+  rescue WeakRef::RefError
+    nil
+  end
 
   def opt(opts, key)
     return nil unless opts.is_a?(Hash)
@@ -410,6 +529,7 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     entity = call["entity"]
     token = plugin["check"].call(root(call), given, {
       "entity" => entity.get_name, "match" => entity.match_get, "slot" => call["slot"],
+      "url" => self.class.url_of(entity),
     })
     {
       "token" => token,
@@ -472,10 +592,13 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
       value = opt(opts, key)
       transfer[key] = value if value.is_a?(String)
     end
+    if call["direction"] == "read"
+      transfer["ready"] = ->(ctx, method, ask) { _ready(ctx, transfer, method, ask) }
+    end
     progress = ProjectNameUtilities.binary_opt(ctrl, "progress")
     last = nil
     transfer["tick"] = lambda do |final = false|
-      now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      now = monotonic
       next unless progress.respond_to?(:call) && (final == true || last.nil? || PROGRESS_INTERVAL <= now - last)
       last = now
       # A report to the caller never changes the transfer it reports on.
@@ -483,6 +606,7 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
         progress.call({
           "slot" => transfer["slot"], "direction" => transfer["direction"], "count" => transfer["count"],
           "total" => transfer["total"], "attempt" => transfer["attempt"],
+          **(transfer["part"].nil? ? {} : { "part" => transfer["part"] }),
           "restarted" => transfer["restarted"].nil? ? transfer["attempt"] > 1 : transfer["restarted"],
         })
       rescue StandardError
@@ -511,7 +635,11 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     transfer["streamed"] = true if mode == "defer"
     transfer["receive"] = ->(ctx, response) { receive(ctx, response, transfer, sink, mode) }
 
-    call["entity"].public_send(call["op"], call["select"], (ctrl || {}).merge("transfer" => transfer))
+    if call["filed"].nil?
+      call["entity"].public_send(call["op"], call["select"], (ctrl || {}).merge("transfer" => transfer))
+    else
+      @plugins["indirect"]["read"].call(self, call, opts, ctrl, transfer)
+    end
 
     finish(call, transfer) unless mode == "defer"
     transfer
@@ -593,7 +721,7 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
       raise ctx.make_error("request_status", "request: #{status}: #{response.status_text}")
     end
 
-    type = ProjectNameUtilities.answered_file(ctx, headers, @options["identity"] != false)
+    type = ProjectNameUtilities.answered_file(ctx, headers, @options["identity"] != false, transfer["media"])
     encoded = !ProjectNameUtilities.content_coding(headers).empty?
     info["type"] = type
 
@@ -646,9 +774,10 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
         "#{buffer["path"]} (#{max} bytes)")
     end
 
-    offered = status == 206 ? nil : value.call("repr-digest")
-    named = self.class.offered_digest(value.call("content-digest"))
-    named = self.class.offered_digest(offered) if named.nil? && !offered.nil?
+    # Of the whole file: what its link states, and a Repr-Digest.
+    whole = status == 200
+    named = (whole ? transfer["digest"] : nil) || self.class.offered_digest(value.call("content-digest")) ||
+      (whole ? self.class.offered_digest(value.call("repr-digest")) : nil)
     # Both digest fields cover the coded bytes (RFC 9530), and a coded answer
     # reaches the SDK decoded: neither can be compared.
     digest = encoded ? nil : named
@@ -743,11 +872,7 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     unless DIGESTS.include?(algorithm)
       raise ctx.make_error("binary_source_refused", "A digest is sha-256 or sha-512.")
     end
-    src = if ProjectNameUtilities.source?(source)
-            source
-          elsif source.is_a?(String)
-            ProjectNameBinary.bytes(source)
-          end
+    src = ProjectNameUtilities.as_source(source)
     if src.nil? || !src.replayable
       raise ctx.make_error("binary_source_refused", "A digest is sent only for a source that can " \
         "be read twice: bytes or a file.")

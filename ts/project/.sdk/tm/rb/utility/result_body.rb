@@ -306,6 +306,20 @@ module ProjectNameUtilities
     end
   }
 
+  # What an answer that carries no file says of it: the start of a text body,
+  # and none of any other.
+  # @param ctx [ProjectNameContext]
+  # @param response [ProjectNameResponse]
+  # @return [String]
+  def self.answer_detail(ctx, response)
+    type = header_value(response.headers, "content-type")
+    quoted = !binary_response?(nil, type)
+    text = quoted ? BoundedText.call(response, ERROR_BODY_MAX) : ""
+    cancel_body(response) unless quoted
+    shown = BodyPreview.call(ctx, text)
+    "HTTP #{response.status}, content-type #{type.empty? ? 'none' : type}#{shown.empty? ? '' : ", body: #{shown}"}"
+  end
+
   # What a transport's json raised, as a call reports it.
   # @param ctx [ProjectNameContext]
   # @param status [Integer]

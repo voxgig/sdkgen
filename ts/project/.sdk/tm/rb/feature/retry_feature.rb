@@ -8,6 +8,7 @@
 # "Retry-After" header overrides the computed backoff.
 
 require_relative 'base_feature'
+require_relative '../utility/media'
 require_relative '../utility/transfer'
 
 class ProjectNameRetryFeature < ProjectNameBaseFeature
@@ -57,9 +58,14 @@ class ProjectNameRetryFeature < ProjectNameBaseFeature
       end
 
       # A stream body is sent again only from its reopen, and only where the
-      # method may be repeated; nothing buffers it to make it so.
+      # method may be repeated; nothing buffers it to make it so. A file sent
+      # to a link by a POST or a PATCH could be there twice, and an append to
+      # an upload session is sent again from the offset that the session reads.
       streamed = ProjectNameUtilities.stream_body?(fetchdef["body"])
-      return res, err if streamed && !ProjectNameUtilities.idempotent?(ctx, fetchdef)
+      moved = ProjectNameUtilities.transfer_of(ctx, fetchdef)
+      once = moved.is_a?(Hash) && moved["via"] == "link" &&
+        (moved["append"] == true || %w[PATCH POST].include?(fetchdef["method"].to_s.upcase))
+      return res, err if once || (streamed && !ProjectNameUtilities.idempotent?(ctx, fetchdef))
       if streamed && !fetchdef["reopen"].respond_to?(:call)
         ProjectNameUtilities.cancel_body(res)
         return nil, _spent(ctx, res, err)
@@ -85,7 +91,7 @@ class ProjectNameRetryFeature < ProjectNameBaseFeature
 
   # The SDK's own refusals: another attempt would be refused the same way.
   REFUSED = %w[
-    binary_redirect_refused binary_source_refused binary_source_spent
+    binary_link_refused binary_redirect_refused binary_source_refused binary_source_spent
     fetch_getonly_block fetch_invalid fetch_mode_block fetch_test_block fetch_tls
     hmac_body hmac_credential hmac_secret request_aborted request_body_encode
   ].freeze
@@ -115,24 +121,7 @@ class ProjectNameRetryFeature < ProjectNameBaseFeature
     v = nil
     headers.each { |k, hv| v = hv if k.to_s.downcase == "retry-after" }
     return nil if v.nil?
-    ProjectNameRetryFeature.retry_after_ms(v.to_s, (Time.now.to_f * 1000).to_i)
-  end
-
-  MONTHS = %w[Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec].freeze
-
-  IMF_FIXDATE = /\A(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) ([A-Z][a-z]{2}) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT\z/
-
-  # RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else nil.
-  def self.retry_after_ms(value, now)
-    s = value.gsub(/\A[ \t]+|[ \t]+\z/, "")
-    return s.to_i * 1000 if s.match?(/\A[0-9]+\z/)
-    m = IMF_FIXDATE.match(s)
-    return nil if m.nil? || !MONTHS.include?(m[2])
-    day, year, hour, min, sec = [1, 3, 4, 5, 6].map { |i| m[i].to_i }
-    return nil if day < 1 || day > 31 || hour > 23 || min > 59 || sec > 60
-    at = Time.utc(year, MONTHS.index(m[2]) + 1, day, hour, min, [sec, 59].min).to_i * 1000
-    at += 1000 if sec == 60
-    [0, at - now].max
+    ProjectNameUtilities.retry_after_ms(v.to_s, (Time.now.to_f * 1000).to_i)
   end
 
   def _sleep(ms, fetchdef = nil)

@@ -39,7 +39,9 @@ module ProjectNameUtilities
     if ProjectNameControl.cancelled?(signal)
       fetched, fetch_err = nil, true
     else
-      fetched, fetch_err = utility.fetcher.call(ctx, url, fetchdef)
+      ask = -> { utility.fetcher.call(ctx, url, fetchdef) }
+      ready = (ProjectNameUtilities.call_transfer(ctx) || {})["ready"]
+      fetched, fetch_err = ready.respond_to?(:call) ? ready.call(ctx, fetchdef["method"], ask) : ask.call
     end
 
     # The transport runs to its end: a request whose signal cancelled
@@ -53,6 +55,8 @@ module ProjectNameUtilities
     elsif fetched.nil?
       response = ProjectNameResponse.new({ "err" => ctx.make_error("request_no_response", "response: undefined") })
     elsif fetched.is_a?(Hash)
+      answered = fetched["url"]
+      ctx.out["answerUrl"] = answered.is_a?(String) && !answered.empty? ? answered : url
       ProjectNameUtilities.register_location(ctx, url, fetched)
       response = ProjectNameResponse.new(fetched)
     else
