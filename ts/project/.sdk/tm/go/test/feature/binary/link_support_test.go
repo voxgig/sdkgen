@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 
 	vs "github.com/voxgig/struct"
@@ -113,11 +112,6 @@ func stating[T any](ref linkSlot, facts []any, run func() T) T {
 	ref.point["links"], entity["links"] = facts, stated
 	defer func() { ref.point["links"], entity["links"] = links, paths }()
 	return run()
-}
-
-// Each link's own signature, a secret by its length.
-func signature(n int) string {
-	return "Zq8tLmW2xYb4Rk0c" + strconv.Itoa(n)
 }
 
 // Answers the storage's first requests with these, each a refusal or a 202 to ask again.

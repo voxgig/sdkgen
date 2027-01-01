@@ -70,6 +70,11 @@ var ownSecrets = []string{
 }
 var signatureStem = strings.TrimSuffix(signature(0), "0")
 
+// Each link's own signature, a secret by its length.
+func signature(n int) string {
+	return "Zq8tLmW2xYb4Rk0c" + strconv.Itoa(n)
+}
+
 func featured(name string) bool {
 	return nil != vsGet(binaryConfig, "feature", name)
 }

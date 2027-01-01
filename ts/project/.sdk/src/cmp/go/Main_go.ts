@@ -8,7 +8,7 @@ import {
   entityCollection, pluginExcludes,
   stationLibrary,
   targetFeatures,
-  codecExcludes, linkedSlotOptions,
+  codecExcludes, codecsUsed, linkedSlotOptions,
   TEST_CONTROL_EXCLUDE,
   TargetLicense,
   TargetVersion,
@@ -60,6 +60,7 @@ const Main = cmp(async function Main(props: any) {
   // The root package name must be a plain Go identifier (can't be a path),
   // so it stays a concatenated-lowercase form (e.g. voxgigdogsdk).
   const gopackage = goPackageIdent(model, target.name)
+  const slots = linkedSlotOptions(model, target)
 
   Package({ target })
 
@@ -70,10 +71,11 @@ const Main = cmp(async function Main(props: any) {
   Copy({
     from: 'tm/' + target.name,
     // The generate-time trim: a declared feature that is off, and an inactive
-    // plugin group, whose `path` entries are relative to this Copy's root.
+    // plugin group, whose `path` entries are relative to this Copy's root. The suites
+    // of a link name the type of a slot's handle, which an SDK without a slot lacks.
     exclude: [LICENSE_EXCLUDE, VERSION_EXCLUDE, /src\//, /utility\/struct\/go\.mod$/, TEST_CONTROL_EXCLUDE,
-      ...inactiveFeatureExcludes(props.ctx$, target), ...pluginExcludes(model),
-      ...codecExcludes(model, linkedSlotOptions(model, target))],
+      ...inactiveFeatureExcludes(props.ctx$, target), ...pluginExcludes(model), ...codecExcludes(model, slots),
+      ...(codecsUsed(model, slots).handle ? [] : [/(^|\/)feature\/binary\/link_(.*_)?test\.go$/])],
     replace: {
       ...props.ctx$.stdrep,
       GOMODULE: gomodule,

@@ -733,20 +733,32 @@ var linkReads = []linkTest{
 		}
 	}},
 
-	{name: "a save is held to the digest that its link states, over each part of the file", needs: resumes, run: func(t *testing.T, s *linkWorld) {
+	{name: "a save is held to the digest that its link states, over each part of the file", needs: append([]string{"digest"}, resumes...), run: func(t *testing.T, s *linkWorld) {
 		onLinks(t, s.ref, map[string]any{"digest": "link.digest"}, func(s *linkWorld) {
 			for wrong, file := range [][]byte{linkFile, linkFile[1:]} {
+				held := func(path string, err error) {
+					if 1 == wrong {
+						refused(t, err, "binary_digest_mismatch")
+					} else if nil != err {
+						t.Error(err)
+					} else {
+						mustEqualFile(t, path, linkFile)
+					}
+				}
 				s.clear()
 				s.states = func(int) map[string]any { return map[string]any{"digest": sha("sha-256", file)} }
 				s.holds = func(n int, w http.ResponseWriter, _ *http.Request) bool { return 1 == n && broken(w) }
 				path, _, err := s.save(t, nil, nil)
-				if 1 == wrong {
-					refused(t, err, "binary_digest_mismatch")
-				} else if nil != err {
-					t.Error(err)
-				} else {
-					mustEqualFile(t, path, linkFile)
-				}
+				held(path, err)
+
+				// A part that an earlier call kept counts as well.
+				s.holds = func(_ int, w http.ResponseWriter, _ *http.Request) bool { return broken(w) }
+				path, _, err = s.save(t, map[string]any{"attempts": 1}, map[string]any{"keepPartial": true})
+				refused(t, err, "binary_truncated")
+				s.holds = nil
+				_, h := s.on(t, s.client(t, nil, nil))
+				_, err = h.Save(bg(), path, map[string]any{"resume": err.(*sdk.ProjectNameError).Resume}, nil)
+				held(path, err)
 			}
 		})
 	}},
@@ -778,12 +790,15 @@ var linkReads = []linkTest{
 	{name: "a link relative to its answer is at the place that a redirect led its request to", again: true, run: func(t *testing.T, s *linkWorld) {
 		s.hands = func(_ int, w http.ResponseWriter, r *http.Request) bool {
 			at := r.URL.Path
-			if !strings.HasPrefix(at, "/moved/") {
-				http.Redirect(w, r, "/moved"+at, http.StatusTemporaryRedirect)
-			} else if strings.HasSuffix(at, "/take") {
+			moved, file := strings.HasPrefix(at, "/moved/"), strings.HasSuffix(at, "/take")
+			if moved && file {
 				w.Write(linkFile)
+			} else if file {
+				w.WriteHeader(404)
+			} else if !moved {
+				http.Redirect(w, r, "/moved"+at, http.StatusTemporaryRedirect)
 			}
-			return !strings.HasPrefix(at, "/moved/") || strings.HasSuffix(at, "/take")
+			return file || !moved
 		}
 		s.states = func(n int) map[string]any { return map[string]any{"url": "take?sig=" + signature(n)} }
 		_, h := s.on(t, s.client(t, nil, nil))
@@ -815,12 +830,15 @@ var linkReads = []linkTest{
 			features["retry"] = map[string]any{"active": false}
 		}
 		own := testsupport.Credential(ownUser, ownPass)
-		own["feature"] = features
+		own["base"], own["path"], own["feature"] = s.api, map[string]any{"prefix": "", "suffix": ""}, features
 		testsupport.Place(own, "auth.active", true)
-		if own = testsupport.Keyed(testsupport.Translated(own)); nil == own {
+		if own = testsupport.Keyed(testsupport.Filled(testsupport.Translated(own))); nil == own {
 			t.Skip("this SDK declares no scheme that places a credential alone")
 		}
-		client := newClient(t, s.api, nil, own)
+		client, err := sdk.NewProjectNameSDK(own)
+		if nil != err {
+			t.Fatal(err)
+		}
 		// Where the client's own credential goes, a link's can as well.
 		client.Direct(map[string]any{"path": "/files/take"})
 		sent, headers := s.seen(&s.took)[0], map[string]any{}
@@ -1268,6 +1286,8 @@ var linkWrites = []linkTest{
 			"failed while it was sent": {io.MultiReader(bytes.NewReader(linkFile[:9]), brokenReader{}), nil},
 			"gave 70000 of the 70009":  {bytes.NewBuffer(linkFile), map[string]any{"size": size + 9}},
 			"more":                     {bytes.NewBuffer(linkFile), map[string]any{"size": size - 9}},
+			"more than the 0 bytes":    {bytes.NewBuffer(linkFile), map[string]any{"size": 0}},
+			"failed while":             {brokenReader{}, map[string]any{"size": 0}},
 		} {
 			from := &closingBody{Reader: given.from}
 			source, err := client.Binary.Stream(from, given.opts)
@@ -1903,6 +1923,27 @@ var ownSaves = []kase{
 		refused(t, err, "binary_resume_invalid")
 		next := strings.Replace(url, signature(1), signature(2), 1)
 		if _, err = linkTo(t, client, next, nil).Save(bg(), path, map[string]any{"resume": token}, nil); nil != err {
+			t.Fatal(err)
+		}
+		mustEqualFile(t, path, linkFile)
+		if got := s.seen(&s.took); 1 != len(got) || "bytes=1000-69999" != got[0].headers.Get("Range") {
+			t.Errorf("it goes on with %v", got)
+		}
+	})},
+
+	{"the token that its error carries names it masked, and goes on in another client", ownLink(func(t *testing.T, s *linkWorld, url string) {
+		s.holds = func(_ int, w http.ResponseWriter, _ *http.Request) bool { return broken(w) }
+		path := filepath.Join(tmpdir(t), "own.bin")
+		by := linkTo(t, s.client(t, map[string]any{"attempts": 1}, nil), url, nil)
+		_, err := by.Save(bg(), path, map[string]any{"keepPartial": true}, nil)
+		refused(t, err, "binary_truncated")
+		token := throughJSON(t, err.(*sdk.ProjectNameError).Resume)
+		if text, _ := token["url"].(string); "" == text || strings.Contains(text, signature(1)) {
+			t.Errorf("the token is %v", token)
+		}
+		s.holds = nil
+		s.clear()
+		if _, err = linkTo(t, s.client(t, nil, nil), url, nil).Save(bg(), path, map[string]any{"resume": token}, nil); nil != err {
 			t.Fatal(err)
 		}
 		mustEqualFile(t, path, linkFile)

@@ -275,7 +275,7 @@ func (c *linkCall) operate(opts, ctrl map[string]any) error {
 	if given := opts["args"]; nil != given {
 		named := core.NameMap(given)
 		if nil == named {
-			return c.call.Ctx.MakeError("request_args_invalid", "The args option is a plain object: "+
+			return c.call.Ctx.MakeError("request_args_invalid", "The args option is a map or a struct: "+
 				"the fields that the operation which answers the link takes.")
 		}
 		maps.Copy(args, named)
