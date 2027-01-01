@@ -486,7 +486,9 @@ public class SecretsFeature extends BaseFeature {
 
     // A call that passes the client's one credential itself needs nothing
     // resolved or refreshed for it.
-    List<String> own = PrepareHeaders.ownNames(ctx);
+    Map<String, Object> moved = Transfer.transferOf(ctx, fetchdef);
+    List<String> own = moved != null && moved.get("names") instanceof List
+        ? (List<String>) moved.get("names") : PrepareHeaders.ownNames(ctx);
     boolean owned = owns(own, target());
     if (this.lone && owned) {
       PrepareHeaders.registerQuery(this.rootctx, url, null);

@@ -8,6 +8,7 @@ import java.io.InputStream;
 import java.io.Reader;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -29,19 +30,57 @@ public final class ResultBody {
 
   private ResultBody() {}
 
+  // A body's first `max` bytes as text; the rest is never read.
+  public static String boundedText(Response response, int max) {
+    return new String(head(response.stream != null ? response.stream : response.body, max),
+        StandardCharsets.UTF_8);
+  }
+
+  // A body's first `max` bytes, or those that came before it failed.
+  static byte[] head(Object body, int max) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    if (body instanceof InputStream || body instanceof Reader) {
+      byte[] chunk = new byte[8192];
+      try {
+        for (int n = next(body, chunk); 0 <= n && out.size() < max; n = next(body, chunk)) {
+          out.write(chunk, 0, n);
+        }
+      }
+      catch (IOException | RuntimeException e) {
+        // What came before the failure stands.
+      }
+      finally {
+        cancel(body);
+      }
+    }
+    else if (body != null) {
+      out.writeBytes(Binary.isBytes(body) ? Binary.toBytes(body)
+          : String.valueOf(body).getBytes(StandardCharsets.UTF_8));
+    }
+    return Arrays.copyOf(out.toByteArray(), Math.min(max, out.size()));
+  }
+
+  /** What an answer that carries no file says of it: the start of a text body, and none of any other. */
+  public static String answerDetail(Context ctx, Response response) {
+    String type = Response.headerValue(response.headers, "content-type");
+    String text = "";
+    if (Response.isBinaryResponse(null, type)) {
+      Fetcher.release(response);
+    }
+    else {
+      text = boundedText(response, ERROR_BODY_MAX);
+    }
+    return "HTTP " + response.status + ", content-type " + (type.isEmpty() ? "none" : type)
+        + (text.isBlank() ? "" : ", body: " + Response.preview(ctx, text));
+  }
+
   // An error answer's body, given as a stream, read to a bound: the rest is let go.
   private static void boundedError(Response response) {
     Object stream = response.stream != null ? response.stream : response.body;
-    if (!(stream instanceof java.io.InputStream)) {
+    if (!(stream instanceof InputStream)) {
       return;
     }
-    String text;
-    try (java.io.InputStream in = (java.io.InputStream) stream) {
-      text = new String(in.readNBytes(ERROR_BODY_MAX), java.nio.charset.StandardCharsets.UTF_8);
-    }
-    catch (java.io.IOException e) {
-      text = "";
-    }
+    String text = boundedText(response, ERROR_BODY_MAX);
     response.stream = null;
     response.body = text;
     Object parsed = null;

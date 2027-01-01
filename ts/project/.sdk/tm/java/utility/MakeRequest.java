@@ -2,12 +2,14 @@ package JAVAPACKAGE.utility;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.Supplier;
 
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Response;
 import JAVAPACKAGE.core.Result;
 import JAVAPACKAGE.core.Spec;
 import JAVAPACKAGE.core.Utility;
+import JAVAPACKAGE.utility.struct.Struct;
 
 @SuppressWarnings({"unchecked"})
 final class MakeRequest {
@@ -57,14 +59,17 @@ final class MakeRequest {
     spec.step = "prerequest";
 
     Object url = fetchdef.get("url");
+    Supplier<Object> ask = () -> utility.fetcher.fetch(ctx,
+        url instanceof String ? (String) url : "", fetchdef);
+    Object ready = ctx.ctrl.transfer == null ? null : ctx.ctrl.transfer.get("ready");
     Object fetched = null;
     RuntimeException fetchErr = null;
     try {
       if (ctx.ctrl.cancelled()) {
         throw ctx.makeError("request_aborted", "request aborted");
       }
-      fetched = utility.fetcher.fetch(ctx,
-          url instanceof String ? (String) url : "", fetchdef);
+      fetched = ready instanceof Transfer.Ready
+          ? ((Transfer.Ready) ready).ask(ctx, spec.method, ask) : ask.get();
     }
     catch (RuntimeException err) {
       fetchErr = err;
@@ -84,6 +89,9 @@ final class MakeRequest {
       response = new Response(resmap);
     }
     else if (fetched instanceof Map) {
+      Object answered = Struct.getprop(fetched, "url", null);
+      ctx.out.put("answerUrl",
+          answered instanceof String && !"".equals(answered) ? answered : url);
       Transfer.registerLocation(ctx, url, fetched);
       response = new Response((Map<String, Object>) fetched);
     }
@@ -97,7 +105,7 @@ final class MakeRequest {
     if (spec.body instanceof BodyPlan) {
       ((BodyPlan) spec.body).release();
     }
-    if (failure != null && response.err != null) {
+    if (failure != null && response.err != null && !ctx.ctrl.cancelled()) {
       response.err = failure;
     }
 

@@ -87,7 +87,9 @@ public class ValidateFeature extends BaseFeature {
   // is built - the same seam rbac uses one stage earlier.
   @Override
   public void preSpec(Context ctx) {
-    if (!this.active || !this.request) {
+    // A link that the entity's record holds is used with no request of its own.
+    if (!this.active || !this.request
+        || (ctx.transfer != null && Boolean.TRUE.equals(ctx.transfer.get("held")))) {
       return;
     }
 

@@ -269,6 +269,13 @@ public final class Fetcher {
 
   private static final List<Integer> FILE_REDIRECT = List.of(301, 302, 307, 308);
 
+  // Whether a request's body is a file, its operation's or one written by a link.
+  private static boolean sendsFile(Context ctx, Map<String, Object> fetchdef) {
+    Map<String, Object> transfer = Transfer.transferOf(ctx, fetchdef);
+    return Transfer.carriesFile(ctx) || (fetchdef.get("body") != null && transfer != null
+        && "write".equals(transfer.get("direction")));
+  }
+
   // The hop loop around any fetch. A file transfer, or a request that
   // carries a file, is held to the hop rule; a supplied fetch is asked not to
   // follow, and an answer it followed itself is refused.
@@ -280,6 +287,7 @@ public final class Fetcher {
     String url = fullurl;
     Map<String, Object> def = fetchdef;
     boolean left = false;
+    Object link = Origin.linkOf(ctx, fetchdef);
 
     for (int hops = 0; ; hops++) {
       boolean governed = Transfer.governed(ctx, def);
@@ -354,10 +362,10 @@ public final class Fetcher {
       boolean cross = next.getHost() == null || !originOf(next).equals(originOf(from));
       // A credential crosses origins only between two of the API's own.
       boolean leaves = cross
-          && !(Origin.apiOrigin(ctx, url) && Origin.apiOrigin(ctx, next.toString()));
+          && !(Origin.apiOrigin(ctx, url, link) && Origin.apiOrigin(ctx, next.toString(), link));
       Object body = toget ? null : def.get("body");
 
-      if (toget && 303 != code && Transfer.carriesFile(ctx)) {
+      if (toget && 303 != code && sendsFile(ctx, def)) {
         release(res);
         throw Transfer.redirectRefused(ctx, code,
             "it would send the request again without its file");
@@ -465,11 +473,14 @@ public final class Fetcher {
     }
   }
 
-  // A raw success body is left unread, as a stream, for the bounded reader;
-  // every other body is read whole as text, as before.
+  // A raw success body is left unread, as a stream, for the bounded reader, and
+  // so is each answer at a link, whose operation answers JSON; every other body
+  // is read whole as text, as before.
   static Map<String, Object> defaultHttpFetch(Context ctx, String fullurl,
       Map<String, Object> fetchdef, String[] trust) {
-    boolean raw = ctx != null && "raw".equals(
+    Map<String, Object> transfer = Transfer.transferOf(ctx, fetchdef);
+    boolean leg = transfer != null && Boolean.TRUE.equals(transfer.get("leg"));
+    boolean raw = leg || ctx != null && "raw".equals(
         Struct.getprop(Struct.getprop(ctx.point, "response"), "kind"));
     String method = fetchdef.get("method") instanceof String
         ? (String) fetchdef.get("method") : "";
@@ -580,39 +591,20 @@ public final class Fetcher {
 
     String bodyText;
     if (raw) {
-      InputStream stream = (InputStream) resp.body();
-      String encoding = String.valueOf(headers.getOrDefault("content-encoding", ""))
-          .trim().toLowerCase(Locale.ROOT);
-      if (resp.statusCode() < 300) {
+      InputStream stream = decodedLate((InputStream) resp.body(),
+          String.valueOf(headers.getOrDefault("content-encoding", ""))
+              .trim().toLowerCase(Locale.ROOT));
+      if (leg || resp.statusCode() < 300) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("status", resp.statusCode());
         out.put("statusText", statusText(resp.statusCode()));
         out.put("headers", headers);
-        try {
-          out.put("body", decodedStream(stream, encoding));
-        }
-        catch (IOException e) {
-          throw new UncheckedIOException(e);
-        }
+        out.put("body", stream);
         out.put("url", fullurl);
         return out;
       }
       // An error answer to a file point is read to a bound; the rest is let go.
-      byte[] head;
-      try (InputStream in = stream) {
-        head = in.readNBytes(ResultBody.ERROR_BODY_MAX);
-      }
-      catch (IOException e) {
-        throw new UncheckedIOException(e);
-      }
-      byte[] decoded;
-      try {
-        decoded = decodeBody(head, encoding);
-      }
-      catch (IOException | RuntimeException e) {
-        decoded = head;
-      }
-      bodyText = new String(decoded,
+      bodyText = new String(ResultBody.head(stream, ResultBody.ERROR_BODY_MAX),
           charsetOf(String.valueOf(headers.getOrDefault("content-type", ""))));
     }
     else {
@@ -723,6 +715,33 @@ public final class Fetcher {
     boolean zlib = head.length > 1 && (head[0] & 0x0f) == 8
         && (((head[0] & 0xff) << 8) | (head[1] & 0xff)) % 31 == 0;
     return new InflaterInputStream(buffered, new Inflater(!zlib));
+  }
+
+  // As decodedStream, from the first read on: an answer keeps its status where
+  // its body is not what its header says.
+  private static InputStream decodedLate(InputStream in, String encoding) {
+    return new InputStream() {
+      private InputStream decoded;
+
+      @Override
+      public int read() throws IOException {
+        byte[] one = new byte[1];
+        return read(one, 0, 1) < 0 ? -1 : one[0] & 0xff;
+      }
+
+      @Override
+      public int read(byte[] buf, int off, int len) throws IOException {
+        if (this.decoded == null) {
+          this.decoded = decodedStream(in, encoding);
+        }
+        return this.decoded.read(buf, off, len);
+      }
+
+      @Override
+      public void close() throws IOException {
+        in.close();
+      }
+    };
   }
 
   static byte[] decodeBody(byte[] bytes, String encoding) throws IOException {
@@ -847,17 +866,22 @@ public final class Fetcher {
     fetchdef.put("method", (method instanceof String && !"".equals(method)
         ? (String) method : "GET").toUpperCase(Locale.ROOT));
     fetchdef.put("headers", headers);
-    for (String key : List.of("body", "signal", "transfer")) {
+    for (String key : List.of("body", "signal", "transfer", "reopen")) {
       if (given.get(key) != null) {
         fetchdef.put(key, given.get(key));
       }
     }
-    Object record = Origin.markBare(url, fetchdef).get("bare");
+    Map<String, Object> record = (Map<String, Object>) Origin.markBare(url, fetchdef).get("bare");
     Object held = ctx.out.get("bare");
     List<Object> calls = held instanceof CopyOnWriteArrayList
         ? (List<Object>) held : new CopyOnWriteArrayList<>();
     ctx.out.put("bare", calls);
     calls.add(record);
+    // What bareOf asks once this has returned: the last request to each URL.
+    List<Map<String, Object>> sent = Origin.bareCalls(ctx, "bared");
+    sent.removeIf((one) -> url.equals(one.get("url")));
+    sent.add(record);
+    ctx.out.put("bared", sent);
     try {
       return ctx.utility.fetcher.fetch(ctx, url, fetchdef);
     }

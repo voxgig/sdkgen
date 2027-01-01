@@ -1,11 +1,14 @@
 package JAVAPACKAGE.utility;
 
+import java.util.function.Consumer;
+
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Response;
 import JAVAPACKAGE.core.Result;
 import JAVAPACKAGE.core.Spec;
 import JAVAPACKAGE.core.Utility;
 
+@SuppressWarnings({"unchecked"})
 final class MakeResponse {
 
   private MakeResponse() {}
@@ -46,6 +49,12 @@ final class MakeResponse {
     utility.graphqlErrors.apply(ctx);
 
     utility.transformResponse.apply(ctx);
+
+    // A transfer that goes on from what this answer holds, such as a link.
+    Object answered = ctx.ctrl.transfer == null ? null : ctx.ctrl.transfer.get("answered");
+    if (result.err == null && answered instanceof Consumer) {
+      ((Consumer<Context>) answered).accept(ctx);
+    }
 
     if (result.err == null) {
       result.ok = true;

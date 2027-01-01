@@ -1,15 +1,24 @@
 package JAVAPACKAGE.utility;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.time.DateTimeException;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Future;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
-import JAVAPACKAGE.core.BinarySource;
+import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.utility.struct.Struct;
 
 // The media types a point declares: `response` (the model's `rs`) for the
@@ -19,6 +28,12 @@ public final class Media {
   // The data key holding a raw request body. Like `$action`, it can never be
   // a declared argument name.
   public static final String RAW_BODY = "$body";
+
+  private static final String MONTHS = "JanFebMarAprMayJunJulAugSepOctNovDec";
+
+  private static final Pattern IMF_FIXDATE = Pattern.compile(
+      "(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), ([0-9]{2}) ([A-Z][a-z]{2}) ([0-9]{4}) "
+      + "([0-9]{2}):([0-9]{2}):([0-9]{2}) GMT");
 
   private Media() {}
 
@@ -64,6 +79,32 @@ public final class Media {
   public static boolean isEventStream(int status, Object headers) {
     return status < 400 && 204 != status && 304 != status && "text/event-stream".equals(
         Transfer.essence(JAVAPACKAGE.core.Response.headerValue(headers, "content-type")));
+  }
+
+  /** RFC 9110 Retry-After in milliseconds: delay-seconds or an IMF-fixdate, else -1. */
+  public static long retryAfterMs(String value, long now) {
+    String s = value.replaceAll("^[ \\t]+|[ \\t]+$", "");
+    if (s.matches("[0-9]+")) {
+      String digits = s.replaceFirst("^0+", "");
+      return digits.length() > 12 ? Long.MAX_VALUE
+          : digits.isEmpty() ? 0 : Long.parseLong(digits) * 1000;
+    }
+    Matcher m = IMF_FIXDATE.matcher(s);
+    int month = m.matches() ? MONTHS.indexOf(m.group(2)) : -1;
+    if (month < 0 || month % 3 != 0) {
+      return -1;
+    }
+    int sec = Integer.parseInt(m.group(6));
+    try {
+      long at = LocalDateTime.of(Integer.parseInt(m.group(3)), month / 3 + 1,
+          Integer.parseInt(m.group(1)), Integer.parseInt(m.group(4)),
+          Integer.parseInt(m.group(5)), Math.min(sec, 59))
+          .toEpochSecond(ZoneOffset.UTC) * 1000 + (sec > 59 ? 1000 : 0);
+      return Math.max(0, at - now);
+    }
+    catch (DateTimeException e) {
+      return -1;
+    }
   }
 
   // Every response type a point declares, in model order.
@@ -169,39 +210,83 @@ public final class Media {
     return headers;
   }
 
-  // Bytes, an InputStream or a String, sent as they are. An InputStream can be
-  // read once, so it is read here, before the first attempt, and a retry sends
-  // the same bytes again.
-  // A caller's bare InputStream is read once, so it is read here, before the
-  // first attempt, within maxBuffer, and a retry sends the same bytes again.
-  // Past the bound the read stops and the call fails before any request.
-  static Object rawBody(JAVAPACKAGE.core.Context ctx, Object body) {
+  // A caller's bare InputStream is read once, so it is read before the first
+  // attempt, within maxBuffer, and a retry sends the same bytes again. Past the
+  // bound the read stops and the call fails before any request.
+  public static Object rawBody(Context ctx, Object body, Future<?> signal) {
     if (!(body instanceof InputStream)) {
       return body;
     }
     long max = maxBuffer(ctx);
-    InputStream in = (InputStream) body;
-    java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-    byte[] buf = new byte[8192];
+    byte[] bytes;
     try {
-      for (int n = in.read(buf); 0 <= n; n = in.read(buf)) {
-        if (max < (long) out.size() + n) {
-          in.close();
-          throw ctx.makeError("binary_too_large", "A stream given as the body is read into "
-              + "memory before it is sent, and this one is longer than "
-              + Option.path("limit.buffer") + " (" + max + " bytes): send it as "
-              + "client.binary.stream(...), which the binary feature streams.");
-        }
-        out.write(buf, 0, n);
-      }
+      bytes = readStreamWithin((InputStream) body, max, signal);
+    }
+    catch (CancellationException e) {
+      throw ctx.makeError("request_aborted", "request aborted");
     }
     catch (IOException e) {
       throw new UncheckedIOException(e);
     }
+    if (bytes == null) {
+      throw ctx.makeError("binary_too_large", "A stream given as the body is read into "
+          + "memory before it is sent, and this one is longer than "
+          + Option.path("limit.buffer") + " (" + max + " bytes): send it as "
+          + "client.binary.stream(...), which the binary feature streams.");
+    }
+    return bytes;
+  }
+
+  private static byte[] readWithin(InputStream in, long max) throws IOException {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    byte[] buf = new byte[8192];
+    for (int n = in.read(buf); 0 <= n; n = in.read(buf)) {
+      if (max < (long) out.size() + n) {
+        in.close();
+        return null;
+      }
+      out.write(buf, 0, n);
+    }
     return out.toByteArray();
   }
 
-  public static long maxBuffer(JAVAPACKAGE.core.Context ctx) {
+  // A stream's bytes, or null once past `max` of them, read no further. Once
+  // the signal is done it fails, however long the stream stalls: the reading
+  // and the closing each have a thread that nothing waits for.
+  static byte[] readStreamWithin(InputStream in, long max, Future<?> signal) throws IOException {
+    if (signal == null) {
+      return readWithin(in, max);
+    }
+    CompletableFuture<byte[]> seen = new CompletableFuture<>();
+    Thread reading = new Thread(() -> {
+      try {
+        seen.complete(readWithin(in, max));
+      }
+      catch (Throwable err) {
+        seen.completeExceptionally(err);
+      }
+    });
+    reading.setDaemon(true);
+    reading.start();
+    try {
+      return Fetcher.awaitUntil(seen, signal);
+    }
+    catch (CancellationException err) {
+      reading.interrupt();
+      Thread closing = new Thread(() -> ResultBody.cancel(in));
+      closing.setDaemon(true);
+      closing.start();
+      throw err;
+    }
+    catch (IOException | RuntimeException err) {
+      throw err;
+    }
+    catch (Exception err) {
+      throw new RuntimeException(err.getMessage(), err);
+    }
+  }
+
+  public static long maxBuffer(Context ctx) {
     long fallback = Transfer.numericOption(
         Option.walk(JAVAPACKAGE.core.Schema.optspec(), Option.path("limit.buffer")), 16777216L);
     return Transfer.numericOption(Option.option(ctx, Option.OPTION.get("limit.buffer")), fallback);

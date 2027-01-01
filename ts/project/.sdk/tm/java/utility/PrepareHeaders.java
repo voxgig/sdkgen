@@ -209,10 +209,10 @@ public final class PrepareHeaders {
   }
 
   /**
-   * The names a call passes itself: in its headers, in the header and cookie
-   * arguments its operation declares, and in the query of a direct call or of
-   * the path. A query argument gives way to the client's credential: the types
-   * name it, so a call may pass a placeholder there.
+   * The names a call passes itself: in its headers, its declared header and
+   * cookie arguments, the query of a direct call or of the path, and the headers
+   * that its link states. A query argument gives way to the client's credential:
+   * the types name it, so a call may pass a placeholder there.
    */
   public static List<String> ownNames(Context ctx) {
     Object direct = ctx.out == null ? null : ctx.out.get("direct");
@@ -230,6 +230,7 @@ public final class PrepareHeaders {
         }
       }
     }
+    own.addAll(namesIn(copied(Struct.getprop(direct, "headers", null)), Map.of(), null));
     return own;
   }
 

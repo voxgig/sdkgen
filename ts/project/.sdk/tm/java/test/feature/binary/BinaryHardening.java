@@ -53,6 +53,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.DynamicTest;
 import org.opentest4j.TestAbortedException;
 
+import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.core.SdkError;
@@ -1054,6 +1055,8 @@ final class BinaryHardening {
           CountDownLatch never = new CountDownLatch(1);
           Object source = sdk.binary.stream(stalled(never), map("size", 0));
           endsAtOnce(never, (signal) -> new BinaryTest.H(sdk, write).put(source, null, signal));
+          CountDownLatch bare = new CountDownLatch(1);
+          endsAtOnce(bare, (signal) -> new BinaryTest.H(sdk, write).put(stalled(bare), null, signal));
         });
 
         add.apply("a stream longer than it declares gives no request the whole of that length", () -> {
@@ -1353,6 +1356,32 @@ final class BinaryHardening {
     }
   }
 
+  private static byte[] packed(byte[] data) throws IOException {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    try (OutputStream pack = new GZIPOutputStream(out)) {
+      pack.write(data);
+    }
+    return out.toByteArray();
+  }
+
+  // A listener that answers every request 503, its body named as gzip.
+  private static String codedBase(byte[] body) throws Exception {
+    HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    server.setExecutor(Executors.newCachedThreadPool());
+    server.createContext("/", (ex) -> {
+      ex.getRequestBody().readAllBytes();
+      ex.getResponseHeaders().set("content-type", "text/plain");
+      ex.getResponseHeaders().set("content-encoding", "gzip");
+      ex.sendResponseHeaders(503, body.length);
+      try (OutputStream os = ex.getResponseBody()) {
+        os.write(body);
+      }
+    });
+    server.start();
+    OPEN.add(() -> server.stop(0));
+    return "http://127.0.0.1:" + server.getAddress().getPort();
+  }
+
   // A listener that sends a whole file at once.
   private static String floodBase(String media) throws Exception {
     HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -1550,6 +1579,35 @@ final class BinaryHardening {
           });
         });
       }
+
+      add.apply("a transfer past a limit of its own says which in its error's timeout", () -> {
+        ProjectNameSDK sdk = at(stallBase(media(read)), map("idle", 150), Map.of());
+        SdkError err = BinaryTest.refused(() -> new BinaryTest.H(sdk, read).bytes(null, null));
+        assertEquals("timeout", err.code, err.getMessage());
+        assertEquals(map("kind", "idle", "ms", 150L), err.timeout);
+      });
+
+      add.apply("coded refusal: an error answer that comes compressed keeps its status", () -> {
+        StringBuilder said = new StringBuilder("refused: ");
+        new java.util.Random(7).ints(150000, 'a', 'z' + 1).forEach((c) -> said.append((char) c));
+        byte[] whole = packed(said.toString().getBytes(StandardCharsets.UTF_8));
+        assertTrue(65536 < whole.length, "packed to " + whole.length);
+        Map<byte[], String> bodies = new LinkedHashMap<>();
+        bodies.put(whole, said.substring(0, 65536));
+        bodies.put("plain text".getBytes(StandardCharsets.UTF_8), "");
+        for (Map.Entry<byte[], String> one : bodies.entrySet()) {
+          ProjectNameSDK sdk = at(codedBase(one.getKey()), Map.of(), Map.of());
+          SdkError err = BinaryTest.refused(() -> new BinaryTest.H(sdk, read).bytes(null, null));
+          assertEquals(503, err.status);
+          assertEquals("request_status", err.code);
+
+          Context ctx = sdk.getUtility().makeContext.apply(map("opname", "load"), sdk.getRootCtx());
+          ctx.point = read.point();
+          Map<String, Object> res = (Map<String, Object>) sdk.getUtility().fetcher.fetch(ctx,
+              sdk.getRootCtx().options.get("base") + "/file", map("method", "GET"));
+          assertEquals(one.getValue(), res.get("body"));
+        }
+      });
 
       add.apply("A11: a redirect's body is released, followed or refused", () -> {
         List<String> released = Collections.synchronizedList(new ArrayList<>());

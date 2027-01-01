@@ -1,8 +1,10 @@
 package JAVAPACKAGE.feature;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Helpers;
@@ -56,37 +58,36 @@ public class RbacFeature extends BaseFeature {
       return;
     }
 
-    String required = required(ctx);
-    if (required == null) {
-      // No rule: honour the default policy.
-      if (FeatureOptions.foptBool(this.options, "deny", false)) {
-        reject(ctx, "<default-deny>");
-      }
+    List<String> asked = required(ctx);
+    if (asked.contains(null) && FeatureOptions.foptBool(this.options, "deny", false)) {
+      reject(ctx, "<default-deny>");
+      return;
+    }
+    List<String> required = asked.stream().filter(Objects::nonNull).toList();
+    if (required.isEmpty()) {
       return;
     }
 
-    if (Boolean.TRUE.equals(this.granted.get("*"))
-        || Boolean.TRUE.equals(this.granted.get(required))) {
-      track(ctx, required, true);
+    String missing = Boolean.TRUE.equals(this.granted.get("*")) ? null
+        : required.stream().filter((permission) -> !Boolean.TRUE.equals(this.granted.get(permission)))
+            .findFirst().orElse(null);
+    if (missing == null) {
+      track(ctx, required.get(0), true);
       return;
     }
 
-    reject(ctx, required);
+    reject(ctx, missing);
   }
 
-  private String required(Context ctx) {
+  // What the rules ask of each operation, null for one that has no rule.
+  private List<String> required(Context ctx) {
     Map<String, Object> rules = FeatureOptions.foptMap(this.options, "rules");
-    if (rules == null) {
-      return null;
+    List<String> asked = new ArrayList<>();
+    for (OpKey.Filed held : OpKey.opsHeld(ctx)) {
+      asked.add(rules == null ? null : OpKey.opKeys(ctx, held).stream().map(rules::get)
+          .filter(String.class::isInstance).map(String.class::cast).findFirst().orElse(null));
     }
-
-    for (String key : OpKey.opKeys(ctx)) {
-      Object r = rules.get(key);
-      if (r instanceof String) {
-        return (String) r;
-      }
-    }
-    return null;
+    return asked;
   }
 
   private void reject(Context ctx, String required) {

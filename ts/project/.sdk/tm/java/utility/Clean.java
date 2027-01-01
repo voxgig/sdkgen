@@ -927,13 +927,20 @@ public final class Clean {
 
     if (ctx.response != null) {
       String type = Response.headerValue(ctx.response.headers, "content-type");
-      if (Response.isBinaryResponse(ctx.point, type)) {
+      if (untakenLink(ctx) || Response.isBinaryResponse(ctx.point, type)) {
         addBody(bodies, cfg, type.isEmpty() ? null : type, false, ctx.response.body,
             ctx.result == null ? null : ctx.result.text);
       }
     }
 
     return bodies;
+  }
+
+  // What a link states for itself is secret, so its answer's text is not shown
+  // until it is taken.
+  private static boolean untakenLink(Context ctx) {
+    return ctx.transfer != null && ctx.transfer.get("answered") instanceof Consumer
+        && (ctx.result == null || ctx.result.body == null);
   }
 
   private static boolean hasFile(Object body) {

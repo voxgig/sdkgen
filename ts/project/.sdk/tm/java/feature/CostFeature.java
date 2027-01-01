@@ -321,9 +321,8 @@ public class CostFeature extends BaseFeature {
   private static CostCall call(Context ctx) {
     String entity = (ctx.op != null && ctx.op.entity != null && !"".equals(ctx.op.entity))
         ? ctx.op.entity : "_";
-    String opname = (ctx.op != null && ctx.op.name != null && !"".equals(ctx.op.name))
-        ? ctx.op.name : "_";
-    return new CostCall(OpKey.opFileKey(ctx), entity, opname, OpKey.opAction(ctx));
+    OpKey.Filed filed = OpKey.opFiled(ctx);
+    return new CostCall(OpKey.opFileKey(ctx), entity, filed.op(), filed.action());
   }
 
   // Commit one operation's spend: totals, budget, per-op and per-actor
@@ -409,7 +408,7 @@ public class CostFeature extends BaseFeature {
     Object landed = res instanceof Map ? ((Map<String, Object>) res).get("url") : null;
     String answered = landed instanceof String && !"".equals(landed) ? (String) landed : url;
     boolean foreign = null != answered && !"".equals(Origin.originOf(answered))
-        && !Origin.apiOrigin(ctx, answered);
+        && !Origin.apiOrigin(ctx, answered, Origin.linkOf(ctx, null));
     if (!"".equals(header) && !foreign) {
       String raw = FeatureOptions.fresHeader(res, header);
       Double n = num(raw);

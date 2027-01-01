@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import JAVAPACKAGE.core.BinarySource;
 import JAVAPACKAGE.core.BinarySourceBase;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.utility.struct.Struct;
@@ -33,6 +34,13 @@ public final class Binary {
 
   public static boolean isStream(Object value) {
     return value instanceof InputStream || value instanceof Reader;
+  }
+
+  /** What a write was handed, as a source; null for what is none, such as a bare stream. */
+  public static BinarySourceBase asSource(Object value) {
+    return value instanceof BinarySourceBase ? (BinarySourceBase) value
+        : isBytes(value) || value instanceof String ? new BinarySource(toBytes(value), null, null)
+        : null;
   }
 
   public static byte[] toBytes(Object value) {

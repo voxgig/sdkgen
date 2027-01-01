@@ -35,6 +35,8 @@ public class MetricsFeature extends BaseFeature {
     public long maxMs = 0;
     // Bytes a file transfer moved, from the first transfer this bucket saw.
     public Map<String, Object> bytes;
+    // Transfers that went by a link, from the first one.
+    public Map<String, Object> via;
 
     public Map<String, Object> record() {
       Map<String, Object> out = new LinkedHashMap<>();
@@ -45,6 +47,9 @@ public class MetricsFeature extends BaseFeature {
       out.put("maxMs", maxMs);
       if (bytes != null) {
         out.put("bytes", new LinkedHashMap<>(bytes));
+      }
+      if (via != null) {
+        out.put("via", new LinkedHashMap<>(via));
       }
       return out;
     }
@@ -121,6 +126,10 @@ public class MetricsFeature extends BaseFeature {
         count(this.total, moved);
         count(op, moved);
       }
+      if (moved != null && "link".equals(moved.get("via"))) {
+        linked(this.total);
+        linked(op);
+      }
 
       if (sink) {
         total = this.total.record();
@@ -147,6 +156,13 @@ public class MetricsFeature extends BaseFeature {
     String way = "read".equals(moved.get("direction")) ? "read" : "written";
     bucket.bytes.put(way, ((Number) bucket.bytes.get(way)).longValue()
         + ((Number) moved.get("bytes")).longValue());
+  }
+
+  private static void linked(MetricsBucket bucket) {
+    if (bucket.via == null) {
+      bucket.via = new LinkedHashMap<>();
+    }
+    bucket.via.merge("link", 1L, (held, one) -> ((Number) held).longValue() + 1);
   }
 
   // records copies the counters, under the lock, for a sink to read.

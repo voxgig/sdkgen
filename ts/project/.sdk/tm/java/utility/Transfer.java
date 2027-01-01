@@ -4,12 +4,14 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.net.URLDecoder;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
@@ -41,6 +43,8 @@ public final class Transfer {
 
   // The shortest text in a URL's query that is taken for a secret by its length.
   private static final int SECRET_LENGTH = 16;
+  private static final int STATED_LENGTH = 8;
+  private static final Pattern NUMBER = Pattern.compile("^\\d+(\\.\\d+)?$");
 
   private static final Pattern MEDIA_TYPE = Pattern.compile(
       "^(application|audio|font|image|message|model|multipart|text|video)/");
@@ -66,12 +70,28 @@ public final class Transfer {
   private Transfer() {}
 
   // The transfer record a request carries: the fetch definition's mark, else
-  // the call's own.
+  // the call's own. A call by a link also sends the request that asks for the
+  // link, which carries none: its record is the leg's, while one is on its way.
   public static Map<String, Object> transferOf(Context ctx, Map<String, Object> fetchdef) {
     Object mark = fetchdef == null ? null : fetchdef.get("transfer");
     if (mark instanceof Map) {
       return (Map<String, Object>) mark;
     }
+    Map<String, Object> own = callTransfer(ctx);
+    return own != null && "link".equals(own.get("via")) && !Boolean.TRUE.equals(own.get("leg"))
+        ? null : own;
+  }
+
+  /**
+   * A call's own way of sending its request again while the answer says that the
+   * file is not ready: the call, the request's method, and what sends it.
+   */
+  @FunctionalInterface
+  public interface Ready {
+    Object ask(Context ctx, String method, Supplier<Object> ask);
+  }
+
+  public static Map<String, Object> callTransfer(Context ctx) {
     if (ctx == null) {
       return null;
     }
@@ -120,14 +140,17 @@ public final class Transfer {
   // The bytes a transfer moved, for a record of it; never the bytes themselves.
   // A stream handed to the caller is recorded as handed over, with no count.
   public static Map<String, Object> moved(Context ctx) {
-    Map<String, Object> transfer = transferOf(ctx, null);
+    Map<String, Object> transfer = callTransfer(ctx);
     if (transfer == null) {
       return null;
     }
+    Map<String, Object> out = new LinkedHashMap<>();
+    out.put("slot", String.valueOf(transfer.getOrDefault("slot", "")));
+    out.put("direction", String.valueOf(transfer.getOrDefault("direction", "")));
+    if ("link".equals(transfer.get("via"))) {
+      out.put("via", "link");
+    }
     if (Boolean.TRUE.equals(transfer.get("streamed"))) {
-      Map<String, Object> out = new LinkedHashMap<>();
-      out.put("slot", String.valueOf(transfer.getOrDefault("slot", "")));
-      out.put("direction", String.valueOf(transfer.getOrDefault("direction", "")));
       out.put("streamed", true);
       return out;
     }
@@ -143,13 +166,9 @@ public final class Transfer {
           : body instanceof String ? ((String) body).getBytes(
               java.nio.charset.StandardCharsets.UTF_8).length : 0;
     }
-    Map<String, Object> out = new LinkedHashMap<>();
-    out.put("slot", String.valueOf(transfer.getOrDefault("slot", "")));
-    out.put("direction", String.valueOf(transfer.getOrDefault("direction", "")));
     out.put("bytes", bytes);
     return out;
   }
-
 
   /** Digits that do not fit a safe integer, from {@link #headerInteger}. */
   public static final long UNFIT = -2;
@@ -271,19 +290,28 @@ public final class Transfer {
     return false;
   }
 
-  // What a file answer must be before a byte of it is taken: uncoded where
-  // identity holds, and of a type the operation declares. Its essence.
   public static String answeredFile(Context ctx, Object headers, boolean identity) {
+    return answeredFile(ctx, headers, identity, null);
+  }
+
+  // What a file answer must be before a byte of it is taken: uncoded where
+  // identity holds, and of a type the operation, or its link, declares. A link
+  // that takes any type takes a file whose server states none. Its essence.
+  public static String answeredFile(Context ctx, Object headers, boolean identity,
+      String linked) {
     String coding = contentCoding(headers);
     if (!coding.isEmpty() && identity) {
       throw ctx.makeError("binary_type_unexpected", "The server answered a file compressed ("
           + "content-encoding " + coding + "), which a file transfer never decodes.");
     }
     String type = essence(JAVAPACKAGE.core.Response.headerValue(headers, "content-type"));
-    if (!declaredType(ctx.point, type)) {
-      Object res = ctx.point == null ? null : ctx.point.get("response");
+    Map<String, Object> point = linked == null ? ctx.point
+        : Map.of("response", Map.of("media", linked));
+    if (!"*/*".equals(linked) && !declaredType(point, type)) {
+      Object res = point == null ? null : point.get("response");
       throw ctx.makeError("binary_type_unexpected", "The server answered "
-          + (type.isEmpty() ? "no media type" : type) + " where the operation declares "
+          + (type.isEmpty() ? "no media type" : type) + " where the "
+          + (linked == null ? "operation" : "link") + " declares "
           + essence(res instanceof Map ? ((Map<String, Object>) res).get("media") : null) + ".");
     }
     return type;
@@ -326,7 +354,7 @@ public final class Transfer {
       for (String pair : query.split("&")) {
         String[] field = pair.split("=", 2);
         String value = field.length < 2 ? "" : decoded(field[1]);
-        if (secretValue(ctx, decoded(field[0]), value)) {
+        if (secretValue(ctx, decoded(field[0]), value, SECRET_LENGTH)) {
           forms.add(value);
         }
       }
@@ -340,7 +368,7 @@ public final class Transfer {
 
   // A capability URL on another origin is a secret of this call from the
   // moment it is seen.
-  static void registerCapability(Context ctx, URI url) {
+  public static void registerCapability(Context ctx, URI url) {
     if (ctx == null || ctx.utility == null || ctx.utility.cleanAddCall == null) {
       return;
     }
@@ -349,19 +377,41 @@ public final class Transfer {
     }
   }
 
+  // What a link states as a header or a form field is a secret of its call too,
+  // but for a media type, a short word, or a number whose name does not say so.
+  public static void registerStated(Context ctx, Map<String, Object> stated) {
+    if (stated == null || ctx == null || ctx.utility == null || ctx.utility.cleanAddCall == null) {
+      return;
+    }
+    for (Map.Entry<String, Object> e : stated.entrySet()) {
+      String value = Plain.wireText(e.getValue());
+      List<String> held = new ArrayList<>();
+      for (String part : SPACE.split(value)) {
+        if (!part.isEmpty() && secretValue(ctx, e.getKey(), part,
+            NUMBER.matcher(part).matches() ? Integer.MAX_VALUE : STATED_LENGTH)) {
+          held.add(part);
+        }
+      }
+      if (!held.isEmpty()) {
+        held.add(0, value);
+        held.forEach((form) -> ctx.utility.cleanAddCall.apply(ctx, form));
+      }
+    }
+  }
+
   // By its name, or as text too long for a word. A signed URL states plain
   // values too, such as `host` and `3600`, which a mask would hide wherever
   // they occur.
-  private static boolean secretValue(Context ctx, String name, String value) {
+  private static boolean secretValue(Context ctx, String name, String value, int length) {
     return (ctx.utility.cleanSecret != null && ctx.utility.cleanSecret.apply(ctx, name, ""))
-        || (SECRET_LENGTH <= value.length() && !SPACE.matcher(value).find()
+        || (length <= value.length() && !SPACE.matcher(value).find()
             && !MEDIA_TYPE.matcher(value).find());
   }
 
   // A Location an answer gives on another origin than the request's names a
   // resource there, such as an upload session: a capability from the moment
   // the answer arrives.
-  static void registerLocation(Context ctx, Object requested, Object response) {
+  public static void registerLocation(Context ctx, Object requested, Object response) {
     Object headers = response instanceof Map ? ((Map<String, Object>) response).get("headers")
         : null;
     String location = JAVAPACKAGE.core.Response.headerValue(headers, "location");
@@ -391,33 +441,94 @@ public final class Transfer {
     return scheme + "://" + String.valueOf(uri.getHost()).toLowerCase(Locale.ROOT) + ":" + port;
   }
 
-  /** Why a file transfer may not take a redirect hop, or null. */
-  public static String hopRefusal(Context ctx, Map<String, Object> transfer,
-      Map<String, Object> fetchdef, URI from, URI to) {
+  public static boolean hostListed(Context ctx, URI url) {
+    List<String> hosts = hosts(ctx);
+    String host = String.valueOf(url.getHost()).toLowerCase(Locale.ROOT);
+    return hosts.contains(host) || (0 <= url.getPort() && hosts.contains(host + ":"
+        + url.getPort()));
+  }
+
+  // Why a file transfer may not go from one URL to another by its scheme.
+  private static String schemeRefusal(URI from, URI to) {
     String scheme = String.valueOf(to.getScheme()).toLowerCase(Locale.ROOT);
     if (!"http".equals(scheme) && !"https".equals(scheme)) {
       return "it leaves http and https";
     }
-    if ("https".equalsIgnoreCase(from.getScheme()) && "http".equals(scheme)) {
-      return "it leaves https for http";
-    }
-    if (origin(from).equals(origin(to))) {
-      return null;
-    }
-    List<String> hosts = hosts(ctx);
-    String host = String.valueOf(to.getHost()).toLowerCase(Locale.ROOT);
-    String hostport = to.getPort() < 0 ? host : host + ":" + to.getPort();
-    boolean listed = hosts.contains(host) || hosts.contains(hostport);
-    if (isUpload(transfer, fetchdef) && !listed) {
-      return "an upload never follows a redirect to another origin";
-    }
-    if (!hosts.isEmpty() && !listed) {
+    return from != null && "https".equalsIgnoreCase(from.getScheme()) && "http".equals(scheme)
+        ? "it leaves https for http" : null;
+  }
+
+  // Why a file transfer may not reach a URL on another origin.
+  private static String hostRefusal(Context ctx, URI from, URI to) {
+    boolean listed = hostListed(ctx, to);
+    if (!hosts(ctx).isEmpty() && !listed) {
       return "its host is not one the binary feature's hosts option names";
     }
-    if ("http".equals(scheme) && !listed && !(loopback(from) && loopback(to))) {
+    if ("http".equalsIgnoreCase(to.getScheme()) && !listed
+        && !(from != null && loopback(from) && loopback(to))) {
       return "another origin is reached only over https";
     }
     return null;
+  }
+
+  /** Why a file transfer may not take a redirect hop, or null. */
+  public static String hopRefusal(Context ctx, Map<String, Object> transfer,
+      Map<String, Object> fetchdef, URI from, URI to) {
+    String scheme = schemeRefusal(from, to);
+    if (scheme != null || origin(from).equals(origin(to))) {
+      return scheme;
+    }
+    return isUpload(transfer, fetchdef) && !hostListed(ctx, to)
+        ? "an upload never follows a redirect to another origin" : hostRefusal(ctx, from, to);
+  }
+
+  /**
+   * Why a file transfer may not go to the URL a link states, or null. `from` is
+   * the request that answered the link, where its URL can be read. An upload
+   * may go to another origin: the API's own answer names it.
+   */
+  public static String linkRefusal(Context ctx, URI from, URI to) {
+    String scheme = schemeRefusal(from, to);
+    if (scheme != null) {
+      return scheme;
+    }
+    if (to.getRawUserInfo() != null) {
+      return "it holds a user name or a password";
+    }
+    return from != null && origin(from).equals(origin(to)) ? null : hostRefusal(ctx, from, to);
+  }
+
+  // A match whatever its keys' order and its numbers' types.
+  private static Object sorted(Object val) {
+    if (val instanceof Map) {
+      Map<String, Object> out = new TreeMap<>();
+      ((Map<?, ?>) val).forEach((key, item) -> out.put(String.valueOf(key), sorted(item)));
+      return out;
+    }
+    if (val instanceof List) {
+      List<Object> out = new ArrayList<>();
+      ((List<?>) val).forEach((item) -> out.add(sorted(item)));
+      return out;
+    }
+    if (!(val instanceof Number)) {
+      return val;
+    }
+    try {
+      return new BigDecimal(val.toString()).stripTrailingZeros();
+    }
+    catch (NumberFormatException err) {
+      return val;
+    }
+  }
+
+  /**
+   * Whether a token's match is the call's. The token that an error carries is a
+   * cleaned copy, its match too.
+   */
+  public static boolean sameMatch(Context ctx, Object held, Object match) {
+    Object theirs = sorted(held instanceof Map ? held : Map.of());
+    Object mine = match instanceof Map ? match : Map.of();
+    return theirs.equals(sorted(mine)) || theirs.equals(sorted(ctx.utility.clean.apply(ctx, mine)));
   }
 
   static SdkError redirectRefused(Context ctx, int status, String why) {

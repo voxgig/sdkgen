@@ -74,7 +74,10 @@ public final class BodyPlan {
         .anyMatch((part) -> part instanceof BinarySourceBase && ((BinarySourceBase) part).spent());
   }
 
-  /** One attempt's body, at constant memory, counted into the transfer. */
+  /**
+   * One attempt's body, at constant memory. Counts the bytes of its sources into
+   * the transfer, not those of a form around them.
+   */
   public synchronized InputStream open(Context ctx) {
     int attempt = ++this.attempt;
     Map<String, Object> transfer = ctx == null ? null : ctx.transfer;
@@ -89,11 +92,13 @@ public final class BodyPlan {
     InputStream body = new InputStream() {
       private int at = 0;
       private InputStream reader;
+      private boolean sourced;
 
       private InputStream current() {
         while (this.reader == null && this.at < plan.parts.size()) {
           Object part = plan.parts.get(this.at++);
-          if (part instanceof BinarySourceBase) {
+          this.sourced = part instanceof BinarySourceBase;
+          if (this.sourced) {
             this.reader = ((BinarySourceBase) part).open(ctx);
           }
           else if (0 < ((byte[]) part).length) {
@@ -139,7 +144,7 @@ public final class BodyPlan {
           for (InputStream in = current(); in != null; in = current()) {
             int n = in.read(buf, off, len);
             if (0 <= n) {
-              counted(n);
+              counted(this.sourced ? n : 0);
               return n;
             }
             in.close();

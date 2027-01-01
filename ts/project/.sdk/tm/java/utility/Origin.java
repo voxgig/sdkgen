@@ -174,6 +174,12 @@ public final class Origin {
     return false;
   }
 
+  // The link whose URL a transfer is at: its definition's, else its call's.
+  public static Object linkOf(Context ctx, Object fetchdef) {
+    Object mark = Struct.getprop(fetchdef, "transfer", null);
+    return Struct.getprop(mark != null ? mark : Transfer.callTransfer(ctx), "link", null);
+  }
+
   // A bare request's "bare" key holds its URL, method and headers as built,
   // and bareRequest records the same on its call, so a wrapper that rebuilds
   // the definition does not lose it. No wrapper signs it or adds to it, and it
@@ -196,27 +202,37 @@ public final class Origin {
   // The client's own tls trust judges the API's origins, and where a request
   // that is not bare began, as its credentials went there.
   public static boolean trustHolds(Context ctx, String url, String first, Object fetchdef) {
-    return (!isBare(fetchdef) && originOf(first).equals(originOf(url))) || apiOrigin(ctx, url);
+    return (!isBare(fetchdef) && originOf(first).equals(originOf(url)))
+        || apiOrigin(ctx, url, linkOf(ctx, fetchdef));
   }
 
-  // The record of a bare request: its definition's, else its call's for the URL.
-  // While a call has one on its way, a request to neither its URL nor one of
-  // the API's origins is that request with its URL changed.
+  static List<Map<String, Object>> bareCalls(Context ctx, String name) {
+    Object calls = null == ctx || null == ctx.out ? null : ctx.out.get(name);
+    return calls instanceof List ? new ArrayList<>((List<Map<String, Object>>) calls)
+        : new ArrayList<>();
+  }
+
+  // The record of a bare request: its definition's, else its call's latest for
+  // the URL, an ended one too: an attempt given up on can still come. One to
+  // neither such a URL nor one of the API's origins is bare with its URL changed.
   public static Map<String, Object> bareOf(Context ctx, String url, Object fetchdef) {
     if (isBare(fetchdef)) {
       return (Map<String, Object>) ((Map<String, Object>) fetchdef).get("bare");
     }
-    Object calls = null == ctx || null == ctx.out ? null : ctx.out.get("bare");
-    Map<String, Object> newest = null;
-    if (calls instanceof List) {
-      for (Object record : (List<Object>) calls) {
-        newest = (Map<String, Object>) record;
-        if (Objects.equals(url, newest.get("url"))) {
-          return newest;
-        }
+    List<Map<String, Object>> live = bareCalls(ctx, "bare");
+    List<Map<String, Object>> calls = bareCalls(ctx, "bared");
+    calls.addAll(live);
+    Collections.reverse(calls);
+    for (Map<String, Object> record : calls) {
+      if (Objects.equals(url, record.get("url"))) {
+        return record;
       }
     }
-    return null == newest || apiOrigin(ctx, url) ? null : newest;
+    if (calls.isEmpty() || apiOrigin(ctx, url, linkOf(ctx, fetchdef))
+        || (live.isEmpty() && "".equals(originOf(url)))) {
+      return null;
+    }
+    return calls.get(0);
   }
 
   private static String methodOf(Map<String, Object> fetchdef) {

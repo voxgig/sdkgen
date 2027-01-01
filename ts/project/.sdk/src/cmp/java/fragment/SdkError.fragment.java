@@ -70,6 +70,9 @@ public class SdkError extends RuntimeException {
     if (this.resume != null) {
       out.put("resume", this.resume);
     }
+    if (this.timeout != null) {
+      out.put("timeout", this.timeout);
+    }
     return out;
   }
 

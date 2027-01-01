@@ -11,7 +11,7 @@ import JAVAPACKAGE.core.Result;
 import JAVAPACKAGE.core.Spec;
 import JAVAPACKAGE.utility.struct.Struct;
 
-final class MakeFetchDef {
+public final class MakeFetchDef {
 
   private MakeFetchDef() {}
 
@@ -46,13 +46,14 @@ final class MakeFetchDef {
       fetchdef.put("signal", ctx.ctrl.signal);
     }
 
-    if (ctx.transfer != null) {
-      fetchdef.put("transfer", ctx.transfer);
+    Map<String, Object> transfer = Transfer.transferOf(ctx, null);
+    if (transfer != null) {
+      fetchdef.put("transfer", transfer);
     }
 
     // The core read, without the binary feature, asks for the bytes as stored.
-    if (ctx.transfer != null && "read".equals(ctx.transfer.get("direction"))
-        && !(ctx.transfer.get("receive") instanceof java.util.function.BiConsumer)) {
+    if (transfer != null && "read".equals(transfer.get("direction"))
+        && !(transfer.get("receive") instanceof java.util.function.BiConsumer)) {
       Map<String, Object> headers = new LinkedHashMap<>();
       if (fetchdef.get("headers") instanceof Map) {
         for (Map.Entry<?, ?> h : ((Map<?, ?>) fetchdef.get("headers")).entrySet()) {
@@ -137,7 +138,7 @@ final class MakeFetchDef {
 
   // A body streamed from its sources: sized where every part is, and opened
   // again for another attempt only where every source can be read again.
-  private static void planBody(Context ctx, BodyPlan plan, Map<String, Object> fetchdef) {
+  public static void planBody(Context ctx, BodyPlan plan, Map<String, Object> fetchdef) {
     fetchdef.put("body", plan.open(ctx));
     Map<String, Object> headers = new LinkedHashMap<>();
     if (fetchdef.get("headers") instanceof Map) {

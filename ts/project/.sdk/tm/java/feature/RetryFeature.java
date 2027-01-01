@@ -4,19 +4,17 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
-import java.time.DateTimeException;
-import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.utility.Fetcher;
+import JAVAPACKAGE.utility.Media;
+import JAVAPACKAGE.utility.Transfer;
 
 // Automatic retry of transient failures with exponential backoff and
 // jitter. Wraps the active transport so a single operation call may make
@@ -84,9 +82,15 @@ public class RetryFeature extends BaseFeature {
       }
 
       // A stream body is sent again only from its reopen, and only where the
-      // method may be repeated; nothing buffers it to make it so.
+      // method may be repeated; nothing buffers it to make it so. A file sent
+      // to a link by a POST or a PATCH could be there twice, and an append to
+      // an upload session is sent again from the offset that the session reads.
       boolean streamed = fetchdef.get("body") instanceof java.io.InputStream;
-      if (streamed && !JAVAPACKAGE.utility.Transfer.idempotent(ctx, fetchdef)) {
+      Map<String, Object> moved = Transfer.transferOf(ctx, fetchdef);
+      boolean once = moved != null && "link".equals(moved.get("via"))
+          && (Boolean.TRUE.equals(moved.get("append")) || List.of("PATCH", "POST")
+              .contains(String.valueOf(fetchdef.get("method")).toUpperCase(Locale.ROOT)));
+      if (once || (streamed && !Transfer.idempotent(ctx, fetchdef))) {
         if (err != null) {
           throw err;
         }
@@ -94,7 +98,7 @@ public class RetryFeature extends BaseFeature {
       }
       if (streamed && !(fetchdef.get("reopen") instanceof java.util.function.Supplier)) {
         Fetcher.release(res);
-        throw JAVAPACKAGE.utility.Transfer.bodySpent(ctx, res, err, "retried");
+        throw Transfer.bodySpent(ctx, res, err, "retried");
       }
 
       int wait = backoff(res, attempt, minDelay, maxDelay, factor);
@@ -105,7 +109,7 @@ public class RetryFeature extends BaseFeature {
 
       if (streamed) {
         Map<String, Object> next = new LinkedHashMap<>(fetchdef);
-        next.put("body", JAVAPACKAGE.utility.Transfer.resendBody(fetchdef)[0]);
+        next.put("body", Transfer.resendBody(fetchdef)[0]);
         fetchdef = next;
       }
     }
@@ -113,9 +117,10 @@ public class RetryFeature extends BaseFeature {
 
   // The SDK's own refusals: another attempt would be refused the same way.
   private static final List<String> REFUSED = Arrays.asList(
-      "binary_redirect_refused", "binary_source_refused", "binary_source_spent",
-      "fetch_getonly_block", "fetch_invalid", "fetch_mode_block", "fetch_test_block", "fetch_tls",
-      "hmac_body", "hmac_credential", "hmac_secret", "request_aborted", "request_body_encode");
+      "binary_link_refused", "binary_redirect_refused", "binary_source_refused",
+      "binary_source_spent", "fetch_getonly_block", "fetch_invalid", "fetch_mode_block",
+      "fetch_test_block", "fetch_tls", "hmac_body", "hmac_credential", "hmac_secret",
+      "request_aborted", "request_body_encode");
 
   private boolean retryable(Object res, RuntimeException err) {
     if (err != null) {
@@ -142,9 +147,10 @@ public class RetryFeature extends BaseFeature {
 
   private int backoff(Object res, int attempt, int minDelay, int maxDelay, double factor) {
     // A server-provided Retry-After wins over the computed backoff.
-    int ra = retryAfter(res);
+    long ra = Media.retryAfterMs(FeatureOptions.fresHeader(res, "retry-after"),
+        System.currentTimeMillis());
     if (ra >= 0) {
-      return Math.min(ra, maxDelay);
+      return (int) Math.min(ra, maxDelay);
     }
     double base = minDelay * Math.pow(factor, attempt);
     int jitter = 0;
@@ -153,40 +159,6 @@ public class RetryFeature extends BaseFeature {
     }
     int wait = (int) base + jitter;
     return Math.min(wait, maxDelay);
-  }
-
-  private int retryAfter(Object res) {
-    return retryAfterMs(FeatureOptions.fresHeader(res, "retry-after"), System.currentTimeMillis());
-  }
-
-  private static final String MONTHS = "JanFebMarAprMayJunJulAugSepOctNovDec";
-
-  private static final Pattern IMF_FIXDATE = Pattern.compile(
-    "(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), ([0-9]{2}) ([A-Z][a-z]{2}) ([0-9]{4}) "
-    + "([0-9]{2}):([0-9]{2}):([0-9]{2}) GMT");
-
-  // RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else -1.
-  static int retryAfterMs(String value, long now) {
-    String s = value.replaceAll("^[ \\t]+|[ \\t]+$", "");
-    if (s.matches("[0-9]+")) {
-      return s.length() > 6 ? Integer.MAX_VALUE : Integer.parseInt(s) * 1000;
-    }
-    Matcher m = IMF_FIXDATE.matcher(s);
-    int month = m.matches() ? MONTHS.indexOf(m.group(2)) : -1;
-    if (month < 0 || month % 3 != 0) {
-      return -1;
-    }
-    int sec = Integer.parseInt(m.group(6));
-    try {
-      long at = LocalDateTime.of(Integer.parseInt(m.group(3)), month / 3 + 1,
-        Integer.parseInt(m.group(1)), Integer.parseInt(m.group(4)),
-        Integer.parseInt(m.group(5)), Math.min(sec, 59))
-        .toEpochSecond(ZoneOffset.UTC) * 1000 + (sec > 59 ? 1000 : 0);
-      return (int) Math.min(Integer.MAX_VALUE, Math.max(0, at - now));
-    }
-    catch (DateTimeException e) {
-      return -1;
-    }
   }
 
   private void sleep(Context ctx, Map<String, Object> fetchdef, int ms) {
