@@ -725,6 +725,21 @@ module ProjectNameBinaryFarParts
     assert_equal [s.flow(2), true], [s.roles, FILE == s.file]
   end
 
+  add("an upload that is over, or has failed, leaves neither its contexts nor its file") do |dir, s|
+    sources = F.sources(s.client, dir, FILE).reject { |_, (_, _, length)| length.nil? }
+    # A part that memory does not hold is read from its file as it is sent.
+    [PART, PART - 1].product(sources.to_a, [false, true]).each do |buffer, (what, (make, again, _)), fails|
+      next unless again || buffer == PART
+      client = s.client({ "session" => { "attempts" => 1 } }, {}, { "limit" => { "buffer" => buffer } })
+      left = F.outliving(client, make) do |file|
+        ent = s.opened(client)
+        s.says = fails ? ->(role, n, got) { role == "part" && 1 < n && got.read && got.say(422) } : nil
+        fails ? H.refused { ent.send(file) } : ent.send(file)
+      end
+      assert_operator left, :<, 2, "#{what}, by a buffer of #{buffer}#{fails ? ', that fails' : ''}"
+    end
+  end
+
   add("an upload that another entity loads goes on with what the path of that load has", :loads) do |_, s|
     client = s.client
     s.opened(client)

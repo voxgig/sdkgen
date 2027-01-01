@@ -7,6 +7,7 @@ require "objspace"
 require "socket"
 require "stringio"
 require "tmpdir"
+require "weakref"
 require "zlib"
 require_relative "corpus_support"
 
@@ -452,6 +453,25 @@ module ProjectNameBinaryFar
     most
   ensure
     watch&.kill
+  end
+
+  # Of a few calls, each in a thread of its own, how many leave a context that its stages
+  # saw, or the file it was given, where the collector cannot take it.
+  def self.outliving(client, make, calls = 3)
+    refs = nil
+    hooked(client) { |_, ctx| refs << WeakRef.new(ctx) }
+    left = Array.new(calls) do
+      refs = []
+      Thread.new do
+        file = make.call
+        file = file.dup if file.is_a?(String)
+        refs << WeakRef.new(file) unless file.nil?
+        yield file
+      end.join
+      refs
+    end
+    GC.start
+    left.count { |of| of.any?(&:weakref_alive?) }
   end
 
   # Counts what each step of a call's pipeline sees.

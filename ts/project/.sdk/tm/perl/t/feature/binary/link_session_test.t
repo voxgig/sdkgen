@@ -497,6 +497,11 @@ add('abort() ends the session, and takes its token from every slot that holds it
   $client->binary->abort($token);
   is_deeply([$far->nth(1)->{gone}, $h->token, $other->token], [1, undef, undef], 'nothing of it is left');
   bare($far->{s}->took->[-1], @SENT);
+  # One of no slot is ended as direct() asks, where the client allows that.
+  $client = $far->{s}->client({}, {}, { allow => { op => ['load'] } });
+  my $raw = $client->direct({ path => '/thing' })->{err};
+  my $err = ProjectNameBinarySupport::refused(sub { $client->binary->abort({ %$token, entity => 'link', slot => '' }) });
+  is("$err", "$raw", 'another is refused in the words of direct()');
 });
 
 add('a client holds nothing of an upload that is done, or whose entity is gone', sub {

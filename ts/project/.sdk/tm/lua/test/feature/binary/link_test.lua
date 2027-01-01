@@ -778,6 +778,19 @@ for _, way in ipairs({ "read", "write" }) do
 end
 
 
+add("write", "a write lets go of its file as it ends, before any collection", {}, function(s)
+  for _, fails in ipairs({ false, true }) do
+    s:plan({ holds = { [0] = fails and { "say", 500 } or nil } })
+    local client, seen = s:client(), {}
+    link.hooked(client, function(_, ctx) seen[#seen + 1] = transfer.call_transfer(ctx) end)
+    local function call() return moves(s, client) end
+    if fails then refused("binary_link_failed", call) else call() end
+    assert.is_true(#seen > 0)
+    for _, moved in ipairs(seen) do assert.is_nil(moved.source) end
+  end
+end)
+
+
 for _, words in ipairs({ { "read", "PUT", "read with GET" },
   { "write", "GET", "written with PUT or POST or PATCH" } }) do
   add(words[1], "a link for another method, and a call without one, are told of in words", {}, function(s)
@@ -905,6 +918,17 @@ add("write", "a source that fails, or is not as long as it says, ends the call b
     assert.is_true(case[2] ~= 0 or #took == 0)
     for _, req in ipairs(took) do assert.is_falsy(req.whole, "the far end has it whole") end
   end
+end)
+
+
+add("write", "a stream that declares no bytes and gives some is not sent to the link", { "stream" }, function(s)
+  local client, path = s:client(), s.dir .. "/take.wav"
+  support.spew(path, FILE)
+  local file = assert(io.open(path, "rb"))
+  refused("binary_source_refused", function()
+    return moves(s, client, nil, client.binary.stream(file, { size = 0 }))
+  end)
+  assert.are.same({ "closed file", {} }, { io.type(file), s:took() })
 end)
 
 

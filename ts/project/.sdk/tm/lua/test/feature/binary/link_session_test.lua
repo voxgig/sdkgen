@@ -395,6 +395,10 @@ add("abort() ends the session, and takes its token from every slot that holds it
   assert.is_true(h:token() == nil and other:token() == nil)
   local took = s:took()
   link.bare(took[#took], table.unpack(SENT))
+  -- One of no slot is ended as direct() asks, where the client allows that.
+  client, token.entity, token.slot = s:client(nil, nil, { allow = { op = { "load" } } }), "link", ""
+  local _, err = client.binary.abort(token)
+  assert.are.equal(tostring(client:direct({ path = "/thing" }).err), tostring(err))
 end)
 
 

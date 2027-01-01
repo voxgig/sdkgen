@@ -166,8 +166,10 @@ class ProjectNameBinaryLinkCall
       sessions
       run(opts, ctrl)
     ensure
-      # A stream that no request came to read is let go all the same.
+      # A stream that no request came to read is let go all the same. This call and its
+      # transfer hold each other until a collection, and the file goes from them now.
       @transfer["source"].release if @transfer["source"].respond_to?(:release)
+      @transfer["source"] = nil
     end
   end
 

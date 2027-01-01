@@ -202,7 +202,8 @@ sub handed_by {
   } @ways;
   return $held if $held;
   my $option = $ProjectNameOption::OPTION{'allow.op'};
-  die $ctx->make_error('point_op_allow', 'Operation "' . join(':', grep { defined } @{ $ways[0] }{qw(op action)})
+  my @named = @{ $ways[0] }{qw(op action)};
+  die $ctx->make_error('point_op_allow', 'Operation "' . join(':', grep { defined } @named)
     . "\" not allowed by SDK option $option->{path} value: \""
     . ProjectNameOption::listed(ProjectNameOption::option($ctx, $option)) . '"');
 }

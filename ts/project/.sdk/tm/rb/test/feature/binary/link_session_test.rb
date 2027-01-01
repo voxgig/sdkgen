@@ -436,6 +436,10 @@ module ProjectNameBinaryFarSession
     client.binary.abort(token)
     assert_equal [true, nil, nil], [far.nth(1).gone, h.token, other.token]
     bare(far.s.took.last, *SENT)
+    # One of no slot is ended as direct() asks, where the client allows that.
+    client = far.s.client({}, {}, { "allow" => { "op" => ["load"] } })
+    err = H.refused { client.binary.abort(token.merge("entity" => "link", "slot" => "")) }
+    assert_equal client.direct({ "path" => "/thing" })["err"].message, err.message
   end
 
   add("a client holds nothing of an upload that is done, or whose entity is gone") do |_, far|
@@ -454,6 +458,21 @@ module ProjectNameBinaryFarSession
       GC.start
       far.again(client, { "match" => {} }).token
       open.values.count(&:weakref_alive?) < 2
+    end
+  end
+
+  add("an upload that is over, or has failed, leaves neither its context nor its file") do |dir, far|
+    F.sources(far.s.client, dir, FILE).to_a.product([false, true]).each do |(what, (make, again, _)), fails|
+      far.afresh(nil, fails ? ->(_, got) { got.say(400) } : nil)
+      client = far.s.client({ "session" => { "chunk" => STEP, "attempts" => 1 } })
+      left = F.outliving(client, make) do |file|
+        _, h = far.opened(client)
+        # A stream gives the bytes of an append once.
+        code = again ? "binary_link_failed" : "binary_source_spent"
+        put = -> { h.put(file, { "size" => SIZE }) }
+        fails ? refused(code, &put) : put.call
+      end
+      assert_operator left, :<, 2, "#{what}#{fails ? ' that fails' : ''}"
     end
   end
 
