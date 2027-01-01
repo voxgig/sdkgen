@@ -73,19 +73,23 @@ function reply(world: PartsWorld, { req, res }: any): any {
   if ('leg' === role) return { headers: tags(world.asked) }
 
   const point = pointOf(world, role, 'open' === role ? world.opening : argsOf(world, role, req.part ?? 0))
-  if ('open' === role) Object.assign(world, { uploads: world.uploads + 1, entries: [], made: undefined })
-  if ('open' === role) world.record = recordOf(world, res.record)
-  if ('load' === role) world.record = { ...world.opening, ...recordOf(world, res.record) }
+  const { field } = keyOf(entity)
+  if ('open' === role) {
+    Object.assign(world, { uploads: world.uploads + 1, entries: [], made: undefined })
+    world.record = recordOf(world, 'up-' + world.uploads, res.record)
+  }
+  if ('load' === role) world.record = { ...world.opening, ...recordOf(world, world.record[field], res.record) }
   if ('complete' === role) {
-    world.made = null == complete.entity ? { ...world.record, title: 'finished' } :
-      { [keyOf(complete.entity).field]: 'made-1', title: 'finished' }
+    world.made = changed(null == complete.entity ? { ...world.record, title: 'finished' } :
+      { [keyOf(complete.entity).field]: 'made-1', title: 'finished' }, res.record ?? {})
     return { ...res, ...recorded(point, world.made, res.headers) }
   }
   if ('held' === role) {
-    // The API lists its parts in records of its own, with their tags bare of quotes.
-    const records = res.parts.map((n: number) => ({ no: valuesOf(world, n).number,
-      ...('object' === typeof entries[n] ? entries[n] : { tag: entries[n] }) }))
-    return recorded(point, JSON.parse(JSON.stringify(records).replace(/\\"/g, '')), res.headers)
+    // The API lists its parts in records of its own, with their tags bare of quotes. It
+    // gives the number of each only where the completion lists nothing.
+    const records = res.record ?? res.parts.map((n: number) => null == complete?.list ? { no: valuesOf(world, n).number } :
+      'object' === typeof entries[n] ? entries[n] : { tag: entries[n] })
+    return recorded(point, null != res.record ? records : JSON.parse(JSON.stringify(records).replace(/\\"/g, '')), res.headers)
   }
   if ('part' !== role) return recorded(point, world.record, res.headers)
 
@@ -126,16 +130,20 @@ async function call(world: PartsWorld, step: any, ctrl: any): Promise<any> {
   const { client, entity, opening, kase } = world
   const { part, complete, abort } = factsOf(entity)
   const named = (names: string[]) => Object.fromEntries(names.filter((name) => null != opening[name]).map((name) => [name, opening[name]]))
+  const { name, field } = keyOf(entity)
   world.before = undefined
   if ('open' === step.do) {
     world.record = undefined
-    await world.ent.create({ ...opening, ...step.give }, ctrl)
+    await world.ent.create(changed(opening, step.give ?? {}), ctrl)
     world.record = world.record ?? world.ent.data()
+    world.records[world.record[field]] = world.record
     return
   }
+  // A step can name another upload, by what it loads or by its match.
+  const key = { ...step.give, ...step.match }[name]
+  if (null != key) world.record = { ...world.records[key], [field]: key }
   if ('load' === step.do) {
-    const { name, field } = keyOf(entity)
-    await world.ent.load({ ...named(argumentsFor(entity, 'load')), [name]: world.record[field] }, ctrl)
+    await world.ent.load({ ...named(argumentsFor(entity, 'load')), [name]: world.record[field], ...step.give }, ctrl)
     return
   }
   if ('give up' === step.do) {
@@ -147,6 +155,8 @@ async function call(world: PartsWorld, step: any, ctrl: any): Promise<any> {
   if (null != step.token) {
     world.ent = client[ACCESSOR[entity]]().resume(changed(world.token, step.token))
   }
+  if (null != step.match) world.ent.match({ ...opening, ...world.ent.match(), ...step.match })
+  if (null != step.data) world.ent.data(changed(world.ent.data(), step.data))
   kase.file.parts = step.parts ?? kase.file.parts
   // A link is asked for each part before its bytes go, and nothing completes an upload that
   // its last part ends.
@@ -157,7 +167,9 @@ async function call(world: PartsWorld, step: any, ctrl: any): Promise<any> {
       [{ req: { ...req, op: linked || 'ask' !== req.op ? req.op : 'part' }, res }]
   })
   const held = world.ent.data()
-  const answer = await world.ent.send(bytesOf(world, { size: kase.file.size, ...step.source }), step.opts, ctrl)
+  const { name: called, type, ...cut } = step.source ?? {}
+  const bytes = bytesOf(world, { size: kase.file.size, ...cut })
+  const answer = await world.ent.send(null == called ? bytes : client.binary.bytes(bytes, { name: called, type }), step.opts, ctrl)
   world.before = held
   return answer
 }
@@ -165,8 +177,9 @@ async function call(world: PartsWorld, step: any, ctrl: any): Promise<any> {
 
 // What send() leaves: the token, the entity that it answers, and in test mode the file.
 function outcome(world: PartsWorld, out: any, got: any, token: any): string[] {
-  const { client, ent, entity, kase, entries, before, made } = world
-  const { complete, slot } = factsOf(entity)
+  const { client, ent, entity, kase, records, entries, before, made } = world
+  const { part, complete, slot } = factsOf(entity)
+  const { field } = keyOf(entity)
   const wrong = differs(token, out.token, 'the token')
   const is = (what: string, value: any, want: any) => {
     if (!isDeepStrictEqual(value, want)) wrong.push(what + ' is ' + JSON.stringify(value) + ', not ' + JSON.stringify(want))
@@ -177,16 +190,18 @@ function outcome(world: PartsWorld, out: any, got: any, token: any): string[] {
   }
   if (null != before) {
     const other = complete?.entity
+    // The entity keeps its record where nothing that it sends answers one.
+    const own = null == complete && null != part.entity ? before : records[got?.data()[field]]
     if (null == other) is('what send() answers', got === ent, true)
     else is('the entity that send() answers', got?.name, other)
     if (null != other) is('the record of the upload', ent.data(), before)
     if (null != out.made) is('the record of the file', got.data()[keyOf(other ?? entity).field], out.made)
-    else is('the record of the file', got.data(), made ?? (null == other ? before : got.data()))
+    else is('the record of the file', got.data(), made ?? (null == other ? own : got.data()))
   }
   if (undefined !== out.slot) {
     const slots = client._features.find((one: any) => 'test' === one.name).slots()
     const { entity: of = entity, action } = slot ?? {}
-    const { id = of === entity ? ent.data()[keyOf(entity).field] : 'p1', ...want } = out.slot ?? {}
+    const { id = of === entity ? ent.data()[field] : 'p1', ...want } = out.slot ?? {}
     is('the file in the slot', null != slots[of]?.[id]?.[action], null != out.slot)
     wrong.push(...differs(slots[of]?.[id]?.[action], want, 'the file in the slot'))
   }
@@ -208,8 +223,8 @@ async function runCase(raw: any): Promise<string[]> {
   for (const entity of uploadsFor(raw)) {
     await stating(entity, raw, async () => {
       const kase = { ...filledIn(raw, Date.now(), (word, n) => wordOf(entity, word, n)), origin: ORIGIN }
-      const world: PartsWorld = { kase, kind: PARTS, entity, opening: openingOf(entity, kase), uploads: 0, entries: [], asked: 0,
-        url: '', open: HASHES && 'form' === kindOf(entity).bytes, wire: [], at: [0, 0], lines: [], found: [] }
+      const world: PartsWorld = { kase, kind: PARTS, entity, opening: openingOf(entity, kase), uploads: 0, records: {}, entries: [],
+        asked: 0, url: '', open: HASHES && 'form' === kindOf(entity).bytes, wire: [], at: [0, 0], lines: [], found: [] }
       found.push(...(await runSteps(world)).map((what) => what + ' (' + entity + ')'))
     })
   }

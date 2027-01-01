@@ -79,10 +79,22 @@ const kase = (name: string, steps: any[], { file, ...over }: any = {}): Case => 
 // A case that opens an upload first.
 const upload = (name: string, steps: any[], over?: any): Case => kase(name, [open(), ...steps], over)
 
+// A wire each of whose requests has these headers as well, or as null lacks them.
+const said = (headers: any, wire: any[]): any[] =>
+  wire.map(({ req, res }) => ({ req: { ...req, headers: { ...req.headers, ...headers } }, res }))
+
+const lacking = (words: string[], wire: any[]): any[] => wire.map(({ req, res }) => ({ req: { ...req, lacks: words }, res }))
+
 const LINKED = { bytes: 'link' }
 const COMPLETED = { complete: true }
+const UNRANGED = { ranged: false }
 
-const DONE = { token: { offset: SIZE } }
+const EMPTY = { parts: [0], part: PART }
+
+// A completion that lists nothing of the parts.
+const UNLISTED = { complete: { list: null, item: null } }
+
+const DONE = { token: { offset: SIZE, sha256: hashOf('sha256', 0, SIZE) } }
 
 
 const FLOWS: Case[] = [
@@ -98,11 +110,25 @@ const FLOWS: Case[] = [
 
   upload('a file without a byte is one part', [
     send(flow(0, 1), { out: { token: { offset: 0, size: 0 } } }),
-  ], { upload: { ranged: false }, file: { parts: [0], part: PART } }),
+  ], { upload: UNRANGED, file: EMPTY }),
 
   upload('a file without a byte has no range to state, and is refused', [
     failing([], { code: 'binary_source_refused', status: -1, has: ['empty'] }),
-  ], { upload: { ranged: true }, file: { parts: [0], part: PART } }),
+  ], { upload: { ranged: true }, file: EMPTY }),
+
+  upload('the one part of a file without a byte goes once, whatever its completion is answered', [
+    send([part(0), complete(refusal(500)), complete()]),
+  ], { upload: { ...UNRANGED, ...COMPLETED }, session: UNLISTED, file: EMPTY }),
+
+  upload('another client completes a file without a byte by what the token lists', [
+    failing([part(0), complete(refusal(500))], { status: 500 }),
+    send([complete()], { client: {}, token: {} }),
+  ], { upload: { ...UNRANGED, list: true }, file: EMPTY, feature: ONCE }),
+
+  upload('another client sends a file without a byte again where the token lists nothing', [
+    failing([part(0), complete(refusal(500))], { status: 500 }),
+    send(flow(0, 1), { client: {}, token: {} }),
+  ], { upload: { ...UNRANGED, ...COMPLETED }, session: UNLISTED, file: EMPTY, feature: ONCE }),
 
   upload('an entity whose upload is complete sends no more, and answers as it did', [
     send(flow()),
@@ -140,18 +166,20 @@ const FLOWS: Case[] = [
 
 // What an API can say of the size of a part, what the call asks for, and the parts of
 // the file then. An upload's record says the rest.
-const LIMITS = { limits: { fixed: 1300, text: '1300' } }
+const LIMITS = { limits: { fixed: 1300, text: '1300', zero: 0 } }
 
 const CUTS: [string, any, number | undefined, number[]][] = [
   ['a number that the API fixes is the size of a part, whatever chunk says', { part: 1300 }, 400, [1300, 1300]],
   ['a size that the record states is that of a part, whatever chunk says', { part: 'limits.fixed' }, 400, [1300, 1300]],
   ['a size that the record states as text is one, whatever the limits say',
     { part: 'limits.text', max: 500 }, 400, [1300, 1300]],
+  ['a size of 0 that the record states is none', { part: 'limits.zero', max: 5000 }, 900, [900, 900, 800]],
   ['where the API says nothing of the size, chunk does', null, 900, [900, 900, 800]],
   ['a part is no larger than its most', { max: 800 }, 5000, [800, 800, 800, 200]],
   ['a part is no smaller than its least, but for the last', { min: 1200 }, 500, [1200, 1200, 200]],
   ['a part is a multiple of what the API states, but for the last', { multiple: 256 }, 1000, [768, 768, 768, 296]],
   ['the least of a part is a multiple as well', { min: 1000, multiple: 256 }, 100, [1024, 1024, 552]],
+  ['the most of a part is a multiple as well', { max: 1000, multiple: 256 }, 5000, [768, 768, 768, 296]],
   ['a part is as large as the most parts of an upload make it', { count: 2 }, 500, [1300, 1300]],
   ['the size that the most parts make is a multiple as well', { count: 2, multiple: 256, max: 2000 }, 500, [1536, 1064]],
   ['a file goes in one part where no size is within the limits and one part may have it all',
@@ -192,10 +220,20 @@ const SIZES: Case[] = [
   kase('a size that the record states as the file has it agrees', [open({ whole: String(SIZE) }), send(flow())],
     { size: { part: PART, total: 'whole' } }),
 
+  kase('a size of the file that the record lacks is not loaded', [open({ whole: null }), send(flow())],
+    { size: { part: PART, total: 'whole' } }),
+
+  kase('the token of an upload that no byte went of holds the sizes that its record states', [
+    open({ whole: SIZE }, { out: { token: { offset: 0, size: SIZE, part: PART, sha256: null, parts: null } } }),
+  ], { size: { part: PART, total: 'whole' } }),
+
 ]
 
 
 const HASHES = ['md5', 'sha1', 'sha256', 'sha512'].flatMap((name) => [name, name + ':hex'])
+
+// A size that an upload's record alone states.
+const FIXED = { part: 'limits.fixed' }
 
 // A header for each of these names, whose value they are in braces.
 const headers = (names: string[]): any =>
@@ -238,25 +276,83 @@ const VALUES: Case[] = [
     return kase('a value that the entity does not hold is ' + (loads ? 'loaded once' : 'left out where nothing loads one'), [
       open({ plan: null }),
       send([...(loads ? [load({ record: { plan: { code: 'c-7' } } })] : []),
-        ...[0, 1, 2].map((n) => part(n, {}, given)), complete()]),
+        ...[part(0), part(1, refusal(500)), part(1), part(2)].map(({ req, res }) => ({ req: { ...req, ...given }, res })),
+        complete()]),
     ], { upload: { loads }, session: { part: { fields: { 'x-code': 'plan.code', 'x-none': 'plan.nowhere' } } } })
   }),
 
   kase('a size of the parts that the entity does not hold is loaded once', [
     open({ limits: null }),
-    send([load({ record: { limits: { fixed: PART } } }), ...flow()]),
-  ], { upload: { loads: true }, size: { part: 'limits.fixed' } }),
+    send([load(), part(0), part(1, refusal(500)), part(1), part(2), complete()]),
+  ], { upload: { loads: true }, size: FIXED }),
+
+  kase('a list that the record holds goes as it is', [open({ plan: { tags: ['a', 'b'] } }), send(flow())],
+    { upload: COMPLETED, session: { complete: { fields: { tags: 'plan.tags' } } } }),
 
   kase('a field of the record fills no argument that the API can do without', [
     open({ limit: 3, offset: 1 }),
-    send([...parts(), complete(refusal(400)), held([0, 1], {}), part(2), complete()]
-      .map((one) => 'held' === one.req.op ? { ...one, req: { ...one.req, lacks: ['limit=', 'offset='] } } : one)),
+    send([...parts(), complete(refusal(400)), ...lacking(['limit=', 'offset='], [held([0, 1])]), part(2), complete()]),
   ], { upload: { held: true } }),
 
+  kase('a value of the record that a token holds fills none either', [
+    open({ limit: 3 }),
+    failing([part(0), part(1, refusal(500))], { status: 500 }, { out: { token: { match: { limit: 3 } } } }),
+    send([part(1), part(2), complete(refusal(400)), ...lacking(['limit='], [held([0, 2])]), part(1), complete()],
+      { client: {}, token: {} }),
+  ], { upload: { held: true }, session: { part: { fields: { 'x-code': 'limit' } } }, feature: ONCE }),
+
   upload('the headers of the call go with each request of it to the API, and its key with none', [
-    send(flow().map(({ req, res }) => ({ req: { ...req, headers: { 'x-call': 'c1' }, lacks: ['mine-4'] }, res })),
+    send(lacking(['mine-4'], said({ 'x-call': 'c1' }, flow())),
       { ctrl: { headers: { 'Idempotency-Key': 'mine-4', 'x-call': 'c1' } } }),
   ], { feature: [binary(), { name: 'idempotency', active: true }] }),
+
+]
+
+
+// What a case's own arguments hold: of the call before what opened the upload, then what
+// the record has, and last the body of the opening. One that an operation can do without
+// takes none of the record's or the body's.
+const FILLED = { 'x-match': 'match', 'x-given': 'opened', 'x-record': 'record', 'x-body': 'opened', 'x-free': null }
+
+const REQUIRED = { part: true, complete: true }
+
+
+const ARGUMENTS: Case[] = [
+
+  kase('an argument takes the match, what opened the upload, the record, and what its body was, in this order', [
+    open({}, { give: { 'x-match': 'opened', 'x-given': 'opened', 'x-body': 'opened' } }),
+    failing(said(FILLED, [part(0), part(1, refusal(500))]), { status: 500 }, {
+      match: { 'x-match': 'match', own: 'kept' },
+      data: { 'x-match': 'record', 'x-given': 'record', 'x-record': 'record', 'x-free': 'record' },
+      out: { token: { match: { ...FILLED, own: 'kept' } } },
+    }),
+    send(said(FILLED, flow(1)), { client: {}, token: {} }),
+  ], {
+    args: { 'x-match': { open: false, ...REQUIRED }, 'x-given': { open: false, ...REQUIRED }, 'x-record': REQUIRED,
+      'x-body': REQUIRED, 'x-free': { open: true, part: false, complete: false } },
+    feature: ONCE,
+  }),
+
+  upload('what a load was given goes with the upload, also after another load', [
+    { do: 'load', client: {}, give: { 'x-given': 'told' }, wire: said({ 'x-given': 'told' }, [load()]) },
+    { do: 'load', wire: [load()] },
+    send(said({ 'x-given': 'told' }, flow())),
+  ], { upload: { loads: true }, args: { 'x-given': { load: false, ...REQUIRED } } }),
+
+  // Another client knows nothing of what a load can do without.
+  kase('a token holds what a load of the upload requires', [
+    ...[['l-1', null, { client: {}, token: {} }], ['l-2', 'f-2', {}]].flatMap(([needed, free, over]: any) => [
+      open({ limits: null }, { client: {}, give: { 'x-load': needed, 'x-free': 'f-2' },
+        out: { token: { match: { 'x-load': needed, 'x-free': null } } } }),
+      send([...said({ 'x-load': needed, 'x-free': free }, [load()]), ...flow()], over),
+    ]),
+  ], { upload: { loads: true }, size: FIXED, args: { 'x-load': { open: false, load: true }, 'x-free': { open: false, load: false } } }),
+
+  kase('the key of the call that opened an upload goes with that alone', [
+    { do: 'open', give: { 'idempotency-key': 'mine-4' }, out: { token: { match: { 'idempotency-key': null } } },
+      wire: [{ req: { op: 'open', headers: { 'idempotency-key': 'mine-4' } }, res: {} }] },
+    send(lacking(['mine-4'], flow())),
+  ], { args: { 'idempotency-key': { open: false, ...REQUIRED } }, feature: [binary(), { name: 'idempotency', active: true }] }),
 
 ]
 
@@ -348,6 +444,34 @@ const RESUMED: Case[] = [
 ]
 
 
+// Which upload an entity stands for: the one that its match names, and else its record's.
+const STANDING: Case[] = [
+
+  // The record that it holds is another's then, which says nothing of this one.
+  ...[true, false].map((loads) => kase('an entity whose match names an earlier upload sends to that' +
+    (loads ? ', whose record it loads' : ''), [
+    open(), open(), stopped(1),
+    send([...(loads ? [load()] : []), ...flow()], { match: { '#KEY': 'up-1' } }),
+  ], { upload: { loads }, ...(loads ? { size: FIXED } : {}), feature: ONCE })),
+
+  kase('an entity that loads an earlier upload sends to that from its first part on, with what the load was given', [
+    open(), open({}, { give: { 'x-given': 'opened' } }), stopped(1),
+    { do: 'load', give: { '#KEY': 'up-1', 'x-given': 'told' }, wire: said({ 'x-given': 'told' }, [load()]) },
+    { do: 'load', wire: [load()] },
+    send(said({ 'x-given': 'told' }, flow())),
+  ], { upload: { loads: true }, args: { 'x-given': { open: false, load: false, ...REQUIRED } }, feature: ONCE }),
+
+  kase('a record that does not have its key is of the upload that the match names', [
+    open(), send(flow(), { match: { '#KEY': 'up-1' }, data: { '#FIELD': null } }),
+  ], { size: FIXED }),
+
+  kase('a key that the record has as a number is the same as a text', [
+    open({ '#FIELD': 7 }), send(flow(), { match: { '#KEY': '7' } }),
+  ], { size: FIXED }),
+
+]
+
+
 // An answer after which a part, or a completion, goes again.
 const PASSING: [string, any][] = [
   ['is answered 500', refusal(500)], ['is answered 503', refusal(503)], ['is answered 429', refusal(429)],
@@ -415,6 +539,20 @@ const AGAIN: Case[] = [
     failing([part(0), ask(1, refusal(status))], { ...GONE, status, lacks: [LATE] }),
   ])),
 
+  ...([[404, 'binary_link_failed'], [410, 'binary_link_expired']] as const).map(([status, code]) =>
+    upload('an upload is not gone where two links of a part answer ' + status, [
+      failing([part(0), part(1, refusal(status)), part(1, refusal(status))], { code, status }, { out: { token: { offset: PART } } }),
+      send(flow(1)),
+    ], { upload: LINKED })),
+
+  upload('throw: false changes nothing of what a part is answered', [
+    send([part(0), part(1, refusal(500)), part(1), part(2), complete()], { ctrl: { throw: false } }),
+  ]),
+
+  upload('send() throws also under throw: false', [
+    failing([ask(0, refusal(403))], { code: 'request_status', status: 403 }, { ctrl: { throw: false } }),
+  ]),
+
   ...[404, 410].flatMap((status) => [
     upload('an upload whose completion is answered ' + status + ' is gone', [
       failing([...parts(), complete(refusal(status))], { ...GONE, status, lacks: [LATE] }),
@@ -442,6 +580,19 @@ const AGAIN: Case[] = [
     send([...parts(), complete({ status: 202, record: {} })]),
   ], { upload: COMPLETED }),
 
+  upload('an answer of 200 is the completion\'s, also where it names a time to wait', [
+    send([...parts(), complete({ headers: { 'retry-after': '0' } })]),
+  ], { upload: COMPLETED }),
+
+  upload('a completion that is answered nothing leaves the entity its record', [
+    send([...parts(), complete({ status: 204 })]),
+  ], { upload: { ...COMPLETED, made: false } }),
+
+  upload('an upload whose completion answers a record of another key is found by its own', [
+    send([...parts(), complete({ record: { '#FIELD': 'file-9' } })], { out: { token: { match: { '#KEY': 'up-1' } } } }),
+    send([]),
+  ], { upload: { ...COMPLETED, made: false } }),
+
   upload('a part over limit.buffer goes from the file itself, also when it goes again', [
     send([part(0), part(1, refusal(500)), part(1), part(2), complete()]),
   ], { options: { 'limit.buffer': PART - 1 } }),
@@ -459,7 +610,20 @@ const AGAIN: Case[] = [
 
 const INCOMPLETE = { code: 'binary_parts_incomplete', status: 400 }
 
-const PAGED = { headers: { link: '<?from=1>; rel="next"' } }
+const page = (next: number): any => ({ headers: { link: '<?from=' + next + '>; rel="next"' } })
+
+const PAGING = { upload: { held: true }, feature: [binary(), { name: 'paging', active: true }] }
+
+// The API's own list of these parts, as it spells each by its number and its size.
+const listing = (numbers: number[], spelled: (n: number, size?: number) => any): any =>
+  ({ req: { op: 'held' }, res: { record: numbers.map((n) => spelled(n, PARTS[n - 1])) } })
+
+const SPELLED: [string, (n: number, size?: number) => any][] = [
+  ['marks a tag as weak', (n, size) => ({ tag: 'W/"tag-' + n + '"', number: n, size })],
+  ['has names of its own', (n, size) => ({ about: { its_tag: 'tag-' + n, its_number: String(n), its_size: size } })],
+  ['names the next part beside each', (n, size) =>
+    ({ tag: 'tag-' + n, number: n, size, next_tag: 'tag-' + (n + 1), next_number: n + 1 })],
+]
 
 
 const LACKING: Case[] = [
@@ -487,11 +651,34 @@ const LACKING: Case[] = [
     send([...parts(), complete(refusal(400)), held([1, 2]), part(0, refusal(500)), part(0), complete()]),
   ], { upload: { held: true, list: true } }),
 
-  upload('parts that the API lacks also after they went again are named, and the token stays', [
+  ...[undefined, 0].map((first) => upload('parts that the API lacks also after they went again are named, and the token stays' +
+    (null == first ? '' : ', where the first has the number ' + first), [
     failing([...parts(), complete(refusal(400)), held([1]), part(0), part(2), complete(refusal(400))],
       { ...INCOMPLETE, has: [': #NO0, #NO2.', 'HTTP 400'] }, { out: DONE }),
     send([complete(refusal(400)), held([1]), part(0), part(2), complete()]),
-  ], { upload: { held: true } }),
+  ], { upload: { held: true }, ...(null == first ? {} : { session: { part: { first } } }) })),
+
+  upload('a part goes again by its number where the completion lists nothing', [
+    send([...parts(), complete(refusal(400)), held([0, 2]), part(1), complete()]),
+  ], { upload: { held: true }, session: UNLISTED }),
+
+  ...SPELLED.flatMap(([name, spelled]) => {
+    const over = { upload: { held: true, list: true },
+      session: { complete: { item: { tag: 'header:x-tag', number: '{number}', size: '{size}' } } } }
+    return [
+      upload('a part that the API lists is there where its list ' + name, [
+        failing([...parts(), complete(refusal(400)), listing([1, 2, 3], spelled)], { code: 'request_status', status: 400 }),
+      ], over),
+      upload('a part that the API does not list goes again where its list ' + name, [
+        send([...parts(), complete(refusal(400)), listing([1, 3], spelled), part(1), complete()]),
+      ], over),
+    ]
+  }),
+
+  upload('a part that went again takes nothing from the count of those that went', [
+    failing([...parts(), complete(refusal(400)), held([1, 2]), part(0), complete(refusal(500))], { status: 500 }, { out: DONE }),
+    send([complete()]),
+  ], { upload: { held: true }, feature: ONCE }),
 
   upload('a list of the parts that cannot be read leaves the refusal', [
     failing([...parts(), complete(refusal(422)), { req: { op: 'held' }, res: refusal(403) }],
@@ -504,11 +691,17 @@ const LACKING: Case[] = [
   ], { upload: { held: true } }),
 
   upload('the list of the parts is read to its end where the paging feature is on', [
-    send([...parts(), complete(refusal(400)), held([0], PAGED), held([1]), part(2), complete()]),
-  ], { upload: { held: true }, feature: [binary(), { name: 'paging', active: true }] }),
+    send([...parts(), complete(refusal(400)), held([0], page(1)), held([1]), part(2), complete()]),
+  ], PAGING),
 
-  upload('the first page of the list is all of it where the paging feature is off', [
-    send([...parts(), complete(refusal(400)), held([0], PAGED), part(1), part(2), complete()]),
+  upload('no more pages of the list are read than the file has parts', [
+    failing([...parts(), complete(refusal(400)), ...[0, 1, 2].map((n) => held([n], page(n + 1)))],
+      { code: 'request_status', status: 400 }),
+  ], PAGING),
+
+  upload('the first page of the list is all of it where the paging feature is off, whatever the call\'s control says', [
+    send([...parts(), complete(refusal(400)), held([0], page(1)), part(1), part(2), complete()],
+      { ctrl: { paging: { hasMore: true } } }),
   ], { upload: { held: true } }),
 
   upload('a part whose answer lacks what the completion lists of it ends the call, and does not count', [
@@ -530,7 +723,7 @@ const GIVEN_UP: Case[] = [
 
   upload('client.binary.abort() names the operation that gives an upload up, and sends nothing', [
     stopped(1),
-    { do: 'abort', wire: [], out: { err: { ...NOT_ONE, has: ['#GIVEUP('] } } },
+    { do: 'abort', wire: [], out: { err: { ...NOT_ONE, has: ['#GIVEUP(', '#GIVEACT'] } } },
   ], { upload: { abort: true }, plugin: ['indirect'], feature: ONCE }),
 
   upload('client.binary.abort() says so where no operation gives an upload up', [
@@ -548,6 +741,8 @@ const SHOWN = { status: 500, body: 'no place #FAR/parts/2?sig=#SIG2' }
 
 // The bytes that were written, with those of a part that the API refused.
 const COUNTED = { count: 4, err: 1, bytes: { written: SIZE + PART } }
+
+const METRICS = { name: 'metrics', active: true }
 
 const RULES = (...ops: string[]): any => ({ name: 'rbac', active: true, deny: true, permissions: ['any'],
   rules: Object.fromEntries(ops.map((op) => [op, 'any'])) })
@@ -581,21 +776,31 @@ const HELD: Case[] = [
   upload('a completion that lists each part whole lists it without its link', [send(flow())],
     { upload: { ...LINKED, list: true }, session: { complete: { item: null } } }),
 
+  upload('nothing shows the key of an upload whose token a client gave or was given', [
+    ...[{}, { client: {}, token: {} }].map((over) => failing([part(0, { status: 500, body: 'no place in up-1' })],
+      { status: 500, has: ['no place in'], lacks: ['up-1'] }, over)),
+  ], { feature: ONCE }),
+
+  ...[{}, { 'limit.buffer': PART - 1 }].map((options) => upload('each part states the name and the type of the file in a form' +
+    (0 < Object.keys(options).length ? ', also over limit.buffer' : ''), [
+    send([...parts().map(({ req, res }) => ({ req: { ...req, has: ['filename="take.wav"', 'audio/wav'] }, res })), complete()],
+      { source: { name: 'take.wav', type: 'audio/wav' } }),
+  ], { upload: { bytes: 'form' }, options })),
+
   upload('each part is a call of its own operation, as is the completion', [
     send([part(0), part(1, refusal(500)), part(1), part(2), complete()], { out: { kept: {
       metrics: { ops: { '#WRITEOP': COUNTED, '#ENDOP': { count: 1, ok: 1 } } },
       audit: { records: ['#ANY', ...['ok', 'error', 'ok', 'ok', 'ok'].map((outcome) => ({ outcome }))] },
     } } }),
-  ], { upload: { ...COMPLETED, apart: true },
-    feature: [binary(), { name: 'metrics', active: true }, { name: 'audit', active: true }] }),
+  ], { upload: { ...COMPLETED, apart: true }, feature: [binary(), METRICS, { name: 'audit', active: true }] }),
 
-  ...[['allows', (...ops: string[]) => ({ options: { 'allow.op': ops } }), 'point_op_allow'],
-    ['has a rule of', (...ops: string[]) => ({ feature: [binary(), RULES(...ops)] }), 'rbac_denied']].flatMap(
+  ...[['allows', (...ops: string[]) => ({ options: { 'allow.op': ops }, feature: [binary(), METRICS] }), 'point_op_allow'],
+    ['has a rule of', (...ops: string[]) => ({ feature: [binary(), METRICS, RULES(...ops)] }), 'rbac_denied']].flatMap(
     ([name, only, code]: any) => [
       upload('an upload goes where the client ' + name + ' the operation of its parts', [send(flow())],
         { upload: { apart: true }, ...only(...OTHERS, '#PARTOP', '#WRITEOP') }),
       upload('an upload does not go where the client ' + name + ' any other operation', [
-        failing([], { code }, { out: { token: { offset: 0 } } }),
+        failing([], { code }, { out: { token: { offset: 0 }, kept: { metrics: { ops: { '#WRITEOP': { count: 1, err: 1 } } } } } }),
       ], { upload: { apart: true }, ...only(...OTHERS) }),
       ...['#PARTOP', '#WRITEOP'].map((op) => upload('a part that a read hands a link out to is a write as well: the client ' +
         name + ' ' + op + ' alone', [failing([], { code })], { upload: { reads: true }, ...only(...OTHERS, op) })),
@@ -615,18 +820,36 @@ const MOCK = { name: 'test', active: true }
 // How test mode states a stored file.
 const stored = (size: number): any => ({ size, etag: '"' + hashOf('sha256:hex', 0, size).slice(0, 32) + '"' })
 
-const mocked = (name: string, steps: any[], { mock, give, ...over }: any = {}): Case =>
-  kase('test mode: ' + name, [{ do: 'open', give }, ...steps], { ...over, feature: [{ ...MOCK, ...mock }, binary()] })
+const mocked = (name: string, steps: any[], { mock, give, feature = [], ...over }: any = {}): Case =>
+  kase('test mode: ' + name, [{ do: 'open', give }, ...steps], { ...over, feature: [{ ...MOCK, ...mock }, binary(), ...feature] })
+
+// What makes a token one of an upload that so many bytes of a file went to, and one that
+// none went to.
+const claiming = (offset: number, size = SIZE, from = 0): any =>
+  ({ offset, size, part: PART, sha256: hashOf('sha256', from, offset) })
+
+const FRESH = { offset: 0, sha256: null, parts: null }
+
+const OTHER_FILE = { from: 5, size: SIZE }
 
 
 const MOCKED: Case[] = [
 
   ...[[PARTS, ''], [[PART], ' in one part'], [[700], ' in one part that is not whole']].map(([cuts, name]: any) =>
-    mocked('a file goes to its slot' + name, [send([], { out: { slot: stored(total(cuts)) } })],
+    mocked('a file goes to its slot' + name, [send([], { out: { slot: stored(total(cuts)), token: { part: PART } } })],
       { file: { parts: cuts, part: PART } })),
 
-  mocked('a file without a byte goes to its slot', [send([], { out: { slot: stored(0) } })],
-    { upload: { ranged: false }, file: { parts: [0], part: PART } }),
+  ...[['', {}], [' where no operation completes the upload', { complete: null }]].map(([name, session]: any) =>
+    mocked('a file without a byte goes to its slot' + name, [send([], { out: { slot: stored(0) } })],
+      { upload: UNRANGED, session, file: EMPTY })),
+
+  mocked('the record of an upload states a size of the parts within the most of the API', [
+    send([], { opts: { chunk: 300 }, out: { slot: stored(SIZE), token: { part: 500 } } }),
+  ], { give: { limits: null }, size: { ...FIXED, max: 500 }, file: { parts: [500, 500, 500, 500, 500, 100] } }),
+
+  ...['receipt.code', 'header:x-tag', '{number}'].map((item) =>
+    mocked('a part is answered what the completion lists of it: ' + item, [send([], { out: { slot: stored(SIZE) } })],
+      { upload: { list: true }, session: { complete: { item } } })),
 
   mocked('a file goes nowhere where the model names no slot for it', [send([], { out: { slot: null } })],
     { session: { slot: null } }),
@@ -638,6 +861,49 @@ const MOCKED: Case[] = [
     { do: 'give up' },
     failing([], GONE, { out: { slot: null } }),
   ], { upload: { abort: true } }),
+
+  mocked('an upload that is opened by the key of one that was given up takes a file', [
+    { do: 'give up' },
+    { do: 'open', give: { '#FIELD': 'again' } },
+    send([], { out: { slot: stored(SIZE) } }),
+  ], { upload: { abort: true }, give: { '#FIELD': 'again' } }),
+
+  mocked('an upload that is loaded before its first part takes a file', [{ do: 'load' }, send([], { out: { slot: stored(SIZE) } })],
+    { upload: { loads: true } }),
+
+  mocked('an upload that is complete is gone', [
+    send([], { out: { slot: stored(SIZE) } }),
+    failing([], GONE, { token: FRESH }),
+  ], { upload: COMPLETED }),
+
+  mocked('an upload that another client\'s mock does not have is gone', [failing([], GONE, { client: {}, token: {} })]),
+
+  mocked('each upload has parts of its own', [
+    { do: 'open', give: { '#FIELD': 'two' } },
+    send([], { out: { slot: stored(SIZE) } }),
+    send([], { token: { ...FRESH, size: PART, match: { '#KEY': 'one' } }, source: { size: PART }, out: { slot: stored(PART) } }),
+  ], { give: { '#FIELD': 'one' } }),
+
+  mocked('a completion is refused where parts that a token claims are not there', [
+    failing([], { status: 400, has: ['0 of its 3 parts'] }, { token: { ...claiming(SIZE), parts: ['a', 'b', 'c'] } }),
+  ], { upload: { list: true, held: false } }),
+
+  mocked('the list of its parts says which of those that a token claims are not there', [
+    send([], { token: { ...claiming(SIZE), parts: ['a', 'b', 'c'] }, out: { slot: stored(SIZE) } }),
+  ], { upload: { list: true, held: true } }),
+
+  mocked('the list of its parts says so by their numbers too', [
+    send([], { token: claiming(2 * PART), out: { slot: stored(SIZE), kept: { metrics: { ops: { '#WRITEOP': { count: 3 } } } } } }),
+  ], { upload: { held: true }, session: { ...UNLISTED, part: { first: 0 } }, feature: [METRICS] }),
+
+  // A last part ends the upload, and only the whole of a file is put together.
+  mocked('a last part alone puts no file in the slot, and the parts of a file do, each time', [
+    send([], { token: claiming(2 * PART, SIZE, 5), source: OTHER_FILE, out: { slot: null } }),
+    send([], { token: claiming(3 * PART, 3600), source: { size: 3600 }, out: { slot: null } }),
+    send([], { token: { ...FRESH, size: SIZE }, out: { slot: stored(SIZE) } }),
+    send([], { token: claiming(2 * PART, SIZE, 5), source: OTHER_FILE, out: { slot: stored(SIZE) } }),
+    send([], { token: { ...FRESH, size: PART }, source: { size: PART }, out: { slot: stored(PART) } }),
+  ], { session: { complete: null } }),
 
   mocked('a completion answers the record that the upload names', [send([], { out: { made: 'p2' } })],
     { upload: { made: true }, give: { '#MADE_id': 'p2' } }),
@@ -653,7 +919,7 @@ const MOCKED: Case[] = [
 
 
 const PARTS_CASES: Case[] = JSON.parse(JSON.stringify([
-  ...FLOWS, ...SIZES, ...VALUES, ...RESUMED, ...AGAIN, ...LACKING, ...GIVEN_UP, ...HELD, ...MOCKED,
+  ...FLOWS, ...SIZES, ...VALUES, ...ARGUMENTS, ...RESUMED, ...STANDING, ...AGAIN, ...LACKING, ...GIVEN_UP, ...HELD, ...MOCKED,
 ]))
 
 
