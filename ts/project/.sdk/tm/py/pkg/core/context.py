@@ -5,7 +5,7 @@ import random
 from typing import Any, overload
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
-from projectname_sdk.core.control import ProjectNameControl
+from projectname_sdk.core.control import HEARD, ProjectNameControl
 from projectname_sdk.core.operation import ProjectNameOperation
 from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.core.result import ProjectNameResult
@@ -139,6 +139,7 @@ class ProjectNameContext:
                 self.ctrl.progress = ctrl_raw["progress"]
             if ctrl_raw.get("signal") is not None:
                 self.ctrl.signal = ctrl_raw["signal"]
+            self.ctrl._heard = ctrl_raw.get(HEARD)
         elif (basectx is not None and basectx.ctrl is not None
               and get_ctx_prop(ctxmap, "opname") is None):
             self.ctrl = basectx.ctrl

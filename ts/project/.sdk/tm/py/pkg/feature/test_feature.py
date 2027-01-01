@@ -3,6 +3,7 @@
 from __future__ import annotations
 import base64
 from datetime import datetime, timezone
+from functools import partial
 import hashlib
 import io
 import json
@@ -135,6 +136,36 @@ def _take_over(held, given):
     return vs.merge([held, given])
 
 
+# Shapes the mock payload the way the real API would, so the op's response
+# transform recovers the entity from it. A point carrying transform.res of
+# `body.item` describes an API that answers {"item": {...}}; handing back the
+# bare entity means the transform unwraps a property that is not there and the
+# caller gets None. The mock has to agree with the model, or it only ever
+# simulates APIs whose responses happen to be unwrapped. Mirrors the ts mock.
+def _envelope(ctx, data):
+    point = getattr(ctx, "point", None)
+    if data is None or not isinstance(point, dict):
+        return data
+    transform = point.get("transform")
+    if not isinstance(transform, dict):
+        return data
+    restf = transform.get("res")
+    key = item_envelope_key(restf)
+    if key is not None and isinstance(data, list):
+        return [{key: item} for item in data]
+    if not isinstance(restf, str):
+        return data
+    m = ENVELOPE_RES_RE.match(restf)
+    if m is None:
+        return data
+    # Multi-segment on purpose: GraphQL ops unwrap body.data.<field>
+    # (and body.data.<field>.<entity> for mutations), not just one level.
+    out = data
+    for seg in reversed(m.group(1).split(".")):
+        out = {seg: out}
+    return out
+
+
 def _mint_id():
     return "%04x%04x%04x%04x" % tuple(random.randint(0, 0xFFFF) for _ in range(4))
 
@@ -179,49 +210,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
 
         # Answers None where it needs the request's body and was not given it.
         def answer(fctx, _fetchdef, data):
-            # Shape the mock payload the way the real API would, so the op's
-            # response transform recovers the entity from it. A point carrying
-            # transform.res of `body.item` describes an API that answers
-            # {"item": {...}}; handing back the bare entity means the transform
-            # unwraps a property that is not there and the caller gets None.
-            # The mock has to agree with the model, or it only ever simulates
-            # APIs whose responses happen to be unwrapped. Mirrors the ts mock.
-            def envelope(data):
-                point = getattr(fctx, "point", None)
-                if data is None or not isinstance(point, dict):
-                    return data
-                transform = point.get("transform")
-                if not isinstance(transform, dict):
-                    return data
-                restf = transform.get("res")
-                key = item_envelope_key(restf)
-                if key is not None and isinstance(data, list):
-                    return [{key: item} for item in data]
-                if not isinstance(restf, str):
-                    return data
-                m = ENVELOPE_RES_RE.match(restf)
-                if m is None:
-                    return data
-                # Multi-segment on purpose: GraphQL ops unwrap body.data.<field>
-                # (and body.data.<field>.<entity> for mutations), not just one level.
-                out = data
-                for seg in reversed(m.group(1).split(".")):
-                    out = {seg: out}
-                return out
-
-            def respond(status, data, extra=None):
-                payload = envelope(data)
-                out = {
-                    "status": status,
-                    "statusText": "OK",
-                    "json": lambda: payload,
-                    # Bytes, not text: the mock offers no text.
-                    "body": b"not-used",
-                }
-                if isinstance(extra, dict):
-                    for k, v in extra.items():
-                        out[k] = v
-                return out, None
+            respond = partial(test_self._respond, fctx)
 
             # What an operation answers, with the links that its point hands out.
             def handed(data):
@@ -305,6 +294,9 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                     for id_field in _own_id_fields(fctx.config, op.entity):
                         if ent.get(id_field) is None:
                             ent[id_field] = eid
+                    far = _parts_far(fctx)
+                    if far is not None:
+                        far.opened(test_self, fctx, ent)
                     vs.setprop(entmap, eid, ent)
                     vs.delprop(ent, "$KEY")
                     out = vs.clone(ent)
@@ -320,6 +312,11 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
             leg = transfer_of(fctx, fetchdef) or {}
             if str(fullurl).startswith(LINK_ORIGIN) or leg.get("leg") is True:
                 return test_self._link_answer(fctx, str(fullurl), fetchdef, leg)
+            far = _parts_far(fctx)
+            told = None if far is None else \
+                far.answer(test_self, fctx, fetchdef, partial(test_self._respond, fctx))
+            if told is not None:
+                return told
             with test_self._mock_lock:
                 out = answer(fctx, fetchdef, None)
             if out is not None:
@@ -340,6 +337,20 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
             ctx.utility.fetcher = self.make_netsim(net, test_fetcher)
         else:
             ctx.utility.fetcher = test_fetcher
+
+    def _respond(self, ctx, status, data, extra=None):
+        payload = _envelope(ctx, data)
+        out = {
+            "status": status,
+            "statusText": "OK",
+            "json": lambda: payload,
+            # Bytes, not text: the mock offers no text.
+            "body": b"not-used",
+        }
+        if isinstance(extra, dict):
+            for k, v in extra.items():
+                out[k] = v
+        return out, None
 
     # `binary: { <entity>: { <id>: { <slot>: content | { data, type, digest } } } }`,
     # where content is a string (its UTF-8), bytes, or a list of byte values.
@@ -524,7 +535,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
             if ends <= time.time() * 1000:
                 return _text_answer(403, "Forbidden", "The link has expired.")
         if writes:
-            return self._link_takes(key, (fact.get("send") or {}).get("file"), fetchdef)
+            return self._link_takes(ctx, key, (fact.get("send") or {}).get("file"), fetchdef)
         with self._slots_lock:
             stored = self._bytes.get(key)
         return _text_answer(404, "Not found", "The link names no file.") if stored is None else \
@@ -566,21 +577,39 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                                 "expires": _iso_time(ends), "record": record})
         return _json_answer(said["status"], said.get("headers") or {}, said.get("json"))
 
-    # Keeps the file that a write at a link carries: its body, or that part of a form.
-    def _link_takes(self, key, field, fetchdef):
+    # The file that a write carries: its body, or that part of a form. None where
+    # the form has none.
+    def file_sent(self, fetchdef, field=None):
         sent = _header(fetchdef.get("headers"), "content-type").strip()
-        file = (field or "file", sent, _body_bytes(fetchdef.get("body")))
-        if re.match("multipart/form-data", sent, re.I):
-            file = next((part for part in _multipart_parts(file[2], sent) or [] if file[0] == part[0]), None)
-        if file is None:
+        body = _body_bytes(fetchdef.get("body"))
+        if not re.match("multipart/form-data", sent, re.I):
+            return _stored(body, sent)
+        return next((_stored(data, mtype) for name, mtype, data in _multipart_parts(body, sent) or []
+                     if name == (field or "file")), None)
+
+    # Keeps the file that a write at a link carries, or the part of one.
+    def _link_takes(self, ctx, key, field, fetchdef):
+        stored = self.file_sent(fetchdef, field)
+        if stored is None:
             return _text_answer(400, "Bad Request", "The form holds no file.")
-        return _bytes_answer(200, "OK", {"etag": self._keep(key, file[2], file[1])["etag"]}, None), None
+        far = _parts_far(ctx)
+        headers = None if far is None else far.takes(self, ctx, stored)
+        if headers is None:
+            with self._slots_lock:
+                self._bytes[key] = stored
+        return _bytes_answer(200, "OK", {"etag": stored["etag"], **(headers or {})}, None), None
 
     def _keep(self, key, data, mtype):
-        stored = _tagged({"data": data, "type": mtype or "application/octet-stream"})
+        stored = _stored(data, mtype)
         with self._slots_lock:
             self._bytes[key] = stored
         return stored
+
+    # Gives a slot the file that was put together for it.
+    def fill(self, entity, eid, slot, data):
+        stored = _tagged({"data": data, "type": "application/octet-stream", "untyped": True})
+        with self._slots_lock:
+            self._bytes[_slot_key(entity, eid, slot)] = stored
 
     # A multipart write fills a slot per binary field, named for the field.
     def _parts_answer(self, ctx, entity, eid, fetchdef, answer, data):
@@ -848,6 +877,17 @@ def _tagged(stored):
         stored.setdefault("digest", "sha-256=:" + base64.b64encode(sum256).decode("ascii") + ":")
         stored["etag"] = '"' + sum256[:16].hex() + '"'
     return stored
+
+
+def _stored(data, mtype):
+    return _tagged({"data": data, "type": mtype or "application/octet-stream"})
+
+
+# The far end of uploads in parts, where this SDK has their plugin.
+def _parts_far(ctx):
+    seam = getattr(ctx.client, "_binary", None)
+    plugin = None if seam is None else seam._plugins.get("session-parts")
+    return None if plugin is None else plugin.far
 
 
 # The whole request body as bytes, copied: the caller keeps its own buffer.

@@ -562,10 +562,11 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
             now = time.monotonic()
             if callable(progress) and (final or PROGRESS_INTERVAL <= now - last[0]):
                 last[0] = now
+                part = transfer.get("part")
                 _report(progress, {
                     "slot": transfer["slot"], "direction": transfer["direction"],
                     "count": transfer["count"], "total": transfer.get("total"),
-                    "attempt": transfer["attempt"],
+                    "attempt": transfer["attempt"], **({} if part is None else {"part": part}),
                     "restarted": 1 < transfer["attempt"] if transfer.get("restarted") is None else
                     transfer["restarted"],
                 })

@@ -3204,7 +3204,8 @@ def _sessions():
         accessor = acc.get(ename)
         fact = None if accessor is None else _session_of(accessor)
         points = (((CONFIG["entity"][ename].get("op") or {}).get("create") or {}).get("points") or [])
-        if fact is None or not points:
+        # An upload in parts has a suite of its own.
+        if fact is None or not points or "parts" == fact.get("dialect"):
             continue
         out.append({"entity": ename, "accessor": accessor, "dialect": fact.get("dialect"),
                     "path": "/" + "/".join(str(p) for p in points[0].get("parts") or [])})

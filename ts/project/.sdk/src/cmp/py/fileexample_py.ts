@@ -17,7 +17,10 @@ type Item = { name: string, code: string, value: any }
 
 
 // The names the file examples declare or call, which the entity's variable must not take.
-const LOCALS = ['client', 'content', 'err', 'getattr', 'handle', 'head', 'info', 'token']
+const LOCALS = ['client', 'content', 'err', 'getattr', 'handle', 'head', 'info', 'print', 'token']
+
+// What the create of an upload session calls the size of the whole file.
+const FILE_SIZE = /^(?:(?:file|total|content)_)?(?:size|bytes|length)$/
 
 
 // A field's example value, as the operation examples write it, and as data.
@@ -51,10 +54,13 @@ const FOUR_BYTES = 'b"\\x01\\x02\\x03\\x04"'
 
 // The entity's files as this target's reference and README show them.
 function fileLang(model: any, ent: any, target: any): FileLang {
-  const { feature, plugins, links, sessions } = fileMethods(model, target)
+  const { feature, plugins, links, sessions, parts } = fileMethods(model, target)
   const slots = entitySlots(ent, { links, sessions })
   const eVar = fileExampleVarName(ent.name, LANG, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
+  const session = entitySession(ent, { parts })
+  const sentCls = session && 'complete' in session && null != session.complete?.entity ?
+    entityClassName({ name: session.complete.entity }, entityCollection(model)) : cls
   const handle = (slot: string) => eVar + '.binary(' + ('' === slot ? '' : litString(LANG, slot)) + ')'
   // What the page's first example shows of the credential.
   const showKey = fact(model.main[KIT], 'quick').readme.key
@@ -149,8 +155,8 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     },
     resumeOption: { keep: '`{"keepPartial": True}`', resume: '`"resume"`', error: '`err.resume`' },
     resume,
-    session: sessionMethods(cls),
-    sessionExample: sessionExample(ent, eVar, opened),
+    session: sessionMethods(cls, session, sentCls),
+    sessionExample: sessionExample(ent, eVar, opened, parts),
     methods: {
       bytes: {
         name: '`bytes()`',
@@ -250,23 +256,30 @@ function shows(slot: any, way: 'read' | 'write'): boolean {
 }
 
 
-function sessionMethods(cls: string): FileLang['session'] {
+function sessionMethods(cls: string, session: any, sentCls: string): FileLang['session'] {
+  const inParts = 'parts' === session?.dialect
+  const { complete } = session ?? {}
   return {
     send: {
       name: '`send()`',
       sig: 'send(source, opts=None, ctrl=None)',
-      returns: cls,
-      desc: 'Sends a source from the offset the server holds, in appends of at most the ' +
-        'feature\'s `session.chunk` bytes, and returns the entity. The control takes the ' +
-        'handle\'s `"signal"` and `"progress"`.',
+      returns: sentCls,
+      desc: (!inParts ? 'Sends a source from the offset the server holds, in appends of at most the ' +
+        'feature\'s `session.chunk` bytes, and returns the entity.' :
+        'Sends a source in parts, ' + (null == complete ? 'and returns the entity.' :
+          'completes the upload, and returns ' + (null == complete.entity ?
+            'the entity, which then holds what the completion answered.' :
+            'the `' + complete.accessor + '` that the completion answered.'))) +
+        ' The control takes the handle\'s `"signal"` and `"progress"`' +
+        (inParts ? ', which is told the number of the `"part"` in flight as well.' : '.'),
     },
     token: {
       name: '`token()`',
       sig: 'token()',
       returns: 'dict',
       desc: 'Plain data that resumes this session in another client or process: the entity, ' +
-        'its match, the offset, the size, and the session URL where the server gave one. It is ' +
-        'a capability, registered as a secret.',
+        'its match, the offset, the size, and ' + (inParts ? 'what the upload needs of the parts sent.' :
+        'the session URL where the server gave one.') + ' It is a capability, registered as a secret.',
     },
     resume: {
       name: '`resume()`',
@@ -279,23 +292,30 @@ function sessionMethods(cls: string): FileLang['session'] {
 }
 
 
-// A session opened by its create, sent, and on failure resumed from its token.
-function sessionExample(ent: any, eVar: string, opened: string): string | undefined {
-  if (null == entitySession(ent) || null == ent.op?.create) {
+// A session opened by its create, sent, and on failure resumed from its token. One in
+// parts shows its answer, which can be a record of another entity.
+function sessionExample(ent: any, eVar: string, opened: string, parts: any): string | undefined {
+  const session = entitySession(ent, { parts })
+  if (null == session || null == ent.op?.create) {
     return undefined
   }
   const items = exampleItems(ent, fileCallItems(ent, 'create'))
-    .map((it) => 'size' === it.name ? { ...it, code: '4', value: 4 } : it)
-  const held = exampleItems(ent, sessionMatchItems(ent))
+    .map((it) => '1' === it.code && FILE_SIZE.test(it.name) ? { ...it, code: '4', value: 4 } : it)
+  const held = exampleItems(ent, sessionMatchItems(ent, { parts }))
+  const inParts = 'part' in session
+  const answers = inParts ? session.complete?.entity : undefined
+  const done = fileExampleVarName(answers ?? 'done', LANG, [...LOCALS, eVar])
+  const takes = inParts ? done + ' = ' : ''
   return opened +
     'content = client.binary.bytes(' + FOUR_BYTES + ')\n' +
     eVar + ' = client.' + pyAccessor(ent.Name) + '().create(' + dictLiteral(items) + ')\n' +
     (0 === held.length ? '' : eVar + '.match_set(' + dictLiteral(held) + ')\n') + '\n' +
     'try:\n' +
-    '    ' + eVar + '.send(content)\n' +
+    '    ' + takes + eVar + '.send(content)\n' +
     'except Exception:\n' +
     '    token = ' + eVar + '.token()\n' +
-    '    client.' + pyAccessor(ent.Name) + '().resume(token).send(content)'
+    '    ' + takes + 'client.' + pyAccessor(ent.Name) + '().resume(token).send(content)' +
+    (inParts ? '\nprint(' + done + '.data_get())' : '')
 }
 
 

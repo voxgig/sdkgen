@@ -236,6 +236,16 @@ def _(s):
             ("PreDone", 1)] == stages
 
 
+@READS.add("a hook that shows its whole call shows nothing that the link states for itself", "again")
+def _(s):
+    shown, s.states = [], lambda _n: {"headers": {"X-Ref": "ref-k3Vt8QpL"}}
+    _ent, h = s.on(hooked(s.client(), lambda stage, ctx:
+                          shown.append((stage, json.dumps(ctx.utility.clean(ctx, ctx), default=str)))))
+    shown.clear()
+    assert FILE == h.bytes()
+    assert (6, []) == (len(shown), [stage for stage, text in shown if "k3Vt8QpL" in text])
+
+
 @READS.add("a wrapper that adds a header to each request fails every leg")
 def _(s):
     client = s.client()

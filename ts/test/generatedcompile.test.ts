@@ -7191,7 +7191,10 @@ const FILE_CORPUS_LANES: FileCorpusLane[] = [
   },
   {
     ...CORPUS_LANES.find((lane) => 'py' === lane.target)!,
-    runners: { LinkCorpus: 'test/feature/binary/test_link_corpus.py' },
+    runners: {
+      LinkCorpus: 'test/feature/binary/test_link_corpus.py',
+      PartsCorpus: 'test/feature/binary/test_parts_corpus.py',
+    },
     command: (name) => {
       const py = toolchain('python3') || toolchain('python')
       const file = 'test_' + name.replace('Corpus', '_corpus').toLowerCase() + '.py'

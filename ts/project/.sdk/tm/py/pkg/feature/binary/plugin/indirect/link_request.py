@@ -13,16 +13,16 @@ from projectname_sdk.core.error import ProjectNameError
 from projectname_sdk.core.response import ProjectNameResponse
 from projectname_sdk.core.result import ProjectNameResult
 from projectname_sdk.core.spec import ProjectNameSpec
+from projectname_sdk.feature.binary.BinarySession import key_header
 from projectname_sdk.utility.fetcher import bare_request
 from projectname_sdk.utility.media import header_value
-from projectname_sdk.utility.option import DERIVED, OPTION, allows, feature_option, listed, option
+from projectname_sdk.utility.option import DERIVED, OPTION, allows, listed, option
 from projectname_sdk.utility.origin import api_origin
 from projectname_sdk.utility.plain import name_map, wire_text
 from projectname_sdk.utility.prepare_headers import drop_headers, own_names
 from projectname_sdk.utility.result_body import answer_detail
 from projectname_sdk.utility.transfer import (
-    cancel_body, link_refusal, register_capability, register_location, register_stated,
-    transfer_origin)
+    cancel_body, link_refusal, register_capability, register_location, register_stated)
 
 
 # A number this large is a time, in milliseconds or seconds: a smaller one is
@@ -142,10 +142,6 @@ def end_of(stated):
         return None if LAST_TIME < at else {"at": at, "lasting": False}
     at = _time_of(text)
     return None if at is None else {"at": at, "lasting": False}
-
-
-def key_header(ctx):
-    return str(feature_option(ctx, "idempotency", "header") or "Idempotency-Key")
 
 
 def _parts(url):

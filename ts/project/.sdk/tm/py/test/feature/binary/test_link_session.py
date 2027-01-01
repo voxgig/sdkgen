@@ -486,7 +486,7 @@ def _(s):
 SLOTS = sorted((ref for ref in link_slots(DIALECTS) if "write" == ref["way"]), key=lambda ref: len(direct_ops(ref)))
 RAN = {"ran": 0, "failed": 0}
 WITHOUT = None if has("indirect") else "this SDK does not have the indirect plugin active"
-UNLINKED = WITHOUT or (None if SLOTS else "this SDK declares no slot that a link writes") or \
+UNLINKED = WITHOUT or (None if SLOTS else "this SDK declares no slot that such a session writes") or \
     (None if DIALECTS else "this SDK has the plugin of no session that a link opens")
 
 

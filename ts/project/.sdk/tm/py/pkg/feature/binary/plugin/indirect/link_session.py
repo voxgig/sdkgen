@@ -3,7 +3,6 @@
 from __future__ import annotations
 import copy
 import json
-import re
 import time
 from types import SimpleNamespace
 from urllib.parse import urlsplit
@@ -11,7 +10,8 @@ from urllib.parse import urlsplit
 from projectname_sdk.core.binary_source import BodyPlan
 from projectname_sdk.core.response import ProjectNameResponse
 from projectname_sdk.feature.binary.BinarySession import (
-    DIGEST, TOKEN, UNFIT, SessionWay, conflict, header_map, session_plugin, unfit, whole)
+    DIGEST, PARTS, REFUSAL, TOKEN, UNFIT, SessionWay, conflict, entity_fact, header_map,
+    session_plugin, unfit, whole)
 from projectname_sdk.feature.binary.plugin.indirect.link_request import (
     admit, answered, ask, direct_allowed, end_of, failed, header_texts, hookless, iso_time, noted,
     parsed)
@@ -32,13 +32,23 @@ ANSWER_MAX = 65536
 # answer of one that has just been cancelled.
 ENDED = (404, 410, 499)
 
-# The SDK's own refusals, which another append would meet again.
-_REFUSAL = re.compile(r"(binary|cost|fetch|hmac|spec|url)_")
-
 
 def _invalid(ctx, why):
     return ctx.make_error("binary_resume_invalid",
                           "The resume token does not fit this upload: " + why + ".")
+
+
+# How the upload session that an entity is ends, by the operation that its API has for it.
+def _ending(ctx, token):
+    entity = token.get("entity") if isinstance(token, dict) else None
+    session = entity_fact(ctx, entity).get("session") or {} if isinstance(entity, str) else {}
+    abort = session.get("abort")
+    if PARTS != session.get("dialect"):
+        return "call its remove() to end it"
+    if abort is None:
+        return "its API has no operation that gives it up"
+    action = "" if abort.get("action") is None else '{"$action": "' + abort["action"] + '"}'
+    return "call its " + abort["op"] + "(" + action + ") to give it up"
 
 
 # A slot's own session token; `rather` is what to do with an entity's.
@@ -250,7 +260,7 @@ class LinkWay(SessionWay):
         try:
             answer = _request(ctx, self._link, asked, source, self._size)
         except Exception as err:
-            if _REFUSAL.match(str(getattr(err, "code", ""))):
+            if REFUSAL.match(str(getattr(err, "code", ""))):
                 raise
             return {}, err, None
 
@@ -279,8 +289,7 @@ class LinkWay(SessionWay):
 # says whether it may be.
 def _handed_by(ctx, token):
     entity, dialect = token.get("entity"), token.get("dialect")
-    entities = (ctx.config or {}).get("entity") or {}
-    ops = (entities.get(entity) or {}).get("op") or {} if isinstance(entity, str) else {}
+    ops = entity_fact(ctx, entity).get("op") or {} if isinstance(entity, str) else {}
     ways = [(op, (point.get("select") or {}).get("$action") or None, fact, point)
             for op, made in ops.items() for point in made.get("points") or []
             for fact in point.get("links") or []
@@ -309,7 +318,7 @@ def abandon(root, given, ctrl=None):
     def run(ctx):
         if feature._options.get("write") is False:
             raise feature._denied(ctx, "write")
-        token = _slot_token(ctx, given, "call its remove() to end it")
+        token = _slot_token(ctx, given, _ending(ctx, given))
         fact, ctx.point = _handed_by(ctx, token)
         link = token_link(dict(token, url=_token_url(ctx, token)), fact,
                           parsed(str(option(ctx, OPTION["base"]) or "")))

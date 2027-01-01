@@ -13,9 +13,9 @@ import pytest
 from test.feature.binary.binary_support import (
     CONFIG, PROBE, action, call_args, direct_ops, held, link_slots, params, signature, stating,
 )
+from test.feature.binary.corpus_case import ABSENT, bytes_of, changed, differs, filled_in
 from test.feature.binary.corpus_support import (
-    ABSENT, ORIGIN, Kind, World, answered, bytes_of, changed, differs, filled_in, lacks_of, note, run_section,
-    run_steps,
+    ORIGIN, Kind, World, answered, lacks_of, note, run_section, run_steps,
 )
 from test.runner import place
 

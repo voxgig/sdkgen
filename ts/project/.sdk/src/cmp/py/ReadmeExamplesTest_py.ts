@@ -113,8 +113,9 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 #   3. COMPLETENESS: every block is partitioned into exactly one of
 #      {executed, compiled-nonrunnable, compiled-session, illustration} and
 #      the test asserts total == executed + compiled + session + illustration.
-#      A block that drives an entity which is an upload session is compiled
-#      only: the mock answers no such session. "illustration" is a NARROW
+#      A block that drives an entity which is an upload session, other than one
+#      in parts, is compiled only: the mock answers no such session.
+#      "illustration" is a NARROW
 #      explicit class — a non-runnable block whose every top-level statement is
 #      an import, a signature stub, a bare reference, or a literal assignment (a
 #      pure signature/table snippet). It can never absorb a runnable example: a
@@ -173,8 +174,8 @@ _FILE_BINARY = ${formatPyDict(files.binary)}
 # The simulated network the seed adds, where a file example resumes a download.
 _FILE_NET = ${formatPyDict(files.net ?? {})}
 
-# The accessors of the upload session entities, whose send() and resume()
-# the mock does not answer.
+# The accessors of the upload session entities, but for those in parts, whose
+# send() and resume() the mock does not answer.
 _SESSIONS = (${sessions.map((n: string) => JSON.stringify(n) + ', ').join('')})
 
 # The client options every seeded constructor adds.
@@ -485,11 +486,12 @@ _PROGRAMMING_ERROR_NAMES = frozenset([
 def _seed_literal(block):
     # Build a test() fixture seeding one mock record (id "test01") for every
     # entity the block references, so list()/load() resolve offline. Detection
-    # is by the "client.<Entity>(" factory call the generated examples use.
+    # is by the "client.<Entity>(" factory call the generated examples use. What
+    # a block sends can also go to the slot of an entity that it does not name.
     seeded = {}
     binary = {}
     for cap, key in _ENTITIES.items():
-        if ("." + cap + "(") in block:
+        if ("." + cap + "(") in block or (".send(" in block and key in _FILE_RECORDS):
             record = {"id": "test01"}
             if key in _ID_FIELDS:
                 record[_ID_FIELDS[key]] = "test01"
@@ -737,7 +739,7 @@ def _is_not_found_error(last, block):
     # A block that makes its own mock client seeds what it loads, and a file
     # example's record is seeded, so neither has one to tolerate.
     low = last.lower()
-    return ".binary(" not in block and not _makes_mock(block) and (
+    return ".binary(" not in block and ".send(" not in block and not _makes_mock(block) and (
         ("404" in last) or ("not found" in low) or ("notfound" in low))
 
 
@@ -943,7 +945,7 @@ def _completeness_gate(label, blocks):
         + str(compiled + session) + " illustration=" + str(illustration)
         + _NL + "[readme-examples] " + label + " executed blocks: "
         + (", ".join(str(n) for n in ran) or "none")
-        + ("" if not checked else "; compiled only, as the mock answers no entity that is an upload session: "
+        + ("" if not checked else "; compiled only, as the mock answers no such upload session: "
            + ", ".join(str(n) for n in checked))
     )
 

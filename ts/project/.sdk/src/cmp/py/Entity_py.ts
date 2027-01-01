@@ -42,16 +42,27 @@ const Entity = cmp(function Entity(props: any) {
   const typesModule = model.const.Name.toLowerCase() + '_sdk.' +
     model.const.Name.toLowerCase() + '_types'
   typeNames.push(matchType)
+
+  const slotOptions = linkedSlotOptions(model, target)
+  const session = entitySession(entity, slotOptions)
+  const parts = 'parts' === session?.dialect
+  // The class of the record that completes an upload in parts, which send() answers. Its
+  // module imports this one where the two name each other, so only a type checker reads it.
+  const answers = null != session && 'complete' in session ? session.complete : undefined
+  const sentCls = null == answers?.entity ? cls :
+    entityClassName({ name: answers.entity, Name: answers.accessor }, entityColl)
+  const other = cls !== sentCls
   const typeImport =
-    'from typing import Optional\n\n' +
+    'from typing import ' + (other ? 'TYPE_CHECKING, ' : '') + 'Optional\n\n' +
     'from ' + typesModule + ' import (\n    ' +
-    typeNames.join(',\n    ') + ',\n)'
+    typeNames.join(',\n    ') + ',\n)' +
+    (!other ? '' : '\n\nif TYPE_CHECKING:\n    from ' + model.const.Name.toLowerCase() + '_sdk.entity.' +
+      answers?.entity + '_entity import ' + sentCls)
 
   const ff = Path.normalize(__dirname + '/../../../src/cmp/py/fragment/')
 
   // The entity's binary slots, by name; '' is its own bytes, reached with no name.
-  const slots = entitySlots(entity, linkedSlotOptions(model, target))
-  const session = entitySession(entity)
+  const slots = entitySlots(entity, slotOptions)
   const slotDefs = Object.fromEntries(slots.map(({ name, ...def }: any) => [name, def]))
   const named = slots.map((slot: any) => slot.name).filter((name: string) => '' !== name)
   const slotType = 'Literal[' + named.map((name: string) => JSON.stringify(name)).join(', ') + ']'
@@ -101,11 +112,14 @@ const Entity = cmp(function Entity(props: any) {
 `,
 
           '# #SessionDriver': null == session ? '' :
-            `    # An upload session: send() moves a whole source through the entity's own
-    # operations, from the offset the server holds.
-    BINARY_SESSION = ${JSON.stringify(session)}
+            `    ${parts ?
+`# An upload in parts: send() moves a whole source in numbered parts, each by an
+    # operation of the API, and then completes the upload.` :
+`# An upload session: send() moves a whole source through the entity's own
+    # operations, from the offset the server holds.`}
+    BINARY_SESSION = ${JSON.stringify(parts ? { dialect: session?.dialect } : session)}
 
-    def send(self, source, opts=None, ctrl=None) -> ${cls}:
+    def send(self, source, opts=None, ctrl=None) -> ${sentCls}:
         return self._binary_session()["send"](source, opts, ctrl)
 
     # What resumes this session in another process: plain data, and a capability.

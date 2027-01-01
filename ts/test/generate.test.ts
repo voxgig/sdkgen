@@ -792,6 +792,8 @@ describe('generate', () => {
       const typed: Record<string, (out: Record<string, string>, name: string) => string | undefined> = {
         go: (out, name) => /^func \(e \*\w+\) Send\([^)]*\) \(\*(\w+), error\) \{$/m
           .exec(out[`go/entity/${name.toLowerCase()}_entity.go`])?.[1],
+        py: (out, name) => /^    def send\([^)]*\) -> (\w+):$/m
+          .exec(out[`py/demo_sdk/entity/${name.toLowerCase()}_entity.py`])?.[1],
       }
       const out = await generate(Object.keys(typed), undefined, model, undefined, features)
       for (const [target, answer] of Object.entries(typed)) {

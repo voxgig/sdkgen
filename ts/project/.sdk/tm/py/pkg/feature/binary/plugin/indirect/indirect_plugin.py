@@ -11,10 +11,11 @@ from projectname_sdk.core.control import signal_set
 from projectname_sdk.core.helpers import random_hex
 from projectname_sdk.core.response import ProjectNameResponse
 from projectname_sdk.core.result import ProjectNameResult
-from projectname_sdk.feature.binary.BinarySession import session_plugin, whole
+from projectname_sdk.feature.binary.BinarySession import (
+    ATTEMPTS, HEADER, copy_of, entity_fact, inner_ctrl, key_header, session_plugin, value_at, whole)
 from projectname_sdk.feature.binary.plugin.indirect.link_request import (
     admit, answered, ask, direct_allowed, end_of, failed, header_texts, hookless, iso_time,
-    key_header, link_refused, noted, parsed, raised, url_of)
+    link_refused, noted, parsed, raised, url_of)
 from projectname_sdk.feature.binary.plugin.indirect.link_session import (
     LinkWay, abandon, resumed, session_dialect, token_link)
 from projectname_sdk.utility.make_fetch_def import plan_body
@@ -23,10 +24,7 @@ from projectname_sdk.utility.option import OPTION, option
 from projectname_sdk.utility.plain import name_map, wire_text
 from projectname_sdk.utility.prepare_headers import drop_headers
 from projectname_sdk.utility.transfer import cancel_body, numeric_option, register_capability
-from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
-
-ATTEMPTS = 5
 
 # This near its end, in milliseconds, a link that has been used, or that a
 # record held, is asked for again.
@@ -42,9 +40,6 @@ METHODS = {"read": ("GET",), "write": ("PUT", "POST", "PATCH")}
 
 FORM_FILE = "file"
 
-# Begins the path of a part that stands in a header of the answer.
-HEADER = "header:"
-
 # A URL, or a path from the root of its server: any other text is relative to
 # the path of the answer that it stands in.
 _ROOTED = re.compile(r"\s*(?:[a-z][a-z0-9+.-]*:)?[/\\]", re.IGNORECASE)
@@ -54,18 +49,6 @@ OCTET_MEDIA = "application/octet-stream"
 _HEX = {64: "sha-256", 128: "sha-512"}
 _BASE64 = {43: "sha-256", 86: "sha-512"}
 _DIGEST_FIELD = re.compile(r"sha-(?:256|512)=:([A-Za-z0-9+/]+={0,2}):", re.IGNORECASE)
-
-
-# The value a part's path names, in an answer's record or among its headers.
-def _value_at(path, record, headers):
-    if not isinstance(path, str) or "" == path:
-        return None
-    if path.startswith(HEADER):
-        return header_value(headers, path[len(HEADER):].lower()) or None
-    at = record
-    for name in path.split("."):
-        at = vs.getprop(at, name)
-    return at
 
 
 # None where the link states no field, and names none for the file.
@@ -92,8 +75,7 @@ def _digest_of(stated):
 
 
 def _points_of(ctx, entity, op):
-    entities = (ctx.config or {}).get("entity") or {}
-    ops = (entities.get(entity.get_name()) or {}).get("op") or {}
+    ops = entity_fact(ctx, entity.get_name()).get("op") or {}
     return (ops.get(op) or {}).get("points") or []
 
 
@@ -138,6 +120,9 @@ class _LinkCall:
             self._sessions()
             self.run(opts, ctrl)
         finally:
+            # This call and its transfer hold each other until the next collection: the
+            # file goes from them now.
+            transfer["source"] = None
             # A stream that no request came to read is let go all the same.
             release = getattr(held, "release", None)
             if callable(release):
@@ -235,26 +220,15 @@ class _LinkCall:
         end = None if link is None else link["fact"].get("complete")
         if end is None:
             return True
-        ctx = entity._entctx
-        told = entity.make()
-        told._data, told._match = vs.clone(entity._data), vs.clone(entity._match)
-
-        # The control never shows its error to its caller here, so each failure
-        # is raised, and dropped where the caller asked for none.
-        passed = {name: value for name, value in (ctrl or {}).items()
-                  if name not in ("accept", "explain", "progress", "throw", "throw_err")}
-        passed["throw_err"] = True
-        if passed.get("headers") is not None:
-            passed["headers"] = dict(name_map(passed["headers"]) or {})
-            drop_headers(passed["headers"], [key_header(ctx).lower()])
+        told = copy_of(entity)
         try:
-            getattr(told, end["op"])(_end_args(link), passed)
+            getattr(told, end["op"])(_end_args(link), inner_ctrl(entity._entctx, ctrl))
         except Exception:
             if False is self._ran.ctrl.throw_err:
                 return False
             raise
 
-        field = ((ctx.config["entity"].get(entity.get_name()) or {}).get("id") or {}).get("field")
+        field = (entity_fact(entity._entctx, entity.get_name()).get("id") or {}).get("field")
         own = (entity._data or {}).get(field)
         own = (entity._match or {}).get(field) if own is None else own
         if own is not None and wire_text(own) == wire_text((told._data or {}).get(field)):
@@ -287,9 +261,12 @@ class _LinkCall:
         return "" == _action_of(self._call["select"])
 
     # Whether asking again changes nothing at the API: an action hands out
-    # links, and a plain load reads.
+    # links, and a plain load reads. A part's operation is asked for each part.
     def _asks(self):
-        return not self._plain() or "load" == self._call["op"]
+        return self._parts() or not self._plain() or "load" == self._call["op"]
+
+    def _parts(self):
+        return True is self._call.get("parts")
 
     # Another link and its leg stay within the attempts a transfer has.
     def _renewable(self):
@@ -313,7 +290,7 @@ class _LinkCall:
     def _before(self, ctx):
         self._ran = ctx
         transfer, token = self._transfer, self._token
-        if (token is None and not self._plain()) or ctx.out.get("request") is not None:
+        if (token is None and (self._parts() or not self._plain())) or ctx.out.get("request") is not None:
             return
         asks = token is None and self._asks()
         if transfer.get("ifMatch") is not None or transfer.get("ifNoneMatch") is not None:
@@ -352,8 +329,9 @@ class _LinkCall:
                 self._transfer["stated"] = _shown(self._link)
             else:
                 self._move(ctx)
-                # The answer to a plain load is the entity's record.
-                kept = not self._held and self._plain() and "load" == ctx.op.name
+                # The answer to a plain load is the entity's record, and that to a
+                # part's operation the part's.
+                kept = not self._held and (self._parts() or (self._plain() and "load" == ctx.op.name))
         finally:
             if not kept:
                 result = ctx.result
@@ -438,7 +416,7 @@ class _LinkCall:
     # The first of them that the record holds.
     def _read(self, ctx, record, headers, at):
         def stated(path):
-            return _value_at(path, record, headers)
+            return value_at(path, record, headers)
 
         def each(paths):
             held = {name: stated(path) for name, path in (paths or {}).items()}
@@ -619,7 +597,7 @@ def _fresh(link, record):
     expires, ends = link["fact"].get("expires"), link["ends"]
     if ends is not None:
         return not ends["lasting"] and not _due(link)
-    return not str(expires).startswith(HEADER) and _value_at(expires, record, None) is None
+    return not str(expires).startswith(HEADER) and value_at(expires, record, None) is None
 
 
 def _due(link):
