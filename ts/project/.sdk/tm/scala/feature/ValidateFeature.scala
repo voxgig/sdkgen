@@ -75,7 +75,7 @@ class ValidateFeature extends BaseFeature("validate", "0.0.1", true) {
     if (!this.active || !this.request) return
 
     val opname = opName(ctx)
-    val opspec = opSpec(entitySpec(ctx), opname)
+    val opspec = opSpec(ctx, opname)
     if (opspec == null) return
 
     val data = payload(ctx, opname, opspec)
@@ -211,11 +211,19 @@ class ValidateFeature extends BaseFeature("validate", "0.0.1", true) {
     }
   }
 
-  private def opSpec(espec: JMap[String, Object], opname: String): Object = {
-    if (espec == null) return null
-    espec.get("op") match {
-      case m: JMap[_, _] => m.asInstanceOf[JMap[String, Object]].get(opname)
-      case _ => null
+  // An operation's spec, and for a call that selects an action what that
+  // action's own route takes laid over it.
+  private def opSpec(ctx: Context, opname: String): Object = {
+    val espec = entitySpec(ctx)
+    val plain = Struct.getprop(Struct.getprop(espec, "op", null), opname, null)
+    val action = Struct.getprop(Struct.getprop(ctx.point, "select", null), "$action", null)
+    val own = Struct.getprop(Struct.getprop(Struct.getprop(espec, "action", null), opname, null), action, null)
+    (plain, own) match {
+      case (p: JMap[_, _], o: JMap[_, _]) =>
+        val laid = new LinkedHashMap[String, Object](p.asInstanceOf[JMap[String, Object]])
+        laid.putAll(o.asInstanceOf[JMap[String, Object]])
+        laid
+      case _ => plain
     }
   }
 

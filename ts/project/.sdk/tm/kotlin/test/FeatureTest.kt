@@ -3163,6 +3163,28 @@ class FeatureTest {
     return f
   }
 
+  @Test
+  fun validate_anActionIsHeldToWhatItsOwnRouteTakes() {
+    assumeFeatures("validate")
+    val f = ValidateFeature()
+    val h = fhMake(null, fhF(f, fhMap("active", true)))
+    val field = ValidateFeature::class.java.getDeclaredField("spec")
+    field.isAccessible = true
+    field.set(f, fhMap("episode", fhMap(
+      "op", fhMap("create", fhMap("`\$OPEN`", true, "title", "`\$STRING`")),
+      "action", fhMap("create", fhMap("publish", fhMap("title", "`\$ANY`", "shelf", "`\$STRING`"))))))
+    for ((action, given, lacks) in listOf(Triple("publish", "shelf", null), Triple("publish", "title", "shelf"),
+      Triple(null, "shelf", "title"), Triple("copy", "title", null))) {
+      val ctx = h.utility.makeContext(fhMap("opname", "create", "reqdata", fhMap(given, "a")), h.rootctx)
+      ctx.op = KOTLINPACKAGE.core.Operation(fhMap("entity", "episode", "name", "create", "input", "data"))
+      ctx.point = if (null == action) fhMap() else fhMap("select", fhMap("\$action", action))
+      f.preSpec(ctx)
+      val err = ctx.out["spec"] as RuntimeException?
+      assertEquals(null == lacks, null == err, "$action given $given: $err")
+      assertTrue(null == err || err.message!!.contains("field $lacks"), "$action given $given: $err")
+    }
+  }
+
   private fun validated(f: ValidateFeature, sources: MutableMap<String, Any?>,
     reqdata: MutableMap<String, Any?> = fhMap("title", "t")): RuntimeException? {
     val h = fhMake(null)

@@ -76,10 +76,7 @@ class ProjectNameValidateFeature < ProjectNameBaseFeature
     return unless @active && @request
 
     opname = _opname(ctx)
-    espec = _entity_spec(ctx)
-    ops = espec.is_a?(Hash) ? espec["op"] : nil
-    opspec = ops.is_a?(Hash) ? ops[opname] : nil
-
+    opspec = _op_spec(ctx, opname)
     return if opspec.nil?
 
     payload = _payload(ctx, opname, opspec)
@@ -238,6 +235,15 @@ class ProjectNameValidateFeature < ProjectNameBaseFeature
   def _entity_spec(ctx)
     return nil unless @spec.is_a?(Hash)
     @spec[_entname(ctx)]
+  end
+
+  # An operation's spec, and for a call that selects an action what that
+  # action's own route takes laid over it.
+  def _op_spec(ctx, opname)
+    espec = _entity_spec(ctx) || {}
+    plain = espec.dig("op", opname)
+    own = espec.dig("action", opname, (ctx.point || {}).dig("select", "$action"))
+    plain.nil? || own.nil? ? plain : plain.merge(own)
   end
 
   def _opname(ctx)

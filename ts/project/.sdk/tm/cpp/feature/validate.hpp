@@ -79,7 +79,7 @@ public:
     if (!active || !request) return;
 
     std::string opname = opName(ctx);
-    Value opspec = getp(getp(entitySpec(ctx), "op"), opname);
+    Value opspec = opSpec(ctx, opname);
     if (is_nullish(opspec)) return;
 
     Value data = payload(ctx, opname, opspec);
@@ -282,6 +282,21 @@ private:
   }
 
   Value entitySpec(CtxPtr ctx) { return getp(spec, entName(ctx)); }
+
+  // An operation's spec, and for a call that selects an action what that
+  // action's own route takes laid over it.
+  Value opSpec(CtxPtr ctx, const std::string& opname) {
+    Value espec = entitySpec(ctx);
+    Value plain = getp(getp(espec, "op"), opname);
+    Value action = getp(getp(ctx->point, "select"), "$action");
+    if (!plain.is_map() || !action.is_string()) return plain;
+    Value own = getp(getp(getp(espec, "action"), opname), action.as_string());
+    if (!own.is_map()) return plain;
+    Value laid = vmap();
+    for (const auto& kv : *plain.as_map()) map_put(laid, kv.first, kv.second);
+    for (const auto& kv : *own.as_map()) map_put(laid, kv.first, kv.second);
+    return laid;
+  }
 
   std::string opName(CtxPtr ctx) { return ctx->op ? ctx->op->name : std::string(); }
 

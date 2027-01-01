@@ -114,6 +114,26 @@ impl ValidateFeature {
         getp(&self.spec, &entname(ctx))
     }
 
+    // An operation's spec, and for a call that selects an action what that
+    // action's own route takes laid over it.
+    fn op_spec(&self, ctx: &Rc<Context>, opname: &str) -> Value {
+        let espec = self.entity_spec(ctx);
+        let plain = getp(&getp(&espec, "op"), opname);
+        let Some(action) = get_str(&getp(&ctx.point.borrow(), "select"), "$action") else {
+            return plain;
+        };
+        let (Value::Map(_), Value::Map(own)) =
+            (&plain, &getp(&getp(&getp(&espec, "action"), opname), &action))
+        else {
+            return plain;
+        };
+        let laid = vs::clone(&plain);
+        for (name, spec) in own.borrow().iter() {
+            setp(&laid, name, spec.clone());
+        }
+        laid
+    }
+
     fn check(
         &self,
         ctx: &Rc<Context>,
@@ -217,7 +237,7 @@ impl Feature for ValidateFeature {
         }
 
         let opname = opname(ctx);
-        let opspec = getp(&getp(&self.entity_spec(ctx), "op"), &opname);
+        let opspec = self.op_spec(ctx, &opname);
         if opspec.is_nullish() {
             return;
         }

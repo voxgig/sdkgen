@@ -3503,6 +3503,33 @@ static FhOpResult ft_validated(bool strict, const BinaryField* given, size_t ngi
 }
 #endif
 
+static void test_validate_holds_an_action_to_what_its_own_route_takes(void) {
+  if (!fh_present("validate")) return;
+#if defined(FT_VALIDATE)
+  Feature* f = feature_validate_new();
+  FhFeat feats[] = {{f, v_map()}};
+  FhHarness h = fh_make(NULL, feats, 1);
+  feature_validate_spec(f, cmap(1, "episode", cmap(2,
+    "op", cmap(1, "create", cmap(2, "`$OPEN`", v_bool(true), "title", v_str("`$STRING`"))),
+    "action", cmap(1, "create", cmap(1, "publish",
+      cmap(2, "title", v_str("`$ANY`"), "shelf", v_str("`$STRING`")))))));
+  const char* cases[][3] = {{"publish", "shelf", NULL}, {"publish", "title", "shelf"},
+    {NULL, "shelf", "title"}, {"copy", "title", NULL}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    const char *action = cases[i][0], *lacks = cases[i][2];
+    FhOpSpec o; memset(&o, 0, sizeof(o));
+    o.entity = "episode"; o.op = "create";
+    o.reqdata = cmap(1, cases[i][1], v_str("a"));
+    o.point = NULL == action ? v_map() : cmap(1, "select", cmap(1, "$action", v_str(action)));
+    FhOpResult res = fh_op(&h, o);
+    CHECK((NULL == lacks) == res.ok, "validate: an action is held to what its own route takes");
+    char named[32];
+    snprintf(named, sizeof(named), "field %s", NULL == lacks ? "" : lacks);
+    CHECK(res.ok || (NULL != res.err && NULL != strstr(res.err->msg, named)), "validate: and names what it lacks");
+  }
+#endif
+}
+
 static void test_validate_binary_content(void) {
   if (!fh_present("validate")) return;
 #if defined(FT_VALIDATE)
@@ -3846,6 +3873,7 @@ int main(void) {
   RUN(test_letgo_cache);
   RUN(test_metrics_audit_bytes_moved);
   RUN(test_validate_binary_content);
+  RUN(test_validate_holds_an_action_to_what_its_own_route_takes);
   // the origins of the API
   RUN(test_origin_cost_ratelimit_and_cache_leave_a_bare_request_out_of_what_they_count);
   RUN(test_origin_cost_reads_a_price_only_from_an_answer_on_the_apis_origins);
