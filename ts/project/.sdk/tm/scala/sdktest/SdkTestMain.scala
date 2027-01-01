@@ -972,6 +972,25 @@ object SdkTestMain {
       check("rbac.inactive", h.op(fhOp("load")).ok, "inactive rbac must not deny") }
   }
 
+  private def testValidateAction(): Unit = {
+    val f = new ValidateFeature()
+    val h = fhMake(null, fhF(f, null))
+    val field = classOf[ValidateFeature].getDeclaredField("spec")
+    field.setAccessible(true)
+    field.set(f, om("episode" -> om(
+      "op" -> om("create" -> om("`$OPEN`" -> B(true), "title" -> "`$STRING`")),
+      "action" -> om("create" -> om("publish" -> om("title" -> "`$ANY`", "shelf" -> "`$STRING`"))))))
+    for ((action, sent, lacks) <- Seq(("publish", "shelf", ""), ("publish", "title", "field shelf"),
+      ("", "shelf", "field title"), ("copy", "title", ""))) {
+      val ctx = h.utility.makeContext(om("opname" -> "create", "reqdata" -> om(sent -> "a")), h.rootctx)
+      ctx.op = new Operation(om("entity" -> "episode", "name" -> "create", "input" -> "data"))
+      ctx.point = if (action.isEmpty) om() else om("select" -> om("$action" -> action))
+      f.preSpec(ctx)
+      val said = ctx.out.get("spec") match { case e: RuntimeException => e.getMessage; case _ => "" }
+      check("validate.action:" + action + "." + sent, lacks.isEmpty == said.isEmpty && said.contains(lacks), said)
+    }
+  }
+
   // A custom action is `$action` in the request argument, and its keys name
   // it: `<entity>.<op>:<action>`, most specific first.
   private def testActionKeys(): Unit = {
@@ -4187,7 +4206,7 @@ object SdkTestMain {
       "timeoutBody" -> testTimeoutBody, "timeoutBodyLetGo" -> testTimeoutBodyLetGo, "timeoutText" -> testTimeoutText,
       "ratelimit" -> testRatelimit, "cache" -> testCache, "cacheBodies" -> testCacheBodies,
       "cacheSizes" -> testCacheSizes, "idempotency" -> testIdempotency,
-      "rbac" -> testRbac, "actionKeys" -> testActionKeys, "actionKeysClean" -> testActionKeysClean, "allowAction" -> testAllowAction,
+      "rbac" -> testRbac, "validateAction" -> testValidateAction, "actionKeys" -> testActionKeys, "actionKeysClean" -> testActionKeysClean, "allowAction" -> testAllowAction,
       "metrics" -> testMetrics, "sensitiveNames" -> testSensitiveNames, "telemetry" -> testTelemetry,
       "debug" -> testDebug, "audit" -> testAudit, "correlation" -> testCorrelation,
       "clienttrack" -> testClienttrack,

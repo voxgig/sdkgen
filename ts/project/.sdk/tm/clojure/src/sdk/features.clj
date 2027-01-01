@@ -2692,6 +2692,15 @@
                       :else "")))
         opname (fn [ctx] (if (core/oget ctx :op) (core/op-name (core/oget ctx :op)) ""))
         espec (fn [ctx] (mget (:spec @fa) (entname ctx)))
+        ;; An operation's spec, and for a call that selects an action what that
+        ;; action's own route takes laid over it.
+        op-spec (fn [ctx op]
+                  (let [plain (mget (mget (espec ctx) "op") op)
+                        action (mget (mget (core/oget ctx :point) "select") "$action")
+                        own (mget (mget (mget (espec ctx) "action") op) action)]
+                    (if (and plain own)
+                      (doto (java.util.LinkedHashMap. ^java.util.Map plain) (.putAll own))
+                      plain)))
         ;; One validate call. Errors are COLLECTED, never thrown: vs/validate
         ;; throws on the first failure unless given an `errs` list, and a
         ;; caller fixing a payload wants every problem with it, not the first.
@@ -2776,7 +2785,7 @@
            (fn [ctx]
              (when (and (active? fa) (:request @fa))
                (let [op (opname ctx)
-                     opspec (mget (mget (espec ctx) "op") op)]
+                     opspec (op-spec ctx op)]
                  (when (some? opspec)
                    (let [[checked data contenterrs] (validate-lifted ctx opspec (payload ctx op opspec))
                          errs (check ctx data checked "request" contenterrs)]

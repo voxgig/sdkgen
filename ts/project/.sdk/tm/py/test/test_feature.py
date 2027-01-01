@@ -2493,6 +2493,20 @@ class TestValidateContent:
         res = self._create(None, None, {"cost": Decimal("1.50")})
         assert res["ok"] is True, res["error"]
 
+    def test_f8_an_action_is_held_to_what_its_own_route_takes(self, monkeypatch):
+        import projectname_sdk.feature.validate_feature as validate
+        text, every = chr(96) + "$STRING" + chr(96), chr(96) + "$ANY" + chr(96)
+        monkeypatch.setattr(validate, "ENTITYSPEC", {"episode": {
+            "op": {"create": {chr(96) + "$OPEN" + chr(96): True, "title": text}},
+            "action": {"create": {"publish": {"title": every, "shelf": text}}}}})
+        client = make_client([{"name": "validate", "options": {}}])
+        for action, given, lacks in (("publish", "shelf", None), ("publish", "title", "shelf"),
+                                     (None, "shelf", "title"), ("copy", "title", None)):
+            res = client.op(op="create", entity="episode", reqdata={given: "a"},
+                            point={"select": {"$action": action}} if action else None)
+            assert res["ok"] is (lacks is None), (action, given, res["error"])
+            assert lacks is None or "field " + lacks in str(res["error"])
+
 
 @pytest.mark.skipif(not has_feature("timeout"), reason="timeout not in this SDK")
 def test_l7_a_transfer_is_timed_by_its_limits_not_the_deadline():

@@ -3326,6 +3326,29 @@ public class FeatureTest {
     return validated(f, sources, fhMap("title", "t"));
   }
 
+  @Test
+  public void validate_anActionIsHeldToWhatItsOwnRouteTakes() throws Exception {
+    assumeFeatures("validate");
+    ValidateFeature f = new ValidateFeature();
+    FhHarness h = fhMake(null, fhF(f, fhMap("active", true)));
+    java.lang.reflect.Field field = ValidateFeature.class.getDeclaredField("spec");
+    field.setAccessible(true);
+    field.set(f, fhMap("episode", fhMap(
+        "op", fhMap("create", fhMap("`$OPEN`", true, "title", "`$STRING`")),
+        "action", fhMap("create", fhMap("publish", fhMap("title", "`$ANY`", "shelf", "`$STRING`"))))));
+    for (List<String> c : List.of(List.of("publish", "shelf", ""), List.of("publish", "title", "shelf"),
+        List.of("", "shelf", "title"), List.of("copy", "title", ""))) {
+      Context ctx = h.utility.makeContext.apply(
+          fhMap("opname", "create", "reqdata", fhMap(c.get(1), "a")), h.rootctx);
+      ctx.op = new JAVAPACKAGE.core.Operation(fhMap("entity", "episode", "name", "create", "input", "data"));
+      ctx.point = c.get(0).isEmpty() ? fhMap() : fhMap("select", fhMap("$action", c.get(0)));
+      f.preSpec(ctx);
+      RuntimeException err = (RuntimeException) ctx.out.get("spec");
+      assertEquals(c.get(2).isEmpty(), err == null, c + ": " + err);
+      assertTrue(err == null || err.getMessage().contains("field " + c.get(2)), c + ": " + err);
+    }
+  }
+
   private static RuntimeException validated(ValidateFeature f, Map<String, Object> sources,
       Map<String, Object> reqdata) {
     FhHarness h = fhMake(null);

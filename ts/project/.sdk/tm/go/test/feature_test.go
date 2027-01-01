@@ -3822,6 +3822,29 @@ func TestFeatureValidateContent(t *testing.T) {
 	})
 }
 
+func TestFeatureValidateAction(t *testing.T) {
+	fhSkipWithout(t, "validate")
+	saved := core.ENTITYSPEC
+	core.ENTITYSPEC = map[string]any{"episode": map[string]any{
+		"op": map[string]any{"create": map[string]any{"`$OPEN`": true, "title": "`$STRING`"}},
+		"action": map[string]any{"create": map[string]any{
+			"publish": map[string]any{"title": "`$ANY`", "shelf": "`$STRING`"}}}}}
+	defer func() { core.ENTITYSPEC = saved }()
+
+	h := fhMake(nil, fhF(feat.NewValidateFeature(), nil))
+	for _, c := range []struct{ action, given, lacks string }{
+		{"publish", "shelf", ""}, {"publish", "title", "shelf"}, {"", "shelf", "title"}, {"copy", "title", ""}} {
+		point := map[string]any{}
+		if "" != c.action {
+			point["select"] = map[string]any{"$action": c.action}
+		}
+		res := h.op(fhOpSpec{entity: "episode", op: "create", reqdata: map[string]any{c.given: "a"}, point: point})
+		if ("" == c.lacks) != res.ok || (!res.ok && !strings.Contains(res.err.Error(), "field "+c.lacks)) {
+			t.Fatalf("%v: %v", c, res.err)
+		}
+	}
+}
+
 func TestFeatureTimeoutTransfer(t *testing.T) {
 	fhSkipWithout(t, "timeout")
 	quit := make(chan struct{})

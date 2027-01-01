@@ -2872,6 +2872,28 @@ class FeatureTest extends TestCase
         $this->assertSame('binary_source_refused', self::code(ProjectNameBinaryUtility::liftSources($ctx)));
     }
 
+    public function test_validate_holds_an_action_to_what_its_own_route_takes(): void
+    {
+        $this->needs('validate');
+        $h = new FtHarness([]);
+        $v = ProjectNameConfig::make_feature('validate');
+        $v->init($h->rootctx, ['active' => true]);
+        (new \ReflectionProperty($v, 'spec'))->setValue($v, ['episode' => [
+            'op' => ['create' => ['`$OPEN`' => true, 'title' => '`$STRING`']],
+            'action' => ['create' => ['publish' => ['title' => '`$ANY`', 'shelf' => '`$STRING`']]],
+        ]]);
+        foreach ([['publish', 'shelf', null], ['publish', 'title', 'shelf'],
+            [null, 'shelf', 'title'], ['copy', 'title', null]] as [$action, $given, $lacks]) {
+            $ctx = ($h->utility->make_context)(['opname' => 'create', 'client' => $h->client,
+                'utility' => $h->utility, 'entity' => new FtEntity('episode'), 'reqdata' => [$given => 'a'],
+                'point' => null === $action ? [] : ['select' => ['$action' => $action]]], $h->rootctx);
+            $v->PreSpec($ctx);
+            $err = $ctx->out['spec'] ?? null;
+            $this->assertSame(null === $lacks, null === $err, "{$action} given {$given}");
+            $this->assertStringContainsString(null === $lacks ? '' : "field {$lacks}", $err?->getMessage() ?? '');
+        }
+    }
+
 
     // === the test feature's byte store, at the mock transport ===
 

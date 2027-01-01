@@ -5,7 +5,7 @@ import { KIT } from '@voxgig/apidef'
 
 import { docTexts } from './doctext'
 import { factRulesFile } from './shipped'
-import { CANON_OP_ORDER } from './opShape'
+import { CANON_OP_ORDER, completionFacts } from './opShape'
 import { activePoints, opBodies } from './media'
 import { diagramHref, hasPackageName, mainPackage, packageName, registryState, repoInfo } from './packageMeta'
 import { legacyConsumer, legacyProjectPackages } from './targetLanguage'
@@ -93,6 +93,7 @@ function applyFacts(model: any): any {
   const declared = declaredSets(kit.info)
   const schemes = declaredSchemes(kit.info, declared)
   const entity = Object.fromEntries(Object.keys(mapOr(kit.entity)).map((name) => [name, {}]))
+  completionFacts(kit.entity)
   const quick = quickCalls(model)
   const lead = quickEntities(model)
 

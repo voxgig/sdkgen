@@ -3399,6 +3399,36 @@ test "feature validate: a binary field is checked as file content" {
     try testing.expect(std.mem.indexOf(u8, none.errs orelse "", "audio") != null);
 }
 
+test "feature validate: an action is held to what its own route takes" {
+    if (!@hasDecl(sdk, "ValidateFeature")) return;
+    const feat = sdk.ValidateFeature.make();
+    const hh = fh.fh_make(null, &.{.{ .feat = feat, .options = vnull() }});
+    const vf: *sdk.ValidateFeature = @ptrCast(@alignCast(feat.ptr));
+    vf.spec = h.jo(&.{.{ "episode", h.jo(&.{
+        .{ "op", h.jo(&.{.{ "create", h.jo(&.{ .{ "`$OPEN`", h.vbool(true) }, .{ "title", h.vstr("`$STRING`") } }) }}) },
+        .{ "action", h.jo(&.{.{ "create", h.jo(&.{.{ "publish", h.jo(&.{
+            .{ "title", h.vstr("`$ANY`") }, .{ "shelf", h.vstr("`$STRING`") },
+        }) }}) }}) },
+    }) }});
+    const cases = [_][3][]const u8{
+        .{ "publish", "shelf", "" },     .{ "publish", "title", "field shelf" },
+        .{ "", "shelf", "field title" }, .{ "copy", "title", "" },
+    };
+    for (cases) |c| {
+        const ctx = hh.utility.make_context(sdk.CtxSpec{ .opname = "create" }, hh.rootctx);
+        ctx.op = sdk.Operation.make(h.jo(&.{ .{ "entity", h.vstr("episode") }, .{ "name", h.vstr("create") }, .{ "input", h.vstr("data") } }));
+        if (c[0].len != 0) ctx.point = h.jo(&.{.{ "select", h.jo(&.{.{ "$action", h.vstr(c[0]) }}) }});
+        ctx.reqdata = h.jo(&.{.{ c[1], h.vstr("a") }});
+        hh.utility.feature_hook(ctx, "PreSpec");
+        const said: []const u8 = if (ctx.out_get("spec")) |ov| switch (ov) {
+            .err => |e| e.msg,
+            else => "",
+        } else "";
+        try testing.expectEqual(c[2].len == 0, said.len == 0);
+        try testing.expect(std.mem.indexOf(u8, said, c[2]) != null);
+    }
+}
+
 test "feature lift: a source in a field that is not binary is refused" {
     const client = sdk.test_sdk(vnull(), vnull());
     const ctx = client.get_utility().make_context(sdk.CtxSpec{ .point = docPoint("parts") }, client.get_root_ctx());

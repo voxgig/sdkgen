@@ -3003,6 +3003,8 @@ function makeModel(
     'fixture model did not compile: ' +
     errs.map((e: any) => `[${e.why}] ${e.msg}`).join(' | '))
 
+  Object.values<any>(model.main.kit.entity ?? {}).filter(({ session }) => 'parts' === session?.dialect)
+    .forEach(({ session }) => { delete session.append })
   prepare?.(model)
   bindTargets(model, STAGE)
   return applyFacts(model)
@@ -3238,13 +3240,17 @@ async function apiSource(
 }
 
 
+// The clock's, as the scaffolded Root writes it and a target out of tree does.
+const YEAR = new Date().getFullYear()
+
+
 function makeRoot(registered: any[] = []): any {
   return cmp(function Root(props: any) {
     const { model, ctx$ } = props
 
     model.const = { name: model.name }
     names(model.const, model.name)
-    model.const.year = 2026
+    model.const.year = YEAR
     names(model, model.name)
 
     ctx$.model = model
@@ -3326,7 +3332,7 @@ function docsRoot(holder: { nodes: any[] }, control?: () => void): any {
 
     model.const = { name: model.name }
     names(model.const, model.name)
-    model.const.year = 2026
+    model.const.year = YEAR
     names(model, model.name)
     ctx$.model = model
     ctx$.stdrep = {}
@@ -3972,4 +3978,5 @@ export {
   makeRoot,
   namedEntity,
   offFeature,
+  YEAR,
 }

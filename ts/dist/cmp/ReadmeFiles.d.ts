@@ -42,6 +42,7 @@ declare function fileMethods(model: any, target: any): {
     methods: (FileMethod | PluginMethod)[];
     links?: SlotWay[];
     sessions?: string[];
+    parts?: any;
 };
 declare function byLink(slot: BinarySlot, way: SlotWay): boolean;
 declare function toFile(entity: any, slot: BinarySlot, way: SlotWay): boolean;

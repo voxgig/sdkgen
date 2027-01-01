@@ -622,6 +622,7 @@ class BinaryFeature extends BaseFeature {
           const answer = progress({
             slot: transfer.slot, direction: transfer.direction, count: transfer.count,
             total: transfer.total, attempt: transfer.attempt,
+            ...(null == transfer.part ? {} : { part: transfer.part }),
             restarted: null != transfer.restarted ? transfer.restarted : 1 < transfer.attempt,
           })
           if ('function' === typeof answer?.then) {

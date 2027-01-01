@@ -7,6 +7,7 @@ const apidef_1 = require("@voxgig/apidef");
 const ancestors_1 = require("./ancestors");
 const buildIdNames_1 = require("./buildIdNames");
 const naming_1 = require("./naming");
+const opShape_1 = require("./opShape");
 function guardModelNames(model, log) {
     const entity = model?.main?.[apidef_1.KIT]?.entity;
     if (null == entity || 'object' !== typeof entity || Array.isArray(entity)) {
@@ -266,7 +267,19 @@ function renameReferences(model, renames) {
         return null == to ? ref : ref.startsWith('$.') ? '$.main.kit.entity.' + to : to;
     };
     const entity = model?.main?.[apidef_1.KIT]?.entity;
-    (0, jostraca_1.each)(entity).forEach((ent) => (0, ancestors_1.mapAncestorEntities)(ent, renamed));
+    (0, jostraca_1.each)(entity).forEach((ent) => {
+        (0, ancestors_1.mapAncestorEntities)(ent, renamed);
+        renameSessionEntities(ent?.session, map);
+    });
+}
+// The entities that an upload session names: its operations', and its slot's.
+function renameSessionEntities(session, renamed) {
+    for (const name of [...opShape_1.SESSION_OPS, 'slot']) {
+        const to = renamed.get(session?.[name]?.entity);
+        if (null != to) {
+            session[name].entity = to;
+        }
+    }
 }
 // The keys of an entity's basic and file flows, as the Test components rebuild
 // them (`Basic${nom(entity, 'Name')}Flow`, `File...Flow`), through jostraca's

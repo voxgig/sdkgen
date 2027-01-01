@@ -848,6 +848,25 @@
                (t/is-eq (:code err) "validate_failed" "required")
                (t/is-true (str/includes? (:msg err) "audio") (:msg err))))))
 
+  (check "validate-holds-an-action-to-what-its-own-route-takes" "validate"
+         (fn []
+           (let [h (make-harness [(fspec "validate")])
+                 f (h-feature h "validate")]
+             (swap! f assoc :spec
+                    (vs/jm "episode"
+                           (vs/jm "op" (vs/jm "create" (vs/jm "`$OPEN`" true "title" "`$STRING`"))
+                                  "action" (vs/jm "create" (vs/jm "publish" (vs/jm "title" "`$ANY`"
+                                                                                   "shelf" "`$STRING`"))))))
+             (doseq [[action given lacks] [["publish" "shelf" nil] ["publish" "title" "shelf"]
+                                           [nil "shelf" "title"] ["copy" "title" nil]]]
+               (let [ctx (core/make-context (vs/jm "opname" "create" "entity" (fake-entity "episode")
+                                                   "ctrl" (vs/jm) "reqdata" (vs/jm given "a")) (:rootctx h))]
+                 (core/oset! ctx :point (if action (vs/jm "select" (vs/jm "$action" action)) (vs/jm)))
+                 ((get @f "PreSpec") ctx)
+                 (let [err (core/out-get ctx "spec")]
+                   (t/is-eq (nil? err) (nil? lacks) (str action " given " given))
+                   (when lacks (t/is-true (str/includes? (str (:msg err)) (str "field " lacks)) "names it"))))))))
+
   (check "validate-tells-its-callback-of-a-wrong-file-once-and-masked" "validate"
          (fn []
            (doseq [mode ["throw" "report"]
