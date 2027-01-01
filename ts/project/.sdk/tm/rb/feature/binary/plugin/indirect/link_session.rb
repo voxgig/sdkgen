@@ -156,7 +156,7 @@ module ProjectNameBinaryLinkSession
   def self.json_of(response)
     type = U.header_value(response.headers, "content-type")
     return nil unless type.empty? || U.json_media?(type)
-    return response.json_func&.call if response.json_only
+    return response.json_func&.call if response.json_only && response.stream.nil?
     JSON.parse(U.json_text(U::BoundedText.call(response, ANSWER_MAX)))
   rescue JSON::ParserError, EncodingError
     nil

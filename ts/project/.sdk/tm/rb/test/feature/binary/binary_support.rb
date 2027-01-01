@@ -143,6 +143,26 @@ module ProjectNameBinarySupport
     names.reduce(into) { |at, name| at[name] ||= {} }[last] = value
   end
 
+  # The endpoint that ends a write of the slot.
+  def self.completing(slot)
+    op, action = (slot.complete || {}).values_at("op", "action")
+    (CONFIG.dig("entity", slot.entity, "op", op, "points") || [])
+      .find { |one| (action || "") == ((one["select"] || {})["$action"] || "") }
+  end
+
+  # Puts each part of a link in a record where the model's `fact` says that it stands.
+  # Answers the headers that state the others.
+  def self.linked(record, fact, parts)
+    headers = {}
+    put = lambda do |path, value|
+      next unless path.is_a?(String) && !value.nil?
+      path.start_with?("header:") ? headers[path[7..]] = value.to_s : place(record, path, value)
+    end
+    parts.each { |name, value| put.call(fact[name], value) unless name == "complete" }
+    ((fact["complete"] || {})["fields"] || {}).each_value { |path| put.call(path, parts["part"]) }
+    headers
+  end
+
   def self.refused
     yield
     raise "expected a refusal"

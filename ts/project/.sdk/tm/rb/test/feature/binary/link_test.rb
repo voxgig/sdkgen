@@ -1,0 +1,758 @@
+# ProjectName SDK binary feature: files that go by a link
+#
+# What the shared cases of a link cannot say: streams and files on a disk, real sockets,
+# a call that is given up on, threads and hooks. One server is the API, whose answers
+# hand the links out; one of another host is the storage that they lead to.
+require_relative "link_support"
+
+module ProjectNameBinaryLinkCases
+  F = ProjectNameBinaryFar
+  H = ProjectNameBinarySupport
+
+  ALL = { "read" => [], "write" => [], "own" => [] }
+
+  # A case needs plugins, or `:form`, `:end`, a feature, and `:again`: a link that is asked for
+  # again, as a record's cannot be.
+  def self.add(way, name, *needs, &run)
+    ALL[way] << [name, needs, run]
+  end
+
+  RESUMES = %w[fs resume].freeze
+  # The headers of a request that carries a file.
+  SENT = %w[accept-encoding content-length content-type transfer-encoding].freeze
+
+  # Reads the file in each way that this SDK has, and says how many those are.
+  def readings(far, dir)
+    own = File.join(dir, "own.bin")
+    piped = StringIO.new("".b)
+    ways = { "bytes" => -> { far.bytes } }
+    if H.has?("stream")
+      whole = lambda do |reader|
+        out = "".b
+        reader.each { |chunk| out << chunk }
+        out
+      end
+      ways["stream"] = -> { whole.call(far.stream) }
+      ways["open"] = -> { whole.call(far.open) }
+      ways["pipe"] = lambda do
+        far.pipe(piped)
+        piped.string
+      end
+    end
+    if H.has?("fs")
+      ways["save"] = lambda do
+        far.save(own)
+        File.binread(own)
+      end
+      ways["save_into"] = lambda do
+        far.save_into(dir)
+        File.binread(File.join(dir, "take.bin"))
+      end
+    end
+    ways.each { |way, read| assert F::FILE == read.call, "#{way} gave another file" }
+    ways.length
+  end
+
+  # Saves the slot's file, by a client of its own, where the save is cut short.
+  def saved(s, dir, binary = {}, opts = {})
+    path = File.join(dir, "own.bin")
+    seen = []
+    _, h = s.on(s.client(binary))
+    h.save(path, { "overwrite" => true }.merge(opts), { "progress" => ->(p) { seen << p } })
+    assert F::FILE == File.binread(path), "another file was saved"
+    assert_equal F::SIZE, seen.last["count"]
+    [s.asked.length, s.sigs, seen.last["attempt"]]
+  end
+
+  add("read", "each way of reading gives the file, and nothing of the client goes with it") do |dir, s|
+    ent, h = s.on(s.client)
+    held = JSON.generate(ent.data_get)
+    assert_equal readings(h, dir), s.took.length
+    s.took.each do |got|
+      bare(got, "accept-encoding")
+      assert_equal "identity", got.headers["accept-encoding"]
+    end
+    # Only a load answers the entity's own record.
+    assert_equal s.ref.kind == "load", held != JSON.generate(ent.data_get)
+    assert_equal [F::SIZE, "take.bin"], h.info.values_at("size", "name")
+  end
+
+  add("read", "a file of 64 MB is read in constant memory") do |dir, s|
+    s.holds = lambda do |_, got|
+      got.head(200, { "content-length" => F::HUGE })
+      file = F.huge
+      while (piece = file.read(65536))
+        got.write(piece)
+      end
+      true
+    end
+    _, h = s.on(s.client)
+    path = File.join(dir, "huge.bin")
+    ways = {}
+    ways["pipe"] = ->(hash) { h.pipe(->(chunk) { hash << chunk }) } if H.has?("stream")
+    ways["save"] = ->(hash) { h.save(path) && hash.file(path) } if H.has?("fs")
+    ways.each do |way, read|
+      hash = Digest::SHA256.new
+      grew = F.grown { read.call(hash) }
+      assert_equal F.huge_sum, hash.hexdigest, way
+      assert_operator grew, :<, F::MOST, way
+    end
+  end
+
+  add("read", "a file cut short, one that stalls, and no answer at all") do |_, s|
+    _, h = s.on(s.client({ "idle" => 100 }))
+    s.holds = ->(_, got) { F.broken(got) }
+    refused("binary_truncated") { h.bytes }
+    s.holds = ->(_, got) { F.stalled(got) }
+    assert_equal "idle", refused("timeout") { h.bytes }.timeout["kind"]
+    s.states = ->(_) { { "url" => "http://localhost:1/files/take" } }
+    _, h = s.on(s.client)
+    assert_equal(-1, H.refused { h.bytes }.status)
+  end
+
+  add("read", "a save that breaks goes on by its link, from the bytes it has", *RESUMES) do |dir, s|
+    s.holds = ->(n, got) { n == 1 && F.broken(got) }
+    assert_equal [s.asks, "1,1", 2], saved(s, dir)
+    bare(s.took[1], "accept-encoding", "range", "if-range")
+    assert_equal ["bytes=1000-69999", F::ETAG], s.took[1].headers.values_at("range", "if-range")
+  end
+
+  add("read", "one that breaks past the end of its link goes on by another", *RESUMES, :again) do |dir, s|
+    # A lifetime counts from the answer: the first is over once it is used.
+    s.states = ->(_) { { "expires" => 1 } }
+    s.holds = ->(n, got) { n == 1 && F.broken(got) }
+    assert_equal [2, "1,2", 2], saved(s, dir)
+    s.clear
+    s.states = nil
+    s.holds = ->(n, got) { n == 2 ? got.say(403) : n == 1 && F.broken(got) }
+    assert_equal [2, "1,1,2", 3], saved(s, dir)
+  end
+
+  add("read", "one whose next link is refused too asks no further, and keeps what it has", *RESUMES) do |dir, s|
+    s.holds = ->(n, got) { n > 1 ? got.say(403) : F.broken(got) }
+    err = refused("binary_link_expired") { saved(s, dir, {}, { "keepPartial" => true }) }
+    assert_equal [[2 * s.asks, 2 + s.asks], 403], [s.counts, err.status]
+    assert_equal [1000, 1], [err.resume["offset"], Dir.children(dir).length]
+  end
+
+  add("read", "a kept part's token holds no link, and goes on in another client by a new one", *RESUMES) do |dir, s|
+    s.holds = ->(_, got) { F.broken(got) }
+    err = refused("binary_truncated") { saved(s, dir, { "attempts" => 1 }, { "keepPartial" => true }) }
+    token = JSON.parse(JSON.generate(err.resume))
+    refute_match(/sig|http/, JSON.generate(token))
+    s.holds = nil
+    s.clear
+    assert_equal [s.asks, F::SIZE], [saved(s, dir, {}, { "resume" => token })[0], File.size(File.join(dir, "own.bin"))]
+    assert_equal ["bytes=1000-69999"], s.took.map { |got| got.headers["range"] }
+  end
+
+  add("read", "a stream closed before its end lets its connection go", "stream") do |_, s|
+    gone = Queue.new
+    s.holds = ->(_, got) { gone << F.stalled(got) }
+    _, h = s.on(s.client)
+    h.stream.close
+    assert gone.pop, "its connection is held"
+  end
+
+  add("read", "a redirect is followed with nothing of the client's, where hosts let it") do |_, s|
+    s.holds = lambda do |_, got|
+      !got.path.include?("/back") && got.say(302, { "location" => "#{s.api}/files/back" })
+    end
+    _, h = s.on(s.client)
+    assert F::FILE == h.bytes
+    assert_equal 2, s.took.length
+    bare(s.took[1], "accept-encoding")
+    s.holds = ->(_, got) { got.say(302, { "location" => s.far.sub("localhost", "0.0.0.0") + "/files/next" }) }
+    refused("binary_redirect_refused") { h.bytes }
+  end
+
+  add("read", "a call given up on ends at once, wherever it is") do |_, s|
+    gone = Queue.new
+    stop = false
+    phases = {
+      "before the file's answer" => -> { s.holds = ->(_, got) { got.read && (stop = true) && gone << got.gone? } },
+      "as the file comes" => lambda do
+        s.holds = lambda do |_, got|
+          F.broken(got)
+          stop = true
+          gone << got.gone?
+        end
+      end,
+      "in a wait for the file" => lambda do
+        s.holds = ->(_, got) { got.say(202, { "retry-after" => "15" }) && (stop = true) && gone << true }
+      end,
+      # A request to the API runs to its end, and the call goes no further.
+      "as its link is asked for" => -> { s.hands = ->(_, got) { got.read && (stop = true) && got.say(500) } },
+    }
+    client = s.client
+    phases.each do |where, phase|
+      next if s.asks.zero? && where.include?("link")
+      s.hands = s.holds = nil
+      stop = false
+      _, h = s.on(client)
+      phase.call
+      before = s.took.length
+      soon { refused("request_aborted") { h.bytes(nil, { "signal" => -> { stop } }) } }
+      assert gone.pop, "#{where}: its connection is held" unless where.include?("link")
+      assert_equal before, s.took.length if where.include?("link")
+    end
+  end
+
+  add("read", "a call that a hook gives up on sends no request for the file") do |_, s|
+    stop = s.asks.zero?
+    client = F.hooked(s.client) { |stage, _| stop = true if stage == "PreResponse" }
+    _, h = s.on(client)
+    refused("request_aborted") { h.bytes(nil, { "signal" => -> { stop } }) }
+    assert_equal 0, s.took.length
+  end
+
+  add("read", "a call is one run of the pipeline, done after its file") do |_, s|
+    stages = []
+    _, h = s.on(F.hooked(s.client) { |stage, _| stages << "#{stage}:#{s.took.length}" })
+    stages.clear
+    h.bytes
+    assert_equal %w[PrePoint:0 PreSpec:0 PreRequest:0 PreResponse:0 PreResult:1 PreDone:1], stages
+  end
+
+  add("read", "a wrapper that adds a header to each request fails every leg") do |_, s|
+    client = s.client
+    _, h = s.on(client)
+    utility = client.get_root_ctx.utility
+    inner = utility.fetcher
+    utility.fetcher = lambda do |ctx, url, fetchdef|
+      inner.call(ctx, url, fetchdef.merge("headers" => fetchdef["headers"].merge("x-trace" => "t1")))
+    end
+    refused("binary_link_refused") { h.bytes }
+    assert_equal 0, s.took.length
+  end
+
+  add("read", "the deadline of the timeout feature holds the request for a link, and not the file's", :timeout) do |_, s|
+    client = s.client({}, { "timeout" => { "active" => true, "ms" => 300 } })
+    s.holds = ->(_, _) { sleep(0.5) && false }
+    assert F::FILE == s.on(client)[1].bytes
+    next if s.asks.zero?
+    s.clear
+    s.hands = ->(_, _) { sleep(0.5) && false }
+    _, h = s.on(client)
+    refused("timeout") { h.bytes }
+    sleep 0.3
+    assert_equal 0, s.took.length
+  end
+
+  add("read", "calls of one client at once take a link each", :again) do |_, s|
+    client = s.client
+    files = Array.new(8) { s.on(client)[1] }.map { |h| Thread.new { h.bytes } }.map(&:value)
+    assert files.all? { |file| F::FILE == file }, "a call read another file"
+    assert_equal (1..8).map(&:to_s), s.sigs.split(",").sort
+  end
+
+  add("read", "what a wrapper of a program's own sends once its call is over is as bare") do |_, s|
+    client = s.client
+    utility = client.get_root_ctx.utility
+    inner = utility.fetcher
+    late = nil
+    utility.fetcher = lambda do |ctx, url, fetchdef|
+      next inner.call(ctx, url, fetchdef) unless url.start_with?(s.far)
+      late = -> { inner.call(ctx, url, fetchdef) }
+      [nil, RuntimeError.new("given up")]
+    end
+    _, h = s.on(client)
+    assert_includes H.refused { h.bytes }.message, "given up"
+    res, = late.call
+    res["stream"]&.close
+    assert_equal 1, s.took.length
+    bare(s.took[0], "accept-encoding")
+  end
+
+  add("read", "of an operation's endpoints, the one that states the link is asked", :again) do |_, s|
+    op = H::CONFIG.dig("entity", s.ref.entity, "op", s.ref.op)
+    points = op["points"]
+    op["points"] = [s.ref.point.reject { |name, _| name == "links" }, s.ref.point]
+    assert F::FILE == s.on(s.client)[1].bytes
+  ensure
+    op["points"] = points
+  end
+
+  add("read", "a proxy is sent its own header with a request at a link, and nothing else", :proxy) do |_, s|
+    hop = F::Server.new { |got| s.pass(got) }
+    _, h = s.on(s.client({}, { "proxy" => { "active" => true, "url" => "http://puser:pw-e2Hc7Dv5@127.0.0.1:#{hop.port}" } }))
+    assert F::FILE == h.bytes
+    bare(s.took[0], "accept-encoding", "proxy-authorization")
+    refute_nil s.took[0].headers["proxy-authorization"]
+  ensure
+    hop&.close
+  end
+
+  add("read", "in test mode a cut falls in the file, not in the answer that its link came in, and it goes on",
+      *RESUMES) do |dir, s|
+    path = File.join(dir, "own.bin")
+    seen = []
+    _, h = s.on(s.offline({ "body" => { "cut" => { "after" => 1000 } } }))
+    h.save(path, nil, { "progress" => ->(p) { seen << p["attempt"] } })
+    assert F::FILE == File.binread(path)
+    assert_equal 2, seen.last
+  end
+
+  add("read", "in test mode the slot is read by a link to no real host, signed for it alone") do |_, s|
+    client = s.offline
+    _, h = s.on(client)
+    assert F::FILE == h.bytes
+    link = h.link("read")
+    assert_match(%r{\.invalid/}, link["url"])
+    assert_equal ["GET", true], [link["method"], link.key?("expires")]
+    assert F::FILE == client.binary.link(link["url"]).bytes
+    [["/p1/", "/p2/"], ["expires=", "expires=9"]].each do |was, now|
+      other = client.binary.link(link["url"].sub(was, now))
+      assert_equal 403, refused("binary_link_expired") { other.bytes }.status
+    end
+    assert_equal [0, 0], s.counts
+  end
+
+  add("write", "each thing that holds a file is sent as it is, with its length") do |dir, s|
+    client = s.client
+    ent, h = s.on(client)
+    F.sources(client, dir).each do |what, (make, _, length)|
+      assert_same ent, h.put(make.call), what
+      got = s.took.last
+      assert_equal ["PUT", length], [got.method, got.length], what
+      assert F::FILE == got.body, "#{what}: another file came"
+      bare(got, *SENT)
+      assert_equal [F::SIZE, F::ETAG, 200], h.info.values_at("size", "etag", "status"), what
+    end
+    ["h\u00e9llo", ""].each do |text|
+      h.put(text)
+      assert_equal [text.b, text.bytesize], [s.took.last.body, s.took.last.length]
+    end
+  end
+
+  add("write", "a file of 64 MB is sent in constant memory") do |dir, s|
+    hash = nil
+    s.holds = lambda do |_, got|
+      hash = Digest::SHA256.new
+      got.each_piece { |piece| hash << piece }
+      got.say
+    end
+    client = s.client
+    _, h = s.on(client)
+    F.huge_sources(client, dir).each do |what, make|
+      source = make.call
+      grew = F.grown { h.put(source) }
+      assert_equal F.huge_sum, hash.hexdigest, what
+      assert_operator grew, :<, F::MOST, what
+    end
+  end
+
+  add("write", "what is no file, or cannot be sent, is refused before a link is asked for") do |_, s|
+    client = s.client
+    _, h = s.on(client)
+    [nil, 7, {}].each { |source| refused("binary_source_refused") { h.put(source) } }
+    refused("binary_link_refused") { h.put(F::FILE, { "digest" => "sha-256" }) }
+    if H.has?("stream")
+      spent = client.binary.stream(F::Source.new(F::FILE))
+      spent.open(client.get_root_ctx)
+      refused("binary_source_spent") { h.put(spent) }
+    end
+    assert_equal [0, 0], s.counts
+  end
+
+  add("write", "a link that is refused is asked for again, with what can be sent again") do |dir, s|
+    client = s.client
+    s.holds = ->(n, got) { n == 1 && got.read && got.say(403) }
+    F.sources(client, dir).each do |what, (make, again, _)|
+      _, h = s.on(client)
+      s.clear
+      seen = []
+      put = -> { h.put(make.call, nil, { "progress" => ->(p) { seen << p } }) }
+      if !again || s.asks.zero?
+        assert_equal [403, 1], [refused("binary_link_expired", &put).status, s.took.length], what
+        next
+      end
+      put.call
+      assert_equal "1,2", s.sigs, what
+      assert s.took.all? { |got| F::FILE == got.body }, what
+      assert_equal [2, F::SIZE, "write"], seen.last.values_at("attempt", "count", "direction"), what
+    end
+  end
+
+  add("write", "a source that fails, or is not as long as it says, ends the call by its own error", "stream") do |_, s|
+    client = s.client
+    _, h = s.on(client)
+    fails = F::Source.new(F::FILE.byteslice(0, 9))
+    fails.define_singleton_method(:read) { |*args| super(*args) || raise(IOError, "the disk is gone") }
+    {
+      "failed while it was sent" => [fails, {}],
+      "gave 70000 of the 70009" => [F::Source.new(F::FILE), { "size" => F::SIZE + 9 }],
+      "more" => [F::Source.new(F::FILE), { "size" => F::SIZE - 9 }],
+    }.each do |says, (from, opts)|
+      assert_equal(-1, refused("binary_source_refused", says) { h.put(client.binary.stream(from, opts)) }.status)
+      assert from.ended?, "#{says}: the stream is held"
+    end
+  end
+
+  add("write", "a stream is let go at each end of its call", "stream") do |_, s|
+    stop = false
+    ends = {
+      "binary_link_refused" => -> { s.states = ->(_) { { "method" => "GET" } } },
+      "binary_link_failed" => -> { s.holds = ->(_, got) { got.say(500) } },
+      "request_status" => -> { s.hands = ->(_, got) { got.say(500) } },
+      "request_aborted" => -> { s.holds = ->(_, _) { (stop = true) && nil } },
+    }
+    ends.each do |code, begin_|
+      next if code == "request_status" && s.asks.zero?
+      s.states = s.hands = s.holds = nil
+      stop = false
+      client = s.client
+      begin_.call
+      _, h = s.on(client)
+      from = F::Source.new(F::FILE, 1 << 20)
+      refused(code) { h.put(client.binary.stream(from), nil, { "signal" => -> { stop } }) }
+      assert from.ended?, "#{code}: the stream is held"
+    end
+  end
+
+  add("write", "a far end that does not answer, and an answer that is lost, have no status") do |dir, s|
+    client = s.client({ "connect" => 200, "idle" => 200 })
+    F.sources(client, dir).each do |what, (make, _, _)|
+      [->(_, got) { got.read && got.gone? }, ->(_, got) { got.read }].each do |holds|
+        _, h = s.on(client)
+        s.clear
+        s.holds = holds
+        assert_equal(-1, H.refused { h.put(make.call) }.status, what)
+        assert_equal 1, s.took.length, what
+      end
+    end
+  end
+
+  add("write", "a call that is told not to throw answers its entity, and explains what ended it") do |_, s|
+    s.holds = ->(_, got) { got.read && got.say(500) }
+    ent, h = s.on(s.client)
+    explain = {}
+    assert_same ent, h.put(F::FILE, nil, { "throw" => false, "explain" => explain })
+    assert_nil h.info
+    assert_equal true, explain.key?("err")
+    refute_includes JSON.generate(explain), H.signature(1)
+  end
+
+  add("write", "a supplied fetch is given up on where nothing of its file moves, and only there", "stream") do |_, s|
+    takes = nil
+    fetch = lambda do |url, fetchdef|
+      next ProjectNameUtilities::DefaultHttpFetch.call(url, fetchdef) unless url.start_with?(s.far)
+      takes.call(fetchdef["body"])
+      [{ "status" => 200, "headers" => {}, "body" => "" }, nil]
+    end
+    client = s.client({ "connect" => 400, "idle" => 400 }, {}, { "system" => { "fetch" => fetch } })
+    put = lambda do |how|
+      takes = how
+      s.on(client)[1].put(client.binary.stream(F::Source.new(F::FILE), { "size" => F::SIZE }))
+    end
+    put.call(->(body) { sleep 0.1 while body.read(10000) })
+    kinds = [->(_) { sleep 5 }, ->(body) { body.read(9) && sleep(5) }].map do |how|
+      soon(3) { refused("timeout") { put.call(how) }.timeout["kind"] }
+    end
+    assert_equal %w[connect idle], kinds
+  end
+
+  add("write", "a file that the far end has took is there, whatever follows in its answer") do |_, s|
+    _, h = s.on(s.client({ "idle" => 5000 }))
+    [->(got) { got.write("x") || got.gone? }, ->(got) { got.write("x") }].each do |follows|
+      s.holds = lambda do |_, got|
+        got.read
+        got.head(200, { "content-length" => 9, "etag" => F::ETAG })
+        follows.call(got) || true
+      end
+      soon(3) { h.put(F::FILE) }
+      assert_equal F::ETAG, h.info["etag"]
+    end
+  end
+
+  add("write", "a file's request is tried again only where that stores it once", :retry) do |dir, s|
+    s.holds = ->(n, got) { n == 1 && got.read && got.say(503) }
+    client = s.client({}, { "retry" => { "active" => true, "delay" => { "min" => 1, "max" => 2 } } })
+    %w[PUT POST PATCH].each do |method|
+      s.states = ->(_) { { "method" => method } }
+      F.sources(client, dir).each do |what, (make, again, _)|
+        _, h = s.on(client)
+        s.clear
+        put = -> { h.put(make.call) }
+        twice = again && method == "PUT"
+        twice ? put.call : H.refused(&put)
+        assert_equal twice ? 2 : 1, s.took.length, "#{method} of #{what}"
+        assert F::FILE == s.took.last.body, "#{method} of #{what}"
+      end
+    end
+  end
+
+  add("write", "a redirect is followed with the file at the link's own origin, and no other way") do |_, s|
+    client = s.client
+    [[307, "/files/next", "PUT", true], [308, "/files/next", "POST", true], [302, "/files/next", "POST", false],
+     [301, "/files/next", "POST", false], [307, "#{s.api}/files/back", "PUT", false]].each do |status, to, method, followed|
+      s.clear
+      s.states = ->(_) { { "method" => method } }
+      s.holds = ->(n, got) { n == 1 && got.read && got.say(status, { "location" => to }) }
+      _, h = s.on(client)
+      if followed
+        h.put(F::FILE)
+        assert_equal [method, true], [s.took[1].method, F::FILE == s.took[1].body]
+        bare(s.took[1], *SENT)
+      else
+        refused("binary_redirect_refused") { h.put(F::FILE) }
+      end
+      assert_equal followed ? 2 : 1, s.took.length, "#{status} to #{to}"
+    end
+  end
+
+  add("write", "a link that states form fields takes the file after them, in a form", :form) do |dir, s|
+    s.states = ->(_) { { "fields" => { "key" => "take/1", "policy" => "cG9saWN5", "size" => 7 } } }
+    client = s.client
+    F.sources(client, dir).each do |what, (make, _, length)|
+      _, h = s.on(client)
+      seen = []
+      h.put(make.call, nil, { "progress" => ->(p) { seen << p } })
+      got = s.took.last
+      bare(got, *SENT)
+      assert_equal ["POST", length.nil? ? nil : got.body.bytesize], [got.method, got.length], what
+      parts = got.body.split("--#{got.headers["content-type"][/boundary="?([^"]+)/, 1]}".b)[1..-2].map do |part|
+        head, body = part.split("\r\n\r\n".b, 2)
+        body = body.delete_suffix("\r\n".b)
+        "#{head[/name="([^"]*)"/, 1]}=#{F::FILE == body ? "the file" : body}"
+      end
+      assert_equal ["key=take/1", "policy=cG9saWN5", "size=7", "file=the file"], parts, what
+      assert_equal [F::SIZE, F::SIZE], [seen.last["count"], h.info["size"]], what
+    end
+  end
+
+  add("write", "a call given up on ends at once, as its file goes and as its source stalls") do |_, s|
+    gone = Queue.new
+    stop = false
+    client = s.client
+    signal = { "signal" => -> { stop } }
+    _, h = s.on(client)
+    s.holds = ->(_, got) { got.read && (stop = true) && gone << got.gone? }
+    soon { refused("request_aborted") { h.put(F::FILE, nil, signal) } }
+    assert gone.pop, "its connection is held"
+    # The far end takes no more than what a socket holds.
+    s.holds = ->(_, got) { got.head(100) && (stop = true) && sleep(1) }
+    stop = false
+    soon { refused("request_aborted") { h.put(F::FILE * 200, nil, signal) } }
+    next unless H.has?("stream")
+    s.holds = nil
+    stop = false
+    from = F::Source.new(F::FILE, F::HUGE)
+    from.define_singleton_method(:read) do |*args|
+      stop = true
+      super(*args)
+    end
+    _, h = s.on(client)
+    soon { refused("request_aborted") { h.put(client.binary.stream(from), nil, signal) } }
+    assert from.ended?, "the source is held"
+  end
+
+  add("write", "the operation that ends a write is a call of its own, once the file is there", :end) do |_, s|
+    steps = []
+    client = F.hooked(s.client) { |stage, _| steps << "#{stage}:#{s.took.length}" if %w[PrePoint PreDone].include?(stage) }
+    ent, h = s.on(client)
+    steps.clear
+    assert_same ent, h.put(F::FILE, nil, { "headers" => { "x-call" => "c1" } })
+    assert_equal %w[PrePoint:0 PreDone:1 PrePoint:1 PreDone:1], steps
+    assert_equal "c1", s.asked.last.headers["x-call"]
+    # Given up on as it is asked for, the file is there and the call is not done.
+    _, h = s.on(client)
+    s.clear
+    stop = false
+    s.hands = ->(n, got) { n > s.asks && got.read && (stop = true) && got.say }
+    soon { refused("request_aborted") { h.put(F::FILE, nil, { "signal" => -> { stop } }) } }
+    assert_equal 1, s.took.length
+  end
+
+  add("write", "in test mode what is put at a link is kept, and is none to read by") do |_, s|
+    client = s.offline
+    _, h = s.on(client)
+    h.put(H.has?("stream") ? StringIO.new("another take") : "another take")
+    assert_equal 12, s.stored(client)["size"]
+    by = client.binary.link(h.link("write")["url"])
+    assert_same by, by.put("one more")
+    assert_equal 8, s.stored(client)["size"]
+    refused("binary_link_expired") { by.bytes }
+  end
+
+  add("write", "in test mode a file in a form is kept without the form", :form) do |_, s|
+    client = s.offline
+    _, h = s.on(client)
+    link = h.link("write")
+    assert_equal ["POST", true], [link["method"], link["fields"].key?("key")]
+    h.put(client.binary.bytes("another take", { "type" => "audio/x-take" }))
+    assert_equal [12, "audio/x-take"], s.stored(client).values_at("size", "type")
+    by = client.binary.link(link["url"], { "method" => "POST",
+      "headers" => { "content-type" => "multipart/form-data; boundary=x" } })
+    assert_equal 400, H.refused { by.put("--x--") }.status
+  end
+
+  # Every slot goes by the links that the model itself states.
+  MODEL = lambda do |_, s|
+    fact = s.facts[0]
+    _, h = s.on(s.client)
+    if s.ref.way == "read"
+      assert F::FILE == h.bytes
+    else
+      h.put(F::FILE)
+      assert_includes s.took[0].body, F::FILE
+    end
+    ends = s.ref.way == "write" && !s.ref.complete.nil? ? 1 : 0
+    assert_equal [s.asks + ends, 1], s.counts
+    stated = [fact["headers"], (fact["send"] || {})["headers"]].grep(Hash).flat_map(&:keys)
+    bare(s.took[0], *SENT, *stated.map(&:downcase))
+  end
+
+  # A file without a type has the one that the slot's own operation declares, by the link too.
+  TYPED = lambda do |_, s|
+    way = H.direct_ways(s.ref.entity, s.ref.slot, "write")[0]
+    link = { "write" => { "op" => s.ref.op, "action" => s.ref.action || "" } }
+    _, h = s.on(s.client, { "action" => s.ref.slot, "link" => link, "write" => way["op"], "max" => 1 })
+    h.put(F::FILE)
+    want = way["media"].to_s.empty? || way["media"].include?("*") ? "audio/other" : way["media"]
+    assert_equal want, s.took[0].headers["content-type"]
+  end
+
+  add("own", "each way of reading gives the file, and a printed link shows nothing") do |dir, s, url|
+    by = s.client.binary.link(url, { "headers" => { "X-Ref" => "r1" } })
+    assert_equal [nil, nil], [by.info, by.token]
+    ways = readings(by, dir)
+    [by.to_s, by.inspect, JSON.generate(by), JSON.generate([by])].each do |shown|
+      refute_match(/localhost|#{H.signature("")}/, shown)
+    end
+    assert_equal [F::SIZE, "take.bin"], by.info.values_at("size", "name")
+    assert_equal [0, ways], s.counts
+    s.took.each { |got| bare(got, "accept-encoding", "x-ref") }
+  end
+
+  add("own", "each thing that holds a file is sent as the link says, and it answers the link") do |dir, s, url|
+    client = s.client
+    F.sources(client, dir).each do |what, (make, _, length)|
+      by = client.binary.link(url, { "method" => "post", "type" => "audio/wav" })
+      assert_same by, by.put(make.call), what
+      got = s.took.last
+      type = what == "typed bytes" ? "audio/x-take" : "audio/wav"
+      assert_equal ["POST", type, length], [got.method, got.headers["content-type"], got.length], what
+      assert F::FILE == got.body, "#{what}: another file came"
+      bare(got, *SENT)
+      assert_equal [F::SIZE, F::ETAG], by.info.values_at("size", "etag"), what
+    end
+  end
+
+  add("own", "its first refusal is final, and its error shows none of it") do |_, s, url|
+    s.holds = ->(_, got) { got.say(403, { "content-type" => "text/plain" }, "gone: #{got.path}") }
+    err = refused("binary_link_expired", "gone: ") { s.client.binary.link(url).bytes }
+    assert_equal 1, s.took.length
+    refute_includes H.quoted(err), H.signature(1)
+  end
+
+  add("own", "in test mode what is put at a URL is read there, and is in no slot") do |_, s, _|
+    client = s.offline
+    by = -> { client.binary.link("https://files.example.test/take?sig=#{H.signature(1)}") }
+    assert_equal 404, H.refused { by.call.bytes }.status
+    by.call.put(F::FILE.byteslice(0, 1000))
+    assert_equal F::FILE.byteslice(0, 1000), by.call.bytes
+    assert_equal F::SIZE, s.stored(client)["size"]
+  end
+
+  add("own", "a kept part's token names the link, and goes on by one signed anew", *RESUMES) do |dir, s, url|
+    path = File.join(dir, "own.bin")
+    s.holds = ->(_, got) { F.broken(got) }
+    client = s.client({ "attempts" => 1 })
+    by = client.binary.link(url)
+    err = refused("binary_truncated") { by.save(path, { "keepPartial" => true }) }
+    token = JSON.parse(JSON.generate(by.token))
+    assert_equal url, token["url"]
+    refute_includes H.quoted(err), H.signature(1)
+    # A token is kept for later, so its URL is a secret from then on.
+    refute_includes client.get_utility.clean.call(client.get_root_ctx, url), H.signature(1)
+    s.holds = nil
+    s.clear
+    refused("binary_resume_invalid") { s.client.binary.link(url.sub("take", "other")).save(path, { "resume" => token }) }
+    s.client.binary.link(url.sub(H.signature(1), H.signature(2))).save(path, { "resume" => token })
+    assert F::FILE == File.binread(path)
+    assert_equal ["bytes=1000-69999"], s.took.map { |got| got.headers["range"] }
+  end
+
+  # The cases that this SDK can run, each with a link of its slot as the case states it.
+  def self.cases(way, ref)
+    forms = (H::PROBE.get_utility.codec || {})["multipart"].respond_to?(:call)
+    can = { form: forms, end: !ref.complete.nil?, again: ref.kind != "record" }
+    ALL[way].select { |_, needs, _| needs.all? { |one| one.is_a?(String) ? H.has?(one) : can.fetch(one) { H.featured?(one.to_s) } } }
+      .map do |name, needs, run|
+        more = { "fields" => needs.include?(:form) ? "link.fields" : nil, "complete" => needs.include?(:end) ? ref.complete : nil }
+        [name, ref, more, run]
+      end
+  end
+
+  SLOTS = H.link_slots
+
+  # Every slot by what the model states, and the other cases on one slot of each kind.
+  def self.slots
+    ran = []
+    SLOTS.flat_map do |ref|
+      label = "#{ref.entity}.#{ref.op}:#{ref.slot} #{ref.way}"
+      unless H.direct_ops(ref.entity, ref.slot, ref.way).empty?
+        next ref.way == "read" ? [] : [["#{label}: a file without a type", ref, { "media" => "audio/other" }, TYPED]]
+      end
+      one = [["#{label}: its file goes by the link that the model states", ref, nil, MODEL]]
+      next one if ran.include?([ref.way, ref.kind])
+      ran << [ref.way, ref.kind]
+      one + cases(ref.way, ref).map { |name, *rest| ["#{label}: #{name}", *rest] }
+    end
+  end
+
+  OFF = H.has?("indirect") ? nil : "this SDK does not have the indirect plugin active"
+end
+
+class ProjectNameBinaryIndirectTest < Minitest::Test
+  include ProjectNameBinaryFar::Asserts
+  include ProjectNameBinaryLinkCases
+
+  none = ProjectNameBinaryLinkCases::SLOTS.empty? ? "this SDK declares no slot that a link moves" : nil
+  F.counted(self, "indirect", OFF || none, ProjectNameBinaryLinkCases.slots.map do |name, ref, more, run|
+    [name, ->(dir) { F::World.on(ref, more) { |s| instance_exec(dir, s, &run) } }]
+  end)
+end
+
+# A link of the caller's own: no operation is behind it.
+class ProjectNameBinaryLinkTest < Minitest::Test
+  include ProjectNameBinaryFar::Asserts
+  include ProjectNameBinaryLinkCases
+
+  ref = ProjectNameBinaryLinkCases::SLOTS[0]
+  none = ref.nil? ? "this SDK declares no slot to seed" : nil
+  F.counted(self, "link", OFF || none, (ref.nil? ? [] : ProjectNameBinaryLinkCases.cases("own", ref)).map do |name, _, _, run|
+    [name, ->(dir) { F::World.on(ref, {}) { |s| instance_exec(dir, s, "#{s.far}/files/take?sig=#{H.signature(1)}", &run) } }]
+  end)
+end
+
+# The methods of a slot that a link moves, where this SDK cannot use one.
+class ProjectNameBinaryIndirectOffTest < Minitest::Test
+  include ProjectNameBinaryFar::Asserts
+
+  def test_indirect_off_names_the_plugin
+    ProjectNameBinaryLinkCases::SLOTS.each do |ref|
+      F::World.on(ref) do |s|
+        [{ "active" => false }, *(ProjectNameBinaryLinkCases::OFF.nil? ? [] : [{}])].each do |state|
+          s.clear
+          client = s.client(state)
+          ent = client.public_send(ref.accessor)
+          ent.data_set(H.held(ref))
+          ent.match_set(H.held(ref))
+          h = H.bound(ent, ref)
+          moves = { "link" => [ref.way] }
+          if H.direct_ops(ref.entity, ref.slot, ref.way).empty?
+            moves.merge!(ref.way == "write" ? { "put" => [F::FILE] } :
+              { "bytes" => [], "stream" => [], "open" => [], "pipe" => [StringIO.new], "save" => ["x"], "save_into" => ["x"] })
+          end
+          moves.each { |name, args| refused("binary_feature_inactive", "indirect plugin") { h.public_send(name, *args) } }
+          refused("binary_feature_inactive", "indirect plugin") { client.binary.link("http://localhost:1/x") }
+          assert_equal [0, 0], s.counts
+          got = client.public_send(ref.accessor).public_send(ref.op, H.needs(ref.point)[1])
+          refute_nil got.is_a?(Array) ? got[0] : got
+        end
+      end
+    end
+  end
+end

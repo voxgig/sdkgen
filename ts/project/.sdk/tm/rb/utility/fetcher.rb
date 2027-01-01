@@ -535,13 +535,38 @@ module ProjectNameUtilities
     end
   end
 
-  # A download of a binary transfer is answered as a stream: its headers
-  # first, its body read as the caller takes it.
-  # @param fetchdef [Hash]
+  # Whether a transfer is answered as a stream: its headers first, its body read
+  # as the caller takes it. A download is, and a file sent to a link, of whose
+  # answer little is read.
+  # @param transfer [Hash]
   # @return [Boolean]
-  def self.streamed_read?(fetchdef)
-    transfer = fetchdef["transfer"]
-    transfer.is_a?(Hash) && transfer["direction"] == "read"
+  def self.streamed?(transfer)
+    transfer["direction"] == "read" || transfer["via"] == "link"
+  end
+
+  # A response stream without its content coding.
+  class DecodedStream
+    # @param stream [ProjectNameResponseStream]
+    # @param encoding [String]
+    # @return [void]
+    def initialize(stream, encoding)
+      @stream = stream
+      @encoding = encoding
+    end
+
+    # @yieldparam piece [String]
+    # @return [void]
+    def each(&take)
+      decoder = Decoder.new(@encoding)
+      @stream.each { |chunk| decoder.feed(chunk, &take) }
+    ensure
+      decoder&.close
+    end
+
+    # @return [void]
+    def close
+      @stream.close
+    end
   end
 
   # @param resp [Net::HTTPResponse]
@@ -595,22 +620,22 @@ module ProjectNameUtilities
         rescue Net::OpenTimeout
           raise timeout_error("connect", connect)
         end
+        # What is blocked on the network is interrupted by closing its
+        # connection, from beside it, once the call is cancelled.
+        unless signal.nil?
+          watch = Thread.new do
+            sleep 0.05 until ProjectNameControl.cancelled?(signal)
+            begin
+              http.finish
+            rescue StandardError
+              nil
+            end
+          end
+        end
         http.request(request) do |res|
           res.decode_content = false
           http.read_timeout = seconds.call(idle)
           headed = true
-          # A read blocked on the network is interrupted by closing its
-          # connection, from beside it, once the call is cancelled.
-          unless signal.nil?
-            watch = Thread.new do
-              sleep 0.05 until ProjectNameControl.cancelled?(signal)
-              begin
-                http.finish
-              rescue StandardError
-                nil
-              end
-            end
-          end
           raise ProjectNameResponseStream::Cancelled if Fiber.yield([:head, res]) == :cancel
           res.read_body do |chunk|
             raise ProjectNameResponseStream::Cancelled if Fiber.yield([:chunk, chunk]) == :cancel
@@ -628,7 +653,8 @@ module ProjectNameUtilities
         moved = sent || headed
         raise timeout_error(moved ? "idle" : "connect", moved ? idle : connect)
       ensure
-        watch&.kill
+        # A watch stopped as it closes the connection would leave it open.
+        ProjectNameControl.cancelled?(signal) ? watch&.join : watch&.kill
         ProjectNameUtilities.http_discard(http)
       end
     end
@@ -642,9 +668,14 @@ module ProjectNameUtilities
       body = +""
       # An error answer to a file is read only as far as its preview.
       bound = streamed && 400 <= status ? ERROR_BODY_MAX : nil
-      stream.each do |chunk|
-        body << chunk
-        break if !bound.nil? && bound <= body.bytesize
+      begin
+        stream.each do |chunk|
+          body << chunk
+          break if !bound.nil? && bound <= body.bytesize
+        end
+      rescue StandardError
+        # A preview that breaks off leaves the status that it came with.
+        raise if bound.nil?
       end
       if bound.nil?
         short = short_of_length(resp, body.bytesize)
@@ -775,9 +806,15 @@ module ProjectNameUtilities
       end
 
       # A file transfer runs on a connection of its own, under its limits.
-      unless fetchdef["transfer"].nil?
-        return ProjectNameUtilities.stream_fetch(uri, proxy, request, limits,
-          ProjectNameUtilities.streamed_read?(fetchdef), trust, fetchdef["signal"])
+      transfer = fetchdef["transfer"]
+      unless transfer.nil?
+        answer, err = ProjectNameUtilities.stream_fetch(uri, proxy, request, limits,
+          ProjectNameUtilities.streamed?(transfer), trust, fetchdef["signal"])
+        if transfer["direction"] == "write" && !answer["stream"].nil?
+          coding = answer["headers"].delete("content-encoding").to_s.strip.downcase
+          answer["stream"] = ProjectNameUtilities::DecodedStream.new(answer["stream"], coding)
+        end
+        return answer, err
       end
 
       http = ProjectNameUtilities.http_checkout(key, uri, proxy, trust)

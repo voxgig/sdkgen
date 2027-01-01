@@ -80,10 +80,9 @@ module ProjectNameBinaryLinkCorpus
     # The point that a request calls: of the link, of a completion, or of the slot's own operation.
     def point_of(which)
       return @ref.point if [nil, "link"].include?(which)
-      op, action = which == "complete" ? @ref.complete.values_at("op", "action") :
-        [H.direct_ops(@ref.entity, @ref.slot, @ref.way)[0], @ref.slot]
-      H::CONFIG.dig("entity", @ref.entity, "op", op, "points")
-        .find { |one| (action || "") == ((one["select"] || {})["$action"] || "") }
+      return H.completing(@ref) if which == "complete"
+      H::CONFIG.dig("entity", @ref.entity, "op", H.direct_ops(@ref.entity, @ref.slot, @ref.way)[0], "points")
+        .find { |one| @ref.slot == ((one["select"] || {})["$action"] || "") }
     end
 
     # What the API answers with a record: the case's own, and in it each part of a
@@ -98,13 +97,7 @@ module ProjectNameBinaryLinkCorpus
         @links += 1
         parts = { "url" => "#{@kase["origin"]["far"]}/files/take?sig=#{H.signature(@links)}" }.merge(link)
         @url = absolute(parts["url"], got.url)
-        put = lambda do |path, value|
-          next unless path.is_a?(String) && !value.nil?
-          path.start_with?("header:") ? headers[path[7..]] = value.to_s : H.place(record, path, value)
-        end
-        fact = @facts[0]
-        parts.each { |name, value| put.call(fact[name], value) unless name == "complete" }
-        ((fact["complete"] || {})["fields"] || {}).each_value { |path| put.call(path, link["part"]) }
+        headers = H.linked(record, @facts[0], parts)
       end
       listed = @ref.op == "list" && point.equal?(@ref.point)
       C.recorded(point, listed ? [record] : record, headers).merge("status" => res["status"])
