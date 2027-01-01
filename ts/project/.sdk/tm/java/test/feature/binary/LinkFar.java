@@ -287,10 +287,15 @@ final class LinkFar implements AutoCloseable {
     }
   }
 
+  // The least of some looks, since other threads leave garbage between the two lines.
   private static long held() {
-    System.gc();
     Runtime now = Runtime.getRuntime();
-    return now.totalMemory() - now.freeMemory();
+    long least = Long.MAX_VALUE;
+    for (int i = 0; i < 3; i++) {
+      System.gc();
+      least = Math.min(least, now.totalMemory() - now.freeMemory());
+    }
+    return least;
   }
 
   static void look() {

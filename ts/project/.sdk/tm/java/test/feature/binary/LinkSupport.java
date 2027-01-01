@@ -86,6 +86,15 @@ final class LinkSupport {
     return out;
   }
 
+  // Whether a link can take a file of the slot in place of the slot's own operation.
+  static boolean linked(BinaryTest.Slot at) {
+    return List.of("load", "list", "create", "update", "patch", "remove").stream()
+        .flatMap((op) -> BinaryTest.points(at.entity(), op).stream())
+        .flatMap((point) -> CorpusCase.list(point.get("links")).stream())
+        .anyMatch((link) -> "write".equals(CorpusCase.member(link, "dir"))
+            && at.slot().equals(CorpusCase.member(link, "slot")));
+  }
+
   // The operations that move the slot's bytes themselves.
   static List<String> directOps(LinkSlot ref) {
     boolean reads = "read".equals(ref.way());

@@ -1522,6 +1522,9 @@ final class BinaryHardening {
     Map<String, List<BinaryTest.Slot>> found = BinaryTest.slots();
     BinaryTest.Slot read = found.get("read").isEmpty() ? null : found.get("read").get(0);
     BinaryTest.Slot write = found.get("write").isEmpty() ? null : found.get("write").get(0);
+    // Takes a file of any size at its own endpoint, by no link.
+    BinaryTest.Slot own = found.get("write").stream().filter((w) -> !LinkSupport.linked(w))
+        .findFirst().orElse(null);
     BinaryTest.Slot multi = found.get("multipart").isEmpty() ? null
         : found.get("multipart").get(0);
     List<BinaryTest.Case> out = new ArrayList<>();
@@ -1731,7 +1734,9 @@ final class BinaryHardening {
             data.put("$body", source);
             return data;
           }));
+    }
 
+    if (own != null) {
       add.apply("an upload answered before it was read whole ends with that answer", () -> {
         // More than the sockets take at once.
         byte[] large = new byte[1 << 24];
@@ -1743,7 +1748,7 @@ final class BinaryHardening {
             ProjectNameSDK sdk = at(base + (200 == status ? "/done" : ""), map(), map());
             int got = 200;
             try {
-              new BinaryTest.H(sdk, write).put(opts == null ? large
+              new BinaryTest.H(sdk, own).put(opts == null ? large
                   : sdk.binary.stream(new ByteArrayInputStream(large), opts), null, null);
             }
             catch (SdkError err) {
@@ -1764,12 +1769,39 @@ final class BinaryHardening {
         together(forms.entrySet().stream().map((form) -> (BinaryTest.Run) () -> {
           Object source = form.getValue();
           new BinaryTest.H(at(base + "/late/" + form.getKey(), map("connect", 1000, "idle", 20000),
-              map()), write).put(source, null, null);
+              map()), own).put(source, null, null);
           assertEquals(BinaryTest.sha("sha-256", source instanceof byte[] ? (byte[]) source
               : ((String) source).getBytes(StandardCharsets.UTF_8)), sent.get(form.getKey()));
           ProjectNameSDK never = at(base + "/never", map("connect", 20000, "idle", 300), map());
-          lapses("idle", 300, () -> new BinaryTest.H(never, write).put(source, null, null));
+          lapses("idle", 300, () -> new BinaryTest.H(never, own).put(source, null, null));
         }).toArray(BinaryTest.Run[]::new));
+      });
+
+      add.apply("an upload from memory ends with its caller's signal", () -> {
+        byte[] large = new byte[1 << 24];
+        CompletableFuture<Void> signal = new CompletableFuture<>();
+        CompletableFuture<Integer> took = new CompletableFuture<>();
+        // Reads bit by bit, and has the call given up on by the first of them.
+        String base = rawBase((socket) -> {
+          int all = 0;
+          byte[] buf = new byte[1 << 16];
+          try (Socket one = socket) {
+            for (int n; 0 < (n = one.getInputStream().read(buf)); Thread.sleep(10)) {
+              all += n;
+              signal.complete(null);
+            }
+          }
+          catch (Exception err) {
+            // The client went first.
+          }
+          took.complete(all);
+        });
+        BinaryTest.H h = new BinaryTest.H(at(base, map("connect", 20000, "idle", 20000), map()),
+            own);
+        SdkError err = BinaryTest.refused(() -> h.put(large, null, map("signal", signal)));
+        assertEquals("request_aborted", err.code, err.getMessage());
+        int all = took.get(20, TimeUnit.SECONDS);
+        assertTrue(all < large.length, all + " bytes arrived");
       });
 
       add.apply("a connection that is never made ends at the connect limit", () -> {
@@ -1779,7 +1811,9 @@ final class BinaryHardening {
           if (!on.stream().allMatch(BinaryHardening::featured)) {
             continue;
           }
-          Map<String, Object> features = map();
+          // A project can have retry on, which would send a stream again.
+          Map<String, Object> features = featured("retry") ? map("retry", map("active", false))
+              : map();
           on.forEach((name) -> features.put(name, map("active", true)));
           ProjectNameSDK sdk = at(base, map("connect", 300, "idle", 20000),
               map("feature", features));
@@ -1788,7 +1822,7 @@ final class BinaryHardening {
             forms.add(sdk.binary.stream(new ByteArrayInputStream(FILE), map("size", FILE.length)));
           }
           for (Object form : forms) {
-            lapses("connect", 300, () -> new BinaryTest.H(sdk, write).put(form, null, null));
+            lapses("connect", 300, () -> new BinaryTest.H(sdk, own).put(form, null, null));
           }
         }
       });
@@ -1799,7 +1833,7 @@ final class BinaryHardening {
           return answer(200, map("content-type", "application/json"), "{\"id\":\"p1\"}");
         });
         for (int idle : new int[] {20000, 0}) {
-          new BinaryTest.H(via(late, map("connect", 100, "idle", idle)), write)
+          new BinaryTest.H(via(late, map("connect", 100, "idle", idle)), own)
               .put(FILE, null, null);
         }
         Scripted never = new Scripted((u, d, n) -> {
@@ -1807,7 +1841,7 @@ final class BinaryHardening {
           return null;
         });
         lapses("idle", 200, () -> new BinaryTest.H(via(never, map("connect", 100, "idle", 200)),
-            write).put(FILE, null, null));
+            own).put(FILE, null, null));
         if (read != null) {
           lapses("connect", 100, () -> new BinaryTest.H(via(never,
               map("connect", 100, "idle", 20000)), read).bytes(null, null));
@@ -1823,7 +1857,7 @@ final class BinaryHardening {
             gone.countDown();
           });
           ProjectNameSDK sdk = at(base, map("connect", 300, "idle", 300), map());
-          lapses("idle", 300, () -> new BinaryTest.H(sdk, write).put(FILE, null,
+          lapses("idle", 300, () -> new BinaryTest.H(sdk, own).put(FILE, null,
               map("signal", signal)));
           assertTrue(gone.await(20, java.util.concurrent.TimeUnit.SECONDS),
               "its connection is held, signal " + signal);

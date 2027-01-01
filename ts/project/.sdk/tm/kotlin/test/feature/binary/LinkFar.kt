@@ -350,9 +350,10 @@ internal class LinkFar(private val hand: Answer, private val store: Answer) : Au
 
     private fun hex(hash: MessageDigest): String = HexFormat.of().formatHex(hash.digest())
 
-    private fun held(): Long {
+    // The least of some looks, since other threads leave garbage between the two lines.
+    private fun held(): Long = (1..3).minOf {
       System.gc()
-      return Runtime.getRuntime().run { totalMemory() - freeMemory() }
+      Runtime.getRuntime().run { totalMemory() - freeMemory() }
     }
 
     fun look() {

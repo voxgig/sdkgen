@@ -61,6 +61,11 @@ internal object LinkSupport {
     return out
   }
 
+  // Whether a link can take a file of the slot in place of the slot's own operation.
+  fun linked(at: BinaryTest.Slot): Boolean =
+    listOf("load", "list", "create", "update", "patch", "remove").flatMap { suite.points(at.entity, it) }
+      .flatMap { list(it["links"]) }.any { "write" == member(it, "dir") && at.slot == member(it, "slot") }
+
   // The operations that move the slot's bytes themselves.
   fun directOps(ref: LinkSlot): List<String> {
     val reads = "read" == ref.way

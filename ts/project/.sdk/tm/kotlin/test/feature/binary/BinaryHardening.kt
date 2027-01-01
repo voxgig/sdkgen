@@ -1199,6 +1199,8 @@ internal class BinaryHardening(private val t: BinaryTest) {
     val found = t.slots()
     val read = found["read"]!!.firstOrNull()
     val write = found["write"]!!.firstOrNull()
+    // Takes a file of any size at its own endpoint, by no link.
+    val own = found["write"]!!.firstOrNull { !LinkSupport.linked(it) }
     val multi = found["multipart"]!!.firstOrNull()
     val out = mutableListOf<BinaryTest.Case>()
     val add = { name: String, run: () -> Unit -> out.add(BinaryTest.Case(name, run)) }
@@ -1389,7 +1391,9 @@ internal class BinaryHardening(private val t: BinaryTest) {
           data
         }
       }
+    }
 
+    if (own != null) {
       add("an upload answered before it was read whole ends with that answer") {
         // More than the sockets take at once.
         val large = ByteArray(1 shl 24)
@@ -1398,7 +1402,7 @@ internal class BinaryHardening(private val t: BinaryTest) {
           for (opts in if (t.has("stream")) listOf(null, map("size", large.size), map()) else listOf(null)) {
             val sdk = at(base + (if (200 == status) "/done" else ""), mapOf(), mapOf())
             val got = try {
-              t.H(sdk, write).put(if (opts == null) large else
+              t.H(sdk, own).put(if (opts == null) large else
                 sdk.binary.stream(ByteArrayInputStream(large), opts))
               200
             } catch (err: SdkError) {
@@ -1417,23 +1421,56 @@ internal class BinaryHardening(private val t: BinaryTest) {
         val text = "line\n".repeat(CUT / 5)
         together(*mapOf("bytes" to WHOLE.copyOf(CUT), "text" to text).map { (form, source) ->
           {
-            t.H(at("$base/late/$form", map("connect", 1000, "idle", 20000), mapOf()), write).put(source)
+            t.H(at("$base/late/$form", map("connect", 1000, "idle", 20000), mapOf()), own).put(source)
             assertEquals(t.sha("sha-256", source as? ByteArray ?: text.toByteArray()), sent[form])
             val never = at("$base/never", map("connect", 20000, "idle", 300), mapOf())
-            lapses("idle", 300) { t.H(never, write).put(source) }
+            lapses("idle", 300) { t.H(never, own).put(source) }
           }
         }.toTypedArray())
+      }
+
+      add("an upload from memory ends with its caller's signal") {
+        val large = ByteArray(1 shl 24)
+        val signal = CompletableFuture<Void?>()
+        val took = CompletableFuture<Int>()
+        // Reads bit by bit, and has the call given up on by the first of them.
+        val base = rawBase { socket ->
+          var all = 0
+          val buf = ByteArray(1 shl 16)
+          try {
+            socket.use { one ->
+              var n = one.getInputStream().read(buf)
+              while (0 < n) {
+                all += n
+                signal.complete(null)
+                Thread.sleep(10)
+                n = one.getInputStream().read(buf)
+              }
+            }
+          } catch (e: IOException) {
+            // The client went first.
+          }
+          took.complete(all)
+        }
+        val h = t.H(at(base, map("connect", 20000, "idle", 20000), mapOf()), own)
+        val err = t.refused { h.put(large, null, map("signal", signal)) }
+        assertEquals("request_aborted", err.code, err.message)
+        val all = took.get(20, TimeUnit.SECONDS)
+        assertTrue(all < large.size, "$all bytes arrived")
       }
 
       add("a connection that is never made ends at the connect limit") {
         val base = rawBase(::mute).replace("http:", "https:")
         for (on in listOf(listOf(), listOf("timeout"), listOf("retry", "timeout"))) {
           if (!on.all(::featured)) continue
-          val sdk = at(base, map("connect", 300, "idle", 20000),
-            map("feature", on.associateWithTo(linkedMapOf<String, Any?>()) { map("active", true) }))
+          // A project can have retry on, which would send a stream again.
+          val features = linkedMapOf<String, Any?>()
+          if (featured("retry")) features["retry"] = map("active", false)
+          on.associateWithTo(features) { map("active", true) }
+          val sdk = at(base, map("connect", 300, "idle", 20000), map("feature", features))
           val forms = mutableListOf<Any>(FILE)
           if (t.has("stream")) forms.add(sdk.binary.stream(ByteArrayInputStream(FILE), map("size", FILE.size)))
-          for (form in forms) lapses("connect", 300) { t.H(sdk, write).put(form) }
+          for (form in forms) lapses("connect", 300) { t.H(sdk, own).put(form) }
         }
       }
 
@@ -1442,9 +1479,9 @@ internal class BinaryHardening(private val t: BinaryTest) {
           Thread.sleep(400)
           answer(200, map("content-type", "application/json"), "{\"id\":\"p1\"}")
         }
-        for (idle in listOf(20000, 0)) t.H(via(late, map("connect", 100, "idle", idle)), write).put(FILE)
+        for (idle in listOf(20000, 0)) t.H(via(late, map("connect", 100, "idle", idle)), own).put(FILE)
         val never = Scripted { _, _, _ -> Thread.sleep(20000) }
-        lapses("idle", 200) { t.H(via(never, map("connect", 100, "idle", 200)), write).put(FILE) }
+        lapses("idle", 200) { t.H(via(never, map("connect", 100, "idle", 200)), own).put(FILE) }
         if (read != null) {
           lapses("connect", 100) { t.H(via(never, map("connect", 100, "idle", 20000)), read).bytes() }
         }
@@ -1458,7 +1495,7 @@ internal class BinaryHardening(private val t: BinaryTest) {
             gone.countDown()
           }
           val sdk = at(base, map("connect", 300, "idle", 300), mapOf())
-          lapses("idle", 300) { t.H(sdk, write).put(FILE, null, map("signal", signal)) }
+          lapses("idle", 300) { t.H(sdk, own).put(FILE, null, map("signal", signal)) }
           assertTrue(gone.await(20, TimeUnit.SECONDS), "its connection is held, signal $signal")
         }
       }
