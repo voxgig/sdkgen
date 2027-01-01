@@ -1294,6 +1294,11 @@ var uploadTests = []uploadTest{
 		s.tells = map[string]any{"load": none}
 		up := s.loaded(t, client)
 		match := jsonText(up.ent.Match())
+		if next, err := s.fresh(client).resume(told(t, up.token)); nil != err {
+			t.Error(err)
+		} else if now := jsonText(next.ent.Match()); match != now {
+			t.Errorf("the match of the entity is %s, and that of its token %s", match, now)
+		}
 		s.sends(t, "the file", up, tape, nil, s.flow(3))
 		if now := jsonText(up.ent.Match()); match != now {
 			t.Errorf("the match of the entity was %s, and is %s", match, now)

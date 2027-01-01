@@ -730,6 +730,7 @@ def _(s):
     s.tells = {"load": {name: None for name in arguments_for(s.entity, "load") if name in s.opening}}
     ent = s.loaded(client)
     match = ent.match_get()
+    assert match == s.fresh(client).resume(ent.token()).match_get()
     s.sends(ent, TAPE, s.flow())
     assert match == ent.match_get()
 
