@@ -130,10 +130,13 @@ local function reachable(ctx, own, u)
 end
 
 
-local function copy(map)
+-- A new map of what one holds, with what another holds over it.
+local function over(held, given)
   local out = {}
-  for k, v in pairs(type(map) == "table" and map or {}) do
-    out[k] = v
+  for _, map in ipairs({ held or {}, given or {} }) do
+    for name, value in pairs(type(map) == "table" and map or {}) do
+      out[name] = value
+    end
   end
   return out
 end
@@ -142,9 +145,8 @@ end
 -- The caller's control for one run of an operation, less its progress,
 -- which only send() reports to.
 local function with(ctrl, transfer)
-  local out = copy(ctrl)
+  local out = over(ctrl, { transfer = transfer })
   out.progress = nil
-  out.transfer = transfer
   return out
 end
 
@@ -195,7 +197,7 @@ end
 -- What the caller's control says to a call that the SDK makes for another one:
 -- all but what is that one's own, such as its idempotency key.
 local function inner_ctrl(ctx, ctrl)
-  local passed = copy(ctrl)
+  local passed = over(ctrl)
   passed.accept, passed.explain, passed.progress, passed[Control.HEARD] = nil, nil, nil, nil
   if passed.headers ~= nil then
     passed.headers = plainmod.name_map(passed.headers) or {}
@@ -651,9 +653,7 @@ function Sessions:token(entity, def)
   if def.dialect == PARTS then
     local own = self:_spoken(entity, def, "token()").token(entity, state)
     capability(entity._entctx, { match = { key = own.key } })
-    local token = copy(own.token)
-    token["binary$"], token.entity, token.dialect = TOKEN, entity:get_name(), def.dialect
-    return token
+    return over(own.token, { ["binary$"] = TOKEN, entity = entity:get_name(), dialect = def.dialect })
   end
   local record = entity:data_get() or {}
   local match = {}
@@ -745,8 +745,8 @@ function Sessions:resume(entity, def, token)
   capability(ctx, { url = url, match = match })
 
   local fresh = entity:make()
-  fresh:match_set(copy(match))
-  fresh:data_set(copy(match))
+  fresh:match_set(over(match))
+  fresh:data_set(over(match))
   local state = self:state(fresh)
   state.offset = offset
   state.size = size
@@ -1082,6 +1082,7 @@ return {
   inner_ctrl = inner_ctrl,
   is_refusal = is_refusal,
   key_header = key_header,
+  over = over,
   session_plugin = session_plugin,
   status_of = status_of,
   unfit = unfit,

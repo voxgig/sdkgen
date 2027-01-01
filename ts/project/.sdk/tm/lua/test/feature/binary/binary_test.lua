@@ -379,9 +379,12 @@ local function sorted(tbl)
 end
 
 
--- An upload session entity, by the driver the generator emits on it.
+-- An upload session entity, by the driver the generator emits on it. An upload in
+-- parts has a suite of its own.
 local function is_session(accessor)
-  return accessor ~= nil and type(PROBE[accessor](PROBE)._binary_session) == "function"
+  local ent = accessor ~= nil and PROBE[accessor](PROBE) or {}
+  return type(ent._binary_session) == "function" and
+    (CONFIG.entity[ent:get_name()].session or {}).dialect ~= "parts"
 end
 
 

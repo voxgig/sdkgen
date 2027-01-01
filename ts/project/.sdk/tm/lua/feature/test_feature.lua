@@ -453,6 +453,9 @@ local function slot_key(entity, id, slot)
   return tostring(entity) .. "\0" .. tostring(id) .. "\0" .. tostring(slot or "")
 end
 
+-- The far end of uploads in parts keeps its files as this does.
+TestFeature._tagged, TestFeature._slot_key = tagged, slot_key
+
 function TestFeature:init(ctx, options)
   self.client = ctx.client
   self.options = options
@@ -964,6 +967,7 @@ local function file_sent(fetchdef, field)
   end
   return nil
 end
+TestFeature._file_sent = file_sent
 
 
 -- Keeps the file that a write at a link carries, or the part of one.

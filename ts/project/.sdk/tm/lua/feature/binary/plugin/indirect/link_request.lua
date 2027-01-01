@@ -20,6 +20,8 @@ local Result = require("core.result")
 local Spec = require("core.spec")
 local session = require("feature.binary.binary_session")
 
+local over = session.over
+
 local M = {}
 
 -- A number this large is a time, in milliseconds or seconds: a smaller one is
@@ -43,19 +45,6 @@ local PREFIX = "ProjectNameSDK: direct: "
 local function raise(err)
   error(err, 0)
 end
-
-
--- A new map of what one holds, with what another holds over it.
-local function over(held, given)
-  local out = {}
-  for _, map in ipairs({ held or {}, given or {} }) do
-    for name, value in pairs(map) do
-      out[name] = value
-    end
-  end
-  return out
-end
-M.over = over
 
 
 -- By its own count of days: os.date answers no year that the platform has no

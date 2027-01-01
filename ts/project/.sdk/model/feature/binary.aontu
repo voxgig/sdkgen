@@ -295,6 +295,7 @@ main: kit: feature: binary: {
       def: js: { binarySessionParts: 'src/feature/binary/plugin/session-parts/PartsPlugin.js' }
       def: rb: { ProjectNameBinarySessionPartsPlugin: 'feature/binary/plugin/session-parts/parts_plugin.rb' }
       def: perl: { binarySessionParts: 'feature/binary/plugin/session-parts/parts_plugin.pm' }
+      def: lua: { binarySessionParts: 'feature/binary/plugin/session-parts/parts_plugin.lua' }
     }
   }
 

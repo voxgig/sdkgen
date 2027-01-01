@@ -15,7 +15,7 @@ local helpers = require("core.helpers")
 local session = require("feature.binary.binary_session")
 local request_at = require("feature.binary.plugin.indirect.link_request")
 
-local over = request_at.over
+local over = session.over
 
 local M = {}
 

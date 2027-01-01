@@ -1,9 +1,8 @@
 -- ProjectName SDK utility: sha
 --
--- Lua's standard library has no hash, so SHA-256 and SHA-512 (FIPS 180-4)
--- are this SDK's own source, on Lua 5.4's 64-bit integers, where a hex
--- literal past the signed range wraps to the same bits. It is not one of the
--- libraries the vendoring tool manages.
+-- Lua's standard library has no hash, so the SHA family (FIPS 180-4) and MD5
+-- (RFC 1321) are this SDK's own source, not a vendored library's. A hex literal
+-- past a 64-bit integer's signed range wraps to the same bits.
 
 local M = {}
 
@@ -49,6 +48,17 @@ local H512 = {
   0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
   0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
 }
+
+-- MD5 begins with the first four of these.
+local H160 = { 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0 }
+
+-- MD5's constants are the sines of its steps.
+local K128 = {}
+for i = 1, 64 do
+  K128[i] = math.floor(math.abs(math.sin(i)) * 4294967296)
+end
+
+local TURNS = { 7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21 }
 
 local M32 = 0xffffffff
 
@@ -106,6 +116,52 @@ local function block512(h, msg, at)
 end
 
 
+local function block160(h, msg, at)
+  local w = { string.unpack(WORDS, msg, at) }
+  for i = 17, 80 do
+    local x = w[i - 3] ~ w[i - 8] ~ w[i - 14] ~ w[i - 16]
+    w[i] = (x << 1 | x >> 31) & M32
+  end
+  local a, b, c, d, e = h[1], h[2], h[3], h[4], h[5]
+  for i = 1, 80 do
+    local f
+    if i <= 20 then
+      f = (b & c | ~b & d) + 0x5a827999
+    elseif i <= 40 then
+      f = (b ~ c ~ d) + 0x6ed9eba1
+    elseif i <= 60 then
+      f = (b & c | b & d | c & d) + 0x8f1bbcdc
+    else
+      f = (b ~ c ~ d) + 0xca62c1d6
+    end
+    a, b, c, d, e = ((a << 5 | a >> 27) + f + e + w[i]) & M32, a, (b << 30 | b >> 2) & M32, c, d
+  end
+  h[1], h[2], h[3] = (h[1] + a) & M32, (h[2] + b) & M32, (h[3] + c) & M32
+  h[4], h[5] = (h[4] + d) & M32, (h[5] + e) & M32
+end
+
+
+local function block128(h, msg, at)
+  local w = { string.unpack("<" .. string.sub(WORDS, 2), msg, at) }
+  local a, b, c, d = h[1], h[2], h[3], h[4]
+  for i = 0, 63 do
+    local f, from
+    if i < 16 then
+      f, from = b & c | ~b & d, i
+    elseif i < 32 then
+      f, from = b & d | c & ~d, 5 * i + 1
+    elseif i < 48 then
+      f, from = b ~ c ~ d, 3 * i + 5
+    else
+      f, from = c ~ (b | ~d & M32), 7 * i
+    end
+    local x, turn = (a + f + K128[i + 1] + w[from % 16 + 1]) & M32, TURNS[i // 16 * 4 + i % 4 + 1]
+    a, b, c, d = d, (b + (x << turn | x >> 32 - turn)) & M32, b, c
+  end
+  h[1], h[2], h[3], h[4] = (h[1] + a) & M32, (h[2] + b) & M32, (h[3] + c) & M32, (h[4] + d) & M32
+end
+
+
 -- A hash fed chunk by chunk: `size` is the block size, `block` the
 -- compression, `word` the pack format of a state word; `held` and `count`
 -- carry a copy's unhashed tail and length.
@@ -140,7 +196,7 @@ local function hash(init, size, block, word, lenfmt, held, count)
       block(h, tail, at)
     end
     local parts = {}
-    for i = 1, 8 do
+    for i = 1, #h do
       parts[i] = string.pack(word, h[i])
     end
     return table.concat(parts)
@@ -168,13 +224,17 @@ function M.base64(bytes)
 end
 
 
+local HASHES = {
+  ["sha-256"] = { H256, 64, block256, ">I4", ">I8" },
+  ["sha-512"] = { H512, 128, block512, ">i8", ">I16" },
+  ["sha-1"] = { H160, 64, block160, ">I4", ">I8" },
+  ["md5"] = { { table.unpack(H160, 1, 4) }, 64, block128, "<I4", "<I8" },
+}
+
 ---@param algorithm string
 ---@return table
 function M.new_hash(algorithm)
-  if algorithm == "sha-512" then
-    return hash(H512, 128, block512, ">i8", ">I16")
-  end
-  return hash(H256, 64, block256, ">I4", ">I8")
+  return hash(table.unpack(HASHES[algorithm]))
 end
 
 
