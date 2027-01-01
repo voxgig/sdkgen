@@ -808,6 +808,9 @@ transport holds every wait to it but the lookup of the host name, which
 LuaSocket does not limit. Without LuaSocket the feature has only `os.time()`,
 which counts whole seconds, and an answer up to a second late counts as in time.
 
+In `php` they are `timeout`, the milliseconds the whole request has, and
+`deadline`, the reading of `microtime(true)` at which they end.
+
 In `perl` an alarm ends the request. Windows has none, so there the fetch
 definition carries `timeout`, the milliseconds the whole request has, and
 `deadline`, the reading of `Time::HiRes::time()` at which they end. The SDK's
@@ -831,6 +834,18 @@ for it. Each limit fails the call with the `timeout` code, and the error's
 `ocaml` its message does. The limits are options of the `binary` feature,
 `connect` and `idle`, 10 and 30 seconds by default, `0` to switch one off. A
 transfer that keeps moving runs as long as it needs.
+
+Through the SDK's own transport, an upload held in memory goes out in pieces,
+each of which counts as bytes moved. Nothing shows how far it has got where a
+`system.fetch` sends it, or the platform's `fetch` of `ts` and `js`, as in a
+browser. Its answer then has the `connect` limit and, for each 64 KB of the
+upload, one `idle` limit, which is the one that the error names. Where `idle`
+is `0`, it has no limit.
+
+In `java`, `kotlin`, `scala`, `csharp`, `clojure`, `elixir`, `c`, `cpp`,
+`zig`, and `ocaml`, an upload held in memory has `connect` for the whole of
+it, as it has in `swift` with a `system.fetch`. Raise that limit for a large
+one, or send it with `binary.path` or `binary.stream`.
 
 The limits hold the SDK's own transport in every target that has one. Whether
 they hold a `system.fetch` that the caller supplies depends on the target.
