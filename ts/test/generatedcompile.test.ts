@@ -7184,6 +7184,18 @@ const FILE_CORPUS_LANES: FileCorpusLane[] = [
     command: (name) => minitest([Path.join('test', 'feature', 'binary',
       name.replace('Corpus', '_corpus_test.rb').toLowerCase())]),
   },
+  {
+    ...CORPUS_LANES.find((lane) => 'perl' === lane.target)!,
+    runners: {
+      LinkCorpus: 't/feature/binary/link_corpus_test.t',
+      PartsCorpus: 't/feature/binary/parts_corpus_test.t',
+    },
+    command: (name) => {
+      const perl = toolchain('perl')
+      return null == perl ? null : { bin: perl, args: ['-Ilib', Path.join('t', 'feature', 'binary',
+        name.replace('Corpus', '_corpus_test.t').toLowerCase())] }
+    },
+  },
 ]
 
 describe('the file sections of the corpus run from a generated SDK', () => {
@@ -22413,7 +22425,7 @@ const LINK_SESSION_LINE = /binary: linked sessions ran (\d+) case\(s\), (\d+) fa
 
 // The targets whose handles move a file by a link that an API hands out: their
 // lanes' model holds such links and turns the plugin on.
-const INDIRECT_TARGETS = ['js', 'rb', 'ts']
+const INDIRECT_TARGETS = ['js', 'perl', 'rb', 'ts']
 
 // Those whose generated SDK this process can load.
 const LOADED_TARGETS = INDIRECT_TARGETS.filter((target) => ['js', 'ts'].includes(target))
@@ -22709,6 +22721,52 @@ if ($session) {
   push @codes, $ok ? 'none' : (ref $@ && $@->can('code') ? $@->code : "$@");
 }
 print 'BINARY-OFF ' . join(',', @codes) . "\\n";
+`
+
+
+// perl's file suites side by side, and what each said as it ends.
+const PERL_SUITES = `
+my ($failed, %runs) = (0);
+for my $suite (@ARGV) {
+  my $pid = fork // die "fork: $!";
+  if (0 == $pid) {
+    open STDOUT, '>', "$suite.out" or die "$suite.out: $!";
+    open STDERR, '>&', \\*STDOUT or die "$suite: $!";
+    exec $^X, '-Ilib', "t/feature/binary/\${suite}_test.t" or die "$suite: $!";
+  }
+  $runs{$pid} = $suite;
+}
+while (0 < (my $pid = wait)) {
+  $failed += $? ? 1 : 0;
+  open my $said, '<', "$runs{$pid}.out" or die "$runs{$pid}: $!";
+  print <$said>;
+}
+exit $failed;
+`
+
+
+// LINK_OFF_PROBE, in perl.
+const PERL_LINK_OFF_PROBE = `
+use strict;
+use warnings;
+use lib 'lib';
+use DemoSDK;
+my $url = 'http://127.0.0.1:1/take';
+my $client = DemoSDK->new({ base => 'http://127.0.0.1:1', system => { fetch => sub {
+  return ({ status => 200, headers => { 'content-type' => 'application/json' },
+    json => sub { return { id => 'c01', link => { href => $url } } } }, undef);
+} } });
+my $clip = $client->Clip;
+$clip->match_set({ id => 'c01' });
+my $audio = $clip->binary('audio');
+my @codes;
+for my $fn (sub { $audio->bytes }, sub { $audio->save('x') }, sub { $audio->put("\\0") }, sub { $audio->link('read') },
+  sub { $audio->link('write') }, sub { $client->binary->link($url) }) {
+  my $ok = eval { $fn->(); 1 };
+  push @codes, $ok ? 'none' : ref $@ && $@->can('code') && "$@" =~ /indirect plugin/ ? $@->code : "$@";
+}
+my $answered = $client->Clip->load({ id => 'c01', '$action' => 'audio' });
+print 'LINK-OFF ' . join(',', @codes) . ($url eq $answered->data_get->{link}{href} ? " true\\n" : " false\\n");
 `
 
 
@@ -23300,10 +23358,11 @@ const BINARY_LANES: BinaryLane[] = [
     command: () => {
       const perl = toolchain('perl')
       return null == perl || 'win32' === process.platform ? null :
-        { bin: perl, args: ['-Ilib', Path.join('t', 'feature', 'binary', 'binary_test.t')] }
+        { bin: perl, args: ['-e', PERL_SUITES, 'binary', 'link', 'link_session', 'parts_session'] }
     },
-    probe: (sdkroot) => {
-      Fs.writeFileSync(Path.join(sdkroot, 'probe.pl'), PERL_BINARY_OFF_PROBE)
+    probe: (sdkroot, script) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.pl'),
+        LINK_OFF_PROBE === script ? PERL_LINK_OFF_PROBE : PERL_BINARY_OFF_PROBE)
       return run(toolchain('perl')!, ['probe.pl'], sdkroot)
     },
   },
