@@ -22397,6 +22397,9 @@ const LINK_SESSION_LINE = /binary: linked sessions ran (\d+) case\(s\), (\d+) fa
 // lanes' model holds such links and turns the plugin on.
 const INDIRECT_TARGETS = ['go', 'js', 'ts']
 
+// Those whose generated SDK this process can load.
+const LOADED_TARGETS = INDIRECT_TARGETS.filter((target) => ['js', 'ts'].includes(target))
+
 // The plugins of the dialects that only a link's upload session speaks.
 const LINK_SESSION_PLUGINS = ['session-google', 'session-graph']
 
@@ -22455,6 +22458,62 @@ func main() {
 		}
 	}
 	fmt.Println("BINARY-OFF " + strings.Join(codes, ","))
+}
+`
+
+
+// LINK_OFF_PROBE, in Go.
+const LINK_OFF_PROBE_GO = `package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	sdk "GOMODULE"
+	"GOMODULE/entity"
+)
+
+const url = "http://127.0.0.1:1/take"
+
+func code(_ any, err error) string {
+	var rec struct{ Code, Message string }
+	raw, _ := json.Marshal(err)
+	json.Unmarshal(raw, &rec)
+	if !strings.Contains(rec.Message, "indirect plugin") {
+		return rec.Message
+	}
+	return rec.Code
+}
+
+func main() {
+	client, err := sdk.NewDemoSDK(map[string]any{"base": "http://127.0.0.1:1", "system": map[string]any{
+		"fetch": func(string, map[string]any) (map[string]any, error) {
+			return map[string]any{"status": 200, "headers": map[string]any{"content-type": "application/json"},
+				"json": func() any { return map[string]any{"id": "c01", "link": map[string]any{"href": url}} }}, nil
+		}}})
+	if nil != err {
+		panic(err)
+	}
+	ctx := context.Background()
+	clip := client.Clip(nil).(*entity.ClipEntity)
+	clip.Match(map[string]any{"id": "c01"})
+	audio := clip.Binary("audio")
+	codes := []string{}
+	add := func(code string) { codes = append(codes, code) }
+	add(code(audio.Bytes(ctx, nil, nil)))
+	add(code(audio.Save(ctx, "x", nil, nil)))
+	add(code(audio.Put(ctx, []byte{0}, nil, nil)))
+	add(code(audio.Link(ctx, "read", nil, nil)))
+	add(code(audio.Link(ctx, "write", nil, nil)))
+	add(code(client.Binary.Link(url, nil)))
+	answered, err := client.Clip(nil).Load(map[string]any{"id": "c01", "$action": "audio"}, nil)
+	if nil != err {
+		panic(err)
+	}
+	record := answered.(*entity.ClipEntity).Data().(map[string]any)
+	fmt.Println("LINK-OFF "+strings.Join(codes, ","), url == record["link"].(map[string]any)["href"])
 }
 `
 
@@ -23047,14 +23106,15 @@ const BINARY_LANES: BinaryLane[] = [
       const go = toolchain('go')
       return null == go ? null : {
         bin: go,
-        args: ['test', './test/feature/binary/', '-run', '^TestBinary(Store|Arguments|Hardening|Transport|Resume|Session)?$', '-v', '-count=1'],
+        args: ['test', './test/feature/binary/', '-run',
+          '^TestBinary(Store|Arguments|Hardening|Transport|Resume|Session|Indirect|Link|LinkSession)?$', '-v', '-count=1'],
       }
     },
-    probe: (sdkroot, _script) => {
+    probe: (sdkroot, script) => {
       const mod = Fs.readFileSync(Path.join(sdkroot, 'go.mod'), 'utf8').match(/^module (.+)$/m)![1]
       Fs.mkdirSync(Path.join(sdkroot, 'zz_probe'), { recursive: true })
       Fs.writeFileSync(Path.join(sdkroot, 'zz_probe', 'main.go'),
-        BINARY_OFF_PROBE_GO.replace(/GOMODULE/g, mod))
+        (LINK_OFF_PROBE === script ? LINK_OFF_PROBE_GO : BINARY_OFF_PROBE_GO).replace(/GOMODULE/g, mod))
       return run(toolchain('go')!, ['run', './zz_probe'], sdkroot)
     },
   },
@@ -23717,7 +23777,7 @@ async function showsUrl(app: any, run: (options: any) => Promise<any>, code: str
 // header, and takes an upload only under the type it signed.
 describe('a file moves by a link to the example app\'s storage', () => {
 
-  for (const target of INDIRECT_TARGETS) {
+  for (const target of LOADED_TARGETS) {
     test(target + ': links to the example app\'s storage move a file past its faults', async (t) => {
       const helpers = await exampleApp(t)
       if (null == helpers) return
@@ -23815,7 +23875,7 @@ describe('a file moves by a link to the example app\'s storage', () => {
 // for them: the grain, the total, one append after another.
 describe('a file goes in an upload session to the example app\'s storage', () => {
 
-  for (const target of INDIRECT_TARGETS) for (const way of APP_SESSIONS) {
+  for (const target of LOADED_TARGETS) for (const way of APP_SESSIONS) {
     test(target + ': a ' + way.dialect + ' session at the example app\'s storage takes a file past its faults', async (t) => {
       const helpers = await exampleApp(t)
       if (null == helpers) return
