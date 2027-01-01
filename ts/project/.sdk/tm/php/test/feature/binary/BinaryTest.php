@@ -2011,6 +2011,14 @@ class BinaryTest extends TestCase
                     fwrite(STDOUT, "ASK \$size " . md5(\$body) . "\\n");
                     fflush(STDOUT);
                     @fwrite(\$sock, "HTTP/1.1 200 OK\\r\\ncontent-type: application/json\\r\\ncontent-length: 2\\r\\nconnection: close\\r\\n\\r\\n{}");
+                } elseif ('slowly' === '{$kind}') {
+                    // Reads bit by bit, and says so at the first of them.
+                    for (\$size = 0; '' !== (\$part = (string)fread(\$sock, 65536)); \$size += strlen(\$part)) {
+                        if (0 === \$size) { fwrite(STDOUT, "ASK some\\n"); fflush(STDOUT); }
+                        usleep(10000);
+                    }
+                    fwrite(STDOUT, "ASK \$size\\n");
+                    fflush(STDOUT);
                 } elseif ('took' === '{$kind}') {
                     stream_set_timeout(\$sock, 2);
                     \$body = (string)stream_get_contents(\$sock);
@@ -2146,7 +2154,8 @@ class BinaryTest extends TestCase
             $names[] = 'H34 multipart';
         }
         if ([] !== $found['write']) {
-            array_push($names, 'H34 raw body', 'early answer', 'upload from memory', 'no connection');
+            array_push($names, 'H34 raw body', 'early answer', 'upload from memory', 'cancelled upload',
+                'no connection');
             if (self::has('stream')) {
                 $names[] = 'failed source';
             }
@@ -3554,6 +3563,21 @@ class BinaryTest extends TestCase
                 $sdk = $client(self::listener('late'), ['connect' => 20000, 'idle' => 300]);
                 $err = self::refused(fn () => self::h($sdk, self::writeSlot())->put($bytes), 'timeout');
                 $this->assertSame(['kind' => 'idle', 'ms' => 300], $err->timeout);
+                return;
+            case 'cancelled upload':
+                // One from memory ends with its caller's signal.
+                $h = self::h($client(self::listener('slowly')), self::writeSlot());
+                $stopped = false;
+                $signal = function () use (&$stopped): bool {
+                    return $stopped = $stopped || [] !== self::asks('slowly');
+                };
+                $large = str_repeat('x', 1 << 24);
+                self::refused(fn () => $h->put($large, [], ['signal' => $signal]), 'request_aborted');
+                $took = [];
+                for ($i = 0; $i < 200 && [] === $took; $i++) {
+                    $took = self::asks('slowly');
+                }
+                $this->assertLessThan(strlen($large), (int)($took[0] ?? PHP_INT_MAX));
                 return;
             case 'no connection':
                 // One that is never made ends at the connect limit.

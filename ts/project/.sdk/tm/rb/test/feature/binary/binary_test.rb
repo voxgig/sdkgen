@@ -3448,6 +3448,30 @@ class ProjectNameBinaryTransportTest < Minitest::Test
       end
     end
 
+    add("an upload from memory ends with its caller's signal") do |t|
+      stopped = false
+      # Reads bit by bit, and has the call cancelled by the first of them.
+      slowly = Listener.new do |s, _head, asked|
+        size = 0
+        while (part = (s.readpartial(65_536) rescue nil))
+          size += part.bytesize
+          stopped = true
+          sleep 0.01
+        end
+        asked << size
+      end
+      begin
+        large = "x" * (1 << 24)
+        h = H.handle(client(slowly.base, {}, H::ONCE), WRITE)
+        err = H.refused { h.put(large, nil, { "signal" => -> { stopped } }) }
+        t.assert_equal "request_aborted", err.code
+        400.times { slowly.asked.empty? ? sleep(0.05) : break }
+        t.assert slowly.asked.fetch(0) < large.bytesize, "#{slowly.asked} bytes arrived"
+      ensure
+        slowly.close
+      end
+    end
+
     add("a connection that is never made ends at the connect limit") do |t|
       [[], ["timeout"], %w[timeout retry]].each do |on|
         more = on.select { |name| (T::CONFIG["feature"] || {}).key?(name) }.to_h { |name| [name, { "active" => true }] }

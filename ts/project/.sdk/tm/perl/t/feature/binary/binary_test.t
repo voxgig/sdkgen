@@ -370,6 +370,22 @@ sub answer {
     }
     return;
   }
+  # Reads bit by bit, and says so at the first of them.
+  if ('slowly' eq $fault) {
+    my $size = 0;
+    my $say = sub {
+      open(my $log, '>>:raw', "$CTL/arrivals") or die "arrivals: $!";
+      print {$log} qq({"size":$size}\n);
+      close $log;
+      return;
+    };
+    while (my $n = sysread($conn, my $buf, 65536)) {
+      $say->() unless $size;
+      $size += $n;
+      Time::HiRes::sleep(0.01);
+    }
+    return $say->();
+  }
   my $body = '';
   if (defined $headers{'content-length'}) {
     while (length $body < $headers{'content-length'}) {
@@ -3240,6 +3256,22 @@ sub transport_cases {
       ok($bytes eq $came->{body}, 'its bytes');
       my $err = refused(sub { $put->(client($BASE, { connect => 20000, idle => 300 }, {}, $ONCE), $bytes) });
       is_deeply([code_of($err), $err->{timeout}], ['timeout', { kind => 'idle', ms => 300 }], "$err");
+    });
+
+    $add->('an upload from memory ends with its caller\'s signal', sub {
+      set_fault('slowly');
+      my $large = 'x' x (1 << 24);
+      my (undef, $h) = handle(client($BASE, {}, {}, $ONCE), $write);
+      my $signal = sub { -s "$CTL/arrivals" ? 1 : 0 };
+      my $err = refused(sub { $h->put($large, undef, { signal => $signal }) });
+      is(code_of($err), 'request_aborted', "$err");
+      my $came = arrivals();
+      for (1 .. 400) {
+        last if 1 < @$came;
+        Time::HiRes::sleep(0.05);
+        $came = arrivals();
+      }
+      ok(1 < @$came && $came->[1]{size} < length $large, "$came->[-1]{size} bytes arrived");
     });
 
     $add->('a connection that is never made ends at the connect limit', sub {

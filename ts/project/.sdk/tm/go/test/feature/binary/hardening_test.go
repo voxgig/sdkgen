@@ -1838,6 +1838,42 @@ func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 			limited(t, err, "idle", 300)
 		})
 
+		add("an upload from memory ends with its caller's signal", func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if nil != err {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			gctx, stop := context.WithCancel(bg())
+			defer stop()
+			took := make(chan int, 1)
+			go func() {
+				all := 0
+				defer func() { took <- all }()
+				conn, err := ln.Accept()
+				if nil != err {
+					return
+				}
+				defer conn.Close()
+				// Reads bit by bit, and has the call cancelled by the first of them.
+				for buf := make([]byte, 65536); ; time.Sleep(10 * time.Millisecond) {
+					n, err := conn.Read(buf)
+					if nil != err {
+						return
+					}
+					all += n
+					stop()
+				}
+			}()
+			large := make([]byte, 1<<24)
+			_, h := handleOf(t, newClient(t, "http://"+ln.Addr().String(), nil, nil), write)
+			_, err = h.Put(gctx, large, nil, nil)
+			refused(t, err, "request_aborted")
+			if all := <-took; len(large) <= all {
+				t.Fatalf("%d bytes arrived", all)
+			}
+		})
+
 		add("a connection that is never made ends at the connect limit", func(t *testing.T) {
 			base, _ := slowListener(t)
 			base = strings.Replace(base, "http:", "https:", 1)

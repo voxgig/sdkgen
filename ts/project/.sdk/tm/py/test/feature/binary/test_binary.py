@@ -3166,6 +3166,30 @@ def _transport_cases(early_base, flood_base):
                 assert file == body, len(body)
                 limited(_client(early_base + "/waits", {"connect": 20000, "idle": 300}, own), file, "idle", 300)
 
+        @add("an upload from memory ends with its caller's signal")
+        def _():
+            import socket
+            import time
+            signal, took = threading.Event(), []
+
+            # Reads bit by bit, and has the call cancelled by the first of them.
+            def slowly(server):
+                conn, _addr = server.accept()
+                with conn:
+                    size = 0
+                    while part := conn.recv(65536):
+                        size += len(part)
+                        signal.set()
+                        time.sleep(0.01)
+                    took.append(size)
+            with socket.create_server(("127.0.0.1", 0)) as server:
+                reads = threading.Thread(target=slowly, args=(server,), daemon=True)
+                reads.start()
+                sdk = _client("http://127.0.0.1:" + str(server.getsockname()[1]))
+                _refused(lambda: _handle(sdk, write)[1].put(large, None, {"signal": signal}), "request_aborted")
+                reads.join(20)
+            assert took and took[0] < len(large), took
+
         @add("a connection that is never made ends at the connect limit")
         def _():
             runs = [(own, []) for own in _transports()] + [({}, ["timeout"]), ({}, ["timeout", "retry"])]

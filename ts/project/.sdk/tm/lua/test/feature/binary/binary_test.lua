@@ -101,6 +101,26 @@ while true do
       conn:close()
       goto next
     end
+    -- Reads bit by bit, and says so at the first of them.
+    if fault == "slowly" then
+      local size, err = 0, nil
+      local function say()
+        local log = io.open(CTL .. "/arrivals", "ab")
+        log:write(size, "\n")
+        log:close()
+      end
+      while err == nil do
+        local part, rest
+        part, err, rest = conn:receive(65536)
+        part = part or rest or ""
+        if size == 0 and part ~= "" then say() end
+        size = size + #part
+        socket.sleep(0.01)
+      end
+      say()
+      conn:close()
+      goto next
+    end
     local body, came = "", "whole"
     if headers["content-length"] and headers["transfer-encoding"] then
       error("a request states two lengths")
@@ -3099,6 +3119,22 @@ local function transport_cases(listener)
       _, put = putting(listener, { connect = 20000, idle = 300 })
       local err = refused(function() return put(bytes) end)
       assert.are.same({ "timeout", { kind = "idle", ms = 300 } }, { code_of(err), err.timeout }, msg_of(err))
+    end)
+
+    add("an upload from memory ends with its caller's signal", function()
+      set_fault("slowly")
+      local socket = require("socket")
+      local large, came, ends = string.rep("x", 1 << 24), nil, socket.gettime() + 20
+      local function said()
+        came = {}
+        for line in io.lines(CTL .. "/arrivals") do came[#came + 1] = tonumber(line) end
+        return #came
+      end
+      local _, h = handle(client(listener, {}, nil, { retry = { active = false } }), write)
+      local err = refused(function() return h:put(large, nil, { signal = function() return said() > 0 end }) end)
+      assert.are.equal("request_aborted", code_of(err), msg_of(err))
+      while said() < 2 and socket.gettime() < ends do socket.sleep(0.05) end
+      assert.is_true(came[2] < #large, tostring(came[2]) .. " bytes arrived")
     end)
 
     if pcall(require, "ssl") then

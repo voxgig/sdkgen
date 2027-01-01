@@ -4438,6 +4438,32 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
       }))
     })
 
+    add('an upload from memory ends with its caller\'s signal', async () => {
+      const Net = await import('node:net')
+      const stop = new AbortController()
+      const large = new Uint8Array(1 << 24)
+      let took = 0
+      // Reads bit by bit, and has the call cancelled by the first of them.
+      const slowly = Net.createServer((socket) => {
+        socket.on('error', () => undefined)
+        socket.on('data', (data) => {
+          took += data.byteLength
+          stop.abort()
+          socket.pause()
+          setTimeout(() => socket.resume(), 10)
+        })
+      })
+      const ended = new Promise((resolve) =>
+        slowly.on('connection', (socket) => socket.on('close', resolve)))
+      await new Promise((resolve) => slowly.listen(0, '127.0.0.1', resolve))
+      const sdk = client('http://127.0.0.1:' + slowly.address().port)
+      const err = await refused(handle(sdk, write).h.put(large, undefined, { signal: stop.signal }))
+      strictEqual(err.code, 'request_aborted')
+      await ended
+      slowly.close()
+      ok(took < large.byteLength, took + ' bytes arrived')
+    })
+
     add('a connection that is never made ends at the connect limit', async () => {
       for (const on of [[], ['timeout'], ['retry', 'timeout']].filter((names) => names.every(featured))) {
         const sdk = client(slowBase.replace('http:', 'https:'), { connect: 300, idle: 20000 }, {},

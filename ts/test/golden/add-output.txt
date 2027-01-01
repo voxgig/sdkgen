@@ -1657,7 +1657,7 @@ tm/perl/utility/done.pm 39805a50b510
 tm/perl/utility/feature_add.pm 92734ba5a343
 tm/perl/utility/feature_hook.pm 1aa1d34b7656
 tm/perl/utility/feature_init.pm ce60d84069c4
-tm/perl/utility/fetcher.pm 445d4f79e447
+tm/perl/utility/fetcher.pm 4d7808b4d2bb
 tm/perl/utility/graphql.pm 89e2330e48a5
 tm/perl/utility/make_context.pm ac110e01d837
 tm/perl/utility/make_error.pm 75963e8e12c8
@@ -1915,7 +1915,7 @@ tm/py/pkg/utility/requests_fetch.py 43c380f6516a
 tm/py/pkg/utility/result_basic.py a569ceae13b4
 tm/py/pkg/utility/result_body.py 842bac318922
 tm/py/pkg/utility/result_headers.py 8b871706d4d7
-tm/py/pkg/utility/transfer.py 301d32c96467
+tm/py/pkg/utility/transfer.py 22897fc25c0b
 tm/py/pkg/utility/transform_request.py 2057e618fe36
 tm/py/pkg/utility/transform_response.py 9be8eeef8e2d
 tm/py/pkg/utility/voxgig_struct/__init__.py 1608e9ae60d8
