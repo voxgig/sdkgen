@@ -596,6 +596,22 @@ describe('binary: uploads in parts', { skip: lacking('uploads in parts', OFF) },
   })
 
 
+  add('an upload that an entity loads goes on by the path of that load, where the record says nothing of it', async () => {
+    await opened(client(base))
+    const began = opening()
+    const names = pointsOf({ op: 'load' })[0].args.params.map(({ name }: any) => name).filter((name: string) => null != began[name])
+    const given = (value: any) => Object.fromEntries(names.map((name: string) => [name, value(name)]))
+    plan = { record: () => given(() => undefined) }
+    const ent = client(base)[current.accessor]()
+    await ent.load({ ...given((name: string) => began[name]), [keyOf().name]: latest().id })
+    const match = ent.match()
+    deepStrictEqual(client(base)[current.accessor]().resume(ent.token()).match(), match)
+    cleared()
+    await ent.send(FILE)
+    deepStrictEqual([roles(), ent.match()], [flow(), match])
+    ok(FILE.equals(arrived()))
+  }, () => true === facts().loads)
+
   add('an entity that its match alone names sends to that upload, and learns nothing of it', async () => {
     await opened(client(base))
     const ent = client(base)[current.accessor]()
@@ -687,6 +703,20 @@ describe('binary: uploads in parts', { skip: lacking('uploads in parts', OFF) },
       deepStrictEqual([...asked, ...gets.map((req) => ({ req }))].map(({ req }) => 'mine' === req.headers['idempotency-key']),
         [true, ...Array(asked.length - 1 + gets.length).fill(false)])
     }, { open: [key], part: [key + '!'], ...(completes() ? { complete: [key + '!'] } : {}) })
+  })
+
+  add('a call that fails leaves the upload as it was', async () => {
+    const ent = await stopped(once())
+    const token = ent.token()
+    strictEqual(token.offset, PART)
+    plan = { api: (role) => 'open' === role ? fail(422) : undefined }
+    strictEqual((await refused(ent.create(opening()))).status, 422)
+    plan = {}
+    deepStrictEqual(ent.token(), token)
+    cleared()
+    await ent.send(FILE)
+    deepStrictEqual(roles(), flow(1))
+    ok(FILE.equals(arrived()))
   })
 
   add('an action that the caller runs on the entity leaves what its upload has counted', async () => {
@@ -1559,10 +1589,14 @@ describe('binary: uploads in parts', { skip: lacking('uploads in parts', OFF) },
     const before = own.links
     own.links = links
     try {
-      await stating({ part: { ...part, args: [...(part.args ?? []), keyOf().name] } }, async () => {
-        await (await opened(client(base))).send(FILE)
+      // The completion then lists each answer whole, but for its link.
+      const complete = completes() ? { ...facts().complete, item: undefined } : undefined
+      await stating({ part: { ...part, args: [...(part.args ?? []), keyOf().name] }, complete }, async () => {
+        const ent = await opened(client(base))
+        await ent.send(FILE)
         deepStrictEqual([roles(), gets.length], [flow(), 3])
         ok(FILE.equals(arrived()))
+        if (lists()) deepStrictEqual(ent.token().parts, entries())
       }, { load: Object.keys(part.fields) })
     }
     finally {

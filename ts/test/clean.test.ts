@@ -462,6 +462,17 @@ describe('clean: a link to a file that an answer hands out', () => {
       strictEqual(read('text/plain', { response: { binary: true } }), 'GET ' + LINK)
     })
 
+    test(lang + ': the text of an answer whose link is still to be taken is described', () => {
+      const mod = load()
+      const text = JSON.stringify({ url: LINK, fields: { policy: 'eyJ-stated' } })
+      const response = { headers: { 'content-type': 'application/json' }, body: text }
+      const shown = (parts: any) => mod.clean(callOf(mod, { response, ...parts }), { response }).response.body
+      const transfer = { answered: () => { } }
+      deepStrictEqual(shown({ transfer, result: {} }), { binary$: 'bytes', type: 'application/json' })
+      strictEqual(shown({ transfer, result: { body: JSON.parse(text) } }), text.replace(LINK, MASK))
+      strictEqual(shown({ transfer: {}, result: {} }), text.replace(LINK, MASK))
+    })
+
     test(lang + ': the client and the call register none, and a later call without it shows the text', () => {
       const mod = load()
       const ctx = callOf(mod, answered({ url: LINK }))

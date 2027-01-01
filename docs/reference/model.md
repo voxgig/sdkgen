@@ -336,13 +336,13 @@ The task-first guide is [Move files with a generated SDK](../how-to/move-files.m
 
 | Key | Where | Meaning |
 | --- | --- | --- |
-| `rb`, `rs` with `kind: raw` and `binary: true` | a point | A body of bytes. An action whose points carry one is a slot of its entity. In a `ts` or `js` SDK with the `indirect` plugin, the `slot` of a `bn.link` is one too; where that link has a `session`, the SDK needs the plugin of its dialect as well. `entitySlots(entity)` derives them. |
-| `bn.max` | a binary point | The size bound the definition declares for the bytes. A `ts` or `js` REFERENCE gives it as the slot's size bound, and a `put()` of more bytes goes by the slot's [link](./features.md#files-behind-a-link), where it has one. |
+| `rb`, `rs` with `kind: raw` and `binary: true` | a point | A body of bytes. An action whose points carry one is a slot of its entity. In an SDK with the `indirect` plugin, the `slot` of a `bn.link` is one too; where that link has a `session`, the SDK needs the plugin of its dialect as well. `entitySlots(entity)` derives them. |
+| `bn.max` | a binary point | The size bound the definition declares for the bytes. Where the target [moves files by a link](./features.md#files-behind-a-link), the SDK's REFERENCE gives it as the slot's size bound, and a `put()` of more bytes goes by the slot's link, where it has one. |
 | `bn.field`, `bn.head` | a binary point | The record field holding the slot's metadata, and a `HEAD` declared on the route. Carried in the model; read by nothing in this release. |
-| `bn.link` | a point | The links to a file that the point's answer hands out. Each has `url`, where the link stands in the record: a field, a field of one object as `<object>.<field>`, or `header:` and the name of a response header. It has `dir`, `read` or `write`, and `slot`, the slot whose file it moves. apidef records them from 11.9.0. The generated config of every target lists them on the point and their places on the entity. The SDKs [mask each link](../explanation/secret-redaction.md#two-layers) and [store no answer that holds one](./features.md#cache), and with the `indirect` plugin `ts` and `js` [move files by it](./features.md#files-behind-a-link). What else a link states, such as its end, its method, and its headers, is in apidef's [guide reference](https://github.com/voxgig/apidef/blob/main/docs/reference/guide.md#links-to-a-file). A link whose `session` is `graph`, `google`, `tus`, or `ietf` opens an [upload session at its URL](./features.md#an-upload-session-at-a-link), to which `put()` sends the file in `ts` and `js`. A link with another `session` makes no slot. |
+| `bn.link` | a point | The links to a file that the point's answer hands out. Each has `url`, where the link stands in the record: a field, a field of one object as `<object>.<field>`, or `header:` and the name of a response header. It has `dir`, `read` or `write`, and `slot`, the slot whose file it moves. apidef records them from 11.9.0. The generated config of every target lists them on the point and their places on the entity. The SDKs [mask each link](../explanation/secret-redaction.md#two-layers) and [store no answer that holds one](./features.md#cache), and with the `indirect` plugin [move files by it](./features.md#files-behind-a-link). What else a link states, such as its end, its method, and its headers, is in apidef's [guide reference](https://github.com/voxgig/apidef/blob/main/docs/reference/guide.md#links-to-a-file). A link whose `session` is `graph`, `google`, `tus`, or `ietf` opens an [upload session at its URL](./features.md#an-upload-session-at-a-link), to which `put()` sends the file. A link with another `session` makes no slot. |
 | `session` | an entity | The upload session that the entity is. Its `dialect` is `tus` or `ietf`, with the operations that send bytes (`append`) and read the offset (`offset`), or [`parts`](./features.md#uploads-in-parts), with those that take a part (`part`), complete the upload (`complete`), give it up (`abort`), and list its parts (`held`), and the `size` of a part. apidef records it, and its [guide reference](https://github.com/voxgig/apidef/blob/main/docs/reference/guide.md#uploads-in-parts) lists what each one states. The entity gets its [three methods](./features.md#upload-sessions) from it, unless the model has switched off the operation that sends bytes, that takes a part, or that completes the upload. Generation warns of such an upload in parts as `entity-session-off`. |
 | `codec.tier` | `main.kit.target.<t>` | How far the target moves bodies that are not JSON; see the target table below. |
-| `provides.binary` | `main.kit.target.<t>` | The applicability tag the `binary` feature `needs`. A target that does not declare it gets none of the feature's source, and its documents never name the feature. `ts` and `js` declare it. |
+| `provides.binary` | `main.kit.target.<t>` | The applicability tag the `binary` feature `needs`. A target that does not declare it gets none of the feature's source, and its documents never name the feature. Every bundled SDK target declares it. |
 | `plugin.<p>.active` | `main.kit.feature.binary` | Turns on one [plugin of the feature](./features.md#binary), such as `stream`, `fs`, or `indirect`; each is `false` until the project sets it. An inactive plugin's files are not generated. |
 | `plugin.<p>.path` | `main.kit.feature.binary` | The plugin's folders in each target's template tree, which the trim drops when the plugin is inactive. |
 | `plugin.<p>.def.<lang>` | `main.kit.feature.binary` | The exported plugin object and its module, which the generated config lists for the feature. The feature reads its plugins from that list and imports no plugin file. |
@@ -356,12 +356,12 @@ A project turns the feature's plugins on in its own model:
 main: kit: feature: binary: plugin: { stream: active: true, fs: active: true, digest: active: true }
 ```
 
-The `ts` and `js` targets turn an active file flow into a generated entity
-test named `file`. Each step's content is checked against a SHA-256 the
-generator computes from the same rule, and the test prints
-`file: <FlowName> moved <N> transfer(s), <M> left to a live run`; a step
-that moves text runs live only and is counted in `M`. Pinned by the file
-flow lane of `ts/test/generatedcompile.test.ts`.
+Every bundled SDK target but `swift` and `zig` turns an active file flow into
+a generated entity test named `file`. Each step's content is checked against a
+SHA-256 the generator computes from the same rule, and the test prints
+`file: <FlowName> moved <N> transfer(s), <M> left to a live run`; a step that
+moves text runs live only and is counted in `M`. Pinned by the file flow lane
+of `ts/test/generatedcompile.test.ts`.
 
 Each step of the flow, the closing `remove` included, gives every argument that
 its endpoint requires, a header or a query parameter as well as a path parameter,
