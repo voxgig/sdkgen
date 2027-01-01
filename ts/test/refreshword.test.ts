@@ -5,6 +5,8 @@ import { deepStrictEqual, ok } from 'node:assert'
 import Fs from 'node:fs'
 import Path from 'node:path'
 
+import { isJunk } from '../dist/helpers/junk.js'
+
 
 // A request for an access token is a refresh, the first one included. Nothing
 // here says that a token is bought; EVERYDAY holds the lines where a word for
@@ -14,7 +16,7 @@ const ROOT = Path.resolve(__dirname, '..', '..')
 
 const TREES = ['README.md', 'docs', 'ts/README.md', 'ts/bin', 'ts/build', 'ts/model', 'ts/project', 'ts/src', 'ts/test']
 
-const SKIPPED = /(^|\/)node_modules$|^docs\/design$|^ts\/test\/refreshword\.test\.ts$/
+const SKIPPED = ['docs/design', 'ts/test/refreshword.test.ts']
 
 const WORDS = new Set(['buy', 'buys', 'buying', 'bought', 'purchase', 'purchases', 'purchased', 'purchasing'])
 
@@ -39,7 +41,7 @@ function says(text: string): boolean {
 
 
 function files(rel: string): string[] {
-  if (SKIPPED.test(rel) || VENDORED.has(rel)) return []
+  if (isJunk(Path.basename(rel)) || SKIPPED.includes(rel) || VENDORED.has(rel)) return []
   const path = Path.join(ROOT, rel)
   return !Fs.statSync(path).isDirectory() ? [rel] :
     Fs.readdirSync(path).sort().flatMap((name) => files(rel + '/' + name))
