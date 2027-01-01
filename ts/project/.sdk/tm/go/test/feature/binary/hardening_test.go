@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -1432,6 +1433,41 @@ func floodListener(t *testing.T, media string) string {
 	return server.URL
 }
 
+// A listener that answers an upload unread, and closes: 200 below /done, else 413.
+func unreadListener(t *testing.T) string {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if nil != err {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if nil != err {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				head := bufio.NewReader(conn)
+				said := "413 Content Too Large"
+				for {
+					line, err := head.ReadString('\n')
+					if nil != err || "\r\n" == line {
+						break
+					}
+					if strings.Contains(line, " /done/") {
+						said = "200 OK"
+					}
+				}
+				fmt.Fprintf(conn, "HTTP/1.1 %s\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}", said)
+				conn.(*net.TCPConn).CloseWrite()
+				time.Sleep(300 * time.Millisecond)
+			}(conn)
+		}
+	}()
+	return "http://" + ln.Addr().String()
+}
+
 func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 	out := []kase{}
 	add := func(name string, run func(t *testing.T)) {
@@ -1693,6 +1729,39 @@ func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 				_, err := core.RunBinaryOp(entityOf(client, write.accessor), write.op, args, nil)
 				return err
 			}, mtype)
+		})
+
+		add("an upload answered before it was read whole ends with that answer", func(t *testing.T) {
+			// More than the sockets take at once.
+			large := make([]byte, 1<<24)
+			sources := []map[string]any{nil}
+			if has["stream"] {
+				sources = append(sources, map[string]any{"size": len(large)}, map[string]any{})
+			}
+			base := unreadListener(t)
+			for path, status := range map[string]int{"": 413, "/done": 200} {
+				for _, opts := range sources {
+					client := newClient(t, base+path, nil, nil)
+					var source any = large
+					if nil != opts {
+						streamed, err := client.Binary.Stream(bytes.NewBuffer(append([]byte(nil), large...)), opts)
+						if nil != err {
+							t.Fatal(err)
+						}
+						source = streamed
+					}
+					_, h := handleOf(t, client, write)
+					_, err := h.Put(bg(), source, nil, nil)
+					got := 200
+					if perr, ok := err.(*sdk.ProjectNameError); ok {
+						got = perr.Status
+					}
+					// Elsewhere than on Linux a reset can take the answer with it before it is read.
+					if status != got && ("linux" == runtime.GOOS || -1 != got) {
+						t.Fatalf("%q %v: %d, not %d: %v", path, opts, got, status, err)
+					}
+				}
+			}
 		})
 	}
 

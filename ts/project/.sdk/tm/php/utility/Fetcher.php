@@ -135,7 +135,9 @@ class ProjectNameResponseStream implements \IteratorAggregate, \JsonSerializable
         } while (CURLM_CALL_MULTI_PERFORM === $status);
         if (0 === $running) {
             $info = curl_multi_info_read($this->multi);
-            if (is_array($info) && CURLE_OK !== $info['result']) {
+            // A server may answer an upload and close before it has read it whole.
+            $answered = $this->headed && CURLE_SEND_ERROR === ($info['result'] ?? null);
+            if (is_array($info) && CURLE_OK !== $info['result'] && !$answered) {
                 $this->failed = curl_strerror($info['result']);
             }
             $this->done = true;
@@ -1020,7 +1022,8 @@ class ProjectNameFetcher
                 return $cut ? 0 : strlen($chunk);
             });
 
-        $ended = curl_exec($ch);
+        // A server may answer an upload and close before it has read it whole.
+        $ended = curl_exec($ch) || CURLE_SEND_ERROR === curl_errno($ch) && 200 <= $status;
         $err = curl_error($ch) ?: 'curl_exec failed';
         // The handle outlives the call, whose body and context these hold:
         // curl_reset lets go of none.

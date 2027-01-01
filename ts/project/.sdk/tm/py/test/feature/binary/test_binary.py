@@ -27,6 +27,8 @@ from urllib.parse import parse_qsl, quote, urlsplit
 import pytest
 
 from projectname_sdk import ProjectNameSDK
+from projectname_sdk.core.error import ProjectNameError
+from projectname_sdk.utility.fetcher import _POOL
 
 from test.feature.binary.binary_support import (
     CONFIG,
@@ -3113,6 +3115,43 @@ def _transport_cases(early_base, flood_base):
                 _call(write["point"], {"$body": source})),
                 (write["point"].get("body") or {}).get("media") or "application/octet-stream")
 
+        # More than the sockets take at once.
+        large = bytes(1 << 24)
+
+        @add("an upload answered before it was read whole ends with that answer")
+        def _():
+            def sent(base, make):
+                sdk = _client(base)
+                try:
+                    _handle(sdk, write)[1].put(make(sdk))
+                    return 200
+                except ProjectNameError as err:
+                    return err.status
+            for base, status in ((early_base, 413), (early_base + "/done", 200)):
+                sources = [lambda sdk: large] + ([
+                    lambda sdk: sdk.binary.stream(iter([large]), {"size": len(large)}),
+                    lambda sdk: sdk.binary.stream(iter([large]))] if has("stream") else [])
+                got = [sent(base, make) for make in sources]
+                # Elsewhere than on Linux a reset can take the answer with it before it is read.
+                if sys.platform.startswith("linux"):
+                    assert [status] * len(sources) == got, got
+                else:
+                    assert {status, -1} >= set(got), got
+            port = urlsplit(early_base).port
+            assert [] == [key for key, idle in _POOL.items() if idle and port == key[2]], "a broken connection is kept"
+
+        @add("a body that a connection of its own breaks is reported at once")
+        def _():
+            import time
+
+            class Broken:
+                def read(self, _size=-1):
+                    raise ConnectionResetError("its own")
+            start = time.monotonic()
+            out = _client(early_base).direct({"path": "/waits/x", "method": "PUT", "body": Broken()})
+            assert False is out["ok"] and "its own" in str(out["err"]), out
+            assert time.monotonic() - start < 2, "an answer was waited for"
+
     return out
 
 
@@ -3174,9 +3213,10 @@ ASKED = []
 
 # A raw listener, no HTTP library: it declares the whole file, sends part of
 # it, and closes the connection once that part is flushed. A range is
-# answered with the rest of the file, whole.
+# answered with the rest of the file, whole. An upload is answered unread.
 def _early_listener():
     import socket
+    import time
     data = _whole()
     media = _media(FOUND["read"][0]) if FOUND["read"] else "application/octet-stream"
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -3199,6 +3239,8 @@ def _early_listener():
                 if not part:
                     return
                 head += part
+            if not head.startswith(b"GET "):
+                return unread(conn, head)
             m = re.search(rb"\r\nrange: *bytes=(\d+)-", head, re.I)
             ASKED.append("" if m is None else m.group(1).decode("ascii"))
             start = 0 if m is None else int(m.group(1))
@@ -3212,6 +3254,20 @@ def _early_listener():
                 conn.sendall(data[:CUT] if m is None else data[start:])
             except OSError:
                 pass
+
+    def unread(conn, head):
+        path = head.split(b" ")[1]
+        try:
+            conn.settimeout(3)
+            while path.startswith(b"/waits/"):
+                if not conn.recv(65536):
+                    return
+            conn.sendall(b"HTTP/1.1 " + (b"200 OK" if path.startswith(b"/done/") else b"413 Content Too Large") +
+                         b"\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}")
+            conn.shutdown(socket.SHUT_WR)
+            time.sleep(0.3)
+        except OSError:
+            pass
 
     threading.Thread(target=serve, daemon=True).start()
     return sock, "http://127.0.0.1:" + str(sock.getsockname()[1])

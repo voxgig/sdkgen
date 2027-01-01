@@ -4433,6 +4433,28 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
     })
   }
 
+  if (null != write) {
+    add('an upload answered before it was read whole ends with that answer', async () => {
+      await contained(async () => {
+        // More than the sockets take at once.
+        const large = new Uint8Array(1 << 24)
+        const sources = [
+          () => large,
+          ...has('stream') ? [{ size: large.byteLength }, {}].map((opts) =>
+            (sdk: any) => sdk.binary.stream((async function* () { yield large })(), opts)) : [],
+        ]
+        for (const [base, status] of [[earlyBase, 413], [earlyBase + '/done', 200]] as [string, number][]) {
+          for (const source of sources) {
+            const sdk = client(base)
+            const got = await handle(sdk, write).h.put(source(sdk)).then(() => 200, (err: any) => err.status)
+            // Elsewhere than on Linux a reset can take the answer with it before it is read.
+            ok(status === got || 'linux' !== process.platform && -1 === got, status + ' ' + got)
+          }
+        }
+      })
+    })
+  }
+
   before(async () => {
     const Net = await import('node:net')
     early = Net.createServer((socket: any) => {
@@ -4441,6 +4463,15 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
       socket.on('data', (data: Buffer) => {
         head += data.toString('latin1')
         if (!head.includes('\r\n\r\n')) return
+        const [method, path] = head.split(' ')
+        if ('GET' !== method) {
+          // An upload is answered unread, and its connection closed.
+          socket.pause()
+          socket.end('HTTP/1.1 ' + (path.startsWith('/done/') ? '200 OK' : '413 Content Too Large') +
+            '\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}')
+          setTimeout(() => socket.destroy(), 300)
+          return
+        }
         const range = /\r\nrange: *bytes=(\d+)-/i.exec(head)
         head = ''
         asked.push(null == range ? '' : range[1])

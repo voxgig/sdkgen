@@ -563,6 +563,19 @@ class _TimedReads(io.RawIOBase):
         super().close()
 
 
+# What a server said before it closed on a request it had not read whole, as one
+# that refuses a file does. It has arrived by then, so none is waited for, and
+# no failure of this look replaces why the sending failed.
+def _early_answer(conn: http.client.HTTPConnection) -> http.client.HTTPResponse | None:
+    try:
+        if not _dropped(conn):
+            return None
+        conn.sock.settimeout(1)
+        return conn.getresponse()
+    except Exception:
+        return None
+
+
 # One request and its response, read whole, on a pooled connection; an answer
 # `unread` names keeps its body unread. A timeout is seconds, or a pair: the
 # connect's, then each read's. Both are cut to what is left until a deadline.
@@ -606,9 +619,15 @@ def _exchange(method: str, url: str, data: Any, headers: dict[str, Any], proxy: 
                 except TimeoutError as e:
                     raise _ConnectTimeout(str(e) or "connect timed out") from e
             conn.sock.settimeout(within(read_t))
-            conn.request(method, target, body=data, headers=sent)
             sock = conn.sock
-            resp = conn.getresponse()
+            early = None
+            try:
+                conn.request(method, target, body=data, headers=sent)
+            except (ConnectionError, ssl.SSLEOFError):
+                early = _early_answer(conn)
+                if early is None:
+                    raise
+            resp = early or conn.getresponse()
             if unread is not None and unread(resp):
                 return resp, _StreamBody(resp, conn, sock)
             if bound is not None and 400 <= resp.status:
@@ -625,7 +644,7 @@ def _exchange(method: str, url: str, data: Any, headers: dict[str, Any], proxy: 
         except BaseException:
             conn.close()
             raise
-        if resp.will_close:
+        if early is not None or resp.will_close:
             conn.close()
         else:
             _checkin(key, conn)

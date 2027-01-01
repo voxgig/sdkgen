@@ -1952,7 +1952,7 @@ class BinaryTest extends TestCase
     // sends its whole body at once; `took` says whether each request came
     // whole; `coded` refuses with a compressed text longer than a preview, then
     // with one that only says it is compressed, then with one whose preview is
-    // all that ever comes.
+    // all that ever comes; `unread` answers an upload without reading it.
     private static function listener(string $kind): string
     {
         if (isset(self::$listeners[$kind])) {
@@ -1988,6 +1988,11 @@ class BinaryTest extends TestCase
                         usleep(20000);
                     }
                     if (0 < \$more) { \$open[] = \$sock; continue; }
+                } elseif ('unread' === '{$kind}') {
+                    \$said = str_contains(\$head, ' /done/') ? '200 OK' : '413 Content Too Large';
+                    fwrite(\$sock, "HTTP/1.1 \$said\\r\\ncontent-type: application/json\\r\\ncontent-length: 2\\r\\n\\r\\n{}");
+                    stream_socket_shutdown(\$sock, STREAM_SHUT_WR);
+                    usleep(300000);
                 } elseif ('took' === '{$kind}') {
                     stream_set_timeout(\$sock, 2);
                     \$body = (string)stream_get_contents(\$sock);
@@ -2123,7 +2128,7 @@ class BinaryTest extends TestCase
             $names[] = 'H34 multipart';
         }
         if ([] !== $found['write']) {
-            $names[] = 'H34 raw body';
+            array_push($names, 'H34 raw body', 'early answer');
             if (self::has('stream')) {
                 $names[] = 'failed source';
             }
@@ -3495,6 +3500,31 @@ class BinaryTest extends TestCase
                 $this->redirected((string)($write['point']['body']['media'] ?? 'application/octet-stream'),
                     fn ($sdk, $source) => $sdk->{$write['accessor']}()->{$write['op']}(array_merge(
                         self::params($write['point']), $select, ['$body' => $source])));
+                return;
+            case 'early answer':
+                // More than the sockets take at once.
+                $large = str_repeat("\0", 1 << 24);
+                $pieces = function () use ($large): \Generator {
+                    yield $large;
+                };
+                $sources = [fn ($sdk) => $sdk->binary()->bytes($large)];
+                if (self::has('stream')) {
+                    $sources[] = fn ($sdk) => $sdk->binary()->stream($pieces(), ['size' => strlen($large)]);
+                    $sources[] = fn ($sdk) => $sdk->binary()->stream($pieces());
+                }
+                foreach (['' => 413, '/done' => 200] as $path => $status) {
+                    foreach ($sources as $n => $source) {
+                        $sdk = $client(self::listener('unread') . $path);
+                        try {
+                            self::h($sdk, self::writeSlot())->put($source($sdk));
+                            $got = 200;
+                        } catch (ProjectNameError $err) {
+                            $got = $err->status;
+                        }
+                        // Elsewhere than on Linux a reset can take the answer with it before it is read.
+                        $this->assertContains($got, 'Linux' === PHP_OS_FAMILY ? [$status] : [$status, -1], "$path $n");
+                    }
+                }
                 return;
             case 'failed source':
                 // A request that the far end takes for a whole one stores a file cut short.
