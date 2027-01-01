@@ -1,6 +1,6 @@
 import {
   cmp, File, Folder, Content,
-  codecsUsed,
+  codecsUsed, linkedSlotOptions,
 } from '@voxgig/sdkgen'
 
 import { javaPackage } from './utility_java'
@@ -13,7 +13,7 @@ const CodecIndex = cmp(function CodecIndex(props: any) {
   const { target } = props
 
   const javapackage = javaPackage(model)
-  const used = codecsUsed(model)
+  const used = codecsUsed(model, linkedSlotOptions(model, target))
 
   const entries: string[] = []
   if (used.form) {

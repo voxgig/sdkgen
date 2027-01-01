@@ -1,6 +1,6 @@
 import {
   cmp, File, Folder, Content,
-  codecsUsed,
+  codecsUsed, linkedSlotOptions,
 } from '@voxgig/sdkgen'
 
 import { scalaPackage } from './utility_scala'
@@ -12,7 +12,7 @@ const CodecIndex = cmp(function CodecIndex(props: any) {
   const { model } = props.ctx$
   const { target } = props
 
-  const used = codecsUsed(model)
+  const used = codecsUsed(model, linkedSlotOptions(model, target))
 
   const entries: string[] = []
 

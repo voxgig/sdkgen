@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, camelify, names,
   File, Content, Folder, Fragment,
-  entityClassName, entityCollection, entitySlots, entitySession,
+  entityClassName, entityCollection, entitySlots, linkedSlotOptions, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -37,7 +37,7 @@ const Entity = cmp(function Entity(props: any) {
   const ff = Path.normalize(__dirname + '/../../../src/cmp/java/fragment/')
 
   // The entity's binary slots, by name; '' is its own bytes, reached with no name.
-  const slots = entitySlots(entity)
+  const slots = entitySlots(entity, linkedSlotOptions(model, target))
   const handle = javapackage + '.utility.codec.HandleCodec'
   const named = slots.filter((slot: any) => '' !== slot.name)
   const str = (v: any) => null == v ? 'null' : JSON.stringify(v)

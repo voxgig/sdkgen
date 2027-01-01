@@ -37,8 +37,8 @@ function mapLiteral(items: Item[]): string {
 
 // The entity's files as this target's reference and README show them.
 function fileLang(model: any, ent: any, target: any): FileLang {
-  const { feature, plugins } = fileMethods(model, target)
-  const slots = entitySlots(ent)
+  const { feature, plugins, links, sessions } = fileMethods(model, target)
+  const slots = entitySlots(ent, { links, sessions })
   const accessor = javaAccessor(ent.name)
   const eVar = fileExampleVarName(accessor, LANG, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))

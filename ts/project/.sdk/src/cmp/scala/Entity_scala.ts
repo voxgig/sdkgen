@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, camelify, names,
   File, Content, Folder, Fragment,
-  entityClassName, entityCollection, entitySlots, entitySession,
+  entityClassName, entityCollection, entitySlots, linkedSlotOptions, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -34,7 +34,7 @@ const Entity = cmp(function Entity(props: any) {
 
   const ff = Path.normalize(__dirname + '/../../../src/cmp/scala/fragment/')
 
-  const binary = binarySlotSource(scalapackage, cls, entitySlots(entity))
+  const binary = binarySlotSource(scalapackage, cls, entitySlots(entity, linkedSlotOptions(model, target)))
 
   const session = sessionSource(scalapackage, cls, entity.name, entitySession(entity))
 
