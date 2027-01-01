@@ -23,6 +23,9 @@ module ProjectNameBinaryFarParts
   # the completion is to list.
   Part = Struct.new(:offset, :size, :bytes, :record, :entry)
 
+  # A request that the API was asked, by what it is for.
+  Asked = Struct.new(:role, :path)
+
   # An upload that the API has open, with the digest of all that came for it.
   Upload = Struct.new(:id, :record, :parts, :sum, :gone) do
     # The last version of each part, in the order of the file.
@@ -33,22 +36,25 @@ module ProjectNameBinaryFarParts
 
   # One upload of the SDK, as the model states it, and the servers that take it.
   class World
-    attr_reader :entity, :uploads, :wrong, :took, :names
+    attr_reader :entity, :opening, :uploads, :wrong, :took, :names, :far
     # The length of the file, and what answers the nth request of a kind in the usual
     # answer's place: "part" is the one that holds its bytes.
     attr_accessor :size, :says
+    # What each part's record has beside its own, and an upload's in the answer to a kind.
+    attr_accessor :more, :tells
 
     def initialize(entity, kase)
       @entity = entity
       @part = U.part_size(kase)
       @size = kase["file"]["size"]
-      @facts = U.facts_of(entity)
       @opening = U.opening_of(entity, kase)
       @kase = kase
       @uploads = []
       @wrong = []
       @places = {}
       @count = 0
+      @more = {}
+      @tells = {}
       @lock = Mutex.new
       @servers = [F::Server.new { |got| guard(got) { speak(got) } }, F::Server.new { |got| guard(got) { store(got) } }]
       @api = "http://127.0.0.1:#{@servers[0].port}"
@@ -67,22 +73,27 @@ module ProjectNameBinaryFarParts
       @says = nil
     end
 
+    def facts
+      U.facts_of(@entity)
+    end
+
     def kind
       U.kind_of(@entity)
     end
 
     def completes?
-      !@facts["complete"].nil?
+      !facts["complete"].nil?
     end
 
     # The client's credential, but where a signer would refuse the parts.
     def client(binary = {}, features = {}, opts = {})
-      F.client(@api, binary, features, U::HASHES && kind["bytes"] == "form" ? opts : H.credentialed(opts))
+      unsigned = U::HASHES && (kind["bytes"] == "form" || opts.key?("limit"))
+      F.client(@api, binary, features, unsigned ? { "auth" => { "active" => false } }.merge(opts) : H.credentialed(opts))
     end
 
     # The entities beside its own that an upload's file goes to, or is completed into.
     def beside
-      @facts.values_at("complete", "slot").map { |to| (to || {})["entity"] }.compact
+      facts.values_at("complete", "slot").map { |to| (to || {})["entity"] }.compact
     end
 
     # What names the record of each that an upload is for.
@@ -91,9 +102,9 @@ module ProjectNameBinaryFarParts
     end
 
     # A client in test mode, with records for a file to go to.
-    def offline(ids = ["p1"])
+    def offline(ids = ["p1"], binary = {})
       ProjectNameSDK.test({ "entity" => beside.to_h { |name| [name, ids.to_h { |id| [id, {}] }] } },
-        ProjectNameTestRunner.at_path({ "feature" => { "binary" => { "active" => true } } }))
+        ProjectNameTestRunner.at_path({ "feature" => { "binary" => { "active" => true }.merge(binary) } }))
     end
 
     def fresh(client)
@@ -108,9 +119,23 @@ module ProjectNameBinaryFarParts
       ent
     end
 
+    # Another entity that loads the last upload, by what the endpoint takes.
+    def loaded(client)
+      ent = fresh(client)
+      match = U.arguments_for(@entity, "load").to_h { |name| [name, @opening[name]] }.compact
+      ent.load(match.merge(U.key_of(@entity)["name"] => @uploads.last.id))
+      clear
+      ent
+    end
+
     # The requests so far, but for those that ask for a link.
     def roles
-      @asked - ["ask"]
+      @asked.map(&:role) - ["ask"]
+    end
+
+    # Where the last request went.
+    def last
+      @asked.last.path
     end
 
     # The requests of so many parts of an upload, and of its completion.
@@ -150,7 +175,7 @@ module ProjectNameBinaryFarParts
     end
 
     def asked(role, got)
-      n = @lock.synchronize { (@asked << role).count(role) }
+      n = @lock.synchronize { (@asked << Asked.new(role, got.path)).count { |one| role == one.role } }
       @says&.call(role, n, got)
     end
 
@@ -165,14 +190,38 @@ module ProjectNameBinaryFarParts
       return open(got, point) if role == "open"
       upload = @uploads.find { |one| !one.gone && args.values.any? { |value| value.to_s.match?(/\A#{one.id}(-|\z)/) } }
       return got.say(404, JSON_TYPE, '{"reason":"no such upload"}') if upload.nil?
+      given_on(role, op, args)
       case role
       when "part" then take(got, point, args, upload, form ? [sent[op["bytes"]["field"]]] : got.to_enum(:each_piece))
       when "complete" then complete(got, op, point, args, upload)
       when "held" then say(got, point, upload.held.map { |part| listed(part) })
+      when "load"
+        # The record has what opened the upload, but not what the path says already.
+        told = @opening.reject { |name, _| (point["parts"] || []).include?("{#{name}}") }
+        say(got, point, told.merge(upload.record, @tells[role] || {}))
       else
-        upload.gone = role == "abort"
+        upload.gone = true
         say(got, point, upload.record)
       end
+    end
+
+    # An operation has what opened the upload, where it takes that.
+    def given_on(role, op, args)
+      (op["args"] || U.arguments_for(@entity, role))
+        .reject { |name| @opening[name].nil? || args[name].to_s == @opening[name].to_s }
+        .each { |name| @wrong << "the #{name} of a #{role} is #{args[name].inspect}, not #{@opening[name]}" }
+    end
+
+    # Holds what the model's braces stand for in an operation against what it was given.
+    def stated(role, op, args, values)
+      (op["fields"] || {}).select { |_, text| text.include?("{") }.each do |name, text|
+        want = U.value_of(text, values, nil).to_s
+        @wrong << "the #{name} of a #{role} is #{args[name]}, not #{want}" if want != args[name].to_s
+      end
+    end
+
+    def sums_of(sums)
+      sums.flat_map { |name, sum| [[name, [sum.digest].pack("m0")], ["#{name}:hex", sum.hexdigest]] }.to_h
     end
 
     def open(got, point)
@@ -181,7 +230,7 @@ module ProjectNameBinaryFarParts
         @uploads << Upload.new(id, U.record_of(@entity, @kase, id, nil), [], Digest::SHA256.new, false)
         @uploads.last
       end
-      say(got, point, upload.record)
+      say(got, point, upload.record.merge(@tells["open"] || {}))
     end
 
     # The members of a form.
@@ -194,9 +243,10 @@ module ProjectNameBinaryFarParts
       end
     end
 
-    # The endpoint that a request is for: the one that asks for the most of what it is given.
+    # The endpoint that a request is for: the one that asks for the most of what it is given,
+    # and of a part before the plain load that it can share one with.
     def meant(got, sent)
-      ops = { "open" => { "op" => "create" }, "load" => { "op" => "load" } }.merge(@facts.slice(*U::ROLES))
+      ops = facts.slice(*U::ROLES).merge("open" => { "op" => "create" }, "load" => { "op" => "load" })
       asks = ->(point) { (point["select"] || {})["exist"] || [] }
       ops.flat_map { |role, op| U.points_of(@entity, op).map { |point| [role, op, point, given(got, point, sent)] } }
         .select { |_, _, point, args| !args.nil? && asks.call(point).all? { |name| !args[name].nil? } }
@@ -223,11 +273,11 @@ module ProjectNameBinaryFarParts
     # Takes a part, or answers the link that its bytes are to go to.
     def take(got, point, args, upload, pieces)
       n = @lock.synchronize { @count += 1 }
-      record = kind["complete"] || kind["apart"] ? { "id" => "part-#{n}" } : upload.record.dup
-      U.texts_of((@facts["complete"] || {})["item"]).reject { |path| path.match?(/[{:]/) || path == "id" }
+      record = (kind["complete"] || kind["apart"] ? { "id" => "part-#{n}" } : upload.record).merge(@more)
+      U.texts_of((facts["complete"] || {})["item"]).reject { |path| path.match?(/[{:]/) || path == "id" }
         .each { |path| H.place(record, path, "value-#{n}") }
       if kind["bytes"] == "link"
-        fact = point["links"].find { |one| one["dir"] == "write" && @facts["part"]["bytes"]["slot"] == one["slot"] }
+        fact = point["links"].find { |one| one["dir"] == "write" && facts["part"]["bytes"]["slot"] == one["slot"] }
         path = "/parts/#{n}?sig=#{H.signature(n)}"
         @places[path] = [upload, args, record.dup]
         H.place(record, fact["url"], @far + path)
@@ -254,15 +304,12 @@ module ProjectNameBinaryFarParts
         piece.bytesize
       end
       offset = bytes.nil? ? upload.parts.sum(&:size) : FILE.index(bytes)
-      number = (@facts["part"]["first"] || 1) + (offset / @part)
+      part, complete = facts.values_at("part", "complete")
+      number = (part["first"] || 1) + (offset / @part)
       values = { "number" => number, "offset" => offset, "size" => size,
-        "range" => "bytes #{offset}-#{offset + size - 1}/#{@size}" }
-      sums.each { |name, sum| values.merge!(name => [sum.digest].pack("m0"), "#{name}:hex" => sum.hexdigest) }
-      (@facts["part"]["fields"] || {}).select { |_, text| text.include?("{") }.each do |name, text|
-        want = U.value_of(text, values, nil).to_s
-        @wrong << "the #{name} of part #{number} is #{args[name]}, not #{want}" if want != args[name].to_s
-      end
-      item = (@facts["complete"] || {})["item"]
+        "range" => "bytes #{offset}-#{offset + size - 1}/#{@size}" }.merge(sums_of(sums))
+      stated("part", part, args, values)
+      item = (complete || {})["item"]
       tags = U.texts_of(item).select { |path| path.start_with?("header:") }.to_h { |path| [path[7..], "\"tag-#{number}\""] }
       at = ->(path) { path.start_with?("header:") ? tags[path[7..]] : U.value_of(path, values, record) }
       entry = item.nil? ? record : item.is_a?(String) ? at.call(item) : item.transform_values(&at)
@@ -270,17 +317,20 @@ module ProjectNameBinaryFarParts
       tags
     end
 
-    # The API lists its parts in records of its own, with their tags bare of quotes.
+    # The API lists its parts in records of its own, with their tags bare of quotes, and
+    # without what is null. It gives the number of each only where no completion lists them.
     def listed(part)
-      entry = part.entry.is_a?(Hash) ? part.entry : { "tag" => part.entry }
-      number = (@facts["part"]["first"] || 1) + (part.offset / @part)
-      JSON.parse(JSON.generate({ "no" => number }.merge(entry)).gsub('\"', ""))
+      number = (facts["part"]["first"] || 1) + (part.offset / @part)
+      entry = !kind["list"] ? { "no" => number } : part.entry.is_a?(Hash) ? part.entry.compact : { "tag" => part.entry }
+      JSON.parse(JSON.generate(entry).gsub('\"', ""))
     end
 
     def complete(got, op, point, args, upload)
       parts = upload.held
       right = parts.sum(&:size) == @size && (op["list"].nil? || args[op["list"]] == parts.map(&:entry))
       return got.say(400, JSON_TYPE, '{"reason":"not every part is here"}') unless right
+      sums = SUMS.transform_values { |hash| parts.each_with_object(hash.new) { |part, sum| sum << part.bytes } } if @size <= SIZE
+      stated("complete", op, args, { "size" => @size }.merge(sums_of(sums))) unless sums.nil?
       made = { "title" => "finished" }
       say(got, point, op["entity"].nil? ? upload.record.merge(made) :
         made.merge(U.key_of(op["entity"])["field"] => "made-#{upload.id}"))
@@ -356,6 +406,16 @@ module ProjectNameBinaryFarParts
     end
   end
 
+  add("a stream goes where its whole alone is over limit.buffer, and where its one part is not", "stream") do |_, s|
+    [[PART, SIZE], [PART - 1, 600]].each do |buffer, size|
+      client = s.client({}, {}, { "limit" => { "buffer" => buffer } })
+      ent = s.opened(client)
+      s.size = size
+      ent.send(client.binary.stream(F::Source.new(FILE, size), { "size" => size }))
+      assert FILE.byteslice(0, size) == s.file, size
+    end
+  end
+
   add("each part in a form has the name of the file and its type", of: %w[form]) do |dir, s|
     path = File.join(dir, "tape.wav")
     File.binwrite(path, FILE)
@@ -384,7 +444,7 @@ module ProjectNameBinaryFarParts
       ent.send(FILE)
       again = role == "part" ? s.flow(4) : s.flow + [role]
       assert_equal [again, [PART, PART, 600], true], [s.roles, s.sizes, FILE == s.file]
-      assert_equal SIZE, ent.token["offset"]
+      assert_equal [SIZE, digest_of(FILE)], ent.token.values_at("offset", "sha256")
     end
   end
 
@@ -394,20 +454,48 @@ module ProjectNameBinaryFarParts
     s.says = ->(role, n, got) { role == "part" && [2, 4].include?(n) && got.read && got.say(503) }
     ent.send(client.binary.stream(F::Source.new(FILE), { "size" => SIZE }))
     assert_equal [s.flow(5), true], [s.roles, FILE == s.file]
-    assert_equal [Digest::SHA256.digest(FILE)].pack("m0"), ent.token["sha256"]
+    assert_equal digest_of(FILE), ent.token["sha256"]
   end
 
   add("of a stream, the last part alone goes again once the API has lost it", "stream", :held) do |_, s|
     client = s.client
     tape = -> { client.binary.stream(F::Source.new(FILE), { "size" => SIZE }) }
-    ent = s.opened(client)
-    s.says = ->(role, n, _) { role == "complete" && n == 1 && s.lose(2) }
-    ent.send(tape.call)
-    assert_equal [s.flow + %w[held part complete], true], [s.roles, FILE == s.file]
+    # Also after a completion that failed for now.
+    [1, 2].each do |nth|
+      ent = s.opened(client)
+      s.says = ->(role, n, got) { role == "complete" && (n < nth ? got.read && got.say(500) : n == nth && s.lose(2)) }
+      ent.send(tape.call)
+      assert_equal [s.flow + ["complete"] * (nth - 1) + %w[held part complete], true], [s.roles, FILE == s.file]
+    end
     ent = s.opened(client)
     s.says = ->(role, n, _) { role == "complete" && n == 1 && s.lose(1) }
-    assert_equal 400, refused("binary_parts_incomplete", "stream") { ent.send(tape.call) }.status
+    err = refused("binary_parts_incomplete", "stream") { ent.send(tape.call) }
+    assert_equal [400, "request_status", 400], [err.status, err.cause&.code, err.cause&.status]
     assert_equal s.flow + ["held"], s.roles
+  end
+
+  add("a stream whose parts are all there is asked for its size alone, also where the completion failed",
+      "stream", :complete) do |_, s|
+    token = nil
+    [{}, { "session" => { "attempts" => 1 } }, {}].each do |binary|
+      client = s.client(binary)
+      ent = token.nil? ? s.opened(client) : s.fresh(client).resume(token)
+      s.clear
+      s.says = ->(role, n, got) { role == "complete" && n == 1 && got.read && got.say(500) }
+      tape = client.binary.stream(F::Source.new(FILE), { "size" => SIZE })
+      binary.empty? ? ent.send(tape) : H.refused { ent.send(tape) }
+      parts = token.nil? ? 3 : 0
+      assert_equal [s.flow(parts) + (binary.empty? ? ["complete"] : []), true], [s.roles, FILE == s.file]
+      token = ent.token
+    end
+  end
+
+  add("a part that the API's list gives without what is null is not missing", :held, :list) do |_, s|
+    s.more = { "kind" => "part", "until" => nil }
+    ent = s.opened(s.client)
+    s.says = ->(role, n, _) { role == "complete" && n == 1 && s.lose(1) }
+    ent.send(FILE)
+    assert_equal [s.flow + %w[held part complete], true], [s.roles, FILE == s.file]
   end
 
   add("a stream is let go at each end of its upload, and where that is complete before", "stream") do |_, s|
@@ -449,18 +537,114 @@ module ProjectNameBinaryFarParts
   end
 
   add("progress names the part under way and counts whole parts, and a token fits it") do |_, s|
-    first = U.facts_of(s.entity)["part"]["first"] || 1
+    first = s.facts["part"]["first"] || 1
     ent = s.opened(s.client)
     seen = []
+    tokens = []
     s.says = ->(role, n, got) { role == "part" && n == 2 && got.read && got.say(500) }
     ent.send(FILE, nil, { "progress" => lambda do |p|
-      token = ent.token
+      tokens << (token = ent.token)
       seen << [p["part"], p["attempt"], p["count"], p["total"], token["offset"], (token["parts"] || []).length]
     end })
     kept = ->(n) { s.kind["list"] ? n : 0 }
     parts = [[0, 1], [1, 1], [1, 2], [2, 2]].map { |n, attempt| [first + n, attempt, n * PART, SIZE, n * PART, kept.call(n)] }
     assert_equal parts, seen.reject { |one| one[0].nil? }
     assert_equal [nil, SIZE, SIZE, SIZE, kept.call(3)], seen.last.values_at(0, 2, 3, 4, 5)
+    assert_equal seen.map(&:last), tokens.map { |token| (token["parts"] || []).length }
+  end
+
+  add("a token changes with no upload, and an upload with no token") do |_, s|
+    client = s.client({ "session" => { "attempts" => 1 } })
+    ent = s.opened(client)
+    s.says = ->(role, n, got) { role == "part" && n == 3 && got.read && got.say(500) }
+    H.refused { ent.send(FILE) }
+    spoil = lambda do |token|
+      (token["parts"] || []).each { |part| part.clear if part.is_a?(Hash) }.clear
+      token["match"].clear
+    end
+    token = ent.token
+    text = JSON.generate(token)
+    given = JSON.parse(text)
+    other = s.fresh(client).resume(given)
+    [given, ent.token, other.token].each(&spoil)
+    assert_equal [text, text], [ent, other].map { |one| JSON.generate(one.token) }
+    [other, ent].each do |one|
+      s.clear
+      one.send(FILE)
+      assert_equal [s.flow(1), true, text], [s.roles, FILE == s.file, JSON.generate(token)]
+    end
+  end
+
+  add("what a hook does to the answer of a part that went changes nothing that the completion lists", :complete) do |_, s|
+    told = []
+    client = F.hooked(s.client) do |stage, ctx|
+      told.each(&:clear).clear if stage == "PrePoint"
+      told << ctx.result.resdata if stage == "PreDone" && ctx.result&.resdata.is_a?(Hash)
+    end
+    ent = s.opened(client)
+    told.clear
+    ent.send(FILE)
+    assert_equal [s.flow, true], [s.roles, FILE == s.file]
+  end
+
+  add("explain has the last request of an upload and what ended one, and its control can serve again") do |_, s|
+    control = { "explain" => {} }
+    ent = s.opened(s.client)
+    ent.send(FILE, nil, control)
+    assert_equal ["explain"], control.keys
+    assert control["explain"]["fetchdef"]["url"].end_with?(s.last), s.last
+    ent = s.opened(s.client)
+    s.says = ->(role, _, got) { role == "part" && got.read && got.say(403) }
+    err = H.refused { ent.send(FILE, nil, control) }
+    assert_equal err.message, control["explain"]["err"]["message"]
+    assert_same ent, ent.create(s.opening, control)
+  end
+
+  add("a token names its upload, also where no operation takes the key") do |_, s|
+    s.facts["part"] = s.facts["part"].reject { |name, _| %w[args fields].include?(name) }
+    %w[complete abort held loads].each { |name| s.facts.delete(name) }
+    client = s.client
+    token = s.opened(client).token
+    name = U.key_of(s.entity)["name"]
+    assert_equal [s.uploads.last.id] * 2, [token["match"][name], s.fresh(client).resume(token).match_get[name]]
+  end
+
+  add("an upload that another entity loads goes on with what the path of that load has", :loads) do |_, s|
+    client = s.client
+    s.opened(client)
+    s.loaded(client).send(FILE)
+    assert_equal [s.flow, true], [s.roles, FILE == s.file]
+  end
+
+  add("a size that the upload's record alone states is loaded once, before a part goes", "stream", :loads,
+      more: { "size" => { "part" => PART, "total" => "bytes" } }) do |_, s|
+    s.tells = { "load" => { "bytes" => SIZE } }
+    client = s.client
+    ent = s.opened(client)
+    s.says = ->(role, n, got) { role == "part" && n == 1 && got.read && got.say(500) }
+    ent.send(client.binary.stream(F::Source.new(FILE)))
+    assert_equal [["load", *s.flow(4)], true], [s.roles, FILE == s.file]
+  end
+
+  add("a link is asked for with each part, whatever the upload's own record holds", :reads, :loads, of: %w[link]) do |_, s|
+    part = s.facts["part"]
+    own, = U.points_of(s.entity, { "op" => "load" })
+    kept = own["links"]
+    links = U.points_of(s.entity, part)[0]["links"]
+    url, expires = links.find { |one| one["dir"] == "write" && part["bytes"]["slot"] == one["slot"] }.values_at("url", "expires")
+    good = {}
+    H.place(good, url, s.far + "/parts/none")
+    H.place(good, expires, H.in_future(3600)) unless expires.nil?
+    s.tells = { "open" => good }
+    own["links"] = links
+    args = { "args" => part["fields"].keys.to_h { |name| [name, { "load" => false }] } }
+    bare = { "entity" => nil, "accessor" => nil, "args" => [*part["args"], U.key_of(s.entity)["name"]] }
+    U.stating(s.entity, args.merge("file" => { "part" => PART }, "session" => { "part" => bare })) do
+      s.opened(s.client).send(FILE)
+      assert_equal [s.flow, 3, true], [s.roles, s.took.length, FILE == s.file]
+    end
+  ensure
+    own["links"] = kept
   end
 
   add("a call given up on ends at once, and leaves a token to go on by") do |_, s|
@@ -475,7 +659,7 @@ module ProjectNameBinaryFarParts
       nth = role == "part" ? 2 : 1
       s.says = ->(at, n, got) { [at, n] == [role, nth] && got.read && (how.call(got) || true) && (stop = true) }
       soon { refused("request_aborted") { ent.send(FILE, nil, { "signal" => -> { stop } }) } }
-      assert_equal offset, ent.token["offset"]
+      assert_equal [offset, digest_of(FILE.byteslice(0, offset))], ent.token.values_at("offset", "sha256")
       s.clear
       ent.send(FILE)
       assert_equal [s.flow(offset == PART ? 2 : 0), true], [s.roles, FILE == s.file]
@@ -513,18 +697,35 @@ module ProjectNameBinaryFarParts
 
   add("a plugin that an upload needs is named before any request, and no other is needed") do |_, s|
     needed = ["session-parts", *s.kind["plugins"]]
+    token = s.opened(s.client).token
     %w[session-parts digest indirect].each do |name|
       client = s.client
       ent = s.opened(client)
       client._binary.plugins.delete(name)
-      if needed.include?(name)
-        refused("binary_feature_inactive", name) { ent.send(FILE) }
-        assert_equal [], s.roles
-      else
+      unless needed.include?(name)
         ent.send(FILE)
         assert FILE == s.file
+        next
       end
+      calls = [-> { ent.send(FILE) }]
+      calls += [-> { ent.token }, -> { s.fresh(client).resume(token) }] if name == "session-parts"
+      calls.each { |call| refused("binary_feature_inactive", name, &call) }
+      assert_equal [], s.roles
     end
+  end
+
+  add("a hash that the completion alone states needs its plugin before anything is loaded", "digest", :complete, :loads,
+      more: { "session" => { "complete" => { "fields" => { "x-sum" => "{sha256}" } } },
+              "size" => { "part" => "limits.part" } }) do |_, s|
+    client = s.client
+    ent = s.opened(client)
+    ent.data_set(ent.data_get.reject { |name, _| name == "limits" })
+    digest = client._binary.plugins.delete("digest")
+    refused("binary_feature_inactive", "digest") { ent.send(FILE) }
+    assert_equal [], s.roles
+    client._binary.plugins["digest"] = digest
+    ent.send(FILE)
+    assert_equal [["load", *s.flow], true], [s.roles, FILE == s.file]
   end
 
   add("uploads of one client at once do not mix, and their tokens can be read") do |_, s|
@@ -540,9 +741,30 @@ module ProjectNameBinaryFarParts
     assert_equal [SIZE] * 4, ents.map { |ent| ent.token["offset"] }
   end
 
+  def mock(client)
+    client.features.find { |one| one.get_name == "test" }
+  end
+
   # What the mock has in the slots of each record.
   def slots(client)
-    client.features.find { |one| one.get_name == "test" }.slots
+    mock(client).slots
+  end
+
+  # Runs what a case does as the nth request with a part's bytes comes, whose answer it can
+  # give, and counts those requests.
+  def meeting(client, nth)
+    utility = client.get_root_ctx.utility
+    inner = utility.fetcher
+    count = [0]
+    utility.fetcher = lambda do |ctx, url, fetchdef|
+      part = !fetchdef["body"].nil? && (fetchdef["transfer"] || {})["direction"] == "write"
+      (part && (count[0] += 1) == nth && yield) || inner.call(ctx, url, fetchdef)
+    end
+    count
+  end
+
+  def lost
+    [nil, RuntimeError.new("the connection was lost")]
   end
 
   # And in the slot that an upload is for.
@@ -554,6 +776,11 @@ module ProjectNameBinaryFarParts
 
   def tag_of(bytes)
     "\"#{Digest::SHA256.hexdigest(bytes)[0, 32]}\""
+  end
+
+  # As a token has it.
+  def digest_of(bytes)
+    [Digest::SHA256.digest(bytes)].pack("m0")
   end
 
   add("in test mode a stream goes in parts to the slot that its upload is for, beside another", "stream") do |_, s|
@@ -568,7 +795,7 @@ module ProjectNameBinaryFarParts
   add("in test mode a call of the same operations by hand is answered as any, and changes no upload") do |_, s|
     client = s.offline
     ent = s.opened(client, s.naming("p1"))
-    U.facts_of(s.entity).values_at("part", "complete").compact.select { |op| op["op"] == "create" }.each do |op|
+    s.facts.values_at("part", "complete").compact.select { |op| op["op"] == "create" }.each do |op|
       other = op["entity"].nil? ? s.fresh(client) : client.public_send(op["accessor"])
       named = (op["fields"] || {}).reject { |_, path| path.include?("{") }
         .transform_values { |path| U.inside(ent.data_get, path) }
@@ -584,20 +811,47 @@ module ProjectNameBinaryFarParts
   add("in test mode an upload that is given up as the bytes of a part come is no file", :abort) do |_, s|
     client = s.offline
     ent = s.opened(client, s.naming("p1"))
-    op, action = U.facts_of(s.entity)["abort"].values_at("op", "action")
-    utility = client.get_root_ctx.utility
-    inner = utility.fetcher
-    sent = 0
-    utility.fetcher = lambda do |ctx, url, fetchdef|
-      if !fetchdef["body"].nil? && (fetchdef["transfer"] || {})["direction"] == "write" && (sent += 1) == 2
-        other = s.fresh(client)
-        other.data_set(ent.data_get)
-        other.public_send(op, { "$action" => action }.compact)
-      end
-      inner.call(ctx, url, fetchdef)
+    op, action = s.facts["abort"].values_at("op", "action")
+    meeting(client, 2) do
+      other = s.fresh(client)
+      other.data_set(ent.data_get)
+      other.public_send(op, { "$action" => action }.compact)
+      nil
     end
     refused("binary_session_expired") { ent.send(FILE) }
     assert_equal({}, slots(client))
+  end
+
+  add("in test mode a part that the mock has lost goes again, and no other", :held) do |_, s|
+    client = s.offline
+    ent = s.opened(client, s.naming("p1"))
+    sent = meeting(client, 3) { mock(client).uploads.each_value { |parts| parts[1] = nil } && nil }
+    ent.send(FILE)
+    assert_equal [4, tag_of(FILE)], [sent[0], in_slot(client, ent)["etag"]]
+  end
+
+  add("in test mode an upload is its entity's, and another's with its key changes nothing of it") do |_, s|
+    beside = (U::ACCESSOR.keys - [s.entity]).select { |name| (U.facts_of(name) || {})["dialect"] == "parts" }
+    client = s.offline(["p1"], { "session" => { "attempts" => 1 } })
+    ent = s.opened(client, s.naming("p1"))
+    meeting(client, 2) { lost }
+    H.refused { ent.send(FILE) }
+    beside.each do |name|
+      given = U.opening_of(name, { "file" => { "part" => PART } })
+      client.public_send(U::ACCESSOR[name]).create(given.merge(U.key_of(name)["field"] => ent.data_get[U.key_of(s.entity)["field"]]))
+    end
+    ent.send(FILE)
+    assert_equal tag_of(FILE), in_slot(client, ent)["etag"]
+  end
+
+  add("in test mode what a hook does to an answer changes no record of the mock") do |_, s|
+    told = []
+    client = F.hooked(s.offline) { |stage, ctx| told << ctx.result.resdata if stage == "PreDone" && !ctx.result.nil? }
+    ent = s.opened(client, s.naming("p1"))
+    ent.send(FILE)
+    text = JSON.generate(mock(client).records)
+    told.each { |one| one.clear if one.is_a?(Hash) }
+    assert_equal text, JSON.generate(mock(client).records)
   end
 
   LACKS = U::ACCESSOR.keys.none? { |entity| (U.facts_of(entity) || {})["dialect"] == "parts" } ?
