@@ -1264,10 +1264,40 @@ var uploadTests = []uploadTest{
 		}
 	}},
 
+	{name: "a call that fails leaves the upload as it was", run: func(t *testing.T, s *uploadWorld) {
+		up := s.opened(t, s.client(t, nil, nil, nil), nil)
+		s.refusing(422, "part", 2, 3)
+		if _, err := up.send(tape, nil, nil); 422 != statusOfErr(err) {
+			t.Fatalf("a part is refused: %v", err)
+		}
+		token := told(t, up.token)
+		s.clear()
+		s.refusing(422, "open", 1)
+		_, err := up.ent.Create(merged(s.opening), nil)
+		s.refuses(t, err, "request_status", "422", "open")
+		if now := told(t, up.token); tapePart != asInt(token["offset"]) || jsonText(token) != jsonText(now) {
+			t.Errorf("the token was %v, and is %v", token, now)
+		}
+		s.clear()
+		s.sends(t, "the file", up, tape, nil, s.flow(2))
+	}},
+
 	{name: "an upload that another entity loads goes on with what the path of that load has", needs: []string{"loads"}, run: func(t *testing.T, s *uploadWorld) {
-		client := s.client(t, nil, nil, nil)
+		client, none := s.client(t, nil, nil, nil), map[string]any{}
 		s.opened(t, client, nil)
-		s.sends(t, "the file", s.loaded(t, client), tape, nil, s.flow(3))
+		// The record says nothing of what it was loaded by.
+		for _, name := range argNamesOf(s.entity, uploadOp(s.entity, "load")) {
+			if nil != s.opening[name] {
+				none[name] = nil
+			}
+		}
+		s.tells = map[string]any{"load": none}
+		up := s.loaded(t, client)
+		match := jsonText(up.ent.Match())
+		s.sends(t, "the file", up, tape, nil, s.flow(3))
+		if now := jsonText(up.ent.Match()); match != now {
+			t.Errorf("the match of the entity was %s, and is %s", match, now)
+		}
 	}},
 
 	{name: "a size that the upload's record alone states is loaded once, before a part goes", needs: []string{"stream", "loads"}, more: sizeIn, run: func(t *testing.T, s *uploadWorld) {
@@ -1292,7 +1322,9 @@ var uploadTests = []uploadTest{
 		key, _ := keyOf(s.entity)
 		taken, _ := part["args"].([]any)
 		onUpload(s.entity, map[string]any{"args": args, "file": map[string]any{"part": tapePart}, "session": map[string]any{
-			"part": map[string]any{"entity": nil, "accessor": nil, "args": append(slices.Clone(taken), key)}}}, func() {
+			"part": map[string]any{"entity": nil, "accessor": nil, "args": append(slices.Clone(taken), key)},
+			// The completion then lists each answer whole, but for its link.
+			"complete": map[string]any{"item": nil}}}, func() {
 			s.sends(t, "the file", s.opened(t, s.client(t, nil, nil, nil), nil), tape, nil, s.flow(3))
 			if 3 != len(s.took) {
 				t.Errorf("%d part(s) went to a link", len(s.took))
