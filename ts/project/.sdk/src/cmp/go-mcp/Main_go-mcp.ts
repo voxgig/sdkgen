@@ -3,7 +3,8 @@ import * as Path from 'node:path'
 
 import {
   cmp, each, deriveEntityNames, entityIdField, mcpTools, matchArg, requiredItems, dataArg, idLiteral,
-  consumedTarget, fact, targetFeatures, entitySlots, slotMatchItems, activeArgs,
+  consumedTarget, fact, targetFeatures, entitySlots, fileMethods, slotMatchItems, slotArgsItems, activeArgs,
+  opRequestShape,
   File, Content, Fragment, Slot, packageVersion, MCP_WRITE_OPS,
   credentialIds, optionPath, optionVariables, serverVariableOption, JSON_LANG,
 } from '@voxgig/sdkgen'
@@ -164,12 +165,47 @@ function phrase(items: string[]): string {
 }
 
 
+// Whether a call can move a slot's bytes one way: not where only a record that was
+// answered before holds the link.
+function moves(slot: any, way: 'read' | 'write'): boolean {
+  const link = slot.link?.[way]
+  return null != slot[way] || (null != link && ('' !== link.action || 'load' === link.op))
+}
+
+
+// What the operation that hands out a slot's link takes in its body, but for a name that
+// the slot's own endpoint takes.
+function linkArgs(ent: any, slot: any, way: 'read' | 'write'): string[] {
+  const link = slot.link?.[way]
+  if (null == link) {
+    return []
+  }
+  const pointsOf = (op: string, action: string) =>
+    each(ent.op[op].points).filter((pt: any) => action === String(pt?.q?.['$action'] ?? ''))
+  const points = pointsOf(link.op, link.action)
+  const own = null == slot[way] ? [] : pointsOf(slot[way], slot.action)
+  const placed = [...points, ...own].flatMap((pt: any) => Object.values(activeArgs(pt?.g)).flat())
+    .map((arg: any) => arg?.n)
+  return opRequestShape({ ...ent, op: { ...ent.op, [link.op]: { ...ent.op[link.op], points } } }, link.op).items
+    .filter((it: any) => !it.assumed && null == it.in && !placed.includes(it.name)).map((it: any) => it.name)
+}
+
+
+// A slot's entry in the table that the file calls read.
+function slotEntry(ent: any, slot: any): string {
+  const args = (['read', 'write'] as const).map((way) => ({ way, names: linkArgs(ent, slot, way) }))
+    .filter(({ names }) => 0 < names.length)
+    .map(({ way, names }) => `, ${way}Args: []string{${names.map((name) => JSON.stringify(name)).join(', ')}}`)
+  return `{read: ${moves(slot, 'read')}, write: ${moves(slot, 'write')}${args.join('')}}`
+}
+
+
 // The arguments that a slot needs beside its path, which no other tool tells an agent.
 function slotNeeds(slotted: any[], way: 'read' | 'write'): string {
-  return slotted.flatMap((item: any) => item.slots.filter((slot: any) => null != slot[way]).map((slot: any) => {
-    const inPath = each(item.ent.op[slot[way]].points)
+  return slotted.flatMap((item: any) => item.slots.filter((slot: any) => moves(slot, way)).map((slot: any) => {
+    const inPath = each(item.ent.op[slot[way] ?? slot.link[way].op].points)
       .flatMap((pt: any) => (activeArgs(pt?.g).params || []).map((p: any) => p.n))
-    const names = slotMatchItems(item.ent, slot, way)
+    const names = [...slotMatchItems(item.ent, slot, way), ...slotArgsItems(item.ent, slot, way)]
       .filter((it: any) => !it.optional && !inPath.includes(it.name)).map((it: any) => it.name)
     return 0 === names.length ? '' : '; ' + String(item.ent.name).toLowerCase() +
       ('' === slot.name ? '' : ' ' + slot.name) + ' also needs ' + phrase(names)
@@ -398,12 +434,14 @@ function fileTools(model: any, sdkName: string, slug: string, write: boolean) {
   const binary = targetFeatures(model, sdkName).binary
   const entities = each(getModelPath(model, `main.${KIT}.entity`) || {})
     .filter((ent: any) => null != ent && false !== ent.active)
-  const slotted = entities.map((ent: any) => ({ ent, slots: entitySlots(ent) }))
+  const { links, sessions } = fileMethods(model, model.main[KIT].target[sdkName])
+  const slotted = entities.map((ent: any) => ({ ent, slots: entitySlots(ent, { links, sessions })
+    .filter((slot: any) => moves(slot, 'read') || moves(slot, 'write')) }))
     .filter((item: any) => 0 < item.slots.length)
   const shipped = null != binary && false !== binary.active && 0 < slotted.length
   const fsOn = shipped && true === binary.plugin?.fs?.active
-  const readers = slotted.filter((item: any) => item.slots.some((slot: any) => null != slot.read))
-  const writers = slotted.filter((item: any) => item.slots.some((slot: any) => null != slot.write))
+  const readers = slotted.filter((item: any) => item.slots.some((slot: any) => moves(slot, 'read')))
+  const writers = slotted.filter((item: any) => item.slots.some((slot: any) => moves(slot, 'write')))
   const tools = !fsOn ? [] : [
     ...(0 < readers.length ? [
       { name: slug + '_save_file', kind: 'save', type: 'SaveFileArgs', entities: readers },
@@ -936,7 +974,7 @@ clean:
       () => {
         Slot({ name: 'fileSlots' }, () => Content(files.slotted.map((item: any) =>
           `\t${JSON.stringify(lower(item.ent))}: {\n` + item.slots.map((slot: any) =>
-            `\t\t${JSON.stringify(slot.name)}: {read: ${null != slot.read}, write: ${null != slot.write}},\n`)
+            `\t\t${JSON.stringify(slot.name)}: ${slotEntry(item.ent, slot)},\n`)
             .join('') + '\t},').join('\n')))
         const arg = (field: string, json: string, help: string, type = 'string') =>
           [field, type, `\`json:"${json}" jsonschema:"${tagText(help)}"\``]
@@ -949,9 +987,9 @@ clean:
           arg('Slot', 'slot,omitempty', 'the slot, by entity (empty for the entity\'s own): ' + slotHelp),
           arg('Query', 'query', 'match map naming the record' + slotNeeds(files.slotted, way), 'map[string]any'),
         ]
-        const readers = files.slotted.filter((item: any) => item.slots.some((slot: any) => null != slot.read))
+        const readers = files.slotted.filter((item: any) => item.slots.some((slot: any) => moves(slot, 'read')))
           .map((item: any) => item.ent)
-        const writers = files.slotted.filter((item: any) => item.slots.some((slot: any) => null != slot.write))
+        const writers = files.slotted.filter((item: any) => item.slots.some((slot: any) => moves(slot, 'write')))
           .map((item: any) => item.ent)
         Slot({ name: 'fileArgs' }, () => Content(`// SaveFileArgs is what an agent sends to save a slot into a file.
 type SaveFileArgs struct {

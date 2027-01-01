@@ -33,7 +33,7 @@ func ReadRaw(ctx *core.Context) error {
 				failed.Status = response.Status
 				return failed
 			}
-			if _, err := core.AnsweredFile(ctx, response.Headers, true); nil != err {
+			if _, err := core.AnsweredFile(ctx, response.Headers, true, ""); nil != err {
 				core.LetGo(response.Stream, response.Body)
 				return err
 			}

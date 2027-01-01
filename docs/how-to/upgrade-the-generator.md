@@ -8865,6 +8865,46 @@ the calls. Without `session-parts`, the SDK is as it was.
 In the documents of every target, the example of an operation no longer shows
 the endpoint that ends such an upload, where the operation has another one.
 
+### Move files by a link, and send large ones in pieces, in a `go`, `py`, or `php` SDK
+
+A handle of these SDKs now does what a `ts` or `js` handle does with a file
+that the API keeps elsewhere, or takes in pieces:
+
+- It moves a file
+  [at a link that the API hands out](#move-files-that-your-api-hands-out-links-to-in-a-ts-or-js-sdk).
+- It sends a large file to
+  [an upload session at such a link](#send-a-large-file-to-an-upload-session-that-your-api-hands-out-in-a-ts-or-js-sdk).
+- It sends a large file in
+  [numbered parts](#send-a-large-file-in-numbered-parts-in-a-ts-or-js-sdk).
+
+Each takes the plugins that its part names, off until the project turns them
+on. A `go-cli`, `go-mcp`, or `py-data` package follows such a link where the
+SDK it wraps does.
+
+Without those plugins, four things differ in one of these SDKs with the
+`binary` feature:
+
+- A download that the API answers with `202` and a `Retry-After` header
+  [waits for the file](#expect-a-ts-or-js-download-to-wait-for-a-file-that-is-not-ready),
+  where it failed at once. The `cache` feature stores no such answer.
+- A `put()` with a `resume` option fails with `binary_resume_invalid` where no
+  upload session writes the slot. The option used to have no effect.
+- `send()` on an upload session waits as long as a `Retry-After` header on a
+  `429` or a `503` says, `idle` at most. It used to go on at once.
+- In test mode, an answer holds a link where the model names one, unless the
+  seeded record states its own.
+
+These faults of a file transfer are gone as well:
+
+- In `go` and `py`, the error of a transfer that reached a time limit names
+  the limit, in `Timeout` and `timeout`. The field was empty.
+- In `py` and `php`, `progress` counts the bytes of a file that goes in a
+  form. It counted the form's own text too.
+- In `php`, a fault that test mode simulates inside a file's bytes damages a
+  download alone. It damaged the answer to an upload too.
+- On Python 3.12, a stream that an upload has not read to its end is closed
+  when the call ends. It stayed open as long as the call's error.
+
 ### Expect a stream that breaks or does not fit its `size` to leave no file
 
 An upload from a stream could leave a part of a file, or an empty one, on a

@@ -1,25 +1,34 @@
 import {
-  fileExampleText, entitySlots, slotMedia, fileCallItems, slotMatchItems, sessionMatchItems, litString,
-  entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName, camelify,
-  fact, optionPath,
+  fileExampleText, entitySlots, slotMedia, fileCallItems, slotMatchItems, slotArgsItems, sessionMatchItems,
+  litString, entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName, camelify,
+  fact, optionPath, slotsInSession,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
 import { KIT, getModelPath } from '@voxgig/apidef'
 
-import { exampleLiteral, goObject, quickOptions } from './utility_go'
+import { exampleLiteral, goEntries, goObject, quickOptions } from './utility_go'
 
 import { LANG, goModule, goAccessor } from './Language_go'
 
 
 // The names the file examples declare or call, which the entity's variable must not take.
-const LOCALS = ['any', 'byte', 'client', 'content', 'context', 'created', 'entity', 'err', 'errors',
+const LOCALS = ['any', 'byte', 'client', 'content', 'context', 'created', 'ended', 'entity', 'err', 'errors',
   'failed', 'fmt', 'handle', 'head', 'info', 'len', 'nil', 'panic', 'resumed', 'sdk', 'source', 'string',
   'token', 'true']
 
+// What the create of an upload session calls the size of the whole file.
+const FILE_SIZE = /^(?:(?:file|total|content)_)?(?:size|bytes|length)$/
+
 
 type Item = { name: string, code: string, value: any }
+
+
+function varName(name: string, ...taken: string[]): string {
+  const camel = camelify(name)
+  return fileExampleVarName(camel.charAt(0).toLowerCase() + camel.slice(1), LANG, [...LOCALS, ...taken])
+}
 
 
 // A literal exampleLiteral writes, as data.
@@ -45,17 +54,25 @@ function mapLiteral(items: Item[]): string {
 }
 
 
+function optionsLiteral(options: [string, string][]): string {
+  return 0 === options.length ? 'nil' :
+    'map[string]any{' + options.map(([name, code]) => name + ': ' + code).join(', ') + '}'
+}
+
+
 const CHECK = 'if err != nil {\n    panic(err)\n}\n'
 
 
 // The entity's files as this target's reference and README show them.
 function fileLang(model: any, ent: any, target: any): FileLang {
-  const { feature, plugins } = fileMethods(model, target)
+  const { feature, plugins, links, sessions, parts } = fileMethods(model, target)
   const Name = model.const.Name
-  const slots = entitySlots(ent)
-  const camel = camelify(ent.name)
-  const eVar = fileExampleVarName(camel.charAt(0).toLowerCase() + camel.slice(1), LANG, LOCALS)
+  const slots = entitySlots(ent, { links, sessions })
+  const eVar = varName(ent.name)
   const cls = entityClassName(ent, entityCollection(model))
+  const session = entitySession(ent, { parts })
+  const sentCls = session && 'complete' in session && null != session.complete?.entity ?
+    entityClassName({ name: session.complete.entity }, entityCollection(model)) : cls
   const handle = (slot: string) => eVar + '.Binary(' + ('' === slot ? '' : litString(LANG, slot)) + ')'
   // What the page's first example shows of the credential.
   const showKey = fact(model.main[KIT], 'quick').readme.key
@@ -77,15 +94,20 @@ function fileLang(model: any, ent: any, target: any): FileLang {
       `"${gomodule}/entity"`].map((spec) => '    ' + spec + '\n').join('') + ')\n\n'
   const digest = plugins.includes('digest')
   const base = Name + 'EntityBase'
+  // What the operation that answers with a slot's link takes besides the match.
+  const args = (slot: any, way: 'read' | 'write'): [string, string][] => {
+    const items = exampleItems(ent, slotArgsItems(ent, slot, way))
+    return 0 === items.length ? [] : [['"args"', mapLiteral(items)]]
+  }
 
-  const reader = slots.find((s: any) => null != s.read)
-  const writer = slots.find((s: any) => null != s.write)
+  const reader = slots.find((s: any) => shows(s, 'read'))
+  const writer = slots.find((s: any) => shows(s, 'write'))
 
   const read = null == reader ? undefined : imports('context', 'fmt') + opened + matched(reader, 'read') +
     (feature ?
       'handle := ' + handle(reader.name) + '\n' +
       'head, err := handle.Bytes(context.Background(), map[string]any{\n' +
-      '    "range": map[string]any{"start": 0, "length": 4},\n' +
+      goEntries([['"range"', 'map[string]any{"start": 0, "length": 4}'], ...args(reader, 'read')], '    ') +
       '}, nil)\n' + CHECK +
       'info, err := handle.Info()\n' + CHECK +
       'fmt.Println(len(head), info)' :
@@ -93,25 +115,56 @@ function fileLang(model: any, ent: any, target: any): FileLang {
       'fmt.Println(len(content))')
 
   const writeType = null == writer ? undefined : slotMedia(ent, writer).write
+  const putOptions: [string, string][] = null == writer ? [] : null == writer.write ? args(writer, 'write') :
+    feature && digest ? [['"digest"', '"sha-256"']] : []
   const write = null == writer ? undefined : imports('context') + opened + matched(writer, 'write') +
     'source := client.Binary.Bytes([]byte{1, 2, 3, 4}, ' +
-    (null == writeType ? 'nil' : 'map[string]any{"type": ' + litString(LANG, writeType) + '}') + ')\n' +
+    (null == writeType || writeType.includes('*') ? 'nil' :
+      'map[string]any{"type": ' + litString(LANG, writeType) + '}') + ')\n' +
     'if _, err := ' + handle(writer.name) + '.Put(context.Background(), source, ' +
-    (feature && digest ? 'map[string]any{"digest": "sha-256"}' : 'nil') + ', nil); err != nil {\n' +
+    optionsLiteral(putOptions) + ', nil); err != nil {\n' +
     '    panic(err)\n' +
+    '}'
+
+  // An upload in a session goes on by its token where it fails, but never after the
+  // bytes of another. A slot with no other write shows it best.
+  const opens = slotsInSession(slots)
+  const uploads = opens.filter((s: any) => shows(s, 'write'))
+  const uploader = uploads.find((s: any) => null == s.write) ?? uploads[0]
+  const given = null == uploader ? [] : args(uploader, 'write')
+  const upload = null == uploader ? undefined : imports('context', 'errors') + opened + matched(uploader, 'write') +
+    (null == uploader.write ? '' : '// Content above ' + uploader.max + ' bytes goes in an upload session.\n') +
+    'content := client.Binary.Bytes([]byte{1, 2, 3, 4}, nil)\n' +
+    'handle := ' + handle(uploader.name) + '\n' +
+    'if _, err := handle.Put(context.Background(), content, ' + optionsLiteral(given) + ', nil); err != nil {\n' +
+    '    token, _ := handle.Token()\n' +
+    '    if nil == token {\n' +
+    '        panic(err)\n' +
+    '    }\n' +
+    '    // Bytes of an earlier upload are in the session.\n' +
+    '    var failed *sdk.' + Name + 'Error\n' +
+    '    if errors.As(err, &failed) && "binary_session_conflict" == failed.Code {\n' +
+    '        if ended := client.Binary.Abort(context.Background(), token, nil); ended != nil {\n' +
+    '            panic(ended)\n' +
+    '        }\n' +
+    '        panic(err)\n' +
+    '    }\n' +
+    '    if _, err := handle.Put(context.Background(), content, map[string]any{"resume": token}, nil); err != nil {\n' +
+    '        panic(err)\n' +
+    '    }\n' +
     '}'
 
   const file = litString(LANG, ent.name + '.bin')
   const resume = null == reader ? undefined : imports('context', 'errors') + opened + matched(reader, 'read') +
     'handle := ' + handle(reader.name) + '\n' +
-    'if _, err := handle.Save(context.Background(), ' + file +
-    ', map[string]any{"keepPartial": true}, nil); err != nil {\n' +
+    'if _, err := handle.Save(context.Background(), ' + file + ', ' +
+    optionsLiteral([['"keepPartial"', 'true'], ...args(reader, 'read')]) + ', nil); err != nil {\n' +
     '    var failed *sdk.' + Name + 'Error\n' +
     '    if !errors.As(err, &failed) || nil == failed.Resume {\n' +
     '        panic(err)\n' +
     '    }\n' +
-    '    if _, err := handle.Save(context.Background(), ' + file +
-    ', map[string]any{"resume": failed.Resume}, nil); err != nil {\n' +
+    '    if _, err := handle.Save(context.Background(), ' + file + ', ' +
+    optionsLiteral([['"resume"', 'failed.Resume'], ...args(reader, 'read')]) + ', nil); err != nil {\n' +
     '        panic(err)\n' +
     '    }\n' +
     '}'
@@ -128,15 +181,26 @@ function fileLang(model: any, ent: any, target: any): FileLang {
       '`{ "slot", "direction", "count", "total", "attempt", "restarted" }` at most every 100 ms ' +
       'and once at the end.' : '.'),
     read,
-    write,
+    write: null == uploader?.write && uploader === writer ? upload : write,
+    far: '`client.Binary.Link(url, nil)`',
+    farOptions: 'In place of the `nil` it takes `"method"`, an upload\'s own (`PUT` when absent), `"headers"`, ' +
+      'the file\'s media `"type"`, its `"digest"`, which a download verifies, and `"expires"`, the time ' +
+      'when the link ends.',
+    upload: !sessions?.length ? undefined : {
+      resume: '`"resume"`',
+      abort: '`client.Binary.Abort(gctx, token, nil)`',
+      far: '`"session"`',
+      example: upload,
+    },
     resumeOption: {
       keep: '`"keepPartial": true`',
       resume: '`"resume"`',
       error: 'the `Resume` field of the `*' + Name + 'Error`',
     },
     resume,
-    session: sessionMethods(cls),
-    sessionExample: sessionExample(model, ent, eVar, cls, imports('context') + opened),
+    session: sessionMethods(cls, session, sentCls),
+    sessionExample: sessionExample(ent, eVar, cls,
+      imports('context', ...('parts' === session?.dialect ? ['fmt'] : [])) + opened, parts),
     methods: {
       bytes: {
         name: '`Bytes()`',
@@ -153,14 +217,19 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         returns,
         desc: 'Sends a source as the content, and returns the entity.' + (feature ?
           ' Options: `"ifMatch"`, `"ifNoneMatch"`' + (digest ?
-            ', and `"digest"` (`"sha-256"` or `"sha-512"`).' : '.') : ''),
+            ', and `"digest"` (`"sha-256"` or `"sha-512"`)' + (slots.some((s: any) => null != s.link?.write) ?
+              ', which an upload by a link refuses.' : '.') : '.') : '') + (0 === opens.length ? '' :
+          ' An upload session also takes `"resume"` (a token of `Token()`), `"chunk"` (the most bytes of ' +
+          'one append) and `"size"` (for a source that does not know its own).'),
       },
       info: {
         name: '`Info()`',
         sig: 'Info()',
         returns: '(map[string]any, error)',
         desc: 'What the server said of this slot\'s last completed transfer: `"status"`, ' +
-          '`"name"`, `"size"`, `"type"`, `"etag"`, `"digest"` and `"range"`, each where it said it.',
+          '`"name"`, `"size"`, `"type"`, `"etag"`, `"digest"` and `"range"`, each where it said it.' +
+          (0 === opens.length ? '' : ' Where the last answer of an upload session was JSON, `"answer"` ' +
+            'holds it as it came.'),
       },
       stream: {
         name: '`Stream()`',
@@ -201,31 +270,60 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         name: '`Token()`',
         sig: 'Token()',
         returns: '(map[string]any, error)',
-        desc: 'The resume token of this slot\'s last download kept partial, as plain data, ' +
-          'if any.',
+        desc: 0 === opens.length ? 'The resume token of this slot\'s last download kept partial, ' +
+          'as plain data, if any.' : 'The resume token that this slot kept last, as plain data: of an ' +
+          'upload session, while an upload runs and after one that failed' +
+          (plugins.includes('resume') ? ', or of a download kept partial.' : '.'),
+      },
+      link: {
+        name: '`Link()`',
+        sig: 'Link(' + ctx + 'way string, opts, ctrl map[string]any)',
+        returns: '(map[string]any, error)',
+        desc: 'The link to read or to write the slot by, as `way` says (`"read"` or `"write"`), for a ' +
+          'program that moves the bytes itself: its `"url"`, `"method"` and `"headers"`, and in ' +
+          '`"expires"` an ISO time, where the API states one. A form that takes the file has ' +
+          '`"fields"`, and in `"file"` the name of the part that holds it. ' +
+          (0 === opens.length ? '' : 'Where the link opens an upload session, `"session"` names its ' +
+            'protocol and there is no `"method"`. ') + 'Where an operation ends the upload, ' +
+          '`"complete"` holds what it takes. No byte moves, and the link is a secret. Option: `"args"`.',
       },
     },
   }
 }
 
 
-function sessionMethods(cls: string): FileLang['session'] {
+// Whether an example can move a slot's bytes: not where only a record that an operation
+// answered with before holds the link.
+function shows(slot: any, way: 'read' | 'write'): boolean {
+  const link = slot.link?.[way]
+  return null != slot[way] || (null != link && ('' !== link.action || 'load' === link.op))
+}
+
+
+function sessionMethods(cls: string, session: any, sentCls: string): FileLang['session'] {
+  const inParts = 'parts' === session?.dialect
+  const { complete } = session ?? {}
   return {
     send: {
       name: '`Send()`',
       sig: 'Send(gctx context.Context, source any, opts, ctrl map[string]any)',
-      returns: '(*' + cls + ', error)',
-      desc: 'Sends a source from the offset the server holds, in appends of at most the ' +
-        'feature\'s `session.chunk` bytes, and returns the entity. The context and the control ' +
-        'are the handle\'s: the cancellation, and `"progress"`.',
+      returns: '(*' + sentCls + ', error)',
+      desc: (!inParts ? 'Sends a source from the offset the server holds, in appends of at most the ' +
+        'feature\'s `session.chunk` bytes, and returns the entity.' :
+        'Sends a source in parts, ' + (null == complete ? 'and returns the entity.' :
+          'completes the upload, and returns ' + (null == complete.entity ?
+            'the entity, which then holds what the completion answered.' :
+            'the `' + complete.accessor + '` that the completion answered.'))) +
+        ' The context and the control are the handle\'s: the cancellation, and `"progress"`' +
+        (inParts ? ', which is told the number of the `"part"` in flight as well.' : '.'),
     },
     token: {
       name: '`Token()`',
       sig: 'Token()',
       returns: '(map[string]any, error)',
       desc: 'Plain data that resumes this session in another client or process: the entity, ' +
-        'its match, the offset, the size, and the session URL where the server gave one. It is ' +
-        'a capability, registered as a secret.',
+        'its match, the offset, the size, and ' + (inParts ? 'what the upload needs of the parts sent.' :
+        'the session URL where the server gave one.') + ' It is a capability, registered as a secret.',
     },
     resume: {
       name: '`Resume()`',
@@ -238,21 +336,27 @@ function sessionMethods(cls: string): FileLang['session'] {
 }
 
 
-// A session opened by its create, sent, and on failure resumed from its token.
-function sessionExample(model: any, ent: any, eVar: string, cls: string,
-  opened: string): string | undefined {
-  if (null == entitySession(ent) || null == ent.op?.create) {
+// A session opened by its create, sent, and on failure resumed from its token. One in
+// parts shows its answer, which can be a record of another entity.
+function sessionExample(ent: any, eVar: string, cls: string, opened: string,
+  parts: any): string | undefined {
+  const session = entitySession(ent, { parts })
+  if (null == session || null == ent.op?.create) {
     return undefined
   }
   const items = exampleItems(ent, fileCallItems(ent, 'create'))
-    .map((it) => 'size' === it.name ? { ...it, code: '4', value: 4 } : it)
-  const held = exampleItems(ent, sessionMatchItems(ent))
+    .map((it) => '1' === it.code && FILE_SIZE.test(it.name) ? { ...it, code: '4', value: 4 } : it)
+  const held = exampleItems(ent, sessionMatchItems(ent, { parts }))
+  const inParts = 'part' in session
+  const done = varName(inParts ? session.complete?.entity ?? 'done' : 'done', eVar)
+  const sends = (on: string) => on + '.Send(context.Background(), content, nil, nil)'
   return opened +
     'content := client.Binary.Bytes([]byte{1, 2, 3, 4}, nil)\n' +
     'created, err := client.' + goAccessor(ent.Name) + '(nil).Create(' + mapLiteral(items) + ', nil)\n' + CHECK +
     eVar + ' := created.(*entity.' + cls + ')\n' +
     (0 === held.length ? '' : eVar + '.Match(' + mapLiteral(held) + ')\n') + '\n' +
-    'if _, err := ' + eVar + '.Send(context.Background(), content, nil, nil); err != nil {\n' +
+    (inParts ? done + ', err := ' + sends(eVar) + '\nif err != nil {\n' :
+      'if _, err := ' + sends(eVar) + '; err != nil {\n') +
     '    token, err := ' + eVar + '.Token()\n' +
     '    if err != nil {\n' +
     '        panic(err)\n' +
@@ -261,10 +365,10 @@ function sessionExample(model: any, ent: any, eVar: string, cls: string,
     '    if err != nil {\n' +
     '        panic(err)\n' +
     '    }\n' +
-    '    if _, err := resumed.Send(context.Background(), content, nil, nil); err != nil {\n' +
+    '    if ' + (inParts ? done + ', err = ' : '_, err := ') + sends('resumed') + '; err != nil {\n' +
     '        panic(err)\n' +
     '    }\n' +
-    '}'
+    '}' + (inParts ? '\nfmt.Println(' + done + '.Data())' : '')
 }
 
 
@@ -285,22 +389,22 @@ function fileSeed(model: any, entities: any[], target: any): {
 } {
   const entity: Record<string, any> = {}
   const binary: Record<string, any> = {}
-  const { plugins } = fileMethods(model, target)
+  const { plugins, links, sessions } = fileMethods(model, target)
   const resumes = plugins.includes('fs') && plugins.includes('resume')
   const content = resumes ? 'Example file content, long enough to break and resume a download.' :
     'Example file content.'
   for (const ent of entities) {
-    const slots = entitySlots(ent)
+    const slots = entitySlots(ent, { links, sessions })
     if (0 === slots.length) {
       continue
     }
     const record: Record<string, any> = {}
     const held: Record<string, any> = {}
     for (const s of slots) {
-      if (null != s.write) {
+      if (shows(s, 'write')) {
         exampleItems(ent, slotMatchItems(ent, s, 'write')).forEach((it) => { record[it.name] = it.value })
       }
-      if (null != s.read) {
+      if (shows(s, 'read')) {
         exampleItems(ent, slotMatchItems(ent, s, 'read')).forEach((it) => { record[it.name] = it.value })
       }
       held['' === s.name ? '$body' : s.name] = {

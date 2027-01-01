@@ -1972,11 +1972,11 @@ await client.Invoice().remove({ id: 'i1' }, { actor: 'user:42' })
 
 A record is
 `{ seq, ts, actor, entity, op, outcome, status, correlationId }`, plus
-`action` when the call named a [custom action](#operation-keys). In `ts`
-and `js` the record of a file transfer also holds `slot`, the slot's name, and
-`bytes`, the count of bytes it moved, and `via: 'link'` where
-[a link](#files-behind-a-link) moved them. A plain operation's record holds
-none of these, and no record ever holds the bytes themselves.
+`action` when the call named a [custom action](#operation-keys). The record
+of a file transfer also holds `slot`, the slot's name, and `bytes`, the count
+of bytes it moved, and `via: 'link'` where [a link](#files-behind-a-link)
+moved them. A plain operation's record holds none of these, and no record ever
+holds the bytes themselves.
 
 **Notes.** Exactly one record per operation: a `PreDone` followed by
 `PreUnexpected` on a non-2xx does not double-log. The mark that says so is
@@ -2797,8 +2797,8 @@ await cover.save('./cover.png')                                 // fs plugin
 await cover.put(content, { args: { size: content.length } })
 ```
 
-**Targets.** The targets that move files by a link are `ts` and `js`. They are
-also those that send a file to an
+**Targets.** The targets that move files by a link are `ts`, `js`, `go`, `py`,
+and `php`. They are also those that send a file to an
 [upload session at a link](#an-upload-session-at-a-link), that send an
 [upload in parts](#uploads-in-parts), and that wait for
 [a file that is not ready](#a-file-that-is-not-ready).

@@ -58,7 +58,7 @@ func (f *TimeoutFeature) withTimeout(ctx *core.Context, url string, fetchdef map
 	inner core.FetcherFunc) (any, error) {
 
 	ms := foptInt(f.options, "ms", 30000)
-	if ms <= 0 || isTransfer(ctx, fetchdef) {
+	if ms <= 0 || nil != core.RequestTransfer(ctx, fetchdef) {
 		// A file transfer is timed by the core fetcher's connect and idle limits.
 		return inner(ctx, url, fetchdef)
 	}
@@ -205,11 +205,4 @@ func (f *TimeoutFeature) track(ms int) {
 	f.Count++
 	f.Ms = ms
 	f.mu.Unlock()
-}
-
-func isTransfer(ctx *core.Context, fetchdef map[string]any) bool {
-	if transfer, ok := fetchdef["transfer"].(*core.Transfer); ok && nil != transfer {
-		return true
-	}
-	return nil != ctx && nil != ctx.Transfer
 }

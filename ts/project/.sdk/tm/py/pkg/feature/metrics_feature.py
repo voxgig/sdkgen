@@ -92,6 +92,9 @@ class ProjectNameMetricsFeature(ProjectNameBaseFeature):
                 for bucket in (metrics["total"], op_bucket):
                     tally = bucket.setdefault("bytes", {"read": 0, "written": 0})
                     tally[way] += moved["bytes"]
+            if moved is not None and "link" == moved.get("via"):
+                for bucket in (metrics["total"], op_bucket):
+                    bucket.setdefault("via", {"link": 0})["link"] += 1
 
             # The sink reads copies taken under the lock.
             counted = copy.deepcopy(metrics) if callable(sink) else None

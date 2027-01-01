@@ -18,4 +18,6 @@ type Control struct {
 	Accept string
 	// Headers for this call alone, over the client's headers option.
 	Headers map[string]any
+	// Takes what the call was answered, where a loop of the SDK makes it.
+	Heard *Heard
 }

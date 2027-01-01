@@ -18,15 +18,24 @@ import (
 	"sync"
 	"time"
 
+	vs "github.com/voxgig/struct"
+
 	"GOMODULE/core"
 	"GOMODULE/utility"
 )
 
-// An upload session's driver: Send is a loop over the entity's own
-// operations, reading the offset and appending from it in chunks, each one
-// run of the pipeline; the dialect's plugin says what goes on the wire.
+// The plugin that speaks each dialect.
+var sessionPlugins = map[string]string{"tus": "session-tus", "ietf": "session-rufh",
+	"graph": "session-graph", "google": "session-google"}
 
-var sessionPlugins = map[string]string{"tus": "session-tus", "ietf": "session-rufh"}
+func sessionPlugin(dialect any) string {
+	name, _ := dialect.(string)
+	return sessionPlugins[name]
+}
+
+// An upload in parts is reached by its entity's operations alone, and never at a link.
+const partsDialect = "parts"
+const partsName = "session-parts"
 
 const sessionChunk = 8388608
 
@@ -38,6 +47,12 @@ const sessionTokenKind = "session"
 const appendFloor = 1024
 
 var sessionDigest = regexp.MustCompile(`^[A-Za-z0-9+/]{43}=$`)
+
+// The SDK's own refusals, which another request would meet again.
+var ownRefusal = regexp.MustCompile(`^(?:binary|cost|fetch|hmac|spec|url)_`)
+
+// Begins the path of a value that stands in a header of the answer.
+const headerPath = "header:"
 
 // A session dialect, as the feature reads its plugin: the methods alone, over
 // header maps with lowercased names.
@@ -63,6 +78,39 @@ type sessionDef struct {
 	offset  string
 }
 
+// How the loop reaches a session. The call is what its messages name; signals
+// says whether the dialect tells when an upload is complete. Each append but
+// the last is a multiple of grain, and none is over most, where they are set;
+// full says that the dialect has no empty append, and cut is the way's own say
+// in the size of each append but the last.
+type sessionWay struct {
+	ctx     *core.Context
+	call    string
+	signals bool
+	grain   int64
+	most    int64
+	full    bool
+	cut     func(size int64, chunk int64) (int64, error)
+	offset  func() (*sessionRead, error)
+	append  func(cursor *sourceCursor, offset int64, length int64, final bool) sessionSaid
+	// Told of each offset that the loop goes on from, where it is set.
+	keep func(state *sessionState)
+}
+
+// What an append's answer says of the session: its refusal as err, and as
+// after the time that the refusal asks to wait. A refusal that ends the upload is
+// one that another append would meet again.
+type sessionSaid struct {
+	offset      int64
+	hasOffset   bool
+	unfit       bool
+	complete    bool
+	hasComplete bool
+	err         error
+	after       string
+	ends        bool
+}
+
 func sessionDefOf(def map[string]any) sessionDef {
 	out := sessionDef{offset: "load"}
 	out.dialect, _ = def["dialect"].(string)
@@ -86,6 +134,16 @@ type sessionState struct {
 	sha256    string
 	resumed   bool
 	refused   int
+	// What Send() resolved to, once an upload in parts is complete.
+	answer core.Entity
+	// The record that such an upload is, the arguments that found it, and what of
+	// the body that opened it another operation requires as well; then the size of
+	// each part but the last, and what the completion lists of each.
+	of    string
+	given map[string]any
+	sent  map[string]any
+	part  int64
+	parts []any
 }
 
 type sessionHolder interface {
@@ -104,6 +162,43 @@ func sessionStateOf(entity any) *sessionState {
 		holder.SetBinarySession(state)
 	}
 	return state
+}
+
+// The body of the plugin for uploads in parts stands in this package, as the
+// indirect plugin's does, and for the same reason. Nil where the SDK is generated
+// without it.
+type partsPlugin interface {
+	Way(to *partsSending) *sessionWay
+	// The state of the entity that an operation has just answered.
+	Found(ctx *core.Context, state *sessionState) *sessionState
+	// The state of the record that the entity stands for now.
+	Counted(entity core.ProjectNameEntityBase, ctx *core.Context, state *sessionState) *sessionState
+	// What resumes the upload, and its key.
+	Token(entity core.ProjectNameEntityBase, ctx *core.Context, state *sessionState) (map[string]any, any)
+	Resume(entity core.ProjectNameEntityBase, ctx *core.Context, token map[string]any, state *sessionState,
+		invalid func(why string) error) (core.Entity, *sessionState, any, error)
+	Far() core.PartsFar
+}
+
+var parts partsPlugin
+
+func (f *BinaryFeature) parts() partsPlugin {
+	if nil == f.plugins[partsName] {
+		return nil
+	}
+	return parts
+}
+
+// One Send() of an upload in parts, as its plugin is handed it.
+type partsSending struct {
+	f        *BinaryFeature
+	gctx     context.Context
+	ctx      *core.Context
+	entity   core.ProjectNameEntityBase
+	state    *sessionState
+	source   core.BinarySourceBase
+	transfer *core.Transfer
+	ctrl     map[string]any
 }
 
 // A whole number within a safe integer, at least 0; JSON's numbers are float64.
@@ -148,9 +243,14 @@ func codeOf(err error) string {
 	return ""
 }
 
-func sessionGone(ctx *core.Context, status int) error {
+// sent says that the file's last bytes went to the session before.
+func sessionGone(ctx *core.Context, status int, sent bool) error {
+	why := ""
+	if sent {
+		why = " The last bytes of the file had been sent to it, so the file may have arrived."
+	}
 	err := ctx.MakeError("binary_session_expired", "The upload session is gone (HTTP "+
-		strconv.Itoa(status)+"): it expired or was abandoned; open a new one.")
+		strconv.Itoa(status)+"): it expired or was abandoned; open a new one."+why)
 	err.Status = status
 	return err
 }
@@ -162,7 +262,8 @@ func sessionConflict(ctx *core.Context, why string) error {
 }
 
 func sessionUnfit(ctx *core.Context) error {
-	return sessionConflict(ctx, "answered an offset or a length that does not fit a safe integer")
+	return sessionConflict(ctx, "answered no offset that can be read, or an offset or a length "+
+		"that does not fit a safe integer")
 }
 
 func sessionSpent(ctx *core.Context) error {
@@ -268,6 +369,10 @@ func (p *prefix) feed(at int64, chunk []byte) {
 func (p *prefix) settle(c *sourceCursor, offset int64) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if offset == p.at {
+		p.run, p.runAt = cloneHash(p.base), offset
+		return true, nil
+	}
 	if offset != p.runAt {
 		if !c.replayable() {
 			return false, nil
@@ -314,9 +419,18 @@ type sourceCursor struct {
 	ctx    *core.Context
 	source core.BinarySourceBase
 	prefix *prefix
+	// Each takes every byte once and in order, however often it is read.
+	taps   []hash.Hash
+	tapped int64
+	held   *heldAppend
 	reader io.ReadCloser
 	at     int64
 	failed bool
+}
+
+type heldAppend struct {
+	at    int64
+	bytes []byte
 }
 
 func (c *sourceCursor) replayable() bool {
@@ -348,6 +462,69 @@ func (c *sourceCursor) open(start int64, length int64) (io.ReadCloser, error) {
 		return nil, sessionSpent(c.ctx)
 	}
 	return &sliceReader{cursor: c, inner: c.reader, at: start, left: length}, nil
+}
+
+// The bytes of one append, which are kept until those of another are asked for.
+func (c *sourceCursor) hold(start int64, length int64) ([]byte, error) {
+	if held := c.held; nil != held && start == held.at && length == int64(len(held.bytes)) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if nil != c.prefix {
+			c.prefix.feed(start, held.bytes)
+		}
+		return held.bytes, nil
+	}
+	c.held = nil
+	data := make([]byte, length)
+	if 0 < length {
+		rc, err := c.open(start, length)
+		if nil == err {
+			_, err = io.ReadFull(rc, data)
+			rc.Close()
+		}
+		if nil != err {
+			return nil, core.BinaryError(c.ctx, err)
+		}
+	}
+	c.held = &heldAppend{at: start, bytes: data}
+	return data, nil
+}
+
+// Whether an append from this offset can be made again.
+func (c *sourceCursor) again(at int64) bool {
+	return c.replayable() || (nil != c.held &&
+		(at == c.held.at || at == c.held.at+int64(len(c.held.bytes))))
+}
+
+// The digest of the bytes before an offset, for as long as one can be kept.
+func (c *sourceCursor) settled(at int64) (string, error) {
+	if nil == c.prefix {
+		return "", nil
+	}
+	kept, err := c.prefix.settle(c, at)
+	if nil != err {
+		return "", err
+	}
+	if !kept {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.prefix = nil
+		return "", nil
+	}
+	return c.prefix.digest(), nil
+}
+
+// Told under the lock of what is read.
+func (c *sourceCursor) feed(at int64, chunk []byte) {
+	if nil != c.prefix {
+		c.prefix.feed(at, chunk)
+	}
+	if end := at + int64(len(chunk)); at <= c.tapped && c.tapped < end {
+		for _, tap := range c.taps {
+			tap.Write(chunk[c.tapped-at:])
+		}
+		c.tapped = end
+	}
 }
 
 // No append reads a source that declares no bytes: what it gives is seen here.
@@ -418,9 +595,7 @@ func (r *sliceReader) Read(buf []byte) (int, error) {
 		return 0, io.ErrClosedPipe
 	}
 	if 0 < n {
-		if nil != c.prefix {
-			c.prefix.feed(r.at, buf[:n])
-		}
+		c.feed(r.at, buf[:n])
 		r.at += int64(n)
 		r.left -= int64(n)
 		if !r.own {
@@ -462,7 +637,7 @@ type sliceSource struct {
 }
 
 func (s *sliceSource) SourceKind() string        { return "bytes" }
-func (s *sliceSource) SourceName() string        { return "" }
+func (s *sliceSource) SourceName() string        { return s.cursor.source.SourceName() }
 func (s *sliceSource) SourceType() string        { return s.cursor.source.SourceType() }
 func (s *sliceSource) SourceSize() (int64, bool) { return s.length, true }
 func (s *sliceSource) Replayable() bool          { return s.cursor.replayable() }
@@ -483,6 +658,8 @@ func (s *sliceSource) MarshalJSON() ([]byte, error) {
 	return json.Marshal(core.DescribeSource(s))
 }
 
+// What a session says of itself. Its offset is the SDK's own where the SDK counted
+// it, which says nothing of a lost answer.
 type sessionRead struct {
 	offset      int64
 	size        int64
@@ -491,6 +668,7 @@ type sessionRead struct {
 	hasLimit    bool
 	complete    bool
 	hasComplete bool
+	own         bool
 }
 
 // The last append's answer completes the upload unless it says
@@ -500,55 +678,99 @@ func lastConfirms(signals bool, confirms bool, stated bool) bool {
 	return !signals || !stated || confirms
 }
 
+// What speaks a session's dialect: for an upload in parts its plugin's body.
+func (f *BinaryFeature) speaks(ctx *core.Context, sd sessionDef, what string) (sessionDialect, partsPlugin, error) {
+	name := sessionPlugins[sd.dialect]
+	if partsDialect == sd.dialect {
+		name = partsName
+		if plugin := f.parts(); nil != plugin {
+			return nil, plugin, nil
+		}
+	} else if dialect, ok := f.plugins[name].(sessionDialect); ok {
+		return dialect, nil, nil
+	}
+	if "" == name {
+		name = "session"
+	}
+	return nil, nil, ctx.MakeError("binary_feature_inactive", what+" needs the binary feature's "+name+
+		" plugin, which this SDK does not have active.")
+}
+
+// An upload in parts counts for itself, and its plugin says of which record.
+func countedState(plugin partsPlugin, entity core.ProjectNameEntityBase, ctx *core.Context) *sessionState {
+	state := sessionStateOf(entity)
+	if nil == plugin {
+		return state
+	}
+	state = plugin.Counted(entity, ctx, state)
+	entity.(sessionHolder).SetBinarySession(state)
+	return state
+}
+
 // SessionSend sends a whole source through a session entity's operations,
 // from the offset the server holds, until the server holds every byte.
 func (f *BinaryFeature) SessionSend(gctx context.Context, entity core.ProjectNameEntityBase,
-	ctx *core.Context, def map[string]any, source any, opts, ctrl map[string]any) error {
+	ctx *core.Context, def map[string]any, source any, opts, ctrl map[string]any) (core.Entity, error) {
 	if nil == gctx {
 		gctx = context.Background()
 	}
 	sd := sessionDefOf(def)
-	name := sessionPlugins[sd.dialect]
-	dialect, _ := f.plugins[name].(sessionDialect)
-	if nil == dialect {
-		if "" == name {
-			name = "session"
-		}
-		return ctx.MakeError("binary_feature_inactive", "send() needs the binary feature's "+name+
-			" plugin, which this SDK does not have active.")
+	dialect, plugin, err := f.speaks(ctx, sd, "send()")
+	if nil != err {
+		return nil, err
 	}
 	if !optBool(f.options, "write", true) {
-		return f.denied(ctx, "write")
+		return nil, f.denied(ctx, "write")
 	}
 
-	state := sessionStateOf(entity)
+	state := countedState(plugin, entity, ctx)
 	if "" != state.location {
 		u, err := url.Parse(state.location)
 		if nil != err || !f.reachable(originOf(u) == state.origin, u) {
-			return ctx.MakeError("binary_redirect_refused", "The upload session is on another origin, "+
+			return nil, ctx.MakeError("binary_redirect_refused", "The upload session is on another origin, "+
 				"which no append reaches unless the binary feature's hosts option names it.")
 		}
 	}
 
-	src, ok := core.AsAnySource(source)
-	if !ok {
-		switch source.(type) {
-		case []byte, string:
-			src, ok = core.BinaryMaker{}.Bytes(source, nil), true
-		}
-	}
-	if !ok {
-		return ctx.MakeError("binary_source_refused", "Send() takes bytes, a string or a source "+
+	src := core.SourceOf(source)
+	if nil == src {
+		return nil, ctx.MakeError("binary_source_refused", "Send() takes bytes, a string or a source "+
 			"built by client.Binary.")
 	}
-	cursor := &sourceCursor{ctx: ctx, source: src}
-	defer cursor.release()
-	return f.sessionLoop(gctx, entity, ctx, sd, dialect, state, cursor, opts, ctrl)
+	if nil != state.answer {
+		(&sourceCursor{ctx: ctx, source: src}).release()
+		return state.answer, nil
+	}
+	transfer := f.transfer(&core.BinaryCall{Direction: "write"}, nil, ctrl)
+	var way *sessionWay
+	if nil != plugin {
+		way = plugin.Way(&partsSending{f: f, gctx: gctx, ctx: ctx, entity: entity, state: state,
+			source: src, transfer: transfer, ctrl: ctrl})
+	} else {
+		way = f.entityWay(gctx, entity, ctx, sd, dialect, ctrl)
+	}
+	if err := f.drive(gctx, way, state, src, transfer, opts); nil != err {
+		return nil, err
+	}
+	transfer.Report(true)
+	if nil != state.answer {
+		return state.answer, nil
+	}
+	return entity, nil
 }
 
-func (f *BinaryFeature) sessionLoop(gctx context.Context, entity core.ProjectNameEntityBase,
-	ctx *core.Context, sd sessionDef, dialect sessionDialect, state *sessionState,
-	cursor *sourceCursor, opts, ctrl map[string]any) error {
+// Sends a source to a session, however it is reached, and lets the source go.
+func (f *BinaryFeature) drive(gctx context.Context, way *sessionWay, state *sessionState,
+	source core.BinarySourceBase, transfer *core.Transfer, opts map[string]any) error {
+	cursor := &sourceCursor{ctx: way.ctx, source: source}
+	defer cursor.release()
+	return f.sessionLoop(gctx, way, state, cursor, transfer, opts)
+}
+
+// The transfer is the whole upload's: what it has moved is what was acknowledged.
+func (f *BinaryFeature) sessionLoop(gctx context.Context, way *sessionWay, state *sessionState,
+	cursor *sourceCursor, transfer *core.Transfer, opts map[string]any) error {
+	ctx := way.ctx
 	if 0 != state.refused {
 		return sessionConflict(ctx, "ended with HTTP "+strconv.Itoa(state.refused)+
 			" and takes no more bytes: open a new one")
@@ -556,21 +778,18 @@ func (f *BinaryFeature) sessionLoop(gctx context.Context, entity core.ProjectNam
 	options, _ := f.options["session"].(map[string]any)
 	attempts := core.NumericOption(options["attempts"], sessionAttempts, 1)
 	chunk := core.NumericOption(opts["chunk"], core.NumericOption(options["chunk"], sessionChunk, 1), 1)
-	signals, hasSignals := dialect.(sessionSignals)
 
-	progress, _ := ctrl["progress"].(func(map[string]any))
-	var last time.Time
-	attempt := 1
-	tell := func(offset int64, size int64, final bool) {
-		now := time.Now()
-		if nil != progress && (final || progressInterval <= now.Sub(last)) {
-			last = now
-			report(progress, map[string]any{"slot": "", "direction": "write", "count": offset,
-				"total": size, "attempt": attempt, "restarted": 1 < attempt})
+	// Whether the session may hold the file's last bytes: they were sent to it.
+	tail := state.hasSize && state.hasOffset && 0 < state.size && state.size == state.offset
+	read := func() (*sessionRead, error) {
+		told, err := way.offset()
+		if status := statusOf(err); nil != err && (404 == status || 410 == status) {
+			return nil, sessionGone(ctx, status, tail)
 		}
+		return told, err
 	}
 
-	first, err := f.sessionOffset(gctx, entity, ctx, sd, dialect, ctrl)
+	first, err := read()
 	if nil != err {
 		return err
 	}
@@ -588,8 +807,8 @@ func (f *BinaryFeature) sessionLoop(gctx context.Context, entity core.ProjectNam
 		known = append(known, first.size)
 	}
 	if 0 == len(known) {
-		return ctx.MakeError("binary_source_refused", "send() needs the size of what it sends: give "+
-			"a source that knows it, or the size option.")
+		return ctx.MakeError("binary_source_refused", way.call+" needs the size of what it sends: "+
+			"give a source that knows it, or the size option.")
 	}
 	size := known[0]
 	for _, n := range known {
@@ -612,6 +831,15 @@ func (f *BinaryFeature) sessionLoop(gctx context.Context, entity core.ProjectNam
 		}
 		chunk = min(chunk, first.limit)
 	}
+	grain := max(1, way.grain)
+	if 0 < way.most {
+		chunk = min(chunk, way.most)
+	}
+	if nil == way.cut {
+		chunk = max(grain, chunk-chunk%grain)
+	} else if chunk, err = way.cut(size, chunk); nil != err {
+		return err
+	}
 	state.size, state.hasSize = size, true
 
 	if err := sessionVerify(ctx, state, cursor, first.offset); nil != err {
@@ -620,12 +848,18 @@ func (f *BinaryFeature) sessionLoop(gctx context.Context, entity core.ProjectNam
 	if err := cursor.checkEmpty(gctx); nil != err {
 		return err
 	}
+	way.kept(state)
 
 	offset := first.offset
 	acked := offset
 	sent := offset
+	attempt := 1
 	var failures, rewinds int64
 	complete := false
+	var refusal error
+	counted := func() {
+		transfer.Count, transfer.Total, transfer.HasTotal, transfer.Attempt = offset, size, true, attempt
+	}
 
 	// An offset the server states: whole, within what was sent and the size;
 	// one behind what it acknowledged is a rewind, which no later success
@@ -649,39 +883,45 @@ func (f *BinaryFeature) sessionLoop(gctx context.Context, entity core.ProjectNam
 		if said && offset < size {
 			return sessionConflict(ctx, "marked the upload complete before its last byte")
 		}
-		complete = offset == size && (!hasSignals || said)
+		complete = offset == size && (!way.signals || said)
 		return nil
 	}
 	settle := func(at int64) error {
-		offset = at
-		state.offset, state.hasOffset = at, true
-		state.sha256 = ""
-		if nil != cursor.prefix {
-			kept, err := cursor.prefix.settle(cursor, at)
-			if nil != err {
-				return err
-			}
-			if kept {
-				state.sha256 = cursor.prefix.digest()
-			} else {
-				cursor.prefix = nil
-			}
-		}
-		return nil
-	}
-	reread := func() error {
-		read, err := f.sessionOffset(gctx, entity, ctx, sd, dialect, ctrl)
+		digest, err := cursor.settled(at)
 		if nil != err {
 			return err
 		}
-		told, err := stated(read.offset)
+		offset = at
+		state.offset, state.hasOffset, state.sha256 = at, true, digest
+		way.kept(state)
+		return nil
+	}
+	reread := func() error {
+		again, err := read()
+		if nil != err {
+			return err
+		}
+		told, err := stated(again.offset)
 		if nil != err {
 			return err
 		}
 		if err := settle(told); nil != err {
 			return err
 		}
-		return judge(read.hasComplete && read.complete)
+		if err := judge(again.hasComplete && again.complete); nil != err {
+			return err
+		}
+		tail = offset == size || (again.own && tail)
+		return nil
+	}
+	confirmed := func() error {
+		if err := reread(); nil != err {
+			return err
+		}
+		if !complete {
+			return sessionConflict(ctx, "did not confirm the upload complete")
+		}
+		return nil
 	}
 	if err := judge(first.hasComplete && first.complete); nil != err {
 		return err
@@ -689,26 +929,32 @@ func (f *BinaryFeature) sessionLoop(gctx context.Context, entity core.ProjectNam
 
 	for !complete {
 		length := min(chunk, size-offset)
+		if 0 == length && way.full {
+			if nil != refusal {
+				return refusal
+			}
+			return sessionConflict(ctx, "holds the whole file and has not completed it")
+		}
 		end := offset + length
 		final := end == size
+		before := tail
+		tail = tail || final
 		sent = max(sent, end)
-		transfer := f.sessionTransfer(dialect, "append", dialect.AppendHeaders(offset, length, final))
-		if err := f.sessionAppend(gctx, entity, sd, transfer, cursor, offset, length, ctrl); nil != err {
-			if "request_aborted" == codeOf(err) || nil != gctx.Err() {
+		said := way.append(cursor, offset, length, final)
+		if err := said.err; nil != err {
+			if said.ends || "request_aborted" == codeOf(err) || nil != gctx.Err() {
 				return err
 			}
 			status := statusOf(err)
-			if hasSignals && 400 <= status {
-				// The upload is whole, and what it was for refused it: no append changes that.
-				if done, _ := signals.CompleteOf(transfer.Session.Answer); done {
-					state.refused = status
-					return err
-				}
+			// The upload is whole, and what it was for refused it: no append changes that.
+			if 400 <= status && said.complete {
+				state.refused = status
+				return err
 			}
 			if 404 == status || 410 == status {
-				return sessionGone(ctx, status)
+				return sessionGone(ctx, status, before)
 			}
-			if !cursor.replayable() {
+			if !cursor.again(offset) {
 				cursor.spend()
 				if "binary_source_spent" == codeOf(err) {
 					return err
@@ -720,63 +966,55 @@ func (f *BinaryFeature) sessionLoop(gctx context.Context, entity core.ProjectNam
 			if attempts <= failures {
 				return err
 			}
+			refusal = nil
+			if 400 <= status {
+				refusal = err
+			}
+			f.sessionWait(gctx, ctx, status, said.after)
 			if err := reread(); nil != err {
 				return err
 			}
 			continue
 		}
 
-		answer := transfer.Session.Answer
-		moved, said, fits := dialect.OffsetOf(answer)
-		if !fits {
+		if said.unfit {
 			return sessionUnfit(ctx)
 		}
-		confirms, confirmed := false, false
-		if hasSignals {
-			confirms, confirmed = signals.CompleteOf(answer)
-		}
+		moved, told := said.offset, said.hasOffset
 		// An answer that says only whether the upload is complete took the whole append.
-		if !said && !final && confirmed {
-			moved, said = end, true
+		if !told && !final && said.hasComplete {
+			moved, told = end, true
 		}
-		if !said {
-			if !(hasSignals && final) {
+		if !told {
+			if !(way.signals && final) {
 				return sessionConflict(ctx, "answered an append without the offset it reached")
 			}
-			if !(confirmed && confirms) {
-				if err := reread(); nil != err {
+			if !said.complete {
+				if err := confirmed(); nil != err {
 					return err
-				}
-				if !complete {
-					return sessionConflict(ctx, "did not confirm the upload complete")
 				}
 				break
 			}
 			moved = size
 		}
 		was := offset
-		told, err := stated(moved)
+		at, err := stated(moved)
 		if nil != err {
 			return err
 		}
-		if err := settle(told); nil != err {
+		if err := settle(at); nil != err {
 			return err
 		}
-		if confirms {
+		if said.complete {
 			if err := judge(true); nil != err {
 				return err
 			}
 		}
 		if final && offset == size {
-			if lastConfirms(hasSignals, confirms, confirmed) {
+			if lastConfirms(way.signals, said.complete, said.hasComplete) {
 				complete = true
-			} else {
-				if err := reread(); nil != err {
-					return err
-				}
-				if !complete {
-					return sessionConflict(ctx, "did not confirm the upload complete")
-				}
+			} else if err := confirmed(); nil != err {
+				return err
 			}
 		} else if offset <= was {
 			failures++
@@ -789,11 +1027,29 @@ func (f *BinaryFeature) sessionLoop(gctx context.Context, entity core.ProjectNam
 		} else {
 			failures = 0
 		}
-		tell(offset, size, false)
+		counted()
+		transfer.Report(false)
 	}
 
-	tell(offset, size, true)
+	counted()
 	return nil
+}
+
+func (w *sessionWay) kept(state *sessionState) {
+	if nil != w.keep {
+		w.keep(state)
+	}
+}
+
+// The time that a refusal names passes before the session is asked again, by a
+// request that fails at once where the call was given up on.
+func (f *BinaryFeature) sessionWait(gctx context.Context, ctx *core.Context, status int, after string) {
+	if 429 != status && 503 != status {
+		return
+	}
+	if wait, asked := utility.RetryAfterMs(after, time.Now().UnixMilli()); asked {
+		f.pause(ctx, wait, gctx)
+	}
 }
 
 // A source that can be read from its start must begin with the bytes the
@@ -810,24 +1066,84 @@ func sessionVerify(ctx *core.Context, state *sessionState, cursor *sourceCursor,
 				"holds: its first "+strconv.FormatInt(state.offset, 10)+" bytes differ.")
 		}
 	}
-	state.offset, state.hasOffset = offset, true
-	state.sha256 = ""
-	kept, err := cursor.prefix.settle(cursor, offset)
+	digest, err := cursor.settled(offset)
 	if nil != err {
 		return err
 	}
-	if kept {
-		state.sha256 = cursor.prefix.digest()
-	} else {
-		cursor.prefix = nil
-	}
+	state.offset, state.hasOffset, state.sha256 = offset, true, digest
 	return nil
 }
 
-func (f *BinaryFeature) sessionTransfer(dialect sessionDialect, phase string,
-	headers map[string]string) *core.Transfer {
-	return &core.Transfer{Direction: "write", Owner: f,
-		Session: &core.SessionStep{Dialect: dialect.Dialect(), Phase: phase, Headers: headers}}
+// The entity's state, read and set without its hooks.
+type stateHolder interface {
+	HeldData() any
+	HeldMatch() map[string]any
+	Hold(data any, match map[string]any)
+}
+
+// An instance with an entity's record and match, which a call changes in its place.
+func copyOf(entity core.ProjectNameEntityBase) core.ProjectNameEntityBase {
+	made, _ := entity.Make().(core.ProjectNameEntityBase)
+	state := entity.(stateHolder)
+	made.(stateHolder).Hold(vs.Clone(state.HeldData()), core.ToMapAny(vs.Clone(state.HeldMatch())))
+	return made
+}
+
+// The value at a path of an answer: in its record, or among its headers.
+func valueAt(path any, record any, headers any) any {
+	text, _ := path.(string)
+	if name, in := strings.CutPrefix(text, headerPath); in {
+		if value := headerValue(headers, strings.ToLower(name)); "" != value {
+			return value
+		}
+		return nil
+	}
+	if "" == text {
+		return nil
+	}
+	at := record
+	for _, name := range strings.Split(text, ".") {
+		at = vs.GetProp(at, name)
+	}
+	return at
+}
+
+func pointsOf(ctx *core.Context, entity string, op string) []map[string]any {
+	out := []map[string]any{}
+	given, _ := vs.GetPath(ctx.Config, []any{"entity", entity, "op", op, "points"}).([]any)
+	for _, point := range given {
+		if point, ok := point.(map[string]any); ok {
+			out = append(out, point)
+		}
+	}
+	return out
+}
+
+func actionOf(point map[string]any) string {
+	action, _ := core.ToMapAny(point["select"])["$action"].(string)
+	return action
+}
+
+func keyHeader(ctx *core.Context) string {
+	if name, _ := core.FeatureOption(ctx, "idempotency", "header").(string); "" != name {
+		return name
+	}
+	return "Idempotency-Key"
+}
+
+// What the caller's control says to a call that the SDK makes for another one:
+// all but what is that one's own, such as its idempotency key.
+func (f *BinaryFeature) innerControl(gctx context.Context, ctx *core.Context, ctrl map[string]any) map[string]any {
+	passed := f.control(gctx, ctrl, nil)
+	for _, name := range []string{"accept", "explain", "heard", "progress", "transfer"} {
+		delete(passed, name)
+	}
+	if headers := core.NameMap(passed["headers"]); nil != headers {
+		headers = maps.Clone(headers)
+		core.DropHeaders(headers, strings.ToLower(keyHeader(ctx)))
+		passed["headers"] = headers
+	}
+	return passed
 }
 
 // The caller's control for one run, without its progress: send() reports
@@ -844,53 +1160,68 @@ func sessionControl(gctx context.Context, ctrl map[string]any, transfer *core.Tr
 	return out
 }
 
-func (f *BinaryFeature) sessionOffset(gctx context.Context, entity core.ProjectNameEntityBase,
-	ctx *core.Context, sd sessionDef, dialect sessionDialect, ctrl map[string]any) (*sessionRead, error) {
-	transfer := f.sessionTransfer(dialect, "offset", dialect.OffsetHeaders())
-	if _, err := core.RunBinaryOp(entity, sd.offset, map[string]any{},
-		sessionControl(gctx, ctrl, transfer)); nil != err {
-		if status := statusOf(err); 404 == status || 410 == status {
-			return nil, sessionGone(ctx, status)
-		}
-		return nil, err
-	}
-	answer := transfer.Session.Answer
-	if nil == answer {
-		answer = map[string]string{}
-	}
-	record, _ := entity.Data().(map[string]any)
-	told, said, fits := dialect.OffsetOf(answer)
-	size, sized, sizeFits := dialect.SizeOf(answer)
-	if !fits || !sizeFits {
-		return nil, sessionUnfit(ctx)
-	}
-	read := &sessionRead{}
-	if said {
-		read.offset = told
-	} else if n, ok := wholeOf(record["offset"]); ok {
-		read.offset = n
-	}
-	if sized {
-		read.size, read.hasSize = size, true
-	} else if n, ok := wholeOf(record["size"]); ok {
-		read.size, read.hasSize = n, true
-	}
-	if limits, ok := dialect.(sessionLimits); ok {
-		read.limit, read.hasLimit = limits.LimitOf(answer)
-	}
-	if signals, ok := dialect.(sessionSignals); ok {
-		read.complete, read.hasComplete = signals.CompleteOf(answer)
-	}
-	return read, nil
-}
+// A session reached by its entity's own operations, each request one run of the
+// pipeline; the dialect's plugin says what goes on the wire.
+func (f *BinaryFeature) entityWay(gctx context.Context, entity core.ProjectNameEntityBase,
+	ctx *core.Context, sd sessionDef, dialect sessionDialect, ctrl map[string]any) *sessionWay {
+	signals, hasSignals := dialect.(sessionSignals)
 
-func (f *BinaryFeature) sessionAppend(gctx context.Context, entity core.ProjectNameEntityBase,
-	sd sessionDef, transfer *core.Transfer, cursor *sourceCursor, offset int64, length int64,
-	ctrl map[string]any) error {
-	transfer.Total, transfer.HasTotal = length, true
-	_, err := core.RunBinaryOp(entity, sd.append, map[string]any{"$body": cursor.slice(offset, length)},
-		sessionControl(gctx, ctrl, transfer))
-	return err
+	run := func(op string, args map[string]any, transfer *core.Transfer) (map[string]string, error) {
+		_, err := core.RunBinaryOp(entity, op, args, sessionControl(gctx, ctrl, transfer))
+		answer := transfer.Session.Answer
+		if nil == answer {
+			answer = map[string]string{}
+		}
+		return answer, err
+	}
+	step := func(phase string, headers map[string]string) *core.Transfer {
+		return &core.Transfer{Direction: "write", Owner: f,
+			Session: &core.SessionStep{Dialect: dialect.Dialect(), Phase: phase, Headers: headers}}
+	}
+
+	way := &sessionWay{ctx: ctx, call: "send()", signals: hasSignals}
+	way.offset = func() (*sessionRead, error) {
+		answer, err := run(sd.offset, map[string]any{}, step("offset", dialect.OffsetHeaders()))
+		if nil != err {
+			return nil, err
+		}
+		record, _ := entity.Data().(map[string]any)
+		told, said, fits := dialect.OffsetOf(answer)
+		size, sized, sizeFits := dialect.SizeOf(answer)
+		if !fits || !sizeFits {
+			return nil, sessionUnfit(ctx)
+		}
+		read := &sessionRead{}
+		if said {
+			read.offset = told
+		} else if n, ok := wholeOf(record["offset"]); ok {
+			read.offset = n
+		}
+		if sized {
+			read.size, read.hasSize = size, true
+		} else if n, ok := wholeOf(record["size"]); ok {
+			read.size, read.hasSize = n, true
+		}
+		if limits, ok := dialect.(sessionLimits); ok {
+			read.limit, read.hasLimit = limits.LimitOf(answer)
+		}
+		if hasSignals {
+			read.complete, read.hasComplete = signals.CompleteOf(answer)
+		}
+		return read, nil
+	}
+	way.append = func(cursor *sourceCursor, offset int64, length int64, final bool) sessionSaid {
+		transfer := step("append", dialect.AppendHeaders(offset, length, final))
+		transfer.Total, transfer.HasTotal = length, true
+		answer, err := run(sd.append, map[string]any{"$body": cursor.slice(offset, length)}, transfer)
+		told, stated, fits := dialect.OffsetOf(answer)
+		said := sessionSaid{offset: told, hasOffset: stated, unfit: !fits, err: err, after: answer["retry-after"]}
+		if hasSignals {
+			said.complete, said.hasComplete = signals.CompleteOf(answer)
+		}
+		return said
+	}
+	return way
 }
 
 // SessionToken is what resumes a session in another process: plain data,
@@ -898,6 +1229,17 @@ func (f *BinaryFeature) sessionAppend(gctx context.Context, entity core.ProjectN
 func (f *BinaryFeature) SessionToken(entity core.ProjectNameEntityBase, ctx *core.Context,
 	def map[string]any) (map[string]any, error) {
 	sd := sessionDefOf(def)
+	if partsDialect == sd.dialect {
+		_, plugin, err := f.speaks(ctx, sd, "token()")
+		if nil != err {
+			return nil, err
+		}
+		token, key := plugin.Token(entity, ctx, countedState(plugin, entity, ctx))
+		sessionCapability(ctx, map[string]any{"match": map[string]any{"key": key}})
+		maps.Copy(token, map[string]any{"binary$": sessionTokenKind, "entity": entity.GetName(),
+			"dialect": sd.dialect})
+		return token, nil
+	}
 	state := sessionStateOf(entity)
 	record, _ := entity.Data().(map[string]any)
 	match := map[string]any{}
@@ -946,6 +1288,9 @@ func (f *BinaryFeature) SessionResume(entity core.ProjectNameEntityBase, ctx *co
 	if nil == token || sessionTokenKind != token["binary$"] {
 		return nil, invalid("is not an upload session's")
 	}
+	if _, slotted := token["slot"]; slotted {
+		return nil, invalid("is a binary slot's: give it to the slot's Put() as its resume option")
+	}
 	if entity.GetName() != token["entity"] || sd.dialect != token["dialect"] {
 		return nil, invalid("is for another entity or dialect")
 	}
@@ -980,6 +1325,20 @@ func (f *BinaryFeature) SessionResume(entity core.ProjectNameEntityBase, ctx *co
 	}
 	if nil != token["refused"] {
 		return nil, invalid("is of an upload that was refused: open a new one")
+	}
+	if partsDialect == sd.dialect {
+		_, plugin, err := f.speaks(ctx, sd, "resume()")
+		if nil != err {
+			return nil, err
+		}
+		next, state, key, err := plugin.Resume(entity, ctx, token, &sessionState{offset: offset,
+			hasOffset: true, size: size, hasSize: sized, sha256: digest, resumed: true}, invalid)
+		if nil != err {
+			return nil, err
+		}
+		sessionCapability(ctx, map[string]any{"match": map[string]any{"key": key}})
+		next.(sessionHolder).SetBinarySession(state)
+		return next, nil
 	}
 	location, origin := "", ""
 	if raw, present := token["url"]; present && nil != raw {
@@ -1037,12 +1396,33 @@ func sessionCapability(ctx *core.Context, token map[string]any) {
 	}
 }
 
-// A create of a session entity says where the session is.
+// A call that is one of a loop's says what it was answered, and a create of a
+// session entity where the session is.
 func (f *BinaryFeature) sessionDone(ctx *core.Context) {
-	if nil == ctx.Op || "create" != ctx.Op.Name || nil == ctx.Result || !ctx.Result.Ok || nil == ctx.Spec {
+	if heard := ctx.Ctrl.Heard; nil != heard {
+		heard.Sent = nil != ctx.Out["fetchdef"]
+		if nil != ctx.Result {
+			heard.Status, heard.Record = ctx.Result.Status, ctx.Result.Resdata
+		}
+		heard.Headers = map[string]any{}
+		if nil != ctx.Response {
+			for name, value := range sessionHeaders(core.NameMap(ctx.Response.Headers)) {
+				heard.Headers[name] = value
+			}
+		}
+	}
+	holder, ok := ctx.Entity.(sessionHolder)
+	if !ok || nil == ctx.Result || !ctx.Result.Ok {
 		return
 	}
-	if _, ok := ctx.Entity.(sessionHolder); !ok {
+	dialect := vs.GetPath(ctx.Config, []any{"entity", ctx.Entity.GetName(), "session", "dialect"})
+	if partsDialect == dialect {
+		if plugin := f.parts(); nil != plugin {
+			holder.SetBinarySession(plugin.Found(ctx, sessionStateOf(ctx.Entity)))
+		}
+		return
+	}
+	if nil == ctx.Op || "create" != ctx.Op.Name || nil == ctx.Spec {
 		return
 	}
 	from, err := url.Parse(ctx.Spec.Url)

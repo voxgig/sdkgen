@@ -231,10 +231,10 @@ class ProjectNamePrepareHeaders
         return $names;
     }
 
-    // The names a call passes itself: in its headers, in the header and cookie
-    // arguments its operation declares, and in the query of a direct call or of
-    // the path. A query argument gives way to the client's credential: the types
-    // name it, so a call may pass a placeholder there.
+    // The names a call passes itself: in its headers, its declared header and
+    // cookie arguments, the query of a direct call or of the path, and the headers
+    // that its link states. A query argument gives way to the client's credential:
+    // the types name it, so a call may pass a placeholder there.
     /** @return list<string> */
     public static function ownNames(ProjectNameContext $ctx): array
     {
@@ -248,8 +248,10 @@ class ProjectNamePrepareHeaders
         }
         $direct = $ctx->out['direct'] ?? [];
         $query = $direct['query'] ?? null;
+        $stated = $direct['headers'] ?? null;
         return array_merge($own, self::namesIn($ctx->ctrl->headers ?? [], is_array($query) ? $query : [],
-            $direct['path'] ?? $ctx->point['orig'] ?? null));
+            $direct['path'] ?? $ctx->point['orig'] ?? null),
+            self::namesIn(is_array($stated) ? $stated : [], [], null));
     }
 
     /** @return list<string> */

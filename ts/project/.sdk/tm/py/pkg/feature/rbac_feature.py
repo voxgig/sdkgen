@@ -4,7 +4,7 @@ from __future__ import annotations
 import threading
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
-from projectname_sdk.utility.op_key import op_action, op_keys
+from projectname_sdk.utility.op_key import op_action, op_keys, ops_held
 
 
 # Client-side role/permission enforcement. Before an operation resolves its
@@ -45,26 +45,28 @@ class ProjectNameRbacFeature(ProjectNameBaseFeature):
         if not self.active:
             return
 
-        required = self._required(ctx)
-        if required is None:
-            # No rule: honour the default policy.
-            if self.options.get("deny") is True:
-                return self._reject(ctx, "<default-deny>")
+        asked = self._required(ctx)
+        # No rule: honour the default policy.
+        if self.options.get("deny") is True and None in asked:
+            return self._reject(ctx, "<default-deny>")
+        required = [permission for permission in asked if permission is not None]
+        if not required:
             return
 
-        if self.granted.get("*") is True or self.granted.get(required) is True:
-            self._track(ctx, required, True)
+        missing = None if self.granted.get("*") is True else \
+            next((permission for permission in required if self.granted.get(permission) is not True), None)
+        if missing is None:
+            self._track(ctx, required[0], True)
             return
 
-        return self._reject(ctx, required)
+        return self._reject(ctx, missing)
 
+    # What the rules ask of each operation, None for one that has no rule.
     def _required(self, ctx):
         rules = self.options.get("rules") or {}
 
-        for key in op_keys(ctx):
-            if rules.get(key) is not None:
-                return rules[key]
-        return None
+        return [next((rules[key] for key in op_keys(ctx, held) if rules.get(key) is not None), None)
+                for held in ops_held(ctx)]
 
     def _reject(self, ctx, required):
         self._track(ctx, required, False)

@@ -237,11 +237,12 @@ class ProjectNameCostFeature extends ProjectNameBaseFeature
             return;
         }
 
+        [$op, $action] = ProjectNameOpKey::filed($ctx);
         $this->_commit($ctx, $entry, [
             'key' => ProjectNameOpKey::fileKey($ctx),
             'entity' => $ctx->op->entity !== '' ? $ctx->op->entity : '_',
-            'op' => $ctx->op->name !== '' ? $ctx->op->name : '_',
-            'action' => ProjectNameOpKey::action($ctx),
+            'op' => $op,
+            'action' => $action,
         ]);
     }
 
@@ -318,7 +319,7 @@ class ProjectNameCostFeature extends ProjectNameBaseFeature
         $header = $this->options['header'] ?? '';
         $answered = is_array($res) && is_string($res['url'] ?? null) && '' !== $res['url'] ? $res['url'] : $url;
         $foreign = null !== $answered && '' !== ProjectNameOrigin::originOf($answered) &&
-            !ProjectNameOrigin::apiOrigin($ctx, $answered);
+            !ProjectNameOrigin::apiOrigin($ctx, $answered, ProjectNameOrigin::linkOf($ctx));
         if (is_string($header) && '' !== $header && !$foreign) {
             $val = $this->_header($res, $header);
             if ($val !== null) {

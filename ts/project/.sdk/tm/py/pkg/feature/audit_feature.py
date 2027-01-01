@@ -6,7 +6,7 @@ import time
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.utility.transfer import transfer_moved
-from projectname_sdk.utility.op_key import op_action
+from projectname_sdk.utility.op_key import op_filed
 
 
 # Audit trail. Emits a structured record for every operation — who (actor),
@@ -69,22 +69,24 @@ class ProjectNameAuditFeature(ProjectNameBaseFeature):
         if actor is None:
             actor = "anonymous"
 
+        op, action = op_filed(ctx)
         entry = {
             "seq": None,
             "ts": self._now(),
             "actor": actor,
             "entity": (ctx.op.entity if ctx.op is not None else None) or "_",
-            "op": (ctx.op.name if ctx.op is not None else None) or "_",
+            "op": op,
             "outcome": outcome,
             "status": ctx.result.status if ctx.result is not None else None,
             "correlationId": ctx.id,
         }
-        action = op_action(ctx)
         if action is not None:
             entry["action"] = action
         moved = transfer_moved(ctx)
         if moved is not None:
             entry["slot"] = moved["slot"]
+            if moved.get("via") is not None:
+                entry["via"] = moved["via"]
             if moved.get("streamed") is True:
                 entry["streamed"] = True
             else:

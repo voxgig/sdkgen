@@ -21,6 +21,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -125,6 +126,9 @@ func clientFor(ctx *core.Context, first string, fetchdef map[string]any) (*http.
 		policy.Transport = &judgedTransport{own: client.Transport, platform: platform.Transport,
 			holds: func(fullurl string) bool { return TrustHolds(ctx, fullurl, first, fetchdef) }}
 	}
+	if IsBare(fetchdef) {
+		policy.Transport, policy.Jar = plainTransport(policy.Transport), nil
+	}
 	policy.CheckRedirect = followRedirect(ctx, fetchdef)
 	// A bound in milliseconds, for a caller beneath the timeout feature.
 	if ms := core.ToInt(fetchdef["timeout"]); 0 < ms {
@@ -137,6 +141,38 @@ func clientFor(ctx *core.Context, first string, fetchdef map[string]any) (*http.
 	}
 
 	return &policy, nil
+}
+
+// Transports that ask for no gzip of their own, by the one each stands for: a
+// bare request goes out with the headers it was given and no other.
+var plainTransports sync.Map
+
+func plainTransport(given http.RoundTripper) http.RoundTripper {
+	if nil == given {
+		given = http.DefaultTransport
+	}
+	if judged, ok := given.(*judgedTransport); ok {
+		return &judgedTransport{own: plainTransport(judged.own),
+			platform: plainTransport(judged.platform), holds: judged.holds}
+	}
+	if found, ok := plainTransports.Load(given); ok {
+		return found.(http.RoundTripper)
+	}
+	var plain http.RoundTripper
+	switch transport := given.(type) {
+	case *http.Transport:
+		own := transport.Clone()
+		own.DisableCompression = true
+		plain = own
+	case *trustedTransport:
+		base := transport.base.Clone()
+		base.DisableCompression = true
+		plain = &trustedTransport{base: base, pin: transport.pin, ca: transport.ca}
+	default:
+		return given
+	}
+	found, _ := plainTransports.LoadOrStore(given, plain)
+	return found.(http.RoundTripper)
 }
 
 // Each hop goes by the transport whose trust judges its certificate.
@@ -328,6 +364,12 @@ func carriesFile(ctx *core.Context) bool {
 	return nil != ctx && 0 < len(ctx.Sources)
 }
 
+// Whether a request's body is a file, its operation's or one written by a link.
+func sendsFile(ctx *core.Context, fetchdef map[string]any) bool {
+	transfer := transferOf(ctx, fetchdef)
+	return carriesFile(ctx) || (nil != fetchdef["body"] && nil != transfer && "write" == transfer.Direction)
+}
+
 // A body that is not read is let go.
 func cancelBody(res map[string]any) {
 	core.LetGo(res["stream"], res["body"])
@@ -353,6 +395,7 @@ func followRedirects(ctx *core.Context, fetch func(string, map[string]any) (any,
 	}
 	def["redirect"] = "manual"
 	left := false
+	link := LinkOf(ctx, fetchdef)
 
 	for hops := 0; ; hops++ {
 		got, err := fetch(current, def)
@@ -408,13 +451,13 @@ func followRedirects(ctx *core.Context, fetch func(string, map[string]any) (any,
 		}
 		cross := originOf(from) != originOf(next)
 		// A credential crosses origins only between two of the API's own.
-		leaves := cross && !(ApiOrigin(ctx, from.String(), nil) && ApiOrigin(ctx, next.String(), nil))
+		leaves := cross && !(ApiOrigin(ctx, from.String(), link) && ApiOrigin(ctx, next.String(), link))
 		body := def["body"]
 		if toget {
 			body = nil
 		}
 
-		if toget && 303 != status && carriesFile(ctx) {
+		if toget && 303 != status && sendsFile(ctx, def) {
 			return refuse("it would send the request again without its file")
 		}
 
@@ -424,7 +467,7 @@ func followRedirects(ctx *core.Context, fetch func(string, map[string]any) (any,
 		}
 		if nil != transfer {
 			if cross {
-				registerCapability(ctx, next)
+				RegisterCapability(ctx, next)
 			}
 			spent := false
 			if nil != body {
@@ -599,18 +642,17 @@ func defaultHTTPFetch(ctx *core.Context, first string, fullurl string, fetchdef 
 		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(reopen()), nil }
 	}
 	// A streamed body is sent with its declared length, else chunked. net/http
-	// writes a length of 0 only for a body known to be empty.
-	if _, streamed := fetchdef["body"].(io.Reader); streamed {
-		if headers, ok := fetchdef["headers"].(map[string]any); ok {
-			for k, v := range headers {
-				if n, perr := strconv.ParseInt(fmt.Sprint(v), 10, 64); strings.EqualFold(k, "content-length") && nil == perr {
-					req.ContentLength = n
-					if 0 == n {
-						req.Body, req.GetBody = http.NoBody, nil
-					}
-				}
-			}
+	// writes a length of 0 only for a body known to be empty, and for a DELETE
+	// only where told that its coding is none.
+	length, lerr := strconv.ParseInt(core.HeaderValue(fetchdef["headers"], "content-length"), 10, 64)
+	if _, streamed := fetchdef["body"].(io.Reader); streamed && nil == lerr {
+		req.ContentLength = length
+		if 0 == length {
+			req.Body, req.GetBody = http.NoBody, nil
 		}
+	}
+	if nil == lerr && 0 == length && (nil == req.Body || http.NoBody == req.Body) {
+		req.Body, req.TransferEncoding = http.NoBody, []string{"identity"}
 	}
 
 	hasUA := false
@@ -628,7 +670,9 @@ func defaultHTTPFetch(ctx *core.Context, first string, fullurl string, fetchdef 
 	// which some CDNs block. Use the project's agent (main.kit.http.useragent,
 	// browser-shaped by default) unless the caller already set one, and record
 	// it with the headers the request sent.
-	if !hasUA && !IsBare(fetchdef) {
+	if !hasUA && IsBare(fetchdef) {
+		req.Header["User-Agent"] = nil
+	} else if !hasUA {
 		agent := "PROJECTUSERAGENT"
 		req.Header.Set("User-Agent", agent)
 		if headers, ok := fetchdef["headers"].(map[string]any); ok {
@@ -669,7 +713,9 @@ func defaultHTTPFetch(ctx *core.Context, first string, fullurl string, fetchdef 
 	}
 
 	reader, takes := "json", int64(0)
-	if ctx != nil {
+	if transfer := transferOf(ctx, fetchdef); nil != transfer && transfer.Leg {
+		reader = "file"
+	} else if ctx != nil {
 		reader, takes = answerReader(ctx, resp.StatusCode, headers)
 	}
 
@@ -931,22 +977,25 @@ func BareRequest(ctx *core.Context, fullurl string, spec map[string]any) (any, e
 		"headers":     headers,
 		"credentials": "omit",
 	}
-	for _, key := range []string{"body", "signal", "transfer"} {
+	for _, key := range []string{"body", "signal", "transfer", "reopen"} {
 		if nil != spec[key] {
 			fetchdef[key] = spec[key]
 		}
 	}
+	// Each list is made anew, since an attempt given up on keeps the one it had.
+	// BareOf asks the second once this has returned: the last request to each URL.
 	record := MarkBare(fullurl, fetchdef)["bare"].(*BareRecord)
-	calls, _ := ctx.Out["bare"].([]*BareRecord)
-	ctx.Out["bare"] = append(calls, record)
+	live, _ := ctx.Out["bare"].([]*BareRecord)
+	ctx.Out["bare"] = append(slices.Clone(live), record)
+	sent, _ := ctx.Out["bared"].([]*BareRecord)
+	ctx.Out["bared"] = append(slices.DeleteFunc(slices.Clone(sent), func(one *BareRecord) bool {
+		return fullurl == one.url
+	}), record)
 	defer func() {
-		calls, _ := ctx.Out["bare"].([]*BareRecord)
-		for i, one := range calls {
-			if one == record {
-				ctx.Out["bare"] = append(calls[:i:i], calls[i+1:]...)
-				break
-			}
-		}
+		live, _ := ctx.Out["bare"].([]*BareRecord)
+		ctx.Out["bare"] = slices.DeleteFunc(slices.Clone(live), func(one *BareRecord) bool {
+			return one == record
+		})
 	}()
 	return ctx.Utility.Fetcher(ctx, fullurl, fetchdef)
 }

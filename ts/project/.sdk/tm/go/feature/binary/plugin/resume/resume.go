@@ -11,7 +11,6 @@ import (
 	"io"
 	"math"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,7 +25,9 @@ var final = map[string]bool{
 	"binary_truncated": true, "binary_too_large": true, "binary_digest_mismatch": true,
 	"binary_type_unexpected": true, "binary_changed": true, "binary_range_ignored": true,
 	"binary_resume_invalid": true, "binary_path_refused": true, "binary_exists": true,
-	"request_aborted": true,
+	"request_aborted": true, "request_status": true,
+	"binary_link_refused": true, "binary_link_missing": true, "binary_link_expired": true,
+	"binary_link_failed": true,
 }
 
 // A refusal with the SDK error code the feature raises it under.
@@ -72,11 +73,15 @@ type Job interface {
 	Header(answer any, name string) string
 	ContentRange(header string) (first int64, last int64, total int64, hasTotal bool, ok bool)
 	OfferedDigest(header string) (algorithm string, value string, invalid bool)
+	// The digest of the file that its link states, each empty where it has none.
+	LinkDigest() (algorithm string, value string)
 	// A hash for a digest algorithm, nil without the digest plugin.
 	Hasher(algorithm string) hash.Hash
 	Chunks(answer any) (next func() ([]byte, error), cancel func())
-	// The request again through the transport seam, with Range and If-Range.
+	// The request again, with Range and If-Range: by its link where it has one,
+	// which counts an attempt for each request that it takes.
 	Again(rangeHeader string, ifRange string) (any, error)
+	Attempt() int
 
 	Error(code string, msg string) error
 	BodyFailure(err error, count int64, total int64, hasTotal bool) error
@@ -151,14 +156,10 @@ func encode(sum hash.Hash) string {
 	return base64.StdEncoding.EncodeToString(sum.Sum(nil))
 }
 
-// A map's JSON form: keys sorted, so matches compare in any key order.
-func sorted(value any) string {
-	raw, _ := json.Marshal(value)
-	return string(raw)
-}
-
-// A token the caller kept, checked against the call that would use it.
-func (plugin) Check(given any, entity string, matches []any, slot string) (map[string]any, error) {
+// A token the caller kept, checked against the call that would use it. The
+// feature compares a match and a link's URL: it knows what clean masks.
+func (plugin) Check(given any, entity string, slot string, sameMatch func(held any) bool,
+	sameLink func(held any) bool) (map[string]any, error) {
 	token, ok := given.(map[string]any)
 	if !ok || "resume" != token["binary$"] {
 		return nil, invalid("it is not a resume token")
@@ -173,8 +174,11 @@ func (plugin) Check(given any, entity string, matches []any, slot string) (map[s
 	if nil == tmatch {
 		tmatch = map[string]any{}
 	}
-	if !slices.ContainsFunc(matches, func(match any) bool { return sorted(tmatch) == sorted(match) }) {
+	if !sameMatch(tmatch) {
 		return nil, invalid("it is for another record")
+	}
+	if !sameLink(token["url"]) {
+		return nil, invalid("it is for a file at another link")
 	}
 	etag, _ := token["etag"].(string)
 	if !strong(etag) {
@@ -337,7 +341,11 @@ func (plugin) Receive(given any) error {
 			offset, total, hasTotal = fromOffset, fromSize, true
 			want = nil
 			if !job.Coded(res) {
-				alg, value, bad := job.OfferedDigest(job.Header(res, "repr-digest"))
+				alg, value := job.LinkDigest()
+				bad := false
+				if "" == alg {
+					alg, value, bad = job.OfferedDigest(job.Header(res, "repr-digest"))
+				}
 				if bad {
 					return fail(job.Error("binary_digest_mismatch", "The server's "+alg+
 						" digest is not a base64 value."))
@@ -390,7 +398,7 @@ func (plugin) Receive(given any) error {
 			sum.Write(chunk)
 		}
 	}
-	attempt := 1
+	attempt := job.Attempt() + 1
 	job.Counted(offset, total, hasTotal, attempt)
 
 	capOf, hasCap := whole(expect["cap"])
@@ -459,13 +467,13 @@ func (plugin) Receive(given any) error {
 		}
 
 		for {
-			attempt++
-			job.Counted(offset, total, hasTotal, attempt)
+			job.Counted(offset, total, hasTotal, attempt+1)
 			rangeHeader := "bytes=" + strconv.FormatInt(offset, 10) + "-"
 			if hasTotal {
 				rangeHeader += strconv.FormatInt(total-1, 10)
 			}
 			next, err := job.Again(rangeHeader, etag)
+			attempt = job.Attempt()
 			if nil != err || nil == next {
 				if attempts <= attempt || (nil != err && !resumable(err)) {
 					if nil == err {

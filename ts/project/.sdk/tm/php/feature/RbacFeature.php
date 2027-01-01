@@ -60,36 +60,42 @@ class ProjectNameRbacFeature extends ProjectNameBaseFeature
             return;
         }
 
-        $required = $this->_required($ctx);
-        if ($required === null) {
-            // No rule: honour the default policy.
-            if (($this->options['deny'] ?? null) === true) {
-                $this->_reject($ctx, '<default-deny>');
+        $asked = $this->_required($ctx);
+        // No rule: honour the default policy.
+        if (($this->options['deny'] ?? null) === true && in_array(null, $asked, true)) {
+            $this->_reject($ctx, '<default-deny>');
+            return;
+        }
+        $required = array_values(array_filter($asked, fn (?string $permission): bool => null !== $permission));
+        if ([] === $required) {
+            return;
+        }
+
+        foreach (($this->granted['*'] ?? false) ? [] : $required as $permission) {
+            if (!($this->granted[$permission] ?? false)) {
+                $this->_reject($ctx, $permission);
+                return;
             }
-            return;
         }
-
-        if (($this->granted['*'] ?? false) || ($this->granted[$required] ?? false)) {
-            $this->_track($ctx, $required, true);
-            return;
-        }
-
-        $this->_reject($ctx, $required);
+        $this->_track($ctx, $required[0], true);
     }
 
-    private function _required(ProjectNameContext $ctx): ?string
+    // What the rules ask of each operation, null for one that has no rule.
+    private function _required(ProjectNameContext $ctx): array
     {
         $rules = $this->options['rules'] ?? [];
         if (!is_array($rules)) {
             $rules = [];
         }
 
-        foreach (ProjectNameOpKey::keys($ctx) as $key) {
-            if (isset($rules[$key])) {
-                return (string)$rules[$key];
+        return array_map(function (array $held) use ($ctx, $rules): ?string {
+            foreach (ProjectNameOpKey::keys($ctx, $held) as $key) {
+                if (isset($rules[$key])) {
+                    return (string)$rules[$key];
+                }
             }
-        }
-        return null;
+            return null;
+        }, ProjectNameOpKey::held($ctx));
     }
 
     private function _reject(ProjectNameContext $ctx, string $required): void

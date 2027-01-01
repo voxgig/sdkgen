@@ -1,47 +1,23 @@
 # ProjectName SDK retry feature
 
 from __future__ import annotations
-import calendar
 import random
-import re
 import threading
 import time
 
 from projectname_sdk.core.binary_source import read_once
 from projectname_sdk.core.control import signal_set
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
+from projectname_sdk.utility.media import retry_after_ms
 from projectname_sdk.utility.option import feature_option
-from projectname_sdk.utility.transfer import body_spent, cancel_body
+from projectname_sdk.utility.transfer import body_spent, cancel_body, transfer_of
 
 
 # The SDK's own refusals: another attempt would be refused the same way.
-_REFUSED = ("binary_redirect_refused", "binary_source_refused", "binary_source_spent",
-            "fetch_getonly_block", "fetch_invalid", "fetch_mode_block", "fetch_test_block",
-            "fetch_tls", "hmac_body", "hmac_credential", "hmac_secret", "request_aborted",
-            "request_body_encode")
-
-_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
-           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-
-_IMF_FIXDATE = re.compile(
-    r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), ([0-9]{2}) ([A-Z][a-z]{2}) ([0-9]{4}) "
-    r"([0-9]{2}):([0-9]{2}):([0-9]{2}) GMT")
-
-
-# RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else None.
-def retry_after_ms(value, now):
-    s = value.strip(" \t")
-    if re.fullmatch(r"[0-9]+", s):
-        return int(s) * 1000
-    m = _IMF_FIXDATE.fullmatch(s)
-    if m is None or m.group(2) not in _MONTHS:
-        return None
-    day, year, hour, minute, sec = (int(m.group(i)) for i in (1, 3, 4, 5, 6))
-    if day < 1 or day > 31 or hour > 23 or minute > 59 or sec > 60:
-        return None
-    month = _MONTHS.index(m.group(2)) + 1
-    at = calendar.timegm((year, month, day, hour, minute, sec, 0, 0, 0)) * 1000
-    return max(0, at - now)
+_REFUSED = ("binary_link_refused", "binary_redirect_refused", "binary_source_refused",
+            "binary_source_spent", "fetch_getonly_block", "fetch_invalid", "fetch_mode_block",
+            "fetch_test_block", "fetch_tls", "hmac_body", "hmac_credential", "hmac_secret",
+            "request_aborted", "request_body_encode")
 
 
 # Automatic retry of transient failures with exponential backoff and
@@ -87,6 +63,14 @@ class ProjectNameRetryFeature(ProjectNameBaseFeature):
         max_delay = 2000 if opts.get("maxDelay") is None else opts.get("maxDelay")
         factor = 2 if opts.get("factor") is None else opts.get("factor")
 
+        # A file sent to a link by a POST or a PATCH could be there twice, and an
+        # append to an upload session is sent again from the offset that the
+        # session reads.
+        moved = transfer_of(ctx, fetchdef) or {}
+        once = "link" == moved.get("via") and \
+            (moved.get("append") is True or
+             str(fetchdef.get("method") or "GET").upper() in ("PATCH", "POST"))
+
         attempt = 0
         streamed = read_once(fetchdef.get("body"))
         reopen = fetchdef.get("reopen")
@@ -100,6 +84,11 @@ class ProjectNameRetryFeature(ProjectNameBaseFeature):
                 res, err = inner(ctx, url, fdef)
             except Exception as e:
                 raised = e
+
+            if once:
+                if raised is not None:
+                    raise raised
+                return res, err
 
             signal = fetchdef.get("signal") if isinstance(fetchdef, dict) else None
             cancelled = signal_set(signal)

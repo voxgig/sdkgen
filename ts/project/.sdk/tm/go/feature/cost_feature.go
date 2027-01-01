@@ -168,7 +168,7 @@ func (f *CostFeature) charge(ctx *core.Context, url string, fetchdef map[string]
 
 	res, err := inner(ctx, url, fetchdef)
 
-	amount, source := f.price(ctx, res, url)
+	amount, source := f.price(ctx, res, url, utility.LinkOf(ctx, fetchdef))
 
 	// An attempt still open when its operation ended was charged then.
 	f.mu.Lock()
@@ -231,7 +231,7 @@ func (f *CostFeature) finish(ctx *core.Context, done bool) {
 	// as one that got no answer. It names the source only where no other did.
 	answered := pending.source
 	for ; pending.open > 0; pending.open-- {
-		amount, source := f.price(ctx, nil, "")
+		amount, source := f.price(ctx, nil, "", nil)
 		f.tally(pending, amount, source)
 	}
 	if "none" != answered {
@@ -248,15 +248,10 @@ func (f *CostFeature) finish(ctx *core.Context, done bool) {
 
 // call is what the operation's spend is filed under.
 func (f *CostFeature) call(ctx *core.Context) costCall {
-	call := costCall{
-		key:    utility.OpFileKey(ctx),
-		entity: "_",
-		op:     "_",
-		action: utility.OpAction(ctx),
-	}
+	filed := utility.OpFiled(ctx)
+	call := costCall{key: utility.OpFileKey(ctx), entity: "_", op: filed.Op, action: filed.Action}
 	if ctx.Op != nil {
 		call.entity = ctx.Op.Entity
-		call.op = ctx.Op.Name
 	}
 	return call
 }
@@ -331,14 +326,15 @@ func (f *CostFeature) commit(ctx *core.Context, pending *costPending, call costC
 // rate table, else the flat unit. A redirect can leave the answer with another
 // origin; one with no origin, which a transport given relative URLs reports,
 // is the API's.
-func (f *CostFeature) price(ctx *core.Context, res any, url string) (float64, string) {
+func (f *CostFeature) price(ctx *core.Context, res any, url string,
+	link map[string]any) (float64, string) {
 	answered := url
 	if rm, ok := res.(map[string]any); ok {
 		if text, ok := rm["url"].(string); ok && "" != text {
 			answered = text
 		}
 	}
-	foreign := "" != utility.OriginOf(answered) && !utility.ApiOrigin(ctx, answered, nil)
+	foreign := "" != utility.OriginOf(answered) && !utility.ApiOrigin(ctx, answered, link)
 	if header := foptStr(f.options, "header", ""); header != "" && !foreign {
 		if s, ok := fresHeader(res, header); ok {
 			if n, err := strconv.ParseFloat(strings.TrimSpace(s), 64); err == nil {
@@ -365,7 +361,7 @@ func (f *CostFeature) rate(ctx *core.Context) (float64, bool) {
 		return 0, false
 	}
 
-	for _, key := range utility.OpKeys(ctx) {
+	for _, key := range utility.OpKeys(ctx, utility.OpCalled(ctx)) {
 		if v, has := rates[key]; has {
 			switch n := v.(type) {
 			case int:

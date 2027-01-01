@@ -41,7 +41,7 @@ def result_body_util(ctx: ProjectNameContext) -> ProjectNameResult | None:
             raw(ctx)
             return result
         if response is not None and "failed" == reader:
-            text = _bounded_text(response, ERROR_BODY_MAX)
+            text = bounded_text(response, ERROR_BODY_MAX)
             try:
                 result.body = None if "" == text.strip() else json.loads(json_text(text))
             except ValueError:
@@ -361,9 +361,22 @@ def _preview(ctx: ProjectNameContext, text: Any) -> str:
     return flat[:PREVIEW_LENGTH] + "..." if len(flat) > PREVIEW_LENGTH else flat
 
 
+# What an answer that carries no file says of it: the start of a text body, and
+# none of any other.
+def answer_detail(ctx: ProjectNameContext, response: Any) -> str:
+    ctype = header_value(response.headers, "content-type")
+    text = ""
+    if is_binary_response(None, ctype):
+        let_go(getattr(response, "stream", None), getattr(response, "body", None))
+    else:
+        text = bounded_text(response, ERROR_BODY_MAX)
+    return "HTTP " + str(response.status) + ", content-type " + (ctype or "none") + \
+        ("" if "" == text.strip() else ", body: " + _preview(ctx, text))
+
+
 # A body's first max bytes as text; the rest is never read, and the body is
 # let go.
-def _bounded_text(response: Any, limit: int) -> str:
+def bounded_text(response: Any, limit: int) -> str:
     source = response.stream if getattr(response, "stream", None) is not None else response.body
     data = b""
     try:

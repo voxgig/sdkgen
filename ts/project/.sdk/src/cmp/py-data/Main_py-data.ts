@@ -4,9 +4,9 @@ import {
   File, Content, Copy, Folder,
   entityCollection, entityOps, entityIdField, matchArg, dataArg, idLiteral,
   collectDeps, pkgDescription, tomlString, keywords, repoInfo, apiName,
-  packageName, registryState, consumedTarget, fact, targetFeatures, entitySlots, slotMedia,
+  packageName, registryState, consumedTarget, fact, targetFeatures, entitySlots, slotMedia, fileMethods,
   packageVersion, clientPairs, credentialIds, optionPath, requiredOptions, litFor, mockExample, requiredItems,
-  slotMatchItems,
+  slotMatchItems, slotArgsItems, activeArgs, opRequestShape,
   TargetLicense,
   LICENSE_EXCLUDE,
 } from '@voxgig/sdkgen'
@@ -119,14 +119,37 @@ const Main = cmp(function Main(props: any) {
 })
 
 
+// Whether a call can read a slot's bytes: not where only a record that was answered
+// before holds the link.
+function reads(slot: any): boolean {
+  const link = slot.link?.read
+  return null != slot.read || (null != link && ('' !== link.action || 'load' === link.op))
+}
+
+
+// What the operation that hands out the link of a slot with no read of its own takes in
+// its body.
+function linkArgs(ent: any, slot: any): string[] {
+  if (null != slot.read) {
+    return []
+  }
+  const { op, action } = slot.link.read
+  const points = each(ent.op[op].points).filter((pt: any) => action === String(pt?.q?.['$action'] ?? ''))
+  const placed = points.flatMap((pt: any) => Object.values(activeArgs(pt?.g)).flat()).map((arg: any) => arg?.n)
+  return opRequestShape({ ...ent, op: { ...ent.op, [op]: { ...ent.op[op], points } } }, op).items
+    .filter((it: any) => !it.assumed && null == it.in && !placed.includes(it.name)).map((it: any) => it.name)
+}
+
+
 // The slots this package saves: each active entity's slots the API reads,
 // where the SDK it wraps ships the binary feature with its fs plugin on.
 // needsFs: the model has such a slot and the fs plugin is off.
 function fileSlots(model: any, sdkName: string, ents: any[]) {
   const binary = targetFeatures(model, sdkName).binary
   const shipped = null != binary && false !== binary.active
+  const { links, sessions } = fileMethods(model, model.main[KIT].target[sdkName])
   const read = ents.filter((ent: any) => null != entityIdField(ent))
-    .map((ent: any) => ({ ent, slots: entitySlots(ent).filter((slot: any) => null != slot.read) }))
+    .map((ent: any) => ({ ent, slots: entitySlots(ent, { links, sessions }).filter(reads) }))
     .filter((item: any) => 0 < item.slots.length)
   const fsOn = shipped && true === binary.plugin?.fs?.active
   return { slotted: fsOn ? read : [], needsFs: shipped && !fsOn && 0 < read.length }
@@ -559,7 +582,8 @@ function namedArgs(kept: string[], pairs: OptionPairs): string[] {
 // What a slot's read requires beside the id, with a value for an example.
 function slotNeeds(ent: any, slot: any): OptionPairs {
   const idF = entityIdField(ent)
-  return slotMatchItems(ent, slot, 'read').filter((it: any) => idF !== it.name)
+  return [...slotMatchItems(ent, slot, 'read'), ...slotArgsItems(ent, slot, 'read')]
+    .filter((it: any) => idF !== it.name)
     .map((it: any): [string, string] => [it.name, litFor(LANG, it.type)])
 }
 
@@ -771,6 +795,8 @@ function saveSlotMethod(ent: any, slots: any[]): string {
     .filter(([, needed]) => 0 < needed.length)
     .map(([name, needed]) => `        The API requires ${needed.join(', ')}` +
       (slots.length < 2 ? '' : ` for slot "${name}"`) + '.\n').join('')
+  const args = slots.map((slot: any) => [slot.name, linkArgs(ent, slot)]).filter(([, taken]) => 0 < taken.length)
+    .map(([name, taken]) => `${JSON.stringify(name)}: ${JSON.stringify(taken)}`).join(', ')
   return `
     def ${saveMethod(ent)}(
         self,
@@ -798,15 +824,13 @@ function saveSlotMethod(ent: any, slots: any[]): string {
         with the name of one above, or with a name Python takes no keyword of,
         goes in params: params={"slot": ...}.
 ${'' === needs ? '' : '\n' + needs}        """
-        asked = {**(params or {}), **match}
-
-        def handle(client, value, slot):
+        def handle(client, value, slot, asked):
             ent = client.${pyAccessor(ent.Name)}({"${idField}": value})
             ent.match_set({**asked, "${idField}": value})
             return ent.binary(${own ? '' : 'slot'})
 
         return save_slots(self, "${ent.name}", handle, safe_name, "${idField}", ${JSON.stringify(names)},
-                          ids, directory, slot, overwrite, errors)
+                          ids, directory, slot, overwrite, errors, {**(params or {}), **match}, {${args}})
 `
 }
 
@@ -986,30 +1010,32 @@ class TestPagingOption:
 // ---------------------------------------------------------------------------
 
 // Drives the first slot this package saves against a local server whose
-// file name tries to leave the directory.
+// file name tries to leave the directory. The server hands out no link, so a
+// package whose every slot needs one is tested without a transfer.
 const FilesTest = cmp(function FilesTest(props: any) {
   const { files, dataModule, keyed, secret, asked } = props
-  const item = files.slotted[0]
+  const direct = files.slotted.find((one: any) => one.slots.some((slot: any) => null != slot.read))
+  const item = direct ?? files.slotted[0]
   const ent = item.ent
   const idField = entityIdField(ent)
-  const slot = item.slots[0].name
+  const driven = item.slots.find((one: any) => null != one.read) ?? item.slots[0]
+  const slot = driven.name
   const method = saveMethod(ent)
-  const media = slotMedia(ent, item.slots[0]).read ?? 'application/octet-stream'
-  const more = namedArgs(SAVE_ARGS, slotNeeds(ent, item.slots[0])).map((arg) => ', ' + arg).join('')
+  const media = slotMedia(ent, driven).read ?? 'application/octet-stream'
+  const more = namedArgs(SAVE_ARGS, slotNeeds(ent, driven)).map((arg) => ', ' + arg).join('')
   const given = [...(keyed ? ['token="k"'] : []), ...(secret ? ['secret="s"'] : []), 'base_url=base',
     ...asked].join(', ')
+  const moved = (text: string) => null == direct ? '' : text
 
   File({ name: 'test/test_files.py' }, () => Content(`# Generated file-saving tests, against a local server: a slot is saved
 # whole, under a safe name, never over a file, and never into a cell.
 
 from __future__ import annotations
 
-import os
-import threading
+${moved('import os\n')}import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import pandas as pd
-import pytest
+${moved('import pandas as pd\n')}import pytest
 
 from ${dataModule} import data
 
@@ -1045,7 +1071,7 @@ def base():
     server.server_close()
 
 
-def test_a_slot_is_saved_under_a_safe_name_and_described(base, tmp_path):
+${moved(`def test_a_slot_is_saved_under_a_safe_name_and_described(base, tmp_path):
     ad = data(${given})
     into = tmp_path / "into"
     into.mkdir()
@@ -1068,14 +1094,14 @@ def test_a_name_the_server_gives_never_replaces_a_file(base, tmp_path):
     assert (tmp_path / "escape.bin").read_bytes() == b"MINE"
 
 
-def test_a_slot_it_does_not_have_is_refused_before_any_request(base, tmp_path):
+`)}def test_a_slot_it_does_not_have_is_refused_before_any_request(base, tmp_path):
     ad = data(${given})
     with pytest.raises(ValueError, match="no slot"):
         ad.${method}(["r01"], str(tmp_path), slot="no-such-slot")
     assert FileApi.seen == []
 
 
-def test_errors_raise_raises_the_first_failure(base, tmp_path):
+${moved(`def test_errors_raise_raises_the_first_failure(base, tmp_path):
     ad = data(${given})
     (tmp_path / "escape.bin").write_bytes(b"MINE")
     with pytest.raises(Exception) as caught:
@@ -1090,7 +1116,7 @@ def test_ids_come_from_a_frame_column(base, tmp_path):
     assert list(df["id"]) == ["r01"]
 
 
-def test_the_slots_are_described(base):
+`)}def test_the_slots_are_described(base):
     ad = data(${given})
     slots = ad.slots()
     assert list(slots.columns) == ["entity", "slot", "type", "method"]
@@ -1352,7 +1378,10 @@ ${rows.join('\n')}
   the first failure.
 - **Other arguments.** Give what else the file's endpoint takes as keywords, or
   in \`params\` where the method keeps the name for itself or Python takes no
-  keyword of it: \`params={"slot": 2}\`.
+  keyword of it: \`params={"slot": 2}\`.${files.slotted.every((item: any) => item.slots.every((one: any) =>
+    null != one.read)) ? '' : `
+- **Links.** Where the API hands out a link to a file, the method asks for one
+  itself, with what that operation takes among the other arguments.`}
 - **No uploads.** Send a file with the SDK: \`ad.sdk\`.
 
 `

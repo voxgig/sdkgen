@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -31,7 +32,7 @@ func resultBodyUtil(ctx *core.Context) *core.Result {
 			return result
 		}
 		if "failed" == reader {
-			text := boundedText(response, takes)
+			text := BoundedText(response, takes)
 			if "" != strings.TrimSpace(text) {
 				var parsed any
 				if nil == json.Unmarshal(JSONBytes([]byte(text)), &parsed) {
@@ -201,9 +202,9 @@ func eventRecord(ctx *core.Context) bool {
 		core.EventAnswer(ctx, ctx.Result.Status, ctx.Response.Headers)
 }
 
-// A body's first max bytes as text; the rest is never read, and the body is
-// let go.
-func boundedText(response *core.Response, max int64) string {
+// BoundedText is a body's first max bytes as text; the rest is never read, and
+// the body is let go.
+func BoundedText(response *core.Response, max int64) string {
 	var source any = response.Body
 	if nil != response.Stream {
 		source = response.Stream
@@ -223,4 +224,23 @@ func boundedText(response *core.Response, max int64) string {
 		return string(head[:n])
 	}
 	return ""
+}
+
+// AnswerDetail is what an answer that carries no file says of it: the start of
+// a text body, and none of any other.
+func AnswerDetail(ctx *core.Context, response *core.Response) string {
+	mtype, text := core.HeaderValue(response.Headers, "content-type"), ""
+	if core.IsBinaryResponse(nil, mtype) {
+		core.LetGo(response.Stream, response.Body)
+	} else {
+		text = BoundedText(response, errorBodyMax)
+	}
+	if "" == mtype {
+		mtype = "none"
+	}
+	detail := "HTTP " + strconv.Itoa(response.Status) + ", content-type " + mtype
+	if "" != strings.TrimSpace(text) {
+		detail += ", body: " + core.BodyPreview(ctx, text)
+	}
+	return detail
 }

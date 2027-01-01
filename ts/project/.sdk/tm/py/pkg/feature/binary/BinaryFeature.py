@@ -5,22 +5,30 @@ import base64
 import copy
 import inspect
 import re
+import threading
 import time
 import unicodedata
+import weakref
 from urllib.parse import unquote
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
-from projectname_sdk.feature.binary.BinarySession import BinarySessions, session_answer
+from projectname_sdk.feature.binary.BinarySession import (
+    BinarySessions, session_answer, session_plugin)
 from projectname_sdk.core.binary_source import is_bytes, is_source, is_stream, to_bytes
 from projectname_sdk.core.response import let_go
-from projectname_sdk.utility.media import RAW_BODY, header_value
+from projectname_sdk.utility.media import RAW_BODY, header_value, retry_after_ms
 from projectname_sdk.utility.option import OPTION, feature_path, option
 from projectname_sdk.utility.transfer import (
-    MAX_SAFE_INTEGER, answered_file, body_failure, content_coding, content_range, cut_utf8,
-    header_integer, length_failure, numeric_option, range_answered)
+    MAX_SAFE_INTEGER, answered_file, body_failure, cancel_body, content_coding, content_range,
+    cut_utf8, header_integer, length_failure, numeric_option, range_answered, transfer_limits)
 
 
 PROGRESS_INTERVAL = 0.1
+
+ATTEMPTS = 5
+
+# A lock waits no longer than this, in milliseconds.
+_MAX_WAIT = int(threading.TIMEOUT_MAX * 1000)
 
 DIGESTS = ("sha-512", "sha-256")
 
@@ -225,6 +233,12 @@ class _Transfer(dict):
     owner = None
 
 
+# A token, in a holder that each slot which keeps the same upload session
+# shares: what ends the session empties it.
+class _Kept:
+    token = None
+
+
 # Collects a download in memory, within maxBuffer.
 class _MemorySink:
     def __init__(self, into):
@@ -253,7 +267,9 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         self.active = True
         self._options = {}
         self._plugins = {}
-        self._sessions = BinarySessions(self, _report)
+        self._sessions = BinarySessions(self)
+        # The holder of each upload session at a link, by its URL.
+        self._open = {}
 
     def init(self, ctx, options):
         # The config imports the plugins, so it is read once the feature runs.
@@ -264,11 +280,16 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         if self.active and ctx.client is not None:
             ctx.client._binary = self
 
-    # A source constructor of an active plugin, for the client's `binary`.
+    # What an active plugin adds to the client's `binary`.
     def source(self, kind):
-        plugin = self._plugins.get("stream") if "stream" == kind else \
-            self._plugins.get("fs") if "path" == kind else None
+        if "abort" == kind:
+            return getattr(self._plugins.get("indirect"), "abort", None)
+        plugin = self._plugins.get({"stream": "stream", "path": "fs", "link": "indirect"}.get(kind))
         return None if plugin is None else plugin.source
+
+    # How an upload session at a link is spoken, where this SDK has its dialect.
+    def _spoken(self, dialect):
+        return getattr(self._plugins.get(session_plugin(dialect)), "link", None)
 
     # An upload session entity's driver: send(), token() and resume().
     def session(self, entity, sdef):
@@ -279,24 +300,54 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         return None if info is None else copy.deepcopy(info)
 
     def token(self, entity, slot):
-        token = (getattr(entity, "_binary_tokens", None) or {}).get(slot)
-        return None if token is None else copy.deepcopy(token)
+        held = (getattr(entity, "_binary_tokens", None) or {}).get(slot)
+        return None if held is None or held["kept"].token is None else \
+            copy.deepcopy(dict(held["kept"].token, **held["own"]))
 
     # The slot's last kept partial, a convenience: the call that kept it also
-    # has it on its error. It lives on its entity, as info does.
-    def _keep_token(self, entity, slot, token):
+    # has it on its error. It lives on its entity, as info does. `own` is what
+    # of a token is this slot's, whoever filled its holder.
+    def _keep_token(self, entity, slot, token, kept=None, own=None):
+        kept = _Kept() if kept is None else kept
+        kept.token = token
         if getattr(entity, "_binary_tokens", None) is None:
             entity._binary_tokens = {}
-        entity._binary_tokens[slot] = token
+        entity._binary_tokens[slot] = {"kept": kept, "own": own or {}}
+
+    # An upload session's token, which its URL alone finds again. One that is
+    # `begun`, so of bytes that this call has not sent, gives way to any that is
+    # there, which may hold their digest. A holder that no slot has any more is
+    # let go as the next session opens.
+    def _keep_session(self, entity, slot, token, begun=False):
+        held = self._open.get(token["url"])
+        kept = None if held is None else held()
+        if kept is None:
+            for url, one in list(self._open.items()):
+                if one() is None:
+                    self._open.pop(url, None)
+            kept = _Kept()
+            self._open[token["url"]] = weakref.ref(kept)
+        own = {name: token[name] for name in ("entity", "slot", "match", "completes")
+               if token.get(name) is not None}
+        self._keep_token(entity, slot, kept.token if begun and kept.token is not None else token,
+                         kept, own)
+
+    def _drop_session(self, url):
+        held = self._open.pop(url, None)
+        kept = None if held is None else held()
+        if kept is not None:
+            kept.token = None
 
     # A call forgets the slot's token only when it is that call's own partial.
     def _drop_token(self, entity, slot, part):
         slots = getattr(entity, "_binary_tokens", None)
-        if slots is not None and (slots.get(slot) or {}).get("part") == part:
+        held = None if slots is None else slots.get(slot)
+        if held is not None and (held["kept"].token or {}).get("part") == part:
             del slots[slot]
 
     # A plain operation that moves bytes is held to the switches too; a
-    # transfer of this feature's also gets its headers.
+    # transfer of this feature's also gets its headers. By a link, those of the
+    # file are the leg's, and this request is only the one that asks for it.
     def PreRequest(self, ctx):
         way = self._moves(ctx)
         if way is not None and self._options.get(way) is False:
@@ -319,13 +370,11 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         for name, value in ((transfer.get("session") or {}).get("headers") or {}).items():
             put(str(name).lower(), value)
 
-        if "read" == transfer["direction"]:
-            if transfer.get("range") is not None:
-                put("range", _range_header(transfer["range"]))
-            if self._options.get("identity") is not False:
-                put("accept-encoding", "identity")
-            if transfer.get("ifRange") is not None:
-                put("if-range", transfer["ifRange"])
+        if "link" == transfer.get("via"):
+            transfer["before"](ctx)
+        elif "read" == transfer["direction"]:
+            for name, value in self._file_headers(transfer).items():
+                put(name, value)
         elif transfer.get("reprDigest") is not None:
             put("repr-digest", transfer["reprDigest"])
 
@@ -334,17 +383,31 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         if transfer.get("ifNoneMatch") is not None:
             put("if-none-match", transfer["ifNoneMatch"])
 
-    # What an upload's answer says of the stored version.
+    # What a request for a file asks of it: a part, unchanged, uncoded.
+    def _file_headers(self, transfer):
+        headers = {}
+        if transfer.get("range") is not None:
+            headers["range"] = _range_header(transfer["range"])
+        if self._options.get("identity") is not False:
+            headers["accept-encoding"] = "identity"
+        if transfer.get("ifRange") is not None:
+            headers["if-range"] = transfer["ifRange"]
+        return headers
+
     def PreDone(self, ctx):
         transfer = getattr(ctx, "transfer", None)
         session_answer(transfer, None if ctx.result is None else ctx.result.headers)
         self._sessions.done(ctx)
-        if not self._owns(transfer) or "write" != transfer["direction"]:
+        if not self._owns(transfer) or "write" != transfer["direction"] or \
+                "link" == transfer.get("via"):
             return
         _sent(transfer)
-        result = ctx.result
-        info = {"status": None if result is None else result.status, "size": transfer["count"]}
-        etag = header_value(None if result is None else result.headers, "etag")
+        self._stored(transfer, ctx.result)
+
+    # What an upload's answer says of the stored version.
+    def _stored(self, transfer, answer):
+        info = {"status": getattr(answer, "status", None), "size": transfer["count"]}
+        etag = header_value(getattr(answer, "headers", None), "etag")
         if "" != etag:
             info["etag"] = etag
         transfer["status"] = info["status"]
@@ -353,6 +416,13 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
     def bytes(self, call, opts=None, ctrl=None):
         transfer = self._read(call, opts, ctrl, lambda _ctx, into: _MemorySink(into), "memory")
         return transfer.get("bytes") or b""
+
+    # Where a slot's bytes move, as its link states it; none of them moves.
+    def link(self, call, opts=None, ctrl=None):
+        self._allowed(call)
+        transfer = self._transfer(call, opts, ctrl)
+        self._plugins["indirect"].show(self, call, opts, ctrl, transfer)
+        return transfer.get("stated")
 
     def stream(self, call, opts=None, ctrl=None):
         plugin = self._plugin(call, "stream", "stream()")
@@ -391,7 +461,7 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         plugin = self._plugin(call, "resume", "save() with a resume token")
         token = plugin.check(call["entity"]._entctx, opts["resume"], {
             "entity": call["entity"].get_name(), "match": call["entity"].match_get(),
-            "slot": call["slot"]})
+            "slot": call["slot"], "url": getattr(call["entity"], "_url", None)})
         resumed = dict(opts, range={"start": token["offset"], "length": token["size"] - token["offset"]},
                        acceptWhole=True)
         resumed[_RESUMING] = {"ifRange": token["etag"], "resumeFrom": token}
@@ -431,6 +501,10 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         opts = opts or {}
         self._allowed(call)
         transfer = self._transfer(call, opts, ctrl)
+        if call.get("filed") is not None:
+            self._plugins["indirect"].write(self, call, source, opts, ctrl, transfer)
+            self._finish(call, transfer)
+            return call["entity"]
         transfer["total"] = source.size if is_source(source) else \
             len(to_bytes(source)) if is_bytes(source) or isinstance(source, str) else None
 
@@ -479,6 +553,8 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         for key in ("ifMatch", "ifNoneMatch"):
             if isinstance((opts or {}).get(key), str):
                 transfer[key] = opts[key]
+        if "read" == call["direction"]:
+            transfer["ready"] = lambda ctx, method, ask: self._ready(ctx, transfer, method, ask)
         progress = (ctrl or {}).get("progress")
         last = [0.0]
 
@@ -486,10 +562,11 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
             now = time.monotonic()
             if callable(progress) and (final or PROGRESS_INTERVAL <= now - last[0]):
                 last[0] = now
+                part = transfer.get("part")
                 _report(progress, {
                     "slot": transfer["slot"], "direction": transfer["direction"],
                     "count": transfer["count"], "total": transfer.get("total"),
-                    "attempt": transfer["attempt"],
+                    "attempt": transfer["attempt"], **({} if part is None else {"part": part}),
                     "restarted": 1 < transfer["attempt"] if transfer.get("restarted") is None else
                     transfer["restarted"],
                 })
@@ -497,6 +574,32 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         transfer["tick"] = tick
         transfer.owner = self
         return transfer
+
+    # The API answers for a file that is still to be made with status 202 and a
+    # time to wait. A GET is then sent again, after `idle` at the latest, and in
+    # one call fewer times than `attempts`.
+    def _ready(self, ctx, transfer, method, ask):
+        attempts = numeric_option(self._options.get("attempts"), ATTEMPTS, 1)
+        while True:
+            answer, err = ask()
+            asked = isinstance(answer, dict) and 202 == answer.get("status") and \
+                "GET" == str(method or "GET").upper()
+            wait = retry_after_ms(header_value(answer.get("headers"), "retry-after"),
+                                  time.time() * 1000) if asked else None
+            waits = 1 + transfer.get("waits", 0)
+            if err is not None or wait is None or attempts <= waits:
+                return answer, err
+            transfer["waits"] = waits
+            cancel_body(answer)
+            if self._pause(ctx, wait, getattr(ctx.ctrl, "signal", None)):
+                return None, ctx.make_error("request_aborted",
+                                            "request: aborted by the caller's signal")
+
+    # Waits as long as an answer asks, after `idle` at the latest: True where the
+    # call was given up on.
+    def _pause(self, ctx, wait, signal):
+        idle = transfer_limits(ctx)[1]
+        return self._wait(min(wait, idle or _MAX_WAIT, _MAX_WAIT), None, signal)
 
     # The feature knows its own records by identity, without keeping them.
     def _owns(self, transfer):
@@ -520,7 +623,10 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         transfer["receive"] = lambda ctx, response: self._receive(ctx, response, transfer, sink,
                                                                   mode, ctrl)
 
-        getattr(call["entity"], call["op"])(call["select"], dict(ctrl or {}, transfer=transfer))
+        if call.get("filed") is not None:
+            self._plugins["indirect"].read(self, call, opts, ctrl, transfer)
+        else:
+            getattr(call["entity"], call["op"])(call["select"], dict(ctrl or {}, transfer=transfer))
 
         if "defer" != mode:
             self._finish(call, transfer)
@@ -589,7 +695,8 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
             err.status = status
             raise err
 
-        info["type"] = answered_file(ctx, headers, self._options.get("identity") is not False)
+        info["type"] = answered_file(ctx, headers, self._options.get("identity") is not False,
+                                     transfer.get("media"))
         encoded = "" != content_coding(headers)
 
         etag = header_value(headers, "etag")
@@ -638,9 +745,11 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
                                  " bytes exceeds " + OPTION["limit.buffer"]["path"] + " (" +
                                  str(limit) + " bytes)")
 
-        offered = None if 206 == status else header_value(headers, "repr-digest")
-        named = offered_digest(header_value(headers, "content-digest")) or \
-            (None if offered is None else offered_digest(offered))
+        # Of the whole file: what its link states, and a Repr-Digest.
+        whole = 200 == status
+        named = (transfer.get("digest") if whole else None) or \
+            offered_digest(header_value(headers, "content-digest")) or \
+            (offered_digest(header_value(headers, "repr-digest")) if whole else None)
         # Both digest fields cover the coded bytes (RFC 9530), and a coded
         # answer reaches the SDK decoded: neither can be compared.
         digest = None if encoded else named
