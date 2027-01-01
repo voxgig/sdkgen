@@ -1091,6 +1091,10 @@ class TestCacheFeature:
         h.op(op="load", path="/w")
         assert len(calls) == 2
 
+    def test_a_max_age_of_thousands_of_digits_leaves_the_ttl_as_it_is(self):
+        from projectname_sdk.feature.cache_feature import cache_lifetime
+        assert 7 == cache_lifetime({"cache-control": "max-age=" + "9" * 5000}, 7)
+
     def test_inactive_cache_does_not_wrap(self):
         server, calls = recording_server()
         h = make_client([{"name": "cache", "options": {"active": False}}],

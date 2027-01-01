@@ -2004,12 +2004,6 @@ class TestANumberOfThousandsOfDigits:
         for text in ("bytes 0-%s/*", "bytes 0-1/%s", "bytes %s-1/2"):
             assert content_range(text % self.MOST) is None
 
-    @pytest.mark.skipif(importlib.util.find_spec("projectname_sdk.feature.cache_feature") is None,
-                        reason="cache not in this SDK")
-    def test_a_cache_keeps_an_answer_no_longer_than_its_own_option_says(self):
-        from projectname_sdk.feature.cache_feature import cache_lifetime
-        assert 7 == cache_lifetime({"cache-control": "max-age=" + self.MOST}, 7)
-
 
 # A transport may answer with its json alone, as the README's does.
 class TestAnAnswerAndItsBody:
