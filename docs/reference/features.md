@@ -2797,8 +2797,8 @@ await cover.save('./cover.png')                                 // fs plugin
 await cover.put(content, { args: { size: content.length } })
 ```
 
-**Targets.** The targets that move files by a link are `ts` and `js`. They are
-also those that send a file to an
+**Targets.** The targets that move files by a link are `ts`, `js`, `go`, `py`,
+and `php`. They are also those that send a file to an
 [upload session at a link](#an-upload-session-at-a-link), that send an
 [upload in parts](#uploads-in-parts), and that wait for
 [a file that is not ready](#a-file-that-is-not-ready).
