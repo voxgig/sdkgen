@@ -26,7 +26,6 @@ import org.junit.jupiter.api.TestFactory;
 import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.sdktest.CorpusCase.Got;
 import JAVAPACKAGE.sdktest.LinkSupport.LinkSlot;
-import JAVAPACKAGE.utility.Fetcher;
 
 @SuppressWarnings({"unchecked"})
 public class LinkCorpusTest {
@@ -93,9 +92,10 @@ public class LinkCorpusTest {
           listed ? new ArrayList<>(List.of(record)) : record, headers));
     }
 
+    // By the platform, and not by the SDK's own rule, which the cases judge.
     private static String resolved(String from, Object given) {
       try {
-        return Fetcher.resolveLocation(URI.create(from), String.valueOf(given)).toString();
+        return URI.create(from).resolve(String.valueOf(given)).toString();
       }
       catch (IllegalArgumentException err) {
         return "";

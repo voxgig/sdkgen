@@ -19,6 +19,7 @@ import java.util.stream.Stream;
 import JAVAPACKAGE.core.BinaryDelegate;
 import JAVAPACKAGE.core.BinarySourceBase;
 import JAVAPACKAGE.core.Context;
+import JAVAPACKAGE.core.Heard;
 import JAVAPACKAGE.core.Response;
 import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.core.SdkError;
@@ -86,6 +87,18 @@ public final class BinarySession {
     public String sha256;
     public boolean resumed;
     public Integer refused;
+    // Of an upload in parts: its record's key, the arguments that found the record, and
+    // what of the body that opened it another operation requires as well.
+    public String of;
+    public Map<String, Object> given;
+    public Map<String, Object> sent;
+    // The size of each part but the last, and what the completion lists of each.
+    public Long part;
+    public List<Object> parts;
+    // Whether the upload is complete, and the record of another entity that send()
+    // resolved to. The entity itself is none: a weak map's value must not hold its key.
+    public boolean answered;
+    public SdkEntity answer;
   }
 
   /**
@@ -156,6 +169,18 @@ public final class BinarySession {
     }
   }
 
+  private State keep(Object entity, State state) {
+    this.states.put(entity, state);
+    return state;
+  }
+
+  // An upload in parts counts for itself, and its plugin says of which record.
+  private State stateOf(SdkEntity entity, Context ctx, Map<String, Object> def, String what) {
+    State state = state(entity);
+    return !PARTS.equals(def.get("dialect")) ? state
+        : keep(entity, spoken(ctx, def, what, BinaryFeature.Parts.class).counted(entity, ctx, state));
+  }
+
   /** The three calls of one session entity instance. */
   public BinaryDelegate.Session driver(SdkEntity entity, Context entctx, Map<String, Object> def) {
     return new BinaryDelegate.Session() {
@@ -221,7 +246,7 @@ public final class BinarySession {
     if (ctrl != null) {
       passed.putAll(ctrl);
     }
-    passed.keySet().removeAll(List.of("accept", "explain", "progress", "transfer"));
+    passed.keySet().removeAll(List.of("accept", "explain", "progress", "transfer", "heard"));
     Map<String, Object> named = Plain.nameMap(passed.get("headers"));
     if (named != null) {
       Map<String, Object> headers = new LinkedHashMap<>(named);
@@ -243,11 +268,29 @@ public final class BinarySession {
     return err instanceof SdkError && REFUSAL.matcher(String.valueOf(((SdkError) err).code)).matches();
   }
 
-  // A create of a session entity says where the session is.
+  // A call that is one of a loop's says what it was answered, and a create of a
+  // session entity where the session is.
   public void done(Context ctx) {
-    if (ctx.op == null || !"create".equals(ctx.op.name)
-        || !(ctx.entity instanceof BinaryDelegate.SessionEntity) || ctx.result == null
-        || !ctx.result.ok || ctx.spec == null) {
+    Heard heard = ctx.ctrl == null ? null : ctx.ctrl.heard;
+    if (heard != null) {
+      heard.sent = ctx.out.get("fetchdef") != null;
+      heard.status = ctx.result == null ? -1 : ctx.result.status;
+      heard.record = ctx.result == null ? null : ctx.result.resdata;
+      heard.headers = headerMap(ctx.response == null ? null : ctx.response.headers);
+    }
+    if (ctx.op == null || !(ctx.entity instanceof BinaryDelegate.SessionEntity)
+        || ctx.result == null || !ctx.result.ok || ctx.spec == null) {
+      return;
+    }
+    if (PARTS.equals(Struct.getpath(ctx.config,
+        List.of("entity", ctx.entity.getName(), "session", "dialect")))) {
+      BinaryFeature.Parts parts = (BinaryFeature.Parts) this.feature.plugin(PARTS_PLUGIN);
+      if (parts != null) {
+        keep(ctx.entity, parts.found(ctx, state(ctx.entity)));
+      }
+      return;
+    }
+    if (!"create".equals(ctx.op.name)) {
       return;
     }
     State state = state(ctx.entity);
@@ -356,7 +399,18 @@ public final class BinarySession {
   }
 
   public Map<String, Object> token(SdkEntity entity, Context ctx, Map<String, Object> def) {
-    State state = state(entity);
+    State state = stateOf(entity, ctx, def, "token()");
+    if (PARTS.equals(def.get("dialect"))) {
+      BinaryFeature.PartsToken kept =
+          spoken(ctx, def, "token()", BinaryFeature.Parts.class).token(entity, ctx, state);
+      registerKey(ctx, kept.key());
+      Map<String, Object> token = new LinkedHashMap<>();
+      token.put("binary$", TOKEN);
+      token.put("entity", entity.getName());
+      token.put("dialect", PARTS);
+      token.putAll(kept.token());
+      return token;
+    }
     Map<String, Object> record = asMap(entity.data());
     Map<String, Object> match = new LinkedHashMap<>();
     if (record.get("id") != null) {
@@ -370,17 +424,19 @@ public final class BinarySession {
     token.put("entity", entity.getName());
     token.put("dialect", def.get("dialect"));
     token.put("match", match);
-    token.put("offset", whole(state.offset) ? state.offset : 0L);
     Object size = whole(state.size) ? state.size : whole(record.get("size"))
         ? ((Number) record.get("size")).longValue() : null;
-    if (size != null) {
-      token.put("size", size);
-    }
-    if (state.location != null) {
-      token.put("url", state.location);
-    }
-    if (state.sha256 != null && whole(state.offset)) {
-      token.put("sha256", state.sha256);
+    synchronized (state) {
+      token.put("offset", whole(state.offset) ? state.offset : 0L);
+      if (size != null) {
+        token.put("size", size);
+      }
+      if (state.location != null) {
+        token.put("url", state.location);
+      }
+      if (state.sha256 != null && whole(state.offset)) {
+        token.put("sha256", state.sha256);
+      }
     }
     if (state.refused != null) {
       token.put("refused", state.refused);
@@ -420,6 +476,13 @@ public final class BinarySession {
     }
     if (token.get("refused") != null) {
       throw invalid(ctx, "is of an upload that was refused: open a new one");
+    }
+    if (PARTS.equals(def.get("dialect"))) {
+      BinaryFeature.PartsResumed found = spoken(ctx, def, "resume()", BinaryFeature.Parts.class)
+          .resume(entity, ctx, token, (why) -> invalid(ctx, why));
+      registerKey(ctx, found.key());
+      keep(found.next(), found.state());
+      return found.next();
     }
     URI url = null;
     if (token.get("url") != null) {
@@ -463,12 +526,15 @@ public final class BinarySession {
 
   public Object send(SdkEntity entity, Context ctx, Map<String, Object> def, Object source,
       Map<String, Object> opts, Map<String, Object> ctrl) {
-    BinaryFeature.Dialect dialect = spoken(ctx, def, "send()");
+    boolean parts = PARTS.equals(def.get("dialect"));
+    Class<? extends BinaryFeature.Plugin> kind =
+        parts ? BinaryFeature.Parts.class : BinaryFeature.Dialect.class;
+    BinaryFeature.Plugin dialect = spoken(ctx, def, "send()", kind);
     if (Boolean.FALSE.equals(this.feature.options().get("write"))) {
       throw BinaryFeature.denied(ctx, "write");
     }
 
-    State state = state(entity);
+    State state = stateOf(entity, ctx, def, "send()");
     origins(ctx, state);
 
     BinarySourceBase src = Binary.asSource(source);
@@ -476,21 +542,28 @@ public final class BinarySession {
       throw ctx.makeError("binary_source_refused", "send() takes bytes, a String or a source "
           + "built by client.binary.");
     }
+    if (state.answered) {
+      new Cursor(src).release();
+      return state.answer == null ? entity : state.answer;
+    }
     Map<String, Object> transfer = this.feature.transfer("", "write", null, ctrl);
-    drive(new EntityWay(this.feature, entity, ctx, def, dialect, ctrl), state, src, transfer,
-        opts, ctrl);
+    Way way = parts ? ((BinaryFeature.Parts) dialect).way(new BinaryFeature.Sending(this.feature,
+            entity, ctx, state, src, transfer, ctrl))
+        : new EntityWay(this.feature, entity, ctx, def, (BinaryFeature.Dialect) dialect, ctrl);
+    drive(way, state, src, transfer, opts, ctrl);
     ((BodyPlan.Tick) transfer.get("tick")).accept(true);
-    return entity;
+    return state.answer == null ? entity : state.answer;
   }
 
-  private BinaryFeature.Dialect spoken(Context ctx, Map<String, Object> def, String what) {
-    String name = plugin(def.get("dialect"));
+  private <P extends BinaryFeature.Plugin> P spoken(Context ctx, Map<String, Object> def,
+      String what, Class<P> kind) {
+    String name = PARTS.equals(def.get("dialect")) ? PARTS_PLUGIN : plugin(def.get("dialect"));
     Object found = name == null ? null : this.feature.plugin(name);
-    if (!(found instanceof BinaryFeature.Dialect)) {
+    if (!kind.isInstance(found)) {
       throw ctx.makeError("binary_feature_inactive", what + " needs the binary feature's "
           + (name == null ? "session" : name) + " plugin, which this SDK does not have active.");
     }
-    return (BinaryFeature.Dialect) found;
+    return kind.cast(found);
   }
 
   /** Sends a source to a session, however it is reached, and lets the source go. */
@@ -761,8 +834,10 @@ public final class BinarySession {
     private void settle(long at) {
       String digest = this.cursor.settled(this.ctx, at);
       this.offset = at;
-      this.state.offset = at;
-      this.state.sha256 = digest;
+      synchronized (this.state) {
+        this.state.offset = at;
+        this.state.sha256 = digest;
+      }
       this.way.keep(this.state);
     }
 
@@ -803,8 +878,11 @@ public final class BinarySession {
             + "holds: its first " + state.offset + " bytes differ.");
       }
     }
-    state.offset = offset;
-    state.sha256 = cursor.settled(ctx, offset);
+    String digest = cursor.settled(ctx, offset);
+    synchronized (state) {
+      state.offset = offset;
+      state.sha256 = digest;
+    }
   }
 
   // A session URL is a capability and no request follows it. One on another
@@ -825,6 +903,12 @@ public final class BinarySession {
       throw ctx.makeError("binary_redirect_refused", "The upload session is on another "
           + "origin, which no append reaches unless the binary feature's hosts option names it.");
     }
+  }
+
+  private static void registerKey(Context ctx, Object key) {
+    Map<String, Object> match = new LinkedHashMap<>();
+    match.put("key", key);
+    capability(ctx, Map.of("match", match));
   }
 
   private static void capability(Context ctx, Map<String, Object> token) {
@@ -1072,7 +1156,7 @@ public final class BinarySession {
     }
 
     /** The digest of the bytes before an offset, for as long as one can be kept. */
-    String settled(Context ctx, long at) {
+    public String settled(Context ctx, long at) {
       if (this.prefix != null && !this.prefix.settle(ctx, this, at)) {
         this.prefix = null;
       }

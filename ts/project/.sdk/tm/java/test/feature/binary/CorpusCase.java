@@ -19,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.BiFunction;
@@ -237,10 +238,21 @@ final class CorpusCase {
         + (err instanceof SdkError ? text(((SdkError) err).toMap()) : "");
   }
 
-  private static boolean same(Object got, Object want) {
-    return got instanceof Number && want instanceof Number
-        ? 0 == new BigDecimal(got.toString()).compareTo(new BigDecimal(want.toString()))
-        : got == null ? want == null : got.equals(want);
+  // Whether two values are the same as data, whatever the kind of their numbers.
+  static boolean same(Object got, Object want) {
+    if (got instanceof Number && want instanceof Number) {
+      return 0 == new BigDecimal(got.toString()).compareTo(new BigDecimal(want.toString()));
+    }
+    if (got instanceof Map && want instanceof Map) {
+      Set<String> names = merged(got).keySet();
+      return names.equals(merged(want).keySet())
+          && names.stream().allMatch((name) -> same(member(got, name), member(want, name)));
+    }
+    if (got instanceof List && want instanceof List) {
+      return list(got).size() == list(want).size() && indexes(list(want)).stream()
+          .allMatch((name) -> same(member(got, name), member(want, name)));
+    }
+    return Objects.equals(got, want);
   }
 
   // How a value differs from what a case says of it, if anything: a map names only

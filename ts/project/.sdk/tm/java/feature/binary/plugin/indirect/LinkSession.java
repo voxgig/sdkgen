@@ -58,15 +58,16 @@ final class LinkSession {
   // How the upload session that an entity is ends, by the operation that its API
   // has for it.
   private static String ending(Context ctx, Object token) {
-    Object session = Struct.getprop(Struct.getprop(Struct.getprop(ctx.config, "entity"),
-        Struct.getprop(token, "entity", "")), "session");
-    if (!BinarySession.PARTS.equals(Struct.getprop(session, "dialect"))) {
+    Object entity = Struct.getprop(Struct.getprop(ctx.config, "entity", null),
+        Struct.getprop(token, "entity", ""), null);
+    Object session = Struct.getprop(entity, "session", null);
+    if (!BinarySession.PARTS.equals(Struct.getprop(session, "dialect", null))) {
       return "call its remove() to end it";
     }
-    Object abort = Struct.getprop(session, "abort");
-    Object action = Struct.getprop(abort, "action");
+    Object abort = Struct.getprop(session, "abort", null);
+    Object action = Struct.getprop(abort, "action", null);
     return abort == null ? "its API has no operation that gives it up"
-        : "call its " + Struct.getprop(abort, "op") + "("
+        : "call its " + Struct.getprop(abort, "op", null) + "("
             + (action == null ? "" : "Map.of(\"$action\", \"" + action + "\")") + ") to give it up";
   }
 

@@ -184,14 +184,14 @@ public final class Param {
 
   // One argument a point declares, with the name it travels under and the
   // value the call passes for it.
-  record CallArg(String name, String wire, Object val, boolean held) {}
+  public record CallArg(String name, String wire, Object val, boolean held) {}
 
   // The arguments a point declares in one location, query or header, each
   // with the name it travels under and the value this call passes in its
   // match or else its data. The entity's stored match gives one only to a
   // call through a binary handle, which takes none of its own; no stored data
   // gives one.
-  static List<CallArg> callArgs(Context ctx, String kind) {
+  public static List<CallArg> callArgs(Context ctx, String kind) {
     List<CallArg> out = new ArrayList<>();
     for (Object ad : declaredArgs(ctx.point, kind)) {
       String name = argText(ad, "name");

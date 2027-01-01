@@ -20,6 +20,9 @@ public class Control implements Cloneable {
   // (`read` or `write`), and after a read the bytes themselves.
   public Map<String, Object> transfer;
 
+  // Set by an upload in parts on the calls that it makes, and told their answers.
+  public Heard heard;
+
   // Called as a binary transfer moves, at most every 100 ms and once at the end.
   public java.util.function.Consumer<Map<String, Object>> progress;
 

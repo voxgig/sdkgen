@@ -26,6 +26,7 @@ import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.core.Spec;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.feature.binary.BinarySession;
+import JAVAPACKAGE.utility.CallerFetchError;
 import JAVAPACKAGE.utility.Fetcher;
 import JAVAPACKAGE.utility.Media;
 import JAVAPACKAGE.utility.Option;
@@ -313,6 +314,11 @@ final class LinkRequest {
     err.resume = ctx.utility.clean.apply(ctx, met.resume);
     err.timeout = ctx.utility.clean.apply(ctx, met.timeout);
     err.setStackTrace(thrown.getStackTrace());
-    return (SdkError) ctx.utility.clean.apply(ctx, err);
+    SdkError cleaned = (SdkError) ctx.utility.clean.apply(ctx, err);
+    Throwable cause = CallerFetchError.of(ctx, thrown);
+    if (cause != null) {
+      cleaned.initCause(cause);
+    }
+    return cleaned;
   }
 }

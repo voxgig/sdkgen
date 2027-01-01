@@ -103,7 +103,8 @@ final class BinaryUpload {
   }
 
   // The session entities, from the client's own config: an entity class that
-  // is a session, its create's path, and the dialect its token names.
+  // is a session, its create's path, and the dialect its token names. An upload in
+  // parts has a suite of its own.
   static synchronized List<Ref> sessions() {
     if (found != null) {
       return found;
@@ -121,7 +122,8 @@ final class BinaryUpload {
             new Class<?>[] {});
         Object points = BinaryTest.mapOf(BinaryTest.mapOf(entities.get(ae.getKey()), "op"),
             "create").get("points");
-        if (!(points instanceof List) || ((List<Object>) points).isEmpty()) {
+        if (!(points instanceof List) || ((List<Object>) points).isEmpty()
+            || "parts".equals(token.get("dialect"))) {
           continue;
         }
         Object parts = ((Map<String, Object>) ((List<Object>) points).get(0)).get("parts");

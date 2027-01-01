@@ -18,6 +18,7 @@ import java.util.WeakHashMap;
 import java.util.concurrent.Future;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -30,6 +31,7 @@ import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Control;
 import JAVAPACKAGE.core.Response;
 import JAVAPACKAGE.core.Schema;
+import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.feature.binary.BinarySession;
 import JAVAPACKAGE.utility.Binary;
@@ -70,6 +72,16 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     void update(byte[] buf, int off, int len);
 
     String digest();
+  }
+
+  /** One that is read as often as an upload in parts states it. */
+  public interface Checksum extends Hasher {
+    String digest(boolean hex);
+
+    @Override
+    default String digest() {
+      return digest(false);
+    }
   }
 
   public interface Plugin {
@@ -266,14 +278,39 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     }
   }
 
-  /** The plugin of uploads in parts. */
+  /** One send() of an upload in parts. */
+  public record Sending(BinaryFeature feature, SdkEntity entity, Context ctx,
+      BinarySession.State state, BinarySourceBase source, Map<String, Object> transfer,
+      Map<String, Object> ctrl) {}
+
+  /** What a token holds beside the names of its entity and dialect, and the record's key. */
+  public record PartsToken(Map<String, Object> token, Object key) {}
+
+  public record PartsResumed(SdkEntity next, BinarySession.State state, Object key) {}
+
+  /** The plugin of uploads in parts, which counts for itself. */
   public interface Parts extends Plugin {
+    BinarySession.Way way(Sending to);
+
+    /** The state of an entity after a create or a load of its record. */
+    BinarySession.State found(Context ctx, BinarySession.State state);
+
+    /** The state of the record that an entity stands for now. */
+    BinarySession.State counted(SdkEntity entity, Context ctx, BinarySession.State state);
+
+    PartsToken token(SdkEntity entity, Context ctx, BinarySession.State state);
+
+    PartsResumed resume(SdkEntity entity, Context ctx, Map<String, Object> token,
+        Function<String, SdkError> invalid);
+
     BinaryMock.PartsFar far();
   }
 
-  /** The digest plugin: SHA-256 and SHA-512. */
+  /** The digest plugin: SHA-256 and SHA-512 for a file, and the hashes that an API asks for. */
   public interface Digests extends Plugin {
     Hasher hasher(String algorithm);
+
+    Checksum checksum(String name);
   }
 
   @FunctionalInterface

@@ -163,7 +163,7 @@ public final class IndirectPlugin implements BinaryFeature.Indirect {
       return new String[] {hexed,
           Base64.getEncoder().encodeToString(HexFormat.of().parseHex(text))};
     }
-    String bare = (named ? field.group(1) : text).replaceFirst("={1,2}$", "");
+    String bare = (named ? field.group(1) : text).replaceFirst("=+$", "");
     String algorithm = BASE64_TEXT.matcher(bare).matches() ? BASE64.get(bare.length()) : null;
     if (algorithm == null
         || (named && !text.toLowerCase(Locale.ROOT).startsWith(algorithm))) {

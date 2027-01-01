@@ -107,7 +107,12 @@ public interface BinaryDelegate {
   Map<String, Object> token(Object entity, String slot);
 
   /** An entity whose model declares an upload session. */
-  interface SessionEntity {}
+  interface SessionEntity {
+    /** A new instance of another entity whose operation the upload runs, or null. */
+    default SdkEntity sessionEntity(String name) {
+      return null;
+    }
+  }
 
   /** An upload session entity's send(), token() and resume(). */
   interface Session {

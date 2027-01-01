@@ -311,6 +311,7 @@ main: kit: feature: binary: {
       def: py: { binary_session_parts: 'pkg/feature/binary/plugin/session_parts/parts_plugin.py' }
       def: go: { 'sessionparts.Plugin': 'feature/binary/plugin/session-parts/parts.go' }
       def: php: { 'ProjectNameBinarySessionPartsPlugin::plugin': 'feature/binary/plugin/session-parts/PartsPlugin.php' }
+      def: java: { 'PartsPlugin.PLUGIN': 'feature/binary/plugin/session_parts/PartsPlugin.java' }
     }
   }
 

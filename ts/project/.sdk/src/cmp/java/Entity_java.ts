@@ -16,6 +16,18 @@ import { javaPackage } from './utility_java'
 import { EntityOperation } from './EntityOperation_java'
 
 
+const str = (v: any) => null == v ? 'null' : JSON.stringify(v)
+
+
+// The operations that hand out links to a slot's bytes, by direction.
+function slotLinks(link: any, handle: string): string {
+  const defs = Object.keys(link).sort().map((way) => '          ' + str(way) + ', new ' + handle + '.LinkDef(' +
+    [str(link[way].op), str(link[way].action), 'java.util.List.of(' + (link[way].session ?? []).map(str).join(', ') + ')']
+      .join(', ') + ')')
+  return 'Map.of(\n' + defs.join(',\n') + ')'
+}
+
+
 const Entity = cmp(function Entity(props: any) {
   const { model, stdrep } = props.ctx$
   const { target, entity } = props
@@ -37,16 +49,18 @@ const Entity = cmp(function Entity(props: any) {
   const ff = Path.normalize(__dirname + '/../../../src/cmp/java/fragment/')
 
   // The entity's binary slots, by name; '' is its own bytes, reached with no name.
-  const slots = entitySlots(entity, linkedSlotOptions(model, target))
+  const slotOptions = linkedSlotOptions(model, target)
+  const slots = entitySlots(entity, slotOptions)
   const handle = javapackage + '.utility.codec.HandleCodec'
   const named = slots.filter((slot: any) => '' !== slot.name)
-  const str = (v: any) => null == v ? 'null' : JSON.stringify(v)
   const binarySlot = 0 === slots.length ? '' : `  // An entity's bytes never enter its data: they are reached by slot.
 ${named.map((slot: any) => '  public static final String BINARY_' +
     slot.name.replace(/[^A-Za-z0-9]+/g, '_').toUpperCase() + ' = ' + str(slot.name) + ';\n').join('')}
   private static final Map<String, ${handle}.SlotDef> BINARY_SLOTS = Map.ofEntries(
 ${slots.map((slot: any) => '      Map.entry(' + str(slot.name) + ', new ' + handle + '.SlotDef(' +
-    [slot.action, slot.read, slot.write].map(str).join(', ') + '))').join(',\n')});
+    [slot.action, slot.read, slot.write].map(str).join(', ') + (null == (slot.max ?? slot.link) ? '' :
+      ', ' + (null == slot.max ? 'null' : slot.max + 'L') + ', ' +
+      (null == slot.link ? 'Map.of()' : slotLinks(slot.link, handle))) + '))').join(',\n')});
 ${named.length < slots.length ? `
   public ${handle}.BinaryHandle binary() {
     return new ${handle}.BinaryHandle(this, this.entctx, BINARY_SLOTS, "");
@@ -58,20 +72,32 @@ ${named.length < slots.length ? `
 ` : ''}`
 
   // An upload session's send(), token() and resume(), through the feature.
-  const session = entitySession(entity)
+  const session = entitySession(entity, slotOptions)
+  const parts = 'parts' === session?.dialect
+  const classOf = (op: any) => entityClassName({ name: op.entity, Name: op.accessor }, entityColl)
+  // The class of the record that completes an upload in parts, which send() answers.
+  const answers = null != session && 'complete' in session ? session.complete : undefined
+  const sentCls = null == answers?.entity ? cls : classOf(answers)
+  // The other entities whose operations the upload runs.
+  const others = Object.fromEntries((null == session || !('part' in session) ? [] :
+    [session.part, session.complete, session.held]).filter((op) => null != op?.entity)
+    .map((op: any) => [op.entity, classOf(op)]))
   const delegate = javapackage + '.core.BinaryDelegate'
   const sessionDriver = null == session ? '' : `  private static final Map<String, Object> BINARY_SESSION = Map.of(
-${Object.entries(session).map(([k, v]: [string, any]) => '      ' + str(k) + ', ' + str(v)).join(',\n')});
+${Object.entries(parts ? { dialect: session.dialect } : session)
+    .map(([k, v]: [string, any]) => '      ' + str(k) + ', ' + str(v)).join(',\n')});
 
-  // An upload session: send() moves a whole source through the entity's own
-  // operations, from the offset the server holds.
-  public ${cls} send(Object source) {
+${parts ?
+`  // An upload in parts: send() moves a whole source in numbered parts, each by an
+  // operation of the API, and then completes the upload.` :
+`  // An upload session: send() moves a whole source through the entity's own
+  // operations, from the offset the server holds.`}
+  public ${sentCls} send(Object source) {
     return send(source, null, null);
   }
 
-  public ${cls} send(Object source, Map<String, Object> opts, Map<String, Object> ctrl) {
-    binarySession().send(source, opts, ctrl);
-    return this;
+  public ${sentCls} send(Object source, Map<String, Object> opts, Map<String, Object> ctrl) {
+    return (${sentCls}) binarySession().send(source, opts, ctrl);
   }
 
   // What resumes this session in another process: plain data, and a capability.
@@ -91,7 +117,16 @@ ${Object.entries(session).map(([k, v]: [string, any]) => '      ' + str(k) + ', 
     }
     return feature.session(this, this.entctx, BINARY_SESSION);
   }
-`
+${0 === Object.keys(others).length ? '' : `
+  // A new instance of an entity whose operation the upload runs.
+  @Override
+  public ${javapackage}.core.SdkEntity sessionEntity(String name) {
+    switch (name) {
+${Object.keys(others).sort().map((name) => '      case ' + str(name) + ': return new ' + others[name] +
+    '(this.client, null);\n').join('')}      default: return null;
+    }
+  }
+`}`
 
   Folder({ name: 'entity' }, () => {
 
