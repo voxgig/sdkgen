@@ -88,13 +88,16 @@ while true do
     local cf = io.open(CTL .. "/fault", "rb")
     local fault, name = "", "take.bin"
     if cf then local t = load(cf:read("a"))() cf:close() fault, name = t.fault, t.name end
-    -- Answers, or not, and closes the connection with the request's body unread.
+    -- Answers, or not, and closes the connection with the request's body unread: at once,
+    -- which resets it, or once it has ended its own side.
     local early = ({ refuses = "413 Too Large", takes = "200 OK", drops = "" })[fault]
     if early then
       conn:send(early == "" and early or "HTTP/1.1 " .. early ..
         '\r\nContent-Type: application/json\r\nContent-Length: 21\r\n\r\n{"error":"too large"}')
-      conn:shutdown("send")
-      socket.sleep(0.4)
+      if name ~= "at once" then
+        conn:shutdown("send")
+        socket.sleep(0.4)
+      end
       conn:close()
       goto next
     end
@@ -899,8 +902,8 @@ local function write_cases(slot)
         sources[2] = function() return c.binary.stream(pieces(), { size = #large }) end
         sources[3] = function() return c.binary.stream(pieces()) end
       end
-      local function put(fault, source)
-        set_fault(fault)
+      local function put(fault, source, how)
+        set_fault(fault, how)
         local _, h = handle(c, slot)
         local began = require("socket").gettime()
         local out, err = h:put(source())
@@ -908,15 +911,16 @@ local function write_cases(slot)
         return out, err
       end
       local linux = io.open("/proc/version", "rb") ~= nil
-      for i, source in ipairs(sources) do
-        local out, err = put("refuses", source)
+      for at = 0, 2 * #sources - 1 do
+        local source, how = sources[at // 2 + 1], at % 2 == 0 and "at once" or "ended"
+        local out, err = put("refuses", source, how)
         if linux or err.status ~= -1 then
-          assert.are.same({ "request_status", 413 }, { code_of(err), err.status }, i .. ": " .. msg_of(err))
+          assert.are.same({ "request_status", 413 }, { code_of(err), err.status }, at .. ": " .. msg_of(err))
         end
-        out, err = put("takes", source)
-        assert.is_true(out ~= nil or not linux and err.status == -1, i .. ": " .. tostring(err))
-        out, err = put("drops", source)
-        assert.are.same({ nil, -1 }, { out, err.status }, i .. ": " .. tostring(err))
+        out, err = put("takes", source, how)
+        assert.is_true(out ~= nil or not linux and err.status == -1, at .. ": " .. tostring(err))
+        out, err = put("drops", source, how)
+        assert.are.same({ nil, -1 }, { out, err.status }, at .. ": " .. tostring(err))
       end
     end)
   end
@@ -1285,12 +1289,13 @@ local function store_cases()
     if read ~= nil then
       local label = slot.entity .. "." .. slot.op .. (slot.slot == "" and "" or ":" .. slot.slot)
       local function add(name, run) out[#out + 1] = { name = label .. " (store): " .. name, run = run } end
-      local function offline()
+      local function offline(net, features)
         local c = sdk.test({
           entity = { [slot.entity] = { p1 = params(slot.point) } },
           binary = { [slot.entity] = { p1 = { [slot.slot == "" and "$body" or slot.slot] =
             { data = "before", type = read.point.response.media } } } },
-        }, runner.at_path({ feature = { binary = { active = true } } }))
+          net = net,
+        }, runner.at_path({ feature = features or { binary = { active = true } } }))
         local ent, h = handle(c, slot)
         local match = held(read)
         for name, value in pairs(held(slot)) do match[name] = value end
@@ -1307,6 +1312,14 @@ local function store_cases()
         assert(h:put(c.binary.bytes("after"), { ifMatch = before }))
         assert.are.equal("after", assert(h:bytes()))
         assert.are_not.equal(before, h:info().etag)
+      end)
+
+      add("a fault inside a body strikes the next read, not the answer to a put()", function()
+        local c, _, h = offline({ body = { cut = { after = 3, times = 1 } } },
+          { binary = { active = true, attempts = 1 }, retry = { active = false } })
+        assert(h:put(c.binary.bytes("after")))
+        assert.are.equal("binary_truncated", code_of(refused(function() return h:bytes() end)))
+        assert.are.equal("after", assert(h:bytes()))
       end)
 
       if has("digest") then
@@ -4513,6 +4526,17 @@ describe("binary: session", function()
     same(session_content(16), s.bytes)
     assert.is_true(0 < s.reads and 0 < s.patches, s.reads .. " read(s), " .. s.patches .. " append(s)")
     assert.are.same(repeated(s.reads + s.patches, args), sent)
+  end)
+
+  add("the session's size is its record's, and its offset what the answer's header states first", function(ref)
+    if not support.has("stream") then return end
+    local s = scripted_session(ref, { read = function(s)
+      return { status = 200, headers = merged({ ["upload-offset"] = tostring(#s.bytes) }, ietf_done(ref, s.complete)),
+        body = { id = "s1", size = SESSION_SIZE, offset = 7 } }
+    end })
+    local c, ent = scripted_open(ref, s, { session = { chunk = 2000 } })
+    assert(ent:send(c.binary.stream(chunks_of(session_content(17), 500))))
+    same(session_content(17), s.bytes)
   end)
 
   add("H32: an append answered with an offset past what it sent is refused for good", function(ref)

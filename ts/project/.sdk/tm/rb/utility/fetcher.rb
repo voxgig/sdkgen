@@ -11,6 +11,40 @@ require_relative 'transfer'
 require_relative 'option'
 require_relative 'origin'
 
+# A server may answer an upload, and close, before it has read all of it. What it said is
+# the call's answer then; where it said nothing, the failure of the sending stands.
+# Net::HTTP goes on to the answer after an EPIPE alone, which a source may raise as well.
+module ProjectNameEarlyAnswer
+  # A connection as a request is written to it, which tells its own failure from a source's.
+  class Wire < SimpleDelegator
+    # @return [StandardError, nil]
+    attr_reader :broke
+
+    # @return [Integer]
+    def write(*args)
+      __getobj__.write(*args)
+    rescue SystemCallError, OpenSSL::SSL::SSLError => e
+      @broke = e
+      raise
+    end
+  end
+
+  # What ended the sending of the request before its end, if anything did.
+  # @return [StandardError, nil]
+  attr_reader :broke
+
+  # @param sock [Net::BufferedIO]
+  # @return [void]
+  def exec(sock, *rest)
+    @broke = nil
+    wire = Wire.new(sock)
+    super(wire, *rest)
+  rescue SystemCallError, OpenSSL::SSL::SSLError => e
+    @broke = e
+    raise e.equal?(wire.broke) ? Errno::EPIPE : IOError, e.message
+  end
+end
+
 # A response body as it arrives: each chunk read from the connection when the
 # caller takes it, so nothing is held but the chunk in hand.
 class ProjectNameResponseStream
@@ -776,7 +810,7 @@ module ProjectNameUtilities
       empty = writes && body_str.nil? &&
         headers.none? { |k, v| !v.nil? && k.to_s.downcase == "content-type" }
       request = Net::HTTPGenericRequest.new(method_str, writes && !empty, method_str != "HEAD", uri,
-        empty ? { "Content-Length" => "0" } : nil)
+        empty ? { "Content-Length" => "0" } : nil).extend(ProjectNameEarlyAnswer)
       bare = ProjectNameUtilities.bare?(fetchdef)
       ProjectNameUtilities.undress(request) if bare
       has_ua = false
@@ -852,7 +886,11 @@ module ProjectNameUtilities
         ProjectNameUtilities.http_discard(http)
         raise
       end
-      cut ? ProjectNameUtilities.http_discard(http) : ProjectNameUtilities.http_checkin(key, http)
+      if cut || request.broke
+        ProjectNameUtilities.http_discard(http)
+      else
+        ProjectNameUtilities.http_checkin(key, http)
+      end
 
       resp_headers = ProjectNameUtilities.response_headers(resp)
 
@@ -892,6 +930,7 @@ module ProjectNameUtilities
       return nil, e
     rescue StandardError => e
       # A request that got no answer (DNS, TCP, TLS, a timeout) fails the operation.
+      e = request&.broke || e
       return nil, "#{e.class}: #{e.message}"
     end
   }

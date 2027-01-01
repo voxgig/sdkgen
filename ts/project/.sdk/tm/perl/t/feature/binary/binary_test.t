@@ -352,13 +352,16 @@ sub answer {
   return print {$conn} "HTTP/1.1 400 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     if defined $headers{'content-length'} && defined $headers{'transfer-encoding'};
   my ($fault, $name) = @{ JSON::PP->new->decode(slurp("$CTL/fault")) };
-  # Answers, or not, and closes the connection with the request's body unread.
+  # Answers, or not, and closes the connection with the request's body unread: at once,
+  # which resets it, or once it has ended its own side.
   my %early = (refuses => '413 Too Large', takes => '200 OK', drops => '');
   if (defined(my $status = $early{$fault})) {
     syswrite($conn, "HTTP/1.1 $status\r\nContent-Type: application/json\r\nContent-Length: 21\r\n\r\n"
       . '{"error":"too large"}') if $status;
-    shutdown($conn, 1);
-    Time::HiRes::sleep(0.4);
+    if ('at once' ne $name) {
+      shutdown($conn, 1);
+      Time::HiRes::sleep(0.4);
+    }
     return;
   }
   my $body = '';
@@ -939,8 +942,8 @@ sub write_cases {
     push @sources, ['a sized stream', sub { $sdk->binary->stream($pieces->(), { size => length $large }) }],
       ['a stream', sub { $sdk->binary->stream($pieces->()) }] if has('stream');
     my $put = sub {
-      my ($fault, $name, $source) = @_;
-      set_fault($fault);
+      my ($fault, $how, $name, $source) = @_;
+      set_fault($fault, $how);
       my (undef, $h) = handle($sdk, $slot);
       my $began = Time::HiRes::time();
       my $out = eval { $h->put($source->()) };
@@ -949,14 +952,15 @@ sub write_cases {
       return ($out, $err);
     };
     my $linux = 'linux' eq $^O;
-    for my $of (@sources) {
+    for my $of (map { my $of = $_; map { [$_, @$of] } 'ended', 'at once' } @sources) {
+      my $is = "$of->[1], $of->[0]";
       my ($out, $err) = $put->('refuses', @$of);
-      is_deeply([$out, code_of($err), $err->{status}], [undef, 'request_status', 413], "$of->[0]: the refusal")
+      is_deeply([$out, code_of($err), $err->{status}], [undef, 'request_status', 413], "$is: the refusal")
         if $linux || -1 != $err->{status};
       ($out, $err) = $put->('takes', @$of);
-      ok($out || !$linux && -1 == $err->{status}, "$of->[0]: the success") or diag("$err");
+      ok($out || !$linux && -1 == $err->{status}, "$is: the success") or diag("$err");
       ($out, $err) = $put->('drops', @$of);
-      is_deeply([$out, $err->{status}], [undef, -1], "$of->[0]: no answer");
+      is_deeply([$out, $err->{status}], [undef, -1], "$is: no answer");
       like("$err", qr/Socket closed|Could not write/, 'what ended the sending');
     }
   }) if $slot == $FOUND->{write}[0];
@@ -1290,11 +1294,13 @@ sub store_cases {
     my $label = $slot->{entity} . '.' . $slot->{op} . ('' eq $slot->{slot} ? '' : ':' . $slot->{slot});
     my $add = sub { push @out, { name => "$label (store): $_[0]", run => $_[1] } };
     my $offline = sub {
+      my ($net, $features) = @_;
       my $sdk = ProjectNameSDK->test({
         entity => { $slot->{entity} => { p1 => { id => 'p1', %{ params($slot->{point}) } } } },
         binary => { $slot->{entity} => { p1 => { ('' eq $slot->{slot} ? '$body' : $slot->{slot}) =>
           { data => 'before', type => $read->{point}{response}{media} } } } },
-      }, ProjectNameTestRunner::at_path({ feature => { binary => { active => $JTRUE } } }));
+        net => $net // {},
+      }, ProjectNameTestRunner::at_path({ feature => $features // { binary => { active => $JTRUE } } }));
       my ($ent, $h) = handle($sdk, $slot);
       $ent->match_set({ %{ held($read) }, %{ held($slot) } });
       return ($sdk, $ent, $h);
@@ -1311,6 +1317,14 @@ sub store_cases {
       $h->put($sdk->binary->bytes('after'), { ifMatch => $before });
       is($h->bytes, 'after', 'read back');
       isnt($h->info->{etag}, $before, 'a new etag');
+    });
+
+    $add->('a fault inside a body strikes the next read, not the answer to a put()', sub {
+      my ($sdk, undef, $h) = $offline->({ body => { cut => { after => 3, times => 1 } } },
+        { binary => { active => $JTRUE, attempts => 1 }, retry => { active => 0 } });
+      $h->put($sdk->binary->bytes('after'));
+      is(code_of(refused(sub { $h->bytes })), 'binary_truncated', 'the next read');
+      is($h->bytes, 'after', 'the one after that');
     });
 
     if (has('digest')) {

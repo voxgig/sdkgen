@@ -939,14 +939,15 @@ class ProjectNameBinaryStoreTest < Minitest::Test
   end
 
   # A test client whose slot holds the seed, served as the point declares.
-  def self.offline(slot, extra = {})
+  def self.offline(slot, extra = {}, net = {}, features = {})
     media = (slot["point"]["response"] || {})["media"] || (slot["point"]["body"] || {})["media"] ||
       "application/octet-stream"
     ProjectNameSDK.test({
       "entity" => { slot["entity"] => { "p1" => T.params(slot["point"]) } },
       "binary" => { slot["entity"] => { "p1" => { (slot["slot"].empty? ? "$body" : slot["slot"]) =>
         { "data" => seeded(slot).bytes, "type" => media }.merge(extra) } } },
-    }, ProjectNameTestRunner.at_path({ "feature" => { "binary" => { "active" => true } } }))
+      "net" => net,
+    }, ProjectNameTestRunner.at_path({ "feature" => { "binary" => { "active" => true } }.merge(features) }))
   end
 
   def self.cases
@@ -1022,6 +1023,14 @@ class ProjectNameBinaryStoreTest < Minitest::Test
         t.assert_equal 412, T.refused { h.put(sdk.binary.bytes(content), { "ifNoneMatch" => "*" }) }.status
         h.put(sdk.binary.bytes(content), { "ifMatch" => before })
         t.refute_equal before, h.info["etag"], "the stored version did not change"
+        t.assert_equal content, h.bytes
+      end)
+      add.call(slot, "a fault inside a body strikes the next read, not the answer to a put()", lambda do |t|
+        sdk = offline(read, {}, { "body" => { "cut" => { "after" => 3, "times" => 1 } } },
+          { "binary" => { "active" => true, "attempts" => 1 }, "retry" => { "active" => false } })
+        h = stored.call(sdk)
+        h.put(sdk.binary.bytes(content))
+        t.assert_equal "binary_truncated", T.refused { h.bytes }.code
         t.assert_equal content, h.bytes
       end)
       if T.has?("digest")
@@ -3423,9 +3432,11 @@ class ProjectNameBinaryTransportTest < Minitest::Test
       [{ "size" => large.bytesize }, {}].each do |opts|
         sources << ->(sdk) { sdk.binary.stream([large], opts) } if T.has?("stream")
       end
-      { 413 => "Content Too Large", 200 => "OK" }.each do |status, text|
+      [[413, "Content Too Large"], [200, "OK"]].product([true, false]).each do |(status, text), ends|
         early = Listener.new do |s, _head, _asked|
           s.write("HTTP/1.1 #{status} #{text}\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}")
+          # Else it just closes, and its system resets a connection that holds bytes unread.
+          next unless ends
           s.close_write
           sleep 0.3
         end
@@ -3439,7 +3450,7 @@ class ProjectNameBinaryTransportTest < Minitest::Test
               e.status
             end
             # Elsewhere than on Linux a reset can take the answer with it before it is read.
-            t.assert(status == got || !RUBY_PLATFORM.include?("linux") && -1 == got, "#{status}: #{got}")
+            t.assert(status == got || !RUBY_PLATFORM.include?("linux") && -1 == got, "#{status}, #{ends}: #{got}")
           end
         ensure
           early.close
