@@ -754,6 +754,7 @@ final class BinaryHardening {
           assertEquals((long) FILE.length,
               ((Number) records.get(records.size() - 1).get("bytes")).longValue());
           assertFalse(records.get(records.size() - 1).containsKey("streamed"));
+          assertFalse(records.get(records.size() - 1).containsKey("via"));
         });
       }
     }

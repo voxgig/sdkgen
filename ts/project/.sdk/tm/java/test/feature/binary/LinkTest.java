@@ -535,6 +535,10 @@ public class LinkTest {
     s.plan().far(0, say(302, "location", other + "/files/next"));
     refused(h::bytes, "binary_redirect_refused");
     assertEquals(1, s.took().size());
+    // A host can be listed with its port.
+    String named = s.far.far.replace("127.0.0.1", "localhost");
+    s.plan().far(1, say(302, "location", named + "/files/next"));
+    reads(s.on(s.client(map("hosts", List.of(s.far.far.substring(7), named.substring(7))))));
   }
 
   private static void readGivenUp(LinkSite s) throws Exception {

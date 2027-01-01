@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.ProjectNameSDK
+import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.feature.TestFeature
 import KOTLINPACKAGE.sdktest.CorpusCase.suite
 
@@ -116,6 +117,22 @@ internal abstract class FarSite : AutoCloseable {
 
   companion object {
     const val CANARY = CorpusWire.CANARY
+
+    // Gives on a token with something else in the place of each member: what refuses that is
+    // an error of the SDK's. An immutable list of Java's own cannot be asked for a null.
+    fun spoils(token: Map<String, Any?>, use: (Map<String, Any?>) -> Unit) {
+      for (name in token.keys) {
+        for (other in listOf(null, 7, -1.5, true, "take", java.util.List.of(1), java.util.Map.of("a", 1))) {
+          try {
+            use(token + (name to other))
+          } catch (err: SdkError) {
+            assertFalse(err.code.isEmpty(), "$name as $other: ${err.message}")
+          } catch (err: RuntimeException) {
+            throw AssertionError("$name as $other: $err", err)
+          }
+        }
+      }
+    }
 
     // A client that tells each stage of a call before its features see it.
     fun hooked(client: ProjectNameSDK, saw: (String, Context) -> Unit): ProjectNameSDK {

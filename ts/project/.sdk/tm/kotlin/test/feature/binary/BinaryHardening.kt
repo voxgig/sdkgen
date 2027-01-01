@@ -570,6 +570,7 @@ internal class BinaryHardening(private val t: BinaryTest) {
           assertEquals(map("read", FILE.size.toLong(), "written", 0L), prop(prop(metrics, "total"), "bytes"))
           assertEquals(FILE.size.toLong(), (records.last()["bytes"] as Number).toLong())
           assertFalse(records.last().containsKey("streamed"))
+          assertFalse(records.last().containsKey("via"))
         }
       }
     }

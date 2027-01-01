@@ -35,7 +35,8 @@ internal class Up(val ent: SdkEntity) {
 
   private val session: SessionEntity get() = this.ent as SessionEntity
 
-  fun send(source: Any?, ctrl: Map<String, Any?>? = null): Any? = this.session.send(source, null, ctrl)
+  fun send(source: Any?, ctrl: Map<String, Any?>? = null, opts: Map<String, Any?>? = null): Any? =
+    this.session.send(source, opts, ctrl)
 
   fun run(op: String, args: Map<String, Any?>): Any? = suite.call(this.ent, op, PLAIN, merged(args), null)
 

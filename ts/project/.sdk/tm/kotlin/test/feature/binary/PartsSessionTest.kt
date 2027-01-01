@@ -95,6 +95,7 @@ private val CASES = listOf(
     run = ::sendFailing),
   Sending("progress names the part under way and counts whole parts, and a token fits it", run = ::progress),
   Sending("a token names its upload, also where no operation takes the key", run = ::named),
+  Sending("a token with something else in the place of a member is refused as a token", run = ::spoilt),
   Sending("a call that fails leaves the upload as it was", run = ::failed),
   Sending("an upload that another entity loads goes on with what the path of that load has", "loads",
     run = ::loaded),
@@ -480,6 +481,15 @@ private fun named(s: PartsSite) = s.restated({ facts ->
   assertEquals(s.parts.last().id, s.fresh(client).resume(token).match()[name])
 }
 
+private fun spoilt(s: PartsSite) {
+  val client = s.client(ONCE)
+  val up = s.opened(client)
+  s.refusing(422, "part", 2, 3)
+  assertStatus(422) { up.send(tape()) }
+  s.plan()
+  FarSite.spoils(dumped(up.token())) { s.fresh(client).resume(it).send(tape()) }
+}
+
 private fun failed(s: PartsSite) {
   val up = s.opened(s.client())
   s.refusing(422, "part", 2, 3)
@@ -490,7 +500,10 @@ private fun failed(s: PartsSite) {
   assertRefuses(s, "request_status", "422", listOf("open")) { up.run("create", s.opening) }
   assertEquals(token, up.token())
   s.plan()
-  assertSends(s, up, tape(), s.flow(2))
+  // Its parts keep their size, whatever chunk says from here on.
+  up.send(tape(), opts = mapOf("chunk" to 300))
+  assertEquals(s.flow(2), s.roles())
+  assertArrayEquals(tape(), s.parts.last().file())
 }
 
 private fun loaded(s: PartsSite) {
