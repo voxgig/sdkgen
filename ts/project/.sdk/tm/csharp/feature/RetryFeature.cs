@@ -92,7 +92,7 @@ public class RetryFeature : BaseFeature
             if (streamed && fetchdef.GetValueOrDefault("reopen") is not Func<Stream>)
             {
                 SdkUtility.Release(res);
-                throw Spent(ctx, res, err);
+                throw SdkUtility.BodySpent(ctx, res, err, "retried");
             }
 
             var wait = Backoff(res, attempt, minDelay, maxDelay, factor);
@@ -109,16 +109,6 @@ public class RetryFeature : BaseFeature
                 };
             }
         }
-    }
-
-    private static ProjectNameError Spent(Context ctx, object? res, Exception? err)
-    {
-        var (status, _) = FresStatus(res);
-        var failed = err != null ? err.Message : "status " + status;
-        var spent = ctx.MakeError("binary_source_spent", "The request failed (" + failed +
-            ") and is not retried: its body is a stream, which cannot be sent again.");
-        spent.Cause = (object?)err ?? res;
-        return spent;
     }
 
     // The SDK's own refusals: another attempt would be refused the same way.

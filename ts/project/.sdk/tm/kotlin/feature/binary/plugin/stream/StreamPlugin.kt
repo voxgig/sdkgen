@@ -116,6 +116,7 @@ class BinaryStreamSource(ctx: Context, stream: Any?, opts: Map<String, Any?>?) :
 
     val counted = object : InputStream() {
       private var count = 0L
+      private var ended = false
 
       override fun read(): Int {
         val one = ByteArray(1)
@@ -124,15 +125,7 @@ class BinaryStreamSource(ctx: Context, stream: Any?, opts: Map<String, Any?>?) :
       }
 
       override fun read(buf: ByteArray, off: Int, len: Int): Int {
-        val n = try {
-          input.read(buf, off, len)
-        } catch (err: SdkError) {
-          throw err
-        } catch (err: Exception) {
-          // The caller's own text is not repeated, nor kept as a printed cause.
-          throw refused(ctx, "The stream source failed while it was sent (" +
-            err.javaClass.simpleName + ").")
-        }
+        val n = if (this.ended) -1 else pull(buf, off, len)
         if (n < 0) {
           if (0 <= declared && this.count != declared) {
             throw refused(ctx, "A stream source gave ${this.count} of the $declared bytes it " +
@@ -141,10 +134,26 @@ class BinaryStreamSource(ctx: Context, stream: Any?, opts: Map<String, Any?>?) :
           return -1
         }
         this.count += n
+        // A request is whole with the bytes declared, so the last go once the source has ended.
+        if (0 < n && this.count == declared) {
+          val more = pull(ByteArray(1), 0, 1)
+          this.ended = more < 0
+          this.count += maxOf(0, more)
+        }
         if (0 <= declared && declared < this.count) {
           throw refused(ctx, "A stream source gave more than the $declared bytes it declared.")
         }
         return n
+      }
+
+      private fun pull(buf: ByteArray, off: Int, len: Int): Int = try {
+        input.read(buf, off, len)
+      } catch (err: SdkError) {
+        throw err
+      } catch (err: Exception) {
+        // The caller's own text is not repeated, nor kept as a printed cause.
+        throw refused(ctx, "The stream source failed while it was sent (" +
+          err.javaClass.simpleName + ").")
       }
 
       override fun close() = input.close()

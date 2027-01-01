@@ -716,7 +716,7 @@ let make ?(plugins : Defs.definition list = [])
      * retrying would transmit the credential that auth off withholds. *)
     if not (authon ()) then inner fctx url fetchdef
     else
-      let rec attempt (n : int) (url : string) (used : string) (seen : int) =
+      let rec attempt (n : int) (url : string) (fetchdef : value) (used : string) (seen : int) =
         let (res, err) = inner fctx url fetchdef in
         if None <> err || n >= x.xretries || not (spent x res) then (res, err)
         else begin
@@ -729,12 +729,16 @@ let make ?(plugins : Defs.definition list = [])
           | Error _ -> (res, err)
           | Ok _ ->
             Sdk_binary.cancel_answer res;
-            let (token, seen) = taken () in
-            let url = reauth !target url fetchdef token in
-            count "retries";
-            attempt (n + 1) url token seen
+            (match Sdk_transfer.resend fetchdef with
+             | None ->
+               (Noval, Some (Sdk_transfer.body_spent res None "repeated with the new token"))
+             | Some fetchdef ->
+               let (token, seen) = taken () in
+               let url = reauth !target url fetchdef token in
+               count "retries";
+               attempt (n + 1) url fetchdef token seen)
         end in
-      attempt 0 url used seen in
+      attempt 0 url fetchdef used seen in
 
   (* The transport wrapper: fail-closed, at the ONE seam every wire path
    * crosses. Entity ops, direct, graphql and the exchange retries all come

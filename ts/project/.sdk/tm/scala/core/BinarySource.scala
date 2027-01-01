@@ -3,6 +3,7 @@ package SCALAPACKAGE.core
 import java.io.{ByteArrayInputStream, InputStream}
 import java.nio.charset.StandardCharsets
 import java.util.{LinkedHashMap, Map => JMap}
+import SCALAPACKAGE.utility.{Fetcher, Transfer}
 import SCALAPACKAGE.utility.struct.Struct
 
 // What every source answers: its size when known (-1 when not), whether it
@@ -125,6 +126,8 @@ final class BodyPlan(val parts: Seq[Object], val mediaType: String) {
 
   private val opened = new java.util.concurrent.ConcurrentLinkedQueue[InputStream]()
 
+  def refusal(ctx: Context): RuntimeException = BodyPlan.refusal(ctx, failure)
+
   // Lets go of every reader an attempt opened and did not finish: a file
   // closed, the caller's stream closed.
   def release(): Unit = {
@@ -229,6 +232,14 @@ object BodyPlan {
   def num(v: Object): Long = v match {
     case n: java.lang.Number => n.longValue
     case _ => 0L
+  }
+
+  // What a source threw, as the SDK's error.
+  def refusal(ctx: Context, failure: Throwable): RuntimeException = failure match {
+    case null => null
+    case e: RuntimeException => e
+    case e => ctx.makeError("binary_source_refused", "The stream source failed while it was sent (" +
+      e.getClass.getSimpleName + ").")
   }
 }
 

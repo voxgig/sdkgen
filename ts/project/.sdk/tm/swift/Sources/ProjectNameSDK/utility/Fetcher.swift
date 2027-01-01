@@ -316,6 +316,10 @@ func followRedirects(
     if resign, !isBare(def), let ctx = ctx, let signer = ctx.client?.signer {
       def = try signer(ctx, url, def)
     }
+    // Every attempt and every hop: a file can have grown since the last one.
+    if let ctx = ctx {
+      try checkEmpty(ctx, def)
+    }
     let res = try send(url, def)
     if !follows {
       return res
@@ -812,6 +816,11 @@ extension Response {
       if let reader = body {
         #if canImport(FoundationNetworking)
         request.httpBodyStream = PulledBody(reader)
+        // It sends every stream in chunks, which servers refuse beside a
+        // length. Its curl does not where the coding is named and left blank.
+        if request.value(forHTTPHeaderField: "Content-Length") != nil {
+          request.setValue(" ", forHTTPHeaderField: "Transfer-Encoding")
+        }
         #else
         if let pair = FedBody(reader) {
           request.httpBodyStream = pair.input

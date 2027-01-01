@@ -4,7 +4,7 @@ import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
 import { isStream, retryAfterMs } from '../../utility/MediaUtility'
-import { cancelBody, idempotent, resendBody, transferOf } from '../../utility/TransferUtility'
+import { bodySpent, cancelBody, idempotent, resendBody, transferOf } from '../../utility/TransferUtility'
 
 
 // The SDK's own refusals: another attempt would be refused the same way.
@@ -102,7 +102,7 @@ class RetryFeature extends BaseFeature {
       }
       if (streamed && 'function' !== typeof fetchdef.reopen) {
         await cancelBody(res)
-        return this._spent(ctx, res)
+        return bodySpent(ctx, res, 'retried')
       }
 
       const wait = this._backoff(res, attempt, minDelay, maxDelay, factor)
@@ -115,15 +115,6 @@ class RetryFeature extends BaseFeature {
         fetchdef = { ...fetchdef, body: resendBody(fetchdef).body }
       }
     }
-  }
-
-
-  _spent(this: any, ctx: any, res: any): Error {
-    const failed = res instanceof Error ? res.message : 'status ' + res?.status
-    const err = ctx.error('binary_source_spent', 'The request failed (' + failed +
-      ') and is not retried: its body is a stream, which cannot be sent again.')
-    Object.defineProperty(err, 'cause', { value: res, writable: true, configurable: true })
-    return err
   }
 
 

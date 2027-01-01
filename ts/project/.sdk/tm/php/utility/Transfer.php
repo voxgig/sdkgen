@@ -627,6 +627,46 @@ class ProjectNameTransfer
         return is_callable($reopen) ? ['body' => $reopen(), 'spent' => false] : ['spent' => true];
     }
 
+    // A request that failed and cannot go again, with its failure as the cause.
+    /**
+     * @param ProjectNameContext $ctx
+     * @param mixed $res
+     * @param mixed $err
+     * @param string $again
+     * @return ProjectNameError
+     */
+    public static function bodySpent(
+        ProjectNameContext $ctx, mixed $res, mixed $err, string $again
+    ): ProjectNameError {
+        $failed = null !== $err ? ($err instanceof \Throwable ? $err->getMessage() : (string)$err) :
+            'status ' . (is_array($res) ? ($res['status'] ?? 'none') : 'none');
+        $spent = $ctx->make_error('binary_source_spent', "The request failed ({$failed}) and is not " .
+            "{$again}: its body is a stream, which cannot be sent again.");
+        $spent->cause = $err ?? $res;
+        return $spent;
+    }
+
+    // A request that states no bytes is whole with its headers, so what its
+    // body gives is read before they go.
+    /**
+     * @param array<mixed> $fetchdef
+     * @return \Throwable|null
+     */
+    public static function checkEmpty(array $fetchdef): ?\Throwable
+    {
+        $body = $fetchdef['body'] ?? null;
+        if (!$body instanceof ProjectNameBodyReader ||
+            '0' !== ProjectNameMedia::headerValue($fetchdef['headers'] ?? null, 'content-length')) {
+            return null;
+        }
+        try {
+            $body->read(0);
+        } catch (\Throwable $err) {
+            return $err;
+        }
+        return null;
+    }
+
     public const BODY_FAULTS = ['cut', 'stall', 'corrupt'];
 
     // Faults inside a body, for netsim and the test feature's net block: each

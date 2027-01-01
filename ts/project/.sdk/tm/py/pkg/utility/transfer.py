@@ -11,6 +11,7 @@ import time
 from typing import TYPE_CHECKING, Any, Callable, Iterator
 from urllib.parse import SplitResult, parse_qsl, urljoin, urlsplit
 
+from projectname_sdk.core.binary_source import is_stream, read_once
 from projectname_sdk.core.response import let_go
 from projectname_sdk.utility.option import feature_options
 from projectname_sdk.utility.plain import wire_text
@@ -295,6 +296,48 @@ def register_location(ctx: Any, requested: Any, response: Any) -> None:
 def cancel_body(res: Any) -> None:
     if isinstance(res, dict):
         let_go(res.get("stream"), res.get("body"))
+
+
+# The body for another attempt: a stream only from its reopen, never a
+# stream read twice and never one buffered to make it re-sendable.
+def resend_body(fetchdef: dict[str, Any]) -> tuple[Any, bool]:
+    body = fetchdef.get("body")
+    if not read_once(body):
+        return body, False
+    reopen = fetchdef.get("reopen")
+    if callable(reopen):
+        return reopen(), False
+    return None, True
+
+
+# A request that failed and cannot go again, with its failure as the cause.
+def body_spent(ctx: ProjectNameContext, res: Any, failure: Any, again: str) -> Any:
+    status = res.get("status") if isinstance(res, dict) else None
+    why = str(failure) if failure is not None else "status " + str(status)
+    spent = ctx.make_error("binary_source_spent", "The request failed (" + why + ") and is not " +
+                           again + ": its body is a stream, which cannot be sent again.")
+    spent.__cause__ = failure if isinstance(failure, BaseException) else _FailedStatus(status, why)
+    return spent
+
+
+# A failure that was an answer, not an error: its status, as the cause.
+class _FailedStatus(Exception):
+    def __init__(self, status: Any, why: str) -> None:
+        super().__init__(why)
+        self.status = status
+
+
+# A request that states no bytes is whole with its headers, so what its body
+# gives is read before they go.
+def check_empty(fetchdef: dict[str, Any]) -> BaseException | None:
+    from projectname_sdk.utility.media import header_value
+    body = fetchdef.get("body")
+    if is_stream(body) and "0" == header_value(fetchdef.get("headers"), "content-length"):
+        try:
+            body.read(1)
+        except Exception as err:
+            return err
+    return None
 
 
 def _loopback(parts: SplitResult) -> bool:

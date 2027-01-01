@@ -631,6 +631,15 @@ def _write_cases(slot):
             assert _label(slot) not in text, text
             assert "secret-name" not in text, text
 
+        @add("a file that holds no bytes arrives with a length of zero")
+        def _(net):
+            file = os.path.join(_tmpdir(), "empty.bin")
+            open(file, "wb").close()
+            sdk = _client(net.base)
+            _handle(sdk, slot)[1].put(sdk.binary.path(file))
+            sent = net.arrivals[0]
+            assert (b"", "0") == (sent["body"], sent["headers"].get("content-length"))
+
         @add("a file upload is marked a transfer, with a reopen for another attempt")
         def _(net):
             file = os.path.join(_tmpdir(), "up.bin")
@@ -660,6 +669,13 @@ def _write_cases(slot):
             h.put(src)
             assert content == net.arrivals[0]["body"]
             _refused(lambda: h.put(src), "binary_source_spent")
+
+        @add("a stream that holds no bytes arrives with a length of zero")
+        def _(net):
+            sdk = _client(net.base)
+            _handle(sdk, slot)[1].put(sdk.binary.stream(iter(()), {"size": 0}))
+            sent = net.arrivals[0]
+            assert (b"", "0") == (sent["body"], sent["headers"].get("content-length"))
 
         @add("a streamed upload is marked a transfer, with no reopen")
         def _(net):
@@ -2802,6 +2818,22 @@ def _hardening_cases(stall_base):
                 assert time.monotonic() - began < 5
                 assert "binary_source_refused" == done[0].code, str(done[0])
 
+            @add("an empty file that has grown when it is sent again is refused")
+            def _():
+                src = os.path.join(_tmpdir(), "grown.bin")
+                open(src, "wb").close()
+
+                def reply(u, d, n):
+                    with open(src, "wb") as f:
+                        f.write(b"late")
+                    return _answer(307, {"location": "/moved"})
+
+                s = _Scripted(reply)
+                sdk = _via(s)
+                source = sdk.binary.path(src)
+                _refused(lambda: _handle(sdk, write)[1].put(source), "binary_source_refused")
+                assert 1 == len(s.calls), len(s.calls)
+
         if has("stream"):
             @add("a stream source declaring more bytes than it yields, or fewer, is refused")
             def _():
@@ -2810,6 +2842,51 @@ def _hardening_cases(stall_base):
                     source = sdk.binary.stream(iter([bytes(5)]), {"size": size})
                     err = _refused(lambda: _handle(sdk, write)[1].put(source), "binary_source_refused")
                     assert said in str(err), str(err)
+
+            @add("a stream that declares no bytes and gives some sends nothing")
+            def _():
+                s = _Scripted(ok200)
+                sdk = _via(s)
+                source = sdk.binary.stream(iter([bytes(3)]), {"size": 0})
+                _refused(lambda: _handle(sdk, write)[1].put(source), "binary_source_refused")
+                assert [] == s.calls, len(s.calls)
+
+            @add("a source that fills one buffer again for each piece has every piece sent as it was given")
+            def _():
+                def refill():
+                    piece = bytearray(1000)
+                    for n in (1, 2, 3, 0):
+                        piece[:] = bytes([n]) * 1000
+                        if n:
+                            yield piece
+
+                want = b"".join(bytes([n]) * 1000 for n in (1, 2, 3))
+                for opts in ({"size": 3000}, {}):
+                    s, got = _Scripted(ok200), []
+
+                    def fetch(fullurl, fetchdef):
+                        got.extend(iter(lambda: fetchdef["body"].read(65536), b""))
+                        return s.reply(fullurl, fetchdef, 1), None
+
+                    s.fetch = fetch
+                    sdk = _via(s)
+                    _handle(sdk, write)[1].put(sdk.binary.stream(refill(), opts))
+                    assert want == b"".join(got), opts
+
+            @add("a stream longer than it declares gives no request the whole of that length")
+            def _():
+                s, got = _Scripted(ok200), []
+
+                def fetch(fullurl, fetchdef):
+                    for piece in iter(lambda: fetchdef["body"].read(65536), b""):
+                        got.append(len(piece))
+                    return s.reply(fullurl, fetchdef, 1), None
+
+                s.fetch = fetch
+                sdk = _via(s)
+                source = sdk.binary.stream(iter([bytes(3), bytes(2)]), {"size": 3})
+                _refused(lambda: _handle(sdk, write)[1].put(source), "binary_source_refused")
+                assert sum(got) < 3, got
 
             @add("H15: an upload answered early releases its stream source")
             def _():
@@ -3772,11 +3849,23 @@ def _session_cases():
 
     @add("H32: an empty source completes the session the dialect's way")
     def _(ref):
+        for streamed in (False, True) if has("stream") else (False,):
+            s = _ScriptedSession(ref)
+            sdk, ent = _scripted_open(ref, s, {}, 0)
+            source = sdk.binary.stream(iter(()), {"size": 0}) if streamed else b""
+            assert ent.send(source) is ent
+            assert s.puts == (["?1"] if "ietf" == ref["dialect"] else [])
+            assert s.complete, "the server does not hold the upload complete"
+
+    @add("a stream that declares no bytes and gives some is refused by send()")
+    def _(ref):
+        if not has("stream"):
+            return
         s = _ScriptedSession(ref)
-        _, ent = _scripted_open(ref, s, {}, 0)
-        assert ent.send(b"") is ent
-        assert s.puts == (["?1"] if "ietf" == ref["dialect"] else [])
-        assert s.complete, "the server does not hold the upload complete"
+        sdk, ent = _scripted_open(ref, s, {}, 0)
+        source = sdk.binary.stream(iter([bytes(3)]), {"size": 0})
+        _refused(lambda: ent.send(source), "binary_source_refused")
+        assert 0 == s.patches
 
     @add("H32: the IETF upload ends only when the server says it is complete")
     def _(ref):

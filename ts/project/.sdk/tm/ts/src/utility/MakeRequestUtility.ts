@@ -117,8 +117,7 @@ function maxBuffer(ctx: Context): number {
 
 
 // A request that failed once its signal aborted failed because of the abort.
-function abortError(ctx: Context, err: any): any {
-  const signal = ctx.ctrl?.signal
+function abortError(ctx: Context, err: any, signal: any = ctx.ctrl?.signal): any {
   if (true !== signal?.aborted) {
     return err
   }

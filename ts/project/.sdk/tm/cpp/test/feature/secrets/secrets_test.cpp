@@ -793,6 +793,84 @@ static void t_exchange_401_refreshes_and_retries() {
   ASSERT_EQ(rec->auth(3), expectAuth(client.get(), "ACCESS02"), "401: the retry carries the NEW token");
 }
 
+// What a PUT came to that was refused once, sent with the keys given.
+struct SentAgain {
+  std::shared_ptr<ProjectNameSDK> client;
+  std::shared_ptr<Rec> rec;
+  std::string came;
+  std::string failed;
+};
+
+static SentAgain sentAgain(const Value& given) {
+  auto rec = std::make_shared<Rec>();
+  rec->script = {401, 200};
+  auto bodies = std::make_shared<std::string>();
+  Value fetch(vs::Injector([rec, bodies](vs::Injection&, const Value& args, const std::string&,
+                                         const Value&) -> Value {
+    std::string url = as_str(vs::getelem(args, Value(int64_t(0))));
+    Value def = vs::getelem(args, Value(int64_t(1)));
+    if (std::string::npos == url.find(rec->tokenpath)) {
+      Value body = mapget(def, "body");
+      *bodies += bodies->empty() ? "" : ",";
+      if (body.is_undef()) *bodies += "none";
+      for (Value piece; body.is_injector() && (piece = util::callValue(body, Value::undef())).is_string();) {
+        *bodies += piece.as_string();
+      }
+    }
+    return rec->fetch(url, def);
+  }));
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
+                                            vmap({{"exchange", exchangeOn()}})),
+                           vmap({{"system", vmap({{"fetch", fetch}})}}));
+  auto utility = client->getUtility();
+  CtxSpec cs;
+  cs.opname = "direct";
+  CtxPtr ctx = utility->makeContext(cs, client->getRootCtx());
+  Value fetchdef = vmap();
+  const Value prepared = client->prepare(vmap({{"path", Value("/thing")}}));
+  for (const auto& kv : *prepared.as_map()) {
+    if ("body" != kv.first) map_put(fetchdef, kv.first, kv.second);
+  }
+  map_put(fetchdef, "method", Value("PUT"));
+  for (const auto& kv : *given.as_map()) map_put(fetchdef, kv.first, kv.second);
+  std::string status, failed;
+  try {
+    Value res = utility->fetcher(ctx, as_str(getp(fetchdef, "url")), fetchdef);
+    status = Struct::stringify(getp(res, "status"));
+  } catch (const SdkErrorPtr& err) {
+    status = err->code;
+    failed = err->msg;
+  }
+  return { client, rec, status + " " + *bodies + " " + std::to_string(rec->token), failed };
+}
+
+// A body that is read once goes out again only from a fresh copy; the calls
+// after it carry the renewed token either way.
+static void t_exchange_refused_stream() {
+  auto stream = []() {
+    auto given = std::make_shared<bool>(false);
+    return Value(vs::Injector([given](vs::Injection&, const Value&, const std::string&, const Value&) -> Value {
+      return std::exchange(*given, true) ? Value::undef() : Value("FILE");
+    }));
+  };
+  Value reopen(vs::Injector([stream](vs::Injection&, const Value&, const std::string&, const Value&) -> Value {
+    return stream();
+  }));
+
+  SentAgain whole = sentAgain(vmap({{"body", stream()}, {"reopen", reopen}}));
+  ASSERT_EQ(whole.came, "200 FILE,FILE 2", "refused stream: sent again from a fresh copy");
+  ASSERT_EQ(whole.rec->auth(3), expectAuth(whole.client.get(), "ACCESS02"), "refused stream: with the new token");
+
+  SentAgain once = sentAgain(vmap({{"body", stream()}}));
+  ASSERT_EQ(once.came, "binary_source_spent FILE 2", "refused stream: not sent again without one");
+  ASSERT_TRUE(std::string::npos != once.failed.find("(status 401)"), "refused stream: its cause: " + once.failed);
+  direct(once.client);
+  ASSERT_EQ(once.rec->token, 2, "refused stream: the next call buys no token");
+  ASSERT_EQ(once.rec->auth(3), expectAuth(once.client.get(), "ACCESS02"), "refused stream: the next call carries it");
+
+  ASSERT_EQ(sentAgain(vmap()).came, "200 none,none 2", "refused stream: a request without a body");
+}
+
 static void t_exchange_retry_paired() {
   auto rec = std::make_shared<Rec>();
   rec->script = {401, 200};
@@ -2604,6 +2682,7 @@ int main() {
     RUN(t_exchange_explicit_refresh_wins);
     RUN(t_exchange_one_refresh_many_requests);
     RUN(t_exchange_401_refreshes_and_retries);
+    RUN(t_exchange_refused_stream);
     RUN(t_refusal_reads_bare);
     RUN(t_what_a_call_passes_itself_goes_out_as_passed);
     RUN(t_what_the_client_sets_gives_way_to_a_credential_alone);

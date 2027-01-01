@@ -519,6 +519,25 @@ func (p *BodyPlan) Open(ctx *Context) io.ReadCloser {
 	return reader
 }
 
+// ReadOut reads to the end, or until the signal: a reader that waits is left
+// to its caller to close.
+func ReadOut(signal context.Context, reader io.Reader) error {
+	if nil == signal {
+		signal = context.Background()
+	}
+	ended := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(io.Discard, reader)
+		ended <- err
+	}()
+	select {
+	case err := <-ended:
+		return err
+	case <-signal.Done():
+		return signal.Err()
+	}
+}
+
 // Once a request ends, every reader opened for it is closed, and a source
 // no reader reached is let go: a caller's stream is closed, read or not.
 func (p *BodyPlan) Release() {

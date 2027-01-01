@@ -62,7 +62,7 @@ class ProjectNameRetryFeature < ProjectNameBaseFeature
       return res, err if streamed && !ProjectNameUtilities.idempotent?(ctx, fetchdef)
       if streamed && !fetchdef["reopen"].respond_to?(:call)
         ProjectNameUtilities.cancel_body(res)
-        return nil, _spent(ctx, res, err)
+        return nil, ProjectNameUtilities.body_spent(ctx, res, err, "retried")
       end
 
       wait = _backoff(res, attempt, min_delay, max_delay, factor)
@@ -72,15 +72,6 @@ class ProjectNameRetryFeature < ProjectNameBaseFeature
       attempt += 1
       fetchdef = fetchdef.merge("body" => ProjectNameUtilities.resend_body(fetchdef)["body"]) if streamed
     end
-  end
-
-  def _spent(ctx, res, err)
-    failed = err.nil? ? "status #{res.is_a?(Hash) ? res['status'] : 'none'}" :
-      (err.respond_to?(:message) ? err.message : err.to_s)
-    spent = ctx.make_error("binary_source_spent", "The request failed (#{failed}) and is not " \
-      "retried: its body is a stream, which cannot be sent again.")
-    spent.failure = err.nil? ? res : err
-    spent
   end
 
   # The SDK's own refusals: another attempt would be refused the same way.

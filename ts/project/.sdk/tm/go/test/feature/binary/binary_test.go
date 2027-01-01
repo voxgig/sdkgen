@@ -1070,6 +1070,23 @@ func writeCases(s slot) []kase {
 			}
 		})
 
+		add("a file that holds no bytes arrives with a length of zero", func(t *testing.T, net *listener) {
+			file := filepath.Join(tmpdir(t), "empty.bin")
+			os.WriteFile(file, nil, 0o600)
+			client := newClient(t, net.base, nil, nil)
+			_, h := handleOf(t, client, s)
+			src, err := client.Binary.Path(file, nil)
+			if nil != err {
+				t.Fatal(err)
+			}
+			if _, err := h.Put(bg(), src, nil, nil); nil != err {
+				t.Fatal(err)
+			}
+			if sent := net.arrived()[0]; 0 != len(sent.body) || "0" != sent.headers.Get("Content-Length") {
+				t.Fatalf("arrived %q with %v", sent.body, sent.headers)
+			}
+		})
+
 		add("a file upload is marked a transfer, with a reopen for another attempt", func(t *testing.T, net *listener) {
 			file := filepath.Join(tmpdir(t), "again.bin")
 			os.WriteFile(file, content, 0o600)
@@ -1140,6 +1157,21 @@ func writeCases(s slot) []kase {
 			}
 			_, err = h.Put(bg(), src, nil, nil)
 			refused(t, err, "binary_source_spent")
+		})
+
+		add("a stream that holds no bytes arrives with a length of zero", func(t *testing.T, net *listener) {
+			client := newClient(t, net.base, nil, nil)
+			_, h := handleOf(t, client, s)
+			src, err := client.Binary.Stream(bytes.NewReader(nil), map[string]any{"size": 0})
+			if nil != err {
+				t.Fatal(err)
+			}
+			if _, err := h.Put(bg(), src, nil, nil); nil != err {
+				t.Fatal(err)
+			}
+			if sent := net.arrived()[0]; 0 != len(sent.body) || "0" != sent.headers.Get("Content-Length") {
+				t.Fatalf("arrived %q with %v", sent.body, sent.headers)
+			}
 		})
 
 		add("a streamed upload is marked a transfer, with no reopen", func(t *testing.T, net *listener) {

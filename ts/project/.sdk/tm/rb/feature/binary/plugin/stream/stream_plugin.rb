@@ -63,6 +63,7 @@ class ProjectNameBinaryStreamSource < ProjectNameBinarySourceBase
     size = @size
     Enumerator.new do |out|
       count = 0
+      last = nil
       take = lambda do |chunk|
         bytes = ProjectNameUtilities.to_bytes(chunk)
         count += bytes.bytesize
@@ -71,7 +72,15 @@ class ProjectNameBinaryStreamSource < ProjectNameBinarySourceBase
             "#{size} bytes it declared.")
         end
         skip = [0, offset - (count - bytes.bytesize)].max
-        out << (skip.zero? ? bytes : bytes.byteslice(skip..)) if offset.zero? || skip < bytes.bytesize
+        next unless offset.zero? || skip < bytes.bytesize
+        rest = skip.zero? ? bytes : bytes.byteslice(skip..)
+        # A request is whole with the bytes declared, so the last go once the
+        # source has ended.
+        if count == size
+          last = last.nil? ? rest : last + rest
+        else
+          out << rest
+        end
       end
       begin
         opened = ProjectNameUtilities.pathname?(stream)
@@ -93,6 +102,7 @@ class ProjectNameBinaryStreamSource < ProjectNameBinarySourceBase
         failed.failure = e
         raise failed
       end
+      out << last unless last.nil?
       @ended = true
       if !size.nil? && count != size
         raise ctx.make_error("binary_source_refused", "A stream source gave #{count} of the " \

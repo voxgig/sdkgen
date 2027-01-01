@@ -42,7 +42,7 @@ impl SourceContent for StreamContent {
         let reader = self.reader.borrow_mut().take();
         self.spent.set(true);
         match reader {
-            Some(inner) => Ok(Box::new(Declared { inner, size: self.size, count: 0 })),
+            Some(inner) => Ok(Box::new(Declared { inner, size: self.size, count: 0, ended: false })),
             None => Err(ProjectNameError::new(
                 "binary_source_spent",
                 "A stream source is read once, and this one has been: build a new one to send it again.",
@@ -56,6 +56,7 @@ struct Declared {
     inner: Box<dyn Read>,
     size: Option<u64>,
     count: u64,
+    ended: bool,
 }
 
 impl Read for Declared {
@@ -63,8 +64,14 @@ impl Read for Declared {
         if buf.is_empty() {
             return Ok(0);
         }
-        let n = self.inner.read(buf)?;
+        let n = if self.ended { 0 } else { self.inner.read(buf)? };
         self.count += n as u64;
+        // A request is whole with the bytes declared, so the last go once the source has ended.
+        if 0 < n && Some(self.count) == self.size {
+            let more = self.inner.by_ref().take(1).read_to_end(&mut Vec::new())?;
+            self.ended = 0 == more;
+            self.count += more as u64;
+        }
         if let Some(size) = self.size {
             if size < self.count {
                 return Err(io_error(ProjectNameError::new(

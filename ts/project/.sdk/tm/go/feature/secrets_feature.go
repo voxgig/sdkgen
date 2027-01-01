@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	neturl "net/url"
 	"slices"
 	"sort"
@@ -600,6 +601,15 @@ func (f *SecretsFeature) withrefresh(ctx *core.Context, url string,
 		}
 
 		utility.CancelBody(res)
+		// The token is renewed for the calls after this one even where its stream is spent.
+		body, spent := utility.ResendBody(fetchdef)
+		if spent {
+			return nil, utility.BodySpent(ctx, res, nil, "repeated with the new token")
+		}
+		if nil != body {
+			fetchdef = maps.Clone(fetchdef)
+			fetchdef["body"] = body
+		}
 		url = f.reauth(url, fetchdef, token)
 		used = token
 

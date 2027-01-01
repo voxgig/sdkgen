@@ -40,6 +40,10 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -1171,6 +1175,70 @@ public class SecretsFeatureTest {
 
     assertTrue(Boolean.TRUE.equals(res.get("ok")),
         "the caller sees the successful retry: " + res.get("err"));
+  }
+
+  private record Sent(ProjectNameSDK client, Wire wire, List<String> bodies, Object status,
+      SdkError err) {}
+
+  // A PUT with the keys given, refused once.
+  private static Sent sentAgain(Map<String, Object> given) {
+    Wire wire = new Wire();
+    wire.apistatus = new ArrayList<>(List.of(401, 200));
+    List<String> bodies = new ArrayList<>();
+    BiFunction<String, Map<String, Object>, Object> fetch = (url, fetchdef) -> {
+      if (!url.endsWith("/" + wire.tokenpath)) {
+        Object body = fetchdef.containsKey("body") ? fetchdef.get("body") : "none";
+        try {
+          bodies.add(body instanceof InputStream
+              ? new String(((InputStream) body).readAllBytes(), StandardCharsets.UTF_8)
+              : String.valueOf(body));
+        }
+        catch (IOException err) {
+          throw new UncheckedIOException(err);
+        }
+      }
+      return wire.apply(url, fetchdef);
+    };
+    Map<String, Object> opts = exchangeOpts();
+    opts.put("system", map("fetch", fetch));
+    ProjectNameSDK client = liveClient(wire, opts);
+    Utility utility = client.getUtility();
+    Context ctx = utility.makeContext.apply(map("opname", "direct"), client.getRootCtx());
+    Map<String, Object> fetchdef = client.prepare(map("path", "/thing"));
+    fetchdef.remove("body");
+    fetchdef.put("method", "PUT");
+    fetchdef.putAll(given);
+    try {
+      Object res = utility.fetcher.fetch(ctx, (String) fetchdef.get("url"), fetchdef);
+      return new Sent(client, wire, bodies, ((Map<String, Object>) res).get("status"), null);
+    }
+    catch (SdkError err) {
+      return new Sent(client, wire, bodies, null, err);
+    }
+  }
+
+  // A body that is read once goes out again only from a fresh copy; the calls
+  // after it carry the renewed token either way.
+  @Test
+  public void exchange_aRefusedStreamGoesOutAgainFromAFreshCopyOrNotAtAll() {
+    Supplier<Object> stream =
+        () -> new ByteArrayInputStream("FILE".getBytes(StandardCharsets.UTF_8));
+
+    Sent whole = sentAgain(map("body", stream.get(), "reopen", stream));
+    assertEquals(List.of(200, List.of("FILE", "FILE"), 2),
+        List.of(whole.status, whole.bodies, whole.wire.token().size()));
+    credentialIs(whole.wire.api().get(1).auth, "ACCESS02");
+
+    Sent once = sentAgain(map("body", stream.get()));
+    assertEquals(List.of("binary_source_spent", List.of("FILE"), 2),
+        List.of(once.err.code, once.bodies, once.wire.token().size()));
+    assertTrue(once.err.getMessage().contains("(status 401)"), once.err.getMessage());
+    once.client.direct(map("path", "/thing"));
+    assertEquals(2, once.wire.token().size());
+    credentialIs(once.wire.api().get(1).auth, "ACCESS02");
+
+    Sent none = sentAgain(map());
+    assertEquals(List.of(200, List.of("none", "none")), List.of(none.status, none.bodies));
   }
 
   @Test

@@ -378,6 +378,42 @@ func (r *tickingReader) Close() error {
 	return nil
 }
 
+// BodySpent is the error of a request that failed and cannot go again, with
+// its failure as the cause.
+func BodySpent(ctx *core.Context, res any, err error, again string) error {
+	if nil == err {
+		answer, _ := res.(map[string]any)
+		err = failedStatus(core.ToInt(answer["status"]))
+	}
+	spent := ctx.MakeError("binary_source_spent", "The request failed ("+err.Error()+
+		") and is not "+again+": its body is a stream, which cannot be sent again.")
+	spent.Cause = err
+	return spent
+}
+
+// A failure that was an answer, not an error.
+type failedStatus int
+
+func (f failedStatus) Error() string {
+	return "status " + strconv.Itoa(int(f))
+}
+
+func (f failedStatus) Status() int {
+	return int(f)
+}
+
+// A request that states no bytes is whole with its headers, so what its body
+// gives is read before they go.
+func checkEmpty(def map[string]any) error {
+	body, streamed := def["body"].(io.Reader)
+	headers, _ := def["headers"].(map[string]any)
+	if !streamed || "0" != headers["content-length"] {
+		return nil
+	}
+	signal, _ := def["signal"].(context.Context)
+	return core.ReadOut(signal, body)
+}
+
 // Runs one exchange of a file transfer under its connect and idle limits:
 // connect until the first byte moves either way (request body sent or
 // response headers read), then idle between bytes sent and while a read of

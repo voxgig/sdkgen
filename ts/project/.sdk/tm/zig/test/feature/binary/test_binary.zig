@@ -700,6 +700,8 @@ const Which = enum {
     put_path,
     put_path_leak,
     path_inactive,
+    empty_path,
+    empty_stream,
     put_stream,
     stream_source_inactive,
     multipart,
@@ -807,8 +809,12 @@ fn writeCases(out: *std.ArrayList(Case), s: Slot) void {
     } else {
         add(out, s, .path_inactive, "binary.path() names the fs plugin");
     }
-    if (has("fs")) add(out, s, .marked_path, "a file upload is marked a transfer, with a reopen for another attempt");
+    if (has("fs")) {
+        add(out, s, .empty_path, "a file that holds no bytes arrives with a length of zero");
+        add(out, s, .marked_path, "a file upload is marked a transfer, with a reopen for another attempt");
+    }
     if (has("stream")) {
+        add(out, s, .empty_stream, "a stream that holds no bytes arrives with a length of zero");
         add(out, s, .put_stream, "put() streams a source once, and refuses it spent");
         add(out, s, .marked_stream, "a streamed upload is marked a transfer, with no reopen");
         add(out, s, .broken_source, "a source that fails mid-send under its transfer limits is refused, its error not repeated");
@@ -1153,6 +1159,18 @@ fn run(c: Case) !void {
             const x = try errOf(plain().Binary().path("x", null, null));
             try eqStr(x.code, "binary_feature_inactive", "code");
             try check(std.mem.indexOf(u8, x.msg, "fs plugin") != null, x.msg);
+        },
+        .empty_path, .empty_stream => {
+            const cl = plain();
+            const src = if (c.which == .empty_path) blk: {
+                const path = join(tmpdir(), "empty.bin");
+                writeFile(path, "");
+                break :blk try okOf(cl.Binary().path(path, null, null));
+            } else try okOf(cl.Binary().stream(sdk.binary.bytesReader(""), 0, null, null));
+            const e = try ent(cl, s);
+            _ = try okOf(e.xput.?(e.ptr, s.slot, src, none, .{}));
+            try eqNum(arrivals.items[0].body.len, 0, "arrived");
+            try eqStr(arrivals.items[0].header("content-length"), "0", "content-length");
         },
         .put_stream => {
             const data = content(s, "RIFF\x00\xff");
@@ -2288,6 +2306,26 @@ fn hH37() !void {
     std.debug.print("binary: H37: no FIFO is made here (std.Io makes none), its half is not run\n", .{});
 }
 
+const Grown = struct {
+    var path: []const u8 = "";
+
+    fn take(_: *Script, _: []const u8, _: Value) Value {
+        writeFile(path, "late");
+        return answer(307, "x", hdrs(&.{.{ "location", "/moved" }}));
+    }
+};
+
+fn hGrown() !void {
+    Grown.path = join(tmpdir(), "late.bin");
+    writeFile(Grown.path, "");
+    const s = scriptWith(Grown.take);
+    const cl = via(s.fetch(), h.vnull(), h.vnull());
+    const src = try okOf(cl.Binary().path(Grown.path, null, null));
+    const e = try ent(cl, hw.?);
+    try expectCode(e.xput.?(e.ptr, hw.?.slot, src, h.vnull(), .{}), "binary_source_refused", "the code");
+    try eqNum(s.calls(), 1, "requests");
+}
+
 fn early413(_: *Script, _: []const u8, def: Value) Value {
     const b = h.getp(def, "body");
     if (b == .function) {
@@ -2327,6 +2365,54 @@ fn hStreamSize() !void {
         const e = try ent(cl, hw.?);
         try expectCode(e.xput.?(e.ptr, hw.?.slot, src, h.vnull(), .{}), "binary_source_refused", fmt("size {d}", .{size}));
     }
+}
+
+// Gives 3 bytes and then 2.
+const Surplus = struct {
+    var went: usize = 0;
+    pieces: usize = 0,
+
+    fn read(p: *anyopaque, buf: []u8) sdk.binary.ReadResult {
+        const self: *Surplus = @ptrCast(@alignCast(p));
+        self.pieces += 1;
+        const n = @min(buf.len, @as(usize, switch (self.pieces) {
+            1 => 3,
+            2 => 2,
+            else => 0,
+        }));
+        @memset(buf[0..n], 's');
+        return .{ .n = n };
+    }
+
+    fn take(_: *Script, _: []const u8, def: Value) Value {
+        const b = h.getp(def, "body");
+        while (b == .function) {
+            const chunk = h.call_vfn(b, h.vnull());
+            if (chunk != .string) return h.jo(&.{.{ "__err__", h.vstr("the upload's body could not be read") }});
+            if (0 == chunk.string.len) break;
+            went += chunk.string.len;
+        }
+        return json(200, "OK", null, "{}");
+    }
+};
+
+fn hStreamZero() !void {
+    const s = scriptWith(Surplus.take);
+    const cl = via(s.fetch(), h.vnull(), h.vnull());
+    const src = try okOf(cl.Binary().stream(sdk.binary.bytesReader("abc"), 0, null, null));
+    const e = try ent(cl, hw.?);
+    try expectCode(e.xput.?(e.ptr, hw.?.slot, src, h.vnull(), .{}), "binary_source_refused", "the code");
+    try eqNum(s.urls.items.len, 0, "requests");
+}
+
+fn hStreamSurplus() !void {
+    Surplus.went = 0;
+    var given: Surplus = .{};
+    const cl = via(scriptWith(Surplus.take).fetch(), h.vnull(), h.vnull());
+    const src = try okOf(cl.Binary().stream(.{ .ptr = @ptrCast(&given), .readFn = Surplus.read }, 3, null, null));
+    const e = try ent(cl, hw.?);
+    try expectCode(e.xput.?(e.ptr, hw.?.slot, src, h.vnull(), .{}), "binary_source_refused", "the code");
+    try check(Surplus.went < 3, fmt("{d} of the 3 bytes went", .{Surplus.went}));
 }
 
 fn hH15() !void {
@@ -2498,9 +2584,12 @@ test "binary: hardening" {
         if (has("fs")) {
             add(&all, "H8: a path source removed after it was made fails naming no path", hH8Source);
             add(&all, "H37: a path source replaced by another file is refused", hH37);
+            add(&all, "an empty file that has grown when it is sent again is refused", hGrown);
         }
         if (has("stream")) {
             add(&all, "a stream source declaring more bytes than it yields, or fewer, is refused", hStreamSize);
+            add(&all, "a stream that declares no bytes and gives some sends nothing", hStreamZero);
+            add(&all, "a stream longer than it declares gives no request the whole of that length", hStreamSurplus);
             add(&all, "H15: an upload answered early lets its source go", hH15);
             add(&all, "H19: a slow transport holds the upload back", hH19Up);
         }
@@ -5245,16 +5334,28 @@ fn sh32NoBytes(ref: SessionRef) !void {
 }
 
 fn sh32Empty(ref: SessionRef) !void {
+    for ([_]bool{ false, has("stream") }) |streamed| {
+        const s = scripted(ref);
+        const o = try scriptedOpen(ref, s, h.vnull(), 0, h.vnull());
+        const src = if (streamed) try okOf(o.cl.Binary().stream(sdk.binary.bytesReader(""), 0, null, null)) else bytesSrc("");
+        try sent(o.e, src, h.vnull(), .{});
+        if (eql(ref.dialect, "ietf")) {
+            try eqNum(s.puts.items.len, 1, "appends");
+            try eqStr(s.puts.items[0], "?1", "upload-complete");
+        } else {
+            try eqNum(s.puts.items.len, 0, "appends");
+        }
+        try check(s.complete, "the server does not hold the upload complete");
+    }
+}
+
+fn shStreamZero(ref: SessionRef) !void {
+    if (!has("stream")) return;
     const s = scripted(ref);
     const o = try scriptedOpen(ref, s, h.vnull(), 0, h.vnull());
-    try sent(o.e, bytesSrc(""), h.vnull(), .{});
-    if (eql(ref.dialect, "ietf")) {
-        try eqNum(s.puts.items.len, 1, "appends");
-        try eqStr(s.puts.items[0], "?1", "upload-complete");
-    } else {
-        try eqNum(s.puts.items.len, 0, "appends");
-    }
-    try check(s.complete, "the server does not hold the upload complete");
+    const src = try okOf(o.cl.Binary().stream(sdk.binary.bytesReader("abc"), 0, null, null));
+    try expectCode(sendOf(o.e, src, h.vnull(), .{}), "binary_source_refused", "the code");
+    try eqNum(s.patches, 0, "appends");
 }
 
 fn sh32Ietf(ref: SessionRef) !void {
@@ -5749,6 +5850,7 @@ const SESSION_CASES = [_]SCase{
     .{ .name = "H32: an offset short of what was sent is continued from", .run = sh32Short },
     .{ .name = "H32: an append the server takes no bytes of is a failure", .run = sh32NoBytes },
     .{ .name = "H32: an empty source completes the session the dialect's way", .run = sh32Empty },
+    .{ .name = "a stream that declares no bytes and gives some is refused by send()", .run = shStreamZero },
     .{ .name = "H32: the IETF upload ends only when the server says it is complete", .run = sh32Ietf },
     .{ .name = "H32: an IETF append answered with Upload-Complete alone took all it was sent", .run = sh32Alone },
     .{ .name = "H32: an IETF upload whose target refuses it is over", .run = sh32Refused },

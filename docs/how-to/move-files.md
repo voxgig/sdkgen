@@ -295,7 +295,11 @@ read from it.
 A stream source is read once: sending it again fails with
 `binary_source_spent`, and nothing buffers it to make it repeatable, so
 `retry` sends it again only when a fresh copy exists, which a stream never
-has.
+has. The same holds where the API refuses an access token that `secrets` can
+refresh: bytes and paths go out again, a stream fails the call, and the next
+call carries the new token. Give `size` only where you know it, and not 0 for a length that is
+unknown: a stream that holds fewer or more bytes than its `size` fails the
+call with `binary_source_refused`.
 
 ## Follow progress and cancel
 

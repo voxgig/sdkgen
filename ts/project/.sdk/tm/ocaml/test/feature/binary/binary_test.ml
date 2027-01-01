@@ -765,6 +765,10 @@ let join_client ?(sdk = []) fetch =
   make_client (jo ([("base", Str "http://listener.test"); ("auth", Testutil.auth_off ()); ("system", jo [("fetch", fetch)]);
                         ("feature", jo [("binary", jo [("active", Bool true); ("connect", Num 5000.); ("idle", Num 5000.)])])] @ sdk))
 
+let stated () = match !recorded with
+  | d :: _ -> getp (getp d "headers") "content-length"
+  | [] -> raise (Check "nothing sent")
+
 let join_cases (s : slot) =
   let label = s.s_entity ^ "." ^ s.s_op ^ (if s.s_slot = "" then "" else ":" ^ s.s_slot) in
   let out = ref [] in
@@ -784,6 +788,12 @@ let join_cases (s : slot) =
           check "slot" (getp t "slot" = Str s.s_slot);
           check "no reopen" (is_nullish (getp d "reopen"))
         | [] -> raise (Check "nothing sent"));
+    add "a stream that holds no bytes arrives with a length of zero" (fun () ->
+        recorded := [];
+        let cl = join_client (recording (fun d -> pull (getp d "body"))) in
+        let (_, h) = handle cl s in
+        ignore (h.bh_put (Sdk_binary.stream cl ~size:0 (fun () -> None)));
+        check "its length" (stated () = Str "0"));
     add "a source's own failure wins over the transport's" (fun () ->
         let cl = join_client (recording (fun d -> pull (getp d "body"))) in
         let (_, h) = handle cl s in
@@ -802,7 +812,15 @@ let join_cases (s : slot) =
         ignore (h.bh_put (Sdk_binary.stream cl (chunks 64 512)));
         check "arrived" (String.length (first_arrival ()).a_body = 32768))
   end;
-  if has "fs" then
+  if has "fs" then begin
+    add "a file that holds no bytes arrives with a length of zero" (fun () ->
+        recorded := [];
+        let path = Filename.concat (tmpdir ()) "empty.bin" in
+        write_file path "";
+        let cl = join_client (recording (fun d -> pull (getp d "body"))) in
+        let (_, h) = handle cl s in
+        ignore (h.bh_put (Sdk_binary.path cl path));
+        check "its length" (stated () = Str "0"));
     add "the transport sees a reopen for a file, which reads the file" (fun () ->
         recorded := [];
         let path = Filename.concat (tmpdir ()) "join.bin" in
@@ -815,7 +833,8 @@ let join_cases (s : slot) =
           (match getp d "reopen" with
            | Func _ as r -> check_eq "reopen" (pull (call_vfn r Noval)) "join-content"
            | _ -> raise (Check "no reopen"))
-        | [] -> raise (Check "nothing sent"));
+        | [] -> raise (Check "nothing sent"))
+  end;
   !out
 
 (* ---- connect and idle limits, around a supplied fetch, on a virtual clock ---- *)
@@ -1604,6 +1623,35 @@ let hardening_cases (r : slot option) (w : slot option) (m : slot option) =
            let e = refused (fun () -> h.bh_put (src 3)) in
            check ("more: " ^ e.err_msg) (contains e.err_msg "A stream source gave more than the 3 bytes it declared."));
 
+       add "a stream that declares no bytes and gives some sends nothing" (fun () ->
+           script := reads_body;
+           calls := 0;
+           let cl = sclient () in
+           let (_, h) = handle cl w in
+           let e = refused (fun () -> h.bh_put (Sdk_binary.stream cl ~size:0 (fun () -> Some "abc"))) in
+           check_eq "code" e.err_code "binary_source_refused";
+           check "no request" (!calls = 0));
+
+       add "a stream longer than it declares gives no request the whole of that length" (fun () ->
+           let went = ref 0 in
+           script := (fun _ _ def ->
+               (match getp def "body" with
+                | Func _ as b ->
+                  let rec go () = match call_vfn b Noval with
+                    | Str s -> went := !went + String.length s; go ()
+                    | _ -> () in
+                  go ()
+                | _ -> ());
+               record_reply ());
+           let cl = sclient () in
+           let (_, h) = handle cl w in
+           let q = ref ["abc"; "de"] in
+           let src = Sdk_binary.stream cl ~size:3 (fun () ->
+               match !q with [] -> None | c :: t -> q := t; Some c) in
+           let e = refused (fun () -> h.bh_put src) in
+           check_eq "code" e.err_code "binary_source_refused";
+           check (string_of_int !went ^ " of the 3 bytes went") (!went < 3));
+
        add "H15: an upload answered early releases its stream source" (fun () ->
            script := (fun _ _ def ->
                (match getp def "body" with Func _ as b -> ignore (call_vfn b Noval) | _ -> ());
@@ -1635,6 +1683,19 @@ let hardening_cases (r : slot option) (w : slot option) (m : slot option) =
              check "no file left open" (open_fds () = before));
 
      if has "fs" then
+       add "an empty file that has grown when it is sent again is refused" (fun () ->
+           let path = Filename.concat (tmpdir ()) "late.bin" in
+           write_file path "";
+           script := (fun _ _ _ ->
+               write_file path "late";
+               reply ~status:307 ~headers:[("location", "/moved")] "" []);
+           calls := 0;
+           let cl = sclient () in
+           let (_, h) = handle cl w in
+           let e = refused (fun () -> h.bh_put (Sdk_binary.path cl path)) in
+           check_eq "code" e.err_code "binary_source_refused";
+           check "one request" (!calls = 1));
+
        add "H37: a path source replaced by a FIFO or another file is refused, without blocking" (fun () ->
            let dir = tmpdir () in
            let path = Filename.concat dir "src.bin" in
@@ -3440,11 +3501,23 @@ let session_cases (refs : sref list) (write : slot option) : (string * (unit -> 
       check_eq "appends" (string_of_int s.v_patches) "3");
 
   add "H32: an empty source completes the session the dialect's way" (fun r ->
-      let s = scripted_session r in
-      let (_, ent) = scripted_open ~size:0 r s in
-      check "resolves to the entity" (send ent (bytes_of "") == ent);
-      check "appends" (s.v_puts = (if r.r_dialect = "ietf" then ["?1"] else []));
-      check "the server holds the upload complete" s.v_complete);
+      List.iter (fun streamed ->
+          let s = scripted_session r in
+          let (cl, ent) = scripted_open ~size:0 r s in
+          let src = if streamed then Sdk_binary.stream cl ~size:0 (fun () -> None) else bytes_of "" in
+          check "resolves to the entity" (send ent src == ent);
+          check "appends" (s.v_puts = (if r.r_dialect = "ietf" then ["?1"] else []));
+          check "the server holds the upload complete" s.v_complete)
+        (if has "stream" then [false; true] else [false]));
+
+  add "a stream that declares no bytes and gives some is refused by send()" (fun r ->
+      if has "stream" then begin
+        let s = scripted_session r in
+        let (cl, ent) = scripted_open ~size:0 r s in
+        let e = refused (fun () -> send ent (Sdk_binary.stream cl ~size:0 (fun () -> Some "abc"))) in
+        check_eq "code" e.err_code "binary_source_refused";
+        check "no append" (s.v_patches = 0)
+      end);
 
   add "H32: the IETF upload ends only when the server says it is complete" (fun r ->
       if r.r_dialect = "ietf" then begin

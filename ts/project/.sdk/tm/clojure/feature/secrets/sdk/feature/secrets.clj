@@ -657,6 +657,7 @@
     (let [max (:retries (st fa :exchange))]
       (loop [attempt 0
              url url
+             fetchdef fetchdef
              used placed]
         (let [[res err] (inner ctx url fetchdef)]
           (if (or (some? err) (>= attempt max) (not (spent? fa res)))
@@ -677,7 +678,10 @@
               (if (nil? token)
                 [res err]
                 (do (core/cancel-body res)
-                    (recur (inc attempt) (reauth! fa url fetchdef token) token))))))))))
+                    ;; The token is renewed for the calls after this one even where its stream is spent.
+                    (if-let [again (core/resend fetchdef)]
+                      (recur (inc attempt) (reauth! fa url again token) again token)
+                      [nil (core/body-spent ctx res nil "repeated with the new token")]))))))))))
 
 
 ;; Replaces a token past the life its refresh stated. A failed refresh

@@ -603,6 +603,7 @@ class ProjectNameBinarySessions
         $state['size'] = $size;
 
         $this->verify($ctx, $state, $cursor, $first['offset']);
+        $cursor->checkEmpty($ctx);
         $way->keep($state);
 
         $offset = $first['offset'];
@@ -978,6 +979,18 @@ class ProjectNameBinarySessions
                         return $this->cursor->read($ctx, $this->start, $this->length);
                     }
                 };
+            }
+
+            // No append reads a source that declares no bytes: what it gives is
+            // seen here.
+            public function checkEmpty(ProjectNameContext $ctx): void
+            {
+                if (0 !== $this->source->size()) {
+                    return;
+                }
+                foreach ($this->source->openAt($ctx, 0) as $_chunk) {
+                }
+                $this->reader = $this->replayable() ? null : new \EmptyIterator();
             }
 
             public function read(ProjectNameContext $ctx, int $start, int $length): \Generator

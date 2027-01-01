@@ -18,7 +18,7 @@ from projectname_sdk.utility.option import (
 from projectname_sdk.utility.origin import bare_of
 from projectname_sdk.utility.prepare_headers import (
     drop_headers, own_names, scheme_names, sent_cookies, set_cookies)
-from projectname_sdk.utility.transfer import cancel_body, transfer_of
+from projectname_sdk.utility.transfer import body_spent, cancel_body, resend_body, transfer_of
 from projectname_sdk.core.error import ProjectNameError
 # The plugin DEFINITIONS the model selected for this feature, emitted by
 # config generically from the catalogue's active `plugin.def` entries.
@@ -734,6 +734,12 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
                     return res, err
 
             cancel_body(res)
+            # The token is renewed for the calls after this one even where its stream is spent.
+            body, spent = resend_body(fetchdef)
+            if spent:
+                return None, body_spent(ctx, res, None, "repeated with the new token")
+            if body is not None:
+                fetchdef = dict(fetchdef, body=body)
             url = self._reauth(url, fetchdef, token)
 
             attempt += 1

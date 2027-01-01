@@ -1,7 +1,8 @@
 
 const { headerValue, isStream, defineHeader } = require('./MediaUtility')
 const {
-  cancelBody, hopRefusal, redirectRefused, registerCapability, resendBody, timedTransfer, transferOf,
+  cancelBody, checkEmpty, hopRefusal, redirectRefused, registerCapability, resendBody, timedTransfer,
+  transferOf,
 } = require('./TransferUtility')
 const { OPTION, featureOption, option } = require('./OptionUtility')
 const { apiOrigin, bareChecked, isBare, linkOf, markBare, originOf, trustHolds } = require('./OriginUtility')
@@ -504,7 +505,7 @@ async function fetcher(ctx, fullurl, fetchdef) {
   // Node's fetch can throw from a socket handler, past every caller, when a
   // body is cut while its reader is behind; a transfer goes by node:http.
   const transfer = null != transferOf(ctx, fetchdef) && PLATFORM_FETCH === sysfetch
-  const fetch = own && node && (null != trust || transfer) ? nodeFetch(ctx, fullurl, trust, transfer) : sysfetch
+  const sender = own && node && (null != trust || transfer) ? nodeFetch(ctx, fullurl, trust, transfer) : sysfetch
 
   if (!bare) {
     defaultUserAgent(fetchdef)
@@ -520,6 +521,11 @@ async function fetcher(ctx, fullurl, fetchdef) {
   // Elsewhere a request with a body refuses a redirect: nothing could be dropped.
   const refuses = follows && !readable && null != fetchdef.body
 
+  // Every attempt and every hop: a file can have grown since the last one.
+  const fetch = async (/** @type {string} */ url, /** @type {Record<string, any>} */ def) => {
+    await checkEmpty(def)
+    return sender(url, def)
+  }
   const send = (/** @type {Record<string, any>} */ def) => follows && readable ?
     followRedirects(ctx, fetch, fullurl, def) :
     fetch(fullurl, refuses ? { ...def, redirect: 'error' } : def)

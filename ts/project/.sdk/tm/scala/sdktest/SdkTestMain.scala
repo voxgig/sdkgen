@@ -2144,6 +2144,19 @@ object SdkTestMain {
     }
   }
 
+  // No signature says so, and a client of the JVM's own throws a checked exception.
+  private def testDirectFetchThrows(): Unit = {
+    val fetch: BiFunction[String, JMap[String, Object], Object] = (_, _) => throw new java.net.ConnectException("refused")
+    val fetcher: FetcherFn = (_, url, d) => fetch.apply(url, d)
+    for ((label, own) <- Seq("system" -> om("fetch" -> fetch), "utility" -> om("fetcher" -> fetcher))) {
+      val res = new ProjectNameSDK(SdkTestSupport.atPath(om("auth" -> om("active" -> B(false)),
+        "base" -> "http://direct.test/api", "allow" -> om("op" -> jl("direct")),
+        "feature" -> om("retry" -> om("active" -> B(false))), label -> own))).direct(om("path" -> "/thing"))
+      eq("direct.throws." + label + ".ok", B(false), res.get("ok"))
+      check("direct.throws." + label + ".err", String.valueOf(res.get("err")).contains("refused"), "" + res)
+    }
+  }
+
   // A failed call's answer that offers no json(): no step reads its body.
   private def testFailedAnswerLetsGo(): Unit = {
     val shapes = new LinkedHashMap[String, Object]()
@@ -4229,6 +4242,7 @@ object SdkTestMain {
       "filePointErrorPastAByteOrderMark" -> testFilePointErrorPastAByteOrderMark,
       "answerBody" -> testAnswerBody, "answerBodyCached" -> testAnswerBodyCached,
       "directLetsGo" -> testDirectLetsGo, "directBareAnswer" -> testDirectBareAnswer,
+      "directFetchThrows" -> testDirectFetchThrows,
       "failedAnswerLetsGo" -> testFailedAnswerLetsGo,
       "explainBodySize" -> testExplainBodySize, "fetchDefCompactBody" -> testFetchDefCompactBody,
       "fetchDefNumberDigits" -> testFetchDefNumberDigits, "makeUrlFollowed" -> testMakeUrlFollowed,

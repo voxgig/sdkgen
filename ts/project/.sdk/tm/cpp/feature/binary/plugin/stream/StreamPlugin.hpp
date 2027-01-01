@@ -28,6 +28,7 @@ public:
     spent = true;
     count = 0;
     skip = 0;
+    ended = false;
   }
 
   // The bytes before the offset are read and dropped: a stream cannot seek,
@@ -49,10 +50,12 @@ public:
 
 private:
   int64_t skip = 0;
+  bool ended = false;
 
-  std::string pull(const CtxPtr& ctx) {
+  // The next bytes the source gives, and none once it has ended.
+  std::string ask(const CtxPtr& ctx) {
     std::string chunk;
-    while (chunk.empty()) {
+    while (!ended && chunk.empty()) {
       std::optional<std::string> got;
       // The caller's failure is named by its code alone: its own message is
       // not repeated.
@@ -65,10 +68,17 @@ private:
         throw ctx->makeError("binary_source_refused", "The stream source failed while it was sent "
           "(Error).");
       }
-      if (!got) break;
-      chunk = *got;
+      ended = !got;
+      if (got) chunk = *got;
     }
     count += static_cast<int64_t>(chunk.size());
+    return chunk;
+  }
+
+  std::string pull(const CtxPtr& ctx) {
+    std::string chunk = ask(ctx);
+    // A request is whole with the bytes declared, so the last go once the source has ended.
+    if (!chunk.empty() && count == size) ask(ctx);
     if (0 <= size && size < count) {
       throw ctx->makeError("binary_source_refused", "A stream source gave more than the " +
         std::to_string(size) + " bytes it declared.");
