@@ -793,7 +793,8 @@ describe('binary: only the fs plugin opens a file, in rb and php', () => {
     },
     php: {
       ext: '.php',
-      opens: /\b(fopen|file_get_contents|file_put_contents|readfile|file|opendir|scandir|tmpfile|tempnam|unlink|rename|link|symlink|lstat|stat|realpath|is_file|is_dir|filesize|mkdir|chmod)\s*\(|\bnew\s+\\?Spl(FileObject|FileInfo)\b/,
+      // A method by one of these names, such as link(), is no such function.
+      opens: /(?<!->|::|\bfunction )\b(fopen|file_get_contents|file_put_contents|readfile|file|opendir|scandir|tmpfile|tempnam|unlink|rename|link|symlink|lstat|stat|realpath|is_file|is_dir|filesize|mkdir|chmod)\s*\(|\bnew\s+\\?Spl(FileObject|FileInfo)\b/,
       // The transport's fallback without cURL reads a URL through a stream wrapper.
       allowed: [/^feature\/binary\/plugin\/fs\//, /^feature\/secrets\/sekreto\//, /^utility\/Fetcher\.php$/],
     },
