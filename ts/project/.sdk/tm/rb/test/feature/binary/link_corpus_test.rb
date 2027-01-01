@@ -193,9 +193,9 @@ module ProjectNameBinaryLinkCorpus
       @handle&.token
     end
 
-    # A link's URL as it is sent: "" where it is none.
+    # A link's URL as it is sent: "" where it is none. A join can keep the base's port for a host alone.
     def absolute(url, base)
-      whole = URI.join(base, url)
+      whole = URI.join(base, url.to_s.start_with?("//") ? "#{URI.parse(base).scheme}:#{url}" : url)
       whole.path = "/" if whole.path.empty?
       whole.to_s
     rescue URI::Error, ArgumentError

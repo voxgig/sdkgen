@@ -510,7 +510,8 @@ class ProjectNameBinaryLinkCall
   def take(link)
     @links += 1
     @link = link
-    @transfer["media"] = link["fact"]["media"] || "*/*"
+    media = link["fact"]["media"].to_s
+    @transfer["media"] = media.empty? ? "*/*" : media
     @transfer["digest"] = link["digest"]
   end
 

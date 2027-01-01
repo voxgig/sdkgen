@@ -716,6 +716,14 @@ module ProjectNameBinaryLinkCases
     end
   end
 
+  add("own", "a type or a method that is empty is none") do |_, s, url|
+    by = s.client.binary.link(url, { "type" => "", "method" => "" })
+    assert F::FILE == by.bytes
+    by.put(F::FILE)
+    assert_equal [["GET", nil], ["PUT", "application/octet-stream"]],
+      s.took.map { |got| [got.method, got.headers["content-type"]] }
+  end
+
   add("own", "what is no URL of a file, or is over, is refused before a request there") do |_, s, url|
     client = s.client
     ["http://localhost:70000/files/take", url.sub("//", "//:pw@")].each do |bad|
